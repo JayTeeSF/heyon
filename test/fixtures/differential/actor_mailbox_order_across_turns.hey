@@ -1,0 +1,82 @@
+# Four senders each send 0..4999 to one receiver at the same time. Every
+# sender's messages must arrive in the order sent, including across the
+# scheduler's per-turn message budget and work stealing.
+actor receiver
+  state last0 = -1
+  state last1 = -1
+  state last2 = -1
+  state last3 = -1
+  state count = 0
+  state disorders = 0
+  receive msg
+  let sender = div(msg, 100000)
+  let seq = msg % 100000
+  if sender == 0
+    if seq != last0 + 1
+      set disorders = disorders + 1
+    end
+    set last0 = seq
+  end
+  if sender == 1
+    if seq != last1 + 1
+      set disorders = disorders + 1
+    end
+    set last1 = seq
+  end
+  if sender == 2
+    if seq != last2 + 1
+      set disorders = disorders + 1
+    end
+    set last2 = seq
+  end
+  if sender == 3
+    if seq != last3 + 1
+      set disorders = disorders + 1
+    end
+    set last3 = seq
+  end
+  set count = count + 1
+  if count == 20000
+    says 'received ' + count + ' out of order ' + disorders
+    exit
+  end
+end
+
+actor sender
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    let i = 0
+    while i < 5000
+      send sink, msg * 100000 + i
+      set i = i + 1
+    end
+    exit
+  end
+end
+
+program
+  let sink = spawn receiver
+  let senders = []
+  let i = 0
+  while i < 4
+    let s = spawn sender
+    send s, sink
+    set senders = push(senders, s)
+    set i = i + 1
+  end
+  set i = 0
+  while i < 4
+    let s = senders[i]
+    send s, i
+    set i = i + 1
+  end
+  join sink
+  set i = 0
+  while i < 4
+    join senders[i]
+    set i = i + 1
+  end
+end

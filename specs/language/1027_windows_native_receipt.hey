@@ -1,0 +1,32 @@
+spec 'Windows native promotion requires an executed runtime receipt'
+  expect stdout "PASS: Windows promotion requires a compiled and executed native runtime receipt\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let source = Files.read_text('runtime/hey_windows_native_receipt.c')
+  let command = Files.read_text('tools/windows/hey-windows-native-verify.ps1')
+  let sdk = Files.read_text('tools/hey_windows_sdk_stage.hey')
+  if !Text.contains?(source, 'windows native runtime receipt ok')
+    fail 'Windows native receipt omits its promotion receipt'
+  end
+  for token in ['check_platform', 'check_process', 'check_file_mapping', 'check_iocp', 'check_http_loader', 'process_child=true']
+    if !Text.contains?(source, token)
+      fail 'Windows native receipt omits stage: ' + token
+    end
+  end
+  for marker in ['compile-process-child', 'execute-process-child', 'test/fixtures/process/exit_zero_child.c', 'compile-native-receipt', 'execute-native-receipt', 'Invoke-HeyLoggedNative', '@("kernel32", "ws2_32")', 'Name = "http"']
+    if !Text.contains?(command, marker)
+      fail 'Windows native verifier does not compile and execute the receipt: ' + marker
+    end
+  end
+  if Text.contains?(command, 'winhttp.lib')
+    fail 'Windows verifier statically links WinHTTP instead of exercising the dynamic loader boundary'
+  end
+  if !Text.contains?(sdk, 'promotion_requires_native_receipt: true') or !Text.contains?(sdk, 'windows_promoted: false')
+    fail 'Windows SDK metadata promotes cross evidence without native execution'
+  end
+  says 'PASS: Windows promotion requires a compiled and executed native runtime receipt'
+end

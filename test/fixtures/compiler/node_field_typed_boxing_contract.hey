@@ -1,0 +1,168 @@
+# A node field must round-trip the same VALUE and TYPE in every lane: every row prints type() AND to_json() (to_s renders `false` and "false" identically), and everything stays inline with no helpers and no env_get, which would make the self-host emitter fall back and silently re-measure LLVM-direct.
+
+program
+  # ---- nil ----------------------------------------------------------------
+  let v_nil = nil
+  let n_nil = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_nil])
+  let f_nil = __compiler_node_read(n_nil, 18)
+  says 'nil type=' + type(f_nil)
+  says 'nil json=' + to_json(f_nil)
+  if f_nil
+    says 'nil truthy=T'
+  else
+    says 'nil truthy=F'
+  end
+
+  # ---- boolean true -------------------------------------------------------
+  let v_true = true
+  let n_true = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_true])
+  let f_true = __compiler_node_read(n_true, 18)
+  says 'true type=' + type(f_true)
+  says 'true json=' + to_json(f_true)
+  if f_true
+    says 'true truthy=T'
+  else
+    says 'true truthy=F'
+  end
+
+  # ---- boolean false. THE ROW THE DEFECT LIVED IN. ------------------------
+  let v_false = false
+  let n_false = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_false])
+  let f_false = __compiler_node_read(n_false, 18)
+  says 'false type=' + type(f_false)
+  says 'false json=' + to_json(f_false)
+  if f_false
+    says 'false truthy=T'
+  else
+    says 'false truthy=F'
+  end
+
+  # ---- a boolean-valued LITERAL element, not a local -----------------------
+  let n_litfalse = __compiler_node_make('expr', ['boxing.hey', 1, 'text', false])
+  let f_litfalse = __compiler_node_read(n_litfalse, 18)
+  says 'litfalse type=' + type(f_litfalse)
+  says 'litfalse json=' + to_json(f_litfalse)
+
+  # ---- integers -----------------------------------------------------------
+  let v_int = 42
+  let n_int = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_int])
+  let f_int = __compiler_node_read(n_int, 18)
+  says 'int type=' + type(f_int)
+  says 'int json=' + to_json(f_int)
+
+  let v_int_zero = 0
+  let n_int_zero = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_int_zero])
+  let f_int_zero = __compiler_node_read(n_int_zero, 18)
+  says 'int_zero type=' + type(f_int_zero)
+  says 'int_zero json=' + to_json(f_int_zero)
+  if f_int_zero
+    says 'int_zero truthy=T'
+  else
+    says 'int_zero truthy=F'
+  end
+
+  # ---- floats -------------------------------------------------------------
+  let v_float = 2.5
+  let n_float = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_float])
+  let f_float = __compiler_node_read(n_float, 18)
+  says 'float type=' + type(f_float)
+  says 'float json=' + to_json(f_float)
+
+  # ---- strings ------------------------------------------------------------
+  let v_str = 'return'
+  let n_str = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_str])
+  let f_str = __compiler_node_read(n_str, 18)
+  says 'str type=' + type(f_str)
+  says 'str json=' + to_json(f_str)
+
+  # The STRING "false": the control that a `false`-only special case, or any read-end sniff for that spelling, cannot pass.
+  let v_strfalse = 'false'
+  let n_strfalse = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_strfalse])
+  let f_strfalse = __compiler_node_read(n_strfalse, 18)
+  says 'strfalse type=' + type(f_strfalse)
+  says 'strfalse json=' + to_json(f_strfalse)
+  if f_strfalse
+    says 'strfalse truthy=T'
+  else
+    says 'strfalse truthy=F'
+  end
+
+  # ---- arrays -------------------------------------------------------------
+  let v_arr = [1, 2]
+  let n_arr = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_arr])
+  let f_arr = __compiler_node_read(n_arr, 18)
+  says 'arr type=' + type(f_arr)
+  says 'arr json=' + to_json(f_arr)
+
+  # An array OF BOOLEANS, the same ladder one level down.
+  let v_barr = [true, false]
+  let n_barr = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_barr])
+  let f_barr = __compiler_node_read(n_barr, 18)
+  says 'barr type=' + type(f_barr)
+  says 'barr json=' + to_json(f_barr)
+
+  # ---- objects ------------------------------------------------------------
+  let v_obj = {ok: false}
+  let n_obj = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_obj])
+  let f_obj = __compiler_node_read(n_obj, 18)
+  says 'obj type=' + type(f_obj)
+  says 'obj json=' + to_json(f_obj)
+
+  # ---- bytes --------------------------------------------------------------
+  let v_bytes = bytes('hi')
+  let n_bytes = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_bytes])
+  let f_bytes = __compiler_node_read(n_bytes, 18)
+  says 'bytes type=' + type(f_bytes)
+  says 'bytes json=' + to_json(f_bytes)
+
+  # ---- an exact node as a field value -------------------------------------
+  let v_node = __compiler_node_make('expr', ['inner.hey', 2, 'inner', false])
+  let n_node = __compiler_node_make('expr', ['boxing.hey', 1, 'text', v_node])
+  let f_node = __compiler_node_read(n_node, 18)
+  says 'node type=' + type(f_node)
+  let f_inner = __compiler_node_read(f_node, 18)
+  says 'node inner type=' + type(f_inner)
+  says 'node inner json=' + to_json(f_inner)
+
+  # The controls must compare type() and to_json(), never `==` between two boxed operands: LLVM-direct lowers that to a strcmp of rendered strings and already answers `false == 'false'` TRUE.
+  let j_false = to_json(f_false)
+  let j_strfalse = to_json(f_strfalse)
+  let t_false = type(f_false)
+  let t_strfalse = type(f_strfalse)
+
+  # 1. boolean false comes back as boolean false, not as any rendering of it.
+  if t_false == 'boolean' and j_false == 'false'
+    says 'control_false_is_false=T'
+  else
+    says 'control_false_is_false=F'
+  end
+  # 2. the string 'false' comes back a STRING (its JSON is QUOTED); `strfalse truthy=T` above is the truthiness half.
+  if t_strfalse == 'string' and j_strfalse == '"false"'
+    says 'control_strfalse_is_string=T'
+  else
+    says 'control_strfalse_is_string=F'
+  end
+  # 3. false and 'false' stay DISTINGUISHABLE in both type and value -- the row a `false`-only special case or a `"false"` sniff collapses.
+  if t_false == t_strfalse or j_false == j_strfalse
+    says 'control_distinct=F'
+  else
+    says 'control_distinct=T'
+  end
+  # 4. the boolean field is falsy, the string field truthy, and they do not share a type.
+  if t_false == t_strfalse
+    says 'control_types_differ=F'
+  else
+    says 'control_types_differ=T'
+  end
+  # 5. the borrowed spelling answers the same as the owned one -- a borrow is not a special case of the contract.
+  let b_false = __compiler_node_borrow_begin(n_false, 18)
+  says 'control_borrow_type=' + type(b_false)
+  if b_false
+    says 'control_borrow_truthy=T'
+  else
+    says 'control_borrow_truthy=F'
+  end
+  __compiler_node_borrow_end(b_false)
+
+  says 'done'
+end

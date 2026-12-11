@@ -1,0 +1,39 @@
+hey-hir 0.1
+unit application
+source-sha256 1773b8d4d3fc097f9d1dd7f225ac7d9bc89ee7766624204038999f918c7d89cb
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+actor self_sender() @a0.0
+  actor.state me:Value = nil
+  actor.state last:Value = -1
+  actor.state count:Int = 0
+  actor.state disorders:Int = 0
+  actor.receive msg
+  if Bool @cmp:Value:Nil me == nil
+    store me:Value = msg
+    local b1 i:Int = 0
+    while Bool @cmp:Int:Int i < 200
+      call @r390850138 send(me, i)
+      store i:Int = i + 1
+    end
+  else
+    if Bool @cmp:Value:Value msg <= last
+      store disorders:Int = disorders + 1
+    end
+    store last:Value = msg
+    store count:Int = count + 1
+    if Bool @cmp:Value:Int msg < 1000
+      call @r390850138 send(me, 1000 + msg)
+    end
+    if Bool @cmp:Int:Int count == 400
+      say String "received " + count + " out of order " + disorders
+      actor.exit
+    end
+  end
+end
+entry main() -> Int
+  local b2 a:Actor = spawn actorref @a0.0 self_sender
+  call @r390850138 send(a, a)
+  actor.join a
+end

@@ -1,0 +1,42 @@
+# Returning a locally built String transfers its storage to the caller.
+# Forwarding preserves that contract; putting it in a record copies the data.
+fn build_text()
+  let text = ''
+  let i = 0
+  while i < 10
+    set text = text + 'abcdefghij' + i
+    set i = i + 1
+  end
+  return text
+end
+
+fn forward_text()
+  return build_text()
+end
+
+fn read_text()
+  let text = forward_text()
+  return len(text)
+end
+
+fn read_record()
+  let text = build_text()
+  let page = {body: text}
+  let alias = page
+  return len(alias.body) + len(text)
+end
+
+program
+  let count = 7
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let total = 0
+  let i = 0
+  while i < count
+    set total = total + read_text() + read_record()
+    set i = i + 1
+  end
+  says total
+end

@@ -1,0 +1,37 @@
+# Test admission only: parse source with the authoritative frontend, once per file.
+# This program is not an HIR/MIR pass and never renders expressions.
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+
+private fn poisoned_span_token(token)
+  return {...token, span: {file_id: 9, line: 9, column: 9, end_line: 9, end_column: 9}}
+end
+
+program
+  let poison_spans = false
+  let tokens_only = false
+  let unit_id = 0
+  for path in Cli.args()
+    if path == '--poison-spans'
+      set poison_spans = true
+    else
+      if path == '--tokens'
+        set tokens_only = true
+      else
+        let tokens = read_source_text_into_tokens(Files.read_text(path))
+        if poison_spans
+          set tokens = Collections.map(tokens, poisoned_span_token)
+        end
+        if tokens_only
+          says to_json(tokens)
+        else
+          says to_json(HeySyntaxTree.parse_unit_tokens(tokens, unit_id))
+        end
+        set unit_id = unit_id + 1
+      end
+    end
+  end
+end

@@ -1,0 +1,42 @@
+import 'stdlib:Bytes'
+import 'stdlib:Crypto'
+
+program
+  let salt = Crypto.random_bytes(16)
+  if !salt.ok
+    fail salt.error
+  end
+
+  let key_one = Crypto.scrypt('correct horse battery staple', salt.value)
+  let key_two = Crypto.scrypt('correct horse battery staple', salt.value)
+  if !key_one.ok or !key_two.ok
+    fail 'scrypt failed'
+  end
+  if !Crypto.constant_time_equal?(key_one.value, key_two.value)
+    fail 'scrypt was not deterministic'
+  end
+
+  let plaintext = Bytes.from_text('vault secret', 'utf8')
+  let aad = Bytes.from_text('vault:v1:item-7:password:1700000000000', 'utf8')
+  let sealed = Crypto.encrypt(key_one.value, plaintext, aad)
+  if !sealed.ok
+    fail sealed.error
+  end
+
+  let opened = Crypto.decrypt(key_one.value, sealed.value.nonce, sealed.value.ciphertext, sealed.value.tag, aad)
+  if !opened.ok
+    fail opened.error
+  end
+  if !Crypto.constant_time_equal?(plaintext, opened.value)
+    fail 'round trip mismatch'
+  end
+
+  let wrong_aad = Bytes.from_text('vault:v1:item-7:username:1700000000000', 'utf8')
+  let rejected = Crypto.decrypt(key_one.value, sealed.value.nonce, sealed.value.ciphertext, sealed.value.tag, wrong_aad)
+  if rejected.ok
+    fail 'wrong associated data was accepted'
+  end
+
+  says Bytes.decode(opened.value, 'utf8')
+  says rejected.code
+end

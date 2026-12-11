@@ -1,0 +1,44 @@
+spec 'llvm stateful actor backend'
+  expect stdout "visits: 1\nvisits: 2\nforwarded 2\nforwarded 1\n"
+end
+
+actor counter(label)
+  state count = 0
+  receive msg
+  if msg == 'inc'
+    set count = count + 1
+    says label + ': ' + count
+  else
+    if msg == 'stop'
+      exit
+    end
+  end
+end
+
+actor forwarder
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    says 'forwarded ' + msg
+    if msg > 1
+      send sink, msg - 1
+    else
+      exit
+    end
+  end
+end
+
+program
+  let visits = spawn counter('visits')
+  send visits, 'inc'
+  send visits, 'inc'
+  send visits, 'stop'
+  join visits
+
+  let fwd = spawn forwarder
+  send fwd, fwd
+  send fwd, 2
+  join fwd
+end

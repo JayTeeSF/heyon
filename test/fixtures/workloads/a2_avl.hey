@@ -1,0 +1,46 @@
+# AVL TREE with rebalancing, over stdlib AVLTree. Deliberately NOT w11 bintrees: every insert
+# rebuilds a path and may rotate, and the node carries a height field, so this exercises the
+# rebalancing shape rather than the pure allocate-and-discard shape w11 measures.
+# The probe fold threads a TWO-key accumulator {tree, total}, which is exactly the arity the
+# inline-entry change serves -- so if that change helps anything here, it helps this.
+import 'stdlib:AVLTree'
+import 'stdlib:Collections'
+
+fn avl_compare_keys(left, right)
+  if left < right
+    return -1
+  end
+  if left > right
+    return 1
+  end
+  return 0
+end
+
+fn avl_next(state)
+  return ((state * 1103515245) + 12345) % 2147483648
+end
+
+fn avl_keys(remaining, span, state, acc)
+  if remaining <= 0
+    return acc
+  end
+  let s = avl_next(state)
+  return avl_keys(remaining - 1, span, s, push(acc, s % span))
+end
+
+fn avl_insert(tree, key)
+  return AVLTree.put(tree, key, key + 1)
+end
+
+fn avl_probe(carried, key)
+  return {tree: carried.tree, total: carried.total + AVLTree.get(carried.tree, key, 0)}
+end
+
+program
+  let keys = avl_keys(700, 4096, 20260924, [])
+  let tree = Collections.reduce(keys, AVLTree.empty(avl_compare_keys), avl_insert)
+  says AVLTree.length(tree)
+  says AVLTree.height(tree)
+  says AVLTree.valid?(tree)
+  says Collections.reduce(keys, {tree: tree, total: 0}, avl_probe).total
+end

@@ -1,0 +1,29 @@
+spec 'http client URL wire response and validating TLS capability'
+  expect stdout "example.test\n8080\n/cards?q=hey\ntrue\n201\nyes\nhello\ntrue\ntrue\ntrue\ntrue\nHTTP/2 and HTTP/3\n"
+end
+
+import 'stdlib:Http'
+import 'stdlib:Result'
+
+program
+  let parsed = Result.value(Http.parse_url('http://example.test:8080/cards?q=hey'))
+  says parsed.host
+  says parsed.port
+  says parsed.target
+
+  let request = Result.value(Http.request_text('POST', parsed.url, {'x-hey': 'yes'}, 'hi'))
+  says find(request, "POST /cards?q=hey HTTP/1.1\r\n") == 0
+
+  let response = Result.value(Http.parse_response("HTTP/1.1 201 Created\r\nx-hey: yes\r\ncontent-length: 5\r\n\r\nhello"))
+  says response.status
+  says response.headers['x-hey']
+  says response.body
+
+  let secure = Result.value(Http.parse_url('https://example.test/data'))
+  says secure.secure
+  let capabilities = Http.transport_capabilities()
+  says capabilities.https
+  says capabilities.curl_replacement_ready
+  says len(capabilities.tls_provider) > 0
+  says capabilities.missing[0]
+end

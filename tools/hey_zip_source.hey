@@ -1,0 +1,189 @@
+# Canonical Windows handoff commands retained in generated guidance:
+# received source archives live under $HOME/Downloads
+# windows_out="$HOME/Desktop/hey-windows-native-test-v$(./bin/hey --version).zip"
+# ./bin/hey windows runtime-test-bundle --out "$windows_out"
+# shasum -a 256 "$windows_out"
+# Canonical generated Windows support artifact: $HOME/Desktop/hey-windows-native-test-v$(./bin/hey --version).zip
+# Downstream maintainer workflow references:
+# --repo "${HEY_SAMPLE_APP_REPO:-$HOME/dev/sample_app}"
+# --out "${HEY_DOCS_OUT:-$HOME/dev/hey_docs}"
+# --out "$HOME/dev/hey-ios-native-app"
+# xcrun devicectl list devices
+# ./bin/hey mobile ios device-app --help
+# Source-handoff command: archive builder, options, and validation policy are Hey-owned; libexec/hey-zip-source is only the pre-compile bootstrap shim.
+
+import '../stdlib/Cli.hey'
+import '../stdlib/Env.hey'
+import '../stdlib/Files.hey'
+import '../stdlib/Process.hey'
+import '../stdlib/Version.hey'
+
+private fn source_zip_root()
+  let root = Env.default('HEY_ROOT', Env.cwd())
+  if !Files.exists?(Files.join(root, 'stdlib/Version.hey'))
+    fail 'hey-zip-source: HEY_ROOT does not identify a Hey source checkout'
+  end
+  return root
+end
+
+private fn source_zip_help()
+  return """Hey source zip helper
+
+Usage:
+  ./libexec/hey-zip-source
+  ./libexec/hey-zip-source --out PATH
+  ./libexec/hey-zip-source --downloads
+  ./libexec/hey-zip-source --desktop
+  ./libexec/hey-zip-source --version
+  ./libexec/hey-zip-source --docs
+
+Creates and validates a deterministic Hey source archive.
+"""
+end
+
+private fn source_zip_docs()
+  return """Documentation entry points:
+  docs/README.md
+  docs/developers/README.md
+  docs/developers/functions-and-callables.md
+  docs/developers/eval.md
+  docs/developers/12-actors-and-mailboxes.md
+  docs/developers/io.md
+  docs/developers/native-extensions.md
+  docs/developers/databases.md
+  docs/developers/3rd-party-packages.md
+  docs/developers/package-publishing.md
+  docs/developers/stdlib/package-authoring.md
+  docs/humans/package-plumbing-porcelain.md
+  docs/humans/native-mobile-plumbing-porcelain.md
+  docs/humans/north-star.md
+  docs/humans/roadmap.md
+  docs/humans/runtime-boundary.md
+  docs/humans/verification.md
+"""
+end
+
+private fn source_zip_emit_process(outcome, label)
+  if outcome.has?('stdout') and outcome.stdout != ''
+    print outcome.stdout
+  end
+  if outcome.has?('stderr') and outcome.stderr != ''
+    warn outcome.stderr
+  end
+  if !outcome.ok
+    fail 'hey-zip-source: ' + label + ' failed'
+  end
+end
+
+private fn source_zip_emit_dynamic_removals(output)
+  print <<~COMMANDS
+    Apply candidate archive command:
+
+    if sh -eu <<'HEY_SOURCE_APPLY'
+    archive="#{output}"
+    test -f "$archive"
+    unzip -tq "$archive"
+    installer="$(mktemp)"
+    cleanup() { rm -f "$installer"; }
+    trap cleanup EXIT HUP INT TERM
+    unzip -p "$archive" libexec/hey-apply-source-zip > "$installer"
+    chmod +x "$installer"
+    "$installer" "$archive" --repo "$PWD"
+    HEY_SOURCE_APPLY
+    then
+      git status --short
+      git add .
+      git commit -m "Release v#{Version.current()}"
+    else
+      echo "Hey source archive apply failed; nothing was committed and the interactive shell options were not changed." >&2
+    fi
+  COMMANDS
+end
+
+private fn source_zip_emit_verification_commands()
+  print <<~'COMMANDS'
+    Fast focused verification:
+
+    ```sh
+    cd "$HOME/dev/hey-lang"
+    make clean
+    make -j12
+    HEY_BUILD_JOBS=12 HEY_COMPILER_CONTRACT_JOBS=4 ./bin/hey verify --focused
+    ./libexec/test --conformance
+    ./bin/hey tools/check_verification_manifest.hey
+    make docs-smoke docs-layout-smoke source-zip-smoke
+    test -z "$(git status --short)"
+    ```
+  COMMANDS
+end
+
+private fn source_zip_prepare_env(root)
+  let source_cache = Files.join(root, 'build/source-zip-cache')
+  for cache_dir in [
+    source_cache, Files.join(source_cache, 'parser'), Files.join(source_cache, 'run'),
+    Files.join(source_cache, 'source-index'), Files.join(source_cache, 'runtime-objects')
+  ]
+    let cache_ready = Files.ensure_dir(cache_dir)
+    if !cache_ready.ok
+      fail 'hey-zip-source: could not prepare isolated cache directory: ' + cache_dir
+    end
+  end
+  return {
+    HEY_ROOT: root,
+    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
+    HEY_COMPILER_BUILD_DIR: Files.join(root, 'build'),
+    HEY_CACHE_HOME: source_cache,
+    HEY_PARSER_CACHE_DIR: Files.join(source_cache, 'parser'),
+    HEY_RUN_CACHE_DIR: Files.join(source_cache, 'run'),
+    HEY_SOURCE_INDEX_CACHE_DIR: Files.join(source_cache, 'source-index'),
+    HEY_RUNTIME_OBJECT_CACHE_DIR: Files.join(source_cache, 'runtime-objects')
+  }
+end
+
+program
+  let args = Cli.args()
+  let root = source_zip_root()
+  if Cli.flag?(args, 'help') or Cli.flag?(args, 'h') or Cli.command(args, '') == 'help'
+    print source_zip_help()
+    return
+  end
+  if Cli.flag?(args, 'version')
+    says Version.current()
+    return
+  end
+  if Cli.flag?(args, 'docs')
+    print source_zip_docs()
+    return
+  end
+  if Cli.missing_value?(args, 'out')
+    fail 'hey-zip-source: --out requires a path'
+  end
+  let home = Env.default('HOME', root)
+  let output = Files.join(home, 'Downloads/hey-lang-v' + Version.current() + '.zip')
+  if Cli.flag?(args, 'desktop')
+    set output = Files.join(home, 'Desktop/hey-lang-v' + Version.current() + '.zip')
+  end
+  if Cli.flag?(args, 'downloads')
+    set output = Files.join(home, 'Downloads/hey-lang-v' + Version.current() + '.zip')
+  end
+  set output = Cli.flag(args, 'out', output)
+  let source_env = source_zip_prepare_env(root)
+  let _canonical_checked = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'test/regression_canonical_camelcase_modules.sh')]), 'canonical module audit')
+  let _archive_written = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_source_archive.hey'), output]), 'source archive')
+  let validation_dir = output + '.validation'
+  let _validation_cleaned = Files.remove_tree(validation_dir)
+  let _archive_validated = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/hey'), Files.join(root, 'tools/check_source_archive.hey'), output, validation_dir]), 'source archive validation')
+  let _validation_removed = Files.remove_tree(validation_dir)
+  print <<~INTRO
+    wrote #{output}
+
+    MANDATORY LLM HANDOFF: use the copy/paste commands below to run libexec/hey-apply-source-zip from this exact candidate archive. Never use an unzip-only handoff or derive deletions from an unreadable manifest.
+
+    Install/apply commands:
+
+    cd "$HOME/dev/hey-lang"
+
+  INTRO
+  let _handoff_emitted = source_zip_emit_dynamic_removals(output)
+  let _verification_emitted = source_zip_emit_verification_commands()
+end

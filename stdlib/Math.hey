@@ -1,0 +1,336 @@
+# Real-valued binary64 mathematics using ordinary Hey arithmetic. Arguments must
+# be finite numbers; invalid real domains and overflow fail, underflow returns 0.
+# Results are Float, including floor. These approximations are not a promise of
+# correctly rounded libm results. No compiler or native-extension builtin is used.
+
+private extern fn math_fail_arithmetic(message) = hey_llvm_fail_arithmetic_value(boxed) -> boxed
+
+private fn math_fail(msg)
+  let _ = math_fail_arithmetic(msg)
+  return 0.0
+end
+
+private fn math_finite_number(value)
+  if type(value) != 'integer' and type(value) != 'float'
+    return math_fail('Math.number expects a number')
+  end
+  let number = to_f(value)
+  if number - number != 0.0
+    return math_fail('Math.number expects a finite number')
+  end
+  return number
+end
+
+private fn math_floor_finite(value)
+  if value == 0.0
+    return value
+  end
+  # Every binary64 with this magnitude is already integral. In particular, never
+  # cast a huge finite Float to a machine integer (which would be undefined).
+  if value >= 4503599627370496.0 or value <= -4503599627370496.0
+    return value
+  end
+  let truncated = to_f(to_i(value))
+  if truncated > value
+    return truncated - 1.0
+  end
+  return truncated
+end
+
+private fn math_exp_parts_finite(high, low)
+  let value = high + low
+  if value > 709.782712893384
+    let _ = math_fail('Math.exp overflow')
+    return 0.0
+  end
+  if value < -745.1332191019411
+    return 0.0
+  end
+  let quotient = value / 0.6931471805599453
+  let exponent = to_i(quotient + 0.5)
+  if quotient < 0.0
+    set exponent = to_i(quotient - 0.5)
+  end
+  # Split ln(2) avoids losing the reduced argument when |exponent| is large.
+  let k = to_f(exponent)
+  let reduced = (high - k * 0.6931471803691238) + (low - k * 0.000000000190821493)
+  let total = 1.0
+  let term = 1.0
+  let index = 1
+  while index <= 16
+    set term = term * reduced / to_f(index)
+    set total = total + term
+    set index = index + 1
+  end
+  # Each scaling factor is exact. Scaling the result rather than constructing
+  # 2^k separately also admits exponent 1024 and gradual subnormal underflow.
+  while exponent > 0
+    set total = total * 2.0
+    set exponent = exponent - 1
+  end
+  while exponent < 0
+    set total = total * 0.5
+    set exponent = exponent + 1
+  end
+  if total - total != 0.0
+    let _ = math_fail('Math.exp overflow')
+    return 0.0
+  end
+  return total
+end
+
+private fn math_exp_finite(value)
+  return math_exp_parts_finite(value, 0.0)
+end
+
+private fn math_log_parts_positive(value)
+  let mantissa = value
+  let exponent = 0
+  while mantissa > 1.4142135623730951
+    set mantissa = mantissa * 0.5
+    set exponent = exponent + 1
+  end
+  while mantissa < 0.7071067811865476
+    set mantissa = mantissa * 2.0
+    set exponent = exponent - 1
+  end
+  # log(m) = 2 atanh((m-1)/(m+1)); here |z| <= 0.171573. Eleven
+  # odd terms leave a real-arithmetic remainder below 3e-19.
+  let z = (mantissa - 1.0) / (mantissa + 1.0)
+  let square = z * z
+  let term = z
+  let total = z
+  let denominator = 3
+  while denominator <= 21
+    set term = term * square
+    set total = total + term / to_f(denominator)
+    set denominator = denominator + 2
+  end
+  let k = to_f(exponent)
+  return [k * 0.6931471803691238, 2.0 * total + k * 0.000000000190821493]
+end
+
+private fn math_log_positive(value)
+  let parts = math_log_parts_positive(value)
+  return to_f(parts[0]) + to_f(parts[1])
+end
+
+private fn math_integer_power(base, exponent)
+  let remaining = exponent
+  let factor = base
+  if remaining < 0.0
+    set factor = 1.0 / factor
+    # Multiplication by -1 is exact for finite binary64, including signed zero.
+    set remaining = remaining * -1.0
+  end
+  if factor - factor != 0.0
+    let _ = math_fail('Math.pow overflow')
+    return 0.0
+  end
+  let result = 1.0
+  # A Float counter avoids narrowing very large integral exponents to i64.
+  # Above 2^53 every representable binary64 integer is even.
+  while remaining > 0.0
+    let half = math_floor_finite(remaining / 2.0)
+    if remaining - half * 2.0 != 0.0
+      set result = result * factor
+      if result - result != 0.0
+        let _ = math_fail('Math.pow overflow')
+    return 0.0
+      end
+    end
+    set remaining = half
+    if remaining > 0.0
+      set factor = factor * factor
+      if factor - factor != 0.0
+        let _ = math_fail('Math.pow overflow')
+    return 0.0
+      end
+    end
+  end
+  return result
+end
+
+private fn math_int64_power(base, exponent)
+  let remaining = exponent
+  let factor = base
+  if remaining < 0
+    set factor = 1.0 / factor
+  end
+  if factor - factor != 0.0
+    let _ = math_fail('Math.pow overflow')
+    return 0.0
+  end
+  let result = 1.0
+  # Keep signed integer division/remainder: negating INT64_MIN would overflow,
+  # and converting an odd i64 above 2^53 to Float would discard its parity.
+  while remaining != 0
+    if remaining % 2 != 0
+      set result = result * factor
+      if result - result != 0.0
+        let _ = math_fail('Math.pow overflow')
+    return 0.0
+      end
+    end
+    set remaining = remaining / 2
+    if remaining != 0
+      set factor = factor * factor
+      if factor - factor != 0.0
+        let _ = math_fail('Math.pow overflow')
+    return 0.0
+      end
+    end
+  end
+  return result
+end
+
+private fn math_odd_integral?(power, exponent, integral)
+  if !integral
+    return false
+  end
+  if type(power) == 'integer'
+    return to_i(power) % 2 != 0
+  end
+  return exponent - math_floor_finite(exponent / 2.0) * 2.0 != 0.0
+end
+
+private fn math_exact_integral_power(base, power, exponent)
+  if type(power) == 'integer'
+    return math_int64_power(base, to_i(power))
+  end
+  return math_integer_power(base, exponent)
+end
+
+private fn math_pow_large(base, power, exponent, integral, odd)
+  let magnitude = base
+  if base < 0.0
+    set magnitude = base * -1.0
+  end
+  # Multiplying y*log(x) rounds near the overflow boundary: for example
+  # log(2)*1024 rounds down to the finite exp boundary. Check integral powers
+  # there with the independent product path before using the approximation.
+  if integral and exponent * math_log_positive(magnitude) > 700.0
+    let checked = math_exact_integral_power(magnitude, power, exponent)
+    if checked - checked != 0.0
+      let _ = math_fail('Math.pow overflow')
+    return 0.0
+    end
+  end
+  let result = math_real_power(magnitude, exponent)
+  if base < 0.0 and odd
+    return result * -1.0
+  end
+  return result
+end
+
+private fn math_real_power(base, exponent)
+  # Retain the logarithm's decomposition through range reduction; rounding the
+  # complete log before multiplying amplified error in e.g. pow(7, 364).
+  let parts = math_log_parts_positive(base)
+  let high = exponent * to_f(parts[0])
+  let low = exponent * to_f(parts[1])
+  let product = high + low
+  if product - product != 0.0
+    if exponent < 0.0 and base > 1.0
+      return 0.0
+    end
+    if exponent > 0.0 and base < 1.0
+      return 0.0
+    end
+    let _ = math_fail('Math.pow overflow')
+    return 0.0
+  end
+  return math_exp_parts_finite(high, low)
+end
+
+module Math
+  exposes sqrt, exp, log, pow, floor forms: [:qualified, :dotted]
+  fn sqrt(value)
+    let number = math_finite_number(value)
+    if number < 0.0
+      return math_fail('Math.sqrt domain requires a nonnegative number')
+    end
+    if number == 0.0
+      return number
+    end
+    let mantissa = number
+    let scale = 1.0
+    while mantissa >= 4.0
+      set mantissa = mantissa * 0.25
+      set scale = scale * 2.0
+    end
+    while mantissa < 1.0
+      set mantissa = mantissa * 4.0
+      set scale = scale * 0.5
+    end
+    let root = (mantissa + 1.0) * 0.5
+    let iteration = 0
+    while iteration < 8
+      set root = (root + mantissa / root) * 0.5
+      set iteration = iteration + 1
+    end
+    return root * scale
+  end
+
+  fn exp(value)
+    return math_exp_finite(math_finite_number(value))
+  end
+
+  fn log(value)
+    let number = math_finite_number(value)
+    if number <= 0.0
+      return math_fail('Math.log domain requires a positive number')
+    end
+    return math_log_positive(number)
+  end
+
+  # Repeated squaring accumulates error proportional to a large exponent,
+  # notably near base 1. Use log/exp for magnitudes above 64; keep exact integer
+  # parity independent of the Float exponent used by that approximation.
+  fn pow(value, power)
+    let base = math_finite_number(value)
+    let exponent = math_finite_number(power)
+    if exponent == 0.0
+      return 1.0
+    end
+    if base == 0.0
+      if exponent < 0.0
+        return math_fail('Math.pow domain excludes zero to a negative power')
+      end
+      return 0.0
+    end
+    if exponent == 1.0
+      return base
+    end
+    if exponent == -1.0
+      let reciprocal = 1.0 / base
+      if reciprocal - reciprocal != 0.0
+        let _ = math_fail('Math.pow overflow')
+    return 0.0
+      end
+      return reciprocal
+    end
+    let integral = type(power) == 'integer' or exponent == math_floor_finite(exponent)
+    if base < 0.0 and !integral
+      return math_fail('Math.pow domain excludes a negative base with fractional power')
+    end
+    if base == 1.0
+      return 1.0
+    end
+    let odd = math_odd_integral?(power, exponent, integral)
+    if base == -1.0
+      if odd
+        return -1.0
+      end
+      return 1.0
+    end
+    if integral and exponent <= 64.0 and exponent >= -64.0
+      return math_exact_integral_power(base, power, exponent)
+    end
+    return math_pow_large(base, power, exponent, integral, odd)
+  end
+
+  fn floor(value)
+    return math_floor_finite(math_finite_number(value))
+  end
+end

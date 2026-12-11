@@ -1,0 +1,61 @@
+spec 'With no size given, Jobs and worker pools scale on queue latency from one worker'
+  expect stdout "true\n1\ntrue\ntrue\ntrue\n24\ntrue\ntrue\n1\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Cost'
+
+worker DefaultSlow(message)
+  sleep 20
+  return message
+end
+
+worker PoolSlow(message)
+  sleep 20
+  send message, 1
+end
+
+actor Tally(expected)
+  state seen = 0
+  receive one
+  set seen = seen + one
+  if seen == expected
+    exit
+  end
+end
+
+program
+  let job = Jobs.define('ScalesByDefault', DefaultSlow)
+  let fresh = job.status().pool
+  says fresh.adaptive
+  says fresh.min_workers
+  says fresh.max_workers >= 1
+  # The automatic trigger is 100 times the Job's own item cost.
+  says fresh.latency_target_ns == 100 * Cost.job_item_ns()
+  let receipts = []
+  for i in 1..24
+    set receipts = [...receipts, job.enqueue(i)]
+  end
+  let done = 0
+  for receipt in receipts
+    if Jobs.result(job, receipt, 10_000).ok
+      set done = done + 1
+    end
+  end
+  says fresh.max_workers == 1 or job.status().pool.peak_workers > 1
+  says done
+  job.stop()
+
+  let tally = spawn Tally(24)
+  let pool = workers(PoolSlow, capacity: 64)
+  let started = pool.status()
+  says started.adaptive
+  says started.latency_target_ns == 100 * Cost.pool_item_ns()
+  says started.min_workers
+  for i in 1..24
+    let accepted = pool.enqueue(tally)
+  end
+  join tally
+  says started.max_workers == 1 or pool.status().peak_workers > 1
+  pool.stop()
+end

@@ -1,0 +1,17 @@
+# Inference: a binding initialised to nil and set to a record later in a loop is a Value (the join of its
+# assignments). A field read guarded by `owner == nil or ...` comes before the set in the walk, so the read is
+# what first meets the binding; it must widen it like the set does, not refuse.
+fn latest(definitions, limit)
+  let owner = nil
+  for d in definitions
+    if d.order < limit and (owner == nil or d.order > owner.order)
+      set owner = d
+    end
+  end
+  return owner
+end
+
+program
+  let found = latest([{order: 1, name: 'a'}, {order: 3, name: 'b'}, {order: 9, name: 'c'}], 5)
+  says found.name
+end

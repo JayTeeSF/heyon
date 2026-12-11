@@ -1,0 +1,802 @@
+import 'stdlib:Text'
+
+# Immutable collection batteries with eager higher-order operations; worker-backed stream pipelines keep the receiver names .map and .filter.
+
+fn collections_index_of_value(items, needle)
+  let i = 0
+  while i < len(items)
+    if items[i] == needle
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+# Measured interpreted-lane costs that decide how every fold below is written, do not "tidy" them back: `for item in items` deep-clones the array once per iteration (647,204 clones at n=800 versus 8,019 for `while i < count` with `items[i]`; `for x in Ranges.until(a, b)` is exempt because a range clone is O(1)), and `set NAME = push(NAME, ...)` appends in place while `set out = [...out, item]` copies the whole array (3,209,602 versus 12,802 clones and 159.4 versus 0.81 MB at n=800) -- the push form is fragile and fires only for that exact local-name spelling.
+module Collections
+  exposes count forms: [:qualified]
+  exposes each, each_with_index, map, filter, reduce, reduce_until, find, any?, all?, first, last, index_of, includes?, includes, take, drop, min_int, without, max_int, map_values, filter_values, find_value, get_or forms: [:qualified, :dotted]
+  exposes reverse, uniq, uniq?, sum_ints, empty?, empty, flatten_once forms: [:qualified, :dotted, :property]
+  fn get_or(items, index, fallback = nil)
+    if type(items) == 'array'
+      if type(index) == 'integer' and index >= 0 and index < len(items)
+        return items[index]
+      end
+      return fallback
+    end
+    if type(items) == 'object'
+      if has?(items, index)
+        return items[index]
+      end
+      return fallback
+    end
+    if type(items) == 'bytes'
+      if type(index) == 'integer' and index >= 0 and index < len(items)
+        return items[index]
+      end
+      return fallback
+    end
+    return fallback
+  end
+
+  fn each(items, callable)
+    let count = len(items)
+    let index = 0
+    while index < count
+      let ignored = callable(items[index])
+      set index = index + 1
+    end
+    return items
+  end
+
+  fn each_with_index(items, callable)
+    let count = len(items)
+    let index = 0
+    while index < count
+      let ignored = callable(items[index], index)
+      set index = index + 1
+    end
+    return items
+  end
+
+  fn map(items, transform)
+    let out = []
+    let count = len(items)
+    let index = 0
+    while index < count
+      set out = push(out, transform(items[index]))
+      set index = index + 1
+    end
+    return out
+  end
+
+  fn filter(items, predicate)
+    let out = []
+    let count = len(items)
+    let index = 0
+    while index < count
+      let item = items[index]
+      if predicate(item)
+        set out = push(out, item)
+      end
+      set index = index + 1
+    end
+    return out
+  end
+
+  fn reduce(items, initial, reducer)
+    let accumulator = initial
+    let count = len(items)
+    let index = 0
+    while index < count
+      set accumulator = reducer(accumulator, items[index])
+      set index = index + 1
+    end
+    return accumulator
+  end
+
+  # `reduce` that stops the moment `finished?(accumulator)` is true: a parked reducer still deep-clones its accumulator for every remaining item (env_lookup_clone), which is what made tokenization cubic; stopping early removes that factor and changes no result.
+  fn reduce_until(items, initial, reducer, is_finished)
+    let accumulator = initial
+    let count = len(items)
+    let index = 0
+    while index < count
+      if is_finished(accumulator)
+        return accumulator
+      end
+      set accumulator = reducer(accumulator, items[index])
+      set index = index + 1
+    end
+    return accumulator
+  end
+
+  fn find(items, predicate, fallback)
+    let count = len(items)
+    let index = 0
+    while index < count
+      let item = items[index]
+      if predicate(item)
+        return item
+      end
+      set index = index + 1
+    end
+    return fallback
+  end
+
+  fn any?(items, predicate)
+    let count = len(items)
+    let index = 0
+    while index < count
+      if predicate(items[index])
+        return true
+      end
+      set index = index + 1
+    end
+    return false
+  end
+
+  fn all?(items, predicate)
+    let count = len(items)
+    let index = 0
+    while index < count
+      if !predicate(items[index])
+        return false
+      end
+      set index = index + 1
+    end
+    return true
+  end
+
+  fn first(items, fallback)
+    if len(items) == 0
+      return fallback
+    end
+    return items[0]
+  end
+
+  fn last(items, fallback)
+    let out = fallback
+    for item in items
+      set out = item
+    end
+    return out
+  end
+
+  fn index_of(items, needle)
+    return collections_index_of_value(items, needle)
+  end
+
+  fn includes?(items, needle)
+    return Collections.index_of(items, needle) >= 0
+  end
+
+  fn reverse(items)
+    let out = []
+    let i = len(items) - 1
+    while i >= 0
+      set out = push(out, items[i])
+      set i = i - 1
+    end
+    return out
+  end
+
+  fn take(items, count)
+    let out = []
+    let n = len(items)
+    let i = 0
+    while i < n
+      # Keep the existing comparison semantics (including fractional counts),
+      # but stop once the prefix is complete instead of traversing the suffix.
+      if !(i < count)
+        return out
+      end
+      set out = push(out, items[i])
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn drop(items, count)
+    let out = []
+    let n = len(items)
+    let i = 0
+    while i < n
+      if i >= count
+        set out = push(out, items[i])
+      end
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn uniq(items)
+    let out = []
+    for item in items
+      if !Collections.includes?(out, item)
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+
+  fn uniq?(items)
+    return Collections.uniq(items).length == items.length
+  end
+
+  fn sum_ints(items)
+    let total = 0
+    for item in items
+      set total = total + item
+    end
+    return total
+  end
+
+  fn min_int(items, fallback)
+    let best = fallback
+    let seen = false
+    for item in items
+      if !seen
+        set best = item
+        set seen = true
+      else
+        if item < best
+          set best = item
+        end
+      end
+    end
+    return best
+  end
+
+  fn empty?(items)
+    return len(items) == 0
+  end
+
+  fn count(items)
+    return len(items)
+  end
+
+  fn without(items, needle)
+    let out = []
+    for item in items
+      if item != needle
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+
+  fn flatten_once(items)
+    let out = []
+    for group in items
+      for item in group
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+
+  fn max_int(items, fallback)
+    let best = fallback
+    let seen = false
+    for item in items
+      if !seen
+        set best = item
+        set seen = true
+      else
+        if item > best
+          set best = item
+        end
+      end
+    end
+    return best
+  end
+
+  fn includes(items, needle)
+    return Collections.includes?(items, needle)
+  end
+
+  fn empty(items)
+    return Collections.empty?(items)
+  end
+
+  fn map_values(items, transform)
+    return Collections.map(items, transform)
+  end
+
+  fn filter_values(items, predicate)
+    return Collections.filter(items, predicate)
+  end
+
+  fn find_value(items, predicate, fallback)
+    return Collections.find(items, predicate, fallback)
+  end
+end
+
+module Collections
+  exposes range forms: [:qualified, :dotted]
+  exposes enumerate, compact forms: [:qualified, :dotted, :property]
+  fn range(start, stop)
+    let out = []
+    let i = start
+    while i < stop
+      set out = push(out, i)
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn enumerate(items)
+    let out = []
+    let i = 0
+    for item in items
+      set out = push(out, {index: i, value: item})
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn compact(items)
+    let out = []
+    for item in items
+      if item != nil
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+end
+
+
+module Collections
+  exposes partition_present forms: [:qualified, :dotted, :property]
+  fn partition_present(items)
+    let present = []
+    let missing = []
+    for item in items
+      if item == nil
+        set missing = push(missing, item)
+      else
+        set present = push(present, item)
+      end
+    end
+    return {kind: 'partition', present: present, missing: missing}
+  end
+end
+
+private fn collections_copy_lt_tail(cur, next_in, start, stop)
+  let next = next_in
+  let k = start
+  while k < stop
+    set next = push(next, cur[k])
+    set k = k + 1
+  end
+  return next
+end
+
+private fn collections_merge_lt_runs(cur, next_in, left, mid, right)
+  let next = next_in
+  let li = left
+  let ri = mid
+  while li < mid and ri < right
+    let lv = cur[li]
+    let rv = cur[ri]
+    if rv < lv
+      set next = push(next, rv)
+      set ri = ri + 1
+    else
+      set next = push(next, lv)
+      set li = li + 1
+    end
+  end
+  set next = collections_copy_lt_tail(cur, next, li, mid)
+  return collections_copy_lt_tail(cur, next, ri, right)
+end
+
+private fn collections_sort_lt_values(items)
+  let n = len(items)
+  if n == 0
+    return []
+  end
+  if n == 1
+    return [items[0]]
+  end
+  let cur = [...items]
+  let width = 1
+  while width < n
+    let next = []
+    let lo = 0
+    while lo < n
+      let mid = lo + width
+      if mid >= n
+        set next = collections_copy_lt_tail(cur, next, lo, n)
+      else
+        let hi = lo + width + width
+        if hi > n
+          set hi = n
+        end
+        set next = collections_merge_lt_runs(cur, next, lo, mid, hi)
+      end
+      set lo = lo + width + width
+    end
+    set cur = next
+    set width = width + width
+  end
+  return cur
+end
+
+module Collections
+  exposes zip, chunk forms: [:qualified, :dotted]
+  exposes sort_ints, sort_strings, frequencies forms: [:qualified, :dotted, :property]
+  fn sort_ints(items)
+    return collections_sort_lt_values(items)
+  end
+
+  fn sort_strings(items)
+    return collections_sort_lt_values(items)
+  end
+
+  fn zip(left, right)
+    let out = []
+    let i = 0
+    while i < len(left)
+      if i < len(right)
+        set out = push(out, [left[i], right[i]])
+      end
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn chunk(items, size)
+    let out = []
+    if size <= 0
+      return out
+    end
+    let current = []
+    for item in items
+      set current = push(current, item)
+      if len(current) == size
+        set out = push(out, current)
+        set current = []
+      end
+    end
+    if len(current) > 0
+      set out = push(out, current)
+    end
+    return out
+  end
+
+  fn frequencies(items)
+    let out = {}
+    for item in items
+      if has?(out, item)
+        set out = put(out, item, out[item] + 1)
+      else
+        set out = put(out, item, 1)
+      end
+    end
+    return out
+  end
+end
+
+module Collections
+  exposes pluck, index_by, group_by_key, count_by_key forms: [:qualified, :dotted]
+  fn pluck(records, key)
+    let out = []
+    for record in records
+      if has?(record, key)
+        set out = push(out, record[key])
+      else
+        set out = push(out, nil)
+      end
+    end
+    return out
+  end
+
+  fn index_by(records, key)
+    let out = {}
+    for record in records
+      if has?(record, key)
+        let entry_key = '' + record[key]
+        set out = put(out, entry_key, record)
+      end
+    end
+    return out
+  end
+
+  fn group_by_key(records, key)
+    let out = {}
+    for record in records
+      if has?(record, key)
+        let bucket = '' + record[key]
+        if has?(out, bucket)
+          let grp = out[bucket]
+          set out = put(out, bucket, [])
+          set out = put(out, bucket, push(grp, record))
+        else
+          set out = put(out, bucket, [record])
+        end
+      end
+    end
+    return out
+  end
+
+  fn count_by_key(records, key)
+    let groups = Collections.group_by_key(records, key)
+    let out = {}
+    for entry in entries(groups)
+      set out = put(out, entry[0], len(entry[1]))
+    end
+    return out
+  end
+end
+
+fn collections_merge_object_value(left, right)
+  let out = left
+  for entry in entries(right)
+    let key = entry[0]
+    let value = entry[1]
+    if has?(out, key) and type(out[key]) == 'object' and type(value) == 'object'
+      let sub = out[key]
+      set out = put(out, key, {})
+      set out = put(out, key, collections_merge_object_value(sub, value))
+    else
+      set out = put(out, key, value)
+    end
+  end
+  return out
+end
+
+module Collections
+  exposes window, dig, deep_merge forms: [:qualified, :dotted]
+  fn window(items, size)
+    let out = []
+    if size <= 0
+      return out
+    end
+    let n = len(items)
+    let i = 0
+    while i + size <= n
+      let win = []
+      let j = 0
+      while j < size
+        set win = push(win, items[i + j])
+        set j = j + 1
+      end
+      set out = push(out, win)
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn dig(value, path, fallback)
+    let current = value
+    for key in path
+      if type(current) != 'object'
+        return fallback
+      end
+      if !has?(current, key)
+        return fallback
+      end
+      set current = current[key]
+    end
+    return current
+  end
+
+  fn deep_merge(left, right)
+    return collections_merge_object_value(left, right)
+  end
+end
+
+private fn collections_compare_values(left, right)
+  if left == right
+    return 0
+  end
+
+  if left == nil
+    return -1
+  end
+  if right == nil
+    return 1
+  end
+
+  if type(left) == 'boolean' and type(right) == 'boolean'
+    if left
+      return 1
+    end
+    return -1
+  end
+
+  if left < right
+    return -1
+  end
+  return 1
+end
+
+private fn collections_merge_sorted(left, right, comparator)
+  let out = []
+  let left_index = 0
+  let right_index = 0
+
+  while left_index < len(left) and right_index < len(right)
+    if comparator(left[left_index], right[right_index]) <= 0
+      set out = push(out, left[left_index])
+      set left_index = left_index + 1
+    else
+      set out = push(out, right[right_index])
+      set right_index = right_index + 1
+    end
+  end
+
+  while left_index < len(left)
+    set out = push(out, left[left_index])
+    set left_index = left_index + 1
+  end
+
+  while right_index < len(right)
+    set out = push(out, right[right_index])
+    set right_index = right_index + 1
+  end
+
+  return out
+end
+
+# Recursion carries half-open ranges into the same immutable input. Slicing
+# each partition through take/drop rebuilt growing arrays before merging.
+# Preserve the original top-down split and left-before-right comparator order.
+private fn collections_sort_range_values(items, start, stop, comparator)
+  let count = stop - start
+  if count == 0
+    return []
+  end
+  if count == 1
+    return [items[start]]
+  end
+  let middle = start + count / 2
+  return collections_merge_sorted(
+    collections_sort_range_values(items, start, middle, comparator),
+    collections_sort_range_values(items, middle, stop, comparator),
+    comparator
+  )
+end
+
+private fn collections_sort_values(items, comparator)
+  if len(items) < 2
+    return items
+  end
+  return collections_sort_range_values(items, 0, len(items), comparator)
+end
+
+module Collections
+  exposes sort forms: [:qualified, :dotted, :property]
+  exposes compare, compare_desc, compare_chain forms: [:qualified, :dotted]
+  # Stable copy ordered by a two-argument comparator, ascending scalar order by default, or `order:`.
+  fn sort(items, comparator = nil, order: 0)
+    if order != 0
+      if comparator != nil
+        fail 'sort takes either a comparator or order:, not both'
+      end
+      return Collections.sort_order(items, order: order)
+    end
+    if comparator == nil
+      return Collections.sort_ascending(items)
+    end
+    return collections_sort_values(items, comparator)
+  end
+
+  # Ascending scalar comparison: nil sorts first, false before true, numbers and strings use their ordinary ordering.
+  fn compare(left, right)
+    return collections_compare_values(left, right)
+  end
+
+  fn compare_desc(left, right)
+    return collections_compare_values(right, left)
+  end
+
+  # Return the first non-zero comparison, or zero when all keys are equal.
+  fn compare_chain(comparisons)
+    for comparison in comparisons
+      if comparison != 0
+        return comparison
+      end
+    end
+    return 0
+  end
+end
+
+private fn collections_compare_keyed_ascending(left, right)
+  let comparison = collections_compare_values(left.key, right.key)
+  if comparison != 0
+    return comparison
+  end
+  return collections_compare_values(left.index, right.index)
+end
+
+private fn collections_compare_keyed_descending(left, right)
+  let comparison = collections_compare_values(right.key, left.key)
+  if comparison != 0
+    return comparison
+  end
+  return collections_compare_values(left.index, right.index)
+end
+
+private fn collections_sort_by_values(items, key_function, descending)
+  let decorated = []
+  let index = 0
+
+  for item in items
+    set decorated = push(decorated, {
+      key: key_function(item),
+      index: index,
+      value: item
+    })
+    set index = index + 1
+  end
+
+  let ordered = []
+  if descending
+    set ordered = collections_sort_values(decorated, collections_compare_keyed_descending)
+  else
+    set ordered = collections_sort_values(decorated, collections_compare_keyed_ascending)
+  end
+
+  let result = []
+  for entry in ordered
+    set result = push(result, entry.value)
+  end
+  return result
+end
+
+module Collections
+  exposes sort_ascending, sort_descending, sort_order, sort_by, sort_by_desc, sort_by_order forms: [:qualified, :dotted]
+  exposes natural_sort, natural_sort_desc forms: [:qualified, :dotted, :property]
+  # Stable ascending scalar sort; the target for property receiver `items.sort`.
+  fn sort_ascending(items)
+    return collections_sort_values(items, Collections.compare)
+  end
+
+  fn sort_descending(items)
+    return collections_sort_values(items, Collections.compare_desc)
+  end
+
+  fn sort_order(items, order:)
+    if order == 'descending'
+      return Collections.sort_descending(items)
+    end
+    if order == 'ascending'
+      return Collections.sort_ascending(items)
+    end
+    fail "sort order must be 'ascending' or 'descending'"
+  end
+
+  # Decorate-sort-undecorate: each key is calculated exactly once, equal keys preserve input order, and the result is a new immutable array.
+  fn sort_by(items, key_function, order: 0)
+    if order != 0
+      return Collections.sort_by_order(items, key_function, order: order)
+    end
+    return collections_sort_by_values(items, key_function, false)
+  end
+
+  fn sort_by_desc(items, key_function)
+    return collections_sort_by_values(items, key_function, true)
+  end
+
+  fn sort_by_order(items, key_function, order:)
+    if order == 'descending'
+      return Collections.sort_by_desc(items, key_function)
+    end
+    if order == 'ascending'
+      return Collections.sort_by(items, key_function)
+    end
+    fail "sort_by order must be 'ascending' or 'descending'"
+  end
+
+  fn natural_sort(items)
+    return collections_sort_values(items, Text.compare_naturally)
+  end
+
+  fn natural_sort_desc(items)
+    return collections_sort_values(items, Text.compare_naturally_desc)
+  end
+end

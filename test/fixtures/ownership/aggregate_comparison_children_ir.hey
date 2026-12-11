@@ -1,0 +1,37 @@
+# Comparisons written directly as aggregate children, not bound first. Each
+# child carries its own operand facts through HIR/MIR/LLVM. Promoted from
+# test/known_red/aggregate_comparison_child_carriers.hey.
+fn mixed_operands(count)
+  let i = 2
+  let ratio = 1.5
+  let flag = true
+  return [!(i < count), ratio <= count, flag == count]
+end
+
+fn size_of(items)
+  return len(items)
+end
+
+fn noisy(count)
+  says 'right side evaluated'
+  return count == 2
+end
+
+fn keyed(count, items)
+  let i = 2
+  let flag = true
+  return {'low': i < count, sized: size_of(items) > i, text: 'i < count', skipped: flag == false and noisy(count), taken: flag == true or noisy(count)}
+end
+
+fn nested(count, items)
+  let i = 2
+  let rows = [[i < count, count <= i], {inner: [size_of(items) == 3]}, ...items]
+  return rows
+end
+
+program
+  says to_json(mixed_operands(2))
+  says to_json(mixed_operands(3.5))
+  says to_json(keyed(3, ['x', 'y', 'z']))
+  says to_json(nested(2, ['tail']))
+end

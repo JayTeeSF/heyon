@@ -1,0 +1,53 @@
+hey-hir 0.1
+unit application
+source-sha256 a9abbb1837e00e7d5f70323127e09c7b80c34067778abc095dc5f84191e77616
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+actor quitter() @a0.0
+  actor.state count:Int = 0
+  actor.receive msg
+  store count:Int = count + 1
+  if Bool @cmp:Int:Int count == 1000
+    say String "quit after " + count
+    actor.exit
+  end
+end
+actor sender() @a0.15
+  actor.state sink:Value = nil
+  actor.receive msg
+  if Bool @cmp:Value:Nil sink == nil
+    store sink:Value = msg
+  else
+    local b1 i:Int = 0
+    while Bool @cmp:Int:Value i < msg
+      call @r390850138 send(sink, i)
+      store i:Int = i + 1
+    end
+    actor.exit
+  end
+end
+entry main() -> Int
+  local b2 sink:Actor = spawn actorref @a0.0 quitter
+  local b3 senders:Value = []
+  local b4 i:Int = 0
+  while Bool @cmp:Int:Int i < 8
+    local b5 s:Actor = spawn actorref @a0.15 sender
+    call @r390850138 send(s, sink)
+    store senders:Value = call @r124780509 @o2 push(senders, s)
+    store i:Int = i + 1
+  end
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < 8
+    local b6 s:Actor = senders[i]
+    call @r390850138 send(s, 5000)
+    store i:Int = i + 1
+  end
+  actor.join sink
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < 8
+    actor.join senders[i]
+    store i:Int = i + 1
+  end
+  say String "senders done"
+end

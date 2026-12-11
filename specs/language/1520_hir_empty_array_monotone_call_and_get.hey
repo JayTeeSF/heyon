@@ -1,0 +1,58 @@
+# Monotone HIR empty-array dataflow across direct calls, receiver calls, and
+# polymorphic array call instances keeps loop accumulators unboxed Int (i64).
+
+spec 'empty-array seeded calls and coupled array joins keep loop accumulators unboxed'
+  expect stdout "PASS: hir empty-array monotone calls and coupled joins\n"
+end
+
+module BucketOps
+  exposes pick forms: [:qualified, :dotted]
+  fn pick(a, idx)
+    return a[idx]
+  end
+end
+
+fn total_prefix(a, n)
+  let t = 0
+  let i = 0
+  while i < n
+    set t = t + a[i]
+    set i = i + 1
+  end
+  return t
+end
+
+fn run_coupled_empty_arrays()
+  let xs = []
+  let ys = []
+  let i = 0
+  while i < 8
+    set xs = push(xs, i + 1)
+    set ys = push(ys, xs.pick(0) + i)
+    set i = i + 1
+  end
+  let mixed = ['x', 99]
+  let _m = total_prefix([1, 2], 2)
+  if mixed.pick(0) != 'x'
+    fail 'mixed pick mismatch'
+  end
+  let acc = 0
+  let r = 0
+  while r < 16
+    let cur = xs
+    if r % 2 == 1
+      set cur = ys
+    end
+    set acc = acc + cur.pick(r % 8) + total_prefix(cur, 1 + (r % 4))
+    set r = r + 1
+  end
+  return acc
+end
+
+program
+  let ans = run_coupled_empty_arrays()
+  if ans == 0
+    fail 'unexpected zero coupled accumulator'
+  end
+  says 'PASS: hir empty-array monotone calls and coupled joins'
+end

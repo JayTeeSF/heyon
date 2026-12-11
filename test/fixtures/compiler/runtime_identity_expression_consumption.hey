@@ -1,0 +1,134 @@
+import 'stdlib:Time'
+import 'stdlib:Text'
+import 'stdlib:Files'
+import 'stdlib:Json'
+
+fn rounded_ratio(sum, count)
+  return div(sum + div(count, 2), count)
+end
+
+fn clock_value()
+  return Time.now_ns()
+end
+
+fn boxed_char(value, index)
+  let char = Text.slice(value, index, 1)
+  return char
+end
+
+fn nested_suffix(value)
+  return Files.join('root', 'prefix-' + Text.slice(value, 0, 2) + '-suffix')
+end
+
+fn framed_text(value, choose)
+  if choose
+    return value
+  end
+  return ''
+end
+
+fn slice_call_result(value)
+  return Text.slice(framed_text(value, true), 0, 2)
+end
+
+fn bool_count(value)
+  if value
+    return 1
+  end
+  return 0
+end
+
+fn compound_bool_argument(left, right)
+  let counted = bool_count(!left and !right)
+  return counted
+end
+
+fn branch_string(value, fallback)
+  if Text.starts_with?(value, '/')
+    return value
+  end
+  return Files.join(fallback, value)
+end
+
+fn trim_nested_slice(value)
+  return Text.trim(Text.slice(value, 1, len(value) - 2))
+end
+
+fn find_nested_slice(value, needle)
+  return Text.find(Text.slice(value, 1, len(value) - 1), needle)
+end
+
+fn splice_slices(value, dot)
+  let out = value
+  set out = Text.slice(out, 0, dot) + Text.slice(out, dot + 2, len(out) - dot - 2)
+  return out
+end
+
+fn mixed_value_text(random, pid, now)
+  let entropy = random
+  return entropy + ':' + pid + ':' + now
+end
+
+fn mixed_scalar_text()
+  let random = ''
+  let pid = '7'
+  let now = 9
+  return random + ':' + pid + ':' + now
+end
+
+fn joined_keys(value)
+  let out = ''
+  for key in keys(value)
+    set out = out + key
+  end
+  return out
+end
+
+fn rebuild_files(closure)
+  let files = {}
+  for path in keys(closure)
+    set files = put(files, path, {type: 'source', hash: closure[path]})
+  end
+  return files
+end
+
+fn str_key_record(value)
+  let files = {}
+  let canonical = 'p'
+  set files = put(files, canonical, {type: 'binary', hash: framed_text(value, true)})
+  return files
+end
+
+fn decode_runtime_file(path)
+  return Json.decode(Files.read_text(path))
+end
+
+fn joined_record_prefix(value)
+  return Files.join('cache', Text.slice(value['key'], 0, 2))
+end
+
+fn atomic_canonical_line(path, value)
+  return Files.write_atomic(path, Json.encode_canonical_line(value))
+end
+
+program
+  says rounded_ratio(9, 2)
+  says boxed_char('abc', 1)
+  says nested_suffix('abcd')
+  says slice_call_result('wxyz')
+  says compound_bool_argument(false, false)
+  says branch_string('leaf', 'root')
+  says trim_nested_slice(' abc ')
+  says find_nested_slice('xabc', 'b')
+  says splice_slices('ab..cd', 2)
+  says mixed_value_text('entropy', '7', 9)
+  says mixed_scalar_text()
+  says joined_keys({a: 1, b: 2})
+  let rebuilt = rebuild_files({a: 'x'})
+  says len(rebuilt)
+  let str_key_files = str_key_record('digest')
+  says len(str_key_files)
+  says len(decode_runtime_file('test/fixtures/compiler/runtime_identity_expression_consumption.json'))
+  says joined_record_prefix({key: 'abcd'})
+  says clock_value()
+end

@@ -1,0 +1,79 @@
+# Many actors sleep inside their turns at once, far more than there are
+# workers. A sleeping turn keeps its own locals and state, mail sent to a
+# sleeping actor waits and is handled in order after it wakes, and other
+# actors keep running while it sleeps.
+actor napper
+  state id = -1
+  state seen = 0
+  state sum = 0
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    if id < 0
+      set id = msg
+      let before = id * 3
+      sleep 20 + id % 7
+      if before != id * 3
+        send sink, -1000000
+      end
+    else
+      set seen = seen + 1
+      set sum = sum + msg
+      if seen == 10
+        send sink, id * 1000 + sum
+        exit
+      end
+    end
+  end
+end
+
+actor collector
+  state count = 0
+  state total = 0
+  state target = 0
+  receive msg
+  if target == 0
+    set target = msg
+  else
+    set count = count + 1
+    set total = total + msg
+    if count == target
+      says 'replies ' + count + ' total ' + total
+      exit
+    end
+  end
+end
+
+program
+  let n = 300
+  let sink = spawn collector
+  send sink, n
+  let nappers = []
+  let i = 0
+  while i < n
+    let a = spawn napper
+    send a, sink
+    send a, i
+    set nappers = push(nappers, a)
+    set i = i + 1
+  end
+  set i = 0
+  while i < n
+    let a = nappers[i]
+    let k = 1
+    while k <= 10
+      send a, k
+      set k = k + 1
+    end
+    set i = i + 1
+  end
+  join sink
+  set i = 0
+  while i < n
+    join nappers[i]
+    set i = i + 1
+  end
+  says 'done'
+end

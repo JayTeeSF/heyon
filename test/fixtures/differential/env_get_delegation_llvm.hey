@@ -1,0 +1,40 @@
+# `Env.get` AND THE BARE `env_get` IT DELEGATES TO ARE ONE OPERATION. Reduced from the real-app blocker
+# `let environment = Env.get("HEY_POSTGRES_LIBRARY")`: the emitter lowered `Env.default` -- which
+# stdlib/Env.hey defines AS a call to `Env.get` -- but not `Env.get` itself, nor the bare `env_get` under
+# it, because an `Env` member reaches the generic facade dispatch only via a hand-maintained allowlist that
+# `get` was never added to.
+import 'stdlib:Env'
+
+program
+  # (1) The blocker: a facade call with an interned literal name, in str position.
+  let absent = Env.get('HEY_GATE_DEFINITELY_ABSENT_VARIABLE')
+  says 'absent=[' + absent + ']'
+
+  # (2) The BARE builtin the facade delegates to, same shape. Both spellings must lower and agree.
+  let absent_bare = env_get('HEY_GATE_DEFINITELY_ABSENT_VARIABLE')
+  says 'absent_bare=[' + absent_bare + ']'
+
+  # (3) A NON-LITERAL name -- a str local. Native evaluates the name through its general string evaluator,
+  # so this must lower too; keying the arm on a literal would refuse here.
+  let key = 'HEY_GATE_DEFINITELY_ABSENT_VARIABLE'
+  let absent_var = Env.get(key)
+  says 'absent_var=[' + absent_var + ']'
+
+  # (4) A name built by a nested string expression, which only the general evaluator can lower.
+  let nested = Env.get('HEY_GATE_' + 'DEFINITELY_ABSENT_VARIABLE')
+  says 'nested=[' + nested + ']'
+
+  # (5) The enumerated sibling still lowers, and still falls back when the variable is absent -- without
+  # this row a repair that broke Env.default while fixing Env.get would pass.
+  let defaulted = Env.default('HEY_GATE_DEFINITELY_ABSENT_VARIABLE', 'fallback')
+  says 'defaulted=[' + defaulted + ']'
+
+  # (6) A variable that IS set: PATH is present in every environment this suite runs in, so a lowering
+  # that always answers the empty string is caught here rather than passing rows 1-4 by accident.
+  let path_len = len(Env.get('PATH'))
+  if path_len > 0
+    says 'path=nonempty'
+  else
+    says 'path=EMPTY'
+  end
+end

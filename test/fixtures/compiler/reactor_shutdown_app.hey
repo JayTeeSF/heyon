@@ -1,0 +1,43 @@
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor ReactorShutdownSink(expected)
+  state seen = 0
+  state held = []
+  receive message
+  if has?(message, 'retain')
+    set held = [...held, message.retain]
+  else
+    if !message.result.ok and message.result.code == 'cancelled'
+      set seen = seen + 1
+    end
+    if seen == expected
+      says seen
+      exit
+    end
+  end
+end
+
+program
+  let total = 80
+  if total < 1
+    fail 'reactor shutdown total must be positive'
+  end
+  let sink = spawn ReactorShutdownSink(total)
+  let retained = []
+  let index = 0
+  while index < total
+    let created = Pipes.create(256)
+    if !created.ok
+      fail 'reactor shutdown stress could not create a pipe'
+    end
+    set retained = [...retained, created.value.reader, created.value.writer]
+    let waiting = Io.select_async([created.value.reader], 60000, sink, index)
+    if !waiting.ok
+      fail 'reactor shutdown stress could not register an asynchronous wait'
+    end
+    set retained = [...retained, waiting.value.cancel_token]
+    set index = index + 1
+  end
+  send sink, {retain: retained}
+end

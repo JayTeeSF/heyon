@@ -1,0 +1,128 @@
+import 'stdlib:Dictionary'
+import 'stdlib:Queue'
+import 'stdlib:Set'
+
+# Persistent directed or undirected graph over equality-comparable vertices; adjacency uses Dictionary and Set.
+
+private fn graph_neighbors_or_empty(graph, vertex)
+  return Dictionary.get(graph.adjacency, vertex, Set.empty())
+end
+
+private fn graph_add_directed_edge(graph, from, to)
+  let with_from = Graph.add_vertex(Graph.add_vertex(graph, from), to)
+  let adj = with_from.adjacency
+  let clean = {...with_from, adjacency: {}}
+  let neighbors = Dictionary.get(adj, from, Set.empty())
+  set adj = Dictionary.put(adj, from, {})
+  let updated = Set.add(neighbors, to)
+  return {
+    ...clean,
+    adjacency: Dictionary.put(adj, from, updated)
+  }
+end
+
+private fn graph_breadth_first(graph, start)
+  let queue = Queue.enqueue(Queue.empty(), start)
+  let visited = Set.empty()
+  let order = []
+  while true
+    let removed = Queue.dequeue(queue, nil)
+    if !removed.found
+      return order
+    end
+    set queue = removed.queue
+    let vertex = removed.value
+    if !Set.includes?(visited, vertex)
+      set visited = Set.add(visited, vertex)
+      set order = push(order, vertex)
+      let neighbors = Set.to_array(graph_neighbors_or_empty(graph, vertex))
+      let i = 0
+      let n = len(neighbors)
+      while i < n
+        set queue = Queue.enqueue(queue, neighbors[i])
+        set i = i + 1
+      end
+    end
+  end
+  return order
+end
+
+module Graph
+  exposes empty, add_vertex, add_edge, includes_vertex?, includes_edge?, vertices, neighbors, breadth_first, reachable?, edges forms: [:qualified, :dotted]
+  fn empty(directed)
+    return {
+      kind: 'graph',
+      directed: directed,
+      vertices: Set.empty(),
+      adjacency: Dictionary.empty()
+    }
+  end
+
+  fn add_vertex(graph, vertex)
+    if Set.includes?(graph.vertices, vertex)
+      return graph
+    end
+    let verts = graph.vertices
+    let adj = graph.adjacency
+    let clean = {...graph, vertices: {}, adjacency: {}}
+    return {
+      ...clean,
+      vertices: Set.add(verts, vertex),
+      adjacency: Dictionary.put(adj, vertex, Set.empty())
+    }
+  end
+
+  fn add_edge(graph, from, to)
+    let forward = graph_add_directed_edge(graph, from, to)
+    if graph.directed
+      return forward
+    end
+    return graph_add_directed_edge(forward, to, from)
+  end
+
+  fn includes_vertex?(graph, vertex)
+    return Set.includes?(graph.vertices, vertex)
+  end
+
+  fn includes_edge?(graph, from, to)
+    return Set.includes?(graph_neighbors_or_empty(graph, from), to)
+  end
+
+  fn vertices(graph)
+    return Set.to_array(graph.vertices)
+  end
+
+  fn neighbors(graph, vertex)
+    return Set.to_array(graph_neighbors_or_empty(graph, vertex))
+  end
+
+  fn breadth_first(graph, start)
+    if !Graph.includes_vertex?(graph, start)
+      return []
+    end
+    return graph_breadth_first(graph, start)
+  end
+
+  fn reachable?(graph, start, target)
+    return Set.includes?(Set.from_array(Graph.breadth_first(graph, start)), target)
+  end
+
+  fn edges(graph)
+    let vertices = Graph.vertices(graph)
+    let out = []
+    let vi = 0
+    let vn = len(vertices)
+    while vi < vn
+      let from = vertices[vi]
+      let neighbors = Set.to_array(graph_neighbors_or_empty(graph, from))
+      let ni = 0
+      let nn = len(neighbors)
+      while ni < nn
+        set out = push(out, {from: from, to: neighbors[ni]})
+        set ni = ni + 1
+      end
+      set vi = vi + 1
+    end
+    return out
+  end
+end

@@ -1,0 +1,80 @@
+# P producers each send M messages to one collector (many senders, one mailbox).
+# Spawn arguments are passed as first messages so the shipping LLVM lane accepts it.
+# Usage: fanin P M
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+actor collector
+  state target = -1
+  state count = 0
+  receive msg
+  if target < 0
+    set target = msg
+  else
+    set count = count + 1
+    if count == target
+      exit
+    end
+  end
+end
+
+actor producer
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    let i = 0
+    while i < msg
+      send sink, i
+      set i = i + 1
+    end
+    exit
+  end
+end
+
+program
+  let args = Cli.args()
+  let p = 8
+  let m = 100000
+  if args.length > 0
+    set p = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set m = Text.parse_int(args[1])
+  end
+  let total = p * m
+  let sink = spawn collector
+  send sink, total
+  let producers = []
+  let i = 0
+  while i < p
+    let pr = spawn producer
+    send pr, sink
+    set producers = push(producers, pr)
+    set i = i + 1
+  end
+  let t0 = Time.now_ns()
+  set i = 0
+  while i < p
+    send producers[i], m
+    set i = i + 1
+  end
+  join sink
+  let t1 = Time.now_ns()
+  set i = 0
+  while i < p
+    join producers[i]
+    set i = i + 1
+  end
+  print <<~RECEIPT
+    bench=fanin
+    producers=#{p}
+    per_producer=#{m}
+    messages=#{total}
+    run_ms=#{div(t1 - t0, 1000000)}
+    messages_per_sec=#{div(total * 1000000000, t1 - t0 + 1)}
+  RECEIPT
+end

@@ -1,0 +1,23 @@
+spec 'nested boxed results preserve boolean payload and predicate identity'
+  expect stdout "PASS: nested boxed boolean results preserve public and canonical symbol identity\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let source = Files.read_text('test/fixtures/compiler/nested_boxed_boolean_result.hey')
+  if !Text.contains?(source, 'boxed_boolean.true?(boxed_boolean.wrap(true))')
+    fail 'boxed boolean fixture lost its nested true predicate chain'
+  end
+  if !Text.contains?(source, 'boxed_boolean.false?(boxed_boolean.wrap(false))')
+    fail 'boxed boolean fixture lost its nested false predicate chain'
+  end
+  let built = Process.run_argv(['./bin/hey', 'build', 'test/fixtures/compiler/nested_boxed_boolean_result.hey', '-o', 'build/spec-1011-nested-bool'])
+  let ran = Process.run_argv(['build/spec-1011-nested-bool'])
+  if !built.ok or !ran.ok or ran.stdout == ''
+    fail 'boxed boolean fixture failed to compile and execute'
+  end
+  says 'PASS: nested boxed boolean results preserve public and canonical symbol identity'
+end

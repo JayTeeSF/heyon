@@ -1,0 +1,27 @@
+# Reads of an Int element out of a BOXED array that MIR reads as i64.
+#
+# `grow` rebinds its parameter by push, so the parameter keeps the boxed representation (only a
+# self put admits the flat buffer ABI), while every caller passes an array of Ints, so `v` is i64
+# and the read lowers to the inline fast path (hey_llvm_inline_index_i64_read_lines). The caller's
+# array is unchanged by the callee's push.
+fn grow(xs, at)
+  set xs = push(xs, 7)
+  let i = 0
+  while i < at
+    set i = i + 1
+  end
+  let v = xs[i]
+  return v
+end
+program
+  let xs = []
+  let i = 0
+  while i < 4
+    set xs = push(xs, i * 3)
+    set i = i + 1
+  end
+  says grow(xs, 0)
+  says grow(xs, 3)
+  says grow(xs, 4)
+  says xs[0] + xs[3]
+end

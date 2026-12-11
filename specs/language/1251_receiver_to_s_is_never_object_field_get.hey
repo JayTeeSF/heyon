@@ -1,0 +1,63 @@
+spec 'receiver sugar .to_s / .to_i on a non-object receiver never routes through the object-field get'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# The twin receiver-sugar allowlists (heyc_property_sugar_allowed / hey_property_sugar_allowed) must both list `to_s`/`to_i`, or the compiled lane falls through to get(receiver, "to_s"); a top-level binary operator keeps the sugar in source form, which is when the allowlist decides.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+program
+  let work = 'build/receiver-to-s-get'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let r0 = must('work directory prepared', ready.ok)
+
+  # The reporter's shape: a file-private helper beside a module block in an imported file, receiver chain inside a `%` expression.
+  let module_src = "private fn rotation_offset(card_id, count)\n  if count == 0\n    return 0\n  end\n  return card_id.to_s.length % count\nend\n\nmodule Rotation\n  fn offset(card_id, count)\n    return rotation_offset(card_id, count)\n  end\nend\n"
+  let staged_module = Files.write_atomic(work + '/rotation.hey', module_src)
+  let program_src = "import './rotation.hey'\n\nprogram\n  says Rotation.offset('card_1', 4)\nend\n"
+  let staged_program = Files.write_atomic(work + '/app.hey', program_src)
+  if !staged_module.ok or !staged_program.ok
+    fail 'could not stage the imported-module repro'
+  end
+
+  # 1. INTERPRETER -- always correct (6 % 4 == 2).
+  let interp = Process.run_argv(['./bin/hey', work + '/app.hey'])
+  let r1 = must('the interpreter prints 2', interp.ok and interp.stdout == "2\n")
+
+  # 2. NATIVE LANE -- was a RUNTIME misroute, now agrees with the interpreter.
+  let native = Process.run_argv(['./bin/hey', work + '/app.hey'])
+  let r2 = must('the native lane prints 2 (was: get string-key fast path)', native.ok and native.stdout == "2\n")
+  let r3 = must('the object-field get diagnostic is gone', !Text.contains?(native.stderr, 'get string-key fast path') and !Text.contains?(native.stdout, 'get string-key fast path'))
+
+  # The same chain outside any module, still under an operator: the module was incidental, the allowlist decided.
+  let bare = work + '/bare.hey'
+  let staged_bare = Files.write_atomic(bare, "program\n  let id = 'card_1'\n  says id.to_s.length % 4\nend\n")
+  let bare_i = Process.run_argv(['./bin/hey', bare])
+  let bare_n = Process.run_argv(['./bin/hey', bare])
+  let r4 = must('the module-free shape agrees across lanes', bare_i.ok and bare_n.ok and bare_i.stdout == "2\n" and bare_n.stdout == "2\n")
+
+  # The class, not the instance: `to_i` sat on the same missing allowlist line, so it is pinned beside `to_s`.
+  let toi = work + '/toi.hey'
+  let staged_toi = Files.write_atomic(toi, "program\n  let raw = '12'\n  says raw.to_i + 1\nend\n")
+  let toi_i = Process.run_argv(['./bin/hey', toi])
+  let toi_n = Process.run_argv(['./bin/hey', toi])
+  let r5 = must('.to_i on a string receiver agrees across lanes', toi_i.ok and toi_n.ok and toi_i.stdout == "13\n" and toi_n.stdout == "13\n")
+
+  # Receiver sugar owns the name in every lane; there is no object-field fallback for `to_s`.
+  let shadow = work + '/shadow.hey'
+  let staged_shadow = Files.write_atomic(shadow, "program\n  let n = 4\n  says n.to_s + '!'\nend\n")
+  let shadow_i = Process.run_argv(['./bin/hey', shadow])
+  let shadow_n = Process.run_argv(['./bin/hey', shadow])
+  let r6 = must('.to_s on a scalar receiver agrees across lanes', shadow_i.ok and shadow_n.ok and shadow_i.stdout == shadow_n.stdout and shadow_i.stdout == "4!\n")
+end

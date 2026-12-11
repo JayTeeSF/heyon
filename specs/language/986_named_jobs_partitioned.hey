@@ -1,0 +1,96 @@
+spec 'partitioned Jobs serialize one key while different partitions remain parallel'
+  expect stdout "1,2,3,4\ntrue\ntrue\ntrue\n1,2,3,4\ntrue\n1,1,1,1\nByAccount\n4\ntrue\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Time'
+
+fn ByAccount(message)
+  return message.account
+end
+
+worker PartitionedWork(message)
+  sleep message.delay_ms
+  return message.value
+end
+
+fn await_partitioned(job, receipts)
+  let values = []
+  for receipt in receipts
+    let outcome = Jobs.result(job, receipt, 2000)
+    if !outcome.ok
+      fail outcome.error
+    end
+    set values = [...values, outcome.value]
+  end
+  return values
+end
+
+program
+  let Serial = Jobs.define(
+    'SerialAccountWork',
+    PartitionedWork,
+    count: 4,
+    capacity: 16,
+    result_capacity: 16,
+    partition_by: ByAccount,
+    partitions: 4
+  )
+
+  let serial_started = Time.now_ns()
+  let serial_receipts = []
+  for value in [1, 2, 3, 4]
+    set serial_receipts = [...serial_receipts, Serial.enqueue({account: 'a', value: value, delay_ms: 40})]
+  end
+  let serial_values = await_partitioned(Serial, serial_receipts)
+  let serial_elapsed = Time.now_ns() - serial_started
+  says join(serial_values, ',')
+  says serial_receipts[0].partition == serial_receipts[3].partition
+  says Serial.status().partition_waits > 0
+  says Serial.stop()
+
+  let Parallel = Jobs.define(
+    'ParallelAccountWork',
+    PartitionedWork,
+    count: 4,
+    capacity: 16,
+    result_capacity: 16,
+    partition_by: ByAccount,
+    partitions: 4
+  )
+
+  let parallel_started = Time.now_ns()
+  let parallel_receipts = []
+  let value = 0
+  for account in ['a', 'b', 'c', 'd']
+    set value = value + 1
+    set parallel_receipts = [...parallel_receipts, Parallel.enqueue({account: account, value: value, delay_ms: 40})]
+  end
+  let parallel_values = await_partitioned(Parallel, parallel_receipts)
+  let parallel_elapsed = Time.now_ns() - parallel_started
+  let status = Parallel.status()
+  says join(parallel_values, ',')
+  says serial_elapsed > parallel_elapsed * 2
+  says join(status.partition_enqueued, ',')
+  says status.partition_by
+  says status.partition_count
+  let stopped = Parallel.stop()
+
+  let clock = Jobs.test_clock_set(0)
+  let AdaptivePartitioned = Jobs.define(
+    'AdaptivePartitioned',
+    PartitionedWork,
+    min_workers: 1,
+    max_workers: 2,
+    latency_target_ns: 1_000_000,
+    capacity: 8,
+    result_capacity: 8,
+    partition_by: ByAccount,
+    partitions: 4
+  )
+  let adaptive_receipt = AdaptivePartitioned.enqueue({account: 'adaptive', value: 9, delay_ms: 5})
+  let tick = Jobs.test_clock_advance(5)
+  says Jobs.result(AdaptivePartitioned, adaptive_receipt, 1000).value == 9
+  says AdaptivePartitioned.status().pool.adaptive
+  let adaptive_stopped = AdaptivePartitioned.stop()
+end

@@ -1,0 +1,33 @@
+# Independent contract fixture for the `call_with_nested_call_argument` construct.
+# Self-contained (NO imports -> every callee is in-unit). It exercises an in-unit
+# function `is_a?` called with a NESTED-CALL argument `slice(text, idx, 1)` -- a
+# str-returning builtin call with an arithmetic operand -- in BOTH positions that
+# share the call-argument lowerer:
+#   * CONDITION position:  if is_a?(slice(text, idx, 1))
+#   * SAY/boxed-payload:    says is_a?(slice("axy", 0, 1))
+# Both refused before the fix (the str-param slice arm hard-returned when the
+# boxed slice route declined a str data operand, instead of reusing str_expr_value's
+# @hey_llvm_slice_string path). The probes make the nested slice result the sole
+# discriminator: is_a? sees "a" (true) vs a non-"a" char (false). Mislower the
+# nested slice and every line flips. The interpreter is the oracle.
+
+fn is_a?(c)
+  if c == "a"
+    return true
+  end
+  return false
+end
+
+fn label(text, idx)
+  if is_a?(slice(text, idx, 1))
+    return "yes"
+  end
+  return "no"
+end
+
+program
+  says label("abc", 0)
+  says label("abc", 1)
+  says is_a?(slice("axy", 0, 1))
+  says is_a?(slice("zxy", 0, 1))
+end

@@ -1,0 +1,40 @@
+# A qualified actor resolves through the same namespace lookup as a qualified call: nearest module first inside
+# Outer, `::A` at the root, and the full slash path outside.
+module A
+  actor Echo(tag)
+    receive message
+    says 'A ' + tag + message
+  end
+end
+
+module Outer
+  module A
+    actor Echo(tag)
+      receive message
+      says 'Outer/A ' + tag + message
+    end
+  end
+
+  fn nearest()
+    let e = spawn A.Echo('n:')
+    send e, 'x'
+    stop e
+    join e
+  end
+
+  fn rooted()
+    let e = spawn ::A.Echo('r:')
+    send e, 'x'
+    stop e
+    join e
+  end
+end
+
+program
+  Outer.nearest()
+  Outer.rooted()
+  let p = spawn Outer/A.Echo('p:')
+  send p, 'x'
+  stop p
+  join p
+end

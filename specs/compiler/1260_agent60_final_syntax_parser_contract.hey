@@ -1,0 +1,139 @@
+spec 'candidate tokens produce generated final syntax nodes without changing parser authority'
+  expect stdout "PASS: Agent 60 final syntax parser contract\n"
+end
+
+import 'stdlib:HeySource'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxOperators.hey'
+
+private fn agent60_require(condition, message)
+  if !condition
+    fail message
+  end
+end
+
+program
+  let source = <<~'SOURCE'
+    module Demo
+      import 'stdlib:Collections' exposing: [map, reduce] forms: [:dotted]
+      fn compute(a, b)
+        let total = -a + b * 2 ** 3
+        return total
+      end
+      actor Counter(initial)
+        state count = initial
+        receive message
+        set count += 1
+        send self, message
+      end
+      program
+        let items = [1, 2, 3]
+        let view = items[0].name.to_s()
+        says "value #{view}"
+        let doc = <<~DOC
+          card #{view}
+        DOC
+        if view != nil
+          says view
+        else
+          warn 'none'
+        end
+        while view == '1'
+          set view = '2'
+        end
+        for item in items
+          print item
+        end
+      end
+    end
+  SOURCE
+
+  let source_file = make_source_text_file(7, 'agent60-demo.hey', source)
+  let tokens = read_source_file_into_tokens(source_file)
+  let tree = HeySyntaxTree.parse_tokens(tokens)
+
+  agent60_require(HeyFinalSyntaxNodes.kind(tree) == 'syntax_tree', 'expected syntax_tree root')
+  agent60_require(HeyFinalSyntaxNodes.token_count(tree) == len(tokens), 'tree must record consumed candidate-token count')
+  agent60_require(len(HeyFinalSyntaxNodes.diagnostics(tree)) == 0, 'valid source emitted parser diagnostics')
+  agent60_require(HeyFinalSyntaxNodes.span(tree).file_id == 7, 'tree lost source file identity')
+  agent60_require(HeyFinalSyntaxNodes.span(tree).line == 1, 'tree lost opening line')
+
+  let forms = HeyFinalSyntaxNodes.forms(tree)
+  agent60_require(len(forms) == 1, 'expected one module form')
+  let module_node = forms[0]
+  agent60_require(HeyFinalSyntaxNodes.kind(module_node) == 'module_decl', 'expected module declaration')
+  agent60_require(HeyFinalSyntaxNodes.module_name(module_node) == 'Demo', 'module name drifted')
+
+  let module_body = HeyFinalSyntaxNodes.body(module_node)
+  agent60_require(len(module_body) == 4, 'module body should contain import function actor and program')
+  let import_node = module_body[0]
+  agent60_require(HeyFinalSyntaxNodes.kind(import_node) == 'import_decl', 'expected import declaration')
+  agent60_require(len(HeyFinalSyntaxNodes.names(import_node)) == 2, 'import selectors were not preserved')
+  agent60_require(HeyFinalSyntaxNodes.names(import_node)[0] == 'map', 'first import selector drifted')
+  agent60_require(HeyFinalSyntaxNodes.names(import_node)[1] == 'reduce', 'second import selector drifted')
+  agent60_require(len(HeyFinalSyntaxNodes.import_forms(import_node)) == 1, 'import form narrowing was not preserved')
+  agent60_require(HeyFinalSyntaxNodes.import_forms(import_node)[0] == 'dotted', 'import dotted form drifted')
+
+  let function_node = module_body[1]
+  agent60_require(HeyFinalSyntaxNodes.kind(function_node) == 'function_decl', 'expected function declaration')
+  agent60_require(len(HeyFinalSyntaxNodes.parameters(function_node)) == 2, 'function parameter count drifted')
+  let function_body = HeyFinalSyntaxNodes.body(function_node)
+  let total_expr = HeyFinalSyntaxNodes.value(function_body[0])
+  agent60_require(HeyFinalSyntaxNodes.kind(total_expr) == 'infix_expr', 'addition root was not structural')
+  agent60_require(HeyFinalSyntaxNodes.operator(total_expr) == '+', 'addition root operator drifted')
+  agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.left(total_expr)) == 'prefix_expr', 'one MINUS token was not classified as prefix by context')
+  agent60_require(HeyFinalSyntaxNodes.operator(HeyFinalSyntaxNodes.left(total_expr)) == '-', 'prefix minus spelling drifted')
+  let product = HeyFinalSyntaxNodes.right(total_expr)
+  agent60_require(HeyFinalSyntaxNodes.operator(product) == '*', 'multiplication precedence drifted')
+  agent60_require(HeyFinalSyntaxNodes.operator(HeyFinalSyntaxNodes.right(product)) == '**', 'exponentiation precedence drifted')
+
+  let actor_node = module_body[2]
+  agent60_require(len(HeyFinalSyntaxNodes.body(actor_node)) == 1, 'actor initialization must contain only its state declaration')
+  let receive_region = HeyFinalSyntaxNodes.receive_region(actor_node)
+  agent60_require(HeyFinalSyntaxNodes.kind(receive_region) == 'receive_stmt', 'actor lost its receive region')
+  let actor_body = HeyFinalSyntaxNodes.body(receive_region)
+  let update_stmt = actor_body[0]
+  agent60_require(HeyFinalSyntaxNodes.kind(update_stmt) == 'expression_stmt', 'state update must remain an expression statement')
+  agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.expression(update_stmt)) == 'state_update_expr', 'state update form was not projected')
+
+  let program_node = module_body[3]
+  let program_body = HeyFinalSyntaxNodes.body(program_node)
+  let view_expr = HeyFinalSyntaxNodes.value(program_body[1])
+  agent60_require(HeyFinalSyntaxNodes.kind(view_expr) == 'receiver_call_expr', 'receiver chain did not end in receiver_call_expr')
+  agent60_require(HeyFinalSyntaxNodes.member(view_expr) == 'to_s', 'receiver-call member drifted')
+  agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.receiver(view_expr)) == 'member_expr', 'receiver chain lost member access')
+
+  let interpolation = HeyFinalSyntaxNodes.value(program_body[2])
+  agent60_require(HeyFinalSyntaxNodes.kind(interpolation) == 'interpolation_expr', 'interpolated string was not structural')
+  agent60_require(len(HeyFinalSyntaxNodes.segments(interpolation)) == 2, 'interpolated string segment count drifted')
+  let heredoc = HeyFinalSyntaxNodes.value(program_body[3])
+  agent60_require(HeyFinalSyntaxNodes.kind(heredoc) == 'interpolation_expr', 'interpolated heredoc was not structural')
+  agent60_require(HeyFinalSyntaxNodes.literal_kind(heredoc) == 'interpolated_heredoc', 'heredoc literal kind drifted')
+
+let grouped_call = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens('compute((1 + 2), {name: view, ...items})'))
+agent60_require(len(grouped_call.diagnostics) == 0, 'grouped call/object expression emitted diagnostics')
+agent60_require(HeyFinalSyntaxNodes.kind(grouped_call.node) == 'call_expr', 'direct call postfix was not structural')
+agent60_require(len(HeyFinalSyntaxNodes.arguments(grouped_call.node)) == 2, 'direct call argument count drifted')
+agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.arguments(grouped_call.node)[0]) == 'group_expr', 'grouping was not preserved structurally')
+let object_argument = HeyFinalSyntaxNodes.arguments(grouped_call.node)[1]
+agent60_require(HeyFinalSyntaxNodes.kind(object_argument) == 'object_expr', 'object literal was not structural')
+agent60_require(len(HeyFinalSyntaxNodes.entries(object_argument)) == 2, 'object entry/spread count drifted')
+agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.entries(object_argument)[0]) == 'object_entry', 'object key/value entry was not structural')
+agent60_require(HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.entries(object_argument)[1]) == 'spread_expr', 'object spread was not structural')
+let keyword_member_call = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens("result.stdout.includes?('ok')"))
+agent60_require(len(keyword_member_call.diagnostics) == 0, 'reserved-word member name emitted a parser diagnostic')
+agent60_require(HeyFinalSyntaxNodes.kind(keyword_member_call.node) == 'receiver_call_expr', 'reserved-word member chain lost its receiver call')
+agent60_require(HeyFinalSyntaxNodes.member(keyword_member_call.node) == 'includes?', 'reserved-word member chain lost its final selector')
+let keyword_member_receiver = HeyFinalSyntaxNodes.receiver(keyword_member_call.node)
+agent60_require(HeyFinalSyntaxNodes.kind(keyword_member_receiver) == 'member_expr', 'reserved-word member chain lost its member receiver')
+agent60_require(HeyFinalSyntaxNodes.member(keyword_member_receiver) == 'stdout', 'reserved-word token was not accepted as a member name')
+
+  agent60_require(HeyFinalSyntaxOperators.has_form?('-', 'prefix'), 'minus prefix form missing')
+  agent60_require(HeyFinalSyntaxOperators.has_form?('-', 'infix'), 'minus infix form missing')
+  agent60_require(HeyFinalSyntaxOperators.read_precedence('*') > HeyFinalSyntaxOperators.read_precedence('+'), 'operator projection precedence drifted')
+  agent60_require(HeyFinalSyntaxOperators.read_associativity('**') == 'right', 'exponentiation associativity drifted')
+
+  says 'PASS: Agent 60 final syntax parser contract'
+end

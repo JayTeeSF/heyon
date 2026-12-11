@@ -1,0 +1,19 @@
+spec 'docs site rewrites markdown links to generated html pages'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Process'
+
+program
+  let src = 'build/docs-link-src'
+  let out = 'build/docs-link-spec'
+  let made = Process.run_argv(['mkdir', '-p', 'build/docs-link-src/docs'])
+  write src + '/docs/README.md', "# Hey docs\n\n[Quick start](developers/00-quick-start.md)\n"
+  write src + '/docs/developers/00-quick-start.md', "# Quick start\n"
+  let result = Docs.generate(['--source', src, '--out', out, '--theme', 'plain', '--no-cdn'])
+  let html = read(out + '/docs__index_doc.html')
+  says result['ok']
+  says find(html, '<a href="docs__developers__00-quick-start.html">Quick start</a>') >= 0
+  says find(html, '[Quick start](developers/00-quick-start.md)') < 0
+end

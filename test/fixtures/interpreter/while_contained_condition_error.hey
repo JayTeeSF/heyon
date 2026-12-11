@@ -1,0 +1,37 @@
+import 'stdlib:Web'
+
+module LoopFailure
+  fn condition_error?(n)
+    if n >= 0
+      fail 'contained while condition failure'
+    end
+    return true
+  end
+
+  fn handler(request)
+    let n = 0
+    while LoopFailure.condition_error?(n)
+      set n = n + 1
+    end
+    return Web.text('unreachable')
+  end
+
+  fn healthy(request)
+    return Web.text('healthy')
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/bad', LoopFailure.handler), Web.get('/ok', LoopFailure.healthy)])
+  let i = 0
+  while i < 256
+    let failed = Web.dispatch(routes, {method: 'GET', path: '/bad', query: {}, headers: {}, body: ''})
+    if failed.status != 500
+      fail 'contained while condition did not return 500'
+    end
+    set i = i + 1
+  end
+  let healthy = Web.dispatch(routes, {method: 'GET', path: '/ok', query: {}, headers: {}, body: ''})
+  says healthy.status
+  says healthy.body
+end

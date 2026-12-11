@@ -1,0 +1,128 @@
+import 'stdlib:Env'
+fn condition(value)
+  says value
+  return value
+end
+fn zero()
+  let running = false
+  while condition(running)
+    set running = false
+  end
+  return running
+end
+fn once()
+  let running = true
+  while condition(running)
+    set running = false
+  end
+  return running
+end
+fn many()
+  let first = true
+  let second = true
+  let running = true
+  while condition(running)
+    if first
+      set first = false
+    else
+      if second
+        set second = false
+      else
+        set running = false
+      end
+    end
+  end
+  return running
+end
+fn until_once()
+  let running = false
+  until condition(running)
+    set running = true
+  end
+  return running
+end
+fn early(flag)
+  while condition(flag)
+    return true
+  end
+  return false
+end
+fn nested(flag)
+  let outer = flag
+  while condition(outer)
+    let inner = flag
+    while condition(inner)
+      set inner = false
+    end
+    set outer = false
+  end
+  return outer
+end
+fn quiet(value)
+  return value
+end
+fn body_says(flag)
+  let running = flag
+  while quiet(running)
+    says running
+    set running = false
+  end
+  return running
+end
+fn guarded()
+  let entered = false
+  let running = true
+  while quiet(running)
+    if entered
+      return false
+    end
+    set entered = true
+    set running = false
+  end
+  return true
+end
+fn quiet_many(flag)
+  let first = true
+  let second = true
+  let running = flag
+  while quiet(running)
+    if first
+      set first = false
+    else
+      if second
+        set second = false
+      else
+        set running = false
+      end
+    end
+  end
+  return running
+end
+# Fails on demand from a RUNTIME input: HEY_LOOP_INJECT_FAILURE_ON=true|false fails the call that sees that
+# condition value, so the real compiled callee fails inside the loop header at every optimisation level,
+# inlined or not (source-level fault; no IR or object edit -- coordinator ruling, Nov 6).
+fn condition_borrow(value, input)
+  let inject = Env.get('HEY_LOOP_INJECT_FAILURE_ON')
+  if inject == 'true' and value
+    fail 'loop condition failure'
+  end
+  if inject == 'false' and !value
+    fail 'loop condition failure'
+  end
+  return value
+end
+fn owned(flag, input)
+  let held = input
+  let running = flag
+  while condition_borrow(running, held)
+    set running = false
+  end
+  return held
+end
+fn owned_early(flag, input)
+  let held = input
+  while condition_borrow(flag, held)
+    return held
+  end
+  return held
+end

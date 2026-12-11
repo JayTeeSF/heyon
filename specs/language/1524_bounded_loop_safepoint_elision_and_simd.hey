@@ -1,0 +1,48 @@
+# Bounded pure-scalar loop safepoint elision (unlocking LLVM SIMD) and inline
+# monotonic @hey_safepoint_armed loop polling.
+
+spec 'bounded pure-scalar loops elide safepoints for SIMD while unbounded loops poll inline'
+  expect stdout "PASS: bounded scalar loop safepoint elision and inline poll\n"
+end
+
+fn simd_affine_sum()
+  let acc = 0
+  let i = 0
+  while i < 100000
+    set acc = acc + ((i ^ 21930) << 2)
+    set i = i + 1
+  end
+  return acc
+end
+
+fn bounded_lcg_sum()
+  let acc = 0
+  let x = 1
+  let i = 0
+  while i < 50000
+    set x = (x * 1103515245 + 12345) % 2147483648
+    set acc = acc + x
+    set i = i + 1
+  end
+  return acc % 1000000007
+end
+
+fn unbounded_poll_sum(raw_step)
+  let step = to_i(raw_step)
+  let cur = 0
+  while cur < 1000
+    set cur = cur + step
+  end
+  return cur
+end
+
+program
+  let s1 = simd_affine_sum()
+  let s2 = bounded_lcg_sum()
+  let dyn_box = [7, 'skip']
+  let s3 = unbounded_poll_sum(dyn_box[0])
+  if s1 != 20140395200 or s2 != 182803332 or s3 != 1001
+    fail 'unexpected B5 results: ' + to_s(s1) + ', ' + to_s(s2) + ', ' + to_s(s3)
+  end
+  says 'PASS: bounded scalar loop safepoint elision and inline poll'
+end

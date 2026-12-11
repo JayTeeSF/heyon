@@ -1,0 +1,22 @@
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  says 'worker: should never own an aliased socket'
+  exit
+end
+
+program
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let info = Result.value(lr)
+  let port = info['local_address']['port']
+  let sock = Result.value(Net.connect('127.0.0.1', port, {}))
+  let alias = sock
+  says 'created a second reference (alias) to the socket'
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)
+  join w
+  says 'UNREACHABLE: aliased move must be a hard error'
+end

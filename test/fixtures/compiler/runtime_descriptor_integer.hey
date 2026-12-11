@@ -1,0 +1,61 @@
+# Checked integer arithmetic and checked Value->Int extraction through runtime descriptors: i64 operands
+# whose result may leave i64 promote to a managed Int (add, subtract, multiply, divide, negate, shift);
+# Int ** Int promotes through the C-long power helper; a dynamic element read becomes an Int through a
+# checked extraction that fails or yields that integer, which keeps the counted tally loop on raw i64.
+import 'stdlib:Json'
+fn grow(n)
+  let seed = n + 9223372036854775805
+  let total = seed - 4611686018427387904
+  for i in 0..<n
+    set total = total + i * 4611686018427387904
+  end
+  return total
+end
+
+fn shrink(n)
+  let v = 0 - n
+  return v * 3
+end
+
+fn halve(n)
+  return n / 2
+end
+
+fn shifted(n)
+  return n << 62
+end
+
+fn power(n)
+  return n ** 40
+end
+
+fn negate_low(n)
+  let total = 0
+  for i in 0..<n
+    let low = i - 9223372036854775807 - 1
+    set total = -low
+  end
+  return total
+end
+
+fn tally(lengths, count)
+  let counts = [0, 0, 0]
+  let i = 0
+  while i < count
+    set counts = put(counts, lengths[i], counts[lengths[i]] + 1)
+    set i = i + 1
+  end
+  return counts
+end
+
+program
+  says grow(3)
+  says shrink(5)
+  says halve(9)
+  says shifted(3)
+  says power(3)
+  says negate_low(3)
+  says tally(Json.decode('[1, 1, 0, 2]'), 4)
+  let k = Json.decode('{"k": 7}')['k']
+  says k + 1
+end

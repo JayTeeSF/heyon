@@ -1,0 +1,39 @@
+spec 'partitioned Jobs quickstart'
+  expect stdout "alpha:1,alpha:2,beta:1\ntrue\n4\n"
+end
+
+import 'stdlib:Jobs'
+fn ByCustomer(message)
+  return message.customer
+end
+
+worker SendCustomerEvent(message)
+  sleep message.delay_ms
+  return message.customer + ':' + message.sequence
+end
+
+program
+  let Events = Jobs.define(
+    'CustomerEvents',
+    SendCustomerEvent,
+    count: 4,
+    capacity: 32,
+    result_capacity: 32,
+    partition_by: ByCustomer,
+    partitions: 4
+  )
+
+  let first = Events.enqueue({customer: 'alpha', sequence: 1, delay_ms: 20})
+  let second = Events.enqueue({customer: 'alpha', sequence: 2, delay_ms: 20})
+  let third = Events.enqueue({customer: 'beta', sequence: 1, delay_ms: 20})
+
+  let values = [
+    Jobs.result(Events, first, 1000).value,
+    Jobs.result(Events, second, 1000).value,
+    Jobs.result(Events, third, 1000).value
+  ]
+  says join(values, ',')
+  says first.partition == second.partition
+  says Events.status().partition_count
+  let stopped = Events.stop()
+end

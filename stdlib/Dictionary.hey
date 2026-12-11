@@ -1,0 +1,156 @@
+# Persistent dictionary keyed by any Hey-equality value; distinct from Hey objects, whose keys are strings.
+
+private fn dictionary_index_of(entries, key)
+  let i = 0
+  let n = len(entries)
+  while i < n
+    if entries[i].key == key
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+private fn dictionary_merge_entries(dictionary, entries)
+  let cur = dictionary
+  let i = 0
+  let n = len(entries)
+  while i < n
+    let entry = entries[i]
+    set cur = Dictionary.put(cur, entry.key, entry.value)
+    set i = i + 1
+  end
+  return cur
+end
+
+module Dictionary
+  exposes empty forms: [:qualified]
+  exposes from_entries, empty?, length, includes?, get, put, delete, keys, values, entries, map_values, reduce, each, merge forms: [:qualified, :dotted]
+  fn empty()
+    return {kind: 'dictionary', pairs_data: []}
+  end
+
+  fn from_entries(entries)
+    return dictionary_merge_entries(Dictionary.empty(), entries)
+  end
+
+  fn empty?(dictionary)
+    return len(dictionary.pairs_data) == 0
+  end
+
+  fn length(dictionary)
+    return len(dictionary.pairs_data)
+  end
+
+  fn includes?(dictionary, key)
+    return dictionary_index_of(dictionary.pairs_data, key) >= 0
+  end
+
+  fn get(dictionary, key, fallback)
+    let index = dictionary_index_of(dictionary.pairs_data, key)
+    if index < 0
+      return fallback
+    end
+    return dictionary.pairs_data[index].value
+  end
+
+  fn put(dictionary, key, value)
+    let index = dictionary_index_of(dictionary.pairs_data, key)
+    let entry = {key: key, value: value}
+    let pairs = dictionary.pairs_data
+    let clean = {...dictionary, pairs_data: []}
+    if index < 0
+      return {...clean, pairs_data: push(pairs, entry)}
+    end
+    return {...clean, pairs_data: put(pairs, index, entry)}
+  end
+
+  fn delete(dictionary, key)
+    let index = dictionary_index_of(dictionary.pairs_data, key)
+    if index < 0
+      return dictionary
+    end
+    let pairs = dictionary.pairs_data
+    let out = []
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      if i != index
+        set out = push(out, pairs[i])
+      end
+      set i = i + 1
+    end
+    return {...dictionary, pairs_data: out}
+  end
+
+  fn keys(dictionary)
+    let pairs = dictionary.pairs_data
+    let out = []
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      set out = push(out, pairs[i].key)
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn values(dictionary)
+    let pairs = dictionary.pairs_data
+    let out = []
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      set out = push(out, pairs[i].value)
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn entries(dictionary)
+    return dictionary.pairs_data
+  end
+
+  fn map_values(dictionary, transform)
+    let pairs = dictionary.pairs_data
+    let out = []
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      let entry = pairs[i]
+      set out = push(out, {key: entry.key, value: transform(entry.value, entry.key)})
+      set i = i + 1
+    end
+    return {...dictionary, pairs_data: out}
+  end
+
+  fn reduce(dictionary, initial, reducer)
+    let pairs = dictionary.pairs_data
+    let acc = initial
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      let entry = pairs[i]
+      set acc = reducer(acc, entry.value, entry.key)
+      set i = i + 1
+    end
+    return acc
+  end
+
+  fn each(dictionary, callable)
+    let pairs = dictionary.pairs_data
+    let i = 0
+    let n = len(pairs)
+    while i < n
+      let entry = pairs[i]
+      let ignored = callable(entry.value, entry.key)
+      set i = i + 1
+    end
+    return dictionary
+  end
+
+  fn merge(left, right)
+    return dictionary_merge_entries(left, right.pairs_data)
+  end
+end

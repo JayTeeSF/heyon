@@ -1,0 +1,144 @@
+# Persistent equality-based set over an array representation, implementable in ordinary Hey.
+
+private fn set_add_all(set, values)
+  let cur = set
+  let i = 0
+  let n = len(values)
+  while i < n
+    set cur = Set.add(cur, values[i])
+    set i = i + 1
+  end
+  return cur
+end
+
+module Set
+  exposes empty forms: [:qualified]
+  exposes from_array, empty?, length, includes?, add, delete, union, intersection, difference, map, reduce, each, to_array forms: [:qualified, :dotted]
+  fn empty()
+    return {kind: 'set', members: []}
+  end
+
+  fn from_array(values)
+    return set_add_all(Set.empty(), values)
+  end
+
+  fn empty?(set)
+    return len(set.members) == 0
+  end
+
+  fn length(set)
+    return len(set.members)
+  end
+
+  fn includes?(set, value)
+    let members = set.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      if members[i] == value
+        return true
+      end
+      set i = i + 1
+    end
+    return false
+  end
+
+  fn add(set, value)
+    if Set.includes?(set, value)
+      return set
+    end
+    let members = set.members
+    let clean = {...set, members: []}
+    return {...clean, members: push(members, value)}
+  end
+
+  fn delete(set, value)
+    if !Set.includes?(set, value)
+      return set
+    end
+    let members = set.members
+    let out = []
+    let i = 0
+    let n = len(members)
+    while i < n
+      if members[i] != value
+        set out = push(out, members[i])
+      end
+      set i = i + 1
+    end
+    return {...set, members: out}
+  end
+
+  fn union(left, right)
+    return set_add_all(left, right.members)
+  end
+
+  fn intersection(left, right)
+    let result = Set.empty()
+    let members = left.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      let item = members[i]
+      if Set.includes?(right, item)
+        set result = Set.add(result, item)
+      end
+      set i = i + 1
+    end
+    return result
+  end
+
+  fn difference(left, right)
+    let result = Set.empty()
+    let members = left.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      let item = members[i]
+      if !Set.includes?(right, item)
+        set result = Set.add(result, item)
+      end
+      set i = i + 1
+    end
+    return result
+  end
+
+  fn map(set, transform)
+    let mapped = Set.empty()
+    let members = set.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      set mapped = Set.add(mapped, transform(members[i]))
+      set i = i + 1
+    end
+    return mapped
+  end
+
+  fn reduce(set, initial, reducer)
+    let acc = initial
+    let members = set.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      set acc = reducer(acc, members[i])
+      set i = i + 1
+    end
+    return acc
+  end
+
+  fn each(set, callable)
+    let members = set.members
+    let i = 0
+    let n = len(members)
+    while i < n
+      let ignored = callable(members[i])
+      set i = i + 1
+    end
+    return set
+  end
+
+  fn to_array(set)
+    return set.members
+  end
+end

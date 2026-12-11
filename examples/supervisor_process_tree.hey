@@ -1,0 +1,40 @@
+spec 'supervisor process tree'
+  expect stdout "handled one\nhandled two\ntrue\ntrue\n5000\n2\ntrue\n"
+end
+
+actor once
+  receive msg
+  send msg.sink, msg.label
+  exit
+end
+
+actor handled_sink
+  receive msg
+  says 'handled ' + msg
+  exit
+end
+
+program
+  let sup = supervise once max 3
+
+  let first = spawn handled_sink
+  send sup, {label: 'one', sink: first}
+  join first
+  sleep 5
+
+  let second = spawn handled_sink
+  send sup, {label: 'two', sink: second}
+  join second
+  sleep 5
+
+  let info = actor_info(sup)
+  says info.supervisor
+  says info.child_pid > 0
+  says info.restart_window_ms
+  says info.restart_window_count
+
+  let tree = Process.tree()
+  says tree.actors.length > 0
+
+  stop sup
+end

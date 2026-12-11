@@ -1,0 +1,124 @@
+hey-mir 0.1
+language 0.99.606a
+unit application
+source sort-range-borrowed-operands.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+source-graph-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 0 0 merge_sorted merge_sorted
+link 0 1 sort_range sort_range
+link 0 2 compare compare
+link 0 3 revise revise
+link 0 4 consumed_later consumed_later
+link 0 5 pair pair
+link 0 6 alias_call alias_call
+link 0 7 second second
+targetsig 0 0 boxed|bbb
+targetsig 0 1 boxed|biib
+targetsig 0 2 i64|bb
+targetsig 0 3 boxed|bbb
+targetsig 0 4 boxed|bb
+targetsig 0 5 boxed|bb
+targetsig 0 6 boxed|bb
+targetsig 0 7 boxed|bb
+fn merge_sorted(left:boxed, right:boxed, comparator:callable) -> boxed @t0.0
+  block entry
+  binding b1 param left:boxed
+  binding b2 param right:boxed
+  binding b3 param comparator:callable
+  local b4 out:boxed = []
+  local b5 left_index:i64 = 0
+  local b6 right_index:i64 = 0
+  while bool @cmp:i64:i64 left_index < call @r912972556 len(left) and @cmp:i64:i64 right_index < call @r912972556 len(right)
+  if bool @cmp:boxed:i64 comparator(left[left_index], right[right_index]) <= 0
+  store out:boxed = [...out, left[left_index]]
+  store left_index:i64 = left_index + 1
+  else
+  store out:boxed = [...out, right[right_index]]
+  store right_index:i64 = right_index + 1
+  end
+  end
+  while bool @cmp:i64:i64 left_index < call @r912972556 len(left)
+  store out:boxed = [...out, left[left_index]]
+  store left_index:i64 = left_index + 1
+  end
+  while bool @cmp:i64:i64 right_index < call @r912972556 len(right)
+  store out:boxed = [...out, right[right_index]]
+  store right_index:i64 = right_index + 1
+  end
+  ret boxed out
+  end
+fn sort_range(items:boxed, start:i64, stop:i64, comparator:boxed) -> boxed @t0.1
+  block entry
+  binding b7 param items:boxed
+  binding b8 param start:i64
+  binding b9 param stop:i64
+  binding b10 param comparator:boxed
+  local b11 count:i64 = stop - start
+  if bool @cmp:i64:i64 count == 0
+  ret boxed []
+  end
+  if bool @cmp:i64:i64 count == 1
+  ret boxed [items[start]]
+  end
+  local b12 middle:i64 = start + count / 2
+  ret boxed call @t0.0 merge_sorted( call @t0.1 sort_range(items, start, middle, comparator), call @t0.1 sort_range(items, middle, stop, comparator), comparator )
+  end
+fn compare(a:boxed, b:boxed) -> i64 @t0.2
+  block entry
+  binding b13 param a:boxed
+  binding b14 param b:boxed
+  if bool @cmp:boxed:boxed a < b
+  ret i64 -1
+  end
+  if bool @cmp:boxed:boxed a > b
+  ret i64 1
+  end
+  ret i64 0
+  end
+fn revise(items:boxed, key:boxed, value:boxed) -> boxed @t0.3
+  block entry
+  binding b20 param items:boxed
+  binding b21 param key:boxed
+  binding b22 param value:boxed
+  ret boxed call @r1769118190 @o1 put(items, key, value)
+  end
+fn consumed_later(items:boxed, key:boxed) -> boxed @t0.4
+  block entry
+  binding b23 param items:boxed
+  binding b24 param key:boxed
+  ret boxed call @t0.5 pair(items, call @t0.3 revise(items, key, key))
+  end
+fn pair(first:boxed, second:boxed) -> boxed @t0.5
+  block entry
+  binding b25 param first:boxed
+  binding b26 param second:boxed
+  ret boxed [first, second]
+  end
+fn alias_call(items:boxed, key:boxed) -> boxed @t0.6
+  block entry
+  binding b27 param items:boxed
+  binding b28 param key:boxed
+  ret boxed call @t0.3 revise(items, key, items)
+  end
+fn second(key:boxed, items:boxed) -> boxed @t0.7
+  block entry
+  binding b29 param key:boxed
+  binding b30 param items:boxed
+  ret boxed call @r1769118190 @o1 put(items, key, key)
+  end
+entry main() -> i32
+  block entry
+  local b15 items:boxed = []
+  local b16 i:i64 = 0
+  while bool @cmp:i64:i64 i < 64
+  store items:boxed = [...items, (i * 37) % 64]
+  store i:i64 = i + 1
+  end
+  local b17 sorted:boxed = call @t0.1 sort_range(items, 0, call @r912972556 len(items), fnref @t0.2 compare)
+  say boxed sorted[0]
+  end

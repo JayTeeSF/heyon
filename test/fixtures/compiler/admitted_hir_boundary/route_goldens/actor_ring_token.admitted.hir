@@ -1,0 +1,53 @@
+hey-hir 0.1
+unit application
+source-sha256 c2ec4de9c7004faea4548673a3779fe23afc54912de4371d09dc65efb1be6dfc
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+actor ring_node() @a0.0
+  actor.state next:Value = nil
+  actor.state seen:Int = 0
+  actor.receive msg
+  if Bool @cmp:Value:Nil next == nil
+    store next:Value = msg
+  else
+    store seen:Int = seen + 1
+    if Bool @cmp:Value:Int msg == -1
+      call @r390850138 send(next, -1)
+      actor.exit
+    else
+      if Bool @cmp:Value:Int msg > 0
+        call @r390850138 send(next, msg - 1)
+      else
+        say String "token finished"
+        call @r390850138 send(next, -1)
+        actor.exit
+      end
+    end
+  end
+end
+entry main() -> Int
+  local b1 n:Int = 200
+  local b2 nodes:Value = []
+  local b3 i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    local b4 node:Actor = spawn actorref @a0.0 ring_node
+    store nodes:Value = call @r124780509 @o2 push(nodes, node)
+    store i:Int = i + 1
+  end
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    local b5 target:Actor = nodes[i]
+    local b6 following:Actor = nodes[(i + 1) % n]
+    call @r390850138 send(target, following)
+    store i:Int = i + 1
+  end
+  local b7 first:Actor = nodes[0]
+  call @r390850138 send(first, 20000)
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    actor.join nodes[i]
+    store i:Int = i + 1
+  end
+  say String "joined " + n
+end

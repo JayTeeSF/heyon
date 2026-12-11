@@ -1,0 +1,194 @@
+spec 'v614a Wire v2 CRC32C corruption rejection, TLS accept timeout, TLS-preserving reconnect, >64KiB chunk streaming, and concurrent Remote.call multiplexing'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Binary'
+import 'stdlib:Bytes'
+import 'stdlib:Crypto'
+import 'stdlib:DistNode'
+import 'stdlib:DistPeer'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Distributed'
+import 'stdlib:Env'
+import 'stdlib:Io'
+import 'stdlib:Net'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Workers'
+
+fn tls_cfg()
+  return {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+    ca_file: 'test/fixtures/tls/ca-cert.pem',
+    server_name: 'localhost',
+  }
+end
+
+fn test_crc32c_bitflip_rejected()
+  let ls = Result.value(DistTransport.listen('127.0.0.1', 0))
+  let port = ls.local_address.port
+  let cli = Result.value(Net.connect('127.0.0.1', port, {}))
+  let srv_sock = Result.value(DistTransport.accept_stream(ls.listener, 1000))
+  let srv_peer = DistTransport.wrap(srv_sock, {name: 'srv', host: '127.0.0.1', port: port, incarnation: 'inc'}, 16)
+
+  let raw = Result.value(DistTransport.encode_frame(DistTransport.frame_v2(0, DistTransport.ft_data(), DistTransport.chan_rpc(), 77, bytes('hello-wire-v2'))))
+  let prefix = slice(raw, 0, len(raw) - 1)
+  let flipped_last = (Binary.read_u8(raw, len(raw) - 1) ^ 1)
+  let corrupted = prefix + Binary.u8(flipped_last)
+  let _ = Io.write_all(cli, corrupted)
+  let got = DistTransport.recv_frame(srv_peer)
+  let _ = Io.close(cli)
+  let _ = DistTransport.close(srv_peer)
+  let _ = Io.close(ls.listener)
+  return Result.error?(got) and Result.code(got) == 'corrupt_frame'
+end
+
+fn test_half_open_tls_accept_timeout()
+  let ls = Result.value(DistTransport.establish_listen('tls', '127.0.0.1', 0, tls_cfg()))
+  let port = ls.local_address.port
+  let raw_tcp = Result.value(Net.connect('127.0.0.1', port, {}))
+  let acc = DistTransport.establish_accept('tls', ls.listener, 120, tls_cfg())
+  let _ = Io.close(raw_tcp)
+  let _ = Io.close(ls.listener)
+  return Result.error?(acc)
+end
+
+fn run_tls_reconnect_server(port_str)
+  let port = to_i(port_str)
+  let node_b = Node.start({name: 'srv-b', host: '127.0.0.1', listen_port: port, advertised_port: port, app: 'recon-app', build: 'v2'})
+  let ls = Result.value(DistTransport.establish_listen('tls', '127.0.0.1', port, tls_cfg()))
+  let s1 = Result.value(DistTransport.establish_accept('tls', ls.listener, 3000, tls_cfg()))
+  let p1 = Result.value(DistTransport.handshake_accept(s1, Node.id(node_b), Node.identity(node_b), 32))
+  let _ = DistTransport.close(p1)
+
+  let s2 = Result.value(DistTransport.establish_accept('tls', ls.listener, 3000, tls_cfg()))
+  let p2 = Result.value(DistTransport.handshake_accept(s2, Node.id(node_b), Node.identity(node_b), 32))
+  let got = Result.value(DistTransport.recv_frame(p2))
+  let _ = DistTransport.send_frame(got.peer, DistTransport.frame(DistTransport.ft_data(), 0, got.frame.payload))
+  let _ = DistTransport.close(got.peer)
+  let _ = Io.close(ls.listener)
+  return true
+end
+
+fn test_tls_reconnect_preserves_tls()
+  let probe = Result.value(DistTransport.listen('127.0.0.1', 0))
+  let port = probe.local_address.port
+  let _ = Io.close(probe.listener)
+
+  let spawned = Result.value(Process.spawn([Env.executable_path(), 'tls-srv', to_s(port)], {}))
+  sleep 80
+  let node_a = Node.start({name: 'cli-a', host: '127.0.0.1', app: 'recon-app', build: 'v2'})
+  let peer1 = nil
+  let tries = 0
+  while peer1 == nil and tries < 25
+    let r = DistTransport.connect_peer('tls', '127.0.0.1', port, tls_cfg(), Node.id(node_a), Node.identity(node_a), 32)
+    if Result.ok?(r)
+      set peer1 = Result.value(r)
+    else
+      sleep 40
+      set tries = tries + 1
+    end
+  end
+  sleep 80
+  let rec = Result.value(DistTransport.reconnect_peer(peer1, 6, 40))
+  let sent = Result.value(DistTransport.send_frame(rec, DistTransport.frame(DistTransport.ft_data(), 0, bytes('still-tls'))))
+  let echoed = Result.value(DistTransport.recv_frame(sent))
+  let _ = DistTransport.close(echoed.peer)
+  let _ = Process.wait(spawned.child, 3000)
+  return peer1.transport == 'tls' and rec.transport == 'tls' and text(echoed.frame.payload) == 'still-tls'
+end
+
+fn MultiplexCaller(item)
+  let target = Remote.pid(item.srv_node, 'echo_delay')
+  let res = Remote.call(item.link, target, {idx: item.idx, val: item.idx * 100}, 4000)
+  if Result.error?(res)
+    return -1
+  end
+  return Result.value(res).reply
+end
+
+fn echo_delay_handler(body)
+  let delay = (12 - body.idx) * 3
+  if delay > 0
+    sleep delay
+  end
+  return body.val + 7
+end
+
+fn big_echo_handler(body)
+  return {crc: Binary.crc32c(body.blob), size: len(body.blob), blob: body.blob}
+end
+
+fn test_multiplex_rpc_and_chunked_streaming()
+  let started = Distributed.start({
+    node_id: 'mux-srv',
+    bind: '127.0.0.1:0',
+    tls: tls_cfg(),
+    compat: {app: 'mux-suite', protocol: 2, min_schema: 1, schema: 2},
+    heartbeat_ms: 30,
+    handlers: {echo_delay: echo_delay_handler, big_echo: big_echo_handler},
+  })
+  let srv = Result.value(started)
+  let link = Result.value(DistPeer.open({
+    mode: 'tls',
+    host: '127.0.0.1',
+    port: srv.port,
+    tls_options: tls_cfg(),
+    hello: {
+      v: 2,
+      app: 'mux-suite',
+      node_id: {kind: 'node_id', name: 'mux-cli', host: '127.0.0.1', port: 0, incarnation: 'inc-cli'},
+      compat: {app: 'mux-suite', protocol: 2, min_schema: 1, schema: 2},
+    },
+    app: 'mux-suite',
+    min_schema: 1,
+    schema: 2,
+    heartbeat_ms: 30,
+  }))
+
+  let big_blob = Result.value(Crypto.random_bytes(200000))
+  let want_crc = Binary.crc32c(big_blob)
+  let big_target = Remote.pid(srv, 'big_echo')
+  let big_reply = Result.value(Remote.call(link, big_target, {blob: big_blob}, 5000)).reply
+  let chunk_ok = big_reply.size == 200000 and big_reply.crc == want_crc and Binary.crc32c(big_reply.blob) == want_crc
+
+  let tasks = []
+  let i = 0
+  while i < 12
+    set tasks = push(tasks, {link: link, srv_node: srv, idx: i})
+    set i = i + 1
+  end
+  let replies = Workers.map_parallel(tasks, MultiplexCaller, {workers: 6})
+  let mux_ok = len(replies) == 12
+  set i = 0
+  while i < 12
+    if !replies[i].ok or replies[i].value != i * 100 + 7
+      set mux_ok = false
+    end
+    set i = i + 1
+  end
+
+  sleep 70
+  let st = DistPeer.status(link)
+  let hb_ok = st != nil and st.heartbeats_recv > 0 and st.transport == 'tls'
+  let _ = DistPeer.close(link)
+  let _ = Distributed.stop()
+  return chunk_ok and mux_ok and hb_ok
+end
+
+program
+  let args = argv()
+  if len(args) >= 2 and args[0] == 'tls-srv'
+    let _ = run_tls_reconnect_server(args[1])
+  else
+    says test_crc32c_bitflip_rejected()
+    says test_half_open_tls_accept_timeout()
+    let recon_ok = test_tls_reconnect_preserves_tls()
+    says recon_ok
+    let mux_both = test_multiplex_rpc_and_chunked_streaming()
+    says mux_both
+    says (recon_ok and mux_both)
+  end
+end

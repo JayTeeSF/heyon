@@ -1,0 +1,178 @@
+# SSA-MIR verification helper for compiler and language ownership/lowering specs.
+# Drives resolve-source -> emit-hir -> lower-mir -> plan-mir -> own-mir -> verify-mir -> emit-llvm -> link-ll,
+# inspects closed integer HeyIr opcodes, verifies zero leaks under HEY_RC_ASSERT=1 + HEY_ALLOC_STATS=1,
+# and falsifies ownership/link invariants by mutating SSA-MIR records and confirming verify-mir/emit-llvm refusal.
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:HeyIr'
+
+private fn tmr_parse_alloc_stats(stderr_text)
+  for line in Text.lines(stderr_text)
+    if Text.starts_with?(line, 'HEY_ALLOC_STATS ')
+      return Json.decode(slice(line, 16, len(line) - 16))
+    end
+  end
+  return nil
+end
+
+private fn tmr_fn_unit(mir_mod, idx, fn_ir)
+  if has?(fn_ir, 'target') and type(fn_ir.target) == 'object' and has?(fn_ir.target, 'unit')
+    return fn_ir.target.unit
+  end
+  if idx < len(mir_mod.targets) and has?(mir_mod.targets[idx], 'target')
+    return mir_mod.targets[idx].target.unit
+  end
+  return -1
+end
+
+module TypedMir
+  fn pipeline()
+    return Env.default('TYPED_MIR_PIPELINE', 'build/hey-selfc-pipeline-product')
+  end
+
+  fn run(args)
+    let root = Env.cwd()
+    return Process.run_env_argv({HEY_ROOT: root, HEY_STDLIB_PATH: root + '/stdlib', HEY_COMPILER_BUILD_DIR: root + '/build'}, args)
+  end
+
+  fn stage(args)
+    let result = TypedMir.run(args)
+    if !result.ok
+      fail 'typed MIR stage failed: ' + Text.join(args, ' ') + "\n" + result.stdout + result.stderr
+    end
+    return result
+  end
+
+  fn compile(source, work)
+    let cleaned = Files.remove_tree(work)
+    let ready = Files.ensure_dir(work)
+    if !ready.ok
+      fail 'typed MIR work directory could not be prepared: ' + work
+    end
+    let stem = work + '/program'
+    let tool = TypedMir.pipeline()
+    let steps = [
+      {phase: 'resolve-source', args: [tool, 'resolve-source', source, stem + '.admitted.json']},
+      {phase: 'emit-hir', args: [tool, 'emit-hir', stem + '.admitted.json', stem + '.hir']},
+      {phase: 'lower-mir', args: [tool, 'lower-mir', stem + '.hir', stem + '.ordered']},
+      {phase: 'plan-mir', args: [tool, 'plan-mir', stem + '.ordered', stem + '.physical']},
+      {phase: 'own-mir', args: [tool, 'own-mir', stem + '.physical', stem + '.owned']},
+      {phase: 'verify-mir', args: [tool, 'verify-mir', stem + '.owned', stem + '.verified']},
+      {phase: 'emit-llvm', args: [tool, 'emit-llvm', stem + '.verified', stem + '.ll']}
+    ]
+    for step in steps
+      let result = TypedMir.run(step.args)
+      if !result.ok
+        return {ok: false, phase: step.phase, error: result.stdout + result.stderr, exit: result.exit, artifact: {}}
+      end
+    end
+    let artifact = {
+      source: source, work: work, stem: stem, ll: stem + '.ll',
+      hir: Json.decode(Files.read_text(stem + '.hir')),
+      ordered: Json.decode(Files.read_text(stem + '.ordered')),
+      physical: Json.decode(Files.read_text(stem + '.physical')),
+      owned: Json.decode(Files.read_text(stem + '.owned')),
+      verified: Json.decode(Files.read_text(stem + '.verified'))
+    }
+    return {ok: true, phase: '', error: '', exit: 0, artifact: artifact}
+  end
+
+  fn prepare(source, work)
+    let res = TypedMir.compile(source, work)
+    if !res.ok
+      fail 'typed MIR route refused at ' + res.phase + ': ' + res.error
+    end
+    return res.artifact
+  end
+
+  fn link(artifact)
+    let binary = artifact.stem + '.native'
+    let linked = TypedMir.stage(['./bin/hey', 'link-ll', artifact.ll, '-o', binary])
+    return binary
+  end
+
+  fn output(result, expected)
+    if !result.ok or result.stderr != '' or result.stdout != expected
+      fail 'execution changed output or failed: ' + result.stdout + result.stderr
+    end
+    return true
+  end
+
+  fn behavior(artifact, expected)
+    let reference = TypedMir.output(Process.run_argv(['./bin/hey', artifact.source]), expected)
+    let binary = TypedMir.link(artifact)
+    let ran = TypedMir.output(Process.run_env_argv({HEY_RC_ASSERT: '1'}, [binary]), expected)
+    let stats_run = Process.run_env_argv({HEY_RC_ASSERT: '1', HEY_ALLOC_STATS: '1'}, [binary])
+    if !stats_run.ok or stats_run.stdout != expected
+      fail 'instrumented execution failed: ' + stats_run.stdout + stats_run.stderr
+    end
+    let stats = tmr_parse_alloc_stats(stats_run.stderr)
+    if stats != nil and (stats.boxes_live != 0 or stats.string_backings_live != 0)
+      fail 'compiled program leaked memory: boxes_live=' + to_s(stats.boxes_live) + ' strings_live=' + to_s(stats.string_backings_live)
+    end
+    return binary
+  end
+
+  fn count_ops(mir_mod, unit, op_id)
+    let total = 0
+    for idx in 0..<len(mir_mod.functions)
+      let fn_ir = mir_mod.functions[idx]
+      if unit < 0 or tmr_fn_unit(mir_mod, idx, fn_ir) == unit
+        for block in fn_ir.blocks
+          for op in block.operations
+            if op.op == op_id
+              set total = total + 1
+            end
+          end
+        end
+      end
+    end
+    return total
+  end
+
+  fn withdraw_first_op(mir_mod, unit, op_id)
+    let removed = false
+    let new_fns = []
+    for idx in 0..<len(mir_mod.functions)
+      let fn_ir = mir_mod.functions[idx]
+      if !removed and (unit < 0 or tmr_fn_unit(mir_mod, idx, fn_ir) == unit)
+        let new_blocks = []
+        for block in fn_ir.blocks
+          let new_ops = []
+          for op in block.operations
+            if !removed and op.op == op_id
+              set removed = true
+            else
+              set new_ops = push(new_ops, op)
+            end
+          end
+          set new_blocks = push(new_blocks, {...block, operations: new_ops})
+        end
+        set new_fns = push(new_fns, {...fn_ir, blocks: new_blocks})
+      else
+        set new_fns = push(new_fns, fn_ir)
+      end
+    end
+    return {...mir_mod, functions: new_fns}
+  end
+
+  fn verify(artifact, mutated_owned, label)
+    let path = artifact.work + '/' + label + '.owned'
+    let out = artifact.work + '/' + label + '.verified'
+    let wrote = Files.write_text(path, Json.encode(mutated_owned))
+    let res = TypedMir.run([TypedMir.pipeline(), 'verify-mir', path, out])
+    return {ok: res.ok, exit: res.exit, error: res.stdout + res.stderr}
+  end
+
+  fn emit_physical(artifact, mutated_verified, label)
+    let path = artifact.work + '/' + label + '.verified'
+    let ll = artifact.work + '/' + label + '.ll'
+    let wrote = Files.write_text(path, Json.encode(mutated_verified))
+    let res = TypedMir.run([TypedMir.pipeline(), 'emit-llvm', path, ll])
+    return {ok: res.ok, exit: res.exit, error: res.stdout + res.stderr, ll: ll}
+  end
+end

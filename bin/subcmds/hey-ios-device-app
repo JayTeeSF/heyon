@@ -1,0 +1,146 @@
+#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+out=''
+source="$ROOT/examples/mobile/native_ios_app.hey"
+entry='ios_app_manifest'
+bundle_id='com.hey-lang.native-demo'
+display_name='Hey Native'
+minimum='13.0'
+device=''
+team_id=${HEY_IOS_TEAM_ID:-}
+signing_identity=${HEY_IOS_DEVELOPMENT_SIGNING_IDENTITY:-}
+profile=${HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE:-}
+build_only=false
+
+usage() {
+  cat <<'HELP'
+Hey native iOS physical-device application
+
+  ./bin/hey mobile ios device-app \
+    --source FILE.hey \
+    --out DIRECTORY \
+    --device DEVICE_ID \
+    [options]
+
+Purpose:
+  Compile ordinary Hey through semantic HIR, ABI MIR, and direct LLVM into an
+  arm64 iPhoneOS Mach-O object; link the generated native UIKit host; sign with
+  an Apple Development identity/profile; then install and launch on a paired
+  physical iPhone/iPad using Xcode `devicectl`.
+
+Required one-time setup:
+  - full Xcode selected with xcode-select;
+  - device trusted, Developer Mode enabled, and paired in Xcode Device Hub;
+  - device registered to the Apple Developer team;
+  - development provisioning profile matching the bundle identifier.
+
+Find device identifiers:
+  xcrun devicectl list devices
+
+Required options/environment:
+  --device DEVICE_ID
+  --out DIRECTORY
+  HEY_IOS_TEAM_ID=TEAMID                    or --team-id TEAMID
+  HEY_IOS_DEVELOPMENT_SIGNING_IDENTITY=...  or --signing-identity IDENTITY
+  HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE=... or --provisioning-profile FILE
+
+Other options:
+  --source FILE.hey
+  --entry FUNCTION
+  --bundle-id IDENTIFIER
+  --display-name NAME
+  --minimum-ios VERSION
+  --build-only       Produce/sign the device app without installing/launching.
+
+Evidence boundary:
+  Success proves native arm64 device compilation and development signing. Without
+  --build-only it additionally proves physical-device installation and launch.
+  It is not an IPA, TestFlight, App Store validation, or App Review receipt.
+HELP
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) shift; out=${1:?missing --out value} ;;
+    --source) shift; source=${1:?missing --source value} ;;
+    --entry) shift; entry=${1:?missing --entry value} ;;
+    --bundle-id) shift; bundle_id=${1:?missing --bundle-id value} ;;
+    --display-name) shift; display_name=${1:?missing --display-name value} ;;
+    --minimum-ios) shift; minimum=${1:?missing --minimum-ios value} ;;
+    --device) shift; device=${1:?missing --device value} ;;
+    --team-id) shift; team_id=${1:?missing --team-id value} ;;
+    --signing-identity) shift; signing_identity=${1:?missing --signing-identity value} ;;
+    --provisioning-profile) shift; profile=${1:?missing --provisioning-profile value} ;;
+    --build-only) build_only=true ;;
+    --help|-h|help) usage; exit 0 ;;
+    *) echo "unknown iOS device-app option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+[ -n "$out" ] || { echo '--out is required' >&2; usage >&2; exit 2; }
+[ -n "$device" ] || [ "$build_only" = true ] || { echo '--device is required unless --build-only is used' >&2; usage >&2; exit 2; }
+[ -f "$source" ] || { echo "Hey source not found: $source" >&2; exit 66; }
+[ "$(uname -s)" = Darwin ] || { echo 'physical-device builds require macOS with full Xcode' >&2; exit 69; }
+command -v xcrun >/dev/null 2>&1 || { echo 'xcrun is required' >&2; exit 69; }
+xcrun devicectl help >/dev/null 2>&1 || { echo 'devicectl is unavailable; select full Xcode with xcode-select' >&2; exit 69; }
+[ -n "$team_id" ] || { echo 'HEY_IOS_TEAM_ID or --team-id is required' >&2; exit 64; }
+[ -n "$signing_identity" ] || { echo 'HEY_IOS_DEVELOPMENT_SIGNING_IDENTITY or --signing-identity is required' >&2; exit 64; }
+[ -n "$profile" ] || { echo 'HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE or --provisioning-profile is required' >&2; exit 64; }
+[ -f "$profile" ] || { echo "provisioning profile not found: $profile" >&2; exit 66; }
+security find-identity -v -p codesigning | grep -F "$signing_identity" >/dev/null || { echo "signing identity not found: $signing_identity" >&2; exit 66; }
+
+"$ROOT/bin/subcmds/hey-ios-native-app" \
+  --source "$source" \
+  --entry "$entry" \
+  --bundle-id "$bundle_id" \
+  --display-name "$display_name" \
+  --minimum-ios "$minimum" \
+  --out "$out" \
+  --plan-only
+
+sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+clang=$(xcrun --sdk iphoneos --find clang)
+case "$minimum" in
+  *.*.*) ios_triple_ver="$minimum" ;;
+  *.*) ios_triple_ver="${minimum}.0" ;;
+  *) ios_triple_ver="${minimum}.0.0" ;;
+esac
+triple="arm64-apple-ios${ios_triple_ver}"
+"$clang" --target="$triple" -isysroot "$sdk" -Wno-override-module -c "$out/src/app-ios.ll" -o "$out/objects/app-device.o"
+"$clang" --target="$triple" -isysroot "$sdk" -fobjc-arc -fblocks -fmodules -I"$out/src" -c "$out/src/main.m" -o "$out/objects/main-device.o"
+"$clang" --target="$triple" -isysroot "$sdk" -fobjc-arc -fblocks -fmodules -I"$out/src" -c "$out/src/hey_native_capabilities.m" -o "$out/objects/capabilities-device.o"
+"$ROOT/libexec/hey-target-runtime" "$out/objects/runtime-device" "$clang" --target="$triple" -isysroot "$sdk"
+"$clang" --target="$triple" -isysroot "$sdk" -Wl,-dead_strip \
+  "$out/objects/main-device.o" "$out/objects/capabilities-device.o" "$out/objects/app-device.o" \
+  "$out/objects/runtime-device/hey_runtime.o" \
+  -framework UIKit -framework Foundation -framework Security \
+  -o "$out/HeyNative.app/HeyNative"
+chmod +x "$out/HeyNative.app/HeyNative"
+
+profile_plist="$out/provisioning-profile.plist"
+security cms -D -i "$profile" > "$profile_plist"
+profile_team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$profile_plist")
+[ "$profile_team" = "$team_id" ] || { echo "profile team $profile_team does not match $team_id" >&2; exit 65; }
+entitlements="$out/device-entitlements.plist"
+/usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$profile_plist" > "$entitlements"
+cp "$profile" "$out/HeyNative.app/embedded.mobileprovision"
+codesign --force --sign "$signing_identity" --entitlements "$entitlements" --timestamp=none "$out/HeyNative.app"
+codesign --verify --deep --strict "$out/HeyNative.app"
+file "$out/objects/app-device.o" > "$out/device-object.file.txt"
+file "$out/HeyNative.app/HeyNative" > "$out/device-binary.file.txt"
+
+installed=false
+launched=false
+if [ "$build_only" = false ]; then
+  xcrun devicectl device install app --device "$device" "$out/HeyNative.app" | tee "$out/devicectl-install.txt"
+  installed=true
+  xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle_id" | tee "$out/devicectl-launch.txt"
+  launched=true
+fi
+
+cat > "$out/device-receipt.json" <<EOF_RECEIPT
+{"kind":"hey-ios-physical-device-app-v1","hey_source":"$source","entry":"$entry","bundle_id":"$bundle_id","target_triple":"$triple","device_id":"$device","native_hey_codegen":true,"native_uikit":true,"device_arm64":true,"development_signed":true,"installed":$installed,"launched":$launched,"app_store_submission_ready":false}
+EOF_RECEIPT
+printf 'iOS physical-device app ok output=%s native_hey_codegen=true device_arm64=true development_signed=true installed=%s launched=%s\n' "$out" "$installed" "$launched"

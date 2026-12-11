@@ -1,0 +1,183 @@
+import 'stdlib:Heap'
+import 'stdlib:Sorting'
+
+# Greedy interval scheduling, fractional knapsack, and Huffman coding.
+
+private fn greedy_interval_compare(left, right)
+  if left.finish < right.finish
+    return -1
+  end
+  if left.finish > right.finish
+    return 1
+  end
+  if left.start < right.start
+    return -1
+  end
+  if left.start > right.start
+    return 1
+  end
+  return 0
+end
+
+private fn greedy_select_intervals(intervals)
+  let selected = []
+  let n = len(intervals)
+  let last_finish = intervals[0].start
+  let i = 0
+  while i < n
+    let cur = intervals[i]
+    if cur.start >= last_finish
+      set selected = push(selected, cur)
+      set last_finish = cur.finish
+    end
+    set i = i + 1
+  end
+  return selected
+end
+
+private fn greedy_ratio(item)
+  return item.value / (item.weight * 1.0)
+end
+
+private fn greedy_item_ratio_compare(left, right)
+  let left_ratio = greedy_ratio(left)
+  let right_ratio = greedy_ratio(right)
+  if left_ratio > right_ratio
+    return -1
+  end
+  if left_ratio < right_ratio
+    return 1
+  end
+  return 0
+end
+
+private fn greedy_fractional_fill(items, capacity)
+  let selections = []
+  let remaining = capacity
+  let value = 0.0
+  let i = 0
+  let n = len(items)
+  while i < n and remaining > 0
+    let item = items[i]
+    if item.weight <= remaining
+      set selections = push(selections, {item: item, fraction: 1.0})
+      set remaining = remaining - item.weight
+      set value = value + item.value
+    else
+      let fraction = remaining / (item.weight * 1.0)
+      set selections = push(selections, {item: item, fraction: fraction})
+      set value = value + item.value * fraction
+      set remaining = 0
+    end
+    set i = i + 1
+  end
+  return {value: value, selections: selections, remaining: remaining}
+end
+
+private fn greedy_huffman_compare(left, right)
+  if left.frequency < right.frequency
+    return -1
+  end
+  if left.frequency > right.frequency
+    return 1
+  end
+  if left.sequence < right.sequence
+    return -1
+  end
+  if left.sequence > right.sequence
+    return 1
+  end
+  return 0
+end
+
+private fn greedy_huffman_heap(entries)
+  let heap = Heap.empty(greedy_huffman_compare)
+  let i = 0
+  let n = len(entries)
+  while i < n
+    let node = {
+      kind: 'huffman_leaf',
+      symbol: entries[i].symbol,
+      frequency: entries[i].frequency,
+      sequence: i,
+      left: nil,
+      right: nil
+    }
+    set heap = Heap.push(heap, node)
+    set i = i + 1
+  end
+  return heap
+end
+
+private fn greedy_huffman_combine(initial_heap, initial_sequence)
+  let heap = initial_heap
+  let sequence = initial_sequence
+  while Heap.length(heap) > 1
+    let left = Heap.pop(heap, nil)
+    let lval = left.value
+    let lheap = left.heap
+    set left = {...left, heap: {}}
+    let right = Heap.pop(lheap, nil)
+    let rval = right.value
+    let rheap = right.heap
+    set right = {...right, heap: {}}
+    let parent = {
+      kind: 'huffman_branch',
+      symbol: nil,
+      frequency: lval.frequency + rval.frequency,
+      sequence: sequence,
+      left: lval,
+      right: rval
+    }
+    set heap = Heap.push(rheap, parent)
+    set sequence = sequence + 1
+  end
+  return Heap.peek(heap, nil)
+end
+
+private fn greedy_huffman_codes_into(node, prefix, acc)
+  if node == nil
+    return acc
+  end
+  if node.left == nil and node.right == nil
+    let code = prefix
+    if code == ''
+      set code = '0'
+    end
+    return push(acc, {symbol: node.symbol, code: code, frequency: node.frequency})
+  end
+  let out = greedy_huffman_codes_into(node.left, prefix + '0', acc)
+  return greedy_huffman_codes_into(node.right, prefix + '1', out)
+end
+
+module Greedy
+  exposes activity_selection, maximum_non_overlapping, fractional_knapsack, huffman_tree, huffman_codes forms: [:qualified, :dotted]
+  fn activity_selection(intervals)
+    if len(intervals) == 0
+      return []
+    end
+    let ordered = Sorting.merge(intervals, greedy_interval_compare)
+    return greedy_select_intervals(ordered)
+  end
+
+  fn maximum_non_overlapping(intervals)
+    return Greedy.activity_selection(intervals)
+  end
+
+  fn fractional_knapsack(items, capacity)
+    let ordered = Sorting.merge(items, greedy_item_ratio_compare)
+    return greedy_fractional_fill(ordered, capacity)
+  end
+
+  fn huffman_tree(frequencies)
+    if len(frequencies) == 0
+      return nil
+    end
+    let heap = greedy_huffman_heap(frequencies)
+    return greedy_huffman_combine(heap, len(frequencies))
+  end
+
+  fn huffman_codes(frequencies)
+    return greedy_huffman_codes_into(Greedy.huffman_tree(frequencies), '', [])
+  end
+end

@@ -1,0 +1,247 @@
+# Every public member of stdlib DistTransport, printed identically on the three lanes: constants and frames,
+# send/recv over an in-process loopback pair (one thread drives both ends: a TCP backlog completes the connect
+# before accept), every recv_frame refusal, the handshake against node B (DistTransport.server.hey on argv[1])
+# and each handshake refusal with a pre-loaded peer socket, heartbeat, admit/release, bye/close and reconnect.
+# (B is single-threaded: a session must end with bye before the next connection can be handshaken.)
+# Incarnations are random per process start, so only derived facts about them are printed.
+import 'stdlib:DistTransport'
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:Codec'
+import 'stdlib:Result'
+import 'stdlib:Json'
+import 'stdlib:Bytes'
+import 'stdlib:Io'
+import 'stdlib:Actor'
+
+fn loopback_pair(out_cap)
+  let ls = DistTransport.listen('127.0.0.1', 0)
+  let listener = Result.value(ls)['listener']
+  let lport = Result.value(ls)['local_address'].port
+  let csock = Result.value(DistTransport.connect('127.0.0.1', lport))
+  let ssock = Result.value(DistTransport.accept_stream(listener, 1000))
+  Io.close(listener)
+  let a = {name: 'A', host: '127.0.0.1', port: 0, incarnation: 'inc-a'}
+  let b = {name: 'B', host: '127.0.0.1', port: lport, incarnation: 'inc-b'}
+  return {client: DistTransport.wrap(csock, a, out_cap), server: DistTransport.wrap(ssock, b, out_cap)}
+end
+
+fn data_frame(value)
+  return DistTransport.frame(DistTransport.ft_data(), 0, Result.value(Codec.encode(value)))
+end
+
+fn decoded(frame)
+  return Result.value(Codec.decode(frame.payload, Codec.default_limits()))
+end
+
+fn stats_line(peer)
+  let s = DistTransport.empty_stats()
+  let actual = peer.stats
+  return Json.encode({sent: actual.frames_sent, recv: actual.frames_recv, bytes_sent: actual.bytes_sent, bytes_recv: actual.bytes_recv, hb_sent: actual.heartbeats_sent, hb_recv: actual.heartbeats_recv, decode_failures: actual.decode_failures, overflows: actual.queue_overflows, reconnects: actual.reconnects})
+end
+
+program
+  let args = argv()
+  let port = parse_int(args[1])
+
+  # constants and pure frames
+  says DistTransport.protocol_version()
+  says DistTransport.max_frame()
+  says DistTransport.ft_data()
+  says DistTransport.ft_heartbeat()
+  says DistTransport.ft_bye()
+  let no_payload = Bytes.from_text('', 'utf-8')
+  let f = DistTransport.frame(DistTransport.ft_data(), 3, Bytes.from_text('abc', 'utf-8'))
+  says f.kind
+  says f.version
+  says f.ftype
+  says f.channel
+  says len(f.payload)
+  says Json.encode(DistTransport.empty_stats())
+
+  # wrap and the wire, in-process
+  let pair = loopback_pair(2)
+  let client = pair.client
+  let server = pair.server
+  says client.kind
+  says client.local_node.name
+  says server.local_node.name
+  says Json.encode(client.peer)
+  says client.out_cap
+  says client.out_depth
+  says client.alive
+  says client.last_recv_ns > 0
+  says stats_line(client)
+  let sent = DistTransport.send_frame(client, data_frame({hello: 'wire', n: [1, 2, 3]}))
+  says Result.ok?(sent)
+  set client = Result.value(sent)
+  says stats_line(client)
+  let got = DistTransport.recv_frame(server)
+  says Result.ok?(got)
+  set server = Result.value(got).peer
+  let gf = Result.value(got).frame
+  says gf.ftype == DistTransport.ft_data()
+  says gf.channel
+  says Json.encode(decoded(gf))
+  says stats_line(server)
+  says server.last_recv_ns >= client.last_recv_ns
+  let failed = DistTransport.record_decode_failure(server)
+  says failed.stats.decode_failures
+  says server.stats.decode_failures
+  set server = failed
+
+  # heartbeat
+  let hb = DistTransport.send_heartbeat(client)
+  says Result.ok?(hb)
+  set client = Result.value(hb)
+  says stats_line(client)
+  let hb_got = DistTransport.recv_frame(server)
+  says Result.value(hb_got).frame.ftype == DistTransport.ft_heartbeat()
+  set server = Result.value(hb_got).peer
+  says stats_line(server)
+  says has?(decoded(Result.value(hb_got).frame), 't')
+
+  # backpressure
+  let admitted = DistTransport.admit(client)
+  says Result.ok?(admitted)
+  says Result.value(admitted).out_depth
+  let twice = Result.value(DistTransport.admit(Result.value(admitted)))
+  says twice.out_depth
+  let full = DistTransport.admit(twice)
+  says Result.error?(full)
+  says Result.code(full)
+  says Result.message(full)
+  says DistTransport.release(twice).out_depth
+  says DistTransport.release(DistTransport.release(DistTransport.release(twice))).out_depth
+  says DistTransport.release(client).out_depth
+
+  # recv_frame refusals on a fresh pair: bad version, oversize declaration, truncated body, peer closed
+  let bad = loopback_pair(4)
+  let w1 = Io.write_all(bad.client.socket, from_hex('0204000000000000'))
+  let bad_version = DistTransport.recv_frame(bad.server)
+  says Result.code(bad_version)
+  let w2 = Io.write_all(bad.client.socket, from_hex('01040000ffffffff'))
+  let too_large = DistTransport.recv_frame(bad.server)
+  says Result.code(too_large)
+  let w3 = Io.write_all(bad.client.socket, from_hex('010400000000000aabcd'))
+  let closed_early = DistTransport.close(bad.client)
+  says closed_early.alive
+  let truncated = DistTransport.recv_frame(bad.server)
+  says Result.code(truncated)
+  let peer_closed = DistTransport.recv_frame(bad.server)
+  says Result.code(peer_closed)
+  let after_close = DistTransport.send_frame(bad.client, data_frame(1))
+  says Result.code(after_close)
+  let closed_server = DistTransport.close(bad.server)
+  says closed_server.alive
+
+  # bye, in-process
+  let bye_pair = loopback_pair(4)
+  let said = DistTransport.bye(bye_pair.client)
+  says Result.ok?(said)
+  says Result.value(said).alive
+  says Result.value(said).stats.frames_sent
+  let bye_got = DistTransport.recv_frame(bye_pair.server)
+  says Result.value(bye_got).frame.ftype == DistTransport.ft_bye()
+  says len(Result.value(bye_got).frame.payload)
+  let bye_closed = DistTransport.close(Result.value(bye_got).peer)
+
+  # hello compatibility gate
+  let node = Node.start({name: 'A', host: '127.0.0.1', app: 'lanes', build: 'v0'})
+  let hello = DistTransport.build_hello(Node.id(node), Node.identity(node))
+  says Json.encode({...hello, incarnation: hello.incarnation == Node.incarnation(node)})
+  says Json.encode(DistTransport.check_hello(hello, {app: 'lanes', build: 'v0'}).ok)
+  says Result.code(DistTransport.check_hello(hello, {app: 'other', build: 'v0'}))
+  says Result.message(DistTransport.check_hello(hello, {app: 'other', build: 'v0'}))
+  says Result.code(DistTransport.check_hello(hello, {app: 'lanes', build: 'v1'}))
+  says Result.code(DistTransport.check_hello({...hello, protocol_version: 2}, {app: 'lanes', build: 'v0'}))
+
+  # stream establishment: mode dispatch
+  says Result.code(DistTransport.establish_connect('bogus', '127.0.0.1', port, {}))
+  says Result.code(DistTransport.establish_listen('bogus', '127.0.0.1', 0, {}))
+  says Result.code(DistTransport.establish_accept('bogus', nil, 10, {}))
+  says Result.code(DistTransport.establish_connect('tcp', '127.0.0.1', 1, {}))
+  says Result.code(DistTransport.establish_connect('tls', '127.0.0.1', 1, {server_name: 'localhost', ca_file: 'test/fixtures/tls/ca-cert.pem'}))
+  let tcp_listen = DistTransport.establish_listen('tcp', '127.0.0.1', 0, {})
+  says Result.ok?(tcp_listen)
+  says Result.code(DistTransport.establish_accept('tcp', Result.value(tcp_listen)['listener'], 10, {}))
+  Io.close(Result.value(tcp_listen)['listener'])
+  let tls_listening = DistTransport.establish_listen('tls', '127.0.0.1', 0, {cert_file: 'test/fixtures/tls/server-cert.pem', key_file: 'test/fixtures/tls/server-key.pem'})
+  says Result.ok?(tls_listening)
+  says Result.code(DistTransport.establish_accept('tls', Result.value(tls_listening)['listener'], 10, {timeout_ms: 20}))
+  Io.close(Result.value(tls_listening)['listener'])
+  says Result.code(DistTransport.establish_listen('tls', '127.0.0.1', 0, {cert_file: 'test/fixtures/tls/missing.pem', key_file: 'test/fixtures/tls/missing.pem'}))
+  says Result.code(DistTransport.connect('127.0.0.1', 1))
+  says Result.code(DistTransport.listen('127.0.0.1', 1))
+
+  # handshake refusals, with the peer's answer pre-loaded on an in-process pair
+  let identity = Node.identity(node)
+  let r1 = loopback_pair(4)
+  let pre_reject = DistTransport.send_frame(r1.server, DistTransport.frame(3, 0, no_payload))
+  says Result.code(DistTransport.handshake_connect(r1.client.socket, Node.id(node), identity, 4))
+  let r2 = loopback_pair(4)
+  let pre_data = DistTransport.send_frame(r2.server, data_frame({}))
+  says Result.code(DistTransport.handshake_connect(r2.client.socket, Node.id(node), identity, 4))
+  let r3 = loopback_pair(4)
+  let wrong_build = DistTransport.build_hello(r3.server.local_node, {app: 'lanes', build: 'v9'})
+  let pre_ack = DistTransport.send_frame(r3.server, DistTransport.frame(2, 0, Result.value(Codec.encode(wrong_build))))
+  says Result.code(DistTransport.handshake_connect(r3.client.socket, Node.id(node), identity, 4))
+  let reject_seen = DistTransport.recv_frame(Result.value(pre_ack))
+  says Result.value(reject_seen).frame.ftype
+  let r4 = loopback_pair(4)
+  let pre_ack_garbage = DistTransport.send_frame(r4.server, DistTransport.frame(2, 0, Bytes.from_text('garbage', 'utf-8')))
+  says Result.code(DistTransport.handshake_connect(r4.client.socket, Node.id(node), identity, 4))
+  let a1 = loopback_pair(4)
+  let sent_data_first = DistTransport.send_frame(a1.client, data_frame({}))
+  says Result.code(DistTransport.handshake_accept(a1.server.socket, a1.server.local_node, identity, 4))
+  let a2 = loopback_pair(4)
+  let wrong_app = DistTransport.build_hello(a2.client.local_node, {app: 'other', build: 'v0'})
+  let sent_wrong_hello = DistTransport.send_frame(a2.client, DistTransport.frame(1, 0, Result.value(Codec.encode(wrong_app))))
+  says Result.code(DistTransport.handshake_accept(a2.server.socket, a2.server.local_node, identity, 4))
+  says Result.value(DistTransport.recv_frame(Result.value(sent_wrong_hello))).frame.ftype
+  let a3 = loopback_pair(4)
+  let sent_garbage_hello = DistTransport.send_frame(a3.client, DistTransport.frame(1, 0, Bytes.from_text('garbage', 'utf-8')))
+  says Result.code(DistTransport.handshake_accept(a3.server.socket, a3.server.local_node, identity, 4))
+  let a4 = loopback_pair(4)
+  let a4_closed = DistTransport.close(a4.client)
+  says Result.code(DistTransport.handshake_accept(a4.server.socket, a4.server.local_node, identity, 4))
+  says Result.code(DistTransport.handshake_connect(a4.server.socket, a4.server.local_node, identity, 4))
+
+  # the real handshake against node B, then a call and a clean bye
+  let cs = DistTransport.connect('127.0.0.1', port)
+  says Result.ok?(cs)
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), identity, Node.out_cap_of(node))
+  says Result.ok?(hs)
+  let peer = Result.value(hs)
+  says peer.peer.node_name
+  says peer.peer.app
+  says peer.peer.build
+  says peer.peer.protocol_version
+  says peer.peer.node_port == port
+  says peer.peer.incarnation != Node.incarnation(node)
+  says stats_line(peer)
+  let b = {name: 'B', host: '127.0.0.1', port: port, incarnation: peer.peer.incarnation}
+  let called = Remote.call(peer, Remote.pid(b, 'pong'), {via: 'DistTransport'}, 2000)
+  says Json.encode(Result.value(called).reply)
+  set peer = Result.value(called).peer
+  says stats_line(peer)
+  let farewell = DistTransport.bye(peer)
+  says Result.value(farewell).alive
+  says stats_line(Result.value(farewell))
+
+  # reconnect: bounded retries against a closed port, then one successful attempt against B
+  let never = DistTransport.reconnect('127.0.0.1', 1, Node.id(node), identity, 4, 2, 10)
+  says Result.code(never)
+  says Result.message(never)
+  # B refuses a wrong build (and returns to accept) before the successful attempt keeps B busy in run_server
+  let wrong_identity = DistTransport.reconnect('127.0.0.1', port, Node.id(node), {app: 'lanes', build: 'v9'}, 4, 1, 10)
+  says Result.code(wrong_identity)
+  let again = DistTransport.reconnect('127.0.0.1', port, Node.id(node), identity, 4, 3, 10)
+  says Result.ok?(again)
+  says Result.value(again).stats.reconnects
+  says Result.value(again).peer.node_name
+  let quit = Remote.call(Result.value(again), Remote.pid(b, 'control'), 'quit', 2000)
+  says Json.encode(Result.value(quit).reply)
+  let done = DistTransport.bye(Result.value(quit).peer)
+  says Result.ok?(done)
+end

@@ -1,0 +1,197 @@
+# Every public member of stdlib Minispec: a tiny inline suite (passing and failing), the Jobs mailbox assertions over
+# bounded worker pools, the isolated-subject outcome assertions, the monitor liveness probe, and the reporting surface.
+# Poll counts and worker attempt counters are printed only as derived facts.
+import 'stdlib:Minispec'
+import 'stdlib:Result'
+import 'stdlib:Json'
+
+fn divide(a, b)
+  if b == 0
+    return Result.error_with('div_zero', 'cannot divide by zero')
+  end
+  return Result.ok(a / b)
+end
+
+worker Echo(message)
+  return message * 2
+end
+
+job EchoJob
+  worker Echo
+  count: 1
+  capacity: 8
+  retries: 0
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+worker DivSubject(message)
+  return Minispec.attempt(divide(message.a, message.b))
+end
+
+job DivGuard
+  worker DivSubject
+  count: 1
+  capacity: 8
+  retries: 0
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+worker Napper(message)
+  sleep 400
+  return Minispec.attempt(Result.ok(0))
+end
+
+job Sleeper
+  worker Napper
+  count: 1
+  capacity: 8
+  retries: 0
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+worker Flaky(message)
+  return Result.error('always down')
+end
+
+job Supervised
+  worker Flaky
+  count: 1
+  capacity: 8
+  retries: 2
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+actor QuickExit
+  receive msg
+  exit
+end
+
+program
+  let s = Minispec.suite('values')
+  says Json.encode(s)
+  set s = Minispec.to_equal(s, 'ints equal', 2 + 2, 4)
+  set s = Minispec.to_not_equal(s, 'ints differ', 2 + 2, 5)
+  set s = Minispec.to_be_true(s, 'true is true', 1 < 2)
+  set s = Minispec.to_be_false(s, 'false is false', 2 < 1)
+  set s = Minispec.to_be_close(s, 'floats close', 0.1 + 0.2, 0.3, 0.0001)
+  set s = Minispec.to_include(s, 'list includes', [1, 2, 3], 2)
+  set s = Minispec.to_include(s, 'string includes', 'hey lang', 'lang')
+  set s = Minispec.to_have_length(s, 'length is 3', [1, 2, 3], 3)
+  set s = Minispec.to_have_length(s, 'string length is 3', 'hey', 3)
+  set s = Minispec.to_be_error(s, 'error result', divide(1, 0))
+  set s = Minispec.to_error_with(s, 'error message', divide(1, 0), 'cannot divide by zero')
+  set s = Minispec.to_be_ok(s, 'ok result', divide(4, 2))
+  set s = Minispec.assert(s, 'raw predicate', 3 > 2)
+  says Minispec.passed?(s)
+  says Minispec.failed?(s)
+  says Minispec.count(s)
+  says Minispec.summary(s)
+  let reported = Minispec.report(s)
+  says Json.encode(reported)
+
+  let f = Minispec.suite('failures')
+  set f = Minispec.to_equal(f, 'wrong sum', 2 + 2, 5)
+  set f = Minispec.to_not_equal(f, 'same value', 1, 1)
+  set f = Minispec.to_be_true(f, 'not true', 'yes')
+  set f = Minispec.to_be_false(f, 'not false', 0)
+  set f = Minispec.to_be_close(f, 'far apart', 1, 3, 1)
+  set f = Minispec.to_include(f, 'missing item', [1], 9)
+  set f = Minispec.to_include(f, 'missing substring', 'hey', 'lang')
+  set f = Minispec.to_have_length(f, 'wrong length', [1], 2)
+  set f = Minispec.to_be_error(f, 'not an error', Result.ok(1))
+  set f = Minispec.to_be_error(f, 'not a result', 'plain')
+  set f = Minispec.to_error_with(f, 'other message', divide(1, 0), 'nope')
+  set f = Minispec.to_be_ok(f, 'not ok', divide(1, 0))
+  set f = Minispec.assert(f, 'false predicate', false)
+  says Minispec.passed?(f)
+  says Minispec.failed?(f)
+  says Minispec.count(f)
+  says Minispec.summary(f)
+  let f_reported = Minispec.report(f)
+  says len(f_reported.failures)
+  says Json.encode(f_reported.failures[0])
+  let merged = Minispec.merge(s, f)
+  says Minispec.summary(merged)
+  says Minispec.count(merged)
+  says len(merged.failures)
+  says Json.encode(Minispec.merge(Minispec.suite('empty'), Minispec.suite('other')))
+
+  let m = Minispec.suite('mailbox')
+  let r1 = EchoJob.enqueue(21)
+  set m = Minispec.expect_receive(m, 'doubles 21 within 1s', EchoJob, r1, 1000, 42)
+  let r2 = EchoJob.enqueue(5)
+  set m = Minispec.expect_receive_within(m, 'replies at all within 1s', EchoJob, r2, 1000)
+  let r3 = EchoJob.enqueue(4)
+  set m = Minispec.expect_receive(m, 'wrong expectation fails', EchoJob, r3, 1000, 9)
+  let slow = Sleeper.enqueue({})
+  set m = Minispec.expect_no_receive(m, 'no reply within 10 ms', Sleeper, slow, 10)
+  set m = Minispec.expect_receive_within(m, 'still no reply within 10 ms', Sleeper, slow, 10)
+  set m = Minispec.expect_receive(m, 'no value within 10 ms', Sleeper, slow, 10, 0)
+  let m_reported = Minispec.report(m)
+
+  says Json.encode(Minispec.returned(7))
+  says Json.encode(Minispec.raised('div_zero', 'DivGuard'))
+  says Json.encode(Minispec.timed_out())
+  says Json.encode(Minispec.attempt(Result.ok(3)))
+  says Json.encode(Minispec.attempt(Result.error_with('boom', 'bad')))
+  says Json.encode(Minispec.attempt(9))
+  let o = Minispec.suite('outcomes')
+  let good = DivGuard.enqueue({a: 6, b: 2})
+  let o_good = Minispec.observe(DivGuard, good, 1000)
+  says Json.encode(o_good)
+  says Minispec.returned?(o_good)
+  says Minispec.raised?(o_good)
+  says Minispec.timed_out?(o_good)
+  set o = Minispec.to_return(o, 'healthy call returns', o_good, 3)
+  let bad = DivGuard.enqueue({a: 6, b: 0})
+  let o_bad = Minispec.observe(DivGuard, bad, 1000)
+  says Json.encode(o_bad)
+  says Minispec.returned?(o_bad)
+  says Minispec.raised?(o_bad)
+  set o = Minispec.to_raise(o, 'divide by zero raises', o_bad)
+  set o = Minispec.to_fail(o, 'to_fail is the same assertion', o_bad)
+  set o = Minispec.to_raise_with(o, 'structured reason is div_zero', o_bad, 'div_zero')
+  set o = Minispec.expect_exit(o, 'expect_exit alias', o_bad)
+  set o = Minispec.to_raise_from(o, 'raised from the guard pool', o_bad, o_bad.source)
+  let o_slow = Minispec.observe(Sleeper, slow, 10)
+  says o_slow.tag
+  says Minispec.timed_out?(o_slow)
+  set o = Minispec.to_time_out(o, 'slow subject times out', o_slow)
+  let sup = Supervised.enqueue({})
+  let o_sup = Minispec.observe(Supervised, sup, 2000)
+  says o_sup.tag
+  says o_sup.attempts >= 3
+  set o = Minispec.to_retry(o, 'bounded restart retried it >= 3 times', o_sup, 3)
+  let p = spawn QuickExit
+  send p, 'go'
+  let o_down = Minispec.observe_down(p, 100, 5)
+  says o_down.tag
+  says Minispec.returned?(o_down)
+  set o = Minispec.to_go_down(o, 'unlinked monitored subject goes down', o_down)
+  says Minispec.summary(o)
+  let finished = Minispec.finish(o)
+  says Json.encode(finished)
+
+  let n = Minispec.suite('outcome failures')
+  set n = Minispec.to_return(n, 'wrong return value', o_good, 1)
+  set n = Minispec.to_return(n, 'raised is not returned', o_bad, 3)
+  set n = Minispec.to_raise(n, 'returned is not raised', o_good)
+  set n = Minispec.to_fail(n, 'returned did not fail', o_good)
+  set n = Minispec.to_raise_with(n, 'other reason', o_bad, 'other')
+  set n = Minispec.expect_exit(n, 'no exit', o_good)
+  set n = Minispec.to_raise_from(n, 'other source', o_bad, 'elsewhere')
+  set n = Minispec.to_time_out(n, 'did not time out', o_good)
+  set n = Minispec.to_time_out(n, 'raised did not time out', o_bad)
+  set n = Minispec.to_go_down(n, 'timed out is not down', Minispec.timed_out())
+  set n = Minispec.to_retry(n, 'single attempt is not a retry', o_bad, 3)
+  let n_reported = Minispec.report(n)
+  says Minispec.count(n_reported)
+
+  let stopped_echo = EchoJob.stop()
+  let stopped_guard = DivGuard.stop()
+  let stopped_supervised = Supervised.stop()
+end

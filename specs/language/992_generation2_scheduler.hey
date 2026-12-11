@@ -1,0 +1,32 @@
+spec 'generation two scheduler exposes injection local queues bounded half stealing and worker states'
+  expect stdout "3\nlock-free-worker-run-queues-with-runnext-and-global-injection\nbounded-random-half-stealing-by-spinning-workers\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+actor GenerationTwoProbe
+  receive message
+  exit
+end
+
+program
+  let actors = []
+  let value = 0
+  while value < 64
+    let actor = spawn GenerationTwoProbe
+    set actors = [...actors, actor]
+    send actor, value
+    set value = value + 1
+  end
+  for actor in actors
+    join actor
+  end
+  let info = scheduler()
+  says info.scheduler_generation
+  says info.queue_model
+  says info.steal_policy
+  says info.injection_depth >= 0
+  says info.injection_enqueued >= info.injection_dequeued
+  says info.running_workers <= info.workers
+  says info.spinning_workers <= info.max_spinning_workers
+  says info.parked_workers <= info.workers
+  says has?(info.profile, 'steal_batches') and has?(info.profile, 'injection_drains') and has?(info.profile, 'state_transitions')
+end

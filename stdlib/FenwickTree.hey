@@ -1,0 +1,116 @@
+# Persistent Fenwick tree for prefix and range sums; indexes are zero-based and prefix_sum's finish index is exclusive.
+
+private fn fenwick_zeros(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn fenwick_lowbit(value)
+  let bit = 1
+  let cur = value
+  while cur % 2 == 0
+    set bit = bit * 2
+    set cur = cur / 2
+  end
+  return bit
+end
+
+private fn fenwick_add_data(data, start_index, delta, finish)
+  let cur_data = data
+  let index = start_index
+  while index < finish
+    set cur_data = put(cur_data, index, cur_data[index] + delta)
+    set index = index + fenwick_lowbit(index)
+  end
+  return cur_data
+end
+
+private fn fenwick_prefix_data(data, start_index)
+  let total = 0
+  let index = start_index
+  while index > 0
+    set total = total + data[index]
+    set index = index - fenwick_lowbit(index)
+  end
+  return total
+end
+
+private fn fenwick_bounded_finish(size_value, finish)
+  if finish > size_value
+    return size_value
+  end
+  return finish
+end
+
+module FenwickTree
+  exposes empty, from_array, length, add, prefix_sum, range_sum, at, put forms: [:qualified, :dotted]
+  fn empty(length)
+    return {
+      kind: 'fenwick_tree',
+      size_value: length,
+      data: fenwick_zeros(length + 1)
+    }
+  end
+
+  fn from_array(values)
+    let tree = FenwickTree.empty(len(values))
+    let i = 0
+    let n = len(values)
+    while i < n
+      set tree = FenwickTree.add(tree, i, values[i])
+      set i = i + 1
+    end
+    return tree
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn add(tree, index, delta)
+    if index < 0 or index >= tree.size_value
+      return tree
+    end
+    let data = tree.data
+    let clean = {...tree, data: []}
+    return {
+      ...clean,
+      data: fenwick_add_data(data, index + 1, delta, clean.size_value + 1)
+    }
+  end
+
+  fn prefix_sum(tree, finish)
+    if finish <= 0
+      return 0
+    end
+    let bounded_finish = fenwick_bounded_finish(tree.size_value, finish)
+    return fenwick_prefix_data(tree.data, bounded_finish)
+  end
+
+  fn range_sum(tree, start, finish)
+    if finish <= start
+      return 0
+    end
+    return FenwickTree.prefix_sum(tree, finish) - FenwickTree.prefix_sum(tree, start)
+  end
+
+  fn at(tree, index, fallback)
+    if index < 0 or index >= tree.size_value
+      return fallback
+    end
+    return FenwickTree.range_sum(tree, index, index + 1)
+  end
+
+  fn put(tree, index, value)
+    let current = FenwickTree.at(tree, index, nil)
+    if current == nil
+      return tree
+    end
+    return FenwickTree.add(tree, index, value - current)
+  end
+end

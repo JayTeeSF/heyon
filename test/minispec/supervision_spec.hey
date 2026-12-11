@@ -1,0 +1,45 @@
+# SUPERVISION / restart assertion — DISTINCT from the raise test.
+#
+# The raise test (raise_spec.hey) uses a NON-restarting subject and asserts a
+# single raise. THIS test uses a RESTARTING supervised pool
+# (`Jobs.define(..., retries: R, dead_letter_capacity: D)`): a worker that returns
+# Result.error is retried up to the bound, then dead-lettered. `to_retry` asserts
+# the bounded restart actually happened (attempts >= the bound) — the supervision
+# behaviour, not merely that it failed once. The test process stays alive.
+spec 'bounded-restart supervision is observable'
+  expect stdout "supervision: 2 passed, 0 failed\nprocess alive after supervised retries\n"
+  expect exit 0
+end
+
+import '../../stdlib/Minispec.hey'
+import 'stdlib:Result'
+
+# A worker that always fails -> exercises retry + dead-letter (bounded restart).
+worker Flaky(message)
+  return Result.error('always down')
+end
+
+job Supervised
+  worker Flaky
+  count: 1
+  capacity: 8
+  retries: 2
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+program
+  let s = Minispec.suite('supervision')
+
+  let r = Supervised.enqueue({})
+  let outcome = Minispec.observe(Supervised, r, 2000)
+
+  # the subject raised, AND it was retried up to the bound (1 try + 2 retries = 3)
+  set s = Minispec.to_raise(s, 'supervised subject ultimately raises', outcome)
+  set s = Minispec.to_retry(s, 'bounded restart retried it >= 3 times', outcome, 3)
+
+  Minispec.report(s)
+  says 'process alive after supervised retries'
+
+  let stopped = Supervised.stop()
+end

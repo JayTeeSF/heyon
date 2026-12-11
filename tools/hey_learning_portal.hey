@@ -1,0 +1,108 @@
+# Static browser learning-site command: the published portal is HTML/CSS/JavaScript only and needs no API server, transpiling browser-safe Hey source into a bounded Web Worker.
+
+import 'stdlib:BrowserLearning'
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+
+private fn learning_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if explicit != ''
+    return explicit
+  end
+  return Env.cwd()
+end
+
+private fn learning_default_out(root)
+  return Files.join(root, 'build/learning-portal')
+end
+
+private fn learning_help()
+  return <<~'HELP'
+    Hey static learning portal
+
+    Usage:
+      ./bin/hey learn build [--out DIR]
+      ./bin/hey learn verify
+      ./bin/hey learn profile
+
+    The generated portal is HTML/CSS/JavaScript only. Hey source is transpiled and executed in a bounded browser Web Worker; no compilation or execution server is required.
+  HELP
+end
+
+private fn learning_verify(root)
+  let out = learning_default_out(root)
+  let built = BrowserLearning.build(root, out)
+  for required in [
+    'index.html',
+    'catalog.json',
+    'assets/app.js',
+    'assets/style.css',
+    'assets/hey-browser.js',
+    'service-worker.js',
+    'manifest.webmanifest'
+  ]
+    if !Files.file?(Files.join(out, required))
+      fail 'learn: static portal omitted ' + required
+    end
+  end
+  let html = Files.read_text(Files.join(out, 'index.html'))
+  let app = Files.read_text(Files.join(out, 'assets/app.js'))
+  if find(html + app, '/api/run') >= 0
+    fail 'learn: static portal still depends on /api/run'
+  end
+  if find(html + app, 'learn serve') >= 0
+    fail 'learn: static portal still advertises a server'
+  end
+  let runtime = Process.run_argv(['node', Files.join(root, 'test/browser_learning_runtime_test.js'), root])
+  let engine = 'node-unavailable'
+  if runtime.ok
+    set engine = 'node'
+    if runtime.stdout != ''
+      print runtime.stdout
+    end
+  else
+    if runtime.exit != 127
+      if runtime.stdout != ''
+        print runtime.stdout
+      end
+      if runtime.stderr != ''
+        warn runtime.stderr
+      end
+      fail 'learn: browser JavaScript runtime verification failed'
+    end
+  end
+  says 'static learning portal verify ok examples=8 challenges=4 server_required=false api_required=false worker=true engine=' + engine
+end
+
+program
+  let raw = Cli.args()
+  let args = Cli.positionals(raw)
+  let command = 'build'
+  if len(args) > 0
+    set command = args[0]
+  end
+  let root = learning_root()
+
+  if command == 'help' or Cli.flag?(raw, 'help') or Cli.flag?(raw, 'h')
+    print learning_help()
+    return
+  end
+  if command == 'profile'
+    says Json.encode_canonical(BrowserLearning.profile())
+    return
+  end
+  if command == 'build'
+    let out = Cli.flag(raw, 'out', learning_default_out(root))
+    let built = BrowserLearning.build(root, out)
+    says 'static learning portal build ok out=' + out + ' examples=8 challenges=4 server_required=false'
+    return
+  end
+  if command == 'verify'
+    let verified = learning_verify(root)
+    return
+  end
+  fail 'learn: expected build, verify, profile, or help'
+end

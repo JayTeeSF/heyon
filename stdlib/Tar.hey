@@ -1,0 +1,1040 @@
+# Pure-Hey deterministic POSIX USTAR + PAX + GNU LongLink tar archives with automatic .tar/.tar.gz/.tar.xz/.tar.zst handling.
+
+import 'stdlib:Bytes'
+import 'stdlib:Checksums'
+import 'stdlib:Compress'
+import 'stdlib:Files'
+import 'stdlib:Gzip'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Xz'
+import 'stdlib:Zstd'
+
+private fn tar_collect_rel_files(root)
+  let full_paths = Files.files(root, '')
+  let prefix = root
+  if !Text.ends_with?(prefix, '/')
+    set prefix = prefix + '/'
+  end
+  let out = []
+  let plen = len(prefix)
+  for full in full_paths
+    if Text.starts_with?(full, prefix)
+      set out = push(out, Text.slice(full, plen, len(full) - plen))
+    end
+  end
+  return sort(out)
+end
+
+private fn tar_has_drive_prefix?(s)
+  if len(s) < 2
+    return false
+  end
+  let b0 = Text.byte_at(s, 0)
+  let b1 = Text.byte_at(s, 1)
+  return ((b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122)) and b1 == 58
+end
+
+private fn tar_symlink_internal?(entry_path, target)
+  if type(entry_path) != 'string' or type(target) != 'string' or len(entry_path) == 0 or len(target) == 0
+    return false
+  end
+  if Checksums.has_nul_path?(entry_path) or Checksums.has_nul_path?(target)
+    return false
+  end
+  if Text.starts_with?(target, '/') or Text.contains?(target, '\\') or tar_has_drive_prefix?(target)
+    return false
+  end
+
+  let depth = 0
+  let ep_len = len(entry_path)
+  let i = 0
+  while i < ep_len
+    if Text.byte_at(entry_path, i) == 47
+      set depth = depth + 1
+    end
+    set i = i + 1
+  end
+
+  for part in Text.split(target, '/')
+    if part == '..'
+      if depth == 0
+        return false
+      end
+      set depth = depth - 1
+    elsif len(part) > 0 and part != '.'
+      set depth = depth + 1
+    end
+  end
+  return true
+end
+
+private fn tar_write_octal(hdr_in, dst_off, width, val_in)
+  let hdr = hdr_in
+  let i = 0
+  while i < width - 1
+    set hdr = put(hdr, dst_off + i, 48)
+    set i = i + 1
+  end
+  set hdr = put(hdr, dst_off + width - 1, 0)
+  let pos = width - 1
+  let v = val_in
+  while pos > 0 and v > 0
+    set pos = pos - 1
+    set hdr = put(hdr, dst_off + pos, 48 + (v & 7))
+    set v = v >> 3
+  end
+  return hdr
+end
+
+private fn tar_finalize_checksum(hdr_in)
+  let hdr = hdr_in
+  let i = 148
+  while i < 156
+    set hdr = put(hdr, i, 32)
+    set i = i + 1
+  end
+  let sum = 0
+  set i = 0
+  while i < 512
+    set sum = sum + hdr[i]
+    set i = i + 1
+  end
+  set hdr = put(hdr, 154, 0)
+  set hdr = put(hdr, 155, 32)
+  set i = 153
+  while i >= 148
+    set hdr = put(hdr, i, 48 + (sum & 7))
+    set sum = sum >> 3
+    set i = i - 1
+  end
+  return hdr
+end
+
+private fn tar_push_str_bytes(arr_in, s)
+  let out = arr_in
+  let n = len(s)
+  let i = 0
+  while i < n
+    set out = push(out, Text.byte_at(s, i))
+    set i = i + 1
+  end
+  return out
+end
+
+private fn tar_append_pax_record(pax_in, key, val)
+  let base = 3 + len(key) + len(val)
+  let digits = 1
+  let pow10 = 10
+  while base + digits >= pow10
+    set digits = digits + 1
+    set pow10 = pow10 * 10
+  end
+  let line = to_s(base + digits) + ' ' + key + '=' + val + "\n"
+  return tar_push_str_bytes(pax_in, line)
+end
+
+private fn tar_build_header(name_100, mode, size_val, mtime_val, tf_byte, link_100)
+  let hdr = Checksums.fill_ints(512, 0)
+  let nlen = len(name_100)
+  if nlen > 100
+    set nlen = 100
+  end
+  let i = 0
+  while i < nlen
+    set hdr = put(hdr, i, Text.byte_at(name_100, i))
+    set i = i + 1
+  end
+  set hdr = tar_write_octal(hdr, 100, 8, mode & 4095)
+  set hdr = tar_write_octal(hdr, 108, 8, 0)
+  set hdr = tar_write_octal(hdr, 116, 8, 0)
+  let oct_size = size_val
+  if oct_size > 8589934591
+    set oct_size = 0
+  end
+  set hdr = tar_write_octal(hdr, 124, 12, oct_size)
+  let oct_mtime = 0
+  if mtime_val > 0
+    set oct_mtime = mtime_val
+  end
+  set hdr = tar_write_octal(hdr, 136, 12, oct_mtime)
+  set hdr = put(hdr, 156, tf_byte)
+  let llen = len(link_100)
+  if llen > 100
+    set llen = 100
+  end
+  set i = 0
+  while i < llen
+    set hdr = put(hdr, 157 + i, Text.byte_at(link_100, i))
+    set i = i + 1
+  end
+  set hdr = put(hdr, 257, 117)
+  set hdr = put(hdr, 258, 115)
+  set hdr = put(hdr, 259, 116)
+  set hdr = put(hdr, 260, 97)
+  set hdr = put(hdr, 261, 114)
+  set hdr = put(hdr, 262, 0)
+  set hdr = put(hdr, 263, 48)
+  set hdr = put(hdr, 264, 48)
+  set hdr = tar_write_octal(hdr, 329, 8, 0)
+  set hdr = tar_write_octal(hdr, 337, 8, 0)
+  return tar_finalize_checksum(hdr)
+end
+
+private fn tar_emit_raw_block(out_in, name_100, mode, size_val, mtime_val, tf_byte, link_100, payload_ints, payload_len)
+  let hdr = tar_build_header(name_100, mode, size_val, mtime_val, tf_byte, link_100)
+  let out = out_in
+  let i = 0
+  while i < 512
+    set out = push(out, hdr[i])
+    set i = i + 1
+  end
+  if payload_len > 0
+    set i = 0
+    while i < payload_len
+      set out = push(out, payload_ints[i])
+      set i = i + 1
+    end
+    let pad = (512 - (payload_len & 511)) & 511
+    set i = 0
+    while i < pad
+      set out = push(out, 0)
+      set i = i + 1
+    end
+  end
+  return out
+end
+
+private fn tar_parse_number(tar_bytes, base_off, field_len)
+  if field_len <= 0
+    return {ok: true, val: 0}
+  end
+  let b0 = Bytes.at(tar_bytes, base_off)
+  if (b0 & 128) != 0
+    if (b0 & 64) != 0
+      return {ok: false, val: 0}
+    end
+    let v = b0 & 63
+    let i = 1
+    while i < field_len
+      if v > 36028797018963967
+        return {ok: false, val: 0}
+      end
+      set v = (v << 8) | Bytes.at(tar_bytes, base_off + i)
+      set i = i + 1
+    end
+    return {ok: true, val: v}
+  end
+
+  let i = 0
+  while i < field_len and (Bytes.at(tar_bytes, base_off + i) == 32 or Bytes.at(tar_bytes, base_off + i) == 0)
+    set i = i + 1
+  end
+  let v = 0
+  let reading = true
+  while i < field_len and reading
+    let c = Bytes.at(tar_bytes, base_off + i)
+    if c == 32 or c == 0
+      set reading = false
+    elsif c < 48 or c > 55
+      return {ok: false, val: 0}
+    else
+      set v = (v << 3) | (c - 48)
+      set i = i + 1
+    end
+  end
+  return {ok: true, val: v}
+end
+
+private fn tar_bytes_slice_str(tar_bytes, start_off, slen)
+  if slen <= 0
+    return {ok: true, val: ''}
+  end
+  let sub = Bytes.slice(tar_bytes, start_off, slen)
+  if Bytes.find_byte(sub, 0, 0) >= 0 or !Text.utf8?(sub)
+    return {ok: false, val: ''}
+  end
+  return {ok: true, val: Bytes.decode(sub, 'utf-8')}
+end
+
+private fn tar_parse_pax_uint(tar_bytes, v_start, v_len)
+  if v_len <= 0
+    return {ok: false, val: 0}
+  end
+  let sv = 0
+  let j = 0
+  while j < v_len
+    let c = Bytes.at(tar_bytes, v_start + j)
+    if c < 48 or c > 57
+      return {ok: false, val: 0}
+    end
+    set sv = sv * 10 + (c - 48)
+    set j = j + 1
+  end
+  return {ok: true, val: sv}
+end
+
+private fn tar_parse_pax_mtime(tar_bytes, v_start, v_len)
+  let mv = 0
+  let j = 0
+  let neg = false
+  if j < v_len and Bytes.at(tar_bytes, v_start + j) == 45
+    set neg = true
+    set j = j + 1
+  end
+  let mreading = true
+  while j < v_len and mreading
+    let c = Bytes.at(tar_bytes, v_start + j)
+    if c == 46
+      set mreading = false
+    elsif c < 48 or c > 57
+      return {ok: false, val: 0}
+    else
+      set mv = mv * 10 + (c - 48)
+      set j = j + 1
+    end
+  end
+  if neg
+    return {ok: true, val: 0 - mv}
+  end
+  return {ok: true, val: mv}
+end
+
+private fn tar_parse_pax_record_bounds(tar_bytes, data_off, data_len, pos_in)
+  let rec_start = pos_in
+  let pos = pos_in
+  let rec_len = 0
+  let any_d = false
+  while pos < data_len and Bytes.at(tar_bytes, data_off + pos) >= 48 and Bytes.at(tar_bytes, data_off + pos) <= 57
+    set any_d = true
+    set rec_len = rec_len * 10 + (Bytes.at(tar_bytes, data_off + pos) - 48)
+    set pos = pos + 1
+  end
+  if !any_d or pos >= data_len or Bytes.at(tar_bytes, data_off + pos) != 32 or rec_len <= (pos - rec_start) + 2 or rec_start + rec_len > data_len
+    return {ok: false, key: '', v_start: 0, v_len: 0, rec_end: 0}
+  end
+  set pos = pos + 1
+  let rec_end = rec_start + rec_len
+  if Bytes.at(tar_bytes, data_off + rec_end - 1) != 10
+    return {ok: false, key: '', v_start: 0, v_len: 0, rec_end: 0}
+  end
+  let eq_pos = -1
+  let scan = pos
+  while scan < rec_end - 1 and eq_pos < 0
+    if Bytes.at(tar_bytes, data_off + scan) == 61
+      set eq_pos = scan
+    end
+    set scan = scan + 1
+  end
+  if eq_pos < 0
+    return {ok: false, key: '', v_start: 0, v_len: 0, rec_end: 0}
+  end
+  let ks = tar_bytes_slice_str(tar_bytes, data_off + pos, eq_pos - pos)
+  if !ks.ok
+    return {ok: false, key: '', v_start: 0, v_len: 0, rec_end: 0}
+  end
+  return {ok: true, key: ks.val, v_start: data_off + eq_pos + 1, v_len: (rec_end - 1) - (eq_pos + 1), rec_end: rec_end}
+end
+
+private fn tar_apply_pax_kv(tar_bytes, key, v_start, v_len, st)
+  if key == 'path'
+    let vs = tar_bytes_slice_str(tar_bytes, v_start, v_len)
+    if !vs.ok
+      return {...st, ok: false}
+    end
+    return {...st, p_path: vs.val}
+  elsif key == 'linkpath'
+    let vs = tar_bytes_slice_str(tar_bytes, v_start, v_len)
+    if !vs.ok
+      return {...st, ok: false}
+    end
+    return {...st, p_link: vs.val}
+  elsif key == 'size'
+    let sr = tar_parse_pax_uint(tar_bytes, v_start, v_len)
+    if !sr.ok
+      return {...st, ok: false}
+    end
+    return {...st, has_sz: true, p_sz: sr.val}
+  elsif key == 'mtime'
+    let mr = tar_parse_pax_mtime(tar_bytes, v_start, v_len)
+    if !mr.ok
+      return {...st, ok: false}
+    end
+    return {...st, has_mt: true, p_mt: mr.val}
+  end
+  return st
+end
+
+private fn tar_parse_pax(tar_bytes, data_off, data_len, path_in, link_in, has_size_in, size_in, has_mtime_in, mtime_in)
+  let st = {ok: true, p_path: path_in, p_link: link_in, has_sz: has_size_in, p_sz: size_in, has_mt: has_mtime_in, p_mt: mtime_in}
+  let pos = 0
+  while pos < data_len
+    let rb = tar_parse_pax_record_bounds(tar_bytes, data_off, data_len, pos)
+    if !rb.ok
+      return {...st, ok: false}
+    end
+    set st = tar_apply_pax_kv(tar_bytes, rb.key, rb.v_start, rb.v_len, st)
+    if !st.ok
+      return st
+    end
+    set pos = rb.rec_end
+  end
+  return st
+end
+
+private fn tar_prepare_archive_bytes(raw_input, err_code)
+  let kind = type(raw_input)
+  let raw_bytes = raw_input
+  if kind == 'string'
+    set raw_bytes = Bytes.from_text(raw_input, 'utf-8')
+  elsif kind != 'bytes'
+    return {ok: false, err: Result.error_with('tar_invalid_args', 'Tar expects archive Bytes'), bytes: b""}
+  end
+  if len(raw_bytes) == 0
+    return {ok: false, err: Result.error_with(err_code, 'tar: empty input'), bytes: b""}
+  end
+  let tar_bytes = raw_bytes
+  if Compress.detect(raw_bytes) != 'unknown'
+    let dec = Compress.decompress(raw_bytes)
+    if !dec.ok
+      return {ok: false, err: Result.error_with(err_code, dec.error), bytes: b""}
+    end
+    set tar_bytes = dec.value
+  end
+  if len(tar_bytes) < 512
+    return {ok: false, err: Result.error_with(err_code, 'tar: input shorter than 512-byte header'), bytes: b""}
+  end
+  return {ok: true, err: nil, bytes: tar_bytes}
+end
+
+private fn tar_zero_block?(tar_bytes, hdr_off)
+  let zi = 0
+  while zi < 512
+    if Bytes.at(tar_bytes, hdr_off + zi) != 0
+      return false
+    end
+    set zi = zi + 1
+  end
+  return true
+end
+
+private fn tar_verify_header_checksum?(tar_bytes, hdr_off, expected_chk)
+  let usum = 0
+  let ssum = 0
+  let ci = 0
+  while ci < 512
+    let b = 32
+    if ci < 148 or ci >= 156
+      set b = Bytes.at(tar_bytes, hdr_off + ci)
+    end
+    set usum = usum + b
+    let sb = b
+    if sb >= 128
+      set sb = sb - 256
+    end
+    set ssum = ssum + sb
+    set ci = ci + 1
+  end
+  return expected_chk == usum or expected_chk == ssum
+end
+
+private fn tar_parse_block_header(tar_bytes, tar_len, hdr_off, pos_after_hdr, pax_st, err_code)
+  let chk_res = tar_parse_number(tar_bytes, hdr_off + 148, 8)
+  if !chk_res.ok
+    return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), hdr: nil}
+  end
+  if !tar_verify_header_checksum?(tar_bytes, hdr_off, chk_res.val)
+    return {ok: false, err: Result.error_with(err_code, 'tar: header checksum mismatch'), hdr: nil}
+  end
+  let mr = tar_parse_number(tar_bytes, hdr_off + 100, 8)
+  let sr = tar_parse_number(tar_bytes, hdr_off + 124, 12)
+  let tr = tar_parse_number(tar_bytes, hdr_off + 136, 12)
+  if !mr.ok or !sr.ok or !tr.ok
+    return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), hdr: nil}
+  end
+  let size_v = sr.val
+  if pax_st.has_sz
+    set size_v = pax_st.p_sz
+  end
+  let eff_mtime = tr.val
+  if pax_st.has_mt
+    set eff_mtime = pax_st.p_mt
+  end
+  let tf_b = Bytes.at(tar_bytes, hdr_off + 156)
+  if tf_b == 0
+    set tf_b = 48
+  end
+  if size_v > tar_len - pos_after_hdr
+    return {ok: false, err: Result.error_with(err_code, 'tar: truncated entry data'), hdr: nil}
+  end
+  let padded_esize = (size_v + 511) & (0 - 512)
+  if padded_esize > tar_len - pos_after_hdr
+    return {ok: false, err: Result.error_with(err_code, 'tar: truncated entry block padding'), hdr: nil}
+  end
+  let hdr = {mode_v: mr.val, esize: size_v, eff_mtime: eff_mtime, tf_b: tf_b, edata_off: pos_after_hdr, next_pos: pos_after_hdr + padded_esize}
+  return {ok: true, err: nil, hdr: hdr}
+end
+
+private fn tar_parse_gnu_long_str(tar_bytes, edata_off, esize)
+  let slen = esize
+  while slen > 0 and Bytes.at(tar_bytes, edata_off + slen - 1) == 0
+    set slen = slen - 1
+  end
+  return tar_bytes_slice_str(tar_bytes, edata_off, slen)
+end
+
+private fn tar_handle_meta_entry(tar_bytes, hdr, pax_st, err_code)
+  let tf_b = hdr.tf_b
+  let edata_off = hdr.edata_off
+  let esize = hdr.esize
+  if tf_b == 120
+    let pr = tar_parse_pax(tar_bytes, edata_off, esize, pax_st.p_path, pax_st.p_link, pax_st.has_sz, pax_st.p_sz, pax_st.has_mt, pax_st.p_mt)
+    if !pr.ok
+      return {ok: false, err: Result.error_with(err_code, 'tar: invalid PAX extended header'), pax_st: pax_st}
+    end
+    return {ok: true, err: nil, pax_st: {...pax_st, p_path: pr.p_path, p_link: pr.p_link, has_sz: pr.has_sz, p_sz: pr.p_sz, has_mt: pr.has_mt, p_mt: pr.p_mt}}
+  elsif tf_b == 103
+    let gr = tar_parse_pax(tar_bytes, edata_off, esize, pax_st.g_path, pax_st.g_link, false, 0, false, 0)
+    if !gr.ok
+      return {ok: false, err: Result.error_with(err_code, 'tar: invalid PAX global header'), pax_st: pax_st}
+    end
+    return {ok: true, err: nil, pax_st: {...pax_st, g_path: gr.p_path, g_link: gr.p_link}}
+  elsif tf_b == 76
+    let ls = tar_parse_gnu_long_str(tar_bytes, edata_off, esize)
+    if !ls.ok
+      return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), pax_st: pax_st}
+    end
+    return {ok: true, err: nil, pax_st: {...pax_st, p_path: ls.val}}
+  end
+  let ks = tar_parse_gnu_long_str(tar_bytes, edata_off, esize)
+  if !ks.ok
+    return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), pax_st: pax_st}
+  end
+  return {ok: true, err: nil, pax_st: {...pax_st, p_link: ks.val}}
+end
+
+private fn tar_read_ustar_name(tar_bytes, hdr_off)
+  let nlen = 0
+  while nlen < 100 and Bytes.at(tar_bytes, hdr_off + nlen) != 0
+    set nlen = nlen + 1
+  end
+  let ns = tar_bytes_slice_str(tar_bytes, hdr_off, nlen)
+  if !ns.ok
+    return ns
+  end
+  let plen = 0
+  if Bytes.at(tar_bytes, hdr_off + 257) == 117 and Bytes.at(tar_bytes, hdr_off + 258) == 115 and Bytes.at(tar_bytes, hdr_off + 259) == 116 and Bytes.at(tar_bytes, hdr_off + 260) == 97 and Bytes.at(tar_bytes, hdr_off + 261) == 114
+    while plen < 155 and Bytes.at(tar_bytes, hdr_off + 345 + plen) != 0
+      set plen = plen + 1
+    end
+  end
+  if plen > 0
+    let ps = tar_bytes_slice_str(tar_bytes, hdr_off + 345, plen)
+    if !ps.ok
+      return ps
+    end
+    return {ok: true, val: ps.val + '/' + ns.val}
+  end
+  return ns
+end
+
+private fn tar_resolve_entry_names(tar_bytes, hdr_off, pax_st, err_code)
+  let raw_name = ''
+  if pax_st.p_path != nil
+    set raw_name = pax_st.p_path
+  elsif pax_st.g_path != nil
+    set raw_name = pax_st.g_path
+  else
+    let nr = tar_read_ustar_name(tar_bytes, hdr_off)
+    if !nr.ok
+      return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), name: '', link: '', pax_st: pax_st}
+    end
+    set raw_name = nr.val
+  end
+
+  let raw_link = ''
+  if pax_st.p_link != nil
+    set raw_link = pax_st.p_link
+  elsif pax_st.g_link != nil
+    set raw_link = pax_st.g_link
+  else
+    let llen = 0
+    while llen < 100 and Bytes.at(tar_bytes, hdr_off + 157 + llen) != 0
+      set llen = llen + 1
+    end
+    let lks = tar_bytes_slice_str(tar_bytes, hdr_off + 157, llen)
+    if !lks.ok
+      return {ok: false, err: Result.error_with(err_code, 'tar: invalid tar header field'), name: '', link: '', pax_st: pax_st}
+    end
+    set raw_link = lks.val
+  end
+
+  let next_pax = {...pax_st, p_path: nil, p_link: nil, has_sz: false, has_mt: false}
+  return {ok: true, err: nil, name: raw_name, link: raw_link, pax_st: next_pax}
+end
+
+private fn tar_build_extracted_entry(tar_bytes, hdr, raw_name_in, raw_link, total_bytes, max_output, include_data, err_code)
+  let tf_b = hdr.tf_b
+  let esize = hdr.esize
+  let raw_name = raw_name_in
+  if tf_b == 53 and (raw_name == '.' or raw_name == './')
+    return {ok: true, skip: true, rec: nil, new_total: total_bytes, err: nil}
+  end
+  if Text.starts_with?(raw_name, '/') or Text.contains?(raw_name, '\\') or tar_has_drive_prefix?(raw_name)
+    return {ok: false, skip: false, rec: nil, new_total: total_bytes, err: Result.error_with(err_code, 'tar: unsafe absolute or platform-specific entry path')}
+  end
+  if Text.starts_with?(raw_name, './')
+    set raw_name = Text.slice(raw_name, 2, len(raw_name) - 2)
+  end
+  if tf_b == 53 and len(raw_name) > 1 and Text.ends_with?(raw_name, '/')
+    set raw_name = Text.slice(raw_name, 0, len(raw_name) - 1)
+  end
+  if !Tar.safe_entry_path?(raw_name)
+    return {ok: false, skip: false, rec: nil, new_total: total_bytes, err: Result.error_with(err_code, 'tar: unsafe entry path (contains \'..\' or invalid segment)')}
+  end
+  if tf_b != 48 and tf_b != 53 and tf_b != 50
+    return {ok: false, skip: false, rec: nil, new_total: total_bytes, err: Result.error_with(err_code, 'tar: unsupported special file or hardlink entry')}
+  end
+  if tf_b == 50 and !tar_symlink_internal?(raw_name, raw_link)
+    return {ok: false, skip: false, rec: nil, new_total: total_bytes, err: Result.error_with(err_code, 'tar: external symlink rejected')}
+  end
+  if esize > max_output or total_bytes > max_output - esize
+    return {ok: false, skip: false, rec: nil, new_total: total_bytes, err: Result.error_with(err_code, 'tar: extracted payload exceeds max_output limit')}
+  end
+  return {ok: true, skip: false, rec: tar_make_entry_record(tar_bytes, hdr, raw_name, raw_link, include_data), new_total: total_bytes + esize, err: nil}
+end
+
+private fn tar_make_entry_record(tar_bytes, hdr, raw_name, raw_link, include_data)
+  let tf_b = hdr.tf_b
+  let esize = hdr.esize
+  let tf_str = 'file'
+  let rec_size = esize
+  if tf_b == 53
+    set tf_str = 'dir'
+    set rec_size = 0
+  elsif tf_b == 50
+    set tf_str = 'symlink'
+    set rec_size = 0
+  end
+  if include_data
+    let payload_slice = b""
+    if tf_b == 48 and esize > 0
+      set payload_slice = Bytes.slice(tar_bytes, hdr.edata_off, esize)
+    end
+    return {name: raw_name, size: rec_size, mode: hdr.mode_v & 511, mtime: hdr.eff_mtime, type: tf_str, linkname: raw_link, data: payload_slice}
+  end
+  return {name: raw_name, size: rec_size, mode: hdr.mode_v & 511, mtime: hdr.eff_mtime, type: tf_str, linkname: raw_link}
+end
+
+private fn tar_meta_typeflag?(tf_b)
+  return tf_b == 120 or tf_b == 103 or tf_b == 76 or tf_b == 75
+end
+
+private fn tar_extract_entries_impl(raw_input, include_data, err_code)
+  let prep = tar_prepare_archive_bytes(raw_input, err_code)
+  if !prep.ok
+    return prep.err
+  end
+  let tar_bytes = prep.bytes
+  let tar_len = len(tar_bytes)
+  let max_output = Checksums.default_max_output()
+  let list = []
+  let total_bytes = 0
+  let pax_st = {p_path: nil, p_link: nil, has_sz: false, p_sz: 0, has_mt: false, p_mt: 0, g_path: nil, g_link: nil}
+  let pos = 0
+  while pos + 512 <= tar_len
+    let hdr_off = pos
+    set pos = pos + 512
+    if tar_zero_block?(tar_bytes, hdr_off)
+      return Result.ok(list)
+    end
+    let hb = tar_parse_block_header(tar_bytes, tar_len, hdr_off, pos, pax_st, err_code)
+    if !hb.ok
+      return hb.err
+    end
+    let hdr = hb.hdr
+    set pos = hdr.next_pos
+    if tar_meta_typeflag?(hdr.tf_b)
+      let mr = tar_handle_meta_entry(tar_bytes, hdr, pax_st, err_code)
+      if !mr.ok
+        return mr.err
+      end
+      set pax_st = mr.pax_st
+    else
+      let nr = tar_resolve_entry_names(tar_bytes, hdr_off, pax_st, err_code)
+      if !nr.ok
+        return nr.err
+      end
+      set pax_st = nr.pax_st
+      let built = tar_build_extracted_entry(tar_bytes, hdr, nr.name, nr.link, total_bytes, max_output, include_data, err_code)
+      if !built.ok
+        return built.err
+      end
+      set total_bytes = built.new_total
+      if !built.skip
+        set list = push(list, built.rec)
+      end
+    end
+  end
+  return Result.ok(list)
+end
+
+private fn tar_ci_ends_with?(path, suffix)
+  return Text.ends_with?(Text.lower(path), suffix)
+end
+
+private fn tar_parse_entry_type(v_type)
+  if v_type == nil
+    return {ok: true, tf_b: 48}
+  end
+  if type(v_type) != 'string'
+    return {ok: false, tf_b: 0}
+  end
+  if v_type == 'dir'
+    return {ok: true, tf_b: 53}
+  elsif v_type == 'symlink'
+    return {ok: true, tf_b: 50}
+  elsif v_type == 'file'
+    return {ok: true, tf_b: 48}
+  end
+  return {ok: false, tf_b: 0}
+end
+
+private fn tar_validate_pack_record(rec)
+  if type(rec) != 'object'
+    return {ok: false, err: Result.error_with('tar_invalid_entry', 'tar entry must be a record'), item: nil, payload: []}
+  end
+  let name = get(rec, 'name')
+  if !Tar.safe_entry_path?(name)
+    return {ok: false, err: Result.error_with('tar_pack_bytes_failed', 'tar: unsafe relative entry path'), item: nil, payload: []}
+  end
+  let tr = tar_parse_entry_type(get(rec, 'type'))
+  if !tr.ok
+    return {ok: false, err: Result.error_with('tar_invalid_entry', 'invalid tar entry field'), item: nil, payload: []}
+  end
+  let tf_b = tr.tf_b
+  let v_link = get(rec, 'linkname')
+  let link_str = ''
+  if v_link != nil
+    if type(v_link) != 'string' or Checksums.has_nul_path?(v_link)
+      return {ok: false, err: Result.error_with('tar_invalid_entry', 'invalid tar entry field'), item: nil, payload: []}
+    end
+    set link_str = v_link
+  end
+  if tf_b == 50 and !tar_symlink_internal?(name, link_str)
+    return {ok: false, err: Result.error_with('tar_pack_bytes_failed', 'tar: external or unsafe symlink target rejected'), item: nil, payload: []}
+  end
+  let mode = 420
+  if tf_b == 53
+    set mode = 493
+  end
+  let v_mode = get(rec, 'mode')
+  if type(v_mode) == 'integer' and v_mode != 0
+    set mode = v_mode & 511
+  end
+  let mtime = 0
+  let v_mtime = get(rec, 'mtime')
+  if type(v_mtime) == 'integer'
+    set mtime = v_mtime
+  end
+  return tar_extract_pack_payload(rec, name, tf_b, link_str, mode, mtime)
+end
+
+private fn tar_extract_pack_payload(rec, name, tf_b, link_str, mode, mtime)
+  let payload_ints = []
+  let v_data = get(rec, 'data')
+  if tf_b == 48 and v_data != nil
+    let conv = Checksums.input_to_ints(v_data)
+    if !conv.ok
+      return {ok: false, err: Result.error_with('tar_invalid_entry', 'invalid tar entry field'), item: nil, payload: []}
+    end
+    set payload_ints = conv.value
+  end
+  let item = {name: name, tf_b: tf_b, link_str: link_str, mode: mode, mtime: mtime, sz: len(payload_ints)}
+  return {ok: true, err: nil, item: item, payload: payload_ints}
+end
+
+private fn tar_has_non_ascii?(s)
+  let n = len(s)
+  let i = 0
+  while i < n
+    if (Text.byte_at(s, i) & 128) != 0
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn tar_emit_entry_blocks(out_in, item, payload_ints)
+  let out = out_in
+  let name = item.name
+  let name_len = len(name)
+  let link_str = item.link_str
+  let link_len = len(link_str)
+  let tf_b = item.tf_b
+  let payload_sz = item.sz
+  let non_ascii = tar_has_non_ascii?(name)
+  let need_pax = name_len > 100 or link_len > 100 or payload_sz > 8589934591 or non_ascii
+
+  let ustar_name = name
+  if tf_b == 53 and name_len < 100
+    set ustar_name = name + '/'
+  elsif name_len > 100
+    set ustar_name = Text.slice(name, 0, 100)
+  end
+
+  if need_pax
+    let pax = []
+    if name_len > 100 or non_ascii
+      let pval = name
+      if tf_b == 53
+        set pval = name + '/'
+      end
+      set pax = tar_append_pax_record(pax, 'path', pval)
+    end
+    if link_len > 100
+      set pax = tar_append_pax_record(pax, 'linkpath', link_str)
+    end
+    if payload_sz > 8589934591
+      set pax = tar_append_pax_record(pax, 'size', to_s(payload_sz))
+    end
+    let base_name = Files.basename(name)
+    if len(base_name) > 80
+      set base_name = Text.slice(base_name, 0, 80)
+    end
+    set out = tar_emit_raw_block(out, 'PaxHeader/' + base_name, 420, len(pax), 0, 120, '', pax, len(pax))
+  end
+
+  return tar_emit_raw_block(out, ustar_name, item.mode, payload_sz, item.mtime, tf_b, link_str, payload_ints, payload_sz)
+end
+
+private fn tar_resolve_pack_items(root, entries)
+  if entries == nil
+    return {ok: true, err: nil, items: tar_collect_rel_files(root)}
+  end
+  if type(entries) != 'array'
+    return {ok: false, err: Result.error_with('tar_invalid_args', 'Tar.pack expects root String, entry Array, and output String'), items: []}
+  end
+  let vi = 0
+  let vcount = len(entries)
+  while vi < vcount
+    let it = entries[vi]
+    if type(it) != 'string' or !Tar.safe_entry_path?(it)
+      return {ok: false, err: Result.error_with('tar_unsafe_entry', 'tar entry paths must be safe relative paths'), items: []}
+    end
+    set vi = vi + 1
+  end
+  return {ok: true, err: nil, items: sort(entries)}
+end
+
+private fn tar_read_pack_records(root, items)
+  let count = len(items)
+  let recs = []
+  let i = 0
+  while i < count
+    let rel = items[i]
+    if i > 0 and items[i - 1] == rel
+      return {ok: false, err: Result.error_with('tar_pack_failed', 'tar: duplicate entry path'), recs: []}
+    end
+    let full = Files.join(root, rel)
+    let meta = Files.metadata(full)
+    if !meta.exists
+      return {ok: false, err: Result.error_with('tar_pack_failed', 'tar: entry file not found'), recs: []}
+    end
+    if meta.symlink
+      return {ok: false, err: Result.error_with('tar_pack_failed', 'tar: symlinks are rejected when packing directory entries'), recs: []}
+    end
+    if meta.type == 'directory' or meta.type == 'dir'
+      set recs = push(recs, {name: rel, type: 'dir', mode: 493, mtime: 0})
+    elsif meta.type == 'file'
+      let rd = Checksums.read_file_bytes_limit(full, Checksums.default_max_output())
+      if !rd.ok
+        return {ok: false, err: Result.error_with('tar_pack_failed', rd.error), recs: []}
+      end
+      let fmode = 420
+      if meta.executable
+        set fmode = 493
+      end
+      set recs = push(recs, {name: rel, type: 'file', mode: fmode, mtime: 0, data: rd.value})
+    else
+      return {ok: false, err: Result.error_with('tar_pack_failed', 'tar: entry is neither regular file nor directory'), recs: []}
+    end
+    set i = i + 1
+  end
+  return {ok: true, err: nil, recs: recs}
+end
+
+private fn tar_compress_output_bytes(raw_bytes, output)
+  if tar_ci_ends_with?(output, '.tar.gz') or tar_ci_ends_with?(output, '.tgz')
+    return Gzip.compress(raw_bytes)
+  elsif tar_ci_ends_with?(output, '.tar.xz') or tar_ci_ends_with?(output, '.txz')
+    return Xz.compress(raw_bytes)
+  elsif tar_ci_ends_with?(output, '.tar.zst') or tar_ci_ends_with?(output, '.tzst')
+    return Zstd.compress(raw_bytes)
+  end
+  return Result.ok(raw_bytes)
+end
+
+private fn tar_write_extracted_entry(destination, e)
+  let full = Files.join(destination, e.name)
+  if e.type == 'dir'
+    let emk = Files.ensure_dir(full)
+    if !emk.ok
+      return Result.error_with('tar_extract_failed', 'tar: failed to create directory entry')
+    end
+    let ch = Files.chmod(full, 493)
+    return Result.ok(full)
+  elsif e.type == 'file'
+    let fmode = 420
+    if (e.mode & 73) != 0
+      set fmode = 493
+    end
+    let wr = Checksums.write_file_bytes_mode(full, e.data, fmode)
+    if !wr.ok
+      return Result.error_with('tar_extract_failed', wr.error)
+    end
+    return Result.ok(full)
+  end
+  return Result.error_with('tar_extract_failed', 'tar: symlink extraction to filesystem is rejected')
+end
+
+module Tar
+  exposes safe_entry_path?, require_safe_entry_path, list, pack, extract, pack_bytes, extract_bytes forms: [:qualified]
+
+  fn safe_entry_path?(path)
+    if type(path) != 'string' or len(path) == 0
+      return false
+    end
+    if Checksums.has_nul_path?(path)
+      return false
+    end
+    if Text.starts_with?(path, '/') or Text.contains?(path, '\\') or tar_has_drive_prefix?(path)
+      return false
+    end
+    for part in Text.split(path, '/')
+      if len(part) == 0 or part == '.' or part == '..'
+        return false
+      end
+    end
+    return true
+  end
+
+  fn require_safe_entry_path(path)
+    if !Tar.safe_entry_path?(path)
+      fail "unsafe tar entry path: #{path}"
+    end
+    return path
+  end
+
+  fn pack_bytes(entries)
+    if type(entries) != 'array'
+      return Result.error_with('tar_invalid_args', 'Tar.pack_bytes expects an Array of entry records')
+    end
+    let entry_count = len(entries)
+    let out = []
+    let i = 0
+    while i < entry_count
+      let vr = tar_validate_pack_record(entries[i])
+      if !vr.ok
+        return vr.err
+      end
+      set out = tar_emit_entry_blocks(out, vr.item, vr.payload)
+      set i = i + 1
+    end
+    let zi = 0
+    while zi < 1024
+      set out = push(out, 0)
+      set zi = zi + 1
+    end
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn list(path_or_bytes)
+    let kind = type(path_or_bytes)
+    if kind == 'bytes'
+      return tar_extract_entries_impl(path_or_bytes, false, 'tar_list_failed')
+    end
+    if kind == 'string'
+      if Checksums.has_nul_path?(path_or_bytes)
+        return Result.error_with('tar_invalid_path', 'Tar.list path contains embedded NUL')
+      end
+      let rd = Checksums.read_file_bytes_limit(path_or_bytes, Checksums.default_max_output())
+      if !rd.ok
+        return Result.error_with('tar_read_failed', 'Tar.list failed reading archive file')
+      end
+      return tar_extract_entries_impl(rd.value, false, 'tar_list_failed')
+    end
+    return Result.error_with('tar_invalid_args', 'Tar.list expects a path String or archive Bytes')
+  end
+
+  fn extract_bytes(data)
+    let kind = type(data)
+    if kind != 'bytes' and kind != 'string'
+      return Result.error_with('tar_invalid_args', 'Tar.extract_bytes expects Bytes')
+    end
+    return tar_extract_entries_impl(data, true, 'tar_extract_bytes_failed')
+  end
+
+  fn pack(root, entries, output)
+    if type(root) != 'string' or type(output) != 'string' or Checksums.has_nul_path?(root) or Checksums.has_nul_path?(output)
+      return Result.error_with('tar_invalid_args', 'Tar.pack expects root String, entry Array, and output String')
+    end
+    if len(root) == 0 or len(output) == 0
+      return Result.error_with('tar_pack_failed', 'tar: root_dir and output_path are required')
+    end
+    let ir = tar_resolve_pack_items(root, entries)
+    if !ir.ok
+      return ir.err
+    end
+    let rr = tar_read_pack_records(root, ir.items)
+    if !rr.ok
+      return rr.err
+    end
+    let built = Tar.pack_bytes(rr.recs)
+    if !built.ok
+      return Result.error_with('tar_pack_failed', built.error)
+    end
+    let comp = tar_compress_output_bytes(built.value, output)
+    if !comp.ok
+      return Result.error_with('tar_pack_failed', comp.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(output, comp.value, 420)
+    if !wr.ok
+      return Result.error_with('tar_pack_failed', wr.error)
+    end
+    return Result.ok(output)
+  end
+
+  fn extract(path, destination)
+    if type(path) != 'string' or type(destination) != 'string' or Checksums.has_nul_path?(path) or Checksums.has_nul_path?(destination)
+      return Result.error_with('tar_invalid_args', 'Tar.extract expects archive and destination paths')
+    end
+    if len(path) == 0 or len(destination) == 0
+      return Result.error_with('tar_extract_failed', 'tar: archive_path and dest_dir are required')
+    end
+    let rd = Checksums.read_file_bytes_limit(path, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('tar_extract_failed', rd.error)
+    end
+    let parsed = tar_extract_entries_impl(rd.value, true, 'tar_extract_failed')
+    if !parsed.ok
+      return parsed
+    end
+    let mk = Files.ensure_dir(destination)
+    if !mk.ok
+      return Result.error_with('tar_extract_failed', 'tar: failed to create destination directory')
+    end
+    let entries = parsed.value
+    let count = len(entries)
+    let i = 0
+    while i < count
+      let wr = tar_write_extracted_entry(destination, entries[i])
+      if !wr.ok
+        return wr
+      end
+      set i = i + 1
+    end
+    return Result.ok(destination)
+  end
+end

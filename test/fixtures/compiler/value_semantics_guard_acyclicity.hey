@@ -1,0 +1,108 @@
+# Acyclicity trip-wire: refcount+COW is sound only while the value graph stays a DAG, so a case going red here means the I5 soundness argument must be revisited before merge; a cycle is not directly observable, so it is asserted indirectly via stored-child-is-a-copy, rebuild-does-not-follow, and every `to_json` terminating.
+
+fn embed_via_param(src)
+  return put(src, 'self', src)
+end
+
+fn embed_in_array_via_param(src)
+  return push(src, src)
+end
+
+fn spread_self(src)
+  return {...src, self: src}
+end
+
+# The far side of an isolation boundary must also get a finite value.
+actor self_embed_mutator
+  receive message
+  let nested = put(message.payload, 'self', message.payload)
+  says 'case acyclicity|actor-payload-self-embed'
+  says len(nested) == 4
+  says len(message.payload) == 3
+  exit
+end
+
+program
+  says 'case control|fixture-runs'
+  says true
+  says true
+
+  # ---- put a value into ITSELF, same frame ----
+  let obj = {a: 1, b: 2, c: 3}
+  let selfed = put(obj, 'self', obj)
+  says 'case acyclicity|put-key-self-same-frame'
+  says to_json(selfed) == '{"a":1,"b":2,"c":3,"self":{"a":1,"b":2,"c":3}}'
+  says len(selfed) == 4
+
+  # (2) the stored child must NOT follow a later rebuild of the source
+  set obj = put(obj, 'later', 9)
+  says 'case acyclicity|stored-child-is-a-snapshot'
+  says to_json(get(selfed, 'self')) == '{"a":1,"b":2,"c":3}'
+  says len(obj) == 4
+
+  # Via a helper parameter: the route where the compiled lane hands the callee the caller's own box.
+  let via = {a: 1, b: 2, c: 3}
+  let via_selfed = embed_via_param(via)
+  says 'case acyclicity|put-key-self-via-param'
+  says to_json(via_selfed) == '{"a":1,"b":2,"c":3,"self":{"a":1,"b":2,"c":3}}'
+  says to_json(via) == '{"a":1,"b":2,"c":3}'
+
+  # Twice over, so the second insert must walk whatever the first left behind.
+  let twice = put(via_selfed, 'self2', via_selfed)
+  says 'case acyclicity|put-key-self-twice-nested'
+  says to_json(get(get(twice, 'self2'), 'self')) == '{"a":1,"b":2,"c":3}'
+  says len(twice) == 5
+
+  # ---- arrays: push a value into itself ----
+  let arr = [10, 20, 30]
+  let arr_selfed = push(arr, arr)
+  says 'case acyclicity|push-self-same-frame'
+  says to_json(arr_selfed) == '[10,20,30,[10,20,30]]'
+  says len(arr_selfed) == 4
+
+  let arr_via = [10, 20, 30]
+  let arr_via_selfed = embed_in_array_via_param(arr_via)
+  says 'case acyclicity|push-self-via-param'
+  says to_json(arr_via_selfed) == '[10,20,30,[10,20,30]]'
+  says to_json(arr_via) == '[10,20,30]'
+
+  # Spread-rebuild storing the base as a field: the shape where an in-place writer would create the first cycle.
+  let sp = {a: 1, b: 2, c: 3}
+  let sp_selfed = {...sp, self: sp}
+  says 'case acyclicity|spread-with-base-as-field'
+  says to_json(sp_selfed) == '{"a":1,"b":2,"c":3,"self":{"a":1,"b":2,"c":3}}'
+  says len(sp_selfed) == 4
+
+  let sp_via = {a: 1, b: 2, c: 3}
+  let sp_via_selfed = spread_self(sp_via)
+  says 'case acyclicity|spread-self-via-param'
+  says to_json(sp_via_selfed) == '{"a":1,"b":2,"c":3,"self":{"a":1,"b":2,"c":3}}'
+  says to_json(sp_via) == '{"a":1,"b":2,"c":3}'
+
+  # ---- arrays holding themselves inside a literal ----
+  let holder_src = [10, 20, 30]
+  let holder = [holder_src, holder_src]
+  set holder_src = push(holder_src, 40)
+  says 'case acyclicity|literal-holding-two-copies-of-one-source'
+  says to_json(holder) == '[[10,20,30],[10,20,30]]'
+  says len(holder_src) == 4
+
+  # Across an actor boundary: the payload holds a copy of itself and the far side derives from it.
+  let payload = {a: 1, b: 2, c: 3}
+  let mutator = spawn self_embed_mutator
+  send mutator, {payload: payload}
+  join mutator
+  says 'case acyclicity|actor-sender-binding-intact'
+  says to_json(payload) == '{"a":1,"b":2,"c":3}'
+  says len(payload) == 3
+
+  # A self-holding value must survive every mutator with serialization still terminating.
+  let deep = {a: 1, b: 2, c: 3}
+  let deep_selfed = put(deep, 'self', deep)
+  let deep_merged = merge(deep_selfed, {q: 9})
+  let deep_deleted = del(deep_selfed, 'a')
+  let deep_pushed = push([1], deep_selfed)
+  says 'case acyclicity|self-embedded-value-through-every-mutator'
+  says to_json(get(deep_merged, 'self')) == '{"a":1,"b":2,"c":3}'
+  says len(deep_merged) == 5 and len(deep_deleted) == 3 and len(deep_pushed) == 2
+end

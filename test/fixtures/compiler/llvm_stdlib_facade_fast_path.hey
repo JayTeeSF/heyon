@@ -1,0 +1,55 @@
+#!/usr/bin/env hey
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Streams' exposing: [map, collect] forms: [:dotted]
+import 'stdlib:Text'
+
+module LlvmStdlibFacadeFastPath
+  private fn render(task)
+    let path = Files.join('/tmp', Text.lower(task.name))
+    let head = Text.slice(task.value, 0, 3)
+    let replaced = Text.replace_all(task.value, '-', '_')
+    let stripped = Text.strip_prefix(task.value, 'pre-')
+    return Text.join([path, head, replaced, stripped], '|')
+  end
+
+  fn run()
+    let args = ['--workers', '2', 'packages']
+    if !Cli.flag?(args, 'workers')
+      fail 'workers flag was not found'
+    end
+    if Cli.missing_value?(args, 'workers')
+      fail 'workers flag unexpectedly lacked a value'
+    end
+
+    let workers = Cli.flag_int(args, 'workers', 1)
+    let positionals = Cli.positionals(args)
+    let tasks = [
+      {name: 'A', value: 'pre-a'},
+      {name: 'B', value: 'pre-b'}
+    ]
+    let rendered = []
+
+    if !tasks.empty?
+      set rendered = tasks
+        .map(LlvmStdlibFacadeFastPath.render, workers: workers)
+        .collect()
+    end
+
+    says rendered.to_json
+    says positionals.to_json
+
+    let written = Files.write_atomic(
+      'build/llvm-stdlib-facade-fast-path.txt',
+      Text.join(rendered, "\n") + "\n"
+    )
+    if !written.ok
+      fail "could not write fast-path receipt: #{written.error}"
+    end
+  end
+end
+
+program
+  LlvmStdlibFacadeFastPath.run()
+end

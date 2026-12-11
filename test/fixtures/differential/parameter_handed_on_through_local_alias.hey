@@ -1,0 +1,30 @@
+# A parameter read through an immutable local alias (`let literal = node`) and the alias handed to a
+# consuming parameter: the parameter itself is handed on, so it is consumed, not borrowed.
+fn fresh(value, label)
+  if value.kind == 'convert'
+    set value = {kind: 'converted', inner: value}
+  end
+  return {label: label, held: value}
+end
+
+fn record(node, depth)
+  if node.kind == 'group'
+    return record(node.inner, depth + 1)
+  end
+  let literal = node
+  return fresh(literal, node.kind + ':' + depth)
+end
+
+program
+  let plain = record({kind: 'literal', value: 7}, 0)
+  says plain.label
+  says plain.held.value
+  let grouped = record({kind: 'group', inner: {kind: 'convert', value: 9}}, 0)
+  says grouped.label
+  says grouped.held.kind
+  says grouped.held.inner.value
+  let shared = {kind: 'literal', value: 3}
+  let again = record(shared, 0)
+  says again.held.value
+  says shared.value
+end

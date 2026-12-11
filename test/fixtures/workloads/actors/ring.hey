@@ -1,0 +1,70 @@
+# Ring of N actors passing one token H hops (latency bound; sequential).
+# Usage: ring N H      (N=2 is a ping-pong between two actors)
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+actor ring_node
+  state next = nil
+  receive msg
+  if next == nil
+    set next = msg
+  else
+    if msg == -1
+      send next, -1
+      exit
+    else
+      if msg > 0
+        send next, msg - 1
+      else
+        send next, -1
+        exit
+      end
+    end
+  end
+end
+
+program
+  let args = Cli.args()
+  let n = 1000
+  let hops = 1000000
+  if args.length > 0
+    set n = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set hops = Text.parse_int(args[1])
+  end
+  let t0 = Time.now_ns()
+  let nodes = []
+  let i = 0
+  while i < n
+    let node = spawn ring_node
+    set nodes = push(nodes, node)
+    set i = i + 1
+  end
+  set i = 0
+  while i < n
+    let target = nodes[i]
+    let following = nodes[(i + 1) % n]
+    send target, following
+    set i = i + 1
+  end
+  let t1 = Time.now_ns()
+  send nodes[0], hops
+  set i = 0
+  while i < n
+    join nodes[i]
+    set i = i + 1
+  end
+  let t2 = Time.now_ns()
+  print <<~RECEIPT
+    bench=ring
+    nodes=#{n}
+    hops=#{hops}
+    setup_ms=#{div(t1 - t0, 1000000)}
+    run_ms=#{div(t2 - t1, 1000000)}
+    ns_per_hop=#{div(t2 - t1, hops + n)}
+    hops_per_sec=#{div((hops + n) * 1000000000, t2 - t1 + 1)}
+  RECEIPT
+end

@@ -1,0 +1,65 @@
+# Temporary record graphs built by a call and only read by the callee: nested reads, a reader that builds
+# another graph while reading one, and a reader that returns a fresh record of its own.
+fn make_tree(d)
+  if d == 0
+    return {left: nil, right: nil}
+  end
+  return {left: make_tree(d - 1), right: make_tree(d - 1)}
+end
+
+fn count(n)
+  if n.left == nil
+    return 1
+  end
+  return 1 + count(n.left) + count(n.right)
+end
+
+fn weighted(d)
+  if d == 0
+    return {left: nil, right: nil, weight: 3}
+  end
+  return {left: weighted(d - 1), right: weighted(d - 1), weight: 1}
+end
+
+fn total_weight(n)
+  if n.left == nil
+    return n.weight
+  end
+  return n.weight + total_weight(n.left) + total_weight(n.right)
+end
+
+# Reads its graph and builds another one while the first is still live.
+fn count_and_more(n)
+  return count(n) + count(make_tree(1)) - 3
+end
+
+fn leaf()
+  return {left: nil, right: nil}
+end
+
+# Reads its argument and returns a fresh record of its own, which must outlive the argument.
+fn shape_of(n)
+  if n.left == nil
+    return {kind: 1, depth: 0}
+  end
+  return {kind: 2, depth: 1}
+end
+
+fn kind_of(s)
+  return s.kind
+end
+
+program
+  says count(make_tree(4))
+  let sum = 0
+  let i = 0
+  while i < 32
+    set sum = sum + count(make_tree(4))
+    set i = i + 1
+  end
+  says sum + 31
+  says count_and_more(make_tree(2))
+  says count(leaf()) + 2
+  says total_weight(weighted(2))
+  says kind_of(shape_of(make_tree(1)))
+end

@@ -1,0 +1,48 @@
+# Opt-in managed-scheduler Jobs-backed stream profile workload.
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Streams' exposing: [map, collect] forms: [:dotted]
+import 'stdlib:Text'
+
+fn profile_stream_hash(seed)
+  let i = 0
+  let value = seed + 1
+  while i < 20
+    set value = (value * 1664525 + i + 1013904223) % 2147483647
+    set i = i + 1
+  end
+  return value
+end
+
+program
+  let args = Cli.args()
+  let worker_count = 4
+  let count = 500
+  if args.length > 0
+    set worker_count = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set count = Text.parse_int(args[1])
+  end
+  if worker_count < 1 or worker_count > 16 or count < 1
+    fail 'usage: scheduler-stream-profile WORKERS COUNT'
+  end
+
+  let values = []
+  let index = 0
+  while index < count
+    set values = [...values, index]
+    set index = index + 1
+  end
+  let started_ns = Time.now_ns()
+  let output = values.map(profile_stream_hash, workers: worker_count).collect()
+  if len(output) != count
+    fail 'profile stream lost output'
+  end
+  print <<~REPORT
+    workload=stream
+    items=#{count}
+    elapsed_ns=#{Time.now_ns() - started_ns}
+  REPORT
+end

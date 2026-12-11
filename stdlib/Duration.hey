@@ -1,0 +1,84 @@
+# Immutable duration values storing an exact integer millisecond count; never aliases a mutable clock or timer.
+
+private fn duration_value(milliseconds)
+  return {kind: 'duration', total_milliseconds: milliseconds}
+end
+
+module Duration
+  exposes milliseconds, seconds, minutes, hours, days, weeks forms: [:qualified, :dotted, :property]
+  exposes valid?, to_milliseconds, to_seconds, add, subtract, scale, compare, zero?, positive?, negative? forms: [:qualified, :dotted]
+  fn milliseconds(value)
+    return duration_value(value)
+  end
+
+  fn seconds(value)
+    return duration_value(value * 1000)
+  end
+
+  fn minutes(value)
+    return duration_value(value * 60000)
+  end
+
+  fn hours(value)
+    return duration_value(value * 3600000)
+  end
+
+  fn days(value)
+    return duration_value(value * 86400000)
+  end
+
+  fn weeks(value)
+    return duration_value(value * 604800000)
+  end
+
+  fn valid?(value)
+    return type(value) == 'object' and value.has?('kind') and value.kind == 'duration' and value.has?('total_milliseconds')
+  end
+
+  fn to_milliseconds(value)
+    if !Duration.valid?(value)
+      fail 'expected Duration'
+    end
+    return value.total_milliseconds
+  end
+
+  fn to_seconds(value)
+    return div(Duration.to_milliseconds(value), 1000)
+  end
+
+  fn add(left, right)
+    return duration_value(Duration.to_milliseconds(left) + Duration.to_milliseconds(right))
+  end
+
+  fn subtract(left, right)
+    return duration_value(Duration.to_milliseconds(left) - Duration.to_milliseconds(right))
+  end
+
+  fn scale(value, multiplier)
+    return duration_value(Duration.to_milliseconds(value) * multiplier)
+  end
+
+  fn compare(left, right)
+    let left_ms = Duration.to_milliseconds(left)
+    let right_ms = Duration.to_milliseconds(right)
+    if left_ms < right_ms
+      return -1
+    end
+    if left_ms > right_ms
+      return 1
+    end
+    return 0
+  end
+
+  fn zero?(value)
+    return Duration.to_milliseconds(value) == 0
+  end
+
+  fn positive?(value)
+    return Duration.to_milliseconds(value) > 0
+  end
+
+  fn negative?(value)
+    return Duration.to_milliseconds(value) < 0
+  end
+end

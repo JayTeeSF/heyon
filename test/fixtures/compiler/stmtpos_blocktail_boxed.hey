@@ -1,0 +1,67 @@
+# Block-tail statement-position calls in a boxed (-> Value) body: each fn must run its trailing statements AND return its OWN record, never the helper's. Top-level mid-body counts too.
+
+import 'stdlib:Json'
+module StmtPosTailBoxed
+  fn boxed_helper(n)
+    says 'blocktail-boxed: boxed helper ran'
+    return { helper: n }
+  end
+
+  fn i64_helper(n)
+    says 'blocktail-boxed: i64 helper ran'
+    return n + 1
+  end
+
+  fn mid_body(n)
+    says 'blocktail-boxed: before the call'
+    StmtPosTailBoxed.boxed_helper(n)
+    says 'blocktail-boxed: after the call'
+    return { own: n }
+  end
+
+  fn from_if(n)
+    says 'blocktail-boxed: before the if'
+    if n > 0
+      says 'blocktail-boxed: arm before the call'
+      StmtPosTailBoxed.boxed_helper(n)
+    end
+    says 'blocktail-boxed: after the if'
+    return { own_if: n }
+  end
+
+  fn from_while(n)
+    let i = 0
+    says 'blocktail-boxed: before the loop'
+    while i < 2
+      set i = i + 1
+      StmtPosTailBoxed.boxed_helper(i)
+    end
+    says 'blocktail-boxed: after the loop'
+    return { own_while: n }
+  end
+
+  fn from_if_in_while(n)
+    let i = 0
+    says 'blocktail-boxed: before the nest'
+    while i < 2
+      set i = i + 1
+      if i > 0
+        StmtPosTailBoxed.i64_helper(i)
+      end
+    end
+    says 'blocktail-boxed: after the nest'
+    return { own_nest: n }
+  end
+end
+
+program
+  says 'blocktail-boxed: mid_body'
+  says Json.encode(StmtPosTailBoxed.mid_body(4))
+  says 'blocktail-boxed: from_if'
+  says Json.encode(StmtPosTailBoxed.from_if(4))
+  says 'blocktail-boxed: from_while'
+  says Json.encode(StmtPosTailBoxed.from_while(4))
+  says 'blocktail-boxed: from_if_in_while'
+  says Json.encode(StmtPosTailBoxed.from_if_in_while(4))
+  says 'blocktail-boxed: program tail'
+end

@@ -1,0 +1,71 @@
+# Hey product matrix command registry.
+#
+# Tab-separated. Exactly nine fields. Lines beginning with '#' are comments.
+# Column meanings are specified in docs/agents/restructure/product-matrix/README.md
+# and enforced by test/regression_product_matrix_harness.sh.
+#
+#   id        stable receipt identifier; unique; [a-z0-9-]+
+#   product   cli | web | ios | android | appletv
+#   phases    comma list from baseline,candidate,postcutover
+#   evidence  probe | run | compile | link | sign | publish   (evidence ladder)
+#   capture   bounded-run | host-probe | build-required | device-required | external-repo | package-required
+#   requires  ';' list of none | binary:PATH | tool:NAME | sdk:NAME | env:NAME | host:NAME | make | package:NAME
+#   timeout   whole seconds; the harness never runs an unbounded command
+#   expect    literal substring required in stdout, or '-' for "record only"
+#   command   literal sh -c command line; must contain no tab
+#
+# Only bounded-run and host-probe rows are executed by default. Every other
+# capture mode is opt-in and otherwise yields an explicit NOT-CAPTURED receipt
+# carrying its blocking reason. A row is never silently reported as passing.
+#
+# id	product	phases	evidence	capture	requires	timeout	expect	command
+cli-compiler-version	cli	baseline,candidate,postcutover	probe	bounded-run	binary:build/hey-selfc	60	-	./bin/hey --version
+cli-selfhost-version	cli	baseline,candidate,postcutover	probe	bounded-run	binary:build/hey-selfc	60	-	./build/hey-selfc --version
+cli-hello-run	cli	baseline,candidate,postcutover	run	bounded-run	binary:build/hey	180	Hello, world	./build/hey examples/hello.hey
+cli-repl-eval	cli	baseline,candidate,postcutover	run	bounded-run	binary:build/hey-repl	60	2	printf '1 + 1\n' | ./build/hey-repl --quiet
+cli-spec-selftest	cli	baseline,candidate,postcutover	run	bounded-run	binary:build/hey	180	-	./build/hey test examples/tour_08_web.hey
+cli-dailies-index-sentinel	cli	baseline,candidate,postcutover	run	bounded-run	binary:build/hey;env:HEY_SITE_REPO	180	Default DAILIES_DIR	./build/hey "$HEY_SITE_REPO/generate-dailies-index.hey" --help
+cli-dailies-index-generate	cli	baseline,candidate,postcutover	run	external-repo	env:HEY_SITE_REPO	300	Generated	cd "$HEY_SITE_REPO" && . "$HEY_ROOT/libexec/htgz-env.sh" && htgz_run ./generate-dailies-index.hey
+cli-release-target	cli	baseline,postcutover	compile	build-required	make	1800	-	make "build/release-$(uname -s)-$(uname -m)/hey"
+cli-dist-product-run	cli	baseline,postcutover	link	build-required	make	1800	-	make dist-product-run-smoke
+web-browser-runtime-parity	web	baseline,candidate,postcutover	run	bounded-run	tool:node	180	browser learning runtime ok examples=8	node test/browser_learning_runtime_test.js "$HEY_ROOT"
+web-dispatch-routes	web	baseline,candidate,postcutover	run	bounded-run	binary:build/hey	180	Hello, Ada	./build/hey examples/tour_08_web.hey
+web-learning-portal-build	web	baseline,candidate,postcutover	run	bounded-run	binary:build/hey	180	static learning portal build ok	./build/hey tools/hey_learning_portal.hey build --out "$HEY_PM_WORK/learning-portal"
+web-learning-portal-verify	web	baseline,candidate,postcutover	run	bounded-run	binary:build/hey;tool:node	180	static learning portal verify ok examples=8 challenges=4 server_required=false api_required=false worker=true	./build/hey tools/hey_learning_portal.hey verify
+web-browser-lane-profile	web	baseline,candidate,postcutover	probe	bounded-run	binary:build/hey	180	hey-browser-javascript-profile-v1	./build/hey tools/hey_learning_portal.hey profile
+web-doc-site-developers	web	baseline,postcutover	run	build-required	binary:build/hey	900	static learning portal: learn/index.html	./bin/hey doc-site --source . --out "$HEY_PM_WORK/doc-site-developers" --kind developers --theme reference --layout sidebar --jobs 2
+web-docs-layout	web	baseline,postcutover	run	build-required	make	1800	-	make docs-layout-smoke
+web-doc-site-canonical	web	baseline,postcutover	run	build-required	make	1800	-	make doc-site-canonical-smoke
+web-learning-portal-gate	web	baseline,postcutover	run	build-required	make	1800	-	make learning-portal-smoke
+ios-doctor	ios	baseline,candidate,postcutover	probe	host-probe	none	60	object_emission_ready=true	./bin/hey mobile ios doctor
+ios-structural-sdk	ios	baseline,candidate,postcutover	compile	bounded-run	binary:build/hey;tool:clang;host:Darwin	180	mach_o=true	./build/hey tools/hey_ios_sdk_stage.hey --clang "$(xcrun --find clang)" --out "$HEY_PM_WORK/ios-structural-sdk"
+ios-structural-sdk-gate	ios	baseline,postcutover	compile	build-required	binary:build/hey	600	iOS structural SDK regression ok	test/regression_ios_structural_sdk.sh
+ios-native-app-simulator	ios	baseline,postcutover	link	build-required	tool:xcrun;sdk:iphonesimulator	1800	native_link=passed	./bin/hey mobile ios native-app --source examples/hello.hey --out "$HEY_PM_WORK/ios-native-app"
+ios-device-app	ios	baseline,postcutover	sign	device-required	tool:xcrun;env:HEY_IOS_TEAM_ID;env:HEY_IOS_DEVELOPMENT_SIGNING_IDENTITY;env:HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE;env:HEY_IOS_DEVICE	1800	-	./bin/hey mobile ios device-app --source examples/hello.hey --out "$HEY_PM_WORK/ios-device-app" --device "$HEY_IOS_DEVICE"
+android-doctor	android	baseline,candidate,postcutover	probe	host-probe	none	60	object_emission_ready=true	./bin/hey mobile android doctor
+android-structural-sdk	android	baseline,candidate,postcutover	compile	bounded-run	binary:build/hey;tool:clang	180	elf=true	./build/hey tools/hey_android_sdk_stage.hey --clang "$(command -v clang)" --out "$HEY_PM_WORK/android-structural-sdk"
+android-structural-sdk-gate	android	baseline,postcutover	compile	build-required	binary:build/hey	600	Android structural SDK regression ok	test/regression_android_structural_sdk.sh
+android-native-project	android	baseline,postcutover	link	build-required	binary:build/hey;env:ANDROID_NDK_HOME	1800	-	./bin/hey mobile android app --source examples/hello.hey --out "$HEY_PM_WORK/android-native-project"
+android-apk-build	android	baseline,postcutover	link	build-required	tool:gradle;env:ANDROID_HOME;env:ANDROID_NDK_HOME	1800	-	./bin/hey mobile android app --source examples/hello.hey --out "$HEY_PM_WORK/android-apk" --build
+android-device-launch	android	baseline,postcutover	run	device-required	tool:adb;env:ANDROID_HOME;env:HEY_ANDROID_DEVICE	1800	-	./bin/hey mobile android app --source examples/hello.hey --out "$HEY_PM_WORK/android-launch" --launch --device "$HEY_ANDROID_DEVICE"
+appletv-sdk-probe	appletv	baseline,candidate,postcutover	probe	host-probe	tool:xcrun;host:Darwin	60	AppleTVOS	xcrun --sdk appletvos --show-sdk-path
+appletv-tvos-clang-probe	appletv	baseline,candidate,postcutover	probe	host-probe	tool:xcrun;host:Darwin	60	clang	xcrun --sdk appletvos --find clang
+appletv-prohibited-apis	appletv	baseline,postcutover	compile	build-required	tool:xcrun;sdk:appletvos	900	tvos-prohibited-apis ok	test/regression_tvos_prohibited_apis.sh
+appletv-package-boundary	appletv	baseline,postcutover	compile	build-required	binary:build/hey-selfc	900	television package boundary regression ok	test/regression_television_package_boundary.sh
+appletv-adapter-plan	appletv	baseline,postcutover	link	package-required	package:hey_ios_tv	900	-	./bin/hey ios-tv-app --out "$HEY_PM_WORK/tvos" --plan-only
+androidtv-adapter-plan	appletv	baseline,postcutover	link	package-required	package:hey_android_tv	900	-	./bin/hey android-tv-app --out "$HEY_PM_WORK/android-tv" --plan-only
+#
+# ---------------------------------------------------------------------------
+# 2026-08-07, PRODUCT lane. Six capability gaps that had NO registry row at
+# all, plus one bounded AppleTV canary. An omitted row reads as "covered";
+# these are registered whether or not this host can execute them, and the
+# ones this host cannot execute are registered in the capture mode that says
+# so. See docs/agents/restructure/product-matrix/RECEIPTS-2026-08-07.md.
+# ---------------------------------------------------------------------------
+cli-actor-messaging	cli	baseline,candidate,postcutover	run	bounded-run	binary:build/hey	180	visits=2	./build/hey examples/tour_03_actors.hey
+web-llvm-serve-record-hir	web	baseline,candidate,postcutover	compile	bounded-run	binary:build/hey-selfc-pipeline-product	600	-	./build/hey-selfc-pipeline-product resolve-source test/fixtures/compiler/llvm_web_serve_record.hey "$HEY_PM_WORK/llvm-web-serve-record.admitted.json" && ./build/hey-selfc-pipeline-product emit-hir "$HEY_PM_WORK/llvm-web-serve-record.admitted.json" "$HEY_PM_WORK/llvm-web-serve-record.hir"
+cli-typed-json-bool-array-llvm	cli	baseline,postcutover	compile	build-required	binary:build/hey-selfc;binary:build/hey	900	PASS: node_field_typed_boxing_contract and _selfhost (exact node fields round-trip type and value, boolean array elements included) agree between the interpreter and the structured route	test/gate_differential_corpus.sh
+ios-actor-native-app	ios	baseline,postcutover	link	build-required	binary:build/hey;tool:xcrun;sdk:iphonesimulator	1800	-	./bin/hey mobile ios native-app --source examples/mobile/native_ios_actor_app.hey --out "$HEY_PM_WORK/ios-actor-app"
+android-actor-native-project	android	baseline,postcutover	link	build-required	binary:build/hey;env:ANDROID_NDK_HOME	1800	-	./bin/hey mobile android app --source examples/mobile/native_android_actor_app.hey --out "$HEY_PM_WORK/android-actor-project"
+appletv-actor-tv-app	appletv	baseline,postcutover	link	package-required	package:hey_ios_tv	900	-	./bin/hey ios-tv-app --source examples/mobile/native_ios_actor_app.hey --out "$HEY_PM_WORK/tvos-actor" --plan-only
+appletv-structural-canary	appletv	baseline,candidate,postcutover	link	bounded-run	tool:xcrun;host:Darwin;sdk:appletvos;sdk:appletvsimulator;tool:codesign	600	appletv structural canary ok	test/regression_appletv_structural_canary.sh

@@ -1,0 +1,22 @@
+# MIR-BUNDLE-METADATA-ISOLATION. `merge` has the consume-transfer shape (sole `ret put(p0, ...)`, p0 read
+# nowhere else), so the ownership analysis should file an ABI contract for it and authorize `; move` at the
+# interprocedural call. The link plan rides in the same MIR transport bundle and mentions `merge` by name in
+# a `link` row -- transport metadata, not program text. If the analysis reads that row, the function loses
+# its contract and every update clones the whole map.
+fn merge(m, k, v)
+  if m.has?(k)
+    return put(m, k, m.get(k) + v)
+  end
+  return put(m, k, v)
+end
+
+program
+  let stats = {}
+  let i = 0
+  while i < 50
+    let key = 'k' + (i % 5)
+    set stats = merge(stats, key, 1)
+    set i = i + 1
+  end
+  says 'keys=' + len(stats)
+end

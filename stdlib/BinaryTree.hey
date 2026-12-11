@@ -1,0 +1,142 @@
+# Persistent binary-tree nodes and structural traversals; a tree is nil or an immutable node, with no key ordering imposed.
+
+private fn binary_tree_preorder_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = push(acc, tree.value)
+  set out = binary_tree_preorder_into(tree.left, out)
+  return binary_tree_preorder_into(tree.right, out)
+end
+
+private fn binary_tree_inorder_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = binary_tree_inorder_into(tree.left, acc)
+  set out = push(out, tree.value)
+  return binary_tree_inorder_into(tree.right, out)
+end
+
+private fn binary_tree_postorder_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = binary_tree_postorder_into(tree.left, acc)
+  set out = binary_tree_postorder_into(tree.right, out)
+  return push(out, tree.value)
+end
+
+private fn binary_tree_map_node(tree, transform)
+  if tree == nil
+    return nil
+  end
+  return {
+    kind: 'binary_tree_node',
+    value: transform(tree.value),
+    left: binary_tree_map_node(tree.left, transform),
+    right: binary_tree_map_node(tree.right, transform)
+  }
+end
+
+private fn binary_tree_height_node(tree)
+  if tree == nil
+    return 0
+  end
+  let left_height = binary_tree_height_node(tree.left)
+  let right_height = binary_tree_height_node(tree.right)
+  if left_height > right_height
+    return left_height + 1
+  end
+  return right_height + 1
+end
+
+private fn binary_tree_size_node(tree)
+  if tree == nil
+    return 0
+  end
+  return 1 + binary_tree_size_node(tree.left) + binary_tree_size_node(tree.right)
+end
+
+private fn binary_tree_leaf_count_node(tree)
+  if tree == nil
+    return 0
+  end
+  if tree.left == nil and tree.right == nil
+    return 1
+  end
+  return binary_tree_leaf_count_node(tree.left) + binary_tree_leaf_count_node(tree.right)
+end
+
+module BinaryTree
+  exposes empty forms: [:qualified]
+  exposes node, leaf, empty?, leaf?, size, height, leaf_count, preorder, inorder, postorder, breadth_first, map forms: [:qualified, :dotted]
+  fn empty()
+    return nil
+  end
+
+  fn node(value, left, right)
+    return {kind: 'binary_tree_node', value: value, left: left, right: right}
+  end
+
+  fn leaf(value)
+    return BinaryTree.node(value, nil, nil)
+  end
+
+  fn empty?(tree)
+    return tree == nil
+  end
+
+  fn leaf?(tree)
+    return tree != nil and tree.left == nil and tree.right == nil
+  end
+
+  fn size(tree)
+    return binary_tree_size_node(tree)
+  end
+
+  fn height(tree)
+    return binary_tree_height_node(tree)
+  end
+
+  fn leaf_count(tree)
+    return binary_tree_leaf_count_node(tree)
+  end
+
+  fn preorder(tree)
+    return binary_tree_preorder_into(tree, [])
+  end
+
+  fn inorder(tree)
+    return binary_tree_inorder_into(tree, [])
+  end
+
+  fn postorder(tree)
+    return binary_tree_postorder_into(tree, [])
+  end
+
+  fn breadth_first(tree)
+    if tree == nil
+      return []
+    end
+    let nodes = [tree]
+    let out = []
+    let i = 0
+    while i < len(nodes)
+      let cur = nodes[i]
+      set out = push(out, cur.value)
+      if cur.left != nil
+        set nodes = push(nodes, cur.left)
+      end
+      if cur.right != nil
+        set nodes = push(nodes, cur.right)
+      end
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn map(tree, transform)
+    return binary_tree_map_node(tree, transform)
+  end
+end

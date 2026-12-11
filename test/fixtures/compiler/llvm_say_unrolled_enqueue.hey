@@ -1,0 +1,22 @@
+# Native UNROLLS for-in over literal int arrays (scalar i64 loop slot, body re-emitted per element); also covers i64-local object-literal values, bare boxed-field send payloads, and `fail str`.
+actor taker()
+  receive value
+  says value
+end
+
+program
+  let sinkhole = spawn taker
+  let pool = workers(EchoBack, count: 1, capacity: 8)
+  for value in [1, 2]
+    if !pool.enqueue({reply_to: sinkhole, value: value})
+      fail 'queue full'
+    end
+  end
+  sleep 5
+  stop sinkhole
+  pool.stop()
+end
+
+worker EchoBack(message)
+  send message.reply_to, message.value
+end

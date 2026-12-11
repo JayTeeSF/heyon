@@ -1,0 +1,93 @@
+spec 'string keys, int-to-string concatenation, i64 comparisons and in-place element reads give the same answers'
+  expect stdout "7\n7\n-12\n3\n2\nfalse\n{\"a1\":2,\"a2\":1}\n2\n12\n12\n[\"x0\",\"x1\",\"x2\"]\n2\n1\nok\n"
+end
+
+# Each case pins a lowering where the LLVM emitter now obeys a fact MIR already had: a top-level String
+# local re-made in a loop (twice, under one name), `'' + <i64>`, a str local as a map key in has/get/put,
+# an i64 comparison over an array element, an element read only to be compared or measured, and an i64
+# element read into a local.
+fn count_keys(n)
+  let m = {}
+  let i = 0
+  while i < n
+    let k = 'a' + (i % 2 + 1)
+    let prev = 0
+    if m.has?(k)
+      set prev = get(m, k)
+    end
+    set m = put(m, k, prev + 1)
+    set i = i + 1
+  end
+  return m
+end
+
+fn first_even(col, r)
+  let i = 0
+  while i < r
+    let ci = col[i]
+    if ci % 2 == 0
+      return ci
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+program
+  let total = 0
+  let i = 0
+  while i < 3
+    let k = '' + (i * 2)
+    set total = total + len(k)
+    set i = i + 1
+  end
+  set i = 0
+  while i < 4
+    let k = '' + (i + 10)
+    set total = total + len(k) - 1
+    set i = i + 1
+  end
+  says total
+  says '' + 7
+  says '' + (0 - 12)
+  let nums = []
+  set i = 0
+  while i < 5
+    set nums = push(nums, i * 3 + 1)
+    set i = i + 1
+  end
+  let evens = 0
+  set i = 0
+  while i < 5
+    if nums[i] % 2 == 0
+      set evens = evens + 1
+    end
+    set i = i + 1
+  end
+  says len(nums) - evens
+  says evens
+  let m = count_keys(3)
+  says m.has?('a3')
+  says to_json(m)
+  says get(m, 'a1')
+  let words = []
+  set i = 0
+  while i < 3
+    set words = push(words, 'x' + i)
+    set i = i + 1
+  end
+  says len(words[0]) * 6
+  says '' + (len(words) * 4)
+  says to_json(words)
+  let hits = 0
+  set i = 0
+  while i < 3
+    if words[i] == 'x1' or words[i] == 'x2'
+      set hits = hits + 1
+    end
+    set i = i + 1
+  end
+  says hits
+  says first_even([3, 5, 7, 2], 4) / 2
+  says 'ok'
+end

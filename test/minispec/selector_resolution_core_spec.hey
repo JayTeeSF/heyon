@@ -1,0 +1,55 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyNames'
+import 'stdlib:HeySelectorNormalize'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+# Hand-built syntax passes the same occurrence admission as parsed syntax.
+fn admitted_syntax_tree(tree, unit_id)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  if !sealed.ok
+    fail 'hand-built syntax was not admitted: ' + sealed.code
+  end
+  return sealed.node
+end
+
+fn core_span(line)
+  return {file_id: 0, line: line, column: 1, end_line: line, end_column: 30}
+end
+fn core_program(forms, expressions)
+  let statements = []
+  for expression in expressions
+    set statements = push(statements, HeyFinalSyntaxNodes.make_expression_stmt(HeyFinalSyntaxNodes.span(expression), expression))
+  end
+  let program_node = HeyFinalSyntaxNodes.make_program_decl(core_span(90), statements)
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(core_span(1), [...forms, program_node], [], 1000), 0)
+end
+
+# Controlled syntax nodes, not source text; no parser, loader or LLVM is needed.
+program
+  let s = Minispec.suite('canonical call validation is independent of source parsing')
+  let arg = HeyFinalSyntaxNodes.make_literal_expr(core_span(90), 'integer', '1')
+  let missing_name = HeyFinalSyntaxNodes.make_name_expr(core_span(90), 'missing_fn')
+  let missing = HeyFinalSyntaxNodes.make_call_expr(core_span(90), missing_name, [arg])
+  let normalized = HeySelectorNormalize.call_site(missing)
+  set s = Minispec.to_equal(s, 'missing callee normalizes first', normalized.selector, 'missing_fn')
+  let rejected = HeyNames.collect_program([core_program([], [missing])])
+  set s = Minispec.to_equal(s, 'missing callee is rejected by semantic facts', len(rejected.invalid_calls), 1)
+  set s = Minispec.to_equal(s, 'diagnostic names the unresolved callee', rejected.invalid_calls[0].callee, 'missing_fn')
+  set s = Minispec.to_equal(s, 'diagnostic preserves source location', rejected.invalid_calls[0].line, 90)
+  let parameter = HeyFinalSyntaxNodes.make_parameter(core_span(2), 'value', '')
+  let ret = HeyFinalSyntaxNodes.make_return_stmt(core_span(3), HeyFinalSyntaxNodes.make_name_expr(core_span(3), 'value'))
+  let function = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(core_span(1), 'f', [parameter], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(core_span(1), 'f', nil))
+  let bare = HeyFinalSyntaxNodes.make_call_expr(core_span(90), HeyFinalSyntaxNodes.make_name_expr(core_span(90), 'f'), [arg])
+  let receiver = HeyFinalSyntaxNodes.make_receiver_call_expr(core_span(91), arg, 'f', [])
+  let valid = HeyNames.collect_program([core_program([function], [bare, receiver])])
+  set s = Minispec.to_equal(s, 'legal bare and receiver calls validate', len(valid.invalid_calls), 0)
+  set s = Minispec.to_equal(s, 'both spellings have resolved targets', len(valid.resolved_calls), 2)
+  set s = Minispec.to_equal(s, 'both spellings share their defining unit', valid.resolved_calls[0].target_unit, valid.resolved_calls[1].target_unit)
+  set s = Minispec.to_equal(s, 'both spellings share their function identity', valid.resolved_calls[0].target_function, valid.resolved_calls[1].target_function)
+  let nested = HeyFinalSyntaxNodes.make_call_expr(core_span(92), HeyFinalSyntaxNodes.make_name_expr(core_span(92), 'missing_fn'), [])
+  let containing = HeyFinalSyntaxNodes.make_call_expr(core_span(93), HeyFinalSyntaxNodes.make_name_expr(core_span(93), 'f'), [nested])
+  let nested_result = HeyNames.collect_program([core_program([function], [containing])])
+  set s = Minispec.to_equal(s, 'a resolved parent does not mask a missing child', len(nested_result.invalid_calls), 1)
+  set s = Minispec.to_equal(s, 'the nested diagnostic uses the child span', nested_result.invalid_calls[0].line, 92)
+  Minispec.finish(s)
+end

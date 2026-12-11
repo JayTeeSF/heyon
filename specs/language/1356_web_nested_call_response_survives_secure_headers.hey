@@ -1,0 +1,42 @@
+spec 'a handler returning a NESTED call keeps its response through the secure_headers stack'
+  expect stdout "bare.status=200\nstacked.status=200\nagree.status=true\nagree.body=true\nagree.content_type=true\nbody={\"ok\":true}\nsecure.x-content-type-options=nosniff\nsecure.x-frame-options=DENY\nsecure.referrer-policy=no-referrer\nsecure.content-security-policy=default-src 'self'\n"
+end
+
+# THE INLINED-MAP-LITERAL FIXTURE PASSES ON THE BROKEN RUNTIME, so it is not written here.
+# The handler must return a response built by an INNER Hey call, because that is what
+# Web.json / Web.text / Web.created themselves are (`fn json(value) -> return
+# Web.response(200, {...}, Json.encode(value))`) and what every application writes. The
+# interpreter parks a whole-expression tail call for the frame's trampoline to consume; a
+# frame-runner that does not run the trampoline hands the web dispatcher a nil response,
+# and secure_headers -- the only middleware that reads the response BACK -- is the only one
+# that ever sees it. Hence: nested call, secure_headers in the stack, and the bare table
+# dispatched with the identical request so the two lanes must agree.
+
+import 'stdlib:Json'
+import 'stdlib:Web'
+
+module Api
+  fn show(request)
+    return Web.json({ok: true})
+  end
+end
+
+program
+  let routes = [Web.get('/thing', Api.show)]
+  let stack = Web.stack([Web.secure_headers()], routes)
+  let request = {method: 'GET', path: '/thing', headers: {}, body: ''}
+
+  let bare = Web.dispatch(routes, request)
+  let stacked = Web.dispatch(stack, request)
+
+  says 'bare.status=' + Json.encode(bare['status'])
+  says 'stacked.status=' + Json.encode(stacked['status'])
+  says 'agree.status=' + Json.encode(bare['status'] == stacked['status'])
+  says 'agree.body=' + Json.encode(bare['body'] == stacked['body'])
+  says 'agree.content_type=' + Json.encode(bare['headers']['content-type'] == stacked['headers']['content-type'])
+  says 'body=' + bare['body']
+  says 'secure.x-content-type-options=' + stacked['headers']['x-content-type-options']
+  says 'secure.x-frame-options=' + stacked['headers']['x-frame-options']
+  says 'secure.referrer-policy=' + stacked['headers']['referrer-policy']
+  says 'secure.content-security-policy=' + stacked['headers']['content-security-policy']
+end

@@ -1,0 +1,36 @@
+# Builtins whose structured-route call is a reviewed Value core adapter: bin, oct, from_bin,
+# from_oct, from_base64, path_exists, shape_id, shape, process_tree and read_async.
+# Each prints what the interpreter prints and leaves no box live.
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+actor watcher
+  receive msg
+  says msg.event
+  says msg.data
+  exit
+end
+
+program
+  let data = bytes('AB')
+  says bin(data)
+  says oct(data)
+  says from_bin(bin(data)) == data
+  says from_oct(oct(data)) == data
+  says from_base64(base64(data)) == data
+  says Files.exists?('build/no-such-runtime-value-core-path')
+  let user = {name: 'Ada', age: 36}
+  let same = {name: 'Bob', age: 41}
+  says shape_id(user) == shape_id(same)
+  says shape_id(user) == shape_id({name: 'Ada'})
+  let s = shape(user)
+  says s.kind
+  says s.id == shape_id(user)
+  let tree = Process.tree()
+  says tree.actors.length >= 0
+  write 'build/runtime_value_cores.txt', 'payload', 'w'
+  let w = spawn watcher
+  let task = read_async('build/runtime_value_cores.txt', w)
+  join task
+  join w
+end

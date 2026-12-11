@@ -1,0 +1,110 @@
+# Opt-in managed-scheduler stateless-worker profile workload.
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+worker ProfileWorker(message)
+  send message.sink, (message.seed * 1664525 + message.rounds + 1013904223) % 2147483647
+end
+
+private fn profile_worker_pool(worker_count)
+  if worker_count == 1
+    return workers(ProfileWorker, count: 1, capacity: 8192)
+  end
+  if worker_count == 2
+    return workers(ProfileWorker, count: 2, capacity: 8192)
+  end
+  if worker_count == 3
+    return workers(ProfileWorker, count: 3, capacity: 8192)
+  end
+  if worker_count == 4
+    return workers(ProfileWorker, count: 4, capacity: 8192)
+  end
+  if worker_count == 5
+    return workers(ProfileWorker, count: 5, capacity: 8192)
+  end
+  if worker_count == 6
+    return workers(ProfileWorker, count: 6, capacity: 8192)
+  end
+  if worker_count == 7
+    return workers(ProfileWorker, count: 7, capacity: 8192)
+  end
+  if worker_count == 8
+    return workers(ProfileWorker, count: 8, capacity: 8192)
+  end
+  if worker_count == 9
+    return workers(ProfileWorker, count: 9, capacity: 8192)
+  end
+  if worker_count == 10
+    return workers(ProfileWorker, count: 10, capacity: 8192)
+  end
+  if worker_count == 11
+    return workers(ProfileWorker, count: 11, capacity: 8192)
+  end
+  if worker_count == 12
+    return workers(ProfileWorker, count: 12, capacity: 8192)
+  end
+  if worker_count == 13
+    return workers(ProfileWorker, count: 13, capacity: 8192)
+  end
+  if worker_count == 14
+    return workers(ProfileWorker, count: 14, capacity: 8192)
+  end
+  if worker_count == 15
+    return workers(ProfileWorker, count: 15, capacity: 8192)
+  end
+  if worker_count == 16
+    return workers(ProfileWorker, count: 16, capacity: 8192)
+  end
+  fail 'profile worker count must be between 1 and 16'
+end
+
+actor ProfileWorkerCollector(expected)
+  state seen = 0
+  receive value
+  set seen = seen + 1
+  if seen == expected
+    exit
+  end
+end
+
+program
+  let args = Cli.args()
+  let worker_count = 4
+  let count = 5000
+  let rounds = 20
+  if args.length > 0
+    set worker_count = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set count = Text.parse_int(args[1])
+  end
+  if args.length > 2
+    set rounds = Text.parse_int(args[2])
+  end
+  if worker_count < 1 or count < 1 or rounds < 0
+    fail 'usage: scheduler-worker-profile WORKERS COUNT ROUNDS'
+  end
+
+  let collector = spawn ProfileWorkerCollector(count)
+  if count > 8192
+    fail 'profile worker count exceeds bounded capacity 8192'
+  end
+  let pool = profile_worker_pool(worker_count)
+  let started_ns = Time.now_ns()
+  let index = 0
+  while index < count
+    if !pool.enqueue({sink: collector, seed: index, rounds: rounds})
+      fail 'profile worker queue rejected bounded input'
+    end
+    set index = index + 1
+  end
+  join collector
+  let stopped = pool.stop()
+  print <<~REPORT
+    workload=worker
+    items=#{count}
+    elapsed_ns=#{Time.now_ns() - started_ns}
+  REPORT
+end

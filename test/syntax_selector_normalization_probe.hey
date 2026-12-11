@@ -1,0 +1,80 @@
+# Stage A (syntax-only) selector normalization: no module loader, resolver,
+# scheduler, or LLVM. Names used here deliberately do not exist anywhere.
+
+import 'stdlib:HeySelectorNormalize'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyTokens'
+import 'stdlib:Text'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn parse_expr(text)
+  let parsed = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens(text))
+  if len(parsed.diagnostics) != 0
+    fail 'unexpected parser diagnostics for ' + text
+  end
+  return parsed.node
+end
+
+private fn expect(label, actual, expected)
+  if actual != expected
+    fail label + ': expected ' + expected + ' got ' + actual
+  end
+  return label + '=' + actual
+end
+
+private fn node_text(node)
+  if node == nil
+    return 'nil'
+  end
+  let kind = HeyFinalSyntaxNodes.kind(node)
+  if kind == 'name_expr'
+    return HeyFinalSyntaxNodes.name(node)
+  end
+  let site = HeySelectorNormalize.call_site(node)
+  if site != nil
+    return site.form + ':' + site.qualifier + ':' + site.selector + '(' + operands_text(site.operands, 0, []) + ')'
+  end
+  return kind
+end
+
+private fn operands_text(nodes, index, acc)
+  if index >= len(nodes)
+    return Text.join(acc, ',')
+  end
+  return operands_text(nodes, index + 1, [...acc, node_text(nodes[index])])
+end
+
+private fn shape(text)
+  return node_text(parse_expr(text))
+end
+
+program
+  let lines = [
+    # absent-name receiver normalizes; qualifier is retained, never guessed
+    expect('absent_receiver', shape('nosuch_value.nosuch_fn(nosuch_arg)'), 'unresolved_selection:nosuch_value:nosuch_fn(nosuch_value,nosuch_arg)'),
+    expect('absent_module', shape('NoSuchModule.nosuch_fn(x)'), 'unresolved_selection:NoSuchModule:nosuch_fn(NoSuchModule,x)'),
+    # nested chain: inner call is the outer receiver operand, exactly once
+    expect('nested_chain', shape('a.f(b).g(c)'), 'value_receiver::g(unresolved_selection:a:f(a,b),c)'),
+    # side-effectful receiver/argument expressions keep order and multiplicity
+    expect('effect_order', shape('make().push(next(), next())'), 'value_receiver::push(bare::make(),bare::next(),bare::next())'),
+    # grouped receiver is still a receiver operand; a grouped member callee is a
+    # callable field VALUE and must not be fused into a selector call
+    expect('grouped_receiver', shape('(a).f(x)'), 'value_receiver::f(group_expr,x)'),
+    expect('grouped_member_callee', shape('(a.f)(x)'), 'callable_value::(x)'),
+    # explicit canonical spelling has the same operand structure as the sugar
+    expect('explicit_form', shape('f(value, arg)'), 'bare::f(value,arg)'),
+    expect('sugar_form', shape('value.f(arg)'), 'unresolved_selection:value:f(value,arg)')
+  ]
+  let sugar = HeySelectorNormalize.call_site(parse_expr('value.f(arg)'))
+  let explicit = HeySelectorNormalize.call_site(parse_expr('f(value, arg)'))
+  let paired = [
+    expect('paired_selector', sugar.selector, explicit.selector),
+    expect('paired_operand_count', '' + len(sugar.operands), '' + len(explicit.operands)),
+    expect('sugar_receiver_operands', '' + sugar.receiver_operand_count, '1'),
+    expect('sugar_explicit_arguments', '' + sugar.explicit_argument_count, '1'),
+    # the receiver operand preserves the complete syntax value
+    expect('receiver_node_preserved', '' + (sugar.operands[0] == sugar.receiver), 'true')
+  ]
+  says Text.join([...lines, ...paired], "\n")
+  says 'PASS: syntax selector normalization'
+end

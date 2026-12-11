@@ -1,0 +1,85 @@
+# Node B for the Dist* lane fixtures (DistNode, DistRemote, DistTransport share this program): a plain-TCP node on
+# argv[0] with two function handlers ('pong', 'failing') and one real actor ('control') registered in the
+# dispatch. Every accepted connection is served with Node.run_server until BYE/close; the process exits once a
+# Remote.call to 'control' with body 'quit' has been answered (or when nobody connects for 30 seconds).
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Actor'
+import 'stdlib:Io'
+
+fn pong_handler(request)
+  return {reply: 'pong', echo: request, at: 'node-B'}
+end
+
+fn fail_handler(request)
+  return Result.error_with('handler_failed', 'deliberate handler error')
+end
+
+# The remotely-addressable actor: Actor.call envelopes ({kind:'actor_call', body, reply_id}) are answered, plain
+# Remote.send bodies are kept in the inbox; 'silent' is never answered so the ingress timeout is observable.
+actor control
+  state quit = false
+  state inbox = []
+  receive msg
+  if type(msg) == 'object' and has?(msg, 'reply_id')
+    let body = msg.body
+    if type(body) == 'string' and body == 'quit'
+      set quit = true
+      let replied = Actor.reply(msg.reply_id, 'quitting')
+    else
+      if type(body) == 'string' and body == 'quit?'
+        let replied = Actor.reply(msg.reply_id, quit)
+      else
+        if type(body) == 'string' and body == 'inbox'
+          let replied = Actor.reply(msg.reply_id, inbox)
+        else
+          if type(body) == 'string' and body == 'silent'
+            set inbox = inbox
+          else
+            let replied = Actor.reply(msg.reply_id, {actor_echo: body, seen: len(inbox)})
+          end
+        end
+      end
+    end
+  else
+    set inbox = [...inbox, msg]
+  end
+end
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let node = Node.start({name: 'B', host: '127.0.0.1', listen_port: port, advertised_port: port, app: 'lanes', build: 'v0'})
+  let ls = DistTransport.listen('127.0.0.1', port)
+  if Result.error?(ls)
+    fail Result.message(ls)
+  end
+  let listener = Result.value(ls)['listener']
+  let ctl = spawn control
+  let dispatch = Node.dispatch_incarnation(Node.dispatch_actor_timeout(Node.dispatch({pong: pong_handler, failing: fail_handler}, {control: pid(ctl)}), 300), Node.incarnation(node))
+  let running = true
+  while running
+    let ss = DistTransport.accept_stream(listener, 30000)
+    if Result.error?(ss)
+      set running = false
+    else
+      let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+      if Result.ok?(hs)
+        let served = Node.run_server(Result.value(hs), dispatch, 1000)
+        if Result.error?(served)
+          DistTransport.close(served.value)
+        end
+      else
+        Io.close(Result.value(ss))
+      end
+      let asked = Actor.call(ctl, 'quit?', 1000)
+      if asked.ok and asked.value
+        set running = false
+      end
+    end
+  end
+  Io.close(listener)
+  stop ctl
+end

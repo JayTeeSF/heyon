@@ -1,0 +1,20 @@
+spec 'Windows PE bootstrap is Hey-owned and linker-optional'
+  expect stdout "PASS: Windows PE bootstrap writer is dependency-free\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let tool = Files.read_text('tools/hey_pe_bootstrap.hey')
+  let regression = Files.read_text('test/regression_windows_pe_bootstrap.sh')
+  for marker in ["from_hex('", 'mainCRTStartup', 'Files.write_all']
+    if !Text.contains?(tool, marker)
+      fail 'Hey PE writer omitted ' + marker
+    end
+  end
+  if !Text.contains?(regression, 'linker_receipt=unavailable')
+    fail 'Windows bootstrap still treats an absent optional cross-linker as a product failure'
+  end
+  says 'PASS: Windows PE bootstrap writer is dependency-free'
+end

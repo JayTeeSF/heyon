@@ -1,0 +1,105 @@
+# Every message here is a computed value sent from compiled code, and every actor
+# updates its state from a computed value: a producer sends its loop counter, a
+# relay forwards the received message minus one, a collector counts with
+# `set count = count + 1`, and the program sends computed values too. Run by
+# test/gate_actor_box_leak.sh at two message counts: the number of boxed value
+# cells still live at exit must not grow with the number of messages.
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+actor collector
+  state target = -1
+  state count = 0
+  receive msg
+  if target < 0
+    set target = msg
+  else
+    set count = count + 1
+    if count == target
+      says 'collected ' + count
+      exit
+    end
+  end
+end
+
+actor relay
+  state next = nil
+  receive msg
+  if next == nil
+    set next = msg
+  else
+    if msg > 0
+      send next, msg - 1
+    else
+      send next, -1
+      exit
+    end
+  end
+end
+
+actor bouncer
+  state peer = nil
+  receive msg
+  if peer == nil
+    set peer = msg
+  else
+    if msg > 0
+      send peer, msg - 1
+    else
+      exit
+    end
+  end
+end
+
+actor producer
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    let i = 0
+    while i < msg
+      send sink, i
+      set i = i + 1
+    end
+    exit
+  end
+end
+
+program
+  let args = Cli.args()
+  let m = 1000
+  if args.length > 0
+    set m = Text.parse_int(args[0])
+  end
+  let producers = 4
+  let total = producers * m
+  let sink = spawn collector
+  send sink, total
+  let p1 = spawn producer
+  let p2 = spawn producer
+  let p3 = spawn producer
+  let p4 = spawn producer
+  send p1, sink
+  send p2, sink
+  send p3, sink
+  send p4, sink
+  send p1, m
+  send p2, m
+  send p3, m
+  send p4, m
+  let a = spawn relay
+  let b = spawn bouncer
+  send a, b
+  send b, a
+  let hops = m * 2
+  send a, hops
+  join sink
+  join p1
+  join p2
+  join p3
+  join p4
+  join a
+  join b
+  says 'done'
+end

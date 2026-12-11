@@ -1,0 +1,41 @@
+# A String equality reads its `local[index]` operand in place: array elements against a literal and a
+# String local, `!=`, an index past the end, and a range receiver. A map read with a boxed key is not an
+# index read and must be released. Every four iterations add 20, so the leak check's total is 5 per
+# iteration; nothing may be allocated per comparison.
+program
+  let words = ['alpha', 'beta', '500', 'gamma']
+  let r = 0..3
+  let wanted = 'beta'
+  let m = {alpha: 'x'}
+  let count = 7
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let total = 0
+  let i = 0
+  while i < count
+    let k = i % 4
+    if words[k] == '500'
+      set total = total + 1
+    end
+    if words[k] != 'alpha'
+      set total = total + 1
+    end
+    if wanted == words[k]
+      set total = total + 12
+    end
+    if words[i] == 'nothing'
+      set total = total + 1000
+    end
+    let key = words[k]
+    if m[key] == 'x'
+      set total = total + 4
+    end
+    if r[k] == '1'
+      set total = total + 100
+    end
+    set i = i + 1
+  end
+  says total
+end

@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+
+usage() {
+  echo 'usage: hey-package-command --exists COMMAND | --run COMMAND [args...]' >&2
+  exit 2
+}
+
+mode=${1:-}
+command=${2:-}
+[ -n "$command" ] || usage
+case "$mode" in --exists|--run) ;; *) usage ;; esac
+
+project=${HEY_PROJECT_ROOT:-$PWD}
+while :; do
+  if [ -f "$project/hey-package.json" ] && [ -f "$project/hey.lock.json" ]; then
+    break
+  fi
+  parent=$(dirname -- "$project")
+  if [ "$parent" = "$project" ]; then
+    exit 1
+  fi
+  project=$parent
+done
+project=$(CDPATH= cd -- "$project" && pwd)
+
+if [ "$mode" = '--exists' ]; then
+  "$ROOT/bin/subcmds/hey-package" command-path "$command" --project "$project" >/dev/null 2>&1
+  exit $?
+fi
+
+source_path=$(
+  "$ROOT/bin/subcmds/hey-package" command-path "$command" --project "$project"
+)
+[ -n "$source_path" ] || exit 1
+shift 2
+export HEY_ROOT="$ROOT"
+export HEY_STDLIB_PATH="$ROOT/stdlib"
+export HEY_PROJECT_ROOT="$project"
+export HEY_PACKAGE_PATH="$project/.hey/packages"
+export HEY_LOCKFILE="$project/hey.lock.json"
+# A package command runs through bin/hey.
+exec "$ROOT/bin/hey" "$source_path" "$@"

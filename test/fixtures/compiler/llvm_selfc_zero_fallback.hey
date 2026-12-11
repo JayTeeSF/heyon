@@ -1,0 +1,49 @@
+# The six whole-module fallback shapes behind ledger row `selfc_build_no_automatic_fallback`; the gate preserves whole-body byte diffs and asserts answers and String ownership, so every statement below must stay.
+import 'stdlib:Json'
+import 'stdlib:Env'
+
+fn outcome_detail(ok)
+  if ok
+    return 'emitted'
+  end
+  return 'fell back'
+end
+
+fn failure_text(prefix, outcome)
+  if outcome == nil
+    return prefix
+  end
+  return prefix + ':detail'
+end
+
+fn fallback_message(outcome)
+  return failure_text('emission failed', outcome)
+end
+
+fn mark(v)
+  return v
+end
+
+fn rebuild_needed(hir_rebuilt, mir_ok)
+  let needed = hir_rebuilt or !mir_ok
+  if needed
+    return 1
+  end
+  return 0
+end
+
+program
+  let identity = Json.encode_canonical({kind: 'profile-v1', driver: Env.executable_path()})
+  says len(identity) > 0
+
+  let emitted = false
+  set emitted = mark(true)
+  says outcome_detail(emitted)
+
+  says rebuild_needed(false, true)
+  says rebuild_needed(false, false)
+  says rebuild_needed(true, true)
+
+  says fallback_message(nil)
+  says fallback_message(7)
+end

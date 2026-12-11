@@ -1,0 +1,124 @@
+import 'stdlib:Matrix'
+
+# Persistent weighted graph over a dense adjacency matrix; a nil cell means no edge, so zero-weight edges stay representable.
+
+private fn adjacency_matrix_index(vertices, vertex)
+  let i = 0
+  let n = len(vertices)
+  while i < n
+    if vertices[i] == vertex
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+module AdjacencyMatrix
+  exposes empty, vertices, add_edge, remove_edge, includes_edge?, weight, neighbors, edges, to_matrix forms: [:qualified, :dotted]
+  fn empty(vertices, directed)
+    return {
+      kind: 'adjacency_matrix',
+      directed: directed,
+      vertices_data: vertices,
+      matrix: Matrix.filled(len(vertices), len(vertices), nil)
+    }
+  end
+
+  fn vertices(graph)
+    return graph.vertices_data
+  end
+
+  fn add_edge(graph, from, to, weight)
+    let from_index = adjacency_matrix_index(graph.vertices_data, from)
+    let to_index = adjacency_matrix_index(graph.vertices_data, to)
+    if from_index < 0 or to_index < 0
+      return graph
+    end
+    let raw_matrix = graph.matrix
+    let clean = {...graph, matrix: {}}
+    let matrix = Matrix.put(raw_matrix, from_index, to_index, weight)
+    if clean.directed
+      return {...clean, matrix: matrix}
+    end
+    return {...clean, matrix: Matrix.put(matrix, to_index, from_index, weight)}
+  end
+
+  fn remove_edge(graph, from, to)
+    let from_index = adjacency_matrix_index(graph.vertices_data, from)
+    let to_index = adjacency_matrix_index(graph.vertices_data, to)
+    if from_index < 0 or to_index < 0
+      return graph
+    end
+    let raw_matrix = graph.matrix
+    let clean = {...graph, matrix: {}}
+    let matrix = Matrix.put(raw_matrix, from_index, to_index, nil)
+    if clean.directed
+      return {...clean, matrix: matrix}
+    end
+    return {...clean, matrix: Matrix.put(matrix, to_index, from_index, nil)}
+  end
+
+  fn includes_edge?(graph, from, to)
+    return AdjacencyMatrix.weight(graph, from, to, nil) != nil
+  end
+
+  fn weight(graph, from, to, fallback)
+    let from_index = adjacency_matrix_index(graph.vertices_data, from)
+    let to_index = adjacency_matrix_index(graph.vertices_data, to)
+    if from_index < 0 or to_index < 0
+      return fallback
+    end
+    return Matrix.at(graph.matrix, from_index, to_index, fallback)
+  end
+
+  fn neighbors(graph, vertex)
+    let row = adjacency_matrix_index(graph.vertices_data, vertex)
+    if row < 0
+      return []
+    end
+    let vertices = graph.vertices_data
+    let out = []
+    let col = 0
+    let n = len(vertices)
+    while col < n
+      let weight = Matrix.at(graph.matrix, row, col, nil)
+      if weight != nil
+        set out = push(out, {vertex: vertices[col], weight: weight})
+      end
+      set col = col + 1
+    end
+    return out
+  end
+
+  fn edges(graph)
+    let vertices = graph.vertices_data
+    let directed = graph.directed
+    let out = []
+    let row = 0
+    let n = len(vertices)
+    while row < n
+      let col = 0
+      if !directed
+        set col = row
+      end
+      while col < n
+        let weight = Matrix.at(graph.matrix, row, col, nil)
+        if weight != nil
+          set out = push(out, {
+            from: vertices[row],
+            to: vertices[col],
+            weight: weight
+          })
+        end
+        set col = col + 1
+      end
+      set row = row + 1
+    end
+    return out
+  end
+
+  fn to_matrix(graph)
+    return graph.matrix
+  end
+end

@@ -1,0 +1,27 @@
+import 'stdlib:Jobs'
+
+worker SharedAddTen(x)
+  return x + 10
+end
+
+worker OtherWorker(x)
+  return x + 99
+end
+
+program
+  let cli = argv()
+  let mode = 'worker'
+  if len(cli) > 0
+    set mode = cli[0]
+  end
+  let pool = Jobs.ensure('SharedStandingPool', SharedAddTen, count: 3, capacity: 64, result_capacity: 64)
+  if mode == 'worker'
+    let _ = Jobs.ensure('SharedStandingPool', OtherWorker, count: 3, capacity: 64, result_capacity: 64)
+  elsif mode == 'count'
+    let _ = Jobs.ensure('SharedStandingPool', SharedAddTen, count: 5, capacity: 64, result_capacity: 64)
+  else
+    let _ = Jobs.ensure('SharedStandingPool', SharedAddTen, count: 3, capacity: 16, result_capacity: 64)
+  end
+  let _ = pool.stop()
+  says 'UNEXPECTED_OK'
+end

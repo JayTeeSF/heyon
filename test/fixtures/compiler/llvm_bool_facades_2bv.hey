@@ -1,0 +1,66 @@
+# Bool-context facade shapes that must lower byte-identically to native `build-mir --backend llvm`; say-of-bool prints 1/0, and output must stay deterministic and version-independent.
+import 'stdlib:Files'
+import 'stdlib:Version'
+
+fn roots_present?(candidate)
+  if Files.exists?(Files.join(candidate, 'stdlib')) and Files.exists?(Files.join(candidate, 'tools'))
+    return true
+  end
+  return false
+end
+
+fn sdk_root?(root)
+  return Files.exists?(Files.join(root, 'libexec/hey/heyc-bootstrap')) and Files.exists?(Files.join(root, 'lib/hey/runtime/hey_runtime.o'))
+end
+
+fn present?(path)
+  if Files.exists?(path)
+    return true
+  end
+  return false
+end
+
+fn kind_ok?(record)
+  if !has?(record, 'kind') or record['kind'] != 'hey-run-source-index-v2'
+    return false
+  end
+  return true
+end
+
+fn version_ok?(record)
+  if !has?(record, 'version') or record['version'] != Version.current()
+    return false
+  end
+  return true
+end
+
+fn has_stdout?(outcome)
+  if has?(outcome, 'stdout') and outcome.stdout != nil and outcome.stdout != ''
+    return true
+  end
+  return false
+end
+
+fn missing?(indexed)
+  if indexed == nil
+    return true
+  end
+  return false
+end
+
+program
+  says roots_present?('/no/such/root')
+  says sdk_root?('/no/such/root')
+  says present?('/no/such/path')
+  # Derive the version, never hardcode it: a hardcoded one stays byte-identical while silently flipping version_ok?(good) off 1 on the next bump.
+  let live_version = Version.current() + ''
+  let good = {kind: 'hey-run-source-index-v2', version: live_version, stdout: 'x'}
+  let bad = {kind: 'other', version: 'stale-authoring-version', stdout: ''}
+  says kind_ok?(good)
+  says kind_ok?(bad)
+  says version_ok?(good)
+  says version_ok?(bad)
+  says has_stdout?(good)
+  says has_stdout?(bad)
+  says missing?(bad)
+end

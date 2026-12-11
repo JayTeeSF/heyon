@@ -1,0 +1,80 @@
+# Every public member of stdlib NeuralNetwork, printed identically on the three lanes.
+# The weights are deterministic (a modular pattern, not a random source); every float is printed through
+# format_fixed so all three lanes render the same digits.
+import 'stdlib:NeuralNetwork'
+import 'stdlib:Json'
+
+fn fixed(value)
+  let scaled = value * 10000.0
+  if scaled < 0.0
+    return format_fixed(to_i(scaled - 0.5), 4)
+  end
+  return format_fixed(to_i(scaled + 0.5), 4)
+end
+
+fn fixed_values(values, index)
+  if index >= len(values)
+    return []
+  end
+  return [fixed(values[index]), ...fixed_values(values, index + 1)]
+end
+
+fn fixed_rows(rows, index)
+  if index >= len(rows)
+    return []
+  end
+  return [fixed_values(rows[index], 0), ...fixed_rows(rows, index + 1)]
+end
+
+program
+  let network = NeuralNetwork.new(2, 3, 1, 0.3)
+  says network.kind
+  says network.input_size
+  says network.hidden_size
+  says network.output_size
+  says Json.encode(fixed_rows(network.hidden_weights, 0))
+  says Json.encode(fixed_values(network.hidden_biases, 0))
+  says Json.encode(fixed_rows(network.output_weights, 0))
+  says Json.encode(fixed_values(network.output_biases, 0))
+
+  let handmade = NeuralNetwork.from_parameters([[0.3, -0.2], [0.1, 0.4]], [0.1, -0.1], [[0.5, -0.3]], [0.2])
+  says Json.encode({input_size: handmade.input_size, hidden_size: handmade.hidden_size, output_size: handmade.output_size})
+  let pass = NeuralNetwork.forward(handmade, [1.0, 2.0])
+  says Json.encode(fixed_values(pass.hidden_z, 0))
+  says Json.encode(fixed_values(pass.hidden, 0))
+  says Json.encode(fixed_values(pass.output, 0))
+  says Json.encode(fixed_values(NeuralNetwork.predict(handmade, [1.0, 2.0]), 0))
+  says Json.encode(fixed_values(NeuralNetwork.predict(handmade, [0.0, 0.0]), 0))
+  says Json.encode(fixed_values(NeuralNetwork.predict(network, [0.7, -0.3]), 0))
+
+  says fixed(NeuralNetwork.mean_squared_error([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]))
+  says fixed(NeuralNetwork.mean_squared_error([1.0, 2.0, 3.0], [0.0, 2.0, 5.0]))
+  says fixed(NeuralNetwork.mean_squared_error([], []))
+
+  let step = NeuralNetwork.backpropagate(handmade, [1.0, 2.0], [0.5], 0.1)
+  says fixed(step.loss)
+  says Json.encode(fixed_values(step.output, 0))
+  says Json.encode(fixed_rows(step.gradients.hidden_weights, 0))
+  says Json.encode(fixed_values(step.gradients.hidden_biases, 0))
+  says Json.encode(fixed_rows(step.gradients.output_weights, 0))
+  says Json.encode(fixed_values(step.gradients.output_biases, 0))
+  says Json.encode(fixed_rows(step.network.hidden_weights, 0))
+  says Json.encode(fixed_values(step.network.output_biases, 0))
+  says Json.encode(fixed_values(handmade.output_biases, 0))
+
+  let samples = [
+    {input: [0.0, 0.0], target: [0.0]},
+    {input: [0.0, 1.0], target: [1.0]},
+    {input: [1.0, 0.0], target: [1.0]},
+    {input: [1.0, 1.0], target: [0.0]}
+  ]
+  let trained = NeuralNetwork.train(network, samples, 5, 0.1)
+  says len(trained.history)
+  says Json.encode(fixed_values(trained.history, 0))
+  says trained.history[4] < trained.history[0]
+  says Json.encode(fixed_values(NeuralNetwork.predict(trained.network, [0.0, 1.0]), 0))
+  says Json.encode(fixed_values(NeuralNetwork.predict(trained.network, [1.0, 1.0]), 0))
+  let untrained = NeuralNetwork.train(network, samples, 0, 0.1)
+  says Json.encode(untrained.history)
+  says Json.encode(fixed_rows(untrained.network.hidden_weights, 0)) == Json.encode(fixed_rows(network.hidden_weights, 0))
+end

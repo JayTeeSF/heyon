@@ -1,0 +1,70 @@
+import 'stdlib:Jobs'
+# Internal configured-peer adapter for existing named Jobs. Not a second scheduler
+# or a durable Jobs API. Worker code and the named pool already exist on the server.
+# Native receipts are preserved inside a pool-owner wrapper; results are unchanged.
+# Receipt ownership prevents accidental reuse across pool lifetimes; it is not
+# authorization, durable identity, or an exactly-once effect guarantee.
+import 'stdlib:Result'
+import 'stdlib:DistRemote'
+import 'stdlib:Crypto'
+
+module JobsRemote
+  exposes exchange, submit, result, context, serve forms: [:qualified, :dotted]
+  # A missing response leaves the outcome unknown. Never retry a submission here.
+  fn exchange(peer, target, request, timeout_ms)
+    let called = Remote.call(peer, target, request, timeout_ms)
+    if Result.error?(called)
+      return {ok: false, code: 'outcome_unknown', error: Result.message(called)}
+    end
+    let received = Result.value(called)
+    return {ok: true, peer: received.peer, value: received.reply}
+  end
+
+  fn submit(peer, target, handler, build, payload, timeout_ms)
+    return JobsRemote.exchange(peer, target, {version: 1, operation: 'submit', handler: handler, build: build, payload: payload}, timeout_ms)
+  end
+
+  fn result(peer, target, handler, build, receipt, wait_ms, timeout_ms)
+    return JobsRemote.exchange(peer, target, {version: 1, operation: 'result', handler: handler, build: build, receipt: receipt, timeout_ms: wait_ms}, timeout_ms)
+  end
+
+  # Construct once for this pool lifetime. Replacing a pool requires a new context.
+  # This token scopes volatile receipts; it is not a durable job or attempt ID.
+  fn context(job, handler, build)
+    let random = Crypto.random_bytes(16)
+    if not random.ok
+      fail 'JobsRemote.context: cannot create receipt owner'
+    end
+    return {job: job, handler: handler, build: build, owner: hex(random.value)}
+  end
+
+  fn serve(context, request)
+    let job = context.job
+    let handler = context.handler
+    let build = context.build
+    if request.version != 1
+      return {ok: false, code: 'protocol_mismatch', value: nil}
+    end
+    if request.handler != handler
+      return {ok: false, code: 'handler_mismatch', value: nil}
+    end
+    if request.build != build
+      return {ok: false, code: 'build_mismatch', value: nil}
+    end
+    if request.operation == 'submit'
+      return {ok: true, value: {kind: 'remote_job_receipt', owner: context.owner, receipt: job.enqueue(request.payload)}}
+    end
+    if request.operation == 'result'
+      if request.receipt.kind != 'remote_job_receipt' or request.receipt.owner != context.owner
+        return {ok: false, code: 'receipt_owner_mismatch', value: nil}
+      end
+      let receipt = request.receipt.receipt
+      let status = job.status()
+      if receipt.kind != 'job_receipt' or receipt.job != status.name
+        return {ok: false, code: 'receipt_mismatch', value: nil}
+      end
+      return {ok: true, value: Jobs.result(job, receipt, request.timeout_ms)}
+    end
+    return {ok: false, code: 'operation_unknown', value: nil}
+  end
+end

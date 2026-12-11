@@ -1,0 +1,36 @@
+spec 'arrays of callable values can cross actor mailboxes'
+  expect stdout "43\n"
+end
+
+fn double(value)
+  return value * 2
+end
+
+fn increment(value)
+  return value + 1
+end
+
+actor pipeline_worker
+  receive message
+  let value = message.value
+  for callable in message.callables
+    set value = callable(value)
+  end
+  send message.reply_to, value
+  exit
+end
+
+actor result_printer
+  receive value
+  says value
+  exit
+end
+
+program
+  let reply_to = spawn result_printer
+  let worker = spawn pipeline_worker
+  let pipeline = [double, increment]
+  send worker, {callables: pipeline, value: 21, reply_to: reply_to}
+  join worker
+  join reply_to
+end

@@ -1,0 +1,71 @@
+spec 'concurrent object churn: many puts, deletes and clones across threads'
+  expect stdout "worker_total=4590\nactor_total=139\nmain_keys=46\nmain_intact=true\n"
+end
+
+# Run under ASAN/TSAN; totals are exact: 10*(46+45+8*46)=4590, 46+47+46=139.
+
+import 'stdlib:Streams' exposing: [map, filter, each, through, collect, unordered, resequence] forms: [:dotted]
+
+fn ChurnKeys()
+  return [
+    'k00', 'k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07',
+    'k08', 'k09', 'k10', 'k11', 'k12', 'k13', 'k14', 'k15',
+    'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23',
+    'k24', 'k25', 'k26', 'k27', 'k28', 'k29', 'k30', 'k31',
+    'k32', 'k33', 'k34', 'k35', 'k36', 'k37', 'k38', 'k39',
+    'k40', 'k41', 'k42', 'k43', 'k44', 'k45'
+  ]
+end
+
+# Every put clones the whole object, so 46 puts cross every growth boundary.
+fn ChurnBuild(value)
+  let doc = {}
+  for k in ChurnKeys()
+    set doc = put(doc, k, value)
+  end
+  return doc
+end
+
+# Delete a key from the middle, reinsert it at the end, then derive repeatedly.
+fn ChurnCycle(value)
+  let doc = ChurnBuild(value)
+  let shrunk = del(doc, 'k23')
+  let regrown = put(shrunk, 'k23', value)
+  let clones = 0
+  for i in 0..<8
+    let derived = put(regrown, 'k00', i)
+    set clones = clones + len(derived)
+  end
+  return len(regrown) + len(shrunk) + clones
+end
+
+# Derives from a main-thread object, so it is mutated-by-derivation across threads.
+actor ObjectChurnActor
+  receive msg
+  let derived = put(msg, 'extra', 1)
+  let dropped = del(derived, 'k00')
+  says 'actor_total=' + (len(msg) + len(derived) + len(dropped))
+end
+
+program
+  # 10 independent churn cycles spread over 4 worker threads
+  let totals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    .map(ChurnCycle, workers: 4)
+    .collect()
+  let worker_total = 0
+  for t in totals
+    set worker_total = worker_total + t
+  end
+  says 'worker_total=' + worker_total
+
+  let doc = ChurnBuild(1)
+  let before = to_json(doc)
+
+  let a = spawn ObjectChurnActor
+  send a, doc
+  stop a
+
+  # the source the actor was handed is untouched by anything the actor did
+  says 'main_keys=' + len(doc)
+  says 'main_intact=' + (before == to_json(doc))
+end

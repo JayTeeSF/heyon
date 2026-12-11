@@ -1,0 +1,28 @@
+# `k == '<literal>'` on a borrowed compiler-node field. Answers are distinct magic ints, never bools: a bool is observable only through rendered text, so the assertion must be on which BRANCH ran. Field 18 of an `expr` node is 'return', so expected: 11, 44, 6.
+
+fn borrow_match_score(k)
+  if k == 'return'
+    return 11
+  end
+  return 22
+end
+
+# Required miss cell: without it a trampoline passing a constant empty string still passes the match cell.
+fn borrow_miss_score(k)
+  if k == 'nonesuch'
+    return 33
+  end
+  return 44
+end
+
+# Calibration cell: `len(k)` infers `k:boxed`, the arm the string-arm fix must leave byte-identical.
+fn borrow_field_len(k)
+  return len(k)
+end
+
+program
+  let node = __compiler_node_make('expr', ['borrow_string_compare.hey', 1, 'return', 'return'])
+  says __compiler_node_with_borrow(node, 18, borrow_match_score)
+  says __compiler_node_with_borrow(node, 18, borrow_miss_score)
+  says __compiler_node_with_borrow(node, 18, borrow_field_len)
+end

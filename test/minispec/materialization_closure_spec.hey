@@ -1,0 +1,29 @@
+import 'stdlib:Minispec'
+import 'stdlib:Files'
+import 'stdlib:Cli'
+fn contains_row(rows, wanted)
+  for row in rows
+    if row == wanted
+      return true
+    end
+  end
+  return false
+end
+
+program
+  let args = Cli.args()
+  let lines = split(Files.read_text(args[0]), "\n")
+  let selected = []
+  for line in lines
+    if slice(line, 0, 12) == 'materialize '
+      set selected = push(selected, line)
+    end
+  end
+  let s = Minispec.suite('Resolved materialization dependency closure')
+  set s = Minispec.to_equal(s, 'finite closure contains three definitions despite a cycle', len(selected), 3)
+  set s = Minispec.to_equal(s, 'selected root remains', contains_row(selected, args[1]), true)
+  set s = Minispec.to_equal(s, 'direct callee selected by identity', contains_row(selected, args[2]), true)
+  set s = Minispec.to_equal(s, 'transitive private callee selected', contains_row(selected, args[3]), true)
+  set s = Minispec.to_equal(s, 'unrelated definition remains unselected', contains_row(selected, args[4]), false)
+  Minispec.finish(s)
+end

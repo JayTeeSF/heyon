@@ -1,0 +1,65 @@
+spec 'reassigning a boxed alias does not consume the original value'
+  expect stdout "PASS: boxed aliases retain independent ownership across reassignment\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# A slot rebind release: the old value is loaded from a `.obj` slot, released, and a new register is stored into the
+# same slot on the next line.
+fn has_slot_rebind_release?(ir)
+  let lines = Text.lines(ir)
+  let i = 0
+  while i + 2 < len(lines)
+    let load = Text.trim(lines[i])
+    let at = find(load, ' = load ptr, ptr %')
+    if at > 0 and Text.ends_with?(load, '.obj')
+      let register = slice(load, 0, at)
+      let slot = slice(load, at + 17, len(load) - at - 17)
+      if Text.trim(lines[i + 1]) == 'call void @hey_llvm_release_value_ptr(ptr ' + register + ')'
+        let store = Text.trim(lines[i + 2])
+        if Text.starts_with?(store, 'store ptr %t') and Text.ends_with?(store, ', ptr ' + slot)
+          return true
+        end
+      end
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+fn check_alias_result(result)
+  if !result.ok
+    fail 'boxed alias execution failed: ' + result.stdout + result.stderr
+  end
+  if result.stdout != "abc\nabc/\n"
+    fail 'reassigning the alias changed its original: ' + result.stdout
+  end
+  if result.stderr != ''
+    fail 'boxed alias execution wrote stderr: ' + result.stderr
+  end
+end
+
+program
+  let ready = Files.ensure_dir('build/spec1123')
+  if !ready.ok
+    fail 'boxed alias work directory could not be created'
+  end
+  let fixture = 'test/fixtures/compiler/boxed_alias_reassignment.hey'
+  check_alias_result(Process.run_argv(['./bin/hey', fixture]))
+  let output = 'build/spec1123/alias'
+  let built = Process.run_argv(['./bin/hey', 'build', '--keep-ir', fixture, '-o', output])
+  if !built.ok
+    fail 'boxed alias shipping build failed: ' + built.stdout + built.stderr
+  end
+  check_alias_result(Process.run_env_argv({'HEY_RC_STRING_FORCE_COPY': '1', 'HEY_RC_ASSERT': '1'}, [output]))
+  let ir = Files.read_text(output + '.ll')
+  if !Text.contains?(ir, 'call [2 x i64] @hey_llvm_string_concat')
+    fail 'reassigned alias lacks its independent string concatenation'
+  end
+  if !Text.contains?(ir, 'call void @hey_llvm_release_value_ptr') or !Text.contains?(ir, 'call void @hey_llvm_string_release')
+    fail 'reassigned alias lacks its independent cleanup releases'
+  end
+  says 'PASS: boxed aliases retain independent ownership across reassignment'
+end

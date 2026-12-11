@@ -1,0 +1,96 @@
+# Immutable lazy half-open and closed integer ranges; `start..<stop` and `start..stop` are compiler sugar for `Ranges.until` and `Ranges.closed`.
+
+private fn range_value(start, stop, exclusive)
+  if type(start) != 'integer' or type(stop) != 'integer'
+    if exclusive
+      fail 'half-open ranges require integer bounds'
+    end
+    fail 'closed ranges require integer bounds'
+  end
+  return {kind: 'range', start: start, stop: stop, step: 1, exclusive: exclusive}
+end
+
+private fn range_exclusive?(value)
+  return !has?(value, 'exclusive') or value.exclusive != false
+end
+
+module Ranges
+  exposes until, closed, valid?, start, stop, length, includes?, to_array forms: [:qualified, :dotted]
+  fn until(start, stop)
+    return range_value(start, stop, true)
+  end
+
+  fn closed(start, stop)
+    return range_value(start, stop, false)
+  end
+
+  fn valid?(value)
+    return type(value) == 'object' and value.has?('kind') and value.kind == 'range' and value.has?('start') and value.has?('stop')
+  end
+
+  fn start(value)
+    if !Ranges.valid?(value)
+      fail 'Ranges.start expects a Range'
+    end
+    return value.start
+  end
+
+  fn stop(value)
+    if !Ranges.valid?(value)
+      fail 'Ranges.stop expects a Range'
+    end
+    return value.stop
+  end
+
+  fn length(value)
+    let low = Ranges.start(value)
+    let high = Ranges.stop(value)
+    if range_exclusive?(value)
+      let size = high - low
+      if size < 0
+        return 0
+      end
+      return size
+    end
+    if high < low
+      return 0
+    end
+    return (high - low) + 1
+  end
+
+  fn includes?(value, candidate)
+    let low = Ranges.start(value)
+    let high = Ranges.stop(value)
+    if type(candidate) != 'integer' and type(candidate) != 'float'
+      return false
+    end
+    if range_exclusive?(value)
+      return candidate >= low and candidate < high
+    end
+    return candidate >= low and candidate <= high
+  end
+
+  fn to_array(value)
+    let cur = Ranges.start(value)
+    let finish = Ranges.stop(value)
+    let out = []
+    if range_exclusive?(value)
+      while cur < finish
+        set out = push(out, cur)
+        set cur = cur + 1
+      end
+      return out
+    end
+    if cur > finish
+      return out
+    end
+    while true
+      set out = push(out, cur)
+      if cur == finish
+        return out
+      end
+      set cur = cur + 1
+    end
+    return out
+  end
+end

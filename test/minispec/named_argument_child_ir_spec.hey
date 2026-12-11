@@ -1,0 +1,35 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+program
+  let s = Minispec.suite('named arguments retain ordered expression children')
+  let parsed = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens('absent(count: missing(1), capacity: other())'))
+  set s = Minispec.to_equal(s, 'normalization needs no existing names', len(parsed.diagnostics), 0)
+  let arguments = HeyFinalSyntaxNodes.arguments(parsed.node)
+  set s = Minispec.to_equal(s, 'named argument count', len(arguments), 2)
+  set s = Minispec.to_equal(s, 'label has its own argument node', HeyFinalSyntaxNodes.kind(arguments[0]), 'named_argument')
+  let source = "fn child()\n  return 1\nend\nprogram\n  missing(count: child())\nend\n"
+  let tree = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source))
+  let result = HeyNames.collect_program([tree])
+  let child_calls = 0
+  for call in result.resolved_calls
+    if call.callee == 'child'
+      set child_calls = child_calls + 1
+    end
+  end
+  set s = Minispec.to_equal(s, 'resolver sees the child exactly once', child_calls, 1)
+  let label_refs = 0
+  for target in result.units[0].reference_targets
+    if target.name == 'count'
+      set label_refs = label_refs + 1
+    end
+  end
+  set s = Minispec.to_equal(s, 'option label is not a lexical reference', label_refs, 0)
+  let value = HeyFinalSyntaxNodes.value(arguments[0])
+  set s = Minispec.to_equal(s, 'argument value remains a call node', HeyFinalSyntaxNodes.kind(value), 'call_expr')
+  set s = Minispec.to_equal(s, 'label text is retained separately', HeyFinalSyntaxNodes.name(arguments[0]), 'count')
+  Minispec.finish(s)
+end

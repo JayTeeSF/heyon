@@ -1,0 +1,41 @@
+spec 'maintained user source and documentation do not expose type annotation syntax'
+  expect stdout "PASS: user source type syntax absent\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+fn require(value, message)
+  if !value
+    fail message
+  end
+  return true
+end
+
+fn require_tree_absent(root, needle, message)
+  if Files.file?(root)
+    return require(!Text.contains?(Files.read_text(root), needle), message + ': ' + root)
+  end
+  for path in Files.files(root, '')
+    if Files.file?(path)
+      if Text.contains?(Files.read_text(path), needle)
+        fail message + ': ' + path
+      end
+    end
+  end
+  return true
+end
+
+program
+  let checked = true
+  for root in ['README.md', 'docs/developers', 'examples']
+    set checked = require_tree_absent(root, ' -> Int', 'user-facing return annotation remains')
+    set checked = require_tree_absent(root, ': Int', 'user-facing integer annotation remains')
+    set checked = require_tree_absent(root, ': String', 'user-facing string annotation remains')
+    set checked = require_tree_absent(root, ': Value', 'user-facing value annotation remains')
+  end
+  let conformance = Files.read_text('specs/conformance/manifest.json')
+  set checked = require(!Text.contains?(conformance, 'function_signatures'), 'signature conformance remains public')
+  set checked = require(!Text.contains?(conformance, 'unknown_signature_type'), 'signature diagnostics remain public')
+  says 'PASS: user source type syntax absent'
+end

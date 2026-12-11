@@ -1,0 +1,38 @@
+# Spec 1194 -- `receive` IS TOP-ONLY, BY DESIGN.
+#
+# An actor turn is one message: the mailbox is read exactly once, at the head of
+# the actor body. A second `receive` further down the body -- whether sequential
+# or inside an explicit loop -- is an ERROR, permanently, and not a limitation
+# awaiting a future transform. Do not re-pin this as "not yet supported".
+#
+# WHY IT NEEDED PINNING: before this landing the interpreter alone implemented a
+# mid-body `receive` as an inline blocking mailbox read, and it was the only host
+# that did anything at all with the shape. The others disagreed with it and with
+# each other -- and the LLVM emitter still DROPS a second receive silently, which
+# is catalogued as a diagnostics-consistency defect (it should reject loudly like
+# the rest). One host quietly implementing what the others cannot is exactly the
+# kind of divergence a spec exists to prevent; corpus usage was zero.
+#
+# The rejection must not swallow the supported shape: the single head `receive`
+# still works, and that is asserted below too.
+actor sequential
+  receive first
+  says first
+  receive second
+  says second
+end
+actor looping
+  receive msg
+  while true
+    receive again
+  end
+end
+actor once
+  receive msg
+  says msg
+end
+let p = spawn once
+send p, "single receive still works"
+stop p
+receive stray
+quit

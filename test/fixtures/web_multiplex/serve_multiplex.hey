@@ -1,0 +1,30 @@
+# Handlers must stay byte-deterministic (the MUX=0/MUX=1 payload hash is compared) and the 4 KiB body is 8-way concatenation because Text.repeat is quadratic on this tree.
+import 'stdlib:Web'
+import 'stdlib:Env'
+
+module MultiplexFixture
+  fn health(request)
+    return Web.text('ok')
+  end
+
+  fn payload(request)
+    let one = 'y'
+    let eight = one + one + one + one + one + one + one + one
+    let sixty4 = eight + eight + eight + eight + eight + eight + eight + eight
+    let half_kb = sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4
+    let four_kb = half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb
+    return Web.text(four_kb)
+  end
+end
+
+program
+  let port = Env.int_default('HEY_PROBE_PORT', 0)
+  let workers = Env.int_default('HEY_PROBE_WORKERS', 2)
+  let routes = Web.routes([
+    Web.get('/health', MultiplexFixture.health),
+    Web.get('/payload', MultiplexFixture.payload)
+  ])
+  says 'fixture-armed'
+  let served = Web.serve(routes, {host: '127.0.0.1', port: port, workers: workers, read_timeout_ms: 2000})
+  says 'fixture-returned'
+end

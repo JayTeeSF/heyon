@@ -1,0 +1,39 @@
+# A helper that takes the caller's last reference to a map (directly, and as a function value
+# through Collections.reduce) and then fails: the failure ends only that actor turn, and the
+# map is released exactly once.
+import 'stdlib:Collections'
+
+fn bump(names, key, divisor)
+  let checked = 10 / divisor
+  return put(names, key, checked)
+end
+
+fn step(names, divisor)
+  let checked = 10 / divisor
+  return put(names, 'k' + to_s(divisor), checked)
+end
+
+actor direct
+  receive msg
+  let names = {seed: 'a sufficiently long owned String payload'}
+  let updated = bump(names, 'k', msg)
+  says len(updated)
+end
+
+actor through_value
+  receive msg
+  let names = {seed: 'a sufficiently long owned String payload'}
+  says len(Collections.reduce([2, msg], names, step))
+end
+
+program
+  let a = spawn direct
+  send a, 2
+  send a, 0
+  join a
+  let b = spawn through_value
+  send b, 5
+  send b, 0
+  join b
+  says 'done'
+end

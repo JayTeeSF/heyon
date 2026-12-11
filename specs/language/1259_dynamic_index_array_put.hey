@@ -1,0 +1,40 @@
+spec 'a dynamic array index stores through put in every lane'
+  expect stdout "10\n11\n12\n13\n400\n700\n1\n2\n"
+end
+
+# `put(<array>, <i64 index expression>, <i64 value>)` must agree byte-for-byte across the interpreter, native, and the Hey-owned mirror; the accepted index set is deliberately narrow (int literals, i64 scalar locals, and `+`/`-`/`*` over those) and anything else keeps its old route -- fail-closed, never a silently-diverging third thing.
+program
+  let acc = [0, 0, 0, 0, 0, 0, 0, 0]
+
+  # (1) literal index.
+  set acc = put(acc, 0, 10)
+
+  # (2) i64 local index -- the slot-table shape.
+  let i = 1
+  set acc = put(acc, i, 11)
+
+  # (3) arithmetic index, both operator shapes.
+  let j = 1
+  set acc = put(acc, i + j, 12)
+  set acc = put(acc, i * 3, 13)
+
+  # (4) loop-carried index and loop-carried value: the hot-loop shape.
+  let k = 4
+  while k < 8
+    set acc = put(acc, k, k * 100)
+    set k = k + 1
+  end
+
+  says acc[0]
+  says acc[1]
+  says acc[2]
+  says acc[3]
+  says acc[4]
+  says acc[7]
+
+  # (5) STRING-KEY REGRESSION GUARD: an object literal key keeps put_key.
+  let d = {'a': 1}
+  set d = put(d, 'b', 2)
+  says d['a']
+  says d['b']
+end

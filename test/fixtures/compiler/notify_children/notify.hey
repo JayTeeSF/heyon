@@ -1,0 +1,25 @@
+# Loop-slot versus ordinary boxed-slot nested call fixture for test/gate_notify_children.rb. notify_node_down is an
+# ordinary compiled bool-returning function, not a runtime facade. fire_loop reads the record from a loop element
+# (loop-owned lifetime); fire_local reads the same record from an ordinary boxed local. The program calls every
+# function so none is dead; it is compiled, never run.
+fn notify_node_down(watchers, node_id, remotes, reason)
+  return true
+end
+
+fn fire_loop(monitors, reason)
+  for m in monitors
+    notify_node_down([m.watcher_pid], m.node_id, [m.remote_pid], reason)
+  end
+  return true
+end
+
+fn fire_local(m, reason)
+  notify_node_down([m.watcher_pid], m.node_id, [m.remote_pid], reason)
+  return true
+end
+
+program
+  let monitor = {watcher_pid: 1, node_id: 'node', remote_pid: 2}
+  says fire_loop([monitor], 'down')
+  says fire_local(monitor, 'down')
+end

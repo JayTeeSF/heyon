@@ -1,0 +1,42 @@
+# Golden pins byte-identity of two launcher shapes: Text.slice with boxed-index and int-expression bounds, and Env.os() as a facade-call comparison LHS.
+import 'stdlib:Text'
+import 'stdlib:Env'
+
+private fn flag_value(args, name, fallback)
+  let long_name = '--' + name
+  let prefix = long_name + '='
+  let i = 0
+  while i < len(args)
+    if args[i] == long_name
+      if i + 1 < len(args)
+        return args[i + 1]
+      end
+      return fallback
+    end
+    if Text.starts_with?(args[i], prefix)
+      return Text.slice(args[i], len(prefix), len(args[i]) - len(prefix))
+    end
+    set i = i + 1
+  end
+  return fallback
+end
+
+private fn os_label(fallback)
+  if Env.os() == 'Darwin'
+    return 'darwin'
+  end
+  return fallback
+end
+
+program
+  # Results must be hoisted to locals: the say evaluator's call shapes take scalar args only, so a boxed-arg call cannot sit inside a say-concat.
+  let args = ['--mode=fast', '--out', 'dir']
+  let flag_mode = flag_value(args, 'mode', 'none')
+  let flag_out = flag_value(args, 'out', 'none')
+  let flag_missing = flag_value(args, 'nope', 'none')
+  let os_name = os_label('other')
+  says 'flag: ' + flag_mode
+  says 'out: ' + flag_out
+  says 'missing: ' + flag_missing
+  says 'os: ' + os_name
+end

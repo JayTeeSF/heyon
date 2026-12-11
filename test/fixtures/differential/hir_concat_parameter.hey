@@ -1,0 +1,94 @@
+import 'stdlib:Cli'
+private fn prefix()
+  return bytes('p')
+end
+private fn opaque_prefix()
+  return bytes('p')
+end
+private fn opaque_concat(value)
+  return opaque_prefix() + value
+end
+private fn textual_prefix()
+  return 'p'
+end
+private fn numeric_prefix()
+  return 2
+end
+private fn identity(value)
+  return value
+end
+private fn concat_right(value)
+  return prefix() + value
+end
+private fn concat_left(value)
+  return value + prefix()
+end
+private fn concat_nested(value)
+  return identity(prefix() + value)
+end
+private fn concat_chain(value)
+  return identity(prefix() + prefix() + value)
+end
+private fn text_right(value)
+  return textual_prefix() + value
+end
+private fn text_left(value)
+  return value + textual_prefix()
+end
+private fn keep_tag(value)
+  let kind = type(value)
+  if kind == 'bytes'
+    return prefix() + value
+  end
+  return value
+end
+private fn numeric_control(value)
+  return numeric_prefix() + value
+end
+private fn float_control(value)
+  return value * 1.5
+end
+private fn quoted_control(value)
+  let ignored = 'value + textual_prefix()'
+  return value + 1
+end
+private fn sibling_control(value, other)
+  let ignored = prefix() + other
+  return value + 1
+end
+private fn explicit_integer(value)
+  return prefix() + value
+end
+module Names
+  fn bytes()
+    return 9
+  end
+end
+private fn lexical_control(value)
+  return Names.bytes() + value
+end
+program
+  if len(Cli.args()) > 0
+    says hex(concat_right(1))
+  else
+    let input = bytes('x')
+    says hex(concat_right(input))
+    says hex(concat_left(input))
+    says hex(concat_nested(input))
+    says hex(concat_chain(input))
+    says hex(opaque_concat(input))
+    says text_right(4)
+    says text_left(4)
+    says hex(keep_tag(input))
+    says type(keep_tag('stay'))
+    says keep_tag('stay')
+    says type(keep_tag(42))
+    says keep_tag(42)
+    says numeric_control(7)
+    says float_control(-1.5)
+    says lexical_control(1)
+    says quoted_control(2)
+    says sibling_control(2, input)
+    says hex(input)
+  end
+end

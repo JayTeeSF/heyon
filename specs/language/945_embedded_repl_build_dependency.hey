@@ -1,0 +1,23 @@
+spec 'heyc rebuilds whenever its embedded REPL implementation changes'
+  expect stdout "true\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+# The object rule must name both the compiler source and the embedded REPL source as prerequisites; other
+# prerequisites may sit between them.
+fn rule_rebuilds_on_repl?(makefile, target)
+  for line in Text.split(makefile, "\n")
+    if Text.starts_with?(line, target + ': ')
+      return Text.contains?(line, 'tools/hey_repl.hey')
+    end
+  end
+  return false
+end
+
+program
+  let makefile = Files.read_text('Makefile')
+  says Text.contains?(makefile, 'REPL_SRC := tools/hey_repl.hey')
+  says rule_rebuilds_on_repl?(makefile, '$(BUILD_DIR)/hey-full')
+end

@@ -1,0 +1,24 @@
+# Infinite Web.serve for test/regression_web_connection_pool.sh; the caller must export HEY_PROBE_PORT (> 0), HEY_PROBE_WORKERS and HEY_PROBE_SLOW_MS before starting it.
+import 'stdlib:Web'
+import 'stdlib:Env'
+
+module ConnPoolFixture
+  fn health(request)
+    return Web.text('ok ' + Web.path(request))
+  end
+
+  fn slow(request)
+    let ms = Env.int_default('HEY_PROBE_SLOW_MS', 400)
+    sleep ms
+    return Web.text('slow ' + Web.path(request))
+  end
+end
+
+program
+  let port = Env.int_default('HEY_PROBE_PORT', 0)
+  let workers = Env.int_default('HEY_PROBE_WORKERS', 4)
+  let routes = Web.routes([Web.get('/health', ConnPoolFixture.health), Web.get('/slow', ConnPoolFixture.slow)])
+  says 'fixture-armed'
+  let served = Web.serve(routes, {host: '127.0.0.1', port: port, workers: workers, read_timeout_ms: 2000})
+  says 'fixture-returned'
+end

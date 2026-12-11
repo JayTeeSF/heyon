@@ -1,0 +1,238 @@
+spec 'Jobs payload clearing and compaction bounds, UTF-8 Text helpers, and linear PikeVM Re engine'
+  expect stdout "jobs_ok\ntext_ok\nre_ok\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Jobs'
+import 'stdlib:Json'
+import 'stdlib:Re'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+worker SpecJobWorker(msg)
+  if msg.mode == 'fail'
+    return Result.error('boom')
+  end
+  if msg.mode == 'slow'
+    sleep msg.ms
+  end
+  return {doubled: msg.n * 2, tag: msg.tag}
+end
+
+fn assert_eq(label, actual, expected)
+  if actual != expected
+    fail label + ': expected ' + to_json(expected) + ', got ' + to_json(actual)
+  end
+end
+
+fn test_jobs()
+  let dir = 'build/spec-1497-jobs'
+  let journal = dir + '/jobs.jsonl'
+  let _ = Files.remove_tree(dir)
+  let _ = Files.ensure_dir(dir)
+
+  let J = Jobs.define(
+    'Spec1497Jobs',
+    SpecJobWorker,
+    count: 2,
+    capacity: 32,
+    retries: 1,
+    result_capacity: 4,
+    dead_letter_capacity: 4,
+    journal_path: journal,
+    journal_compact_after: 1000
+  )
+
+  # Enqueue & complete 12 jobs (> result_capacity=4) to verify bounded compaction and result eviction
+  let receipts = []
+  for i in 1..12
+    let rec = J.enqueue({
+      mode: 'ok',
+      n: i,
+      tag: 'item-' + to_s(i),
+      secret_blob: Text.repeat('P', 64),
+      idempotency_key: 'k-' + to_s(i),
+    })
+    set receipts = push(receipts, rec)
+    let r = Jobs.result(J, rec, 2000)
+    assert_eq('job completed status', r.status, 'completed')
+    assert_eq('job completed value', r.value.doubled, i * 2)
+  end
+  # Oldest finished receipt beyond result_capacity=4 was evicted, newest remains available
+  assert_eq('evicted old receipt status', Jobs.result(J, receipts[0], 10).status, 'unknown')
+  assert_eq('retained recent receipt status', Jobs.result(J, receipts[11], 10).status, 'completed')
+
+  # Force a compaction by pushing past result_capacity ops
+  for i in 13..17
+    let r = J.enqueue({mode: 'ok', n: i, tag: 'tail', secret_blob: 'GONE_AFTER_COMPLETE'})
+    let out = Jobs.result(J, r, 2000)
+    assert_eq('tail job ok', out.ok, true)
+  end
+
+  # Trigger one dead-lettered failure (retains payload) and one more job to compact
+  let bad_rec = J.enqueue({mode: 'fail', n: 99, tag: 'dead-payload', keep_me: 'retained'})
+  let bad_out = Jobs.result(J, bad_rec, 2000)
+  assert_eq('dead letter status', bad_out.status, 'failed')
+  let dls = Jobs.dead_letters(J)
+  assert_eq('dead letters len', len(dls), 1)
+  assert_eq('dead letter payload retained', dls[0].payload.keep_me, 'retained')
+
+  for i in 18..20
+    let r2 = J.enqueue({mode: 'ok', n: i, tag: 'after-dl', secret_blob: 'AFTER_DL'})
+    assert_eq('after dl ok', Jobs.result(J, r2, 2000).ok, true)
+  end
+
+  let st = J.status()
+  assert_eq('jobs journal errors', st.journal_errors, 0)
+  assert_eq('jobs completed count', st.completed, 20)
+  assert_eq('jobs failed count', st.failed, 1)
+  if st.pending_results > 5
+    fail 'expected bounded pending_results, got ' + to_s(st.pending_results)
+  end
+  assert_eq('job stop', J.stop(), true)
+
+  # Completed records from before compaction have payloads cleared in compacted journal
+  let raw_journal = Files.read_result(journal).value
+  assert_eq('pre-compaction completed payloads cleared', Text.contains?(raw_journal, Text.repeat('P', 64)), false)
+
+  # Replay journal into a fresh Job instance and verify bounded state & dead letters
+  let Restored = Jobs.define(
+    'Spec1497Jobs',
+    SpecJobWorker,
+    count: 1,
+    capacity: 16,
+    retries: 1,
+    result_capacity: 5,
+    dead_letter_capacity: 4,
+    journal_path: journal,
+    journal_compact_after: 2
+  )
+  let r_dls = Jobs.dead_letters(Restored)
+  assert_eq('restored dead letters len', len(r_dls), 1)
+  assert_eq('restored dead letter payload', r_dls[0].payload.keep_me, 'retained')
+  # Trigger immediate compaction (journal_compact_after: 2) and verify completed payloads are cleared
+  let extra = Restored.enqueue({mode: 'ok', n: 100, tag: 'compact-now', secret_blob: 'CLEARED_SECRET'})
+  assert_eq('extra ok', Jobs.result(Restored, extra, 2000).value.doubled, 200)
+  assert_eq('restored stop', Restored.stop(), true)
+  let compacted_raw = Files.read_result(journal).value
+  assert_eq('completed payload cleared on snapshot', Text.contains?(compacted_raw, 'CLEARED_SECRET'), false)
+  assert_eq('dead-letter payload kept on snapshot', Text.contains?(compacted_raw, 'retained'), true)
+  let _ = Files.remove_tree(dir)
+  says 'jobs_ok'
+end
+
+fn test_text()
+  # index_of_from / find_from (ASCII and UTF-8, single and multi-byte needles)
+  let s = 'alpha::beta::gamma::beta'
+  assert_eq('find_from 0', Text.find_from(s, 'beta', 0), 7)
+  assert_eq('find_from 8', Text.find_from(s, 'beta', 8), 20)
+  assert_eq('index_of_from multi byte', Text.index_of_from(s, '::', 6), 11)
+  assert_eq('find_from single byte', Text.find_from(s, ':', 7), 11)
+  assert_eq('index_of_from miss', Text.index_of_from(s, 'beta', 21), 0 - 1)
+  assert_eq('index_of_from past end', Text.index_of_from(s, 'a', 999), 0 - 1)
+  assert_eq('index_of_from empty at end', Text.index_of_from('abc', '', 3), 3)
+  assert_eq('index_of_from empty past end', Text.index_of_from('abc', '', 4), 0 - 1)
+
+  let u = 'hé🚀hé🚀end'
+  let first_rocket = Text.index_of_from(u, '🚀', 0)
+  assert_eq('first rocket byte offset', first_rocket, 3)
+  assert_eq('second rocket byte offset', Text.find_from(u, '🚀', first_rocket + 4), 10)
+
+  # UTF-8 safe truncate: never splits multi-byte codepoints
+  let t1 = Text.truncate('héllo', 5, '...')
+  assert_eq('truncate split 2-byte char', t1, 'h...')
+  assert_eq('truncate t1 utf8', Text.utf8?(t1), true)
+
+  let rocket_str = 'a🚀b'
+  for w in 0..6
+    let tw = Text.truncate(rocket_str, w, '')
+    assert_eq('truncate rocket utf8 w=' + to_s(w), Text.utf8?(tw), true)
+    if len(tw) > w
+      fail 'truncate exceeded byte budget'
+    end
+  end
+  assert_eq('truncate rocket before complete', Text.truncate('a🚀b', 4, ''), 'a')
+  assert_eq('truncate rocket exact complete', Text.truncate('a🚀b', 5, ''), 'a🚀')
+  assert_eq('truncate utf8 suffix shorter than suffix', Text.truncate('日本語テスト', 2, '…'), '')
+  assert_eq('truncate utf8 cjk', Text.truncate('日本語テスト', 6, '...'), '日...')
+
+  # UTF-8 codepoint-aware pad_left / pad_right
+  assert_eq('pad_left utf8', Text.pad_left('é', 3, ' '), '  é')
+  assert_eq('pad_right utf8', Text.pad_right('日本語', 5, '.'), '日本語..')
+  assert_eq('pad_left ascii', Text.pad_left('7', 3, '0'), '007')
+  assert_eq('pad_right ascii', Text.pad_right('Ada', 5, '.'), 'Ada..')
+
+  # Boxed and unboxed String slice fast paths (short inline & >16-byte heap strings)
+  let long_str = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  assert_eq('slice long heap str', Text.slice(long_str, 10, 26), 'abcdefghijklmnopqrstuvwxyz')
+  assert_eq('slice short str', slice(long_str, 0, 5), '01234')
+  says 'text_ok'
+end
+
+fn test_re()
+  # Linear-time PikeVM anti-ReDoS guarantee: '(a+)+b' vs 'a'*40 + 'c' must finish in < 50ms
+  let evil = Text.repeat('a', 40) + 'c'
+  let t0 = Time.now_ns()
+  let redos_res = Re.matches?('(a+)+b', evil)
+  let elapsed_ms = (Time.now_ns() - t0) / 1000000
+  assert_eq('redos false', redos_res, false)
+  if elapsed_ms >= 50
+    fail 'PikeVM exceeded 50ms on ReDoS input: ' + to_s(elapsed_ms) + 'ms'
+  end
+
+  # Classic pathological optional repetition a?^25 a^25 against a^25
+  let a25 = Text.repeat('a', 25)
+  let t1 = Time.now_ns()
+  assert_eq('pikevm a?25 a25', Re.matches?('^a?{25}a{25}$', a25), true)
+  if (Time.now_ns() - t1) / 1000000 >= 50
+    fail 'PikeVM a?{25}a{25} exceeded 50ms'
+  end
+
+  # UTF-8 wildcard dot and UTF-8 bracket classes
+  assert_eq('dot 2-byte utf8', Re.matches?('^.$', 'é'), true)
+  assert_eq('dot 4-byte utf8', Re.matches?('^.$', '🚀'), true)
+  assert_eq('dot 3-char cjk', Re.matches?('^...$', '日本語'), true)
+  assert_eq('dot excludes newline', Re.matches?('^.$', "\n"), false)
+  assert_eq('utf8 range bracket', Re.matches?('^[α-ω]+$', 'βγδ'), true)
+  assert_eq('utf8 negated bracket', Re.matches?('^[^0-9]+$', 'héllo🚀'), true)
+
+  # Escapes (\d, \D, \w, \W, \s, \S, \t, \n, \r, and literal escaped metachars)
+  assert_eq('escapes d w s', Re.matches?('^\\w+\\s+\\d+$', "item_1\t\n 42"), true)
+  assert_eq('escapes D W S', Re.matches?('^\\D\\W\\S$', 'a!x'), true)
+  assert_eq('escaped metachars', Re.matches?('^\\.\\+\\*\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\$', '.+*?()[]{}|^$\\'), true)
+
+  # Bracket edge cases: [a|b], leading ], escaped \], shorthand classes in brackets
+  assert_eq('[a|b] pipe literal', Re.matches?('^[a|b]$', '|'), true)
+  assert_eq('[a|b] rejects ab', Re.matches?('^[a|b]$', 'ab'), false)
+  assert_eq('leading ] in class', Re.matches?('^[]a]+$', ']aa]'), true)
+  assert_eq('leading ] in negated class', Re.matches?('^[^]a]+$', 'bc'), true)
+  assert_eq('leading ] in negated rejects ]', Re.matches?('^[^]a]+$', 'b]c'), false)
+  assert_eq('escaped ] and \\d\\s in class', Re.matches?('^[\\]\\d\\s]+$', '] 123'), true)
+
+  # Groups (...) and (?:...), nested alternation, and {m}, {m,}, {m,n} quantifiers
+  assert_eq('group plus alt', Re.matches?('^(foo|bar)+$', 'foobarfoo'), true)
+  assert_eq('noncap group {m,n}', Re.matches?('^(?:ab|cd){2,3}$', 'abcdab'), true)
+  assert_eq('noncap group {m,n} reject 4', Re.matches?('^(?:ab|cd){2,3}$', 'abcdabcd'), false)
+  assert_eq('ssn {m}', Re.matches?('^\\d{3}-\\d{2}-\\d{4}$', '123-45-6789'), true)
+  assert_eq('ssn reject short', Re.matches?('^\\d{3}-\\d{2}-\\d{4}$', '12-45-6789'), false)
+  assert_eq('greedy {2,4} span', Re.span('aaaaa', 'a{2,4}').text, 'aaaa')
+  assert_eq('unbounded {3,}', Re.matches?('^x{3,}$', 'xxxx'), true)
+  assert_eq('unbounded {3,} reject 2', Re.matches?('^x{3,}$', 'xx'), false)
+
+  # Offset-based scan, replace, and split (preserving ^ at string start and UTF-8 empty-match advance)
+  assert_eq('replace anchored ^ once', Re.replace('aba', '^a', 'X'), 'Xba')
+  assert_eq('replace utf8 empty match', Re.replace('é', 'a?', '<x>'), '<x>é')
+  let scanned = Re.scan('id=10, id=205, id=3', 'id=\\d+')
+  assert_eq('scan len', len(scanned), 3)
+  assert_eq('scan[1] text', scanned[1].text, 'id=205')
+  assert_eq('scan[1] index', scanned[1].index, 7)
+  assert_eq('split ws/comma', Json.encode_canonical(Re.split("one,  two,\tthree", ',\\s*')), '["one","two","three"]')
+  says 're_ok'
+end
+
+program
+  test_jobs()
+  test_text()
+  test_re()
+end

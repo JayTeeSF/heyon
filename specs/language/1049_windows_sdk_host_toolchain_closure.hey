@@ -1,0 +1,33 @@
+spec 'Windows cross SDK retains and executes its host compiler closure'
+  expect stdout "PASS: Windows cross SDK host toolchain closure is explicit\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let wrapper = Files.read_text('bin/subcmds/hey-windows-sdk')
+  let helper = Files.read_text('bin/subcmds/hey-stage-host-llvm-toolchain')
+  let stage = Files.read_text('tools/hey_windows_sdk_stage.hey')
+  for marker in [
+    'hey-stage-host-llvm-toolchain',
+    '--toolchain-lib-root "$tmp/toolchain/lib"',
+    'codesign --force --sign - "$compiler"',
+    'env PATH=/nonexistent "$compiler" --version'
+  ]
+    if !Text.contains?(wrapper, marker)
+      fail 'Windows SDK wrapper omitted host closure marker: ' + marker
+    end
+  end
+  for marker in ['copy_lib_tree "$clang_prefix" llvm', 'copy_lib_tree "$linker_prefix" lld', 'relocated_execution=passed']
+    if !Text.contains?(helper, marker)
+      fail 'host LLVM staging helper omitted closure marker: ' + marker
+    end
+  end
+  for marker in ["host_runtime_closure: 'libexec/hey/toolchain/lib'", 'relocated_tool_execution_verified: true']
+    if !Text.contains?(stage, marker)
+      fail 'Windows SDK manifest omitted closure marker: ' + marker
+    end
+  end
+  says 'PASS: Windows cross SDK host toolchain closure is explicit'
+end

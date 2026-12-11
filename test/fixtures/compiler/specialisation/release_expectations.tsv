@@ -1,0 +1,27 @@
+# Release gate expectations: each function the old route typed from its call sites, which the admitted route widened
+# to Value until call-site specialisation (ledger, 2026-10-28). Columns: source, definition target, parameter types,
+# result type, function name (for messages only). concat_then_subtract is excluded: the old route typed
+# "a" + k - 1 as String, an old-route precedence bug; Value is correct there.
+# interp_user_to_s 0.0 and d1 0.1 are Value: to_s(x) and valid?(x) never read x, so x's type variable reaches nothing in its scheme and no
+# instance is keyed on it (work package 7 item 2, 2026-10-29).
+# col 0.0 is A.f("1"): the old route gave it A__f's Int result through a mangled-name collision; String is correct.
+specs/conformance/core/060_callable_suffixes.hey	0.0	Int	Bool	positive?
+specs/conformance/core/060_callable_suffixes.hey	0.1	Int	Int	twice!
+test/fixtures/differential/case_when.hey	0.0	Int	Int	next_ticket
+test/fixtures/differential/case_when.hey	0.2	Int,Value	String	figure
+test/fixtures/differential/col.hey	0.0	String	String	A.f
+test/fixtures/differential/col.hey	0.1	Int	Int	A__f
+test/fixtures/differential/d1.hey	0.1	Value	String	Duration__valid__
+test/fixtures/differential/interp_user_to_s.hey	0.0	Value	String	to_s
+test/fixtures/differential/j2.hey	0.0	Int	Float	half
+test/fixtures/differential/j28.hey	0.1	Int	Bool	neg
+test/fixtures/compiler/self_tail_call_llvm.hey	0.0	Int,Int	Int	sum_down
+test/fixtures/compiler/specialisation/int_step_loop.hey	0.0	Int,Int	Int	step
+# Excluded rows (2026-10-28):
+# - Functions no call reaches (half in j1, j3-j6, j9-j13; neg in j21, j22, j24, j25, j29, j30, j32-j34). The old
+#   route typed them from an operator operand (`x / 2.0`, `x < 0`). A typed instance needs a call site; these are
+#   dead code, so their generic body has no performance cost. Typing them anyway would need a defaulting rule
+#   (Haskell defaults an ambiguous Num to Integer and a Fractional to Double), which is a separate decision.
+# - pt2 dec: its only call passes m["w"], a dynamic value that is 2.5 at run time. The old route typed the
+#   parameter Int from `x - 1`, which was wrong; the Value body is correct.
+# A Value expectation is met by any kind: an instance more precise than the old route's typing passes.

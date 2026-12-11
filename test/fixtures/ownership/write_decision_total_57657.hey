@@ -1,0 +1,38 @@
+# ACCEPTANCE A#7 / A#8(counter half) / A#9 -- ONE workload, ONE reset, ONE read.
+#
+# The same program is run in three modes and the three readings are compared:
+#   COW on (default)                     -> inplace > 0, copies where sharing is real
+#   HEY_RC_COW_FORCE_SHARED=1            -> inplace must go to 0
+#   HEY_VIOLATE_COW_UNIQUENESS=1         -> cow_copy must go to 0
+# and the CONSERVED TOTAL inplace + cow_copy must not lose or invent decisions
+# between them: the hooks perturb WHICH answer hey_rc_is_unique gives, never HOW
+# MANY times the question is asked.
+program
+  let ignored = reset_allocations()
+
+  let doc = {name: 'Ada', n: 0}
+  let arr = [0, 0, 0]
+  let alias_doc = doc
+  let alias_arr = arr
+  let i = 0
+  while i < 40
+    set doc = doc.put('n', i)
+    set arr = arr.put(0, i)
+    set arr = arr.push(i)
+    set i = i + 1
+  end
+
+  let stats = allocations()
+  says 'json_write_inplace'
+  says stats.json_write_inplace
+  says 'json_write_cow_copy'
+  says stats.json_write_cow_copy
+  says 'decisions_total'
+  says stats.json_write_inplace + stats.json_write_cow_copy
+  says 'semantic.alias_observed_object_write'
+  says alias_doc.n
+  says 'semantic.alias_observed_array_write'
+  says alias_arr[0]
+  says 'semantic.values'
+  says doc.n + arr[0] + len(arr)
+end

@@ -1,0 +1,61 @@
+spec 'Jobs delayed backoff and idempotency'
+  expect stdout "failed\n3\n60\ntrue\n42\n1\n1\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Result'
+
+worker ImportRecord(message)
+  if !message.valid
+    return Result.error('invalid record')
+  end
+  return message.value * 2
+end
+
+program
+  let FailingImports = Jobs.define(
+    'FailingImports',
+    ImportRecord,
+    count: 1,
+    capacity: 8,
+    retries: 2,
+    backoff_ms: 20,
+    max_backoff_ms: 40
+  )
+
+  let failed_receipt = FailingImports.enqueue({valid: false, value: 0})
+  let failed = Jobs.result(FailingImports, failed_receipt, 1000)
+  let failed_status = FailingImports.status()
+
+  says failed.status
+  says failed.attempts
+  says failed_status.retry_delay_total_ms
+  let stopped_failed = FailingImports.stop()
+
+  let Imports = Jobs.define(
+    'Imports',
+    ImportRecord,
+    count: 2,
+    capacity: 8,
+    idempotency_capacity: 32
+  )
+
+  let first = Imports.enqueue({
+    idempotency_key: 'record-42',
+    valid: true,
+    value: 21
+  })
+  let duplicate = Imports.enqueue({
+    idempotency_key: 'record-42',
+    valid: true,
+    value: 999
+  })
+  let completed = Jobs.result(Imports, duplicate, 1000)
+  let status = Imports.status()
+
+  says duplicate.duplicate
+  says completed.value
+  says status.enqueued
+  says status.idempotent_reuses
+  let stopped = Imports.stop()
+end

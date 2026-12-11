@@ -1,0 +1,17 @@
+#!/bin/sh
+# hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]
+# Compiles the Hey runtime for one cross target (an iOS or Android ABI) into OUT_DIR/hey_runtime.o.
+# OpenSSL is only included for its headers: the runtime loads the libraries on first TLS or crypto use, and on a
+# target without them that use fails with a message naming the library.
+set -eu
+HEY_TARGET_RUNTIME_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+HEY_TARGET_RUNTIME_OUT=${1:?usage: hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]}
+HEY_TARGET_RUNTIME_CLANG=${2:?usage: hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]}
+shift 2
+HEY_TARGET_RUNTIME_VERSION=$("$HEY_TARGET_RUNTIME_ROOT/bin/subcmds/hey-version" current)
+HEY_TARGET_RUNTIME_OPENSSL_CFLAGS=$("$HEY_TARGET_RUNTIME_ROOT/bin/subcmds/hey-openssl-flags" cflags)
+mkdir -p "$HEY_TARGET_RUNTIME_OUT"
+# shellcheck disable=SC2086
+"$HEY_TARGET_RUNTIME_CLANG" "$@" -O2 -DNDEBUG -std=c11 -pthread -ffunction-sections -fdata-sections -fPIC \
+  "-DHEY_VERSION=\"$HEY_TARGET_RUNTIME_VERSION\"" -I"$HEY_TARGET_RUNTIME_ROOT/runtime" $HEY_TARGET_RUNTIME_OPENSSL_CFLAGS \
+  -c "$HEY_TARGET_RUNTIME_ROOT/runtime/hey_runtime_bundle.c" -o "$HEY_TARGET_RUNTIME_OUT/hey_runtime.o"

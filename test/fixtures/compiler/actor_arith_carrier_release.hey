@@ -1,0 +1,54 @@
+# Actor twin of the arith-carrier release verification (the actor emitters pin their own statement forms): state loads, boxed params and the receive slot are borrowed, only the fresh get_key/int boxes may be released.
+actor tally(tag)
+  state rows = 0
+  state hops = 0
+  receive msg
+  set hops = hops + 1
+  set rows = rows + msg.rows
+  says tag + ' rows ' + rows + ' hops ' + hops
+end
+
+actor ring_node(id)
+  state next = nil
+  receive msg
+
+  if next == nil
+    set next = msg
+  else
+    if msg == -1
+      send next, -1
+      exit
+    else
+      if msg > 0
+        says 'node ' + id + ' hop ' + msg
+        send next, msg - 1
+      else
+        says 'node ' + id + ' done'
+        send next, -1
+        exit
+      end
+    end
+  end
+end
+
+program
+  let t = spawn tally('t')
+  send t, {rows: 2}
+  send t, {rows: 3}
+  send t, {rows: 4}
+  stop t
+
+  let n1 = spawn ring_node(1)
+  let n2 = spawn ring_node(2)
+  let n3 = spawn ring_node(3)
+
+  send n1, n2
+  send n2, n3
+  send n3, n1
+
+  send n1, 5
+
+  join n1
+  join n2
+  join n3
+end

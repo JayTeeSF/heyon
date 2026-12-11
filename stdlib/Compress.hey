@@ -1,0 +1,160 @@
+# Pure-Hey unified format detection and automatic compression/decompression across gzip, xz, zstd, zlib, and deflate.
+
+import 'stdlib:Bytes'
+import 'stdlib:Checksums'
+import 'stdlib:Deflate'
+import 'stdlib:Gzip'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Xz'
+import 'stdlib:Zlib'
+import 'stdlib:Zstd'
+
+private fn comp_byte_at(data, kind, idx)
+  if kind == 'bytes'
+    return Bytes.at(data, idx)
+  end
+  return Text.byte_at(data, idx)
+end
+
+private fn comp_parse_tar_chksum(data, kind)
+  let chksum = 0
+  let any_digit = false
+  let stop_digits = false
+  let i = 148
+  while i < 156
+    let c = comp_byte_at(data, kind, i)
+    if !stop_digits
+      if c >= 48 and c <= 55
+        set chksum = (chksum << 3) | (c - 48)
+        set any_digit = true
+      elsif c == 32 or c == 0
+        if any_digit
+          set stop_digits = true
+        end
+      else
+        return -1
+      end
+    end
+    set i = i + 1
+  end
+  if !any_digit
+    return -1
+  end
+  return chksum
+end
+
+private fn comp_looks_like_tar_header?(data, kind, in_len)
+  if in_len < 512
+    return false
+  end
+  if comp_byte_at(data, kind, 257) == 117 and comp_byte_at(data, kind, 258) == 115 and comp_byte_at(data, kind, 259) == 116 and comp_byte_at(data, kind, 260) == 97 and comp_byte_at(data, kind, 261) == 114
+    return true
+  end
+  let chksum = comp_parse_tar_chksum(data, kind)
+  if chksum < 0
+    return false
+  end
+  let usum = 0
+  let ssum = 0
+  let i = 0
+  while i < 512
+    let b = 32
+    if i < 148 or i >= 156
+      set b = comp_byte_at(data, kind, i)
+    end
+    set usum = usum + b
+    let sb = b
+    if sb >= 128
+      set sb = sb - 256
+    end
+    set ssum = ssum + sb
+    set i = i + 1
+  end
+  return chksum == usum or chksum == ssum
+end
+
+module Compress
+  exposes detect, decompress, compress, compress_level forms: [:qualified]
+
+  fn detect(data)
+    let kind = type(data)
+    if kind != 'bytes' and kind != 'string'
+      return 'unknown'
+    end
+    let in_len = len(data)
+    if in_len < 3
+      return 'unknown'
+    end
+    let b0 = comp_byte_at(data, kind, 0)
+    let b1 = comp_byte_at(data, kind, 1)
+    let b2 = comp_byte_at(data, kind, 2)
+
+    if in_len >= 6 and b0 == 253 and b1 == 55 and b2 == 122 and comp_byte_at(data, kind, 3) == 88 and comp_byte_at(data, kind, 4) == 90 and comp_byte_at(data, kind, 5) == 0
+      return 'xz'
+    end
+    if in_len >= 4
+      let b3 = comp_byte_at(data, kind, 3)
+      let m = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+      if m == 4247762216 or (in_len >= 8 and (m & 4294967280) == 407710288)
+        return 'zstd'
+      end
+    end
+    if b0 == 31 and b1 == 139 and b2 == 8
+      return 'gzip'
+    end
+    if in_len >= 8 and !comp_looks_like_tar_header?(data, kind, in_len)
+      if (b0 & 15) == 8 and (b0 >> 4) <= 7 and (b1 & 32) == 0 and (((b0 << 8) | b1) % 31) == 0
+        return 'zlib'
+      end
+    end
+    return 'unknown'
+  end
+
+  fn decompress(data)
+    let kind = type(data)
+    if kind != 'bytes' and kind != 'string'
+      return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+    end
+    let fmt = Compress.detect(data)
+    if fmt == 'gzip'
+      return Gzip.decompress(data)
+    end
+    if fmt == 'xz'
+      return Xz.decompress(data)
+    end
+    if fmt == 'zstd'
+      return Zstd.decompress(data)
+    end
+    if fmt == 'zlib'
+      return Zlib.decompress(data)
+    end
+    return Result.error_with('decompress_failed', 'compress: unknown or unrecognized compressed format')
+  end
+
+  fn compress_level(data, format, level)
+    if type(format) != 'string' or Checksums.has_nul_path?(format)
+      return Result.error_with('compress_invalid_format', 'compression format must be a String')
+    end
+    if format == 'deflate'
+      return Deflate.compress_level(data, level)
+    end
+    if format == 'zlib'
+      return Zlib.compress_level(data, level)
+    end
+    if format == 'gzip'
+      return Gzip.compress_level(data, level)
+    end
+    if format == 'xz'
+      return Xz.compress_level(data, level)
+    end
+    if format == 'zstd'
+      return Zstd.compress_level(data, level)
+    end
+    return Result.error_with('compress_failed', 'compress: unsupported format (expected deflate, zlib, gzip, xz, or zstd)')
+  end
+
+  fn compress(data, format)
+    return Compress.compress_level(data, format, -1)
+  end
+end

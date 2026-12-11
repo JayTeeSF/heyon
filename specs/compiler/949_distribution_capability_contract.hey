@@ -1,0 +1,48 @@
+spec 'distribution capabilities are explicit and do not promise unavailable targets'
+  expect stdout "PASS: distribution capability contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let makefile = Files.read_text('Makefile')
+  let stage = Files.read_text('tools/hey_dist_stage.hey')
+  let docs = Files.read_text('docs/developers/distributions.md')
+
+  if !Text.contains?(makefile, 'dist-linux-x64') or !Text.contains?(makefile, 'dist-darwin-arm64')
+    fail 'maintained Unix distribution targets are missing'
+  end
+  if Text.contains?(makefile, 'dist-windows')
+    fail 'Makefile advertises an unimplemented Windows distribution'
+  end
+  if Files.exists?('docker/windows/Dockerfile')
+    fail 'obsolete Windows placeholder remains in the source tree'
+  end
+  if !Text.contains?(stage, 'recipient_run_precompiled=true')
+    fail 'distribution status does not declare precompiled run capability'
+  end
+  if !Text.contains?(stage, 'recipient_compile_without_installed_clang=')
+    fail 'SDK status does not report whether LLVM is bundled'
+  end
+  if !Text.contains?(stage, 'self_contained_target_sysroot=')
+    fail 'SDK status does not report target-sysroot containment'
+  end
+  if !Text.contains?(stage, 'native_libraries_contained=')
+    fail 'SDK status does not report native-library containment'
+  end
+  if !Text.contains?(stage, 'self_contained_sdk=')
+    fail 'SDK status does not report complete SDK containment'
+  end
+  if !Text.contains?(stage, 'Precompiled target runtime object')
+    fail 'SDK status does not disclose its precompiled target runtime object'
+  end
+  if !Text.contains?(stage, 'windows_supported=false')
+    fail 'distribution status does not state the current Windows limitation'
+  end
+  if !Text.contains?(docs, 'Windows is not implemented')
+    fail 'distribution documentation does not state the current Windows limitation'
+  end
+
+  says 'PASS: distribution capability contract'
+end

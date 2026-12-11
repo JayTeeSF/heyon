@@ -1,0 +1,46 @@
+# Floats must stay bound to locals (never visible literals) or the lexical gate already handles them; oracle is `./bin/hey <this>`, not lane-vs-lane byte identity.
+program
+  let a = 1.5
+
+  # single boxed operand, one binary op, each operator
+  says a * 2
+  says a - 2
+  says a / 2
+
+  # `(a)` must classify as boxed and reach mul_value, not the tier-2 string repeat ("1.51.5").
+  says (a) * 2
+
+  # two boxed operands
+  let b = 2.5
+  says a * b
+  says b - a
+  says b / a
+
+  # LAUNDERED: no float literal survives into the arithmetic at all
+  let s = 1.5 + 0.0
+  says s * 2
+
+  # a boxed local produced BY boxed arithmetic
+  let c = a * 2
+  says c
+  says c - 0.5
+
+  # reassignment must not launder the float back into an int slot
+  set a = a - 2
+  says a
+
+  # collection literals whose ELEMENT is boxed arithmetic
+  says [a * 2]
+  says {v: a * 2}
+
+  # the type is still float in the SAME program as the arithmetic
+  says a.type
+
+  # positive controls: statically proven Int keeps the truncating scalar lowering (`7 / 2` -> 3, specs/language/1119)
+  says 1.5 * 2
+  says 7 / 2
+  says 7 % 2
+  says 3 * 4
+  says 'ab' * 3
+  says 1.5 == 1.5
+end

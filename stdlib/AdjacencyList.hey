@@ -1,0 +1,185 @@
+import 'stdlib:Dictionary'
+
+# Persistent weighted adjacency-list graph; neighbor entries have `to` and `weight`; directed and undirected share the API.
+
+private fn adjacency_list_neighbors_or_empty(graph, vertex)
+  return Dictionary.get(graph.adjacency, vertex, [])
+end
+
+private fn adjacency_list_edge_index(edges, to)
+  let i = 0
+  let n = len(edges)
+  while i < n
+    if edges[i].to == to
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+private fn adjacency_list_upsert_edge(edges, to, weight)
+  let index = adjacency_list_edge_index(edges, to)
+  let edge = {to: to, weight: weight}
+  if index < 0
+    return push(edges, edge)
+  end
+  return put(edges, index, edge)
+end
+
+private fn adjacency_list_remove_edge_list(edges, to)
+  let out = []
+  let i = 0
+  let n = len(edges)
+  while i < n
+    if edges[i].to != to
+      set out = push(out, edges[i])
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn adjacency_list_add_directed(graph, from, to, weight)
+  let with_vertices = AdjacencyList.add_vertex(
+    AdjacencyList.add_vertex(graph, from),
+    to
+  )
+  let adj = with_vertices.adjacency
+  let clean = {...with_vertices, adjacency: {}}
+  let neighbors = Dictionary.get(adj, from, [])
+  set adj = Dictionary.put(adj, from, [])
+  return {
+    ...clean,
+    adjacency: Dictionary.put(
+      adj,
+      from,
+      adjacency_list_upsert_edge(neighbors, to, weight)
+    )
+  }
+end
+
+private fn adjacency_list_vertex_index(vertices, vertex)
+  let i = 0
+  let n = len(vertices)
+  while i < n
+    if vertices[i] == vertex
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+module AdjacencyList
+  exposes empty, add_vertex, add_edge, remove_edge, includes_vertex?, includes_edge?, vertices, neighbors, weight, edges forms: [:qualified, :dotted]
+  fn empty(directed)
+    return {
+      kind: 'adjacency_list',
+      directed: directed,
+      vertices_data: [],
+      adjacency: Dictionary.empty()
+    }
+  end
+
+  fn add_vertex(graph, vertex)
+    if Dictionary.includes?(graph.adjacency, vertex)
+      return graph
+    end
+    let verts = graph.vertices_data
+    let adj = graph.adjacency
+    let clean = {...graph, vertices_data: [], adjacency: {}}
+    return {
+      ...clean,
+      vertices_data: push(verts, vertex),
+      adjacency: Dictionary.put(adj, vertex, [])
+    }
+  end
+
+  fn add_edge(graph, from, to, weight)
+    let forward = adjacency_list_add_directed(graph, from, to, weight)
+    if graph.directed
+      return forward
+    end
+    return adjacency_list_add_directed(forward, to, from, weight)
+  end
+
+  fn remove_edge(graph, from, to)
+    let adj = graph.adjacency
+    let clean = {...graph, adjacency: {}}
+    let from_neighbors = Dictionary.get(adj, from, [])
+    let forward = {
+      ...clean,
+      adjacency: Dictionary.put(
+        adj,
+        from,
+        adjacency_list_remove_edge_list(from_neighbors, to)
+      )
+    }
+    if forward.directed
+      return forward
+    end
+    let adj2 = forward.adjacency
+    let clean2 = {...forward, adjacency: {}}
+    let to_neighbors = Dictionary.get(adj2, to, [])
+    return {
+      ...clean2,
+      adjacency: Dictionary.put(
+        adj2,
+        to,
+        adjacency_list_remove_edge_list(to_neighbors, from)
+      )
+    }
+  end
+
+  fn includes_vertex?(graph, vertex)
+    return Dictionary.includes?(graph.adjacency, vertex)
+  end
+
+  fn includes_edge?(graph, from, to)
+    return adjacency_list_edge_index(
+      adjacency_list_neighbors_or_empty(graph, from),
+      to
+    ) >= 0
+  end
+
+  fn vertices(graph)
+    return graph.vertices_data
+  end
+
+  fn neighbors(graph, vertex)
+    return adjacency_list_neighbors_or_empty(graph, vertex)
+  end
+
+  fn weight(graph, from, to, fallback)
+    let neighbors = adjacency_list_neighbors_or_empty(graph, from)
+    let index = adjacency_list_edge_index(neighbors, to)
+    if index < 0
+      return fallback
+    end
+    return neighbors[index].weight
+  end
+
+  fn edges(graph)
+    let vertices = graph.vertices_data
+    let directed = graph.directed
+    let out = []
+    let vi = 0
+    let vn = len(vertices)
+    while vi < vn
+      let from = vertices[vi]
+      let neighbors = adjacency_list_neighbors_or_empty(graph, from)
+      let ei = 0
+      let en = len(neighbors)
+      while ei < en
+        let edge = neighbors[ei]
+        if directed or adjacency_list_vertex_index(vertices, edge.to) >= vi
+          set out = push(out, {from: from, to: edge.to, weight: edge.weight})
+        end
+        set ei = ei + 1
+      end
+      set vi = vi + 1
+    end
+    return out
+  end
+end

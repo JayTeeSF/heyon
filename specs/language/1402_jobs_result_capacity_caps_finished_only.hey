@@ -1,0 +1,36 @@
+spec 'Job result_capacity caps finished results only; pending work is never rejected or evicted for it'
+  expect stdout "accepted 6\ncompleted 6\n"
+end
+
+# C10: `capacity` caps in-flight work and `result_capacity` caps finished
+# results. A burst larger than result_capacity, within capacity, is all
+# accepted, and every receipt is answered when its result is asked for.
+import 'stdlib:Jobs'
+worker Slow(message)
+  sleep 20
+  return message
+end
+
+program
+  let job = Jobs.define('SlowResults', Slow, count: 1, capacity: 16, result_capacity: 2)
+  let receipts = []
+  for i in 1..6
+    set receipts = [...receipts, job.enqueue(i)]
+  end
+  let accepted = 0
+  for receipt in receipts
+    if receipt.accepted
+      set accepted = accepted + 1
+    end
+  end
+  says 'accepted ' + accepted
+  let completed = 0
+  for receipt in receipts
+    let outcome = Jobs.result(job, receipt, 2000)
+    if outcome.status == 'completed'
+      set completed = completed + 1
+    end
+  end
+  says 'completed ' + completed
+  job.stop()
+end

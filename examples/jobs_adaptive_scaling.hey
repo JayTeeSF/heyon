@@ -1,0 +1,47 @@
+spec 'adaptive Jobs scale from queue latency and return to their minimum'
+  expect stdout "workers=3 peak=3\nresults=2,4,6,8\nworkers=1 retired=2\n"
+end
+
+# Adaptive Jobs use the same lightweight pooled workers as fixed Jobs.
+# Oldest queued work drives bounded scale-up; sustained idleness drives scale-down.
+import 'stdlib:Jobs'
+worker RenderPreview(page)
+  sleep 25
+  return page * 2
+end
+
+program
+  let clock = Jobs.test_clock_set(0)
+  let Previews = Jobs.define(
+    'Previews',
+    RenderPreview,
+    min_workers: 1,
+    max_workers: 4,
+    latency_target_ns: 1_000_000,
+    capacity: 16
+  )
+
+  let one = Previews.enqueue(1)
+  let two = Previews.enqueue(2)
+  let three = Previews.enqueue(3)
+  let four = Previews.enqueue(4)
+
+  let first_tick = Jobs.test_clock_advance(5)
+  let first_scale = Previews.status()
+  let second_tick = Jobs.test_clock_advance(5)
+  let scaled = Previews.status().pool
+  says 'workers=' + scaled.current_workers + ' peak=' + scaled.peak_workers
+
+  let first = Jobs.result(Previews, one, 1000).value
+  let second = Jobs.result(Previews, two, 1000).value
+  let third = Jobs.result(Previews, three, 1000).value
+  let fourth = Jobs.result(Previews, four, 1000).value
+  says 'results=' + first + ',' + second + ',' + third + ',' + fourth
+
+  let idle_tick = Jobs.test_clock_advance(200)
+  let first_retirement = Previews.status()
+  let final_tick = Jobs.test_clock_advance(200)
+  let idle = Previews.status().pool
+  says 'workers=' + idle.current_workers + ' retired=' + idle.workers_retired
+  let stopped = Previews.stop()
+end

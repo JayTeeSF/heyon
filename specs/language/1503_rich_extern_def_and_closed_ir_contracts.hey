@@ -1,0 +1,48 @@
+# Rich ExternDef lowering and closed-IR stdlib contracts (Fix 5)
+
+spec "stdlib owning modules lower rich ExternDef fastpaths, COW, ranges, and nullables without HeyRuntimeBindings or HeyMirIntrinsics"
+  expect stdout "a=3,b=10,orig_a=1\nsum_bytes=198\nline=0:5\nline=6:10\nlines=alpha|beta|gamma\nparsed=42:true\nfixed=12.34:1234\nmath_ok=true\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Map'
+import 'stdlib:Math'
+import 'stdlib:Text'
+
+fn bump_ten(x)
+  return x + 10
+end
+
+fn emit_line(start_off, end_off)
+  says "line=#{start_off}:#{end_off}"
+  return nil
+end
+
+program
+  let base = {a: 1}
+  let shared = base
+  let next = Map.increment(base, 'a', 2)
+  set next = Map.update(next, 'b', 0, bump_ten)
+  set next = Map.update(next, 'b', 0, bump_ten)
+  says "a=#{next.a},b=#{next.b},orig_a=#{shared.a}"
+
+  let raw = Bytes.from_text("ABC", 'utf-8')
+  let sum_b = Bytes.at(raw, 0) + Bytes.at(raw, 1) + Bytes.at(raw, 2)
+  says "sum_bytes=#{sum_b}"
+
+  let multiline = Bytes.from_text("alpha\nbeta\n", 'utf-8')
+  let _ = Bytes.each_line(multiline, emit_line)
+  let parts = Text.split('alpha|beta|gamma', '|')
+  says "lines=#{parts[0]}|#{parts[1]}|#{parts[2]}"
+
+  let ok_num = Text.parse_int('42')
+  let bad_num = Text.parse_int('not_an_int')
+  says "parsed=#{ok_num}:#{bad_num == nil}"
+
+  let fx_str = format_fixed(1234, 2)
+  let fx_num = parse_fixed(fx_str, 2)
+  says "fixed=#{fx_str}:#{fx_num}"
+
+  let mval = Math.sqrt(9.0) + Math.pow(2.0, 3.0)
+  says "math_ok=#{mval > 10.999 and mval < 11.001}"
+end

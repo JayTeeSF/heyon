@@ -1,0 +1,77 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+# Hand-built syntax passes the same occurrence admission as parsed syntax.
+fn admitted_syntax_tree(tree, unit_id)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  if !sealed.ok
+    fail 'hand-built syntax was not admitted: ' + sealed.code
+  end
+  return sealed.node
+end
+
+# Qualified receiver authority (`Helper.work(...)`) asks "what does the NAME
+# `Helper` mean here" against this unit's binding facts. That question has the
+# same answer shape as ordinary reference resolution, so it must cost the same:
+# only candidates actually spelled `Helper` may be examined. A whole-binding
+# rescan per call site makes the published work count grow with
+# sites * bindings, which this fixture measures directly rather than timing.
+fn qualified_growth_span(line, last)
+  return {file_id: 0, line: line, column: 1, end_line: last, end_column: 24}
+end
+
+fn qualified_growth_tree(n)
+  let parameter = HeyFinalSyntaxNodes.make_parameter(qualified_growth_span(1, 1), 'x', '')
+  let ret = HeyFinalSyntaxNodes.make_return_stmt(qualified_growth_span(2, 2), HeyFinalSyntaxNodes.make_name_expr(qualified_growth_span(2, 2), 'x'))
+  let work = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(qualified_growth_span(1, 3), 'work', [parameter], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(qualified_growth_span(1, 3), 'work', nil))
+  let helper = HeyFinalSyntaxNodes.make_module_decl(qualified_growth_span(1, 4), 'Helper', [work])
+  let statements = []
+  let i = 0
+  # Unrelated locals: they can never denote `Helper`, so an indexed lookup must
+  # never visit them.
+  while i < n
+    let span = qualified_growth_span(i + 6, i + 6)
+    let literal = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
+    set statements = push(statements, HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(span, 'noise_' + i, literal), HeyFinalSyntaxNodes.make_binding_decl(span, 'noise_' + i, nil)))
+    set i = i + 1
+  end
+  set i = 0
+  while i < n
+    let span = qualified_growth_span(n + i + 6, n + i + 6)
+    let receiver = HeyFinalSyntaxNodes.make_name_expr(span, 'Helper')
+    let arg = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
+    let call = HeyFinalSyntaxNodes.make_receiver_call_expr(span, receiver, 'work', [arg])
+    set statements = push(statements, HeyFinalSyntaxNodes.make_expression_stmt(span, call))
+    set i = i + 1
+  end
+  let program_node = HeyFinalSyntaxNodes.make_program_decl(qualified_growth_span(5, n + n + 7), statements)
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(qualified_growth_span(1, n + n + 8), [helper, program_node], [], n * 24 + 40), 0)
+end
+
+fn qualified_growth_steps(n)
+  let result = HeyNames.collect_program([qualified_growth_tree(n)])
+  let unit = result.units[0]
+  if len(result.resolved_calls) != n
+    fail 'qualified growth fixture resolved ' + len(result.resolved_calls) + ' calls, expected ' + n
+  end
+  if len(result.invalid_calls) != 0
+    fail 'qualified growth fixture produced invalid calls'
+  end
+  says 'name_qualified_authority_growth n=' + n + ' qualified_scan_steps=' + unit.qualified_scan_steps + ' bindings=' + len(unit.bindings)
+  return unit.qualified_scan_steps
+end
+
+program
+  let s = Minispec.suite('qualified receiver authority visits only same-named binding candidates')
+  let small = qualified_growth_steps(64)
+  let double = qualified_growth_steps(128)
+  let quadruple = qualified_growth_steps(256)
+  # Doubling the unit doubles the number of qualified sites. A per-site cost
+  # that ignores unrelated bindings therefore doubles; a whole-binding rescan
+  # quadruples. Allow generous slack and still separate the two shapes.
+  set s = Minispec.to_equal(s, 'doubling stays sub-quadratic', double <= small * 3, true)
+  set s = Minispec.to_equal(s, 'quadrupling stays sub-quadratic', quadruple <= small * 9, true)
+  set s = Minispec.to_equal(s, 'work is charged at all', small > 0, true)
+  Minispec.finish(s)
+end

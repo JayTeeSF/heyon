@@ -1,0 +1,106 @@
+# Executable Tour of Hey: each chapter must stay connected to one maintained, self-testing program (prose lives in docs/developers/02-tour-of-hey.md).
+
+import 'stdlib:Cli'
+import 'stdlib:Process'
+
+private fn tour_lessons()
+  return [
+    {id: '01', slug: 'values', title: 'Values and immutable updates', path: 'examples/tour_01_values.hey'},
+    {id: '02', slug: 'functions', title: 'Functions and callable values', path: 'examples/tour_02_functions.hey'},
+    {id: '03', slug: 'actors', title: 'Actors and private state', path: 'examples/tour_03_actors.hey'},
+    {id: '04', slug: 'workers', title: 'Stateless worker pools', path: 'examples/tour_04_workers.hey'},
+    {id: '05', slug: 'jobs', title: 'Jobs, receipts, and results', path: 'examples/tour_05_jobs.hey'},
+    {id: '06', slug: 'streams', title: 'Bounded parallel streams', path: 'examples/tour_06_streams.hey'},
+    {id: '07', slug: 'io', title: 'I/O handles and Result values', path: 'examples/tour_07_io_and_results.hey'},
+    {id: '08', slug: 'web', title: 'Web routes as ordinary callables', path: 'examples/tour_08_web.hey'}
+  ]
+end
+
+private fn tour_help()
+  return <<~'HELP'
+    Tour of Hey
+
+    Usage:
+      ./bin/hey tour list
+      ./bin/hey tour run [ID|SLUG]
+      ./bin/hey tour verify [ID|SLUG]
+
+    The prose guide is docs/developers/02-tour-of-hey.md.
+  HELP
+end
+
+private fn tour_find(lessons, selector)
+  for lesson in lessons
+    if lesson.id == selector or lesson.slug == selector
+      return lesson
+    end
+  end
+  return nil
+end
+
+private fn tour_selected(lessons, selector)
+  if selector == '' or selector == 'all'
+    return lessons
+  end
+  let lesson = tour_find(lessons, selector)
+  if lesson == nil
+    fail 'tour: unknown lesson ' + selector
+  end
+  return [lesson]
+end
+
+private fn tour_emit_outcome(outcome)
+  if outcome.stdout != ''
+    print outcome.stdout
+  end
+  if outcome.stderr != ''
+    warn outcome.stderr
+  end
+end
+
+private fn tour_run_lesson(lesson, mode)
+  says '== ' + lesson.id + ' ' + lesson.title + ' =='
+  let argv = ['./bin/hey', lesson.path]
+  if mode == 'verify'
+    set argv = ['./bin/hey', 'test', lesson.path]
+  end
+  let outcome = Process.run_argv(argv)
+  let emitted = tour_emit_outcome(outcome)
+  if !outcome.ok
+    fail 'tour: ' + mode + ' failed for ' + lesson.path
+  end
+end
+
+program
+  let args = Cli.positionals(Cli.args())
+  let command = 'list'
+  let selector = ''
+  if len(args) > 0
+    set command = args[0]
+  end
+  if len(args) > 1
+    set selector = args[1]
+  end
+
+  let lessons = tour_lessons()
+  if command == 'help'
+    print tour_help()
+    return
+  end
+  if command == 'list'
+    says 'Tour of Hey: ' + len(lessons) + ' executable lessons'
+    for lesson in lessons
+      says lesson.id + '  ' + lesson.slug + '  ' + lesson.title + '  ' + lesson.path
+    end
+    return
+  end
+  if command != 'run' and command != 'verify'
+    fail 'tour: expected list, run, verify, or help'
+  end
+
+  let selected = tour_selected(lessons, selector)
+  for lesson in selected
+    let ran = tour_run_lesson(lesson, command)
+  end
+  says 'tour ' + command + ' ok lessons=' + len(selected)
+end

@@ -1,0 +1,56 @@
+spec 'live TCP UDP select and cancellation handles execute'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Net'
+import 'stdlib:Streams'
+
+actor echo_server(listener)
+  receive start
+    let accepted = Net.accept(listener, 2000)
+    let connection = accepted.value.connection
+    let request = Streams.read_exact(connection, 4)
+    let wrote = Files.write_all(connection, request.value.data)
+    let closed = Files.close(connection)
+    let listener_closed = Files.close(listener)
+    exit
+end
+
+program
+  let listening = Net.listen('127.0.0.1', 0, {})
+  says listening.ok
+  let listener = listening.value.listener
+  let port = listening.value.local_address.port
+  # Retire the result's handle alias before moving sole ownership to the server.
+  set listening = nil
+  let server = spawn echo_server(Io.into_actor(listener))
+  send server, 'start'
+  let connected = Net.connect('127.0.0.1', port, {})
+  let connection = connected.value
+  let nodelay = Net.set_nodelay(connection, true)
+  let wrote = Files.write_all(connection, 'ping')
+  let response = Streams.read_exact(connection, 4)
+  says Bytes.decode(response.value.data, 'utf-8') == 'ping'
+  says Net.address(connection, 'peer').ok
+  let connection_closed = Files.close(connection)
+  join server
+
+  let bound = Net.bind_udp('127.0.0.1', 0)
+  let udp = bound.value.socket
+  let udp_port = bound.value.local_address.port
+  let sent = Net.send_to(udp, 'pong', '127.0.0.1', udp_port)
+  let datagram = Net.recv_from(udp, 16, 1000)
+  says Bytes.decode(datagram.value.data, 'utf-8') == 'pong'
+  says datagram.value.address.port == udp_port
+  let udp_closed = Files.close(udp)
+
+  let token_result = Io.cancel_token()
+  let token = token_result.value
+  let cancelled = Io.cancel(token)
+  let selected = Io.select([token], 1000)
+  says selected.value['count'] == 1
+  let token_closed = Files.close(token)
+end

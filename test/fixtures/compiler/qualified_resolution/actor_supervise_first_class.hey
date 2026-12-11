@@ -1,0 +1,51 @@
+# Three actors share the name Echo across modules with distinct arities (1 vs 0) and state layouts (1 vs 2 slots).
+# First-class actor values preserve declaration identity across ==, spawn, and supervise.
+module A0
+  actor Echo(tag)
+    receive message
+    says 'A0:' + tag + ':' + message
+  end
+end
+
+module A
+  actor Echo
+    state count = 1
+    receive message
+    says 'A:' + to_s(count) + ':' + message
+    set count += 1
+  end
+end
+
+module B
+  actor Echo
+    state prefix = '['
+    state suffix = ']'
+    receive message
+    says 'B:' + prefix + message + suffix
+  end
+end
+
+fn pick(which)
+  if which == 'b'
+    return B.Echo
+  end
+  return A.Echo
+end
+
+fn run_supervise(def, msg)
+  let sup = supervise def max 2
+  send sup, msg
+  sleep 25
+  stop sup
+end
+
+program
+  says A.Echo == A.Echo
+  says A.Echo == B.Echo
+  let e = spawn pick('b')
+  send e, 'sp'
+  stop e
+  join e
+  run_supervise(B.Echo, 'ok')
+  run_supervise(A.Echo, 'hi')
+end

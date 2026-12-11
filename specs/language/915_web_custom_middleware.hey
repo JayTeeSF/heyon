@@ -1,0 +1,27 @@
+spec 'web stack executes application middleware over a real endpoint stack'
+  expect stdout "200\nshared_room\n"
+end
+
+import 'stdlib:Web'
+
+module AppMiddleware
+  fn add_context(request)
+    return {...request, app_name: 'shared_room'}
+  end
+end
+
+module Health
+  fn show(request)
+    return Web.text(request.app_name)
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/health', Health.show)])
+  let app = Web.stack([
+    Web.middleware('app_context', AppMiddleware.add_context)
+  ], routes)
+  let response = Web.dispatch(app, {method: 'GET', path: '/health', headers: {}, body: ''})
+  says response.status
+  says response.body
+end

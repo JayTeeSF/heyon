@@ -1,0 +1,26 @@
+spec 'a function that returns a String or the result of a function that only fails compiles and returns the String'
+  expect stdout "chosen\nchosen\n"
+end
+
+# `refuse` never returns (it only fails), so its result is never reached. `pick` returns a String or refuse's
+# result. Its declared result and every instance of it must agree on what that call gives; when they do not, the
+# typed HIR verifier refuses the program ("function instance contradicts its declared result contract"; found in
+# every Ehy program, whose registry returns a template's String or EhyKeys.not_compiled(...)). `chosen` is an
+# untyped parameter, so pick runs as a [Value] instance as well as a [Bool] one, as Ehy.render_file_with does.
+
+fn refuse(kind)
+  fail 'refused: ' + kind
+end
+
+fn pick(chosen)
+  if chosen
+    return 'chosen'
+  end
+  return refuse('pick')
+end
+
+program
+  says pick(true)
+  let flags = [true]
+  says pick(flags[0])
+end

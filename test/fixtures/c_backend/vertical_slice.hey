@@ -1,0 +1,35 @@
+# The portable C back end's first vertical slice, one ordinary program: a borrowed String parameter, a
+# String append, a map updated in place inside a loop, the guards on fallible reads, owner shadow frames,
+# says and the entry. `before` shares the map until the first update, so a write through shared storage
+# changes what it prints. Every String is longer than the 12 bytes a String carries inline, so each one owns
+# a heap backing and every release the program needs frees one.
+fn label(name)
+  return name + ', counted by the portable C back end!'
+end
+
+fn tally(words)
+  let counts = {}
+  for w in words
+    let seen = 0
+    if counts.has?(w)
+      set seen = counts[w]
+    end
+    set counts = counts.put(w, seen + 1)
+  end
+  return counts
+end
+
+program
+  says label('hey there, reader')
+  let words = []
+  let i = 0
+  while i < 300
+    set words = push(words, 'counted word number ' + (i % 7))
+    set i = i + 1
+  end
+  let counts = tally(words)
+  let before = counts
+  set counts = counts.put('counted word number 0', 0)
+  says before['counted word number 0'] + counts['counted word number 6']
+  says tally(['a long word for the tally', 'another long word to count', 'a long word for the tally'])
+end

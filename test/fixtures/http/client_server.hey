@@ -1,0 +1,89 @@
+# Raw-socket HTTP/1.1 server (locals never reuse a builtin name such as `text`, `read` or `put`: the interpreter resolves
+# builtins through the environment, so a shadowing local breaks the stdlib functions called afterwards)
+# for the three-lane client gate: health, echo (method/headers/body back as JSON),
+# redirects (GET and POST), a chunked body, HEAD, 404. Serves until GET /quit.
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Net'
+import 'stdlib:Http'
+import 'stdlib:Json'
+import 'stdlib:Streams'
+
+fn respond(connection, status, reason, headers, body)
+  let out = 'HTTP/1.1 ' + status + ' ' + reason + "\r\n"
+  for entry in entries(headers)
+    set out = out + entry[0] + ': ' + entry[1] + "\r\n"
+  end
+  set out = out + 'Connection: close' + "\r\n" + 'Content-Length: ' + len(body) + "\r\n\r\n" + body
+  Files.write_all(connection, out)
+end
+
+fn header_or(headers, name, fallback)
+  if has?(headers, name)
+    return headers[name]
+  end
+  return fallback
+end
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let listening = Net.listen('127.0.0.1', port, {})
+  if !listening['ok']
+    fail listening['error']
+  end
+  let listener = listening['value']['listener']
+  let running = true
+  while running
+    let accepted = Net.accept(listener, 10000)
+    if !accepted['ok']
+      fail accepted['error']
+    end
+    let connection = accepted['value']['connection']
+    let read_result = Streams.read(connection, 65536)
+    let request_text = Bytes.decode(read_result['value']['data'], 'utf-8')
+    let request = Http.parse_request(request_text)
+    let path = request.path
+    if path == '/quit'
+      respond(connection, 200, 'OK', {}, 'bye')
+      set running = false
+    else
+      if path == '/health'
+        if request.method == 'HEAD'
+          Files.write_all(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n")
+        else
+          respond(connection, 200, 'OK', {'Content-Type': 'application/json'}, '{"status":"ok"}')
+        end
+      else
+        if path == '/echo'
+          let echo = {
+            method: request.method,
+            target: request.target,
+            content_type: header_or(request.headers, 'content-type', ''),
+            accept: header_or(request.headers, 'accept', ''),
+            authorization: header_or(request.headers, 'authorization', ''),
+            body: request.body,
+          }
+          respond(connection, 200, 'OK', {'Content-Type': 'application/json'}, Json.encode(echo))
+        else
+          if path == '/redirect'
+            Files.write_all(connection, "HTTP/1.1 302 Found\r\nLocation: /health\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          else
+            if path == '/redirect-post'
+              Files.write_all(connection, "HTTP/1.1 302 Found\r\nLocation: /echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            else
+              if path == '/chunked'
+                Files.write_all(connection, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n")
+                Files.write_all(connection, "4\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\nX-Trailer: t\r\n\r\n")
+              else
+                respond(connection, 404, 'Not Found', {'Content-Type': 'text/plain'}, 'nope')
+              end
+            end
+          end
+        end
+      end
+    end
+    Files.close(connection)
+  end
+  Files.close(listener)
+end

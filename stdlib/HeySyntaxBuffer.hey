@@ -1,0 +1,83 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: restructured frontend syntax-tree and name-fact storage
+
+# Binary carry forest avoids recopying the accumulated array: appends inspect at most 64 levels, finish concatenates oldest to newest.
+
+private fn hey_syntax_buffer_carry_levels(levels, batch)
+  let next_levels = levels
+  let carry = batch
+  let idx = 0
+  let limit = len(levels)
+  while idx < limit
+    let slot = next_levels[idx]
+    if slot == nil
+      return put(next_levels, idx, carry)
+    end
+    set next_levels = put(next_levels, idx, nil)
+    for item in carry
+      set slot = push(slot, item)
+    end
+    set carry = slot
+    set idx = idx + 1
+  end
+  if limit >= 64
+    fail 'HeySyntaxBuffer exceeded its 64-level bound'
+  end
+  return push(next_levels, carry)
+end
+
+private fn hey_syntax_buffer_append_many_value(buffer, items)
+  let count = len(items)
+  if count == 0
+    return buffer
+  end
+  if count - 1 >= buffer.max_items - buffer.item_count
+    fail 'HeySyntaxBuffer capacity exceeded'
+  end
+  if len(buffer.levels) >= 64
+    fail 'HeySyntaxBuffer exceeded its 64-level bound'
+  end
+  let levels = buffer.levels
+  let clean = {...buffer, levels: []}
+  let next_levels = hey_syntax_buffer_carry_levels(levels, items)
+  return {...clean, levels: next_levels, item_count: clean.item_count + count}
+end
+
+private fn hey_syntax_buffer_finish_value(buffer)
+  if buffer.item_count == 0
+    return []
+  end
+  let out = []
+  let idx = len(buffer.levels) - 1
+  while idx >= 0
+    let chunk = buffer.levels[idx]
+    if chunk != nil
+      for item in chunk
+        set out = push(out, item)
+      end
+    end
+    set idx = idx - 1
+  end
+  return out
+end
+
+module HeySyntaxBuffer
+  fn start(max_items)
+    if max_items < 0
+      fail 'HeySyntaxBuffer max_items must be non-negative'
+    end
+    return {levels: [], item_count: 0, max_items: max_items}
+  end
+
+  fn append(buffer, item)
+    return hey_syntax_buffer_append_many_value(buffer, [item])
+  end
+
+  fn append_many(buffer, items)
+    return hey_syntax_buffer_append_many_value(buffer, items)
+  end
+
+  fn finish(buffer)
+    return hey_syntax_buffer_finish_value(buffer)
+  end
+end

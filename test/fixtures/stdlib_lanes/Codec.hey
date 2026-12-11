@@ -1,0 +1,80 @@
+# Every public member of stdlib Codec, printed identically on the three lanes.
+# Floats round-trip through the wire format but are printed as comparisons, never as text.
+import 'stdlib:Codec'
+import 'stdlib:Bytes'
+import 'stdlib:Json'
+import 'stdlib:Result'
+
+fn double(value)
+  return value * 2
+end
+
+program
+  says Codec.format_version()
+  says hex(Codec.header())
+  says len(Codec.header())
+  let limits = Codec.default_limits()
+  says Json.encode(limits)
+  let tiny = Codec.with_limit(limits, 'max_frame', 12)
+  says Json.encode(tiny)
+  says Json.encode(Codec.with_limit(limits, 'max_depth', 1))
+
+  let samples = [
+    nil,
+    true,
+    false,
+    0,
+    42,
+    -1,
+    -9223372036854775807,
+    '',
+    'héllo',
+    [],
+    [1, 'two', [true, nil]],
+    {},
+    {b: 1, a: 'x', nested: {list: [1, 2, 3], flag: false}}
+  ]
+  for sample in samples
+    let encoded = Codec.encode(sample)
+    says Result.ok?(encoded)
+    says hex(encoded.value)
+    let decoded = Codec.decode(encoded.value, limits)
+    says Result.ok?(decoded)
+    says Json.encode(decoded.value)
+    says Json.encode(Codec.decode_default(encoded.value).value) == Json.encode(sample)
+  end
+
+  let raw = Codec.encode(Bytes.from_text('raw', 'ascii'))
+  says hex(raw.value)
+  says hex(Codec.decode_default(raw.value).value)
+
+  let float_frame = Codec.encode(1.5)
+  says hex(float_frame.value)
+  says Codec.decode_default(float_frame.value).value == 1.5
+
+  let callable = Codec.encode(double)
+  says Result.ok?(callable)
+  says Result.code(callable)
+  says Result.ok?(Codec.encode([1, double]))
+
+  says Result.code(Codec.decode('not bytes', limits))
+  says Result.code(Codec.decode(Bytes.from_text('HEY', 'ascii'), limits))
+  says Result.code(Codec.decode(Bytes.from_text('NOTHEYDIST!', 'ascii'), limits))
+  says Result.code(Codec.decode(Bytes.from_text('HEYDIST', 'ascii') + from_hex('010000' + '00'), limits))
+  says Result.code(Codec.decode(Bytes.from_text('HEYDIST', 'ascii') + from_hex('000100' + '00'), limits))
+  says Result.code(Codec.decode(Bytes.from_text('HEYDIST', 'ascii') + from_hex('000001' + '00'), limits))
+  says Result.code(Codec.decode(Codec.header() + from_hex('ff'), limits))
+  says Result.code(Codec.decode(Codec.header() + from_hex('03'), limits))
+  says Result.code(Codec.decode(Codec.header(), limits))
+  let nested = Codec.encode([[1]])
+  says Result.code(Codec.decode(nested.value + from_hex('00'), limits))
+  says Result.code(Codec.decode(nested.value, tiny))
+  says Result.code(Codec.decode(nested.value, Codec.with_limit(limits, 'max_depth', 1)))
+  says Result.ok?(Codec.decode(nested.value, Codec.with_limit(limits, 'max_depth', 2)))
+  says Result.code(Codec.decode(Codec.encode('long text').value, Codec.with_limit(limits, 'max_string', 3)))
+  says Result.code(Codec.decode(Codec.encode([1, 2, 3]).value, Codec.with_limit(limits, 'max_collection', 2)))
+  says Result.code(Codec.decode(Codec.encode(Bytes.from_text('abcd', 'ascii')).value, Codec.with_limit(limits, 'max_bytes', 2)))
+  says Result.code(Codec.decode(Codec.header() + from_hex('0502ff') + from_hex('fe'), limits))
+  says Result.ok?(Codec.decode_default(Codec.encode('ok').value))
+  says Result.code(Codec.decode_default(from_hex('00')))
+end

@@ -1,0 +1,20 @@
+# Worker round-trip: actor fns emit before ordinary/worker fns regardless of MIR order, and a terminating actor body skips the receive-loop epilogue.
+worker Echo(message)
+  send message.reply_to, message.value * 2
+end
+
+actor sink()
+  receive value
+  says value
+  exit
+end
+
+program
+  let collector = spawn sink
+  let pool = workers(Echo, count: 1, capacity: 4)
+  if !pool.enqueue({reply_to: collector, value: 21})
+    says 'full'
+  end
+  join collector
+  pool.stop()
+end

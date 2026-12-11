@@ -1,0 +1,33 @@
+spec 'stdlib http client performs bounded live loopback request'
+  expect stdout "200\nhello /client\ntrue\n"
+end
+
+import 'stdlib:Http'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+module HttpClientLive
+  fn hello(request)
+    return Web.text('hello ' + Web.path(request))
+  end
+end
+
+actor http_client_server(listener)
+  receive routes
+    let served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 2, read_timeout_ms: 1000})
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/client', HttpClientLive.hello)])
+  let listener = Result.value(Net.listen_loopback())
+  let server = spawn http_client_server(listener)
+  send server, routes
+  sleep 20
+  let response = Result.value(Http.get('http://127.0.0.1:' + listener['port'] + '/client', {timeout_ms: 2000, max_response_bytes: 4096}))
+  join server
+  says response['status']
+  says response['body']
+  says response['bytes'] == response['body'].length
+end

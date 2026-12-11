@@ -1,0 +1,21 @@
+spec 'source archive handoff cannot leave errexit enabled in the caller shell'
+  expect stdout "PASS: Source handoff scopes strict shell options\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let helper = Files.read_text('tools/hey_zip_source.hey')
+  let workflow = Files.read_text('docs/humans/language-developer-workflow.md')
+  if !Text.contains?(helper, "if sh -eu <<'HEY_SOURCE_APPLY'")
+    fail 'source archive helper does not scope strict mode to a child shell'
+  end
+  if Text.contains?(helper, "says 'set -eu'")
+    fail 'source archive helper still emits unscoped set -eu'
+  end
+  if Text.contains?(workflow, "\nset -eu\n")
+    fail 'workflow documentation still enables errexit in the interactive shell'
+  end
+  says 'PASS: Source handoff scopes strict shell options'
+end

@@ -1,0 +1,23 @@
+spec 'package expansion preserves builtin scalar facts through HIR MIR and LLVM'
+  expect stdout "PASS: package expansion preserves find and slice semantic types\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let verifier = Files.read_text('test/run_current_version_verify.sh')
+  let regression = Files.read_text('test/regression_package_find_index_type_preservation.sh')
+  if !Text.contains?(verifier, "run 'package find index type preservation' test/regression_package_find_index_type_preservation.sh")
+    fail 'current-slice verification does not run the package find regression'
+  end
+  for command in ['resolve-source', 'emit-hir', 'compile-mir', 'emit-llvm', 'link-ll']
+    if !Text.contains?(regression, command)
+      fail 'package find regression omitted compiler boundary: ' + command
+    end
+  end
+  if !Text.contains?(regression, "import 'pkg:header_find@1.0.0/main'")
+    fail 'package find regression does not exercise a pkg: import'
+  end
+  says 'PASS: package expansion preserves find and slice semantic types'
+end

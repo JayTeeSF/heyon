@@ -1,0 +1,51 @@
+# Both lanes emit a release loop at every fn-context `ret` over the BODY's boxed slots only: boxed params share the slot list but are caller-owned, so releasing them double-frees.
+fn wrap(n)
+  return {n: n}
+end
+
+# Pins the returned-local boundary: both lanes clone before fn-context `ret`, so releasing a just-returned local is not a use-after-free.
+fn returns_local(n)
+  let inner = wrap(n)
+  return inner
+end
+
+# Param-boundary canary: binds a boxed param, returns a body local; the caller must still read `seed` afterwards.
+fn keeps_param(seed)
+  let copy = seed
+  let extra = wrap(1)
+  return copy
+end
+
+fn counts(n)
+  let box = wrap(n)
+  let second = wrap(n)
+  return n + 1
+end
+
+fn branchy(flag)
+  if flag
+    let hot = wrap(1)
+    return 1
+  end
+  let cold = wrap(2)
+  return 2
+end
+
+fn countdown(n)
+  let marker = wrap(n)
+  if n <= 0
+    return 0
+  end
+  return 1 + countdown(n - 1)
+end
+
+program
+  says returns_local(3)
+  let seed = wrap(7)
+  says keeps_param(seed)
+  says seed
+  says counts(5)
+  says branchy(true)
+  says branchy(false)
+  says countdown(3)
+end

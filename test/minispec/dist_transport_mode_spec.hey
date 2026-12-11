@@ -1,0 +1,44 @@
+# DistTransport transport-mode selection is FAIL CLOSED.
+#
+# THE INVARIANT: an unencrypted transport is only ever chosen when it is asked for BY NAME. It is
+# never chosen by falling off the end of a comparison.
+#
+# WHY. `mode` arrives as a bare string, usually straight from argv or a config key. The seam used to
+# read `if mode == 'tls' ... end` followed by the plaintext branch, so ONLY that exact literal
+# selected TLS and every other value -- 'TLS', 'tsl', '--tls', '', an unset key -- silently selected
+# plaintext. An operator who believed they had configured TLS would get an unencrypted distributed
+# link, with no error and nothing in the logs saying so. These cells pin that a near-miss REFUSES.
+spec 'distributed transport mode fail-closed'
+  expect stdout "mode selection: 6 passed, 0 failed\n"
+end
+
+import 'stdlib:Minispec'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+
+program
+  let s = Minispec.suite('mode selection')
+
+  # Near-misses an operator would plausibly type or leave unset. Each must refuse by NAME, and the
+  # code must be the mode refusal -- not `listen_failed`, which would mean it reached a transport.
+  set s = Minispec.to_equal(s, 'wrong case refuses',
+    Result.code(DistTransport.establish_listen('TLS', '127.0.0.1', 0, {})), 'transport_mode_invalid')
+  set s = Minispec.to_equal(s, 'typo refuses',
+    Result.code(DistTransport.establish_listen('tsl', '127.0.0.1', 0, {})), 'transport_mode_invalid')
+  set s = Minispec.to_equal(s, 'empty mode refuses',
+    Result.code(DistTransport.establish_listen('', '127.0.0.1', 0, {})), 'transport_mode_invalid')
+  set s = Minispec.to_equal(s, 'flag-shaped mode refuses',
+    Result.code(DistTransport.establish_connect('--tls', '127.0.0.1', 9, {})), 'transport_mode_invalid')
+
+  # The two named modes still dispatch. 'tcp' opens a real plaintext listener because it was asked
+  # for explicitly -- that is the whole distinction this spec defends.
+  let ok_tcp = DistTransport.establish_listen('tcp', '127.0.0.1', 0, {})
+  set s = Minispec.to_equal(s, 'explicit tcp still listens', ok_tcp['ok'], true)
+
+  # 'tls' with no cert/key must fail as a TLS listen, NOT as a mode error and NOT by quietly binding
+  # a plaintext socket. The code proves which branch ran.
+  set s = Minispec.to_equal(s, 'tls branch is taken, not the plaintext one',
+    Result.code(DistTransport.establish_listen('tls', '127.0.0.1', 0, {})), 'listen_failed')
+
+  Minispec.report(s)
+end

@@ -1,0 +1,63 @@
+spec 'a percent-decoder can now be written in ordinary Hey'
+  expect stdout "Cellules Végétales\ntrue\na b+c\ntrue\n[]\n日本語\n"
+end
+
+import 'stdlib:Bytes'
+
+# Acceptance test for building a bytes value from computed integers: a percent-decoder in ordinary Hey that pushes parsed %XX bytes into an immutable array and calls Bytes.decode ONCE -- no builtin decoder, no type annotations, no bytes buffer, no mutable collection.
+
+fn hex_digit_value(byte_value)
+  if byte_value >= 48 and byte_value <= 57
+    return byte_value - 48
+  end
+  if byte_value >= 97 and byte_value <= 102
+    return byte_value - 87
+  end
+  if byte_value >= 65 and byte_value <= 70
+    return byte_value - 55
+  end
+  return -1
+end
+
+fn percent_decode(value)
+  let source = Bytes.from_text(value, 'utf-8')
+  let count = len(source)
+  let out = []
+  let index = 0
+  while index < count
+    let byte_value = Bytes.at(source, index)
+    if byte_value == 37
+      let high = hex_digit_value(Bytes.at(source, index + 1))
+      let low = hex_digit_value(Bytes.at(source, index + 2))
+      if high < 0 or low < 0
+        fail 'percent escape is not hexadecimal'
+      end
+      set out = push(out, high * 16 + low)
+      set index = index + 3
+    else
+      if byte_value == 43
+        set out = push(out, 32)
+      else
+        set out = push(out, byte_value)
+      end
+      set index = index + 1
+    end
+  end
+  return Bytes.decode(out, 'utf-8')
+end
+
+program
+  # The exact string from the report, and the exact answer it could not reach.
+  says percent_decode('Cellules%20V%C3%A9g%C3%A9tales')
+  says percent_decode('Cellules%20V%C3%A9g%C3%A9tales') == 'Cellules Végétales'
+
+  # Form-encoded '+' and an escaped '+' in the same input.
+  says percent_decode('a+b%2Bc')
+  says percent_decode('a+b%2Bc') == 'a b+c'
+
+  # Empty input stays empty rather than erroring.
+  says '[' + percent_decode('') + ']'
+
+  # Three-byte sequences reassemble too, one escape per byte.
+  says percent_decode('%E6%97%A5%E6%9C%AC%E8%AA%9E')
+end

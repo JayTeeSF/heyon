@@ -1,0 +1,25 @@
+spec 'actor refs and object arrays'
+  expect stdout "by_array\nby_pid\ntrue\ntrue\n"
+end
+
+actor worker
+  receive msg
+  says msg['text']
+end
+
+program
+  let w = spawn worker
+  let workers = [w]
+  send workers[0], {text: 'by_array'}
+  sleep 6
+
+  let ref = {kind: 'actor_ref', pid: pid(w)}
+  let ok = send_pid(ref['pid'], {text: 'by_pid'})
+  sleep 6
+  says ok
+
+  let again = actor_by_pid(ref['pid'])
+  says type(again) == 'actor'
+
+  stop w
+end

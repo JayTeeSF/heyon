@@ -1,0 +1,29 @@
+spec 'llvm json bool nil file actor parity backend'
+  expect stdout "{\"name\":\"Ada\",\"ok\":true,\"fail\":false}\nmissing: nil\ntrue\nalphabeta\n"
+end
+
+actor echo
+  receive msg
+  if msg == 'stop'
+    exit
+  else
+    sleep 1
+  end
+end
+
+program
+  let doc = {'name':'Ada','ok':true,'fail':false}
+  says to_json(doc)
+  says 'missing: ' + get(doc, 'missing')
+
+  let p = spawn echo
+  let info = actor_info(p)
+  says pid(p) == get(info, 'pid')
+  send p, 'stop'
+  join p
+
+  write 'build/llvm-709.txt', 'alpha', 'w'
+  let appender = file('build/llvm-709.txt', 'a')
+  write appender, 'beta'
+  says read('build/llvm-709.txt')
+end

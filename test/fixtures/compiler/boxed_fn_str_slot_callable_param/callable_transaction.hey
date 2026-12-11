@@ -1,0 +1,40 @@
+module Store
+  fn control(connection, name)
+    return {ok: true, step: name, db: connection.db}
+  end
+
+  fn transaction(connection, work)
+    let begun = Store.control(connection, 'begin')
+    if begun.ok == false
+      return begun
+    end
+    let outcome = work(connection)
+    if outcome.ok == false
+      let ignored = Store.control(connection, 'rollback')
+      return outcome
+    end
+    let committed = Store.control(connection, 'commit')
+    if committed.ok == false
+      return committed
+    end
+    return outcome
+  end
+end
+
+fn write_rows(connection)
+  return {ok: true, rows: 3, db: connection.db}
+end
+
+fn refuse(connection)
+  return {ok: false, code: 'nope'}
+end
+
+program
+  let conn = {db: 'main.db'}
+  let good = Store.transaction(conn, write_rows)
+  says good.rows
+  says good.ok
+  let bad = Store.transaction(conn, refuse)
+  says bad.code
+  says bad.ok
+end

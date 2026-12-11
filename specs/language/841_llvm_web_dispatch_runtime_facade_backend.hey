@@ -1,0 +1,31 @@
+spec 'llvm web dispatch runtime facade backend'
+  expect stdout "200\n{\"ok\":true,\"service\":\"llvm_web\"}\ntext/html\n404\n"
+end
+
+import 'stdlib:Web'
+
+module WebHealth
+  fn show(request)
+    return Web.json({ok: true, service: 'llvm_web'})
+  end
+end
+
+module WebPage
+  fn show(request)
+    return Web.html('<h1>Hello</h1>')
+  end
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/health', WebHealth.show),
+    Web.get('/page', WebPage.show)
+  ])
+  let health = Web.dispatch(routes, {method: 'GET', path: '/health', headers: {}, body: ''})
+  let page = Web.dispatch(routes, {method: 'GET', path: '/page', headers: {}, body: ''})
+  let missing = Web.dispatch(routes, {method: 'GET', path: '/missing', headers: {}, body: ''})
+  says health['status']
+  says health['body']
+  says page['headers']['content-type']
+  says missing['status']
+end

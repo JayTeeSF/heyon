@@ -1,0 +1,30 @@
+spec 'callables and actor definitions remain values through actor messages'
+  expect stdout "42\nactor_definition\n42\n"
+end
+
+fn double(value)
+  return value * 2
+end
+
+actor evaluator
+  receive message
+  let callable = message.callable
+  says callable(message.value)
+end
+
+actor printer
+  receive message
+  says message
+end
+
+program
+  let evaluator_process = spawn evaluator
+  send evaluator_process, {callable: double, value: 21}
+  stop evaluator_process
+
+  let definition = printer
+  says type(definition)
+  let printer_process = spawn definition
+  send printer_process, '42'
+  stop printer_process
+end

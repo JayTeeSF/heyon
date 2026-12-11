@@ -1,0 +1,38 @@
+spec 'callable suffixes and collection desugar guard'
+  expect stdout "go!\ntrue\nmodule!\n[\"Ada\",\"Grace\"]\n[\"Ada\",\"Grace\"]\ntrue\ntrue\n"
+end
+
+import 'stdlib:Collections'
+import 'stdlib:Collections' exposing: [includes?] forms: [:dotted]
+
+fn commit!(value)
+  return value + '!'
+end
+
+module Checks
+  fn ready?(value)
+    return value == 'ok'
+  end
+
+  actor sink!
+    receive msg
+    says msg
+    exit
+  end
+end
+
+program
+  says commit!('go')
+  says Checks.ready?('ok')
+
+  let p = spawn Checks.sink!
+  send p, 'module!'
+  join p
+
+  let names = ['Ada', 'Grace', 'Ada']
+  let unique = names.uniq
+  says Collections.uniq(names).to_json
+  says unique.to_json
+  says names.includes?('Grace')
+  says unique.uniq?
+end

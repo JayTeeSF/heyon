@@ -1,0 +1,659 @@
+# 100% Native Hey Build, Fixpoint, Cache & Seed Driver (`[000.88]`).
+# Executed by `./bootstrap` after C11 seed compilation; drives Stage 1 -> Stage 2 == Stage 3
+# LLVM IR SHA-256 fixpoint verification, builds all native tools, and serves seed/cache/closure commands.
+
+import './hey_bootstrap_cache.hey'
+import './hey_bootstrap_seed.hey'
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn hb_root()
+  let r = Env.default('HEY_ROOT', '')
+  if len(r) > 0 and Files.file?(Files.join(r, 'stdlib/Version.hey'))
+    return r
+  end
+  let cwd = Env.cwd()
+  if len(cwd) > 0 and Files.file?(Files.join(cwd, 'stdlib/Version.hey'))
+    return cwd
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let p = Files.dirname(Files.dirname(exe))
+    if Files.file?(Files.join(p, 'stdlib/Version.hey'))
+      return p
+    end
+  end
+  return cwd
+end
+
+private fn hb_select_cc()
+  for k in ['HEY_LLVM_CC', 'CLANG', 'CC']
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  for dir in Text.split(Env.default('PATH', ''), ':')
+    if len(dir) > 0 and Files.file?(Files.join(dir, 'clang'))
+      return Files.join(dir, 'clang')
+    end
+  end
+  return 'cc'
+end
+
+private fn hb_split_ws(txt)
+  let out = []
+  for line in Text.lines(txt)
+    for w in Text.split(Text.trim(line), ' ')
+      if len(w) > 0
+        set out = push(out, w)
+      end
+    end
+  end
+  return out
+end
+
+private fn hb_openssl_cflags(root)
+  let bin = Files.join(root, 'bin/subcmds/hey-openssl-flags')
+  if Files.file?(bin) and Files.metadata(bin).executable
+    let r = Process.run_argv([bin, 'cflags'])
+    if r.ok
+      return hb_split_ws(r.stdout)
+    end
+  end
+  for pfx in ['/opt/homebrew/opt/openssl@3', '/usr/local/opt/openssl@3', '/opt/local']
+    if Files.file?(pfx + '/include/openssl/ssl.h')
+      return ['-I' + pfx + '/include']
+    end
+  end
+  return []
+end
+
+private fn hb_copy_exec(src, dst)
+  let _d0 = Files.ensure_dir(Files.dirname(dst))
+  let tmp = dst + '.hb-' + to_s(Env.pid())
+  if Files.exists?(tmp)
+    let _d1 = Files.remove_tree(tmp)
+  end
+  let cp = Files.copy_tree(src, tmp)
+  if !cp.ok
+    fail 'hey-bootstrap: failed copying ' + src + ' -> ' + dst
+  end
+  let _d2 = Files.make_executable(tmp)
+  let mv = Files.move(tmp, dst)
+  if !mv.ok
+    let _d3 = Files.remove_tree(tmp)
+    fail 'hey-bootstrap: failed installing ' + dst + ': ' + mv.error
+  end
+end
+
+private fn hb_newer_any?(inputs, target)
+  if !Files.file?(target)
+    return true
+  end
+  let tmeta = Files.metadata(target)
+  for inp in inputs
+    if Files.file?(inp) and Files.metadata(inp).modified_ns > tmeta.modified_ns
+      return true
+    end
+  end
+  return false
+end
+
+private fn hb_runtime_deps(root)
+  let deps = [
+    Files.join(root, 'stdlib/Version.hey'),
+    Files.join(root, 'runtime/hey_runtime_bundle.c'),
+    Files.join(root, 'runtime/hey_rt_internal.h'),
+    Files.join(root, 'runtime/hey_runtime.h'),
+    Files.join(root, 'runtime/hey_runtime_internal.h'),
+    Files.join(root, 'runtime/hey_str.c'),
+    Files.join(root, 'runtime/hey_str.h'),
+    Files.join(root, 'runtime/hey_native_abi.h'),
+    Files.join(root, 'runtime/hey_abi_assert.h'),
+    Files.join(root, 'runtime/hey_abi_id.h')
+  ]
+  for entry in Files.entries(Files.join(root, 'runtime'))
+    if Files.file?(entry) and (Text.ends_with?(entry, '.c') or Text.ends_with?(entry, '.h') or Text.ends_with?(entry, '.inc'))
+      set deps = push(deps, entry)
+    end
+  end
+  return deps
+end
+
+private fn hb_driver_deps(root)
+  return [
+    Files.join(root, 'runtime/hey_run_fast.c'),
+    Files.join(root, 'runtime/hey_cli_driver.c'),
+    Files.join(root, 'runtime/driver_common.h'),
+    Files.join(root, 'runtime/driver_common.c'),
+    Files.join(root, 'runtime/hey_cli_driver.h'),
+    Files.join(root, 'runtime/hey_driver_platform.h'),
+    Files.join(root, 'runtime/hey_sha256.h'),
+    Files.join(root, 'runtime/compiler_input_directory.h'),
+    Files.join(root, 'stdlib/Version.hey')
+  ]
+end
+
+private fn hb_sync_multicall_bins(root, hc_bin)
+  let targets = [
+    'build/hey-selfc', 'build/hey', 'bin/jayotee', 'bin/hey-compile',
+    'bin/subcmds/hey-compile', 'bin/subcmds/hey-phase', 'bin/subcmds/hey-selfc',
+    'bin/subcmds/hey-native', 'bin/subcmds/hey-openssl-flags',
+    'bin/subcmds/hey-toolchain', 'bin/subcmds/hey-help', 'libexec/hey-command'
+  ]
+  let hc_sha = Crypto.sha256_file(hc_bin).value
+  let hc_mtime = Files.metadata(hc_bin).modified_ns
+  for rel in targets
+    let dst = Files.join(root, rel)
+    if !Files.file?(dst) or Crypto.sha256_file(dst).value != hc_sha or Files.metadata(dst).modified_ns < hc_mtime
+      hb_copy_exec(hc_bin, dst)
+    end
+  end
+  for alias in ['bin/jt', 'bin/hey']
+    let dst = Files.join(root, alias)
+    let _rm = Files.remove_tree(dst)
+    let _ln = Files.symlink('jayotee', dst)
+  end
+end
+
+private fn hb_compile_driver_c(root, cc, pmap, vdef, inc, rf_o, cd_o, hc_bin)
+  let sfx = '.hb-' + to_s(Env.pid())
+  let rf_tmp = rf_o + sfx
+  let cd_tmp = cd_o + sfx
+  let hc_tmp = hc_bin + sfx
+  let cenv = {ZERO_AR_DATE: '1'}
+  let r1 = Process.run_env_argv(cenv, [cc, '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', pmap, '-DHEY_RUNTIME_TEST_HOOKS=1', vdef, inc, '-c', Files.join(root, 'runtime/hey_run_fast.c'), '-o', rf_tmp])
+  let r2 = Process.run_env_argv(cenv, [cc, '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', pmap, vdef, inc, '-c', Files.join(root, 'runtime/hey_cli_driver.c'), '-o', cd_tmp])
+  if !r1.ok or !r2.ok
+    let _c1 = Files.remove_tree(rf_tmp)
+    let _c2 = Files.remove_tree(cd_tmp)
+    fail 'hey-bootstrap: failed compiling C CLI driver objects: ' + r1.stderr + r2.stderr
+  end
+  let _m1 = Files.move(rf_tmp, rf_o)
+  let _m2 = Files.move(cd_tmp, cd_o)
+  let ld_flags = ['-O2', '-g', '-std=c11', '-pthread', pmap]
+  if Env.os() == 'Darwin'
+    set ld_flags = push(ld_flags, '-Wl,-oso_prefix,' + root + '/')
+  end
+  let r3 = Process.run_env_argv(cenv, [cc, ...ld_flags, rf_o, cd_o, '-o', hc_tmp])
+  if !r3.ok
+    let _c3 = Files.remove_tree(hc_tmp)
+    fail 'hey-bootstrap: failed linking build/hey-compile: ' + r3.stderr
+  end
+  let _mx = Files.make_executable(hc_tmp)
+  let _m3 = Files.move(hc_tmp, hc_bin)
+end
+
+private fn hb_build_debug_c_objects(root, cc)
+  let pmap = '-ffile-prefix-map=' + root + '=.'
+  let vdef = '-DHEY_VERSION="' + Version.current() + '"'
+  let inc = '-I' + Files.join(root, 'runtime')
+  let ossl_cf = hb_openssl_cflags(root)
+  let rt_out = Files.join(root, 'build/hey_runtime.o')
+  if hb_newer_any?(hb_runtime_deps(root), rt_out)
+    says '[hey-bootstrap] compiling debug runtime -> build/hey_runtime.o'
+    let rt_tmp = rt_out + '.hb-' + to_s(Env.pid())
+    let r = Process.run_argv([
+      cc, '-O0', '-g', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread',
+      pmap, '-DHEY_RUNTIME_TEST_HOOKS=1', ...ossl_cf, vdef, inc,
+      '-ffunction-sections', '-fdata-sections',
+      '-c', Files.join(root, 'runtime/hey_runtime_bundle.c'), '-o', rt_tmp
+    ])
+    if !r.ok
+      let _crt = Files.remove_tree(rt_tmp)
+      fail 'hey-bootstrap: failed compiling build/hey_runtime.o: ' + r.stderr
+    end
+    let _mrt = Files.move(rt_tmp, rt_out)
+  end
+  let rf_o = Files.join(root, 'build/hey_run_fast.o')
+  let cd_o = Files.join(root, 'build/hey_cli_driver.o')
+  let hc_bin = Files.join(root, 'build/hey-compile')
+  let deps = hb_driver_deps(root)
+  if !Files.file?(rf_o) or !Files.file?(cd_o) or !Files.file?(hc_bin) or hb_newer_any?(deps, rf_o) or hb_newer_any?(deps, cd_o) or hb_newer_any?(deps, hc_bin)
+    hb_compile_driver_c(root, cc, pmap, vdef, inc, rf_o, cd_o, hc_bin)
+  end
+  hb_sync_multicall_bins(root, hc_bin)
+end
+
+private fn hb_ensure_stage1(root)
+  let p_seed = Files.join(root, 'build/hey-selfc-pipeline-seed')
+  let r_seed = Files.join(root, 'build/hey-resolve-seed')
+  let p_s1 = Files.join(root, 'build/hey-selfc-pipeline-stage1')
+  let r_s1 = Files.join(root, 'build/hey-resolve-stage1')
+  let seed_dir = Files.join(root, 'seed')
+  let stale = HeyBootstrapSeed.check_seed(root, seed_dir, p_seed)
+  if len(stale) == 0
+    if !Files.file?(p_s1) or Crypto.sha256_file(p_s1).value != Crypto.sha256_file(p_seed).value
+      hb_copy_exec(p_seed, p_s1)
+      hb_copy_exec(p_seed + '.build-cache.json', p_s1 + '.build-cache.json')
+    end
+    if !Files.file?(r_s1) or Crypto.sha256_file(r_s1).value != Crypto.sha256_file(r_seed).value
+      hb_copy_exec(r_seed, r_s1)
+      hb_copy_exec(r_seed + '.build-cache.json', r_s1 + '.build-cache.json')
+    end
+    return 0
+  end
+  let s1_seed = Files.join(root, 'build/stage1-seed')
+  if Files.directory?(s1_seed) and Files.file?(p_s1) and Files.file?(r_s1) and len(HeyBootstrapSeed.check_seed(root, s1_seed, p_seed)) == 0
+    return 0
+  end
+  for s in stale
+    says '[hey-bootstrap] stage1 re-lowering: ' + s
+  end
+  let _ = HeyBootstrapSeed.stage1_seed_cmd(root, [
+    '--seed', seed_dir, '--pipeline', p_seed, '--out', s1_seed,
+    '--work', Files.join(root, 'build/stage1-work'),
+    'hey_selfc_pipeline=' + Files.join(root, 'tools/hey_selfc_pipeline.hey'),
+    'hey_resolve=' + Files.join(root, 'tools/hey_resolve_program.hey')
+  ])
+  let boot = Files.join(root, 'build/bootstrap')
+  if !Files.file?(boot)
+    set boot = Files.join(root, 'bootstrap')
+  end
+  let b1 = Process.run_argv([boot, '--from-seed', '--unit', 'hey_selfc_pipeline', s1_seed, p_s1])
+  let b2 = Process.run_argv([boot, '--from-seed', '--unit', 'hey_resolve', s1_seed, r_s1])
+  if !b1.ok or !b2.ok
+    fail 'hey-bootstrap: failed building stage1 compiler binaries: ' + b1.stderr + b2.stderr
+  end
+  return 0
+end
+
+private fn hb_cache_common_flags()
+  return [
+    '--tree', 'compiler',
+    '--file', 'runtime/hey_abi_id.h',
+    '--file', 'runtime/hey_abi_id.json'
+  ]
+end
+
+private fn hb_jobs_env_args(jobs)
+  if len(jobs) == 0
+    return []
+  end
+  return ['HEY_BUILD_JOBS=' + jobs]
+end
+
+private fn hb_build_fixpoint(root, jobs)
+  let _ = hb_ensure_stage1(root)
+  let hc = Files.join(root, 'build/hey-compile')
+  let p_s1 = Files.join(root, 'build/hey-selfc-pipeline-stage1')
+  let res_out = Files.join(root, 'build/hey-resolve')
+  let prod_out = Files.join(root, 'build/hey-selfc-pipeline-product')
+  let pipe_alias = Files.join(root, 'build/hey-selfc-pipeline')
+  let stdlib_dir = Files.join(root, 'stdlib')
+  let bdir = Files.join(root, 'build')
+  let j_args = hb_jobs_env_args(jobs)
+
+  let _f0 = HeyBootstrapCache.stage_internal(root, [
+    '--name', 'hey-resolve', '--output', res_out,
+    '--source', 'tools/hey_resolve_program.hey',
+    ...hb_cache_common_flags(),
+    '--producer', 'build/hey-compile',
+    '--producer', 'build/hey-selfc-pipeline-stage1',
+    '--producer', 'build/hey-resolve-stage1',
+    '--', 'env', ...j_args,
+    'HEY_ROOT=' + root, 'HEY_STDLIB_PATH=' + stdlib_dir, 'HEY_COMPILER_BUILD_DIR=' + bdir,
+    'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1,
+    hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_resolve_program.hey', '-o', res_out
+  ])
+
+  let vf = Env.default('HEY_BUILD_VERIFY_FIXPOINT', '1')
+  let _f1 = HeyBootstrapCache.product_internal(root, [
+    '--name', 'hey-selfc-pipeline-product', '--output', prod_out,
+    '--source', 'tools/hey_selfc_pipeline.hey',
+    ...hb_cache_common_flags(),
+    '--producer', 'build/hey-compile',
+    '--producer', 'build/hey-resolve',
+    '--', 'env', ...j_args,
+    'HEY_BUILD_VERIFY_FIXPOINT=' + vf,
+    'HEY_ROOT=' + root, 'HEY_STDLIB_PATH=' + stdlib_dir, 'HEY_COMPILER_BUILD_DIR=' + bdir,
+    'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1,
+    hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_selfc_pipeline.hey', '-o', prod_out
+  ])
+  hb_copy_exec(prod_out, pipe_alias)
+  if Files.file?(prod_out + '.build-cache.json')
+    hb_copy_exec(prod_out + '.build-cache.json', pipe_alias + '.build-cache.json')
+  end
+end
+
+private fn hb_stage_product_tool(root, jobs, name, src_rel, out_rel)
+  let hc = Files.join(root, 'build/hey-compile')
+  let prod = Files.join(root, 'build/hey-selfc-pipeline-product')
+  let out_abs = Files.join(root, out_rel)
+  let _f0 = HeyBootstrapCache.stage_internal(root, [
+    '--name', name, '--output', out_abs, '--source', src_rel,
+    ...hb_cache_common_flags(),
+    '--producer', 'build/hey-compile',
+    '--producer', 'build/hey-resolve',
+    '--producer', 'build/hey-selfc-pipeline-product',
+    '--', 'env', ...hb_jobs_env_args(jobs),
+    'HEY_ROOT=' + root,
+    'HEY_STDLIB_PATH=' + Files.join(root, 'stdlib'),
+    'HEY_COMPILER_BUILD_DIR=' + Files.join(root, 'build'),
+    'HEY_PIPELINE_BIN=' + prod,
+    hc, 'build', '--keep-ir', '--emit-bc', src_rel, '-o', out_abs
+  ])
+end
+
+private fn hb_locate_llvm_config()
+  let explicit = Env.default('HEY_LLVM_CONFIG', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for cand in ['/opt/homebrew/opt/llvm/bin/llvm-config', '/usr/local/opt/llvm/bin/llvm-config']
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  for dir in Text.split(Env.default('PATH', ''), ':')
+    if len(dir) > 0
+      let p = Files.join(dir, 'llvm-config')
+      if Files.file?(p)
+        return p
+      end
+    end
+  end
+  return ''
+end
+
+private fn hb_prepare_pal_jit(root, cc)
+  if Env.default('HEY_REPL_DISABLE_JIT', '') == '1'
+    return {enabled: false, obj: '', ldflags: ''}
+  end
+  let lcfg = hb_locate_llvm_config()
+  let src = Files.join(root, 'runtime/pal_jit.c')
+  if len(lcfg) == 0 or !Files.file?(src)
+    return {enabled: false, obj: '', ldflags: ''}
+  end
+  let inc_r = Process.run_argv([lcfg, '--includedir'])
+  let lib_r = Process.run_argv([lcfg, '--libdir'])
+  let libs_r = Process.run_argv([lcfg, '--link-shared', '--libs', 'core', 'orcjit', 'native', 'irreader'])
+  if !inc_r.ok or !lib_r.ok or !libs_r.ok
+    return {enabled: false, obj: '', ldflags: ''}
+  end
+  let incdir = Text.trim(inc_r.stdout)
+  let libdir = Text.trim(lib_r.stdout)
+  let libs_txt = Text.trim(libs_r.stdout)
+  if len(incdir) == 0 or len(libdir) == 0 or len(libs_txt) == 0 or !Files.file?(Files.join(incdir, 'llvm-c/LLJIT.h'))
+    return {enabled: false, obj: '', ldflags: ''}
+  end
+  let obj = Files.join(root, 'build/pal_jit.o')
+  let jit_deps = [src, Files.join(root, 'runtime/hey_runtime.h')]
+  if hb_newer_any?(jit_deps, obj)
+    says '[hey-bootstrap] compiling LLVM ORC JIT PAL shim -> build/pal_jit.o'
+    let tmp = obj + '.hb-' + to_s(Env.pid())
+    let cr = Process.run_argv([cc, '-O2', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', '-I' + Files.join(root, 'runtime'), '-I' + incdir, '-c', src, '-o', tmp])
+    if !cr.ok
+      let _rm = Files.remove_tree(tmp)
+      warn '[hey-bootstrap] pal_jit.c compilation failed; falling back to Stage-1 REPL linker: ' + cr.stderr
+      return {enabled: false, obj: '', ldflags: ''}
+    end
+    let _mv = Files.move(tmp, obj)
+  end
+  return {enabled: true, obj: obj, ldflags: '-L' + libdir + ' -Wl,-rpath,' + libdir + ' ' + libs_txt}
+end
+
+private fn hb_build_repl(root, cc, jobs)
+  let repl_out = Files.join(root, 'build/hey-repl')
+  let jit = hb_prepare_pal_jit(root, cc)
+  let deps = [
+    Files.join(root, 'tools/hey_repl.hey'),
+    Files.join(root, 'runtime/pal_jit.c'),
+    Files.join(root, 'build/hey-selfc-pipeline-product'),
+    Files.join(root, 'build/hey-toolchain'),
+    Files.join(root, 'build/hey_runtime.o'),
+    Files.join(root, 'stdlib/Version.hey')
+  ]
+  if jit.enabled
+    set deps = push(deps, jit.obj)
+  end
+  if hb_newer_any?(deps, repl_out)
+    says '[hey-bootstrap] compiling REPL session host -> build/hey-repl'
+    let env_map = {
+      HEY_ROOT: root,
+      HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
+      HEY_COMPILER_BUILD_DIR: Files.join(root, 'build'),
+      HEY_PIPELINE_BIN: Files.join(root, 'build/hey-selfc-pipeline-product')
+    }
+    if len(jobs) > 0
+      set env_map = put(env_map, 'HEY_BUILD_JOBS', jobs)
+    end
+    if jit.enabled
+      set env_map = put(env_map, 'HEY_JIT_LDFLAGS', jit.ldflags)
+    end
+    let ll_out = repl_out + '.ll'
+    let r1 = Process.run_env_argv(env_map, [Files.join(root, 'build/hey-selfc'), '--entry-symbol', 'main', '--facts', ll_out + '.facts.json', 'tools/hey_repl.hey', '-o', ll_out])
+    if !r1.ok
+      fail 'hey-bootstrap: failed emitting hey-repl.ll: ' + r1.stderr
+    end
+    let link_args = [Files.join(root, 'build/hey-toolchain'), 'link-ll', ll_out, '--link-kind', 'session-host']
+    if jit.enabled
+      set link_args = [...link_args, '--object', jit.obj]
+    end
+    set link_args = [...link_args, '-o', repl_out]
+    let r2 = Process.run_env_argv(env_map, link_args)
+    if !r2.ok
+      fail 'hey-bootstrap: failed linking build/hey-repl: ' + r2.stderr
+    end
+  end
+end
+
+private fn hb_build_all(root, cc, jobs)
+  let _mc = HeyBootstrapSeed.module_closure_cmd(root, ['--verify'])
+  hb_build_debug_c_objects(root, cc)
+  hb_build_fixpoint(root, jobs)
+  hb_stage_product_tool(root, jobs, 'hey-driver', 'tools/hey_driver.hey', 'build/hey-driver')
+  hb_stage_product_tool(root, jobs, 'hey-full', 'tools/hey_run.hey', 'build/hey-full')
+  hb_stage_product_tool(root, jobs, 'hey-toolchain', 'tools/hey_toolchain_test.hey', 'build/hey-toolchain')
+  hb_stage_product_tool(root, jobs, 'hey-package', 'tools/hey_package.hey', 'build/hey-package')
+  hb_copy_exec(Files.join(root, 'build/hey-package'), Files.join(root, 'build/hey-package-llvm'))
+  hb_copy_exec(Files.join(root, 'build/hey-package'), Files.join(root, 'bin/hey-package'))
+  if Files.file?(Files.join(root, 'tools/hey_packager.hey'))
+    hb_stage_product_tool(root, jobs, 'hey-packager', 'tools/hey_packager.hey', 'build/hey-packager')
+    hb_copy_exec(Files.join(root, 'build/hey-packager'), Files.join(root, 'bin/hey-packager'))
+  end
+  if Files.file?(Files.join(root, 'tools/hey_install.hey'))
+    hb_stage_product_tool(root, jobs, 'hey-install', 'tools/hey_install.hey', 'build/hey-install')
+    hb_copy_exec(Files.join(root, 'build/hey-install'), Files.join(root, 'bin/hey-install'))
+  end
+  hb_build_repl(root, cc, jobs)
+  let abi_chk = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), '--verify'])
+  if !abi_chk.ok
+    says '[hey-bootstrap] runtime ABI changed; emitting runtime/hey_abi_id.h and relinking runtime'
+    let em = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), '--emit'])
+    if !em.ok
+      fail 'hey-bootstrap: hey_abi_id --emit failed: ' + em.stderr
+    end
+    let _rm = Files.remove_tree(Files.join(root, 'build/hey_runtime.o'))
+    hb_build_debug_c_objects(root, cc)
+    hb_stage_product_tool(root, jobs, 'hey-full', 'tools/hey_run.hey', 'build/hey-full')
+    hb_build_repl(root, cc, jobs)
+  end
+end
+
+private fn hb_uname_pair()
+  let u1 = Process.run_argv(['uname', '-s'])
+  let u2 = Process.run_argv(['uname', '-m'])
+  return Text.trim(u1.stdout) + '-' + Text.trim(u2.stdout)
+end
+
+private fn hb_run_checked(env_map, argv, label)
+  let r = Process.run_env_argv(env_map, argv)
+  if !r.ok
+    fail 'hey-bootstrap: ' + label + ' failed: ' + r.stderr
+  end
+end
+
+private fn hb_build_release_c_binaries(root, cc, rel_dir)
+  let pmap = '-ffile-prefix-map=' + root + '=.'
+  let vdef = '-DHEY_VERSION="' + Version.current() + '"'
+  let inc = '-I' + Files.join(root, 'runtime')
+  let ossl_cf = hb_openssl_cflags(root)
+  let rt_rel = Files.join(rel_dir, 'hey_runtime.o')
+  let cenv = {ZERO_AR_DATE: '1'}
+  hb_run_checked(cenv, [cc, '-O3', '-DNDEBUG', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', pmap, ...ossl_cf, vdef, inc, '-ffunction-sections', '-fdata-sections', '-c', Files.join(root, 'runtime/hey_runtime_bundle.c'), '-o', rt_rel], 'release runtime compile')
+  let rf_o = Files.join(rel_dir, 'hey_run_fast.o')
+  let cd_o = Files.join(rel_dir, 'hey_cli_driver.o')
+  hb_run_checked(cenv, [cc, '-O3', '-DNDEBUG', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', pmap, vdef, inc, '-c', Files.join(root, 'runtime/hey_run_fast.c'), '-o', rf_o], 'release hey_run_fast compile')
+  hb_run_checked(cenv, [cc, '-O3', '-DNDEBUG', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', pmap, vdef, inc, '-c', Files.join(root, 'runtime/hey_cli_driver.c'), '-o', cd_o], 'release hey_cli_driver compile')
+  let ld = ['-O3', '-DNDEBUG', '-std=c11', '-pthread', pmap]
+  if Env.os() == 'Darwin'
+    set ld = push(ld, '-Wl,-oso_prefix,' + root + '/')
+  end
+  let rel_hc = Files.join(rel_dir, 'hey-compile')
+  hb_run_checked(cenv, [cc, ...ld, rf_o, cd_o, '-o', rel_hc], 'release hey-compile link')
+  hb_copy_exec(rel_hc, Files.join(rel_dir, 'hey-selfc'))
+  hb_copy_exec(rel_hc, Files.join(rel_dir, 'hey'))
+  return {rt_rel: rt_rel, rel_hc: rel_hc}
+end
+
+private fn hb_build_release(root, cc, jobs)
+  let prod = Files.join(root, 'build/hey-selfc-pipeline-product')
+  if !Files.file?(prod)
+    hb_build_debug_c_objects(root, cc)
+    hb_build_fixpoint(root, jobs)
+  end
+  let rel_dir = Env.default('RELEASE_BUILD_DIR', Files.join(root, 'build/release-' + hb_uname_pair()))
+  let _r0 = Files.ensure_dir(rel_dir)
+  let _r1 = Files.ensure_dir(Files.join(rel_dir, 'compiler-cache'))
+  let c_bins = hb_build_release_c_binaries(root, cc, rel_dir)
+  hb_copy_exec(prod, Files.join(rel_dir, 'hey-selfc-pipeline-product'))
+  hb_copy_exec(prod, Files.join(rel_dir, 'hey-selfc-pipeline'))
+  if Files.file?(prod + '.build-cache.json')
+    hb_copy_exec(prod + '.build-cache.json', Files.join(rel_dir, 'hey-selfc-pipeline-product.build-cache.json'))
+    hb_copy_exec(prod + '.build-cache.json', Files.join(rel_dir, 'hey-selfc-pipeline.build-cache.json'))
+  end
+  let rel_env = {
+    HEY_ROOT: root,
+    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
+    HEY_COMPILER_BUILD_DIR: Files.join(rel_dir, 'compiler-cache'),
+    HEY_PIPELINE_BIN: prod,
+    HEY_TARGET_RUNTIME_OBJECT: c_bins.rt_rel
+  }
+  if len(jobs) > 0
+    set rel_env = put(rel_env, 'HEY_BUILD_JOBS', jobs)
+  end
+  let rel_res = Files.join(rel_dir, 'hey-resolve')
+  hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_resolve_program.hey', '-o', rel_res], 'release hey-resolve')
+  for pair in [['tools/hey_driver.hey', 'hey-driver'], ['tools/hey_run.hey', 'hey-full'], ['tools/hey_package.hey', 'hey-package'], ['tools/hey_toolchain.hey', 'hey-toolchain']]
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', pair[0], '-o', Files.join(rel_dir, pair[1])], 'release ' + pair[1])
+  end
+  if Files.file?(Files.join(root, 'tools/hey_packager.hey'))
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_packager.hey', '-o', Files.join(rel_dir, 'hey-packager')], 'release hey-packager')
+  end
+  if Files.file?(Files.join(root, 'tools/hey_install.hey'))
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_install.hey', '-o', Files.join(rel_dir, 'hey-install')], 'release hey-install')
+  end
+  let rel_repl = Files.join(rel_dir, 'hey-repl')
+  let rel_repl_ll = rel_repl + '.ll'
+  hb_run_checked(rel_env, [Files.join(rel_dir, 'hey-selfc'), '--entry-symbol', 'main', '--facts', rel_repl_ll + '.facts.json', 'tools/hey_repl.hey', '-o', rel_repl_ll], 'release hey-repl.ll')
+  hb_run_checked(rel_env, [Files.join(rel_dir, 'hey-toolchain'), 'link-ll', rel_repl_ll, '--link-kind', 'session-host', '-o', rel_repl], 'release hey-repl')
+end
+
+private fn hb_parse_subcmd_and_rest(raw_args)
+  let sub = 'all'
+  let rest = []
+  let jobs = Env.default('HEY_BUILD_JOBS', '')
+  let found_sub = false
+  let i = 0
+  while i < len(raw_args)
+    let a = raw_args[i]
+    if !found_sub and (a == '--jobs' or a == '-j') and i + 1 < len(raw_args)
+      set jobs = raw_args[i + 1]
+      set i = i + 2
+    elsif !found_sub and Text.starts_with?(a, '--jobs=')
+      set jobs = Text.slice(a, 7, len(a) - 7)
+      set i = i + 1
+    elsif !found_sub and Text.starts_with?(a, '-j') and len(a) > 2
+      set jobs = Text.slice(a, 2, len(a) - 2)
+      set i = i + 1
+    elsif !found_sub
+      set sub = a
+      set found_sub = true
+      set i = i + 1
+    else
+      set rest = push(rest, a)
+      set i = i + 1
+    end
+  end
+  return {sub: sub, rest: rest, jobs: jobs}
+end
+
+private fn hb_dispatch_tool_subcmd(root, sub, rest)
+  if sub == 'update-seed'
+    Process.exit(HeyBootstrapSeed.update_seed_cmd(root, rest))
+  elsif sub == 'stage1-seed'
+    Process.exit(HeyBootstrapSeed.stage1_seed_cmd(root, rest))
+  elsif sub == 'lower-unit'
+    Process.exit(HeyBootstrapSeed.lower_unit_cmd(root, rest))
+  elsif sub == 'module-closure'
+    Process.exit(HeyBootstrapSeed.module_closure_cmd(root, rest))
+  elsif sub == 'cache'
+    Process.exit(HeyBootstrapCache.main(root, rest))
+  elsif sub == 'cache-stats'
+    Process.exit(HeyBootstrapCache.main(root, ['stats']))
+  elsif sub == 'cache-prune'
+    Process.exit(HeyBootstrapCache.main(root, ['prune', ...rest]))
+  elsif sub == 'abi-id'
+    let out = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), ...rest])
+    if len(out.stdout) > 0
+      print out.stdout
+    end
+    if len(out.stderr) > 0
+      warn out.stderr
+    end
+    if !out.ok
+      Process.exit(1)
+    end
+    return true
+  end
+  return false
+end
+
+program
+  let root = hb_root()
+  let parsed = hb_parse_subcmd_and_rest(Cli.args())
+  let sub = parsed.sub
+  let rest = parsed.rest
+  let jobs = parsed.jobs
+  let cc = hb_select_cc()
+
+  if sub == 'all' or sub == 'build' or sub == 'rebuild'
+    hb_build_all(root, cc, jobs)
+    return
+  end
+  if sub == 'stage1'
+    hb_build_debug_c_objects(root, cc)
+    let _ = hb_ensure_stage1(root)
+    return
+  end
+  if sub == 'fixpoint'
+    hb_build_debug_c_objects(root, cc)
+    hb_build_fixpoint(root, jobs)
+    return
+  end
+  if sub == 'release' or sub == 'release-build'
+    hb_build_release(root, cc, jobs)
+    return
+  end
+  if sub == 'clean'
+    let _ = Files.remove_tree(Files.join(root, 'build'))
+    return
+  end
+  if sub == 'distclean'
+    let _dc0 = Files.remove_tree(Files.join(root, 'build'))
+    let _dc1 = Files.remove_tree(Files.join(root, 'dist'))
+    let _dc2 = Files.remove_tree(Files.join(root, '.hey'))
+    return
+  end
+  if hb_dispatch_tool_subcmd(root, sub, rest)
+    return
+  end
+  fail 'hey-bootstrap: unknown subcommand: ' + sub
+end

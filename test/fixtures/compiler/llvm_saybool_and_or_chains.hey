@@ -1,0 +1,46 @@
+# Pins say-position `and`/`or` chain shapes through the shared short-circuit combinator; the trailing if/while/ret chains are fan-out pins on the same evaluator. Output is deterministic.
+import 'stdlib:Text'
+
+fn both?(a, b)
+  return Text.contains?(a, 'hello') and Text.contains?(b, 'goodbye')
+end
+
+program
+  let a = 'hello world'
+  let b = 'goodbye world'
+  let c = 'unrelated'
+
+  # -- two-leaf and/or chains in say position --------------------------------
+  says Text.contains?(a, 'hello') and Text.contains?(b, 'goodbye')
+  says Text.contains?(a, 'hello') and Text.contains?(b, 'zzz')
+  says Text.contains?(a, 'zzz') or Text.contains?(b, 'goodbye')
+
+  # -- negated leaves: negation lives INSIDE each leaf, not in the combinator -
+  says !Text.contains?(a, 'zzz') and !Text.contains?(b, 'zzz')
+  says !Text.contains?(a, 'zzz') and !Text.contains?(b, 'qqq') and !Text.contains?(c, 'www')
+
+  # -- mixed positive/negated leaves ----------------------------------------
+  says Text.contains?(a, 'hello') and !Text.contains?(b, 'zzz')
+
+  # -- precedence: `A and B or C` parses as `(A and B) or C` ------------------
+  says Text.contains?(a, 'hello') and Text.contains?(b, 'goodbye') or Text.contains?(c, 'zzz')
+  says Text.contains?(a, 'zzz') and Text.contains?(b, 'goodbye') or Text.contains?(c, 'unrel')
+
+  # -- comparison leaves (the find/>= real-world shape) ----------------------
+  says find(a, 'hello') >= 0 and find(b, 'goodbye') >= 0
+  says find(a, 'hello') >= 0 and find(b, 'zzz') >= 0
+
+  # -- fan-out pins: the same combinator from its two pre-existing callers ----
+  if Text.contains?(a, 'hello') and Text.contains?(b, 'goodbye')
+    says 'if-and'
+  end
+  if Text.contains?(a, 'zzz') or Text.contains?(b, 'goodbye')
+    says 'if-or'
+  end
+  let spins = 0
+  while Text.contains?(a, 'hello') and spins < 2
+    set spins = spins + 1
+  end
+  says spins
+  says both?(a, b)
+end

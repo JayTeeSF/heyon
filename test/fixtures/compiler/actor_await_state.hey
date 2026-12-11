@@ -1,0 +1,37 @@
+# `await` ends the turn: the states the turn set before it are stored, and the
+# later io_completion turn sees them. A turn adds 1, then awaits a timer.
+actor ticker(sink)
+  state started = 0
+  receive msg
+  if msg.kind == 'start'
+    set started = started + 1
+    await [], 5, 'tick' + started
+  else
+    if msg.kind == 'io_completion'
+      send sink, msg.tag + ' after ' + started
+      if started == 2
+        exit
+      end
+      set started = started + 1
+      await [], 5, 'tick' + started
+    end
+  end
+end
+
+actor printer
+  state seen = 0
+  receive msg
+  set seen = seen + 1
+  says msg
+  if seen == 2
+    exit
+  end
+end
+
+program
+  let sink = spawn printer
+  let t = spawn ticker(sink)
+  send t, {kind: 'start'}
+  join t
+  join sink
+end

@@ -1,0 +1,48 @@
+# (f) Alias rejection is based on SEMANTIC uniqueness -- a genuine second LIVE binding -- not a fragile magic
+# raw-refcount threshold. Io.into_actor BORROWS the source binding (no clone), so the sole-ownership test is the
+# true refs==1 at the borrow instant. Here we deliberately create MANY incidental temporary clones (each peek()
+# clones the handle into a param and drops it) BEFORE the transfer. They inflate the lifetime clone count yet
+# leave the live-binding count at 1, so the transfer is VALID. Incidental temporaries never cause a false alias
+# rejection. (The genuine-alias-still-rejected half is proof_f2 and gate3.)
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  says 'receiver: owns the moved socket (sole binding transferred through a storm of temporaries)'
+  Io.close(sock)
+  exit
+end
+
+fn peek(h)
+  return 1                 # clones h into the param, then drops it -> an incidental temporary
+end
+
+fn make_socket()
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let port = Result.value(lr)['local_address']['port']
+  return Result.value(Net.connect('127.0.0.1', port, {}))
+end
+
+fn check(label, got, want)
+  if got == want
+    says 'PASS ' + label + ' = ' + got
+  else
+    says 'FAIL ' + label + ' = ' + got + ' (want ' + want + ')'
+  end
+end
+
+program
+  let sock = make_socket()
+  reset_allocations()
+  # Storm of incidental temporary clones. Only ONE live binding (sock) exists throughout.
+  let junk = peek(sock) + peek(sock) + peek(sock) + peek(sock) + peek(sock)
+  let mid = allocations()
+  says 'incidental governed clones created and released: ' + mid['io_governed_clones'] + ' (all temporaries)'
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)        # sole live binding -> refs==1 at the borrow -> VALID
+  join w
+  let a = allocations()
+  check('transfer still succeeded despite the temporaries (takes)', a['io_transfer_takes'], 1)
+end

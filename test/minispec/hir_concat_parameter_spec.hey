@@ -1,0 +1,25 @@
+import 'stdlib:Minispec'
+import 'stdlib:Files'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+program
+  let args = Cli.args()
+  let s = Minispec.suite('HIR semantic concatenation parameter constraints')
+  let hir = Files.read_text(args[1] + '.hir')
+  let emitted = len(hir) > 0
+  set s = Minispec.to_equal(s, 'source HIR emitted', emitted, true)
+  if emitted
+    for name in ['concat_right', 'concat_left', 'concat_nested', 'concat_chain', 'opaque_concat', 'text_right', 'text_left', 'keep_tag']
+      set s = Minispec.to_equal(s, name + ' keeps tagged parameter representation', Text.contains?(hir, 'fn ' + name + '(value:Value)'), true)
+    end
+    set s = Minispec.to_equal(s, 'tag-sensitive return is not specialized to integer', Text.contains?(hir, 'fn keep_tag(value:Value) -> Value'), true)
+    set s = Minispec.to_equal(s, 'declared bytes result owns evidence', Text.contains?(hir, 'fn prefix() -> Bytes'), true)
+    set s = Minispec.to_equal(s, 'declared scalar helper retains numeric inference', Text.contains?(hir, 'fn numeric_control(value:Int)'), true)
+    set s = Minispec.to_equal(s, 'float inference unchanged', Text.contains?(hir, 'fn float_control(value:Float)'), true)
+    set s = Minispec.to_equal(s, 'quoted fake call supplies no constraint', Text.contains?(hir, 'fn quoted_control(value:Int)'), true)
+    set s = Minispec.to_equal(s, 'each sibling owns its representation', Text.contains?(hir, 'fn sibling_control(value:Int, other:Value)'), true)
+    set s = Minispec.to_equal(s, 'explicit annotation remains authoritative', Text.contains?(hir, 'fn explicit_integer(value:Int)'), true)
+    set s = Minispec.to_equal(s, 'lexical bytes spelling has its own scalar result', Text.contains?(hir, 'fn lexical_control(value:Int)'), true)
+  end
+  Minispec.finish(s)
+end

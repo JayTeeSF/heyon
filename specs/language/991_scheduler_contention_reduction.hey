@@ -1,0 +1,21 @@
+spec 'scheduler stealing skips empty queues and bounds peer probes'
+  expect stdout "bounded-random-half-stealing-by-spinning-workers\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+actor SchedulerContentionProbe
+  receive message
+  exit
+end
+
+program
+  let probe = spawn SchedulerContentionProbe
+  send probe, 'run'
+  join probe
+  let info = scheduler()
+  says info.steal_policy
+  says info.steal_probe_limit <= 4
+  says has?(info.profile, 'steal_lock_attempts')
+  says has?(info.profile, 'steal_empty_skips')
+  says has?(info.profile, 'steal_probe_rounds')
+  says has?(info.profile, 'yield_events')
+end

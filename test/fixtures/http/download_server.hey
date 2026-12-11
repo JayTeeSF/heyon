@@ -1,0 +1,37 @@
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Net'
+import 'stdlib:Streams'
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let listening = Net.listen('127.0.0.1', port, {})
+  if !listening['ok']
+    fail listening['error']
+  end
+  let listener = listening['value']['listener']
+  let served = 0
+  while served < 2
+    let accepted = Net.accept(listener, 5000)
+    if !accepted['ok']
+      fail accepted['error']
+    end
+    let connection = accepted['value']['connection']
+    let request = Streams.read(connection, 4096)
+    let request_text = Bytes.decode(request['value']['data'], 'utf-8')
+    if find(request_text, 'GET /redirect ') >= 0
+      Files.write_all(connection, "HTTP/1.1 302 Found\r\nLocation: /binary\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    else
+      Files.write_all(connection, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n")
+      Files.write_all(connection, "4\r\n")
+      Files.write_all(connection, from_hex('610062ff'))
+      Files.write_all(connection, "\r\n3\r\n")
+      Files.write_all(connection, from_hex('78797a'))
+      Files.write_all(connection, "\r\n0\r\n\r\n")
+    end
+    Files.close(connection)
+    set served = served + 1
+  end
+  Files.close(listener)
+end

@@ -1,0 +1,277 @@
+spec 'one brc actor example'
+  expect stdout "implementation\tworkers\trows\tstations\truntime_ms\nhey-actors\t2\t5\t3\t0\nAlpha=3.0/4.0/5.0,Zed=1.0/1.5/2.0,Åbo=-2.0/-2.0/-2.0\n"
+end
+
+# The One Billion Row Challenge across cores, written as ordinary Hey, in the shape the fast solutions share:
+# the file is cut into byte-range chunks dealt round-robin to summarizer actors; each summarizer reads its chunks
+# in large blocks and folds them into its own map; an orchestrator actor merges the summarizers' maps once and
+# writes the sorted answer. Memory stays flat however large the file is.
+import 'stdlib:Bytes'
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+# A summarizer's unit of work: about 2 MB of the file.
+fn chunk_bytes()
+  return 2097152
+end
+
+# Longest row the chunk reader will finish past its range (a 1BRC row is at most about 107 bytes).
+fn row_overlap()
+  return 256
+end
+
+# Temperatures are kept in tenths of a degree; the challenge rounds the mean half away from zero.
+fn mean_tenths(sum, count)
+  if sum < 0
+    return div(sum - div(count, 2), count)
+  end
+  return div(sum + div(count, 2), count)
+end
+
+fn lower(a, b)
+  if a < b
+    return a
+  end
+  return b
+end
+
+fn higher(a, b)
+  if a > b
+    return a
+  end
+  return b
+end
+
+fn add_reading(stats, station, tenths)
+  if !stats.has?(station)
+    return stats.put(station, {minimum: tenths, maximum: tenths, sum: tenths, count: 1})
+  end
+  let current = stats[station]
+  return stats.put(station, {
+    minimum: lower(current.minimum, tenths),
+    maximum: higher(current.maximum, tenths),
+    sum: current.sum + tenths,
+    count: current.count + 1,
+  })
+end
+
+fn merge_record(stats, station, incoming)
+  if !stats.has?(station)
+    return stats.put(station, incoming)
+  end
+  let current = stats[station]
+  return stats.put(station, {
+    minimum: lower(current.minimum, incoming.minimum),
+    maximum: higher(current.maximum, incoming.maximum),
+    sum: current.sum + incoming.sum,
+    count: current.count + incoming.count,
+  })
+end
+
+fn merge_stats(stats, partial)
+  let merged = stats
+  for station in partial.keys
+    set merged = merge_record(merged, station, partial[station])
+  end
+  return merged
+end
+
+# Fold the rows that START in [start, finish) into stats. Reading from start - 1 shows whether a row begins
+# exactly at start; reading row_overlap bytes past finish finishes the row that crosses it.
+fn add_chunk(stats, path, start, finish)
+  let from = start
+  if start > 0
+    set from = start - 1
+  end
+  let data = Files.read_bytes_at(path, from, finish - from + row_overlap())
+  let first = 0
+  if start > 0
+    set first = Bytes.find_byte(data, 10, 0) + 1
+  end
+  let limit = finish - from
+  if (start > 0 and first <= 0) or first >= limit
+    return {stats: stats, rows: 0}
+  end
+  let stop = Bytes.find_byte(data, 10, limit - 1)
+  if stop < 0
+    set stop = data.length
+  end
+  let merged = stats
+  let rows = 0
+  for line in Text.split(Bytes.decode(Bytes.slice(data, first, stop - first), 'utf-8'), "\n")
+    if line != ''
+      let fields = Text.split(line, ';')
+      set merged = add_reading(merged, fields[0], Text.parse_fixed(fields[1], 1))
+      set rows = rows + 1
+    end
+  end
+  return {stats: merged, rows: rows}
+end
+
+fn summary_text(stats)
+  let parts = []
+  for station in sort(stats.keys)
+    let record = stats[station]
+    let mean = mean_tenths(record.sum, record.count)
+    set parts = [...parts, "#{station}=#{format_fixed(record.minimum, 1)}/#{format_fixed(mean, 1)}/#{format_fixed(record.maximum, 1)}"]
+  end
+  return Text.join(parts, ',')
+end
+
+actor summarizer(orchestrator_actor, path)
+  state stats = {}
+  state rows = 0
+  receive msg
+  if msg.kind == 'chunk'
+    let added = add_chunk(stats, path, msg.start, msg.finish)
+    set stats = added.stats
+    set rows = rows + added.rows
+  end
+  if msg.kind == 'done'
+    send orchestrator_actor, {stats: stats, rows: rows}
+    exit
+  end
+end
+
+# Merges every summarizer's map once, then writes the answer and the row count.
+actor orchestrator(output_path, expected)
+  state stats = {}
+  state rows = 0
+  state received = 0
+  receive partial
+  set stats = merge_stats(stats, partial.stats)
+  set rows = rows + partial.rows
+  set received = received + 1
+  if received >= expected
+    Files.write_text(output_path, summary_text(stats) + "\n")
+    Files.write_text(output_path + '.rows', '' + rows)
+    exit
+  end
+end
+
+# The input's size in bytes; a missing input ends the run with the reason.
+fn input_size(path)
+  let sized = Files.size(path)
+  if !sized.ok
+    fail sized.error
+  end
+  return sized.value
+end
+
+# The byte offset just past row max_rows (rows end at newlines), or the file size when the file is shorter.
+fn prefix_size(path, max_rows)
+  let size = input_size(path)
+  let offset = 0
+  let rows = 0
+  while rows < max_rows and offset < size
+    let block = Files.read_bytes_at(path, offset, chunk_bytes())
+    let at = Bytes.find_byte(block, 10, 0)
+    while at >= 0 and rows < max_rows
+      set rows = rows + 1
+      if rows == max_rows
+        return offset + at + 1
+      end
+      set at = Bytes.find_byte(block, 10, at + 1)
+    end
+    set offset = offset + block.length
+  end
+  return size
+end
+
+# Answers the row count; the answer is in output_path. max_rows 0 reads every row.
+fn measure(path, workers, max_rows, output_path)
+  let size = input_size(path)
+  if max_rows > 0
+    set size = prefix_size(path, max_rows)
+  end
+  let orchestrator_actor = spawn orchestrator(output_path, workers)
+  let summarizers = []
+  let worker = 0
+  while worker < workers
+    let summarizer_actor = spawn summarizer(orchestrator_actor, path)
+    set summarizers = [...summarizers, summarizer_actor]
+    set worker = worker + 1
+  end
+  let start = 0
+  let chunk = 0
+  while start < size
+    let finish = start + chunk_bytes()
+    if finish > size
+      set finish = size
+    end
+    let target = summarizers[chunk - div(chunk, workers) * workers]
+    send target, {kind: 'chunk', start: start, finish: finish}
+    set start = finish
+    set chunk = chunk + 1
+  end
+  for summarizer_actor in summarizers
+    send summarizer_actor, {kind: 'done'}
+  end
+  for summarizer_actor in summarizers
+    join summarizer_actor
+  end
+  join orchestrator_actor
+  let rows = Text.parse_int(Files.read_text(output_path + '.rows'))
+  let removed = Files.remove_tree(output_path + '.rows')
+  return rows
+end
+
+fn station_count(text)
+  if Text.trim(text) == ''
+    return 0
+  end
+  return Text.split(Text.trim(text), ',').length
+end
+
+program
+  let args = Cli.args()
+  if args.length == 0
+    let sample = <<~'DATA'
+      Zed;1.0
+      Åbo;-2.0
+      Alpha;3.0
+      Zed;2.0
+      Alpha;5.0
+    DATA
+    let wrote = Files.write_text('build/one_brc_actors_example.txt', sample)
+    let rows = measure('build/one_brc_actors_example.txt', 2, 0, 'build/one_brc_actors_example_result.txt')
+    let text = Text.trim(Files.read_text('build/one_brc_actors_example_result.txt'))
+    says "implementation\tworkers\trows\tstations\truntime_ms"
+    says "hey-actors\t2\t" + rows + "\t" + station_count(text) + "\t0"
+    says text
+  else
+    # one-brc-actors DATA [WORKERS] [MAX_ROWS] [OUTPUT] [EXPECTED_ROWS]
+    let path = args[0]
+    let workers = cpu_count()
+    let output_path = 'build/one-brc-actors-result.txt'
+    let max_rows = 0
+    let expected_rows = 0
+    if args.length > 1
+      set workers = Text.parse_int(args[1])
+    end
+    if args.length > 2
+      set max_rows = Text.parse_int(args[2])
+    end
+    if args.length > 3
+      set output_path = args[3]
+    end
+    if args.length > 4
+      set expected_rows = Text.parse_int(args[4])
+    end
+    if workers < 1
+      set workers = 1
+    end
+    let started = Time.now_ns()
+    let rows = measure(path, workers, max_rows, output_path)
+    let runtime_ms = Time.ns_to_ms(Time.elapsed_ns(started))
+    if expected_rows > 0 and rows != expected_rows
+      fail '1BRC row count mismatch: expected ' + expected_rows + ', got ' + rows
+    end
+    let stations = station_count(Files.read_text(output_path))
+    says "implementation\tworkers\trows\tstations\truntime_ms"
+    says "hey-actors\t" + workers + "\t" + rows + "\t" + stations + "\t" + runtime_ms
+    says 'result=' + output_path
+  end
+end

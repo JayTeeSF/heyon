@@ -1,0 +1,104 @@
+#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+
+find_clang() {
+  if [ -n "${HEY_IOS_CLANG:-}" ] && [ -x "$HEY_IOS_CLANG" ]; then
+    printf '%s\n' "$HEY_IOS_CLANG"
+    return 0
+  fi
+  if command -v xcrun >/dev/null 2>&1; then
+    candidate="$(xcrun --find clang 2>/dev/null || true)"
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  fi
+  command -v clang 2>/dev/null || return 1
+}
+
+case "${1:-}" in
+  doctor)
+    clang_path="$(find_clang || true)"
+    host="$(uname -s 2>/dev/null || echo unknown)-$(uname -m 2>/dev/null || echo unknown)"
+    echo "ios target doctor host=$host"
+    if [ -n "$clang_path" ]; then
+      echo "clang=ready path=$clang_path"
+      echo "object_emission_ready=true"
+    else
+      echo "clang=missing"
+      echo "object_emission_ready=false"
+    fi
+    if command -v xcrun >/dev/null 2>&1; then
+      device_sdk="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || true)"
+      simulator_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null || true)"
+    else
+      device_sdk=''
+      simulator_sdk=''
+    fi
+    if [ -n "$device_sdk" ]; then echo "iphoneos_sdk=ready path=$device_sdk"; else echo "iphoneos_sdk=missing"; fi
+    if [ -n "$simulator_sdk" ]; then echo "iphonesimulator_sdk=ready path=$simulator_sdk"; else echo "iphonesimulator_sdk=missing"; fi
+    if [ -n "$clang_path" ] && [ -n "$device_sdk" ] && [ -n "$simulator_sdk" ]; then
+      echo "native_link_prerequisites=true"
+    else
+      echo "native_link_prerequisites=false"
+    fi
+    if command -v xcrun >/dev/null 2>&1 && xcrun devicectl help >/dev/null 2>&1; then
+      echo "devicectl=ready"
+      echo "physical_device_tooling_ready=true"
+    else
+      echo "devicectl=missing"
+      echo "physical_device_tooling_ready=false"
+    fi
+    echo "development_signing_ready=external"
+    echo "signed_ipa_ready=false"
+    ;;
+  native-app)
+    shift
+    exec "$ROOT/bin/subcmds/hey-ios-native-app" "$@"
+    ;;
+  device-app)
+    shift
+    exec "$ROOT/bin/subcmds/hey-ios-device-app" "$@"
+    ;;
+  sdk)
+    shift
+    clang_path="$(find_clang || true)"
+    if [ -z "$clang_path" ]; then
+      echo 'Hey iOS structural SDK requires clang' >&2
+      exit 2
+    fi
+    cd "$ROOT"
+    HEY_ROOT="${HEY_ROOT:-$ROOT}" \
+      exec "$ROOT/bin/hey" "$ROOT/tools/hey_ios_sdk_stage.hey" --clang "$clang_path" "$@"
+    ;;
+  help|--help|-h|'')
+    cat <<'HELP'
+Hey iOS/iPadOS target foundation
+
+  ./bin/hey mobile ios doctor
+      Report Clang, device/simulator SDK, and physical-device tooling readiness.
+
+  ./bin/hey mobile ios native-app --source FILE.hey --out DIRECTORY [--launch]
+      Compile ordinary Hey through HIR/MIR/direct LLVM into an iOS Mach-O object
+      and link a native UIKit application that calls Hey functions directly.
+
+  ./bin/hey mobile ios device-app --source FILE.hey --out DIRECTORY --device DEVICE_ID
+      Build, development-sign, install, and launch the direct-native UIKit app
+      on a paired physical iPhone/iPad. Run with --help for signing variables.
+
+  ./bin/hey mobile ios sdk --out DIRECTORY
+      Emit real Mach-O object files for arm64 iPhone devices, arm64 simulators,
+      and x86_64 simulators. This is structural compiler evidence, not an IPA.
+
+The native-app command lowers ordinary Hey source to a native Mach-O object and
+invokes it from UIKit. `device-app` supplies development-signed physical-device
+evidence. IPA/App Store archive generation and publication remain separate
+higher evidence levels owned by the application/release workflow.
+HELP
+    ;;
+  *)
+    echo "unknown Hey iOS command: $1" >&2
+    exit 2
+    ;;
+esac

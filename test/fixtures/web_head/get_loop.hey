@@ -1,0 +1,26 @@
+# Measurement only: a GET loop over Web.dispatch, so a change to HEAD handling can be shown not to
+# cost the GET path anything. Not a gate cell.
+import 'stdlib:Web'
+import 'stdlib:Env'
+
+module LoopRoutes
+  fn faq(request)
+    return Web.text('faq')
+  end
+  fn other(request)
+    return Web.text('other')
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/a', LoopRoutes.other), Web.post('/faq', LoopRoutes.other), Web.get('/b', LoopRoutes.other), Web.get('/faq', LoopRoutes.faq)])
+  let n = Env.int_default('HEY_LOOP_COUNT', 200000)
+  let i = 0
+  let total = 0
+  while i < n
+    let response = Web.dispatch(routes, {method: 'GET', path: '/faq', headers: {}, body: ''})
+    set total = total + response.status
+    set i = i + 1
+  end
+  says total
+end

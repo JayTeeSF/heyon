@@ -1,0 +1,56 @@
+hey-hir 0.1
+unit application
+source-sha256 039ae4d402d1880d8153dc012a0eefa8cd1a2a2aaa13eb4fabaf9495da8ef87c
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+fn scale(amount:Int) -> Int @t0.0
+  binding b1 param amount:Int
+  ret Int amount * 3
+end
+fn label(text:String) -> String @t0.1
+  binding b2 param text:String
+  ret String text + "!"
+end
+fn forwarded(n:Int) -> Int @t0.2
+  binding b3 param n:Int
+  ret Int call @t0.0 scale(n)
+end
+fn conflicted(x:Value) -> Int @t0.3
+  binding b4 param x:Value
+  local b5 a:Int = call @t0.0 scale(x)
+  local b6 b:String = call @t0.1 label(x)
+  ret Int a
+end
+fn fact(n:Int) -> Int @t0.4
+  binding b7 param n:Int
+  if Bool @cmp:Int:Int n <= 1
+    ret Int 1
+  end
+  ret Int n * call @t0.4 fact(n - 1)
+end
+fn even?(n:Int) -> Bool @t0.5
+  binding b8 param n:Int
+  if Bool @cmp:Int:Int n == 0
+    ret Bool true
+  end
+  ret Bool call @t0.6 odd?(n - 1)
+end
+fn odd?(n:Int) -> Bool @t0.6
+  binding b9 param n:Int
+  if Bool @cmp:Int:Int n == 0
+    ret Bool false
+  end
+  ret Bool call @t0.5 even?(n - 1)
+end
+fn loose(value:Int) -> Int @t0.7#Int
+  binding b10 param value:Int
+  ret Int value
+end
+entry main() -> Int
+  say Int call @t0.2 forwarded(2)
+  say Int call @t0.3 conflicted(3)
+  say Int call @t0.4 fact(5)
+  say Bool call @t0.5 even?(4)
+  say Int call @t0.7#Int loose(7)
+end

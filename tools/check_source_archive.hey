@@ -1,0 +1,303 @@
+# Source-archive release contract: source handoffs must be extracted with the same system unzip libexec/hey-apply-source-zip uses, while package archives keep stdlib:Archive.
+# Key layout paths verified via tools/source_archive_required_paths.txt: bin/subcmds/hey-doc-site, bin/lib/hey-version-lib, tools/windows/hey-windows-native-verify.ps1
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyTokens'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn source_archive_repo_file(rel)
+  if Files.exists?(rel)
+    return rel
+  end
+  return Files.join(Env.default('HEY_ROOT', '.'), rel)
+end
+
+private fn source_archive_required_paths()
+  let out = []
+  let raw = Files.read_text(source_archive_repo_file('tools/source_archive_required_paths.txt'))
+  for line in Text.lines(raw)
+    let trimmed = Text.trim(line)
+    if len(trimmed) > 0 and !Text.starts_with?(trimmed, '#')
+      set out = push(out, trimmed)
+    end
+  end
+  return out
+end
+
+private fn source_archive_forbidden_paths()
+  return [
+    'Version.hey', 'stdlib/hey_docs.hey', 'stdlib/canonical_json.hey',
+    'docs/stdlib/canonical-json.md', 'stdlib/fs.hey', 'build', 'dist', 'tmp',
+    '.git', '.hey', 'jobs_tut_correct.hey', 'tools/hey_selfc_ir_emitter.hey',
+    'stdlib/hey_' + 'ir.hey', 'bin/hirb', 'bin/hey-challenge', 'bin/hey-doc-site',
+    'bin/hey-learn', 'bin/hey-native', 'bin/hey-rubyquiz-archive',
+    'bin/subcmds/hey-doc-publish', 'tools/hey_rubyquiz_archive.hey',
+    'bin/hey-scheduler-profile', 'bin/hey-target-archive', 'bin/hey-tour',
+    'bin/hey-vendor', 'bin/hey-verify-current', 'bin/hey-verify-plan',
+    'bin/hey-windows', 'bin/hey-windows-azure-vm', 'bin/hey-windows-sdk',
+    'bin/hey-windows-test-bundle', 'bin/hey-version-lib',
+    'bin/hey-windows-authenticode-sign.ps1', 'bin/hey-windows-install-and-test.ps1',
+    'bin/hey-windows-native-verify.ps1', 'bin/hey-windows-test.cmd',
+    'stdlib/' + 'tables.hey', 'docs/developers/stdlib/' + 'tables.md',
+    'specs/language/923_mapped_bytes_and_byte_' + 'table.hey',
+    'specs/language/942_fixed_range_and_stats_' + 'table_primitives.hey',
+    'specs/language/943_stats_' + 'table_merge.hey',
+    'specs/language/968_fused_delimited_' + 'stats_scan.hey',
+    'specs/compiler/943_fused_' + 'stats_product_lane_contract.hey',
+    'test/fixtures/perf/fused_' + 'stats.hey',
+    'test/regression_fused_' + 'stats_product_lanes.sh'
+  ]
+end
+
+private fn source_archive_pascal_from_snake(name)
+  let out = ''
+  for part in Text.split(name, '_')
+    if len(part) > 0
+      let head = Text.upper(Text.slice(part, 0, 1))
+      let tail = ''
+      if len(part) > 1
+        set tail = Text.slice(part, 1, len(part) - 1)
+      end
+      set out = out + head + tail
+    end
+  end
+  return out
+end
+
+private fn source_archive_core_modules()
+  return [
+    'Bytes', 'Cli', 'Collections', 'Docs', 'Env', 'Files', 'Http', 'Io',
+    'Iteration', 'Json', 'Map', 'Markdown', 'Math', 'Native', 'Net',
+    'Packages', 'Path', 'Pipes', 'Process', 'Ranges', 'Reflection',
+    'Result', 'Schema', 'Streams', 'Tar', 'Text', 'Time', 'Tls',
+    'Vendor', 'Version', 'Web', 'Xz', 'Zlib', 'Zstd'
+  ]
+end
+
+private fn source_archive_canonical_module_paths(inventory_entries)
+  let paths = []
+  let seen = {}
+  for core_mod in source_archive_core_modules()
+    let mod_rel = 'stdlib/' + core_mod + '.hey'
+    set paths = push(paths, mod_rel)
+    set seen = put(seen, mod_rel, true)
+  end
+  for entry in inventory_entries
+    if Text.starts_with?(entry, 'stdlib/') and Text.ends_with?(entry, '.hey')
+      let rest = Text.slice(entry, 7, len(entry) - 11)
+      if !Text.contains?(rest, '/') and len(rest) > 0
+        let first = Text.slice(rest, 0, 1)
+        let canonical = rest
+        if first != Text.upper(first) or first == Text.lower(first)
+          set canonical = source_archive_pascal_from_snake(rest)
+        end
+        let mod_rel = 'stdlib/' + canonical + '.hey'
+        if !has?(seen, mod_rel)
+          set paths = push(paths, mod_rel)
+          set seen = put(seen, mod_rel, true)
+        end
+      end
+    end
+  end
+  if len(paths) < 50
+    fail 'canonical stdlib inventory is suspiciously small: ' + len(paths)
+  end
+  return paths
+end
+
+private fn source_archive_read_inventory(archive_path)
+  let inv_res = Process.run_argv(['unzip', '-Z1', archive_path])
+  if !inv_res.ok
+    fail 'could not read source archive inventory: ' + inv_res.stdout + inv_res.stderr
+  end
+  let entries = []
+  let exact_set = {}
+  let folded_seen = {}
+  for raw in Text.lines(inv_res.stdout)
+    let entry = Text.trim(raw)
+    if len(entry) > 0
+      let folded = Text.lower(entry)
+      if has?(folded_seen, folded) and folded_seen[folded] != entry
+        fail 'source archive contains case-colliding entries: ' + folded_seen[folded] + ' <> ' + entry
+      end
+      set folded_seen = put(folded_seen, folded, entry)
+      set exact_set = put(exact_set, entry, true)
+      set entries = push(entries, entry)
+    end
+  end
+  if len(entries) == 0
+    fail 'source archive inventory is empty'
+  end
+  return {entries: entries, exact_set: exact_set}
+end
+
+private fn source_archive_verify_exact_entries(inv, required)
+  for mod_rel in source_archive_canonical_module_paths(inv.entries)
+    if !has?(inv.exact_set, mod_rel)
+      fail 'source archive missing exact-case entry: ' + mod_rel
+    end
+  end
+  for rel in required
+    if !has?(inv.exact_set, rel)
+      fail 'source archive missing exact-case entry: ' + rel
+    end
+  end
+  return true
+end
+
+private fn source_archive_relative(root, loc)
+  let prefix = root + '/'
+  if Text.starts_with?(loc, prefix)
+    return Text.slice(loc, len(prefix), len(loc) - len(prefix))
+  end
+  return loc
+end
+
+private fn source_archive_verify_extracted(extract_root, required)
+  for relative in required
+    if !Files.exists?(Files.join(extract_root, relative))
+      fail 'source archive missing required path: ' + relative
+    end
+  end
+  for relative in source_archive_forbidden_paths()
+    if Files.exists?(Files.join(extract_root, relative))
+      fail 'source archive contains forbidden path: ' + relative
+    end
+  end
+  let executable_count = 0
+  let extracted_files = Files.files(extract_root, '')
+  for item in extracted_files
+    let lines = Files.lines(item)
+    if len(lines) > 0
+      if Text.starts_with?(lines[0], '#!')
+        if !Files.metadata(item).executable
+          fail 'source archive lost executable mode: ' + source_archive_relative(extract_root, item)
+        end
+        set executable_count = executable_count + 1
+      end
+    end
+  end
+  return {files: len(extracted_files), executables: executable_count}
+end
+
+private fn source_archive_builder_call_name(node)
+  let kind = HeyFinalSyntaxNodes.kind_id(node)
+  if kind == HeyFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    let recv = HeyFinalSyntaxNodes.receiver(node)
+    if recv != nil and HeyFinalSyntaxNodes.kind_id(recv) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      return HeyFinalSyntaxNodes.name(recv) + '.' + HeyFinalSyntaxNodes.member(node)
+    end
+  elsif kind == HeyFinalSyntaxNodes.NK_CALL_EXPR()
+    let callee = HeyFinalSyntaxNodes.callee(node)
+    if callee != nil and HeyFinalSyntaxNodes.kind_id(callee) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      return HeyFinalSyntaxNodes.name(callee) + ''
+    end
+  end
+  return ''
+end
+
+private fn source_archive_collect_builder_ast(tree)
+  let texts = []
+  let calls = {}
+  let stack = [tree]
+  let idx = 0
+  while idx < len(stack)
+    let node = stack[idx]
+    set stack = put(stack, idx, nil)
+    set idx = idx + 1
+    let kind = HeyFinalSyntaxNodes.kind_id(node)
+    if kind == HeyFinalSyntaxNodes.NK_LITERAL_EXPR() and HeyFinalSyntaxNodes.decoded_value(node) != nil
+      set texts = push(texts, HeyFinalSyntaxNodes.decoded_value(node) + '')
+    elsif kind == HeyFinalSyntaxNodes.NK_INTERPOLATION_EXPR()
+      let parts = []
+      for seg in HeyFinalSyntaxNodes.segments(node)
+        if HeyFinalSyntaxNodes.expression(seg) == nil
+          set parts = push(parts, HeyFinalSyntaxNodes.decoded_value(seg) + '')
+        end
+      end
+      set texts = push(texts, Text.join(parts, ''))
+    else
+      let cname = source_archive_builder_call_name(node)
+      if cname != ''
+        set calls = put(calls, cname, true)
+      end
+    end
+    for child in HeyFinalSyntaxNodes.children(node)
+      set stack = push(stack, child)
+    end
+  end
+  return {texts: texts, calls: calls}
+end
+
+private fn source_archive_texts_include?(texts, needle)
+  for txt in texts
+    if Text.contains?(txt, needle)
+      return true
+    end
+  end
+  return false
+end
+
+private fn source_archive_verify_builder()
+  let raw = Files.read_text(source_archive_repo_file('tools/hey_zip_source.hey'))
+  let tokens = read_source_text_into_tokens(raw)
+  if len(tokens) == 0 or tokens[len(tokens) - 1].kind_id != HeyTokens.TOK_EOF()
+    fail 'hey-zip-source failed lexical admission'
+  end
+  let tree = HeySyntaxTree.parse_tokens(tokens)
+  if len(HeyFinalSyntaxNodes.diagnostics(tree)) > 0
+    fail 'hey-zip-source reported syntax diagnostics'
+  end
+  let facts = source_archive_collect_builder_ast(tree)
+  if !source_archive_texts_include?(facts.texts, 'MANDATORY LLM HANDOFF:')
+    fail 'hey-zip-source archive output omits the mandatory LLM installer reminder'
+  end
+  if !source_archive_texts_include?(facts.texts, 'Install/apply commands:')
+    fail 'hey-zip-source archive output does not print install/apply commands'
+  end
+  if !source_archive_texts_include?(facts.texts, 'unzip -p "$archive" libexec/hey-apply-source-zip')
+    fail 'hey-zip-source does not extract the fail-fast installer from the candidate archive'
+  end
+  if !source_archive_texts_include?(facts.texts, '"$installer" "$archive" --repo "$PWD"')
+    fail 'hey-zip-source does not invoke the validated source installer'
+  end
+  if !source_archive_texts_include?(facts.texts, 'git status --short')
+    fail 'hey-zip-source archive output does not print repository status command'
+  end
+  if !has?(facts.calls, 'Process.run_env_argv') or !source_archive_texts_include?(facts.texts, 'tools/hey_source_archive.hey')
+    fail 'hey-zip-source does not use Hey-owned source archive builder'
+  end
+  if source_archive_texts_include?(facts.texts, 'command -v zip')
+    fail 'hey-zip-source still probes for host zip'
+  end
+  return true
+end
+
+program
+  let args = argv()
+  if len(args) != 2
+    fail 'usage: check_source_archive ARCHIVE.zip EXTRACT_DIR'
+  end
+  let archive_path = args[0]
+  let extract_root = args[1]
+  let archive_size = Files.size(archive_path)
+  if !archive_size.ok or archive_size.value <= 0
+    fail 'source archive missing or empty: ' + archive_path
+  end
+  let required = source_archive_required_paths()
+  let inv = source_archive_read_inventory(archive_path)
+  let _exact = source_archive_verify_exact_entries(inv, required)
+  let _cleaned = Files.remove_tree(extract_root)
+  let _prepared = Files.ensure_dir(extract_root)
+  let extracted = Process.run_argv(['unzip', '-oq', archive_path, '-d', extract_root])
+  if !extracted.ok
+    fail 'source archive extraction failed: ' + extracted.stdout + extracted.stderr
+  end
+  let counts = source_archive_verify_extracted(extract_root, required)
+  let _builder = source_archive_verify_builder()
+  says 'source archive contract ok files=' + counts.files + ' executables=' + counts.executables
+end

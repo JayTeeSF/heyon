@@ -1,0 +1,111 @@
+# The Perceus reuse contract: which self-consuming rebuilds earn `; own` (ownership analysis) and,
+# of those, which earn `; reuse` (the codegen authorization to mutate the consumed box in place).
+# One positive and a battery of negatives, each a self-consuming accumulator that differs in exactly
+# one proof-relevant way. `reuse` is emitted iff `own` holds AND the site is single-spread-safe.
+
+fn row_total(values)
+  return len(values)
+end
+
+# POSITIVE: never escapes, fresh defs, non-param, single spread -> ; own AND ; reuse.
+fn collect_owned(rows)
+  let owned_rows = []
+  for value in rows
+    set owned_rows = [...owned_rows, value]
+  end
+  return len(owned_rows)
+end
+
+# NEGATIVE (call escape): handed to a callee -> no ; own, no ; reuse.
+fn collect_via_helper(rows)
+  let helper_rows = []
+  for value in rows
+    set helper_rows = [...helper_rows, value]
+  end
+  return row_total(helper_rows)
+end
+
+# NEGATIVE (alias-before-store): a second name borrows the accumulator -> escape -> no annotation.
+fn collect_aliased(rows)
+  let aliased_rows = []
+  let mirror = aliased_rows
+  for value in rows
+    set aliased_rows = [...aliased_rows, value]
+  end
+  return len(aliased_rows) + len(mirror)
+end
+
+# NEGATIVE (parameter origin): the accumulator is a parameter, whose incoming box the caller owns.
+fn collect_param(param_rows)
+  for value in [1, 2, 3]
+    set param_rows = [...param_rows, value]
+  end
+  return len(param_rows)
+end
+
+# NEGATIVE (different-binding update): the seed is a DIFFERENT binding, not a self-consuming rebuild.
+fn collect_other(rows)
+  let source_rows = [9, 9]
+  let other_rows = []
+  for value in rows
+    set other_rows = [...source_rows, value]
+  end
+  return len(other_rows)
+end
+
+# POSITIVE (A1 move-on-return): the accumulator is fresh, non-param and UNALIASED, and its only
+# publish is a BARE `return returned_rows` as last use. That is a MOVE -- ownership TRANSFERS to the
+# caller, the incoming value-version is dead in the callee after the return, so the in-place build is
+# reuse-authorized. Contrast collect_borrowed_return below: the bare return alone is NOT enough.
+fn collect_returned(rows)
+  let returned_rows = []
+  for value in rows
+    set returned_rows = [...returned_rows, value]
+  end
+  return returned_rows
+end
+
+# NEGATIVE (multi-spread site-unsafe): owned, but a second spread merges rather than seeds-and-pushes,
+# so the two emitters lower it differently -> ; own holds, ; reuse is withheld by the site gate.
+fn collect_two_spreads(rows, extra)
+  let merged_rows = []
+  for value in rows
+    set merged_rows = [...merged_rows, value]
+  end
+  set merged_rows = [...merged_rows, ...extra]
+  return len(merged_rows)
+end
+
+# POSITIVE (object): the map form `{...m, k: v}` reuses its seed exactly as the array form does.
+fn collect_owned_map(rows)
+  let owned_map = {}
+  for value in rows
+    set owned_map = {...owned_map, last: value}
+  end
+  return len(owned_map)
+end
+
+# NEGATIVE (A1 is NOT blanket "return is reusable"): the accumulator is returned BARE, exactly like
+# collect_returned, but a second binding `shadow` ALIASES it, so it is still-aliased at the return.
+# The alias-def escape withholds BOTH facts even though the ret itself is a move shape -- proving A1
+# fires only on an UNALIASED last use, never on a borrowed one.
+fn collect_borrowed_return(rows)
+  let borrowed_rows = []
+  let shadow = borrowed_rows
+  for value in rows
+    set borrowed_rows = [...borrowed_rows, value]
+  end
+  return borrowed_rows
+end
+
+program
+  says collect_owned([1, 2, 3])
+  says collect_via_helper([1, 2, 3])
+  says collect_aliased([1, 2, 3])
+  says collect_param([1, 2, 3])
+  says collect_other([1, 2, 3])
+  says len(collect_returned([1, 2, 3]))
+  says collect_two_spreads([1, 2], [3, 4])
+  says collect_owned_map([1, 2, 3])
+  says len(collect_borrowed_return([1, 2, 3]))
+end

@@ -1,0 +1,33 @@
+spec 'package-index language surface keeps modules, dynamic loops, boxed properties, and program exit coherent'
+  expect stdout "alpha/docs/\nbeta/docs/\n2026-07-17T00:00:00Z\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+module PackageIndexProbe
+  fn collect(package_names)
+    let links = []
+    for package_name in package_names
+      set links = [...links, package_name + '/docs/']
+    end
+    return links
+  end
+
+  fn generated_at()
+    let result = Process.run_argv(['sh', '-c', 'printf 2026-07-17T00:00:00Z'])
+    if result.ok
+      return Text.trim(result.stdout)
+    end
+    return 'unknown'
+  end
+end
+
+program
+  let links = PackageIndexProbe.collect(['alpha', 'beta'])
+  for path in links
+    says path
+  end
+  says PackageIndexProbe.generated_at()
+  exit
+end

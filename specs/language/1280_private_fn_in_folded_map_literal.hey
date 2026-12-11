@@ -1,0 +1,82 @@
+spec 'a private fn called inside a folded map literal resolves in every lane'
+  expect stdout "true\naccount_id-ada@example.c\nada@example.com\nada@example.com\nfalse\n"
+end
+
+# A private fn called inside a folded map literal must resolve in every lane; DO NOT MINIMISE `register` -- every statement is load-bearing, because only a MIXED scalar/boxed parameter classification routes its literal through heyc_llvm_fold_constant_boxed. The fold itself is NOT expected to succeed; only the diagnostic was wrong.
+import 'stdlib:Result'
+
+private fn store_fetch(storage, table, id)
+  return Result.error_with('missing', '' + storage + table + id)
+end
+
+private fn record_id(email)
+  return 'id-' + email
+end
+
+private fn new_salt()
+  return 'pepper'
+end
+
+private fn derive(password, salt_text)
+  return Result.ok('' + password + salt_text)
+end
+
+private fn email_valid?(email)
+  if email.length < 3
+    return false
+  end
+  return true
+end
+
+private fn display_name_for(display_name, email)
+  let given = '' + display_name
+  if given != ''
+    return given
+  end
+  return email
+end
+
+module Accounts
+  fn register(context, email, password, display_name)
+    let normalized = '' + email
+    if !email_valid?(normalized)
+      return Result.error_with('invalid_registration', 'a valid email address is required')
+    end
+    let secret = '' + password
+    if secret.length < 8
+      return Result.error_with('invalid_registration', 'password must be at least 8 characters')
+    end
+    let existing = store_fetch(context.storage, 'accounts', record_id(normalized))
+    if existing.ok
+      return Result.error_with('email_taken', 'an account already exists for that email')
+    end
+    let salt = new_salt()
+    if salt == ''
+      return Result.error_with('password_hash_failed', 'secure randomness is unavailable')
+    end
+    let hashed = derive(secret, salt)
+    if !hashed.ok
+      return hashed
+    end
+    let name = display_name_for(display_name, normalized)
+    let record = {
+      id: 'account_' + slice(record_id(normalized), 0, 16),
+      email: normalized,
+      display_name: name,
+      password_salt: salt,
+      password_hash: hashed.value,
+    }
+    return Result.ok(record)
+  end
+end
+
+program
+  let context = { storage: 'mem' }
+  let made = Accounts.register(context, 'ada@example.com', 'longenough', '')
+  says made.ok
+  says made.value.id
+  says made.value.email
+  says made.value.display_name
+  let short = Accounts.register(context, 'ada@example.com', 'tiny', 'Ada')
+  says short.ok
+end

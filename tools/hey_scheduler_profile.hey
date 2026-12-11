@@ -1,0 +1,245 @@
+# Builds actor/worker/Job/stream workloads once and runs each across 1..N managed scheduler workers; contention and ownership counters are emitted only when HEY_SCHEDULER_PROFILE is enabled.
+
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+
+private fn scheduler_profile_selected?(raw, name)
+  let names = Text.split(raw, ',')
+  for item in names
+    if Text.trim(item) == name
+      return true
+    end
+  end
+  return false
+end
+
+private fn scheduler_profile_line_value(stderr)
+  let lines = Text.split(stderr, "\n")
+  for line in lines
+    if Text.starts_with?(line, 'HEY_SCHEDULER_PROFILE ')
+      return Text.slice(line, len('HEY_SCHEDULER_PROFILE '), len(line) - len('HEY_SCHEDULER_PROFILE '))
+    end
+  end
+  return ''
+end
+
+private fn scheduler_output_int_value(stdout, name)
+  let prefix = name + '='
+  let lines = Text.split(stdout, "\n")
+  for line in lines
+    if Text.starts_with?(line, prefix)
+      return Text.parse_int(Text.slice(line, len(prefix), len(line) - len(prefix)))
+    end
+  end
+  return -1
+end
+
+private fn scheduler_profile_get(profile, name)
+  let value = get(profile, name)
+  if type(value) == 'integer'
+    return value
+  end
+  return 0
+end
+
+private fn scheduler_profile_build(path, output)
+  let built = Process.run_argv(['./bin/hey', 'build', path, '-o', output])
+  if !built.ok
+    fail 'scheduler profile build failed for ' + path + ': ' + built.stdout + built.stderr
+  end
+end
+
+private fn scheduler_profile_args(workload, workers)
+  if workload.name == 'actor'
+    return [workload.binary, '' + workload['items'], '' + workload.rounds]
+  end
+  if workload.name == 'stream'
+    return [workload.binary, '' + workers, '' + workload['items']]
+  end
+  return [workload.binary, '' + workers, '' + workload['items'], '' + workload.rounds]
+end
+
+private fn scheduler_profile_row_record(workload, workers, run_index, elapsed_ns, scheduler, profile)
+  return {
+    workload: workload.name, workers: workers, run: run_index, items: workload['items'],
+    elapsed_ns: elapsed_ns, processed: scheduler.processed, steals: scheduler.steals,
+    sleep_events: scheduler.sleep_events, wake_signals: scheduler.wake_signals,
+    registry_lock_wait_ns: scheduler_profile_get(profile, 'registry_lock_wait_ns'),
+    registry_lock_acquires: scheduler_profile_get(profile, 'registry_lock_acquires'),
+    registry_nodes_scanned: scheduler_profile_get(profile, 'registry_nodes_scanned'),
+    mailbox_lock_wait_ns: scheduler_profile_get(profile, 'mailbox_lock_wait_ns'),
+    mailbox_lock_acquires: scheduler_profile_get(profile, 'mailbox_lock_acquires'),
+    message_pool_lock_wait_ns: scheduler_profile_get(profile, 'message_pool_lock_wait_ns'),
+    message_pool_lock_acquires: scheduler_profile_get(profile, 'message_pool_lock_acquires'),
+    message_allocations: scheduler_profile_get(profile, 'message_allocations'),
+    message_reuses: scheduler_profile_get(profile, 'message_reuses'),
+    queue_lock_wait_ns: scheduler_profile_get(profile, 'queue_lock_wait_ns'),
+    queue_lock_acquires: scheduler_profile_get(profile, 'queue_lock_acquires'),
+    local_queue_pops: scheduler_profile_get(profile, 'local_queue_pops'),
+    steal_attempts: scheduler_profile_get(profile, 'steal_attempts'),
+    steal_lock_attempts: scheduler_profile_get(profile, 'steal_lock_attempts'),
+    steal_empty_skips: scheduler_profile_get(profile, 'steal_empty_skips'),
+    steal_successes: scheduler_profile_get(profile, 'steal_successes'),
+    steal_probe_rounds: scheduler_profile_get(profile, 'steal_probe_rounds'),
+    steal_full_sweeps: scheduler_profile_get(profile, 'steal_full_sweeps'),
+    park_events: scheduler_profile_get(profile, 'park_events'),
+    yield_events: scheduler_profile_get(profile, 'yield_events'),
+    actor_turns: scheduler_profile_get(profile, 'actor_turns'),
+    actor_turn_runtime_ns: scheduler_profile_get(profile, 'actor_turn_runtime_ns'),
+    value_clone_calls: scheduler_profile_get(profile, 'value_clone_calls'),
+    value_release_calls: scheduler_profile_get(profile, 'value_release_calls'),
+    deep_value_clones: scheduler_profile_get(profile, 'deep_value_clones'),
+    refcount_value_clones: scheduler_profile_get(profile, 'refcount_value_clones'),
+    scheduler_generation: scheduler.scheduler_generation,
+    injection_depth: scheduler.injection_depth,
+    injection_enqueued: scheduler.injection_enqueued,
+    injection_dequeued: scheduler.injection_dequeued,
+    running_workers: scheduler.running_workers,
+    spinning_workers: scheduler.spinning_workers,
+    parked_workers: scheduler.parked_workers,
+    max_spinning_workers: scheduler.max_spinning_workers,
+    steal_batches: scheduler_profile_get(profile, 'steal_batches'),
+    stolen_actors: scheduler_profile_get(profile, 'stolen_actors'),
+    injection_drains: scheduler_profile_get(profile, 'injection_drains'),
+    state_transitions: scheduler_profile_get(profile, 'state_transitions')
+  }
+end
+
+private fn scheduler_profile_row(workload, workers, run_index)
+  let argv = scheduler_profile_args(workload, workers)
+  let outcome = Process.run_env_argv({HEY_WORKERS: '' + workers, HEY_SCHEDULER_PROFILE: '1'}, argv)
+  if !outcome.ok
+    fail 'scheduler profile run failed for ' + workload.name + ' workers=' + workers + ' argv=' + join(argv, '|') + ': ' + outcome.stdout + outcome.stderr
+  end
+  let elapsed_ns = scheduler_output_int_value(outcome.stdout, 'elapsed_ns')
+  let raw_profile = scheduler_profile_line_value(outcome.stderr)
+  if elapsed_ns < 0 or raw_profile == ''
+    fail 'scheduler profile output was incomplete for ' + workload.name + ' workers=' + workers + ': ' + outcome.stdout + outcome.stderr
+  end
+  let scheduler = Json.decode(raw_profile)
+  return scheduler_profile_row_record(workload, workers, run_index, elapsed_ns, scheduler, scheduler.profile)
+end
+
+private fn scheduler_profile_tsv_header()
+  return join([
+    'workload', 'workers', 'run', 'items', 'elapsed_ns', 'processed', 'steals',
+    'sleep_events', 'wake_signals', 'registry_lock_wait_ns',
+    'registry_lock_acquires', 'registry_nodes_scanned', 'mailbox_lock_wait_ns',
+    'mailbox_lock_acquires', 'message_pool_lock_wait_ns',
+    'message_pool_lock_acquires', 'message_allocations', 'message_reuses',
+    'queue_lock_wait_ns', 'queue_lock_acquires', 'local_queue_pops',
+    'steal_attempts', 'steal_lock_attempts', 'steal_empty_skips',
+    'steal_successes', 'steal_probe_rounds', 'steal_full_sweeps',
+    'park_events', 'yield_events', 'actor_turns', 'actor_turn_runtime_ns',
+    'value_clone_calls', 'value_release_calls',
+    'deep_value_clones', 'refcount_value_clones', 'scheduler_generation',
+    'injection_depth', 'injection_enqueued', 'injection_dequeued',
+    'running_workers', 'spinning_workers', 'parked_workers',
+    'max_spinning_workers', 'steal_batches', 'stolen_actors',
+    'injection_drains', 'state_transitions'
+  ], "\t") + "\n"
+end
+
+private fn scheduler_profile_tsv_row(row)
+  return join([
+    row.workload, row.workers, row.run, row['items'], row.elapsed_ns,
+    row.processed, row.steals, row.sleep_events, row.wake_signals,
+    row.registry_lock_wait_ns, row.registry_lock_acquires,
+    row.registry_nodes_scanned, row.mailbox_lock_wait_ns,
+    row.mailbox_lock_acquires, row.message_pool_lock_wait_ns,
+    row.message_pool_lock_acquires, row.message_allocations,
+    row.message_reuses, row.queue_lock_wait_ns, row.queue_lock_acquires,
+    row.local_queue_pops, row.steal_attempts, row.steal_lock_attempts,
+    row.steal_empty_skips, row.steal_successes, row.steal_probe_rounds,
+    row.steal_full_sweeps, row.park_events, row.yield_events,
+    row.actor_turns, row.actor_turn_runtime_ns, row.value_clone_calls,
+    row.value_release_calls, row.deep_value_clones, row.refcount_value_clones,
+    row.scheduler_generation, row.injection_depth, row.injection_enqueued,
+    row.injection_dequeued, row.running_workers, row.spinning_workers,
+    row.parked_workers, row.max_spinning_workers, row.steal_batches,
+    row.stolen_actors, row.injection_drains, row.state_transitions
+  ], "\t") + "\n"
+end
+
+private fn scheduler_profile_median(values)
+  let sorted = Collections.sort_ints(values)
+  return sorted[div(len(sorted), 2)]
+end
+
+private fn scheduler_profile_run_suite(workloads, selected_workloads, max_workers, runs)
+  let matrix = scheduler_profile_tsv_header()
+  let summary = "workload\tworkers\truns\tmedian_elapsed_ns\titems_per_second\n"
+  for workload in workloads
+    if scheduler_profile_selected?(selected_workloads, workload.name)
+      let workers = 1
+      while workers <= max_workers
+        let elapsed_values = []
+        let run_index = 1
+        while run_index <= runs
+          let row = scheduler_profile_row(workload, workers, run_index)
+          set matrix = matrix + scheduler_profile_tsv_row(row)
+          set elapsed_values = push(elapsed_values, row.elapsed_ns)
+          says 'profile workload=' + workload.name + ' workers=' + workers + ' run=' + run_index + ' elapsed_ns=' + row.elapsed_ns
+          set run_index = run_index + 1
+        end
+        let median_ns = scheduler_profile_median(elapsed_values)
+        let items_per_second = 0
+        if median_ns > 0
+          set items_per_second = div(workload['items'] * 1000000000, median_ns)
+        end
+        set summary = summary + join([workload.name, workers, runs, median_ns, items_per_second], "\t") + "\n"
+        set workers = workers + 1
+      end
+    end
+  end
+  return {matrix: matrix, summary: summary}
+end
+
+program
+  let args = Cli.args()
+  let max_workers = Cli.flag_int(args, 'max-workers', cpu_count())
+  let runs = Cli.flag_int(args, 'runs', 3)
+  let out = Cli.flag(args, 'out', 'build/scheduler-profile')
+  let skip_build = Cli.flag?(args, 'skip-build')
+  let selected_workloads = Cli.flag(args, 'workloads', 'actor,worker,job,stream')
+  if max_workers > 16
+    set max_workers = 16
+  end
+  if max_workers < 1 or runs < 1
+    fail 'max-workers and runs must be positive'
+  end
+  if !skip_build
+    let _removed = Files.remove_tree(out)
+  end
+  let _ensured = Files.ensure_dir(out)
+  let workloads = [
+    {name: 'actor', source: 'test/fixtures/workloads/scheduler_actor_profile.hey', binary: out + '/actor', items: Cli.flag_int(args, 'actor-items', 10000), rounds: Cli.flag_int(args, 'rounds', 20)},
+    {name: 'worker', source: 'test/fixtures/workloads/scheduler_worker_profile.hey', binary: out + '/worker', items: Cli.flag_int(args, 'worker-items', 5000), rounds: Cli.flag_int(args, 'rounds', 20)},
+    {name: 'job', source: 'test/fixtures/workloads/scheduler_job_profile.hey', binary: out + '/job', items: Cli.flag_int(args, 'job-items', 2000), rounds: Cli.flag_int(args, 'rounds', 20)},
+    {name: 'stream', source: 'test/fixtures/workloads/scheduler_stream_profile.hey', binary: out + '/stream', items: Cli.flag_int(args, 'stream-items', 500), rounds: 20}
+  ]
+  if !skip_build
+    for workload in workloads
+      if scheduler_profile_selected?(selected_workloads, workload.name)
+        let _built = scheduler_profile_build(workload.source, workload.binary)
+      end
+    end
+  end
+  if skip_build
+    says 'built_by=prebuilt (--skip-build; expected bin/hey build)'
+  else
+    says 'built_by=bin/hey build'
+  end
+  let suite = scheduler_profile_run_suite(workloads, selected_workloads, max_workers, runs)
+  let matrix_loc = out + '/matrix.tsv'
+  let summary_loc = out + '/summary.tsv'
+  let _matrix_written = Files.write_text(matrix_loc, suite.matrix)
+  let _summary_written = Files.write_text(summary_loc, suite.summary)
+  says 'matrix=' + matrix_loc
+  says 'summary=' + summary_loc
+end

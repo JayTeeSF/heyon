@@ -1,0 +1,126 @@
+spec 'one brc scale harness usage'
+  expect stdout "usage: one-brc-scale DATA OUTPUT [CORES] [SINGLE_APP] [ACTORS_APP] [STOP_MS] [ROWS]\n"
+end
+
+# Runs the single-core and actor 1BRC programs over growing row counts and worker counts, checks that every
+# run prints the same result as the single-core run, and records the times. It measures; it does not compute.
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn scale_case(single_app, actors_app, path, workers, row_target, limit_rows, stop_ms, output_path)
+  let result_path = output_path + '.rows-' + row_target + '.workers-' + workers + '.txt'
+  let removed = Files.remove_tree(result_path)
+  let argv = [single_app, path, '' + limit_rows, result_path, '' + row_target]
+  if workers > 1
+    set argv = [actors_app, path, '' + workers, '' + limit_rows, result_path, '' + row_target]
+  end
+  let outcome = Process.run_argv_timeout(argv, stop_ms)
+  if outcome.timed_out
+    return {status: 'timeout', rows: 0, runtime_ms: stop_ms, stations: 0, text: ''}
+  end
+  if !outcome.ok or !Files.exists?(result_path)
+    return {status: 'child-failed', rows: 0, runtime_ms: 0, stations: 0, text: ''}
+  end
+  # The second line of the child's table is `implementation workers rows stations runtime_ms`.
+  let fields = Text.split(Text.lines(outcome.stdout)[1], "\t")
+  let text = Text.trim(Files.read_text(result_path))
+  let removed_after = Files.remove_tree(result_path)
+  return {
+    status: 'ok',
+    rows: Text.parse_int(fields[2]),
+    stations: Text.parse_int(fields[3]),
+    runtime_ms: Text.parse_int(fields[4]),
+    text: text,
+  }
+end
+
+fn scale_run(single_app, actors_app, path, first_rows, largest_rows, exact_rows, cores, stop_ms, output_path)
+  let header = "rows\tworkers\truntime_ms\tstations\tparity\tstatus\tspeedup_x1000\tefficiency_x1000"
+  let initialized = Files.write_text(output_path, header + "\n")
+  says header
+  let row_target = first_rows
+  let stopped = false
+  while row_target <= largest_rows and !stopped
+    let baseline_text = ''
+    let baseline_runtime_ms = 0
+    let workers = 1
+    while workers <= cores and !stopped
+      let limit_rows = row_target
+      if exact_rows > 0
+        set limit_rows = 0
+      end
+      let result = scale_case(single_app, actors_app, path, workers, row_target, limit_rows, stop_ms, output_path)
+      let status = result.status
+      let parity = true
+      if status == 'ok'
+        if workers == 1
+          set baseline_text = result.text
+          set baseline_runtime_ms = result.runtime_ms
+        else
+          set parity = result.text == baseline_text
+        end
+        if result.rows != row_target
+          set status = 'short-input'
+        end
+        if !parity
+          set status = 'parity-failed'
+        end
+      end
+      let speedup_x1000 = 0
+      let efficiency_x1000 = 0
+      if status == 'ok' and baseline_runtime_ms > 0 and result.runtime_ms > 0
+        set speedup_x1000 = div(baseline_runtime_ms * 1000, result.runtime_ms)
+        set efficiency_x1000 = div(speedup_x1000, workers)
+      end
+      let row = row_target + "\t" + workers + "\t" + result.runtime_ms + "\t" + result.stations + "\t" + parity + "\t" + status + "\t" + speedup_x1000 + "\t" + efficiency_x1000
+      let appended = Files.append_text(output_path, row + "\n")
+      says row
+      if status != 'ok'
+        set stopped = true
+      end
+      set workers = workers + 1
+    end
+    set row_target = row_target * 10
+  end
+  return stopped
+end
+
+program
+  let args = Cli.args()
+  if args.length < 2
+    says 'usage: one-brc-scale DATA OUTPUT [CORES] [SINGLE_APP] [ACTORS_APP] [STOP_MS] [ROWS]'
+  else
+    let path = args[0]
+    let output_path = args[1]
+    let cores = cpu_count()
+    let single_app = 'build/one-brc-honest/one-brc-single'
+    let actors_app = 'build/one-brc-honest/one-brc-actors'
+    let stop_ms = 300000
+    if args.length > 2
+      set cores = Text.parse_int(args[2])
+    end
+    if args.length > 3
+      set single_app = args[3]
+    end
+    if args.length > 4
+      set actors_app = args[4]
+    end
+    if args.length > 5
+      set stop_ms = Text.parse_int(args[5])
+    end
+    let first_rows = 1000
+    let largest_rows = 1000000000
+    let requested_rows = 0
+    if args.length > 6
+      set requested_rows = Text.parse_int(args[6])
+      if requested_rows > 0
+        set first_rows = requested_rows
+        set largest_rows = requested_rows
+      end
+    end
+    let stopped = scale_run(single_app, actors_app, path, first_rows, largest_rows, requested_rows, cores, stop_ms, output_path)
+    says 'summary=' + output_path
+  end
+end

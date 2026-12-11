@@ -1,0 +1,39 @@
+# An actor sends itself 0..199 in one handler, then answers each of those
+# with 1000 + n. Everything it sends itself arrives in the order sent, so the
+# values it receives must rise. The 200 queued messages are more than one
+# scheduler turn handles, so this fails if a turn's unprocessed messages are
+# put back behind mail that arrived during the turn.
+actor self_sender
+  state me = nil
+  state last = -1
+  state count = 0
+  state disorders = 0
+  receive msg
+  if me == nil
+    set me = msg
+    let i = 0
+    while i < 200
+      send me, i
+      set i = i + 1
+    end
+  else
+    if msg <= last
+      set disorders = disorders + 1
+    end
+    set last = msg
+    set count = count + 1
+    if msg < 1000
+      send me, 1000 + msg
+    end
+    if count == 400
+      says 'received ' + count + ' out of order ' + disorders
+      exit
+    end
+  end
+end
+
+program
+  let a = spawn self_sender
+  send a, a
+  join a
+end

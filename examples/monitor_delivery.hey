@@ -1,0 +1,28 @@
+spec 'monitor delivery'
+  expect stdout "monitoring\nexit\nexit\nworker\ntrue\n"
+end
+
+actor watcher
+  receive msg
+  says msg.event
+  says msg.reason
+  says msg.target_name
+  exit
+end
+
+actor worker
+  receive msg
+  exit
+end
+
+program
+  let watch = spawn watcher
+  let work = spawn worker
+  let mon = monitor_to(watch, work)
+  says monitor_info(mon).event
+  send work, 'go'
+  join work
+  join watch
+  let info = monitor_info(mon)
+  says info.delivered
+end

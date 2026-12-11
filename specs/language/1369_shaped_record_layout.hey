@@ -1,0 +1,45 @@
+spec 'a record literal stored by its compiled shape answers every record operation as an ordinary record'
+  expect stdout "{\"name\":\"ada\",\"age\":36,\"city\":\"SF\"}\n[\"name\",\"age\",\"city\"]\n[\"ada\",37,null]\ntrue\nfalse\n{\"name\":\"ada\",\"age\":36}\n{\"name\":\"bob\",\"age\":36}\n{\"name\":\"ada\",\"age\":36,\"zip\":94110}\n[[\"name\",\"ada\"],[\"age\",36]]\n{\"a\":1,\"b\":{\"c\":2,\"d\":null}}\n{\"name\":\"ada\",\"age\":36,\"city\":\"LA\",\"zip\":1}\ngot: {\"name\":\"ada\",\"age\":36}\n"
+end
+
+# Option C2: a record literal whose keys MIR proved distinct bare names is built as a SHAPED record -- the
+# compiled key array plus the values alone. It must behave exactly like an ordinary record: a new key turns
+# it into one in place, an existing key is overwritten in place, a shared copy is never changed through
+# another holder, and reads (has?, keys, values, entries, to_json, a thread handoff) never change it.
+fn person(name, age)
+  return {name: name, age: age}
+end
+
+fn with_city(r)
+  return put(r, 'city', 'SF')
+end
+
+actor printer()
+  receive msg
+  says 'got: ' + to_json(msg)
+  exit
+end
+
+program
+  let p = person('ada', 36)
+  says to_json(with_city(p))
+  says to_json(keys(with_city(p)))
+  let q = put(put(with_city(p), 'age', 37), 'city', nil)
+  says to_json(values(q))
+  says has?(p, 'age')
+  says has?(p, 'city')
+  # p was lent above and must be unchanged.
+  says to_json(p)
+  # A shared copy: writing through one holder never shows through the other.
+  let shared = p
+  let renamed = put(shared, 'name', 'bob')
+  says to_json(renamed)
+  let zipped = put(p, 'zip', 94110)
+  says to_json(zipped)
+  says to_json(entries(p))
+  says to_json({a: 1, b: {c: 2, d: nil}})
+  says to_json(merge(with_city(p), {city: 'LA', zip: 1}))
+  let out = spawn printer()
+  send out, p
+  join out
+end

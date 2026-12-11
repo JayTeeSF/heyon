@@ -1,0 +1,40 @@
+spec 'LLVM lowers files read_text and Linux vendor uses the current pointer mode'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Build one program through the structured route (HIR -> MIR -> HeyLlvm -> bin/hey link-ll); returns the app path, or '' on refusal.
+fn build_app(source, stem)
+  let pipeline = 'build/hey-selfc-pipeline-product'
+  let steps = [[pipeline, 'compile-llvm', source, stem + '.ll'],
+    ['./bin/hey', 'link-ll', stem + '.ll', '-o', stem]]
+  for step in steps
+    let ran = Process.run_argv(step)
+    if !ran.ok
+      return ''
+    end
+  end
+  return stem
+end
+
+program
+  let source = 'test/fixtures/compiler/boxed_file_read_arguments.hey'
+  let work = 'build/llvm-files-read-text'
+  let prepared = Files.ensure_dir(work)
+  let app = build_app(source, work + '/read')
+  let compiled = {ok: false, stdout: ''}
+  if app != ''
+    set compiled = Process.run_argv([app])
+  end
+  let interpreted = Process.run_argv(['./bin/hey', source])
+  # The product link owner (hey-toolchain link-ll) selects the pointer mode; runtime/heyc.c's copy went with stage 0.
+  let toolchain = Files.read_text('tools/hey_toolchain_core.hey')
+  let vendor = Files.read_text('stdlib/Vendor.hey')
+  says prepared.ok and app != '' and compiled.ok
+  says compiled.stdout == interpreted.stdout and compiled.stdout != ''
+  says Text.contains?(toolchain, 'if tc_needs_legacy_pointers?(clang)') and Text.contains?(toolchain, "'-mllvm'") and Text.contains?(toolchain, "'-opaque-pointers'")
+  says !Text.contains?(vendor, 'HEY_LLVM_POINTER_MODE=legacy')
+end

@@ -1,0 +1,21 @@
+spec 'docs site generator renders current documentation layouts'
+  expect stdout "true\n2\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Process'
+
+program
+  let src = 'build/docs-jobs-src'
+  let out = 'build/docs-jobs-site'
+  let made = Process.run_argv(['mkdir', '-p', 'build/docs-jobs-src/docs'])
+  write src + '/docs/README.md', "# Hey docs\n\n[Quick start](developers/00-quick-start.md)\n"
+  write src + '/docs/developers/00-quick-start.md', "# Quick start\n"
+  let result = Docs.generate(['--source', src, '--out', out, '--theme', 'plain', '--no-cdn', '--jobs', '2'])
+  let value = result['value']
+  let html = read(out + '/docs__index_doc.html')
+  says result['ok']
+  says value['jobs']
+  says len(value['written']) >= 2
+  says find(html, '<a href="docs__developers__00-quick-start.html">Quick start</a>') >= 0
+end

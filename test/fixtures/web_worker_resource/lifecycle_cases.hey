@@ -1,0 +1,157 @@
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+module ResourceCases
+  fn open()
+    says 'open succeeded'
+    return Result.ok({name: 'resource sentinel'})
+  end
+
+  fn close(resource)
+    says 'close ' + resource.name
+    return Result.ok(nil)
+  end
+
+  fn refuse()
+    says 'open refused'
+    return Result.error('intentional open failure')
+  end
+
+  fn refuse_close(resource)
+    says 'close refused ' + resource.name
+    return Result.error('intentional close failure')
+  end
+
+  fn abort_open()
+    says 'open aborted'
+    fail 'intentional open runtime error'
+  end
+
+  fn abort_close(resource)
+    says 'close aborted ' + resource.name
+    fail 'intentional close runtime error'
+  end
+
+  fn resource(request)
+    let value = get(request, 'worker_resource')
+    if value == nil
+      if has?(request, 'worker_resource')
+        return Web.text('nil resource')
+      end
+      return Web.text('missing resource')
+    end
+    return Web.text(value.name)
+  end
+
+  fn abort(request)
+    fail 'intentional request failure'
+  end
+end
+
+fn truth(value)
+  if value
+    return 'true'
+  end
+  return 'false'
+end
+
+fn read_response(connection)
+  let response = ''
+  let reading = true
+  while reading
+    let chunk = Net.read_some_timeout(connection, 4096, 3000)
+    if chunk['ok'] && chunk['value']['bytes'] > 0
+      set response = response + chunk['value']['data']
+    else
+      set reading = false
+    end
+  end
+  let stopped = Net.close_fd(connection)
+  return response
+end
+
+fn connect(listener)
+  let connected = Net.connect_loopback(listener)
+  return connected['value']
+end
+
+fn request_once(listener, path)
+  let connection = connect(listener)
+  let written = Net.write_all_timeout(connection, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\n\r\n", 3000)
+  return read_response(connection)
+end
+
+actor capped_client(listener)
+  receive attempts
+    # The first connection stays incomplete until any over-cap peer has been refused.
+    let first = connect(listener)
+    let started = Net.write_all(first, "GET /resource HTTP/1.1\r\nhost: hey.test\r\n")
+    let overflow = read_response(connect(listener))
+    says 'at cap ' + truth(find(overflow, 'HTTP/1.1 503') == 0)
+    let finished = Net.write_all(first, "\r\n")
+    let admitted = read_response(first)
+    says 'admitted with resource ' + truth(find(admitted, 'HTTP/1.1 200') == 0 && find(admitted, 'resource sentinel') >= 0)
+
+    # EOF can arrive just before the owner parks again. Bounded attempts allow that
+    # admission race without requiring a fixed delay between successful requests.
+    let failure_seen = false
+    let recovered = false
+    let attempt = 0
+    while attempt < attempts
+      if !failure_seen
+        let response = request_once(listener, '/abort')
+        set failure_seen = find(response, 'HTTP/1.1 500') == 0 && find(response, 'server_error') >= 0
+      else
+        let response = request_once(listener, '/resource')
+        if find(response, 'HTTP/1.1 200') == 0 && find(response, 'resource sentinel') >= 0
+          set recovered = true
+        end
+      end
+      set attempt = attempt + 1
+    end
+    says 'request failure contained ' + truth(failure_seen && recovered)
+    exit
+end
+
+actor single_client(listener)
+  receive label
+    let response = request_once(listener, '/resource')
+    says label + ' ' + truth(find(response, 'HTTP/1.1 200') == 0) + ' ' + truth(find(response, 'HTTP/1.1 503') == 0) + ' ' + truth(find(response, 'resource sentinel') >= 0) + ' ' + truth(find(response, 'missing resource') >= 0)
+    exit
+end
+
+fn serve_one(routes, label, hooks, completed, failed)
+  let listener = Result.value(Net.listen_loopback())
+  let client = spawn single_client(listener)
+  send client, label
+  let options = {listener: listener, workers: 1, max_requests: 1}
+  if hooks != nil
+    set options = put(put(options, 'max_connections', 1), 'worker_resource', hooks)
+  end
+  let served = Web.serve(routes, options)
+  let descriptor = Result.value(served)
+  says label + ' serve returned ' + truth(descriptor['completed'] == completed && descriptor['failed'] == failed)
+  join client
+end
+
+program
+  let routes = Web.routes([Web.get('/resource', ResourceCases.resource), Web.get('/abort', ResourceCases.abort)])
+  let hooks = {open: ResourceCases.open, close: ResourceCases.close}
+  let invalid = Web.serve(routes, {max_requests: 0, worker_resource: hooks})
+  says 'invalid cap ' + Result.code(invalid)
+
+  let listener = Result.value(Net.listen_loopback())
+  let client = spawn capped_client(listener)
+  send client, 8
+  let served = Web.serve(routes, {listener: listener, workers: 1, max_connections: 1, max_requests: 10, worker_resource: hooks})
+  let descriptor = Result.value(served)
+  says 'capped serve returned ' + truth(descriptor['accepted'] == 10 && descriptor['conn_peak'] == 1 && descriptor['conn_rejected'] >= 1 && descriptor['completed'] >= 3)
+  join client
+
+  serve_one(routes, 'failed open', {open: ResourceCases.refuse, close: ResourceCases.close}, 0, 1)
+  serve_one(routes, 'failed close', {open: ResourceCases.open, close: ResourceCases.refuse_close}, 1, 1)
+  serve_one(routes, 'aborted open', {open: ResourceCases.abort_open, close: ResourceCases.close}, 0, 1)
+  serve_one(routes, 'aborted close', {open: ResourceCases.open, close: ResourceCases.abort_close}, 1, 1)
+  serve_one(routes, 'no hooks', nil, 1, 0)
+end

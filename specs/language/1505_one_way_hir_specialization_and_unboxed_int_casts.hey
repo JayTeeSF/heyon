@@ -1,0 +1,117 @@
+# One-way HIR -> MIR #TypeTuple specialization, unboxed Int/Float/Bool/String casts,
+# zero-box nil comparisons, and zero-clone Perceus global box retain (Fixes 1, 3, 4, 5).
+
+spec "polymorphic functions specialize in HIR without boxing and casts/nil/globals preserve value semantics"
+  expect stdout "poly=2450:312.5:50\nparse=300:1250:1250\ndyn_parse=7:36:255:true:false:false:2.5:42:2.5:true:hi\nbig=9223372036854775808:-9223372036854775809:9223372036854775808:9223372036854775808:9223372036854775808\nnil_cmp=50:50\nglobal_load=1550:2\n"
+end
+
+let g_shared_doc = {base: 1, nums: [10, 20]}
+
+fn square(x)
+  return x * x
+end
+
+fn parse_and_sum(raw)
+  return square(raw.to_i) + square(Int(raw))
+end
+
+fn parse_and_bump(raw)
+  let base = raw.to_i
+  return {bumped: base + 1, sq_method: square(raw.to_i), sq_cast: square(Int(raw))}
+end
+
+fn opaque_dyn(v, keep)
+  if keep
+    return v
+  end
+  return {fallback: true}
+end
+
+private fn check_poly_specialization()
+  let _r = reset_allocations()
+  let i = 0
+  let isum = 0
+  let fsum = 0.0
+  while i < 50
+    set isum = isum + square(7)
+    set fsum = fsum + square(2.5)
+    set i = i + 1
+  end
+  let trans = String(parse_and_sum('5'))
+  let _unused_dyn = parse_and_sum(opaque_dyn('6', true))
+  says "poly=#{isum}:#{fsum}:#{trans}"
+end
+
+private fn check_unboxed_string_casts()
+  let raw = '5'
+  let i = 0
+  let bsum = 0
+  let msum = 0
+  let csum = 0
+  while i < 50
+    set bsum = bsum + (raw.to_i + 1)
+    set msum = msum + square(raw.to_i)
+    set csum = csum + square(Int(raw))
+    set i = i + 1
+  end
+  says "parse=#{bsum}:#{msum}:#{csum}"
+end
+
+private fn check_dyn_and_bigint_casts()
+  let dyn_six = opaque_dyn('6', true)
+  let parsed = parse_and_bump(dyn_six)
+  let hex_v = Int('ff', 16)
+  let b_zero = Bool(0)
+  let b_false = Bool(false)
+  let b_nil = Bool(nil)
+  let f_val = Float('2.5')
+  let s_casts = "#{String(42)}:#{String(2.5)}:#{String(true)}:#{String('hi')}"
+  says "dyn_parse=#{parsed.bumped}:#{parsed.sq_cast}:#{hex_v}:#{b_zero}:#{b_false}:#{b_nil}:#{f_val}:#{s_casts}"
+  let big_pos = Int('9223372036854775808')
+  let big_neg = '-9223372036854775809'.to_i
+  let big_s = '922337203685477580' + '8'
+  let dyn_big_s = opaque_dyn(big_s, true)
+  says "big=#{big_pos}:#{big_neg}:#{Int(big_s)}:#{big_s.to_i}:#{String(Int(dyn_big_s))}"
+end
+
+private fn check_zero_box_nil_comparisons()
+  let dyn_nil = opaque_dyn(nil, true)
+  let dyn_int = opaque_dyn(42, true)
+  let s = 'abc'
+  let i = 0
+  let hits = 0
+  let misses = 0
+  while i < 50
+    if dyn_nil == nil and nil == nil and s != nil
+      set hits = hits + 1
+    end
+    if dyn_int != nil and !(dyn_int == nil) and !(7 == nil)
+      set misses = misses + 1
+    end
+    set i = i + 1
+  end
+  says "nil_cmp=#{hits}:#{misses}"
+end
+
+private fn check_zero_clone_global_loads()
+  let i = 0
+  let total = 0
+  while i < 50
+    let doc = g_shared_doc
+    set total = total + doc.base + doc.nums[0] + doc.nums[1]
+    set i = i + 1
+  end
+  let copy_doc = {...g_shared_doc, extra: 99}
+  let orig_keys = keys(g_shared_doc).count
+  if copy_doc.extra == 99
+    says "global_load=#{total}:#{orig_keys}"
+  end
+end
+
+program
+  check_poly_specialization()
+  check_unboxed_string_casts()
+  check_dyn_and_bigint_casts()
+  check_zero_box_nil_comparisons()
+  check_zero_clone_global_loads()
+end

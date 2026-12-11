@@ -1,0 +1,34 @@
+spec 'television and party product behavior remains package owned'
+  expect stdout "PASS: Hey keeps television and party porcelain in third-party packages\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let dispatcher = Files.read_text('runtime/hey_cli_driver.c')
+  let mobile = Files.read_text('bin/subcmds/hey-mobile')
+  let guide = Files.read_text('docs/developers/television-and-party-packages.md')
+  for path in [
+    'bin/subcmds/hey-party',
+    'bin/subcmds/hey-television',
+    'bin/subcmds/hey-tvos-native-app',
+    'bin/subcmds/hey-android-tv-app'
+  ]
+    if Files.exists?(path)
+      fail 'package porcelain leaked into core: ' + path
+    end
+  end
+  if Text.contains?(dispatcher, 'party|party-room') or Text.contains?(dispatcher, 'television|tv|tvos')
+    fail 'product commands remain built into core dispatcher'
+  end
+  if Text.contains?(mobile, 'hey-tvos')
+    fail 'mobile porcelain still embeds the tvOS package adapter'
+  end
+  for marker in ['`hey_tv`', '`hey_ios_tv`', '`hey_android_tv`', '`hey_party`', 'lock-bound command']
+    if !Text.contains?(guide, marker)
+      fail 'television package guide marker missing: ' + marker
+    end
+  end
+  says 'PASS: Hey keeps television and party porcelain in third-party packages'
+end

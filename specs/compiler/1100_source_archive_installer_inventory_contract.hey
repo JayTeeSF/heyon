@@ -1,0 +1,33 @@
+spec 'source handoff archives retain the root installer and validate before publication'
+  expect stdout "PASS: source archive retains and validates install.sh\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let builder = Files.read_text('tools/hey_source_archive.hey')
+  let helper = Files.read_text('tools/hey_zip_source.hey')
+  let regression = Files.read_text('test/regression_source_archive_installer_inventory.sh')
+
+  if !Text.contains?(builder, "'README.md', 'install.sh', 'VERIFY-HEY-RELEASE.sh'")
+    fail 'source archive builder omits root install.sh'
+  end
+  if !Text.contains?(helper, "'source archive validation'")
+    fail 'hey-zip-source publishes without validating final archive bytes'
+  end
+  if !Text.contains?(helper, "output + '.validation'")
+    fail 'source archive validation does not use an isolated extraction directory'
+  end
+  if !Text.contains?(helper, 'HEY_STDLIB_PATH: Files.join(root')
+    fail 'source archive subprocesses can inherit another checkout stdlib'
+  end
+  if !Text.contains?(helper, 'HEY_RUNTIME_OBJECT_CACHE_DIR: Files.join(source_cache')
+    fail 'source archive subprocesses can inherit another checkout cache'
+  end
+  if !Text.contains?(regression, "grep -Fx 'install.sh'")
+    fail 'focused archive regression does not assert install.sh inventory'
+  end
+
+  says 'PASS: source archive retains and validates install.sh'
+end

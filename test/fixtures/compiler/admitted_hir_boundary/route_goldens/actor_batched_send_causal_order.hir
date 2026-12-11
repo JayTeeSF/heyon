@@ -1,0 +1,80 @@
+hey-hir 0.1
+unit application
+source-sha256 56ac227a509661ab0f14e83f440e71b8930141f88db088d56e20ff9e1fe5f343
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+actor recorder() @a0.0
+  actor.state seen:Int = 0
+  actor.state late:Int = 0
+  actor.state relayed:Int = 0
+  actor.receive msg
+  if Bool @cmp:Value:String msg == "relay"
+    if Bool @cmp:Int:Int relayed == 0 and @cmp:Int:Int seen < 200
+      store late:Int = late + 1
+    end
+    if Bool @cmp:Int:Int relayed == 1 and @cmp:Int:Int seen != 400
+      store late:Int = late + 1
+    end
+    store relayed:Int = relayed + 1
+    if Bool @cmp:Int:Int relayed == 2
+      say String "seen " + seen + " relayed " + relayed + " late " + late
+      actor.exit
+    end
+  else
+    store seen:Int = seen + 1
+  end
+end
+actor relay() @a0.55
+  actor.state sink:Value = nil
+  actor.state sent:Int = 0
+  actor.receive msg
+  if Bool @cmp:Value:Nil sink == nil
+    store sink:Value = msg
+  else
+    call @r390850138 send(sink, "relay")
+    store sent:Int = sent + 1
+    if Bool @cmp:Int:Int sent == 2
+      actor.exit
+    end
+  end
+end
+actor writer() @a0.78
+  actor.state sink:Value = nil
+  actor.state r:Value = nil
+  actor.receive msg
+  if Bool @cmp:Value:Nil sink == nil
+    store sink:Value = msg
+  else
+    if Bool @cmp:Value:Nil r == nil
+      store r:Value = msg
+    else
+      local b1 i:Int = 0
+      while Bool @cmp:Int:Int i < 200
+        call @r390850138 send(sink, i)
+        store i:Int = i + 1
+      end
+      call @r390850138 send(r, "go")
+      store i:Int = 0
+      while Bool @cmp:Int:Int i < 200
+        call @r390850138 send(sink, i)
+        store i:Int = i + 1
+      end
+      call @r390850138 send(r, "go")
+      actor.exit
+    end
+  end
+end
+entry main() -> Int
+  local b2 sink:Actor = spawn actorref @a0.0 recorder
+  local b3 r:Actor = spawn actorref @a0.55 relay
+  call @r390850138 send(r, sink)
+  local b4 w:Actor = spawn actorref @a0.78 writer
+  call @r390850138 send(w, sink)
+  call @r390850138 send(w, r)
+  call @r390850138 send(w, "start")
+  actor.join sink
+  actor.join w
+  actor.join r
+  say String "done"
+end

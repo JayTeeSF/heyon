@@ -1,0 +1,55 @@
+# ★ THIS GOLDEN MOVED, 2026-09-02, run 20260902T062131Z-28204-module-member-wins-at-call-site. ★
+#
+# THE REFUSAL BELOW IS GONE. `A.includes?(roles, r)` now reaches module A's own member, this program builds,
+# and it prints `yes`. The build also now says, at resolution:
+#
+#   hey: resolution: A.includes?(...) resolves to module A's own member `includes?`, which shadows the
+#   builtin receiver protocol Collections.includes?. THE MODULE MEMBER WINS at this call site.
+#
+# The text below is kept EXACTLY as it was, because it is the accurate record of what this program did
+# before the repair and of how the defect presented. It is no longer a negative control for a refusal; it is
+# now a witness that the refusal was a SYMPTOM. Its owning task (backends-have-disjoint-coverage) decides
+# whether it keeps this file, retargets it, or retires it -- this note does not make that decision, and the
+# file was NOT rewritten to match the new behaviour.
+#
+# ── the original text, unchanged ───────────────────────────────────────────────────────────────────────────
+# NEGATIVE CONTROL for the module-as-value family, owned by backends-have-disjoint-coverage.
+#
+# `A.includes?(roles, r)` is a call to module A's OWN member, defined three lines above.
+# The frontend still lowers it as `Collections.includes?(A, roles, r)` -- the receiver module
+# passed as a first-class first argument -- and the LLVM backend cannot evaluate a module as
+# a value:
+#   cannot lower: expression `A` [... ir=if Collections.includes?(A, roles, r)]
+#
+# Read the diagnostic with suspicion: it names `A`, but the whole statement is quoted in the
+# `ir=` field. The unsupported subterm really is the bare module name.
+#
+# sample_app hits this four times: Auth.includes?, DPGraph.includes?, and Text.index_of twice --
+# the last one a genuine stdlib member, so this is not confined to user modules.
+module A
+  fn includes?(arr, x)
+    for e in arr
+      if e == x
+        return true
+      end
+    end
+    return false
+  end
+
+  fn go(roles)
+    for r in roles
+      if A.includes?(roles, r)
+        return true
+      end
+    end
+    return false
+  end
+end
+
+program
+  if A.go(['a'])
+    says 'yes'
+  else
+    says 'no'
+  end
+end

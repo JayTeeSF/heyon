@@ -1,0 +1,80 @@
+spec 'sleeping actor turns keep waking while a turn on the same worker thread blocks in a join'
+  expect stdout "reports 40 total 20380\ndone\n"
+end
+
+# Turns that sleep share workers with turns that block in a join. A blocking
+# turn gives its worker slot away while sleeping turns are parked on the same
+# thread; those must still wake, finish without the slot, and report.
+actor sleeper
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    sleep 30
+    send sink, msg
+    exit
+  end
+end
+
+actor slow
+  receive msg
+  sleep 10
+  exit
+end
+
+actor joiner
+  state sink = nil
+  state child = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    if child == nil
+      set child = msg
+    else
+      send child, 1
+      join child
+      send sink, 1000 + msg
+      exit
+    end
+  end
+end
+
+actor collector
+  state count = 0
+  state total = 0
+  receive msg
+  set count = count + 1
+  set total = total + msg
+  if count == 40
+    says 'reports ' + count + ' total ' + total
+    exit
+  end
+end
+
+program
+  let sink = spawn collector
+  let all = []
+  let i = 0
+  while i < 20
+    let a = spawn sleeper
+    send a, sink
+    send a, i
+    set all = push(all, a)
+    let s = spawn slow
+    let b = spawn joiner
+    send b, sink
+    send b, s
+    send b, i
+    set all = push(all, b)
+    set i = i + 1
+  end
+  join sink
+  set i = 0
+  while i < 40
+    join all[i]
+    set i = i + 1
+  end
+  says 'done'
+end

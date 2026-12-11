@@ -1,0 +1,98 @@
+import 'stdlib:Env'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+# Worker resource hooks bound to one shared record: every serving worker opens and closes through them, and idle
+# workers retire and reopen, so the record must stay intact for the whole serve.
+module BoundResource
+  fn open(spec)
+    if spec.name == 'reader' && len(spec.tables) == 2
+      return Result.ok({table: spec.tables[0]})
+    end
+    return Result.error('spec_lost')
+  end
+
+  fn close(spec, resource)
+    if spec.name == 'reader'
+      return Result.ok(nil)
+    end
+    return Result.error('spec_lost')
+  end
+
+  fn page(request)
+    let resource = get(request, 'worker_resource')
+    return Web.text('table ' + resource.table)
+  end
+end
+
+fn fetch(listener, path)
+  let fd = Result.value(Net.connect_loopback(listener))
+  let wrote = Result.value(Net.write_all_timeout(fd, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n", 3000))
+  let response = ''
+  let reading = true
+  while reading
+    let chunk = Net.read_some_timeout(fd, 4096, 3000)
+    if chunk['ok'] && chunk['value']['bytes'] > 0
+      set response = response + chunk['value']['data']
+    else
+      set reading = false
+    end
+  end
+  let closed = Net.close_fd(fd)
+  return response
+end
+
+actor resource_client(listener, rounds, per_round)
+  receive ignored
+    let good = 0
+    let r = 0
+    while r < rounds
+      let i = 0
+      while i < per_round
+        if find(fetch(listener, '/page'), 'table items') >= 0
+          set good = good + 1
+        end
+        set i = i + 1
+      end
+      # Let idle workers retire so the next round reopens resources through the bound hooks.
+      sleep 300
+      set r = r + 1
+    end
+    says 'client good ' + to_s(good)
+    exit
+end
+
+program
+  let spec = {name: 'reader', tables: ['items', 'tags']}
+  let routes = Web.stack([Web.recover_errors()], Web.routes([Web.get('/page', BoundResource.page)]))
+  let listener = Result.value(Net.listen_loopback())
+  let rounds = 4
+  let per_round = 3
+  let clients = 16
+  let total = clients * rounds * per_round
+  let spawned = []
+  let c = 0
+  while c < clients
+    let client = spawn resource_client(listener, rounds, per_round)
+    send client, 1
+    set spawned = push(spawned, client)
+    set c = c + 1
+  end
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: Env.default('HEY_WEB_BOUND_RESOURCE_BACKEND', 'auto'),
+    workers: 1,
+    handler_workers: 8,
+    max_connections: 128,
+    max_requests: total,
+    read_timeout_ms: 3000,
+    worker_resource: {open: bind(BoundResource.open, spec), close: bind(BoundResource.close, spec)}
+  }))
+  if served['accepted'] == total && served['completed'] == total && served['failed'] == 0
+    says 'bound resource serve drained'
+  end
+  for client in spawned
+    join client
+  end
+end

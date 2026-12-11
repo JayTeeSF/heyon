@@ -1,0 +1,31 @@
+spec 'generated native extensions execute through all maintained compiler lanes'
+  expect stdout "PASS: native FFI loader product contract\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let run = Process.run_argv(['test/regression_native_ffi_loader.sh'])
+  if !run.ok
+    fail 'native FFI loader regression failed: ' + run.stdout + run.stderr
+  end
+  for marker in [
+    'abi=2',
+    'interpreter=42',
+    'llvm=42',
+    'stage0=retired',
+    'blocking_guarded=true',
+    'close_guarded=true',
+    'descriptor_guarded=true'
+  ]
+    if !Text.contains?(run.stdout, marker)
+      fail 'native loader receipt omitted ' + marker
+    end
+  end
+  # stage0 lane retired: stage 0 deleted. A native-C lane in the receipt means the retired stage 0 still ran.
+  if Text.contains?(run.stdout, 'native_c=')
+    fail 'native loader receipt still reports the retired native-C lane'
+  end
+  says 'PASS: native FFI loader product contract'
+end

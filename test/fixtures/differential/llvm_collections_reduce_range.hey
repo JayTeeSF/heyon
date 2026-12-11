@@ -1,0 +1,53 @@
+# Collections.reduce / reduce_until over a half-open range in the Hey-owned emitter: the range arm and the reduce arms only work together, since every range here is a reduce's items operand.
+import 'stdlib:Ranges'
+import 'stdlib:Collections'
+
+fn sum_step(state, i)
+  return {total: state.total + i}
+end
+
+fn scan_step(state, i)
+  if state.stop > 0
+    return state
+  end
+  if i >= 4
+    return {seen: state.seen, stop: 1}
+  end
+  return {seen: state.seen + 1, stop: 0}
+end
+
+# The trailing `?` is load-bearing: the callable-reference predicate used to reject `?`/`!` names, failing reduce_until closed on its fourth operand.
+fn scan_is_finished?(state)
+  return state.stop > 0
+end
+
+# Forward-reference control: `later_step` is defined below, so this row only resolves while pass 1 is seeded from the unit-wide signature pre-scan.
+fn fold_forward(limit)
+  return Collections.reduce(Ranges.until(0, limit), {doubled: 0}, later_step)
+end
+
+fn later_step(state, i)
+  return {doubled: state.doubled + i + i}
+end
+
+program
+  let n = 5
+  let acc = Collections.reduce(Ranges.until(0, n), {total: 0}, sum_step)
+  says acc.total
+
+  let scanned = Collections.reduce_until(
+    Ranges.until(0, n + 3),
+    {seen: 0, stop: 0},
+    scan_step,
+    scan_is_finished?
+  )
+  says scanned.seen
+
+  let forward = fold_forward(4)
+  says forward.doubled
+
+  # Non-range control: keeps the 3-argument reduce watched independently of the range operand.
+  let items = [10, 20, 30]
+  let listed = Collections.reduce(items, {total: 0}, sum_step)
+  says listed.total
+end

@@ -1,0 +1,57 @@
+# All three bool-consuming positions of an i64-returning Text facade in one golden; keep args str-typed (the interpreter rejects a boxed first arg).
+import 'stdlib:Text'
+
+program
+  let haystack = 'hello world'
+
+  # Condition position emits `call i64` + `icmp ne i64 ..., 0`; the concat arg forces the recursive str evaluator, not the bare-local fast path.
+  if Text.contains?(haystack, 'wor')
+    says 'bare'
+  end
+  if !Text.contains?(haystack, 'zzz')
+    says 'negated'
+  end
+  if Text.contains?(haystack, 'hello') and Text.contains?(haystack, 'world')
+    says 'and'
+  end
+  if Text.contains?(haystack, 'lo w') or Text.contains?(haystack, 'zzz')
+    says 'or'
+  end
+  if Text.contains?('hello world', 'wor')
+    says 'literal-args'
+  end
+  let needle = 'wor'
+  if Text.contains?(haystack, needle + 'l')
+    says 'concat-arg'
+  end
+  if Text.starts_with?(haystack, 'hell')
+    says 'prefix'
+  end
+
+  # A while head is the same leaf; the and-combinator reserves its own labels and calls back per leaf.
+  let spins = 0
+  while Text.contains?(haystack, 'wor') and spins < 2
+    set spins = spins + 1
+  end
+  says spins
+
+  # says <facade> passes the RAW i64 to says_bool: no icmp, no zext.
+  says Text.contains?(haystack, 'wor')
+  says Text.contains?(haystack, 'zzz')
+  says Text.starts_with?(haystack, 'hel')
+  says Text.starts_with?(haystack, 'zzz')
+
+  # let <b> = <facade> stores the RAW i64 into the i64 slot: no icmp, no zext (the starts_with? lines pin that regression).
+  let hit = Text.contains?(haystack, 'wor')
+  let miss = Text.contains?(haystack, 'zzz')
+  let prefixed = Text.starts_with?(haystack, 'hel')
+  if hit
+    says 'let-hit'
+  end
+  if !miss
+    says 'let-miss'
+  end
+  if prefixed
+    says 'let-prefix'
+  end
+end

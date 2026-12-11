@@ -1,0 +1,50 @@
+spec 'web dispatch carries a bound handler environment, not just the name'
+  expect stdout "callable\n200\npool=RENDERS path=/build\n200\nplain /plain\n200\nmw=v2 path=/mw\n"
+end
+
+# Route dispatch must carry the whole callable, not hey_callable_name, which discards a bound environment; hey_callable_bind's owned environment array is built clone-then-append so it stays a DAG, and binding happens once per route at boot.
+
+import 'stdlib:Web'
+
+module Bound
+  # The captured value fills the LEADING parameter and the request the last, as a bound callable does when invoked directly.
+  fn handler(pool, request)
+    return Web.text('pool=' + pool + ' path=' + Web.path(request))
+  end
+
+  fn plain(request)
+    return Web.text('plain ' + Web.path(request))
+  end
+
+  fn tagged(version, request)
+    return {...request, tag: version}
+  end
+
+  fn show_tag(request)
+    return Web.text('mw=' + request.tag + ' path=' + Web.path(request))
+  end
+end
+
+program
+  let bound = bind(Bound.handler, 'RENDERS')
+  says type(bound)
+
+  # 1. a bound handler reaches its captured value
+  let a = Web.dispatch(Web.routes([Web.get('/build', bound)]),
+                       {method: 'GET', path: '/build', headers: {}, body: ''})
+  says a.status
+  says a.body
+
+  # 2. an UNBOUND handler still dispatches by name, unchanged
+  let b = Web.dispatch(Web.routes([Web.get('/plain', Bound.plain)]),
+                       {method: 'GET', path: '/plain', headers: {}, body: ''})
+  says b.status
+  says b.body
+
+  # 3. middleware carries an environment too: it took the same lossy name path.
+  let mw = Web.middleware('tagged', bind(Bound.tagged, 'v2'))
+  let c = Web.dispatch(Web.stack([mw], Web.routes([Web.get('/mw', Bound.show_tag)])),
+                       {method: 'GET', path: '/mw', headers: {}, body: ''})
+  says c.status
+  says c.body
+end

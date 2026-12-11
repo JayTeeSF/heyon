@@ -1,0 +1,23 @@
+spec "causal Transformer attention and feed-forward block preserve shape"
+  expect stdout "{\"rows\":3,\"columns\":3}\ntrue\ntrue\n{\"rows\":3,\"columns\":2}\ntrue\n6\n"
+end
+
+import 'stdlib:Matrix'
+import 'stdlib:Transformer'
+
+program
+  let tokens = Matrix.from_rows([
+    [1.0, 0.0],
+    [0.0, 1.0],
+    [1.0, 1.0]
+  ])
+  let block = Transformer.new(2, 3, 0.05)
+  let weights = Transformer.attention_weights(tokens, block, true)
+  let output = Transformer.block(tokens, block, true)
+  says Matrix.shape(weights).to_json
+  says Matrix.at(weights, 0, 1, -1.0) == 0.0
+  says Matrix.at(weights, 0, 2, -1.0) == 0.0
+  says Matrix.shape(output).to_json
+  says Matrix.valid?(output)
+  says Matrix.flatten(output).length
+end

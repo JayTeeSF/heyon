@@ -1,0 +1,75 @@
+# Node B for the JobsRemote lane fixture: one named Jobs pool ('wire-echo', handler 'echo', build 'build-a') served
+# through JobsRemote.serve bound as the 'jobs' handler of a plain-TCP node on argv[0]; a 'control' actor answers the
+# 'quit' call that ends the process (or it exits when nobody connects for 30 seconds).
+import 'stdlib:Jobs'
+import 'stdlib:JobsRemote'
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Actor'
+import 'stdlib:Io'
+
+worker EchoJob(payload)
+  return payload
+end
+
+fn jobs_handler(context, request)
+  return JobsRemote.serve(context, request)
+end
+
+actor control
+  state quit = false
+  receive msg
+  if type(msg) == 'object' and has?(msg, 'reply_id')
+    let body = msg.body
+    if type(body) == 'string' and body == 'quit'
+      set quit = true
+      let replied = Actor.reply(msg.reply_id, 'quitting')
+    else
+      let replied = Actor.reply(msg.reply_id, quit)
+    end
+  else
+    set quit = quit
+  end
+end
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let node = Node.start({name: 'B', host: '127.0.0.1', listen_port: port, advertised_port: port, app: 'jobs-lanes', build: 'v0'})
+  let ls = DistTransport.listen('127.0.0.1', port)
+  if Result.error?(ls)
+    fail Result.message(ls)
+  end
+  let listener = Result.value(ls)['listener']
+  let job = Jobs.define('wire-echo', EchoJob, count: 1, capacity: 4)
+  let context = JobsRemote.context(job, 'echo', 'build-a')
+  let handler = bind(jobs_handler, context)
+  let ctl = spawn control
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({jobs: handler}, {control: pid(ctl)}), Node.incarnation(node))
+  let running = true
+  while running
+    let ss = DistTransport.accept_stream(listener, 30000)
+    if Result.error?(ss)
+      set running = false
+    else
+      let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+      if Result.ok?(hs)
+        let served = Node.run_server(Result.value(hs), dispatch, 1000)
+        if Result.error?(served)
+          DistTransport.close(served.value)
+        end
+      else
+        Io.close(Result.value(ss))
+      end
+      let asked = Actor.call(ctl, 'quit?', 1000)
+      if asked.ok and asked.value
+        set running = false
+      end
+    end
+  end
+  Io.close(listener)
+  job.stop()
+  stop ctl
+end

@@ -1,0 +1,26 @@
+# A self-recursive function that forwards its map and list parameters unchanged on every step.
+# The prefix String parameter makes MIR plan the tail call as a loop transfer (a backedge in one frame).
+import 'stdlib:Env'
+fn count_hits(table, keys_list, prefix, idx, hits)
+  if idx >= len(keys_list)
+    return hits
+  end
+  let line = keys_list[idx] + ''
+  if has?(table, prefix + line)
+    return count_hits(table, keys_list, prefix, idx + 1, hits + 1)
+  end
+  return count_hits(table, keys_list, prefix, idx + 1, hits)
+end
+
+program
+  let n = to_i(Env.default('TAIL_N', '1000'))
+  let table = {}
+  let names = []
+  let i = 0
+  while i < n
+    set table = put(table, 'k' + to_s(i * 2), i)
+    set names = push(names, to_s(i))
+    set i = i + 1
+  end
+  says 'hits ' + to_s(count_hits(table, names, 'k', 0, 0))
+end

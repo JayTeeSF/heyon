@@ -1,0 +1,160 @@
+# `./bin/hey tools/hey_advise.hey <program.hir>`: inspects structured JSON HIR (`hey-hir-artifact`) for boxed `*` dispatch sites.
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:HeyHirGraph'
+import 'stdlib:HeyHirTypes'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+private fn advise_put_at(items, idx, val)
+  let out = items
+  while len(out) <= idx
+    set out = push(out, nil)
+  end
+  return put(out, idx, val)
+end
+
+private fn advise_build_tables(ir)
+  let user_units = []
+  if has?(ir, 'unit_locators') and type(ir.unit_locators) == 'array'
+    for loc in ir.unit_locators
+      set user_units = advise_put_at(user_units, loc.unit_id, loc.is_stdlib != true)
+    end
+  end
+  let nodes = []
+  for node in ir.nodes
+    set nodes = advise_put_at(nodes, node.header.id.hir_id, node)
+  end
+  let consts = []
+  for cdef in ir.constants
+    set consts = advise_put_at(consts, cdef.id.constant_id, cdef.payload)
+  end
+  let selectors = []
+  for sel in ir.selectors
+    let payload = consts[sel.key.constant_id]
+    if payload != nil and has?(payload, 'value')
+      set selectors = advise_put_at(selectors, sel.id.selector_id, payload.value + '')
+    end
+  end
+  let bindings = []
+  for b in ir.bindings
+    let u_rows = []
+    if b.id.unit_id < len(bindings) and bindings[b.id.unit_id] != nil
+      set u_rows = bindings[b.id.unit_id]
+      set bindings = put(bindings, b.id.unit_id, nil)
+    end
+    set bindings = advise_put_at(bindings, b.id.unit_id, advise_put_at(u_rows, b.id.declaration_id, b.label + ''))
+  end
+  return {user_units: user_units, nodes: nodes, consts: consts, selectors: selectors, bindings: bindings}
+end
+
+private fn advise_render_const(payload)
+  if payload == nil
+    return 'nil'
+  end
+  let pk = HeyHirGraph.kind_id(payload)
+  if pk == HeyHirGraph.NK_CONST_INT() or pk == HeyHirGraph.NK_CONST_FLOAT() or pk == HeyHirGraph.NK_CONST_BOOL()
+    return to_s(payload.value)
+  end
+  if pk == HeyHirGraph.NK_CONST_UTF8()
+    return to_json(payload.value)
+  end
+  return 'nil'
+end
+
+private fn advise_op_symbol(op)
+  if op == HeyHirTypes.OP_MULTIPLY()
+    return '*'
+  elsif op == HeyHirTypes.OP_ADD()
+    return '+'
+  elsif op == HeyHirTypes.OP_SUBTRACT()
+    return '-'
+  elsif op == HeyHirTypes.OP_DIVIDE()
+    return '/'
+  end
+  return to_s(op)
+end
+
+private fn advise_render_expr(node, tables)
+  if node == nil
+    return '?'
+  end
+  let nk = HeyHirGraph.kind_id(node)
+  if nk == HeyHirGraph.NK_HIR_BINDING_READ()
+    let u = node.binding.unit_id
+    let d = node.binding.declaration_id
+    if u < len(tables.bindings) and tables.bindings[u] != nil and d < len(tables.bindings[u]) and tables.bindings[u][d] != nil
+      return tables.bindings[u][d]
+    end
+    return 'v' + to_s(d)
+  end
+  if nk == HeyHirGraph.NK_HIR_CONST()
+    return advise_render_const(tables.consts[node.value.constant_id])
+  end
+  if nk == HeyHirGraph.NK_HIR_PROPERTY_READ()
+    let recv = advise_render_expr(tables.nodes[node.receiver.hir_id], tables)
+    let sel = tables.selectors[node.selector.selector_id]
+    return recv + '.' + to_s(sel)
+  end
+  if nk == HeyHirGraph.NK_HIR_INDEX()
+    let recv = advise_render_expr(tables.nodes[node.receiver.hir_id], tables)
+    let idx = advise_render_expr(tables.nodes[node.index.hir_id], tables)
+    return recv + '[' + idx + ']'
+  end
+  if nk == HeyHirGraph.NK_HIR_BINARY()
+    let l = advise_render_expr(tables.nodes[node.left.hir_id], tables)
+    let r = advise_render_expr(tables.nodes[node.right.hir_id], tables)
+    return '(' + l + ' ' + advise_op_symbol(node.operation) + ' ' + r + ')'
+  end
+  return '<expr>'
+end
+
+private fn advise_boxed_multiply?(node, tables)
+  if HeyHirGraph.kind_id(node) != HeyHirGraph.NK_HIR_BINARY() or node.operation != HeyHirTypes.OP_MULTIPLY()
+    return false
+  end
+  let uid = node.header.id.unit_id
+  if len(tables.user_units) > 0 and (uid < 0 or uid >= len(tables.user_units) or tables.user_units[uid] != true)
+    return false
+  end
+  let left = tables.nodes[node.left.hir_id]
+  if left == nil
+    return false
+  end
+  let st = left.header.semantic_type
+  return st != HeyHirTypes.TY_INT() and st != HeyHirTypes.TY_FLOAT() and st != HeyHirTypes.TY_STRING()
+end
+
+private fn advise_run(args)
+  if len(args) == 0
+    warn 'usage: hey advise <program.hir>'
+    fail 'hey advise needs a HIR file'
+  end
+  let target = args[0]
+  let ir = Json.decode(Files.read_text(target))
+  if type(ir) != 'object' or HeyHirGraph.kind_id(ir) != HeyHirGraph.NK_HIR_MODULE()
+    fail 'hey advise expects a structured JSON hey-hir-artifact: ' + target
+  end
+  let tables = advise_build_tables(ir)
+  says 'hey advise: ' + target
+  let count = 0
+  for node in ir.nodes
+    if advise_boxed_multiply?(node, tables)
+      let left = Text.trim(advise_render_expr(tables.nodes[node.left.hir_id], tables))
+      let right = Text.trim(advise_render_expr(tables.nodes[node.right.hir_id], tables))
+      set count = count + 1
+      says '  boxed `*` dispatch: `' + left + ' * ' + right + '`'
+      says '    -> `' + left + '.to_i * ' + right + '` for integer arithmetic, or `' + left + '.to_s * ' + right + '` for string repetition'
+    end
+  end
+  if count == 0
+    says 'no boxed-dispatch sites: every `*` is statically resolved.'
+  else
+    says to_s(count) + ' boxed-dispatch site(s). Converting each turns a runtime kind-branch into a bare mul or a single repeat.'
+  end
+end
+
+program
+  advise_run(Cli.args())
+end

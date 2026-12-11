@@ -1,0 +1,80 @@
+fn binding_left(value, early)
+  says 'L'
+  if early
+    fail 'argument evaluation failed'
+  end
+  return value
+end
+
+fn binding_right(value)
+  says 'R'
+  return value
+end
+
+fn binding_target(path, other)
+  says 'B'
+  return path
+end
+
+fn binding_static(value, early)
+  return binding_target(binding_left(value, early), binding_right(value))
+end
+
+fn binding_value_wrapper(value)
+  return {value: binding_static(value, false)}.value
+end
+
+fn binding_dynamic(value)
+  let callback = binding_value_wrapper
+  return callback(value)
+end
+
+fn binding_other(other, path)
+  says 'C'
+  return path
+end
+
+fn binding_reuse(value, other)
+  let held = {value: value}
+  let first = binding_target(held.value, other)
+  return binding_other(other, held.value)
+end
+
+fn binding_one(path)
+  return path
+end
+
+fn binding_retire(value)
+  return binding_one(binding_left(value, false))
+end
+
+fn binding_pair(left, right)
+  return left + right
+end
+
+fn binding_alias(value)
+  return binding_pair({value: value}.value, {value: value}.value)
+end
+
+private fn binding_provenance_only(path)
+  return path
+end
+
+fn binding_env(value)
+  return env_get(binding_left(value, false))
+end
+
+fn binding_env_nested(value, other)
+  return binding_target(env_get(binding_left(value, false)), binding_right(other))
+end
+
+fn binding_cell(value, next)
+  let current = value
+  let captured = current
+  set current = next
+  return binding_target(captured, binding_right(current))
+end
+
+program
+  says binding_static('ready', false)
+end

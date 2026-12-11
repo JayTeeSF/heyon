@@ -1,0 +1,158 @@
+spec 'idiomatic POSIX process spawn signal io cancel files realpath and parallel stream primitives'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n10,20,30,40\ntrue\n"
+end
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Http'
+import 'stdlib:Io'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Streams'
+import 'stdlib:Text'
+
+fn spec_scale_ten(x)
+  return x * 10
+end
+
+fn spec_stream_acc(acc, piece)
+  return acc + piece
+end
+
+fn spec_run_child_mode(args)
+  let mode = args[0]
+  if mode == '--exe-probe'
+    says Env.executable_path()
+    return true
+  end
+  if mode == '--unset-probe'
+    let before = Env.fetch('UNSET_ME')
+    let res = Process.run_env_argv({UNSET_ME: nil, ADD_ME: 'ok'}, ['/usr/bin/env'])
+    let ok = before == 'present' and res.ok and !Text.contains?(res.stdout, 'UNSET_ME=') and Text.contains?(res.stdout, "ADD_ME=ok\n")
+    says ok
+    return true
+  end
+  if mode == '--daemon-child'
+    let tok = Result.value(Io.cancel_token())
+    let _ = Io.cancel_on_signals(tok, ['TERM'])
+    let stdin_data = read(stdin())
+    says Env.cwd() + '|' + Env.has?('DROP') + '|' + Env.fetch('SPAWN_ADD') + '|' + len(stdin_data)
+    warn 'READY'
+    let woke = Io.select([tok], 5000)
+    let _ = Io.close(tok)
+    if !woke.ok or woke.value.timed_out
+      Process.exit(3)
+    end
+    return true
+  end
+  return false
+end
+
+fn spec_check_spawn_and_signals(exe, tmp)
+  let sub = Files.join(tmp, 'sub_cwd')
+  let _ = Files.ensure_dir(sub)
+  let real_sub = Result.value(Files.realpath(sub))
+  let out_path = Files.join(tmp, 'child_stdout.txt')
+  let out_handle = Result.value(Files.open(out_path, 'write'))
+  let bad_opt = Process.spawn([exe], 'not-an-object')
+  says !bad_opt.ok and bad_opt.code == 'process_spawn_invalid'
+  let bad_bin = Process.spawn(['/nonexistent_p9_posix_binary_xyz'], {})
+  says !bad_bin.ok and bad_bin.code == 'process_spawn_failed'
+
+  let sp = Process.spawn([exe, '--daemon-child'], {
+    cwd: sub,
+    env: {SPAWN_ADD: 'yes', DROP: nil},
+    detached: true,
+    stdin: 'null',
+    stdout: out_handle,
+    stderr: 'pipe',
+  })
+  let _ = Io.close(out_handle)
+  says sp.ok and sp.value.stdin == nil and sp.value.stdout == nil and sp.value.stderr != nil
+  let ready_line = Io.read_line(sp.value.stderr, 64)
+  says ready_line.ok and Text.trim(ready_line.value.data) == 'READY'
+  let child_pid = sp.value.pid
+  let child_h = sp.value.child
+  let live_pid = Process.signal(child_pid, 0)
+  let live_h = Process.signal(child_h, 0)
+  says live_pid.ok and live_pid.value == true and live_h.ok and live_h.value == true
+
+  let term_sent = Process.signal(child_pid, 'TERM')
+  let waited = Process.wait(child_h, 3000)
+  let _ = Io.close(sp.value.stderr)
+  says term_sent.ok and term_sent.value == true and waited.ok and waited.value.exit == 0
+
+  let dead_h = Process.signal(child_h, 0)
+  let dead_pid = Process.signal(child_pid, 0)
+  says dead_h.ok and dead_h.value == false and dead_pid.ok and dead_pid.value == false
+  let expected_out = real_sub + "|false|yes|0\n"
+  says Files.read_text(out_path) == expected_out
+end
+
+fn spec_check_files_and_exe(exe, tmp)
+  let real_dir = Files.join(tmp, 'a/b')
+  let _ = Files.ensure_dir(real_dir)
+  let target = Files.join(real_dir, 'secret.txt')
+  let _ = Files.write_text(target, 'payload')
+  let _ = Files.symlink('b/secret.txt', Files.join(tmp, 'a/hop1'))
+  let _ = Files.symlink('a/../a/hop1', Files.join(tmp, 'hop2'))
+  let resolved = Files.realpath(Files.join(tmp, 'hop2'))
+  let expected_target = Files.realpath(target)
+  says resolved.ok and expected_target.ok and resolved.value == expected_target.value
+
+  let missing = Files.realpath(Files.join(tmp, 'missing_leaf_xyz'))
+  says !missing.ok and missing.code == 'file_missing'
+
+  let chmodded = Files.chmod(target, 384)
+  says chmodded.ok and Files.metadata(target).mode == 384
+
+  let sym_exe = Files.join(tmp, 'sym_exe_runner')
+  let _ = Files.symlink(exe, sym_exe)
+  let sym_ran = Process.run_argv([sym_exe, '--exe-probe'])
+  let real_exe = Result.value(Files.realpath(exe))
+  says sym_ran.ok and Text.trim(sym_ran.stdout) == real_exe
+end
+
+fn spec_check_cancel_signals()
+  let tok = Result.value(Io.cancel_token())
+  let reg = Io.cancel_on_signals(tok, ['USR1', 'TERM'])
+  let sent = Process.signal(Env.pid(), 'USR1')
+  let sel = Io.select([tok], 2000)
+  let _ = Io.close(tok)
+  says reg.ok and reg.value == true and sent.ok and sent.value == true
+  says sel.ok and !sel.value.timed_out and sel.value.count == 1 and sel.value.ready[0].readable
+end
+
+program
+  let args = Cli.args()
+  if len(args) > 0
+    if args[0] == '--spawn-host'
+      spec_check_spawn_and_signals(Env.executable_path(), args[1])
+      Process.exit(0)
+    end
+    if spec_run_child_mode(args)
+      Process.exit(0)
+    end
+  end
+
+  let exe = Env.executable_path()
+  let tmp = Result.value(Files.temp_dir('/tmp', 'hey-p9-posix-spec'))
+  let unset_run = Process.run_env_argv({UNSET_ME: 'present'}, [exe, '--unset-probe'])
+  says unset_run.ok and Text.trim(unset_run.stdout) == 'true'
+
+  let spawn_run = Process.run_env_argv({DROP: 'inherited_drop'}, [exe, '--spawn-host', tmp])
+  print spawn_run.stdout
+
+  spec_check_cancel_signals()
+  spec_check_files_and_exe(exe, tmp)
+
+  let mapped = Streams.from([1, 2, 3, 4]).map(spec_scale_ten, workers: 2).collect()
+  says join(mapped, ',')
+
+  let lim0 = Http.stream('http://127.0.0.1:80/s', {max_response_bytes: 0}, spec_stream_acc, '')
+  let lim_neg = Http.stream('http://127.0.0.1:80/s', {max_response_bytes: -2}, spec_stream_acc, '')
+  says !lim0.ok and lim0.code == 'http_limit_invalid' and !lim_neg.ok and lim_neg.code == 'http_limit_invalid'
+
+  let _ = Files.remove_tree(tmp)
+end

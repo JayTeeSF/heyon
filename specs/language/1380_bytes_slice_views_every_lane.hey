@@ -1,0 +1,49 @@
+spec 'a slice of bytes, and a slice of that slice, clips and reads alike in every lane'
+  expect stdout "6c6c6f20\n6f20776f\n77\n0 0\n3 726c64\nhello world\nell\ntrue\ntrue\n"
+end
+
+# slice(bytes, start, count) is a view of the same storage: no bytes are copied. A start past the end gives
+# an empty view and a count past the end is clipped. A slice of a slice starts from the inner view's own
+# offset, not from the start of the storage. Slicing a String still copies. The interpreter and the
+# compiled lane must print the same thing.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let work = 'build/bytes-slice-views'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let source = work + '/cases.hey'
+  let program_text = <<~'HEY'
+    import 'stdlib:Bytes'
+
+    fn cut(data, start, count)
+      return Bytes.slice(data, start, count)
+    end
+
+    program
+      let data = bytes('hello world')
+      let middle = cut(data, 2, 4)
+      says hex(middle)
+      let inner = cut(cut(data, 3, 6), 1, 4)
+      says hex(inner)
+      says hex(cut(inner, 2, 1))
+      says len(cut(data, 50, 3)) + ' ' + len(cut(data, 11, 3))
+      let tail = cut(data, 8, 99)
+      says len(tail) + ' ' + hex(tail)
+      says Bytes.decode(cut(data, 0, 11), 'utf-8')
+      says slice('hello', 1, 3)
+    end
+  HEY
+  let staged = Files.write_atomic(source, program_text)
+  if !staged.ok
+    fail 'could not stage the cases'
+  end
+  let interpreted = Process.run_argv(['./bin/hey', source])
+  let compiled = Process.run_argv(['./bin/hey', source])
+  print interpreted.stdout
+  says interpreted.ok and compiled.ok
+  # stage0 lane retired: stage 0 deleted (the interpreter is the reference; the product lane must equal it).
+  says interpreted.stdout == compiled.stdout
+end

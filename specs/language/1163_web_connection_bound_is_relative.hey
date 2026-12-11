@@ -1,0 +1,33 @@
+spec 'web connection bound is derived from a governing limit and explicit config wins'
+  expect stdout "derived\ntrue\ntrue\ntrue\n7\noption\ntrue\n"
+end
+
+# The connection bound must be a FRACTION of RLIMIT_NOFILE and name what chose it; this pins only the contract, since a constant 1024 also satisfies "at most half" on a large box -- step "bound-is-relative" in test/regression_web_connection_pool.sh pins the derivation by running under two limits.
+
+import 'stdlib:Web'
+
+module RelativeBound
+  fn show(request)
+    return Web.text('ok')
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/health', RelativeBound.show)])
+
+  let derived = Web.start(Web.service(routes, {max_requests: 0, workers: 4}))['value']
+  # PROVENANCE IS REPORTED, never fabricated: the bound names what chose it.
+  says derived['max_connections_source']
+  says derived['max_connections'] > 0
+  # A real governing limit was read: zero means "could not determine", which the runtime announces rather than passing off as a derivation.
+  says derived['max_connections_limit'] > 0
+  # At most HALF the descriptor limit: the other half is the handlers' budget, or a connection flood becomes EMFILE inside an already-admitted request.
+  says derived['max_connections'] * 2 <= derived['max_connections_limit']
+
+  # EXPLICIT CONFIGURATION WINS over the derivation, and says so.
+  let explicit = Web.start(Web.service(routes, {max_requests: 0, max_connections: 7}))['value']
+  says explicit['max_connections']
+  says explicit['max_connections_source']
+  # The bound sizes the SERVE side and is independent of the ACCEPT side: these two used to be silently the same number.
+  says explicit['max_connections'] != explicit['workers']
+end

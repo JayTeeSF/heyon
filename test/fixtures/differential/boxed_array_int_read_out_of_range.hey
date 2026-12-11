@@ -1,0 +1,36 @@
+# Out-of-range reads of an Int element out of an Int array that MIR reads as i64.
+#
+# `xs` is written only by a self put and every caller passes an array of Ints, so it takes the flat
+# buffer ABI. Index -1, index == len and any index into an empty array are outside the List: the read
+# fails the unit with kind index, on every route, as the interpreter does. The first two reads are in
+# range and print 0; the read at -1 then stops the program with exit 70, so nothing after it prints.
+fn is_zero(xs, at)
+  let i = at + 0
+  let v = xs[i]
+  if v == 0
+    return 1
+  end
+  return 0
+end
+fn keep(xs, n)
+  if n > 0
+    set xs = put(xs, 0, 1)
+  end
+  return is_zero(xs, 0)
+end
+program
+  let a = []
+  let i = 0
+  while i < 3
+    set a = push(a, i + 1)
+    set i = i + 1
+  end
+  says is_zero(a, 0)
+  says is_zero(a, 2)
+  says is_zero(a, 0 - 1)
+  says is_zero(a, 3)
+  says is_zero(a, 1000000)
+  let e = []
+  says is_zero(e, 0)
+  says keep(a, 3)
+end

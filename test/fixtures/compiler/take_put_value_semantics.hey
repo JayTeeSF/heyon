@@ -1,0 +1,44 @@
+# Value-semantics subject for the take-discipline indexed store: the take empties the accumulator slot's box and consumes the value's carrier, so these blocks assert the ANSWERS that no IR assertion can see.
+private fn tp_param(p)
+  set p = put(p, 0, p[1])
+  return p[0]
+end
+
+program
+  # (a) NOT A SELF-STORE: emptying the box would nil `src`, so the gate must refuse and `src` must survive.
+  let src = [55, 66]
+  let other = [0, 0]
+  set other = put(src, 0, src[1])
+  says other[0]
+  says src[0]
+  says src[1]
+
+  # (b) PARAM BOUNDARY: a boxed param's `.obj` slot holds the CALLER'S box and the release edge reads `.own`, so the emptied box is never repaired — the gate must refuse.
+  let orig = [1, 2, 3]
+  says tp_param(orig)
+  says orig[0]
+
+  # (c) CROSS-NAME READ: the read array is the source of an OWNED copy and must not be disturbed.
+  let a = [9, 8]
+  let b = [0, 0]
+  set b = put(b, 0, a[1])
+  says b[0]
+  says a[0]
+  says a[1]
+
+  # (d) ALIAS: under copy-on-write the alias holds refs at 2, so the take must still take the COPY path — `snap` changing under `base` means uniqueness was forced.
+  let base = [1, 2, 3]
+  let snap = base
+  set base = put(base, 0, base[2])
+  says base[0]
+  says snap[0]
+
+  # (e) THE TARGET SHAPE, exercised beside its guards.
+  let acc = [4, 0, 0, 0]
+  let i = 1
+  while i < 4
+    set acc = put(acc, i, acc[0])
+    set i = i + 1
+  end
+  says acc[3]
+end

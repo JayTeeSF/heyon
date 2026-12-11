@@ -1,0 +1,47 @@
+spec 'a DOTTED facade predicate lowers wherever its bare builtin does, because the delegation is derived from the stdlib rather than enumerated in the emitter'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+# `Text.ends_with?` refused in three positions with three different diagnostics while bare
+# `ends_with?` built, because the emitter enumerated exactly TWO dotted facade predicates
+# (Text.contains?, Text.starts_with?). The fact it should have consulted is stated in the stdlib:
+#
+#     fn ends_with?(value, suffix)
+#       return ends_with(value, suffix)
+#     end
+#
+# a single return whose callee is a builtin and whose arguments are the parameters in order. 273 such
+# delegations exist. compiler/schema/facade_delegations.tsv lists them, derived, and
+# test/gate_facade_delegations.sh re-derives and diffs.
+#
+# `Text.contains?` is deliberately NOT in that table -- its body is `find(value, needle) >= 0`, a
+# comparison, not a delegation -- so it keeps its own symbol. Cell 2 pins that it still answers, which
+# is what would break if the derivation were widened to "any facade member".
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let fixture = 'test/fixtures/compiler/llvm_facade_delegated_predicate.hey'
+  let out = 'build/spec-1360/app'
+  let ready = Files.ensure_dir('build/spec-1360')
+  says ready.ok
+
+  # CELL 1: the self-hosted emitter lowers it with NO legacy fallback.
+  let built = Process.run_argv(['./bin/hey', 'build', fixture, '-o', out])
+  let ran = Process.run_argv([out])
+  says built.ok and ran.ok
+
+  # CELL 2: and the answers equal the interpreter's -- including Text.contains?, which is NOT a
+  # delegation and must still reach its own symbol rather than being rewritten to bare `find`.
+  let interp = Process.run_argv(['./bin/hey', fixture])
+  says interp.ok and hey_1360_trim(ran.stdout) == hey_1360_trim(interp.stdout)
+end
+
+fn hey_1360_trim(s)
+  let out = s
+  while len(out) > 0 and (slice(out, len(out) - 1, 1) == "\n" or slice(out, len(out) - 1, 1) == ' ')
+    set out = slice(out, 0, len(out) - 1)
+  end
+  return out
+end

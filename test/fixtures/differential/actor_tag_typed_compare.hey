@@ -1,0 +1,31 @@
+# A boxed value compared against a literal tests its TAG, not its spelling: the integer 5 must not equal the
+# literal '5', and an integer state must not equal nil. The genuine matches (equal parameters on every visit, 'go'
+# exactly once) stop the lazy fix of making every comparison answer false.
+actor probe(left, right)
+  state count = 0
+  receive msg
+
+  if msg == '5'
+    says 'BUG-int-equals-its-spelling'
+  end
+  if msg == 'go'
+    says 'ok-literal-match'
+  end
+  if count == nil
+    says 'BUG-int-equals-nil'
+  end
+  if left == right
+    says 'ok-params-equal'
+  end
+  if msg == 'stop'
+    exit
+  end
+end
+
+program
+  let p = spawn probe('same', 'same')
+  send p, 5
+  send p, 'go'
+  send p, 'stop'
+  join p
+end

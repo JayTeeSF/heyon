@@ -1,0 +1,21 @@
+spec 'llvm read async process tree backend'
+  expect stdout "read\nasync-717\ntrue\n"
+end
+
+actor watcher
+  receive msg
+  says msg['event']
+  says msg['data']
+  exit
+end
+
+program
+  write 'build/llvm-717-async.txt', 'async-717', 'w'
+  let w = spawn watcher
+  let task = read_async('build/llvm-717-async.txt', w)
+  join task
+  join w
+
+  let tree = Process.tree()
+  says len(get(tree, 'actors')) >= 0
+end

@@ -1,0 +1,59 @@
+spec 'worker-backed Jobs scale from oldest queue latency and retire idle workers deterministically'
+  expect stdout "true\n1\n1\n2\n4\nqueue_latency\n3\n3\n2\n2\n4\n6\n8\n2\nidle\n1\n2\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+worker AdaptiveSlowDouble(message)
+  sleep 25
+  return message * 2
+end
+
+program
+  let clock = Jobs.test_clock_set(0)
+  let Adaptive = Jobs.define(
+    'AdaptiveDoubles',
+    AdaptiveSlowDouble,
+    min_workers: 1,
+    max_workers: 4,
+    latency_target_ns: 1_000_000,
+    capacity: 16
+  )
+
+  let one = Adaptive.enqueue(1)
+  let two = Adaptive.enqueue(2)
+  let three = Adaptive.enqueue(3)
+  let four = Adaptive.enqueue(4)
+
+  let initial = Adaptive.status().pool
+  says initial.adaptive
+  says initial.current_workers
+  says initial.desired_workers
+
+  let advanced_one = Jobs.test_clock_advance(5)
+  let up_one = Adaptive.status().pool
+  says up_one.current_workers
+  says up_one.desired_workers
+  says up_one.last_scale_reason
+
+  let advanced_two = Jobs.test_clock_advance(5)
+  let up_two = Adaptive.status().pool
+  says up_two.current_workers
+  says up_two.peak_workers
+  says up_two.scale_up_events
+
+  says Jobs.result(Adaptive, one, 1000).value
+  says Jobs.result(Adaptive, two, 1000).value
+  says Jobs.result(Adaptive, three, 1000).value
+  says Jobs.result(Adaptive, four, 1000).value
+
+  let drained = Jobs.test_clock_advance(200)
+  let down_one = Adaptive.status().pool
+  says down_one.current_workers
+  says down_one.last_scale_reason
+
+  let retired = Jobs.test_clock_advance(200)
+  let down_two = Adaptive.status().pool
+  says down_two.current_workers
+  says down_two.scale_down_events
+  says Adaptive.stop()
+end

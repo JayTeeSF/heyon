@@ -1,0 +1,105 @@
+# CARRIED COMPARISON FACTS IN BOXED OPERAND POSITIONS.
+#
+# HIR attaches `@cmp:<left>:<right>` to every comparison leaf and MIR maps the
+# two semantic kinds to physical representations. The fact is the SAME fact
+# wherever the comparison occurs, so the LLVM consumer must decode it the same
+# way in an aggregate element, a record value, a call argument, a nested
+# aggregate and under negation/conjunction -- and for every representation.
+#
+# The measured defect this fixture pins: when the carried payload was GROUPED
+# (`@cmp:i64:i64 (i < c)`), the boxed operand plan asked a SPELLING predicate
+# whether the operand was Boolean, that predicate could only see a top-level
+# operator, and every boxed position above refused a value MIR had already
+# typed -- `unsupported boxed expression for the Hey LLVM emitter slice`.
+# Parenthesising an ordinary comparison is what a person writes; the grouping
+# must not change which consumer can lower it.
+#
+# Each shape binds a boxed local first, exactly as `local bN v:boxed = ...`,
+# because that binding position is where the refusal was measured.
+fn sink(value)
+  return value
+end
+
+fn int_shapes(i, c)
+  let grouped = [(i < c), (c < i)]
+  says grouped
+  let negated = [!(i < c), !(c < i)]
+  says negated
+  let field = {lo: (i < c), hi: (c < i)}
+  says field
+  let argument = sink((i < c))
+  says argument
+  let nested = [[(i < c)], [(c < i)]]
+  says nested
+  let conjunction = [(i < c) and (c > i)]
+  says conjunction
+end
+
+fn float_shapes(r, s)
+  let grouped = [(r <= s), (s <= r)]
+  says grouped
+  let negated = [!(r <= s), !(s <= r)]
+  says negated
+  let field = {lo: (r <= s), hi: (s <= r)}
+  says field
+  let argument = sink((r <= s))
+  says argument
+  let nested = [[(r <= s)], [(s <= r)]]
+  says nested
+  let conjunction = [(r <= s) and (s >= r)]
+  says conjunction
+end
+
+fn bool_shapes(a, b)
+  let grouped = [(a == b), (a != b)]
+  says grouped
+  let negated = [!(a == b), !(a != b)]
+  says negated
+  let field = {same: (a == b), other: (a != b)}
+  says field
+  let argument = sink((a == b))
+  says argument
+  let nested = [[(a == b)], [(a != b)]]
+  says nested
+  let conjunction = [(a == b) and (a != b)]
+  says conjunction
+end
+
+fn text_shapes(p, q)
+  let grouped = [(p == q), (p != q)]
+  says grouped
+  let negated = [!(p == q), !(p != q)]
+  says negated
+  let field = {same: (p == q), other: (p != q)}
+  says field
+  let argument = sink((p == q))
+  says argument
+  let nested = [[(p == q)], [(p != q)]]
+  says nested
+  let conjunction = [(p == q) and (p != q)]
+  says conjunction
+end
+
+fn boxed_shapes(i, c)
+  let grouped = [(i < c), (c < i)]
+  says grouped
+  let negated = [!(i < c), !(c < i)]
+  says negated
+  let field = {lo: (i < c), hi: (c < i)}
+  says field
+  let argument = sink((i < c))
+  says argument
+  let nested = [[(i < c)], [(c < i)]]
+  says nested
+  let conjunction = [(i < c) and (c > i)]
+  says conjunction
+end
+
+program
+  int_shapes(3, 5)
+  float_shapes(1.5, 2.5)
+  bool_shapes(true, false)
+  text_shapes('ab', 'cd')
+  # Values typed only at run time keep `boxed_shapes` boxed; with literals, HIR proves both Int.
+  boxed_shapes(json('3'), json('5'))
+end

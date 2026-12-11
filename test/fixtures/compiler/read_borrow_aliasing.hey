@@ -1,0 +1,51 @@
+# Specs 1184/1185: a borrowed read hands back a CLONE, never an alias; every `says` here must print true in BOTH lanes.
+program
+  let d = {'k': 1, 'n': {'inner': 5}, 'a': [1, 2, 3]}
+
+  # (1) key read, then the SOURCE is replaced: the already-read value stays OLD.
+  let v = d['k']
+  let d2 = put(d, 'k', 9)
+  says v == 1
+  says d2['k'] == 9
+  says d['k'] == 1
+
+  # (2) index read, same shape on arrays.
+  let arr = [10, 20, 30]
+  let e = arr[1]
+  let arr2 = put(arr, 1, 99)
+  says e == 20
+  says arr[1] == 20
+  says arr2[1] == 99
+
+  # (3) a NESTED value read out of the map and then mutated must not write through.
+  let inner = d['n']
+  let inner2 = put(inner, 'inner', 77)
+  says inner2['inner'] == 77
+  says d['n']['inner'] == 5
+
+  # (4) an ARRAY read out of the map and then appended to, same guarantee.
+  let got = d['a']
+  let got2 = push(got, 4)
+  says len(got2) == 4
+  says len(d['a']) == 3
+
+  # (5) keys/values/entries are SNAPSHOTS: growing the source later must not change them.
+  let ks = keys(d)
+  let vs = values(d)
+  let es = entries(d)
+  let d3 = put(d, 'z', 0)
+  says len(ks) == 3
+  says len(vs) == 3
+  says len(es) == 3
+  says join(ks, ',') == 'k,n,a'
+  says len(keys(d3)) == 4
+  says len(keys(d)) == 3
+
+  # (6) reads do not disturb the source: len/has?/to_json/type all leave it as it was.
+  says len(d) == 3
+  says has?(d, 'k')
+  says to_json(d) == '{"k":1,"n":{"inner":5},"a":[1,2,3]}'
+  says type(d) == 'object'
+  says len(d) == 3
+  says d['k'] == 1
+end

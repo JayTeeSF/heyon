@@ -1,0 +1,104 @@
+# OBSERVED 2026-09-01 at c969d631, Darwin arm64, run 82460. THE ANSWER TO "DOES IT FIRE":
+#
+#   bin/heyc lane (the lane the web9 benchmarks run), HEY_RC_COW unset:
+#     w5_histogram put   0 inplace / 5000 copy   DOES NOT FIRE
+#     w9_dict      put   0 inplace / 5000 copy   DOES NOT FIRE
+#     w6_fannkuch  put   0 inplace / 5000 copy   DOES NOT FIRE
+#     w4_append    push  5000 inplace / 0 copy   FIRES
+#   Same three put workloads at HEY_RC_COW=0: 0 / 5000, IDENTICAL. The flag changes the
+#   number of deep copies by exactly zero, which is Linux's 2026-08-01 maxRSS-equality
+#   witness (92 kB, 0.008%) reproduced on a direct instrument instead of on RSS.
+#
+#   build/hey lane, same shapes, COW on -- MATERIALLY DIFFERENT, and diagnostic:
+#     w5_histogram 0/5000    w9_dict 5000/0    w6_fannkuch 2500/2500    w4_append 5000/0
+#   The fannkuch 2500/2500 split is exactly one of its two puts per iteration: the one
+#   whose ARGUMENT LIST reads the receiver copies, the one whose value is a plain local
+#   reuses. That is read-borrow-defeats-uniqueness, witnessed on a counter.
+#
+# BENCHMARK-SHAPED WORK, verbatim inner loops from the web9 / fannkuch workloads,
+# each bracketed by reset_allocations() / allocations(). Iteration counts are reduced;
+# the SHAPE is the thing under test and the counters are per-store, not per-second.
+program
+  # ---- w5_histogram:13  `set counts = put(counts, k, counts[k] + 1)` ----
+  let counts = []
+  let b = 0
+  while b < 256
+    set counts = push(counts, 0)
+    set b = b + 1
+  end
+  let s = 1
+  let r1 = reset_allocations()
+  let i = 0
+  while i < 5000
+    set s = ((s * 1103515245) + 12345) % 2147483648
+    let k = s % 256
+    set counts = put(counts, k, counts[k] + 1)
+    set i = i + 1
+  end
+  let hist = allocations()
+
+  # ---- w9_dict:12  `set m = put(m, k, prev + 1)` with a has?/get read before it ----
+  let m = {}
+  set s = 1
+  let r2 = reset_allocations()
+  set i = 0
+  while i < 5000
+    set s = ((s * 1103515245) + 12345) % 2147483648
+    let key = '' + (s % 200)
+    let prev = 0
+    if m.has?(key)
+      set prev = get(m, key)
+    end
+    set m = put(m, key, prev + 1)
+    set i = i + 1
+  end
+  let dict = allocations()
+
+  # ---- w6_fannkuch:35-36  `set perm = put(perm, lo, perm[hi])` swap pair ----
+  let perm = []
+  set b = 0
+  while b < 32
+    set perm = push(perm, b)
+    set b = b + 1
+  end
+  let r3 = reset_allocations()
+  set i = 0
+  while i < 2500
+    let lo = i % 16
+    let hi = 31 - (i % 16)
+    let t = perm[lo]
+    set perm = put(perm, lo, perm[hi])
+    set perm = put(perm, hi, t)
+    set i = i + 1
+  end
+  let fann = allocations()
+
+  # ---- w4_append shape: the array-growth loop ----
+  let grow = []
+  let r4 = reset_allocations()
+  set i = 0
+  while i < 5000
+    set grow = push(grow, i)
+    set i = i + 1
+  end
+  let app = allocations()
+
+  says 'w5_histogram_put.inplace'
+  says hist.json_write_inplace
+  says 'w5_histogram_put.copy'
+  says hist.json_write_cow_copy
+  says 'w9_dict_put.inplace'
+  says dict.json_write_inplace
+  says 'w9_dict_put.copy'
+  says dict.json_write_cow_copy
+  says 'w6_fannkuch_put.inplace'
+  says fann.json_write_inplace
+  says 'w6_fannkuch_put.copy'
+  says fann.json_write_cow_copy
+  says 'w4_append_push.inplace'
+  says app.json_write_inplace
+  says 'w4_append_push.copy'
+  says app.json_write_cow_copy
+  says 'checks'
+  says len(counts) + len(perm) + len(grow)
+end

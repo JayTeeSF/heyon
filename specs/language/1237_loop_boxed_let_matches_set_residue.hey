@@ -1,0 +1,23 @@
+spec 'the loop-body let arm now costs exactly what the set arm costs'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# Compares the loop-body `let` arm against the always-correct `set` arm over an identical literal (2.7x apart before the fix); it pins the comparison, not the leak, so it survives the carved-out hey_llvm_json_put_key_value_owned nested-literal residue being fixed.
+
+import 'stdlib:Process'
+
+program
+  let expected = "true\ntrue\n"
+  let source = 'test/fixtures/compiler/loop_boxed_let_matches_set.hey'
+
+  let built = Process.run_argv(['./bin/subcmds/hey-selfc', source, '-o', 'build/loop-boxed-let-matches-set'])
+  says built.ok
+  let ran = Process.run_argv(['build/loop-boxed-let-matches-set'])
+  says ran.ok
+  says ran.stdout == expected
+
+  # The interpreter oracle was flat on these shapes before the slice and must stay flat: this change is emitter-only.
+  let interp = Process.run_argv(['./bin/hey', source])
+  says interp.ok
+  says interp.stdout == expected
+end

@@ -1,0 +1,28 @@
+spec 'a string value stores into an array index in every lane'
+  expect stdout "[\"zzy\",\"x\",\"n=3\",\"local\"]\nx\nzzy\nn=3\nlocal\n"
+end
+
+# A string value in an index-position put must compile and store (it was a hard build failure in both lanes); it lowers by composing hey_llvm_string_value into hey_llvm_json_put_index_value rather than a new put_index_cstr shim. The Hey mirror has no arm here and fails closed to the native fallback.
+program
+  let a = ['q', 'q', 'q', 'q']
+
+  # (1) the reported reproducer: literal index, string LITERAL value.
+  set a = put(a, 1, 'x')
+
+  # (2) a string EXPRESSION value at a literal index.
+  set a = put(a, 0, 'zz' + 'y')
+
+  # (3) an INTERPOLATED literal value.
+  let n = 3
+  set a = put(a, 2, "n=#{n}")
+
+  # (4) an i64 LOCAL index -- spec 1259's dynamic-index route, now carrying a string rather than an int.
+  let i = 3
+  set a = put(a, i, 'local')
+
+  says to_json(a)
+  says a[1]
+  says a[0]
+  says a[2]
+  says a[3]
+end

@@ -1,0 +1,46 @@
+spec 'Web.max_body and Web.require_json see every byte of a body that holds a NUL, in every lane'
+  expect stdout "413\n200\n400\ntrue\ntrue\n"
+end
+
+# Web.max_body compares the request body's stored length with the limit. A NUL byte is ordinary data: measuring
+# the body with strlen would count "a<NUL>bcd" as 1 byte and let a 5-byte body past a 4-byte limit. The compiled
+# lane reads the stored length; the interpreter must answer the same. Web.require_json likewise parses the whole
+# body: "{}<NUL>x" is not JSON, though its first two bytes are.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let work = 'build/web-max-body-stored-bytes'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let source = work + '/cases.hey'
+  let program_text = <<~'HEY'
+    import 'stdlib:Web'
+
+    module Echo
+      fn show(request)
+        return Web.text('ok')
+      end
+    end
+
+    program
+      let routes = Web.stack([Web.max_body(4)], [Web.post('/echo', Echo.show)])
+      let five = text([97, 0, 98, 99, 100], 'utf8')
+      let three = text([97, 0, 98], 'utf8')
+      says Web.dispatch(routes, {method: 'POST', path: '/echo', headers: {}, body: five})['status']
+      says Web.dispatch(routes, {method: 'POST', path: '/echo', headers: {}, body: three})['status']
+      let json_only = Web.stack([Web.require_json()], [Web.post('/echo', Echo.show)])
+      says Web.dispatch(json_only, {method: 'POST', path: '/echo', headers: {}, body: '{}' + text([0], 'utf8') + 'x'})['status']
+    end
+  HEY
+  let staged = Files.write_atomic(source, program_text)
+  if !staged.ok
+    fail 'could not stage the cases'
+  end
+  let interpreted = Process.run_argv(['./bin/hey', source])
+  let compiled = Process.run_argv(['./bin/hey', source])
+  print interpreted.stdout
+  says interpreted.ok and compiled.ok
+  says interpreted.stdout == compiled.stdout
+end

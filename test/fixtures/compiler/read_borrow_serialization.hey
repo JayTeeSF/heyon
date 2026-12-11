@@ -1,0 +1,31 @@
+# Serializers read the caller's document in place, so every render must be repeated: a consuming reader shows up as the SECOND render differing or the map going empty.
+program
+  let d = {'k': 1, 'n': {'inner': 5}, 'a': [1, 2, 3], 's': 'text'}
+  let want = '{"k":1,"n":{"inner":5},"a":[1,2,3],"s":"text"}'
+
+  # (1) same bytes every time, and the source survives every render.
+  says to_json(d) == want
+  says to_json(d) == want
+  says to_json(d) == want
+  says len(d) == 4
+  says d['k'] == 1
+
+  # (2) rendering a value read OUT of the document must not disturb the document.
+  says to_json(d['n']) == '{"inner":5}'
+  says to_json(d['a']) == '[1,2,3]'
+  says to_json(d) == want
+
+  # (3) shape() fills the object's lazy shape cache, so it must be asked twice and give the same answer.
+  says type(d) == 'object'
+  says shape(d)['arity'] == 4
+  says shape(d)['arity'] == 4
+  says join(shape(d)['keys'], ',') == 'k,n,a,s'
+  says type(d) == 'object'
+  says to_json(d) == want
+
+  # (4) says/print render through the same borrowed path, so the value must still be there afterwards.
+  says d['s']
+  says d['s']
+  says to_json(d) == want
+  says len(keys(d)) == 4
+end

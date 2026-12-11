@@ -1,0 +1,135 @@
+# Dynamic equality is TYPE-TAGGED, never decided by comparing spellings or by coercing the box to i64; `num-inexact` (2^53+1 vs rounded binary64 2^53) pins exact cross-type Int/Float equality (`hey_int_compare_double`).
+spec 'dynamic value equality is type-tagged for every value class'
+  expect stdout "control\nint:true\nstr:false\nfloat:true\nnil:false\nfield-int:true\nfield-str:false\nfield-float:true\nfield-nil:false\nmirror-int:true\nmirror-str:false\nne-int:false\nne-str:true\nnum-f2i:true\nnum-i2f:true\nnum-local:true\nnum-frac:false\nnum-inexact:false\nnum-ne:false\n"
+end
+
+fn boxed(v)
+  return v
+end
+
+program
+  says("control")
+
+  # A boxed local bound from a function return.
+  let vi = boxed(42)
+  if vi == 42
+    says("int:true")
+  else
+    says("int:false")
+  end
+
+  let vs = boxed("42")
+  if vs == 42
+    says("str:true")
+  else
+    says("str:false")
+  end
+
+  let vf = boxed(42.0)
+  if vf == 42
+    says("float:true")
+  else
+    says("float:false")
+  end
+
+  let vn = boxed(nil)
+  if vn == 42
+    says("nil:true")
+  else
+    says("nil:false")
+  end
+
+  # The same four classes out of an object field: a different emitter path in both lanes.
+  let oi = {"k": 42}
+  if oi.k == 42
+    says("field-int:true")
+  else
+    says("field-int:false")
+  end
+
+  let os = {"k": "42"}
+  if os.k == 42
+    says("field-str:true")
+  else
+    says("field-str:false")
+  end
+
+  let of = {"k": 42.0}
+  if of.k == 42
+    says("field-float:true")
+  else
+    says("field-float:false")
+  end
+
+  let on = {"k": nil}
+  if on.k == 42
+    says("field-nil:true")
+  else
+    says("field-nil:false")
+  end
+
+  # Mirrored operand order reaches a different branch in both emitters.
+  if 42 == vi
+    says("mirror-int:true")
+  else
+    says("mirror-int:false")
+  end
+
+  if 42 == vs
+    says("mirror-str:true")
+  else
+    says("mirror-str:false")
+  end
+
+  # Inequality must be the exact negation, not a separately-guessed answer.
+  if vi != 42
+    says("ne-int:true")
+  else
+    says("ne-int:false")
+  end
+
+  if vs != 42
+    says("ne-str:true")
+  else
+    says("ne-str:false")
+  end
+
+  # Cross-type NUMERIC equality: the same defect with different operands.
+  if 2.0 == 2
+    says("num-f2i:true")
+  else
+    says("num-f2i:false")
+  end
+
+  if 2 == 2.0
+    says("num-i2f:true")
+  else
+    says("num-i2f:false")
+  end
+
+  let nf = 2.0
+  if nf == 2
+    says("num-local:true")
+  else
+    says("num-local:false")
+  end
+
+  if 2.5 == 2
+    says("num-frac:true")
+  else
+    says("num-frac:false")
+  end
+
+  let nb = 9007199254740993.0
+  if nb == 9007199254740993
+    says("num-inexact:true")
+  else
+    says("num-inexact:false")
+  end
+
+  if 2.0 != 2
+    says("num-ne:true")
+  else
+    says("num-ne:false")
+  end
+end

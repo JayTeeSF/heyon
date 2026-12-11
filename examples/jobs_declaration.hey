@@ -1,0 +1,26 @@
+spec 'thin Job declaration quickstart'
+  expect stdout "6,8,10\n"
+end
+
+import 'stdlib:Jobs'
+
+worker Double(message)
+  return message * 2
+end
+
+# `job Name ... end` is syntax only. It lowers to the same Jobs.define call.
+job Doubles
+  worker Double
+  count: 2
+  capacity: 8
+  result_capacity: 8
+end
+
+program
+  let receipts = []
+  for value in [3, 4, 5]
+    set receipts = [...receipts, Doubles.enqueue(value)]
+  end
+  says join(Jobs.await_all(Doubles, receipts, 1000), ',')
+  let stopped = Doubles.stop()
+end

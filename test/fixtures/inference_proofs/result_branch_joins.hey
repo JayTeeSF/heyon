@@ -1,0 +1,66 @@
+# Finding 7: `.value` is the success payload only on control-flow paths where `.ok` was proven.
+# An unguarded read, a read on the error branch, and a read after the branches join can see nil.
+import 'stdlib:Result'
+fn pick(flag)
+  if flag
+    return Result.ok(5)
+  end
+  return Result.error('bad')
+end
+
+fn unguarded(flag)
+  let r = pick(flag)
+  let v = r.value
+  if v == nil
+    says 'unguarded nil'
+  else
+    says v + 1
+  end
+end
+
+fn wrong_branch(flag)
+  let r = pick(flag)
+  if r.ok
+    says r.value + 1
+  else
+    let e = r.value
+    if e == nil
+      says 'error branch nil'
+    end
+  end
+end
+
+fn after_join(flag)
+  let r = pick(flag)
+  if r.ok
+    says 'ok'
+  else
+    says 'err'
+  end
+  let v = r.value
+  if v == nil
+    says 'joined nil'
+  else
+    says v + 1
+  end
+end
+
+fn early_exit(flag)
+  let r = pick(flag)
+  if !r.ok
+    says 'early ' + r.error
+    return nil
+  end
+  says r.value + 1
+end
+
+program
+  unguarded(true)
+  unguarded(false)
+  wrong_branch(true)
+  wrong_branch(false)
+  after_join(true)
+  after_join(false)
+  early_exit(true)
+  early_exit(false)
+end

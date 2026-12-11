@@ -1,0 +1,31 @@
+spec 'Linux target archive is one installable compiler distribution'
+  expect stdout "PASS: Linux target archive packs verifies installs and uninstalls\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let tool = Files.read_text('tools/hey_target_archive.hey')
+  let installer = Files.read_text('tools/target_distribution_install.sh')
+  let uninstaller = Files.read_text('tools/target_distribution_uninstall.sh')
+  let command_router = Files.read_text('tools/hey_driver_cli.hey')
+
+  for marker in ['hey-target-archive-v3', 'self_contained_sdk=true', 'recipient_compiler_required: false', 'SHA256SUMS', 'install.sh', 'uninstall.sh', 'target_pack_command', 'RELEASE-PROVENANCE.json', 'THIRD-PARTY-INVENTORY.json', 'publication_ready: false']
+    if !Text.contains?(tool, marker)
+      fail 'Linux target archive tool omitted: ' + marker
+    end
+  end
+  for marker in ['~/.local/hey', '/opt/hey', '~/.local/bin', '/usr/local/bin', 'sha256sum -c SHA256SUMS', 'shasum -a 256 -c SHA256SUMS']
+    if !Text.contains?(installer, marker)
+      fail 'Linux target archive installer omitted: ' + marker
+    end
+  end
+  if !Text.contains?(uninstaller, 'readlink') or !Text.contains?(uninstaller, 'PUBLIC-COMMANDS.txt')
+    fail 'Linux target uninstaller does not safely remove owned command links'
+  end
+  if !Text.contains?(command_router, 'hey_target_archive.hey')
+    fail './bin/hey command router does not expose target archive tooling'
+  end
+  says 'PASS: Linux target archive packs verifies installs and uninstalls'
+end

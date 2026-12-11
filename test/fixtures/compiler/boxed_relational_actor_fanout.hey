@@ -1,0 +1,31 @@
+# Boxed `received >= expected` must compare numerically, not by decimal spelling; the ten-worker arm is required because nine passes even against the defect.
+actor tally(label, expected)
+  state received = 0
+  receive msg
+  if msg.kind == 'partial'
+    set received = received + 1
+    if received >= expected
+      says label + ' received=' + received
+      exit
+    end
+  end
+end
+
+fn fan_out(label, count)
+  let collector = spawn tally(label, count)
+  let sent = 0
+  while sent < count
+    send collector, {kind: 'partial'}
+    set sent = sent + 1
+  end
+  join collector
+  return count
+end
+
+program
+  # Nine: correct even under the defect (single decimal digit throughout).
+  let nine = fan_out('nine', 9)
+  # Ten: the first fan-out the defect breaks -- it stopped at received=2.
+  let ten = fan_out('ten', 10)
+  says 'fanned ' + (nine + ten)
+end

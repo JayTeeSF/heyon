@@ -1,0 +1,89 @@
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+# Stacked routes bind one record into every handler, and handler workers run them concurrently.
+module BoundRoutes
+  fn page(policy, request)
+    if policy.retain && len(policy.tags) == 2
+      return Web.text('page ' + policy.tags[0])
+    end
+    return Web.response(500, {}, 'policy lost')
+  end
+
+  fn session(policy, request)
+    if policy.fused
+      return Web.text('session ' + policy.tags[1])
+    end
+    return Web.response(500, {}, 'policy lost')
+  end
+end
+
+fn fetch(listener, path)
+  let fd = Result.value(Net.connect_loopback(listener))
+  let wrote = Result.value(Net.write_all_timeout(fd, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n", 3000))
+  let response = ''
+  let reading = true
+  while reading
+    let chunk = Net.read_some_timeout(fd, 4096, 3000)
+    if chunk['ok'] && chunk['value']['bytes'] > 0
+      set response = response + chunk['value']['data']
+    else
+      set reading = false
+    end
+  end
+  let closed = Net.close_fd(fd)
+  return response
+end
+
+actor bound_client(listener, count)
+  receive ignored
+    let good = 0
+    let i = 0
+    while i < count
+      if find(fetch(listener, '/page'), 'HTTP/1.1 200') == 0
+        set good = good + 1
+      end
+      if find(fetch(listener, '/session'), 'HTTP/1.1 200') == 0
+        set good = good + 1
+      end
+      set i = i + 1
+    end
+    says 'client good ' + to_s(good)
+    exit
+end
+
+program
+  let policy = {retain: true, fused: true, tags: ['alpha', 'beta']}
+  let routes = Web.stack([Web.recover_errors()], Web.routes([
+    Web.get('/page', bind(BoundRoutes.page, policy)),
+    Web.get('/session', bind(BoundRoutes.session, policy))
+  ]))
+  let listener = Result.value(Net.listen_loopback())
+  let per_client = 40
+  let total = 4 * per_client * 2
+  let a = spawn bound_client(listener, per_client)
+  let b = spawn bound_client(listener, per_client)
+  let c = spawn bound_client(listener, per_client)
+  let d = spawn bound_client(listener, per_client)
+  send a, 1
+  send b, 1
+  send c, 1
+  send d, 1
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: 'auto',
+    workers: 1,
+    handler_workers: 4,
+    max_connections: 64,
+    max_requests: total,
+    read_timeout_ms: 3000
+  }))
+  if served['accepted'] == total && served['completed'] == total && served['failed'] == 0
+    says 'bound capture serve drained'
+  end
+  join a
+  join b
+  join c
+  join d
+end

@@ -1,0 +1,17 @@
+import 'stdlib:Jobs'
+worker ResultEcho(payload)
+  return payload
+end
+program
+  let job = Jobs.define('result-nested', ResultEcho, count: 1, capacity: 4)
+  let context = {pool: job, nested: {receipt: {kind: 'job_receipt', job: 'result-nested', id: 997}}, wait: 1000}
+  let outcome = Jobs.result(context.pool, context.nested.receipt, context.wait)
+  says outcome.job
+  says outcome.status
+  let second = Jobs.define('result-sibling', ResultEcho, count: 1, capacity: 4)
+  let receipt = {kind: 'job_receipt', job: 'result-sibling', id: 998}
+  let sibling = Jobs.result(second, receipt, 1000)
+  says sibling.job
+  let primitive = jobs_result(context.pool, context.nested.receipt, context.wait)
+  says primitive.job
+end

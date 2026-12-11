@@ -1,0 +1,39 @@
+import 'stdlib:Schema'
+
+fn project_schema()
+  return Schema.object({
+    name: Schema.string(),
+    count: Schema.integer(),
+    tags: Schema.array_between(Schema.string(), 1, 2),
+    mode: Schema.enum(['safe', 'fast']),
+    value: Schema.one_of([Schema.integer(), Schema.nil_value()]),
+    metadata: Schema.map(Schema.string()),
+  }, ['name', 'count', 'tags', 'mode', 'value'], false)
+end
+
+program
+  let descriptor = project_schema()
+  let good = Schema.validate({
+    name: 'demo',
+    count: 2,
+    tags: ['alpha'],
+    mode: 'safe',
+    value: nil,
+    metadata: {owner: 'hey'},
+  }, descriptor)
+  says good.ok
+
+  let bad = Schema.validate({
+    name: 3,
+    tags: [],
+    mode: 'unknown',
+    value: false,
+    metadata: {owner: 4},
+    extra: true,
+  }, descriptor)
+  says bad.ok
+  says bad.code
+  for error in bad.value
+    says error.path + ':' + error.code
+  end
+end

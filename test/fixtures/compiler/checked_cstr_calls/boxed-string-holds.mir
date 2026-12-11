@@ -1,0 +1,56 @@
+hey-mir 0.1
+language 0.99.605a
+unit library
+source boxed-string-holds.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 7 0 gate_hold_boxed misleading_raw
+link 7 1 gate_hold_raw misleading_boxed
+link 7 2 gate_hold_concat concat
+link 7 3 gate_hold_record record
+link 7 4 gate_hold_interpolation interpolation
+link 7 5 gate_hold_interpolation_argument interpolation_argument
+targetsig 7 0 str|b
+targetsig 7 1 str|s
+targetsig 7 2 str|b
+targetsig 7 3 boxed|b
+targetsig 7 4 str|b
+targetsig 7 5 str|b
+fn misleading_raw(input:boxed) -> str @t7.0
+  block entry
+  binding b1 param input:boxed
+  if bool true
+    ret str input
+  end
+  ret str "unreachable"
+end
+fn misleading_boxed(input:str) -> str @t7.1
+  block entry
+  binding b2 param input:str ; semantic String
+  ret str input
+end
+fn concat(input:boxed) -> str @t7.2
+  block entry
+  binding b3 param input:boxed
+  ret str call @t7.0 misleading_boxed(input) + call @t7.1 misleading_raw(input)
+end
+fn record(input:boxed) -> boxed @t7.3
+  block entry
+  binding b4 param input:boxed
+  local b5 result:boxed = {"left": call @t7.0 misleading_boxed(input), "right": call @t7.1 misleading_raw(input)}
+  ret boxed result
+end
+fn interpolation(input:boxed) -> str @t7.4
+  block entry
+  binding b6 param input:boxed
+  ret str "#{call @t7.0 misleading_boxed(input)}:#{call @t7.1 misleading_raw(input)}"
+end
+fn interpolation_argument(input:boxed) -> str @t7.5
+  block entry
+  binding b7 param input:boxed
+  ret str call @t7.1 misleading_raw("#{call @t7.0 misleading_boxed(input)}")
+end

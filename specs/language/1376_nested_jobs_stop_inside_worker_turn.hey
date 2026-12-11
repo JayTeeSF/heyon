@@ -1,0 +1,49 @@
+spec 'a job worker can run a nested job pool to completion and stop it inside one turn'
+  expect stdout "round 0: true 30\nround 1: true 30\nround 2: true 30\ndone\n"
+end
+
+# A job worker runs a nested job pool to completion and stops it, all inside one turn.
+# Stopping makes the nested pool's workers ready on the stopping worker's own queue;
+# the stop must not wait while holding the only slot that could run them.
+import 'stdlib:Jobs'
+worker SquareWorker(message)
+  return message.n * message.n
+end
+
+module Batch
+  fn run(message)
+    let Squares = Jobs.define('NestedSquares', SquareWorker, count: 4, capacity: 16, result_capacity: 16)
+    let receipts = []
+    let i = 0
+    while i < message.count
+      set receipts = [...receipts, Squares.enqueue({n: i})]
+      set i = i + 1
+    end
+    let total = 0
+    let r = 0
+    while r < len(receipts)
+      let outcome = Jobs.result(Squares, receipts[r], 10000)
+      set total = total + outcome.value
+      set r = r + 1
+    end
+    let stopped = Squares.stop()
+    return total
+  end
+end
+
+worker BatchWorker(message)
+  return Batch.run(message)
+end
+
+program
+  let Batches = Jobs.define('Batches', BatchWorker, count: 1, capacity: 4, result_capacity: 4)
+  let round = 0
+  while round < 3
+    let receipt = Batches.enqueue({count: 5})
+    let outcome = Jobs.result(Batches, receipt, 20000)
+    says 'round ' + round + ': ' + outcome.ok + ' ' + outcome.value
+    set round = round + 1
+  end
+  let stopped = Batches.stop()
+  says 'done'
+end

@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT"
+OUT=build/regression-runtime-node-transport-link
+rm -rf "$OUT"
+mkdir -p "$OUT"
+cat > "$OUT/plain.hey" <<'HEY'
+import 'stdlib:Text'
+program
+  says Text.pad_left('7', 3, '0')
+end
+HEY
+# Built by the product (`hey build --keep-ir`, then the toolchain's own `hey link-ll` of that IR, whose link line
+# names pure `runtime_object=linked` with zero `compiler_nodes` object).
+for tool in build/hey-selfc build/hey-toolchain; do
+  [ -e "$tool" ] || { echo "runtime_node_transport_link: $tool is missing (run make $tool)" >&2; exit 1; }
+done
+./bin/hey build --keep-ir "$OUT/plain.hey" -o "$OUT/plain" > "$OUT/build.log" 2>&1
+./bin/hey link-ll "$OUT/plain.ll" -o "$OUT/plain-relinked" > "$OUT/link.log" 2>&1
+grep -x 'llvm_input=hey-llvm-text runtime_object=linked' "$OUT/link.log" >/dev/null
+! grep -F 'compiler_nodes' "$OUT/link.log" >/dev/null
+for app in plain plain-relinked; do
+  actual="$(HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" "$OUT/$app")"
+  [ "$actual" = '007' ]
+done
+printf '%s\n' 'PASS: runtime-linked applications link purely against runtime_object=linked'

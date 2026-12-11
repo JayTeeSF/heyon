@@ -1,0 +1,48 @@
+spec 'Bytes.decode accepts a plain integer array as the byte sequence'
+  expect stdout "195\n169\né\ntrue\n2\n195\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n[]\nhi\n"
+end
+
+import 'stdlib:Bytes'
+
+# ONE DECODER, TWO ENTRY SHAPES: an integer array is normalized into the same HEY_BYTES payload at the top of hey_text_builtin/hey_text_builtin2, so all three lanes converge with no new stdlib export and no new ABI symbol.
+
+fn rebuild_through_integers(value)
+  let source = Bytes.from_text(value, 'utf-8')
+  let count = len(source)
+  let out = []
+  let index = 0
+  while index < count
+    set out = push(out, Bytes.at(source, index))
+    set index = index + 1
+  end
+  return Bytes.decode(out, 'utf-8')
+end
+
+program
+  # The report's probe, VERBATIM.
+  let b = Bytes.from_text('é', 'utf-8')
+  says Bytes.at(b, 0)
+  says Bytes.at(b, 1)
+  let built = [195, 169]
+  let round = Bytes.decode(built, 'utf-8')
+  says round
+  says round == 'é'
+
+  # Ownership: the decode READS the caller's array and must neither consume nor mutate it.
+  says len(built)
+  says built[0]
+  says Bytes.decode(built, 'utf-8') == round
+
+  # Round-trip through the integer array: ASCII, 2-byte, 3-byte, 4-byte and mixed.
+  says rebuild_through_integers('hello world') == 'hello world'
+  says rebuild_through_integers('café') == 'café'
+  says rebuild_through_integers('日本語') == '日本語'
+  says rebuild_through_integers('🎉') == '🎉'
+  says rebuild_through_integers('a é 日 🎉 z') == 'a é 日 🎉 z'
+
+  # The empty array is the empty string, not an error and not nil.
+  says '[' + Bytes.decode([], 'utf-8') + ']'
+
+  # The ascii encoding reaches the same normalized bytes.
+  says Bytes.decode([104, 105], 'ascii')
+end

@@ -1,0 +1,60 @@
+name: Compiler boundary review
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/compiler-boundary-review.yml'
+      - 'test/minispec/syntax_normalization_spec.hey'
+      - 'stdlib/HeyHir.hey'
+      - 'stdlib/HeySyntax*.hey'
+      - 'stdlib/HeyProgramResolution.hey'
+      - 'test/compiler_boundary_review*'
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Record exact source and review surfaces
+        shell: bash
+        run: |
+          set -eu
+          git rev-parse HEAD
+          printf '\n--- Frontend and HIR index surfaces ---\n'
+          grep -nE '^fn .*([Dd]esugar|[Nn]ormaliz|receiver|declared_local_type|local_assigned_type|emit_body|find_return_type|semantic_type)' stdlib/HeyHir.hey stdlib/HeySyntax*.hey stdlib/HeyProgramResolution.hey || true
+          printf '\n--- Existing receiver authority regressions ---\n'
+          git grep -nE 'receiver_form_unadopted|AVLTree.put|receiver.*builtin' -- test stdlib/HeyProgramResolution.hey || true
+      - name: Install Linux toolchain prerequisites
+        shell: bash
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang lld llvm ruby libssl-dev pkg-config xz-utils
+      - name: Build Pure-IR product compiler
+        shell: bash
+        run: |
+          set -eu
+          unset HEY_ROOT HEY_STDLIB_PATH HEY_COMPILER_BUILD_DIR HEY_CACHE_HOME HEY_RUN_CACHE_DIR \
+                HEY_SOURCE_INDEX_CACHE_DIR HEY_PARSER_CACHE_DIR HEY_RUNTIME_OBJECT_CACHE_DIR HTGZ_ROOT HEY_HTGZ_ROOT
+          make -j2
+      - name: Existing frontend regressions
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          test -x bin/hey
+          ulimit -s 65520 || true
+          unset HEY_ROOT HEY_STDLIB_PATH HEY_COMPILER_BUILD_DIR HEY_CACHE_HOME HEY_RUN_CACHE_DIR \
+                HEY_SOURCE_INDEX_CACHE_DIR HEY_PARSER_CACHE_DIR HEY_RUNTIME_OBJECT_CACHE_DIR HTGZ_ROOT HEY_HTGZ_ROOT
+          timeout 180 ./bin/hey test/minispec/unless_syntax_spec.hey
+      - name: Acceptance boundary
+        if: always()
+        run: echo 'This job is a frontend regression check only. Full release qualification runs on the isolated Linux qualification host.'

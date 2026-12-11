@@ -1,0 +1,104 @@
+# Audits executable command positions only: comments and heredoc bodies must stay ignored, or a keyword count replaces the semantic read.
+
+import '../stdlib/Files.hey'
+import '../stdlib/Text.hey'
+import '../stdlib/Collections.hey'
+import '../stdlib/ScriptAudit.hey'
+import '../stdlib/Cli.hey'
+
+fn script_audit_priority_command_value(command)
+  return command == 'python' or command == 'python3' or command == 'ruby' or command == 'perl' or command == 'node' or command == 'bash'
+end
+
+private fn script_audit_bump_nested2(table, k1, k2)
+  let next_table = table
+  let inner = {}
+  if has?(next_table, k1)
+    set inner = next_table[k1]
+    set next_table = put(next_table, k1, {})
+  end
+  let count = 0
+  if has?(inner, k2)
+    set count = inner[k2]
+  end
+  return put(next_table, k1, put(inner, k2, count + 1))
+end
+
+private fn script_audit_bump_nested3(table, k1, k2, k3)
+  let next_table = table
+  let sub = {}
+  if has?(next_table, k1)
+    set sub = next_table[k1]
+    set next_table = put(next_table, k1, {})
+  end
+  return put(next_table, k1, script_audit_bump_nested2(sub, k2, k3))
+end
+
+fn script_audit_accumulate_records_value(records, details, state)
+  let counts = state.counts
+  let scoped_counts = state.scoped_counts
+  let visible = state.visible
+  let dependencies = state.dependencies
+  for record in records
+    set dependencies = dependencies + 1
+    set counts = script_audit_bump_nested2(counts, record.classification, record.command)
+    set scoped_counts = script_audit_bump_nested3(scoped_counts, record.scope, record.classification, record.command)
+    if details or script_audit_priority_command_value(record.command)
+      set visible = push(visible, record)
+    end
+  end
+  return {counts: counts, scoped_counts: scoped_counts, visible: visible, dependencies: dependencies}
+end
+
+private fn script_audit_emit_counts(counts)
+  for cls in Collections.sort_strings(keys(counts))
+    let by_cmd = counts[cls]
+    for cmd in Collections.sort_strings(keys(by_cmd))
+      says {kind: 'script_dependency_count', classification: cls, command: cmd, count: by_cmd[cmd]}.to_json
+    end
+  end
+end
+
+private fn script_audit_emit_scoped_counts(scoped_counts)
+  for sc in Collections.sort_strings(keys(scoped_counts))
+    let by_cls = scoped_counts[sc]
+    for cls in Collections.sort_strings(keys(by_cls))
+      let by_cmd = by_cls[cls]
+      for cmd in Collections.sort_strings(keys(by_cmd))
+        says {kind: 'script_dependency_scope_count', scope: sc, classification: cls, command: cmd, count: by_cmd[cmd]}.to_json
+      end
+    end
+  end
+end
+
+program
+  let shell_files = Collections.sort_strings(['Makefile', ...Files.files('bin', ''), ...Files.files('test', '.sh')])
+  let hey_files = Collections.sort_strings([...Files.files('stdlib', '.hey'), ...Files.files('tools', '.hey')])
+  let details = Collections.includes?(Cli.args(), '--details')
+  let state = {counts: {}, scoped_counts: {}, visible: [], dependencies: 0}
+
+  for path in shell_files
+    if Files.file?(path)
+      set state = script_audit_accumulate_records_value(ScriptAudit.scan_text(path, read(path)), details, state)
+    end
+  end
+  for path in hey_files
+    if Files.file?(path)
+      let body = read(path)
+      if Text.find(body, 'Process.run_argv') >= 0
+        set state = script_audit_accumulate_records_value(ScriptAudit.scan_hey_text(path, body), details, state)
+      end
+    end
+  end
+
+  let files = [...shell_files, ...hey_files]
+  says 'hey_script_audit'
+  says {kind: 'script_audit_scope', files: len(files), dependencies: state.dependencies, policy: 'executable command positions only: shell commands and Hey Process.run_argv literals; comments and heredoc documentation ignored'}.to_json
+  for record in state.visible
+    says record.to_json
+  end
+  script_audit_emit_counts(state.counts)
+  script_audit_emit_scoped_counts(state.scoped_counts)
+  says {kind: 'migration_goal', goal: 'no hidden host dependencies', rule: 'migration_required commands may not own maintained behavior; thin launchers must shrink toward compiled Hey entrypoints'}.to_json
+  says {kind: 'allowed_explicit_boundary', commands: ['cc', 'clang', 'docker', 'codesign', 'xattr', 'git'], rule: 'declare these in help, distribution metadata, and gates until replaced or no longer required'}.to_json
+end

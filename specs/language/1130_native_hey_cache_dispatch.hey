@@ -1,0 +1,23 @@
+spec 'warm shebang execution bypasses the full Hey launcher'
+  expect stdout "PASS: warm shebang cache hits exec the compiled application directly\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let native_dispatch = Files.read_text('runtime/hey_run_fast.c')
+  let regression = Files.read_text('test/regression_hey_native_cache_dispatch.sh')
+
+  if !Text.contains?(native_dispatch, 'hey_fast_stamp_array_matches')
+    fail 'native dispatcher does not validate dependency and compiler stamps'
+  end
+  if !Text.contains?(native_dispatch, 'execv(program, app_argv)') and !Text.contains?(native_dispatch, 'hey_os_exec_replace(program, app_argv)')
+    fail 'native dispatcher does not replace itself with the cached application'
+  end
+  if !Text.contains?(regression, 'HEY_RUN_FULL="$WORK/forbidden-full"')
+    fail 'focused regression does not prove that warm hits skip the full launcher'
+  end
+
+  says 'PASS: warm shebang cache hits exec the compiled application directly'
+end

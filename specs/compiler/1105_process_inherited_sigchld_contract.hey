@@ -1,0 +1,41 @@
+spec 'process execution preserves child status when a launcher ignores SIGCHLD'
+  expect stdout "PASS: process execution normalizes inherited auto-reap state\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  let regression = Files.read_text('test/regression_process_inherited_sigchld.sh')
+  let launcher = Files.read_text('test/fixtures/process/ignore_sigchld_exec.c')
+  let fixture = Files.read_text('test/fixtures/compiler/process_inherited_sigchld.hey')
+  let child = Files.read_text('test/fixtures/process/exit_zero_child.c')
+
+  if !Text.contains?(runtime, 'hey_runtime_require_waitable_children')
+    fail 'runtime does not establish waitable child status before process execution'
+  end
+  if !Text.contains?(runtime, 'current.sa_handler == SIG_IGN')
+    fail 'runtime no longer detects inherited SIGCHLD ignore state'
+  end
+  if !Text.contains?(runtime, 'handle->exit_status = -1')
+    fail 'live-child ECHILD is still reported as a successful zero exit'
+  end
+  if !Text.contains?(launcher, 'signal(SIGCHLD, SIG_IGN)')
+    fail 'regression launcher no longer reproduces inherited auto-reap state'
+  end
+  if Text.contains?(fixture, '/bin/true') or Text.contains?(fixture, '/usr/bin/env') or Text.contains?(fixture, '/bin/sh')
+    fail 'process regression must invoke only its generated child fixture path'
+  end
+  if !Text.contains?(fixture, 'let child = args[0]') or !Text.contains?(fixture, 'Process.run_argv([child])') or !Text.contains?(fixture, 'Process.spawn([child], {})')
+    fail 'captured and live process paths must share the generated child fixture'
+  end
+  if !Text.contains?(child, 'inherited-child-ok') or !Text.contains?(child, 'return fflush(stdout) == 0 ? 0 : 3')
+    fail 'generated child fixture must provide deterministic output and exit status'
+  end
+  if !Text.contains?(regression, 'generated_child=true') or !Text.contains?(regression, 'run_argv_status=true') or !Text.contains?(regression, 'spawn_wait_status=true') or !Text.contains?(regression, 'heyc_test_status=true')
+    fail 'regression receipt no longer covers captured, live, and compiler-host process status'
+  end
+
+  says 'PASS: process execution normalizes inherited auto-reap state'
+end

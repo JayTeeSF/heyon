@@ -1,0 +1,57 @@
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Net'
+import 'stdlib:Text'
+import 'stdlib:Streams'
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let root = args[1]
+  let ready_file = ''
+  if args.length > 2
+    set ready_file = args[2]
+  end
+  let listening = Net.listen('127.0.0.1', port, {})
+  if !listening['ok']
+    fail listening['error']
+  end
+  let listener = listening['value']['listener']
+  if ready_file != ''
+    Files.write_text(ready_file, 'ready\n')
+  end
+  let served = 0
+  while served < 64
+    let accepted = Net.accept(listener, 30000)
+    if !accepted['ok']
+      fail accepted['error']
+    end
+    let connection = accepted['value']['connection']
+    let request = Streams.read(connection, 8192)
+    if !request['ok']
+      fail request['error']
+    end
+    let request_text = Bytes.decode(request['value']['data'], 'utf-8')
+    let request_parts = Text.split(request_text, ' ')
+    let target = request_parts[1]
+    if starts_with?(target, '/')
+      set target = Text.slice(target, 1, target.length - 1)
+    end
+    if target == '' or find(target, '..') >= 0
+      Files.write_all(connection, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    else
+      let source = Files.join(root, target)
+      if !Files.file?(source)
+        Files.write_all(connection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      else
+        let size = Files.size(source)['value']
+        let body = Files.read_bytes_at(source, 0, size)
+        Files.write_all(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " + size + "\r\nConnection: close\r\n\r\n")
+        Files.write_all(connection, body)
+      end
+    end
+    Files.close(connection)
+    set served = served + 1
+  end
+  Files.close(listener)
+end

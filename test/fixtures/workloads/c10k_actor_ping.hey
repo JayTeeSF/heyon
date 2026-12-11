@@ -1,0 +1,44 @@
+# C10K-style actor pressure sample.
+# This is not a real socket benchmark yet. It models many independent client
+# connections as actors and a collector as the server-side completion sink.
+# Use `bin/subcmds/hey-workload-benchmarks --c10k-clients N` for larger generated files.
+
+actor collector(target)
+  state count = 0
+  receive msg
+  set count = count + 1
+  if count == target
+    says 'c10k done clients: ' + target
+    exit
+  end
+end
+
+actor connection(id, sink)
+  receive msg
+  if msg == 'ping'
+    send sink, id
+    exit
+  end
+end
+
+program
+  let sink = spawn collector(5)
+  let c1 = spawn connection(1, sink)
+  let c2 = spawn connection(2, sink)
+  let c3 = spawn connection(3, sink)
+  let c4 = spawn connection(4, sink)
+  let c5 = spawn connection(5, sink)
+
+  send c1, 'ping'
+  send c2, 'ping'
+  send c3, 'ping'
+  send c4, 'ping'
+  send c5, 'ping'
+
+  join sink
+  join c1
+  join c2
+  join c3
+  join c4
+  join c5
+end

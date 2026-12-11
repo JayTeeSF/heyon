@@ -1,0 +1,35 @@
+spec 'north-star web routes preserve canonical callable identity'
+  expect stdout "PASS: north-star web callable identity contract\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Decided by the product build's receipt and the dispatched output; the source check on runtime/heyc.c's route
+# lowering went with stage 0.
+program
+  let built = Process.run_argv([
+    './bin/hey',
+    'build',
+    '--receipt',
+    'specs/language/841_llvm_web_dispatch_runtime_facade_backend.hey',
+    '-o',
+    'build/north-star-web-callable-identity'
+  ])
+  if !built['ok']
+    fail 'north-star web dispatch fixture did not build: ' + built['stderr']
+  end
+  if !Text.contains?(built['stdout'], 'selfhost_consumer=hey-llvm-text')
+    fail 'web dispatch fixture did not use the Hey-owned LLVM text consumer'
+  end
+
+  let ran = Process.run_argv(['build/north-star-web-callable-identity'])
+  if !ran['ok']
+    fail 'north-star web dispatch fixture did not run: ' + ran['stderr']
+  end
+  if ran['stdout'] != "200\n{\"ok\":true,\"service\":\"llvm_web\"}\ntext/html\n404\n"
+    fail 'canonical callable dispatch produced unexpected output: ' + ran['stdout']
+  end
+
+  says 'PASS: north-star web callable identity contract'
+end

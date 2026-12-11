@@ -1,0 +1,215 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ACTION=${1:-help}
+shift || true
+
+RG=${HEY_AZURE_RESOURCE_GROUP:-hey-windows-test-rg}
+VM=${HEY_AZURE_VM_NAME:-hey-windows-test}
+LOCATION=${HEY_AZURE_LOCATION:-westus2}
+SIZE=${HEY_AZURE_VM_SIZE:-Standard_D2s_v5}
+ADMIN=${HEY_AZURE_ADMIN:-heytester}
+BUNDLE=${HEY_WINDOWS_BUNDLE:-$HOME/Downloads/hey-windows-native-test.zip}
+RDP_FILE=${HEY_AZURE_RDP_FILE:-$HOME/Downloads/hey-windows-test.rdp}
+
+say() {
+  printf '[hey-windows-azure] %s\n' "$*"
+}
+
+fail() {
+  printf '[hey-windows-azure] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+ensure_az() {
+  if command -v az >/dev/null 2>&1; then
+    return
+  fi
+  if command -v brew >/dev/null 2>&1; then
+    say 'Azure CLI is missing; installing it with Homebrew'
+    brew install azure-cli
+    return
+  fi
+  fail 'Azure CLI is missing. Install it, then rerun this command.'
+}
+
+login() {
+  if ! az account show >/dev/null 2>&1; then
+    say 'Opening Microsoft Azure sign-in'
+    az login >/dev/null
+  fi
+  say "Azure subscription: $(az account show --query name -o tsv)"
+}
+
+public_ip() {
+  if [ -n "${HEY_AZURE_SOURCE_IP:-}" ]; then
+    printf '%s\n' "$HEY_AZURE_SOURCE_IP"
+    return
+  fi
+  curl -fsS https://api.ipify.org
+}
+
+bundle() {
+  say "Building transferable Windows test ZIP: $BUNDLE"
+  mkdir -p "$(dirname "$BUNDLE")"
+  "$ROOT/bin/hey" windows bundle --out "$BUNDLE"
+  unzip -tq "$BUNDLE" >/dev/null
+  say 'Windows test ZIP validated'
+}
+
+create() {
+  ensure_az
+  login
+  bundle
+
+  SOURCE_IP=$(public_ip) || fail 'Could not determine your public IPv4 address; set HEY_AZURE_SOURCE_IP explicitly.'
+  case "$SOURCE_IP" in
+    *:*) SOURCE_PREFIX="$SOURCE_IP/128" ;;
+    *) SOURCE_PREFIX="$SOURCE_IP/32" ;;
+  esac
+
+  say "Creating Azure resource group $RG in $LOCATION"
+  az group create --name "$RG" --location "$LOCATION" --output none
+
+  say "Creating Windows Server 2022 VM $VM ($SIZE)"
+  say "Azure will prompt for the password for Windows user $ADMIN"
+  az vm create \
+    --resource-group "$RG" \
+    --name "$VM" \
+    --location "$LOCATION" \
+    --image Win2022AzureEdition \
+    --size "$SIZE" \
+    --public-ip-sku Standard \
+    --admin-username "$ADMIN" \
+    --output none
+
+  NIC_ID=$(az vm show --resource-group "$RG" --name "$VM" --query 'networkProfile.networkInterfaces[0].id' -o tsv)
+  NSG_ID=$(az network nic show --ids "$NIC_ID" --query 'networkSecurityGroup.id' -o tsv)
+  NSG_NAME=${NSG_ID##*/}
+  RDP_RULE=$(az network nsg rule list --resource-group "$RG" --nsg-name "$NSG_NAME" --query "[?destinationPortRange=='3389'].name | [0]" -o tsv)
+
+  if [ -n "$RDP_RULE" ]; then
+    say "Restricting RDP to $SOURCE_PREFIX"
+    az network nsg rule update \
+      --resource-group "$RG" \
+      --nsg-name "$NSG_NAME" \
+      --name "$RDP_RULE" \
+      --source-address-prefixes "$SOURCE_PREFIX" \
+      --output none
+  fi
+
+  say 'Installing and starting Microsoft OpenSSH Server through Azure Run Command'
+  az vm run-command invoke \
+    --resource-group "$RG" \
+    --name "$VM" \
+    --command-id RunPowerShellScript \
+    --scripts \
+      '$cap = Get-WindowsCapability -Online | Where-Object Name -like "OpenSSH.Server*"; if ($cap.State -ne "Installed") { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Host }; Start-Service sshd; Set-Service sshd -StartupType Automatic; if (-not (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Host }; Write-Host "OpenSSH ready"' \
+    --output none
+
+  say "Opening SSH only to $SOURCE_PREFIX"
+  az network nsg rule create \
+    --resource-group "$RG" \
+    --nsg-name "$NSG_NAME" \
+    --name HeyWindowsSSH \
+    --priority 1010 \
+    --access Allow \
+    --direction Inbound \
+    --protocol Tcp \
+    --source-address-prefixes "$SOURCE_PREFIX" \
+    --destination-port-ranges 22 \
+    --output none
+
+  IP=$(az vm show --resource-group "$RG" --name "$VM" --show-details --query publicIps -o tsv)
+  [ -n "$IP" ] || fail 'Azure did not return a public IP address.'
+
+  say "Waiting for SSH at $IP"
+  attempts=0
+  until nc -z "$IP" 22 >/dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 40 ] || fail 'SSH did not become ready. Connect with RDP and copy the ZIP manually.'
+    sleep 5
+  done
+
+  say "Copying the test ZIP to $ADMIN@$IP"
+  say 'Enter the same Windows password when scp asks for it.'
+  scp -o StrictHostKeyChecking=accept-new "$BUNDLE" "$ADMIN@$IP:hey-windows-native-test.zip"
+
+  cat > "$RDP_FILE" <<RDP
+full address:s:$IP
+username:s:$ADMIN
+prompt for credentials:i:1
+administrative session:i:0
+screen mode id:i:2
+use multimon:i:0
+RDP
+
+  say 'Azure Windows VM is ready'
+  say "RDP file: $RDP_FILE"
+  say "Windows user: $ADMIN"
+  say 'Inside Windows: open File Explorer, open your user folder, extract hey-windows-native-test.zip, and double-click RUN-WINDOWS-TEST.cmd.'
+  say "When finished, delete all Azure resources with: $ROOT/bin/hey windows azure-delete"
+
+  if command -v open >/dev/null 2>&1; then
+    say 'Opening the RDP file with the macOS default remote-desktop application'
+    open "$RDP_FILE" || true
+  fi
+}
+
+delete() {
+  ensure_az
+  login
+  say "Deleting Azure resource group $RG and every resource inside it"
+  az group delete --name "$RG" --yes --no-wait
+  say 'Deletion requested. Azure completes it asynchronously.'
+}
+
+status() {
+  ensure_az
+  login
+  az vm show --resource-group "$RG" --name "$VM" --show-details \
+    --query '{name:name,power:powerState,public_ip:publicIps,location:location,size:hardwareProfile.vmSize}' \
+    --output table
+}
+
+case "$ACTION" in
+  create|azure-create)
+    create
+    ;;
+  delete|azure-delete)
+    delete
+    ;;
+  status|azure-status)
+    status
+    ;;
+  help|--help|-h|'')
+    cat <<EOF_HELP
+Hey temporary Azure Windows test VM
+
+  ./bin/hey windows azure-create
+      Build the Windows test ZIP, create a temporary Microsoft Azure Windows VM,
+      restrict RDP and SSH to your current public IP, copy the ZIP, and open an
+      RDP connection file.
+
+  ./bin/hey windows azure-status
+      Show the VM status and public IP.
+
+  ./bin/hey windows azure-delete
+      Delete the complete temporary resource group. Run this immediately after
+      collecting the Windows receipt so the VM and public IP stop incurring cost.
+
+Optional environment overrides:
+  HEY_AZURE_LOCATION       default: $LOCATION
+  HEY_AZURE_VM_SIZE        default: $SIZE
+  HEY_AZURE_ADMIN          default: $ADMIN
+  HEY_AZURE_RESOURCE_GROUP default: $RG
+  HEY_AZURE_VM_NAME        default: $VM
+  HEY_AZURE_SOURCE_IP      public IP allowed to use RDP and SSH
+  HEY_WINDOWS_BUNDLE       default: $BUNDLE
+EOF_HELP
+    ;;
+  *)
+    fail "unknown action: $ACTION"
+    ;;
+esac

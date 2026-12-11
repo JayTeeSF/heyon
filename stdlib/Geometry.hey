@@ -1,0 +1,105 @@
+import 'stdlib:Sorting'
+
+# Two-dimensional computational geometry.
+
+private fn geometry_point_compare(left, right)
+  if left.x < right.x
+    return -1
+  end
+  if left.x > right.x
+    return 1
+  end
+  if left.y < right.y
+    return -1
+  end
+  if left.y > right.y
+    return 1
+  end
+  return 0
+end
+
+private fn geometry_unique_points(points)
+  let unique = []
+  let i = 0
+  let n = len(points)
+  while i < n
+    let pt = points[i]
+    let skip = false
+    if len(unique) > 0
+      let last = unique[len(unique) - 1]
+      if last.x == pt.x and last.y == pt.y
+        set skip = true
+      end
+    end
+    if !skip
+      set unique = push(unique, pt)
+    end
+    set i = i + 1
+  end
+  return unique
+end
+
+private fn geometry_cross(origin, left, right)
+  return (left.x - origin.x) * (right.y - origin.y) - (left.y - origin.y) * (right.x - origin.x)
+end
+
+private fn geometry_build_hull(points, forward)
+  let hull = []
+  let top = 0
+  let n = len(points)
+  let i = 0
+  if !forward
+    set i = n - 1
+  end
+  while (forward and i < n) or (!forward and i >= 0)
+    let point = points[i]
+    while top >= 2 and geometry_cross(hull[top - 2], hull[top - 1], point) <= 0
+      set top = top - 1
+    end
+    if top < len(hull)
+      set hull = put(hull, top, point)
+    else
+      set hull = push(hull, point)
+    end
+    set top = top + 1
+    if forward
+      set i = i + 1
+    else
+      set i = i - 1
+    end
+  end
+  return {points: hull, size: top}
+end
+
+module Geometry
+  exposes cross, convex_hull forms: [:qualified, :dotted]
+  fn cross(origin, left, right)
+    return geometry_cross(origin, left, right)
+  end
+
+  fn convex_hull(points)
+    if len(points) <= 1
+      return points
+    end
+    let ordered = geometry_unique_points(Sorting.merge(points, geometry_point_compare))
+    if len(ordered) <= 2
+      return ordered
+    end
+    let lower = geometry_build_hull(ordered, true)
+    let upper = geometry_build_hull(ordered, false)
+    let out = []
+    let i = 0
+    let ln = lower.size - 1
+    while i < ln
+      set out = push(out, lower.points[i])
+      set i = i + 1
+    end
+    let j = 0
+    let un = upper.size - 1
+    while j < un
+      set out = push(out, upper.points[j])
+      set j = j + 1
+    end
+    return out
+  end
+end

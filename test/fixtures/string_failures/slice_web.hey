@@ -1,0 +1,53 @@
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+# A handler whose String slice fails ends only its own request; the server keeps serving.
+module SliceRoutes
+  fn cut(request)
+    return Web.text(slice('ab', 1, 5))
+  end
+
+  fn health(request)
+    return Web.text('healthy')
+  end
+end
+
+fn status_of(listener, path)
+  let fd = Result.value(Net.connect_loopback(listener))
+  let wrote = Result.value(Net.write_all_timeout(fd, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n", 3000))
+  let response = ''
+  let reading = true
+  while reading
+    let chunk = Net.read_some_timeout(fd, 4096, 3000)
+    if chunk['ok'] && chunk['value']['bytes'] > 0
+      set response = response + chunk['value']['data']
+    else
+      set reading = false
+    end
+  end
+  let closed = Net.close_fd(fd)
+  return slice(response, 9, 3)
+end
+
+actor slice_client(listener)
+  receive ignored
+    says 'cut ' + status_of(listener, '/cut')
+    says 'health ' + status_of(listener, '/health')
+    says 'cut again ' + status_of(listener, '/cut')
+    says 'health again ' + status_of(listener, '/health')
+    exit
+end
+
+program
+  let routes = Web.stack([Web.recover_errors()], Web.routes([
+    Web.get('/cut', SliceRoutes.cut),
+    Web.get('/health', SliceRoutes.health)
+  ]))
+  let listener = Result.value(Net.listen_loopback())
+  let client = spawn slice_client(listener)
+  send client, 1
+  let served = Result.value(Web.serve(routes, {listener: listener, backend: 'auto', handler_workers: 2, max_connections: 8, max_requests: 4, read_timeout_ms: 3000}))
+  join client
+  says 'served ' + to_s(served['completed'])
+end

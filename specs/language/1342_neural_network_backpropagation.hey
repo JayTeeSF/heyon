@@ -1,0 +1,35 @@
+spec "dense neural network backpropagation lowers loss immutably"
+  expect stdout "true\n1\n1\n5\ntrue\n"
+end
+
+import 'stdlib:NeuralNetwork'
+
+program
+  let network = NeuralNetwork.from_parameters(
+    [[1.0]],
+    [0.0],
+    [[1.0]],
+    [0.0]
+  )
+  let input = [2.0]
+  let target = [0.0]
+  let before = NeuralNetwork.mean_squared_error(
+    NeuralNetwork.predict(network, input),
+    target
+  )
+  let step = NeuralNetwork.backpropagate(network, input, target, 0.01)
+  let after = NeuralNetwork.mean_squared_error(
+    NeuralNetwork.predict(step.network, input),
+    target
+  )
+  says before > after
+  says len(step.gradients.hidden_weights)
+  says len(step.gradients.output_weights)
+
+  let trained = NeuralNetwork.train(network, [
+    {input: [1.0], target: [2.0]},
+    {input: [2.0], target: [4.0]}
+  ], 5, 0.01)
+  says len(trained.history)
+  says trained.history[0] > trained.history[4]
+end

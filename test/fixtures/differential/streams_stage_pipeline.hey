@@ -1,0 +1,26 @@
+# Streams stage pipelines (from, map, filter, collect, each) with no import (ruling L-LAN-78), on both routes.
+# Every stage is ordered, so worker scheduling never changes what is printed.
+import 'stdlib:Streams'
+fn double(value)
+  return value * 2
+end
+
+fn over_four?(value)
+  return value > 4
+end
+
+fn shout(line)
+  return line + '!'
+end
+
+program
+  let source = Streams.from([1, 2, 3, 4, 5, 6])
+  says Streams.collect(source)
+  says Streams.collect(Streams.map(source, double, workers: 1))
+  says Streams.collect(Streams.map(source, double, workers: 3))
+  says Streams.collect(Streams.filter(source, over_four?, workers: 2))
+  says Streams.collect(Streams.filter(Streams.map(source, double, workers: 2), over_four?, workers: 2))
+  says Streams.collect(Streams.from([]))
+  says Streams.each(source, double, workers: 2)
+  says Streams.collect(Streams.map(Streams.from(['ada', 'grace']), shout, workers: 2))
+end

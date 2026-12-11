@@ -1,0 +1,49 @@
+import 'stdlib:Minispec'
+import 'stdlib:Collections'
+import 'stdlib:Text'
+import 'stdlib:HeyProgramResolution'
+
+fn join_reference_step(acc, row)
+  return acc + row + "\n"
+end
+
+fn join_reference(rows)
+  return Collections.reduce(rows, '', join_reference_step)
+end
+
+fn join_rows_fixture(n)
+  let rows = []
+  let i = 0
+  while i < n
+    set rows = push(rows, "call\t0\t0.1\t123\t12\t123\t24\tlonger_example_callable")
+    set i = i + 1
+  end
+  return rows
+end
+
+program
+  let s = Minispec.suite('resolution serialization joins each row once')
+  set s = Minispec.to_equal(s, 'empty block', resolve_join_rows([]), '')
+  set s = Minispec.to_equal(s, 'one row final newline', resolve_join_rows(['a']), "a\n")
+  set s = Minispec.to_equal(s, 'empty rows retained', resolve_join_rows(['', '', 'x']), "\n\nx\n")
+  let small = join_rows_fixture(128)
+  let large = join_rows_fixture(256)
+  let z1 = reset_allocations()
+  let reference = join_reference(large)
+  let old = allocations()
+  let z2 = reset_allocations()
+  let actual = resolve_join_rows(large)
+  let now = allocations()
+  let z3 = reset_allocations()
+  let smaller = resolve_join_rows(small)
+  let half = allocations()
+  let old_bytes = old.xmalloc_bytes + old.strdup_bytes
+  let now_bytes = now.xmalloc_bytes + now.strdup_bytes
+  let half_bytes = half.xmalloc_bytes + half.strdup_bytes
+  set s = Minispec.to_equal(s, 'exact legacy bytes', actual, reference)
+  set s = Minispec.to_be_true(s, 'allocation counter is live', half_bytes > 0)
+  set s = Minispec.to_be_true(s, 'less than half the repeated-prefix allocation', now_bytes * 2 < old_bytes)
+  set s = Minispec.to_be_true(s, 'doubling rows is not quadratic', now_bytes < half_bytes * 3)
+  says 'join_allocation_bytes old=' + old_bytes + ' new=' + now_bytes + ' half=' + half_bytes
+  Minispec.finish(s)
+end

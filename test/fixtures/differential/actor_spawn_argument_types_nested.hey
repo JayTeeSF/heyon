@@ -1,0 +1,33 @@
+# Spawns inside an actor's body get their own instances too: a relay spawned with an Int spawns a counter with an
+# Int, and with a String spawns one with a String. A Float, a Bool and a List argument each give their own step.
+actor counter(start, step)
+  state total = 0
+  receive msg
+  set total = total + 1
+  says '' + start + ' ' + step + ' turn ' + total
+  if total == 2
+    exit
+  end
+end
+
+actor relay(seed)
+  receive msg
+  let c = spawn counter(seed, [1, 2])
+  send c, msg
+  send c, msg
+  join c
+  exit
+end
+
+program
+  let a = spawn relay(7)
+  send a, 'go'
+  join a
+  let b = spawn relay('seven')
+  send b, 'go'
+  join b
+  let f = spawn counter(1.5, true)
+  send f, 'x'
+  send f, 'x'
+  join f
+end

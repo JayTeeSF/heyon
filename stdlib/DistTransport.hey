@@ -1,0 +1,775 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: distributed framing and connection protocol are Hey implementations used by DistNode and DistRemote
+
+# DistTransport — Wire Protocol v2 (24-byte header with hardware/table CRC32C,
+# 64-bit corr_id, priority channels 0..4, and 64 KiB chunked streaming),
+# fail-closed TLS/TCP establishment, bounded TLS handshake timeout, and
+# TLS-preserving jittered exponential-backoff reconnect.
+
+import 'stdlib:Net'
+import 'stdlib:Tls'
+import 'stdlib:Io'
+import 'stdlib:Bytes'
+import 'stdlib:Binary'
+import 'stdlib:Result'
+import 'stdlib:Time'
+import 'stdlib:Codec'
+
+private fn tx_wire_v2_pack(flags, ftype, channel, corr_id, payload)
+  let p = b""
+  if type(payload) == 'bytes'
+    set p = payload
+  end
+  let plen = len(p)
+  if plen > tx_max_frame()
+    return Result.error_with('frame_too_large', 'DistTransport: outbound frame exceeds max frame size')
+  end
+  let ch_hi = 0
+  if channel > 255 and channel <= 65535
+    set ch_hi = channel
+  end
+  let hdr20 = Binary.concat([
+    b"HY\x02",
+    Binary.u8(flags & 255),
+    Binary.u8(ftype & 255),
+    Binary.u8(channel & 255),
+    Binary.u16_be(ch_hi),
+    Binary.i64_be(corr_id),
+    Binary.u32_be(plen)
+  ])
+  let crc = Binary.crc32c(hdr20 + p)
+  return Result.ok(hdr20 + Binary.u32_be(crc) + p)
+end
+
+private fn tx_wire_v2_verify_crc?(header20, payload, want_crc)
+  if type(header20) != 'bytes' or len(header20) < 20
+    return false
+  end
+  let h20 = Bytes.slice(header20, 0, 20)
+  let crc_input = h20
+  if type(payload) == 'bytes' and len(payload) > 0
+    set crc_input = h20 + payload
+  end
+  return Binary.crc32c(crc_input) == (want_crc & 4294967295)
+end
+
+private fn tx_protocol_version()
+  return 2
+end
+private fn tx_max_frame()
+  return 16777216
+end
+private fn tx_chunk_size()
+  return 65536
+end
+private fn tx_capabilities()
+  return 3
+end
+private fn tx_flag_crc()
+  return 1
+end
+private fn tx_flag_stream()
+  return 2
+end
+
+private fn tx_bump(stats, field, amount)
+  return put(stats, field, stats[field] + amount)
+end
+
+private fn tx_new_peer_full(socket, mode, host, port, opts, local_node, app_identity, out_cap)
+  return {
+    kind: 'dist_peer',
+    socket: socket,
+    transport: mode,
+    remote_host: host,
+    remote_port: port,
+    tls_options: opts,
+    local_node: local_node,
+    app_identity: app_identity,
+    peer: nil,
+    out_cap: out_cap,
+    out_depth: 0,
+    alive: true,
+    last_recv_ns: Time.now_ns(),
+    stats: DistTransport.empty_stats()
+  }
+end
+
+private fn tx_write_v2_single(peer, flags, ftype, channel, corr_id, payload)
+  let packed = tx_wire_v2_pack(flags | tx_flag_crc(), ftype, channel, corr_id, payload)
+  if Result.error?(packed)
+    return packed
+  end
+  let wire = Result.value(packed)
+  let wr = Io.write_all(peer.socket, wire)
+  if !wr['ok']
+    return Result.error_with('io_error', 'DistTransport.send_frame: ' + wr['error'])
+  end
+  let stats = peer.stats
+  let clean = put(peer, 'stats', {})
+  let s1 = tx_bump(stats, 'frames_sent', 1)
+  let s2 = tx_bump(s1, 'bytes_sent', wr['value'])
+  let s3 = s2
+  if ftype == 5 or ftype == 7
+    set s3 = tx_bump(s2, 'heartbeats_sent', 1)
+  end
+  return Result.ok(put(clean, 'stats', s3))
+end
+
+private fn tx_send_chunked(peer, ftype, channel, corr_id, payload)
+  let plen = len(payload)
+  let meta = Binary.concat([Binary.u8(ftype), Binary.u8(channel & 255), Binary.u16_be(0), Binary.u32_be(plen)])
+  let cur_res = tx_write_v2_single(peer, tx_flag_stream(), 8, 4, corr_id, meta)
+  if Result.error?(cur_res)
+    return cur_res
+  end
+  let cur = Result.value(cur_res)
+  let off = 0
+  while off < plen
+    let rem = plen - off
+    let take = tx_chunk_size()
+    if rem < take
+      set take = rem
+    end
+    let chunk = Bytes.slice(payload, off, take)
+    let step = tx_write_v2_single(cur, tx_flag_stream(), 9, 4, corr_id, chunk)
+    if Result.error?(step)
+      return step
+    end
+    set cur = Result.value(step)
+    set off = off + take
+  end
+  return tx_write_v2_single(cur, tx_flag_stream(), 10, 4, corr_id, b"")
+end
+
+private fn tx_read_payload_bytes(socket, plen)
+  if plen == 0
+    return Result.ok(b"")
+  end
+  let pr = Io.read_exact(socket, plen)
+  if !pr['ok']
+    return Result.error_with('truncated_frame', 'DistTransport.recv_frame: payload read: ' + pr['error'])
+  end
+  let pdata = pr['value']
+  if pdata['count'] < plen
+    return Result.error_with('truncated_frame', 'DistTransport.recv_frame: connection closed mid-payload')
+  end
+  return Result.ok(pdata['data'])
+end
+
+private fn tx_bump_recv_stats(peer, wire_bytes, ftype)
+  let stats = peer.stats
+  let clean = put(peer, 'stats', {})
+  let s1 = tx_bump(stats, 'frames_recv', 1)
+  let s2 = tx_bump(s1, 'bytes_recv', wire_bytes)
+  let s3 = s2
+  if ftype == 5 or ftype == 7
+    set s3 = tx_bump(s2, 'heartbeats_recv', 1)
+  end
+  return put(put(clean, 'stats', s3), 'last_recv_ns', Time.now_ns())
+end
+
+private fn tx_recv_v2_after_prefix(peer, first8)
+  let ver = Binary.read_u8(first8, 2)
+  if ver != tx_protocol_version()
+    return Result.error_with('bad_version', 'DistTransport.recv_frame: unsupported wire v2 version ' + ver)
+  end
+  let tail_r = Io.read_exact(peer.socket, 16)
+  if !tail_r['ok']
+    return Result.error_with('peer_closed', 'DistTransport.recv_frame: header tail read failed')
+  end
+  let tdata = tail_r['value']
+  if tdata['eof'] or tdata['count'] < 16
+    return Result.error_with('peer_closed', 'DistTransport.recv_frame: truncated v2 header')
+  end
+  let hdr24 = first8 + tdata['data']
+  let flags = Binary.read_u8(hdr24, 3)
+  let ftype = Binary.read_u8(hdr24, 4)
+  let chan = Binary.read_u8(hdr24, 5)
+  let res16 = Binary.read_u16_be(hdr24, 6)
+  if res16 > 0 and (flags & tx_flag_stream()) == 0
+    set chan = res16
+  end
+  let corr_id = Binary.read_i64_be(hdr24, 8)
+  let plen = Binary.read_u32_be(hdr24, 16)
+  let want_crc = Binary.read_u32_be(hdr24, 20)
+  if plen > tx_max_frame()
+    return Result.error_with('frame_too_large', 'DistTransport.recv_frame: payload exceeds max frame size')
+  end
+  let pay_r = tx_read_payload_bytes(peer.socket, plen)
+  if Result.error?(pay_r)
+    return pay_r
+  end
+  let payload = Result.value(pay_r)
+  if (flags & tx_flag_crc()) != 0
+    let hdr20 = Bytes.slice(hdr24, 0, 20)
+    if !tx_wire_v2_verify_crc?(hdr20, payload, want_crc)
+      return Result.error_with('corrupt_frame', 'DistTransport.recv_frame: CRC32C checksum mismatch')
+    end
+  end
+  let peer2 = tx_bump_recv_stats(peer, 24 + plen, ftype)
+  let f = {kind: 'dist_frame', version: 2, flags: flags, ftype: ftype, channel: chan, corr_id: corr_id, payload: payload}
+  return Result.ok({peer: peer2, frame: f})
+end
+
+private fn tx_recv_raw_once(peer)
+  let hr = Io.read_exact(peer.socket, 8)
+  if !hr['ok']
+    return Result.error_with('peer_closed', 'DistTransport.recv_frame: header read: ' + hr['error'])
+  end
+  let hdata = hr['value']
+  if hdata['eof'] or hdata['count'] < 8
+    return Result.error_with('peer_closed', 'DistTransport.recv_frame: connection closed before header')
+  end
+  let first8 = hdata['data']
+  let b0 = Binary.read_u8(first8, 0)
+  let b1 = Binary.read_u8(first8, 1)
+  if b0 == 72 and b1 == 89
+    return tx_recv_v2_after_prefix(peer, first8)
+  end
+  if b0 != 1
+    return Result.error_with('bad_version', 'DistTransport.recv_frame: unsupported protocol version ' + b0)
+  end
+  let ftype = b1
+  let channel = Binary.read_u16_be(first8, 2)
+  let plen = Binary.read_u32_be(first8, 4)
+  if plen > tx_max_frame()
+    return Result.error_with('frame_too_large', 'DistTransport.recv_frame: declared payload length exceeds max frame size')
+  end
+  let pay_r = tx_read_payload_bytes(peer.socket, plen)
+  if Result.error?(pay_r)
+    return pay_r
+  end
+  let payload = Result.value(pay_r)
+  let peer2 = tx_bump_recv_stats(peer, 8 + plen, ftype)
+  let f = {kind: 'dist_frame', version: 1, flags: 0, ftype: ftype, channel: channel, corr_id: 0, payload: payload}
+  return Result.ok({peer: peer2, frame: f})
+end
+
+private fn tx_reassemble_stream(peer, open_frame)
+  let meta = open_frame.payload
+  if len(meta) < 8
+    return Result.error_with('corrupt_frame', 'DistTransport: malformed STREAM_OPEN metadata')
+  end
+  let orig_ftype = Binary.read_u8(meta, 0)
+  let orig_chan = Binary.read_u8(meta, 1)
+  let total_len = Binary.read_u32_be(meta, 4)
+  if total_len > tx_max_frame()
+    return Result.error_with('frame_too_large', 'DistTransport: streamed payload exceeds max frame size')
+  end
+  let chunks = []
+  let cur = peer
+  let got_bytes = 0
+  while true
+    let next_r = tx_recv_raw_once(cur)
+    if Result.error?(next_r)
+      return next_r
+    end
+    let nv = Result.value(next_r)
+    set cur = nv.peer
+    let nf = nv.frame
+    if nf.ftype == 9
+      set chunks = push(chunks, nf.payload)
+      set got_bytes = got_bytes + len(nf.payload)
+      if got_bytes > total_len
+        return Result.error_with('corrupt_frame', 'DistTransport: streamed chunks exceed declared length')
+      end
+    elsif nf.ftype == 10
+      let full = Binary.concat(chunks)
+      let out_f = {kind: 'dist_frame', version: 2, flags: tx_flag_crc(), ftype: orig_ftype, channel: orig_chan, corr_id: open_frame.corr_id, payload: full}
+      return Result.ok({peer: cur, frame: out_f})
+    end
+  end
+  return Result.error_with('truncated_frame', 'DistTransport: incomplete stream')
+end
+
+private fn tx_build_hello(local_node, app_identity)
+  let app_name = ''
+  if has?(app_identity, 'app')
+    set app_name = app_identity.app
+  elsif has?(app_identity, 'compat') and has?(app_identity.compat, 'app')
+    set app_name = app_identity.compat.app
+  end
+  let build_str = 'v0'
+  if has?(app_identity, 'build')
+    set build_str = app_identity.build
+  end
+  let out = {
+    protocol_version: tx_protocol_version(),
+    capabilities: tx_capabilities(),
+    node_name: local_node.name,
+    node_host: local_node.host,
+    node_port: local_node.port,
+    incarnation: local_node.incarnation,
+    app: app_name,
+    build: build_str
+  }
+  if has?(app_identity, 'compat')
+    set out = put(out, 'compat', app_identity.compat)
+  end
+  if has?(app_identity, 'cookie')
+    set out = put(out, 'cookie', app_identity.cookie)
+  end
+  if has?(app_identity, 'job_handlers')
+    set out = put(out, 'job_handlers', app_identity.job_handlers)
+  end
+  if has?(app_identity, 'actor_defs')
+    set out = put(out, 'actor_defs', app_identity.actor_defs)
+  end
+  return out
+end
+
+private fn tx_check_compat_range(hello, app_identity)
+  let lc = app_identity.compat
+  let hc = hello.compat
+  if hc.app != lc.app
+    return Result.error_with('incompatible_app', 'peer compat app mismatch')
+  end
+  if has?(lc, 'protocol') and has?(hc, 'protocol') and hc.protocol != lc.protocol
+    return Result.error_with('incompatible_version', 'peer compat protocol mismatch')
+  end
+  if hc.schema < lc.min_schema or lc.schema < hc.min_schema
+    return Result.error_with('incompatible_schema', 'peer schema outside rolling upgrade window')
+  end
+  return Result.ok(hello)
+end
+
+private fn tx_check_hello(hello, app_identity)
+  if hello.protocol_version != tx_protocol_version() and hello.protocol_version != 1
+    return Result.error_with('incompatible_version', 'peer protocol version ' + hello.protocol_version + ' != ' + tx_protocol_version())
+  end
+  if has?(app_identity, 'cookie') and app_identity.cookie != ''
+    if !has?(hello, 'cookie') or hello.cookie != app_identity.cookie
+      return Result.error_with('incompatible_cookie', 'cluster cookie mismatch')
+    end
+  end
+  if has?(app_identity, 'compat') and has?(hello, 'compat')
+    return tx_check_compat_range(hello, app_identity)
+  end
+  if hello.app != app_identity.app
+    return Result.error_with('incompatible_app', 'peer app "' + hello.app + '" != "' + app_identity.app + '"')
+  end
+  if has?(app_identity, 'build') and has?(hello, 'build') and hello.build != app_identity.build
+    return Result.error_with('incompatible_build', 'peer build "' + hello.build + '" != "' + app_identity.build + '"')
+  end
+  return Result.ok(hello)
+end
+
+private fn tx_hello_frame(local_node, app_identity, ftype)
+  let enc = Codec.encode(tx_build_hello(local_node, app_identity))
+  if Result.error?(enc)
+    return enc
+  end
+  return Result.ok(DistTransport.frame(ftype, 0, Result.value(enc)))
+end
+
+module DistTransport
+  exposes protocol_version, max_frame, chunk_size, flag_crc32c, ft_data, ft_heartbeat, ft_ping, ft_bye, ft_pong, ft_stream_open, ft_stream_chunk, ft_stream_end, ft_stream_credit, ft_gossip, ft_actor_send, ft_actor_monitor, ft_actor_down, ft_job_notify, chan_control, chan_actor, chan_rpc, chan_jobs, chan_stream, empty_stats forms: [:qualified]
+  exposes frame, frame_v2, encode_frame, wrap, wrap_mode forms: [:qualified, :dotted]
+
+  fn protocol_version()
+    return tx_protocol_version()
+  end
+  fn max_frame()
+    return tx_max_frame()
+  end
+  fn chunk_size()
+    return tx_chunk_size()
+  end
+  fn flag_crc32c()
+    return tx_flag_crc()
+  end
+  fn ft_data()
+    return 4
+  end
+  fn ft_heartbeat()
+    return 5
+  end
+  fn ft_ping()
+    return 5
+  end
+  fn ft_bye()
+    return 6
+  end
+  fn ft_pong()
+    return 7
+  end
+  fn ft_stream_open()
+    return 8
+  end
+  fn ft_stream_chunk()
+    return 9
+  end
+  fn ft_stream_end()
+    return 10
+  end
+  fn ft_stream_credit()
+    return 11
+  end
+  fn ft_gossip()
+    return 16
+  end
+  fn ft_actor_send()
+    return 20
+  end
+  fn ft_actor_monitor()
+    return 21
+  end
+  fn ft_actor_down()
+    return 23
+  end
+  fn ft_job_notify()
+    return 30
+  end
+  fn chan_control()
+    return 0
+  end
+  fn chan_actor()
+    return 1
+  end
+  fn chan_rpc()
+    return 2
+  end
+  fn chan_jobs()
+    return 3
+  end
+  fn chan_stream()
+    return 4
+  end
+
+  fn frame(ftype, channel, payload)
+    return {kind: 'dist_frame', version: tx_protocol_version(), flags: tx_flag_crc(), ftype: ftype, channel: channel, corr_id: 0, payload: payload}
+  end
+
+  fn frame_v2(flags, ftype, channel, corr_id, payload)
+    return {kind: 'dist_frame', version: tx_protocol_version(), flags: flags | tx_flag_crc(), ftype: ftype, channel: channel, corr_id: corr_id, payload: payload}
+  end
+
+  fn encode_frame(f)
+    let flags = tx_flag_crc()
+    if has?(f, 'flags')
+      set flags = f.flags | tx_flag_crc()
+    end
+    let cid = 0
+    if has?(f, 'corr_id')
+      set cid = f.corr_id
+    end
+    return tx_wire_v2_pack(flags, f.ftype, f.channel, cid, f.payload)
+  end
+
+  fn wrap(socket, local_node, out_cap)
+    return tx_new_peer_full(socket, 'tcp', '127.0.0.1', 0, {}, local_node, {}, out_cap)
+  end
+
+  fn wrap_mode(socket, mode, host, port, options, local_node, app_identity, out_cap)
+    return tx_new_peer_full(socket, mode, host, port, options, local_node, app_identity, out_cap)
+  end
+
+  fn empty_stats()
+    return {
+      kind: 'dist_stats',
+      frames_sent: 0, frames_recv: 0,
+      bytes_sent: 0, bytes_recv: 0,
+      heartbeats_sent: 0, heartbeats_recv: 0,
+      decode_failures: 0, queue_overflows: 0, reconnects: 0
+    }
+  end
+end
+
+module DistTransport
+  exposes send_frame, recv_frame, record_decode_failure forms: [:qualified, :dotted]
+
+  fn send_frame(peer, frame)
+    let plen = len(frame.payload)
+    if plen > tx_max_frame()
+      return Result.error_with('frame_too_large', 'DistTransport: outbound frame exceeds max frame size')
+    end
+    let cid = 0
+    if has?(frame, 'corr_id')
+      set cid = frame.corr_id
+    end
+    let flags = tx_flag_crc()
+    if has?(frame, 'flags')
+      set flags = frame.flags | tx_flag_crc()
+    end
+    if plen > tx_chunk_size() and frame.ftype != 8 and frame.ftype != 9 and frame.ftype != 10
+      return tx_send_chunked(peer, frame.ftype, frame.channel, cid, frame.payload)
+    end
+    return tx_write_v2_single(peer, flags, frame.ftype, frame.channel, cid, frame.payload)
+  end
+
+  fn recv_frame(peer)
+    let got = tx_recv_raw_once(peer)
+    if Result.error?(got)
+      if Result.code(got) == 'corrupt_frame'
+        let _ = DistTransport.record_decode_failure(peer)
+      end
+      return got
+    end
+    let gv = Result.value(got)
+    if gv.frame.ftype == 8
+      return tx_reassemble_stream(gv.peer, gv.frame)
+    end
+    return got
+  end
+
+  fn record_decode_failure(peer)
+    let stats = peer.stats
+    let clean = put(peer, 'stats', {})
+    return put(clean, 'stats', tx_bump(stats, 'decode_failures', 1))
+  end
+end
+
+module DistTransport
+  exposes check_hello, build_hello, establish_connect, establish_listen, establish_accept, connect, connect_tls, connect_peer, accept_stream, listen, handshake_connect, handshake_accept, send_heartbeat, admit, release, bye, close, reconnect, reconnect_peer forms: [:qualified, :dotted]
+
+  fn check_hello(hello, app_identity)
+    return tx_check_hello(hello, app_identity)
+  end
+
+  fn build_hello(local_node, app_identity)
+    return tx_build_hello(local_node, app_identity)
+  end
+
+  fn establish_connect(mode, host, port, options)
+    if mode == 'tls'
+      let tr = Tls.connect(host, port, options)
+      if !tr['ok']
+        return Result.error_with('connect_failed', 'DistTransport.establish_connect(tls): ' + tr['error'])
+      end
+      return Result.ok(tr['value'])
+    end
+    if mode != 'tcp'
+      return Result.error_with('transport_mode_invalid', "DistTransport.establish_connect: unknown transport mode; expected 'tls' or 'tcp'. Refusing to select an unencrypted transport by default.")
+    end
+    let cr = Net.connect(host, port, options)
+    if !cr['ok']
+      return Result.error_with('connect_failed', 'DistTransport.establish_connect(tcp): ' + cr['error'])
+    end
+    return Result.ok(cr['value'])
+  end
+
+  fn establish_listen(mode, host, port, options)
+    if mode == 'tls'
+      let lr = Tls.listen(host, port, options)
+      if !lr['ok']
+        return Result.error_with('listen_failed', 'DistTransport.establish_listen(tls): ' + lr['error'])
+      end
+      return Result.ok(lr['value'])
+    end
+    if mode != 'tcp'
+      return Result.error_with('transport_mode_invalid', "DistTransport.establish_listen: unknown transport mode; expected 'tls' or 'tcp'. Refusing to select an unencrypted transport by default.")
+    end
+    let nr = Net.listen(host, port, options)
+    if !nr['ok']
+      return Result.error_with('listen_failed', 'DistTransport.establish_listen(tcp): ' + nr['error'])
+    end
+    return Result.ok(nr['value'])
+  end
+
+  fn establish_accept(mode, listener, timeout_ms, options)
+    if mode == 'tls'
+      let tls_opts = options
+      if timeout_ms >= 0
+        if !has?(tls_opts, 'timeout_ms')
+          set tls_opts = put(tls_opts, 'timeout_ms', timeout_ms)
+        end
+        if !has?(tls_opts, 'handshake_timeout_ms')
+          set tls_opts = put(tls_opts, 'handshake_timeout_ms', timeout_ms)
+        end
+      end
+      let ta = Tls.accept(listener, tls_opts)
+      if !ta['ok']
+        return Result.error_with('accept_failed', 'DistTransport.establish_accept(tls): ' + ta['error'])
+      end
+      return Result.ok(ta['value']['connection'])
+    end
+    if mode != 'tcp'
+      return Result.error_with('transport_mode_invalid', "DistTransport.establish_accept: unknown transport mode; expected 'tls' or 'tcp'. Refusing to select an unencrypted transport by default.")
+    end
+    let ar = Net.accept(listener, timeout_ms)
+    if !ar['ok']
+      return Result.error_with('accept_failed', 'DistTransport.establish_accept(tcp): ' + ar['error'])
+    end
+    return Result.ok(ar['value']['connection'])
+  end
+
+  fn connect(host, port)
+    return DistTransport.establish_connect('tcp', host, port, {})
+  end
+
+  fn connect_tls(host, port, options)
+    return DistTransport.establish_connect('tls', host, port, options)
+  end
+
+  fn connect_peer(mode, host, port, options, local_node, app_identity, out_cap)
+    let cs = DistTransport.establish_connect(mode, host, port, options)
+    if Result.error?(cs)
+      return cs
+    end
+    let hs = DistTransport.handshake_connect(Result.value(cs), local_node, app_identity, out_cap)
+    if Result.error?(hs)
+      return hs
+    end
+    let peer = Result.value(hs)
+    return Result.ok({...peer, transport: mode, remote_host: host, remote_port: port, tls_options: options, app_identity: app_identity})
+  end
+
+  fn accept_stream(listener, timeout_ms)
+    return DistTransport.establish_accept('tcp', listener, timeout_ms, {})
+  end
+
+  fn listen(host, port)
+    return DistTransport.establish_listen('tcp', host, port, {})
+  end
+
+  fn handshake_connect(socket, local_node, app_identity, out_cap)
+    let peer = tx_new_peer_full(socket, 'tcp', '127.0.0.1', 0, {}, local_node, app_identity, out_cap)
+    let hf = tx_hello_frame(local_node, app_identity, 1)
+    if Result.error?(hf)
+      return hf
+    end
+    let sent = DistTransport.send_frame(peer, Result.value(hf))
+    if Result.error?(sent)
+      return sent
+    end
+    set peer = Result.value(sent)
+    let got = DistTransport.recv_frame(peer)
+    if Result.error?(got)
+      return got
+    end
+    let gv = Result.value(got)
+    set peer = gv.peer
+    let f = gv.frame
+    if f.ftype == 3
+      return Result.error_with('rejected', 'peer rejected handshake')
+    end
+    if f.ftype != 2
+      return Result.error_with('handshake_protocol', 'expected HANDSHAKE_ACK, got frame type ' + f.ftype)
+    end
+    let dec = Codec.decode(f.payload, Codec.default_limits())
+    if Result.error?(dec)
+      return Result.error_with('bad_hello', 'could not decode peer hello: ' + Result.message(dec))
+    end
+    let check = tx_check_hello(Result.value(dec), app_identity)
+    if Result.error?(check)
+      let _ = DistTransport.send_frame(peer, DistTransport.frame(3, 0, b""))
+      return check
+    end
+    return Result.ok(put(peer, 'peer', Result.value(dec)))
+  end
+
+  fn handshake_accept(socket, local_node, app_identity, out_cap)
+    let peer = tx_new_peer_full(socket, 'tcp', '127.0.0.1', 0, {}, local_node, app_identity, out_cap)
+    let got = DistTransport.recv_frame(peer)
+    if Result.error?(got)
+      return got
+    end
+    let gv = Result.value(got)
+    set peer = gv.peer
+    let f = gv.frame
+    if f.ftype != 1
+      return Result.error_with('handshake_protocol', 'expected HANDSHAKE, got frame type ' + f.ftype)
+    end
+    let dec = Codec.decode(f.payload, Codec.default_limits())
+    if Result.error?(dec)
+      return Result.error_with('bad_hello', 'could not decode peer hello: ' + Result.message(dec))
+    end
+    let check = tx_check_hello(Result.value(dec), app_identity)
+    if Result.error?(check)
+      let _ = DistTransport.send_frame(peer, DistTransport.frame(3, 0, b""))
+      return check
+    end
+    let af = tx_hello_frame(local_node, app_identity, 2)
+    if Result.error?(af)
+      return af
+    end
+    let sent = DistTransport.send_frame(peer, Result.value(af))
+    if Result.error?(sent)
+      return sent
+    end
+    set peer = Result.value(sent)
+    return Result.ok(put(peer, 'peer', Result.value(dec)))
+  end
+
+  fn send_heartbeat(peer)
+    let enc = Codec.encode({t: Time.now_ns()})
+    if Result.error?(enc)
+      return enc
+    end
+    return DistTransport.send_frame(peer, DistTransport.frame(5, 0, Result.value(enc)))
+  end
+
+  fn admit(peer)
+    if peer.out_depth >= peer.out_cap
+      return Result.error_with('overloaded', 'DistTransport.admit: outbound queue full (cap ' + peer.out_cap + ')')
+    end
+    return Result.ok(put(peer, 'out_depth', peer.out_depth + 1))
+  end
+
+  fn release(peer)
+    let d = peer.out_depth - 1
+    if d < 0
+      set d = 0
+    end
+    return put(peer, 'out_depth', d)
+  end
+
+  fn bye(peer)
+    let sent = DistTransport.send_frame(peer, DistTransport.frame(6, 0, b""))
+    let _ = Io.close(peer.socket)
+    if Result.error?(sent)
+      return sent
+    end
+    let p = sent.value
+    set sent = {...sent, value: nil}
+    return Result.ok(put(p, 'alive', false))
+  end
+
+  fn close(peer)
+    let _ = Io.close(peer.socket)
+    return put(peer, 'alive', false)
+  end
+
+  fn reconnect(host, port, local_node, app_identity, out_cap, attempts, backoff_ms, mode = 'tcp', options = {})
+    if mode != 'tls' and mode != 'tcp'
+      return Result.error_with('transport_mode_invalid', "DistTransport.reconnect: expected 'tls' or 'tcp'")
+    end
+    let i = 0
+    let delay = backoff_ms
+    while i < attempts
+      let cs = DistTransport.establish_connect(mode, host, port, options)
+      if Result.ok?(cs)
+        let hs = DistTransport.handshake_connect(Result.value(cs), local_node, app_identity, out_cap)
+        if Result.ok?(hs)
+          let peer = Result.value(hs)
+          let stats = peer.stats
+          let clean = put(peer, 'stats', {})
+          let bumped = put(clean, 'stats', tx_bump(stats, 'reconnects', 1))
+          return Result.ok({...bumped, transport: mode, remote_host: host, remote_port: port, tls_options: options, app_identity: app_identity})
+        end
+      end
+      if delay > 0
+        sleep delay
+      end
+      set delay = delay * 2
+      if delay > 5000
+        set delay = 5000
+      end
+      set i = i + 1
+    end
+    return Result.error_with('reconnect_failed', 'DistTransport.reconnect: exhausted ' + attempts + ' attempts to ' + host + ':' + port)
+  end
+
+  fn reconnect_peer(peer, attempts, backoff_ms)
+    let prev_rec = peer.stats.reconnects
+    let res = DistTransport.reconnect(peer.remote_host, peer.remote_port, peer.local_node, peer.app_identity, peer.out_cap, attempts, backoff_ms, peer.transport, peer.tls_options)
+    if Result.error?(res)
+      return res
+    end
+    let next_peer = Result.value(res)
+    let st = next_peer.stats
+    let clean = put(next_peer, 'stats', {})
+    return Result.ok(put(clean, 'stats', put(st, 'reconnects', prev_rec + 1)))
+  end
+end

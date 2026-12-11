@@ -1,0 +1,17 @@
+spec 'package dependency scope contract'
+  expect stdout "pkg__cards__v1_0_0\npkg__cards__v1_0_0.main\npkg-cache/cards/1.0.0/main.hey\npkg__cards__v1_0_0->pkg__shared_tools__v2_1_0\nlocked dependency imports resolve inside their own package namespace\n"
+end
+
+import '../../stdlib/Packages.hey'
+
+program
+  let app = Packages.manifest('cards', '1.0.0', ['main'])
+  let dep = Packages.dependency('shared-tools', '=2.1.0')
+  let locked = Packages.lock_dependency(dep, '2.1.0', Packages.sha256('digest'))
+  let scope = Packages.dependency_scope(app, locked)
+  says Packages.namespace(app)
+  says Packages.scoped_module(app, 'main')
+  says Packages.scoped_import_path('pkg-cache', app, 'main')
+  says scope['owner_namespace'] + '->' + scope['dependency_namespace']
+  says scope['policy']
+end

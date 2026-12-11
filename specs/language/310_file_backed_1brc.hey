@@ -1,0 +1,83 @@
+spec 'file backed 1brc'
+  expect stdout "1brc file-backed stations: 3 rows: 5\nAlpha;3.0;4.0;5.0\nZed;1.0;1.5;2.0\nÅbo;-2.0;-2.0;-2.0\n"
+end
+
+fn min2(a, b)
+  if a < b
+    return a
+  else
+    return b
+  end
+end
+
+fn max2(a, b)
+  if a > b
+    return a
+  else
+    return b
+  end
+end
+
+fn mean_tenth(sum, count)
+  if sum < 0
+    return div(sum - div(count, 2), count)
+  else
+    return div(sum + div(count, 2), count)
+  end
+end
+
+fn first_stat(temp)
+  return {min: temp, max: temp, sum: temp, count: 1}
+end
+
+fn bump(stat, temp)
+  if stat == nil
+    return first_stat(temp)
+  else
+    return {
+      ...stat,
+      min: min2(stat['min'], temp),
+      max: max2(stat['max'], temp),
+      sum: stat['sum'] + temp,
+      count: stat['count'] + 1,
+    }
+  end
+end
+
+fn process_rows(rows, index, stats)
+  if index >= len(rows)
+    return stats
+  else
+    let row = rows[index]
+    let parts = split(row, ';')
+    let station = parts[0]
+    let temp = parse_fixed(parts[1], 1)
+    let stat = bump(stats[station], temp)
+    return process_rows(rows, index + 1, put(stats, station, stat))
+  end
+end
+
+fn station_line(station, stats)
+  let stat = stats[station]
+  let avg = mean_tenth(stat['sum'], stat['count'])
+  return station + ';' + format_fixed(stat['min'], 1) + ';' + format_fixed(avg, 1) + ';' + format_fixed(stat['max'], 1)
+end
+
+fn emit_stations(stations, index, stats)
+  if index >= len(stations)
+    return nil
+  else
+    let station = stations[index]
+    says station_line(station, stats)
+    return emit_stations(stations, index + 1, stats)
+  end
+end
+
+program
+  write 'build/one_brc_spec_measurements.txt', "Zed;1.0\nÅbo;-2.0\nAlpha;3.0\nZed;2.0\nAlpha;5.0\n"
+  let rows = lines('build/one_brc_spec_measurements.txt')
+  let stats = process_rows(rows, 0, {})
+  let stations = sort(keys(stats))
+  says '1brc file-backed stations: ' + len(stations) + ' rows: ' + len(rows)
+  let ignored = emit_stations(stations, 0, stats)
+end

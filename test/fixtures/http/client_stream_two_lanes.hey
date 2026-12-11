@@ -1,0 +1,33 @@
+# Http.stream, the reducer form of the client (Ruby's `res.read_body { |chunk| }` with the state explicit): proven on
+# the interpreter and stage0. On the Hey LLVM lane the callable crosses INTO the precompiled stdlib archive, whose
+# trampoline dispatches callables by NAME against its own unit and cannot see the program's `Sink.count`: the build
+# succeeds and the run dies with "unknown callable in this program". Task callable-values-cross-compilation-units.
+import 'stdlib:Http'
+import 'stdlib:Result'
+
+# A first-class reducer for Http.stream: named functions are values; the state is explicit, not captured.
+module Sink
+  fn count(state, segment)
+    # segments is timing-dependent (one read may carry both chunks); only chars is printed
+    return {segments: state.segments + 1, chars: state.chars + len(segment)}
+  end
+  fn collect(state, segment)
+    return state + segment
+  end
+end
+
+program
+  let args = argv()
+  let base = 'http://127.0.0.1:' + args[0]
+  let streamed = Http.stream(base + '/chunked', {}, Sink.count, {segments: 0, chars: 0})
+  says Result.value(streamed).status
+  says Result.value(streamed).state.chars
+  says Result.value(streamed).body == ''
+  let collected = Http.stream(base + '/health', {}, Sink.collect, '')
+  says Result.value(collected).state
+  let streamed_missing = Http.stream(base + '/missing', {}, Sink.collect, '')
+  says Result.value(streamed_missing).status
+  says Result.value(streamed_missing).state == ''
+  let quit_result = Http.get(base + '/quit', {})
+  says Result.value(quit_result).body
+end

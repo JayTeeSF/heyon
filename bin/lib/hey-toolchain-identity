@@ -1,0 +1,592 @@
+#!/usr/bin/env sh
+# TOOLCHAIN IDENTITY: what a receipt must say about the toolchain that produced it, and the fail-closed
+# assertion that refuses to let a receipt be written at all when that toolchain is not this checkout's.
+#
+# WHY THIS EXISTS, precisely. libexec/hey-hermetic-env.sh and libexec/hey-hermetic-run both DETECT a foreign checkout
+# correctly. Neither is in force, because both only help a caller who invokes them: 503 scripts live under
+# test/, of which 113 source libexec/htgz-env.sh, 18 use libexec/hey-hermetic-run and 9 source the strict guard. A
+# guard that depends on being remembered is the same defect class as a hand-maintained list -- correct, and
+# not in force. Two complete benchmark runs were lost to exactly that, and were caught only because one message
+# happened to print a foreign absolute path.
+#
+# WHERE ENFORCEMENT THEREFORE SITS, and the claim this file does NOT make. There is no unbypassable
+# EXECUTION choke point in a suite of free-form shell scripts: gates invoke ./build/hey-selfc directly, so
+# bin/hey is not one either, and any new regression can always `printf PASS`. Claiming otherwise would be
+# the same kind of unfalsifiable assurance this whole slice exists to delete. What IS enumerable is the set
+# of writers that emit an ACCEPTANCE RECEIPT, and that is where this assertion is wired in. The fail-closed
+# direction is then honest: skipping the assertion does not buy you a passing receipt, it buys you NO
+# receipt -- and a receipt with no recorded toolchain identity reads as UNPROVEN, never as clean.
+#
+# FAIL CLOSED, NOT WARN. The earlier contamination produced warnings nobody saw. Every refusal path here
+# returns 9 and NAMES the foreign checkout.
+
+# ---------------------------------------------------------------------------------------------------
+# THE NINE FIELDS, and who owns each one.
+#
+#   1 repo_realpath                       this file
+#   2 source_head / base_sha / candidate_sha (+ source_dirty, source_worktree)   this file, via git
+#   3 compiler_realpath                   this file
+#   4 compiler_authority_digest (+ _schema, _source)   *** READ, NEVER COMPUTED *** see below
+#   5 stdlib_realpath                     this file
+#   6 build_dir_realpath                  this file
+#   7 env_HEY_ROOT / env_HEY_STDLIB_PATH / env_HEY_COMPILER_BUILD_DIR   this file, verbatim
+#   8 path_tool_<name>                    this file, one line per PATH-selected Hey tool
+#   9 same_checkout (+ the rows that made it `no`)   this file
+#
+# and, because a receipt that authenticates the toolchain but not the cache it read is still forgeable
+# (see THE SECOND CONTAMINATION SOURCE below):
+#
+#     cache_home_realpath / run_cache_realpath / parser_cache_realpath / cache_scope
+#
+# ===================================================================================================
+# FIELD 4 IS READ FROM THE SYSTEM UNDER TEST. IT IS NEVER COMPUTED, RECONSTRUCTED, OR SUBSTITUTED FOR.
+# ===================================================================================================
+# `projects/hey/decisions/compiler-authority-manifest.md` is binding here. The defect being eliminated is
+# TWO implementations independently rediscovering what "the compiler" consists of, with an audit later
+# proving they roughly agree. Recreating that one layer up -- a receipt that derives its own expected
+# toolchain identity from a subset of fields and compares -- would be the same defect with a new name, and
+# the next audit would be proving that THIS file's reconstruction roughly agrees with the authority's.
+#
+# So nothing here models the compiler's input set. Not the closure, not the roots, not the binaries, not
+# Version. That is `hey_run_compiler_authority()`'s job, it reduces to ONE digest, and this file's entire
+# relationship to it is: READ IT, CARRY IT, and refuse when it cannot be read.
+#
+# THE VERIFICATION DIRECTION, which is the part that is easy to get backwards:
+#
+#     does this environment correspond to what the artifact says it is?      <- yes, this
+#     does the artifact match what I calculated it should be?                <- never this
+#
+# `hey_toolchain_identity_correspond` implements the first and there is deliberately no implementation of
+# the second anywhere in this file.
+#
+# PROVENANCE IS PART OF THE VALUE. The digest is accepted ONLY from a location the authority itself
+# publishes. It is NOT accepted from an environment variable, however convenient: an environment variable is
+# what the shell claims, and this entire slice exists because what the shell claimed was false. Reading it
+# from an artifact is also what makes the anti-substitution rule enforceable without a second computation: a
+# binaries-only value cannot appear in the authority's receipt, because the authority does not write one.
+#
+# TWO PUBLICATIONS, IN PREFERENCE ORDER, AND THE ORDER IS THE ARGUMENT:
+#
+#   1. the SOURCE-INDEX RECORD  -- the artifact that GATES the cache. `hey_run_index_lookup` refuses a
+#      record whose kind, version, source, request identity, dependency stamps or compiler stamps do not
+#      match, and the C fast runner refuses it too. It therefore CANNOT BE STALE RELATIVE TO THE DECISION IT
+#      GATES: if it were, the cache would already have rejected it. This is the same "read from the system
+#      under test" rule applied one level closer to the decision, and it is why the record wins.
+#   2. the published FILE       -- `<unit>/compiler-authority.json`, then
+#      `$HEY_COMPILER_BUILD_DIR/compiler-authority.json`. Correct fallback for a caller holding no unit, or
+#      a fresh environment where no record exists yet, but weaker: nothing revalidates a file beside the
+#      cache, so it can outlive the thing it describes.
+#
+# STATED DEPENDENCY -- the exact contract this file consumes, and nothing wider:
+#
+#   producer:  tools/hey_run.hey :: hey_run_compiler_authority()
+#   published: the source-index record (`compiler_authority` object + `compiler_authority_digest`)
+#              <run-cache unit dir>/compiler-authority.json   (beside the existing backend.txt write)
+#              $HEY_COMPILER_BUILD_DIR/compiler-authority.json (for a caller holding no unit)
+#   read keys: .compiler_authority_digest, else .digest  -> compiler_authority_digest
+#              .schema                                   -> compiler_authority_schema
+#
+# THREE STATES, AND THE LAST TWO ARE NOT THE SAME CONDITION:
+#
+#   read         a digest was read from one of the publications above (record preferred).
+#   unpublished  nothing has published an authority yet. A lane that has not landed.
+#   divergent    an authority EXISTS and the record and the file DISAGREE -- a live disagreement about which
+#                compiler produced this, which is the contamination class itself, not a missing feature.
+#
+# `unpublished` and `divergent` both read UNPROVEN, but they are reported separately: collapsing them would
+# hide a live contradiction behind an unlanded dependency.
+#
+# It is a FILE, deliberately, and not a HEY_RUN_TRACE line: trace is off by default and `hey_hermetic_exec`
+# does not forward HEY_RUN_TRACE at all, so every trace-scraping consumer would read an empty file and
+# report success. A receipt built from an empty artifact must FAIL, not pass -- which is why every read
+# below rejects an empty value rather than defaulting it.
+#
+# EXPLICITLY REFUSED SUBSTITUTE: libexec/hey-hermetic-run's `compiler_identity=`. It hashes the compiler
+# BINARIES only, so it omits the transitive source closure, the schema/salt and the Version scalar. It is
+# strictly weaker while looking populated, which is the worst possible shape for a field like this. This
+# file does not compute it, does not read it, and does not accept it.
+# ---------------------------------------------------------------------------------------------------
+#
+# THE SECOND CONTAMINATION SOURCE: the shared run cache.
+# `cache-falsification-test` confirmed that a CLEAN HEY_ROOT with a SHARED cache still lets ambient state
+# decide a verdict. It is live on this host right now: the ambient environment carries
+# HEY_CACHE_HOME=$HOME/Library/Caches/Hey -- the un-namespaced parent -- while libexec/htgz-env.sh sets
+# $CACHE_BASE/Hey/$(basename $ROOT). The per-component `hey-lang-*` rule cannot see this: that path holds no
+# `hey-lang-*` component at all, so it is not "foreign", it is SHARED, which is a different and equally
+# fatal thing. So the cache is checked by NAMESPACE, not by foreignness, and a shared cache fails field 9.
+#
+# HEY_HTGZ_KEEP_CACHE_HOME=1 (or its deprecated input alias) legitimately shares a cache across checkouts and is NOT honoured as an escape here,
+# for the same reason libexec/hey-hermetic-env.sh forces HEY_ALLOW_FOREIGN_ENV=0: an acceptance gate that an
+# exported variable can weaken is not a gate. Sharing a cache remains available for ordinary development; it
+# is only refused when the output would be an acceptance receipt.
+
+# Resolve to a physical path. `realpath(1)` is not on every macOS this repository is built on, and readlink
+# -f is GNU-only, so the symlink chain is walked by hand with a bounded counter.
+_hti_realpath() {
+  _hti_p="${1:-}"
+  [ -n "$_hti_p" ] || return 0
+  if [ -d "$_hti_p" ]; then (CDPATH= cd -P -- "$_hti_p" 2>/dev/null && pwd -P); return 0; fi
+  _hti_n=0
+  while [ -L "$_hti_p" ] && [ "$_hti_n" -lt 32 ]; do
+    _hti_t="$(readlink "$_hti_p")"
+    case "$_hti_t" in
+      /*) _hti_p="$_hti_t" ;;
+      *)  _hti_p="$(dirname -- "$_hti_p")/$_hti_t" ;;
+    esac
+    _hti_n=$((_hti_n + 1))
+  done
+  _hti_d="$(CDPATH= cd -P -- "$(dirname -- "$_hti_p")" 2>/dev/null && pwd -P)" || { printf '%s\n' "$_hti_p"; return 0; }
+  printf '%s/%s\n' "$_hti_d" "$(basename -- "$_hti_p")"
+}
+
+# Pull one scalar out of the authority's published JSON receipt. Deliberately a dumb extractor, because the
+# only thing this file is allowed to do with that receipt is READ it: no schema of our own, no defaults, no
+# reconstruction. A key that is absent yields the empty string, and an empty string is a MISS everywhere
+# below -- never a value.
+_hti_json_scalar() {
+  [ -s "${1:-}" ] || return 0
+  # `grep -Eo`, never `sed` with `\|`: BSD sed does not support that alternation, and a scan that silently
+  # matches nothing is the exact bug that once let this repository's env guard pass everything.
+  grep -Eo "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null \
+    | head -n 1 | grep -Eo '"[^"]*"$' | tr -d '"'
+}
+
+# THE SOURCE-INDEX RECORD IS THE PREFERRED SOURCE, and the reason is the same rule one level deeper.
+#
+# The record is the artifact that actually GATES the cache: `hey_run_index_lookup` refuses a record whose
+# kind, version, source, request identity, dependency stamps or compiler stamps do not match, and the C fast
+# runner refuses it too. Identity read from the gating artifact is strictly stronger than identity read from
+# a file sitting beside it, because the gating artifact CANNOT BE STALE RELATIVE TO THE DECISION IT GATES --
+# if it were stale the cache would already have rejected it. A sidecar file next to the cache has no such
+# property: nothing revalidates it, so it can outlive the thing it describes.
+#
+# Record shape (`kind: hey-run-source-index-v9`, one canonical JSON line), written by
+# tools/hey_run.hey :: hey_run_index_write:  `compiler_authority` (object) + `compiler_authority_digest`.
+# The top-level digest key is read first; `digest` inside the object is accepted as the same value under the
+# name the standalone file uses, so one reader serves both publications.
+_hti_record_digest() {
+  _hti_d="$(_hti_json_scalar "$1" compiler_authority_digest)"
+  [ -n "$_hti_d" ] || _hti_d="$(_hti_json_scalar "$1" digest)"
+  printf '%s' "$_hti_d"
+}
+
+# WHICH record. `HEY_RUN_SOURCE_INDEX_RECORD` when a caller names one, because only the caller knows which
+# unit its evidence came from. Otherwise the most recently written record carrying an authority digest.
+#
+# THAT FALLBACK IS A HEURISTIC AND IS LABELLED ONE. It is defensible only because it is unreachable while
+# the cache is shared: `cache_scope` must already be `private` or `checkout-namespaced` for a receipt to be
+# proven, so by the time this value is consumed the cache provably belongs to this checkout alone and the
+# most recent record is this checkout's. If that ever stops being true the heuristic stops being safe, which
+# is why the two conditions are stated together rather than in separate files.
+_hti_find_index_record() {
+  if [ -n "${HEY_RUN_SOURCE_INDEX_RECORD:-}" ] && [ -s "${HEY_RUN_SOURCE_INDEX_RECORD}" ]; then
+    printf '%s' "$HEY_RUN_SOURCE_INDEX_RECORD"
+    return 0
+  fi
+  _hti_dir="${HEY_SOURCE_INDEX_CACHE_DIR:-}"
+  [ -n "$_hti_dir" ] && [ -d "$_hti_dir" ] || return 0
+  _hti_best=''
+  for _hti_r in "$_hti_dir"/*.json; do
+    [ -s "$_hti_r" ] || continue
+    grep -q '"kind"[[:space:]]*:[[:space:]]*"hey-run-source-index-v9"' "$_hti_r" 2>/dev/null || continue
+    [ -n "$(_hti_record_digest "$_hti_r")" ] || continue
+    if [ -z "$_hti_best" ] || [ "$_hti_r" -nt "$_hti_best" ]; then _hti_best="$_hti_r"; fi
+  done
+  [ -z "$_hti_best" ] || printf '%s' "$_hti_best"
+}
+
+# Collect every field into HEY_TI_* globals and build HEY_TI_FOREIGN as a newline-delimited list of
+# "<what>\t<value>\t<foreign-checkout-name>" rows. Never exits; the caller decides.
+hey_toolchain_identity_collect() {
+  HEY_TI_ROOT="$(_hti_realpath "${1:?hey_toolchain_identity_collect needs a checkout root}")"
+  HEY_TI_BASE="${HEY_TI_ROOT##*/}"
+  HEY_TI_FOREIGN=''
+
+  _hti_note() {
+    # $1 what, $2 value. Records a row when $2 belongs to another checkout.
+    [ -n "${2:-}" ] || return 0
+    if hey_foreign_to_checkout "$2" "$HEY_TI_ROOT"; then
+      HEY_TI_FOREIGN="$HEY_TI_FOREIGN$1	$2	$(hey_foreign_checkout_name "$2" "$HEY_TI_ROOT")
+"
+    fi
+  }
+
+  # -- 2: exact source HEAD. A git WORKTREE is a path-prefix CHILD of the checkout it was cut from, so no
+  # amount of path containment can tell the two apart -- they share every prefix and differ only in HEAD and
+  # in which git dir they point at. That is why HEAD is load-bearing here and not decoration, and why the
+  # worktree's own git dir is recorded beside it.
+  if command -v git >/dev/null 2>&1 && git -C "$HEY_TI_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    HEY_TI_HEAD="$(git -C "$HEY_TI_ROOT" rev-parse HEAD 2>/dev/null || printf 'unknown')"
+    if [ -n "$(git -C "$HEY_TI_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+      HEY_TI_DIRTY=yes
+    else
+      HEY_TI_DIRTY=no
+    fi
+    HEY_TI_WORKTREE="$(_hti_realpath "$(git -C "$HEY_TI_ROOT" rev-parse --absolute-git-dir 2>/dev/null)")"
+    # SOURCE / BASE / CANDIDATE, because a receipt that names only one of them cannot say what was changed
+    # relative to what. `source_head` and `candidate_sha` are the same commit by construction -- the tree as
+    # it stands -- and are both emitted so a reader never has to infer which one a single field meant.
+    HEY_TI_CANDIDATE="$HEY_TI_HEAD"
+    HEY_TI_BASE_REF="${HEY_RECEIPT_BASE_REF:-trunk}"
+    if git -C "$HEY_TI_ROOT" rev-parse --verify --quiet "$HEY_TI_BASE_REF" >/dev/null 2>&1; then
+      HEY_TI_BASE_SHA="$(git -C "$HEY_TI_ROOT" merge-base HEAD "$HEY_TI_BASE_REF" 2>/dev/null || printf 'unknown')"
+    else
+      # Recorded, not fatal. An unresolvable base ref says the receipt cannot be placed relative to trunk;
+      # it does NOT say the toolchain was contaminated, and conflating the two would make the contamination
+      # verdict mean less, not more. Only contamination fails field 9; the authority gates the receipt instead.
+      HEY_TI_BASE_SHA="no-base-ref:$HEY_TI_BASE_REF"
+    fi
+  else
+    # A distributed source tree has no git. The field is still PRESENT and still says what it knows; a
+    # receipt is never allowed to simply omit a field, because an omitted field reads as clean.
+    HEY_TI_HEAD='nogit'
+    HEY_TI_DIRTY='unknown'
+    HEY_TI_WORKTREE='nogit'
+    HEY_TI_CANDIDATE='nogit'
+    HEY_TI_BASE_REF='nogit'
+    HEY_TI_BASE_SHA='nogit'
+  fi
+
+  # -- 3: the compiler that will actually execute, as PATH selects it, not as we hope. A REALPATH, and
+  # nothing derived from its contents: what the compiler IS, as an identity, is field 4's authority's answer.
+  # The compiler is the product driver, build/hey-selfc (bin/hey build execs it).
+  HEY_TI_COMPILER="$(_hti_realpath "$(command -v hey-selfc 2>/dev/null || printf '%s' "$HEY_TI_ROOT/build/hey-selfc")")"
+  _hti_note compiler_realpath "$HEY_TI_COMPILER"
+
+  # -- 4: READ from the system under test. Nothing here computes, reconstructs, or defaults it.
+  # Artifact-first and artifact-ONLY: the run-cache unit's own record, then the build directory's authority
+  # receipt. No environment-variable source, on purpose -- an environment variable is what the shell claims,
+  # and what the shell claimed is exactly what was false. An empty read is a MISS, never a value.
+  HEY_TI_AUTHORITY_DIGEST=''
+  HEY_TI_AUTHORITY_SCHEMA=''
+  HEY_TI_AUTHORITY_SOURCE=''
+  _hti_bd="${HEY_COMPILER_BUILD_DIR:-$HEY_TI_ROOT/build}"
+
+  # (a) the GATING artifact: the source-index record the cache itself validates.
+  _hti_rec_digest=''
+  _hti_rec_schema=''
+  _hti_rec="$(_hti_find_index_record)"
+  if [ -n "$_hti_rec" ]; then
+    _hti_rec_digest="$(_hti_record_digest "$_hti_rec")"
+    _hti_rec_schema="$(_hti_json_scalar "$_hti_rec" schema)"
+  fi
+
+  # (b) the published FILE, for a caller holding no unit, or a fresh environment with no record yet.
+  _hti_file_digest=''
+  _hti_file_schema=''
+  _hti_file=''
+  for _hti_ar in "${HEY_RUN_CACHE_UNIT_DIR:-}/compiler-authority.json" "$_hti_bd/compiler-authority.json"; do
+    case "$_hti_ar" in /compiler-authority.json) continue ;; esac
+    [ -s "$_hti_ar" ] || continue
+    _hti_file_digest="$(_hti_json_scalar "$_hti_ar" digest)"
+    _hti_file_schema="$(_hti_json_scalar "$_hti_ar" schema)"
+    [ -n "$_hti_file_digest" ] || continue
+    _hti_file="$_hti_ar"
+    break
+  done
+
+  # THREE OUTCOMES, AND THE LAST TWO ARE DIFFERENT CONDITIONS THAT USED TO READ ALIKE.
+  # Collapsing "nothing has published an authority yet" into "an authority exists and this environment does
+  # not correspond to it" would hide the second behind the first: the first is a lane that has not landed,
+  # the second is a live disagreement about which compiler produced this, which is the contamination class
+  # itself. They are named separately so a reader never has to guess which one an `unproven` meant.
+  if [ -n "$_hti_rec_digest" ] && [ -n "$_hti_file_digest" ] && [ "$_hti_rec_digest" != "$_hti_file_digest" ]; then
+    HEY_TI_AUTHORITY_DIGEST="$_hti_rec_digest"
+    HEY_TI_AUTHORITY_SCHEMA="${_hti_rec_schema:-unknown}"
+    HEY_TI_AUTHORITY_SOURCE="divergent: record:$_hti_rec=$_hti_rec_digest vs file:$_hti_file=$_hti_file_digest"
+    HEY_TI_AUTHORITY_STATE='divergent'
+  elif [ -n "$_hti_rec_digest" ]; then
+    # The record WINS when both agree, because it is the artifact the cache actually gates on.
+    HEY_TI_AUTHORITY_DIGEST="$_hti_rec_digest"
+    HEY_TI_AUTHORITY_SCHEMA="${_hti_rec_schema:-unknown}"
+    HEY_TI_AUTHORITY_SOURCE="record:$_hti_rec"
+    HEY_TI_AUTHORITY_STATE='read'
+  elif [ -n "$_hti_file_digest" ] && [ -n "$_hti_file_schema" ]; then
+    HEY_TI_AUTHORITY_DIGEST="$_hti_file_digest"
+    HEY_TI_AUTHORITY_SCHEMA="$_hti_file_schema"
+    HEY_TI_AUTHORITY_SOURCE="file:$_hti_file"
+    HEY_TI_AUTHORITY_STATE='read'
+  else
+    # NOT a placeholder and NOT a weaker stand-in: a named absence. Nothing has published an authority, so
+    # there is nothing to read, and the receipt says exactly that and fails closed on this field.
+    HEY_TI_AUTHORITY_DIGEST='unpublished'
+    HEY_TI_AUTHORITY_SCHEMA='unpublished'
+    HEY_TI_AUTHORITY_SOURCE='unpublished:tools/hey_run.hey:hey_run_compiler_authority()'
+    HEY_TI_AUTHORITY_STATE='unpublished'
+  fi
+
+  # -- 5, 6: stdlib and build directory, RESOLVED, not as configured.
+  HEY_TI_STDLIB="$(_hti_realpath "${HEY_STDLIB_PATH:-$HEY_TI_ROOT/stdlib}")"
+  HEY_TI_BUILD_DIR="$(_hti_realpath "${HEY_COMPILER_BUILD_DIR:-$HEY_TI_ROOT/build}")"
+  _hti_note stdlib_realpath "$HEY_TI_STDLIB"
+  _hti_note build_dir_realpath "$HEY_TI_BUILD_DIR"
+
+  # -- THE CACHE, as a first-class part of the identity. A clean HEY_ROOT reading a cache that another
+  # checkout also writes is not a clean run; `cache-falsification-test` confirmed ambient cache state
+  # deciding a verdict. Foreignness cannot see it -- $HOME/Library/Caches/Hey holds no `hey-lang-*`
+  # component -- so the question asked here is NAMESPACING, not foreignness.
+  HEY_TI_CACHE_HOME="$(_hti_realpath "${HEY_CACHE_HOME:-}")"
+  HEY_TI_RUN_CACHE="$(_hti_realpath "${HEY_RUN_CACHE_DIR:-}")"
+  HEY_TI_PARSER_CACHE="$(_hti_realpath "${HEY_PARSER_CACHE_DIR:-}")"
+  _hti_note cache_home "$HEY_TI_CACHE_HOME"
+  _hti_note run_cache "$HEY_TI_RUN_CACHE"
+  _hti_note parser_cache "$HEY_TI_PARSER_CACHE"
+  if [ -z "$HEY_TI_CACHE_HOME" ]; then
+    # Unset means libexec/htgz-env.sh has not run. It derives a checkout-namespaced home, so an unset value is
+    # simply unknown -- and unknown is not clean.
+    HEY_TI_CACHE_SCOPE='unset'
+  else
+    case "$HEY_TI_CACHE_HOME" in
+      "$HEY_TI_ROOT"|"$HEY_TI_ROOT"/*) HEY_TI_CACHE_SCOPE='private' ;;
+      *)
+        if [ "${HEY_TI_CACHE_HOME##*/}" = "$HEY_TI_BASE" ]; then
+          HEY_TI_CACHE_SCOPE='checkout-namespaced'
+        else
+          HEY_TI_CACHE_SCOPE='SHARED'
+        fi
+        ;;
+    esac
+  fi
+
+  # -- 7: the three named variables, VERBATIM as the environment carries them. Recording the resolved value
+  # only would hide the case where the variable is foreign and something downstream repaired it silently --
+  # a silent repair is how the earlier slice got contaminated.
+  HEY_TI_ENV_ROOT="${HEY_ROOT:-<unset>}"
+  HEY_TI_ENV_STDLIB="${HEY_STDLIB_PATH:-<unset>}"
+  HEY_TI_ENV_BUILD_DIR="${HEY_COMPILER_BUILD_DIR:-<unset>}"
+  _hti_note env_HEY_ROOT "${HEY_ROOT:-}"
+  _hti_note env_HEY_STDLIB_PATH "${HEY_STDLIB_PATH:-}"
+  _hti_note env_HEY_COMPILER_BUILD_DIR "${HEY_COMPILER_BUILD_DIR:-}"
+  # Every OTHER checkout-sensitive variable is scanned too. The three the task names are the ones that bit
+  # us; the rest (HEY_SELFC_DRIVER, HEY_PIPELINE_BIN, ...) point at a compiler just as effectively.
+  for _hti_v in $(hey_checkout_env_names); do
+    eval "_hti_val=\${$_hti_v:-}"
+    _hti_note "env_$_hti_v" "$_hti_val"
+  done
+
+  # -- 8: how PATH resolves the Hey tools that matter. `command -v` is the question that actually decides
+  # which binary runs; asking anything else answers a question nobody executed.
+  HEY_TI_PATH_TOOLS=''
+  for _hti_exe in hey hey-selfc hey-toolchain; do
+    _hti_res="$(command -v "$_hti_exe" 2>/dev/null || true)"
+    if [ -n "$_hti_res" ]; then _hti_res="$(_hti_realpath "$_hti_res")"; else _hti_res='<not-on-path>'; fi
+    HEY_TI_PATH_TOOLS="$HEY_TI_PATH_TOOLS$_hti_exe	$_hti_res
+"
+    [ "$_hti_res" = '<not-on-path>' ] || _hti_note "path_tool_$_hti_exe" "$_hti_res"
+  done
+  # PATH itself, entry by entry. IFS is restored immediately; hey_foreign_to_checkout is expansion-only and
+  # is immune to the leak, but nothing else in this function is.
+  _hti_oldifs="$IFS"
+  IFS=':'
+  for _hti_p in $PATH; do
+    [ -n "$_hti_p" ] || continue
+    IFS="$_hti_oldifs"
+    _hti_note path_entry "$_hti_p"
+    IFS=':'
+  done
+  IFS="$_hti_oldifs"
+
+  # -- 9: do all of the above belong to the same intended checkout?
+  # TWO conditions, and both are required. "No foreign component" alone is not enough: a sibling git
+  # worktree is a path-prefix child of this checkout and carries no foreign `hey-lang-*` component at all,
+  # so containment is also asserted for the paths that decide what gets compiled.
+  HEY_TI_SAME_CHECKOUT=yes
+  [ -z "$HEY_TI_FOREIGN" ] || HEY_TI_SAME_CHECKOUT=no
+  for _hti_c in "$HEY_TI_STDLIB" "$HEY_TI_BUILD_DIR"; do
+    case "$_hti_c" in
+      "$HEY_TI_ROOT"|"$HEY_TI_ROOT"/*) ;;
+      *)
+        HEY_TI_SAME_CHECKOUT=no
+        HEY_TI_FOREIGN="$HEY_TI_FOREIGN outside_checkout	$_hti_c	$(hey_foreign_checkout_name "$_hti_c" "$HEY_TI_ROOT" || printf '<not-under-%s>' "$HEY_TI_BASE")
+"
+        ;;
+    esac
+  done
+  # THIRD condition: a cache this checkout does not own alone. HEY_HTGZ_KEEP_CACHE_HOME=1 (or its deprecated input alias) is deliberately not
+  # consulted -- an acceptance gate an exported variable can switch off is not a gate.
+  case "$HEY_TI_CACHE_SCOPE" in
+    private|checkout-namespaced) ;;
+    *)
+      HEY_TI_SAME_CHECKOUT=no
+      HEY_TI_FOREIGN="$HEY_TI_FOREIGN cache_home($HEY_TI_CACHE_SCOPE)	${HEY_TI_CACHE_HOME:-<unset>}	<not namespaced to $HEY_TI_BASE>
+"
+      ;;
+  esac
+  # DELIBERATELY NOT A FOURTH CONDITION HERE. An unread compiler authority digest is a hard failure for
+  # an ACCEPTANCE RECEIPT -- see hey_toolchain_identity_state, which refuses to call such a block proven --
+  # but it is NOT a contamination signal, and folding it into `same_checkout` would conflate two different
+  # facts and make the contamination verdict mean less rather than more.
+  #
+  # It also matters operationally. `same_checkout` is what the EXECUTION boundary enforces, and
+  # hey_run_compiler_authority() does not exist yet; failing `same_checkout` on its absence would make
+  # libexec/hey-hermetic-run refuse to run anything at all, including the very lane that is landing the
+  # exposure. Execution requires a verified-clean checkout; an acceptance receipt requires that AND a
+  # digest read from the system under test. Two bars, stated separately, neither weakened to reach the other.
+  return 0
+}
+
+# The receipt block. Byte-stable, one field per line, `key=value` with the value running to end of line so a
+# path containing spaces survives. Line 1 is a version marker: a reader that does not recognise it must
+# treat the receipt as UNPROVEN rather than parse it optimistically.
+hey_toolchain_identity_block() {
+  printf 'hey_toolchain_identity_version=1\n'
+  printf 'repo_realpath=%s\n' "$HEY_TI_ROOT"
+  printf 'checkout_basename=%s\n' "$HEY_TI_BASE"
+  printf 'source_head=%s\n' "$HEY_TI_HEAD"
+  printf 'source_dirty=%s\n' "$HEY_TI_DIRTY"
+  printf 'source_worktree=%s\n' "$HEY_TI_WORKTREE"
+  printf 'candidate_sha=%s\n' "$HEY_TI_CANDIDATE"
+  printf 'base_ref=%s\n' "$HEY_TI_BASE_REF"
+  printf 'base_sha=%s\n' "$HEY_TI_BASE_SHA"
+  printf 'compiler_realpath=%s\n' "$HEY_TI_COMPILER"
+  printf 'compiler_authority_digest=%s\n' "$HEY_TI_AUTHORITY_DIGEST"
+  printf 'compiler_authority_schema=%s\n' "$HEY_TI_AUTHORITY_SCHEMA"
+  printf 'compiler_authority_source=%s\n' "$HEY_TI_AUTHORITY_SOURCE"
+  printf 'compiler_authority_state=%s\n' "$HEY_TI_AUTHORITY_STATE"
+  printf 'stdlib_realpath=%s\n' "$HEY_TI_STDLIB"
+  printf 'build_dir_realpath=%s\n' "$HEY_TI_BUILD_DIR"
+  printf 'cache_home_realpath=%s\n' "${HEY_TI_CACHE_HOME:-<unset>}"
+  printf 'run_cache_realpath=%s\n' "${HEY_TI_RUN_CACHE:-<unset>}"
+  printf 'parser_cache_realpath=%s\n' "${HEY_TI_PARSER_CACHE:-<unset>}"
+  printf 'cache_scope=%s\n' "$HEY_TI_CACHE_SCOPE"
+  printf 'env_HEY_ROOT=%s\n' "$HEY_TI_ENV_ROOT"
+  printf 'env_HEY_STDLIB_PATH=%s\n' "$HEY_TI_ENV_STDLIB"
+  printf 'env_HEY_COMPILER_BUILD_DIR=%s\n' "$HEY_TI_ENV_BUILD_DIR"
+  printf '%s' "$HEY_TI_PATH_TOOLS" | while IFS='	' read -r _n _r; do
+    [ -n "${_n:-}" ] || continue
+    printf 'path_tool_%s=%s\n' "$_n" "$_r"
+  done
+  printf 'same_checkout=%s\n' "$HEY_TI_SAME_CHECKOUT"
+}
+
+# THE GATE. Collect, then refuse -- loudly, by name -- if anything crosses into another checkout.
+# Returns 0 when clean, 9 when not. Callers that are scripts (not sourced guards) should exit on 9.
+hey_toolchain_identity_assert() {
+  hey_toolchain_identity_collect "${1:?hey_toolchain_identity_assert needs a checkout root}"
+  [ "$HEY_TI_SAME_CHECKOUT" = yes ] && return 0
+  printf 'RED toolchain-identity: refusing to produce a receipt -- the toolchain crosses into another checkout.\n' >&2
+  printf '  intended checkout: %s (HEAD %s%s)\n' "$HEY_TI_ROOT" "$HEY_TI_HEAD" \
+    "$([ "$HEY_TI_DIRTY" = yes ] && printf ', dirty' || printf '')" >&2
+  printf '%s' "$HEY_TI_FOREIGN" | while IFS='	' read -r _w _v _c; do
+    [ -n "${_w:-}" ] || continue
+    printf '  %s -> %s  [foreign checkout: %s]\n' "$_w" "$_v" "${_c:-unknown}" >&2
+  done
+  printf 'toolchain-identity: this is a HARD STOP, not a warning. The previous contamination produced\n' >&2
+  printf '  warnings nobody saw and voided two complete measurement runs. Re-run through\n' >&2
+  printf '  libexec/hey-hermetic-run, which builds the child environment from `env -i` instead of filtering.\n' >&2
+  return 9
+}
+
+# EXECUTION GRADE. Assert the checkout is clean, then record what was found -- including, honestly, an
+# unread compiler authority digest. This is what libexec/hey-hermetic-run uses: a command may run under a
+# verified-clean checkout whose authority digest is not yet exposed, and the block it leaves behind says so
+# in as many words. What such a block may NOT do is pass as an acceptance receipt, and it does not:
+# hey_toolchain_identity_state calls it unproven.
+hey_toolchain_identity_record() {
+  _hti_root="${1:?hey_toolchain_identity_record needs a checkout root}"
+  _hti_out="${2:?hey_toolchain_identity_record needs an output path}"
+  hey_toolchain_identity_assert "$_hti_root" || return 9
+  mkdir -p "$(dirname -- "$_hti_out")" 2>/dev/null || true
+  hey_toolchain_identity_block > "$_hti_out.tmp$$" || return 9
+  mv "$_hti_out.tmp$$" "$_hti_out"
+  return 0
+}
+
+# ACCEPTANCE GRADE. Everything hey_toolchain_identity_record requires, AND a block its own reader calls
+# proven -- which means the compiler authority digest was read from the system under test. Every receipt
+# sidecar goes through here.
+hey_toolchain_identity_write() {
+  _hti_root="${1:?hey_toolchain_identity_write needs a checkout root}"
+  _hti_out="${2:?hey_toolchain_identity_write needs an output path}"
+  hey_toolchain_identity_assert "$_hti_root" || return 9
+  mkdir -p "$(dirname -- "$_hti_out")" 2>/dev/null || true
+  hey_toolchain_identity_block > "$_hti_out.tmp$$" || return 9
+  # WRITE-SIDE REFUSAL of an empty field. A block whose value went missing is worse than no block: it
+  # satisfies every presence check while proving nothing, and is exactly the shape a receipt takes when it
+  # was built from an artifact that was not there. Nothing is published unless the read side would accept it.
+  if [ "$(hey_toolchain_identity_state "$_hti_out.tmp$$" || true)" != proven ]; then
+    printf 'RED toolchain-identity: refusing to publish a block its own reader would call UNPROVEN.\n' >&2
+    # `grep -E`, never `sed` with `\|`: BSD sed does not support that alternation, and a scan that silently
+    # matches nothing is precisely the bug that once made this guard pass everything.
+    grep -E '^(compiler_authority_state|compiler_authority_source|cache_scope|same_checkout)=' \
+      "$_hti_out.tmp$$" >&2 2>/dev/null || true
+    rm -f "$_hti_out.tmp$$"
+    return 9
+  fi
+  mv "$_hti_out.tmp$$" "$_hti_out"
+  return 0
+}
+
+# READ SIDE. `proven` only when the block exists, is a version we understand, carries EVERY required field,
+# and says same_checkout=yes. Everything else -- missing file, missing field, unknown version, no verdict --
+# is `unproven`. UNPROVEN IS NOT AN ERROR AND IT IS NOT CLEAN: it is the honest state of every receipt that
+# predates this file, and the reason the default is never "assume it was fine".
+hey_toolchain_identity_state() {
+  _hti_f="${1:-}"
+  if [ -z "$_hti_f" ] || [ ! -f "$_hti_f" ]; then printf 'unproven\n'; return 1; fi
+  case "$(head -n 1 "$_hti_f")" in
+    hey_toolchain_identity_version=1) ;;
+    *) printf 'unproven\n'; return 1 ;;
+  esac
+  # `^key=.` -- the trailing dot is load-bearing. A key present with an EMPTY value is the shape a receipt
+  # takes when the thing it was built from was empty (an unforwarded HEY_RUN_TRACE, a missing artifact), and
+  # that must read UNPROVEN rather than satisfy a presence check.
+  for _hti_k in repo_realpath source_head candidate_sha base_sha compiler_realpath \
+                compiler_authority_digest compiler_authority_schema compiler_authority_state \
+                stdlib_realpath build_dir_realpath cache_home_realpath cache_scope \
+                env_HEY_ROOT env_HEY_STDLIB_PATH env_HEY_COMPILER_BUILD_DIR \
+                path_tool_hey-selfc same_checkout; do
+    grep -q "^$_hti_k=." "$_hti_f" || { printf 'unproven\n'; return 1; }
+  done
+  # Field 4 must have been READ from the authority. `unpublished` (nothing has published one) and
+  # `divergent` (the record and the file disagree) are both recorded honestly in the block and neither is
+  # proven -- the receipt states what it does not know instead of assuming it was fine.
+  grep -q '^compiler_authority_state=read$' "$_hti_f" || { printf 'unproven\n'; return 1; }
+  grep -q '^same_checkout=yes$' "$_hti_f" || { printf 'unproven\n'; return 1; }
+  printf 'proven\n'
+  return 0
+}
+
+# CORRESPONDENCE. The verification direction that matters, and the one that is easy to get backwards:
+#
+#     does THIS ENVIRONMENT correspond to what the ARTIFACT says it is?
+#
+# and never the reverse. Nothing here recomputes what any field "should" have been; each value is read out
+# of the receipt and compared against the environment as it stands right now. That is why the compiler
+# authority digest can be checked without this file knowing the first thing about what a compiler consists
+# of: the receipt names a digest, the system under test publishes a digest, and they either agree or they
+# do not.
+#
+# Use this when a receipt is being CONSUMED -- reused as fresh, promoted, or read as evidence for a claim --
+# not only when it is written. A receipt whose environment has since drifted is not evidence about the
+# environment that exists now.
+hey_toolchain_identity_correspond() {
+  _hti_root="${1:?need a checkout root}"
+  _hti_f="${2:-}"
+  if [ "$(hey_toolchain_identity_state "$_hti_f" || true)" != proven ]; then
+    printf 'RED toolchain-identity: %s is UNPROVEN; there is nothing to correspond to.\n' "${_hti_f:-<none>}" >&2
+    return 9
+  fi
+  hey_toolchain_identity_collect "$_hti_root"
+  _hti_drift=''
+  _hti_cmp() {
+    _hti_want="$(grep "^$1=" "$_hti_f" | head -n 1)"
+    _hti_want="${_hti_want#$1=}"
+    [ "$_hti_want" = "$2" ] || _hti_drift="$_hti_drift
+  $1: receipt says '$_hti_want', environment is '$2'"
+  }
+  _hti_cmp repo_realpath              "$HEY_TI_ROOT"
+  _hti_cmp source_head                "$HEY_TI_HEAD"
+  _hti_cmp candidate_sha              "$HEY_TI_CANDIDATE"
+  _hti_cmp compiler_realpath          "$HEY_TI_COMPILER"
+  _hti_cmp compiler_authority_digest  "$HEY_TI_AUTHORITY_DIGEST"
+  _hti_cmp compiler_authority_schema  "$HEY_TI_AUTHORITY_SCHEMA"
+  _hti_cmp stdlib_realpath            "$HEY_TI_STDLIB"
+  _hti_cmp build_dir_realpath         "$HEY_TI_BUILD_DIR"
+  _hti_cmp cache_home_realpath        "${HEY_TI_CACHE_HOME:-<unset>}"
+  if [ -n "$_hti_drift" ]; then
+    printf 'RED toolchain-identity: the environment does NOT correspond to %s.%s\n' "$_hti_f" "$_hti_drift" >&2
+    return 9
+  fi
+  return 0
+}

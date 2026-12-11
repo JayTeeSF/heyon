@@ -1,0 +1,58 @@
+# A connection over the bound must be CLOSED or 503'd, never held open with unread bytes, and the ordering here is deterministic by construction rather than by racing.
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module BoundRefusal
+  fn slow(request)
+    sleep 1200
+    return Web.text('served ' + Web.path(request))
+  end
+end
+
+actor over_bound_client(listener)
+  receive ignored
+    let a = Net.connect_loopback(listener)
+    let conn_a = a['value']
+    let wrote_a = Net.write_all(conn_a, "GET /slow HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+    # A now owns the only serving slot the bound permits.
+    sleep 300
+    let b = Net.connect_loopback(listener)
+    let conn_b = b['value']
+    let wrote_b = Net.write_all(conn_b, "GET /slow HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+    # LOUD: B is answered immediately rather than parked holding unread bytes.
+    let read_b = Net.read_some_timeout(conn_b, 4096, 3000)
+    says find(read_b['value']['data'], 'HTTP/1.1 503 Service Unavailable') >= 0
+    # A is unharmed: refusing at the door does not disturb the admitted work.
+    let read_a = Net.read_some_timeout(conn_a, 4096, 5000)
+    says find(read_a['value']['data'], 'HTTP/1.1 200 OK') >= 0
+    let closed_a = Net.close_fd(conn_a)
+    let closed_b = Net.close_fd(conn_b)
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/slow', BoundRefusal.slow)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  let client = spawn over_bound_client(listener)
+  send client, 1
+  sleep 50
+
+  let served = Web.serve(routes, {
+    listener: listener,
+    max_requests: 2,
+    workers: 2,
+    max_connections: 1,
+    read_timeout_ms: 3000
+  })
+  join client
+
+  let service = served['value']
+  # Both connections were ACCEPTED: the bound refuses after accept, it does not leave one unaccepted.
+  says service['accepted'] == 2
+  says service['conn_rejected'] == 1
+  says service['max_connections']
+  # The bound HELD: serving threads never exceeded it.
+  says service['conn_peak'] <= service['max_connections']
+end

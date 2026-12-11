@@ -1,0 +1,50 @@
+hey-mir 0.1
+language 0.99.604a
+unit library
+source retained-raw.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 7 1 gate_materialized_callee raw_effect
+link 7 2 gate_materialized_subject subject
+targetsig 7 1 i64|s
+targetsig 7 2 i64|b
+materialize 7 1
+materialize 7 2
+link 7 3 gate_path_delta path_delta
+targetsig 7 3 i64|b
+materialize 7 3
+link 7 4 gate_tail_delta tail_delta
+targetsig 7 4 i64|bi
+materialize 7 4
+fn raw_effect(value:str) -> i64 @t7.1
+  block entry
+  binding b1 param value:str
+  say str "CALLEE"
+  ret i64 41
+end
+fn subject(input:boxed) -> i64 @t7.2
+  block entry
+  binding b2 param input:boxed
+  ret i64 call @t7.1 raw_effect(input)
+end
+fn path_delta(input:boxed) -> i64 @t7.3
+  block entry
+  binding b100 param input:boxed
+  local b101 record:boxed = {value: "plain"}
+  local b102 raw:str = record.value
+  ret i64 call @t7.2 subject(input)
+end
+fn tail_delta(input:boxed, n:i64) -> i64 @t7.4
+  block entry
+  binding b200 param input:boxed
+  binding b201 param n:i64
+  if bool @cmp:i64:i64 n <= 0
+  ret i64 call @t7.2 subject(input)
+  end
+  local b202 held:boxed = [n]
+  tail.self i64 call @t7.4 tail_delta(input, n - 1)
+end

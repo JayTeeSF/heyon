@@ -1,0 +1,41 @@
+spec 'len(<for-loop variable>) LOWERS through the self-hosted emitter: a `bfor` kind reaches len( in both a condition and an integer position, the emitter compiles it, and the compiled answer equals the interpreter'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+# A `for` variable carries kind `bfor`, not `boxed`. A per-position KIND enumeration that tested
+# `== 'boxed'` excluded it, so `len(part)` refused inside `for part in parts` while the boxed-local
+# twin lowered -- the same family as the per-position CALLEE enumerations that were deleted, keyed on
+# kind instead of callee.
+#
+# Repaired here. It refused on the then-default build path -- the since-retired llvm-direct lane already
+# lowered it, so a spec that used llvm-direct would have been green throughout and proved nothing. This spec exists so it cannot come back silently: a KIND
+# enumeration that drops `bfor` again turns cell 2 red, and doing it by widening the fallback instead
+# of the emitter turns cell 2 red as well, because an emitter refusal fails the build.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let fixture = 'test/fixtures/compiler/llvm_len_of_for_variable.hey'
+  let out = 'build/spec-1358/app'
+  let ready = Files.ensure_dir('build/spec-1358')
+  says ready.ok
+
+  # CELL 1 (control): the interpreter answers 6 -- len reaches the for variable at all.
+  let interp = Process.run_argv(['./bin/hey', fixture])
+  says interp.ok and hey_1358_trim(interp.stdout) == '6'
+
+  # CELL 2 (load-bearing): the SELF-HOSTED emitter lowers it with no legacy fallback, and the
+  # compiled binary answers what the interpreter answered.
+  let built = Process.run_argv(['./bin/hey', 'build', fixture, '-o', out])
+  let ran = Process.run_argv([out])
+  says built.ok and ran.ok and hey_1358_trim(ran.stdout) == hey_1358_trim(interp.stdout)
+end
+
+fn hey_1358_trim(s)
+  let out = s
+  while len(out) > 0 and (slice(out, len(out) - 1, 1) == "\n" or slice(out, len(out) - 1, 1) == ' ')
+    set out = slice(out, 0, len(out) - 1)
+  end
+  return out
+end

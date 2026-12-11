@@ -1,0 +1,38 @@
+# A mutable local that holds an Actor handle (and one that holds a Callable) is
+# reassigned in a loop: a chain of relays built by `set head = spawn relay(head)`.
+actor relay(next)
+  receive msg
+  send next, msg + 1
+  exit
+end
+
+actor sink
+  receive msg
+  says "hops=#{msg}"
+  exit
+end
+
+fn double(x)
+  return x * 2
+end
+
+fn triple(x)
+  return x * 3
+end
+
+program
+  let tail = spawn sink
+  let head = tail
+  let i = 0
+  while i < 50
+    set head = spawn relay(head)
+    set i = i + 1
+  end
+  send head, 0
+  join tail
+  let scale = double
+  if i > 10
+    set scale = triple
+  end
+  says scale(7)
+end

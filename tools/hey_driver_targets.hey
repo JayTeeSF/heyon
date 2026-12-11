@@ -1,0 +1,979 @@
+# Pure-Hey target triple, SDK/sysroot, linker, ThinLTO, and OpenSSL flag discovery
+# (replaces runtime/pal_driver_targets.c; zero shell / coreutil invocations).
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn dt_host_is_darwin?()
+  let os = Env.os()
+  return os == 'Darwin' or os == 'darwin' or os == 'macos'
+end
+
+private fn dt_host_is_linux?()
+  let os = Env.os()
+  return os == 'Linux' or os == 'linux'
+end
+
+private fn dt_host_is_windows?()
+  let os = Env.os()
+  return os == 'Windows' or os == 'windows' or Text.starts_with?(os, 'MINGW') or Text.starts_with?(os, 'MSYS')
+end
+
+private fn dt_host_target_name()
+  let arch = Env.arch()
+  let is_arm = arch == 'arm64' or arch == 'aarch64'
+  if dt_host_is_darwin?()
+    if is_arm
+      return 'darwin-arm64'
+    end
+    return 'darwin-x64'
+  end
+  if dt_host_is_linux?()
+    if is_arm
+      return 'linux-arm64'
+    end
+    return 'linux-x64'
+  end
+  if dt_host_is_windows?()
+    return 'windows-x64'
+  end
+  return 'unknown'
+end
+
+private fn dt_split_words(text)
+  let out = []
+  for line in Text.lines(text)
+    for part in Text.split(line, ' ')
+      for tok in Text.split(part, "\t")
+        let w = Text.trim(tok)
+        if len(w) > 0
+          set out = push(out, w)
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn dt_abs_path(p)
+  if len(p) == 0
+    return Env.cwd()
+  end
+  if Text.starts_with?(p, '/') or Text.starts_with?(p, "\\")
+    return p
+  end
+  if len(p) >= 2 and Text.slice(p, 1, 1) == ':'
+    return p
+  end
+  return Files.join(Env.cwd(), p)
+end
+
+private fn dt_is_exec_file?(p)
+  if len(p) == 0 or !Files.file?(p)
+    return false
+  end
+  if dt_host_is_windows?()
+    return true
+  end
+  let meta = Files.metadata(p)
+  return type(meta) == 'object' and has?(meta, 'executable') and meta.executable == true
+end
+
+private fn dt_resolve_exec(p)
+  if len(p) == 0
+    return ''
+  end
+  if dt_is_exec_file?(p)
+    return p
+  end
+  if dt_host_is_windows?() and !Text.ends_with?(p, '.exe') and !Text.ends_with?(p, '.EXE')
+    let with_exe = p + '.exe'
+    if Files.file?(with_exe)
+      return with_exe
+    end
+  end
+  return ''
+end
+
+private fn dt_which(tool)
+  if len(tool) == 0
+    return ''
+  end
+  if Text.contains?(tool, '/') or Text.contains?(tool, "\\")
+    return dt_resolve_exec(tool)
+  end
+  let sep = ':'
+  if dt_host_is_windows?()
+    set sep = ';'
+  end
+  let env_path = Env.default('PATH', '')
+  for dir in Text.split(env_path, sep)
+    let d = dir
+    if len(d) == 0
+      set d = '.'
+    end
+    let hit = dt_resolve_exec(Files.join(d, tool))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  return ''
+end
+
+private fn dt_realpath_or_copy(p)
+  if len(p) == 0
+    return ''
+  end
+  let r = Files.realpath(p)
+  if type(r) == 'object' and has?(r, 'ok') and r.ok and len(r.value) > 0
+    return r.value
+  end
+  if type(r) == 'string' and len(r) > 0
+    return r
+  end
+  let m = Files.metadata(p)
+  if type(m) == 'object' and has?(m, 'real_path') and type(m.real_path) == 'string' and len(m.real_path) > 0
+    return m.real_path
+  end
+  return p
+end
+
+private fn dt_find_openssl_prefix()
+  let env_pfx = Env.default('HEY_OPENSSL_PREFIX', '')
+  if len(env_pfx) > 0
+    if env_pfx == 'none'
+      return ''
+    end
+    return env_pfx
+  end
+  if dt_host_is_darwin?()
+    for pfx in ['/opt/homebrew/opt/openssl@3', '/usr/local/opt/openssl@3', '/opt/homebrew/opt/openssl', '/usr/local/opt/openssl', '/opt/local']
+      if Files.file?(Files.join(pfx, 'include/openssl/ssl.h'))
+        return pfx
+      end
+    end
+    return ''
+  end
+  if dt_host_is_linux?()
+    for hdr in ['/usr/include/openssl/ssl.h', '/usr/include/x86_64-linux-gnu/openssl/ssl.h', '/usr/include/aarch64-linux-gnu/openssl/ssl.h', '/usr/include/arm-linux-gnueabihf/openssl/ssl.h', '/usr/include/riscv64-linux-gnu/openssl/ssl.h']
+      if Files.file?(hdr)
+        return '/usr'
+      end
+    end
+    if Files.file?('/usr/local/include/openssl/ssl.h')
+      return '/usr/local'
+    end
+    return '/usr'
+  end
+  if !dt_host_is_windows?()
+    if Files.file?('/usr/local/include/openssl/ssl.h')
+      return '/usr/local'
+    end
+    if Files.file?('/usr/include/openssl/ssl.h')
+      return '/usr'
+    end
+  end
+  return ''
+end
+
+private fn dt_openssl_cflags()
+  let pfx = dt_find_openssl_prefix()
+  if len(pfx) == 0
+    return ''
+  end
+  if dt_host_is_darwin?()
+    return '-I' + pfx + '/include'
+  end
+  if dt_host_is_linux?()
+    # Linux compiles against clean-room runtime/hey_openssl_abi.h; zero libssl-dev headers needed.
+    return ''
+  end
+  if pfx != '/usr'
+    return '-I' + pfx + '/include'
+  end
+  return ''
+end
+
+private fn dt_openssl_rpath()
+  let pfx = dt_find_openssl_prefix()
+  if len(pfx) == 0
+    return ''
+  end
+  if dt_host_is_darwin?() or (dt_host_is_linux?() and pfx != '/usr')
+    return '-Wl,-rpath,' + pfx + '/lib'
+  end
+  return ''
+end
+
+private fn dt_openssl_libs()
+  let pfx = dt_find_openssl_prefix()
+  if dt_host_is_darwin?()
+    if len(pfx) == 0
+      return '-Wl,-dead_strip_dylibs -framework Network -framework Security -framework CoreFoundation'
+    end
+    return '-L' + pfx + '/lib -Wl,-rpath,' + pfx + '/lib -Wl,-dead_strip_dylibs -lssl -lcrypto -framework Network -framework Security -framework CoreFoundation'
+  end
+  if dt_host_is_linux?()
+    # Linux resolves OpenSSL dynamically via clean-room hey_openssl_abi.h + dlopen("libssl.so.3"):
+    # never emit -lssl/-lcrypto DT_NEEDED entries; only preserve explicit custom rpath if configured.
+    if len(pfx) > 0 and pfx != '/usr'
+      return '-Wl,-rpath,' + pfx + '/lib'
+    end
+    return ''
+  end
+  return ''
+end
+
+private fn dt_openssl_flags_cmd(cmd)
+  if cmd == 'prefix'
+    let pfx = dt_find_openssl_prefix()
+    if len(pfx) == 0
+      return 1
+    end
+    says pfx
+    return 0
+  elsif cmd == 'cflags'
+    says dt_openssl_cflags()
+    return 0
+  elsif cmd == 'libs'
+    says dt_openssl_libs()
+    return 0
+  elsif cmd == 'rpath'
+    says dt_openssl_rpath()
+    return 0
+  elsif cmd == 'native-libs'
+    if dt_host_is_darwin?()
+      says '-lm'
+    else
+      says '-lm -ldl'
+    end
+    return 0
+  elsif cmd == 'all'
+    says dt_openssl_cflags()
+    says dt_openssl_libs()
+    return 0
+  end
+  warn 'usage: hey-openssl-flags [prefix|cflags|libs|rpath|native-libs|all]'
+  return 2
+end
+
+private fn dt_make_target(name, triple, family, fmt, libc_name, obj_sfx, linker_flavor, zig_target)
+  return {
+    name: name,
+    triple: triple,
+    family: family,
+    format: fmt,
+    libc_name: libc_name,
+    obj_suffix: obj_sfx,
+    linker_flavor: linker_flavor,
+    zig_target: zig_target,
+    is_cross: name != dt_host_target_name(),
+    configured: true
+  }
+end
+
+private fn dt_host_target_spec()
+  let obj_sfx = '.o'
+  if dt_host_is_windows?()
+    set obj_sfx = '.obj'
+  end
+  return {
+    name: dt_host_target_name(),
+    triple: '',
+    family: '',
+    format: '',
+    libc_name: '',
+    obj_suffix: obj_sfx,
+    linker_flavor: '',
+    zig_target: '',
+    is_cross: false,
+    configured: false
+  }
+end
+
+private fn dt_resolve_apple_target(spec)
+  let is_arm_pfx = Text.starts_with?(spec, 'arm64-') or Text.starts_with?(spec, 'aarch64-')
+  if spec == 'ios-arm64' or (is_arm_pfx and Text.contains?(spec, 'apple-ios'))
+    let tr = 'arm64-apple-ios13.0'
+    if is_arm_pfx
+      set tr = spec
+    end
+    let zt = 'aarch64-ios'
+    if Text.contains?(spec, 'simulator')
+      set zt = 'aarch64-ios-simulator'
+    end
+    return dt_make_target('ios-arm64', tr, 'aarch64', 'mach-o', 'apple-system', '.o', 'ld64.lld', zt)
+  end
+  if spec == 'tvos-arm64' or (is_arm_pfx and Text.contains?(spec, 'apple-tvos'))
+    let tr = 'arm64-apple-tvos13.0'
+    if is_arm_pfx
+      set tr = spec
+    end
+    let zt = 'aarch64-tvos'
+    if Text.contains?(spec, 'simulator')
+      set zt = 'aarch64-tvos-simulator'
+    end
+    return dt_make_target('tvos-arm64', tr, 'aarch64', 'mach-o', 'apple-system', '.o', 'ld64.lld', zt)
+  end
+  if spec == 'darwin-arm64' or spec == 'macos-arm64' or spec == 'apple-darwin-arm64' or Text.starts_with?(spec, 'arm64-apple-macosx')
+    let tr = 'arm64-apple-macosx13.0.0'
+    if is_arm_pfx
+      set tr = spec
+    end
+    return dt_make_target('darwin-arm64', tr, 'aarch64', 'mach-o', 'apple-system', '.o', 'ld64.lld', 'aarch64-macos.13.0')
+  end
+  if spec == 'darwin-x64' or spec == 'darwin-x86_64' or spec == 'macos-x64' or spec == 'macos-x86_64' or Text.starts_with?(spec, 'x86_64-apple-macosx')
+    let tr = 'x86_64-apple-macosx13.0.0'
+    if Text.starts_with?(spec, 'x86_64-')
+      set tr = spec
+    end
+    return dt_make_target('darwin-x64', tr, 'sysv-x86_64', 'mach-o', 'apple-system', '.o', 'ld64.lld', 'x86_64-macos.13.0')
+  end
+  return nil
+end
+
+private fn dt_resolve_linux_win_target(spec)
+  let is_arm_pfx = Text.starts_with?(spec, 'aarch64-') or Text.starts_with?(spec, 'arm64-')
+  if spec == 'linux-x64' or spec == 'linux-x86_64' or spec == 'linux-gnu-x64' or spec == 'x86_64-unknown-linux-gnu'
+    return dt_make_target('linux-x64', 'x86_64-unknown-linux-gnu', 'sysv-x86_64', 'elf', 'glibc', '.o', 'ld.lld', 'x86_64-linux-gnu')
+  end
+  if spec == 'linux-musl-arm64' or spec == 'linux-musl-aarch64' or spec == 'aarch64-unknown-linux-musl' or ((Text.contains?(spec, 'aarch64') or Text.contains?(spec, 'arm64')) and Text.contains?(spec, 'linux') and Text.contains?(spec, 'musl'))
+    let tr = 'aarch64-unknown-linux-musl'
+    if is_arm_pfx
+      set tr = spec
+    end
+    return dt_make_target('linux-musl-arm64', tr, 'aarch64', 'elf', 'musl', '.o', 'ld.lld', 'aarch64-linux-musl')
+  end
+  if spec == 'linux-arm64' or spec == 'linux-aarch64' or spec == 'linux-gnu-arm64' or spec == 'aarch64-unknown-linux-gnu'
+    return dt_make_target('linux-arm64', 'aarch64-unknown-linux-gnu', 'aarch64', 'elf', 'glibc', '.o', 'ld.lld', 'aarch64-linux-gnu')
+  end
+  if spec == 'linux-musl-x64' or spec == 'linux-musl-x86_64' or spec == 'x86_64-unknown-linux-musl'
+    return dt_make_target('linux-musl-x64', 'x86_64-unknown-linux-musl', 'sysv-x86_64', 'elf', 'musl', '.o', 'ld.lld', 'x86_64-linux-musl')
+  end
+  if spec == 'windows-x64' or spec == 'windows-x86_64' or spec == 'windows-msvc-x64' or spec == 'win64' or spec == 'x86_64-pc-windows-msvc'
+    return dt_make_target('windows-x64', 'x86_64-pc-windows-msvc', 'windows-x86_64', 'coff', 'msvc', '.obj', 'lld-link', 'x86_64-windows-gnu')
+  end
+  if spec == 'windows-gnu-x64' or spec == 'windows-mingw-x64' or spec == 'x86_64-w64-windows-gnu' or spec == 'x86_64-pc-windows-gnu'
+    let tr = 'x86_64-w64-windows-gnu'
+    if Text.starts_with?(spec, 'x86_64-')
+      set tr = spec
+    end
+    return dt_make_target('windows-gnu-x64', tr, 'windows-x86_64', 'coff', 'mingw', '.obj', 'lld-link', 'x86_64-windows-gnu')
+  end
+  return nil
+end
+
+private fn dt_resolve_android_generic_target(spec)
+  if spec == 'android-arm64'
+    return dt_make_target('android-arm64', 'aarch64-unknown-linux-android21', 'aarch64', 'elf', 'bionic', '.o', 'ld.lld', 'aarch64-linux-android.21')
+  end
+  if spec == 'android-arm64-v8a' or Text.starts_with?(spec, 'aarch64-unknown-linux-android') or Text.starts_with?(spec, 'aarch64-linux-android')
+    let tr = 'aarch64-unknown-linux-android21'
+    if Text.starts_with?(spec, 'aarch64-')
+      set tr = spec
+    end
+    return dt_make_target('android-arm64-v8a', tr, 'aarch64', 'elf', 'bionic', '.o', 'ld.lld', 'aarch64-linux-android.21')
+  end
+  if spec == 'android-x86_64' or Text.starts_with?(spec, 'x86_64-unknown-linux-android') or Text.starts_with?(spec, 'x86_64-linux-android')
+    let tr = 'x86_64-unknown-linux-android21'
+    if Text.starts_with?(spec, 'x86_64-')
+      set tr = spec
+    end
+    return dt_make_target('android-x86_64', tr, 'sysv-x86_64', 'elf', 'bionic', '.o', 'ld.lld', 'x86_64-linux-android.21')
+  end
+  let is_arm = Text.starts_with?(spec, 'aarch64-') or Text.starts_with?(spec, 'arm64-')
+  if is_arm and (Text.contains?(spec, 'apple') or Text.contains?(spec, 'darwin') or Text.contains?(spec, 'macos'))
+    return dt_make_target('darwin-arm64', spec, 'aarch64', 'mach-o', 'apple-system', '.o', 'ld64.lld', 'aarch64-macos.13.0')
+  end
+  if Text.starts_with?(spec, 'x86_64-') and (Text.contains?(spec, 'apple') or Text.contains?(spec, 'darwin') or Text.contains?(spec, 'macos'))
+    return dt_make_target('darwin-x64', spec, 'sysv-x86_64', 'mach-o', 'apple-system', '.o', 'ld64.lld', 'x86_64-macos.13.0')
+  end
+  if is_arm and Text.contains?(spec, 'linux')
+    return dt_make_target('linux-arm64', spec, 'aarch64', 'elf', 'glibc', '.o', 'ld.lld', 'aarch64-linux-gnu')
+  end
+  if Text.starts_with?(spec, 'x86_64-') and (Text.contains?(spec, 'windows') or Text.contains?(spec, 'mingw'))
+    if Text.contains?(spec, 'gnu') or Text.contains?(spec, 'mingw')
+      return dt_make_target('windows-gnu-x64', spec, 'windows-x86_64', 'coff', 'mingw', '.obj', 'lld-link', 'x86_64-windows-gnu')
+    end
+    return dt_make_target('windows-x64', spec, 'windows-x86_64', 'coff', 'msvc', '.obj', 'lld-link', 'x86_64-windows-gnu')
+  end
+  if Text.starts_with?(spec, 'x86_64-') and Text.contains?(spec, 'linux')
+    if Text.contains?(spec, 'musl')
+      return dt_make_target('linux-musl-x64', spec, 'sysv-x86_64', 'elf', 'musl', '.o', 'ld.lld', 'x86_64-linux-musl')
+    end
+    return dt_make_target('linux-x64', spec, 'sysv-x86_64', 'elf', 'glibc', '.o', 'ld.lld', 'x86_64-linux-gnu')
+  end
+  return nil
+end
+
+private fn dt_resolve_target_spec(spec)
+  if Text.ends_with?(spec, 'gnux32') or Text.ends_with?(spec, '_ilp32')
+    warn 'hey-compile: unsupported target ABI (32-bit pointer environment): ' + spec
+    Process.exit(2)
+  end
+  if Text.starts_with?(spec, 'aarch64_be-') or Text.starts_with?(spec, 'armeb-')
+    warn 'hey-compile: unsupported big-endian target ABI: ' + spec
+    Process.exit(2)
+  end
+  let is_arm = Text.starts_with?(spec, 'aarch64-') or Text.starts_with?(spec, 'arm64-')
+  if is_arm and (Text.contains?(spec, 'windows') or Text.contains?(spec, 'mingw'))
+    warn 'hey-compile: unsupported target ABI (Windows ARM64): ' + spec
+    Process.exit(2)
+  end
+  let r1 = dt_resolve_apple_target(spec)
+  if r1 != nil
+    return r1
+  end
+  let r2 = dt_resolve_linux_win_target(spec)
+  if r2 != nil
+    return r2
+  end
+  let r3 = dt_resolve_android_generic_target(spec)
+  if r3 != nil
+    return r3
+  end
+  warn "hey-compile: unsupported target '" + spec + "' (supported: darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64, ios-arm64, tvos-arm64, windows-x64)"
+  Process.exit(2)
+  return dt_host_target_spec()
+end
+
+private fn dt_select_bundled_tool(root, leaf)
+  for rel in ['libexec/hey/toolchain/bin/' + leaf, 'lib/hey/toolchain/bin/' + leaf]
+    let hit = dt_resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  return ''
+end
+
+private fn dt_detect_contained_sdk(root)
+  let llvm_cc = Env.default('HEY_LLVM_CC', '')
+  let clang_env = Env.default('CLANG', '')
+  let cc_env = Env.default('CC', '')
+  if len(llvm_cc) > 0 or len(clang_env) > 0 or len(cc_env) > 0
+    return {active: false, linker: '', sysroot: '', native: ''}
+  end
+  let bclang = dt_select_bundled_tool(root, 'clang')
+  if len(bclang) == 0
+    return {active: false, linker: '', sysroot: '', native: ''}
+  end
+  let ld_leaf = 'ld.lld'
+  if dt_host_is_darwin?()
+    set ld_leaf = 'ld64.lld'
+  end
+  let bld = dt_select_bundled_tool(root, ld_leaf)
+  let sysroot = Files.join(root, 'libexec/hey/sysroot')
+  let native = Files.join(root, 'lib/hey/native')
+  if len(bld) > 0 and Files.directory?(sysroot) and Files.directory?(native)
+    return {active: true, linker: bld, sysroot: sysroot, native: native}
+  end
+  return {active: false, linker: '', sysroot: '', native: ''}
+end
+
+private fn dt_detect_slim_codegen_sdk(root)
+  let has_rt_src = Files.file?(Files.join(root, 'runtime/hey_runtime_bundle.c'))
+  if has_rt_src and (len(Env.default('HEY_LLVM_CC', '')) > 0 or len(Env.default('CLANG', '')) > 0 or len(Env.default('CC', '')) > 0)
+    return {active: false, llc: '', linker: '', rt_archive: '', stubs_dir: ''}
+  end
+  if len(dt_select_bundled_tool(root, 'clang')) > 0
+    return {active: false, llc: '', linker: '', rt_archive: '', stubs_dir: ''}
+  end
+  let llc = dt_resolve_exec(Files.join(root, 'libexec/hey/codegen/bin/llc'))
+  let ld_leaf = 'ld.lld'
+  if dt_host_is_darwin?()
+    set ld_leaf = 'ld64.lld'
+  elsif dt_host_is_windows?()
+    set ld_leaf = 'lld-link'
+  end
+  let linker = dt_resolve_exec(Files.join(root, 'libexec/hey/codegen/bin/' + ld_leaf))
+  let host = dt_host_target_name()
+  let rt = Files.join(root, 'lib/hey/targets/' + host + '/libhey_rt.a')
+  if !Files.file?(rt)
+    let rt_alt = Files.join(root, 'lib/hey/targets/' + host + '/libhey_runtime.a')
+    if Files.file?(rt_alt)
+      set rt = rt_alt
+    end
+  end
+  let stubs = Files.join(root, 'libexec/hey/codegen/stubs/' + host)
+  if len(llc) > 0 and len(linker) > 0 and Files.file?(rt) and Files.directory?(stubs)
+    return {active: true, llc: llc, linker: linker, rt_archive: rt, stubs_dir: stubs}
+  end
+  return {active: false, llc: '', linker: '', rt_archive: '', stubs_dir: ''}
+end
+
+private fn dt_discover_codegen_stubs(root, target_name)
+  let env_dir = Env.default('HEY_CODEGEN_STUBS_DIR', '')
+  if len(env_dir) > 0 and Files.directory?(env_dir)
+    return env_dir
+  end
+  for rel in ['libexec/hey/codegen/stubs/' + target_name, 'libexec/hey/targets/' + target_name + '/stubs']
+    let cand = Files.join(root, rel)
+    if Files.directory?(cand)
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn dt_parse_cc_command(raw)
+  let words = dt_split_words(raw)
+  if len(words) == 0
+    return {bin: '', extra_flags: []}
+  end
+  let hit = dt_resolve_exec(words[0])
+  if len(hit) == 0
+    set hit = dt_which(words[0])
+  end
+  if len(hit) == 0
+    return {bin: '', extra_flags: []}
+  end
+  let extra = []
+  let i = 1
+  while i < len(words)
+    set extra = push(extra, words[i])
+    set i = i + 1
+  end
+  return {bin: hit, extra_flags: extra}
+end
+
+private fn dt_select_clang_cmd(root)
+  let llvm_cc = Env.default('HEY_LLVM_CC', '')
+  if len(llvm_cc) > 0
+    let parsed = dt_parse_cc_command(llvm_cc)
+    if len(parsed.bin) > 0
+      return parsed
+    end
+  end
+  let clang_env = Env.default('CLANG', '')
+  if len(clang_env) > 0
+    let parsed = dt_parse_cc_command(clang_env)
+    if len(parsed.bin) > 0
+      return parsed
+    end
+  end
+  let bundled = dt_select_bundled_tool(root, 'clang')
+  if len(bundled) > 0
+    return {bin: bundled, extra_flags: []}
+  end
+  let on_path = dt_which('clang')
+  if len(on_path) > 0
+    return {bin: on_path, extra_flags: []}
+  end
+  let cc_env = Env.default('CC', '')
+  if len(cc_env) > 0
+    let parsed = dt_parse_cc_command(cc_env)
+    if len(parsed.bin) > 0
+      return parsed
+    end
+  end
+  warn 'hey-compile: clang compiler not found on PATH'
+  Process.exit(70)
+  return {bin: '', extra_flags: []}
+end
+
+private fn dt_cc_first_version_line(cc_bin)
+  let r = Process.run_argv([cc_bin, '--version'])
+  if !r.ok or len(r.stdout) == 0
+    return ''
+  end
+  let lines = Text.lines(r.stdout)
+  if len(lines) == 0
+    return ''
+  end
+  return Text.trim(lines[0])
+end
+
+private fn dt_cc_is_clang?(cc_bin)
+  if len(cc_bin) == 0
+    return false
+  end
+  let ver = Text.lower(dt_cc_first_version_line(cc_bin))
+  return Text.contains?(ver, 'clang')
+end
+
+private fn dt_cc_print_query(cc_bin, flag)
+  if len(cc_bin) == 0 or len(flag) == 0
+    return ''
+  end
+  let r = Process.run_argv([cc_bin, flag])
+  if !r.ok
+    return ''
+  end
+  return Text.trim(r.stdout)
+end
+
+private fn dt_try_lld_in_dir(dir, ver_suffix)
+  if len(dir) == 0
+    return ''
+  end
+  if len(ver_suffix) > 0
+    let hit = dt_resolve_exec(Files.join(dir, 'ld.lld' + ver_suffix))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  return dt_resolve_exec(Files.join(dir, 'ld.lld'))
+end
+
+private fn dt_clang_ver_suffix(bin_path)
+  let base = Files.basename(bin_path)
+  if Text.starts_with?(base, 'clang-') and len(base) > 6
+    let ch = Text.slice(base, 6, 1)
+    if ch >= '0' and ch <= '9'
+      return Text.slice(base, 5, len(base) - 5)
+    end
+  end
+  return ''
+end
+
+private fn dt_select_linux_lld(root, rt_cc)
+  let ver_suffix = dt_clang_ver_suffix(rt_cc)
+  if len(rt_cc) > 0
+    let hit1 = dt_try_lld_in_dir(Files.dirname(rt_cc), ver_suffix)
+    if len(hit1) > 0
+      return hit1
+    end
+    let canon = dt_realpath_or_copy(rt_cc)
+    if len(ver_suffix) == 0
+      set ver_suffix = dt_clang_ver_suffix(canon)
+    end
+    if canon != rt_cc
+      let hit2 = dt_try_lld_in_dir(Files.dirname(canon), ver_suffix)
+      if len(hit2) > 0
+        return hit2
+      end
+    end
+    if len(ver_suffix) > 0
+      let q1 = dt_resolve_exec(dt_cc_print_query(rt_cc, '-print-prog-name=ld.lld' + ver_suffix))
+      if len(q1) > 0
+        return q1
+      end
+    end
+    let q2 = dt_resolve_exec(dt_cc_print_query(rt_cc, '-print-prog-name=ld.lld'))
+    if len(q2) > 0
+      return q2
+    end
+  end
+  let bundled = dt_select_bundled_tool(root, 'ld.lld')
+  if len(bundled) > 0
+    return bundled
+  end
+  if len(ver_suffix) > 0
+    let w1 = dt_which('ld.lld' + ver_suffix)
+    if len(w1) > 0
+      return w1
+    end
+  end
+  return dt_which('ld.lld')
+end
+
+private fn dt_select_host_tool(root, cc_hint, env_var, tool_name)
+  if len(env_var) > 0
+    let explicit = Env.default(env_var, '')
+    if len(explicit) > 0
+      let r1 = dt_resolve_exec(explicit)
+      if len(r1) > 0
+        return r1
+      end
+      let r2 = dt_which(explicit)
+      if len(r2) > 0
+        return r2
+      end
+    end
+  end
+  let bundled = dt_select_bundled_tool(root, tool_name)
+  if len(bundled) > 0
+    return bundled
+  end
+  if len(cc_hint) > 0
+    let s1 = dt_resolve_exec(Files.join(Files.dirname(cc_hint), tool_name))
+    if len(s1) > 0
+      return s1
+    end
+    let canon = dt_realpath_or_copy(cc_hint)
+    if canon != cc_hint
+      let s2 = dt_resolve_exec(Files.join(Files.dirname(canon), tool_name))
+      if len(s2) > 0
+        return s2
+      end
+    end
+  end
+  let on_path = dt_which(tool_name)
+  if len(on_path) > 0
+    return on_path
+  end
+  if dt_host_is_darwin?()
+    for d in ['/opt/homebrew/opt/llvm/bin', '/opt/homebrew/opt/lld/bin', '/opt/homebrew/bin', '/usr/local/opt/llvm/bin', '/usr/local/opt/lld/bin', '/usr/local/bin']
+      let h = dt_resolve_exec(Files.join(d, tool_name))
+      if len(h) > 0
+        return h
+      end
+    end
+  end
+  return ''
+end
+
+private fn dt_linux_has_gold_lto?(rt_cc)
+  let gold = dt_which('ld.gold')
+  if len(gold) == 0 and len(rt_cc) > 0
+    set gold = dt_resolve_exec(dt_cc_print_query(rt_cc, '-print-prog-name=ld.gold'))
+  end
+  if len(gold) == 0
+    return false
+  end
+  let plugin = dt_cc_print_query(rt_cc, '-print-file-name=LLVMgold.so')
+  if Text.starts_with?(plugin, '/') and Files.file?(plugin)
+    return true
+  end
+  let canon = dt_realpath_or_copy(rt_cc)
+  let pfx = Files.dirname(Files.dirname(canon))
+  return Files.file?(Files.join(pfx, 'lib/LLVMgold.so'))
+end
+
+private fn dt_can_use_host_thinlto(root, clang_cmd, rt_cmd)
+  if Env.default('HEY_THINLTO', '') == '0'
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  if len(clang_cmd.extra_flags) > 0 or len(rt_cmd.extra_flags) > 0
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  if !dt_host_is_darwin?() and !dt_host_is_linux?()
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  let host_rt = Files.join(root, 'lib/hey/targets/' + dt_host_target_name() + '/libhey_rt.a')
+  let host_rt2 = Files.join(root, 'lib/hey/targets/' + dt_host_target_name() + '/libhey_runtime.a')
+  if Files.file?(Files.join(root, 'lib/hey/runtime/libhey_rt.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/libhey_runtime.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/hey_runtime.o')) or Files.file?(host_rt) or Files.file?(host_rt2)
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  if len(clang_cmd.bin) == 0 or dt_realpath_or_copy(clang_cmd.bin) != dt_realpath_or_copy(rt_cmd.bin)
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  if !dt_cc_is_clang?(rt_cmd.bin)
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  if dt_host_is_linux?()
+    let lld = dt_select_linux_lld(root, rt_cmd.bin)
+    if len(lld) > 0
+      return {enabled: true, linux_lld: lld, linux_gold: false}
+    end
+    if dt_linux_has_gold_lto?(rt_cmd.bin)
+      return {enabled: true, linux_lld: '', linux_gold: true}
+    end
+    return {enabled: false, linux_lld: '', linux_gold: false}
+  end
+  return {enabled: true, linux_lld: '', linux_gold: false}
+end
+
+private fn dt_locate_cross_tool(root, tspec, env_override, tool_name)
+  if len(env_override) > 0
+    let r1 = dt_resolve_exec(env_override)
+    if len(r1) > 0
+      return r1
+    end
+    let r2 = dt_which(env_override)
+    if len(r2) > 0
+      return r2
+    end
+    warn 'hey-compile: configured cross tool is missing or not executable: ' + env_override
+    Process.exit(2)
+  end
+  for rel in ['libexec/hey/codegen/bin/' + tool_name, 'libexec/hey/toolchain/bin/' + tool_name, 'lib/hey/toolchain/bin/' + tool_name, 'libexec/hey/targets/' + tspec.name + '/bin/' + tool_name]
+    let hit = dt_resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  return dt_which(tool_name)
+end
+
+private fn dt_discover_cross_sysroot(root, tspec)
+  let win_sdk = ''
+  if tspec.family == 'windows-x86_64'
+    set win_sdk = Env.default('HEY_WINDOWS_SDK_DIR', '')
+  end
+  let cands = [
+    Env.default('HEY_TARGET_SYSROOT', ''),
+    Env.default('HEY_TARGET_SDK_DIR', ''),
+    win_sdk,
+    Files.join(root, 'libexec/hey/targets/' + tspec.name + '/sysroot'),
+    Files.join(root, 'libexec/hey/targets/' + tspec.name + '/sdk'),
+    Files.join(root, 'lib/hey/targets/' + tspec.name + '/sysroot')
+  ]
+  for cand in cands
+    if len(cand) > 0 and Files.directory?(cand)
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn dt_discover_prebuilt_cross_rt(root, tspec)
+  let env_ar = Env.default('HEY_TARGET_RUNTIME_ARCHIVE', '')
+  if len(env_ar) > 0
+    if Files.file?(env_ar)
+      return dt_abs_path(env_ar)
+    end
+    warn 'hey-compile: HEY_TARGET_RUNTIME_ARCHIVE does not exist: ' + env_ar
+    Process.exit(2)
+  end
+  let env_rt = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  if len(env_rt) > 0
+    if Files.file?(env_rt)
+      return dt_abs_path(env_rt)
+    end
+    warn 'hey-compile: HEY_TARGET_RUNTIME_OBJECT does not exist: ' + env_rt
+    Process.exit(2)
+  end
+  for rel in ['lib/hey/targets/' + tspec.name + '/libhey_rt.a', 'lib/hey/runtime/' + tspec.name + '/libhey_rt.a', 'libexec/hey/targets/' + tspec.name + '/libhey_rt.a']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  let sysroot = dt_discover_cross_sysroot(root, tspec)
+  for sfx in [tspec.obj_suffix, '.o', '.obj']
+    for rel in ['lib/hey/targets/' + tspec.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + tspec.name + '/hey_runtime' + sfx, 'libexec/hey/targets/' + tspec.name + '/hey_runtime' + sfx]
+      let cand = Files.join(root, rel)
+      if Files.file?(cand)
+        return cand
+      end
+    end
+    if len(sysroot) > 0
+      let scand = Files.join(sysroot, 'lib/hey_runtime' + sfx)
+      if Files.file?(scand)
+        return scand
+      end
+    end
+  end
+  return ''
+end
+
+private fn dt_query_host_triple(rt_cc)
+  let r = Process.run_argv([rt_cc, '-print-target-triple'])
+  if r.ok
+    let t = Text.trim(r.stdout)
+    if len(t) > 0
+      return t
+    end
+  end
+  let arch = Env.arch()
+  if arch == 'arm64' or arch == 'aarch64'
+    return 'arm64'
+  end
+  return 'x86_64'
+end
+
+module HeyDriverTargets
+  exposes host_is_darwin?, host_is_linux?, host_is_windows?, host_target_name, split_words, abs_path, resolve_exec, which, realpath_or_copy, openssl_cflags, openssl_libs, openssl_flags_main, host_target_spec, resolve_target_spec, select_bundled_tool, detect_contained_sdk, detect_slim_codegen_sdk, discover_codegen_stubs, select_clang_cmd, cc_first_version_line, select_host_tool, can_use_host_thinlto, locate_cross_tool, discover_cross_sysroot, discover_prebuilt_cross_rt, query_host_triple forms: [:qualified, :dotted]
+
+  fn host_is_darwin?()
+    return dt_host_is_darwin?()
+  end
+
+  fn host_is_linux?()
+    return dt_host_is_linux?()
+  end
+
+  fn host_is_windows?()
+    return dt_host_is_windows?()
+  end
+
+  fn host_target_name()
+    return dt_host_target_name()
+  end
+
+  fn split_words(text)
+    return dt_split_words(text)
+  end
+
+  fn abs_path(p)
+    return dt_abs_path(p)
+  end
+
+  fn resolve_exec(p)
+    return dt_resolve_exec(p)
+  end
+
+  fn which(tool)
+    return dt_which(tool)
+  end
+
+  fn realpath_or_copy(p)
+    return dt_realpath_or_copy(p)
+  end
+
+  fn openssl_cflags()
+    return dt_openssl_cflags()
+  end
+
+  fn openssl_libs()
+    return dt_openssl_libs()
+  end
+
+  fn openssl_flags_main(args)
+    let cmd = 'all'
+    if len(args) > 0 and len(args[0]) > 0
+      set cmd = args[0]
+    end
+    return dt_openssl_flags_cmd(cmd)
+  end
+
+  fn host_target_spec()
+    return dt_host_target_spec()
+  end
+
+  fn resolve_target_spec(spec)
+    return dt_resolve_target_spec(spec)
+  end
+
+  fn select_bundled_tool(root, leaf)
+    return dt_select_bundled_tool(root, leaf)
+  end
+
+  fn detect_contained_sdk(root)
+    return dt_detect_contained_sdk(root)
+  end
+
+  fn detect_slim_codegen_sdk(root)
+    return dt_detect_slim_codegen_sdk(root)
+  end
+
+  fn discover_codegen_stubs(root, target_name)
+    return dt_discover_codegen_stubs(root, target_name)
+  end
+
+  fn select_clang_cmd(root)
+    return dt_select_clang_cmd(root)
+  end
+
+  fn cc_first_version_line(cc_bin)
+    return dt_cc_first_version_line(cc_bin)
+  end
+
+  fn select_host_tool(root, cc_hint, env_var, tool_name)
+    return dt_select_host_tool(root, cc_hint, env_var, tool_name)
+  end
+
+  fn can_use_host_thinlto(root, clang_cmd, rt_cmd)
+    return dt_can_use_host_thinlto(root, clang_cmd, rt_cmd)
+  end
+
+  fn locate_cross_tool(root, tspec, env_override, tool_name)
+    return dt_locate_cross_tool(root, tspec, env_override, tool_name)
+  end
+
+  fn discover_cross_sysroot(root, tspec)
+    return dt_discover_cross_sysroot(root, tspec)
+  end
+
+  fn discover_prebuilt_cross_rt(root, tspec)
+    return dt_discover_prebuilt_cross_rt(root, tspec)
+  end
+
+  fn query_host_triple(rt_cc)
+    return dt_query_host_triple(rt_cc)
+  end
+end

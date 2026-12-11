@@ -1,0 +1,40 @@
+spec 'Unbounded recursion in one actor fails that actor alone'
+  expect stdout "sibling 42\nmain continues\n"
+  expect stderr "hey error: stack_overflow: stack overflow (safepoint site 1)\nhey: actor Runaway (pid 1) stopped by a runtime error\nhey error: stack_overflow: stack overflow (safepoint site 1)\nhey: actor SleepyRunaway (pid 3) stopped by a runtime error\n"
+end
+
+# Each frame keeps a list alive, so the recursion really grows the stack.
+fn nest(depth)
+  return [depth, nest(depth + 1)]
+end
+
+actor Runaway()
+  receive go
+  says 'never ' + len(nest(0))
+end
+
+# A turn that has slept runs on a fiber stack; its overflow must be caught on that stack.
+actor SleepyRunaway()
+  receive go
+  sleep 5
+  says 'never ' + len(nest(0))
+end
+
+actor Sibling()
+  receive value
+  says 'sibling ' + value
+  exit
+end
+
+program
+  let runaway = spawn Runaway()
+  let sibling = spawn Sibling()
+  send runaway, true
+  join runaway
+  let sleepy = spawn SleepyRunaway()
+  send sleepy, true
+  join sleepy
+  send sibling, 42
+  join sibling
+  says 'main continues'
+end

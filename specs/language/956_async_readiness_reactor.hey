@@ -1,0 +1,28 @@
+spec 'async readiness uses one multiplexed reactor and actor completion'
+  expect stdout "ready\n1\nfalse\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor completion_sink
+  receive message
+  says message.tag
+  says message.result.value['count']
+  says message.result.value.timed_out
+  exit
+end
+
+program
+  let created = Pipes.create(1024)
+  let reader = created.value.reader
+  let writer = created.value.writer
+  let sink = spawn completion_sink
+  let waiting = Io.select_async([reader], 2000, sink, 'ready')
+  let wrote = Files.write_all(writer, 'x')
+  join sink
+  let cancel_closed = Files.close(waiting.value.cancel_token)
+  let reader_closed = Files.close(reader)
+  let writer_closed = Files.close(writer)
+end

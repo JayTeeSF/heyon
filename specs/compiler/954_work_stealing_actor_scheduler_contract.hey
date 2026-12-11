@@ -1,0 +1,45 @@
+spec 'pooled actors use bounded per-worker queues with work stealing'
+  expect stdout "PASS: work-stealing actor scheduler contract\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Decided from what the built program does and what its scheduler reports: the pool takes the worker count it is
+# given, keeps a run queue per worker and steals between them, and the actor's answer does not depend on it.
+fn scheduler_stats(stderr)
+  for line in Text.split(stderr, "\n")
+    if Text.starts_with?(line, 'HEY_SCHEDULER_STATS ')
+      return json(slice(line, 20, len(line) - 20))
+    end
+  end
+  return nil
+end
+
+program
+  let built = Process.run_argv([
+    './bin/hey', 'build',
+    'test/fixtures/compiler/pooled_stateful_actor.hey',
+    '-o', 'build/work-stealing-stateful-actor-contract'
+  ])
+  if !built.ok
+    fail 'stateful actor fixture did not build: ' + built.stderr
+  end
+  for workers in [1, 4]
+    let ran = Process.run_env_argv({HEY_WORKERS: to_s(workers), HEY_SCHEDULER_STATS: '1'}, ['build/work-stealing-stateful-actor-contract'])
+    if !ran.ok or ran.stdout != "42\n"
+      fail 'stateful actor behavior changed under work stealing: ' + ran.stdout + ran.stderr
+    end
+    let stats = scheduler_stats(ran.stderr)
+    if stats == nil or stats.workers != workers
+      fail 'worker pool is not bounded/configurable: ' + ran.stderr
+    end
+    if !Text.contains?(stats.queue_model, 'worker-run-queues') or !Text.contains?(stats.steal_policy, 'stealing')
+      fail 'scheduler introspection does not disclose the queue model: ' + ran.stderr
+    end
+    if workers > 1 and stats.steal_probe_limit < 1
+      fail 'idle workers do not steal from peer queues: ' + ran.stderr
+    end
+  end
+  says 'PASS: work-stealing actor scheduler contract'
+end

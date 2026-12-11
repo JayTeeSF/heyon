@@ -1,0 +1,98 @@
+# HARD RULE fixture: no type annotations anywhere — params reaching number-proof operators must infer Int.
+module FourthSundays
+  fn leap_year?(year)
+    if year % 400 == 0
+      return true
+    end
+    if year % 100 == 0
+      return false
+    end
+    return year % 4 == 0
+  end
+
+  fn days_in_month(year, month)
+    if month == 2
+      if FourthSundays.leap_year?(year)
+        return 29
+      end
+      return 28
+    end
+    if month == 4 or month == 6 or month == 9 or month == 11
+      return 30
+    end
+    return 31
+  end
+
+  # Gregorian weekday, 0=Sunday through 6=Saturday.
+  fn weekday(year, month, day)
+    let y = year
+    let m = month
+    if m < 3
+      set m = m + 12
+      set y = y - 1
+    end
+    let k = y % 100
+    let j = y / 100
+    let h = (day + ((13 * (m + 1)) / 5) + k + (k / 4) + (j / 4) + (5 * j)) % 7
+    return (h + 6) % 7
+  end
+
+  fn fourth_sunday_day(year, month)
+    let first_weekday = FourthSundays.weekday(year, month, 1)
+    let first_sunday = 1
+    if first_weekday != 0
+      set first_sunday = 8 - first_weekday
+    end
+    return first_sunday + 21
+  end
+
+  fn pad2(value)
+    if value < 10
+      return '0' + value
+    end
+    return '' + value
+  end
+
+  fn iso_date(year, month, day)
+    return year + '-' + FourthSundays.pad2(month) + '-' + FourthSundays.pad2(day)
+  end
+
+  fn compare_date(a, b)
+    if a < b
+      return -1
+    end
+    if a > b
+      return 1
+    end
+    return 0
+  end
+
+  fn upcoming(from_date, from_year, from_month, count)
+    let dates = []
+    let year = from_year
+    let month = from_month
+    while len(dates) < count
+      let day = FourthSundays.fourth_sunday_day(year, month)
+      let date = FourthSundays.iso_date(year, month, day)
+      if FourthSundays.compare_date(date, from_date) >= 0
+        set dates = [...dates, date]
+      end
+      set month = month + 1
+      if month > 12
+        set month = 1
+        set year = year + 1
+      end
+    end
+    return dates
+  end
+end
+
+program
+  says FourthSundays.weekday(2026, 7, 23)
+  says FourthSundays.fourth_sunday_day(2026, 7)
+  says FourthSundays.iso_date(2026, 7, 26)
+  let dates = FourthSundays.upcoming('2026-07-01', 2026, 7, 3)
+  says dates[0]
+  says dates[1]
+  says dates[2]
+end

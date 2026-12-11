@@ -1,0 +1,81 @@
+# Dogfood: Minispec tests its OWN assertions. The pattern is to build an inner
+# suite, run an assertion on it, then use an OUTER suite to assert that the inner
+# suite recorded the right pass/fail. Fully immutable — inner and outer suites are
+# independent values.
+spec 'Minispec self-test'
+  expect stdout "Minispec self-test: 29 passed, 0 failed\n"
+end
+
+import '../../stdlib/Minispec.hey'
+import '../../stdlib/Result.hey'
+
+program
+  let empty = Minispec.suite('inner')
+
+  # to_equal: passes on equal, fails on unequal
+  let eq_pass = Minispec.to_equal(empty, 'x', 2, 2)
+  let eq_fail = Minispec.to_equal(empty, 'x', 2, 3)
+
+  # to_be_close: within vs outside delta
+  let close_in = Minispec.to_be_close(empty, 'x', 1.0, 1.05, 0.1)
+  let close_out = Minispec.to_be_close(empty, 'x', 1.0, 1.5, 0.1)
+
+  # to_include: list + string, positive + negative
+  let inc_list_yes = Minispec.to_include(empty, 'x', [1, 2, 3], 2)
+  let inc_list_no = Minispec.to_include(empty, 'x', [1, 2, 3], 9)
+  let inc_str_yes = Minispec.to_include(empty, 'x', 'hello', 'ell')
+  let inc_str_no = Minispec.to_include(empty, 'x', 'hello', 'zzz')
+
+  # Result-path assertions
+  let err_yes = Minispec.to_be_error(empty, 'x', Result.error('boom'))
+  let err_no = Minispec.to_be_error(empty, 'x', Result.ok(1))
+  let ok_yes = Minispec.to_be_ok(empty, 'x', Result.ok(1))
+
+  # merge combines counters and failures
+  let merged = Minispec.merge(eq_pass, eq_fail)
+
+  let s = Minispec.suite('Minispec self-test')
+  set s = Minispec.to_be_true(s, 'to_equal records a pass', Minispec.passed?(eq_pass))
+  set s = Minispec.to_equal(s, 'pass increments passed count', eq_pass.passed, 1)
+  set s = Minispec.to_be_true(s, 'to_equal records a fail', Minispec.failed?(eq_fail))
+  set s = Minispec.to_have_length(s, 'a failure is recorded', eq_fail.failures, 1)
+
+  set s = Minispec.to_be_true(s, 'to_be_close within delta passes', Minispec.passed?(close_in))
+  set s = Minispec.to_be_true(s, 'to_be_close outside delta fails', Minispec.failed?(close_out))
+
+  set s = Minispec.to_be_true(s, 'list includes member', Minispec.passed?(inc_list_yes))
+  set s = Minispec.to_be_true(s, 'list rejects non-member', Minispec.failed?(inc_list_no))
+  set s = Minispec.to_be_true(s, 'string includes substring', Minispec.passed?(inc_str_yes))
+  set s = Minispec.to_be_true(s, 'string rejects absent substring', Minispec.failed?(inc_str_no))
+
+  set s = Minispec.to_be_true(s, 'to_be_error on error Result passes', Minispec.passed?(err_yes))
+  set s = Minispec.to_be_true(s, 'to_be_error on ok Result fails', Minispec.failed?(err_no))
+  set s = Minispec.to_be_true(s, 'to_be_ok on ok Result passes', Minispec.passed?(ok_yes))
+
+  set s = Minispec.to_equal(s, 'merge sums passed', merged.passed, 1)
+  set s = Minispec.to_equal(s, 'merge sums failed', merged.failed, 1)
+  set s = Minispec.to_equal(s, 'count sums both', Minispec.count(eq_fail), 1)
+
+  # raise-outcome values + assertions (constructed directly, no Jobs needed)
+  let ret = Minispec.returned(42)
+  let rz = Minispec.raised('div_zero', 'JobX')
+  let to = Minispec.timed_out()
+  # the Result -> outcome bridge preserves the structured code as the reason
+  let bridged = Minispec.attempt({ok: false, value: nil, error: 'text', code: 'div_zero'})
+
+  set s = Minispec.to_be_true(s, 'returned? on a return', Minispec.returned?(ret))
+  set s = Minispec.to_be_true(s, 'raised? on a raise', Minispec.raised?(rz))
+  set s = Minispec.to_be_true(s, 'timed_out? on a timeout', Minispec.timed_out?(to))
+  set s = Minispec.to_be_true(s, 'attempt maps Result.error to a raise', Minispec.raised?(bridged))
+  set s = Minispec.to_equal(s, 'attempt keeps the structured code', bridged.reason, 'div_zero')
+  set s = Minispec.to_be_true(s, 'to_return passes on the value', Minispec.passed?(Minispec.to_return(empty, 'x', ret, 42)))
+  set s = Minispec.to_be_true(s, 'to_raise passes on a raise', Minispec.passed?(Minispec.to_raise(empty, 'x', rz)))
+  set s = Minispec.to_be_true(s, 'to_fail alias passes on a raise', Minispec.passed?(Minispec.to_fail(empty, 'x', rz)))
+  set s = Minispec.to_be_true(s, 'to_raise fails on a return', Minispec.failed?(Minispec.to_raise(empty, 'x', ret)))
+  set s = Minispec.to_be_true(s, 'to_raise_with matches the structured reason', Minispec.passed?(Minispec.to_raise_with(empty, 'x', rz, 'div_zero')))
+  set s = Minispec.to_be_true(s, 'to_raise_from matches the source', Minispec.passed?(Minispec.to_raise_from(empty, 'x', rz, 'JobX')))
+  set s = Minispec.to_be_true(s, 'to_time_out passes on a timeout', Minispec.passed?(Minispec.to_time_out(empty, 'x', to)))
+  set s = Minispec.to_be_true(s, 'to_retry passes when attempts meet the bound', Minispec.passed?(Minispec.to_retry(empty, 'x', Minispec.raised('boom', 'J'), 1)))
+
+  Minispec.report(s)
+end

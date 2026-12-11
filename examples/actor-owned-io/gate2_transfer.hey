@@ -1,0 +1,25 @@
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  let r = Io.set_timeout(sock, 1000)
+  says 'worker: operated the moved socket (set_timeout ok)'
+  Io.close(sock)
+  says 'worker: closed the moved socket'
+  exit
+end
+
+program
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let info = Result.value(lr)
+  let port = info['local_address']['port']
+  let sock = Result.value(Net.connect('127.0.0.1', port, {}))
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)
+  join w
+  says 'main: worker done; now touching the poisoned source reference'
+  let r = Io.set_timeout(sock, 500)
+  says 'UNREACHABLE: source should be poisoned'
+end

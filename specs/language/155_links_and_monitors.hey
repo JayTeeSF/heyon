@@ -1,0 +1,30 @@
+spec 'links and monitors'
+  expect stdout "true\n1\nmonitoring\nexit\nexit\n"
+end
+
+actor worker(label)
+  receive msg
+  if msg == 'stop'
+    exit
+  else
+    says label + ': ' + msg
+  end
+end
+
+program
+  let left = spawn worker('left')
+  let right = spawn worker('right')
+  says link(left, right)
+  says len(get(actor_info(left), 'linked_pids'))
+
+  let mon = monitor(left)
+  says get(monitor_info(mon), 'event')
+  send left, 'stop'
+  sleep 2
+  let after = monitor_info(mon)
+  says get(after, 'event')
+  says get(after, 'reason')
+
+  stop right
+  join left
+end

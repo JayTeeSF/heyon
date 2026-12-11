@@ -1,0 +1,29 @@
+spec 'docs site batches page work and reuses one audience navigation'
+  expect stdout "9\n3\n3\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Result'
+
+program
+  let src = 'build/docs-batched-src'
+  let cleaned_src = Files.remove_tree(src)
+  let cleaned_out = Files.remove_tree('build/docs-batched-site')
+  let i = 0
+  while i < 9
+    let written = Files.write_text(src + '/docs/humans/design/page-' + i + '.md', '# Developer page ' + i)
+    set i = i + 1
+  end
+
+  let generated = Docs.generate(['--source', src, '--out', 'build/docs-batched-site', '--kind', 'all', '--theme', 'plain', '--no-cdn', '--jobs', '3'])
+  if Result.error?(generated)
+    fail Result.message(generated)
+  end
+  let site = generated['value']
+  says site['pages'].length
+  says site['jobs']
+  says site['chunks']
+  says site['written'].length == 9
+  says find(Files.read_text('build/docs-batched-site/index.html'), 'Human maintainer documentation') >= 0
+end

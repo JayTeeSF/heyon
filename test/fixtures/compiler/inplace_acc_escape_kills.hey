@@ -1,0 +1,93 @@
+# Real retained-alias negatives and proven nonretaining read controls are separate ownership cases.
+private fn ip_kill_sink(v)
+  return len(v)
+end
+
+# k1: the snapshot is live before mutation and must keep its original element.
+private fn ip_kill_alias()
+  let a1 = [0, 0, 0, 0]
+  let snap1 = a1
+  let i1 = 0
+  while i1 < 4
+    set a1 = put(a1, i1, i1 + 1)
+    set i1 = i1 + 1
+  end
+  if snap1[3] != 0 or a1[3] != 4
+    fail 'alias binding did not preserve the original and updated values'
+  end
+  return len(snap1)
+end
+
+# k7 param boundary: a boxed param holds the CALLER'S box, and has no declaring `local` line, so the pre-pass refuses by construction.
+private fn ip_kill_param(p)
+  let i7 = 0
+  while i7 < 4
+    set p = put(p, i7, i7 + 1)
+    set i7 = i7 + 1
+  end
+  return len(p)
+end
+
+program
+  says ip_kill_alias()
+  let original = [0, 0, 0, 0]
+  says ip_kill_param(original)
+  if original[3] != 0
+    fail 'parameter store changed the caller original'
+  end
+
+  # k2: the resolved helper is proven nonretaining; its borrowed read may
+  # preserve ownership and reuse.
+  let a2 = [0, 0, 0, 0]
+  let i2 = 0
+  while i2 < 4
+    set a2 = put(a2, i2, i2 + 1)
+    set i2 = i2 + 1
+  end
+  says ip_kill_sink(a2)
+
+  # k3 EMBEDDED IN AN OBJECT LITERAL. The derived value outlives the iteration.
+  let a3 = [0, 0, 0, 0]
+  let wrap3 = {t: a3}
+  let i3 = 0
+  while i3 < 4
+    set a3 = put(a3, i3, i3 + 1)
+    set i3 = i3 + 1
+  end
+  if wrap3.t[3] != 0 or a3[3] != 4
+    fail 'object embedding did not preserve the snapshot and updated values'
+  end
+  says len(wrap3)
+
+  # k4: len is a proven nonretaining borrow; it must not create an escape.
+  let a4 = [0, 0, 0, 0]
+  let i4 = 0
+  while i4 < 4
+    set a4 = put(a4, i4, i4 + 1)
+    set i4 = i4 + 1
+  end
+  says len(a4)
+
+  # k5 EMBEDDED IN AN ARRAY LITERAL.
+  let a5 = [0, 0, 0, 0]
+  let wrap5 = [a5]
+  let i5 = 0
+  while i5 < 4
+    set a5 = put(a5, i5, i5 + 1)
+    set i5 = i5 + 1
+  end
+  if wrap5[0][3] != 0 or a5[3] != 4
+    fail 'array embedding did not preserve the snapshot and updated values'
+  end
+  says len(wrap5)
+
+  # k6: the final observation follows the updates; it must not turn earlier
+  # safe mutation into a live-alias counterexample.
+  let a6 = [0, 0, 0, 0]
+  let i6 = 0
+  while i6 < 4
+    set a6 = put(a6, i6, i6 + 1)
+    set i6 = i6 + 1
+  end
+  says a6
+end

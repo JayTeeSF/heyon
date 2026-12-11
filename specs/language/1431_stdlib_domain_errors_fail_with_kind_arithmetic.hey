@@ -1,0 +1,31 @@
+## A standard-library domain error is an arithmetic failure, like 1 / 0: Math.sqrt of a negative number ends its
+## unit of work with the reason "arithmetic: <message>", not "user: ...". A sibling and main carry on.
+spec 'stdlib domain errors fail with kind arithmetic'
+  expect stdout "arithmetic: Math.sqrt domain requires a nonnegative number\narithmetic: Math.log domain requires a positive number\n2.0\nmain continues\n"
+  expect stderr "hey error: arithmetic: Math.sqrt domain requires a nonnegative number\nhey: actor Rooter (pid 1) stopped by a runtime error\nhey error: arithmetic: Math.log domain requires a positive number\nhey: actor Logger (pid 2) stopped by a runtime error\n"
+end
+
+import 'stdlib:Math'
+actor Rooter()
+  receive x
+  says Math.sqrt(x)
+end
+
+actor Logger()
+  receive x
+  says Math.log(x)
+end
+
+fn reason_of(actor, message)
+  let watch = monitor(actor)
+  send actor, message
+  join actor
+  return get(monitor_info(watch), 'reason')
+end
+
+program
+  says reason_of(spawn Rooter(), -1.0)
+  says reason_of(spawn Logger(), 0.0)
+  says Math.sqrt(4.0)
+  says 'main continues'
+end

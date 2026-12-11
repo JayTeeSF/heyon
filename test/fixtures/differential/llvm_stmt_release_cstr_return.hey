@@ -1,0 +1,28 @@
+# MINIMAL REPRODUCTION of the class-C wrong-releaser defect (first bad commit 94e041385).
+#
+# Each `return` below materialises a RAW char* from a runtime shim (`call ptr @hey_llvm_*_string`),
+# boxes it for the return, and then the statement-boundary release sweep used to release the RAW
+# CSTR REGISTER with hey_llvm_release_value_ptr -- which reads and decrements `box_refs` at offset
+# 0x10 of a `strlen+1` allocation. Silent heap corruption on the common path; SIGBUS when the
+# string lands within 16 bytes of the end of a MALLOC region.
+#
+# Shape taken verbatim from stdlib/HeyHir.hey:989 (CITATION-WITHDRAWN stdlib/HeyHir.hey:989: hey_hir_receiver_marker_name_at was deleted in 679ffa771, fix(compiler): resolve receiver calls before lowering) hey_hir_receiver_marker_name_at, the function that
+# actually died (KERN_PROTECTION_FAILURE at 0xcbd000000, pid 69688, 2026-09-02 08:26:22).
+
+fn marker_name_at(text_value, start, count)
+  return slice(text_value, start, count)
+end
+
+fn joined(left, right)
+  return left + '.' + right
+end
+
+fn trimmed(text_value)
+  return trim(text_value)
+end
+
+program
+  says marker_name_at('abcdef', 1, 3)
+  says joined('mod', 'member')
+  says trimmed('  padded  ')
+end

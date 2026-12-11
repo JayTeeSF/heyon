@@ -1,0 +1,39 @@
+import 'stdlib:Jobs'
+import 'stdlib:Streams' exposing: [map, filter, each, through, collect, unordered, resequence] forms: [:dotted]
+
+fn StreamDouble(value)
+  sleep 2
+  return value * 2
+end
+
+fn StreamOverFour(value)
+  return value > 4
+end
+
+fn StreamObserve(value)
+  return value
+end
+
+worker StreamAddOne(value)
+  sleep 1
+  return value + 1
+end
+
+program
+  let Additions = Jobs.define(
+    'ParallelStreamAdditions',
+    StreamAddOne,
+    count: 2,
+    capacity: 8,
+    result_capacity: 2
+  )
+  let values = [1, 2, 3, 4, 5, 6]
+    .map(StreamDouble, workers: 2)
+    .filter(StreamOverFour, workers: 2)
+    .through(Additions)
+    .collect()
+  says join(values, ',')
+  says values.each(StreamObserve, workers: 2)
+  says Additions.status().result_capacity
+  says Additions.stop()
+end

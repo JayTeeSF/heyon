@@ -1,0 +1,24 @@
+spec 'Windows native receipt sends system libraries to the linker'
+  expect stdout "PASS: Windows MSVC receipt uses an explicit link-driver boundary\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let verifier = Files.read_text('tools/windows/hey-windows-native-verify.ps1')
+  let fixed = '@("/Fe:$Output", "/link") + $linkLibraries'
+  let broken = '@("/Fe:$Output") + $linkLibraries'
+  if !Text.contains?(verifier, fixed)
+    fail 'MSVC/clang-cl link arguments omit the /link boundary'
+  end
+  if Text.contains?(verifier, broken)
+    fail 'system libraries remain compiler-source arguments'
+  end
+  for marker in ['@("kernel32", "ws2_32")', '"$_.lib"']
+    if !Text.contains?(verifier, marker)
+      fail 'MSVC/clang-cl link library construction omitted: ' + marker
+    end
+  end
+  says 'PASS: Windows MSVC receipt uses an explicit link-driver boundary'
+end

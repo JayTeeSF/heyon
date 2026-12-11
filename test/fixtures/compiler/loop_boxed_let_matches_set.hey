@@ -1,0 +1,51 @@
+# Assertions compare the two arms rather than pinning absolute leak sizes, so they survive the carved-out runtime-shim fix (hey_llvm_json_put_key_value_owned) that both arms still pay for the nested literal.
+
+program
+  # Warm both shapes first so first-touch growth lands outside every measurement window.
+  let warm = 0
+  let warm_slot = {status: 0, body: 'seed'}
+  while warm < 5000
+    let warm_let = {status: 200, body: 'okokokok'}
+    set warm_slot = {status: 200, headers: {a: 'b'}, body: 'okokokok'}
+    set warm = warm + 1
+  end
+
+  # (1) FLAT literal, `let` arm: a true zero (flat `set` measured 0, flat `let` 289 B/iter pre-fix), so this two-point slope must sit at the floor.
+  let flat_pre_a = Memory.rss_bytes()
+  let fa = 0
+  while fa < 100000
+    let flat_a = {status: 200, body: 'okokokok'}
+    set fa = fa + 1
+  end
+  let flat_mid = Memory.rss_bytes()
+  let fb = 0
+  while fb < 200000
+    let flat_b = {status: 200, body: 'okokokok'}
+    set fb = fb + 1
+  end
+  let flat_post = Memory.rss_bytes()
+  let flat_slope_num = (flat_post - flat_mid) - (flat_mid - flat_pre_a)
+  says flat_slope_num < 800000
+
+  # (2) NESTED literal, `let` arm.
+  let let_pre = Memory.rss_bytes()
+  let la = 0
+  while la < 100000
+    let nested_let = {status: 200, headers: {a: 'b'}, body: 'okokokok'}
+    set la = la + 1
+  end
+  let let_post = Memory.rss_bytes()
+
+  # (2) NESTED literal, `set` arm -- the arm that was always correct.
+  let set_slot = {status: 0, headers: {a: 'x'}, body: 'seed'}
+  let set_pre = Memory.rss_bytes()
+  let sa = 0
+  while sa < 100000
+    set set_slot = {status: 200, headers: {a: 'b'}, body: 'okokokok'}
+    set sa = sa + 1
+  end
+  let set_post = Memory.rss_bytes()
+
+  # `let` must be no worse than `set` over the identical literal and iteration count; pre-fix it was 2.7x (740 vs 273 B/iter on Darwin) and this line was false.
+  says (let_post - let_pre) <= ((set_post - set_pre) + 4000000)
+end

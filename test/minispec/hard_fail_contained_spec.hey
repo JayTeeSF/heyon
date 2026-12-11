@@ -1,0 +1,31 @@
+# A hard `fail` inside a Job worker ends that attempt only (Erlang-style containment, Maintainer
+# ruling 2026-10-22; failure-isolation semantics). The Job takes its retries, then
+# the result reports the failure; the program keeps running and exits 0.
+spec 'a hard fail in a Job worker is contained to the attempt'
+  expect stdout "failed\n2\nstill running\n"
+  expect stderr "hey error: kaboom\nhey: worker task stopped by a runtime error; failing this attempt\nhey error: kaboom\nhey: worker task stopped by a runtime error; failing this attempt\n"
+  expect exit 0
+end
+
+import 'stdlib:Jobs'
+worker HardCrasher(message)
+  fail 'kaboom'
+end
+
+job Unsafe
+  worker HardCrasher
+  count: 1
+  capacity: 8
+  retries: 1
+  result_capacity: 8
+  dead_letter_capacity: 4
+end
+
+program
+  let r = Unsafe.enqueue({go: true})
+  let outcome = Jobs.result(Unsafe, r, 1000)
+  says outcome.status
+  says outcome.attempts
+  says 'still running'
+  let stopped = Unsafe.stop()
+end

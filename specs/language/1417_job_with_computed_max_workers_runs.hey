@@ -1,0 +1,33 @@
+spec 'A Job whose max_workers is computed at run time is defined, runs its items and reports that bound'
+  expect stdout "3\n1\ntrue\n2\n4\n6\n8\n10\n12\ntrue\n"
+end
+
+# C10: Job options are ordinary values. A bound computed from program data
+# is checked once, when the Job is defined, and the Job then runs.
+import 'stdlib:Jobs'
+worker ComputedBoundDouble(message)
+  sleep 5
+  return message * 2
+end
+
+fn worker_bound(items)
+  return len(items) / 2
+end
+
+program
+  let items = [1, 2, 3, 4, 5, 6]
+  let job = Jobs.define('ComputedBound', ComputedBoundDouble, min_workers: len(items) - 5, max_workers: worker_bound(items))
+  let pool = job.status().pool
+  says pool.max_workers
+  says pool.min_workers
+  says pool.adaptive
+  let receipts = []
+  for item in items
+    set receipts = [...receipts, job.enqueue(item)]
+  end
+  for receipt in receipts
+    says Jobs.result(job, receipt, 5000).value
+  end
+  says job.status().pool.peak_workers <= 3
+  job.stop()
+end

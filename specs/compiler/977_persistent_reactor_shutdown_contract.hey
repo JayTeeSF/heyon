@@ -1,0 +1,33 @@
+spec 'persistent native readiness registrations close and cancel before managed-runtime shutdown'
+  expect stdout "PASS: persistent reactor and shutdown ownership contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  for marker in [
+    'hey_io_reactor_register_request',
+    'hey_io_reactor_unregister_request',
+    'hey_io_reactor_wait_persistent',
+    'hey_io_reactor_shutdown',
+    'pthread_join(hey_io_reactor_thread',
+    'HEY_REACTOR_STATS',
+    'active_registrations',
+    'peak_registrations'
+  ]
+    if !Text.contains?(runtime, marker)
+      fail 'persistent reactor contract omitted ' + marker
+    end
+  end
+  if Text.contains?(runtime, 'hey_io_native_wait')
+    fail 'reactor still recreates a native wait set for each iteration'
+  end
+  let regression = Process.run_argv(['test/regression_persistent_reactor_shutdown.sh'])
+  if !regression.ok
+    fail 'persistent reactor regression failed: ' + regression.stdout + regression.stderr
+  end
+  says 'PASS: persistent reactor and shutdown ownership contract'
+end

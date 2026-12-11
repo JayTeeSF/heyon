@@ -1,0 +1,44 @@
+spec 'Files.file? and Files.directory? lower, and a DIRECTORY fails file? -- the distinction the guard exists to make'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+# `Files.file?` was declare-only: hey_llvm_path_is_file_i64 existed in the runtime, was emitted into
+# the prelude, and nothing ever called it. Only `Files.exists?` had an arm. All three runtime
+# functions are identical in construction (runtime/pal_process_env.c:1611 -- `long hey_llvm_path_exists_i64(const char *path) {`), each delegating to the same
+# `hey_*_builtin` the interpreter uses, so this was pure wiring.
+#
+# It is NOT dodgeable by substituting Files.exists?: `[[ -f ]]` means REGULAR FILE, and a directory
+# must fail a guard that exists to reject one. Cell 2 pins exactly that -- Files.file?('stdlib') is
+# false and Files.directory?('Makefile') is false -- so an "exists" substitution cannot pass this.
+#
+# The prefix and the symbol both come from the delegation table composed with
+# hey_llvm_path_predicate_symbol, so the three predicates lower or refuse TOGETHER and a fourth
+# cannot be forgotten the way these two were.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let fixture = 'test/fixtures/compiler/llvm_facade_path_predicates.hey'
+  let out = 'build/spec-1361/app'
+  let ready = Files.ensure_dir('build/spec-1361')
+  says ready.ok
+
+  # CELL 1: the self-hosted emitter lowers all three, with NO legacy fallback.
+  let built = Process.run_argv(['./bin/hey', 'build', fixture, '-o', out])
+  let ran = Process.run_argv([out])
+  says built.ok and ran.ok
+
+  # CELL 2 (load-bearing): compiled answers equal the interpreter's, INCLUDING the two false answers
+  # that separate file?/directory? from exists?.
+  let interp = Process.run_argv(['./bin/hey', fixture])
+  says interp.ok and hey_1361_trim(ran.stdout) == hey_1361_trim(interp.stdout) and hey_1361_trim(interp.stdout) != ''
+end
+
+fn hey_1361_trim(s)
+  let out = s
+  while len(out) > 0 and (slice(out, len(out) - 1, 1) == "\n" or slice(out, len(out) - 1, 1) == ' ')
+    set out = slice(out, 0, len(out) - 1)
+  end
+  return out
+end

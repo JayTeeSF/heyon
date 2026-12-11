@@ -1,0 +1,3 @@
+# GETTING_STARTED
+
+scratch

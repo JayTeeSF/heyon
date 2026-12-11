@@ -1,0 +1,185 @@
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Time'
+import 'stdlib:Web'
+
+fn marker(name)
+  return Files.join(Env.get('HEY_WEB_READINESS_CONTROL'), name)
+end
+
+fn wait_for(name)
+  let deadline = Time.now_ns() + 4000000000
+  let path = marker(name)
+  while !Files.exists?(path) && Time.now_ns() < deadline
+    sleep 5
+  end
+  return Files.exists?(path)
+end
+
+module ReadinessRoutes
+  fn open()
+    let id = to_s(Time.now_ns())
+    says 'open ' + id
+    return Result.ok({id: id})
+  end
+
+  fn close(resource)
+    says 'close ' + resource.id
+    return Result.ok(nil)
+  end
+
+  fn slow(request)
+    let name = 'a'
+    if Web.path(request) == '/slow-b'
+      set name = 'b'
+    end
+    let resource = get(request, 'worker_resource')
+    let entered = Files.write_text(marker(name + '-started'), resource.id)
+    if !wait_for(name + '-release')
+      fail 'slow handler barrier timed out'
+    end
+    return Web.text('slow ' + resource.id)
+  end
+
+  fn ordered(request)
+    if Web.path(request) == '/ordered-first'
+      sleep 80
+    end
+    return Web.text(Web.path(request))
+  end
+
+  fn health(request)
+    let resource = get(request, 'worker_resource')
+    return Web.text('healthy ' + resource.id)
+  end
+end
+
+fn connect(listener)
+  return Result.value(Net.connect_loopback(listener))
+end
+
+fn send_request(listener, path)
+  let fd = connect(listener)
+  let wrote = Result.value(Net.write_all_timeout(fd, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n", 3000))
+  return fd
+end
+
+fn collect(fd)
+  let response = ''
+  let reading = true
+  while reading
+    let chunk = Net.read_some_timeout(fd, 4096, 3000)
+    if chunk['ok'] && chunk['value']['bytes'] > 0
+      set response = response + chunk['value']['data']
+    else
+      set reading = false
+    end
+  end
+  let closed = Net.close_fd(fd)
+  return response
+end
+
+fn ok(response, body)
+  return find(response, 'HTTP/1.1 200') == 0 && find(response, body) >= 0
+end
+
+actor wire_client(listener)
+  receive ignored
+    let a = send_request(listener, '/slow-a')
+    if !wait_for('a-started')
+      fail 'first slow request did not start'
+    end
+    # These sockets occupy the connection cap without supplying any complete request.
+    let idle_header = connect(listener)
+    let header = Net.write_all(idle_header, "GET /health HTTP/1.1\r\n")
+    let idle_body = connect(listener)
+    let body = Net.write_all(idle_body, "POST /health HTTP/1.1\r\nhost: hey.test\r\ncontent-length: 8\r\n\r\nx")
+
+    let early = collect(send_request(listener, '/health'))
+    if ok(early, 'healthy ')
+      says 'health while slow held'
+    end
+
+    let b = send_request(listener, '/slow-b')
+    if !wait_for('b-started')
+      fail 'second slow request did not start'
+    end
+    let queued = send_request(listener, '/health')
+    let pending = Net.read_some_timeout(queued, 4096, 150)
+    if Result.code(pending) == 'net_timeout'
+      says 'health waits for handler worker'
+    end
+
+    let refused = collect(connect(listener))
+    if find(refused, 'HTTP/1.1 503') == 0
+      says 'connection cap refused peer'
+    end
+
+    let released_a = Files.write_text(marker('a-release'), '')
+    let queued_response = collect(queued)
+    let id_a = read(marker('a-started'))
+    let id_b = read(marker('b-started'))
+    if ok(early, 'healthy ' + id_b)
+      says 'early health reused second worker resource'
+    end
+    if id_a != id_b && ok(queued_response, 'healthy ' + id_a)
+      says 'queued health reused released worker resource'
+    end
+    let released_b = Files.write_text(marker('b-release'), '')
+    if ok(collect(a), 'slow ' + id_a) && ok(collect(b), 'slow ' + id_b)
+      says 'both slow requests drained'
+    end
+    let closed_header = Net.close_fd(idle_header)
+    let closed_body = Net.close_fd(idle_body)
+    exit
+end
+
+fn serve_finite(routes, listener)
+  let client = spawn wire_client(listener)
+  send client, 1
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: 'auto',
+    workers: 1,
+    handler_workers: 2,
+    max_connections: 5,
+    max_requests: 7,
+    read_timeout_ms: 3000,
+    worker_resource: {open: ReadinessRoutes.open, close: ReadinessRoutes.close}
+  }))
+  says 'backend ' + to_s(get(served, 'backend'))
+  if served['accepted'] == 7 && served['completed'] == 4 && served['conn_rejected'] == 1 && served['failed'] == 0
+    says 'finite serve drained'
+  end
+  join client
+end
+
+fn serve_reconnect(routes, listener)
+  let port_file = Files.write_atomic(marker('port'), to_s(listener['port']))
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: 'auto',
+    handler_workers: 2,
+    max_connections: 2,
+    read_timeout_ms: 3000,
+    worker_resource: {open: ReadinessRoutes.open, close: ReadinessRoutes.close}
+  }))
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/slow-a', ReadinessRoutes.slow),
+    Web.get('/slow-b', ReadinessRoutes.slow),
+    Web.get('/health', ReadinessRoutes.health),
+    Web.get('/ordered-first', ReadinessRoutes.ordered),
+    Web.get('/ordered-second', ReadinessRoutes.ordered)
+  ])
+  let listener = Result.value(Net.listen_loopback())
+  if Env.default('HEY_WEB_READINESS_MODE', 'finite') == 'reconnect'
+    serve_reconnect(routes, listener)
+  else
+    serve_finite(routes, listener)
+  end
+end

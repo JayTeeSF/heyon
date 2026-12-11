@@ -1,0 +1,152 @@
+spec 'pure-Hey LLVM join, sort, and merge preserve edge-case semantics, COW isolation, and 20k scaling'
+  expect stdout "join_ok\nsort_ok\nmerge_ok\nscale_20k_ok\n"
+end
+
+import 'stdlib:Collections'
+import 'stdlib:Text'
+
+fn check_join_cases()
+  if join([], ',') != '' or Text.join([], '--') != ''
+    fail 'empty join mismatch'
+  end
+  if join(['solo'], ',') != 'solo' or join([42], ',') != '42'
+    fail 'singleton join mismatch'
+  end
+  if join(['a', 'b', 'c'], '-') != 'a-b-c' or join(['a', 'b', 'c'], '') != 'abc'
+    fail 'basic string join mismatch'
+  end
+  if Text.join(['p', 'q', 'r'], '::') != 'p::q::r'
+    fail 'Text.join mismatch'
+  end
+  let mixed = [1, nil, true, false, 2.5, {a: 1}, [7, 8]]
+  if join(mixed, '|') != '1|nil|true|false|2.5|{"a":1}|[7,8]'
+    fail 'mixed join mismatch: ' + join(mixed, '|')
+  end
+  if join(['x', 'y'], 0) != 'x0y' or join(['x', 'y'], nil) != 'xnily'
+    fail 'non-string separator join mismatch'
+  end
+  let nul_items = ["a\u0000b", "c\u0000d"]
+  let nul_sep = "-\u0000-"
+  let nul_joined = join(nul_items, nul_sep)
+  if len(nul_joined) != 9 or Text.byte_at(nul_joined, 1) != 0 or Text.byte_at(nul_joined, 4) != 0 or Text.byte_at(nul_joined, 7) != 0
+    fail 'embedded NUL join mismatch'
+  end
+  says 'join_ok'
+end
+
+fn check_sort_cases()
+  if sort([]) != []
+    fail 'empty sort mismatch'
+  end
+  let single = [77]
+  let single_sorted = push(sort(single), 88)
+  if single != [77] or single_sorted != [77, 88]
+    fail 'singleton sort COW mismatch'
+  end
+  let orig_i = [10, 2, 2, -1, 0, -999999999999]
+  let sorted_i = sort(orig_i)
+  if orig_i != [10, 2, 2, -1, 0, -999999999999] or sorted_i != [-999999999999, -1, 0, 2, 2, 10]
+    fail 'int sort mismatch'
+  end
+  let big = 10 ** 30
+  if sort([big, 2, 0 - big, 0]) != [0 - big, 0, 2, big]
+    fail 'bigint sort mismatch'
+  end
+  if sort(['Zed', 'Åbo', 'Alpha']) != ['Alpha', 'Zed', 'Åbo']
+    fail 'utf8 string sort mismatch'
+  end
+  let nul_strs = ["a\u0000z", "a\u0000b", "a"]
+  let nul_sorted = sort(nul_strs)
+  if len(nul_sorted[0]) != 1 or Text.byte_at(nul_sorted[1], 2) != 98 or Text.byte_at(nul_sorted[2], 2) != 122
+    fail 'embedded NUL string sort mismatch'
+  end
+  if json_canonical_text(sort([true, 1, 'a', nil])) != '[1,"a",null,true]'
+    fail 'heterogeneous sort mismatch'
+  end
+  if Collections.sort_ascending([3, 1, 2]) != [1, 2, 3]
+    fail 'Collections.sort_ascending mismatch'
+  end
+  says 'sort_ok'
+end
+
+fn check_merge_cases()
+  let left = {a: 1, b: 2}
+  let right = {b: 9, c: 3}
+  let merged = merge(left, right)
+  if left != {a: 1, b: 2} or right != {b: 9, c: 3}
+    fail 'object merge mutated input'
+  end
+  if merged != {a: 1, b: 9, c: 3} or keys(merged) != ['a', 'b', 'c']
+    fail 'object merge result/order mismatch'
+  end
+  if merge({}, {x: 5}) != {x: 5} or merge({x: 5}, {}) != {x: 5} or merge(left, left) != left
+    fail 'object merge boundary mismatch'
+  end
+  let a1 = [1, 2]
+  let a2 = [3, 4]
+  let am = merge(a1, a2)
+  if a1 != [1, 2] or a2 != [3, 4] or am != [1, 2, 3, 4]
+    fail 'array merge mismatch'
+  end
+  if merge([], [9]) != [9] or merge([9], []) != [9] or merge([], []) != []
+    fail 'array merge empty mismatch'
+  end
+  says 'merge_ok'
+end
+
+fn check_scaling_20k()
+  let n = 20000
+  let ints = []
+  let strs = []
+  let i = 0
+  let expected_sum = 0
+  while i < n
+    let v = (i * 7919 + 104729) % 200000 - 100000
+    set ints = push(ints, v)
+    set expected_sum = expected_sum + v
+    set strs = push(strs, 'k' + to_s(200000 + (v + 100000)))
+    set i = i + 1
+  end
+
+  let t0 = monotonic_ns()
+  let joined = join(strs, ',')
+  let sorted_i = sort(ints)
+  let sorted_s = sort(strs)
+  let col_i = Collections.sort_ints(ints)
+  let col_s = Collections.sort_strings(strs)
+  let merged_a = merge(ints, ints)
+  let elapsed_ms = (monotonic_ns() - t0) / 1000000
+
+  if len(joined) != n * 7 + (n - 1)
+    fail '20k join length mismatch: ' + to_s(len(joined))
+  end
+  if sorted_i != col_i or sorted_s != col_s
+    fail '20k Collections sort parity mismatch'
+  end
+  let actual_sum = sorted_i[0]
+  let k = 1
+  while k < n
+    if sorted_i[k] < sorted_i[k - 1] or sorted_s[k] < sorted_s[k - 1]
+      fail '20k sort order violation at ' + to_s(k)
+    end
+    set actual_sum = actual_sum + sorted_i[k]
+    set k = k + 1
+  end
+  if actual_sum != expected_sum
+    fail '20k sort sum mismatch'
+  end
+  if len(merged_a) != 40000 or merged_a[0] != ints[0] or merged_a[39999] != ints[n - 1]
+    fail '20k merge mismatch'
+  end
+  if elapsed_ms > 10000
+    fail '20k scaling regression: took ' + to_s(elapsed_ms) + ' ms'
+  end
+  says 'scale_20k_ok'
+end
+
+program
+  check_join_cases()
+  check_sort_cases()
+  check_merge_cases()
+  check_scaling_20k()
+end

@@ -1,0 +1,86 @@
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:HeyHir'
+fn refuse(module, label)
+  let checked = HeyHir.validate_module(module)
+  if checked.ok
+    fail 'typed binding checker admitted ' + label
+  end
+end
+fn remap_binding(value, original, replacement)
+  if type(value) == 'object'
+    if to_json(value) == to_json(original)
+      return replacement
+    end
+    let result = {}
+    for key in keys(value)
+      set result = put(result,key,remap_binding(value[key],original,replacement))
+    end
+    return result
+  elsif type(value) == 'array'
+    let result = []
+    for item in value
+      set result = push(result,remap_binding(item,original,replacement))
+    end
+    return result
+  end
+  return value
+end
+program
+  let args = Cli.args()
+  let module = json(Files.read_text(args[0]))
+  if !HeyHir.validate_module(module).ok
+    fail 'typed binding positive failed'
+  end
+  let count = 0
+  let index = 0
+  for item in module.items
+    if item.kind == 'function' and len(item.body) > 0 and item.body[0].kind == 'bind_arguments'
+      let plan = item.body[0]
+      let input = plan.written[0]
+      let changed_slot = {...input,slot:{...input.slot,index:0}}
+      let bad_slots = {...plan,written:put(plan.written,0,changed_slot)}
+      refuse({...module,items:put(module.items,index,{...item,body:put(item.body,0,bad_slots)})},'invalid runtime slot index')
+      let parameter = plan.parameters[0]
+      let bad_parameter = {...parameter,binding:{...parameter.binding,node_id:parameter.binding.node_id+100}}
+      let bad_parameters = {...plan,parameters:put(plan.parameters,0,bad_parameter)}
+      let coherent_formal = remap_binding(item,parameter.binding,bad_parameter.binding)
+      refuse({...module,items:put(module.items,index,coherent_formal)},'coherent changed formal binding')
+      refuse({...module,items:put(module.items,index,{...item,body:put(item.body,0,bad_parameters)})},'changed formal binding')
+      # Header and use change coherently, so merely checking scope membership
+      # cannot replace the independent written argument ordinal contract.
+      let wrong_binding = {...input.value.binding,ordinal:99}
+      let wrong_input = {...input,value:{...input.value,binding:wrong_binding}}
+      let wrong_plan = {...plan,written:put(plan.written,0,wrong_input)}
+      let header = put(item.parameters,0,{...item.parameters[0],binding:wrong_binding})
+      refuse({...module,items:put(module.items,index,{...item,parameters:header,body:put(item.body,0,wrong_plan)})},'coherent argument ordinal')
+      if len(plan.written) > 1
+        let swapped = put(put(plan.written,0,plan.written[1]),1,plan.written[0])
+        refuse({...module,items:put(module.items,index,{...item,body:put(item.body,0,{...plan,written:swapped})})},'changed written order')
+      end
+      if plan.parameters[1].default != nil
+        let later = plan.parameters[1]
+        let default_value = {...later.default,kind:'name',binding:later.binding,semantic_type:'Value',name:later.name}
+        let changed_defaults = {...plan,parameters:put(plan.parameters,1,{...later,default:default_value})}
+        refuse({...module,items:put(module.items,index,{...item,body:put(item.body,0,changed_defaults)})},'default reading its later binding')
+      end
+      # Alter slot order and incoming declarations coherently while retaining
+      # the selected semantic shape. The plan still must match that shape.
+      if len(plan.written) > 1
+        let first = plan.written[1]
+        let second = plan.written[0]
+        let first_binding = {...first.value.binding,ordinal:0}
+        let second_binding = {...second.value.binding,ordinal:1}
+        let ordered = [{...first,value:{...first.value,binding:first_binding}},{...second,value:{...second.value,binding:second_binding}}]
+        let changed_header = [{...item.parameters[1],binding:first_binding},{...item.parameters[0],binding:second_binding}]
+        refuse({...module,items:put(module.items,index,{...item,parameters:changed_header,body:put(item.body,0,{...plan,written:ordered})})},'coherent different semantic shape')
+      end
+      set count = count + 1
+    end
+    set index = index + 1
+  end
+  if count != 2
+    fail 'binding corpus lost a dynamic spread/default adapter'
+  end
+  says 'typed HIR binding checks: PASS adapters=' + count + ' formal/input/order/default/semantic-shape contracts'
+end

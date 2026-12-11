@@ -1,0 +1,68 @@
+# Every public member of stdlib Process, printed identically on the three lanes.
+# skipped: Process.exec_env_argv -- replaces the current process image (never returns on success)
+# Only absolute-path commands (/bin/echo, /bin/sh, /bin/cat, /bin/sleep): the Hey LLVM lane runs under `env -i`
+# with no PATH. Pids and signal exit codes are printed as derived booleans.
+import 'stdlib:Process'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Bytes'
+import 'stdlib:Streams'
+
+program
+  says Json.encode(Process.shell('/bin/echo hello'))
+  says Json.encode(Process.shell('/bin/sh -c "exit 3"'))
+  says Process.shell_ok?('/bin/echo hello')
+  says Process.shell_ok?('/bin/sh -c "exit 3"')
+  says Json.encode(Process.shell_result('/bin/echo hello'))
+  says Result.code(Process.shell_result('/bin/sh -c "exit 4"'))
+  says Json.encode(Process.shell_env({HEY_SHELL_ENV_MARKER: 'sh_ok'}, '/bin/echo "$HEY_SHELL_ENV_MARKER"'))
+  says Json.encode(Process.exec_command(['/bin/echo', '$(echo NO); echo PWN']))
+  says Json.encode(Process.run_argv(['/bin/echo', 'a b', 'c']))
+  says Json.encode(Process.run_argv(['/bin/sh', '-c', 'echo out; echo err >&2; exit 3']))
+  says Json.encode(Process.run_argv(['/nonexistent/binary']))
+  says Json.encode(Process.run_env_argv({HEY_STDLIB_LANES_MARKER: 'marked'}, ['/bin/sh', '-c', 'echo "$HEY_STDLIB_LANES_MARKER"']))
+  says Json.encode(Process.run_env_argv({}, ['/bin/echo', 'plain']))
+  says Json.encode(Process.run_argv_timeout(['/bin/echo', 'quick'], 5000))
+  let slow = Process.run_argv_timeout(['/bin/sleep', '5'], 100)
+  says slow['kind']
+  says slow['timed_out']
+  says slow['ok']
+  says slow['timeout_ms']
+  says Process.ok?(['/bin/echo', 'x'])
+  says Process.ok?(['/bin/sh', '-c', 'exit 1'])
+  says Process.ok?(['/nonexistent/binary'])
+  says Json.encode(Process.result_argv(['/bin/echo', 'good']))
+  says Json.encode(Process.result_argv(['/bin/sh', '-c', 'exit 2']))
+  says Result.ok?(Process.result_argv(['/bin/echo', 'good']))
+  says Result.code(Process.result_argv(['/bin/sh', '-c', 'exit 2']))
+  says Json.encode(Process.require_ok_argv(['/bin/echo', 'good'], 'unused'))
+  says Json.encode(Process.require_ok_argv(['/bin/sh', '-c', 'exit 2'], 'echo must succeed'))
+  let spawned = Process.spawn(['/bin/cat'], {})
+  says Result.ok?(spawned)
+  let child = Result.value(spawned).child
+  says type(child)
+  says Process.pid(child) > 0
+  says Json.encode(Process.poll(child))
+  let wrote = Files.write_all(Result.value(spawned).stdin, 'through cat')
+  let stdin_closed = Files.close(Result.value(spawned).stdin)
+  let echoed = Streams.read_exact(Result.value(spawned).stdout, 11)
+  says Bytes.decode(Result.value(echoed).data, 'utf-8')
+  says Json.encode(Process.wait(child, 5000))
+  says Json.encode(Process.poll(child))
+  let stdout_closed = Files.close(Result.value(spawned).stdout)
+  let stderr_closed = Files.close(Result.value(spawned).stderr)
+  let terminated_child = Result.value(Process.spawn(['/bin/cat'], {})).child
+  says Json.encode(Process.terminate(terminated_child))
+  let terminated = Process.wait(terminated_child, 5000)
+  says Result.ok?(terminated)
+  says Result.value(terminated).ok
+  says Result.value(terminated).exit != 0
+  let killed_child = Result.value(Process.spawn(['/bin/cat'], {})).child
+  says Json.encode(Process.kill(killed_child))
+  let killed = Process.wait(killed_child, 5000)
+  says Result.ok?(killed)
+  says Result.value(killed).ok
+  says Result.value(killed).exit != 0
+  says Json.encode(Process.spawn(['/nonexistent/binary'], {}).ok)
+end

@@ -1,0 +1,91 @@
+# Falsification suite (D17 subset) for the distributed substrate transport +
+# codec: a hostile/broken peer must be REJECTED with a typed error and NEVER
+# crash the receiver. Crafts raw bytes on one end of a real TCP pair and asserts
+# DistTransport.recv_frame / Codec.decode return the right Result codes.
+spec 'distributed falsification'
+  expect stdout "recv_frame rejects: 4 passed, 0 failed\ncodec rejects: 3 passed, 0 failed\n"
+end
+
+import 'stdlib:Minispec'
+import 'stdlib:DistTransport'
+import 'stdlib:Codec'
+import 'stdlib:Binary'
+import 'stdlib:Bytes'
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+fn raw_header(version, ftype, channel, plen)
+  return Binary.concat([Binary.u8(version), Binary.u8(ftype), Binary.u16_be(channel), Binary.u32_be(plen)])
+end
+
+# Open a fresh connected TCP pair on the given listener; returns {client, server}.
+fn make_pair(listener)
+  let addr = listener['local_address']
+  let cs = Net.connect(addr['host'], addr['port'], {})
+  let client = cs['value']
+  let ss = Net.accept(listener['listener'], 1000)
+  let server = ss['value']['connection']
+  return {client: client, server: server}
+end
+
+# Feed `raw` bytes to a fresh server peer, optionally closing the client first
+# (to force EOF mid-frame), and return the recv_frame Result.
+fn feed(listener, node, raw, close_client)
+  let pair = make_pair(listener)
+  Io.write_all(pair.client, raw)
+  if close_client
+    Io.close(pair.client)
+  end
+  let peer = DistTransport.wrap(pair.server, node, 16)
+  let got = DistTransport.recv_frame(peer)
+  return got
+end
+
+program
+  let node = {name: 'F', host: '127.0.0.1', port: 0, incarnation: 'inc-test'}
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let listener = lr['value']
+
+  let s1 = Minispec.suite('recv_frame rejects')
+
+  # (a) unsupported protocol version -> code bad_version, no crash.
+  let bad_ver = feed(listener, node, raw_header(99, DistTransport.ft_data(), 0, 0), false)
+  set s1 = Minispec.to_equal(s1, 'unsupported protocol version', Result.code(bad_ver), 'bad_version')
+
+  # (b) oversized length field (> max frame) -> code frame_too_large, WITHOUT reading a payload.
+  let oversized = feed(listener, node, raw_header(1, DistTransport.ft_data(), 0, 4294967295), false)
+  set s1 = Minispec.to_equal(s1, 'oversized length field', Result.code(oversized), 'frame_too_large')
+
+  # (c) truncated header (only 4 of 8 bytes, then close) -> an error, no crash.
+  let short_hdr = feed(listener, node, Binary.concat([Binary.u8(1), Binary.u8(4), Binary.u16_be(0)]), true)
+  set s1 = Minispec.to_be_error(s1, 'truncated header', short_hdr)
+
+  # (d) connection reset mid-payload (header says 100, send 10 then close) -> code truncated_frame.
+  let short_pay = feed(listener, node, raw_header(1, DistTransport.ft_data(), 0, 100) + Bytes.from_text('0123456789', 'utf-8'), true)
+  set s1 = Minispec.to_equal(s1, 'reset mid-payload', Result.code(short_pay), 'truncated_frame')
+
+  Minispec.report(s1)
+
+  let s2 = Minispec.suite('codec rejects')
+
+  # (e) garbage tag -> bad_tag.
+  let garbage = Codec.decode(Binary.from_integers([200, 1, 2, 3]), Codec.default_limits())
+  set s2 = Minispec.to_be_error(s2, 'unknown type tag', garbage)
+
+  # (f) truncated encoding (chop a valid frame in half) -> truncated.
+  let enc = Codec.encode({name: 'zoe', items: [1, 2, 3, 4, 5]})
+  let full = Result.value(enc)
+  let chopped = Bytes.slice(full, 0, len(full) / 2)
+  let trunc = Codec.decode(chopped, Codec.default_limits())
+  set s2 = Minispec.to_be_error(s2, 'truncated encoding', trunc)
+
+  # (g) declared field length beyond input -> truncated, not a read past the buffer.
+  let liar = Binary.concat([Binary.u8(5), Binary.u32_be(1000), Bytes.from_text('short', 'utf-8')])
+  let liar_dec = Codec.decode(liar, Codec.default_limits())
+  set s2 = Minispec.to_be_error(s2, 'lying length field', liar_dec)
+
+  Minispec.report(s2)
+
+  Io.close(listener['listener'])
+end

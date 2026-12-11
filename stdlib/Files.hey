@@ -1,0 +1,664 @@
+# The single public module for file contents, path helpers, no-follow metadata, traversal, and file-backed runtime helpers; there is no files/fs split.
+
+import 'stdlib:Result'
+
+private extern fn files_path_realpath(path) = hey_llvm_path_realpath_value(boxed) -> boxed
+
+private fn files_ends_with?(value, suffix)
+  return ends_with?(value, suffix)
+end
+
+private fn files_skip_name?(name)
+  if name == '.git'
+    return true
+  end
+  if name == 'build'
+    return true
+  end
+  if name == 'dist'
+    return true
+  end
+  if name == '.hey'
+    return true
+  end
+  return false
+end
+
+private fn files_basename_str(value)
+  let n = len(value)
+  let i = n - 1
+  while i >= 0
+    if text_byte_at_ext(value, i) == 47
+      return slice(value, i + 1, n - i - 1)
+    end
+    set i = i - 1
+  end
+  return value
+end
+
+private fn files_dirname_str(value)
+  let i = len(value) - 1
+  while i >= 0
+    if text_byte_at_ext(value, i) == 47
+      if i == 0
+        return '/'
+      end
+      return slice(value, 0, i)
+    end
+    set i = i - 1
+  end
+  return '.'
+end
+
+private fn files_join_str(dir, leaf)
+  if len(leaf) > 0 and text_byte_at_ext(leaf, 0) == 47
+    return leaf
+  end
+  let dlen = len(dir)
+  if dlen == 0
+    return leaf
+  end
+  if text_byte_at_ext(dir, dlen - 1) == 47
+    return dir + leaf
+  end
+  return dir + '/' + leaf
+end
+
+private fn files_walk_value(root, suffix, acc)
+  let out = acc
+  let entries = path_entries_ext(root)
+  for entry in entries
+    let name = files_basename_str(entry)
+    if !files_skip_name?(name)
+      if is_dir_ext(entry)
+        set out = files_walk_value(entry, suffix, out)
+      else
+        if is_file_ext(entry)
+          if len(suffix) == 0 or files_ends_with?(entry, suffix)
+            set out = push(out, entry)
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn files_ensure_parent_dir(dst)
+  let parent = files_dirname_str(dst)
+  if parent == '.' or parent == '/'
+    return true
+  end
+  let mk = path_ensure_dir_ext(parent)
+  return mk.ok
+end
+
+private fn files_copy_regular_bytes(src, dst, mode)
+  if !files_ensure_parent_dir(dst)
+    return false
+  end
+  let dst_info = path_metadata_ext(dst)
+  if dst_info.exists
+    let _ = path_unlink_ext(dst)
+  end
+  let payload = read_bytes_ext(src)
+  let opened = file_open_ext(dst, 'write')
+  if !opened.ok
+    return false
+  end
+  let wr = stream_write_all_ext(opened.value, payload)
+  let cl = stream_close_ext(opened.value)
+  if !wr.ok or !cl.ok
+    return false
+  end
+  let _ = path_chmod_ext(dst, mode % 512)
+  return true
+end
+
+private fn files_copy_tree_rec(src, dst)
+  let info = path_metadata_ext(src)
+  if !info.exists
+    return Result.error_with('files_copy_failed', 'copy_source_missing: ' + src)
+  end
+  if info.symlink
+    return Result.error_with('files_copy_failed', 'copy_symlink_rejected: ' + src)
+  end
+  if info.type == 'directory'
+    if !is_dir_ext(dst)
+      let mk = path_mkdir_mode_ext(dst, 493)
+      if !mk.ok and !is_dir_ext(dst)
+        return Result.error_with('files_copy_failed', 'copy_mkdir_failed: ' + dst)
+      end
+    end
+    for entry in path_entries_ext(src)
+      let leaf = files_basename_str(entry)
+      let sub = files_copy_tree_rec(files_join_str(src, leaf), files_join_str(dst, leaf))
+      if !sub.ok
+        return sub
+      end
+    end
+    return Result.ok(dst)
+  end
+  if info.type == 'file'
+    if !files_copy_regular_bytes(src, dst, info.mode)
+      return Result.error_with('files_copy_failed', 'copy_file_failed: ' + src)
+    end
+    return Result.ok(dst)
+  end
+  return Result.error_with('files_copy_failed', 'copy_type_rejected: ' + src)
+end
+
+private fn files_sdk_link_target_internal?(parent_depth, target)
+  if len(target) == 0
+    return false
+  end
+  if text_byte_at_ext(target, 0) == 47
+    return false
+  end
+  let depth = parent_depth
+  for part in split(target, '/')
+    if len(part) > 0 and part != '.'
+      if part == '..'
+        if depth == 0
+          return false
+        end
+        set depth = depth - 1
+      else
+        set depth = depth + 1
+      end
+    end
+  end
+  return true
+end
+
+private fn files_copy_sdk_symlink(dest_root, src, dst, parent_depth, info)
+  let target = info.link_target
+  if target == nil
+    return Result.error_with('files_sdk_copy_failed', 'sdk_copy_link_read_failed: ' + src)
+  end
+  if !files_sdk_link_target_internal?(parent_depth, target)
+    return Result.error_with('files_sdk_copy_failed', 'sdk_copy_link_escapes_root: ' + src + ' -> ' + target)
+  end
+  if !files_ensure_parent_dir(dst)
+    return Result.error_with('files_sdk_copy_failed', 'sdk_copy_link_parent_failed: ' + dst)
+  end
+  let linked = Files.symlink(target, dst)
+  if !linked.ok
+    return Result.error_with('files_sdk_copy_failed', 'sdk_copy_link_failed: ' + dst + ' -> ' + target)
+  end
+  return Result.ok(dest_root)
+end
+
+private fn files_copy_sdk_dir(source_root, dest_root, rel_entry, parent_depth, src, dst, info)
+  if !is_dir_ext(dst)
+    let mk = path_mkdir_mode_ext(dst, info.mode % 512)
+    if !mk.ok and !is_dir_ext(dst)
+      return Result.error_with('files_sdk_copy_failed', 'sdk_copy_mkdir_failed: ' + dst)
+    end
+  end
+  let child_depth = parent_depth + 1
+  if len(rel_entry) == 0
+    set child_depth = 0
+  end
+  for entry in path_entries_ext(src)
+    let leaf = files_basename_str(entry)
+    let child_rel = leaf
+    if len(rel_entry) > 0
+      set child_rel = rel_entry + '/' + leaf
+    end
+    let sub = files_copy_sdk_tree_rec(source_root, dest_root, child_rel, child_depth)
+    if !sub.ok
+      return sub
+    end
+  end
+  let _ = path_chmod_ext(dst, info.mode % 512)
+  return Result.ok(dest_root)
+end
+
+private fn files_copy_sdk_tree_rec(source_root, dest_root, rel_entry, parent_depth)
+  let src = source_root
+  let dst = dest_root
+  if len(rel_entry) > 0
+    set src = files_join_str(source_root, rel_entry)
+    set dst = files_join_str(dest_root, rel_entry)
+  end
+  let info = path_metadata_ext(src)
+  if !info.exists
+    return Result.error_with('files_sdk_copy_failed', 'sdk_copy_source_missing: ' + src)
+  end
+  if info.symlink
+    return files_copy_sdk_symlink(dest_root, src, dst, parent_depth, info)
+  end
+  if info.type == 'directory'
+    return files_copy_sdk_dir(source_root, dest_root, rel_entry, parent_depth, src, dst, info)
+  end
+  if info.type == 'file'
+    if !files_copy_regular_bytes(src, dst, info.mode)
+      return Result.error_with('files_sdk_copy_failed', 'sdk_copy_file_failed: ' + src)
+    end
+    return Result.ok(dest_root)
+  end
+  return Result.error_with('files_sdk_copy_failed', 'sdk_copy_type_rejected: ' + src)
+end
+
+private fn files_bytes_has_nul?(raw)
+  let n = len(raw)
+  let i = 0
+  while i < n
+    if byte_at(raw, i) == 0
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn files_utf8_cont?(b)
+  return b >= 128 and b <= 191
+end
+
+private fn files_utf8_step_3_4(raw, i, n, b0)
+  if b0 >= 224 and b0 <= 239
+    if i + 2 >= n
+      return 0
+    end
+    let b1 = byte_at(raw, i + 1)
+    let b2 = byte_at(raw, i + 2)
+    if !files_utf8_cont?(b2)
+      return 0
+    end
+    if b0 == 224 and (b1 < 160 or b1 > 191)
+      return 0
+    end
+    if b0 == 237 and (b1 < 128 or b1 > 159)
+      return 0
+    end
+    if b0 != 224 and b0 != 237 and !files_utf8_cont?(b1)
+      return 0
+    end
+    return 3
+  end
+  if b0 >= 240 and b0 <= 244
+    if i + 3 >= n
+      return 0
+    end
+    let b1 = byte_at(raw, i + 1)
+    if !files_utf8_cont?(byte_at(raw, i + 2)) or !files_utf8_cont?(byte_at(raw, i + 3))
+      return 0
+    end
+    if b0 == 240 and (b1 < 144 or b1 > 191)
+      return 0
+    end
+    if b0 == 244 and (b1 < 128 or b1 > 143)
+      return 0
+    end
+    if b0 > 240 and b0 < 244 and !files_utf8_cont?(b1)
+      return 0
+    end
+    return 4
+  end
+  return 0
+end
+
+private fn files_bytes_valid_utf8?(raw)
+  let n = len(raw)
+  let i = 0
+  while i < n
+    let b0 = byte_at(raw, i)
+    if b0 <= 127
+      set i = i + 1
+    elsif b0 >= 194 and b0 <= 223
+      if i + 1 >= n or !files_utf8_cont?(byte_at(raw, i + 1))
+        return false
+      end
+      set i = i + 2
+    else
+      let step = files_utf8_step_3_4(raw, i, n, b0)
+      if step == 0
+        return false
+      end
+      set i = i + step
+    end
+  end
+  return true
+end
+
+private fn files_remove_tree_rec(target_node)
+  let info = path_metadata_ext(target_node)
+  if !info.exists
+    return true
+  end
+  if info.type == 'directory' and !info.symlink
+    for child in path_entries_ext(target_node)
+      if !files_remove_tree_rec(child)
+        return false
+      end
+    end
+  end
+  let removed = path_unlink_ext(target_node)
+  return removed.ok
+end
+
+
+private extern fn file_lock_exclusive_ext(arg1) = hey_llvm_file_lock_exclusive_value(boxed) -> boxed
+private extern fn file_open_ext(arg1, arg2) = hey_llvm_file_open_value(boxed, boxed) -> boxed
+private extern fn file_read_at_ext(arg1, arg2, arg3) = hey_llvm_file_read_at_value(boxed, boxed, boxed) -> boxed
+private extern fn file_seek_ext(arg1, arg2, arg3) = hey_llvm_file_seek_value(boxed, boxed, boxed) -> boxed
+private extern fn file_sync_ext(arg1) = hey_llvm_file_sync_value(boxed) -> boxed
+private extern fn file_tell_ext(arg1) = hey_llvm_file_tell_value(boxed) -> boxed
+private extern fn file_truncate_ext(arg1, arg2) = hey_llvm_file_truncate_value(boxed, boxed) -> boxed
+private extern fn file_write_at_ext(arg1, arg2, arg3) = hey_llvm_file_write_at_value(boxed, boxed, boxed) -> boxed
+private extern fn io_open_mapping_ext(arg1) = hey_llvm_io_open_mapping_value(boxed) -> boxed
+private extern fn is_dir_ext(arg1) = hey_llvm_value_is_dir_i64(boxed) -> bool
+private extern fn is_file_ext(arg1) = hey_llvm_value_is_file_i64(boxed) -> bool
+private extern fn map_readonly_ext(arg1) = hey_llvm_map_readonly_value(str) -> boxed result(Bytes)
+private extern fn path_chmod_ext(path, mode) = hey_llvm_path_chmod_value(boxed, boxed) -> boxed
+private extern fn path_ensure_dir_ext(arg1) = hey_llvm_path_ensure_dir_value(str) -> boxed
+private extern fn path_entries_ext(arg1) = hey_llvm_path_entries_value(boxed) -> boxed
+private extern fn path_make_executable_ext(arg1) = hey_llvm_path_make_executable_value(str) -> boxed
+private extern fn path_metadata_ext(arg1) = hey_llvm_path_metadata_value(str) -> boxed
+private extern fn path_symlink_ext(target, path) = hey_llvm_path_symlink_value(boxed, boxed) -> boxed
+private extern fn path_unlink_ext(path) = hey_llvm_path_unlink_value(boxed) -> boxed
+private extern fn read_text_ext(file) = hey_llvm_read_text_str(boxed) -> heystr
+private extern fn read_lines_ext(arg1) = hey_llvm_read_lines_value(boxed) -> boxed
+private extern fn path_mkdir_mode_ext(path, mode) = hey_llvm_path_mkdir_mode_value(boxed, boxed) -> boxed
+private extern fn path_move_ext(arg1, arg2) = hey_llvm_path_move_value(boxed, boxed) -> boxed
+private extern fn path_temp_dir_ext(arg1, arg2) = hey_llvm_path_temp_dir_value(str, str) -> boxed
+private extern fn path_write_atomic_ext(arg1, arg2) = hey_llvm_path_write_atomic_value(boxed, boxed) -> boxed
+private extern fn read_bytes_ext(file) = hey_llvm_read_bytes_value(boxed) -> boxed
+private extern fn read_bytes_at_ext(arg1, arg2, arg3) = hey_llvm_read_bytes_at_value(str, i64, i64) -> boxed
+private extern fn read_range_ext(arg1, arg2, arg3) = hey_llvm_read_range_value(str, i64, i64) -> boxed
+private extern fn stream_close_ext(arg1) = hey_llvm_stream_close_value(boxed) -> boxed
+private extern fn stream_closed_ext(arg1) = hey_llvm_stream_closed_i64(boxed) -> bool
+private extern fn stream_eof_ext(arg1) = hey_llvm_stream_eof_i64(boxed) -> bool
+private extern fn stream_flush_ext(arg1) = hey_llvm_stream_flush_value(boxed) -> boxed
+private extern fn stream_set_timeout_ext(arg1, arg2) = hey_llvm_stream_set_timeout_value(boxed, boxed) -> boxed
+private extern fn stream_write_ext(arg1, arg2) = hey_llvm_stream_write_value(boxed, boxed) -> boxed
+private extern fn stream_write_all_ext(arg1, arg2) = hey_llvm_stream_write_all_value(boxed, boxed) -> boxed
+private extern fn text_byte_at_ext(arg1, arg2) = hey_llvm_text_byte_at_boxed_i64(boxed, boxed) -> i64 range(0, 255)
+
+module Files
+  exposes open_mapping, lines, write_text, append_text, exists?, file?, directory?, metadata, ensure_dir, temp_dir, copy_tree, copy_sdk_tree, remove_tree, move, make_executable, chmod, realpath, write_atomic, size, basename, dirname, join, join_all, entries, files, files_slow, hey_files, read_range, read_bytes_at, map_readonly, open, lock_exclusive, write, write_all, flush, close, eof?, closed?, set_timeout, seek, tell, read_at, write_at, truncate, sync, read_result, read_text_result, read_bytes_result, lines_result forms: [:qualified, :dotted]
+  # Explicitly closeable read-only mapping handle; existing byte views stay valid after close until their final reference is released.
+  fn open_mapping(path)
+    return io_open_mapping_ext(path)
+  end
+
+  fn lines(source)
+    return read_lines(source)
+  end
+
+  fn write_text(path, value)
+    write path, value, 'w'
+    return path
+  end
+
+  fn append_text(path, value)
+    write path, value, 'a'
+    return path
+  end
+
+  fn exists?(path)
+    return exists(path)
+  end
+
+  fn file?(path)
+    return is_file_ext(path)
+  end
+
+  fn directory?(path)
+    return is_dir_ext(path)
+  end
+
+  fn metadata(path)
+    return path_metadata_ext(path)
+  end
+
+  fn ensure_dir(path)
+    return path_ensure_dir_ext(path)
+  end
+
+  fn temp_dir(parent, prefix)
+    return path_temp_dir_ext(parent, prefix)
+  end
+
+  fn copy_tree(source, destination)
+    if !is_string?(source) or !is_string?(destination)
+      return Result.error_with('files_invalid_copy', 'Files.copy_tree expects source and destination strings')
+    end
+    if !files_ensure_parent_dir(destination)
+      return Result.error_with('files_copy_failed', destination)
+    end
+    return files_copy_tree_rec(source, destination)
+  end
+
+  # Copy an SDK/sysroot tree without following links; only relative links whose lexical targets stay inside the copied root are preserved.
+  fn copy_sdk_tree(source, destination)
+    if !is_string?(source) or !is_string?(destination)
+      return Result.error_with('files_invalid_sdk_copy', 'Files.copy_sdk_tree expects source and destination directory strings')
+    end
+    let root_info = path_metadata_ext(source)
+    if !root_info.exists or root_info.type != 'directory' or root_info.symlink
+      return Result.error_with('files_sdk_copy_failed', 'sdk_copy_root_must_be_directory: ' + source)
+    end
+    let mk = path_ensure_dir_ext(destination)
+    if !mk.ok
+      return Result.error_with('files_sdk_copy_failed', 'sdk_copy_destination_failed: ' + destination)
+    end
+    return files_copy_sdk_tree_rec(source, destination, '', 0)
+  end
+
+  fn remove_tree(path)
+    if !is_string?(path)
+      return Result.error_with('files_invalid_remove', 'Files.remove_tree expects a path string')
+    end
+    let info = path_metadata_ext(path)
+    if !info.exists
+      return Result.ok(path)
+    end
+    if !files_remove_tree_rec(path)
+      return Result.error_with('files_remove_failed', path)
+    end
+    return Result.ok(path)
+  end
+
+  fn move(source, destination)
+    return path_move_ext(source, destination)
+  end
+
+  fn make_executable(path)
+    return path_make_executable_ext(path)
+  end
+
+  fn chmod(path, mode)
+    return path_chmod_ext(path, mode)
+  end
+
+  fn realpath(path)
+    return files_path_realpath(path)
+  end
+
+  fn write_atomic(path, value)
+    return path_write_atomic_ext(path, value)
+  end
+
+  # The no-follow size in bytes as a Result; a missing path is the `file_missing` error, never a size of 0. `Files.metadata(path)['size']` is the bare stat fact.
+  fn size(path)
+    let info = Files.metadata(path)
+    if !info.exists
+      return Result.error_with('file_missing', 'file not found: ' + path)
+    end
+    return Result.ok(info['size'])
+  end
+
+  fn basename(path)
+    if !is_string?(path)
+      fail 'basename expects a path string'
+    end
+    return files_basename_str(path)
+  end
+
+  fn dirname(path)
+    if !is_string?(path)
+      fail 'dirname expects a path string'
+    end
+    return files_dirname_str(path)
+  end
+
+  fn join(dir, leaf)
+    if !is_string?(dir) or !is_string?(leaf)
+      fail 'path_join expects string, string'
+    end
+    return files_join_str(dir, leaf)
+  end
+
+  # Join a list of path parts with exactly repeated `join` semantics (every absolute part resets the accumulator, [] answers '', one part answers itself); `join` cannot just be variadic because it lowers through a hard-coded two-pointer arm in both emitters.
+  fn join_all(parts)
+    if len(parts) == 0
+      return ''
+    end
+    let joined = parts[0]
+    for index in 1 ..< len(parts)
+      set joined = files_join_str(joined, parts[index])
+    end
+    return joined
+  end
+
+  fn entries(path)
+    return sort(path_entries_ext(path))
+  end
+
+  fn files(root, suffix)
+    if !is_string?(root) or !is_string?(suffix)
+      fail 'path_files expects root string and suffix string'
+    end
+    return sort(files_walk_value(root, suffix, []))
+  end
+
+  fn files_slow(root, suffix)
+    return sort(files_walk_value(root, suffix, []))
+  end
+
+  fn hey_files(root)
+    return Files.files(root, '.hey')
+  end
+
+  fn read_range(path, offset, count)
+    return read_range_ext(path, offset, count)
+  end
+
+  fn read_bytes_at(path, offset, count)
+    return read_bytes_at_ext(path, offset, count)
+  end
+
+  fn map_readonly(path)
+    return map_readonly_ext(path)
+  end
+
+  fn open(path, mode)
+    return file_open_ext(path, mode)
+  end
+
+  fn lock_exclusive(path)
+    let opened = Files.open(path, "append")
+    if !opened.ok
+      return opened
+    end
+    let locked = file_lock_exclusive_ext(opened.value)
+    if !locked.ok
+      Files.close(opened.value)
+      return locked
+    end
+    return opened
+  end
+
+  fn write(handle, value)
+    return stream_write_ext(handle, value)
+  end
+
+  fn write_all(handle, value)
+    return stream_write_all_ext(handle, value)
+  end
+
+  fn flush(handle)
+    return stream_flush_ext(handle)
+  end
+
+  fn close(handle)
+    return stream_close_ext(handle)
+  end
+
+  fn eof?(handle)
+    return stream_eof_ext(handle)
+  end
+
+  fn closed?(handle)
+    return stream_closed_ext(handle)
+  end
+
+  fn set_timeout(handle, milliseconds)
+    return stream_set_timeout_ext(handle, milliseconds)
+  end
+
+  fn seek(handle, offset, origin)
+    return file_seek_ext(handle, offset, origin)
+  end
+
+  fn tell(handle)
+    return file_tell_ext(handle)
+  end
+
+  fn read_at(handle, offset, count)
+    return file_read_at_ext(handle, offset, count)
+  end
+
+  fn write_at(handle, offset, value)
+    return file_write_at_ext(handle, offset, value)
+  end
+
+  fn truncate(handle, size)
+    return file_truncate_ext(handle, size)
+  end
+
+  fn sync(handle)
+    return file_sync_ext(handle)
+  end
+
+  fn read_result(path)
+    if !Files.exists?(path)
+      return Result.error_with('file_missing', 'file not found: ' + path)
+    end
+    return Result.ok(read_text_ext(path))
+  end
+
+  # Binary-safe text boundary (L-STR-03): returns Result.ok(String) for valid NUL-free UTF-8 files,
+  # or a structured Result error (file_missing / file_nul_byte / file_invalid_utf8) without aborting.
+  fn read_text_result(path)
+    if !Files.exists?(path)
+      return Result.error_with('file_missing', 'file not found: ' + path)
+    end
+    let raw = read_bytes_ext(path)
+    if files_bytes_has_nul?(raw)
+      return Result.error_with('file_nul_byte', 'Files.read_text_result found a NUL byte; use Files.read for every byte or Files.read_bytes for Bytes')
+    end
+    if !files_bytes_valid_utf8?(raw)
+      return Result.error_with('file_invalid_utf8', 'Files.read_text_result found invalid UTF-8 bytes; use Files.read for every byte or Files.read_bytes for Bytes')
+    end
+    return Result.ok(text(raw, 'utf-8'))
+  end
+
+  # Strictly binary-safe file read returning Result.ok(Bytes) with embedded NUL and arbitrary bytes intact.
+  fn read_bytes_result(path)
+    if !Files.exists?(path)
+      return Result.error_with('file_missing', 'file not found: ' + path)
+    end
+    return Result.ok(read_bytes_ext(path))
+  end
+
+  fn lines_result(path)
+    if !Files.exists?(path)
+      return Result.error_with('file_missing', 'file not found: ' + path)
+    end
+    return Result.ok(read_lines_ext(path))
+  end
+end

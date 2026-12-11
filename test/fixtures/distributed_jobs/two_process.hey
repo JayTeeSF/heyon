@@ -1,0 +1,165 @@
+import 'stdlib:Jobs'
+# Two real processes: configured remote submit/result delegates to one existing
+# named Jobs pool. Reject build mismatch before enqueue; preserve false/nil.
+# Final request executes but loses its receipt when the server closes the socket.
+# This proves volatile execution and unknown outcome, not durable acceptance.
+# The gate uses loopback TCP; TLS configuration follows the existing Dist demo.
+
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Env'
+import 'stdlib:JobsRemote'
+import 'stdlib:Minispec'
+import 'stdlib:Codec'
+import 'stdlib:Io'
+
+worker EchoJob(payload)
+  return payload
+end
+
+fn jobs_handler(context, request)
+  return JobsRemote.serve(context, request)
+end
+
+fn env_or(name, fallback)
+  let v = Env.get(name)
+  if v == nil or v == ''
+    return fallback
+  end
+  return v
+end
+
+fn server_tls_opts()
+  return {cert_file: env_or('HEY_DIST_CERT', ''), key_file: env_or('HEY_DIST_KEY', '')}
+end
+
+fn client_tls_opts()
+  return {server_name: env_or('HEY_DIST_SNI', 'B'), ca_file: env_or('HEY_DIST_CA', '')}
+end
+
+fn run_server(port, mode)
+  # HEY_DIST_BIND = the address node B binds/advertises (default 127.0.0.1; set to
+  # this host's LAN IP, e.g. 192.0.2.10, for a cross-machine run). HEY_DIST_ACCEPT_MS
+  # widens the accept window so a remote client on another host has time to connect.
+  let bind_host = env_or('HEY_DIST_BIND', '127.0.0.1')
+  let accept_ms = parse_int(env_or('HEY_DIST_ACCEPT_MS', '5000'))
+  let node = Node.start({name: 'B', host: bind_host, listen_port: port, advertised_port: port, app: 'jobs-wire', build: 'v0'})
+  says 'B up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = server_tls_opts()
+  end
+  let ls = DistTransport.establish_listen(mode, bind_host, port, opts)
+  if Result.error?(ls)
+    says 'B listen failed: ' + Result.message(ls)
+    return false
+  end
+  let listener = Result.value(ls)['listener']
+  says 'B listening on ' + bind_host + ':' + port
+
+  let ss = DistTransport.establish_accept(mode, listener, accept_ms, opts)
+  if Result.error?(ss)
+    says 'B accept failed: ' + Result.message(ss)
+    return false
+  end
+  let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'B handshake rejected peer: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says 'B handshake ok with peer=' + peer.peer.node_name + ' app=' + peer.peer.app
+
+  let job = Jobs.define('wire-echo', EchoJob, count: 1, capacity: 4)
+  let context = JobsRemote.context(job, 'echo', 'build-a')
+  let handler = bind(jobs_handler, context)
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({jobs: handler}, {}), Node.incarnation(node))
+  let served = Node.run_server(peer, dispatch, 5)
+  if Result.error?(served)
+    says 'B serve ended: ' + Result.message(served)
+    return false
+  end
+  let final = Result.value(served)
+  # Fault injection: accept one more real job, deliberately lose its reply.
+  let lost = DistTransport.recv_frame(final)
+  let lost_value = Result.value(lost)
+  let envelope = Result.value(Codec.decode(lost_value.frame.payload, Codec.default_limits()))
+  let receipt = JobsRemote.serve(context, envelope.body)
+  let outcome = Jobs.result(job, receipt.value.receipt, 1000)
+  DistTransport.close(lost_value.peer)
+  let check = Minispec.suite('distributed Jobs lost reply')
+  set check = Minispec.to_equal(check, 'accepted effect survives lost response', outcome.value, 99)
+  set check = Minispec.to_equal(check, 'exactly three submissions reached pool', job.status().enqueued, 3)
+  job.stop()
+  Minispec.finish(check)
+  says 'B stats frames_recv=' + Node.stats(final).frames_recv + ' frames_sent=' + Node.stats(final).frames_sent
+  return true
+end
+
+fn run_client(port, mode)
+  # HEY_DIST_PEER = the address of node B to connect to (default 127.0.0.1; set to
+  # B's LAN IP for a cross-machine run). TLS still verifies the cert SAN via
+  # HEY_DIST_SNI (=localhost for the fixture cert), independent of the peer IP.
+  let peer_host = env_or('HEY_DIST_PEER', '127.0.0.1')
+  let node = Node.start({name: 'A', host: '127.0.0.1', app: 'jobs-wire', build: 'v0'})
+  says 'A up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = client_tls_opts()
+  end
+  let cs = DistTransport.establish_connect(mode, peer_host, port, opts)
+  if Result.error?(cs)
+    says 'A connect failed: ' + Result.message(cs)
+    return false
+  end
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'A handshake failed: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says 'A handshake ok with peer=' + peer.peer.node_name + ' incarnation=' + peer.peer.incarnation
+
+  let server_id = {name: 'B', host: peer_host, port: port, incarnation: peer.peer.incarnation}
+  let target = Remote.pid(server_id, 'jobs')
+  let s = Minispec.suite('two-process distributed Jobs')
+  let wrong = JobsRemote.submit(peer, target, 'echo', 'wrong-build', 99, 2000)
+  set s = Minispec.to_equal(s, 'remote build refusal', wrong.value.code, 'build_mismatch')
+  let submitted = JobsRemote.submit(wrong.peer, target, 'echo', 'build-a', false, 2000)
+  set s = Minispec.to_be_true(s, 'remote receipt accepted', submitted.value.value.receipt.accepted)
+  let received = JobsRemote.result(submitted.peer, target, 'echo', 'build-a', submitted.value.value, 1000, 2000)
+  set s = Minispec.to_equal(s, 'remote execution completed', received.value.value.status, 'completed')
+  set s = Minispec.to_be_false(s, 'false result crosses process boundary', received.value.value.value)
+  let second = JobsRemote.submit(received.peer, target, 'echo', 'build-a', nil, 2000)
+  let nil_result = JobsRemote.result(second.peer, target, 'echo', 'build-a', second.value.value, 1000, 2000)
+  set s = Minispec.to_equal(s, 'nil result crosses process boundary', nil_result.value.value.value, nil)
+  let unknown = JobsRemote.submit(nil_result.peer, target, 'echo', 'build-a', 99, 20)
+  set s = Minispec.to_be_false(s, 'lost receipt is not success', unknown.ok)
+  set s = Minispec.to_equal(s, 'lost receipt explicitly unknown', unknown.code, 'outcome_unknown')
+  DistTransport.close(nil_result.peer)
+  Minispec.finish(s)
+  return true
+end
+
+program
+  let args = argv()
+  let role = 'client'
+  let port = 9101
+  let mode = 'tls'
+  if args.length > 0
+    set role = args[0]
+  end
+  if args.length > 1
+    set port = parse_int(args[1])
+  end
+  if args.length > 2
+    set mode = args[2]
+  end
+  if role == 'server'
+    run_server(port, mode)
+  else
+    run_client(port, mode)
+  end
+end

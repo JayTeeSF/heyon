@@ -1,0 +1,20 @@
+spec 'public evented io example'
+  expect stdout "event_loop\npoll\ntrue\nping\ntrue\n"
+end
+
+import '../stdlib/Net.hey'
+import '../stdlib/Result.hey'
+
+program
+  let loop = Net.event_loop({backend: 'poll'})
+  says loop.kind
+  says loop.backend
+  let listener = Result.value(Net.listen_loopback())
+  let client = Result.value(Net.connect_loopback(listener))
+  let server = Result.value(Net.accept_one(listener))
+  says Result.ok?(Net.write_all(client, 'ping'))
+  let received = Result.value(Net.read_some(server, 4))
+  says received['data']
+  let closed = Result.ok?(Net.close_fd(client)) and Result.ok?(Net.close_fd(server)) and Result.ok?(Net.close_fd(listener))
+  says closed
+end

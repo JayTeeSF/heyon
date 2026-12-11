@@ -1,0 +1,66 @@
+hey-hir 0.1
+unit application
+source-sha256 8873f9d1fb52533a78605104b99461abc87c7993295c159f5d1848ea445de23f
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+fn add(stats:Value, key:String) -> Value @t0.0#Value,String
+  binding b1 param stats:Value
+  binding b2 param key:String
+  if Bool !call @r533067604 @o6 has?(stats, key)
+    ret Value call @r1769118190 @o1 put(stats, key, 1)
+  end
+  ret Value call @r1769118190 @o1 put(stats, key, stats[key] + 1)
+end
+fn fold(stats:Value, base:Value, n:Int) -> Value @t0.1#Value,Value,Int
+  binding b3 param stats:Value
+  binding b4 param base:Value
+  binding b5 param n:Int
+  local b6 merged:Value = stats
+  local b7 i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    store merged:Value = call @t0.0#Value,String add(merged, "k" + ((base + i) % 500))
+    store i:Int = i + 1
+  end
+  ret Value {stats: merged, added: n}
+end
+fn total(stats:Value) -> Value @t0.2
+  binding b8 param stats:Value
+  local b9 sum:Value = 0
+  for b10 key in property @p1164839076 (stats)
+    store sum:Value = sum + stats[key]
+  end
+  ret Value sum
+end
+actor tally() @a0.69
+  actor.state stats:Value = {}
+  actor.state sum:Value = 0
+  actor.receive msg
+  if Bool @cmp:Value:String call @r1236890960 dot_property(msg, 'kind') == "fold"
+    local b11 folded:Value = call @t0.1#Value,Value,Int fold(stats, call @r1236890960 dot_property(msg, 'base'), 3)
+    if Bool @cmp:Value:Value call @t0.2 total(stats) != sum
+      say String "the state changed before the turn stored it"
+    end
+    store stats:Value = call @r1236890960 dot_property(folded, 'stats')
+    store sum:Value = sum + call @r1236890960 dot_property(folded, 'added')
+  end
+  if Bool @cmp:Value:String call @r1236890960 dot_property(msg, 'kind') == "done"
+    say Value call @t0.2 total(stats)
+    actor.exit
+  end
+end
+entry main() -> Int
+  local b12 count:Int = 2000
+  local b13 requested:String = call @r547616163 env_get("DIFF_LEAK_ITERATIONS")
+  if Bool @cmp:String:String requested != ""
+    store count:Int = call @r375407834 parse_int(requested)
+  end
+  local b14 t:Actor = spawn actorref @a0.69 tally
+  local b15 i:Int = 0
+  while Bool @cmp:Int:Int i < count
+    call @r390850138 send(t, {kind: "fold", base: i * 3})
+    store i:Int = i + 1
+  end
+  call @r390850138 send(t, {kind: "done"})
+  actor.join t
+end

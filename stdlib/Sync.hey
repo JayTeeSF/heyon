@@ -1,0 +1,206 @@
+# Hybrid logical clocks (physical time + logical counter + device ID): a wall-clock millisecond alone cannot order same-millisecond edits or survive clock correction.
+
+import 'stdlib:Collections'
+
+private fn sync_max(left, right)
+  if left > right
+    return left
+  end
+  return right
+end
+
+private fn sync_append_unique(items, value)
+  if Collections.includes?(items, value)
+    return items
+  end
+  return push(items, value)
+end
+
+private fn sync_union_ids(left, right)
+  let out = left
+  for value in right
+    set out = sync_append_unique(out, value)
+  end
+  return out
+end
+
+private fn sync_revision_ancestors(revision)
+  if revision == nil
+    return []
+  end
+  if has?(revision, 'ancestors')
+    return revision.ancestors
+  end
+  return []
+end
+
+private fn sync_revision_descends_from?(revision, ancestor)
+  if revision == nil or ancestor == nil
+    return false
+  end
+  if revision.revision_id == ancestor.revision_id
+    return true
+  end
+  return Collections.includes?(sync_revision_ancestors(revision), ancestor.revision_id)
+end
+
+private fn sync_next_ancestors(previous)
+  if previous == nil
+    return []
+  end
+  return sync_append_unique(sync_revision_ancestors(previous), previous.revision_id)
+end
+
+private fn sync_concurrent_winner(left, right)
+  let clock_order = sync_compare_clock(left.clock, right.clock)
+  if clock_order > 0
+    return {winner: left, alternate: right}
+  end
+  if clock_order < 0
+    return {winner: right, alternate: left}
+  end
+  if Collections.compare(left.revision_id, right.revision_id) >= 0
+    return {winner: left, alternate: right}
+  end
+  return {winner: right, alternate: left}
+end
+
+private fn sync_tick(local, now_ms)
+  if local == nil
+    return {physical_ms: now_ms, logical: 0, device_id: ''}
+  end
+  let physical = sync_max(local.physical_ms, now_ms)
+  let logical = 0
+  if physical == local.physical_ms
+    set logical = local.logical + 1
+  end
+  return {physical_ms: physical, logical: logical, device_id: local.device_id}
+end
+
+private fn sync_compare_clock(left, right)
+  return Collections.compare_chain([
+    Collections.compare(left.physical_ms, right.physical_ms),
+    Collections.compare(left.logical, right.logical),
+    Collections.compare(left.device_id, right.device_id),
+  ])
+end
+
+module Sync
+  exposes clock, tick_for, observe, first_revision, edit, delete, resolve, merge_field forms: [:qualified, :dotted]
+  fn clock(physical_ms, logical, device_id)
+    return {
+      physical_ms: physical_ms,
+      logical: logical,
+      device_id: device_id,
+    }
+  end
+
+
+  fn tick_for(local, now_ms, device_id)
+    if local == nil
+      return Sync.clock(now_ms, 0, device_id)
+    end
+    let next = sync_tick(local, now_ms)
+    return Sync.clock(next.physical_ms, next.logical, device_id)
+  end
+
+  fn observe(local, remote, now_ms)
+    if local == nil
+      return Sync.tick_for(remote, now_ms, remote.device_id)
+    end
+    if remote == nil
+      return sync_tick(local, now_ms)
+    end
+
+    let physical = sync_max(now_ms, sync_max(local.physical_ms, remote.physical_ms))
+    let logical = 0
+    if physical == local.physical_ms and physical == remote.physical_ms
+      set logical = sync_max(local.logical, remote.logical) + 1
+    else
+      if physical == local.physical_ms
+        set logical = local.logical + 1
+      else
+        if physical == remote.physical_ms
+          set logical = remote.logical + 1
+        end
+      end
+    end
+    return Sync.clock(physical, logical, local.device_id)
+  end
+
+
+  fn first_revision(field, value, clock, revision_id)
+    return {
+      field: field,
+      value: value,
+      clock: clock,
+      revision_id: revision_id,
+      ancestors: [],
+      deleted: false,
+    }
+  end
+
+  fn edit(previous, value, clock, revision_id)
+    return {
+      field: previous.field,
+      value: value,
+      clock: clock,
+      revision_id: revision_id,
+      ancestors: sync_next_ancestors(previous),
+      deleted: false,
+    }
+  end
+
+  fn delete(previous, clock, revision_id)
+    return {
+      field: previous.field,
+      value: nil,
+      clock: clock,
+      revision_id: revision_id,
+      ancestors: sync_next_ancestors(previous),
+      deleted: true,
+    }
+  end
+
+  fn resolve(left, right, value, clock, revision_id)
+    let ancestors = sync_union_ids(sync_revision_ancestors(left), sync_revision_ancestors(right))
+    set ancestors = sync_append_unique(ancestors, left.revision_id)
+    set ancestors = sync_append_unique(ancestors, right.revision_id)
+    return {
+      field: left.field,
+      value: value,
+      clock: clock,
+      revision_id: revision_id,
+      ancestors: ancestors,
+      deleted: false,
+    }
+  end
+
+  fn merge_field(left, right)
+    if left == nil
+      return {winner: right, alternate: nil, conflict: false, reason: 'remote_only'}
+    end
+    if right == nil
+      return {winner: left, alternate: nil, conflict: false, reason: 'local_only'}
+    end
+    if left.revision_id == right.revision_id
+      return {winner: left, alternate: nil, conflict: false, reason: 'identical'}
+    end
+    if sync_revision_descends_from?(right, left)
+      return {winner: right, alternate: nil, conflict: false, reason: 'remote_descendant'}
+    end
+    if sync_revision_descends_from?(left, right)
+      return {winner: left, alternate: nil, conflict: false, reason: 'local_descendant'}
+    end
+
+    let selected = sync_concurrent_winner(left, right)
+    return {
+      winner: selected.winner,
+      alternate: selected.alternate,
+      conflict: true,
+      reason: 'concurrent',
+    }
+  end
+
+
+end

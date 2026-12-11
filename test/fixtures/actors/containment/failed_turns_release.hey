@@ -1,0 +1,20 @@
+# Many actors that fail mid-turn: the message and boxed locals the failed turns owned are released (checked
+# with leaks). A computed string held only in a register across a failing call (fail of a concat, parse_int of a
+# converted message) is task mir-failure-edges.
+actor faulty
+  receive msg
+  let note = 'turn: ' + msg
+  says len(note) > 0
+  fail msg
+end
+
+program
+  let i = 0
+  while i < 200
+    let a = spawn faulty
+    send a, 'not a number'
+    join a
+    set i = i + 1
+  end
+  says i
+end

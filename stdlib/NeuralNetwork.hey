@@ -1,0 +1,229 @@
+# Immutable two-layer dense network re-backed on stdlib:Tensor: ReLU hidden units, linear outputs, MSE loss, full & batched backpropagation.
+
+import 'stdlib:Tensor'
+
+private fn neural_zeroes(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0.0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn neural_weight_rows(rows, columns, scale)
+  let out = []
+  let r = 0
+  while r < rows
+    let row_vals = []
+    let c = 0
+    while c < columns
+      let mag = 12 + ((r * 31 + 17) * (c * 19 + 13)) % 37
+      let signed = mag
+      if ((r + (c % 2) * 2) % 4) >= 2
+        set signed = 0 - mag
+      end
+      set row_vals = push(row_vals, (signed * 1.0) * scale / 48.0)
+      set c = c + 1
+    end
+    set out = push(out, row_vals)
+    set r = r + 1
+  end
+  return out
+end
+
+private fn neural_params_to_tensors(network)
+  let w1 = Tensor.from_array_with(network.hidden_weights, [network.hidden_size, network.input_size], 'f64', 'auto')
+  let b1 = Tensor.from_array_with(network.hidden_biases, [network.hidden_size], 'f64', 'auto')
+  let w2 = Tensor.from_array_with(network.output_weights, [network.output_size, network.hidden_size], 'f64', 'auto')
+  let b2 = Tensor.from_array_with(network.output_biases, [network.output_size], 'f64', 'auto')
+  return {w1: w1, b1: b1, w2: w2, b2: b2}
+end
+
+private fn neural_forward_tensors(params, x_t)
+  let hz = Tensor.add(Tensor.matmul(x_t, Tensor.transpose(params.w1)), params.b1)
+  let h = Tensor.relu(hz)
+  let out = Tensor.add(Tensor.matmul(h, Tensor.transpose(params.w2)), params.b2)
+  return {hidden_z: hz, hidden: h, output: out}
+end
+
+private fn neural_step_tensors(params, x_t, y_t, lr)
+  let pass = neural_forward_tensors(params, x_t)
+  let loss = Tensor.mse_loss(pass.output, y_t)
+  let out_delta = Tensor.mse_backward(pass.output, y_t)
+  let dh = Tensor.matmul(out_delta, params.w2)
+  let hid_delta = Tensor.relu_backward(dh, pass.hidden_z)
+  let dw2 = Tensor.matmul(Tensor.transpose(out_delta), pass.hidden)
+  let db2 = Tensor.sum_axis(out_delta, 0)
+  let dw1 = Tensor.matmul(Tensor.transpose(hid_delta), x_t)
+  let db1 = Tensor.sum_axis(hid_delta, 0)
+  let next_params = {
+    w1: Tensor.sgd_step(params.w1, dw1, lr),
+    b1: Tensor.sgd_step(params.b1, db1, lr),
+    w2: Tensor.sgd_step(params.w2, dw2, lr),
+    b2: Tensor.sgd_step(params.b2, db2, lr)
+  }
+  return {
+    params: next_params,
+    loss: loss,
+    output: pass.output,
+    dw1: dw1,
+    db1: db1,
+    dw2: dw2,
+    db2: db2
+  }
+end
+
+private fn neural_average_loss(total_loss, sample_count)
+  if sample_count <= 0
+    return total_loss
+  end
+  return total_loss / (sample_count * 1.0)
+end
+
+private fn neural_train_epochs(network, samples, epochs, learning_rate)
+  let sn = len(samples)
+  if epochs <= 0
+    return {network: network, history: []}
+  end
+  let params = neural_params_to_tensors(network)
+  let x_list = []
+  let y_list = []
+  let si = 0
+  while si < sn
+    set x_list = push(x_list, Tensor.from_array_with(samples[si].input, [1, network.input_size], 'f64', 'auto'))
+    set y_list = push(y_list, Tensor.from_array_with(samples[si].target, [1, network.output_size], 'f64', 'auto'))
+    set si = si + 1
+  end
+  let history = []
+  let rem = epochs
+  while rem > 0
+    let total_loss = 0.0
+    let i = 0
+    while i < sn
+      let step = neural_step_tensors(params, x_list[i], y_list[i], learning_rate)
+      set params = step.params
+      set total_loss = total_loss + step.loss
+      set i = i + 1
+    end
+    set history = push(history, neural_average_loss(total_loss, sn))
+    set rem = rem - 1
+  end
+  let updated = {
+    ...network,
+    hidden_weights: Tensor.to_array(params.w1),
+    hidden_biases: Tensor.to_flat_array(params.b1),
+    output_weights: Tensor.to_array(params.w2),
+    output_biases: Tensor.to_flat_array(params.b2)
+  }
+  return {network: updated, history: history}
+end
+
+module NeuralNetwork
+  exposes new, from_parameters, forward, predict, mean_squared_error, backpropagate, train, forward_batch, train_batch forms: [:qualified, :dotted]
+
+  fn new(input_size, hidden_size, output_size, scale)
+    return {
+      kind: 'neural_network',
+      input_size: input_size,
+      hidden_size: hidden_size,
+      output_size: output_size,
+      hidden_weights: neural_weight_rows(hidden_size, input_size, scale),
+      hidden_biases: neural_zeroes(hidden_size),
+      output_weights: neural_weight_rows(output_size, hidden_size, scale),
+      output_biases: neural_zeroes(output_size)
+    }
+  end
+
+  fn from_parameters(hidden_weights, hidden_biases, output_weights, output_biases)
+    return {
+      kind: 'neural_network',
+      input_size: len(hidden_weights[0]),
+      hidden_size: len(hidden_weights),
+      output_size: len(output_weights),
+      hidden_weights: hidden_weights,
+      hidden_biases: hidden_biases,
+      output_weights: output_weights,
+      output_biases: output_biases
+    }
+  end
+
+  fn forward(network, input)
+    let params = neural_params_to_tensors(network)
+    let x_t = Tensor.from_array_with(input, [1, network.input_size], 'f64', 'auto')
+    let pass = neural_forward_tensors(params, x_t)
+    return {
+      hidden_z: Tensor.to_flat_array(pass.hidden_z),
+      hidden: Tensor.to_flat_array(pass.hidden),
+      output: Tensor.to_flat_array(pass.output)
+    }
+  end
+
+  fn predict(network, input)
+    return NeuralNetwork.forward(network, input).output
+  end
+
+  fn mean_squared_error(output, target)
+    if len(output) == 0
+      return 0.0
+    end
+    let p_t = Tensor.from_array_with(output, [len(output)], 'f64', 'auto')
+    let y_t = Tensor.from_array_with(target, [len(target)], 'f64', 'auto')
+    return Tensor.mse_loss(p_t, y_t)
+  end
+
+  fn backpropagate(network, input, target, learning_rate)
+    let params = neural_params_to_tensors(network)
+    let x_t = Tensor.from_array_with(input, [1, network.input_size], 'f64', 'auto')
+    let y_t = Tensor.from_array_with(target, [1, network.output_size], 'f64', 'auto')
+    let step = neural_step_tensors(params, x_t, y_t, learning_rate)
+    let updated = {
+      ...network,
+      hidden_weights: Tensor.to_array(step.params.w1),
+      hidden_biases: Tensor.to_flat_array(step.params.b1),
+      output_weights: Tensor.to_array(step.params.w2),
+      output_biases: Tensor.to_flat_array(step.params.b2)
+    }
+    return {
+      network: updated,
+      loss: step.loss,
+      output: Tensor.to_flat_array(step.output),
+      gradients: {
+        hidden_weights: Tensor.to_array(step.dw1),
+        hidden_biases: Tensor.to_flat_array(step.db1),
+        output_weights: Tensor.to_array(step.dw2),
+        output_biases: Tensor.to_flat_array(step.db2)
+      }
+    }
+  end
+
+  fn train(network, samples, epochs, learning_rate)
+    return neural_train_epochs(network, samples, epochs, learning_rate)
+  end
+
+  fn forward_batch(network, x_tensor)
+    let params = neural_params_to_tensors(network)
+    return neural_forward_tensors(params, x_tensor)
+  end
+
+  fn train_batch(network, x_tensor, target_tensor, epochs, learning_rate)
+    let params = neural_params_to_tensors(network)
+    let history = []
+    let rem = epochs
+    while rem > 0
+      let step = neural_step_tensors(params, x_tensor, target_tensor, learning_rate)
+      set params = step.params
+      set history = push(history, step.loss)
+      set rem = rem - 1
+    end
+    let updated = {
+      ...network,
+      hidden_weights: Tensor.to_array(params.w1),
+      hidden_biases: Tensor.to_flat_array(params.b1),
+      output_weights: Tensor.to_array(params.w2),
+      output_biases: Tensor.to_flat_array(params.b2)
+    }
+    return {network: updated, history: history}
+  end
+end

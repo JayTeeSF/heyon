@@ -1,0 +1,29 @@
+spec 'llvm supervisor now_ns parity backend'
+  expect stdout "handled one\nhandled two\ntrue\n2\n2\ntrue\n"
+end
+
+import '../../stdlib/Time.hey'
+
+actor relay
+  receive msg
+  says 'handled ' + msg
+  exit
+end
+
+program
+  let started = Time.now_ns()
+
+  let sup = supervise relay max 2
+  send sup, 'one'
+  sleep 20
+  send sup, 'two'
+  sleep 20
+
+  let info = actor_info(sup)
+  says get(info, 'supervisor')
+  says get(info, 'restarts')
+  says get(info, 'max_restarts')
+
+  stop sup
+  says Time.now_ns() >= started
+end

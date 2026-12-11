@@ -1,0 +1,56 @@
+# A function returns nil on one path and, on the other, the result of a callee whose own inferred result is only
+# Value once its component is solved (a decoder whose returns are all open). The caller's result is the join, Value,
+# so the caller may index what it returned once it is not nil; it is never Nil.
+import 'stdlib:Json'
+fn decode_or_nil(text)
+  if text == ''
+    return nil
+  end
+  return Json.decode(text)
+end
+
+# An index lookup: guard clauses return nil, the last line returns the decoded record held in a local.
+fn lookup(text, wanted)
+  if text == ''
+    return nil
+  end
+  let record = Json.decode(text)
+  if !has?(record, 'kind') or record['kind'] != wanted
+    return nil
+  end
+  if !has?(record, 'key') or !has?(record, 'dependencies')
+    return nil
+  end
+  return record
+end
+
+fn first(values)
+  return values[0]
+end
+
+fn first_or_nil(values)
+  if len(values) == 0
+    return nil
+  end
+  return first(values)
+end
+
+program
+  let record = decode_or_nil('{"key": 7}')
+  if record != nil
+    says record['key']
+  end
+  says decode_or_nil('') == nil
+  let key = ''
+  let dependencies = []
+  let indexed = lookup('{"kind": "index", "key": "k1", "dependencies": ["a", "b"]}', 'index')
+  if indexed != nil
+    set key = indexed['key']
+    set dependencies = indexed['dependencies']
+  end
+  says key
+  says len(dependencies)
+  says lookup('{"kind": "other"}', 'index') == nil
+  let picked = first_or_nil([[1, 2]])
+  says picked[1]
+end

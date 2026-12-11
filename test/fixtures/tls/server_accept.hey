@@ -1,0 +1,46 @@
+import 'stdlib:Bytes'
+import 'stdlib:Io'
+import 'stdlib:Result'
+import 'stdlib:Tls'
+
+# Server-side TLS accept self-test peer. Binds a TLS listener with the localhost
+# server cert, completes one SSL_accept handshake, verifies the binary payload the
+# client sent (contains NUL and 0xff), and echoes a distinct binary reply back --
+# all over the SAME HEY_IO_TLS Io.read_exact/Io.write_all path client TLS uses.
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let expected = from_hex('48690000ff')
+
+  let listening = Tls.listen('127.0.0.1', port, {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+  })
+  says Result.ok?(listening)
+  let listener = Result.value(listening)['listener']
+
+  let accepted = Tls.accept(listener, { timeout_ms: 5000 })
+  says Result.ok?(accepted)
+  let connection = Result.value(accepted)['connection']
+
+  let got = Io.read_exact(connection, 5)
+  says Result.ok?(got)
+  let data = Result.value(got)['data']
+  let same = Bytes.at(data, 0) == Bytes.at(expected, 0) and Bytes.at(data, 1) == Bytes.at(expected, 1) and Bytes.at(data, 2) == Bytes.at(expected, 2) and Bytes.at(data, 3) == Bytes.at(expected, 3) and Bytes.at(data, 4) == Bytes.at(expected, 4)
+  says same
+
+  if same
+    Io.write_all(connection, from_hex('4f4b21'))
+  else
+    Io.write_all(connection, from_hex('00'))
+  end
+  Io.close(connection)
+
+  # Second accept drains the client's deliberately-mismatched handshake (rejected
+  # client-side on hostname). Tolerate whatever it returns; never crash.
+  let second = Tls.accept(listener, { timeout_ms: 5000 })
+  if Result.ok?(second)
+    Io.close(Result.value(second)['connection'])
+  end
+  Io.close(listener)
+end

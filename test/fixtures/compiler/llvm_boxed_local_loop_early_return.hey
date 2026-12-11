@@ -1,0 +1,21 @@
+spec "LLVM boxed local with a loop-carried early return"
+  expect stdout "1\n0\n"
+end
+
+# The dead-slot prune must run over the FINISHED function text, not a liveness bit tracked during emission, or the early `ret` (emitted before `let s`) drops its release of `%s.obj`.
+fn probe(n)
+  let i = 0
+  while i < n
+    if i == 3
+      return 1
+    end
+    let s = [i, i]
+    set i = i + 1
+  end
+  return 0
+end
+
+program
+  says probe(10)
+  says probe(2)
+end

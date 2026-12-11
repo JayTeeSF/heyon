@@ -1,0 +1,26 @@
+import 'stdlib:Actor'
+
+actor counter()
+  state total = 0
+  receive request
+  if request.body == 'nested'
+    let nested = Actor.call(0, nil, 50)
+    let replied = Actor.reply(request.reply_id, nested.code)
+  else
+    set total = total + request.body
+    let replied = Actor.reply(request.reply_id, total)
+  end
+end
+
+program
+  let owner = spawn counter
+  let first = Actor.call(owner, 2, 1000)
+  says first.value
+  let second = Actor.call(owner, 3, 1000)
+  says second.value
+  let nested = Actor.call(owner, 'nested', 1000)
+  says nested.value
+  let invalid = Actor.call(0, nil, 1000)
+  says invalid.code
+  stop owner
+end

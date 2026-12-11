@@ -1,0 +1,53 @@
+# Every public member of stdlib BloomFilter, printed identically on the three lanes.
+import 'stdlib:BloomFilter'
+import 'stdlib:Json'
+
+# Floats are printed through a truncating integer rounder so every lane renders the same digits.
+fn fixed(value)
+  let scaled = value * 10000.0
+  if scaled < 0.0
+    return format_fixed(to_i(scaled - 0.5), 4)
+  end
+  return format_fixed(to_i(scaled + 0.5), 4)
+end
+
+program
+  let empty = BloomFilter.empty(16, 3)
+  says Json.encode(empty)
+  says Json.encode(BloomFilter.bits(empty))
+  says BloomFilter.set_bit_count(empty)
+  says fixed(BloomFilter.saturation(empty))
+  says BloomFilter.includes?(empty, 'apple')
+
+  let one = BloomFilter.add(empty, 'apple')
+  says Json.encode(BloomFilter.bits(one))
+  says BloomFilter.set_bit_count(one)
+  says BloomFilter.includes?(one, 'apple')
+  says BloomFilter.includes?(one, 'pear')
+  says BloomFilter.set_bit_count(empty)
+
+  let many = BloomFilter.add_all(one, ['pear', 'fig', 'kiwi'])
+  says Json.encode(BloomFilter.bits(many))
+  says BloomFilter.set_bit_count(many)
+  says fixed(BloomFilter.saturation(many))
+  says BloomFilter.includes?(many, 'apple')
+  says BloomFilter.includes?(many, 'pear')
+  says BloomFilter.includes?(many, 'fig')
+  says BloomFilter.includes?(many, 'kiwi')
+  says Json.encode(BloomFilter.bits(BloomFilter.add_all(many, [])))
+
+  let built = BloomFilter.from_array(['apple', 'pear', 'fig', 'kiwi'], 16, 3)
+  says Json.encode(BloomFilter.bits(built)) == Json.encode(BloomFilter.bits(many))
+  says BloomFilter.set_bit_count(built)
+
+  let numeric = BloomFilter.from_array([1, 2, 3], 32, 2)
+  says BloomFilter.includes?(numeric, 2)
+  says BloomFilter.includes?(numeric, '2')
+  says BloomFilter.set_bit_count(numeric)
+  says fixed(BloomFilter.saturation(numeric))
+
+  let nothing = BloomFilter.empty(0, 1)
+  says Json.encode(BloomFilter.bits(nothing))
+  says BloomFilter.set_bit_count(nothing)
+  says fixed(BloomFilter.saturation(nothing))
+end

@@ -1,0 +1,41 @@
+# (a) A successful transfer moves EXACTLY ONE ownership obligation: one fd atom to the receiver, none in the
+# sender. Proven with the io_transfer counters + the fd-close counter: takes==1 (one atom moved), poisons==1
+# (sender neutralized once), closes==1 (the receiver's env-release performs the ONE and only fd close; the
+# sender's poisoned husk closes nothing).
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  Io.set_timeout(sock, 1000)          # receiver operates the fd -> it holds the obligation
+  says 'receiver: operates the moved fd, then exits WITHOUT closing (release will close it once)'
+  exit                                 # actor env releases sock -> the single fd close
+end
+
+fn make_socket()
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let port = Result.value(lr)['local_address']['port']
+  return Result.value(Net.connect('127.0.0.1', port, {}))
+end
+
+fn check(label, got, want)
+  if got == want
+    says 'PASS ' + label + ' = ' + got
+  else
+    says 'FAIL ' + label + ' = ' + got + ' (want ' + want + ')'
+  end
+end
+
+program
+  let sock = make_socket()
+  reset_allocations()
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)
+  join w
+  # sender is now poisoned; deliberately do NOT touch it (its husk release must close nothing)
+  let a = allocations()
+  check('takes (atom moves)', a['io_transfer_takes'], 1)
+  check('poisons (sender neutralized)', a['io_transfer_poisons'], 1)
+  check('closes (real fd closes)', a['io_handle_closes'], 1)
+end

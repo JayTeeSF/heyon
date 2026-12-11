@@ -1,0 +1,43 @@
+## A unit of work that fails ends with a reason "<kind>: <message>", the kind from the closed set (docket C2):
+## arithmetic, index, key, conversion, stack_overflow, budget, native, user. Monitors see it; a sibling and main
+## carry on (Erlang style). Before, every failure read "error: <message>".
+spec 'failure reasons name their kind'
+  expect stdout "arithmetic: / by zero\nconversion: \"12abc\" is not an integer; use Text.parse_int for text that may not be one\nuser: boom\nindex: put array index out of bounds\nmain continues\n"
+  expect stderr "hey error: arithmetic: / by zero\nhey: actor Divider (pid 1) stopped by a runtime error\nhey error: conversion: \"12abc\" is not an integer; use Text.parse_int for text that may not be one\nhey: actor Converter (pid 2) stopped by a runtime error\nhey error: boom\nhey: actor Failer (pid 3) stopped by a runtime error\nhey error: index: put array index out of bounds\nhey: actor Writer (pid 4) stopped by a runtime error\n"
+end
+
+actor Divider()
+  receive n
+  says 10 / n
+end
+
+actor Converter()
+  receive text
+  says text.to_i()
+end
+
+actor Failer()
+  receive why
+  fail why
+end
+
+actor Writer()
+  receive at
+  let xs = [1, 2]
+  set xs[at] = 3
+end
+
+fn reason_of(actor, message)
+  let watch = monitor(actor)
+  send actor, message
+  join actor
+  return get(monitor_info(watch), 'reason')
+end
+
+program
+  says reason_of(spawn Divider(), 0)
+  says reason_of(spawn Converter(), '12abc')
+  says reason_of(spawn Failer(), 'boom')
+  says reason_of(spawn Writer(), 9)
+  says 'main continues'
+end

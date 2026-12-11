@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$ROOT"
+./bin/hey test specs/language/335_actor_refs_and_object_arrays.hey | grep 'PASS: actor refs and object arrays' >/dev/null
+./bin/hey test --all >/tmp/hey-frontdoor-full-suite.out
+printf '%s\n' "$(grep 'heyc spec specs/language/335_actor_refs_and_object_arrays.hey' /tmp/hey-frontdoor-full-suite.out)" >/dev/null
+grep '^ok$' /tmp/hey-frontdoor-full-suite.out >/dev/null

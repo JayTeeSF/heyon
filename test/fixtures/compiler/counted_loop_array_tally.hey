@@ -1,0 +1,33 @@
+# A counted loop that bumps one element of a loop-carried integer array per
+# trip. The index and the array read are dynamic, so physical MIR reads the
+# element through a checked Value->Int conversion before the raw i64 add.
+import 'stdlib:Json'
+fn tally(lengths, count)
+  let counts = [0, 0, 0]
+  let i = 0
+  while i < count
+    set counts = put(counts, lengths[i], counts[lengths[i]] + 1)
+    set i = i + 1
+  end
+  return counts
+end
+
+# Same loop from a start one below the signed-64 maximum: the bump must leave
+# i64 through the promoting path rather than wrap.
+fn tally_from_max(lengths, count)
+  let counts = [9223372036854775806, 0]
+  let i = 0
+  while i < count
+    set counts = put(counts, lengths[i], counts[lengths[i]] + 1)
+    set i = i + 1
+  end
+  return counts
+end
+
+program
+  says tally(Json.decode('[1, 1, 0, 2]'), 4)
+  says tally(Json.decode('[1]'), 0)
+  says tally(Json.decode('[1]'), -2147483648)
+  says tally(Json.decode('[2, 2, 2, 2, 2, 2, 2]'), 7)
+  says tally_from_max(Json.decode('[0, 0, 0, 1]'), 4)
+end

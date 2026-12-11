@@ -1,0 +1,31 @@
+worker Square(message)
+  send message.sink, message.value * message.value
+end
+
+actor Collector(expected)
+  state seen = 0
+  state total = 0
+  receive value
+  set seen = seen + 1
+  set total = total + value
+  if seen == expected
+    says total
+    exit
+  end
+end
+
+program
+  let collector = spawn Collector(4)
+  let pool = workers(Square, count: 2, capacity: 8)
+  says pool.enqueue({sink: collector, value: 1})
+  pool.enqueue({sink: collector, value: 2})
+  pool.enqueue({sink: collector, value: 3})
+  pool.enqueue({sink: collector, value: 4})
+  join collector
+  let status = pool.status()
+  says status.completed
+  says status.workers
+  says status.capacity
+  says status.queue_wait_max_ns >= 0
+  says pool.stop()
+end

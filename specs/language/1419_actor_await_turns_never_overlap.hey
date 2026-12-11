@@ -1,0 +1,50 @@
+spec 'a handler that awaits ends its turn; no two turns of the actor overlap, and every completion is its own turn'
+  expect stdout "count 20\ncompletions 20\noverlaps 0\n"
+end
+
+# C7 with await (ruling C10-a): `await` is the last statement of its block and ends the turn, so the actor's
+# next message, or the completion, starts only after the handler has ended. A turn that reads state, works
+# and writes it back never interleaves with another.
+actor Counter(reporter)
+  state count = 0
+  state completions = 0
+  state running = 0
+  state overlaps = 0
+  receive msg
+  if running > 0
+    set overlaps = overlaps + 1
+  end
+  set running = running + 1
+  if msg.kind == 'go'
+    let seen = count
+    sleep 1
+    set count = seen + 1
+    set running = running - 1
+    await [], 5, 'tick'
+  elsif msg.kind == 'io_completion'
+    set completions = completions + 1
+    set running = running - 1
+    if completions == 20
+      send reporter, {count: count, completions: completions, overlaps: overlaps}
+      exit
+    end
+  end
+end
+
+actor Reporter
+  receive msg
+  says 'count ' + msg.count
+  says 'completions ' + msg.completions
+  says 'overlaps ' + msg.overlaps
+  exit
+end
+
+program
+  let r = spawn Reporter
+  let c = spawn Counter(r)
+  for i in 1..20
+    send c, {kind: 'go'}
+  end
+  join r
+  join c
+end

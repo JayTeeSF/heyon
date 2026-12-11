@@ -1,0 +1,35 @@
+spec 'put dispatches on the runtime value, so an indexed write factors into a helper'
+  expect stdout "10,99,30,40\n1,2,300,4\nA-x\nB-9\n"
+end
+
+# Only a key the emitter cannot classify goes to the runtime-typed put_value; a string literal keeps put_key_* and a proven i64 index keeps put_index_*, where the in-place accumulator lives and must never leave.
+fn store(arr, idx, val)
+  return put(arr, idx, val)
+end
+
+fn store_named(obj, key, val)
+  return put(obj, key, val)
+end
+
+program
+  # (1) THE REPORTED REPRODUCER: an integer index through an untyped helper.
+  let a = [10, 20, 30, 40]
+  set a = store(a, 1, 99)
+  says '' + a[0] + ',' + a[1] + ',' + a[2] + ',' + a[3]
+
+  # (2) A different index through the same helper: the key is read per call, not folded.
+  let b = [1, 2, 3, 4]
+  set b = store(b, 2, 300)
+  says '' + b[0] + ',' + b[1] + ',' + b[2] + ',' + b[3]
+
+  # (3) One lowering, both receiver kinds: the same untyped helper with a string key on an object.
+  let o = {'k': 'v'}
+  set o = store_named(o, 'k', 'x')
+  says 'A-' + o['k']
+
+  # (4) A boxed key read back out of a collection and used as an index.
+  let idxs = [3, 1]
+  let c = [5, 6, 7, 8]
+  set c = store(c, idxs[1], 9)
+  says 'B-' + c[1]
+end

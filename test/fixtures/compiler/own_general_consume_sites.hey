@@ -1,0 +1,42 @@
+# Fixture for the GENERALIZED consume-transfer analysis (Gap A of the 1BRC interprocedural map-ownership
+# cliff). `merge` is the 1BRC shape a caller writes as `set stats = merge(stats, k, v)`: a has?-guarded,
+# two-return, put-rebuilding map merge. The other three functions are the unsoundness negatives the
+# generalized predicate MUST refuse. See docs/agents/p0-1brc-map-ownership-cliff.md.
+
+# POSITIVE: every return consumes m via put; the other reads (m.has?, m.get) are non-retaining borrows.
+fn merge(m, k, v)
+  if m.has?(k)
+    return put(m, k, m.get(k) + v)
+  end
+  return put(m, k, v)
+end
+
+# NEGATIVE (value-arg): the return consumes `other`, not m -- m rides in as a plain value argument.
+fn sink_valuearg(m, k, other)
+  return put(other, k, m)
+end
+
+# NEGATIVE (non-consuming return path): the `flag` branch returns without disposing of m, so a moved-in
+# m would leak on that path.
+fn branch_leak(m, k, flag)
+  if flag
+    return k
+  end
+  return put(m, k, 1)
+end
+
+# NEGATIVE (alias): m is copied into `snap` (a bare read, not a non-retaining borrow), so m is no longer
+# uniquely owned -- consuming it in place would be unsound. (Passing m to a user fn is NOT a negative:
+# params are borrowed, so `f(m)` does not retain m; that stays consume-eligible.)
+fn alias_leak(m, k)
+  let snap = m
+  return put(m, k, len(snap))
+end
+
+program
+  let a = merge({}, 'x', 1)
+  let b = sink_valuearg({}, 'x', {})
+  let c = branch_leak({}, 'x', false)
+  let d = alias_leak({}, 'x')
+  says len(a) + len(b) + len(c) + len(d)
+end

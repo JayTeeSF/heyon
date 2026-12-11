@@ -1,0 +1,34 @@
+import 'stdlib:Jobs'
+
+worker Echo(value)
+  return [...value, 'worker']
+end
+
+fn count_option()
+  says 'count-once'
+  return 1
+end
+
+fn capacity_option()
+  says 'capacity-once'
+  return 8
+end
+
+program
+  let original = ['caller']
+  let saved = original
+  let pool = Jobs.define(
+    'ownership-check',
+    Echo,
+    count: count_option(),
+    capacity: capacity_option(),
+    result_capacity: 8,
+  )
+  let receipt = pool.enqueue(original)
+  set original = [...original, 'after-send']
+  let outcome = Jobs.result(pool, receipt, 5000)
+  says outcome.value
+  says saved
+  says original
+  pool.stop()
+end

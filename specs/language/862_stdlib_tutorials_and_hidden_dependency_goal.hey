@@ -1,0 +1,36 @@
+spec 'stdlib tutorials and hidden dependency goal'
+  expect stdout "PASS: stdlib tutorials and hidden dependency goal\n"
+end
+
+import '../../stdlib/Files.hey'
+import '../../stdlib/Text.hey'
+
+program
+  let docs = [
+    'docs/developers/stdlib/archive.md',
+    'docs/developers/stdlib/crypto.md',
+    'docs/developers/stdlib/json-codecs.md',
+    'docs/developers/stdlib/files.md',
+    'docs/developers/stdlib/http.md',
+    'docs/developers/stdlib/packages.md',
+    'docs/developers/stdlib/process-cli.md',
+    'docs/developers/stdlib/result.md',
+    'docs/humans/23-no-hidden-host-dependencies.md'
+  ]
+  for path in docs
+    if !Files.file?(path)
+      fail "missing tutorial #{path}"
+    end
+  end
+  let audit = read('stdlib/ScriptAudit.hey')
+  for needle in ['python3', 'ruby', 'perl', 'node', 'bash', 'awk', 'zip', 'curl', 'docker', 'codesign']
+    if Text.find(audit, needle) < 0
+      fail "script audit missing #{needle}"
+    end
+  end
+  let tool = read('tools/hey_script_audit.hey')
+  if Text.find(tool, 'executable command positions') < 0
+    fail 'script audit tool is not semantic'
+  end
+  says 'PASS: stdlib tutorials and hidden dependency goal'
+end

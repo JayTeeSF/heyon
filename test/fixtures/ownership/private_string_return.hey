@@ -1,0 +1,77 @@
+# Visibility and return-ABI adaptation must not change a tagged operand's value.
+private fn private_projection(record)
+  if has?(record, 'label') and record.label != nil
+    return record.label + ''
+  end
+  return ''
+end
+
+fn public_projection(record)
+  if has?(record, 'label') and record.label != nil
+    return record.label + ''
+  end
+  return ''
+end
+
+fn left_value()
+  says 'left-once'
+  return {label: 'left'}
+end
+fn right_value()
+  says 'right-once'
+  return {label: 'right'}
+end
+private fn ordered_projection(flag)
+  if flag
+    return left_value().label + ':' + right_value().label
+  end
+  return ''
+end
+
+private fn scalar_parts(count, items)
+  if count > 0
+    return 'n=' + (count * 2) + ':' + len(items)
+  end
+  return ''
+end
+
+private fn quoted_parts(value)
+  if value != nil
+    return 'a + b(' + value.label + ')'
+  end
+  return ''
+end
+
+private fn borrowed_string(value)
+  if len(value) > 0
+    return value
+  end
+  return ''
+end
+
+private fn runtime_string(value)
+  if value != nil
+    return 'json=' + to_json(value)
+  end
+  return ''
+end
+
+program
+  let source = {label: 'canonical-owner'}
+  let saved = source
+  says public_projection(source)
+  says private_projection(source)
+  says private_projection({label: 1.5})
+  says private_projection({label: true})
+  says private_projection({label: false})
+  says private_projection({label: nil})
+  says private_projection({})
+  says saved.label
+  says ordered_projection(true)
+  says scalar_parts(3, ['one', 'two'])
+  says quoted_parts({label: 'value'})
+  let text = 'saved-text'
+  says borrowed_string(text)
+  says text
+  says runtime_string({label: 'retained'})
+end

@@ -1,0 +1,55 @@
+# Every public member of stdlib Crypto, printed identically on the three lanes.
+# random_bytes and the AES-GCM nonce are random: only their lengths and round-trip outcomes are printed; scrypt
+# with a fixed salt is deterministic so the derived key prints in full.
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Bytes'
+import 'stdlib:Json'
+import 'stdlib:Result'
+
+program
+  let args = argv()
+  let dir = args[0]
+  says Crypto.sha256_text('abc')
+  says Crypto.sha256_text('')
+  let path = Files.join(dir, 'digest.txt')
+  let written = Files.write_text(path, 'abc')
+  says Json.encode(Crypto.sha256_file(path))
+  says Result.value(Crypto.sha256_file(path)) == Crypto.sha256_text('abc')
+  says Result.ok?(Crypto.sha256_file(Files.join(dir, 'missing.txt')))
+  let random = Crypto.random_bytes(16)
+  says Result.ok?(random)
+  says type(Result.value(random))
+  says Result.value(random).length == 16
+  says Result.ok?(Crypto.random_bytes(0))
+  says Result.code(Crypto.random_bytes(0))
+  says Crypto.constant_time_equal?(Result.value(random), Result.value(Crypto.random_bytes(16)))
+  let salt = Bytes.from_text('fixed-salt-16byt', 'utf8')
+  let key = Crypto.scrypt('correct horse battery staple', salt)
+  says Json.encode(key)
+  says Result.value(key).length
+  let again = Crypto.scrypt('correct horse battery staple', salt)
+  says Crypto.constant_time_equal?(Result.value(key), Result.value(again))
+  let other = Crypto.scrypt('wrong passphrase', salt)
+  says Crypto.constant_time_equal?(Result.value(key), Result.value(other))
+  let plaintext = Bytes.from_text('vault secret', 'utf8')
+  let aad = Bytes.from_text('vault:v1:item-7', 'utf8')
+  let sealed = Crypto.encrypt(Result.value(key), plaintext, aad)
+  says Result.ok?(sealed)
+  says Result.value(sealed).nonce.length
+  says Result.value(sealed).ciphertext.length
+  says Result.value(sealed).tag.length
+  says Crypto.constant_time_equal?(Result.value(sealed).ciphertext, plaintext)
+  let opened = Crypto.decrypt(Result.value(key), Result.value(sealed).nonce, Result.value(sealed).ciphertext, Result.value(sealed).tag, aad)
+  says Result.ok?(opened)
+  says Bytes.decode(Result.value(opened), 'utf8')
+  says Crypto.constant_time_equal?(Result.value(opened), plaintext)
+  let wrong_aad = Crypto.decrypt(Result.value(key), Result.value(sealed).nonce, Result.value(sealed).ciphertext, Result.value(sealed).tag, Bytes.from_text('vault:v1:item-8', 'utf8'))
+  says Json.encode(wrong_aad)
+  let wrong_key = Crypto.decrypt(Result.value(other), Result.value(sealed).nonce, Result.value(sealed).ciphertext, Result.value(sealed).tag, aad)
+  says Result.ok?(wrong_key)
+  says Result.code(wrong_key)
+  says Crypto.constant_time_equal?(plaintext, Bytes.from_text('vault secret', 'utf8'))
+  says Crypto.constant_time_equal?(plaintext, aad)
+  says Crypto.constant_time_equal?(Bytes.from_text('', 'utf8'), Bytes.from_text('', 'utf8'))
+end

@@ -1,0 +1,29 @@
+import "std:Jobs"
+
+fn by_account(message)
+  return message.account
+end
+
+worker account_work(message)
+  return message.value
+end
+
+program
+  let Work = Jobs.define(
+    'Accounts',
+    account_work,
+    count: 2,
+    capacity: 8,
+    result_capacity: 8,
+    partition_by: by_account,
+    partitions: 4
+  )
+  let one = Work.enqueue({account: 'alpha', value: 1})
+  let two = Work.enqueue({account: 'alpha', value: 2})
+  says one.partition == two.partition
+  says Jobs.result(Work, one, 1000).value
+  says Jobs.result(Work, two, 1000).value
+  says Work.status().partition_by
+  let stopped = Work.stop()
+end
+quit

@@ -1,0 +1,904 @@
+# Self-hosted Hey Language Server Protocol (LSP) server over JSON-RPC 2.0 stdio.
+# Backed directly by the real compiler front-end (`hey-selfc-pipeline compile-hir`) and `.heymod` incremental cache (`HeyModuleCache`).
+
+import 'stdlib:Bytes'
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeyHirGraph'
+import 'stdlib:HeyHirTypes'
+import 'stdlib:HeyModuleCache'
+import 'stdlib:Io'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn lsp_help()
+  return <<~HELP
+    hey lsp - Self-hosted Hey Language Server Protocol (JSON-RPC 2.0 stdio)
+
+    Usage:
+      hey lsp [--help]
+
+    Communicates over stdin/stdout using standard Content-Length framed JSON-RPC 2.0.
+    Supports initialize, initialized, shutdown, exit, textDocument/didOpen,
+    textDocument/didChange, textDocument/didClose, textDocument/hover, and
+    textDocument/completion backed by the real Hey compiler front-end and .heymod cache.
+  HELP
+end
+
+private fn lsp_find_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let p = Files.dirname(Files.dirname(exe))
+    if Files.file?(Files.join(p, 'stdlib/Version.hey'))
+      return p
+    end
+  end
+  return Env.cwd()
+end
+
+private fn lsp_find_pipeline(root)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/hey-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  warn 'hey lsp: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+  Process.exit(70)
+  return ''
+end
+
+private fn lsp_hex_val(b)
+  if b >= 48 and b <= 57
+    return b - 48
+  elsif b >= 65 and b <= 70
+    return 10 + (b - 65)
+  elsif b >= 97 and b <= 102
+    return 10 + (b - 97)
+  end
+  return -1
+end
+
+private fn lsp_uri_decode(s)
+  let n = len(s)
+  let out = []
+  let i = 0
+  while i < n
+    let b = Text.byte_at(s, i)
+    if b == 37 and i + 2 < n
+      let hi = lsp_hex_val(Text.byte_at(s, i + 1))
+      let lo = lsp_hex_val(Text.byte_at(s, i + 2))
+      if hi >= 0 and lo >= 0
+        set out = push(out, (hi << 4) | lo)
+        set i = i + 3
+      else
+        set out = push(out, b)
+        set i = i + 1
+      end
+    else
+      set out = push(out, b)
+      set i = i + 1
+    end
+  end
+  return Bytes.decode(Bytes.from_ints(out), 'utf-8')
+end
+
+private fn lsp_uri_to_path(uri)
+  if type(uri) != 'string'
+    return ''
+  end
+  if Text.starts_with?(uri, 'file://')
+    let rest = Text.slice(uri, 7, len(uri) - 7)
+    return lsp_uri_decode(rest)
+  end
+  return uri
+end
+
+private fn lsp_send(out_stream, payload)
+  let body = to_json(payload)
+  let blen = len(Bytes.from_text(body, 'utf-8'))
+  let frame = 'Content-Length: ' + to_s(blen) + "\r\n\r\n" + body
+  let _w = Io.write_all(out_stream, frame)
+  let _f = Io.flush(out_stream)
+  return nil
+end
+
+private fn lsp_send_result(out_stream, id, result)
+  return lsp_send(out_stream, {jsonrpc: '2.0', id: id, result: result})
+end
+
+private fn lsp_send_error(out_stream, id, code, message)
+  return lsp_send(out_stream, {jsonrpc: '2.0', id: id, error: {code: code, message: message}})
+end
+
+private fn lsp_send_notification(out_stream, method, params)
+  return lsp_send(out_stream, {jsonrpc: '2.0', method: method, params: params})
+end
+
+private fn lsp_parse_content_length(line)
+  let colon = find(line, ':')
+  if colon <= 0
+    return -1
+  end
+  let hdr_name = Text.lower(Text.trim(Text.slice(line, 0, colon)))
+  if hdr_name != 'content-length'
+    return -1
+  end
+  let val_str = Text.trim(Text.slice(line, colon + 1, len(line) - colon - 1))
+  if len(val_str) == 0
+    return -1
+  end
+  let acc = 0
+  for i in 0..<len(val_str)
+    let b = Text.byte_at(val_str, i)
+    if b < 48 or b > 57
+      return -1
+    end
+    set acc = acc * 10 + (b - 48)
+  end
+  return acc
+end
+
+private fn lsp_read_message(in_stream)
+  let content_len = -1
+  let saw_header = false
+  let reading_headers = true
+  while reading_headers
+    let rd = Io.read_line(in_stream, 65536)
+    if !rd.ok
+      return {eof: true, ok: false, msg: nil}
+    end
+    let raw_line = Text.strip_suffix(rd.value.data, "\r")
+    if rd.value.eof and len(raw_line) == 0
+      return {eof: true, ok: false, msg: nil}
+    end
+    if len(raw_line) == 0
+      if saw_header
+        set reading_headers = false
+      end
+    else
+      set saw_header = true
+      let cl = lsp_parse_content_length(raw_line)
+      if cl >= 0
+        set content_len = cl
+      end
+    end
+  end
+  if content_len <= 0
+    return {eof: false, ok: false, msg: nil}
+  end
+  let body_rd = Io.read_exact(in_stream, content_len)
+  if !body_rd.ok
+    return {eof: true, ok: false, msg: nil}
+  end
+  let payload = body_rd.value
+  let body_text = ''
+  if type(payload) == 'bytes'
+    set body_text = Bytes.decode(payload, 'utf-8')
+  elsif type(payload) == 'object' and has?(payload, 'data')
+    if type(payload.data) == 'bytes'
+      set body_text = Bytes.decode(payload.data, 'utf-8')
+    else
+      set body_text = to_s(payload.data)
+    end
+  else
+    set body_text = to_s(payload)
+  end
+  let decoded = Json.decode_result(body_text)
+  if !decoded.ok
+    return {eof: false, ok: false, msg: nil}
+  end
+  return {eof: false, ok: true, msg: decoded.value}
+end
+
+private fn lsp_make_diag(line1, col1, severity, code, message)
+  let ln = line1 - 1
+  if ln < 0
+    set ln = 0
+  end
+  let ch = col1 - 1
+  if ch < 0
+    set ch = 0
+  end
+  return {
+    range: {
+      start: {line: ln, character: ch},
+      end: {line: ln, character: ch + 1}
+    },
+    severity: severity,
+    code: code,
+    source: 'hey',
+    message: message
+  }
+end
+
+private fn lsp_parse_int_prefix(s)
+  let n = len(s)
+  let i = 0
+  let acc = 0
+  while i < n
+    let b = Text.byte_at(s, i)
+    if b < 48 or b > 57
+      return {ok: i > 0, value: acc}
+    end
+    set acc = acc * 10 + (b - 48)
+    set i = i + 1
+  end
+  return {ok: i > 0, value: acc}
+end
+
+private fn lsp_parse_stderr_diags(stderr_text)
+  let out = []
+  let lines = Text.lines(stderr_text)
+  for raw_line in lines
+    let line = Text.trim(raw_line)
+    if len(line) > 0
+      let line1 = 1
+      let col1 = 1
+      let msg = line
+      let err_at = find(line, ': error: ')
+      if err_at > 0
+        let prefix = Text.slice(line, 0, err_at)
+        set msg = Text.slice(line, err_at + 9, len(line) - err_at - 9)
+        let parts = Text.split(prefix, ':')
+        if len(parts) >= 3
+          let p_ln = lsp_parse_int_prefix(parts[len(parts) - 2])
+          let p_col = lsp_parse_int_prefix(parts[len(parts) - 1])
+          if p_ln.ok
+            set line1 = p_ln.value
+          end
+          if p_col.ok
+            set col1 = p_col.value
+          end
+        elsif len(parts) >= 2
+          let p_ln2 = lsp_parse_int_prefix(parts[len(parts) - 1])
+          if p_ln2.ok
+            set line1 = p_ln2.value
+          end
+        end
+      else
+        let parse_at = find(line, ': parse error ')
+        if parse_at > 0
+          let prefix2 = Text.slice(line, 0, parse_at)
+          set msg = Text.slice(line, parse_at + 2, len(line) - parse_at - 2)
+          let parts2 = Text.split(prefix2, ':')
+          if len(parts2) >= 3
+            let p_ln3 = lsp_parse_int_prefix(parts2[len(parts2) - 2])
+            let p_col3 = lsp_parse_int_prefix(parts2[len(parts2) - 1])
+            if p_ln3.ok
+              set line1 = p_ln3.value
+            end
+            if p_col3.ok
+              set col1 = p_col3.value
+            end
+          end
+        end
+      end
+      set out = push(out, lsp_make_diag(line1, col1, 1, 'compile_error', msg))
+    end
+  end
+  if len(out) == 0
+    set out = push(out, lsp_make_diag(1, 1, 1, 'compile_error', 'compilation failed'))
+  end
+  return out
+end
+
+private fn lsp_diags_from_records(records, severity, doc_path, staged_path)
+  let out = []
+  for rec in records
+    if type(rec) == 'object' and has?(rec, 'message')
+      let rpath = ''
+      if has?(rec, 'path') and type(rec.path) == 'string'
+        set rpath = rec.path
+      end
+      if len(rpath) == 0 or rpath == doc_path or rpath == staged_path or Files.basename(rpath) == Files.basename(staged_path)
+        let ln = 1
+        if has?(rec, 'line') and type(rec.line) == 'integer'
+          set ln = rec.line
+        end
+        let col = 1
+        if has?(rec, 'column') and type(rec.column) == 'integer'
+          set col = rec.column
+        end
+        let code = 'hey'
+        if has?(rec, 'code') and type(rec.code) == 'string' and len(rec.code) > 0
+          set code = rec.code
+        end
+        set out = push(out, lsp_make_diag(ln, col, severity, code, to_s(rec.message)))
+      end
+    end
+  end
+  return out
+end
+
+private fn lsp_stdlib_root(root)
+  let explicit = Env.default('HEY_STDLIB_PATH', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  return Files.join(root, 'stdlib')
+end
+
+private fn lsp_discover_stdlib_modules(sroot)
+  let out = []
+  if !Files.directory?(sroot)
+    return out
+  end
+  for entry in Files.entries(sroot)
+    if Files.file?(entry) and (Text.ends_with?(entry, '.jyt') or Text.ends_with?(entry, '.hey'))
+      let base = Files.basename(entry)
+      let stem = Text.slice(base, 0, len(base) - 4)
+      if len(stem) > 0 and !Text.starts_with?(stem, 'Hey')
+        let b0 = Text.byte_at(stem, 0)
+        if b0 >= 65 and b0 <= 90
+          set out = push(out, {name: stem, path: entry})
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn lsp_collect_doc_module_exports(hir_mod, prelude_ns)
+  let mods = {}
+  for mname in keys(prelude_ns)
+    set mods = put(mods, mname, prelude_ns[mname])
+  end
+  if hir_mod != nil and has?(hir_mod, 'unit_locators') and type(hir_mod.unit_locators) == 'array'
+    for u in hir_mod.unit_locators
+      if u.unit_id > 0 and has?(u, 'locator') and type(u.locator) == 'string' and Files.file?(u.locator) and !Text.ends_with?(u.locator, 'HeyPrelude.hey')
+        let ukey = u.locator
+        if has?(u, 'key') and type(u.key) == 'string' and len(u.key) > 0
+          set ukey = u.key
+        end
+        let sum = HeyModuleCache.load_or_build_unit_summary(ukey, u.locator, nil, nil, nil)
+        if sum != nil and has?(sum, 'modules') and type(sum.modules) == 'array'
+          let all_exps = {}
+          if has?(sum, 'exports') and type(sum.exports) == 'object'
+            for group_k in ['qualified', 'dotted', 'property', 'unqualified']
+              if has?(sum.exports, group_k) and type(sum.exports[group_k]) == 'array'
+                for sym in sum.exports[group_k]
+                  set all_exps = put(all_exps, sym, true)
+                end
+              end
+            end
+          end
+          let sorted_exps = Collections.sort_strings(keys(all_exps))
+          for mname in sum.modules
+            set mods = put(mods, mname, sorted_exps)
+          end
+        end
+      end
+    end
+  end
+  return mods
+end
+
+private fn lsp_analyze_document(state, uri, text, version)
+  let doc_path = lsp_uri_to_path(uri)
+  let prev_doc = nil
+  if has?(state.docs, uri)
+    set prev_doc = state.docs[uri]
+  end
+  let stage_dir = Files.dirname(doc_path)
+  if !Files.directory?(stage_dir)
+    set stage_dir = state.work_dir
+  end
+  let seq = state.seq + 1
+  let ext = '.hey'
+  if Text.ends_with?(doc_path, '.jytx')
+    set ext = '.jytx'
+  elsif Text.ends_with?(doc_path, '.heyx')
+    set ext = '.heyx'
+  elsif Text.ends_with?(doc_path, '.jyt')
+    set ext = '.jyt'
+  end
+  let staged_src = Files.join(stage_dir, '.hey_lsp_' + to_s(Env.pid()) + '_' + to_s(seq) + ext)
+  let hir_out = Files.join(state.work_dir, 'doc_' + to_s(seq) + '.hir')
+  let wr = Files.write_atomic(staged_src, text)
+  if !wr.ok
+    set staged_src = Files.join(state.work_dir, 'doc_' + to_s(seq) + ext)
+    let _wr2 = Files.write_atomic(staged_src, text)
+  end
+  let penv = {
+    'HEY_ROOT': state.root,
+    'HEY_STDLIB_PATH': state.stdlib_root
+  }
+  let res = Process.run_env_argv(penv, [state.pipeline_bin, 'compile-hir', staged_src, hir_out])
+  let _rm_src = Files.remove_tree(staged_src)
+  if !res.ok
+    let _rm_h0 = Files.remove_tree(hir_out)
+    let err_txt = ''
+    if has?(res, 'stderr') and res.stderr != nil
+      set err_txt = res.stderr + ''
+    end
+    let diags = lsp_parse_stderr_diags(err_txt)
+    let prev_hir = nil
+    let prev_mods = state.prelude_ns
+    if prev_doc != nil
+      set prev_hir = prev_doc.hir
+      set prev_mods = prev_doc.module_exports
+    end
+    let entry = {uri: uri, path: doc_path, text: text, version: version, hir: prev_hir, module_exports: prev_mods}
+    let docs = state.docs
+    let clean = {...state, seq: seq, docs: {}}
+    return {state: {...clean, docs: put(docs, uri, entry)}, diagnostics: diags}
+  end
+  let hir_mod = Json.decode(Files.read_text(hir_out))
+  let _rm_h1 = Files.remove_tree(hir_out)
+  let mod_exports = lsp_collect_doc_module_exports(hir_mod, state.prelude_ns)
+  let ok_diags = []
+  if has?(hir_mod, 'resolution_warnings') and type(hir_mod.resolution_warnings) == 'array'
+    set ok_diags = lsp_diags_from_records(hir_mod.resolution_warnings, 2, doc_path, staged_src)
+  end
+  let ok_entry = {uri: uri, path: doc_path, text: text, version: version, hir: hir_mod, module_exports: mod_exports}
+  let docs2 = state.docs
+  let clean2 = {...state, seq: seq, docs: {}}
+  return {state: {...clean2, docs: put(docs2, uri, ok_entry)}, diagnostics: ok_diags}
+end
+
+private fn lsp_ident_byte?(b)
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95 or b == 63 or b == 33
+end
+
+private fn lsp_line_at(text, line0)
+  let lines = Text.lines(text)
+  if line0 < 0 or line0 >= len(lines)
+    return ''
+  end
+  return lines[line0]
+end
+
+private fn lsp_word_at(line, col0)
+  let n = len(line)
+  if n == 0
+    return ''
+  end
+  let idx = col0
+  if idx >= n
+    set idx = n - 1
+  end
+  if idx > 0 and !lsp_ident_byte?(Text.byte_at(line, idx)) and lsp_ident_byte?(Text.byte_at(line, idx - 1))
+    set idx = idx - 1
+  end
+  if idx < 0 or !lsp_ident_byte?(Text.byte_at(line, idx))
+    return ''
+  end
+  let lo = idx
+  while lo > 0 and lsp_ident_byte?(Text.byte_at(line, lo - 1))
+    set lo = lo - 1
+  end
+  let hi = idx + 1
+  while hi < n and lsp_ident_byte?(Text.byte_at(line, hi))
+    set hi = hi + 1
+  end
+  return Text.slice(line, lo, hi - lo)
+end
+
+private fn lsp_fn_signature(hir, fn_rec, name)
+  let params = []
+  if has?(fn_rec, 'parameter_forms') and type(fn_rec.parameter_forms) == 'array'
+    for pf in fn_rec.parameter_forms
+      if type(pf) == 'object' and has?(pf, 'label')
+        set params = push(params, to_s(pf.label))
+      end
+    end
+  end
+  let ret_type = fn_rec.result_type
+  if ret_type == HeyHirTypes.TY_VALUE() and has?(hir, 'specialized_functions') and type(hir.specialized_functions) == 'array'
+    for sf in hir.specialized_functions
+      if type(sf) == 'object' and has?(sf, 'target') and sf.target.unit_id == fn_rec.target.unit_id and sf.target.function_id == fn_rec.target.function_id and has?(sf, 'result_type') and sf.result_type != HeyHirTypes.TY_VALUE()
+        set ret_type = sf.result_type
+      end
+    end
+  end
+  return 'fn ' + name + '(' + Text.join(params, ', ') + ') -> ' + HeyHirTypes.type_name(ret_type)
+end
+
+private fn lsp_hir_fn_name(hir, fn_rec)
+  let u = fn_rec.target.unit_id
+  let fid = fn_rec.target.function_id
+  if has?(hir, 'target_names') and u >= 0 and u < len(hir.target_names) and type(hir.target_names[u]) == 'array' and fid >= 0 and fid < len(hir.target_names[u])
+    let nm = hir.target_names[u][fid]
+    if type(nm) == 'string' and len(nm) > 0
+      return nm
+    end
+  end
+  return ''
+end
+
+private fn lsp_span_contains?(span, line1, col1)
+  if span == nil or type(span) != 'object'
+    return false
+  end
+  if span.unit_id != 0
+    return false
+  end
+  if line1 < span.start_line or line1 > span.end_line
+    return false
+  end
+  if line1 == span.start_line and col1 < span.start_column
+    return false
+  end
+  if line1 == span.end_line and col1 > span.end_column
+    return false
+  end
+  return true
+end
+
+private fn lsp_span_width(span)
+  return (span.end_line - span.start_line) * 10000 + (span.end_column - span.start_column)
+end
+
+private fn lsp_find_binding_by_id(hir, unit_id, decl_id)
+  for b in hir.bindings
+    if b.id.unit_id == unit_id and b.id.declaration_id == decl_id
+      return b
+    end
+  end
+  return nil
+end
+
+private fn lsp_hover_markdown(text)
+  return {contents: {kind: 'markdown', value: "```hey\n" + text + "\n```"}}
+end
+
+private fn lsp_handle_hover(state, params)
+  if type(params) != 'object' or !has?(params, 'textDocument') or !has?(params, 'position')
+    return nil
+  end
+  let uri = params.textDocument.uri
+  if !has?(state.docs, uri)
+    return nil
+  end
+  let doc = state.docs[uri]
+  let hir = doc.hir
+  if hir == nil
+    return nil
+  end
+  let line0 = params.position.line
+  let col0 = params.position.character
+  let line1 = line0 + 1
+  let col1 = col0 + 1
+  let line_text = lsp_line_at(doc.text, line0)
+  let word = lsp_word_at(line_text, col0)
+  if len(word) > 0
+    for fn_rec in hir.functions
+      if fn_rec.target.unit_id == 0
+        let fn_name = lsp_hir_fn_name(hir, fn_rec)
+        if fn_name == word
+          return lsp_hover_markdown(lsp_fn_signature(hir, fn_rec, fn_name))
+        end
+      end
+    end
+  end
+  let best_node = nil
+  let best_width = 999999999
+  for node in hir.nodes
+    if has?(node, 'header') and has?(node.header, 'span') and lsp_span_contains?(node.header.span, line1, col1)
+      let w = lsp_span_width(node.header.span)
+      if w < best_width
+        set best_width = w
+        set best_node = node
+      end
+    end
+  end
+  if best_node != nil
+    let nk = HeyHirGraph.kind_id(best_node)
+    if nk == HeyHirGraph.NK_HIR_BINDING_READ() and has?(best_node, 'binding')
+      let b = lsp_find_binding_by_id(hir, best_node.binding.unit_id, best_node.binding.declaration_id)
+      if b != nil
+        let btype = HeyHirTypes.type_name(best_node.header.semantic_type)
+        if btype == 'Value' and b.semantic_type != HeyHirTypes.TY_VALUE()
+          set btype = HeyHirTypes.type_name(b.semantic_type)
+        end
+        return lsp_hover_markdown('let ' + b.label + ' : ' + btype)
+      end
+    end
+    let ntype = HeyHirTypes.type_name(best_node.header.semantic_type)
+    if len(word) > 0
+      return lsp_hover_markdown(word + ' : ' + ntype)
+    end
+    return lsp_hover_markdown(':type ' + ntype)
+  end
+  if len(word) > 0
+    for b in hir.bindings
+      if b.id.unit_id == 0 and b.label == word
+        let bt = HeyHirTypes.type_name(b.semantic_type)
+        if b.semantic_type == HeyHirTypes.TY_CALLABLE()
+          for fn_rec2 in hir.functions
+            if fn_rec2.target.unit_id == 0 and lsp_hir_fn_name(hir, fn_rec2) == word
+              return lsp_hover_markdown(lsp_fn_signature(hir, fn_rec2, word))
+            end
+          end
+        end
+        return lsp_hover_markdown('let ' + b.label + ' : ' + bt)
+      end
+    end
+    if has?(doc.module_exports, word)
+      return lsp_hover_markdown('module ' + word + ' (' + to_s(len(doc.module_exports[word])) + ' exports)')
+    end
+  end
+  return nil
+end
+
+private fn lsp_completion_context(line, col0)
+  let lim = col0
+  if lim > len(line)
+    set lim = len(line)
+  end
+  if lim < 0
+    set lim = 0
+  end
+  let p_start = lim
+  while p_start > 0 and lsp_ident_byte?(Text.byte_at(line, p_start - 1))
+    set p_start = p_start - 1
+  end
+  let prefix = Text.slice(line, p_start, lim - p_start)
+  let dot_mod = ''
+  if p_start > 0 and Text.byte_at(line, p_start - 1) == 46
+    let m_end = p_start - 1
+    let m_start = m_end
+    while m_start > 0 and lsp_ident_byte?(Text.byte_at(line, m_start - 1))
+      set m_start = m_start - 1
+    end
+    set dot_mod = Text.slice(line, m_start, m_end - m_start)
+  end
+  return {prefix: prefix, dot_mod: dot_mod}
+end
+
+private fn lsp_push_comp(items, seen, label, kind, detail, prefix)
+  if len(label) == 0 or has?(seen, label)
+    return {items: items, seen: seen}
+  end
+  if len(prefix) > 0 and !Text.starts_with?(label, prefix)
+    return {items: items, seen: seen}
+  end
+  return {items: push(items, {label: label, kind: kind, detail: detail}), seen: put(seen, label, true)}
+end
+
+private fn lsp_lookup_module_members(state, doc, mod_name)
+  if doc != nil and has?(doc.module_exports, mod_name)
+    return doc.module_exports[mod_name]
+  end
+  let cand_path = Files.join(state.stdlib_root, mod_name + '.hey')
+  if Files.file?(cand_path)
+    let sum = HeyModuleCache.load_or_build_unit_summary('stdlib:' + mod_name + '.hey', cand_path, nil, nil, nil)
+    if sum != nil and has?(sum, 'exports') and type(sum.exports) == 'object'
+      let all_m = {}
+      for gk in ['qualified', 'dotted', 'property', 'unqualified']
+        if has?(sum.exports, gk) and type(sum.exports[gk]) == 'array'
+          for sym in sum.exports[gk]
+            set all_m = put(all_m, sym, true)
+          end
+        end
+      end
+      return Collections.sort_strings(keys(all_m))
+    end
+  end
+  return []
+end
+
+private fn lsp_handle_completion(state, params)
+  if type(params) != 'object' or !has?(params, 'textDocument') or !has?(params, 'position')
+    return {isIncomplete: false, items: []}
+  end
+  let uri = params.textDocument.uri
+  let doc = nil
+  if has?(state.docs, uri)
+    set doc = state.docs[uri]
+  end
+  let line = ''
+  if doc != nil
+    set line = lsp_line_at(doc.text, params.position.line)
+  end
+  let ctx = lsp_completion_context(line, params.position.character)
+  let acc = {items: [], seen: {}}
+  if len(ctx.dot_mod) > 0
+    let members = lsp_lookup_module_members(state, doc, ctx.dot_mod)
+    for m in members
+      set acc = lsp_push_comp(acc.items, acc.seen, m, 3, ctx.dot_mod + '.' + m, ctx.prefix)
+    end
+    return {isIncomplete: false, items: acc.items}
+  end
+  if doc != nil and doc.hir != nil
+    for fn_rec in doc.hir.functions
+      if fn_rec.target.unit_id == 0
+        let fn_name = lsp_hir_fn_name(doc.hir, fn_rec)
+        if len(fn_name) > 0
+          set acc = lsp_push_comp(acc.items, acc.seen, fn_name, 3, lsp_fn_signature(doc.hir, fn_rec, fn_name), ctx.prefix)
+        end
+      end
+    end
+    for b in doc.hir.bindings
+      if b.id.unit_id == 0 and len(b.label) > 0 and b.label != '_'
+        set acc = lsp_push_comp(acc.items, acc.seen, b.label, 6, HeyHirTypes.type_name(b.semantic_type), ctx.prefix)
+      end
+    end
+    for mname in Collections.sort_strings(keys(doc.module_exports))
+      set acc = lsp_push_comp(acc.items, acc.seen, mname, 9, 'module ' + mname, ctx.prefix)
+    end
+  end
+  for sm in state.stdlib_modules
+    set acc = lsp_push_comp(acc.items, acc.seen, sm.name, 9, 'stdlib:' + sm.name, ctx.prefix)
+  end
+  let kws = ['fn', 'private', 'let', 'set', 'if', 'elsif', 'else', 'while', 'until', 'for', 'in', 'return', 'end', 'import', 'module', 'actor', 'worker', 'spawn', 'send', 'stop', 'join', 'program', 'says', 'print', 'warn', 'true', 'false', 'nil', 'and', 'or']
+  for kw in kws
+    set acc = lsp_push_comp(acc.items, acc.seen, kw, 14, 'keyword', ctx.prefix)
+  end
+  return {isIncomplete: false, items: acc.items}
+end
+
+private fn lsp_dispatch(state, out_stream, msg)
+  if type(msg) != 'object' or !has?(msg, 'method') or type(msg.method) != 'string'
+    return {state: state, running: true, exit_code: 0}
+  end
+  let method = msg.method
+  let has_id = has?(msg, 'id')
+  let id = nil
+  if has_id
+    set id = msg.id
+  end
+  let params = nil
+  if has?(msg, 'params')
+    set params = msg.params
+  end
+  if method == 'initialize'
+    let res = {
+      capabilities: {
+        textDocumentSync: 1,
+        hoverProvider: true,
+        completionProvider: {
+          triggerCharacters: ['.']
+        }
+      },
+      serverInfo: {
+        name: 'hey-lsp',
+        version: Version.current()
+      }
+    }
+    lsp_send_result(out_stream, id, res)
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'initialized'
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'shutdown'
+    lsp_send_result(out_stream, id, nil)
+    return {state: {...state, shutdown_seen: true}, running: true, exit_code: 0}
+  elsif method == 'exit'
+    let code = 1
+    if state.shutdown_seen
+      set code = 0
+    end
+    return {state: state, running: false, exit_code: code}
+  elsif method == 'textDocument/didOpen'
+    if type(params) == 'object' and has?(params, 'textDocument')
+      let td = params.textDocument
+      let ver = 0
+      if has?(td, 'version') and type(td.version) == 'integer'
+        set ver = td.version
+      end
+      let analyzed = lsp_analyze_document(state, td.uri, td.text, ver)
+      lsp_send_notification(out_stream, 'textDocument/publishDiagnostics', {uri: td.uri, diagnostics: analyzed.diagnostics})
+      return {state: analyzed.state, running: true, exit_code: 0}
+    end
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'textDocument/didChange'
+    if type(params) == 'object' and has?(params, 'textDocument') and has?(params, 'contentChanges') and type(params.contentChanges) == 'array' and len(params.contentChanges) > 0
+      let td2 = params.textDocument
+      let last_change = params.contentChanges[len(params.contentChanges) - 1]
+      if type(last_change) == 'object' and has?(last_change, 'text')
+        let ver2 = 0
+        if has?(td2, 'version') and type(td2.version) == 'integer'
+          set ver2 = td2.version
+        end
+        let analyzed2 = lsp_analyze_document(state, td2.uri, last_change.text, ver2)
+        lsp_send_notification(out_stream, 'textDocument/publishDiagnostics', {uri: td2.uri, diagnostics: analyzed2.diagnostics})
+        return {state: analyzed2.state, running: true, exit_code: 0}
+      end
+    end
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'textDocument/didClose'
+    if type(params) == 'object' and has?(params, 'textDocument') and has?(params.textDocument, 'uri')
+      let close_uri = params.textDocument.uri
+      lsp_send_notification(out_stream, 'textDocument/publishDiagnostics', {uri: close_uri, diagnostics: []})
+      let docs = state.docs
+      let clean = {...state, docs: {}}
+      return {state: {...clean, docs: del(docs, close_uri)}, running: true, exit_code: 0}
+    end
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'textDocument/hover'
+    let hres = lsp_handle_hover(state, params)
+    lsp_send_result(out_stream, id, hres)
+    return {state: state, running: true, exit_code: 0}
+  elsif method == 'textDocument/completion'
+    let cres = lsp_handle_completion(state, params)
+    lsp_send_result(out_stream, id, cres)
+    return {state: state, running: true, exit_code: 0}
+  elsif Text.starts_with?(method, '$/')
+    return {state: state, running: true, exit_code: 0}
+  end
+  if has_id
+    lsp_send_error(out_stream, id, -32601, 'Method not found: ' + method)
+  end
+  return {state: state, running: true, exit_code: 0}
+end
+
+private fn lsp_preload_prelude_ns(sroot)
+  let out = {}
+  let ppath = Files.join(sroot, 'runtime_bindings/HeyPrelude.hey')
+  if !Files.file?(ppath)
+    return out
+  end
+  let bundle = HeyModuleCache.load_or_build_prelude_bundle(ppath, sroot)
+  if bundle == nil
+    return out
+  end
+  let pns = HeyModuleCache.prelude_namespaces(bundle)
+  for mname in keys(pns.members)
+    set out = put(out, mname, Collections.sort_strings(keys(pns.members[mname])))
+  end
+  return out
+end
+
+program
+  let args = Cli.args()
+  for a in args
+    if a == '--help' or a == '-h' or a == 'help'
+      print lsp_help()
+      return
+    end
+  end
+  let root = lsp_find_root()
+  let sroot = lsp_stdlib_root(root)
+  let pipe_bin = lsp_find_pipeline(root)
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-lsp')
+  if !td.ok
+    warn 'hey lsp: failed creating temp dir: ' + td.error
+    Process.exit(70)
+  end
+  let work_dir = td.value
+  let in_stream = stdin()
+  let out_stream = stdout()
+  let state = {
+    root: root,
+    stdlib_root: sroot,
+    pipeline_bin: pipe_bin,
+    work_dir: work_dir,
+    seq: 0,
+    docs: {},
+    prelude_ns: lsp_preload_prelude_ns(sroot),
+    stdlib_modules: lsp_discover_stdlib_modules(sroot),
+    shutdown_seen: false
+  }
+  let running = true
+  let exit_code = 0
+  while running
+    let rd = lsp_read_message(in_stream)
+    if rd.eof
+      set running = false
+      if !state.shutdown_seen
+        set exit_code = 1
+      end
+    elsif rd.ok and rd.msg != nil
+      let step = lsp_dispatch(state, out_stream, rd.msg)
+      set state = step.state
+      set running = step.running
+      set exit_code = step.exit_code
+    end
+  end
+  let _rm = Files.remove_tree(work_dir)
+  Process.exit(exit_code)
+end

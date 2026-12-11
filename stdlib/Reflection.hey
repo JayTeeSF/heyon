@@ -1,0 +1,58 @@
+# Compile-time module and callable metadata queries without runtime source parsing.
+
+import 'Json.hey'
+
+private extern fn reflection_modules_json() = hey_llvm_reflection_modules_json_value() -> boxed
+
+private fn reflection_lookup_module(name)
+  if type(name) != 'string' or name == ''
+    return nil
+  end
+  let raw = reflection_modules_json()
+  if type(raw) != 'string' or raw == ''
+    return nil
+  end
+  let decoded = Json.decode_result(raw)
+  if !decoded.ok or type(decoded.value) != 'object'
+    return nil
+  end
+  if !has?(decoded.value, name)
+    return nil
+  end
+  return decoded.value[name]
+end
+
+
+private extern fn reflection_arity_ext(arg1) = hey_llvm_reflection_arity_value(boxed) -> boxed
+private extern fn reflection_function_ext(arg1) = hey_llvm_reflection_function_value(boxed) -> boxed
+private extern fn reflection_function_name_ext(arg1) = hey_llvm_reflection_function_name_value(boxed) -> boxed
+private extern fn reflection_source_ext(arg1) = hey_llvm_reflection_source_value(boxed) -> boxed
+private extern fn reflection_source_location_ext(arg1) = hey_llvm_reflection_source_location_value(boxed) -> boxed
+
+module Reflection
+  exposes function, module forms: [:qualified]
+  exposes arity, source, source_location, function_name forms: [:qualified, :dotted]
+  fn function(callable)
+    return reflection_function_ext(callable)
+  end
+
+  fn module(name)
+    return reflection_lookup_module(name)
+  end
+
+  fn arity(callable)
+    return reflection_arity_ext(callable)
+  end
+
+  fn source(callable)
+    return reflection_source_ext(callable)
+  end
+
+  fn source_location(callable)
+    return reflection_source_location_ext(callable)
+  end
+
+  fn function_name(callable)
+    return reflection_function_name_ext(callable)
+  end
+end

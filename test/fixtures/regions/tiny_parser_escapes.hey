@@ -1,0 +1,44 @@
+import 'stdlib:Text'
+# Escaping twin of tiny_parser: the parsed trees are returned out of the loop in a list and evaluated later.
+fn parse_number(text, at)
+  let value = 0
+  let i = at
+  while i < len(text) and find('0123456789', slice(text, i, 1)) >= 0
+    set value = value * 10 + Text.parse_int(slice(text, i, 1))
+    set i = i + 1
+  end
+  return {node: {kind: 'number', text: slice(text, at, i - at), value: value, left: nil, right: nil}, next: i}
+end
+
+fn parse_sum(text, at)
+  let left = parse_number(text, at)
+  let node = left.node
+  let i = left.next
+  while i < len(text) and slice(text, i, 1) == '+'
+    let right = parse_number(text, i + 1)
+    set node = {kind: 'plus', text: '+', value: 0, left: node, right: right.node}
+    set i = right.next
+  end
+  return {node: node, next: i}
+end
+
+fn evaluate(node)
+  if node.kind == 'number'
+    return node.value
+  end
+  return evaluate(node.left) + evaluate(node.right)
+end
+
+program
+  let trees = []
+  let i = 0
+  while i < 50
+    set trees = push(trees, parse_sum('' + i + '+4+' + (i % 5), 0).node)
+    set i = i + 1
+  end
+  let total = 0
+  for tree in trees
+    set total = total + evaluate(tree)
+  end
+  says total
+end

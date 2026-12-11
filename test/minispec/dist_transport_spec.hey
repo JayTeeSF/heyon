@@ -1,0 +1,80 @@
+# Coverage for DistTransport: framing round-trip + stats, wire-level
+# backpressure, heartbeat accounting, and bounded reconnect failure. Single
+# process, sequential writes/reads over a real localhost TCP pair.
+spec 'distributed transport'
+  expect stdout "framing: 5 passed, 0 failed\nbackpressure + heartbeat: 3 passed, 0 failed\nhandshake compatibility: 4 passed, 0 failed\nreconnect: 1 passed, 0 failed\n"
+end
+
+import 'stdlib:Minispec'
+import 'stdlib:DistTransport'
+import 'stdlib:Codec'
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+program
+  let node = {name: 'T', host: '127.0.0.1', port: 0, incarnation: 'inc-t'}
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let listener = lr['value']['listener']
+  let addr = lr['value']['local_address']
+  let cs = Net.connect(addr['host'], addr['port'], {})
+  let client = cs['value']
+  let ss = Net.accept(listener, 1000)
+  let server = ss['value']['connection']
+
+  let cpeer = DistTransport.wrap(client, node, 1024)
+  let speer = DistTransport.wrap(server, node, 1024)
+
+  let s1 = Minispec.suite('framing')
+  let enc = Codec.encode({op: 'ping', seq: 1})
+  let f = DistTransport.frame(DistTransport.ft_data(), 7, Result.value(enc))
+  let sr = DistTransport.send_frame(cpeer, f)
+  set cpeer = Result.value(sr)
+  set s1 = Minispec.to_be_ok(s1, 'send_frame ok', sr)
+  set s1 = Minispec.to_equal(s1, 'frames_sent counter', cpeer.stats.frames_sent, 1)
+
+  let rr = DistTransport.recv_frame(speer)
+  set s1 = Minispec.to_be_ok(s1, 'recv_frame ok', rr)
+  let rv = Result.value(rr)
+  set speer = rv.peer
+  set s1 = Minispec.to_equal(s1, 'channel preserved', rv.frame.channel, 7)
+  let dec = Codec.decode(rv.frame.payload, Codec.default_limits())
+  set s1 = Minispec.to_equal(s1, 'payload round-trips', Result.value(dec), {op: 'ping', seq: 1})
+  Minispec.report(s1)
+
+  let s2 = Minispec.suite('backpressure + heartbeat')
+  # admit under a full (cap 0) queue -> overloaded, and a counter bumps.
+  let full = DistTransport.wrap(client, node, 0)
+  let adm = DistTransport.admit(full)
+  set s2 = Minispec.to_be_error(s2, 'admit overloaded at cap 0', adm)
+  set s2 = Minispec.to_equal(s2, 'admit ok under cap', Result.ok?(DistTransport.admit(cpeer)), true)
+  # heartbeat send bumps heartbeats_sent.
+  let hb = DistTransport.send_heartbeat(cpeer)
+  set cpeer = Result.value(hb)
+  set s2 = Minispec.to_equal(s2, 'heartbeats_sent counter', cpeer.stats.heartbeats_sent, 1)
+  Minispec.report(s2)
+
+  # Handshake compatibility gate (D9): accept a matching peer, reject version /
+  # app / build mismatches EXPLICITLY.
+  let s4 = Minispec.suite('handshake compatibility')
+  let me = {app: 'demo', build: 'v0'}
+  let good = {protocol_version: DistTransport.protocol_version(), capabilities: 1, app: 'demo', build: 'v0'}
+  set s4 = Minispec.to_be_ok(s4, 'matching peer accepted', DistTransport.check_hello(good, me))
+  let bad_ver = {protocol_version: 99, capabilities: 1, app: 'demo', build: 'v0'}
+  set s4 = Minispec.to_equal(s4, 'version mismatch rejected', Result.code(DistTransport.check_hello(bad_ver, me)), 'incompatible_version')
+  let bad_app = {protocol_version: DistTransport.protocol_version(), capabilities: 1, app: 'other', build: 'v0'}
+  set s4 = Minispec.to_equal(s4, 'app mismatch rejected', Result.code(DistTransport.check_hello(bad_app, me)), 'incompatible_app')
+  let bad_build = {protocol_version: DistTransport.protocol_version(), capabilities: 1, app: 'demo', build: 'v9'}
+  set s4 = Minispec.to_equal(s4, 'build mismatch rejected', Result.code(DistTransport.check_hello(bad_build, me)), 'incompatible_build')
+  Minispec.report(s4)
+
+  DistTransport.close(cpeer)
+  DistTransport.close(speer)
+  Io.close(listener)
+
+  let s3 = Minispec.suite('reconnect')
+  # Reconnect to a port with nothing listening -> bounded failure (no hang).
+  let rc = DistTransport.reconnect('127.0.0.1', addr['port'], node, {app: 'x', build: 'v0'}, 8, 2, 10)
+  set s3 = Minispec.to_equal(s3, 'reconnect exhausts attempts', Result.code(rc), 'reconnect_failed')
+  Minispec.report(s3)
+end

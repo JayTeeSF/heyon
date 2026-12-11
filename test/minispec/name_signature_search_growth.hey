@@ -1,0 +1,81 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+# Hand-built syntax passes the same occurrence admission as parsed syntax.
+fn admitted_syntax_tree(tree, unit_id)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  if !sealed.ok
+    fail 'hand-built syntax was not admitted: ' + sealed.code
+  end
+  return sealed.node
+end
+
+# Each function calls the same top-level function. This forces the resolver's
+# bound-call signature lookup once per caller while the signature table grows
+# with the caller population.
+fn signature_search_span(line)
+  return {file_id: 0, line: line, column: 1, end_line: line, end_column: 24}
+end
+
+fn signature_search_tree(n)
+  let forms = []
+  let i = 0
+  while i < n
+    let span = signature_search_span(i + 1)
+    let callee = HeyFinalSyntaxNodes.make_name_expr(span, 'f0')
+    let call = HeyFinalSyntaxNodes.make_call_expr(span, callee, [])
+    let ret = HeyFinalSyntaxNodes.make_return_stmt(span, call)
+    set forms = push(forms, HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'f' + i, [], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'f' + i, nil)))
+    set i = i + 1
+  end
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(signature_search_span(1), forms, [], n * 12), 0)
+end
+
+fn signature_search_entries(n)
+  let result = HeyNames.collect_program([signature_search_tree(n)])
+  let unit = result.units[0]
+  if !result.complete or len(result.resolved_calls) != n
+    fail 'signature search fixture lost a bound call at n=' + n
+  end
+  if !has?(unit, 'signature_entries_examined')
+    fail 'resolver does not publish signature_entries_examined'
+  end
+  says 'name_signature_search_growth n=' + n + ' entries=' + unit.signature_entries_examined + ' signatures=' + len(result.signatures)
+  return unit.signature_entries_examined
+end
+
+fn signature_duplicate_caller_tree()
+  let span = signature_search_span(1)
+  let callee = HeyFinalSyntaxNodes.make_name_expr(span, 'shared')
+  let call = HeyFinalSyntaxNodes.make_call_expr(span, callee, [])
+  let ret = HeyFinalSyntaxNodes.make_return_stmt(span, call)
+  let caller = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'caller', [], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'caller', nil))
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(span, [caller], [], 32), 0)
+end
+
+fn signature_duplicate_provider_tree(unit_id)
+  let span = signature_search_span(1)
+  let provider = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'shared', [], [], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'shared', nil))
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(span, [provider], [], 32), unit_id)
+end
+
+program
+  let s = Minispec.suite('signature search work scales with calls, not calls times signatures')
+  let small = signature_search_entries(64)
+  let double = signature_search_entries(128)
+  let quadruple = signature_search_entries(256)
+  set s = Minispec.to_equal(s, 'doubling stays sub-quadratic', double <= small * 3, true)
+  set s = Minispec.to_equal(s, 'quadrupling stays sub-quadratic', quadruple <= small * 9, true)
+
+  # Global bare lookup is ordered and last-match-wins. An index must preserve
+  # the previous result when identical spellings are defined in multiple units.
+  let duplicate = HeyNames.collect_program([
+    signature_duplicate_caller_tree(),
+    signature_duplicate_provider_tree(1),
+    signature_duplicate_provider_tree(2)
+  ])
+  set s = Minispec.to_equal(s, 'duplicate signatures keep one resolved call', len(duplicate.resolved_calls), 1)
+  set s = Minispec.to_equal(s, 'duplicate global lookup stays last-wins', duplicate.resolved_calls[0].target_unit, 2)
+  Minispec.finish(s)
+end

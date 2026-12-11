@@ -1,0 +1,114 @@
+# Lightweight source-spanned error records; Hey stays fail-fast for programmer bugs and pays no exception cost on the happy path.
+
+import 'stdlib:Result'
+
+module Errors
+  exposes source, format, with_context, result forms: [:qualified, :dotted]
+  fn source(file, line, column, message)
+    return {kind: 'source_error', file: file, line: line, column: column, message: message}
+  end
+
+  fn format(error)
+    return error.file + ':' + error.line + ':' + error.column + ': ' + error.message
+  end
+
+  fn with_context(error, context)
+    return Errors.source(error.file, error.line, error.column, context + ': ' + error.message)
+  end
+
+  fn result(error)
+    return Result.with_fields(Result.error_with('source_error', Errors.format(error)), {source: error})
+  end
+end
+
+module Errors
+  exposes from_result, annotate_result forms: [:qualified, :dotted]
+  fn from_result(result_value, file, line, column)
+    if result_value.ok
+      return nil
+    end
+    return Errors.source(file, line, column, result_value.error)
+  end
+
+  fn annotate_result(result_value, file, line, column)
+    if result_value.ok
+      return result_value
+    end
+    let source_error = Errors.from_result(result_value, file, line, column)
+    return {...result_value, error: Errors.format(source_error), source: source_error}
+  end
+end
+
+module Errors
+  exposes validation, validation_message, validation_result, note forms: [:qualified, :dotted]
+  fn validation(field, message)
+    return {kind: 'validation_error', field: field, message: message}
+  end
+
+  fn validation_message(error)
+    return error.field + ': ' + error.message
+  end
+
+  fn validation_result(errors)
+    if len(errors) == 0
+      return Result.ok(true)
+    end
+    let messages = []
+    for error in errors
+      set messages = push(messages, Errors.validation_message(error))
+    end
+    return Result.error_value('validation_failed', join(messages, '; '), errors)
+  end
+
+  fn note(error, note)
+    if has?(error, 'notes')
+      let notes = error.notes
+      let clean = {...error, notes: []}
+      return {...clean, notes: push(notes, note)}
+    end
+    return {...error, notes: [note]}
+  end
+end
+
+module Errors
+  exposes combine_results, source_result, field_messages forms: [:qualified, :dotted]
+  fn combine_results(results)
+    let values = []
+    let failures = []
+    for item in results
+      if item.ok
+        set values = push(values, item.value)
+      else
+        set failures = push(failures, Errors.validation(item.code, item.error))
+      end
+    end
+    if len(failures) == 0
+      return Result.ok(values)
+    end
+    return Errors.validation_result(failures)
+  end
+
+  fn source_result(file, line, column, code, message)
+    let source_error = Errors.source(file, line, column, message)
+    return Result.with_fields(Result.error_with(code, Errors.format(source_error)), {source: source_error})
+  end
+
+  fn field_messages(validation_errors)
+    let out = {}
+    for error in validation_errors
+      set out = put(out, error.field, error.message)
+    end
+    return out
+  end
+end
+
+module Errors
+  exposes diagnostic, raise forms: [:qualified, :dotted]
+  fn diagnostic(level, file, line, column, message)
+    return {kind: 'diagnostic', level: level, message: message, span: {kind: 'source_span', file: file, start_line: line, start_column: column, end_line: line, end_column: column}}
+  end
+
+  fn raise(diagnostic)
+    return Debug.crash(diagnostic)
+  end
+end

@@ -1,0 +1,26 @@
+fn changed_index(value)
+  set value = put(value, 0, {v: 99})
+  return 0
+end
+fn failed_index(message)
+  fail 'typed receiver index failed'
+end
+fn fresh(message)
+  return [{v: message}]
+end
+actor Faulty()
+  receive message
+  let original = fresh(message)
+  let alias = original
+  log 'build/typed_receiver_unused.log', [original[changed_index(original)], alias[failed_index(message)]]
+end
+program
+  let count = 0
+  while count < 32
+    let child = spawn Faulty
+    send child, 'message'
+    join child
+    set count = count + 1
+  end
+  says count
+end

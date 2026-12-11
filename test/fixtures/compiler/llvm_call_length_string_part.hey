@@ -1,0 +1,41 @@
+# `<call>.length` as a string part: every expected value here is fixed and version-independent so the fixture can be byte-pinned across lanes.
+
+fn three_things()
+  return [1, 2, 3]
+end
+
+fn empty_list()
+  return []
+end
+
+fn nested_lists()
+  return [[1, 2], [3], []]
+end
+
+fn record_with_length_key()
+  return {length: 'not-a-count', other: 1}
+end
+
+program
+  # The failing shape: a user call in a str-concat operand.
+  says 'n=' + three_things().length
+
+  # The empty case, so a zero cannot be confused with a refusal.
+  says 'empty=' + empty_list().length
+
+  # A nested receiver: the outer length is 3, not the flattened element count.
+  says 'nested=' + nested_lists().length
+
+  # Semantic pin: present record key "length" wins over the receiver length property.
+  says 'record=' + record_with_length_key().length
+
+  # All four spellings on both receiver kinds: length/len/size/count are one property and must not drift apart.
+  let xs = [1, 2, 3]
+  says 'local_length=' + xs.length
+  says 'local_len=' + xs.len
+  says 'local_size=' + xs.size
+  says 'local_count=' + xs.count
+  says 'call_len=' + three_things().len
+  says 'call_size=' + three_things().size
+  says 'call_count=' + three_things().count
+end

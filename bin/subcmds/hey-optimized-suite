@@ -1,0 +1,134 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+OUT="$ROOT/build/optimized-suite"
+HOT_STEPS=5000
+HOT_REPEAT=1
+RING_NODES=20
+RING_HOPS=1000
+C10K_CLIENTS=1000
+WORKERS="${HEY_WORKERS:-8}"
+QUIET=0
+usage() {
+  cat <<'HELP'
+Build and run the optimized Hey benchmark suite.
+
+Usage:
+  bin/subcmds/hey-optimized-suite
+  bin/subcmds/hey-optimized-suite --out DIR
+  bin/subcmds/hey-optimized-suite --hot-steps N --hot-repeat N
+  bin/subcmds/hey-optimized-suite --ring-nodes N --ring-hops N
+  bin/subcmds/hey-optimized-suite --c10k-clients N
+  bin/subcmds/hey-optimized-suite --workers N
+  bin/subcmds/hey-optimized-suite --quiet
+
+This wraps:
+  hey --all                                     correctness/spec suite
+  hey-benchmark-examples --examples-only --native  optimized examples
+  hey-benchmark-examples --hot-only                optimizer hot loops
+  hey-workload-benchmarks --optimized-only         ring/c10k native workloads
+HELP
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h|help) usage; exit 0 ;;
+    --out) shift; OUT="${1:?missing output dir}" ;;
+    --hot-steps) shift; HOT_STEPS="${1:?missing hot steps}" ;;
+    --hot-repeat) shift; HOT_REPEAT="${1:?missing hot repeat}" ;;
+    --ring-nodes) shift; RING_NODES="${1:?missing ring nodes}" ;;
+    --ring-hops) shift; RING_HOPS="${1:?missing ring hops}" ;;
+    --c10k-clients) shift; C10K_CLIENTS="${1:?missing c10k clients}" ;;
+    --workers) shift; WORKERS="${1:?missing workers}" ;;
+    --quiet) QUIET=1 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+for n in "$HOT_STEPS" "$HOT_REPEAT" "$RING_NODES" "$RING_HOPS" "$C10K_CLIENTS" "$WORKERS"; do
+  case "$n" in ''|*[!0-9]*) echo "numeric options must be positive integers" >&2; exit 2 ;; 0) echo "numeric options must be > 0" >&2; exit 2 ;; esac
+done
+mkdir -p "$OUT"
+log() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
+quiet_arg=""
+[ "$QUIET" -eq 1 ] && quiet_arg="--quiet"
+log "== correctness/spec suite =="
+"$ROOT/bin/hey" --all >"$OUT/interp-all.out" 2>"$OUT/interp-all.err"
+log "wrote $OUT/interp-all.out"
+log "== optimized examples =="
+"$ROOT/bin/subcmds/hey-benchmark-examples" --examples-only --native --out "$OUT/examples" $quiet_arg
+log "== optimizer hot loops =="
+"$ROOT/bin/subcmds/hey-benchmark-examples" --hot-only --hot-steps "$HOT_STEPS" --hot-repeat "$HOT_REPEAT" --out "$OUT/hot" $quiet_arg
+log "== optimized challenges/workloads =="
+HEY_WORKERS="$WORKERS" "$ROOT/bin/subcmds/hey-workload-benchmarks" \
+  --optimized-only \
+  --ring-nodes "$RING_NODES" \
+  --ring-hops "$RING_HOPS" \
+  --c10k-clients "$C10K_CLIENTS" \
+  --workers "$WORKERS" \
+  --out "$OUT/workloads" \
+  $quiet_arg
+cat >"$OUT/README.txt" <<SUMMARY
+Optimized suite output
+
+This directory is a benchmark dashboard, not one yes/no speed verdict.
+
+Read summaries this way:
+
+  hot/hot-summary.tsv
+    Optimizer/codegen progress. The typed IR rows are the best current
+    measure of whether native Hey is close to C for eligible hot scalar code.
+
+  workloads/summary.tsv
+    Runtime/data-structure pressure. Ring and C10K-style rows stress actors,
+    mailboxes, scheduler behavior, and native build time.
+
+  examples/examples-summary.tsv
+    Broad smoke benchmark. This builds and launches many tiny native programs,
+    many of which still use boxed/dynamic runtime paths. Do not read this row
+    as hot native-code speed.
+
+Correctness/spec suite:
+  $OUT/interp-all.out
+
+Examples native summary:
+  $OUT/examples/examples-summary.tsv
+
+Hot optimizer summary:
+  $OUT/hot/hot-summary.tsv
+
+Workload/challenge summary:
+  $OUT/workloads/summary.tsv
+
+Current honest verdict:
+  Fast for narrow typed scalar hot paths.
+  Not broadly fast yet for dynamic JSON/string/actor/I/O-heavy programs.
+  Real socket C10K is not implemented yet.
+SUMMARY
+BASELINE="$OUT/performance-baseline.tsv"
+{
+  printf 'suite	section	mode_or_workload	build_real	run_real	total_real	repeat_or_params	summary
+'
+  for file in "$OUT/examples/examples-summary.tsv" "$OUT/hot/hot-summary.tsv"; do
+    [ -f "$file" ] || continue
+    awk -F '	' -v summary="$file" 'NR > 1 { printf "optimized-suite	%s	%s	%s	%s	%s	%s	%s\n", $1, $2, $3, $6, $9, $10, summary }' "$file"
+  done
+  file="$OUT/workloads/summary.tsv"
+  if [ -f "$file" ]; then
+    awk -F '	' -v summary="$file" 'NR > 1 { printf "optimized-suite	workload	%s:%s	%s	%s	%s	%s	%s\n", $1, $2, $3, $6, $9, $10, summary }' "$file"
+  fi
+} > "$BASELINE"
+log "== summaries =="
+for file in "$OUT/examples/examples-summary.tsv" "$OUT/hot/hot-summary.tsv" "$OUT/workloads/summary.tsv" "$BASELINE"; do
+  [ -f "$file" ] || continue
+  printf '
+%s
+' "$file"
+  column -t -s "$(printf '	')" "$file" 2>/dev/null || cat "$file"
+done
+log "wrote $OUT/README.txt"
+log "wrote $BASELINE"

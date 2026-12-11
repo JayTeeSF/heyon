@@ -1,0 +1,237 @@
+spec 'pure-Hey Checksums, Deflate, Zlib, Gzip, Xz, Zstd, Zip, and Tar wire interop'
+  expect stdout "checksums_ok\nzlib_cli_ok\ngzip_cli_ok\nxz_cli_ok\nxz_seed_tar_ok\nzstd_cli_ok\ntar_cli_ok\nzip_ok\n"
+end
+
+import 'stdlib:Archive'
+import 'stdlib:Bytes'
+import 'stdlib:Checksums'
+import 'stdlib:Compress'
+import 'stdlib:Crypto'
+import 'stdlib:Deflate'
+import 'stdlib:Files'
+import 'stdlib:Gzip'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Tar'
+import 'stdlib:Xz'
+import 'stdlib:Zip'
+import 'stdlib:Zlib'
+import 'stdlib:Zstd'
+
+private fn repeat_str(s, count)
+  let out = ''
+  let i = 0
+  while i < count
+    set out = out + s
+    set i = i + 1
+  end
+  return out
+end
+
+program
+  # 1. Exact RFC / Spec Checksum Vectors
+  if Checksums.crc32('') != 0 or Checksums.crc32('123456789') != 3421780262
+    fail 'CRC-32 RFC vector mismatch'
+  end
+  if Checksums.adler32('') != 1 or Checksums.adler32('Wikipedia') != 300286872
+    fail 'Adler-32 RFC vector mismatch'
+  end
+  if Checksums.crc64_xz_hex('') != '0000000000000000' or Checksums.crc64_xz_hex('123456789') != '995dc9bbdf1939fa'
+    fail 'CRC-64/XZ spec vector mismatch'
+  end
+  if Checksums.xxh64_hex('', 0) != 'ef46db3751d8e999'
+    fail 'XXH64 empty vector mismatch: ' + Checksums.xxh64_hex('', 0)
+  end
+  if len(Checksums.sha256_bytes('abc')) != 32
+    fail 'sha256_bytes length mismatch'
+  end
+  says 'checksums_ok'
+
+  let work = Result.value(Files.temp_dir('build', 'pure-interop-'))
+  let payload = repeat_str("fn alpha(x)\n  return (x << 3) ^ (x & 255) | 42\nend\n", 160)
+  let payload_bytes = Bytes.from_text(payload, 'utf-8')
+  let d_raw = Result.value(Deflate.compress(payload_bytes))
+  if Bytes.decode(Result.value(Deflate.decompress(d_raw)), 'utf-8') != payload
+    fail 'Deflate raw round-trip mismatch'
+  end
+  let src_file = Files.join(work, 'payload.txt')
+  _ = Files.write_text(src_file, payload)
+
+  # 2. Bidirectional Zlib interop with Ruby Zlib
+  let hz = Result.value(Zlib.compress_level(payload_bytes, 6))
+  let hz_path = Files.join(work, 'hey.zlib')
+  _ = Checksums.write_file_bytes_mode(hz_path, hz, 420)
+  let ruby_bin = 'ruby'
+  if Files.exists?('/opt/homebrew/opt/ruby/bin/ruby')
+    set ruby_bin = '/opt/homebrew/opt/ruby/bin/ruby'
+  end
+  let rz_dec = Process.run([ruby_bin, '-rzlib', '-e', "STDOUT.binmode; STDOUT.write(Zlib::Inflate.inflate(File.binread(ARGV[0])))", hz_path])
+  if rz_dec.ok
+    if rz_dec.stdout != payload
+      fail 'Ruby Zlib::Inflate decoded different payload from pure-Hey Zlib.compress'
+    end
+  end
+  says 'zlib_cli_ok'
+
+  # 3. Bidirectional Gzip + multi-member interop with system gzip
+  let hgz_path = Files.join(work, 'hey.gz')
+  _ = Result.value(Gzip.compress_file(src_file, hgz_path))
+  let sys_gunzip = Process.run(['gzip', '-dc', hgz_path])
+  if !sys_gunzip.ok or sys_gunzip.stdout != payload
+    fail 'system gzip -dc rejected pure-Hey Gzip output'
+  end
+
+  let sgz1 = Files.join(work, 'm1.txt')
+  let sgz2 = Files.join(work, 'm2.txt')
+  _ = Files.write_text(sgz1, "first-member-header-name-test\n")
+  _ = Files.write_text(sgz2, payload)
+  _ = Process.run(['gzip', '-9', '-f', sgz1])
+  _ = Process.run(['gzip', '-1', '-f', sgz2])
+  let m1_bytes = Files.read_bytes(sgz1 + '.gz')
+  let m2_bytes = Files.read_bytes(sgz2 + '.gz')
+  let multi_gz = Checksums.ints_to_bytes([...Checksums.bytes_to_ints(m1_bytes), ...Checksums.bytes_to_ints(m2_bytes)], 0, len(m1_bytes) + len(m2_bytes))
+  let multi_dec = Bytes.decode(Result.value(Gzip.decompress(multi_gz)), 'utf-8')
+  if multi_dec != ('first-member-header-name-test' + "\n" + payload)
+    fail 'multi-member system gzip decode mismatch'
+  end
+  says 'gzip_cli_ok'
+
+  # 4. Bidirectional XZ interop: check=none, crc32, crc64, sha256 + x86 BCJ filter + multi-stream padding
+  for lvl in [0, 1, 6, 9]
+    let hxz = Result.value(Xz.compress_level(payload_bytes, lvl))
+    let p_xz = Files.join(work, 'hey_' + to_s(lvl) + '.xz')
+    _ = Checksums.write_file_bytes_mode(p_xz, hxz, 420)
+    let sxz = Process.run(['xz', '-dc', p_xz])
+    if !sxz.ok or sxz.stdout != payload
+      fail 'system xz -dc rejected pure-Hey Xz level ' + to_s(lvl)
+    end
+  end
+
+  for chk in ['none', 'crc32', 'crc64', 'sha256']
+    let c_in = Files.join(work, 'chk_' + chk + '.txt')
+    _ = Files.write_text(c_in, payload)
+    _ = Process.run(['xz', '-f', '--check=' + chk, c_in])
+    let c_dec = Bytes.decode(Result.value(Xz.decompress(Files.read_bytes(c_in + '.xz'))), 'utf-8')
+    if c_dec != payload
+      fail 'Xz.decompress failed on system xz --check=' + chk
+    end
+  end
+
+  # x86 BCJ filter (0x04) + LZMA2 (0x21)
+  let x86_in = Files.join(work, 'x86_sample.bin')
+  let x86_ints = []
+  let xi = 0
+  while xi < 512
+    set x86_ints = push(x86_ints, 232)
+    set x86_ints = Checksums.push_le32(x86_ints, (xi * 16) & 4294967295)
+    set x86_ints = push(x86_ints, 144)
+    set x86_ints = push(x86_ints, 233)
+    set x86_ints = Checksums.push_le32(x86_ints, (1024 - xi * 4) & 4294967295)
+    set xi = xi + 1
+  end
+  let x86_raw = Checksums.ints_to_bytes(x86_ints, 0, len(x86_ints))
+  _ = Checksums.write_file_bytes_mode(x86_in, x86_raw, 420)
+  let bcj_run = Process.run(['xz', '-f', '--x86', '--lzma2=dict=64KiB', x86_in])
+  if bcj_run.ok
+    let bcj_dec = Result.value(Xz.decompress(Files.read_bytes(x86_in + '.xz')))
+    if Crypto.sha256_text(bcj_dec) != Crypto.sha256_text(x86_raw)
+      fail 'Xz.decompress x86 BCJ filter round-trip SHA-256 mismatch'
+    end
+  end
+  says 'xz_cli_ok'
+
+  # 5. Real committed seed/hey_resolve.c.tar.xz byte-for-byte SHA-256 verification against xz -dc
+  if Files.exists?('seed/hey_resolve.c.tar.xz')
+    let seed_xz_bytes = Files.read_bytes('seed/hey_resolve.c.tar.xz')
+    let pure_tar_bytes = Result.value(Xz.decompress(seed_xz_bytes))
+    let seed_out_path = Files.join(work, 'seed_ref.tar')
+    let sh_res = Process.shell('xz -dc seed/hey_resolve.c.tar.xz > ' + seed_out_path)
+    if sh_res.ok
+      let ref_sha = Result.value(Crypto.sha256_file(seed_out_path))
+      if Crypto.sha256_text(pure_tar_bytes) != ref_sha
+        fail 'seed/hey_resolve.c.tar.xz SHA-256 mismatch vs system xz -dc'
+      end
+    end
+    let seed_entries = Result.value(Tar.list(pure_tar_bytes))
+    if len(seed_entries) == 0
+      fail 'Tar.list on seed/hey_resolve.c.tar.xz returned 0 entries'
+    end
+  end
+  says 'xz_seed_tar_ok'
+
+  # 6. Bidirectional Zstandard interop (levels 0, 1, 3, 9, 19 + skippable + multi-frame)
+  for zlvl in [0, 1, 3, 9]
+    let hzst = Result.value(Zstd.compress_level(payload_bytes, zlvl))
+    let p_zst = Files.join(work, 'hey_' + to_s(zlvl) + '.zst')
+    _ = Checksums.write_file_bytes_mode(p_zst, hzst, 420)
+    let szst = Process.run(['zstd', '-dc', p_zst])
+    if !szst.ok or szst.stdout != payload
+      fail 'system zstd -dc rejected pure-Hey Zstd level ' + to_s(zlvl)
+    end
+  end
+
+  for slvl in ['-1', '-9', '-19']
+    let z_out = Files.join(work, 'sys' + slvl + '.zst')
+    _ = Process.run(['zstd', '-f', '-q', slvl, src_file, '-o', z_out])
+    let z_dec = Bytes.decode(Result.value(Zstd.decompress(Files.read_bytes(z_out))), 'utf-8')
+    if z_dec != payload
+      fail 'Zstd.decompress mismatch on system zstd ' + slvl
+    end
+  end
+
+  # Skippable frame (0x184D2A55, len=4, payload='SKIP') + Zstd frame
+  let skip_hdr = [85, 42, 77, 24, 4, 0, 0, 0, 83, 75, 73, 80]
+  let zf_ints = Checksums.bytes_to_ints(Result.value(Zstd.compress('after-skip')))
+  let skip_blob = Checksums.ints_to_bytes([...skip_hdr, ...zf_ints], 0, len(skip_hdr) + len(zf_ints))
+  if Compress.detect(skip_blob) != 'zstd' or Bytes.decode(Result.value(Compress.decompress(skip_blob)), 'utf-8') != 'after-skip'
+    fail 'Zstd skippable frame handling failed'
+  end
+  says 'zstd_cli_ok'
+
+  # 7. Bidirectional Tar interop with system tar
+  let htar = Files.join(work, 'hey_pax.tar.gz')
+  let sub = Files.join(work, 'troot')
+  let deep_rel = 'alpha_dir/very_long_subdirectory_segment_0123456789_0123456789_0123456789/very_long_leaf_filename_0123456789_0123456789.txt'
+  _ = Files.ensure_dir(Files.dirname(Files.join(sub, deep_rel)))
+  _ = Files.write_text(Files.join(sub, deep_rel), payload)
+  _ = Result.value(Tar.pack(sub, [deep_rel], htar))
+
+  let sys_tar_out = Files.join(work, 'sys_tar_out')
+  _ = Files.ensure_dir(sys_tar_out)
+  let st_ex = Process.run(['tar', '-xzf', htar, '-C', sys_tar_out])
+  if !st_ex.ok or Files.read_text(Files.join(sys_tar_out, deep_rel)) != payload
+    fail 'system tar -xzf failed on pure-Hey PAX .tar.gz'
+  end
+
+  let sys_tar_file = Files.join(work, 'from_sys.tar')
+  let st_pk = Process.run(['tar', '-cf', sys_tar_file, '-C', sub, '.'])
+  if !st_pk.ok
+    fail 'system tar -cf failed'
+  end
+  let hey_tar_out = Files.join(work, 'hey_tar_out')
+  _ = Result.value(Tar.extract(sys_tar_file, hey_tar_out))
+  if Files.read_text(Files.join(hey_tar_out, deep_rel)) != payload
+    fail 'Tar.extract failed on system tar archive with ./ root'
+  end
+  says 'tar_cli_ok'
+
+  # 8. Pure-Hey Zip.pack_bytes / Zip.extract_bytes / Zip.list / Archive round-trip & safety
+  let zb = Result.value(Zip.pack_bytes([
+    {name: 'a/hello.txt', data: payload, mode: 420},
+    {name: 'bin/tool', data: "#!/bin/sh\nexit 0\n", mode: 493}
+  ]))
+  let zlist = Result.value(Zip.list(zb))
+  if len(zlist) != 2 or zlist[0].method != 8 or zlist[1].mode != 493
+    fail 'Zip.list metadata mismatch'
+  end
+  let zext = Result.value(Zip.extract_bytes(zb))
+  if Bytes.decode(zext[0].data, 'utf-8') != payload
+    fail 'Zip.extract_bytes content mismatch'
+  end
+  if !Result.error?(Archive.pack(sub, ['../escape'], Files.join(work, 'bad.zip')))
+    fail 'Archive.pack accepted ../escape'
+  end
+  says 'zip_ok'
+
+  _ = Files.remove_tree(work)
+end

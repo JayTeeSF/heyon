@@ -1,0 +1,19 @@
+# Observable queue bound for a Jobs.define with `capacity:` omitted: the sentinel 0 makes the runtime derive max_workers * 64, so the reported capacity must TRACK the worker count (64, 128, 256) -- a compiler emitting a concrete default reports the same number three times.
+import 'stdlib:Jobs'
+worker CapacityProbeWork(message)
+  return message
+end
+
+program
+  let fixed_one = Jobs.define('CapacityProbeOne', CapacityProbeWork, count: 1)
+  says fixed_one.status().pool.capacity
+  let stopped_one = fixed_one.stop()
+
+  let fixed_two = Jobs.define('CapacityProbeTwo', CapacityProbeWork, count: 2)
+  says fixed_two.status().pool.capacity
+  let stopped_two = fixed_two.stop()
+
+  let scaled = Jobs.define('CapacityProbeScaled', CapacityProbeWork, min_workers: 1, max_workers: 4, latency_target_ns: 1_000_000)
+  says scaled.status().pool.capacity
+  let stopped_scaled = scaled.stop()
+end

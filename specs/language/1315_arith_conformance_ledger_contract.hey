@@ -1,0 +1,86 @@
+spec 'the arithmetic conformance ledger is well-formed and still measuring'
+  expect stdout "PASS: arithmetic conformance ledger contract holds\n"
+end
+
+# Structural contract for test/fixtures/conformance/arithmetic_ledger.tsv: this spec is the SECOND PRODUCER of the row count so a ledger that quietly lost rows cannot still yield a green driver receipt.
+
+import 'stdlib:Process'
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let ledger = Files.read_text('test/fixtures/conformance/arithmetic_ledger.tsv')
+
+  # (1) Document the recognized statuses; the driver checks actual row invariants.
+  for status in ['WORKS', 'DIFFERS-FROM-RUBY', 'LANE-DIVERGENCE', 'MISSING']
+    if !Text.contains?(ledger, status)
+      fail 'the ledger no longer documents status: ' + status
+    end
+  end
+
+  # (2) Commissioned case ids must match TAB-DELIMITED, not as substrings: `map_value_int_add` is a prefix of `map_value_int_add_rev`, so a substring test stayed green after its row was deleted.
+  for case_id in ['float_param_mul', 'float_array_elem_mul', 'map_value_int_add', 'float_redundant_paren', 'int_div_zero_literal', 'nan_self_eq', 'signed_zero_eq', 'mixed_return_int_renders_bool', 'int_mod_neg_lhs', 'float_negative_exponent', 'float_positive_exponent_sign', 'float_modulo', 'float_modulo_both', 'float_modulo_param', 'int_to_f']
+    if !Text.contains?(ledger, "\t" + case_id + "\t")
+      fail 'the ledger dropped a commissioned case: ' + case_id
+    end
+  end
+
+  # (3) Integer division and modulo by zero are required to fail closed in
+  # both lanes (spec 1318), so the ledger must record ERR in both lanes.
+  let int_zero_rows = [
+    "WORKS\tint_div_zero_literal\tnone\t1 / 0\tERR(arithmetic: / by zero)\tERR(arithmetic: / by zero)\t-",
+    "WORKS\tint_mod_zero_literal\tnone\t1 % 0\tERR(arithmetic: % by zero)\tERR(arithmetic: % by zero)\t-",
+    "WORKS\tint_div_zero_param\tparams\tdiv_p(10, 0)\tERR(arithmetic: / by zero)\tERR(arithmetic: / by zero)\t-",
+    "WORKS\tint_mod_zero_param\tparams\tmod_p(10, 0)\tERR(arithmetic: % by zero)\tERR(arithmetic: % by zero)\t-"
+  ]
+  for row in int_zero_rows
+    if !Text.contains?(ledger, row)
+      fail 'the integer div-by-zero contract is missing from the arithmetic ledger: ' + row
+    end
+  end
+  # (4) Second producer: count the data rows from the file and require the driver's receipt to agree.
+  let rows = 0
+  let divergences = 0
+  for line in Text.lines(ledger)
+    if !Text.starts_with?(line, '#') and Text.contains?(line, "\t")
+      set rows = rows + 1
+      if Text.starts_with?(line, "LANE-DIVERGENCE\t")
+        set divergences = divergences + 1
+      end
+    end
+  end
+  if rows < 60
+    fail 'the ledger holds only ' + rows + ' rows; it was written with far more'
+  end
+
+  let run = Process.run_argv(['sh', 'test/regression_arith_conformance.sh'])
+  if !run.ok
+    fail 'the arithmetic conformance ledger driver failed: ' + run.stdout + run.stderr
+  end
+  if !Text.contains?(run.stdout, 'rows=' + rows)
+    fail 'the driver and this spec disagree about the row count; one of them is reading a stale ledger'
+  end
+
+  # (5) `compiled_lane=hey-build` is in the receipt so a switch away from the shipping product build cannot pass silently.
+  if !Text.contains?(run.stdout, 'compiled_lane=hey-build')
+    fail 'the driver is no longer measuring the shipping lane'
+  end
+  if !Text.contains?(run.stdout, 'lane_divergence=' + divergences + ' ')
+    fail 'the driver and this spec disagree about the measured divergence count'
+  end
+  if Text.contains?(run.stdout, 'untested=0') == false
+    fail 'UNTESTED rows are present; every row must be measured or removed'
+  end
+
+  # A clean ledger must pass, while wrong compiled answers and invented bug
+  # labels must fail. This proves lane measurement without requiring a real bug.
+  let driver_controls = Process.run_argv(['ruby', 'test/regression_arith_driver_contract.rb'])
+  if !driver_controls.ok
+    fail 'arithmetic driver controls failed: ' + driver_controls.stdout + driver_controls.stderr
+  end
+  if !Text.contains?(driver_controls.stdout, 'arith_driver_contract=PASS')
+    fail 'arithmetic driver controls omitted their completion receipt'
+  end
+
+  says 'PASS: arithmetic conformance ledger contract holds'
+end

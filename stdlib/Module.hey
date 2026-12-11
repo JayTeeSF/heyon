@@ -1,0 +1,161 @@
+# Compile-time verified first-class Module values (L-IMP-23 / L-IMP-55).
+# Modules are statically linked into the program at compile time with zero runtime eval
+# and zero dynamic file loading. Module.load returns a first-class value and never
+# introduces lexical names, receiver forms, or operator bindings into caller scope.
+
+import 'stdlib:Result'
+import 'stdlib:Collections'
+
+private fn module_compiled_registry()
+  return {}
+end
+
+private fn module_registry_table()
+  return module_compiled_registry()
+end
+
+private fn module_has_substr?(haystack, needle)
+  let hlen = len(haystack)
+  let nlen = len(needle)
+  if nlen == 0 or nlen > hlen
+    return false
+  end
+  let i = 0
+  while i <= hlen - nlen
+    if slice(haystack, i, nlen) == needle
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn module_ends_with?(text, suffix)
+  let tlen = len(text)
+  let slen = len(suffix)
+  if slen == 0 or slen > tlen
+    return false
+  end
+  return slice(text, tlen - slen, slen) == suffix
+end
+
+private fn module_name_valid?(name)
+  if type(name) != 'string' or len(name) == 0
+    return false
+  end
+  if starts_with?(name, '/') or starts_with?(name, '\\') or starts_with?(name, '.')
+    return false
+  end
+  if module_has_substr?(name, '..') or module_has_substr?(name, '\\')
+    return false
+  end
+  if module_ends_with?(name, '.hey') or module_ends_with?(name, '.jyt')
+    return false
+  end
+  let i = 0
+  while i < len(name)
+    let ch = slice(name, i, 1)
+    if ch == ' ' or ch == "\t" or ch == "\n" or ch == "\r"
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn module_lookup_entry(registry, name)
+  if has?(registry, name)
+    return registry[name]
+  end
+  if starts_with?(name, 'stdlib:') and len(name) > 7
+    let bare = slice(name, 7, len(name) - 7)
+    if has?(registry, bare)
+      return registry[bare]
+    end
+  end
+  return nil
+end
+
+private fn module_value_valid?(mod_val)
+  if type(mod_val) != 'object'
+    return false
+  end
+  return has?(mod_val, 'kind') and mod_val.kind == 'module' and has?(mod_val, 'functions') and has?(mod_val, 'exports')
+end
+
+module Module
+  exposes load, load_result, call, get, has?, exports, loaded?, list forms: [:qualified, :dotted]
+
+  fn load_result(name)
+    if !module_name_valid?(name)
+      return Result.error_with('module_name_invalid', 'Module.load requires a valid statically linked module name (no file paths, traversal, or runtime eval): ' + to_s(name))
+    end
+    let registry = module_registry_table()
+    let found = module_lookup_entry(registry, name)
+    if found == nil
+      return Result.error_with('module_not_found', "module '" + name + "' is not statically linked into this program; Hey links modules at compile time with no runtime eval")
+    end
+    return Result.ok(found)
+  end
+
+  fn load(name)
+    let res = Module.load_result(name)
+    if !res.ok
+      fail res.code + ': ' + res.error
+    end
+    return res.value
+  end
+
+  fn call(mod_val, member, args = [])
+    if !module_value_valid?(mod_val)
+      fail 'module_value_invalid: Module.call expects a module value returned by Module.load'
+    end
+    if type(member) != 'string' or len(member) == 0
+      fail 'module_member_invalid: Module.call expects a non-empty exported member name'
+    end
+    if type(args) != 'array'
+      fail 'module_args_invalid: Module.call expects an array of positional arguments'
+    end
+    if !has?(mod_val.functions, member)
+      fail "module_member_not_found: module '" + mod_val.name + "' does not expose callable '" + member + "'"
+    end
+    let callee = mod_val.functions[member]
+    return callee(...args)
+  end
+
+  fn get(mod_val, member)
+    if !module_value_valid?(mod_val) or type(member) != 'string'
+      return nil
+    end
+    if has?(mod_val.functions, member)
+      return mod_val.functions[member]
+    end
+    if has?(mod_val, 'constants') and type(mod_val.constants) == 'object' and has?(mod_val.constants, member)
+      return mod_val.constants[member]
+    end
+    return nil
+  end
+
+  fn has?(mod_val, member)
+    if !module_value_valid?(mod_val) or type(member) != 'string'
+      return false
+    end
+    return Collections.includes?(mod_val.exports, member)
+  end
+
+  fn exports(mod_val)
+    if !module_value_valid?(mod_val)
+      fail 'module_value_invalid: Module.exports expects a module value returned by Module.load'
+    end
+    return mod_val.exports
+  end
+
+  fn loaded?(name)
+    return Module.load_result(name).ok
+  end
+
+  fn list()
+    let registry = module_registry_table()
+    return Collections.sort_strings(keys(registry))
+  end
+end

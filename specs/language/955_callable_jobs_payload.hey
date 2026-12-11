@@ -1,0 +1,21 @@
+spec 'callables survive worker-backed Jobs payload transport'
+  expect stdout "42\n"
+end
+
+import 'stdlib:Jobs'
+fn double(value)
+  return value * 2
+end
+
+worker CallableWorker(message)
+  let callable = message['callable']
+  return callable(message['value'])
+end
+
+program
+  let Calls = Jobs.define('CallableJobs', CallableWorker, count: 1, capacity: 4)
+  let receipt = Calls.enqueue({callable: double, value: 21})
+  let outcome = Jobs.result(Calls, receipt, 1000)
+  says outcome['value']
+  let stopped = Calls.stop()
+end

@@ -1,0 +1,37 @@
+spec 'actor ordered job collection'
+  expect stdout "first\nsecond\n"
+end
+
+actor collector
+  state first = ''
+  state second = ''
+  receive msg
+
+  if msg['index'] == 1
+    set first = msg['value']
+  end
+  if msg['index'] == 2
+    set second = msg['value']
+  end
+  if first != ''
+    if second != ''
+      says first
+      says second
+      exit
+    end
+  end
+end
+
+actor job(out)
+  receive msg
+  send out, {index: msg['index'], value: msg['value']}
+end
+
+program
+  let out = spawn collector
+  let worker = spawn job(out)
+  send worker, {index: 2, value: 'second'}
+  send worker, {index: 1, value: 'first'}
+  join out
+  stop worker
+end

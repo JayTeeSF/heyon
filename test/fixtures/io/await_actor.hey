@@ -1,0 +1,37 @@
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor await_reader(reader, sink)
+  receive msg
+  if msg.kind == 'start'
+    await [reader], 2000, 'pipe-ready'
+  else
+    if msg.kind == 'io_completion'
+      send sink, {kind: 'done', tag: msg.tag, backend: Io.reactor_backend()}
+      exit
+    end
+  end
+end
+
+actor await_sink
+  receive msg
+  says msg.kind == 'done'
+  says msg.tag == 'pipe-ready'
+  says msg.backend == 'epoll' or msg.backend == 'kqueue' or msg.backend == 'poll'
+  exit
+end
+
+program
+  let created = Pipes.create(4096)
+  let reader = created.value.reader
+  let writer = created.value.writer
+  let sink = spawn await_sink
+  let worker = spawn await_reader(reader, sink)
+  send worker, {kind: 'start'}
+  let wrote = writer.write_all('ping')
+  join worker
+  join sink
+  let writer_closed = writer.close()
+  let reader_closed = reader.close()
+end

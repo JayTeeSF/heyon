@@ -1,0 +1,36 @@
+# The length of a call's array result inside a string concatenation.
+import 'stdlib:Jobs'
+import 'std:Result'
+
+worker ImportRecord(message)
+  if !message.valid
+    return Result.error('invalid record')
+  end
+  return message.value * 2
+end
+
+program
+  let Imports = Jobs.define(
+    'Imports',
+    ImportRecord,
+    count: 2,
+    capacity: 16,
+    retries: 2,
+    result_capacity: 32,
+    dead_letter_capacity: 8
+  )
+
+  let good = Imports.enqueue({valid: true, value: 21})
+  let bad = Imports.enqueue({valid: false, value: 0})
+
+  let good_result = Jobs.result(Imports, good, 1000)
+  let bad_result = Jobs.result(Imports, bad, 1000)
+
+  says good_result.status
+  says good_result.value
+  says bad_result.status
+  says 'attempts=' + bad_result.attempts
+  says 'dead_letters=' + Jobs.dead_letters(Imports).length
+
+  let stopped = Imports.stop()
+end

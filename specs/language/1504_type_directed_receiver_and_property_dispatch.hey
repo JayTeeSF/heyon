@@ -1,0 +1,72 @@
+# Type-directed receiver and property resolution in HIR (Fix 2)
+# Record/Object own-keys ALWAYS win over stdlib `:property` methods (`{minutes: 30}.minutes == 30`),
+# primitive/container receivers (`5.minutes`, `[3, 1, 2].sort`) resolve by static HIR receiver type,
+# dynamic `Value` receivers check Object own-key priority first, same-name/same-arity `:dotted`
+# methods on distinct receiver types (`21.tag()` vs `'hey'.tag()`, `Bytes.slice` vs `Text.slice`)
+# dispatch by HIR-inferred first-parameter domain without surface type annotations, and `nil`/carrier-named
+# keyword defaults (`fn greet(name: nil, bytes: 0)`) parse cleanly.
+
+spec "record own-keys win over stdlib property methods and distinct receiver types dispatch accurately"
+  expect stdout "kw=nil:0|ada:7\nrec=30:false:99\ndyn_rec=30:false:99\ndur=300000:7200000\ndyn_dur=300000\narr=1,2,3:false:3,2,1\njson={\"a\":1}\ntags=int:42|str:hey!\nslices=90|ell\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+
+fn greet(name: nil, bytes: 0)
+  return "#{name}:#{bytes}"
+end
+
+module IntTag
+  exposes tag forms: [:qualified, :dotted]
+  fn tag(n)
+    return "int:#{n * 2}"
+  end
+end
+
+module StrTag
+  exposes tag forms: [:qualified, :dotted]
+  fn tag(s)
+    return "str:#{Text.trim(s)}!"
+  end
+end
+
+fn opaque_val(x, flag)
+  if flag
+    return x
+  end
+  return 'unused'
+end
+
+program
+  says "kw=#{greet()}|#{greet(name: 'ada', bytes: 7)}"
+
+  let rec = {minutes: 30, empty: false, sort: 99}
+  says "rec=#{rec.minutes}:#{rec.empty}:#{rec.sort}"
+
+  let dyn_rec = opaque_val({minutes: 30, empty: false, sort: 99}, true)
+  says "dyn_rec=#{dyn_rec.minutes}:#{dyn_rec.empty}:#{dyn_rec.sort}"
+
+  let m = 5.minutes
+  let h = 2.hours
+  says "dur=#{m.total_milliseconds}:#{h.total_milliseconds}"
+
+  let dyn_five = opaque_val(5, true)
+  let dm = dyn_five.minutes
+  says "dyn_dur=#{dm.total_milliseconds}"
+
+  let xs = [3, 1, 2]
+  let sorted = xs.sort
+  let rev = sorted.reverse
+  says "arr=#{Text.join([to_s(sorted[0]), to_s(sorted[1]), to_s(sorted[2])], ',')}:#{xs.empty}:#{Text.join([to_s(rev[0]), to_s(rev[1]), to_s(rev[2])], ',')}"
+
+  let obj = {a: 1}
+  says "json=#{obj.to_json}"
+
+  says "tags=#{21.tag()}|#{'hey'.tag()}"
+
+  let raw_b = Bytes.from_text('AZ', 'utf-8')
+  let sub_b = raw_b.slice(1, 1)
+  let sub_s = 'hello'.slice(1, 3)
+  says "slices=#{Bytes.at(sub_b, 0)}|#{sub_s}"
+end

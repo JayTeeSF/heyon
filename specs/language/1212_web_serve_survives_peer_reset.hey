@@ -1,0 +1,83 @@
+spec 'web serve survives a peer that resets its connection mid-response'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+# Pins SIGPIPE containment: a peer RST mid-response costs one connection, not the process; the disposition itself is gated by test/regression_web_sigpipe_and_eagain.sh.
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module ResetSurvival
+  fn alive(request)
+    return Web.text('alive')
+  end
+
+  # 16 MiB via eight 8-way concats: at 2 MiB the kernel absorbs the whole body and the containment assertion goes vacuous; Text.repeat is quadratic here and a 22-step doubling chain is miscompiled by LLVM.
+  fn big(request)
+    let one = 'x'
+    let eight = one + one + one + one + one + one + one + one
+    let sixty4 = eight + eight + eight + eight + eight + eight + eight + eight
+    let half_kb = sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4
+    let four_kb = half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb
+    let thirty2_kb = four_kb + four_kb + four_kb + four_kb + four_kb + four_kb + four_kb + four_kb
+    let quarter_mb = thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb
+    let two_mb = quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb
+    let sixteen_mb = two_mb + two_mb + two_mb + two_mb + two_mb + two_mb + two_mb + two_mb
+    return Web.text(sixteen_mb)
+  end
+end
+
+# Both peers must connect and write before Web.serve -- a peer accepted but silent for keepalive_idle_ms (5000, not settable here) is closed uncounted -- and read_timeout_ms must stay large: it also bounds the EAGAIN write wait, and 3000ms goes red on truncation stderr.
+
+# read_timeout_ms=30000 is the instrument, not just headroom: a timeout-manufactured failed==1 takes ~35s, so a green in ~0.4s proves the peer's RST rather than a deadline.
+
+# Reads a couple of KB then closes: unread data left in the receive queue makes the kernel emit RST rather than FIN, without needing SO_LINGER from Hey.
+actor resetting_client(conn)
+  receive ignored
+    let read = Net.read_some_timeout(conn, 2048, 30000)
+    let closed = Net.close_fd(conn)
+    exit
+end
+
+# Proof of life: a second connection served by the same process after the reset.
+actor surviving_client(conn)
+  receive ignored
+    let read = Net.read_some_timeout(conn, 4096, 30000)
+    let closed = Net.close_fd(conn)
+    exit
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/alive', ResetSurvival.alive),
+    Web.get('/big', ResetSurvival.big)
+  ])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+
+  # Both connections and both requests are in the kernel before serving, so serve order is offer order: resetter first, survivor second.
+  let reset_connected = Net.connect_loopback(listener)
+  let reset_conn = reset_connected['value']
+  let reset_wrote = Net.write_all(reset_conn, "GET /big HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+  let alive_connected = Net.connect_loopback(listener)
+  let alive_conn = alive_connected['value']
+  let alive_wrote = Net.write_all(alive_conn, "GET /alive HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+
+  let resetter = spawn resetting_client(reset_conn)
+  send resetter, 1
+  let survivor = spawn surviving_client(alive_conn)
+  send survivor, 1
+
+  let served = Web.serve(routes, {listener: listener, max_requests: 2, workers: 1, read_timeout_ms: 30000})
+  join resetter
+  join survivor
+
+  let service = served['value']
+  # Reaching this line at all is the survival assertion.
+  says served['ok']
+  says service['accepted'] == 2
+  # The reset connection must be reported as failed, not swallowed; blast radius is exactly one connection.
+  says service['failed'] == 1
+  # And the other connection was served normally by the same process.
+  says service['completed'] == 1
+end

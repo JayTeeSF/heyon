@@ -1,0 +1,79 @@
+hey-hir 0.1
+unit application
+source-sha256 e76385db1d314fffb5ee0e500b75f196cf783c6d3c3fd714f57b1f0d3dcc0319
+producer hey
+schema hey-hir-core-v1
+bindings hey-binding-v1
+actor napper() @a0.0
+  actor.state id:Value = -1
+  actor.state seen:Int = 0
+  actor.state sum:Value = 0
+  actor.state sink:Value = nil
+  actor.receive msg
+  if Bool @cmp:Value:Nil sink == nil
+    store sink:Value = msg
+  else
+    if Bool @cmp:Value:Int id < 0
+      store id:Value = msg
+      local b1 before:Value = id * 3
+      sleep Value 20 + id % 7
+      if Bool @cmp:Value:Value before != id * 3
+        call @r390850138 send(sink, -1000000)
+      end
+    else
+      store seen:Int = seen + 1
+      store sum:Value = sum + msg
+      if Bool @cmp:Int:Int seen == 10
+        call @r390850138 send(sink, id * 1000 + sum)
+        actor.exit
+      end
+    end
+  end
+end
+actor collector() @a0.58
+  actor.state count:Int = 0
+  actor.state total:Value = 0
+  actor.state target:Value = 0
+  actor.receive msg
+  if Bool @cmp:Value:Int target == 0
+    store target:Value = msg
+  else
+    store count:Int = count + 1
+    store total:Value = total + msg
+    if Bool @cmp:Int:Value count == target
+      say String "replies " + count + " total " + total
+      actor.exit
+    end
+  end
+end
+entry main() -> Int
+  local b2 n:Int = 300
+  local b3 sink:Actor = spawn actorref @a0.58 collector
+  call @r390850138 send(sink, n)
+  local b4 nappers:Value = []
+  local b5 i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    local b6 a:Actor = spawn actorref @a0.0 napper
+    call @r390850138 send(a, sink)
+    call @r390850138 send(a, i)
+    store nappers:Value = call @r124780509 @o2 push(nappers, a)
+    store i:Int = i + 1
+  end
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    local b7 a:Actor = nappers[i]
+    local b8 k:Int = 1
+    while Bool @cmp:Int:Int k <= 10
+      call @r390850138 send(a, k)
+      store k:Int = k + 1
+    end
+    store i:Int = i + 1
+  end
+  actor.join sink
+  store i:Int = 0
+  while Bool @cmp:Int:Int i < n
+    actor.join nappers[i]
+    store i:Int = i + 1
+  end
+  say String "done"
+end

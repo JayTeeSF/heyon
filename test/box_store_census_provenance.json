@@ -1,0 +1,1969 @@
+[
+  {
+    "file": "hey_runtime.h",
+    "function": "hey_box_store",
+    "stores": [
+      "*dst = hey_value_for_storage(v);"
+    ],
+    "classification": "canonical_heap_header_store",
+    "reason": "Canonical store promotes borrowed String storage, saves and restores destination box identity header.",
+    "evidence": [
+      {
+        "file": "hey_runtime.h",
+        "function": "hey_box_store",
+        "anchors": [
+          "unsigned int keep = dst->box_refs;",
+          "*dst = hey_value_for_storage(v);",
+          "dst->box_refs = keep;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_box_value",
+    "stores": [
+      "*box = hey_value_for_storage(value);"
+    ],
+    "classification": "canonical_new_heap_box",
+    "reason": "Ordinary/aligned raw allocation and actual pool reuse converge before storage-promoted payload copy and unique-header initialization. check_box_allocation_owner independently validates this owner chain.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_box_value",
+        "anchors": [
+          "box = hey_box_cell_alloc(pool);",
+          "pool->head = (HeyValue *)(void *)box->as.array_value;",
+          "*box = hey_value_for_storage(value);",
+          "box->box_refs = 0;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_object_set_take_keyed",
+    "stores": [
+      "*existing = value;"
+    ],
+    "classification": "collection_value_field",
+    "reason": "existing is an inline object pair or shaped-values array field, never a separately owned heap box. Its backing owner, not box_refs, governs lifetime.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_object_set_take_keyed",
+        "anchors": [
+          "HeyValue *existing = hey_json_find_value_range(object, key, length);",
+          "hey_value_release(*existing);"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_find_value_range",
+        "anchors": [
+          "return &hey_json_shaped_values(object)[i];",
+          "return pair ? &pair->value : NULL;"
+        ],
+        "body_sha256": "49bd24c6bda9873cc406471a41668ba8e586e6993d161e5a129f00b9160b5635"
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_web_select_route_here",
+    "stores": [
+      "*route_out = route;",
+      "*params_out = params;",
+      "*route_out = fallback_route;",
+      "*params_out = fallback_params;",
+      "*route_out = hey_nil();",
+      "*params_out = hey_nil();",
+      "*route_out = hey_nil(); *route_owned_out = 0; *params_out = hey_nil();"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Runtime callers pass addresses of stack HeyValue route/params locals. Exported route selection documents ordinary value outputs and the evaluator caller follows that contract.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_web_select_route_here",
+        "anchors": [
+          "HeyValue *route_out, int *route_owned_out, HeyValue *params_out, HeyBuffer *allow)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_web_method_not_allowed_value",
+        "anchors": [
+          "HeyValue route, params;",
+          "&route, &route_owned, &params, &allow)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_web_dispatch_routes_runtime",
+        "anchors": [
+          "HeyValue route, params;",
+          "&route, &route_owned, &params, NULL)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_owned_overwrite",
+    "stores": [
+      "*slot = value;"
+    ],
+    "classification": "collection_value_field",
+    "reason": "All callers supply inline record fields from hey_json_owned_overwrite_slot or shaped-values indexing. These are aggregate fields, not box cells.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_owned_overwrite",
+        "anchors": [
+          "if (slot->kind != HEY_NIL) hey_value_release(*slot);"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_owned_overwrite_slot",
+        "anchors": [
+          "return &hey_json_shaped_values(record)[i];",
+          "slot = &record->entries[i].value;"
+        ],
+        "body_sha256": "f2c9016719347f6461e3214eb3b85003194b70524d0a66b169b30873b4d7af40"
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_json_put_key_i64_owned",
+        "anchors": [
+          "HeyValue *slot = hey_json_owned_overwrite_slot(object, key, hey_int(value));"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_json_put_key_value_owned_take",
+        "anchors": [
+          "HeyValue *slot = hey_json_owned_overwrite_slot(object, key, taken);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_json_read",
+    "stores": [
+      "*value_out = value;"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "All static callers pass addresses of local HeyValue value/metadata/manifest/lock/registry variables; ordinary JSON output ownership moves to those values.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_json_read",
+        "anchors": [
+          "HeyValue *value_out",
+          "HeyValue value = hey_json_parse("
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_release_load",
+        "anchors": [
+          "HeyValue value = hey_nil();",
+          "hpkg_json_read(path, &value,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_load",
+        "anchors": [
+          "HeyValue manifest = hey_nil();",
+          "hpkg_json_read(manifest_path, &manifest,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_lock_load",
+        "anchors": [
+          "HeyValue lock = hey_nil();",
+          "hpkg_json_read(lock_path, &lock,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_verify_installed_entry",
+        "anchors": [
+          "HeyValue metadata = hey_nil();",
+          "hpkg_json_read(metadata_path, &metadata,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_registry_candidates",
+        "anchors": [
+          "HeyValue registry = hey_nil();",
+          "hpkg_json_read(registry_path, &registry,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_install_verified_archive",
+    "stores": [
+      "*entry_out = hpkg_lock_entry(&info, release, release_source, archive_source);"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Static archive installer returns an ordinary owned value into local entry variables in resolver/install paths.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_install_verified_archive",
+        "anchors": [
+          "const char *archive_source, HeyValue *entry_out,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_graph_resolve_candidate",
+        "anchors": [
+          "HeyValue entry = hey_nil();",
+          "release_source, archive_source, &entry, &installed_path,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_restore_locked_packages",
+        "anchors": [
+          "HeyValue restored = hey_nil();",
+          "release_source, archive_source, &restored,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_project_load",
+    "stores": [
+      "*manifest_out = manifest;",
+      "*dependencies_out = dependencies;"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Project command owns local manifest/dependencies, passed by address to the static loader.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_load",
+        "anchors": [
+          "HeyValue *manifest_out, HeyValue *dependencies_out,",
+          "HeyValue manifest = hey_nil();",
+          "HeyValue dependencies = hey_json_get_key("
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue manifest = hey_nil();",
+          "HeyValue dependencies = hey_nil();",
+          "hpkg_project_load(project, &manifest, &dependencies,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_lock_load",
+    "stores": [
+      "*lock_out = lock;",
+      "*packages_out = packages;"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Static lock loader writes ordinary values into local lock/packages (or previous_lock/previous_packages) outputs.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_lock_load",
+        "anchors": [
+          "HeyValue *lock_out, HeyValue *packages_out,",
+          "HeyValue lock = hey_nil();",
+          "HeyValue packages = hey_json_get_key("
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue lock = hey_nil();",
+          "HeyValue lock_packages = hey_nil();",
+          "HeyValue previous_lock = hey_nil();",
+          "HeyValue previous_packages = hey_nil();",
+          "hpkg_lock_load(lock_path, &previous_lock, &previous_packages,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_registry_lookup",
+    "stores": [
+      "*registry_entry_out = hey_nil();",
+      "*registry_entry_out = candidate->entry;"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Only static registry lookup caller passes &registry_entry, a local ordinary HeyValue; candidate entry payload is moved then nilled.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_registry_lookup",
+        "anchors": [
+          "HeyValue *registry_entry_out,",
+          "candidate->entry = hey_nil();"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_audit_locked_sources",
+        "anchors": [
+          "HeyValue registry_entry = hey_nil();",
+          "&selected_archive, &registry_entry, registry_sha,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_graph_rollback",
+    "stores": [
+      "*graph->messages = snapshot->messages;"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Graph messages pointer is bound to &messages, an ordinary local HeyValue in the package command. Rollback moves snapshot payload and clears snapshot, never writes a separate heap box.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_graph_rollback",
+        "anchors": [
+          "hey_value_release(*graph->messages);",
+          "snapshot->messages = hey_nil();"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_package_project.inc",
+    "function": "hpkg_command_registry_from_packages",
+    "stores": [
+      "*commands_out = commands;"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "Static registry builder returns ordinary commands into local derived_commands/command_registry variables.",
+    "evidence": [
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_command_registry_from_packages",
+        "anchors": [
+          "HeyValue *commands_out,",
+          "HeyValue commands = hey_json_empty_object();"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_project_load(project, &manifest, &dependencies,",
+          "hpkg_lock_load(lock_path, &lock, &lock_packages,",
+          "hpkg_command_registry_from_packages(graph.output_packages, &command_registry,"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue derived_commands = hey_nil();",
+          "&derived_commands,",
+          "HeyValue command_registry = hey_nil();",
+          "&command_registry,"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_web_route_match",
+    "stores": [
+      "if ((pattern == NULL || *pattern == '\\0') && (path == NULL || *path == '\\0')) { *params_out = hey_json_empty_object(); return 1; }",
+      "if (!phas && !rhas) { *params_out = params; return 1; }",
+      "if (!*pp && !*rp) { *params_out = params; return 1; }"
+    ],
+    "classification": "stack_out_parameter",
+    "reason": "The only static route matcher caller passes &params, a local HeyValue declared immediately before the call.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_web_route_match",
+        "anchors": [
+          "HeyValue *params_out)",
+          "HeyValue params = hey_json_empty_object();"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_web_select_route_here",
+        "anchors": [
+          "HeyValue params = hey_nil();",
+          "hey_web_route_match(route_path ? route_path : \"\", path, &params)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hpkg_message",
+    "stores": [
+      "static HeyValue hpkg_messages(void){return hey_json_empty_array();} static void hpkg_message(HeyValue *messages,const char *text){*messages=hey_json_push(*messages,hey_string(text?text:\"\"));}"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Package message accumulator is a local ordinary HeyValue; direct callers pass &messages and graph forwards that same stack address.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hpkg_message",
+        "anchors": [
+          "static void hpkg_message(HeyValue *messages,const char *text){*messages=hey_json_push(*messages,hey_string(text?text:\"\"));}"
+        ]
+      },
+      {
+        "file": "hey_package_project.inc",
+        "function": "hpkg_project_command",
+        "anchors": [
+          "HeyValue messages = hpkg_messages();",
+          "graph.messages = &messages;",
+          "hpkg_message(&messages, line);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_array_append_take",
+    "stores": [
+      "array->values[array->count++] = value;"
+    ],
+    "occurrences": {
+      "array->values[array->count++] = value;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_array_append_take",
+        "anchors": [
+          "hey_json_array_resize_values(array, capacity ? capacity * 2 : 4);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_array_set_take",
+    "stores": [
+      "array->values[index] = value;"
+    ],
+    "occurrences": {
+      "array->values[index] = value;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_array_set_take",
+        "anchors": [
+          "static void hey_json_array_set_take(HeyJsonArray *array, size_t index, HeyValue value)",
+          "hey_value_release(array->values[index]);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_compiler_node_with_borrow_run",
+    "stores": [
+      "args[0] = argument;"
+    ],
+    "occurrences": {
+      "args[0] = argument;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": []
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_compiler_node_with_borrow2_run",
+    "stores": [
+      "args[0] = hey_value_clone(borrow);",
+      "args[1] = operand;"
+    ],
+    "occurrences": {
+      "args[0] = hey_value_clone(borrow);": 1,
+      "args[1] = operand;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": []
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_put",
+    "stores": [
+      "copy->values[index] = value;"
+    ],
+    "occurrences": {
+      "copy->values[index] = value;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_put",
+        "anchors": [
+          "HeyJsonArray *source = collection.as.array_value;",
+          "HeyJsonArray *copy = hey_json_array_for_write(collection, &inplace);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_json_shaped_new",
+    "stores": [
+      "for (uint32_t i = 0; i < count; i++) values[i] = hey_nil();"
+    ],
+    "occurrences": {
+      "for (uint32_t i = 0; i < count; i++) values[i] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_shaped_new",
+        "anchors": [
+          "HeyValue *values = hey_json_shaped_values(object);",
+          "size_t bytes = HEY_JSON_SHAPED_VALUES_OFFSET + (size_t)count * sizeof(HeyValue);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_result_make",
+    "stores": [
+      "values[0] = hey_string_from_backing(HEY_PERMANENT_RESULT, 0, HEY_PERMANENT_RESULT->length, 0);",
+      "values[1] = hey_bool(ok);",
+      "values[2] = hey_value_for_storage(value);",
+      "values[3] = hey_value_for_storage(error);",
+      "values[4] = hey_value_for_storage(code);"
+    ],
+    "occurrences": {
+      "values[0] = hey_string_from_backing(HEY_PERMANENT_RESULT, 0, HEY_PERMANENT_RESULT->length, 0);": 1,
+      "values[1] = hey_bool(ok);": 1,
+      "values[2] = hey_value_for_storage(value);": 1,
+      "values[3] = hey_value_for_storage(error);": 1,
+      "values[4] = hey_value_for_storage(code);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_result_make",
+        "anchors": [
+          "HeyJsonObject *out = hey_json_shaped_new(hey_result_keys, 5);",
+          "HeyValue *values = hey_json_shaped_values(out);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_stream_read_line_builtin",
+    "stores": [
+      "fields[0] = hey_string_from_str_owned(hey_str_adopt_sds(hey_buffer_finish_sds(&buffer)));",
+      "fields[1] = hey_bool(eof);",
+      "fields[2] = hey_int((long)count);"
+    ],
+    "occurrences": {
+      "fields[0] = hey_string_from_str_owned(hey_str_adopt_sds(hey_buffer_finish_sds(&buffer)));": 1,
+      "fields[1] = hey_bool(eof);": 1,
+      "fields[2] = hey_int((long)count);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_stream_read_line_builtin",
+        "anchors": [
+          "HeyJsonObject *out = hey_json_shaped_new(line_keys, 3);",
+          "HeyValue *fields = hey_json_shaped_values(out);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_arg_set",
+    "stores": [
+      "args->values[index] = value;"
+    ],
+    "occurrences": {
+      "args->values[index] = value;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_arg_set",
+        "anchors": [
+          "HeyActorArgs *args = (HeyActorArgs *)arg;",
+          "hey_value_release(args->values[index]);"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_spawn_values",
+        "anchors": [
+          "args->values = count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * count) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_collections_sort_value",
+    "stores": [
+      "if (hey_llvm_sort_compare(callable2, comparator, &from[left], &from[right]) <= 0) to[out++] = from[left++];",
+      "else to[out++] = from[right++];",
+      "while (left < middle) to[out++] = from[left++];",
+      "while (right < finish) to[out++] = from[right++];"
+    ],
+    "occurrences": {
+      "if (hey_llvm_sort_compare(callable2, comparator, &from[left], &from[right]) <= 0) to[out++] = from[left++];": 1,
+      "else to[out++] = from[right++];": 1,
+      "while (left < middle) to[out++] = from[left++];": 1,
+      "while (right < finish) to[out++] = from[right++];": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_collections_sort_value",
+        "anchors": [
+          "HeyJsonArray *source = hey_llvm_clone_array_or_empty(items);",
+          "HeyValue *scratch = (HeyValue *)hey_xmalloc(count * sizeof(HeyValue));",
+          "HeyValue *from = source->values;",
+          "HeyValue *to = scratch;",
+          "from = to;",
+          "to = swap;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_stable_sort_values",
+    "stores": [
+      "if (compare(&from[left], &from[right], context) <= 0) to[out++] = from[left++];",
+      "else to[out++] = from[right++];",
+      "while (left < middle) to[out++] = from[left++];",
+      "while (right < finish) to[out++] = from[right++];"
+    ],
+    "occurrences": {
+      "if (compare(&from[left], &from[right], context) <= 0) to[out++] = from[left++];": 1,
+      "else to[out++] = from[right++];": 1,
+      "while (left < middle) to[out++] = from[left++];": 1,
+      "while (right < finish) to[out++] = from[right++];": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_stable_sort_values",
+        "anchors": [
+          "HeyJsonArray *source = hey_llvm_clone_array_or_empty(items);",
+          "HeyValue *scratch = (HeyValue *)hey_xmalloc(count * sizeof(HeyValue));",
+          "HeyValue *from = source->values;",
+          "HeyValue *to = scratch;",
+          "from = to;",
+          "to = swap;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_collections_sort_by_value",
+    "stores": [
+      "if (hey_llvm_keyed_compare(&from[left], &from[right], descending ? 1 : 0) <= 0) to[out++] = from[left++];",
+      "else to[out++] = from[right++];",
+      "while (left < middle) to[out++] = from[left++];",
+      "while (right < finish) to[out++] = from[right++];",
+      "source->values[i] = from[i].value;"
+    ],
+    "occurrences": {
+      "if (hey_llvm_keyed_compare(&from[left], &from[right], descending ? 1 : 0) <= 0) to[out++] = from[left++];": 1,
+      "else to[out++] = from[right++];": 1,
+      "while (left < middle) to[out++] = from[left++];": 1,
+      "while (right < finish) to[out++] = from[right++];": 1,
+      "source->values[i] = from[i].value;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_collections_sort_by_value",
+        "anchors": [
+          "HeyJsonArray *source = hey_llvm_clone_array_or_empty(items);",
+          "HeyLlvmKeyedValue *entries = (HeyLlvmKeyedValue *)hey_xmalloc(count * sizeof(HeyLlvmKeyedValue));",
+          "HeyLlvmKeyedValue *scratch = (HeyLlvmKeyedValue *)hey_xmalloc(count * sizeof(HeyLlvmKeyedValue));",
+          "from = to;",
+          "to = swap;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_stream_managed_completion",
+    "stores": [
+      "state->results[completion->index] = completion->original;",
+      "state->results[completion->index] = result;"
+    ],
+    "occurrences": {
+      "state->results[completion->index] = completion->original;": 1,
+      "state->results[completion->index] = result;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_stream_managed_completion",
+        "anchors": [
+          "HeyLlvmStreamCompletion *completion = (HeyLlvmStreamCompletion *)context;",
+          "HeyLlvmStreamBatchState *state = completion->state;"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_stream_callable_stage",
+        "anchors": [
+          "state.results = (HeyValue *)hey_xmalloc(batch_count * sizeof(HeyValue));",
+          "completion->state = &state;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_stream_callable_stage",
+    "stores": [
+      "state.results[i] = hey_nil();"
+    ],
+    "occurrences": {
+      "state.results[i] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_stream_callable_stage",
+        "anchors": [
+          "state.results = (HeyValue *)hey_xmalloc(batch_count * sizeof(HeyValue));"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_actor_spawn_values",
+    "stores": [
+      "for (long i = 0; i < count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();"
+    ],
+    "occurrences": {
+      "for (long i = 0; i < count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_actor_spawn_values",
+        "anchors": [
+          "HeyValue *values = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)count);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_actor_spawn_pooled_values",
+    "stores": [
+      "for (size_t i = 0; i < value_count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < value_count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_actor_spawn_pooled_values",
+        "anchors": [
+          "HeyValue *values = value_count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * value_count) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_actor_supervise_values",
+    "stores": [
+      "for (long i = 0; i < count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();"
+    ],
+    "occurrences": {
+      "for (long i = 0; i < count; i++) values[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_actor_supervise_values",
+        "anchors": [
+          "HeyValue *values = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)count);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_stateless_worker_spawn_locked",
+    "stores": [
+      "pool->actors[index] = hey_actor_spawn_pooled_values(actor_name, hey_stateless_worker_step, 2, args);"
+    ],
+    "occurrences": {
+      "pool->actors[index] = hey_actor_spawn_pooled_values(actor_name, hey_stateless_worker_step, 2, args);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_stateless_worker_spawn_locked",
+        "anchors": [
+          "HeyValue args[2] = { hey_int((long)pool->id), hey_int(index) };"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_workers_create_common",
+        "anchors": [
+          "pool->actors = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)max_workers);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_stateless_worker_retire_one_locked",
+    "stores": [
+      "pool->actors[i] = hey_nil();"
+    ],
+    "occurrences": {
+      "pool->actors[i] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_stateless_worker_retire_one_locked",
+        "anchors": [
+          "HeyValue actor = pool->actors[i];"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_workers_create_common",
+        "anchors": [
+          "pool->actors = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)max_workers);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_workers_create_common",
+    "stores": [
+      "for (long i = 0; i < max_workers; i++) pool->actors[i] = hey_nil();"
+    ],
+    "occurrences": {
+      "for (long i = 0; i < max_workers; i++) pool->actors[i] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_workers_create_common",
+        "anchors": [
+          "pool->actors = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)max_workers);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_workers_stop_builtin",
+    "stores": [
+      "actors[actor_count++] = pool->actors[i];",
+      "pool->actors[i] = hey_nil();"
+    ],
+    "occurrences": {
+      "actors[actor_count++] = pool->actors[i];": 1,
+      "pool->actors[i] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_workers_stop_builtin",
+        "anchors": [
+          "HeyValue *actors = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)pool->max_workers);"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_workers_create_common",
+        "anchors": [
+          "pool->actors = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * (size_t)max_workers);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_spawn_values",
+    "stores": [
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_spawn_values",
+        "anchors": [
+          "args->values = count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * count) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_spawn_pooled_values",
+    "stores": [
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_spawn_pooled_values",
+        "anchors": [
+          "args->values = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * count);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_spawn_pooled_llvm_values_internal",
+    "stores": [
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < count; i++) args->values[i] = hey_value_isolate_owned(values[i]);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_spawn_pooled_llvm_values_internal",
+        "anchors": [
+          "args->values = (HeyValue *)hey_xmalloc(sizeof(HeyValue) * count);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_supervisor_start_child",
+    "stores": [
+      "for (size_t i = 0; i < spec->arg_count; i++) clones[i] = hey_value_clone(spec->args[i]);"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < spec->arg_count; i++) clones[i] = hey_value_clone(spec->args[i]);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_supervisor_start_child",
+        "anchors": [
+          "HeyValue *clones = spec->arg_count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * spec->arg_count) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_cstr_lease_take",
+    "stores": [
+      "if (source) { hey_value_release(*source); *source = hey_nil(); }",
+      "*source = hey_nil();"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Private consuming lease receives only addresses of by-value logical HeyValue parameters/locals in the reviewed exact reference closure. It transfers String ownership to its registered S lease, then releases/nils the ordinary source slot; this is not a heap-box store.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_cstr_lease_take",
+        "count": 45,
+        "sha256": "08ac260f599703a8c02ef45097d10a348bfb3df8ff7ac36e70527d82b3ba24d8"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_tls_connect_builtin",
+        "count": 4,
+        "sha256": "8312b34c54513b20fd7ec063410069abddf1ff76b554a0197cbac11fc1eb5501"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_tls_listen_builtin",
+        "count": 4,
+        "sha256": "7ac03383811c5942231629b3969dbb98fac113672460d0b3721499ccae54ec82"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_cstr_lease_take",
+        "body_sha256": "b1f620bc0b014ef4a57593a414923ba95e03aea104b8fdfe72bd6ddd09442c92",
+        "anchors": [
+          "static const char *hey_cstr_lease_take(HeyCstrLease *lease, HeyValue *source,\n                                      const char *context)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_native_open_builtin",
+        "body_sha256": "3a6b3a09ca37a491ad2d481862f61365ecb911e5146ce9774650d20d9f9b8c7b",
+        "anchors": [
+          "HeyValue hey_native_open_builtin(HeyValue path_value, HeyValue descriptor_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_native_call_builtin",
+        "body_sha256": "90b4157399762fc5c8f4fc7a45d62fe35b6f075a6553f80bba76f374625b2fdb",
+        "anchors": [
+          "HeyValue hey_native_call_builtin(HeyValue handle_value, HeyValue function_value, HeyValue arguments_value, HeyValue allow_blocking_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_command_builtin",
+        "body_sha256": "1a09e6634c8e647a337a8a3fa3f0dfda8984e105853e9a44b50423bb8d2d49c0",
+        "anchors": [
+          "HeyValue hey_command_builtin(HeyValue command_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_env_get_builtin",
+        "body_sha256": "e8dc96f81301272d6438d3849e9f1c89c919ba721f3e7d075a01579ca908ba0e",
+        "anchors": [
+          "HeyValue hey_env_get_builtin(HeyValue name_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_parse",
+        "body_sha256": "582d805d108577c8d4afc4049cf99f87a87060c779c765077e1ee0c42a42f6a7",
+        "anchors": [
+          "HeyValue hey_json_parse(HeyValue text)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_read_range_builtin",
+        "body_sha256": "fc4e3e1fa209c937d4115139007952748c0858329888dfd56e5ede5aaf4c15ec",
+        "anchors": [
+          "HeyValue hey_read_range_builtin(HeyValue path_value, HeyValue offset_value, HeyValue count_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_read_bytes_range_builtin",
+        "body_sha256": "7363107016020451904cf2ece8a31265493e1d798c2bdecfc5e8a10a1b20dddc",
+        "anchors": [
+          "HeyValue hey_read_bytes_range_builtin(HeyValue path_value, HeyValue offset_value, HeyValue count_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_map_readonly_builtin",
+        "body_sha256": "fc50b7185067484b5dd2dfd7f7c3e781046d6e1887dec5cd519ac7995ca8fdf0",
+        "anchors": [
+          "HeyValue hey_map_readonly_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_file_open_builtin",
+        "body_sha256": "9d6147ca8fae54e2997353df370c47b89d926431d120049bf57891ba6c7fa051",
+        "anchors": [
+          "HeyValue hey_file_open_builtin(HeyValue path_value, HeyValue mode_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_io_open_mapping_builtin",
+        "body_sha256": "be607f3fc89cf13653cbebe68b6a4079f618001d8e9ae6f96a14ac504dd81b98",
+        "anchors": [
+          "HeyValue hey_io_open_mapping_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_exists_builtin",
+        "body_sha256": "bf678ce3b89d9c962fe1541ad6bc2cb84e9e5d3df31ab121046dc479df711f0a",
+        "anchors": [
+          "HeyValue hey_path_exists_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_crypto_sha256_file_builtin",
+        "body_sha256": "e5de26e5da9db5964332e14a07aa4c64d855cd8555e78ef158871087c6df2f2b",
+        "anchors": [
+          "HeyValue hey_crypto_sha256_file_builtin(HeyValue path)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_packages_remove_builtin",
+        "body_sha256": "8ff8231cf09a23dd7e003e779f398c8b3d155dbdbb30a04a6851a8b98a47d300",
+        "anchors": [
+          "HeyValue hey_packages_remove_builtin(HeyValue cache_root, HeyValue manifest)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_packages_list_installed_builtin",
+        "body_sha256": "acb4ac730e0dda73db65d09c3ebb2d7501c6eedb05006f5d244b5cb513dd739d",
+        "anchors": [
+          "HeyValue hey_packages_list_installed_builtin(HeyValue cache_root)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_packages_install_local_builtin",
+        "body_sha256": "460f0815bcff817a56847dbe8fb683400c30569fe2135b30dfc8683fe65336b7",
+        "anchors": [
+          "HeyValue hey_packages_install_local_builtin(HeyValue cache_root, HeyValue manifest, HeyValue source, HeyValue lockfile)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_packages_fetch_file_builtin",
+        "body_sha256": "3b79bdabf031fe671f63c262f4beacd0ec3cb1b51c97253c90e85d37f314f190",
+        "anchors": [
+          "HeyValue hey_packages_fetch_file_builtin(HeyValue source_path, HeyValue destination_path, HeyValue expected_checksum)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_packages_fetch_remote_builtin",
+        "body_sha256": "f3dc664b63385a67de8a84365a455fb729cc78116ff0234e5761bf513616baa9",
+        "anchors": [
+          "HeyValue hey_packages_fetch_remote_builtin(HeyValue url_value, HeyValue destination_path, HeyValue expected_checksum)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_http_download_builtin",
+        "body_sha256": "a015173d3ac080f24ddfe88d6dcc24fd5dabb2bc67035357bec6cfc2c536f004",
+        "anchors": [
+          "HeyValue hey_http_download_builtin(HeyValue url_value, HeyValue destination_value, HeyValue options_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_net_listen_builtin",
+        "body_sha256": "1bf01e495cdaa3db49013c7aa4f48fecdf8c55d556cf84e002dd6754427e494a",
+        "anchors": [
+          "HeyValue hey_net_listen_builtin(HeyValue host_value, HeyValue port_value, HeyValue options_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_net_connect_builtin",
+        "body_sha256": "a3c6d90493b4389948833c876abc5615fb64ee9a8f43b5fe3e1208402df31586",
+        "anchors": [
+          "HeyValue hey_net_connect_builtin(HeyValue host_value, HeyValue port_value, HeyValue options_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_udp_bind_builtin",
+        "body_sha256": "ef93c275c1d9227f412c625cbdf422035a2f6a13a65b5a9f5e3a62a65a6f269f",
+        "anchors": [
+          "HeyValue hey_udp_bind_builtin(HeyValue host_value, HeyValue port_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_udp_send_to_builtin",
+        "body_sha256": "3c752ee4d2973a885682f7dc343588e9a89ed4a80a0ed2a622059e7459c146b4",
+        "anchors": [
+          "HeyValue hey_udp_send_to_builtin(HeyValue socket_value, HeyValue data_value, HeyValue host_value, HeyValue port_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_net_connect_host_builtin",
+        "body_sha256": "5b8fa44424dcb858825a2eef71c00883f9a7727a19e18e56ddce02c2d7a7c39f",
+        "anchors": [
+          "HeyValue hey_net_connect_host_builtin(HeyValue host_value, HeyValue port_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_dirname_builtin",
+        "body_sha256": "a092c036461bab72c04ba0cd98585092ba062465b3faa69fd40f1c20054a8055",
+        "anchors": [
+          "HeyValue hey_dirname_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_join_builtin",
+        "body_sha256": "094a2c1ffaf89ec9d7a4c359e20ab81ada8af686fc30411ce9ed4797c0c5aad0",
+        "anchors": [
+          "HeyValue hey_path_join_builtin(HeyValue dir_value, HeyValue leaf_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_is_dir_builtin",
+        "body_sha256": "60b011ea376b6dd123aa27e62769d323dd50be247acedabdb1f9b55eeb34945f",
+        "anchors": [
+          "HeyValue hey_path_is_dir_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_is_file_builtin",
+        "body_sha256": "a64a59e7126d94b1d8f606c51388cd91e5df4783cd43c0996fd38969fc96e902",
+        "anchors": [
+          "HeyValue hey_path_is_file_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_metadata_builtin",
+        "body_sha256": "1a06c381fc40cebed6e47fb1f492ac4eddffc3e14d6ad8c9997a0517d4804a51",
+        "anchors": [
+          "HeyValue hey_path_metadata_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_basename_builtin",
+        "body_sha256": "ab934b27e4370a7e4d9d596d176198a971139ea7a542d35f3ac47b1425f1b874",
+        "anchors": [
+          "HeyValue hey_basename_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_entries_builtin",
+        "body_sha256": "a09865bb2ce15541556d64fa03035874add75266147a8ec58a2ec3ba2bb14881",
+        "anchors": [
+          "HeyValue hey_path_entries_builtin(HeyValue path_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_files_builtin",
+        "body_sha256": "0e7c94f7f1dad0fd2715b0b8da82ac7310f69e6668ddbba5ebb378f4ef4f570c",
+        "anchors": [
+          "HeyValue hey_path_files_builtin(HeyValue root_value, HeyValue suffix_value)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_parse_int_builtin",
+        "body_sha256": "f2dc14ac9b50ae6cd8887a48e8055e549da3c1fd1847d02e04a4113b8d6bbc2e",
+        "anchors": [
+          "HeyValue hey_parse_int_builtin(HeyValue text)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_markdown_links_builtin",
+        "body_sha256": "eea9ffdde0a30d3475d80b34578be1a5520e94621f7fd1b5a9df67f8ee844fa9",
+        "anchors": [
+          "HeyValue hey_markdown_links_builtin(HeyValue text)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_jobs_define_worker_value_path",
+        "body_sha256": "1ab8b594038ad8d79258f95fb097bacd18a6e7a0b43c6bf601a9b61b7eab5110",
+        "anchors": [
+          "HeyValue hey_jobs_define_worker_value_path(const char *name, const char *worker_name, HeyWorkerFn fn, long count,\n                                           long min_workers, long max_workers, long latency_target_ns, long capacity,\n                                           long retries, long result_capacity, long dead_letter_capacity,\n                                           long backoff_ms, long max_backoff_ms, long idempotency_capacity,\n                                           HeyValue journal_path_value, long journal_compact_after,\n                                           const char *partition_name, HeyWorkerFn partition_fn, long partition_count,\n                                           long attempt_timeout_ns)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_from_hex_builtin",
+        "anchors": [
+          "HeyValue hey_from_hex_builtin(HeyValue value)"
+        ],
+        "body_sha256": "16fd7d4f5727b3156bde5ff14512b074aa5fd567de6019608f53aca63a19659b"
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_path_ensure_dir_builtin",
+        "anchors": [
+          "HeyValue hey_path_ensure_dir_builtin(HeyValue path_value)"
+        ],
+        "body_sha256": "55bab7e79da412b7532740046ab9dbcedbed6469542f20b66995488efa688341"
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_owned_values_close",
+    "stores": [
+      "*value = hey_nil();"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Private V-frame close receives only addresses of caller-local frames whose slots are addresses of owned logical HeyValue arguments/locals. Exact caller bodies prove frame construction; close releases/nils each slot then pops its own frame.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_values_close",
+        "count": 53,
+        "sha256": "1db4efc69a651569da41e83aab5b61d8a31bebf4df3f4868e60e5db0ca393f46"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_values_close",
+        "body_sha256": "9525c9a0ee195ba40ab00b39190da11571879467d7483c71f8cf47684cce9bef",
+        "anchors": [
+          "static void hey_owned_values_close(HeyFrameCleanup *frame)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_markdown_links_builtin",
+        "body_sha256": "eea9ffdde0a30d3475d80b34578be1a5520e94621f7fd1b5a9df67f8ee844fa9",
+        "anchors": [
+          "HeyValue hey_markdown_links_builtin(HeyValue text)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_jsonl_decode_range",
+        "body_sha256": "32faca3f5ca1683bd0a2bfadf18c986b9b40887e64139c24502a4b3c1ab484ac",
+        "anchors": [
+          "static HeyValue hey_jsonl_decode_range(const char *text, size_t length)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_jsonl_read_value",
+        "body_sha256": "9c5ee5b165f48c380eef44613ee74827d9fd207f96f3acf04a527bf9a0baf0df",
+        "anchors": [
+          "HeyValue *hey_llvm_jsonl_read_value(const char *path)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_jobs_define_worker_value_path",
+        "body_sha256": "1ab8b594038ad8d79258f95fb097bacd18a6e7a0b43c6bf601a9b61b7eab5110",
+        "anchors": [
+          "HeyValue hey_jobs_define_worker_value_path(const char *name, const char *worker_name, HeyWorkerFn fn, long count,\n                                           long min_workers, long max_workers, long latency_target_ns, long capacity,\n                                           long retries, long result_capacity, long dead_letter_capacity,\n                                           long backoff_ms, long max_backoff_ms, long idempotency_capacity,\n                                           HeyValue journal_path_value, long journal_compact_after,\n                                           const char *partition_name, HeyWorkerFn partition_fn, long partition_count,\n                                           long attempt_timeout_ns)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_owned_binary_take",
+    "stores": [
+      "*slot = hey_nil();"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Private take detaches one owned logical value from a by-value argument/local V slot. Exact take/drop/finish reference graph forwards only addresses of those stack values; no heap-cell header belongs to the slot.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_take",
+        "count": 11,
+        "sha256": "1e695e19dfd617d7d2f678ba21d6e9d26f1de3779e4a4490e484b51b046b5482"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_drop",
+        "count": 36,
+        "sha256": "6e174c85f2d4f031ec9b6a3eb0f5f4d29f10d3e155d05f50a8d681e3f1e616ff"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_finish",
+        "count": 30,
+        "sha256": "c6e62ef0b42f53e4ff7a13fa9b105f4b9995c520af0e189d71fae6b8a5514134"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_take",
+        "body_sha256": "681cf2dd024151a45cf3aba245e45d68d95c41b9618ba6b195f982b35d8eb8c2",
+        "anchors": [
+          "static HeyValue hey_owned_binary_take(HeyValue *slot)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_add",
+        "body_sha256": "8c160366f1ce67a7ba50b211a5e5d661b58bc94bf626a3e62a246e40a321e342",
+        "anchors": [
+          "HeyValue hey_add(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_sub",
+        "body_sha256": "8edfdd4cb24f0f7fc0aabf95b13bf20f0f82e94868abadd1f2b771328b408073",
+        "anchors": [
+          "HeyValue hey_sub(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_mul",
+        "body_sha256": "dca61dcd5b71fbe200a81cccfc04a73796e9b00e44d67ba30e9bc428699953d0",
+        "anchors": [
+          "HeyValue hey_mul(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_div_op",
+        "body_sha256": "fdcb8d42a0d9ed9ef4c79e2475add9f983b8ce21be47f4d4e4e468d687553a91",
+        "anchors": [
+          "HeyValue hey_div_op(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_mod",
+        "body_sha256": "3b8a98c29fc2421efa9fc521c798246935e4fde7470114c7684ce34fcbf2df8e",
+        "anchors": [
+          "HeyValue hey_mod(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_owned_binary_value",
+        "body_sha256": "e8f6d9b0a8a1f0f8c1b84b60a7578e3673c6520858cb805766e262de1f7445b7",
+        "anchors": [
+          "static HeyValue *hey_llvm_owned_binary_value(HeyValue *left, HeyValue *right,\n                                           HeyValue (*consume)(HeyValue, HeyValue))"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_drop",
+        "body_sha256": "f1ca09ba5197ec038d0ab16f2b58e8a88cabff901effc923251262358d28c47b",
+        "anchors": [
+          "static void hey_owned_binary_drop(HeyValue *slot)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_finish",
+        "body_sha256": "dc281333394e73a8a90fc02ec7117d03d02529b3d54eb5a989c6732c4c890847",
+        "anchors": [
+          "static HeyValue hey_owned_binary_finish(HeyFrameCleanup *frame, HeyValue *left,\n                                       HeyValue *right, HeyValue result)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_int_binary_any",
+        "body_sha256": "9ae4d9bd1bb13484b985ee3e8c7ac9d3b112f0e93f028c2777f297bacd1f6ef8",
+        "anchors": [
+          "static HeyValue hey_int_binary_any(HeyBigOp op, HeyValue left, HeyValue right)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_owned_binary_drop",
+    "stores": [
+      "*slot = hey_nil();"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Private drop releases/nils a logical owned stack V slot. Finish forwards only its reviewed caller-addressed by-value left/right slots. The exact graph rejects new heap calls and function-address escapes.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_take",
+        "count": 11,
+        "sha256": "1e695e19dfd617d7d2f678ba21d6e9d26f1de3779e4a4490e484b51b046b5482"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_drop",
+        "count": 36,
+        "sha256": "6e174c85f2d4f031ec9b6a3eb0f5f4d29f10d3e155d05f50a8d681e3f1e616ff"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_owned_binary_finish",
+        "count": 30,
+        "sha256": "c6e62ef0b42f53e4ff7a13fa9b105f4b9995c520af0e189d71fae6b8a5514134"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_take",
+        "body_sha256": "681cf2dd024151a45cf3aba245e45d68d95c41b9618ba6b195f982b35d8eb8c2",
+        "anchors": [
+          "static HeyValue hey_owned_binary_take(HeyValue *slot)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_add",
+        "body_sha256": "8c160366f1ce67a7ba50b211a5e5d661b58bc94bf626a3e62a246e40a321e342",
+        "anchors": [
+          "HeyValue hey_add(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_sub",
+        "body_sha256": "8edfdd4cb24f0f7fc0aabf95b13bf20f0f82e94868abadd1f2b771328b408073",
+        "anchors": [
+          "HeyValue hey_sub(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_mul",
+        "body_sha256": "dca61dcd5b71fbe200a81cccfc04a73796e9b00e44d67ba30e9bc428699953d0",
+        "anchors": [
+          "HeyValue hey_mul(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_div_op",
+        "body_sha256": "fdcb8d42a0d9ed9ef4c79e2475add9f983b8ce21be47f4d4e4e468d687553a91",
+        "anchors": [
+          "HeyValue hey_div_op(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_mod",
+        "body_sha256": "3b8a98c29fc2421efa9fc521c798246935e4fde7470114c7684ce34fcbf2df8e",
+        "anchors": [
+          "HeyValue hey_mod(HeyValue left, HeyValue right)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_owned_binary_value",
+        "body_sha256": "e8f6d9b0a8a1f0f8c1b84b60a7578e3673c6520858cb805766e262de1f7445b7",
+        "anchors": [
+          "static HeyValue *hey_llvm_owned_binary_value(HeyValue *left, HeyValue *right,\n                                           HeyValue (*consume)(HeyValue, HeyValue))"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_drop",
+        "body_sha256": "f1ca09ba5197ec038d0ab16f2b58e8a88cabff901effc923251262358d28c47b",
+        "anchors": [
+          "static void hey_owned_binary_drop(HeyValue *slot)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_owned_binary_finish",
+        "body_sha256": "dc281333394e73a8a90fc02ec7117d03d02529b3d54eb5a989c6732c4c890847",
+        "anchors": [
+          "static HeyValue hey_owned_binary_finish(HeyFrameCleanup *frame, HeyValue *left,\n                                       HeyValue *right, HeyValue result)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_int_binary_any",
+        "body_sha256": "9ae4d9bd1bb13484b985ee3e8c7ac9d3b112f0e93f028c2777f297bacd1f6ef8",
+        "anchors": [
+          "static HeyValue hey_int_binary_any(HeyBigOp op, HeyValue left, HeyValue right)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_big_divmod_views",
+    "stores": [
+      "if (quotient) *quotient = hey_big_make(q, qn, a->neg != b->neg);",
+      "if (remainder) *remainder = hey_big_make(r, b->n, a->neg);"
+    ],
+    "classification": "stack_out_parameter_via_graph",
+    "reason": "Private division writes quotient or remainder into initialized logical result in hey_int_binary_any; exact two caller edges pass &result and NULL. No pre-existing heap-box identity is overwritten.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_big_divmod_views",
+        "count": 3,
+        "sha256": "137f118a8d0f41fd3d1be80a6a565fc434a05ef20420eff50b88dc6d91cb4a05"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_big_divmod_views",
+        "body_sha256": "4b49a4ede540154e40e9eda0f9783eb4971ac9c29df99168524470262ad0251b",
+        "anchors": [
+          "static int hey_big_divmod_views(const HeyBigView *a, const HeyBigView *b, HeyValue *quotient, HeyValue *remainder)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_int_binary_any",
+        "body_sha256": "9ae4d9bd1bb13484b985ee3e8c7ac9d3b112f0e93f028c2777f297bacd1f6ef8",
+        "anchors": [
+          "static HeyValue hey_int_binary_any(HeyBigOp op, HeyValue left, HeyValue right)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_bigint_parse_radix",
+    "stores": [
+      "*out = hey_big_make(mag, used, neg);"
+    ],
+    "classification": "public_logical_out_parameter",
+    "reason": "PUBLIC logical-output API, not a closed external call graph: runtime.h documents nonnull ordinary fresh/empty out storage, no live payload/not an existing heap box, owned result on 1, unchanged on 0. Runtime/repl callers pass addresses of fresh/empty local HeyValues; decimal forwards this contract. External C callers must obey it and are not verified by this census.",
+    "references": [
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_bigint_parse_radix",
+        "count": 4,
+        "sha256": "23c17dcb059e842e455cbbf179afd8e43e446b7248b45ddd59e77a34b67850ed"
+      },
+      {
+        "file": "hey_runtime.c",
+        "symbol": "hey_bigint_parse_decimal",
+        "count": 4,
+        "sha256": "0fa393a633edff6c3e4a4bee76d3614c7f4adf98db8a48d45150aea152582a06"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_bigint_parse_radix",
+        "body_sha256": "2ba23e2f399ab0e56d94bcb79bd5d0ce2bd7190934507cfc89a5fd789a7f0863",
+        "anchors": [
+          "int hey_bigint_parse_radix(const char *text, size_t length, int base, HeyValue *out)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_bigint_parse_decimal",
+        "body_sha256": "77229bae495d53f8e1136574f69189005ee2501810b2141dfffb29ef10658a37",
+        "anchors": [
+          "int hey_bigint_parse_decimal(const char *text, size_t length, HeyValue *out)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_text_to_int_strict",
+        "body_sha256": "1ce4a6099d39e863565eb418f396b680f16823fed74a4b00bf21770a9a048d92",
+        "anchors": [
+          "static HeyValue hey_text_to_int_strict(const char *data, size_t length, int base)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_int_parse_builtin",
+        "body_sha256": "e920a4bf4577fcda8e6599f928b006977ce8d5f7efd1d963b6c997c3880c64fd",
+        "anchors": [
+          "HeyValue hey_int_parse_builtin(HeyValue text)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_map_key_value",
+        "body_sha256": "e866a3bbc4fe871d36ad8a25e13488eeca271074b7b59198cc00aad628eb7eb8",
+        "anchors": [
+          "static HeyValue hey_map_key_value(const char *key, size_t length)"
+        ]
+      },
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_json_parse_number_token",
+        "body_sha256": "fbc50d08b30be46899c95f18073780f145cc5be9a74fdb502ccfaa5bfdd6ffc5",
+        "anchors": [
+          "static HeyValue hey_json_parse_number_token(HeyJsonParser *parser, int *ok)"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_for_advance_i64",
+    "stores": [
+      "values[1] = next;"
+    ],
+    "occurrences": {
+      "values[1] = next;": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_for_advance_i64",
+        "anchors": [
+          "HeyValue *values = state->as.array_value->values;",
+          "state->kind != HEY_ARRAY",
+          "state->as.array_value->count != 3",
+          "hey_value_release(values[1]);"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_arg_take",
+    "stores": [
+      "args->values[index] = hey_nil();"
+    ],
+    "occurrences": {
+      "args->values[index] = hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_arg_take",
+        "anchors": [
+          "HeyActorArgs *args = (HeyActorArgs *)arg;",
+          "index >= args->count",
+          "HeyValue value = args->values[index];"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_actor_spawn_record_owned",
+    "stores": [
+      "for (size_t i = 0; i < slots; i++) values[i] = i < parameters ? owned[i] : hey_nil();"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < slots; i++) values[i] = i < parameters ? owned[i] : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_actor_spawn_record_owned",
+        "anchors": [
+          "HeyValue *values = slots ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * slots) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_actor_spawn_record_values",
+    "stores": [
+      "for (size_t i = 0; i < parameters; i++) owned[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < parameters; i++) owned[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_actor_spawn_record_values",
+        "anchors": [
+          "HeyValue *owned = parameters ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * parameters) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_supervisor_spawn_spec",
+    "stores": [
+      "for (size_t i = 0; i < count; i++) spec->args[i] = hey_value_isolate_owned(values[i]);"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < count; i++) spec->args[i] = hey_value_isolate_owned(values[i]);": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_supervisor_spawn_spec",
+        "anchors": [
+          "spec->args = count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * count) : NULL;"
+        ]
+      }
+    ]
+  },
+  {
+    "file": "hey_runtime.c",
+    "function": "hey_llvm_actor_supervise_record",
+    "stores": [
+      "for (size_t i = 0; i < arg_count; i++) clones[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();"
+    ],
+    "occurrences": {
+      "for (size_t i = 0; i < arg_count; i++) clones[i] = (args && args[i]) ? hey_value_clone(*args[i]) : hey_nil();": 1
+    },
+    "classification": "aggregate_or_stack_array_element",
+    "reason": "Exact indexed aggregate/stack-array store. Reviewed local type/allocation origins below; no indexed single-box exemption.",
+    "evidence": [
+      {
+        "file": "hey_runtime.c",
+        "function": "hey_llvm_actor_supervise_record",
+        "anchors": [
+          "HeyValue *clones = arg_count ? (HeyValue *)hey_xmalloc(sizeof(HeyValue) * arg_count) : NULL;"
+        ]
+      }
+    ]
+  }
+]

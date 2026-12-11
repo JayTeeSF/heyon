@@ -1,0 +1,110 @@
+spec 'typed push elements'
+  expect stdout "[7,0,-7,1234567890]\n[3,4,7,7]\n[\"alpha\",\"beta\"]\n[\"hi\",\"bye\",\"bye!\"]\n[1.5,[1,2],{\"k\":1}]\n[\"x\",\"x\",\"x\"]\n[1,2,3,4,5]\n[10,20,30]\n"
+end
+
+# CORPUS ANCHOR for typed push() elements.
+#
+# This example exists so the full-corpus two-lane byte-identity survey can
+# SEE the shape `set acc = push(acc, <int literal>)` at all. Until it was
+# added, not one of the 102 corpus examples held it, so the survey was
+# green while the two emitters disagreed: native selected the typed shim
+# json_push_i64, and the Hey-owned mirror -- the emitter every shipped
+# program goes through -- boxed the literal first (hey_llvm_int_value +
+# json_push_value). Same answers, different bytes, one heap allocation per
+# element that native never paid. A gate that cannot see a shape cannot
+# defend it; this is the fourth such fail-closed doctrine gap closed by
+# adding the corpus member, after boxed-compare, put-index and
+# int-precedence.
+#
+# Keep this file to shapes both emitters LOWER, not merely agree to refuse:
+# the survey's bar is byte-identical IR, and a fail-closed example would
+# count against it. That is why there is no bool or nil push here -- the
+# mirror fails closed on those (catalogued, not fixed).
+#
+# The STRING-LOCAL rows joined this file with defect F9. They belong to the
+# same class and the same anchor: a string local pushed by name used to fall
+# into native's i64 catch-all and print its POINTER (`[4329990483]` for
+# `'hi'`) while the mirror failed closed, so the DEFAULT `heyc build` lane
+# shipped the wrong answer. Native now selects json_push_cstr, the mirror
+# owns the identical three lines, and the survey can see the shape corpus-
+# wide from here. `s + t` rides the boxed route in both lanes on purpose.
+
+fn collect_literals()
+  let out = []
+  set out = push(out, 7)
+  set out = push(out, 0)
+  set out = push(out, -7)
+  set out = push(out, 1234567890)
+  return out
+end
+
+fn collect_computed(n)
+  let out = []
+  set out = push(out, n)
+  set out = push(out, n + 1)
+  set out = push(out, n * 2 + 1)
+  set out = push(out, 3 + 4)
+  return out
+end
+
+fn collect_words()
+  let out = []
+  set out = push(out, 'alpha')
+  set out = push(out, 'beta')
+  return out
+end
+
+fn collect_strings()
+  let out = []
+  let s = 'hi'
+  let tail = '!'
+  set out = push(out, s)
+  set s = 'bye'
+  set out = push(out, s)
+  set out = push(out, s + tail)
+  return out
+end
+
+fn collect_boxes()
+  let out = []
+  set out = push(out, 1.5)
+  set out = push(out, [1, 2])
+  set out = push(out, {k: 1})
+  return out
+end
+
+program
+  says collect_literals()
+  says collect_computed(3)
+  says collect_words()
+  says collect_strings()
+  says collect_boxes()
+
+  # The F9 shape in the accumulating-loop form it actually appears in: a
+  # string local pushed by name, once per iteration.
+  let tags = []
+  let tag = 'x'
+  let k = 0
+  while k < 3
+    set tags = push(tags, tag)
+    set k = k + 1
+  end
+  says tags
+
+  # The accumulating-loop shape this class actually shows up in.
+  let acc = []
+  let i = 1
+  while i < 6
+    set acc = push(acc, i)
+    set i = i + 1
+  end
+  says acc
+
+  let scaled = []
+  let j = 1
+  while j < 4
+    set scaled = push(scaled, j * 10)
+    set j = j + 1
+  end
+  says scaled
+end

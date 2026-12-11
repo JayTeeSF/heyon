@@ -1,0 +1,272 @@
+spec 'v614a 3-node TLS cluster seed join, rolling schema compat, distributed actors/monitors, horizontal Jobs lease failover, fencing epoch rejection, cross-node idempotency, and drain/observe'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Actor'
+import 'stdlib:DistPeer'
+import 'stdlib:Distributed'
+import 'stdlib:Env'
+import 'stdlib:Jobs'
+import 'stdlib:JobsCluster'
+import 'stdlib:Process'
+import 'stdlib:Result'
+
+fn cluster_tls()
+  return {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+    ca_file: 'test/fixtures/tls/ca-cert.pem',
+    server_name: 'localhost',
+  }
+end
+
+actor RemoteCounter(initial)
+  state total = initial
+  receive msg
+
+  if type(msg) == 'object' and has?(msg, 'kind') and msg.kind == 'actor_call'
+    let body = msg.body
+    if body.op == 'get'
+      let _ = Actor.reply(msg.reply_id, total)
+    elsif body.op == 'add_sync'
+      set total = total + body.delta
+      let _ = Actor.reply(msg.reply_id, total)
+    end
+  elsif type(msg) == 'object' and has?(msg, 'op') and msg.op == 'add'
+    set total = total + msg.delta
+  end
+end
+
+actor EventCollector
+  state downs = []
+  state node_downs = []
+  receive msg
+
+  if type(msg) == 'object' and has?(msg, 'kind') and msg.kind == 'down'
+    set downs = push(downs, {reason: msg.reason, node: msg.node})
+  elsif type(msg) == 'object' and has?(msg, 'kind') and msg.kind == 'node_down_cb'
+    set node_downs = push(node_downs, msg.name)
+  elsif type(msg) == 'object' and has?(msg, 'kind') and msg.kind == 'actor_call'
+    let _ = Actor.reply(msg.reply_id, {downs: downs, node_downs: node_downs})
+  end
+end
+
+fn notify_collector_down(collector, nd)
+  send collector, {kind: 'node_down_cb', name: nd.name}
+  return true
+end
+
+worker CalcWorker(payload)
+  if type(payload) == 'object' and has?(payload, 'ms') and payload.ms > 0
+    sleep payload.ms
+  end
+  return payload.x * 10 + 1
+end
+
+fn idem_submit_rpc(body)
+  return Jobs.enqueue(body.job, {x: body.x, ms: 0}, key: body.key)
+end
+
+fn run_worker_node(node_name, seed_addr, schema_ver)
+  let _j = Jobs.define('ClusterCalc', CalcWorker, count: 2, capacity: 32)
+  let started = Distributed.start({
+    node_id: node_name,
+    bind: '127.0.0.1:0',
+    seeds: [seed_addr],
+    tls: cluster_tls(),
+    cookie: 'v614a-secret',
+    compat: {app: 'billing', protocol: 2, min_schema: 4, schema: schema_ver},
+    heartbeat_ms: 40,
+    suspect_ticks: 2,
+    dead_ticks: 4,
+    lease_ttl_ms: 600,
+    worker_concurrency: 1,
+    tick_ms: 25,
+    handlers: {idem_submit: idem_submit_rpc},
+  })
+  let _ = Result.value(started)
+  sleep 15000
+  let _ = Distributed.stop()
+  return true
+end
+
+fn wait_for_three_alive()
+  let tries = 0
+  while tries < 60
+    let ns = Distributed.nodes()
+    let alive = 0
+    for n in ns
+      if n.state == 'alive'
+        set alive = alive + 1
+      end
+    end
+    if alive >= 3
+      return true
+    end
+    sleep 40
+    set tries = tries + 1
+  end
+  return false
+end
+
+fn test_rolling_schema_rejection(seed_port)
+  let bad = DistPeer.open({
+    mode: 'tls',
+    host: '127.0.0.1',
+    port: seed_port,
+    tls_options: cluster_tls(),
+    hello: {
+      v: 2,
+      app: 'billing',
+      cookie: 'v614a-secret',
+      node_id: {kind: 'node_id', name: 'old-node', host: '127.0.0.1', port: 0, incarnation: 'inc-old'},
+      compat: {app: 'billing', protocol: 2, min_schema: 2, schema: 3},
+    },
+    app: 'billing',
+    min_schema: 2,
+    schema: 3,
+    cookie: 'v614a-secret',
+  })
+  return Result.error?(bad) and Result.code(bad) == 'incompatible_schema'
+end
+
+fn test_horizontal_jobs_and_idem()
+  let receipts = []
+  let i = 1
+  while i <= 6
+    set receipts = push(receipts, Jobs.enqueue('ClusterCalc', {x: i, ms: 20}))
+    set i = i + 1
+  end
+  let workers_seen = {}
+  let all_ok = true
+  set i = 0
+  while i < 6
+    let res = Jobs.result('ClusterCalc', receipts[i], 4000)
+    if !res.ok or res.value != (i + 1) * 10 + 1 or res.fencing_epoch < 41
+      set all_ok = false
+    end
+    if has?(res, 'worker') and res.worker != ''
+      set workers_seen = put(workers_seen, res.worker, true)
+    end
+    set i = i + 1
+  end
+
+  let r1 = Jobs.enqueue('ClusterCalc', {x: 77, ms: 0}, key: 'inv-8841')
+  let lk3 = Result.value(Distributed.link_to('node-3'))
+  let r2_rpc = Result.value(DistPeer.rpc_value(lk3, 2, {m: 'call', to: 'idem_submit', to_incarnation: '', request_id: 'r-idem', reply_to: nil, body: {job: 'ClusterCalc', x: 999, key: 'inv-8841'}}, 3000))
+  let r2 = r2_rpc.body
+  let idem_res = Jobs.result('ClusterCalc', r1, 3000)
+  return all_ok and len(keys(workers_seen)) >= 2 and !r1.duplicate and r2.duplicate and r1.id == r2.id and idem_res.ok and idem_res.value == 771
+end
+
+fn test_distributed_actors(collector)
+  let rem = Distributed.spawn_on('node-2', RemoteCounter, 100)
+  let reg_ok = Distributed.register('checkout-counter', rem)
+  let found = Distributed.whereis('checkout-counter')
+  if !reg_ok or found == nil
+    return {ok: false, rem: rem}
+  end
+  send found, {op: 'add', delta: 20}
+  let _ = Actor.send(found, {op: 'add', delta: 5})
+  sleep 40
+  let v = Actor.call(found, {op: 'get'}, 3000)
+  let _ = Actor.monitor_to(collector, rem)
+  return {ok: Result.ok?(v) and Result.value(v) == 125, rem: rem}
+end
+
+fn test_crash_failover_and_fencing(w2_proc, collector)
+  let slow_rcpt = Jobs.enqueue('ClusterCalc', {x: 55, ms: 500})
+  let leased_on_w2 = false
+  let epoch1 = 41
+  let tries = 0
+  while tries < 50
+    let info = JobsCluster.lease_info(slow_rcpt)
+    if info != nil and info.status == 'leased'
+      set epoch1 = info.fencing_epoch
+      if info.lease_owner == 'node-2'
+        set leased_on_w2 = true
+        set tries = 50
+      else
+        # node-3 claimed first; enqueue one more while node-3's 1 slot is busy so node-2 claims it!
+        set slow_rcpt = Jobs.enqueue('ClusterCalc', {x: 55, ms: 500})
+      end
+    end
+    sleep 15
+    set tries = tries + 1
+  end
+
+  let _ = Process.kill(w2_proc.child)
+  let _ = Process.wait(w2_proc.child, 2000)
+
+  let final_res = Jobs.result('ClusterCalc', slow_rcpt, 5000)
+  let zombie_commit = JobsCluster.commit_fenced(Distributed.self_node().name, slow_rcpt.id, 1, epoch1, 999999)
+
+  let mon_ok = false
+  let mtries = 0
+  while mtries < 40 and !mon_ok
+    let evs = Result.value(Actor.call(collector, {op: 'read'}, 1000))
+    let has_down = len(evs.downs) >= 1 and evs.downs[0].reason == 'noconnection' and evs.downs[0].node == 'node-2'
+    let has_nd = len(evs.node_downs) >= 1 and evs.node_downs[0] == 'node-2'
+    if has_down and has_nd
+      set mon_ok = true
+    else
+      sleep 30
+      set mtries = mtries + 1
+    end
+  end
+
+  let failover_ok = leased_on_w2 and final_res.ok and final_res.value == 551 and final_res.attempts >= 2 and final_res.fencing_epoch > epoch1 and final_res.worker == 'node-3'
+  let fence_ok = Result.error?(zombie_commit) and Result.code(zombie_commit) == 'stale_fencing_epoch'
+  return {failover_ok: failover_ok, fence_ok: fence_ok, mon_ok: mon_ok}
+end
+
+program
+  let args = argv()
+  if len(args) >= 4 and args[0] == 'worker'
+    let _ = run_worker_node(args[1], args[2], to_i(args[3]))
+  else
+    let collector = spawn EventCollector
+    let started = Distributed.start({
+      node_id: 'node-1',
+      bind: '127.0.0.1:0',
+      tls: cluster_tls(),
+      cookie: 'v614a-secret',
+      compat: {app: 'billing', protocol: 2, min_schema: 4, schema: 5},
+      heartbeat_ms: 40,
+      suspect_ticks: 2,
+      dead_ticks: 4,
+      lease_ttl_ms: 600,
+      worker_concurrency: 0,
+      tick_ms: 25,
+    })
+    let me = Result.value(started)
+    let _ = Distributed.on_node_down(bind(notify_collector_down, collector))
+
+    let seed_addr = '127.0.0.1:' + to_s(me.port)
+    let w2 = Result.value(Process.spawn([Env.executable_path(), 'worker', 'node-2', seed_addr, '4'], {}))
+    let w3 = Result.value(Process.spawn([Env.executable_path(), 'worker', 'node-3', seed_addr, '5'], {}))
+
+    let joined_ok = wait_for_three_alive()
+    let schema_ok = test_rolling_schema_rejection(me.port)
+    let jobs_idem_ok = test_horizontal_jobs_and_idem()
+    let act_res = test_distributed_actors(collector)
+    let crash_res = test_crash_failover_and_fencing(w2, collector)
+
+    let drained = Distributed.drain(2000)
+    let obs = Distributed.observe()
+    let drain_obs_ok = drained.ok and drained.state == 'draining' and obs.control.drain_state == 'draining' and obs.observe.lease_fences_rejected >= 1
+
+    let _ = Process.kill(w3.child)
+    let _ = Process.wait(w3.child, 2000)
+    let _ = Distributed.stop(false)
+    stop collector
+
+    says (joined_ok and schema_ok)
+    says jobs_idem_ok
+    says act_res.ok
+    says crash_res.failover_ok
+    says crash_res.fence_ok
+    says crash_res.mon_ok
+    says drain_obs_ok
+  end
+end

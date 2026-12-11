@@ -1,0 +1,198 @@
+import 'stdlib:Matrix'
+import 'stdlib:Tensor'
+
+# Immutable Transformer encoder/decoder block re-backed on stdlib:Tensor: QKV attention, batched multi-head attention, causal mask, residuals, layernorm, ReLU FFN, and reverse-mode autograd.
+
+private fn transformer_weight_rows(rows, columns, scale, salt)
+  let out = []
+  let r = 0
+  while r < rows
+    let row_vals = []
+    let c = 0
+    while c < columns
+      let centered = ((r + 1 + salt) * (c + 2 + salt)) % 11 - 5
+      set row_vals = push(row_vals, centered * scale)
+      set c = c + 1
+    end
+    set out = push(out, row_vals)
+    set r = r + 1
+  end
+  return out
+end
+
+private fn transformer_zeroes(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0.0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn transformer_block_tensors(blk)
+  return {
+    wq: Matrix.to_tensor(blk.query_weights),
+    wk: Matrix.to_tensor(blk.key_weights),
+    wv: Matrix.to_tensor(blk.value_weights),
+    wo: Matrix.to_tensor(blk.attention_output_weights),
+    ff_in: Matrix.to_tensor(blk.feed_forward_in),
+    ff_b: Tensor.from_array_with(blk.feed_forward_bias, [len(blk.feed_forward_bias)], 'f64', 'auto'),
+    ff_out: Matrix.to_tensor(blk.feed_forward_out),
+    out_b: Tensor.from_array_with(blk.output_bias, [len(blk.output_bias)], 'f64', 'auto')
+  }
+end
+
+module Transformer
+  exposes new, attention_weights, self_attention, layer_norm, block, add_position_embeddings, multi_head_attention, block_forward_tensor, block_backward_tensor forms: [:qualified, :dotted]
+
+  fn new(model_dimension, hidden_dimension, scale)
+    return {
+      kind: 'transformer_block',
+      model_dimension: model_dimension,
+      hidden_dimension: hidden_dimension,
+      query_weights: Matrix.from_rows(transformer_weight_rows(model_dimension, model_dimension, scale, 1)),
+      key_weights: Matrix.from_rows(transformer_weight_rows(model_dimension, model_dimension, scale, 2)),
+      value_weights: Matrix.from_rows(transformer_weight_rows(model_dimension, model_dimension, scale, 3)),
+      attention_output_weights: Matrix.from_rows(transformer_weight_rows(model_dimension, model_dimension, scale, 4)),
+      feed_forward_in: Matrix.from_rows(transformer_weight_rows(model_dimension, hidden_dimension, scale, 5)),
+      feed_forward_bias: transformer_zeroes(hidden_dimension),
+      feed_forward_out: Matrix.from_rows(transformer_weight_rows(hidden_dimension, model_dimension, scale, 6)),
+      output_bias: transformer_zeroes(model_dimension)
+    }
+  end
+
+  fn attention_weights(tokens, blk, causal)
+    if tokens.row_count == 0
+      return Matrix.from_rows([])
+    end
+    let x = Matrix.to_tensor(tokens)
+    let q = Tensor.matmul(x, Matrix.to_tensor(blk.query_weights))
+    let k = Tensor.matmul(x, Matrix.to_tensor(blk.key_weights))
+    let v = Tensor.matmul(x, Matrix.to_tensor(blk.value_weights))
+    let attn = Tensor.batched_attention(q, k, v, causal)
+    return Matrix.from_tensor(attn.weights)
+  end
+
+  fn self_attention(tokens, blk, causal)
+    if tokens.row_count == 0
+      return Matrix.from_rows([])
+    end
+    let x = Matrix.to_tensor(tokens)
+    let q = Tensor.matmul(x, Matrix.to_tensor(blk.query_weights))
+    let k = Tensor.matmul(x, Matrix.to_tensor(blk.key_weights))
+    let v = Tensor.matmul(x, Matrix.to_tensor(blk.value_weights))
+    let attn = Tensor.batched_attention(q, k, v, causal)
+    return Matrix.from_tensor(attn.output)
+  end
+
+  fn layer_norm(matrix)
+    if matrix.row_count == 0
+      return Matrix.from_rows([])
+    end
+    return Matrix.from_tensor(Tensor.layer_norm(Matrix.to_tensor(matrix)))
+  end
+
+  fn block(tokens, blk, causal)
+    if tokens.row_count == 0
+      return Matrix.from_rows([])
+    end
+    let x = Matrix.to_tensor(tokens)
+    let w = transformer_block_tensors(blk)
+    let fwd = Transformer.block_forward_tensor(x, w, causal)
+    return Matrix.from_tensor(fwd.output)
+  end
+
+  fn add_position_embeddings(tokens, positions)
+    return Matrix.add(tokens, positions)
+  end
+
+  fn multi_head_attention(q, k, v, num_heads, causal)
+    let sh = Tensor.shape(q)
+    let rank = len(sh)
+    if rank == 2
+      let seq = sh[0]
+      let d_model = sh[1]
+      let head_dim = d_model / num_heads
+      let qh = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(q, [seq, num_heads, head_dim]), 0, 1))
+      let kh = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(k, [seq, num_heads, head_dim]), 0, 1))
+      let vh = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(v, [seq, num_heads, head_dim]), 0, 1))
+      let attn = Tensor.batched_attention(qh, kh, vh, causal)
+      let merged = Tensor.reshape(Tensor.contiguous(Tensor.transpose_dims(attn.output, 0, 1)), [seq, d_model])
+      return {output: merged, weights: attn.weights}
+    end
+    let batch = sh[0]
+    let seq = sh[1]
+    let d_model = sh[2]
+    let head_dim = d_model / num_heads
+    let q4 = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(q, [batch, seq, num_heads, head_dim]), 1, 2))
+    let k4 = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(k, [batch, seq, num_heads, head_dim]), 1, 2))
+    let v4 = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(v, [batch, seq, num_heads, head_dim]), 1, 2))
+    let q3 = Tensor.reshape(q4, [batch * num_heads, seq, head_dim])
+    let k3 = Tensor.reshape(k4, [batch * num_heads, seq, head_dim])
+    let v3 = Tensor.reshape(v4, [batch * num_heads, seq, head_dim])
+    let attn = Tensor.batched_attention(q3, k3, v3, causal)
+    let out4 = Tensor.contiguous(Tensor.transpose_dims(Tensor.reshape(attn.output, [batch, num_heads, seq, head_dim]), 1, 2))
+    let merged = Tensor.reshape(out4, [batch, seq, d_model])
+    return {output: merged, weights: attn.weights}
+  end
+
+  fn block_forward_tensor(x, w, causal)
+    let q = Tensor.matmul(x, w.wq)
+    let k = Tensor.matmul(x, w.wk)
+    let v = Tensor.matmul(x, w.wv)
+    let attn = Tensor.batched_attention(q, k, v, causal)
+    let projected = Tensor.matmul(attn.output, w.wo)
+    let res1_in = Tensor.add(x, projected)
+    let res1 = Tensor.layer_norm(res1_in)
+    let hidden_pre = Tensor.add(Tensor.matmul(res1, w.ff_in), w.ff_b)
+    let hidden = Tensor.relu(hidden_pre)
+    let out_proj = Tensor.add(Tensor.matmul(hidden, w.ff_out), w.out_b)
+    let res2_in = Tensor.add(res1, out_proj)
+    let out = Tensor.layer_norm(res2_in)
+    return {
+      output: out,
+      cache: {
+        x: x,
+        w: w,
+        q: q,
+        k: k,
+        v: v,
+        attn_weights: attn.weights,
+        attn_out: attn.output,
+        res1_in: res1_in,
+        res1: res1,
+        hidden_pre: hidden_pre,
+        hidden: hidden,
+        res2_in: res2_in
+      }
+    }
+  end
+
+  fn block_backward_tensor(grad_out, cache)
+    let w = cache.w
+    let d_res2_in = Tensor.layer_norm_backward(grad_out, cache.res2_in, 0.00001)
+    let d_ff2 = Tensor.linear_backward(d_res2_in, cache.hidden, w.ff_out)
+    let d_hidden_pre = Tensor.relu_backward(d_ff2.dx, cache.hidden_pre)
+    let d_ff1 = Tensor.linear_backward(d_hidden_pre, cache.res1, w.ff_in)
+    let d_res1 = Tensor.add(d_res2_in, d_ff1.dx)
+    let d_res1_in = Tensor.layer_norm_backward(d_res1, cache.res1_in, 0.00001)
+    let d_proj = Tensor.matmul_backward(d_res1_in, cache.attn_out, w.wo)
+    let d_attn = Tensor.attention_backward(d_proj.da, cache.q, cache.k, cache.v, cache.attn_weights)
+    let d_q_lin = Tensor.matmul_backward(d_attn.dq, cache.x, w.wq)
+    let d_k_lin = Tensor.matmul_backward(d_attn.dk, cache.x, w.wk)
+    let d_v_lin = Tensor.matmul_backward(d_attn.dv, cache.x, w.wv)
+    let dx = Tensor.add(Tensor.add(d_res1_in, d_q_lin.da), Tensor.add(d_k_lin.da, d_v_lin.da))
+    return {
+      dx: dx,
+      dwq: d_q_lin.db,
+      dwk: d_k_lin.db,
+      dwv: d_v_lin.db,
+      dwo: d_proj.db,
+      dff_in: d_ff1.dweight,
+      dff_b: d_ff1.dbias,
+      dff_out: d_ff2.dweight,
+      dout_b: d_ff2.dbias
+    }
+  end
+end

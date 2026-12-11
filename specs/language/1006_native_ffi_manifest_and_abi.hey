@@ -1,0 +1,47 @@
+spec 'native packages use generated stable shims instead of exposing HeyValue'
+  expect stdout "PASS: native FFI manifest and ABI foundation is constrained\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let abi = Files.read_text('runtime/hey_native_abi.h')
+  let generator = Files.read_text('tools/hey_native_generate.hey')
+  let roadmap = Files.read_text('docs/humans/package-c-ffi-roadmap.md')
+
+  for marker in [
+    'HEY_NATIVE_ABI_VERSION 2u',
+    'HeyNativeUtf8View',
+    'HeyNativeBytesView',
+    'HeyNativeOwnedBytes',
+    'HeyNativeFunctionV1',
+    'HeyNativeExtensionV1'
+  ]
+    if !Text.contains?(abi, marker)
+      fail 'native ABI omitted ' + marker
+    end
+  end
+  if Text.contains?(abi, 'struct HeyValue {')
+    fail 'package ABI exposed the internal HeyValue layout'
+  end
+  for marker in [
+    "schema must be hey-native-package-v1",
+    "unsupported native type:",
+    "scalar values cannot be owned or nullable",
+    "blocking",
+    "thread_safe",
+    "Json.encode_canonical_line(lock)"
+  ]
+    if !Text.contains?(generator, marker)
+      fail 'native generator omitted ' + marker
+    end
+  end
+  for marker in ['Hey owns:', 'Packages own:', 'without package-facing raw pointers or `HeyValue`', 'declarative native-build orchestration']
+    if !Text.contains?(roadmap, marker)
+      fail 'native extension roadmap omitted generic ownership foundation: ' + marker
+    end
+  end
+
+  says 'PASS: native FFI manifest and ABI foundation is constrained'
+end

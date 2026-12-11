@@ -1,0 +1,48 @@
+spec 'llvm statement-position user-fn calls'
+  expect stdout "trace:positive\n4\nside:9\n4\ntrace:key=abc\nnoargs\n6\ntrace:entry-level\n"
+end
+
+# Statement-position user-fn calls whose result is DISCARDED; the class is general, so `discards_int` keeps a non-void callee in the matrix.
+import 'stdlib:Text'
+
+private fn trace_note(message)
+  says 'trace:' + message
+end
+
+private fn side(n)
+  says 'side:' + n
+  return n * 100
+end
+
+private fn noargs()
+  says 'noargs'
+end
+
+private fn guarded(x)
+  if x > 0
+    trace_note('positive')
+    return x + 1
+  end
+  return 0
+end
+
+private fn discards_int(x)
+  if x > 0
+    side(9)
+    return x + 1
+  end
+  return 0
+end
+
+private fn facade_arg(key)
+  trace_note('key=' + Text.slice(key, 0, 3))
+  noargs()
+  return len(key)
+end
+
+program
+  says guarded(3)
+  says discards_int(3)
+  says facade_arg('abcdef')
+  trace_note('entry-level')
+end

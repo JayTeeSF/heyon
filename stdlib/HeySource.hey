@@ -1,0 +1,89 @@
+# Owns file ids, source text, line starts, and spans only (no tokenizing, parsing, name resolution, or inference).
+
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: restructured frontend source cursor, reached only from the tokenizer
+
+fn find_line_start_offsets_in_source_text(source_text)
+  let raw = bytes(source_text)
+  let total = len(raw)
+  let starts = [0]
+  let idx = 0
+  while idx < total
+    if byte_at(raw, idx) == 10
+      set starts = push(starts, idx + 1)
+    end
+    set idx = idx + 1
+  end
+  return starts
+end
+
+fn make_source_text_file(source_file_id, source_path, source_text)
+  return {
+    file_id: source_file_id,
+    path: source_path,
+    text: source_text,
+    line_starts: find_line_start_offsets_in_source_text(source_text)
+  }
+end
+
+# Production tokenization tracks line and column directly in cursor state and never reads line_starts.
+fn make_synthetic_source_text_file(arg1, arg2 = nil, arg3 = nil)
+  if arg3 != nil
+    return {
+      file_id: arg1,
+      path: arg2,
+      text: arg3,
+      line_starts: [0]
+    }
+  end
+  return {
+    file_id: 0,
+    path: '<memory>',
+    text: arg1,
+    line_starts: [0]
+  }
+end
+
+fn make_source_manager()
+  return {files: []}
+end
+
+fn add_source_text_to_source_manager(source_manager, source_path, source_text)
+  return {
+    source_file: make_source_text_file(len(source_manager.files) + 1, source_path, source_text)
+  }
+end
+
+fn find_line_index_for_source_offset(line_start_offsets, source_offset, initial_line_index)
+  let lo = initial_line_index
+  let hi = len(line_start_offsets) - 1
+  let best = initial_line_index
+  while lo <= hi
+    let mid = div(lo + hi, 2)
+    if line_start_offsets[mid] <= source_offset
+      set best = mid
+      set lo = mid + 1
+    else
+      set hi = mid - 1
+    end
+  end
+  return best
+end
+
+fn find_line_and_column_for_source_offset(source_file, source_offset)
+  let line_index = find_line_index_for_source_offset(source_file.line_starts, source_offset, 0)
+  return {
+    line: line_index + 1,
+    column: source_offset - source_file.line_starts[line_index] + 1
+  }
+end
+
+fn make_source_span(source_file_id, start_line, start_column, end_line, end_column)
+  return {
+    file_id: source_file_id,
+    line: start_line,
+    column: start_column,
+    end_line: end_line,
+    end_column: end_column
+  }
+end

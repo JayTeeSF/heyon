@@ -1,0 +1,105 @@
+import 'stdlib:Actor'
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Minispec'
+import 'stdlib:Codec'
+
+actor counter()
+  state total = 0
+  receive request
+  if request.kind == 'actor_call'
+    if request.body == 'unanswered'
+      set total = total + 1
+    else
+      set total = total + request.body
+      Actor.reply(request.reply_id, total)
+    end
+  else
+    set total = total + request.amount
+  end
+end
+
+fn application_error(body)
+  return Result.error_with('business_rule', 'application reply remains data')
+end
+
+fn serve(port)
+  let node = Node.start({name: 'B', listen_port: port, app: 'actor-call-test'})
+  let owner = spawn counter
+  let dispatch = Node.dispatch_actor_timeout(Node.dispatch_incarnation(Node.dispatch({reject: application_error}, {counter: pid(owner)}), Node.incarnation(node)), 100)
+  let listener = Result.value(DistTransport.listen('127.0.0.1', port)).listener
+  says 'READY'
+  let socket = Result.value(DistTransport.accept_stream(listener, 5000))
+  let peer = Result.value(DistTransport.handshake_accept(socket, Node.id(node), Node.identity(node), 8))
+  let running = true
+  while running
+    let step = Node.serve_once(peer, dispatch)
+    if Result.error?(step)
+      fail Result.message(step)
+    end
+    set peer = step.value.peer
+    if step.value.event == 'no_handler'
+      fail 'registered actor call was not routed to its state owner'
+    end
+    set running = !step.value.done
+  end
+  stop owner
+end
+
+fn exercise(port)
+  let node = Node.start({name: 'A', app: 'actor-call-test'})
+  let socket = Result.value(DistTransport.connect('127.0.0.1', port))
+  let peer = Result.value(DistTransport.handshake_connect(socket, Node.id(node), Node.identity(node), 8))
+  let server = {name: 'B', host: '127.0.0.1', port: port, incarnation: peer.peer.incarnation}
+  let target = Remote.pid(server, 'counter')
+  let suite = Minispec.suite('remote calls retain actor state')
+  set peer = Result.value(Remote.send(peer, target, {amount: 2}))
+  let first = Remote.call(peer, target, 3, 1000)
+  set suite = Minispec.to_be_ok(suite, 'registered actor answers a remote call', first)
+  if Result.error?(first)
+    DistTransport.bye(peer)
+    Minispec.finish(suite)
+    return false
+  end
+  set peer = first.value.peer
+  set suite = Minispec.to_equal(suite, 'send and call reach same state owner', first.value.reply, 5)
+  let stale = put(target, 'node_incarnation', 'old-incarnation')
+  let rejected = Remote.call(peer, stale, 100, 1000)
+  set suite = Minispec.to_equal(suite, 'stale call is explicitly refused', Result.code(rejected), 'stale_incarnation')
+  set peer = rejected.value.peer
+  let absent = Remote.call(peer, Remote.pid(server, 'absent'), 100, 1000)
+  set suite = Minispec.to_equal(suite, 'unknown actor is explicitly refused', Result.code(absent), 'no_handler')
+  set peer = absent.value.peer
+  let invalid = Codec.encode({m: 'call', to: 'counter', body: 100})
+  set peer = Result.value(DistTransport.send_frame(peer, DistTransport.frame(DistTransport.ft_data(), 0, Result.value(invalid))))
+  let final = Remote.call(peer, target, 0, 1000)
+  set suite = Minispec.to_be_ok(suite, 'owner still answers after refusals', final)
+  if Result.ok?(final)
+    set suite = Minispec.to_equal(suite, 'stale and malformed requests did not mutate owner', final.value.reply, 5)
+    set peer = final.value.peer
+  end
+  let business = Remote.call(peer, Remote.pid(server, 'reject'), nil, 1000)
+  set suite = Minispec.to_be_ok(suite, 'application error is a successful transport reply', business)
+  set suite = Minispec.to_equal(suite, 'application error preserved as reply data', business.value.reply.code, 'business_rule')
+  set peer = business.value.peer
+  let uncertain = Remote.call(peer, target, 'unanswered', 1000)
+  set suite = Minispec.to_equal(suite, 'actor deadline explicitly reports uncertainty', Result.code(uncertain), 'actor_call_timeout')
+  set peer = uncertain.value.peer
+  let after_timeout = Remote.call(peer, target, 0, 1000)
+  set suite = Minispec.to_equal(suite, 'timeout did not cancel execution', after_timeout.value.reply, 6)
+  set peer = after_timeout.value.peer
+  DistTransport.bye(peer)
+  Minispec.finish(suite)
+  return true
+end
+
+program
+  let args = argv()
+  if args[0] == 'server'
+    serve(parse_int(args[1]))
+  else
+    exercise(parse_int(args[1]))
+  end
+end

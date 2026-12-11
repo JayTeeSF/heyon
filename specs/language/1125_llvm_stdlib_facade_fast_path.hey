@@ -1,0 +1,51 @@
+spec 'compiled stdlib calls stay in process and receiver negation keeps its operand'
+  expect stdout "PASS: LLVM stdlib facade fast path preserves runtime and receiver semantics\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn check_facade_result(result)
+  if !result.ok
+    fail 'compiled stdlib fixture failed: ' + result.stdout + result.stderr
+  end
+  if result.stdout != "[\"/tmp/a|pre|pre_a|a\",\"/tmp/b|pre|pre_b|b\"]\n[\"packages\"]\n"
+    fail 'compiled stdlib or negated receiver output changed: ' + result.stdout
+  end
+  if result.stderr != ''
+    fail 'compiled stdlib fixture wrote stderr: ' + result.stderr
+  end
+  if Files.read_text('build/llvm-stdlib-facade-fast-path.txt') != "/tmp/a|pre|pre_a|a\n/tmp/b|pre|pre_b|b\n"
+    fail 'worker stdlib calls did not write the expected file'
+  end
+end
+
+program
+  let ready = Files.ensure_dir('build/spec1125')
+  if !ready.ok
+    fail 'compiled stdlib work directory could not be created'
+  end
+  let fixture = 'test/fixtures/compiler/llvm_stdlib_facade_fast_path.hey'
+  check_facade_result(Process.run_argv(['./bin/hey', fixture]))
+  let output = 'build/spec1125/facades'
+  let built = Process.run_argv(['./bin/hey', 'build', '--keep-ir', fixture, '-o', output])
+  if !built.ok
+    fail 'stdlib fixture shipping build failed: ' + built.stdout + built.stderr
+  end
+  let reset = Files.write_text('build/llvm-stdlib-facade-fast-path.txt', 'stale')
+  if Files.read_text('build/llvm-stdlib-facade-fast-path.txt') != 'stale'
+    fail 'stdlib file side-effect control could not be reset'
+  end
+  check_facade_result(Process.run_env_argv({'HEY_RC_STRING_FORCE_COPY': '1'}, [output]))
+  let ir = Files.read_text(output + '.ll')
+  if !Text.contains?(ir, 'call ptr @hey_fn_u')
+    fail 'stdlib fixture lost its in-process stdlib unit calls'
+  end
+  for retired in ['call ptr @hey_llvm_stdlib_json_call', 'call ptr @hey_llvm_stdlib_direct_facade_call']
+    if Text.contains?(ir, retired)
+      fail 'retired stdlib service call reappeared: ' + retired
+    end
+  end
+  says 'PASS: LLVM stdlib facade fast path preserves runtime and receiver semantics'
+end

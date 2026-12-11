@@ -1,0 +1,52 @@
+# Sixty actors each call a function that sleeps half way through its body and
+# then returns a value computed from its own arguments. While one turn sleeps,
+# other actors' turns run on the same worker, so a turn's call state (its
+# return value, its call depth, the function it is in) must survive the sleep:
+# after the sleep, slow_square can still see its file's private function.
+private fn square_of(x)
+  return x * x
+end
+
+fn slow_square(x, pause)
+  let before = x * x
+  sleep pause
+  let after = square_of(x)
+  if before != after
+    return -1
+  end
+  return after
+end
+
+fn nested(x, pause)
+  return slow_square(x, pause) + 1
+end
+
+actor squarer(collector)
+  receive x
+  send collector, nested(x, 1 + x % 3)
+  exit
+end
+
+actor collector(expected)
+  state total = 0
+  state seen = 0
+  receive value
+  set total = total + value
+  set seen = seen + 1
+  if seen == expected
+    says "seen #{seen} total #{total}"
+    exit
+  end
+end
+
+program
+  let n = 60
+  let sink = spawn collector(n)
+  let i = 0
+  while i < n
+    let worker = spawn squarer(sink)
+    send worker, i
+    set i = i + 1
+  end
+  join sink
+end

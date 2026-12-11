@@ -1,0 +1,27 @@
+spec 'web zero-request dry start validates service without binding its port'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module DryStartHealth
+  fn show(request)
+    return Web.text('ok')
+  end
+end
+
+program
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  let routes = Web.routes([Web.get('/health', DryStartHealth.show)])
+  let started = Web.start(Web.service(routes, {
+    host: '127.0.0.1',
+    port: listener['port'],
+    max_requests: 0,
+    workers: 2
+  }))
+  says started['ok']
+  says started['value']['dry_start'] and started['value']['accepted'] == 0
+  says Net.close_fd(listener)['value']
+end

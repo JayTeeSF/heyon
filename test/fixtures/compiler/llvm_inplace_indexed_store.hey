@@ -1,0 +1,42 @@
+# Verified MIR reuse selects in-place indexed stores; a live alias keeps the negative on the cloning path.
+program
+  # (1) LICENSED, loop-carried index AND value -- the 1BRC slot-table shape.
+  let acc = [0, 0, 0, 0, 0, 0, 0, 0]
+  let i = 0
+  while i < 8
+    set acc = put(acc, i, i * 10)
+    set i = i + 1
+  end
+  says acc[0]
+  says acc[7]
+
+  # (2) LICENSED, straight-line and literal-indexed: no loop, same lowering.
+  let lit = [0, 0]
+  set lit = put(lit, 1, 42)
+  says lit[1]
+
+  # (3) THE 443a MIXED CASE. `mix` is declared outside the loop; `row` inside it.
+  let mix = [0, 0, 0, 0]
+  let m = 0
+  while m < 4
+    let row = {v: m}
+    set mix = put(mix, m, m + 100)
+    set m = m + 1
+  end
+  says mix[3]
+
+  # (4) NEGATIVE CONTROL: a live snapshot predates mutation, so it must
+  # retain its original values while esc receives the updates.
+  let esc = [0, 0, 0, 0]
+  let esc_snapshot = esc
+  let e = 0
+  while e < 4
+    set esc = put(esc, e, e + 5)
+    set e = e + 1
+  end
+  if esc_snapshot[3] != 0 or esc[3] != 8
+    fail 'indexed store changed the live snapshot or lost its update'
+  end
+  says len(esc)
+  says esc[3]
+end

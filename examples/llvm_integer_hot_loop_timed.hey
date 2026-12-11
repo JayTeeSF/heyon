@@ -1,0 +1,35 @@
+spec "LLVM integer hot loop default smoke"
+  expect stdout "1862750155\n0\n"
+end
+
+import 'stdlib:Cli'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+# A runtime-sized integer recurrence keeps the optimizer honest while measuring
+# only work performed inside the compiled program. The first output line is a
+# deterministic parity value; the second is the backend's in-program runtime.
+fn mix(limit)
+  let i = 0
+  let acc = 1
+  while i < limit
+    set acc = (acc * 1664525 + i) % 2147483647
+    set i = i + 1
+  end
+  return acc
+end
+
+program
+  let args = Cli.args()
+  if args.length == 0
+    says mix(1000)
+    says 0
+  else
+    let limit = Text.parse_int(args[0])
+    let started = Time.now_ns()
+    let result = mix(limit)
+    let elapsed = Time.elapsed_ns(started)
+    says result
+    says Time.ns_to_ms(elapsed)
+  end
+end

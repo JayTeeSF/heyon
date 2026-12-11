@@ -1,0 +1,91 @@
+# Every public member of stdlib GraphAlgorithms, printed identically on the three lanes.
+import 'stdlib:GraphAlgorithms'
+import 'stdlib:AdjacencyList'
+import 'stdlib:AdjacencyMatrix'
+import 'stdlib:Json'
+
+fn zero_heuristic(vertex, goal)
+  return 0
+end
+
+fn letter_heuristic(vertex, goal)
+  if vertex == goal
+    return 0
+  end
+  if vertex == 'A'
+    return 4
+  end
+  if vertex == 'B'
+    return 3
+  end
+  if vertex == 'C'
+    return 2
+  end
+  if vertex == 'D'
+    return 1
+  end
+  return 5
+end
+
+program
+  let empty = AdjacencyList.empty(false)
+  let base = AdjacencyList.add_vertex(AdjacencyList.empty(false), 'F')
+  let weighted = AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(base, 'A', 'B', 4), 'A', 'C', 1), 'C', 'B', 2), 'B', 'D', 5), 'C', 'D', 8), 'D', 'E', 3), 'C', 'E', 10)
+
+  says Json.encode(GraphAlgorithms.breadth_first(weighted, 'A'))
+  says Json.encode(GraphAlgorithms.bfs(weighted, 'D'))
+  says Json.encode(GraphAlgorithms.breadth_first(weighted, 'Z'))
+  says Json.encode(GraphAlgorithms.bfs(empty, 'A'))
+  says Json.encode(GraphAlgorithms.depth_first(weighted, 'A'))
+  says Json.encode(GraphAlgorithms.dfs(weighted, 'E'))
+  says Json.encode(GraphAlgorithms.depth_first(weighted, 'F'))
+  says Json.encode(GraphAlgorithms.dfs(weighted, 'Z'))
+
+  let shortest = GraphAlgorithms.dijkstra(weighted, 'A')
+  says Json.encode(shortest)
+  says GraphAlgorithms.distance(shortest, 'E', -1)
+  says GraphAlgorithms.distance(shortest, 'A', -1)
+  says GraphAlgorithms.distance(shortest, 'F', -1)
+  says GraphAlgorithms.distance(shortest, 'Z', -1)
+  says Json.encode(GraphAlgorithms.path_to(shortest, 'E'))
+  says Json.encode(GraphAlgorithms.path_to(shortest, 'A'))
+  says Json.encode(GraphAlgorithms.path_to(shortest, 'F'))
+  says Json.encode(GraphAlgorithms.path_to(shortest, 'Z'))
+
+  let directed = AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.empty(true), 'A', 'B', 4), 'A', 'C', 2), 'C', 'B', -1), 'B', 'D', 3), 'C', 'D', 5), 'D', 'E', 1)
+  let relaxed = GraphAlgorithms.bellman_ford(directed, 'A')
+  says Json.encode(relaxed)
+  says GraphAlgorithms.distance(relaxed, 'E', -1)
+  says GraphAlgorithms.distance(relaxed, 'B', -1)
+  says Json.encode(GraphAlgorithms.path_to(relaxed, 'E'))
+  says Json.encode(GraphAlgorithms.path_to(relaxed, 'Q'))
+  let looped = AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.empty(true), 'X', 'Y', 1), 'Y', 'X', -3)
+  says GraphAlgorithms.bellman_ford(looped, 'X').negative_cycle
+  says relaxed.negative_cycle
+
+  let matrix = AdjacencyMatrix.add_edge(AdjacencyMatrix.add_edge(AdjacencyMatrix.add_edge(AdjacencyMatrix.add_edge(AdjacencyMatrix.empty(['A', 'B', 'C', 'D', 'E'], false), 'A', 'B', 3), 'B', 'C', 1), 'A', 'C', 7), 'C', 'D', 2)
+  let all_pairs = GraphAlgorithms.floyd_warshall(matrix)
+  says Json.encode(all_pairs)
+  says Json.encode(GraphAlgorithms.floyd_warshall(AdjacencyMatrix.empty([], true)))
+
+  let dag = AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.add_edge(AdjacencyList.empty(true), 'A', 'B', 1), 'A', 'C', 1), 'B', 'D', 1), 'C', 'D', 1), 'D', 'E', 1)
+  says Json.encode(GraphAlgorithms.topological_sort(dag))
+  says Json.encode(GraphAlgorithms.topological_sort(AdjacencyList.add_edge(dag, 'E', 'A', 1)))
+  says Json.encode(GraphAlgorithms.topological_sort(AdjacencyList.empty(true)))
+
+  says Json.encode(GraphAlgorithms.a_star(weighted, 'A', 'E', letter_heuristic))
+  says Json.encode(GraphAlgorithms.a_star(weighted, 'A', 'E', zero_heuristic))
+  says Json.encode(GraphAlgorithms.a_star(weighted, 'A', 'F', letter_heuristic).found)
+  says Json.encode(GraphAlgorithms.path_to(GraphAlgorithms.a_star(weighted, 'A', 'D', zero_heuristic), 'D'))
+  says Json.encode(GraphAlgorithms.greedy_best_first(weighted, 'A', 'E', letter_heuristic))
+  says Json.encode(GraphAlgorithms.greedy_best_first(weighted, 'A', 'F', letter_heuristic))
+  says Json.encode(GraphAlgorithms.path_to(GraphAlgorithms.greedy_best_first(weighted, 'A', 'D', zero_heuristic), 'D'))
+
+  says Json.encode(GraphAlgorithms.kruskal(weighted))
+  says Json.encode(GraphAlgorithms.kruskal(empty))
+  says Json.encode(GraphAlgorithms.prim(weighted, 'A'))
+  says Json.encode(GraphAlgorithms.prim(weighted, 'E'))
+  says Json.encode(GraphAlgorithms.prim(weighted, 'F'))
+  says Json.encode(GraphAlgorithms.prim(weighted, 'Z'))
+  says Json.encode(GraphAlgorithms.prim(empty, 'A'))
+end

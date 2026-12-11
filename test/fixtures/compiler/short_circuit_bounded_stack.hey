@@ -1,0 +1,25 @@
+# Short-circuit boolean merges in loop and branch conditions, nested, negated,
+# boxed and with a right-hand side that must never run. The source replaces the
+# hand-written text MIR this gate once fed to the encoder (lesson 97): it goes
+# through the product pipeline like any program.
+fn forbidden()
+  fail 'short-circuit evaluated forbidden right side'
+end
+
+program
+  let i = 0
+  while i < 200000 and (true or forbidden())
+    if false and forbidden()
+      fail 'false and branch taken'
+    end
+    if !(false or (true and true))
+      fail 'nested negation/merge is wrong'
+    end
+    let record = {valid: i < 200000 and (false or true)}
+    if !record.valid
+      fail 'boxed boolean child merge is wrong'
+    end
+    set i = i + 1
+  end
+  says i
+end

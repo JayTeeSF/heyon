@@ -1,0 +1,34 @@
+spec 'stateless workers quickstart'
+  expect stdout "20\n4\n"
+end
+
+worker Double(message)
+  send message.reply_to, message.value * 2
+end
+
+actor Collector(expected)
+  state seen = 0
+  state total = 0
+  receive value
+  set seen = seen + 1
+  set total = total + value
+  if seen == expected
+    says total
+    exit
+  end
+end
+
+program
+  let collector = spawn Collector(4)
+  let pool = workers(Double, count: 2, capacity: 8)
+
+  for value in [1, 2, 3, 4]
+    if !pool.enqueue({reply_to: collector, value: value})
+      fail 'worker queue is full'
+    end
+  end
+
+  join collector
+  says pool.status().completed
+  let stopped = pool.stop()
+end

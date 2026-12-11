@@ -1,0 +1,257 @@
+import 'stdlib:Bytes'
+
+# Binary packing, IEEE-754 bitcasts, and CRC32C over Hey's immutable Bytes value.
+
+private extern fn binary_crc32c_ext(data) = hey_llvm_crc32c_bytes_i64(boxed) -> i64
+private extern fn binary_float_to_bits_ext(value) = hey_llvm_float_to_bits_i64(f64) -> i64
+private extern fn binary_float_from_bits_ext(bits) = hey_llvm_float_from_bits_f64(i64) -> f64
+
+private fn binary_integers_from_bytes(value, index)
+  let acc = []
+  let i = index
+  while i < len(value)
+    set acc = push(acc, Bytes.at(value, i))
+    set i = i + 1
+  end
+  return acc
+end
+
+private fn binary_concat_range(parts, lo, hi)
+  let span = hi - lo
+  if span <= 0
+    return b""
+  end
+  if span == 1
+    return parts[lo]
+  end
+  let mid = lo + span / 2
+  return binary_concat_range(parts, lo, mid) + binary_concat_range(parts, mid, hi)
+end
+
+private fn binary_require_range(value, maximum, label)
+  if value < 0 or value > maximum
+    fail label + ' value is outside its unsigned range'
+  end
+  return value
+end
+
+module Binary
+  exposes empty forms: [:qualified]
+  exposes from_integers, to_integers, concat, slice, read_u8, read_u16_be, read_u16_le, read_u32_be, read_u32_le, read_u64_be, read_u64_le, read_i64_be, read_i64_le, u8, u16_be, u16_le, u32_be, u32_le, i64_be, crc32c, float_to_bits, float_from_bits forms: [:qualified, :dotted]
+
+  fn empty()
+    return b""
+  end
+
+  fn from_integers(values)
+    return Bytes.from_ints(values)
+  end
+
+  fn to_integers(value)
+    return binary_integers_from_bytes(value, 0)
+  end
+
+  fn concat(parts)
+    return binary_concat_range(parts, 0, len(parts))
+  end
+
+  fn slice(value, start, count)
+    return Bytes.slice(value, start, count)
+  end
+
+  fn read_u8(value, offset)
+    return Bytes.at(value, offset)
+  end
+
+  fn read_u16_be(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 2 <= len(value)
+        return (Bytes.at(value, off) << 8) | Bytes.at(value, off + 1)
+      end
+    end
+    return (Bytes.at(value, offset) << 8) | Bytes.at(value, offset + 1)
+  end
+
+  fn read_u16_le(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 2 <= len(value)
+        return Bytes.at(value, off) | (Bytes.at(value, off + 1) << 8)
+      end
+    end
+    return Bytes.at(value, offset) | (Bytes.at(value, offset + 1) << 8)
+  end
+
+  fn read_u32_be(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 4 <= len(value)
+        let b0 = Bytes.at(value, off)
+        let b1 = Bytes.at(value, off + 1)
+        let b2 = Bytes.at(value, off + 2)
+        let b3 = Bytes.at(value, off + 3)
+        return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+      end
+    end
+    let sb0 = Bytes.at(value, offset)
+    let sb1 = Bytes.at(value, offset + 1)
+    let sb2 = Bytes.at(value, offset + 2)
+    let sb3 = Bytes.at(value, offset + 3)
+    return (sb0 << 24) | (sb1 << 16) | (sb2 << 8) | sb3
+  end
+
+  fn read_u32_le(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 4 <= len(value)
+        let b0 = Bytes.at(value, off)
+        let b1 = Bytes.at(value, off + 1)
+        let b2 = Bytes.at(value, off + 2)
+        let b3 = Bytes.at(value, off + 3)
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+      end
+    end
+    let sb0 = Bytes.at(value, offset)
+    let sb1 = Bytes.at(value, offset + 1)
+    let sb2 = Bytes.at(value, offset + 2)
+    let sb3 = Bytes.at(value, offset + 3)
+    return sb0 | (sb1 << 8) | (sb2 << 16) | (sb3 << 24)
+  end
+
+  fn read_i64_le(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 8 <= len(value)
+        let b0 = Bytes.at(value, off)
+        let b1 = Bytes.at(value, off + 1)
+        let b2 = Bytes.at(value, off + 2)
+        let b3 = Bytes.at(value, off + 3)
+        let b4 = Bytes.at(value, off + 4)
+        let b5 = Bytes.at(value, off + 5)
+        let b6 = Bytes.at(value, off + 6)
+        let b7 = Bytes.at(value, off + 7)
+        let low56 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48)
+        return low56 | (((b7 ^ 128) - 128) << 56)
+      end
+    end
+    let sb0 = Bytes.at(value, offset)
+    let sb1 = Bytes.at(value, offset + 1)
+    let sb2 = Bytes.at(value, offset + 2)
+    let sb3 = Bytes.at(value, offset + 3)
+    let sb4 = Bytes.at(value, offset + 4)
+    let sb5 = Bytes.at(value, offset + 5)
+    let sb6 = Bytes.at(value, offset + 6)
+    let sb7 = Bytes.at(value, offset + 7)
+    let slow56 = sb0 | (sb1 << 8) | (sb2 << 16) | (sb3 << 24) | (sb4 << 32) | (sb5 << 40) | (sb6 << 48)
+    return slow56 | (((sb7 ^ 128) - 128) << 56)
+  end
+
+  fn read_i64_be(value, offset)
+    if is_int?(offset)
+      let off = offset.to_i
+      if off >= 0 and off + 8 <= len(value)
+        let b0 = Bytes.at(value, off)
+        let b1 = Bytes.at(value, off + 1)
+        let b2 = Bytes.at(value, off + 2)
+        let b3 = Bytes.at(value, off + 3)
+        let b4 = Bytes.at(value, off + 4)
+        let b5 = Bytes.at(value, off + 5)
+        let b6 = Bytes.at(value, off + 6)
+        let b7 = Bytes.at(value, off + 7)
+        let low56 = b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48)
+        return low56 | (((b0 ^ 128) - 128) << 56)
+      end
+    end
+    let sb0 = Bytes.at(value, offset)
+    let sb1 = Bytes.at(value, offset + 1)
+    let sb2 = Bytes.at(value, offset + 2)
+    let sb3 = Bytes.at(value, offset + 3)
+    let sb4 = Bytes.at(value, offset + 4)
+    let sb5 = Bytes.at(value, offset + 5)
+    let sb6 = Bytes.at(value, offset + 6)
+    let sb7 = Bytes.at(value, offset + 7)
+    let slow56 = sb7 | (sb6 << 8) | (sb5 << 16) | (sb4 << 24) | (sb3 << 32) | (sb2 << 40) | (sb1 << 48)
+    return slow56 | (((sb0 ^ 128) - 128) << 56)
+  end
+
+  fn read_u64_le(value, offset)
+    let word = Binary.read_i64_le(value, offset)
+    if word >= 0
+      return word
+    end
+    let low32 = Binary.read_u32_le(value, offset)
+    let high32 = Binary.read_u32_le(value, offset + 4)
+    return (high32 * 4294967296) + low32
+  end
+
+  fn read_u64_be(value, offset)
+    let word = Binary.read_i64_be(value, offset)
+    if word >= 0
+      return word
+    end
+    let high32 = Binary.read_u32_be(value, offset)
+    let low32 = Binary.read_u32_be(value, offset + 4)
+    return (high32 * 4294967296) + low32
+  end
+
+  fn u8(value)
+    let checked = binary_require_range(value, 255, 'Binary.u8')
+    return Binary.from_integers([checked])
+  end
+
+  fn u16_be(value)
+    let checked = binary_require_range(value, 65535, 'Binary.u16_be')
+    return Binary.from_integers([(checked >> 8) & 255, checked & 255])
+  end
+
+  fn u16_le(value)
+    let checked = binary_require_range(value, 65535, 'Binary.u16_le')
+    return Binary.from_integers([checked & 255, (checked >> 8) & 255])
+  end
+
+  fn u32_be(value)
+    let checked = binary_require_range(value, 4294967295, 'Binary.u32_be')
+    return Binary.from_integers([
+      (checked >> 24) & 255,
+      (checked >> 16) & 255,
+      (checked >> 8) & 255,
+      checked & 255
+    ])
+  end
+
+  fn u32_le(value)
+    let checked = binary_require_range(value, 4294967295, 'Binary.u32_le')
+    return Binary.from_integers([
+      checked & 255,
+      (checked >> 8) & 255,
+      (checked >> 16) & 255,
+      (checked >> 24) & 255
+    ])
+  end
+
+  fn i64_be(value)
+    return Binary.from_integers([
+      (value >> 56) & 255,
+      (value >> 48) & 255,
+      (value >> 40) & 255,
+      (value >> 32) & 255,
+      (value >> 24) & 255,
+      (value >> 16) & 255,
+      (value >> 8) & 255,
+      value & 255
+    ])
+  end
+
+  fn crc32c(value)
+    return binary_crc32c_ext(value)
+  end
+
+  fn float_to_bits(value)
+    return binary_float_to_bits_ext(value)
+  end
+
+  fn float_from_bits(bits)
+    return binary_float_from_bits_ext(bits)
+  end
+end

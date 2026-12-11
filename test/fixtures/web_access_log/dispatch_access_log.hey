@@ -1,0 +1,52 @@
+# Two-lane agreement fixture for test/regression_web_access_log.sh part 9: stderr is compared across both dispatchers after masking timestamp and request id, and it must use Web.dispatch (no socket) so `direct` remote_ip means genuinely no peer, not merely no header.
+import 'stdlib:Web'
+import 'stdlib:Json'
+
+module DispatchFixture
+  fn health(request)
+    return Web.text('ok')
+  end
+
+  fn advance(request)
+    return Web.json({ok: true})
+  end
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/health', DispatchFixture.health),
+    Web.post('/rooms/:code/advance', DispatchFixture.advance)
+  ])
+  let stacked = Web.stack([Web.log_requests(), Web.max_body(96)], routes)
+
+  # (a) named credentials, a benign header, a forged leading X-Forwarded-For hop, and a log-injection attempt.
+  says Json.encode(Web.dispatch(stacked, {
+    method: 'GET',
+    path: '/health',
+    headers: {
+      host: 'probe',
+      'user-agent': "probe-inject/1.0\nGET /forged HTTP/1.1\" trailing",
+      'x-forwarded-for': '9.9.9.9, 203.0.113.7',
+      authorization: 'Bearer dispatch-bearer-secret',
+      cookie: 'session=dispatch-cookie-secret',
+      'x-app-version': '9.9.9'
+    },
+    body: ''
+  }))
+
+  # (b) a matched parameterised route, so the `route` field has a pattern.
+  says Json.encode(Web.dispatch(stacked, {
+    method: 'POST',
+    path: '/rooms/BQF3T7/advance',
+    headers: {host: 'probe', 'user-agent': 'probe-body'},
+    body: '{"answer":"dispatch-body-secret"}'
+  }))
+
+  # (c) no route: a 404 produced inside the dispatcher.
+  says Json.encode(Web.dispatch(stacked, {
+    method: 'GET',
+    path: '/nope',
+    headers: {host: 'probe', 'user-agent': 'probe-404'},
+    body: ''
+  }))
+end

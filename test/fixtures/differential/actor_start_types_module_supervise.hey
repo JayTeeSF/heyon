@@ -1,0 +1,32 @@
+# A supervised actor and an actor declared in a module are specialised like any spawned actor: each start's
+# argument types give that actor its own step, and an actor every start of which is typed has no generic step.
+module Greeters
+  actor shouter(times)
+    receive msg
+    says msg + ' x' + times
+    exit
+  end
+end
+
+actor flaky(limit)
+  receive n
+  if n > limit
+    fail 'over the limit'
+  end
+  says 'under ' + limit + ': ' + n
+end
+
+program
+  let s = spawn Greeters.shouter(3)
+  send s, 'hey'
+  join s
+  let f = supervise flaky(5) max 2
+  send f, 1
+  sleep 50
+  send f, 9
+  sleep 50
+  send f, 2
+  sleep 50
+  says actor_info(f).restarts
+  stop f
+end

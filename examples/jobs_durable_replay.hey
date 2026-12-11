@@ -1,0 +1,41 @@
+spec 'durable Jobs quickstart'
+  expect stdout "42\ntrue\n2\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Files'
+
+worker DoubleRecord(message)
+  return message.value * 2
+end
+
+program
+  let root = 'build/jobs-durable-example'
+  let journal = root + '/doubles.jsonl'
+  let cleaned = Files.remove_tree(root)
+  let created = Files.ensure_dir(root)
+
+  let DurableDoubles = Jobs.define(
+    'DurableDoublesExample',
+    DoubleRecord,
+    count: 2,
+    capacity: 32,
+    result_capacity: 128,
+    idempotency_capacity: 128,
+    journal_path: journal,
+    journal_compact_after: 4096
+  )
+
+  let receipt = DurableDoubles.enqueue({
+    idempotency_key: 'double-21',
+    value: 21
+  })
+
+  let outcome = Jobs.result(DurableDoubles, receipt, 1000)
+  let status = DurableDoubles.status()
+
+  says outcome.value
+  says status.durable
+  says status.journal_events
+  says DurableDoubles.stop()
+end

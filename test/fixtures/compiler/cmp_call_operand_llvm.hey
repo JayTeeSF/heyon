@@ -1,0 +1,83 @@
+# A CALL AS A COMPARISON OPERAND, on either side, under every operator.
+# Reduced from the real-app blocker `status.value != PostgresStatus.CONNECTION_OK()`: the callee was never
+# the variable -- an in-unit module member, a plain in-unit user fn and a nested call all refused equally,
+# and the same two values compared fine when the call sat on the OTHER side of the operator.
+module Status
+  fn ok()
+    return 0
+  end
+  fn tuples()
+    return 2
+  end
+end
+
+fn pick(n)
+  return n
+end
+
+program
+  let status = {value: 0, name: 'ready'}
+  let two = 2
+
+  # (1) THE BLOCKER SHAPE: boxed field read vs a 0-arg in-unit MODULE member.
+  if status.value != Status.ok()
+    says 'v-differs'
+  else
+    says 'v-same'
+  end
+
+  # (2) The same operands with the call on the LEFT.
+  if Status.ok() != status.value
+    says 'l-differs'
+  else
+    says 'l-same'
+  end
+
+  # (3) A plain in-unit user fn, with an argument, as the right operand.
+  if status.value == pick(0)
+    says 'pick-eq'
+  else
+    says 'pick-ne'
+  end
+
+  # (4) Ordering operators, not just equality.
+  if Status.ok() < Status.tuples()
+    says 'lt-yes'
+  else
+    says 'lt-no'
+  end
+  if Status.tuples() >= pick(two)
+    says 'ge-yes'
+  else
+    says 'ge-no'
+  end
+
+  # (5) A call on BOTH sides.
+  if Status.tuples() != pick(two)
+    says 'both-differ'
+  else
+    says 'both-same'
+  end
+
+  # (6) The comparison is TYPE-TAGGED, not a comparison of spellings: a boxed string field must not
+  # compare equal to the number that spells it, and a call returning 0 must not equal the string '0'.
+  if status.name == pick(0)
+    says 'tag-broken'
+  else
+    says 'tag-ok'
+  end
+  if Status.ok() == pick('0')
+    says 'tag-broken2'
+  else
+    says 'tag-ok2'
+  end
+
+  # (7) NEGATIVE CONTROL: plain integer locals still compare as integers.
+  let a = 3
+  let b = 4
+  if a < b
+    says 'int-lt'
+  else
+    says 'int-ge'
+  end
+end

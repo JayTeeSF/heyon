@@ -1,0 +1,32 @@
+spec 'link propagation'
+  expect stdout "true\nexit\nlinked_exit\n"
+end
+
+actor watcher
+  receive msg
+  says msg.event
+  says msg.reason
+  exit
+end
+
+actor exits_on_message
+  receive msg
+  exit
+end
+
+actor idle
+  receive msg
+  says 'unexpected'
+end
+
+program
+  let watch = spawn watcher
+  let left = spawn exits_on_message
+  let right = spawn idle
+  says link(left, right)
+  let mon = monitor_to(watch, right)
+  send left, 'go'
+  join left
+  join right
+  join watch
+end

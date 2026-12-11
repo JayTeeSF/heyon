@@ -1,0 +1,77 @@
+# A2-core proof fixture: interprocedural ownership transfer for `set acc = step(acc, x)`.
+#
+# The summary that must be EARNED for a callee: param0 is CONSUMING (the function is handed ownership)
+# and the return TRANSFERS a successor derived from param0 back to the caller. It is a property the
+# callee OFFERS; it never unconditionally owns param0. Each CALL SITE then either MOVES a proven-unique
+# last-use argument in, or CLONES/materializes ownership before the call -- so the callee's in-place
+# rebuild is always operating on a buffer it owns. The returned successor carries ownership back.
+
+# CONSUMING callee: param0 is rebuilt-and-returned (push(acc, x) transferred out). Earns consume+transfer.
+fn step(acc, x)
+  return push(acc, x)
+end
+
+# BORROWED-PARAM callee (negative): param0 is only READ (len), the return is NOT derived from it. No
+# consume/transfer summary -- a call to this must never authorize a move/reuse of the argument.
+fn tally(acc, x)
+  return len(acc) + x
+end
+
+# CASE 1 -- unique/move positive: acc is a unique last-use at each call, so it is MOVED into step; the
+# push inside step reuses the moved buffer, and no clone is emitted at the call site.
+fn reduce_move(n)
+  let acc = []
+  let i = 0
+  while i < n
+    set acc = step(acc, i)
+    set i = i + 1
+  end
+  return len(acc)
+end
+
+# CASE 2 -- aliased caller fallback: `snapshot` aliases acc across the loop, so acc is NOT unique at the
+# call; the caller must CLONE/materialize before step (no move), yet the answer stays correct.
+fn reduce_aliased(n)
+  let acc = []
+  let snapshot = acc
+  let i = 0
+  while i < n
+    set acc = step(acc, i)
+    set i = i + 1
+  end
+  return len(acc) + len(snapshot)
+end
+
+# CASE 3 -- borrowed-param negative: tally only borrows acc; the reduce-shaped call must earn no transfer,
+# so acc keeps its ordinary treatment (here acc is still built by a plain push, unaffected by any summary).
+fn reduce_borrowed(n)
+  let acc = []
+  let sum = 0
+  let i = 0
+  while i < n
+    set acc = push(acc, i)
+    set sum = sum + tally(acc, i)
+    set i = i + 1
+  end
+  return sum
+end
+
+# CASE 4 -- returned-successor ownership: after the transferred call, acc is uniquely owned again, so a
+# SUBSEQUENT self-consuming push on acc reuses -- proving ownership came back through the return.
+fn reduce_then_extend(n)
+  let acc = []
+  let i = 0
+  while i < n
+    set acc = step(acc, i)
+    set i = i + 1
+  end
+  set acc = push(acc, 99)
+  return len(acc)
+end
+
+program
+  says to_s(reduce_move(4))
+  says to_s(reduce_aliased(3))
+  says to_s(reduce_borrowed(3))
+  says to_s(reduce_then_extend(2))
+end

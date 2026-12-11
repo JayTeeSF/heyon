@@ -1,0 +1,965 @@
+# Pure-Hey Content-Addressed Build Cache (`[000.88]`).
+
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private fn hbc_cache_dir()
+  let raw = Env.default('HEY_BUILD_CACHE', '')
+  if len(raw) > 0
+    return raw
+  end
+  let xdg = Env.default('XDG_CACHE_HOME', '')
+  if len(xdg) > 0
+    return Files.join(xdg, 'hey-build')
+  end
+  let home = Env.default('HOME', '/tmp')
+  let cand = Files.join(home, '.cache/hey-build')
+  if Files.directory?(cand) or Files.ensure_dir(cand).ok
+    return cand
+  end
+  return Files.join(Env.default('TMPDIR', '/tmp'), 'hey-build-cache')
+end
+
+private fn hbc_disabled?()
+  let v = Text.lower(Env.default('HEY_BUILD_CACHE', ''))
+  return v == 'off' or v == '0' or v == 'none' or v == 'false'
+end
+
+private fn hbc_scratch?()
+  return Env.default('HEY_BUILD_SCRATCH', '') == '1'
+end
+
+private fn hbc_platform()
+  return Env.os() + '-' + Env.arch()
+end
+
+private fn hbc_epoch(root)
+  let ep_file = Files.join(root, 'tools/build_cache/EPOCH')
+  if Files.file?(ep_file)
+    return Text.trim(Files.read_text(ep_file))
+  end
+  return '1'
+end
+
+private fn hbc_epoch_marker(root)
+  let _ = root
+  return Files.join(hbc_cache_dir(), 'epoch-' + hbc_platform())
+end
+
+private fn hbc_epoch_changed?(root)
+  let m = hbc_epoch_marker(root)
+  if !Files.file?(m)
+    return false
+  end
+  return Text.trim(Files.read_text(m)) != hbc_epoch(root)
+end
+
+private fn hbc_remember_epoch(root)
+  let _ = Files.ensure_dir(hbc_cache_dir())
+  let _w = Files.write_atomic(hbc_epoch_marker(root), hbc_epoch(root) + "\n")
+end
+
+private fn hbc_verify_required?(root, cmd_env)
+  let forced = Env.default('HEY_BUILD_VERIFY_FIXPOINT', '')
+  if has(cmd_env, 'HEY_BUILD_VERIFY_FIXPOINT')
+    set forced = cmd_env.HEY_BUILD_VERIFY_FIXPOINT
+  end
+  if forced == '0'
+    return false
+  end
+  if forced == '1' or hbc_scratch?()
+    return true
+  end
+  return hbc_epoch_changed?(root)
+end
+
+private fn hbc_sha_file(loc)
+  let r = Crypto.sha256_file(loc)
+  if !r.ok
+    fail 'hey_build_cache: cannot hash file: ' + loc
+  end
+  return r.value
+end
+
+private fn hbc_sha_text(txt)
+  return Crypto.sha256_text(txt)
+end
+
+private fn hbc_abs(root, loc)
+  if len(loc) > 0 and Text.starts_with?(loc, '/')
+    return loc
+  end
+  if loc == '.'
+    return root
+  end
+  if Text.starts_with?(loc, './')
+    return Files.join(root, Text.slice(loc, 2, len(loc) - 2))
+  end
+  return Files.join(root, loc)
+end
+
+private fn hbc_follow_symlinks(loc)
+  let cur = loc
+  let guard = 0
+  while guard < 16
+    let info = Files.metadata(cur)
+    if !info.exists or !info.symlink or info.link_target == nil or len(info.link_target) == 0
+      return cur
+    end
+    if Text.starts_with?(info.link_target, '/')
+      set cur = info.link_target
+    else
+      set cur = Files.join(Files.dirname(cur), info.link_target)
+    end
+    set guard = guard + 1
+  end
+  return cur
+end
+
+private fn hbc_rel(root, loc)
+  let full = hbc_abs(root, loc)
+  if full == root
+    return '.'
+  end
+  let pfx = root + '/'
+  if Text.starts_with?(full, pfx)
+    return Text.slice(full, len(pfx), len(full) - len(pfx))
+  end
+  return full
+end
+
+private fn hbc_log(event, loud)
+  if loud
+    warn 'hey_build_cache ' + event
+  end
+  let line = Time.utc_iso8601() + ' ' + event + "\n"
+  let cdir = hbc_cache_dir()
+  if !hbc_disabled?()
+    let _ = Files.ensure_dir(cdir)
+    let _a = Files.append_text(Files.join(cdir, 'events.log'), line)
+  end
+  let extra = Env.default('HEY_BUILD_CACHE_LOG', '')
+  if len(extra) > 0
+    let _e = Files.ensure_dir(Files.dirname(extra))
+    let _ae = Files.append_text(extra, line)
+  end
+end
+
+private fn hbc_copy_file(src, dst, exec_mode)
+  let _d0 = Files.ensure_dir(Files.dirname(dst))
+  let tmp = dst + '.hbc-' + to_s(Env.pid())
+  if Files.exists?(tmp)
+    let _d1 = Files.remove_tree(tmp)
+  end
+  let cp = Files.copy_tree(src, tmp)
+  if !cp.ok
+    fail 'hey_build_cache: copy failed from ' + src + ' to ' + dst + ': ' + cp.error
+  end
+  if exec_mode or Files.metadata(src).executable
+    let _d2 = Files.make_executable(tmp)
+  end
+  if Files.exists?(dst)
+    let _d3 = Files.remove_tree(dst)
+  end
+  let mv = Files.move(tmp, dst)
+  if !mv.ok
+    fail 'hey_build_cache: move failed to ' + dst
+  end
+end
+
+private fn hbc_tree_digest(root, item)
+  let full = hbc_abs(root, item)
+  if !Files.exists?(full)
+    return 'absent:' + hbc_rel(root, full)
+  end
+  if Files.file?(full)
+    return 'file:' + hbc_sha_file(full)
+  end
+  let all_files = sort(Files.files_slow(full, ''))
+  let lines = []
+  let pfx = full + '/'
+  for f in all_files
+    let r = f
+    if Text.starts_with?(f, pfx)
+      set r = Text.slice(f, len(pfx), len(f) - len(pfx))
+    end
+    if !Text.starts_with?(r, '.') and !Text.contains?(r, '/.')
+      set lines = push(lines, r + "\t" + hbc_sha_file(f))
+    end
+  end
+  return hbc_sha_text(Text.join(lines, "\n"))
+end
+
+private fn hbc_excluded_env_key?(k)
+  if k == 'HEY_BUILD_CACHE' or k == 'HEY_BUILD_SCRATCH' or k == 'HEY_BUILD_VERIFY_FIXPOINT' or k == 'HEY_MAKE_JOBS' or k == 'HEY_BUILD_JOBS' or k == 'HEY_LLVM_CC'
+    return true
+  end
+  if k == 'HEY_CACHE_HOME' or k == 'HEY_COMPILER_BUILD_DIR' or k == 'HEY_BUILD_CACHE_LOG' or k == 'HEY_ROOT' or k == 'HEY_STDLIB_PATH'
+    return true
+  end
+  return Text.starts_with?(k, 'HEY_') and Text.ends_with?(k, '_CACHE_DIR')
+end
+
+private fn hbc_env_value_term(root, v)
+  if len(v) == 0 or Text.contains?(v, "\n")
+    return v
+  end
+  let full = hbc_follow_symlinks(hbc_abs(root, v))
+  if Files.file?(full)
+    return 'file:' + hbc_sha_file(full)
+  end
+  if full == root
+    return 'root:.'
+  end
+  if Text.starts_with?(full, root + '/')
+    return 'root:' + hbc_rel(root, full)
+  end
+  return v
+end
+
+private fn hbc_has_str?(arr, needle)
+  for item in arr
+    if item == needle
+      return true
+    end
+  end
+  return false
+end
+
+private fn hbc_collect_env_terms(root, cmd_env, unset_keys, exclude_keys)
+  let cand_keys = [
+    'CC', 'CLANG', 'MACOSX_DEPLOYMENT_TARGET', 'SDKROOT',
+    'HEY_SELFC_BOOTSTRAP_PIPELINE', 'HEY_PIPELINE_BIN', 'HEY_OPTIMIZATION',
+    'HEY_TARGET', 'HEY_RELEASE_RUNTIME', 'HEY_OPENSSL_PREFIX',
+    'HEY_WARNINGS_DENY', 'HEY_WARNINGS_ALLOW', 'HEY_BUILD_EXPORTS', 'HEY_ENTRY_SYMBOL'
+  ]
+  for k in keys(cmd_env)
+    if !hbc_has_str?(cand_keys, k)
+      set cand_keys = push(cand_keys, k)
+    end
+  end
+  let terms = []
+  for k in sort(cand_keys)
+    if (Text.starts_with?(k, 'HEY_') or k == 'CC' or k == 'CLANG' or k == 'MACOSX_DEPLOYMENT_TARGET' or k == 'SDKROOT') and !hbc_excluded_env_key?(k) and !hbc_has_str?(exclude_keys, k) and !hbc_has_str?(unset_keys, k)
+      let val = Env.default(k, '')
+      if has(cmd_env, k)
+        set val = cmd_env[k]
+      end
+      if len(val) > 0
+        set terms = push(terms, ['env:' + k, hbc_env_value_term(root, val)])
+      end
+    end
+  end
+  return terms
+end
+
+private fn hbc_graph_tool(root)
+  let explicit = Env.default('HEY_BUILD_CACHE_GRAPH_TOOL', '')
+  if len(explicit) > 0
+    return explicit
+  end
+  let cands = [
+    'build/hey-selfc-pipeline-product',
+    'build/hey-selfc-pipeline',
+    'build/hey-selfc-pipeline-stage1',
+    'build/hey-selfc-pipeline-seed'
+  ]
+  for c in cands
+    let full = Files.join(root, c)
+    if Files.file?(full) and Files.metadata(full).executable
+      return full
+    end
+  end
+  return Files.join(root, 'build/hey-selfc-pipeline-seed')
+end
+
+private fn hbc_graph_hash(root, src, cmd_env)
+  let tool = hbc_graph_tool(root)
+  if !Files.file?(tool)
+    return ''
+  end
+  let abs_src = hbc_abs(root, src)
+  let tmp_dir = Files.join(root, 'build/tmp')
+  let _d0 = Files.ensure_dir(tmp_dir)
+  let adm = Files.join(tmp_dir, '.hbc-graph-' + to_s(Env.pid()) + '.admitted.json')
+  let r2 = Process.run_env_argv(cmd_env, [tool, 'resolve-source', abs_src, adm])
+  let digest = ''
+  if r2.ok and Files.file?(adm)
+    let parsed = Json.decode(Files.read_text(adm))
+    if type(parsed) == 'object'
+      if has(parsed, 'source_graph_sha256') and type(parsed.source_graph_sha256) == 'string'
+        set digest = parsed.source_graph_sha256
+      elsif has(parsed, 'snapshot') and type(parsed.snapshot) == 'object' and has(parsed.snapshot, 'parse_artifact')
+        let pa = parsed.snapshot.parse_artifact
+        if type(pa) == 'object' and has(pa, 'source_graph_sha256')
+          set digest = pa.source_graph_sha256
+        end
+      end
+    end
+  elsif r2.ok and len(Text.trim(r2.stdout)) > 0
+    set digest = Text.trim(r2.stdout)
+  end
+  if Files.exists?(adm)
+    let _d1 = Files.remove_tree(adm)
+  end
+  return digest
+end
+
+private fn hbc_split_command(tokens)
+  let env_map = {}
+  let unset_keys = []
+  let idx = 0
+  if idx < len(tokens) and tokens[idx] == 'env'
+    set idx = idx + 1
+    let parsing = true
+    while parsing and idx < len(tokens)
+      let tok = tokens[idx]
+      if tok == '-u' and idx + 1 < len(tokens)
+        set unset_keys = push(unset_keys, tokens[idx + 1])
+        set idx = idx + 2
+      else
+        let eq = Text.find(tok, '=')
+        if eq > 0 and !Text.starts_with?(tok, '-')
+          set env_map = put(env_map, Text.slice(tok, 0, eq), Text.slice(tok, eq + 1, len(tok) - eq - 1))
+          set idx = idx + 1
+        else
+          set parsing = false
+        end
+      end
+    end
+  end
+  let cmd = []
+  while idx < len(tokens)
+    set cmd = push(cmd, tokens[idx])
+    set idx = idx + 1
+  end
+  if len(cmd) == 0
+    fail 'hey_build_cache: empty command'
+  end
+  return {env: env_map, unset: unset_keys, cmd: cmd}
+end
+
+private fn hbc_apply_flag(root, st, fl, val)
+  if fl == '--name'
+    return {...st, name: val}
+  elsif fl == '--output'
+    return {...st, out: hbc_abs(root, val)}
+  elsif fl == '--source'
+    let arr = st.sources
+    let clean = {...st, sources: []}
+    return {...clean, sources: push(arr, val)}
+  elsif fl == '--producer'
+    let arr = st.producers
+    let clean = {...st, producers: []}
+    return {...clean, producers: push(arr, val)}
+  elsif fl == '--tree'
+    let arr = st.trees
+    let clean = {...st, trees: []}
+    return {...clean, trees: push(arr, val)}
+  elsif fl == '--file'
+    let arr = st.files
+    let clean = {...st, files: []}
+    return {...clean, files: push(arr, val)}
+  end
+  fail 'hey_build_cache: unknown option ' + fl
+end
+
+private fn hbc_parse_options(root, argv)
+  let split_at = 0 - 1
+  let i = 0
+  while i < len(argv) and split_at < 0
+    if argv[i] == '--'
+      set split_at = i
+    end
+    set i = i + 1
+  end
+  if split_at < 0
+    fail 'hey_build_cache: missing -- before the command'
+  end
+  let st = {name: '', out: '', sources: [], producers: [], trees: [], files: []}
+  let wi = 0
+  while wi < split_at
+    if wi + 1 >= split_at
+      fail 'hey_build_cache: ' + argv[wi] + ' needs a value'
+    end
+    set st = hbc_apply_flag(root, st, argv[wi], argv[wi + 1])
+    set wi = wi + 2
+  end
+  if len(st.name) == 0 or len(st.out) == 0
+    fail 'hey_build_cache: --name and --output are required'
+  end
+  let rest = []
+  let ri = split_at + 1
+  while ri < len(argv)
+    set rest = push(rest, argv[ri])
+    set ri = ri + 1
+  end
+  let sp = hbc_split_command(rest)
+  return {name: st.name, output: st.out, sources: st.sources, producers: st.producers, trees: st.trees, files: st.files, env: sp.env, unset: sp.unset, cmd: sp.cmd}
+end
+
+private fn hbc_normalize_cmd_argv(root, cmd)
+  let out = []
+  for tok in cmd
+    set out = push(out, hbc_rel(root, tok))
+  end
+  return Text.join(out, "\t")
+end
+
+private fn hbc_base_parts(root, opts, exclude_env)
+  let ver_loc = Files.join(root, 'stdlib/Version.hey')
+  let ver_sha = 'absent'
+  if Files.file?(ver_loc)
+    set ver_sha = hbc_sha_file(ver_loc)
+  end
+  let parts = [
+    ['schema', 'hey-build-cache-v1'],
+    ['epoch', hbc_epoch(root)],
+    ['platform', hbc_platform()],
+    ['name', opts.name],
+    ['version', ver_sha]
+  ]
+  for s in opts.sources
+    let gh = hbc_graph_hash(root, s, opts.env)
+    if len(gh) == 0
+      return nil
+    end
+    set parts = push(parts, ['graph:' + hbc_rel(root, s), gh])
+  end
+  for t in opts.trees
+    set parts = push(parts, ['tree:' + t, hbc_tree_digest(root, t)])
+  end
+  for f in opts.files
+    set parts = push(parts, ['file:' + f, hbc_tree_digest(root, f)])
+  end
+  for p in opts.producers
+    let pf = hbc_abs(root, p)
+    if !Files.file?(pf)
+      return nil
+    end
+    set parts = push(parts, ['producer:' + hbc_rel(root, pf), hbc_sha_file(pf)])
+  end
+  for et in hbc_collect_env_terms(root, opts.env, opts.unset, exclude_env)
+    set parts = push(parts, et)
+  end
+  return push(parts, ['argv', hbc_normalize_cmd_argv(root, opts.cmd)])
+end
+
+private fn hbc_key_of(parts)
+  let lines = []
+  for pair in parts
+    set lines = push(lines, pair[0] + '=' + pair[1])
+  end
+  return hbc_sha_text(Text.join(lines, "\n"))
+end
+
+private fn hbc_explain(name, parts)
+  let loc = Files.join(hbc_cache_dir(), 'last/' + name + '.json')
+  let prev = {}
+  if Files.file?(loc)
+    let dec = Json.decode_result(Files.read_text(loc))
+    if dec.ok and type(dec.value) == 'object'
+      set prev = dec.value
+    end
+  end
+  let cur = {}
+  for pair in parts
+    set cur = put(cur, pair[0], pair[1])
+  end
+  let _e = Files.ensure_dir(Files.dirname(loc))
+  let _w = Files.write_atomic(loc, Json.encode_canonical(cur) + "\n")
+  if len(keys(prev)) == 0
+    return 'first-build'
+  end
+  let changed = []
+  for k in sort(keys(cur))
+    if !has(prev, k) or prev[k] != cur[k]
+      set changed = push(changed, k)
+    end
+  end
+  for k in sort(keys(prev))
+    if !has(cur, k) and !hbc_has_str?(changed, k)
+      set changed = push(changed, k)
+    end
+  end
+  if len(changed) == 0
+    return 'unchanged-terms'
+  end
+  return Text.join(changed, ',')
+end
+
+private fn hbc_entry_dir(kind, key)
+  return Files.join_all([hbc_cache_dir(), kind, Text.slice(key, 0, 2), key])
+end
+
+private fn hbc_lookup(kind, key, leaf)
+  if hbc_scratch?()
+    return ''
+  end
+  let loc = Files.join(hbc_entry_dir(kind, key), leaf)
+  if !Files.file?(loc)
+    return ''
+  end
+  return loc
+end
+
+private fn hbc_store(kind, key, file_map, meta)
+  let dir = hbc_entry_dir(kind, key)
+  let all_exist = Files.directory?(dir)
+  for k in keys(file_map)
+    if !Files.file?(Files.join(dir, k))
+      set all_exist = false
+    end
+  end
+  if all_exist
+    return dir
+  end
+  let tmp = dir + '.tmp-' + to_s(Env.pid())
+  if Files.exists?(tmp)
+    let _ds0 = Files.remove_tree(tmp)
+  end
+  let _ds1 = Files.ensure_dir(tmp)
+  for k in keys(file_map)
+    hbc_copy_file(file_map[k], Files.join(tmp, k), false)
+  end
+  let _ds2 = Files.write_atomic(Files.join(tmp, 'meta.json'), Json.encode_canonical(meta) + "\n")
+  if Files.exists?(dir)
+    let _ds3 = Files.remove_tree(dir)
+  end
+  let _ds4 = Files.move(tmp, dir)
+  return dir
+end
+
+private fn hbc_run_cmd(cmd_env, cmd)
+  let out = Process.run_env_argv(cmd_env, cmd)
+  if len(out.stdout) > 0
+    print out.stdout
+  end
+  if len(out.stderr) > 0
+    warn out.stderr
+  end
+  return out.ok
+end
+
+private fn hbc_link_from_ll(root, cmd_env, cmd, out_bin, ir_rec)
+  let comp = Files.join(root, 'bin/subcmds/hey-compile')
+  if !Files.file?(comp)
+    set comp = Files.join(root, 'build/hey-compile')
+  end
+  if !Files.file?(comp)
+    return hbc_run_cmd(cmd_env, [cmd[0], 'link-ll', out_bin + '.ll', '-o', out_bin, '--ir-receipt', ir_rec])
+  end
+  if !hbc_run_cmd(cmd_env, [comp, '--link-ir', out_bin + '.ll', '-o', out_bin]) or !Files.file?(out_bin)
+    return false
+  end
+  let base = Json.decode(Files.read_text(ir_rec))
+  set base = put(base, 'product_sha256', hbc_sha_file(out_bin))
+  set base = put(base, 'llvm_sha256', hbc_sha_file(out_bin + '.ll'))
+  let _w = Files.write_atomic(out_bin + '.build-cache.json', Json.encode_canonical(base) + "\n")
+  return true
+end
+
+private fn hbc_run_ir_stage(root, opts, parts)
+  let out_bin = opts.output
+  let t0 = Time.unix_ms()
+  if hbc_disabled?() or parts == nil
+    hbc_log('stage ' + opts.name + ' uncached', true)
+    if !hbc_run_cmd(opts.env, opts.cmd)
+      fail 'hey_build_cache: ' + opts.name + ' failed'
+    end
+    return 'uncached'
+  end
+  let key = hbc_key_of(parts)
+  let why = hbc_explain(opts.name, parts)
+  let hit_ll = hbc_lookup('stages', key, 'out.ll')
+  let hit_rec = hbc_lookup('stages', key, 'receipt.json')
+  if len(hit_ll) > 0 and len(hit_rec) > 0
+    hbc_copy_file(hit_ll, out_bin + '.ll', false)
+    if !hbc_link_from_ll(root, opts.env, opts.cmd, out_bin, hit_rec)
+      fail 'hey_build_cache: ' + opts.name + ' relink from cached IR failed'
+    end
+    hbc_log('stage ' + opts.name + ' hit key=' + Text.slice(key, 0, 16) + ' ms=' + to_s(Time.unix_ms() - t0), true)
+    return 'hit'
+  end
+  if !hbc_run_cmd(opts.env, opts.cmd)
+    fail 'hey_build_cache: ' + opts.name + ' failed'
+  end
+  let ll_loc = out_bin + '.ll'
+  let rec_loc = out_bin + '.build-cache.json'
+  if !Files.file?(ll_loc) or !Files.file?(rec_loc)
+    fail 'hey_build_cache: ' + opts.name + ' produced no .ll or constructor receipt'
+  end
+  let _s = hbc_store('stages', key, {'out.ll': ll_loc, 'receipt.json': rec_loc}, {name: opts.name, ll_sha256: hbc_sha_file(ll_loc)})
+  hbc_log('stage ' + opts.name + ' miss key=' + Text.slice(key, 0, 16) + ' changed=' + why + ' ms=' + to_s(Time.unix_ms() - t0), true)
+  return 'miss'
+end
+
+private fn hbc_products_dir(root)
+  return Files.join_all([hbc_cache_dir(), 'products', hbc_platform() + '-epoch' + hbc_epoch(root)])
+end
+
+private fn hbc_latest_verified_product(root)
+  if hbc_scratch?() or hbc_disabled?()
+    return nil
+  end
+  let pdir = hbc_products_dir(root)
+  let latest = Files.join(pdir, 'LATEST')
+  if !Files.file?(latest)
+    return nil
+  end
+  let sha = Text.trim(Files.read_text(latest))
+  let bin = Files.join_all([pdir, sha, 'pipeline'])
+  let meta_loc = Files.join_all([pdir, sha, 'meta.json'])
+  let ll_loc = Files.join_all([pdir, sha, 'pipeline.ll'])
+  let rec_loc = Files.join_all([pdir, sha, 'pipeline.ll.receipt.json'])
+  if !Files.file?(bin) or !Files.file?(meta_loc) or !Files.file?(ll_loc) or !Files.file?(rec_loc)
+    return nil
+  end
+  if hbc_sha_file(bin) != sha
+    return nil
+  end
+  let meta = Json.decode(Files.read_text(meta_loc))
+  if meta.fixpoint != 'verified'
+    return nil
+  end
+  return {sha: sha, source_key: meta.source_key, ll: ll_loc, ll_rec: rec_loc}
+end
+
+private fn hbc_record_verified_product(root, bin, ll_sha, mode, ll_loc, source_key)
+  let sha = hbc_sha_file(bin)
+  let pdir = hbc_products_dir(root)
+  let dir = Files.join(pdir, sha)
+  let _e = Files.ensure_dir(dir)
+  hbc_copy_file(bin, Files.join(dir, 'pipeline'), true)
+  hbc_copy_file(ll_loc, Files.join(dir, 'pipeline.ll'), false)
+  hbc_copy_file(bin + '.build-cache.json', Files.join(dir, 'pipeline.ll.receipt.json'), false)
+  let meta = {
+    fixpoint: 'verified', sha256: sha, ll_sha256: ll_sha, mode: mode,
+    source_key: source_key, platform: hbc_platform(), epoch: hbc_epoch(root), recorded: Time.utc_iso8601()
+  }
+  let _wm = Files.write_atomic(Files.join(dir, 'meta.json'), Json.encode_canonical(meta) + "\n")
+  let _wl = Files.write_atomic(Files.join(pdir, 'LATEST'), sha + "\n")
+  return sha
+end
+
+private fn hbc_source_key(inputs)
+  if inputs == nil
+    return ''
+  end
+  let src_parts = []
+  for p in inputs
+    if !Text.starts_with?(p[0], 'producer:')
+      set src_parts = push(src_parts, p)
+    end
+  end
+  return hbc_key_of(src_parts)
+end
+
+private fn hbc_finalize_unverified_product(root, out_bin, first_ll, mode, t0)
+  let sha_nr = hbc_sha_file(out_bin)
+  let rec_loc = out_bin + '.build-cache.json'
+  if Files.file?(rec_loc)
+    let rec = Json.decode(Files.read_text(rec_loc))
+    set rec = {...rec, mode: mode, fixpoint: 'not-run', first_ll_sha256: first_ll, second_ll_sha256: nil, product_sha256: sha_nr}
+    let _w = Files.write_atomic(rec_loc, Json.encode_canonical(rec) + "\n")
+  end
+  hbc_remember_epoch(root)
+  hbc_log('product mode=' + mode + ' fixpoint=not-run product_sha=' + Text.slice(sha_nr, 0, 16) + ' ll=' + Text.slice(first_ll, 0, 16) + ' ms=' + to_s(Time.unix_ms() - t0), true)
+  return 0
+end
+
+private fn hbc_finalize_verified_product(root, out_bin, first_ll, second_ll, mode, source_key, t0)
+  let vsha = hbc_record_verified_product(root, out_bin, second_ll, mode, out_bin + '.ll', source_key)
+  let rec_loc = out_bin + '.build-cache.json'
+  let rec = Json.decode(Files.read_text(rec_loc))
+  set rec = {...rec, mode: mode, fixpoint: 'verified', first_ll_sha256: first_ll, second_ll_sha256: second_ll, product_sha256: vsha}
+  let _w = Files.write_atomic(rec_loc, Json.encode_canonical(rec) + "\n")
+  hbc_remember_epoch(root)
+  hbc_log('product mode=' + mode + ' fixpoint=verified product_sha=' + Text.slice(vsha, 0, 16) + ' ll=' + Text.slice(first_ll, 0, 16) + ' ms=' + to_s(Time.unix_ms() - t0), true)
+  return 0
+end
+
+private fn hbc_try_previous_product_ir(root, opts, inputs, prev, source_key, t0)
+  let out_bin = opts.output
+  hbc_log('product bootstrap=previous-product-ir pipeline_sha=' + Text.slice(prev.sha, 0, 16) + ' (same source key)', true)
+  hbc_copy_file(prev.ll, out_bin + '.ll', false)
+  if !hbc_link_from_ll(root, opts.env, opts.cmd, out_bin, prev.ll_rec)
+    fail 'hey_build_cache: relink of the verified IR failed'
+  end
+  let first_sha = hbc_sha_file(out_bin + '.ll')
+  let saved = Files.join(root, 'build/product-fixpoint/first.ll')
+  hbc_copy_file(out_bin + '.ll', saved, false)
+  let cand = HeyBootstrapCache.pin_pipeline(root, out_bin, 'candidate')
+  let self_env = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': cand.pinned}
+  let self_opts = {...opts, name: opts.name + ':self', env: self_env}
+  let self_parts = nil
+  if inputs != nil
+    set self_parts = push(inputs, ['pipeline', hbc_sha_file(cand.pinned)])
+  end
+  let _ir = hbc_run_ir_stage(root, self_opts, self_parts)
+  let second_sha = hbc_sha_file(out_bin + '.ll')
+  if first_sha == second_sha and Files.read_text(saved) == Files.read_text(out_bin + '.ll')
+    let _fin = hbc_finalize_verified_product(root, out_bin, first_sha, second_sha, 'previous-product-ir', source_key, t0)
+    return true
+  end
+  hbc_log('product FIXPOINT MISMATCH bootstrap=previous-product-ir first_ll=' + Text.slice(first_sha, 0, 16) + ' second_ll=' + Text.slice(second_sha, 0, 16), true)
+  return false
+end
+
+private fn hbc_verify_seed_fixpoint(root, opts, inputs, first_ll, saved_s, mode, source_key, t0)
+  let out_bin = opts.output
+  let cand_s = HeyBootstrapCache.pin_pipeline(root, out_bin, 'candidate')
+  let self_env_s = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': cand_s.pinned}
+  let self_opts_s = {...opts, name: opts.name + ':self', env: self_env_s}
+  let self_parts_s = nil
+  if inputs != nil
+    set self_parts_s = push(inputs, ['pipeline', hbc_sha_file(cand_s.pinned)])
+  end
+  let _ir = hbc_run_ir_stage(root, self_opts_s, self_parts_s)
+  let second_ll = hbc_sha_file(out_bin + '.ll')
+  if first_ll != second_ll or Files.read_text(saved_s) != Files.read_text(out_bin + '.ll')
+    hbc_log('product FIXPOINT MISMATCH bootstrap=seed first_ll=' + Text.slice(first_ll, 0, 16) + ' second_ll=' + Text.slice(second_ll, 0, 16), true)
+    if Files.exists?(out_bin)
+      let _rm = Files.remove_tree(out_bin)
+    end
+    fail 'hey_build_cache: non-fixpoint product refused (set HEY_BUILD_VERIFY_FIXPOINT=0 to build without the check)'
+  end
+  return hbc_finalize_verified_product(root, out_bin, first_ll, second_ll, mode, source_key, t0)
+end
+
+private fn hbc_prune_before?(a, b)
+  if a.newest_ns != b.newest_ns
+    return a.newest_ns < b.newest_ns
+  end
+  if a.bytes != b.bytes
+    return a.bytes < b.bytes
+  end
+  return a.entry < b.entry
+end
+
+private fn hbc_merge_prune_rows(left, right)
+  let out = []
+  let i = 0
+  let j = 0
+  while i < len(left) and j < len(right)
+    if hbc_prune_before?(right[j], left[i])
+      set out = push(out, right[j])
+      set j = j + 1
+    else
+      set out = push(out, left[i])
+      set i = i + 1
+    end
+  end
+  while i < len(left)
+    set out = push(out, left[i])
+    set i = i + 1
+  end
+  while j < len(right)
+    set out = push(out, right[j])
+    set j = j + 1
+  end
+  return out
+end
+
+private fn hbc_sort_prune_range(rows, lo, hi)
+  if hi - lo <= 1
+    return [rows[lo]]
+  end
+  let mid = div(lo + hi, 2)
+  return hbc_merge_prune_rows(hbc_sort_prune_range(rows, lo, mid), hbc_sort_prune_range(rows, mid, hi))
+end
+
+private fn hbc_sort_prune_rows(rows)
+  if len(rows) <= 1
+    return rows
+  end
+  return hbc_sort_prune_range(rows, 0, len(rows))
+end
+
+private fn hbc_measure_entry_dir(dir)
+  let bytes = 0
+  let newest_ns = 0
+  for f in Files.entries(dir)
+    if Files.file?(f)
+      let m = Files.metadata(f)
+      set bytes = bytes + m.size
+      if m.modified_ns > newest_ns
+        set newest_ns = m.modified_ns
+      end
+    end
+  end
+  return {bytes: bytes, newest_ns: newest_ns}
+end
+
+private fn hbc_parse_prune_cap(rest)
+  let cap = 21474836480
+  let env_cap = Env.default('HEY_BUILD_CACHE_MAX_BYTES', '')
+  if len(env_cap) > 0 and Text.int_token?(env_cap)
+    set cap = Text.parse_int(env_cap)
+  end
+  let i = 0
+  while i + 1 < len(rest)
+    if rest[i] == '--max-bytes' and Text.int_token?(rest[i + 1])
+      set cap = Text.parse_int(rest[i + 1])
+    end
+    set i = i + 1
+  end
+  return cap
+end
+
+private fn hbc_prune_cache(rest)
+  let cap = hbc_parse_prune_cap(rest)
+  let stages_dir = Files.join(hbc_cache_dir(), 'stages')
+  if !Files.directory?(stages_dir)
+    hbc_log('prune removed=0 cap=' + to_s(cap), true)
+    return 0
+  end
+  let rows = []
+  let total = 0
+  for bucket in Files.entries(stages_dir)
+    if Files.directory?(bucket)
+      for entry in Files.entries(bucket)
+        if Files.directory?(entry)
+          let m = hbc_measure_entry_dir(entry)
+          set total = total + m.bytes
+          set rows = push(rows, {newest_ns: m.newest_ns, bytes: m.bytes, entry: entry})
+        end
+      end
+    end
+  end
+  let removed = 0
+  for row in hbc_sort_prune_rows(rows)
+    if total > cap
+      let _rm = Files.remove_tree(row.entry)
+      set total = total - row.bytes
+      set removed = removed + 1
+    end
+  end
+  hbc_log('prune removed=' + to_s(removed) + ' cap=' + to_s(cap), true)
+  return 0
+end
+
+module HeyBootstrapCache
+  exposes main, pin_pipeline, stage_internal, product_internal forms: [:qualified]
+
+  fn pin_pipeline(root, bin, label)
+    if !Files.file?(bin)
+      fail 'hey_build_cache: missing binary to pin: ' + bin
+    end
+    let sha = hbc_sha_file(bin)
+    let rec = bin + '.build-cache.json'
+    if !Files.file?(rec)
+      fail 'hey_build_cache: ' + bin + ' has no native constructor receipt to pin'
+    end
+    let parsed = Json.decode(Files.read_text(rec))
+    if parsed.product_sha256 != sha
+      fail 'hey_build_cache: native constructor receipt for ' + bin + ' describes another artifact'
+    end
+    let dir = Files.join(root, 'build/product-fixpoint')
+    let _e = Files.ensure_dir(dir)
+    let pinned = Files.join(dir, label + '-' + Text.slice(sha, 0, 16))
+    if !Files.file?(pinned) or hbc_sha_file(pinned) != sha
+      hbc_copy_file(bin, pinned, true)
+    end
+    hbc_copy_file(rec, pinned + '.build-cache.json', false)
+    return {pinned: pinned, sha: sha}
+  end
+
+  fn stage_internal(root, argv)
+    let opts = hbc_parse_options(root, argv)
+    let parts = nil
+    if !hbc_disabled?()
+      set parts = hbc_base_parts(root, opts, [])
+    end
+    let _ = hbc_run_ir_stage(root, opts, parts)
+    return 0
+  end
+
+  fn product_internal(root, argv)
+    let opts = hbc_parse_options(root, argv)
+    let out_bin = opts.output
+    if !has(opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE')
+      fail 'hey_build_cache: product command must set HEY_SELFC_BOOTSTRAP_PIPELINE'
+    end
+    let seed = opts.env.HEY_SELFC_BOOTSTRAP_PIPELINE
+    if hbc_disabled?()
+      hbc_log('product ' + opts.name + ' uncached reason=disabled', true)
+      if !hbc_run_cmd(opts.env, opts.cmd)
+        fail 'hey_build_cache: ' + opts.name + ' failed'
+      end
+      return 0
+    end
+    let t0 = Time.unix_ms()
+    let inputs = hbc_base_parts(root, opts, ['HEY_SELFC_BOOTSTRAP_PIPELINE'])
+    let source_key = hbc_source_key(inputs)
+    let seed_parts = nil
+    let seed_cached = ''
+    if inputs != nil
+      set seed_parts = push(inputs, ['pipeline', hbc_sha_file(seed)])
+      set seed_cached = hbc_lookup('stages', hbc_key_of(seed_parts), 'out.ll')
+    end
+    let verify = hbc_verify_required?(root, opts.env)
+    let mode = 'seed'
+    if len(seed_cached) == 0 and !verify
+      let prev = hbc_latest_verified_product(root)
+      if prev != nil and prev.source_key == source_key
+        if hbc_try_previous_product_ir(root, opts, inputs, prev, source_key, t0)
+          return 0
+        end
+        set mode = 'seed-after-mismatch'
+      end
+    end
+    let seed_env = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': seed}
+    let seed_opts = {...opts, name: opts.name + ':seed', env: seed_env}
+    let _ir = hbc_run_ir_stage(root, seed_opts, seed_parts)
+    let first_ll = hbc_sha_file(out_bin + '.ll')
+    if !verify
+      return hbc_finalize_unverified_product(root, out_bin, first_ll, mode, t0)
+    end
+    let saved_s = Files.join(root, 'build/product-fixpoint/first.ll')
+    hbc_copy_file(out_bin + '.ll', saved_s, false)
+    return hbc_verify_seed_fixpoint(root, opts, inputs, first_ll, saved_s, mode, source_key, t0)
+  end
+
+  fn main(root, argv)
+    if len(argv) == 0
+      fail 'usage: hey-bootstrap cache <stage|product|key|pin-pipeline|prune|stats> ...'
+    end
+    let sub = argv[0]
+    let rest = []
+    let i = 1
+    while i < len(argv)
+      set rest = push(rest, argv[i])
+      set i = i + 1
+    end
+    if sub == 'stage'
+      return HeyBootstrapCache.stage_internal(root, rest)
+    elsif sub == 'product'
+      return HeyBootstrapCache.product_internal(root, rest)
+    elsif sub == 'key'
+      let parts = hbc_base_parts(root, hbc_parse_options(root, rest), [])
+      if parts == nil
+        fail 'hey_build_cache: command cannot be keyed'
+      end
+      says hbc_key_of(parts)
+      return 0
+    elsif sub == 'pin-pipeline'
+      if len(rest) != 2
+        fail 'usage: hey-bootstrap cache pin-pipeline <binary> <label>'
+      end
+      says HeyBootstrapCache.pin_pipeline(root, hbc_abs(root, rest[0]), rest[1]).pinned
+      return 0
+    elsif sub == 'stats'
+      says 'cache=' + hbc_cache_dir()
+      return 0
+    elsif sub == 'prune'
+      return hbc_prune_cache(rest)
+    end
+    fail 'hey_build_cache: unknown command ' + sub
+  end
+end

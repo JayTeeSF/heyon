@@ -1,0 +1,64 @@
+hey-mir 0.1
+language 0.99.606a
+unit library
+source tools/hey_selfc.hey
+source-sha256 1072d6bae465c17aecbc3f0566287598ea95ceb94d9bad05d3ce8d715babb7b5
+source-graph-sha256 a05fcafd9bad19ef47a448bc46a603cb36d0a2991e34c40632f856a331ed2b6e
+hir-sha256 d35bf97a98e0fd3c64462c1c6eb4cf3ce6cceab3f8c151613d68993f7ef42ae9
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 0 0 boxed_divide boxed_divide
+targetsig 0 0 boxed|bb
+link 0 1 arithmetic_nested arithmetic_nested
+targetsig 0 1 boxed|bb
+link 0 2 after_failure after_failure
+targetsig 0 2 boxed|
+link 0 3 arithmetic_owned arithmetic_owned
+targetsig 0 3 boxed|b
+link 0 4 before_failure before_failure
+targetsig 0 4 boxed|
+link 0 5 arithmetic_arguments arithmetic_arguments
+targetsig 0 5 boxed|b
+link 0 6 should_not_consume should_not_consume
+targetsig 0 6 boxed|bb
+fn boxed_divide(left:boxed, right:boxed) -> boxed @t0.0
+  block entry
+  binding b1 param left:boxed
+  binding b2 param right:boxed
+  fail boxed left / right
+  end
+fn arithmetic_nested(left:boxed, right:boxed) -> boxed @t0.1
+  block entry
+  binding b3 param left:boxed
+  binding b4 param right:boxed
+  fail boxed (left / right) + call @t0.2 after_failure()
+  end
+fn after_failure() -> boxed @t0.2
+  block entry
+  say str "after-failure effect"
+  ret boxed 1
+  end
+fn arithmetic_owned(right:boxed) -> boxed @t0.3
+  block entry
+  binding b5 param right:boxed
+  fail boxed (call @t0.4 before_failure() / right) + call @t0.2 after_failure()
+  end
+fn before_failure() -> boxed @t0.4
+  block entry
+  say str "before-failure effect"
+  ret boxed 42
+  end
+fn arithmetic_arguments(right:boxed) -> boxed @t0.5
+  block entry
+  binding b6 param right:boxed
+  fail boxed call @t0.6 should_not_consume(call @t0.4 before_failure() / right, call @t0.2 after_failure())
+  end
+fn should_not_consume(left:boxed, right:boxed) -> boxed @t0.6
+  block entry
+  binding b7 param left:boxed
+  binding b8 param right:boxed
+  say str "consumer effect"
+  ret boxed left
+  end

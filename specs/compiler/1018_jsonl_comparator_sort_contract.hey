@@ -1,0 +1,44 @@
+spec 'JSON Lines and comparator sorting have compiler and runtime contracts'
+  expect stdout "PASS: JSON Lines comparator sort has compiler and runtime coverage\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+# The compiler half is behavioural: the regression builds the fixtures with the product (`bin/hey build`) and
+# compares the compiled output with one expected output. runtime/heyc.c's own Collections.sort/Jsonl markers went
+# with stage 0. stage0 lane retired: stage 0 deleted.
+program
+  let collections = Files.read_text('stdlib/Collections.hey')
+  let jsonl = Files.read_text('stdlib/Jsonl.hey')
+  let fixture = Files.read_text('test/fixtures/compiler/jsonl_comparator_sort.hey')
+  let regression = Files.read_text('test/regression_jsonl_comparator_sort.sh')
+
+  if !Text.contains?(collections, 'fn sort(')
+    fail 'stdlib/Collections.hey omitted comparator sort'
+  end
+  for marker in ['fn decode(', 'fn encode(']
+    if !Text.contains?(jsonl, marker)
+      fail 'stdlib/Jsonl.hey omitted JSONL marker: ' + marker
+    end
+  end
+  for marker in ['.sort(compare_records)', 'Jsonl.decode(source)', 'Jsonl.encode(ordered)']
+    if !Text.contains?(fixture, marker)
+      fail 'compiler fixture omitted JSONL/comparator marker: ' + marker
+    end
+  end
+  for marker in ['build test/fixtures/compiler/jsonl_comparator_sort.hey', 'build test/fixtures/compiler/jsonl_file_io.hey', 'cmp "$tmp/expected.out"']
+    if !Text.contains?(regression, marker)
+      fail 'cross-lane regression omitted marker: ' + marker
+    end
+  end
+  if !Text.contains?(regression, 'bin/hey build') and !Text.contains?(regression, 'bin/hey" build')
+    fail 'cross-lane regression does not build with the product (bin/hey build)'
+  end
+  for retired in ['bin/heyc', 'stage0-build', 'native_c=true']
+    if Text.contains?(regression, retired)
+      fail 'cross-lane regression still runs stage 0: ' + retired
+    end
+  end
+  says 'PASS: JSON Lines comparator sort has compiler and runtime coverage'
+end

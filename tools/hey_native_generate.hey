@@ -1,0 +1,817 @@
+# Deterministic package-native C shim generator: the boundary must never expose HeyValue, allocator internals, or arbitrary pointer arithmetic.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Re'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn native_required(args, name)
+  if Cli.missing_value?(args, name)
+    fail '--' + name + ' requires a value'
+  end
+  let value = Cli.flag(args, name, '')
+  if value == ''
+    fail '--' + name + ' is required'
+  end
+  return value
+end
+
+private fn native_identifier(value, label)
+  if type(value) != 'string'
+    fail label + ' must be a string'
+  end
+  let checked = Re.require_match('^[A-Za-z_][A-Za-z0-9_]*$', value, label + ' must be a C identifier')
+  if !checked.ok
+    fail checked.error
+  end
+  return value
+end
+
+private fn native_version(value)
+  if type(value) != 'string'
+    fail 'native package version must be a string'
+  end
+  let checked = Re.require_match('^[0-9]+[.][0-9]+[.][0-9]+[-A-Za-z0-9.]*$', value, 'native package version must be semver-shaped')
+  if !checked.ok
+    fail checked.error
+  end
+  return value
+end
+
+private fn native_safe_path(value, label)
+  if type(value) != 'string' or value == ''
+    fail label + ' must be a non-empty relative path'
+  end
+  if starts_with?(value, '/') or Text.contains?(value, '\\') or Text.contains?(value, '../') or value == '..'
+    fail label + ' escapes the package root: ' + value
+  end
+  return value
+end
+
+private fn native_allowed_type(value, allow_void)
+  if value == 'void'
+    if allow_void
+      return value
+    end
+    fail 'void is only valid as a return type'
+  end
+  for allowed in ['bool', 'i32', 'u32', 'i64', 'u64', 'f64', 'utf8', 'bytes', 'handle']
+    if value == allowed
+      return value
+    end
+  end
+  fail 'unsupported native type: ' + value
+end
+
+private fn native_validate_ref_ownership(value_type, ownership, is_return)
+  if value_type == 'utf8'
+    if is_return and ownership != 'borrowed'
+      fail 'utf8 returns are borrowed in ABI v1; owned strings require an explicit release design'
+    end
+    if !is_return and ownership != 'borrowed'
+      fail 'utf8 arguments must be borrowed'
+    end
+    return true
+  end
+  if value_type == 'bytes'
+    if is_return and ownership != 'borrowed' and ownership != 'owned'
+      fail 'bytes returns must be borrowed or owned'
+    end
+    if !is_return and ownership != 'borrowed'
+      fail 'bytes arguments must be borrowed'
+    end
+    return true
+  end
+  if value_type == 'handle'
+    if is_return and ownership != 'borrowed' and ownership != 'owned'
+      fail 'handle returns must be borrowed or owned'
+    end
+    if !is_return and ownership != 'borrowed' and ownership != 'consumes'
+      fail 'handle arguments must be borrowed or consumes'
+    end
+    return true
+  end
+  return true
+end
+
+private fn native_validate_value(spec, label, allow_void, is_return)
+  if type(spec) != 'object'
+    fail label + ' must be an object'
+  end
+  let value_type = native_allowed_type(spec['type'], allow_void)
+  let ownership = spec.ownership
+  let nullable = spec.nullable
+  if type(ownership) != 'string'
+    fail label + ' ownership must be explicit'
+  end
+  if type(nullable) != 'boolean'
+    fail label + ' nullable must be boolean'
+  end
+  if value_type == 'void'
+    if ownership != 'none' or nullable
+      fail 'void return cannot carry ownership or nullability'
+    end
+    return spec
+  end
+  if value_type == 'bool' or value_type == 'i32' or value_type == 'u32' or value_type == 'i64' or value_type == 'u64' or value_type == 'f64'
+    if ownership != 'none' or nullable
+      fail label + ' scalar values cannot be owned or nullable'
+    end
+    return spec
+  end
+  let _checked = native_validate_ref_ownership(value_type, ownership, is_return)
+  if value_type == 'handle'
+    if has?(spec, 'handle_type') and spec.handle_type != nil
+      if type(spec.handle_type) != 'string'
+        fail label + ' handle_type must be a string'
+      end
+      let hchecked = Re.require_match('^[A-Za-z_][A-Za-z0-9_.:/-]*$', spec.handle_type, label + ' handle_type must be a valid handle type name')
+      if !hchecked.ok
+        fail hchecked.error
+      end
+    end
+    if has?(spec, 'finalizer') and spec.finalizer != nil and len(spec.finalizer) > 0
+      if !is_return
+        fail label + ' finalizer is only valid on handle return'
+      end
+      let _fin = native_identifier(spec.finalizer, label + ' handle finalizer')
+    end
+  else
+    if has?(spec, 'handle_type') and spec.handle_type != nil
+      fail label + ' handle_type is only valid for handle values'
+    end
+  end
+  return spec
+end
+
+private fn native_handle_type_name(pkg_name, spec)
+  if has?(spec, 'handle_type') and type(spec.handle_type) == 'string' and len(spec.handle_type) > 0
+    return spec.handle_type
+  end
+  return pkg_name + '.handle'
+end
+
+private fn native_c_type(spec, is_return)
+  let value_type = spec['type']
+  if value_type == 'void'
+    return 'void'
+  end
+  if value_type == 'bool'
+    return 'HeyNativeBool'
+  end
+  if value_type == 'i32'
+    return 'int32_t'
+  end
+  if value_type == 'u32'
+    return 'uint32_t'
+  end
+  if value_type == 'i64'
+    return 'int64_t'
+  end
+  if value_type == 'u64'
+    return 'uint64_t'
+  end
+  if value_type == 'f64'
+    return 'double'
+  end
+  if value_type == 'utf8'
+    return 'HeyNativeUtf8View'
+  end
+  if value_type == 'bytes'
+    if is_return and spec.ownership == 'owned'
+      return 'HeyNativeOwnedBytes'
+    end
+    return 'HeyNativeBytesView'
+  end
+  if value_type == 'handle'
+    return 'HeyNativeHandle'
+  end
+  fail 'no C type mapping for ' + value_type
+end
+
+private fn native_signature(function)
+  let argument_types = []
+  for argument in function.arguments
+    set argument_types = push(argument_types, argument['type'])
+  end
+  return function.return['type'] + '(' + join(argument_types, ',') + ')'
+end
+
+private fn native_flags(function)
+  let flags = 0
+  if function.blocking
+    set flags = flags + 1
+  end
+  if function.thread_safe
+    set flags = flags + 2
+  end
+  if function.return.ownership == 'owned'
+    set flags = flags + 4
+  end
+  if function.return.nullable
+    set flags = flags + 8
+  end
+  return flags
+end
+
+private fn native_validate_function_entry(function, seen)
+  if type(function) != 'object'
+    fail 'native function entry must be an object'
+  end
+  let function_name = native_identifier(function.name, 'native function name')
+  let _symbol = native_identifier(function.symbol, 'native C symbol')
+  if has?(seen, function_name)
+    fail 'duplicate native function name: ' + function_name
+  end
+  if type(function.arguments) != 'array'
+    fail 'native function arguments must be an array: ' + function_name
+  end
+  let argument_seen = {}
+  for argument in function.arguments
+    if type(argument) != 'object'
+      fail 'native argument must be an object: ' + function_name
+    end
+    let argument_name = native_identifier(argument.name, 'native argument name')
+    if has?(argument_seen, argument_name)
+      fail 'duplicate native argument name: ' + function_name + '.' + argument_name
+    end
+    set argument_seen = put(argument_seen, argument_name, true)
+    let _checked = native_validate_value(argument, function_name + '.' + argument_name, false, false)
+  end
+  let _checked_return = native_validate_value(function.return, function_name + ' return', true, true)
+  if type(function.blocking) != 'boolean' or type(function.thread_safe) != 'boolean'
+    fail 'native function blocking and thread_safe flags must be boolean: ' + function_name
+  end
+  return put(seen, function_name, true)
+end
+
+private fn native_validate_manifest(manifest)
+  if type(manifest) != 'object' or manifest.schema != 'hey-native-package-v1'
+    fail 'native manifest schema must be hey-native-package-v1'
+  end
+  let _name = native_identifier(manifest.name, 'native package name')
+  let _package_version = native_version(manifest.version)
+  let target = manifest.target
+  if type(target) != 'string' or target == ''
+    fail 'native package target must be explicit'
+  end
+  if type(manifest.headers) != 'array' or type(manifest.sources) != 'array' or type(manifest.libraries) != 'array' or type(manifest.functions) != 'array'
+    fail 'native package headers, sources, libraries, and functions must be arrays'
+  end
+  for hdr in manifest.headers
+    let _safe = native_safe_path(hdr, 'native header')
+  end
+  for src in manifest.sources
+    let _safe = native_safe_path(src, 'native source')
+  end
+  for library in manifest.libraries
+    let _safe = native_identifier(library, 'native library')
+  end
+  if has?(manifest, 'archive') and manifest.archive != nil and manifest.archive != ''
+    let _safe_ar = native_safe_path(manifest.archive, 'native archive')
+  end
+  if has?(manifest, 'archives') and manifest.archives != nil
+    if type(manifest.archives) != 'object'
+      fail 'native package archives must be an object mapping target to relative path'
+    end
+    for arch_key in keys(manifest.archives)
+      let _safe_arch = native_safe_path(manifest.archives[arch_key], 'native archive for ' + arch_key)
+    end
+  end
+  if len(manifest.functions) == 0
+    fail 'native package must export at least one function'
+  end
+  let seen = {}
+  for function in manifest.functions
+    set seen = native_validate_function_entry(function, seen)
+  end
+  return manifest
+end
+
+private fn native_nwrap_param_c_type(spec)
+  let value_type = spec['type']
+  if value_type == 'f64'
+    return 'double'
+  end
+  if value_type == 'utf8' or value_type == 'bytes'
+    return 'const void *'
+  end
+  if value_type == 'handle'
+    return 'const void *'
+  end
+  return 'int64_t'
+end
+
+private fn native_nwrap_return_c_type(spec)
+  let value_type = spec['type']
+  if value_type == 'void'
+    return 'uint8_t'
+  end
+  if value_type == 'f64'
+    return 'double'
+  end
+  if value_type == 'utf8' or value_type == 'bytes'
+    return 'void *'
+  end
+  if value_type == 'handle'
+    return 'void *'
+  end
+  return 'int64_t'
+end
+
+private fn native_nwrap_param_list(function)
+  let params = []
+  for argument in function.arguments
+    set params = push(params, native_nwrap_param_c_type(argument) + ' ' + argument.name)
+  end
+  if len(params) == 0
+    return 'void'
+  end
+  return join(params, ', ')
+end
+
+private fn native_header_text(manifest)
+  let name = manifest.name
+  let lines = [
+    '#ifndef HEY_NATIVE_' + name + '_GENERATED_H',
+    '#define HEY_NATIVE_' + name + '_GENERATED_H',
+    '',
+    '#include "hey_native_abi.h"',
+    ''
+  ]
+  for function in manifest.functions
+    let arguments = []
+    for argument in function.arguments
+      set arguments = push(arguments, native_c_type(argument, false) + ' ' + argument.name)
+    end
+    let argument_text = 'void'
+    if len(arguments) > 0
+      set argument_text = join(arguments, ', ')
+    end
+    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + argument_text + ');')
+    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ');')
+  end
+  set lines = [...lines, '', 'extern HEY_NATIVE_EXPORT const HeyNativeExtensionV1 hey_native_' + name + '_extension_v1;', '', '#endif', '']
+  return join(lines, "\n")
+end
+
+private fn native_value_tag(spec, is_return)
+  let value_type = spec['type']
+  if value_type == 'void'
+    return 'HEY_NATIVE_VALUE_NIL'
+  end
+  if value_type == 'bool'
+    return 'HEY_NATIVE_VALUE_BOOL'
+  end
+  if value_type == 'i32' or value_type == 'i64'
+    return 'HEY_NATIVE_VALUE_I64'
+  end
+  if value_type == 'u32' or value_type == 'u64'
+    return 'HEY_NATIVE_VALUE_U64'
+  end
+  if value_type == 'f64'
+    return 'HEY_NATIVE_VALUE_F64'
+  end
+  if value_type == 'utf8'
+    return 'HEY_NATIVE_VALUE_UTF8'
+  end
+  if value_type == 'bytes'
+    if is_return and spec.ownership == 'owned'
+      return 'HEY_NATIVE_VALUE_OWNED_BYTES'
+    end
+    return 'HEY_NATIVE_VALUE_BYTES'
+  end
+  if value_type == 'handle'
+    return 'HEY_NATIVE_VALUE_HANDLE'
+  end
+  fail 'no native value tag for ' + value_type
+end
+
+private fn native_argument_expression(spec, index)
+  let prefix = 'arguments[' + index + ']'
+  let value_type = spec['type']
+  if value_type == 'bool'
+    return prefix + '.as.boolean'
+  end
+  if value_type == 'i32'
+    return '(int32_t)' + prefix + '.as.i64'
+  end
+  if value_type == 'u32'
+    return '(uint32_t)' + prefix + '.as.u64'
+  end
+  if value_type == 'i64'
+    return prefix + '.as.i64'
+  end
+  if value_type == 'u64'
+    return prefix + '.as.u64'
+  end
+  if value_type == 'f64'
+    return prefix + '.as.f64'
+  end
+  if value_type == 'utf8'
+    if spec.nullable
+      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeUtf8View){0, 0} : ' + prefix + '.as.utf8)'
+    end
+    return prefix + '.as.utf8'
+  end
+  if value_type == 'bytes'
+    if spec.nullable
+      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeBytesView){0, 0} : ' + prefix + '.as.bytes)'
+    end
+    return prefix + '.as.bytes'
+  end
+  if value_type == 'handle'
+    if spec.nullable
+      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeHandle)0 : ' + prefix + '.as.handle)'
+    end
+    return prefix + '.as.handle'
+  end
+  fail 'no native argument expression for ' + value_type
+end
+
+private fn native_argument_tag_condition(spec, index)
+  let prefix = 'arguments[' + index + '].tag'
+  let expected = native_value_tag(spec, false)
+  if spec.nullable
+    return prefix + ' != ' + expected + ' && ' + prefix + ' != HEY_NATIVE_VALUE_NIL'
+  end
+  return prefix + ' != ' + expected
+end
+
+private fn native_union_field(spec)
+  let value_type = spec['type']
+  if value_type == 'bool'
+    return 'boolean'
+  end
+  if value_type == 'i32' or value_type == 'i64'
+    return 'i64'
+  end
+  if value_type == 'u32' or value_type == 'u64'
+    return 'u64'
+  end
+  if value_type == 'f64'
+    return 'f64'
+  end
+  if value_type == 'utf8'
+    return 'utf8'
+  end
+  if value_type == 'bytes'
+    if spec.ownership == 'owned'
+      return 'owned_bytes'
+    end
+    return 'bytes'
+  end
+  return 'handle'
+end
+
+private fn native_result_lines(spec, call)
+  let value_type = spec['type']
+  if value_type == 'void'
+    return ['  ' + call + ';', '  result->tag = HEY_NATIVE_VALUE_NIL;']
+  end
+  let field = native_union_field(spec)
+  let lines = ['  result->as.' + field + ' = ' + call + ';', '  result->tag = ' + native_value_tag(spec, true) + ';']
+  if spec.nullable
+    if value_type == 'utf8' or value_type == 'bytes'
+      set lines = push(lines, '  if (result->as.' + field + '.data == 0) result->tag = HEY_NATIVE_VALUE_NIL;')
+    elsif value_type == 'handle'
+      set lines = push(lines, '  if (result->as.handle == 0) result->tag = HEY_NATIVE_VALUE_NIL;')
+    end
+  end
+  return lines
+end
+
+private fn native_nwrap_arg_prep(pkg_name, arg, lines, call_args)
+  let t = arg['type']
+  let nm = arg.name
+  let out = lines
+  let cargs = call_args
+  if t == 'bool'
+    set cargs = push(cargs, '(HeyNativeBool)(' + nm + ' != 0 ? 1u : 0u)')
+  elsif t == 'i32'
+    set out = push(out, '  if (' + nm + ' < INT32_MIN || ' + nm + ' > INT32_MAX) hey_native_v2_fail("native i32 argument out of range");')
+    set cargs = push(cargs, '(int32_t)' + nm)
+  elsif t == 'u32'
+    set out = push(out, '  if (' + nm + ' < 0 || ' + nm + ' > (int64_t)UINT32_MAX) hey_native_v2_fail("native u32 argument out of range");')
+    set cargs = push(cargs, '(uint32_t)' + nm)
+  elsif t == 'i64'
+    set cargs = push(cargs, nm)
+  elsif t == 'u64'
+    set out = push(out, '  if (' + nm + ' < 0) hey_native_v2_fail("native u64 argument out of range");')
+    set cargs = push(cargs, '(uint64_t)' + nm)
+  elsif t == 'f64'
+    set cargs = push(cargs, nm)
+  elsif t == 'utf8'
+    if arg.nullable
+      set out = push(out, '  HeyNativeUtf8View v_' + nm + ' = hey_native_v2_boxed_utf8_view(' + nm + ', 1);')
+    else
+      set out = push(out, '  HeyNativeUtf8View v_' + nm + ' = hey_native_v2_utf8_view(' + nm + ');')
+    end
+    set cargs = push(cargs, 'v_' + nm)
+  elsif t == 'bytes'
+    if arg.nullable
+      set out = push(out, '  HeyNativeBytesView v_' + nm + ' = hey_native_v2_boxed_bytes_view(' + nm + ', 1);')
+    else
+      set out = push(out, '  HeyNativeBytesView v_' + nm + ' = hey_native_v2_bytes_view(' + nm + ');')
+    end
+    set cargs = push(cargs, 'v_' + nm)
+  elsif t == 'handle'
+    let htype = native_handle_type_name(pkg_name, arg)
+    let nul_flag = '0'
+    if arg.nullable
+      set nul_flag = '1'
+    end
+    if arg.ownership == 'consumes'
+      set out = push(out, '  HeyNativeHandle v_' + nm + ' = hey_native_v2_handle_unwrap_typed_consume_boxed(' + nm + ', "' + htype + '", ' + nul_flag + ');')
+    else
+      set out = push(out, '  HeyNativeHandle v_' + nm + ' = hey_native_v2_handle_unwrap_typed_boxed(' + nm + ', "' + htype + '", ' + nul_flag + ');')
+    end
+    set cargs = push(cargs, 'v_' + nm)
+  end
+  return {lines: out, call_args: cargs}
+end
+
+private fn native_nwrap_return_lines(pkg_name, ret_spec, call_expr)
+  let t = ret_spec['type']
+  let nul_flag = '0'
+  if ret_spec.nullable
+    set nul_flag = '1'
+  end
+  if t == 'void'
+    return ['  ' + call_expr + ';', '  return 0u;']
+  end
+  if t == 'bool'
+    return ['  return ' + call_expr + ' ? (int64_t)1 : (int64_t)0;']
+  end
+  if t == 'i32' or t == 'u32' or t == 'i64' or t == 'u64'
+    return ['  return (int64_t)' + call_expr + ';']
+  end
+  if t == 'f64'
+    return ['  return ' + call_expr + ';']
+  end
+  if t == 'utf8'
+    return ['  return hey_native_v2_return_utf8(' + call_expr + ', ' + nul_flag + ');']
+  end
+  if t == 'bytes'
+    if ret_spec.ownership == 'owned'
+      return ['  return hey_native_v2_return_owned_bytes(' + call_expr + ', ' + nul_flag + ');']
+    end
+    return ['  return hey_native_v2_return_bytes(' + call_expr + ', ' + nul_flag + ');']
+  end
+  if t == 'handle'
+    let htype = native_handle_type_name(pkg_name, ret_spec)
+    let fin_expr = '(HeyNativeHandleFinalizer)0'
+    if has?(ret_spec, 'finalizer') and type(ret_spec.finalizer) == 'string' and len(ret_spec.finalizer) > 0
+      set fin_expr = '(HeyNativeHandleFinalizer)' + ret_spec.finalizer
+    end
+    return ['  return hey_native_v2_handle_new_typed_boxed("' + htype + '", ' + call_expr + ', ' + fin_expr + ', ' + nul_flag + ');']
+  end
+  return ['  return (int64_t)' + call_expr + ';']
+end
+
+private fn native_nwrap_lines(name, functions)
+  let lines = []
+  for function in functions
+    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ') {')
+    let call_args = []
+    for argument in function.arguments
+      let prepped = native_nwrap_arg_prep(name, argument, lines, call_args)
+      set lines = prepped.lines
+      set call_args = prepped.call_args
+    end
+    let call_expr = 'hey_native_' + name + '_' + function.name + '(' + join(call_args, ', ') + ')'
+    for rline in native_nwrap_return_lines(name, function.return, call_expr)
+      set lines = push(lines, rline)
+    end
+    set lines = push(push(lines, '}'), '')
+  end
+  return lines
+end
+
+private fn native_wrapper_lines(name, functions)
+  let lines = []
+  for function in functions
+    let declarations = []
+    let names = []
+    for argument in function.arguments
+      set declarations = push(declarations, native_c_type(argument, false) + ' ' + argument.name)
+      set names = push(names, argument.name)
+    end
+    let declaration_text = 'void'
+    if len(declarations) > 0
+      set declaration_text = join(declarations, ', ')
+    end
+    let call = function.symbol + '(' + join(names, ', ') + ')'
+    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + declaration_text + ') {')
+    if function.return['type'] == 'void'
+      set lines = push(lines, '  ' + call + ';')
+    else
+      set lines = push(lines, '  return ' + call + ';')
+    end
+    set lines = push(push(lines, '}'), '')
+  end
+  return [...lines, ...native_nwrap_lines(name, functions)]
+end
+
+private fn native_invoke_case_lines(name, function, function_index)
+  let lines = [
+    '    case ' + function_index + ': {',
+    '      if (argument_count != ' + len(function.arguments) + ') return hey_native_' + name + '_invoke_error(error, 2, "native argument count mismatch", sizeof("native argument count mismatch") - 1);'
+  ]
+  let argument_index = 0
+  let invoke_arguments = []
+  for argument in function.arguments
+    set lines = push(lines, '      if (' + native_argument_tag_condition(argument, argument_index) + ') return hey_native_' + name + '_invoke_error(error, 3, "native argument type mismatch", sizeof("native argument type mismatch") - 1);')
+    if argument['type'] == 'i32'
+      set lines = push(lines, '      if (arguments[' + argument_index + '].as.i64 < INT32_MIN || arguments[' + argument_index + '].as.i64 > INT32_MAX) return hey_native_' + name + '_invoke_error(error, 4, "native i32 argument out of range", sizeof("native i32 argument out of range") - 1);')
+    elsif argument['type'] == 'u32'
+      set lines = push(lines, '      if (arguments[' + argument_index + '].as.u64 > UINT32_MAX) return hey_native_' + name + '_invoke_error(error, 4, "native u32 argument out of range", sizeof("native u32 argument out of range") - 1);')
+    end
+    set invoke_arguments = push(invoke_arguments, native_argument_expression(argument, argument_index))
+    set argument_index = argument_index + 1
+  end
+  let wrapper_call = 'hey_native_' + name + '_' + function.name + '(' + join(invoke_arguments, ', ') + ')'
+  for result_line in native_result_lines(function.return, wrapper_call)
+    set lines = push(lines, '    ' + result_line)
+  end
+  return push(push(lines, '      return 1;'), '    }')
+end
+
+private fn native_descriptor_lines(manifest, manifest_hash)
+  let name = manifest.name
+  let lines = []
+  let descriptor_index = 0
+  for function in manifest.functions
+    if len(function.arguments) > 0
+      let argument_tags = []
+      for argument in function.arguments
+        set argument_tags = push(argument_tags, native_value_tag(argument, false))
+      end
+      set lines = push(lines, 'static const uint32_t hey_native_' + name + '_function_' + descriptor_index + '_argument_tags[] = { ' + join(argument_tags, ', ') + ' };')
+    end
+    set descriptor_index = descriptor_index + 1
+  end
+  set lines = push(push(lines, ''), 'static const HeyNativeFunctionV1 hey_native_' + name + '_functions[] = {')
+  set descriptor_index = 0
+  for function in manifest.functions
+    let argument_tags_name = '0'
+    if len(function.arguments) > 0
+      set argument_tags_name = 'hey_native_' + name + '_function_' + descriptor_index + '_argument_tags'
+    end
+    set lines = push(lines, '  {"' + function.name + '", "' + function.symbol + '", "' + native_signature(function) + '", ' + native_flags(function) + 'u, ' + argument_tags_name + ', ' + len(function.arguments) + 'u, ' + native_value_tag(function.return, true) + '},')
+    set descriptor_index = descriptor_index + 1
+  end
+  return [...lines,
+    '};', '', 'HEY_NATIVE_EXPORT const HeyNativeExtensionV1 hey_native_' + name + '_extension_v1 = {',
+    '  HEY_NATIVE_ABI_VERSION,', '  "' + name + '",', '  "' + manifest.version + '",',
+    '  "' + manifest.target + '",', '  "' + manifest_hash + '",',
+    '  hey_native_' + name + '_functions,',
+    '  sizeof(hey_native_' + name + '_functions) / sizeof(hey_native_' + name + '_functions[0]),',
+    '  hey_native_' + name + '_invoke,', '  0', '};', ''
+  ]
+end
+
+private fn native_source_text(manifest, manifest_hash)
+  let name = manifest.name
+  let lines = ['#include "' + name + '_ffi.h"', '#include <limits.h>', '#include <stddef.h>']
+  for header in manifest.headers
+    set lines = push(lines, '#include "' + header + '"')
+  end
+  set lines = [...lines, '', ...native_wrapper_lines(name, manifest.functions),
+    'static int hey_native_' + name + '_invoke_error(HeyNativeErrorV1 *error, int32_t code, const char *message, size_t length) {',
+    '  if (error) { error->code = code; error->message = message; error->message_length = length; }',
+    '  return 0;', '}', '',
+    'static int hey_native_' + name + '_invoke(size_t function_index, const HeyNativeValueV1 *arguments, size_t argument_count, HeyNativeValueV1 *result, HeyNativeErrorV1 *error) {',
+    '  if (!result) return hey_native_' + name + '_invoke_error(error, 1, "native result pointer is null", sizeof("native result pointer is null") - 1);',
+    '  result->flags = 0;', '  switch (function_index) {'
+  ]
+  let function_index = 0
+  for function in manifest.functions
+    for ic_line in native_invoke_case_lines(name, function, function_index)
+      set lines = push(lines, ic_line)
+    end
+    set function_index = function_index + 1
+  end
+  set lines = [...lines,
+    '    default:',
+    '      return hey_native_' + name + '_invoke_error(error, 5, "native function index out of range", sizeof("native function index out of range") - 1);',
+    '  }', '}', '', ...native_descriptor_lines(manifest, manifest_hash)
+  ]
+  return join(lines, "\n")
+end
+
+private fn native_lock_functions(name, functions)
+  let out = []
+  for function in functions
+    let args_out = []
+    for arg in function.arguments
+      let arg_entry = {
+        name: arg.name,
+        type: arg['type'],
+        ownership: arg.ownership,
+        nullable: arg.nullable
+      }
+      if arg['type'] == 'handle'
+        set arg_entry = put(arg_entry, 'handle_type', native_handle_type_name(name, arg))
+      end
+      set args_out = push(args_out, arg_entry)
+    end
+    let ret_entry = {
+      type: function.return['type'],
+      ownership: function.return.ownership,
+      nullable: function.return.nullable
+    }
+    if function.return['type'] == 'handle'
+      set ret_entry = put(ret_entry, 'handle_type', native_handle_type_name(name, function.return))
+      if has?(function.return, 'finalizer') and type(function.return.finalizer) == 'string' and len(function.return.finalizer) > 0
+        set ret_entry = put(ret_entry, 'finalizer', function.return.finalizer)
+      end
+    end
+    set out = push(out, {
+      name: function.name,
+      symbol: function.symbol,
+      wrapper_symbol: 'hey_nwrap_' + name + '_' + function.name,
+      signature: native_signature(function),
+      arguments: args_out,
+      return: ret_entry,
+      blocking: function.blocking,
+      thread_safe: function.thread_safe
+    })
+  end
+  return out
+end
+
+private fn native_write_outputs(manifest, manifest_hash, output, archive_override)
+  let name = manifest.name
+  let header_loc = Files.join(output, name + '_ffi.h')
+  let source_loc = Files.join(output, name + '_ffi.c')
+  let abi_loc = Files.join(output, 'hey_native_abi.h')
+  let lock_loc = Files.join(output, 'hey.native.lock.json')
+  let copied_abi = Files.copy_tree(Files.join(Env.default('HEY_ROOT', Env.cwd()), 'runtime/hey_native_abi.h'), abi_loc)
+  if !copied_abi.ok
+    fail 'could not copy native ABI header: ' + copied_abi.error
+  end
+  let wrote_header = Files.write_atomic(header_loc, native_header_text(manifest))
+  if !wrote_header.ok
+    fail 'could not write generated native header: ' + wrote_header.error
+  end
+  let wrote_source = Files.write_atomic(source_loc, native_source_text(manifest, manifest_hash))
+  if !wrote_source.ok
+    fail 'could not write generated native source: ' + wrote_source.error
+  end
+  let static_archive = archive_override
+  if len(static_archive) == 0 and has?(manifest, 'archive') and type(manifest.archive) == 'string'
+    set static_archive = manifest.archive
+  end
+  let lock = {
+    schema: 'hey-native-lock-v1', abi_version: 2, hey_version: Version.current(),
+    package: name, package_version: manifest.version, target: manifest.target,
+    manifest_sha256: manifest_hash, descriptor_symbol: 'hey_native_' + name + '_extension_v1',
+    generated_header: name + '_ffi.h', generated_source: name + '_ffi.c',
+    headers: manifest.headers, sources: manifest.sources, libraries: manifest.libraries,
+    functions: native_lock_functions(name, manifest.functions)
+  }
+  if static_archive != ''
+    set lock = put(lock, 'static_archive', static_archive)
+  end
+  if has?(manifest, 'archives') and type(manifest.archives) == 'object'
+    set lock = put(lock, 'archives', manifest.archives)
+  end
+  let wrote_lock = Files.write_atomic(lock_loc, Json.encode_canonical_line(lock))
+  if !wrote_lock.ok
+    fail 'could not write native lock: ' + wrote_lock.error
+  end
+  return {header_loc: header_loc, source_loc: source_loc, lock_loc: lock_loc}
+end
+
+program
+  let args = Cli.args()
+  let manifest_loc = native_required(args, 'manifest')
+  let output = native_required(args, 'out')
+  let archive_override = Cli.flag(args, 'archive', '')
+  if archive_override != ''
+    let _safe_ar = native_safe_path(archive_override, 'native static archive')
+  end
+  let manifest = native_validate_manifest(Json.decode(Files.read_text(manifest_loc)))
+  let manifest_hash_result = Crypto.sha256_file(manifest_loc)
+  if !manifest_hash_result.ok
+    fail 'could not hash native manifest: ' + manifest_hash_result.error
+  end
+  let ready = Files.ensure_dir(output)
+  if !ready.ok
+    fail 'could not create native generation directory: ' + ready.error
+  end
+  let written = native_write_outputs(manifest, manifest_hash_result.value, output, archive_override)
+  print <<~RECEIPT
+    native_package=#{manifest.name}
+    native_abi_version=2
+    manifest_sha256=#{manifest_hash_result.value}
+    generated_header=#{written.header_loc}
+    generated_source=#{written.source_loc}
+    generated_lock=#{written.lock_loc}
+  RECEIPT
+end

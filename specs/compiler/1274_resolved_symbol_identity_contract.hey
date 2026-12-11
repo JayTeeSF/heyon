@@ -1,0 +1,104 @@
+spec 'Resolved references carry stable symbol IDs that map back to a declared symbol'
+  expect stdout "PASS: resolved symbol identity contract\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+
+private fn symbol_require(condition, message)
+  if !condition
+    fail message
+  end
+end
+
+private fn symbol_cell(inventory, fact_index, column)
+  return inventory.facts[fact_index][column]
+end
+
+private fn symbol_collect(source_text)
+  return HeyNames.collect(HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source_text)))
+end
+
+# Every symbol id is unique across the table.
+private fn symbol_ids_unique?(symbols)
+  let seen = []
+  for s in symbols
+    for prior in seen
+      if prior == s.id
+        return false
+      end
+    end
+    set seen = [...seen, s.id]
+  end
+  return true
+end
+
+# A symbol id resolves to a declared symbol whose name matches.
+private fn symbol_matches?(symbols, unit_id, symbol_id, name_text)
+  for s in symbols
+    if s.unit_id == unit_id and s.id == symbol_id and s.name == name_text
+      return true
+    end
+  end
+  return false
+end
+
+program
+  let source = <<~'SOURCE'
+    module Bank
+      fn deposit(account, amount)
+        return amount
+      end
+      exposes deposit
+    end
+    module Client
+      import 'stdlib:Bank' exposing: deposit
+      fn run(a)
+        let total = a
+        return deposit(total, 1)
+      end
+    end
+  SOURCE
+  let inv = symbol_collect(source)
+
+  symbol_require(inv.complete, 'resolver did not finish within its budget')
+  symbol_require(len(inv.symbols) > 0, 'the resolver must publish a symbol table')
+  symbol_require(symbol_ids_unique?(inv.symbols), 'symbol ids must be unique')
+
+  # ENFORCEMENT ACROSS PHASES: every `bound` resolution carries the symbol id
+  # of the declaration it resolved to, and that BindingRef must map back to a
+  # real symbol of the SAME name published by the interface phase. A resolution
+  # that pointed at a non-existent or mismatched symbol would be a phase break.
+  let checked = 0
+  for fact_index in 0..<inv.fact_count
+    if HeyFinalSyntaxNames.fact_kind_name(symbol_cell(inv, fact_index, 0)) == 'resolution'
+      if HeyFinalSyntaxNames.resolution_status_name(symbol_cell(inv, fact_index, 1)) == 'bound'
+        let resolved_name = symbol_cell(inv, fact_index, 3)
+        let record = inv.facts[fact_index]
+        let unit_id = HeyFinalSyntaxNames.resolution_binding_unit_id(record)
+        let symbol_id = HeyFinalSyntaxNames.resolution_binding_declaration_id(record)
+        symbol_require(
+          symbol_matches?(inv.symbols, unit_id, symbol_id, resolved_name),
+          'bound resolution of ' + resolved_name + ' carries symbol id ' + symbol_id + ' with no matching declared symbol'
+        )
+        set checked = checked + 1
+      end
+    end
+  end
+  symbol_require(checked > 0, 'the fixture must exercise at least one bound resolution')
+
+  # Determinism: symbol identity is stable across runs of the same source.
+  let repeated = symbol_collect(source)
+  symbol_require(len(repeated.symbols) == len(inv.symbols), 'symbol table size drifted between runs')
+  let stable = true
+  for i in 0..<len(inv.symbols)
+    if inv.symbols[i].id != repeated.symbols[i].id or inv.symbols[i].name != repeated.symbols[i].name
+      set stable = false
+    end
+  end
+  symbol_require(stable, 'symbol ids must be identical across runs of the same source')
+
+  says 'PASS: resolved symbol identity contract'
+end

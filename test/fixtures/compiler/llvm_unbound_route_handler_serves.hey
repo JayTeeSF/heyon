@@ -1,0 +1,26 @@
+spec "an unbound web route handler still compiles and serves"
+  expect stdout "200\nhello /x\n404\n"
+end
+
+# Control for spec1312: both unbound route spellings keep compiling and serving; the trailing404 proves the route table ran.
+
+import 'stdlib:Web'
+
+module UnboundRoute
+  fn show(request)
+    return Web.text('hello ' + Web.path(request))
+  end
+
+  fn other(request)
+    return Web.text('other')
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/x', UnboundRoute.show), Web.route('POST', '/z', UnboundRoute.other)])
+  let hit = Web.dispatch(routes, {method: 'GET', path: '/x', headers: {}, body: ''})
+  says hit.status
+  says hit.body
+  let miss = Web.dispatch(routes, {method: 'GET', path: '/nope', headers: {}, body: ''})
+  says miss.status
+end

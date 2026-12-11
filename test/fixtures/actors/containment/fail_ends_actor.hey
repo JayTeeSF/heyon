@@ -1,0 +1,21 @@
+# fail inside an actor ends that actor with its message as the reason; sends before it are delivered.
+actor collector
+  receive msg
+  says 'collected ' + msg
+end
+
+actor quitter(out)
+  receive msg
+  send out, 'before ' + msg
+  fail 'gave up on ' + msg
+end
+
+program
+  let out = spawn collector
+  let q = spawn quitter(out)
+  let mon = monitor(q)
+  send q, 'job'
+  sleep 50
+  says monitor_info(mon).reason
+  stop out
+end

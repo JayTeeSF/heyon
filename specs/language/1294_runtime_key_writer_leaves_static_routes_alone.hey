@@ -1,0 +1,50 @@
+spec 'the runtime-typed writer never claims a key the emitter can already classify'
+  expect stdout "159964\n{\"a\":1,\"b\":2}\n[7,1,2,3]\n[0,9,2,3]\nok\n"
+end
+
+# The runtime-typed put_value must not claim a key the emitter can already classify: routing every put through it passes all value assertions while deleting put_key_* and the S3 licensed in-place accumulator (put_index_i64_inplace_owned, flat across N=8/32/512).
+program
+  # (1) The licensed accumulator: only `put(acc,`/`push(acc,`/`acc[` with pure i64 index and value keeps the in-place indexed store.
+  let acc = []
+  let s = 0
+  while s < 8
+    set acc = push(acc, 0)
+    set s = s + 1
+  end
+  let i = 0
+  let slot = 0
+  while i < 20000
+    set acc = put(acc, slot, i)
+    set slot = slot + 1
+    if slot > 7
+      set slot = 0
+    end
+    set i = i + 1
+  end
+  let sum = 0
+  let k = 0
+  while k < 8
+    set sum = sum + acc[k]
+    set k = k + 1
+  end
+  # 8 slots holding the last 8 values written: 19992..19999.
+  says '' + sum
+
+  # (2) CONTROL: a STRING-LITERAL key on an object. Must keep put_key_*.
+  let o = {'a': 1}
+  set o = put(o, 'b', 2)
+  says to_json(o)
+
+  # (3) CONTROL: an INT-LITERAL index. Must keep put_index_*.
+  let arr = [0, 1, 2, 3]
+  set arr = put(arr, 0, 7)
+  says to_json(arr)
+
+  # (4) CONTROL: a proven i64 LOCAL index. Must keep put_index_*.
+  let arr2 = [0, 1, 2, 3]
+  let at = 1
+  set arr2 = put(arr2, at, 9)
+  says to_json(arr2)
+
+  says 'ok'
+end

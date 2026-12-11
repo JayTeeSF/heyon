@@ -1,0 +1,52 @@
+spec 'timeout command runner smoke'
+  expect stdout "quick\n"
+end
+
+# Bounded argv command runner: owns a child process group, captures both output streams concurrently, and escalates termination after the hard deadline via Process.run_argv_timeout.
+
+import 'stdlib:Cli'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn timeout_command_args_value(args, start)
+  let command = []
+  let index = start
+  while index < args.length
+    set command = push(command, args[index])
+    set index = index + 1
+  end
+  return command
+end
+
+program
+  let args = Cli.args()
+  if args.length == 0
+    let result = Process.run_argv_timeout(['/bin/echo', 'quick'], 1000)
+    if !result.ok
+      fail 'timeout command smoke failed'
+    end
+    print result.stdout
+  else
+    if args.length < 2
+      fail 'usage: hey-timeout TIMEOUT_MS COMMAND [ARG ...]'
+    end
+    let timeout_ms = Text.parse_int(args[0])
+    if timeout_ms <= 0
+      fail 'timeout must be greater than zero milliseconds'
+    end
+    let command = timeout_command_args_value(args, 1)
+    let result = Process.run_argv_timeout(command, timeout_ms)
+    if result.stdout != ''
+      print result.stdout
+    end
+    if result.stderr != ''
+      warn result.stderr
+    end
+    if result.timed_out
+      fail 'process timed out after ' + timeout_ms + 'ms'
+    end
+    if !result.ok
+      fail 'process exited unsuccessfully'
+    end
+  end
+end

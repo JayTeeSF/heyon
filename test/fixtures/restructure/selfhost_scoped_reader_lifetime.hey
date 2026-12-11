@@ -1,0 +1,211 @@
+# Scoped-reader lifetime parity: every consumer must stay a named, unbound, ONE-argument function (wrong-arity and non-callable live in their own fixtures so an emitter refusal cannot take this whole file down), and field 18 of an `expr` node is the payload 'return', so len() is 6 in every lane.
+
+# The reference read: every other numeric answer below is calibrated against it, so a lane reading the WRONG field is still caught.
+fn slr_len(k)
+  return len(k)
+end
+
+# Comparison straight off the borrowed field, no promotion or clone -- the shape most of the reader migration's borrow candidates take; the `?` suffix is the point of this cell (see slr_equals_return below).
+fn slr_is_return?(k)
+  return k == 'return'
+end
+
+# The SAME comparison without the `?`: both spellings must stay, because a `?` name is still refused by hey_llvm_callable_ref? and that defect would otherwise mask the (now closed) trampoline segfault this plain cell caught.
+fn slr_equals_return(k)
+  return k == 'return'
+end
+
+# Escapes: each of the three below must be REJECTED, not merely answer a wrong number.
+
+# The handle must not leave the consumer by return.
+fn slr_escape_return(k)
+  return k
+end
+
+# Nor by array storage.
+fn slr_escape_array(k)
+  let held = [k]
+  return len(held)
+end
+
+# Nor by object storage.
+fn slr_escape_object(k)
+  let held = {'held': k}
+  return len(held)
+end
+
+# Cleanup on non-straight-line exit edges.
+
+# Consumer fails at run time: compiled lanes only prove exit 70; "the scope still ends" is observable ONLY in the REPL, so the matrix must not borrow the REPL answer for the compiled lanes.
+fn slr_error(k)
+  return len(k) + __compiler_node_borrow_to_owned('not-a-borrow')
+end
+
+# Early return from a loop nested in a branch; answers 4. Guards must stay NUMERIC, not `k == 'return'`, so this cell measures the early-return edge and not the string-comparison defect.
+fn slr_early_return(k)
+  if len(k) == 6
+    let i = 0
+    while i < len(k)
+      if i == 4
+        return i
+      end
+      set i = i + 1
+    end
+    return 999
+  end
+  return 111
+end
+
+# Branches inside the consumer; answers 11. Numeric guards, for the reason given on slr_early_return.
+fn slr_branch(k)
+  if len(k) == 6
+    return 11
+  end
+  if len(k) == 5
+    return 22
+  end
+  return 33
+end
+
+# Reads the handle on EVERY iteration (answers 6) so a handle going stale mid-consumer answers short rather than silently right.
+fn slr_loop(k)
+  let total = 0
+  let i = 0
+  while i < len(k)
+    set total = total + 1
+    set i = i + 1
+  end
+  return total
+end
+
+# Nested scopes: the outer read must happen AFTER the inner scope closes, so an inner end that invalidated the outer slot reads stale instead of answering 11.
+fn slr_nested(k)
+  let inner = __compiler_node_make('expr', ['nested.hey', 2, 'inner', 'inner'])
+  let inner_len = __compiler_node_with_borrow(inner, 18, slr_len)
+  return inner_len + len(k)
+end
+
+program
+  let mode = env_get('HEY_SELFHOST_READER_LIFETIME_CASE')
+  let node = __compiler_node_make('expr', ['lifetime.hey', 1, 'return', 'return'])
+
+  if mode == 'len'
+    says __compiler_node_with_borrow(node, 18, slr_len)
+  end
+  if mode == 'compare'
+    says __compiler_node_with_borrow(node, 18, slr_is_return?)
+  end
+  if mode == 'compare_plain'
+    says __compiler_node_with_borrow(node, 18, slr_equals_return)
+  end
+
+  # Stale handles must be REJECTED; each case prints something visibly wrong if the read succeeds, because a plausible answer is the dangerous failure mode.
+  if mode == 'stale_to_owned'
+    let handle = __compiler_node_borrow_begin(node, 18)
+    __compiler_node_borrow_end(handle)
+    says __compiler_node_borrow_to_owned(handle)
+  end
+  if mode == 'stale_end_twice'
+    let handle = __compiler_node_borrow_begin(node, 18)
+    __compiler_node_borrow_end(handle)
+    __compiler_node_borrow_end(handle)
+    says 'stale-end-was-accepted'
+  end
+  if mode == 'stale_read'
+    let handle = __compiler_node_borrow_begin(node, 18)
+    __compiler_node_borrow_end(handle)
+    says len(handle)
+  end
+
+  # -- escapes out of the scoped consumer -----------------------------------
+  if mode == 'escape_return'
+    says __compiler_node_with_borrow(node, 18, slr_escape_return)
+  end
+  if mode == 'escape_array'
+    says __compiler_node_with_borrow(node, 18, slr_escape_array)
+  end
+  if mode == 'escape_object'
+    says __compiler_node_with_borrow(node, 18, slr_escape_object)
+  end
+
+  # Global assignment is reachable only from the begin/end spelling, so it needs its own case.
+  if mode == 'escape_global'
+    let held = nil
+    let handle = __compiler_node_borrow_begin(node, 18)
+    set held = handle
+    __compiler_node_borrow_end(handle)
+    says 'global-escape-was-accepted'
+  end
+
+  # -- cleanup on the awkward exit edges ------------------------------------
+  if mode == 'error'
+    says __compiler_node_with_borrow(node, 18, slr_error)
+  end
+  if mode == 'early_return'
+    says __compiler_node_with_borrow(node, 18, slr_early_return)
+  end
+  if mode == 'branch'
+    says __compiler_node_with_borrow(node, 18, slr_branch)
+  end
+  if mode == 'loop_in_consumer'
+    says __compiler_node_with_borrow(node, 18, slr_loop)
+  end
+  if mode == 'nested'
+    says __compiler_node_with_borrow(node, 18, slr_nested)
+  end
+
+  # Begin and end must land in different basic blocks: the scope sits on one side of a program-level branch.
+  if mode == 'branch_in_program'
+    let total = 0
+    if len('ab') == 2
+      set total = total + __compiler_node_with_borrow(node, 18, slr_len)
+    end
+    if len('ab') == 99
+      set total = total + __compiler_node_with_borrow(node, 18, slr_len)
+    end
+    says total
+  end
+
+  # 200 must stay far past the 64-slot borrow table: a leaked slot surfaces at iteration 65 as `compiler-node borrow scope limit exceeded`. Answers 1200.
+  if mode == 'balanced_200'
+    let i = 0
+    let total = 0
+    while i < 200
+      set total = total + __compiler_node_with_borrow(node, 18, slr_len)
+      set i = i + 1
+    end
+    says total
+  end
+
+  # The dropping variant is the one the self-host emitter can lower (the accumulating form is refused and demotes the file), and it must print `i` rather than a fixed string, which would be unfalsifiable.
+  if mode == 'balanced_200_drop'
+    let i = 0
+    while i < 200
+      let r = __compiler_node_with_borrow(node, 18, slr_len)
+      set i = i + 1
+    end
+    says i
+  end
+
+  # Same sweep with a nested scope per iteration, so inner and outer ends must each fire 200 times.
+  if mode == 'balanced_nested_200'
+    let i = 0
+    let total = 0
+    while i < 200
+      set total = total + __compiler_node_with_borrow(node, 18, slr_nested)
+      set i = i + 1
+    end
+    says total
+  end
+
+  # The early-return edge is the one a per-emitter cleanup design is most likely to miss, so it gets its own run past the table limit.
+  if mode == 'balanced_early_return_200'
+    let i = 0
+    let total = 0
+    while i < 200
+      set total = total + __compiler_node_with_borrow(node, 18, slr_early_return)
+      set i = i + 1
+    end
+    says total
+  end
+end

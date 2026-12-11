@@ -1,0 +1,25 @@
+spec 'release gate regressions are reduced to current executable contracts'
+  expect stdout "PASS: release gate regression closure is source complete\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let archive = Files.read_text('tools/hey_target_archive.hey')
+  let toolchain = Files.read_text('bin/subcmds/hey-copy-relocatable-toolchain-tree')
+  let prelude = Files.read_text('stdlib/runtime_bindings/HeyPrelude.hey')
+  let windows = Files.read_text('tools/hey_windows_test_bundle.hey')
+  for marker in [
+    "Files.temp_dir(work_root, 'stage')",
+    'external_links_pruned=',
+    'utf8?',
+    'hey-windows-results.zip',
+    'windows-test.log'
+  ]
+    if !Text.contains?(archive + toolchain + prelude + windows, marker)
+      fail 'release regression closure omitted marker: ' + marker
+    end
+  end
+  says 'PASS: release gate regression closure is source complete'
+end

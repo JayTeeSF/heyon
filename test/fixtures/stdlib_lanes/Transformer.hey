@@ -1,0 +1,77 @@
+# Every public member of stdlib Transformer, printed identically on the three lanes.
+# The block weights are deterministic (a salted modular pattern, not a random source); every float is printed
+# through format_fixed so all three lanes render the same digits.
+import 'stdlib:Transformer'
+import 'stdlib:Matrix'
+import 'stdlib:Json'
+
+fn fixed(value)
+  let scaled = value * 10000.0
+  if scaled < 0.0
+    return format_fixed(to_i(scaled - 0.5), 4)
+  end
+  return format_fixed(to_i(scaled + 0.5), 4)
+end
+
+fn fixed_values(values, index)
+  if index >= len(values)
+    return []
+  end
+  return [fixed(values[index]), ...fixed_values(values, index + 1)]
+end
+
+fn fixed_rows(rows, index)
+  if index >= len(rows)
+    return []
+  end
+  return [fixed_values(rows[index], 0), ...fixed_rows(rows, index + 1)]
+end
+
+fn fixed_matrix(matrix)
+  return fixed_rows(matrix.rows, 0)
+end
+
+program
+  let block = Transformer.new(2, 3, 0.1)
+  says block.kind
+  says block.model_dimension
+  says block.hidden_dimension
+  says Json.encode(Matrix.shape(block.query_weights))
+  says Json.encode(Matrix.shape(block.feed_forward_in))
+  says Json.encode(Matrix.shape(block.feed_forward_out))
+  says Json.encode(fixed_matrix(block.query_weights))
+  says Json.encode(fixed_matrix(block.key_weights))
+  says Json.encode(fixed_matrix(block.value_weights))
+  says Json.encode(fixed_matrix(block.attention_output_weights))
+  says Json.encode(fixed_matrix(block.feed_forward_in))
+  says Json.encode(fixed_matrix(block.feed_forward_out))
+  says Json.encode(fixed_values(block.feed_forward_bias, 0))
+  says Json.encode(fixed_values(block.output_bias, 0))
+
+  let tokens = Matrix.from_rows([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]])
+  let positions = Matrix.from_rows([[0.0, 0.1], [0.1, 0.2], [0.2, 0.3]])
+  let embedded = Transformer.add_position_embeddings(tokens, positions)
+  says Json.encode(fixed_matrix(embedded))
+  says Json.encode(Matrix.shape(embedded))
+
+  let causal = Transformer.attention_weights(embedded, block, true)
+  let full = Transformer.attention_weights(embedded, block, false)
+  says Json.encode(Matrix.shape(causal))
+  says Json.encode(fixed_matrix(causal))
+  says Json.encode(fixed_matrix(full))
+  says fixed(Matrix.dot(causal.rows[0], [1.0, 1.0, 1.0]))
+  says fixed(Matrix.dot(full.rows[2], [1.0, 1.0, 1.0]))
+
+  says Json.encode(fixed_matrix(Transformer.self_attention(embedded, block, true)))
+  says Json.encode(fixed_matrix(Transformer.self_attention(embedded, block, false)))
+
+  says Json.encode(fixed_matrix(Transformer.layer_norm(Matrix.from_rows([[1.0, 2.0, 3.0], [4.0, 4.0, 4.0]]))))
+  says Json.encode(fixed_matrix(Transformer.layer_norm(Matrix.from_rows([]))))
+
+  let out_causal = Transformer.block(embedded, block, true)
+  let out_full = Transformer.block(embedded, block, false)
+  says Json.encode(Matrix.shape(out_causal))
+  says Json.encode(fixed_matrix(out_causal))
+  says Json.encode(fixed_matrix(out_full))
+  says Json.encode(fixed_matrix(Transformer.block(Matrix.from_rows([[1.0, 0.0]]), block, true)))
+end

@@ -1,0 +1,55 @@
+# Recursion control for the stage-0 cleanup stack.
+# Proves MARK NESTING, not merely nested calls: each invocation snapshots hey_s0_count on entry, so a
+# callee must release only entries ABOVE its own mark and can never pop a caller's live locals.
+
+# Locals live BOTH BEFORE and AFTER the recursive call, and the return reads a local. If a callee
+# released to the wrong mark, `marker` would be freed under an active caller frame.
+fn depth_sum(n)
+  let marker = {level: n, pad: [n, n, n]}
+  if n <= 0
+    return 0
+  end
+  let deeper = depth_sum(n - 1)
+  return marker.level + deeper
+end
+
+# The returned value is a local allocated at the DEEPEST frame and must survive unwinding every mark above it.
+fn deepest(n)
+  let here = {level: n, tag: 'depth'}
+  if n <= 0
+    return here
+  end
+  return deepest(n - 1)
+end
+
+# Re-entry: the stack must return to the SAME entry mark on every call, or repeated invocation drifts.
+fn repeat_calls(times)
+  if times <= 0
+    return 0
+  end
+  let one = depth_sum(50)
+  let rest = repeat_calls(times - 1)
+  return one + rest
+end
+
+# Recursion interleaved with a for-loop scope, whose collection/element temporaries are also tracked.
+fn loop_recurse(n)
+  let acc = 0
+  let items = [1, 2, 3]
+  for item in items
+    let bump = {v: item}
+    if n <= 0
+      return acc + bump.v
+    end
+    set acc = acc + bump.v
+  end
+  return acc + loop_recurse(n - 1)
+end
+
+program
+  says depth_sum(50)
+  says deepest(100).level
+  says deepest(100).tag
+  says repeat_calls(20)
+  says loop_recurse(30)
+end
