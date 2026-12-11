@@ -72,10 +72,23 @@ private fn dp_select_pipeline(root, caller)
   return ''
 end
 
+private fn dp_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
 private fn dp_pipeline_env(root, extra_env)
   let env_map = {...extra_env, HEY_ROOT: root}
-  if len(Env.default('HEY_STDLIB_PATH', '')) == 0
+  let explicit_stdlib = dp_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'HEY_STDLIB_PATH'])
+  if len(explicit_stdlib) == 0
     set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+  else
+    set env_map = put(env_map, 'HEY_STDLIB_PATH', explicit_stdlib)
   end
   return env_map
 end
@@ -251,7 +264,7 @@ end
 private fn dp_link_ir_cmd(root, args)
   let ll_arg = ''
   let out_arg = ''
-  let target_opt = Env.default('HEY_TARGET', '')
+  let target_opt = dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
   let vlayout = 'default'
   let i = 1
   while i < len(args)
@@ -375,7 +388,7 @@ private fn dp_compile_opt_init()
     profile_dev: false, profile_release: false, profile_tier0: false,
     build_cache: false, from_admitted: false,
     phase_profile: '', value_layout: '',
-    target_opt: Env.default('HEY_TARGET', ''), entry: '', out: '',
+    target_opt: dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET']), entry: '', out: '',
     deny_list: [], allow_list: [], exports: [], wflags: []
   }
 end

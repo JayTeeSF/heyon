@@ -258,6 +258,16 @@ private fn dc_help_main(root, args)
   return 2
 end
 
+private fn dc_sdk_include_dir(root)
+  for rel in ['include', 'libexec/hey/include', 'runtime']
+    let dir = Files.join(root, rel)
+    if Files.file?(Files.join(dir, 'jyt_native_abi.h')) or Files.file?(Files.join(dir, 'hey_native_abi.h'))
+      return dir
+    end
+  end
+  return Files.join(root, 'include')
+end
+
 private fn dc_native_main(root, args)
   let first = ''
   if len(args) > 0
@@ -265,17 +275,24 @@ private fn dc_native_main(root, args)
   end
   if first == '--help' or first == '-h' or first == 'help'
     print <<~HELP
-      Hey native extension generator
+      Jayotee native extension generator
 
       Usage:
-        ./bin/hey native --manifest extension.native.json --out build/generated
+        jayotee native generate jyt.native.json --out build/generated
+        jayotee native --manifest jyt.native.json --out build/generated
+        jayotee native include-dir
 
-      Reads a structured native-extension manifest, checks its hey_abi value and
-      handle/callable shapes, and writes the C ABI header/glue and Hey module.
+      Reads a structured native-extension manifest (jyt.native.json or hey.native.json),
+      checks its ABI v2 value and handle shapes, and writes the C ABI headers, glue,
+      and native lockfile.
     HELP
     return 0
   end
-  return dc_exec_hey_tool(root, 'tools/hey_native_generate.hey', '', args)
+  if first == 'include-dir'
+    says dc_sdk_include_dir(root)
+    return 0
+  end
+  return dc_exec_bundled_or_tool(root, 'hey-native-gen', 'tools/hey_native_generate.hey', args)
 end
 
 private fn dc_toolchain_main(root, args)
@@ -514,8 +531,18 @@ private fn dc_cmd_rebuild_or_clean(root, cmd, rest)
   return 70
 end
 
+private fn dc_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
 private fn dc_find_package_project_root()
-  let explicit = Env.default('HEY_PROJECT_ROOT', '')
+  let explicit = dc_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
   let cur = Env.cwd()
   if len(explicit) > 0
     set cur = HeyDriverTargets.abs_path(explicit)
@@ -616,6 +643,9 @@ private fn dc_dispatch_core_cmds(root, self_loc, cmd, args)
     return {handled: true, rc: dc_help_main(root, rest)}
   elsif cmd == '--version' or cmd == 'version' or cmd == '-v'
     says Version.current()
+    return {handled: true, rc: 0}
+  elsif cmd == '--sdk-include'
+    says dc_sdk_include_dir(root)
     return {handled: true, rc: 0}
   elsif cmd == '--link-inputs' and len(args) == 1
     return {handled: true, rc: HeyDriverPipeline.compile_main(root, dc_default_compile_self(root, self_loc), ['--link-inputs'])}
@@ -851,7 +881,7 @@ private fn dc_strip_exe(name)
 end
 
 private fn dc_resolve_root()
-  let explicit = Env.default('HEY_ROOT', '')
+  let explicit = dc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT'])
   if len(explicit) > 0 and Files.directory?(explicit)
     return HeyDriverTargets.realpath_or_copy(explicit)
   end

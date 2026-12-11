@@ -81,6 +81,16 @@ private fn tc_layout?(root)
   return Files.exists?(Files.join(root, 'libexec/hey')) and Files.exists?(Files.join(root, 'stdlib'))
 end
 
+private fn tc_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
 # The distribution root beside this executable: <root>/libexec/hey/<tool> or <root>/<dir>/<tool>. HEY_ROOT is
 # used only when it has a distribution layout and the adjacent directory does not.
 private fn tc_distribution_root()
@@ -93,7 +103,7 @@ private fn tc_distribution_root()
   if tc_layout?(adjacent)
     return adjacent
   end
-  let explicit_root = Env.default('HEY_ROOT', '')
+  let explicit_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
   if tc_layout?(explicit_root)
     return explicit_root
   end
@@ -151,7 +161,7 @@ private fn tc_runtime_dir()
   if tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime.h'))
     return runtime_dir
   end
-  let env_root = Env.default('HEY_ROOT', '')
+  let env_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
   if len(env_root) > 0
     let env_rt = Files.join(env_root, 'runtime')
     if tc_accessible_file?(Files.join(env_rt, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(env_rt, 'hey_runtime.h'))
@@ -198,7 +208,7 @@ private fn tc_native_linker(compiler)
 end
 
 private fn tc_openssl_prefix()
-  let configured = Env.default('HEY_OPENSSL_PREFIX', '')
+  let configured = tc_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'HEY_OPENSSL_PREFIX'])
   if configured == 'none'
     return ''
   end
@@ -458,11 +468,11 @@ end
 
 # HEY_RUNTIME_OBJECT_CACHE_DIR, else runtime-objects under the user's Hey cache; '' when there is no home.
 private fn tc_runtime_object_cache_dir()
-  let explicit_dir = Env.default('HEY_RUNTIME_OBJECT_CACHE_DIR', '')
+  let explicit_dir = tc_env_first(['JAYOTEE_RUNTIME_OBJECT_CACHE_DIR', 'JYT_RUNTIME_OBJECT_CACHE_DIR', 'HEY_RUNTIME_OBJECT_CACHE_DIR'])
   if explicit_dir != ''
     return explicit_dir
   end
-  let cache_home = Env.default('HEY_CACHE_HOME', '')
+  let cache_home = tc_env_first(['JAYOTEE_CACHE_HOME', 'JYT_CACHE_HOME', 'JAYOTEE_CACHE_DIR', 'JYT_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'])
   if cache_home != ''
     return Files.join(cache_home, 'runtime-objects')
   end
@@ -1609,7 +1619,7 @@ private fn tc_host_profile_opt(profile)
   if profile == 'release'
     return '-O3'
   end
-  let opt = Env.default('HEY_OPTIMIZATION', '')
+  let opt = tc_env_first(['JAYOTEE_OPTIMIZATION', 'JYT_OPTIMIZATION', 'HEY_OPTIMIZATION'])
   if opt == 'dev' or opt == '0' or opt == 'O0' or opt == '-O0'
     return '-O0'
   end
@@ -1689,7 +1699,7 @@ private fn tc_parse_link_ll_args(args)
     return {ok: false}
   end
   if len(target_spec) == 0
-    set target_spec = Env.default('HEY_TARGET', '')
+    set target_spec = tc_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
   end
   if !direct_linker and Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1'
     set direct_linker = true

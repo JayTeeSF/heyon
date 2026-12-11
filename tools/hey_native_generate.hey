@@ -250,10 +250,16 @@ private fn native_validate_function_entry(function, seen)
 end
 
 private fn native_validate_manifest(manifest)
-  if type(manifest) != 'object' or manifest.schema != 'hey-native-package-v1'
-    fail 'native manifest schema must be hey-native-package-v1'
+  if type(manifest) != 'object' or (manifest.schema != 'jyt-native-package-v1' and manifest.schema != 'hey-native-package-v1')
+    fail 'native manifest schema must be jyt-native-package-v1 or hey-native-package-v1'
   end
   let _name = native_identifier(manifest.name, 'native package name')
+  if has?(manifest, 'descriptor_symbol') and manifest.descriptor_symbol != nil and len(manifest.descriptor_symbol) > 0
+    let _dsym = native_identifier(manifest.descriptor_symbol, 'native descriptor_symbol')
+  end
+  if has?(manifest, 'symbol_prefix') and manifest.symbol_prefix != nil and len(manifest.symbol_prefix) > 0
+    let _spfx = native_identifier(manifest.symbol_prefix, 'native symbol_prefix')
+  end
   let _package_version = native_version(manifest.version)
   let target = manifest.target
   if type(target) != 'string' or target == ''
@@ -334,13 +340,46 @@ private fn native_nwrap_param_list(function)
   return join(params, ', ')
 end
 
-private fn native_header_text(manifest)
+private fn native_is_jyt_manifest?(manifest_loc, manifest)
+  if Text.ends_with?(Files.basename(manifest_loc), 'jyt.native.json')
+    return true
+  end
+  if manifest.schema == 'jyt-native-package-v1'
+    return true
+  end
+  if has?(manifest, 'symbol_prefix') and type(manifest.symbol_prefix) == 'string' and Text.starts_with?(manifest.symbol_prefix, 'jyt')
+    return true
+  end
+  if Text.starts_with?(manifest.name, 'jyt_')
+    return true
+  end
+  return false
+end
+
+private fn native_descriptor_symbol(manifest_loc, manifest)
+  if has?(manifest, 'descriptor_symbol') and type(manifest.descriptor_symbol) == 'string' and len(manifest.descriptor_symbol) > 0
+    return manifest.descriptor_symbol
+  end
+  if has?(manifest, 'symbol_prefix') and type(manifest.symbol_prefix) == 'string' and len(manifest.symbol_prefix) > 0
+    return manifest.symbol_prefix + '_' + manifest.name + '_extension_v1'
+  end
+  if native_is_jyt_manifest?(manifest_loc, manifest)
+    return 'jyt_native_' + manifest.name + '_extension_v1'
+  end
+  return 'hey_native_' + manifest.name + '_extension_v1'
+end
+
+private fn native_header_text(manifest, is_jyt, descriptor_sym)
   let name = manifest.name
+  let abi_hdr = 'hey_native_abi.h'
+  if is_jyt
+    set abi_hdr = 'jyt_native_abi.h'
+  end
   let lines = [
     '#ifndef HEY_NATIVE_' + name + '_GENERATED_H',
     '#define HEY_NATIVE_' + name + '_GENERATED_H',
     '',
-    '#include "hey_native_abi.h"',
+    '#include "' + abi_hdr + '"',
     ''
   ]
   for function in manifest.functions
@@ -355,7 +394,7 @@ private fn native_header_text(manifest)
     set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + argument_text + ');')
     set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ');')
   end
-  set lines = [...lines, '', 'extern HEY_NATIVE_EXPORT const HeyNativeExtensionV1 hey_native_' + name + '_extension_v1;', '', '#endif', '']
+  set lines = [...lines, '', 'extern HEY_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ';', '', '#endif', '']
   return join(lines, "\n")
 end
 
@@ -641,7 +680,7 @@ private fn native_invoke_case_lines(name, function, function_index)
   return push(push(lines, '      return 1;'), '    }')
 end
 
-private fn native_descriptor_lines(manifest, manifest_hash)
+private fn native_descriptor_lines(manifest, manifest_hash, descriptor_sym)
   let name = manifest.name
   let lines = []
   let descriptor_index = 0
@@ -666,7 +705,7 @@ private fn native_descriptor_lines(manifest, manifest_hash)
     set descriptor_index = descriptor_index + 1
   end
   return [...lines,
-    '};', '', 'HEY_NATIVE_EXPORT const HeyNativeExtensionV1 hey_native_' + name + '_extension_v1 = {',
+    '};', '', 'HEY_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ' = {',
     '  HEY_NATIVE_ABI_VERSION,', '  "' + name + '",', '  "' + manifest.version + '",',
     '  "' + manifest.target + '",', '  "' + manifest_hash + '",',
     '  hey_native_' + name + '_functions,',
@@ -675,7 +714,7 @@ private fn native_descriptor_lines(manifest, manifest_hash)
   ]
 end
 
-private fn native_source_text(manifest, manifest_hash)
+private fn native_source_text(manifest, manifest_hash, descriptor_sym)
   let name = manifest.name
   let lines = ['#include "' + name + '_ffi.h"', '#include <limits.h>', '#include <stddef.h>']
   for header in manifest.headers
@@ -699,7 +738,7 @@ private fn native_source_text(manifest, manifest_hash)
   set lines = [...lines,
     '    default:',
     '      return hey_native_' + name + '_invoke_error(error, 5, "native function index out of range", sizeof("native function index out of range") - 1);',
-    '  }', '}', '', ...native_descriptor_lines(manifest, manifest_hash)
+    '  }', '}', '', ...native_descriptor_lines(manifest, manifest_hash, descriptor_sym)
   ]
   return join(lines, "\n")
 end
@@ -745,21 +784,92 @@ private fn native_lock_functions(name, functions)
   return out
 end
 
-private fn native_write_outputs(manifest, manifest_hash, output, archive_override)
+private fn native_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+private fn native_realpath_str(loc)
+  let r = Files.realpath(loc)
+  if type(r) == 'object' and has?(r, 'ok') and r.ok and len(r.value) > 0
+    return r.value
+  end
+  return loc
+end
+
+private fn native_find_abi_include_dir()
+  let roots = []
+  let env_root = native_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  if len(env_root) > 0
+    set roots = push(roots, env_root)
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let real_exe = native_realpath_str(exe)
+    let d1 = Files.dirname(real_exe)
+    let d2 = Files.dirname(d1)
+    let d3 = Files.dirname(d2)
+    set roots = [...roots, d1, d2, d3]
+  end
+  set roots = push(roots, Env.cwd())
+  for r in roots
+    if len(r) > 0
+      for sub in ['include', 'libexec/hey/include', 'runtime']
+        let cand = Files.join(r, sub)
+        if Files.file?(Files.join(cand, 'hey_native_abi.h'))
+          return cand
+        end
+      end
+    end
+  end
+  return ''
+end
+
+private fn native_write_outputs(manifest_loc, manifest, manifest_hash, output, archive_override)
   let name = manifest.name
+  let is_jyt = native_is_jyt_manifest?(manifest_loc, manifest)
+  let descriptor_sym = native_descriptor_symbol(manifest_loc, manifest)
   let header_loc = Files.join(output, name + '_ffi.h')
   let source_loc = Files.join(output, name + '_ffi.c')
   let abi_loc = Files.join(output, 'hey_native_abi.h')
-  let lock_loc = Files.join(output, 'hey.native.lock.json')
-  let copied_abi = Files.copy_tree(Files.join(Env.default('HEY_ROOT', Env.cwd()), 'runtime/hey_native_abi.h'), abi_loc)
+  let jyt_abi_loc = Files.join(output, 'jyt_native_abi.h')
+  let lock_name = 'hey.native.lock.json'
+  let lock_schema = 'hey-native-lock-v1'
+  if is_jyt
+    set lock_name = 'jyt.native.lock.json'
+    set lock_schema = 'jyt-native-lock-v1'
+  end
+  let lock_loc = Files.join(output, lock_name)
+  let inc_dir = native_find_abi_include_dir()
+  if len(inc_dir) == 0
+    fail 'could not locate native ABI header (hey_native_abi.h)'
+  end
+  let copied_abi = Files.copy_tree(Files.join(inc_dir, 'hey_native_abi.h'), abi_loc)
   if !copied_abi.ok
     fail 'could not copy native ABI header: ' + copied_abi.error
   end
-  let wrote_header = Files.write_atomic(header_loc, native_header_text(manifest))
+  let src_jyt_abi = Files.join(inc_dir, 'jyt_native_abi.h')
+  if Files.file?(src_jyt_abi)
+    let copied_jyt = Files.copy_tree(src_jyt_abi, jyt_abi_loc)
+    if !copied_jyt.ok
+      fail 'could not copy jyt native ABI header: ' + copied_jyt.error
+    end
+  else
+    let wrote_jyt = Files.write_atomic(jyt_abi_loc, "// SPDX-License-Identifier: Apache-2.0\n#ifndef JYT_NATIVE_ABI_H\n#define JYT_NATIVE_ABI_H\n\n#include \"hey_native_abi.h\"\n\n#endif\n")
+    if !wrote_jyt.ok
+      fail 'could not write jyt native ABI header: ' + wrote_jyt.error
+    end
+  end
+  let wrote_header = Files.write_atomic(header_loc, native_header_text(manifest, is_jyt, descriptor_sym))
   if !wrote_header.ok
     fail 'could not write generated native header: ' + wrote_header.error
   end
-  let wrote_source = Files.write_atomic(source_loc, native_source_text(manifest, manifest_hash))
+  let wrote_source = Files.write_atomic(source_loc, native_source_text(manifest, manifest_hash, descriptor_sym))
   if !wrote_source.ok
     fail 'could not write generated native source: ' + wrote_source.error
   end
@@ -768,14 +878,17 @@ private fn native_write_outputs(manifest, manifest_hash, output, archive_overrid
     set static_archive = manifest.archive
   end
   let lock = {
-    schema: 'hey-native-lock-v1', abi_version: 2, hey_version: Version.current(),
+    schema: lock_schema, abi_version: 2, hey_version: Version.current(),
     package: name, package_version: manifest.version, target: manifest.target,
-    manifest_sha256: manifest_hash, descriptor_symbol: 'hey_native_' + name + '_extension_v1',
+    manifest_sha256: manifest_hash, descriptor_symbol: descriptor_sym,
     generated_header: name + '_ffi.h', generated_source: name + '_ffi.c',
     headers: manifest.headers, sources: manifest.sources, libraries: manifest.libraries,
     functions: native_lock_functions(name, manifest.functions)
   }
-  if static_archive != ''
+  if is_jyt
+    set lock = put(lock, 'jayotee_version', Version.current())
+  end
+  if len(static_archive) > 0
     set lock = put(lock, 'static_archive', static_archive)
   end
   if has?(manifest, 'archives') and type(manifest.archives) == 'object'
@@ -785,33 +898,80 @@ private fn native_write_outputs(manifest, manifest_hash, output, archive_overrid
   if !wrote_lock.ok
     fail 'could not write native lock: ' + wrote_lock.error
   end
-  return {header_loc: header_loc, source_loc: source_loc, lock_loc: lock_loc}
+  return {header_loc: header_loc, source_loc: source_loc, lock_loc: lock_loc, descriptor_sym: descriptor_sym}
+end
+
+private fn native_first_positional(args)
+  let i = 0
+  while i < len(args)
+    let a = args[i]
+    if a == '--manifest' or a == '--out' or a == '--archive' or a == '--target'
+      set i = i + 2
+    elsif Text.starts_with?(a, '--')
+      set i = i + 1
+    else
+      return a
+    end
+  end
+  return ''
+end
+
+private fn native_strip_subcmd(args)
+  if len(args) > 0 and args[0] == 'generate'
+    let out = []
+    let i = 1
+    while i < len(args)
+      set out = push(out, args[i])
+      set i = i + 1
+    end
+    return out
+  end
+  return args
 end
 
 program
-  let args = Cli.args()
-  let manifest_loc = native_required(args, 'manifest')
-  let output = native_required(args, 'out')
-  let archive_override = Cli.flag(args, 'archive', '')
-  if archive_override != ''
-    let _safe_ar = native_safe_path(archive_override, 'native static archive')
+  let raw_args = Cli.args()
+  if len(raw_args) > 0 and raw_args[0] == 'include-dir'
+    let inc_dir = native_find_abi_include_dir()
+    if len(inc_dir) == 0
+      fail 'could not locate native ABI include directory'
+    end
+    says inc_dir
+  else
+    let args = native_strip_subcmd(raw_args)
+    let manifest_loc = Cli.flag(args, 'manifest', '')
+    if len(manifest_loc) == 0
+      if Cli.missing_value?(args, 'manifest')
+        fail '--manifest requires a value'
+      end
+      set manifest_loc = native_first_positional(args)
+    end
+    if len(manifest_loc) == 0
+      fail '--manifest is required'
+    end
+    let output = native_required(args, 'out')
+    let archive_override = Cli.flag(args, 'archive', '')
+    if len(archive_override) > 0
+      let _safe_ar = native_safe_path(archive_override, 'native static archive')
+    end
+    let manifest = native_validate_manifest(Json.decode(Files.read_text(manifest_loc)))
+    let manifest_hash_result = Crypto.sha256_file(manifest_loc)
+    if !manifest_hash_result.ok
+      fail 'could not hash native manifest: ' + manifest_hash_result.error
+    end
+    let ready = Files.ensure_dir(output)
+    if !ready.ok
+      fail 'could not create native generation directory: ' + ready.error
+    end
+    let written = native_write_outputs(manifest_loc, manifest, manifest_hash_result.value, output, archive_override)
+    print <<~RECEIPT
+      native_package=#{manifest.name}
+      native_abi_version=2
+      descriptor_symbol=#{written.descriptor_sym}
+      manifest_sha256=#{manifest_hash_result.value}
+      generated_header=#{written.header_loc}
+      generated_source=#{written.source_loc}
+      generated_lock=#{written.lock_loc}
+    RECEIPT
   end
-  let manifest = native_validate_manifest(Json.decode(Files.read_text(manifest_loc)))
-  let manifest_hash_result = Crypto.sha256_file(manifest_loc)
-  if !manifest_hash_result.ok
-    fail 'could not hash native manifest: ' + manifest_hash_result.error
-  end
-  let ready = Files.ensure_dir(output)
-  if !ready.ok
-    fail 'could not create native generation directory: ' + ready.error
-  end
-  let written = native_write_outputs(manifest, manifest_hash_result.value, output, archive_override)
-  print <<~RECEIPT
-    native_package=#{manifest.name}
-    native_abi_version=2
-    manifest_sha256=#{manifest_hash_result.value}
-    generated_header=#{written.header_loc}
-    generated_source=#{written.source_loc}
-    generated_lock=#{written.lock_loc}
-  RECEIPT
 end

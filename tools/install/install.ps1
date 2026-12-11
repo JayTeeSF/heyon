@@ -12,11 +12,11 @@
 .EXAMPLE
   irm https://jayotee.org/install.ps1 | iex
 .EXAMPLE
-  .\install.ps1 -Version 0.1.2 -Prefix "$env:LOCALAPPDATA\Jayotee" -Targets "linux-x64,darwin-arm64"
+  .\install.ps1 -Version 0.1.3 -Prefix "$env:LOCALAPPDATA\Jayotee" -Targets "linux-x64,darwin-arm64"
 #>
 [CmdletBinding()]
 param(
-  [string]$Version = "0.1.2",
+  [string]$Version = "0.1.3",
   [string]$Prefix = "",
   [string]$FromDir = "",
   [string]$BaseUrl = "https://github.com/JayTeeSF/jayotee/releases/download",

@@ -107,6 +107,14 @@ typedef void (*HeyWorkerContextFreeFn)(void *context);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static inline const char *hey_getenv_canon(const char *jayotee_name, const char *jyt_name, const char *hey_name) {
+  const char *v = jayotee_name ? getenv(jayotee_name) : NULL;
+  if (v && v[0] != '\0') return v;
+  v = jyt_name ? getenv(jyt_name) : NULL;
+  if (v && v[0] != '\0') return v;
+  return hey_name ? getenv(hey_name) : NULL;
+}
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -431,13 +439,13 @@ HEY_RT_INTERNAL_HELPER void *hey_openssl_open(const char *library) {
   char name[256];
   char path[1024];
   snprintf(name, sizeof(name), "lib%s." HEY_OPENSSL_SONAME_VERSION ".dylib", library);
-  const char *env_dir = getenv("HEY_OPENSSL_LIB_DIR");
+  const char *env_dir = hey_getenv_canon("JAYOTEE_OPENSSL_LIB_DIR", "JYT_OPENSSL_LIB_DIR", "HEY_OPENSSL_LIB_DIR");
   if (env_dir && env_dir[0] != '\0') {
     snprintf(path, sizeof(path), "%s/%s", env_dir, name);
     void *env_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (env_handle) return env_handle;
   }
-  const char *env_prefix = getenv("HEY_OPENSSL_PREFIX");
+  const char *env_prefix = hey_getenv_canon("JAYOTEE_OPENSSL_PREFIX", "JYT_OPENSSL_PREFIX", "HEY_OPENSSL_PREFIX");
   if (env_prefix && env_prefix[0] != '\0' && strcmp(env_prefix, "none") != 0) {
     snprintf(path, sizeof(path), "%s/lib/%s", env_prefix, name);
     void *pfx_handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);

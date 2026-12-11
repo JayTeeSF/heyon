@@ -6,7 +6,7 @@
 
 set -eu
 
-JAYOTEE_DEFAULT_VERSION="0.1.2"
+JAYOTEE_DEFAULT_VERSION="0.1.3"
 JAYOTEE_DEFAULT_BASE_URL="https://github.com/JayTeeSF/jayotee/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Jayotee version to install (default: 0.1.2)
+  --version VER       Jayotee version to install (default: 0.1.3)
   --prefix DIR        Installation root (default: ~/.jayotee)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
@@ -362,11 +362,13 @@ main() {
       "$install_dir/bin/jayotee-fix" \
       "$install_dir/bin/jayotee-explain" \
       "$install_dir/bin/jayotee-audit" \
+      "$install_dir/bin/jayotee-native" \
       "$install_dir/libexec/hey/hey-lsp" \
       "$install_dir/libexec/hey/hey-repl" \
       "$install_dir/libexec/hey/hey-fix" \
       "$install_dir/libexec/hey/hey-explain" \
       "$install_dir/libexec/hey/hey-audit" \
+      "$install_dir/libexec/hey/hey-native-gen" \
       "$install_dir/libexec/hey/hey-package" \
       "$install_dir/libexec/hey/hey-packager" \
       "$install_dir/libexec/hey/hey-install"
@@ -396,13 +398,13 @@ main() {
     rm -f \
       "$prefix/bin/hey-compile" "$prefix/bin/hey-package" "$prefix/bin/hey-packager" "$prefix/bin/hey-install" \
       "$prefix/bin/jayotee-compile" "$prefix/bin/jayotee-package" "$prefix/bin/jayotee-packager" "$prefix/bin/jayotee-install" \
-      "$prefix/bin/jayotee-lsp" "$prefix/bin/jayotee-fix" "$prefix/bin/jayotee-audit" "$prefix/bin/jayotee-explain"
+      "$prefix/bin/jayotee-lsp" "$prefix/bin/jayotee-fix" "$prefix/bin/jayotee-audit" "$prefix/bin/jayotee-explain" "$prefix/bin/jayotee-native"
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
     atomic_symlink "jayotee" "$prefix/bin/hey"
   else
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
     atomic_symlink "jayotee" "$prefix/bin/hey"
-    for tool in jayotee-compile jayotee-package jayotee-packager jayotee-install jayotee-lsp jayotee-fix jayotee-audit jayotee-explain hey-compile hey-package hey-packager hey-install; do
+    for tool in jayotee-compile jayotee-package jayotee-packager jayotee-install jayotee-lsp jayotee-fix jayotee-audit jayotee-explain jayotee-native hey-compile hey-package hey-packager hey-install; do
       if [ -x "$install_dir/bin/$tool" ] || [ -L "$install_dir/bin/$tool" ]; then
         atomic_symlink "../current/bin/$tool" "$prefix/bin/$tool"
       fi

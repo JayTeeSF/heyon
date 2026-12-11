@@ -209,12 +209,22 @@ fn resolve_semantic_source_key_in(path, stdlib_root, project_root)
   return 'unrooted:' + norm
 end
 
+private fn resolve_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
 private fn resolve_stdlib_root_value()
-  let explicit = Env.default('HEY_STDLIB_PATH', '')
+  let explicit = resolve_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'HEY_STDLIB_PATH'])
   if len(explicit) > 0
     return explicit
   end
-  let root = Env.default('HEY_ROOT', '')
+  let root = resolve_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT'])
   if len(root) > 0
     return Files.join(root, 'stdlib')
   end
@@ -298,9 +308,9 @@ private fn resolve_store_preload(store_in)
   let store = store_in
   let prelude = resolve_prelude_path_value()
   if !Files.exists?(prelude)
-    let explicit_stdlib = Env.default('HEY_STDLIB_PATH', '')
+    let explicit_stdlib = resolve_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'HEY_STDLIB_PATH'])
     if len(explicit_stdlib) > 0
-      fail('hey_resolve_program: explicit HEY_STDLIB_PATH is missing HeyPrelude.hey: ' + prelude)
+      fail('hey_resolve_program: explicit stdlib path is missing HeyPrelude.hey: ' + prelude)
     end
     return store
   end
@@ -801,6 +811,11 @@ private fn resolve_native_find_in_dir(dir, pkg_name)
     return dir
   end
   let candidates = [
+    Files.join(dir, 'jyt.native.lock.json'),
+    Files.join(Files.join(dir, pkg_name), 'jyt.native.lock.json'),
+    Files.join(Files.join(Files.join(dir, 'native'), pkg_name), 'jyt.native.lock.json'),
+    Files.join(Files.join(Files.join(dir, '.jyt/native'), pkg_name), 'jyt.native.lock.json'),
+    Files.join(Files.join(Files.join(dir, '.jyt/packages'), pkg_name), 'jyt.native.lock.json'),
     Files.join(dir, 'hey.native.lock.json'),
     Files.join(Files.join(dir, pkg_name), 'hey.native.lock.json'),
     Files.join(Files.join(Files.join(dir, 'native'), pkg_name), 'hey.native.lock.json'),
@@ -816,7 +831,7 @@ private fn resolve_native_find_in_dir(dir, pkg_name)
 end
 
 private fn resolve_find_native_lockfile(source, pkg_name)
-  let explicit = Env.default('HEY_NATIVE_LOCK_PATH', '')
+  let explicit = resolve_env_first(['JAYOTEE_NATIVE_LOCK_PATH', 'JYT_NATIVE_LOCK_PATH', 'HEY_NATIVE_LOCK_PATH'])
   if len(explicit) > 0
     for entry in Text.split(explicit, ':')
       let found = resolve_native_find_in_dir(entry, pkg_name)
@@ -845,7 +860,7 @@ private fn resolve_find_native_lockfile(source, pkg_name)
     end
     set step = step + 1
   end
-  let proj_root = Env.default('HEY_PROJECT_ROOT', '')
+  let proj_root = resolve_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
   if len(proj_root) > 0
     let found_proj = resolve_native_find_in_dir(proj_root, pkg_name)
     if len(found_proj) > 0
@@ -898,7 +913,7 @@ private fn resolve_native_return_mapping(ret_spec)
 end
 
 private fn resolve_native_resolve_archive(lock_doc, lock_dir, pkg_name)
-  let target_env = Env.default('HEY_TARGET', '')
+  let target_env = resolve_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
   if len(target_env) > 0 and has?(lock_doc, 'archives') and type(lock_doc.archives) == 'object' and has?(lock_doc.archives, target_env) and type(lock_doc.archives[target_env]) == 'string'
     let cand = Files.join(lock_dir, lock_doc.archives[target_env])
     if Files.file?(cand)
@@ -964,14 +979,18 @@ private fn resolve_native_import_occurrence(source, raw_spec)
     return {ok: false, code: 'native_lock_missing', locator: '', error: 'hey_resolve_program: could not read native lockfile ' + lock_path}
   end
   let lock_doc = json(read.value)
-  if type(lock_doc) != 'object' or lock_doc.schema != 'hey-native-lock-v1' or lock_doc.abi_version != 2 or lock_doc.package != pkg_name
+  let lock_schema_ok = type(lock_doc) == 'object' and (lock_doc.schema == 'jyt-native-lock-v1' or lock_doc.schema == 'hey-native-lock-v1')
+  if !lock_schema_ok or lock_doc.abi_version != 2 or lock_doc.package != pkg_name
     return {ok: false, code: 'native_lock_invalid', locator: '', error: 'hey_resolve_program: invalid ABI v2 native lockfile ' + lock_path + ' for ' + raw_spec}
   end
   if !has?(lock_doc, 'manifest_sha256') or !resolve_native_hex64?(lock_doc.manifest_sha256)
     return {ok: false, code: 'native_lock_invalid', locator: '', error: 'hey_resolve_program: native lockfile missing valid manifest_sha256: ' + lock_path}
   end
   let lock_dir = Files.dirname(lock_path)
-  let sibling_manifest = Files.join(lock_dir, 'hey.native.json')
+  let sibling_manifest = Files.join(lock_dir, 'jyt.native.json')
+  if !Files.file?(sibling_manifest)
+    set sibling_manifest = Files.join(lock_dir, 'hey.native.json')
+  end
   if Files.file?(sibling_manifest)
     let actual_sha = Crypto.sha256_file(sibling_manifest)
     if !actual_sha.ok or actual_sha.value != lock_doc.manifest_sha256
@@ -1516,11 +1535,11 @@ private fn resolve_pkg_segment_safe?(value)
 end
 
 private fn resolve_find_lockfile_for_source(source)
-  let explicit_lock = Env.default('HEY_LOCKFILE', '')
+  let explicit_lock = resolve_env_first(['JAYOTEE_LOCKFILE', 'JYT_LOCKFILE', 'HEY_LOCKFILE'])
   if len(explicit_lock) > 0
     return explicit_lock
   end
-  let proj_root = Env.default('HEY_PROJECT_ROOT', '')
+  let proj_root = resolve_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
   if len(proj_root) > 0
     let jyt_proj_lock = Files.join(proj_root, 'jyt.lock.json')
     if Files.file?(jyt_proj_lock)
@@ -1556,11 +1575,11 @@ private fn resolve_find_lockfile_for_source(source)
 end
 
 private fn resolve_find_pkg_root_for_source(source, lock_loc)
-  let explicit_pkg = Env.default('HEY_PACKAGE_PATH', '')
+  let explicit_pkg = resolve_env_first(['JAYOTEE_PACKAGE_PATH', 'JYT_PACKAGE_PATH', 'HEY_PACKAGE_PATH'])
   if len(explicit_pkg) > 0
     return explicit_pkg
   end
-  let proj_root = Env.default('HEY_PROJECT_ROOT', '')
+  let proj_root = resolve_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
   if len(proj_root) > 0
     let jyt_proj_pkgs = Files.join(proj_root, '.jyt/packages')
     if Files.directory?(jyt_proj_pkgs)

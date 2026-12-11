@@ -4686,7 +4686,9 @@ HEY_RT_INTERNAL void hey_worker_before_blocking(void) {
 #define HEY_PREEMPT_SLICE_DEFAULT_NS 10000000ULL
 
 static unsigned long long hey_preempt_slice_ns(void) {
-  const char *env = getenv("HEY_PREEMPT_MS");
+  const char *env = hey_getenv_canon("JAYOTEE_PREEMPT_MS", "JYT_PREEMPT_MS", NULL);
+  if (!env || !*env) env = hey_getenv_canon("JAYOTEE_PREEMPT", "JYT_PREEMPT", "HEY_PREEMPT_MS");
+  if (!env || !*env) env = getenv("HEY_PREEMPT");
   if (!env || !*env) return HEY_PREEMPT_SLICE_DEFAULT_NS;
   long ms = strtol(env, NULL, 10);
   if (ms <= 0) return 0ULL;
@@ -5320,7 +5322,9 @@ static void hey_cost_machine_key(char *out, size_t cap) {
    when set, else the platform cache directory ($XDG_CACHE_HOME, ~/Library/Caches or ~/.cache) + /Hey. */
 static char *hey_cost_cache_path(void) {
   char home[4096];
-  const char *cache_home = getenv("HEY_CACHE_HOME");
+  const char *cache_home = hey_getenv_canon("JAYOTEE_CACHE_HOME", "JYT_CACHE_HOME", NULL);
+  if (!cache_home || !*cache_home) cache_home = hey_getenv_canon("JAYOTEE_CACHE_DIR", "JYT_CACHE_DIR", "HEY_CACHE_HOME");
+  if (!cache_home || !*cache_home) cache_home = getenv("HEY_CACHE_DIR");
   if (cache_home && *cache_home) {
     snprintf(home, sizeof(home), "%s", cache_home);
   } else {

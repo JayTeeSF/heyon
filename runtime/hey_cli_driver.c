@@ -32,7 +32,11 @@ static bool hey_tramp_looks_like_root(const char *cand) {
 char *hey_driver_resolve_checkout_root(const char *argv0, char **exe_path_out) {
   char *exe = hey_os_executable_path(argv0);
   if (exe_path_out != NULL) *exe_path_out = hey_os_strdup(exe != NULL ? exe : "");
-  const char *explicit_root = getenv("HEY_ROOT");
+  const char *explicit_root = getenv("JAYOTEE_ROOT");
+  if (explicit_root == NULL || explicit_root[0] == '\0') explicit_root = getenv("JYT_ROOT");
+  if (explicit_root == NULL || explicit_root[0] == '\0') explicit_root = getenv("JAYOTEE_HOME");
+  if (explicit_root == NULL || explicit_root[0] == '\0') explicit_root = getenv("JYT_HOME");
+  if (explicit_root == NULL || explicit_root[0] == '\0') explicit_root = getenv("HEY_ROOT");
   if (explicit_root != NULL && explicit_root[0] != '\0' && hey_os_is_dir(explicit_root)) {
     free(exe);
     return hey_os_realpath_or_copy(explicit_root);

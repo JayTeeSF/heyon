@@ -69,27 +69,39 @@ private fn hp_abs(base, loc)
   return Files.join(base, loc)
 end
 
-private fn hp_resolve_hey(explicit_root)
-  if len(explicit_root) > 0
-    let c1 = Files.join(explicit_root, 'bin/hey')
-    if Files.file?(c1) and Files.metadata(c1).executable
-      return c1
+private fn hp_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
     end
-    return ''
-  end
-  let env_r = Env.default('HEY_ROOT', '')
-  if len(env_r) > 0
-    let c2 = Files.join(env_r, 'bin/hey')
-    if Files.file?(c2) and Files.metadata(c2).executable
-      return c2
-    end
-    return ''
-  end
-  let c3 = Files.join(hp_packager_root(), 'bin/hey')
-  if Files.file?(c3) and Files.metadata(c3).executable
-    return c3
   end
   return ''
+end
+
+private fn hp_bin_in_root(root_dir)
+  for rel in ['bin/jayotee', 'bin/hey']
+    let cand = Files.join(root_dir, rel)
+    if Files.file?(cand) and Files.metadata(cand).executable
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn hp_resolve_hey(explicit_root)
+  if len(explicit_root) > 0
+    return hp_bin_in_root(explicit_root)
+  end
+  let env_bin = hp_env_first(['JAYOTEE_BIN', 'JYT_BIN', 'HEY_BIN'])
+  if len(env_bin) > 0 and Files.file?(env_bin) and Files.metadata(env_bin).executable
+    return env_bin
+  end
+  let env_r = hp_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  if len(env_r) > 0
+    return hp_bin_in_root(env_r)
+  end
+  return hp_bin_in_root(hp_packager_root())
 end
 
 private fn hp_hey_root_of(hey_bin)
@@ -97,7 +109,7 @@ private fn hp_hey_root_of(hey_bin)
 end
 
 private fn hp_default_registry_root()
-  let r = Env.default('HEY_PACKAGE_REGISTRY_ROOT', Env.default('HEY_PACKAGES_DIR', ''))
+  let r = hp_env_first(['JAYOTEE_PACKAGES_REGISTRY', 'JYT_PACKAGES_REGISTRY', 'JAYOTEE_PACKAGE_REGISTRY_ROOT', 'JYT_PACKAGE_REGISTRY_ROOT', 'JAYOTEE_PACKAGES_DIR', 'JYT_PACKAGES_DIR', 'HEY_PACKAGES_REGISTRY', 'HEY_PACKAGE_REGISTRY_ROOT', 'HEY_PACKAGES_DIR'])
   if len(r) > 0
     return r
   end
@@ -105,11 +117,11 @@ private fn hp_default_registry_root()
 end
 
 private fn hp_cache_dir()
-  let explicit = Env.default('HEY_PACKAGER_CACHE_DIR', '')
+  let explicit = hp_env_first(['JAYOTEE_PACKAGER_CACHE_DIR', 'JYT_PACKAGER_CACHE_DIR', 'HEY_PACKAGER_CACHE_DIR'])
   if len(explicit) > 0
     return explicit
   end
-  let ch = Env.default('HEY_CACHE_HOME', '')
+  let ch = hp_env_first(['JAYOTEE_CACHE_HOME', 'JYT_CACHE_HOME', 'JAYOTEE_CACHE_DIR', 'JYT_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'])
   if len(ch) > 0
     return Files.join(ch, 'packager')
   end

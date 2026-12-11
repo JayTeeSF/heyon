@@ -825,6 +825,7 @@ test: $(PRODUCT_TOOLS)
 	sh test/gate_interactive_hey_repl.sh
 	sh test/gate_v011_missing_program_and_sdk_ux.sh
 	sh test/gate_v012_jayotee_cli_and_extensions.sh
+	sh test/gate_v013_jyt_native_and_env.sh
 	./bin/hey tools/string_length_ratchet.hey --check
 	bash test/gate_string_length_stored.sh
 	./bin/hey test/minispec/supervision_expression_children_spec.hey
@@ -936,8 +937,11 @@ $(BUILD_DIR)/hey-explain: $(PRODUCT_TOOLS) tools/hey_explain.hey
 $(BUILD_DIR)/hey-audit: $(PRODUCT_TOOLS) tools/hey_audit.hey
 	./bin/hey build --release tools/hey_audit.hey -o $@
 
+$(BUILD_DIR)/hey-native-gen: $(PRODUCT_TOOLS) tools/hey_native_generate.hey
+	./bin/hey build --release tools/hey_native_generate.hey -o $@
+
 # Slim hermetic Jayotee codegen SDK (opt + llc + lld + prebuilt libhey_rt.a + clean-room stubs; zero clang).
-dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/hey-toolchain $(BUILD_DIR)/hey-resolve $(BUILD_DIR)/hey-lsp $(BUILD_DIR)/hey-fix $(BUILD_DIR)/hey-explain $(BUILD_DIR)/hey-audit $(DEBUG_RUNTIME_ARCHIVE)
+dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/hey-toolchain $(BUILD_DIR)/hey-resolve $(BUILD_DIR)/hey-lsp $(BUILD_DIR)/hey-fix $(BUILD_DIR)/hey-explain $(BUILD_DIR)/hey-audit $(BUILD_DIR)/hey-native-gen $(DEBUG_RUNTIME_ARCHIVE)
 	$(BUILD_DIR)/hey tools/hey_codegen_sdk.hey --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(DEBUG_RUNTIME_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
 
 # Require a target-contained SDK: compiler tools/resources, target sysroot, and relocatable native libraries are supplied as explicit trees.
