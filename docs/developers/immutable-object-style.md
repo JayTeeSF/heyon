@@ -4,7 +4,7 @@ Jayotee records hold data. Modules hold behavior. Receiver syntax makes statical
 
 ## Data stays data
 
-```hey
+```jayotee
 let account = {
   owner: 'Ada',
   balance: 100,
@@ -13,7 +13,7 @@ let account = {
 
 Create a changed record with spread syntax:
 
-```hey
+```jayotee
 let deposited = {...account, balance: account.balance + 25}
 ```
 
@@ -21,7 +21,7 @@ The original `account` remains unchanged.
 
 ## Behavior lives in a module
 
-```hey
+```jayotee
 module BankAccount
   fn deposit(account, amount)
     return {...account, balance: account.balance + amount}
@@ -45,16 +45,16 @@ end
 
 Qualified style:
 
-```hey
-import './bank_account.hey'
+```jayotee
+import './bank_account.jyt'
 
 let next = BankAccount.deposit(account, 25)
 ```
 
 Receiver style:
 
-```hey
-import './bank_account.hey' \
+```jayotee
+import './bank_account.jyt' \
   exposing: [deposit, withdraw, current_balance] \
   forms: [:dotted]
 

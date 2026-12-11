@@ -11,7 +11,7 @@ General-purpose public channels are not the application model.
 
 ## Stateless workers
 
-```hey
+```jayotee
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -30,7 +30,7 @@ A worker handles one immutable message at a time and retains no state between me
 
 A statically named Job may declare its worker and bounded policy:
 
-```hey
+```jayotee
 job ParseLines
   worker ParseLine
   count: 8
@@ -40,7 +40,7 @@ end
 
 Conditional or function-local construction uses the ordinary library form:
 
-```hey
+```jayotee
 import 'stdlib:Jobs'
 
 let ParseLines = Jobs.define(
@@ -55,7 +55,7 @@ Both forms describe the same runtime contract.
 
 ## Receipts and results
 
-```hey
+```jayotee
 import 'stdlib:Jobs'
 
 let receipt = ParseLines.enqueue('Ada;21.5')
@@ -100,7 +100,7 @@ When work needs to span multiple processes or survive a coordinator restart, `st
 
 Streams provide explicit bounded transforms over worker/Job execution:
 
-```hey
+```jayotee
 import 'stdlib:Files'
 import 'stdlib:Streams' exposing: [map, filter, collect, unordered, resequence] forms: [:dotted]
 

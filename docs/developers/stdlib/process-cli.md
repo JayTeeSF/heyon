@@ -2,7 +2,7 @@
 
 Use `stdlib:Process`, `stdlib:Cli`, and `stdlib:Env` for Jayotee-native command tools.
 
-```hey
+```jayotee
 import 'stdlib:Cli'
 import 'stdlib:Env'
 import 'stdlib:Process'
@@ -10,7 +10,7 @@ import 'stdlib:Process'
 
 ## Arguments and environment
 
-```hey
+```jayotee
 let args = Cli.args()
 says args.length
 says Env.default('HOME', '')
@@ -26,7 +26,7 @@ Use `Env.has?(name)` and `Env.fetch(name)` when a missing variable should be han
 
 ## Direct argv execution
 
-```hey
+```jayotee
 let result = Process.run_argv(['git', '--version'])
 says result.ok
 says result.stdout
@@ -39,7 +39,7 @@ Portable process tests should invoke a generated repository-owned child executab
 
 ## Hard deadlines
 
-```hey
+```jayotee
 let result = Process.run_argv_timeout([
   '/usr/bin/tool', '--check', 'input.txt'
 ], 30_000)
@@ -53,7 +53,7 @@ The timeout owns the child process group and escalates termination when needed.
 
 ## Live child handles
 
-```hey
+```jayotee
 import 'stdlib:Bytes'
 import 'stdlib:Io' \
   exposing: [write_all, close, read_exact] \
@@ -87,7 +87,7 @@ Live process and stream handles use explicit lifecycle operations and bounded wa
 
 Long-running services and workers can catch `SIGTERM` without risking unsafe signal-handler code:
 
-```hey
+```jayotee
 Process.install_sigterm_handler()
 
 while !Process.sigterm_requested?()

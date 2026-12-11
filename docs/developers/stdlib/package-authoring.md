@@ -7,19 +7,19 @@ This page shows the current package shape for a small third-party package. It is
 ```text
 flashcards_tools/
   src/
-    flashcards/main.hey
-    flashcards/format.hey
+    flashcards/main.jyt
+    flashcards/format.jyt
   docs/
     README.md
   tests/
-    format_spec.hey
+    format_spec.jyt
 ```
 
-The package source path points at the directory containing the module files named in the manifest. Nested module names map to nested `.hey` files.
+The package source path points at the directory containing the module files named in the manifest. Nested module names map to nested `.jyt` files.
 
 ## Manifest, lock, and verified local install
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 import 'stdlib:Result'
 
@@ -41,7 +41,7 @@ Use `Packages.install_verified_local` for local development whenever you want th
 
 For package archives or registry responses, fetch the bytes first, verify SHA-256, then install the unpacked source directory.
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 import 'stdlib:Crypto'
 import 'stdlib:Result'
@@ -64,7 +64,7 @@ end
 
 Modules remain namespaces. Package isolation is a tooling/manifest contract layered on top of modules rather than a new object system. Use top-level imports for app-owned modules; use package manifests, locks, cache paths, and scoped namespaces for third-party code. A locked dependency resolves inside its own versioned namespace, so the app and two packages can depend on different versions without stomping each other.
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 
 program
@@ -85,7 +85,7 @@ This is the current answer to “imports inside a module/package”: they are pr
 
 Aliases are metadata today, pinned so tooling can generate readable imports later without inventing a new shape.
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 
 program
@@ -98,7 +98,7 @@ end
 
 Use semver records for tooling decisions instead of comparing version strings by hand. `Packages.caret_range(...)` and `Packages.range_requirement(...)` let a registry choose the newest compatible package, while `Packages.docs_markdown(...)` gives package authors a generated README starting point.
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 import 'stdlib:Result'
 
@@ -120,11 +120,11 @@ end
 ## Project scaffolding versus publication policy
 
 `stdlib:Packages` describes package identity, locks, integrity, installation,
-and the generic authoring scaffold. `hey package init` is CLI porcelain that
+and the generic authoring scaffold. `jayotee package init` is CLI porcelain that
 writes a complete repository from that contract.
 
 ```sh
-hey package init flashcards_tools --path "$HOME/dev/flashcards_tools"
+jayotee package init flashcards_tools --path "$HOME/dev/flashcards_tools"
 ```
 
 The generator does not embed a website or registry. Its release wrappers call

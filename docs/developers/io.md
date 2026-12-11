@@ -6,7 +6,7 @@ Jayotee moves bytes through opaque handles and layers protocols on top. Live fil
 
 Construct a resource with its domain module, then import `stdlib:Io` and use receiver methods:
 
-```hey
+```jayotee
 import 'stdlib:Bytes'
 import 'stdlib:Files'
 import 'stdlib:Io'

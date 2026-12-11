@@ -2,13 +2,13 @@
 
 Jayotee has one maintained native iOS direction plus a structural object-emission surface:
 
-- [`hey mobile ios native-app`](ios-native-app.md) lowers ordinary Jayotee through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
-- `hey mobile ios sdk` emits structural device/simulator probe objects;
+- [`jayotee mobile ios native-app`](ios-native-app.md) lowers ordinary Jayotee through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
+- `jayotee mobile ios sdk` emits structural device/simulator probe objects;
 
 ## Check the native prerequisites
 
 ```sh
-./bin/hey mobile ios doctor
+./bin/jayotee mobile ios doctor
 ```
 
 On macOS with Xcode installed, the doctor reports:
@@ -24,7 +24,7 @@ emission, but Apple SDK linking and signing remain unavailable.
 ## Emit the structural SDK candidate
 
 ```sh
-./bin/hey mobile ios sdk --out build/hey-ios-sdk
+./bin/jayotee mobile ios sdk --out build/hey-ios-sdk
 ```
 
 The command emits:

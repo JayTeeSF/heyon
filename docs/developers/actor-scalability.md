@@ -16,11 +16,11 @@ source:
 
 | model | capacity | bytes/actor (RSS slope) | allocated per spawn |
 | --- | --- | --- | --- |
-| pooled, native pipeline (`hey`, `hey build`) | 100,000 (memory-bound) | 225 | 224 |
+| pooled, native pipeline (`jayotee`, `jayotee build`) | 100,000 (memory-bound) | 225 | 224 |
 
 The 32 bytes above the 192-byte actor record are the `HeyValue` handle `spawn` returns to the caller. Two independent instruments agree on the decomposition: an RSS slope, and `test/regression_1195_actor_footprint_bound.sh`, which asserts allocated bytes per spawn from the runtime's `xmalloc_bytes` counter at `192 + 32 = 224`.
 
-**Every `spawn` and `supervise` in a compiled program or interactive `hey` session is pooled.** A supervisor is an actor the worker pool runs one message at a time, and its child is pooled on the same worker set, so supervision trees have no OS thread ceiling. `stop sup` returns only after the child has exited without blocking a worker thread inside the supervisor (`test/gate_actor_pool_default.sh`).
+**Every `spawn` and `supervise` in a compiled program or interactive `jayotee` session is pooled.** A supervisor is an actor the worker pool runs one message at a time, and its child is pooled on the same worker set, so supervision trees have no OS thread ceiling. `stop sup` returns only after the child has exited without blocking a worker thread inside the supervisor (`test/gate_actor_pool_default.sh`).
 
 ## Resident actor capacity
 
@@ -35,7 +35,7 @@ Use this benchmark for resident actor density. A billion actors is not a fixed l
 Compile it normally:
 
 ```sh
-./bin/hey build benchmarks/hey/actor_fanout.hey -o build/actor-fanout
+./bin/jayotee build benchmarks/hey/actor_fanout.hey -o build/actor-fanout
 ```
 
 Then compare the same workload across worker counts:

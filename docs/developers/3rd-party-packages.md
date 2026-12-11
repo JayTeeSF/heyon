@@ -9,18 +9,18 @@ commands.
 
 ## Discover published releases
 
-The canonical package catalog is `https://hey-lang.org/packages/`. Resolve versions through the registry and commit the resulting immutable lock evidence; documentation never acts as a version registry.
+The canonical package catalog is `https://jayotee.org/packages/`. Resolve versions through the registry and commit the resulting immutable lock evidence; documentation never acts as a version registry.
 
 ## Declare project dependencies
 
-A consuming project commits `hey-package.json` and `hey.lock.json`, but not the
-installed `.hey/` tree:
+A consuming project commits `jyt-package.json` and `jyt.lock.json`, but not the
+installed `.jyt/` tree:
 
 ```json
 {
   "name": "quiz_app",
   "version": "0.1.0",
-  "registry": "https://hey-lang.org/packages/registry-v1.json",
+  "registry": "https://jayotee.org/packages/registry-v1.json",
   "dependencies": {
     "example_web": "^1.2.0",
     "example_mobile": "~2.4"
@@ -47,17 +47,17 @@ A dependency may also pin a local/remote immutable release source explicitly:
 
 ```sh
 # Resolve the complete graph and atomically update the lock/install tree.
-hey package ensure --project . --update-lock
+jayotee package ensure --project . --update-lock
 
 # Recreate the installation exactly from the existing lock. Registry metadata is
 # not consulted and lock bytes cannot change.
-hey package ensure --project . --locked
+jayotee package ensure --project . --locked
 
 # Offline complete-tree verification.
-hey package verify --project .
+jayotee package verify --project .
 
 # Reverify installed bytes and reacquire registry/release/archive evidence.
-hey package audit --project .
+jayotee package audit --project .
 ```
 
 The resolver is deterministic highest-compatible with backtracking. It rejects
@@ -72,7 +72,7 @@ new payload that reuses an already locked name/version with different content.
 
 ## Import locked modules
 
-```hey
+```jayotee
 import 'pkg:example_web/main'
 ```
 
@@ -86,9 +86,9 @@ A package may declare ordinary Jayotee command source files in its manifest. The
 project lock derives a collision-checked registry:
 
 ```sh
-hey package commands --project .
-hey package command-path serve --project .
-hey serve --port 8080
+jayotee package commands --project .
+jayotee package command-path serve --project .
+jayotee serve --port 8080
 ```
 
 Built-in commands cannot be shadowed, two packages cannot claim the same command,
@@ -107,8 +107,8 @@ The package lock and release metadata are the complete machine-readable index an
 ## Package contents
 
 A package release declares identity, version, public module aliases,
-dependencies, commands, exact files, and file hashes in `hey-package.json`.
-Native packages may additionally include `hey.native.json`, package-owned C
+dependencies, commands, exact files, and file hashes in `jyt-package.json`.
+Native packages may additionally include `jayotee.native.json`, package-owned C
 headers/sources, and build recipes. Native manifests describe stable ABI types,
 ownership, nullability, blocking behavior, thread safety, libraries, and the
 descriptor symbol; they must not expose `HeyValue` or raw host pointers.
@@ -118,7 +118,7 @@ descriptor symbol; they must not expose `HeyValue` or raw host pointers.
 Generic authoring begins with:
 
 ```sh
-hey package init my_package --path "$HOME/dev/my_package"
+jayotee package init my_package --path "$HOME/dev/my_package"
 cd "$HOME/dev/my_package"
 bin/check
 ```
@@ -163,8 +163,8 @@ fixture before changing core.
 ## Generated package cache and Git
 
 ```gitignore
-.hey/
-**/.hey/
+.jyt/
+**/.jyt/
 ```
 
 Commit manifests and locks. A project that deliberately vendors immutable
@@ -175,10 +175,10 @@ rather than weakening the default cache rule.
 
 The first extracted television/application packages are deliberately external:
 
-- `hey_tv` — target-neutral public-display and QR/remote descriptors;
-- `hey_ios_tv` — tvOS UIKit/focus/remote/simulator adapter;
-- `hey_android_tv` — Android/Google TV LEANBACK/D-pad/Gradle adapter;
-- `hey_party` — room transport, lobby, mobile controllers, and game reducers.
+- `jyt_tv` — target-neutral public-display and QR/remote descriptors;
+- `jyt_ios_tv` — tvOS UIKit/focus/remote/simulator adapter;
+- `jyt_android_tv` — Android/Google TV LEANBACK/D-pad/Gradle adapter;
+- `jyt_party` — room transport, lobby, mobile controllers, and game reducers.
 
 These packages may register lock-bound commands such as `ios-tv-app`,
 `android-tv-app`, and `party`. They are not built-in Jayotee commands. The language

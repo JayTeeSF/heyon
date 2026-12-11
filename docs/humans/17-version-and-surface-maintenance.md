@@ -4,7 +4,7 @@
 
 `stdlib/Version.hey` is the only active Jayotee version source.
 
-```hey
+```jayotee
 import 'stdlib:Version'
 
 says Version.current()

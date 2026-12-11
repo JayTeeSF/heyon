@@ -5,12 +5,12 @@ Jayotee documentation is split by purpose rather than by release history.
 - [`docs/developers`](developers/README.md) teaches people writing Jayotee programs.
 - [`docs/humans`](humans/documentation-organization.md) records stable language, compiler, runtime, verification, and maintenance design.
 
-The public site at `https://hey-lang.org/docs/` is generated from the curated catalog in [`docs/public-docs.tsv`](public-docs.tsv). That catalog intentionally excludes agent prompts, alpha archaeology, stale migration reports, and application-specific scratch notes.
+The public site at `https://jayotee.org/docs/` is generated from the curated catalog in [`docs/public-docs.tsv`](public-docs.tsv). That catalog intentionally excludes agent prompts, alpha archaeology, stale migration reports, and application-specific scratch notes.
 
 ## Publish the public site
 
 ```sh
-./bin/hey docs publish
+./bin/jayotee docs publish
 ```
 
 The command renders into a sibling staging directory, validates the generated site, and replaces the destination only after generation succeeds. Its default destination is:
@@ -22,16 +22,16 @@ ${HEY_DOCS_OUT:-$HOME/hey_docs}
 Override it when needed:
 
 ```sh
-./bin/hey docs publish --out build/hey-docs-preview --jobs 4
+./bin/jayotee docs publish --out build/hey-docs-preview --jobs 4
 ```
 
 Low-level rendering remains available:
 
 ```sh
-./bin/hey doc-site --source . --out build/public-docs --kind public
-./bin/hey doc-site --source . --out build/developer-docs --kind developers
-./bin/hey doc-site --source . --out build/human-docs --kind humans
-./bin/hey doc-site --source . --out build/all-internal-docs --kind all
+./bin/jayotee doc-site --source . --out build/public-docs --kind public
+./bin/jayotee doc-site --source . --out build/developer-docs --kind developers
+./bin/jayotee doc-site --source . --out build/human-docs --kind humans
+./bin/jayotee doc-site --source . --out build/all-internal-docs --kind all
 ```
 
 `--kind public` is the publication surface. `--kind all` is an internal audit view and includes operational material that should not be deployed as the language manual.

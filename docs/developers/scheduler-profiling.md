@@ -83,13 +83,13 @@ Only promote a scheduler change when:
 Long pasted command blocks can interleave with a still-running build in an interactive terminal. Run the maintained sequence as one guarded command instead:
 
 ```sh
-./bin/hey verify --full
+./bin/jayotee verify --full
 ```
 
 For a shorter build/profile/docs/archive check:
 
 ```sh
-./bin/hey verify --focused
+./bin/jayotee verify --focused
 ```
 
 Each phase runs synchronously and the script stops on the first failing command.

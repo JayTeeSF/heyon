@@ -17,7 +17,7 @@ runtime value kinds.
 
 Bundled standard-library modules use an explicit resolver prefix:
 
-```hey
+```jayotee
 import 'stdlib:List'
 import 'stdlib:Dictionary'
 ```
@@ -27,33 +27,33 @@ uses the canonical `stdlib:Name` spelling.
 
 Application modules use source-file paths relative to the importing file:
 
-```hey
-import './bank_account.hey'
-import '../shared/comparator.hey'
+```jayotee
+import './bank_account.jyt'
+import '../shared/comparator.jyt'
 ```
 
 A module declaration does not create a global import alias. This is invalid
 unless a literal file named `BankAccount` exists at that relative path:
 
-```hey
+```jayotee
 import 'BankAccount' # INVALID: no filename or resolver prefix
 ```
 
 The current resolver recognizes:
 
 - `stdlib:Name` or `std:Name` for bundled standard-library modules;
-- `pkg:name/module` (or `pkg:name`) for installed package modules pinned in `hey.lock.json`;
+- `pkg:name/module` (or `pkg:name`) for installed package modules pinned in `jyt.lock.json`;
 - absolute paths; and
 - explicit relative file paths.
 
-For local imports, the resolver does not infer `.hey` from a module declaration.
+For local imports, the resolver does not infer `.jyt` from a module declaration.
 Use the actual filename, normally with `./` or `../`.
 
 ## Current receiver-syntax status
 
 All executable examples in this guide use qualified module calls:
 
-```hey
+```jayotee
 List.map(list, transform)
 Dictionary.get(dictionary, key, fallback)
 Heap.push(heap, value)
@@ -64,7 +64,7 @@ That is the spelling supported by the repository snapshot documented here.
 The settled target import semantics make these forms equivalent after generic
 `exposing:` imports and receiver resolution land:
 
-```hey
+```jayotee
 # DESIGN TARGET — not accepted by this compiler snapshot.
 import 'stdlib:List' exposing: [map]
 
@@ -74,13 +74,13 @@ let also_mapped = list.map(transform)
 
 The receiver form is intended to be static syntactic sugar. Conceptually:
 
-```hey
+```jayotee
 list.map(transform)
 ```
 
 lowers to:
 
-```hey
+```jayotee
 map(list, transform)
 ```
 
@@ -150,7 +150,7 @@ imports and uses.
 
 Operations return new structures rather than modifying their inputs:
 
-```hey
+```jayotee
 import 'stdlib:Queue'
 
 let empty = Queue.empty()
@@ -166,11 +166,11 @@ another computation.
 
 A dictionary update has the same shape:
 
-```hey
+```jayotee
 import 'stdlib:Dictionary'
 
 let original = Dictionary.empty()
-let updated = Dictionary.put(original, 'language', 'Hey')
+let updated = Dictionary.put(original, 'language', 'Jayotee')
 
 says Dictionary.length(original) # 0
 says Dictionary.length(updated)  # 1
@@ -190,7 +190,7 @@ concurrent processes.
 Use `List` when cheap head insertion and recursive traversal are more natural
 than indexed array access:
 
-```hey
+```jayotee
 import 'stdlib:List'
 
 fn multiply(factor, value)
@@ -229,7 +229,7 @@ Choose the API that communicates the algorithm.
 Use `Stack` for last-in, first-out work such as evaluators, undo histories, and
 depth-first traversal:
 
-```hey
+```jayotee
 import 'stdlib:Stack'
 
 let stack0 = Stack.empty()
@@ -250,7 +250,7 @@ says Stack.to_array(result).to_json
 Use `Queue` for first-in, first-out work such as job processing and breadth-first
 traversal:
 
-```hey
+```jayotee
 import 'stdlib:Queue'
 
 let queue0 = Queue.empty()
@@ -270,7 +270,7 @@ says Queue.to_array(removed.queue).to_json
 
 Use `Deque` when an algorithm needs to work at both ends:
 
-```hey
+```jayotee
 import 'stdlib:Deque'
 
 let deque0 = Deque.from_array(['one', 'two'])
@@ -293,7 +293,7 @@ algorithms.
 `Set` supplies uniqueness and common algebraic operations that a plain array
 does not express directly:
 
-```hey
+```jayotee
 import 'stdlib:Set'
 
 let writers = Set.from_array(['Ada', 'Grace'])
@@ -310,7 +310,7 @@ says Set.to_array(writers_only).to_json
 
 Sets are persistent:
 
-```hey
+```jayotee
 let original = Set.from_array(['Ada'])
 let expanded = Set.add(original, 'Grace')
 
@@ -322,7 +322,7 @@ says Set.to_array(expanded).to_json
 
 Jayotee objects remain the right choice for records with known field names:
 
-```hey
+```jayotee
 let account = {
   owner: 'Ada',
   balance: 100
@@ -332,7 +332,7 @@ let account = {
 Use `Dictionary` when keys are data rather than fields, including numbers or
 compound values:
 
-```hey
+```jayotee
 import 'stdlib:Dictionary'
 
 let empty = Dictionary.empty()
@@ -348,14 +348,14 @@ survive a future hash-backed representation if benchmarks justify one.
 
 Use an object for known fields:
 
-```hey
+```jayotee
 says account.owner
 says account.balance
 ```
 
 Use a dictionary for computed keys:
 
-```hey
+```jayotee
 says Dictionary.get(dictionary, dynamic_key, fallback)
 ```
 
@@ -364,7 +364,7 @@ says Dictionary.get(dictionary, dynamic_key, fallback)
 Use `OrderedMap` or `OrderedDictionary` when keys must remain in caller-defined
 comparator order:
 
-```hey
+```jayotee
 import 'stdlib:OrderedMap'
 
 fn compare_numbers(left, right)
@@ -393,7 +393,7 @@ algorithm.
 Use `Tree` directly when an algorithm needs lower-level ordered-index operations
 or explicit invariant validation:
 
-```hey
+```jayotee
 import 'stdlib:Tree'
 
 let tree0 = Tree.empty()
@@ -409,7 +409,7 @@ says Tree.validation(tree3, compare_numbers).ok
 
 `Heap` stores values using a caller-supplied comparator:
 
-```hey
+```jayotee
 import 'stdlib:Heap'
 
 fn compare_numbers(left, right)
@@ -434,7 +434,7 @@ says Heap.valid?(result.heap)
 
 `PriorityQueue` adds stable integer priorities suitable for schedulers:
 
-```hey
+```jayotee
 import 'stdlib:PriorityQueue'
 
 let queue0 = PriorityQueue.empty()
@@ -457,7 +457,7 @@ each value has a separate scheduling priority.
 `Bytes` is Jayotee's core immutable binary value. `Binary` adds protocol-oriented
 packing and reading:
 
-```hey
+```jayotee
 import 'stdlib:Binary'
 import 'stdlib:Bytes'
 
@@ -494,7 +494,7 @@ operations for:
 
 `Bits` works with non-negative integer masks and packed fields:
 
-```hey
+```jayotee
 import 'stdlib:Bits'
 
 let readable = Bits.set(0, 0)
@@ -507,7 +507,7 @@ says Bits.extract(permissions, 0, 3)
 
 A field can be inserted without modifying the original integer:
 
-```hey
+```jayotee
 let original = 3
 let updated = Bits.insert(original, 2, 2, 2)
 
@@ -523,7 +523,7 @@ lowering is complete in every compiler lane. Programs should use the stable
 
 `Graph` combines dictionary adjacency, set membership, and queue traversal:
 
-```hey
+```jayotee
 import 'stdlib:Graph'
 
 let graph0 = Graph.empty(true)
@@ -538,7 +538,7 @@ says Graph.reachable?(graph3, 'A', 'D')
 
 The graph value remains immutable:
 
-```hey
+```jayotee
 let original = Graph.empty(true)
 let connected = Graph.add_edge(original, 'A', 'B')
 
@@ -554,7 +554,7 @@ adding an edge should establish both directions.
 `UnionFind` supports disjoint-set algorithms without mutable parent arrays.
 Union operations return new forests:
 
-```hey
+```jayotee
 import 'stdlib:UnionFind'
 
 let forest0 = UnionFind.new(6)
@@ -567,7 +567,7 @@ says UnionFind.connected?(forest0, 0, 2)
 
 Path compression returns both the discovered root and the updated forest:
 
-```hey
+```jayotee
 let result = UnionFind.find_compressed(forest2, 2)
 
 says result.root
@@ -614,7 +614,7 @@ Higher-order operations receive ordinary callable values.
 
 Use a named function when no environment is required:
 
-```hey
+```jayotee
 fn add(total, value)
   return total + value
 end
@@ -624,7 +624,7 @@ let total = List.reduce(values, 0, add)
 
 Use `bind` when a callable needs explicit captured values:
 
-```hey
+```jayotee
 fn multiply(factor, value)
   return factor * value
 end
@@ -680,7 +680,7 @@ The repository includes executable programs for every module group:
 These examples use qualified module calls because generic receiver resolution is
 not yet complete:
 
-```hey
+```jayotee
 List.map(list, transform)
 Queue.enqueue(queue, job)
 Graph.reachable?(graph, source, destination)
@@ -689,7 +689,7 @@ Graph.reachable?(graph, source, destination)
 After imported-module receiver resolution becomes authoritative, operations whose
 module exposure declares `:dotted` may also be written as:
 
-```hey
+```jayotee
 # DESIGN TARGET — not accepted by this compiler snapshot.
 list.map(transform)
 queue.enqueue(job)
@@ -713,7 +713,7 @@ Expected result:
 ```text
 PASS: 15 modules, 12 examples, and 12 integrated specs
 PASS: interpreted and stage-0 native outputs match for every example
-PASS: new Hey source contains no mutable local set statements
+PASS: new Jayotee source contains no mutable local set statements
 ```
 
 Add the self-hosted compiler lane:
@@ -757,6 +757,6 @@ Expected result:
 ```text
 PASS: 25 modules, 12 examples, and 12 integrated specs
 PASS: interpreted and stage-0 native outputs match for every example
-PASS: new Hey source contains no mutable local set statements
+PASS: new Jayotee source contains no mutable local set statements
 PASS: advanced stdlib documentation inventory is complete
 ```

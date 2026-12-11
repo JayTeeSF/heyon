@@ -13,7 +13,7 @@ for `List`, `Queue`, `Deque`, `Stack`, `Set`, `Dictionary`, `Heap`, `Tree`,
 
 Use the `stdlib:` resolver for installed standard-library modules:
 
-```hey
+```jayotee
 import 'stdlib:AVLTree'
 import 'stdlib:SegmentTree'
 import 'stdlib:Matrix'
@@ -47,7 +47,7 @@ A bare module import such as `import 'AVLTree'` is not a portable stdlib import.
 
 `BinaryTree` carries values without imposing an ordering:
 
-```hey
+```jayotee
 import 'stdlib:BinaryTree'
 
 let tree = BinaryTree.node(
@@ -67,7 +67,7 @@ whose left/right meaning is supplied by the application.
 
 `BinarySearchTree` stores its comparator in the wrapper:
 
-```hey
+```jayotee
 import 'stdlib:BinarySearchTree'
 
 fn compare_numbers(left, right)
@@ -97,7 +97,7 @@ choose a balanced tree.
 `AVLTree` stores subtree heights and performs single or double rotations on each
 persistent update path:
 
-```hey
+```jayotee
 import 'stdlib:AVLTree'
 
 let tree0 = AVLTree.empty(compare_numbers)
@@ -117,7 +117,7 @@ logical size.
 `Tree` remains the canonical red-black implementation. `RedBlackTree` is a thin
 comparator-carrying facade, not a second balancing algorithm:
 
-```hey
+```jayotee
 import 'stdlib:RedBlackTree'
 
 let tree0 = RedBlackTree.empty(compare_numbers)
@@ -138,7 +138,7 @@ lookup retain the red-black path.
 A splay read changes the preferred root, so `SplayTree.access` returns both the
 new tree and the result:
 
-```hey
+```jayotee
 import 'stdlib:SplayTree'
 
 let tree0 = SplayTree.empty(compare_numbers)
@@ -161,7 +161,7 @@ the usual locality benefit of a splay tree.
 `SegmentTree` accepts any associative combine function and its identity value.
 Ranges are half-open: `[start, finish)`.
 
-```hey
+```jayotee
 import 'stdlib:SegmentTree'
 
 fn add_numbers(left, right)
@@ -183,7 +183,7 @@ custom associative summary. The identity must be neutral for that function.
 `FenwickTree` specializes prefix and range sums. Public element indexes are
 zero-based; `prefix_sum(tree, finish)` uses an exclusive finish index.
 
-```hey
+```jayotee
 import 'stdlib:FenwickTree'
 
 let tree0 = FenwickTree.from_array([2, 1, 5, 3, 4])
@@ -200,7 +200,7 @@ increment.
 
 `Matrix` stores immutable rows and exposes ordinary dense operations:
 
-```hey
+```jayotee
 import 'stdlib:Matrix'
 
 let left = Matrix.from_rows([[1, 2, 3], [4, 5, 6]])
@@ -229,7 +229,7 @@ input boundaries.
 
 Use `AdjacencyList` for sparse weighted graphs:
 
-```hey
+```jayotee
 import 'stdlib:AdjacencyList'
 
 let graph0 = AdjacencyList.empty(false)
@@ -247,7 +247,7 @@ neighbor entries but `edges` returns each undirected edge once.
 Use `AdjacencyMatrix` when the graph is dense or all-pairs matrix algorithms are
 central:
 
-```hey
+```jayotee
 import 'stdlib:AdjacencyMatrix'
 
 let graph0 = AdjacencyMatrix.empty(['A', 'B', 'C'], true)
@@ -266,7 +266,7 @@ It is not replaced by the weighted modules.
 
 `DSU` is a naming facade over the canonical `UnionFind` implementation:
 
-```hey
+```jayotee
 import 'stdlib:DSU'
 
 let groups0 = DSU.new(5)
@@ -284,7 +284,7 @@ path. `union` uses rank.
 
 `BloomFilter` implements probabilistic membership with deterministic byte hashes:
 
-```hey
+```jayotee
 import 'stdlib:BloomFilter'
 
 let filter0 = BloomFilter.empty(1024, 5)

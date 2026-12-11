@@ -41,7 +41,7 @@ implementations.
 
 Generic sorting and searching use named functions:
 
-```hey
+```jayotee
 fn compare_numbers(left, right)
   if left < right
     return -1
@@ -62,7 +62,7 @@ state.
 
 ## Sorting algorithms
 
-```hey
+```jayotee
 import 'stdlib:Sorting'
 
 let values = [5, -2, 9, 1, 5, 0, -10]
@@ -90,7 +90,7 @@ sorts absolute magnitudes, and restores signed order.
 
 ## Searching algorithms
 
-```hey
+```jayotee
 import 'stdlib:Searching'
 
 let sorted = Sorting.merge([7, 2, 9, 2], compare_numbers)
@@ -108,7 +108,7 @@ A missing exact match returns `-1`.
 
 `DivideAndConquer` provides named entry points and a maximum-subarray example:
 
-```hey
+```jayotee
 import 'stdlib:DivideAndConquer'
 
 let best = DivideAndConquer.maximum_subarray(
@@ -124,7 +124,7 @@ slice as `array_data`.
 
 ## Sieve and Fibonacci
 
-```hey
+```jayotee
 import 'stdlib:NumberTheory'
 
 says NumberTheory.sieve(30).to_json
@@ -138,7 +138,7 @@ the other DP examples.
 
 ## String searching
 
-```hey
+```jayotee
 import 'stdlib:StringAlgorithms'
 
 says StringAlgorithms.kmp(
@@ -157,7 +157,7 @@ collisions cannot produce a false match.
 
 ### Maximum non-overlapping intervals / activity selection
 
-```hey
+```jayotee
 import 'stdlib:Greedy'
 
 let selected = Greedy.activity_selection([
@@ -173,7 +173,7 @@ than the previous selected finish.
 
 ### Fractional knapsack
 
-```hey
+```jayotee
 let result = Greedy.fractional_knapsack([
   {name: 'A', weight: 10, value: 60},
   {name: 'B', weight: 20, value: 100},
@@ -189,7 +189,7 @@ selection may include a fractional item.
 
 ### Huffman coding
 
-```hey
+```jayotee
 let codes = Greedy.huffman_codes([
   {symbol: 'a', frequency: 5},
   {symbol: 'b', frequency: 9},
@@ -204,7 +204,7 @@ binary tree and returns `{symbol, code, frequency}` records.
 
 ### 0-1 knapsack
 
-```hey
+```jayotee
 import 'stdlib:DynamicProgramming'
 
 let packed = DynamicProgramming.knapsack_01([
@@ -223,7 +223,7 @@ items.
 
 ### Longest common subsequence
 
-```hey
+```jayotee
 let result = DynamicProgramming.longest_common_subsequence(
   'AGGTAB',
   'GXTXAYB'
@@ -235,7 +235,7 @@ says result.sequence
 
 ### Longest increasing subsequence
 
-```hey
+```jayotee
 let result = DynamicProgramming.longest_increasing_subsequence(
   [10, 22, 9, 33, 21, 50, 41, 60]
 )
@@ -250,7 +250,7 @@ a separate name or behind the same verified API after benchmark evidence.
 
 ## Convex hull
 
-```hey
+```jayotee
 import 'stdlib:Geometry'
 
 let hull = Geometry.convex_hull([
@@ -269,7 +269,7 @@ lower and upper hulls. Collinear interior points are omitted.
 
 All weighted graph algorithms below use `AdjacencyList` unless stated otherwise.
 
-```hey
+```jayotee
 import 'stdlib:AdjacencyList'
 import 'stdlib:GraphAlgorithms'
 
@@ -288,7 +288,7 @@ short aliases.
 
 ### Dijkstra
 
-```hey
+```jayotee
 let result = GraphAlgorithms.dijkstra(graph, 'A')
 says GraphAlgorithms.distance(result, 'D', nil)
 says GraphAlgorithms.path_to(result, 'D').to_json
@@ -298,7 +298,7 @@ Use Dijkstra only when every reachable edge weight is non-negative.
 
 ### Bellman-Ford
 
-```hey
+```jayotee
 let result = GraphAlgorithms.bellman_ford(graph, 'A')
 says result.negative_cycle
 ```
@@ -310,7 +310,7 @@ possible after `V-1` passes.
 
 Floyd-Warshall consumes `AdjacencyMatrix` and returns a `Matrix` of distances:
 
-```hey
+```jayotee
 let all_pairs = GraphAlgorithms.floyd_warshall(matrix_graph)
 let distance = Matrix.at(all_pairs.distances, 0, 2, nil)
 ```
@@ -321,7 +321,7 @@ A `nil` matrix cell means unreachable.
 
 A* accepts a named heuristic:
 
-```hey
+```jayotee
 fn heuristic(vertex, goal)
   # Application-specific estimate.
   return 0
@@ -336,7 +336,7 @@ is not guaranteed to find the cheapest route.
 
 ## Topological sorting
 
-```hey
+```jayotee
 let result = GraphAlgorithms.topological_sort(directed_graph)
 says result.order.to_json
 says result.acyclic
@@ -347,7 +347,7 @@ means a directed cycle remains.
 
 ## Minimum spanning trees
 
-```hey
+```jayotee
 import 'stdlib:MinimumSpanningTree'
 
 let kruskal = MinimumSpanningTree.kruskal(undirected_graph)
@@ -363,7 +363,7 @@ and reports `false`.
 
 ## Backtracking
 
-```hey
+```jayotee
 import 'stdlib:Backtracking'
 
 let queens = Backtracking.n_queens(8)

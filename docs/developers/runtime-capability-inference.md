@@ -2,7 +2,7 @@
 
 Jayotee application source remains annotation-free. When an ordinary helper wraps a maintained runtime capability, semantic HIR uses the capability's argument contract to preserve facts that are already certain.
 
-```hey
+```jayotee
 fn resolve(left, right, clock, revision_id)
   return Sync.resolve(left, right, nil, clock, revision_id)
 end
@@ -12,7 +12,7 @@ Here `revision_id` is known to be a string because it occupies the final argumen
 
 The same rule applies to maintained crypto and byte conversion calls:
 
-```hey
+```jayotee
 fn seal(key, plaintext, aad)
   return Crypto.encrypt(
     key,

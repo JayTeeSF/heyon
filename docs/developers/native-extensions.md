@@ -5,7 +5,7 @@ Jayotee native extensions are generated from a constrained package manifest. The
 ## Generate a shim
 
 ```sh
-./bin/hey native \
+./bin/jayotee native \
   --manifest test/fixtures/native/math/hey.native.json \
   --out build/native-math-generated
 ```
@@ -26,7 +26,7 @@ Generated wrappers export a package-specific `HeyNativeExtensionV1` descriptor a
 
 ## Load and call an extension
 
-```hey
+```jayotee
 import 'stdlib:Native'
 
 program
@@ -47,7 +47,7 @@ Functions lacking `thread_safe: true` are serialized per extension. Functions wi
 
 ### Static Native ABI v2 bridge
 
-In `v0.99.617a`, `hey native` also generates static ABI v2 wrapper bridges backed by opaque helper functions (`hey_native_v2_utf8_view`, `hey_native_v2_bytes_view`, `hey_native_v2_return_owned_bytes`, `hey_native_v2_boxed_handle`, `hey_native_v2_fail`) in `hey_native_abi.h`. Static bridges skip dynamic descriptor dispatch while keeping the exact same isolation guarantee: native extensions never see or depend on Jayotee's internal `HeyValue` layout.
+In `v0.99.617a`, `jayotee native` also generates static ABI v2 wrapper bridges backed by opaque helper functions (`hey_native_v2_utf8_view`, `hey_native_v2_bytes_view`, `hey_native_v2_return_owned_bytes`, `hey_native_v2_boxed_handle`, `hey_native_v2_fail`) in `hey_native_abi.h`. Static bridges skip dynamic descriptor dispatch while keeping the exact same isolation guarantee: native extensions never see or depend on Jayotee's internal `HeyValue` layout.
 
 ## Lifecycle and child handles
 
@@ -63,13 +63,13 @@ An immutable Jayotee object containing a handle does not make the underlying res
 
 ## Jayotee-compiled libraries (the compiled REPL)
 
-One kind of library is not a package: a library the Jayotee compiler itself emits, today only a compiled REPL entry (`hey repl`, `tools/hey_repl.hey`). It is loaded by the same `Native.open`, with three additions to ABI v2 that a package can never use:
+One kind of library is not a package: a library the Jayotee compiler itself emits, today only a compiled REPL entry (`jayotee repl`, `tools/hey_repl.hey`). It is loaded by the same `Native.open`, with three additions to ABI v2 that a package can never use:
 
 - the value tag `HEY_NATIVE_VALUE_HEY` (9): a Jayotee value passed as the runtime's own value cell, opaque in the header. As an argument it is borrowed for the call; as a result the callee hands over a cell it owns, taken unchanged. No conversion and no copy happen at the crossing;
 - the function flag `HEY_NATIVE_FUNCTION_HEY_ABI`: tag 9 is legal only on a function with this flag, and `Native.open` refuses a descriptor that uses it elsewhere;
 - residency: a library with a `HEY_ABI` function is never closed, not by `Native.close` (it answers `native_resident`) and not at runtime shutdown, because code it handed out (an actor it spawned, a function value) may still run. `Native.status` reports `resident`.
 
-The descriptor is emitted in Jayotee by the compiler (`HeyMirLlvm` `session_entry`: the descriptor, its one function `run` and an invoke trampoline), never by `hey native`, whose manifest types do not include a Jayotee value. A runtime failure inside a `HEY_ABI` function unwinds like a failure in any Jayotee call, to the caller's own recovery (the REPL runs each entry as one Job attempt), after the loader has left the call.
+The descriptor is emitted in Jayotee by the compiler (`HeyMirLlvm` `session_entry`: the descriptor, its one function `run` and an invoke trampoline), never by `jayotee native`, whose manifest types do not include a Jayotee value. A runtime failure inside a `HEY_ABI` function unwinds like a failure in any Jayotee call, to the caller's own recovery (the REPL runs each entry as one Job attempt), after the loader has left the call.
 
 This minimal form keeps dynamic loading behind one uniform `Native.call` entry per compiled REPL turn while Jayotee values cross without conversion.
 

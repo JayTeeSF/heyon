@@ -5,17 +5,17 @@ Jayotee provides two native execution paths. Both compile through the same eight
 ## Run source and reuse the native cache
 
 For development tools, personal scripts, and installed command-line utilities,
-run the `.hey` source directly:
+run the `.jyt` source directly:
 
 ```sh
-./bin/hey path/to/report.hey
+./bin/jayotee path/to/report.jyt
 # or, for an executable script:
-./path/to/report.hey
+./path/to/report.jyt
 ```
 
 The first invocation validates imports, compiles the complete source graph, and
 publishes a content-addressed native executable. The second through Nth
-invocations use the small native `hey` dispatcher to validate compact source
+invocations use the small native `jayotee` dispatcher to validate compact source
 metadata and `exec` that cached executable directly. They do not boot the full
 compiler unless the entry file, an imported file, compiler inputs, or target
 identity changed.
@@ -23,7 +23,7 @@ identity changed.
 Inspect a cache decision while diagnosing startup:
 
 ```sh
-HEY_RUN_TRACE=1 ./bin/hey path/to/report.hey
+HEY_RUN_TRACE=1 ./bin/jayotee path/to/report.jyt
 ```
 
 The cache is correctness machinery, not a stale-output shortcut: changing any
@@ -37,7 +37,7 @@ anything started by a process supervisor, build once and deploy the resulting
 native executable:
 
 ```sh
-./bin/hey build app.hey -o build/app
+./bin/jayotee build app.jyt -o build/app
 ./build/app
 ```
 

@@ -24,8 +24,8 @@ across the industry:
 
 ```mermaid
 flowchart LR
-    C0["Stage 0: seed compiler<br/>(written in C)"] -->|compiles| S1["Stage 1: Hey compiler<br/>(written in Hey,<br/>built by the seed)"]
-    S1 -->|compiles the same source| S2["Stage 2: Hey compiler<br/>(built by itself)"]
+    C0["Stage 0: seed compiler<br/>(written in C)"] -->|compiles| S1["Stage 1: Jayotee compiler<br/>(written in Jayotee,<br/>built by the seed)"]
+    S1 -->|compiles the same source| S2["Stage 2: Jayotee compiler<br/>(built by itself)"]
     S2 -->|compiles the same source| S2b["Stage 2 again"]
     S2 === S2b
 ```

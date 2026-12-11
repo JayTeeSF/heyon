@@ -12,13 +12,13 @@ commitments:
 
 Before any jargon, here is a complete Jayotee program:
 
-```hey
+```jayotee
 program
   says 'hello, world'
 end
 ```
 
-Save that as `hello.hey`, compile and run it, and it prints
+Save that as `hello.jyt`, compile and run it, and it prints
 `hello, world`. The `program ... end` block is the entry point — the
 place execution starts. `says` prints a value followed by a newline.
 

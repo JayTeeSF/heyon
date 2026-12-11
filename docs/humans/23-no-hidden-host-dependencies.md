@@ -9,9 +9,9 @@ The LLVM shebang cache also fingerprints the absolute entry source and the
 canonical path/hash map for every transitive Jayotee import. Two scripts with the
 same bytes remain distinct, and changing an imported file invalidates the
 cached native application even when the entry file is unchanged. The
-project-local `.hey/cache/parser` files are parse-graph records; the persistent
+project-local `.jyt/cache/parser` files are parse-graph records; the persistent
 compiled applications remain under `HEY_RUN_CACHE_DIR` (default
-`$HOME/.hey/run`).
+`$HOME/.jyt/run`).
 
 # v0.99.236a TLS dependency update
 
@@ -21,7 +21,7 @@ The remaining `curl` use is now specifically a byte-preserving streaming-downloa
 
 # v0.99.216a distribution rule
 
-Public distribution commands are compiled from `.hey` source. `hey` itself supports `#!/usr/bin/env hey`, creates/reuses content-addressed HIR/MIR sidecars, compiles through LLVM, and runs the cached application with its original arguments. The trusted C bootstrap is private implementation machinery under `libexec/hey/heyc-bootstrap`, not a public product command or scripting-language dependency. Shell remains acceptable only for source-checkout build/release orchestration until equivalent Jayotee commands replace it; no Python/Ruby/Perl/Node implementation is added.
+Public distribution commands are compiled from `.jyt` source. `jayotee` itself supports `#!/usr/bin/env jayotee`, creates/reuses content-addressed HIR/MIR sidecars, compiles through LLVM, and runs the cached application with its original arguments. The trusted C bootstrap is private implementation machinery under `libexec/hey/heyc-bootstrap`, not a public product command or scripting-language dependency. Shell remains acceptable only for source-checkout build/release orchestration until equivalent Jayotee commands replace it; no Python/Ruby/Perl/Node implementation is added.
 
 # v0.99.210a dependency note
 
@@ -62,7 +62,7 @@ Promotion focused mode skips only native spec bodies already completed by the fu
 - `codesign` and `xattr` are not removal targets. They are declared Darwin-only local-trust/signing boundaries and are bypassed for non-Darwin targets.
 - Linux container vendoring no longer fails by interpreting shell payload lines as Jayotee source.
 - Source handoff enumeration is Jayotee-owned and now uses canonical repository roots, preventing an overlaid application checkout from entering release archives.
-- `.hey/` caches are ignored recursively; generated dependency state no longer appears as accidental source.
+- `.jyt/` caches are ignored recursively; generated dependency state no longer appears as accidental source.
 
 Implementation-scope external commands therefore remain one migration target (`curl`) plus two accepted platform boundaries (`codesign`, `xattr`). Compiler/linker, Docker, and Git remain separately declared bootstrap/workflow boundaries.
 
@@ -74,7 +74,7 @@ Jayotee is intended to build and operate its maintained tools in Jayotee. A comm
 
 Completed:
 
-- `hey package` no longer has a Python implementation. Its command body is Jayotee and release distributions carry an LLVM-built target executable.
+- `jayotee package` no longer has a Python implementation. Its command body is Jayotee and release distributions carry an LLVM-built target executable.
 - `hey-zip-source` no longer invokes host `zip`; it delegates archive enumeration and deterministic packing to `tools/hey_source_archive.hey` plus `stdlib:Archive`.
 - The dependency audit scans executable positions, preserves shell quoting, and ignores comments, prose, and heredoc bodies. It no longer turns `--nodes` option assignments into a false `node` dependency.
 

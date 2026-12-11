@@ -9,7 +9,7 @@ emission without claiming an APK, device execution, or Play publication.
 
 ```sh
 cd "$HOME/dev/hey-lang"
-./bin/hey mobile android doctor
+./bin/jayotee mobile android doctor
 ```
 
 The doctor reports two distinct evidence levels:
@@ -28,7 +28,7 @@ application linking requires an Android NDK selected through `ANDROID_NDK_HOME`.
 cd "$HOME/dev/hey-lang"
 rm -rf "$HOME/dev/hey-android-sdk"
 
-./bin/hey mobile android sdk \
+./bin/jayotee mobile android sdk \
   --out "$HOME/dev/hey-android-sdk"
 ```
 
@@ -76,5 +76,5 @@ The next native Android slice should use the NDK to link a JNI shared library,
 place it in a minimal Gradle application, launch it in an emulator, and preserve
 an outside-in receipt. Direct ordinary-Jayotee-source lowering must then replace
 the probe-only native implementation, following the same progression as iOS.
-Platform Activity/view/lifecycle adapters belong in `hey_android`/`hey_mobile`
+Platform Activity/view/lifecycle adapters belong in `jyt_android`/`jyt_mobile`
 package candidates once the generic callback and ABI plumbing is proven.

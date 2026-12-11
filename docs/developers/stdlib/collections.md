@@ -8,7 +8,7 @@ Import `stdlib:Collections` for immutable array and object helpers.
 Module functions and their receiver forms provide synchronous immutable list
 processing with ordinary named callables:
 
-```hey
+```jayotee
 import 'stdlib:Collections' \
   exposing: [each, each_with_index, map, filter, reduce, find_value, any?, all?] \
   forms: [:dotted]
@@ -57,7 +57,7 @@ operations return the original collection. `map` and `filter` return new arrays;
 Bare `.map`, `.filter`, and `.each` execute synchronously in the caller. A
 bounded worker-backed stream is intentionally visible through `workers:`:
 
-```hey
+```jayotee
 import 'stdlib:Streams' exposing: [map, collect] forms: [:dotted]
 
 let stream = values.map(double, workers: 4)
@@ -70,7 +70,7 @@ let doubled_in_parallel = stream.collect()
 
 Lexical ascending order needs no comparator:
 
-```hey
+```jayotee
 import 'stdlib:Collections' exposing: [sort, sort_by, natural_sort] forms: [:dotted]
 
 let names = ['grace', 'ada', 'linus'].sort
@@ -79,7 +79,7 @@ let reverse_names = Collections.sort_order(names, 'descending')
 
 Use `sort_by` when ordering records by a derived key. Jayotee uses a stable decorate-sort-undecorate implementation, so the key function runs exactly once per item and equal keys retain input order:
 
-```hey
+```jayotee
 fn score(record)
   return record.score
 end
@@ -93,7 +93,7 @@ Receiver desugaring never changes the selected function based on its arguments.
 
 Natural sorting compares numeric runs numerically and is useful for versions and numbered paths:
 
-```hey
+```jayotee
 let versions = ['v0.2.10', 'v0.2.2', 'v0.2.0'].natural_sort
 # => ['v0.2.0', 'v0.2.2', 'v0.2.10']
 ```
@@ -110,7 +110,7 @@ A comparator receives `left` and `right` and returns:
 - zero when the values are equivalent for ordering;
 - a positive integer when `right` belongs first.
 
-```hey
+```jayotee
 import 'stdlib:Collections' exposing: [sort] forms: [:dotted]
 
 fn descending_score(left, right)
@@ -124,7 +124,7 @@ Use `Collections.compare` for ascending scalar order and `Collections.compare_de
 
 `Collections.compare_chain` describes multi-key precedence without embedding a sorting algorithm in application code:
 
-```hey
+```jayotee
 fn compare_users(left, right)
   return Collections.compare_chain([
     Collections.compare_desc(left.pro, right.pro),
@@ -137,7 +137,7 @@ end
 
 The function form and receiver form are equivalent:
 
-```hey
+```jayotee
 Collections.sort(records, compare_users)
 records.sort(compare_users)
 ```
@@ -145,7 +145,7 @@ records.sort(compare_users)
 Callbacks may be private module functions when the owning module passes the
 callable value:
 
-```hey
+```jayotee
 module PackageIndex
   private fn compare_paths(left, right)
     return Collections.compare(left, right)
@@ -166,7 +166,7 @@ LLVM resolves the dotted source spelling to that same identity before dispatch.
 
 Use bracket access for dynamic keys. Use dot access for fixed fields:
 
-```hey
+```jayotee
 record.duration       # fixed field
 record[field_name]    # dynamic key
 ```
@@ -175,7 +175,7 @@ record[field_name]    # dynamic key
 
 When accumulating counts or rollups in a loop, avoid probing the same key three times (`has?` + `[]` + `put`). `Map.increment` and `Map.update` probe the key once and update flat value-specialized slots in place when the map has a single owner (`refcount == 1`):
 
-```hey
+```jayotee
 import 'stdlib:Map'
 
 fn add_sample(latency_ms, cur)

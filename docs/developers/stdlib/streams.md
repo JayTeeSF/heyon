@@ -2,7 +2,7 @@
 
 `std:Streams` provides familiar functional chains while executing callable stages through bounded worker-backed Jobs. Streams do not expose channels and do not create a second scheduler.
 
-```hey
+```jayotee
 import 'std:Streams'
 
 fn parse_line(line)
@@ -32,7 +32,7 @@ let records = Files.lines(path)
 Module-qualified private callbacks use the same capability rule as eager
 collections and compile through the same canonical callable identity:
 
-```hey
+```jayotee
 module PackageRenderer
   private fn render(package)
     return package.to_json
@@ -50,7 +50,7 @@ end
 
 ## Existing Job stages
 
-```hey
+```jayotee
 worker ParseLine(line)
   return parse(line)
 end
@@ -83,7 +83,7 @@ Each stage submits at most one bounded window. The window is the smaller of the 
 
 This matters for Jobs whose retained-result capacity is smaller than their queue:
 
-```hey
+```jayotee
 let Transform = Jobs.define(
   'Transform',
   TransformItem,
@@ -101,7 +101,7 @@ The stream keeps no more than eight outstanding results in this example.
 
 Ordered output remains the default:
 
-```hey
+```jayotee
 let ordered = values
   .map(transform, workers: 8)
   .collect()
@@ -109,7 +109,7 @@ let ordered = values
 
 Use `.unordered()` when downstream work benefits from receiving whichever item completes first:
 
-```hey
+```jayotee
 let completion_order = values
   .unordered()
   .map(transform, workers: 8)
@@ -118,7 +118,7 @@ let completion_order = values
 
 Restore original input order later with `.resequence()`:
 
-```hey
+```jayotee
 let input_order = values
   .unordered()
   .map(transform, workers: 8)

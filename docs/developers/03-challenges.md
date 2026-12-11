@@ -4,11 +4,11 @@ The challenge catalog follows the executable Tour. It is for practice, compariso
 and experimentation rather than another language tutorial.
 
 ```sh
-./bin/hey challenge list
-./bin/hey challenge show run-length
-./bin/hey challenge verify run-length
-./bin/hey challenge check run-length path/to/my_solution.hey
-./bin/hey challenge verify
+./bin/jayotee challenge list
+./bin/jayotee challenge show run-length
+./bin/jayotee challenge verify run-length
+./bin/jayotee challenge check run-length path/to/my_solution.jyt
+./bin/jayotee challenge verify
 ```
 
 Each maintained challenge has:
@@ -38,13 +38,13 @@ RubyQuiz currently serves its historical index and quiz pages over legacy HTTP. 
 The separate archival command is:
 
 ```sh
-./bin/hey rubyquiz archive --out rubyquiz-archive
+./bin/jayotee rubyquiz archive --out rubyquiz-archive
 ```
 
 For a deterministic local or rights-review workflow:
 
 ```sh
-./bin/hey rubyquiz archive \
+./bin/jayotee rubyquiz archive \
   --index-file path/to/index.rss \
   --page-dir path/to/pages \
   --out rubyquiz-archive

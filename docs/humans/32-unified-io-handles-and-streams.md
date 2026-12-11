@@ -20,7 +20,7 @@ Implemented constructors and resource kinds:
 The common operations live in `stdlib:Io` and are also available as receiver
 methods on compatible handles:
 
-```hey
+```jayotee
 import 'stdlib:Files'
 import 'stdlib:Io'
 
@@ -40,7 +40,7 @@ valid data, not an error sentinel.
 
 ## Explicit mapping lifetime
 
-```hey
+```jayotee
 let opened = Files.open_mapping(path)
 let mapping = opened.value
 let shard = mapping.mapping_slice(start, finish).value

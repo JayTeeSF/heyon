@@ -18,18 +18,18 @@ That does **not** require the archive to contain literally one executable. The c
 The release goal is therefore:
 
 ```text
-hey-VERSION-linux-x64.tar.gz
-hey-VERSION-darwin-arm64.tar.gz
-hey-VERSION-windows-x64.zip
+jayotee-VERSION-linux-x64.tar.gz
+jayotee-VERSION-darwin-arm64.tar.gz
+jayotee-VERSION-windows-x64.zip
 ```
 
 Each target archive must:
 
-- run `hey`, `hey -i`, and package commands without an installed C/C++ compiler;
+- run `jayotee`, `jayotee -i`, and package commands without an installed C/C++ compiler;
 - contain the target LLVM compiler/linker pieces actually used by Jayotee;
 - contain a precompiled Jayotee runtime and every redistributable native dependency;
 - compile and run a real application after the archive is moved away from its build path;
-- install under `/opt/hey/VERSION` or `~/.local/hey/VERSION` on Unix, and `%LOCALAPPDATA%\Programs\Hey\VERSION` on Windows;
+- install under `/opt/jayotee/VERSION` or `~/.local/jayotee/VERSION` on Unix, and `%LOCALAPPDATA%\Programs\Jayotee\VERSION` on Windows;
 - expose small links or launchers in `/usr/local/bin`, `~/.local/bin`, or the Windows user `PATH`.
 
 Visual Studio Build Tools, Xcode, Homebrew LLVM, GCC, and Clang are release-builder dependencies only. They must not be ordinary recipient prerequisites once a target archive is promoted.
@@ -40,16 +40,16 @@ Visual Studio Build Tools, Xcode, Homebrew LLVM, GCC, and Clang are release-buil
 Preflight a product release before starting the expensive closure gate:
 
 ```sh
-./bin/hey target doctor --target darwin-arm64
-./bin/hey target doctor --target linux-x64
+./bin/jayotee target doctor --target darwin-arm64
+./bin/jayotee target doctor --target linux-x64
 ```
 
-`./bin/hey target release` creates an actual self-contained compiler archive
+`./bin/jayotee target release` creates an actual self-contained compiler archive
 for `darwin-arm64` or `linux-x64`. The temporary Windows command is deliberately
 different:
 
 ```sh
-./bin/hey windows runtime-test-bundle --out hey-windows-native-test.zip
+./bin/jayotee windows runtime-test-bundle --out hey-windows-native-test.zip
 ```
 
 That ZIP collects native Win32 runtime evidence and temporarily uses Build
@@ -62,13 +62,13 @@ closure exists. See the [complete command-line guide](command-line.md).
 Target archive v3 wraps a Linux x64 or Darwin arm64 contained SDK in one recipient download:
 
 ```sh
-./bin/hey target pack \
-  --sdk dist/hey-VERSION-linux-x64 \
+./bin/jayotee target pack \
+  --sdk dist/jayotee-VERSION-linux-x64 \
   --target linux-x64 \
-  --out "$HOME/Downloads/hey-VERSION-linux-x64.tar.gz"
+  --out "$HOME/Downloads/jayotee-VERSION-linux-x64.tar.gz"
 
-./bin/hey target verify \
-  --archive "$HOME/Downloads/hey-VERSION-linux-x64.tar.gz" \
+./bin/jayotee target verify \
+  --archive "$HOME/Downloads/jayotee-VERSION-linux-x64.tar.gz" \
   --target linux-x64
 ```
 
@@ -77,13 +77,13 @@ Target archive v3 wraps a Linux x64 or Darwin arm64 contained SDK in one recipie
 The same lifecycle applies to Apple Silicon:
 
 ```sh
-./bin/hey target pack \
-  --sdk dist/hey-VERSION-darwin-arm64 \
+./bin/jayotee target pack \
+  --sdk dist/jayotee-VERSION-darwin-arm64 \
   --target darwin-arm64 \
-  --out "$HOME/Downloads/hey-VERSION-darwin-arm64.tar.gz"
+  --out "$HOME/Downloads/jayotee-VERSION-darwin-arm64.tar.gz"
 
-./bin/hey target verify \
-  --archive "$HOME/Downloads/hey-VERSION-darwin-arm64.tar.gz" \
+./bin/jayotee target verify \
+  --archive "$HOME/Downloads/jayotee-VERSION-darwin-arm64.tar.gz" \
   --target darwin-arm64
 ```
 
@@ -96,9 +96,9 @@ promoting the target.
 A matching native host may build the exact release artifact with:
 
 ```sh
-./bin/hey target release \
+./bin/jayotee target release \
   --target linux-x64 \
-  --out "$HOME/Downloads/hey-VERSION-linux-x64.tar.gz"
+  --out "$HOME/Downloads/jayotee-VERSION-linux-x64.tar.gz"
 ```
 
 Use `darwin-arm64` on Apple Silicon. The release command runs the strict SDK
@@ -109,15 +109,15 @@ required after this local release receipt.
 Long native closures are checkpointed and may be run explicitly:
 
 ```sh
-./bin/hey target release prepare \
+./bin/jayotee target release prepare \
   --target linux-x64 \
   --work-dir build/target-release/linux-x64 \
   --fresh
 
-./bin/hey target release finish \
+./bin/jayotee target release finish \
   --target linux-x64 \
   --work-dir build/target-release/linux-x64 \
-  --out "$HOME/Downloads/hey-VERSION-linux-x64.tar.gz"
+  --out "$HOME/Downloads/jayotee-VERSION-linux-x64.tar.gz"
 ```
 
 `prepare` records a deterministic source-archive digest, preserves the exact
@@ -149,14 +149,14 @@ After extracting the archive, a normal user install is:
 ./install.sh --user
 ```
 
-This installs under `~/.local/hey/VERSION` and links the public commands in
+This installs under `~/.local/jayotee/VERSION` and links the public commands in
 `~/.local/bin`. A system installation uses:
 
 ```sh
 sudo ./install.sh --system
 ```
 
-This installs under `/opt/hey/VERSION` and links commands in `/usr/local/bin`.
+This installs under `/opt/jayotee/VERSION` and links commands in `/usr/local/bin`.
 Custom test or managed prefixes use `--prefix DIR --bin-dir DIR`. The installer
 verifies `SHA256SUMS` before publication. The uninstaller removes only symbolic
 links that still point to its own installed version, then removes that version
@@ -229,7 +229,7 @@ Recipients never need OpenSSL development headers installed just to build or run
 The SDK contains the native compiler commands, standard library, documentation, examples, and cached target OS `PAL` bitcode/objects:
 
 ```text
-bin/hey
+bin/jayotee
 bin/hey-selfc
 bin/hey-package
 libexec/hey/hey-repl
@@ -266,12 +266,12 @@ The result contains `bin/my-app` plus the native libraries that application need
 
 ## Relocation and compiler closure
 
-`make dist-host` is the canonical SDK construction graph used by local releases and container vendoring. Vendoring does not maintain a second compiler bootstrap. The graph pins `hey-selfc`, `hey`, and `hey-package` to the bootstrap compiler inside their own release directory.
+`make dist-host` is the canonical SDK construction graph used by local releases and container vendoring. Vendoring does not maintain a second compiler bootstrap. The graph pins `hey-selfc`, `jayotee`, and `hey-package` to the bootstrap compiler inside their own release directory.
 
 Installed tools must work outside the source checkout:
 
 - `bin/hey-selfc` discovers `libexec/hey/hey-selfc-pipeline` and the copied `stdlib/`;
-- `bin/hey` resolves the SDK root from its installed path and passes that root into cached applications;
+- `bin/jayotee` resolves the SDK root from its installed path and passes that root into cached applications;
 - delegated pure-Jayotee stdlib calls use temporary files, never checkout-local `build/` state;
 - target linking uses only the staged compiler, linker, sysroot, runtime object, and native roots.
 
@@ -283,7 +283,7 @@ Installed tools must work outside the source checkout:
 | macOS arm64 | archive v2 and strict release gate implemented | run-bundle candidate | no by design | blocked before closure by missing `ld64.lld` on the tested Mac |
 | Windows x64 | not yet built as the product Jayotee compiler | native runtime promotion harness only | current test harness temporarily installs Build Tools | minimal probe passed; rich aggregate blocked; component matrix pending |
 
-Windows is not implemented as a promoted product compiler distribution yet. The v0.99.277a-v0.99.291a ZIP is a target-host **runtime promotion test**, not the intended language installer. Its Microsoft C++ installation step exists only to compile the receipt on the target while the actual self-contained `hey.exe` distribution is unfinished.
+Windows is not implemented as a promoted product compiler distribution yet. The v0.99.277a-v0.99.291a ZIP is a target-host **runtime promotion test**, not the intended language installer. Its Microsoft C++ installation step exists only to compile the receipt on the target while the actual self-contained `jayotee.exe` distribution is unfinished.
 
 
 
@@ -317,18 +317,18 @@ Windows users routinely use command-line development tools through Windows Termi
 The intended product commands are:
 
 ```powershell
-hey .\hello.hey
-hey build .\hello.hey -o .\hello.exe
+jayotee .\hello.jyt
+jayotee build .\hello.jyt -o .\hello.exe
 .\hello.exe
 ```
 
-A `.hey` file can also be associated with `hey.exe` later, but file association is convenience rather than the language execution model. Editor integration and a desktop IDE are separate products; they are not prerequisites for a working Windows compiler.
+A `.jyt` file can also be associated with `jayotee.exe` later, but file association is convenience rather than the language execution model. Editor integration and a desktop IDE are separate products; they are not prerequisites for a working Windows compiler.
 
 ## Shell-script policy
 
 Released public commands are compiled Jayotee binaries. Distribution staging does not ship Bash, Ruby, Python, or Node launchers.
 
-A source checkout may retain tiny bootstrap scripts before an installed `hey` exists. Target promotion harnesses may also contain platform scripts, but those scripts must not be confused with the final product archive.
+A source checkout may retain tiny bootstrap scripts before an installed `jayotee` exists. Target promotion harnesses may also contain platform scripts, but those scripts must not be confused with the final product archive.
 
 ## Normalized SDK-tree copying
 
@@ -343,9 +343,9 @@ Compiler resource directories and platform SDKs may contain internal compatibili
 ## One truthful desktop target matrix
 
 ```sh
-./bin/hey target matrix
-./bin/hey target matrix --verify
-./bin/hey target matrix --json
+./bin/jayotee target matrix
+./bin/jayotee target matrix --verify
+./bin/jayotee target matrix --json
 ```
 
 The matrix deliberately reports three different layers:
@@ -369,8 +369,8 @@ linked into the executable. The resulting release sidecar contains
 `compiler_smoke: "passed"` and `reflection_embedded: true`.
 
 ```sh
-./bin/hey target verify \
-  --archive hey-VERSION-TARGET.tar.gz \
+./bin/jayotee target verify \
+  --archive jayotee-VERSION-TARGET.tar.gz \
   --target TARGET \
   --compiler-smoke
 ```
@@ -392,7 +392,7 @@ generation, and mobile commands, use
 A packaged SDK ignores a foreign `HEY_COMPILER_BUILD_DIR` inherited from a
 source checkout. `HEY_COMPILER_BUILD_DIR` remains valid when `HEY_ROOT` names
 the same SDK; `HEY_SDK_COMPILER_BUILD_DIR` is the explicit SDK-only override.
-Otherwise compiler helpers default to a cache under `$HOME/.cache/Hey` keyed
+Otherwise compiler helpers default to a cache under `$HOME/.cache/Jayotee` keyed
 by the SDK version and resolved SDK location.
 On Darwin, internal compiler helper processes receive the relocated
 `lib/hey/native` directory through `DYLD_LIBRARY_PATH`.

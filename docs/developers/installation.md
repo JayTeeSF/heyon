@@ -19,7 +19,7 @@ For unattended prerequisite installation and a parallel build:
 ./install.sh --yes --jobs 12
 ```
 
-The default user installation creates a native `hey` command link in `~/bin`
+The default user installation creates a native `jayotee` command link in `~/bin`
 when that existing directory is already in `PATH`; otherwise it uses
 `~/.local/bin`. The link targets the built cache dispatcher, not the shell
 command router.
@@ -49,7 +49,7 @@ To use a source checkout without any command links:
 ```
 
 That environment places `$HEY_ROOT/build` before `$HEY_ROOT/bin`, so
-`#!/usr/bin/env hey` resolves directly to the native cache dispatcher while
+`#!/usr/bin/env jayotee` resolves directly to the native cache dispatcher while
 compiler and maintenance commands remain available from the checkout.
 
 ## Host detection
@@ -69,30 +69,30 @@ Use `--no-packages` to prohibit package-manager changes.
 
 ## Centralized caches
 
-Jayotee does not create `.hey/` in each project by default. Cache locations follow
+Jayotee does not create `.jyt/` in each project by default. Cache locations follow
 host conventions:
 
-- macOS: `~/Library/Caches/Hey`;
+- macOS: `~/Library/Caches/Jayotee`;
 - Linux: `${XDG_CACHE_HOME:-~/.cache}/hey`;
-- Windows runtime convention: `%LOCALAPPDATA%/Hey/Cache`.
+- Windows runtime convention: `%LOCALAPPDATA%/Jayotee/Cache`.
 
 Inspect them with:
 
 ```sh
-hey cache path
+jayotee cache path
 ```
 
 Remove unused entries older than 30 days:
 
 ```sh
-hey cache gc
+jayotee cache gc
 ```
 
 Choose another age or clear everything:
 
 ```sh
-hey cache gc --days 7
-hey cache gc --all
+jayotee cache gc --days 7
+jayotee cache gc --all
 ```
 
 A warm script invocation validates compact file metadata in the native cache

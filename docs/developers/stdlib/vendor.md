@@ -3,7 +3,7 @@
 `stdlib:Vendor` owns Jayotee distribution vendoring. The command-line entry point is:
 
 ```sh
-./bin/hey vendor --repo ../my_app
+./bin/jayotee vendor --repo ../my_app
 ```
 
 The launcher is intentionally thin. It sets the Jayotee source root and runs the compiled `stdlib:Vendor` tool (`tools/hey_vendor_cli.hey`), keeping argument parsing, target selection, copying, verification, and container cross-build planning in Jayotee instead of a growing shell script.
@@ -13,33 +13,33 @@ The launcher is intentionally thin. It sets the Jayotee source root and runs the
 For a target app repository:
 
 ```sh
-./bin/hey vendor --repo ../my_app
+./bin/jayotee vendor --repo ../my_app
 ```
 
 Jayotee copies the current platform dist into:
 
 ```text
-../my_app/vendor/hey/<target>/
+../my_app/vendor/jayotee/<target>/
 ```
 
 For an exact vendor root:
 
 ```sh
-./bin/hey vendor --vendor-dir ../my_app/vendor/hey
+./bin/jayotee vendor --vendor-dir ../my_app/vendor/hey
 ```
 
 Jayotee copies into:
 
 ```text
-../my_app/vendor/hey/<target>/
+../my_app/vendor/jayotee/<target>/
 ```
 
 A successful run prints:
 
 ```text
-vendored Hey 0.99.xa for darwin-arm64
+vendored Jayotee 0.99.xa for darwin-arm64
 source: /path/to/hey/dist/hey-0.99.xa-darwin-arm64
-dest:   /path/to/app/vendor/hey/darwin-arm64
+dest:   /path/to/app/vendor/jayotee/darwin-arm64
 stdlib:Web present
 ```
 
@@ -54,7 +54,7 @@ stdlib:Web present
 --container VALUE       auto, docker, podman, or off.
 --container-image IMG   Default debian:bookworm-slim.
 --help                  Print usage.
---version               Print Hey version.
+--version               Print Jayotee version.
 ```
 
 Use `--repo` or `--vendor-dir`, not both.
@@ -65,21 +65,21 @@ On an M3 Mac:
 
 ```sh
 cd "$HOME/dev/hey-lang"
-./bin/hey vendor --repo "$HOME/dev/my_app"
+./bin/jayotee vendor --repo "$HOME/dev/my_app"
 
 cd "$HOME/dev/my_app"
-vendor/hey/darwin-arm64/bin/hey --version
+vendor/jayotee/darwin-arm64/bin/jayotee --version
 make check
 git status --short
 git add vendor/hey
-git commit -m "Revendor Hey $(vendor/hey/darwin-arm64/bin/hey --version) darwin-arm64"
+git commit -m "Revendor Jayotee $(vendor/jayotee/darwin-arm64/bin/jayotee --version) darwin-arm64"
 ./bin/update_llm
 ```
 
 This populates:
 
 ```text
-vendor/hey/darwin-arm64/
+vendor/jayotee/darwin-arm64/
 ```
 
 ## Linux x64 vendoring from macOS
@@ -88,7 +88,7 @@ When `--target` differs from the host target and the target is Linux, `stdlib:Ve
 
 ```sh
 cd "$HOME/dev/hey-lang"
-./bin/hey vendor \
+./bin/jayotee vendor \
   --repo "$HOME/dev/my_app" \
   --target linux-x64 \
   --container auto
@@ -106,13 +106,13 @@ Verify from the app repo:
 
 ```sh
 cd "$HOME/dev/my_app"
-ls vendor/hey/linux-x64/bin
-file vendor/hey/linux-x64/bin/hey
-find vendor/hey/linux-x64/stdlib -maxdepth 1 -type f | sort | tail
+ls vendor/jayotee/linux-x64/bin
+file vendor/jayotee/linux-x64/bin/jayotee
+find vendor/jayotee/linux-x64/stdlib -maxdepth 1 -type f | sort | tail
 
 git status --short
 git add vendor/hey
-git commit -m "Revendor Hey linux-x64"
+git commit -m "Revendor Jayotee linux-x64"
 ./bin/update_llm
 ```
 
@@ -120,7 +120,7 @@ The `file` output should say `ELF 64-bit ... x86-64` for `linux-x64`.
 
 ## Stdlib API
 
-```hey
+```jayotee
 import 'stdlib:Vendor'
 
 Vendor.usage()
@@ -146,7 +146,7 @@ Yes by default. A full vendored dist includes `docs/`, examples, specs, runtime 
 Use `--minimal` only when you intentionally want the smallest runnable footprint:
 
 ```sh
-./bin/hey vendor --repo ../app --minimal
+./bin/jayotee vendor --repo ../app --minimal
 ```
 
 Minimal mode copies only `bin/`, `stdlib/`, `Version.hey`, and `README.md`.
@@ -158,7 +158,7 @@ Minimal mode copies only `bin/`, `stdlib/`, `Version.hey`, and `README.md`.
 For app repos on your own Mac, `hey-vendor` can still make the vendored Darwin binaries easier to run:
 
 ```sh
-./bin/hey vendor \
+./bin/jayotee vendor \
   --repo "$HOME/dev/my_app" \
   --target darwin-arm64 \
   --macos-trust local
@@ -173,7 +173,7 @@ codesign --force --sign - PATH
 For real Developer ID signing, pass the certificate identity explicitly:
 
 ```sh
-./bin/hey vendor \
+./bin/jayotee vendor \
   --repo "$HOME/dev/my_app" \
   --target darwin-arm64 \
   --macos-sign-identity "Developer ID Application: Your Name (TEAMID)"
@@ -188,7 +188,7 @@ Use `--no-macos-trust` when you want the vendored bits copied exactly without lo
 Apple's public "Known Developer" path requires a Developer ID certificate and notarization. For local app repos, use local trust instead:
 
 ```sh
-./bin/hey vendor \
+./bin/jayotee vendor \
   --repo "$HOME/dev/my_app" \
   --target darwin-arm64 \
   --macos-trust local

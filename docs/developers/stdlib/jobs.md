@@ -6,7 +6,7 @@ Start with [Workers and Jobs, step by step](../tutorials/workers-and-jobs.md) fo
 
 ## `Jobs.define`
 
-```hey
+```jayotee
 let ImportUsers = Jobs.define(
   'ImportUsers',
   ImportUser,
@@ -52,7 +52,7 @@ Without `journal_path`, the Job is process-local. With it, accepted work and ter
 
 `job Name ... end` is syntax only. It lowers before semantic HIR to the same `Jobs.define(...)` call documented above:
 
-```hey
+```jayotee
 worker ImportUser(message)
   return import_user(message)
 end
@@ -77,7 +77,7 @@ The declaration must appear before `program`, contains exactly one `worker Worke
 
 Use `partition_by:` when messages for one business key must not execute concurrently:
 
-```hey
+```jayotee
 fn ByAccount(message)
   return message.account_id
 end
@@ -106,7 +106,7 @@ Partitioning works with fixed `count:` pools and with adaptive `min_workers`/`ma
 
 ## Enqueue receipts
 
-```hey
+```jayotee
 let receipt = ImportUsers.enqueue({user_id: 42})
 ```
 
@@ -126,7 +126,7 @@ Always check `accepted` when overload must be handled immediately.
 
 Returning an ordinary value acknowledges success:
 
-```hey
+```jayotee
 worker ResizeImage(image)
   return resize(image)
 end
@@ -134,7 +134,7 @@ end
 
 `Result.ok(value)` acknowledges success explicitly. `Result.error(message)` reports a retryable failure:
 
-```hey
+```jayotee
 import 'std:Result'
 
 worker ResizeImage(image)
@@ -150,7 +150,7 @@ After retries are exhausted, the receipt becomes failed and its original payload
 
 ## `Jobs.result`
 
-```hey
+```jayotee
 let outcome = Jobs.result(ImportUsers, receipt, 5000)
 ```
 
@@ -172,7 +172,7 @@ Delayed attempts live in one runtime timer queue; they do not occupy worker inst
 
 ## Cancellation
 
-```hey
+```jayotee
 let cancellation = Jobs.cancel(ImportUsers, receipt)
 ```
 
@@ -180,7 +180,7 @@ The returned object contains `cancelled` and `status`. Queued and delayed work i
 
 ## Dead letters
 
-```hey
+```jayotee
 for letter in Jobs.dead_letters(ImportUsers)
   warn letter.id
   warn letter.attempts
@@ -193,7 +193,7 @@ The collection is bounded by `dead_letter_capacity`.
 
 ## Idempotency
 
-```hey
+```jayotee
 let receipt = ImportUsers.enqueue({
   idempotency_key: 'user-42',
   user_id: 42
@@ -217,7 +217,7 @@ The fourth rule is at-least-once delivery. A crash may happen after a side effec
 
 ## Deterministic reliability tests
 
-```hey
+```jayotee
 Jobs.test_clock_set(0)
 Jobs.test_clock_advance(100)
 ```
@@ -226,7 +226,7 @@ These test helpers control Jobs retry deadlines and adaptive scaling decisions. 
 
 ## Status
 
-```hey
+```jayotee
 let status = ImportUsers.status()
 ```
 
@@ -244,7 +244,7 @@ Adaptive pool status includes `adaptive`, `current_workers`, `desired_workers`, 
 
 ## Stop
 
-```hey
+```jayotee
 ImportUsers.stop()
 ```
 

@@ -23,7 +23,7 @@ Packages own:
 
 ## Generated package-native shim
 
-An external package may contain `hey-package.json`, `hey.native.json`, Jayotee modules, and package-owned C headers/sources. `hey-native` generates a versioned C shim and lock record.
+An external package may contain `jyt-package.json`, `jayotee.native.json`, Jayotee modules, and package-owned C headers/sources. `jayotee native` generates a versioned C shim and lock record.
 
 The boundary supports fixed-width values, UTF-8, bytes, nullable values, opaque handles, machine-readable ABI tags, explicit ownership, blocking metadata, and deterministic generation without package-facing raw pointers or `HeyValue`.
 

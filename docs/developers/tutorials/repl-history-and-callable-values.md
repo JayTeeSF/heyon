@@ -9,21 +9,21 @@ The Jayotee REPL stores commands across sessions. History selection follows this
 3. `$HOME/.ihyc`.
 
 ```sh
-./bin/hey
+./bin/jayotee
 ```
 
 Create project-local history with:
 
 ```sh
 touch .ihyc
-./bin/hey
+./bin/jayotee
 ```
 
 The REPL removes inline `#` comments before evaluation and history persistence while preserving `#` inside quoted strings.
 
 ```text
-hey> let answer = 42 # kept as code, comment omitted
-hey> says answer
+jayotee> let answer = 42 # kept as code, comment omitted
+jayotee> says answer
 42
 ```
 
@@ -31,7 +31,7 @@ hey> says answer
 
 Writing a function name without parentheses produces a callable value. Calling it directly still lets the compiler use the most efficient proven call path.
 
-```hey
+```jayotee
 fn double(value)
   return value * 2
 end
@@ -54,7 +54,7 @@ Expected output:
 
 Imported module functions are also values:
 
-```hey
+```jayotee
 import 'stdlib:Text'
 
 program
@@ -65,7 +65,7 @@ end
 
 Callables can be stored in arrays and objects:
 
-```hey
+```jayotee
 let operations = [increment, double]
 says operations[0](10)
 says operations[1](10)
@@ -79,7 +79,7 @@ says pipeline.transform(21)
 
 Callable identity is a real ref-counted runtime value. It is not converted to a function-name string when copied into an object, sent in an actor message, or carried in a Jobs payload.
 
-```hey
+```jayotee
 actor worker
   receive message
   let callable = message.callable
@@ -95,7 +95,7 @@ The callable's captured environment remains owned while the value is reachable.
 
 Writing an actor definition name without `spawn` produces an actor-definition value:
 
-```hey
+```jayotee
 actor printer
   receive message
   says message
@@ -116,7 +116,7 @@ Dynamic actor spawning validates that the value is an actor definition and repor
 
 Jayotee's current explicit closure constructor is `bind`. Each call binds one leading argument and returns another callable with an owned environment:
 
-```hey
+```jayotee
 fn multiply(factor, value)
   return factor * value
 end

@@ -2,7 +2,7 @@
 
 Jayotee v0.99.356a recognizes scalar self-tail calls at the HIR-to-MIR boundary.
 
-```hey
+```jayotee
 fn sum_down(remaining, total)
   if remaining == 0
     return total

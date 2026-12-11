@@ -3,18 +3,18 @@
 Jayotee gives you one small, unified command surface for running scripts, building binaries, refactoring code, inspecting optimizations, and powering your editor:
 
 ```text
-hey              start interactive Hey (compiled REPL)
-hey -i [FILE]    run optional FILE.hey, then remain in interactive Hey (--interactive)
-hey FILE.hey     compile/cache and run programs (.hey or .heyx)
+jayotee              start interactive Jayotee (compiled REPL)
+jayotee -i [FILE]    run optional FILE.jyt, then remain in interactive Jayotee (--interactive)
+jayotee FILE.jyt     compile/cache and run programs (.jyt or .jytx)
 ```
 
-From a source checkout, use `./bin/hey`; installed distributions put `hey` on `PATH`.
+From a source checkout, use `./bin/jayotee`; installed distributions put `jayotee` on `PATH`.
 
 ## Discover commands
 
 ```sh
-./bin/hey help
-./bin/hey help all
+./bin/jayotee help
+./bin/jayotee help all
 ./libexec/test --help
 ./libexec/perf --help
 ```
@@ -24,71 +24,71 @@ Files under `bin/subcmds/` and `tools/` are internal plumbing, not separate publ
 ## Run and build programs
 
 ```sh
-./bin/hey hello.hey one two three
-./bin/hey -e "says 40 + 2"
-./bin/hey build hello.hey -o build/hello
+./bin/jayotee hello.jyt one two three
+./bin/jayotee -e "says 40 + 2"
+./bin/jayotee build hello.jyt -o build/hello
 ./build/hello one two three
 ```
 
-`hey FILE.hey` (and `hey FILE.heyx`) content-addresses the source path, transitive import graph, compiler digest, and target. On an unchanged warm run (`2–3 ms`), the launcher `exec`s the cached native binary directly without booting the compiler.
+`jayotee FILE.jyt` (and `jayotee FILE.jytx`) content-addresses the source path, transitive import graph, compiler digest, and target. On an unchanged warm run (`2–3 ms`), the launcher `exec`s the cached native binary directly without booting the compiler.
 
 Choose your build mode when compiling executables:
 
 ```sh
-./bin/hey build --dev --tier0 app.hey -o build/app      # fast pure-Hey Tier-0 dev build
-./bin/hey build --release app.hey -o build/app          # full LLVM + ThinLTO release build
-./bin/hey build --emit-bc app.hey -o build/app.bc       # emit LLVM bitcode
-./bin/hey build --phase-profile prof.json app.hey -o build/app  # record per-phase timings
+./bin/jayotee build --dev --tier0 app.jyt -o build/app      # fast pure-Jayotee Tier-0 dev build
+./bin/jayotee build --release app.jyt -o build/app          # full LLVM + ThinLTO release build
+./bin/jayotee build --emit-bc app.jyt -o build/app.bc       # emit LLVM bitcode
+./bin/jayotee build --phase-profile prof.json app.jyt -o build/app  # record per-phase timings
 ```
 
 Application compilation follows one path:
 
 ```text
-source (.hey / .heyx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + ThinLTO OS PAL (or --dev --tier0) -> native executable
+source (.jyt / .jytx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + ThinLTO OS PAL (or --dev --tier0) -> native executable
 ```
 
 ## Check, test, explain, and audit hot loops
 
 ```sh
-./bin/hey check hello.hey
-./bin/hey check --warn-boxed hello.hey
-./bin/hey explain --ownership --regions --warn-boxed hello.hey
-./bin/hey test hello.hey
+./bin/jayotee check hello.jyt
+./bin/jayotee check --warn-boxed hello.jyt
+./bin/jayotee explain --ownership --regions --warn-boxed hello.jyt
+./bin/jayotee test hello.jyt
 ```
 
-- `hey check` parses, resolves, and type/MIR-verifies without running your program (exiting `2` on compile errors). Adding `--warn-boxed` reports `[boxed_fallback]` and `[managed_int_fallback]` diagnostics on hot loops; see [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md).
-- `hey explain` inspects the real verified MIR for a file and prints per-binding escape reasons, scalar/tuple replacement eligibility (`--ownership`), region spans and drop elision (`--regions`), and boxed-fallback pointers (`--warn-boxed`), or machine-readable JSON (`--json`).
-- `hey test` compiles and runs embedded `spec` blocks (exiting `1` on failed assertions).
-- To lint a codebase for unsafe `==` / `!=` comparisons on `Secret` values, run `./bin/hey tools/hey_secret_lint.hey PATH...`.
+- `jayotee check` parses, resolves, and type/MIR-verifies without running your program (exiting `2` on compile errors). Adding `--warn-boxed` reports `[boxed_fallback]` and `[managed_int_fallback]` diagnostics on hot loops; see [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md).
+- `jayotee explain` inspects the real verified MIR for a file and prints per-binding escape reasons, scalar/tuple replacement eligibility (`--ownership`), region spans and drop elision (`--regions`), and boxed-fallback pointers (`--warn-boxed`), or machine-readable JSON (`--json`).
+- `jayotee test` compiles and runs embedded `spec` blocks (exiting `1` on failed assertions).
+- To lint a codebase for unsafe `==` / `!=` comparisons on `Secret` values, run `./bin/jayotee tools/hey_secret_lint.hey PATH...`.
 
-## Auto-fix code and rename symbols (`hey fix`)
+## Auto-fix code and rename symbols (`jayotee fix`)
 
 ```sh
-./bin/hey fix --check src/
-./bin/hey fix src/
-./bin/hey fix rename --check OldMod.helper NewMod.helper src/
-./bin/hey fix rename OldMod.helper NewMod.helper src/
+./bin/jayotee fix --check src/
+./bin/jayotee fix src/
+./bin/jayotee fix rename --check OldMod.helper NewMod.helper src/
+./bin/jayotee fix rename OldMod.helper NewMod.helper src/
 ```
 
-- `hey fix` mechanically inserts `_ = ` for `[dropped_result]` warnings, rewrites retired legacy bare builtins to canonical namespaced calls (for example `now_ns()` -> `Time.now_ns()`), and updates `.length()` / `.size()` where flagged. Pass `--check` in CI for a read-only check that exits `1` if edits remain.
-- `hey fix rename` renames a declaration, its `exposes` / `exposing:` selectors, and every qualified, bare, or receiver call matching its resolved symbol ID across files — leaving unrelated homonyms, comments, and strings untouched.
+- `jayotee fix` mechanically inserts `_ = ` for `[dropped_result]` warnings, rewrites retired legacy bare builtins to canonical namespaced calls (for example `now_ns()` -> `Time.now_ns()`), and updates `.length()` / `.size()` where flagged. Pass `--check` in CI for a read-only check that exits `1` if edits remain.
+- `jayotee fix rename` renames a declaration, its `exposes` / `exposing:` selectors, and every qualified, bare, or receiver call matching its resolved symbol ID across files — leaving unrelated homonyms, comments, and strings untouched.
 
-## Editor integration (`hey lsp`)
+## Editor integration (`jayotee lsp`)
 
 ```sh
-./bin/hey lsp
+./bin/jayotee lsp
 ```
 
-Starts Jayotee's self-hosted Language Server Protocol server over standard JSON-RPC 2.0 stdio. Backed directly by the real compiler frontend and `.heymod` incremental cache, it supports live diagnostics, hover, and completions on `.hey` files.
+Starts Jayotee's self-hosted Language Server Protocol server over standard JSON-RPC 2.0 stdio. Backed directly by the real compiler frontend and `.jytmod` incremental cache, it supports live diagnostics, hover, and completions on `.jyt` files.
 
 ## Inspect compiler phases
 
 ```sh
-./bin/hey phase admit app.hey -o build/app.admitted.json
-./bin/hey phase hir build/app.admitted.json -o build/app.hir
-./bin/hey phase mir build/app.hir -o build/app.mir
-./bin/hey phase llvm build/app.mir -o build/app.ll
-./bin/hey phase build build/app.mir -o build/app
+./bin/jayotee phase admit app.jyt -o build/app.admitted.json
+./bin/jayotee phase hir build/app.admitted.json -o build/app.hir
+./bin/jayotee phase mir build/app.hir -o build/app.mir
+./bin/jayotee phase llvm build/app.mir -o build/app.ll
+./bin/jayotee phase build build/app.mir -o build/app
 ```
 
 See [Compiler phases](compiler-phases.md).
@@ -96,55 +96,55 @@ See [Compiler phases](compiler-phases.md).
 ## REPL
 
 ```sh
-./bin/hey
-./bin/hey -i example.hey
+./bin/jayotee
+./bin/jayotee -i example.jyt
 ```
 
-`hey repl` is not a second spelling: it reminds you to run `hey` or `hey -i` and exits with status `2`. See [REPL guide](11-repl-guide.md).
+`jayotee repl` is not a second spelling: it reminds you to run `jayotee` or `jayotee -i` and exits with status `2`. See [REPL guide](11-repl-guide.md).
 
 ## Documentation and learning
 
 ```sh
-./bin/hey doc SYMBOL
-./bin/hey tour list
-./bin/hey tour verify
-./bin/hey challenge list
-./bin/hey challenge verify
-./bin/hey learn verify
+./bin/jayotee doc SYMBOL
+./bin/jayotee tour list
+./bin/jayotee tour verify
+./bin/jayotee challenge list
+./bin/jayotee challenge verify
+./bin/jayotee learn verify
 ```
 
 Publish the curated public documentation atomically:
 
 ```sh
-./bin/hey docs publish
+./bin/jayotee docs publish
 ```
 
 Choose an explicit output directory or preview the resolved operation:
 
 ```sh
-./bin/hey docs publish --out build/hey-docs
-./bin/hey docs publish --dry-run
+./bin/jayotee docs publish --out build/hey-docs
+./bin/jayotee docs publish --dry-run
 ```
 
 ## Packages and native extensions
 
 ```sh
-./bin/hey package --help
-./bin/hey native --help
-./bin/hey vendor --help
+./bin/jayotee package --help
+./bin/jayotee native --help
+./bin/jayotee vendor --help
 ```
 
-- `package` resolves, locks, restores, verifies, audits, and publishes package graphs (`hey.lock.json`);
+- `package` resolves, locks, restores, verifies, audits, and publishes package graphs (`jyt.lock.json`);
 - `native` generates and verifies static Native ABI v2 shims (`hey_native_abi.h`);
 - `vendor` copies a constructed target distribution into an application.
 
 ## Cross-compile targets and distributions
 
 ```sh
-./bin/hey build --target linux-x64 app.hey -o build/app-linux-x64
-./bin/hey target matrix
-./bin/hey target doctor --target darwin-arm64
-./bin/hey target release --target darwin-arm64 --out build/hey-darwin-arm64.tar.gz
+./bin/jayotee build --target linux-x64 app.jyt -o build/app-linux-x64
+./bin/jayotee target matrix
+./bin/jayotee target doctor --target darwin-arm64
+./bin/jayotee target release --target darwin-arm64 --out build/jayotee-darwin-arm64.tar.gz
 ```
 
 Current target availability belongs in [Implementation status](implementation-status.md).
@@ -163,11 +163,11 @@ Current target availability belongs in [Implementation status](implementation-st
 ## Source checkout maintenance
 
 ```sh
-./bin/hey build-self
-./bin/hey cache path
-./bin/hey cache gc
-./bin/hey clean
-./bin/hey rebuild
+./bin/jayotee build-self
+./bin/jayotee cache path
+./bin/jayotee cache gc
+./bin/jayotee clean
+./bin/jayotee rebuild
 ```
 
-`hey build-self` runs the pure-Jayotee self-host build orchestrator and driver.
+`jayotee build-self` runs the pure-Jayotee self-host build orchestrator and driver.

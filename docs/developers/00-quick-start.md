@@ -13,21 +13,21 @@ make -j8
 Run a source file directly (Jayotee caches the compiled native binary so repeat runs take 2–3 ms):
 
 ```sh
-./bin/hey hello.hey
+./bin/jayotee hello.jyt
 ```
 
 Build a standalone native executable — or add `--dev --tier0` during local iteration for fast dev builds:
 
 ```sh
-./bin/hey build hello.hey -o build/hello
+./bin/jayotee build hello.jyt -o build/hello
 ./build/hello
 ```
 
 ## Your first program
 
-Create `hello.hey`:
+Create `hello.jyt`:
 
-```hey
+```jayotee
 program
   let user = {name: 'Ada', visits: 1}
   let next = {...user, visits: user.visits + 1}
@@ -46,7 +46,7 @@ Ada: 2
 
 ## Functions and receiver calls
 
-```hey
+```jayotee
 fn greet(user, punctuation = '!')
   return 'Hello, ' + user.name + punctuation
 end
@@ -59,7 +59,7 @@ end
 
 A function exposed for dotted use can also be written with receiver syntax:
 
-```hey
+```jayotee
 user.greet('!')
 ```
 
@@ -69,7 +69,7 @@ The resolver turns that into `greet(user, '!')` at compile time. There's no runt
 
 Every module declares its public surface explicitly:
 
-```hey
+```jayotee
 module Greetings
   fn greet(user)
     return 'Hello, ' + user.name
@@ -85,8 +85,8 @@ end
 
 A bare import adds the qualified module name only — standard library modules follow the same rule (for example, `import 'stdlib:Time'` then `Time.now_ns()`):
 
-```hey
-import './greetings.hey'
+```jayotee
+import './greetings.jyt'
 
 program
   says Greetings.greet({name: 'Ada'})
@@ -95,8 +95,8 @@ end
 
 To adopt selected names into your file, list them with `exposing:`:
 
-```hey
-import './greetings.hey' exposing: [greet]
+```jayotee
+import './greetings.jyt' exposing: [greet]
 
 program
   says greet({name: 'Ada'})
@@ -107,7 +107,7 @@ See [Modules and imports](modules-and-packages.md) for the complete contract.
 
 ## Arrays, objects, and destructuring
 
-```hey
+```jayotee
 program
   let names = ['Ada', 'Grace']
   let expanded = [...names, 'Katherine']
@@ -121,7 +121,7 @@ end
 
 Use dot access for a known field and brackets for a dynamic key:
 
-```hey
+```jayotee
 let field = 'Grace'
 says indexed[field]
 ```
@@ -130,7 +130,7 @@ Watch out: out-of-bounds indexing fails fast at run time instead of quietly retu
 
 ## Operators
 
-```hey
+```jayotee
 program
   says 2 + 3 * 4
   says 1 << 4
@@ -147,7 +147,7 @@ Operator shape is fixed by the language registry. Imports can supply or override
 
 Every Jayotee file can carry its own executable specs right next to the code:
 
-```hey
+```jayotee
 spec 'answer'
   expect stdout "42\n"
 end
@@ -160,12 +160,12 @@ end
 Run the spec, auto-fix warnings, or inspect how Jayotee compiled your hot loops:
 
 ```sh
-./bin/hey test answer.hey
-./bin/hey fix --check answer.hey
-./bin/hey explain --ownership --regions answer.hey
+./bin/jayotee test answer.jyt
+./bin/jayotee fix --check answer.jyt
+./bin/jayotee explain --ownership --regions answer.jyt
 ```
 
-For editor hover, completions, and live diagnostics, point your editor at `./bin/hey lsp`.
+For editor hover, completions, and live diagnostics, point your editor at `./bin/jayotee lsp`.
 
 ## Next
 

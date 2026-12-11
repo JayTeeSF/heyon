@@ -17,9 +17,9 @@ behavior remain ordinary Jayotee source.
 
 ## Application source
 
-```hey
+```jayotee
 fn android_app_manifest()
-  return %q({"title":"Hey Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native Hey"})
+  return %q({"title":"Jayotee Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native Jayotee"})
 end
 
 fn android_action_code(action_id)
@@ -38,7 +38,7 @@ The maintained example is `examples/mobile/native_android_app.hey`.
 cd "$HOME/dev/hey-lang"
 rm -rf "$HOME/dev/hey-android-app"
 
-./bin/hey mobile android app \
+./bin/jayotee mobile android app \
   --source examples/mobile/native_android_app.hey \
   --out "$HOME/dev/hey-android-app" \
   --plan-only
@@ -47,7 +47,7 @@ rm -rf "$HOME/dev/hey-android-app"
 The portable plan emits and verifies:
 
 ```text
-src/app.hey
+src/app.jyt
 src/app.ll
 src/app-android.ll
 src/app.exports
@@ -91,7 +91,7 @@ The maintained host renders a package-shaped screen descriptor with:
 - accessibility content descriptions derived from stable element IDs.
 
 This vocabulary is executable target evidence, not language syntax or a stable
-stdlib API. It is an input to future `hey_mobile`/`hey_android` package design.
+stdlib API. It is an input to future `jyt_mobile`/`jyt_android` package design.
 
 ## Build and launch
 
@@ -101,7 +101,7 @@ A configured host needs Gradle, an Android SDK, an Android NDK, and adb:
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/NDK_VERSION"
 
-./bin/hey mobile android app \
+./bin/jayotee mobile android app \
   --source examples/mobile/native_android_app.hey \
   --out "$HOME/dev/hey-android-app" \
   --build \
@@ -113,7 +113,7 @@ Target a specific device or emulator:
 ```sh
 adb devices
 
-./bin/hey mobile android app \
+./bin/jayotee mobile android app \
   --out "$HOME/dev/hey-android-app" \
   --build \
   --launch \
@@ -130,4 +130,4 @@ execution on a target device or emulator.
 These are not Play release receipts. Production lifecycle adapters, Keystore,
 BiometricPrompt, WorkManager, notifications, signing, AAB generation, and Play
 publication remain package/application work. Reusable UI and lifecycle behavior
-belongs in `hey_mobile` and `hey_android` package candidates, not new syntax.
+belongs in `jyt_mobile` and `jyt_android` package candidates, not new syntax.

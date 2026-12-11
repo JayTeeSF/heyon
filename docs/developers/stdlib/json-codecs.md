@@ -16,14 +16,14 @@ nil
 
 Object and array literals are core map/array values:
 
-```hey
+```jayotee
 let user = {name: 'Ada', visits: 1}
 let tags = ['json', 'codec']
 ```
 
 JSON encoding and decoding belongs to the standard library:
 
-```hey
+```jayotee
 import 'stdlib:Json'
 
 let user = Json.decode("{\"name\":\"Ada\"}")
@@ -35,7 +35,7 @@ let text = Json.encode(user)
 
 Canonical encoding belongs to this same module; there is no second JSON module to learn. Use it when encoded bytes are hashed, signed, compared, or committed to a lockfile:
 
-```hey
+```jayotee
 import 'stdlib:Json'
 
 let metadata = {version: '0.1.0', name: 'example_web'}
@@ -51,7 +51,7 @@ Ordinary application responses should continue using `Json.encode`; canonical or
 
 The starter facade currently delegates to compatibility runtime helpers:
 
-```hey
+```jayotee
 module Json
   fn decode(text)
     return json(text)
@@ -73,7 +73,7 @@ JSON codecs must not introduce mutable shared objects. Decoding creates core imm
 
 Newline-delimited records use the separate `stdlib:Jsonl` facade:
 
-```hey
+```jayotee
 import 'stdlib:Jsonl'
 
 let records = Jsonl.read('events.jsonl')
@@ -86,7 +86,7 @@ Jsonl.write_atomic('events.sorted.jsonl', records)
 
 The compiler preserves parse and stringify intent through semantic HIR and ABI MIR. This matters for scalar dynamic values as well as records:
 
-```hey
+```jayotee
 let value = Json.decode('0.1')
 says value.to_json  # 0.1
 ```
@@ -105,7 +105,7 @@ Finite floats use the shortest decimal representation that parses back to the
 same IEEE-754 value. Jayotee also preserves the distinction between a float and an
 integer at its own JSON boundary:
 
-```hey
+```jayotee
 let values = [0.1, 1.0, -0.0, 100000.0, 0.0000001]
 says values.to_json
 # [0.1,1.0,-0.0,1e5,1e-7]

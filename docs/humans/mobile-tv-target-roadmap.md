@@ -4,7 +4,7 @@ Jayotee's target north star is one ordinary language and compiler pipeline acros
 servers, desktops, phones, tablets, and television devices:
 
 ```text
-Hey source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
+Jayotee source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
 ```
 
 The compiler, value semantics, actors, workers, Jobs, packages, and capability
@@ -34,7 +34,7 @@ are Jayotee CLI porcelain, and reusable UI/platform behavior begins in packages.
 The maintained iOS path is executable:
 
 ```sh
-./bin/hey mobile ios native-app \
+./bin/jayotee mobile ios native-app \
   --source examples/mobile/native_ios_app.hey \
   --out "$HOME/dev/hey-ios-native-app" \
   --launch
@@ -45,8 +45,8 @@ iOS Mach-O object. UIKit calls the exported Jayotee manifest and action function
 directly. The generated host includes native navigation/list/form/secure-field
 views, device-only Keychain, complete-protection storage, HTTPS health checking,
 and a privacy manifest. These host facilities are evidence for future
-`hey_mobile`/`hey_ios` packages, not reasons to add language syntax.
-Physical-device signing is available through `hey mobile ios device-app`;
+`jyt_mobile`/`jyt_ios` packages, not reasons to add language syntax.
+Physical-device signing is available through `jayotee mobile ios device-app`;
 archive/IPA generation and App Store validation remain application release
 responsibilities.
 

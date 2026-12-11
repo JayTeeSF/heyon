@@ -7,7 +7,7 @@ Jayotee is an alpha compiled language for readable programs, native executables,
 Every Jayotee script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
 
 ```text
-Hey source (user modules + pure-Hey stdlib/*.hey)
+Jayotee source (user modules + pure-Jayotee stdlib/*.jyt)
   -> HeyTokens & lossless HeySyntaxTree
   -> 67-kind Core AST & numeric (unit_id, node_id) resolution
   -> Typed Tree HIR (#TypeTuple call-instance typing)
@@ -18,9 +18,9 @@ Hey source (user modules + pure-Hey stdlib/*.hey)
 
 There is no C syntax-tree interpreter and no separate `heyc` driver. A committed, zero-bridge C bootstrap seed (`stdlib/HeyMirC.hey` -> `seed/`) builds Stage 1 from C once during source bootstrap and verifies the `stage2 == stage3` self-hosting fixed point; user programs always compile to native code through LLVM.
 
-Public scripts may start with `#!/usr/bin/env hey`. On a warm run (`2–3 ms`), the zero-shell C11 `hey` launcher verifies content-addressed stamps across the script, its transitive import graph, and the compiler, then `exec`s the cached native binary directly without starting the compiler.
+Public scripts may start with `#!/usr/bin/env jayotee`. On a warm run (`2–3 ms`), the zero-shell C11 `jayotee` launcher verifies content-addressed stamps across the script, its transitive import graph, and the compiler, then `exec`s the cached native binary directly without starting the compiler.
 
-The command-line runner, compiler, and interactive shell is `hey` (`hey` or `hey -i [FILE.hey]`), and source files use `.hey`.
+The command-line runner, compiler, and interactive shell is `jayotee` (`jayotee` or `jayotee -i [FILE.jyt]`), and source files use `.jyt`.
 
 ## Install Jayotee
 
@@ -30,11 +30,11 @@ From a source checkout, run the distro-aware installer:
 ./install.sh
 ```
 
-It detects macOS/Homebrew or the active Linux package manager, installs missing C, LLVM, and OpenSSL prerequisites when authorized, builds Jayotee, links `hey`, and configures user caches. Verify the install:
+It detects macOS/Homebrew or the active Linux package manager, installs missing C, LLVM, and OpenSSL prerequisites when authorized, builds Jayotee, links `jayotee`, and configures user caches. Verify the install:
 
 ```sh
-hey --version
-hey cache path
+jayotee --version
+jayotee cache path
 ```
 
 See [Installing Jayotee](docs/developers/installation.md) for unattended, system, and cache-management options.
@@ -49,11 +49,11 @@ Start with the path that matches your task:
 - [Language guide](docs/developers/01-language-guide.md) — everyday syntax, immutable values, and functions.
 - [Language reference](docs/developers/13-language-reference.md) — concise reference for syntax, operators, and built-ins.
 - [Idiomatic speed and `--warn-boxed`](docs/developers/idiomatic-speed-and-warn-boxed.md) — 63-bit `InlineInt`, native bitwise ops, homogeneous arrays, single-probe `Map.update`, zero-copy `Bytes`, and loop boxing audits.
-- [REPL guide](docs/developers/11-repl-guide.md) and [REPL recipes](docs/developers/10-repl-recipes.md) — explore Jayotee interactively with `hey` and `hey -i`.
+- [REPL guide](docs/developers/11-repl-guide.md) and [REPL recipes](docs/developers/10-repl-recipes.md) — explore Jayotee interactively with `jayotee` and `jayotee -i`.
 - [Concurrency and Jobs](docs/developers/concurrency-and-jobs.md) — actors, stateless workers, `Jobs`, streams, ordering, and backpressure.
 - [Workers and Jobs tutorial](docs/developers/tutorials/workers-and-jobs.md) — runnable examples with receipts, retries, and policies.
 - [Actors and mailboxes](docs/developers/12-actors-and-mailboxes.md) — identity, private state, supervision, and serial turns.
-- [Modules, packages, and visibility](docs/developers/modules-and-packages.md) — local, `stdlib:`, and unversioned `pkg:` imports (`hey.lock.json`).
+- [Modules, packages, and visibility](docs/developers/modules-and-packages.md) — local, `stdlib:`, and unversioned `pkg:` imports (`jyt.lock.json`).
 - [Standard library](docs/developers/stdlib/README.md) — pure-Jayotee web, HTTP, jobs, files, zero-copy `Bytes`, JSON, compression/tar archives, packages, crypto, and processes.
 
 Current release highlights live in the [release notes](docs/RELEASE_NOTES.md). The [documentation index](docs/README.md) separates [developers using Jayotee](docs/developers/README.md) and [humans maintaining Jayotee](docs/humans/README.md).
@@ -61,8 +61,8 @@ Current release highlights live in the [release notes](docs/RELEASE_NOTES.md). T
 Discover the command surface:
 
 ```sh
-./bin/hey help
-./bin/hey help all
+./bin/jayotee help
+./bin/jayotee help all
 ./libexec/test --help
 ./libexec/perf --help
 ```
@@ -72,10 +72,10 @@ See the [complete command-line guide](docs/developers/command-line.md) and [buil
 Verify and publish the learning portal and documentation site:
 
 ```sh
-./bin/hey tour verify
-./bin/hey challenge verify
-./bin/hey learn verify
-./bin/hey docs publish
+./bin/jayotee tour verify
+./bin/jayotee challenge verify
+./bin/jayotee learn verify
+./bin/jayotee docs publish
 ```
 
 ## Concurrency model
@@ -88,7 +88,7 @@ immutable values + isolated actors + stateless workers + runtime-managed Jobs
 
 Actors own persistent state and process one message turn at a time. Workers handle one immutable item at a time without retaining state. `Jobs` add bounded queues, receipts, results, retries, cancellation, dead letters, idempotency, and optional durable replay. Streams expose `map`, `filter`, `each`, and `through` over bounded queues.
 
-```hey
+```jayotee
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -103,13 +103,13 @@ end
 
 ## A first program
 
-```hey
+```jayotee
 spec 'hello'
-  expect stdout "Hello, Hey!\n"
+  expect stdout "Hello, Jayotee!\n"
 end
 
 program
-  let name = 'Hey'
+  let name = 'Jayotee'
   says "Hello, #{name}!"
 end
 ```
@@ -117,9 +117,9 @@ end
 Run, test, and build a standalone native binary:
 
 ```sh
-./bin/hey hello.hey
-./bin/hey test hello.hey
-./bin/hey build hello.hey -o build/hello
+./bin/jayotee hello.jyt
+./bin/jayotee test hello.jyt
+./bin/jayotee build hello.jyt -o build/hello
 ./build/hello
 ```
 
@@ -127,8 +127,8 @@ Run, test, and build a standalone native binary:
 
 ```sh
 make -j8
-./bin/hey --version
-./bin/hey check --warn-boxed examples/hello.hey
+./bin/jayotee --version
+./bin/jayotee check --warn-boxed examples/hello.hey
 ```
 
 Run verification suites:

@@ -2,7 +2,7 @@
 
 Use monotonic time for durations and Unix epoch time for persisted, cross-process, or cross-device revisions.
 
-```hey
+```jayotee
 import 'stdlib:Time'
 
 let started = Time.now_ns()
@@ -44,7 +44,7 @@ Formats Unix epoch milliseconds in UTC using the same whole-second shape.
 Milliseconds are floored to the containing second, including values before the
 Unix epoch:
 
-```hey
+```jayotee
 says Time.utc_iso8601_at(0)
 # 1970-01-01T00:00:00Z
 

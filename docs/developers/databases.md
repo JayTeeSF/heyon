@@ -8,8 +8,8 @@ Jayotee does not include a database engine, database driver, query builder, migr
 application/domain code
   -> record, query, and migration porcelain       package-owned
   -> driver or protocol adapter                   package-owned
-  -> generated native shim or pure-Hey protocol   package-owned
-  -> ABI, loader, packages, Results, Jobs          Hey-owned
+  -> generated native shim or pure-Jayotee protocol   package-owned
+  -> ABI, loader, packages, Results, Jobs          Jayotee-owned
 ```
 
 A package may combine several upper layers, but the Jayotee repository must not copy its implementation or release tests merely to prove the language.

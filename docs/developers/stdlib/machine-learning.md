@@ -26,7 +26,7 @@ time.
 
 ### Construct deterministic parameters
 
-```hey
+```jayotee
 import 'stdlib:NeuralNetwork'
 
 let network = NeuralNetwork.new(
@@ -40,7 +40,7 @@ let network = NeuralNetwork.new(
 `new` intentionally uses deterministic small weights so examples and specs are
 reproducible. Applications may supply explicit parameters:
 
-```hey
+```jayotee
 let network = NeuralNetwork.from_parameters(
   [[1.0]], # hidden weights
   [0.0],   # hidden biases
@@ -51,7 +51,7 @@ let network = NeuralNetwork.from_parameters(
 
 ### Forward pass
 
-```hey
+```jayotee
 let pass = NeuralNetwork.forward(network, [2.0])
 
 says pass.hidden_z.to_json
@@ -63,7 +63,7 @@ says pass.output.to_json
 
 ### Mean-squared error
 
-```hey
+```jayotee
 let loss = NeuralNetwork.mean_squared_error(
   NeuralNetwork.predict(network, [2.0]),
   [0.0]
@@ -75,7 +75,7 @@ For output vector `y` and target `t`, the loss is the average of
 
 ### Backpropagation
 
-```hey
+```jayotee
 let step = NeuralNetwork.backpropagate(
   network,
   [2.0], # input
@@ -103,7 +103,7 @@ layer, ReLU derivative, and hidden dense layer.
 
 ### Training loop
 
-```hey
+```jayotee
 let trained = NeuralNetwork.train(network, [
   {input: [1.0], target: [2.0]},
   {input: [2.0], target: [4.0]}
@@ -136,7 +136,7 @@ input tokens
 
 Rows are token vectors and columns are model dimensions:
 
-```hey
+```jayotee
 import 'stdlib:Matrix'
 import 'stdlib:Transformer'
 
@@ -149,7 +149,7 @@ let tokens = Matrix.from_rows([
 
 ### Deterministic block parameters
 
-```hey
+```jayotee
 let block = Transformer.new(
   2,    # model dimension
   3,    # feed-forward hidden dimension
@@ -162,7 +162,7 @@ feed-forward-in, and feed-forward-out matrices plus biases.
 
 ### Causal attention
 
-```hey
+```jayotee
 let weights = Transformer.attention_weights(tokens, block, true)
 let attended = Transformer.self_attention(tokens, block, true)
 ```
@@ -173,7 +173,7 @@ series, then normalizes unmasked weights.
 
 ### Complete block
 
-```hey
+```jayotee
 let output = Transformer.block(tokens, block, true)
 
 says Matrix.shape(output).to_json
@@ -185,7 +185,7 @@ The output shape matches the token matrix shape.
 
 Position information remains explicit:
 
-```hey
+```jayotee
 let positioned = Transformer.add_position_embeddings(tokens, positions)
 ```
 
@@ -227,13 +227,13 @@ Matching integrated language specs:
 
 The neural-network spec proves a backpropagation step lowers loss and that a
 short training run records decreasing loss. The Transformer spec proves causal
-masking and output shape under `hey test`.
+masking and output shape under `jayotee test`.
 
 ## Verification
 
 ```sh
-./bin/hey test specs/language/1342_neural_network_backpropagation.hey
-./bin/hey test specs/language/1343_transformer_attention_block.hey
+./bin/jayotee test specs/language/1342_neural_network_backpropagation.hey
+./bin/jayotee test specs/language/1343_transformer_attention_block.hey
 ```
 
 Both specs compile and run natively through the single `MIR-SSA -> LLVM` pipeline.

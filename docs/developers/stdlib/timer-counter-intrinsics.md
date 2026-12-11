@@ -18,7 +18,7 @@ This keeps the language small while still giving the compiler enough facts to op
 
 A `Timer` module should expose monotonic time and elapsed-duration helpers:
 
-```hey
+```jayotee
 let timer = Timer.start()
 # work
 let elapsed = timer.elapsed_ns()
@@ -86,7 +86,7 @@ The biggest optimization is not choosing unsigned integers. It is recognizing re
 
 Possible Jayotee shape:
 
-```hey
+```jayotee
 let c = Counter.new()
 c.increment()
 c.increment_by(5)
@@ -95,7 +95,7 @@ let n = c.value()
 
 Current worker-backed reduction shape:
 
-```hey
+```jayotee
 worker CountValid(item)
   if item.valid?()
     return 1

@@ -1,17 +1,17 @@
 # Compiler pipeline
 
-Jayotee runs one pure-Jayotee compiler driver (`hey build-self`), one frontend (`.hey` and `.heyx`), one Static Single Assignment (`MIR-SSA`) middle-end, and zero C syntax-tree interpreter across `hey`, `hey -i`, `hey build`, `hey test`, `hey check`, `hey fix`, `hey explain`, and `hey lsp`.
+Jayotee runs one pure-Jayotee compiler driver (`jayotee build-self`), one frontend (`.jyt` and `.jytx`), one Static Single Assignment (`MIR-SSA`) middle-end, and zero C syntax-tree interpreter across `jayotee`, `jayotee -i`, `jayotee build`, `jayotee test`, `jayotee check`, `jayotee fix`, `jayotee explain`, and `jayotee lsp`.
 
 ```text
-Hey source (user .hey / .heyx modules + pure-Hey stdlib/*.hey)
+Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
         |
         v
 1. HEYX, TOKENIZER & LOSSLESS SYNTAX (HeyXFrontend -> HeyTokens -> HeySyntaxTree)
-   1:1 .heyx spans + content cache; exact byte spans; operator-table precedence
+   1:1 .jytx spans + content cache; exact byte spans; operator-table precedence
         |
         v
 2. CORE AST & NUMERIC RESOLUTION (HeyFinalSyntaxNodes + HeyNames + HeyProgramResolution)
-   67-kind Core AST; lexical (unit_id, node_id) identities; stdlib-isolated .heymod cache; destructuring & warnings
+   67-kind Core AST; lexical (unit_id, node_id) identities; stdlib-isolated .jytmod cache; destructuring & warnings
         |
         v
 3. TYPED TREE HIR (HeyHir + HeyHirInference)
@@ -21,7 +21,7 @@ Hey source (user .hey / .heyx modules + pure-Hey stdlib/*.hey)
 4–7. SEALED-BLOCK MIR-SSA (HeyMirLowering -> HeyMirSsa -> HeyMirFacts -> HeyMirPhysical -> HeyMirLiveness -> HeyMirOwnership)
    - Braun sealed-block SSA over closed integer HeyIr opcodes (OP_* / TERM_*; zero op.kind string dispatch)
    - O(log N) binary-searched integer-indexed HeyRuntimeCallables / HeyReceiverProtocols tables
-   - Exact [lo..hi] i64 & cyclic IntArray interval proofs, 63-bit LSB InlineInt, pure-Hey BigInt overflow
+   - Exact [lo..hi] i64 & cyclic IntArray interval proofs, 63-bit LSB InlineInt, pure-Jayotee BigInt overflow
    - Native i64 bitwise (& | ^ << >>), Bits.*64 intrinsics, inline Binary.read_u64/u32, 64-bit >4 GiB Bytes
    - Loop-invariant {data_ptr, len} hoisting (LICM), bounds-check elimination (BCE), SIMD reductions, musttail
    - Tuple/scalar replacement (SROA), compiler-fused single-probe OP_MAP_UPSERT, flat Array / inline small-object slots
@@ -30,13 +30,13 @@ Hey source (user .hey / .heyx modules + pure-Hey stdlib/*.hey)
         v
 8. INDEPENDENT MIR VERIFIER (HeyMirVerify)
    SSA, borrow, credit, region, and L-ACT-37 blocking-call invariants verified before emission
-   (inspected directly by `hey explain --ownership --regions --warn-boxed`)
+   (inspected directly by `jayotee explain --ownership --regions --warn-boxed`)
         |
         +---> HeyMirLlvm: LLVM SSA (!range, !tbaa, alwaysinline) + cached ThinLTO OS PAL (pal.bc) + hermetic llc/lld
-        |       -> standalone binaries (hey build), 2–3 ms cached script runs (hey), hey test,
-        |          and compiled REPL prompt entries (hey / hey -i via tools/hey_repl.hey + Native.open)
+        |       -> standalone binaries (jayotee build), 2–3 ms cached script runs (hey), jayotee test,
+        |          and compiled REPL prompt entries (jayotee / jayotee -i via tools/hey_repl.hey + Native.open)
         |
-        +---> Pure-Hey Tier-0 Mach-O/ELF dev codegen (hey build --dev --tier0)
+        +---> Pure-Jayotee Tier-0 Mach-O/ELF dev codegen (jayotee build --dev --tier0)
         |
         +---> HeyMirC: zero-bridge C bootstrap seed (seed/, bootstrap only; stage2 == stage3)
 ```
@@ -50,7 +50,7 @@ Hey source (user .hey / .heyx modules + pure-Hey stdlib/*.hey)
 - module exposure model;
 - thin OS Platform Abstraction Layer (`PAL`) intrinsic signatures and borrow/purity effects.
 
-Generators emit checked-in `.hey` projections consumed by ordinary builds, and verification gates regenerate and diff them so schema drift fails immediately without creating a bootstrap cycle.
+Generators emit checked-in `.jyt` projections consumed by ordinary builds, and verification gates regenerate and diff them so schema drift fails immediately without creating a bootstrap cycle.
 
 ## Forbidden duplication
 
@@ -59,7 +59,7 @@ Generators emit checked-in `.hey` projections consumed by ordinary builds, and v
 - The resolver never alters precedence or associativity, and compiler passes never guess types from identifier spelling.
 - HIR and MIR pass structured Jayotee graphs with closed integer `HeyIr` opcodes and `O(log N)` indexed callable/protocol tables—never raw expression strings, `op.kind` string dispatch, `STRING_TABLE_LOOKUP` text blobs, or text-IR sidecars.
 - LLVM never invents language arithmetic; overflow and shift semantics are explicit in MIR-SSA.
-- Interactive `hey` compiles prompt entries through the exact same pipeline; there is no C interpreter twin.
+- Interactive `jayotee` compiles prompt entries through the exact same pipeline; there is no C interpreter twin.
 
 ## Exact compiler nodes
 
@@ -67,6 +67,6 @@ Compiler nodes are schema-generated values with fixed physical slots, typed cons
 
 ## Authority invariants
 
-- Scripts (`hey FILE.hey`), binaries (`hey build`), specs (`hey test`), interactive `hey` / `hey -i` sessions, and the self-hosted compiler (`stage2 == stage3`) execute through the same eight-stage pipeline.
+- Scripts (`jayotee FILE.jyt`), binaries (`jayotee build`), specs (`jayotee test`), interactive `jayotee` / `jayotee -i` sessions, and the self-hosted compiler (`stage2 == stage3`) execute through the same eight-stage pipeline.
 - CLI, web, iOS, Android, and Apple TV target profiles consume the same admitted HIR and verified MIR-SSA graphs.
 - Release availability and platform qualification live in [Implementation status](../developers/implementation-status.md).

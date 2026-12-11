@@ -13,7 +13,7 @@ immutable values
 
 ## Values stay understandable
 
-```hey
+```jayotee
 program
   let user = {name: 'Ada', visits: 1}
   let next = {...user, visits: user.visits + 1}
@@ -27,7 +27,7 @@ The original `user` never changes. Arrays and records are safe to pass between f
 
 Modules expose named functions and the forms callers may use:
 
-```hey
+```jayotee
 module Accounts
   fn deposit(account, amount)
     return {...account, balance: account.balance + amount}
@@ -50,7 +50,7 @@ Jayotee does not make callers manually coordinate shared mutable objects or expo
 
 ## Specs live beside programs
 
-```hey
+```jayotee
 spec 'answer'
   expect stdout "42\n"
 end
@@ -61,7 +61,7 @@ end
 ```
 
 ```sh
-./bin/hey test answer.hey
+./bin/jayotee test answer.jyt
 ```
 
 ## One compiler owns source meaning
@@ -70,7 +70,7 @@ end
 source -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> LLVM SSA + ThinLTO OS PAL
 ```
 
-Token boundaries, precedence, import selection, receiver calls, operator binding, range proofs, ownership, and diagnostics each have one authoritative stage across scripts, binaries, tests, and interactive `hey`.
+Token boundaries, precedence, import selection, receiver calls, operator binding, range proofs, ownership, and diagnostics each have one authoritative stage across scripts, binaries, tests, and interactive `jayotee`.
 
 ## Native output remains inspectable
 

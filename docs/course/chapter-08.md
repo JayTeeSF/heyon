@@ -91,7 +91,7 @@ event, not a refactor. The gains:
 At ~650 lines, lowering is the smallest stage — by design: most
 intelligence sits in HIR typing before it and LLVM emission after it.
 
-```hey
+```jayotee
 module HeyMir
   fn lower_module_configured(hir_module: boxed, configuration: boxed) -> boxed  # typed HIR -> typed MIR
   fn lower_physical_module(module_value: boxed) -> boxed                        # typed MIR -> physical MIR

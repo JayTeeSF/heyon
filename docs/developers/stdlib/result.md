@@ -2,13 +2,13 @@
 
 Jayotee standard-library operations use one shared result shape instead of inventing a different success/error record in each module.
 
-```hey
+```jayotee
 import 'stdlib:Result'
 ```
 
 ## Create and inspect a result
 
-```hey
+```jayotee
 let ok = Result.ok({name: 'Ada'})
 says Result.ok?(ok)
 says Result.value(ok).name
@@ -33,7 +33,7 @@ code   stable machine-readable code
 
 Use the helpers in `stdlib:Result` to add context or transform a result. Do not construct another `{kind: 'result', ...}` shape in an application module.
 
-```hey
+```jayotee
 let contextual = Result.context(
   Result.error_with('network_timeout', 'request timed out'),
   'while fetching package metadata',

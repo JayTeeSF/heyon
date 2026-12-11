@@ -1,10 +1,10 @@
 # Compile an ordinary Jayotee program into a native iOS app
 
-`hey mobile ios native-app` is the maintained mobile direction. It compiles the
+`jayotee mobile ios native-app` is the maintained mobile direction. It compiles the
 application through the normal product pipeline:
 
 ```text
-ordinary Hey -> semantic HIR -> ABI MIR -> direct LLVM -> iOS Mach-O object
+ordinary Jayotee -> semantic HIR -> ABI MIR -> direct LLVM -> iOS Mach-O object
                                                     -> native UIKit executable
 ```
 
@@ -18,7 +18,7 @@ name. `--entry` and `--action-entry` name the two functions (defaults
 
 The source exports two initial native ABI functions:
 
-```hey
+```jayotee
 fn ios_app_manifest()
   return %q({"title":"My App","subtitle":"Native UIKit","primary_title":"Continue"})
 end
@@ -31,7 +31,7 @@ end
 Generate a portable plan on any host with Clang:
 
 ```sh
-./bin/hey mobile ios native-app \
+./bin/jayotee mobile ios native-app \
   --source examples/mobile/native_ios_app.hey \
   --out build/hey-ios-native-plan \
   --plan-only
@@ -40,7 +40,7 @@ Generate a portable plan on any host with Clang:
 On a Mac with Xcode, link, ad-hoc sign, install, and launch:
 
 ```sh
-./bin/hey mobile ios native-app \
+./bin/jayotee mobile ios native-app \
   --source examples/mobile/native_ios_app.hey \
   --out "$HOME/dev/hey-ios-native-app" \
   --bundle-id com.example.myapp \
@@ -83,7 +83,7 @@ enter the Jayotee value model. The application bundle also contains
 
 The current UIKit/view/capability host is generic compiler evidence. Reusable
 navigation, lifecycle, accessibility, Keychain, biometric, storage, and Apple
-framework behavior should move toward independent `hey_mobile` and `hey_ios`
+framework behavior should move toward independent `jyt_mobile` and `jyt_ios`
 packages after equivalent Android requirements are proven. They are not language
 syntax and should not become product policy inside the Jayotee repository. See
 [`../humans/native-mobile-plumbing-porcelain.md`](../humans/native-mobile-plumbing-porcelain.md).
@@ -99,15 +99,15 @@ export HEY_IOS_TEAM_ID='YOURTEAMID'
 export HEY_IOS_DEVELOPMENT_SIGNING_IDENTITY='Apple Development: Your Name (YOURTEAMID)'
 export HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE="$HOME/Library/MobileDevice/Provisioning Profiles/PROFILE.mobileprovision"
 
-./bin/hey mobile ios device-app \
+./bin/jayotee mobile ios device-app \
   --source examples/mobile/native_ios_app.hey \
   --out "$HOME/Desktop/hey-ios-device-app" \
-  --bundle-id com.example.hey-native \
-  --display-name 'Hey Native' \
+  --bundle-id com.example.jayotee-native \
+  --display-name 'Jayotee Native' \
   --device DEVICE_ID
 ```
 
-Run `./bin/hey mobile ios device-app --help` for the complete setup, options,
+Run `./bin/jayotee mobile ios device-app --help` for the complete setup, options,
 and evidence boundary. The command requires full Xcode, a trusted and paired
 device with Developer Mode enabled, an Apple Development signing identity, and
 a matching development provisioning profile.

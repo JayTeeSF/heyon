@@ -8,7 +8,7 @@ A Jayotee app should be able to expose a configured public directory without acc
 
 ## Current API
 
-```hey
+```jayotee
 import 'stdlib:StaticFiles'
 
 program
@@ -28,7 +28,7 @@ end
 
 `StaticFiles.resolve(root, request_path)` returns one of:
 
-```hey
+```jayotee
 {ok: true, status: 200, path: 'public/app.css', leaf: 'app.css'}
 {ok: false, status: 403, reason: 'unsafe_segment'}
 {ok: false, status: 403, reason: 'forbidden_char'}

@@ -35,7 +35,7 @@ _private_helper
 
 ## Literals
 
-```hey
+```jayotee
 nil
 true
 false
@@ -51,7 +51,7 @@ Binary/hexadecimal literal support and exact numeric spellings are defined by th
 
 ## Bindings, destructuring, and state
 
-```hey
+```jayotee
 let name = expression
 let [first, second] = pair
 let {id, title} = record
@@ -59,7 +59,7 @@ let {id, title} = record
 
 A `let` binding never changes, and both `let` and `for` accept array and record destructuring patterns. `set` is a statement for actor/monitor/supervisor state slots (and local loop accumulators):
 
-```hey
+```jayotee
 set count = expression
 set count += expression
 set count -= expression
@@ -78,7 +78,7 @@ Jayotee keeps its global prelude deliberately slim: file, time, crypto, environm
 
 ## Functions
 
-```hey
+```jayotee
 fn name(required, optional = value, ...rest, named:, named_optional: value, ...named_rest)
   body
 end
@@ -88,13 +88,13 @@ Defaults evaluate left to right. Functions are callable values and may be stored
 
 A bound callable captures leading arguments in an owned environment:
 
-```hey
+```jayotee
 let add_ten = bind(add, 10)
 ```
 
 ## Modules
 
-```hey
+```jayotee
 module Name
   declarations
   exposes public_name forms: [:qualified, :unqualified, :dotted]
@@ -105,13 +105,13 @@ A module's `exposes` declarations are its complete public surface. Omitted decla
 
 An exposed named function may declare an operator form:
 
-```hey
+```jayotee
 exposes pow infix: '**'
 ```
 
 ## Imports
 
-```hey
+```jayotee
 import 'stdlib:Module'
 import './relative.jyt'
 import '../relative.jyt'
@@ -138,7 +138,7 @@ Selector lists are compile-time literals. Reusable surfaces use facade modules; 
 
 ## Field, index, call, and receiver forms
 
-```hey
+```jayotee
 value.field
 value[key]
 call(arg, named: value)
@@ -147,7 +147,7 @@ receiver.call(arg)
 
 A receiver call resolves statically to a selected function with the receiver as the first argument. A field access is not a method lookup. In a chain, each segment resolves independently.
 
-```hey
+```jayotee
 let obj = {name: 'Ada'}
 let cards = [obj, {name: 'Grace'}]
 says obj.name
@@ -160,7 +160,7 @@ See [Object field access](object-field-access.md) for field precedence and acces
 
 Create updated values rather than mutating:
 
-```hey
+```jayotee
 [...items, next]
 {...record, status: 'ready'}
 ```
@@ -169,7 +169,7 @@ Use collection functions such as `put`, `remove`, `push`, and `merge` when their
 
 ## Control flow
 
-```hey
+```jayotee
 if condition
   body
 elsif other_condition
@@ -236,7 +236,7 @@ The tokenizer emits `-` without deciding whether it is prefix or infix. Parser c
 
 Important settled groupings:
 
-```hey
+```jayotee
 !a == b       # (!a) == b
 not a == b    # not (a == b)
 a && b || c   # (a && b) || c
@@ -309,7 +309,7 @@ annotation, the *compiler* still knows the type.
 
 ## Ranges
 
-```hey
+```jayotee
 1 ..< 5  # excludes 5
 1 .. 5   # includes 5
 ```
@@ -322,7 +322,7 @@ The parser continues a statement while `(`, `[`, or `{` remains open. There is n
 
 ## Specs
 
-```hey
+```jayotee
 spec 'description'
   expect stdout "expected\n"
   expect stderr 'message'

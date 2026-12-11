@@ -8,7 +8,7 @@ across lines while a `(`, `[`, or `{` it opened is still unclosed, so
 a call with a long argument list or a literal can be laid out
 vertically:
 
-```hey
+```jayotee
 Web.serve(routes, {
   host: "0.0.0.0",
   port: 8080
@@ -21,7 +21,7 @@ exactly as it always did, and forgetting a closer is a precise error
 
 ## Programs, bindings, and functions
 
-```hey
+```jayotee
 fn double(n)
   return n + n
 end
@@ -63,7 +63,7 @@ Jayotee has two string literal forms with different superpowers:
   `#{expression}` evaluates the expression and splices its text into
   the string.
 
-```hey
+```jayotee
 program
   let name = 'world'
   says "hello, #{name}!\n(second line)"
@@ -78,7 +78,7 @@ use the Ruby-style conversions `value.to_i` (to integer) and
 
 ## Control flow
 
-```hey
+```jayotee
 program
   let n = 7
   if n > 5
@@ -104,7 +104,7 @@ When there are more than two possibilities, `elsif` adds another
 condition to the same `if`, and the whole chain still closes with one
 `end`:
 
-```hey
+```jayotee
 if score >= 90
   says 'A'
 elsif score >= 80
@@ -126,7 +126,7 @@ Ruby; `elif` and `else if` are not Jayotee.)
 When every test compares one value against fixed choices, `case` says
 so directly:
 
-```hey
+```jayotee
 case status
 when 'ok', 'done'
   says 'finished'
@@ -151,7 +151,7 @@ holds the value.
 `for` loops iterate over the elements of a collection (collections are
 defined in the next chapter):
 
-```hey
+```jayotee
 for item in items
   says item
 end
@@ -162,7 +162,7 @@ end
 Code is organized into **modules** — named source files whose
 functions are used with a qualified name:
 
-```hey
+```jayotee
 import 'stdlib:Text'
 
 program

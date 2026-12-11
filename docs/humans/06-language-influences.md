@@ -12,7 +12,7 @@ Produce compact native executables through semantic HIR, ABI MIR, and LLVM. Keep
 
 Jayotee object notation borrows the practical literal shape common in JavaScript style guides: use literal objects, prefer readable properties, and quote only keys that are not identifiers. Jayotee does **not** copy JavaScript's prototype model.
 
-```hey
+```jayotee
 let user = {name:'Ada', visits:2, 'data-id':123}
 ```
 

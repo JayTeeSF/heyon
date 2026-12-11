@@ -11,7 +11,7 @@ This tutorial uses complete programs. Every name shown below is defined, and eve
 
 ## A worker pool with an actor collector
 
-```hey
+```jayotee
 import 'std:Workers'
 
 worker Square(message)
@@ -100,7 +100,7 @@ Use a bare pool when the caller already owns result routing. Use a Job when the 
 
 For a Job whose name and policy are fixed by the application, use the thin declaration form:
 
-```hey
+```jayotee
 worker Double(message)
   return message * 2
 end
@@ -123,7 +123,7 @@ end
 
 ## A named Job with a result
 
-```hey
+```jayotee
 worker Double(message)
   return message * 2
 end
@@ -188,7 +188,7 @@ The `1000` timeout bounds the caller's wait. It does not currently kill a native
 
 Use the complete adaptive option trio instead of `count:` when a Job should respond to queue pressure:
 
-```hey
+```jayotee
 let Previews = Jobs.define(
   'Previews',
   RenderPreview,
@@ -207,7 +207,7 @@ When the queue drains and all turns remain idle, the pool retires workers gradua
 
 ## Retries and explicit failure acknowledgements
 
-```hey
+```jayotee
 import 'std:Result'
 
 worker ImportRecord(message)
@@ -248,7 +248,7 @@ After the final failed attempt, the runtime stores a bounded dead-letter entry c
 
 ## Cancellation and dead letters
 
-```hey
+```jayotee
 let receipt = Imports.enqueue({valid: false, value: 21})
 let cancellation = Jobs.cancel(Imports, receipt)
 
@@ -272,7 +272,7 @@ end
 
 ## Idempotent enqueue
 
-```hey
+```jayotee
 let first = Imports.enqueue({
   idempotency_key: 'customer-42-import',
   value: 21
@@ -292,7 +292,7 @@ Idempotency is essential for durable at-least-once replay: a process may crash a
 
 ## Durable replay
 
-```hey
+```jayotee
 worker DoubleRecord(message)
   return message.value * 2
 end
@@ -346,7 +346,7 @@ Job status adds:
 
 Reliability and scaling tests should not sleep merely to age retry, queue, or idle deadlines. The Jobs test clock controls retry deadlines and adaptive scaling decisions:
 
-```hey
+```jayotee
 let started_at = Jobs.test_clock_set(0)
 let advanced_to = Jobs.test_clock_advance(100)
 ```

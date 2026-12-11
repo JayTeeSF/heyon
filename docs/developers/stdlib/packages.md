@@ -1,22 +1,22 @@
 # Packages tutorial (`stdlib:Packages`)
 
 `stdlib:Packages` provides package data contracts and reusable package helpers.
-The `hey package` command owns project graph orchestration. Generic schema,
+The `jayotee package` command owns project graph orchestration. Generic schema,
 canonical JSON, hashing, HTTP/TLS, archive, filesystem, and process facilities
 remain in their owning modules.
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 ```
 
 ## Project consumer commands
 
 ```sh
-hey package ensure --project . --update-lock
-hey package ensure --project . --locked
-hey package verify --project .
-hey package audit --project .
-hey package commands --project .
+jayotee package ensure --project . --update-lock
+jayotee package ensure --project . --locked
+jayotee package verify --project .
+jayotee package audit --project .
+jayotee package commands --project .
 ```
 
 - `--update-lock` resolves the complete graph and atomically publishes the new
@@ -32,7 +32,7 @@ hey package commands --project .
 
 ## Describe package data
 
-```hey
+```jayotee
 let manifest = Packages.manifest('hello_package', '0.1.0', ['main'])
 says manifest.name
 says manifest.version
@@ -40,7 +40,7 @@ says manifest.version
 
 ## Check the integrity layers
 
-```hey
+```jayotee
 let roles = Packages.checksum_roles()
 says roles.archive_sha256
 says roles.manifest_sha256
@@ -59,7 +59,7 @@ command maps, dependencies, direct/transitive status, and graph counts.
 
 `stdlib:Packages` exposes reusable schemas backed by `stdlib:Schema`:
 
-```hey
+```jayotee
 let registry_result = Packages.validate_registry_index(registry_json)
 let project_result = Packages.validate_project_manifest(project_json)
 
@@ -74,7 +74,7 @@ registry-neutral v1 data shape.
 
 ## Inspect core ownership
 
-```hey
+```jayotee
 let plan = Packages.manager_rehome_plan()
 says plan.current_language
 says plan.python_removed
@@ -92,10 +92,10 @@ Package authoring and diagnostic workflows may still use the lower-level generic
 commands:
 
 ```sh
-hey package verify PATH
-hey package pack PATH --out DIR
-hey package install --release FILE --archive FILE --root DIR --lock FILE
-hey package verify-install INSTALLED_PACKAGE_DIR
+jayotee package verify PATH
+jayotee package pack PATH --out DIR
+jayotee package install --release FILE --archive FILE --root DIR --lock FILE
+jayotee package verify-install INSTALLED_PACKAGE_DIR
 ```
 
 Project applications should prefer `ensure`, `verify`, and `audit` so the whole
@@ -103,11 +103,11 @@ graph is transactional.
 
 ## Cache and Git
 
-Keep `hey-package.json` and `hey.lock.json`. Ignore generated installs:
+Keep `jyt-package.json` and `jyt.lock.json`. Ignore generated installs:
 
 ```gitignore
-.hey/
-**/.hey/
+.jyt/
+**/.jyt/
 ```
 
 A deliberately vendored immutable payload belongs under a separately documented

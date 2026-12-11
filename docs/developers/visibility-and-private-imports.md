@@ -4,7 +4,7 @@ Jayotee separates declaration visibility, module exposure, and importer selectio
 
 ## Private declarations
 
-```hey
+```jayotee
 module Tokens
   fn tokenize(source)
     return scan(source)
@@ -22,9 +22,9 @@ end
 
 ## Imports are not re-exports
 
-```hey
+```jayotee
 module Reports
-  import './tokens.hey'
+  import './tokens.jyt'
 
   fn build(source)
     return Tokens.tokenize(source)
@@ -38,7 +38,7 @@ A caller importing `Reports` receives `Reports.build`, not `Tokens`. There is no
 
 ## Explicit facade re-export
 
-```hey
+```jayotee
 module TextPrelude
   import 'stdlib:Text' exposing: [trim, split]
   import 'stdlib:Json' exposing: [parse, generate as stringify]
@@ -51,8 +51,8 @@ A facade's surface is still explicit and reflection-visible. Private helpers and
 
 ## Importer-side control
 
-```hey
-import './reports.hey' exposing: [build]
+```jayotee
+import './reports.jyt' exposing: [build]
 import 'stdlib:Json' exposing: [generate as stringify]
 import 'stdlib:BuiltIns' conceals: [format]
 ```

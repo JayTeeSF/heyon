@@ -9,7 +9,7 @@ belong. It is deliberately conservative about language-core changes.
 language core      only semantics that libraries and host tooling cannot express
 runtime plumbing   target-neutral ABI, lifecycle, scheduling, and opaque handles
 stdlib             stable application-neutral workflows with multiple consumers
-Hey CLI porcelain  build, sign, install, launch, inspect, and receipt workflows
+Jayotee CLI porcelain  build, sign, install, launch, inspect, and receipt workflows
 third-party package reusable platform or UI behavior with an independent cadence
 application        product UI, schema, credentials, policy, store metadata, releases
 ```
@@ -80,11 +80,11 @@ contract. Until then, lifecycle and UI remain package APIs.
 The language repository may provide small target-neutral developer workflows:
 
 ```text
-hey mobile TARGET doctor
-hey mobile TARGET sdk
-hey mobile TARGET native-app
-hey mobile TARGET device-app
-hey mobile TARGET archive
+jayotee mobile TARGET doctor
+jayotee mobile TARGET sdk
+jayotee mobile TARGET native-app
+jayotee mobile TARGET device-app
+jayotee mobile TARGET archive
 ```
 
 These commands may discover SDKs, select sysroots, invoke the ordinary compiler,
@@ -100,7 +100,7 @@ copying, signing inspection, and device-tool invocation stay hidden below
 
 The preferred extraction order is package-first:
 
-### `hey_mobile`
+### `jyt_mobile`
 
 A target-neutral package candidate for:
 
@@ -114,7 +114,7 @@ A target-neutral package candidate for:
 It should be ordinary Jayotee wherever possible and use actors/Jobs rather than
 inventing another event/channel model.
 
-### `hey_ios`
+### `jyt_ios`
 
 An independently versioned native package candidate for:
 
@@ -127,7 +127,7 @@ An independently versioned native package candidate for:
 It may use Objective-C/Swift behind the native package ABI. It must expose
 opaque capabilities and ordinary Jayotee values, not Apple objects or pointers.
 
-### `hey_android`
+### `jyt_android`
 
 An independently versioned native package candidate for:
 
@@ -195,9 +195,9 @@ Move a capability inward only with executable evidence:
 |---|---|---|
 | iOS/Android object emission, target ABI, native callbacks | compiler/runtime plumbing | keep in Jayotee |
 | SDK discovery, sysroot selection, sign/install/launch receipts | Jayotee CLI porcelain | keep small and target-neutral |
-| native screen/navigation manifest | current iOS host implementation | extract toward `hey_mobile` + platform packages |
-| UIKit/CryptoKit/Keychain/biometrics | application/native host today | extract toward `hey_ios` |
-| Android Activity/JNI/Keystore/biometrics | direct ordinary-Jayotee JNI app plus host Activity | extract lifecycle/security toward `hey_android`; keep object/callback plumbing in Jayotee |
+| native screen/navigation manifest | current iOS host implementation | extract toward `jyt_mobile` + platform packages |
+| UIKit/CryptoKit/Keychain/biometrics | application/native host today | extract toward `jyt_ios` |
+| Android Activity/JNI/Keystore/biometrics | direct ordinary-Jayotee JNI app plus host Activity | extract lifecycle/security toward `jyt_android`; keep object/callback plumbing in Jayotee |
 | crypto, TLS, HTTP, Jobs, streams, sync metadata | stdlib/runtime | reuse; do not duplicate in mobile packages |
 | VSS protocol conflict selection | `sync_protocol` package | keep independent |
 | product vault UI, account policy, recovery, store metadata | VSS app/server | never move into Jayotee core |
@@ -217,7 +217,7 @@ Move a capability inward only with executable evidence:
 1. Keep the retired non-native mobile surface deleted.
 2. Run the generated Android view-stack project through NDK/Gradle and retain a target receipt.
 3. Prove equivalent iOS and Android lifecycle/callback/main-thread needs.
-4. Extract `hey_mobile`, `hey_ios`, and `hey_android` package candidates with
+4. Extract `jyt_mobile`, `jyt_ios`, and `jyt_android` package candidates with
    their own source-ZIP, tests, docs, and release cadence.
 5. Add only package-neutral compiler/runtime fixtures to Jayotee.
 6. Consider stdlib promotion after multiple applications use the package APIs.

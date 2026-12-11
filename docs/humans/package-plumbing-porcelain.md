@@ -10,27 +10,27 @@ installation under project-local wrapper scripts.
 
 ```sh
 # Resolve the complete declared graph and publish a new lock atomically.
-./bin/hey package ensure --project . --update-lock
+./bin/jayotee package ensure --project . --update-lock
 
 # Restore exactly from the existing lock. Do not consult registry metadata or
 # change lock bytes.
-./bin/hey package ensure --project . --locked
+./bin/jayotee package ensure --project . --locked
 
 # Offline: verify project identity, graph closure, installation shape, metadata,
 # and every installed file byte.
-./bin/hey package verify --project .
+./bin/jayotee package verify --project .
 
 # Online/local source audit: verify the installed tree, then recheck registry,
 # release metadata, archive, manifest, content, and same-version immutability.
-./bin/hey package audit --project .
+./bin/jayotee package audit --project .
 ```
 
 Package-provided commands are also lock-bound:
 
 ```sh
-./bin/hey package commands --project .
-./bin/hey package command-path COMMAND --project .
-./bin/hey COMMAND [args...]
+./bin/jayotee package commands --project .
+./bin/jayotee package command-path COMMAND --project .
+./bin/jayotee COMMAND [args...]
 ```
 
 Top-level dispatch searches from the current directory to the project root,
@@ -49,7 +49,7 @@ manifest.
 | Verify release/archive/manifest/content/file hashes | Jayotee core |
 | Reject same-version content replacement | Jayotee core |
 | Safe atomic whole-graph installation | Jayotee core |
-| Generate/update `hey.lock.json` | Jayotee core |
+| Generate/update `jyt.lock.json` | Jayotee core |
 | Restore exactly from lock | Jayotee core |
 | Verify complete installed tree | Jayotee core and `heyc` import boundary |
 | Audit registry/release/archive identity | Jayotee core |
@@ -68,18 +68,18 @@ manifests, modules, declared files, immutable release payloads, and imports.
 
 ## Registry index v1
 
-A project may declare a registry source in `hey-package.json` or pass
+A project may declare a registry source in `jyt-package.json` or pass
 `--registry INDEX`. The index is data, not executable policy:
 
 ```json
 {
   "registry_version": 1,
   "packages": {
-    "hey_example": {
+    "jyt_example": {
       "1.2.3": {
-        "release": "hey_example/1.2.3/hey_example-1.2.3.release.json",
+        "release": "jyt_example/1.2.3/jyt_example-1.2.3.release.json",
         "release_sha256": "...",
-        "archive": "hey_example/1.2.3/hey_example-1.2.3.zip",
+        "archive": "jyt_example/1.2.3/jyt_example-1.2.3.zip",
         "archive_sha256": "...",
         "manifest_sha256": "...",
         "content_sha256": "..."
@@ -98,7 +98,7 @@ partial package tree.
 
 ## Lock v2
 
-`hey.lock.json` binds:
+`jyt.lock.json` binds:
 
 - project name/version identity;
 - exact root dependency declarations;
@@ -151,7 +151,7 @@ matrix JSON remain general facilities with independent contracts.
 
 ## Authoring and publication boundary
 
-`hey package init` may create a generic package repository. The independently
+`jayotee package init` may create a generic package repository. The independently
 versioned `hey_packager` owns required public documentation, source handoffs,
 release ZIP/JSON generation, website layout, Git commit/tag behavior, credentials,
 and publication. The language repository must not encode a particular hosting

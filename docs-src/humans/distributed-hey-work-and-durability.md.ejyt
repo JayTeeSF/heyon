@@ -4,7 +4,7 @@
 
 Design recommendation, 2026-09-05. This document adds a contract and implementation
 sequence; it does **not** announce a distributed Jobs implementation. The article
-[How to run Distributed <%= lang_name %>](https://hey-lang.org/docs/distributed-hey.html)
+[How to run Distributed <%= lang_name %>](https://<%= lang_domain %>/docs/distributed-hey.html)
 is the motivating design: ordinary immutable jobs, more workers, and visible
 failure handling. Its `Jobs.cluster`/`Jobs.map` example remains proposed syntax.
 
@@ -15,7 +15,7 @@ replication policies in independently versioned packages. Offer durable jobs by
 composing the two through a narrow provider contract, without introducing a
 compiler primitive or a compulsory journal into every distributed program.
 
-`hey_durable_log` should be the first durability provider, not copied into stdlib.
+`<%= lang_pkg_prefix %>durable_log` should be the first durability provider, not copied into stdlib.
 It already implements the difficult storage boundary, has its own native build,
 format version, recovery and failure gates, and its replication adapter already
 uses Distributed <%= lang_name %>. Making stdlib depend on that package would reverse that
@@ -62,7 +62,7 @@ is acknowledged as a durable result.
 
 ## Current evidence and limits
 
-Source inspected: <%= lang_name %> `a3fcde527`; `hey_durable_log`
+Source inspected: <%= lang_name %> `a3fcde527`; `<%= lang_pkg_prefix %>durable_log`
 `f934d2da13d66d9d51cabd7d6490df254546e808`; article checkout `649101c9`.
 The article was read from `docs/humans/distributed-hey-work-and-durability.md`
 in that local checkout. This is source inspection, not a new execution of the
@@ -80,10 +80,10 @@ package's cluster gates or a verification of the deployed article.
 - [`Jobs.hey`](../../stdlib/Jobs.hey) wraps runtime-owned local Jobs. There is no
   implemented `Jobs.cluster` in that module. Local Jobs features alone do not
   establish remote placement or durable distributed recovery.
-- The package's `main.hey`/README define local durable append and replay.
-  `cluster.hey` returns `quorum_durable` only after the declared majority confirms;
+- The package's `main<%= lang_ext %>`/README define local durable append and replay.
+  `cluster<%= lang_ext %>` returns `quorum_durable` only after the declared majority confirms;
   a quorum error may still leave a local durable append. It is **not** evidence
-  that no record exists. `cluster_remote.hey` currently opens a connection per
+  that no record exists. `cluster_remote<%= lang_ext %>` currently opens a connection per
   record. The README reports real three-process replication, leader fencing,
   divergent-tail repair, and live REJECT partition tests; these supersede the
   older roadmap note that live partition acceptance was still open.
@@ -151,7 +151,7 @@ fencing and retention constraints. Stdlib consumes those facts; it must not
 reimplement election, quorum arithmetic or storage repair. Provider failure must
 never silently downgrade a quorum request to local or volatile acceptance.
 
-`hey_durable_log` supplies storage and replication pieces, but its raw append
+`<%= lang_pkg_prefix %>durable_log` supplies storage and replication pieces, but its raw append
 API is not yet the entire job-state contract. A job adapter must prove which
 records are authoritative after a failed quorum append and a leadership change.
 Dispatching every locally replayable record would incorrectly elevate a local
@@ -202,7 +202,7 @@ effect but before saving its result; a durable queue alone cannot close that gap
 
 The next code slice should be **one durable job partition, two workers, one
 idempotent handler**, with a provider adapter and no automatic discovery. First
-pin the replay/authority boundary above with `hey_durable_log`. Then implement
+pin the replay/authority boundary above with `<%= lang_pkg_prefix %>durable_log`. Then implement
 the ordinary-<%= lang_name %> reducer and drive its actual append/dispatch/replay consumer
 through crash injection. Keep transport peer ownership outside the reducer.
 Do not launch a separate distributed Jobs framework that bypasses ordinary Jobs.

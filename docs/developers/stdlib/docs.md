@@ -1,13 +1,13 @@
 # Documentation publishing
 
-`stdlib:Docs` renders the maintained Markdown catalog, and `hey docs publish` publishes the curated public site.
+`stdlib:Docs` renders the maintained Markdown catalog, and `jayotee docs publish` publishes the curated public site.
 
 ## Publish the public site
 
 From the Jayotee source checkout:
 
 ```sh
-./bin/hey docs publish
+./bin/jayotee docs publish
 ```
 
 The default destination is:
@@ -19,7 +19,7 @@ ${HEY_DOCS_OUT:-$HOME/hey_docs}
 Choose another output for review:
 
 ```sh
-./bin/hey docs publish \
+./bin/jayotee docs publish \
   --out build/hey-docs-preview \
   --theme reference \
   --layout sidebar \
@@ -30,7 +30,7 @@ The command renders into a sibling staging directory, validates the complete cat
 
 ## Public catalog
 
-`docs/public-docs.tsv` is the publication authority. It records audience, navigation section, source path, and public label. Agent handoffs, campaign logs, release archaeology, and volatile platform-promotion pages remain in the repository but are not part of `hey-lang.org/docs`.
+`docs/public-docs.tsv` is the publication authority. It records audience, navigation section, source path, and public label. Agent handoffs, campaign logs, release archaeology, and volatile platform-promotion pages remain in the repository but are not part of `jayotee.org/docs`.
 
 `docs/publication-status.tsv` owns the optional site-wide implementation notice. Language pages describe the settled frontend contract; publication status reports availability without rewriting those pages.
 
@@ -39,10 +39,10 @@ The command renders into a sibling staging directory, validates the complete cat
 Maintainers may render another audience locally:
 
 ```sh
-./bin/hey doc-site --source . --out build/developer-docs --kind developers
-./bin/hey doc-site --source . --out build/human-docs --kind humans
-./bin/hey doc-site --source . --out build/agent-docs --kind agents
-./bin/hey doc-site --source . --out build/all-docs --kind all
+./bin/jayotee doc-site --source . --out build/developer-docs --kind developers
+./bin/jayotee doc-site --source . --out build/human-docs --kind humans
+./bin/jayotee doc-site --source . --out build/agent-docs --kind agents
+./bin/jayotee doc-site --source . --out build/all-docs --kind all
 ```
 
 `public` is the only kind intended for the website. The other kinds are review/debug views and do not replace the curated publication command.
@@ -59,7 +59,7 @@ Markdown as `Markdown.to_html`. The site adds:
 
 ## Programmatic use
 
-```hey
+```jayotee
 import 'stdlib:Docs'
 
 says Docs.kinds()
@@ -73,7 +73,7 @@ Use the command for publication so validation and atomic replacement cannot be s
 
 `stdlib:Markdown` works on Markdown text and Markdown files without the documentation site around them.
 
-```hey
+```jayotee
 import 'stdlib:Markdown'
 
 write 'GETTING_STARTED.html', Markdown.to_html(read('GETTING_STARTED.md')), 'w'
@@ -147,7 +147,7 @@ Not supported: strikethrough, task-list checkboxes, bare-URL autolinks, footnote
 | `link` | a callable given the destination of every inline and reference link, with backslash escapes resolved; it answers the href to write, or `nil` to write the link's text without a link. Images, autolinks and raw HTML are not given to it. |
 | `heading_ids` | `true` gives every heading `id="SLUG"`: the heading's source text with ASCII letters lower-cased, digits kept, each run of other bytes written as one `-`, and no `-` at either end. `# Hello, World!` gets `id="hello-world"`. Two headings with the same text get the same id. |
 
-```hey
+```jayotee
 import 'stdlib:Markdown'
 import 'stdlib:Text'
 

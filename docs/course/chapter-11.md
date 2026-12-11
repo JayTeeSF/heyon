@@ -40,7 +40,7 @@ compile itself must decide who else gets that power; Jayotee's answer is
 Jayotee's test format is the **spec** — a file that states an expectation
 and contains the program that must meet it:
 
-```hey
+```jayotee
 spec 'doubling works'
   expect stdout "42\n"
 end

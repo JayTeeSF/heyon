@@ -7,7 +7,7 @@ Jayotee provides concise raw and interpolating forms for both short and long tex
 Single quotes are raw: `#{...}` and backslashes stay literal except for `\'`
 and `\\`. Double quotes support escapes and interpolation.
 
-```hey
+```jayotee
 let name = 'Ada'
 says 'raw #{name} and "quotes"'
 says "Hello #{name}\n"
@@ -18,7 +18,7 @@ says "Hello #{name}\n"
 Use `%q` when a raw one-line string contains both quote styles. Use `%qq` or
 `%Q` when interpolation is wanted. Paired delimiters nest.
 
-```hey
+```jayotee
 let name = 'Ada'
 says %q(raw 'single' and "double" quotes; #{name} stays text)
 says %qq(Hello #{name}; both 'single' and "double" quotes are easy)
@@ -34,7 +34,7 @@ Interpolation accepts ordinary expressions, including indexed values, function
 calls, and nested object literals. Quote normalization inside `#{...}` follows
 the same rules as surrounding Jayotee source.
 
-```hey
+```jayotee
 import 'stdlib:Text'
 
 let profile = {name: 'Ada'}
@@ -48,7 +48,7 @@ Use `<<TAG` for indentation-preserving interpolated text and `<<~TAG` for a
 squiggly heredoc that removes common leading indentation. Quote the tag with
 single quotes to keep `#{...}` raw; a double-quoted tag remains interpolating.
 
-```hey
+```jayotee
 let name = 'Ada'
 print <<~HTML
   <h1>Hello #{name}</h1>
@@ -79,10 +79,10 @@ heredoc when the multi-line content is the text itself.
 Triple double quotes remain useful for compact inline multiline values with
 interpolation. Triple single quotes are raw.
 
-```hey
+```jayotee
 let name = 'Ada'
 let page = """<h1>Hello #{name}</h1>
-<p>Welcome to Hey.</p>
+<p>Welcome to Jayotee.</p>
 """
 
 let template = '''Hello #{name}

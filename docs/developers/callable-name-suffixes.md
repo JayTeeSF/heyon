@@ -2,7 +2,7 @@
 
 Jayotee function and actor names may end in `?` or `!`:
 
-```hey
+```jayotee
 fn ready?(value)
   return value == 'ready'
 end

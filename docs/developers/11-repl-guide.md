@@ -1,31 +1,31 @@
-# Jayotee REPL guide (`hey` / `hey -i`)
+# Jayotee REPL guide (`jayotee` / `jayotee -i`)
 
-Interactive `hey` (`tools/hey_repl.hey`) is Jayotee's compiled interactive shell. There is no C syntax-tree interpreter: every accepted prompt entry compiles through the exact same eight-stage `HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm` pipeline as `hey build`, loads as a session library via `Native.open`, and executes inside an isolated `Jobs` worker so runtime errors don't crash the prompt.
+Interactive `jayotee` (`tools/hey_repl.hey`) is Jayotee's compiled interactive shell. There is no C syntax-tree interpreter: every accepted prompt entry compiles through the exact same eight-stage `HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm` pipeline as `jayotee build`, loads as a session library via `Native.open`, and executes inside an isolated `Jobs` worker so runtime errors don't crash the prompt.
 
 Start interactive Jayotee with no arguments or with `-i` / `--interactive`:
 
 ```sh
-./bin/hey
-./bin/hey -i
-./bin/hey --interactive
+./bin/jayotee
+./bin/jayotee -i
+./bin/jayotee --interactive
 ```
 
-Run a `.hey` file first and remain in an interactive session with all of its functions, modules, actors, workers, jobs, imports, and top-level `let` bindings available:
+Run a `.jyt` file first and remain in an interactive session with all of its functions, modules, actors, workers, jobs, imports, and top-level `let` bindings available:
 
 ```sh
-./bin/hey -i example.hey
-./bin/hey --interactive example.hey arg1 arg2
+./bin/jayotee -i example.jyt
+./bin/jayotee --interactive example.jyt arg1 arg2
 ```
 
-(`hey repl` exits with status `2` and reminds you to run `hey` or `hey -i`.)
+(`jayotee repl` exits with status `2` and reminds you to run `jayotee` or `jayotee -i`.)
 
 ## Persistent session generations
 
 Each accepted prompt entry compiles a new session generation. Existing `let` bindings stay immutable; redefining a function or binding in a later prompt shadows the earlier generation cleanly and reports the updated signature.
 
-Interactive `hey` reads multi-line blocks until `end` and continues while `(`, `[`, or `{` remains open:
+Interactive `jayotee` reads multi-line blocks until `end` and continues while `(`, `[`, or `{` remains open:
 
-```hey
+```jayotee
 fn greet(name)
   return 'Hello, ' + name
 end
@@ -33,7 +33,7 @@ end
 says greet('Ada')
 ```
 
-```hey
+```jayotee
 module Greetings
   fn greet(name)
     return 'Hello, ' + name
@@ -45,27 +45,27 @@ end
 
 ## Imports
 
-Imports follow the exact lexical module rules of `.hey` files. Public standard library namespaces such as `Text`, `Bytes`, `Collections`, and `Map` are in scope out of the box, and `exposing:` brings selected functions into bare or receiver scope:
+Imports follow the exact lexical module rules of `.jyt` files. Public standard library namespaces such as `Text`, `Bytes`, `Collections`, and `Map` are in scope out of the box, and `exposing:` brings selected functions into bare or receiver scope:
 
-```hey
+```jayotee
 import 'stdlib:Text' exposing: [trim]
 says trim('  Ada  ')
 ```
 
 ## Running inline code or files outside a session
 
-When you don't need an interactive session, run inline expressions or source files through `hey`:
+When you don't need an interactive session, run inline expressions or source files through `jayotee`:
 
 ```sh
-./bin/hey -e "says 40 + 2"
-./bin/hey path/to/program.hey arg1 arg2
+./bin/jayotee -e "says 40 + 2"
+./bin/jayotee path/to/program.jyt arg1 arg2
 ```
 
-For timing measurements, always use `hey build` (or a warm `hey FILE.hey` run) rather than timing prompt entries inside interactive `hey`.
+For timing measurements, always use `jayotee build` (or a warm `jayotee FILE.jyt` run) rather than timing prompt entries inside interactive `jayotee`.
 
 ## History, reflection, and restricted evaluation
 
-Interactive terminals persist history and support standard cursor movement plus Vim-style normal mode, while piped stdin transcripts run deterministically. Callables defined interactively retain normalized source and `<repl>` locations, and `stdlib:Eval` compiles restricted expressions inside an active session (`Eval.available?()` is `true` inside interactive `hey` and `false` in standalone binaries).
+Interactive terminals persist history and support standard cursor movement plus Vim-style normal mode, while piped stdin transcripts run deterministically. Callables defined interactively retain normalized source and `<repl>` locations, and `stdlib:Eval` compiles restricted expressions inside an active session (`Eval.available?()` is `true` inside interactive `jayotee` and `false` in standalone binaries).
 
 ## Verification
 

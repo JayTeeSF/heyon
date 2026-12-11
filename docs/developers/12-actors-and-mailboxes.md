@@ -4,7 +4,7 @@ Actors own identity and private mutable state. Each actor processes one mailbox 
 
 ## Define state and handle messages
 
-```hey
+```jayotee
 actor Counter(reply_to)
   state count = 0
 
@@ -19,7 +19,7 @@ Actor parameters are immutable inputs. `state` persists between mailbox turns. `
 
 ## Spawn, send, join, and stop
 
-```hey
+```jayotee
 actor Printer
   receive value
     says value
@@ -37,7 +37,7 @@ Messages own the values transported through the mailbox. No raw pointer, borrowe
 
 ## Multiple messages
 
-```hey
+```jayotee
 actor Accumulator(reply_to)
   state total = 0
 
@@ -64,7 +64,7 @@ Mailbox order is FIFO for messages delivered to one actor. Cross-actor completio
 
 Keep pure calculations in ordinary functions and use actor state only for identity-bearing coordination:
 
-```hey
+```jayotee
 fn next_balance(balance, amount)
   return balance + amount
 end
@@ -101,7 +101,7 @@ Jayotee fails fast, the Erlang way: a runtime error (or `fail`) inside an actor 
 - A **linked** actor ends with reason `linked_exit`.
 - A **supervisor** is told at once and restarts the child from its start arguments. More than `max` restarts within 5 seconds ends the supervisor itself with `error: supervisor restart limit reached`, so its own monitors, links, and supervisor see the failure move up a level.
 
-```hey
+```jayotee
 actor Parser
   receive text
     says Int(text)             # 'ab' ends this actor, nothing else

@@ -5,7 +5,7 @@ Jayotee publishes the Tour of Jayotee as a static HTML/CSS/JavaScript applicatio
 ## Publish with the documentation site
 
 ```sh
-./bin/hey docs publish
+./bin/jayotee docs publish
 ```
 
 The command writes the interactive site under:
@@ -14,7 +14,7 @@ The command writes the interactive site under:
 ${HEY_DOCS_OUT:-$HOME/hey_docs}/learn/
 ```
 
-The generated pages use relative asset paths and remain valid below `https://hey-lang.org/docs/`.
+The generated pages use relative asset paths and remain valid below `https://jayotee.org/docs/`.
 
 ## Run without a server
 
@@ -27,14 +27,14 @@ Open the generated `learn/index.html`, or publish the documentation tree normall
 - `learn/catalog.json`;
 - the service worker and web manifest.
 
-There is no `/api/run` endpoint and no `./bin/hey learn serve` command.
+There is no `/api/run` endpoint and no `./bin/jayotee learn serve` command.
 
 ## Browser backend
 
 The browser backend is a constrained Jayotee-to-JavaScript transpiler and runtime. Execution occurs in a Web Worker:
 
 ```text
-Hey editor source
+Jayotee editor source
   -> browser-safe parser/transpiler
   -> generated JavaScript
   -> isolated Web Worker runtime
@@ -56,7 +56,7 @@ This is deliberately not the native compiler pretending to be available on a sta
 
 ## Inspect generated Tour assets
 
-`./bin/hey learn verify` compiles and checks the eight canonical Tour lessons against the browser Web Worker runtime (`learning/portal/assets/hey-browser.js`), ensuring stdout parity with native `./bin/hey` execution.
+`./bin/jayotee learn verify` compiles and checks the eight canonical Tour lessons against the browser Web Worker runtime (`learning/portal/assets/hey-browser.js`), ensuring stdout parity with native `./bin/jayotee` execution.
 
 ## Safety boundary
 
@@ -67,15 +67,15 @@ This protects the page from accidental infinite work. It is not a claim that arb
 ## Verification
 
 ```sh
-./bin/hey learn verify
+./bin/jayotee learn verify
 node test/browser_learning_runtime_test.js .
 
 test/regression_learning_portal_product_lane.sh
 test/regression_learning_portal.sh
 
-./bin/hey test specs/language/1020_browser_playground_profile.hey
-./bin/hey test specs/language/1021_integrated_learning_portal.hey
-./bin/hey test specs/compiler/997_browser_learning_portal_product_contract.hey
+./bin/jayotee test specs/language/1020_browser_playground_profile.hey
+./bin/jayotee test specs/language/1021_integrated_learning_portal.hey
+./bin/jayotee test specs/compiler/997_browser_learning_portal_product_contract.hey
 ```
 
 The runtime test executes all eight canonical Tour source files and compares exact stdout with the native Tour receipts. The documentation regression generates a complete static site and rejects server endpoints, absolute asset paths, or omitted browser assets.

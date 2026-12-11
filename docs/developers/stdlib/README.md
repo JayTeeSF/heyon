@@ -1,8 +1,8 @@
 # Jayotee standard library
 
-Jayotee's standard library (`stdlib/*.hey`) is written in pure Jayotee and compiled straight through `MIR-SSA -> LLVM SSA` over the cached ThinLTO Operating System Platform Abstraction Layer (`PAL`, `pal.bc`). Bare imports introduce a module namespace; public stdlib modules are also reachable by qualified name out of the box:
+Jayotee's standard library (`stdlib/*.jyt`) is written in pure Jayotee and compiled straight through `MIR-SSA -> LLVM SSA` over the cached ThinLTO Operating System Platform Abstraction Layer (`PAL`, `pal.bc`). Bare imports introduce a module namespace; public stdlib modules are also reachable by qualified name out of the box:
 
-```hey
+```jayotee
 import 'stdlib:Json'
 import 'stdlib:Web'
 
@@ -33,6 +33,6 @@ Pure-Jayotee compression and archive modules (`stdlib:Deflate`, `Zlib`, `Gzip`, 
 - Bare imports never inject unqualified names or receiver methods into lexical scope.
 - APIs return immutable values or opaque capabilities with explicit lifecycle operations.
 - Fallible I/O and parsing boundaries use `stdlib:Result`.
-- `stdlib/*.hey` owns codecs, data formats, protocols, and policy; the C OS `PAL` owns only kernel syscalls, actor scheduling, and slab/region memory.
+- `stdlib/*.jyt` owns codecs, data formats, protocols, and policy; the C OS `PAL` owns only kernel syscalls, actor scheduling, and slab/region memory.
 
-Query individual signatures from the terminal with `./bin/hey doc SYMBOL`.
+Query individual signatures from the terminal with `./bin/jayotee doc SYMBOL`.

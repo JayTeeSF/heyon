@@ -18,7 +18,7 @@ Each larger example starts with a small contract block before the code:
 - **Important calls** lists the main stdlib calls and what shape they return.
 - **Expected output** shows what you should see.
 
-Inspect signatures for cataloged symbols from the terminal with `./bin/hey doc SYMBOL`.
+Inspect signatures for cataloged symbols from the terminal with `./bin/jayotee doc SYMBOL`.
 
 Before choosing names, read [Jayotee reserved words and backend-safe names](reserved-words.md). Jayotee syntax words and backend-only C11 keywords are deliberately different categories.
 
@@ -26,43 +26,43 @@ Before choosing names, read [Jayotee reserved words and backend-safe names](rese
 
 **What it does:** prints one line and also acts as its own test.
 
-Create `hello.hey`:
+Create `hello.jyt`:
 
-```hey
+```jayotee
 spec 'hello'
-  expect stdout "Hello, Hey!\n"
+  expect stdout "Hello, Jayotee!\n"
 end
 
 program
-  says 'Hello, Hey!'
+  says 'Hello, Jayotee!'
 end
 ```
 
 Run it:
 
 ```sh
-./bin/hey hello.hey
-./bin/hey test hello.hey
+./bin/jayotee hello.jyt
+./bin/jayotee test hello.jyt
 ```
 
 Expected output:
 
 ```text
-Hello, Hey!
+Hello, Jayotee!
 ```
 
 `program` is the entry point. `spec` is an executable contract for the file.
 
 ## A tiny web app over a real socket
 
-Create `hello_web.hey`:
+Create `hello_web.jyt`:
 
-```hey
+```jayotee
 import 'stdlib:Web'
 
 module GreetingController
   fn show(request)
-    return Web.json({message: 'Hello from Hey!', path: request.path})
+    return Web.json({message: 'Hello from Jayotee!', path: request.path})
   end
 end
 
@@ -82,7 +82,7 @@ end
 Start it in one terminal:
 
 ```sh
-./bin/hey hello_web.hey
+./bin/jayotee hello_web.jyt
 ```
 
 Call the live TCP server from another terminal:
@@ -94,7 +94,7 @@ curl http://127.0.0.1:3072/
 Expected response:
 
 ```json
-{"message":"Hello from Hey!","path":"/"}
+{"message":"Hello from Jayotee!","path":"/"}
 ```
 
 The `Web.serve(...)` call spans several lines because a statement continues while a `(`, `[`, or `{` opened in it is still unclosed. No continuation characters are needed; forgetting the closer is a precise error such as `unterminated '(' opened on line N`.
@@ -107,7 +107,7 @@ See the [web stdlib guide](stdlib/web.md) for the maintained foundation. Higher-
 
 Use single quotes for ordinary strings. Use double quotes when you need interpolation or escape sequences.
 
-```hey
+```jayotee
 program
   let name = 'Ada'
   says 'plain text'
@@ -134,7 +134,7 @@ hello Ada
 | `value.to_s` (or `to_s(value)`) | converts to a string |
 | `string * count` | repeats a string: `'ab' * 3` is `'ababab'` |
 
-```hey
+```jayotee
 program
   let port = '8080'.to_i
   says port + 1
@@ -165,7 +165,7 @@ Conversions are how Jayotee code controls a value's type: there are no type anno
 | `nil` | empty/no-value sentinel |
 | `==` | equality comparison |
 
-```hey
+```jayotee
 program
   let name = 'Ada'
   let answer = 40 + 2
@@ -206,7 +206,7 @@ Jayotee arrays and maps are immutable values. Updating a collection returns a ne
 | `obj.field` | reads a field from a map |
 | `value.to_json` | renders a Jayotee value as JSON text |
 
-```hey
+```jayotee
 program
   let names = ['Ada', 'Grace']
   let more = [...names, 'Katherine']
@@ -247,7 +247,7 @@ Jayotee object and array literals are core values. JSON is a codec over those va
 | `Json.encode(value)` | Jayotee value | JSON text |
 | `keys(map)` | map | array of string keys |
 
-```hey
+```jayotee
 import 'stdlib:Json'
 
 program
@@ -282,7 +282,7 @@ deserve attention. These are naming conventions, not hidden behavior; see
 | `return value` | returns immediately |
 | final expression | can be the function result in the supported subset |
 
-```hey
+```jayotee
 fn greet(name)
   return "Hello, #{name}!"
 end
@@ -320,9 +320,9 @@ Current scope rules are intentionally conservative:
 - There is no user-facing global variable scope today. Top-level source should contain imports, modules, actors, functions, specs, and one `program` entry point, not mutable global state.
 - There is no implicit main/root namespace automatically injected into every module. Shared state should be passed as values or returned from functions.
 
-`lib/greeter.hey`:
+`lib/greeter.jyt`:
 
-```hey
+```jayotee
 module Greeter
   fn hello(user)
     return 'Hello, ' + user.name
@@ -330,10 +330,10 @@ module Greeter
 end
 ```
 
-`main.hey`:
+`main.jyt`:
 
-```hey
-import 'lib/greeter.hey'
+```jayotee
+import 'lib/greeter.jyt'
 
 program
   let user = {name: 'Ada'}
@@ -368,7 +368,7 @@ Use `let` for a new binding and `set` to rebind a local name. `if`/`else`, `whil
 | `fail message` | stop with a runtime error |
 | `return value` | exit the current function/program |
 
-```hey
+```jayotee
 program
   let total = 0
 
@@ -421,7 +421,7 @@ Jayotee has small public I/O statements today.
 | `log path, text` | appends text to a log file |
 | `read(path)` | reads a file as text |
 
-```hey
+```jayotee
 program
   says 'line'
   print 'partial'
@@ -459,7 +459,7 @@ Actors own state and communicate with messages.
 | `join pid` | waits for actor termination |
 | `exit` | exits the current actor |
 
-```hey
+```jayotee
 actor counter(label)
   state count = 0
   receive msg
@@ -498,7 +498,7 @@ Actors can be spawned directly or selected through first-class actor-definition 
 
 Use a worker when messages are independent and no persistent state is needed:
 
-```hey
+```jayotee
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -519,7 +519,7 @@ Use a supervisor when one stateful actor needs lifecycle ownership. Use a bare w
 
 ### Supervision
 
-```hey
+```jayotee
 actor Once
   receive message
   says 'handled ' + message
@@ -535,7 +535,7 @@ end
 
 ### Worker-backed Jobs
 
-```hey
+```jayotee
 worker ImportUser(message)
   return {message: message.name + ' imported'}
 end
@@ -575,7 +575,7 @@ Use `fail` for bugs and actor crashes. Use Result values for expected failures.
 | `Result.value_or(value, default)` | unwraps success or returns default |
 | `Result.message(value)` | error message |
 
-```hey
+```jayotee
 import 'stdlib:Result'
 
 program
@@ -608,7 +608,7 @@ missing config
 
 For scripts, use `stdlib:Cli` instead of hand-parsing flags.
 
-```hey
+```jayotee
 import 'stdlib:Cli'
 
 program
@@ -635,7 +635,7 @@ false
 
 When executing tools with user-provided values, prefer argv-shaped process execution over shell-shaped strings.
 
-```hey
+```jayotee
 import 'stdlib:Process'
 import 'stdlib:Text'
 
@@ -657,7 +657,7 @@ hello world
 
 The stdlib contains small batteries for common scripting work. Prefer these helpers over hand-rolled loops in user-facing examples.
 
-```hey
+```jayotee
 import 'stdlib:Collections'
 import 'stdlib:Text'
 import 'stdlib:Debug'
@@ -672,7 +672,7 @@ program
   says names.first(nil)
   says names.includes?('Grace')
   says records.group_by_key('team').to_json
-  says Text.replace('hello world', 'world', 'Hey')
+  says Text.replace('hello world', 'world', 'Jayotee')
   says Text.strip_suffix('Archive.zip', '.zip')
   says Re.matches?('^h.llo$', 'hello')
   says Debug.label('names', names.uniq)
@@ -687,7 +687,7 @@ Expected output:
 Ada
 true
 {"compiler":[{"name":"Ada","team":"compiler"},{"name":"Grace","team":"compiler"}]}
-hello Hey
+hello Jayotee
 archive
 true
 names=["Ada","Grace"]
@@ -720,7 +720,7 @@ This section demonstrates stdlib porcelain: readable APIs that create structured
 | `Net.http_service(listener, routes)` | listener descriptor, array of routes | service descriptor |
 | `Net.service_summary(service)` | service descriptor | object with summary fields such as `routes` |
 
-```hey
+```jayotee
 import 'stdlib:Packages'
 import 'stdlib:Debug'
 import 'stdlib:Errors'
@@ -755,7 +755,7 @@ This example matters for LLVM because it forces the backend to support realistic
 
 Production networking needs one additional step beyond descriptors. A clearer future shape would separate description from execution:
 
-```hey
+```jayotee
 let service = Net.http_service(listener, routes)
 let server = Net.serve(service)
 ```
@@ -766,7 +766,7 @@ Today, treat `Net.http_service(...)` as “describe this service,” not “star
 
 The static-files layer is path-policy porcelain, not a complete HTTP server.
 
-```hey
+```jayotee
 import 'stdlib:StaticFiles'
 
 program
@@ -804,7 +804,7 @@ The current default rejects `..`, dotfiles, backslashes, colons, and percent-enc
 | `<%# comment %>` | comment, dropped entirely |
 | `-%>` | trim the newline after the tag |
 
-```hey
+```jayotee
 import 'stdlib:Ehy'
 
 program
@@ -827,7 +827,7 @@ n=2
 
 `stdlib:Http` owns the reusable HTTP protocol and client foundation: request/response values, parser, serializer, URL parsing, bounded HTTP/HTTPS text requests, redirects, and tiny route matching. Plain HTTP uses `stdlib:Net`; HTTPS uses certificate-validating `stdlib:Tls`.
 
-```hey
+```jayotee
 import 'stdlib:Http'
 
 program
@@ -862,7 +862,7 @@ Requests are immutable objects with fields such as `method`, `target`, `path`, `
 
 Client example:
 
-```hey
+```jayotee
 let fetched = Http.get('https://example.com/health', {timeout_ms: 2000, max_response_bytes: 65536, max_redirects: 3})
 if fetched.ok
   says fetched.value.body
@@ -875,7 +875,7 @@ end
 
 Reflection and evaluation make the REPL useful for experiments without creating a second language path:
 
-```hey
+```jayotee
 import 'std:Reflection'
 import 'std:Eval'
 
@@ -897,18 +897,18 @@ Expected values include `hello, Jay`, `greet`, `<eval>`, and `42`. Evaluated dec
 Start the REPL:
 
 ```sh
-./bin/hey
-./bin/hey -i example.hey
+./bin/jayotee
+./bin/jayotee -i example.jyt
 ```
 
 Example transcript:
 
 ```text
-hey> let xs = .Ada
-hey> let next = [...xs, 'next']
-hey> says next.to_json
+jayotee> let xs = .Ada
+jayotee> let next = [...xs, 'next']
+jayotee> says next.to_json
 ["Ada","next"]
-hey> quit
+jayotee> quit
 ```
 
 The REPL is native, not a Ruby shim. REPL examples should be pasteable. When a tutorial block imports stdlib code, it should be covered by a REPL spec.
@@ -941,7 +941,7 @@ When adding or changing a REPL-pasteable block, add or update a REPL spec. Produ
 Use `%q` for raw quote-heavy text, `%qq`/`%Q` for interpolated quote-heavy text,
 and `<<~TAG` heredocs for readable command/help/HTML blocks:
 
-```hey
+```jayotee
 let name = 'Ada'
 says %q(both 'single' and "double" quotes)
 print <<~HTML

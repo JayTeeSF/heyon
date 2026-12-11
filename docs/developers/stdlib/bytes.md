@@ -2,7 +2,7 @@
 
 Use immutable `Bytes` for binary payloads, memory-mapped files, and zero-copy scanning. Decode to `String` only at an explicit text boundary.
 
-```hey
+```jayotee
 import 'stdlib:Bytes'
 import 'stdlib:Files'
 
@@ -24,7 +24,7 @@ When scanning multi-megabyte logs or CSV/telemetry streams, avoid splitting the 
 - `Bytes.parse_int_slice(buf, offset, length)` — parses an ASCII signed integer directly from `[offset, offset + length)` into an `Int` register.
 - `Bytes.parse_fixed_slice(buf, offset, length, scale)` — parses a fixed-point decimal (such as `-12.3` with `scale = 1` -> `-123`) directly into an `Int` register without float rounding or substring allocation.
 
-```hey
+```jayotee
 import 'stdlib:Bytes'
 
 fn parse_station_temp(buf, sep, line_end, station_bytes)
@@ -41,7 +41,7 @@ For inputs larger than available RAM, read fixed windows with `Files.read_bytes_
 
 `stdlib:Binary` decodes fixed-width integers from `Bytes` without intermediate arrays (`Binary.read_u8`, `read_u16_le` / `be`, `read_u32_le` / `be`, `read_u64_le` / `be`, `read_i64_le` / `be`), and `stdlib:Bits` lowers hardware bit-manipulation and wrapping unsigned 64-bit arithmetic straight to LLVM intrinsics (`Bits.ctz64`, `clz64`, `popcount64`, `bswap64`, `rotate_left`, `rotate_right`, `u64_add`, `u64_sub`, `u64_mul`, `u64_shr`):
 
-```hey
+```jayotee
 import 'stdlib:Binary'
 import 'stdlib:Bits'
 
@@ -57,7 +57,7 @@ See [Idiomatic speed and `--warn-boxed`](../idiomatic-speed-and-warn-boxed.md) f
 
 Jayotee has no mutable byte-buffer type (`Bytes.buffer`, `Bytes.append`, and `Bytes.freeze` were permanently removed by Maintainer ruling so every `Bytes` value stays immutable and shareable across actors and `Jobs`). Build output from pieces by collecting chunks in an array and joining once:
 
-```hey
+```jayotee
 import 'stdlib:Text'
 
 let parts = []

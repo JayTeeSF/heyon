@@ -10,7 +10,7 @@ For the higher-level lifecycle and reliability model, read [Concurrency and Jobs
 
 No import is required for:
 
-```hey
+```jayotee
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -36,7 +36,7 @@ A worker:
 
 ## Pool construction
 
-```hey
+```jayotee
 let parsers = workers(ParseLine, count: 8, capacity: 1024)
 ```
 
@@ -48,7 +48,7 @@ The instances share the runtime's managed thread pool. `count: 8` does not creat
 
 ## Enqueue and backpressure
 
-```hey
+```jayotee
 if parsers.enqueue(line) == false
   warn 'parse queue is full'
 end
@@ -60,7 +60,7 @@ Bare pools discard ordinary return values. Send a reply message when the caller 
 
 ## Status fields
 
-```hey
+```jayotee
 let status = parsers.status()
 ```
 
@@ -79,7 +79,7 @@ let status = parsers.status()
 
 ## Shutdown
 
-```hey
+```jayotee
 parsers.stop()
 ```
 

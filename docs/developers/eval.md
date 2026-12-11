@@ -1,8 +1,8 @@
 # Evaluate source in the REPL
 
-`stdlib:Eval` turns reflected source back into live definitions inside interactive `hey` (`hey` / `hey -i`). It reuses the ordinary REPL parser and evaluator; it is not a second language implementation.
+`stdlib:Eval` turns reflected source back into live definitions inside interactive `jayotee` (`jayotee` / `jayotee -i`). It reuses the ordinary REPL parser and evaluator; it is not a second language implementation.
 
-```hey
+```jayotee
 import 'std:Reflection'
 import 'std:Eval'
 
@@ -27,7 +27,7 @@ hello, Jay
 - `eval(source)` and `Eval.callable(source)` install one function or worker declaration and return its callable.
 - `Eval.expression(source)` evaluates one expression in an isolated binding environment.
 - `Eval.into_session(source)` installs a function, worker, actor, or module declaration and returns `true`.
-- `Eval.available?()` is `true` in interactive `hey` and `false` in precompiled applications.
+- `Eval.available?()` is `true` in interactive `jayotee` and `false` in precompiled applications.
 
 Evaluated declarations own source metadata with path `<eval>` and line `1`, so reflection remains truthful. The declaration is installed in the current REPL session; evaluating a declaration with an existing name replaces that session definition.
 
