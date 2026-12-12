@@ -352,7 +352,7 @@ clean:
 	test ! -e $(BUILD_DIR)
 
 distclean: clean
-	rm -rf .jyt .jyt bootstrap $(HOST_MULTICALL_BINS) bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-compile bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-lsp bin/jayotee-fix bin/jayotee-audit bin/jayotee-explain
+	rm -rf .jyt .jyt bootstrap $(HOST_MULTICALL_BINS) bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-compile bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-lsp bin/jayotee-fix bin/jayotee-rebrand bin/jayotee-audit bin/jayotee-explain
 
 rebuild: clean all
 
@@ -929,6 +929,9 @@ $(BUILD_DIR)/jyt-lsp: $(PRODUCT_TOOLS) tools/jyt_lsp.jyt
 $(BUILD_DIR)/jyt-fix: $(PRODUCT_TOOLS) tools/jyt_fix.jyt
 	./bin/jayotee build --release tools/jyt_fix.jyt -o $@
 
+$(BUILD_DIR)/jyt-rebrand: $(PRODUCT_TOOLS) tools/jyt_rebrand.jyt
+	./bin/jayotee build --release tools/jyt_rebrand.jyt -o $@
+
 $(BUILD_DIR)/jyt-explain: $(PRODUCT_TOOLS) tools/jyt_explain.jyt
 	./bin/jayotee build --release tools/jyt_explain.jyt -o $@
 
@@ -939,7 +942,7 @@ $(BUILD_DIR)/jyt-native-gen: $(PRODUCT_TOOLS) tools/jyt_native_generate.jyt
 	./bin/jayotee build --release tools/jyt_native_generate.jyt -o $@
 
 # Slim hermetic Jayotee codegen SDK (opt + llc + lld + prebuilt libjyt_rt.a + clean-room stubs; zero clang).
-dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/jyt-toolchain $(BUILD_DIR)/jyt-resolve $(BUILD_DIR)/jyt-lsp $(BUILD_DIR)/jyt-fix $(BUILD_DIR)/jyt-explain $(BUILD_DIR)/jyt-audit $(BUILD_DIR)/jyt-native-gen $(DEBUG_RUNTIME_ARCHIVE)
+dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/jyt-toolchain $(BUILD_DIR)/jyt-resolve $(BUILD_DIR)/jyt-lsp $(BUILD_DIR)/jyt-fix $(BUILD_DIR)/jyt-rebrand $(BUILD_DIR)/jyt-explain $(BUILD_DIR)/jyt-audit $(BUILD_DIR)/jyt-native-gen $(DEBUG_RUNTIME_ARCHIVE)
 	$(BUILD_DIR)/jayotee tools/jyt_codegen_sdk.jyt --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(DEBUG_RUNTIME_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
 
 # Require a target-contained SDK: compiler tools/resources, target sysroot, and relocatable native libraries are supplied as explicit trees.
