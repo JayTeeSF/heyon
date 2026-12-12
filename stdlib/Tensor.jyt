@@ -99,7 +99,7 @@ module Device
 end
 
 module Tensor
-  exposes zeros, zeros_with, ones, ones_with, full, full_with, from_array, from_array_with, to_array, to_flat_array, at, set_at, shape, strides, ndim, numel, nbytes, dtype, device, devices, device_info, last_backend, to_device, to_dtype, contiguous, tensor?, matmul, matmul_pipelined, add, sub, mul, scale, transpose, transpose_dims, reshape, sum, mean, sum_axis, max_abs_diff, relu, relu_backward, gelu, gelu_backward, silu, swiglu, softmax, softmax_backward, layer_norm, layer_norm_with, layer_norm_backward, rms_norm, layer_norm_residual, batched_attention, attention_backward, flash_attention, mse_loss, mse_backward, sgd_step, adamw_step, quantize_int8, quantize_int4, dequantize, matmul_quantized, graph_new, graph_new_with, graph_input, graph_matmul, graph_add, graph_sub, graph_mul, graph_scale, graph_relu, graph_gelu, graph_silu, graph_swiglu, graph_rms_norm, graph_layer_norm, graph_softmax, graph_eval, graph_eval_all, matmul_backward, linear_backward, backward forms: [:qualified, :dotted]
+  exposes zeros, zeros_with, ones, ones_with, full, full_with, from_array, from_array_with, to_array, to_flat_array, at, set_at, shape, strides, ndim, numel, nbytes, dtype, device, devices, device_info, last_backend, last_fallback_reason, last_dispatch, to_device, to_dtype, contiguous, tensor?, matmul, matmul_pipelined, add, sub, mul, scale, transpose, transpose_dims, reshape, sum, mean, sum_axis, max_abs_diff, relu, relu_backward, gelu, gelu_backward, silu, swiglu, softmax, softmax_backward, layer_norm, layer_norm_with, layer_norm_backward, rms_norm, layer_norm_residual, batched_attention, attention_backward, flash_attention, mse_loss, mse_backward, sgd_step, adamw_step, quantize_int8, quantize_int4, dequantize, matmul_quantized, graph_new, graph_new_with, graph_input, graph_matmul, graph_add, graph_sub, graph_mul, graph_scale, graph_relu, graph_gelu, graph_silu, graph_swiglu, graph_rms_norm, graph_layer_norm, graph_softmax, graph_eval, graph_eval_all, matmul_backward, linear_backward, backward forms: [:qualified, :dotted]
 
   fn zeros(shape)
     return tensor_zeros_ext(shape, 'f64', 'auto')
@@ -187,6 +187,24 @@ module Tensor
 
   fn last_backend()
     return tensor_last_backend_ext()
+  end
+
+  fn last_fallback_reason()
+    let info = tensor_device_info_ext()
+    return info.last_fallback_reason
+  end
+
+  fn last_dispatch()
+    let info = tensor_device_info_ext()
+    return {
+      backend: info.last_backend,
+      fallback_reason: info.last_fallback_reason,
+      dtype: info.last_dtype,
+      device_requested: info.last_device_requested,
+      setup_us: info.last_setup_us,
+      convert_us: info.last_convert_us,
+      sync_us: info.last_sync_us
+    }
   end
 
   fn to_device(t, device)

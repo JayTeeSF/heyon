@@ -1,0 +1,241 @@
+spec "Matrix and Tensor matmul finite checks and edge cases across CPU and GPU"
+  expect stdout "tickets_ok=true\nperiod35_ok=true\nnonsquare_ok=true\ntranspose_ok=true\nboundaries_ok=true\nnonfinite_cpu_ok=true\nnonfinite_gpu_small_ok=true\nnonfinite_gpu_large_ok=true\nnonfinite_f16_ok=true\nnonfinite_f64_ok=true\nrecovery_ok=true\n"
+  expect stderr "tensor: float32 operation produced infinity or NaN"
+end
+
+import 'stdlib:Matrix'
+import 'stdlib:Tensor'
+
+fn make_asym_a(m, k)
+  let rows = []
+  let i = 0
+  while i < m
+    let row = []
+    let p = 0
+    while p < k
+      set row = push(row, ((i * 3 + p * 5 + 1) % 11) - 5.0)
+      set p = p + 1
+    end
+    set rows = push(rows, row)
+    set i = i + 1
+  end
+  return rows
+end
+
+fn make_asym_b(k, n)
+  let rows = []
+  let p = 0
+  while p < k
+    let row = []
+    let j = 0
+    while j < n
+      set row = push(row, ((p * 7 + j * 2 + 3) % 13) - 6.0)
+      set j = j + 1
+    end
+    set rows = push(rows, row)
+    set p = p + 1
+  end
+  return rows
+end
+
+fn ref_asym_cell(k, i, j)
+  let acc = 0.0
+  let p = 0
+  while p < k
+    let av = ((i * 3 + p * 5 + 1) % 11) - 5.0
+    let bv = ((p * 7 + j * 2 + 3) % 13) - 6.0
+    set acc = acc + av * bv
+    set p = p + 1
+  end
+  return acc
+end
+
+fn check_nonsquare_case(m, k, n)
+  let ar = make_asym_a(m, k)
+  let br = make_asym_b(k, n)
+  let ref_m = Matrix.multiply(Matrix.from_rows(ar), Matrix.from_rows(br))
+  let cpu_m = Matrix.multiply(Matrix.from_rows_with(ar, 'f32', 'cpu'), Matrix.from_rows_with(br, 'f32', 'cpu'))
+  let auto_m = Matrix.multiply(Matrix.f32(ar), Matrix.f32(br))
+  let ok = Matrix.max_abs_diff(cpu_m, ref_m) == 0.0 and Matrix.max_abs_diff(auto_m, ref_m) == 0.0
+  let mid_r = m / 2
+  let mid_c = n / 2
+  let cells_ok = Matrix.at(cpu_m, 0, 0, -999.0) == ref_asym_cell(k, 0, 0) and Matrix.at(cpu_m, mid_r, mid_c, -999.0) == ref_asym_cell(k, mid_r, mid_c) and Matrix.at(cpu_m, m - 1, n - 1, -999.0) == ref_asym_cell(k, m - 1, n - 1)
+  if !Device.info().gpu_available
+    return ok and cells_ok
+  end
+  let gpu_m = Matrix.multiply(Matrix.from_rows_with(ar, 'f32', 'gpu'), Matrix.from_rows_with(br, 'f32', 'gpu'))
+  let dg = Matrix.last_dispatch()
+  let gpu_cells = Matrix.at(gpu_m, 0, 0, -999.0) == ref_asym_cell(k, 0, 0) and Matrix.at(gpu_m, mid_r, mid_c, -999.0) == ref_asym_cell(k, mid_r, mid_c) and Matrix.at(gpu_m, m - 1, n - 1, -999.0) == ref_asym_cell(k, m - 1, n - 1)
+  return ok and cells_ok and gpu_cells and dg.fallback_reason == '' and Matrix.max_abs_diff(gpu_m, ref_m) == 0.0
+end
+
+fn check_tickets()
+  let o = [[3, 2, 1], [1, 0, 2], [0, 4, 0]]
+  let p = [[20, 25, 30], [10, 12, 15], [5, 6, 7]]
+  let exp = '[[85,105,127],[30,37,44],[40,48,60]]'
+  let mi = Matrix.multiply(Matrix.from_rows(o), Matrix.from_rows(p))
+  let mc = Matrix.multiply(Matrix.from_rows_with(o, 'f32', 'cpu'), Matrix.from_rows_with(p, 'f32', 'cpu'))
+  let ok = mi.rows.to_json == exp and Matrix.max_abs_diff(mc, mi) == 0.0
+  if !Device.info().gpu_available
+    return ok
+  end
+  let mg = Matrix.multiply(Matrix.from_rows_with(o, 'f32', 'gpu'), Matrix.from_rows_with(p, 'f32', 'gpu'))
+  return ok and Matrix.max_abs_diff(mg, mi) == 0.0
+end
+
+fn check_period35(n)
+  let ar = []
+  let br = []
+  let i = 0
+  while i < n
+    let ra = []
+    let rb = []
+    let j = 0
+    while j < n
+      set ra = push(ra, ((i + 2 * j + 1) % 7) * 1.0)
+      set rb = push(rb, ((3 * i + j + 2) % 5) * 1.0)
+      set j = j + 1
+    end
+    set ar = push(ar, ra)
+    set br = push(br, rb)
+    set i = i + 1
+  end
+  let c_cpu = Matrix.multiply(Matrix.from_rows_with(ar, 'f32', 'cpu'), Matrix.from_rows_with(br, 'f32', 'cpu'))
+  let c_ref = Matrix.multiply(Matrix.from_rows(ar), Matrix.from_rows(br))
+  let ok = Matrix.max_abs_diff(c_cpu, c_ref) == 0.0
+  if Device.info().gpu_available
+    let c_gpu = Matrix.multiply(Matrix.from_rows_with(ar, 'f32', 'gpu'), Matrix.from_rows_with(br, 'f32', 'gpu'))
+    set ok = ok and Matrix.max_abs_diff(c_gpu, c_ref) == 0.0
+  end
+  return ok
+end
+
+fn check_transposed_views()
+  let ar_t = make_asym_a(13, 17)
+  let br_t = make_asym_b(19, 13)
+  let ref_m = Matrix.multiply(Matrix.transpose(Matrix.from_rows(ar_t)), Matrix.transpose(Matrix.from_rows(br_t)))
+  let ac = Matrix.transpose(Matrix.from_rows_with(ar_t, 'f32', 'cpu'))
+  let bc = Matrix.transpose(Matrix.from_rows_with(br_t, 'f32', 'cpu'))
+  let c_cpu = Matrix.multiply(ac, bc)
+  let ok = Matrix.max_abs_diff(c_cpu, ref_m) == 0.0
+  if Device.info().gpu_available
+    let ag = Matrix.transpose(Matrix.from_rows_with(ar_t, 'f32', 'gpu'))
+    let bg = Matrix.transpose(Matrix.from_rows_with(br_t, 'f32', 'gpu'))
+    let c_gpu = Matrix.multiply(ag, bg)
+    set ok = ok and Matrix.max_abs_diff(c_gpu, ref_m) == 0.0
+  end
+  return ok
+end
+
+fn check_boundaries()
+  let a_sub = [[1.0e-40, -0.0], [1.0e18, 0.0]]
+  let b_sub = [[1.0, 0.0], [1.0e18, 1.0]]
+  let c_cpu = Matrix.multiply(Matrix.from_rows_with(a_sub, 'f32', 'cpu'), Matrix.from_rows_with(b_sub, 'f32', 'cpu'))
+  let a64 = Matrix.from_rows([[1000000000.0, 0.125]])
+  let b64 = Matrix.from_rows([[1.0], [1.0]])
+  let c64 = Matrix.multiply(a64, b64)
+  let ok = Matrix.at(c_cpu, 0, 1, -1.0) == 0.0 and Matrix.at(c_cpu, 1, 0, 0.0) > 1.0e17 and Matrix.at(c64, 0, 0, 0.0) == 1000000000.125
+  if Device.info().gpu_available
+    let c_gpu = Matrix.multiply(Matrix.from_rows_with(a_sub, 'f32', 'gpu'), Matrix.from_rows_with(b_sub, 'f32', 'gpu'))
+    set ok = ok and Matrix.at(c_gpu, 0, 1, -1.0) == 0.0 and Matrix.at(c_gpu, 1, 0, 0.0) > 1.0e17
+  end
+  return ok
+end
+
+fn make_nonfinite_inputs(m, k, n, r, c, kind, dtype, dev)
+  let ta = Tensor.zeros_with([m, k], dtype, dev)
+  let tb = Tensor.zeros_with([k, n], dtype, dev)
+  let hi = 1.0e20
+  if dtype == 'f16'
+    set hi = 300.0
+  elsif dtype == 'f64'
+    set hi = 1.0e200
+  end
+  if kind == 'pinf'
+    set ta = Tensor.set_at(ta, [r, 0], hi)
+    set tb = Tensor.set_at(tb, [0, c], hi)
+  elsif kind == 'ninf'
+    set ta = Tensor.set_at(ta, [r, 0], 0.0 - hi)
+    set tb = Tensor.set_at(tb, [0, c], hi)
+  else
+    set ta = Tensor.set_at(ta, [r, 0], hi)
+    set ta = Tensor.set_at(ta, [r, 1], 0.0 - hi)
+    set tb = Tensor.set_at(tb, [0, c], hi)
+    set tb = Tensor.set_at(tb, [1, c], hi)
+  end
+  return {a: Matrix.from_tensor_backed(ta), b: Matrix.from_tensor_backed(tb)}
+end
+
+actor NonfiniteRunner()
+  receive req
+  let pair = make_nonfinite_inputs(req.m, req.k, req.n, req.r, req.c, req.kind, req.dtype, req.dev)
+  let _out = Matrix.multiply(pair.a, pair.b)
+end
+
+fn verify_caught(m, k, n, r, c, kind, dtype, dev, want_msg)
+  let worker = spawn NonfiniteRunner
+  let mon = monitor(worker)
+  send worker, {m: m, k: k, n: n, r: r, c: c, kind: kind, dtype: dtype, dev: dev}
+  stop worker
+  join worker
+  let reason = monitor_info(mon).reason
+  return reason == want_msg
+end
+
+fn check_positions_kinds(m, k, n, dtype, dev, want_msg, kinds)
+  let ok = true
+  for kind in kinds
+    let c0 = verify_caught(m, k, n, 0, 0, kind, dtype, dev, want_msg)
+    let c1 = verify_caught(m, k, n, m / 2, n / 2, kind, dtype, dev, want_msg)
+    let c2 = verify_caught(m, k, n, m - 1, n - 1, kind, dtype, dev, want_msg)
+    if !c0 or !c1 or !c2
+      set ok = false
+    end
+  end
+  return ok
+end
+
+fn check_positions(m, k, n, dtype, dev, want_msg)
+  return check_positions_kinds(m, k, n, dtype, dev, want_msg, ['pinf', 'ninf', 'nan'])
+end
+
+program
+  let f32_msg = 'arithmetic: tensor: float32 operation produced infinity or NaN'
+  let f16_msg = 'arithmetic: tensor: float16 operation produced infinity or NaN'
+  let f64_msg = 'arithmetic: tensor: float64 operation produced infinity or NaN'
+  let has_gpu = Device.info().gpu_available
+
+  says 'tickets_ok=' + to_s(check_tickets())
+  says 'period35_ok=' + to_s(check_period35(35))
+  let ns_ok = check_nonsquare_case(7, 5, 9) and check_nonsquare_case(17, 13, 19) and check_nonsquare_case(33, 19, 11) and check_nonsquare_case(129, 17, 128) and check_nonsquare_case(257, 19, 65)
+  says 'nonsquare_ok=' + to_s(ns_ok)
+  says 'transpose_ok=' + to_s(check_transposed_views())
+  says 'boundaries_ok=' + to_s(check_boundaries())
+
+  let cpu_nf = check_positions(5, 4, 7, 'f32', 'cpu', f32_msg) and check_positions(33, 4, 19, 'f32', 'cpu', f32_msg)
+  says 'nonfinite_cpu_ok=' + to_s(cpu_nf)
+
+  let gpu_small_nf = true
+  let gpu_large_nf = true
+  let f16_nf = check_positions_kinds(5, 4, 7, 'f16', 'cpu', f16_msg, ['pinf', 'ninf'])
+  if has_gpu
+    set gpu_small_nf = check_positions(5, 4, 7, 'f32', 'gpu', f32_msg) and check_positions(33, 4, 19, 'f32', 'gpu', f32_msg)
+    set gpu_large_nf = check_positions(128, 4, 128, 'f32', 'gpu', f32_msg) and check_positions(129, 4, 128, 'f32', 'gpu', f32_msg) and check_positions(257, 4, 65, 'f32', 'gpu', f32_msg)
+    set f16_nf = f16_nf and check_positions_kinds(128, 4, 128, 'f16', 'gpu', f16_msg, ['pinf', 'ninf'])
+  end
+  says 'nonfinite_gpu_small_ok=' + to_s(gpu_small_nf)
+  says 'nonfinite_gpu_large_ok=' + to_s(gpu_large_nf)
+  says 'nonfinite_f16_ok=' + to_s(f16_nf)
+  says 'nonfinite_f64_ok=' + to_s(check_positions(5, 4, 7, 'f64', 'cpu', f64_msg))
+
+  let valid_dev = 'cpu'
+  if has_gpu
+    set valid_dev = 'gpu'
+  end
+  let ok_a = Matrix.from_rows_with([[3, 2, 1], [1, 0, 2], [0, 4, 0]], 'f32', valid_dev)
+  let ok_b = Matrix.from_rows_with([[20, 25, 30], [10, 12, 15], [5, 6, 7]], 'f32', valid_dev)
+  let ok_c = Matrix.multiply(ok_a, ok_b)
+  let d = Matrix.last_dispatch()
+  let rec_ok = Matrix.at(ok_c, 0, 0, 0.0) == 85.0 and Matrix.at(ok_c, 2, 2, 0.0) == 60.0 and d.dtype == 'f32' and d.backend != 'none'
+  says 'recovery_ok=' + to_s(rec_ok)
+end

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "hey_rt_internal.h"
+#if !defined(_WIN32)
+#include <sys/un.h>
+#endif
 
 
 static HeyValue hey_web_response_value(long status, const char *content_type, const char *body) {
@@ -39,6 +42,8 @@ typedef struct HeyWebWatchSlot {
   int claimed;                        /* owned by a live thread */
   unsigned long long thread_id;
   _Atomic uint64_t label_words[16];   /* 128 bytes NUL-terminated label in atomic 64-bit words */
+  size_t last_label_len;              /* writer-only cache to skip redundant label copies */
+  char last_label_copy[128];
   struct HeyWebWatchSlot *next;       /* slots are never freed; a dead thread's slot is reused */
 } HeyWebWatchSlot;
 
@@ -91,6 +96,7 @@ static void hey_web_watch_release_slot(void *slot) {
   HeyWebWatchSlot *s = (HeyWebWatchSlot *)slot;
   pthread_mutex_lock(&s->mutex);
   atomic_store_explicit(&s->started_ns, 0, memory_order_release);
+  s->last_label_len = 0u;
   s->claimed = 0;
   pthread_mutex_unlock(&s->mutex);
 }
@@ -148,9 +154,20 @@ static HeyWebWatchSlot *hey_web_watch_begin(HeyValue route) {
     HeyWebWatchSlot *slot = hey_web_watch_slot_for_thread();
     if (!slot) return NULL;
     if (atomic_load_explicit(&slot->started_ns, memory_order_relaxed) != 0) return NULL;
+    const char *ldata = hey_string_value_data(&route);
+    size_t llen = hey_string_value_length(&route);
+    size_t clen = llen < sizeof(slot->last_label_copy) ? llen : sizeof(slot->last_label_copy);
+    if (__builtin_expect(clen > 0u && clen == slot->last_label_len &&
+                         memcmp(slot->last_label_copy, ldata, clen) == 0, 1)) {
+      atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
+      atomic_store_explicit(&slot->started_ns, hey_now_ns(), memory_order_release);
+      return slot;
+    }
     uint64_t s = atomic_load_explicit(&slot->seq, memory_order_relaxed);
     atomic_store_explicit(&slot->seq, s + 1u, memory_order_release);
-    hey_web_watch_write_label(slot, hey_string_value_data(&route), hey_string_value_length(&route), NULL, 0u);
+    hey_web_watch_write_label(slot, ldata, llen, NULL, 0u);
+    if (clen > 0u) memcpy(slot->last_label_copy, ldata, clen);
+    slot->last_label_len = clen;
     atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
     atomic_store_explicit(&slot->started_ns, hey_now_ns(), memory_order_release);
     atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
@@ -168,6 +185,7 @@ static HeyWebWatchSlot *hey_web_watch_begin(HeyValue route) {
   atomic_store_explicit(&slot->seq, s + 1u, memory_order_release);
   hey_web_watch_write_label(slot, method ? method : "", method ? strlen(method) : 0u,
                             path ? path : "", path ? strlen(path) : 0u);
+  slot->last_label_len = 0u;
   atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
   atomic_store_explicit(&slot->started_ns, hey_now_ns(), memory_order_release);
   atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
@@ -1132,6 +1150,7 @@ typedef struct {
   int capture_peer;
   int dispatch_takes_parsed;
   int date_header;
+  int is_unix;
   size_t max_request_bytes;
 } HeyWebServeState;
 
@@ -1148,6 +1167,16 @@ typedef struct {
 
 /* Fixed diagnostics path, written once at startup before any handler can run, then only read. */
 static char hey_web_diag_path[512];
+static char hey_web_bound_unix_path[128];
+
+static void hey_web_unlink_bound_unix(void) {
+#if !defined(_WIN32)
+  if (hey_web_bound_unix_path[0]) {
+    (void)unlink(hey_web_bound_unix_path);
+    hey_web_bound_unix_path[0] = '\0';
+  }
+#endif
+}
 
 /* Double-buffered crash line: the monitor formats into the inactive slot and release-stores the index; handlers acquire-load and write() that slot verbatim. */
 static char hey_web_diag_slot[2][HEY_WEB_DIAG_SLOT_MAX];
@@ -1203,6 +1232,7 @@ static void hey_web_fatal_handler(int sig) {
     default:      cause = "unexpected signal"; break;
   }
   hey_web_diag_emit_all(cause);
+  hey_web_unlink_bound_unix();
   errno = saved_errno;
   /* SA_RESETHAND already restored SIG_DFL for this signal, so the re-raise really terminates -- the diagnostic must never make a fatal signal survivable. */
   raise(sig);
@@ -1499,10 +1529,8 @@ static const char *hey_web_status_text(long status) {
 /* The Hey-level Web.response_text helper is served by Http.response_text, not this path. */
 
 static const char *hey_web_header_end(const char *data, size_t length) {
-  for (size_t i = 0; i + 3 < length; i++) {
-    if (memcmp(data + i, "\r\n\r\n", 4) == 0) return data + i;
-  }
-  return NULL;
+  size_t end = hey_web_find_head_end((const unsigned char *)data, length);
+  return end < length ? (data + end) : NULL;
 }
 
 
@@ -1718,6 +1746,12 @@ static int hey_web_peer_address(int fd, char *out, size_t out_len) {
   char host[128];
   if (out_len) out[0] = '\0';
   if (getpeername(fd, (struct sockaddr *)&address, &length) != 0) return 0;
+#if !defined(_WIN32)
+  if (address.ss_family == AF_UNIX) {
+    snprintf(out, out_len, "unix");
+    return out[0] != '\0';
+  }
+#endif
   if (getnameinfo((struct sockaddr *)&address, length, host, sizeof(host), NULL, 0, NI_NUMERICHOST) != 0) return 0;
   snprintf(out, out_len, "%s", host);
   return out[0] != '\0';
@@ -2056,7 +2090,10 @@ HEY_RT_INTERNAL int hey_accept_cloexec(int listen_fd, struct sockaddr *addr, soc
 
 /* Serve one accepted connection across successive keep-alive requests; the final response carries "connection: close". */
 static void hey_web_serve_connection(HeyWebServeState *state, HeyValue *thread_armed, int fd) {
-  { int nodelay = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)); }
+  if (!state->is_unix) {
+    int nodelay = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+  }
   HeyWebConn conn = { NULL, 0, 0 };
   /* Once per CONNECTION, and only when this service runs an access log. */
   char peer[128];
@@ -2593,6 +2630,71 @@ static int hey_web_parse_listener_addr(const char *host, long port, struct socka
   return 0;
 }
 
+static const char *hey_web_unix_path_from_host(const char *host) {
+  if (!host) return NULL;
+  if (strncmp(host, "unix://", 7) == 0) return host + 7;
+  if (strncmp(host, "unix:", 5) == 0) return host + 5;
+  return NULL;
+}
+
+static int hey_web_unix_path_valid(const char *path, char *error, size_t error_len) {
+#if defined(_WIN32)
+  (void)path;
+  snprintf(error, error_len, "unix domain sockets are not supported on Windows");
+  return 0;
+#else
+  if (!path || path[0] == '\0') {
+    snprintf(error, error_len, "unix socket path must not be empty");
+    return 0;
+  }
+  size_t len = strlen(path);
+  if (len >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    snprintf(error, error_len, "unix socket path exceeds platform limit (%zu bytes)",
+             sizeof(((struct sockaddr_un *)0)->sun_path) - 1u);
+    return 0;
+  }
+  return 1;
+#endif
+}
+
+static int hey_web_bind_unix_listener(const char *path, char *error, size_t error_len) {
+  if (!hey_web_unix_path_valid(path, error, error_len)) return -1;
+#if defined(_WIN32)
+  return -1;
+#else
+  struct stat st;
+  if (lstat(path, &st) == 0) {
+    if (!S_ISSOCK(st.st_mode)) {
+      snprintf(error, error_len, "refusing to replace non-socket path: %s", path);
+      return -1;
+    }
+    if (unlink(path) != 0 && errno != ENOENT) {
+      snprintf(error, error_len, "failed to remove stale unix socket %s: %s", path, strerror(errno));
+      return -1;
+    }
+  }
+  int fd = hey_socket_cloexec(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) { snprintf(error, error_len, "socket(AF_UNIX) failed: %s", strerror(errno)); return -1; }
+  struct sockaddr_un un;
+  memset(&un, 0, sizeof(un));
+  un.sun_family = AF_UNIX;
+  size_t len = strlen(path);
+  memcpy(un.sun_path, path, len + 1u);
+  if (bind(fd, (struct sockaddr *)&un, (socklen_t)sizeof(un)) != 0) {
+    snprintf(error, error_len, "bind(%s) failed: %s", path, strerror(errno));
+    close(fd);
+    return -1;
+  }
+  if (listen(fd, HEY_LISTEN_BACKLOG) != 0) {
+    snprintf(error, error_len, "listen(%s) failed: %s", path, strerror(errno));
+    close(fd);
+    (void)unlink(path);
+    return -1;
+  }
+  return fd;
+#endif
+}
+
 static int hey_web_bind_listener(const char *host, long port, char *error, size_t error_len, long *actual_port, int reuseport) {
   struct sockaddr_storage storage;
   socklen_t addr_len = 0;
@@ -2747,7 +2849,9 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   free(requested_backend);
   char *host = hey_web_owned_string_key(options, "host");
   if (!host) host = hey_strdup("127.0.0.1");
-  long port = hey_web_int_key_or(options, "port", 3072);
+  char *unix_opt = hey_web_owned_string_key(options, "unix_socket");
+  const char *unix_path = unix_opt ? unix_opt : hey_web_unix_path_from_host(host);
+  long port = unix_path ? 0 : hey_web_int_key_or(options, "port", 3072);
   long workers = hey_web_int_key_or(options, "workers", 0);
   if (workers <= 0) workers = (long)hey_default_worker_count();
   if (workers < 1) workers = 1;
@@ -2797,20 +2901,32 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
     const HeyValue *listener_opt = hey_web_borrow_key_ref(options, "listener");
     const char *addr_family = "ipv4";
     if (!listener_opt || listener_opt->kind != HEY_JSON) {
-      struct sockaddr_storage dry_addr;
-      socklen_t dry_len = 0;
-      long dry_port = (port >= 0 && port <= 65535) ? port : -1;
-      if (!hey_web_parse_listener_addr(host, dry_port, &dry_addr, &dry_len, NULL)) {
-        free(host);
-        return hey_result_error_cstr("web_bind_invalid_host", "unsupported host for Web.serve");
+      if (unix_path) {
+        char uerr[256] = {0};
+        if (!hey_web_unix_path_valid(unix_path, uerr, sizeof(uerr))) {
+          free(unix_opt);
+          free(host);
+          return hey_result_error_cstr("web_bind_invalid_host", uerr);
+        }
+        addr_family = "unix";
+      } else {
+        struct sockaddr_storage dry_addr;
+        socklen_t dry_len = 0;
+        long dry_port = (port >= 0 && port <= 65535) ? port : -1;
+        if (!hey_web_parse_listener_addr(host, dry_port, &dry_addr, &dry_len, NULL)) {
+          free(unix_opt);
+          free(host);
+          return hey_result_error_cstr("web_bind_invalid_host", "unsupported host for Web.serve");
+        }
+        if (dry_addr.ss_family == AF_INET6) addr_family = "ipv6";
       }
-      if (dry_addr.ss_family == AF_INET6) addr_family = "ipv6";
     }
     HeyJsonObject *service = hey_json_object_new();
     hey_json_object_set_take(service, "kind", hey_string("web_service"));
     hey_json_object_set_take(service, "host", hey_string(host));
     hey_json_object_set_take(service, "port", hey_int(port));
     hey_json_object_set_take(service, "address_family", hey_string(addr_family));
+    if (unix_path) hey_json_object_set_take(service, "unix_socket", hey_string(unix_path));
     hey_json_object_set_take(service, "workers", hey_int(workers));
     hey_json_object_set_take(service, "started", hey_bool(1));
     hey_json_object_set_take(service, "boundary", hey_string("serve"));
@@ -2827,6 +2943,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
     hey_json_object_set_take(service, "max_connections_limit", hey_int(bound.limit));
     hey_json_object_set_take(service, "max_request_bytes", hey_int((long)max_request_bytes));
     hey_json_object_set_take(service, "dry_start", hey_bool(1));
+    free(unix_opt);
     free(host);
     return hey_result_ok_take(hey_json_value_take(service));
   }
@@ -2836,12 +2953,27 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   int close_listener = 1;
   long actual_port = port;
   int per_worker_listeners = 0;
+  int bound_unix = 0;
   int *worker_fds = (int *)calloc((size_t)workers, sizeof(int));
   if (!worker_fds) { fprintf(stderr, "hey: out of memory\n"); exit(1); }
   if (listener_value.kind == HEY_JSON) {
     listen_fd = hey_net_fd_from_value(listener_value);
     actual_port = hey_object_field_int(listener_value, "port", port);
     close_listener = 1;
+    for (long i = 0; i < workers; i++) worker_fds[i] = listen_fd;
+  } else if (unix_path) {
+    char error[256] = {0};
+    listen_fd = hey_web_bind_unix_listener(unix_path, error, sizeof(error));
+    if (listen_fd < 0) {
+      fprintf(stderr, "hey: Web.serve could not bind unix socket %s: %s\n", unix_path, error);
+      fflush(stderr);
+      free(worker_fds); free(unix_opt); free(host);
+      hey_value_release(listener_value);
+      exit(1);
+    }
+    actual_port = 0;
+    bound_unix = 1;
+    snprintf(hey_web_bound_unix_path, sizeof(hey_web_bound_unix_path), "%s", unix_path);
     for (long i = 0; i < workers; i++) worker_fds[i] = listen_fd;
   } else {
     char error[256] = {0};
@@ -2852,7 +2984,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
       if (probe < 0) {
         fprintf(stderr, "hey: Web.serve could not bind %s:%ld: %s\n", host ? host : "127.0.0.1", port, error);
         fflush(stderr);
-        free(worker_fds); free(host);
+        free(worker_fds); free(unix_opt); free(host);
         hey_value_release(listener_value);
         exit(1);
       }
@@ -2868,7 +3000,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
       if (!ok_all) {
         fprintf(stderr, "hey: Web.serve could not bind %s:%ld: %s\n", host ? host : "127.0.0.1", port, error);
         fflush(stderr);
-        free(worker_fds); free(host);
+        free(worker_fds); free(unix_opt); free(host);
         hey_value_release(listener_value);
         exit(1);
       }
@@ -2878,7 +3010,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
       if (listen_fd < 0) {
         fprintf(stderr, "hey: Web.serve could not bind %s:%ld: %s\n", host ? host : "127.0.0.1", port, error);
         fflush(stderr);
-        free(worker_fds); free(host);
+        free(worker_fds); free(unix_opt); free(host);
         hey_value_release(listener_value);
         exit(1);
       }
@@ -2895,6 +3027,10 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   hey_json_object_set_take(service, "kind", hey_string("web_service"));
   hey_json_object_set_take(service, "host", hey_string(host));
   hey_json_object_set_take(service, "port", hey_int(actual_port));
+  if (bound_unix) {
+    hey_json_object_set_take(service, "address_family", hey_string("unix"));
+    hey_json_object_set_take(service, "unix_socket", hey_string(unix_path));
+  }
   hey_json_object_set_take(service, "workers", hey_int(workers));
   hey_json_object_set_take(service, "started", hey_bool(1));
   hey_json_object_set_take(service, "boundary", hey_string("serve"));
@@ -2922,6 +3058,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   state.capture_peer = capture_peer.kind == HEY_BOOL && capture_peer.as.bool_value;
   state.dispatch_takes_parsed = hey_web_compiled_callable_accepts(&state.dispatch_fn, 2);
   state.date_header = date_header;
+  state.is_unix = bound_unix;
   state.max_request_bytes = max_request_bytes;
   atomic_store_explicit(&state.accepted, 0, memory_order_relaxed);
   atomic_store_explicit(&state.completed, 0, memory_order_relaxed);
@@ -3190,6 +3327,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   } else if (close_listener && state.listen_fd >= 0) {
     close(state.listen_fd);
   }
+  if (bound_unix) hey_web_unlink_bound_unix();
   hey_json_object_set_take(service, "accepted", hey_int((long)atomic_load_explicit(&state.accepted, memory_order_relaxed)));
   hey_json_object_set_take(service, "completed", hey_int((long)atomic_load_explicit(&state.completed, memory_order_relaxed)));
   hey_json_object_set_take(service, "failed", hey_int((long)atomic_load_explicit(&state.failed, memory_order_relaxed)));
@@ -3202,6 +3340,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   free(worker_fds);
   hey_value_release(state.dispatch_fn);
   hey_value_release(state.armed);
+  free(unix_opt);
   free(host);
   if (!serve_ok) {
     hey_value_release(hey_json_value_take(service));

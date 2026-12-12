@@ -64,6 +64,16 @@ struct HeyTensor {
 };
 
 static _Thread_local const char *hey_tensor_last_backend = "none";
+static _Thread_local const char *hey_tensor_last_fallback_reason = "";
+static _Thread_local const char *hey_tensor_last_dtype = "none";
+static _Thread_local const char *hey_tensor_last_device_req = "none";
+static _Thread_local double hey_tensor_last_setup_us = 0.0;
+static _Thread_local double hey_tensor_last_convert_us = 0.0;
+static _Thread_local double hey_tensor_last_sync_us = 0.0;
+
+static inline double hey_tensor_now_us(void) {
+  return (double)hey_now_ns() * 0.001;
+}
 
 /* ----------------------------------------------------------------------------
  * Lazy dlopen hardware backend table (initialized once, 0 link-time deps)
@@ -259,6 +269,12 @@ typedef struct HeyTensorBackends {
   void *pso_f32_to_bf16;
   void *pso_gemm_f32;
   void *pso_gemm_f16;
+  void *pso_check_finite_f32;
+  void *pso_check_finite_f16;
+  void *mtl_finite_flags_buf;
+  void *mtl_finite_flags_ptr;
+  atomic_uint mtl_finite_slots_busy[64];
+  int metal_finite_available;
 #endif
 
 #if defined(__linux__)
@@ -991,54 +1007,181 @@ static HeyTensor *hey_tensor_make_contiguous_copy(const HeyTensor *src, uint8_t 
   return dst;
 }
 
+static inline int hey_tensor_all_finite_f32(const float *p, size_t n) {
+  size_t i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const uint32x4_t mask = vdupq_n_u32(0x7F800000u);
+  uint32x4_t b0 = vdupq_n_u32(0u), b1 = vdupq_n_u32(0u);
+  uint32x4_t b2 = vdupq_n_u32(0u), b3 = vdupq_n_u32(0u);
+  for (; i + 16u <= n; i += 16u) {
+    uint32_t t0[4], t1[4], t2[4], t3[4];
+    memcpy(t0, p + i, 16u);
+    memcpy(t1, p + i + 4u, 16u);
+    memcpy(t2, p + i + 8u, 16u);
+    memcpy(t3, p + i + 12u, 16u);
+    b0 = vorrq_u32(b0, vceqq_u32(vandq_u32(vld1q_u32(t0), mask), mask));
+    b1 = vorrq_u32(b1, vceqq_u32(vandq_u32(vld1q_u32(t1), mask), mask));
+    b2 = vorrq_u32(b2, vceqq_u32(vandq_u32(vld1q_u32(t2), mask), mask));
+    b3 = vorrq_u32(b3, vceqq_u32(vandq_u32(vld1q_u32(t3), mask), mask));
+  }
+  uint32x4_t badv = vorrq_u32(vorrq_u32(b0, b1), vorrq_u32(b2, b3));
+  uint32_t bad = vmaxvq_u32(badv);
+#elif defined(__x86_64__)
+  const __m128i mask = _mm_set1_epi32(0x7F800000);
+  __m128i b0 = _mm_setzero_si128(), b1 = _mm_setzero_si128();
+  __m128i b2 = _mm_setzero_si128(), b3 = _mm_setzero_si128();
+  for (; i + 16u <= n; i += 16u) {
+    __m128i v0 = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+    __m128i v1 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 4u));
+    __m128i v2 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 8u));
+    __m128i v3 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 12u));
+    b0 = _mm_or_si128(b0, _mm_cmpeq_epi32(_mm_and_si128(v0, mask), mask));
+    b1 = _mm_or_si128(b1, _mm_cmpeq_epi32(_mm_and_si128(v1, mask), mask));
+    b2 = _mm_or_si128(b2, _mm_cmpeq_epi32(_mm_and_si128(v2, mask), mask));
+    b3 = _mm_or_si128(b3, _mm_cmpeq_epi32(_mm_and_si128(v3, mask), mask));
+  }
+  __m128i badv = _mm_or_si128(_mm_or_si128(b0, b1), _mm_or_si128(b2, b3));
+  uint32_t bad = (uint32_t)_mm_movemask_epi8(badv);
+#else
+  uint32_t bad = 0u;
+  for (; i + 4u <= n; i += 4u) {
+    uint32_t u0 = 0u, u1 = 0u, u2 = 0u, u3 = 0u;
+    memcpy(&u0, p + i, 4u);
+    memcpy(&u1, p + i + 1u, 4u);
+    memcpy(&u2, p + i + 2u, 4u);
+    memcpy(&u3, p + i + 3u, 4u);
+    bad |= (uint32_t)((u0 & 0x7F800000u) == 0x7F800000u) |
+           (uint32_t)((u1 & 0x7F800000u) == 0x7F800000u) |
+           (uint32_t)((u2 & 0x7F800000u) == 0x7F800000u) |
+           (uint32_t)((u3 & 0x7F800000u) == 0x7F800000u);
+  }
+#endif
+  for (; i < n; i++) {
+    uint32_t u = 0u;
+    memcpy(&u, p + i, sizeof(u));
+    bad |= (uint32_t)((u & 0x7F800000u) == 0x7F800000u);
+  }
+  return bad == 0u;
+}
+
+static inline int hey_tensor_all_finite_f64(const double *p, size_t n) {
+  size_t i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const uint64x2_t mask = vdupq_n_u64(0x7FF0000000000000ULL);
+  uint64x2_t b0 = vdupq_n_u64(0u), b1 = vdupq_n_u64(0u);
+  uint64x2_t b2 = vdupq_n_u64(0u), b3 = vdupq_n_u64(0u);
+  for (; i + 8u <= n; i += 8u) {
+    uint64_t t0[2], t1[2], t2[2], t3[2];
+    memcpy(t0, p + i, 16u);
+    memcpy(t1, p + i + 2u, 16u);
+    memcpy(t2, p + i + 4u, 16u);
+    memcpy(t3, p + i + 6u, 16u);
+    b0 = vorrq_u64(b0, vceqq_u64(vandq_u64(vld1q_u64(t0), mask), mask));
+    b1 = vorrq_u64(b1, vceqq_u64(vandq_u64(vld1q_u64(t1), mask), mask));
+    b2 = vorrq_u64(b2, vceqq_u64(vandq_u64(vld1q_u64(t2), mask), mask));
+    b3 = vorrq_u64(b3, vceqq_u64(vandq_u64(vld1q_u64(t3), mask), mask));
+  }
+  uint64x2_t badv = vorrq_u64(vorrq_u64(b0, b1), vorrq_u64(b2, b3));
+  uint64_t bad = vgetq_lane_u64(badv, 0) | vgetq_lane_u64(badv, 1);
+#else
+  uint64_t bad = 0u;
+  for (; i + 4u <= n; i += 4u) {
+    uint64_t u0 = 0u, u1 = 0u, u2 = 0u, u3 = 0u;
+    memcpy(&u0, p + i, 8u);
+    memcpy(&u1, p + i + 1u, 8u);
+    memcpy(&u2, p + i + 2u, 8u);
+    memcpy(&u3, p + i + 3u, 8u);
+    bad |= (uint64_t)((u0 & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) |
+           (uint64_t)((u1 & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) |
+           (uint64_t)((u2 & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) |
+           (uint64_t)((u3 & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL);
+  }
+#endif
+  for (; i < n; i++) {
+    uint64_t u = 0u;
+    memcpy(&u, p + i, sizeof(u));
+    bad |= (uint64_t)((u & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL);
+  }
+  return bad == 0u;
+}
+
+static inline int hey_tensor_all_finite_u16_mask(const uint16_t *p, size_t n, uint16_t exp_mask) {
+  size_t i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const uint16x8_t mask = vdupq_n_u16(exp_mask);
+  uint16x8_t b0 = vdupq_n_u16(0u), b1 = vdupq_n_u16(0u);
+  uint16x8_t b2 = vdupq_n_u16(0u), b3 = vdupq_n_u16(0u);
+  for (; i + 32u <= n; i += 32u) {
+    b0 = vorrq_u16(b0, vceqq_u16(vandq_u16(vld1q_u16(p + i), mask), mask));
+    b1 = vorrq_u16(b1, vceqq_u16(vandq_u16(vld1q_u16(p + i + 8u), mask), mask));
+    b2 = vorrq_u16(b2, vceqq_u16(vandq_u16(vld1q_u16(p + i + 16u), mask), mask));
+    b3 = vorrq_u16(b3, vceqq_u16(vandq_u16(vld1q_u16(p + i + 24u), mask), mask));
+  }
+  uint16x8_t badv = vorrq_u16(vorrq_u16(b0, b1), vorrq_u16(b2, b3));
+  uint32_t bad = vmaxvq_u16(badv);
+#elif defined(__x86_64__)
+  const __m128i mask = _mm_set1_epi16((short)exp_mask);
+  __m128i b0 = _mm_setzero_si128(), b1 = _mm_setzero_si128();
+  __m128i b2 = _mm_setzero_si128(), b3 = _mm_setzero_si128();
+  for (; i + 32u <= n; i += 32u) {
+    __m128i v0 = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+    __m128i v1 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 8u));
+    __m128i v2 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 16u));
+    __m128i v3 = _mm_loadu_si128((const __m128i *)(const void *)(p + i + 24u));
+    b0 = _mm_or_si128(b0, _mm_cmpeq_epi16(_mm_and_si128(v0, mask), mask));
+    b1 = _mm_or_si128(b1, _mm_cmpeq_epi16(_mm_and_si128(v1, mask), mask));
+    b2 = _mm_or_si128(b2, _mm_cmpeq_epi16(_mm_and_si128(v2, mask), mask));
+    b3 = _mm_or_si128(b3, _mm_cmpeq_epi16(_mm_and_si128(v3, mask), mask));
+  }
+  __m128i badv = _mm_or_si128(_mm_or_si128(b0, b1), _mm_or_si128(b2, b3));
+  uint32_t bad = (uint32_t)_mm_movemask_epi8(badv);
+#else
+  uint32_t bad = 0u;
+#endif
+  for (; i < n; i++) {
+    bad |= (uint32_t)((p[i] & exp_mask) == exp_mask);
+  }
+  return bad == 0u;
+}
+
 static int hey_tensor_check_finite_buffer(const HeyTensor *t) {
   if (t->dtype == HEY_TENSOR_I64 || t->numel == 0) return 1;
   if (hey_tensor_is_quant_dtype(t->dtype)) {
-    for (size_t i = 0; i < t->storage->q_scales_count; i++) {
-      if (!hey_f16_is_finite(t->storage->q_scales[i])) {
-        hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: quantized scale is infinity or NaN");
-        return 0;
-      }
+    if (!hey_tensor_all_finite_u16_mask(t->storage->q_scales, t->storage->q_scales_count, 0x7C00u)) {
+      hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: quantized scale is infinity or NaN");
+      return 0;
     }
     return 1;
   }
   if (t->is_contiguous) {
     if (t->dtype == HEY_TENSOR_F32) {
       const float *p = (const float *)t->storage->data + t->offset;
-      for (size_t i = 0; i < t->numel; i++) {
-        if (!isfinite(p[i])) {
-          hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float32 operation produced infinity or NaN");
-          return 0;
-        }
+      if (!hey_tensor_all_finite_f32(p, t->numel)) {
+        hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float32 operation produced infinity or NaN");
+        return 0;
       }
       return 1;
     }
     if (t->dtype == HEY_TENSOR_F16) {
       const uint16_t *p = (const uint16_t *)t->storage->data + t->offset;
-      for (size_t i = 0; i < t->numel; i++) {
-        if (!hey_f16_is_finite(p[i])) {
-          hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float16 operation produced infinity or NaN");
-          return 0;
-        }
+      if (!hey_tensor_all_finite_u16_mask(p, t->numel, 0x7C00u)) {
+        hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float16 operation produced infinity or NaN");
+        return 0;
       }
       return 1;
     }
     if (t->dtype == HEY_TENSOR_BF16) {
       const uint16_t *p = (const uint16_t *)t->storage->data + t->offset;
-      for (size_t i = 0; i < t->numel; i++) {
-        if (!hey_bf16_is_finite(p[i])) {
-          hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: bfloat16 operation produced infinity or NaN");
-          return 0;
-        }
+      if (!hey_tensor_all_finite_u16_mask(p, t->numel, 0x7F80u)) {
+        hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: bfloat16 operation produced infinity or NaN");
+        return 0;
       }
       return 1;
     }
     const double *p = (const double *)t->storage->data + t->offset;
-    for (size_t i = 0; i < t->numel; i++) {
-      if (!isfinite(p[i])) {
-        hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float64 operation produced infinity or NaN");
-        return 0;
-      }
+    if (!hey_tensor_all_finite_f64(p, t->numel)) {
+      hey_runtime_fail(HEY_FAILURE_ARITHMETIC, "tensor: float64 operation produced infinity or NaN");
+      return 0;
     }
     return 1;
   }
@@ -1392,6 +1535,7 @@ static void hey_gemm_f64_blocked(const double * restrict A, int transA, int lda,
  * ============================================================================ */
 
 static pthread_once_t hey_mtl_shaders_once = PTHREAD_ONCE_INIT;
+static pthread_once_t hey_mtl_finite_once = PTHREAD_ONCE_INIT;
 
 static const char hey_mtl_shader_src[] =
 "#include <metal_stdlib>\n"
@@ -2154,6 +2298,88 @@ static inline int hey_metal_shaders_ensure(void) {
   return hey_tb.metal_compute_available;
 }
 
+static const char *hey_mtl_finite_shader_src =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"kernel void hey_check_finite_f32(\n"
+"    device const uint* data [[buffer(0)]], device atomic_uint* bad_flag [[buffer(1)]],\n"
+"    constant ulong& n [[buffer(2)]], uint gid [[thread_position_in_grid]],\n"
+"    uint gsize [[threads_per_grid]], uint s_lane [[thread_index_in_simdgroup]]) {\n"
+"  uint bad = 0u;\n"
+"  ulong n4 = n >> 2u;\n"
+"  device const uint4* d4 = (device const uint4*)data;\n"
+"  for (ulong i = (ulong)gid; i < n4; i += (ulong)gsize) {\n"
+"    bad |= uint(any((d4[i] & uint4(0x7F800000u)) == uint4(0x7F800000u)));\n"
+"  }\n"
+"  ulong tail = (n4 << 2u) + (ulong)gid;\n"
+"  if (tail < n) bad |= uint((data[tail] & 0x7F800000u) == 0x7F800000u);\n"
+"  if (simd_any(bad != 0u) && s_lane == 0u) atomic_store_explicit(bad_flag, 1u, memory_order_relaxed);\n"
+"}\n"
+"kernel void hey_check_finite_f16(\n"
+"    device const ushort* data [[buffer(0)]], device atomic_uint* bad_flag [[buffer(1)]],\n"
+"    constant ulong& n [[buffer(2)]], uint gid [[thread_position_in_grid]],\n"
+"    uint gsize [[threads_per_grid]], uint s_lane [[thread_index_in_simdgroup]]) {\n"
+"  uint bad = 0u;\n"
+"  ulong n4 = n >> 2u;\n"
+"  device const ushort4* d4 = (device const ushort4*)data;\n"
+"  for (ulong i = (ulong)gid; i < n4; i += (ulong)gsize) {\n"
+"    bad |= uint(any((d4[i] & ushort4(0x7C00u)) == ushort4(0x7C00u)));\n"
+"  }\n"
+"  ulong tail = (n4 << 2u) + (ulong)gid;\n"
+"  if (tail < n) bad |= uint((data[tail] & 0x7C00u) == 0x7C00u);\n"
+"  if (simd_any(bad != 0u) && s_lane == 0u) atomic_store_explicit(bad_flag, 1u, memory_order_relaxed);\n"
+"}\n";
+
+static void hey_metal_finite_init_impl(void) {
+  if (!hey_tb.metal_available || !hey_tb.cls_nsstring || !hey_tb.sel_newLibraryWithSource) return;
+  void *pool = hey_tb.pool_push ? hey_tb.pool_push() : NULL;
+  typedef void *(*StrFn)(void *, void *, const char *);
+  typedef void *(*NewLibFn)(void *, void *, void *, void *, void **);
+  typedef void *(*ObjNoArgFn)(void *, void *);
+  void *ns_src = ((StrFn)hey_tb.objc_msgSend_ptr)(hey_tb.cls_nsstring, hey_tb.sel_stringWithUTF8String, hey_mtl_finite_shader_src);
+  void *err = NULL;
+  void *lib = ns_src ? ((NewLibFn)hey_tb.objc_msgSend_ptr)(hey_tb.mtl_device, hey_tb.sel_newLibraryWithSource, ns_src, NULL, &err) : NULL;
+  if (lib) {
+    hey_tb.pso_check_finite_f32 = hey_metal_make_pso(lib, "hey_check_finite_f32");
+    hey_tb.pso_check_finite_f16 = hey_metal_make_pso(lib, "hey_check_finite_f16");
+    hey_objc_release(lib);
+  }
+  void *fbuf = hey_metal_new_shared_buffer(64u * 64u);
+  void *fptr = fbuf ? ((ObjNoArgFn)hey_tb.objc_msgSend_ptr)(fbuf, hey_tb.sel_contents) : NULL;
+  if (hey_tb.pso_check_finite_f32 && hey_tb.pso_check_finite_f16 && fbuf && fptr) {
+    memset(fptr, 0, 64u * 64u);
+    hey_tb.mtl_finite_flags_buf = fbuf;
+    hey_tb.mtl_finite_flags_ptr = fptr;
+    for (int i = 0; i < 64; i++) atomic_init(&hey_tb.mtl_finite_slots_busy[i], 0u);
+    hey_tb.metal_finite_available = 1;
+  } else if (fbuf) {
+    hey_objc_release(fbuf);
+  }
+  if (hey_tb.pool_pop && pool) hey_tb.pool_pop(pool);
+}
+
+static inline int hey_metal_finite_ensure(void) {
+  hey_tensor_backends_ensure();
+  if (!hey_tb.metal_available) return 0;
+  pthread_once(&hey_mtl_finite_once, hey_metal_finite_init_impl);
+  return hey_tb.metal_finite_available;
+}
+
+static int hey_metal_finite_claim_slot(void) {
+  for (int i = 0; i < 64; i++) {
+    if (atomic_exchange_explicit(&hey_tb.mtl_finite_slots_busy[i], 1u, memory_order_acquire) == 0u) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static inline void hey_metal_finite_release_slot(int slot) {
+  if (slot >= 0 && slot < 64) {
+    atomic_store_explicit(&hey_tb.mtl_finite_slots_busy[slot], 0u, memory_order_release);
+  }
+}
+
 typedef struct HeyMtlReleaseList {
   void **items;
   size_t count;
@@ -2268,7 +2494,8 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
                                  const void *A_ptr, void *A_mtl,
                                  const void *B_ptr, void *B_mtl,
                                  void *C_ptr, void *C_mtl,
-                                 size_t repeats, void *existing_cb, HeyMtlReleaseList *ext_rlist) {
+                                 size_t repeats, void *existing_cb, HeyMtlReleaseList *ext_rlist,
+                                 int *gpu_finite_status_out) {
   if (!hey_tb.metal_available || batch == 0 || M == 0 || N == 0 || K == 0) return 0;
   if (dtype != HEY_TENSOR_F32 && dtype != HEY_TENSOR_F16) return 0;
   if (repeats == 0) repeats = 1;
@@ -2316,6 +2543,10 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
   size_t a_mat_bytes = a_rows * a_rb;
   size_t b_mat_bytes = b_rows * b_rb;
   size_t c_mat_bytes = M * c_rb;
+  double conv_us = 0.0;
+  double setup_us = 0.0;
+  double sync_us = 0.0;
+  double t_stage0 = existing_cb ? 0.0 : hey_tensor_now_us();
 
   if (!a_zero_copy) {
     if (existing_cb && !A_ptr) return 0;
@@ -2354,6 +2585,10 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
     bufC = hey_metal_new_shared_buffer(batch * c_mat_bytes);
     if (!bufC) goto cleanup;
   }
+  double t_setup0 = existing_cb ? 0.0 : hey_tensor_now_us();
+  if (!existing_cb && (!a_zero_copy || !b_zero_copy || !c_zero_copy)) {
+    conv_us += (t_setup0 - t_stage0);
+  }
 
   void *descA = (batch == 1)
     ? ((Desc2DFn)hey_tb.objc_msgSend_ptr)(hey_tb.cls_mps_desc, hey_tb.sel_matrixDescriptor2D, a_rows, a_cols, a_rb, mps_dtype)
@@ -2383,6 +2618,24 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
     ((EncodeMatmulFn)hey_tb.objc_msgSend_ptr)(mm, hey_tb.sel_encodeMatmul, cb, matA, matB, matC);
   }
 
+  int finite_slot = -1;
+  if (!existing_cb && gpu_finite_status_out && c_zero_copy && (batch * M * N) >= 16384u && hey_metal_finite_ensure()) {
+    finite_slot = hey_metal_finite_claim_slot();
+    if (finite_slot >= 0) {
+      uint32_t *slot_ptr = (uint32_t *)((char *)hey_tb.mtl_finite_flags_ptr + (size_t)finite_slot * 64u);
+      *slot_ptr = 0u;
+      uint64_t total_elems = (uint64_t)(batch * M * N);
+      size_t n4 = (size_t)((total_elems + 3u) >> 2u);
+      size_t dispatch_n = ((n4 + 255u) / 256u) * 256u;
+      if (dispatch_n < 256u) dispatch_n = 256u;
+      if (dispatch_n > 65536u) dispatch_n = 65536u;
+      void *fbufs[2] = { bufC, hey_tb.mtl_finite_flags_buf };
+      size_t foffs[2] = { 0u, (size_t)finite_slot * 64u };
+      void *fpso = (dtype == HEY_TENSOR_F16) ? hey_tb.pso_check_finite_f16 : hey_tb.pso_check_finite_f32;
+      hey_metal_encode_1d_dispatch(cb, fpso, dispatch_n, fbufs, foffs, 2u, &total_elems, sizeof(total_elems), 2u);
+    }
+  }
+
   if (existing_cb) {
     if (ext_rlist) {
       hey_mtl_release_list_push(ext_rlist, mm);
@@ -2402,12 +2655,17 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
     return 1;
   }
 
+  double t_sync0 = hey_tensor_now_us();
+  setup_us = t_sync0 - t_setup0;
   ((VoidNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_commit);
   ((VoidNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_waitUntilCompleted);
+  double t_sync1 = hey_tensor_now_us();
+  sync_us = t_sync1 - t_sync0;
 
   void *err = ((ObjNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_error);
   if (!err) {
     if (!c_zero_copy) {
+      double t_rb0 = hey_tensor_now_us();
       const char *src = (const char *)((ObjNoArgFn)hey_tb.objc_msgSend_ptr)(bufC, hey_tb.sel_contents);
       for (size_t b = 0; b < batch; b++) {
         const char *src_m = src + b * c_mat_bytes;
@@ -2418,9 +2676,18 @@ static int hey_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
           for (size_t r = 0; r < M; r++) memcpy(dst_m + r * c_tight_rb, src_m + r * c_rb, c_tight_rb);
         }
       }
+      conv_us += (hey_tensor_now_us() - t_rb0);
+    }
+    hey_tensor_last_setup_us += setup_us;
+    hey_tensor_last_convert_us += conv_us;
+    hey_tensor_last_sync_us += sync_us;
+    if (finite_slot >= 0 && gpu_finite_status_out) {
+      const volatile uint32_t *slot_ptr = (const volatile uint32_t *)((const char *)hey_tb.mtl_finite_flags_ptr + (size_t)finite_slot * 64u);
+      *gpu_finite_status_out = (*slot_ptr == 0u) ? 1 : -1;
     }
     ok = 1;
   }
+  hey_metal_finite_release_slot(finite_slot);
 
   hey_objc_release(mm);
   hey_objc_release(matC);
@@ -2452,6 +2719,7 @@ static int hey_metal_bf16_gemm(size_t batch, size_t M, size_t N, size_t K,
   size_t nb = batch * K * N;
   size_t nc = batch * M * N;
   size_t offA = 0, offB = 0, offC = 0;
+  double t_bf_setup0 = hey_tensor_now_us();
   void *bufA_bf = hey_metal_tensor_buffer(ua, &rlist, &offA);
   void *bufB_bf = hey_metal_tensor_buffer(ub, &rlist, &offB);
   void *bufC_bf = hey_metal_tensor_buffer(out, &rlist, &offC);
@@ -2474,7 +2742,7 @@ static int hey_metal_bf16_gemm(size_t batch, size_t M, size_t N, size_t K,
 
   if (!hey_metal_mps_gemm_ex(HEY_TENSOR_F32, batch, M, N, K, transA, transB, alpha,
                              NULL, bufA_f32, NULL, bufB_f32, NULL, bufC_f32,
-                             repeats, cb, &rlist)) {
+                             repeats, cb, &rlist, NULL)) {
     /* Non-MPS-aligned rowBytes: run tiled Metal 4 compute GEMM inside the same command buffer! */
     if (transA || transB || !hey_tb.pso_gemm_f32) goto done;
     typedef struct { uint32_t B; uint32_t M; uint32_t N; uint32_t K; } HeyMtlGemmParams;
@@ -2491,13 +2759,21 @@ static int hey_metal_bf16_gemm(size_t batch, size_t M, size_t N, size_t K,
   size_t oc_pair[2] = { 0u, offC };
   hey_metal_encode_1d_dispatch(cb, hey_tb.pso_f32_to_bf16, nc, bc_pair, oc_pair, 2u, &uc_n, sizeof(uc_n), 2u);
 
+  double t_bf_sync0 = hey_tensor_now_us();
   ((VoidNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_commit);
   ((VoidNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_waitUntilCompleted);
+  double t_bf_sync1 = hey_tensor_now_us();
   if (!((ObjNoArgFn)hey_tb.objc_msgSend_ptr)(cb, hey_tb.sel_error)) {
+    double rb_us = 0.0;
     if (!out->storage->is_metal_shared) {
+      double t_rb0 = hey_tensor_now_us();
       const void *src = ((ObjNoArgFn)hey_tb.objc_msgSend_ptr)(bufC_bf, hey_tb.sel_contents);
       memcpy(out->storage->data, src, out->storage->byte_len);
+      rb_us = hey_tensor_now_us() - t_rb0;
     }
+    hey_tensor_last_setup_us += (t_bf_sync0 - t_bf_setup0);
+    hey_tensor_last_convert_us += rb_us;
+    hey_tensor_last_sync_us += (t_bf_sync1 - t_bf_sync0);
     ok = 1;
   }
 
@@ -2585,20 +2861,31 @@ static int hey_cuda_cublas_gemm_f32(size_t M, size_t N, size_t K, float alpha,
   if (!hey_tb.cuda_available || !hey_tb.cublas_handle) return 0;
   void *dA = NULL, *dB = NULL, *dC = NULL;
   size_t sA = M * K * sizeof(float), sB = K * N * sizeof(float), sC = M * N * sizeof(float);
+  double t0 = hey_tensor_now_us();
   if (hey_tb.cuda_malloc(&dA, sA) != 0) return 0;
   if (hey_tb.cuda_malloc(&dB, sB) != 0) { hey_tb.cuda_free(dA); return 0; }
   if (hey_tb.cuda_malloc(&dC, sC) != 0) { hey_tb.cuda_free(dB); hey_tb.cuda_free(dA); return 0; }
+  double t1 = hey_tensor_now_us();
+  hey_tensor_last_setup_us += (t1 - t0);
   int ok = 0;
   float beta = 0.0f;
   if (hey_tb.cuda_memcpy(dA, A, sA, 1) == 0 && hey_tb.cuda_memcpy(dB, B, sB, 1) == 0) {
+    double t2 = hey_tensor_now_us();
+    hey_tensor_last_convert_us += (t2 - t1);
     /* Row-major C = A*B equals col-major C^T = B^T * A^T. */
     pthread_mutex_lock(&hey_tb.cublas_mutex);
     int st = hey_tb.cublas_sgemm(hey_tb.cublas_handle, 0, 0, (int)N, (int)M, (int)K,
                                  &alpha, (const float *)dB, (int)N,
                                  (const float *)dA, (int)K,
                                  &beta, (float *)dC, (int)N);
+    if (st == 0 && hey_tb.cuda_sync) (void)hey_tb.cuda_sync();
     pthread_mutex_unlock(&hey_tb.cublas_mutex);
-    if (st == 0 && hey_tb.cuda_memcpy(C, dC, sC, 2) == 0) ok = 1;
+    double t3 = hey_tensor_now_us();
+    hey_tensor_last_sync_us += (t3 - t2);
+    if (st == 0 && hey_tb.cuda_memcpy(C, dC, sC, 2) == 0) {
+      hey_tensor_last_convert_us += (hey_tensor_now_us() - t3);
+      ok = 1;
+    }
   }
   hey_tb.cuda_free(dC);
   hey_tb.cuda_free(dB);
@@ -2611,19 +2898,30 @@ static int hey_cuda_cublas_gemm_f64(size_t M, size_t N, size_t K, double alpha,
   if (!hey_tb.cuda_available || !hey_tb.cublas_handle) return 0;
   void *dA = NULL, *dB = NULL, *dC = NULL;
   size_t sA = M * K * sizeof(double), sB = K * N * sizeof(double), sC = M * N * sizeof(double);
+  double t0 = hey_tensor_now_us();
   if (hey_tb.cuda_malloc(&dA, sA) != 0) return 0;
   if (hey_tb.cuda_malloc(&dB, sB) != 0) { hey_tb.cuda_free(dA); return 0; }
   if (hey_tb.cuda_malloc(&dC, sC) != 0) { hey_tb.cuda_free(dB); hey_tb.cuda_free(dA); return 0; }
+  double t1 = hey_tensor_now_us();
+  hey_tensor_last_setup_us += (t1 - t0);
   int ok = 0;
   double beta = 0.0;
   if (hey_tb.cuda_memcpy(dA, A, sA, 1) == 0 && hey_tb.cuda_memcpy(dB, B, sB, 1) == 0) {
+    double t2 = hey_tensor_now_us();
+    hey_tensor_last_convert_us += (t2 - t1);
     pthread_mutex_lock(&hey_tb.cublas_mutex);
     int st = hey_tb.cublas_dgemm(hey_tb.cublas_handle, 0, 0, (int)N, (int)M, (int)K,
                                  &alpha, (const double *)dB, (int)N,
                                  (const double *)dA, (int)K,
                                  &beta, (double *)dC, (int)N);
+    if (st == 0 && hey_tb.cuda_sync) (void)hey_tb.cuda_sync();
     pthread_mutex_unlock(&hey_tb.cublas_mutex);
-    if (st == 0 && hey_tb.cuda_memcpy(C, dC, sC, 2) == 0) ok = 1;
+    double t3 = hey_tensor_now_us();
+    hey_tensor_last_sync_us += (t3 - t2);
+    if (st == 0 && hey_tb.cuda_memcpy(C, dC, sC, 2) == 0) {
+      hey_tensor_last_convert_us += (hey_tensor_now_us() - t3);
+      ok = 1;
+    }
   }
   hey_tb.cuda_free(dC);
   hey_tb.cuda_free(dB);
@@ -2690,6 +2988,13 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
   if (b->device_pref == HEY_TENSOR_DEV_GPU) dev = HEY_TENSOR_DEV_GPU;
   else if (dev == HEY_TENSOR_DEV_AUTO && b->device_pref != HEY_TENSOR_DEV_AUTO) dev = b->device_pref;
 
+  hey_tensor_last_dtype = hey_tensor_dtype_name(a->dtype);
+  hey_tensor_last_device_req = hey_tensor_device_name(dev);
+  hey_tensor_last_fallback_reason = "";
+  hey_tensor_last_setup_us = 0.0;
+  hey_tensor_last_convert_us = 0.0;
+  hey_tensor_last_sync_us = 0.0;
+
   int64_t out_shape[3];
   if (a->ndim == 3) {
     out_shape[0] = (int64_t)batch;
@@ -2700,24 +3005,31 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
     out_shape[1] = (int64_t)N;
   }
 
+  double t_alloc0 = hey_tensor_now_us();
   HeyTensor *out = hey_tensor_alloc_new(a->ndim, out_shape, a->dtype, dev, (M == 0 || N == 0 || K == 0));
   if (!out) return NULL;
+  hey_tensor_last_setup_us += (hey_tensor_now_us() - t_alloc0);
   if (batch == 0 || M == 0 || N == 0 || K == 0) {
     hey_tensor_last_backend = "empty";
+    hey_tensor_last_fallback_reason = "empty_input";
     return out;
   }
 
   /* Detect zero-copy transposed 2D views so BLAS/MPS consume them without copying! */
   int transA = (a->ndim == 2 && !a->is_contiguous && hey_tensor_is_2d_transposed_contiguous(a));
   int transB = (b->ndim == 2 && !b->is_contiguous && hey_tensor_is_2d_transposed_contiguous(b));
+  double t_contig0 = hey_tensor_now_us();
   HeyTensor *ac = (a->is_contiguous || transA) ? NULL : hey_tensor_make_contiguous_copy(a, a->dtype, dev);
   HeyTensor *bc = (b->is_contiguous || transB) ? NULL : hey_tensor_make_contiguous_copy(b, b->dtype, dev);
+  if (ac || bc) hey_tensor_last_convert_us += (hey_tensor_now_us() - t_contig0);
   const HeyTensor *ua = ac ? ac : a;
   const HeyTensor *ub = bc ? bc : b;
   int lda = transA ? (int)M : (int)K;
   int ldb = transB ? (int)K : (int)N;
   int ldc = (int)N;
   size_t flops = 2u * batch * M * N * K;
+
+  int gpu_finite_status = 0;
 
   if (a->dtype == HEY_TENSOR_I64) {
     const int64_t *pa = (const int64_t *)ua->storage->data + ua->offset;
@@ -2729,6 +3041,11 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
       }
     }
     hey_tensor_last_backend = "cpu_i64";
+    if (dev == HEY_TENSOR_DEV_CPU) hey_tensor_last_fallback_reason = "forced_cpu";
+    else if (dev == HEY_TENSOR_DEV_SCALAR) hey_tensor_last_fallback_reason = "forced_scalar";
+    else if (hey_tb.metal_available) hey_tensor_last_fallback_reason = "unsupported_dtype_i64_on_metal";
+    else if (hey_tb.cuda_available) hey_tensor_last_fallback_reason = "unsupported_dtype_i64_on_cuda";
+    else hey_tensor_last_fallback_reason = "unsupported_dtype_i64";
     goto done;
   }
 
@@ -2759,11 +3076,13 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
       }
     }
     hey_tensor_last_backend = "cpu_scalar";
+    hey_tensor_last_fallback_reason = "forced_scalar";
     goto done;
   }
 
   /* Empirical M5 Ultra crossover law: single-op Metal commit+wait ~260us; GPU beats AMX at >= 5e8 FLOPs (or >= 2.5e8 for f16 / pipelined) or explicit GPU. */
-  int gpu_dtype = (a->dtype == HEY_TENSOR_F32 || a->dtype == HEY_TENSOR_F16 || a->dtype == HEY_TENSOR_BF16);
+  int gpu_dtype = (a->dtype == HEY_TENSOR_F32 || a->dtype == HEY_TENSOR_F16 || a->dtype == HEY_TENSOR_BF16 ||
+                   (hey_tb.cuda_available && a->dtype == HEY_TENSOR_F64));
   size_t gpu_thresh = (a->dtype == HEY_TENSOR_F16 || repeats > 1) ? 250000000u : 500000000u;
   int want_gpu = (dev == HEY_TENSOR_DEV_GPU) ||
                  (dev == HEY_TENSOR_DEV_AUTO && gpu_dtype &&
@@ -2782,30 +3101,39 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
         void *mB = (ub->offset == 0 && ub->storage->is_metal_shared) ? ub->storage->mtl_buffer : NULL;
         void *mC = out->storage->is_metal_shared ? out->storage->mtl_buffer : NULL;
         ran_gpu = hey_metal_mps_gemm_ex(a->dtype, batch, M, N, K, transA, transB, alpha,
-                                        pa, mA, pb, mB, pc, mC, repeats, NULL, NULL);
+                                        pa, mA, pb, mB, pc, mC, repeats, NULL, NULL, &gpu_finite_status);
         if (ran_gpu) {
           hey_tensor_last_backend = (a->dtype == HEY_TENSOR_F16)
             ? (repeats > 1 ? "metal_mps_f16_pipelined" : "metal_mps_f16")
             : (repeats > 1 ? "metal_mps_pipelined" : "metal_mps");
+          hey_tensor_last_fallback_reason = "";
         }
       } else if (a->dtype == HEY_TENSOR_BF16) {
         ran_gpu = hey_metal_bf16_gemm(batch, M, N, K, transA, transB, alpha, ua, ub, out, repeats);
-        if (ran_gpu) hey_tensor_last_backend = repeats > 1 ? "metal_mps_bf16_pipelined" : "metal_mps_bf16";
+        if (ran_gpu) {
+          hey_tensor_last_backend = repeats > 1 ? "metal_mps_bf16_pipelined" : "metal_mps_bf16";
+          hey_tensor_last_fallback_reason = "";
+        }
       } else if (dev == HEY_TENSOR_DEV_GPU) {
         /* Explicit Device.gpu() on f64: stage to Metal MPS f32 so GPU never silently runs on CPU. */
+        double t_st0 = hey_tensor_now_us();
         HeyTensor *af = hey_tensor_make_contiguous_copy(ua, HEY_TENSOR_F32, HEY_TENSOR_DEV_GPU);
         HeyTensor *bf = hey_tensor_make_contiguous_copy(ub, HEY_TENSOR_F32, HEY_TENSOR_DEV_GPU);
         HeyTensor *cf = (af && bf) ? hey_tensor_alloc_new(a->ndim, out_shape, HEY_TENSOR_F32, HEY_TENSOR_DEV_GPU, 0) : NULL;
+        hey_tensor_last_convert_us += (hey_tensor_now_us() - t_st0);
         if (af && bf && cf) {
           ran_gpu = hey_metal_mps_gemm_ex(HEY_TENSOR_F32, batch, M, N, K, 0, 0, alpha,
                                           af->storage->data, af->storage->mtl_buffer,
                                           bf->storage->data, bf->storage->mtl_buffer,
-                                          cf->storage->data, cf->storage->mtl_buffer, repeats, NULL, NULL);
+                                          cf->storage->data, cf->storage->mtl_buffer, repeats, NULL, NULL, NULL);
           if (ran_gpu) {
+            double t_up0 = hey_tensor_now_us();
             const float *src = (const float *)cf->storage->data;
             double *dst = (double *)out->storage->data;
             for (size_t i = 0; i < out->numel; i++) dst[i] = (double)src[i];
+            hey_tensor_last_convert_us += (hey_tensor_now_us() - t_up0);
             hey_tensor_last_backend = "metal_mps";
+            hey_tensor_last_fallback_reason = "staged_f64_to_f32_on_metal";
           }
         }
         hey_tensor_release(cf);
@@ -2815,10 +3143,12 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
     }
 #elif defined(__linux__)
     if (hey_tb.cuda_available) {
+      double t_st0 = hey_tensor_now_us();
       HeyTensor *ca = (transA || a->dtype == HEY_TENSOR_F16 || a->dtype == HEY_TENSOR_BF16)
         ? hey_tensor_make_contiguous_copy(a, (a->dtype == HEY_TENSOR_F64 ? HEY_TENSOR_F64 : HEY_TENSOR_F32), dev) : NULL;
       HeyTensor *cb = (transB || b->dtype == HEY_TENSOR_F16 || b->dtype == HEY_TENSOR_BF16)
         ? hey_tensor_make_contiguous_copy(b, (b->dtype == HEY_TENSOR_F64 ? HEY_TENSOR_F64 : HEY_TENSOR_F32), dev) : NULL;
+      if (ca || cb) hey_tensor_last_convert_us += (hey_tensor_now_us() - t_st0);
       const HeyTensor *ga = ca ? ca : ua;
       const HeyTensor *gb = cb ? cb : ub;
       if (a->dtype == HEY_TENSOR_F64) {
@@ -2831,7 +3161,10 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
             ran_gpu = hey_cuda_cublas_gemm_f64(M, N, K, alpha, pa + bi * M * K, pb + bi * K * N, pc + bi * M * N);
           }
         }
-        if (ran_gpu) hey_tensor_last_backend = "cuda_cublas";
+        if (ran_gpu) {
+          hey_tensor_last_backend = "cuda_cublas";
+          hey_tensor_last_fallback_reason = "";
+        }
       } else {
         HeyTensor *cf = (a->dtype == HEY_TENSOR_F32) ? NULL : hey_tensor_alloc_new(a->ndim, out_shape, HEY_TENSOR_F32, dev, 0);
         const float *pa = (const float *)ga->storage->data + ga->offset;
@@ -2844,13 +3177,18 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
           }
         }
         if (ran_gpu && cf) {
+          double t_dn0 = hey_tensor_now_us();
           uint16_t *dst = (uint16_t *)out->storage->data;
           for (size_t i = 0; i < out->numel; i++) {
             dst[i] = (a->dtype == HEY_TENSOR_BF16) ? hey_f32_to_bf16(pc[i]) : hey_f32_to_f16(pc[i]);
           }
+          hey_tensor_last_convert_us += (hey_tensor_now_us() - t_dn0);
         }
         hey_tensor_release(cf);
-        if (ran_gpu) hey_tensor_last_backend = "cuda_cublas";
+        if (ran_gpu) {
+          hey_tensor_last_backend = "cuda_cublas";
+          hey_tensor_last_fallback_reason = "";
+        }
       }
       hey_tensor_release(ca);
       hey_tensor_release(cb);
@@ -2867,11 +3205,30 @@ static HeyTensor *hey_tensor_matmul_core_ex(const HeyTensor *a, const HeyTensor 
     }
   }
 
+  /* Record exact fallback reason when executing on CPU / AMX / OpenBLAS. */
+  if (dev == HEY_TENSOR_DEV_CPU) {
+    hey_tensor_last_fallback_reason = "forced_cpu";
+  } else if (want_gpu) {
+    hey_tensor_last_fallback_reason = "gpu_kernel_failed";
+  } else if (!hey_tensor_gpu_available()) {
+    hey_tensor_last_fallback_reason = "no_gpu_available";
+  } else if (!gpu_dtype) {
+    if (a->dtype == HEY_TENSOR_F64 && hey_tb.metal_available) {
+      hey_tensor_last_fallback_reason = "unsupported_dtype_f64_on_metal";
+    } else {
+      hey_tensor_last_fallback_reason = "unsupported_dtype_on_gpu";
+    }
+  } else {
+    hey_tensor_last_fallback_reason = "below_gpu_flop_threshold";
+  }
+
   /* CPU / AMX / OpenBLAS fast path (f16/bf16 convert through f32 AMX sgemm). */
   if (a->dtype == HEY_TENSOR_F16 || a->dtype == HEY_TENSOR_BF16) {
+    double t_cv0 = hey_tensor_now_us();
     HeyTensor *af = hey_tensor_make_contiguous_copy(a, HEY_TENSOR_F32, HEY_TENSOR_DEV_CPU);
     HeyTensor *bf = hey_tensor_make_contiguous_copy(b, HEY_TENSOR_F32, HEY_TENSOR_DEV_CPU);
     HeyTensor *cf = (af && bf) ? hey_tensor_alloc_new(a->ndim, out_shape, HEY_TENSOR_F32, HEY_TENSOR_DEV_CPU, 0) : NULL;
+    hey_tensor_last_convert_us += (hey_tensor_now_us() - t_cv0);
     if (af && bf && cf) {
       const float *pa = (const float *)af->storage->data;
       const float *pb = (const float *)bf->storage->data;
@@ -2951,7 +3308,15 @@ done:
   hey_tensor_release(ac);
   hey_tensor_release(bc);
   hey_tensor_cooperative_yield(flops);
-  if (!hey_tensor_check_finite_buffer(out)) {
+  if (gpu_finite_status == -1) {
+    hey_tensor_release(out);
+    hey_runtime_fail(HEY_FAILURE_ARITHMETIC,
+                     (a->dtype == HEY_TENSOR_F16)
+                       ? "tensor: float16 operation produced infinity or NaN"
+                       : "tensor: float32 operation produced infinity or NaN");
+    return NULL;
+  }
+  if (gpu_finite_status == 0 && !hey_tensor_check_finite_buffer(out)) {
     hey_tensor_release(out);
     return NULL;
   }
@@ -3452,6 +3817,9 @@ static HeyValue hey_tensor_to_array_rec(const HeyTensor *t, uint8_t dim, size_t 
         double *dst = arr->storage.f64_items;
         if (t->dtype == HEY_TENSOR_F64 && stride == 1) {
           memcpy(dst, (const double *)t->storage->data + base_off, (size_t)n * sizeof(double));
+        } else if (t->dtype == HEY_TENSOR_F32 && stride == 1) {
+          const float *src = (const float *)t->storage->data + base_off;
+          for (int64_t i = 0; i < n; i++) dst[i] = (double)src[i];
         } else {
           for (int64_t i = 0; i < n; i++) dst[i] = hey_tensor_read_elem_f64(t, (size_t)((int64_t)base_off + i * stride));
         }
@@ -3529,6 +3897,13 @@ HeyValue *hey_llvm_tensor_device_info_value(void) {
   hey_json_object_set_take(obj, "unified_memory", hey_bool(hey_tb.unified_memory));
   hey_json_object_set_take(obj, "gpu_name", hey_string(hey_tb.gpu_name));
   hey_json_object_set_take(obj, "gpu_memory_bytes", hey_int((long)hey_tb.gpu_memory_bytes));
+  hey_json_object_set_take(obj, "last_backend", hey_string(hey_tensor_last_backend ? hey_tensor_last_backend : "none"));
+  hey_json_object_set_take(obj, "last_fallback_reason", hey_string(hey_tensor_last_fallback_reason ? hey_tensor_last_fallback_reason : ""));
+  hey_json_object_set_take(obj, "last_dtype", hey_string(hey_tensor_last_dtype ? hey_tensor_last_dtype : "none"));
+  hey_json_object_set_take(obj, "last_device_requested", hey_string(hey_tensor_last_device_req ? hey_tensor_last_device_req : "none"));
+  hey_json_object_set_take(obj, "last_setup_us", hey_float(hey_tensor_last_setup_us));
+  hey_json_object_set_take(obj, "last_convert_us", hey_float(hey_tensor_last_convert_us));
+  hey_json_object_set_take(obj, "last_sync_us", hey_float(hey_tensor_last_sync_us));
   return hey_llvm_box_value(hey_json_value_take(obj));
 }
 
@@ -4584,10 +4959,15 @@ HeyValue *hey_llvm_tensor_matrix_multiply_rows_value(HeyValue *left_v, HeyValue 
     return hey_llvm_box_value(hey_json_array_value_take(hey_json_array_new()));
   }
   uint8_t dtype = (hey_rows_are_all_i64(lr) && hey_rows_are_all_i64(rr)) ? HEY_TENSOR_I64 : HEY_TENSOR_F64;
+  double t_conv_in0 = hey_tensor_now_us();
   HeyTensor *a = hey_rows_to_tensor_2d(lr, dtype);
   HeyTensor *b = a ? hey_rows_to_tensor_2d(rr, dtype) : NULL;
+  double conv_in_us = hey_tensor_now_us() - t_conv_in0;
   HeyTensor *c = (a && b) ? hey_tensor_matmul_core(a, b, 1.0) : NULL;
+  double t_conv_out0 = hey_tensor_now_us();
   HeyValue out = c ? hey_tensor_2d_to_rows_fast(c) : hey_nil();
+  double conv_out_us = hey_tensor_now_us() - t_conv_out0;
+  hey_tensor_last_convert_us += conv_in_us + conv_out_us;
   hey_tensor_release(c);
   hey_tensor_release(b);
   hey_tensor_release(a);
@@ -5911,7 +6291,7 @@ HeyValue *hey_llvm_tensor_graph_eval_value(HeyValue *ops_v, HeyValue *a_ids_v, H
         if (!hey_metal_mps_gemm_ex(ta->dtype, batch, M, Ndim, K, 0, 0, 1.0,
                                    NULL, ta->storage->mtl_buffer,
                                    NULL, tb->storage->mtl_buffer,
-                                   NULL, out->storage->mtl_buffer, 1u, cb, &rlist)) {
+                                   NULL, out->storage->mtl_buffer, 1u, cb, &rlist, NULL)) {
           /* Non-MPS-aligned odd dimensions: encode tiled Metal 4 compute GEMM into same cb! */
           void *pso = is_f16 ? hey_tb.pso_gemm_f16 : hey_tb.pso_gemm_f32;
           if (!pso) { gpu_ok = 0; break; }

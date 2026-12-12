@@ -32,7 +32,8 @@ enum {
   HEY_SHARD_SLOT_BITS = 17,
   HEY_SHARD_EVENT_BATCH = 128,
   HEY_SHARD_KQ_CHANGES = 64,
-  HEY_SHARD_INLINE_IN = 2048,
+  HEY_SHARD_INLINE_IN = 4096,
+  HEY_SHARD_READ_HINT_MAX = 65536,
   HEY_SHARD_RING_CAP = 4096,
   HEY_SHARD_RING_MASK = HEY_SHARD_RING_CAP - 1,
   HEY_SHARD_WAKE_IDENT = 0x57414b45u,
@@ -42,6 +43,7 @@ enum {
 
 typedef struct {
   char *buf;               /* points to inline_in or heap allocation */
+  size_t off;              /* unread cursor inside buf[off .. len) */
   size_t len;
   size_t cap;
   char *out;               /* only allocated on partial write / EAGAIN */
@@ -83,6 +85,8 @@ typedef struct HeyWebShard {
   size_t timer_count;
   unsigned long long batch_now_ns;
   unsigned long long last_active_ns;
+  long pending_completed;
+  long pending_failed;
   int idle_collected;
 #if defined(HEY_WEB_SHARD_KQUEUE)
   struct kevent changes[HEY_SHARD_KQ_CHANGES];
@@ -135,11 +139,24 @@ static int hey_web_shard_set_nonblocking(int fd) {
   return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-static void hey_web_shard_prepare_listener(int fd) {
-  int one = 1;
+static void hey_web_shard_prepare_listener(int fd, int is_unix) {
   (void)hey_web_shard_set_nonblocking(fd);
   hey_web_socket_suppress_sigpipe(fd);
-  (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  if (!is_unix) {
+    int one = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  }
+}
+
+static inline void hey_web_shard_flush_counts(HeyWebShard *s) {
+  if (s->pending_completed > 0) {
+    atomic_fetch_add_explicit(&s->serve->completed, s->pending_completed, memory_order_relaxed);
+    s->pending_completed = 0;
+  }
+  if (s->pending_failed > 0) {
+    atomic_fetch_add_explicit(&s->serve->failed, s->pending_failed, memory_order_relaxed);
+    s->pending_failed = 0;
+  }
 }
 
 static void hey_web_shard_wake(HeyWebShard *s) {
@@ -218,7 +235,12 @@ static void hey_web_shard_timer_remove(HeyWebShard *s, HeyWebShardConn *c) {
 static void hey_web_shard_timer_arm(HeyWebShard *s, HeyWebShardConn *c, long timeout_ms) {
   unsigned long long now = s->batch_now_ns;
   unsigned long long ms = timeout_ms > 0 ? (unsigned long long)timeout_ms : 5000;
-  c->deadline = ms <= (ULLONG_MAX - now) / 1000000ULL ? now + ms * 1000000ULL : ULLONG_MAX;
+  unsigned long long next_deadline = ms <= (ULLONG_MAX - now) / 1000000ULL ? now + ms * 1000000ULL : ULLONG_MAX;
+  if (c->timer_index != SIZE_MAX && next_deadline >= c->deadline) {
+    unsigned long long slack = (ms * 1000000ULL) / 8ULL;
+    if (next_deadline - c->deadline < slack) return;
+  }
+  c->deadline = next_deadline;
   if (c->timer_index == SIZE_MAX) {
     uint32_t slot = (uint32_t)(c - s->conns);
     hey_web_shard_timer_place(s, s->timer_count++, slot);
@@ -317,6 +339,7 @@ static void hey_web_shard_drop(HeyWebShard *s, HeyWebShardConn *c) {
   if (c->buf_is_heap && c->buf) free(c->buf);
   c->buf = NULL;
   c->buf_is_heap = 0;
+  c->off = 0;
   c->len = 0;
   c->cap = 0;
   hey_web_shard_conn_reset_out(c);
@@ -332,6 +355,7 @@ static int hey_web_shard_conn_reserve(HeyWebShardConn *c, size_t need_more) {
     c->buf = c->inline_in;
     c->buf_is_heap = 0;
     c->cap = HEY_SHARD_INLINE_IN;
+    c->off = 0;
     c->len = 0;
     c->inline_in[0] = '\0';
   }
@@ -354,28 +378,31 @@ static int hey_web_shard_conn_reserve(HeyWebShardConn *c, size_t need_more) {
   return 1;
 }
 
-static void hey_web_shard_conn_consume(HeyWebShardConn *c, size_t consumed) {
-  if (consumed >= c->len) {
+static void hey_web_shard_conn_compact(HeyWebShardConn *c) {
+  if (c->off == 0u) return;
+  if (c->off >= c->len) {
     if (c->buf_is_heap) {
       free(c->buf);
       c->buf = c->inline_in;
       c->buf_is_heap = 0;
       c->cap = HEY_SHARD_INLINE_IN;
     }
-    c->len = 0;
+    c->off = 0u;
+    c->len = 0u;
     c->inline_in[0] = '\0';
     return;
   }
-  size_t rem = c->len - consumed;
+  size_t rem = c->len - c->off;
   if (c->buf_is_heap && rem <= HEY_SHARD_INLINE_IN) {
-    memcpy(c->inline_in, c->buf + consumed, rem);
+    memcpy(c->inline_in, c->buf + c->off, rem);
     free(c->buf);
     c->buf = c->inline_in;
     c->buf_is_heap = 0;
     c->cap = HEY_SHARD_INLINE_IN;
   } else {
-    memmove(c->buf, c->buf + consumed, rem);
+    memmove(c->buf, c->buf + c->off, rem);
   }
+  c->off = 0u;
   c->len = rem;
   c->buf[rem] = '\0';
 }
@@ -393,7 +420,7 @@ static void hey_web_shard_queue_tail(HeyWebShard *s, HeyWebShardConn *c,
   size_t remain = total - already_sent;
   char *buf = (char *)malloc(remain);
   if (!buf) {
-    atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
     hey_web_shard_drop(s, c);
     return;
   }
@@ -410,9 +437,10 @@ static void hey_web_shard_queue_tail(HeyWebShard *s, HeyWebShardConn *c,
   c->out_off = 0;
   c->keep_alive = (uint8_t)keep_alive;
   c->count_completed = (uint16_t)count_completed;
+  hey_web_shard_conn_compact(c);
   hey_web_shard_timer_arm(s, c, s->serve->read_timeout_ms);
   if (!hey_web_shard_arm_write(s, c)) {
-    atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
     hey_web_shard_drop(s, c);
   }
 }
@@ -455,12 +483,12 @@ static void hey_web_shard_flush_out(HeyWebShard *s, HeyWebShardConn *c) {
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       hey_web_shard_timer_arm(s, c, s->serve->read_timeout_ms);
       if (!hey_web_shard_arm_write(s, c)) {
-        atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+        s->pending_failed += 1;
         hey_web_shard_drop(s, c);
       }
       return;
     }
-    atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
     hey_web_shard_drop(s, c);
     return;
   }
@@ -468,12 +496,12 @@ static void hey_web_shard_flush_out(HeyWebShard *s, HeyWebShardConn *c) {
   int keep = c->keep_alive;
   int count_done = (int)c->count_completed;
   hey_web_shard_conn_reset_out(c);
-  if (count_done > 0) atomic_fetch_add_explicit(&s->serve->completed, (long)count_done, memory_order_relaxed);
+  if (count_done > 0) s->pending_completed += (long)count_done;
   if (!keep) {
     hey_web_shard_drop(s, c);
     return;
   }
-  if (c->len > 0) {
+  if (c->len > c->off) {
     (void)hey_web_shard_process_buffered(s, c);
   } else if (c->read_closed) {
     hey_web_shard_drop(s, c);
@@ -482,7 +510,7 @@ static void hey_web_shard_flush_out(HeyWebShard *s, HeyWebShardConn *c) {
   }
 }
 
-#define HEY_SHARD_BATCH_OUT 8192u
+#define HEY_SHARD_BATCH_OUT 16384u
 
 static int hey_web_shard_flush_batch(HeyWebShard *s, HeyWebShardConn *c,
                                      char *batch_out, size_t *batch_len, size_t *batch_reqs,
@@ -494,7 +522,7 @@ static int hey_web_shard_flush_batch(HeyWebShard *s, HeyWebShardConn *c,
   *batch_reqs = 0u;
   ssize_t n = hey_web_send_socket(c->fd, batch_out, blen);
   if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-    atomic_fetch_add_explicit(&s->serve->failed, (long)breqs, memory_order_relaxed);
+    s->pending_failed += (long)breqs;
     hey_web_shard_drop(s, c);
     return 0;
   }
@@ -503,7 +531,7 @@ static int hey_web_shard_flush_batch(HeyWebShard *s, HeyWebShardConn *c,
     hey_web_shard_queue_tail(s, c, batch_out, blen, NULL, 0, wrote, keep_after, (int)breqs);
     return 0;
   }
-  atomic_fetch_add_explicit(&s->serve->completed, (long)breqs, memory_order_relaxed);
+  s->pending_completed += (long)breqs;
   if (!keep_after) {
     hey_web_shard_drop(s, c);
     return 0;
@@ -521,7 +549,8 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
   if (serve->resource_open && !s->resource_opened) {
     if (!hey_web_worker_resource_open(serve, &s->hooks, &s->armed)) {
       if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) return 0;
-      hey_web_shard_conn_consume(c, req_len);
+      c->off += req_len;
+      hey_web_shard_conn_compact(c);
       return hey_web_shard_send_static(s, c, hey_web_connection_busy, sizeof(hey_web_connection_busy) - 1);
     }
     s->resource_opened = 1;
@@ -532,14 +561,15 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
 
   void *req_region = hey_region_push_turn();
   HeyValue response = hey_nil();
+  const char *req_ptr = c->buf + c->off;
   if (serve->dispatch_takes_parsed && serve->invoker == hey_web_compiled_serve_invoker && s->armed_box &&
       serve->dispatch_fn.kind == HEY_CALLABLE && serve->dispatch_fn.as.callable_value &&
       serve->dispatch_fn.as.callable_value->entry) {
     const HeyValue *worker_res = s->resource_opened ? hey_web_borrow_key_ref(s->armed, "worker_resource") : NULL;
     size_t peer_len = c->peer[0] ? strlen(c->peer) : 0u;
-    HeyValue parsed_req = hey_web_parse_raw_buf((const unsigned char *)c->buf, req_len,
+    HeyValue parsed_req = hey_web_parse_raw_buf((const unsigned char *)req_ptr, req_len,
                                                 peer_len ? c->peer : NULL, peer_len, worker_res, NULL);
-    hey_web_shard_conn_consume(c, req_len);
+    c->off += req_len;
     if (parsed_req.kind != HEY_NIL) {
       HeyValue *argv[] = {
         hey_llvm_box_retain(s->armed_box),
@@ -549,9 +579,9 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
       response = hey_runtime_take_boxed_value(boxed, hey_nil());
     }
   } else {
-    HeyValue raw = hey_string_from_range(c->buf, req_len);
+    HeyValue raw = hey_string_from_range(req_ptr, req_len);
     HeyValue peer = c->peer[0] ? hey_string(c->peer) : hey_nil();
-    hey_web_shard_conn_consume(c, req_len);
+    c->off += req_len;
     if (serve->invoker == hey_web_compiled_serve_invoker && s->armed_box &&
         serve->dispatch_fn.kind == HEY_CALLABLE && serve->dispatch_fn.as.callable_value &&
         serve->dispatch_fn.as.callable_value->entry) {
@@ -574,7 +604,8 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
   if (response.kind == HEY_NIL) {
     hey_region_pop_turn(req_region);
     if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) return 0;
-    atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
+    hey_web_shard_conn_compact(c);
     return hey_web_shard_send_static(s, c, hey_web_reply_bad_request, sizeof(hey_web_reply_bad_request) - 1);
   }
 
@@ -598,7 +629,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
     hey_value_release(response);
     hey_region_pop_turn(req_region);
     (void)hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 0);
-    atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
     if (c->fd >= 0) hey_web_shard_drop(s, c);
     return 0;
   }
@@ -607,21 +638,29 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
   int merged_inline = (hdr.data == hdr.inline_buf && total <= sizeof(hdr.inline_buf));
 
   /* Pipeline coalescing: if more requests are already buffered on this connection (or we already
-   * started a batch) and this response fits into batch_out, append instead of issuing per-request send(). */
-  if (keep && merged_inline && (c->len > 0u || *batch_len > 0u) && total <= HEY_SHARD_BATCH_OUT) {
+   * started a batch) and this response fits into batch_out, append instead of issuing per-request send().
+   * Also coalesces a final Connection: close response onto an open batch so the burst emits in 1 send(). */
+  if (total <= HEY_SHARD_BATCH_OUT &&
+      ((keep && (c->len > c->off || *batch_len > 0u)) || (!keep && *batch_len > 0u))) {
     if (*batch_len + total > HEY_SHARD_BATCH_OUT || *batch_reqs >= 65535u) {
       if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) {
+        if (hdr.data != hdr.inline_buf) free(hdr.data);
         hey_value_release(response);
         hey_region_pop_turn(req_region);
         return 0;
       }
     }
-    memcpy(batch_out + *batch_len, hdr.inline_buf, hdr.length);
+    memcpy(batch_out + *batch_len, hdr.data, hdr.length);
     if (body_len > 0u) memcpy(batch_out + *batch_len + hdr.length, body, body_len);
     *batch_len += total;
     *batch_reqs += 1u;
+    if (hdr.data != hdr.inline_buf) free(hdr.data);
     hey_value_release(response);
     hey_region_pop_turn(req_region);
+    if (!keep) {
+      (void)hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 0);
+      return 0;
+    }
     return 1;
   }
 
@@ -658,7 +697,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
 
   int keep_next = 0;
   if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-    atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+    s->pending_failed += 1;
     if (hdr.data != hdr.inline_buf) free(hdr.data);
     hey_value_release(response);
     hey_region_pop_turn(req_region);
@@ -675,7 +714,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
       hey_web_shard_queue_tail(s, c, hdr.data, hdr.length, body, body_len, wrote, keep, 1);
     }
   } else {
-    atomic_fetch_add_explicit(&serve->completed, 1, memory_order_relaxed);
+    s->pending_completed += 1;
     keep_next = keep;
   }
 
@@ -697,7 +736,9 @@ static int hey_web_shard_process_buffered(HeyWebShard *s, HeyWebShardConn *c) {
   size_t batch_reqs = 0u;
   for (;;) {
     if (c->out || c->static_out) return 0; /* waiting on write readiness */
-    if (c->len == 0) {
+    size_t avail = c->len - c->off;
+    if (avail == 0u) {
+      hey_web_shard_conn_compact(c);
       if (batch_len > 0u && !hey_web_shard_flush_batch(s, c, batch_out, &batch_len, &batch_reqs, !c->read_closed)) return 0;
       if (c->read_closed) { hey_web_shard_drop(s, c); return 0; }
       hey_web_shard_timer_arm(s, c, s->serve->keepalive_idle_ms);
@@ -705,18 +746,19 @@ static int hey_web_shard_process_buffered(HeyWebShard *s, HeyWebShardConn *c) {
     }
     size_t req_len = 0;
     int client_ka = 0;
-    HeyWebFrame frame = hey_web_conn_frame_limit_ka(c->buf, c->len, max_req, &req_len, &client_ka);
+    HeyWebFrame frame = hey_web_conn_frame_limit_ka(c->buf + c->off, avail, max_req, &req_len, &client_ka);
     if (frame == HEY_WEB_FRAME_COMPLETE) {
-      if (c->read_closed && req_len == c->len) client_ka = 0;
+      if (c->read_closed && req_len == avail) client_ka = 0;
       if (!hey_web_shard_dispatch_one(s, c, req_len, client_ka, batch_out, &batch_len, &batch_reqs)) return 0;
       continue;
     }
     if (batch_len > 0u && !hey_web_shard_flush_batch(s, c, batch_out, &batch_len, &batch_reqs, 1)) return 0;
+    hey_web_shard_conn_compact(c);
     if (frame != HEY_WEB_FRAME_INCOMPLETE || c->len > max_req) {
       size_t refusal_len = 0;
       const char *refusal = hey_web_frame_refusal(frame != HEY_WEB_FRAME_INCOMPLETE ? frame : HEY_WEB_FRAME_BAD,
                                                   &refusal_len, NULL);
-      atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+      s->pending_failed += 1;
       return hey_web_shard_send_static(s, c, refusal, refusal_len);
     }
     if (c->read_closed) {
@@ -728,13 +770,19 @@ static int hey_web_shard_process_buffered(HeyWebShard *s, HeyWebShardConn *c) {
   }
 }
 
-static void hey_web_shard_read(HeyWebShard *s, HeyWebShardConn *c, int force_drain) {
+static void hey_web_shard_read(HeyWebShard *s, HeyWebShardConn *c, int force_drain, size_t read_hint) {
   if (c->out || c->static_out) return; /* backpressure while response drains */
+  hey_web_shard_conn_compact(c);
   size_t max_req = HEY_WEB_SERVE_MAX_REQUEST_BYTES(s->serve);
+  size_t hint = read_hint;
   for (;;) {
     size_t min_space = c->len == 0 ? HEY_SHARD_INLINE_IN : 2048u;
+    if (hint > min_space) {
+      min_space = hint <= HEY_SHARD_READ_HINT_MAX ? hint : HEY_SHARD_READ_HINT_MAX;
+    }
+    hint = 0u;
     if (!hey_web_shard_conn_reserve(c, min_space)) {
-      atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+      s->pending_failed += 1;
       hey_web_shard_drop(s, c);
       return;
     }
@@ -804,6 +852,7 @@ static void hey_web_shard_attach_fd(HeyWebShard *s, int fd) {
   c->token = gen | (slot + 2);
   c->buf = c->inline_in;
   c->buf_is_heap = 0;
+  c->off = 0;
   c->len = 0;
   c->cap = HEY_SHARD_INLINE_IN;
   c->inline_in[0] = '\0';
@@ -878,8 +927,10 @@ static void hey_web_shard_accept_direct(HeyWebShard *s, intptr_t budget) {
         continue;
       }
       hey_web_socket_suppress_sigpipe(fd);
-      int nodelay = 1;
-      (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+      if (!serve->is_unix) {
+        int nodelay = 1;
+        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+      }
     }
     if (atomic_load_explicit(&hey_web_shed_active, memory_order_relaxed)) {
       hey_web_refuse_connection(fd);
@@ -941,7 +992,7 @@ static void hey_web_shard_expire_timers(HeyWebShard *s) {
   unsigned long long now = s->batch_now_ns;
   while (s->timer_count && s->conns[s->timers[0]].deadline <= now) {
     HeyWebShardConn *c = &s->conns[s->timers[0]];
-    if (c->out || c->static_out) atomic_fetch_add_explicit(&s->serve->failed, 1, memory_order_relaxed);
+    if (c->out || c->static_out) s->pending_failed += 1;
     hey_web_shard_drop(s, c);
   }
 }
@@ -1012,11 +1063,11 @@ static void *hey_web_shard_main(void *arg) {
       HeyWebShardConn *c = &s->conns[slot];
       if (c->fd < 0 || c->token != tok) continue;
       if (events[i].flags & EV_ERROR) {
-        if (c->out || c->static_out) atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+        if (c->out || c->static_out) s->pending_failed += 1;
         hey_web_shard_drop(s, c);
       } else if (events[i].filter == EVFILT_WRITE) {
         if ((events[i].flags & EV_EOF) && events[i].fflags != 0) {
-          atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+          s->pending_failed += 1;
           hey_web_shard_drop(s, c);
         } else {
           hey_web_shard_flush_out(s, c);
@@ -1024,10 +1075,11 @@ static void *hey_web_shard_main(void *arg) {
       } else if (events[i].filter == EVFILT_READ) {
         int eof = (events[i].flags & EV_EOF) != 0;
         if (eof && events[i].fflags != 0) {
-          if (c->out || c->static_out) atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+          if (c->out || c->static_out) s->pending_failed += 1;
           hey_web_shard_drop(s, c);
         } else {
-          hey_web_shard_read(s, c, eof);
+          size_t avail_hint = events[i].data > 0 ? (size_t)events[i].data : 0u;
+          hey_web_shard_read(s, c, eof, avail_hint);
         }
       }
     }
@@ -1060,7 +1112,7 @@ static void *hey_web_shard_main(void *arg) {
       HeyWebShardConn *c = &s->conns[slot];
       if (c->fd < 0 || c->token != tok) continue;
       if (evf & EPOLLERR) {
-        if (c->out || c->static_out) atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+        if (c->out || c->static_out) s->pending_failed += 1;
         hey_web_shard_drop(s, c);
         continue;
       }
@@ -1070,7 +1122,7 @@ static void *hey_web_shard_main(void *arg) {
       }
       if (!(c->out || c->static_out) && (evf & (EPOLLIN | EPOLLRDHUP | EPOLLHUP))) {
         int rdhup = (evf & (EPOLLRDHUP | EPOLLHUP)) != 0;
-        hey_web_shard_read(s, c, rdhup);
+        hey_web_shard_read(s, c, rdhup, 0u);
       }
     }
 #endif
@@ -1082,6 +1134,7 @@ static void *hey_web_shard_main(void *arg) {
       }
     }
     hey_web_shard_expire_timers(s);
+    hey_web_shard_flush_counts(s);
     if (!s->idle_collected && s->active == 0 &&
         s->batch_now_ns - s->last_active_ns >= (unsigned long long)HEY_SHARD_IDLE_COLLECT_MS * 1000000ULL) {
       s->idle_collected = 1;
@@ -1092,6 +1145,7 @@ static void *hey_web_shard_main(void *arg) {
   for (size_t i = 0; i < s->capacity; i++) {
     if (s->conns[i].fd >= 0) hey_web_shard_drop(s, &s->conns[i]);
   }
+  hey_web_shard_flush_counts(s);
   hey_web_current_request_budget_ms = prev_budget_ms;
   if (s->armed_box) { hey_llvm_release_value_ptr(s->armed_box); s->armed_box = NULL; }
   if (s->resource_opened) {
@@ -1134,8 +1188,10 @@ static void hey_web_acceptor_run(HeyWebAcceptorArg *acc) {
           continue;
         }
         hey_web_socket_suppress_sigpipe(fd);
-        int nodelay = 1;
-        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        if (!serve->is_unix) {
+          int nodelay = 1;
+          (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        }
       }
       if (atomic_load_explicit(&hey_web_shed_active, memory_order_relaxed)) {
         hey_web_refuse_connection(fd);
@@ -1201,7 +1257,7 @@ static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long wo
     s->free_slot = SIZE_MAX;
     if (s->queue < 0) { ok = 0; break; }
     if (direct_accept) {
-      hey_web_shard_prepare_listener(s->listen_fd);
+      hey_web_shard_prepare_listener(s->listen_fd, serve->is_unix);
 #if defined(HEY_WEB_SHARD_KQUEUE)
       struct kevent ev;
       EV_SET(&ev, (uintptr_t)s->listen_fd, EVFILT_READ, EV_ADD, 0, 0, (void *)(uintptr_t)1);
@@ -1250,7 +1306,7 @@ static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long wo
       }
     }
     if (ok && !direct_accept) {
-      hey_web_shard_prepare_listener(worker_fds[0]);
+      hey_web_shard_prepare_listener(worker_fds[0], serve->is_unix);
       HeyWebAcceptorArg acc;
       memset(&acc, 0, sizeof(acc));
       acc.serve = serve;
