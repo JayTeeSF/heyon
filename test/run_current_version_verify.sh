@@ -37,6 +37,7 @@ else
 fi
 run 'version' ./bin/hey --version
 run 'canonical CamelCase module migration' test/regression_canonical_camelcase_modules.sh
+run 'jayotee fix migrate-hey regression' test/regression_fix_migrate_hey.sh
 run 'canonical module Git index casing' test/regression_canonical_module_git_index_case.sh
 run 'unbalanced delimiters are refused by both front ends' test/regression_unbalanced_delimiters.sh
 run 'value semantics guard (I5 acceptance gate)' test/regression_value_semantics_guard.sh

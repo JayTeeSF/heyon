@@ -757,6 +757,31 @@ private fn mc_load_or_build_unit_summary(unit_key, path, source_text_opt, source
   return doc
 end
 
+private fn mc_fallback_jyt_hey(loc)
+  if Files.file?(loc)
+    return loc
+  end
+  if Text.ends_with?(loc, '.hey')
+    let alt = Text.slice(loc, 0, len(loc) - 4) + '.jyt'
+    if Files.file?(alt)
+      return alt
+    end
+  elsif Text.ends_with?(loc, '.jyt')
+    let alt = Text.slice(loc, 0, len(loc) - 4) + '.hey'
+    if Files.file?(alt)
+      return alt
+    end
+  else
+    if Files.file?(loc + '.jyt')
+      return loc + '.jyt'
+    end
+    if Files.file?(loc + '.hey')
+      return loc + '.hey'
+    end
+  end
+  return loc
+end
+
 private fn mc_resolve_stdlib_dep_path(base_path, sroot, imp)
   let root = mc_raw_stdlib_root(sroot)
   if imp.import_kind == 'stdlib'
@@ -768,7 +793,9 @@ private fn mc_resolve_stdlib_dep_path(base_path, sroot, imp)
         set tgt = tgt + '.hey'
       end
     end
-    return {locator: Files.join(root, tgt), rel_path: tgt, unit_key: 'stdlib:' + tgt}
+    let loc = mc_fallback_jyt_hey(Files.join(root, tgt))
+    let rel = mc_rel_path_for_stdlib('', loc, root)
+    return {locator: loc, rel_path: rel, unit_key: 'stdlib:' + rel}
   end
   if imp.import_kind == 'relative'
     let dir = Files.dirname(base_path)
@@ -776,6 +803,7 @@ private fn mc_resolve_stdlib_dep_path(base_path, sroot, imp)
     if dir != '.' and len(dir) > 0
       set loc = Files.join(dir, imp.import_target)
     end
+    set loc = mc_fallback_jyt_hey(loc)
     let rel = Files.basename(loc)
     let ukey = 'stdlib:' + rel
     let pfx = root + '/'
@@ -973,7 +1001,8 @@ private fn mc_load_or_build_prelude_bundle(prelude_path, sroot)
   if fast != nil
     return fast
   end
-  let prelude_sum = mc_load_or_build_unit_summary('stdlib:runtime_bindings/HeyPrelude.hey', prelude_path, nil, prelude_sha, nil, true, sroot)
+  let prelude_ukey = 'stdlib:' + mc_rel_path_for_stdlib('', prelude_path, raw_root)
+  let prelude_sum = mc_load_or_build_unit_summary(prelude_ukey, prelude_path, nil, prelude_sha, nil, true, sroot)
   if prelude_sum == nil or !has?(prelude_sum, 'prelude_meta')
     return nil
   end
@@ -1218,7 +1247,7 @@ private fn mc_select_prelude_plan(bundle, needs, admitted_keys)
     kept_mod_decls: kept_mod_decls,
     kept_import_lines: kept_import_lines,
     needed_imports: needed_imports,
-    needs_jobs: needs.has_job_decl and !has?(admitted_keys, 'stdlib:Jobs.hey')
+    needs_jobs: needs.has_job_decl and !has?(admitted_keys, 'stdlib:Jobs.jyt') and !has?(admitted_keys, 'stdlib:Jobs.hey')
   }
 end
 

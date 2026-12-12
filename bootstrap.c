@@ -350,10 +350,16 @@ static void boot_push_link_flags(BootArgv *a, const char *root, const char *ossl
   }
 }
 
+static void boot_resolve_source(const char *root, const char *rel_jyt, const char *rel_hey, char *out, size_t cap) {
+  snprintf(out, cap, "%s/%s", root, rel_jyt);
+  if (hey_os_is_file(out)) return;
+  snprintf(out, cap, "%s/%s", root, rel_hey);
+}
+
 static void boot_read_version(const char *root, char out[64]) {
   snprintf(out, 64, "0.0.0");
   char ver_path[4096];
-  snprintf(ver_path, sizeof(ver_path), "%s/stdlib/Version.hey", root);
+  boot_resolve_source(root, "stdlib/Version.jyt", "stdlib/Version.hey", ver_path, sizeof(ver_path));
   size_t len = 0;
   char *txt = hey_os_read_file(ver_path, &len);
   if (!txt) return;
@@ -383,7 +389,7 @@ static bool boot_has_runtime_source_ext(const char *name) {
 
 static bool boot_runtime_tree_newer_than(const char *root, const char *target_path) {
   char ver_path[4096], rt_dir[4096];
-  snprintf(ver_path, sizeof(ver_path), "%s/stdlib/Version.hey", root);
+  boot_resolve_source(root, "stdlib/Version.jyt", "stdlib/Version.hey", ver_path, sizeof(ver_path));
   if (hey_os_is_newer(ver_path, target_path)) return true;
   snprintf(rt_dir, sizeof(rt_dir), "%s/runtime", root);
 #if defined(_WIN32)
@@ -1024,17 +1030,17 @@ int main(int argc, char **argv) {
 
   char drv_hey_src[4096], drv_hey_bin[4096], drv_cli[4096], drv_pipe[4096], drv_rt[4096], drv_tgt[4096];
   char boot_hey_src[4096], boot_hey_bin[4096], pipe_seed[4096], s2[4096], s3[4096];
-  snprintf(drv_hey_src, sizeof(drv_hey_src), "%s/tools/hey_driver.hey", root);
+  boot_resolve_source(root, "tools/hey_driver.jyt", "tools/hey_driver.hey", drv_hey_src, sizeof(drv_hey_src));
   snprintf(drv_hey_bin, sizeof(drv_hey_bin), "%s/build/hey-driver", root);
-  snprintf(drv_cli, sizeof(drv_cli), "%s/tools/hey_driver_cli.hey", root);
-  snprintf(drv_pipe, sizeof(drv_pipe), "%s/tools/hey_driver_pipeline.hey", root);
-  snprintf(drv_rt, sizeof(drv_rt), "%s/tools/hey_driver_runtime_cache.hey", root);
-  snprintf(drv_tgt, sizeof(drv_tgt), "%s/tools/hey_driver_targets.hey", root);
-  snprintf(boot_hey_src, sizeof(boot_hey_src), "%s/tools/hey_bootstrap.hey", root);
+  boot_resolve_source(root, "tools/hey_driver_cli.jyt", "tools/hey_driver_cli.hey", drv_cli, sizeof(drv_cli));
+  boot_resolve_source(root, "tools/hey_driver_pipeline.jyt", "tools/hey_driver_pipeline.hey", drv_pipe, sizeof(drv_pipe));
+  boot_resolve_source(root, "tools/hey_driver_runtime_cache.jyt", "tools/hey_driver_runtime_cache.hey", drv_rt, sizeof(drv_rt));
+  boot_resolve_source(root, "tools/hey_driver_targets.jyt", "tools/hey_driver_targets.hey", drv_tgt, sizeof(drv_tgt));
+  boot_resolve_source(root, "tools/hey_bootstrap.jyt", "tools/hey_bootstrap.hey", boot_hey_src, sizeof(boot_hey_src));
   snprintf(boot_hey_bin, sizeof(boot_hey_bin), "%s/build/hey-bootstrap", root);
   snprintf(pipe_seed, sizeof(pipe_seed), "%s/build/hey-selfc-pipeline-seed", root);
-  snprintf(s2, sizeof(s2), "%s/tools/hey_bootstrap_seed.hey", root);
-  snprintf(s3, sizeof(s3), "%s/tools/hey_bootstrap_cache.hey", root);
+  boot_resolve_source(root, "tools/hey_bootstrap_seed.jyt", "tools/hey_bootstrap_seed.hey", s2, sizeof(s2));
+  boot_resolve_source(root, "tools/hey_bootstrap_cache.jyt", "tools/hey_bootstrap_cache.hey", s3, sizeof(s3));
 
   bool drv_stale = !hey_os_is_executable(drv_hey_bin) ||
                    hey_os_is_newer(drv_hey_src, drv_hey_bin) ||

@@ -475,7 +475,7 @@ private fn hbs_scan_module_closure(target_root)
   let compiled = []
   for full in sort(Files.entries(sdir))
     let leaf = Files.basename(full)
-    if Text.ends_with?(leaf, '.hey') and Files.file?(full)
+    if (Text.ends_with?(leaf, '.jyt') or Text.ends_with?(leaf, '.hey')) and Files.file?(full)
       let stance = ''
       let reason = ''
       for raw in Text.lines(Files.read_text(full))
@@ -639,6 +639,21 @@ private fn hbs_parse_closure_args(root, argv)
   return st
 end
 
+private fn hbs_default_seed_pairs(root)
+  let pipe_loc = Files.join(root, 'tools/hey_selfc_pipeline.jyt')
+  if !Files.file?(pipe_loc)
+    set pipe_loc = Files.join(root, 'tools/hey_selfc_pipeline.hey')
+  end
+  let res_loc = Files.join(root, 'tools/hey_resolve_program.jyt')
+  if !Files.file?(res_loc)
+    set res_loc = Files.join(root, 'tools/hey_resolve_program.hey')
+  end
+  return [
+    {name: 'hey_selfc_pipeline', loc: pipe_loc},
+    {name: 'hey_resolve', loc: res_loc}
+  ]
+end
+
 module HeyBootstrapSeed
   exposes check_seed, lower_unit_cmd, update_seed_cmd, stage1_seed_cmd, module_closure_cmd forms: [:qualified]
 
@@ -684,10 +699,7 @@ module HeyBootstrapSeed
     let pairs = st.pairs
     let work_dir = st.work_dir
     if len(pairs) == 0
-      set pairs = [
-        {name: 'hey_selfc_pipeline', loc: Files.join(root, 'tools/hey_selfc_pipeline.hey')},
-        {name: 'hey_resolve', loc: Files.join(root, 'tools/hey_resolve_program.hey')}
-      ]
+      set pairs = hbs_default_seed_pairs(root)
       if len(work_dir) == 0
         set work_dir = Files.join(root, 'build/update-seed-work')
       end

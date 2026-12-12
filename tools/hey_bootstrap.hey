@@ -12,19 +12,41 @@ import 'stdlib:Process'
 import 'stdlib:Text'
 import 'stdlib:Version'
 
+private fn hb_version_file(root)
+  let jyt_v = Files.join(root, 'stdlib/Version.jyt')
+  if Files.file?(jyt_v)
+    return jyt_v
+  end
+  return Files.join(root, 'stdlib/Version.hey')
+end
+
+private fn hb_has_version_file?(root)
+  return Files.file?(Files.join(root, 'stdlib/Version.jyt')) or Files.file?(Files.join(root, 'stdlib/Version.hey'))
+end
+
+private fn hb_src_rel(root, rel_hey)
+  if Text.ends_with?(rel_hey, '.hey')
+    let jyt_rel = Text.slice(rel_hey, 0, len(rel_hey) - 4) + '.jyt'
+    if Files.file?(Files.join(root, jyt_rel))
+      return jyt_rel
+    end
+  end
+  return rel_hey
+end
+
 private fn hb_root()
   let r = Env.default('HEY_ROOT', '')
-  if len(r) > 0 and Files.file?(Files.join(r, 'stdlib/Version.hey'))
+  if len(r) > 0 and hb_has_version_file?(r)
     return r
   end
   let cwd = Env.cwd()
-  if len(cwd) > 0 and Files.file?(Files.join(cwd, 'stdlib/Version.hey'))
+  if len(cwd) > 0 and hb_has_version_file?(cwd)
     return cwd
   end
   let exe = Env.executable_path()
   if len(exe) > 0
     let p = Files.dirname(Files.dirname(exe))
-    if Files.file?(Files.join(p, 'stdlib/Version.hey'))
+    if hb_has_version_file?(p)
       return p
     end
   end
@@ -107,7 +129,7 @@ end
 
 private fn hb_runtime_deps(root)
   let deps = [
-    Files.join(root, 'stdlib/Version.hey'),
+    hb_version_file(root),
     Files.join(root, 'runtime/hey_runtime_bundle.c'),
     Files.join(root, 'runtime/hey_rt_internal.h'),
     Files.join(root, 'runtime/hey_runtime.h'),
@@ -136,7 +158,7 @@ private fn hb_driver_deps(root)
     Files.join(root, 'runtime/hey_driver_platform.h'),
     Files.join(root, 'runtime/hey_sha256.h'),
     Files.join(root, 'runtime/compiler_input_directory.h'),
-    Files.join(root, 'stdlib/Version.hey')
+    hb_version_file(root)
   ]
 end
 
@@ -249,8 +271,8 @@ private fn hb_ensure_stage1(root)
   let _ = HeyBootstrapSeed.stage1_seed_cmd(root, [
     '--seed', seed_dir, '--pipeline', p_seed, '--out', s1_seed,
     '--work', Files.join(root, 'build/stage1-work'),
-    'hey_selfc_pipeline=' + Files.join(root, 'tools/hey_selfc_pipeline.hey'),
-    'hey_resolve=' + Files.join(root, 'tools/hey_resolve_program.hey')
+    'hey_selfc_pipeline=' + Files.join(root, hb_src_rel(root, 'tools/hey_selfc_pipeline.hey')),
+    'hey_resolve=' + Files.join(root, hb_src_rel(root, 'tools/hey_resolve_program.hey'))
   ])
   let boot = Files.join(root, 'build/bootstrap')
   if !Files.file?(boot)
@@ -290,9 +312,12 @@ private fn hb_build_fixpoint(root, jobs)
   let bdir = Files.join(root, 'build')
   let j_args = hb_jobs_env_args(jobs)
 
+  let res_src = hb_src_rel(root, 'tools/hey_resolve_program.hey')
+  let pipe_src = hb_src_rel(root, 'tools/hey_selfc_pipeline.hey')
+
   let _f0 = HeyBootstrapCache.stage_internal(root, [
     '--name', 'hey-resolve', '--output', res_out,
-    '--source', 'tools/hey_resolve_program.hey',
+    '--source', res_src,
     ...hb_cache_common_flags(),
     '--producer', 'build/hey-compile',
     '--producer', 'build/hey-selfc-pipeline-stage1',
@@ -300,13 +325,13 @@ private fn hb_build_fixpoint(root, jobs)
     '--', 'env', ...j_args,
     'HEY_ROOT=' + root, 'HEY_STDLIB_PATH=' + stdlib_dir, 'HEY_COMPILER_BUILD_DIR=' + bdir,
     'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1,
-    hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_resolve_program.hey', '-o', res_out
+    hc, 'build', '--keep-ir', '--emit-bc', res_src, '-o', res_out
   ])
 
   let vf = Env.default('HEY_BUILD_VERIFY_FIXPOINT', '1')
   let _f1 = HeyBootstrapCache.product_internal(root, [
     '--name', 'hey-selfc-pipeline-product', '--output', prod_out,
-    '--source', 'tools/hey_selfc_pipeline.hey',
+    '--source', pipe_src,
     ...hb_cache_common_flags(),
     '--producer', 'build/hey-compile',
     '--producer', 'build/hey-resolve',
@@ -314,7 +339,7 @@ private fn hb_build_fixpoint(root, jobs)
     'HEY_BUILD_VERIFY_FIXPOINT=' + vf,
     'HEY_ROOT=' + root, 'HEY_STDLIB_PATH=' + stdlib_dir, 'HEY_COMPILER_BUILD_DIR=' + bdir,
     'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1,
-    hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_selfc_pipeline.hey', '-o', prod_out
+    hc, 'build', '--keep-ir', '--emit-bc', pipe_src, '-o', prod_out
   ])
   hb_copy_exec(prod_out, pipe_alias)
   if Files.file?(prod_out + '.build-cache.json')
@@ -322,7 +347,8 @@ private fn hb_build_fixpoint(root, jobs)
   end
 end
 
-private fn hb_stage_product_tool(root, jobs, name, src_rel, out_rel)
+private fn hb_stage_product_tool(root, jobs, name, src_rel_in, out_rel)
+  let src_rel = hb_src_rel(root, src_rel_in)
   let hc = Files.join(root, 'build/hey-compile')
   let prod = Files.join(root, 'build/hey-selfc-pipeline-product')
   let out_abs = Files.join(root, out_rel)
@@ -402,13 +428,14 @@ end
 private fn hb_build_repl(root, cc, jobs)
   let repl_out = Files.join(root, 'build/hey-repl')
   let jit = hb_prepare_pal_jit(root, cc)
+  let repl_src = hb_src_rel(root, 'tools/hey_repl.hey')
   let deps = [
-    Files.join(root, 'tools/hey_repl.hey'),
+    Files.join(root, repl_src),
     Files.join(root, 'runtime/pal_jit.c'),
     Files.join(root, 'build/hey-selfc-pipeline-product'),
     Files.join(root, 'build/hey-toolchain'),
     Files.join(root, 'build/hey_runtime.o'),
-    Files.join(root, 'stdlib/Version.hey')
+    hb_version_file(root)
   ]
   if jit.enabled
     set deps = push(deps, jit.obj)
@@ -428,7 +455,7 @@ private fn hb_build_repl(root, cc, jobs)
       set env_map = put(env_map, 'HEY_JIT_LDFLAGS', jit.ldflags)
     end
     let ll_out = repl_out + '.ll'
-    let r1 = Process.run_env_argv(env_map, [Files.join(root, 'build/hey-selfc'), '--entry-symbol', 'main', '--facts', ll_out + '.facts.json', 'tools/hey_repl.hey', '-o', ll_out])
+    let r1 = Process.run_env_argv(env_map, [Files.join(root, 'build/hey-selfc'), '--entry-symbol', 'main', '--facts', ll_out + '.facts.json', repl_src, '-o', ll_out])
     if !r1.ok
       fail 'hey-bootstrap: failed emitting hey-repl.ll: ' + r1.stderr
     end
@@ -454,22 +481,23 @@ private fn hb_build_all(root, cc, jobs)
   hb_stage_product_tool(root, jobs, 'hey-package', 'tools/hey_package.hey', 'build/hey-package')
   hb_copy_exec(Files.join(root, 'build/hey-package'), Files.join(root, 'build/hey-package-llvm'))
   hb_copy_exec(Files.join(root, 'build/hey-package'), Files.join(root, 'bin/hey-package'))
-  if Files.file?(Files.join(root, 'tools/hey_packager.hey'))
+  if Files.file?(Files.join(root, hb_src_rel(root, 'tools/hey_packager.hey')))
     hb_stage_product_tool(root, jobs, 'hey-packager', 'tools/hey_packager.hey', 'build/hey-packager')
     hb_copy_exec(Files.join(root, 'build/hey-packager'), Files.join(root, 'bin/hey-packager'))
     let jp_dst = Files.join(root, 'bin/jayotee-packager')
     let _rm_jp = Files.remove_tree(jp_dst)
     let _ln_jp = Files.symlink('hey-packager', jp_dst)
   end
-  if Files.file?(Files.join(root, 'tools/hey_install.hey'))
+  if Files.file?(Files.join(root, hb_src_rel(root, 'tools/hey_install.hey')))
     hb_stage_product_tool(root, jobs, 'hey-install', 'tools/hey_install.hey', 'build/hey-install')
     hb_copy_exec(Files.join(root, 'build/hey-install'), Files.join(root, 'bin/hey-install'))
   end
   hb_build_repl(root, cc, jobs)
-  let abi_chk = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), '--verify'])
+  let abi_src = Files.join(root, hb_src_rel(root, 'tools/hey_abi_id.hey'))
+  let abi_chk = Process.run_argv([Files.join(root, 'bin/hey'), abi_src, '--verify'])
   if !abi_chk.ok
     says '[hey-bootstrap] runtime ABI changed; emitting runtime/hey_abi_id.h and relinking runtime'
-    let em = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), '--emit'])
+    let em = Process.run_argv([Files.join(root, 'bin/hey'), abi_src, '--emit'])
     if !em.ok
       fail 'hey-bootstrap: hey_abi_id --emit failed: ' + em.stderr
     end
@@ -543,19 +571,19 @@ private fn hb_build_release(root, cc, jobs)
     set rel_env = put(rel_env, 'HEY_BUILD_JOBS', jobs)
   end
   let rel_res = Files.join(rel_dir, 'hey-resolve')
-  hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_resolve_program.hey', '-o', rel_res], 'release hey-resolve')
+  hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', hb_src_rel(root, 'tools/hey_resolve_program.hey'), '-o', rel_res], 'release hey-resolve')
   for pair in [['tools/hey_driver.hey', 'hey-driver'], ['tools/hey_run.hey', 'hey-full'], ['tools/hey_package.hey', 'hey-package'], ['tools/hey_toolchain.hey', 'hey-toolchain']]
-    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', pair[0], '-o', Files.join(rel_dir, pair[1])], 'release ' + pair[1])
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', hb_src_rel(root, pair[0]), '-o', Files.join(rel_dir, pair[1])], 'release ' + pair[1])
   end
-  if Files.file?(Files.join(root, 'tools/hey_packager.hey'))
-    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_packager.hey', '-o', Files.join(rel_dir, 'hey-packager')], 'release hey-packager')
+  if Files.file?(Files.join(root, hb_src_rel(root, 'tools/hey_packager.hey')))
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', hb_src_rel(root, 'tools/hey_packager.hey'), '-o', Files.join(rel_dir, 'hey-packager')], 'release hey-packager')
   end
-  if Files.file?(Files.join(root, 'tools/hey_install.hey'))
-    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', 'tools/hey_install.hey', '-o', Files.join(rel_dir, 'hey-install')], 'release hey-install')
+  if Files.file?(Files.join(root, hb_src_rel(root, 'tools/hey_install.hey')))
+    hb_run_checked(rel_env, [c_bins.rel_hc, 'build', '--keep-ir', '--emit-bc', hb_src_rel(root, 'tools/hey_install.hey'), '-o', Files.join(rel_dir, 'hey-install')], 'release hey-install')
   end
   let rel_repl = Files.join(rel_dir, 'hey-repl')
   let rel_repl_ll = rel_repl + '.ll'
-  hb_run_checked(rel_env, [Files.join(rel_dir, 'hey-selfc'), '--entry-symbol', 'main', '--facts', rel_repl_ll + '.facts.json', 'tools/hey_repl.hey', '-o', rel_repl_ll], 'release hey-repl.ll')
+  hb_run_checked(rel_env, [Files.join(rel_dir, 'hey-selfc'), '--entry-symbol', 'main', '--facts', rel_repl_ll + '.facts.json', hb_src_rel(root, 'tools/hey_repl.hey'), '-o', rel_repl_ll], 'release hey-repl.ll')
   hb_run_checked(rel_env, [Files.join(rel_dir, 'hey-toolchain'), 'link-ll', rel_repl_ll, '--link-kind', 'session-host', '-o', rel_repl], 'release hey-repl')
 end
 
@@ -604,7 +632,7 @@ private fn hb_dispatch_tool_subcmd(root, sub, rest)
   elsif sub == 'cache-prune'
     Process.exit(HeyBootstrapCache.main(root, ['prune', ...rest]))
   elsif sub == 'abi-id'
-    let out = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/hey_abi_id.hey'), ...rest])
+    let out = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, hb_src_rel(root, 'tools/hey_abi_id.hey')), ...rest])
     if len(out.stdout) > 0
       print out.stdout
     end

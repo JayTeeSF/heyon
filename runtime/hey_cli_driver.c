@@ -16,7 +16,7 @@
 static bool hey_tramp_looks_like_root(const char *cand) {
   if (cand == NULL || cand[0] == '\0') return false;
   static const char *const markers[] = {
-    "stdlib/Version.hey", "libexec/hey/hey-driver", "libexec/hey/hey-driver.exe",
+    "stdlib/Version.jyt", "stdlib/Version.hey", "libexec/hey/hey-driver", "libexec/hey/hey-driver.exe",
     "build/hey-driver", "build/hey-driver.exe", "libexec/hey/hey-selfc-pipeline",
     "build/hey-selfc-pipeline", "runtime/hey_runtime_bundle.c"
   };
@@ -88,15 +88,18 @@ static char *hey_tramp_find_driver(const char *root, const char *exe_path) {
 }
 
 static int hey_tramp_exec_driver(const char *root, const char *prog, const char *self_path, int argc, char **argv) {
-  char *ver_check = hey_os_join(root, "stdlib/Version.hey");
-  if (ver_check != NULL && hey_os_is_file(ver_check)) {
+  char *ver_jyt = hey_os_join(root, "stdlib/Version.jyt");
+  char *ver_hey = hey_os_join(root, "stdlib/Version.hey");
+  bool has_ver = (ver_jyt != NULL && hey_os_is_file(ver_jyt)) || (ver_hey != NULL && hey_os_is_file(ver_hey));
+  free(ver_jyt);
+  free(ver_hey);
+  if (has_ver) {
     hey_os_setenv("HEY_ROOT", root);
     char *s = hey_os_join(root, "stdlib");
     if (s != NULL) { hey_os_setenv_if_unset("HEY_STDLIB_PATH", s); free(s); }
     char *b = hey_os_join(root, "build");
     if (b != NULL) { hey_os_setenv_if_unset("HEY_COMPILER_BUILD_DIR", b); free(b); }
   }
-  free(ver_check);
   char *driver = hey_tramp_find_driver(root, self_path);
   if (driver == NULL) {
     fprintf(stderr, "hey: compiled Hey driver (build/hey-driver) is missing under %s; run make build/hey-driver\n", root);

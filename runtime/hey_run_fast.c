@@ -79,6 +79,7 @@ static char *hey_fast_executable_path(const char *argv0) {
 
 static bool hey_fast_root_has_launcher(const char *root) {
   const char *markers[] = {
+    "stdlib/Version.jyt",
     "stdlib/Version.hey",
     "libexec/hey/hey-selfc-pipeline",
     "libexec/hey/hey-selfc-pipeline.exe",

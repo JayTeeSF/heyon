@@ -10,9 +10,23 @@ import 'stdlib:Process'
 import 'stdlib:Text'
 import 'stdlib:Version'
 
+private fn dc_has_stdlib_version?(root)
+  return Files.file?(Files.join(root, 'stdlib/Version.jyt')) or Files.file?(Files.join(root, 'stdlib/Version.hey'))
+end
+
+private fn dc_resolve_tool_file(root, rel)
+  if Text.ends_with?(rel, '.hey')
+    let jyt_p = Files.join(root, Text.slice(rel, 0, len(rel) - 4) + '.jyt')
+    if Files.file?(jyt_p)
+      return jyt_p
+    end
+  end
+  return Files.join(root, rel)
+end
+
 private fn dc_checkout_env(root)
   let env_map = {}
-  if Files.file?(Files.join(root, 'stdlib/Version.hey'))
+  if dc_has_stdlib_version?(root)
     set env_map = put(env_map, 'HEY_ROOT', root)
     set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
     if len(Env.default('HEY_COMPILER_BUILD_DIR', '')) == 0
@@ -64,7 +78,7 @@ end
 
 private fn dc_exec_hey_tool(root, tool_rel, extra_first, rest_args)
   let launcher = dc_require_full_launcher(root)
-  let cmd = [launcher, Files.join(root, tool_rel)]
+  let cmd = [launcher, dc_resolve_tool_file(root, tool_rel)]
   if len(extra_first) > 0
     set cmd = push(cmd, extra_first)
   end
@@ -76,7 +90,7 @@ end
 
 private fn dc_exec_hey_tool_in_root(root, tool_rel, extra_first, rest_args)
   let launcher = dc_require_full_launcher(root)
-  let cmd = [launcher, Files.join(root, tool_rel)]
+  let cmd = [launcher, dc_resolve_tool_file(root, tool_rel)]
   if len(extra_first) > 0
     set cmd = push(cmd, extra_first)
   end
@@ -131,7 +145,7 @@ private fn dc_exec_bundled_or_tool(root, bin_name, tool_rel, rest_args)
       return dc_exec_replace(dc_checkout_env(root), [hit, ...rest_args])
     end
   end
-  if len(tool_rel) > 0 and Files.file?(Files.join(root, tool_rel))
+  if len(tool_rel) > 0 and Files.file?(dc_resolve_tool_file(root, tool_rel))
     return dc_exec_hey_tool(root, tool_rel, '', rest_args)
   end
   warn 'hey: bundled binary is missing: ' + bin_name
@@ -163,8 +177,9 @@ private fn dc_help_main_head()
       ./bin/hey -e CODE [args...]               Compile/cache and run inline Hey code (--eval)
       ./bin/hey build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.hey -o APP  Build a native application
       ./bin/hey check [--warn-boxed] [--phase-profile PATH] FILE.hey   Check and type/MIR-verify a Hey program
-      ./bin/hey fix [--check] PATH...           Auto-fix warnings, legacy bare builtins, and .length/.size
-      ./bin/hey fix rename [--check] OLD NEW PATH... Symbol-ID-based rename across files
+      ./bin/jayotee fix [--check] PATH...       Auto-fix warnings, legacy bare builtins, and .length/.size
+      ./bin/jayotee fix rename [--check] OLD NEW PATH... Symbol-ID-based rename across files
+      ./bin/jayotee fix migrate-hey [--check] PATH... Migrate legacy Hey files, manifests, and env vars to Jayotee
       ./bin/hey audit [PATH...] [--json] [--strict]  Audit re-let shadowing, deprecations, and capabilities
       ./bin/hey explain [--ownership] [--regions] [--json] FILE.hey  Inspect ownership, regions, and --warn-boxed
       ./bin/hey lsp                             Start self-hosted Hey LSP server (JSON-RPC 2.0 stdio)
@@ -334,7 +349,7 @@ end
 private fn dc_refresh_stale_repl(root, repl_bin)
   let rmeta = Files.metadata(repl_bin)
   let stale = false
-  for rel in ['tools/hey_repl.hey', 'stdlib/Version.hey', 'build/hey_runtime.o']
+  for rel in ['tools/hey_repl.jyt', 'tools/hey_repl.hey', 'stdlib/Version.jyt', 'stdlib/Version.hey', 'build/hey_runtime.o']
     let p = Files.join(root, rel)
     if Files.file?(p) and Files.metadata(p).modified_ns > rmeta.modified_ns
       set stale = true
@@ -442,7 +457,14 @@ private fn dc_cmd_doc(root, args)
     HELP
     return 0
   elsif sub == '--reserved'
-    return dc_exec_hey_tool(root, 'tools/hey_doc_reserved.hey', Files.join(root, 'stdlib/runtime_bindings/HeyPrelude.hey'), dc_slice_args(args, 2))
+    let pre = Files.join(root, 'stdlib/runtime_bindings/JytPrelude.jyt')
+    if !Files.file?(pre)
+      set pre = Files.join(root, 'stdlib/runtime_bindings/HeyPrelude.jyt')
+    end
+    if !Files.file?(pre)
+      set pre = Files.join(root, 'stdlib/runtime_bindings/HeyPrelude.hey')
+    end
+    return dc_exec_hey_tool(root, 'tools/hey_doc_reserved.hey', pre, dc_slice_args(args, 2))
   end
   return dc_exec_hey_tool(root, 'tools/hey_docs.hey', '', dc_slice_args(args, 1))
 end
@@ -889,11 +911,11 @@ private fn dc_resolve_root()
   if len(exe) > 0
     let dir1 = Files.dirname(exe)
     let cand1 = Files.dirname(dir1)
-    if Files.file?(Files.join(cand1, 'stdlib/Version.hey')) or Files.file?(Files.join(cand1, 'libexec/hey/hey-selfc-pipeline')) or Files.file?(Files.join(cand1, 'build/hey-selfc-pipeline'))
+    if dc_has_stdlib_version?(cand1) or Files.file?(Files.join(cand1, 'libexec/hey/hey-selfc-pipeline')) or Files.file?(Files.join(cand1, 'build/hey-selfc-pipeline'))
       return cand1
     end
     let cand2 = Files.dirname(cand1)
-    if Files.file?(Files.join(cand2, 'stdlib/Version.hey')) or Files.file?(Files.join(cand2, 'libexec/hey/hey-selfc-pipeline'))
+    if dc_has_stdlib_version?(cand2) or Files.file?(Files.join(cand2, 'libexec/hey/hey-selfc-pipeline'))
       return cand2
     end
     return cand1
