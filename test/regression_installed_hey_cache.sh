@@ -24,9 +24,11 @@ env -u XDG_CONFIG_HOME \
     --cache-home "$CACHE_DIR" \
     > "$TMP/install.out"
 
-grep -F 'Hey installation complete.' "$TMP/install.out" >/dev/null
+grep -F 'Jayotee installation complete.' "$TMP/install.out" >/dev/null
+test -L "$BIN_DIR/jayotee"
+test -L "$BIN_DIR/jt"
 test -L "$BIN_DIR/hey"
-test -L "$BIN_DIR/hey"
+test -f "$HOME_DIR/.config/jayotee/env.sh"
 test -f "$HOME_DIR/.config/hey/env.sh"
 
 # The command links must resolve the SDK root even before the generated env.sh is sourced.
