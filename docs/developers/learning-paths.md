@@ -143,6 +143,7 @@ This is the authoritative map for maintained application-developer documentation
 - [Install and verify Jayotee on Windows x64](windows-installation.md)
 - [Package authoring](stdlib/package-authoring.md)
 - [Package management](stdlib/packages.md)
+- [Repeatable brand architecture and rebranding playbook](rebranding-guide.md)
 
 ## Navigation roots
 
