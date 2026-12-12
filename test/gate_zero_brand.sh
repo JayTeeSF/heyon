@@ -76,10 +76,17 @@ SKIP_DIRS = %w[.git build .build-cache node_modules].freeze
 
 def collect_paths(root)
   if File.exist?(File.join(root, '.git'))
-    stdout, _stderr, status = Open3.capture3('git', '-C', root, 'ls-files', '-z')
+    stdout, _stderr, status = Open3.capture3('git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
     if status.success?
-      tracked = stdout.split("\x00").reject(&:empty?)
-      return tracked.select { |rel| File.exist?(File.join(root, rel)) || File.symlink?(File.join(root, rel)) } unless tracked.empty?
+      listed = stdout.split("\x00").reject(&:empty?).uniq
+      existing = listed.select do |rel|
+        top = rel.split('/', 2).first
+        next false if SKIP_DIRS.include?(top)
+
+        full = File.join(root, rel)
+        File.exist?(full) || File.symlink?(full)
+      end
+      return existing.sort unless existing.empty?
     end
   end
   out = []
