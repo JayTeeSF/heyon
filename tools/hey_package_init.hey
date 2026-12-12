@@ -1,32 +1,32 @@
-# Generates a third-party package repository: core Hey owns the scaffold; release and publication run through the SDK's author-side `hey package` commands ($HEY_ROOT/bin/hey-packager, formerly the vendored hey_packager).
+# Generates a third-party package repository: core Jayotee owns the scaffold; release and publication run through the SDK's author-side `jayotee package` commands ($JAYOTEE_ROOT/bin/jayotee-packager, formerly the vendored hey_packager).
 
 import 'stdlib:Cli'
 import 'stdlib:Files'
 import 'stdlib:Packages'
 
 private fn package_init_help()
-  return """Create a third-party Hey package project
+  return """Create a third-party Jayotee package project
 
 Usage:
-  hey package init NAME [--path DIR] [--version VERSION]
-                        [--description TEXT]
-                        [--packager-version VERSION]
+  jayotee package init NAME [--path DIR] [--version VERSION]
+                            [--description TEXT]
+                            [--packager-version VERSION]
 
 Defaults:
   --path NAME
   --version 0.1.0
-  --description "A reusable Hey package"
+  --description "A reusable Jayotee package"
   --packager-version 0.1.0
 
 The generated repository includes:
-  - VERSION and hey-package.json
-  - src/main.hey and specs/main_spec.hey
+  - VERSION and jyt-package.json
+  - src/main.jyt and specs/main_spec.jyt
   - bin/check, package-zip, publish, release, and source-zip
   - README, PROMPT, status, roadmap, testing, and design documents
-  - docs/examples/basic.hey
+  - docs/examples/basic.jyt
 
-Release/publication wrappers delegate to the SDK's one hey-packager,
-$HEY_ROOT/bin/hey-packager; nothing is vendored.
+Release/publication wrappers delegate to the SDK's one jayotee-packager,
+$JAYOTEE_ROOT/bin/jayotee-packager; nothing is vendored.
 No registry or website path is baked into the language or standard library.
 """
 end
@@ -98,10 +98,20 @@ private fn package_init_packager_wrapper(command)
   return """#!/usr/bin/env sh
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-HEY_ROOT="${HEY_ROOT:-$HOME/dev/hey-lang}"
-[ -x "$HEY_ROOT/bin/hey-packager" ] || { echo "missing hey-packager: $HEY_ROOT/bin/hey-packager (set HEY_ROOT to a Hey SDK)" >&2; exit 1; }
+JAYOTEE_ROOT="${JAYOTEE_ROOT:-${HEY_ROOT:-$HOME/.jayotee}}"
+PACKAGER=""
+if [ -x "$JAYOTEE_ROOT/bin/jayotee-packager" ]; then
+  PACKAGER="$JAYOTEE_ROOT/bin/jayotee-packager"
+elif [ -x "$JAYOTEE_ROOT/bin/hey-packager" ]; then
+  PACKAGER="$JAYOTEE_ROOT/bin/hey-packager"
+else
+  echo "missing jayotee-packager: $JAYOTEE_ROOT/bin/jayotee-packager (set JAYOTEE_ROOT to a Jayotee SDK)" >&2
+  exit 1
+fi
+export JAYOTEE_ROOT
+HEY_ROOT="$JAYOTEE_ROOT"
 export HEY_ROOT
-exec "$HEY_ROOT/bin/hey-packager" #{command} "$ROOT" "$@"
+exec "$PACKAGER" #{command} "$ROOT" "$@"
 """
 end
 
@@ -112,18 +122,18 @@ private fn package_init_manifest(name, version, description)
   "version": #{to_json(version)},
   "description": #{to_json(description)},
   "modules": {
-    "main": "src/main.hey"
+    "main": "src/main.jyt"
   },
   "files": [
     "README.md",
     "VERSION",
-    "src/main.hey",
+    "src/main.jyt",
     "docs/README.md",
     "docs/DESIGN.md",
     "docs/GETTING_STARTED.md",
     "docs/ROADMAP.md",
     "docs/TESTING.md",
-    "docs/examples/basic.hey"
+    "docs/examples/basic.jyt"
   ],
   "dependencies": {}
 }
@@ -134,17 +144,36 @@ private fn package_init_check_script(name)
   return """#!/usr/bin/env sh
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-HEY_ROOT="${HEY_ROOT:-$HOME/dev/hey-lang}"
+JAYOTEE_ROOT="${JAYOTEE_ROOT:-${HEY_ROOT:-$HOME/.jayotee}}"
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   echo "Usage: bin/check"
-  echo "Run package specs and verify hey-package.json plus declared release files."
+  echo "Run package specs and verify jyt-package.json plus declared release files."
   exit 0
 fi
-[ -x "$HEY_ROOT/bin/hey" ] || { echo "missing Hey toolchain: $HEY_ROOT/bin/hey (set HEY_ROOT)" >&2; exit 1; }
+TOOL=""
+if [ -x "$JAYOTEE_ROOT/bin/jayotee" ]; then
+  TOOL="$JAYOTEE_ROOT/bin/jayotee"
+elif [ -x "$JAYOTEE_ROOT/bin/hey" ]; then
+  TOOL="$JAYOTEE_ROOT/bin/hey"
+else
+  echo "missing Jayotee toolchain: $JAYOTEE_ROOT/bin/jayotee (set JAYOTEE_ROOT)" >&2
+  exit 1
+fi
+PACKAGER=""
+if [ -x "$JAYOTEE_ROOT/bin/jayotee-packager" ]; then
+  PACKAGER="$JAYOTEE_ROOT/bin/jayotee-packager"
+elif [ -x "$JAYOTEE_ROOT/bin/hey-packager" ]; then
+  PACKAGER="$JAYOTEE_ROOT/bin/hey-packager"
+else
+  echo "missing jayotee-packager: $JAYOTEE_ROOT/bin/jayotee-packager (set JAYOTEE_ROOT)" >&2
+  exit 1
+fi
+export JAYOTEE_ROOT
+HEY_ROOT="$JAYOTEE_ROOT"
 export HEY_ROOT
-# Spec blocks run through `hey test`, after a red control proves the runner fails a wrong expectation.
-"$HEY_ROOT/bin/hey-packager" test "$ROOT"
-"$HEY_ROOT/bin/hey" package verify "$ROOT"
+# Spec blocks run through `jayotee test`, after a red control proves the runner fails a wrong expectation.
+"$PACKAGER" test "$ROOT"
+"$TOOL" package verify "$ROOT"
 echo "#{name} v$(cat "$ROOT/VERSION") checks passed"
 """
 end
@@ -157,14 +186,14 @@ private fn package_init_readme_text(name, description, packager_version)
 ## Development
 
 ```sh
-export HEY_ROOT="$HOME/dev/hey-lang"
+export JAYOTEE_ROOT="$HOME/.jayotee"
 bin/check
 ```
 
 ## Release and publish
 
-The wrappers run the SDK's hey-packager (hey_packager #{packager_version} or
-newer) as `$HEY_ROOT/bin/hey-packager <command>`.
+The wrappers run the SDK's jayotee-packager (jyt_packager / hey_packager #{packager_version} or
+newer) as `$JAYOTEE_ROOT/bin/jayotee-packager <command>`.
 
 ```sh
 bin/package-zip --help
@@ -174,7 +203,7 @@ bin/publish
 bin/source-zip
 ```
 
-Publication defaults and hosting policy are owned by hey_packager (`hey-packager publish`); run
+Publication defaults and hosting policy are owned by jayotee-packager (`jayotee-packager publish`); run
 `bin/publish --help`. Existing package versions are never replaced.
 """
 end
@@ -189,11 +218,11 @@ Start with `GETTING_STARTED.md`, then read `DESIGN.md` and `TESTING.md`.
   let _d2 = package_init_write(root, 'docs/DESIGN.md', """# Design
 
 Describe the package boundary, public modules, invariants, and decisions that
-must remain outside Hey core and the standard library.
+must remain outside Jayotee core and the standard library.
 """)
   let _d3 = package_init_write(root, 'docs/GETTING_STARTED.md', """# Getting started
 
-```hey
+```jyt
 import 'pkg:#{name}/main'
 
 program
@@ -210,13 +239,13 @@ end
   let _d5 = package_init_write(root, 'docs/TESTING.md', """# Testing
 
 ```sh
-export HEY_ROOT="$HOME/dev/hey-lang"
+export JAYOTEE_ROOT="$HOME/.jayotee"
 bin/check
 bin/package-zip
 unzip -tq dist/#{name}-#{version}.zip
 ```
 """)
-  return package_init_write(root, 'docs/examples/basic.hey', """import 'pkg:#{name}/main'
+  return package_init_write(root, 'docs/examples/basic.jyt', """import '../../src/main.jyt'
 
 program
   says #{module_name}.hello()
@@ -234,10 +263,10 @@ private fn package_init_write_scripts_and_status(root, name, version, descriptio
   let _docs = package_init_write_docs(root, name, version, description, module_name)
   let _p0 = package_init_write(root, 'PROMPT.md', """# Continuation prompt
 
-Maintain #{name} as an independently versioned Hey package. Every code change
-must update VERSION, hey-package.json, specs, README, all docs, roadmap/status,
+Maintain #{name} as an independently versioned Jayotee package. Every code change
+must update VERSION, jyt-package.json, specs, README, all docs, roadmap/status,
 command help, immutable package archive, website publication payload, and source
-handoff. Prefer package APIs over Hey core or stdlib changes unless multiple
+handoff. Prefer package APIs over Jayotee core or stdlib changes unless multiple
 independent consumers prove an application-neutral primitive.
 """)
   let _p1 = package_init_write(root, 'in-progress.md', "# In progress\n\n- Establish the first real consumer.\n")
@@ -250,9 +279,9 @@ private fn package_init_generate(root, name, version, description, packager_vers
   let module_name = package_init_module_name(name)
   let _s0 = Files.ensure_dir(root)
   let _s1 = package_init_write(root, 'VERSION', version + "\n")
-  let _s2 = package_init_write(root, 'hey-package.json', package_init_manifest(name, version, description))
-  let _s3 = package_init_write(root, '.gitignore', "dist/\n.hey/\n.DS_Store\n")
-  let _s4 = package_init_write(root, 'src/main.hey', """# #{description}
+  let _s2 = package_init_write(root, 'jyt-package.json', package_init_manifest(name, version, description))
+  let _s3 = package_init_write(root, '.gitignore', "dist/\n.jyt/\n.hey/\n.DS_Store\n")
+  let _s4 = package_init_write(root, 'src/main.jyt', """# #{description}
 
 module #{module_name}
   exposes version, hello
@@ -266,11 +295,11 @@ module #{module_name}
   end
 end
 """)
-  let _s5 = package_init_write(root, 'specs/main_spec.hey', """spec '#{name} basic contract'
+  let _s5 = package_init_write(root, 'specs/main_spec.jyt', """spec '#{name} basic contract'
   expect stdout "hello from #{name}\n#{version}\n"
 end
 
-import '../src/main.hey'
+import '../src/main.jyt'
 
 program
   says #{module_name}.hello()
@@ -297,16 +326,16 @@ program
   end
   let path = Cli.flag(args, 'path', name)
   let version = Cli.flag(args, 'version', '0.1.0')
-  let description = Cli.flag(args, 'description', 'A reusable Hey package')
+  let description = Cli.flag(args, 'description', 'A reusable Jayotee package')
   let packager_version = Cli.flag(args, 'packager-version', '0.1.0')
   if Files.exists?(path)
     fail 'refusing to overwrite existing package path: ' + path
   end
   let scaffold = package_init_generate(path, name, version, description, packager_version)
   print <<~OUTPUT
-    created Hey package #{scaffold.name}@#{scaffold.version}
+    created Jayotee package #{scaffold.name}@#{scaffold.version}
     path=#{scaffold.path}
-    packager=hey_packager@#{scaffold.packager_version}
+    packager=jayotee-packager@#{scaffold.packager_version}
     next: cd #{scaffold.path} && bin/check
   OUTPUT
 end

@@ -789,6 +789,7 @@ test: $(PRODUCT_TOOLS)
 	ruby test/run_cache_security_and_latency_test.rb
 	ruby test/gate_interpreter_mode_before_file.rb
 	sh test/gate_package_test_red_control.sh
+	sh test/regression_jyt_packager.sh
 	sh test/gate_hey_toolchain_routes.sh
 	sh test/gate_stdlib_import_root.sh
 	sh test/gate_checked_stdout_write.sh

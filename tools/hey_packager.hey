@@ -113,7 +113,12 @@ private fn hp_default_registry_root()
   if len(r) > 0
     return r
   end
-  return Files.join(Files.dirname(hp_packager_root()), 'hey-packages')
+  let parent = Files.dirname(hp_packager_root())
+  let jyt_reg = Files.join(parent, 'jyt-packages')
+  if Files.directory?(jyt_reg)
+    return jyt_reg
+  end
+  return Files.join(parent, 'hey-packages')
 end
 
 private fn hp_cache_dir()
@@ -202,8 +207,78 @@ private fn hp_version_gt?(left, right)
   return false
 end
 
+private fn hp_manifest_name(pkg_root)
+  if Files.file?(Files.join(pkg_root, 'jyt-package.json'))
+    return 'jyt-package.json'
+  end
+  if Files.file?(Files.join(pkg_root, 'hey-package.json'))
+    return 'hey-package.json'
+  end
+  return 'jyt-package.json'
+end
+
+private fn hp_manifest_path(pkg_root)
+  return Files.join(pkg_root, hp_manifest_name(pkg_root))
+end
+
+private fn hp_lock_path(dir)
+  let jyt_lock = Files.join(dir, 'jyt.lock.json')
+  if Files.file?(jyt_lock)
+    return jyt_lock
+  end
+  let hey_lock = Files.join(dir, 'hey.lock.json')
+  if Files.file?(hey_lock)
+    return hey_lock
+  end
+  if Files.file?(Files.join(dir, 'hey-package.json')) and !Files.file?(Files.join(dir, 'jyt-package.json'))
+    return hey_lock
+  end
+  return jyt_lock
+end
+
+private fn hp_package_dir_path(dir)
+  let jyt_dir = Files.join(dir, '.jyt/packages')
+  if Files.directory?(jyt_dir)
+    return jyt_dir
+  end
+  let hey_dir = Files.join(dir, '.hey/packages')
+  if Files.directory?(hey_dir)
+    return hey_dir
+  end
+  let env_pkg = hp_env_first(['JAYOTEE_PACKAGE_PATH', 'JYT_PACKAGE_PATH', 'HEY_PACKAGE_PATH'])
+  if len(env_pkg) > 0
+    return env_pkg
+  end
+  if Files.file?(Files.join(dir, 'hey-package.json')) and !Files.file?(Files.join(dir, 'jyt-package.json'))
+    return hey_dir
+  end
+  return jyt_dir
+end
+
+private fn hp_version_files_name(pkg_root)
+  if Files.file?(Files.join(pkg_root, 'jyt-version-files'))
+    return 'jyt-version-files'
+  end
+  if Files.file?(Files.join(pkg_root, 'hey-version-files'))
+    return 'hey-version-files'
+  end
+  return ''
+end
+
+private fn hp_native_manifest_path(pkg_root)
+  let jyt_loc = Files.join(pkg_root, 'jyt.native.json')
+  if Files.file?(jyt_loc)
+    return jyt_loc
+  end
+  let hey_loc = Files.join(pkg_root, 'hey.native.json')
+  if Files.file?(hey_loc)
+    return hey_loc
+  end
+  return ''
+end
+
 private fn hp_read_identity(pkg_root)
-  let man_loc = Files.join(pkg_root, 'hey-package.json')
+  let man_loc = hp_manifest_path(pkg_root)
   let ver_loc = Files.join(pkg_root, 'VERSION')
   if !Files.file?(man_loc)
     hp_fail('missing ' + man_loc)
@@ -233,52 +308,64 @@ private fn hp_read_identity(pkg_root)
   return {name: pkg_name, version: pkg_ver}
 end
 
-private fn hp_config_rel_ok(key, rel)
+private fn hp_config_rel_ok(cfg_key, key, rel)
   if type(rel) != 'string' or len(rel) == 0
-    hp_fail('packager_config_invalid: hey_packager.' + key + ' entries must be non-empty strings')
+    hp_fail('packager_config_invalid: ' + cfg_key + '.' + key + ' entries must be non-empty strings')
   end
   if Text.starts_with?(rel, '/') or Text.starts_with?(rel, '~') or rel == '..' or Text.starts_with?(rel, '../') or Text.contains?(rel, '/../')
-    hp_fail('packager_config_invalid: hey_packager.' + key + ' path must stay inside the package root: ' + rel)
+    hp_fail('packager_config_invalid: ' + cfg_key + '.' + key + ' path must stay inside the package root: ' + rel)
   end
   return rel
 end
 
-private fn hp_validated_path_list(key, v)
+private fn hp_validated_path_list(cfg_key, key, v)
   if type(v) != 'array'
-    hp_fail('packager_config_invalid: hey_packager.' + key + ' must be an array of package-relative paths')
+    hp_fail('packager_config_invalid: ' + cfg_key + '.' + key + ' must be an array of package-relative paths')
   end
   let out = []
   for item in v
-    set out = push(out, hp_config_rel_ok(key, item))
+    set out = push(out, hp_config_rel_ok(cfg_key, key, item))
   end
   return out
 end
 
 private fn hp_parse_config(pkg_root)
-  let man = hp_json(Files.join(pkg_root, 'hey-package.json'))
+  let man = hp_json(hp_manifest_path(pkg_root))
   let checks_decl = false
   let checks = []
   let specs = []
   let alias_specs = []
   let ft_progs = []
   let mods = []
-  if has(man, 'hey_packager')
-    if type(man.hey_packager) != 'object'
-      hp_fail('packager_config_invalid: hey_packager must be an object')
+  let cfg_key = 'jyt_packager'
+  let has_cfg = false
+  let cfg_obj = nil
+  if has(man, 'jyt_packager')
+    set has_cfg = true
+    set cfg_key = 'jyt_packager'
+    set cfg_obj = man.jyt_packager
+  elsif has(man, 'hey_packager')
+    set has_cfg = true
+    set cfg_key = 'hey_packager'
+    set cfg_obj = man.hey_packager
+  end
+  if has_cfg
+    if type(cfg_obj) != 'object'
+      hp_fail('packager_config_invalid: ' + cfg_key + ' must be an object')
     end
-    for entry in entries(man.hey_packager)
+    for entry in entries(cfg_obj)
       let k = entry[0]
       if k == 'checks'
         set checks_decl = true
-        set checks = hp_validated_path_list(k, entry[1])
+        set checks = hp_validated_path_list(cfg_key, k, entry[1])
       elsif k == 'specs'
-        set specs = hp_validated_path_list(k, entry[1])
+        set specs = hp_validated_path_list(cfg_key, k, entry[1])
       elsif k == 'interpreter_specs'
-        set alias_specs = hp_validated_path_list(k, entry[1])
+        set alias_specs = hp_validated_path_list(cfg_key, k, entry[1])
       elsif k == 'function_table'
-        set ft_progs = hp_validated_path_list(k, entry[1])
+        set ft_progs = hp_validated_path_list(cfg_key, k, entry[1])
       else
-        hp_fail('packager_config_invalid: unknown hey_packager key: ' + k + ' (known: checks, specs, interpreter_specs, function_table)')
+        hp_fail('packager_config_invalid: unknown ' + cfg_key + ' key: ' + k + ' (known: checks, specs, interpreter_specs, function_table)')
       end
     end
   end
@@ -289,8 +376,28 @@ private fn hp_parse_config(pkg_root)
       end
     end
   end
-  let has_pkg_dep = has(man, 'dependencies') and type(man.dependencies) == 'object' and has(man.dependencies, 'hey_packager')
-  return {checks_declared: checks_decl, checks: checks, specs: specs, extra_specs: alias_specs, function_table: ft_progs, modules: mods, has_packager_dep: has_pkg_dep}
+  let has_pkg_dep = has(man, 'dependencies') and type(man.dependencies) == 'object' and (has(man.dependencies, 'jyt_packager') or has(man.dependencies, 'hey_packager'))
+  return {cfg_key: cfg_key, checks_declared: checks_decl, checks: checks, specs: specs, extra_specs: alias_specs, function_table: ft_progs, modules: mods, has_packager_dep: has_pkg_dep}
+end
+
+private fn hp_is_launcher_env_line?(t)
+  if t == 'set -eu' or t == 'export HEY_ROOT' or t == 'export JAYOTEE_ROOT' or t == 'export JYT_ROOT'
+    return true
+  end
+  if Text.starts_with?(t, 'HEY_ROOT="${HEY_ROOT:-') and Text.ends_with?(t, '}"')
+    return true
+  end
+  if Text.starts_with?(t, 'JAYOTEE_ROOT="${JAYOTEE_ROOT:-') and Text.ends_with?(t, '}"')
+    return true
+  end
+  if Text.starts_with?(t, 'JYT_ROOT="${JYT_ROOT:-') and Text.ends_with?(t, '}"')
+    return true
+  end
+  return false
+end
+
+private fn hp_is_launcher_exec_line?(t)
+  return t == 'exec "$HEY_ROOT/bin/hey-packager" "$@"' or t == 'exec "$JAYOTEE_ROOT/bin/jayotee-packager" "$@"' or t == 'exec "$JAYOTEE_ROOT/bin/hey-packager" "$@"' or t == 'exec "$JYT_ROOT/bin/jayotee-packager" "$@"' or t == 'exec "$JYT_ROOT/bin/hey-packager" "$@"'
 end
 
 private fn hp_is_launcher_file?(loc)
@@ -306,17 +413,17 @@ private fn hp_is_launcher_file?(loc)
   let kept = []
   for raw in Text.lines(dec_txt)
     let t = Text.trim(raw)
-    if len(t) > 0 and !Text.starts_with?(t, '#') and t != 'set -eu' and t != 'export HEY_ROOT' and !(Text.starts_with?(t, 'HEY_ROOT="${HEY_ROOT:-') and Text.ends_with?(t, '}"'))
+    if len(t) > 0 and !Text.starts_with?(t, '#') and !hp_is_launcher_env_line?(t)
       set kept = push(kept, t)
     end
   end
-  return len(kept) == 1 and kept[0] == 'exec "$HEY_ROOT/bin/hey-packager" "$@"'
+  return len(kept) == 1 and hp_is_launcher_exec_line?(kept[0])
 end
 
 private fn hp_walk_drift(pkg_root, cur_dir)
   for full in sort(Files.entries(cur_dir))
     let leaf = Files.basename(full)
-    if leaf != '.git' and leaf != '.hey' and leaf != 'dist' and leaf != 'build' and leaf != 'node_modules'
+    if leaf != '.git' and leaf != '.hey' and leaf != '.jyt' and leaf != 'dist' and leaf != 'build' and leaf != 'node_modules'
       if Files.directory?(full) and !Files.metadata(full).symlink
         hp_walk_drift(pkg_root, full)
       else
@@ -327,11 +434,11 @@ private fn hp_walk_drift(pkg_root, cur_dir)
         end
         let retired_shim = 'hey' + 'c'
         if leaf == retired_shim
-          hp_fail('heyc_shim: ' + rel + ' is a ' + retired_shim + ' shim; the stage-0 compiler is retired. Delete it and call $HEY_ROOT/bin/hey')
+          hp_fail('heyc_shim: ' + rel + ' is a ' + retired_shim + ' shim; the stage-0 compiler is retired. Delete it and call $JAYOTEE_ROOT/bin/jayotee')
         end
-        if leaf == 'hey-packager'
+        if leaf == 'hey-packager' or leaf == 'jayotee-packager'
           if !(Files.file?(full) and hp_is_launcher_file?(full))
-            hp_fail('vendored_packager: ' + rel + ' is a vendored copy of hey-packager; delete it and call $HEY_ROOT/bin/hey-packager')
+            hp_fail('vendored_packager: ' + rel + ' is a vendored copy of ' + leaf + '; delete it and call $JAYOTEE_ROOT/bin/jayotee-packager')
           end
         end
       end
@@ -341,7 +448,7 @@ end
 
 private fn hp_refuse_drift(pkg_root, cfg)
   if cfg.has_packager_dep
-    hp_fail('packager_dependency: hey-package.json depends on the hey_packager package; remove the dependency (the SDK provides $HEY_ROOT/bin/hey-packager)')
+    hp_fail('packager_dependency: ' + hp_manifest_name(pkg_root) + ' depends on the packager package; remove the dependency (the SDK provides $JAYOTEE_ROOT/bin/jayotee-packager)')
   end
   hp_walk_drift(pkg_root, pkg_root)
 end
@@ -356,21 +463,25 @@ private fn hp_require_docs(pkg_root)
   end
   let ex_dir = Files.join(pkg_root, 'docs/examples')
   if !Files.directory?(ex_dir)
-    hp_fail('at least one docs/examples/*.hey file is required')
+    hp_fail('at least one docs/examples/*.jyt or docs/examples/*.hey file is required')
   end
-  let exs = sort(Files.files(ex_dir, '.hey'))
+  let exs = Files.files(ex_dir, '.jyt')
+  for f in Files.files(ex_dir, '.hey')
+    set exs = push(exs, f)
+  end
+  set exs = sort(exs)
   if len(exs) == 0
-    hp_fail('at least one docs/examples/*.hey file is required')
+    hp_fail('at least one docs/examples/*.jyt or docs/examples/*.hey file is required')
   end
   return exs[0]
 end
 
 private fn hp_check_archive_entries(pkg_root)
-  let man = hp_json(Files.join(pkg_root, 'hey-package.json'))
+  let man = hp_json(hp_manifest_path(pkg_root))
   let seen = {}
   for entry in man.files
-    if entry == 'hey-package.json'
-      hp_fail("archive entry check: files[] lists 'hey-package.json'; it is added implicitly")
+    if entry == 'jyt-package.json' or entry == 'hey-package.json'
+      hp_fail("archive entry check: files[] lists '" + entry + "'; it is added implicitly")
     end
     if has(seen, entry)
       hp_fail('archive entry check: duplicate files[] entry: ' + entry)
@@ -437,10 +548,11 @@ private fn hp_version_token_lines(loc, ver, marker)
 end
 
 private fn hp_load_version_files(pkg_root)
-  let decl = Files.join(pkg_root, 'hey-version-files')
-  if !Files.file?(decl)
+  let decl_name = hp_version_files_name(pkg_root)
+  if len(decl_name) == 0
     return []
   end
+  let decl = Files.join(pkg_root, decl_name)
   let items = []
   let lno = 0
   for raw in Text.lines(Files.read_text(decl))
@@ -460,13 +572,13 @@ private fn hp_load_version_files(pkg_root)
         set marker = Text.trim(Text.slice(line, cut + 1, len(line) - cut - 1))
       end
       if Text.starts_with?(rel, '/') or rel == '..' or Text.starts_with?(rel, '../') or Text.contains?(rel, '/../')
-        hp_fail('hey-version-files:' + to_s(lno) + ': path must stay inside the package root: ' + rel)
+        hp_fail(decl_name + ':' + to_s(lno) + ': path must stay inside the package root: ' + rel)
       end
-      if rel == 'VERSION' or rel == './VERSION' or rel == 'hey-package.json' or rel == './hey-package.json'
-        hp_fail('hey-version-files:' + to_s(lno) + ': ' + rel + ' is moved by bump itself; remove the line')
+      if rel == 'VERSION' or rel == './VERSION' or rel == 'jyt-package.json' or rel == './jyt-package.json' or rel == 'hey-package.json' or rel == './hey-package.json'
+        hp_fail(decl_name + ':' + to_s(lno) + ': ' + rel + ' is moved by bump itself; remove the line')
       end
       if !Files.file?(Files.join(pkg_root, rel))
-        hp_fail('hey-version-files:' + to_s(lno) + ': declared version file does not exist: ' + rel)
+        hp_fail(decl_name + ':' + to_s(lno) + ': declared version file does not exist: ' + rel)
       end
       set items = push(items, {rel: rel, marker: marker})
     end
@@ -475,11 +587,12 @@ private fn hp_load_version_files(pkg_root)
 end
 
 private fn hp_check_version_files(pkg_root, pkg_ver)
+  let decl_name = hp_version_files_name(pkg_root)
   let vfs = hp_load_version_files(pkg_root)
   for vf in vfs
     let hits = hp_version_token_lines(Files.join(pkg_root, vf.rel), pkg_ver, vf.marker)
     if len(hits) == 0
-      hp_fail('hey-version-files declares ' + vf.rel + ' as a copy of the package version, but it holds no ' + pkg_ver)
+      hp_fail(decl_name + ' declares ' + vf.rel + ' as a copy of the package version, but it holds no ' + pkg_ver)
     end
   end
   if len(vfs) > 0
@@ -493,7 +606,7 @@ private fn hp_runner_identity(hey_bin)
   let vout = Process.run_argv([hey_bin, '--version'])
   let parts = ['product', Text.trim(vout.stdout)]
   let cands = [
-    'bin/hey', 'build/hey', 'libexec/hey-command',
+    'bin/jayotee', 'bin/hey', 'build/hey', 'libexec/hey-command',
     'libexec/hey/hey-full', 'build/hey-full',
     'libexec/hey/hey-selfc', 'build/hey-selfc'
   ]
@@ -507,11 +620,18 @@ private fn hp_runner_identity(hey_bin)
 end
 
 private fn hp_run_spec_one(hey_bin, hey_root, cwd_dir, spec_loc)
+  let pkg_dir = hp_package_dir_path(cwd_dir)
+  let lock_loc = hp_lock_path(cwd_dir)
   let env_map = {
+    JAYOTEE_ROOT: hey_root,
     HEY_ROOT: hey_root,
+    JAYOTEE_PROJECT_ROOT: cwd_dir,
     HEY_PROJECT_ROOT: cwd_dir,
-    HEY_PACKAGE_PATH: Files.join(cwd_dir, '.hey/packages'),
-    HEY_LOCKFILE: Files.join(cwd_dir, 'hey.lock.json')
+    JAYOTEE_PACKAGE_PATH: pkg_dir,
+    HEY_PACKAGE_PATH: pkg_dir,
+    JAYOTEE_LOCKFILE: lock_loc,
+    JYT_LOCKFILE: lock_loc,
+    HEY_LOCKFILE: lock_loc
   }
   return Process.run_env_argv(env_map, ['sh', '-c', 'cd "$1" && exec "$2" test "$3"', 'hp-spec', cwd_dir, hey_bin, spec_loc])
 end
@@ -552,14 +672,18 @@ private fn hp_discover_specs(pkg_root)
   if !Files.directory?(sdir)
     return []
   end
-  return sort(Files.files_slow(sdir, '_spec.hey'))
+  let found = Files.files_slow(sdir, '_spec.jyt')
+  for f in Files.files_slow(sdir, '_spec.hey')
+    set found = push(found, f)
+  end
+  return sort(found)
 end
 
 private fn hp_resolve_spec_paths(pkg_root, spec_list)
   if len(spec_list) == 0
     let found = hp_discover_specs(pkg_root)
     if len(found) == 0
-      hp_fail('test: no spec files given and no specs/**/*_spec.hey under ' + pkg_root)
+      hp_fail('test: no spec files given and no specs/**/*_spec.jyt or specs/**/*_spec.hey under ' + pkg_root)
     end
     return found
   end
@@ -657,7 +781,7 @@ private fn hp_parse_test_args(argv)
     elsif a == '--cwd' and i + 1 < len(argv)
       set st = {...st, cwd_dir: hp_abs(Env.cwd(), argv[i + 1])}
       set i = i + 2
-    elsif a == '--hey-root' and i + 1 < len(argv)
+    elsif (a == '--hey-root' or a == '--jayotee-root') and i + 1 < len(argv)
       set st = {...st, hey_root_opt: hp_abs(Env.cwd(), argv[i + 1])}
       set i = i + 2
     elsif a == '-h' or a == '--help'
@@ -705,7 +829,7 @@ private fn hp_cmd_test(argv)
 end
 
 private fn hp_run_check_script(pkg_root, hroot, ctl_key, chk_abs)
-  let cr = Process.run_env_argv({HEY_ROOT: hroot, HEY_PACKAGE_TEST_CONTROLS: ctl_key}, ['sh', '-c', 'cd "$1" && exec "$2"', 'hp-chk', pkg_root, chk_abs])
+  let cr = Process.run_env_argv({JAYOTEE_ROOT: hroot, HEY_ROOT: hroot, HEY_PACKAGE_TEST_CONTROLS: ctl_key}, ['sh', '-c', 'cd "$1" && exec "$2"', 'hp-chk', pkg_root, chk_abs])
   if len(cr.stdout) > 0
     print cr.stdout
   end
@@ -717,38 +841,13 @@ private fn hp_run_check_script(pkg_root, hroot, ctl_key, chk_abs)
   end
 end
 
-private fn hp_validate_package(pkg_root, hey_root_opt)
-  let id = hp_read_identity(pkg_root)
-  let cfg = hp_parse_config(pkg_root)
-  hp_refuse_drift(pkg_root, cfg)
-  let first_ex = hp_require_docs(pkg_root)
-  hp_check_archive_entries(pkg_root)
-  let vf_n = hp_check_version_files(pkg_root, id.version)
-  let hey_bin = hp_resolve_hey(hey_root_opt)
-  if len(hey_bin) == 0
-    hp_fail('Hey command not found; set HEY_ROOT')
-  end
-  let hroot = hp_hey_root_of(hey_bin)
-  let vres = Process.run_env_argv({HEY_ROOT: hroot}, [hey_bin, 'package', 'verify', pkg_root])
-  if len(vres.stdout) > 0
-    print vres.stdout
-  end
-  if !vres.ok
-    warn vres.stderr
-    hp_fail('hey package verify failed')
-  end
-  if len(cfg.specs) > 0
-    hp_run_specs_internal(pkg_root, pkg_root, hey_bin, cfg.specs, true, false)
-  end
-  if len(cfg.extra_specs) > 0
-    hp_run_specs_internal(pkg_root, pkg_root, hey_bin, cfg.extra_specs, false, false)
-  end
+private fn hp_run_package_checks(pkg_root, cfg, hroot)
   let ctl_key = 'product:' + hroot
   if cfg.checks_declared
     for chk in cfg.checks
       let chk_abs = Files.join(pkg_root, chk)
       if !Files.file?(chk_abs) or !Files.metadata(chk_abs).executable
-        hp_fail('packager_config_invalid: hey_packager.checks names ' + chk + ', which is not an executable file in the package')
+        hp_fail('packager_config_invalid: ' + cfg.cfg_key + '.checks names ' + chk + ', which is not an executable file in the package')
       end
       says 'hey-packager check: running ' + chk
       hp_run_check_script(pkg_root, hroot, ctl_key, chk_abs)
@@ -759,7 +858,40 @@ private fn hp_validate_package(pkg_root, hey_root_opt)
       hp_run_check_script(pkg_root, hroot, ctl_key, def_chk)
     end
   end
-  let ex_res = Process.run_env_argv({HEY_ROOT: hroot}, ['sh', '-c', 'cd "$1" && exec "$2" "$3" >/dev/null', 'hp-ex', pkg_root, hey_bin, first_ex])
+end
+
+private fn hp_validate_package(pkg_root, hey_root_opt)
+  let id = hp_read_identity(pkg_root)
+  let cfg = hp_parse_config(pkg_root)
+  let nat_loc = hp_native_manifest_path(pkg_root)
+  if len(nat_loc) > 0
+    let _nat = hp_json(nat_loc)
+  end
+  hp_refuse_drift(pkg_root, cfg)
+  let first_ex = hp_require_docs(pkg_root)
+  hp_check_archive_entries(pkg_root)
+  let vf_n = hp_check_version_files(pkg_root, id.version)
+  let hey_bin = hp_resolve_hey(hey_root_opt)
+  if len(hey_bin) == 0
+    hp_fail('Jayotee/Hey command not found; set JAYOTEE_ROOT or HEY_ROOT')
+  end
+  let hroot = hp_hey_root_of(hey_bin)
+  let vres = Process.run_env_argv({JAYOTEE_ROOT: hroot, HEY_ROOT: hroot}, [hey_bin, 'package', 'verify', pkg_root])
+  if len(vres.stdout) > 0
+    print vres.stdout
+  end
+  if !vres.ok
+    warn vres.stderr
+    hp_fail('jayotee package verify failed')
+  end
+  if len(cfg.specs) > 0
+    hp_run_specs_internal(pkg_root, pkg_root, hey_bin, cfg.specs, true, false)
+  end
+  if len(cfg.extra_specs) > 0
+    hp_run_specs_internal(pkg_root, pkg_root, hey_bin, cfg.extra_specs, false, false)
+  end
+  hp_run_package_checks(pkg_root, cfg, hroot)
+  let ex_res = Process.run_env_argv({JAYOTEE_ROOT: hroot, HEY_ROOT: hroot}, ['sh', '-c', 'cd "$1" && exec "$2" "$3" >/dev/null', 'hp-ex', pkg_root, hey_bin, first_ex])
   if !ex_res.ok
     warn ex_res.stderr
     hp_fail('docs example failed: ' + first_ex)
@@ -768,7 +900,7 @@ private fn hp_validate_package(pkg_root, hey_root_opt)
 end
 
 private fn hp_apply_common_opt(st, a, next_val)
-  if a == '--hey-root'
+  if a == '--hey-root' or a == '--jayotee-root'
     return {step: 2, st: {...st, hey_root: hp_abs(Env.cwd(), next_val)}}
   elsif a == '--out'
     return {step: 2, st: {...st, out: hp_abs(Env.cwd(), next_val)}}
@@ -903,8 +1035,12 @@ private fn hp_measure_program_callables(entry_path)
           let p = HeyFinalSyntaxNodes.path_literal(node)
           if type(p) == 'string' and len(p) > 0 and !Text.contains?(p, ':')
             let rel_cand = hp_abs(base_dir, p)
-            if !Text.ends_with?(rel_cand, '.hey') and Files.file?(rel_cand + '.hey')
-              set rel_cand = rel_cand + '.hey'
+            if !Text.ends_with?(rel_cand, '.jyt') and !Text.ends_with?(rel_cand, '.hey')
+              if Files.file?(rel_cand + '.jyt')
+                set rel_cand = rel_cand + '.jyt'
+              elsif Files.file?(rel_cand + '.hey')
+                set rel_cand = rel_cand + '.hey'
+              end
             end
             if Files.file?(rel_cand) and !has(visited, rel_cand)
               set queue = push(queue, rel_cand)
@@ -925,7 +1061,7 @@ private fn hp_cmd_function_table(argv)
     set progs = cfg.modules
   end
   if len(progs) == 0
-    hp_fail('function_table_unavailable: no program to measure; list modules or hey_packager.function_table in hey-package.json')
+    hp_fail('function_table_unavailable: no program to measure; list modules or jyt_packager.function_table in ' + hp_manifest_name(c.root))
   end
   let max_cnt = 0
   let ceil = 1000000
@@ -983,10 +1119,11 @@ private fn hp_build_release(c)
     let _r = Files.remove_tree(c.out)
   end
   let _e = Files.ensure_dir(c.out)
-  let pr = Process.run_env_argv({HEY_ROOT: hp_hey_root_of(hey_bin)}, [hey_bin, 'package', 'pack', c.root, '--out', c.out])
+  let hroot = hp_hey_root_of(hey_bin)
+  let pr = Process.run_env_argv({JAYOTEE_ROOT: hroot, HEY_ROOT: hroot}, [hey_bin, 'package', 'pack', c.root, '--out', c.out])
   if !pr.ok
     warn pr.stderr
-    hp_fail('hey package pack failed')
+    hp_fail('jayotee package pack failed')
   end
   let zfile = Files.join(c.out, id.name + '-' + id.version + '.zip')
   let rfile = Files.join(c.out, id.name + '-' + id.version + '.release.json')
@@ -1107,7 +1244,7 @@ private fn hp_cmd_source_zip(argv)
   for f in sort(Files.files_slow(c.root, ''))
     if Text.starts_with?(f, pfx)
       let rel = Text.slice(f, len(pfx), len(f) - len(pfx))
-      if !Text.starts_with?(rel, '.git/') and !Text.starts_with?(rel, 'dist/') and Files.basename(rel) != '.DS_Store'
+      if !Text.starts_with?(rel, '.git/') and !Text.starts_with?(rel, 'dist/') and !Text.starts_with?(rel, '.hey/') and !Text.starts_with?(rel, '.jyt/') and Files.basename(rel) != '.DS_Store'
         set rels = push(rels, rel)
       end
     end
@@ -1196,7 +1333,7 @@ end
 
 private fn hp_resolve_bump_versions(pkg_root, norm, req)
   if len(norm) > 0
-    let man = hp_json(Files.join(pkg_root, 'hey-package.json'))
+    let man = hp_json(hp_manifest_path(pkg_root))
     return {name: man.name, old_ver: norm, new_ver: Text.trim(Files.read_text(Files.join(pkg_root, 'VERSION')))}
   end
   let id = hp_read_identity(pkg_root)
@@ -1224,7 +1361,7 @@ private fn hp_apply_bump_writes(pkg_root, pkg_name, old_ver, new_ver, norm, vfs)
   if len(norm) == 0
     hp_preserve_write(Files.join(pkg_root, 'VERSION'), new_ver + "\n")
   end
-  hp_rewrite_manifest_ver(Files.join(pkg_root, 'hey-package.json'), new_ver)
+  hp_rewrite_manifest_ver(hp_manifest_path(pkg_root), new_ver)
   for vf in vfs
     let vloc = Files.join(pkg_root, vf.rel)
     let out_lines = []
@@ -1237,13 +1374,15 @@ private fn hp_apply_bump_writes(pkg_root, pkg_name, old_ver, new_ver, norm, vfs)
     end
     hp_preserve_write(vloc, Text.join(out_lines, "\n") + "\n")
   end
-  let lock_loc = Files.join(pkg_root, 'hey.lock.json')
-  if Files.file?(lock_loc)
-    let from_span = '"project":{"name":"' + pkg_name + '","version":"' + old_ver + '"}'
-    let to_span = '"project":{"name":"' + pkg_name + '","version":"' + new_ver + '"}'
-    let ltxt = Files.read_text(lock_loc)
-    if Text.contains?(ltxt, from_span)
-      hp_preserve_write(lock_loc, Text.replace(ltxt, from_span, to_span))
+  for lock_name in ['jyt.lock.json', 'hey.lock.json']
+    let lock_loc = Files.join(pkg_root, lock_name)
+    if Files.file?(lock_loc)
+      let from_span = '"project":{"name":"' + pkg_name + '","version":"' + old_ver + '"}'
+      let to_span = '"project":{"name":"' + pkg_name + '","version":"' + new_ver + '"}'
+      let ltxt = Files.read_text(lock_loc)
+      if Text.contains?(ltxt, from_span)
+        hp_preserve_write(lock_loc, Text.replace(ltxt, from_span, to_span))
+      end
     end
   end
 end
@@ -1265,7 +1404,7 @@ private fn hp_cmd_bump(argv)
   let hook_ran = 'no'
   if Files.file?(hook) and Files.metadata(hook).executable
     set hook_ran = 'yes'
-    let hr = Process.run_env_argv({HEY_BUMP_OLD: ver.old_ver, HEY_BUMP_NEW: ver.new_ver, HEY_PACKAGE_ROOT: b.pkg_root}, ['sh', '-c', 'cd "$1" && exec ./bin/package-bump "$2" "$3"', 'hp-bump', b.pkg_root, ver.old_ver, ver.new_ver])
+    let hr = Process.run_env_argv({JAYOTEE_BUMP_OLD: ver.old_ver, JAYOTEE_BUMP_NEW: ver.new_ver, JAYOTEE_PACKAGE_ROOT: b.pkg_root, HEY_BUMP_OLD: ver.old_ver, HEY_BUMP_NEW: ver.new_ver, HEY_PACKAGE_ROOT: b.pkg_root}, ['sh', '-c', 'cd "$1" && exec ./bin/package-bump "$2" "$3"', 'hp-bump', b.pkg_root, ver.old_ver, ver.new_ver])
     if !hr.ok
       hp_fail('bump: bin/package-bump failed')
     end
@@ -1283,10 +1422,10 @@ private fn hp_cmd_update_packages(argv)
   let id = hp_read_identity(c.root)
   let idx_loc = Files.join(c.registry, 'registry-v1.json')
   let hroot = hp_hey_root_of(hey_bin)
-  let ens = Process.run_env_argv({HEY_ROOT: hroot}, [hey_bin, 'package', 'ensure', '--project', c.root, '--update-lock', '--registry', idx_loc])
+  let ens = Process.run_env_argv({JAYOTEE_ROOT: hroot, HEY_ROOT: hroot}, [hey_bin, 'package', 'ensure', '--project', c.root, '--update-lock', '--registry', idx_loc])
   if !ens.ok
     warn ens.stderr
-    hp_fail('hey package ensure --update-lock failed')
+    hp_fail('jayotee package ensure --update-lock failed')
   end
   if c.check
     let _v = hp_validate_package(c.root, c.hey_root)
@@ -1308,7 +1447,7 @@ private fn hp_dispatch(sub, rest)
     says 'hey-packager check ok package=' + v.name + ' version=' + v.version + ' docs=true example=true version_files=' + to_s(v.vf_count)
   elsif sub == 'function-table'
     let _ = hp_cmd_function_table(rest)
-  elsif sub == 'release'
+  elsif sub == 'release' or sub == 'zip'
     let _ = hp_cmd_release(rest)
   elsif sub == 'publish' or sub == 'all'
     let _ = hp_cmd_publish(rest)
