@@ -5,16 +5,16 @@ Jayotee native extensions are generated from a constrained package manifest. The
 ## Generate a shim
 
 ```sh
-./bin/jayotee native \
-  --manifest test/fixtures/native/math/hey.native.json \
+./bin/jayotee native generate \
+  jyt.native.json \
   --out build/native-math-generated
 ```
 
 The command produces:
 
-- `hey_native_abi.h`, the versioned package-facing C ABI;
+- `jyt_native_abi.h` (plus `hey_native_abi.h` compatibility header), the versioned package-facing C ABI;
 - `<package>_ffi.h` and `<package>_ffi.c`, deterministic wrappers;
-- `hey.native.lock.json`, a canonical record of ABI version, target, manifest hash, sources, headers, libraries, and descriptor symbol.
+- `jyt.native.lock.json`, a canonical record of ABI version, target, manifest hash, sources, headers, libraries, and descriptor symbol.
 
 ## Supported value surface
 
@@ -32,7 +32,7 @@ import 'stdlib:Native'
 program
   let opened = Native.open(
     './libnative_math.so',
-    'hey_native_native_math_extension_v1'
+    'jyt_native_native_math_extension_v1'
   )
   let extension = opened.value.handle
 
