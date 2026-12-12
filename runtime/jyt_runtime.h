@@ -9,6 +9,7 @@
 #include <setjmp.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "jyt_brand.h"
 #include "jyt_str.h"
 
 #ifdef __cplusplus
