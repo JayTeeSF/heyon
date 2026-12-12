@@ -16,7 +16,7 @@ private fn pm_die(msg)
 end
 
 private fn pm_root()
-  let explicit = Env.default('HEY_ROOT', '')
+  let explicit = Env.default('JYT_ROOT', '')
   if len(explicit) > 0 and Files.file?(Files.join(explicit, 'tools/product_matrix/registry.tsv'))
     return explicit
   end
@@ -51,7 +51,7 @@ private fn pm_git_dirty(root)
 end
 
 private fn pm_compiler_version(root)
-  let selfc = Files.join(root, 'build/hey-selfc')
+  let selfc = Files.join(root, 'build/jyt-selfc')
   if !Files.file?(selfc) or !Files.metadata(selfc).executable
     return 'unknown'
   end
@@ -124,7 +124,7 @@ private fn pm_requirement_met?(root, token)
     let r = Process.run_argv(['xcrun', '--sdk', Text.slice(token, 4, len(token) - 4), '--show-sdk-path'])
     return r.ok and Files.directory?(Text.trim(r.stdout))
   elsif Text.starts_with?(token, 'package:')
-    let p = Files.join(root, 'bin/subcmds/hey-' + Text.slice(token, 8, len(token) - 8))
+    let p = Files.join(root, 'bin/subcmds/jayotee-' + Text.slice(token, 8, len(token) - 8))
     return Files.file?(p) and Files.metadata(p).executable
   end
   return false
@@ -308,10 +308,10 @@ private fn pm_exec_row(root, work_dir, outdir, r)
   if pr.ok and pr.value > 0
     set tmo_s = pr.value
   end
-  let cache_h = Env.default('HEY_CACHE_HOME', Files.join(work_dir, 'cache'))
-  let site_repo = Env.default('HEY_SITE_REPO', '')
+  let cache_h = Env.default('JYT_CACHE_HOME', Files.join(work_dir, 'cache'))
+  let site_repo = Env.default('JYT_SITE_REPO', '')
   let t0 = Time.unix_ms()
-  let res = Process.run_argv_timeout(['env', 'HEY_ROOT=' + root, 'HEY_PM_WORK=' + work_dir, 'HEY_CACHE_HOME=' + cache_h, 'HEY_SITE_REPO=' + site_repo, 'sh', '-c', r.command], tmo_s * 1000)
+  let res = Process.run_argv_timeout(['env', 'JYT_ROOT=' + root, 'JYT_PM_WORK=' + work_dir, 'JYT_CACHE_HOME=' + cache_h, 'JYT_SITE_REPO=' + site_repo, 'sh', '-c', r.command], tmo_s * 1000)
   let elapsed = (Time.unix_ms() - t0) / 1000
   let combined = res.stdout + res.stderr
   let _wl = Files.write_text(Files.join(outdir, r.id + '.log'), combined)
@@ -371,7 +371,7 @@ private fn pm_cmd_capture(root, reg_file, args)
   if len(opts.outdir) == 0
     pm_die('capture: --out DIRECTORY is required')
   end
-  let work_dir = Env.default('HEY_PM_WORK', Files.join(Env.default('TMPDIR', '/tmp'), 'hey-product-matrix'))
+  let work_dir = Env.default('JYT_PM_WORK', Files.join(Env.default('TMPDIR', '/tmp'), 'hey-product-matrix'))
   let _m1 = Files.ensure_dir(opts.outdir)
   let _m2 = Files.ensure_dir(work_dir)
   let receipts_file = Files.join(opts.outdir, 'receipts.jsonl')

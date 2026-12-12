@@ -1,0 +1,50 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  echo 'usage: hey-copy-relocatable-toolchain-tree SOURCE DESTINATION' >&2
+  exit 2
+fi
+source_dir=$1
+destination_dir=$2
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+"$ROOT/bin/subcmds/jayotee-copy-tree-preserving-links" "$source_dir" "$destination_dir"
+
+links=$(mktemp)
+cleanup() { rm -f "$links"; }
+trap cleanup EXIT HUP INT TERM
+find "$destination_dir" -type l -print > "$links"
+pruned=0
+while IFS= read -r link; do
+  [ -n "$link" ] || continue
+  target=$(readlink "$link")
+  relative=${link#"$destination_dir"/}
+  parent=${relative%/*}
+  [ "$parent" != "$relative" ] || parent=''
+  internal=true
+  case "$target" in
+    /*) internal=false ;;
+    *)
+      if ! printf '%s\n' "$parent/$target" | awk -F/ '
+        BEGIN { depth = 0; ok = 1 }
+        {
+          for (i = 1; i <= NF; i++) {
+            if ($i == "" || $i == ".") continue
+            if ($i == "..") {
+              if (depth == 0) { ok = 0; break }
+              depth--
+            } else depth++
+          }
+        }
+        END { exit(ok ? 0 : 1) }
+      '; then
+        internal=false
+      fi
+      ;;
+  esac
+  if [ "$internal" = false ]; then
+    rm -f "$link"
+    pruned=$((pruned + 1))
+  fi
+done < "$links"
+printf 'relocatable toolchain tree copied source=%s destination=%s external_links_pruned=%s\n' "$source_dir" "$destination_dir" "$pruned"

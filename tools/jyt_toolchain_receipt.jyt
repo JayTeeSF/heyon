@@ -1,4 +1,4 @@
-# Pure-Hey toolchain receipt authority CLI (replaces libexec/hey-toolchain-receipt).
+# Pure-Hey toolchain receipt authority CLI (replaces libexec/jyt-toolchain-receipt).
 
 import 'stdlib:Cli'
 import 'stdlib:Env'
@@ -70,14 +70,14 @@ private fn htr_read_authority_file(f)
 end
 
 private fn htr_find_authority(root_real)
-  let rec_env = Env.default('HEY_RUN_SOURCE_INDEX_RECORD', '')
+  let rec_env = Env.default('JYT_RUN_SOURCE_INDEX_RECORD', '')
   if len(rec_env) > 0 and Files.file?(rec_env)
     let a = htr_read_authority_file(rec_env)
     if len(a.digest) > 0
       return {digest: a.digest, schema: a.schema, source: rec_env, state: 'read'}
     end
   end
-  let bdir = Env.default('HEY_COMPILER_BUILD_DIR', Files.join(root_real, 'build'))
+  let bdir = Env.default('JYT_COMPILER_BUILD_DIR', Files.join(root_real, 'build'))
   let cand = Files.join(bdir, 'compiler-authority.json')
   if Files.file?(cand)
     let a = htr_read_authority_file(cand)
@@ -104,7 +104,7 @@ private fn htr_git_info(root_real)
     set dirty = 'yes'
   end
   let wt = htr_realpath(Text.trim(Process.run_argv(['git', '-C', root_real, 'rev-parse', '--absolute-git-dir']).stdout))
-  let base_ref = Env.default('HEY_RECEIPT_BASE_REF', 'trunk')
+  let base_ref = Env.default('JYT_RECEIPT_BASE_REF', 'trunk')
   let br = Process.run_argv(['git', '-C', root_real, 'merge-base', 'HEAD', base_ref])
   let base_sha = 'no-base-ref:' + base_ref
   if br.ok and len(Text.trim(br.stdout)) > 0
@@ -143,18 +143,18 @@ private fn htr_collect(root)
   let root_real = htr_realpath(root)
   let git = htr_git_info(root_real)
   let auth = htr_find_authority(root_real)
-  let stdlib_real = htr_realpath(Env.default('HEY_STDLIB_PATH', Files.join(root_real, 'stdlib')))
-  let bdir_real = htr_realpath(Env.default('HEY_COMPILER_BUILD_DIR', Files.join(root_real, 'build')))
-  let comp_real = htr_which('hey-selfc')
+  let stdlib_real = htr_realpath(Env.default('JYT_STDLIB_PATH', Files.join(root_real, 'stdlib')))
+  let bdir_real = htr_realpath(Env.default('JYT_COMPILER_BUILD_DIR', Files.join(root_real, 'build')))
+  let comp_real = htr_which('jyt-selfc')
   if len(comp_real) == 0
-    set comp_real = htr_realpath(Files.join(root_real, 'build/hey-selfc'))
+    set comp_real = htr_realpath(Files.join(root_real, 'build/jyt-selfc'))
   end
-  let cache_home = htr_realpath(Env.default('HEY_CACHE_HOME', ''))
-  let run_cache = htr_realpath(Env.default('HEY_RUN_CACHE_DIR', ''))
-  let parser_cache = htr_realpath(Env.default('HEY_PARSER_CACHE_DIR', ''))
+  let cache_home = htr_realpath(Env.default('JYT_CACHE_HOME', ''))
+  let run_cache = htr_realpath(Env.default('JYT_RUN_CACHE_DIR', ''))
+  let parser_cache = htr_realpath(Env.default('JYT_PARSER_CACHE_DIR', ''))
   let scope = htr_cache_scope(root_real, cache_home)
   let foreign = []
-  for pair in [['compiler_realpath', comp_real], ['stdlib_realpath', stdlib_real], ['build_dir_realpath', bdir_real], ['env_HEY_ROOT', Env.default('HEY_ROOT', '')], ['env_HEY_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', '')], ['env_HEY_COMPILER_BUILD_DIR', Env.default('HEY_COMPILER_BUILD_DIR', '')]]
+  for pair in [['compiler_realpath', comp_real], ['stdlib_realpath', stdlib_real], ['build_dir_realpath', bdir_real], ['env_HEY_ROOT', Env.default('JYT_ROOT', '')], ['env_HEY_STDLIB_PATH', Env.default('JYT_STDLIB_PATH', '')], ['env_HEY_COMPILER_BUILD_DIR', Env.default('JYT_COMPILER_BUILD_DIR', '')]]
     let fn_name = htr_foreign_name(pair[1], root_real)
     if len(fn_name) > 0
       set foreign = push(foreign, pair[0] + ' -> ' + pair[1] + '  [foreign checkout: ' + fn_name + ']')
@@ -207,9 +207,9 @@ private fn htr_format_block(c)
     'run_cache_realpath=' + rc,
     'parser_cache_realpath=' + pc,
     'cache_scope=' + c.scope,
-    'env_HEY_ROOT=' + Env.default('HEY_ROOT', '<unset>'),
-    'env_HEY_STDLIB_PATH=' + Env.default('HEY_STDLIB_PATH', '<unset>'),
-    'env_HEY_COMPILER_BUILD_DIR=' + Env.default('HEY_COMPILER_BUILD_DIR', '<unset>'),
+    'env_HEY_ROOT=' + Env.default('JYT_ROOT', '<unset>'),
+    'env_HEY_STDLIB_PATH=' + Env.default('JYT_STDLIB_PATH', '<unset>'),
+    'env_HEY_COMPILER_BUILD_DIR=' + Env.default('JYT_COMPILER_BUILD_DIR', '<unset>'),
     'path_tool_hey-selfc=' + c.comp,
     'same_checkout=' + c.same
   ]
@@ -256,7 +256,7 @@ private fn htr_assert_clean(c)
 end
 
 private fn htr_usage()
-  return "usage: hey-toolchain-receipt assert\n       hey-toolchain-receipt emit [FILE]\n       hey-toolchain-receipt verify FILE\n       hey-toolchain-receipt correspond FILE\n       hey-toolchain-receipt sidecar RECEIPT\n"
+  return "usage: jyt-toolchain-receipt assert\n       jyt-toolchain-receipt emit [FILE]\n       jyt-toolchain-receipt verify FILE\n       jyt-toolchain-receipt correspond FILE\n       jyt-toolchain-receipt sidecar RECEIPT\n"
 end
 
 private fn htr_correspond(root, f)
@@ -348,7 +348,7 @@ end
 
 program
   let args = Cli.args()
-  let root = Env.default('HEY_RECEIPT_ROOT', '')
+  let root = Env.default('JYT_RECEIPT_ROOT', '')
   if len(root) == 0
     set root = Env.cwd()
   end

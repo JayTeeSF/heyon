@@ -324,7 +324,7 @@ Write-HeyLine "endpoint_security_policy=preserved"
 
 $probeBuild = Join-Path $Out "hey-windows-launch-probe.exe"
 $probeSources = @(
-  "runtime/hey_windows_launch_probe.c"
+  "runtime/jyt_windows_launch_probe.c"
 )
 $probeArguments = Get-HeyCompileArguments -CompilerPath $Compiler -Sources $probeSources -Output $probeBuild -Libraries @("kernel32")
 Invoke-HeyLoggedNative -Stage "compile-launch-probe" -Program $Compiler -Arguments $probeArguments
@@ -356,38 +356,38 @@ $blockedComponents = @()
 $components = @(
   @{
     Name = "control"
-    Define = "HEY_WINDOWS_COMPONENT_CONTROL=1"
-    Sources = @("runtime/hey_windows_component_receipt.c")
+    Define = "JYT_WINDOWS_COMPONENT_CONTROL=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c")
     Libraries = @("kernel32")
   },
   @{
     Name = "platform"
-    Define = "HEY_WINDOWS_COMPONENT_PLATFORM=1"
-    Sources = @("runtime/hey_windows_component_receipt.c", "runtime/hey_windows_platform.c")
+    Define = "JYT_WINDOWS_COMPONENT_PLATFORM=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c", "runtime/jyt_windows_platform.c")
     Libraries = @("kernel32")
   },
   @{
     Name = "process"
-    Define = "HEY_WINDOWS_COMPONENT_PROCESS=1"
-    Sources = @("runtime/hey_windows_component_receipt.c", "runtime/hey_windows_process.c")
+    Define = "JYT_WINDOWS_COMPONENT_PROCESS=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c", "runtime/jyt_windows_process.c")
     Libraries = @("kernel32")
   },
   @{
     Name = "iocp"
-    Define = "HEY_WINDOWS_COMPONENT_IOCP=1"
-    Sources = @("runtime/hey_windows_component_receipt.c", "runtime/hey_windows_iocp.c")
+    Define = "JYT_WINDOWS_COMPONENT_IOCP=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c", "runtime/jyt_windows_iocp.c")
     Libraries = @("kernel32", "ws2_32")
   },
   @{
     Name = "http"
-    Define = "HEY_WINDOWS_COMPONENT_HTTP=1"
-    Sources = @("runtime/hey_windows_component_receipt.c", "runtime/hey_windows_process.c", "runtime/hey_windows_http.c")
+    Define = "JYT_WINDOWS_COMPONENT_HTTP=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c", "runtime/jyt_windows_process.c", "runtime/jyt_windows_http.c")
     Libraries = @("kernel32")
   },
   @{
     Name = "managed"
-    Define = "HEY_WINDOWS_COMPONENT_MANAGED=1"
-    Sources = @("runtime/hey_windows_component_receipt.c", "runtime/hey_windows_process.c", "runtime/hey_windows_iocp.c", "runtime/hey_windows_http.c", "runtime/hey_windows_managed.c")
+    Define = "JYT_WINDOWS_COMPONENT_MANAGED=1"
+    Sources = @("runtime/jyt_windows_component_receipt.c", "runtime/jyt_windows_process.c", "runtime/jyt_windows_iocp.c", "runtime/jyt_windows_http.c", "runtime/jyt_windows_managed.c")
     Libraries = @("kernel32", "ws2_32")
   }
 )
@@ -417,11 +417,11 @@ Write-HeyLine "component_evidence=$componentEvidencePath"
 
 $exeBuild = Join-Path $Out "hey-windows-native-receipt.exe"
 $sources = @(
-  "runtime/hey_windows_native_receipt.c",
-  "runtime/hey_windows_platform.c",
-  "runtime/hey_windows_process.c",
-  "runtime/hey_windows_iocp.c",
-  "runtime/hey_windows_http.c"
+  "runtime/jyt_windows_native_receipt.c",
+  "runtime/jyt_windows_platform.c",
+  "runtime/jyt_windows_process.c",
+  "runtime/jyt_windows_iocp.c",
+  "runtime/jyt_windows_http.c"
 )
 $compileArguments = Get-HeyCompileArguments -CompilerPath $Compiler -Sources $sources -Output $exeBuild -Libraries @("kernel32", "ws2_32")
 Invoke-HeyLoggedNative -Stage "compile-native-receipt" -Program $Compiler -Arguments $compileArguments

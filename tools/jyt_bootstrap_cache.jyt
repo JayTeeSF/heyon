@@ -19,7 +19,7 @@ private fn hbc_env_first(keys)
 end
 
 private fn hbc_cache_dir()
-  let raw = hbc_env_first(['JAYOTEE_BUILD_CACHE_DIR', 'JYT_BUILD_CACHE_DIR', 'JAYOTEE_BUILD_CACHE', 'JYT_BUILD_CACHE', 'HEY_BUILD_CACHE_DIR', 'HEY_BUILD_CACHE'])
+  let raw = hbc_env_first(['JAYOTEE_BUILD_CACHE_DIR', 'JYT_BUILD_CACHE_DIR', 'JAYOTEE_BUILD_CACHE', 'JYT_BUILD_CACHE', 'JYT_BUILD_CACHE_DIR', 'JYT_BUILD_CACHE'])
   if len(raw) > 0
     return raw
   end
@@ -36,12 +36,12 @@ private fn hbc_cache_dir()
 end
 
 private fn hbc_disabled?()
-  let v = Text.lower(hbc_env_first(['JAYOTEE_BUILD_CACHE', 'JYT_BUILD_CACHE', 'HEY_BUILD_CACHE']))
+  let v = Text.lower(hbc_env_first(['JAYOTEE_BUILD_CACHE', 'JYT_BUILD_CACHE', 'JYT_BUILD_CACHE']))
   return v == 'off' or v == '0' or v == 'none' or v == 'false'
 end
 
 private fn hbc_scratch?()
-  return Env.default('HEY_BUILD_SCRATCH', '') == '1'
+  return Env.default('JYT_BUILD_SCRATCH', '') == '1'
 end
 
 private fn hbc_platform()
@@ -75,9 +75,9 @@ private fn hbc_remember_epoch(root)
 end
 
 private fn hbc_verify_required?(root, cmd_env)
-  let forced = Env.default('HEY_BUILD_VERIFY_FIXPOINT', '')
-  if has(cmd_env, 'HEY_BUILD_VERIFY_FIXPOINT')
-    set forced = cmd_env.HEY_BUILD_VERIFY_FIXPOINT
+  let forced = Env.default('JYT_BUILD_VERIFY_FIXPOINT', '')
+  if has(cmd_env, 'JYT_BUILD_VERIFY_FIXPOINT')
+    set forced = cmd_env.JYT_BUILD_VERIFY_FIXPOINT
   end
   if forced == '0'
     return false
@@ -153,7 +153,7 @@ private fn hbc_log(event, loud)
     let _ = Files.ensure_dir(cdir)
     let _a = Files.append_text(Files.join(cdir, 'events.log'), line)
   end
-  let extra = Env.default('HEY_BUILD_CACHE_LOG', '')
+  let extra = Env.default('JYT_BUILD_CACHE_LOG', '')
   if len(extra) > 0
     let _e = Files.ensure_dir(Files.dirname(extra))
     let _ae = Files.append_text(extra, line)
@@ -206,13 +206,13 @@ private fn hbc_tree_digest(root, item)
 end
 
 private fn hbc_excluded_env_key?(k)
-  if k == 'HEY_BUILD_CACHE' or k == 'HEY_BUILD_SCRATCH' or k == 'HEY_BUILD_VERIFY_FIXPOINT' or k == 'HEY_MAKE_JOBS' or k == 'HEY_BUILD_JOBS' or k == 'HEY_LLVM_CC'
+  if k == 'JYT_BUILD_CACHE' or k == 'JYT_BUILD_SCRATCH' or k == 'JYT_BUILD_VERIFY_FIXPOINT' or k == 'JYT_MAKE_JOBS' or k == 'JYT_BUILD_JOBS' or k == 'JYT_LLVM_CC'
     return true
   end
-  if k == 'HEY_CACHE_HOME' or k == 'HEY_COMPILER_BUILD_DIR' or k == 'HEY_BUILD_CACHE_LOG' or k == 'HEY_ROOT' or k == 'HEY_STDLIB_PATH'
+  if k == 'JYT_CACHE_HOME' or k == 'JYT_COMPILER_BUILD_DIR' or k == 'JYT_BUILD_CACHE_LOG' or k == 'JYT_ROOT' or k == 'JYT_STDLIB_PATH'
     return true
   end
-  return Text.starts_with?(k, 'HEY_') and Text.ends_with?(k, '_CACHE_DIR')
+  return (Text.starts_with?(k, 'JYT_') or Text.starts_with?(k, 'JAYOTEE_')) and Text.ends_with?(k, '_CACHE_DIR')
 end
 
 private fn hbc_env_value_term(root, v)
@@ -244,9 +244,9 @@ end
 private fn hbc_collect_env_terms(root, cmd_env, unset_keys, exclude_keys)
   let cand_keys = [
     'CC', 'CLANG', 'MACOSX_DEPLOYMENT_TARGET', 'SDKROOT',
-    'HEY_SELFC_BOOTSTRAP_PIPELINE', 'HEY_PIPELINE_BIN', 'HEY_OPTIMIZATION',
-    'HEY_TARGET', 'HEY_RELEASE_RUNTIME', 'HEY_OPENSSL_PREFIX',
-    'HEY_WARNINGS_DENY', 'HEY_WARNINGS_ALLOW', 'HEY_BUILD_EXPORTS', 'HEY_ENTRY_SYMBOL'
+    'JYT_SELFC_BOOTSTRAP_PIPELINE', 'JYT_PIPELINE_BIN', 'JYT_OPTIMIZATION',
+    'JYT_TARGET', 'JYT_RELEASE_RUNTIME', 'JYT_OPENSSL_PREFIX',
+    'JYT_WARNINGS_DENY', 'JYT_WARNINGS_ALLOW', 'JYT_BUILD_EXPORTS', 'JYT_ENTRY_SYMBOL'
   ]
   for k in keys(cmd_env)
     if !hbc_has_str?(cand_keys, k)
@@ -255,7 +255,7 @@ private fn hbc_collect_env_terms(root, cmd_env, unset_keys, exclude_keys)
   end
   let terms = []
   for k in sort(cand_keys)
-    if (Text.starts_with?(k, 'HEY_') or k == 'CC' or k == 'CLANG' or k == 'MACOSX_DEPLOYMENT_TARGET' or k == 'SDKROOT') and !hbc_excluded_env_key?(k) and !hbc_has_str?(exclude_keys, k) and !hbc_has_str?(unset_keys, k)
+    if (Text.starts_with?(k, 'JYT_') or Text.starts_with?(k, 'JAYOTEE_') or k == 'CC' or k == 'CLANG' or k == 'MACOSX_DEPLOYMENT_TARGET' or k == 'SDKROOT') and !hbc_excluded_env_key?(k) and !hbc_has_str?(exclude_keys, k) and !hbc_has_str?(unset_keys, k)
       let val = Env.default(k, '')
       if has(cmd_env, k)
         set val = cmd_env[k]
@@ -269,15 +269,15 @@ private fn hbc_collect_env_terms(root, cmd_env, unset_keys, exclude_keys)
 end
 
 private fn hbc_graph_tool(root)
-  let explicit = Env.default('HEY_BUILD_CACHE_GRAPH_TOOL', '')
+  let explicit = Env.default('JYT_BUILD_CACHE_GRAPH_TOOL', '')
   if len(explicit) > 0
     return explicit
   end
   let cands = [
-    'build/hey-selfc-pipeline-product',
-    'build/hey-selfc-pipeline',
-    'build/hey-selfc-pipeline-stage1',
-    'build/hey-selfc-pipeline-seed'
+    'build/jyt-selfc-pipeline-product',
+    'build/jyt-selfc-pipeline',
+    'build/jyt-selfc-pipeline-stage1',
+    'build/jyt-selfc-pipeline-seed'
   ]
   for c in cands
     let full = Files.join(root, c)
@@ -285,7 +285,7 @@ private fn hbc_graph_tool(root)
       return full
     end
   end
-  return Files.join(root, 'build/hey-selfc-pipeline-seed')
+  return Files.join(root, 'build/jyt-selfc-pipeline-seed')
 end
 
 private fn hbc_graph_hash(root, src, cmd_env)
@@ -560,9 +560,9 @@ private fn hbc_run_cmd(cmd_env, cmd)
 end
 
 private fn hbc_link_from_ll(root, cmd_env, cmd, out_bin, ir_rec)
-  let comp = Files.join(root, 'bin/subcmds/hey-compile')
+  let comp = Files.join(root, 'bin/subcmds/jayotee-compile')
   if !Files.file?(comp)
-    set comp = Files.join(root, 'build/hey-compile')
+    set comp = Files.join(root, 'build/jyt-compile')
   end
   if !Files.file?(comp)
     return hbc_run_cmd(cmd_env, [cmd[0], 'link-ll', out_bin + '.ll', '-o', out_bin, '--ir-receipt', ir_rec])
@@ -708,7 +708,7 @@ private fn hbc_try_previous_product_ir(root, opts, inputs, prev, source_key, t0)
   let saved = Files.join(root, 'build/product-fixpoint/first.ll')
   hbc_copy_file(out_bin + '.ll', saved, false)
   let cand = JytBootstrapCache.pin_pipeline(root, out_bin, 'candidate')
-  let self_env = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': cand.pinned}
+  let self_env = {...opts.env, 'JYT_SELFC_BOOTSTRAP_PIPELINE': cand.pinned}
   let self_opts = {...opts, name: opts.name + ':self', env: self_env}
   let self_parts = nil
   if inputs != nil
@@ -727,7 +727,7 @@ end
 private fn hbc_verify_seed_fixpoint(root, opts, inputs, first_ll, saved_s, mode, source_key, t0)
   let out_bin = opts.output
   let cand_s = JytBootstrapCache.pin_pipeline(root, out_bin, 'candidate')
-  let self_env_s = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': cand_s.pinned}
+  let self_env_s = {...opts.env, 'JYT_SELFC_BOOTSTRAP_PIPELINE': cand_s.pinned}
   let self_opts_s = {...opts, name: opts.name + ':self', env: self_env_s}
   let self_parts_s = nil
   if inputs != nil
@@ -740,7 +740,7 @@ private fn hbc_verify_seed_fixpoint(root, opts, inputs, first_ll, saved_s, mode,
     if Files.exists?(out_bin)
       let _rm = Files.remove_tree(out_bin)
     end
-    fail 'hey_build_cache: non-fixpoint product refused (set HEY_BUILD_VERIFY_FIXPOINT=0 to build without the check)'
+    fail 'hey_build_cache: non-fixpoint product refused (set JYT_BUILD_VERIFY_FIXPOINT=0 to build without the check)'
   end
   return hbc_finalize_verified_product(root, out_bin, first_ll, second_ll, mode, source_key, t0)
 end
@@ -811,7 +811,7 @@ end
 
 private fn hbc_parse_prune_cap(rest)
   let cap = 21474836480
-  let env_cap = Env.default('HEY_BUILD_CACHE_MAX_BYTES', '')
+  let env_cap = Env.default('JYT_BUILD_CACHE_MAX_BYTES', '')
   if len(env_cap) > 0 and Text.int_token?(env_cap)
     set cap = Text.parse_int(env_cap)
   end
@@ -896,10 +896,10 @@ module JytBootstrapCache
   fn product_internal(root, argv)
     let opts = hbc_parse_options(root, argv)
     let out_bin = opts.output
-    if !has(opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE')
-      fail 'hey_build_cache: product command must set HEY_SELFC_BOOTSTRAP_PIPELINE'
+    if !has(opts.env, 'JYT_SELFC_BOOTSTRAP_PIPELINE')
+      fail 'hey_build_cache: product command must set JYT_SELFC_BOOTSTRAP_PIPELINE'
     end
-    let seed = opts.env.HEY_SELFC_BOOTSTRAP_PIPELINE
+    let seed = opts.env.JYT_SELFC_BOOTSTRAP_PIPELINE
     if hbc_disabled?()
       hbc_log('product ' + opts.name + ' uncached reason=disabled', true)
       if !hbc_run_cmd(opts.env, opts.cmd)
@@ -908,7 +908,7 @@ module JytBootstrapCache
       return 0
     end
     let t0 = Time.unix_ms()
-    let inputs = hbc_base_parts(root, opts, ['HEY_SELFC_BOOTSTRAP_PIPELINE'])
+    let inputs = hbc_base_parts(root, opts, ['JYT_SELFC_BOOTSTRAP_PIPELINE'])
     let source_key = hbc_source_key(inputs)
     let seed_parts = nil
     let seed_cached = ''
@@ -927,7 +927,7 @@ module JytBootstrapCache
         set mode = 'seed-after-mismatch'
       end
     end
-    let seed_env = {...opts.env, 'HEY_SELFC_BOOTSTRAP_PIPELINE': seed}
+    let seed_env = {...opts.env, 'JYT_SELFC_BOOTSTRAP_PIPELINE': seed}
     let seed_opts = {...opts, name: opts.name + ':seed', env: seed_env}
     let _ir = hbc_run_ir_stage(root, seed_opts, seed_parts)
     let first_ll = hbc_sha_file(out_bin + '.ll')
@@ -941,7 +941,7 @@ module JytBootstrapCache
 
   fn main(root, argv)
     if len(argv) == 0
-      fail 'usage: hey-bootstrap cache <stage|product|key|pin-pipeline|prune|stats> ...'
+      fail 'usage: jyt-bootstrap cache <stage|product|key|pin-pipeline|prune|stats> ...'
     end
     let sub = argv[0]
     let rest = []
@@ -963,7 +963,7 @@ module JytBootstrapCache
       return 0
     elsif sub == 'pin-pipeline'
       if len(rest) != 2
-        fail 'usage: hey-bootstrap cache pin-pipeline <binary> <label>'
+        fail 'usage: jyt-bootstrap cache pin-pipeline <binary> <label>'
       end
       says JytBootstrapCache.pin_pipeline(root, hbc_abs(root, rest[0]), rest[1]).pinned
       return 0

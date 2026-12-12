@@ -1,9 +1,9 @@
 # String length ratchet: a Hey String's length is read from the size it stores, through ONE accessor.
 #
 # Usage:
-#   ./build/hey tools/string_length_ratchet.jyt           print the rows
-#   ./build/hey tools/string_length_ratchet.jyt --check   fail on new, changed, stale, or unclassified rows
-#   ./build/hey tools/string_length_ratchet.jyt --write   lock lower counts into test/string_length_ratchet.tsv
+#   ./build/jayotee tools/string_length_ratchet.jyt           print the rows
+#   ./build/jayotee tools/string_length_ratchet.jyt --check   fail on new, changed, stale, or unclassified rows
+#   ./build/jayotee tools/string_length_ratchet.jyt --write   lock lower counts into test/string_length_ratchet.tsv
 
 import 'stdlib:Cli'
 import 'stdlib:Collections'
@@ -20,7 +20,7 @@ private fn slr_repo_root()
       return parent
     end
   end
-  return Env.default('HEY_ROOT', Env.cwd())
+  return Env.default('JYT_ROOT', Env.cwd())
 end
 
 private fn slr_is_ws?(b)
@@ -301,7 +301,7 @@ end
 
 private fn slr_skip_file?(path)
   let b = Files.basename(path)
-  return Text.starts_with?(b, 'hey_windows_') or Text.ends_with?(b, '_probe.c') or b == 'hey_runtime_bundle.c'
+  return Text.starts_with?(b, 'jyt_windows_') or Text.ends_with?(b, '_probe.c') or b == 'jyt_runtime_bundle.c'
 end
 
 private fn slr_process_line(line, state)
@@ -453,13 +453,13 @@ private fn slr_row_problems(k, v, baseline, problems_in)
     set problems = push(problems, k + ': strlen ' + b.strlen + ' -> ' + v.strlen)
   end
   if v.strlen < b.strlen
-    set problems = push(problems, k + ': strlen fell ' + b.strlen + ' -> ' + v.strlen + ' (run ./build/hey tools/string_length_ratchet.jyt --write to tighten)')
+    set problems = push(problems, k + ': strlen fell ' + b.strlen + ' -> ' + v.strlen + ' (run ./build/jayotee tools/string_length_ratchet.jyt --write to tighten)')
   end
   if v.reads > b.reads
     set problems = push(problems, k + ': direct length reads ' + b.reads + ' -> ' + v.reads + ' (use hey_string_length)')
   end
   if v.reads < b.reads
-    set problems = push(problems, k + ': direct length reads fell ' + b.reads + ' -> ' + v.reads + ' (run ./build/hey tools/string_length_ratchet.jyt --write to tighten)')
+    set problems = push(problems, k + ': direct length reads fell ' + b.reads + ' -> ' + v.reads + ' (run ./build/jayotee tools/string_length_ratchet.jyt --write to tighten)')
   end
   if (v.strlen > 0 or v.reads > 0) and (b.reason == '' or b.reason == 'UNCLASSIFIED')
     set problems = push(problems, k + ': no reason in the baseline')
@@ -475,9 +475,9 @@ private fn slr_collect_problems(rows, baseline)
   for k in Collections.sort_strings(keys(baseline))
     let b = baseline[k]
     if b.strlen <= 0 and b.reads <= 0
-      set problems = push(problems, 'stale 0-count baseline row ' + k + ': prune with ./build/hey tools/string_length_ratchet.jyt --write')
+      set problems = push(problems, 'stale 0-count baseline row ' + k + ': prune with ./build/jayotee tools/string_length_ratchet.jyt --write')
     elsif !has?(rows, k)
-      set problems = push(problems, 'stale baseline row ' + k + ' (strlen ' + b.strlen + ', reads ' + b.reads + ' -> 0): prune with ./build/hey tools/string_length_ratchet.jyt --write')
+      set problems = push(problems, 'stale baseline row ' + k + ' (strlen ' + b.strlen + ', reads ' + b.reads + ' -> 0): prune with ./build/jayotee tools/string_length_ratchet.jyt --write')
     end
   end
   return problems

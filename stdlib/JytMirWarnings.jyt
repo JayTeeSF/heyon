@@ -699,7 +699,7 @@ private fn warn_check_hot_arith_op(wstate, fctx, op, in_hot_loop, line_arith)
   if in_hot_loop
     set scope_prefix = 'loop '
   end
-  let msg = scope_prefix + fb.family + " '" + warn_op_symbol(cls.op_id) + "' fell back to boxed HeyValue dispatch because " + desc.subject + ' has an unknown dynamic type; ' + warn_arith_tip(desc)
+  let msg = scope_prefix + fb.family + " '" + warn_op_symbol(cls.op_id) + "' fell back to boxed JytValue dispatch because " + desc.subject + ' has an unknown dynamic type; ' + warn_arith_tip(desc)
   return {wstate: warn_emit_line(wstate, loc, fb.bit, 'boxed_fallback', msg), line_arith: next_la}
 end
 
@@ -746,7 +746,7 @@ private fn warn_check_header_phi(wstate, fctx, blk, b, p_pos)
     let ploc = warn_phi_loc(wstate, fctx.fn_ir, blk, pid)
     if ploc != nil
       let pdesc = warn_describe_value(fctx.fn_ir, pid, wstate.labels, 0)
-      let pmsg = "loop accumulator '" + pdesc.name + "' fell back to a boxed HeyValue carrier across iterations because its value has an unknown dynamic type; tip: initialize and update '" + pdesc.name + "' with narrowed values using '.to_i', 'Int(...)', '.to_f', or 'Float(...)'"
+      let pmsg = "loop accumulator '" + pdesc.name + "' fell back to a boxed JytValue carrier across iterations because its value has an unknown dynamic type; tip: initialize and update '" + pdesc.name + "' with narrowed values using '.to_i', 'Int(...)', '.to_f', or 'Float(...)'"
       return warn_emit_line(wstate, ploc, 4, 'boxed_fallback', pmsg)
     end
   elsif phi_tp == JytHirTypes.TY_ARRAY()
@@ -755,7 +755,7 @@ private fn warn_check_header_phi(wstate, fctx, blk, b, p_pos)
       let ploc = warn_phi_loc(wstate, fctx.fn_ir, blk, pid)
       if ploc != nil
         let pdesc = warn_describe_value(fctx.fn_ir, pid, wstate.labels, 0)
-        let pmsg = "loop array '" + pdesc.name + "' fell back from flat unboxed " + init_flat + " storage to boxed HeyValue elements across iterations; tip: narrow inserted elements with '.to_i' or '.to_f' so '" + pdesc.name + "' stays unboxed"
+        let pmsg = "loop array '" + pdesc.name + "' fell back from flat unboxed " + init_flat + " storage to boxed JytValue elements across iterations; tip: narrow inserted elements with '.to_i' or '.to_f' so '" + pdesc.name + "' stays unboxed"
         return warn_emit_line(wstate, ploc, 8, 'boxed_fallback', pmsg)
       end
     end
@@ -773,11 +773,11 @@ private fn warn_check_loop_index_read(wstate, fctx, op, line_arith)
   let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
   if idx_tp == JytHirTypes.TY_VALUE() and recv_tp != JytHirTypes.TY_OBJECT()
     let idesc = warn_describe_value(fctx.fn_ir, op.operands[1], wstate.labels, 0)
-    let imsg = 'loop indexed read fell back to boxed HeyValue dispatch because ' + idesc.subject + " has an unknown dynamic type; tip: narrow the index with 'let " + idesc.name + ' = ' + idesc.expr + ".to_i' before indexing"
+    let imsg = 'loop indexed read fell back to boxed JytValue dispatch because ' + idesc.subject + " has an unknown dynamic type; tip: narrow the index with 'let " + idesc.name + ' = ' + idesc.expr + ".to_i' before indexing"
     return warn_emit_line(wstate, loc, 16, 'boxed_fallback', imsg)
   elsif res_tp == JytHirTypes.TY_VALUE() and !warn_is_narrowing_use?(fctx.fn_ir, fctx, op.result, 0)
     let rdesc = warn_describe_value(fctx.fn_ir, op.result, wstate.labels, 0)
-    let imsg = 'loop ' + rdesc.subject + " produces a boxed HeyValue with an unknown dynamic type; tip: convert at the boundary with '" + rdesc.expr + ".to_i', '" + rdesc.expr + ".to_f', or '" + rdesc.expr + ".to_s'"
+    let imsg = 'loop ' + rdesc.subject + " produces a boxed JytValue with an unknown dynamic type; tip: convert at the boundary with '" + rdesc.expr + ".to_i', '" + rdesc.expr + ".to_f', or '" + rdesc.expr + ".to_s'"
     return warn_emit_line(wstate, loc, 16, 'boxed_fallback', imsg)
   end
   return wstate
@@ -806,7 +806,7 @@ private fn warn_check_loop_call_op(wstate, fctx, op, line_arith)
       let c_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
       let k_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
       if c_tp == JytHirTypes.TY_VALUE() or (c_tp != JytHirTypes.TY_OBJECT() and k_tp == JytHirTypes.TY_VALUE())
-        let wmsg = "loop indexed write 'put' fell back to boxed HeyValue dispatch because container or index has an unknown dynamic type; tip: construct a homogeneous array '[...]' or record '{...}' before the loop and narrow indices with '.to_i'"
+        let wmsg = "loop indexed write 'put' fell back to boxed JytValue dispatch because container or index has an unknown dynamic type; tip: construct a homogeneous array '[...]' or record '{...}' before the loop and narrow indices with '.to_i'"
         return warn_emit_line(wstate, loc, 16, 'boxed_fallback', wmsg)
       end
     end
@@ -816,7 +816,7 @@ private fn warn_check_loop_call_op(wstate, fctx, op, line_arith)
       let dyn_oid = warn_find_dyn_int_arg(fctx.fn_ir, fctx, op, tag)
       if dyn_oid >= 0
         let adesc = warn_describe_value(fctx.fn_ir, dyn_oid, wstate.labels, 0)
-        let amsg = 'loop integer argument fell back to boxed HeyValue unboxing because ' + adesc.subject + " has an unknown dynamic type; tip: narrow '" + adesc.expr + "' with '.to_i' or 'Int(...)' before passing it in hot loops"
+        let amsg = 'loop integer argument fell back to boxed JytValue unboxing because ' + adesc.subject + " has an unknown dynamic type; tip: narrow '" + adesc.expr + "' with '.to_i' or 'Int(...)' before passing it in hot loops"
         return warn_emit_line(wstate, loc, 32, 'boxed_fallback', amsg)
       end
     end
@@ -833,7 +833,7 @@ private fn warn_check_loop_indirect_call(wstate, op)
   if type(op.attributes) == 'object' and has?(op.attributes, 'name') and type(op.attributes.name) == 'string' and len(op.attributes.name) > 0
     set cname = "'" + op.attributes.name + "'"
   end
-  let msg = 'loop indirect call through ' + cname + ' boxes arguments and result as HeyValue; tip: call a named function directly in hot loops to keep unboxed scalars'
+  let msg = 'loop indirect call through ' + cname + ' boxes arguments and result as JytValue; tip: call a named function directly in hot loops to keep unboxed scalars'
   return warn_emit_line(wstate, loc, 4096, 'boxed_fallback', msg)
 end
 
@@ -879,7 +879,7 @@ private fn warn_check_array_lit(wstate, fctx, op)
   if loc == nil
     return wstate
   end
-  let amsg = "array literal fell back from flat unboxed IntArray/FloatArray storage to boxed HeyValue elements because element types are mixed or dynamic; tip: keep numeric arrays homogeneous and convert elements with '.to_i' or '.to_f' before insertion"
+  let amsg = "array literal fell back from flat unboxed IntArray/FloatArray storage to boxed JytValue elements because element types are mixed or dynamic; tip: keep numeric arrays homogeneous and convert elements with '.to_i' or '.to_f' before insertion"
   return warn_emit_line(wstate, loc, 64, 'boxed_fallback', amsg)
 end
 
@@ -895,11 +895,11 @@ private fn warn_check_array_mut_call(wstate, fctx, op, in_loop)
     let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
     let loc = warn_origin_loc(wstate.origin_locations, op.origin)
     if warn_flat_array_type?(arr_tp) and res_tp == JytHirTypes.TY_ARRAY() and loc != nil
-      let pmsg = "array 'push' fell back from flat unboxed " + JytHirTypes.type_name(arr_tp) + " storage to boxed HeyValue elements; tip: convert pushed elements with '.to_i' or '.to_f' so the array stays unboxed"
+      let pmsg = "array 'push' fell back from flat unboxed " + JytHirTypes.type_name(arr_tp) + " storage to boxed JytValue elements; tip: convert pushed elements with '.to_i' or '.to_f' so the array stays unboxed"
       return warn_emit_line(wstate, loc, 128, 'boxed_fallback', pmsg)
     elsif in_loop and res_tp == JytHirTypes.TY_ARRAY() and elem_tp == JytHirTypes.TY_VALUE() and loc != nil
       let edesc = warn_describe_value(fctx.fn_ir, op.operands[1], wstate.labels, 0)
-      let pmsg = "loop array 'push' stores boxed HeyValue elements because " + edesc.subject + " has an unknown dynamic type; tip: narrow '" + edesc.expr + "' with '.to_i' or '.to_f' so Hey can maintain a flat IntArray or FloatArray"
+      let pmsg = "loop array 'push' stores boxed JytValue elements because " + edesc.subject + " has an unknown dynamic type; tip: narrow '" + edesc.expr + "' with '.to_i' or '.to_f' so Hey can maintain a flat IntArray or FloatArray"
       return warn_emit_line(wstate, loc, 256, 'boxed_fallback', pmsg)
     end
   elsif tag == warn_call_put() and len(op.operands) == 3
@@ -907,7 +907,7 @@ private fn warn_check_array_mut_call(wstate, fctx, op, in_loop)
     let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
     let loc = warn_origin_loc(wstate.origin_locations, op.origin)
     if warn_flat_array_type?(arr_tp) and res_tp == JytHirTypes.TY_ARRAY() and loc != nil
-      let pmsg = "array 'put' fell back from flat unboxed " + JytHirTypes.type_name(arr_tp) + " storage to boxed HeyValue elements; tip: convert stored values with '.to_i' or '.to_f' so the array stays unboxed"
+      let pmsg = "array 'put' fell back from flat unboxed " + JytHirTypes.type_name(arr_tp) + " storage to boxed JytValue elements; tip: convert stored values with '.to_i' or '.to_f' so the array stays unboxed"
       return warn_emit_line(wstate, loc, 128, 'boxed_fallback', pmsg)
     end
   end
@@ -1005,7 +1005,7 @@ private fn warn_emit_map_write_diag(wstate, fctx, op, loc, probed, in_loop, line
   let v_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[2], fctx.param_idx)
   if in_loop and c_tp == JytHirTypes.TY_OBJECT() and v_tp == JytHirTypes.TY_VALUE() and !JytIr.grid_has?(line_arith, loc.unit_id, loc.line) and !mp_already
     let vdesc = warn_describe_value(fctx.fn_ir, op.operands[2], wstate.labels, 0)
-    let mv_msg = "loop map 'put' on '" + mdesc.name + "' stores a boxed HeyValue entry because " + vdesc.subject + " has an unknown dynamic type; tip: narrow '" + vdesc.expr + "' with '.to_i', '.to_f', or '.to_s', or use 'Map.increment(" + mdesc.name + ', ' + kdesc.expr + ", delta)'"
+    let mv_msg = "loop map 'put' on '" + mdesc.name + "' stores a boxed JytValue entry because " + vdesc.subject + " has an unknown dynamic type; tip: narrow '" + vdesc.expr + "' with '.to_i', '.to_f', or '.to_s', or use 'Map.increment(" + mdesc.name + ', ' + kdesc.expr + ", delta)'"
     return warn_emit_line(wstate, loc, 1024, 'boxed_fallback', mv_msg)
   end
   return wstate
@@ -1144,7 +1144,7 @@ private fn warn_secret_seed_targets(active_module)
   end
   for link in active_module.targets
     if has?(link, 'target') and type(link.target) == 'object' and has?(link, 'extern_abi') and link.extern_abi != nil
-      if has?(link.extern_abi, 'c_symbol') and link.extern_abi.c_symbol == 'hey_llvm_secret_new_value'
+      if has?(link.extern_abi, 'c_symbol') and link.extern_abi.c_symbol == 'jyt_llvm_secret_new_value'
         set grid = JytIr.grid_put(grid, link.target.unit, link.target.id, true)
       end
     end

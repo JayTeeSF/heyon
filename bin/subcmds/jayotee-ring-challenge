@@ -1,0 +1,118 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+. "$ROOT/bin/lib/jyt-version-lib"
+VERSION="$(hey_version_current "$ROOT")"
+NODES=100
+HOPS=1000
+WORKERS="${JYT_WORKERS:-4}"
+OUT="$ROOT/build/ring-challenge"
+PROGRESS=0
+usage() {
+  cat <<'HELP'
+Run a Hey actor ring challenge as a recurring performance signal.
+
+Usage:
+  ./libexec/perf ring [--nodes N] [--hops N] [--workers N] [--out DIR]
+  ./libexec/perf ring --nodes 1000 --hops 100000 --workers 8 --out build/ring-hot
+  bin/subcmds/jayotee-ring-challenge --version
+
+This builds one optimized native Hey program containing a ring of N actors with
+the product (bin/jayotee build, which always pools actors; output names it as
+built_by=). The program sends H hops around the ring, joins all actors, and
+reports runtime from inside the native app. Build time is intentionally not part
+of runtime_ms.
+HELP
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h|help) usage; exit 0 ;;
+    --version) printf '%s\n' "$VERSION"; exit 0 ;;
+    --nodes) shift; NODES="${1:?missing node count}" ;;
+    --hops) shift; HOPS="${1:?missing hop count}" ;;
+    --workers) shift; WORKERS="${1:?missing worker count}" ;;
+    --out) shift; OUT="${1:?missing out dir}" ;;
+    --progress) PROGRESS=1 ;;
+    --pool-actors|--thread-actors) echo "hey-ring-challenge: $1 is retired: the product always pools actors" >&2; exit 2 ;;
+    *) echo "unknown ring option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+for n in "$NODES" "$HOPS" "$WORKERS"; do
+  case "$n" in ''|*[!0-9]*) echo "nodes/hops/workers must be positive integers" >&2; exit 2 ;; 0) echo "nodes/hops/workers must be > 0" >&2; exit 2 ;; esac
+done
+mkdir -p "$OUT/generated" "$OUT/apps" "$OUT/outputs"
+SRC="$OUT/generated/ring_${NODES}_${HOPS}.hey"
+APP="$OUT/apps/ring-${NODES}-${HOPS}"
+RUN_OUT="$OUT/outputs/ring.run.out"
+SUMMARY="$OUT/ring.tsv"
+{
+  cat <<'HEY'
+actor ring_node(id)
+  state next = nil
+  receive msg
+
+  if next == nil
+    set next = msg
+  else
+    if msg == -1
+      send next, -1
+      exit
+    else
+      if msg > 0
+        send next, msg - 1
+      else
+        send next, -1
+        exit
+      end
+    end
+  end
+end
+
+program
+  let started = now_ns()
+HEY
+  i=1
+  while [ "$i" -le "$NODES" ]; do
+    printf '  let n%s = spawn ring_node(%s)\n' "$i" "$i"
+    i=$((i + 1))
+  done
+  i=1
+  while [ "$i" -le "$NODES" ]; do
+    next=$((i + 1)); [ "$next" -gt "$NODES" ] && next=1
+    printf '  send n%s, n%s\n' "$i" "$next"
+    i=$((i + 1))
+  done
+  printf '  send n1, %s\n' "$HOPS"
+  i=1
+  while [ "$i" -le "$NODES" ]; do
+    printf '  join n%s\n' "$i"
+    i=$((i + 1))
+  done
+  cat <<'HEY'
+  let runtime_ms = elapsed_ms(started)
+HEY
+  printf '  says "%s %s " + runtime_ms + " %s"\n' "$NODES" "$HOPS" "$WORKERS"
+  printf 'end\n'
+} > "$SRC"
+# A missing product tool is a failure, never a skip.
+[ -x "$ROOT/build/jyt-selfc" ] || { echo "hey-ring-challenge: build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
+"$ROOT/bin/jayotee" build "$SRC" -o "$APP" >/dev/null
+printf 'built_by=bin/jayotee build\n'
+printf 'nodes hops workers runtime_ms messages_per_sec ok\n'
+JYT_WORKERS="$WORKERS" "$APP" > "$RUN_OUT"
+line="$(tail -n 1 "$RUN_OUT")"
+set -- $line
+runtime_ms="$3"
+if [ "$runtime_ms" = "0" ]; then mps="0"; else mps=$(( (HOPS * 1000) / runtime_ms )); fi
+printf '%s %s %s %s %s true\n' "$NODES" "$HOPS" "$WORKERS" "$runtime_ms" "$mps"
+{
+  printf 'nodes\thops\tworkers\truntime_ms\tmessages_per_sec\tok\n'
+  printf '%s\t%s\t%s\t%s\t%s\ttrue\n' "$NODES" "$HOPS" "$WORKERS" "$runtime_ms" "$mps"
+} > "$SUMMARY"
+printf 'summary=%s\n' "$SUMMARY"

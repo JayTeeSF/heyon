@@ -8,7 +8,6 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 PACKAGER="$ROOT/bin/jayotee-packager"
 [ -x "$PACKAGER" ] || fail "missing $PACKAGER"
-[ -x "$ROOT/bin/hey-packager" ] || fail "missing $ROOT/bin/hey-packager"
 
 PKG="$TMP/sample_jyt"
 "$ROOT/bin/jayotee" package init sample_jyt --path "$PKG" --description "Jayotee jyt-package.json test" >/dev/null
@@ -54,13 +53,12 @@ cat > "$PKG/jyt.lock.json" <<'LOCK'
 LOCK
 
 run_pk() {
-  env JAYOTEE_ROOT="$ROOT" HEY_ROOT="$ROOT" JAYOTEE_PACKAGER_CACHE_DIR="$TMP/cache" "$@"
+  env JAYOTEE_ROOT="$ROOT" JYT_ROOT="$ROOT" JAYOTEE_PACKAGER_CACHE_DIR="$TMP/cache" "$@"
 }
 
-# 1. check via both jayotee-packager and hey-packager
+# 1. check via jayotee-packager
 run_pk "$PACKAGER" check "$PKG" > "$TMP/check-jyt.out" 2>&1 || { cat "$TMP/check-jyt.out" >&2; fail "jayotee-packager check failed"; }
 grep -q 'version_files=2' "$TMP/check-jyt.out" || { cat "$TMP/check-jyt.out" >&2; fail "jyt-version-files not checked"; }
-run_pk "$ROOT/bin/hey-packager" check "$PKG" > "$TMP/check-hey.out" 2>&1 || { cat "$TMP/check-hey.out" >&2; fail "hey-packager check failed on jyt-package.json"; }
 
 # 2. test (auto-discovers specs/*_spec.jyt)
 run_pk "$PACKAGER" test "$PKG" > "$TMP/test.out" 2>&1 || { cat "$TMP/test.out" >&2; fail "jayotee-packager test failed"; }
@@ -68,7 +66,7 @@ grep -q 'ok specs/main_spec.jyt (product)' "$TMP/test.out" || { cat "$TMP/test.o
 
 # 3. function-table
 run_pk "$PACKAGER" function-table "$PKG" > "$TMP/ft.out" 2>&1 || { cat "$TMP/ft.out" >&2; fail "jayotee-packager function-table failed"; }
-grep -q '^hey-packager function-table count=[0-9]* ceiling=[0-9]*' "$TMP/ft.out" || { cat "$TMP/ft.out" >&2; fail "unexpected function-table output"; }
+grep -qE '^(jyt|jayotee|hey)-packager function-table count=[0-9]* ceiling=[0-9]*' "$TMP/ft.out" || { cat "$TMP/ft.out" >&2; fail "unexpected function-table output"; }
 
 # 4. zip (release alias)
 run_pk "$PACKAGER" zip "$PKG" --out "$TMP/dist" > "$TMP/zip.out" 2>&1 || { cat "$TMP/zip.out" >&2; fail "jayotee-packager zip failed"; }
@@ -92,7 +90,7 @@ grep -q 'version=0.1.1' "$TMP/check-post-bump.out" || fail "post-bump check did 
 cp "$PKG/jyt-package.json" "$TMP/good-manifest.json"
 
 # 6a. Refuse vendored bin/jayotee-packager; accept one-line launcher
-cp "$ROOT/bin/hey-packager" "$PKG/bin/jayotee-packager"
+cp "$ROOT/bin/jayotee-packager" "$PKG/bin/jayotee-packager"
 if run_pk "$PACKAGER" check "$PKG" > "$TMP/neg-vendor.out" 2>&1; then
   fail "vendored bin/jayotee-packager unexpectedly passed"
 fi

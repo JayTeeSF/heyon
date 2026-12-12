@@ -1,5 +1,5 @@
 # Self-hosted Hey Language Server Protocol (LSP) server over JSON-RPC 2.0 stdio.
-# Backed directly by the real compiler front-end (`hey-selfc-pipeline compile-hir`) and `.heymod` incremental cache (`JytModuleCache`).
+# Backed directly by the real compiler front-end (`jyt-selfc-pipeline compile-hir`) and `.heymod` incremental cache (`JytModuleCache`).
 
 import 'stdlib:Bytes'
 import 'stdlib:Cli'
@@ -40,7 +40,7 @@ private fn lsp_env_first(keys)
 end
 
 private fn lsp_find_root()
-  let explicit = lsp_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  let explicit = lsp_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'JYT_ROOT', 'JYT_HOME'])
   if len(explicit) > 0 and Files.directory?(explicit)
     return explicit
   end
@@ -55,17 +55,17 @@ private fn lsp_find_root()
 end
 
 private fn lsp_find_pipeline(root)
-  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  let explicit = Env.default('JYT_PIPELINE_BIN', '')
   if len(explicit) > 0 and Files.file?(explicit)
     return explicit
   end
-  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/hey-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+  for rel in ['libexec/jyt/jyt-selfc-pipeline', 'bin/jayotee-selfc-pipeline', 'build/jyt-selfc-pipeline', 'build/jyt-selfc-pipeline-product', 'build/jyt-selfc-pipeline-stage1']
     let cand = Files.join(root, rel)
     if Files.file?(cand)
       return cand
     end
   end
-  warn 'hey lsp: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+  warn 'hey lsp: compiled pipeline (jyt-selfc-pipeline) not found under ' + root
   Process.exit(70)
   return ''
 end
@@ -334,7 +334,7 @@ private fn lsp_diags_from_records(records, severity, doc_path, staged_path)
 end
 
 private fn lsp_stdlib_root(root)
-  let explicit = lsp_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'HEY_STDLIB_PATH'])
+  let explicit = lsp_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'JYT_STDLIB_PATH'])
   if len(explicit) > 0 and Files.directory?(explicit)
     return explicit
   end
@@ -423,8 +423,8 @@ private fn lsp_analyze_document(state, uri, text, version)
     let _wr2 = Files.write_atomic(staged_src, text)
   end
   let penv = {
-    'HEY_ROOT': state.root,
-    'HEY_STDLIB_PATH': state.stdlib_root
+    'JYT_ROOT': state.root,
+    'JYT_STDLIB_PATH': state.stdlib_root
   }
   let res = Process.run_env_argv(penv, [state.pipeline_bin, 'compile-hir', staged_src, hir_out])
   let _rm_src = Files.remove_tree(staged_src)
@@ -780,7 +780,7 @@ private fn lsp_dispatch(state, out_stream, msg)
         }
       },
       serverInfo: {
-        name: 'hey-lsp',
+        name: 'jyt-lsp',
         version: Version.current()
       }
     }
@@ -879,7 +879,7 @@ program
   let sroot = lsp_stdlib_root(root)
   let pipe_bin = lsp_find_pipeline(root)
   let tmp_parent = Env.default('TMPDIR', '/tmp')
-  let td = Files.temp_dir(tmp_parent, 'hey-lsp')
+  let td = Files.temp_dir(tmp_parent, 'jyt-lsp')
   if !td.ok
     warn 'hey lsp: failed creating temp dir: ' + td.error
     Process.exit(70)

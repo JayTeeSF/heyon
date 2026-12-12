@@ -221,9 +221,9 @@ function Install-JayoteeWindows {
     if ($RuntimeOnly) {
       Write-JayoteeLog "pruning dev/IDE/cross-compile tools (-RuntimeOnly mode)"
       $pruneFiles = @(
-        (Join-Path $installBin "hey-package.exe"),
-        (Join-Path $installBin "hey-packager.exe"),
-        (Join-Path $installBin "hey-install.exe"),
+        (Join-Path $installBin "jyt-package.exe"),
+        (Join-Path $installBin "jyt-packager.exe"),
+        (Join-Path $installBin "jyt-install.exe"),
         (Join-Path $installBin "jayotee-package.exe"),
         (Join-Path $installBin "jayotee-packager.exe"),
         (Join-Path $installBin "jayotee-install.exe"),
@@ -231,14 +231,14 @@ function Install-JayoteeWindows {
         (Join-Path $installBin "jayotee-fix.exe"),
         (Join-Path $installBin "jayotee-audit.exe"),
         (Join-Path $installBin "jayotee-explain.exe"),
-        (Join-Path $installDir "libexec\hey\hey-lsp.exe"),
-        (Join-Path $installDir "libexec\hey\hey-repl.exe"),
-        (Join-Path $installDir "libexec\hey\hey-fix.exe"),
-        (Join-Path $installDir "libexec\hey\hey-explain.exe"),
-        (Join-Path $installDir "libexec\hey\hey-audit.exe"),
-        (Join-Path $installDir "libexec\hey\hey-package.exe"),
-        (Join-Path $installDir "libexec\hey\hey-packager.exe"),
-        (Join-Path $installDir "libexec\hey\hey-install.exe")
+        (Join-Path $installDir "libexec\hey\jyt-lsp.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-repl.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-fix.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-explain.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-audit.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-package.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-packager.exe"),
+        (Join-Path $installDir "libexec\hey\jyt-install.exe")
       )
       foreach ($pf in $pruneFiles) {
         if (Test-Path -Path $pf) { Remove-Item -Path $pf -Force }

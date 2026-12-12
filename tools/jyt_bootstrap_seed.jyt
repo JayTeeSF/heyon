@@ -84,7 +84,7 @@ private fn hbs_warning_flags()
 end
 
 private fn hbs_abi_guard(abi)
-  return "#include \"hey_abi_assert.h\"\nHEY_ABI_ID_REQUIRE_ANCHOR(hey_abi_id_" + abi + ")\n"
+  return "#include \"jyt_abi_assert.h\"\nJYT_ABI_ID_REQUIRE_ANCHOR(jyt_abi_id_" + abi + ")\n"
 end
 
 private fn hbs_clean_env(root)
@@ -98,18 +98,18 @@ private fn hbs_clean_env(root)
   end
   let env_map = {
     PATH: '/opt/homebrew/bin:/usr/bin:/bin:' + Env.default('PATH', ''),
-    HEY_ROOT: root,
-    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
-    HEY_COMPILER_BUILD_DIR: Files.join(root, 'build'),
-    HEY_CACHE_HOME: chome,
-    HEY_PARSER_CACHE_DIR: chome + '/parser',
-    HEY_RUN_CACHE_DIR: chome + '/run',
-    HEY_SOURCE_INDEX_CACHE_DIR: chome + '/source-index',
-    HEY_RUNTIME_OBJECT_CACHE_DIR: chome + '/runtime-objects'
+    JYT_ROOT: root,
+    JYT_STDLIB_PATH: Files.join(root, 'stdlib'),
+    JYT_COMPILER_BUILD_DIR: Files.join(root, 'build'),
+    JYT_CACHE_HOME: chome,
+    JYT_PARSER_CACHE_DIR: chome + '/parser',
+    JYT_RUN_CACHE_DIR: chome + '/run',
+    JYT_SOURCE_INDEX_CACHE_DIR: chome + '/source-index',
+    JYT_RUNTIME_OBJECT_CACHE_DIR: chome + '/runtime-objects'
   }
-  let jobs = Env.default('HEY_BUILD_JOBS', '')
+  let jobs = Env.default('JYT_BUILD_JOBS', '')
   if len(jobs) > 0
-    set env_map = put(env_map, 'HEY_BUILD_JOBS', jobs)
+    set env_map = put(env_map, 'JYT_BUILD_JOBS', jobs)
   end
   return env_map
 end
@@ -206,7 +206,7 @@ private fn hbs_lower_one(root, pipeline, work, unit_name, src)
   let adm_doc = Json.decode(Files.read_text(adm_loc))
   let hashes = hbs_admitted_hashes(adm_doc, hbs_sha_file(abs_src))
   let facts = {
-    schema: 'hey-c-unit-facts-v1',
+    schema: 'jyt-c-unit-facts-v1',
     target_abi: {family: 'c-portable'},
     unit_kind: hbs_unit_kind_from_admitted(adm_doc),
     source_identity: {path: abs_src, sha256: hashes.src_sha},
@@ -315,7 +315,7 @@ end
 private fn hbs_prepare_unit_c(root, pipeline, env_map, uname, spec, c_loc)
   if spec.kind == 'lowered'
     let meta = Json.decode(Files.read_text(spec.facts))
-    if meta.schema != 'hey-c-unit-facts-v1' or hbs_sha_file(spec.c) != meta.c_sha256
+    if meta.schema != 'jyt-c-unit-facts-v1' or hbs_sha_file(spec.c) != meta.c_sha256
       fail 'update seed: invalid C unit facts for ' + uname
     end
     let _ = Files.copy_tree(spec.c, c_loc)
@@ -384,7 +384,7 @@ private fn hbs_write_seed(root, out_dir, pipeline, unit_items)
     fail 'update seed: no units'
   end
   let version = Version.current()
-  let abi = Json.decode(Files.read_text(Files.join(root, 'runtime/hey_abi_id.json'))).abi_id
+  let abi = Json.decode(Files.read_text(Files.join(root, 'runtime/jyt_abi_id.json'))).abi_id
   let prod = hbs_producer(pipeline)
   let staging = out_dir + '.next'
   if Files.exists?(staging)
@@ -405,12 +405,12 @@ private fn hbs_write_seed(root, out_dir, pipeline, unit_items)
     set clang_line = Text.trim(Text.lines(cv.stdout)[0])
   end
   let tc = {
-    hey_version: version, abi_id: abi, producer: prod, target_profile: {family: 'c-portable'},
+    jyt_version: version, abi_id: abi, producer: prod, target_profile: {family: 'c-portable'},
     seed_cflags: hbs_seed_cflags(), clang: clang_line, xz: 'stdlib:Xz (hey-xz-1.2.0)'
   }
-  let _wm = Files.write_atomic(Files.join(staging, 'manifest.json'), Json.encode_canonical({format: 'hey-c-seed', version: 3, toolchain: tc, units: rows}) + "\n")
+  let _wm = Files.write_atomic(Files.join(staging, 'manifest.json'), Json.encode_canonical({format: 'jyt-c-seed', version: 3, toolchain: tc, units: rows}) + "\n")
   let _ws = Files.write_atomic(Files.join(staging, 'SHA256SUMS'), Text.join(sums_lines, ''))
-  let _we = Files.write_atomic(Files.join(staging, 'seed.env'), "HEY_SEED_CFLAGS='" + Text.join(hbs_seed_cflags(), ' ') + "'\nHEY_SEED_VERSION='" + version + "'\n")
+  let _we = Files.write_atomic(Files.join(staging, 'seed.env'), "JYT_SEED_CFLAGS='" + Text.join(hbs_seed_cflags(), ' ') + "'\nJYT_SEED_VERSION='" + version + "'\n")
   hbs_publish_seed_dir(staging, out_dir)
   return rows
 end
@@ -538,7 +538,7 @@ private fn hbs_format_closure_json(compiled)
 end
 
 private fn hbs_parse_update_seed_args(root, argv)
-  let st = {pipeline: Files.join(root, 'build/hey-selfc-pipeline-seed'), out_dir: '', check_dir: '', work_dir: '', pairs: []}
+  let st = {pipeline: Files.join(root, 'build/jyt-selfc-pipeline-seed'), out_dir: '', check_dir: '', work_dir: '', pairs: []}
   let i = 0
   while i < len(argv)
     let a = argv[i]
@@ -628,12 +628,12 @@ private fn hbs_parse_closure_args(root, argv)
       set st = {...st, do_json: true}
       set i = i + 1
     else
-      warn 'Usage: hey-bootstrap module-closure [--root ROOT] --write|--verify|--list|--json'
+      warn 'Usage: jyt-bootstrap module-closure [--root ROOT] --write|--verify|--list|--json'
       Process.exit(2)
     end
   end
   if !st.do_write and !st.do_verify and !st.do_list and !st.do_json
-    warn 'Usage: hey-bootstrap module-closure [--root ROOT] --write|--verify|--list|--json'
+    warn 'Usage: jyt-bootstrap module-closure [--root ROOT] --write|--verify|--list|--json'
     Process.exit(2)
   end
   return st
@@ -649,8 +649,8 @@ private fn hbs_default_seed_pairs(root)
     set res_loc = Files.join(root, 'tools/jyt_resolve_program.jyt')
   end
   return [
-    {name: 'hey_selfc_pipeline', loc: pipe_loc},
-    {name: 'hey_resolve', loc: res_loc}
+    {name: 'jyt_selfc_pipeline', loc: pipe_loc},
+    {name: 'jyt_resolve', loc: res_loc}
   ]
 end
 
@@ -663,7 +663,7 @@ module JytBootstrapSeed
 
   fn lower_unit_cmd(root, argv)
     if len(argv) != 4
-      fail 'usage: hey-bootstrap lower-unit <pipeline> <work> <unit> <source>'
+      fail 'usage: jyt-bootstrap lower-unit <pipeline> <work> <unit> <source>'
     end
     let _ = hbs_lower_one(root, argv[0], argv[1], argv[2], argv[3])
     return 0
@@ -673,7 +673,7 @@ module JytBootstrapSeed
     let st = hbs_parse_update_seed_args(root, argv)
     let pipeline = st.pipeline
     if !Files.file?(pipeline)
-      let prod_p = Files.join(root, 'build/hey-selfc-pipeline-product')
+      let prod_p = Files.join(root, 'build/jyt-selfc-pipeline-product')
       if Files.file?(prod_p)
         set pipeline = prod_p
       else
@@ -720,7 +720,7 @@ module JytBootstrapSeed
   fn stage1_seed_cmd(root, argv)
     let st = hbs_parse_stage1_args(root, argv)
     if len(st.seed_dir) == 0 or len(st.pipeline) == 0 or len(st.out_dir) == 0 or len(st.work_dir) == 0 or len(st.pairs) == 0
-      fail 'usage: hey-bootstrap stage1-seed --seed DIR --pipeline P1 --out DIR --work DIR unit=source ...'
+      fail 'usage: jyt-bootstrap stage1-seed --seed DIR --pipeline P1 --out DIR --work DIR unit=source ...'
     end
     let stale = hbs_check_seed(root, st.seed_dir, st.pipeline)
     if len(stale) == 0
@@ -782,7 +782,7 @@ module JytBootstrapSeed
       return 0
     end
     warn 'drift ' + rel
-    warn 'module-closure: run ./build/hey-bootstrap module-closure --write'
+    warn 'module-closure: run ./build/jyt-bootstrap module-closure --write'
     Process.exit(1)
     return 1
   end

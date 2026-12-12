@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-./build/hey-bootstrap module-closure --verify
+./build/jyt-bootstrap module-closure --verify
 
 # A projection that regenerates cleanly but is never read is the same defect wearing a receipt.
 if [ -f runtime/heyc.c ]; then

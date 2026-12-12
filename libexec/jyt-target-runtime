@@ -1,0 +1,17 @@
+#!/bin/sh
+# hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]
+# Compiles the Hey runtime for one cross target (an iOS or Android ABI) into OUT_DIR/jyt_runtime.o.
+# OpenSSL is only included for its headers: the runtime loads the libraries on first TLS or crypto use, and on a
+# target without them that use fails with a message naming the library.
+set -eu
+JYT_TARGET_RUNTIME_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+JYT_TARGET_RUNTIME_OUT=${1:?usage: hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]}
+JYT_TARGET_RUNTIME_CLANG=${2:?usage: hey-target-runtime OUT_DIR CLANG [TARGET FLAGS...]}
+shift 2
+JYT_TARGET_RUNTIME_VERSION=$("$JYT_TARGET_RUNTIME_ROOT/bin/subcmds/jayotee-version" current)
+JYT_TARGET_RUNTIME_OPENSSL_CFLAGS=$("$JYT_TARGET_RUNTIME_ROOT/bin/subcmds/jayotee-openssl-flags" cflags)
+mkdir -p "$JYT_TARGET_RUNTIME_OUT"
+# shellcheck disable=SC2086
+"$JYT_TARGET_RUNTIME_CLANG" "$@" -O2 -DNDEBUG -std=c11 -pthread -ffunction-sections -fdata-sections -fPIC \
+  "-DJYT_VERSION=\"$JYT_TARGET_RUNTIME_VERSION\"" -I"$JYT_TARGET_RUNTIME_ROOT/runtime" $JYT_TARGET_RUNTIME_OPENSSL_CFLAGS \
+  -c "$JYT_TARGET_RUNTIME_ROOT/runtime/jyt_runtime_bundle.c" -o "$JYT_TARGET_RUNTIME_OUT/jyt_runtime.o"

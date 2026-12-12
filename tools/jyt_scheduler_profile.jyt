@@ -1,4 +1,4 @@
-# Builds actor/worker/Job/stream workloads once and runs each across 1..N managed scheduler workers; contention and ownership counters are emitted only when HEY_SCHEDULER_PROFILE is enabled.
+# Builds actor/worker/Job/stream workloads once and runs each across 1..N managed scheduler workers; contention and ownership counters are emitted only when JYT_SCHEDULER_PROFILE is enabled.
 
 import 'stdlib:Cli'
 import 'stdlib:Collections'
@@ -21,8 +21,8 @@ end
 private fn scheduler_profile_line_value(stderr)
   let lines = Text.split(stderr, "\n")
   for line in lines
-    if Text.starts_with?(line, 'HEY_SCHEDULER_PROFILE ')
-      return Text.slice(line, len('HEY_SCHEDULER_PROFILE '), len(line) - len('HEY_SCHEDULER_PROFILE '))
+    if Text.starts_with?(line, 'JYT_SCHEDULER_PROFILE ')
+      return Text.slice(line, len('JYT_SCHEDULER_PROFILE '), len(line) - len('JYT_SCHEDULER_PROFILE '))
     end
   end
   return ''
@@ -48,7 +48,7 @@ private fn scheduler_profile_get(profile, name)
 end
 
 private fn scheduler_profile_build(path, output)
-  let built = Process.run_argv(['./bin/hey', 'build', path, '-o', output])
+  let built = Process.run_argv(['./bin/jayotee', 'build', path, '-o', output])
   if !built.ok
     fail 'scheduler profile build failed for ' + path + ': ' + built.stdout + built.stderr
   end
@@ -112,7 +112,7 @@ end
 
 private fn scheduler_profile_row(workload, workers, run_index)
   let argv = scheduler_profile_args(workload, workers)
-  let outcome = Process.run_env_argv({HEY_WORKERS: '' + workers, HEY_SCHEDULER_PROFILE: '1'}, argv)
+  let outcome = Process.run_env_argv({JYT_WORKERS: '' + workers, JYT_SCHEDULER_PROFILE: '1'}, argv)
   if !outcome.ok
     fail 'scheduler profile run failed for ' + workload.name + ' workers=' + workers + ' argv=' + join(argv, '|') + ': ' + outcome.stdout + outcome.stderr
   end
@@ -231,9 +231,9 @@ program
     end
   end
   if skip_build
-    says 'built_by=prebuilt (--skip-build; expected bin/hey build)'
+    says 'built_by=prebuilt (--skip-build; expected bin/jayotee build)'
   else
-    says 'built_by=bin/hey build'
+    says 'built_by=bin/jayotee build'
   end
   let suite = scheduler_profile_run_suite(workloads, selected_workloads, max_workers, runs)
   let matrix_loc = out + '/matrix.tsv'

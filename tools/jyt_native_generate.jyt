@@ -1,4 +1,4 @@
-# Deterministic package-native C shim generator: the boundary must never expose HeyValue, allocator internals, or arbitrary pointer arithmetic.
+# Deterministic package-native C shim generator: the boundary must never expose JytValue, allocator internals, or arbitrary pointer arithmetic.
 
 import 'stdlib:Cli'
 import 'stdlib:Crypto'
@@ -376,8 +376,8 @@ private fn native_header_text(manifest, is_jyt, descriptor_sym)
     set abi_hdr = 'jyt_native_abi.h'
   end
   let lines = [
-    '#ifndef HEY_NATIVE_' + name + '_GENERATED_H',
-    '#define HEY_NATIVE_' + name + '_GENERATED_H',
+    '#ifndef JYT_NATIVE_' + name + '_GENERATED_H',
+    '#define JYT_NATIVE_' + name + '_GENERATED_H',
     '',
     '#include "' + abi_hdr + '"',
     ''
@@ -391,41 +391,41 @@ private fn native_header_text(manifest, is_jyt, descriptor_sym)
     if len(arguments) > 0
       set argument_text = join(arguments, ', ')
     end
-    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + argument_text + ');')
-    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ');')
+    set lines = push(lines, 'JYT_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + argument_text + ');')
+    set lines = push(lines, 'JYT_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ');')
   end
-  set lines = [...lines, '', 'extern HEY_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ';', '', '#endif', '']
+  set lines = [...lines, '', 'extern JYT_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ';', '', '#endif', '']
   return join(lines, "\n")
 end
 
 private fn native_value_tag(spec, is_return)
   let value_type = spec['type']
   if value_type == 'void'
-    return 'HEY_NATIVE_VALUE_NIL'
+    return 'JYT_NATIVE_VALUE_NIL'
   end
   if value_type == 'bool'
-    return 'HEY_NATIVE_VALUE_BOOL'
+    return 'JYT_NATIVE_VALUE_BOOL'
   end
   if value_type == 'i32' or value_type == 'i64'
-    return 'HEY_NATIVE_VALUE_I64'
+    return 'JYT_NATIVE_VALUE_I64'
   end
   if value_type == 'u32' or value_type == 'u64'
-    return 'HEY_NATIVE_VALUE_U64'
+    return 'JYT_NATIVE_VALUE_U64'
   end
   if value_type == 'f64'
-    return 'HEY_NATIVE_VALUE_F64'
+    return 'JYT_NATIVE_VALUE_F64'
   end
   if value_type == 'utf8'
-    return 'HEY_NATIVE_VALUE_UTF8'
+    return 'JYT_NATIVE_VALUE_UTF8'
   end
   if value_type == 'bytes'
     if is_return and spec.ownership == 'owned'
-      return 'HEY_NATIVE_VALUE_OWNED_BYTES'
+      return 'JYT_NATIVE_VALUE_OWNED_BYTES'
     end
-    return 'HEY_NATIVE_VALUE_BYTES'
+    return 'JYT_NATIVE_VALUE_BYTES'
   end
   if value_type == 'handle'
-    return 'HEY_NATIVE_VALUE_HANDLE'
+    return 'JYT_NATIVE_VALUE_HANDLE'
   end
   fail 'no native value tag for ' + value_type
 end
@@ -453,19 +453,19 @@ private fn native_argument_expression(spec, index)
   end
   if value_type == 'utf8'
     if spec.nullable
-      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeUtf8View){0, 0} : ' + prefix + '.as.utf8)'
+      return '(' + prefix + '.tag == JYT_NATIVE_VALUE_NIL ? (HeyNativeUtf8View){0, 0} : ' + prefix + '.as.utf8)'
     end
     return prefix + '.as.utf8'
   end
   if value_type == 'bytes'
     if spec.nullable
-      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeBytesView){0, 0} : ' + prefix + '.as.bytes)'
+      return '(' + prefix + '.tag == JYT_NATIVE_VALUE_NIL ? (HeyNativeBytesView){0, 0} : ' + prefix + '.as.bytes)'
     end
     return prefix + '.as.bytes'
   end
   if value_type == 'handle'
     if spec.nullable
-      return '(' + prefix + '.tag == HEY_NATIVE_VALUE_NIL ? (HeyNativeHandle)0 : ' + prefix + '.as.handle)'
+      return '(' + prefix + '.tag == JYT_NATIVE_VALUE_NIL ? (HeyNativeHandle)0 : ' + prefix + '.as.handle)'
     end
     return prefix + '.as.handle'
   end
@@ -476,7 +476,7 @@ private fn native_argument_tag_condition(spec, index)
   let prefix = 'arguments[' + index + '].tag'
   let expected = native_value_tag(spec, false)
   if spec.nullable
-    return prefix + ' != ' + expected + ' && ' + prefix + ' != HEY_NATIVE_VALUE_NIL'
+    return prefix + ' != ' + expected + ' && ' + prefix + ' != JYT_NATIVE_VALUE_NIL'
   end
   return prefix + ' != ' + expected
 end
@@ -510,15 +510,15 @@ end
 private fn native_result_lines(spec, call)
   let value_type = spec['type']
   if value_type == 'void'
-    return ['  ' + call + ';', '  result->tag = HEY_NATIVE_VALUE_NIL;']
+    return ['  ' + call + ';', '  result->tag = JYT_NATIVE_VALUE_NIL;']
   end
   let field = native_union_field(spec)
   let lines = ['  result->as.' + field + ' = ' + call + ';', '  result->tag = ' + native_value_tag(spec, true) + ';']
   if spec.nullable
     if value_type == 'utf8' or value_type == 'bytes'
-      set lines = push(lines, '  if (result->as.' + field + '.data == 0) result->tag = HEY_NATIVE_VALUE_NIL;')
+      set lines = push(lines, '  if (result->as.' + field + '.data == 0) result->tag = JYT_NATIVE_VALUE_NIL;')
     elsif value_type == 'handle'
-      set lines = push(lines, '  if (result->as.handle == 0) result->tag = HEY_NATIVE_VALUE_NIL;')
+      set lines = push(lines, '  if (result->as.handle == 0) result->tag = JYT_NATIVE_VALUE_NIL;')
     end
   end
   return lines
@@ -615,7 +615,7 @@ end
 private fn native_nwrap_lines(name, functions)
   let lines = []
   for function in functions
-    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ') {')
+    set lines = push(lines, 'JYT_NATIVE_EXPORT ' + native_nwrap_return_c_type(function.return) + ' hey_nwrap_' + name + '_' + function.name + '(' + native_nwrap_param_list(function) + ') {')
     let call_args = []
     for argument in function.arguments
       let prepped = native_nwrap_arg_prep(name, argument, lines, call_args)
@@ -645,7 +645,7 @@ private fn native_wrapper_lines(name, functions)
       set declaration_text = join(declarations, ', ')
     end
     let call = function.symbol + '(' + join(names, ', ') + ')'
-    set lines = push(lines, 'HEY_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + declaration_text + ') {')
+    set lines = push(lines, 'JYT_NATIVE_EXPORT ' + native_c_type(function.return, true) + ' hey_native_' + name + '_' + function.name + '(' + declaration_text + ') {')
     if function.return['type'] == 'void'
       set lines = push(lines, '  ' + call + ';')
     else
@@ -705,8 +705,8 @@ private fn native_descriptor_lines(manifest, manifest_hash, descriptor_sym)
     set descriptor_index = descriptor_index + 1
   end
   return [...lines,
-    '};', '', 'HEY_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ' = {',
-    '  HEY_NATIVE_ABI_VERSION,', '  "' + name + '",', '  "' + manifest.version + '",',
+    '};', '', 'JYT_NATIVE_EXPORT const HeyNativeExtensionV1 ' + descriptor_sym + ' = {',
+    '  JYT_NATIVE_ABI_VERSION,', '  "' + name + '",', '  "' + manifest.version + '",',
     '  "' + manifest.target + '",', '  "' + manifest_hash + '",',
     '  hey_native_' + name + '_functions,',
     '  sizeof(hey_native_' + name + '_functions) / sizeof(hey_native_' + name + '_functions[0]),',
@@ -804,7 +804,7 @@ end
 
 private fn native_find_abi_include_dir()
   let roots = []
-  let env_root = native_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  let env_root = native_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'JYT_ROOT', 'JYT_HOME'])
   if len(env_root) > 0
     set roots = push(roots, env_root)
   end
@@ -819,9 +819,9 @@ private fn native_find_abi_include_dir()
   set roots = push(roots, Env.cwd())
   for r in roots
     if len(r) > 0
-      for sub in ['include', 'libexec/hey/include', 'runtime']
+      for sub in ['include', 'libexec/jyt/include', 'runtime']
         let cand = Files.join(r, sub)
-        if Files.file?(Files.join(cand, 'hey_native_abi.h'))
+        if Files.file?(Files.join(cand, 'jyt_native_abi.h'))
           return cand
         end
       end
@@ -836,7 +836,6 @@ private fn native_write_outputs(manifest_loc, manifest, manifest_hash, output, a
   let descriptor_sym = native_descriptor_symbol(manifest_loc, manifest)
   let header_loc = Files.join(output, name + '_ffi.h')
   let source_loc = Files.join(output, name + '_ffi.c')
-  let abi_loc = Files.join(output, 'hey_native_abi.h')
   let jyt_abi_loc = Files.join(output, 'jyt_native_abi.h')
   let lock_name = 'hey.native.lock.json'
   let lock_schema = 'hey-native-lock-v1'
@@ -847,23 +846,11 @@ private fn native_write_outputs(manifest_loc, manifest, manifest_hash, output, a
   let lock_loc = Files.join(output, lock_name)
   let inc_dir = native_find_abi_include_dir()
   if len(inc_dir) == 0
-    fail 'could not locate native ABI header (hey_native_abi.h)'
+    fail 'could not locate native ABI header (jyt_native_abi.h)'
   end
-  let copied_abi = Files.copy_tree(Files.join(inc_dir, 'hey_native_abi.h'), abi_loc)
-  if !copied_abi.ok
-    fail 'could not copy native ABI header: ' + copied_abi.error
-  end
-  let src_jyt_abi = Files.join(inc_dir, 'jyt_native_abi.h')
-  if Files.file?(src_jyt_abi)
-    let copied_jyt = Files.copy_tree(src_jyt_abi, jyt_abi_loc)
-    if !copied_jyt.ok
-      fail 'could not copy jyt native ABI header: ' + copied_jyt.error
-    end
-  else
-    let wrote_jyt = Files.write_atomic(jyt_abi_loc, "// SPDX-License-Identifier: Apache-2.0\n#ifndef JYT_NATIVE_ABI_H\n#define JYT_NATIVE_ABI_H\n\n#include \"hey_native_abi.h\"\n\n#endif\n")
-    if !wrote_jyt.ok
-      fail 'could not write jyt native ABI header: ' + wrote_jyt.error
-    end
+  let copied_jyt = Files.copy_tree(Files.join(inc_dir, 'jyt_native_abi.h'), jyt_abi_loc)
+  if !copied_jyt.ok
+    fail 'could not copy jyt native ABI header: ' + copied_jyt.error
   end
   let wrote_header = Files.write_atomic(header_loc, native_header_text(manifest, is_jyt, descriptor_sym))
   if !wrote_header.ok

@@ -1,16 +1,16 @@
 # Canonical Windows handoff commands retained in generated guidance:
 # received source archives live under $HOME/Downloads
-# windows_out="$HOME/Desktop/hey-windows-native-test-v$(./bin/hey --version).zip"
-# ./bin/hey windows runtime-test-bundle --out "$windows_out"
+# windows_out="$HOME/Desktop/hey-windows-native-test-v$(./bin/jayotee --version).zip"
+# ./bin/jayotee windows runtime-test-bundle --out "$windows_out"
 # shasum -a 256 "$windows_out"
-# Canonical generated Windows support artifact: $HOME/Desktop/hey-windows-native-test-v$(./bin/hey --version).zip
+# Canonical generated Windows support artifact: $HOME/Desktop/hey-windows-native-test-v$(./bin/jayotee --version).zip
 # Downstream maintainer workflow references:
-# --repo "${HEY_SAMPLE_APP_REPO:-$HOME/dev/sample_app}"
-# --out "${HEY_DOCS_OUT:-$HOME/dev/hey_docs}"
+# --repo "${JYT_SAMPLE_APP_REPO:-$HOME/dev/sample_app}"
+# --out "${JYT_DOCS_OUT:-$HOME/dev/hey_docs}"
 # --out "$HOME/dev/hey-ios-native-app"
 # xcrun devicectl list devices
-# ./bin/hey mobile ios device-app --help
-# Source-handoff command: archive builder, options, and validation policy are Hey-owned; libexec/hey-zip-source is only the pre-compile bootstrap shim.
+# ./bin/jayotee mobile ios device-app --help
+# Source-handoff command: archive builder, options, and validation policy are Hey-owned; libexec/jyt-zip-source is only the pre-compile bootstrap shim.
 
 import '../stdlib/Cli.jyt'
 import '../stdlib/Env.jyt'
@@ -19,9 +19,9 @@ import '../stdlib/Process.jyt'
 import '../stdlib/Version.jyt'
 
 private fn source_zip_root()
-  let root = Env.default('HEY_ROOT', Env.cwd())
+  let root = Env.default('JYT_ROOT', Env.cwd())
   if !Files.exists?(Files.join(root, 'stdlib/Version.jyt'))
-    fail 'hey-zip-source: HEY_ROOT does not identify a Hey source checkout'
+    fail 'hey-zip-source: JYT_ROOT does not identify a Hey source checkout'
   end
   return root
 end
@@ -30,12 +30,12 @@ private fn source_zip_help()
   return """Hey source zip helper
 
 Usage:
-  ./libexec/hey-zip-source
-  ./libexec/hey-zip-source --out PATH
-  ./libexec/hey-zip-source --downloads
-  ./libexec/hey-zip-source --desktop
-  ./libexec/hey-zip-source --version
-  ./libexec/hey-zip-source --docs
+  ./libexec/jyt-zip-source
+  ./libexec/jyt-zip-source --out PATH
+  ./libexec/jyt-zip-source --downloads
+  ./libexec/jyt-zip-source --desktop
+  ./libexec/jyt-zip-source --version
+  ./libexec/jyt-zip-source --docs
 
 Creates and validates a deterministic Hey source archive.
 """
@@ -79,17 +79,17 @@ private fn source_zip_emit_dynamic_removals(output)
   print <<~COMMANDS
     Apply candidate archive command:
 
-    if sh -eu <<'HEY_SOURCE_APPLY'
+    if sh -eu <<'JYT_SOURCE_APPLY'
     archive="#{output}"
     test -f "$archive"
     unzip -tq "$archive"
     installer="$(mktemp)"
     cleanup() { rm -f "$installer"; }
     trap cleanup EXIT HUP INT TERM
-    unzip -p "$archive" libexec/hey-apply-source-zip > "$installer"
+    unzip -p "$archive" libexec/jyt-apply-source-zip > "$installer"
     chmod +x "$installer"
     "$installer" "$archive" --repo "$PWD"
-    HEY_SOURCE_APPLY
+    JYT_SOURCE_APPLY
     then
       git status --short
       git add .
@@ -108,9 +108,9 @@ private fn source_zip_emit_verification_commands()
     cd "$HOME/dev/hey-lang"
     make clean
     make -j12
-    HEY_BUILD_JOBS=12 HEY_COMPILER_CONTRACT_JOBS=4 ./bin/hey verify --focused
+    JYT_BUILD_JOBS=12 JYT_COMPILER_CONTRACT_JOBS=4 ./bin/jayotee verify --focused
     ./libexec/test --conformance
-    ./bin/hey tools/check_verification_manifest.jyt
+    ./bin/jayotee tools/check_verification_manifest.jyt
     make docs-smoke docs-layout-smoke source-zip-smoke
     test -z "$(git status --short)"
     ```
@@ -129,14 +129,14 @@ private fn source_zip_prepare_env(root)
     end
   end
   return {
-    HEY_ROOT: root,
-    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
-    HEY_COMPILER_BUILD_DIR: Files.join(root, 'build'),
-    HEY_CACHE_HOME: source_cache,
-    HEY_PARSER_CACHE_DIR: Files.join(source_cache, 'parser'),
-    HEY_RUN_CACHE_DIR: Files.join(source_cache, 'run'),
-    HEY_SOURCE_INDEX_CACHE_DIR: Files.join(source_cache, 'source-index'),
-    HEY_RUNTIME_OBJECT_CACHE_DIR: Files.join(source_cache, 'runtime-objects')
+    JYT_ROOT: root,
+    JYT_STDLIB_PATH: Files.join(root, 'stdlib'),
+    JYT_COMPILER_BUILD_DIR: Files.join(root, 'build'),
+    JYT_CACHE_HOME: source_cache,
+    JYT_PARSER_CACHE_DIR: Files.join(source_cache, 'parser'),
+    JYT_RUN_CACHE_DIR: Files.join(source_cache, 'run'),
+    JYT_SOURCE_INDEX_CACHE_DIR: Files.join(source_cache, 'source-index'),
+    JYT_RUNTIME_OBJECT_CACHE_DIR: Files.join(source_cache, 'runtime-objects')
   }
 end
 
@@ -169,15 +169,15 @@ program
   set output = Cli.flag(args, 'out', output)
   let source_env = source_zip_prepare_env(root)
   let _canonical_checked = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'test/regression_canonical_camelcase_modules.sh')]), 'canonical module audit')
-  let _archive_written = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/hey'), Files.join(root, 'tools/jyt_source_archive.jyt'), output]), 'source archive')
+  let _archive_written = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/jayotee'), Files.join(root, 'tools/jyt_source_archive.jyt'), output]), 'source archive')
   let validation_dir = output + '.validation'
   let _validation_cleaned = Files.remove_tree(validation_dir)
-  let _archive_validated = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/hey'), Files.join(root, 'tools/check_source_archive.jyt'), output, validation_dir]), 'source archive validation')
+  let _archive_validated = source_zip_emit_process(Process.run_env_argv(source_env, [Files.join(root, 'bin/jayotee'), Files.join(root, 'tools/check_source_archive.jyt'), output, validation_dir]), 'source archive validation')
   let _validation_removed = Files.remove_tree(validation_dir)
   print <<~INTRO
     wrote #{output}
 
-    MANDATORY LLM HANDOFF: use the copy/paste commands below to run libexec/hey-apply-source-zip from this exact candidate archive. Never use an unzip-only handoff or derive deletions from an unreadable manifest.
+    MANDATORY LLM HANDOFF: use the copy/paste commands below to run libexec/jyt-apply-source-zip from this exact candidate archive. Never use an unzip-only handoff or derive deletions from an unreadable manifest.
 
     Install/apply commands:
 

@@ -1,0 +1,74 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+OUT="$ROOT/build/profile-native"
+RUN_ARGS=""
+usage() {
+  cat <<'HELP'
+Profile one Hey program compiled by the product (bin/jayotee build --keep-ir; the
+product always pools actors). The report names the product as built_by=.
+
+Usage:
+  bin/subcmds/jayotee-profile-native <file.hey>
+  bin/subcmds/jayotee-profile-native --out DIR <file.hey>
+
+Outputs:
+  app.ll                LLVM IR the product kept (--keep-ir)
+  build.log/time        product build logs and time
+  run.out/time          run output and wall/user/sys time
+  callgrind.out         when valgrind is available
+  callgrind.summary     top callgrind functions when callgrind_annotate exists
+  syscalls.txt          when strace is available
+
+On macOS without the devtools container, this still records build/run times and
+keeps the LLVM IR for inspection. In the Linux devtools container it can use
+valgrind/callgrind, strace, gdb, clang/llvm tools, and hyperfine.
+HELP
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help|-h|help) usage; exit 0 ;;
+    --pool-actors|--thread-actors) echo "hey-profile-native: $1 is retired: the product always pools actors" >&2; exit 2 ;;
+    --out) shift; OUT="${1:?missing output dir}" ;;
+    --) shift; RUN_ARGS="$*"; break ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) SRC="$1" ;;
+  esac
+  shift
+done
+SRC="${SRC:-}"
+[ -n "$SRC" ] || { usage >&2; exit 2; }
+[ -f "$SRC" ] || { echo "missing Hey file: $SRC" >&2; exit 2; }
+# A missing product tool is a failure, never a skip.
+[ -x "$ROOT/build/jyt-selfc" ] || { echo "hey-profile-native: build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
+mkdir -p "$OUT"
+APP="$OUT/app"
+BUILD_LOG="$OUT/build.log"; BUILD_TIME="$OUT/build.time"
+RUN_OUT="$OUT/run.out"; RUN_TIME="$OUT/run.time"
+/usr/bin/time -p "$ROOT/bin/jayotee" build --keep-ir "$SRC" -o "$APP" >"$BUILD_LOG" 2>"$BUILD_TIME"
+/usr/bin/time -p "$APP" $RUN_ARGS >"$RUN_OUT" 2>"$RUN_TIME"
+if command -v valgrind >/dev/null 2>&1; then
+  valgrind --tool=callgrind --callgrind-out-file="$OUT/callgrind.out" "$APP" $RUN_ARGS >"$OUT/callgrind.run.out" 2>"$OUT/callgrind.log" || true
+  if command -v callgrind_annotate >/dev/null 2>&1; then
+    callgrind_annotate "$OUT/callgrind.out" >"$OUT/callgrind.summary" 2>/dev/null || true
+  fi
+fi
+if command -v strace >/dev/null 2>&1; then
+  strace -c -o "$OUT/syscalls.txt" "$APP" $RUN_ARGS >"$OUT/strace.run.out" 2>"$OUT/strace.log" || true
+fi
+{
+  echo "source=$SRC"
+  echo "app=$APP"
+  echo "built_by=bin/jayotee build"
+  printf 'build '; tr '\n' ' ' <"$BUILD_TIME"; echo
+  printf 'run   '; tr '\n' ' ' <"$RUN_TIME"; echo
+  printf 'output bytes %s lines %s\n' "$(wc -c <"$RUN_OUT" | tr -d ' ')" "$(wc -l <"$RUN_OUT" | tr -d ' ')"
+  [ -f "$OUT/callgrind.summary" ] && echo "callgrind_summary=$OUT/callgrind.summary"
+  [ -f "$OUT/syscalls.txt" ] && echo "syscalls=$OUT/syscalls.txt"
+} >"$OUT/report.txt"
+cat "$OUT/report.txt"

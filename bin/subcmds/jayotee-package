@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+
+export JYT_ROOT="${JYT_ROOT:-$ROOT}"
+export JYT_STDLIB_PATH="${JYT_STDLIB_PATH:-$ROOT/stdlib}"
+
+if [ "${1:-}" = "init" ]; then
+  shift
+  exec "$ROOT/bin/jayotee" "$ROOT/tools/jyt_package_init.jyt" "$@"
+fi
+
+# The author side (check, test, release, publish, ...) is the one jyt-packager the SDK ships as bin/jayotee-packager,
+# never in a run bundle. It reaches the toolchain only as $JYT_ROOT/bin/hey.
+case "${1:-}" in
+  doctor|check|test|function-table|release|publish|all|source-zip|bump|update-packages|update_packages|helper-path)
+    exec "$ROOT/bin/jayotee-packager" "$@"
+    ;;
+esac
+
+# Prefer the LLVM-built binary (release dists); a source checkout compiles and runs the tool through bin/jayotee (the self-hosted route).
+for candidate in "$ROOT/bin/jayotee-package" "$ROOT/build/jyt-package-llvm"; do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+exec "$ROOT/bin/jayotee" "$ROOT/tools/jyt_package.jyt" "$@"

@@ -1,0 +1,57 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+. "$ROOT/bin/lib/jyt-version-lib"
+case "${1:-current}" in
+  current|--version)
+    hey_version_current "$ROOT"
+    ;;
+  current-tag|tag)
+    hey_version_current_tag "$ROOT"
+    ;;
+  next)
+    hey_version_next "$(hey_version_current "$ROOT")"
+    ;;
+  next-tag)
+    hey_version_next_tag "$ROOT"
+    ;;
+  c-define)
+    hey_version_c_define "$(hey_version_current "$ROOT")"
+    ;;
+  check)
+    hey_version_check "$ROOT"
+    ;;
+  --help|-h|help)
+    cat <<'HELP'
+Hey version helper
+
+Usage:
+  ./bin/subcmds/jayotee-version current
+  ./bin/subcmds/jayotee-version current-tag
+  ./bin/subcmds/jayotee-version next
+  ./bin/subcmds/jayotee-version next-tag
+  ./bin/subcmds/jayotee-version c-define
+  ./bin/subcmds/jayotee-version check
+
+The canonical source is stdlib/Version.jyt. bin/lib/jyt-version-lib is a
+CHECKER, not a mode (maintainer ruling 2026-07-27): once build/jayotee exists,
+the Hey tool (tools/jyt_version_cli.jyt) is the ONLY version answerer; a
+broken/missing tool now fails loudly instead of silently falling back to the
+shell parser. Only in the true bootstrap window, before build/jayotee exists at
+all, does the shell fallback over stdlib/Version.jyt answer. `check` is the
+standalone drift detector: it compares the Hey tool's answer against the
+shell parse and fails loudly on any mismatch. JYT_VERSION_BOOTSTRAP_FALLBACK=1
+is an explicit test/bootstrap escape hatch; using it post-build prints a
+one-line receipt to stderr.
+HELP
+    ;;
+  *)
+    echo "unknown version command: $1" >&2
+    exit 2
+    ;;
+esac

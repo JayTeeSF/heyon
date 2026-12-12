@@ -2,18 +2,18 @@
 # Hey-emitted LLVM text with the runtime. It speaks the argv protocol the self-hosted driver, the build cache,
 # and the SDK use, so no caller changes its arguments:
 #
-#   hey-toolchain toolchain --compiler-path
-#   hey-toolchain toolchain --target-profile --compiler CLANG [--target TRIPLE] [--flag ARG]...
-#   hey-toolchain toolchain --link-inputs
-#   hey-toolchain toolchain --target-table
-#   hey-toolchain toolchain | doctor
-#   hey-toolchain link-ll <file.ll> [--object <file.o>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind KIND] -o <app>
-#   hey-toolchain --version
+#   jyt-toolchain toolchain --compiler-path
+#   jyt-toolchain toolchain --target-profile --compiler CLANG [--target TRIPLE] [--flag ARG]...
+#   jyt-toolchain toolchain --link-inputs
+#   jyt-toolchain toolchain --target-table
+#   jyt-toolchain toolchain | doctor
+#   jyt-toolchain link-ll <file.ll> [--object <file.o>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind KIND] -o <app>
+#   jyt-toolchain --version
 #
 # The program is built directly by the self-hosted LLVM pipeline from the bootstrap seed, so a fresh
 # checkout links native programs directly from the C seed. Two entries choose the runtime flavour the
 # runtime object is compiled with: tools/jyt_toolchain.jyt (release) and tools/jyt_toolchain_test.jyt (the gates'
-# build, whose runtime carries the falsification hooks, HEY_RUNTIME_TEST_HOOKS).
+# build, whose runtime carries the falsification hooks, JYT_RUNTIME_TEST_HOOKS).
 
 import 'stdlib:Crypto'
 import 'stdlib:Env'
@@ -78,7 +78,7 @@ private fn tc_layout?(root)
   if root == ''
     return false
   end
-  return Files.exists?(Files.join(root, 'libexec/hey')) and Files.exists?(Files.join(root, 'stdlib'))
+  return Files.exists?(Files.join(root, 'libexec/jyt')) and Files.exists?(Files.join(root, 'stdlib'))
 end
 
 private fn tc_env_first(keys)
@@ -91,7 +91,7 @@ private fn tc_env_first(keys)
   return ''
 end
 
-# The distribution root beside this executable: <root>/libexec/hey/<tool> or <root>/<dir>/<tool>. HEY_ROOT is
+# The distribution root beside this executable: <root>/libexec/jyt/<tool> or <root>/<dir>/<tool>. JYT_ROOT is
 # used only when it has a distribution layout and the adjacent directory does not.
 private fn tc_distribution_root()
   let dir = Files.dirname(tc_self())
@@ -103,7 +103,7 @@ private fn tc_distribution_root()
   if tc_layout?(adjacent)
     return adjacent
   end
-  let explicit_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  let explicit_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'JYT_ROOT', 'JYT_HOME'])
   if tc_layout?(explicit_root)
     return explicit_root
   end
@@ -111,7 +111,7 @@ private fn tc_distribution_root()
 end
 
 private fn tc_bundled_tool(name)
-  let path = Files.join(Files.join(tc_distribution_root(), 'libexec/hey/toolchain/bin'), name)
+  let path = Files.join(Files.join(tc_distribution_root(), 'libexec/jyt/toolchain/bin'), name)
   if tc_accessible_file?(path)
     return path
   end
@@ -127,11 +127,11 @@ private fn tc_bundled_dir(relative)
 end
 
 private fn tc_bundled_resource_dir()
-  return tc_bundled_dir('libexec/hey/toolchain/lib/clang')
+  return tc_bundled_dir('libexec/jyt/toolchain/lib/clang')
 end
 
 private fn tc_bundled_sysroot()
-  return tc_bundled_dir('libexec/hey/sysroot')
+  return tc_bundled_dir('libexec/jyt/sysroot')
 end
 
 private fn tc_bundled_native_dir()
@@ -139,11 +139,11 @@ private fn tc_bundled_native_dir()
 end
 
 private fn tc_bundled_runtime_object()
-  let explicit = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  let explicit = Env.default('JYT_TARGET_RUNTIME_OBJECT', '')
   if len(explicit) > 0 and tc_accessible_file?(explicit)
     return explicit
   end
-  let path = Files.join(tc_distribution_root(), 'lib/hey/runtime/hey_runtime.o')
+  let path = Files.join(tc_distribution_root(), 'lib/hey/runtime/jyt_runtime.o')
   if tc_accessible_file?(path)
     return path
   end
@@ -158,22 +158,22 @@ end
 
 private fn tc_runtime_dir()
   let runtime_dir = Files.join(Files.dirname(tc_self_bin_dir()), 'runtime')
-  if tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime.h'))
+  if tc_accessible_file?(Files.join(runtime_dir, 'jyt_runtime_bundle.c')) and tc_accessible_file?(Files.join(runtime_dir, 'jyt_runtime.h'))
     return runtime_dir
   end
-  let env_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  let env_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'JYT_ROOT', 'JYT_HOME'])
   if len(env_root) > 0
     let env_rt = Files.join(env_root, 'runtime')
-    if tc_accessible_file?(Files.join(env_rt, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(env_rt, 'hey_runtime.h'))
+    if tc_accessible_file?(Files.join(env_rt, 'jyt_runtime_bundle.c')) and tc_accessible_file?(Files.join(env_rt, 'jyt_runtime.h'))
       return env_rt
     end
   end
   return ''
 end
 
-# HEY_LLVM_CC, then CLANG, then the SDK's bundled clang, then clang on PATH.
+# JYT_LLVM_CC, then CLANG, then the SDK's bundled clang, then clang on PATH.
 private fn tc_select_compiler()
-  let configured = Env.default('HEY_LLVM_CC', '')
+  let configured = Env.default('JYT_LLVM_CC', '')
   if configured == ''
     set configured = Env.default('CLANG', '')
   end
@@ -208,7 +208,7 @@ private fn tc_native_linker(compiler)
 end
 
 private fn tc_openssl_prefix()
-  let configured = tc_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'HEY_OPENSSL_PREFIX'])
+  let configured = tc_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX'])
   if configured == 'none'
     return ''
   end
@@ -330,15 +330,15 @@ end
 private fn tc_runtime_unit_args(cc, runtime_dir, flavour, output, dependencies)
   let args = [cc, '-O3', '-DNDEBUG', '-Wno-misleading-indentation']
   if flavour == 'test-'
-    set args = push(args, '-DHEY_RUNTIME_TEST_HOOKS=1')
+    set args = push(args, '-DJYT_RUNTIME_TEST_HOOKS=1')
   end
-  set args = [...args, '-DHEY_VERSION="' + Version.current() + '"', '-std=c11', '-pthread', '-ffunction-sections', '-fdata-sections', '-I' + runtime_dir, ...tc_tls_compile_args()]
+  set args = [...args, '-DJYT_VERSION="' + Version.current() + '"', '-std=c11', '-pthread', '-ffunction-sections', '-fdata-sections', '-I' + runtime_dir, ...tc_tls_compile_args()]
   if dependencies != ''
     set args = [...args, '-E', '-dD', '-Werror=date-time', '-MD', '-MF', dependencies, '-MT', 'hey_runtime']
   else
     set args = push(args, '-c')
   end
-  return [...args, Files.join(runtime_dir, 'hey_runtime_bundle.c'), '-o', output]
+  return [...args, Files.join(runtime_dir, 'jyt_runtime_bundle.c'), '-o', output]
 end
 
 private fn tc_file_sha(path)
@@ -406,7 +406,7 @@ private fn tc_probe_runtime_deps_twice(cc, runtime_dir, flavour, macros, depende
         set first_macros = macro_sha
         set first_dependencies = dependencies_sha
       elsif macro_sha != first_macros or dependencies_sha != first_dependencies
-        warn 'hey-toolchain: compiler construction changed between equal probes; cache reuse refused'
+        warn 'jyt-toolchain: compiler construction changed between equal probes; cache reuse refused'
         set okay = false
       end
     end
@@ -458,7 +458,7 @@ private fn tc_runtime_object_identity(cc, runtime_dir, flavour)
   let compiler = tc_executable_path(cc)
   let compiler_sha = tc_file_sha(compiler)
   if dependencies == '' or compiler_sha == ''
-    warn 'hey-toolchain: cannot establish current runtime compiler/input closure'
+    warn 'jyt-toolchain: cannot establish current runtime compiler/input closure'
     return ''
   end
   # Version, flags and hook flavour are shared by the one argument owner; included bytes come from the compiler.
@@ -466,13 +466,13 @@ private fn tc_runtime_object_identity(cc, runtime_dir, flavour)
   return Crypto.sha256_text(identity)
 end
 
-# HEY_RUNTIME_OBJECT_CACHE_DIR, else runtime-objects under the user's Hey cache; '' when there is no home.
+# JYT_RUNTIME_OBJECT_CACHE_DIR, else runtime-objects under the user's Hey cache; '' when there is no home.
 private fn tc_runtime_object_cache_dir()
-  let explicit_dir = tc_env_first(['JAYOTEE_RUNTIME_OBJECT_CACHE_DIR', 'JYT_RUNTIME_OBJECT_CACHE_DIR', 'HEY_RUNTIME_OBJECT_CACHE_DIR'])
+  let explicit_dir = tc_env_first(['JAYOTEE_RUNTIME_OBJECT_CACHE_DIR', 'JYT_RUNTIME_OBJECT_CACHE_DIR', 'JYT_RUNTIME_OBJECT_CACHE_DIR'])
   if explicit_dir != ''
     return explicit_dir
   end
-  let cache_home = tc_env_first(['JAYOTEE_CACHE_HOME', 'JYT_CACHE_HOME', 'JAYOTEE_CACHE_DIR', 'JYT_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'])
+  let cache_home = tc_env_first(['JAYOTEE_CACHE_HOME', 'JYT_CACHE_HOME', 'JAYOTEE_CACHE_DIR', 'JYT_CACHE_DIR', 'JYT_CACHE_HOME', 'JYT_CACHE_DIR'])
   if cache_home != ''
     return Files.join(cache_home, 'runtime-objects')
   end
@@ -496,28 +496,28 @@ private fn tc_compile_runtime_attempts(cc, runtime_dir, flavour, out_dir, runtim
   while !published and attempt <= 3
     let stage = Files.temp_dir(out_dir, '.hey_runtime-build')
     if !stage.ok
-      warn 'hey-toolchain: could not reserve a temporary directory for runtime object ' + runtime_obj
+      warn 'jyt-toolchain: could not reserve a temporary directory for runtime object ' + runtime_obj
       set attempt = 4
     else
-      let staged = Files.join(stage.value, 'hey_runtime.o')
+      let staged = Files.join(stage.value, 'jyt_runtime.o')
       let compiled = tc_relay(Process.run_argv(tc_runtime_unit_args(cc, runtime_dir, flavour, staged, '')))
       if compiled.ok
         let _moved = Files.move(staged, runtime_obj)
         if tc_accessible_file?(runtime_obj) and !Files.exists?(staged)
           set published = true
         else
-          warn 'hey-toolchain: could not atomically publish runtime object ' + runtime_obj
+          warn 'jyt-toolchain: could not atomically publish runtime object ' + runtime_obj
         end
       else
-        warn 'hey-toolchain: C compiler failed while building cached runtime object ' + runtime_obj
+        warn 'jyt-toolchain: C compiler failed while building cached runtime object ' + runtime_obj
       end
       let _removed = Files.remove_tree(stage.value)
       if !published and cache_enabled and tc_accessible_file?(runtime_obj)
-        warn 'hey-toolchain: using runtime object ' + runtime_obj + ' published by another build'
+        warn 'jyt-toolchain: using runtime object ' + runtime_obj + ' published by another build'
         set published = true
       end
       if !published and attempt < 3
-        warn 'hey-toolchain: compiling runtime object ' + runtime_obj + ' again (attempt ' + (attempt + 1) + ' of 3)'
+        warn 'jyt-toolchain: compiling runtime object ' + runtime_obj + ' again (attempt ' + (attempt + 1) + ' of 3)'
       end
       set attempt = attempt + 1
     end
@@ -547,8 +547,8 @@ private fn tc_runtime_object(cc, runtime_dir, flavour, out_path)
   if out_dir != ''
     let _ensured = Files.ensure_dir(out_dir)
     if !Files.directory?(out_dir)
-      if Env.default('HEY_RUNTIME_OBJECT_CACHE_DIR', '') != ''
-        warn 'hey-toolchain: could not create runtime object cache directory ' + out_dir
+      if Env.default('JYT_RUNTIME_OBJECT_CACHE_DIR', '') != ''
+        warn 'jyt-toolchain: could not create runtime object cache directory ' + out_dir
         return ''
       end
       # An unwritable default cache (a read-only home) costs a compile, never the build.
@@ -562,8 +562,8 @@ private fn tc_runtime_object(cc, runtime_dir, flavour, out_path)
     return ''
   end
   let runtime_obj = Files.join(out_dir, '.hey_runtime-' + flavour + Version.current() + '-' + Text.slice(identity, 0, 24) + '.o')
-  # The gates' runtime honours HEY_NO_RUNTIME_OBJECT_CACHE (a falsification hook); the release one never does.
-  let cache_enabled = !(flavour == 'test-' and Env.default('HEY_NO_RUNTIME_OBJECT_CACHE', '') != '')
+  # The gates' runtime honours JYT_NO_RUNTIME_OBJECT_CACHE (a falsification hook); the release one never does.
+  let cache_enabled = !(flavour == 'test-' and Env.default('JYT_NO_RUNTIME_OBJECT_CACHE', '') != '')
   if cache_enabled and tc_accessible_file?(runtime_obj)
     return runtime_obj
   end
@@ -575,7 +575,7 @@ private fn tc_runtime_object(cc, runtime_dir, flavour, out_path)
     return runtime_obj
   end
   if !lock.ok
-    warn 'hey-toolchain: could not acquire runtime object cache lock ' + runtime_obj + '.lock; compiling without it'
+    warn 'jyt-toolchain: could not acquire runtime object cache lock ' + runtime_obj + '.lock; compiling without it'
   end
   let published = tc_compile_runtime_attempts(cc, runtime_dir, flavour, out_dir, runtime_obj, cache_enabled)
   if lock.ok
@@ -1078,15 +1078,15 @@ private fn tc_link_inputs(flavour)
     return 0
   end
   says text + ',"complete":false}'
-  warn 'hey-toolchain: current native link inputs are incomplete'
+  warn 'jyt-toolchain: current native link inputs are incomplete'
   return 70
 end
 
 private fn tc_installed_targets(root)
   let found = []
   for name in ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64', 'android-arm64', 'ios-arm64', 'tvos-arm64']
-    let has_rt = Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/libhey_rt.a')) or Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/hey_runtime.o'))
-    let has_stubs = Files.directory?(Files.join(root, 'libexec/hey/codegen/stubs/' + name))
+    let has_rt = Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/libjyt_rt.a')) or Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/jyt_runtime.o'))
+    let has_stubs = Files.directory?(Files.join(root, 'libexec/jyt/codegen/stubs/' + name))
     if has_rt and has_stubs
       set found = push(found, name)
     end
@@ -1096,22 +1096,22 @@ end
 
 private fn tc_slim_sdk_doctor(root)
   let host = tc_host_target_name()
-  let llc_bin = Files.join(root, 'libexec/hey/codegen/bin/llc')
+  let llc_bin = Files.join(root, 'libexec/jyt/codegen/bin/llc')
   let lld_leaf = 'ld.lld'
   if Env.os() == 'Darwin'
     set lld_leaf = 'ld64.lld'
   elsif Env.os() == 'Windows'
     set lld_leaf = 'lld-link'
   end
-  let lld_bin = Files.join(root, 'libexec/hey/codegen/bin/' + lld_leaf)
-  let rt_arc = Files.join(root, 'lib/hey/targets/' + host + '/libhey_rt.a')
-  let stubs_dir = Files.join(root, 'libexec/hey/codegen/stubs/' + host)
+  let lld_bin = Files.join(root, 'libexec/jyt/codegen/bin/' + lld_leaf)
+  let rt_arc = Files.join(root, 'lib/hey/targets/' + host + '/libjyt_rt.a')
+  let stubs_dir = Files.join(root, 'libexec/jyt/codegen/stubs/' + host)
   if !tc_accessible_file?(llc_bin) or !tc_accessible_file?(lld_bin) or !tc_accessible_file?(rt_arc) or !Files.directory?(stubs_dir)
     return {handled: false, rc: 0}
   end
   let llc_ok = Process.run_argv([llc_bin, '--version']).ok
   let lld_ok = Process.run_argv([lld_bin, '--version']).ok
-  let opt_bin = Files.join(root, 'libexec/hey/codegen/bin/opt')
+  let opt_bin = Files.join(root, 'libexec/jyt/codegen/bin/opt')
   let has_opt = tc_accessible_file?(opt_bin)
   let opt_ok = true
   if has_opt
@@ -1219,13 +1219,13 @@ end
 # digest and the link inputs. A receipt that does not name this IR is refused before linking.
 private fn tc_admit_ir_receipt(ir_receipt, ll_path)
   if !tc_accessible_file?(ir_receipt)
-    warn 'hey-toolchain: relink refused: the cached IR has no constructor receipt: ' + ir_receipt
+    warn 'jyt-toolchain: relink refused: the cached IR has no constructor receipt: ' + ir_receipt
     return {ok: false}
   end
   let receipt = json(Files.read_text(ir_receipt))
   let ll_sha = tc_file_sha(ll_path)
   if type(receipt) != 'object' or receipt.schema != 'hey-native-build-inputs-v1' or receipt.execution_kind != 'self-contained-native' or receipt.builder != 'product' or type(receipt.product_sha256) != 'string' or len(receipt.product_sha256) != 64 or ll_sha == '' or receipt.llvm_sha256 != ll_sha
-    warn 'hey-toolchain: relink refused: ' + ir_receipt + ' is not a product constructor receipt for ' + ll_path
+    warn 'jyt-toolchain: relink refused: ' + ir_receipt + ' is not a product constructor receipt for ' + ll_path
     return {ok: false}
   end
   return {ok: true, receipt: receipt}
@@ -1291,12 +1291,12 @@ private fn tc_link_session_entry(clang, linker, compiler, ll_path, output)
   let linked = tc_relay(Process.run_argv(command))
   if !linked.ok
     let removed = Files.remove_tree(link_output)
-    warn 'hey-toolchain: session entry link failed; textual IR left at ' + ll_path
+    warn 'jyt-toolchain: session entry link failed; textual IR left at ' + ll_path
     return tc_exit_status(linked)
   end
   let moved = Files.move(link_output, output)
   if Files.exists?(link_output) or !Files.exists?(output)
-    warn 'hey-toolchain: cannot publish the session entry library: ' + output
+    warn 'jyt-toolchain: cannot publish the session entry library: ' + output
     let removed = Files.remove_tree(link_output)
     return 1
   end
@@ -1331,18 +1331,18 @@ private fn tc_locate_optional_exec(env_var, bundled_name, fallback_name)
 end
 
 private fn tc_target_sysroot_dir(target_row)
-  let explicit = Env.default('HEY_TARGET_SYSROOT', '')
+  let explicit = Env.default('JYT_TARGET_SYSROOT', '')
   if explicit == ''
-    set explicit = Env.default('HEY_TARGET_SDK_DIR', '')
+    set explicit = Env.default('JYT_TARGET_SDK_DIR', '')
   end
   if explicit == '' and target_row.family == 'windows-x86_64'
-    set explicit = Env.default('HEY_WINDOWS_SDK_DIR', '')
+    set explicit = Env.default('JYT_WINDOWS_SDK_DIR', '')
   end
   if explicit != '' and tc_readable?(explicit)
     return explicit
   end
   let root = tc_distribution_root()
-  for rel in ['libexec/hey/targets/' + target_row.name + '/sysroot', 'libexec/hey/targets/' + target_row.name + '/sdk', 'lib/hey/targets/' + target_row.name + '/sysroot']
+  for rel in ['libexec/jyt/targets/' + target_row.name + '/sysroot', 'libexec/jyt/targets/' + target_row.name + '/sdk', 'lib/hey/targets/' + target_row.name + '/sysroot']
     let candidate = Files.join(root, rel)
     if tc_readable?(candidate)
       return candidate
@@ -1352,7 +1352,7 @@ private fn tc_target_sysroot_dir(target_row)
 end
 
 private fn tc_target_runtime_object(target_row)
-  let explicit = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  let explicit = Env.default('JYT_TARGET_RUNTIME_OBJECT', '')
   if explicit != ''
     if tc_accessible_file?(explicit)
       return explicit
@@ -1365,7 +1365,7 @@ private fn tc_target_runtime_object(target_row)
   for sfx in suffixes
     if !has?(seen, sfx)
       set seen = put(seen, sfx, true)
-      for rel in ['lib/hey/targets/' + target_row.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + target_row.name + '/hey_runtime' + sfx, 'libexec/hey/targets/' + target_row.name + '/hey_runtime' + sfx]
+      for rel in ['lib/hey/targets/' + target_row.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + target_row.name + '/hey_runtime' + sfx, 'libexec/jyt/targets/' + target_row.name + '/hey_runtime' + sfx]
         let candidate = Files.join(root, rel)
         if tc_accessible_file?(candidate)
           return candidate
@@ -1384,14 +1384,14 @@ private fn tc_target_runtime_object(target_row)
 end
 
 private fn tc_compile_ir_to_target_obj(target_row, ll_file, obj_file)
-  let llc_bin = tc_locate_optional_exec('HEY_TARGET_LLC', 'llc', 'llc')
+  let llc_bin = tc_locate_optional_exec('JYT_TARGET_LLC', 'llc', 'llc')
   if llc_bin != ''
     let res = tc_relay(Process.run_argv([llc_bin, '-mtriple=' + target_row.triple, '-filetype=obj', '-O2', ll_file, '-o', obj_file]))
     return tc_exit_status(res)
   end
-  let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+  let cc_bin = tc_locate_optional_exec('JYT_TARGET_CC', 'clang', 'clang')
   if cc_bin == ''
-    set cc_bin = tc_locate_optional_exec('HEY_LLVM_CC', '', '')
+    set cc_bin = tc_locate_optional_exec('JYT_LLVM_CC', '', '')
   end
   if cc_bin != ''
     let cmd = [cc_bin, '-target', target_row.triple]
@@ -1402,17 +1402,17 @@ private fn tc_compile_ir_to_target_obj(target_row, ll_file, obj_file)
     let res = tc_relay(Process.run_argv(cmd))
     return tc_exit_status(res)
   end
-  let zig_bin = tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig')
+  let zig_bin = tc_locate_optional_exec('JYT_ZIG', 'zig', 'zig')
   if zig_bin != ''
     let res = tc_relay(Process.run_argv([zig_bin, 'cc', '-target', target_row.zig_target, '-Wno-override-module', '-O2', '-x', 'ir', '-c', ll_file, '-o', obj_file]))
     return tc_exit_status(res)
   end
-  warn 'hey-toolchain: no self-contained IR compiler (llc, clang, or zig) found for cross target ' + target_row.name + ' (' + target_row.triple + ')'
+  warn 'jyt-toolchain: no self-contained IR compiler (llc, clang, or zig) found for cross target ' + target_row.name + ' (' + target_row.triple + ')'
   return 2
 end
 
 private fn tc_cross_linker_bin(target_row)
-  let explicit = Env.default('HEY_TARGET_LINKER', '')
+  let explicit = Env.default('JYT_TARGET_LINKER', '')
   if explicit != ''
     return tc_executable_path(explicit)
   end
@@ -1437,7 +1437,7 @@ private fn tc_ensure_cross_runtime_obj(target_row, zig_bin, output)
     let made_rt = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-cross-rt')
     if made_rt.ok
       let staged_rt = Files.join(made_rt.value, 'hey_runtime' + target_row.obj_suffix)
-      let rt_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, '-O3', '-DNDEBUG', '-DHEY_VERSION="' + Version.current() + '"', '-std=c11', '-ffunction-sections', '-fdata-sections', '-I' + rdir, '-c', Files.join(rdir, 'hey_runtime_bundle.c'), '-o', staged_rt]
+      let rt_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, '-O3', '-DNDEBUG', '-DJYT_VERSION="' + Version.current() + '"', '-std=c11', '-ffunction-sections', '-fdata-sections', '-I' + rdir, '-c', Files.join(rdir, 'jyt_runtime_bundle.c'), '-o', staged_rt]
       let rt_built = tc_relay(Process.run_argv(rt_cmd))
       if rt_built.ok and tc_accessible_file?(staged_rt)
         let cache_dir = tc_runtime_object_cache_dir()
@@ -1457,7 +1457,7 @@ private fn tc_ensure_cross_runtime_obj(target_row, zig_bin, output)
       end
     end
   end
-  warn 'hey-toolchain: cross target ' + target_row.name + ' (' + target_row.triple + ') requires a target runtime object (lib/hey/targets/' + target_row.name + '/hey_runtime' + target_row.obj_suffix + ' or HEY_TARGET_RUNTIME_OBJECT); refusing unconfigured host cc'
+  warn 'jyt-toolchain: cross target ' + target_row.name + ' (' + target_row.triple + ') requires a target runtime object (lib/hey/targets/' + target_row.name + '/hey_runtime' + target_row.obj_suffix + ' or JYT_TARGET_RUNTIME_OBJECT); refusing unconfigured host cc'
   return {ok: false, status: 2, obj: ''}
 end
 
@@ -1491,15 +1491,15 @@ private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir,
   end
   if target_row.object_format == 'elf'
     if len(zig_bin) > 0
-      let link_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      let link_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
       if target_row.libc == 'glibc'
         set link_cmd = push(link_cmd, '-ldl')
       end
       return push(push(link_cmd, '-o'), link_output)
     end
-    let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+    let cc_bin = tc_locate_optional_exec('JYT_TARGET_CC', 'clang', 'clang')
     if len(cc_bin) > 0 and len(linker_bin) > 0 and len(sysroot_dir) > 0
-      let link_cmd = [cc_bin, '-target', target_row.triple, '--ld-path=' + linker_bin, '--sysroot=' + sysroot_dir, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      let link_cmd = [cc_bin, '-target', target_row.triple, '--ld-path=' + linker_bin, '--sysroot=' + sysroot_dir, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
       if target_row.libc == 'glibc'
         set link_cmd = push(link_cmd, '-ldl')
       end
@@ -1509,7 +1509,7 @@ private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir,
   end
   if target_row.object_format == 'mach-o'
     if Env.os() == 'Darwin'
-      let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+      let cc_bin = tc_locate_optional_exec('JYT_TARGET_CC', 'clang', 'clang')
       if len(cc_bin) > 0
         let link_cmd = [cc_bin, '-target', target_row.triple]
         if len(linker_bin) > 0
@@ -1528,7 +1528,7 @@ private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir,
 end
 
 private fn tc_link_cross_ll(target_row, ll_file, objects, ir_receipt, admitted, output)
-  let zig_bin = tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig')
+  let zig_bin = tc_locate_optional_exec('JYT_ZIG', 'zig', 'zig')
   let rt_res = tc_ensure_cross_runtime_obj(target_row, zig_bin, output)
   if !rt_res.ok
     return rt_res.status
@@ -1536,7 +1536,7 @@ private fn tc_link_cross_ll(target_row, ll_file, objects, ir_receipt, admitted, 
   let runtime_obj = rt_res.obj
   let work = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-cross-link')
   if !work.ok
-    warn 'hey-toolchain: cannot allocate temporary cross-link directory'
+    warn 'jyt-toolchain: cannot allocate temporary cross-link directory'
     return 2
   end
   let ir_obj = Files.join(work.value, 'module' + target_row.obj_suffix)
@@ -1549,25 +1549,25 @@ private fn tc_link_cross_ll(target_row, ll_file, objects, ir_receipt, admitted, 
   let link_cmd = tc_build_cross_link_cmd(target_row, tc_cross_linker_bin(target_row), zig_bin, tc_target_sysroot_dir(target_row), ir_obj, objects, runtime_obj, link_output)
   if len(link_cmd) == 0
     let _cleaned = Files.remove_tree(work.value)
-    warn 'hey-toolchain: cross link refused for target ' + target_row.name + ' (' + target_row.triple + '): no self-contained target linker (' + target_row.linker_flavor + ' + sysroot or zig cc) configured; unconfigured host cc is never used'
+    warn 'jyt-toolchain: cross link refused for target ' + target_row.name + ' (' + target_row.triple + '): no self-contained target linker (' + target_row.linker_flavor + ' + sysroot or zig cc) configured; unconfigured host cc is never used'
     return 2
   end
   let linked = tc_relay(Process.run_argv(link_cmd))
   let _cleaned = Files.remove_tree(work.value)
   if !linked.ok
     let _rm_tmp = Files.remove_tree(link_output)
-    warn 'hey-toolchain: cross link failed for ' + target_row.name + '; textual IR left at ' + ll_file
+    warn 'jyt-toolchain: cross link failed for ' + target_row.name + '; textual IR left at ' + ll_file
     return tc_exit_status(linked)
   end
   let _moved = Files.move(link_output, output)
   if Files.exists?(link_output) or !Files.exists?(output)
-    warn 'hey-toolchain: cannot publish cross-linked target binary: ' + output
+    warn 'jyt-toolchain: cannot publish cross-linked target binary: ' + output
     let _rm_tmp = Files.remove_tree(link_output)
     return 1
   end
   let _executable = Files.make_executable(output)
   if len(ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, ir_receipt, ll_file, output, runtime_obj, objects)
-    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
+    warn 'jyt-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
     let _rm_out = Files.remove_tree(output)
     return 1
   end
@@ -1578,7 +1578,7 @@ end
 private fn tc_cross_target_plan_json(spec)
   let resolved = tc_resolve_cross_target(spec)
   if !resolved.ok
-    warn 'hey-toolchain: ' + resolved.error
+    warn 'jyt-toolchain: ' + resolved.error
     return 2
   end
   let row = resolved.target
@@ -1589,9 +1589,9 @@ private fn tc_cross_target_plan_json(spec)
     is_cross: row.name != host_name,
     target: row,
     discovered: {
-      llc: tc_locate_optional_exec('HEY_TARGET_LLC', 'llc', 'llc'),
+      llc: tc_locate_optional_exec('JYT_TARGET_LLC', 'llc', 'llc'),
       linker: tc_cross_linker_bin(row),
-      zig: tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig'),
+      zig: tc_locate_optional_exec('JYT_ZIG', 'zig', 'zig'),
       runtime_object: tc_target_runtime_object(row),
       sysroot: tc_target_sysroot_dir(row)
     }
@@ -1619,7 +1619,7 @@ private fn tc_host_profile_opt(profile)
   if profile == 'release'
     return '-O3'
   end
-  let opt = tc_env_first(['JAYOTEE_OPTIMIZATION', 'JYT_OPTIMIZATION', 'HEY_OPTIMIZATION'])
+  let opt = tc_env_first(['JAYOTEE_OPTIMIZATION', 'JYT_OPTIMIZATION', 'JYT_OPTIMIZATION'])
   if opt == 'dev' or opt == '0' or opt == 'O0' or opt == '-O0'
     return '-O0'
   end
@@ -1631,7 +1631,7 @@ end
 
 private fn tc_parse_link_ll_args(args)
   if len(args) < 3
-    warn 'usage: hey-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
+    warn 'usage: jyt-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
     return {ok: false}
   end
   let ll_file = ''
@@ -1651,14 +1651,14 @@ private fn tc_parse_link_ll_args(args)
     let has_value = index + 1 < len(args)
     if option == '--dev'
       if profile == 'release'
-        warn 'hey-toolchain: --dev and --release are mutually exclusive'
+        warn 'jyt-toolchain: --dev and --release are mutually exclusive'
         return {ok: false}
       end
       set profile = 'dev'
       set index = index + 1
     elsif option == '--release'
       if profile == 'dev'
-        warn 'hey-toolchain: --dev and --release are mutually exclusive'
+        warn 'jyt-toolchain: --dev and --release are mutually exclusive'
         return {ok: false}
       end
       set profile = 'release'
@@ -1695,13 +1695,13 @@ private fn tc_parse_link_ll_args(args)
     end
   end
   if !valid or len(ll_file) == 0 or len(output) == 0
-    warn 'usage: hey-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
+    warn 'usage: jyt-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
     return {ok: false}
   end
   if len(target_spec) == 0
-    set target_spec = tc_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
+    set target_spec = tc_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'JYT_TARGET'])
   end
-  if !direct_linker and Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1'
+  if !direct_linker and Env.default('JYT_TARGET_DIRECT_LINKER', '') == '1'
     set direct_linker = true
   end
   return {ok: true, ll_file: ll_file, output: output, expected: expected, ir_receipt: ir_receipt, target_spec: target_spec, link_kind: link_kind, profile: profile, emit_bc: emit_bc, direct_linker: direct_linker, objects: objects}
@@ -1721,7 +1721,7 @@ private fn tc_session_host_jit_link_args(link_kind, objects)
   if link_kind != 'session-host'
     return []
   end
-  let explicit = Text.trim(Env.default('HEY_JIT_LDFLAGS', ''))
+  let explicit = Text.trim(Env.default('JYT_JIT_LDFLAGS', ''))
   if len(explicit) > 0
     return tc_split_ws(explicit)
   end
@@ -1735,7 +1735,7 @@ private fn tc_session_host_jit_link_args(link_kind, objects)
     return []
   end
   let lcfg = ''
-  for cand in [Env.default('HEY_LLVM_CONFIG', ''), '/opt/homebrew/opt/llvm/bin/llvm-config', '/usr/local/opt/llvm/bin/llvm-config', tc_executable_path('llvm-config')]
+  for cand in [Env.default('JYT_LLVM_CONFIG', ''), '/opt/homebrew/opt/llvm/bin/llvm-config', '/usr/local/opt/llvm/bin/llvm-config', tc_executable_path('llvm-config')]
     if len(lcfg) == 0 and len(cand) > 0 and tc_accessible_file?(cand)
       set lcfg = cand
     end
@@ -1780,7 +1780,7 @@ private fn tc_build_host_link_cmd(compiler, clang, linker, ir_input, opt_flag, o
   end
   set command = push(push(push(command, runtime_obj), strip), '-pthread')
   if link_kind != 'session-host' and Env.os() == 'Linux'
-    set command = push(command, '-Wl,--export-dynamic-symbol=hey_native_v2_*')
+    set command = push(push(command, '-Wl,--export-dynamic-symbol=jyt_native_v2_*'), '-Wl,--export-dynamic-symbol=hey_native_v2_*')
   end
   if contained
     set command = push(command, '-L' + native)
@@ -1805,7 +1805,7 @@ private fn tc_run_host_link_publish(command, ll_file, output, link_output, ir_re
   if linked.ok and link_output != output
     let _moved = Files.move(link_output, output)
     if Files.exists?(link_output) or !Files.exists?(output)
-      warn 'hey-toolchain: cannot publish LLVM app: ' + output
+      warn 'jyt-toolchain: cannot publish LLVM app: ' + output
       let _removed = Files.remove_tree(link_output)
       return 1
     end
@@ -1814,12 +1814,12 @@ private fn tc_run_host_link_publish(command, ll_file, output, link_output, ir_re
     if link_output != output
       let _removed = Files.remove_tree(link_output)
     end
-    warn 'hey-toolchain: LLVM build failed; textual IR left at ' + ll_file
+    warn 'jyt-toolchain: LLVM build failed; textual IR left at ' + ll_file
     return tc_exit_status(linked)
   end
   let _executable = Files.make_executable(output)
   if len(ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, ir_receipt, ll_file, output, runtime_obj, objects)
-    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
+    warn 'jyt-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
     let _removed = Files.remove_tree(output)
     return 1
   end
@@ -1832,17 +1832,17 @@ end
 private fn tc_link_host_ll(parsed, admitted, flavour)
   let compiler = tc_select_compiler()
   if len(parsed.expected) > 0 and parsed.expected != compiler.path
-    warn 'hey-toolchain: configured compiler selection changed: expected ' + parsed.expected + ', selected ' + compiler.path
+    warn 'jyt-toolchain: configured compiler selection changed: expected ' + parsed.expected + ', selected ' + compiler.path
     return 2
   end
   let linker = tc_native_linker(compiler)
   if len(linker) == 0
-    warn 'hey-toolchain: configured compiler did not locate its native linker'
+    warn 'jyt-toolchain: configured compiler did not locate its native linker'
     return 2
   end
   if parsed.link_kind == 'session-entry'
     if len(parsed.objects) > 0 or len(parsed.ir_receipt) > 0
-      warn 'hey-toolchain: a session entry links its own LLVM text only'
+      warn 'jyt-toolchain: a session entry links its own LLVM text only'
       return 2
     end
     return tc_link_session_entry(compiler.path, linker, compiler, parsed.ll_file, parsed.output)
@@ -1851,7 +1851,7 @@ private fn tc_link_host_ll(parsed, admitted, flavour)
   if len(runtime_obj) == 0
     let runtime_dir = tc_runtime_dir()
     if len(runtime_dir) == 0
-      warn 'hey-toolchain: LLVM backend requires a bundled target runtime object or runtime sources next to the source checkout'
+      warn 'jyt-toolchain: LLVM backend requires a bundled target runtime object or runtime sources next to the source checkout'
       return 2
     end
     set runtime_obj = tc_runtime_object(compiler.path, runtime_dir, flavour, parsed.output)
@@ -1861,12 +1861,12 @@ private fn tc_link_host_ll(parsed, admitted, flavour)
   end
   let opt_flag = tc_host_profile_opt(parsed.profile)
   let fast_lld = ''
-  if opt_flag == '-O0' and Env.default('HEY_DISABLE_LLD', '') != '1'
+  if opt_flag == '-O0' and Env.default('JYT_DISABLE_LLD', '') != '1'
     let lld_name = 'ld.lld'
     if Env.os() == 'Darwin'
       set lld_name = 'ld64.lld'
     end
-    set fast_lld = tc_locate_optional_exec('HEY_HOST_LLD', lld_name, lld_name)
+    set fast_lld = tc_locate_optional_exec('JYT_HOST_LLD', lld_name, lld_name)
     if fast_lld == ''
       set fast_lld = tc_locate_darwin_llvm_tool(lld_name)
     end
@@ -1876,8 +1876,8 @@ private fn tc_link_host_ll(parsed, admitted, flavour)
   end
   let ir_input = parsed.ll_file
   let bc_out = ''
-  if parsed.emit_bc or Env.default('HEY_EMIT_BC', '') == '1'
-    let llvm_as = tc_locate_optional_exec('HEY_HOST_LLVM_AS', 'llvm-as', 'llvm-as')
+  if parsed.emit_bc or Env.default('JYT_EMIT_BC', '') == '1'
+    let llvm_as = tc_locate_optional_exec('JYT_HOST_LLVM_AS', 'llvm-as', 'llvm-as')
     if llvm_as == ''
       set llvm_as = tc_locate_darwin_llvm_tool('llvm-as')
     end
@@ -1890,8 +1890,8 @@ private fn tc_link_host_ll(parsed, admitted, flavour)
     end
   end
   let fast_obj = ''
-  if opt_flag == '-O0' and Env.default('HEY_DISABLE_FAST_LLC', '') != '1'
-    let llc_bin = tc_locate_optional_exec('HEY_HOST_LLC', 'llc', 'llc')
+  if opt_flag == '-O0' and Env.default('JYT_DISABLE_FAST_LLC', '') != '1'
+    let llc_bin = tc_locate_optional_exec('JYT_HOST_LLC', 'llc', 'llc')
     if llc_bin == ''
       set llc_bin = tc_locate_darwin_llvm_tool('llc')
     end
@@ -1964,7 +1964,7 @@ private fn tc_locate_codegen_tool(env_var, tool_name)
     end
   end
   let root = tc_distribution_root()
-  let codegen_bin = Files.join(Files.join(root, 'libexec/hey/codegen/bin'), tool_name)
+  let codegen_bin = Files.join(Files.join(root, 'libexec/jyt/codegen/bin'), tool_name)
   if tc_accessible_file?(codegen_bin)
     return codegen_bin
   end
@@ -1980,16 +1980,16 @@ private fn tc_locate_codegen_tool(env_var, tool_name)
 end
 
 private fn tc_locate_direct_rt_archive(target_name)
-  let explicit = Env.default('HEY_TARGET_RUNTIME_ARCHIVE', '')
+  let explicit = Env.default('JYT_TARGET_RUNTIME_ARCHIVE', '')
   if len(explicit) > 0 and tc_accessible_file?(explicit)
     return explicit
   end
-  let explicit_obj = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  let explicit_obj = Env.default('JYT_TARGET_RUNTIME_OBJECT', '')
   if len(explicit_obj) > 0 and tc_accessible_file?(explicit_obj)
     return explicit_obj
   end
   let root = tc_distribution_root()
-  for rel in ['lib/hey/targets/' + target_name + '/libhey_rt.a', 'lib/hey/runtime/' + target_name + '/libhey_rt.a', 'lib/hey/runtime/libhey_rt.a', 'build/libhey_rt.a', 'build/hey_runtime.o']
+  for rel in ['lib/hey/targets/' + target_name + '/libjyt_rt.a', 'lib/hey/runtime/' + target_name + '/libjyt_rt.a', 'lib/hey/runtime/libjyt_rt.a', 'build/libjyt_rt.a', 'build/jyt_runtime.o']
     let cand = Files.join(root, rel)
     if tc_accessible_file?(cand)
       return cand
@@ -1999,12 +1999,12 @@ private fn tc_locate_direct_rt_archive(target_name)
 end
 
 private fn tc_locate_codegen_stubs_dir(target_name)
-  let explicit = Env.default('HEY_CODEGEN_STUBS_DIR', '')
+  let explicit = Env.default('JYT_CODEGEN_STUBS_DIR', '')
   if len(explicit) > 0 and Files.directory?(explicit)
     return explicit
   end
   let root = tc_distribution_root()
-  for rel in ['libexec/hey/codegen/stubs/' + target_name, 'libexec/hey/targets/' + target_name + '/stubs']
+  for rel in ['libexec/jyt/codegen/stubs/' + target_name, 'libexec/jyt/targets/' + target_name + '/stubs']
     let cand = Files.join(root, rel)
     if Files.directory?(cand)
       return cand
@@ -2036,7 +2036,7 @@ private fn tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, objec
     end
     let lib_dir = Files.join(stubs_dir, 'lib')
     let crt1 = Files.join(lib_dir, 'crt1.o')
-    let cmd = [lld_bin, '-m', emul, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=hey_native_v2_*', '-dynamic-linker', dyn, '-o', link_output]
+    let cmd = [lld_bin, '-m', emul, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=jyt_native_v2_*', '--export-dynamic-symbol=hey_native_v2_*', '-dynamic-linker', dyn, '-o', link_output]
     if Files.file?(crt1)
       set cmd = push(cmd, crt1)
     end
@@ -2061,29 +2061,29 @@ private fn tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, objec
 end
 
 private fn tc_link_direct_lld(target_row, parsed, admitted)
-  let llc_bin = tc_locate_codegen_tool('HEY_TARGET_LLC', 'llc')
+  let llc_bin = tc_locate_codegen_tool('JYT_TARGET_LLC', 'llc')
   if len(llc_bin) == 0
-    warn 'hey-toolchain: --direct-linker requires llc (set HEY_TARGET_LLC or bundle libexec/hey/codegen/bin/llc)'
+    warn 'jyt-toolchain: --direct-linker requires llc (set JYT_TARGET_LLC or bundle libexec/jyt/codegen/bin/llc)'
     return 2
   end
-  let lld_bin = tc_locate_codegen_tool('HEY_TARGET_LINKER', target_row.linker_flavor)
+  let lld_bin = tc_locate_codegen_tool('JYT_TARGET_LINKER', target_row.linker_flavor)
   if len(lld_bin) == 0
-    warn 'hey-toolchain: --direct-linker requires ' + target_row.linker_flavor + ' (set HEY_TARGET_LINKER)'
+    warn 'jyt-toolchain: --direct-linker requires ' + target_row.linker_flavor + ' (set JYT_TARGET_LINKER)'
     return 2
   end
   let rt_archive = tc_locate_direct_rt_archive(target_row.name)
   if len(rt_archive) == 0
-    warn 'hey-toolchain: --direct-linker requires prebuilt libhey_rt.a (run make build/libhey_rt.a or set HEY_TARGET_RUNTIME_ARCHIVE)'
+    warn 'jyt-toolchain: --direct-linker requires prebuilt libjyt_rt.a (run make build/libjyt_rt.a or set JYT_TARGET_RUNTIME_ARCHIVE)'
     return 2
   end
   let stubs_dir = tc_locate_codegen_stubs_dir(target_row.name)
   if len(stubs_dir) == 0
-    warn 'hey-toolchain: --direct-linker requires clean-room stubs dir (run hey tools/jyt_codegen_stubs.jyt or set HEY_CODEGEN_STUBS_DIR)'
+    warn 'jyt-toolchain: --direct-linker requires clean-room stubs dir (run hey tools/jyt_codegen_stubs.jyt or set JYT_CODEGEN_STUBS_DIR)'
     return 2
   end
   let work = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-direct-lld')
   if !work.ok
-    warn 'hey-toolchain: cannot allocate temporary direct-lld directory'
+    warn 'jyt-toolchain: cannot allocate temporary direct-lld directory'
     return 2
   end
   let opt_flag = tc_host_profile_opt(parsed.profile)
@@ -2099,25 +2099,25 @@ private fn tc_link_direct_lld(target_row, parsed, admitted)
   let link_cmd = tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, all_objects, sidecar.libs, rt_archive, link_output)
   if len(link_cmd) == 0
     let _rm = Files.remove_tree(work.value)
-    warn 'hey-toolchain: --direct-linker unsupported for target ' + target_row.name
+    warn 'jyt-toolchain: --direct-linker unsupported for target ' + target_row.name
     return 2
   end
   let linked = tc_relay(Process.run_argv(link_cmd))
   let _rm = Files.remove_tree(work.value)
   if !linked.ok
     let _rm_tmp = Files.remove_tree(link_output)
-    warn 'hey-toolchain: direct lld link failed for ' + target_row.name + '; textual IR left at ' + parsed.ll_file
+    warn 'jyt-toolchain: direct lld link failed for ' + target_row.name + '; textual IR left at ' + parsed.ll_file
     return tc_exit_status(linked)
   end
   let _moved = Files.move(link_output, parsed.output)
   if Files.exists?(link_output) or !Files.exists?(parsed.output)
-    warn 'hey-toolchain: cannot publish direct-lld binary: ' + parsed.output
+    warn 'jyt-toolchain: cannot publish direct-lld binary: ' + parsed.output
     let _rm_tmp = Files.remove_tree(link_output)
     return 1
   end
   let _executable = Files.make_executable(parsed.output)
   if len(parsed.ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, parsed.ir_receipt, parsed.ll_file, parsed.output, rt_archive, all_objects)
-    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + parsed.output
+    warn 'jyt-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + parsed.output
     let _rm_out = Files.remove_tree(parsed.output)
     return 1
   end
@@ -2142,7 +2142,7 @@ private fn tc_link_ll(args, flavour)
   end
   for object in parsed.objects
     if len(object) == 0 or Text.starts_with?(object, '-') or !Files.file?(object)
-      warn 'hey-toolchain: explicit native object is not a readable regular file: ' + object
+      warn 'jyt-toolchain: explicit native object is not a readable regular file: ' + object
       return 2
     end
   end
@@ -2153,7 +2153,7 @@ private fn tc_link_ll(args, flavour)
     end
     let resolved_direct = tc_resolve_cross_target(target_name)
     if !resolved_direct.ok
-      warn 'hey-toolchain: ' + resolved_direct.error
+      warn 'jyt-toolchain: ' + resolved_direct.error
       return 2
     end
     return tc_link_direct_lld(resolved_direct.target, parsed, admitted)
@@ -2165,12 +2165,12 @@ private fn tc_link_ll(args, flavour)
   if len(parsed.target_spec) > 0
     let resolved_target = tc_resolve_cross_target(parsed.target_spec)
     if !resolved_target.ok
-      warn 'hey-toolchain: ' + resolved_target.error
+      warn 'jyt-toolchain: ' + resolved_target.error
       return 2
     end
     if resolved_target.target.name != tc_host_target_name()
       if parsed.link_kind != 'program'
-        warn 'hey-toolchain: cross target ' + resolved_target.target.name + ' supports program links only'
+        warn 'jyt-toolchain: cross target ' + resolved_target.target.name + ' supports program links only'
         return 2
       end
       return tc_link_cross_ll(resolved_target.target, parsed.ll_file, parsed.objects, parsed.ir_receipt, admitted, parsed.output)
@@ -2182,7 +2182,7 @@ end
 private fn tc_toolchain_subcmd(args, flavour)
   if len(args) >= 2 and args[1] == '--link-inputs'
     if len(args) != 2
-      warn 'hey-toolchain: native link metadata does not accept target or compiler flags'
+      warn 'jyt-toolchain: native link metadata does not accept target or compiler flags'
       return 70
     end
     return tc_link_inputs(flavour)
@@ -2214,12 +2214,12 @@ end
 
 module JytToolchain
   fn main(args, flavour)
-    # An SDK installs this tool a second time as libexec/hey-target-profile, the target-profile constructor.
+    # An SDK installs this tool a second time as libexec/jyt-target-profile, the target-profile constructor.
     if Files.basename(tc_self()) == 'hey-target-profile'
       return tc_target_profile(args)
     end
     if len(args) == 0
-      warn 'usage: hey-toolchain (toolchain [--compiler-path | --target-profile ... | --target-table | --cross-targets | --cross-target-plan --target NAME | --link-inputs] | doctor | link-ll ... | --version)'
+      warn 'usage: jyt-toolchain (toolchain [--compiler-path | --target-profile ... | --target-table | --cross-targets | --cross-target-plan --target NAME | --link-inputs] | doctor | link-ll ... | --version)'
       return 2
     end
     let command = args[0]
@@ -2236,7 +2236,7 @@ module JytToolchain
     if command == 'doctor'
       return tc_status()
     end
-    warn 'hey-toolchain: unknown command: ' + command
+    warn 'jyt-toolchain: unknown command: ' + command
     return 2
   end
 

@@ -1,0 +1,458 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+. "$ROOT/bin/lib/jyt-version-lib"
+VERSION="$(hey_version_current "$ROOT")"
+OUT="$ROOT/build/backend-world"
+MAX=0
+PATHS="examples specs/language tools stdlib"
+BACKENDS="interpreter self-hosted llvm"
+RUN_TIMEOUT_SECONDS=10
+BUILD_TIMEOUT_SECONDS=0
+SKIP_SPEC_TESTS="${JYT_BACKEND_WORLD_SKIP_SPEC_TESTS:-0}"
+JOBS=1
+FORMAT=table
+usage() {
+  cat <<'HELP'
+Hey whole-repository backend gate
+
+Discovers repository .hey files, runs their specs on the interpreter where present,
+runs program files on the interpreter (the reference lane, proved by its lane
+receipt), builds/runs them through the requested product lanes, and records
+unsupported, build_failed, run_failed, lane_unproven, output_mismatch, and ok rows
+explicitly. The llvm row is `bin/jayotee build`; the self-hosted row is the product
+driver (bin/subcmds/jayotee-selfc) called directly. Both are the maintained Hey source
+driver; they are not independent emitter implementations.
+
+Every run first plants a disagreement (an interpreter run of a generated program
+against a deliberately different product transcript) and exits 1 unless the
+comparison reports it as output_mismatch: the RED control for this tool.
+
+Usage:
+  ./bin/subcmds/jayotee-backend-world [options]
+  ./libexec/test --backend-world
+  ./libexec/perf backend-world
+
+Options:
+  --paths "examples specs/language"  directories/files to scan
+  --backend NAME                     interpreter, self-hosted, llvm, or all
+  --backends "interpreter llvm"      backend list
+  --max N                            stop after N discovered .hey files; 0 means all
+  --timeout-seconds N                alias for --run-timeout-seconds; default 10
+  --run-timeout-seconds N            per-app run timeout when timeout(1) exists; default 10
+  --build-timeout-seconds N          per-build timeout when timeout(1) exists; default 0 disables build timeout
+  --skip-spec-tests                  do not rerun spec bodies on the interpreter; useful after ./libexec/test --full
+  --jobs N                           run per-file work units in parallel; default 1
+  --out DIR                          output directory
+  --tsv                              print only TSV rows
+  --version
+HELP
+}
+case "${1:-}" in
+  --help|-h|help) usage; exit 0 ;;
+  --version) printf '%s\n' "$VERSION"; exit 0 ;;
+esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --paths) shift; PATHS="${1:?missing paths}" ;;
+    --backend) shift; b="${1:?missing backend}"; if [ "$b" = all ]; then BACKENDS="interpreter self-hosted llvm"; else BACKENDS="$b"; fi ;;
+    --backends) shift; BACKENDS="${1:?missing backend list}" ;;
+    --max) shift; MAX="${1:?missing max}" ;;
+    --timeout-seconds) shift; RUN_TIMEOUT_SECONDS="${1:?missing timeout}" ;;
+    --run-timeout-seconds) shift; RUN_TIMEOUT_SECONDS="${1:?missing run timeout}" ;;
+    --build-timeout-seconds) shift; BUILD_TIMEOUT_SECONDS="${1:?missing build timeout}" ;;
+    --skip-spec-tests) SKIP_SPEC_TESTS=1 ;;
+    --jobs) shift; JOBS="${1:?missing jobs}" ;;
+    --out) shift; OUT="${1:?missing out dir}" ;;
+    --tsv) FORMAT=tsv ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$MAX" in ''|*[!0-9]*) echo "--max must be a non-negative integer" >&2; exit 2 ;; esac
+case "$RUN_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "--run-timeout-seconds must be a non-negative integer" >&2; exit 2 ;; esac
+case "$BUILD_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "--build-timeout-seconds must be a non-negative integer" >&2; exit 2 ;; esac
+case "$JOBS" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 2 ;; esac
+[ "$JOBS" -gt 0 ] || { echo "--jobs must be a positive integer" >&2; exit 2; }
+for b in $BACKENDS; do
+  case "$b" in
+    interpreter|self-hosted|llvm) ;;
+    native-c) echo "hey-backend-world: the native-c lane is retired; the reference lane is interpreter" >&2; exit 2 ;;
+    *) echo "unknown backend: $b" >&2; exit 2 ;;
+  esac
+done
+# A missing product tool is a failure, never a skip.
+[ -x "$ROOT/build/jayotee" ] || { echo "hey-backend-world: build/jayotee is missing (run make build/jayotee)" >&2; exit 1; }
+if printf '%s\n' "$BACKENDS" | grep -E 'self-hosted|llvm' >/dev/null 2>&1; then
+  [ -x "$ROOT/build/jyt-selfc" ] || { echo "hey-backend-world: build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
+fi
+mkdir -p "$OUT/apps" "$OUT/outputs"
+RUNTIME_CACHE_DIR="${JYT_RUNTIME_OBJECT_CACHE_DIR:-$OUT/runtime-cache}"
+mkdir -p "$RUNTIME_CACHE_DIR"
+export JYT_RUNTIME_OBJECT_CACHE_DIR="$RUNTIME_CACHE_DIR"
+summary="$OUT/backend-world.tsv"
+summary_work="$OUT/backend-world.tsv.tmp"
+rm -rf "$summary" "$summary_work"
+printf 'source\tbackend\thas_spec\thas_program\ttest_status\tbuild_status\trun_status\toutput_status\tbuild_ms\trun_ms\tnote\n' >"$summary_work"
+if [ "$FORMAT" = table ]; then
+  printf '%-48s %-11s %-5s %-7s %-12s %-13s %-11s %-15s %9s %8s %s\n' source backend spec program test build run output build_ms run_ms note
+fi
+has_timeout_bin=false
+if command -v timeout >/dev/null 2>&1; then has_timeout_bin=true; fi
+# /usr/bin/time is absent on some minimal containers; without it rows still classify, with build_ms/run_ms empty.
+has_time=false
+if [ -x /usr/bin/time ]; then has_time=true; fi
+real_ms() { awk '$1 == "real" {v=$2} END {if (v == "") print ""; else printf "%.3f", v * 1000.0}' "$1"; }
+first_problem() {
+  awk '
+    /error:/ { print; exit }
+    /failed/ { print; exit }
+  ' "$@" 2>/dev/null | head -n 1 | tr '\t' ' ' | cut -c 1-160
+}
+timed_cmd() {
+  timeout_seconds="$1"; out_file="$2"; time_file="$3"; shift 3
+  use_timeout=false
+  if [ "$has_timeout_bin" = true ] && [ "$timeout_seconds" -gt 0 ]; then use_timeout=true; fi
+  set +e
+  if [ "$has_time" = true ] && [ "$use_timeout" = true ]; then
+    /usr/bin/time -p timeout "$timeout_seconds" "$@" >"$out_file" 2>"$time_file"
+  elif [ "$has_time" = true ]; then
+    /usr/bin/time -p "$@" >"$out_file" 2>"$time_file"
+  elif [ "$use_timeout" = true ]; then
+    timeout "$timeout_seconds" "$@" >"$out_file" 2>"$time_file"
+  else
+    "$@" >"$out_file" 2>"$time_file"
+  fi
+  st=$?
+  set -e
+  return "$st"
+}
+time_cmd() {
+  out_file="$1"; time_file="$2"; shift 2
+  timed_cmd "$BUILD_TIMEOUT_SECONDS" "$out_file" "$time_file" "$@"
+}
+run_app() {
+  out_file="$1"; time_file="$2"; shift 2
+  JYT_BACKEND_WORLD=1 timed_cmd "$RUN_TIMEOUT_SECONDS" "$out_file" "$time_file" "$@"
+}
+run_policy_for_source() {
+  case "$1" in
+    tools/*|stdlib/*) printf '%s\n' compile_only ;;
+    *) printf '%s\n' run ;;
+  esac
+}
+append_row() {
+  src="$1"; backend="$2"; has_spec="$3"; has_program="$4"; test_status="$5"; build_status="$6"; run_status="$7"; output_status="$8"; build_ms="$9"; run_ms="${10}"; note="${11}"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$src" "$backend" "$has_spec" "$has_program" "$test_status" "$build_status" "$run_status" "$output_status" "$build_ms" "$run_ms" "$note" >>"$summary_work"
+  if [ "$FORMAT" = table ]; then
+    printf '%-48s %-11s %-5s %-7s %-12s %-13s %-11s %-15s %9s %8s %s\n' "$src" "$backend" "$has_spec" "$has_program" "$test_status" "$build_status" "$run_status" "$output_status" "$build_ms" "$run_ms" "$note"
+  else
+    tail -n 1 "$summary_work"
+  fi
+}
+print_scope_summaries() {
+  awk -F '\t' '
+    function source_role(src) {
+      if (src ~ /^tools\//) return "development_tooling";
+      if (src ~ /^benchmarks\//) return "challenge_benchmark";
+      if (src ~ /c10k/) return "challenge_benchmark";
+      return "language_surface";
+    }
+    NR == 1 { next }
+    {
+      role=source_role($1); backend=$2; output=$8; build=$6;
+      roles[role]=1; backends[backend]=1; total[role,backend]++;
+      if (output == "ok" || output == "reference" || output == "no_program" || output == "compile_only") good[role,backend]++;
+      if (build == "unsupported") unsupported[role,backend]++;
+      if (output == "output_mismatch") mismatch[role,backend]++;
+    }
+    END {
+      for (role in roles) {
+        for (backend in backends) {
+          if ((role,backend) in total) {
+            printf "backend_scope_summary=%s backend=%s good=%d total=%d unsupported=%d output_mismatch=%d\n", role, backend, good[role,backend]+0, total[role,backend]+0, unsupported[role,backend]+0, mismatch[role,backend]+0;
+          }
+        }
+      }
+    }
+  ' "$summary" | sort
+}
+# output_status for a product row against the interpreter reference transcript.
+compare_output() { # compare_output REF_RUN_STATUS REF_OUT PRODUCT_OUT DIFF
+  if [ "$1" = ok ] && diff -u "$2" "$3" >"$4"; then printf 'ok\n'
+  elif [ "$1" = ok ]; then printf 'output_mismatch\n'
+  else printf 'no_reference\n'; fi
+}
+# required) and its transcript is compared with a product transcript that differs by one character.
+red_dir="$OUT/red-control"
+rm -rf "$red_dir"; mkdir -p "$red_dir"
+printf "program\n  says 'red control'\nend\n" >"$red_dir/planted.hey"
+printf 'red control!\n' >"$red_dir/planted-product.out"
+red_status=run_failed
+if run_app "$red_dir/planted-interp.out" "$red_dir/planted-interp.time" "$ROOT/bin/jayotee" "$red_dir/planted.hey" ; then red_status=ok; fi
+[ "$red_status" = ok ] || { echo "hey-backend-world: RED control could not run: the compile-and-run lane did not run $red_dir/planted.hey" >&2; exit 1; }
+red_verdict="$(compare_output ok "$red_dir/planted-interp.out" "$red_dir/planted-product.out" "$red_dir/planted.diff")"
+same_verdict="$(compare_output ok "$red_dir/planted-interp.out" "$red_dir/planted-interp.out" "$red_dir/same.diff")"
+if [ "$red_verdict" != output_mismatch ] || [ "$same_verdict" != ok ]; then
+  echo "hey-backend-world: RED control FAILED: a planted disagreement read $red_verdict (identical read $same_verdict); the comparison cannot be trusted" >&2
+  exit 1
+fi
+if [ "$FORMAT" = table ]; then printf 'red_control=planted_disagreement_detected\n'; fi
+list_file="$OUT/files.list"
+: >"$list_file"
+for item in $PATHS; do
+  if [ -f "$ROOT/$item" ]; then
+    case "$item" in *.hey) printf '%s\n' "$item" >>"$list_file" ;; esac
+  elif [ -d "$ROOT/$item" ]; then
+    (cd "$ROOT" && find "$item" -type f -name '*.hey' | sort) >>"$list_file"
+  fi
+done
+# De-duplicate while preserving order enough for deterministic smoke use.
+awk '!seen[$0]++' "$list_file" >"$list_file.tmp" && mv "$list_file.tmp" "$list_file"
+discovered_count="$(wc -l <"$list_file" | tr -d ' ')"
+if [ "$MAX" -gt 0 ]; then checked_limit="$MAX"; else checked_limit="$discovered_count"; fi
+if [ "$FORMAT" = table ]; then
+  printf 'file_scope=discovered=%s checked_limit=%s max=%s jobs=%s paths=%s\n' "$discovered_count" "$checked_limit" "$MAX" "$JOBS" "$PATHS"
+else
+  printf 'file_scope=discovered=%s checked_limit=%s max=%s jobs=%s paths=%s\n' "$discovered_count" "$checked_limit" "$MAX" "$JOBS" "$PATHS" >&2
+fi
+
+if [ "$JOBS" -gt 1 ]; then
+  if ! command -v xargs >/dev/null 2>&1; then echo "--jobs requires xargs" >&2; exit 2; fi
+  # Warm the shared runtime object and self-host emitter BEFORE workers start, or each worker recompiles both.
+  if printf '%s\n' "$BACKENDS" | grep 'llvm' >/dev/null 2>&1; then
+    "$ROOT/bin/jayotee" build "$ROOT/examples/hello.hey" -o "$OUT/apps/.backend-world-prewarm-llvm" >/dev/null 2>&1 || true
+  fi
+  if printf '%s\n' "$BACKENDS" | grep 'self-hosted' >/dev/null 2>&1; then
+    JYT_ROOT="$ROOT" "$ROOT/bin/subcmds/jayotee-selfc" "$ROOT/examples/hello.hey" -o "$OUT/apps/.backend-world-prewarm-self" >/dev/null 2>&1 || true
+  fi
+  worker_list="$OUT/files.work.list"
+  if [ "$MAX" -gt 0 ]; then awk -v max="$MAX" 'NR <= max { print }' "$list_file" >"$worker_list"; else cp "$list_file" "$worker_list"; fi
+  rm -rf "$OUT/rows"
+  mkdir -p "$OUT/rows"
+  set +e
+  ROOT="$ROOT" OUT="$OUT" BACKENDS="$BACKENDS" RUN_TIMEOUT_SECONDS="$RUN_TIMEOUT_SECONDS" BUILD_TIMEOUT_SECONDS="$BUILD_TIMEOUT_SECONDS" SKIP_SPEC_TESTS="$SKIP_SPEC_TESTS" \
+    xargs -n 1 -P "$JOBS" sh -c '
+      src="$1"
+      safe=$(printf "%s" "$src" | tr "/." "__")
+      if [ "${#safe}" -gt 160 ]; then safe="$(printf "%s" "$safe" | cut -c1-120)_$(printf "%s" "$src" | cksum | tr " " "_" | cut -c1-16)"; fi
+      row_dir="$OUT/rows/$safe"
+      # v0.99.119a: create the per-worker directory inside the worker before
+      # redirecting logs. The old sibling `$safe.log` redirect could fail if
+      # rows/ was absent or recreated, aborting promotion-report before TSV output.
+      mkdir -p "$row_dir" || exit 1
+      skip_arg=""
+      if [ "${SKIP_SPEC_TESTS:-0}" = "1" ]; then skip_arg="--skip-spec-tests"; fi
+      "$ROOT/bin/subcmds/jayotee-backend-world" --paths "$src" --backends "$BACKENDS" --run-timeout-seconds "$RUN_TIMEOUT_SECONDS" --build-timeout-seconds "$BUILD_TIMEOUT_SECONDS" $skip_arg --out "$row_dir" --tsv >"$row_dir/stdout.log" 2>"$row_dir/stderr.log"
+    ' sh <"$worker_list"
+  parallel_status=$?
+  set -e
+  if [ "$parallel_status" -ne 0 ]; then echo "parallel backend-world worker failed" >&2; exit "$parallel_status"; fi
+  find "$OUT/rows" -name backend-world.tsv -type f | sort | while IFS= read -r row_file; do
+    awk 'NR > 1 { print }' "$row_file"
+  done | sort -k1,1 -k2,2 >>"$summary_work"
+  mv "$summary_work" "$summary"
+  printf 'summary=%s\n' "$summary"
+  awk -F '\t' '
+    NR == 1 { next }
+    { src=$1; backend=$2; has_program=$4; build=$6; run=$7; output=$8; if (!(src in seen_src)) { seen_src[src]=1; discovered++; } if (backend == "interpreter") { ref_build[src]=build; ref_run[src]=run; ref_output[src]=output; ref_has_program[src]=has_program; } total[backend]++; if (output == "ok" || output == "reference" || output == "no_program" || output == "compile_only") good[backend]++; if (build == "unsupported") unsupported[backend]++; if (output == "output_mismatch") mismatch[backend]++; build_status[backend,build]++; run_status[backend,run]++; row_build[backend,src]=build; row_run[backend,src]=run; row_output[backend,src]=output; }
+    END { for (src in seen_src) { if (ref_has_program[src] != "true") { kind[src]="no_program"; no_programs++; } else if (ref_run[src] == "compile_only") { kind[src]="compile_only"; compile_only_programs++; } else if ((ref_run[src] == "run_failed")) { kind[src]="expected_error"; expected_errors++; } else { kind[src]="positive"; positives++; } } printf "program_summary=discovered=%d positive_programs=%d expected_error_programs=%d no_program_files=%d compile_only_programs=%d\n", discovered+0, positives+0, expected_errors+0, no_programs+0, compile_only_programs+0; for (b in total) { pos_ok=0; expected_ok=0; no_program_ok=0; compile_only_ok=0; correctness=0; for (src in seen_src) { out=row_output[b,src]; run=row_run[b,src]; build=row_build[b,src]; if (kind[src] == "positive") { if (out == "ok" || out == "reference") { pos_ok++; correctness++; } } else if (kind[src] == "expected_error") { if (run == "run_failed" || out == "reference") { expected_ok++; correctness++; } } else if (kind[src] == "no_program") { if (out == "no_program") { no_program_ok++; correctness++; } } else if (kind[src] == "compile_only") { if ((build == "ok" || build == "interpreter") && out == "compile_only") { compile_only_ok++; correctness++; } } } printf "backend_summary=%s good=%d total=%d unsupported=%d output_mismatch=%d\n", b, good[b]+0, total[b]+0, unsupported[b]+0, mismatch[b]+0; printf "backend_correctness=%s positive_ok=%d/%d expected_error_ok=%d/%d no_program_ok=%d/%d correctness=%d/%d output_mismatch=%d unsupported=%d build_failed=%d build_timeout=%d run_failed=%d compile_only_ok=%d/%d\n", b, pos_ok+0, positives+0, expected_ok+0, expected_errors+0, no_program_ok+0, no_programs+0, correctness+0, discovered+0, mismatch[b]+0, unsupported[b]+0, build_status[b,"build_failed"]+0, build_status[b,"build_timeout"]+0, run_status[b,"run_failed"]+0, compile_only_ok+0, compile_only_programs+0; } }
+  ' "$summary" | sort
+  print_scope_summaries
+  awk -F '\t' 'NR > 1 {total[$2]++; if ($8 == "ok" || $8 == "reference" || $8 == "no_program" || $8 == "compile_only") good[$2]++;} END {for (b in total) {score=good[b]+0; if (!seen || score > best) {seen=1; best=score; winner=b}} if (seen) printf "winner_by_coverage=%s good=%d\n", winner, best; else print "winner_by_coverage=none"}' "$summary"
+awk -F '\t' '
+  NR > 1 {
+    rows[NR]=$0;
+    if ($2 == "interpreter") { ref_has_program[$1]=$4; ref_build[$1]=$6; ref_run[$1]=$7; }
+  }
+  END {
+    for (i = 2; i <= NR; i++) {
+      split(rows[i], f, "\t");
+      src=f[1]; backend=f[2]; build=f[6]; run=f[7]; output=f[8];
+      expected_error = ((ref_has_program[src] == "true" && ref_run[src] == "run_failed"));
+      if (output == "output_mismatch" || build == "build_failed" || build == "build_timeout" || (run == "run_failed" && !expected_error) || run == "lane_unproven") {
+        rank++;
+        printf "problem_row=%d source=%s backend=%s build=%s run=%s output=%s build_ms=%s run_ms=%s note=%s\n", rank, f[1], f[2], f[6], f[7], f[8], f[9], f[10], f[11];
+      }
+    }
+  }
+' "$summary"
+  awk -F '\t' 'NR > 1 { ms=($9+0)+($10+0); if (ms > 0) print ms "\t" $1 "\t" $2 "\t" $9 "\t" $10 "\t" $6 "/" $7 "/" $8 }' "$summary" | sort -rn | head -10 | awk -F '\t' 'BEGIN { rank=0 } { rank++; printf "slow_row=%d total_ms=%.3f source=%s backend=%s build_ms=%s run_ms=%s status=%s\n", rank, $1, $2, $3, $4, $5, $6 }'
+  exit 0
+fi
+count=0
+while IFS= read -r src; do
+  [ -n "$src" ] || continue
+  count=$((count + 1))
+  if [ "$MAX" -gt 0 ] && [ "$count" -gt "$MAX" ]; then break; fi
+  abs="$ROOT/$src"
+  has_spec=false; has_program=false
+  if grep '^spec ' "$abs" >/dev/null 2>&1; then has_spec=true; fi
+  if grep '^program' "$abs" >/dev/null 2>&1; then has_program=true; fi
+  safe="$(printf '%s' "$src" | tr '/.' '__')"
+  if [ "${#safe}" -gt 160 ]; then safe="$(printf '%s' "$safe" | cut -c1-120)_$(printf '%s' "$src" | cksum | tr ' ' '_' | cut -c1-16)"; fi
+  run_policy="$(run_policy_for_source "$src")"
+  # Reference lane: the interpreter. It has no build step, so its
+  ref_out="$OUT/outputs/${safe}.interp.out"
+  ref_run_status="not_run"
+  ref_build_status="no_program"
+  ref_test_status="no_spec"
+  ref_build_ms=""; ref_run_ms=""
+  if [ "$has_spec" = true ]; then
+    if [ "$SKIP_SPEC_TESTS" = "1" ]; then
+      ref_test_status=skipped_after_full_suite
+    elif time_cmd "$OUT/outputs/${safe}.interp-test.out" "$OUT/outputs/${safe}.interp-test.time" "$ROOT/bin/jayotee" test "$abs" ; then
+      ref_test_status=ok
+    else
+      ref_test_status=test_failed
+    fi
+  fi
+  if [ "$has_program" = true ]; then
+    ref_build_status=interpreter
+    if [ "$run_policy" = compile_only ]; then
+      ref_run_status=compile_only
+    elif run_app "$ref_out" "$OUT/outputs/${safe}.interp-run.time" "$ROOT/bin/jayotee" "$abs"; then
+      ref_run_ms="$(real_ms "$OUT/outputs/${safe}.interp-run.time")"
+      ref_run_status=ok
+    else
+      ref_run_ms="$(real_ms "$OUT/outputs/${safe}.interp-run.time")"
+      ref_run_status=run_failed
+    fi
+  fi
+  for backend in $BACKENDS; do
+    case "$backend" in
+      interpreter)
+        out_status=not_run
+        if [ "$ref_run_status" = ok ]; then out_status=reference; elif [ "$ref_run_status" = compile_only ]; then out_status=compile_only; elif [ "$ref_run_status" = lane_unproven ]; then out_status=lane_unproven; elif [ "$has_program" = false ]; then out_status=no_program; fi
+        ref_note="compile-and-run reference (bin/jayotee FILE)"
+        if [ "$run_policy" = compile_only ]; then ref_note="command/module; execution requires an explicit fixture"; fi
+        append_row "$src" interpreter "$has_spec" "$has_program" "$ref_test_status" "$ref_build_status" "$ref_run_status" "$out_status" "$ref_build_ms" "$ref_run_ms" "$ref_note"
+        ;;
+      self-hosted)
+        if [ "$has_program" != true ]; then append_row "$src" self-hosted "$has_spec" "$has_program" not_applicable no_program not_run no_program "" "" "no program block"; continue; fi
+        app="$OUT/apps/${safe}.self"
+        build_out="$OUT/outputs/${safe}.self-build.out"; build_time="$OUT/outputs/${safe}.self-build.time"; run_out="$OUT/outputs/${safe}.self.out"; run_time="$OUT/outputs/${safe}.self-run.time"
+        if time_cmd "$build_out" "$build_time" "$ROOT/bin/subcmds/jayotee-selfc" "$abs" -o "$app"; then
+          build_ms="$(real_ms "$build_time")"; build_status=ok
+          if [ "$run_policy" = compile_only ]; then
+            append_row "$src" self-hosted "$has_spec" "$has_program" not_applicable "$build_status" compile_only compile_only "$build_ms" "" "compiled command/module; execution requires an explicit fixture"
+            continue
+          fi
+          if run_app "$run_out" "$run_time" "$app"; then
+            run_ms="$(real_ms "$run_time")"; run_status=ok
+            out_status="$(compare_output "$ref_run_status" "$ref_out" "$run_out" "$OUT/outputs/${safe}.self.diff")"
+            append_row "$src" self-hosted "$has_spec" "$has_program" not_applicable "$build_status" "$run_status" "$out_status" "$build_ms" "$run_ms" "direct self-hosted run"
+          else
+            append_row "$src" self-hosted "$has_spec" "$has_program" not_applicable "$build_status" run_failed run_failed "$build_ms" "$(real_ms "$run_time")" "compiled app failed"
+          fi
+        else
+          self_build_exit=$?
+          build_ms="$(real_ms "$build_time")"
+          if [ "$self_build_exit" -eq 124 ]; then build_status=build_timeout
+          else build_status=build_failed; fi
+          reason="$(first_problem "$build_out" "$build_time")"
+          [ -n "$reason" ] || reason="self-hosted build did not produce app"
+          append_row "$src" self-hosted "$has_spec" "$has_program" not_applicable "$build_status" not_run "$build_status" "$build_ms" "" "$reason"
+        fi
+        ;;
+      llvm)
+        if [ "$has_program" != true ]; then append_row "$src" llvm "$has_spec" "$has_program" not_applicable no_program not_run no_program "" "" "no program block"; continue; fi
+        if ! command -v clang >/dev/null 2>&1; then append_row "$src" llvm "$has_spec" "$has_program" not_applicable no_clang not_run no_clang "" "" "clang missing"; continue; fi
+        app="$OUT/apps/${safe}.llvm"
+        build_out="$OUT/outputs/${safe}.llvm-build.out"; build_time="$OUT/outputs/${safe}.llvm-build.time"; run_out="$OUT/outputs/${safe}.llvm.out"; run_time="$OUT/outputs/${safe}.llvm-run.time"
+        if time_cmd "$build_out" "$build_time" "$ROOT/bin/jayotee" build "$abs" -o "$app"; then
+          build_ms="$(real_ms "$build_time")"; build_status=ok
+          if [ "$run_policy" = compile_only ]; then
+            append_row "$src" llvm "$has_spec" "$has_program" not_applicable "$build_status" compile_only compile_only "$build_ms" "" "compiled command/module; execution requires an explicit fixture"
+            continue
+          fi
+          if run_app "$run_out" "$run_time" "$app"; then
+            run_ms="$(real_ms "$run_time")"; run_status=ok
+            out_status="$(compare_output "$ref_run_status" "$ref_out" "$run_out" "$OUT/outputs/${safe}.llvm.diff")"
+            append_row "$src" llvm "$has_spec" "$has_program" not_applicable "$build_status" "$run_status" "$out_status" "$build_ms" "$run_ms" "bin/jayotee build; reference=interpreter"
+          else
+            append_row "$src" llvm "$has_spec" "$has_program" not_applicable "$build_status" run_failed run_failed "$build_ms" "$(real_ms "$run_time")" "compiled app failed"
+          fi
+        else
+          llvm_build_exit=$?
+          build_ms="$(real_ms "$build_time")"
+          if [ "$llvm_build_exit" -eq 124 ]; then build_status=build_timeout
+          else build_status=build_failed; fi
+          reason="$(first_problem "$build_out" "$build_time")"
+          [ -n "$reason" ] || reason="llvm build did not produce app"
+          append_row "$src" llvm "$has_spec" "$has_program" not_applicable "$build_status" not_run "$build_status" "$build_ms" "" "$reason"
+        fi
+        ;;
+    esac
+  done
+done <"$list_file"
+mv "$summary_work" "$summary"
+printf 'summary=%s
+' "$summary"
+awk -F '\t' '
+  NR == 1 { next }
+  {
+    src=$1; backend=$2; has_program=$4; build=$6; run=$7; output=$8;
+    if (!(src in seen_src)) { seen_src[src]=1; discovered++; }
+    if (backend == "interpreter") {
+      ref_build[src]=build; ref_run[src]=run; ref_output[src]=output; ref_has_program[src]=has_program;
+    }
+    total[backend]++;
+    if (output == "ok" || output == "reference" || output == "no_program" || output == "compile_only") good[backend]++;
+    if (build == "unsupported") unsupported[backend]++;
+    if (output == "output_mismatch") mismatch[backend]++;
+    build_status[backend,build]++; run_status[backend,run]++;
+    row_build[backend,src]=build; row_run[backend,src]=run; row_output[backend,src]=output;
+  }
+  END {
+    for (src in seen_src) {
+      if (ref_has_program[src] != "true") { kind[src]="no_program"; no_programs++; }
+      else if (ref_run[src] == "compile_only") { kind[src]="compile_only"; compile_only_programs++; }
+      else if ((ref_run[src] == "run_failed")) { kind[src]="expected_error"; expected_errors++; }
+      else { kind[src]="positive"; positives++; }
+    }
+    printf "program_summary=discovered=%d positive_programs=%d expected_error_programs=%d no_program_files=%d compile_only_programs=%d\n", discovered+0, positives+0, expected_errors+0, no_programs+0, compile_only_programs+0;
+    for (b in total) {
+      pos_ok=0; expected_ok=0; no_program_ok=0; compile_only_ok=0; correctness=0;
+      for (src in seen_src) {
+        out=row_output[b,src]; run=row_run[b,src]; build=row_build[b,src];
+        if (kind[src] == "positive") {
+          if (out == "ok" || out == "reference") { pos_ok++; correctness++; }
+        } else if (kind[src] == "expected_error") {
+          if (run == "run_failed" || out == "reference") { expected_ok++; correctness++; }
+        } else if (kind[src] == "no_program") {
+          if (out == "no_program") { no_program_ok++; correctness++; }
+        } else if (kind[src] == "compile_only") {
+          if ((build == "ok" || build == "interpreter") && out == "compile_only") { compile_only_ok++; correctness++; }
+        }
+      }
+      printf "backend_summary=%s good=%d total=%d unsupported=%d output_mismatch=%d\n", b, good[b]+0, total[b]+0, unsupported[b]+0, mismatch[b]+0;
+      printf "backend_correctness=%s positive_ok=%d/%d expected_error_ok=%d/%d no_program_ok=%d/%d correctness=%d/%d output_mismatch=%d unsupported=%d build_failed=%d build_timeout=%d run_failed=%d compile_only_ok=%d/%d\n", b, pos_ok+0, positives+0, expected_ok+0, expected_errors+0, no_program_ok+0, no_programs+0, correctness+0, discovered+0, mismatch[b]+0, unsupported[b]+0, build_status[b,"build_failed"]+0, build_status[b,"build_timeout"]+0, run_status[b,"run_failed"]+0, compile_only_ok+0, compile_only_programs+0;
+    }
+  }
+' "$summary" | sort
+print_scope_summaries
+awk -F '\t' 'NR > 1 {total[$2]++; if ($8 == "ok" || $8 == "reference" || $8 == "no_program" || $8 == "compile_only") good[$2]++;} END {for (b in total) {score=good[b]+0; if (!seen || score > best) {seen=1; best=score; winner=b}} if (seen) printf "winner_by_coverage=%s good=%d\n", winner, best; else print "winner_by_coverage=none"}' "$summary"
+awk -F '\t' '
+  NR > 1 {
+    rows[NR]=$0;
+    if ($2 == "interpreter") { ref_has_program[$1]=$4; ref_build[$1]=$6; ref_run[$1]=$7; }
+  }
+  END {
+    for (i = 2; i <= NR; i++) {
+      split(rows[i], f, "\t");
+      src=f[1]; backend=f[2]; build=f[6]; run=f[7]; output=f[8];
+      expected_error = ((ref_has_program[src] == "true" && ref_run[src] == "run_failed"));
+      if (output == "output_mismatch" || build == "build_failed" || build == "build_timeout" || (run == "run_failed" && !expected_error) || run == "lane_unproven") {
+        rank++;
+        printf "problem_row=%d source=%s backend=%s build=%s run=%s output=%s build_ms=%s run_ms=%s note=%s\n", rank, f[1], f[2], f[6], f[7], f[8], f[9], f[10], f[11];
+      }
+    }
+  }
+' "$summary"
+awk -F '\t' 'NR > 1 { ms=($9+0)+($10+0); if (ms > 0) print ms "\t" $1 "\t" $2 "\t" $9 "\t" $10 "\t" $6 "/" $7 "/" $8 }' "$summary" | sort -rn | head -10 | awk -F '\t' 'BEGIN { rank=0 } { rank++; printf "slow_row=%d total_ms=%.3f source=%s backend=%s build_ms=%s run_ms=%s status=%s\n", rank, $1, $2, $3, $4, $5, $6 }'

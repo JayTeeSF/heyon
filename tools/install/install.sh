@@ -333,7 +333,7 @@ main() {
     "$stage_dir/hey-${version}-${target}" \
     "$stage_dir"
   do
-    if [ -x "$cand_root/bin/jayotee" ] || [ -x "$cand_root/bin/hey" ]; then
+    if [ -x "$cand_root/bin/jayotee" ] || [ -x "$cand_root/bin/jayotee" ]; then
       extracted_root="$cand_root"
       break
     fi
@@ -345,16 +345,16 @@ main() {
   mv "$extracted_root" "$install_dir"
   rm -rf "$stage_dir"
 
-  if [ ! -x "$install_dir/bin/jayotee" ] && [ -x "$install_dir/bin/hey" ]; then
+  if [ ! -x "$install_dir/bin/jayotee" ] && [ -x "$install_dir/bin/jayotee" ]; then
     atomic_symlink "hey" "$install_dir/bin/jayotee"
   fi
 
   if [ "$runtime_only" -eq 1 ]; then
     say "pruning dev/IDE/cross-compile tools (--runtime-only mode)"
     rm -f \
-      "$install_dir/bin/hey-package" \
-      "$install_dir/bin/hey-packager" \
-      "$install_dir/bin/hey-install" \
+      "$install_dir/bin/jayotee-package" \
+      "$install_dir/bin/jayotee-packager" \
+      "$install_dir/bin/jayotee-install" \
       "$install_dir/bin/jayotee-package" \
       "$install_dir/bin/jayotee-packager" \
       "$install_dir/bin/jayotee-install" \
@@ -363,15 +363,15 @@ main() {
       "$install_dir/bin/jayotee-explain" \
       "$install_dir/bin/jayotee-audit" \
       "$install_dir/bin/jayotee-native" \
-      "$install_dir/libexec/hey/hey-lsp" \
-      "$install_dir/libexec/hey/hey-repl" \
-      "$install_dir/libexec/hey/hey-fix" \
-      "$install_dir/libexec/hey/hey-explain" \
-      "$install_dir/libexec/hey/hey-audit" \
-      "$install_dir/libexec/hey/hey-native-gen" \
-      "$install_dir/libexec/hey/hey-package" \
-      "$install_dir/libexec/hey/hey-packager" \
-      "$install_dir/libexec/hey/hey-install"
+      "$install_dir/libexec/jyt/jyt-lsp" \
+      "$install_dir/libexec/jyt/jyt-repl" \
+      "$install_dir/libexec/jyt/jyt-fix" \
+      "$install_dir/libexec/jyt/jyt-explain" \
+      "$install_dir/libexec/jyt/jyt-audit" \
+      "$install_dir/libexec/jyt/jyt-native-gen" \
+      "$install_dir/libexec/jyt/jyt-package" \
+      "$install_dir/libexec/jyt/jyt-packager" \
+      "$install_dir/libexec/jyt/jyt-install"
     if [ -d "$install_dir/lib/hey/targets" ]; then
       for tdir in "$install_dir/lib/hey/targets"/*; do
         [ -e "$tdir" ] || continue
@@ -380,8 +380,8 @@ main() {
         fi
       done
     fi
-    if [ -d "$install_dir/libexec/hey/codegen/stubs" ]; then
-      for sdir in "$install_dir/libexec/hey/codegen/stubs"/*; do
+    if [ -d "$install_dir/libexec/jyt/codegen/stubs" ]; then
+      for sdir in "$install_dir/libexec/jyt/codegen/stubs"/*; do
         [ -e "$sdir" ] || continue
         if [ "$(basename "$sdir")" != "$target" ]; then
           rm -rf "$sdir"
@@ -396,15 +396,15 @@ main() {
   atomic_symlink "toolchains/$version" "$prefix/current"
   if [ "$runtime_only" -eq 1 ]; then
     rm -f \
-      "$prefix/bin/hey-compile" "$prefix/bin/hey-package" "$prefix/bin/hey-packager" "$prefix/bin/hey-install" \
+      "$prefix/bin/jayotee-compile" "$prefix/bin/jayotee-package" "$prefix/bin/jayotee-packager" "$prefix/bin/jayotee-install" \
       "$prefix/bin/jayotee-compile" "$prefix/bin/jayotee-package" "$prefix/bin/jayotee-packager" "$prefix/bin/jayotee-install" \
       "$prefix/bin/jayotee-lsp" "$prefix/bin/jayotee-fix" "$prefix/bin/jayotee-audit" "$prefix/bin/jayotee-explain" "$prefix/bin/jayotee-native"
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
-    atomic_symlink "jayotee" "$prefix/bin/hey"
+    atomic_symlink "jayotee" "$prefix/bin/jayotee"
   else
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
-    atomic_symlink "jayotee" "$prefix/bin/hey"
-    for tool in jayotee-compile jayotee-package jayotee-packager jayotee-install jayotee-lsp jayotee-fix jayotee-audit jayotee-explain jayotee-native hey-compile hey-package hey-packager hey-install; do
+    atomic_symlink "jayotee" "$prefix/bin/jayotee"
+    for tool in jayotee-compile jayotee-package jayotee-packager jayotee-install jayotee-lsp jayotee-fix jayotee-audit jayotee-explain jayotee-native jyt-compile jyt-package jyt-packager jyt-install; do
       if [ -x "$install_dir/bin/$tool" ] || [ -L "$install_dir/bin/$tool" ]; then
         atomic_symlink "../current/bin/$tool" "$prefix/bin/$tool"
       fi

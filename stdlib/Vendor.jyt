@@ -213,7 +213,7 @@ fn vendor_absolute_value(path)
 end
 
 fn vendor_default_hey_root_value()
-  return Env.default('HEY_ROOT', vendor_pwd_value())
+  return Env.default('JYT_ROOT', vendor_pwd_value())
 end
 
 fn vendor_validate_plan_flags(args)
@@ -282,7 +282,7 @@ fn vendor_plan_from_args_value(args)
     target: target, host_target: host_target, build: !Cli.flag?(args, 'no-build'),
     minimal: Cli.flag?(args, 'minimal'), container: flags.container,
     container_image: Cli.flag(args, 'container-image', 'debian:bookworm-slim'),
-    jobs: Cli.flag(args, 'jobs', Env.default('HEY_VENDOR_JOBS', 'auto')),
+    jobs: Cli.flag(args, 'jobs', Env.default('JYT_VENDOR_JOBS', 'auto')),
     macos_trust: flags.macos_trust, macos_sign_identity: flags.macos_identity,
     hey_root: hey_root, version: version,
     dist_dir: Files.join(Files.join(hey_root, 'dist'), 'hey-' + version + '-' + target),
@@ -425,12 +425,12 @@ fn vendor_container_command_text_value(plan)
     'copy_native_file(){ name="$1"; path="$(clang -print-file-name="$name")"; test "$path" != "$name"; cp -L "$path" "$native_root/$name"; }',
     'for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.so.1; do copy_native_file "$name"; done',
     'mkdir -p "' + 'build/vendor-' + plan.target + '" "$release_dir"',
-    'make --no-print-directory -j"$jobs" --output-sync=target BUILD_DIR=build/vendor-' + plan.target + ' RELEASE_BUILD_DIR="$release_dir" HEY_COMPILER_BUILD_DIR="$release_dir/compiler-cache" HEY_SDK_TOOLCHAIN_ROOT="$toolchain_root" HEY_SDK_SYSROOT_ROOT="$sysroot_root" HEY_SDK_NATIVE_ROOT="$native_root" dist-host',
-    'PATH=/nonexistent ' + dist + '/libexec/hey/hey-toolchain toolchain | grep "self_contained_sdk=ready"',
+    'make --no-print-directory -j"$jobs" --output-sync=target BUILD_DIR=build/vendor-' + plan.target + ' RELEASE_BUILD_DIR="$release_dir" JYT_COMPILER_BUILD_DIR="$release_dir/compiler-cache" JYT_SDK_TOOLCHAIN_ROOT="$toolchain_root" JYT_SDK_SYSROOT_ROOT="$sysroot_root" JYT_SDK_NATIVE_ROOT="$native_root" dist-host',
+    'PATH=/nonexistent ' + dist + '/libexec/jyt/hey-toolchain toolchain | grep "self_contained_sdk=ready"',
     'cd /tmp',
-    'PATH=/nonexistent HEY_ROOT=' + dist + ' HEY_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey-selfc /src/examples/hello.hey -o /tmp/hey-vendor-hello',
+    'PATH=/nonexistent JYT_ROOT=' + dist + ' JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey-selfc /src/examples/hello.hey -o /tmp/hey-vendor-hello',
     '/tmp/hey-vendor-hello',
-    'HEY_ROOT=' + dist + ' HEY_RUN_CACHE_DIR=/tmp/hey-vendor-run-cache HEY_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey /src/tools/jyt_vendor_verify.jyt'
+    'JYT_ROOT=' + dist + ' JYT_RUN_CACHE_DIR=/tmp/hey-vendor-run-cache JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey /src/tools/jyt_vendor_verify.jyt'
   ], "\n")
 end
 
@@ -500,7 +500,7 @@ fn vendor_validate_dist_value(plan)
   if !Files.directory?(plan.dist_dir)
     return vendor_result_error_value('missing_dist', 'missing dist directory: ' + plan.dist_dir)
   end
-  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/hey/hey-toolchain']
+  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/jyt/hey-toolchain']
     let path = Files.join(plan.dist_dir, relative)
     if !Files.file?(path)
       return vendor_result_error_value('missing_distribution_executable', 'missing executable: ' + path)
@@ -541,7 +541,7 @@ fn vendor_macos_binary_paths_value(plan)
     Files.join(plan.dest, 'bin/hey'),
     Files.join(plan.dest, 'bin/hey-selfc'),
     Files.join(plan.dest, 'bin/hey-package'),
-    Files.join(plan.dest, 'libexec/hey/hey-toolchain')
+    Files.join(plan.dest, 'libexec/jyt/hey-toolchain')
   ]
 end
 
@@ -613,7 +613,7 @@ end
 """
   # Verify the staged product entrypoint: the launcher must find its compiler, private seed, stdlib, runtime, and tools entirely inside the staged distribution.
   let verify_hey = Files.join(plan.dest, 'bin/hey')
-  let outcome = Process.run_env_argv({'HEY_ROOT': plan.dest, 'HEY_RUN_CACHE_DIR': cache_path, 'HEY_COMPILER_BUILD_DIR': Files.join(tmp_dir, 'compiler-cache')}, [verify_hey, check_path])
+  let outcome = Process.run_env_argv({'JYT_ROOT': plan.dest, 'JYT_RUN_CACHE_DIR': cache_path, 'JYT_COMPILER_BUILD_DIR': Files.join(tmp_dir, 'compiler-cache')}, [verify_hey, check_path])
   let clean = Files.remove_tree(tmp_dir)
   if !outcome.ok
     let detail = Text.chomp(outcome.stderr)
@@ -639,7 +639,7 @@ fn vendor_stage_and_verify_dist(plan, stage)
     return copied
   end
   let chmodded = Result.ok(stage)
-  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/hey/hey-toolchain']
+  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/jyt/hey-toolchain']
     if chmodded.ok
       set chmodded = Files.make_executable(Files.join(stage, relative))
     end

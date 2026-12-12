@@ -1,5 +1,5 @@
 # Pure-Hey CLI porcelain subcommand router & multi-call dispatcher
-# (replaces runtime/hey_cli_driver.c; zero shell / coreutil invocations).
+# (replaces runtime/jyt_cli_driver.c; zero shell / coreutil invocations).
 
 import './jyt_driver_targets.jyt'
 import './jyt_driver_pipeline.jyt'
@@ -27,17 +27,17 @@ end
 private fn dc_checkout_env(root)
   let env_map = {}
   if dc_has_stdlib_version?(root)
-    set env_map = put(env_map, 'HEY_ROOT', root)
-    set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
-    if len(Env.default('HEY_COMPILER_BUILD_DIR', '')) == 0
-      set env_map = put(env_map, 'HEY_COMPILER_BUILD_DIR', Files.join(root, 'build'))
+    set env_map = put(env_map, 'JYT_ROOT', root)
+    set env_map = put(env_map, 'JYT_STDLIB_PATH', Files.join(root, 'stdlib'))
+    if len(Env.default('JYT_COMPILER_BUILD_DIR', '')) == 0
+      set env_map = put(env_map, 'JYT_COMPILER_BUILD_DIR', Files.join(root, 'build'))
     end
   end
   return env_map
 end
 
 private fn dc_find_full_launcher(root)
-  let explicit = Env.default('HEY_RUN_FULL', '')
+  let explicit = Env.default('JYT_RUN_FULL', '')
   if len(explicit) > 0
     let hit = JytDriverTargets.resolve_exec(explicit)
     if len(hit) > 0
@@ -46,12 +46,12 @@ private fn dc_find_full_launcher(root)
   end
   let exe = Env.executable_path()
   if len(exe) > 0
-    let sib = JytDriverTargets.resolve_exec(Files.join(Files.dirname(exe), 'hey-full'))
+    let sib = JytDriverTargets.resolve_exec(Files.join(Files.dirname(exe), 'jyt-full'))
     if len(sib) > 0
       return sib
     end
   end
-  for rel in ['libexec/hey/hey-full', 'build/hey-full']
+  for rel in ['libexec/jyt/jyt-full', 'build/jyt-full']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return hit
@@ -65,7 +65,7 @@ private fn dc_require_full_launcher(root)
   if len(launcher) > 0
     return launcher
   end
-  warn 'hey: compiled application launcher is missing; run make build/hey'
+  warn 'hey: compiled application launcher is missing; run make build/jayotee'
   Process.exit(70)
   return ''
 end
@@ -139,7 +139,7 @@ private fn dc_exec_rel_script(root, rel, rest_args)
 end
 
 private fn dc_exec_bundled_or_tool(root, bin_name, tool_rel, rest_args)
-  for rel in ['libexec/hey/' + bin_name, 'bin/' + bin_name, 'build/' + bin_name]
+  for rel in ['libexec/jyt/' + bin_name, 'bin/' + bin_name, 'build/' + bin_name]
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return dc_exec_replace(dc_checkout_env(root), [hit, ...rest_args])
@@ -167,33 +167,33 @@ private fn dc_help_main_head()
     Hey command line
 
     Everyday use
-      ./bin/hey                                 Start interactive Hey (compiled REPL)
-      ./bin/hey -i [FILE.hey [args...]]         Run optional FILE.hey, then stay interactive (--interactive)
-      ./bin/hey FILE.hey [args...]              Compile/cache and run a Hey program
-      ./bin/hey run FILE.hey [args...]          Compile/cache and run a Hey program
-      ./bin/hey --warn-boxed FILE.hey [args...] Report MIR boxed-fallback optimization tips
-      ./bin/hey --phase-profile PATH FILE.hey   Write per-phase compiler telemetry to PATH
-      ./bin/hey -- FILE.hey [args...]           Run a script whose name begins with -
-      ./bin/hey -e CODE [args...]               Compile/cache and run inline Hey code (--eval)
-      ./bin/hey build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.hey -o APP  Build a native application
-      ./bin/hey check [--warn-boxed] [--phase-profile PATH] FILE.hey   Check and type/MIR-verify a Hey program
+      ./bin/jayotee                                 Start interactive Hey (compiled REPL)
+      ./bin/jayotee -i [FILE.hey [args...]]         Run optional FILE.hey, then stay interactive (--interactive)
+      ./bin/jayotee FILE.hey [args...]              Compile/cache and run a Hey program
+      ./bin/jayotee run FILE.hey [args...]          Compile/cache and run a Hey program
+      ./bin/jayotee --warn-boxed FILE.hey [args...] Report MIR boxed-fallback optimization tips
+      ./bin/jayotee --phase-profile PATH FILE.hey   Write per-phase compiler telemetry to PATH
+      ./bin/jayotee -- FILE.hey [args...]           Run a script whose name begins with -
+      ./bin/jayotee -e CODE [args...]               Compile/cache and run inline Hey code (--eval)
+      ./bin/jayotee build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.hey -o APP  Build a native application
+      ./bin/jayotee check [--warn-boxed] [--phase-profile PATH] FILE.hey   Check and type/MIR-verify a Hey program
       ./bin/jayotee fix [--check] PATH...       Auto-fix warnings, legacy bare builtins, and .length/.size
       ./bin/jayotee fix rename [--check] OLD NEW PATH... Symbol-ID-based rename across files
       ./bin/jayotee fix migrate-hey [--check] PATH... Migrate legacy Hey files, manifests, and env vars to Jayotee
-      ./bin/hey audit [PATH...] [--json] [--strict]  Audit re-let shadowing, deprecations, and capabilities
-      ./bin/hey explain [--ownership] [--regions] [--json] FILE.hey  Inspect ownership, regions, and --warn-boxed
-      ./bin/hey lsp                             Start self-hosted Hey LSP server (JSON-RPC 2.0 stdio)
-      ./bin/hey doctor                          Check SDK health, codegen tools, and installed targets
-      ./bin/hey target list|info|add ...        List, inspect, or install cross-compile targets
-      ./bin/hey test FILE.hey                   Run embedded specs in one source file
-      ./bin/hey -v | --version                  Print the Hey toolchain version
-      ./bin/hey test [TEST-OPTIONS]              Run repository verification
-      ./bin/hey verify preflight|focused|matrix  Run explicit verification tiers
-      ./bin/hey phase admit|hir|mir|llvm|build|run  Replay deterministic compiler phases
-      ./bin/hey doc SYMBOL                      Describe a language or stdlib symbol
-      ./bin/hey cache path|gc                   Inspect or garbage-collect caches
-      ./bin/hey calibrate                       Measure and cache this machine's Cost.*_ns()
-      ./bin/hey install [OPTIONS]               Install/configure this Hey checkout
+      ./bin/jayotee audit [PATH...] [--json] [--strict]  Audit re-let shadowing, deprecations, and capabilities
+      ./bin/jayotee explain [--ownership] [--regions] [--json] FILE.hey  Inspect ownership, regions, and --warn-boxed
+      ./bin/jayotee lsp                             Start self-hosted Hey LSP server (JSON-RPC 2.0 stdio)
+      ./bin/jayotee doctor                          Check SDK health, codegen tools, and installed targets
+      ./bin/jayotee target list|info|add ...        List, inspect, or install cross-compile targets
+      ./bin/jayotee test FILE.hey                   Run embedded specs in one source file
+      ./bin/jayotee -v | --version                  Print the Hey toolchain version
+      ./bin/jayotee test [TEST-OPTIONS]              Run repository verification
+      ./bin/jayotee verify preflight|focused|matrix  Run explicit verification tiers
+      ./bin/jayotee phase admit|hir|mir|llvm|build|run  Replay deterministic compiler phases
+      ./bin/jayotee doc SYMBOL                      Describe a language or stdlib symbol
+      ./bin/jayotee cache path|gc                   Inspect or garbage-collect caches
+      ./bin/jayotee calibrate                       Measure and cache this machine's Cost.*_ns()
+      ./bin/jayotee install [OPTIONS]               Install/configure this Hey checkout
   HELP
 end
 
@@ -201,23 +201,23 @@ private fn dc_help_main_text()
   return dc_help_main_head() + <<~HELP
 
     Learning and documentation
-      ./bin/hey tour list|run|verify
-      ./bin/hey challenge list|show|check|verify
-      ./bin/hey learn build|verify|profile
-      ./bin/hey doc-site --out DIR [OPTIONS]    Low-level renderer
+      ./bin/jayotee tour list|run|verify
+      ./bin/jayotee challenge list|show|check|verify
+      ./bin/jayotee learn build|verify|profile
+      ./bin/jayotee doc-site --out DIR [OPTIONS]    Low-level renderer
 
     Packages and native extensions
-      ./bin/hey package ...                     Package install/publish/lock commands
-      ./bin/hey native ...                      Generate native-extension ABI shims
-      ./bin/hey vendor ...                      Vendor a target distribution into an app
+      ./bin/jayotee package ...                     Package install/publish/lock commands
+      ./bin/jayotee native ...                      Generate native-extension ABI shims
+      ./bin/jayotee vendor ...                      Vendor a target distribution into an app
 
     Distributions
-      ./bin/hey windows runtime-test-bundle ... Temporary Win32 runtime promotion harness
-      ./bin/hey mobile ios|android ...          Native mobile target commands
+      ./bin/jayotee windows runtime-test-bundle ... Temporary Win32 runtime promotion harness
+      ./bin/jayotee mobile ios|android ...          Native mobile target commands
 
     More help
-      ./bin/hey help all
-      ./bin/hey help windows
+      ./bin/jayotee help all
+      ./bin/jayotee help windows
       ./libexec/test --help
       ./libexec/perf --help
 
@@ -231,22 +231,22 @@ private fn dc_help_all_tail()
   return <<~TAIL
 
     Source-checkout maintenance
-      ./bin/hey build-self [MODE]               Run Hey self-host build orchestrator
-      ./bin/hey clean                           Remove generated build products
-      ./bin/hey rebuild                         Clean and rebuild the compiler
-      ./bin/hey selfc ...                       Invoke the self-hosted compiler driver
-      ./bin/hey perf ...                        Same command family as ./libexec/perf
-      ./bin/hey zip [OPTIONS]                   Generate a safe complete source ZIP
-      ./bin/hey windows azure-create|status|delete
+      ./bin/jayotee build-self [MODE]               Run Hey self-host build orchestrator
+      ./bin/jayotee clean                           Remove generated build products
+      ./bin/jayotee rebuild                         Clean and rebuild the compiler
+      ./bin/jayotee selfc ...                       Invoke the self-hosted compiler driver
+      ./bin/jayotee perf ...                        Same command family as ./libexec/perf
+      ./bin/jayotee zip [OPTIONS]                   Generate a safe complete source ZIP
+      ./bin/jayotee windows azure-create|status|delete
       ./libexec/test --conformance|--compiler-contract|--release-a|--release-b|--release-c
       ./libexec/perf scheduler [OPTIONS]            Scheduler profile matrix
 
     Bootstrap-only top-level files
-      ./libexec/hey-zip-source                      Needed before an installed Hey exists
-      ./libexec/hey-apply-source-zip                Extracted from a candidate archive to apply it safely
+      ./libexec/jyt-zip-source                      Needed before an installed Hey exists
+      ./libexec/jyt-apply-source-zip                Extracted from a candidate archive to apply it safely
 
     Command policy
-      Public porcelain is selected through ./bin/hey, ./libexec/test,
+      Public porcelain is selected through ./bin/jayotee, ./libexec/test,
       and ./libexec/perf. bin/subcmds contains private implementations and compatibility
       plumbing. tools/windows contains files copied into the temporary Windows test
       ZIP; those scripts are not separate language commands.
@@ -267,14 +267,14 @@ private fn dc_help_main(root, args)
     return 0
   end
   if section == 'windows'
-    return dc_exec_rel_script(root, 'bin/subcmds/hey-windows', ['help'])
+    return dc_exec_rel_script(root, 'bin/subcmds/jayotee-windows', ['help'])
   end
-  warn 'unknown help topic: ' + section + "\ntry: ./bin/hey help all"
+  warn 'unknown help topic: ' + section + "\ntry: ./bin/jayotee help all"
   return 2
 end
 
 private fn dc_sdk_include_dir(root)
-  for rel in ['include', 'libexec/hey/include', 'runtime']
+  for rel in ['include', 'libexec/jyt/include', 'runtime']
     let dir = Files.join(root, rel)
     if Files.file?(Files.join(dir, 'jyt_native_abi.h')) or Files.file?(Files.join(dir, 'hey_native_abi.h'))
       return dir
@@ -307,17 +307,17 @@ private fn dc_native_main(root, args)
     says dc_sdk_include_dir(root)
     return 0
   end
-  return dc_exec_bundled_or_tool(root, 'hey-native-gen', 'tools/jyt_native_generate.jyt', args)
+  return dc_exec_bundled_or_tool(root, 'jyt-native-gen', 'tools/jyt_native_generate.jyt', args)
 end
 
 private fn dc_toolchain_main(root, args)
-  for rel in ['libexec/hey/hey-toolchain', 'build/hey-toolchain']
+  for rel in ['libexec/jyt/jyt-toolchain', 'build/jyt-toolchain']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return dc_exec_replace(dc_checkout_env(root), [hit, ...args])
     end
   end
-  warn 'hey-toolchain: the native toolchain tool is missing; run make build/hey-toolchain'
+  warn 'jyt-toolchain: the native toolchain tool is missing; run make build/jyt-toolchain'
   return 70
 end
 
@@ -331,14 +331,14 @@ private fn dc_repl_script_env(args)
       set i = i + 2
     elsif a == '--'
       if i + 1 < len(args) and Files.file?(args[i + 1])
-        return {HEY_SCRIPT_PATH: JytDriverTargets.abs_path(args[i + 1])}
+        return {JYT_SCRIPT_PATH: JytDriverTargets.abs_path(args[i + 1])}
       end
       return {}
     elsif Text.starts_with?(a, '-')
       return {}
     else
       if Files.file?(a)
-        return {HEY_SCRIPT_PATH: JytDriverTargets.abs_path(a)}
+        return {JYT_SCRIPT_PATH: JytDriverTargets.abs_path(a)}
       end
       return {}
     end
@@ -349,7 +349,7 @@ end
 private fn dc_refresh_stale_repl(root, repl_bin)
   let rmeta = Files.metadata(repl_bin)
   let stale = false
-  for rel in ['tools/hey_repl.jyt', 'tools/hey_repl.hey', 'stdlib/Version.jyt', 'stdlib/Version.hey', 'build/hey_runtime.o']
+  for rel in ['tools/jyt_repl.jyt', 'stdlib/Version.jyt', 'build/jyt_runtime.o']
     let p = Files.join(root, rel)
     if Files.file?(p) and Files.metadata(p).modified_ns > rmeta.modified_ns
       set stale = true
@@ -358,7 +358,7 @@ private fn dc_refresh_stale_repl(root, repl_bin)
   if !stale
     return
   end
-  for rel in ['build/hey-bootstrap', 'build/bootstrap']
+  for rel in ['build/jyt-bootstrap', 'build/bootstrap']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       let _r = Process.run_argv([hit, 'all'])
@@ -369,15 +369,15 @@ end
 
 private fn dc_exec_repl(root, args)
   let env_map = {...dc_checkout_env(root), ...dc_repl_script_env(args)}
-  let hit = JytDriverTargets.resolve_exec(Files.join(root, 'libexec/hey/hey-repl'))
+  let hit = JytDriverTargets.resolve_exec(Files.join(root, 'libexec/jyt/jyt-repl'))
   if len(hit) == 0
-    set hit = JytDriverTargets.resolve_exec(Files.join(root, 'build/hey-repl'))
+    set hit = JytDriverTargets.resolve_exec(Files.join(root, 'build/jyt-repl'))
     if len(hit) > 0
       dc_refresh_stale_repl(root, hit)
     end
   end
   if len(hit) == 0
-    warn 'hey: compiled interactive session host is missing; run make build/hey'
+    warn 'hey: compiled interactive session host is missing; run make build/jayotee'
     return 70
   end
   return dc_exec_replace(env_map, [hit, ...args])
@@ -402,11 +402,11 @@ private fn dc_cmd_expressions(root, args)
       Hey expressions
 
       Usage:
-        ./bin/hey expressions
-        ./bin/hey expressions --random
-        ./bin/hey expressions --first-run
-        ./bin/hey expressions --easter-egg
-        ./bin/hey expressions --tagline
+        ./bin/jayotee expressions
+        ./bin/jayotee expressions --random
+        ./bin/jayotee expressions --first-run
+        ./bin/jayotee expressions --easter-egg
+        ./bin/jayotee expressions --tagline
 
       Prints the friendly Hey expression catalogue from stdlib/JytExpressions.jyt.
     HELP
@@ -443,10 +443,10 @@ private fn dc_cmd_doc(root, args)
       Hey API docs
 
       Usage:
-        ./bin/hey doc
-        ./bin/hey doc net.listener
-        ./bin/hey doc --reserved [--format tsv|json]
-        ./bin/hey doc jobs.result
+        ./bin/jayotee doc
+        ./bin/jayotee doc net.listener
+        ./bin/jayotee doc --reserved [--format tsv|json]
+        ./bin/jayotee doc jobs.result
 
       Prints source-visible API reference metadata from stdlib:Docs. This is the
       current describe surface used by the CLI and generated API documentation.
@@ -475,20 +475,20 @@ private fn dc_cmd_package(root, args)
     set sub = args[1]
   end
   if sub == 'init'
-    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_package_init.jyt'), dc_slice_args(args, 2))
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', Files.join(root, 'tools/jyt_package_init.jyt'), dc_slice_args(args, 2))
   end
   for pc in ['doctor', 'check', 'test', 'function-table', 'release', 'publish', 'all', 'source-zip', 'bump', 'update-packages', 'update_packages', 'helper-path']
     if sub == pc
-      return dc_exec_bundled_or_tool(root, 'hey-packager', 'tools/jyt_packager.jyt', dc_slice_args(args, 1))
+      return dc_exec_bundled_or_tool(root, 'jyt-packager', 'tools/jyt_packager.jyt', dc_slice_args(args, 1))
     end
   end
-  for rel in ['libexec/hey/hey-package', 'bin/hey-package', 'build/hey-package', 'build/hey-package-llvm']
+  for rel in ['libexec/jyt/jyt-package', 'bin/jayotee-package', 'build/jyt-package', 'build/jyt-package-llvm']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return dc_exec_replace(dc_checkout_env(root), [hit, ...dc_slice_args(args, 1)])
     end
   end
-  return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_package.jyt'), dc_slice_args(args, 1))
+  return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', Files.join(root, 'tools/jyt_package.jyt'), dc_slice_args(args, 1))
 end
 
 private fn dc_cmd_advise(root, args)
@@ -529,7 +529,7 @@ private fn dc_cmd_advise(root, args)
 end
 
 private fn dc_cmd_rebuild_or_clean(root, cmd, rest)
-  for rel in ['build/bootstrap', 'bootstrap', 'build/hey-bootstrap']
+  for rel in ['build/bootstrap', 'bootstrap', 'build/jyt-bootstrap']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return dc_exec_replace(dc_checkout_env(root), [hit, cmd, ...rest])
@@ -564,7 +564,7 @@ private fn dc_env_first(keys)
 end
 
 private fn dc_find_package_project_root()
-  let explicit = dc_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
+  let explicit = dc_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'JYT_PROJECT_ROOT'])
   let cur = Env.cwd()
   if len(explicit) > 0
     set cur = JytDriverTargets.abs_path(explicit)
@@ -591,9 +591,9 @@ private fn dc_try_package_command(root, args)
     return false
   end
   let query_cmd = []
-  let pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'bin/hey-package'))
+  let pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'bin/jayotee-package'))
   if len(pkg_bin) == 0
-    set pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'build/hey-package-llvm'))
+    set pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'build/jyt-package-llvm'))
   end
   if len(pkg_bin) > 0
     set query_cmd = [pkg_bin, 'command-path', args[0], '--project', project]
@@ -621,11 +621,11 @@ private fn dc_try_package_command(root, args)
     set lock_file_path = Files.join(project, 'hey.lock.json')
   end
   let env_map = {
-    HEY_ROOT: root,
-    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
-    HEY_PROJECT_ROOT: project,
-    HEY_PACKAGE_PATH: pkg_dir_path,
-    HEY_LOCKFILE: lock_file_path
+    JYT_ROOT: root,
+    JYT_STDLIB_PATH: Files.join(root, 'stdlib'),
+    JYT_PROJECT_ROOT: project,
+    JYT_PACKAGE_PATH: pkg_dir_path,
+    JYT_LOCKFILE: lock_file_path
   }
   let launcher = dc_require_full_launcher(root)
   let _rc = dc_exec_replace(env_map, [launcher, target, ...dc_slice_args(args, 1)])
@@ -634,7 +634,7 @@ private fn dc_try_package_command(root, args)
 end
 
 private fn dc_default_compile_self(root, fallback_self)
-  for rel in ['bin/hey-compile', 'bin/subcmds/hey-compile']
+  for rel in ['bin/jayotee-compile', 'bin/subcmds/jayotee-compile']
     let p = Files.join(root, rel)
     if Files.file?(p)
       return p
@@ -643,7 +643,7 @@ private fn dc_default_compile_self(root, fallback_self)
   if len(fallback_self) > 0
     return fallback_self
   end
-  return 'hey-compile'
+  return 'jyt-compile'
 end
 
 private fn dc_dispatch_core_cmds(root, self_loc, cmd, args)
@@ -660,7 +660,7 @@ private fn dc_dispatch_core_cmds(root, self_loc, cmd, args)
       return {handled: true, rc: 2}
     end
     let launcher = dc_require_full_launcher(root)
-    return {handled: true, rc: dc_exec_replace({...dc_checkout_env(root), HEY_RUN_MODE: 'repl-fragment'}, [launcher, ...rest])}
+    return {handled: true, rc: dc_exec_replace({...dc_checkout_env(root), JYT_RUN_MODE: 'repl-fragment'}, [launcher, ...rest])}
   elsif cmd == 'help' or cmd == '--help' or cmd == '-h' or cmd == 'commands'
     return {handled: true, rc: dc_help_main(root, rest)}
   elsif cmd == '--version' or cmd == 'version' or cmd == '-v'
@@ -695,7 +695,7 @@ private fn dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
       warn 'usage: hey run FILE.hey [args...]'
       return {handled: true, rc: 2}
     end
-    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', rest)}
+    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', '', rest)}
   elsif cmd == 'compile'
     let c_args = rest
     if len(rest) == 0 or (rest[0] != 'build' and rest[0] != 'check' and !Text.starts_with?(rest[0], '--') and rest[0] != '-v')
@@ -722,10 +722,10 @@ private fn dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
     end
     let t1 = args[1]
     if t1 == '--all' or t1 == 'all'
-      return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-test', ['--full'])}
+      return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-test', ['--full'])}
     end
     if Text.ends_with?(t1, '.jyt') or Text.ends_with?(t1, '.hey') or Text.ends_with?(t1, '.jytx') or Text.ends_with?(t1, '.heyx')
-      return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled test launcher is missing; run make build/hey', '--test', rest)}
+      return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled test launcher is missing; run make build/jayotee', '--test', rest)}
     end
     return {handled: true, rc: dc_exec_rel_script(root, 'libexec/test', rest)}
   elsif cmd == 'doc' or cmd == 'docs' or cmd == 'describe'
@@ -733,9 +733,9 @@ private fn dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
   elsif cmd == 'package' or cmd == 'packages'
     return {handled: true, rc: dc_cmd_package(root, args)}
   elsif cmd == 'packager'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-packager', 'tools/jyt_packager.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-packager', 'tools/jyt_packager.jyt', rest)}
   elsif cmd == 'fmt'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-fix', 'tools/jyt_fix.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-fix', 'tools/jyt_fix.jyt', rest)}
   end
   return {handled: false, rc: 0}
 end
@@ -754,19 +754,19 @@ private fn dc_dispatch_repo_cmds(root, cmd, rest)
   if cmd == 'perf'
     return {handled: true, rc: dc_exec_rel_script(root, 'libexec/perf', rest)}
   elsif cmd == 'zip'
-    return {handled: true, rc: dc_exec_rel_script(root, 'libexec/hey-zip-source', rest)}
+    return {handled: true, rc: dc_exec_rel_script(root, 'libexec/jyt-zip-source', rest)}
   elsif cmd == 'windows'
-    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-windows', rest)}
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-windows', rest)}
   elsif cmd == 'mobile'
-    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-mobile', rest)}
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-mobile', rest)}
   elsif cmd == 'verify'
-    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-verify', rest)}
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-verify', rest)}
   elsif cmd == 'rebuild' or cmd == 'clean'
     return {handled: true, rc: dc_cmd_rebuild_or_clean(root, cmd, rest)}
   elsif cmd == 'cache'
-    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-cache', rest)}
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-cache', rest)}
   elsif cmd == 'install'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-install', 'tools/jyt_install.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-install', 'tools/jyt_install.jyt', rest)}
   end
   return {handled: false, rc: 0}
 end
@@ -795,17 +795,17 @@ private fn dc_dispatch_tool_cmds(root, cmd, args)
       print "Usage: hey calibrate\n\nMeasures what each runtime primitive costs on this machine with this toolchain\nbuild: a function call, an actor message, a worker-pool item, a Job item and a\nstream element, each the median of five batches. The result is cached per\ntoolchain build and machine, where Cost.*_ns() reads it. Until it has run,\nCost.*_ns() returns the built-in medians. Run it on a quiet machine.\n"
       return {handled: true, rc: 0}
     end
-    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_calibrate.jyt'), rest)}
+    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', Files.join(root, 'tools/jyt_calibrate.jyt'), rest)}
   elsif cmd == 'advise'
     return {handled: true, rc: dc_cmd_advise(root, args)}
   elsif cmd == 'fix'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-fix', 'tools/jyt_fix.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-fix', 'tools/jyt_fix.jyt', rest)}
   elsif cmd == 'audit'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-audit', 'tools/jyt_audit.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-audit', 'tools/jyt_audit.jyt', rest)}
   elsif cmd == 'explain'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-explain', 'tools/jyt_explain.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-explain', 'tools/jyt_explain.jyt', rest)}
   elsif cmd == 'lsp'
-    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-lsp', 'tools/jyt_lsp.jyt', rest)}
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'jyt-lsp', 'tools/jyt_lsp.jyt', rest)}
   end
   return dc_dispatch_repo_cmds(root, cmd, rest)
 end
@@ -829,7 +829,7 @@ private fn dc_command_fallback(root, cmd, args)
       warn 'hey: ' + cmd + ' requires a code argument; run hey help'
       return 2
     end
-    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', '', args)
   end
   if Text.starts_with?(cmd, '--eval=') or cmd == '--warn-boxed' or cmd == '--phase-profile' or Text.starts_with?(cmd, '--phase-profile=') or cmd == '--deny' or cmd == '--allow' or Text.starts_with?(cmd, '--deny=') or Text.starts_with?(cmd, '--allow=')
     let extra_env = {}
@@ -838,16 +838,16 @@ private fn dc_command_fallback(root, cmd, args)
         warn 'hey: --phase-profile requires a path argument; run hey help'
         return 2
       end
-      set extra_env = put(extra_env, 'HEY_PHASE_PROFILE', args[1])
+      set extra_env = put(extra_env, 'JYT_PHASE_PROFILE', args[1])
     elsif Text.starts_with?(cmd, '--phase-profile=')
       let pp = Text.slice(cmd, 16, len(cmd) - 16)
       if len(pp) == 0
         warn 'hey: --phase-profile requires a path argument; run hey help'
         return 2
       end
-      set extra_env = put(extra_env, 'HEY_PHASE_PROFILE', pp)
+      set extra_env = put(extra_env, 'JYT_PHASE_PROFILE', pp)
     end
-    return dc_exec_full_launcher_env(root, 'hey: compiled application launcher is missing; run make build/hey', '', extra_env, args)
+    return dc_exec_full_launcher_env(root, 'hey: compiled application launcher is missing; run make build/jayotee', '', extra_env, args)
   end
   if cmd == '--'
     if len(args) < 2
@@ -855,7 +855,7 @@ private fn dc_command_fallback(root, cmd, args)
       return 2
     end
     if Files.file?(args[1])
-      return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+      return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', '', args)
     end
     warn 'hey: file not found: ' + args[1]
     return 2
@@ -868,7 +868,7 @@ private fn dc_command_fallback(root, cmd, args)
     return 0
   end
   if Files.file?(cmd)
-    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/jayotee', '', args)
   end
   warn 'hey: unknown command or missing file: ' + cmd + '; run hey help'
   return 2
@@ -903,7 +903,7 @@ private fn dc_strip_exe(name)
 end
 
 private fn dc_resolve_root()
-  let explicit = dc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT'])
+  let explicit = dc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'JYT_ROOT'])
   if len(explicit) > 0 and Files.directory?(explicit)
     return JytDriverTargets.realpath_or_copy(explicit)
   end
@@ -911,11 +911,11 @@ private fn dc_resolve_root()
   if len(exe) > 0
     let dir1 = Files.dirname(exe)
     let cand1 = Files.dirname(dir1)
-    if dc_has_stdlib_version?(cand1) or Files.file?(Files.join(cand1, 'libexec/hey/hey-selfc-pipeline')) or Files.file?(Files.join(cand1, 'build/hey-selfc-pipeline'))
+    if dc_has_stdlib_version?(cand1) or Files.file?(Files.join(cand1, 'libexec/jyt/jyt-selfc-pipeline')) or Files.file?(Files.join(cand1, 'build/jyt-selfc-pipeline'))
       return cand1
     end
     let cand2 = Files.dirname(cand1)
-    if dc_has_stdlib_version?(cand2) or Files.file?(Files.join(cand2, 'libexec/hey/hey-selfc-pipeline'))
+    if dc_has_stdlib_version?(cand2) or Files.file?(Files.join(cand2, 'libexec/jyt/jyt-selfc-pipeline'))
       return cand2
     end
     return cand1
@@ -927,8 +927,8 @@ private fn dc_unwrap_trampoline_args(raw)
   let prog = Files.basename(Env.executable_path())
   let self_loc = Env.executable_path()
   let idx = 0
-  while idx + 1 < len(raw) and (raw[idx] == '--hey-driver-prog' or raw[idx] == '--hey-driver-self')
-    if raw[idx] == '--hey-driver-prog'
+  while idx + 1 < len(raw) and (raw[idx] == '--jyt-driver-prog' or raw[idx] == '--jyt-driver-self')
+    if raw[idx] == '--jyt-driver-prog'
       set prog = Files.basename(raw[idx + 1])
     else
       set self_loc = raw[idx + 1]
@@ -945,22 +945,22 @@ module JytDriverCli
     let ctx = dc_unwrap_trampoline_args(raw_args)
     let prog = ctx.prog
     let args = ctx.args
-    if prog == 'hey-openssl-flags' or prog == 'jayotee-openssl-flags'
+    if prog == 'jyt-openssl-flags' or prog == 'jayotee-openssl-flags'
       return JytDriverTargets.openssl_flags_main(args)
     end
     let root = dc_resolve_root()
     let self_loc = ctx.self_loc
-    if prog == 'hey-compile' or prog == 'jayotee-compile'
+    if prog == 'jyt-compile' or prog == 'jayotee-compile'
       return JytDriverPipeline.compile_main(root, self_loc, args)
-    elsif prog == 'hey-phase' or prog == 'jayotee-phase'
+    elsif prog == 'jyt-phase' or prog == 'jayotee-phase'
       return JytDriverPipeline.phase_main(root, args)
-    elsif prog == 'hey-selfc' or prog == 'jayotee-selfc'
+    elsif prog == 'jyt-selfc' or prog == 'jayotee-selfc'
       return JytDriverPipeline.selfc_main(root, self_loc, args)
-    elsif prog == 'hey-native' or prog == 'jayotee-native'
+    elsif prog == 'jyt-native' or prog == 'jayotee-native'
       return dc_native_main(root, args)
-    elsif prog == 'hey-toolchain' or prog == 'jayotee-toolchain'
+    elsif prog == 'jyt-toolchain' or prog == 'jayotee-toolchain'
       return dc_toolchain_main(root, args)
-    elsif prog == 'hey-help' or prog == 'jayotee-help'
+    elsif prog == 'jyt-help' or prog == 'jayotee-help'
       return dc_help_main(root, args)
     end
     return dc_command_main(root, self_loc, args)

@@ -85,8 +85,8 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 cp -a "$source_root/." "$stage/"
-printf '%s\n' "$bin_dir" > "$stage/.hey-install-bin-dir"
-printf '%s\n' "$prefix" > "$stage/.hey-install-prefix"
+printf '%s\n' "$bin_dir" > "$stage/.jyt-install-bin-dir"
+printf '%s\n' "$prefix" > "$stage/.jyt-install-prefix"
 
 if [ -e "$backup" ]; then
   rm -rf "$backup"

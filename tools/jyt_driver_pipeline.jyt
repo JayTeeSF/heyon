@@ -1,4 +1,4 @@
-# Pure-Hey single-process compiler pipeline driver: hey-compile, hey-phase, hey-selfc,
+# Pure-Hey single-process compiler pipeline driver: jyt-compile, hey-phase, jyt-selfc,
 # --link-inputs, and --compiler-identity (replaces runtime/driver_pipeline.c).
 
 import './jyt_driver_targets.jyt'
@@ -43,31 +43,31 @@ private fn dp_make_work_dir(root, caller, prefix)
 end
 
 private fn dp_select_pipeline(root, caller)
-  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  let explicit = Env.default('JYT_PIPELINE_BIN', '')
   if len(explicit) > 0
     let hit = JytDriverTargets.resolve_exec(explicit)
     if len(hit) > 0
       return JytDriverTargets.abs_path(hit)
     end
-    warn caller + ': configured HEY_PIPELINE_BIN is missing or not executable: ' + explicit
+    warn caller + ': configured JYT_PIPELINE_BIN is missing or not executable: ' + explicit
     Process.exit(70)
   end
-  let boot_pipe = Env.default('HEY_SELFC_BOOTSTRAP_PIPELINE', '')
+  let boot_pipe = Env.default('JYT_SELFC_BOOTSTRAP_PIPELINE', '')
   if len(boot_pipe) > 0
     let hit = JytDriverTargets.resolve_exec(boot_pipe)
     if len(hit) > 0
       return JytDriverTargets.abs_path(hit)
     end
-    warn caller + ': configured HEY_SELFC_BOOTSTRAP_PIPELINE is missing or not executable: ' + boot_pipe
+    warn caller + ': configured JYT_SELFC_BOOTSTRAP_PIPELINE is missing or not executable: ' + boot_pipe
     Process.exit(70)
   end
-  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/hey-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+  for rel in ['libexec/jyt/jyt-selfc-pipeline', 'bin/jayotee-selfc-pipeline', 'build/jyt-selfc-pipeline', 'build/jyt-selfc-pipeline-product', 'build/jyt-selfc-pipeline-stage1']
     let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return hit
     end
   end
-  warn caller + ': compiled 8-stage pipeline (hey-selfc-pipeline) is missing; run make build/hey-selfc-pipeline'
+  warn caller + ': compiled 8-stage pipeline (jyt-selfc-pipeline) is missing; run make build/jyt-selfc-pipeline'
   Process.exit(70)
   return ''
 end
@@ -83,12 +83,12 @@ private fn dp_env_first(keys)
 end
 
 private fn dp_pipeline_env(root, extra_env)
-  let env_map = {...extra_env, HEY_ROOT: root}
-  let explicit_stdlib = dp_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'HEY_STDLIB_PATH'])
+  let env_map = {...extra_env, JYT_ROOT: root}
+  let explicit_stdlib = dp_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'JYT_STDLIB_PATH'])
   if len(explicit_stdlib) == 0
-    set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+    set env_map = put(env_map, 'JYT_STDLIB_PATH', Files.join(root, 'stdlib'))
   else
-    set env_map = put(env_map, 'HEY_STDLIB_PATH', explicit_stdlib)
+    set env_map = put(env_map, 'JYT_STDLIB_PATH', explicit_stdlib)
   end
   return env_map
 end
@@ -171,17 +171,17 @@ private fn dp_collect_identity_files(root, self_loc, pipeline_bin, clang_bin)
   set files = dp_add_identity_with_target(files, self_loc)
   set files = dp_add_identity_with_target(files, pipeline_bin)
   set files = dp_add_identity_with_target(files, clang_bin)
-  for rel in ['stdlib/Version.jyt', 'stdlib/Version.jyt', 'bin/subcmds/hey-openssl-flags', 'build/hey-driver', 'libexec/hey/hey-driver']
+  for rel in ['stdlib/Version.jyt', 'stdlib/Version.jyt', 'bin/subcmds/jayotee-openssl-flags', 'build/jyt-driver', 'libexec/jyt/jyt-driver']
     let p = Files.join(root, rel)
     if Files.file?(p)
       set files = dp_add_identity_file(files, p)
     end
   end
-  let sdk_arc = Files.join(root, 'lib/hey/runtime/libhey_rt.a')
+  let sdk_arc = Files.join(root, 'lib/hey/runtime/libjyt_rt.a')
   let sdk_arc2 = Files.join(root, 'lib/hey/runtime/libhey_runtime.a')
-  let host_arc = Files.join(root, 'lib/hey/targets/' + JytDriverTargets.host_target_name() + '/libhey_rt.a')
+  let host_arc = Files.join(root, 'lib/hey/targets/' + JytDriverTargets.host_target_name() + '/libjyt_rt.a')
   let host_arc2 = Files.join(root, 'lib/hey/targets/' + JytDriverTargets.host_target_name() + '/libhey_runtime.a')
-  let sdk_obj = Files.join(root, 'lib/hey/runtime/hey_runtime.o')
+  let sdk_obj = Files.join(root, 'lib/hey/runtime/jyt_runtime.o')
   if Files.file?(sdk_arc)
     set files = dp_add_identity_file(files, sdk_arc)
   elsif Files.file?(sdk_arc2)
@@ -201,7 +201,7 @@ private fn dp_collect_identity_files(root, self_loc, pipeline_bin, clang_bin)
       end
     end
   end
-  let trt = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  let trt = Env.default('JYT_TARGET_RUNTIME_OBJECT', '')
   if len(trt) > 0 and Files.file?(trt)
     set files = dp_add_identity_file(files, JytDriverTargets.abs_path(trt))
   end
@@ -210,13 +210,13 @@ end
 
 private fn dp_identity_selection_list()
   let names = [
-    'HEY_PIPELINE_BIN', 'HEY_SELFC_BOOTSTRAP_PIPELINE', 'HEY_LLVM_CC',
-    'HEY_RELEASE_RUNTIME', 'HEY_RUNTIME_OBJECT_CACHE_DIR', 'HEY_TARGET',
-    'HEY_OPTIMIZATION', 'HEY_OPENSSL_PREFIX', 'HEY_TARGET_CC',
-    'HEY_TARGET_LINKER', 'HEY_TARGET_LLC', 'HEY_TARGET_SYSROOT',
-    'HEY_TARGET_SDK_DIR', 'HEY_TARGET_RUNTIME_OBJECT', 'HEY_TARGET_OPENSSL_PREFIX',
-    'HEY_TARGET_DIRECT_LINKER', 'HEY_WINDOWS_SDK_DIR', 'HEY_WINDOWS_LINK_LIBS',
-    'HEY_ZIG', 'CC', 'CLANG'
+    'JYT_PIPELINE_BIN', 'JYT_SELFC_BOOTSTRAP_PIPELINE', 'JYT_LLVM_CC',
+    'JYT_RELEASE_RUNTIME', 'JYT_RUNTIME_OBJECT_CACHE_DIR', 'JYT_TARGET',
+    'JYT_OPTIMIZATION', 'JYT_OPENSSL_PREFIX', 'JYT_TARGET_CC',
+    'JYT_TARGET_LINKER', 'JYT_TARGET_LLC', 'JYT_TARGET_SYSROOT',
+    'JYT_TARGET_SDK_DIR', 'JYT_TARGET_RUNTIME_OBJECT', 'JYT_TARGET_OPENSSL_PREFIX',
+    'JYT_TARGET_DIRECT_LINKER', 'JYT_WINDOWS_SDK_DIR', 'JYT_WINDOWS_LINK_LIBS',
+    'JYT_ZIG', 'CC', 'CLANG'
   ]
   let out = []
   for name in names
@@ -226,7 +226,7 @@ private fn dp_identity_selection_list()
 end
 
 private fn dp_emit_compiler_identity_json(root, self_loc)
-  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let pipeline_bin = dp_select_pipeline(root, 'jyt-compile')
   let slim = JytDriverTargets.detect_slim_codegen_sdk(root)
   let cc_bin = slim.llc
   let rt_anchor = slim.rt_archive
@@ -264,21 +264,21 @@ end
 private fn dp_link_ir_cmd(root, args)
   let ll_arg = ''
   let out_arg = ''
-  let target_opt = dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
+  let target_opt = dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'JYT_TARGET'])
   let vlayout = 'default'
   let i = 1
   while i < len(args)
     let arg = args[i]
     if arg == '-o' or arg == '--output'
       if i + 1 >= len(args)
-        warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+        warn 'usage: jyt-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
         return 2
       end
       set out_arg = args[i + 1]
       set i = i + 2
     elsif arg == '--target'
       if i + 1 >= len(args) or len(args[i + 1]) == 0
-        warn 'hey-compile: --target requires a target name or triple'
+        warn 'jyt-compile: --target requires a target name or triple'
         return 2
       end
       set target_opt = args[i + 1]
@@ -286,13 +286,13 @@ private fn dp_link_ir_cmd(root, args)
     elsif Text.starts_with?(arg, '--target=')
       set target_opt = Text.slice(arg, 9, len(arg) - 9)
       if len(target_opt) == 0
-        warn 'hey-compile: --target requires a target name or triple'
+        warn 'jyt-compile: --target requires a target name or triple'
         return 2
       end
       set i = i + 1
     elsif arg == '--value-layout'
       if i + 1 >= len(args) or (args[i + 1] != 'default' and args[i + 1] != 'compact16')
-        warn 'hey-compile: --value-layout requires default or compact16'
+        warn 'jyt-compile: --value-layout requires default or compact16'
         return 2
       end
       set vlayout = args[i + 1]
@@ -300,18 +300,18 @@ private fn dp_link_ir_cmd(root, args)
     elsif Text.starts_with?(arg, '--value-layout=')
       set vlayout = Text.slice(arg, 15, len(arg) - 15)
       if vlayout != 'default' and vlayout != 'compact16'
-        warn 'hey-compile: --value-layout requires default or compact16'
+        warn 'jyt-compile: --value-layout requires default or compact16'
         return 2
       end
       set i = i + 1
     elsif Text.starts_with?(arg, '-')
-      warn 'hey-compile: unknown --link-ir option: ' + arg
+      warn 'jyt-compile: unknown --link-ir option: ' + arg
       return 2
     elsif len(ll_arg) == 0
       set ll_arg = arg
       set i = i + 1
     else
-      warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+      warn 'usage: jyt-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
       return 2
     end
   end
@@ -320,18 +320,18 @@ end
 
 private fn dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout)
   if len(ll_arg) == 0 or len(out_arg) == 0
-    warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+    warn 'usage: jyt-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
     return 2
   end
   if !Files.file?(ll_arg)
-    warn 'hey-compile: IR file not found: ' + ll_arg
+    warn 'jyt-compile: IR file not found: ' + ll_arg
     return 2
   end
   let tspec = JytDriverTargets.host_target_spec()
   if len(target_opt) > 0 and target_opt != 'host'
     set tspec = JytDriverTargets.resolve_target_spec(target_opt)
   end
-  let wk = dp_make_work_dir(root, 'hey-compile', 'hey-link-ir')
+  let wk = dp_make_work_dir(root, 'jyt-compile', 'hey-link-ir')
   let _rt = JytDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, ll_arg, out_arg, wk.dir, {opt_override: '', emit_bc: false, value_layout: vlayout})
   let _rm = Files.remove_tree(wk.dir)
   return 0
@@ -388,7 +388,7 @@ private fn dp_compile_opt_init()
     profile_dev: false, profile_release: false, profile_tier0: false,
     build_cache: false, from_admitted: false,
     phase_profile: '', value_layout: '',
-    target_opt: dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET']), entry: '', out: '',
+    target_opt: dp_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'JYT_TARGET']), entry: '', out: '',
     deny_list: [], allow_list: [], exports: [], wflags: []
   }
 end
@@ -616,30 +616,30 @@ end
 private fn dp_build_compile_extra_env(parsed, tspec)
   let extra = {}
   if parsed.profile_dev or parsed.profile_tier0
-    set extra = put(extra, 'HEY_OPTIMIZATION', 'dev')
+    set extra = put(extra, 'JYT_OPTIMIZATION', 'dev')
   elsif parsed.profile_release
-    set extra = put(extra, 'HEY_OPTIMIZATION', 'release')
+    set extra = put(extra, 'JYT_OPTIMIZATION', 'release')
   end
   if parsed.emit_bc
-    set extra = put(extra, 'HEY_EMIT_BC', '1')
+    set extra = put(extra, 'JYT_EMIT_BC', '1')
   end
   if parsed.direct_linker
-    set extra = put(extra, 'HEY_TARGET_DIRECT_LINKER', '1')
+    set extra = put(extra, 'JYT_TARGET_DIRECT_LINKER', '1')
   end
   if len(parsed.phase_profile) > 0
-    set extra = put(extra, 'HEY_PHASE_PROFILE', parsed.phase_profile)
+    set extra = put(extra, 'JYT_PHASE_PROFILE', parsed.phase_profile)
   end
   if tspec.configured and len(tspec.triple) > 0
-    set extra = put(extra, 'HEY_TARGET', tspec.triple)
+    set extra = put(extra, 'JYT_TARGET', tspec.triple)
   end
   if len(parsed.deny_list) > 0
-    set extra = put(extra, 'HEY_WARNINGS_DENY', Text.join(parsed.deny_list, ','))
+    set extra = put(extra, 'JYT_WARNINGS_DENY', Text.join(parsed.deny_list, ','))
   end
   if len(parsed.allow_list) > 0
-    set extra = put(extra, 'HEY_WARNINGS_ALLOW', Text.join(parsed.allow_list, ','))
+    set extra = put(extra, 'JYT_WARNINGS_ALLOW', Text.join(parsed.allow_list, ','))
   end
   if len(parsed.exports) > 0
-    set extra = put(extra, 'HEY_BUILD_EXPORTS', Text.join(parsed.exports, ','))
+    set extra = put(extra, 'JYT_BUILD_EXPORTS', Text.join(parsed.exports, ','))
   end
   return extra
 end
@@ -660,14 +660,14 @@ end
 
 private fn dp_receipt_target_and_anchor(root, parsed, tspec, linked_rt_obj)
   if tspec.is_cross
-    let bundle = Files.join(root, 'runtime/hey_runtime_bundle.c')
+    let bundle = Files.join(root, 'runtime/jyt_runtime_bundle.c')
     if Files.file?(bundle)
       return {triple: tspec.triple, anchor: bundle}
     end
     return {triple: tspec.triple, anchor: linked_rt_obj}
   end
   let slim = JytDriverTargets.detect_slim_codegen_sdk(root)
-  let is_direct_ld = slim.active or parsed.direct_linker or Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1'
+  let is_direct_ld = slim.active or parsed.direct_linker or Env.default('JYT_TARGET_DIRECT_LINKER', '') == '1'
   let triple = tspec.triple
   if !tspec.configured or len(triple) == 0
     if is_direct_ld
@@ -759,7 +759,7 @@ private fn dp_run_build(root, parsed, tspec, extra_env)
     return 2
   end
   let wk = dp_make_work_dir(root, 'hey build', 'hey-build')
-  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let pipeline_bin = dp_select_pipeline(root, 'jyt-compile')
   let entry_abs = JytDriverTargets.abs_path(parsed.entry)
   let out_abs = JytDriverTargets.abs_path(parsed.out)
   let vlayout = parsed.value_layout
@@ -787,8 +787,8 @@ private fn dp_run_build(root, parsed, tspec, extra_env)
     return 0
   end
   let build_env = extra_env
-  if len(parsed.exports) == 0 and len(Env.default('HEY_BUILD_EXPORTS', '')) == 0 and !has?(build_env, 'HEY_ENTRY_SYMBOL')
-    set build_env = put(build_env, 'HEY_ENTRY_SYMBOL', 'main')
+  if len(parsed.exports) == 0 and len(Env.default('JYT_BUILD_EXPORTS', '')) == 0 and !has?(build_env, 'JYT_ENTRY_SYMBOL')
+    set build_env = put(build_env, 'JYT_ENTRY_SYMBOL', 'main')
   end
   if parsed.profile_tier0 and !parsed.keep_ir and !parsed.emit_bc and vlayout == 'default'
     let t0 = dp_try_tier0_build(root, parsed, tspec, build_env, pipeline_bin, entry_abs, out_abs, wk)
@@ -805,7 +805,7 @@ private fn dp_run_build(root, parsed, tspec, extra_env)
   if vlayout != 'default'
     set stage_flags = push(stage_flags, '--value-layout=' + vlayout)
   end
-  let _st = dp_run_pipeline_stage(root, 'hey-compile', pipeline_bin, stage_name, entry_abs, s8, stage_flags, put(build_env, 'TMPDIR', wk.base), wk.dir)
+  let _st = dp_run_pipeline_stage(root, 'jyt-compile', pipeline_bin, stage_name, entry_abs, s8, stage_flags, put(build_env, 'TMPDIR', wk.base), wk.dir)
   let opt_ov = ''
   if parsed.profile_dev or parsed.profile_tier0
     set opt_ov = 'dev'
@@ -842,9 +842,9 @@ private fn dp_run_check(root, parsed, extra_env)
     return 2
   end
   let wk = dp_make_work_dir(root, 'hey check', 'hey-check')
-  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let pipeline_bin = dp_select_pipeline(root, 'jyt-compile')
   let entry_abs = JytDriverTargets.abs_path(parsed.entry)
-  let _st = dp_run_pipeline_stage(root, 'hey-compile', pipeline_bin, 'check-source', entry_abs, Files.join(wk.dir, 'check.ok'), parsed.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let _st = dp_run_pipeline_stage(root, 'jyt-compile', pipeline_bin, 'check-source', entry_abs, Files.join(wk.dir, 'check.ok'), parsed.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
   let _rm = Files.remove_tree(wk.dir)
   return 0
 end
@@ -867,7 +867,7 @@ private fn dp_compile_main(root, self_loc, args)
   elsif mode == '--link-ir'
     return dp_link_ir_cmd(root, args)
   elsif mode != 'build' and mode != 'check'
-    warn 'usage: hey-compile (build|check) ...'
+    warn 'usage: jyt-compile (build|check) ...'
     return 2
   end
   let is_build = mode == 'build'
@@ -913,7 +913,7 @@ private fn dp_parse_phase_args(args)
   let input = ''
   let output = ''
   let backend = 'llvm'
-  let target = Env.default('HEY_TARGET', '')
+  let target = Env.default('JYT_TARGET', '')
   let i = 1
   while i < len(args)
     let arg = args[i]
@@ -971,7 +971,7 @@ private fn dp_phase_run_cmd(root, args)
     set exe_leaf = 'app.exe'
   end
   let app_bin = Files.join(wk.dir, exe_leaf)
-  let _st = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, app_ll, [], {TMPDIR: wk.base, HEY_ENTRY_SYMBOL: 'main'}, wk.dir)
+  let _st = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, app_ll, [], {TMPDIR: wk.base, JYT_ENTRY_SYMBOL: 'main'}, wk.dir)
   let _rt = JytDriverRuntimeCache.compile_and_link_ll(root, Version.current(), JytDriverTargets.host_target_spec(), app_ll, app_bin, wk.dir, {opt_override: '', emit_bc: false})
   let run_argv = [app_bin]
   let i = app_start
@@ -998,7 +998,7 @@ private fn dp_phase_dispatch_stage(root, cmd, pa)
   let out_abs = JytDriverTargets.abs_path(pa.output)
   let extra = {TMPDIR: wk.base}
   if len(pa.target) > 0
-    set extra = put(extra, 'HEY_TARGET', pa.target)
+    set extra = put(extra, 'JYT_TARGET', pa.target)
   end
   if cmd == 'admit'
     let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'resolve-source', in_abs, out_abs, [], extra, wk.dir)
@@ -1010,7 +1010,7 @@ private fn dp_phase_dispatch_stage(root, cmd, pa)
     let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, out_abs, [], extra, wk.dir)
   else
     let ll_out = out_abs + '.ll'
-    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, ll_out, [], put(extra, 'HEY_ENTRY_SYMBOL', 'main'), wk.dir)
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, ll_out, [], put(extra, 'JYT_ENTRY_SYMBOL', 'main'), wk.dir)
     let tspec = JytDriverTargets.host_target_spec()
     if len(pa.target) > 0 and pa.target != 'host'
       set tspec = JytDriverTargets.resolve_target_spec(pa.target)
@@ -1052,7 +1052,7 @@ end
 
 private fn dp_selfc_emit_llvm_mir(root, args)
   if len(args) < 3
-    warn 'usage: hey-selfc emit-llvm-mir <input.mir> <output.ll> [options]'
+    warn 'usage: jyt-selfc emit-llvm-mir <input.mir> <output.ll> [options]'
     return 2
   end
   let mir_in = args[1]
@@ -1063,7 +1063,7 @@ private fn dp_selfc_emit_llvm_mir(root, args)
     let arg = args[i]
     if arg == '--target' or arg == '--target-triple'
       if i + 1 >= len(args) or len(args[i + 1]) == 0
-        warn 'hey-selfc: ' + arg + ' requires a target triple'
+        warn 'jyt-selfc: ' + arg + ' requires a target triple'
         return 2
       end
       set emit_target = args[i + 1]
@@ -1075,7 +1075,7 @@ private fn dp_selfc_emit_llvm_mir(root, args)
       set emit_target = Text.slice(arg, 16, len(arg) - 16)
       set i = i + 1
     else
-      warn 'hey-selfc: unexpected emit-llvm-mir argument: ' + arg
+      warn 'jyt-selfc: unexpected emit-llvm-mir argument: ' + arg
       return 2
     end
   end
@@ -1104,14 +1104,14 @@ private fn dp_parse_selfc_flag(st, arg, next_arg, has_next)
     return {handled: true, step: 1, st: {...st, target_arg: Text.slice(arg, 16, len(arg) - 16)}}
   elsif arg == '--phase-profile'
     if !has_next or len(next_arg) == 0
-      warn 'hey-selfc: --phase-profile requires a path'
+      warn 'jyt-selfc: --phase-profile requires a path'
       Process.exit(2)
     end
     return {handled: true, step: 2, st: {...st, phase_profile: next_arg}}
   elsif Text.starts_with?(arg, '--phase-profile=')
     let pp = Text.slice(arg, 16, len(arg) - 16)
     if len(pp) == 0
-      warn 'hey-selfc: --phase-profile requires a path'
+      warn 'jyt-selfc: --phase-profile requires a path'
       Process.exit(2)
     end
     return {handled: true, step: 1, st: {...st, phase_profile: pp}}
@@ -1171,7 +1171,7 @@ private fn dp_parse_selfc_args(args)
       set st = {...st, receipt: true}
       set i = i + 1
     elsif Text.starts_with?(arg, '-') or len(st.entry) > 0
-      warn 'hey-selfc: unknown or unexpected argument: ' + arg
+      warn 'jyt-selfc: unknown or unexpected argument: ' + arg
       Process.exit(2)
     else
       set st = {...st, entry: arg}
@@ -1184,32 +1184,32 @@ end
 private fn dp_selfc_extra_env(p)
   let extra = {}
   if len(p.deny_list) > 0
-    set extra = put(extra, 'HEY_WARNINGS_DENY', Text.join(p.deny_list, ','))
+    set extra = put(extra, 'JYT_WARNINGS_DENY', Text.join(p.deny_list, ','))
   end
   if len(p.allow_list) > 0
-    set extra = put(extra, 'HEY_WARNINGS_ALLOW', Text.join(p.allow_list, ','))
+    set extra = put(extra, 'JYT_WARNINGS_ALLOW', Text.join(p.allow_list, ','))
   end
   if len(p.exports) > 0
-    set extra = put(extra, 'HEY_BUILD_EXPORTS', Text.join(p.exports, ','))
+    set extra = put(extra, 'JYT_BUILD_EXPORTS', Text.join(p.exports, ','))
   end
   if len(p.host_contracts) > 0
-    set extra = put(extra, 'HEY_HOST_CONTRACTS', p.host_contracts)
+    set extra = put(extra, 'JYT_HOST_CONTRACTS', p.host_contracts)
   end
   if len(p.entry_symbol) > 0
-    set extra = put(extra, 'HEY_ENTRY_SYMBOL', p.entry_symbol)
+    set extra = put(extra, 'JYT_ENTRY_SYMBOL', p.entry_symbol)
   end
   if len(p.target_arg) > 0
-    set extra = put(extra, 'HEY_TARGET', p.target_arg)
+    set extra = put(extra, 'JYT_TARGET', p.target_arg)
   end
   if len(p.phase_profile) > 0
-    set extra = put(extra, 'HEY_PHASE_PROFILE', p.phase_profile)
+    set extra = put(extra, 'JYT_PHASE_PROFILE', p.phase_profile)
   end
   return extra
 end
 
 private fn dp_selfc_emit_ll(root, p, extra_env)
   if len(p.session_arg) > 0
-    let pipeline_bin = dp_select_pipeline(root, 'hey-selfc')
+    let pipeline_bin = dp_select_pipeline(root, 'jyt-selfc')
     let sp_cmd = [pipeline_bin, '--session', p.session_arg]
     if len(p.facts_out) > 0
       set sp_cmd = [...sp_cmd, '--facts', p.facts_out]
@@ -1228,12 +1228,12 @@ private fn dp_selfc_emit_ll(root, p, extra_env)
     return res.exit
   end
   if !Files.file?(p.entry)
-    warn 'hey-selfc: file not found: ' + p.entry
+    warn 'jyt-selfc: file not found: ' + p.entry
     return 2
   end
-  let wk = dp_make_work_dir(root, 'hey-selfc', 'hey-selfc-ll')
-  let pipeline_bin = dp_select_pipeline(root, 'hey-selfc')
-  let _st = dp_run_pipeline_stage(root, 'hey-selfc', pipeline_bin, 'compile-llvm', JytDriverTargets.abs_path(p.entry), JytDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let wk = dp_make_work_dir(root, 'jyt-selfc', 'jyt-selfc-ll')
+  let pipeline_bin = dp_select_pipeline(root, 'jyt-selfc')
+  let _st = dp_run_pipeline_stage(root, 'jyt-selfc', pipeline_bin, 'compile-llvm', JytDriverTargets.abs_path(p.entry), JytDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
   let _rm = Files.remove_tree(wk.dir)
   if len(p.facts_out) > 0
     let sym = 'main'
@@ -1247,19 +1247,19 @@ end
 
 private fn dp_selfc_emit_ir_stage(root, p, extra_env)
   if len(p.out) == 0
-    warn 'hey-selfc: --emit-' + p.mode + ' requires -o <output>'
+    warn 'jyt-selfc: --emit-' + p.mode + ' requires -o <output>'
     return 2
   end
   if !Files.file?(p.entry)
-    warn 'hey-selfc: file not found: ' + p.entry
+    warn 'jyt-selfc: file not found: ' + p.entry
     return 2
   end
-  let wk = dp_make_work_dir(root, 'hey-selfc', 'hey-selfc-emit')
+  let wk = dp_make_work_dir(root, 'jyt-selfc', 'jyt-selfc-emit')
   let stage = 'compile-source-mir'
   if p.mode == 'hir'
     set stage = 'compile-hir'
   end
-  let _st = dp_run_pipeline_stage(root, 'hey-selfc', dp_select_pipeline(root, 'hey-selfc'), stage, JytDriverTargets.abs_path(p.entry), JytDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let _st = dp_run_pipeline_stage(root, 'jyt-selfc', dp_select_pipeline(root, 'jyt-selfc'), stage, JytDriverTargets.abs_path(p.entry), JytDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
   let _rm = Files.remove_tree(wk.dir)
   return 0
 end
@@ -1276,7 +1276,7 @@ private fn dp_selfc_main(root, self_loc, args)
   end
   let p = dp_parse_selfc_args(args)
   if len(p.entry) == 0
-    warn 'hey-selfc: missing source entry path'
+    warn 'jyt-selfc: missing source entry path'
     return 2
   end
   let extra_env = dp_selfc_extra_env(p)
@@ -1289,7 +1289,7 @@ private fn dp_selfc_main(root, self_loc, args)
   elsif p.mode == 'hir' or p.mode == 'mir'
     return dp_selfc_emit_ir_stage(root, p, extra_env)
   elsif len(p.out) == 0
-    warn 'hey-selfc: build requires -o <output>'
+    warn 'jyt-selfc: build requires -o <output>'
     return 2
   elsif Text.ends_with?(p.out, '.ll')
     return dp_selfc_emit_ll(root, p, extra_env)

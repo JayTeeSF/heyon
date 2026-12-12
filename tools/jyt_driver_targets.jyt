@@ -151,7 +151,7 @@ private fn dt_env_first(keys)
 end
 
 private fn dt_find_openssl_prefix()
-  let env_pfx = dt_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'HEY_OPENSSL_PREFIX'])
+  let env_pfx = dt_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX'])
   if len(env_pfx) > 0
     if env_pfx == 'none'
       return ''
@@ -197,7 +197,7 @@ private fn dt_openssl_cflags()
     return '-I' + pfx + '/include'
   end
   if dt_host_is_linux?()
-    # Linux compiles against clean-room runtime/hey_openssl_abi.h; zero libssl-dev headers needed.
+    # Linux compiles against clean-room runtime/jyt_openssl_abi.h; zero libssl-dev headers needed.
     return ''
   end
   if pfx != '/usr'
@@ -226,7 +226,7 @@ private fn dt_openssl_libs()
     return '-L' + pfx + '/lib -Wl,-rpath,' + pfx + '/lib -Wl,-dead_strip_dylibs -lssl -lcrypto -framework Network -framework Security -framework CoreFoundation'
   end
   if dt_host_is_linux?()
-    # Linux resolves OpenSSL dynamically via clean-room hey_openssl_abi.h + dlopen("libssl.so.3"):
+    # Linux resolves OpenSSL dynamically via clean-room jyt_openssl_abi.h + dlopen("libssl.so.3"):
     # never emit -lssl/-lcrypto DT_NEEDED entries; only preserve explicit custom rpath if configured.
     if len(pfx) > 0 and pfx != '/usr'
       return '-Wl,-rpath,' + pfx + '/lib'
@@ -420,16 +420,16 @@ end
 
 private fn dt_resolve_target_spec(spec)
   if Text.ends_with?(spec, 'gnux32') or Text.ends_with?(spec, '_ilp32')
-    warn 'hey-compile: unsupported target ABI (32-bit pointer environment): ' + spec
+    warn 'jyt-compile: unsupported target ABI (32-bit pointer environment): ' + spec
     Process.exit(2)
   end
   if Text.starts_with?(spec, 'aarch64_be-') or Text.starts_with?(spec, 'armeb-')
-    warn 'hey-compile: unsupported big-endian target ABI: ' + spec
+    warn 'jyt-compile: unsupported big-endian target ABI: ' + spec
     Process.exit(2)
   end
   let is_arm = Text.starts_with?(spec, 'aarch64-') or Text.starts_with?(spec, 'arm64-')
   if is_arm and (Text.contains?(spec, 'windows') or Text.contains?(spec, 'mingw'))
-    warn 'hey-compile: unsupported target ABI (Windows ARM64): ' + spec
+    warn 'jyt-compile: unsupported target ABI (Windows ARM64): ' + spec
     Process.exit(2)
   end
   let r1 = dt_resolve_apple_target(spec)
@@ -444,13 +444,13 @@ private fn dt_resolve_target_spec(spec)
   if r3 != nil
     return r3
   end
-  warn "hey-compile: unsupported target '" + spec + "' (supported: darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64, ios-arm64, tvos-arm64, windows-x64)"
+  warn "jyt-compile: unsupported target '" + spec + "' (supported: darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-musl-x64, linux-musl-arm64, ios-arm64, tvos-arm64, windows-x64)"
   Process.exit(2)
   return dt_host_target_spec()
 end
 
 private fn dt_select_bundled_tool(root, leaf)
-  for rel in ['libexec/hey/toolchain/bin/' + leaf, 'lib/hey/toolchain/bin/' + leaf]
+  for rel in ['libexec/jyt/toolchain/bin/' + leaf, 'lib/hey/toolchain/bin/' + leaf]
     let hit = dt_resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return hit
@@ -460,7 +460,7 @@ private fn dt_select_bundled_tool(root, leaf)
 end
 
 private fn dt_detect_contained_sdk(root)
-  let llvm_cc = Env.default('HEY_LLVM_CC', '')
+  let llvm_cc = Env.default('JYT_LLVM_CC', '')
   let clang_env = Env.default('CLANG', '')
   let cc_env = Env.default('CC', '')
   if len(llvm_cc) > 0 or len(clang_env) > 0 or len(cc_env) > 0
@@ -475,7 +475,7 @@ private fn dt_detect_contained_sdk(root)
     set ld_leaf = 'ld64.lld'
   end
   let bld = dt_select_bundled_tool(root, ld_leaf)
-  let sysroot = Files.join(root, 'libexec/hey/sysroot')
+  let sysroot = Files.join(root, 'libexec/jyt/sysroot')
   let native = Files.join(root, 'lib/hey/native')
   if len(bld) > 0 and Files.directory?(sysroot) and Files.directory?(native)
     return {active: true, linker: bld, sysroot: sysroot, native: native}
@@ -484,30 +484,30 @@ private fn dt_detect_contained_sdk(root)
 end
 
 private fn dt_detect_slim_codegen_sdk(root)
-  let has_rt_src = Files.file?(Files.join(root, 'runtime/hey_runtime_bundle.c'))
-  if has_rt_src and (len(Env.default('HEY_LLVM_CC', '')) > 0 or len(Env.default('CLANG', '')) > 0 or len(Env.default('CC', '')) > 0)
+  let has_rt_src = Files.file?(Files.join(root, 'runtime/jyt_runtime_bundle.c'))
+  if has_rt_src and (len(Env.default('JYT_LLVM_CC', '')) > 0 or len(Env.default('CLANG', '')) > 0 or len(Env.default('CC', '')) > 0)
     return {active: false, llc: '', linker: '', rt_archive: '', stubs_dir: ''}
   end
   if len(dt_select_bundled_tool(root, 'clang')) > 0
     return {active: false, llc: '', linker: '', rt_archive: '', stubs_dir: ''}
   end
-  let llc = dt_resolve_exec(Files.join(root, 'libexec/hey/codegen/bin/llc'))
+  let llc = dt_resolve_exec(Files.join(root, 'libexec/jyt/codegen/bin/llc'))
   let ld_leaf = 'ld.lld'
   if dt_host_is_darwin?()
     set ld_leaf = 'ld64.lld'
   elsif dt_host_is_windows?()
     set ld_leaf = 'lld-link'
   end
-  let linker = dt_resolve_exec(Files.join(root, 'libexec/hey/codegen/bin/' + ld_leaf))
+  let linker = dt_resolve_exec(Files.join(root, 'libexec/jyt/codegen/bin/' + ld_leaf))
   let host = dt_host_target_name()
-  let rt = Files.join(root, 'lib/hey/targets/' + host + '/libhey_rt.a')
+  let rt = Files.join(root, 'lib/hey/targets/' + host + '/libjyt_rt.a')
   if !Files.file?(rt)
     let rt_alt = Files.join(root, 'lib/hey/targets/' + host + '/libhey_runtime.a')
     if Files.file?(rt_alt)
       set rt = rt_alt
     end
   end
-  let stubs = Files.join(root, 'libexec/hey/codegen/stubs/' + host)
+  let stubs = Files.join(root, 'libexec/jyt/codegen/stubs/' + host)
   if len(llc) > 0 and len(linker) > 0 and Files.file?(rt) and Files.directory?(stubs)
     return {active: true, llc: llc, linker: linker, rt_archive: rt, stubs_dir: stubs}
   end
@@ -515,11 +515,11 @@ private fn dt_detect_slim_codegen_sdk(root)
 end
 
 private fn dt_discover_codegen_stubs(root, target_name)
-  let env_dir = Env.default('HEY_CODEGEN_STUBS_DIR', '')
+  let env_dir = Env.default('JYT_CODEGEN_STUBS_DIR', '')
   if len(env_dir) > 0 and Files.directory?(env_dir)
     return env_dir
   end
-  for rel in ['libexec/hey/codegen/stubs/' + target_name, 'libexec/hey/targets/' + target_name + '/stubs']
+  for rel in ['libexec/jyt/codegen/stubs/' + target_name, 'libexec/jyt/targets/' + target_name + '/stubs']
     let cand = Files.join(root, rel)
     if Files.directory?(cand)
       return cand
@@ -550,7 +550,7 @@ private fn dt_parse_cc_command(raw)
 end
 
 private fn dt_select_clang_cmd(root)
-  let llvm_cc = Env.default('HEY_LLVM_CC', '')
+  let llvm_cc = Env.default('JYT_LLVM_CC', '')
   if len(llvm_cc) > 0
     let parsed = dt_parse_cc_command(llvm_cc)
     if len(parsed.bin) > 0
@@ -579,7 +579,7 @@ private fn dt_select_clang_cmd(root)
       return parsed
     end
   end
-  warn 'hey-compile: clang compiler not found on PATH'
+  warn 'jyt-compile: clang compiler not found on PATH'
   Process.exit(70)
   return {bin: '', extra_flags: []}
 end
@@ -744,7 +744,7 @@ private fn dt_linux_has_gold_lto?(rt_cc)
 end
 
 private fn dt_can_use_host_thinlto(root, clang_cmd, rt_cmd)
-  if Env.default('HEY_THINLTO', '') == '0'
+  if Env.default('JYT_THINLTO', '') == '0'
     return {enabled: false, linux_lld: '', linux_gold: false}
   end
   if len(clang_cmd.extra_flags) > 0 or len(rt_cmd.extra_flags) > 0
@@ -753,9 +753,9 @@ private fn dt_can_use_host_thinlto(root, clang_cmd, rt_cmd)
   if !dt_host_is_darwin?() and !dt_host_is_linux?()
     return {enabled: false, linux_lld: '', linux_gold: false}
   end
-  let host_rt = Files.join(root, 'lib/hey/targets/' + dt_host_target_name() + '/libhey_rt.a')
+  let host_rt = Files.join(root, 'lib/hey/targets/' + dt_host_target_name() + '/libjyt_rt.a')
   let host_rt2 = Files.join(root, 'lib/hey/targets/' + dt_host_target_name() + '/libhey_runtime.a')
-  if Files.file?(Files.join(root, 'lib/hey/runtime/libhey_rt.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/libhey_runtime.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/hey_runtime.o')) or Files.file?(host_rt) or Files.file?(host_rt2)
+  if Files.file?(Files.join(root, 'lib/hey/runtime/libjyt_rt.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/libhey_runtime.a')) or Files.file?(Files.join(root, 'lib/hey/runtime/jyt_runtime.o')) or Files.file?(host_rt) or Files.file?(host_rt2)
     return {enabled: false, linux_lld: '', linux_gold: false}
   end
   if len(clang_cmd.bin) == 0 or dt_realpath_or_copy(clang_cmd.bin) != dt_realpath_or_copy(rt_cmd.bin)
@@ -787,10 +787,10 @@ private fn dt_locate_cross_tool(root, tspec, env_override, tool_name)
     if len(r2) > 0
       return r2
     end
-    warn 'hey-compile: configured cross tool is missing or not executable: ' + env_override
+    warn 'jyt-compile: configured cross tool is missing or not executable: ' + env_override
     Process.exit(2)
   end
-  for rel in ['libexec/hey/codegen/bin/' + tool_name, 'libexec/hey/toolchain/bin/' + tool_name, 'lib/hey/toolchain/bin/' + tool_name, 'libexec/hey/targets/' + tspec.name + '/bin/' + tool_name]
+  for rel in ['libexec/jyt/codegen/bin/' + tool_name, 'libexec/jyt/toolchain/bin/' + tool_name, 'lib/hey/toolchain/bin/' + tool_name, 'libexec/jyt/targets/' + tspec.name + '/bin/' + tool_name]
     let hit = dt_resolve_exec(Files.join(root, rel))
     if len(hit) > 0
       return hit
@@ -802,14 +802,14 @@ end
 private fn dt_discover_cross_sysroot(root, tspec)
   let win_sdk = ''
   if tspec.family == 'windows-x86_64'
-    set win_sdk = Env.default('HEY_WINDOWS_SDK_DIR', '')
+    set win_sdk = Env.default('JYT_WINDOWS_SDK_DIR', '')
   end
   let cands = [
-    Env.default('HEY_TARGET_SYSROOT', ''),
-    Env.default('HEY_TARGET_SDK_DIR', ''),
+    Env.default('JYT_TARGET_SYSROOT', ''),
+    Env.default('JYT_TARGET_SDK_DIR', ''),
     win_sdk,
-    Files.join(root, 'libexec/hey/targets/' + tspec.name + '/sysroot'),
-    Files.join(root, 'libexec/hey/targets/' + tspec.name + '/sdk'),
+    Files.join(root, 'libexec/jyt/targets/' + tspec.name + '/sysroot'),
+    Files.join(root, 'libexec/jyt/targets/' + tspec.name + '/sdk'),
     Files.join(root, 'lib/hey/targets/' + tspec.name + '/sysroot')
   ]
   for cand in cands
@@ -821,23 +821,23 @@ private fn dt_discover_cross_sysroot(root, tspec)
 end
 
 private fn dt_discover_prebuilt_cross_rt(root, tspec)
-  let env_ar = Env.default('HEY_TARGET_RUNTIME_ARCHIVE', '')
+  let env_ar = Env.default('JYT_TARGET_RUNTIME_ARCHIVE', '')
   if len(env_ar) > 0
     if Files.file?(env_ar)
       return dt_abs_path(env_ar)
     end
-    warn 'hey-compile: HEY_TARGET_RUNTIME_ARCHIVE does not exist: ' + env_ar
+    warn 'jyt-compile: JYT_TARGET_RUNTIME_ARCHIVE does not exist: ' + env_ar
     Process.exit(2)
   end
-  let env_rt = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  let env_rt = Env.default('JYT_TARGET_RUNTIME_OBJECT', '')
   if len(env_rt) > 0
     if Files.file?(env_rt)
       return dt_abs_path(env_rt)
     end
-    warn 'hey-compile: HEY_TARGET_RUNTIME_OBJECT does not exist: ' + env_rt
+    warn 'jyt-compile: JYT_TARGET_RUNTIME_OBJECT does not exist: ' + env_rt
     Process.exit(2)
   end
-  for rel in ['lib/hey/targets/' + tspec.name + '/libhey_rt.a', 'lib/hey/runtime/' + tspec.name + '/libhey_rt.a', 'libexec/hey/targets/' + tspec.name + '/libhey_rt.a']
+  for rel in ['lib/hey/targets/' + tspec.name + '/libjyt_rt.a', 'lib/hey/runtime/' + tspec.name + '/libjyt_rt.a', 'libexec/jyt/targets/' + tspec.name + '/libjyt_rt.a']
     let cand = Files.join(root, rel)
     if Files.file?(cand)
       return cand
@@ -845,7 +845,7 @@ private fn dt_discover_prebuilt_cross_rt(root, tspec)
   end
   let sysroot = dt_discover_cross_sysroot(root, tspec)
   for sfx in [tspec.obj_suffix, '.o', '.obj']
-    for rel in ['lib/hey/targets/' + tspec.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + tspec.name + '/hey_runtime' + sfx, 'libexec/hey/targets/' + tspec.name + '/hey_runtime' + sfx]
+    for rel in ['lib/hey/targets/' + tspec.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + tspec.name + '/hey_runtime' + sfx, 'libexec/jyt/targets/' + tspec.name + '/hey_runtime' + sfx]
       let cand = Files.join(root, rel)
       if Files.file?(cand)
         return cand

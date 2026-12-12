@@ -22,8 +22,8 @@ RUN apt-get update \
 WORKDIR /src
 COPY . .
 RUN rm -rf build dist .hey \
- && HEY_LLVM_CC=clang make release-build \
- && ./bin/hey --version
+ && JYT_LLVM_CC=clang make release-build \
+ && ./bin/jayotee --version
 
 ENV PATH="/src/bin:/src/build/release:/src/build:${PATH}"
 CMD ["bash"]

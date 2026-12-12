@@ -8,7 +8,7 @@ import 'stdlib:Text'
 import 'stdlib:Version'
 
 private fn tr_root()
-  let explicit = Env.default('HEY_ROOT', '')
+  let explicit = Env.default('JYT_ROOT', '')
   if len(explicit) > 0 and Files.directory?(Files.join(explicit, 'stdlib'))
     return explicit
   end
@@ -66,37 +66,37 @@ end
 
 private fn tr_record_receipt(root, step, receipt_rel)
   let _mk = Files.ensure_dir(Files.join(root, 'build'))
-  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'sidecar', Files.join(root, receipt_rel)])
+  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/jyt-toolchain-receipt'), 'sidecar', Files.join(root, receipt_rel)])
   if sc_rc != 0
     return 9
   end
-  let zip_r = Process.run_argv([Files.join(root, 'libexec/hey-zip-source'), '--out', Files.join(root, 'build/verification-source.zip')])
+  let zip_r = Process.run_argv([Files.join(root, 'libexec/jyt-zip-source'), '--out', Files.join(root, 'build/verification-source.zip')])
   if !zip_r.ok
     return zip_r.exit
   end
-  let rec_r = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/jyt_test_receipt.jyt'), 'record', step, Files.join(root, 'build/verification-source.zip'), Files.join(root, receipt_rel)])
+  let rec_r = Process.run_argv([Files.join(root, 'bin/jayotee'), Files.join(root, 'tools/jyt_test_receipt.jyt'), 'record', step, Files.join(root, 'build/verification-source.zip'), Files.join(root, receipt_rel)])
   return rec_r.exit
 end
 
 private fn tr_run_full(root)
-  let a_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'assert'])
+  let a_rc = tr_run_inherit(root, [Files.join(root, 'libexec/jyt-toolchain-receipt'), 'assert'])
   if a_rc != 0
     return 9
   end
   let _mk = Files.ensure_dir(Files.join(root, 'build'))
-  let zip_r = Process.run_argv([Files.join(root, 'libexec/hey-zip-source'), '--out', Files.join(root, 'build/full-suite-source.zip')])
+  let zip_r = Process.run_argv([Files.join(root, 'libexec/jyt-zip-source'), '--out', Files.join(root, 'build/full-suite-source.zip')])
   if !zip_r.ok
     return zip_r.exit
   end
-  let t_rc = tr_run_inherit(root, [Files.join(root, 'bin/hey'), 'test', '--all'])
+  let t_rc = tr_run_inherit(root, [Files.join(root, 'bin/jayotee'), 'test', '--all'])
   if t_rc != 0
     return t_rc
   end
-  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'sidecar', Files.join(root, 'build/full-suite-receipt.json')])
+  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/jyt-toolchain-receipt'), 'sidecar', Files.join(root, 'build/full-suite-receipt.json')])
   if sc_rc != 0
     return 1
   end
-  let rec_r = Process.run_argv([Files.join(root, 'bin/hey'), Files.join(root, 'tools/jyt_test_receipt.jyt'), 'record', 'full_suite', Files.join(root, 'build/full-suite-source.zip'), Files.join(root, 'build/full-suite-receipt.json')])
+  let rec_r = Process.run_argv([Files.join(root, 'bin/jayotee'), Files.join(root, 'tools/jyt_test_receipt.jyt'), 'record', 'full_suite', Files.join(root, 'build/full-suite-source.zip'), Files.join(root, 'build/full-suite-receipt.json')])
   return rec_r.exit
 end
 
@@ -118,7 +118,7 @@ end
 
 private fn tr_dispatch_suite(root, cmd, rest)
   if cmd == '--quick' or cmd == 'quick'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-test')])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-test')])
   elsif cmd == '--full' or cmd == '--native' or cmd == 'full' or cmd == 'native'
     return tr_run_full(root)
   elsif cmd == '--repl' or cmd == 'repl'
@@ -126,7 +126,7 @@ private fn tr_dispatch_suite(root, cmd, rest)
   elsif cmd == '--repl-backend' or cmd == 'repl-backend' or cmd == '--repl-matrix' or cmd == 'repl-matrix'
     return tr_run_inherit(root, [Files.join(root, 'test/run_repl_backend_matrix.sh')])
   elsif cmd == '--conformance' or cmd == 'conformance'
-    let rc = tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-conformance'), ...rest])
+    let rc = tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-conformance'), ...rest])
     if rc == 0 and len(rest) == 0
       return tr_record_receipt(root, 'conformance', 'build/conformance-receipt.json')
     end
@@ -149,17 +149,17 @@ end
 
 private fn tr_dispatch_extra(root, cmd, rest)
   if cmd == '--backend-world' or cmd == 'backend-world' or cmd == '--world' or cmd == 'world'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-backend-world'), '--paths', 'examples/actor_echo.hey examples/actor_counter.hey examples/allocation_stats.hey examples/bytes_strings.hey examples/llvm_scalar_smoke.hey', '--out', Files.join(root, 'build/backend-world-smoke')])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-backend-world'), '--paths', 'examples/actor_echo.hey examples/actor_counter.hey examples/allocation_stats.hey examples/bytes_strings.hey examples/llvm_scalar_smoke.hey', '--out', Files.join(root, 'build/backend-world-smoke')])
   elsif cmd == '--backend-world-full' or cmd == 'backend-world-full' or cmd == '--world-full' or cmd == 'world-full'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-backend-world'), '--jobs', Env.default('HEY_BACKEND_WORLD_JOBS', '8'), '--build-timeout-seconds', Env.default('HEY_BACKEND_WORLD_BUILD_TIMEOUT_SECONDS', '0'), '--run-timeout-seconds', Env.default('HEY_BACKEND_WORLD_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-full')])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-backend-world'), '--jobs', Env.default('JYT_BACKEND_WORLD_JOBS', '8'), '--build-timeout-seconds', Env.default('JYT_BACKEND_WORLD_BUILD_TIMEOUT_SECONDS', '0'), '--run-timeout-seconds', Env.default('JYT_BACKEND_WORLD_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-full')])
   elsif cmd == '--backend-world-hang-probe' or cmd == 'backend-world-hang-probe' or cmd == '--world-hang-probe' or cmd == 'world-hang-probe'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-backend-world-hang-probe'), '--paths', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_PATHS', 'examples specs/language tools stdlib'), '--backends', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_BACKENDS', 'llvm'), '--max', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_MAX', '0'), '--per-row-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_TIMEOUT_SECONDS', '60'), '--build-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_BUILD_TIMEOUT_SECONDS', '20'), '--run-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-hang-probe')])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-backend-world-hang-probe'), '--paths', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_PATHS', 'examples specs/language tools stdlib'), '--backends', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_BACKENDS', 'llvm'), '--max', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_MAX', '0'), '--per-row-timeout-seconds', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_TIMEOUT_SECONDS', '60'), '--build-timeout-seconds', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_BUILD_TIMEOUT_SECONDS', '20'), '--run-timeout-seconds', Env.default('JYT_BACKEND_WORLD_HANG_PROBE_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-hang-probe')])
   elsif cmd == '--promotion-report' or cmd == 'promotion-report' or cmd == '--selfhost-promotion-report' or cmd == 'selfhost-promotion-report'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-promotion-report')])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-promotion-report')])
   elsif cmd == '--dist-gates' or cmd == 'dist-gates' or cmd == '--dist' or cmd == 'dist'
     return tr_run_inherit(root, ['make', 'dist-product-run-smoke'])
   elsif cmd == '--scheduler-profile' or cmd == 'scheduler-profile'
-    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-scheduler-profile'), ...rest])
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-scheduler-profile'), ...rest])
   elsif cmd == '--benchmarks' or cmd == 'benchmarks'
     return tr_run_inherit(root, ['make', 'benchmark-smoke', 'concurrency-smoke', 'actor-throughput-smoke', 'workload-smoke', 'c10k-proof-smoke'])
   elsif cmd == '--docs' or cmd == 'docs'
@@ -188,7 +188,7 @@ program
   let args = Cli.args()
   let root = tr_root()
   if len(args) == 0
-    Process.exit(tr_run_inherit(root, [Files.join(root, 'bin/subcmds/hey-test')]))
+    Process.exit(tr_run_inherit(root, [Files.join(root, 'bin/subcmds/jayotee-test')]))
   end
   let cmd = args[0]
   if cmd == '--help' or cmd == '-h' or cmd == 'help'

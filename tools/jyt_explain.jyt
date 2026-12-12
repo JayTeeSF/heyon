@@ -1,6 +1,6 @@
 # Developer-facing ownership, escape, SROA/stack-promotion, Goose @region, and --warn-boxed explainer.
 # Runs the real JytProgramResolution -> JytHir -> JytMirSsa -> JytMirPhysical -> JytMirFacts -> JytMirOwnership -> JytMirVerify pipeline
-# via the compiled self-hosted pipeline binary (`hey-selfc-pipeline`) and inspects the emitted HIR + verified owned MIR artifacts.
+# via the compiled self-hosted pipeline binary (`jyt-selfc-pipeline`) and inspects the emitted HIR + verified owned MIR artifacts.
 
 import 'stdlib:Cli'
 import 'stdlib:Env'
@@ -22,7 +22,7 @@ private fn exp_help()
       --ownership     Show per-function/per-binding escape reasons and stack-promotion / SROA eligibility
       --regions       Show Goose @region / Zero-RC region spans and drop-elision decisions
       --warn-boxed    Show MIR boxed-fallback and managed_int fallback diagnostics with file:line pointers
-      --json          Emit machine-readable JSON (schema: hey-explain-v1)
+      --json          Emit machine-readable JSON (schema: jyt-explain-v1)
       --all           Include stdlib functions in addition to user-module functions
       -h, --help      Show this help message
   HELP
@@ -36,7 +36,7 @@ private fn exp_abs_path(loc)
 end
 
 private fn exp_find_root()
-  let explicit = Env.default('HEY_ROOT', '')
+  let explicit = Env.default('JYT_ROOT', '')
   if len(explicit) > 0 and Files.directory?(explicit)
     return explicit
   end
@@ -51,17 +51,17 @@ private fn exp_find_root()
 end
 
 private fn exp_find_pipeline(root)
-  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  let explicit = Env.default('JYT_PIPELINE_BIN', '')
   if len(explicit) > 0 and Files.file?(explicit)
     return explicit
   end
-  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/hey-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+  for rel in ['libexec/jyt/jyt-selfc-pipeline', 'bin/jayotee-selfc-pipeline', 'build/jyt-selfc-pipeline', 'build/jyt-selfc-pipeline-product', 'build/jyt-selfc-pipeline-stage1']
     let cand = Files.join(root, rel)
     if Files.file?(cand)
       return cand
     end
   end
-  warn 'hey explain: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+  warn 'hey explain: compiled pipeline (jyt-selfc-pipeline) not found under ' + root
   Process.exit(70)
   return ''
 end
@@ -549,7 +549,7 @@ private fn exp_run_pipeline(abs_path)
   let root = exp_find_root()
   let pipe_bin = exp_find_pipeline(root)
   let tmp_parent = Env.default('TMPDIR', '/tmp')
-  let td = Files.temp_dir(tmp_parent, 'hey-explain')
+  let td = Files.temp_dir(tmp_parent, 'jyt-explain')
   if !td.ok
     warn 'hey explain: failed to create temp work dir: ' + td.error
     Process.exit(70)
@@ -558,8 +558,8 @@ private fn exp_run_pipeline(abs_path)
   let hir_out = Files.join(work, 'program.hir')
   let mir_out = Files.join(work, 'program.mir')
   let penv = {
-    'HEY_ROOT': root,
-    'HEY_STDLIB_PATH': Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+    'JYT_ROOT': root,
+    'JYT_STDLIB_PATH': Env.default('JYT_STDLIB_PATH', Files.join(root, 'stdlib'))
   }
   let r1 = Process.run_env_argv(penv, [pipe_bin, 'compile-hir', abs_path, hir_out])
   if !r1.ok
@@ -655,7 +655,7 @@ private fn exp_analyze_program(abs_path, opts)
   end
   let boxed_warnings = exp_collect_boxed_warnings(mod_ir)
   return {
-    schema: 'hey-explain-v1',
+    schema: 'jyt-explain-v1',
     source: abs_path,
     functions: fn_reports,
     boxed_warnings: boxed_warnings

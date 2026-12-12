@@ -1,5 +1,5 @@
 # hey-module-abi: compiled-in
-# hey-module-abi-reason: backend C runtime helper dispatch, SSA copy-root resolution, HeyStr stack-pin analysis, and cleanup-frame preparation
+# hey-module-abi-reason: backend C runtime helper dispatch, SSA copy-root resolution, JytStr stack-pin analysis, and cleanup-frame preparation
 import 'JytHirTypes.jyt'
 import 'JytIr.jyt'
 
@@ -54,49 +54,49 @@ private fn bprep_binary_sym(bop, core_reps, res_rep, contract, take0)
   if r0 == JytIr.REP_STRING16()
     if res_rep == JytIr.REP_STRING16()
       if take0
-        return 'hey_llvm_string_append_owned'
+        return 'jyt_llvm_string_append_owned'
       end
-      return 'hey_llvm_string_concat'
+      return 'jyt_llvm_string_concat'
     end
-    return 'hey_llvm_string_' + bprep_cmp_stem(bop)
+    return 'jyt_llvm_string_' + bprep_cmp_stem(bop)
   elsif r0 == JytIr.REP_I64() and res_rep == JytIr.REP_MANAGED_INT()
-    return 'hey_llvm_i64_' + bprep_short_arith_stem(bop) + '_mi'
+    return 'jyt_llvm_i64_' + bprep_short_arith_stem(bop) + '_mi'
   elsif r0 == JytIr.REP_MANAGED_INT()
     if res_rep == JytIr.REP_MANAGED_INT()
-      return 'hey_llvm_mi_' + bprep_short_arith_stem(bop)
+      return 'jyt_llvm_mi_' + bprep_short_arith_stem(bop)
     end
-    return 'hey_llvm_mi_' + bprep_cmp_stem(bop)
+    return 'jyt_llvm_mi_' + bprep_cmp_stem(bop)
   elsif r0 == JytIr.REP_I64() and bop == JytHirTypes.OP_POWER()
-    return 'hey_llvm_int_pow_value'
+    return 'jyt_llvm_int_pow_value'
   elsif r0 == JytIr.REP_F64() and bop == JytHirTypes.OP_POWER()
-    return 'hey_llvm_float_pow_f64'
+    return 'jyt_llvm_float_pow_f64'
   elsif res_rep == JytIr.REP_RANGE()
     if bop == JytHirTypes.OP_RANGE_CLOSED()
       if r0 == JytIr.REP_I64()
-        return 'hey_llvm_range_closed_i64_value'
+        return 'jyt_llvm_range_closed_i64_value'
       end
-      return 'hey_llvm_range_closed_value'
+      return 'jyt_llvm_range_closed_value'
     elsif r0 == JytIr.REP_I64()
-      return 'hey_llvm_range_until_value'
+      return 'jyt_llvm_range_until_value'
     end
-    return 'hey_llvm_range_half_open_value'
+    return 'jyt_llvm_range_half_open_value'
   elsif res_rep == JytIr.REP_BOOL()
     if len(core_reps) >= 2 and core_reps[1] == JytIr.REP_NIL()
       if bop == JytHirTypes.OP_EQUAL()
-        return 'hey_llvm_value_is_nil_i64'
+        return 'jyt_llvm_value_is_nil_i64'
       end
-      return 'hey_llvm_value_is_not_nil_i64'
+      return 'jyt_llvm_value_is_not_nil_i64'
     end
     let cstem = bprep_cmp_stem(bop)
     if r0 == JytIr.REP_DYNAMIC() and len(core_reps) == 2 and core_reps[1] == JytIr.REP_STRING16()
-      return 'hey_llvm_value_' + cstem + '_str_i64'
+      return 'jyt_llvm_value_' + cstem + '_str_i64'
     end
     if JytIr.opt_bool(contract, 'numeric_cmp', false)
-      return 'hey_llvm_numeric_' + cstem
+      return 'jyt_llvm_numeric_' + cstem
     end
-    return 'hey_llvm_value_' + cstem + '_i64'
+    return 'jyt_llvm_value_' + cstem + '_i64'
   end
-  let astem = 'hey_llvm_' + bprep_dyn_arith_stem(bop) + '_value'
+  let astem = 'jyt_llvm_' + bprep_dyn_arith_stem(bop) + '_value'
   if bop == JytHirTypes.OP_ADD() and take0
     return astem + '_take_left'
   end
@@ -106,53 +106,53 @@ end
 private fn bprep_unbox_dyn_sym(op, res_rep, contract, fn_ir)
   if res_rep == JytIr.REP_I64()
     if JytIr.opt_bool(contract, 'range_bound', false)
-      return 'hey_llvm_range_bound_i64'
+      return 'jyt_llvm_range_bound_i64'
     end
-    return 'hey_llvm_checked_int_i64'
+    return 'jyt_llvm_checked_int_i64'
   elsif res_rep == JytIr.REP_STRING16() and JytIr.opt_bool(contract, 'proven_str', false)
-    return 'hey_llvm_string_unbox'
+    return 'jyt_llvm_string_unbox'
   elsif res_rep == JytIr.REP_DYNAMIC() and op.result != nil and fn_ir.values[op.result].type == JytHirTypes.TY_NIL()
-    return 'hey_llvm_checked_nil_value'
+    return 'jyt_llvm_checked_nil_value'
   elsif res_rep == JytIr.REP_MANAGED_INT()
-    return 'hey_llvm_checked_mi_value'
+    return 'jyt_llvm_checked_mi_value'
   elsif res_rep == JytIr.REP_STRING16()
-    return 'hey_llvm_checked_string_value'
+    return 'jyt_llvm_checked_string_value'
   elsif res_rep == JytIr.REP_CALLABLE()
-    return 'hey_llvm_checked_callable_value'
+    return 'jyt_llvm_checked_callable_value'
   elsif res_rep == JytIr.REP_ACTOR()
-    return 'hey_llvm_checked_actor_value'
+    return 'jyt_llvm_checked_actor_value'
   elsif res_rep == JytIr.REP_BOOL()
-    return 'hey_llvm_checked_bool_i64'
+    return 'jyt_llvm_checked_bool_i64'
   elsif res_rep == JytIr.REP_F64()
-    return 'hey_llvm_checked_float_f64'
+    return 'jyt_llvm_checked_float_f64'
   end
   return ''
 end
 
 private fn bprep_convert_sym(op, core_reps, res_rep, contract, fn_ir)
   if len(core_reps) == 0
-    return 'hey_llvm_nil_value'
+    return 'jyt_llvm_nil_value'
   end
   let r0 = core_reps[0]
   if r0 == JytIr.REP_I64() and res_rep == JytIr.REP_MANAGED_INT()
-    return 'hey_llvm_i64_to_mi'
+    return 'jyt_llvm_i64_to_mi'
   elsif r0 == JytIr.REP_MANAGED_INT()
     if res_rep == JytIr.REP_DYNAMIC()
-      return 'hey_llvm_mi_to_dynamic'
+      return 'jyt_llvm_mi_to_dynamic'
     elsif res_rep == JytIr.REP_I64()
-      return 'hey_llvm_mi_to_i64'
+      return 'jyt_llvm_mi_to_i64'
     end
-    return 'hey_llvm_mi_to_f64'
+    return 'jyt_llvm_mi_to_f64'
   elsif r0 == JytIr.REP_I64()
-    return 'hey_llvm_int_value'
+    return 'jyt_llvm_int_value'
   elsif r0 == JytIr.REP_BOOL()
-    return 'hey_llvm_bool_value'
+    return 'jyt_llvm_bool_value'
   elsif r0 == JytIr.REP_F64()
-    return 'hey_llvm_float_value'
+    return 'jyt_llvm_float_value'
   elsif r0 == JytIr.REP_STRING16()
-    return 'hey_llvm_string_box'
+    return 'jyt_llvm_string_box'
   elsif r0 == JytIr.REP_RANGE_I64()
-    return 'hey_llvm_range_until_value'
+    return 'jyt_llvm_range_until_value'
   end
   return bprep_unbox_dyn_sym(op, res_rep, contract, fn_ir)
 end
@@ -162,29 +162,29 @@ private fn bprep_index_sym(core_reps, res_rep, contract)
   let r1 = core_reps[1]
   if r0 == JytIr.REP_BYTES() and res_rep == JytIr.REP_I64()
     if r1 == JytIr.REP_I64()
-      return 'hey_llvm_byte_at_value_i64'
+      return 'jyt_llvm_byte_at_value_i64'
     end
-    return 'hey_llvm_byte_at_mi_i64'
+    return 'jyt_llvm_byte_at_mi_i64'
   elsif r0 == JytIr.REP_ARRAY() and res_rep != JytIr.REP_DYNAMIC()
     if res_rep == JytIr.REP_I64() and r1 != JytIr.REP_I64()
-      return 'hey_llvm_array_get_mi_idx_i64'
+      return 'jyt_llvm_array_get_mi_idx_i64'
     elsif res_rep == JytIr.REP_MANAGED_INT() and r1 != JytIr.REP_I64()
-      return 'hey_llvm_array_get_mi_mi'
+      return 'jyt_llvm_array_get_mi_mi'
     end
-    return 'hey_llvm_array_get_' + bprep_elem_tag(res_rep)
+    return 'jyt_llvm_array_get_' + bprep_elem_tag(res_rep)
   elsif JytIr.opt_bool(contract, 'json_get', false)
     if r1 == JytIr.REP_I64()
-      return 'hey_llvm_json_get_index_value'
+      return 'jyt_llvm_json_get_index_value'
     elsif r1 == JytIr.REP_STRING16()
-      return 'hey_llvm_json_get_str_value'
+      return 'jyt_llvm_json_get_str_value'
     end
-    return 'hey_llvm_json_get_value'
+    return 'jyt_llvm_json_get_value'
   elsif r1 == JytIr.REP_I64()
-    return 'hey_llvm_index_read_int_value'
+    return 'jyt_llvm_index_read_int_value'
   elsif r1 == JytIr.REP_STRING16()
-    return 'hey_llvm_index_read_str_value'
+    return 'jyt_llvm_index_read_str_value'
   end
-  return 'hey_llvm_index_read_value'
+  return 'jyt_llvm_index_read_value'
 end
 
 private fn bprep_elem_tag(rep)
@@ -216,21 +216,21 @@ private fn bprep_push_sym(core_reps, contract, take0)
   let r1 = core_reps[1]
   let uniq = JytIr.opt_bool(contract, 'use_unique', false)
   if r1 == JytIr.REP_I64() and r0 != JytIr.REP_ARRAY()
-    return 'hey_llvm_json_push_i64' + bprep_cow_suffix(take0, false)
+    return 'jyt_llvm_json_push_i64' + bprep_cow_suffix(take0, false)
   elsif r1 == JytIr.REP_DYNAMIC()
-    return 'hey_llvm_json_push_value' + bprep_cow_suffix(uniq, take0)
+    return 'jyt_llvm_json_push_value' + bprep_cow_suffix(uniq, take0)
   end
-  return 'hey_llvm_array_push_' + bprep_elem_tag(r1) + bprep_cow_suffix(uniq, take0)
+  return 'jyt_llvm_array_push_' + bprep_elem_tag(r1) + bprep_cow_suffix(uniq, take0)
 end
 
 private fn bprep_put_sym(core_reps, contract, take0)
   if len(core_reps) == 2
     if core_reps[1] != JytIr.REP_DYNAMIC()
-      return 'hey_llvm_json_put_key_' + bprep_elem_tag(core_reps[1]) + '_owned'
+      return 'jyt_llvm_json_put_key_' + bprep_elem_tag(core_reps[1]) + '_owned'
     elsif JytIr.opt_bool(contract, 'is_cow2', false)
-      return 'hey_llvm_json_put_key_value_owned_take'
+      return 'jyt_llvm_json_put_key_value_owned_take'
     end
-    return 'hey_llvm_json_put_key_value_owned'
+    return 'jyt_llvm_json_put_key_value_owned'
   end
   let r0 = core_reps[0]
   let r1 = core_reps[1]
@@ -241,11 +241,11 @@ private fn bprep_put_sym(core_reps, contract, take0)
     if r1 == JytIr.REP_MANAGED_INT()
       set set_mid = 'mi_mi'
     end
-    return 'hey_llvm_array_set_' + set_mid + tsfx
+    return 'jyt_llvm_array_set_' + set_mid + tsfx
   elsif r1 == JytIr.REP_STRING16()
-    return 'hey_llvm_json_put_str_' + bprep_elem_tag(r2) + tsfx
+    return 'jyt_llvm_json_put_str_' + bprep_elem_tag(r2) + tsfx
   end
-  return 'hey_llvm_json_put_value' + tsfx
+  return 'jyt_llvm_json_put_value' + tsfx
 end
 
 private fn bprep_map_upsert_sym(core_reps, take0)
@@ -258,19 +258,19 @@ private fn bprep_map_upsert_sym(core_reps, take0)
   let r3 = core_reps[3]
   if r2 == JytIr.REP_I64() and r3 == JytIr.REP_I64()
     if k_str
-      return 'hey_map_upsert_add_i64_str' + sfx
+      return 'jyt_map_upsert_add_i64_str' + sfx
     end
-    return 'hey_map_upsert_add_i64_val' + sfx
+    return 'jyt_map_upsert_add_i64_val' + sfx
   elsif r2 == JytIr.REP_F64() and r3 == JytIr.REP_F64()
     if k_str
-      return 'hey_map_upsert_add_f64_str' + sfx
+      return 'jyt_map_upsert_add_f64_str' + sfx
     end
-    return 'hey_map_upsert_add_f64_val' + sfx
+    return 'jyt_map_upsert_add_f64_val' + sfx
   end
   if k_str
-    return 'hey_map_upsert_add_str_val' + sfx
+    return 'jyt_map_upsert_add_str_val' + sfx
   end
-  return 'hey_map_upsert_add_val' + sfx
+  return 'jyt_map_upsert_add_val' + sfx
 end
 
 private fn bprep_observe_sym(op, core_reps)
@@ -278,34 +278,34 @@ private fn bprep_observe_sym(op, core_reps)
   let r0 = core_reps[0]
   if mode == JytHirTypes.OBS_SAYS()
     if r0 == JytIr.REP_BOOL()
-      return 'hey_llvm_says_bool'
+      return 'jyt_llvm_says_bool'
     elsif r0 == JytIr.REP_F64()
-      return 'hey_llvm_says_f64'
+      return 'jyt_llvm_says_f64'
     end
-    return 'hey_llvm_says_value'
+    return 'jyt_llvm_says_value'
   elsif mode == JytHirTypes.OBS_PRINT()
     if r0 == JytIr.REP_F64()
-      return 'hey_llvm_print_f64'
+      return 'jyt_llvm_print_f64'
     end
-    return 'hey_llvm_print_value'
+    return 'jyt_llvm_print_value'
   elsif mode == JytHirTypes.OBS_WARN()
-    return 'hey_llvm_warn_value'
+    return 'jyt_llvm_warn_value'
   end
   if len(core_reps) == 1
-    return 'hey_llvm_write_value'
+    return 'jyt_llvm_write_value'
   elsif len(core_reps) == 2
-    return 'hey_llvm_write_target_value'
+    return 'jyt_llvm_write_target_value'
   end
-  return 'hey_llvm_write_mode_value'
+  return 'jyt_llvm_write_mode_value'
 end
 
 private fn bprep_reuse_sym(op, core_reps, res_rep, contract)
   let orig = JytIr.opt_int(contract, 'orig_op', 0)
   if len(core_reps) == 1
     if orig == JytIr.OP_OBJECT_SEED()
-      return 'hey_llvm_json_reuse_open_take'
+      return 'jyt_llvm_json_reuse_open_take'
     end
-    return 'hey_llvm_json_array_reuse_open_take'
+    return 'jyt_llvm_json_array_reuse_open_take'
   elsif orig == JytIr.OP_BINARY()
     return bprep_binary_sym(op.attributes.operator, core_reps, res_rep, contract, true)
   elsif orig == JytIr.OP_CONTAINER_PUSH()
@@ -319,24 +319,24 @@ end
 private fn bprep_actor_or_stmt_sym(oid, contract)
   if oid == JytIr.OP_ACTOR_SEND()
     if has?(contract, 'ownership') and len(contract.ownership.operands) >= 2 and JytIr.own_id(contract.ownership.operands[1]) == JytIr.OWN_CONSUME()
-      return 'hey_llvm_actor_send_take_value_ptr'
+      return 'jyt_llvm_actor_send_take_value_ptr'
     end
-    return 'hey_llvm_actor_send_value_ptr'
+    return 'jyt_llvm_actor_send_value_ptr'
   elsif oid == JytIr.OP_ACTOR_STOP()
-    return 'hey_llvm_actor_stop_value_ptr'
+    return 'jyt_llvm_actor_stop_value_ptr'
   elsif oid == JytIr.OP_ACTOR_JOIN()
-    return 'hey_llvm_actor_join_value_ptr'
+    return 'jyt_llvm_actor_join_value_ptr'
   elsif oid == JytIr.OP_ACTOR_AWAIT()
     if has?(contract, 'ownership') and len(contract.ownership.operands) >= 3 and JytIr.own_id(contract.ownership.operands[2]) == JytIr.OWN_CONSUME()
-      return 'hey_llvm_actor_await_take'
+      return 'jyt_llvm_actor_await_take'
     end
-    return 'hey_llvm_actor_await'
+    return 'jyt_llvm_actor_await'
   elsif oid == JytIr.OP_ACTOR_SET_MAILBOX()
-    return 'hey_llvm_actor_set_mailbox_ceiling'
+    return 'jyt_llvm_actor_set_mailbox_ceiling'
   elsif oid == JytIr.OP_SLEEP()
-    return 'hey_llvm_sleep_value'
+    return 'jyt_llvm_sleep_value'
   elsif oid == JytIr.OP_LOG()
-    return 'hey_llvm_log_value'
+    return 'jyt_llvm_log_value'
   end
   return ''
 end
@@ -344,26 +344,26 @@ end
 private fn bprep_effect_or_iter_sym(oid, core_reps, contract)
   if oid == JytIr.OP_CONTAINER_HAS()
     if core_reps[1] == JytIr.REP_STRING16()
-      return 'hey_llvm_json_has_str_i64'
+      return 'jyt_llvm_json_has_str_i64'
     end
-    return 'hey_llvm_json_has_value_i64'
+    return 'jyt_llvm_json_has_value_i64'
   elsif oid == JytIr.OP_VALUE_TO_I64()
     if core_reps[0] == JytIr.REP_STRING16()
-      return 'hey_llvm_str_to_i64'
+      return 'jyt_llvm_str_to_i64'
     end
-    return 'hey_llvm_value_to_i64'
+    return 'jyt_llvm_value_to_i64'
   elsif oid == JytIr.OP_ITER_BEGIN()
-    return 'hey_llvm_for_begin_value'
+    return 'jyt_llvm_for_begin_value'
   elsif oid == JytIr.OP_ITER_ADVANCE()
-    return 'hey_llvm_for_advance_i64'
+    return 'jyt_llvm_for_advance_i64'
   elsif oid == JytIr.OP_ITER_CURRENT()
-    return 'hey_llvm_for_current_value'
+    return 'jyt_llvm_for_current_value'
   elsif oid == JytIr.OP_VALUE_TYPE()
-    return 'hey_llvm_type_value_string'
+    return 'jyt_llvm_type_value_string'
   elsif oid == JytIr.OP_CONTAINER_DELETE()
-    return 'hey_llvm_json_delete_value'
+    return 'jyt_llvm_json_delete_value'
   elsif oid == JytIr.OP_CONTAINER_KEYS()
-    return 'hey_llvm_json_keys_value'
+    return 'jyt_llvm_json_keys_value'
   end
   return bprep_actor_or_stmt_sym(oid, contract)
 end
@@ -371,42 +371,42 @@ end
 private fn bprep_seed_or_prop_sym(op, oid, core_reps, res_rep, contract)
   if oid == JytIr.OP_SLICE()
     if core_reps[0] == JytIr.REP_STRING16()
-      return 'hey_str_slice'
+      return 'jyt_str_slice'
     elsif core_reps[1] == JytIr.REP_I64()
-      return 'hey_llvm_slice_value'
+      return 'jyt_llvm_slice_value'
     end
-    return 'hey_llvm_slice_boxed_value'
+    return 'jyt_llvm_slice_boxed_value'
   elsif oid == JytIr.OP_PROPERTY_READ()
     if res_rep == JytIr.REP_I64()
-      return 'hey_llvm_dot_property_i64'
+      return 'jyt_llvm_dot_property_i64'
     end
-    return 'hey_llvm_json_dot_property_value'
+    return 'jyt_llvm_json_dot_property_value'
   elsif oid == JytIr.OP_LENGTH()
     if core_reps[0] == JytIr.REP_STRING16()
-      return 'hey_str_length'
+      return 'jyt_str_length'
     elsif core_reps[0] == JytIr.REP_ARRAY()
-      return 'hey_llvm_container_length_i64'
+      return 'jyt_llvm_container_length_i64'
     end
-    return 'hey_llvm_json_len_i64'
+    return 'jyt_llvm_json_len_i64'
   elsif oid == JytIr.OP_ARRAY() or oid == JytIr.OP_ARRAY_SEED()
     if len(core_reps) == 1
-      return 'hey_llvm_json_array_reuse_open_take'
+      return 'jyt_llvm_json_array_reuse_open_take'
     end
-    return 'hey_llvm_json_array_literal_seed_value'
+    return 'jyt_llvm_json_array_literal_seed_value'
   elsif oid == JytIr.OP_RECORD() or oid == JytIr.OP_OBJECT_SEED()
     if len(JytIr.opt_array(op.attributes, 'keys')) > 0
-      return 'hey_llvm_json_record_seed_value'
+      return 'jyt_llvm_json_record_seed_value'
     end
-    return 'hey_llvm_json_object_literal_seed_value'
+    return 'jyt_llvm_json_object_literal_seed_value'
   elsif oid == JytIr.OP_ARRAY_SPREAD() or oid == JytIr.OP_RECORD_SPREAD()
-    return 'hey_llvm_json_spread_value_owned_take'
+    return 'jyt_llvm_json_spread_value_owned_take'
   elsif oid == JytIr.OP_BORROW_INDEX()
     if core_reps[1] == JytIr.REP_I64()
-      return 'hey_llvm_index_read_index_borrowed_value'
+      return 'jyt_llvm_index_read_index_borrowed_value'
     elsif JytIr.opt_bool(contract, 'json_get', false)
-      return 'hey_llvm_json_get_str_borrowed_value'
+      return 'jyt_llvm_json_get_str_borrowed_value'
     end
-    return 'hey_llvm_index_read_str_borrowed_value'
+    return 'jyt_llvm_index_read_str_borrowed_value'
   end
   return ''
 end
@@ -418,27 +418,27 @@ private fn bprep_builtin_sym(op, contract, fn_ir)
   let take0 = bprep_take_first?(contract)
   if oid == JytIr.OP_CONSTANT()
     if res_rep == JytIr.REP_BYTES()
-      return 'hey_llvm_bytes_from_hex_static'
+      return 'jyt_llvm_bytes_from_hex_static'
     elsif res_rep == JytIr.REP_MANAGED_INT()
-      return 'hey_llvm_int_literal_range_value'
+      return 'jyt_llvm_int_literal_range_value'
     end
     return ''
   elsif oid == JytIr.OP_BINARY()
     return bprep_binary_sym(op.attributes.operator, core_reps, res_rep, contract, take0)
   elsif oid == JytIr.OP_UNARY()
     if core_reps[0] == JytIr.REP_I64()
-      return 'hey_llvm_i64_neg_mi'
+      return 'jyt_llvm_i64_neg_mi'
     elsif core_reps[0] == JytIr.REP_MANAGED_INT()
-      return 'hey_llvm_mi_neg'
+      return 'jyt_llvm_mi_neg'
     end
-    return 'hey_llvm_neg_value'
+    return 'jyt_llvm_neg_value'
   elsif oid == JytIr.OP_TRUTHY()
-    return 'hey_llvm_truthy_i64'
+    return 'jyt_llvm_truthy_i64'
   elsif oid == JytIr.OP_STRINGIFY()
     if core_reps[0] != JytIr.REP_DYNAMIC()
-      return 'hey_llvm_' + bprep_elem_tag(core_reps[0]) + '_to_str'
+      return 'jyt_llvm_' + bprep_elem_tag(core_reps[0]) + '_to_str'
     end
-    return 'hey_llvm_to_s_value_string'
+    return 'jyt_llvm_to_s_value_string'
   elsif oid == JytIr.OP_CONVERT()
     return bprep_convert_sym(op, core_reps, res_rep, contract, fn_ir)
   elsif oid == JytIr.OP_INDEX()
@@ -526,7 +526,7 @@ private fn bprep_const_expr_text(op, contract, is_llvm)
       if is_llvm
         return '0x' + contract.literal.bits
       end
-      return 'hey_mir_f64_bits(0x' + contract.literal.bits + 'ULL)'
+      return 'jyt_mir_f64_bits(0x' + contract.literal.bits + 'ULL)'
     elsif res_rep == JytIr.REP_BOOL()
       if is_llvm
         if op.attributes.value
@@ -783,7 +783,7 @@ private fn bprep_dense_array_loop_op?(fn_ir, op)
     return false
   end
   let sym = JytMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir)
-  return sym == 'hey_llvm_array_get_i64' or sym == 'hey_llvm_array_get_f64' or sym == 'hey_llvm_array_get_bool' or sym == 'hey_llvm_array_set_i64_take_receiver' or sym == 'hey_llvm_array_set_f64_take_receiver' or sym == 'hey_llvm_array_set_bool_take_receiver'
+  return sym == 'jyt_llvm_array_get_i64' or sym == 'jyt_llvm_array_get_f64' or sym == 'jyt_llvm_array_get_bool' or sym == 'jyt_llvm_array_set_i64_take_receiver' or sym == 'jyt_llvm_array_set_f64_take_receiver' or sym == 'jyt_llvm_array_set_bool_take_receiver'
 end
 
 private fn bprep_pure_scalar_op?(fn_ir, op)
@@ -1006,13 +1006,13 @@ module JytMirBackendPrep
     end
     if op.op == JytIr.OP_PROPERTY_READ()
       if contract.result_representation == JytIr.REP_I64()
-        return 'hey_llvm_field_dot_i64_ic'
+        return 'jyt_llvm_field_dot_i64_ic'
       end
-      return 'hey_llvm_field_get_ic'
+      return 'jyt_llvm_field_get_ic'
     elsif op.op == JytIr.OP_CONTAINER_PUT()
       let core_reps = bprep_core_reps(contract.operand_representations)
       if len(core_reps) == 2
-        return 'hey_llvm_json_put_key_' + bprep_elem_tag(core_reps[1]) + '_owned_ic'
+        return 'jyt_llvm_json_put_key_' + bprep_elem_tag(core_reps[1]) + '_owned_ic'
       end
     end
     return ''
@@ -1023,9 +1023,9 @@ module JytMirBackendPrep
       return contract.runtime
     end
     if has?(contract, 'fail_kind') and contract.fail_kind == 1
-      return 'hey_llvm_fail_float_not_finite'
+      return 'jyt_llvm_fail_float_not_finite'
     end
-    return 'hey_llvm_fail_float_zero_divisor'
+    return 'jyt_llvm_fail_float_zero_divisor'
   end
 
   fn pure_alias_convert?(op)
@@ -1083,7 +1083,7 @@ module JytMirBackendPrep
     if op.op == JytIr.OP_ACTOR_SEND() or op.op == JytIr.OP_ACTOR_AWAIT() or op.op == JytIr.OP_MAP_UPSERT()
       return true
     end
-    if op.op == JytIr.OP_RUNTIME_CALL() and has?(op.attributes, 'physical') and JytIr.opt_str(op.attributes.physical, 'runtime', '') == 'hey_llvm_actor_send_pid_take_i64'
+    if op.op == JytIr.OP_RUNTIME_CALL() and has?(op.attributes, 'physical') and JytIr.opt_str(op.attributes.physical, 'runtime', '') == 'jyt_llvm_actor_send_pid_take_i64'
       return true
     end
     return op.op == JytIr.OP_CALL() or op.op == JytIr.OP_MOVE() or op.op == JytIr.OP_DROP() or JytMirBackendPrep.is_inline_or_alias_op?(op)

@@ -212,11 +212,11 @@ try {
     Evidence = "windows-native-evidence.txt"
     BlockedEvidence = "windows-native-execution-blocked.txt"
   }
-  if ($env:HEY_WINDOWS_CERTIFICATE_THUMBPRINT) {
-    $verifyArguments.CertificateThumbprint = $env:HEY_WINDOWS_CERTIFICATE_THUMBPRINT
-    $verifyArguments.TimestampUrl = $env:HEY_WINDOWS_TIMESTAMP_URL
-    if ($env:HEY_WINDOWS_SIGNTOOL) {
-      $verifyArguments.SignTool = $env:HEY_WINDOWS_SIGNTOOL
+  if ($env:JYT_WINDOWS_CERTIFICATE_THUMBPRINT) {
+    $verifyArguments.CertificateThumbprint = $env:JYT_WINDOWS_CERTIFICATE_THUMBPRINT
+    $verifyArguments.TimestampUrl = $env:JYT_WINDOWS_TIMESTAMP_URL
+    if ($env:JYT_WINDOWS_SIGNTOOL) {
+      $verifyArguments.SignTool = $env:JYT_WINDOWS_SIGNTOOL
     }
   }
   & $verify @verifyArguments

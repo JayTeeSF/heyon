@@ -152,9 +152,9 @@ end
 
 private fn physical_abi_type(rep)
   if rep == JytIr.REP_STRING16()
-    return 'HeyStr'
+    return 'JytStr'
   elsif JytIr.rep_box?(rep)
-    return 'HeyValue*'
+    return 'JytValue*'
   elsif rep == JytIr.REP_RANGE_I64()
     return '{int64_t, int64_t}'
   elsif rep == JytIr.REP_F64()
@@ -3434,7 +3434,7 @@ private fn physical_spawn_specialized_worker(st, caller, b_idx, op_pos, callee, 
     fn_depths: push(fn_depths, caller_depth + 1),
     fn_liveness: push(fn_liveness, nil)
   }
-  let link = {target: w_target, signature: nil, symbol: 'hey_worker_u' + to_s(u) + '_f' + to_s(next_id), linkage: JytIr.LINK_LINKONCE_ODR(), unit_kind: JytIr.UNIT_FUNCTION()}
+  let link = {target: w_target, signature: nil, symbol: 'jyt_worker_u' + to_s(u) + '_f' + to_s(next_id), linkage: JytIr.LINK_LINKONCE_ODR(), unit_kind: JytIr.UNIT_FUNCTION()}
   return {st: next_st, caller: rw_caller, caller_lv: caller_lv, rewrote: true, dedup: 0, fallbacks: 0, worker: cloned, link: link}
 end
 
@@ -3490,7 +3490,7 @@ private fn physical_try_specialize_cb_site(st, module_ir, has_prog_entry, curren
     return {st: st, caller: caller, caller_lv: caller_lv, rewrote: false, dedup: 0, fallbacks: 0, worker: nil, link: nil}
   end
   let csym = ext_link.extern_abi.c_symbol
-  if csym == 'hey_llvm_stream_each_line_fold_value' and len(op.operands) == 5
+  if csym == 'jyt_llvm_stream_each_line_fold_value' and len(op.operands) == 5
     let cb_specs = [
       {used: true, representation: JytIr.REP_DYNAMIC(), type: JytHirTypes.TY_VALUE(), mode: JytIr.OWN_CONSUME(), seed_range: nil},
       {used: true, representation: JytIr.REP_STRING16(), type: JytHirTypes.TY_STRING(), mode: JytIr.OWN_BORROW(), seed_range: nil}
@@ -3499,7 +3499,7 @@ private fn physical_try_specialize_cb_site(st, module_ir, has_prog_entry, curren
     if res != nil
       return res
     end
-  elsif (csym == 'hey_llvm_map_update_str_value' or csym == 'hey_llvm_map_update_value') and len(op.operands) == 4
+  elsif (csym == 'jyt_llvm_map_update_str_value' or csym == 'jyt_llvm_map_update_value') and len(op.operands) == 4
     let upd_vid = op.operands[3]
     if len(caller.uses[upd_vid]) == 1
       let upd_def = caller.definitions[upd_vid]
@@ -3515,7 +3515,7 @@ private fn physical_try_specialize_cb_site(st, module_ir, has_prog_entry, curren
           end
         elsif upd_op.op == JytIr.OP_CALL() and len(upd_op.operands) == 2 and JytIr.target_has?(st.ext_links, upd_op.attributes.target)
           let bl = JytIr.target_get(st.ext_links, upd_op.attributes.target)
-          if has?(bl, 'extern_abi') and bl.extern_abi != nil and bl.extern_abi.c_symbol == 'hey_llvm_callable_bind_value'
+          if has?(bl, 'extern_abi') and bl.extern_abi != nil and bl.extern_abi.c_symbol == 'jyt_llvm_callable_bind_value'
             let cap_vid = upd_op.operands[1]
             let caller_facts = current_facts.functions[f]
             let cap_val = caller.values[cap_vid]
