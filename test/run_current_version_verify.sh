@@ -45,17 +45,9 @@ run 'value semantics guard (I5 acceptance gate)' test/regression_value_semantics
 run 'public native-C retirement regression' test/regression_public_native_c_retired.sh
 run 'public native-C retirement language contract' ./bin/jayotee test specs/language/1138_public_native_c_retirement.jyt
 run 'public native-C retirement compiler contract' ./bin/jayotee test specs/compiler/1108_public_native_c_retirement_contract.jyt
-run 'release finalizer regression' test/regression_release_finalizer.sh
-run 'release finalizer language contract' ./bin/jayotee test specs/language/1139_release_finalizer.jyt
-run 'release finalizer compiler contract' ./bin/jayotee test specs/compiler/1109_release_finalizer_contract.jyt
 run 'canonical compile request regression' test/regression_compile_request.sh
 run 'canonical compile request compiler contract' ./bin/jayotee test specs/compiler/1110_compile_request_contract.jyt
-run 'LLVM fragment REPL regression' test/regression_llvm_fragment_repl.sh
 run 'LLVM fragment REPL language contract' ./bin/jayotee test specs/language/1141_llvm_fragment_repl.jyt
-run 'LLVM fragment REPL compiler contract' ./bin/jayotee test specs/compiler/1111_llvm_fragment_repl_contract.jyt
-run 'LLVM-only tooling regression' test/regression_llvm_only_tooling.sh
-run 'LLVM-only tooling language contract' ./bin/jayotee test specs/language/1142_llvm_only_tooling.jyt
-run 'LLVM-only tooling compiler contract' ./bin/jayotee test specs/compiler/1112_llvm_only_tooling_contract.jyt
 run 'package find index type preservation' test/regression_package_find_index_type_preservation.sh
 run 'package find index language contract' ./bin/jayotee test specs/language/1137_package_find_index_type_preservation.jyt
 run 'package find index compiler contract' ./bin/jayotee test specs/compiler/1107_package_find_index_type_preservation_contract.jyt

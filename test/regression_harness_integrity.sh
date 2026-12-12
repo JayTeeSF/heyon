@@ -30,7 +30,6 @@ VOICELESS_PINNED="regression_canonical_camelcase_modules.sh
 regression_cli_runtime_argv.sh
 regression_generation2_scheduler.sh
 regression_llvm_first_native_boundary.sh
-regression_llvm_fragment_repl.sh
 regression_native_frontdoor_full_suite.sh
 regression_scheduler_contention_reduction.sh"
 for f in test/regression_*.sh; do

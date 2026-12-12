@@ -16,10 +16,12 @@ Usage:
   ./bin/jayotee install [OPTIONS]
 
 Options:
-  --user                 Install command links under ~/.jayotee/bin (default).
+  --user                 Install self-contained slim SDK under ~/.jayotee (default).
   --system               Install command links in /usr/local/bin.
   --prefix DIR           Override the user install prefix (default: ~/.jayotee).
   --bin-dir DIR          Override the command-link directory (default: <prefix>/bin).
+  --slim                 Force self-contained slim SDK copy into <prefix>.
+  --links                Force checkout symlinks instead of copying the slim SDK.
   --cache-home DIR       Override the centralized Jayotee cache directory.
   --jobs N               Parallel build jobs (default: detected CPU count).
   --yes                  Install missing OS packages without prompting.
@@ -195,6 +197,12 @@ private fn hi_parse_boolean_flag(opts, a, i)
   if a == '--no-links'
     return {opts: {...opts, links: false}, next: i + 1}
   end
+  if a == '--slim'
+    return {opts: {...opts, slim_mode: 'slim'}, next: i + 1}
+  end
+  if a == '--links'
+    return {opts: {...opts, slim_mode: 'links'}, next: i + 1}
+  end
   if a == '--no-profile'
     return {opts: {...opts, update_profile: false}, next: i + 1}
   end
@@ -212,7 +220,7 @@ private fn hi_parse_boolean_flag(opts, a, i)
 end
 
 private fn hi_parse_args(argv)
-  let opts = {mode: 'user', prefix: '', bin_dir: '', cache_home: '', jobs: '', build: true, links: true, update_profile: true, profile: '', dry: false}
+  let opts = {mode: 'user', prefix: '', bin_dir: '', cache_home: '', jobs: '', build: true, links: true, slim_mode: 'auto', update_profile: true, profile: '', dry: false}
   let i = 0
   while i < len(argv)
     let step = hi_parse_step(opts, argv, i)
@@ -356,12 +364,11 @@ private fn hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
   return env_loc
 end
 
-private fn hi_verify_installed(src_root, cache_home, cmd_dir, dry)
+private fn hi_verify_installed(verify_bin, cache_home, cmd_dir, dry)
   says '== Verify installation =='
   if dry
     return
   end
-  let verify_bin = Files.join(src_root, 'build/jayotee')
   let venv = {
     PATH: cmd_dir + ':' + Env.default('PATH', ''),
     JAYOTEE_CACHE_HOME: cache_home,
@@ -420,6 +427,59 @@ private fn hi_install_links(opts, src_root, bin_dir)
   return src_root + '/build:' + src_root + '/bin'
 end
 
+private fn hi_host_target()
+  let os = Env.os()
+  let arch = Env.arch()
+  if os == 'Darwin'
+    if arch == 'arm64' or arch == 'aarch64'
+      return 'darwin-arm64'
+    end
+    return 'darwin-x64'
+  end
+  if arch == 'arm64' or arch == 'aarch64'
+    return 'linux-arm64'
+  end
+  return 'linux-x64'
+end
+
+private fn hi_use_slim_sdk?(opts)
+  if opts.slim_mode == 'slim'
+    return true
+  end
+  if opts.slim_mode == 'links'
+    return false
+  end
+  return opts.mode == 'user' and opts.links and opts.build and len(opts.bin_dir) == 0
+end
+
+private fn hi_install_slim_sdk(opts, src_root, prefix)
+  let target = hi_host_target()
+  says '== Stage self-contained slim SDK (' + target + ') =='
+  if opts.dry
+    says '+ stage slim SDK into ' + prefix
+    return Files.join(prefix, 'bin')
+  end
+  let mk = Process.run_argv(['make', '-C', src_root, '--no-print-directory', 'build/jyt-toolchain', 'build/jyt-resolve', 'build/jyt-lsp', 'build/jyt-fix', 'build/jyt-explain', 'build/jyt-audit', 'build/jyt-native-gen', 'build/libjyt_rt.a'])
+  if !mk.ok
+    warn mk.stderr
+    hi_fail('slim SDK prerequisite build failed', 70)
+  end
+  let sdk_env = {JYT_ROOT: src_root, JYT_STDLIB_PATH: Files.join(src_root, 'stdlib')}
+  let stage = Process.run_env_argv(sdk_env, [Files.join(src_root, 'build/jayotee'), Files.join(src_root, 'tools/jyt_codegen_sdk.jyt'), '--target', target, '--dest', prefix, '--runtime-archive', Files.join(src_root, 'build/libjyt_rt.a')])
+  if !stage.ok
+    warn stage.stderr
+    hi_fail('slim SDK staging failed', 70)
+  end
+  return Files.join(prefix, 'bin')
+end
+
+private fn hi_install_payload(opts, src_root, prefix, bin_dir)
+  if hi_use_slim_sdk?(opts)
+    return hi_install_slim_sdk(opts, src_root, prefix)
+  end
+  return hi_install_links(opts, src_root, bin_dir)
+end
+
 program
   let opts = hi_parse_args(Cli.args())
   let src_root = hi_source_root()
@@ -450,9 +510,13 @@ program
     build_jobs=#{jobs}
   BANNER
   hi_maybe_build(opts, src_root, jobs)
-  let cmd_dir = hi_install_links(opts, src_root, bin_dir)
+  let cmd_dir = hi_install_payload(opts, src_root, prefix, bin_dir)
   let env_loc = hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
-  hi_verify_installed(src_root, cache_home, cmd_dir, opts.dry)
+  let verify_bin = Files.join(src_root, 'build/jayotee')
+  if hi_use_slim_sdk?(opts)
+    set verify_bin = Files.join(cmd_dir, 'jayotee')
+  end
+  hi_verify_installed(verify_bin, cache_home, cmd_dir, opts.dry)
   print <<~DONE
     Jayotee installation complete.
     Activate now with: . '#{env_loc}'

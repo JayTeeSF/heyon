@@ -48,7 +48,7 @@ current="$(hey_version_current_fallback "$ROOT")" || {
 next="$(hey_version_next_fallback "$current")"
 
 # Literal backslash-n and backslash-quote: the spec pins the compiler's stdout as SOURCE TEXT.
-expected="$(printf 'expect stdout "%s\\nv%s\\n%s\\nv%s\\n-DHEY_VERSION=\\"%s\\"\\n"' \
+expected="$(printf 'expect stdout "%s\\nv%s\\n%s\\nv%s\\n-DJYT_VERSION=\\"%s\\"\\n"' \
   "$current" "$current" "$next" "$next" "$current")"
 
 if ! grep -Fq -- "$expected" "$SPEC_FILE"; then

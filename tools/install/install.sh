@@ -6,7 +6,7 @@
 
 set -eu
 
-JAYOTEE_DEFAULT_VERSION="0.1.3"
+JAYOTEE_DEFAULT_VERSION="0.1.4"
 JAYOTEE_DEFAULT_BASE_URL="https://github.com/JayTeeSF/jayotee/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Jayotee version to install (default: 0.1.3)
+  --version VER       Jayotee version to install (default: 0.1.4)
   --prefix DIR        Installation root (default: ~/.jayotee)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
@@ -333,7 +333,7 @@ main() {
     "$stage_dir/hey-${version}-${target}" \
     "$stage_dir"
   do
-    if [ -x "$cand_root/bin/jayotee" ] || [ -x "$cand_root/bin/jayotee" ]; then
+    if [ -x "$cand_root/bin/jayotee" ]; then
       extracted_root="$cand_root"
       break
     fi
@@ -345,16 +345,9 @@ main() {
   mv "$extracted_root" "$install_dir"
   rm -rf "$stage_dir"
 
-  if [ ! -x "$install_dir/bin/jayotee" ] && [ -x "$install_dir/bin/jayotee" ]; then
-    atomic_symlink "hey" "$install_dir/bin/jayotee"
-  fi
-
   if [ "$runtime_only" -eq 1 ]; then
     say "pruning dev/IDE/cross-compile tools (--runtime-only mode)"
     rm -f \
-      "$install_dir/bin/jayotee-package" \
-      "$install_dir/bin/jayotee-packager" \
-      "$install_dir/bin/jayotee-install" \
       "$install_dir/bin/jayotee-package" \
       "$install_dir/bin/jayotee-packager" \
       "$install_dir/bin/jayotee-install" \
@@ -397,13 +390,10 @@ main() {
   if [ "$runtime_only" -eq 1 ]; then
     rm -f \
       "$prefix/bin/jayotee-compile" "$prefix/bin/jayotee-package" "$prefix/bin/jayotee-packager" "$prefix/bin/jayotee-install" \
-      "$prefix/bin/jayotee-compile" "$prefix/bin/jayotee-package" "$prefix/bin/jayotee-packager" "$prefix/bin/jayotee-install" \
       "$prefix/bin/jayotee-lsp" "$prefix/bin/jayotee-fix" "$prefix/bin/jayotee-audit" "$prefix/bin/jayotee-explain" "$prefix/bin/jayotee-native"
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
-    atomic_symlink "jayotee" "$prefix/bin/jayotee"
   else
     atomic_symlink "../current/bin/jayotee" "$prefix/bin/jayotee"
-    atomic_symlink "jayotee" "$prefix/bin/jayotee"
     for tool in jayotee-compile jayotee-package jayotee-packager jayotee-install jayotee-lsp jayotee-fix jayotee-audit jayotee-explain jayotee-native jyt-compile jyt-package jyt-packager jyt-install; do
       if [ -x "$install_dir/bin/$tool" ] || [ -L "$install_dir/bin/$tool" ]; then
         atomic_symlink "../current/bin/$tool" "$prefix/bin/$tool"

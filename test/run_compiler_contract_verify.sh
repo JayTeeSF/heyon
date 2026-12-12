@@ -29,7 +29,6 @@ specs/compiler/976_generation2_scheduler_contract.jyt
 specs/compiler/977_persistent_reactor_shutdown_contract.jyt
 specs/compiler/978_linux_sdk_toolchain_closure_contract.jyt
 specs/compiler/979_unix_sdk_target_closure_contract.jyt
-specs/compiler/1102_script_startup_benchmark_contract.jyt
 specs/compiler/1266_product_matrix_registration_contract.jyt
 EOF
 grep -F -x -v -f "$work/serial-specs" "$work/specs" > "$work/parallel-specs"
