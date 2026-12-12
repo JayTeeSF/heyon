@@ -1,0 +1,1515 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: linear O(N) structured HIR module verifier and global arena assembler
+
+import 'JytHirGraph.jyt'
+import 'Result.jyt'
+import 'JytHirTypes.jyt'
+import 'JytWorkerConstructors.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNames.jyt'
+
+private fn hmo_push_all(dst, items)
+  if items == nil or len(items) == 0
+    return dst
+  end
+  let out = dst
+  for item in items
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn hmo_empty(count, fill)
+  let cells = []
+  for _i in 0..<count
+    set cells = push(cells, fill)
+  end
+  return cells
+end
+
+private fn hmo_put_2d(grid, u, id, val)
+  let out = grid
+  while len(out) <= u
+    set out = push(out, [])
+  end
+  let row = out[u]
+  set out = put(out, u, [])
+  while len(row) <= id
+    set row = push(row, nil)
+  end
+  return put(out, u, put(row, id, val))
+end
+
+private fn hmo_put_field(rec, key, idx, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, put(arr, idx, val))
+end
+
+private fn hmo_push_field(rec, key, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, push(arr, val))
+end
+
+private fn hmo_get_2d(grid, u, id)
+  if grid != nil and u >= 0 and u < len(grid)
+    let row = grid[u]
+    if id >= 0 and id < len(row)
+      return row[id]
+    end
+  end
+  return nil
+end
+
+private fn hmo_vis_has?(vis, b)
+  return hmo_get_2d(vis, b.unit_id, b.declaration_id) == true
+end
+
+private fn hmo_vis_add(vis, b)
+  return hmo_put_2d(vis, b.unit_id, b.declaration_id, true)
+end
+
+private fn hmo_vis_from_list(items)
+  let vis = []
+  for item in items
+    set vis = hmo_vis_add(vis, item)
+  end
+  return vis
+end
+
+private fn hmo_target_slot(id)
+  let tag = JytHirGraph.kind_id(id)
+  if tag == JytHirGraph.NK_USER_TARGET_REF()
+    return {family: 0, unit: id.unit_id, id: id.function_id}
+  elsif tag == JytHirGraph.NK_WORKER_TARGET_REF()
+    return {family: 1, unit: id.unit_id, id: id.declaration_id}
+  elsif tag == JytHirGraph.NK_ACTOR_TARGET_REF()
+    return {family: 2, unit: id.unit_id, id: id.declaration_id}
+  end
+  return nil
+end
+
+private fn hmo_index_branches_and_bindings(metadata)
+  let branch_grid = []
+  if has?(metadata, 'branches')
+    if type(metadata.branches) != 'array'
+      return Result.error_with('hir_module_scope', 'conditional associations require their declared local bank')
+    end
+    for branch in metadata.branches
+      if type(branch) != 'object' or !has?(branch, 'origin') or !has?(branch, 'parent') or !has?(branch, 'then_scope') or !has?(branch, 'else_scope')
+        return Result.error_with('hir_module_scope', 'conditional scope association is incomplete')
+      end
+      if JytHirGraph.kind_id(branch.origin) != JytHirGraph.NK_NODE_REF() or JytHirGraph.kind_id(branch.parent) != JytHirGraph.NK_SCOPE_REF() or JytHirGraph.kind_id(branch.then_scope) != JytHirGraph.NK_SCOPE_REF() or JytHirGraph.kind_id(branch.else_scope) != JytHirGraph.NK_SCOPE_REF() or branch.then_scope == branch.else_scope
+        return Result.error_with('hir_module_scope', 'conditional scope associations require unique exact identities')
+      end
+      if hmo_get_2d(branch_grid, branch.origin.unit_id, branch.origin.node_id) != nil
+        return Result.error_with('hir_module_scope', 'conditional scope associations require unique exact identities')
+      end
+      set branch_grid = hmo_put_2d(branch_grid, branch.origin.unit_id, branch.origin.node_id, branch)
+    end
+  end
+  let binding_grid = []
+  for binding in metadata.bindings
+    if JytHirGraph.kind_id(binding) != JytHirGraph.NK_HIR_BINDING() or JytHirGraph.kind_id(binding.id) != JytHirGraph.NK_BINDING_REF()
+      return Result.error_with('hir_module_binding', 'malformed binding metadata')
+    end
+    if hmo_get_2d(binding_grid, binding.id.unit_id, binding.id.declaration_id) != nil
+      return Result.error_with('hir_module_duplicate_binding', 'duplicate numeric binding metadata')
+    end
+    set binding_grid = hmo_put_2d(binding_grid, binding.id.unit_id, binding.id.declaration_id, binding)
+  end
+  return Result.ok({branch_grid: branch_grid, binding_grid: binding_grid})
+end
+
+private fn hmo_index_scopes_and_targets(metadata)
+  let scope_grid = []
+  for scope in metadata.scopes
+    if JytHirGraph.kind_id(scope) != JytHirGraph.NK_RESOLUTION_SCOPE() or JytHirGraph.kind_id(scope.id) != JytHirGraph.NK_SCOPE_REF()
+      return Result.error_with('hir_module_scope', 'malformed scope metadata')
+    end
+    if hmo_get_2d(scope_grid, scope.id.unit_id, scope.id.scope_id) != nil
+      return Result.error_with('hir_module_duplicate_scope', 'duplicate numeric scope metadata')
+    end
+    set scope_grid = hmo_put_2d(scope_grid, scope.id.unit_id, scope.id.scope_id, scope)
+  end
+  let target_grids = [[], [], []]
+  for target in metadata.targets
+    let slot = nil
+    if JytHirGraph.kind_id(target) == JytHirGraph.NK_HIR_TARGET() and type(target.signature) == 'object' and target.target == target.signature.target
+      set slot = hmo_target_slot(target.target)
+    end
+    if slot == nil
+      return Result.error_with('hir_module_target', 'target metadata and its signature disagree')
+    end
+    if hmo_get_2d(target_grids[slot.family], slot.unit, slot.id) != nil
+      return Result.error_with('hir_module_duplicate_target', 'duplicate numeric target metadata')
+    end
+    let tg0 = target_grids[slot.family]
+    set target_grids = put(target_grids, slot.family, [])
+    set target_grids = put(target_grids, slot.family, hmo_put_2d(tg0, slot.unit, slot.id, target))
+  end
+  return Result.ok({scope_grid: scope_grid, target_grids: target_grids})
+end
+
+private fn hmo_metadata(identity, metadata)
+  if JytHirGraph.kind_id(identity) != JytHirGraph.NK_SOURCE_IDENTITY() or identity.occurrence_version != 1
+    return Result.error_with('hir_module_source', 'module assembly requires declared source provenance and occurrence version')
+  end
+  if type(metadata) != 'object'
+    return Result.error_with('hir_module_metadata', 'verified generated metadata banks are required')
+  end
+  for field in ['bindings', 'scopes', 'targets']
+    if !has?(metadata, field) or type(metadata[field]) != 'array'
+      return Result.error_with('hir_module_metadata', 'every verified generated metadata bank is required')
+    end
+  end
+  let bb = hmo_index_branches_and_bindings(metadata)
+  if !bb.ok
+    return bb
+  end
+  let st = hmo_index_scopes_and_targets(metadata)
+  if !st.ok
+    return st
+  end
+  let scope_grid = st.value.scope_grid
+  for binding in metadata.bindings
+    if hmo_get_2d(scope_grid, binding.scope.unit_id, binding.scope.scope_id) == nil
+      return Result.error_with('hir_module_missing_scope', 'referenced numeric scope has no metadata')
+    end
+  end
+  for scope in metadata.scopes
+    if scope.parent != nil and hmo_get_2d(scope_grid, scope.parent.unit_id, scope.parent.scope_id) == nil
+      return Result.error_with('hir_module_missing_scope', 'referenced numeric scope has no metadata')
+    end
+  end
+  return Result.ok({...metadata, binding_grid: bb.value.binding_grid, scope_grid: scope_grid, target_grids: st.value.target_grids, branch_grid: bb.value.branch_grid})
+end
+
+private fn hmo_binding(metadata, identity)
+  if JytHirGraph.kind_id(identity) == JytHirGraph.NK_BINDING_REF()
+    let found = hmo_get_2d(metadata.binding_grid, identity.unit_id, identity.declaration_id)
+    if found != nil
+      return Result.ok(found)
+    end
+  end
+  return Result.error_with('hir_module_missing_binding', 'referenced numeric binding has no metadata')
+end
+
+private fn hmo_scope(metadata, identity)
+  if JytHirGraph.kind_id(identity) == JytHirGraph.NK_SCOPE_REF()
+    let found = hmo_get_2d(metadata.scope_grid, identity.unit_id, identity.scope_id)
+    if found != nil
+      return Result.ok(found)
+    end
+  end
+  return Result.error_with('hir_module_missing_scope', 'referenced numeric scope has no metadata')
+end
+
+private fn hmo_target(metadata, identity)
+  let slot = hmo_target_slot(identity)
+  if slot != nil
+    let found = hmo_get_2d(metadata.target_grids[slot.family], slot.unit, slot.id)
+    if found != nil
+      return Result.ok(found)
+    end
+  end
+  return Result.error_with('hir_module_missing_target', 'referenced numeric target has no metadata')
+end
+
+private fn hmo_carrier_unit(arena)
+  if has?(arena, 'function')
+    return arena.function.target.unit_id
+  elsif has?(arena, 'worker')
+    return arena.worker.target.unit_id
+  elsif has?(arena, 'actor')
+    return arena.actor.target.unit_id
+  elsif has?(arena, 'unit_init')
+    return arena.unit_init.target.unit_id
+  elsif has?(arena, 'program')
+    return arena.program.target.unit_id
+  end
+  return -1
+end
+
+private fn hmo_check_arena_nodes(nodes, unit)
+  let kinds = []
+  let synthetic_ids = hmo_empty(len(nodes), false)
+  let synthetic_count = 0
+  for index in 0..<len(nodes)
+    let node = nodes[index]
+    let kind = JytHirGraph.kind_id(node)
+    if !JytHirGraph.arena_kind?(kind)
+      return Result.error_with('hir_module_arena_kind', 'arena record has no supported expression or statement family')
+    end
+    let identity = node.header.id
+    if identity.unit_id != unit or identity.hir_id != index
+      return Result.error_with('hir_module_arena_identity', 'invocation-local HIR identities must be dense and owned by their unit')
+    end
+    let synthetic = node.header.synthetic_id
+    if synthetic != -1
+      if synthetic < 0 or synthetic >= len(synthetic_ids) or synthetic_ids[synthetic]
+        return Result.error_with('hir_module_arena_identity', 'synthetic identities must be unique and bounded')
+      end
+      set synthetic_ids = put(synthetic_ids, synthetic, true)
+      set synthetic_count = synthetic_count + 1
+    end
+    set kinds = push(kinds, kind)
+  end
+  for index in 0..<synthetic_count
+    if !synthetic_ids[index]
+      return Result.error_with('hir_module_arena_identity', 'synthetic identities must form one dense local bank')
+    end
+  end
+  return Result.ok({kinds: kinds, synthetic_count: synthetic_count})
+end
+
+private fn hmo_arena(arena)
+  if type(arena) != 'object'
+    return Result.error_with('hir_module_arena', 'function assembly result must be a declared arena carrier')
+  end
+  for field in ['nodes', 'constants', 'selectors', 'roots', 'semantic_types']
+    if !has?(arena, field) or type(arena[field]) != 'array'
+      return Result.error_with('hir_module_arena', 'function assembly result is missing its allocation bank')
+    end
+  end
+  let unit = hmo_carrier_unit(arena)
+  if unit < 0
+    return Result.error_with('hir_module_function', 'arena has no carrier declaration')
+  end
+  let chk = hmo_check_arena_nodes(arena.nodes, unit)
+  if !chk.ok
+    return chk
+  end
+  for index in 0..<len(arena.constants)
+    let constant = arena.constants[index]
+    if JytHirGraph.kind_id(constant) != JytHirGraph.NK_CONSTANT_DEFINITION() or constant.id.unit_id != unit or constant.id.constant_id != index
+      return Result.error_with('hir_module_constant', 'constant identities must be dense in their local unit')
+    end
+  end
+  for index in 0..<len(arena.selectors)
+    let selector = arena.selectors[index]
+    if JytHirGraph.kind_id(selector) != JytHirGraph.NK_HIR_SELECTOR() or selector.id.unit_id != unit or selector.id.selector_id != index
+      return Result.error_with('hir_module_selector', 'selector identities must be dense in their local unit')
+    end
+  end
+  return Result.ok({...arena, unit: unit, kinds: chk.value.kinds, synthetic_count: chk.value.synthetic_count})
+end
+
+private fn hmo_hir_ref(arena, ref, offset, statement)
+  if JytHirGraph.kind_id(ref) != JytHirGraph.NK_HIR_REF() or ref.unit_id != arena.unit or ref.hir_id < 0 or ref.hir_id >= len(arena.nodes)
+    return Result.error_with('hir_module_hir_reference', 'HIR child refers outside its function arena')
+  end
+  if statement != JytHirGraph.statement_kind?(arena.kinds[ref.hir_id])
+    return Result.error_with('hir_module_reference_family', 'HIR reference selects a different node family')
+  end
+  return Result.ok({kind_id: JytHirGraph.NK_HIR_REF(), unit_id: arena.unit, hir_id: offset + ref.hir_id})
+end
+
+private fn hmo_constant_ref(arena, ref, offset)
+  if JytHirGraph.kind_id(ref) != JytHirGraph.NK_CONSTANT_REF() or ref.unit_id != arena.unit or ref.constant_id < 0 or ref.constant_id >= len(arena.constants)
+    return Result.error_with('hir_module_constant_reference', 'constant reference points outside its local bank')
+  end
+  return Result.ok({kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: arena.unit, constant_id: offset + ref.constant_id})
+end
+
+private fn hmo_selector_ref(arena, ref, offset)
+  if JytHirGraph.kind_id(ref) != JytHirGraph.NK_SELECTOR_REF() or ref.unit_id != arena.unit or ref.selector_id < 0 or ref.selector_id >= len(arena.selectors)
+    return Result.error_with('hir_module_selector_reference', 'selector reference points outside its local bank')
+  end
+  return Result.ok({kind_id: JytHirGraph.NK_SELECTOR_REF(), unit_id: arena.unit, selector_id: offset + ref.selector_id})
+end
+
+private fn hmo_rebase_header(header, arena, hir_offset, synthetic_offset)
+  let synthetic = header.synthetic_id
+  if synthetic != -1
+    set synthetic = synthetic + synthetic_offset
+  end
+  return {
+    id: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: arena.unit, hir_id: header.id.hir_id + hir_offset},
+    origin: header.origin,
+    synthetic_id: synthetic,
+    span: header.span,
+    semantic_type: header.semantic_type
+  }
+end
+
+private fn hmo_rebase_refs(arena, refs, hir_offset, statement)
+  let out = []
+  for ref in refs
+    let child = hmo_hir_ref(arena, ref, hir_offset, statement)
+    if !child.ok
+      return child
+    end
+    set out = push(out, child.value)
+  end
+  return Result.ok(out)
+end
+
+private fn hmo_rebase_direct_call_node(node, header, arena, offsets, metadata)
+  let target_fact = hmo_target(metadata, node.target)
+  if !target_fact.ok
+    return target_fact
+  end
+  if len(node.arguments) != len(target_fact.value.signature.parameters)
+    return Result.error_with('hir_module_signature', 'direct call argument cardinality contradicts its supplied signature')
+  end
+  let arguments = hmo_rebase_refs(arena, node.arguments, offsets.hir, false)
+  if !arguments.ok
+    return arguments
+  end
+  let evaluation = []
+  for ref in node.evaluation
+    let written = hmo_hir_ref(arena, ref, offsets.hir, false)
+    if !written.ok
+      return written
+    end
+    for prev in evaluation
+      if prev.hir_id == written.value.hir_id
+        return Result.error_with('hir_module_call', 'a direct call evaluates one written argument twice')
+      end
+    end
+    set evaluation = push(evaluation, written.value)
+  end
+  let dcall_out = {kind_id: JytHirGraph.NK_HIR_DIRECT_CALL(), header: header, target: node.target, arguments: arguments.value, evaluation: evaluation}
+  if has?(node, 'pieces')
+    if type(node.pieces) != 'array' or len(node.pieces) != len(evaluation)
+      return Result.error_with('hir_module_call', 'a spread direct call disagrees on its written piece count')
+    end
+    set dcall_out = {...dcall_out, pieces: node.pieces}
+  end
+  return Result.ok(dcall_out)
+end
+
+private fn hmo_const_int_literal(arena, hir_id)
+  let expr = arena.nodes[hir_id]
+  let ek = JytHirGraph.kind_id(expr)
+  if ek == JytHirGraph.NK_HIR_CONST() and expr.value.constant_id >= 0 and expr.value.constant_id < len(arena.constants)
+    let payload = arena.constants[expr.value.constant_id].payload
+    if JytHirGraph.kind_id(payload) == JytHirGraph.NK_CONST_INT()
+      return {found: true, value: to_i(payload.value)}
+    end
+  elsif ek == JytHirGraph.NK_HIR_UNARY() and expr.operation == JytHirTypes.OP_NEGATE()
+    let inner = hmo_const_int_literal(arena, expr.operand.hir_id)
+    if inner.found
+      return {found: true, value: 0 - inner.value}
+    end
+  end
+  return {found: false, value: 0}
+end
+
+private fn hmo_validate_worker_ctor(node, arena, metadata)
+  let is_jobs = node.target == JytWorkerConstructors.JOBS_DEFINE() or node.target == JytWorkerConstructors.JOBS_ENSURE()
+  let has_part_by = false
+  let has_partitions = false
+  for arg in node.arguments
+    if arg.option_id > 0
+      let opt_spec = JytWorkerConstructors.option(node.target, arg.option_id)
+      let arg_node = arena.nodes[arg.value.hir_id]
+      let ak = JytHirGraph.kind_id(arg_node)
+      if is_jobs and arg.option_id == 14
+        set has_part_by = true
+        if ak == JytHirGraph.NK_HIR_FUNCTION_REF()
+          let tf = hmo_target(metadata, arg_node.target)
+          if !tf.ok or len(tf.value.signature.parameters) != 1
+            return Result.error_with('hir_job_bounded_options', 'Jobs constructor requires valid bounded Jobs options: partition_by function must take one parameter')
+          end
+        elsif ak != JytHirGraph.NK_HIR_WORKER_REF()
+          return Result.error_with('hir_job_bounded_options', 'Jobs constructor requires valid bounded Jobs options: partition_by must name a function or worker')
+        end
+      elsif is_jobs and arg.option_id == 15
+        set has_partitions = true
+      end
+      if opt_spec.ok and opt_spec.type == JytHirTypes.TY_INT()
+        let lit = hmo_const_int_literal(arena, arg.value.hir_id)
+        if lit.found and lit.value < opt_spec.minimum
+          return Result.error_with('hir_job_bounded_options', 'Jobs constructor requires valid bounded Jobs options: ' + opt_spec.name + ' must be at least ' + to_s(opt_spec.minimum))
+        end
+      end
+    end
+  end
+  if is_jobs and has_part_by != has_partitions
+    return Result.error_with('hir_job_bounded_options', 'Jobs constructor requires valid bounded Jobs options: partition_by and partitions must be paired')
+  end
+  return Result.ok(true)
+end
+
+private fn hmo_rebase_worker_ctor_node(node, kind, header, arena, offsets, metadata)
+  let arguments = []
+  for arg in node.arguments
+    let child = hmo_hir_ref(arena, arg.value, offsets.hir, false)
+    if !child.ok
+      return child
+    end
+    set arguments = push(arguments, {value: child.value, option_id: arg.option_id})
+  end
+  let vctor = hmo_validate_worker_ctor(node, arena, metadata)
+  if !vctor.ok
+    return vctor
+  end
+  return Result.ok({kind_id: kind, header: header, target: node.target, arguments: arguments})
+end
+
+private fn hmo_rebase_actor_or_ctor_node(node, kind, header, arena, offsets, metadata)
+  if kind == JytHirGraph.NK_HIR_WORKER_CONSTRUCTOR()
+    return hmo_rebase_worker_ctor_node(node, kind, header, arena, offsets, metadata)
+  end
+  if node.target != nil
+    let target_fact = hmo_target(metadata, node.target)
+    if !target_fact.ok
+      return target_fact
+    end
+  end
+  let actor_expr = nil
+  if node.actor_expr != nil
+    let ae = hmo_hir_ref(arena, node.actor_expr, offsets.hir, false)
+    if !ae.ok
+      return ae
+    end
+    set actor_expr = ae.value
+  end
+  let args_res = hmo_rebase_refs(arena, node.arguments, offsets.hir, false)
+  if !args_res.ok
+    return args_res
+  end
+  if kind == JytHirGraph.NK_HIR_SPAWN()
+    let mailbox = nil
+    if node.mailbox != nil
+      let mb = hmo_hir_ref(arena, node.mailbox, offsets.hir, false)
+      if !mb.ok
+        return mb
+      end
+      set mailbox = mb.value
+    end
+    return Result.ok({kind_id: kind, header: header, target: node.target, actor_expr: actor_expr, arguments: args_res.value, mailbox: mailbox})
+  end
+  let maximum = hmo_hir_ref(arena, node.maximum, offsets.hir, false)
+  if !maximum.ok
+    return maximum
+  end
+  return Result.ok({kind_id: kind, header: header, target: node.target, actor_expr: actor_expr, arguments: args_res.value, maximum: maximum.value})
+end
+
+private fn hmo_rebase_record_node(node, kind, header, arena, offsets)
+  let entries = []
+  for entry in node.entries
+    let key = Result.ok(nil)
+    if entry.key != nil
+      set key = hmo_hir_ref(arena, entry.key, offsets.hir, false)
+    end
+    let value = hmo_hir_ref(arena, entry.value, offsets.hir, false)
+    if !key.ok
+      return key
+    end
+    if !value.ok
+      return value
+    end
+    set entries = push(entries, {key: key.value, value: value.value})
+  end
+  return Result.ok({kind_id: kind, header: header, entries: entries})
+end
+
+private fn hmo_rebase_access_or_container_node(node, kind, header, arena, offsets)
+  if kind == JytHirGraph.NK_HIR_PROPERTY_READ()
+    let receiver = hmo_hir_ref(arena, node.receiver, offsets.hir, false)
+    let selector = hmo_selector_ref(arena, node.selector, offsets.selector)
+    if !receiver.ok
+      return receiver
+    end
+    if !selector.ok
+      return selector
+    end
+    return Result.ok({kind_id: kind, header: header, receiver: receiver.value, selector: selector.value, plain_property: has?(node, 'plain_property') and node.plain_property == true})
+  elsif kind == JytHirGraph.NK_HIR_INDEX()
+    let receiver = hmo_hir_ref(arena, node.receiver, offsets.hir, false)
+    let index = hmo_hir_ref(arena, node.index, offsets.hir, false)
+    if !receiver.ok
+      return receiver
+    end
+    if !index.ok
+      return index
+    end
+    return Result.ok({kind_id: kind, header: header, receiver: receiver.value, index: index.value})
+  elsif kind == JytHirGraph.NK_HIR_CONTAINER_PUT()
+    let receiver = hmo_hir_ref(arena, node.receiver, offsets.hir, false)
+    let index = hmo_hir_ref(arena, node.index, offsets.hir, false)
+    let val = hmo_hir_ref(arena, node.value, offsets.hir, false)
+    if !receiver.ok
+      return receiver
+    end
+    if !index.ok
+      return index
+    end
+    if !val.ok
+      return val
+    end
+    return Result.ok({kind_id: kind, header: header, receiver: receiver.value, index: index.value, value: val.value})
+  elsif kind == JytHirGraph.NK_HIR_ARRAY()
+    let elements = hmo_rebase_refs(arena, node.elements, offsets.hir, false)
+    if !elements.ok
+      return elements
+    end
+    return Result.ok({kind_id: kind, header: header, elements: elements.value})
+  elsif kind == JytHirGraph.NK_HIR_RECORD()
+    return hmo_rebase_record_node(node, kind, header, arena, offsets)
+  end
+  let child = hmo_hir_ref(arena, node.value, offsets.hir, false)
+  if !child.ok
+    return child
+  end
+  return Result.ok({kind_id: kind, header: header, value: child.value})
+end
+
+private fn hmo_rebase_ref_or_indirect_call(node, kind, header, arena, offsets, metadata)
+  if kind == JytHirGraph.NK_HIR_FUNCTION_REF() or kind == JytHirGraph.NK_HIR_WORKER_REF() or kind == JytHirGraph.NK_HIR_ACTOR_DEF_REF()
+    let tf = hmo_target(metadata, node.target)
+    if !tf.ok
+      return tf
+    end
+    let name = hmo_constant_ref(arena, node.name, offsets.constant)
+    if !name.ok
+      return name
+    end
+    if kind == JytHirGraph.NK_HIR_ACTOR_DEF_REF()
+      return Result.ok({kind_id: kind, header: header, target: node.target, name: name.value, arity: node.arity})
+    end
+    return Result.ok({kind_id: kind, header: header, target: node.target, name: name.value})
+  end
+  let callee = hmo_hir_ref(arena, node.callee, offsets.hir, false)
+  let name = hmo_constant_ref(arena, node.callee_name, offsets.constant)
+  let args = hmo_rebase_refs(arena, node.arguments, offsets.hir, false)
+  if !callee.ok
+    return callee
+  end
+  if !name.ok
+    return name
+  end
+  if !args.ok
+    return args
+  end
+  let icall_out = {kind_id: kind, header: header, callee: callee.value, arguments: args.value, callee_name: name.value}
+  if has?(node, 'pieces')
+    if type(node.pieces) != 'array' or len(node.pieces) != len(args.value)
+      return Result.error_with('hir_module_call', 'an indirect call disagrees on its written piece count')
+    end
+    set icall_out = {...icall_out, pieces: node.pieces}
+  end
+  return Result.ok(icall_out)
+end
+
+private fn hmo_rebase_op_node(node, kind, header, arena, offsets)
+  if kind == JytHirGraph.NK_HIR_UNARY()
+    if JytHirTypes.operator_arity(node.operation) != 1
+      return Result.error_with('hir_module_operator', 'unary record operation does not have declared unary arity')
+    end
+    let operand = hmo_hir_ref(arena, node.operand, offsets.hir, false)
+    if !operand.ok
+      return operand
+    end
+    return Result.ok({kind_id: kind, header: header, operation: node.operation, operand: operand.value})
+  end
+  if JytHirTypes.operator_arity(node.operation) != 2
+    return Result.error_with('hir_module_operator', 'binary record operation does not have declared binary arity')
+  end
+  let left = hmo_hir_ref(arena, node.left, offsets.hir, false)
+  let right = hmo_hir_ref(arena, node.right, offsets.hir, false)
+  if !left.ok
+    return left
+  end
+  if !right.ok
+    return right
+  end
+  return Result.ok({kind_id: kind, header: header, operation: node.operation, left: left.value, right: right.value})
+end
+
+private fn hmo_rebase_expr_node(node, kind, header, arena, offsets, metadata)
+  if kind == JytHirGraph.NK_HIR_CONST()
+    let constant = hmo_constant_ref(arena, node.value, offsets.constant)
+    if !constant.ok
+      return constant
+    end
+    return Result.ok({kind_id: kind, header: header, value: constant.value})
+  elsif kind == JytHirGraph.NK_HIR_BINDING_READ()
+    let binding = hmo_binding(metadata, node.binding)
+    if !binding.ok
+      return binding
+    end
+    return Result.ok({kind_id: kind, header: header, binding: node.binding})
+  elsif kind == JytHirGraph.NK_HIR_UNARY() or kind == JytHirGraph.NK_HIR_BINARY()
+    return hmo_rebase_op_node(node, kind, header, arena, offsets)
+  elsif kind == JytHirGraph.NK_HIR_DIRECT_CALL()
+    return hmo_rebase_direct_call_node(node, header, arena, offsets, metadata)
+  elsif kind == JytHirGraph.NK_HIR_PARAMETER_DEFAULT()
+    let dt = hmo_target(metadata, node.target)
+    if !dt.ok
+      return dt
+    end
+    if type(node.parameter) != 'integer' or node.parameter < 0 or node.parameter >= len(dt.value.signature.parameters)
+      return Result.error_with('hir_module_call', 'a default slot names no parameter of its callee')
+    end
+    return Result.ok({kind_id: kind, header: header, target: node.target, parameter: node.parameter})
+  elsif kind == JytHirGraph.NK_HIR_FUNCTION_REF() or kind == JytHirGraph.NK_HIR_WORKER_REF() or kind == JytHirGraph.NK_HIR_ACTOR_DEF_REF() or kind == JytHirGraph.NK_HIR_INDIRECT_CALL()
+    return hmo_rebase_ref_or_indirect_call(node, kind, header, arena, offsets, metadata)
+  elsif kind == JytHirGraph.NK_HIR_WORKER_CONSTRUCTOR() or kind == JytHirGraph.NK_HIR_SPAWN() or kind == JytHirGraph.NK_HIR_SUPERVISE()
+    return hmo_rebase_actor_or_ctor_node(node, kind, header, arena, offsets, metadata)
+  end
+  return hmo_rebase_access_or_container_node(node, kind, header, arena, offsets)
+end
+
+private fn hmo_rebase_loop_or_if_node(node, kind, header, arena, offsets, metadata)
+  if kind == JytHirGraph.NK_HIR_WHILE()
+    let condition = hmo_hir_ref(arena, node.condition, offsets.hir, false)
+    let body = hmo_rebase_refs(arena, node.body, offsets.hir, true)
+    if !condition.ok
+      return condition
+    end
+    if !body.ok
+      return body
+    end
+    return Result.ok({kind_id: kind, header: header, condition: condition.value, body: body.value, body_scope: node.body_scope})
+  elsif kind == JytHirGraph.NK_HIR_FOR()
+    let binding = hmo_binding(metadata, node.binding)
+    let iterable = hmo_hir_ref(arena, node.iterable, offsets.hir, false)
+    let body = hmo_rebase_refs(arena, node.body, offsets.hir, true)
+    if !binding.ok
+      return binding
+    end
+    if !iterable.ok
+      return iterable
+    end
+    if !body.ok
+      return body
+    end
+    return Result.ok({kind_id: kind, header: header, binding: node.binding, iterable: iterable.value, body: body.value, body_scope: node.body_scope})
+  end
+  let condition = hmo_hir_ref(arena, node.condition, offsets.hir, false)
+  let then_b = hmo_rebase_refs(arena, node.then_body, offsets.hir, true)
+  let else_b = hmo_rebase_refs(arena, node.else_body, offsets.hir, true)
+  if !condition.ok
+    return condition
+  end
+  if !then_b.ok
+    return then_b
+  end
+  if !else_b.ok
+    return else_b
+  end
+  let if_out = {kind_id: kind, header: header, condition: condition.value, then_body: then_b.value, else_body: else_b.value, then_scope: node.then_scope, else_scope: node.else_scope}
+  if has?(node, 'then_narrowings')
+    set if_out = {...if_out, then_narrowings: node.then_narrowings}
+  end
+  if has?(node, 'else_narrowings')
+    set if_out = {...if_out, else_narrowings: node.else_narrowings}
+  end
+  return Result.ok(if_out)
+end
+
+private fn hmo_rebase_actor_stmt_node(node, kind, header, arena, offsets)
+  if kind == JytHirGraph.NK_HIR_WRITE() or kind == JytHirGraph.NK_HIR_AWAIT() or kind == JytHirGraph.NK_HIR_LOG()
+    let arguments = hmo_rebase_refs(arena, node.arguments, offsets.hir, false)
+    if !arguments.ok
+      return arguments
+    end
+    return Result.ok({kind_id: kind, header: header, arguments: arguments.value})
+  elsif kind == JytHirGraph.NK_HIR_SEND()
+    let tc = hmo_hir_ref(arena, node.target, offsets.hir, false)
+    let vc = hmo_hir_ref(arena, node.value, offsets.hir, false)
+    if !tc.ok
+      return tc
+    end
+    if !vc.ok
+      return vc
+    end
+    return Result.ok({kind_id: kind, header: header, target: tc.value, value: vc.value})
+  elsif kind == JytHirGraph.NK_HIR_STOP() or kind == JytHirGraph.NK_HIR_JOIN()
+    let tc = hmo_hir_ref(arena, node.target, offsets.hir, false)
+    if !tc.ok
+      return tc
+    end
+    return Result.ok({kind_id: kind, header: header, target: tc.value})
+  elsif kind == JytHirGraph.NK_HIR_ACTOR_LOOP()
+    let body = hmo_rebase_refs(arena, node.body, offsets.hir, true)
+    if !body.ok
+      return body
+    end
+    return Result.ok({kind_id: kind, header: header, body: body.value})
+  end
+  return Result.ok({kind_id: kind, header: header})
+end
+
+private fn hmo_rebase_stmt_node(node, kind, header, arena, offsets, metadata)
+  if kind == JytHirGraph.NK_HIR_BIND() or kind == JytHirGraph.NK_HIR_REBIND()
+    let binding = hmo_binding(metadata, node.binding)
+    let child = hmo_hir_ref(arena, node.value, offsets.hir, false)
+    if !binding.ok
+      return binding
+    end
+    if !child.ok
+      return child
+    end
+    if kind == JytHirGraph.NK_HIR_REBIND() and !binding.value.mutable
+      return Result.error_with('hir_module_rebind', 'rebind lacks explicitly mutable binding metadata')
+    end
+    return Result.ok({kind_id: kind, header: header, binding: node.binding, value: child.value})
+  elsif kind == JytHirGraph.NK_HIR_WHILE() or kind == JytHirGraph.NK_HIR_FOR() or kind == JytHirGraph.NK_HIR_IF()
+    return hmo_rebase_loop_or_if_node(node, kind, header, arena, offsets, metadata)
+  elsif kind == JytHirGraph.NK_HIR_WRITE() or kind == JytHirGraph.NK_HIR_AWAIT() or kind == JytHirGraph.NK_HIR_LOG() or kind == JytHirGraph.NK_HIR_SEND() or kind == JytHirGraph.NK_HIR_STOP() or kind == JytHirGraph.NK_HIR_JOIN() or kind == JytHirGraph.NK_HIR_ACTOR_EXIT() or kind == JytHirGraph.NK_HIR_BREAK() or kind == JytHirGraph.NK_HIR_NEXT() or kind == JytHirGraph.NK_HIR_ACTOR_LOOP()
+    return hmo_rebase_actor_stmt_node(node, kind, header, arena, offsets)
+  elsif node.value == nil
+    return Result.ok({kind_id: kind, header: header, value: nil})
+  end
+  let child = hmo_hir_ref(arena, node.value, offsets.hir, false)
+  if !child.ok
+    return child
+  end
+  if kind == JytHirGraph.NK_HIR_OBSERVE()
+    return Result.ok({kind_id: kind, header: header, effect: node.effect, value: child.value})
+  elsif kind == JytHirGraph.NK_HIR_EXPR_EFFECT()
+    return Result.ok({kind_id: kind, header: header, value: child.value, discarded: has?(node, 'discarded') and node.discarded == true})
+  end
+  return Result.ok({kind_id: kind, header: header, value: child.value})
+end
+
+private fn hmo_value_available(arena, ref, visible, stamps_in, stamp)
+  let admitted = hmo_hir_ref(arena, ref, 0, false)
+  if !admitted.ok
+    return admitted
+  end
+  let stamps = stamps_in
+  let pending = [ref.hir_id]
+  let cursor = 0
+  while cursor < len(pending)
+    let index = pending[cursor]
+    set cursor = cursor + 1
+    if stamps[index] != stamp
+      set stamps = put(stamps, index, stamp)
+      let node = arena.nodes[index]
+      if arena.kinds[index] == JytHirGraph.NK_HIR_BINDING_READ() and !hmo_vis_has?(visible, node.binding)
+        return Result.error_with('hir_module_scope', 'expression reads an unavailable local or sibling binding')
+      end
+      for child in JytHirGraph.expression_operands(node)
+        let cadm = hmo_hir_ref(arena, child, 0, false)
+        if !cadm.ok
+          return cadm
+        end
+        if child.hir_id >= index
+          return Result.error_with('hir_module_cycle', 'expression child graph is cyclic')
+        end
+        set pending = push(pending, child.hir_id)
+      end
+    end
+  end
+  return Result.ok(stamps)
+end
+
+private fn hmo_admit_expr_roots(arena, vals, visible, state)
+  let cur_state = state
+  for arg_val in vals
+    let root_index = len(cur_state.roots)
+    if root_index >= len(arena.roots) or arena.roots[root_index] != arg_val
+      return Result.error_with('hir_module_function', 'nested statements contradict their declared expression-root order')
+    end
+    let next_stamp = cur_state.stamp + 1
+    let stamps = cur_state.stamps
+    let cur1 = {...cur_state, stamps: []}
+    let checked = hmo_value_available(arena, arg_val, visible, stamps, next_stamp)
+    if !checked.ok
+      return checked
+    end
+    let cur2 = hmo_push_field(cur1, 'roots', arg_val)
+    set cur_state = {...cur2, stamps: checked.value, stamp: next_stamp}
+  end
+  return Result.ok(cur_state)
+end
+
+private fn hmo_stmt_if_effect(arena, metadata, node, scope, visible, state, depth)
+  let origin = node.header.origin
+  let cons_scope = node.then_scope
+  let alt_scope = node.else_scope
+  if cons_scope == alt_scope or node.header.semantic_type != JytHirTypes.TY_VOID()
+    return Result.error_with('hir_module_scope', 'conditional requires distinct arm scopes and no statement value')
+  end
+  let branch = hmo_get_2d(metadata.branch_grid, origin.unit_id, origin.node_id)
+  if branch == nil or branch.parent != scope or branch.then_scope != cons_scope or branch.else_scope != alt_scope
+    return Result.error_with('hir_module_scope', 'conditional arm roles contradict their producer-declared association')
+  end
+  for arm_sc in [cons_scope, alt_scope]
+    let sc = hmo_scope(metadata, arm_sc)
+    if !sc.ok
+      return sc
+    end
+    if sc.value.parent != scope or sc.value.origin != origin or sc.value.kind != JytFinalSyntaxNames.SCOPE_IF()
+      return Result.error_with('hir_module_scope', 'conditional arm contradicts its exact origin, parent or kind')
+    end
+  end
+  let then_b = hmo_statement_list(arena, metadata, node.then_body, cons_scope, visible, state, depth + 1)
+  if !then_b.ok
+    return then_b
+  end
+  let else_b = hmo_statement_list(arena, metadata, node.else_body, alt_scope, visible, then_b.value.state, depth + 1)
+  if !else_b.ok
+    return else_b
+  end
+  return Result.ok({state: else_b.value.state, visible: visible, terminated: then_b.value.terminated and else_b.value.terminated})
+end
+
+private fn hmo_stmt_loop_effect(arena, metadata, node, kind, scope, visible, state, depth)
+  let identity = node.body_scope
+  let declared = hmo_scope(metadata, identity)
+  let origin = node.header.origin
+  if !declared.ok
+    return declared
+  end
+  if kind == JytHirGraph.NK_HIR_WHILE()
+    let ok_kind = declared.value.kind == JytFinalSyntaxNames.SCOPE_WHILE() or declared.value.kind == JytFinalSyntaxNames.SCOPE_UNTIL()
+    if declared.value.origin != origin or declared.value.parent != scope or !ok_kind
+      return Result.error_with('hir_module_scope', 'while body scope contradicts its occurrence or parent')
+    end
+    let nested = hmo_statement_list(arena, metadata, node.body, identity, visible, state, depth + 1)
+    if !nested.ok
+      return nested
+    end
+    return Result.ok({state: nested.value.state, visible: visible, terminated: false})
+  end
+  if declared.value.origin != origin or declared.value.parent != scope or declared.value.kind != JytFinalSyntaxNames.SCOPE_FOR()
+    return Result.error_with('hir_module_scope', 'for body scope contradicts its occurrence or parent')
+  end
+  let binding = hmo_binding(metadata, node.binding)
+  if !binding.ok
+    return binding
+  end
+  if binding.value.scope != identity or hmo_vis_has?(visible, node.binding)
+    return Result.error_with('hir_module_scope', 'for element requires one declaration in its exact loop body scope')
+  end
+  let nested = hmo_statement_list(arena, metadata, node.body, identity, hmo_vis_add(visible, node.binding), state, depth + 1)
+  if !nested.ok
+    return nested
+  end
+  return Result.ok({state: nested.value.state, visible: visible, terminated: false})
+end
+
+private fn hmo_step_single_val_stmt(arena, metadata, node, kind, scope, visible, next_state, depth)
+  if kind == JytHirGraph.NK_HIR_BIND()
+    let binding = hmo_binding(metadata, node.binding)
+    if !binding.ok
+      return binding
+    end
+    let b_sc = hmo_scope(metadata, binding.value.scope)
+    let root_ok = binding.value.scope.unit_id == scope.unit_id and (binding.value.scope.scope_id == 0 or (b_sc.ok and b_sc.value.kind == JytFinalSyntaxNames.SCOPE_MODULE()))
+    if (binding.value.scope != scope and !root_ok) or hmo_vis_has?(visible, node.binding)
+      return Result.error_with('hir_module_scope', 'let requires one local declaration in the exact current scope')
+    end
+    return Result.ok({state: next_state, visible: hmo_vis_add(visible, node.binding), terminated: false})
+  elsif kind == JytHirGraph.NK_HIR_REBIND()
+    let binding = hmo_binding(metadata, node.binding)
+    if !binding.ok
+      return binding
+    end
+    if !hmo_vis_has?(visible, node.binding) or !binding.value.mutable
+      return Result.error_with('hir_module_rebind', 'rebind requires an available explicitly mutable binding')
+    end
+    return Result.ok({state: next_state, visible: visible, terminated: false})
+  elsif kind == JytHirGraph.NK_HIR_WHILE() or kind == JytHirGraph.NK_HIR_FOR()
+    return hmo_stmt_loop_effect(arena, metadata, node, kind, scope, visible, next_state, depth)
+  elsif kind == JytHirGraph.NK_HIR_OBSERVE() or kind == JytHirGraph.NK_HIR_EXPR_EFFECT() or kind == JytHirGraph.NK_HIR_STOP() or kind == JytHirGraph.NK_HIR_JOIN() or kind == JytHirGraph.NK_HIR_SLEEP()
+    return Result.ok({state: next_state, visible: visible, terminated: false})
+  elsif kind == JytHirGraph.NK_HIR_RETURN() or kind == JytHirGraph.NK_HIR_FAIL()
+    return Result.ok({state: next_state, visible: visible, terminated: true})
+  end
+  return hmo_stmt_if_effect(arena, metadata, node, scope, visible, next_state, depth)
+end
+
+private fn hmo_statement_step(arena, metadata, node, kind, scope, visible, state, depth)
+  if kind == JytHirGraph.NK_HIR_WRITE() or kind == JytHirGraph.NK_HIR_AWAIT() or kind == JytHirGraph.NK_HIR_LOG()
+    let adm = hmo_admit_expr_roots(arena, node.arguments, visible, state)
+    if !adm.ok
+      return adm
+    end
+    return Result.ok({state: adm.value, visible: visible, terminated: false})
+  elsif kind == JytHirGraph.NK_HIR_SEND()
+    let adm = hmo_admit_expr_roots(arena, [node.target, node.value], visible, state)
+    if !adm.ok
+      return adm
+    end
+    return Result.ok({state: adm.value, visible: visible, terminated: false})
+  elsif kind == JytHirGraph.NK_HIR_ACTOR_EXIT() or kind == JytHirGraph.NK_HIR_BREAK() or kind == JytHirGraph.NK_HIR_NEXT() or (kind == JytHirGraph.NK_HIR_RETURN() and node.value == nil)
+    return Result.ok({state: state, visible: visible, terminated: true})
+  elsif kind == JytHirGraph.NK_HIR_ACTOR_LOOP()
+    let nested = hmo_statement_list(arena, metadata, node.body, scope, visible, state, depth + 1)
+    if !nested.ok
+      return nested
+    end
+    return Result.ok({state: nested.value.state, visible: visible, terminated: false})
+  end
+  let value = node.value
+  if kind == JytHirGraph.NK_HIR_WHILE() or kind == JytHirGraph.NK_HIR_IF()
+    set value = node.condition
+  elsif kind == JytHirGraph.NK_HIR_FOR()
+    set value = node.iterable
+  elsif kind == JytHirGraph.NK_HIR_STOP() or kind == JytHirGraph.NK_HIR_JOIN()
+    set value = node.target
+  end
+  let adm = hmo_admit_expr_roots(arena, [value], visible, state)
+  if !adm.ok
+    return adm
+  end
+  return hmo_step_single_val_stmt(arena, metadata, node, kind, scope, visible, adm.value, depth)
+end
+
+private fn hmo_statement_list(arena, metadata, body, scope, available, input, depth)
+  if depth > len(arena.nodes)
+    return Result.error_with('hir_module_cycle', 'statement child graph is cyclic')
+  end
+  let state = input
+  let visible = available
+  let terminated = false
+  for ref in body
+    let admitted = hmo_hir_ref(arena, ref, 0, true)
+    if !admitted.ok
+      return admitted
+    end
+    if terminated
+      return Result.error_with('hir_module_control_flow', 'statement follows a definitely terminated path')
+    end
+    let index = ref.hir_id
+    if state.seen[index]
+      return Result.error_with('hir_module_function', 'one statement occurrence has multiple structural owners')
+    end
+    set state = hmo_put_field(state, 'seen', index, true)
+    let stepped = hmo_statement_step(arena, metadata, arena.nodes[index], arena.kinds[index], scope, visible, state, depth)
+    if !stepped.ok
+      return stepped
+    end
+    set state = stepped.value.state
+    set visible = stepped.value.visible
+    set terminated = stepped.value.terminated
+  end
+  return Result.ok({state: state, terminated: terminated, visible: visible})
+end
+
+private fn hmo_unit_lets(bank, unit_id)
+  if bank != nil and unit_id >= 0 and unit_id < len(bank) and bank[unit_id] != nil
+    return bank[unit_id]
+  end
+  return []
+end
+
+private fn hmo_init_walk_state(arena)
+  return {seen: hmo_empty(len(arena.nodes), false), stamps: hmo_empty(len(arena.nodes), 0), stamp: 0, roots: []}
+end
+
+private fn hmo_check_roots_and_owned_stmts(arena, walked_state, expected_roots)
+  for index in 0..<len(arena.nodes)
+    if JytHirGraph.statement_kind?(arena.kinds[index]) and !walked_state.seen[index]
+      return Result.error_with('hir_module_function', 'carrier body does not own every arena statement once')
+    end
+  end
+  if expected_roots != arena.roots or len(arena.roots) != len(arena.semantic_types)
+    return Result.error_with('hir_module_function', 'nested statements disagree with ordered expression roots')
+  end
+  for index in 0..<len(arena.roots)
+    if arena.semantic_types[index] != arena.nodes[arena.roots[index].hir_id].header.semantic_type
+      return Result.error_with('hir_module_arena', 'expression root semantic observation contradicts its header')
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn hmo_verify_fn_defaults(arena, function, metadata, offset, wstate_in)
+  let wstate = wstate_in
+  let defaults = []
+  let default_roots = []
+  for index in 0..<len(function.parameters)
+    let dref = function.defaults[index]
+    if dref == nil
+      set defaults = push(defaults, nil)
+    else
+      let earlier = hmo_push_all([], hmo_unit_lets(metadata.root_let_bindings_by_unit, arena.unit))
+      for before in 0..<index
+        set earlier = push(earlier, function.parameters[before])
+      end
+      let next_stamp = wstate.stamp + 1
+      let ws_stamps = wstate.stamps
+      let ws1 = {...wstate, stamps: []}
+      let readable = hmo_value_available(arena, dref, hmo_vis_from_list(earlier), ws_stamps, next_stamp)
+      if !readable.ok
+        return readable
+      end
+      set wstate = {...ws1, stamps: readable.value, stamp: next_stamp}
+      let relocated = hmo_hir_ref(arena, dref, offset, false)
+      if !relocated.ok
+        return relocated
+      end
+      set defaults = push(defaults, relocated.value)
+      set default_roots = push(default_roots, dref)
+    end
+  end
+  let w_roots = wstate.roots
+  let wstate1 = {...wstate, roots: []}
+  let owned_ok = hmo_check_roots_and_owned_stmts(arena, wstate1, hmo_push_all(w_roots, default_roots))
+  if !owned_ok.ok
+    return owned_ok
+  end
+  return Result.ok(defaults)
+end
+
+private fn hmo_function(arena, metadata, offset)
+  let function = arena.function
+  let target = hmo_target(metadata, function.target)
+  let scope = hmo_scope(metadata, function.scope)
+  if !target.ok
+    return target
+  end
+  if !scope.ok
+    return scope
+  end
+  if scope.value.origin != target.value.origin or scope.value.kind != JytFinalSyntaxNames.SCOPE_FUNCTION()
+    return Result.error_with('hir_module_scope', 'function requires its exact declared function scope')
+  end
+  let signature = target.value.signature
+  if len(signature.parameters) != len(function.parameters) or type(function.parameter_forms) != 'array' or len(function.parameter_forms) != len(function.parameters)
+    return Result.error_with('hir_module_signature', 'function parameter count disagrees with signature or parameter_forms')
+  end
+  for index in 0..<len(function.parameters)
+    let pb = hmo_binding(metadata, function.parameters[index])
+    if !pb.ok
+      return pb
+    end
+    if pb.value.scope != function.scope or (signature.parameters[index] != JytHirTypes.TY_UNKNOWN() and pb.value.semantic_type != JytHirTypes.TY_UNKNOWN() and signature.parameters[index] != pb.value.semantic_type)
+      return Result.error_with('hir_module_signature', 'function parameter scope or semantic type disagrees')
+    end
+  end
+  let body = hmo_rebase_refs(arena, function.body, offset, true)
+  if !body.ok
+    return body
+  end
+  let init_avail = hmo_vis_from_list(hmo_push_all(hmo_unit_lets(metadata.root_let_bindings_by_unit, arena.unit), function.parameters))
+  let walked = hmo_statement_list(arena, metadata, function.body, function.scope, init_avail, hmo_init_walk_state(arena), 0)
+  if !walked.ok
+    return walked
+  end
+  if !walked.value.terminated
+    return Result.error_with('hir_module_control_flow', 'function has a reachable exit without an explicit return')
+  end
+  let defs_res = hmo_verify_fn_defaults(arena, function, metadata, offset, walked.value.state)
+  if !defs_res.ok
+    return defs_res
+  end
+  let fn_record = {kind_id: JytHirGraph.NK_HIR_FUNCTION(), target: function.target, scope: function.scope, parameters: function.parameters, parameter_forms: function.parameter_forms, defaults: defs_res.value, result_type: function.result_type, body: body.value}
+  if has?(function, 'private') and function.private == true
+    set fn_record = {...fn_record, private: true}
+  end
+  return Result.ok(fn_record)
+end
+
+private fn hmo_worker(arena, metadata, offset)
+  let worker = arena.worker
+  let target = hmo_target(metadata, worker.target)
+  let scope = hmo_scope(metadata, worker.scope)
+  if !target.ok
+    return target
+  end
+  if !scope.ok
+    return scope
+  end
+  if scope.value.origin != target.value.origin or scope.value.kind != JytFinalSyntaxNames.SCOPE_WORKER() or len(worker.parameters) != 1
+    return Result.error_with('hir_module_scope', 'worker requires its exact declared worker scope and one parameter')
+  end
+  let pb = hmo_binding(metadata, worker.parameters[0])
+  if !pb.ok
+    return pb
+  end
+  if pb.value.scope != worker.scope
+    return Result.error_with('hir_module_scope', 'worker parameter binding belongs to a different scope')
+  end
+  let body = hmo_rebase_refs(arena, worker.body, offset, true)
+  if !body.ok
+    return body
+  end
+  let init_avail = hmo_vis_from_list(hmo_push_all(hmo_unit_lets(metadata.root_let_bindings_by_unit, arena.unit), worker.parameters))
+  let walked = hmo_statement_list(arena, metadata, worker.body, worker.scope, init_avail, hmo_init_walk_state(arena), 0)
+  if !walked.ok
+    return walked
+  end
+  if !walked.value.terminated
+    return Result.error_with('hir_module_control_flow', 'worker has a reachable exit without an explicit return')
+  end
+  let owned_ok = hmo_check_roots_and_owned_stmts(arena, walked.value.state, walked.value.state.roots)
+  if !owned_ok.ok
+    return owned_ok
+  end
+  return Result.ok({kind_id: JytHirGraph.NK_HIR_WORKER(), target: worker.target, scope: worker.scope, parameters: worker.parameters, result_type: worker.result_type, body: body.value})
+end
+
+private fn hmo_check_actor_header(actor, metadata)
+  let target = hmo_target(metadata, actor.target)
+  let scope = hmo_scope(metadata, actor.scope)
+  if !target.ok
+    return target
+  end
+  if !scope.ok
+    return scope
+  end
+  if scope.value.origin != target.value.origin or scope.value.kind != JytFinalSyntaxNames.SCOPE_ACTOR()
+    return Result.error_with('hir_module_scope', 'actor requires its exact declared actor scope')
+  end
+  for param in actor.parameters
+    let pb = hmo_binding(metadata, param)
+    if !pb.ok
+      return pb
+    end
+    if pb.value.scope != actor.scope
+      return Result.error_with('hir_module_scope', 'actor parameter binding belongs to a different scope')
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn hmo_actor(arena, metadata, offset)
+  let actor = arena.actor
+  let hchk = hmo_check_actor_header(actor, metadata)
+  if !hchk.ok
+    return hchk
+  end
+  let rebased_sbinds = hmo_rebase_refs(arena, actor.state_binds, offset, true)
+  let rebased_body = hmo_rebase_refs(arena, actor.body, offset, true)
+  if !rebased_sbinds.ok
+    return rebased_sbinds
+  end
+  if !rebased_body.ok
+    return rebased_body
+  end
+  let init_avail = hmo_vis_from_list(hmo_push_all(hmo_unit_lets(metadata.root_let_bindings_by_unit, arena.unit), actor.parameters))
+  let swalk = hmo_statement_list(arena, metadata, actor.state_binds, actor.scope, init_avail, hmo_init_walk_state(arena), 0)
+  if !swalk.ok
+    return swalk
+  end
+  let turn_avail = swalk.value.visible
+  if actor.receive_binding != nil
+    let rb = hmo_binding(metadata, actor.receive_binding)
+    if !rb.ok
+      return rb
+    end
+    if rb.value.scope != actor.scope
+      return Result.error_with('hir_module_scope', 'actor receive binding belongs to a different scope')
+    end
+    set turn_avail = hmo_vis_add(turn_avail, actor.receive_binding)
+  end
+  let walked = hmo_statement_list(arena, metadata, actor.body, actor.scope, turn_avail, swalk.value.state, 0)
+  if !walked.ok
+    return walked
+  end
+  let owned_ok = hmo_check_roots_and_owned_stmts(arena, walked.value.state, walked.value.state.roots)
+  if !owned_ok.ok
+    return owned_ok
+  end
+  return Result.ok({kind_id: JytHirGraph.NK_HIR_ACTOR(), target: actor.target, scope: actor.scope, parameters: actor.parameters, states: actor.states, state_binds: rebased_sbinds.value, receive_binding: actor.receive_binding, has_receive: actor.has_receive, body: rebased_body.value, name: actor.name})
+end
+
+private fn hmo_entry_carrier(arena, carrier, expected_scope_kind, require_origin_match, metadata, offset, synthetic_offset, out_kind)
+  let scope = hmo_scope(metadata, carrier.scope)
+  if !scope.ok
+    return scope
+  end
+  if scope.value.kind != expected_scope_kind or (require_origin_match and scope.value.origin != carrier.header.origin)
+    return Result.error_with('hir_module_scope', 'entry carrier contradicts its declared scope')
+  end
+  let body = hmo_rebase_refs(arena, carrier.body, offset, true)
+  if !body.ok
+    return body
+  end
+  let init_vis = hmo_vis_from_list(hmo_unit_lets(metadata.imported_let_bindings_by_unit, arena.unit))
+  let walked = hmo_statement_list(arena, metadata, carrier.body, carrier.scope, init_vis, hmo_init_walk_state(arena), 0)
+  if !walked.ok
+    return walked
+  end
+  let owned_ok = hmo_check_roots_and_owned_stmts(arena, walked.value.state, walked.value.state.roots)
+  if !owned_ok.ok
+    return owned_ok
+  end
+  let rebased_hdr = hmo_rebase_header(carrier.header, arena, offset, synthetic_offset)
+  return Result.ok({kind_id: out_kind, target: carrier.target, scope: carrier.scope, header: rebased_hdr, body: body.value})
+end
+
+private fn hmo_append_arena_banks(acc, arena, metadata, extra_hir_slot)
+  let offsets = {hir: acc.hir_offset, constant: acc.const_offset, selector: acc.sel_offset, synthetic: acc.synthetic_offset}
+  let constants = []
+  for definition in arena.constants
+    let identity = hmo_constant_ref(arena, definition.id, offsets.constant)
+    if !identity.ok
+      return identity
+    end
+    set constants = push(constants, {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: identity.value, payload: definition.payload})
+  end
+  let selectors = []
+  for definition in arena.selectors
+    let identity = hmo_selector_ref(arena, definition.id, offsets.selector)
+    let key = hmo_constant_ref(arena, definition.key, offsets.constant)
+    if !identity.ok
+      return identity
+    end
+    if !key.ok
+      return key
+    end
+    set selectors = push(selectors, {kind_id: JytHirGraph.NK_HIR_SELECTOR(), id: identity.value, key: key.value})
+  end
+  let nodes = []
+  let statements = []
+  for index in 0..<len(arena.nodes)
+    let kind = arena.kinds[index]
+    let hdr = hmo_rebase_header(arena.nodes[index].header, arena, offsets.hir, offsets.synthetic)
+    let projected = nil
+    if JytHirGraph.statement_kind?(kind)
+      set projected = hmo_rebase_stmt_node(arena.nodes[index], kind, hdr, arena, offsets, metadata)
+    else
+      set projected = hmo_rebase_expr_node(arena.nodes[index], kind, hdr, arena, offsets, metadata)
+    end
+    if !projected.ok
+      return projected
+    end
+    if JytHirGraph.statement_kind?(kind)
+      set statements = push(statements, projected.value)
+    else
+      set nodes = push(nodes, projected.value)
+    end
+  end
+  let acc1 = hmo_push_field(acc, 'batches', {constants: constants, selectors: selectors, nodes: nodes, statements: statements})
+  return Result.ok({...acc1, hir_offset: offsets.hir + len(arena.nodes) + extra_hir_slot, const_offset: offsets.constant + len(constants), sel_offset: offsets.selector + len(selectors), synthetic_offset: offsets.synthetic + arena.synthetic_count})
+end
+
+private fn hmo_flatten_batches(batches)
+  let constants = []
+  let selectors = []
+  let nodes = []
+  let statements = []
+  for batch in batches
+    for c in batch.constants
+      set constants = push(constants, c)
+    end
+    for s in batch.selectors
+      set selectors = push(selectors, s)
+    end
+    for n in batch.nodes
+      set nodes = push(nodes, n)
+    end
+    for st in batch.statements
+      set statements = push(statements, st)
+    end
+  end
+  return {constants: constants, selectors: selectors, nodes: nodes, statements: statements}
+end
+
+private fn hmo_assemble_functions(acc, lowered_functions, metadata)
+  let cur = acc
+  let functions = []
+  let seen = []
+  for carrier in lowered_functions
+    let admitted = hmo_arena(carrier)
+    if !admitted.ok
+      return admitted
+    end
+    let arena = admitted.value
+    let t = arena.function.target
+    if hmo_get_2d(seen, t.unit_id, t.function_id) == true
+      return Result.error_with('hir_module_duplicate_function', 'one numeric target has more than one selected function definition')
+    end
+    set seen = hmo_put_2d(seen, t.unit_id, t.function_id, true)
+    let fn_res = hmo_function(arena, metadata, cur.hir_offset)
+    if !fn_res.ok
+      return fn_res
+    end
+    let next_acc = hmo_append_arena_banks(cur, arena, metadata, 0)
+    if !next_acc.ok
+      return next_acc
+    end
+    set cur = next_acc.value
+    set functions = push(functions, fn_res.value)
+  end
+  return Result.ok({...cur, functions: functions})
+end
+
+private fn hmo_assemble_workers_and_actors(acc, metadata)
+  let cur = acc
+  let workers = []
+  let seen_w = []
+  if has?(metadata, 'lowered_workers') and type(metadata.lowered_workers) == 'array'
+    for wc in metadata.lowered_workers
+      let adm = hmo_arena(wc)
+      if !adm.ok
+        return adm
+      end
+      let w_res = hmo_worker(adm.value, metadata, cur.hir_offset)
+      if !w_res.ok
+        return w_res
+      end
+      let wt = w_res.value.target
+      if hmo_get_2d(seen_w, wt.unit_id, wt.declaration_id) == true
+        return Result.error_with('hir_module_duplicate_worker', 'one numeric target has more than one worker definition')
+      end
+      set seen_w = hmo_put_2d(seen_w, wt.unit_id, wt.declaration_id, true)
+      let next_acc = hmo_append_arena_banks(cur, adm.value, metadata, 0)
+      if !next_acc.ok
+        return next_acc
+      end
+      set cur = next_acc.value
+      set workers = push(workers, w_res.value)
+    end
+  end
+  let actors = []
+  if has?(metadata, 'lowered_actors') and type(metadata.lowered_actors) == 'array'
+    for ac in metadata.lowered_actors
+      let adm = hmo_arena(ac)
+      if !adm.ok
+        return adm
+      end
+      let a_res = hmo_actor(adm.value, metadata, cur.hir_offset)
+      if !a_res.ok
+        return a_res
+      end
+      let next_acc = hmo_append_arena_banks(cur, adm.value, metadata, 0)
+      if !next_acc.ok
+        return next_acc
+      end
+      set cur = next_acc.value
+      set actors = push(actors, a_res.value)
+    end
+  end
+  return Result.ok({...cur, workers: workers, actors: actors})
+end
+
+private fn hmo_assemble_extras(acc, metadata)
+  let wa = hmo_assemble_workers_and_actors(acc, metadata)
+  if !wa.ok
+    return wa
+  end
+  let cur = wa.value
+  let unit_inits = []
+  if has?(metadata, 'lowered_unit_inits') and type(metadata.lowered_unit_inits) == 'array'
+    for uc in metadata.lowered_unit_inits
+      let adm = hmo_arena(uc)
+      if !adm.ok
+        return adm
+      end
+      let ui_res = hmo_entry_carrier(adm.value, adm.value.unit_init, JytFinalSyntaxNames.SCOPE_ROOT(), false, metadata, cur.hir_offset, cur.synthetic_offset, JytHirGraph.NK_HIR_UNIT_INIT())
+      if !ui_res.ok
+        return ui_res
+      end
+      let next_acc = hmo_append_arena_banks(cur, adm.value, metadata, 1)
+      if !next_acc.ok
+        return next_acc
+      end
+      set cur = next_acc.value
+      set unit_inits = push(unit_inits, ui_res.value)
+    end
+  end
+  let program = nil
+  if has?(metadata, 'program_carrier') and metadata.program_carrier != nil
+    let adm = hmo_arena(metadata.program_carrier)
+    if !adm.ok
+      return adm
+    end
+    let p_res = hmo_entry_carrier(adm.value, adm.value.program, JytFinalSyntaxNames.SCOPE_PROGRAM(), true, metadata, cur.hir_offset, cur.synthetic_offset, JytHirGraph.NK_HIR_PROGRAM())
+    if !p_res.ok
+      return p_res
+    end
+    let next_acc = hmo_append_arena_banks(cur, adm.value, metadata, 1)
+    if !next_acc.ok
+      return next_acc
+    end
+    set cur = next_acc.value
+    set program = p_res.value
+  end
+  return Result.ok({...cur, unit_inits: unit_inits, program: program})
+end
+
+private fn hmo_verify_branch_ownership(metadata, statements)
+  if !has?(metadata, 'branches')
+    return Result.ok(true)
+  end
+  let if_uses = []
+  for statement in statements
+    if JytHirGraph.kind_id(statement) == JytHirGraph.NK_HIR_IF()
+      let orig = statement.header.origin
+      let prev = hmo_get_2d(if_uses, orig.unit_id, orig.node_id)
+      if prev == nil
+        set prev = 0
+      end
+      set if_uses = hmo_put_2d(if_uses, orig.unit_id, orig.node_id, prev + 1)
+    end
+  end
+  for branch in metadata.branches
+    if hmo_get_2d(if_uses, branch.origin.unit_id, branch.origin.node_id) != 1
+      return Result.error_with('hir_module_scope', 'one conditional association must own exactly one emitted statement')
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn hmo_attach_optional_metadata(base_mod, acc, metadata)
+  let mod_out = base_mod
+  if len(acc.workers) > 0
+    set mod_out = {...mod_out, workers: acc.workers}
+  end
+  if len(acc.actors) > 0
+    set mod_out = {...mod_out, actors: acc.actors}
+  end
+  if len(acc.unit_inits) > 0
+    set mod_out = {...mod_out, unit_inits: acc.unit_inits}
+  end
+  if acc.program != nil
+    set mod_out = {...mod_out, program: acc.program}
+  end
+  for arr_key in ['call_instances', 'specialized_functions', 'unit_locators', 'warning_levels', 'resolution_warnings']
+    if has?(metadata, arr_key) and type(metadata[arr_key]) == 'array'
+      set mod_out = put(mod_out, arr_key, metadata[arr_key])
+    end
+  end
+  if has?(metadata, 'target_names') and type(metadata.target_names) == 'array'
+    set mod_out = {...mod_out, target_names: metadata.target_names}
+  end
+  if has?(metadata, 'reflection_json') and type(metadata.reflection_json) == 'string' and metadata.reflection_json != ''
+    set mod_out = {...mod_out, reflection_json: metadata.reflection_json}
+  end
+  return mod_out
+end
+
+module JytHirModules
+  fn assemble_module(source_identity, lowered_functions, raw_metadata)
+    let verified = hmo_metadata(source_identity, raw_metadata)
+    if !verified.ok
+      return verified
+    end
+    let metadata = verified.value
+    if type(lowered_functions) != 'array'
+      return Result.error_with('hir_module_function', 'selected function partition requires an array of lowered functions')
+    end
+    let seed = {batches: [], hir_offset: 0, const_offset: 0, sel_offset: 0, synthetic_offset: 0}
+    let s1 = hmo_assemble_functions(seed, lowered_functions, metadata)
+    if !s1.ok
+      return s1
+    end
+    let s2 = hmo_assemble_extras(s1.value, metadata)
+    if !s2.ok
+      return s2
+    end
+    let acc = s2.value
+    let flat = hmo_flatten_batches(acc.batches)
+    let br_ok = hmo_verify_branch_ownership(metadata, flat.statements)
+    if !br_ok.ok
+      return br_ok
+    end
+    let base_mod = {
+      kind_id: JytHirGraph.NK_HIR_MODULE(),
+      hir_limit: acc.hir_offset,
+      source_identity: source_identity,
+      bindings: metadata.bindings,
+      scopes: metadata.scopes,
+      selectors: flat.selectors,
+      constants: flat.constants,
+      nodes: flat.nodes,
+      statements: flat.statements,
+      functions: acc.functions,
+      targets: metadata.targets
+    }
+    return Result.ok(hmo_attach_optional_metadata(base_mod, acc, metadata))
+  end
+end

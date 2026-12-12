@@ -1,0 +1,1502 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: single-pass structural AST-to-HIR statement and carrier lowering
+
+import 'JytHirGraph.jyt'
+import 'Result.jyt'
+import 'JytHirExpressions.jyt'
+import 'JytHirTypes.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNames.jyt'
+
+private fn hhs_nk_send_stmt()
+  return 19
+end
+
+private fn hhs_nk_join_stmt()
+  return 21
+end
+
+private fn hhs_nk_stop_stmt()
+  return 22
+end
+
+private fn hhs_nk_exit_stmt()
+  return 23
+end
+
+private fn hhs_nk_await_stmt()
+  return 63
+end
+
+private fn hhs_nk_template_text_stmt()
+  return 66
+end
+
+private fn hhs_nk_template_output_stmt()
+  return 67
+end
+
+private fn hhs_nk_break_stmt()
+  return 68
+end
+
+private fn hhs_nk_next_stmt()
+  return 69
+end
+
+private fn hhs_nk_actor_loop_stmt()
+  return 70
+end
+
+private fn hhs_plan_compound_update()
+  return -1
+end
+
+private fn hhs_plan_program_return()
+  return -2
+end
+
+private fn hhs_plan_nil_return()
+  return -3
+end
+
+private fn hhs_plan_indexed_set()
+  return -4
+end
+
+private fn hhs_push_origin(state, orig)
+  let origs = state.origins
+  let st1 = {...state, origins: []}
+  return {...st1, origins: push(origs, orig)}
+end
+
+private fn hhs_push_node(state, node)
+  let nodes = state.nodes
+  let st1 = {...state, nodes: []}
+  return {...st1, nodes: push(nodes, node)}
+end
+
+private fn hhs_put_node(state, id, node)
+  let nodes = state.nodes
+  let st1 = {...state, nodes: []}
+  return {...st1, nodes: put(nodes, id, node)}
+end
+
+private fn hhs_push_all(dst, items)
+  if items == nil or len(items) == 0
+    return dst
+  end
+  let out = dst
+  for item in items
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn hhs_origin(node)
+  return {kind_id: JytHirGraph.NK_NODE_REF(), unit_id: JytFinalSyntaxNodes.unit_id(node), node_id: JytFinalSyntaxNodes.node_id(node)}
+end
+
+private fn hhs_empty(count, fill)
+  let out = []
+  for _i in 0..<count
+    set out = push(out, fill)
+  end
+  return out
+end
+
+private fn hhs_take(items, count)
+  let out = []
+  for i in 0..<count
+    set out = push(out, items[i])
+  end
+  return out
+end
+
+private fn hhs_put_2d(grid, u, id, val)
+  let out = grid
+  while len(out) <= u
+    set out = push(out, [])
+  end
+  let row = out[u]
+  set out = put(out, u, [])
+  while len(row) <= id
+    set row = push(row, nil)
+  end
+  return put(out, u, put(row, id, val))
+end
+
+private fn hhs_get_2d(grid, u, id)
+  if grid != nil and u >= 0 and u < len(grid)
+    let row = grid[u]
+    if id >= 0 and id < len(row)
+      return row[id]
+    end
+  end
+  return nil
+end
+
+private fn hhs_vis_has?(vis, b)
+  return hhs_get_2d(vis, b.unit_id, b.declaration_id) == true
+end
+
+private fn hhs_vis_add(vis, b)
+  return hhs_put_2d(vis, b.unit_id, b.declaration_id, true)
+end
+
+private fn hhs_vis_from_list(items)
+  let vis = []
+  for item in items
+    set vis = hhs_vis_add(vis, item)
+  end
+  return vis
+end
+
+private fn hhs_header(unit, id, node, semantic)
+  let sp = JytFinalSyntaxNodes.span(node)
+  return {
+    id: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: id},
+    origin: hhs_origin(node),
+    synthetic_id: -1,
+    span: {kind_id: JytHirGraph.NK_SPAN(), unit_id: unit, start_line: sp.line, start_column: sp.column, end_line: sp.end_line, end_column: sp.end_column},
+    semantic_type: semantic
+  }
+end
+
+private fn hhs_collect_roots(nodes, body)
+  let out = []
+  for ref in body
+    let node = nodes[ref.hir_id]
+    let kind = JytHirGraph.kind_id(node)
+    if kind == JytHirGraph.NK_HIR_WRITE() or kind == JytHirGraph.NK_HIR_AWAIT() or kind == JytHirGraph.NK_HIR_LOG()
+      for arg_ref in node.arguments
+        set out = push(out, arg_ref)
+      end
+    elsif kind == JytHirGraph.NK_HIR_SEND()
+      set out = push(out, node.target)
+      set out = push(out, node.value)
+    elsif kind == JytHirGraph.NK_HIR_ACTOR_EXIT() or kind == JytHirGraph.NK_HIR_BREAK() or kind == JytHirGraph.NK_HIR_NEXT() or (kind == JytHirGraph.NK_HIR_RETURN() and node.value == nil)
+      # no expression root
+    elsif kind == JytHirGraph.NK_HIR_ACTOR_LOOP()
+      for ral in hhs_collect_roots(nodes, node.body)
+        set out = push(out, ral)
+      end
+    elsif kind == JytHirGraph.NK_HIR_IF()
+      set out = push(out, node.condition)
+      for r1 in hhs_collect_roots(nodes, node.then_body)
+        set out = push(out, r1)
+      end
+      for r2 in hhs_collect_roots(nodes, node.else_body)
+        set out = push(out, r2)
+      end
+    elsif kind == JytHirGraph.NK_HIR_WHILE()
+      set out = push(out, node.condition)
+      for rb in hhs_collect_roots(nodes, node.body)
+        set out = push(out, rb)
+      end
+    elsif kind == JytHirGraph.NK_HIR_FOR()
+      set out = push(out, node.iterable)
+      for rf in hhs_collect_roots(nodes, node.body)
+        set out = push(out, rf)
+      end
+    elsif kind == JytHirGraph.NK_HIR_STOP() or kind == JytHirGraph.NK_HIR_JOIN()
+      set out = push(out, node.target)
+    else
+      set out = push(out, node.value)
+    end
+  end
+  return out
+end
+
+private fn hhs_build_scope_by_id(context)
+  if has?(context, 'scope_by_id') and context.scope_by_id != nil
+    return context.scope_by_id
+  end
+  let scope_by_id = []
+  if has?(context, 'scopes') and type(context.scopes) == 'array'
+    for sc in context.scopes
+      let sid = sc.id.scope_id
+      while len(scope_by_id) <= sid
+        set scope_by_id = push(scope_by_id, nil)
+      end
+      if scope_by_id[sid] == nil
+        set scope_by_id = put(scope_by_id, sid, sc)
+      else
+        set scope_by_id = put(scope_by_id, sid, JytHirGraph.duplicate_sentinel())
+      end
+    end
+  end
+  return scope_by_id
+end
+
+private fn hhs_enrich_context(context, node_count)
+  if has?(context, '__hhs_ready') and context.__hhs_ready == true
+    return context
+  end
+  let refs_by_node = hhs_empty(node_count, [])
+  for ref in context.references
+    let nid = ref.origin.node_id
+    let rcur = refs_by_node[nid]
+    set refs_by_node = put(refs_by_node, nid, [])
+    set refs_by_node = put(refs_by_node, nid, push(rcur, ref))
+  end
+  let decls_by_node = hhs_empty(node_count, [])
+  let pre_decl = has?(context, '__hhe_unit') and type(context.__hhe_unit) == 'object' and context.__hhe_unit.decl_by_unit != nil
+  let decl_by_unit = []
+  if pre_decl
+    set decl_by_unit = context.__hhe_unit.decl_by_unit
+  end
+  for decl in context.resolution_bindings
+    let nid = decl.origin.node_id
+    let dcur = decls_by_node[nid]
+    set decls_by_node = put(decls_by_node, nid, [])
+    set decls_by_node = put(decls_by_node, nid, push(dcur, decl))
+    if !pre_decl
+      if hhs_get_2d(decl_by_unit, decl.id.unit_id, decl.id.declaration_id) == nil
+        set decl_by_unit = hhs_put_2d(decl_by_unit, decl.id.unit_id, decl.id.declaration_id, decl)
+      else
+        set decl_by_unit = hhs_put_2d(decl_by_unit, decl.id.unit_id, decl.id.declaration_id, JytHirGraph.duplicate_sentinel())
+      end
+    end
+  end
+  let binding_by_unit = []
+  if has?(context, 'binding_by_unit') and context.binding_by_unit != nil
+    set binding_by_unit = context.binding_by_unit
+  else
+    for b in context.bindings
+      set binding_by_unit = hhs_put_2d(binding_by_unit, b.id.unit_id, b.id.declaration_id, b)
+    end
+  end
+  return {...context, __hhs_ready: true, node_count: node_count, refs_by_node: refs_by_node, decls_by_node: decls_by_node, decl_by_unit: decl_by_unit, binding_by_unit: binding_by_unit, scope_by_id: hhs_build_scope_by_id(context)}
+end
+
+private fn hhs_binding_for_ctx(context, node, role, expected_scope)
+  let slice_b = context.decls_by_node[JytFinalSyntaxNodes.node_id(node)]
+  if len(slice_b) == 0
+    return Result.error_with('hir_function_missing_binding', 'declaration occurrence has no binding fact')
+  end
+  let selected = nil
+  for binding in slice_b
+    if selected != nil
+      return Result.error_with('hir_function_duplicate_binding', 'declaration occurrence has duplicate binding facts')
+    end
+    if binding.role != role
+      return Result.error_with('hir_function_binding', 'declaration role or activity is inconsistent')
+    end
+    if expected_scope != nil and binding.scope != expected_scope
+      return Result.error_with('hir_function_scope', 'declaration belongs to a different function scope')
+    end
+    set selected = binding.id
+  end
+  return Result.ok(selected)
+end
+
+private fn hhs_local_role?(role)
+  return role == JytFinalSyntaxNames.ROLE_LET() or role == JytFinalSyntaxNames.ROLE_PARAMETER() or role == JytFinalSyntaxNames.ROLE_FOR_BINDING() or role == JytFinalSyntaxNames.ROLE_STATE() or role == JytFinalSyntaxNames.ROLE_RECEIVE_BINDING()
+end
+
+private fn hhs_value_scope(node, scope, visible, context)
+  let pending = [node]
+  let cursor = 0
+  while cursor < len(pending)
+    let current = pending[cursor]
+    for reference in context.refs_by_node[JytFinalSyntaxNodes.node_id(current)]
+      if reference.scope != scope
+        return Result.error_with('hir_function_scope', 'expression reference belongs to a different statement scope')
+      end
+      let selected = reference.selected
+      if selected != nil
+        let decl = hhs_get_2d(context.decl_by_unit, selected.unit_id, selected.declaration_id)
+        if decl != nil and !JytHirGraph.duplicate_sentinel?(decl) and hhs_local_role?(decl.role) and !hhs_vis_has?(visible, selected)
+          return Result.error_with('hir_function_scope', 'expression reads an unavailable local or sibling binding')
+        end
+      end
+    end
+    for child in JytFinalSyntaxNodes.children(current)
+      set pending = push(pending, child)
+    end
+    set cursor = cursor + 1
+  end
+  return Result.ok(true)
+end
+
+private fn hhs_arm_scopes(node, parent, context)
+  if !has?(context, 'branch_scopes') or type(context.branch_scopes) != 'array'
+    return Result.error_with('hir_function_scope', 'conditional requires producer-verified arm scopes')
+  end
+  let index = JytFinalSyntaxNodes.node_id(node)
+  if index < 0 or index >= len(context.branch_scopes) or type(context.branch_scopes[index]) != 'object'
+    return Result.error_with('hir_function_scope', 'conditional has no verified scope association')
+  end
+  let branch = context.branch_scopes[index]
+  if branch.origin != hhs_origin(node) or branch.parent != parent or JytHirGraph.kind_id(branch.then_scope) != JytHirGraph.NK_SCOPE_REF() or JytHirGraph.kind_id(branch.else_scope) != JytHirGraph.NK_SCOPE_REF() or branch.then_scope == branch.else_scope or branch.then_scope.unit_id != parent.unit_id or branch.else_scope.unit_id != parent.unit_id
+    return Result.error_with('hir_function_scope', 'conditional scope association contradicts its occurrence or parent')
+  end
+  for identity in [branch.then_scope, branch.else_scope]
+    let sid = identity.scope_id
+    if sid < 0 or sid >= len(context.scope_by_id) or context.scope_by_id[sid] == nil or JytHirGraph.duplicate_sentinel?(context.scope_by_id[sid])
+      return Result.error_with('hir_function_scope', 'conditional arm has no unique declared scope membership')
+    end
+    let scope = context.scope_by_id[sid]
+    if scope.origin != hhs_origin(node) or scope.parent != parent or scope.kind != JytFinalSyntaxNames.SCOPE_IF()
+      return Result.error_with('hir_function_scope', 'conditional arm contradicts declared scope membership')
+    end
+  end
+  return Result.ok(branch)
+end
+
+private fn hhs_loop_scope(statement, parent, context, scope_kind_id)
+  let index = JytFinalSyntaxNodes.node_id(statement)
+  if !has?(context, 'occurrence_blocks') or index < 0 or index >= len(context.occurrence_blocks) or context.occurrence_blocks[index] == nil
+    return Result.error_with('hir_function_scope', 'loop requires its exact admitted block scope')
+  end
+  let sid = context.occurrence_blocks[index]
+  let identity = {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: JytFinalSyntaxNodes.unit_id(statement), scope_id: sid}
+  if sid < 0 or sid >= len(context.scope_by_id) or context.scope_by_id[sid] == nil or JytHirGraph.duplicate_sentinel?(context.scope_by_id[sid])
+    return Result.error_with('hir_function_scope', 'loop block has no unique declared scope membership')
+  end
+  let scope = context.scope_by_id[sid]
+  if scope.origin != hhs_origin(statement) or scope.parent != parent or scope.kind != scope_kind_id
+    return Result.error_with('hir_function_scope', 'loop scope contradicts its occurrence or parent')
+  end
+  return Result.ok(identity)
+end
+
+private fn hhs_rebind_target(target, scope, visible, context)
+  if target == nil or JytFinalSyntaxNodes.kind_id(target) != JytFinalSyntaxNodes.NK_NAME_EXPR()
+    return Result.error_with('hir_function_rebind', 'rebind requires an admitted local name target')
+  end
+  let refs = context.refs_by_node[JytFinalSyntaxNodes.node_id(target)]
+  if len(refs) != 1
+    return Result.error_with('hir_function_rebind', 'rebind target is missing or duplicate')
+  end
+  let reference = refs[0]
+  if reference.kind != JytFinalSyntaxNames.REF_SET_TARGET() or reference.status != JytFinalSyntaxNames.STATUS_BOUND() or reference.scope != scope or reference.call != nil
+    return Result.error_with('hir_function_rebind', 'rebind target contradicts its exact reference and current scope')
+  end
+  let selected = reference.selected
+  if selected == nil or !hhs_vis_has?(visible, selected)
+    return Result.error_with('hir_function_rebind', 'rebind target is missing or lexically unavailable')
+  end
+  let decl = hhs_get_2d(context.decl_by_unit, selected.unit_id, selected.declaration_id)
+  if decl == nil or JytHirGraph.duplicate_sentinel?(decl)
+    return Result.error_with('hir_function_rebind', 'rebind lacks active declaration')
+  end
+  if has?(context, 'is_worker') and context.is_worker == true
+    let d_sc = context.scope_by_id[decl.scope.scope_id]
+    if decl.role != JytFinalSyntaxNames.ROLE_LET() or decl.scope.unit_id != scope.unit_id or d_sc == nil or d_sc.kind <= JytFinalSyntaxNames.SCOPE_MODULE()
+      return Result.error_with('hir_worker_parameters', 'worker declarations require immutable local values; cannot mutate parameters or outer bindings')
+    end
+  end
+  let allowed = decl.role == JytFinalSyntaxNames.ROLE_LET() or decl.role == JytFinalSyntaxNames.ROLE_PARAMETER() or decl.role == JytFinalSyntaxNames.ROLE_FOR_BINDING() or decl.role == JytFinalSyntaxNames.ROLE_STATE()
+  let bmeta = hhs_get_2d(context.binding_by_unit, selected.unit_id, selected.declaration_id)
+  if !allowed or bmeta == nil or JytHirGraph.duplicate_sentinel?(bmeta) or !bmeta.mutable
+    return Result.error_with('hir_function_rebind', 'rebind requires explicitly projected mutable binding authority')
+  end
+  return Result.ok(selected)
+end
+
+private fn hhs_rebind(statement, scope, visible, context)
+  return hhs_rebind_target(JytFinalSyntaxNodes.target(statement), scope, visible, context)
+end
+
+private fn hhs_prepare_indexed_set(statement, idx_target, scope, visible, context, state)
+  let sel = hhs_rebind_target(JytFinalSyntaxNodes.receiver(idx_target), scope, visible, context)
+  if !sel.ok
+    return sel
+  end
+  let idx_expr = JytFinalSyntaxNodes.index(idx_target)
+  let val_expr = JytFinalSyntaxNodes.value(statement)
+  if idx_expr == nil or val_expr == nil
+    return Result.error_with('hir_function_missing_value', 'indexed set requires index and value expressions')
+  end
+  let c_idx = hhs_value_scope(idx_expr, scope, visible, context)
+  if !c_idx.ok
+    return c_idx
+  end
+  let c_val = hhs_value_scope(val_expr, scope, visible, context)
+  if !c_val.ok
+    return c_val
+  end
+  let k_idx = len(state.origins)
+  let st1 = hhs_push_origin(hhs_push_origin(state, hhs_origin(idx_expr)), hhs_origin(val_expr))
+  return Result.ok({handled: true, state: st1, visible: visible, plan: {node: statement, kind_id: hhs_plan_indexed_set(), index: k_idx, indices: [k_idx, k_idx + 1], binding: sel.value}, terminated: false, ended_by_await: false})
+end
+
+private fn hhs_state_update_rebind(upd, scope, visible, context)
+  let target = JytFinalSyntaxNodes.target(upd)
+  if target == nil or JytFinalSyntaxNodes.kind_id(target) != JytFinalSyntaxNodes.NK_NAME_EXPR()
+    return Result.error_with('hir_function_rebind', 'state update requires an admitted local name target')
+  end
+  let refs = context.refs_by_node[JytFinalSyntaxNodes.node_id(target)]
+  if len(refs) != 1
+    return Result.error_with('hir_function_rebind', 'state update target is missing or duplicate')
+  end
+  let reference = refs[0]
+  let ok_kind = reference.kind == JytFinalSyntaxNames.REF_STATE_UPDATE_TARGET() or reference.kind == JytFinalSyntaxNames.REF_SET_TARGET()
+  if !ok_kind or reference.status != JytFinalSyntaxNames.STATUS_BOUND() or reference.scope != scope or reference.call != nil
+    return Result.error_with('hir_function_rebind', 'state update target contradicts its exact reference and current scope')
+  end
+  let selected = reference.selected
+  if selected == nil or !hhs_vis_has?(visible, selected)
+    return Result.error_with('hir_function_rebind', 'state update target is missing or lexically unavailable')
+  end
+  let bin_op = JytHirTypes.compound_update_op(JytFinalSyntaxNodes.operator(upd))
+  if bin_op <= 0
+    return Result.error_with('hir_function_rebind', 'unsupported compound update operator')
+  end
+  return Result.ok({binding: selected, binary_op: bin_op})
+end
+
+private fn hhs_converted_kind_id?(kind_id, program)
+  if kind_id >= JytFinalSyntaxNodes.NK_LET_STMT() and kind_id <= JytFinalSyntaxNodes.NK_EXPRESSION_STMT()
+    return kind_id != JytFinalSyntaxNodes.NK_STATE_STMT() and kind_id != JytFinalSyntaxNodes.NK_RECEIVE_STMT()
+  end
+  if kind_id == JytFinalSyntaxNodes.NK_WRITE_STMT() or kind_id == JytFinalSyntaxNodes.NK_LOG_STMT() or kind_id == JytFinalSyntaxNodes.NK_JOB_DECL() or kind_id == hhs_nk_await_stmt() or kind_id == JytFinalSyntaxNodes.NK_DISCARD_STMT() or kind_id == hhs_nk_break_stmt() or kind_id == hhs_nk_next_stmt() or kind_id == hhs_nk_actor_loop_stmt()
+    return true
+  end
+  return !program and (kind_id == hhs_nk_template_text_stmt() or kind_id == hhs_nk_template_output_stmt())
+end
+
+private fn hhs_prepare_multi_arg_stmt(statement, kind_id, scope, visible, context, state)
+  let args = JytFinalSyntaxNodes.arguments(statement)
+  if type(args) != 'array' or len(args) < 1
+    return Result.error_with('hir_function_missing_value', 'multi-argument statement requires expression arguments')
+  end
+  let cur = state
+  let indices = []
+  for arg in args
+    if arg == nil
+      return Result.error_with('hir_function_missing_value', 'statement argument is missing')
+    end
+    let chk = hhs_value_scope(arg, scope, visible, context)
+    if !chk.ok
+      return chk
+    end
+    set indices = push(indices, len(cur.origins))
+    set cur = hhs_push_origin(cur, hhs_origin(arg))
+  end
+  return Result.ok({state: cur, plan: {node: statement, kind_id: kind_id, index: -1, indices: indices, binding: nil}, ended_by_await: kind_id == hhs_nk_await_stmt()})
+end
+
+private fn hhs_prepare_job_stmt(statement, origin, scope, visible, context, state)
+  let wclause = JytFinalSyntaxNodes.worker(statement)
+  if wclause == nil or JytFinalSyntaxNodes.value(wclause) == nil
+    return Result.error_with('hir_function_missing_value', 'job declaration requires a worker')
+  end
+  let chk_w = hhs_value_scope(JytFinalSyntaxNodes.value(wclause), scope, visible, context)
+  if !chk_w.ok
+    return chk_w
+  end
+  for j_opt in JytFinalSyntaxNodes.options(statement)
+    let chk_o = hhs_value_scope(JytFinalSyntaxNodes.value(j_opt), scope, visible, context)
+    if !chk_o.ok
+      return chk_o
+    end
+  end
+  let decl = JytFinalSyntaxNodes.binder(statement)
+  if decl == nil
+    return Result.error_with('hir_function_missing_binding', 'job has no structural binder')
+  end
+  let sel = hhs_binding_for_ctx(context, decl, JytFinalSyntaxNames.ROLE_LET(), scope)
+  if !sel.ok
+    return sel
+  end
+  if hhs_vis_has?(visible, sel.value)
+    return Result.error_with('hir_function_duplicate_binding', 'one local binding is declared more than once')
+  end
+  let j_idx = len(state.origins)
+  return Result.ok({
+    state: hhs_push_origin(state, origin),
+    visible: hhs_vis_add(visible, sel.value),
+    plan: {node: statement, kind_id: JytFinalSyntaxNodes.NK_JOB_DECL(), index: j_idx, binding: sel.value}
+  })
+end
+
+private fn hhs_prepare_actor_stmt(statement, kind_id, scope, visible, context, state)
+  if kind_id == hhs_nk_send_stmt()
+    let st = JytFinalSyntaxNodes.target(statement)
+    let sv = JytFinalSyntaxNodes.value(statement)
+    if st == nil or sv == nil
+      return Result.error_with('hir_function_missing_value', 'send statement requires target and value')
+    end
+    let ct = hhs_value_scope(st, scope, visible, context)
+    let cv = hhs_value_scope(sv, scope, visible, context)
+    if !ct.ok
+      return ct
+    end
+    if !cv.ok
+      return cv
+    end
+    let t_idx = len(state.origins)
+    let next_st = hhs_push_origin(hhs_push_origin(state, hhs_origin(st)), hhs_origin(sv))
+    return Result.ok({handled: true, state: next_st, visible: visible, plan: {node: statement, kind_id: hhs_nk_send_stmt(), index: -1, indices: [t_idx, t_idx + 1], binding: nil}, terminated: false, ended_by_await: false})
+  elsif kind_id == hhs_nk_stop_stmt() or kind_id == hhs_nk_join_stmt()
+    let sjt = JytFinalSyntaxNodes.target(statement)
+    if sjt == nil
+      return Result.error_with('hir_function_missing_value', 'actor control statement requires target')
+    end
+    let csj = hhs_value_scope(sjt, scope, visible, context)
+    if !csj.ok
+      return csj
+    end
+    let sj_idx = len(state.origins)
+    return Result.ok({handled: true, state: hhs_push_origin(state, hhs_origin(sjt)), visible: visible, plan: {node: statement, kind_id: kind_id, index: sj_idx, binding: nil}, terminated: false, ended_by_await: false})
+  end
+  return Result.ok({handled: true, state: state, visible: visible, plan: {node: statement, kind_id: hhs_nk_exit_stmt(), index: -1, binding: nil}, terminated: true, ended_by_await: false})
+end
+
+private fn hhs_prepare_template_stmt(statement, kind_id, scope, visible, context, state)
+  if !has?(context, 'template_builder') or context.template_builder == nil
+    return Result.error_with('hir_template_context', 'template statement outside a template function')
+  end
+  if kind_id == hhs_nk_template_text_stmt()
+    return Result.ok({handled: true, state: state, visible: visible, plan: {node: statement, kind_id: hhs_nk_template_text_stmt(), index: -1, binding: context.template_builder, text: JytFinalSyntaxNodes.bytes(statement) + ''}, terminated: false, ended_by_await: false})
+  end
+  let oexpr = JytFinalSyntaxNodes.expression(statement)
+  if oexpr == nil
+    return Result.error_with('hir_function_missing_value', 'template output requires an expression')
+  end
+  let cout = hhs_value_scope(oexpr, scope, visible, context)
+  if !cout.ok
+    return cout
+  end
+  let o_idx = len(state.origins)
+  return Result.ok({handled: true, state: hhs_push_origin(state, hhs_origin(oexpr)), visible: visible, plan: {node: statement, kind_id: hhs_nk_template_output_stmt(), index: o_idx, binding: context.template_builder}, terminated: false, ended_by_await: false})
+end
+
+private fn hhs_prepare_special_stmt(statement, kind_id, origin, scope, visible, context, state, program)
+  let in_prog = program and !(has?(context, 'is_actor') and context.is_actor == true)
+  if kind_id == JytFinalSyntaxNodes.NK_WRITE_STMT() or kind_id == hhs_nk_await_stmt() or kind_id == JytFinalSyntaxNodes.NK_LOG_STMT()
+    let m = hhs_prepare_multi_arg_stmt(statement, kind_id, scope, visible, context, state)
+    if !m.ok
+      return m
+    end
+    return Result.ok({handled: true, state: m.value.state, visible: visible, plan: m.value.plan, terminated: m.value.ended_by_await, ended_by_await: m.value.ended_by_await})
+  elsif kind_id == hhs_nk_break_stmt() or kind_id == hhs_nk_next_stmt()
+    let ldepth = 0
+    if has?(context, 'loop_depth')
+      set ldepth = context.loop_depth
+    end
+    if ldepth <= 0
+      if kind_id == hhs_nk_break_stmt()
+        return Result.error_with('hir_break_outside_loop', 'break may only appear inside a loop')
+      end
+      return Result.error_with('hir_next_outside_loop', 'next may only appear inside a loop')
+    end
+    return Result.ok({handled: true, state: state, visible: visible, plan: {node: statement, kind_id: kind_id, index: -1, binding: nil}, terminated: true, ended_by_await: false})
+  elsif kind_id == hhs_nk_actor_loop_stmt()
+    if !(has?(context, 'is_actor') and context.is_actor == true)
+      return Result.error_with('hir_program_unsupported_statement', 'actor forever loop may only appear inside an actor')
+    end
+    let loop_ctx = {...context, loop_depth: 1}
+    let nested = hhs_prepare_list(JytFinalSyntaxNodes.body(statement), scope, visible, loop_ctx, state, program)
+    if !nested.ok
+      return nested
+    end
+    return Result.ok({handled: true, state: nested.value.state, visible: visible, plan: {node: statement, kind_id: hhs_nk_actor_loop_stmt(), index: -1, body_plans: nested.value.plans}, terminated: false, ended_by_await: false})
+  elsif kind_id == hhs_nk_send_stmt() or kind_id == hhs_nk_join_stmt() or kind_id == hhs_nk_stop_stmt() or (kind_id == hhs_nk_exit_stmt() and !in_prog)
+    return hhs_prepare_actor_stmt(statement, kind_id, scope, visible, context, state)
+  elsif kind_id == hhs_nk_template_text_stmt() or kind_id == hhs_nk_template_output_stmt()
+    return hhs_prepare_template_stmt(statement, kind_id, scope, visible, context, state)
+  elsif kind_id == JytFinalSyntaxNodes.NK_JOB_DECL()
+    let jb = hhs_prepare_job_stmt(statement, origin, scope, visible, context, state)
+    if !jb.ok
+      return jb
+    end
+    return Result.ok({handled: true, state: jb.value.state, visible: jb.value.visible, plan: jb.value.plan, terminated: false, ended_by_await: false})
+  elsif kind_id == JytFinalSyntaxNodes.NK_EXPRESSION_STMT() and JytFinalSyntaxNodes.expression(statement) != nil and JytFinalSyntaxNodes.kind_id(JytFinalSyntaxNodes.expression(statement)) == JytFinalSyntaxNodes.NK_STATE_UPDATE_EXPR()
+    let upd = JytFinalSyntaxNodes.expression(statement)
+    let uinfo = hhs_state_update_rebind(upd, scope, visible, context)
+    if !uinfo.ok
+      return uinfo
+    end
+    let rhs = JytFinalSyntaxNodes.value(upd)
+    let crhs = hhs_value_scope(rhs, scope, visible, context)
+    if !crhs.ok
+      return crhs
+    end
+    let r_idx = len(state.origins)
+    return Result.ok({handled: true, state: hhs_push_origin(state, hhs_origin(rhs)), visible: visible, plan: {node: statement, kind_id: hhs_plan_compound_update(), index: r_idx, binding: uinfo.value.binding, binary_op: uinfo.value.binary_op}, terminated: false, ended_by_await: false})
+  elsif kind_id == JytFinalSyntaxNodes.NK_SET_STMT() and JytFinalSyntaxNodes.target(statement) != nil and JytFinalSyntaxNodes.kind_id(JytFinalSyntaxNodes.target(statement)) == JytFinalSyntaxNodes.NK_INDEX_EXPR()
+    return hhs_prepare_indexed_set(statement, JytFinalSyntaxNodes.target(statement), scope, visible, context, state)
+  elsif (kind_id == JytFinalSyntaxNodes.NK_RETURN_STMT() and JytFinalSyntaxNodes.value(statement) == nil) or (kind_id == hhs_nk_exit_stmt() and in_prog)
+    if program
+      return Result.ok({handled: true, state: state, visible: visible, plan: {node: statement, kind_id: hhs_plan_program_return(), index: -1, binding: nil}, terminated: true, ended_by_await: false})
+    end
+    let nil_idx = len(state.origins)
+    return Result.ok({handled: true, state: hhs_push_origin(state, origin), visible: visible, plan: {node: statement, kind_id: hhs_plan_nil_return(), index: nil_idx, binding: nil}, terminated: true, ended_by_await: false})
+  end
+  return Result.ok({handled: false})
+end
+
+private fn hhs_prepare_for_stmt(statement, index, scope, visible, context, cur_state, program)
+  let bscope = hhs_loop_scope(statement, scope, context, JytFinalSyntaxNames.SCOPE_FOR())
+  if !bscope.ok
+    return bscope
+  end
+  let decl = JytFinalSyntaxNodes.binder(statement)
+  if decl == nil
+    return Result.error_with('hir_function_missing_binding', 'for has no structural element binder')
+  end
+  let elem = hhs_binding_for_ctx(context, decl, JytFinalSyntaxNames.ROLE_FOR_BINDING(), bscope.value)
+  if !elem.ok
+    return elem
+  end
+  if hhs_vis_has?(visible, elem.value)
+    return Result.error_with('hir_function_duplicate_binding', 'one local binding is declared more than once')
+  end
+  let next_depth = 1
+  if has?(context, 'loop_depth')
+    set next_depth = context.loop_depth + 1
+  end
+  let nested = hhs_prepare_list(JytFinalSyntaxNodes.body(statement), bscope.value, hhs_vis_add(visible, elem.value), {...context, loop_depth: next_depth}, cur_state, program)
+  if !nested.ok
+    return nested
+  end
+  return Result.ok({state: nested.value.state, visible: visible, plan: {node: statement, kind_id: JytFinalSyntaxNodes.NK_FOR_STMT(), index: index, binding: elem.value, body_scope: bscope.value, body_plans: nested.value.plans}, terminated: false})
+end
+
+private fn hhs_prepare_branch_or_loop_stmt(statement, kind_id, index, scope, visible, context, cur_state, program)
+  if kind_id == JytFinalSyntaxNodes.NK_IF_STMT()
+    let branch = hhs_arm_scopes(statement, scope, context)
+    if !branch.ok
+      return branch
+    end
+    let cons = hhs_prepare_list(JytFinalSyntaxNodes.then_body(statement), branch.value.then_scope, visible, context, cur_state, program)
+    if !cons.ok
+      return cons
+    end
+    let alt = hhs_prepare_list(JytFinalSyntaxNodes.else_body(statement), branch.value.else_scope, visible, context, cons.value.state, program)
+    if !alt.ok
+      return alt
+    end
+    return Result.ok({state: alt.value.state, visible: visible, plan: {node: statement, kind_id: JytFinalSyntaxNodes.NK_IF_STMT(), index: index, then_scope: branch.value.then_scope, else_scope: branch.value.else_scope, then_plans: cons.value.plans, else_plans: alt.value.plans}, terminated: cons.value.terminated and alt.value.terminated})
+  elsif kind_id == JytFinalSyntaxNodes.NK_FOR_STMT()
+    return hhs_prepare_for_stmt(statement, index, scope, visible, context, cur_state, program)
+  end
+  let lkind = JytFinalSyntaxNames.SCOPE_WHILE()
+  if kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT()
+    set lkind = JytFinalSyntaxNames.SCOPE_UNTIL()
+  end
+  let bscope = hhs_loop_scope(statement, scope, context, lkind)
+  if !bscope.ok
+    return bscope
+  end
+  let next_depth = 1
+  if has?(context, 'loop_depth')
+    set next_depth = context.loop_depth + 1
+  end
+  let nested = hhs_prepare_list(JytFinalSyntaxNodes.body(statement), bscope.value, visible, {...context, loop_depth: next_depth}, cur_state, program)
+  if !nested.ok
+    return nested
+  end
+  return Result.ok({state: nested.value.state, visible: visible, plan: {node: statement, kind_id: kind_id, index: index, body_scope: bscope.value, body_plans: nested.value.plans}, terminated: false})
+end
+
+private fn hhs_prepare_control_or_value_stmt(statement, kind_id, scope, visible, context, state, program)
+  let value = JytFinalSyntaxNodes.value(statement)
+  if kind_id == JytFinalSyntaxNodes.NK_IF_STMT() or kind_id == JytFinalSyntaxNodes.NK_WHILE_STMT() or kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT()
+    set value = JytFinalSyntaxNodes.condition(statement)
+  elsif kind_id == JytFinalSyntaxNodes.NK_EXPRESSION_STMT()
+    set value = JytFinalSyntaxNodes.expression(statement)
+  elsif kind_id == JytFinalSyntaxNodes.NK_FOR_STMT()
+    set value = JytFinalSyntaxNodes.iterable(statement)
+  end
+  if value == nil
+    return Result.error_with('hir_function_missing_value', 'this function slice requires an expression value')
+  end
+  let checked = hhs_value_scope(value, scope, visible, context)
+  if !checked.ok
+    return checked
+  end
+  let index = len(state.origins)
+  let cur_state = hhs_push_origin(state, hhs_origin(value))
+  if kind_id == JytFinalSyntaxNodes.NK_IF_STMT() or kind_id == JytFinalSyntaxNodes.NK_WHILE_STMT() or kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT() or kind_id == JytFinalSyntaxNodes.NK_FOR_STMT()
+    return hhs_prepare_branch_or_loop_stmt(statement, kind_id, index, scope, visible, context, cur_state, program)
+  end
+  let binding = nil
+  let next_vis = visible
+  if kind_id == JytFinalSyntaxNodes.NK_LET_STMT()
+    let decl = JytFinalSyntaxNodes.binder(statement)
+    if decl == nil
+      return Result.error_with('hir_function_missing_binding', 'let has no structural binder')
+    end
+    let sel = hhs_binding_for_ctx(context, decl, JytFinalSyntaxNames.ROLE_LET(), scope)
+    if !sel.ok
+      return sel
+    end
+    if hhs_vis_has?(visible, sel.value)
+      return Result.error_with('hir_function_duplicate_binding', 'one local binding is declared more than once')
+    end
+    set binding = sel.value
+    set next_vis = hhs_vis_add(visible, binding)
+  elsif kind_id == JytFinalSyntaxNodes.NK_SET_STMT()
+    let sel = hhs_rebind(statement, scope, visible, context)
+    if !sel.ok
+      return sel
+    end
+    set binding = sel.value
+  end
+  return Result.ok({state: cur_state, visible: next_vis, plan: {node: statement, kind_id: kind_id, index: index, binding: binding}, terminated: kind_id == JytFinalSyntaxNodes.NK_RETURN_STMT() or kind_id == JytFinalSyntaxNodes.NK_FAIL_STMT()})
+end
+
+private fn hhs_check_stmt_allowed(statement, kind_id, ended_by_await, terminated, context, program)
+  if ended_by_await
+    return Result.error_with('hir_actor_await_not_last', 'await ends the turn, so nothing can follow it in the same block')
+  end
+  if kind_id == hhs_nk_await_stmt() and !(has?(context, 'allow_await') and context.allow_await == true)
+    return Result.error_with('hir_actor_await_context', 'await is only allowed in an actor, after receive')
+  end
+  if has?(context, 'is_worker') and context.is_worker == true
+    if kind_id == JytFinalSyntaxNodes.NK_STATE_STMT() or kind_id == JytFinalSyntaxNodes.NK_RECEIVE_STMT()
+      return Result.error_with('hir_worker_parameters', 'worker declarations cannot retain actor state or receive their own mailbox')
+    end
+    let is_upd = kind_id == JytFinalSyntaxNodes.NK_EXPRESSION_STMT() and JytFinalSyntaxNodes.expression(statement) != nil and JytFinalSyntaxNodes.kind_id(JytFinalSyntaxNodes.expression(statement)) == JytFinalSyntaxNodes.NK_STATE_UPDATE_EXPR()
+    if is_upd
+      return Result.error_with('hir_worker_parameters', 'worker declarations require immutable local values; use let or a pure helper')
+    end
+  end
+  if terminated or !hhs_converted_kind_id?(kind_id, program)
+    if program
+      return Result.error_with('hir_program_unsupported_statement', 'acyclic program requires scoped lets, observations, expression effects and conditionals')
+    end
+    return Result.error_with('hir_function_unsupported_statement', 'acyclic function requires scoped lets, conditionals and reachable returns')
+  end
+  return Result.ok(true)
+end
+
+private fn hhs_prepare_list(statements, scope, available, context, input, program)
+  let state = input
+  let visible = available
+  let plans = []
+  let terminated = false
+  let ended_by_await = false
+  for statement in statements
+    let kind_id = JytFinalSyntaxNodes.kind_id(statement)
+    if !(terminated and program and !ended_by_await and hhs_converted_kind_id?(kind_id, true))
+      let chk = hhs_check_stmt_allowed(statement, kind_id, ended_by_await, terminated, context, program)
+      if !chk.ok
+        return chk
+      end
+      let nid = JytFinalSyntaxNodes.node_id(statement)
+      if state.stmt_seen[nid]
+        return Result.error_with('hir_function_duplicate_statement', 'one statement occurrence has multiple structural owners')
+      end
+      let seen_arr = state.stmt_seen
+      let st_tmp = {...state, stmt_seen: []}
+      set state = {...st_tmp, stmt_seen: put(seen_arr, nid, true)}
+      let origin = hhs_origin(statement)
+      let spec = hhs_prepare_special_stmt(statement, kind_id, origin, scope, visible, context, state, program)
+      if !spec.ok
+        return spec
+      end
+      if spec.value.handled
+        set state = spec.value.state
+        set visible = spec.value.visible
+        set plans = push(plans, spec.value.plan)
+        set terminated = spec.value.terminated
+        set ended_by_await = spec.value.ended_by_await
+      else
+        let ord = hhs_prepare_control_or_value_stmt(statement, kind_id, scope, visible, context, state, program)
+        if !ord.ok
+          return ord
+        end
+        set state = ord.value.state
+        set visible = ord.value.visible
+        set plans = push(plans, ord.value.plan)
+        set terminated = ord.value.terminated
+      end
+    end
+  end
+  return Result.ok({state: state, plans: plans, terminated: terminated, visible: visible})
+end
+
+private fn hhs_project_template_or_update(plan, data, state, unit)
+  if plan.kind_id == hhs_nk_template_text_stmt() or plan.kind_id == hhs_nk_template_output_stmt()
+    let cur_consts = state.constants
+    let cur_nodes = state.nodes
+    let st1 = {...state, constants: [], nodes: []}
+    let piece_ref = nil
+    if plan.kind_id == hhs_nk_template_text_stmt()
+      let txt_cid = {kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(cur_consts)}
+      set cur_consts = push(cur_consts, {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: txt_cid, payload: {kind_id: JytHirGraph.NK_CONST_UTF8(), value: plan.text}})
+      let txt_id = len(cur_nodes)
+      set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_CONST(), header: hhs_header(unit, txt_id, plan.node, JytHirTypes.TY_STRING()), value: txt_cid})
+      set piece_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: txt_id}
+    else
+      let fmt_id = len(cur_nodes)
+      set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_STRINGIFY(), header: hhs_header(unit, fmt_id, plan.node, JytHirTypes.TY_STRING()), value: data.roots[plan.index]})
+      set piece_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: fmt_id}
+    end
+    let read_id = len(cur_nodes)
+    set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, read_id, plan.node, JytHirTypes.TY_STRING()), binding: plan.binding})
+    let bin_id = len(cur_nodes)
+    set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BINARY(), header: hhs_header(unit, bin_id, plan.node, JytHirTypes.TY_STRING()), operation: JytHirTypes.OP_ADD(), left: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: read_id}, right: piece_ref})
+    let stmt_id = len(cur_nodes)
+    set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_REBIND(), header: hhs_header(unit, stmt_id, plan.node, JytHirTypes.TY_STRING()), binding: plan.binding, value: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: bin_id}})
+    return {state: {...st1, constants: cur_consts, nodes: cur_nodes}, stmt_id: stmt_id}
+  end
+  let cur_nodes = state.nodes
+  let cur_roots = state.roots
+  let st1 = {...state, nodes: [], roots: []}
+  let read_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, read_id, plan.node, JytHirTypes.TY_VALUE()), binding: plan.binding})
+  let bin_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BINARY(), header: hhs_header(unit, bin_id, plan.node, JytHirTypes.TY_VALUE()), operation: plan.binary_op, left: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: read_id}, right: data.roots[plan.index]})
+  let bin_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: bin_id}
+  let stmt_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_REBIND(), header: hhs_header(unit, stmt_id, plan.node, JytHirTypes.TY_VALUE()), binding: plan.binding, value: bin_ref})
+  return {state: {...st1, nodes: cur_nodes, roots: put(cur_roots, plan.index, bin_ref)}, stmt_id: stmt_id}
+end
+
+private fn hhs_project_nested_stmt(plan, data, state, unit, id)
+  let cur = hhs_push_node(state, nil)
+  if plan.kind_id == JytFinalSyntaxNodes.NK_IF_STMT()
+    let cons = hhs_project_list(plan.then_plans, data, cur, unit)
+    let alt = hhs_project_list(plan.else_plans, data, cons.state, unit)
+    let proj = {kind_id: JytHirGraph.NK_HIR_IF(), header: hhs_header(unit, id, plan.node, JytHirTypes.TY_VOID()), condition: data.roots[plan.index], then_body: cons.body, else_body: alt.body, then_scope: plan.then_scope, else_scope: plan.else_scope}
+    return hhs_put_node(alt.state, id, proj)
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_WHILE_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT()
+    let cond_ref = data.roots[plan.index]
+    if plan.kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT()
+      let cnodes = cur.nodes
+      let croots = cur.roots
+      let neg_id = len(cnodes)
+      let neg_node = {kind_id: JytHirGraph.NK_HIR_UNARY(), header: hhs_header(unit, neg_id, plan.node, JytHirTypes.TY_BOOL()), operation: JytHirTypes.OP_LOGICAL_NOT(), operand: cond_ref}
+      set cond_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: neg_id}
+      let cur1 = {...cur, nodes: [], roots: []}
+      set cur = {...cur1, nodes: push(cnodes, neg_node), roots: put(croots, plan.index, cond_ref)}
+    end
+    let nested = hhs_project_list(plan.body_plans, data, cur, unit)
+    let proj = {kind_id: JytHirGraph.NK_HIR_WHILE(), header: hhs_header(unit, id, plan.node, JytHirTypes.TY_VOID()), condition: cond_ref, body: nested.body, body_scope: plan.body_scope}
+    return hhs_put_node(nested.state, id, proj)
+  elsif plan.kind_id == hhs_nk_actor_loop_stmt()
+    let nested = hhs_project_list(plan.body_plans, data, cur, unit)
+    let proj = {kind_id: JytHirGraph.NK_HIR_ACTOR_LOOP(), header: hhs_header(unit, id, plan.node, JytHirTypes.TY_VOID()), body: nested.body}
+    return hhs_put_node(nested.state, id, proj)
+  end
+  let nested = hhs_project_list(plan.body_plans, data, cur, unit)
+  let proj = {kind_id: JytHirGraph.NK_HIR_FOR(), header: hhs_header(unit, id, plan.node, JytHirTypes.TY_VOID()), binding: plan.binding, iterable: data.roots[plan.index], body: nested.body, body_scope: plan.body_scope}
+  return hhs_put_node(nested.state, id, proj)
+end
+
+private fn hhs_project_void_stmt(plan, data, void_hdr)
+  if plan.kind_id == JytFinalSyntaxNodes.NK_WRITE_STMT() or plan.kind_id == hhs_nk_await_stmt() or plan.kind_id == JytFinalSyntaxNodes.NK_LOG_STMT()
+    let arg_refs = []
+    for idx in plan.indices
+      set arg_refs = push(arg_refs, data.roots[idx])
+    end
+    let tag = JytHirGraph.NK_HIR_WRITE()
+    if plan.kind_id == hhs_nk_await_stmt()
+      set tag = JytHirGraph.NK_HIR_AWAIT()
+    elsif plan.kind_id == JytFinalSyntaxNodes.NK_LOG_STMT()
+      set tag = JytHirGraph.NK_HIR_LOG()
+    end
+    return {kind_id: tag, header: void_hdr, arguments: arg_refs}
+  elsif plan.kind_id == hhs_nk_send_stmt()
+    return {kind_id: JytHirGraph.NK_HIR_SEND(), header: void_hdr, target: data.roots[plan.indices[0]], value: data.roots[plan.indices[1]]}
+  elsif plan.kind_id == hhs_nk_stop_stmt() or plan.kind_id == hhs_nk_join_stmt()
+    let tag = JytHirGraph.NK_HIR_STOP()
+    if plan.kind_id == hhs_nk_join_stmt()
+      set tag = JytHirGraph.NK_HIR_JOIN()
+    end
+    return {kind_id: tag, header: void_hdr, target: data.roots[plan.index]}
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_SLEEP_STMT()
+    return {kind_id: JytHirGraph.NK_HIR_SLEEP(), header: void_hdr, value: data.roots[plan.index]}
+  elsif plan.kind_id == hhs_nk_exit_stmt()
+    return {kind_id: JytHirGraph.NK_HIR_ACTOR_EXIT(), header: void_hdr}
+  elsif plan.kind_id == hhs_nk_break_stmt()
+    return {kind_id: JytHirGraph.NK_HIR_BREAK(), header: void_hdr}
+  elsif plan.kind_id == hhs_nk_next_stmt()
+    return {kind_id: JytHirGraph.NK_HIR_NEXT(), header: void_hdr}
+  elsif plan.kind_id == hhs_plan_program_return()
+    return {kind_id: JytHirGraph.NK_HIR_RETURN(), header: void_hdr, value: nil}
+  end
+  return nil
+end
+
+private fn hhs_project_leaf_stmt(plan, data, unit, id)
+  let void_stmt = hhs_project_void_stmt(plan, data, hhs_header(unit, id, plan.node, JytHirTypes.TY_VOID()))
+  if void_stmt != nil
+    return void_stmt
+  end
+  let sem = data.semantic_types[plan.index]
+  let hdr = hhs_header(unit, id, plan.node, sem)
+  if plan.kind_id == JytFinalSyntaxNodes.NK_LET_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_JOB_DECL()
+    return {kind_id: JytHirGraph.NK_HIR_BIND(), header: hdr, binding: plan.binding, value: data.roots[plan.index]}
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_SET_STMT()
+    return {kind_id: JytHirGraph.NK_HIR_REBIND(), header: hdr, binding: plan.binding, value: data.roots[plan.index]}
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_RETURN_STMT() or plan.kind_id == hhs_plan_nil_return()
+    return {kind_id: JytHirGraph.NK_HIR_RETURN(), header: hdr, value: data.roots[plan.index]}
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_EXPRESSION_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_DISCARD_STMT()
+    return {kind_id: JytHirGraph.NK_HIR_EXPR_EFFECT(), header: hdr, value: data.roots[plan.index], discarded: plan.kind_id == JytFinalSyntaxNodes.NK_DISCARD_STMT()}
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_FAIL_STMT()
+    return {kind_id: JytHirGraph.NK_HIR_FAIL(), header: hdr, value: data.roots[plan.index]}
+  end
+  let obs = JytHirTypes.OBS_SAYS()
+  if plan.kind_id == JytFinalSyntaxNodes.NK_PRINT_STMT()
+    set obs = JytHirTypes.OBS_PRINT()
+  elsif plan.kind_id == JytFinalSyntaxNodes.NK_WARN_STMT()
+    set obs = JytHirTypes.OBS_WARN()
+  end
+  return {kind_id: JytHirGraph.NK_HIR_OBSERVE(), header: hdr, effect: obs, value: data.roots[plan.index]}
+end
+
+private fn hhs_compact_roots(roots)
+  let out = []
+  for r in roots
+    if r != nil
+      set out = push(out, r)
+    end
+  end
+  return out
+end
+
+private fn hhs_root_semantics(nodes, roots)
+  let out = []
+  for r in roots
+    set out = push(out, nodes[r.hir_id].header.semantic_type)
+  end
+  return out
+end
+
+private fn hhs_project_indexed_set(plan, data, state, unit)
+  let cur_nodes = state.nodes
+  let cur_roots = state.roots
+  let st1 = {...state, nodes: [], roots: []}
+  let read_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, read_id, plan.node, JytHirTypes.TY_VALUE()), binding: plan.binding})
+  let put_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_CONTAINER_PUT(), header: hhs_header(unit, put_id, plan.node, JytHirTypes.TY_VALUE()), receiver: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: read_id}, index: data.roots[plan.indices[0]], value: data.roots[plan.indices[1]]})
+  let put_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: put_id}
+  let stmt_id = len(cur_nodes)
+  set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_REBIND(), header: hhs_header(unit, stmt_id, plan.node, JytHirTypes.TY_VALUE()), binding: plan.binding, value: put_ref})
+  let next_roots = put(put(cur_roots, plan.index, put_ref), plan.indices[1], nil)
+  return {state: {...st1, nodes: cur_nodes, roots: next_roots}, stmt_id: stmt_id}
+end
+
+private fn hhs_project_list(plans, data, input, unit)
+  let state = input
+  let body = []
+  for plan in plans
+    let id = len(state.nodes)
+    let stmt_id = id
+    if plan.kind_id == hhs_nk_template_text_stmt() or plan.kind_id == hhs_nk_template_output_stmt() or plan.kind_id == hhs_plan_compound_update()
+      let tu = hhs_project_template_or_update(plan, data, state, unit)
+      set state = tu.state
+      set stmt_id = tu.stmt_id
+    elsif plan.kind_id == hhs_plan_indexed_set()
+      let iset = hhs_project_indexed_set(plan, data, state, unit)
+      set state = iset.state
+      set stmt_id = iset.stmt_id
+    elsif plan.kind_id == JytFinalSyntaxNodes.NK_IF_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_WHILE_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_UNTIL_STMT() or plan.kind_id == JytFinalSyntaxNodes.NK_FOR_STMT() or plan.kind_id == hhs_nk_actor_loop_stmt()
+      set state = hhs_project_nested_stmt(plan, data, state, unit, id)
+    else
+      let leaf = hhs_project_leaf_stmt(plan, data, unit, id)
+      set state = hhs_push_node(state, leaf)
+    end
+    set body = push(body, {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: stmt_id})
+  end
+  return {state: state, body: body}
+end
+
+private fn hhs_append_nil_return(all_nodes, all_constants, all_roots, body_refs, owner_node, unit)
+  let nil_cid = {kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(all_constants)}
+  let consts2 = push(all_constants, {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: nil_cid, payload: {kind_id: JytHirGraph.NK_CONST_NIL()}})
+  let nil_nid = len(all_nodes)
+  let nil_hdr = hhs_header(unit, nil_nid, owner_node, JytHirTypes.TY_NIL())
+  let nodes1 = push(all_nodes, {kind_id: JytHirGraph.NK_HIR_CONST(), header: nil_hdr, value: nil_cid})
+  let nil_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: nil_nid}
+  let ret_nid = len(nodes1)
+  let ret_hdr = hhs_header(unit, ret_nid, owner_node, JytHirTypes.TY_NIL())
+  let nodes2 = push(nodes1, {kind_id: JytHirGraph.NK_HIR_RETURN(), header: ret_hdr, value: nil_ref})
+  return {
+    nodes: nodes2,
+    constants: consts2,
+    roots: push(all_roots, nil_ref),
+    body: push(body_refs, {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: ret_nid})
+  }
+end
+
+private fn hhs_wrap_template_body(function, parameters, template_builder, tlocal_specs, terminated, all_nodes, all_constants, all_selectors, body_refs, unit)
+  let nodes = all_nodes
+  let consts = all_constants
+  let sels = all_selectors
+  let prologue = []
+  let empty_cid = {kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(consts)}
+  set consts = push(consts, {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: empty_cid, payload: {kind_id: JytHirGraph.NK_CONST_UTF8(), value: ''}})
+  let empty_nid = len(nodes)
+  set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_CONST(), header: hhs_header(unit, empty_nid, function, JytHirTypes.TY_STRING()), value: empty_cid})
+  let b_nid = len(nodes)
+  set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_BIND(), header: hhs_header(unit, b_nid, function, JytHirTypes.TY_STRING()), binding: template_builder, value: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: empty_nid}})
+  set prologue = push(prologue, {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: b_nid})
+  for tls in tlocal_specs
+    let loc_nid = len(nodes)
+    set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, loc_nid, tls.node, JytHirTypes.TY_VALUE()), binding: parameters[0]})
+    let key_cid = {kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(consts)}
+    set consts = push(consts, {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: key_cid, payload: {kind_id: JytHirGraph.NK_CONST_UTF8(), value: tls.name}})
+    let sel_ref = {kind_id: JytHirGraph.NK_SELECTOR_REF(), unit_id: unit, selector_id: len(sels)}
+    set sels = push(sels, {kind_id: JytHirGraph.NK_HIR_SELECTOR(), id: sel_ref, key: key_cid})
+    let prop_nid = len(nodes)
+    set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_PROPERTY_READ(), header: hhs_header(unit, prop_nid, tls.node, JytHirTypes.TY_VALUE()), receiver: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: loc_nid}, selector: sel_ref})
+    let tl_nid = len(nodes)
+    set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_BIND(), header: hhs_header(unit, tl_nid, tls.node, JytHirTypes.TY_VALUE()), binding: tls.binding, value: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: prop_nid}})
+    set prologue = push(prologue, {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: tl_nid})
+  end
+  let full_body = hhs_push_all(prologue, body_refs)
+  if !terminated
+    let out_nid = len(nodes)
+    set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, out_nid, function, JytHirTypes.TY_STRING()), binding: template_builder})
+    let ret_nid = len(nodes)
+    set nodes = push(nodes, {kind_id: JytHirGraph.NK_HIR_RETURN(), header: hhs_header(unit, ret_nid, function, JytHirTypes.TY_STRING()), value: {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: out_nid}})
+    set full_body = push(full_body, {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: ret_nid})
+  end
+  return {nodes: nodes, constants: consts, selectors: sels, body: full_body, roots: hhs_collect_roots(nodes, full_body)}
+end
+
+private fn hhs_prepare_actor_states(anode, body_scope, visible, enriched_ctx)
+  let state_acc = {origins: [], stmt_seen: hhs_empty(enriched_ctx.node_count, false)}
+  let state_plans = []
+  let pre_stmts = []
+  let cur_vis = visible
+  for st in JytFinalSyntaxNodes.body(anode)
+    if JytFinalSyntaxNodes.kind_id(st) == JytFinalSyntaxNodes.NK_STATE_STMT() and len(pre_stmts) == 0
+      let s_decl = JytFinalSyntaxNodes.binder(st)
+      if s_decl == nil
+        return Result.error_with('hir_actor_state', 'state statement lacks a structural binder')
+      end
+      let s_bind = hhs_binding_for_ctx(enriched_ctx, s_decl, JytFinalSyntaxNames.ROLE_STATE(), body_scope)
+      if !s_bind.ok
+        return s_bind
+      end
+      let s_val = JytFinalSyntaxNodes.value(st)
+      if s_val == nil
+        return Result.error_with('hir_actor_state', 'state statement lacks an initializer value')
+      end
+      let chk_sv = hhs_value_scope(s_val, body_scope, cur_vis, enriched_ctx)
+      if !chk_sv.ok
+        return chk_sv
+      end
+      let s_idx = len(state_acc.origins)
+      let st_nid = JytFinalSyntaxNodes.node_id(st)
+      let sa_origs = state_acc.origins
+      let sa_seen = state_acc.stmt_seen
+      set state_acc = {origins: [], stmt_seen: []}
+      set state_acc = {origins: push(sa_origs, hhs_origin(s_val)), stmt_seen: put(sa_seen, st_nid, true)}
+      set cur_vis = hhs_vis_add(cur_vis, s_bind.value)
+      set state_plans = push(state_plans, {node: st, binding: s_bind.value, index: s_idx})
+    else
+      set pre_stmts = push(pre_stmts, st)
+    end
+  end
+  return Result.ok({state_acc: state_acc, state_plans: state_plans, pre_stmts: pre_stmts, visible: cur_vis})
+end
+
+private fn hhs_check_fn_header(function, signature, context, enriched_ctx)
+  let binder = hhs_binding_for_ctx(enriched_ctx, JytFinalSyntaxNodes.binder(function), JytFinalSyntaxNames.ROLE_FUNCTION(), nil)
+  if !binder.ok or binder.value != signature.binding
+    return Result.error_with('hir_function_signature', 'signature selects a different function binder')
+  end
+  let parameters = []
+  for parameter in JytFinalSyntaxNodes.parameters(function)
+    let binding = hhs_binding_for_ctx(enriched_ctx, parameter, JytFinalSyntaxNames.ROLE_PARAMETER(), context.function_scope)
+    if !binding.ok
+      return binding
+    end
+    set parameters = push(parameters, binding.value)
+  end
+  if parameters != signature.parameters
+    return Result.error_with('hir_function_parameters', 'parameter binding order differs from signature')
+  end
+  let init_list = parameters
+  if has?(context, 'root_let_bindings') and type(context.root_let_bindings) == 'array'
+    set init_list = [...context.root_let_bindings, ...parameters]
+  end
+  return Result.ok({parameters: parameters, init_vis: hhs_vis_from_list(init_list)})
+end
+
+private fn hhs_setup_template_locals(function, parameters, init_vis_in, context, enriched_ctx)
+  if JytFinalSyntaxNodes.role(function) + '' != 'ehy_template'
+    return Result.ok({is_template: false, builder: nil, specs: [], init_vis: init_vis_in, ctx: enriched_ctx})
+  end
+  if len(parameters) != 1
+    return Result.error_with('hir_template_parameters', 'a template function takes exactly its locals parameter')
+  end
+  let fn_nid = JytFinalSyntaxNodes.node_id(function)
+  if !has?(context, 'template_builders') or fn_nid >= len(context.template_builders) or context.template_builders[fn_nid] == nil
+    return Result.error_with('hir_template_builder', 'template function has no synthetic builder binding')
+  end
+  let builder = context.template_builders[fn_nid]
+  let init_vis = init_vis_in
+  let tlocal_specs = []
+  for tl in JytFinalSyntaxNodes.template_locals(function)
+    let tl_bind = hhs_binding_for_ctx(enriched_ctx, tl, JytFinalSyntaxNames.ROLE_LET(), context.function_scope)
+    if !tl_bind.ok
+      return tl_bind
+    end
+    if hhs_vis_has?(init_vis, tl_bind.value)
+      return Result.error_with('hir_function_duplicate_binding', 'one local binding is declared more than once')
+    end
+    set init_vis = hhs_vis_add(init_vis, tl_bind.value)
+    set tlocal_specs = push(tlocal_specs, {node: tl, binding: tl_bind.value, name: JytFinalSyntaxNodes.name(tl) + ''})
+  end
+  return Result.ok({is_template: true, builder: builder, specs: tlocal_specs, init_vis: init_vis, ctx: {...enriched_ctx, template_builder: builder}})
+end
+
+private fn hhs_promote_tail_return(nodes_in, body_refs)
+  if len(body_refs) == 0
+    return {nodes: nodes_in, promoted: false}
+  end
+  let tail_ref = body_refs[len(body_refs) - 1]
+  let tail_node = nodes_in[tail_ref.hir_id]
+  let tk = JytHirGraph.kind_id(tail_node)
+  if tk == JytHirGraph.NK_HIR_EXPR_EFFECT() and tail_node.discarded == false and tail_node.header.semantic_type != JytHirTypes.TY_VOID()
+    return {nodes: put(nodes_in, tail_ref.hir_id, {kind_id: JytHirGraph.NK_HIR_RETURN(), header: tail_node.header, value: tail_node.value}), promoted: true}
+  end
+  if tk == JytHirGraph.NK_HIR_IF() and len(tail_node.then_body) > 0 and len(tail_node.else_body) > 0
+    let r1 = hhs_promote_tail_return(nodes_in, tail_node.then_body)
+    let r2 = hhs_promote_tail_return(r1.nodes, tail_node.else_body)
+    if r1.promoted and r2.promoted
+      return {nodes: r2.nodes, promoted: true}
+    end
+  end
+  return {nodes: nodes_in, promoted: false}
+end
+
+private fn hhs_finalize_fn_body(function, parameters, tpl, terminated, all_nodes_in, all_constants_in, final_roots_in, body_refs_in, selectors, unit)
+  if tpl.is_template
+    return hhs_wrap_template_body(function, parameters, tpl.builder, tpl.specs, terminated, all_nodes_in, all_constants_in, selectors, body_refs_in, unit)
+  end
+  let all_nodes = all_nodes_in
+  let all_constants = all_constants_in
+  let final_roots = final_roots_in
+  let body_refs = body_refs_in
+  if !terminated
+    let prom = hhs_promote_tail_return(all_nodes, body_refs)
+    set all_nodes = prom.nodes
+    if !prom.promoted
+      let added = hhs_append_nil_return(all_nodes, all_constants, final_roots, body_refs, function, unit)
+      set all_nodes = added.nodes
+      set all_constants = added.constants
+      set final_roots = added.roots
+      set body_refs = added.body
+    end
+  end
+  return {nodes: all_nodes, constants: all_constants, selectors: selectors, roots: final_roots, body: body_refs}
+end
+
+private fn hhs_prepare_actor_receive(anode, body_scope, pre_prep, enriched_ctx)
+  let recv_node = JytFinalSyntaxNodes.receive_region(anode)
+  if recv_node == nil
+    return Result.ok({has_receive: false, recv_binding: nil, state: pre_prep.state, plans: pre_prep.plans})
+  end
+  let cur_vis = pre_prep.visible
+  let recv_binding = nil
+  let r_decl = JytFinalSyntaxNodes.binder(recv_node)
+  if r_decl != nil
+    let r_bind = hhs_binding_for_ctx(enriched_ctx, r_decl, JytFinalSyntaxNames.ROLE_RECEIVE_BINDING(), body_scope)
+    if !r_bind.ok
+      return r_bind
+    end
+    set recv_binding = r_bind.value
+    set cur_vis = hhs_vis_add(cur_vis, recv_binding)
+  end
+  let r_stmts = JytFinalSyntaxNodes.body(recv_node)
+  if pre_prep.terminated and len(r_stmts) > 0
+    return Result.error_with('hir_program_unsupported_statement', 'acyclic program requires scoped lets, observations, expression effects and conditionals')
+  end
+  let recv_prep = hhs_prepare_list(r_stmts, body_scope, cur_vis, {...enriched_ctx, allow_await: true}, pre_prep.state, true)
+  if !recv_prep.ok
+    return recv_prep
+  end
+  return Result.ok({has_receive: true, recv_binding: recv_binding, state: recv_prep.value.state, plans: hhs_push_all(pre_prep.plans, recv_prep.value.plans)})
+end
+
+private fn hhs_project_actor_states(state_plans, nodes_in, data, unit)
+  let cur_nodes = nodes_in
+  let state_binds = []
+  let states = []
+  for sp in state_plans
+    let sid = len(cur_nodes)
+    let s_hdr = hhs_header(unit, sid, sp.node, data.semantic_types[sp.index])
+    set cur_nodes = push(cur_nodes, {kind_id: JytHirGraph.NK_HIR_BIND(), header: s_hdr, binding: sp.binding, value: data.roots[sp.index]})
+    let s_ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: sid}
+    set state_binds = push(state_binds, s_ref)
+    set states = push(states, {binding: sp.binding})
+  end
+  return {nodes: cur_nodes, state_binds: state_binds, states: states}
+end
+
+private fn hhs_default_origins(function)
+  let out = []
+  for parameter in JytFinalSyntaxNodes.parameters(function)
+    if JytFinalSyntaxNodes.value(parameter) != nil
+      set out = push(out, hhs_origin(JytFinalSyntaxNodes.value(parameter)))
+    end
+  end
+  return out
+end
+
+private fn hhs_split_default_roots(function, roots, body_origin_count)
+  let default_roots = []
+  let parameter_defaults = []
+  for parameter in JytFinalSyntaxNodes.parameters(function)
+    if JytFinalSyntaxNodes.value(parameter) != nil
+      let droot = roots[body_origin_count + len(default_roots)]
+      set default_roots = push(default_roots, droot)
+      set parameter_defaults = push(parameter_defaults, droot)
+    else
+      set parameter_defaults = push(parameter_defaults, nil)
+    end
+  end
+  return {default_roots: default_roots, parameter_defaults: parameter_defaults}
+end
+
+private fn hhs_prepare_top_jobs(top_jobs, root_scope, init_vis_in, enriched_ctx, init_state_in)
+  let cur_state = init_state_in
+  let cur_vis = init_vis_in
+  let all_plans = []
+  for tj in top_jobs
+    let jscope = root_scope
+    if JytFinalSyntaxNodes.kind_id(tj) == JytFinalSyntaxNodes.NK_LET_STMT() and JytFinalSyntaxNodes.binder(tj) != nil
+      let d_slice = enriched_ctx.decls_by_node[JytFinalSyntaxNodes.node_id(JytFinalSyntaxNodes.binder(tj))]
+      if len(d_slice) == 1
+        set jscope = d_slice[0].scope
+      end
+    end
+    let step = hhs_prepare_list([tj], jscope, cur_vis, enriched_ctx, cur_state, true)
+    if !step.ok
+      return step
+    end
+    set cur_state = step.value.state
+    set cur_vis = step.value.visible
+    set all_plans = hhs_push_all(all_plans, step.value.plans)
+  end
+  return Result.ok({state: cur_state, visible: cur_vis, plans: all_plans})
+end
+
+module JytHirStatements
+  fn enrich_unit_context(context, node_count)
+    return hhs_enrich_context(context, node_count)
+  end
+
+  fn lower_program_body(tree, program_origin, scope, context)
+    let unit = JytFinalSyntaxNodes.unit_id(tree)
+    let uinfo = context.__hhe_unit
+    let program = uinfo.syntax[program_origin.node_id]
+    if program == nil or JytFinalSyntaxNodes.kind_id(program) != JytFinalSyntaxNodes.NK_PROGRAM_DECL()
+      return Result.error_with('hir_program_origin', 'program origin does not select an admitted declaration')
+    end
+    let enriched_ctx = hhs_enrich_context(context, uinfo.node_count)
+    let init_state = {origins: [], stmt_seen: hhs_empty(uinfo.node_count, false)}
+    let init_vis = []
+    if has?(context, 'imported_let_bindings') and type(context.imported_let_bindings) == 'array'
+      set init_vis = hhs_vis_from_list(context.imported_let_bindings)
+    end
+    let top_plans = []
+    if has?(context, 'top_jobs') and type(context.top_jobs) == 'array' and len(context.top_jobs) > 0
+      let root_scope = {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: unit, scope_id: 0}
+      let top_prep = hhs_prepare_top_jobs(context.top_jobs, root_scope, init_vis, enriched_ctx, init_state)
+      if !top_prep.ok
+        return top_prep
+      end
+      set init_state = top_prep.value.state
+      set init_vis = top_prep.value.visible
+      set top_plans = top_prep.value.plans
+    end
+    let prepared = hhs_prepare_list(JytFinalSyntaxNodes.body(program), scope, init_vis, enriched_ctx, init_state, true)
+    if !prepared.ok
+      return prepared
+    end
+    let lowered = JytHirExpressions.lower_expressions(tree, prepared.value.state.origins, context)
+    if !lowered.ok
+      return lowered
+    end
+    let raw_data = lowered.value
+    let d_nodes = raw_data.nodes
+    let d_consts = raw_data.constants
+    let data = {...raw_data, nodes: [], constants: []}
+    let assembled = hhs_project_list(hhs_push_all(top_plans, prepared.value.plans), data, {nodes: d_nodes, constants: d_consts, roots: [...data.roots]}, unit)
+    let prog_hdr = hhs_header(unit, len(assembled.state.nodes), program, JytHirTypes.TY_VOID())
+    let prog_target = {kind_id: JytHirGraph.NK_ENTRY_TARGET_REF(), unit_id: unit, node_id: program_origin.node_id}
+    let projected_program = {kind_id: JytHirGraph.NK_HIR_PROGRAM(), target: prog_target, scope: scope, header: prog_hdr, body: assembled.body}
+    let prog_roots = hhs_compact_roots(assembled.state.roots)
+    return Result.ok({...data, unit_id: unit, constants: assembled.state.constants, nodes: assembled.state.nodes, roots: prog_roots, semantic_types: hhs_root_semantics(assembled.state.nodes, prog_roots), body: assembled.body, program: projected_program})
+  end
+
+  fn lower_unit_init(tree, context)
+    let unit = JytFinalSyntaxNodes.unit_id(tree)
+    let uinfo = context.__hhe_unit
+    let root_scope = {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: unit, scope_id: 0}
+    let enriched_ctx = hhs_enrich_context(context, uinfo.node_count)
+    let init_vis = []
+    if has?(context, 'imported_let_bindings') and type(context.imported_let_bindings) == 'array'
+      set init_vis = hhs_vis_from_list(context.imported_let_bindings)
+    end
+    let top_prep = hhs_prepare_top_jobs(context.top_jobs, root_scope, init_vis, enriched_ctx, {origins: [], stmt_seen: hhs_empty(uinfo.node_count, false)})
+    if !top_prep.ok
+      return top_prep
+    end
+    let lowered = JytHirExpressions.lower_expressions(tree, top_prep.value.state.origins, context)
+    if !lowered.ok
+      return lowered
+    end
+    let raw_data = lowered.value
+    let d_nodes = raw_data.nodes
+    let d_consts = raw_data.constants
+    let data = {...raw_data, nodes: [], constants: []}
+    let assembled = hhs_project_list(top_prep.value.plans, data, {nodes: d_nodes, constants: d_consts, roots: [...data.roots]}, unit)
+    let init_hdr = hhs_header(unit, len(assembled.state.nodes), tree, JytHirTypes.TY_VOID())
+    let init_target = {kind_id: JytHirGraph.NK_ENTRY_TARGET_REF(), unit_id: unit, node_id: JytFinalSyntaxNodes.node_id(tree)}
+    let projected_init = {kind_id: JytHirGraph.NK_HIR_UNIT_INIT(), target: init_target, scope: root_scope, header: init_hdr, body: assembled.body}
+    let init_roots = hhs_compact_roots(assembled.state.roots)
+    return Result.ok({...data, unit_id: unit, constants: assembled.state.constants, nodes: assembled.state.nodes, roots: init_roots, semantic_types: hhs_root_semantics(assembled.state.nodes, init_roots), body: assembled.body, unit_init: projected_init})
+  end
+
+  fn lower_function(tree, signature, context)
+    let uinfo = context.__hhe_unit
+    let unit = uinfo.unit
+    let function = uinfo.syntax[signature.origin.node_id]
+    if function == nil or JytFinalSyntaxNodes.kind_id(function) != JytFinalSyntaxNodes.NK_FUNCTION_DECL() or JytFinalSyntaxNodes.binder(function) == nil
+      return Result.error_with('hir_function_origin', 'signature origin does not name a function declaration')
+    end
+    let enriched_ctx = hhs_enrich_context(context, uinfo.node_count)
+    let hdr_chk = hhs_check_fn_header(function, signature, context, enriched_ctx)
+    if !hdr_chk.ok
+      return hdr_chk
+    end
+    let parameters = hdr_chk.value.parameters
+    let tpl = hhs_setup_template_locals(function, parameters, hdr_chk.value.init_vis, context, enriched_ctx)
+    if !tpl.ok
+      return tpl
+    end
+    let prepared = hhs_prepare_list(JytFinalSyntaxNodes.body(function), context.function_scope, tpl.value.init_vis, tpl.value.ctx, {origins: [], stmt_seen: hhs_empty(uinfo.node_count, false)}, false)
+    if !prepared.ok
+      return prepared
+    end
+    let body_origin_count = len(prepared.value.state.origins)
+    let lowered = JytHirExpressions.lower_expressions(tree, [...prepared.value.state.origins, ...hhs_default_origins(function)], context)
+    if !lowered.ok
+      return lowered
+    end
+    let raw_data = lowered.value
+    let d_nodes = raw_data.nodes
+    let d_consts = raw_data.constants
+    let d_sels = raw_data.selectors
+    let data = {...raw_data, nodes: [], constants: [], selectors: []}
+    let dsplit = hhs_split_default_roots(function, data.roots, body_origin_count)
+    let assembled = hhs_project_list(prepared.value.plans, data, {nodes: d_nodes, constants: d_consts, roots: hhs_take(data.roots, body_origin_count)}, unit)
+    let a_nodes = assembled.state.nodes
+    let a_consts = assembled.state.constants
+    let a_roots = hhs_compact_roots(assembled.state.roots)
+    let a_body = assembled.body
+    set assembled = {state: {nodes: [], constants: [], roots: []}, body: []}
+    let fin = hhs_finalize_fn_body(function, parameters, tpl.value, prepared.value.terminated, a_nodes, a_consts, a_roots, a_body, d_sels, unit)
+    let f_roots = hhs_push_all(fin.roots, dsplit.default_roots)
+    let fin1 = {...fin, roots: []}
+    let projected = {kind_id: JytHirGraph.NK_HIR_FUNCTION(), target: signature.target, scope: context.function_scope, parameters: parameters, parameter_forms: signature.parameter_forms, defaults: dsplit.parameter_defaults, result_type: JytHirTypes.TY_UNKNOWN(), body: fin1.body}
+    if JytFinalSyntaxNodes.visibility(function) == 'private'
+      set projected = {...projected, private: true}
+    end
+    return Result.ok({...data, unit_id: unit, constants: fin1.constants, selectors: fin1.selectors, nodes: fin1.nodes, roots: f_roots, semantic_types: hhs_root_semantics(fin1.nodes, f_roots), function: projected})
+  end
+
+  fn lower_worker(tree, worker_desc, context)
+    let uinfo = context.__hhe_unit
+    let unit = uinfo.unit
+    let wnode = uinfo.syntax[worker_desc.origin.node_id]
+    if wnode == nil or JytFinalSyntaxNodes.kind_id(wnode) != JytFinalSyntaxNodes.NK_WORKER_DECL()
+      return Result.error_with('hir_worker_origin', 'worker descriptor does not name a worker declaration')
+    end
+    let enriched_ctx = {...hhs_enrich_context(context, uinfo.node_count), is_worker: true}
+    let parameters = []
+    for parameter in JytFinalSyntaxNodes.parameters(wnode)
+      let binding = hhs_binding_for_ctx(enriched_ctx, parameter, JytFinalSyntaxNames.ROLE_PARAMETER(), worker_desc.body_scope)
+      if !binding.ok
+        return binding
+      end
+      set parameters = push(parameters, binding.value)
+    end
+    if len(parameters) != 1
+      return Result.error_with('hir_worker_parameters', 'worker requires exactly one parameter')
+    end
+    let init_list = parameters
+    if has?(context, 'root_let_bindings') and type(context.root_let_bindings) == 'array'
+      set init_list = [...context.root_let_bindings, ...parameters]
+    end
+    let prepared = hhs_prepare_list(JytFinalSyntaxNodes.body(wnode), worker_desc.body_scope, hhs_vis_from_list(init_list), enriched_ctx, {origins: [], stmt_seen: hhs_empty(uinfo.node_count, false)}, false)
+    if !prepared.ok
+      return prepared
+    end
+    let lowered = JytHirExpressions.lower_expressions(tree, prepared.value.state.origins, context)
+    if !lowered.ok
+      return lowered
+    end
+    let raw_data = lowered.value
+    let d_nodes = raw_data.nodes
+    let d_consts = raw_data.constants
+    let data = {...raw_data, nodes: [], constants: []}
+    let assembled = hhs_project_list(prepared.value.plans, data, {nodes: d_nodes, constants: d_consts, roots: [...data.roots]}, unit)
+    let fin = {nodes: assembled.state.nodes, constants: assembled.state.constants, roots: hhs_compact_roots(assembled.state.roots), body: assembled.body}
+    set assembled = {state: {nodes: [], constants: [], roots: []}, body: []}
+    if !prepared.value.terminated
+      let f_nodes = fin.nodes
+      let f_consts = fin.constants
+      let f_roots = fin.roots
+      let f_body = fin.body
+      set fin = {nodes: [], constants: [], roots: [], body: []}
+      set fin = hhs_append_nil_return(f_nodes, f_consts, f_roots, f_body, wnode, unit)
+    end
+    let projected = {kind_id: JytHirGraph.NK_HIR_WORKER(), target: worker_desc.target, scope: worker_desc.body_scope, parameters: parameters, result_type: JytHirTypes.TY_VALUE(), body: fin.body}
+    return Result.ok({...data, unit_id: unit, constants: fin.constants, nodes: fin.nodes, roots: fin.roots, semantic_types: hhs_root_semantics(fin.nodes, fin.roots), worker: projected})
+  end
+
+  fn lower_actor(tree, actor_desc, context)
+    let uinfo = context.__hhe_unit
+    let unit = uinfo.unit
+    let anode = uinfo.syntax[actor_desc.origin.node_id]
+    if anode == nil or JytFinalSyntaxNodes.kind_id(anode) != JytFinalSyntaxNodes.NK_ACTOR_DECL()
+      return Result.error_with('hir_actor_origin', 'actor descriptor does not name an actor declaration')
+    end
+    let body_scope = actor_desc.body_scope
+    let enriched_ctx = {...hhs_enrich_context(context, uinfo.node_count), is_actor: true}
+    let parameters = []
+    for parameter in JytFinalSyntaxNodes.parameters(anode)
+      let binding = hhs_binding_for_ctx(enriched_ctx, parameter, JytFinalSyntaxNames.ROLE_PARAMETER(), body_scope)
+      if !binding.ok
+        return binding
+      end
+      set parameters = push(parameters, binding.value)
+    end
+    let init_list = parameters
+    if has?(context, 'root_let_bindings') and type(context.root_let_bindings) == 'array'
+      set init_list = [...context.root_let_bindings, ...parameters]
+    end
+    let st_prep = hhs_prepare_actor_states(anode, body_scope, hhs_vis_from_list(init_list), enriched_ctx)
+    if !st_prep.ok
+      return st_prep
+    end
+    let pre_prep = hhs_prepare_list(st_prep.value.pre_stmts, body_scope, st_prep.value.visible, enriched_ctx, st_prep.value.state_acc, true)
+    if !pre_prep.ok
+      return pre_prep
+    end
+    let recv = hhs_prepare_actor_receive(anode, body_scope, pre_prep.value, enriched_ctx)
+    if !recv.ok
+      return recv
+    end
+    let lowered = JytHirExpressions.lower_expressions(tree, recv.value.state.origins, context)
+    if !lowered.ok
+      return lowered
+    end
+    let raw_data = lowered.value
+    let d_nodes = raw_data.nodes
+    let d_consts = raw_data.constants
+    let data = {...raw_data, nodes: [], constants: []}
+    let sproj = hhs_project_actor_states(st_prep.value.state_plans, d_nodes, data, unit)
+    let assembled = hhs_project_list(recv.value.plans, data, {nodes: sproj.nodes, constants: d_consts, roots: [...data.roots]}, unit)
+    let projected = {kind_id: JytHirGraph.NK_HIR_ACTOR(), target: actor_desc.target, scope: body_scope, parameters: parameters, states: sproj.states, state_binds: sproj.state_binds, receive_binding: recv.value.recv_binding, has_receive: recv.value.has_receive, body: assembled.body, name: actor_desc.name}
+    let act_roots = hhs_compact_roots(assembled.state.roots)
+    return Result.ok({...data, unit_id: unit, constants: assembled.state.constants, nodes: assembled.state.nodes, roots: act_roots, semantic_types: hhs_root_semantics(assembled.state.nodes, act_roots), actor: projected})
+  end
+end

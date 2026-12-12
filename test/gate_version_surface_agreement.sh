@@ -2,18 +2,18 @@
 # THE TWO REQUIRED VERSION SURFACES MUST AGREE, AND THE AGREEMENT MUST BE CHECKED WITHOUT A BUILD.
 #
 # CONTRACT: `specs/language/980_boxed_version_surface.hey` pins, as literal text, the exact five
-# lines `stdlib/Version.hey` makes the compiler print -- current, current_tag, next, next_tag,
+# lines `stdlib/Version.jyt` makes the compiler print -- current, current_tag, next, next_tag,
 # c_define. Those two files are the REQUIRED version surfaces, and
 # a bump that lands one without the other stamps two compilers with the same version.
 #
 # WHY IT IS CHECKED HERE AND NOT BY SPEC 980 ITSELF. Spec 980 is a language spec; `make test` does
 # not run `language-specs`, so a 563a-vs-571a disagreement survived EIGHT consecutive bumps
 # (23 commits) without one red anywhere. The version bumps for those eight rewrote only
-# stdlib/Version.hey, because the bump tool was being worked around by hand rather than run.
+# stdlib/Version.jyt, because the bump tool was being worked around by hand rather than run.
 #
 # WHY THE EXISTING VERSION CHECKS CANNOT CATCH IT. `make version-smoke` compares everything against
 # $(VERSION), and $(VERSION) is itself `./bin/subcmds/hey-version current` -- read out of
-# stdlib/Version.hey. `hey_version_check` compares the Hey tool's answer to a shell parse of that
+# stdlib/Version.jyt. `hey_version_check` compares the Hey tool's answer to a shell parse of that
 # same file. Both are self-referential: they prove the compiler agrees with the file it was built
 # from, which is true no matter how far spec 980 has drifted.
 #
@@ -29,7 +29,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION_FILE="stdlib/Version.hey"
+VERSION_FILE="stdlib/Version.jyt"
 SPEC_FILE="specs/language/980_boxed_version_surface.hey"
 
 for f in "$VERSION_FILE" "$SPEC_FILE" bin/lib/hey-version-lib; do
@@ -58,7 +58,7 @@ if ! grep -Fq -- "$expected" "$SPEC_FILE"; then
     printf '  %s pins:\n' "$SPEC_FILE"
     grep -n 'expect stdout' "$SPEC_FILE" | sed 's/^/    /'
     printf '\n  expected that pin to be:\n    %s\n\n' "$expected"
-    printf '  Update both stdlib/Version.hey and specs/language/980_boxed_version_surface.hey together.\n'
+    printf '  Update both stdlib/Version.jyt and specs/language/980_boxed_version_surface.hey together.\n'
   } >&2
   exit 1
 fi

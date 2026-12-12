@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VENDOR="$ROOT/stdlib/Vendor.hey"
+VENDOR="$ROOT/stdlib/Vendor.jyt"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2

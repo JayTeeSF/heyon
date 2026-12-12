@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The product toolchain's runtime object identity (tools/hey_toolchain_core.hey tc_runtime_object_identity) hashes
+# The product toolchain's runtime object identity (tools/jyt_toolchain_core.jyt tc_runtime_object_identity) hashes
 # the C compiler's BYTES: two same-size, same-mtime compilers must get two cached runtime objects. Formerly
 # exercised through bin/heyc stage0-build and runtime/heyc.c (stage 0 deleted); now through build/hey-toolchain
 # link-ll of the product's LLVM IR. RED: the second compiler reusing the first compiler's object (count 1, not 2).
@@ -15,7 +15,7 @@ WRAPPER="$OUT/cc-wrapper"
 rm -rf "$OUT"
 mkdir -p "$CACHE"
 
-grep -F "'compiler_sha256=' + compiler_sha" tools/hey_toolchain_core.hey >/dev/null \
+grep -F "'compiler_sha256=' + compiler_sha" tools/jyt_toolchain_core.jyt >/dev/null \
   || { echo 'runtime object identity no longer names the compiler sha256' >&2; exit 1; }
 ./bin/hey build --keep-ir examples/hello.hey -o "$OUT/hello-ir" >/dev/null
 test -f "$OUT/hello-ir.ll"

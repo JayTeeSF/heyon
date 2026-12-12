@@ -85,13 +85,13 @@ while IFS= read -r row <&3; do
   fi
 
   # 2/3. The Hey-owned emitter, fail-closed, no self-host build involved.
-  if ! ./build/hey tools/hey_selfc_pipeline.hey \
+  if ! ./build/hey tools/jyt_selfc_pipeline.jyt \
        emit-hir "$src" "$w/a.hir" >"$w/hir.out" 2>"$w/hir.err"; then
     report "HIRBLOCKED      $family/$fixture -- $(head -1 "$w/hir.err")"
     fail_count=$((fail_count + 1))
     continue
   fi
-  if ! ./build/hey tools/hey_selfc_pipeline.hey \
+  if ! ./build/hey tools/jyt_selfc_pipeline.jyt \
        lower-mir "$w/a.hir" "$w/a.mir" >"$w/mir.out" 2>"$w/mir.err"; then
     report "MIRBLOCKED      $family/$fixture -- $(head -1 "$w/mir.err")"
     fail_count=$((fail_count + 1))
@@ -99,7 +99,7 @@ while IFS= read -r row <&3; do
   fi
 
   set +e
-  ./build/hey tools/hey_selfc_pipeline.hey \
+  ./build/hey tools/jyt_selfc_pipeline.jyt \
     emit-llvm "$w/a.mir" "$w/a.ll" >"$w/ll.out" 2>"$w/ll.err"
   status=$?
   set -e

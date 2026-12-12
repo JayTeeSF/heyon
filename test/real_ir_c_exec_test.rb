@@ -4,7 +4,7 @@ require 'open3'
 require 'digest'
 require 'fileutils'
 # The pipeline under test is the native product: C_PIPELINE, else PIPELINE, else build/hey-selfc-pipeline-product.
-# Without it the test stops naming the missing executable; it never interprets tools/hey_selfc_pipeline.hey.
+# Without it the test stops naming the missing executable; it never interprets tools/jyt_selfc_pipeline.jyt.
 ENV['PIPELINE'] = ENV['C_PIPELINE'] if ENV.key?('C_PIPELINE')
 require_relative 'support/native_hey_driver'
 require_relative 'support/real_ir_graph_fixture'
@@ -1030,8 +1030,8 @@ record_case.call('cat5_unverified_mir_gate_and_zero_bridge_seed_build', 'cat5_se
   bad_c_path   = File.join(OUT, 'tampered_unverified.c')
   File.write(bad_mir_path, JSON.generate(bad_mir))
   _, err_bad, st_bad = run_pipeline_cli('emit-c', bad_mir_path, bad_c_path)
-  need(!st_bad.success?, 'HeyMirC / emit-c must reject tampered unverified MIR')
-  need(!File.exist?(bad_c_path), 'emit-c must not write output file when HeyMirVerify fails')
+  need(!st_bad.success?, 'JytMirC / emit-c must reject tampered unverified MIR')
+  need(!File.exist?(bad_c_path), 'emit-c must not write output file when JytMirVerify fails')
 
   # 5B: End-to-end tools/update_seed.rb --lower + tools/build_from_seed.sh without hey_compiler_nodes_bundle.c
   seed_fixture = File.join(OUT, 'seed_micro_app.hey')

@@ -16,14 +16,14 @@ git -C "$REPO" commit -qm base
 
 # Case-only canonical replacements on a case-insensitive checkout: the temporary hop is required on macOS.
 mv "$REPO/stdlib/collections.hey" "$REPO/stdlib/.collections.case-hop"
-mv "$REPO/stdlib/.collections.case-hop" "$REPO/stdlib/Collections.hey"
+mv "$REPO/stdlib/.collections.case-hop" "$REPO/stdlib/Collections.jyt"
 mv "$REPO/stdlib/version.hey" "$REPO/stdlib/.version.case-hop"
-mv "$REPO/stdlib/.version.case-hop" "$REPO/stdlib/Version.hey"
-printf '%s\n' new-collections > "$REPO/stdlib/Collections.hey"
-printf '%s\n' new-version > "$REPO/stdlib/Version.hey"
+mv "$REPO/stdlib/.version.case-hop" "$REPO/stdlib/Version.jyt"
+printf '%s\n' new-collections > "$REPO/stdlib/Collections.jyt"
+printf '%s\n' new-version > "$REPO/stdlib/Version.jyt"
 
 git -C "$REPO" add -A
-if git -C "$REPO" ls-files | grep -Fqx 'stdlib/Collections.hey'; then
+if git -C "$REPO" ls-files | grep -Fqx 'stdlib/Collections.jyt'; then
   echo 'regression setup did not reproduce the core.ignorecase staging failure' >&2
   exit 1
 fi
@@ -31,8 +31,8 @@ fi
 "$ROOT/libexec/hey-normalize-canonical-module-index" "$REPO" >/dev/null
 paths="$TMP/paths.txt"
 git -C "$REPO" ls-files | LC_ALL=C sort > "$paths"
-grep -Fqx 'stdlib/Collections.hey' "$paths"
-grep -Fqx 'stdlib/Version.hey' "$paths"
+grep -Fqx 'stdlib/Collections.jyt' "$paths"
+grep -Fqx 'stdlib/Version.jyt' "$paths"
 ! grep -Fqx 'stdlib/collections.hey' "$paths"
 ! grep -Fqx 'stdlib/version.hey' "$paths"
 git -C "$REPO" commit -qm canonical-case

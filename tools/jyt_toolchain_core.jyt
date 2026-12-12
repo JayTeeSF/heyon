@@ -1,0 +1,2252 @@
+# The native toolchain owner: compiler selection, the target profile, the current link inputs and the link of
+# Hey-emitted LLVM text with the runtime. It speaks the argv protocol the self-hosted driver, the build cache,
+# and the SDK use, so no caller changes its arguments:
+#
+#   hey-toolchain toolchain --compiler-path
+#   hey-toolchain toolchain --target-profile --compiler CLANG [--target TRIPLE] [--flag ARG]...
+#   hey-toolchain toolchain --link-inputs
+#   hey-toolchain toolchain --target-table
+#   hey-toolchain toolchain | doctor
+#   hey-toolchain link-ll <file.ll> [--object <file.o>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind KIND] -o <app>
+#   hey-toolchain --version
+#
+# The program is built directly by the self-hosted LLVM pipeline from the bootstrap seed, so a fresh
+# checkout links native programs directly from the C seed. Two entries choose the runtime flavour the
+# runtime object is compiled with: tools/jyt_toolchain.jyt (release) and tools/jyt_toolchain_test.jyt (the gates'
+# build, whose runtime carries the falsification hooks, HEY_RUNTIME_TEST_HOOKS).
+
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn tc_accessible_file?(path)
+  if path == ''
+    return false
+  end
+  return Files.file?(path)
+end
+
+private fn tc_readable?(path)
+  if path == ''
+    return false
+  end
+  return Files.exists?(path)
+end
+
+# The executable a command name selects: a name with a slash is itself, otherwise the first executable on PATH.
+private fn tc_executable_path(command)
+  if command == '' or Text.contains?(command, '/')
+    return command
+  end
+  let path = Env.default('PATH', '')
+  if path == ''
+    return command
+  end
+  for directory in Text.split(path, ':')
+    let dir = directory
+    if dir == ''
+      set dir = '.'
+    end
+    let candidate = Files.join(dir, command)
+    let info = Files.metadata(candidate)
+    if Files.file?(candidate) and info.executable == true
+      return candidate
+    end
+  end
+  return command
+end
+
+private fn tc_real_path(path)
+  let info = Files.metadata(path)
+  if type(info) == 'object' and has?(info, 'real_path') and type(info.real_path) == 'string' and info.real_path != ''
+    return info.real_path
+  end
+  return path
+end
+
+private fn tc_self()
+  return Env.executable_path()
+end
+
+private fn tc_layout?(root)
+  if root == ''
+    return false
+  end
+  return Files.exists?(Files.join(root, 'libexec/hey')) and Files.exists?(Files.join(root, 'stdlib'))
+end
+
+private fn tc_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+# The distribution root beside this executable: <root>/libexec/hey/<tool> or <root>/<dir>/<tool>. HEY_ROOT is
+# used only when it has a distribution layout and the adjacent directory does not.
+private fn tc_distribution_root()
+  let dir = Files.dirname(tc_self())
+  let parent = Files.dirname(dir)
+  let adjacent = parent
+  if Files.basename(dir) == 'hey' and Files.basename(parent) == 'libexec'
+    set adjacent = Files.dirname(parent)
+  end
+  if tc_layout?(adjacent)
+    return adjacent
+  end
+  let explicit_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  if tc_layout?(explicit_root)
+    return explicit_root
+  end
+  return adjacent
+end
+
+private fn tc_bundled_tool(name)
+  let path = Files.join(Files.join(tc_distribution_root(), 'libexec/hey/toolchain/bin'), name)
+  if tc_accessible_file?(path)
+    return path
+  end
+  return ''
+end
+
+private fn tc_bundled_dir(relative)
+  let path = Files.join(tc_distribution_root(), relative)
+  if tc_readable?(path)
+    return path
+  end
+  return ''
+end
+
+private fn tc_bundled_resource_dir()
+  return tc_bundled_dir('libexec/hey/toolchain/lib/clang')
+end
+
+private fn tc_bundled_sysroot()
+  return tc_bundled_dir('libexec/hey/sysroot')
+end
+
+private fn tc_bundled_native_dir()
+  return tc_bundled_dir('lib/hey/native')
+end
+
+private fn tc_bundled_runtime_object()
+  let explicit = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  if len(explicit) > 0 and tc_accessible_file?(explicit)
+    return explicit
+  end
+  let path = Files.join(tc_distribution_root(), 'lib/hey/runtime/hey_runtime.o')
+  if tc_accessible_file?(path)
+    return path
+  end
+  return ''
+end
+
+# The directory holding this executable, through symlinks: the runtime sources are found from here
+# (or an explicit override), never from the current directory.
+private fn tc_self_bin_dir()
+  return Files.dirname(tc_real_path(tc_executable_path(tc_self())))
+end
+
+private fn tc_runtime_dir()
+  let runtime_dir = Files.join(Files.dirname(tc_self_bin_dir()), 'runtime')
+  if tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(runtime_dir, 'hey_runtime.h'))
+    return runtime_dir
+  end
+  let env_root = tc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT', 'HEY_HOME'])
+  if len(env_root) > 0
+    let env_rt = Files.join(env_root, 'runtime')
+    if tc_accessible_file?(Files.join(env_rt, 'hey_runtime_bundle.c')) and tc_accessible_file?(Files.join(env_rt, 'hey_runtime.h'))
+      return env_rt
+    end
+  end
+  return ''
+end
+
+# HEY_LLVM_CC, then CLANG, then the SDK's bundled clang, then clang on PATH.
+private fn tc_select_compiler()
+  let configured = Env.default('HEY_LLVM_CC', '')
+  if configured == ''
+    set configured = Env.default('CLANG', '')
+  end
+  if configured != ''
+    return {path: configured, bundled: false, source: 'environment'}
+  end
+  let bundled = tc_bundled_tool('clang')
+  if bundled != ''
+    return {path: bundled, bundled: true, source: 'sdk-bundled'}
+  end
+  return {path: 'clang', bundled: false, source: 'path'}
+end
+
+# The linker the configured compiler's program locator names; on Darwin a bundled clang uses the bundled ld64.lld.
+private fn tc_native_linker(compiler)
+  if Env.os() == 'Darwin' and compiler.bundled
+    return tc_bundled_tool('ld64.lld')
+  end
+  let option = '--print-prog-name=ld'
+  if Env.os() != 'Darwin' and compiler.bundled
+    set option = '--print-prog-name=ld.lld'
+  end
+  let located = Process.run_argv([compiler.path, option])
+  if !located.ok
+    return ''
+  end
+  let text = located.stdout
+  if len(text) < 2 or Text.slice(text, len(text) - 1, 1) != "\n"
+    return ''
+  end
+  return tc_executable_path(Text.slice(text, 0, len(text) - 1))
+end
+
+private fn tc_openssl_prefix()
+  let configured = tc_env_first(['JAYOTEE_OPENSSL_PREFIX', 'JYT_OPENSSL_PREFIX', 'HEY_OPENSSL_PREFIX'])
+  if configured == 'none'
+    return ''
+  end
+  if configured != ''
+    return configured
+  end
+  for candidate in ['/opt/homebrew/opt/openssl@3', '/usr/local/opt/openssl@3', '/opt/local']
+    if Files.exists?(candidate + '/include/openssl/ssl.h')
+      return candidate
+    end
+  end
+  return ''
+end
+
+# The OpenSSL libraries are recorded in the app only when the linked code calls into them.
+private fn tc_unused_libraries_dropped()
+  if Env.os() == 'Darwin'
+    return '-Wl,-dead_strip_dylibs'
+  end
+  return '-Wl,--as-needed'
+end
+
+private fn tc_tls_link_args()
+  if Env.os() == 'Darwin'
+    let prefix = tc_openssl_prefix()
+    if prefix != ''
+      return ['-L' + prefix + '/lib', '-Wl,-rpath,' + prefix + '/lib', tc_unused_libraries_dropped(), '-lssl', '-lcrypto', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation']
+    end
+    return [tc_unused_libraries_dropped(), '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation']
+  end
+  return []
+end
+
+private fn tc_tls_compile_args()
+  if Env.os() == 'Darwin'
+    let prefix = tc_openssl_prefix()
+    if prefix != ''
+      return ['-I' + prefix + '/include']
+    end
+    return []
+  end
+  return []
+end
+
+private fn tc_native_link_args()
+  if Env.os() == 'Linux'
+    return ['-ldl', '-lm']
+  end
+  return []
+end
+
+# Every link dead-strips: runtime objects are compiled one section per function.
+private fn tc_dead_strip()
+  if Env.os() == 'Darwin'
+    return '-Wl,-dead_strip'
+  end
+  return '-Wl,--gc-sections'
+end
+
+private fn tc_digits_prefix(text)
+  let value = 0
+  let index = 0
+  let seen = false
+  while index < len(text)
+    let digit = Text.find('0123456789', Text.slice(text, index, 1))
+    if digit < 0
+      if seen
+        return value
+      end
+      return -1
+    end
+    set value = value * 10 + digit
+    set seen = true
+    set index = index + 1
+  end
+  if seen
+    return value
+  end
+  return -1
+end
+
+# LLVM 14 and older read Hey's opaque-pointer IR only with `-mllvm -opaque-pointers`; an unreadable version means
+# modern mode.
+private fn tc_needs_legacy_pointers?(clang)
+  let reported = Process.run_argv([clang, '--version'])
+  let text = reported.stdout
+  let at = Text.find(text, 'clang version ')
+  if at < 0
+    return false
+  end
+  let major = tc_digits_prefix(Text.slice(text, at + 14, len(text) - at - 14))
+  return major > 0 and major <= 14
+end
+
+# Prints a child's captured output the way an inherited stdio would have shown it.
+private fn tc_relay(outcome)
+  if type(outcome.stdout) == 'string' and outcome.stdout != ''
+    print outcome.stdout
+  end
+  if type(outcome.stderr) == 'string' and outcome.stderr != ''
+    let shown = Text.chomp(outcome.stderr)
+    warn shown
+  end
+  return outcome
+end
+
+private fn tc_exit_status(outcome)
+  if outcome.ok
+    return 0
+  end
+  if type(outcome.exit) == 'integer' and outcome.exit > 0
+    return outcome.exit
+  end
+  return 1
+end
+
+# The runtime translation unit, built or preprocessed with the one argument list (its include closure is owned by
+# the compiler that builds it).
+private fn tc_runtime_unit_args(cc, runtime_dir, flavour, output, dependencies)
+  let args = [cc, '-O3', '-DNDEBUG', '-Wno-misleading-indentation']
+  if flavour == 'test-'
+    set args = push(args, '-DHEY_RUNTIME_TEST_HOOKS=1')
+  end
+  set args = [...args, '-DHEY_VERSION="' + Version.current() + '"', '-std=c11', '-pthread', '-ffunction-sections', '-fdata-sections', '-I' + runtime_dir, ...tc_tls_compile_args()]
+  if dependencies != ''
+    set args = [...args, '-E', '-dD', '-Werror=date-time', '-MD', '-MF', dependencies, '-MT', 'hey_runtime']
+  else
+    set args = push(args, '-c')
+  end
+  return [...args, Files.join(runtime_dir, 'hey_runtime_bundle.c'), '-o', output]
+end
+
+private fn tc_file_sha(path)
+  let hashed = Crypto.sha256_file(path)
+  if !hashed.ok
+    return ''
+  end
+  return hashed.value
+end
+
+# The words of a Make dependency rule after its fixed `hey_runtime:` target: backslash-newline continues, a
+# backslash escapes the next byte, `$$` is a dollar and whitespace separates.
+private fn tc_dependency_words(text)
+  let words = []
+  let word = ''
+  let index = 12
+  while index < len(text)
+    let byte = Text.slice(text, index, 1)
+    if byte == '\\' and index + 1 < len(text)
+      let next = Text.slice(text, index + 1, 1)
+      if next == "\n"
+        set index = index + 2
+      elsif next == "\r" and index + 2 < len(text) and Text.slice(text, index + 2, 1) == "\n"
+        set index = index + 3
+      else
+        set word = word + next
+        set index = index + 2
+      end
+    elsif byte == '$' and index + 1 < len(text) and Text.slice(text, index + 1, 1) == '$'
+      set word = word + '$'
+      set index = index + 2
+    elsif byte == ' ' or byte == "\n" or byte == "\t" or byte == "\r"
+      if word != ''
+        set words = push(words, word)
+        set word = ''
+      end
+      set index = index + 1
+    else
+      set word = word + byte
+      set index = index + 1
+    end
+  end
+  if word != ''
+    set words = push(words, word)
+  end
+  return words
+end
+
+private fn tc_probe_runtime_deps_twice(cc, runtime_dir, flavour, macros, dependencies)
+  let first_macros = ''
+  let first_dependencies = ''
+  let probe = 0
+  let okay = true
+  while okay and probe < 2
+    let ran = Process.run_argv(tc_runtime_unit_args(cc, runtime_dir, flavour, macros, dependencies))
+    if !ran.ok
+      let _shown = tc_relay(ran)
+      set okay = false
+    else
+      let macro_sha = tc_file_sha(macros)
+      let dependencies_sha = tc_file_sha(dependencies)
+      if macro_sha == '' or dependencies_sha == ''
+        set okay = false
+      elsif probe == 0
+        set first_macros = macro_sha
+        set first_dependencies = dependencies_sha
+      elsif macro_sha != first_macros or dependencies_sha != first_dependencies
+        warn 'hey-toolchain: compiler construction changed between equal probes; cache reuse refused'
+        set okay = false
+      end
+    end
+    set probe = probe + 1
+  end
+  return {ok: okay, macros: first_macros}
+end
+
+# The runtime's construction closure as the configured compiler reports it: two equal probes of every predefined
+# macro and every included file. An unstable construction cannot attest a reusable runtime object.
+private fn tc_runtime_dependency_identity(cc, runtime_dir, flavour)
+  let temporary = Env.default('TMPDIR', '')
+  if temporary == ''
+    set temporary = '/tmp'
+  end
+  let made = Files.temp_dir(temporary, 'hey-runtime-construction')
+  if !made.ok
+    return ''
+  end
+  let directory = made.value
+  let dependencies = Files.join(directory, 'dependencies')
+  let macros = Files.join(directory, 'macros')
+  let probed = tc_probe_runtime_deps_twice(cc, runtime_dir, flavour, macros, dependencies)
+  let text = ''
+  if probed.ok
+    set text = Files.read_text(dependencies)
+  end
+  let _removed = Files.remove_tree(directory)
+  if !probed.ok or len(text) < 12 or !Text.starts_with?(text, 'hey_runtime:')
+    return ''
+  end
+  let words = tc_dependency_words(text)
+  if len(words) == 0
+    return ''
+  end
+  let identity = 'hey-runtime-dependencies-v3' + "\n" + 'macros=' + probed.macros + "\n"
+  for word in words
+    let digest = tc_file_sha(word)
+    if digest == ''
+      return ''
+    end
+    set identity = identity + word + "\t" + digest + "\n"
+  end
+  return Crypto.sha256_text(identity)
+end
+
+private fn tc_runtime_object_identity(cc, runtime_dir, flavour)
+  let dependencies = tc_runtime_dependency_identity(cc, runtime_dir, flavour)
+  let compiler = tc_executable_path(cc)
+  let compiler_sha = tc_file_sha(compiler)
+  if dependencies == '' or compiler_sha == ''
+    warn 'hey-toolchain: cannot establish current runtime compiler/input closure'
+    return ''
+  end
+  # Version, flags and hook flavour are shared by the one argument owner; included bytes come from the compiler.
+  let identity = 'runtime-object-v8' + "\n" + 'version=' + Version.current() + "\n" + 'flavour=' + flavour + "\n" + 'compiler=' + compiler + "\n" + 'compiler_sha256=' + compiler_sha + "\n" + 'inputs=' + dependencies + "\n"
+  return Crypto.sha256_text(identity)
+end
+
+# HEY_RUNTIME_OBJECT_CACHE_DIR, else runtime-objects under the user's Hey cache; '' when there is no home.
+private fn tc_runtime_object_cache_dir()
+  let explicit_dir = tc_env_first(['JAYOTEE_RUNTIME_OBJECT_CACHE_DIR', 'JYT_RUNTIME_OBJECT_CACHE_DIR', 'HEY_RUNTIME_OBJECT_CACHE_DIR'])
+  if explicit_dir != ''
+    return explicit_dir
+  end
+  let cache_home = tc_env_first(['JAYOTEE_CACHE_HOME', 'JYT_CACHE_HOME', 'JAYOTEE_CACHE_DIR', 'JYT_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'])
+  if cache_home != ''
+    return Files.join(cache_home, 'runtime-objects')
+  end
+  let home = Env.default('HOME', '')
+  if home == ''
+    return ''
+  end
+  if Env.os() == 'Darwin'
+    return home + '/Library/Caches/Hey/runtime-objects'
+  end
+  let xdg = Env.default('XDG_CACHE_HOME', '')
+  if xdg != ''
+    return xdg + '/hey/runtime-objects'
+  end
+  return home + '/.cache/hey/runtime-objects'
+end
+
+private fn tc_compile_runtime_attempts(cc, runtime_dir, flavour, out_dir, runtime_obj, cache_enabled)
+  let attempt = 1
+  let published = false
+  while !published and attempt <= 3
+    let stage = Files.temp_dir(out_dir, '.hey_runtime-build')
+    if !stage.ok
+      warn 'hey-toolchain: could not reserve a temporary directory for runtime object ' + runtime_obj
+      set attempt = 4
+    else
+      let staged = Files.join(stage.value, 'hey_runtime.o')
+      let compiled = tc_relay(Process.run_argv(tc_runtime_unit_args(cc, runtime_dir, flavour, staged, '')))
+      if compiled.ok
+        let _moved = Files.move(staged, runtime_obj)
+        if tc_accessible_file?(runtime_obj) and !Files.exists?(staged)
+          set published = true
+        else
+          warn 'hey-toolchain: could not atomically publish runtime object ' + runtime_obj
+        end
+      else
+        warn 'hey-toolchain: C compiler failed while building cached runtime object ' + runtime_obj
+      end
+      let _removed = Files.remove_tree(stage.value)
+      if !published and cache_enabled and tc_accessible_file?(runtime_obj)
+        warn 'hey-toolchain: using runtime object ' + runtime_obj + ' published by another build'
+        set published = true
+      end
+      if !published and attempt < 3
+        warn 'hey-toolchain: compiling runtime object ' + runtime_obj + ' again (attempt ' + (attempt + 1) + ' of 3)'
+      end
+      set attempt = attempt + 1
+    end
+  end
+  return published
+end
+
+private fn tc_acquire_runtime_lock(lock_path, runtime_obj, cache_enabled)
+  let lock = Files.lock_exclusive(lock_path)
+  let waited = 0
+  while !lock.ok and lock.code == 'file_lock_busy' and waited < 12000
+    if cache_enabled and tc_accessible_file?(runtime_obj)
+      return lock
+    end
+    sleep 10
+    set waited = waited + 1
+    set lock = Files.lock_exclusive(lock_path)
+  end
+  return lock
+end
+
+# The runtime object every app links, compiled from the runtime sources beside this executable into a shared,
+# content-named cache. Builders that miss at once serialize on a lock; each compiles into its own directory and
+# publishes with one rename, so a reader never sees a partial object.
+private fn tc_runtime_object(cc, runtime_dir, flavour, out_path)
+  let out_dir = tc_runtime_object_cache_dir()
+  if out_dir != ''
+    let _ensured = Files.ensure_dir(out_dir)
+    if !Files.directory?(out_dir)
+      if Env.default('HEY_RUNTIME_OBJECT_CACHE_DIR', '') != ''
+        warn 'hey-toolchain: could not create runtime object cache directory ' + out_dir
+        return ''
+      end
+      # An unwritable default cache (a read-only home) costs a compile, never the build.
+      set out_dir = Files.dirname(out_path)
+    end
+  else
+    set out_dir = Files.dirname(out_path)
+  end
+  let identity = tc_runtime_object_identity(cc, runtime_dir, flavour)
+  if len(identity) < 24
+    return ''
+  end
+  let runtime_obj = Files.join(out_dir, '.hey_runtime-' + flavour + Version.current() + '-' + Text.slice(identity, 0, 24) + '.o')
+  # The gates' runtime honours HEY_NO_RUNTIME_OBJECT_CACHE (a falsification hook); the release one never does.
+  let cache_enabled = !(flavour == 'test-' and Env.default('HEY_NO_RUNTIME_OBJECT_CACHE', '') != '')
+  if cache_enabled and tc_accessible_file?(runtime_obj)
+    return runtime_obj
+  end
+  let lock = tc_acquire_runtime_lock(runtime_obj + '.lock', runtime_obj, cache_enabled)
+  if cache_enabled and tc_accessible_file?(runtime_obj)
+    if lock.ok
+      Files.close(lock.value)
+    end
+    return runtime_obj
+  end
+  if !lock.ok
+    warn 'hey-toolchain: could not acquire runtime object cache lock ' + runtime_obj + '.lock; compiling without it'
+  end
+  let published = tc_compile_runtime_attempts(cc, runtime_dir, flavour, out_dir, runtime_obj, cache_enabled)
+  if lock.ok
+    Files.close(lock.value)
+  end
+  if !published
+    return ''
+  end
+  return runtime_obj
+end
+
+private fn tc_json_string(text)
+  return Json.encode(text)
+end
+
+private fn tc_parse_target_profile_args(args)
+  let compiler = ''
+  let target = ''
+  let flags = []
+  let index = 0
+  while index < len(args)
+    let option = args[index]
+    if index + 1 >= len(args) or args[index + 1] == ''
+      if option == '--flag'
+        warn 'hey-target-profile: missing compiler flag argument'
+        return {ok: false}
+      end
+      warn 'hey-target-profile: missing option value'
+      return {ok: false}
+    end
+    let value = args[index + 1]
+    if option == '--flag'
+      set flags = push(flags, value)
+    elsif option == '--compiler'
+      if compiler != ''
+        warn 'hey-target-profile: duplicate option'
+        return {ok: false}
+      end
+      set compiler = value
+    elsif option == '--target'
+      if target != ''
+        warn 'hey-target-profile: duplicate option'
+        return {ok: false}
+      end
+      set target = value
+    else
+      warn 'hey-target-profile: usage: hey-target-profile --compiler CLANG [--target TRIPLE] [--flag ARG]...'
+      return {ok: false}
+    end
+    set index = index + 2
+  end
+  if compiler == ''
+    if target != '' and len(flags) == 0
+      set compiler = 'builtin'
+    else
+      warn 'hey-target-profile: --compiler is required'
+      return {ok: false}
+    end
+  end
+  return {ok: true, compiler: compiler, target: target, flags: flags}
+end
+
+# --target-profile: the configured compiler's own target triple and data layout for one empty translation unit.
+private fn tc_target_profile(args)
+  let parsed = tc_parse_target_profile_args(args)
+  if !parsed.ok
+    return 2
+  end
+  let profile = {ok: false, error: 'uninitialized'}
+  if parsed.compiler == 'builtin'
+    if len(parsed.flags) > 0
+      warn 'hey-target-profile: --compiler builtin does not accept --flag arguments'
+      return 2
+    end
+    let eff_target = parsed.target
+    if eff_target == ''
+      set eff_target = tc_host_target_name()
+    end
+    let resolved = tc_resolve_cross_target(eff_target)
+    if !resolved.ok
+      warn 'hey-target-profile: ' + resolved.error
+      return 2
+    end
+    set profile = {ok: true, family: resolved.target.family, triple: resolved.target.triple, data_layout: resolved.target.data_layout, error: ''}
+  else
+    let probe_target = parsed.target
+    if probe_target != ''
+      let named = tc_named_cross_target(probe_target)
+      if named != nil
+        set probe_target = named.triple
+      end
+    end
+    set profile = tc_probe_target_profile(parsed.compiler, probe_target, parsed.flags)
+  end
+  if !profile.ok
+    if has?(profile, 'detail') and profile.detail != ''
+      warn profile.detail
+    end
+    warn 'hey-target-profile: ' + profile.error
+    return 2
+  end
+  let written = Io.write_all(stdout(), tc_profile_json(profile) + "\n")
+  if !Result.ok?(written)
+    warn 'hey-target-profile: could not write the profile: ' + Result.message(written)
+    return 2
+  end
+  return 0
+end
+
+private fn tc_profile_json(profile)
+  return '{"family":' + tc_json_string(profile.family) + ',"triple":' + tc_json_string(profile.triple) + ',"data_layout":' + tc_json_string(profile.data_layout) + '}'
+end
+
+# The size in bits a data layout declares for a pointer of the default address space: the size field of its
+# `p:<size>:...` (or `p0:<size>:...`) specification, or '64', LLVM's default, when the layout states none.
+# Other address spaces (`p270:32:32` in a Windows x86_64 layout) say nothing about the default one.
+private fn tc_layout_pointer_bits(layout)
+  let bits = '64'
+  for specification in Text.split(layout, '-')
+    if Text.starts_with?(specification, 'p')
+      let fields = Text.split(Text.slice(specification, 1, len(specification) - 1), ':')
+      if len(fields) >= 2 and (fields[0] == '' or fields[0] == '0')
+        set bits = fields[1]
+      end
+    end
+  end
+  return bits
+end
+
+# Whether value's bytes are well-formed UTF-8 (no stray continuation byte, no truncated or overlong sequence, no
+# surrogate, nothing past U+10FFFF). A profile field that is not text is malformed compiler output, not a target.
+private fn tc_valid_utf8?(value)
+  let i = 0
+  let n = len(value)
+  while i < n
+    let b = Text.byte_at(value, i)
+    let need = 0
+    let low = 128
+    let high = 191
+    if b < 128
+      set need = 0
+    elsif b >= 194 and b <= 223
+      set need = 1
+    elsif b >= 224 and b <= 239
+      set need = 2
+      if b == 224
+        set low = 160
+      elsif b == 237
+        set high = 159
+      end
+    elsif b >= 240 and b <= 244
+      set need = 3
+      if b == 240
+        set low = 144
+      elsif b == 244
+        set high = 143
+      end
+    else
+      return false
+    end
+    if i + need >= n and need > 0
+      return false
+    end
+    let k = 1
+    while k <= need
+      let c = Text.byte_at(value, i + k)
+      if k == 1
+        if c < low or c > high
+          return false
+        end
+      elsif c < 128 or c > 191
+        return false
+      end
+      set k = k + 1
+    end
+    set i = i + need + 1
+  end
+  return true
+end
+
+private fn tc_extract_llvm_headers(llvm)
+  let triples = 0
+  let layouts = 0
+  let triple = ''
+  let layout = ''
+  for line in Text.split(llvm, "\n")
+    for header in ['target triple = "', 'target datalayout = "']
+      if Text.starts_with?(line, header) and len(line) > len(header) + 1 and Text.ends_with?(line, '"')
+        let value = Text.slice(line, len(header), len(line) - len(header) - 1)
+        if !Text.contains?(value, '"') and !Text.contains?(value, "\r")
+          if header == 'target triple = "'
+            set triples = triples + 1
+            set triple = value
+          else
+            set layouts = layouts + 1
+            set layout = value
+          end
+        end
+      end
+    end
+  end
+  return {triples: triples, layouts: layouts, triple: triple, layout: layout}
+end
+
+private fn tc_classify_probed_abi(hdr)
+  if hdr.triples != 1 or hdr.layouts != 1
+    return {ok: false, error: 'configured compiler did not provide one target triple and layout'}
+  end
+  if !tc_valid_utf8?(hdr.triple) or !tc_valid_utf8?(hdr.layout)
+    return {ok: false, error: 'configured compiler wrote a target triple or layout that is not UTF-8'}
+  end
+  if !Text.starts_with?(hdr.layout, 'e-')
+    return {ok: false, error: 'only little-endian target layouts are supported'}
+  end
+  if tc_layout_pointer_bits(hdr.layout) != '64'
+    return {ok: false, error: 'unsupported target ABI: the layout declares ' + tc_layout_pointer_bits(hdr.layout) + '-bit pointers'}
+  end
+  if Text.ends_with?(hdr.triple, 'gnux32') or Text.ends_with?(hdr.triple, '_ilp32')
+    return {ok: false, error: 'unsupported target ABI: a 32-bit pointer environment of a 64-bit architecture'}
+  end
+  if (Text.starts_with?(hdr.triple, 'aarch64-') or Text.starts_with?(hdr.triple, 'arm64-')) and !Text.contains?(hdr.triple, 'windows') and !Text.contains?(hdr.triple, 'mingw')
+    return {ok: true, family: 'aarch64', triple: hdr.triple, data_layout: hdr.layout, error: ''}
+  end
+  if Text.starts_with?(hdr.triple, 'x86_64-')
+    let fam = 'sysv-x86_64'
+    if Text.contains?(hdr.triple, 'windows') or Text.contains?(hdr.triple, 'mingw')
+      set fam = 'windows-x86_64'
+    end
+    return {ok: true, family: fam, triple: hdr.triple, data_layout: hdr.layout, error: ''}
+  end
+  return {ok: false, error: 'unsupported target ABI'}
+end
+
+# The configured compiler's own triple and data layout for one empty translation unit: the one profile probe.
+private fn tc_probe_target_profile(compiler, target, flags)
+  let temporary = Env.default('TMPDIR', '')
+  if temporary == ''
+    set temporary = '/tmp'
+  end
+  let made = Files.temp_dir(temporary, 'hey-target-profile')
+  if !made.ok
+    return {ok: false, error: 'cannot create compiler probe input'}
+  end
+  let input = Files.join(made.value, 'probe.c')
+  let _written = Files.write_text(input, 'int hey_target_profile(void) { return 0; }')
+  let command = [compiler]
+  if target != ''
+    set command = push(push(command, '-target'), target)
+  end
+  set command = [...command, ...flags, '-S', '-emit-llvm', '-x', 'c', '-o', '-', input]
+  let probed = Process.run_argv(command)
+  let _removed = Files.remove_tree(made.value)
+  if !probed.ok
+    let detail = ''
+    if type(probed.stderr) == 'string' and probed.stderr != ''
+      set detail = Text.chomp(probed.stderr)
+    end
+    return {ok: false, detail: detail, error: 'configured Clang probe failed'}
+  end
+  return tc_classify_probed_abi(tc_extract_llvm_headers(probed.stdout))
+end
+
+# The committed target table: one row per named ELF cross target. The triple is the LLVM target a profile is
+# constructed for (the API level is the floor, so the objects run on every later one); llvm_triple is the
+# constructor's normalized spelling; the ELF facts are what a linker keys on, checked in every archive member.
+private fn tc_target_table()
+  return [
+    {name: 'android-arm64-v8a', triple: 'aarch64-linux-android21', llvm_triple: 'aarch64-unknown-linux-android21', family: 'aarch64', object_format: 'elf', elf_class: 64, elf_data: 'little', elf_machine: 183},
+    {name: 'android-x86_64', triple: 'x86_64-linux-android21', llvm_triple: 'x86_64-unknown-linux-android21', family: 'sysv-x86_64', object_format: 'elf', elf_class: 64, elf_data: 'little', elf_machine: 62},
+    {name: 'linux-x64', triple: 'x86_64-unknown-linux-gnu', llvm_triple: 'x86_64-unknown-linux-gnu', family: 'sysv-x86_64', object_format: 'elf', elf_class: 64, elf_data: 'little', elf_machine: 62},
+    {name: 'linux-arm64', triple: 'aarch64-unknown-linux-gnu', llvm_triple: 'aarch64-unknown-linux-gnu', family: 'aarch64', object_format: 'elf', elf_class: 64, elf_data: 'little', elf_machine: 183},
+    {name: 'linux-musl-x64', triple: 'x86_64-unknown-linux-musl', llvm_triple: 'x86_64-unknown-linux-musl', family: 'sysv-x86_64', object_format: 'elf', elf_class: 64, elf_data: 'little', elf_machine: 62}
+  ]
+end
+
+private fn tc_host_target_name()
+  let os_name = Env.os()
+  let arch_name = Env.arch()
+  let is_arm = arch_name == 'arm64' or arch_name == 'aarch64'
+  if os_name == 'Darwin'
+    if is_arm
+      return 'darwin-arm64'
+    end
+    return 'darwin-x64'
+  end
+  if os_name == 'Windows'
+    return 'windows-x64'
+  end
+  if is_arm
+    return 'linux-arm64'
+  end
+  return 'linux-x64'
+end
+
+private fn tc_catalog_row(name, aliases, triple, family, fmt, libc, long_bits, str_abi, exe_sfx, obj_sfx, lld, gc, zig_t, dl)
+  return {
+    name: name, aliases: aliases, triple: triple, family: family, object_format: fmt,
+    libc: libc, c_long_bits: long_bits, heystr_c_abi: str_abi, exe_suffix: exe_sfx,
+    obj_suffix: obj_sfx, linker_flavor: lld, gc_flag: gc, zig_target: zig_t, data_layout: dl
+  }
+end
+
+# Built-in self-contained cross-target catalog covering Mach-O, ELF (glibc/musl/bionic), and COFF (Win64).
+private fn tc_cross_target_catalog()
+  let dl_darwin_arm = 'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32'
+  let dl_darwin_x64 = 'e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128'
+  let dl_elf_x64 = 'e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128'
+  let dl_elf_arm = 'e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32'
+  let dl_win_x64 = 'e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128'
+  return [
+    tc_catalog_row('darwin-arm64', ['darwin-arm64', 'macos-arm64', 'apple-darwin-arm64'], 'arm64-apple-macosx13.0.0', 'aarch64', 'mach-o', 'apple-system', 64, 'aarch64-reg2', '', '.o', 'ld64.lld', '-Wl,-dead_strip', 'aarch64-macos.13.0', dl_darwin_arm),
+    tc_catalog_row('darwin-x64', ['darwin-x64', 'darwin-x86_64', 'macos-x64', 'macos-x86_64'], 'x86_64-apple-macosx13.0.0', 'sysv-x86_64', 'mach-o', 'apple-system', 64, 'sysv-reg2', '', '.o', 'ld64.lld', '-Wl,-dead_strip', 'x86_64-macos.13.0', dl_darwin_x64),
+    tc_catalog_row('linux-x64', ['linux-x64', 'linux-x86_64', 'linux-gnu-x64'], 'x86_64-unknown-linux-gnu', 'sysv-x86_64', 'elf', 'glibc', 64, 'sysv-reg2', '', '.o', 'ld.lld', '-Wl,--gc-sections', 'x86_64-linux-gnu', dl_elf_x64),
+    tc_catalog_row('linux-arm64', ['linux-arm64', 'linux-aarch64', 'linux-gnu-arm64'], 'aarch64-unknown-linux-gnu', 'aarch64', 'elf', 'glibc', 64, 'aarch64-reg2', '', '.o', 'ld.lld', '-Wl,--gc-sections', 'aarch64-linux-gnu', dl_elf_arm),
+    tc_catalog_row('linux-musl-x64', ['linux-musl-x64', 'linux-musl-x86_64'], 'x86_64-unknown-linux-musl', 'sysv-x86_64', 'elf', 'musl', 64, 'sysv-reg2', '', '.o', 'ld.lld', '-Wl,--gc-sections', 'x86_64-linux-musl', dl_elf_x64),
+    tc_catalog_row('windows-x64', ['windows-x64', 'windows-x86_64', 'windows-msvc-x64', 'win64'], 'x86_64-pc-windows-msvc', 'windows-x86_64', 'coff', 'msvc', 32, 'win64-sret-indirect', '.exe', '.obj', 'lld-link', '/opt:ref', 'x86_64-windows-gnu', dl_win_x64),
+    tc_catalog_row('windows-gnu-x64', ['windows-gnu-x64', 'windows-mingw-x64'], 'x86_64-w64-windows-gnu', 'windows-x86_64', 'coff', 'mingw', 32, 'win64-sret-indirect', '.exe', '.obj', 'lld-link', '/opt:ref', 'x86_64-windows-gnu', dl_win_x64),
+    tc_catalog_row('android-arm64-v8a', ['android-arm64-v8a', 'android-arm64'], 'aarch64-unknown-linux-android21', 'aarch64', 'elf', 'bionic', 64, 'aarch64-reg2', '', '.o', 'ld.lld', '-Wl,--gc-sections', 'aarch64-linux-android.21', dl_elf_arm),
+    tc_catalog_row('android-x86_64', ['android-x86_64'], 'x86_64-unknown-linux-android21', 'sysv-x86_64', 'elf', 'bionic', 64, 'sysv-reg2', '', '.o', 'ld.lld', '-Wl,--gc-sections', 'x86_64-linux-android.21', dl_elf_x64),
+    tc_catalog_row('ios-arm64', ['ios-arm64'], 'arm64-apple-ios15.0.0', 'aarch64', 'mach-o', 'apple-system', 64, 'aarch64-reg2', '', '.o', 'ld64.lld', '-Wl,-dead_strip', 'aarch64-ios', dl_darwin_arm),
+    tc_catalog_row('tvos-arm64', ['tvos-arm64'], 'arm64-apple-tvos15.0.0', 'aarch64', 'mach-o', 'apple-system', 64, 'aarch64-reg2', '', '.o', 'ld64.lld', '-Wl,-dead_strip', 'aarch64-tvos', dl_darwin_arm)
+  ]
+end
+
+private fn tc_named_cross_target(spec)
+  for row in tc_cross_target_catalog()
+    if row.name == spec
+      return delete(row, 'aliases')
+    end
+    for al in row.aliases
+      if al == spec
+        return delete(row, 'aliases')
+      end
+    end
+  end
+  return nil
+end
+
+private fn tc_resolve_aarch64_triple(spec)
+  if Text.contains?(spec, 'windows') or Text.contains?(spec, 'mingw')
+    return {ok: false, error: 'unsupported target ABI: Windows ARM64 is not supported: ' + spec}
+  end
+  if Text.contains?(spec, 'apple') or Text.contains?(spec, 'darwin') or Text.contains?(spec, 'macos')
+    return {ok: true, target: {...tc_named_cross_target('darwin-arm64'), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'android')
+    return {ok: true, target: {...tc_named_cross_target('android-arm64-v8a'), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'linux')
+    let base = tc_named_cross_target('linux-arm64')
+    let libc_kind = 'glibc'
+    let zt = 'aarch64-linux-gnu'
+    if Text.contains?(spec, 'musl')
+      set libc_kind = 'musl'
+      set zt = 'aarch64-linux-musl'
+    end
+    return {ok: true, target: {...base, triple: spec, libc: libc_kind, zig_target: zt}, error: ''}
+  end
+  return {ok: false, error: 'unsupported target ABI: ' + spec}
+end
+
+private fn tc_resolve_x86_64_triple(spec)
+  if Text.contains?(spec, 'windows') or Text.contains?(spec, 'mingw')
+    let bname = 'windows-x64'
+    if Text.contains?(spec, 'gnu') or Text.contains?(spec, 'mingw')
+      set bname = 'windows-gnu-x64'
+    end
+    return {ok: true, target: {...tc_named_cross_target(bname), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'apple') or Text.contains?(spec, 'darwin') or Text.contains?(spec, 'macos')
+    return {ok: true, target: {...tc_named_cross_target('darwin-x64'), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'android')
+    return {ok: true, target: {...tc_named_cross_target('android-x86_64'), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'musl')
+    return {ok: true, target: {...tc_named_cross_target('linux-musl-x64'), triple: spec}, error: ''}
+  end
+  if Text.contains?(spec, 'linux')
+    return {ok: true, target: {...tc_named_cross_target('linux-x64'), triple: spec}, error: ''}
+  end
+  return {ok: false, error: 'unsupported target ABI: ' + spec}
+end
+
+private fn tc_resolve_cross_target(spec)
+  if spec == ''
+    return {ok: false, error: 'target specification must be non-empty'}
+  end
+  let named = tc_named_cross_target(spec)
+  if named != nil
+    return {ok: true, target: named, error: ''}
+  end
+  for row in tc_cross_target_catalog()
+    if row.triple == spec
+      return {ok: true, target: delete(row, 'aliases'), error: ''}
+    end
+  end
+  if Text.ends_with?(spec, 'gnux32') or Text.ends_with?(spec, '_ilp32')
+    return {ok: false, error: 'unsupported target ABI: a 32-bit pointer environment of a 64-bit architecture: ' + spec}
+  end
+  if Text.starts_with?(spec, 'aarch64_be-') or Text.starts_with?(spec, 'armeb-')
+    return {ok: false, error: 'only little-endian target layouts are supported: ' + spec}
+  end
+  if Text.starts_with?(spec, 'aarch64-') or Text.starts_with?(spec, 'arm64-')
+    return tc_resolve_aarch64_triple(spec)
+  end
+  if Text.starts_with?(spec, 'x86_64-')
+    return tc_resolve_x86_64_triple(spec)
+  end
+  return {ok: false, error: 'unsupported target ABI: ' + spec}
+end
+
+# A file is its content digest; a directory is its sorted entries and each entry's digest, recursively.
+private fn tc_tree_digest(path, depth)
+  if depth >= 128
+    return ''
+  end
+  let info = Files.metadata(path)
+  if info.exists != true
+    return ''
+  end
+  if Files.file?(path)
+    let digest = tc_file_sha(path)
+    if digest == ''
+      return ''
+    end
+    return Crypto.sha256_text('file' + "\n" + path + "\n" + digest)
+  end
+  if !Files.directory?(path)
+    return ''
+  end
+  let text = 'directory' + "\n" + path + "\n"
+  for entry in Files.entries(path)
+    let child = entry
+    if !Text.starts_with?(child, '/')
+      set child = Files.join(path, entry)
+    end
+    let digest = tc_tree_digest(child, depth + 1)
+    if digest == ''
+      return ''
+    end
+    set text = text + Files.basename(child) + "\t" + digest + "\n"
+  end
+  return Crypto.sha256_text(text)
+end
+
+private fn tc_link_input(name, path, optional)
+  if path == ''
+    return {ok: optional, json: ',' + tc_json_string(name) + ':null'}
+  end
+  let head = ',' + tc_json_string(name) + ':{"path":' + tc_json_string(path)
+  if !Files.exists?(path)
+    return {ok: optional, json: head + ',"kind":"missing"}'}
+  end
+  let digest = tc_tree_digest(path, 0)
+  return {ok: digest != '', json: head + ',"sha256":' + tc_json_string(digest) + '}'}
+end
+
+# The current native selectors and runtime construction inputs, owned by the linker; cache readers re-evaluate it.
+private fn tc_link_inputs(flavour)
+  let compiler = tc_select_compiler()
+  let compiler_path = tc_executable_path(compiler.path)
+  let runtime_object = tc_bundled_runtime_object()
+  let runtime_identity = ''
+  if runtime_object == ''
+    let runtime_dir = tc_runtime_dir()
+    if runtime_dir != ''
+      set runtime_identity = tc_runtime_object_identity(compiler.path, runtime_dir, flavour)
+    end
+  end
+  let okay = runtime_object != '' or runtime_identity != ''
+  let text = '{"schema":"hey-current-link-inputs-v2","compiler_command":' + tc_json_string(compiler.path)
+  let rows = [
+    tc_link_input('compiler', compiler_path, false),
+    tc_link_input('runtime_object', runtime_object, true),
+    {ok: true, json: ',"runtime_source_identity":' + tc_json_string(runtime_identity)},
+    tc_link_input('linker', tc_native_linker(compiler), false),
+    tc_link_input('resource_directory', tc_bundled_resource_dir(), true),
+    tc_link_input('sysroot', tc_bundled_sysroot(), true),
+    tc_link_input('native_libraries', tc_bundled_native_dir(), true)
+  ]
+  if Env.os() == 'Darwin'
+    let ssl_prefix = tc_openssl_prefix()
+    if ssl_prefix != ''
+      set rows = push(rows, tc_link_input('tls_library_directory', ssl_prefix + '/lib', true))
+    else
+      set rows = push(rows, {ok: true, json: ',"tls_library_directory":null'})
+    end
+  else
+    set rows = push(rows, {ok: true, json: ',"tls_library_directory":null'})
+  end
+  for row in rows
+    set text = text + row.json
+    if !row.ok
+      set okay = false
+    end
+  end
+  if okay
+    says text + ',"complete":true}'
+    return 0
+  end
+  says text + ',"complete":false}'
+  warn 'hey-toolchain: current native link inputs are incomplete'
+  return 70
+end
+
+private fn tc_installed_targets(root)
+  let found = []
+  for name in ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'windows-x64', 'android-arm64', 'ios-arm64', 'tvos-arm64']
+    let has_rt = Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/libhey_rt.a')) or Files.file?(Files.join(root, 'lib/hey/targets/' + name + '/hey_runtime.o'))
+    let has_stubs = Files.directory?(Files.join(root, 'libexec/hey/codegen/stubs/' + name))
+    if has_rt and has_stubs
+      set found = push(found, name)
+    end
+  end
+  return found
+end
+
+private fn tc_slim_sdk_doctor(root)
+  let host = tc_host_target_name()
+  let llc_bin = Files.join(root, 'libexec/hey/codegen/bin/llc')
+  let lld_leaf = 'ld.lld'
+  if Env.os() == 'Darwin'
+    set lld_leaf = 'ld64.lld'
+  elsif Env.os() == 'Windows'
+    set lld_leaf = 'lld-link'
+  end
+  let lld_bin = Files.join(root, 'libexec/hey/codegen/bin/' + lld_leaf)
+  let rt_arc = Files.join(root, 'lib/hey/targets/' + host + '/libhey_rt.a')
+  let stubs_dir = Files.join(root, 'libexec/hey/codegen/stubs/' + host)
+  if !tc_accessible_file?(llc_bin) or !tc_accessible_file?(lld_bin) or !tc_accessible_file?(rt_arc) or !Files.directory?(stubs_dir)
+    return {handled: false, rc: 0}
+  end
+  let llc_ok = Process.run_argv([llc_bin, '--version']).ok
+  let lld_ok = Process.run_argv([lld_bin, '--version']).ok
+  let opt_bin = Files.join(root, 'libexec/hey/codegen/bin/opt')
+  let has_opt = tc_accessible_file?(opt_bin)
+  let opt_ok = true
+  if has_opt
+    set opt_ok = Process.run_argv([opt_bin, '--version']).ok
+  end
+  let installed = tc_installed_targets(root)
+  let targets_txt = Text.join(installed, ',')
+  if len(targets_txt) == 0
+    set targets_txt = 'none'
+  end
+  let ready = llc_ok and lld_ok and opt_ok
+  let sdk_kind = 'slim-hermetic-codegen'
+  let mode_loc = Files.join(root, 'INSTALL_MODE.txt')
+  if Files.file?(mode_loc)
+    let mrd = Files.read_result(mode_loc)
+    if mrd.ok and Text.trim(mrd.value) == 'runtime-only'
+      set sdk_kind = 'runtime-only'
+    end
+  end
+  says 'jayotee doctor'
+  says 'version=' + Version.current()
+  says 'host_os=' + Env.os()
+  says 'host_arch=' + Env.arch()
+  says 'host_target=' + host
+  says 'sdk_root=' + root
+  says 'sdk_kind=' + sdk_kind
+  if has_opt
+    says 'codegen_opt=' + tc_ready(opt_ok) + ' (' + opt_bin + ')'
+  end
+  says 'codegen_llc=' + tc_ready(llc_ok) + ' (' + llc_bin + ')'
+  says 'codegen_lld=' + tc_ready(lld_ok) + ' (' + lld_bin + ')'
+  says 'clang_required=false'
+  says 'installed_targets=' + targets_txt
+  says 'self_contained_sdk=' + tc_ready(ready)
+  if ready
+    says 'status=READY'
+    return {handled: true, rc: 0}
+  end
+  says 'status=INCOMPLETE'
+  return {handled: true, rc: 1}
+end
+
+private fn tc_status_label(flag, yes_text, no_text)
+  if flag
+    return yes_text
+  end
+  return no_text
+end
+
+private fn tc_clang_status(root)
+  let compiler = tc_select_compiler()
+  let probe = tc_relay(Process.run_argv([compiler.path, '--version']))
+  let clang_ok = probe.ok
+  let installed = tc_installed_targets(root)
+  says 'hey toolchain status'
+  says 'version=' + Version.current()
+  says 'host_os=' + Env.os()
+  says 'host_arch=' + Env.arch()
+  says 'sdk_root=' + root
+  says 'default_product_compiler=selfhost-llvm->hir->mir->llvm'
+  says 'bootstrap=c-seed->clang->selfhost'
+  says 'llvm_toolchain=' + tc_status_label(clang_ok, 'available', 'missing_clang')
+  says 'llvm_toolchain_source=' + tc_status_label(clang_ok, compiler.source, 'none')
+  let bundled_lld = tc_bundled_tool('ld.lld')
+  if bundled_lld == ''
+    set bundled_lld = tc_bundled_tool('ld64.lld')
+  end
+  let resources = tc_bundled_resource_dir()
+  let contained = tc_bundled_tool('clang') != '' and bundled_lld != '' and resources != ''
+  let sysroot = tc_bundled_sysroot() != ''
+  let native = tc_bundled_native_dir() != ''
+  says 'llvm_linker=' + tc_status_label(bundled_lld != '', 'sdk-bundled-lld', 'driver-default')
+  says 'llvm_resource_dir=' + tc_status_label(resources != '', 'sdk-bundled', 'driver-default')
+  says 'compiler_toolchain_contained=' + tc_ready(contained)
+  says 'target_sysroot_contained=' + tc_ready(sysroot)
+  says 'native_libraries_contained=' + tc_ready(native)
+  says 'self_contained_sdk=' + tc_ready(contained and sysroot and native)
+  says 'installed_targets=' + tc_status_label(len(installed) > 0, Text.join(installed, ','), tc_host_target_name())
+  says 'prebuilt_runtime_object=' + tc_status_label(tc_bundled_runtime_object() != '', 'available', 'source-build')
+  if clang_ok
+    says 'status=READY'
+    return 0
+  end
+  says 'status=INCOMPLETE'
+  return 1
+end
+
+private fn tc_status()
+  let root = tc_distribution_root()
+  let slim = tc_slim_sdk_doctor(root)
+  if slim.handled
+    return slim.rc
+  end
+  return tc_clang_status(root)
+end
+
+private fn tc_ready(flag)
+  if flag
+    return 'ready'
+  end
+  return 'incomplete'
+end
+
+# A relink of cached IR is a new native artifact: its receipt is the IR's product receipt, with the new bytes'
+# digest and the link inputs. A receipt that does not name this IR is refused before linking.
+private fn tc_admit_ir_receipt(ir_receipt, ll_path)
+  if !tc_accessible_file?(ir_receipt)
+    warn 'hey-toolchain: relink refused: the cached IR has no constructor receipt: ' + ir_receipt
+    return {ok: false}
+  end
+  let receipt = json(Files.read_text(ir_receipt))
+  let ll_sha = tc_file_sha(ll_path)
+  if type(receipt) != 'object' or receipt.schema != 'hey-native-build-inputs-v1' or receipt.execution_kind != 'self-contained-native' or receipt.builder != 'product' or type(receipt.product_sha256) != 'string' or len(receipt.product_sha256) != 64 or ll_sha == '' or receipt.llvm_sha256 != ll_sha
+    warn 'hey-toolchain: relink refused: ' + ir_receipt + ' is not a product constructor receipt for ' + ll_path
+    return {ok: false}
+  end
+  return {ok: true, receipt: receipt}
+end
+
+private fn tc_relink_input(role, path)
+  let digest = tc_file_sha(path)
+  if digest == ''
+    return nil
+  end
+  return {role: role, path: path, sha256: digest}
+end
+
+private fn tc_publish_relink_receipt(receipt, ir_receipt, ll_path, out_path, runtime_obj, objects)
+  let product_sha = tc_file_sha(out_path)
+  let cited_sha = tc_file_sha(ir_receipt)
+  let ll_sha = tc_file_sha(ll_path)
+  if product_sha == '' or cited_sha == '' or ll_sha == ''
+    return false
+  end
+  let inputs = [tc_relink_input('runtime_object', runtime_obj)]
+  for object in objects
+    set inputs = push(inputs, tc_relink_input('object', object))
+  end
+  for input in inputs
+    if input == nil
+      return false
+    end
+  end
+  let relink = {ir_receipt_sha256: cited_sha, ir_product_sha256: receipt.product_sha256, llvm_sha256: ll_sha, link_inputs: inputs}
+  let published = {...receipt, product_sha256: product_sha, relinked_from: relink}
+  let written = Files.write_atomic(out_path + '.build-cache.json', Json.encode_canonical(published) + "\n")
+  return written.ok
+end
+
+private fn tc_export_dynamic()
+  if Env.os() == 'Darwin'
+    return '-Wl,-export_dynamic'
+  end
+  return '-Wl,--export-dynamic'
+end
+
+# link-ll --link-kind session-entry: a compiled REPL entry as a shared library with no
+# runtime object of its own. Its runtime symbols stay undefined and are bound when the
+# session host (linked --link-kind session-host, which exports them) loads it through Native.open. Its own symbols
+# bind to its own definitions (-Bsymbolic on ELF; Mach-O binds within the image), never to the host's.
+private fn tc_link_session_entry(clang, linker, compiler, ll_path, output)
+  let command = [clang, '--ld-path=' + linker]
+  if Env.os() != 'Darwin' and compiler.bundled
+    set command = push(command, '-fuse-ld=lld')
+  end
+  if tc_needs_legacy_pointers?(clang)
+    set command = push(push(command, '-mllvm'), '-opaque-pointers')
+  end
+  set command = push(push(push(command, '-Wno-override-module'), '-O0'), ll_path)
+  if Env.os() == 'Darwin'
+    set command = push(push(push(command, '-dynamiclib'), '-Wl,-undefined,dynamic_lookup'), '-Wl,-install_name,' + output)
+  else
+    set command = push(push(push(command, '-shared'), '-fPIC'), '-Wl,-Bsymbolic')
+  end
+  let link_output = output + '.tmp-link'
+  set command = push(push(command, '-o'), link_output)
+  let linked = tc_relay(Process.run_argv(command))
+  if !linked.ok
+    let removed = Files.remove_tree(link_output)
+    warn 'hey-toolchain: session entry link failed; textual IR left at ' + ll_path
+    return tc_exit_status(linked)
+  end
+  let moved = Files.move(link_output, output)
+  if Files.exists?(link_output) or !Files.exists?(output)
+    warn 'hey-toolchain: cannot publish the session entry library: ' + output
+    let removed = Files.remove_tree(link_output)
+    return 1
+  end
+  says 'built session entry library ' + output
+  return 0
+end
+
+private fn tc_locate_optional_exec(env_var, bundled_name, fallback_name)
+  if env_var != ''
+    let explicit = Env.default(env_var, '')
+    if explicit != ''
+      let located = tc_executable_path(explicit)
+      if tc_accessible_file?(located)
+        return located
+      end
+      return explicit
+    end
+  end
+  if bundled_name != ''
+    let bundled = tc_bundled_tool(bundled_name)
+    if bundled != ''
+      return bundled
+    end
+  end
+  if fallback_name != ''
+    let found = tc_executable_path(fallback_name)
+    if Text.contains?(found, '/') and tc_accessible_file?(found)
+      return found
+    end
+  end
+  return ''
+end
+
+private fn tc_target_sysroot_dir(target_row)
+  let explicit = Env.default('HEY_TARGET_SYSROOT', '')
+  if explicit == ''
+    set explicit = Env.default('HEY_TARGET_SDK_DIR', '')
+  end
+  if explicit == '' and target_row.family == 'windows-x86_64'
+    set explicit = Env.default('HEY_WINDOWS_SDK_DIR', '')
+  end
+  if explicit != '' and tc_readable?(explicit)
+    return explicit
+  end
+  let root = tc_distribution_root()
+  for rel in ['libexec/hey/targets/' + target_row.name + '/sysroot', 'libexec/hey/targets/' + target_row.name + '/sdk', 'lib/hey/targets/' + target_row.name + '/sysroot']
+    let candidate = Files.join(root, rel)
+    if tc_readable?(candidate)
+      return candidate
+    end
+  end
+  return ''
+end
+
+private fn tc_target_runtime_object(target_row)
+  let explicit = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  if explicit != ''
+    if tc_accessible_file?(explicit)
+      return explicit
+    end
+    return ''
+  end
+  let root = tc_distribution_root()
+  let suffixes = [target_row.obj_suffix, '.o', '.obj']
+  let seen = {}
+  for sfx in suffixes
+    if !has?(seen, sfx)
+      set seen = put(seen, sfx, true)
+      for rel in ['lib/hey/targets/' + target_row.name + '/hey_runtime' + sfx, 'lib/hey/runtime/' + target_row.name + '/hey_runtime' + sfx, 'libexec/hey/targets/' + target_row.name + '/hey_runtime' + sfx]
+        let candidate = Files.join(root, rel)
+        if tc_accessible_file?(candidate)
+          return candidate
+        end
+      end
+      let sysroot_dir = tc_target_sysroot_dir(target_row)
+      if sysroot_dir != ''
+        let sdk_obj = Files.join(Files.join(sysroot_dir, 'lib'), 'hey_runtime' + sfx)
+        if tc_accessible_file?(sdk_obj)
+          return sdk_obj
+        end
+      end
+    end
+  end
+  return ''
+end
+
+private fn tc_compile_ir_to_target_obj(target_row, ll_file, obj_file)
+  let llc_bin = tc_locate_optional_exec('HEY_TARGET_LLC', 'llc', 'llc')
+  if llc_bin != ''
+    let res = tc_relay(Process.run_argv([llc_bin, '-mtriple=' + target_row.triple, '-filetype=obj', '-O2', ll_file, '-o', obj_file]))
+    return tc_exit_status(res)
+  end
+  let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+  if cc_bin == ''
+    set cc_bin = tc_locate_optional_exec('HEY_LLVM_CC', '', '')
+  end
+  if cc_bin != ''
+    let cmd = [cc_bin, '-target', target_row.triple]
+    if tc_needs_legacy_pointers?(cc_bin)
+      set cmd = push(push(cmd, '-mllvm'), '-opaque-pointers')
+    end
+    set cmd = [...cmd, '-Wno-override-module', '-O2', '-x', 'ir', '-c', ll_file, '-o', obj_file]
+    let res = tc_relay(Process.run_argv(cmd))
+    return tc_exit_status(res)
+  end
+  let zig_bin = tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig')
+  if zig_bin != ''
+    let res = tc_relay(Process.run_argv([zig_bin, 'cc', '-target', target_row.zig_target, '-Wno-override-module', '-O2', '-x', 'ir', '-c', ll_file, '-o', obj_file]))
+    return tc_exit_status(res)
+  end
+  warn 'hey-toolchain: no self-contained IR compiler (llc, clang, or zig) found for cross target ' + target_row.name + ' (' + target_row.triple + ')'
+  return 2
+end
+
+private fn tc_cross_linker_bin(target_row)
+  let explicit = Env.default('HEY_TARGET_LINKER', '')
+  if explicit != ''
+    return tc_executable_path(explicit)
+  end
+  let bundled = tc_bundled_tool(target_row.linker_flavor)
+  if bundled != ''
+    return bundled
+  end
+  let found = tc_executable_path(target_row.linker_flavor)
+  if Text.contains?(found, '/') and tc_accessible_file?(found)
+    return found
+  end
+  return ''
+end
+
+private fn tc_ensure_cross_runtime_obj(target_row, zig_bin, output)
+  let runtime_obj = tc_target_runtime_object(target_row)
+  if len(runtime_obj) > 0
+    return {ok: true, status: 0, obj: runtime_obj}
+  end
+  let rdir = tc_runtime_dir()
+  if len(rdir) > 0 and len(zig_bin) > 0
+    let made_rt = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-cross-rt')
+    if made_rt.ok
+      let staged_rt = Files.join(made_rt.value, 'hey_runtime' + target_row.obj_suffix)
+      let rt_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, '-O3', '-DNDEBUG', '-DHEY_VERSION="' + Version.current() + '"', '-std=c11', '-ffunction-sections', '-fdata-sections', '-I' + rdir, '-c', Files.join(rdir, 'hey_runtime_bundle.c'), '-o', staged_rt]
+      let rt_built = tc_relay(Process.run_argv(rt_cmd))
+      if rt_built.ok and tc_accessible_file?(staged_rt)
+        let cache_dir = tc_runtime_object_cache_dir()
+        if len(cache_dir) == 0
+          set cache_dir = Files.dirname(output)
+        end
+        let _ensured = Files.ensure_dir(cache_dir)
+        let published_rt = Files.join(cache_dir, '.hey_runtime-' + target_row.name + '-' + Version.current() + target_row.obj_suffix)
+        let _moved_rt = Files.move(staged_rt, published_rt)
+        let _cleaned_rt = Files.remove_tree(made_rt.value)
+        if tc_accessible_file?(published_rt)
+          return {ok: true, status: 0, obj: published_rt}
+        end
+      else
+        let _cleaned_rt = Files.remove_tree(made_rt.value)
+        return {ok: false, status: 1, obj: ''}
+      end
+    end
+  end
+  warn 'hey-toolchain: cross target ' + target_row.name + ' (' + target_row.triple + ') requires a target runtime object (lib/hey/targets/' + target_row.name + '/hey_runtime' + target_row.obj_suffix + ' or HEY_TARGET_RUNTIME_OBJECT); refusing unconfigured host cc'
+  return {ok: false, status: 2, obj: ''}
+end
+
+private fn tc_build_coff_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir, ir_obj, objects, runtime_obj, link_output)
+  if len(linker_bin) > 0
+    let link_cmd = [linker_bin, '/nologo', '/subsystem:console', '/opt:ref', '/out:' + link_output, ir_obj, ...objects, runtime_obj]
+    if len(sysroot_dir) > 0
+      for sub in ['lib', 'um/x64', 'ucrt/x64', 'vc/lib/x64']
+        let ldir = Files.join(sysroot_dir, sub)
+        if Files.directory?(ldir)
+          set link_cmd = push(link_cmd, '/libpath:' + ldir)
+        end
+      end
+      for wlib in ['kernel32.lib', 'ws2_32.lib', 'secur32.lib', 'bcrypt.lib', 'advapi32.lib', 'shell32.lib', 'userenv.lib', 'synchronization.lib', 'ucrt.lib', 'vcruntime.lib', 'msvcrt.lib']
+        if tc_accessible_file?(Files.join(Files.join(sysroot_dir, 'lib'), wlib))
+          set link_cmd = push(link_cmd, wlib)
+        end
+      end
+    end
+    return link_cmd
+  end
+  if len(zig_bin) > 0
+    return [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-lws2_32', '-lsecur32', '-lbcrypt', '-ladvapi32', '-lshell32', '-luserenv', '-lsynchronization', '-o', link_output]
+  end
+  return []
+end
+
+private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir, ir_obj, objects, runtime_obj, link_output)
+  if target_row.object_format == 'coff'
+    return tc_build_coff_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir, ir_obj, objects, runtime_obj, link_output)
+  end
+  if target_row.object_format == 'elf'
+    if len(zig_bin) > 0
+      let link_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      if target_row.libc == 'glibc'
+        set link_cmd = push(link_cmd, '-ldl')
+      end
+      return push(push(link_cmd, '-o'), link_output)
+    end
+    let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+    if len(cc_bin) > 0 and len(linker_bin) > 0 and len(sysroot_dir) > 0
+      let link_cmd = [cc_bin, '-target', target_row.triple, '--ld-path=' + linker_bin, '--sysroot=' + sysroot_dir, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      if target_row.libc == 'glibc'
+        set link_cmd = push(link_cmd, '-ldl')
+      end
+      return push(push(link_cmd, '-o'), link_output)
+    end
+    return []
+  end
+  if target_row.object_format == 'mach-o'
+    if Env.os() == 'Darwin'
+      let cc_bin = tc_locate_optional_exec('HEY_TARGET_CC', 'clang', 'clang')
+      if len(cc_bin) > 0
+        let link_cmd = [cc_bin, '-target', target_row.triple]
+        if len(linker_bin) > 0
+          set link_cmd = push(link_cmd, '--ld-path=' + linker_bin)
+        end
+        if len(sysroot_dir) > 0
+          set link_cmd = push(push(link_cmd, '-isysroot'), sysroot_dir)
+        end
+        return [...link_cmd, ir_obj, ...objects, runtime_obj, '-Wl,-dead_strip', '-pthread', '-o', link_output]
+      end
+    elsif len(zig_bin) > 0
+      return [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,-dead_strip', '-o', link_output]
+    end
+  end
+  return []
+end
+
+private fn tc_link_cross_ll(target_row, ll_file, objects, ir_receipt, admitted, output)
+  let zig_bin = tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig')
+  let rt_res = tc_ensure_cross_runtime_obj(target_row, zig_bin, output)
+  if !rt_res.ok
+    return rt_res.status
+  end
+  let runtime_obj = rt_res.obj
+  let work = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-cross-link')
+  if !work.ok
+    warn 'hey-toolchain: cannot allocate temporary cross-link directory'
+    return 2
+  end
+  let ir_obj = Files.join(work.value, 'module' + target_row.obj_suffix)
+  let compiled_status = tc_compile_ir_to_target_obj(target_row, ll_file, ir_obj)
+  if compiled_status != 0
+    let _cleaned = Files.remove_tree(work.value)
+    return compiled_status
+  end
+  let link_output = output + '.tmp-link'
+  let link_cmd = tc_build_cross_link_cmd(target_row, tc_cross_linker_bin(target_row), zig_bin, tc_target_sysroot_dir(target_row), ir_obj, objects, runtime_obj, link_output)
+  if len(link_cmd) == 0
+    let _cleaned = Files.remove_tree(work.value)
+    warn 'hey-toolchain: cross link refused for target ' + target_row.name + ' (' + target_row.triple + '): no self-contained target linker (' + target_row.linker_flavor + ' + sysroot or zig cc) configured; unconfigured host cc is never used'
+    return 2
+  end
+  let linked = tc_relay(Process.run_argv(link_cmd))
+  let _cleaned = Files.remove_tree(work.value)
+  if !linked.ok
+    let _rm_tmp = Files.remove_tree(link_output)
+    warn 'hey-toolchain: cross link failed for ' + target_row.name + '; textual IR left at ' + ll_file
+    return tc_exit_status(linked)
+  end
+  let _moved = Files.move(link_output, output)
+  if Files.exists?(link_output) or !Files.exists?(output)
+    warn 'hey-toolchain: cannot publish cross-linked target binary: ' + output
+    let _rm_tmp = Files.remove_tree(link_output)
+    return 1
+  end
+  let _executable = Files.make_executable(output)
+  if len(ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, ir_receipt, ll_file, output, runtime_obj, objects)
+    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
+    let _rm_out = Files.remove_tree(output)
+    return 1
+  end
+  says 'built cross-target LLVM app ' + output + ' (' + target_row.name + ' / ' + target_row.triple + ')'
+  return 0
+end
+
+private fn tc_cross_target_plan_json(spec)
+  let resolved = tc_resolve_cross_target(spec)
+  if !resolved.ok
+    warn 'hey-toolchain: ' + resolved.error
+    return 2
+  end
+  let row = resolved.target
+  let host_name = tc_host_target_name()
+  let plan = {
+    schema: 'hey-cross-target-plan-v1',
+    host_target: host_name,
+    is_cross: row.name != host_name,
+    target: row,
+    discovered: {
+      llc: tc_locate_optional_exec('HEY_TARGET_LLC', 'llc', 'llc'),
+      linker: tc_cross_linker_bin(row),
+      zig: tc_locate_optional_exec('HEY_ZIG', 'zig', 'zig'),
+      runtime_object: tc_target_runtime_object(row),
+      sysroot: tc_target_sysroot_dir(row)
+    }
+  }
+  says Json.encode_canonical(plan)
+  return 0
+end
+
+private fn tc_locate_darwin_llvm_tool(tool_name)
+  if Env.os() == 'Darwin'
+    for dir in ['/opt/homebrew/opt/llvm/bin', '/opt/homebrew/opt/lld/bin', '/opt/homebrew/bin', '/usr/local/opt/llvm/bin', '/usr/local/opt/lld/bin', '/usr/local/bin']
+      let cand = dir + '/' + tool_name
+      if tc_accessible_file?(cand)
+        return cand
+      end
+    end
+  end
+  return ''
+end
+
+private fn tc_host_profile_opt(profile)
+  if profile == 'dev'
+    return '-O0'
+  end
+  if profile == 'release'
+    return '-O3'
+  end
+  let opt = tc_env_first(['JAYOTEE_OPTIMIZATION', 'JYT_OPTIMIZATION', 'HEY_OPTIMIZATION'])
+  if opt == 'dev' or opt == '0' or opt == 'O0' or opt == '-O0'
+    return '-O0'
+  end
+  if opt == 'release' or opt == '3' or opt == 'O3' or opt == '-O3'
+    return '-O3'
+  end
+  return '-O2'
+end
+
+private fn tc_parse_link_ll_args(args)
+  if len(args) < 3
+    warn 'usage: hey-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
+    return {ok: false}
+  end
+  let ll_file = ''
+  let output = ''
+  let expected = ''
+  let ir_receipt = ''
+  let target_spec = ''
+  let link_kind = 'program'
+  let profile = ''
+  let emit_bc = false
+  let direct_linker = false
+  let objects = []
+  let index = 0
+  let valid = true
+  while valid and index < len(args)
+    let option = args[index]
+    let has_value = index + 1 < len(args)
+    if option == '--dev'
+      if profile == 'release'
+        warn 'hey-toolchain: --dev and --release are mutually exclusive'
+        return {ok: false}
+      end
+      set profile = 'dev'
+      set index = index + 1
+    elsif option == '--release'
+      if profile == 'dev'
+        warn 'hey-toolchain: --dev and --release are mutually exclusive'
+        return {ok: false}
+      end
+      set profile = 'release'
+      set index = index + 1
+    elsif option == '--emit-bc'
+      set emit_bc = true
+      set index = index + 1
+    elsif option == '--direct-linker'
+      set direct_linker = true
+      set index = index + 1
+    elsif (option == '--object' or option == '--archive') and has_value
+      set objects = push(objects, args[index + 1])
+      set index = index + 2
+    elsif option == '--target' and has_value and len(target_spec) == 0 and len(args[index + 1]) > 0
+      set target_spec = args[index + 1]
+      set index = index + 2
+    elsif option == '--expected-compiler' and has_value and len(expected) == 0 and len(args[index + 1]) > 0
+      set expected = args[index + 1]
+      set index = index + 2
+    elsif option == '--ir-receipt' and has_value and len(ir_receipt) == 0 and len(args[index + 1]) > 0
+      set ir_receipt = args[index + 1]
+      set index = index + 2
+    elsif option == '-o' and has_value and len(output) == 0
+      set output = args[index + 1]
+      set index = index + 2
+    elsif option == '--link-kind' and has_value and link_kind == 'program' and (args[index + 1] == 'session-host' or args[index + 1] == 'session-entry')
+      set link_kind = args[index + 1]
+      set index = index + 2
+    elsif len(ll_file) == 0 and !Text.starts_with?(option, '-')
+      set ll_file = option
+      set index = index + 1
+    else
+      set valid = false
+    end
+  end
+  if !valid or len(ll_file) == 0 or len(output) == 0
+    warn 'usage: hey-toolchain link-ll [--direct-linker] <file.ll> [--dev|--release] [--emit-bc] [--target <target>] [--object <file.o>]... [--archive <file.a>]... [--expected-compiler <path>] [--ir-receipt <receipt>] [--link-kind session-host|session-entry] -o <app>'
+    return {ok: false}
+  end
+  if len(target_spec) == 0
+    set target_spec = tc_env_first(['JAYOTEE_TARGET', 'JYT_TARGET', 'HEY_TARGET'])
+  end
+  if !direct_linker and Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1'
+    set direct_linker = true
+  end
+  return {ok: true, ll_file: ll_file, output: output, expected: expected, ir_receipt: ir_receipt, target_spec: target_spec, link_kind: link_kind, profile: profile, emit_bc: emit_bc, direct_linker: direct_linker, objects: objects}
+end
+
+private fn tc_split_ws(raw)
+  let out = []
+  for part in Text.split(Text.trim(raw), ' ')
+    if len(part) > 0
+      set out = push(out, part)
+    end
+  end
+  return out
+end
+
+private fn tc_session_host_jit_link_args(link_kind, objects)
+  if link_kind != 'session-host'
+    return []
+  end
+  let explicit = Text.trim(Env.default('HEY_JIT_LDFLAGS', ''))
+  if len(explicit) > 0
+    return tc_split_ws(explicit)
+  end
+  let has_jit_obj = false
+  for obj in objects
+    if Files.basename(obj) == 'pal_jit.o'
+      set has_jit_obj = true
+    end
+  end
+  if !has_jit_obj
+    return []
+  end
+  let lcfg = ''
+  for cand in [Env.default('HEY_LLVM_CONFIG', ''), '/opt/homebrew/opt/llvm/bin/llvm-config', '/usr/local/opt/llvm/bin/llvm-config', tc_executable_path('llvm-config')]
+    if len(lcfg) == 0 and len(cand) > 0 and tc_accessible_file?(cand)
+      set lcfg = cand
+    end
+  end
+  if len(lcfg) == 0
+    return []
+  end
+  let libdir_r = Process.run_argv([lcfg, '--libdir'])
+  let libs_r = Process.run_argv([lcfg, '--link-shared', '--libs', 'core', 'orcjit', 'native', 'irreader'])
+  if !libdir_r.ok or !libs_r.ok
+    return []
+  end
+  let libdir = Text.trim(libdir_r.stdout)
+  let libs = tc_split_ws(libs_r.stdout)
+  if len(libdir) == 0 or len(libs) == 0
+    return []
+  end
+  return ['-L' + libdir, '-Wl,-rpath,' + libdir, ...libs]
+end
+
+private fn tc_build_host_link_cmd(compiler, clang, linker, ir_input, opt_flag, objects, runtime_obj, link_kind, link_output)
+  let sysroot = tc_bundled_sysroot()
+  let native = tc_bundled_native_dir()
+  let contained = compiler.bundled and len(sysroot) > 0 and len(native) > 0
+  let command = [clang, '--ld-path=' + linker]
+  if Env.os() != 'Darwin' and compiler.bundled
+    set command = push(command, '-fuse-ld=lld')
+  end
+  if contained
+    set command = push(command, '--sysroot=' + sysroot)
+  end
+  if tc_needs_legacy_pointers?(clang)
+    set command = push(push(command, '-mllvm'), '-opaque-pointers')
+  end
+  set command = push(push(push(command, '-Wno-override-module'), opt_flag), ir_input)
+  for object in objects
+    set command = push(push(command, '-Xlinker'), object)
+  end
+  let strip = tc_dead_strip()
+  if link_kind == 'session-host'
+    set strip = tc_export_dynamic()
+  end
+  set command = push(push(push(command, runtime_obj), strip), '-pthread')
+  if link_kind != 'session-host' and Env.os() == 'Linux'
+    set command = push(command, '-Wl,--export-dynamic-symbol=hey_native_v2_*')
+  end
+  if contained
+    set command = push(command, '-L' + native)
+    if Env.os() == 'Darwin'
+      set command = push(push(command, '-Wl,-rpath,' + native), '-Wl,-rpath,@loader_path/../lib/hey/native')
+    else
+      set command = push(push(push(command, '-Wl,--disable-new-dtags'), '-Wl,-rpath,' + native), '-Wl,-rpath,$ORIGIN/../lib/hey/native')
+    end
+    set command = push(push(push(command, tc_unused_libraries_dropped()), '-lssl'), '-lcrypto')
+  else
+    set command = [...command, ...tc_tls_link_args(), ...tc_native_link_args()]
+  end
+  let jit_args = tc_session_host_jit_link_args(link_kind, objects)
+  if len(jit_args) > 0
+    set command = [...command, ...jit_args]
+  end
+  return push(push(command, '-o'), link_output)
+end
+
+private fn tc_run_host_link_publish(command, ll_file, output, link_output, ir_receipt, admitted, runtime_obj, objects)
+  let linked = tc_relay(Process.run_argv(command))
+  if linked.ok and link_output != output
+    let _moved = Files.move(link_output, output)
+    if Files.exists?(link_output) or !Files.exists?(output)
+      warn 'hey-toolchain: cannot publish LLVM app: ' + output
+      let _removed = Files.remove_tree(link_output)
+      return 1
+    end
+  end
+  if !linked.ok
+    if link_output != output
+      let _removed = Files.remove_tree(link_output)
+    end
+    warn 'hey-toolchain: LLVM build failed; textual IR left at ' + ll_file
+    return tc_exit_status(linked)
+  end
+  let _executable = Files.make_executable(output)
+  if len(ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, ir_receipt, ll_file, output, runtime_obj, objects)
+    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + output
+    let _removed = Files.remove_tree(output)
+    return 1
+  end
+  says 'built LLVM smoke app ' + output
+  says 'generated ' + ll_file
+  says 'llvm_input=hey-llvm-text runtime_object=linked'
+  return 0
+end
+
+private fn tc_link_host_ll(parsed, admitted, flavour)
+  let compiler = tc_select_compiler()
+  if len(parsed.expected) > 0 and parsed.expected != compiler.path
+    warn 'hey-toolchain: configured compiler selection changed: expected ' + parsed.expected + ', selected ' + compiler.path
+    return 2
+  end
+  let linker = tc_native_linker(compiler)
+  if len(linker) == 0
+    warn 'hey-toolchain: configured compiler did not locate its native linker'
+    return 2
+  end
+  if parsed.link_kind == 'session-entry'
+    if len(parsed.objects) > 0 or len(parsed.ir_receipt) > 0
+      warn 'hey-toolchain: a session entry links its own LLVM text only'
+      return 2
+    end
+    return tc_link_session_entry(compiler.path, linker, compiler, parsed.ll_file, parsed.output)
+  end
+  let runtime_obj = tc_bundled_runtime_object()
+  if len(runtime_obj) == 0
+    let runtime_dir = tc_runtime_dir()
+    if len(runtime_dir) == 0
+      warn 'hey-toolchain: LLVM backend requires a bundled target runtime object or runtime sources next to the source checkout'
+      return 2
+    end
+    set runtime_obj = tc_runtime_object(compiler.path, runtime_dir, flavour, parsed.output)
+    if len(runtime_obj) == 0
+      return 1
+    end
+  end
+  let opt_flag = tc_host_profile_opt(parsed.profile)
+  let fast_lld = ''
+  if opt_flag == '-O0' and Env.default('HEY_DISABLE_LLD', '') != '1'
+    let lld_name = 'ld.lld'
+    if Env.os() == 'Darwin'
+      set lld_name = 'ld64.lld'
+    end
+    set fast_lld = tc_locate_optional_exec('HEY_HOST_LLD', lld_name, lld_name)
+    if fast_lld == ''
+      set fast_lld = tc_locate_darwin_llvm_tool(lld_name)
+    end
+  end
+  if fast_lld != ''
+    set linker = fast_lld
+  end
+  let ir_input = parsed.ll_file
+  let bc_out = ''
+  if parsed.emit_bc or Env.default('HEY_EMIT_BC', '') == '1'
+    let llvm_as = tc_locate_optional_exec('HEY_HOST_LLVM_AS', 'llvm-as', 'llvm-as')
+    if llvm_as == ''
+      set llvm_as = tc_locate_darwin_llvm_tool('llvm-as')
+    end
+    if llvm_as != ''
+      let cand_bc = parsed.output + '.bc'
+      let as_res = Process.run_argv([llvm_as, parsed.ll_file, '-o', cand_bc])
+      if as_res.ok and Files.file?(cand_bc)
+        set bc_out = cand_bc
+      end
+    end
+  end
+  let fast_obj = ''
+  if opt_flag == '-O0' and Env.default('HEY_DISABLE_FAST_LLC', '') != '1'
+    let llc_bin = tc_locate_optional_exec('HEY_HOST_LLC', 'llc', 'llc')
+    if llc_bin == ''
+      set llc_bin = tc_locate_darwin_llvm_tool('llc')
+    end
+    if llc_bin != ''
+      let cand_obj = parsed.output + '.tmp-dev.o'
+      let llc_in = parsed.ll_file
+      if bc_out != ''
+        set llc_in = bc_out
+      end
+      let llc_res = Process.run_argv([llc_bin, '-O0', '-filetype=obj', llc_in, '-o', cand_obj])
+      if llc_res.ok and Files.file?(cand_obj)
+        set fast_obj = cand_obj
+        set ir_input = cand_obj
+      end
+    end
+  end
+  let link_output = parsed.output
+  if len(parsed.objects) > 0
+    set link_output = parsed.output + '.tmp-link'
+  end
+  let command = tc_build_host_link_cmd(compiler, compiler.path, linker, ir_input, opt_flag, parsed.objects, runtime_obj, parsed.link_kind, link_output)
+  let status = tc_run_host_link_publish(command, parsed.ll_file, parsed.output, link_output, parsed.ir_receipt, admitted, runtime_obj, parsed.objects)
+  if fast_obj != ''
+    let _rm = Files.remove_tree(fast_obj)
+  end
+  return status
+end
+
+private fn tc_read_native_link_sidecar(ll_file)
+  let sidecar = ll_file + '.native-links.json'
+  if !Files.file?(sidecar)
+    return {archives: [], libs: []}
+  end
+  let read = Files.read_result(sidecar)
+  if !read.ok
+    return {archives: [], libs: []}
+  end
+  let doc = Json.decode(read.value)
+  if type(doc) != 'object' or !has?(doc, 'links') or type(doc.links) != 'array'
+    return {archives: [], libs: []}
+  end
+  let archives = []
+  let libs = []
+  for row in doc.links
+    if type(row) == 'object'
+      if has?(row, 'archive_path') and type(row.archive_path) == 'string' and len(row.archive_path) > 0 and Files.file?(row.archive_path)
+        set archives = push(archives, row.archive_path)
+      end
+      if has?(row, 'libraries') and type(row.libraries) == 'array'
+        for lib in row.libraries
+          if type(lib) == 'string' and len(lib) > 0
+            set libs = push(libs, '-l' + lib)
+          end
+        end
+      end
+    end
+  end
+  return {archives: archives, libs: libs}
+end
+
+private fn tc_locate_codegen_tool(env_var, tool_name)
+  let explicit = Env.default(env_var, '')
+  if len(explicit) > 0
+    let located = tc_executable_path(explicit)
+    if tc_accessible_file?(located)
+      return located
+    end
+    if tc_accessible_file?(explicit)
+      return explicit
+    end
+  end
+  let root = tc_distribution_root()
+  let codegen_bin = Files.join(Files.join(root, 'libexec/hey/codegen/bin'), tool_name)
+  if tc_accessible_file?(codegen_bin)
+    return codegen_bin
+  end
+  let bundled = tc_bundled_tool(tool_name)
+  if len(bundled) > 0
+    return bundled
+  end
+  let found = tc_executable_path(tool_name)
+  if Text.contains?(found, '/') and tc_accessible_file?(found)
+    return found
+  end
+  return tc_locate_darwin_llvm_tool(tool_name)
+end
+
+private fn tc_locate_direct_rt_archive(target_name)
+  let explicit = Env.default('HEY_TARGET_RUNTIME_ARCHIVE', '')
+  if len(explicit) > 0 and tc_accessible_file?(explicit)
+    return explicit
+  end
+  let explicit_obj = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  if len(explicit_obj) > 0 and tc_accessible_file?(explicit_obj)
+    return explicit_obj
+  end
+  let root = tc_distribution_root()
+  for rel in ['lib/hey/targets/' + target_name + '/libhey_rt.a', 'lib/hey/runtime/' + target_name + '/libhey_rt.a', 'lib/hey/runtime/libhey_rt.a', 'build/libhey_rt.a', 'build/hey_runtime.o']
+    let cand = Files.join(root, rel)
+    if tc_accessible_file?(cand)
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn tc_locate_codegen_stubs_dir(target_name)
+  let explicit = Env.default('HEY_CODEGEN_STUBS_DIR', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  let root = tc_distribution_root()
+  for rel in ['libexec/hey/codegen/stubs/' + target_name, 'libexec/hey/targets/' + target_name + '/stubs']
+    let cand = Files.join(root, rel)
+    if Files.directory?(cand)
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, objects, native_libs, rt_archive, link_output)
+  if target_row.object_format == 'mach-o'
+    let arch = 'arm64'
+    if target_row.family == 'sysv-x86_64'
+      set arch = 'x86_64'
+    end
+    let plat = 'macos'
+    let pver = '13.0.0'
+    if Text.contains?(target_row.triple, 'ios')
+      set plat = 'ios'
+      set pver = '15.0.0'
+    end
+    return [lld_bin, '-arch', arch, '-platform_version', plat, pver, pver, '-syslibroot', stubs_dir, '-dead_strip', '-o', link_output, ir_obj, ...objects, rt_archive, '-lSystem', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation', ...native_libs]
+  end
+  if target_row.object_format == 'elf'
+    let emul = 'elf_x86_64'
+    let dyn = '/lib64/ld-linux-x86-64.so.2'
+    if target_row.family == 'aarch64'
+      set emul = 'aarch64linux'
+      set dyn = '/lib/ld-linux-aarch64.so.1'
+    end
+    let lib_dir = Files.join(stubs_dir, 'lib')
+    let crt1 = Files.join(lib_dir, 'crt1.o')
+    let cmd = [lld_bin, '-m', emul, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=hey_native_v2_*', '-dynamic-linker', dyn, '-o', link_output]
+    if Files.file?(crt1)
+      set cmd = push(cmd, crt1)
+    end
+    return [...cmd, ir_obj, ...objects, rt_archive, '-L' + lib_dir, '-lc', '-lm', '-lpthread', '-ldl', ...native_libs]
+  end
+  if target_row.object_format == 'coff'
+    let lib_dir = Files.join(stubs_dir, 'lib')
+    let crt_obj = Files.join(lib_dir, 'crt_entry.obj')
+    let cmd = [lld_bin, '/nologo', '/subsystem:console', '/opt:ref', '/out:' + link_output]
+    if Files.file?(crt_obj)
+      set cmd = [...cmd, '/entry:mainCRTStartup', crt_obj]
+    end
+    set cmd = [...cmd, ir_obj, ...objects, rt_archive, '/libpath:' + lib_dir]
+    for wl in ['kernel32.lib', 'ws2_32.lib', 'secur32.lib', 'bcrypt.lib', 'advapi32.lib', 'shell32.lib', 'userenv.lib', 'synchronization.lib', 'ucrt.lib', 'vcruntime.lib', 'msvcrt.lib']
+      if Files.file?(Files.join(lib_dir, wl))
+        set cmd = push(cmd, wl)
+      end
+    end
+    return cmd
+  end
+  return []
+end
+
+private fn tc_link_direct_lld(target_row, parsed, admitted)
+  let llc_bin = tc_locate_codegen_tool('HEY_TARGET_LLC', 'llc')
+  if len(llc_bin) == 0
+    warn 'hey-toolchain: --direct-linker requires llc (set HEY_TARGET_LLC or bundle libexec/hey/codegen/bin/llc)'
+    return 2
+  end
+  let lld_bin = tc_locate_codegen_tool('HEY_TARGET_LINKER', target_row.linker_flavor)
+  if len(lld_bin) == 0
+    warn 'hey-toolchain: --direct-linker requires ' + target_row.linker_flavor + ' (set HEY_TARGET_LINKER)'
+    return 2
+  end
+  let rt_archive = tc_locate_direct_rt_archive(target_row.name)
+  if len(rt_archive) == 0
+    warn 'hey-toolchain: --direct-linker requires prebuilt libhey_rt.a (run make build/libhey_rt.a or set HEY_TARGET_RUNTIME_ARCHIVE)'
+    return 2
+  end
+  let stubs_dir = tc_locate_codegen_stubs_dir(target_row.name)
+  if len(stubs_dir) == 0
+    warn 'hey-toolchain: --direct-linker requires clean-room stubs dir (run hey tools/jyt_codegen_stubs.jyt or set HEY_CODEGEN_STUBS_DIR)'
+    return 2
+  end
+  let work = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-direct-lld')
+  if !work.ok
+    warn 'hey-toolchain: cannot allocate temporary direct-lld directory'
+    return 2
+  end
+  let opt_flag = tc_host_profile_opt(parsed.profile)
+  let ir_obj = Files.join(work.value, 'module' + target_row.obj_suffix)
+  let llc_res = tc_relay(Process.run_argv([llc_bin, '-mtriple=' + target_row.triple, '-relocation-model=pic', opt_flag, '-filetype=obj', parsed.ll_file, '-o', ir_obj]))
+  if !llc_res.ok or !Files.file?(ir_obj)
+    let _rm = Files.remove_tree(work.value)
+    return tc_exit_status(llc_res)
+  end
+  let sidecar = tc_read_native_link_sidecar(parsed.ll_file)
+  let all_objects = [...parsed.objects, ...sidecar.archives]
+  let link_output = parsed.output + '.tmp-link'
+  let link_cmd = tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, all_objects, sidecar.libs, rt_archive, link_output)
+  if len(link_cmd) == 0
+    let _rm = Files.remove_tree(work.value)
+    warn 'hey-toolchain: --direct-linker unsupported for target ' + target_row.name
+    return 2
+  end
+  let linked = tc_relay(Process.run_argv(link_cmd))
+  let _rm = Files.remove_tree(work.value)
+  if !linked.ok
+    let _rm_tmp = Files.remove_tree(link_output)
+    warn 'hey-toolchain: direct lld link failed for ' + target_row.name + '; textual IR left at ' + parsed.ll_file
+    return tc_exit_status(linked)
+  end
+  let _moved = Files.move(link_output, parsed.output)
+  if Files.exists?(link_output) or !Files.exists?(parsed.output)
+    warn 'hey-toolchain: cannot publish direct-lld binary: ' + parsed.output
+    let _rm_tmp = Files.remove_tree(link_output)
+    return 1
+  end
+  let _executable = Files.make_executable(parsed.output)
+  if len(parsed.ir_receipt) > 0 and !tc_publish_relink_receipt(admitted.receipt, parsed.ir_receipt, parsed.ll_file, parsed.output, rt_archive, all_objects)
+    warn 'hey-toolchain: cannot publish the relinked artifact\'s constructor receipt: ' + parsed.output
+    let _rm_out = Files.remove_tree(parsed.output)
+    return 1
+  end
+  says 'built direct-lld LLVM app ' + parsed.output + ' (' + target_row.name + ')'
+  says 'linker_mode=direct-lld runtime_archive=' + rt_archive
+  return 0
+end
+
+# link-ll: link mechanics only. Consumes Hey-emitted LLVM text (or a carrier beside explicit objects)
+# with the runtime object; it never re-runs IR emission.
+private fn tc_link_ll(args, flavour)
+  let parsed = tc_parse_link_ll_args(args)
+  if !parsed.ok
+    return 2
+  end
+  let admitted = {ok: true, receipt: nil}
+  if len(parsed.ir_receipt) > 0
+    set admitted = tc_admit_ir_receipt(parsed.ir_receipt, parsed.ll_file)
+    if !admitted.ok
+      return 2
+    end
+  end
+  for object in parsed.objects
+    if len(object) == 0 or Text.starts_with?(object, '-') or !Files.file?(object)
+      warn 'hey-toolchain: explicit native object is not a readable regular file: ' + object
+      return 2
+    end
+  end
+  if parsed.direct_linker
+    let target_name = parsed.target_spec
+    if len(target_name) == 0
+      set target_name = tc_host_target_name()
+    end
+    let resolved_direct = tc_resolve_cross_target(target_name)
+    if !resolved_direct.ok
+      warn 'hey-toolchain: ' + resolved_direct.error
+      return 2
+    end
+    return tc_link_direct_lld(resolved_direct.target, parsed, admitted)
+  end
+  let sidecar = tc_read_native_link_sidecar(parsed.ll_file)
+  if len(sidecar.archives) > 0
+    set parsed = {...parsed, objects: [...parsed.objects, ...sidecar.archives]}
+  end
+  if len(parsed.target_spec) > 0
+    let resolved_target = tc_resolve_cross_target(parsed.target_spec)
+    if !resolved_target.ok
+      warn 'hey-toolchain: ' + resolved_target.error
+      return 2
+    end
+    if resolved_target.target.name != tc_host_target_name()
+      if parsed.link_kind != 'program'
+        warn 'hey-toolchain: cross target ' + resolved_target.target.name + ' supports program links only'
+        return 2
+      end
+      return tc_link_cross_ll(resolved_target.target, parsed.ll_file, parsed.objects, parsed.ir_receipt, admitted, parsed.output)
+    end
+  end
+  return tc_link_host_ll(parsed, admitted, flavour)
+end
+
+private fn tc_toolchain_subcmd(args, flavour)
+  if len(args) >= 2 and args[1] == '--link-inputs'
+    if len(args) != 2
+      warn 'hey-toolchain: native link metadata does not accept target or compiler flags'
+      return 70
+    end
+    return tc_link_inputs(flavour)
+  end
+  if len(args) >= 2 and args[1] == '--target-profile'
+    return tc_target_profile(JytToolchain.rest(args, 2))
+  end
+  if len(args) == 2 and args[1] == '--target-table'
+    says Json.encode_canonical({schema: 'hey-target-table-v1', targets: tc_target_table()})
+    return 0
+  end
+  if len(args) == 2 and args[1] == '--cross-targets'
+    let pub = []
+    for row in tc_cross_target_catalog()
+      set pub = push(pub, delete(row, 'aliases'))
+    end
+    says Json.encode_canonical({schema: 'hey-cross-targets-v1', host_target: tc_host_target_name(), targets: pub})
+    return 0
+  end
+  if len(args) == 4 and args[1] == '--cross-target-plan' and args[2] == '--target'
+    return tc_cross_target_plan_json(args[3])
+  end
+  if len(args) == 2 and args[1] == '--compiler-path'
+    says tc_select_compiler().path
+    return 0
+  end
+  return tc_status()
+end
+
+module JytToolchain
+  fn main(args, flavour)
+    # An SDK installs this tool a second time as libexec/hey-target-profile, the target-profile constructor.
+    if Files.basename(tc_self()) == 'hey-target-profile'
+      return tc_target_profile(args)
+    end
+    if len(args) == 0
+      warn 'usage: hey-toolchain (toolchain [--compiler-path | --target-profile ... | --target-table | --cross-targets | --cross-target-plan --target NAME | --link-inputs] | doctor | link-ll ... | --version)'
+      return 2
+    end
+    let command = args[0]
+    if command == '--version'
+      says Version.current()
+      return 0
+    end
+    if command == 'link-ll'
+      return tc_link_ll(JytToolchain.rest(args, 1), flavour)
+    end
+    if command == 'toolchain'
+      return tc_toolchain_subcmd(args, flavour)
+    end
+    if command == 'doctor'
+      return tc_status()
+    end
+    warn 'hey-toolchain: unknown command: ' + command
+    return 2
+  end
+
+  fn rest(args, start)
+    let out = []
+    let index = start
+    while index < len(args)
+      set out = push(out, args[index])
+      set index = index + 1
+    end
+    return out
+  end
+end

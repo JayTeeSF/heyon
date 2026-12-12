@@ -14,7 +14,7 @@ CONSUMER=test/fixtures/compiler/abi_id_link_consumer.c
 MAIN=test/fixtures/compiler/abi_id_link_main.c
 ANCHOR=test/fixtures/compiler/abi_id_link_anchor.c
 PROBE=test/fixtures/compiler/abi_id_link_probe.hey
-# Production runtime-object flags, verbatim from tc_runtime_unit_args in tools/hey_toolchain_core.hey (formerly heyc_runtime_object_identity in the deleted runtime/heyc.c); an -O0 fixture would prove nothing, since dead-code elimination happens before the object is emitted.
+# Production runtime-object flags, verbatim from tc_runtime_unit_args in tools/jyt_toolchain_core.jyt (formerly heyc_runtime_object_identity in the deleted runtime/heyc.c); an -O0 fixture would prove nothing, since dead-code elimination happens before the object is emitted.
 PROD_CFLAGS="-O3 -DNDEBUG -std=c11"
 
 fail_step() {
@@ -23,7 +23,7 @@ fail_step() {
 }
 
 echo "== step 1: abi_id is generation-verified (drift fails here, not at link) =="
-./bin/hey tools/hey_abi_id.hey --verify > "$OUT/verify.out" 2>&1 || {
+./bin/hey tools/jyt_abi_id.jyt --verify > "$OUT/verify.out" 2>&1 || {
   cat "$OUT/verify.out" >&2
   fail_step "step 1 (hey_abi_id.hey --verify)"
 }
@@ -134,7 +134,7 @@ echo "shape (i) negative under $DEAD_STRIP: still FAILS AT LINK naming $BAD_SYM"
 
 echo "== step 8: the REAL production runtime object exports the anchor =="
 # The probe IR comes from the structured route (HIR -> MIR -> HeyLlvm) of the product pipeline; `hey link-ll` (the
-# product toolchain, tools/hey_toolchain_core.hey) then links the production runtime object. No caller env picks the
+# product toolchain, tools/jyt_toolchain_core.jyt) then links the production runtime object. No caller env picks the
 # pipeline: stage 0 is deleted.
 PIPELINE="$ROOT/build/hey-selfc-pipeline-product"
 [ -x "$PIPELINE" ] || fail_step "step 8 (build/hey-selfc-pipeline-product is missing; run make build/hey-selfc-pipeline-product)"

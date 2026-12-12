@@ -126,7 +126,7 @@ for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.
   copy_native_library "$name"
  done
 
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$sdk" \
   --bootstrap build/hey-toolchain \
@@ -175,7 +175,7 @@ readelf -d "$tmp/app/hello" >"$tmp/app.ldd"
 grep "$relocated/lib/hey/native" "$tmp/app.ldd" >/dev/null
 grep '\$ORIGIN/../lib/hey/native' "$tmp/app.ldd" >/dev/null
 
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind run \
   --dest "$run_bundle" \
   --app "$tmp/app/hello" \

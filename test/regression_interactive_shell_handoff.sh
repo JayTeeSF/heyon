@@ -2,7 +2,7 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
-source=tools/hey_zip_source.hey
+source=tools/jyt_zip_source.jyt
 workflow=docs/humans/language-developer-workflow.md
 
 grep -F "if sh -eu <<'HEY_SOURCE_APPLY'" "$source" >/dev/null

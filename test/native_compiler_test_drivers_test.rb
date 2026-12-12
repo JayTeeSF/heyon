@@ -1,5 +1,5 @@
 # The compiler's Ruby test drivers run the compiled pipeline product. Withholding it must stop each driver with a
-# message naming the missing executable, never fall back to interpreting tools/hey_selfc_pipeline.hey.
+# message naming the missing executable, never fall back to interpreting tools/jyt_selfc_pipeline.jyt.
 # In addition, the retired `hey-interp` alias and `--interpret` CLI flag must remain absent/rejected.
 #   ruby test/native_compiler_test_drivers_test.rb
 require 'open3'

@@ -139,7 +139,7 @@ Dir.mktmpdir('hey-zero-shell-suite-', File.join(ROOT, 'build/tmp')) do |work|
   }
 
   puts "\n=== 2. Poisoned Shell & POSIX Coreutil Tripwire Execution ==="
-  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.hey'))[/return '([^']+)'/, 1]
+  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return '([^']+)'/, 1]
 
   out, err, st = run_isolated(env, HEY_BIN)
   check('hey (0 args) prints greeting', st.exitstatus == 0 && out.include?('Hey now.'), "exit=#{st.exitstatus} err=#{err}")

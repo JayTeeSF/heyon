@@ -1,5 +1,5 @@
 # frozen_string_literal: true
-# Thin Ruby test-harness adapter over pure-Hey tools/llvm_header_abi.hey.
+# Thin Ruby test-harness adapter over pure-Hey tools/llvm_header_abi.jyt.
 require 'fileutils'
 require 'json'
 require 'open3'
@@ -9,7 +9,7 @@ class LlvmHeaderAbi
   class Mismatch < StandardError; end
 
   ROOT = File.expand_path('../..', __dir__)
-  TOOL = File.join(ROOT, 'tools/llvm_header_abi.hey')
+  TOOL = File.join(ROOT, 'tools/llvm_header_abi.jyt')
 
   def self.hey_bin
     cand = File.join(ROOT, 'build/hey')

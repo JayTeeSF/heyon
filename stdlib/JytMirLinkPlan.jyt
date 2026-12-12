@@ -1,0 +1,486 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: pure in-memory physical linkage and host-export ABI planner
+
+import 'JytHirGraph.jyt'
+import 'JytHirTypes.jyt'
+import 'JytIr.jyt'
+import 'Result.jyt'
+import 'Text.jyt'
+
+private fn mlp_append_all(base, extra)
+  let out = base
+  for item in extra
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn mlp_export_symbol(name)
+  let n = len(name)
+  let plain = n > 0 and !Text.starts_with?(name, 'z__')
+  let idx = 0
+  while plain and idx < n
+    let b = Text.byte_at(name, idx)
+    let ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+    if !ok
+      set plain = false
+    end
+    set idx = idx + 1
+  end
+  if plain
+    return 'hey_export_' + name
+  end
+  let digits = '0123456789abcdef'
+  let chunks = ['hey_export_z__']
+  for i in 0..<n
+    let b = Text.byte_at(name, i)
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57)
+      set chunks = push(chunks, slice(name, i, 1))
+    else
+      let hi = to_i(b / 16)
+      let lo = b % 16
+      set chunks = push(push(push(chunks, '_'), slice(digits, hi, 1)), slice(digits, lo, 1))
+    end
+  end
+  return join(chunks, '')
+end
+
+private fn mlp_symbol(target)
+  let tag = JytHirGraph.kind_id(target)
+  if tag == JytHirGraph.NK_WORKER_TARGET_REF()
+    return Result.ok('hey_fn_u' + to_s(target.unit_id) + '_w' + to_s(target.declaration_id))
+  elsif tag == JytHirGraph.NK_ACTOR_TARGET_REF()
+    return Result.ok('hey_fn_u' + to_s(target.unit_id) + '_a' + to_s(target.declaration_id))
+  elsif tag == JytHirGraph.NK_USER_TARGET_REF()
+    return Result.ok('hey_fn_u' + to_s(target.unit_id) + '_f' + to_s(target.function_id))
+  end
+  return Result.error_with('mir_link_target', 'defined linkage requires a verified numeric target')
+end
+
+private fn mlp_tgrid_slot(identity)
+  let tag = JytHirGraph.kind_id(identity)
+  if tag == JytHirGraph.NK_WORKER_TARGET_REF()
+    return {fam: 1, u: identity.unit_id, id: identity.declaration_id}
+  elsif tag == JytHirGraph.NK_ACTOR_TARGET_REF()
+    return {fam: 2, u: identity.unit_id, id: identity.declaration_id}
+  end
+  return {fam: 0, u: identity.unit_id, id: identity.function_id}
+end
+
+private fn mlp_get_tgrid(grids, identity)
+  let s = mlp_tgrid_slot(identity)
+  let g = grids[s.fam]
+  if s.u >= 0 and s.u < len(g)
+    let row = g[s.u]
+    if s.id >= 0 and s.id < len(row)
+      return row[s.id]
+    end
+  end
+  return nil
+end
+
+private fn mlp_put_tgrid(grids, identity, val)
+  let s = mlp_tgrid_slot(identity)
+  let g = grids[s.fam]
+  let grids1 = put(grids, s.fam, [])
+  while len(g) <= s.u
+    set g = push(g, [])
+  end
+  let row = g[s.u]
+  set g = put(g, s.u, [])
+  while len(row) <= s.id
+    set row = push(row, nil)
+  end
+  return put(grids1, s.fam, put(g, s.u, put(row, s.id, val)))
+end
+
+private fn mlp_index_targets(targets)
+  let by_key = [[], [], []]
+  let externals = []
+  for target in targets
+    if mlp_get_tgrid(by_key, target.target) != nil
+      return Result.error_with('mir_link_duplicate', 'a target has multiple semantic declarations')
+    end
+    set by_key = mlp_put_tgrid(by_key, target.target, target)
+    if has?(target, 'external') and target.external == true
+      set externals = push(externals, target)
+    end
+  end
+  return Result.ok({by_key: by_key, externals: externals})
+end
+
+private fn mlp_build_fn_link(identity, selected, symbol)
+  let fn_link = {target: identity, signature: nil, symbol: symbol, unit_kind: JytIr.UNIT_FUNCTION()}
+  if has?(selected, 'declaration_source')
+    set fn_link = {...fn_link, declaration_source: selected.declaration_source}
+  end
+  if has?(selected, 'export_name')
+    set fn_link = {...fn_link, export_name: selected.export_name}
+  end
+  if has?(selected, 'fn_name')
+    set fn_link = {...fn_link, fn_name: selected.fn_name}
+  end
+  if has?(selected, 'gpu_kernel') and selected.gpu_kernel == true
+    set fn_link = {...fn_link, gpu_kernel: true}
+  end
+  return fn_link
+end
+
+private fn mlp_plan_functions(functions, by_key)
+  let links = []
+  let seen = [[], [], []]
+  for function in functions
+    let identity = function.target
+    if JytHirGraph.kind_id(identity) != JytHirGraph.NK_USER_TARGET_REF()
+      return Result.error_with('mir_link_definition', 'defined source functions require user target identities')
+    end
+    if mlp_get_tgrid(seen, identity) == true
+      return Result.error_with('mir_link_duplicate', 'a target has multiple definitions')
+    end
+    set seen = mlp_put_tgrid(seen, identity, true)
+    let selected = mlp_get_tgrid(by_key, identity)
+    if selected == nil
+      return Result.error_with('mir_link_definition', 'the defined planner requires an unmaterialized matching target')
+    end
+    let semantic = selected.signature
+    if semantic.target != identity or len(semantic.parameters) != len(function.parameters) or semantic.inferred_result != function.result_type
+      return Result.error_with('mir_link_signature', 'defined function and semantic signature disagree')
+    end
+    let allocated = mlp_symbol(identity)
+    if !allocated.ok
+      return allocated
+    end
+    set links = push(links, mlp_build_fn_link(identity, selected, allocated.value))
+  end
+  return Result.ok({links: links, seen: seen})
+end
+
+private fn mlp_plan_workers(workers, by_key, seen_in)
+  let links = []
+  let seen = seen_in
+  for worker in workers
+    let identity = worker.target
+    if mlp_get_tgrid(seen, identity) == true
+      return Result.error_with('mir_link_duplicate', 'worker target has multiple complete definitions')
+    end
+    set seen = mlp_put_tgrid(seen, identity, true)
+    let selected = mlp_get_tgrid(by_key, identity)
+    if selected == nil
+      return Result.error_with('mir_link_definition', 'worker linkage requires its exact unmaterialized declaration')
+    end
+    let semantic = selected.signature
+    if semantic.parameters != [JytHirTypes.TY_VALUE()] or semantic.declared_result != nil or semantic.inferred_result != JytHirTypes.TY_VALUE() or len(worker.parameters) != 1
+      return Result.error_with('mir_link_signature', 'worker linkage requires its declared one-Value callback signature')
+    end
+    let allocated = mlp_symbol(identity)
+    if !allocated.ok
+      return allocated
+    end
+    let w_link = {target: identity, signature: nil, symbol: allocated.value, unit_kind: JytIr.UNIT_WORKER()}
+    if has?(selected, 'declaration_source')
+      set w_link = {...w_link, declaration_source: selected.declaration_source}
+    end
+    set links = push(links, w_link)
+  end
+  return Result.ok({links: links, seen: seen})
+end
+
+private fn mlp_plan_actors(actors, by_key, seen_in)
+  let links = []
+  let seen = seen_in
+  for actor in actors
+    let identity = actor.target
+    if JytHirGraph.kind_id(identity) != JytHirGraph.NK_ACTOR_TARGET_REF()
+      return Result.error_with('mir_link_definition', 'actor definitions require actor target identities')
+    end
+    if mlp_get_tgrid(seen, identity) == true
+      return Result.error_with('mir_link_duplicate', 'actor target has multiple complete definitions')
+    end
+    set seen = mlp_put_tgrid(seen, identity, true)
+    let selected = mlp_get_tgrid(by_key, identity)
+    if selected == nil
+      return Result.error_with('mir_link_definition', 'actor linkage requires its exact unmaterialized declaration')
+    end
+    let allocated = mlp_symbol(identity)
+    if !allocated.ok
+      return allocated
+    end
+    let eff_states = len(actor.states)
+    if (!actor.has_receive or len(actor.state_binds) > 0) and eff_states == 0
+      set eff_states = 1
+    end
+    set links = push(links, {target: identity, signature: nil, symbol: allocated.value, unit_kind: JytIr.UNIT_ACTOR(), actor_name: actor.name, arity: len(actor.parameters), state_count: eff_states})
+  end
+  return Result.ok({links: links, seen: seen})
+end
+
+private fn mlp_admit_workers(hir)
+  let workers = []
+  if has?(hir, 'workers') and hir.workers != nil
+    if type(hir.workers) != 'array'
+      return Result.error_with('mir_link_definition', 'hir.workers must be an array')
+    end
+    for w in hir.workers
+      if JytHirGraph.kind_id(w) != JytHirGraph.NK_HIR_WORKER() or JytHirGraph.kind_id(w.target) != JytHirGraph.NK_WORKER_TARGET_REF()
+        return Result.error_with('mir_link_definition', 'worker definitions require worker target identities in hir.workers')
+      end
+      set workers = push(workers, w)
+    end
+  end
+  return Result.ok(workers)
+end
+
+private fn mlp_plan_externals_and_entries(externals, hir, program, seen_in)
+  let links = []
+  let seen = seen_in
+  for ext in externals
+    let identity = ext.target
+    if JytHirGraph.kind_id(identity) != JytHirGraph.NK_USER_TARGET_REF()
+      return Result.error_with('mir_link_definition', 'external targets require user target identities')
+    end
+    if mlp_get_tgrid(seen, identity) == true
+      return Result.error_with('mir_link_duplicate', 'external target has multiple declarations')
+    end
+    set seen = mlp_put_tgrid(seen, identity, true)
+    let symbol = 'hey_extern_u' + to_s(identity.unit_id) + '_f' + to_s(identity.function_id)
+    let sem_res = JytHirTypes.mir_type_id(ext.signature.inferred_result)
+    let ext_link = {target: identity, signature: nil, symbol: symbol, extern: true, canonical_callee: ext.runtime_callee, extern_abi: ext.extern_abi, semantic_result: sem_res}
+    if has?(ext, 'fn_name')
+      set ext_link = {...ext_link, fn_name: ext.fn_name}
+    end
+    set links = push(links, ext_link)
+  end
+  if has?(hir, 'unit_inits') and type(hir.unit_inits) == 'array'
+    for uinit in hir.unit_inits
+      let ui_sym = 'hey_fn_u' + to_s(uinit.target.unit_id) + '_init'
+      set links = push(links, {target: uinit.target, signature: nil, symbol: ui_sym, unit_kind: JytIr.UNIT_FUNCTION()})
+    end
+  end
+  if program != nil
+    if JytHirGraph.kind_id(program) != JytHirGraph.NK_HIR_PROGRAM()
+      return Result.error_with('mir_link_entry', 'malformed structured entry declaration')
+    end
+    let identity = program.target
+    let origin = program.header.origin
+    if identity.unit_id != origin.unit_id or identity.node_id != origin.node_id
+      return Result.error_with('mir_link_entry', 'entry target and declared parser origin disagree')
+    end
+    set links = push(links, {target: identity, signature: nil, symbol: 'hey_fn_u' + to_s(identity.unit_id) + '_entry' + to_s(identity.node_id)})
+  end
+  return Result.ok(links)
+end
+
+private fn mlp_host_own_id(val)
+  if type(val) == 'integer'
+    return JytIr.own_id(val)
+  end
+  if val == 'borrow'
+    return JytIr.OWN_BORROW()
+  elsif val == 'owned'
+    return JytIr.OWN_OWNED()
+  elsif val == 'consume'
+    return JytIr.OWN_CONSUME()
+  elsif val == 'none'
+    return JytIr.OWN_NONE()
+  end
+  return 0
+end
+
+private fn mlp_valid_slot_abi?(slot, expect_own_id)
+  if slot == 'boxed' or slot == 'dynamic' or slot == JytIr.REP_DYNAMIC()
+    return true
+  end
+  if type(slot) != 'object' or !has?(slot, 'representation')
+    return false
+  end
+  let sr = slot.representation
+  if sr != 'boxed' and sr != 'dynamic' and sr != JytIr.REP_DYNAMIC()
+    return false
+  end
+  return !has?(slot, 'ownership') or mlp_host_own_id(slot.ownership) == expect_own_id
+end
+
+private fn mlp_validate_contract(c)
+  if type(c) != 'object' or !has?(c, 'name') or type(c.name) != 'string' or c.name == ''
+    return Result.error_with('mir_host_contracts', 'host contract entry requires a non-empty string name')
+  end
+  if !has?(c, 'signature') or type(c.signature) != 'object'
+    return Result.error_with('mir_host_contracts', 'host contract entry requires a signature object for ' + c.name)
+  end
+  let csig = c.signature
+  if !has?(csig, 'parameters') or type(csig.parameters) != 'array'
+    return Result.error_with('mir_host_contracts', 'malformed host contract parameters for ' + c.name)
+  end
+  for cp in csig.parameters
+    if !mlp_valid_slot_abi?(cp, JytIr.OWN_BORROW())
+      return Result.error_with('mir_host_contracts', 'invalid host contract parameter ABI for ' + c.name)
+    end
+  end
+  let has_rk = has?(csig, 'result_kind') and csig.result_kind != nil
+  let has_rs = has?(csig, 'result') and csig.result != nil
+  if !has_rk and !has_rs
+    return Result.error_with('mir_host_contracts', 'host contract signature requires result or result_kind for ' + c.name)
+  end
+  if (has_rk and csig.result_kind != 'boxed' and csig.result_kind != 'dynamic') or (has_rs and !mlp_valid_slot_abi?(csig.result, JytIr.OWN_OWNED()))
+    return Result.error_with('mir_host_contracts', 'invalid host contract result ABI for ' + c.name)
+  end
+  if has?(csig, 'parameter_modes') and csig.parameter_modes != nil
+    if type(csig.parameter_modes) != 'array' or len(csig.parameter_modes) != len(csig.parameters)
+      return Result.error_with('mir_host_contracts', 'malformed host contract parameter_modes for ' + c.name)
+    end
+    for pm in csig.parameter_modes
+      if mlp_host_own_id(pm) != JytIr.OWN_BORROW()
+        return Result.error_with('mir_host_contracts', 'unsupported host contract parameter ownership mode for ' + c.name)
+      end
+    end
+  end
+  if has?(csig, 'result_ownership') and csig.result_ownership != nil and mlp_host_own_id(csig.result_ownership) != JytIr.OWN_OWNED()
+    return Result.error_with('mir_host_contracts', 'unsupported host contract result_ownership for ' + c.name)
+  end
+  return Result.ok(true)
+end
+
+private fn mlp_parse_export_names(exports_spec)
+  let req_names = []
+  let seen_req = {}
+  if exports_spec != ''
+    for raw_part in Text.split(exports_spec, ',')
+      let trimmed = Text.trim(raw_part)
+      if trimmed != '' and !has?(seen_req, trimmed)
+        set seen_req = put(seen_req, trimmed, true)
+        set req_names = push(req_names, trimmed)
+      end
+    end
+  end
+  return {req_names: req_names, seen_req: seen_req}
+end
+
+private fn mlp_plan_host_exports(host_options, links, by_key)
+  if host_options == nil
+    return Result.ok([])
+  end
+  let exports_spec = JytIr.opt_str(host_options, 'exports_spec', '')
+  let has_contracts = has?(host_options, 'has_contracts') and host_options.has_contracts == true
+  if exports_spec == '' and !has_contracts
+    return Result.ok([])
+  end
+  let parsed = mlp_parse_export_names(exports_spec)
+  let req_names = parsed.req_names
+  let seen_req = parsed.seen_req
+  let contracts_by_name = {}
+  if has_contracts
+    if type(host_options.contracts) != 'array'
+      return Result.error_with('mir_host_contracts', 'host contracts root must be a JSON array')
+    end
+    for c in host_options.contracts
+      let valid_c = mlp_validate_contract(c)
+      if !valid_c.ok
+        return valid_c
+      end
+      if has?(contracts_by_name, c.name)
+        return Result.error_with('mir_host_contracts', 'duplicate host contract for ' + c.name)
+      end
+      set contracts_by_name = put(contracts_by_name, c.name, c)
+      if !has?(seen_req, c.name)
+        set seen_req = put(seen_req, c.name, true)
+        set req_names = push(req_names, c.name)
+      end
+    end
+  end
+  return mlp_match_host_exports(req_names, contracts_by_name, links, by_key)
+end
+
+private fn mlp_match_host_exports(req_names, contracts_by_name, links, by_key)
+  let used_symbols = {}
+  for lnk in links
+    set used_symbols = put(used_symbols, lnk.symbol, true)
+  end
+  let host_exports = []
+  for req_name in req_names
+    let matched_link = nil
+    for lnk in links
+      if has?(lnk, 'unit_kind') and lnk.unit_kind == JytIr.UNIT_FUNCTION() and lnk.target.unit_id == 0 and has?(lnk, 'export_name') and lnk.export_name == req_name
+        set matched_link = lnk
+      end
+    end
+    let matched_target = nil
+    if matched_link != nil
+      set matched_target = mlp_get_tgrid(by_key, matched_link.target)
+    end
+    if matched_link == nil or matched_target == nil
+      return Result.error_with('mir_host_export_missing', 'exported function not found in entry unit: ' + req_name)
+    end
+    if has?(matched_target, 'fixed_positional') and matched_target.fixed_positional == false
+      return Result.error_with('mir_host_export_convention', 'exported function must have fixed-positional parameters: ' + req_name)
+    end
+    if has?(contracts_by_name, req_name)
+      let exp_arity = len(contracts_by_name[req_name].signature.parameters)
+      let act_arity = len(matched_target.signature.parameters)
+      if exp_arity != act_arity
+        return Result.error_with('mir_host_export_arity', 'host contract arity mismatch for ' + req_name + ': expected ' + to_s(exp_arity) + ', got ' + to_s(act_arity))
+      end
+    end
+    let exp_sym = mlp_export_symbol(req_name)
+    if has?(used_symbols, exp_sym)
+      return Result.error_with('mir_host_export_collision', 'host export symbol collision: ' + exp_sym)
+    end
+    set used_symbols = put(used_symbols, exp_sym, true)
+    set host_exports = push(host_exports, {name: req_name, symbol: exp_sym, internal_symbol: matched_link.symbol, target: matched_link.target})
+  end
+  return Result.ok(host_exports)
+end
+
+private fn mlp_plan_all_targets(hir, workers, actors, program)
+  let indexed = mlp_index_targets(hir.targets)
+  if !indexed.ok
+    return indexed
+  end
+  if len(hir.targets) != len(hir.functions) + len(workers) + len(actors) + len(indexed.value.externals)
+    return Result.error_with('mir_link_definition', 'every target must have exactly one complete definition')
+  end
+  let p_fns = mlp_plan_functions(hir.functions, indexed.value.by_key)
+  if !p_fns.ok
+    return p_fns
+  end
+  let p_w = mlp_plan_workers(workers, indexed.value.by_key, p_fns.value.seen)
+  if !p_w.ok
+    return p_w
+  end
+  let p_a = mlp_plan_actors(actors, indexed.value.by_key, p_w.value.seen)
+  if !p_a.ok
+    return p_a
+  end
+  let p_ext = mlp_plan_externals_and_entries(indexed.value.externals, hir, program, p_a.value.seen)
+  if !p_ext.ok
+    return p_ext
+  end
+  let all_links = mlp_append_all(mlp_append_all(mlp_append_all(p_fns.value.links, p_w.value.links), p_a.value.links), p_ext.value)
+  return Result.ok({links: all_links, by_key: indexed.value.by_key})
+end
+
+module JytMirLinkPlan
+  fn defined_module_with_exports(hir, host_options)
+    if JytHirGraph.kind_id(hir) != JytHirGraph.NK_HIR_MODULE()
+      return Result.error_with('mir_link_module', 'declared HIR schema and version are required')
+    end
+    let program = JytIr.opt_prop(hir, 'program', nil)
+    let w_res = mlp_admit_workers(hir)
+    if !w_res.ok
+      return w_res
+    end
+    let actors = JytIr.opt_array(hir, 'actors')
+    let all_t = mlp_plan_all_targets(hir, w_res.value, actors, program)
+    if !all_t.ok
+      return all_t
+    end
+    let host_res = mlp_plan_host_exports(host_options, all_t.value.links, all_t.value.by_key)
+    if !host_res.ok
+      return host_res
+    end
+    let out_hir = hir
+    if len(host_res.value) > 0
+      set out_hir = {...hir, host_exports: host_res.value}
+    end
+    return Result.ok({hir: out_hir, links: all_t.value.links})
+  end
+end

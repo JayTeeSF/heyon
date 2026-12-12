@@ -1,0 +1,968 @@
+# Pure-Hey CLI porcelain subcommand router & multi-call dispatcher
+# (replaces runtime/hey_cli_driver.c; zero shell / coreutil invocations).
+
+import './jyt_driver_targets.jyt'
+import './jyt_driver_pipeline.jyt'
+import './jyt_driver_target_mgr.jyt'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn dc_has_stdlib_version?(root)
+  return Files.file?(Files.join(root, 'stdlib/Version.jyt')) or Files.file?(Files.join(root, 'stdlib/Version.hey'))
+end
+
+private fn dc_resolve_tool_file(root, rel)
+  if Text.ends_with?(rel, '.hey')
+    let jyt_p = Files.join(root, Text.slice(rel, 0, len(rel) - 4) + '.jyt')
+    if Files.file?(jyt_p)
+      return jyt_p
+    end
+  end
+  return Files.join(root, rel)
+end
+
+private fn dc_checkout_env(root)
+  let env_map = {}
+  if dc_has_stdlib_version?(root)
+    set env_map = put(env_map, 'HEY_ROOT', root)
+    set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+    if len(Env.default('HEY_COMPILER_BUILD_DIR', '')) == 0
+      set env_map = put(env_map, 'HEY_COMPILER_BUILD_DIR', Files.join(root, 'build'))
+    end
+  end
+  return env_map
+end
+
+private fn dc_find_full_launcher(root)
+  let explicit = Env.default('HEY_RUN_FULL', '')
+  if len(explicit) > 0
+    let hit = JytDriverTargets.resolve_exec(explicit)
+    if len(hit) > 0
+      return hit
+    end
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let sib = JytDriverTargets.resolve_exec(Files.join(Files.dirname(exe), 'hey-full'))
+    if len(sib) > 0
+      return sib
+    end
+  end
+  for rel in ['libexec/hey/hey-full', 'build/hey-full']
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  return ''
+end
+
+private fn dc_require_full_launcher(root)
+  let launcher = dc_find_full_launcher(root)
+  if len(launcher) > 0
+    return launcher
+  end
+  warn 'hey: compiled application launcher is missing; run make build/hey'
+  Process.exit(70)
+  return ''
+end
+
+private fn dc_exec_replace(env_map, argv)
+  let _r = Process.exec_env_argv(env_map, argv)
+  warn 'hey: could not execute ' + argv[0]
+  return 70
+end
+
+private fn dc_exec_hey_tool(root, tool_rel, extra_first, rest_args)
+  let launcher = dc_require_full_launcher(root)
+  let cmd = [launcher, dc_resolve_tool_file(root, tool_rel)]
+  if len(extra_first) > 0
+    set cmd = push(cmd, extra_first)
+  end
+  for a in rest_args
+    set cmd = push(cmd, a)
+  end
+  return dc_exec_replace(dc_checkout_env(root), cmd)
+end
+
+private fn dc_exec_hey_tool_in_root(root, tool_rel, extra_first, rest_args)
+  let launcher = dc_require_full_launcher(root)
+  let cmd = [launcher, dc_resolve_tool_file(root, tool_rel)]
+  if len(extra_first) > 0
+    set cmd = push(cmd, extra_first)
+  end
+  for a in rest_args
+    set cmd = push(cmd, a)
+  end
+  let sp = Process.spawn(cmd, {cwd: root, env: dc_checkout_env(root), stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'})
+  if !sp.ok
+    warn 'hey: could not execute ' + launcher
+    return 70
+  end
+  let w = Process.wait(sp.value.child, -1)
+  if !w.ok
+    return 70
+  end
+  return w.value.exit
+end
+
+private fn dc_exec_full_launcher_env(root, missing_msg, prepend_flag, extra_env, rest_args)
+  let launcher = dc_find_full_launcher(root)
+  if len(launcher) == 0
+    warn missing_msg
+    return 70
+  end
+  let cmd = [launcher]
+  if len(prepend_flag) > 0
+    set cmd = push(cmd, prepend_flag)
+  end
+  for a in rest_args
+    set cmd = push(cmd, a)
+  end
+  return dc_exec_replace({...dc_checkout_env(root), ...extra_env}, cmd)
+end
+
+private fn dc_exec_full_launcher(root, missing_msg, prepend_flag, rest_args)
+  return dc_exec_full_launcher_env(root, missing_msg, prepend_flag, {}, rest_args)
+end
+
+private fn dc_exec_rel_script(root, rel, rest_args)
+  let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+  if len(hit) == 0
+    warn 'hey: this subcommand is only available inside a Hey source checkout'
+    return 70
+  end
+  return dc_exec_replace(dc_checkout_env(root), [hit, ...rest_args])
+end
+
+private fn dc_exec_bundled_or_tool(root, bin_name, tool_rel, rest_args)
+  for rel in ['libexec/hey/' + bin_name, 'bin/' + bin_name, 'build/' + bin_name]
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return dc_exec_replace(dc_checkout_env(root), [hit, ...rest_args])
+    end
+  end
+  if len(tool_rel) > 0 and Files.file?(dc_resolve_tool_file(root, tool_rel))
+    return dc_exec_hey_tool(root, tool_rel, '', rest_args)
+  end
+  warn 'hey: bundled binary is missing: ' + bin_name
+  return 70
+end
+
+private fn dc_slice_args(args, start_idx)
+  let out = []
+  let i = start_idx
+  while i < len(args)
+    set out = push(out, args[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn dc_help_main_head()
+  return <<~HELP
+    Hey command line
+
+    Everyday use
+      ./bin/hey                                 Start interactive Hey (compiled REPL)
+      ./bin/hey -i [FILE.hey [args...]]         Run optional FILE.hey, then stay interactive (--interactive)
+      ./bin/hey FILE.hey [args...]              Compile/cache and run a Hey program
+      ./bin/hey run FILE.hey [args...]          Compile/cache and run a Hey program
+      ./bin/hey --warn-boxed FILE.hey [args...] Report MIR boxed-fallback optimization tips
+      ./bin/hey --phase-profile PATH FILE.hey   Write per-phase compiler telemetry to PATH
+      ./bin/hey -- FILE.hey [args...]           Run a script whose name begins with -
+      ./bin/hey -e CODE [args...]               Compile/cache and run inline Hey code (--eval)
+      ./bin/hey build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.hey -o APP  Build a native application
+      ./bin/hey check [--warn-boxed] [--phase-profile PATH] FILE.hey   Check and type/MIR-verify a Hey program
+      ./bin/jayotee fix [--check] PATH...       Auto-fix warnings, legacy bare builtins, and .length/.size
+      ./bin/jayotee fix rename [--check] OLD NEW PATH... Symbol-ID-based rename across files
+      ./bin/jayotee fix migrate-hey [--check] PATH... Migrate legacy Hey files, manifests, and env vars to Jayotee
+      ./bin/hey audit [PATH...] [--json] [--strict]  Audit re-let shadowing, deprecations, and capabilities
+      ./bin/hey explain [--ownership] [--regions] [--json] FILE.hey  Inspect ownership, regions, and --warn-boxed
+      ./bin/hey lsp                             Start self-hosted Hey LSP server (JSON-RPC 2.0 stdio)
+      ./bin/hey doctor                          Check SDK health, codegen tools, and installed targets
+      ./bin/hey target list|info|add ...        List, inspect, or install cross-compile targets
+      ./bin/hey test FILE.hey                   Run embedded specs in one source file
+      ./bin/hey -v | --version                  Print the Hey toolchain version
+      ./bin/hey test [TEST-OPTIONS]              Run repository verification
+      ./bin/hey verify preflight|focused|matrix  Run explicit verification tiers
+      ./bin/hey phase admit|hir|mir|llvm|build|run  Replay deterministic compiler phases
+      ./bin/hey doc SYMBOL                      Describe a language or stdlib symbol
+      ./bin/hey cache path|gc                   Inspect or garbage-collect caches
+      ./bin/hey calibrate                       Measure and cache this machine's Cost.*_ns()
+      ./bin/hey install [OPTIONS]               Install/configure this Hey checkout
+  HELP
+end
+
+private fn dc_help_main_text()
+  return dc_help_main_head() + <<~HELP
+
+    Learning and documentation
+      ./bin/hey tour list|run|verify
+      ./bin/hey challenge list|show|check|verify
+      ./bin/hey learn build|verify|profile
+      ./bin/hey doc-site --out DIR [OPTIONS]    Low-level renderer
+
+    Packages and native extensions
+      ./bin/hey package ...                     Package install/publish/lock commands
+      ./bin/hey native ...                      Generate native-extension ABI shims
+      ./bin/hey vendor ...                      Vendor a target distribution into an app
+
+    Distributions
+      ./bin/hey windows runtime-test-bundle ... Temporary Win32 runtime promotion harness
+      ./bin/hey mobile ios|android ...          Native mobile target commands
+
+    More help
+      ./bin/hey help all
+      ./bin/hey help windows
+      ./libexec/test --help
+      ./libexec/perf --help
+
+    Only hey, test, perf, and the source-ZIP bootstrap helpers are
+    stable top-level source-checkout commands. Implementations live under
+    bin/subcmds and tools; those paths are plumbing and are not a public CLI.
+  HELP
+end
+
+private fn dc_help_all_tail()
+  return <<~TAIL
+
+    Source-checkout maintenance
+      ./bin/hey build-self [MODE]               Run Hey self-host build orchestrator
+      ./bin/hey clean                           Remove generated build products
+      ./bin/hey rebuild                         Clean and rebuild the compiler
+      ./bin/hey selfc ...                       Invoke the self-hosted compiler driver
+      ./bin/hey perf ...                        Same command family as ./libexec/perf
+      ./bin/hey zip [OPTIONS]                   Generate a safe complete source ZIP
+      ./bin/hey windows azure-create|status|delete
+      ./libexec/test --conformance|--compiler-contract|--release-a|--release-b|--release-c
+      ./libexec/perf scheduler [OPTIONS]            Scheduler profile matrix
+
+    Bootstrap-only top-level files
+      ./libexec/hey-zip-source                      Needed before an installed Hey exists
+      ./libexec/hey-apply-source-zip                Extracted from a candidate archive to apply it safely
+
+    Command policy
+      Public porcelain is selected through ./bin/hey, ./libexec/test,
+      and ./libexec/perf. bin/subcmds contains private implementations and compatibility
+      plumbing. tools/windows contains files copied into the temporary Windows test
+      ZIP; those scripts are not separate language commands.
+  TAIL
+end
+
+private fn dc_help_main(root, args)
+  let section = 'main'
+  if len(args) > 0 and len(args[0]) > 0
+    set section = args[0]
+  end
+  if section == 'main' or section == 'help'
+    print dc_help_main_text()
+    return 0
+  end
+  if section == 'all' or section == 'commands' or section == '--all'
+    print dc_help_main_text() + dc_help_all_tail()
+    return 0
+  end
+  if section == 'windows'
+    return dc_exec_rel_script(root, 'bin/subcmds/hey-windows', ['help'])
+  end
+  warn 'unknown help topic: ' + section + "\ntry: ./bin/hey help all"
+  return 2
+end
+
+private fn dc_sdk_include_dir(root)
+  for rel in ['include', 'libexec/hey/include', 'runtime']
+    let dir = Files.join(root, rel)
+    if Files.file?(Files.join(dir, 'jyt_native_abi.h')) or Files.file?(Files.join(dir, 'hey_native_abi.h'))
+      return dir
+    end
+  end
+  return Files.join(root, 'include')
+end
+
+private fn dc_native_main(root, args)
+  let first = ''
+  if len(args) > 0
+    set first = args[0]
+  end
+  if first == '--help' or first == '-h' or first == 'help'
+    print <<~HELP
+      Jayotee native extension generator
+
+      Usage:
+        jayotee native generate jyt.native.json --out build/generated
+        jayotee native --manifest jyt.native.json --out build/generated
+        jayotee native include-dir
+
+      Reads a structured native-extension manifest (jyt.native.json or hey.native.json),
+      checks its ABI v2 value and handle shapes, and writes the C ABI headers, glue,
+      and native lockfile.
+    HELP
+    return 0
+  end
+  if first == 'include-dir'
+    says dc_sdk_include_dir(root)
+    return 0
+  end
+  return dc_exec_bundled_or_tool(root, 'hey-native-gen', 'tools/jyt_native_generate.jyt', args)
+end
+
+private fn dc_toolchain_main(root, args)
+  for rel in ['libexec/hey/hey-toolchain', 'build/hey-toolchain']
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return dc_exec_replace(dc_checkout_env(root), [hit, ...args])
+    end
+  end
+  warn 'hey-toolchain: the native toolchain tool is missing; run make build/hey-toolchain'
+  return 70
+end
+
+private fn dc_repl_script_env(args)
+  let i = 0
+  while i < len(args)
+    let a = args[i]
+    if a == '-i' or a == '--interactive' or a == '--quiet' or a == '-q' or Text.starts_with?(a, '--session-dir=')
+      set i = i + 1
+    elsif a == '--session-dir'
+      set i = i + 2
+    elsif a == '--'
+      if i + 1 < len(args) and Files.file?(args[i + 1])
+        return {HEY_SCRIPT_PATH: JytDriverTargets.abs_path(args[i + 1])}
+      end
+      return {}
+    elsif Text.starts_with?(a, '-')
+      return {}
+    else
+      if Files.file?(a)
+        return {HEY_SCRIPT_PATH: JytDriverTargets.abs_path(a)}
+      end
+      return {}
+    end
+  end
+  return {}
+end
+
+private fn dc_refresh_stale_repl(root, repl_bin)
+  let rmeta = Files.metadata(repl_bin)
+  let stale = false
+  for rel in ['tools/hey_repl.jyt', 'tools/hey_repl.hey', 'stdlib/Version.jyt', 'stdlib/Version.hey', 'build/hey_runtime.o']
+    let p = Files.join(root, rel)
+    if Files.file?(p) and Files.metadata(p).modified_ns > rmeta.modified_ns
+      set stale = true
+    end
+  end
+  if !stale
+    return
+  end
+  for rel in ['build/hey-bootstrap', 'build/bootstrap']
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      let _r = Process.run_argv([hit, 'all'])
+      return
+    end
+  end
+end
+
+private fn dc_exec_repl(root, args)
+  let env_map = {...dc_checkout_env(root), ...dc_repl_script_env(args)}
+  let hit = JytDriverTargets.resolve_exec(Files.join(root, 'libexec/hey/hey-repl'))
+  if len(hit) == 0
+    set hit = JytDriverTargets.resolve_exec(Files.join(root, 'build/hey-repl'))
+    if len(hit) > 0
+      dc_refresh_stale_repl(root, hit)
+    end
+  end
+  if len(hit) == 0
+    warn 'hey: compiled interactive session host is missing; run make build/hey'
+    return 70
+  end
+  return dc_exec_replace(env_map, [hit, ...args])
+end
+
+private fn dc_cmd_expressions(root, args)
+  let sub = 'list'
+  if len(args) > 1 and len(args[1]) > 0
+    set sub = args[1]
+  end
+  if sub == '--first-run' or sub == 'first-run'
+    says 'Hey now. Type help, run <file>, or quit.'
+    return 0
+  elsif sub == '--easter-egg' or sub == 'easter-egg' or sub == 'hay'
+    says 'not hay. hay is for horses.'
+    return 0
+  elsif sub == '--tagline' or sub == 'tagline'
+    says 'Hey Siri / Hey Google / Hey HEY hey!'
+    return 0
+  elsif sub == '--help' or sub == '-h' or sub == 'help'
+    print <<~HELP
+      Hey expressions
+
+      Usage:
+        ./bin/hey expressions
+        ./bin/hey expressions --random
+        ./bin/hey expressions --first-run
+        ./bin/hey expressions --easter-egg
+        ./bin/hey expressions --tagline
+
+      Prints the friendly Hey expression catalogue from stdlib/JytExpressions.jyt.
+    HELP
+    return 0
+  elsif sub == 'list' or sub == '--list'
+    return dc_exec_hey_tool(root, 'tools/jyt_expressions.jyt', '', [])
+  elsif sub == '--random' or sub == 'random' or sub == 'sample' or sub == '--sample'
+    let launcher = dc_require_full_launcher(root)
+    let r = Process.run_env_argv(dc_checkout_env(root), [launcher, Files.join(root, 'tools/jyt_expressions.jyt')])
+    if !r.ok
+      return 1
+    end
+    let lines = Text.lines(r.stdout)
+    if len(lines) == 0
+      return 1
+    end
+    let pick = Env.pid() % len(lines)
+    says lines[pick]
+    return 0
+  end
+  warn 'unknown expressions option: ' + sub
+  return 2
+end
+
+private fn dc_cmd_doc(root, args)
+  let sub = ''
+  if len(args) > 1
+    set sub = args[1]
+  end
+  if sub == 'site'
+    return dc_exec_hey_tool(root, 'tools/jyt_doc_site.jyt', '', dc_slice_args(args, 2))
+  elsif sub == '--help' or sub == '-h' or sub == 'help'
+    print <<~HELP
+      Hey API docs
+
+      Usage:
+        ./bin/hey doc
+        ./bin/hey doc net.listener
+        ./bin/hey doc --reserved [--format tsv|json]
+        ./bin/hey doc jobs.result
+
+      Prints source-visible API reference metadata from stdlib:Docs. This is the
+      current describe surface used by the CLI and generated API documentation.
+
+      --reserved lists the reserved built-in names: the functions the Hey prelude
+      provides to every file. Defining, binding or concealing one of these names
+      compiles with a warning.
+    HELP
+    return 0
+  elsif sub == '--reserved'
+    let pre = Files.join(root, 'stdlib/runtime_bindings/JytPrelude.jyt')
+    if !Files.file?(pre)
+      set pre = Files.join(root, 'stdlib/runtime_bindings/HeyPrelude.jyt')
+    end
+    if !Files.file?(pre)
+      set pre = Files.join(root, 'stdlib/runtime_bindings/JytPrelude.jyt')
+    end
+    return dc_exec_hey_tool(root, 'tools/jyt_doc_reserved.jyt', pre, dc_slice_args(args, 2))
+  end
+  return dc_exec_hey_tool(root, 'tools/jyt_docs.jyt', '', dc_slice_args(args, 1))
+end
+
+private fn dc_cmd_package(root, args)
+  let sub = ''
+  if len(args) > 1
+    set sub = args[1]
+  end
+  if sub == 'init'
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_package_init.jyt'), dc_slice_args(args, 2))
+  end
+  for pc in ['doctor', 'check', 'test', 'function-table', 'release', 'publish', 'all', 'source-zip', 'bump', 'update-packages', 'update_packages', 'helper-path']
+    if sub == pc
+      return dc_exec_bundled_or_tool(root, 'hey-packager', 'tools/jyt_packager.jyt', dc_slice_args(args, 1))
+    end
+  end
+  for rel in ['libexec/hey/hey-package', 'bin/hey-package', 'build/hey-package', 'build/hey-package-llvm']
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return dc_exec_replace(dc_checkout_env(root), [hit, ...dc_slice_args(args, 1)])
+    end
+  end
+  return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_package.jyt'), dc_slice_args(args, 1))
+end
+
+private fn dc_cmd_advise(root, args)
+  if len(args) < 2 or args[1] == '--help' or args[1] == '-h'
+    print <<~HELP
+      Usage: hey advise <program.hey | program.hir>
+
+      Reads the program's semantic HIR and reports each boxed-dispatch `*` site
+      (a value whose String-vs-number kind is only known at runtime) with the
+      explicit `.to_i` / `.to_s` conversion that would make it static scalar code.
+      Read-only: it never builds or modifies anything.
+    HELP
+    return 0
+  end
+  let src = args[1]
+  if Text.ends_with?(src, '.hir')
+    return dc_exec_hey_tool(root, 'tools/jyt_advise.jyt', src, [])
+  end
+  if !Files.file?(src)
+    warn 'hey advise: file not found: ' + src
+    return 2
+  end
+  let wk = JytDriverPipeline.make_work_dir(root, 'hey advise', 'hey-advise')
+  let pipeline_bin = JytDriverPipeline.select_pipeline(root, 'hey advise')
+  let hir_out = Files.join(wk.dir, 'program.hir')
+  let _st = JytDriverPipeline.run_pipeline_stage(root, 'hey advise', pipeline_bin, 'compile-hir', JytDriverTargets.abs_path(src), hir_out, [], {TMPDIR: wk.base}, wk.dir)
+  let launcher = dc_require_full_launcher(root)
+  let sp = Process.spawn([launcher, Files.join(root, 'tools/jyt_advise.jyt'), hir_out], {env: dc_checkout_env(root), stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'})
+  let rc = 70
+  if sp.ok
+    let w = Process.wait(sp.value.child, -1)
+    if w.ok
+      set rc = w.value.exit
+    end
+  end
+  let _rm = Files.remove_tree(wk.dir)
+  return rc
+end
+
+private fn dc_cmd_rebuild_or_clean(root, cmd, rest)
+  for rel in ['build/bootstrap', 'bootstrap', 'build/hey-bootstrap']
+    let hit = JytDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return dc_exec_replace(dc_checkout_env(root), [hit, cmd, ...rest])
+    end
+  end
+  if cmd == 'clean'
+    let _rm = Files.remove_tree(Files.join(root, 'build'))
+    return 0
+  end
+  let bsrc = Files.join(root, 'bootstrap.c')
+  let bbin = Files.join(root, 'build/bootstrap')
+  if Files.file?(bsrc)
+    let _mk = Files.ensure_dir(Files.join(root, 'build'))
+    let cc = JytDriverTargets.select_clang_cmd(root).bin
+    let r = Process.run_argv([cc, '-O2', '-std=c11', bsrc, '-o', bbin])
+    if r.ok
+      let _ch = Files.make_executable(bbin)
+      return dc_exec_replace(dc_checkout_env(root), [bbin, cmd, ...rest])
+    end
+  end
+  return 70
+end
+
+private fn dc_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+private fn dc_find_package_project_root()
+  let explicit = dc_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'HEY_PROJECT_ROOT'])
+  let cur = Env.cwd()
+  if len(explicit) > 0
+    set cur = JytDriverTargets.abs_path(explicit)
+  end
+  while len(cur) > 0
+    if (Files.file?(Files.join(cur, 'jyt-package.json')) and Files.file?(Files.join(cur, 'jyt.lock.json'))) or (Files.file?(Files.join(cur, 'hey-package.json')) and Files.file?(Files.join(cur, 'hey.lock.json')))
+      return cur
+    end
+    let parent = Files.dirname(cur)
+    if len(parent) == 0 or parent == cur
+      return ''
+    end
+    set cur = parent
+  end
+  return ''
+end
+
+private fn dc_try_package_command(root, args)
+  if len(args) == 0 or len(args[0]) == 0
+    return false
+  end
+  let project = dc_find_package_project_root()
+  if len(project) == 0
+    return false
+  end
+  let query_cmd = []
+  let pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'bin/hey-package'))
+  if len(pkg_bin) == 0
+    set pkg_bin = JytDriverTargets.resolve_exec(Files.join(root, 'build/hey-package-llvm'))
+  end
+  if len(pkg_bin) > 0
+    set query_cmd = [pkg_bin, 'command-path', args[0], '--project', project]
+  else
+    let launcher = dc_find_full_launcher(root)
+    if len(launcher) == 0
+      return false
+    end
+    set query_cmd = [launcher, Files.join(root, 'tools/jyt_package.jyt'), 'command-path', args[0], '--project', project]
+  end
+  let r = Process.run_argv(query_cmd)
+  if !r.ok
+    return false
+  end
+  let target = Text.trim(r.stdout)
+  if len(target) == 0
+    return false
+  end
+  let pkg_dir_path = Files.join(project, '.jyt/packages')
+  if !Files.directory?(pkg_dir_path)
+    set pkg_dir_path = Files.join(project, '.hey/packages')
+  end
+  let lock_file_path = Files.join(project, 'jyt.lock.json')
+  if !Files.file?(lock_file_path)
+    set lock_file_path = Files.join(project, 'hey.lock.json')
+  end
+  let env_map = {
+    HEY_ROOT: root,
+    HEY_STDLIB_PATH: Files.join(root, 'stdlib'),
+    HEY_PROJECT_ROOT: project,
+    HEY_PACKAGE_PATH: pkg_dir_path,
+    HEY_LOCKFILE: lock_file_path
+  }
+  let launcher = dc_require_full_launcher(root)
+  let _rc = dc_exec_replace(env_map, [launcher, target, ...dc_slice_args(args, 1)])
+  Process.exit(70)
+  return true
+end
+
+private fn dc_default_compile_self(root, fallback_self)
+  for rel in ['bin/hey-compile', 'bin/subcmds/hey-compile']
+    let p = Files.join(root, rel)
+    if Files.file?(p)
+      return p
+    end
+  end
+  if len(fallback_self) > 0
+    return fallback_self
+  end
+  return 'hey-compile'
+end
+
+private fn dc_dispatch_core_cmds(root, self_loc, cmd, args)
+  let rest = dc_slice_args(args, 1)
+  if cmd == '-i' or cmd == '--interactive' or cmd == '--quiet' or cmd == '-q' or cmd == '--session-dir' or Text.starts_with?(cmd, '--session-dir=')
+    return {handled: true, rc: dc_exec_repl(root, args)}
+  elsif cmd == '--llvm-fragment'
+    if len(args) < 2 or len(args[1]) == 0
+      warn 'hey: --llvm-fragment requires FILE.hey'
+      return {handled: true, rc: 2}
+    end
+    if !Files.file?(args[1])
+      warn 'hey: fragment not found: ' + args[1]
+      return {handled: true, rc: 2}
+    end
+    let launcher = dc_require_full_launcher(root)
+    return {handled: true, rc: dc_exec_replace({...dc_checkout_env(root), HEY_RUN_MODE: 'repl-fragment'}, [launcher, ...rest])}
+  elsif cmd == 'help' or cmd == '--help' or cmd == '-h' or cmd == 'commands'
+    return {handled: true, rc: dc_help_main(root, rest)}
+  elsif cmd == '--version' or cmd == 'version' or cmd == '-v'
+    says Version.current()
+    return {handled: true, rc: 0}
+  elsif cmd == '--sdk-include'
+    says dc_sdk_include_dir(root)
+    return {handled: true, rc: 0}
+  elsif cmd == '--link-inputs' and len(args) == 1
+    return {handled: true, rc: JytDriverPipeline.compile_main(root, dc_default_compile_self(root, self_loc), ['--link-inputs'])}
+  elsif cmd == '--docs'
+    print "Hey docs:\n  docs/developers/00-quick-start.md\n  docs/developers/13-language-reference.md\n"
+    return {handled: true, rc: 0}
+  elsif cmd == 'hay'
+    says 'not hay. hay is for horses.'
+    return {handled: true, rc: 0}
+  elsif cmd == 'expressions'
+    return {handled: true, rc: dc_cmd_expressions(root, args)}
+  elsif cmd == 'repl'
+    warn "hey: start interactive mode with 'hey' or 'hey -i' (not 'hey repl')"
+    return {handled: true, rc: 2}
+  end
+  return {handled: false, rc: 0}
+end
+
+private fn dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
+  let rest = dc_slice_args(args, 1)
+  if cmd == 'build' or cmd == 'check'
+    return {handled: true, rc: JytDriverPipeline.compile_main(root, dc_default_compile_self(root, self_loc), args)}
+  elsif cmd == 'run'
+    if len(rest) == 0
+      warn 'usage: hey run FILE.hey [args...]'
+      return {handled: true, rc: 2}
+    end
+    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', rest)}
+  elsif cmd == 'compile'
+    let c_args = rest
+    if len(rest) == 0 or (rest[0] != 'build' and rest[0] != 'check' and !Text.starts_with?(rest[0], '--') and rest[0] != '-v')
+      set c_args = ['build', ...rest]
+    end
+    return {handled: true, rc: JytDriverPipeline.compile_main(root, dc_default_compile_self(root, self_loc), c_args)}
+  elsif cmd == 'phase' or cmd == 'phases'
+    return {handled: true, rc: JytDriverPipeline.phase_main(root, rest)}
+  elsif cmd == 'selfc'
+    return {handled: true, rc: JytDriverPipeline.selfc_main(root, dc_default_compile_self(root, self_loc), rest)}
+  elsif cmd == 'native'
+    return {handled: true, rc: dc_native_main(root, rest)}
+  elsif cmd == 'toolchain' or cmd == 'link-ll'
+    return {handled: true, rc: dc_toolchain_main(root, args)}
+  elsif cmd == 'doctor'
+    return {handled: true, rc: dc_toolchain_main(root, ['doctor', ...rest])}
+  elsif cmd == 'test'
+    if len(args) == 1
+      if Files.file?(Files.join(root, 'libexec/test'))
+        return {handled: true, rc: dc_exec_rel_script(root, 'libexec/test', [])}
+      end
+      warn 'usage: hey test <FILE.hey>...'
+      return {handled: true, rc: 2}
+    end
+    let t1 = args[1]
+    if t1 == '--all' or t1 == 'all'
+      return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-test', ['--full'])}
+    end
+    if Text.ends_with?(t1, '.jyt') or Text.ends_with?(t1, '.hey') or Text.ends_with?(t1, '.jytx') or Text.ends_with?(t1, '.heyx')
+      return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled test launcher is missing; run make build/hey', '--test', rest)}
+    end
+    return {handled: true, rc: dc_exec_rel_script(root, 'libexec/test', rest)}
+  elsif cmd == 'doc' or cmd == 'docs' or cmd == 'describe'
+    return {handled: true, rc: dc_cmd_doc(root, args)}
+  elsif cmd == 'package' or cmd == 'packages'
+    return {handled: true, rc: dc_cmd_package(root, args)}
+  elsif cmd == 'packager'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-packager', 'tools/jyt_packager.jyt', rest)}
+  elsif cmd == 'fmt'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-fix', 'tools/jyt_fix.jyt', rest)}
+  end
+  return {handled: false, rc: 0}
+end
+
+private fn dc_cmd_target(root, rest)
+  if JytDriverTargetMgr.handles?(rest)
+    return JytDriverTargetMgr.main(root, rest)
+  end
+  if Files.file?(Files.join(root, 'tools/jyt_target_archive.jyt'))
+    return dc_exec_hey_tool(root, 'tools/jyt_target_archive.jyt', '', rest)
+  end
+  return JytDriverTargetMgr.main(root, rest)
+end
+
+private fn dc_dispatch_repo_cmds(root, cmd, rest)
+  if cmd == 'perf'
+    return {handled: true, rc: dc_exec_rel_script(root, 'libexec/perf', rest)}
+  elsif cmd == 'zip'
+    return {handled: true, rc: dc_exec_rel_script(root, 'libexec/hey-zip-source', rest)}
+  elsif cmd == 'windows'
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-windows', rest)}
+  elsif cmd == 'mobile'
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-mobile', rest)}
+  elsif cmd == 'verify'
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-verify', rest)}
+  elsif cmd == 'rebuild' or cmd == 'clean'
+    return {handled: true, rc: dc_cmd_rebuild_or_clean(root, cmd, rest)}
+  elsif cmd == 'cache'
+    return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/hey-cache', rest)}
+  elsif cmd == 'install'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-install', 'tools/jyt_install.jyt', rest)}
+  end
+  return {handled: false, rc: 0}
+end
+
+private fn dc_dispatch_tool_cmds(root, cmd, args)
+  let rest = dc_slice_args(args, 1)
+  if cmd == 'build-self'
+    return {handled: true, rc: dc_exec_hey_tool(root, 'tools/jyt_build_self.jyt', '', rest)}
+  elsif cmd == 'vendor'
+    return {handled: true, rc: dc_exec_hey_tool(root, 'tools/jyt_vendor.jyt', '', rest)}
+  elsif cmd == 'target'
+    return {handled: true, rc: dc_cmd_target(root, rest)}
+  elsif cmd == 'doc-site' or cmd == 'site'
+    return {handled: true, rc: dc_exec_hey_tool(root, 'tools/jyt_doc_site.jyt', '', rest)}
+  elsif cmd == 'tour'
+    if len(rest) > 0 and (rest[0] == '--help' or rest[0] == '-h')
+      return {handled: true, rc: dc_exec_hey_tool_in_root(root, 'tools/jyt_tour.jyt', 'help', dc_slice_args(args, 2))}
+    end
+    return {handled: true, rc: dc_exec_hey_tool_in_root(root, 'tools/jyt_tour.jyt', '', rest)}
+  elsif cmd == 'challenge' or cmd == 'challenges'
+    return {handled: true, rc: dc_cmd_challenge(root, args)}
+  elsif cmd == 'learn' or cmd == 'learning' or cmd == 'playground'
+    return {handled: true, rc: dc_exec_hey_tool_in_root(root, 'tools/jyt_learning_portal.jyt', '', rest)}
+  elsif cmd == 'calibrate'
+    if len(rest) > 0 and (rest[0] == '--help' or rest[0] == '-h')
+      print "Usage: hey calibrate\n\nMeasures what each runtime primitive costs on this machine with this toolchain\nbuild: a function call, an actor message, a worker-pool item, a Job item and a\nstream element, each the median of five batches. The result is cached per\ntoolchain build and machine, where Cost.*_ns() reads it. Until it has run,\nCost.*_ns() returns the built-in medians. Run it on a quiet machine.\n"
+      return {handled: true, rc: 0}
+    end
+    return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', Files.join(root, 'tools/jyt_calibrate.jyt'), rest)}
+  elsif cmd == 'advise'
+    return {handled: true, rc: dc_cmd_advise(root, args)}
+  elsif cmd == 'fix'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-fix', 'tools/jyt_fix.jyt', rest)}
+  elsif cmd == 'audit'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-audit', 'tools/jyt_audit.jyt', rest)}
+  elsif cmd == 'explain'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-explain', 'tools/jyt_explain.jyt', rest)}
+  elsif cmd == 'lsp'
+    return {handled: true, rc: dc_exec_bundled_or_tool(root, 'hey-lsp', 'tools/jyt_lsp.jyt', rest)}
+  end
+  return dc_dispatch_repo_cmds(root, cmd, rest)
+end
+
+private fn dc_cmd_challenge(root, args)
+  let rest = dc_slice_args(args, 1)
+  if len(args) >= 4 and args[1] == 'check' and len(args[3]) > 0
+    let abs_cand = JytDriverTargets.abs_path(args[3])
+    let fwd = [args[1], args[2], abs_cand, ...dc_slice_args(args, 4)]
+    return dc_exec_hey_tool_in_root(root, 'tools/jyt_challenges.jyt', '', fwd)
+  end
+  if len(rest) > 0 and (rest[0] == '--help' or rest[0] == '-h')
+    return dc_exec_hey_tool_in_root(root, 'tools/jyt_challenges.jyt', 'help', dc_slice_args(args, 2))
+  end
+  return dc_exec_hey_tool_in_root(root, 'tools/jyt_challenges.jyt', '', rest)
+end
+
+private fn dc_command_fallback(root, cmd, args)
+  if cmd == '-e' or cmd == '--eval'
+    if len(args) < 2
+      warn 'hey: ' + cmd + ' requires a code argument; run hey help'
+      return 2
+    end
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+  end
+  if Text.starts_with?(cmd, '--eval=') or cmd == '--warn-boxed' or cmd == '--phase-profile' or Text.starts_with?(cmd, '--phase-profile=') or cmd == '--deny' or cmd == '--allow' or Text.starts_with?(cmd, '--deny=') or Text.starts_with?(cmd, '--allow=')
+    let extra_env = {}
+    if cmd == '--phase-profile'
+      if len(args) < 2 or len(args[1]) == 0
+        warn 'hey: --phase-profile requires a path argument; run hey help'
+        return 2
+      end
+      set extra_env = put(extra_env, 'HEY_PHASE_PROFILE', args[1])
+    elsif Text.starts_with?(cmd, '--phase-profile=')
+      let pp = Text.slice(cmd, 16, len(cmd) - 16)
+      if len(pp) == 0
+        warn 'hey: --phase-profile requires a path argument; run hey help'
+        return 2
+      end
+      set extra_env = put(extra_env, 'HEY_PHASE_PROFILE', pp)
+    end
+    return dc_exec_full_launcher_env(root, 'hey: compiled application launcher is missing; run make build/hey', '', extra_env, args)
+  end
+  if cmd == '--'
+    if len(args) < 2
+      warn 'hey: missing file operand after --; run hey help'
+      return 2
+    end
+    if Files.file?(args[1])
+      return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+    end
+    warn 'hey: file not found: ' + args[1]
+    return 2
+  end
+  if Text.starts_with?(cmd, '-')
+    warn 'hey: unknown option ' + cmd + '; run hey help'
+    return 2
+  end
+  if dc_try_package_command(root, args)
+    return 0
+  end
+  if Files.file?(cmd)
+    return dc_exec_full_launcher(root, 'hey: compiled application launcher is missing; run make build/hey', '', args)
+  end
+  warn 'hey: unknown command or missing file: ' + cmd + '; run hey help'
+  return 2
+end
+
+private fn dc_command_main(root, self_loc, args)
+  if len(args) == 0 or len(args[0]) == 0
+    return dc_exec_repl(root, [])
+  end
+  let cmd = args[0]
+  let r1 = dc_dispatch_core_cmds(root, self_loc, cmd, args)
+  if r1.handled
+    return r1.rc
+  end
+  let r2 = dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
+  if r2.handled
+    return r2.rc
+  end
+  let r3 = dc_dispatch_tool_cmds(root, cmd, args)
+  if r3.handled
+    return r3.rc
+  end
+  return dc_command_fallback(root, cmd, args)
+end
+
+private fn dc_strip_exe(name)
+  let low = Text.lower(name)
+  if Text.ends_with?(low, '.exe')
+    return Text.slice(low, 0, len(low) - 4)
+  end
+  return low
+end
+
+private fn dc_resolve_root()
+  let explicit = dc_env_first(['JAYOTEE_ROOT', 'JYT_ROOT', 'JAYOTEE_HOME', 'JYT_HOME', 'HEY_ROOT'])
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return JytDriverTargets.realpath_or_copy(explicit)
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let dir1 = Files.dirname(exe)
+    let cand1 = Files.dirname(dir1)
+    if dc_has_stdlib_version?(cand1) or Files.file?(Files.join(cand1, 'libexec/hey/hey-selfc-pipeline')) or Files.file?(Files.join(cand1, 'build/hey-selfc-pipeline'))
+      return cand1
+    end
+    let cand2 = Files.dirname(cand1)
+    if dc_has_stdlib_version?(cand2) or Files.file?(Files.join(cand2, 'libexec/hey/hey-selfc-pipeline'))
+      return cand2
+    end
+    return cand1
+  end
+  return Env.cwd()
+end
+
+private fn dc_unwrap_trampoline_args(raw)
+  let prog = Files.basename(Env.executable_path())
+  let self_loc = Env.executable_path()
+  let idx = 0
+  while idx + 1 < len(raw) and (raw[idx] == '--hey-driver-prog' or raw[idx] == '--hey-driver-self')
+    if raw[idx] == '--hey-driver-prog'
+      set prog = Files.basename(raw[idx + 1])
+    else
+      set self_loc = raw[idx + 1]
+    end
+    set idx = idx + 2
+  end
+  return {prog: dc_strip_exe(prog), self_loc: self_loc, args: dc_slice_args(raw, idx)}
+end
+
+module JytDriverCli
+  exposes main forms: [:qualified, :dotted]
+
+  fn main(raw_args)
+    let ctx = dc_unwrap_trampoline_args(raw_args)
+    let prog = ctx.prog
+    let args = ctx.args
+    if prog == 'hey-openssl-flags' or prog == 'jayotee-openssl-flags'
+      return JytDriverTargets.openssl_flags_main(args)
+    end
+    let root = dc_resolve_root()
+    let self_loc = ctx.self_loc
+    if prog == 'hey-compile' or prog == 'jayotee-compile'
+      return JytDriverPipeline.compile_main(root, self_loc, args)
+    elsif prog == 'hey-phase' or prog == 'jayotee-phase'
+      return JytDriverPipeline.phase_main(root, args)
+    elsif prog == 'hey-selfc' or prog == 'jayotee-selfc'
+      return JytDriverPipeline.selfc_main(root, self_loc, args)
+    elsif prog == 'hey-native' or prog == 'jayotee-native'
+      return dc_native_main(root, args)
+    elsif prog == 'hey-toolchain' or prog == 'jayotee-toolchain'
+      return dc_toolchain_main(root, args)
+    elsif prog == 'hey-help' or prog == 'jayotee-help'
+      return dc_help_main(root, args)
+    end
+    return dc_command_main(root, self_loc, args)
+  end
+end

@@ -1,0 +1,767 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: indexed backward SSA liveness with transitive owner-outlives-view propagation
+import 'Result.jyt'
+import 'JytIr.jyt'
+
+private fn liveness_bit_table()
+  let bits = []
+  let cur = 1
+  for _ in 0..<32
+    set bits = push(bits, cur)
+    set cur = cur + cur
+  end
+  return bits
+end
+
+private fn liveness_zero_words(nwords)
+  let out = []
+  for _ in 0..<nwords
+    set out = push(out, 0)
+  end
+  return out
+end
+
+private fn liveness_false_flags(vcount)
+  let out = []
+  for _ in 0..<vcount
+    set out = push(out, false)
+  end
+  return out
+end
+
+private fn liveness_set_bit(words, vid, bits)
+  let w = vid >> 5
+  let mask = bits[vid & 31]
+  let cur = words[w]
+  if (cur & mask) != 0
+    return words
+  end
+  return put(words, w, cur | mask)
+end
+
+private fn liveness_clear_bit(words, vid, bits)
+  let w = vid >> 5
+  let mask = bits[vid & 31]
+  let cur = words[w]
+  if (cur & mask) == 0
+    return words
+  end
+  return put(words, w, cur ^ mask)
+end
+
+private fn liveness_has_bit?(words, vid, bits)
+  return (words[vid >> 5] & bits[vid & 31]) != 0
+end
+
+private fn liveness_or_words(left, right, nwords)
+  let out = left
+  for w in 0..<nwords
+    let rw = right[w]
+    if rw != 0
+      let lw = out[w]
+      let merged = lw | rw
+      if merged != lw
+        set out = put(out, w, merged)
+      end
+    end
+  end
+  return out
+end
+
+private fn liveness_words_equal?(left, right, nwords)
+  for w in 0..<nwords
+    if left[w] != right[w]
+      return false
+    end
+  end
+  return true
+end
+
+private fn liveness_words_to_sorted(words, vcount, bits)
+  let out = []
+  let wcount = len(words)
+  for w in 0..<wcount
+    let word = words[w]
+    if word != 0
+      let base = w << 5
+      let lim = 32
+      if base + lim > vcount
+        set lim = vcount - base
+      end
+      for b in 0..<lim
+        if (word & bits[b]) != 0
+          set out = push(out, base + b)
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn liveness_words_to_root_flags(words, alias_roots, vcount, bits)
+  let roots = liveness_false_flags(vcount)
+  let wcount = len(words)
+  for w in 0..<wcount
+    let word = words[w]
+    if word != 0
+      let base = w << 5
+      let lim = 32
+      if base + lim > vcount
+        set lim = vcount - base
+      end
+      for b in 0..<lim
+        if (word & bits[b]) != 0
+          let r = alias_roots[base + b]
+          if !roots[r]
+            set roots = put(roots, r, true)
+          end
+        end
+      end
+    end
+  end
+  return roots
+end
+
+private fn liveness_close_words(words, view_masks, nwords, bits)
+  if len(view_masks) == 0
+    return words
+  end
+  let out = words
+  for entry in view_masks
+    if liveness_has_bit?(out, entry.vid, bits)
+      set out = liveness_or_words(out, entry.mask, nwords)
+    end
+  end
+  return out
+end
+
+private fn liveness_is_borrow_op?(op_id)
+  return op_id == JytIr.OP_BORROW_FIELD() or op_id == JytIr.OP_BORROW_INDEX() or op_id == JytIr.OP_BORROW_SLICE()
+end
+
+private fn liveness_is_borrow_result_op?(op)
+  if liveness_is_borrow_op?(op.op)
+    return true
+  end
+  if has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+    let phys = op.attributes.physical
+    if has?(phys, 'ownership') and type(phys.ownership) == 'object' and has?(phys.ownership, 'result')
+      return JytIr.own_id(phys.ownership.result) == JytIr.OWN_BORROWED()
+    end
+  end
+  return false
+end
+
+private fn liveness_is_alias_convert?(op)
+  if (op.op != JytIr.OP_CONVERT() and op.op != JytIr.OP_STRINGIFY()) or len(op.operands) == 0
+    return false
+  end
+  if has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+    let phys = op.attributes.physical
+    if has?(phys, 'ownership') and type(phys.ownership) == 'object' and has?(phys.ownership, 'result')
+      let rid = JytIr.own_id(phys.ownership.result)
+      return rid == JytIr.OWN_ALIAS() or rid == JytIr.OWN_BORROWED()
+    end
+  end
+  return false
+end
+
+private fn liveness_list_contains?(items, target)
+  for item in items
+    if item == target
+      return true
+    end
+  end
+  return false
+end
+
+private fn liveness_push_direct_unique(direct, vid, owner_id)
+  let row = direct[vid]
+  if liveness_list_contains?(row, owner_id)
+    return direct
+  end
+  let d1 = put(direct, vid, [])
+  return put(d1, vid, push(row, owner_id))
+end
+
+private fn liveness_compute_transitive(direct)
+  let count = len(direct)
+  let transitive = []
+  for v in 0..<count
+    let dv = direct[v]
+    if len(dv) == 0
+      set transitive = push(transitive, [])
+    else
+      let seen = liveness_false_flags(count)
+      let ordered = []
+      let queue = []
+      for d in dv
+        if d != v and !seen[d]
+          set seen = put(seen, d, true)
+          set ordered = push(ordered, d)
+          set queue = push(queue, d)
+        end
+      end
+      let cursor = 0
+      while cursor < len(queue)
+        let cur = queue[cursor]
+        set cursor = cursor + 1
+        for nxt in direct[cur]
+          if nxt != v and !seen[nxt]
+            set seen = put(seen, nxt, true)
+            set ordered = push(ordered, nxt)
+            set queue = push(queue, nxt)
+          end
+        end
+      end
+      set transitive = push(transitive, ordered)
+    end
+  end
+  return transitive
+end
+
+private fn liveness_seed_owners(graph, count)
+  let direct = []
+  let any_seed = false
+  for _ in 0..<count
+    set direct = push(direct, [])
+  end
+  for value in graph.values
+    let vid = value.id
+    if has?(value, 'owner') and value.owner != nil
+      if type(value.owner) != 'integer' or value.owner < 0 or value.owner >= count or value.owner == vid
+        return Result.error_with('liveness_owner', 'invalid SSA owner identity on value')
+      end
+      set direct = liveness_push_direct_unique(direct, vid, value.owner)
+      set any_seed = true
+    end
+    let def = graph.definitions[vid]
+    if def.position >= 0
+      let op = graph.blocks[def.block].operations[def.position]
+      if liveness_is_borrow_result_op?(op)
+        if len(op.operands) == 0
+          return Result.error_with('liveness_owner', 'borrow projection requires an explicit owner operand')
+        end
+        set direct = liveness_push_direct_unique(direct, vid, op.operands[0])
+        set any_seed = true
+      end
+    end
+  end
+  return Result.ok({direct: direct, any_seed: any_seed})
+end
+
+private fn liveness_trace_borrow_carrier(graph, alias_roots, vid)
+  let cur = alias_roots[vid]
+  let steps = 0
+  let limit = len(graph.values) + 1
+  while steps < limit
+    let defn = graph.definitions[cur]
+    if defn.position < 0
+      return cur
+    end
+    let op = graph.blocks[defn.block].operations[defn.position]
+    if (op.op == JytIr.OP_CONVERT() or op.op == JytIr.OP_STRINGIFY()) and len(op.operands) == 1 and has?(op.attributes, 'physical')
+      let rdisp = JytIr.own_id(op.attributes.physical.ownership.result)
+      if rdisp == JytIr.OWN_ALIAS() or rdisp == JytIr.OWN_BORROWED() or rdisp == JytIr.OWN_BORROWED_VIEW()
+        set cur = alias_roots[op.operands[0]]
+        set steps = steps + 1
+      else
+        return cur
+      end
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn liveness_seed_dom_owner_phis(seeded, graph, alias_roots, dom_info)
+  if dom_info == nil
+    return seeded
+  end
+  let direct = seeded.direct
+  let any_seed = seeded.any_seed
+  for blk in graph.blocks
+    for p_idx in 0..<len(blk.parameters)
+      let pid = blk.parameters[p_idx]
+      for pred in graph.predecessors[blk.id]
+        let pedge = graph.blocks[pred.block].terminator.edges[pred.edge]
+        if has?(pedge, 'ownership') and p_idx < len(pedge.ownership) and JytIr.own_id(pedge.ownership[p_idx]) == JytIr.OWN_BORROW_OWNER()
+          let aroot = liveness_trace_borrow_carrier(graph, alias_roots, pedge.arguments[p_idx])
+          let adef_b = graph.definitions[aroot].block
+          if aroot != pid and adef_b != blk.id and dom_info.reachable[adef_b] and dom_info.reachable[blk.id] and dom_info.tin[adef_b] <= dom_info.tin[blk.id] and dom_info.tout[blk.id] <= dom_info.tout[adef_b]
+            set direct = liveness_push_direct_unique(direct, pid, aroot)
+            set any_seed = true
+          end
+        end
+      end
+    end
+  end
+  return {direct: direct, any_seed: any_seed}
+end
+
+private fn liveness_phi_pair_matches?(graph, preds, p_idx, q_idx, vid, cand_phi, transitive)
+  let all_match = true
+  let saw_borrowed = false
+  for pred in preds
+    let edge = graph.blocks[pred.block].terminator.edges[pred.edge]
+    let v_arg = edge.arguments[p_idx]
+    let o_arg = edge.arguments[q_idx]
+    let o_def = graph.definitions[o_arg]
+    let o_op = 0
+    if o_def.position >= 0
+      set o_op = graph.blocks[o_def.block].operations[o_def.position].op
+    end
+    let o_is_cast = o_op == JytIr.OP_CONVERT() or o_op == JytIr.OP_STRINGIFY()
+    if v_arg == vid and o_arg == cand_phi
+      # self loop backedge
+    elsif liveness_list_contains?(transitive[v_arg], vid) and o_arg == cand_phi
+      set saw_borrowed = true
+    elsif liveness_list_contains?(transitive[v_arg], o_arg)
+      set saw_borrowed = true
+    elsif o_is_cast and len(transitive[o_arg]) > 0 and liveness_list_contains?(transitive[v_arg], transitive[o_arg][0])
+      set saw_borrowed = true
+    elsif len(transitive[v_arg]) == 0 and o_arg == v_arg
+      # owned arm paired with self
+    else
+      set all_match = false
+    end
+  end
+  return all_match and saw_borrowed
+end
+
+private fn liveness_find_paired_phi(graph, block, preds, p_idx, vid, transitive)
+  for q_idx in 0..<len(block.parameters)
+    if q_idx != p_idx
+      let cand_phi = block.parameters[q_idx]
+      let cand_val = graph.values[cand_phi]
+      let cand_is_view = (has?(cand_val, 'owner') and cand_val.owner != nil) or len(transitive[cand_phi]) > 0
+      if !cand_is_view and liveness_phi_pair_matches?(graph, preds, p_idx, q_idx, vid, cand_phi, transitive)
+        return cand_phi
+      end
+    end
+  end
+  return nil
+end
+
+private fn liveness_common_pred_owners(graph, preds, p_idx, vid, transitive)
+  let common = nil
+  let valid_common = true
+  for pred in preds
+    let edge = graph.blocks[pred.block].terminator.edges[pred.edge]
+    let v_arg = edge.arguments[p_idx]
+    if v_arg != vid
+      let owners = transitive[v_arg]
+      if len(owners) == 0
+        set valid_common = false
+      elsif common == nil
+        set common = owners
+      else
+        let next_common = []
+        for item in common
+          if liveness_list_contains?(owners, item)
+            set next_common = push(next_common, item)
+          end
+        end
+        set common = next_common
+      end
+    end
+  end
+  if valid_common and common != nil
+    return common
+  end
+  return []
+end
+
+private fn liveness_step_phi_owner(graph, vid, def, direct, transitive)
+  let block = graph.blocks[def.block]
+  let preds = graph.predecessors[block.id]
+  if len(preds) == 0
+    return {direct: direct, changed: false}
+  end
+  let p_idx = 0
+  while block.parameters[p_idx] != vid
+    set p_idx = p_idx + 1
+  end
+  let paired_phi = liveness_find_paired_phi(graph, block, preds, p_idx, vid, transitive)
+  let cands = []
+  if paired_phi != nil
+    set cands = [paired_phi]
+  else
+    set cands = liveness_common_pred_owners(graph, preds, p_idx, vid, transitive)
+  end
+  let next_direct = direct
+  let changed = false
+  for owner_id in cands
+    if owner_id != vid and !liveness_list_contains?(transitive[owner_id], vid) and !liveness_list_contains?(next_direct[vid], owner_id)
+      let row = next_direct[vid]
+      let d1 = put(next_direct, vid, [])
+      set next_direct = put(d1, vid, push(row, owner_id))
+      set changed = true
+    end
+  end
+  return {direct: next_direct, changed: changed}
+end
+
+private fn liveness_sweep_owner_edges(graph, direct_in, transitive)
+  let direct = direct_in
+  let changed = false
+  for value in graph.values
+    let vid = value.id
+    let def = graph.definitions[vid]
+    if def.position >= 0
+      let op = graph.blocks[def.block].operations[def.position]
+      if (op.op == JytIr.OP_CONVERT() or op.op == JytIr.OP_STRINGIFY()) and len(op.operands) > 0 and (liveness_is_alias_convert?(op) or len(transitive[op.operands[0]]) > 0)
+        let src = op.operands[0]
+        if !liveness_list_contains?(direct[vid], src)
+          let row = direct[vid]
+          let d1 = put(direct, vid, [])
+          set direct = put(d1, vid, push(row, src))
+          set changed = true
+        end
+      end
+    elsif def.position == -1 and !(has?(value, 'owner') and value.owner != nil)
+      let stepped = liveness_step_phi_owner(graph, vid, def, direct, transitive)
+      set direct = stepped.direct
+      if stepped.changed
+        set changed = true
+      end
+    end
+  end
+  return {direct: direct, changed: changed}
+end
+
+private fn liveness_solve_owners_with_dom(graph, alias_roots, dom_info)
+  let count = len(graph.values)
+  let seeded_res = liveness_seed_owners(graph, count)
+  if !seeded_res.ok
+    return seeded_res
+  end
+  let seeded = liveness_seed_dom_owner_phis(seeded_res.value, graph, alias_roots, dom_info)
+  if !seeded.any_seed
+    return Result.ok(nil)
+  end
+  let direct = seeded.direct
+  let transitive = liveness_compute_transitive(direct)
+  let changed = true
+  while changed
+    let sw = liveness_sweep_owner_edges(graph, direct, transitive)
+    set direct = sw.direct
+    set changed = sw.changed
+    if changed
+      set transitive = liveness_compute_transitive(direct)
+    end
+  end
+  for v in 0..<count
+    for o in direct[v]
+      if liveness_list_contains?(transitive[o], v)
+        return Result.error_with('liveness_owner_cycle', 'cyclic owner provenance in SSA graph')
+      end
+    end
+  end
+  return Result.ok(transitive)
+end
+
+private fn liveness_solve_owners(graph)
+  return liveness_solve_owners_with_dom(graph, nil, nil)
+end
+
+private fn liveness_build_view_masks(transitive_owners, nwords, bits)
+  if transitive_owners == nil
+    return []
+  end
+  let out = []
+  for v in 0..<len(transitive_owners)
+    let owners = transitive_owners[v]
+    if len(owners) > 0
+      let m = liveness_zero_words(nwords)
+      for oid in owners
+        set m = liveness_set_bit(m, oid, bits)
+      end
+      set out = push(out, {vid: v, mask: m})
+    end
+  end
+  return out
+end
+
+private fn liveness_block_gen_kill(graph, block, nwords, bits, view_masks)
+  let d_w = liveness_zero_words(nwords)
+  if block.id == graph.entry
+    for pid in graph.parameters
+      set d_w = liveness_set_bit(d_w, pid, bits)
+    end
+  end
+  for pid in block.parameters
+    set d_w = liveness_set_bit(d_w, pid, bits)
+  end
+  for op in block.operations
+    if op.result != nil
+      set d_w = liveness_set_bit(d_w, op.result, bits)
+    end
+  end
+  let u_w = liveness_zero_words(nwords)
+  for op in block.operations
+    for opnd in op.operands
+      set u_w = liveness_set_bit(u_w, opnd, bits)
+    end
+  end
+  for opnd in block.terminator.operands
+    set u_w = liveness_set_bit(u_w, opnd, bits)
+  end
+  set u_w = liveness_close_words(u_w, view_masks, nwords, bits)
+  let inv_d = []
+  for w in 0..<nwords
+    let dw = d_w[w]
+    set inv_d = push(inv_d, 1152921504606846975 ^ dw)
+    set u_w = put(u_w, w, u_w[w] & (1152921504606846975 ^ dw))
+  end
+  let edge_w = []
+  for edge in block.terminator.edges
+    let ew = liveness_zero_words(nwords)
+    for arg in edge.arguments
+      set ew = liveness_set_bit(ew, arg, bits)
+    end
+    set edge_w = push(edge_w, liveness_close_words(ew, view_masks, nwords, bits))
+  end
+  return {inv_defs: inv_d, upward: u_w, edge_args: edge_w}
+end
+
+private fn liveness_out_words(block, edge_args, live_in_w, nwords)
+  let out = liveness_zero_words(nwords)
+  for e_i in 0..<len(block.terminator.edges)
+    let tgt = block.terminator.edges[e_i].target
+    set out = liveness_or_words(out, live_in_w[tgt], nwords)
+    set out = liveness_or_words(out, edge_args[e_i], nwords)
+  end
+  return out
+end
+
+private fn liveness_init_word_state(graph, nwords, bits, view_masks)
+  let inv_defs = []
+  let upward = []
+  let edge_args = []
+  let live_in = []
+  let pending = []
+  let queue = []
+  for block in graph.blocks
+    let gk = liveness_block_gen_kill(graph, block, nwords, bits, view_masks)
+    set inv_defs = push(inv_defs, gk.inv_defs)
+    set upward = push(upward, gk.upward)
+    set edge_args = push(edge_args, gk.edge_args)
+    set live_in = push(live_in, liveness_zero_words(nwords))
+    set pending = push(pending, true)
+  end
+  let b_i = len(graph.blocks)
+  while b_i > 0
+    set b_i = b_i - 1
+    set queue = push(queue, b_i)
+  end
+  return {inv_defs: inv_defs, upward: upward, edge_args: edge_args, live_in: live_in, pending: pending, queue: queue}
+end
+
+private fn liveness_solve_words(graph, nwords, bits, view_masks)
+  let st = liveness_init_word_state(graph, nwords, bits, view_masks)
+  let inv_defs = st.inv_defs
+  let upward = st.upward
+  let edge_args = st.edge_args
+  let live_in = st.live_in
+  let pending = st.pending
+  let queue = st.queue
+  let cursor = 0
+  let visits = 0
+  while cursor < len(queue)
+    let id = queue[cursor]
+    set cursor = cursor + 1
+    set pending = put(pending, id, false)
+    set visits = visits + 1
+    let out_w = liveness_out_words(graph.blocks[id], edge_args[id], live_in, nwords)
+    let up_id = upward[id]
+    let inv_id = inv_defs[id]
+    let next_in = []
+    for w in 0..<nwords
+      set next_in = push(next_in, up_id[w] | (out_w[w] & inv_id[w]))
+    end
+    set next_in = liveness_close_words(next_in, view_masks, nwords, bits)
+    if !liveness_words_equal?(next_in, live_in[id], nwords)
+      set live_in = put(live_in, id, next_in)
+      for pred in graph.predecessors[id]
+        if !pending[pred.block]
+          set pending = put(pending, pred.block, true)
+          set queue = push(queue, pred.block)
+        end
+      end
+    end
+  end
+  return {live_in: live_in, edge_args: edge_args, visits: visits}
+end
+
+private fn liveness_step_inst_words(live, inst, view_masks, nwords, bits)
+  let next_live = live
+  if inst.result != nil
+    set next_live = liveness_clear_bit(next_live, inst.result, bits)
+  end
+  for opnd in inst.operands
+    set next_live = liveness_set_bit(next_live, opnd, bits)
+  end
+  return liveness_close_words(next_live, view_masks, nwords, bits)
+end
+
+private fn liveness_materialize_block(block, solved, vcount, nwords, bits, view_masks)
+  let edges = []
+  let b_edge_args = solved.edge_args[block.id]
+  for edge_id in 0..<len(block.terminator.edges)
+    let edge = block.terminator.edges[edge_id]
+    let ew = liveness_or_words(solved.live_in[edge.target], b_edge_args[edge_id], nwords)
+    set edges = push(edges, {edge: edge_id, target: edge.target, arguments: edge.arguments, live: liveness_words_to_sorted(ew, vcount, bits)})
+  end
+  let live = liveness_out_words(block, b_edge_args, solved.live_in, nwords)
+  let cur_sorted = liveness_words_to_sorted(live, vcount, bits)
+  let live_out = cur_sorted
+  let n_ops = len(block.operations)
+  let operations = []
+  for _ in 0..n_ops
+    set operations = push(operations, nil)
+  end
+  let term_live = liveness_step_inst_words(live, block.terminator, view_masks, nwords, bits)
+  let term_before = liveness_words_to_sorted(term_live, vcount, bits)
+  set operations = put(operations, n_ops, {position: n_ops, before: term_before, after: cur_sorted})
+  set live = term_live
+  set cur_sorted = term_before
+  let pos = n_ops
+  while pos > 0
+    set pos = pos - 1
+    let after = cur_sorted
+    set live = liveness_step_inst_words(live, block.operations[pos], view_masks, nwords, bits)
+    let before = liveness_words_to_sorted(live, vcount, bits)
+    set operations = put(operations, pos, {position: pos, before: before, after: after})
+    set cur_sorted = before
+  end
+  return {id: block.id, live_in: liveness_words_to_sorted(solved.live_in[block.id], vcount, bits), live_out: live_out, edges: edges, operations: operations}
+end
+
+private fn liveness_verify_reuse_block(block, solved, alias_roots, vcount, nwords, bits, view_masks)
+  let has_reuse = false
+  for op in block.operations
+    if op.op == JytIr.OP_REUSE()
+      set has_reuse = true
+    end
+  end
+  if !has_reuse
+    return nil
+  end
+  let live = liveness_out_words(block, solved.edge_args[block.id], solved.live_in, nwords)
+  set live = liveness_step_inst_words(live, block.terminator, view_masks, nwords, bits)
+  let n_ops = len(block.operations)
+  let op_roots = []
+  for _ in 0..<n_ops
+    set op_roots = push(op_roots, nil)
+  end
+  let pos = n_ops
+  while pos > 0
+    set pos = pos - 1
+    let op = block.operations[pos]
+    if op.op == JytIr.OP_REUSE()
+      set op_roots = put(op_roots, pos, liveness_words_to_root_flags(live, alias_roots, vcount, bits))
+    end
+    set live = liveness_step_inst_words(live, op, view_masks, nwords, bits)
+  end
+  return op_roots
+end
+
+private fn liveness_filter_live_ids(words, cand_ids, bits)
+  let out = []
+  for cid in cand_ids
+    if (words[cid >> 5] & bits[cid & 31]) != 0
+      set out = push(out, cid)
+    end
+  end
+  return out
+end
+
+private fn liveness_verify_owner_phis_block(block, solved, owner_phis, nwords, bits, view_masks)
+  if len(owner_phis) == 0
+    return nil
+  end
+  let live = liveness_out_words(block, solved.edge_args[block.id], solved.live_in, nwords)
+  set live = liveness_step_inst_words(live, block.terminator, view_masks, nwords, bits)
+  let n_ops = len(block.operations)
+  let per_op = []
+  for _ in 0..<n_ops
+    set per_op = push(per_op, [])
+  end
+  let pos = n_ops
+  while pos > 0
+    set pos = pos - 1
+    let op = block.operations[pos]
+    set per_op = put(per_op, pos, liveness_filter_live_ids(live, owner_phis, bits))
+    set live = liveness_step_inst_words(live, op, view_masks, nwords, bits)
+  end
+  return per_op
+end
+
+module JytMirLiveness
+  fn analyze_indexed(graph)
+    let owner_result = liveness_solve_owners(graph)
+    if !owner_result.ok
+      return owner_result
+    end
+    let transitive = owner_result.value
+    let vcount = len(graph.values)
+    let nwords = (vcount + 31) >> 5
+    if nwords < 1
+      set nwords = 1
+    end
+    let bits = liveness_bit_table()
+    let view_masks = liveness_build_view_masks(transitive, nwords, bits)
+    let solved = liveness_solve_words(graph, nwords, bits, view_masks)
+    let blocks = []
+    for block in graph.blocks
+      set blocks = push(blocks, liveness_materialize_block(block, solved, vcount, nwords, bits, view_masks))
+    end
+    if transitive != nil
+      return Result.ok({blocks: blocks, visits: solved.visits, transitive_owners: transitive})
+    end
+    return Result.ok({blocks: blocks, visits: solved.visits})
+  end
+
+  fn analyze(function)
+    let indexed = JytIr.index(function)
+    if !indexed.ok
+      return indexed
+    end
+    return JytMirLiveness.analyze_indexed(indexed.value)
+  end
+
+  fn analyze_verify_roots(graph, alias_roots, dom_info)
+    let owner_result = liveness_solve_owners_with_dom(graph, alias_roots, dom_info)
+    if !owner_result.ok
+      return owner_result
+    end
+    let transitive = owner_result.value
+    let vcount = len(graph.values)
+    let nwords = (vcount + 31) >> 5
+    if nwords < 1
+      set nwords = 1
+    end
+    let bits = liveness_bit_table()
+    let view_masks = liveness_build_view_masks(transitive, nwords, bits)
+    let solved = liveness_solve_words(graph, nwords, bits, view_masks)
+    let owner_phis = []
+    for val in graph.values
+      if has?(val, 'borrow_owner_phi') and val.borrow_owner_phi == true
+        set owner_phis = push(owner_phis, val.id)
+      end
+    end
+    let block_live_in_roots = []
+    let reuse_after_roots = []
+    let live_owner_phis_after = []
+    let live_owner_phis_in = []
+    for block in graph.blocks
+      set block_live_in_roots = push(block_live_in_roots, liveness_words_to_root_flags(solved.live_in[block.id], alias_roots, vcount, bits))
+      set reuse_after_roots = push(reuse_after_roots, liveness_verify_reuse_block(block, solved, alias_roots, vcount, nwords, bits, view_masks))
+      set live_owner_phis_after = push(live_owner_phis_after, liveness_verify_owner_phis_block(block, solved, owner_phis, nwords, bits, view_masks))
+      set live_owner_phis_in = push(live_owner_phis_in, liveness_filter_live_ids(solved.live_in[block.id], owner_phis, bits))
+    end
+    return Result.ok({block_live_in_roots: block_live_in_roots, reuse_after_roots: reuse_after_roots, live_owner_phis_after: live_owner_phis_after, live_owner_phis_in: live_owner_phis_in})
+  end
+end

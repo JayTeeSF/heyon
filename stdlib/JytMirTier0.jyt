@@ -1,0 +1,1762 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: pure-Hey Tier-0 direct native arm64 Mach-O and x86_64 ELF dev codegen with sound LLVM fallback
+import 'Bytes.jyt'
+import 'JytHirTypes.jyt'
+import 'JytIr.jyt'
+import 'Result.jyt'
+import 'Text.jyt'
+
+private fn t0_KIND_VOID()
+  return 0
+end
+
+private fn t0_KIND_I64()
+  return 1
+end
+
+private fn t0_KIND_BOOL()
+  return 2
+end
+
+private fn t0_KIND_NIL()
+  return 3
+end
+
+private fn t0_KIND_STR()
+  return 4
+end
+
+private fn t0_ARCH_HOST()
+  return 0
+end
+
+private fn t0_ARCH_DARWIN_ARM64()
+  return 1
+end
+
+private fn t0_ARCH_LINUX_X64()
+  return 2
+end
+
+private fn t0_ARCH_UNSUPPORTED()
+  return -1
+end
+
+private fn t0_PATCH_B()
+  return 1
+end
+
+private fn t0_PATCH_BL()
+  return 2
+end
+
+private fn t0_PATCH_CBZ()
+  return 3
+end
+
+private fn t0_PATCH_CBNZ()
+  return 4
+end
+
+private fn t0_PATCH_BCOND()
+  return 5
+end
+
+private fn t0_PATCH_ADR()
+  return 6
+end
+
+private fn t0_arch_for_target(target_spec)
+  let t = Text.lower(Text.trim(target_spec))
+  if t == '' or t == 'host'
+    return t0_ARCH_HOST()
+  end
+  if Text.contains?(t, 'darwin') or Text.contains?(t, 'macos') or Text.contains?(t, 'apple')
+    if Text.contains?(t, 'arm64') or Text.contains?(t, 'aarch64')
+      return t0_ARCH_DARWIN_ARM64()
+    end
+    return t0_ARCH_UNSUPPORTED()
+  end
+  if Text.contains?(t, 'linux')
+    if Text.contains?(t, 'x86_64') or Text.contains?(t, 'x64') or Text.contains?(t, 'amd64')
+      return t0_ARCH_LINUX_X64()
+    end
+    return t0_ARCH_UNSUPPORTED()
+  end
+  return t0_ARCH_UNSUPPORTED()
+end
+
+private fn t0_rep_base_kind(rep)
+  if rep == JytIr.REP_VOID()
+    return t0_KIND_VOID()
+  elsif rep == JytIr.REP_I64()
+    return t0_KIND_I64()
+  elsif rep == JytIr.REP_BOOL()
+    return t0_KIND_BOOL()
+  elsif rep == JytIr.REP_NIL()
+    return t0_KIND_NIL()
+  elsif rep == JytIr.REP_STRING16()
+    return t0_KIND_STR()
+  end
+  return -1
+end
+
+private fn t0_push_u32_le(buf, v)
+  let b0 = v & 255
+  let b1 = (v >> 8) & 255
+  let b2 = (v >> 16) & 255
+  let b3 = (v >> 24) & 255
+  return push(push(push(push(buf, b0), b1), b2), b3)
+end
+
+private fn t0_push_u16_le(buf, v)
+  return push(push(buf, v & 255), (v >> 8) & 255)
+end
+
+private fn t0_push_u32_be(buf, v)
+  let b0 = (v >> 24) & 255
+  let b1 = (v >> 16) & 255
+  let b2 = (v >> 8) & 255
+  let b3 = v & 255
+  return push(push(push(push(buf, b0), b1), b2), b3)
+end
+
+private fn t0_push_u64_le(buf, v)
+  let lo = v & 4294967295
+  let hi = (v >> 32) & 4294967295
+  return t0_push_u32_le(t0_push_u32_le(buf, lo), hi)
+end
+
+private fn t0_push_u64_be(buf, v)
+  let hi = (v >> 32) & 4294967295
+  let lo = v & 4294967295
+  return t0_push_u32_be(t0_push_u32_be(buf, hi), lo)
+end
+
+private fn t0_push_zeros(buf, count)
+  let out = buf
+  for _ in 0..<count
+    set out = push(out, 0)
+  end
+  return out
+end
+
+private fn t0_push_ascii_fixed(buf, text, width)
+  let raw = Bytes.from_text(text, 'utf-8')
+  let n = len(raw)
+  let out = buf
+  for i in 0..<width
+    if i < n
+      set out = push(out, Bytes.at(raw, i))
+    else
+      set out = push(out, 0)
+    end
+  end
+  return out
+end
+
+private fn t0_push_cstr_pad8(buf, text)
+  let raw = Bytes.from_text(text, 'utf-8')
+  let n = len(raw)
+  let out = buf
+  for i in 0..<n
+    set out = push(out, Bytes.at(raw, i))
+  end
+  set out = push(out, 0)
+  let total = n + 1
+  let rem = total % 8
+  if rem != 0
+    set out = t0_push_zeros(out, 8 - rem)
+  end
+  return out
+end
+
+private fn t0_append_arr(dst, src)
+  let out = dst
+  for item in src
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn t0_align_up(v, align)
+  let rem = v % align
+  if rem == 0
+    return v
+  end
+  return v + (align - rem)
+end
+
+# ============================================================================
+# Pure-Hey SHA-256 (for Mach-O inline ad-hoc LC_CODE_SIGNATURE page digests)
+# ============================================================================
+
+private fn t0_rotr32(x, n)
+  let m = x & 4294967295
+  return ((m >> n) | ((m << (32 - n)) & 4294967295)) & 4294967295
+end
+
+private fn t0_sha256_k()
+  return [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+  ]
+end
+
+private fn t0_sha256_block(h, ktbl, msg, base)
+  let w = []
+  for i in 0..<16
+    let o = base + i * 4
+    let word = ((msg[o] & 255) << 24) | ((msg[o + 1] & 255) << 16) | ((msg[o + 2] & 255) << 8) | (msg[o + 3] & 255)
+    set w = push(w, word & 4294967295)
+  end
+  for i in 16..<64
+    let w15 = w[i - 15]
+    let w2 = w[i - 2]
+    let s0 = (t0_rotr32(w15, 7) ^ t0_rotr32(w15, 18) ^ ((w15 & 4294967295) >> 3)) & 4294967295
+    let s1 = (t0_rotr32(w2, 17) ^ t0_rotr32(w2, 19) ^ ((w2 & 4294967295) >> 10)) & 4294967295
+    let wi = (w[i - 16] + s0 + w[i - 7] + s1) & 4294967295
+    set w = push(w, wi)
+  end
+  let a = h[0]
+  let b = h[1]
+  let c = h[2]
+  let d = h[3]
+  let e = h[4]
+  let f = h[5]
+  let g = h[6]
+  let hh = h[7]
+  for i in 0..<64
+    let s1 = (t0_rotr32(e, 6) ^ t0_rotr32(e, 11) ^ t0_rotr32(e, 25)) & 4294967295
+    let ch = ((e & f) ^ (((e ^ 4294967295) & g))) & 4294967295
+    let t1 = (hh + s1 + ch + ktbl[i] + w[i]) & 4294967295
+    let s0 = (t0_rotr32(a, 2) ^ t0_rotr32(a, 13) ^ t0_rotr32(a, 22)) & 4294967295
+    let maj = ((a & b) ^ (a & c) ^ (b & c)) & 4294967295
+    let t2 = (s0 + maj) & 4294967295
+    set hh = g
+    set g = f
+    set f = e
+    set e = (d + t1) & 4294967295
+    set d = c
+    set c = b
+    set b = a
+    set a = (t1 + t2) & 4294967295
+  end
+  return [
+    (h[0] + a) & 4294967295, (h[1] + b) & 4294967295, (h[2] + c) & 4294967295, (h[3] + d) & 4294967295,
+    (h[4] + e) & 4294967295, (h[5] + f) & 4294967295, (h[6] + g) & 4294967295, (h[7] + hh) & 4294967295
+  ]
+end
+
+private fn t0_sha256_slice(data, start, count)
+  let msg = []
+  for i in 0..<count
+    set msg = push(msg, data[start + i] & 255)
+  end
+  set msg = push(msg, 128)
+  while (len(msg) % 64) != 56
+    set msg = push(msg, 0)
+  end
+  let bit_len = count * 8
+  set msg = t0_push_u64_be(msg, bit_len)
+  let h = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  let ktbl = t0_sha256_k()
+  let blk = 0
+  let total = len(msg)
+  while blk < total
+    set h = t0_sha256_block(h, ktbl, msg, blk)
+    set blk = blk + 64
+  end
+  let digest = []
+  for word in h
+    set digest = t0_push_u32_be(digest, word)
+  end
+  return digest
+end
+
+# ============================================================================
+# MIR Reachability & Sound Tier-0 Eligibility Analyzer
+# ============================================================================
+
+private fn t0_target_key(t)
+  return to_s(t.unit) + ':' + to_s(t.id)
+end
+
+private fn t0_find_reachable(module_ir)
+  if !has?(module_ir, 'entry') or module_ir.entry == nil
+    return Result.error_with('tier0_fallback', 'module has no entry target')
+  end
+  let fn_grid = JytIr.grid_empty()
+  for fn_ir in module_ir.functions
+    set fn_grid = JytIr.target_put(fn_grid, fn_ir.target, fn_ir)
+  end
+  let ext_grid = JytIr.grid_empty()
+  for t in module_ir.targets
+    if has?(t, 'extern_abi') and t.extern_abi != nil and has?(t.extern_abi, 'c_symbol')
+      set ext_grid = JytIr.target_put(ext_grid, t.target, t.extern_abi.c_symbol)
+    end
+  end
+  let entry_t = module_ir.entry
+  if !JytIr.target_has?(fn_grid, entry_t)
+    return Result.error_with('tier0_fallback', 'entry function not found')
+  end
+  let seen = JytIr.target_put(JytIr.grid_empty(), entry_t, true)
+  let order = [entry_t]
+  let cur = 0
+  while cur < len(order)
+    let target = order[cur]
+    set cur = cur + 1
+    let fn_ir = JytIr.target_get(fn_grid, target)
+    for blk in fn_ir.blocks
+      for op in blk.operations
+        if op.op == JytIr.OP_CALL()
+          if type(op.attributes) != 'object' or !has?(op.attributes, 'target')
+            return Result.error_with('tier0_fallback', 'call missing static target')
+          end
+          let ct = op.attributes.target
+          if !JytIr.target_has?(fn_grid, ct)
+            return Result.error_with('tier0_fallback', 'call to non-local target')
+          end
+          if !JytIr.target_has?(seen, ct)
+            set seen = JytIr.target_put(seen, ct, true)
+            set order = push(order, ct)
+          end
+        elsif op.op == JytIr.OP_RUNTIME_CALL()
+          if type(op.attributes) != 'object' or !has?(op.attributes, 'target')
+            return Result.error_with('tier0_fallback', 'runtime call missing target')
+          end
+          let csym = JytIr.target_get(ext_grid, op.attributes.target)
+          if csym == nil or csym != 'hey_llvm_process_exit_value'
+            return Result.error_with('tier0_fallback', 'unsupported runtime call')
+          end
+        end
+      end
+    end
+  end
+  let fns = []
+  for target in order
+    set fns = push(fns, JytIr.target_get(fn_grid, target))
+  end
+  return Result.ok({entry_key: t0_target_key(entry_t), order: order, fns: fns, fn_grid: fn_grid, ext_grid: ext_grid})
+end
+
+private fn t0_pool_intern(pool, text)
+  if has?(pool.index, text)
+    return {pool: pool, id: pool.index[text]}
+  end
+  let id = len(pool.strings)
+  let next_strings = push(pool.strings, text)
+  let next_index = put(pool.index, text, id)
+  return {pool: {strings: next_strings, index: next_index}, id: id}
+end
+
+private fn t0_pool_init()
+  let p = {strings: [], index: {}}
+  let r0 = t0_pool_intern(p, 'true')
+  let r1 = t0_pool_intern(r0.pool, 'false')
+  let r2 = t0_pool_intern(r1.pool, 'nil')
+  return r2.pool
+end
+
+private fn t0_check_i64_binary_op?(bop, res_kind)
+  if res_kind == t0_KIND_I64()
+    return bop == JytHirTypes.OP_ADD() or bop == JytHirTypes.OP_SUBTRACT() or bop == JytHirTypes.OP_MULTIPLY() or bop == JytHirTypes.OP_MODULO() or (bop >= JytHirTypes.OP_BIT_AND() and bop <= JytHirTypes.OP_SHIFT_RIGHT())
+  elsif res_kind == t0_KIND_BOOL()
+    return bop >= JytHirTypes.OP_EQUAL() and bop <= JytHirTypes.OP_GREATER_EQUAL()
+  end
+  return false
+end
+
+private fn t0_analyze_fn(fn_ir, fn_grid, ext_grid, pool_in)
+  if len(fn_ir.parameters) > 6
+    return Result.error_with('tier0_fallback', 'more than 6 parameters')
+  end
+  let nvals = len(fn_ir.values)
+  if nvals > 400
+    return Result.error_with('tier0_fallback', 'frame exceeds Tier-0 limit')
+  end
+  let kinds = []
+  let const_str_ids = []
+  for v in fn_ir.values
+    set const_str_ids = push(const_str_ids, -1)
+    let bk = t0_rep_base_kind(v.representation)
+    if bk >= 0
+      set kinds = push(kinds, bk)
+    elsif v.representation == JytIr.REP_DYNAMIC()
+      set kinds = push(kinds, -2)
+    else
+      return Result.error_with('tier0_fallback', 'unsupported value representation ' + to_s(v.representation))
+    end
+  end
+  for pid in fn_ir.parameters
+    if kinds[pid] < 0
+      return Result.error_with('tier0_fallback', 'dynamic parameter not supported in Tier-0')
+    end
+  end
+  let ret_rep = fn_ir.signature.result.representation
+  let ret_kind = t0_rep_base_kind(ret_rep)
+  if ret_kind < 0
+    return Result.error_with('tier0_fallback', 'unsupported return representation')
+  end
+  let pool = pool_in
+  let max_edge_args = 0
+  for blk in fn_ir.blocks
+    for bpid in blk.parameters
+      if kinds[bpid] < 0
+        return Result.error_with('tier0_fallback', 'dynamic block parameter not supported in Tier-0')
+      end
+    end
+    for op in blk.operations
+      let oid = op.op
+      if oid == JytIr.OP_CONSTANT()
+        if op.result == nil
+          return Result.error_with('tier0_fallback', 'constant without result')
+        end
+        let rk = kinds[op.result]
+        if rk == t0_KIND_STR()
+          let s_val = ''
+          if has?(op.attributes, 'value') and type(op.attributes.value) == 'string'
+            set s_val = op.attributes.value
+          end
+          let interned = t0_pool_intern(pool, s_val)
+          set pool = interned.pool
+          set const_str_ids = put(const_str_ids, op.result, interned.id)
+        elsif rk == t0_KIND_I64()
+          if !has?(op.attributes, 'value') or type(op.attributes.value) != 'integer'
+            return Result.error_with('tier0_fallback', 'non-integer i64 constant')
+          end
+        elsif rk != t0_KIND_BOOL() and rk != t0_KIND_NIL()
+          return Result.error_with('tier0_fallback', 'unsupported constant kind')
+        end
+      elsif oid == JytIr.OP_UNARY()
+        if len(op.operands) != 1 or op.result == nil
+          return Result.error_with('tier0_fallback', 'malformed unary op')
+        end
+        let uop = op.attributes.operator
+        let ok0 = kinds[op.operands[0]]
+        let rk = kinds[op.result]
+        let ok_unary = (uop == JytHirTypes.OP_NEGATE() and ok0 == t0_KIND_I64() and rk == t0_KIND_I64()) or (uop == JytHirTypes.OP_LOGICAL_NOT() and ok0 == t0_KIND_BOOL() and rk == t0_KIND_BOOL())
+        if !ok_unary
+          return Result.error_with('tier0_fallback', 'unsupported unary op')
+        end
+      elsif oid == JytIr.OP_BINARY()
+        if len(op.operands) != 2 or op.result == nil
+          return Result.error_with('tier0_fallback', 'malformed binary op')
+        end
+        if has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object' and has?(op.attributes.physical, 'runtime') and op.attributes.physical.runtime != nil
+          return Result.error_with('tier0_fallback', 'binary op requires runtime helper')
+        end
+        let bop = op.attributes.operator
+        let k0 = kinds[op.operands[0]]
+        let k1 = kinds[op.operands[1]]
+        let rk = kinds[op.result]
+        let ok_bin = false
+        if k0 == t0_KIND_I64() and k1 == t0_KIND_I64() and t0_check_i64_binary_op?(bop, rk)
+          set ok_bin = true
+        elsif k0 == t0_KIND_BOOL() and k1 == t0_KIND_BOOL() and rk == t0_KIND_BOOL() and (bop == JytHirTypes.OP_EQUAL() or bop == JytHirTypes.OP_NOT_EQUAL())
+          set ok_bin = true
+        elsif k0 == t0_KIND_STR() and k1 == t0_KIND_STR() and rk == t0_KIND_BOOL() and (bop == JytHirTypes.OP_EQUAL() or bop == JytHirTypes.OP_NOT_EQUAL())
+          set ok_bin = true
+        end
+        if !ok_bin
+          return Result.error_with('tier0_fallback', 'unsupported binary op')
+        end
+      elsif oid == JytIr.OP_TRUTHY()
+        if len(op.operands) != 1 or op.result == nil or kinds[op.result] != t0_KIND_BOOL()
+          return Result.error_with('tier0_fallback', 'unsupported truthy op')
+        end
+        let tk = kinds[op.operands[0]]
+        if tk != t0_KIND_BOOL() and tk != t0_KIND_I64() and tk != t0_KIND_NIL()
+          return Result.error_with('tier0_fallback', 'unsupported truthy operand kind')
+        end
+      elsif oid == JytIr.OP_CONVERT()
+        if op.result == nil
+          return Result.error_with('tier0_fallback', 'convert without result')
+        end
+        if len(op.operands) == 0
+          set kinds = put(kinds, op.result, t0_KIND_NIL())
+        elsif len(op.operands) == 1
+          let sk = kinds[op.operands[0]]
+          if sk <= 0
+            return Result.error_with('tier0_fallback', 'convert from unknown dynamic kind')
+          end
+          let dk = kinds[op.result]
+          if dk == -2
+            set kinds = put(kinds, op.result, sk)
+          elsif dk != sk
+            return Result.error_with('tier0_fallback', 'unsupported cross-type convert')
+          end
+        else
+          return Result.error_with('tier0_fallback', 'convert with unexpected arity')
+        end
+      elsif oid == JytIr.OP_LENGTH()
+        if len(op.operands) != 1 or op.result == nil or kinds[op.operands[0]] != t0_KIND_STR() or kinds[op.result] != t0_KIND_I64()
+          return Result.error_with('tier0_fallback', 'unsupported length op')
+        end
+      elsif oid == JytIr.OP_MOVE() or oid == JytIr.OP_RETAIN()
+        if len(op.operands) != 1 or op.result == nil
+          return Result.error_with('tier0_fallback', 'malformed move/retain')
+        end
+        let mk = kinds[op.operands[0]]
+        if mk <= 0
+          return Result.error_with('tier0_fallback', 'move/retain of unresolved dynamic value')
+        end
+        if kinds[op.result] == -2
+          set kinds = put(kinds, op.result, mk)
+        elsif kinds[op.result] != mk
+          return Result.error_with('tier0_fallback', 'move/retain kind mismatch')
+        end
+      elsif oid == JytIr.OP_DROP()
+        # No heap allocations exist in Tier-0 subset; drop is a verified no-op.
+      elsif oid == JytIr.OP_OBSERVE()
+        if len(op.operands) != 1
+          return Result.error_with('tier0_fallback', 'observe with multiple operands')
+        end
+        let mode = op.attributes.mode
+        if mode != JytHirTypes.OBS_SAYS() and mode != JytHirTypes.OBS_PRINT() and mode != JytHirTypes.OBS_WARN()
+          return Result.error_with('tier0_fallback', 'unsupported observe mode')
+        end
+        let ok_obs = kinds[op.operands[0]]
+        if ok_obs != t0_KIND_I64() and ok_obs != t0_KIND_BOOL() and ok_obs != t0_KIND_NIL() and ok_obs != t0_KIND_STR()
+          return Result.error_with('tier0_fallback', 'observe of unsupported kind')
+        end
+      elsif oid == JytIr.OP_CALL()
+        let callee = JytIr.target_get(fn_grid, op.attributes.target)
+        if len(op.operands) > 6 or len(op.operands) != len(callee.parameters)
+          return Result.error_with('tier0_fallback', 'call arity unsupported in Tier-0')
+        end
+        for ci in 0..<len(op.operands)
+          let ak = kinds[op.operands[ci]]
+          let pk = t0_rep_base_kind(callee.values[callee.parameters[ci]].representation)
+          if ak <= 0 or pk <= 0 or ak != pk
+            return Result.error_with('tier0_fallback', 'call argument kind mismatch')
+          end
+        end
+        let crk = t0_rep_base_kind(callee.signature.result.representation)
+        if crk < 0
+          return Result.error_with('tier0_fallback', 'call return representation unsupported')
+        end
+        if op.result != nil and kinds[op.result] == -2
+          set kinds = put(kinds, op.result, crk)
+        end
+      elsif oid == JytIr.OP_RUNTIME_CALL()
+        let csym2 = JytIr.target_get(ext_grid, op.attributes.target)
+        if csym2 == nil or csym2 != 'hey_llvm_process_exit_value' or len(op.operands) != 1 or kinds[op.operands[0]] != t0_KIND_I64()
+          return Result.error_with('tier0_fallback', 'unsupported runtime call')
+        end
+        if op.result != nil and kinds[op.result] == -2
+          set kinds = put(kinds, op.result, t0_KIND_NIL())
+        end
+      else
+        return Result.error_with('tier0_fallback', 'unsupported MIR op ' + to_s(oid))
+      end
+    end
+    let term = blk.terminator
+    let toid = term.op
+    if toid == JytIr.TERM_BRANCH()
+      if len(term.edges) != 1
+        return Result.error_with('tier0_fallback', 'malformed branch')
+      end
+      if len(term.edges[0].arguments) > max_edge_args
+        set max_edge_args = len(term.edges[0].arguments)
+      end
+    elsif toid == JytIr.TERM_CONDITIONAL_BRANCH()
+      if len(term.edges) != 2 or len(term.operands) != 1 or kinds[term.operands[0]] != t0_KIND_BOOL()
+        return Result.error_with('tier0_fallback', 'malformed conditional branch')
+      end
+      for e in term.edges
+        if len(e.arguments) > max_edge_args
+          set max_edge_args = len(e.arguments)
+        end
+      end
+    elsif toid == JytIr.TERM_RETURN()
+      if ret_kind == t0_KIND_VOID()
+        if len(term.operands) != 0
+          return Result.error_with('tier0_fallback', 'void return with operand')
+        end
+      else
+        if len(term.operands) != 1 or kinds[term.operands[0]] != ret_kind
+          return Result.error_with('tier0_fallback', 'return operand kind mismatch')
+        end
+      end
+    else
+      return Result.error_with('tier0_fallback', 'unsupported terminator ' + to_s(toid))
+    end
+  end
+  return Result.ok({
+    fn_ir: fn_ir,
+    key: t0_target_key(fn_ir.target),
+    kinds: kinds,
+    ret_kind: ret_kind,
+    const_str_ids: const_str_ids,
+    max_edge_args: max_edge_args,
+    pool: pool
+  })
+end
+
+private fn t0_prepare_plan(module_ir)
+  let reach = t0_find_reachable(module_ir)
+  if !reach.ok
+    return reach
+  end
+  let pool = t0_pool_init()
+  let fn_plans = []
+  for fn_ir in reach.value.fns
+    let fp = t0_analyze_fn(fn_ir, reach.value.fn_grid, reach.value.ext_grid, pool)
+    if !fp.ok
+      return fp
+    end
+    set pool = fp.value.pool
+    set fn_plans = push(fn_plans, fp.value)
+  end
+  return Result.ok({
+    entry_key: reach.value.entry_key,
+    fn_plans: fn_plans,
+    pool: pool
+  })
+end
+
+private fn t0_build_str_rodata(strings)
+  let count = len(strings)
+  let table_size = count * 16
+  let data_bytes = []
+  let entries = []
+  let cur_off = table_size
+  for s in strings
+    let b = Bytes.from_text(s, 'utf-8')
+    let blen = len(b)
+    set entries = push(entries, {rel_off: cur_off, byte_len: blen})
+    for i in 0..<blen
+      set data_bytes = push(data_bytes, Bytes.at(b, i))
+    end
+    set cur_off = cur_off + blen
+  end
+  let rodata = []
+  for e in entries
+    set rodata = t0_push_u64_le(rodata, e.rel_off)
+    set rodata = t0_push_u64_le(rodata, e.byte_len)
+  end
+  set rodata = t0_append_arr(rodata, data_bytes)
+  while (len(rodata) % 8) != 0
+    set rodata = push(rodata, 0)
+  end
+  return rodata
+end
+
+# ============================================================================
+# ARM64 (AArch64) Mach-O Code Generator & Inline Ad-Hoc Code Signer
+# ============================================================================
+
+private fn a64_emit(st, word)
+  return {...st, words: push(st.words, word & 4294967295)}
+end
+
+private fn a64_label(st, name)
+  let lbls = st.labels
+  let clean = {...st, labels: {}}
+  return {...clean, labels: put(lbls, name, len(st.words))}
+end
+
+private fn a64_patch(st, kind, target, extra)
+  let pos = len(st.words)
+  let ps = st.patches
+  let clean = {...st, patches: []}
+  let st2 = {...clean, patches: push(ps, {pos: pos, kind: kind, target: target, extra: extra})}
+  return a64_emit(st2, 3573751839)
+end
+
+private fn a64_mov_imm64(st, rd, val)
+  let c0 = val & 65535
+  let c1 = (val >> 16) & 65535
+  let c2 = (val >> 32) & 65535
+  let c3 = (val >> 48) & 65535
+  let cur = a64_emit(st, 3531603968 | (c0 << 5) | rd)
+  if c1 != 0
+    set cur = a64_emit(cur, 4070572032 | (c1 << 5) | rd)
+  end
+  if c2 != 0
+    set cur = a64_emit(cur, 4072669184 | (c2 << 5) | rd)
+  end
+  if c3 != 0
+    set cur = a64_emit(cur, 4074766336 | (c3 << 5) | rd)
+  end
+  return cur
+end
+
+private fn a64_ldr_sp(st, rt, slot_idx)
+  let idx = 2 + slot_idx
+  return a64_emit(st, 4181722080 | ((idx & 4095) << 10) | rt)
+end
+
+private fn a64_str_sp(st, rt, slot_idx)
+  let idx = 2 + slot_idx
+  return a64_emit(st, 4177527776 | ((idx & 4095) << 10) | rt)
+end
+
+private fn a64_mov_reg(st, rd, rm)
+  return a64_emit(st, 2852127712 | ((rm & 31) << 16) | (rd & 31))
+end
+
+private fn a64_sub_sp(st, bytes)
+  let cur = st
+  let rem = bytes
+  while rem >= 4096
+    let pages = div(rem, 4096)
+    if pages > 4095
+      set pages = 4095
+    end
+    set cur = a64_emit(cur, 3510633471 | ((pages & 4095) << 10))
+    set rem = rem - pages * 4096
+  end
+  if rem > 0
+    set cur = a64_emit(cur, 3506439167 | ((rem & 4095) << 10))
+  end
+  return cur
+end
+
+private fn a64_add_sp(st, bytes)
+  let cur = st
+  let rem = bytes
+  while rem >= 4096
+    let pages = div(rem, 4096)
+    if pages > 4095
+      set pages = 4095
+    end
+    set cur = a64_emit(cur, 2436891647 | ((pages & 4095) << 10))
+    set rem = rem - pages * 4096
+  end
+  if rem > 0
+    set cur = a64_emit(cur, 2432697343 | ((rem & 4095) << 10))
+  end
+  return cur
+end
+
+private fn a64_emit_runtime_stubs(st_in, entry_key)
+  let st = a64_label(st_in, '__start')
+  # Call entry function, then SYS_exit(0)
+  set st = a64_patch(st, t0_PATCH_BL(), 'fn_' + entry_key, 0)
+  set st = a64_emit(st, 3531603968)
+  set st = a64_emit(st, 3531604016)
+  set st = a64_emit(st, 3556773889)
+
+  # __t0_exit(x0 = status): x0 &= 0xff; x16 = 1; svc #0x80
+  set st = a64_label(st, '__t0_exit')
+  set st = a64_mov_imm64(st, 9, 255)
+  set st = a64_emit(st, 2315255808 | (9 << 16))
+  set st = a64_emit(st, 3531604016)
+  set st = a64_emit(st, 3556773889)
+
+  # __t0_str_len(x0 = str_id) -> x0 = byte_len
+  set st = a64_label(st, '__t0_str_len')
+  set st = a64_patch(st, t0_PATCH_ADR(), '__str_table', 10)
+  # x10 = x10 + (x0 << 4)
+  set st = a64_emit(st, 2332037120 | (0 << 16) | (10 << 5) | 10)
+  # x0 = [x10 + 8]
+  set st = a64_emit(st, 4181721088 | (1 << 10) | (10 << 5) | 0)
+  set st = a64_emit(st, 3596551104)
+
+  # __t0_write_str(x0 = fd, x1 = str_id, x2 = add_nl)
+  set st = a64_label(st, '__t0_write_str')
+  set st = a64_sub_sp(st, 32)
+  set st = a64_emit(st, 4177527776 | (0 << 10) | 0)
+  set st = a64_emit(st, 4177527776 | (1 << 10) | 2)
+  # x10 = adr __str_table
+  set st = a64_patch(st, t0_PATCH_ADR(), '__str_table', 10)
+  # x11 = x10 + (x1 << 4)
+  set st = a64_emit(st, 2332037120 | (1 << 16) | (10 << 5) | 11)
+  # x12 = [x11 + 0] (rel_off), x2 = [x11 + 8] (byte_len)
+  set st = a64_emit(st, 4181721088 | (0 << 10) | (11 << 5) | 12)
+  set st = a64_emit(st, 4181721088 | (1 << 10) | (11 << 5) | 2)
+  # if x2 == 0 skip write
+  set st = a64_patch(st, t0_PATCH_CBZ(), '__t0_ws_nl', 2)
+  # x1 = x10 + x12
+  set st = a64_emit(st, 2332033024 | (12 << 16) | (10 << 5) | 1)
+  # x0 already holds fd; x16 = 4 (SYS_write); svc #0x80
+  set st = a64_emit(st, 3531604112)
+  set st = a64_emit(st, 3556773889)
+  set st = a64_label(st, '__t0_ws_nl')
+  # reload add_nl into x9 from [sp + 8]; cbz skip
+  set st = a64_emit(st, 4181722080 | (1 << 10) | 9)
+  set st = a64_patch(st, t0_PATCH_CBZ(), '__t0_ws_done', 9)
+  # write '\n' stored at [sp + 16]
+  set st = a64_mov_imm64(st, 9, 10)
+  set st = a64_emit(st, 4177527776 | (2 << 10) | 9)
+  set st = a64_emit(st, 4181722080 | (0 << 10) | 0)
+  set st = a64_emit(st, 2432697312 | (16 << 10) | 1)
+  set st = a64_mov_imm64(st, 2, 1)
+  set st = a64_emit(st, 3531604112)
+  set st = a64_emit(st, 3556773889)
+  set st = a64_label(st, '__t0_ws_done')
+  set st = a64_add_sp(st, 32)
+  set st = a64_emit(st, 3596551104)
+
+  # __t0_write_i64(x0 = fd, x1 = val, x2 = add_nl)
+  set st = a64_label(st, '__t0_write_i64')
+  set st = a64_sub_sp(st, 48)
+  # save fd in x15 (caller-saved), ptr p = sp + 32 in x9, end = sp + 32 in x10
+  set st = a64_mov_reg(st, 15, 0)
+  set st = a64_emit(st, 2432697312 | (32 << 10) | 9)
+  set st = a64_mov_reg(st, 10, 9)
+  # if add_nl != 0: *(--p) = '\n'
+  set st = a64_patch(st, t0_PATCH_CBZ(), '__t0_wi_sign', 2)
+  set st = a64_mov_imm64(st, 11, 10)
+  set st = a64_emit(st, 941620224 | (9 << 5) | 11)
+  set st = a64_label(st, '__t0_wi_sign')
+  # x14 = is_neg (0 or 1); x11 = u = abs(x1)
+  set st = a64_mov_imm64(st, 14, 0)
+  set st = a64_mov_reg(st, 11, 1)
+  # cmp x1, #0; b.ge __t0_wi_digits
+  set st = a64_emit(st, 4043309087 | (1 << 5))
+  set st = a64_patch(st, t0_PATCH_BCOND(), '__t0_wi_digits', 10)
+  set st = a64_mov_imm64(st, 14, 1)
+  set st = a64_emit(st, 3405775840 | (1 << 16) | 11)
+  set st = a64_label(st, '__t0_wi_digits')
+  set st = a64_mov_imm64(st, 12, 10)
+  set st = a64_label(st, '__t0_wi_loop')
+  # x13 = u / 10 (udiv)
+  set st = a64_emit(st, 2596276224 | (12 << 16) | (11 << 5) | 13)
+  # x3 = u - x13 * 10 (msub x3, x13, x12, x11)
+  set st = a64_emit(st, 2600501248 | (12 << 16) | (11 << 10) | (13 << 5) | 3)
+  # x3 = x3 + 48 ('0')
+  set st = a64_emit(st, 2432696320 | (48 << 10) | (3 << 5) | 3)
+  # *(--x9) = w3
+  set st = a64_emit(st, 941620224 | (9 << 5) | 3)
+  # x11 = x13; cbnz x11, __t0_wi_loop
+  set st = a64_mov_reg(st, 11, 13)
+  set st = a64_patch(st, t0_PATCH_CBNZ(), '__t0_wi_loop', 11)
+  # if is_neg != 0: *(--x9) = '-'
+  set st = a64_patch(st, t0_PATCH_CBZ(), '__t0_wi_emit', 14)
+  set st = a64_mov_imm64(st, 3, 45)
+  set st = a64_emit(st, 941620224 | (9 << 5) | 3)
+  set st = a64_label(st, '__t0_wi_emit')
+  # SYS_write(x15, x9, x10 - x9)
+  set st = a64_mov_reg(st, 0, 15)
+  set st = a64_mov_reg(st, 1, 9)
+  set st = a64_emit(st, 3405774848 | (9 << 16) | (10 << 5) | 2)
+  set st = a64_emit(st, 3531604112)
+  set st = a64_emit(st, 3556773889)
+  set st = a64_add_sp(st, 48)
+  set st = a64_emit(st, 3596551104)
+  return st
+end
+
+private fn a64_cmp_cond(bop)
+  if bop == JytHirTypes.OP_EQUAL()
+    return 0
+  elsif bop == JytHirTypes.OP_NOT_EQUAL()
+    return 1
+  elsif bop == JytHirTypes.OP_LESS()
+    return 11
+  elsif bop == JytHirTypes.OP_LESS_EQUAL()
+    return 13
+  elsif bop == JytHirTypes.OP_GREATER()
+    return 12
+  elsif bop == JytHirTypes.OP_GREATER_EQUAL()
+    return 10
+  end
+  return 0
+end
+
+private fn a64_emit_phi_moves(st_in, edge, target_blk, phi_scratch_base)
+  let args = edge.arguments
+  let params = target_blk.parameters
+  let n = len(args)
+  if n == 0
+    return st_in
+  end
+  let st = st_in
+  for i in 0..<n
+    set st = a64_ldr_sp(st, 9, args[i])
+    set st = a64_str_sp(st, 9, phi_scratch_base + i)
+  end
+  for i in 0..<n
+    set st = a64_ldr_sp(st, 9, phi_scratch_base + i)
+    set st = a64_str_sp(st, 9, params[i])
+  end
+  return st
+end
+
+private fn a64_emit_binary(st_in, op, kinds)
+  let bop = op.attributes.operator
+  let st = a64_ldr_sp(st_in, 9, op.operands[0])
+  set st = a64_ldr_sp(st, 10, op.operands[1])
+  let rk = kinds[op.result]
+  if rk == t0_KIND_I64()
+    if bop == JytHirTypes.OP_ADD()
+      set st = a64_emit(st, 2332033024 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_SUBTRACT()
+      set st = a64_emit(st, 3405774848 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_MULTIPLY()
+      set st = a64_emit(st, 2600500224 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_MODULO()
+      # q = sdiv(x9, x10); rem = msub(x11, q, x10, x9) -> x9 - q * x10
+      set st = a64_emit(st, 2596277248 | (10 << 16) | (9 << 5) | 12)
+      set st = a64_emit(st, 2600501248 | (10 << 16) | (9 << 10) | (12 << 5) | 11)
+    elsif bop == JytHirTypes.OP_BIT_AND()
+      set st = a64_emit(st, 2315255808 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_BIT_OR()
+      set st = a64_emit(st, 2852126720 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_BIT_XOR()
+      set st = a64_emit(st, 3388997632 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_SHIFT_LEFT()
+      set st = a64_emit(st, 2596282368 | (10 << 16) | (9 << 5) | 11)
+    elsif bop == JytHirTypes.OP_SHIFT_RIGHT()
+      set st = a64_emit(st, 2596284416 | (10 << 16) | (9 << 5) | 11)
+    end
+  else
+    # cmp x9, x10; cset x11, cond
+    set st = a64_emit(st, 3942645791 | (10 << 16) | (9 << 5))
+    let cond = a64_cmp_cond(bop)
+    set st = a64_emit(st, 2594113504 | (((cond ^ 1) & 15) << 12) | 11)
+  end
+  return a64_str_sp(st, 11, op.result)
+end
+
+private fn a64_emit_observe(st_in, op, kinds)
+  let mode = op.attributes.mode
+  let fd = 1
+  let add_nl = 1
+  if mode == JytHirTypes.OBS_PRINT()
+    set add_nl = 0
+  elsif mode == JytHirTypes.OBS_WARN()
+    set fd = 2
+  end
+  let okind = kinds[op.operands[0]]
+  let st = a64_mov_imm64(st_in, 0, fd)
+  set st = a64_mov_imm64(st, 2, add_nl)
+  if okind == t0_KIND_I64()
+    set st = a64_ldr_sp(st, 1, op.operands[0])
+    return a64_patch(st, t0_PATCH_BL(), '__t0_write_i64', 0)
+  elsif okind == t0_KIND_STR()
+    set st = a64_ldr_sp(st, 1, op.operands[0])
+    return a64_patch(st, t0_PATCH_BL(), '__t0_write_str', 0)
+  elsif okind == t0_KIND_NIL()
+    # str_id 2 == 'nil'
+    set st = a64_mov_imm64(st, 1, 2)
+    return a64_patch(st, t0_PATCH_BL(), '__t0_write_str', 0)
+  end
+  # T0_BOOL: str_id 0 == 'true', str_id 1 == 'false'
+  set st = a64_ldr_sp(st, 9, op.operands[0])
+  set st = a64_mov_imm64(st, 10, 0)
+  set st = a64_mov_imm64(st, 11, 1)
+  set st = a64_emit(st, 4043309087 | (9 << 5))
+  # csel x1, x10, x11, ne (cond=1)
+  set st = a64_emit(st, 2592079872 | (11 << 16) | (1 << 12) | (10 << 5) | 1)
+  return a64_patch(st, t0_PATCH_BL(), '__t0_write_str', 0)
+end
+
+private fn a64_emit_fn(st_in, fp)
+  let fn_ir = fp.fn_ir
+  let fkey = fp.key
+  let kinds = fp.kinds
+  let nvals = len(fn_ir.values)
+  let phi_scratch = nvals
+  let total_slots = nvals + fp.max_edge_args
+  let frame_bytes = t0_align_up(16 + total_slots * 8, 16)
+  let st = a64_label(st_in, 'fn_' + fkey)
+  set st = a64_sub_sp(st, frame_bytes)
+  # stp x29, x30, [sp, #0] -> 0xa9007bfd (2835381245)
+  set st = a64_emit(st, 2835381245)
+  # mov x29, sp
+  set st = a64_emit(st, 2432697341)
+  for pi in 0..<len(fn_ir.parameters)
+    set st = a64_str_sp(st, pi, fn_ir.parameters[pi])
+  end
+  for bid in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[bid]
+    set st = a64_label(st, 'b_' + fkey + '_' + to_s(bid))
+    for op in blk.operations
+      let oid = op.op
+      if oid == JytIr.OP_CONSTANT()
+        let rk = kinds[op.result]
+        if rk == t0_KIND_I64()
+          set st = a64_mov_imm64(st, 9, op.attributes.value)
+        elsif rk == t0_KIND_BOOL()
+          let bv = 0
+          if op.attributes.value == true
+            set bv = 1
+          end
+          set st = a64_mov_imm64(st, 9, bv)
+        elsif rk == t0_KIND_NIL()
+          set st = a64_mov_imm64(st, 9, 0)
+        elsif rk == t0_KIND_STR()
+          set st = a64_mov_imm64(st, 9, fp.const_str_ids[op.result])
+        end
+        set st = a64_str_sp(st, 9, op.result)
+      elsif oid == JytIr.OP_UNARY()
+        set st = a64_ldr_sp(st, 9, op.operands[0])
+        if op.attributes.operator == JytHirTypes.OP_NEGATE()
+          set st = a64_emit(st, 3405775840 | (9 << 16) | 10)
+        else
+          set st = a64_mov_imm64(st, 11, 1)
+          set st = a64_emit(st, 3388997632 | (11 << 16) | (9 << 5) | 10)
+        end
+        set st = a64_str_sp(st, 10, op.result)
+      elsif oid == JytIr.OP_BINARY()
+        set st = a64_emit_binary(st, op, kinds)
+      elsif oid == JytIr.OP_TRUTHY()
+        let tk = kinds[op.operands[0]]
+        if tk == t0_KIND_BOOL()
+          set st = a64_ldr_sp(st, 9, op.operands[0])
+        elsif tk == t0_KIND_NIL()
+          set st = a64_mov_imm64(st, 9, 0)
+        else
+          set st = a64_mov_imm64(st, 9, 1)
+        end
+        set st = a64_str_sp(st, 9, op.result)
+      elsif oid == JytIr.OP_CONVERT()
+        if len(op.operands) == 0
+          set st = a64_mov_imm64(st, 9, 0)
+        else
+          set st = a64_ldr_sp(st, 9, op.operands[0])
+        end
+        set st = a64_str_sp(st, 9, op.result)
+      elsif oid == JytIr.OP_LENGTH()
+        set st = a64_ldr_sp(st, 0, op.operands[0])
+        set st = a64_patch(st, t0_PATCH_BL(), '__t0_str_len', 0)
+        set st = a64_str_sp(st, 0, op.result)
+      elsif oid == JytIr.OP_MOVE() or oid == JytIr.OP_RETAIN()
+        set st = a64_ldr_sp(st, 9, op.operands[0])
+        set st = a64_str_sp(st, 9, op.result)
+      elsif oid == JytIr.OP_OBSERVE()
+        set st = a64_emit_observe(st, op, kinds)
+      elsif oid == JytIr.OP_CALL()
+        for ci in 0..<len(op.operands)
+          set st = a64_ldr_sp(st, ci, op.operands[ci])
+        end
+        set st = a64_patch(st, t0_PATCH_BL(), 'fn_' + t0_target_key(op.attributes.target), 0)
+        if op.result != nil and kinds[op.result] != t0_KIND_VOID()
+          set st = a64_str_sp(st, 0, op.result)
+        end
+      elsif oid == JytIr.OP_RUNTIME_CALL()
+        set st = a64_ldr_sp(st, 0, op.operands[0])
+        set st = a64_patch(st, t0_PATCH_BL(), '__t0_exit', 0)
+      end
+    end
+    let term = blk.terminator
+    let toid = term.op
+    if toid == JytIr.TERM_BRANCH()
+      let e0 = term.edges[0]
+      set st = a64_emit_phi_moves(st, e0, fn_ir.blocks[e0.target], phi_scratch)
+      set st = a64_patch(st, t0_PATCH_B(), 'b_' + fkey + '_' + to_s(e0.target), 0)
+    elsif toid == JytIr.TERM_CONDITIONAL_BRANCH()
+      let et = term.edges[0]
+      let ef = term.edges[1]
+      set st = a64_ldr_sp(st, 9, term.operands[0])
+      let flbl = 'bf_' + fkey + '_' + to_s(bid)
+      set st = a64_patch(st, t0_PATCH_CBZ(), flbl, 9)
+      set st = a64_emit_phi_moves(st, et, fn_ir.blocks[et.target], phi_scratch)
+      set st = a64_patch(st, t0_PATCH_B(), 'b_' + fkey + '_' + to_s(et.target), 0)
+      set st = a64_label(st, flbl)
+      set st = a64_emit_phi_moves(st, ef, fn_ir.blocks[ef.target], phi_scratch)
+      set st = a64_patch(st, t0_PATCH_B(), 'b_' + fkey + '_' + to_s(ef.target), 0)
+    elsif toid == JytIr.TERM_RETURN()
+      if len(term.operands) == 1
+        set st = a64_ldr_sp(st, 0, term.operands[0])
+      else
+        set st = a64_mov_imm64(st, 0, 0)
+      end
+      # ldp x29, x30, [sp, #0] -> 0xa9407bfd (2839575549)
+      set st = a64_emit(st, 2839575549)
+      set st = a64_add_sp(st, frame_bytes)
+      set st = a64_emit(st, 3596551104)
+    end
+  end
+  return st
+end
+
+private fn a64_apply_patches(words_in, labels, patches)
+  let words = words_in
+  for p in patches
+    let tpos = labels[p.target]
+    let diff = tpos - p.pos
+    let insn = 3573751839
+    if p.kind == t0_PATCH_B()
+      set insn = 335544320 | (diff & 67108863)
+    elsif p.kind == t0_PATCH_BL()
+      set insn = 2483027968 | (diff & 67108863)
+    elsif p.kind == t0_PATCH_CBZ()
+      set insn = 3019898880 | ((diff & 524287) << 5) | (p.extra & 31)
+    elsif p.kind == t0_PATCH_CBNZ()
+      set insn = 3036676096 | ((diff & 524287) << 5) | (p.extra & 31)
+    elsif p.kind == t0_PATCH_BCOND()
+      set insn = 1409286144 | ((diff & 524287) << 5) | (p.extra & 15)
+    elsif p.kind == t0_PATCH_ADR()
+      let byte_diff = diff * 4
+      let immlo = byte_diff & 3
+      let immhi = (byte_diff >> 2) & 524287
+      set insn = (immlo << 29) | (16 << 24) | (immhi << 5) | (p.extra & 31)
+    end
+    set words = put(words, p.pos, insn & 4294967295)
+  end
+  return words
+end
+
+private fn t0_build_macho_arm64(plan)
+  let st = {words: [], labels: {}, patches: []}
+  set st = a64_emit_runtime_stubs(st, plan.entry_key)
+  for fp in plan.fn_plans
+    set st = a64_emit_fn(st, fp)
+  end
+  # Align __str_table to 8 bytes (2 words)
+  if (len(st.words) % 2) != 0
+    set st = a64_emit(st, 3573751839)
+  end
+  set st = a64_label(st, '__str_table')
+  let patched_words = a64_apply_patches(st.words, st.labels, st.patches)
+  let code_bytes = []
+  for w in patched_words
+    set code_bytes = t0_push_u32_le(code_bytes, w)
+  end
+  let rodata = t0_build_str_rodata(plan.pool.strings)
+  let payload = t0_append_arr(code_bytes, rodata)
+
+  let text_off = 1024
+  let page = 16384
+  let text_seg_size = t0_align_up(text_off + len(payload), page)
+
+  # Ad-hoc CS_CodeDirectory v0x20400 sizing
+  let cs_page_shift = 12
+  let cs_page_size = 4096
+  let n_code_slots = div(text_seg_size, cs_page_size)
+  let ident_str = 'hey-tier0'
+  let ident_len = len(ident_str) + 1
+  let cd_hdr_size = 88
+  let ident_off = cd_hdr_size
+  let hash_off = ident_off + ident_len
+  let cd_size = hash_off + n_code_slots * 32
+  let sb_size = 12 + 8 + cd_size
+  let linkedit_vmsize = t0_align_up(sb_size, page)
+
+  # Build load commands
+  let lcs = []
+  # 1. LC_SEGMENT_64 __PAGEZERO (72 bytes)
+  set lcs = t0_push_u32_le(lcs, 25)
+  set lcs = t0_push_u32_le(lcs, 72)
+  set lcs = t0_push_ascii_fixed(lcs, '__PAGEZERO', 16)
+  set lcs = t0_push_u64_le(lcs, 0)
+  set lcs = t0_push_u64_le(lcs, 4294967296)
+  set lcs = t0_push_u64_le(lcs, 0)
+  set lcs = t0_push_u64_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+
+  # 2. LC_SEGMENT_64 __TEXT (72 + 80 = 152 bytes) with 1 section __text
+  set lcs = t0_push_u32_le(lcs, 25)
+  set lcs = t0_push_u32_le(lcs, 152)
+  set lcs = t0_push_ascii_fixed(lcs, '__TEXT', 16)
+  set lcs = t0_push_u64_le(lcs, 4294967296)
+  set lcs = t0_push_u64_le(lcs, text_seg_size)
+  set lcs = t0_push_u64_le(lcs, 0)
+  set lcs = t0_push_u64_le(lcs, text_seg_size)
+  set lcs = t0_push_u32_le(lcs, 5)
+  set lcs = t0_push_u32_le(lcs, 5)
+  set lcs = t0_push_u32_le(lcs, 1)
+  set lcs = t0_push_u32_le(lcs, 0)
+  # section_64 __text
+  set lcs = t0_push_ascii_fixed(lcs, '__text', 16)
+  set lcs = t0_push_ascii_fixed(lcs, '__TEXT', 16)
+  set lcs = t0_push_u64_le(lcs, 4294967296 + text_off)
+  set lcs = t0_push_u64_le(lcs, len(payload))
+  set lcs = t0_push_u32_le(lcs, text_off)
+  set lcs = t0_push_u32_le(lcs, 2)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 2147484672)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+
+  # 3. LC_SEGMENT_64 __LINKEDIT (72 bytes)
+  set lcs = t0_push_u32_le(lcs, 25)
+  set lcs = t0_push_u32_le(lcs, 72)
+  set lcs = t0_push_ascii_fixed(lcs, '__LINKEDIT', 16)
+  set lcs = t0_push_u64_le(lcs, 4294967296 + text_seg_size)
+  set lcs = t0_push_u64_le(lcs, linkedit_vmsize)
+  set lcs = t0_push_u64_le(lcs, text_seg_size)
+  set lcs = t0_push_u64_le(lcs, sb_size)
+  set lcs = t0_push_u32_le(lcs, 1)
+  set lcs = t0_push_u32_le(lcs, 1)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, 0)
+
+  # 4. LC_LOAD_DYLINKER /usr/lib/dyld
+  let dyld_bytes = t0_push_cstr_pad8([], '/usr/lib/dyld')
+  set lcs = t0_push_u32_le(lcs, 14)
+  set lcs = t0_push_u32_le(lcs, 12 + len(dyld_bytes))
+  set lcs = t0_push_u32_le(lcs, 12)
+  set lcs = t0_append_arr(lcs, dyld_bytes)
+
+  # 5. LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib
+  let libsys_bytes = t0_push_cstr_pad8([], '/usr/lib/libSystem.B.dylib')
+  set lcs = t0_push_u32_le(lcs, 12)
+  set lcs = t0_push_u32_le(lcs, 24 + len(libsys_bytes))
+  set lcs = t0_push_u32_le(lcs, 24)
+  set lcs = t0_push_u32_le(lcs, 2)
+  set lcs = t0_push_u32_le(lcs, 86441984)
+  set lcs = t0_push_u32_le(lcs, 65536)
+  set lcs = t0_append_arr(lcs, libsys_bytes)
+
+  # 6. LC_BUILD_VERSION (macOS 14.0)
+  set lcs = t0_push_u32_le(lcs, 50)
+  set lcs = t0_push_u32_le(lcs, 24)
+  set lcs = t0_push_u32_le(lcs, 1)
+  set lcs = t0_push_u32_le(lcs, 917504)
+  set lcs = t0_push_u32_le(lcs, 917504)
+  set lcs = t0_push_u32_le(lcs, 0)
+
+  # 7. LC_MAIN (0x80000028 = 2147483688)
+  set lcs = t0_push_u32_le(lcs, 2147483688)
+  set lcs = t0_push_u32_le(lcs, 24)
+  set lcs = t0_push_u64_le(lcs, text_off)
+  set lcs = t0_push_u64_le(lcs, 0)
+
+  # 8. LC_SYMTAB (empty)
+  set lcs = t0_push_u32_le(lcs, 2)
+  set lcs = t0_push_u32_le(lcs, 24)
+  set lcs = t0_push_u32_le(lcs, text_seg_size)
+  set lcs = t0_push_u32_le(lcs, 0)
+  set lcs = t0_push_u32_le(lcs, text_seg_size)
+  set lcs = t0_push_u32_le(lcs, 0)
+
+  # 9. LC_DYSYMTAB (empty, 80 bytes)
+  set lcs = t0_push_u32_le(lcs, 11)
+  set lcs = t0_push_u32_le(lcs, 80)
+  set lcs = t0_push_zeros(lcs, 72)
+
+  # 10. LC_CODE_SIGNATURE (0x1d = 29)
+  set lcs = t0_push_u32_le(lcs, 29)
+  set lcs = t0_push_u32_le(lcs, 16)
+  set lcs = t0_push_u32_le(lcs, text_seg_size)
+  set lcs = t0_push_u32_le(lcs, sb_size)
+
+  # Mach-O 64-bit header (32 bytes)
+  let img = []
+  set img = t0_push_u32_le(img, 4277009103)
+  set img = t0_push_u32_le(img, 16777228)
+  set img = t0_push_u32_le(img, 0)
+  set img = t0_push_u32_le(img, 2)
+  set img = t0_push_u32_le(img, 10)
+  set img = t0_push_u32_le(img, len(lcs))
+  set img = t0_push_u32_le(img, 2097285)
+  set img = t0_push_u32_le(img, 0)
+  set img = t0_append_arr(img, lcs)
+  set img = t0_push_zeros(img, text_off - len(img))
+  set img = t0_append_arr(img, payload)
+  set img = t0_push_zeros(img, text_seg_size - len(img))
+
+  # Compute SHA-256 over each 4KB page of __TEXT
+  let hashes = []
+  for slot in 0..<n_code_slots
+    let dig = t0_sha256_slice(img, slot * cs_page_size, cs_page_size)
+    set hashes = t0_append_arr(hashes, dig)
+  end
+
+  # SuperBlob (big-endian): CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0 (4208856256)
+  let sb = []
+  set sb = t0_push_u32_be(sb, 4208856256)
+  set sb = t0_push_u32_be(sb, sb_size)
+  set sb = t0_push_u32_be(sb, 1)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u32_be(sb, 20)
+
+  # CodeDirectory (big-endian): CSMAGIC_CODEDIRECTORY = 0xfade0c02 (4208856066)
+  set sb = t0_push_u32_be(sb, 4208856066)
+  set sb = t0_push_u32_be(sb, cd_size)
+  set sb = t0_push_u32_be(sb, 132096)
+  set sb = t0_push_u32_be(sb, 131074)
+  set sb = t0_push_u32_be(sb, hash_off)
+  set sb = t0_push_u32_be(sb, ident_off)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u32_be(sb, n_code_slots)
+  set sb = t0_push_u32_be(sb, text_seg_size)
+  set sb = push(push(push(push(sb, 32), 2), 0), cs_page_shift)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u32_be(sb, 0)
+  set sb = t0_push_u64_be(sb, 0)
+  set sb = t0_push_u64_be(sb, 0)
+  set sb = t0_push_u64_be(sb, text_seg_size)
+  set sb = t0_push_u64_be(sb, 1)
+  let ident_raw = Bytes.from_text(ident_str, 'utf-8')
+  for i in 0..<len(ident_raw)
+    set sb = push(sb, Bytes.at(ident_raw, i))
+  end
+  set sb = push(sb, 0)
+  set sb = t0_append_arr(sb, hashes)
+
+  let full = t0_append_arr(img, sb)
+  return Result.ok(Bytes.from_ints(full))
+end
+
+# ============================================================================
+# x86_64 (AMD64) Static ELF64 Code Generator
+# ============================================================================
+
+private fn x64_b(st, arr)
+  return {...st, bytes: t0_append_arr(st.bytes, arr)}
+end
+
+private fn x64_label(st, name)
+  let lbls = st.labels
+  let clean = {...st, labels: {}}
+  return {...clean, labels: put(lbls, name, len(st.bytes))}
+end
+
+private fn x64_rel32(st, opcode_bytes, target)
+  let st1 = x64_b(st, opcode_bytes)
+  let disp_pos = len(st1.bytes)
+  let st2 = x64_b(st1, [0, 0, 0, 0])
+  let next_ip = len(st2.bytes)
+  let ps = st2.patches
+  let clean = {...st2, patches: []}
+  return {...clean, patches: push(ps, {disp_pos: disp_pos, next_ip: next_ip, target: target})}
+end
+
+private fn x64_u32_le_arr(v)
+  return [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255]
+end
+
+private fn x64_mov_imm64(st, reg_idx, val)
+  let rex = 72
+  let r = reg_idx
+  if reg_idx >= 8
+    set rex = 73
+    set r = reg_idx - 8
+  end
+  let lo = val & 4294967295
+  let hi = (val >> 32) & 4294967295
+  return x64_b(st, [rex, 184 + r, ...x64_u32_le_arr(lo), ...x64_u32_le_arr(hi)])
+end
+
+private fn x64_load_slot(st, reg_idx, slot)
+  let disp = 0 - 8 * (slot + 1)
+  let rex = 72
+  let r = reg_idx
+  if reg_idx >= 8
+    set rex = 76
+    set r = reg_idx - 8
+  end
+  # mov r64, [rbp + disp32]: REX 0x8b (mod=10, reg=r, rm=5) disp32
+  return x64_b(st, [rex, 139, 133 | (r << 3), ...x64_u32_le_arr(disp)])
+end
+
+private fn x64_store_slot(st, reg_idx, slot)
+  let disp = 0 - 8 * (slot + 1)
+  let rex = 72
+  let r = reg_idx
+  if reg_idx >= 8
+    set rex = 76
+    set r = reg_idx - 8
+  end
+  # mov [rbp + disp32], r64: REX 0x89 (mod=10, reg=r, rm=5) disp32
+  return x64_b(st, [rex, 137, 133 | (r << 3), ...x64_u32_le_arr(disp)])
+end
+
+private fn x64_arg_reg(idx)
+  # SysV AMD64 ABI: rdi(7), rsi(6), rdx(2), rcx(1), r8(8), r9(9)
+  let regs = [7, 6, 2, 1, 8, 9]
+  return regs[idx]
+end
+
+private fn x64_emit_runtime_stubs(st_in, entry_key)
+  let st = x64_label(st_in, '__start')
+  set st = x64_rel32(st, [232], 'fn_' + entry_key)
+  # xor edi, edi; mov eax, 60; syscall
+  set st = x64_b(st, [49, 255, 184, 60, 0, 0, 0, 15, 5])
+
+  # __t0_exit(rdi = status)
+  set st = x64_label(st, '__t0_exit')
+  # and rdi, 0xff; mov eax, 60; syscall
+  set st = x64_b(st, [72, 129, 231, 255, 0, 0, 0, 184, 60, 0, 0, 0, 15, 5])
+
+  # __t0_str_len(rdi = str_id) -> rax
+  set st = x64_label(st, '__t0_str_len')
+  # lea r10, [rip + __str_table]
+  set st = x64_rel32(st, [76, 141, 21], '__str_table')
+  # shl rdi, 4; mov rax, [r10 + rdi + 8]; ret
+  set st = x64_b(st, [72, 193, 231, 4, 73, 1, 250, 73, 139, 66, 8, 195])
+
+  # __t0_write_str(rdi = fd, rsi = str_id, rdx = add_nl)
+  set st = x64_label(st, '__t0_write_str')
+  # push rbp; mov rbp, rsp; sub rsp, 32; mov [rbp-8], rdi; mov [rbp-16], rdx
+  set st = x64_b(st, [85, 72, 137, 229, 72, 131, 236, 32, 72, 137, 125, 248, 72, 137, 85, 240])
+  # lea r10, [rip + __str_table]
+  set st = x64_rel32(st, [76, 141, 21], '__str_table')
+  # mov r11, rsi; shl r11, 4; add r11, r10
+  set st = x64_b(st, [73, 137, 243, 73, 193, 227, 4, 77, 1, 211])
+  # mov rdx, [r11 + 8] (byte_len); test rdx, rdx; jz __t0_ws_nl
+  set st = x64_b(st, [73, 139, 83, 8, 72, 133, 210])
+  set st = x64_rel32(st, [15, 132], '__t0_ws_nl')
+  # mov rsi, [r11]; add rsi, r10; mov eax, 1 (SYS_write); syscall
+  set st = x64_b(st, [73, 139, 51, 76, 1, 214, 184, 1, 0, 0, 0, 15, 5])
+  set st = x64_label(st, '__t0_ws_nl')
+  # mov rax, [rbp - 16]; test rax, rax; jz __t0_ws_done
+  set st = x64_b(st, [72, 139, 69, 240, 72, 133, 192])
+  set st = x64_rel32(st, [15, 132], '__t0_ws_done')
+  # mov byte [rbp - 24], 10; mov rdi, [rbp - 8]; lea rsi, [rbp - 24]; mov edx, 1; mov eax, 1; syscall
+  set st = x64_b(st, [198, 69, 232, 10, 72, 139, 125, 248, 72, 141, 117, 232, 186, 1, 0, 0, 0, 184, 1, 0, 0, 0, 15, 5])
+  set st = x64_label(st, '__t0_ws_done')
+  set st = x64_b(st, [72, 137, 236, 93, 195])
+
+  # __t0_write_i64(rdi = fd, rsi = val, rdx = add_nl)
+  set st = x64_label(st, '__t0_write_i64')
+  # push rbp; mov rbp, rsp; sub rsp, 64; mov [rbp-8], rdi (fd); lea r8, [rbp-16] (p=end); mov r9, r8 (end)
+  set st = x64_b(st, [85, 72, 137, 229, 72, 131, 236, 64, 72, 137, 125, 248, 76, 141, 69, 240, 77, 137, 193])
+  # test rdx, rdx; jz __t0_wi_sign; dec r8; mov byte [r8], 10
+  set st = x64_b(st, [72, 133, 210])
+  set st = x64_rel32(st, [15, 132], '__t0_wi_sign')
+  set st = x64_b(st, [73, 255, 200, 65, 198, 0, 10])
+  set st = x64_label(st, '__t0_wi_sign')
+  # xor r10d, r10d (is_neg=0); mov rax, rsi; test rax, rax; jge __t0_wi_digits; mov r10d, 1; neg rax
+  set st = x64_b(st, [69, 49, 210, 72, 137, 240, 72, 133, 192])
+  set st = x64_rel32(st, [15, 141], '__t0_wi_digits')
+  set st = x64_b(st, [65, 186, 1, 0, 0, 0, 72, 247, 216])
+  set st = x64_label(st, '__t0_wi_digits')
+  # mov ecx, 10
+  set st = x64_b(st, [185, 10, 0, 0, 0])
+  set st = x64_label(st, '__t0_wi_loop')
+  # xor edx, edx; div rcx; add dl, 48; dec r8; mov [r8], dl; test rax, rax; jnz __t0_wi_loop
+  set st = x64_b(st, [49, 210, 72, 247, 241, 128, 194, 48, 73, 255, 200, 65, 136, 16, 72, 133, 192])
+  set st = x64_rel32(st, [15, 133], '__t0_wi_loop')
+  # test r10d, r10d; jz __t0_wi_emit; dec r8; mov byte [r8], 45 ('-')
+  set st = x64_b(st, [69, 133, 210])
+  set st = x64_rel32(st, [15, 132], '__t0_wi_emit')
+  set st = x64_b(st, [73, 255, 200, 65, 198, 0, 45])
+  set st = x64_label(st, '__t0_wi_emit')
+  # mov rdi, [rbp-8]; mov rsi, r8; mov rdx, r9; sub rdx, r8; mov eax, 1; syscall
+  set st = x64_b(st, [72, 139, 125, 248, 76, 137, 198, 76, 137, 202, 76, 41, 194, 184, 1, 0, 0, 0, 15, 5])
+  set st = x64_b(st, [72, 137, 236, 93, 195])
+  return st
+end
+
+private fn x64_setcc_op(bop)
+  if bop == JytHirTypes.OP_EQUAL()
+    return 148
+  elsif bop == JytHirTypes.OP_NOT_EQUAL()
+    return 149
+  elsif bop == JytHirTypes.OP_LESS()
+    return 156
+  elsif bop == JytHirTypes.OP_LESS_EQUAL()
+    return 158
+  elsif bop == JytHirTypes.OP_GREATER()
+    return 159
+  elsif bop == JytHirTypes.OP_GREATER_EQUAL()
+    return 157
+  end
+  return 148
+end
+
+private fn x64_emit_phi_moves(st_in, edge, target_blk, phi_scratch_base)
+  let args = edge.arguments
+  let params = target_blk.parameters
+  let n = len(args)
+  if n == 0
+    return st_in
+  end
+  let st = st_in
+  for i in 0..<n
+    set st = x64_load_slot(st, 0, args[i])
+    set st = x64_store_slot(st, 0, phi_scratch_base + i)
+  end
+  for i in 0..<n
+    set st = x64_load_slot(st, 0, phi_scratch_base + i)
+    set st = x64_store_slot(st, 0, params[i])
+  end
+  return st
+end
+
+private fn x64_emit_binary(st_in, op, kinds)
+  let bop = op.attributes.operator
+  let st = x64_load_slot(st_in, 0, op.operands[0])
+  set st = x64_load_slot(st, 1, op.operands[1])
+  let rk = kinds[op.result]
+  if rk == t0_KIND_I64()
+    if bop == JytHirTypes.OP_ADD()
+      # add rax, rcx
+      set st = x64_b(st, [72, 1, 200])
+    elsif bop == JytHirTypes.OP_SUBTRACT()
+      # sub rax, rcx
+      set st = x64_b(st, [72, 41, 200])
+    elsif bop == JytHirTypes.OP_MULTIPLY()
+      # imul rax, rcx
+      set st = x64_b(st, [72, 15, 175, 193])
+    elsif bop == JytHirTypes.OP_MODULO()
+      # cqo; idiv rcx; mov rax, rdx
+      set st = x64_b(st, [72, 153, 72, 247, 249, 72, 137, 208])
+    elsif bop == JytHirTypes.OP_BIT_AND()
+      # and rax, rcx
+      set st = x64_b(st, [72, 33, 200])
+    elsif bop == JytHirTypes.OP_BIT_OR()
+      # or rax, rcx
+      set st = x64_b(st, [72, 9, 200])
+    elsif bop == JytHirTypes.OP_BIT_XOR()
+      # xor rax, rcx
+      set st = x64_b(st, [72, 49, 200])
+    elsif bop == JytHirTypes.OP_SHIFT_LEFT()
+      # shl rax, cl
+      set st = x64_b(st, [72, 211, 224])
+    elsif bop == JytHirTypes.OP_SHIFT_RIGHT()
+      # sar rax, cl
+      set st = x64_b(st, [72, 211, 248])
+    end
+  else
+    # cmp rax, rcx; setcc al; movzx rax, al
+    set st = x64_b(st, [72, 57, 200, 15, x64_setcc_op(bop), 192, 72, 15, 182, 192])
+  end
+  return x64_store_slot(st, 0, op.result)
+end
+
+private fn x64_emit_observe(st_in, op, kinds)
+  let mode = op.attributes.mode
+  let fd = 1
+  let add_nl = 1
+  if mode == JytHirTypes.OBS_PRINT()
+    set add_nl = 0
+  elsif mode == JytHirTypes.OBS_WARN()
+    set fd = 2
+  end
+  let okind = kinds[op.operands[0]]
+  let st = x64_mov_imm64(st_in, 7, fd)
+  set st = x64_mov_imm64(st, 2, add_nl)
+  if okind == t0_KIND_I64()
+    set st = x64_load_slot(st, 6, op.operands[0])
+    return x64_rel32(st, [232], '__t0_write_i64')
+  elsif okind == t0_KIND_STR()
+    set st = x64_load_slot(st, 6, op.operands[0])
+    return x64_rel32(st, [232], '__t0_write_str')
+  elsif okind == t0_KIND_NIL()
+    set st = x64_mov_imm64(st, 6, 2)
+    return x64_rel32(st, [232], '__t0_write_str')
+  end
+  # T0_BOOL: rsi = (val != 0) ? 0 : 1
+  set st = x64_load_slot(st, 0, op.operands[0])
+  set st = x64_mov_imm64(st, 6, 1)
+  set st = x64_mov_imm64(st, 1, 0)
+  # test rax, rax; cmovne rsi, rcx
+  set st = x64_b(st, [72, 133, 192, 72, 15, 69, 241])
+  return x64_rel32(st, [232], '__t0_write_str')
+end
+
+private fn x64_emit_fn(st_in, fp)
+  let fn_ir = fp.fn_ir
+  let fkey = fp.key
+  let kinds = fp.kinds
+  let nvals = len(fn_ir.values)
+  let phi_scratch = nvals
+  let frame_bytes = t0_align_up((nvals + fp.max_edge_args) * 8 + 16, 16)
+  let st = x64_label(st_in, 'fn_' + fkey)
+  # push rbp; mov rbp, rsp; sub rsp, imm32
+  set st = x64_b(st, [85, 72, 137, 229, 72, 129, 236, ...x64_u32_le_arr(frame_bytes)])
+  for pi in 0..<len(fn_ir.parameters)
+    set st = x64_store_slot(st, x64_arg_reg(pi), fn_ir.parameters[pi])
+  end
+  for bid in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[bid]
+    set st = x64_label(st, 'b_' + fkey + '_' + to_s(bid))
+    for op in blk.operations
+      let oid = op.op
+      if oid == JytIr.OP_CONSTANT()
+        let rk = kinds[op.result]
+        if rk == t0_KIND_I64()
+          set st = x64_mov_imm64(st, 0, op.attributes.value)
+        elsif rk == t0_KIND_BOOL()
+          let bv = 0
+          if op.attributes.value == true
+            set bv = 1
+          end
+          set st = x64_mov_imm64(st, 0, bv)
+        elsif rk == t0_KIND_NIL()
+          set st = x64_mov_imm64(st, 0, 0)
+        elsif rk == t0_KIND_STR()
+          set st = x64_mov_imm64(st, 0, fp.const_str_ids[op.result])
+        end
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_UNARY()
+        set st = x64_load_slot(st, 0, op.operands[0])
+        if op.attributes.operator == JytHirTypes.OP_NEGATE()
+          set st = x64_b(st, [72, 247, 216])
+        else
+          set st = x64_b(st, [72, 131, 240, 1])
+        end
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_BINARY()
+        set st = x64_emit_binary(st, op, kinds)
+      elsif oid == JytIr.OP_TRUTHY()
+        let tk = kinds[op.operands[0]]
+        if tk == t0_KIND_BOOL()
+          set st = x64_load_slot(st, 0, op.operands[0])
+        elsif tk == t0_KIND_NIL()
+          set st = x64_mov_imm64(st, 0, 0)
+        else
+          set st = x64_mov_imm64(st, 0, 1)
+        end
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_CONVERT()
+        if len(op.operands) == 0
+          set st = x64_mov_imm64(st, 0, 0)
+        else
+          set st = x64_load_slot(st, 0, op.operands[0])
+        end
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_LENGTH()
+        set st = x64_load_slot(st, 7, op.operands[0])
+        set st = x64_rel32(st, [232], '__t0_str_len')
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_MOVE() or oid == JytIr.OP_RETAIN()
+        set st = x64_load_slot(st, 0, op.operands[0])
+        set st = x64_store_slot(st, 0, op.result)
+      elsif oid == JytIr.OP_OBSERVE()
+        set st = x64_emit_observe(st, op, kinds)
+      elsif oid == JytIr.OP_CALL()
+        for ci in 0..<len(op.operands)
+          set st = x64_load_slot(st, x64_arg_reg(ci), op.operands[ci])
+        end
+        set st = x64_rel32(st, [232], 'fn_' + t0_target_key(op.attributes.target))
+        if op.result != nil and kinds[op.result] != t0_KIND_VOID()
+          set st = x64_store_slot(st, 0, op.result)
+        end
+      elsif oid == JytIr.OP_RUNTIME_CALL()
+        set st = x64_load_slot(st, 7, op.operands[0])
+        set st = x64_rel32(st, [232], '__t0_exit')
+      end
+    end
+    let term = blk.terminator
+    let toid = term.op
+    if toid == JytIr.TERM_BRANCH()
+      let e0 = term.edges[0]
+      set st = x64_emit_phi_moves(st, e0, fn_ir.blocks[e0.target], phi_scratch)
+      set st = x64_rel32(st, [233], 'b_' + fkey + '_' + to_s(e0.target))
+    elsif toid == JytIr.TERM_CONDITIONAL_BRANCH()
+      let et = term.edges[0]
+      let ef = term.edges[1]
+      set st = x64_load_slot(st, 0, term.operands[0])
+      set st = x64_b(st, [72, 133, 192])
+      let flbl = 'bf_' + fkey + '_' + to_s(bid)
+      set st = x64_rel32(st, [15, 132], flbl)
+      set st = x64_emit_phi_moves(st, et, fn_ir.blocks[et.target], phi_scratch)
+      set st = x64_rel32(st, [233], 'b_' + fkey + '_' + to_s(et.target))
+      set st = x64_label(st, flbl)
+      set st = x64_emit_phi_moves(st, ef, fn_ir.blocks[ef.target], phi_scratch)
+      set st = x64_rel32(st, [233], 'b_' + fkey + '_' + to_s(ef.target))
+    elsif toid == JytIr.TERM_RETURN()
+      if len(term.operands) == 1
+        set st = x64_load_slot(st, 0, term.operands[0])
+      else
+        set st = x64_mov_imm64(st, 0, 0)
+      end
+      set st = x64_b(st, [72, 137, 236, 93, 195])
+    end
+  end
+  return st
+end
+
+private fn x64_apply_patches(bytes_in, labels, patches)
+  let buf = bytes_in
+  for p in patches
+    let tpos = labels[p.target]
+    let rel = tpos - p.next_ip
+    let b0 = rel & 255
+    let b1 = (rel >> 8) & 255
+    let b2 = (rel >> 16) & 255
+    let b3 = (rel >> 24) & 255
+    set buf = put(buf, p.disp_pos, b0)
+    set buf = put(buf, p.disp_pos + 1, b1)
+    set buf = put(buf, p.disp_pos + 2, b2)
+    set buf = put(buf, p.disp_pos + 3, b3)
+  end
+  return buf
+end
+
+private fn t0_build_elf_x64(plan)
+  let st = {bytes: [], labels: {}, patches: []}
+  set st = x64_emit_runtime_stubs(st, plan.entry_key)
+  for fp in plan.fn_plans
+    set st = x64_emit_fn(st, fp)
+  end
+  while (len(st.bytes) % 8) != 0
+    set st = x64_b(st, [144])
+  end
+  set st = x64_label(st, '__str_table')
+  let patched = x64_apply_patches(st.bytes, st.labels, st.patches)
+  let rodata = t0_build_str_rodata(plan.pool.strings)
+  let payload = t0_append_arr(patched, rodata)
+
+  # ELF64 header (64 bytes) + 1 PT_LOAD program header (56 bytes) = 120 bytes -> align code to 128
+  let code_off = 128
+  let base_vaddr = 4194304
+  let entry_vaddr = base_vaddr + code_off
+  let total_size = code_off + len(payload)
+
+  let img = [
+    127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  ]
+  # e_type = ET_EXEC (2), e_machine = EM_X86_64 (62), e_version = 1
+  set img = t0_push_u16_le(img, 2)
+  set img = t0_push_u16_le(img, 62)
+  set img = t0_push_u32_le(img, 1)
+  # e_entry, e_phoff (64), e_shoff (0)
+  set img = t0_push_u64_le(img, entry_vaddr)
+  set img = t0_push_u64_le(img, 64)
+  set img = t0_push_u64_le(img, 0)
+  # e_flags (0), e_ehsize (64), e_phentsize (56), e_phnum (1), e_shentsize (64), e_shnum (0), e_shstrndx (0)
+  set img = t0_push_u32_le(img, 0)
+  set img = t0_push_u16_le(img, 64)
+  set img = t0_push_u16_le(img, 56)
+  set img = t0_push_u16_le(img, 1)
+  set img = t0_push_u16_le(img, 64)
+  set img = t0_push_u16_le(img, 0)
+  set img = t0_push_u16_le(img, 0)
+
+  # Elf64_Phdr: PT_LOAD (1), PF_R|PF_X (5), p_offset (0), p_vaddr, p_paddr, p_filesz, p_memsz, p_align (4096)
+  set img = t0_push_u32_le(img, 1)
+  set img = t0_push_u32_le(img, 5)
+  set img = t0_push_u64_le(img, 0)
+  set img = t0_push_u64_le(img, base_vaddr)
+  set img = t0_push_u64_le(img, base_vaddr)
+  set img = t0_push_u64_le(img, total_size)
+  set img = t0_push_u64_le(img, total_size)
+  set img = t0_push_u64_le(img, 4096)
+
+  # Pad from 120 to 128
+  set img = t0_push_zeros(img, code_off - len(img))
+  set img = t0_append_arr(img, payload)
+  return Result.ok(Bytes.from_ints(img))
+end
+
+module JytMirTier0
+  fn emit_executable_for_target(module_ir, target_spec, host_os, host_arch)
+    let arch = t0_arch_for_target(target_spec)
+    if arch == t0_ARCH_HOST()
+      let os_l = Text.lower(host_os)
+      let arch_l = Text.lower(host_arch)
+      if os_l == 'darwin' and (arch_l == 'arm64' or arch_l == 'aarch64')
+        set arch = t0_ARCH_DARWIN_ARM64()
+      elsif os_l == 'linux' and (arch_l == 'x86_64' or arch_l == 'x64' or arch_l == 'amd64')
+        set arch = t0_ARCH_LINUX_X64()
+      else
+        return Result.error_with('tier0_fallback', 'unsupported host target for Tier-0: ' + host_os + '-' + host_arch)
+      end
+    end
+    if arch == t0_ARCH_UNSUPPORTED()
+      return Result.error_with('tier0_fallback', 'unsupported target for Tier-0: ' + target_spec)
+    end
+    let plan = t0_prepare_plan(module_ir)
+    if !plan.ok
+      return plan
+    end
+    if arch == t0_ARCH_DARWIN_ARM64()
+      return t0_build_macho_arm64(plan.value)
+    end
+    return t0_build_elf_x64(plan.value)
+  end
+end

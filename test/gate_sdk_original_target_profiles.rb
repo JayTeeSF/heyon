@@ -65,15 +65,15 @@ begin
     run.call('old-host-target-refusal',[original.fetch('compiler'),'--target='+original.fetch('target'),*original.fetch('flags'),'-Werror=override-module','-c',ENV.fetch('OLD_HOST_LLVM'),'-o',out+'/old-wrong.o'],1)
   end
   # Withdraw the actual argument forwarding from a private copy of the product constructor
-  # (tools/hey_toolchain_core.hey, run interpreted; formerly a withdrawal of runtime/heyc.c, stage 0 deleted).
+  # (tools/jyt_toolchain_core.jyt, run interpreted; formerly a withdrawal of runtime/heyc.c, stage 0 deleted).
   # Both parser and real Clang stay present; unsupported flags wrongly succeed
   # only when this load-bearing transport is removed.
-  original_core=File.binread(root+'/tools/hey_toolchain_core.hey')
+  original_core=File.binread(root+'/tools/jyt_toolchain_core.jyt')
   anchor="set command = [...command, ...flags, '-S', '-emit-llvm', '-x', 'c', '-o', '-', input]"
   raise 'flag forwarding anchor changed' unless original_core.scan(anchor).length==1
   withdrawn=original_core.sub(anchor) { anchor.sub('...flags, ','') }
   lab=out+'/toolchain-flags-withdrawn';FileUtils.mkdir_p(lab)
-  File.binwrite(lab+'/hey_toolchain_core.hey',withdrawn);FileUtils.cp(root+'/tools/hey_toolchain_test.hey',lab+'/hey_toolchain_test.hey')
+  File.binwrite(lab+'/hey_toolchain_core.hey',withdrawn);FileUtils.cp(root+'/tools/jyt_toolchain_test.jyt',lab+'/hey_toolchain_test.hey')
   File.write(out+'/withdrawal-pins.json',JSON.pretty_generate(original_sha256:Digest::SHA256.hexdigest(original_core),withdrawn_sha256:Digest::SHA256.hexdigest(withdrawn))+"\n")
   result=run.call('flag-forwarding-withdrawal',[interp,lab+'/hey_toolchain_test.hey','toolchain','--target-profile','--compiler',original.fetch('compiler'),'--target',original.fetch('target'),'--flag','-fhey-nonexistent-compiler-option'])
   raise 'actual flag forwarding withdrawal did not expose acceptance' unless JSON.parse(result).fetch('triple').include?(original.fetch('expected_triple_fragment'))

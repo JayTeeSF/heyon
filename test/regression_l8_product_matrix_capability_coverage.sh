@@ -65,13 +65,13 @@ check cli-spec-selftest   examples/tour_08_web.hey   n y n y
 note '== Web =='
 check web-browser-runtime-parity examples/tour_01_values.hey n y y n
 check web-dispatch-routes       examples/tour_08_web.hey    n y n y
-check web-learning-portal-build tools/hey_learning_portal.hey n y y y
+check web-learning-portal-build tools/jyt_learning_portal.jyt n y y y
 
 note '== iOS / Android native-build source (both stage on examples/hello.hey) =='
 check ios-native-app-simulator     examples/hello.hey n n n n
 check android-native-project       examples/hello.hey n n n n
-check ios-structural-sdk           tools/hey_ios_sdk_stage.hey     n y y y
-check android-structural-sdk       tools/hey_android_sdk_stage.hey n y y y
+check ios-structural-sdk           tools/jyt_ios_sdk_stage.jyt     n y y y
+check android-structural-sdk       tools/jyt_android_sdk_stage.jyt n y y y
 
 # Registration is not measurement: these checks assert the SOURCES the actor rows name really carry actor messaging, since a row pointing at an actor-free source would close the gap on paper only.
 note '== Actor-messaging rows added 2026-08-07 (sources must really use actors) =='

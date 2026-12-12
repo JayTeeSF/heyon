@@ -1,0 +1,787 @@
+# Owns ./bin/hey vendor behavior so the launcher stays thin and vendoring stays testable as ordinary Hey code.
+
+import 'stdlib:Result'
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+fn vendor_result_ok_value(value)
+  return Result.ok(value)
+end
+
+fn vendor_result_error_value(code, message)
+  return Result.error_with(code, message)
+end
+
+fn vendor_target_supported?(target)
+  if target == 'linux-x64'
+    return true
+  end
+  if target == 'linux-arm64'
+    return true
+  end
+  if target == 'darwin-arm64'
+    return true
+  end
+  if target == 'darwin-x64'
+    return true
+  end
+  if target == 'windows-x64'
+    return true
+  end
+  return false
+end
+
+fn vendor_uname_value(flag)
+  if flag == '-s'
+    return Env.os()
+  end
+  if flag == '-m'
+    return Env.arch()
+  end
+  return ''
+end
+
+fn vendor_host_target_from_value(system, machine)
+  if system == 'Darwin'
+    if machine == 'arm64'
+      return 'darwin-arm64'
+    end
+    if machine == 'x86_64'
+      return 'darwin-x64'
+    end
+  end
+  if system == 'Windows_NT' or system == 'Windows'
+    if machine == 'x86_64' or machine == 'AMD64' or machine == 'amd64'
+      return 'windows-x64'
+    end
+  end
+  if system == 'Linux'
+    if machine == 'x86_64'
+      return 'linux-x64'
+    end
+    if machine == 'amd64'
+      return 'linux-x64'
+    end
+    if machine == 'aarch64'
+      return 'linux-arm64'
+    end
+    if machine == 'arm64'
+      return 'linux-arm64'
+    end
+  end
+  return ''
+end
+
+fn vendor_host_target_value()
+  return vendor_host_target_from_value(vendor_uname_value('-s'), vendor_uname_value('-m'))
+end
+
+fn vendor_usage_value()
+  return """Usage:
+  ./bin/hey vendor --repo PATH [options]
+  ./bin/hey vendor --vendor-dir PATH [options]
+
+Copies the current Hey dist into:
+  PATH/vendor/hey/<target>        when using --repo
+  PATH/<target>                   when using --vendor-dir
+
+Options:
+  --repo PATH             Target app repo root, e.g. ../my_app
+  --vendor-dir PATH       Exact vendor root, e.g. ../my_app/vendor/hey
+  --target TARGET         linux-x64, linux-arm64, darwin-arm64, darwin-x64, windows-x64
+                          Defaults to detected host target.
+  --no-build              Do not run make dist-host; copy an existing dist.
+  --minimal               Copy only the runnable compiler/runtime closure.
+                          Excludes docs, examples, and specs.
+  --container VALUE       auto, docker, podman, off. Default auto for cross Linux builds.
+  --container-image IMG   Default debian:bookworm-slim.
+  --jobs N                Parallel build jobs for container cross-builds.
+                          Default auto; capped to CPUs visible in the container.
+  --macos-trust MODE      auto, off, local, developer-id. Default auto.
+                          local removes quarantine and ad-hoc signs on macOS.
+  --macos-sign-identity ID
+                          Developer ID identity for codesign.
+  --no-macos-trust        Skip quarantine removal and signing.
+  --help                  Show this help.
+  --version               Print Hey version.
+
+Examples:
+  ./bin/hey vendor --repo ../my_app
+  ./bin/hey vendor --repo ../my_app --target darwin-arm64
+  ./bin/hey vendor --vendor-dir ../my_app/vendor/hey --target linux-x64
+  ./bin/hey vendor --repo ../my_app --no-build
+  ./bin/hey vendor --repo ../my_app --target linux-x64 --container docker
+  ./bin/hey vendor --repo ../my_app --target linux-x64 --jobs 12
+  ./bin/hey vendor --repo ../my_app --target darwin-arm64 --macos-trust local
+  ./bin/hey vendor --repo ../my_app --target darwin-arm64 --macos-sign-identity "Developer ID Application: Name (TEAMID)"
+"""
+end
+
+fn vendor_args_has?(args, long_name, short_name)
+  for arg in args
+    if arg == long_name
+      return true
+    end
+    if short_name != ''
+      if arg == short_name
+        return true
+      end
+    end
+  end
+  return false
+end
+
+fn vendor_equals_option?(arg, name)
+  return starts_with?(arg, name + '=')
+end
+
+fn vendor_value_option_names()
+  return ['--repo', '--vendor-dir', '--target', '--container', '--container-image', '--jobs', '--macos-sign-identity', '--macos-trust']
+end
+
+fn vendor_option_needs_value?(arg)
+  for opt in vendor_value_option_names()
+    if vendor_equals_option?(arg, opt)
+      return false
+    end
+    if arg == opt
+      return true
+    end
+  end
+  return false
+end
+
+fn vendor_option_known?(arg)
+  for opt in vendor_value_option_names()
+    if vendor_equals_option?(arg, opt) or arg == opt
+      return true
+    end
+  end
+  return arg == '--no-build' or arg == '--minimal' or arg == '--no-macos-trust' or arg == '--help' or arg == '-h' or arg == '--version'
+end
+
+fn vendor_unknown_argument_value(args)
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    if !vendor_option_known?(arg)
+      return arg
+    end
+    if vendor_option_needs_value?(arg)
+      if i + 1 >= len(args)
+        return arg
+      end
+      set i = i + 1
+    end
+    set i = i + 1
+  end
+  return ''
+end
+
+fn vendor_missing_value_arg_value(args)
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    if vendor_option_needs_value?(arg)
+      if i + 1 >= len(args)
+        return arg
+      end
+      if starts_with?(args[i + 1], '--')
+        return arg
+      end
+      set i = i + 1
+    end
+    set i = i + 1
+  end
+  return ''
+end
+
+fn vendor_pwd_value()
+  return Env.cwd()
+end
+
+fn vendor_absolute_value(path)
+  if starts_with?(path, '/')
+    return path
+  end
+  return Files.join(vendor_pwd_value(), path)
+end
+
+fn vendor_default_hey_root_value()
+  return Env.default('HEY_ROOT', vendor_pwd_value())
+end
+
+fn vendor_validate_plan_flags(args)
+  let missing = vendor_missing_value_arg_value(args)
+  if missing != ''
+    return vendor_result_error_value('missing_argument', missing + ' requires a value')
+  end
+  let unknown = vendor_unknown_argument_value(args)
+  if unknown != ''
+    return vendor_result_error_value('unknown_argument', 'unknown argument: ' + unknown)
+  end
+  let repo = Cli.flag(args, 'repo', '')
+  let vendor_dir = Cli.flag(args, 'vendor-dir', '')
+  if repo != '' and vendor_dir != ''
+    return vendor_result_error_value('invalid_arguments', 'use --repo or --vendor-dir, not both')
+  end
+  if repo == '' and vendor_dir == ''
+    return vendor_result_error_value('missing_destination', 'missing --repo PATH or --vendor-dir PATH')
+  end
+  let container = Cli.flag(args, 'container', 'auto')
+  if container != 'auto' and container != 'docker' and container != 'podman' and container != 'off'
+    return vendor_result_error_value('invalid_container', '--container must be auto, docker, podman, or off')
+  end
+  let macos_trust = Cli.flag(args, 'macos-trust', 'auto')
+  if Cli.flag?(args, 'no-macos-trust')
+    set macos_trust = 'off'
+  end
+  let macos_identity = Cli.flag(args, 'macos-sign-identity', '')
+  if macos_identity != ''
+    set macos_trust = 'developer-id'
+  end
+  if macos_trust != 'auto' and macos_trust != 'off' and macos_trust != 'local' and macos_trust != 'developer-id'
+    return vendor_result_error_value('invalid_macos_trust', '--macos-trust must be auto, off, local, or developer-id')
+  end
+  return vendor_result_ok_value({repo: repo, vendor_dir: vendor_dir, container: container, macos_trust: macos_trust, macos_identity: macos_identity})
+end
+
+fn vendor_plan_from_args_value(args)
+  if vendor_args_has?(args, '--help', '-h')
+    return vendor_result_ok_value({kind: 'vendor_special', action: 'help', messages: [vendor_usage_value()]})
+  end
+  if vendor_args_has?(args, '--version', '')
+    return vendor_result_ok_value({kind: 'vendor_special', action: 'version', messages: [Version.current()]})
+  end
+  let checked = vendor_validate_plan_flags(args)
+  if !checked.ok
+    return checked
+  end
+  let flags = checked.value
+  let host_target = vendor_host_target_value()
+  if host_target == ''
+    return vendor_result_error_value('unsupported_host', 'unsupported host: ' + vendor_uname_value('-s') + ':' + vendor_uname_value('-m'))
+  end
+  let target = Cli.flag(args, 'target', host_target)
+  if !vendor_target_supported?(target)
+    return vendor_result_error_value('unsupported_target', 'unsupported target: ' + target)
+  end
+  let vendor_root = flags.vendor_dir
+  if flags.repo != ''
+    set vendor_root = Files.join(flags.repo, 'vendor/hey')
+  end
+  let hey_root = vendor_default_hey_root_value()
+  let version = Version.current()
+  return vendor_result_ok_value({
+    kind: 'vendor_plan', repo: flags.repo, vendor_dir: flags.vendor_dir, vendor_root: vendor_root,
+    target: target, host_target: host_target, build: !Cli.flag?(args, 'no-build'),
+    minimal: Cli.flag?(args, 'minimal'), container: flags.container,
+    container_image: Cli.flag(args, 'container-image', 'debian:bookworm-slim'),
+    jobs: Cli.flag(args, 'jobs', Env.default('HEY_VENDOR_JOBS', 'auto')),
+    macos_trust: flags.macos_trust, macos_sign_identity: flags.macos_identity,
+    hey_root: hey_root, version: version,
+    dist_dir: Files.join(Files.join(hey_root, 'dist'), 'hey-' + version + '-' + target),
+    dest: Files.join(vendor_root, target)
+  })
+end
+
+fn vendor_platform_for_target_value(target)
+  if target == 'linux-x64'
+    return 'linux/amd64'
+  end
+  if target == 'linux-arm64'
+    return 'linux/arm64'
+  end
+  return ''
+end
+
+fn vendor_command_available?(name)
+  return Process.run_argv([name, '--version']).ok
+end
+
+fn vendor_container_runtime_value(preferred)
+  if preferred == 'docker'
+    if vendor_command_available?('docker')
+      return 'docker'
+    end
+    return ''
+  end
+  if preferred == 'podman'
+    if vendor_command_available?('podman')
+      return 'podman'
+    end
+    return ''
+  end
+  if vendor_command_available?('docker')
+    return 'docker'
+  end
+  if vendor_command_available?('podman')
+    return 'podman'
+  end
+  return ''
+end
+
+
+fn vendor_container_environment_value(runtime)
+  if runtime != 'docker'
+    return {}
+  end
+  let configured = Env.get('DOCKER_HOST')
+  if configured != ''
+    return {DOCKER_HOST: configured}
+  end
+  let home = Env.get('HOME')
+  if home == ''
+    return {}
+  end
+  for candidate in [
+    Files.join(Files.join(home, '.rd'), 'docker.sock'),
+    Files.join(Files.join(Files.join(home, '.docker'), 'run'), 'docker.sock'),
+    Files.join(Files.join(Files.join(home, '.colima'), 'default'), 'docker.sock')
+  ]
+    if Files.exists?(candidate)
+      return {DOCKER_HOST: 'unix://' + candidate}
+    end
+  end
+  return {}
+end
+
+fn vendor_container_preflight_value(runtime, environment)
+  let outcome = Process.run_env_argv(environment, [runtime, 'info'])
+  if outcome.ok
+    return vendor_result_ok_value(outcome)
+  end
+  let detail = trim(outcome.stderr)
+  if detail == ''
+    set detail = trim(outcome.stdout)
+  end
+  if detail == ''
+    set detail = 'exit ' + outcome.exit
+  end
+  return vendor_result_error_value(
+    'container_unavailable',
+    runtime + ' is installed but its daemon/socket is unavailable: ' + detail + '. Docker Desktop commonly uses /var/run/docker.sock; Rancher Desktop commonly uses $HOME/.rd/docker.sock. Set DOCKER_HOST explicitly when needed.'
+  )
+end
+
+fn vendor_container_release_build_dir_value(plan, system, machine)
+  return 'build/vendor-' + plan.target + '/release-' + system + '-' + machine
+end
+
+private fn vendor_container_dynamic_loader_cmd(target)
+  if Text.contains?(target, 'arm64') or Text.contains?(target, 'aarch64')
+    return join([
+      'ld_so=""',
+      'for cand in /lib/ld-linux-aarch64.so.1 /usr/lib/ld-linux-aarch64.so.1 /lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 "$(clang -print-file-name=ld-linux-aarch64.so.1)"; do if test -n "$cand" && test "$cand" != "ld-linux-aarch64.so.1" && test -e "$cand"; then ld_so="$cand"; break; fi; done',
+      'test -n "$ld_so"',
+      'mkdir -p "$sysroot_root/lib" "$(dirname "$sysroot_root$ld_so")"',
+      'cp -L "$ld_so" "$sysroot_root/lib/ld-linux-aarch64.so.1"',
+      'if test "$sysroot_root$ld_so" != "$sysroot_root/lib/ld-linux-aarch64.so.1"; then cp -L "$ld_so" "$sysroot_root$ld_so"; fi'
+    ], "\n")
+  end
+  return join([
+    'ld_so=""',
+    'for cand in /lib64/ld-linux-x86-64.so.2 /usr/lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$(clang -print-file-name=ld-linux-x86-64.so.2)"; do if test -n "$cand" && test "$cand" != "ld-linux-x86-64.so.2" && test -e "$cand"; then ld_so="$cand"; break; fi; done',
+    'test -n "$ld_so"',
+    'mkdir -p "$sysroot_root/lib64" "$(dirname "$sysroot_root$ld_so")"',
+    'cp -L "$ld_so" "$sysroot_root/lib64/ld-linux-x86-64.so.2"',
+    'if test "$sysroot_root$ld_so" != "$sysroot_root/lib64/ld-linux-x86-64.so.2"; then cp -L "$ld_so" "$sysroot_root$ld_so"; fi'
+  ], "\n")
+end
+
+fn vendor_container_command_text_value(plan)
+  let dist = '/src/dist/hey-' + plan.version + '-' + plan.target
+  let release_dir = vendor_container_release_build_dir_value(plan, '$(uname -s)', '$(uname -m)')
+  return join([
+    'set -eu',
+    'available_jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || getconf NPROCESSORS_ONLN 2>/dev/null || echo 1)"',
+    'requested_jobs="' + plan.jobs + '"',
+    'case "$requested_jobs" in auto|"") jobs="$available_jobs" ;; *[!0-9]*|0) echo "invalid --jobs value: $requested_jobs" >&2; exit 2 ;; *) jobs="$requested_jobs"; if test "$jobs" -gt "$available_jobs"; then jobs="$available_jobs"; fi ;; esac',
+    'printf "vendor parallelism requested=%s available=%s using=%s\n" "$requested_jobs" "$available_jobs" "$jobs"',
+    'apt-get update',
+    'apt-get install -y --no-install-recommends make build-essential clang lld ca-certificates binutils libssl-dev',
+    'release_dir="' + release_dir + '"',
+    'toolchain_root=/tmp/hey-sdk-toolchain',
+    'sysroot_root=/tmp/hey-sdk-sysroot',
+    'native_root=/tmp/hey-sdk-native',
+    'rm -rf "$toolchain_root" "$sysroot_root" "$native_root"',
+    'mkdir -p "$toolchain_root/bin" "$toolchain_root/lib/clang" "$sysroot_root" "$native_root"',
+    'clang_path="$(readlink -f "$(command -v clang)")"',
+    'lld_path="$(readlink -f "$(command -v ld.lld)")"',
+    'resource_dir="$(clang --print-resource-dir)"',
+    'cp "$clang_path" "$toolchain_root/bin/clang"',
+    'cp "$lld_path" "$toolchain_root/bin/ld.lld"',
+    'cp -a "$(dirname "$resource_dir")/." "$toolchain_root/lib/clang/"',
+    'copy_sdk_file(){ name="$1"; path="$(clang -print-file-name="$name")"; test "$path" != "$name"; destination="$sysroot_root$path"; mkdir -p "$(dirname "$destination")"; cp -L "$path" "$destination"; resolved="$(readlink -f "$path")"; if test "$resolved" != "$path"; then resolved_destination="$sysroot_root$resolved"; mkdir -p "$(dirname "$resolved_destination")"; cp -L "$resolved" "$resolved_destination"; fi; }',
+    'for name in crt1.o Scrt1.o crti.o crtn.o crtbegin.o crtbeginS.o crtend.o crtendS.o libc.so libc.so.6 libc_nonshared.a libgcc.a libgcc_eh.a libgcc_s.so libgcc_s.so.1 libpthread.a libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.so.1; do copy_sdk_file "$name"; done',
+    # glibc 2.34 merged libpthread into libc, so stage libpthread_nonshared.a only where the host libc still ships it (pre-2.34).
+    'for name in libpthread_nonshared.a; do path="$(clang -print-file-name="$name")"; if test "$path" != "$name"; then copy_sdk_file "$name"; fi; done',
+    vendor_container_dynamic_loader_cmd(plan.target),
+    'copy_native_file(){ name="$1"; path="$(clang -print-file-name="$name")"; test "$path" != "$name"; cp -L "$path" "$native_root/$name"; }',
+    'for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.so.1; do copy_native_file "$name"; done',
+    'mkdir -p "' + 'build/vendor-' + plan.target + '" "$release_dir"',
+    'make --no-print-directory -j"$jobs" --output-sync=target BUILD_DIR=build/vendor-' + plan.target + ' RELEASE_BUILD_DIR="$release_dir" HEY_COMPILER_BUILD_DIR="$release_dir/compiler-cache" HEY_SDK_TOOLCHAIN_ROOT="$toolchain_root" HEY_SDK_SYSROOT_ROOT="$sysroot_root" HEY_SDK_NATIVE_ROOT="$native_root" dist-host',
+    'PATH=/nonexistent ' + dist + '/libexec/hey/hey-toolchain toolchain | grep "self_contained_sdk=ready"',
+    'cd /tmp',
+    'PATH=/nonexistent HEY_ROOT=' + dist + ' HEY_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey-selfc /src/examples/hello.hey -o /tmp/hey-vendor-hello',
+    '/tmp/hey-vendor-hello',
+    'HEY_ROOT=' + dist + ' HEY_RUN_CACHE_DIR=/tmp/hey-vendor-run-cache HEY_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey /src/tools/jyt_vendor_verify.jyt'
+  ], "\n")
+end
+
+private fn vendor_append_cross_messages(value, runtime, jobs)
+  let msgs = value.messages
+  let clean = {...value, messages: []}
+  set msgs = push(msgs, 'target runtime verified inside ' + runtime + ' before host publication')
+  set msgs = push(msgs, 'parallel jobs requested: ' + jobs + '; effective jobs capped to container CPU availability')
+  return {...clean, messages: msgs}
+end
+
+fn vendor_run_container_cross_value(plan)
+  let platform = vendor_platform_for_target_value(plan.target)
+  if platform == ''
+    return vendor_result_error_value('unsupported_cross_target', 'container cross-build currently supports Linux targets only; run this command on a ' + plan.target + ' host')
+  end
+  let runtime = vendor_container_runtime_value(plan.container)
+  if runtime == ''
+    return vendor_result_error_value('container_missing', 'target ' + plan.target + ' differs from host ' + plan.host_target + ' and neither docker nor podman is available')
+  end
+  let container_environment = vendor_container_environment_value(runtime)
+  let preflight = vendor_container_preflight_value(runtime, container_environment)
+  if !preflight.ok
+    return preflight
+  end
+  let command_text = vendor_container_command_text_value(plan)
+  let outcome = Process.run_env_argv(container_environment, [
+    runtime,
+    'run',
+    '--rm',
+    '--platform',
+    platform,
+    '-v',
+    vendor_absolute_value(plan.hey_root) + ':/src',
+    '-w',
+    '/src',
+    plan.container_image,
+    'bash',
+    '-lc',
+    command_text
+  ])
+  if !outcome.ok
+    let detail = '' + outcome.exit
+    if type(outcome.stderr) == 'string'
+      if trim(outcome.stderr) != ''
+        set detail = detail + ': ' + trim(outcome.stderr)
+      end
+    end
+    return vendor_result_error_value('container_failed', 'container target build/verification failed with exit ' + detail)
+  end
+  let published = vendor_copy_dist_value({...plan, build: false, runtime_preverified: true})
+  if !published.ok
+    return published
+  end
+  return vendor_result_ok_value(vendor_append_cross_messages(published.value, runtime, plan.jobs))
+end
+
+fn vendor_require_command_value(args, message)
+  let outcome = Process.run_argv(args)
+  if !outcome.ok
+    return vendor_result_error_value('process_failed', message + ' (exit ' + outcome.exit + ')')
+  end
+  return vendor_result_ok_value(outcome)
+end
+
+fn vendor_validate_dist_value(plan)
+  if !Files.directory?(plan.dist_dir)
+    return vendor_result_error_value('missing_dist', 'missing dist directory: ' + plan.dist_dir)
+  end
+  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/hey/hey-toolchain']
+    let path = Files.join(plan.dist_dir, relative)
+    if !Files.file?(path)
+      return vendor_result_error_value('missing_distribution_executable', 'missing executable: ' + path)
+    end
+  end
+  for directory in ['stdlib', 'tools', 'runtime']
+    let path = Files.join(plan.dist_dir, directory)
+    if !Files.directory?(path)
+      return vendor_result_error_value('missing_distribution_runtime', 'missing runtime directory: ' + path)
+    end
+  end
+  return vendor_result_ok_value(plan.dist_dir)
+end
+
+fn vendor_copy_minimal_value(plan)
+  let dest = plan.dest
+  let dist = plan.dist_dir
+  # A runnable distribution needs the Hey-owned driver/compiler sources, compiled toolchain binaries, and runtime ABI sources; minimal excludes docs/examples/specs, not compiler-critical files.
+  for relative in ['bin', 'libexec', 'stdlib', 'tools', 'runtime']
+    let copied = Files.copy_sdk_tree(Files.join(dist, relative), Files.join(dest, relative))
+    if !copied.ok
+      return copied
+    end
+  end
+  return Files.copy_tree(Files.join(dist, 'README.md'), Files.join(dest, 'README.md'))
+end
+
+fn vendor_copy_full_value(plan)
+  return Files.copy_sdk_tree(plan.dist_dir, plan.dest)
+end
+
+fn vendor_darwin_target?(target)
+  return starts_with?(target, 'darwin-')
+end
+
+fn vendor_macos_binary_paths_value(plan)
+  return [
+    Files.join(plan.dest, 'bin/hey'),
+    Files.join(plan.dest, 'bin/hey-selfc'),
+    Files.join(plan.dest, 'bin/hey-package'),
+    Files.join(plan.dest, 'libexec/hey/hey-toolchain')
+  ]
+end
+
+fn vendor_macos_effective_trust_value(plan)
+  let mode = plan.macos_trust
+  if mode == 'auto'
+    if vendor_darwin_target?(plan.target) and starts_with?(plan.host_target, 'darwin-')
+      return 'local'
+    end
+    return 'off'
+  end
+  return mode
+end
+
+fn vendor_macos_postprocess_value(plan)
+  let mode = vendor_macos_effective_trust_value(plan)
+  if mode == 'off'
+    return vendor_result_ok_value({kind: 'vendor_macos_trust', messages: []})
+  end
+  if !vendor_darwin_target?(plan.target)
+    return vendor_result_ok_value({kind: 'vendor_macos_trust', messages: []})
+  end
+  if !starts_with?(plan.host_target, 'darwin-')
+    return vendor_result_error_value('macos_trust_host', 'macOS trust processing requires running on macOS')
+  end
+
+  let removed = Process.run_argv(['xattr', '-dr', 'com.apple.quarantine', plan.dest])
+  # xattr exits non-zero when no quarantine attribute exists on some macOS versions; that must not fail vendoring, since the signing step below is the real validation.
+
+  let identity = '-'
+  if mode == 'developer-id'
+    if plan.macos_sign_identity == ''
+      return vendor_result_error_value('macos_identity_missing', '--macos-trust developer-id requires --macos-sign-identity')
+    end
+    set identity = plan.macos_sign_identity
+  end
+
+  for path in vendor_macos_binary_paths_value(plan)
+    if Files.file?(path)
+      let signature = Process.run_argv(['codesign', '--force', '--sign', identity, path])
+      if !signature.ok
+        return vendor_result_error_value('codesign_failed', 'codesign failed for ' + path + ' (exit ' + signature.exit + ')')
+      end
+    end
+  end
+
+  let message = 'macOS local trust applied: quarantine removed and ad-hoc signed'
+  if mode == 'developer-id'
+    set message = 'macOS Developer ID signing applied with identity: ' + identity
+  end
+  return vendor_result_ok_value({kind: 'vendor_macos_trust', messages: [message]})
+end
+
+fn vendor_verify_import_value(plan)
+  let mktemp = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-vendor-check')
+  if !mktemp.ok
+    return vendor_result_error_value('mktemp_failed', mktemp.error)
+  end
+  let tmp_dir = mktemp.value
+  let check_path = Files.join(tmp_dir, 'import_check.hey')
+  let cache_path = Files.join(tmp_dir, 'run-cache')
+  write check_path, """#!/usr/bin/env hey
+
+import 'stdlib:Json'
+
+program
+  says Json.encode({ok: true})
+end
+"""
+  # Verify the staged product entrypoint: the launcher must find its compiler, private seed, stdlib, runtime, and tools entirely inside the staged distribution.
+  let verify_hey = Files.join(plan.dest, 'bin/hey')
+  let outcome = Process.run_env_argv({'HEY_ROOT': plan.dest, 'HEY_RUN_CACHE_DIR': cache_path, 'HEY_COMPILER_BUILD_DIR': Files.join(tmp_dir, 'compiler-cache')}, [verify_hey, check_path])
+  let clean = Files.remove_tree(tmp_dir)
+  if !outcome.ok
+    let detail = Text.chomp(outcome.stderr)
+    if detail == ''
+      set detail = Text.chomp(outcome.stdout)
+    end
+    return vendor_result_error_value('vendored_import_failed', 'vendored hey failed stdlib import check: ' + detail)
+  end
+  if !Text.contains?(outcome.stdout, '{"ok":true}')
+    return vendor_result_error_value('vendored_import_mismatch', 'vendored hey did not print expected import check output')
+  end
+  return vendor_result_ok_value(clean)
+end
+
+fn vendor_stage_and_verify_dist(plan, stage)
+  let work_plan = {...plan, dest: stage}
+  let copied = vendor_copy_full_value(work_plan)
+  if plan.minimal
+    set copied = vendor_copy_minimal_value(work_plan)
+  end
+  if !copied.ok
+    let _clean = Files.remove_tree(stage)
+    return copied
+  end
+  let chmodded = Result.ok(stage)
+  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/hey/hey-toolchain']
+    if chmodded.ok
+      set chmodded = Files.make_executable(Files.join(stage, relative))
+    end
+  end
+  if !chmodded.ok
+    let _clean = Files.remove_tree(stage)
+    return chmodded
+  end
+  # Order matters: remove quarantine, sign, then run the import proof against the exact staged stdlib, all before the tree becomes visible at the final destination.
+  let trusted = vendor_macos_postprocess_value(work_plan)
+  if !trusted.ok
+    let _clean = Files.remove_tree(stage)
+    return trusted
+  end
+  let runtime_preverified = has?(plan, 'runtime_preverified') and plan.runtime_preverified
+  if !runtime_preverified
+    let checked = vendor_verify_import_value(work_plan)
+    if !checked.ok
+      let _clean = Files.remove_tree(stage)
+      return checked
+    end
+  end
+  return trusted
+end
+
+fn vendor_atomic_publish_stage(stage, dest)
+  let backup = dest + '.previous'
+  let _clean_backup = Files.remove_tree(backup)
+  if Files.directory?(dest)
+    let moved_old = Files.move(dest, backup)
+    if !moved_old.ok
+      let _clean = Files.remove_tree(stage)
+      return moved_old
+    end
+  end
+  let published = Files.move(stage, dest)
+  if !published.ok
+    if Files.directory?(backup)
+      let _restored = Files.move(backup, dest)
+    end
+    let _clean = Files.remove_tree(stage)
+    return published
+  end
+  let _removed_backup = Files.remove_tree(backup)
+  return vendor_result_ok_value(dest)
+end
+
+fn vendor_copy_dist_value(plan)
+  if plan.build
+    let built = vendor_require_command_value(['make', 'BUILD_DIR=build/vendor-' + plan.target, 'dist-host'], 'make dist-host failed')
+    if !built.ok
+      return built
+    end
+  end
+  let valid = vendor_validate_dist_value(plan)
+  if !valid.ok
+    return valid
+  end
+  let prepared = Files.ensure_dir(plan.vendor_root)
+  if !prepared.ok
+    return prepared
+  end
+  let staged = Files.temp_dir(plan.vendor_root, 'hey-vendor-' + plan.target)
+  if !staged.ok
+    return vendor_result_error_value('staging_failed', staged.error)
+  end
+  let trusted = vendor_stage_and_verify_dist(plan, staged.value)
+  if !trusted.ok
+    return trusted
+  end
+  let published = vendor_atomic_publish_stage(staged.value, plan.dest)
+  if !published.ok
+    return published
+  end
+  let web_status = 'stdlib:Web not present yet'
+  if Files.file?(Files.join(Files.join(plan.dest, 'stdlib'), 'Web.hey'))
+    set web_status = 'stdlib:Web present'
+  end
+  let messages = [
+    'vendored Hey ' + plan.version + ' for ' + plan.target,
+    'source: ' + plan.dist_dir, 'dest:   ' + plan.dest,
+    web_status, 'distribution published atomically after verification'
+  ]
+  for message in trusted.value.messages
+    set messages = push(messages, message)
+  end
+  return vendor_result_ok_value({kind: 'vendor_result', messages: messages, plan: plan})
+end
+
+module Vendor
+  exposes usage, host_target forms: [:qualified]
+  exposes host_target_from, platform_for_target, container_environment, container_command, container_release_build_dir, plan, run forms: [:qualified, :dotted]
+  fn usage()
+    return vendor_usage_value()
+  end
+
+  fn host_target_from(system, machine)
+    return vendor_host_target_from_value(system, machine)
+  end
+
+  fn host_target()
+    return vendor_host_target_value()
+  end
+
+  fn platform_for_target(target)
+    return vendor_platform_for_target_value(target)
+  end
+
+  # Resolve Docker Desktop, Rancher Desktop, or Colima socket configuration.
+  fn container_environment(runtime)
+    return vendor_container_environment_value(runtime)
+  end
+
+  # Expose the target-container recipe for diagnostics and release contracts.
+  fn container_command(plan)
+    return vendor_container_command_text_value(plan)
+  end
+
+  fn container_release_build_dir(plan, system, machine)
+    return vendor_container_release_build_dir_value(plan, system, machine)
+  end
+
+  fn plan(args)
+    return vendor_plan_from_args_value(args)
+  end
+
+  fn run(args)
+    let planned = Vendor.plan(args)
+    if !planned.ok
+      return planned
+    end
+    let value = planned.value
+    if value.kind == 'vendor_special'
+      return planned
+    end
+    if value.build and value.target != value.host_target
+      if value.container == 'off'
+        return vendor_result_error_value('cross_build_disabled', 'cannot build ' + value.target + ' on ' + value.host_target + ' without a container; run on the target host, pass --no-build, or use --container auto')
+      end
+      return vendor_run_container_cross_value(value)
+    end
+    return vendor_copy_dist_value(value)
+  end
+end
+

@@ -2,7 +2,7 @@
 # per-call-site 64-bit _Atomic uint64_t inline caches (IC) for static field reads & writes,
 # polymorphic call sites, missing-field nil caching, COW/functional spread shape preservation,
 # delete/dynamic-put dictionary-mode fallback (shape_id = 0), multi-threaded IC safety,
-# and HeyMirLlvm + HeyMirC backend parity (including ASan+UBSan and HEY_RC_ASSERT=1).
+# and JytMirLlvm + JytMirC backend parity (including ASan+UBSan and HEY_RC_ASSERT=1).
 require 'open3'
 require 'fileutils'
 require 'tmpdir'
@@ -523,10 +523,10 @@ need(c_text.include?('_Atomic uint64_t __mir_ic_'), 'MirC output missing _Atomic
 need(c_text.include?('hey_llvm_field_borrow_ic('), 'MirC output missing hey_llvm_field_borrow_ic calls')
 
 [
-  ['HeyMirLlvm (normal)', llvm_bin, '0'],
-  ['HeyMirLlvm (HEY_RC_ASSERT=1)', llvm_bin, '1'],
-  ['HeyMirC (normal)', mir_c_bin, '0'],
-  ['HeyMirC (HEY_RC_ASSERT=1)', mir_c_bin, '1']
+  ['JytMirLlvm (normal)', llvm_bin, '0'],
+  ['JytMirLlvm (HEY_RC_ASSERT=1)', llvm_bin, '1'],
+  ['JytMirC (normal)', mir_c_bin, '0'],
+  ['JytMirC (HEY_RC_ASSERT=1)', mir_c_bin, '1']
 ].each do |label, bin, rc_flag|
   out, err, st = Open3.capture3({ 'HEY_RC_ASSERT' => rc_flag }, bin)
   need(st.success?, "#{label} exited #{st.exitstatus}:\n#{out}\n#{err}")
@@ -540,11 +540,11 @@ if ASAN_RUNTIME_OBJ
 
   _, asan_llvm_bin = compile_hey_llvm('record_shape_ic_hey_asan', hey_src, sanitize: true)
   out_al, err_al, st_al = Open3.capture3({ 'ASAN_OPTIONS' => 'detect_leaks=0', 'HEY_RC_ASSERT' => '1' }, asan_llvm_bin)
-  need(st_al.success? && out_al == EXPECTED_HEY_OUT, "ASan+UBSan HeyMirLlvm failed:\n#{out_al}\n#{err_al}")
+  need(st_al.success? && out_al == EXPECTED_HEY_OUT, "ASan+UBSan JytMirLlvm failed:\n#{out_al}\n#{err_al}")
 
   _, asan_mirc_bin = compile_hey_c('record_shape_ic_hey_c_asan', hey_src, sanitize: true)
   out_am, err_am, st_am = Open3.capture3({ 'ASAN_OPTIONS' => 'detect_leaks=0', 'HEY_RC_ASSERT' => '1' }, asan_mirc_bin)
-  need(st_am.success? && out_am == EXPECTED_HEY_OUT, "ASan+UBSan HeyMirC failed:\n#{out_am}\n#{err_am}")
+  need(st_am.success? && out_am == EXPECTED_HEY_OUT, "ASan+UBSan JytMirC failed:\n#{out_am}\n#{err_am}")
   puts 'record_shape_ic_asan_ubsan=PASS'
 end
 

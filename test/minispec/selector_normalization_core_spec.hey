@@ -1,36 +1,36 @@
 import 'stdlib:Minispec'
-import 'stdlib:HeySelectorNormalize'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import 'stdlib:JytSelectorNormalize'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
 
 # Construct syntax directly: this gate has no parser, loader, resolver or LLVM.
 program
   let s = Minispec.suite('normalized calls retain callee, operands and source origin')
   let span = {file_id: 7, line: 3, column: 2, end_line: 3, end_column: 18}
-  let value = HeyFinalSyntaxNodes.make_name_expr(span, 'absent_value')
-  let arg = HeyFinalSyntaxNodes.make_name_expr(span, 'absent_arg')
-  let receiver_call = HeyFinalSyntaxNodes.make_receiver_call_expr(span, value, 'absent_fn', [arg])
-  let receiver = HeySelectorNormalize.call_site(receiver_call)
+  let value = JytFinalSyntaxNodes.make_name_expr(span, 'absent_value')
+  let arg = JytFinalSyntaxNodes.make_name_expr(span, 'absent_arg')
+  let receiver_call = JytFinalSyntaxNodes.make_receiver_call_expr(span, value, 'absent_fn', [arg])
+  let receiver = JytSelectorNormalize.call_site(receiver_call)
   set s = Minispec.to_equal(s, 'unknown qualifier remains unresolved', receiver.form, 'unresolved_selection')
   set s = Minispec.to_equal(s, 'receiver goes first exactly once', receiver.operands, [value, arg])
   set s = Minispec.to_equal(s, 'source span survives normalization', receiver.span, span)
   set s = Minispec.to_equal(s, 'normalized record does not retain the complete surface call', has?(receiver, 'node'), false)
-  let member = HeyFinalSyntaxNodes.make_member_expr(span, value, 'field')
-  let grouped = HeyFinalSyntaxNodes.make_group_expr(span, member)
-  let indirect = HeySelectorNormalize.call_site(HeyFinalSyntaxNodes.make_call_expr(span, grouped, [arg]))
+  let member = JytFinalSyntaxNodes.make_member_expr(span, value, 'field')
+  let grouped = JytFinalSyntaxNodes.make_group_expr(span, member)
+  let indirect = JytSelectorNormalize.call_site(JytFinalSyntaxNodes.make_call_expr(span, grouped, [arg]))
   set s = Minispec.to_equal(s, 'callable-valued callee survives as a separate operand', indirect.callee, grouped)
   set s = Minispec.to_equal(s, 'callable-valued arguments preserve order', indirect.operands, [arg])
   set s = Minispec.to_equal(s, 'grouped callee is not guessed to be a receiver selector', indirect.form, 'callable_value')
-  let f = HeyFinalSyntaxNodes.make_name_expr(span, 'f')
-  let g = HeyFinalSyntaxNodes.make_name_expr(span, 'g')
-  let f_call = HeySelectorNormalize.call_site(HeyFinalSyntaxNodes.make_call_expr(span, f, [arg]))
-  let g_call = HeySelectorNormalize.call_site(HeyFinalSyntaxNodes.make_call_expr(span, g, [arg]))
+  let f = JytFinalSyntaxNodes.make_name_expr(span, 'f')
+  let g = JytFinalSyntaxNodes.make_name_expr(span, 'g')
+  let f_call = JytSelectorNormalize.call_site(JytFinalSyntaxNodes.make_call_expr(span, f, [arg]))
+  let g_call = JytSelectorNormalize.call_site(JytFinalSyntaxNodes.make_call_expr(span, g, [arg]))
   set s = Minispec.to_equal(s, 'bare callee survives normalization', f_call.callee, f)
   set s = Minispec.to_equal(s, 'different callees do not collapse', f_call.callee == g_call.callee, false)
-  let qualified = HeyFinalSyntaxNodes.make_name_expr(span, 'AbsentModule.f')
-  let qualified_call = HeySelectorNormalize.call_site(HeyFinalSyntaxNodes.make_call_expr(span, qualified, [arg]))
+  let qualified = JytFinalSyntaxNodes.make_name_expr(span, 'AbsentModule.f')
+  let qualified_call = JytSelectorNormalize.call_site(JytFinalSyntaxNodes.make_call_expr(span, qualified, [arg]))
   set s = Minispec.to_equal(s, 'folded qualifier survives without namespace validation', qualified_call.qualifier, 'AbsentModule')
   set s = Minispec.to_equal(s, 'folded selector survives', qualified_call.selector, 'f')
   set s = Minispec.to_equal(s, 'folded callee syntax survives', qualified_call.callee, qualified)
-  set s = Minispec.to_equal(s, 'noncall is not interpreted as a call', HeySelectorNormalize.call_site(value), nil)
+  set s = Minispec.to_equal(s, 'noncall is not interpreted as a call', JytSelectorNormalize.call_site(value), nil)
   Minispec.finish(s)
 end

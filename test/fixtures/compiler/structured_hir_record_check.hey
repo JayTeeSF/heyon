@@ -1,8 +1,8 @@
 import 'stdlib:Cli'
 import 'stdlib:Files'
-import 'stdlib:HeyHir'
+import 'stdlib:JytHir'
 fn reject(module, label)
-  let checked = HeyHir.validate_module(module)
+  let checked = JytHir.validate_module(module)
   if checked.ok
     fail 'typed HIR checker admitted ' + label
   end
@@ -10,15 +10,15 @@ end
 program
   let args = Cli.args()
   let text = Files.read_text(args[0])
-  let read = HeyHir.read_module(text)
+  let read = JytHir.read_module(text)
   if !read.ok
     fail read.error
   end
   let module = read.module
-  if !HeyHir.validate_module(module).ok or !HeyHir.validate_file(args[0]).ok
+  if !JytHir.validate_module(module).ok or !JytHir.validate_file(args[0]).ok
     fail 'typed HIR canonical positive failed'
   end
-  let again = HeyHir.read_module(HeyHir.print(module))
+  let again = JytHir.read_module(JytHir.print(module))
   if !again.ok or to_json(again.module) != to_json(module)
     fail 'typed HIR record serialization changed meaning'
   end
@@ -59,20 +59,20 @@ program
   let reordered_identity = {...call,target:{...call.target,declaration:{node_id:call.target.declaration.node_id,unit_id:call.target.declaration.unit_id}}}
   let reordered_expression = {...expression,operands:put(expression.operands,1,reordered_identity)}
   let reordered = {...module,items:put(module.items,entry_at,{...entry,body:put(entry.body,1,{...message,value:reordered_expression})})}
-  if !HeyHir.validate_module(reordered).ok
+  if !JytHir.validate_module(reordered).ok
     fail 'object key order became numeric declaration identity'
   end
   let display_only = {...call,link:'this text never selects a function'}
   let display_expression = {...expression,operands:put(expression.operands,1,display_only)}
   let cosmetic = {...module,items:put(module.items,entry_at,{...entry,body:put(entry.body,1,{...message,value:display_expression})})}
-  if !HeyHir.validate_module(cosmetic).ok
+  if !JytHir.validate_module(cosmetic).ok
     fail 'cosmetic linkage text became call authority'
   end
   let literal_data = {...module,items:put(module.items,entry_at,{...entry,body:put(entry.body,0,{...prefix,value:{...prefix.value,value:'call @t999.1 is still literal data'}})})}
-  if !HeyHir.validate_module(literal_data).ok
+  if !JytHir.validate_module(literal_data).ok
     fail 'literal data was interpreted as call syntax'
   end
-  if HeyHir.read_module('{}').ok
+  if JytHir.read_module('{}').ok
     fail 'empty canonical object admitted'
   end
   says 'typed HIR record checker: PASS controls=18 reader=canonical identities=checked cosmetic=irrelevant'

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Coverage for the publish-lock fix, NOT a path-normalization patch (tools/hey_run.hey is deliberately unchanged): both spellings at both depths must give identical NON-EMPTY output, so exit status alone is not an assertion here.
+# Coverage for the publish-lock fix, NOT a path-normalization patch (tools/jyt_run.jyt is deliberately unchanged): both spellings at both depths must give identical NON-EMPTY output, so exit status alone is not an assertion here.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"

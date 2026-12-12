@@ -4,7 +4,7 @@
 # Regression suite for:
 # - [000.100] Slice 2: :dotted receiver calls & exposes * / exposes name facade re-exports count as used imports (0 false-positive [unused_import])
 # - [000.100] Slice 3: Resolved user `infix:` operator imports lower to `hir_call` (preserving parser precedence, forms narrowing, & ambiguity refusal)
-# - [000.84] HIR slice: `String + Value` types as `String` in HeyHirTypes.operator_result (eliminating HeyStr -> HeyValue* -> HeyStr ping-pong boxing)
+# - [000.84] HIR slice: `String + Value` types as `String` in JytHirTypes.operator_result (eliminating HeyStr -> HeyValue* -> HeyStr ping-pong boxing)
 
 require 'fileutils'
 require 'open3'

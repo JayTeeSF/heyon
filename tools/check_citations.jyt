@@ -1,0 +1,1162 @@
+# Citation checker: verifies path-and-line references in tracked text files resolve to an existing file,
+# within line range, on non-blank lines, and match any dash-separated backticked quote.
+#
+# Usage:
+#   ./build/hey tools/check_citations.jyt                 sweep tracked text files; summary + TSV rows
+#   ./build/hey tools/check_citations.jyt path [path...]  check only these files or directories
+#   ./build/hey tools/check_citations.jyt --quiet         summary line only
+#   ./build/hey tools/check_citations.jyt --baseline      sorted kind/file/citation/count TSV rows
+#   ./build/hey tools/check_citations.jyt --bare          sorted file/citation/count TSV rows for bare refs
+#   ./build/hey tools/check_citations.jyt --relocate [--base REV] [path...]
+#   ./build/hey tools/check_citations.jyt --root DIR ...
+
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Path'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn cc_scan_exts()
+  return {
+    'hey': true, 'rb': true, 'sh': true, 'c': true, 'h': true, 'md': true,
+    'tsv': true, 'inc': true, 'mk': true, 'json': true, 'yml': true,
+    'yaml': true, 'txt': true, 'bash': true
+  }
+end
+
+private fn cc_bare_exts()
+  return {
+    'hey': true, 'rb': true, 'sh': true, 'c': true, 'h': true,
+    'md': true, 'tsv': true, 'inc': true, 'mk': true
+  }
+end
+
+private fn cc_skip_prefix?(rel)
+  return Text.starts_with?(rel, 'build/') or Text.starts_with?(rel, 'dist/') or Text.starts_with?(rel, 'test/fixtures/citations/')
+end
+
+private fn cc_withdrawn_marker()
+  return 'CITATION-WITHDRAWN'
+end
+
+private fn cc_not_citation_marker()
+  return 'NOT-A-CITATION'
+end
+
+private fn cc_realpath_str(p)
+  let r = Files.realpath(p)
+  if r.ok
+    return r.value
+  end
+  return p
+end
+
+private fn cc_default_root()
+  let sdir = Env.script_dir()
+  if sdir != ''
+    let parent = Files.dirname(sdir)
+    if Files.directory?(Files.join(parent, 'tools'))
+      return cc_realpath_str(parent)
+    end
+  end
+  return cc_realpath_str(Env.default('HEY_ROOT', Env.cwd()))
+end
+
+private fn cc_abs_path(p)
+  if Text.starts_with?(p, '/')
+    return p
+  end
+  return Files.join(Env.cwd(), p)
+end
+
+private fn cc_scannable?(rel, explicit)
+  if !explicit and cc_skip_prefix?(rel)
+    return false
+  end
+  let base = Files.basename(rel)
+  if base == 'Makefile' or Text.ends_with?(base, '.mk')
+    return true
+  end
+  let ext = Text.lower(Text.strip_prefix(Path.extname(rel), '.'))
+  return has?(cc_scan_exts(), ext)
+end
+
+private fn cc_is_ws?(b)
+  return b == 32 or b == 9 or b == 10 or b == 13
+end
+
+private fn cc_is_digit?(b)
+  return b >= 48 and b <= 57
+end
+
+private fn cc_is_alnum?(b)
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or cc_is_digit?(b)
+end
+
+private fn cc_is_word?(b)
+  return cc_is_alnum?(b) or b == 95
+end
+
+private fn cc_is_path_seg_byte?(b)
+  return cc_is_word?(b) or b == 46 or b == 43 or b == 45
+end
+
+private fn cc_line_has_colon_digit?(line)
+  let n = len(line)
+  let i = 0
+  while i + 1 < n
+    if Text.byte_at(line, i) == 58 and cc_is_digit?(Text.byte_at(line, i + 1))
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn cc_valid_segmented_ext?(p)
+  let n = len(p)
+  let slash = 0 - 1
+  let dot = 0 - 1
+  let i = 0
+  let seg_len = 0
+  while i < n
+    let b = Text.byte_at(p, i)
+    if b == 47
+      if seg_len == 0
+        return false
+      end
+      set slash = i
+      set dot = 0 - 1
+      set seg_len = 0
+    elsif cc_is_path_seg_byte?(b)
+      if b == 46
+        set dot = i
+      end
+      set seg_len = seg_len + 1
+    else
+      return false
+    end
+    set i = i + 1
+  end
+  if slash < 0 or seg_len == 0 or dot <= slash + 1
+    return false
+  end
+  let ext_len = n - dot - 1
+  if ext_len < 1 or ext_len > 6
+    return false
+  end
+  let j = dot + 1
+  while j < n
+    if !cc_is_alnum?(Text.byte_at(p, j))
+      return false
+    end
+    set j = j + 1
+  end
+  return true
+end
+
+private fn cc_valid_makefile_path?(p)
+  if p == 'Makefile'
+    return true
+  end
+  if !Text.ends_with?(p, '/Makefile')
+    return false
+  end
+  let prefix = Text.slice(p, 0, len(p) - 9)
+  let n = len(prefix)
+  let seg_len = 0
+  let i = 0
+  while i < n
+    let b = Text.byte_at(prefix, i)
+    if b == 47
+      if seg_len == 0
+        return false
+      end
+      set seg_len = 0
+    elsif cc_is_path_seg_byte?(b)
+      set seg_len = seg_len + 1
+    else
+      return false
+    end
+    set i = i + 1
+  end
+  return seg_len > 0
+end
+
+private fn cc_valid_bare_file?(p)
+  let n = len(p)
+  let dot = 0 - 1
+  let i = 0
+  while i < n
+    let b = Text.byte_at(p, i)
+    if !cc_is_path_seg_byte?(b)
+      return false
+    end
+    if b == 46
+      set dot = i
+    end
+    set i = i + 1
+  end
+  if dot <= 0 or dot >= n - 1
+    return false
+  end
+  let ext = Text.slice(p, dot + 1, n - dot - 1)
+  return has?(cc_bare_exts(), ext)
+end
+
+private fn cc_valid_citation_path?(p)
+  if len(p) == 0
+    return false
+  end
+  if Text.contains?(p, '/')
+    return cc_valid_segmented_ext?(p) or cc_valid_makefile_path?(p)
+  end
+  return p == 'Makefile' or cc_valid_bare_file?(p)
+end
+
+private fn cc_match_dash_at(s, pos, n)
+  if pos + 2 <= n and Text.byte_at(s, pos) == 45 and Text.byte_at(s, pos + 1) == 45
+    return 2
+  end
+  if pos + 3 <= n and Text.byte_at(s, pos) == 226 and Text.byte_at(s, pos + 1) == 128
+    let b2 = Text.byte_at(s, pos + 2)
+    if b2 == 147 or b2 == 148
+      return 3
+    end
+  end
+  if pos < n and Text.byte_at(s, pos) == 45
+    return 1
+  end
+  return 0
+end
+
+private fn cc_read_digits(s, pos, n)
+  let i = pos
+  while i < n and i - pos < 6 and cc_is_digit?(Text.byte_at(s, i))
+    set i = i + 1
+  end
+  return i
+end
+
+private fn cc_parse_range_tail(line, lo_end, n)
+  let p = lo_end
+  while p < n and cc_is_ws?(Text.byte_at(line, p))
+    set p = p + 1
+  end
+  let dlen = cc_match_dash_at(line, p, n)
+  if dlen == 0
+    return {has_hi: false, hi_str: '', hi_start: lo_end, end_pos: lo_end}
+  end
+  let q = p + dlen
+  while q < n and cc_is_ws?(Text.byte_at(line, q))
+    set q = q + 1
+  end
+  let hi_end = cc_read_digits(line, q, n)
+  if hi_end == q
+    return {has_hi: false, hi_str: '', hi_start: lo_end, end_pos: lo_end}
+  end
+  if hi_end < n and cc_is_digit?(Text.byte_at(line, hi_end))
+    return {has_hi: false, hi_str: '', hi_start: lo_end, end_pos: lo_end}
+  end
+  return {has_hi: true, hi_str: Text.slice(line, q, hi_end - q), hi_start: q, end_pos: hi_end}
+end
+
+private fn cc_match_citation_at(line, start, n)
+  if start > 0
+    let prev = Text.byte_at(line, start - 1)
+    if cc_is_word?(prev) or prev == 47
+      return nil
+    end
+  end
+  if start >= n or !cc_is_path_seg_byte?(Text.byte_at(line, start))
+    return nil
+  end
+  let c = start
+  while c < n and (cc_is_path_seg_byte?(Text.byte_at(line, c)) or Text.byte_at(line, c) == 47)
+    set c = c + 1
+  end
+  if c >= n or Text.byte_at(line, c) != 58
+    return nil
+  end
+  let p = Text.slice(line, start, c - start)
+  if !cc_valid_citation_path?(p)
+    return nil
+  end
+  let lo_start = c + 1
+  let lo_end = cc_read_digits(line, lo_start, n)
+  if lo_end == lo_start
+    return nil
+  end
+  if lo_end < n and cc_is_digit?(Text.byte_at(line, lo_end))
+    return nil
+  end
+  let lo_str = Text.slice(line, lo_start, lo_end - lo_start)
+  let rng = cc_parse_range_tail(line, lo_end, n)
+  return {
+    path: p,
+    lo: lo_str,
+    hi: rng.hi_str,
+    has_hi: rng.has_hi,
+    begin_pos: start,
+    end_pos: rng.end_pos,
+    lo_end: lo_end,
+    hi_start: rng.hi_start
+  }
+end
+
+private fn cc_find_citation_from(line, pos)
+  let n = len(line)
+  let i = pos
+  while i < n
+    let m = cc_match_citation_at(line, i, n)
+    if m != nil
+      return m
+    end
+    set i = i + 1
+  end
+  return nil
+end
+
+private fn cc_citation_label(m)
+  if m.has_hi
+    return m.path + ':' + m.lo + '-' + m.hi
+  end
+  return m.path + ':' + m.lo
+end
+
+private fn cc_is_sep_punct?(b)
+  return cc_is_ws?(b) or b == 58 or b == 44
+end
+
+private fn cc_token_after(line, after_pos)
+  let n = len(line)
+  let p = after_pos
+  if p < n and Text.byte_at(line, p) == 96
+    set p = p + 1
+  end
+  let c1 = 0
+  while p < n and c1 < 2 and cc_is_sep_punct?(Text.byte_at(line, p))
+    set p = p + 1
+    set c1 = c1 + 1
+  end
+  let dlen = cc_match_dash_at(line, p, n)
+  if dlen == 0
+    return ''
+  end
+  set p = p + dlen
+  let c2 = 0
+  while p < n and c2 < 2 and cc_is_sep_punct?(Text.byte_at(line, p))
+    set p = p + 1
+    set c2 = c2 + 1
+  end
+  if p >= n or Text.byte_at(line, p) != 96
+    return ''
+  end
+  let q_start = p + 1
+  let j = q_start
+  let chars = 0
+  while j < n
+    let b = Text.byte_at(line, j)
+    if b == 96
+      if chars >= 4 and chars <= 200
+        return Text.slice(line, q_start, j - q_start)
+      end
+      return ''
+    end
+    if b == 10
+      return ''
+    end
+    if (b & 192) != 128
+      set chars = chars + 1
+      if chars > 200
+        return ''
+      end
+    end
+    set j = j + 1
+  end
+  return ''
+end
+
+private fn cc_checkable_token?(tok)
+  if tok == '' or Text.contains?(tok, '...') or Text.contains?(tok, "\u2026")
+    return false
+  end
+  if Text.blank?(tok)
+    return false
+  end
+  let i = 0
+  let n = len(tok)
+  let only_num = true
+  while i < n and only_num
+    let b = Text.byte_at(tok, i)
+    if !cc_is_digit?(b) and !cc_is_ws?(b) and b != 46 and b != 44 and b != 45
+      set only_num = false
+    end
+    set i = i + 1
+  end
+  return !only_num
+end
+
+private fn cc_normalize(str)
+  let out = []
+  let i = 0
+  let n = len(str)
+  let in_ws = false
+  let started = false
+  while i < n
+    let b = Text.byte_at(str, i)
+    if cc_is_ws?(b)
+      if started
+        set in_ws = true
+      end
+    else
+      if in_ws
+        set out = push(out, ' ')
+        set in_ws = false
+      end
+      set out = push(out, Text.slice(str, i, 1))
+      set started = true
+    end
+    set i = i + 1
+  end
+  return Text.join(out, '')
+end
+
+private fn cc_is_expect_line?(line)
+  let n = len(line)
+  let i = 0
+  while i < n and cc_is_ws?(Text.byte_at(line, i))
+    set i = i + 1
+  end
+  return Text.starts_with_at?(line, 'expect stdout ', i) or Text.starts_with_at?(line, 'expect stderr ', i) or Text.starts_with_at?(line, 'expect error ', i)
+end
+
+private fn cc_consume_named_sep(line, pos, n)
+  let i = pos
+  while i < n and cc_is_ws?(Text.byte_at(line, i))
+    set i = i + 1
+  end
+  if i < n and Text.byte_at(line, i) == 44
+    set i = i + 1
+    while i < n and cc_is_ws?(Text.byte_at(line, i))
+      set i = i + 1
+    end
+    return i
+  end
+  if i > pos
+    return i
+  end
+  return 0 - 1
+end
+
+private fn cc_withdrawn_names(line)
+  let names = {}
+  let spots = {}
+  let unnamed = 0
+  let marker = cc_withdrawn_marker()
+  let mlen = len(marker)
+  let n = len(line)
+  let start = 0
+  let done = false
+  while !done
+    let at = Text.index_of_from(line, marker, start)
+    if at < 0
+      set done = true
+    else
+      let pos = at + mlen
+      set start = pos
+      let got = 0
+      let more = true
+      while more
+        let sep_end = cc_consume_named_sep(line, pos, n)
+        if sep_end < 0
+          set more = false
+        else
+          let m = cc_match_citation_at(line, sep_end, n)
+          if m == nil
+            set more = false
+          else
+            set names = put(names, cc_citation_label(m), true)
+            set spots = put(spots, '@' + m.begin_pos, true)
+            set got = got + 1
+            set pos = m.end_pos
+          end
+        end
+      end
+      if got == 0
+        let p2 = pos
+        if p2 < n and Text.byte_at(line, p2) == 32
+          set p2 = p2 + 1
+        end
+        if p2 < n and (Text.byte_at(line, p2) == 58 or Text.byte_at(line, p2) == 40)
+          set unnamed = unnamed + 1
+        end
+      elsif pos >= n or Text.byte_at(line, pos) != 58
+        set unnamed = unnamed + 1
+      end
+    end
+  end
+  return {names: names, unnamed: unnamed, spots: spots}
+end
+
+private fn cc_tracked_files(repo_root)
+  let res = Process.run_argv(['git', '-C', repo_root, '-c', 'core.quotePath=false', 'ls-files'])
+  if !res.ok
+    return []
+  end
+  let out = []
+  for f in Text.split(res.stdout, "\n")
+    if f != ''
+      set out = push(out, f)
+    end
+  end
+  return out
+end
+
+private fn cc_build_basename_index(tracked)
+  let idx = {}
+  for f in tracked
+    let b = Files.basename(f)
+    let cur = []
+    if has?(idx, b)
+      set cur = idx[b]
+    end
+    set idx = put(idx, b, push(cur, f))
+  end
+  return idx
+end
+
+private fn cc_read_lines(ctx, abs)
+  let cache = ctx.line_cache
+  if has?(cache, abs)
+    return {ctx: ctx, lines: cache[abs]}
+  end
+  let r = Files.read_result(abs)
+  let lines = nil
+  if r.ok
+    set lines = Text.split(r.value, "\n")
+  end
+  let next_cache = put(cache, abs, lines)
+  return {ctx: {...ctx, line_cache: next_cache}, lines: lines}
+end
+
+private fn cc_resolve(ctx, cited_path, src_rel)
+  let root = ctx.repo_root
+  let cand = Files.join(root, cited_path)
+  if Files.file?(cand)
+    return {status: 'ok', rel: cited_path, abs: cand}
+  end
+  let sib_raw = Files.join(Files.join(root, Files.dirname(src_rel)), cited_path)
+  if Files.file?(sib_raw)
+    let sib = cc_realpath_str(sib_raw)
+    let root_real = cc_realpath_str(root)
+    if Text.starts_with?(sib, root_real + '/')
+      return {status: 'ok', rel: Text.strip_prefix(sib, root_real + '/'), abs: sib}
+    end
+  end
+  if !Text.contains?(cited_path, '/')
+    if has?(ctx.basename_index, cited_path)
+      let hits = []
+      for f in ctx.basename_index[cited_path]
+        if !cc_skip_prefix?(f)
+          set hits = push(hits, f)
+        end
+      end
+      if len(hits) == 1
+        return {status: 'ok', rel: hits[0], abs: Files.join(root, hits[0])}
+      end
+      if len(hits) > 1
+        return {status: 'ambiguous', rel: cited_path, abs: ''}
+      end
+    end
+  end
+  return {status: 'missing', rel: cited_path, abs: ''}
+end
+
+private fn cc_parse_int(s)
+  let r = Text.parse_int_result(s, 'int')
+  if r.ok
+    return r.value
+  end
+  return 0
+end
+
+private fn cc_inspect_quote(tok, segment)
+  if !cc_checkable_token?(tok)
+    return nil
+  end
+  let token = cc_normalize(tok)
+  let haystack = cc_normalize(Text.join(segment, ' '))
+  if Text.contains?(haystack, token)
+    return nil
+  end
+  let trimmed = Text.trim(tok)
+  let shown = trimmed
+  if len(trimmed) > 90
+    set shown = Text.slice(trimmed, 0, 90)
+  end
+  return {kind: 'token_mismatch', detail: 'quoted ' + Json.encode(shown) + ' not on those lines'}
+end
+
+private fn cc_verdict(ctx, m, line, rel)
+  let lo = cc_parse_int(m.lo)
+  let hi = lo
+  if m.has_hi
+    set hi = cc_parse_int(m.hi)
+    if hi < lo
+      set hi = lo
+    end
+  end
+  let res = cc_resolve(ctx, m.path, rel)
+  if res.status == 'ambiguous'
+    return {ctx: ctx, status: 'ambiguous', kind: '', detail: ''}
+  end
+  if res.status == 'missing'
+    return {ctx: ctx, status: 'violation', kind: 'missing_file', detail: 'no such file'}
+  end
+  let lr = cc_read_lines(ctx, res.abs)
+  let next_ctx = lr.ctx
+  if lr.lines == nil
+    return {ctx: next_ctx, status: 'violation', kind: 'missing_file', detail: 'unreadable'}
+  end
+  let target = lr.lines
+  let count = len(target)
+  if count > 0 and target[count - 1] == ''
+    set count = count - 1
+  end
+  if lo < 1 or hi > count
+    return {ctx: next_ctx, status: 'violation', kind: 'out_of_range', detail: 'file has ' + count + ' lines'}
+  end
+  let segment = []
+  let all_blank = true
+  let i = lo - 1
+  while i <= hi - 1
+    let seg_line = target[i]
+    set segment = push(segment, seg_line)
+    if !Text.blank?(seg_line)
+      set all_blank = false
+    end
+    set i = i + 1
+  end
+  if all_blank
+    return {ctx: next_ctx, status: 'violation', kind: 'blank_target', detail: 'cited lines are blank'}
+  end
+  let tok = cc_token_after(line, m.end_pos)
+  let qerr = cc_inspect_quote(tok, segment)
+  if qerr != nil
+    return {ctx: next_ctx, status: 'violation', kind: qerr.kind, detail: qerr.detail}
+  end
+  return {ctx: next_ctx, status: 'ok', kind: '', detail: ''}
+end
+
+private fn cc_line_citations(line)
+  if !cc_line_has_colon_digit?(line)
+    return {items: [], unnamed: 0}
+  end
+  let wn = {names: {}, unnamed: 0, spots: {}}
+  if Text.contains?(line, cc_withdrawn_marker())
+    set wn = cc_withdrawn_names(line)
+  end
+  let items = []
+  let pos = 0
+  let done = false
+  while !done
+    let m = cc_find_citation_from(line, pos)
+    if m == nil
+      set done = true
+    else
+      set pos = m.end_pos
+      if !Text.contains?(m.path, '://') and !has?(wn.spots, '@' + m.begin_pos)
+        let label = cc_citation_label(m)
+        set items = push(items, {m: m, label: label, withdrawn: has?(wn.names, label)})
+      end
+    end
+  end
+  return {items: items, unnamed: wn.unnamed}
+end
+
+private fn cc_count_raw_citations(line)
+  if !cc_line_has_colon_digit?(line)
+    return 0
+  end
+  let count = 0
+  let pos = 0
+  let done = false
+  while !done
+    let m = cc_find_citation_from(line, pos)
+    if m == nil
+      set done = true
+    else
+      set pos = m.end_pos
+      set count = count + 1
+    end
+  end
+  return count
+end
+
+private fn cc_inc(counts, key, delta)
+  return put(counts, key, counts[key] + delta)
+end
+
+private fn cc_scan_line(ctx, rel, src_line, line, hey_file, state_in)
+  let counts = state_in.counts
+  let violations = state_in.violations
+  let bare = state_in.bare
+  if Text.contains?(line, cc_not_citation_marker()) or (hey_file and cc_is_expect_line?(line))
+    set counts = cc_inc(counts, 'not_citation', cc_count_raw_citations(line))
+    return {ctx: ctx, counts: counts, violations: violations, bare: bare}
+  end
+  let has_wm = Text.contains?(line, cc_withdrawn_marker())
+  let has_cd = cc_line_has_colon_digit?(line)
+  if !has_wm and !has_cd
+    return {ctx: ctx, counts: counts, violations: violations, bare: bare}
+  end
+  let lc = cc_line_citations(line)
+  if has_wm
+    let wn = cc_withdrawn_names(line)
+    let u = 0
+    while u < wn.unnamed
+      set counts = cc_inc(counts, 'unnamed_marker', 1)
+      set violations = push(violations, {kind: 'unnamed_marker', src: rel, src_line: src_line, cited: cc_withdrawn_marker(), detail: 'a withdrawal must name the citation it withdraws'})
+      set u = u + 1
+    end
+  end
+  let cur_ctx = ctx
+  for item in lc.items
+    if item.withdrawn
+      set counts = cc_inc(counts, 'withdrawn', 1)
+    else
+      set counts = cc_inc(counts, 'citations', 1)
+      let tok = cc_token_after(line, item.m.end_pos)
+      if !cc_checkable_token?(tok)
+        set counts = cc_inc(counts, 'bare', 1)
+        set bare = push(bare, {src: rel, cited: item.label})
+      end
+      let v = cc_verdict(cur_ctx, item.m, line, rel)
+      set cur_ctx = v.ctx
+      if v.status == 'ok'
+        set counts = cc_inc(counts, 'ok', 1)
+      elsif v.status == 'ambiguous'
+        set counts = cc_inc(counts, 'ambiguous', 1)
+      else
+        set counts = cc_inc(counts, v.kind, 1)
+        set violations = push(violations, {kind: v.kind, src: rel, src_line: src_line, cited: item.label, detail: v.detail})
+      end
+    end
+  end
+  return {ctx: cur_ctx, counts: counts, violations: violations, bare: bare}
+end
+
+private fn cc_scan_file(ctx, rel, state_in)
+  let abs = Files.join(ctx.repo_root, rel)
+  let lr = cc_read_lines(ctx, abs)
+  let cur_ctx = lr.ctx
+  if lr.lines == nil
+    return {ctx: cur_ctx, counts: state_in.counts, violations: state_in.violations, bare: state_in.bare}
+  end
+  let hey_file = Text.ends_with?(rel, '.hey')
+  let st = {ctx: cur_ctx, counts: state_in.counts, violations: state_in.violations, bare: state_in.bare}
+  let idx = 0
+  let total = len(lr.lines)
+  while idx < total
+    set st = cc_scan_line(st.ctx, rel, idx + 1, lr.lines[idx], hey_file, st)
+    set idx = idx + 1
+  end
+  return st
+end
+
+private fn cc_quote_lines(lines, token)
+  let hits = []
+  let i = 0
+  let n = len(lines)
+  while i < n
+    if Text.contains?(cc_normalize(lines[i]), token)
+      set hits = push(hits, i + 1)
+    end
+    set i = i + 1
+  end
+  return hits
+end
+
+private fn cc_base_lines(ctx, base, cited_rel)
+  let key = base + "\t" + cited_rel
+  let bcache = ctx.base_cache
+  if has?(bcache, key)
+    return {ctx: ctx, ok: bcache[key] != nil, lines: bcache[key]}
+  end
+  let res = Process.run_argv(['git', '-C', ctx.repo_root, 'show', base + ':' + cited_rel])
+  let lines = nil
+  if res.ok
+    set lines = Text.split(res.stdout, "\n")
+  end
+  let next_ctx = {...ctx, base_cache: put(bcache, key, lines)}
+  return {ctx: next_ctx, ok: lines != nil, lines: lines}
+end
+
+private fn cc_relocate_range(ctx, m, cited_rel, base, hit_line)
+  let lo = cc_parse_int(m.lo)
+  let hi = cc_parse_int(m.hi)
+  if base == ''
+    return {ctx: ctx, status: 'refused', reason: 'a range moves only with --base REV, a revision in which the quote was inside it', lo: 0, hi: 0, has_hi: false}
+  end
+  let br = cc_base_lines(ctx, base, cited_rel)
+  if !br.ok
+    return {ctx: br.ctx, status: 'refused', reason: cited_rel + ' is not in ' + base, lo: 0, hi: 0, has_hi: false}
+  end
+  let tok_hits = cc_quote_lines(br.lines, m.norm_token)
+  let held = []
+  for h in tok_hits
+    if h >= lo and h <= hi
+      set held = push(held, h)
+    end
+  end
+  if len(held) != 1
+    return {ctx: br.ctx, status: 'refused', reason: 'the quote is on ' + len(held) + ' lines of the range in ' + base + ', not one', lo: 0, hi: 0, has_hi: false}
+  end
+  let shift = hit_line - held[0]
+  return {ctx: br.ctx, status: 'moved', reason: '', lo: lo + shift, hi: hi + shift, has_hi: true}
+end
+
+private fn cc_relocation(ctx, m, line, rel, base)
+  let tok = cc_token_after(line, m.end_pos)
+  if !cc_checkable_token?(tok)
+    return {ctx: ctx, status: 'skip', reason: '', lo: 0, hi: 0, has_hi: false}
+  end
+  let v = cc_verdict(ctx, m, line, rel)
+  let next_ctx = v.ctx
+  if v.status != 'violation' or (v.kind != 'token_mismatch' and v.kind != 'out_of_range' and v.kind != 'blank_target')
+    return {ctx: next_ctx, status: 'skip', reason: '', lo: 0, hi: 0, has_hi: false}
+  end
+  let res = cc_resolve(next_ctx, m.path, rel)
+  let norm_tok = cc_normalize(tok)
+  let lr = cc_read_lines(next_ctx, res.abs)
+  set next_ctx = lr.ctx
+  let hits = cc_quote_lines(lr.lines, norm_tok)
+  if len(hits) == 0
+    return {ctx: next_ctx, status: 'refused', reason: 'quote not found in ' + res.rel, lo: 0, hi: 0, has_hi: false}
+  end
+  if len(hits) > 1
+    let hstrs = []
+    for h in hits
+      set hstrs = push(hstrs, '' + h)
+    end
+    return {ctx: next_ctx, status: 'refused', reason: 'quote occurs on ' + len(hits) + ' lines of ' + res.rel + ' (' + Text.join(hstrs, ', ') + ')', lo: 0, hi: 0, has_hi: false}
+  end
+  if !m.has_hi
+    return {ctx: next_ctx, status: 'moved', reason: '', lo: hits[0], hi: 0, has_hi: false}
+  end
+  let m_ext = {...m, norm_token: norm_tok}
+  return cc_relocate_range(next_ctx, m_ext, res.rel, base, hits[0])
+end
+
+private fn cc_apply_line_edits(line, edits)
+  let cur = line
+  let i = len(edits) - 1
+  while i >= 0
+    let e = edits[i]
+    let pre = Text.slice(cur, 0, e.from_pos)
+    let suf = Text.slice(cur, e.to_pos, len(cur) - e.to_pos)
+    set cur = pre + e.fresh + suf
+    set i = i - 1
+  end
+  return cur
+end
+
+private fn cc_relocate_line(ctx, rel, line_num, line, base, report_in)
+  if Text.contains?(line, cc_not_citation_marker())
+    return {ctx: ctx, line: line, relocated: 0, refused: 0, changed: false, report: report_in}
+  end
+  let edits = []
+  let report = report_in
+  let cur_ctx = ctx
+  let relocated = 0
+  let refused = 0
+  let lc = cc_line_citations(line)
+  for item in lc.items
+    if !item.withdrawn
+      let mv = cc_relocation(cur_ctx, item.m, line, rel, base)
+      set cur_ctx = mv.ctx
+      if mv.status == 'refused'
+        set refused = refused + 1
+        set report = push(report, ['refused', rel + ':' + line_num, item.label, mv.reason])
+      elsif mv.status == 'moved'
+        let fresh = item.m.path + ':' + mv.lo
+        if mv.has_hi
+          let sep = Text.slice(line, item.m.lo_end, item.m.hi_start - item.m.lo_end)
+          set fresh = fresh + sep + mv.hi
+        end
+        set edits = push(edits, {from_pos: item.m.begin_pos, to_pos: item.m.end_pos, fresh: fresh})
+        set relocated = relocated + 1
+        set report = push(report, ['relocated', rel + ':' + line_num, item.label, fresh])
+      end
+    end
+  end
+  if len(edits) > 0
+    return {ctx: cur_ctx, line: cc_apply_line_edits(line, edits), relocated: relocated, refused: refused, changed: true, report: report}
+  end
+  return {ctx: cur_ctx, line: line, relocated: relocated, refused: refused, changed: false, report: report}
+end
+
+private fn cc_relocate_file(ctx, rel, base, report_in)
+  let abs = Files.join(ctx.repo_root, rel)
+  let rr = Files.read_result(abs)
+  if !rr.ok
+    return {ctx: ctx, relocated: 0, refused: 0, report: report_in}
+  end
+  let lines = Text.split(rr.value, "\n")
+  let report = report_in
+  let cur_ctx = ctx
+  let relocated = 0
+  let refused = 0
+  let changed = false
+  let out_lines = []
+  let idx = 0
+  let total = len(lines)
+  while idx < total
+    let lr = cc_relocate_line(cur_ctx, rel, idx + 1, lines[idx], base, report)
+    set cur_ctx = lr.ctx
+    set report = lr.report
+    set relocated = relocated + lr.relocated
+    set refused = refused + lr.refused
+    set out_lines = push(out_lines, lr.line)
+    if lr.changed
+      set changed = true
+    end
+    set idx = idx + 1
+  end
+  if changed
+    let _wr = Files.write_text(abs, Text.join(out_lines, "\n"))
+  end
+  return {ctx: cur_ctx, relocated: relocated, refused: refused, report: report}
+end
+
+private fn cc_walk_dir_all(dir, acc_in)
+  let acc = acc_in
+  for entry in Files.entries(dir)
+    if Files.directory?(entry)
+      set acc = cc_walk_dir_all(entry, acc)
+    elsif Files.file?(entry)
+      set acc = push(acc, entry)
+    end
+  end
+  return acc
+end
+
+private fn cc_collect_targets(repo_root, tracked, args)
+  if len(args) == 0
+    let out = []
+    for f in tracked
+      if cc_scannable?(f, false)
+        set out = push(out, f)
+      end
+    end
+    return Collections.sort_strings(out)
+  end
+  let raw_files = []
+  for a in args
+    if Files.directory?(a)
+      set raw_files = cc_walk_dir_all(a, raw_files)
+    else
+      set raw_files = push(raw_files, a)
+    end
+  end
+  let root_pfx = repo_root + '/'
+  let root_real_pfx = cc_realpath_str(repo_root) + '/'
+  let out = []
+  for f in raw_files
+    let abs = cc_abs_path(f)
+    let rel = abs
+    if Text.starts_with?(abs, root_pfx)
+      set rel = Text.strip_prefix(abs, root_pfx)
+    elsif Text.starts_with?(abs, root_real_pfx)
+      set rel = Text.strip_prefix(abs, root_real_pfx)
+    end
+    if cc_scannable?(rel, true)
+      set out = push(out, rel)
+    end
+  end
+  return Collections.sort_strings(out)
+end
+
+private fn cc_parse_cli(argv)
+  let root = ''
+  let relocate = false
+  let base = ''
+  let quiet = false
+  let baseline = false
+  let bare = false
+  let paths = []
+  let i = 0
+  let n = len(argv)
+  while i < n
+    let a = argv[i]
+    if a == '--root'
+      if i + 1 >= n
+        warn 'check_citations: --root needs a directory'
+        Process.exit(1)
+      end
+      set root = cc_abs_path(argv[i + 1])
+      set i = i + 2
+    elsif a == '--base'
+      if i + 1 >= n
+        warn 'check_citations: --base needs a revision'
+        Process.exit(1)
+      end
+      set base = argv[i + 1]
+      set i = i + 2
+    elsif a == '--relocate'
+      set relocate = true
+      set i = i + 1
+    elsif a == '--quiet'
+      set quiet = true
+      set i = i + 1
+    elsif a == '--baseline'
+      set baseline = true
+      set i = i + 1
+    elsif a == '--bare'
+      set bare = true
+      set i = i + 1
+    else
+      set paths = push(paths, a)
+      set i = i + 1
+    end
+  end
+  if root == ''
+    set root = cc_default_root()
+  end
+  return {root: root, relocate: relocate, base: base, quiet: quiet, baseline: baseline, bare: bare, paths: paths}
+end
+
+private fn cc_emit_tally_rows(rows)
+  let tally = {}
+  for key in rows
+    let prev = 0
+    if has?(tally, key)
+      set prev = tally[key]
+    end
+    set tally = put(tally, key, prev + 1)
+  end
+  for key in Collections.sort_strings(keys(tally))
+    says key + "\t" + tally[key]
+  end
+end
+
+private fn cc_cmp_violation(a, b)
+  if a.src < b.src
+    return 0 - 1
+  elsif a.src > b.src
+    return 1
+  end
+  if a.src_line < b.src_line
+    return 0 - 1
+  elsif a.src_line > b.src_line
+    return 1
+  end
+  if a.cited < b.cited
+    return 0 - 1
+  elsif a.cited > b.cited
+    return 1
+  end
+  return 0
+end
+
+private fn cc_sort_violations(items)
+  let out = []
+  for x in items
+    set out = push(out, x)
+  end
+  let n = len(out)
+  let i = 1
+  while i < n
+    let cur = out[i]
+    let j = i - 1
+    while j >= 0 and cc_cmp_violation(out[j], cur) > 0
+      set out = put(out, j + 1, out[j])
+      set j = j - 1
+    end
+    set out = put(out, j + 1, cur)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn cc_initial_counts()
+  return {
+    'citations': 0, 'ok': 0, 'ambiguous': 0, 'withdrawn': 0,
+    'not_citation': 0, 'missing_file': 0, 'out_of_range': 0,
+    'blank_target': 0, 'token_mismatch': 0, 'unnamed_marker': 0, 'bare': 0
+  }
+end
+
+private fn cc_run_relocate(ctx, targets, base)
+  let report = []
+  let total_reloc = 0
+  let total_ref = 0
+  let cur_ctx = ctx
+  for rel in targets
+    if Files.file?(Files.join(cur_ctx.repo_root, rel))
+      let r = cc_relocate_file(cur_ctx, rel, base, report)
+      set cur_ctx = r.ctx
+      set total_reloc = total_reloc + r.relocated
+      set total_ref = total_ref + r.refused
+      set report = r.report
+    end
+  end
+  for row in report
+    says Text.join(row, "\t")
+  end
+  says 'relocate relocated=' + total_reloc + ' refused=' + total_ref
+end
+
+private fn cc_emit_scan_output(opts, st)
+  if opts.bare
+    let keys_list = []
+    for b in st.bare
+      set keys_list = push(keys_list, b.src + "\t" + b.cited)
+    end
+    cc_emit_tally_rows(keys_list)
+    return 0
+  end
+  if opts.baseline
+    let keys_list = []
+    for v in st.violations
+      set keys_list = push(keys_list, v.kind + "\t" + v.src + "\t" + v.cited)
+    end
+    cc_emit_tally_rows(keys_list)
+    return 0
+  end
+  let c = st.counts
+  says 'citations=' + c['citations'] + ' ok=' + c['ok'] + ' ambiguous=' + c['ambiguous'] + ' withdrawn=' + c['withdrawn'] + ' not_citation=' + c['not_citation'] + ' missing_file=' + c['missing_file'] + ' out_of_range=' + c['out_of_range'] + ' blank_target=' + c['blank_target'] + ' token_mismatch=' + c['token_mismatch'] + ' unnamed_marker=' + c['unnamed_marker'] + ' bare=' + c['bare']
+  if !opts.quiet
+    for v in cc_sort_violations(st.violations)
+      says v.kind + "\t" + v.src + ':' + v.src_line + "\t" + v.cited + "\t" + v.detail
+    end
+  end
+  return 0
+end
+
+program
+  let opts = cc_parse_cli(Cli.args())
+  let tracked = cc_tracked_files(opts.root)
+  let ctx = {
+    repo_root: opts.root,
+    basename_index: cc_build_basename_index(tracked),
+    line_cache: {},
+    base_cache: {}
+  }
+  let targets = cc_collect_targets(opts.root, tracked, opts.paths)
+  if opts.relocate
+    cc_run_relocate(ctx, targets, opts.base)
+    Process.exit(0)
+  end
+  let st = {ctx: ctx, counts: cc_initial_counts(), violations: [], bare: []}
+  for rel in targets
+    if Files.file?(Files.join(st.ctx.repo_root, rel))
+      set st = cc_scan_file(st.ctx, rel, st)
+    end
+  end
+  Process.exit(cc_emit_scan_output(opts, st))
+end

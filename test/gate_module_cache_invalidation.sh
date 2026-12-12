@@ -32,12 +32,12 @@ rm -f "$WORK/hello" "$WORK/hello.build-cache.json"
   env HEY_PHASE_PROFILE="$WARM_LOG" ./build/hey build -o "$WORK/hello" "$WORK/hello.hey" >/dev/null
 [ "$("$WORK/hello")" = "hello" ]
 grep -q 'hey_phase=module_cache_hit' "$WARM_LOG"
-if grep -q 'stdlib/Jobs.hey' "$WARM_LOG"; then
-  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Jobs.hey" >&2
+if grep -q 'stdlib/Jobs.jyt' "$WARM_LOG"; then
+  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Jobs.jyt" >&2
   exit 1
 fi
-if grep -q 'stdlib/Json.hey' "$WARM_LOG"; then
-  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Json.hey" >&2
+if grep -q 'stdlib/Json.jyt' "$WARM_LOG"; then
+  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Json.jyt" >&2
   exit 1
 fi
 
@@ -108,7 +108,7 @@ rm -f "$WORK/use_text.ll"
 grep -q 'hey_phase=module_cache_miss.*prelude-bundle' "$STD_LOG2"
 BUNDLE_AFTER="$(ls "$STD_CACHE/modules/"prelude_[0-9a-f]*.jytmod | sort)"
 if [ "$BUNDLE_BEFORE" = "$BUNDLE_AFTER" ]; then
-  echo "FAIL: editing stdlib/Text.hey did not generate a new content-addressed prelude bundle" >&2
+  echo "FAIL: editing stdlib/Text.jyt did not generate a new content-addressed prelude bundle" >&2
   exit 1
 fi
 

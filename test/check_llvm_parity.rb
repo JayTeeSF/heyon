@@ -8,7 +8,7 @@ require 'tmpdir'
 # not disappear from the independent C-vs-Hey oracle.
 root = File.expand_path('..', __dir__)
 hey_bin = File.executable?(File.join(root, 'build/hey')) ? File.join(root, 'build/hey') : File.join(root, 'bin/hey')
-checker = File.expand_path('../tools/check_llvm_parity.hey', __dir__)
+checker = File.expand_path('../tools/check_llvm_parity.jyt', __dir__)
 baseline = <<~LLVM
   @callback = global ptr @consume
   @alias = alias i64 (i64), ptr @consume

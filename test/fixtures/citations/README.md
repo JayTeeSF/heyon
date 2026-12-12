@@ -1,6 +1,6 @@
 # Citation-checker fixtures
 
-`tools/check_citations.hey` is the instrument behind `test/gate_citation_ratchet.sh`. A checker that
+`tools/check_citations.jyt` is the instrument behind `test/gate_citation_ratchet.sh`. A checker that
 stops seeing a rotted `path:line` produces a green ratchet that means nothing, and one that flags a
 correct citation produces a baseline everyone learns to ignore. Both failures look like success.
 
@@ -26,13 +26,13 @@ verdict against `target.txt`, whose five lines never change:
 | `expect_line_elsewhere.hey` | `bare` and `out_of_range` | The same text on a comment line of a `.hey` file: still a citation. Pins the exemption to expectation lines only. |
 | `expect_line_md.md` | `bare` and `out_of_range` | An expect-shaped line in a `.md` file: still a citation. Pins the exemption to `.hey` files only. |
 
-`tools/check_citations.hey` skips `test/fixtures/citations/` when it sweeps the tree, so these
+`tools/check_citations.jyt` skips `test/fixtures/citations/` when it sweeps the tree, so these
 deliberately-broken citations never enter the baseline. The gate points the checker at this
 directory explicitly.
 
 ## Proving a fixture can fail
 
-A fixture that cannot fail pins nothing. Checked 2026-09-24 by breaking `tools/check_citations.hey`
+A fixture that cannot fail pins nothing. Checked 2026-09-24 by breaking `tools/check_citations.jyt`
 and confirming the gate goes RED both ways, not merely that it is green:
 
     blank_target.md   with `if segment.all? { |l| l.strip.empty? }` neutered to `if false && ...`
@@ -50,7 +50,7 @@ regenerates without reading. Do the same for anything added here. "It passes" is
 
 ## relocate/
 
-Fixtures for `tools/check_citations.hey --relocate`, run by `test/check_citation_relocate.rb` on a scratch Git tree:
+Fixtures for `tools/check_citations.jyt --relocate`, run by `test/check_citation_relocate.rb` on a scratch Git tree:
 `cited.base.txt` is the cited file as committed and `cited.moved.txt` the same file after an edit moved its lines.
 `moved_unique.md` must become `moved_unique.expected.md`; `ambiguous.md` (the quote is on two lines), `gone.md`
 (on none) and `unchanged.md` must stay byte-identical; `range.md` is refused without `--base` and becomes

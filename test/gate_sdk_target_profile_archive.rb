@@ -24,7 +24,7 @@ run = lambda do |name,args,expected=0|
   failures << "#{name}: expected #{expected}, got #{status.inspect}: #{stdout+stderr}" unless Array(expected).include?(status.exitstatus)
   [stdout,stderr]
 end
-tool = [HEY_RUN_BIN,root+'/tools/hey_target_archive.hey']
+tool = [HEY_RUN_BIN,root+'/tools/jyt_target_archive.jyt']
 archive = out+'/complete.tar.gz'
 run.call('pack-present',tool+['pack','--sdk',sdk,'--target','linux-x64','--out',archive])
 run.call('verify-present',tool+['verify','--archive',archive,'--target','linux-x64','--extract-to',out+'/verified'])

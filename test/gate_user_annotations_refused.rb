@@ -50,6 +50,6 @@ FileUtils.cp(fixtures+'function_parameter.hey', linked+'/tools/own.hey')
 end
 check.('interpret-admitted', [HEY_RUN_BIN, fixtures+'admitted.hey'], false)
 check.('admit-admitted', [pipeline, 'resolve-source', fixtures+'admitted.hey', out+'/admitted.admitted'], false)
-check.('admit-toolchain-tool', [pipeline, 'resolve-source', root+'/tools/hey_timeout.hey', out+'/tool.admitted'], false)
+check.('admit-toolchain-tool', [pipeline, 'resolve-source', root+'/tools/jyt_timeout.jyt', out+'/tool.admitted'], false)
 abort("user annotation refusal FAIL\n" + failures.join("\n")) unless failures.empty?
 puts "user annotation refusal PASS #{commands} commands"

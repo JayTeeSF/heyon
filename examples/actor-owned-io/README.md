@@ -70,7 +70,7 @@ Run e.g. `HEY_STDLIB_PATH=stdlib ./bin/hey examples/actor-owned-io/proof_a_one_o
   routed from `hey_value_isolate_owned`. `hey_actor_enqueue_take` rejects an accidental raw
   handle up front and defers the take to committed insertion (so a failed enqueue leaves the
   sender valid). Poison is enforced in `hey_io_stream_handle` / `hey_io_kind_handle`.
-- `stdlib/Io.hey`: doc note only (Io.into_actor is interpreter-intercepted, not a stdlib fn).
+- `stdlib/Io.jyt`: doc note only (Io.into_actor is interpreter-intercepted, not a stdlib fn).
 
 ## Follow-ups (out of scope for v1)
 - Recursive/transitive containment: move a handle embedded in a record/dispatch table

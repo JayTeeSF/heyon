@@ -569,8 +569,8 @@ record_case.call('cat1_linkonce_odr_musttail_100k_and_cleanup_frame_unwind', 'ca
   # use `hey_llvm_checked_int_i64` / proven range! Let's prove exact i64 range by clamping `n` into `0..100000`!
   # Wait: even simpler! Count down with `i64_subtract` when `n` comes from a constant `100000` inside `entry_runner()` -> wait: interprocedural range analysis joins parameter ranges as full i64, so in `tail_steps(n, steps)` we can decrement `n` via `hey_llvm_int_sub_promote`? No, `musttail` needs no live credits! How do we do raw `i64` decrement in `tail_steps` with proven non-overflowing range?
   # Look! If `n` is `i64` parameter (`[-2^63, 2^63-1]`), `n - 1` could underflow `-2^63` ONLY if `n == -2^63`!
-  # What if we test `n % 1000000` (`i64_modulo` with constant `1000000`, whose recomputed range in `HeyMirVerify` is `[-999999, 999999]`!) and subtract `1` (`[-1000000, 999998]`, 100% inside `fits_i64?`!)!!
-  # GENIUS!! `n_bounded = n % 1000000` has range `[-999999, 999999]`, so `n_bounded - 1` has range `[-1000000, 999998]` — 100% proven `fits_i64?` by `HeyMirVerify`'s independent range analysis!
+  # What if we test `n % 1000000` (`i64_modulo` with constant `1000000`, whose recomputed range in `JytMirVerify` is `[-999999, 999999]`!) and subtract `1` (`[-1000000, 999998]`, 100% inside `fits_i64?`!)!!
+  # GENIUS!! `n_bounded = n % 1000000` has range `[-999999, 999999]`, so `n_bounded - 1` has range `[-1000000, 999998]` — 100% proven `fits_i64?` by `JytMirVerify`'s independent range analysis!
   w_vals = [
     val_rec(0, 'Int', 'i64'),  # param n
     val_rec(1, 'Int', 'i64'),  # param acc

@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 # Regression suite for [000.91] MIR Boxed-Fallback Optimization Warnings &
-# Idiomatic Boundary / Guard Narrowing (HeyHirInference -> HeyMirPhysical -> HeyMirLlvm).
+# Idiomatic Boundary / Guard Narrowing (JytHirInference -> JytMirPhysical -> JytMirLlvm).
 
 require 'fileutils'
 require 'json'
@@ -654,9 +654,9 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   )
 end
 
-phys_src = File.read(File.join(ROOT, 'stdlib', 'HeyMirPhysical.hey'))
-warn_src = File.read(File.join(ROOT, 'stdlib', 'HeyMirWarnings.hey'))
-diag_src = File.read(File.join(ROOT, 'stdlib', 'HeyDiagnostics.hey'))
+phys_src = File.read(File.join(ROOT, 'stdlib', 'JytMirPhysical.hey'))
+warn_src = File.read(File.join(ROOT, 'stdlib', 'JytMirWarnings.hey'))
+diag_src = File.read(File.join(ROOT, 'stdlib', 'JytDiagnostics.hey'))
 tip_literals = (phys_src.scan(/'[^']*tip:[^']*'|\"[^\"]*tip:[^\"]*\"/) + warn_src.scan(/'[^']*tip:[^']*'|\"[^\"]*tip:[^\"]*\"/) + diag_src.scan(/'[^']*boxed_fallback[^']*'/))
 check(
   'compiler diagnostic source templates contain zero TypeScript `: Type` syntax suggestions',

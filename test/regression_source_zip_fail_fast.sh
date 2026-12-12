@@ -90,7 +90,7 @@ fi
 grep -F 'archive is missing exact-case entry' "$root/incomplete.err" >/dev/null || fail "incomplete-archive structural diagnostic changed"
 assert_repo_untouched "incomplete archive"
 
-./bin/hey tools/hey_source_archive.hey "$valid_archive" \
+./bin/hey tools/jyt_source_archive.jyt "$valid_archive" \
   >"$root/valid-builder.out" 2>"$root/valid-builder.err" || fail "could not create valid source archive fixture"
 
 command -v zip >/dev/null 2>&1 || fail "zip command is required for malformed ZIP fixtures"
@@ -98,15 +98,15 @@ command -v zip >/dev/null 2>&1 || fail "zip command is required for malformed ZI
 rm -rf "$wrong_case_stage"
 mkdir -p "$wrong_case_stage/stdlib" || fail "could not create wrong-case staging directory"
 cp "$valid_archive" "$wrong_case_archive" || fail "could not copy valid archive for wrong-case fixture"
-unzip -p "$valid_archive" stdlib/Text.hey > "$wrong_case_stage/stdlib/text.hey" || fail "could not stage wrong-case canonical module bytes"
-zip -q -d "$wrong_case_archive" stdlib/Text.hey \
+unzip -p "$valid_archive" stdlib/Text.jyt > "$wrong_case_stage/stdlib/text.hey" || fail "could not stage wrong-case canonical module bytes"
+zip -q -d "$wrong_case_archive" stdlib/Text.jyt \
   >"$root/wrong-case-builder.out" 2>"$root/wrong-case-builder.err" || fail "could not remove canonical entry from wrong-case archive fixture"
 (
   cd "$wrong_case_stage" || exit 1
   zip -q -g "$wrong_case_archive" stdlib/text.hey
 ) >>"$root/wrong-case-builder.out" 2>>"$root/wrong-case-builder.err" || fail "could not append wrong-case canonical module fixture"
 unzip -Z1 "$wrong_case_archive" | grep -Fqx 'stdlib/text.hey' || fail "wrong-case fixture is missing lowercase entry"
-if unzip -Z1 "$wrong_case_archive" | grep -Fqx 'stdlib/Text.hey'
+if unzip -Z1 "$wrong_case_archive" | grep -Fqx 'stdlib/Text.jyt'
 then
   fail "wrong-case fixture retained canonical entry"
 fi
@@ -115,24 +115,24 @@ if ./libexec/hey-apply-source-zip "$wrong_case_archive" --repo "$repo" >"$root/w
 then
   fail "wrong-case archive unexpectedly passed installer"
 fi
-grep -F 'archive is missing exact-case canonical module stdlib/Text.hey' "$root/wrong-case-installer.err" >/dev/null || fail "installer did not identify wrong-case canonical module"
+grep -F 'archive is missing exact-case canonical module stdlib/Text.jyt' "$root/wrong-case-installer.err" >/dev/null || fail "installer did not identify wrong-case canonical module"
 assert_repo_untouched "wrong-case archive"
 
-if ./bin/hey tools/check_source_archive.hey "$wrong_case_archive" "$root/wrong-case-validation" >"$root/wrong-case-checker.out" 2>"$root/wrong-case-checker.err"
+if ./bin/hey tools/check_source_archive.jyt "$wrong_case_archive" "$root/wrong-case-validation" >"$root/wrong-case-checker.out" 2>"$root/wrong-case-checker.err"
 then
   fail "wrong-case archive unexpectedly passed archive checker"
 fi
-grep -F 'source archive missing exact-case entry: stdlib/Text.hey' "$root/wrong-case-checker.err" >/dev/null || fail "archive checker did not identify wrong-case canonical module"
+grep -F 'source archive missing exact-case entry: stdlib/Text.jyt' "$root/wrong-case-checker.err" >/dev/null || fail "archive checker did not identify wrong-case canonical module"
 
 rm -rf "$collision_stage"
 mkdir -p "$collision_stage/stdlib" || fail "could not create collision staging directory"
 cp "$valid_archive" "$collision_archive" || fail "could not copy valid archive for collision fixture"
-unzip -p "$valid_archive" stdlib/Version.hey > "$collision_stage/stdlib/version.hey" || fail "could not stage case-collision alias bytes"
+unzip -p "$valid_archive" stdlib/Version.jyt > "$collision_stage/stdlib/version.hey" || fail "could not stage case-collision alias bytes"
 (
   cd "$collision_stage" || exit 1
   zip -q -g "$collision_archive" stdlib/version.hey
 ) >"$root/collision-builder.out" 2>"$root/collision-builder.err" || fail "could not append case-collision alias fixture"
-unzip -Z1 "$collision_archive" | grep -Fqx 'stdlib/Version.hey' || fail "collision fixture is missing canonical entry"
+unzip -Z1 "$collision_archive" | grep -Fqx 'stdlib/Version.jyt' || fail "collision fixture is missing canonical entry"
 unzip -Z1 "$collision_archive" | grep -Fqx 'stdlib/version.hey' || fail "collision fixture is missing lowercase alias"
 
 if ./libexec/hey-apply-source-zip "$collision_archive" --repo "$repo" >"$root/collision-installer.out" 2>"$root/collision-installer.err"
@@ -142,7 +142,7 @@ fi
 grep -F 'archive contains case-colliding entries' "$root/collision-installer.err" >/dev/null || fail "installer did not identify case-colliding entries"
 assert_repo_untouched "case-colliding archive"
 
-if ./bin/hey tools/check_source_archive.hey "$collision_archive" "$root/collision-validation" >"$root/collision-checker.out" 2>"$root/collision-checker.err"
+if ./bin/hey tools/check_source_archive.jyt "$collision_archive" "$root/collision-validation" >"$root/collision-checker.out" 2>"$root/collision-checker.err"
 then
   fail "case-colliding archive unexpectedly passed archive checker"
 fi

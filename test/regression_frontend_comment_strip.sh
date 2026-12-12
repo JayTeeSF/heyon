@@ -13,7 +13,7 @@ for tool in build/hey-selfc build/hey-toolchain; do
 done
 
 pipeline() {
-  ./bin/hey tools/hey_selfc_pipeline.hey "$@"
+  ./bin/hey tools/jyt_selfc_pipeline.jyt "$@"
 }
 # The resolved route (test/lib/resolved_route.sh): HIR and linked MIR from the driver's own resolution.
 . ./test/lib/resolved_route.sh

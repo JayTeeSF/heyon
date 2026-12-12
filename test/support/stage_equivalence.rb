@@ -7,7 +7,7 @@ require 'shellwords'
 require_relative 'native_runtime_objects'
 
 module StageEquivalence
-  OWNERS = {'syntax'=>'HeySyntaxTree', 'resolution'=>'HeyNames/HeyProgramResolution', 'hir'=>'HeyHir', 'mir'=>'HeyMir', 'llvm'=>'HeyLlvm', 'native'=>'runtime/native backend', 'cache'=>'harness identity'}.freeze
+  OWNERS = {'syntax'=>'JytSyntaxTree', 'resolution'=>'JytNames/JytProgramResolution', 'hir'=>'JytHir', 'mir'=>'JytMir', 'llvm'=>'HeyLlvm', 'native'=>'runtime/native backend', 'cache'=>'harness identity'}.freeze
   class Failure < StandardError
     attr_reader :stage, :owner
     def initialize(stage, message)

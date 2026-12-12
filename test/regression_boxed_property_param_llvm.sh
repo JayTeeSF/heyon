@@ -25,6 +25,6 @@ diff -u "$EXPECTED" "$BUILD_DIR/interpreted.out"
 "$BUILD_DIR/llvm" > "$BUILD_DIR/llvm.out"
 diff -u "$EXPECTED" "$BUILD_DIR/llvm.out"
 
-./bin/hey build tools/hey_test_receipt.hey -o "$BUILD_DIR/hey-test-receipt"
+./bin/hey build tools/jyt_test_receipt.jyt -o "$BUILD_DIR/hey-test-receipt"
 
 printf '%s\n' 'boxed property parameter LLVM regression ok interpreter=true llvm=true stage0=retired receipt_tool=true'

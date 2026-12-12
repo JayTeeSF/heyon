@@ -3,10 +3,10 @@ spec 'Resolver emits deterministic declared fact-family records'
 end
 
 import 'stdlib:Files'
-import 'stdlib:HeyTokens'
-import 'stdlib:HeySyntaxTree'
-import 'stdlib:HeyNames'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+import 'stdlib:JytTokens'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytNames'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNames.jyt'
 
 private fn candidate_names_require(condition, message)
   if !condition
@@ -15,12 +15,12 @@ private fn candidate_names_require(condition, message)
 end
 
 private fn candidate_names_cell(inventory, fact_index, column)
-  return HeyFinalSyntaxNames.cell(inventory.facts[fact_index], column)
+  return JytFinalSyntaxNames.cell(inventory.facts[fact_index], column)
 end
 
 private fn candidate_names_find(inventory, fact_kind_name, name_text, detail_text)
   for fact_index in 0..<inventory.fact_count
-    if HeyFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == fact_kind_name
+    if JytFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == fact_kind_name
       if candidate_names_cell(inventory, fact_index, 3) == name_text
         if detail_text == nil or candidate_names_cell(inventory, fact_index, 4) == detail_text
           return fact_index
@@ -34,7 +34,7 @@ end
 private fn candidate_names_count(inventory, fact_kind_name)
   let total = 0
   for fact_index in 0..<inventory.fact_count
-    if HeyFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == fact_kind_name
+    if JytFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == fact_kind_name
       set total = total + 1
     end
   end
@@ -58,7 +58,7 @@ end
 
 private fn candidate_names_scalar_table?(inventory)
   for record in inventory.facts
-    if !HeyFinalSyntaxNames.valid_fact?(record)
+    if !JytFinalSyntaxNames.valid_fact?(record)
       return false
     end
   end
@@ -67,9 +67,9 @@ end
 
 private fn candidate_names_resolution_status(inventory, name_text)
   for fact_index in 0..<inventory.fact_count
-    if HeyFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == 'resolution'
+    if JytFinalSyntaxNames.fact_kind_name(candidate_names_cell(inventory, fact_index, 0)) == 'resolution'
       if candidate_names_cell(inventory, fact_index, 3) == name_text
-        return HeyFinalSyntaxNames.resolution_status_name(candidate_names_cell(inventory, fact_index, 1))
+        return JytFinalSyntaxNames.resolution_status_name(candidate_names_cell(inventory, fact_index, 1))
       end
     end
   end
@@ -77,8 +77,8 @@ private fn candidate_names_resolution_status(inventory, name_text)
 end
 
 private fn candidate_names_collect(source_text)
-  let prelude = Files.read_text('stdlib/runtime_bindings/HeyPrelude.hey')
-  return HeyNames.collect(HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source_text + "\n" + prelude)))
+  let prelude = Files.read_text('stdlib/runtime_bindings/JytPrelude.jyt')
+  return JytNames.collect(JytSyntaxTree.parse_tokens(read_source_text_into_tokens(source_text + "\n" + prelude)))
 end
 
 program
@@ -114,8 +114,8 @@ program
 
   candidate_names_require(inventory.complete, 'resolver traversal did not complete')
   candidate_names_require(len(inventory.diagnostics) == 0, 'resolver reported traversal diagnostics')
-  candidate_names_require(inventory.fact_version == HeyFinalSyntaxNames.fact_version(), 'fact version drifted from the generated projection')
-  candidate_names_require(inventory.schema_sha256 == HeyFinalSyntaxNames.read_schema_sha256(), 'fact schema hash drifted from the generated projection')
+  candidate_names_require(inventory.fact_version == JytFinalSyntaxNames.fact_version(), 'fact version drifted from the generated projection')
+  candidate_names_require(inventory.schema_sha256 == JytFinalSyntaxNames.read_schema_sha256(), 'fact schema hash drifted from the generated projection')
   candidate_names_require(inventory.fact_count == len(inventory.facts), 'fact record count disagrees with the inventory')
 
   # Records have declared tags, arities and scalar field types. Syntax trees
@@ -133,11 +133,11 @@ program
   candidate_names_require_fact(inventory, 'module_edge', 'stdlib:Collections', 'Collections')
   candidate_names_require_fact(inventory, 'exposure', 'T', 'stdlib:Text')
   candidate_names_require(
-    candidate_names_code_of(inventory, 'binding', 'T') == HeyFinalSyntaxNames.binding_role_id('import_alias'),
+    candidate_names_code_of(inventory, 'binding', 'T') == JytFinalSyntaxNames.binding_role_id('import_alias'),
     'import alias did not bind with the import_alias role'
   )
   candidate_names_require(
-    candidate_names_code_of(inventory, 'binding', 'Collections') == HeyFinalSyntaxNames.binding_role_id('import_namespace'),
+    candidate_names_code_of(inventory, 'binding', 'Collections') == JytFinalSyntaxNames.binding_role_id('import_namespace'),
     'selector-free import did not bind its derived namespace'
   )
 
@@ -152,13 +152,13 @@ program
 
   # Infix operator binding selection comes from the generated operator table.
   candidate_names_require(
-    candidate_names_code_of(inventory, 'operator_binding', '+') == HeyFinalSyntaxNames.operator_form_id('infix'),
+    candidate_names_code_of(inventory, 'operator_binding', '+') == JytFinalSyntaxNames.operator_form_id('infix'),
     'infix + did not emit an infix operator_binding fact'
   )
 
   # State slots bind with the state role, and assignment targets emit reference facts.
   candidate_names_require(
-    candidate_names_code_of(inventory, 'binding', 'count') == HeyFinalSyntaxNames.binding_role_id('state'),
+    candidate_names_code_of(inventory, 'binding', 'count') == JytFinalSyntaxNames.binding_role_id('state'),
     'actor state slot did not bind with the state role'
   )
   candidate_names_require_fact(inventory, 'reference', 'total', nil)

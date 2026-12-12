@@ -1,10 +1,10 @@
 import 'stdlib:Minispec'
-import 'stdlib:HeyNames'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import 'stdlib:JytNames'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
 
 # Hand-built syntax passes the same occurrence admission as parsed syntax.
 fn admitted_syntax_tree(tree, unit_id)
-  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  let sealed = JytFinalSyntaxNodes.seal_occurrences(tree, unit_id)
   if !sealed.ok
     fail 'hand-built syntax was not admitted: ' + sealed.code
   end
@@ -23,17 +23,17 @@ fn signature_search_tree(n)
   let i = 0
   while i < n
     let span = signature_search_span(i + 1)
-    let callee = HeyFinalSyntaxNodes.make_name_expr(span, 'f0')
-    let call = HeyFinalSyntaxNodes.make_call_expr(span, callee, [])
-    let ret = HeyFinalSyntaxNodes.make_return_stmt(span, call)
-    set forms = push(forms, HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'f' + i, [], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'f' + i, nil)))
+    let callee = JytFinalSyntaxNodes.make_name_expr(span, 'f0')
+    let call = JytFinalSyntaxNodes.make_call_expr(span, callee, [])
+    let ret = JytFinalSyntaxNodes.make_return_stmt(span, call)
+    set forms = push(forms, JytFinalSyntaxNodes.with_binder(JytFinalSyntaxNodes.make_function_decl(span, 'f' + i, [], [ret], ''), JytFinalSyntaxNodes.make_binding_decl(span, 'f' + i, nil)))
     set i = i + 1
   end
-  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(signature_search_span(1), forms, [], n * 12), 0)
+  return admitted_syntax_tree(JytFinalSyntaxNodes.make_syntax_tree(signature_search_span(1), forms, [], n * 12), 0)
 end
 
 fn signature_search_entries(n)
-  let result = HeyNames.collect_program([signature_search_tree(n)])
+  let result = JytNames.collect_program([signature_search_tree(n)])
   let unit = result.units[0]
   if !result.complete or len(result.resolved_calls) != n
     fail 'signature search fixture lost a bound call at n=' + n
@@ -47,17 +47,17 @@ end
 
 fn signature_duplicate_caller_tree()
   let span = signature_search_span(1)
-  let callee = HeyFinalSyntaxNodes.make_name_expr(span, 'shared')
-  let call = HeyFinalSyntaxNodes.make_call_expr(span, callee, [])
-  let ret = HeyFinalSyntaxNodes.make_return_stmt(span, call)
-  let caller = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'caller', [], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'caller', nil))
-  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(span, [caller], [], 32), 0)
+  let callee = JytFinalSyntaxNodes.make_name_expr(span, 'shared')
+  let call = JytFinalSyntaxNodes.make_call_expr(span, callee, [])
+  let ret = JytFinalSyntaxNodes.make_return_stmt(span, call)
+  let caller = JytFinalSyntaxNodes.with_binder(JytFinalSyntaxNodes.make_function_decl(span, 'caller', [], [ret], ''), JytFinalSyntaxNodes.make_binding_decl(span, 'caller', nil))
+  return admitted_syntax_tree(JytFinalSyntaxNodes.make_syntax_tree(span, [caller], [], 32), 0)
 end
 
 fn signature_duplicate_provider_tree(unit_id)
   let span = signature_search_span(1)
-  let provider = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(span, 'shared', [], [], ''), HeyFinalSyntaxNodes.make_binding_decl(span, 'shared', nil))
-  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(span, [provider], [], 32), unit_id)
+  let provider = JytFinalSyntaxNodes.with_binder(JytFinalSyntaxNodes.make_function_decl(span, 'shared', [], [], ''), JytFinalSyntaxNodes.make_binding_decl(span, 'shared', nil))
+  return admitted_syntax_tree(JytFinalSyntaxNodes.make_syntax_tree(span, [provider], [], 32), unit_id)
 end
 
 program
@@ -70,7 +70,7 @@ program
 
   # Global bare lookup is ordered and last-match-wins. An index must preserve
   # the previous result when identical spellings are defined in multiple units.
-  let duplicate = HeyNames.collect_program([
+  let duplicate = JytNames.collect_program([
     signature_duplicate_caller_tree(),
     signature_duplicate_provider_tree(1),
     signature_duplicate_provider_tree(2)

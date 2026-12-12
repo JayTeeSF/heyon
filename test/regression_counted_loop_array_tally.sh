@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # A counted loop that increments elements of a loop-carried integer array read
-# through a checked dynamic->Int conversion must compile (HeyMirVerify must
-# recompute the same trip-count bound HeyMirFacts proved) and run correctly
+# through a checked dynamic->Int conversion must compile (JytMirVerify must
+# recompute the same trip-count bound JytMirFacts proved) and run correctly
 # under HEY_RC_ASSERT=1, including the promoting path from near INT64_MAX.
 set -eu
 

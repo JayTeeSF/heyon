@@ -24,11 +24,11 @@ for path in \
   bin/subcmds/hey-vendor \
   bin/subcmds/hey-windows \
   bin/lib/hey-version-lib \
-  tools/hey_target_archive.hey \
-  tools/windows/hey-windows-test.cmd \
-  tools/windows/hey-windows-install-and-test.ps1 \
-  tools/windows/hey-windows-native-verify.ps1 \
-  tools/windows/hey-windows-authenticode-sign.ps1
+  tools/jyt_target_archive.jyt \
+  tools/windows/jyt-windows-test.cmd \
+  tools/windows/jyt-windows-install-and-test.ps1 \
+  tools/windows/jyt-windows-native-verify.ps1 \
+  tools/windows/jyt-windows-authenticode-sign.ps1
 do
   test -f "$path"
 done

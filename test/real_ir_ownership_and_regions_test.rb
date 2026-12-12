@@ -1413,7 +1413,7 @@ end
 
 # ---------------------------------------------------------------------------
 # 13. [000.82] Cleanup-slot coalescing, move shadow elision, non-unwinding leaf
-#     frame elision, and HeyMirVerify aliased-live-slot rejection!
+#     frame elision, and JytMirVerify aliased-live-slot rejection!
 # ---------------------------------------------------------------------------
 define_case.call('cleanup_slot_coalescing_move_elision_and_aliased_slot_gate') do
   # 13a: Sequential temporaries coalesce into reused v/S slots; pure non-unwinding leaf elides frame
@@ -1499,7 +1499,7 @@ define_case.call('cleanup_slot_coalescing_move_elision_and_aliased_slot_gate') d
   File.write(forged_path, JSON.generate(forged))
   _, v_err, v_st = Open3.capture3({ 'HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib') }, DRIVER, 'emit-llvm', forged_path, forged_ll)
   need(!v_st.success? && v_err.include?('verify_aliased_cleanup_slot'),
-       "expected HeyMirVerify to reject aliased live cleanup slots with verify_aliased_cleanup_slot, got: #{v_err}")
+       "expected JytMirVerify to reject aliased live cleanup slots with verify_aliased_cleanup_slot, got: #{v_err}")
 
   { seq_coalesced_slots: seq_slots, coalesced_moves: coalesced_moves.length, leaf_elided: true }
 end
@@ -1593,15 +1593,15 @@ define_case.call('goose_zero_rc_regions_escape_summaries_and_promotion') do
   opened_m = run_err[/opened=(\d+)/, 1].to_i
   need(opened_m >= 41, "expected >= 41 Zero-RC regions opened (stretch + 40 loop iters), got opened=#{opened_m} (#{run_err.strip})")
 
-  # Verify HeyMirC backend parity on Zero-RC regions and boundary promotion!
+  # Verify JytMirC backend parity on Zero-RC regions and boundary promotion!
   _, c_err, c_st = Open3.capture3(env, DRIVER, 'compile-c', src_path, c_out_path)
-  need(c_st.success?, "HeyMirC compile-c failed on goose_zero_rc_and_escape: #{c_err}")
+  need(c_st.success?, "JytMirC compile-c failed on goose_zero_rc_and_escape: #{c_err}")
   c_text = File.read(c_out_path)
-  need(c_text.include?('hey_region_mark_zero_rc'), 'HeyMirC must emit hey_region_mark_zero_rc')
-  need(c_text.include?('hey_llvm_region_promote_value'), 'HeyMirC must emit hey_llvm_region_promote_value')
+  need(c_text.include?('hey_region_mark_zero_rc'), 'JytMirC must emit hey_region_mark_zero_rc')
+  need(c_text.include?('hey_llvm_region_promote_value'), 'JytMirC must emit hey_llvm_region_promote_value')
   c_obj_path = File.join(OUT, 'goose_zero_rc_and_escape.c.o')
   _, cc_err, cc_st = Open3.capture3('clang', '-std=c11', '-O1', '-Wall', '-Werror', '-c', c_out_path, '-o', c_obj_path)
-  need(cc_st.success?, "HeyMirC generated C failed clang -std=c11 -Wall -Werror: #{cc_err}")
+  need(cc_st.success?, "JytMirC generated C failed clang -std=c11 -Wall -Werror: #{cc_err}")
 
   { opened: opened_m, outlived: 0, zero_rc_llvm: true, zero_rc_c: true }
 end

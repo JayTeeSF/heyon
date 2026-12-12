@@ -43,7 +43,7 @@ grep -v '^#' "$REGISTRY" | while IFS="$TAB" read -r id product phases evidence c
 done
 
 # D. bounded execution
-grep -F 'Process.run_argv_timeout(' tools/product_matrix/hey_product_matrix.hey >/dev/null \
+grep -F 'Process.run_argv_timeout(' tools/product_matrix/jyt_product_matrix.jyt >/dev/null \
   || { echo "harness no longer wraps commands in timeout" >&2; exit 1; }
 
 # C. default capture policy + B. receipt schema

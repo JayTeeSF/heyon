@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Bootstrap boundary: the product compiler build receives ONE explicit bootstrap pipeline executable -- the stage-1
-# pipeline built from the committed seed (bootstrap.c -> tools/hey_bootstrap.hey) -- and never enables the runtime stdlib sidecar.
+# pipeline built from the committed seed (bootstrap.c -> tools/jyt_bootstrap.jyt) -- and never enables the runtime stdlib sidecar.
 # RED control: a scratch Makefile that grants HEY_LLVM_SIDECAR_PIPELINE=1 must be refused by the same check.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -30,7 +30,7 @@ grep -Fq "HEY_SELFC_BOOTSTRAP_PIPELINE" "$DRIVER_BIN" \
   || fail 'hey-compile has no explicit bootstrap-pipeline boundary'
 
 # Native Hey bootstrap driver feeds the product driver the seed-built stage-1 pipeline, by name.
-grep -Fq "'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1" tools/hey_bootstrap.hey \
+grep -Fq "'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1" tools/jyt_bootstrap.jyt \
   || fail 'product compiler does not receive the seed-built stage-1 pipeline'
 
 # The old blanket permission is the defect: neither the compile driver nor Make may grant it.

@@ -3,10 +3,10 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-verifier=tools/windows/hey-windows-native-verify.ps1
-installer=tools/windows/hey-windows-install-and-test.ps1
-signer=tools/windows/hey-windows-authenticode-sign.ps1
-bundle=tools/hey_windows_test_bundle.hey
+verifier=tools/windows/jyt-windows-native-verify.ps1
+installer=tools/windows/jyt-windows-install-and-test.ps1
+signer=tools/windows/jyt-windows-authenticode-sign.ps1
+bundle=tools/jyt_windows_test_bundle.jyt
 probe=runtime/hey_windows_launch_probe.c
 
 for path in "$verifier" "$installer" "$signer" "$bundle" "$probe"; do

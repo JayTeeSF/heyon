@@ -6,7 +6,7 @@
 # Observable contract, through the public phase driver and the native products:
 #   1. The fixture prints the same output through LLVM and through the C bootstrap route under
 #      HEY_RC_ASSERT=1, and the counted tally loop still verifies (its element bump stays a raw i64 add).
-#   2. HeyMirVerify refuses, before either backend emits code, a family operation whose contract is missing
+#   2. JytMirVerify refuses, before either backend emits code, a family operation whose contract is missing
 #      its descriptor, names another descriptor, implements a different semantic operator, lies about the
 #      C ABI, the C `long` data-model requirement, effects or ownership, or claims an extraction cannot fail
 #      without the canonical range proof that discharges its failure.
@@ -83,6 +83,6 @@ end
 # --- 4. one authority -----------------------------------------------------------------------------
 t.single_authority(/'hey_llvm_(?:i64_(?:add|sub|mul|div|neg|shl)_mi|int_(?:add|sub|mul|div|neg|shl)_promote|int_pow_value|checked_int_i64|checked_mi_value|checked_int_value)'/,
                    'checked integer / checked extraction')
-verify_text = File.read(File.join(H::ROOT, 'stdlib', 'HeyMirVerify.hey'))
-t.check(!verify_text.include?('verify_checked_int_extract?'), 'HeyMirVerify has no verify_checked_int_extract? symbol predicate')
+verify_text = File.read(File.join(H::ROOT, 'stdlib', 'JytMirVerify.hey'))
+t.check(!verify_text.include?('verify_checked_int_extract?'), 'JytMirVerify has no verify_checked_int_extract? symbol predicate')
 t.finish

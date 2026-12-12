@@ -1,0 +1,294 @@
+# Source ergonomics audit over JytSyntaxTree AST nodes: predicates end in `?`, predicate results are tested directly or negated, legacy facade names are absent, and multiline output uses heredocs.
+
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytTokens'
+import 'stdlib:Text'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+
+private fn source_ergonomics_roots()
+  return ['stdlib', 'tools', 'examples', 'test/fixtures/workloads', 'challenges']
+end
+
+private fn source_ergonomics_files()
+  let out = []
+  for root in source_ergonomics_roots()
+    if Files.directory?(root)
+      for file_path in Files.files(root, '.hey')
+        set out = push(out, file_path)
+      end
+    end
+  end
+  let negative_fixture = 'test/fixtures/source_ergonomics_violation_tmp.hey'
+  if Files.exists?(negative_fixture)
+    set out = push(out, negative_fixture)
+  end
+  return Collections.sort_strings(out)
+end
+
+private fn source_ergonomics_legacy_calls()
+  return {
+    'Files': {'exists': true, 'file': true, 'directory': true},
+    'Text': {'starts_with': true, 'ends_with': true, 'contains': true, 'blank': true, 'present': true, 'int_token': true},
+    'Cli': {'flag_exists': true, 'missing_value': true, 'parsed_has': true},
+    'Collections': {'includes': true, 'empty': true},
+    'Archive': {'safe_entry_path': true},
+    'Result': {'is_ok': true, 'is_error': true},
+    'Process': {'command_ok': true, 'argv_ok': true},
+    'Re': {'matches': true, 'not_matches': true},
+    'Packages': {'valid': true, 'version_at_least': true}
+  }
+end
+
+private fn source_ergonomics_parse(source)
+  let tokens = read_source_text_into_tokens(source)
+  if len(tokens) == 0 or tokens[len(tokens) - 1].kind_id != JytTokens.TOK_EOF()
+    return nil
+  end
+  return JytSyntaxTree.parse_tokens(tokens)
+end
+
+private fn source_ergonomics_predicate_call?(node)
+  if node == nil
+    return false
+  end
+  let kid = JytFinalSyntaxNodes.kind_id(node)
+  if kid == JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    return Text.ends_with?(JytFinalSyntaxNodes.member(node), '?')
+  end
+  if kid == JytFinalSyntaxNodes.NK_CALL_EXPR()
+    let callee = JytFinalSyntaxNodes.callee(node)
+    if callee != nil and JytFinalSyntaxNodes.kind_id(callee) == JytFinalSyntaxNodes.NK_NAME_EXPR()
+      return Text.ends_with?(JytFinalSyntaxNodes.name(callee), '?')
+    end
+  end
+  return false
+end
+
+private fn source_ergonomics_bool_compare_kind(node)
+  if node == nil or JytFinalSyntaxNodes.kind_id(node) != JytFinalSyntaxNodes.NK_LITERAL_EXPR()
+    return ''
+  end
+  if JytFinalSyntaxNodes.literal_kind(node) != 'KEYWORD_LITERAL'
+    return ''
+  end
+  let txt = JytFinalSyntaxNodes.literal_text(node)
+  if txt == 'true'
+    return 'true_compare'
+  end
+  if txt == 'false'
+    return 'false_compare'
+  end
+  return ''
+end
+
+private fn source_ergonomics_infix_compare_kind(node)
+  if JytFinalSyntaxNodes.kind_id(node) != JytFinalSyntaxNodes.NK_INFIX_EXPR() or JytFinalSyntaxNodes.operator(node) != '=='
+    return ''
+  end
+  let left = JytFinalSyntaxNodes.left(node)
+  let right = JytFinalSyntaxNodes.right(node)
+  let right_cmp = source_ergonomics_bool_compare_kind(right)
+  if source_ergonomics_predicate_call?(left) and right_cmp != ''
+    return right_cmp
+  end
+  let left_cmp = source_ergonomics_bool_compare_kind(left)
+  if left_cmp != '' and source_ergonomics_predicate_call?(right)
+    return left_cmp
+  end
+  return ''
+end
+
+private fn source_ergonomics_legacy_label(node, legacy_map)
+  if JytFinalSyntaxNodes.kind_id(node) != JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    return ''
+  end
+  let recv = JytFinalSyntaxNodes.receiver(node)
+  if recv == nil or JytFinalSyntaxNodes.kind_id(recv) != JytFinalSyntaxNodes.NK_NAME_EXPR()
+    return ''
+  end
+  let recv_name = JytFinalSyntaxNodes.name(recv)
+  if !has?(legacy_map, recv_name)
+    return ''
+  end
+  let member_name = JytFinalSyntaxNodes.member(node)
+  if has?(legacy_map[recv_name], member_name)
+    return recv_name + '.' + member_name + '('
+  end
+  return ''
+end
+
+private fn source_ergonomics_heredoc?(node)
+  let flav = JytFinalSyntaxNodes.literal_flavor(node)
+  return type(flav) == 'string' and Text.ends_with?(flav, 'heredoc')
+end
+
+private fn source_ergonomics_escaped_help?(node)
+  let escaped_help_marker = %q(\n\nUsage:)
+  let kid = JytFinalSyntaxNodes.kind_id(node)
+  if kid == JytFinalSyntaxNodes.NK_LITERAL_EXPR() and JytFinalSyntaxNodes.literal_kind(node) == 'STRING' and !source_ergonomics_heredoc?(node)
+    return Text.contains?(JytFinalSyntaxNodes.literal_text(node), escaped_help_marker)
+  end
+  if kid == JytFinalSyntaxNodes.NK_INTERPOLATION_EXPR() and JytFinalSyntaxNodes.literal_kind(node) == 'STRING' and !source_ergonomics_heredoc?(node)
+    for seg in JytFinalSyntaxNodes.segments(node)
+      if Text.contains?(JytFinalSyntaxNodes.text(seg), escaped_help_marker)
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn source_ergonomics_string_says_expr?(expr)
+  if expr == nil
+    return false
+  end
+  let kid = JytFinalSyntaxNodes.kind_id(expr)
+  if kid == JytFinalSyntaxNodes.NK_GROUP_EXPR()
+    return source_ergonomics_string_says_expr?(JytFinalSyntaxNodes.expression(expr))
+  end
+  if (kid == JytFinalSyntaxNodes.NK_LITERAL_EXPR() or kid == JytFinalSyntaxNodes.NK_INTERPOLATION_EXPR()) and JytFinalSyntaxNodes.literal_kind(expr) == 'STRING'
+    return !source_ergonomics_heredoc?(expr)
+  end
+  return false
+end
+
+private fn source_ergonomics_stmt_list_issues(path, stmts, issues)
+  if type(stmts) != 'array'
+    return issues
+  end
+  let out = issues
+  let run = 0
+  let prev_end_line = -10
+  for stmt in stmts
+    if JytFinalSyntaxNodes.kind_id(stmt) == JytFinalSyntaxNodes.NK_SAYS_STMT() and source_ergonomics_string_says_expr?(JytFinalSyntaxNodes.value(stmt))
+      let sp = JytFinalSyntaxNodes.span(stmt)
+      if run == 0 or sp.line == prev_end_line + 1
+        set run = run + 1
+      else
+        if run >= 3
+          set out = push(out, path + ': replace consecutive says calls with one heredoc-backed print')
+        end
+        set run = 1
+      end
+      set prev_end_line = sp.end_line
+    else
+      if run >= 3
+        set out = push(out, path + ': replace consecutive says calls with one heredoc-backed print')
+      end
+      set run = 0
+      set prev_end_line = -10
+    end
+  end
+  if run >= 3
+    set out = push(out, path + ': replace consecutive says calls with one heredoc-backed print')
+  end
+  return out
+end
+
+private fn source_ergonomics_walk(path, node, state)
+  let issues = state.issues
+  let seen_legacy = state.seen_legacy
+  let saw_cmp = state.saw_cmp
+  let check_output = state.check_output
+  let legacy_map = state.legacy_map
+  let cmp_kind = source_ergonomics_infix_compare_kind(node)
+  if cmp_kind != '' and !saw_cmp
+    set saw_cmp = true
+    set issues = push(issues, path + ': use unary ! or the predicate value directly instead of comparing it to a boolean literal (' + cmp_kind + ')')
+  end
+  let leg = source_ergonomics_legacy_label(node, legacy_map)
+  if leg != '' and !has?(seen_legacy, leg)
+    set seen_legacy = put(seen_legacy, leg, true)
+    set issues = push(issues, path + ': use the predicate facade ending in ?: legacy call ' + leg)
+  end
+  if check_output and source_ergonomics_escaped_help?(node)
+    set issues = push(issues, path + ': replace escaped multiline help text with a heredoc')
+  end
+  if check_output
+    set issues = source_ergonomics_stmt_list_issues(path, JytFinalSyntaxNodes.forms(node), issues)
+    set issues = source_ergonomics_stmt_list_issues(path, JytFinalSyntaxNodes.body(node), issues)
+    set issues = source_ergonomics_stmt_list_issues(path, JytFinalSyntaxNodes.then_body(node), issues)
+    set issues = source_ergonomics_stmt_list_issues(path, JytFinalSyntaxNodes.else_body(node), issues)
+  end
+  let st = {issues: issues, saw_cmp: saw_cmp, seen_legacy: seen_legacy, legacy_map: legacy_map, check_output: check_output}
+  for child in JytFinalSyntaxNodes.children(node)
+    set st = source_ergonomics_walk(path, child, st)
+  end
+  return st
+end
+
+private fn source_ergonomics_file_issues(path, legacy_map)
+  let tree = source_ergonomics_parse(Files.read_text(path))
+  if tree == nil
+    return [path + ': failed to parse AST']
+  end
+  let init_st = {issues: [], saw_cmp: false, seen_legacy: {}, legacy_map: legacy_map, check_output: true}
+  return source_ergonomics_walk(path, tree, init_st).issues
+end
+
+private fn source_ergonomics_required_predicates()
+  return {
+    'stdlib/Files.jyt': ['exists?', 'file?', 'directory?'],
+    'stdlib/Text.jyt': ['starts_with?', 'ends_with?', 'contains?', 'blank?', 'present?', 'int_token?'],
+    'stdlib/Cli.jyt': ['flag?', 'missing_value?', 'parsed_has?'],
+    'stdlib/Collections.jyt': ['includes?', 'empty?'],
+    'stdlib/Archive.jyt': ['safe_entry_path?'],
+    'stdlib/Result.jyt': ['ok?', 'error?'],
+    'stdlib/Process.jyt': ['ok?', 'shell_ok?'],
+    'stdlib/Re.jyt': ['matches?', 'contains?', 'not_matches?', 'any?'],
+    'stdlib/Packages.jyt': ['valid?', 'version_at_least?', 'requirement_matches?', 'range_matches?']
+  }
+end
+
+private fn source_ergonomics_declared_fns(tree)
+  let found = {}
+  for form in JytFinalSyntaxNodes.forms(tree)
+    if JytFinalSyntaxNodes.kind_id(form) == JytFinalSyntaxNodes.NK_MODULE_DECL()
+      for item in JytFinalSyntaxNodes.body(form)
+        if JytFinalSyntaxNodes.kind_id(item) == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+          set found = put(found, JytFinalSyntaxNodes.name(item), true)
+        end
+      end
+    end
+  end
+  return found
+end
+
+private fn source_ergonomics_check_required(issues)
+  let out = issues
+  let required = source_ergonomics_required_predicates()
+  for path in Collections.sort_strings(keys(required))
+    let tree = source_ergonomics_parse(Files.read_text(path))
+    if tree == nil
+      set out = push(out, path + ': failed to parse stdlib module AST')
+    else
+      let declared = source_ergonomics_declared_fns(tree)
+      for fn_name in required[path]
+        if !has?(declared, fn_name)
+          set out = push(out, path + ': missing required predicate declaration fn ' + fn_name + '(')
+        end
+      end
+    end
+  end
+  return out
+end
+
+program
+  let issues = []
+  let checked = source_ergonomics_files()
+  let legacy_map = source_ergonomics_legacy_calls()
+  for path in checked
+    if path != 'tools/check_source_ergonomics.jyt'
+      for issue in source_ergonomics_file_issues(path, legacy_map)
+        set issues = push(issues, issue)
+      end
+    end
+  end
+  set issues = source_ergonomics_check_required(issues)
+  if len(issues) > 0
+    fail 'source ergonomics audit failed:' + "\n" + Text.join(issues, "\n")
+  end
+  says 'source ergonomics audit ok files=' + len(checked) + ' predicate_boolean_literal_comparisons=0 legacy_predicate_calls=0 consecutive_says_blocks=0 escaped_help_blocks=0'
+end

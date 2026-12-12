@@ -1,50 +1,50 @@
-import '../../../../stdlib/Files.hey'
-import '../../../../stdlib/Json.hey'
-import '../../../../stdlib/Result.hey'
-import '../../../../stdlib/HeyMirSsa.hey'
-import '../../../../stdlib/HeyIr.hey'
+import '../../../../stdlib/Files.jyt'
+import '../../../../stdlib/Json.jyt'
+import '../../../../stdlib/Result.jyt'
+import '../../../../stdlib/JytMirSsa.jyt'
+import '../../../../stdlib/JytIr.jyt'
 
 fn run(actions)
-  let state = HeyMirSsa.start()
+  let state = JytMirSsa.start()
   let reads = []
   let origin = {node_kind: 'node_ref', unit_id: 0, node_id: 0}
   let step = 0
   for action in actions
     let result = Result.ok(state)
     if action.op == 'block'
-      set result = Result.ok(HeyMirSsa.new_block(state).state)
+      set result = Result.ok(JytMirSsa.new_block(state).state)
     elsif action.op == 'constant'
-      let created = HeyMirSsa.value(state, action.semantic, origin)
-      set result = HeyMirSsa.emit(created.state, action.block, HeyIr.operation(HeyIr.OP_CONSTANT(), created.value, [], {constant: action.constant}, origin))
+      let created = JytMirSsa.value(state, action.semantic, origin)
+      set result = JytMirSsa.emit(created.state, action.block, JytIr.operation(JytIr.OP_CONSTANT(), created.value, [], {constant: action.constant}, origin))
     elsif action.op == 'write'
-      set result = HeyMirSsa.write(state, action.block, {node_kind: 'binding_ref', unit_id: 0, declaration_id: action.binding}, action.value)
+      set result = JytMirSsa.write(state, action.block, {node_kind: 'binding_ref', unit_id: 0, declaration_id: action.binding}, action.value)
     elsif action.op == 'read'
-      let read = HeyMirSsa.read(state, action.block, {node_kind: 'binding_ref', unit_id: 0, declaration_id: action.binding}, 'Int', origin)
+      let read = JytMirSsa.read(state, action.block, {node_kind: 'binding_ref', unit_id: 0, declaration_id: action.binding}, 'Int', origin)
       if !read.ok
         return {result: read, reads: reads, step: step}
       end
       set reads = push(reads, {label: action.label, value: read.value.value})
       set result = Result.ok(read.value.state)
     elsif action.op == 'merge'
-      let joined = HeyMirSsa.merge(state, action.block, action.incoming, 'Int', origin)
+      let joined = JytMirSsa.merge(state, action.block, action.incoming, 'Int', origin)
       if !joined.ok
         return {result: joined, reads: reads, step: step}
       end
       set reads = push(reads, {label: action.label, value: joined.value.value})
       set result = Result.ok(joined.value.state)
     elsif action.op == 'seal'
-      set result = HeyMirSsa.seal(state, action.block)
+      set result = JytMirSsa.seal(state, action.block)
     elsif action.op == 'predecessor'
-      set result = HeyMirSsa.add_predecessor(state, action.target, action.source)
+      set result = JytMirSsa.add_predecessor(state, action.target, action.source)
     elsif action.op == 'branch'
-      set result = HeyMirSsa.terminate(state, action.block, HeyIr.terminator(HeyIr.TERM_BRANCH(), [], [{target: action.target, arguments: []}], origin))
+      set result = JytMirSsa.terminate(state, action.block, JytIr.terminator(JytIr.TERM_BRANCH(), [], [{target: action.target, arguments: []}], origin))
     elsif action.op == 'conditional'
-      set result = HeyMirSsa.terminate(state, action.block, HeyIr.terminator(HeyIr.TERM_CONDITIONAL_BRANCH(), [action.condition], [{target: action.left, arguments: []}, {target: action.right, arguments: []}], origin))
+      set result = JytMirSsa.terminate(state, action.block, JytIr.terminator(JytIr.TERM_CONDITIONAL_BRANCH(), [action.condition], [{target: action.left, arguments: []}, {target: action.right, arguments: []}], origin))
     elsif action.op == 'return'
-      set result = HeyMirSsa.terminate(state, action.block, HeyIr.terminator(HeyIr.TERM_RETURN(), [action.value], [], origin))
+      set result = JytMirSsa.terminate(state, action.block, JytIr.terminator(JytIr.TERM_RETURN(), [action.value], [], origin))
     elsif action.op == 'binary'
-      let created = HeyMirSsa.value(state, 'Int', origin)
-      set result = HeyMirSsa.emit(created.state, action.block, HeyIr.operation(HeyIr.OP_BINARY(), created.value, [action.left, action.right], {operator: 'add'}, origin))
+      let created = JytMirSsa.value(state, 'Int', origin)
+      set result = JytMirSsa.emit(created.state, action.block, JytIr.operation(JytIr.OP_BINARY(), created.value, [action.left, action.right], {operator: 'add'}, origin))
     else
       fail 'unknown core test action'
     end
@@ -54,7 +54,7 @@ fn run(actions)
     set state = result.value
     set step = step + 1
   end
-  return {result: HeyMirSsa.finish(state), reads: reads, step: step}
+  return {result: JytMirSsa.finish(state), reads: reads, step: step}
 end
 
 program

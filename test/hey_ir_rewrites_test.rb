@@ -1,4 +1,4 @@
-# Direct tests for HeyIr graph rewrites (replace_uses, insert_before_terminator, split_edge, split_block).
+# Direct tests for JytIr graph rewrites (replace_uses, insert_before_terminator, split_edge, split_block).
 # The rewrite driver is compiled once with the native pipeline product (PIPELINE, default
 # build/hey-selfc-pipeline-product); without it the test stops naming the missing executable.
 require 'json'

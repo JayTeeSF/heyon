@@ -1,11 +1,11 @@
 import 'stdlib:Cli'
 import 'stdlib:Files'
-import 'stdlib:HeyProgramResolution'
-import 'stdlib:HeyHir'
-import '../../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import 'stdlib:JytProgramResolution'
+import 'stdlib:JytHir'
+import '../../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
 fn numeric_literal_controls(node, frame)
-  let expected = HeyFinalSyntaxNodes.decoded_value(node)
-  let value = HeyHir.admitted_expression(node,frame)
+  let expected = JytFinalSyntaxNodes.decoded_value(node)
+  let value = JytHir.admitted_expression(node,frame)
   if !value.ok or type(value.expression.value) != 'integer' or value.expression.value != expected
     fail 'HIR did not preserve admitted numeric VALUE'
   end
@@ -13,30 +13,30 @@ fn numeric_literal_controls(node, frame)
     # literal_text is diagnostic slot1 of the existing literal_expr schema;
     # there is intentionally no production mutator for this source spelling.
     let poisoned = {...node,slots:put(node.slots,1,spelling)}
-    let clean = HeyHir.admitted_expression(poisoned,frame)
+    let clean = JytHir.admitted_expression(poisoned,frame)
     if !clean.ok or clean.expression.value != expected
       fail 'HIR inferred numeric meaning from diagnostic literal text'
     end
   end
   for unknown in [to_s(expected),1.25,true,nil,[],{}]
-    if HeyHir.admitted_expression(HeyFinalSyntaxNodes.with_decoded_value(node,unknown),frame).ok
+    if JytHir.admitted_expression(JytFinalSyntaxNodes.with_decoded_value(node,unknown),frame).ok
       fail 'HIR admitted unknown or legacy String integer payload'
     end
   end
 end
 program
   let args = Cli.args()
-  let held = HeyProgramResolution.read_admitted_snapshot(json(Files.read_text(args[0])))
+  let held = JytProgramResolution.read_admitted_snapshot(json(Files.read_text(args[0])))
   let root = held.parse_artifact.units[0]
-  let frame = HeyHir.admitted_expression_frame(held,root.unit_id)
+  let frame = JytHir.admitted_expression_frame(held,root.unit_id)
   let count = 0
-  for form in HeyFinalSyntaxNodes.forms(root.tree)
-    if HeyFinalSyntaxNodes.kind(form) == 'program_decl'
-      for row in HeyFinalSyntaxNodes.body(form)
-        if HeyFinalSyntaxNodes.kind(row) == 'let_stmt'
-          let node = HeyFinalSyntaxNodes.value(row)
-          if HeyFinalSyntaxNodes.kind(node) == 'prefix_expr'
-            set node = HeyFinalSyntaxNodes.operand(node)
+  for form in JytFinalSyntaxNodes.forms(root.tree)
+    if JytFinalSyntaxNodes.kind(form) == 'program_decl'
+      for row in JytFinalSyntaxNodes.body(form)
+        if JytFinalSyntaxNodes.kind(row) == 'let_stmt'
+          let node = JytFinalSyntaxNodes.value(row)
+          if JytFinalSyntaxNodes.kind(node) == 'prefix_expr'
+            set node = JytFinalSyntaxNodes.operand(node)
           end
           numeric_literal_controls(node,frame)
           set count = count + 1
@@ -48,14 +48,14 @@ program
     fail 'numeric AST corpus changed'
   end
   let module = json(Files.read_text(args[1]))
-  if !HeyHir.validate_module(module).ok
+  if !JytHir.validate_module(module).ok
     fail 'numeric canonical HIR positive failed'
   end
   let entry = module.items[0]
   let local = entry.body[0]
   for unknown in [to_s(local.value.value),1.25,true,nil,[],{}]
     let changed = {...local,value:{...local.value,value:unknown}}
-    if HeyHir.validate_module({...module,items:put(module.items,0,{...entry,body:put(entry.body,0,changed)})}).ok
+    if JytHir.validate_module({...module,items:put(module.items,0,{...entry,body:put(entry.body,0,changed)})}).ok
       fail 'independent HIR checker admitted legacy/unknown numeric payload'
     end
   end

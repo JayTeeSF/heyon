@@ -1030,17 +1030,17 @@ int main(int argc, char **argv) {
 
   char drv_hey_src[4096], drv_hey_bin[4096], drv_cli[4096], drv_pipe[4096], drv_rt[4096], drv_tgt[4096];
   char boot_hey_src[4096], boot_hey_bin[4096], pipe_seed[4096], s2[4096], s3[4096];
-  boot_resolve_source(root, "tools/hey_driver.jyt", "tools/hey_driver.hey", drv_hey_src, sizeof(drv_hey_src));
+  boot_resolve_source(root, "tools/jyt_driver.jyt", "tools/jyt_driver.jyt", drv_hey_src, sizeof(drv_hey_src));
   snprintf(drv_hey_bin, sizeof(drv_hey_bin), "%s/build/hey-driver", root);
-  boot_resolve_source(root, "tools/hey_driver_cli.jyt", "tools/hey_driver_cli.hey", drv_cli, sizeof(drv_cli));
-  boot_resolve_source(root, "tools/hey_driver_pipeline.jyt", "tools/hey_driver_pipeline.hey", drv_pipe, sizeof(drv_pipe));
-  boot_resolve_source(root, "tools/hey_driver_runtime_cache.jyt", "tools/hey_driver_runtime_cache.hey", drv_rt, sizeof(drv_rt));
-  boot_resolve_source(root, "tools/hey_driver_targets.jyt", "tools/hey_driver_targets.hey", drv_tgt, sizeof(drv_tgt));
-  boot_resolve_source(root, "tools/hey_bootstrap.jyt", "tools/hey_bootstrap.hey", boot_hey_src, sizeof(boot_hey_src));
+  boot_resolve_source(root, "tools/jyt_driver_cli.jyt", "tools/jyt_driver_cli.jyt", drv_cli, sizeof(drv_cli));
+  boot_resolve_source(root, "tools/jyt_driver_pipeline.jyt", "tools/jyt_driver_pipeline.jyt", drv_pipe, sizeof(drv_pipe));
+  boot_resolve_source(root, "tools/jyt_driver_runtime_cache.jyt", "tools/jyt_driver_runtime_cache.jyt", drv_rt, sizeof(drv_rt));
+  boot_resolve_source(root, "tools/jyt_driver_targets.jyt", "tools/jyt_driver_targets.jyt", drv_tgt, sizeof(drv_tgt));
+  boot_resolve_source(root, "tools/jyt_bootstrap.jyt", "tools/jyt_bootstrap.jyt", boot_hey_src, sizeof(boot_hey_src));
   snprintf(boot_hey_bin, sizeof(boot_hey_bin), "%s/build/hey-bootstrap", root);
   snprintf(pipe_seed, sizeof(pipe_seed), "%s/build/hey-selfc-pipeline-seed", root);
-  boot_resolve_source(root, "tools/hey_bootstrap_seed.jyt", "tools/hey_bootstrap_seed.hey", s2, sizeof(s2));
-  boot_resolve_source(root, "tools/hey_bootstrap_cache.jyt", "tools/hey_bootstrap_cache.hey", s3, sizeof(s3));
+  boot_resolve_source(root, "tools/jyt_bootstrap_seed.jyt", "tools/jyt_bootstrap_seed.jyt", s2, sizeof(s2));
+  boot_resolve_source(root, "tools/jyt_bootstrap_cache.jyt", "tools/jyt_bootstrap_cache.jyt", s3, sizeof(s3));
 
   bool drv_stale = !hey_os_is_executable(drv_hey_bin) ||
                    hey_os_is_newer(drv_hey_src, drv_hey_bin) ||
@@ -1050,9 +1050,9 @@ int main(int argc, char **argv) {
                    hey_os_is_newer(drv_tgt, drv_hey_bin) ||
                    hey_os_is_newer(pipe_seed, drv_hey_bin);
   if (drv_stale) {
-    fprintf(stderr, "[bootstrap] compiling tools/hey_driver.hey -> build/hey-driver\n");
+    fprintf(stderr, "[bootstrap] compiling tools/jyt_driver.jyt -> build/hey-driver\n");
     if (!boot_compile_hey_with_seed(cc, root, pipe_seed, rt_obj, ossl_lib, drv_hey_src, drv_hey_bin)) {
-      fprintf(stderr, "bootstrap: failed compiling tools/hey_driver.hey\n");
+      fprintf(stderr, "bootstrap: failed compiling tools/jyt_driver.jyt\n");
       return 1;
     }
   }
@@ -1063,9 +1063,9 @@ int main(int argc, char **argv) {
                     hey_os_is_newer(s3, boot_hey_bin) ||
                     hey_os_is_newer(pipe_seed, boot_hey_bin);
   if (boot_stale) {
-    fprintf(stderr, "[bootstrap] compiling tools/hey_bootstrap.hey -> build/hey-bootstrap\n");
+    fprintf(stderr, "[bootstrap] compiling tools/jyt_bootstrap.jyt -> build/hey-bootstrap\n");
     if (!boot_compile_hey_with_seed(cc, root, pipe_seed, rt_obj, ossl_lib, boot_hey_src, boot_hey_bin)) {
-      fprintf(stderr, "bootstrap: failed compiling tools/hey_bootstrap.hey\n");
+      fprintf(stderr, "bootstrap: failed compiling tools/jyt_bootstrap.jyt\n");
       return 1;
     }
   }

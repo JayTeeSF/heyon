@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # runtime/hey_abi_id.h is derived from source-owned extern fn declarations in stdlib/runtime_bindings/*.hey:
-# tools/hey_abi_id.hey --verify passes on this checkout, and fails when one runtime export is removed or
+# tools/jyt_abi_id.jyt --verify passes on this checkout, and fails when one runtime export is removed or
 # re-signed, so a seed or archive compiled against one runtime cannot link against another that changed its
 # exports. Interpreter only (hey): no compiler is involved. RED controls: a removed and a re-signed export
 # must each make the id stale.
@@ -14,9 +14,9 @@ HEY_RUN_BIN = ENV.fetch('HEY_RUN', File.expand_path('../build/hey', __dir__))
 root = File.expand_path('..', __dir__)
 clean = ENV.to_h.select { |key, _| key.start_with?('HEY_', 'HTGZ_') }.transform_values { nil }
 env = clean.merge('HEY_ROOT' => root, 'HEY_STDLIB_PATH' => root + '/stdlib')
-prelude_rel = 'stdlib/runtime_bindings/HeyPrelude.hey'
-files_rel = 'stdlib/Files.hey'
-verify = ->(dir) { Open3.capture3(env, HEY_RUN_BIN, root + '/tools/hey_abi_id.hey', '--verify', chdir: dir) }
+prelude_rel = 'stdlib/runtime_bindings/JytPrelude.jyt'
+files_rel = 'stdlib/Files.jyt'
+verify = ->(dir) { Open3.capture3(env, HEY_RUN_BIN, root + '/tools/jyt_abi_id.jyt', '--verify', chdir: dir) }
 failures = []
 
 Dir.mktmpdir('hey-abi-id') do |dir|

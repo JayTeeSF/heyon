@@ -1,6 +1,6 @@
 # test/lib/ir_query.sh: shell gates ask the compiler's typed decoder about HIR/MIR, never the text.
 #
-# Every function decodes DUMP through tools/hey_ir_query.hey (HeyHir.read_module / HeyMir.read_module,
+# Every function decodes DUMP through tools/hey_ir_query.hey (JytHir.read_module / JytMir.read_module,
 # which verify it) and decides on the returned records as JSON data. A dump the compiler refuses makes
 # the helper fail, so no answer is ever given from unverified bytes.
 #

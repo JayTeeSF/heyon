@@ -18,8 +18,8 @@ trap 'rm -rf "$OUT"' EXIT INT TERM
 
 HEY_REPL_BIN="${HEY_REPL_BIN:-./build/hey-repl}"
 REPL_ACTORS="${REPL_ACTORS:-1000000}"
-REPL=tools/hey_repl.hey
-EMITTER=stdlib/HeyMirLlvm.hey
+REPL=tools/jyt_repl.jyt
+EMITTER=stdlib/JytMirLlvm.jyt
 CAP=test/fixtures/workloads/actor_capacity.hey
 SLEEPER=test/fixtures/differential/actor_sleep_inside_function_call.hey
 

@@ -262,7 +262,7 @@ end
 
 # Finding 52.2: Zero STRING_TABLE or space-padded ' key=val ' lookup blobs in compiler/ or stdlib/
 STRING_TABLE_BLOB_REGEX = /\bSTRING_TABLE\b|'(?: [A-Za-z0-9_.?:-]+=[A-Za-z0-9_.?,:|-]*)+ '|"(?: [A-Za-z0-9_.?:-]+=[A-Za-z0-9_.?,:|-]*)+ "/
-Dir.glob(File.join(ROOT, '{compiler,stdlib}/**/*.hey')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{compiler,stdlib}/**/*.{jyt,hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
   next unless content.match?(STRING_TABLE_BLOB_REGEX)
@@ -277,13 +277,13 @@ end
 # Finding 52.3: Zero runtime C symbol literals in HIR or middle-end MIR passes
 RUNTIME_SYM_LITERAL_REGEX = /['"]hey_(?:llvm|str|sds|frame|region)_/
 middle_end_files = (
-  Dir.glob(File.join(ROOT, 'stdlib/HeyHir*.hey')) +
+  Dir.glob(File.join(ROOT, 'stdlib/JytHir*.jyt')) +
   %w[
-    stdlib/HeyMirFacts.hey
-    stdlib/HeyMirLiveness.hey
-    stdlib/HeyMirPhysical.hey
-    stdlib/HeyMirOwnership.hey
-    stdlib/HeyMirVerify.hey
+    stdlib/JytMirFacts.jyt
+    stdlib/JytMirLiveness.jyt
+    stdlib/JytMirPhysical.jyt
+    stdlib/JytMirOwnership.jyt
+    stdlib/JytMirVerify.jyt
   ].map { |rel| File.join(ROOT, rel) }
 ).uniq.sort
 
@@ -302,7 +302,7 @@ end
 
 # Finding 52.4: Zero negative runtime_target_id (-90xx) or 7+ digit magic FNV target IDs in stdlib/Hey*.hey
 MAGIC_TARGET_ID_REGEX = /runtime_target_id:\s*-\d+|target\s*==\s*-90\d\d|\b(?:runtime_target_id|target_id|sem_tid|rtid|target)\s*(?:==|!=|:|=)\s*-?\d{7,}\b/
-Dir.glob(File.join(ROOT, 'stdlib/Hey*.hey')).sort.each do |path|
+Dir.glob(File.join(ROOT, 'stdlib/Jyt*.jyt')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
   next unless content.match?(MAGIC_TARGET_ID_REGEX)
@@ -316,7 +316,7 @@ end
 
 # Finding 52.5: Zero __hey_mir_fast_ / __hey_mir_check_ / __hey_mir_global_ inline textual IR helpers in HeyMirLlvm or HeyMirC
 INLINE_MIR_HELPER_REGEX = /__hey_mir_(?:fast|check|global)_/
-%w[stdlib/HeyMirLlvm.hey stdlib/HeyMirC.hey].each do |rel|
+%w[stdlib/JytMirLlvm.jyt stdlib/JytMirC.jyt].each do |rel|
   path = File.join(ROOT, rel)
   next unless File.file?(path)
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
@@ -384,26 +384,26 @@ scan_files.each do |path|
   end
 end
 
-# hey_run AST admission invariant
-hey_run_path = File.join(ROOT, 'tools/hey_run.hey')
+# jyt_run AST admission invariant
+hey_run_path = File.join(ROOT, 'tools/jyt_run.jyt')
 hey_run = File.read(hey_run_path, mode: 'rb').force_encoding('UTF-8')
-unless hey_run.include?("import 'stdlib:HeyProgramResolution'") &&
-       hey_run.include?('HeyFinalSyntaxNodes.hey')
-  failures << 'tools/hey_run.hey must import stdlib:HeyProgramResolution and HeyFinalSyntaxNodes'
+unless hey_run.include?("import 'stdlib:JytProgramResolution'") &&
+       hey_run.include?('JytFinalSyntaxNodes.jyt')
+  failures << 'tools/jyt_run.jyt must import stdlib:JytProgramResolution and JytFinalSyntaxNodes'
 end
-unless hey_run.include?('HeyProgramResolution.collect(') &&
-       hey_run.include?('HeyProgramResolution.collect_inline_eval(') &&
-       hey_run.include?('HeyProgramResolution.write_admitted_snapshot(')
-  failures << 'tools/hey_run.hey must admit file and -e units once through HeyProgramResolution and stage admitted snapshots'
+unless hey_run.include?('JytProgramResolution.collect(') &&
+       hey_run.include?('JytProgramResolution.collect_inline_eval(') &&
+       hey_run.include?('JytProgramResolution.write_admitted_snapshot(')
+  failures << 'tools/jyt_run.jyt must admit file and -e units once through JytProgramResolution and stage admitted snapshots'
 end
 %w[heyc_parse_spec hey_run_eval_scan_line hey_run_eval_code_head hey_run_spec_strip_comment hey_run_wrap_eval_source hey_run_spec_blocks].each do |retired_ident|
   if hey_run.include?(retired_ident)
-    failures << "tools/hey_run.hey still contains retired scanner or source-rewriting marker #{retired_ident}"
+    failures << "tools/jyt_run.jyt still contains retired scanner or source-rewriting marker #{retired_ident}"
   end
 end
 
-# Finding 52.7: Zero unreferenced private fns in stdlib/Hey*.hey or tools/hey_*.hey
-Dir.glob(File.join(ROOT, '{stdlib/Hey*.hey,tools/hey_*.hey}')).sort.each do |path|
+# Finding 52.7: Zero unreferenced private fns in stdlib/Jyt*.jyt or tools/jyt_*.jyt
+Dir.glob(File.join(ROOT, '{stdlib/Jyt*.jyt,tools/jyt_*.jyt}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -417,7 +417,7 @@ end
 # Finding 52.8: Zero non-extern surface or internal carrier type annotations in stdlib/, compiler/, or tools/
 NON_EXTERN_DECL_REGEX = /^\s*(?:private\s+|implicit\s+)?(?:fn|worker|actor)\s+[A-Za-z_]/
 NON_EXTERN_ANNOT_REGEX = /:\s*[A-Za-z_][A-Za-z0-9_]*|\)\s*->\s*[A-Za-z_][A-Za-z0-9_]*/
-Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.hey')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -430,7 +430,7 @@ Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.hey')).sort.each do |path
 end
 
 # Finding 52.9: Zero eager 3-arg ternary *_choose(cond, a, b) anti-pattern helpers in stdlib/ or tools/
-Dir.glob(File.join(ROOT, '{stdlib,tools}/**/*.hey')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,tools}/**/*.{jyt,hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -592,7 +592,7 @@ def strip_hey_comments_and_heredocs_for_gate(src)
   out
 end
 
-Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.hey')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   hey_unit_sources[rel] = src
@@ -636,12 +636,12 @@ hey_code_lines.each_value do |lines|
     l.scan(/['"]([a-z_][a-z0-9_?!-]*)['"]/) { |m| reads_global[m[0]] += 1 }
   end
 end
-(Dir.glob('{runtime,test,specs,tools}/**/*.{c,h,inc,rb,sh,hey}', base: ROOT) + ['bootstrap.c', 'Makefile']).uniq.each do |rel|
+(Dir.glob('{runtime,test,specs,tools}/**/*.{c,h,inc,rb,sh,jyt,hey}', base: ROOT) + ['bootstrap.c', 'Makefile']).uniq.each do |rel|
   next if hey_code_lines.key?(rel)
   full = File.join(ROOT, rel)
   next unless File.file?(full)
   txt = File.read(full, mode: 'rb').force_encoding('UTF-8')
-  if rel.end_with?('.hey')
+  if rel.end_with?('.jyt', '.hey')
     strip_hey_comments_and_heredocs_for_gate(txt).each do |l|
       l.scan(/(?<!\.)\.([a-z_][a-z0-9_?!]*)(?!\s*\()/) { |m| reads_global[m[0]] += 1 }
       l.scan(/['"]([a-z_][a-z0-9_?!-]*)['"]/) { |m| reads_global[m[0]] += 1 }
@@ -653,24 +653,24 @@ end
 end
 
 MANIFEST_SCHEMA_TOOLS = %w[
-  tools/hey_windows_http_plan.hey tools/hey_windows_iocp_plan.hey
-  tools/hey_windows_platform_plan.hey tools/hey_windows_process_plan.hey
-  tools/hey_windows_sdk_stage.hey tools/hey_windows_test_bundle.hey
-  tools/hey_android_sdk_stage.hey tools/hey_ios_sdk_stage.hey
-  tools/hey_target_archive.hey
-  tools/hey_abi_id.hey tools/hey_compile_request.hey
-  tools/hey_bootstrap.hey tools/hey_bootstrap_cache.hey tools/hey_bootstrap_seed.hey
-  tools/hey_module_closure.hey tools/hey_native_generate.hey
-  tools/hey_package.hey tools/hey_packager.hey tools/hey_toolchain_core.hey
-  tools/hey_challenges.hey tools/hey_run.hey tools/hey_repl.hey tools/hey_script_audit.hey
-  tools/hey_codegen_sdk.hey tools/hey_codegen_stubs.hey
+  tools/jyt_windows_http_plan.jyt tools/jyt_windows_iocp_plan.jyt
+  tools/jyt_windows_platform_plan.jyt tools/jyt_windows_process_plan.jyt
+  tools/jyt_windows_sdk_stage.jyt tools/jyt_windows_test_bundle.jyt
+  tools/jyt_android_sdk_stage.jyt tools/jyt_ios_sdk_stage.jyt
+  tools/jyt_target_archive.jyt
+  tools/jyt_abi_id.jyt tools/jyt_compile_request.jyt
+  tools/jyt_bootstrap.jyt tools/jyt_bootstrap_cache.jyt tools/jyt_bootstrap_seed.jyt
+  tools/jyt_module_closure.jyt tools/jyt_native_generate.jyt
+  tools/jyt_package.jyt tools/jyt_packager.jyt tools/jyt_toolchain_core.jyt
+  tools/jyt_challenges.jyt tools/jyt_run.jyt tools/jyt_repl.jyt tools/jyt_script_audit.jyt
+  tools/jyt_codegen_sdk.jyt tools/jyt_codegen_stubs.jyt
 ].freeze
 
 hey_code_lines.each do |rel, lines|
   next if MANIFEST_SCHEMA_TOOLS.include?(rel) || rel.start_with?('stdlib/runtime_bindings/')
-  next unless rel.start_with?('stdlib/Hey', 'compiler/', 'tools/') || %w[stdlib/Http.hey stdlib/Tar.hey].include?(rel)
+  next unless rel.start_with?('stdlib/Jyt', 'compiler/', 'tools/') || %w[stdlib/Http.jyt stdlib/Tar.jyt].include?(rel)
   lines.each_with_index do |line, idx|
-    next if rel == 'stdlib/Http.hey' && idx + 1 >= 1840 # public transport_capabilities record
+    next if rel == 'stdlib/Http.jyt' && idx + 1 >= 1840 # public transport_capabilities record
     clean = line.gsub(/'(?:\\.|[^'\\])*'(?!\s*:)/, "''").gsub(/"(?:\\.|[^"\\])*"(?!\s*:)/, '""')
     clean.scan(/(?:\{\s*|,\s*|\A\s*)([a-z_][a-z0-9_]*)\s*:(?!:)/) do |m|
       k = m[0]
@@ -680,11 +680,11 @@ hey_code_lines.each do |rel, lines|
 end
 
 # Finding 52.13: Zero closed IR string-tag comparisons, 'DUPLICATE' sentinels, or magic kind_id literals
-ir_files = hey_code_lines.keys.select { |r| r == 'stdlib/HeyIr.hey' || r.start_with?('stdlib/HeyHir', 'stdlib/HeyMir') || r == 'tools/hey_selfc_pipeline.hey' }
+ir_files = hey_code_lines.keys.select { |r| r == 'stdlib/JytIr.jyt' || r.start_with?('stdlib/JytHir', 'stdlib/JytMir') || r == 'tools/jyt_selfc_pipeline.jyt' }
 ir_files.each do |rel|
   hey_code_lines[rel].each_with_index do |line, idx|
     if line =~ /\.(kind|form|effect|piece_form)\s*(?:==|!=)\s*['"]([a-zA-Z0-9_]+)['"]/
-      next if rel == 'tools/hey_selfc_pipeline.hey' && Regexp.last_match(1) == 'kind' && Regexp.last_match(2) == 'hey'
+      next if rel == 'tools/jyt_selfc_pipeline.jyt' && Regexp.last_match(1) == 'kind' && Regexp.last_match(2) == 'hey'
       failures << "IR string-tag comparison `.#{Regexp.last_match(1)}` == '#{Regexp.last_match(2)}' in #{rel}:#{idx + 1}"
     end
     failures << "IR string sentinel 'DUPLICATE' in #{rel}:#{idx + 1}" if line =~ /==\s*['"]DUPLICATE['"]/
@@ -699,7 +699,7 @@ hey_code_lines.each do |rel, lines|
   int_maps = {}
   lines.each_with_index do |line, idx|
     if line =~ /\blet\s+([a-z_][a-z0-9_]*)\s*=\s*\{\s*\}/
-      next if rel == 'stdlib/Collections.hey' && lines[[idx - 2, 0].max..idx].join("\n").include?('fn index_by(')
+      next if rel == 'stdlib/Collections.jyt' && lines[[idx - 2, 0].max..idx].join("\n").include?('fn index_by(')
       int_maps[Regexp.last_match(1)] = idx + 1
     end
     int_maps.each_key do |mvar|
@@ -708,7 +708,7 @@ hey_code_lines.each do |rel, lines|
       end
     end
     if line =~ /\b(?:put|has\?)\s*\([^,]+,\s*[a-z_][a-z0-9_.]*\s*\+\s*['"][:|\/]['"]\s*\+/
-      next if rel == 'stdlib/ScriptAudit.hey'
+      next if rel == 'stdlib/ScriptAudit.jyt'
       failures << "composite string lookup key in #{rel}:#{idx + 1}"
     end
   end
@@ -723,7 +723,7 @@ NULLABLE_DOMAIN_FIELDS = %w[
 GATE_CONTAINER_MUT_RX = /\b(?:push|put|del|delete|Dictionary\.put|Dictionary\.delete|Set\.add|Set\.delete|Deque\.push_front|Deque\.push_back|Deque\.pop_front|Deque\.pop_back|Heap\.push|Heap\.pop|[a-z_]*push_all)\s*\(/
 
 hey_unit_blocks.each do |rel, blks|
-  next if rel == 'stdlib/Backtracking.hey'
+  next if rel == 'stdlib/Backtracking.jyt'
   lines = hey_code_lines[rel]
   blks.each do |kind, s_ln, e_ln, _head|
     next unless %w[fn worker actor program].include?(kind)
@@ -851,7 +851,7 @@ end
   txt.each_line.with_index(1) do |l, ln|
     next unless l =~ /(?:`|\b\.\/bin\/)hey\s+([a-z][a-z0-9_-]*)(?=[\s`'")]|$)/
     sub = Regexp.last_match(1)
-    next if VALID_CLI_SUBCMDS.include?(sub) || sub.end_with?('.hey') || %w[error warning lang runtime].include?(sub)
+    next if VALID_CLI_SUBCMDS.include?(sub) || sub.end_with?('.jyt', '.hey') || %w[error warning lang runtime].include?(sub)
     failures << "retired CLI subcommand citation `hey #{sub}` in #{rel}:#{ln}"
   end
 end

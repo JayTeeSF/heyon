@@ -16,4 +16,4 @@ if [ -z "$hey_bin" ]; then
   fi
 fi
 
-exec "$hey_bin" tools/check_camelcase_modules.hey "$@"
+exec "$hey_bin" tools/check_camelcase_modules.jyt "$@"

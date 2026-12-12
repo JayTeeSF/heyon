@@ -30,7 +30,7 @@ chmod +x "$TOOLCHAIN/bin/clang" "$TOOLCHAIN/bin/ld.lld"
 # The ordinary source build omits the optional package command, so build it here rather than depend on residue from a previous distribution build.
 [ -x build/hey-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
 
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$SDK" \
   --bootstrap build/hey-toolchain \

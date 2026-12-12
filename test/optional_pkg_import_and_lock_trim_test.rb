@@ -197,7 +197,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   run_out, run_err, run_st = Open3.capture3(base_env, HEY_BIN, app_src, chdir: project_dir)
   check('hey <file.hey> launcher runs versionless pkg: imports', run_st.success? && run_out == expected_line, "out=#{run_out.inspect} err=#{run_err}")
 
-  # Structured AST import_decl verification (decoded once in HeySyntaxTree)
+  # Structured AST import_decl verification (decoded once in JytSyntaxTree)
   admitted_out = File.join(tmp, 'app.admitted.json')
   hey_resolve_bin = File.join(ROOT, 'build/hey-resolve')
   _o, adm_err, adm_st = Open3.capture3(base_env, hey_resolve_bin, app_src, admitted_out, chdir: project_dir)
@@ -206,7 +206,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   unit0_forms = adm_json.dig('snapshot', 'parse_artifact', 'units', 0, 'tree', 'slots', 0).to_a
   pkg_imports = unit0_forms.select { |f| f.is_a?(Hash) && (f['kind_id'] == 4 || f['kind'] == 'import_decl') }
   check(
-    'HeySyntaxTree populates structured import_kind/package_name/package_version/import_target on import_decl',
+    'JytSyntaxTree populates structured import_kind/package_name/package_version/import_target on import_decl',
     pkg_imports.length == 3 &&
       pkg_imports[0]['slots'][10, 4] == ['pkg', 'alias_demo', '', 'main'] &&
       pkg_imports[1]['slots'][10, 4] == ['pkg', 'alias_demo', '', 'helper'] &&

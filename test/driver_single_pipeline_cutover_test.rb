@@ -105,7 +105,7 @@ begin
 
   projection_files = %w[
     compiler/generated/module_closure_manifest.json
-    stdlib/runtime_bindings/HeyPrelude.hey
+    stdlib/runtime_bindings/JytPrelude.jyt
   ]
   projection_files.each do |rel|
     text = File.read(File.join(ROOT, rel))
@@ -113,13 +113,13 @@ begin
   end
 
   manifest_text = File.read(File.join(ROOT, 'compiler/generated/module_closure_manifest.json'))
-  check('HeyMirVerify present in module_closure_manifest.json', manifest_text.include?('HeyMirVerify'))
-  check('HeyMirLlvm present in module_closure_manifest.json', manifest_text.include?('HeyMirLlvm'))
+  check('JytMirVerify present in module_closure_manifest.json', manifest_text.include?('JytMirVerify'))
+  check('JytMirLlvm present in module_closure_manifest.json', manifest_text.include?('JytMirLlvm'))
   check('HeyRuntimeCallables absent from module_closure_manifest.json', !manifest_text.include?('HeyRuntimeCallables'))
 
   [
     ['module_closure_manifest --verify', [File.join(ROOT, 'build/hey-bootstrap'), 'module-closure', '--verify']],
-    ['hey_abi_id --verify', [INTERP_BIN, 'tools/hey_abi_id.hey', '--verify']],
+    ['hey_abi_id --verify', [INTERP_BIN, 'tools/jyt_abi_id.jyt', '--verify']],
     ['gate_selfhost_seed_pipeline_no_sidecar', ['sh', 'test/gate_selfhost_seed_pipeline_no_sidecar.sh']],
     ['gate_make_no_stage0', ['sh', 'test/gate_make_no_stage0.sh']],
     ['gate_cruft_classification', [RbConfig.ruby, 'test/gate_cruft_classification.rb']],
@@ -497,7 +497,7 @@ begin
   }
 
   ver_out, ver_err, ver_st = run_cmd(sdk_hey, '--version', env: sdk_env, chdir: sdk)
-  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.hey'))[/return '([^']+)'/, 1]
+  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return '([^']+)'/, 1]
   check('post-stage3 SDK: hey --version exits 0', ver_st.exitstatus == 0 && ver_out.strip == expected_ver, "ver=#{ver_out.inspect} err=#{ver_err}")
 
   sdk_chk_out, sdk_chk_err, sdk_chk_st = run_cmd(sdk_hey, 'check', valid_src, env: sdk_env, chdir: sdk)

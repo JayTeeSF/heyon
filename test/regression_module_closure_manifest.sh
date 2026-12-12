@@ -20,7 +20,7 @@ ruby - <<'RUBY' || missing=1
 require 'json'
 manifest = JSON.parse(File.read('compiler/generated/module_closure_manifest.json'))
 bad = false
-required = %w[HeyProgramResolution HeySyntaxTree HeyNames HeyTokens HeyMirVerify HeyMirLlvm]
+required = %w[JytProgramResolution JytSyntaxTree JytNames JytTokens JytMirVerify JytMirLlvm]
 retired = %w[HeyParser HeySymbols HeySyntax HeyVerify]
 present = manifest.fetch('compiled_in').map { |row| row.fetch('module') }
 missing_required = (required - present).sort

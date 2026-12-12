@@ -1,14 +1,14 @@
 # Stage A (syntax-only) selector normalization: no module loader, resolver,
 # scheduler, or LLVM. Names used here deliberately do not exist anywhere.
 
-import 'stdlib:HeySelectorNormalize'
-import 'stdlib:HeySyntaxTree'
-import 'stdlib:HeyTokens'
+import 'stdlib:JytSelectorNormalize'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytTokens'
 import 'stdlib:Text'
-import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
 
 private fn parse_expr(text)
-  let parsed = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens(text))
+  let parsed = JytSyntaxTree.parse_expression_tokens(read_source_text_into_tokens(text))
   if len(parsed.diagnostics) != 0
     fail 'unexpected parser diagnostics for ' + text
   end
@@ -26,11 +26,11 @@ private fn node_text(node)
   if node == nil
     return 'nil'
   end
-  let kind = HeyFinalSyntaxNodes.kind(node)
+  let kind = JytFinalSyntaxNodes.kind(node)
   if kind == 'name_expr'
-    return HeyFinalSyntaxNodes.name(node)
+    return JytFinalSyntaxNodes.name(node)
   end
-  let site = HeySelectorNormalize.call_site(node)
+  let site = JytSelectorNormalize.call_site(node)
   if site != nil
     return site.form + ':' + site.qualifier + ':' + site.selector + '(' + operands_text(site.operands, 0, []) + ')'
   end
@@ -65,8 +65,8 @@ program
     expect('explicit_form', shape('f(value, arg)'), 'bare::f(value,arg)'),
     expect('sugar_form', shape('value.f(arg)'), 'unresolved_selection:value:f(value,arg)')
   ]
-  let sugar = HeySelectorNormalize.call_site(parse_expr('value.f(arg)'))
-  let explicit = HeySelectorNormalize.call_site(parse_expr('f(value, arg)'))
+  let sugar = JytSelectorNormalize.call_site(parse_expr('value.f(arg)'))
+  let explicit = JytSelectorNormalize.call_site(parse_expr('f(value, arg)'))
   let paired = [
     expect('paired_selector', sugar.selector, explicit.selector),
     expect('paired_operand_count', '' + len(sugar.operands), '' + len(explicit.operands)),

@@ -75,10 +75,10 @@ native=out+'/canonical.native';run.call('canonical-build',[hey,'build',source,'-
 # A compiler-data program: exercise an actual compiler module and the program-argv boundary on the product build
 # and on the interpreter (formerly a private seed build).
 instrument=out+'/literal-instrument.hey';File.write(instrument,<<~'HEY')
- import 'stdlib:HeyLiteralData'
+ import 'stdlib:JytLiteralData'
  import 'stdlib:Cli'
  program
-   let decoded = HeyLiteralData.double_body_bytes('a\u0000b')
+   let decoded = JytLiteralData.double_body_bytes('a\u0000b')
    if !decoded.ok or decoded.byte_count != 3 or decoded.data[1] != 0
      fail 'literal instrument observed wrong decoded bytes'
    end

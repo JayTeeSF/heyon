@@ -5,7 +5,7 @@
 # Observable contract, through the public phase driver and the native products:
 #   1. A program that concatenates Strings compiles through verified MIR -> LLVM and verified MIR -> C
 #      and prints the same output under HEY_RC_ASSERT=1 on both routes.
-#   2. HeyMirVerify refuses, before either backend emits code, a concat or append operation whose physical
+#   2. JytMirVerify refuses, before either backend emits code, a concat or append operation whose physical
 #      contract is missing its descriptor, names an unknown or different descriptor, or disagrees with the
 #      descriptor's ABI, effects, ownership or symbol. emit-llvm and emit-c refuse the same input. A wrong
 #      descriptor carries a verify_runtime_descriptor_* code; a missing one is refused because the family's
@@ -162,7 +162,7 @@ if ok
 end
 
 # --- 4. non-backend MIR phases match no C symbol or magic number for String concat/append --------
-consumers = %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
+consumers = %w[JytMirPhysical JytMirFacts JytMirOwnership JytMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
 consumers.each do |path|
   text = File.read(path)
   hits = text.scan(/'hey_llvm_string_concat'|'hey_llvm_string_append_owned'|\b#{CONCAT_ID}\b|\b#{APPEND_ID}\b/)

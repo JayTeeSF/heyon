@@ -152,7 +152,7 @@ require_text '@rpath/libssl.3.dylib' "$tmp/native-ssl.otool" native-ssl-install-
 require_text '@rpath/libcrypto.3.dylib' "$tmp/native-crypto.otool" native-crypto-install-id
 
 stage=stage-sdk
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$sdk" \
   --bootstrap build/hey-toolchain \
@@ -216,7 +216,7 @@ require_text "$relocated/lib/hey/native" "$tmp/app.otool" app-sdk-rpath
 require_text '@loader_path/../lib/hey/native' "$tmp/app.otool" app-relocatable-rpath
 
 stage=stage-run-bundle
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind run \
   --dest "$run_bundle" \
   --app "$tmp/app/hello" \

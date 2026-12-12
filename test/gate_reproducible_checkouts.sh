@@ -38,8 +38,8 @@ WRAP
   chmod +x "$copy.graph"
   (cd "$copy" && env HEY_BUILD_CACHE_GRAPH_TOOL="$copy.graph" HEY_BUILD_CACHE="$copy.cache" \
     "$B/hey-bootstrap" cache key --name hey-resolve --output build/hey-resolve \
-      --source tools/hey_resolve_program.hey --producer build/hey -- \
-      env HEY_ROOT="$copy" HEY_STDLIB_PATH="$copy/stdlib" bin/hey build --keep-ir tools/hey_resolve_program.hey -o build/hey-resolve)
+      --source tools/jyt_resolve_program.jyt --producer build/hey -- \
+      env HEY_ROOT="$copy" HEY_STDLIB_PATH="$copy/stdlib" bin/hey build --keep-ir tools/jyt_resolve_program.jyt -o build/hey-resolve)
 }
 k1="$(key_in "$1")" || fail "no cache key in $1"
 k2="$(key_in "$2")" || fail "no cache key in $2"

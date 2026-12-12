@@ -77,7 +77,7 @@ HEY
 grep -F 'PASS: stdout and stderr are drained concurrently' "$OUT/dual_pipe.out" >/dev/null
 test ! -s "$OUT/dual_pipe.err"
 
-./bin/hey tools/check_spec_observability.hey >"$OUT/source_audit.out"
+./bin/hey tools/check_spec_observability.jyt >"$OUT/source_audit.out"
 grep -F 'spec source observability audit ok' "$OUT/source_audit.out" >/dev/null
 
 printf 'spec observability regression ok\n'

@@ -4,8 +4,8 @@
 #   1. Finding 10: emit-hir refuses explicit-provider extern drift (no silent 'BuiltIns' substitution);
 #      plan-mir refuses OP_RUNTIME_CALL missing numeric ID and lowers contradictory {runtime_target_id, name}
 #      by numeric ID rather than name; verify-mir refuses semantic runtime_target_id vs physical disagreement.
-#   2. Finding 11: plan-mir facts ignore forged name: 'to_s' on non-stringify OP_RUNTIME_CALL; HeyMirFacts and
-#      HeyMirOwnership have zero `name ==` checks; HeyMirLlvm has zero `llvm_is_pure_read_symbol?` and zero
+#   2. Finding 11: plan-mir facts ignore forged name: 'to_s' on non-stringify OP_RUNTIME_CALL; JytMirFacts and
+#      JytMirOwnership have zero `name ==` checks; JytMirLlvm has zero `llvm_is_pure_read_symbol?` and zero
 #      `starts_with?(..., 'hey_llvm_eval')` heuristics, deriving pure_read and allocation observability from
 #      verified descriptor/contract effects.
 #   3. Finding 31: Win64 (`windows-x64`) LLVM emission adapts `hey_llvm_slice_value` C `long` parameters to `i32`
@@ -149,7 +149,7 @@ if ok_con
   t.check(has_type_rt, "Finding 10: OP_VALUE_TYPE with name='to_s' selects closed val_type_str, never to_s")
 end
 
-# --- 2. Finding 11: forged name: 'to_s' never triggers identity-stringify in HeyMirFacts ----------
+# --- 2. Finding 11: forged name: 'to_s' never triggers identity-stringify in JytMirFacts ----------
 base_phys = JSON.parse(File.read(File.join(t.out, 'slice_c.phys.json')))
 t.check(base_phys.key?('facts') && ok_con, 'Finding 11: plan-mir emits facts on baseline and name-forged MIR')
 if ok_con
@@ -159,14 +159,14 @@ if ok_con
           "Finding 11: forged name='to_s' on type(s) does not mark String param escaping/consumed (got #{probe_fn_facts && probe_fn_facts['borrow_only_parameters'].inspect})")
 end
 
-facts_src = File.read(File.join(H::ROOT, 'stdlib', 'HeyMirFacts.hey'))
-own_src = File.read(File.join(H::ROOT, 'stdlib', 'HeyMirOwnership.hey'))
-llvm_src = File.read(File.join(H::ROOT, 'stdlib', 'HeyMirLlvm.hey'))
-c_src = File.read(File.join(H::ROOT, 'stdlib', 'HeyMirC.hey'))
-t.check(!facts_src.match?(/\bname\s*==\s*'/), 'Finding 11: HeyMirFacts.hey has zero `name ==` string checks')
-t.check(!own_src.match?(/\bname\s*==\s*'/), 'Finding 11: HeyMirOwnership.hey has zero `name ==` string checks')
+facts_src = File.read(File.join(H::ROOT, 'stdlib', 'JytMirFacts.hey'))
+own_src = File.read(File.join(H::ROOT, 'stdlib', 'JytMirOwnership.hey'))
+llvm_src = File.read(File.join(H::ROOT, 'stdlib', 'JytMirLlvm.hey'))
+c_src = File.read(File.join(H::ROOT, 'stdlib', 'JytMirC.hey'))
+t.check(!facts_src.match?(/\bname\s*==\s*'/), 'Finding 11: JytMirFacts.hey has zero `name ==` string checks')
+t.check(!own_src.match?(/\bname\s*==\s*'/), 'Finding 11: JytMirOwnership.hey has zero `name ==` string checks')
 t.check(!llvm_src.include?('llvm_is_pure_read_symbol?') && !llvm_src.include?("'hey_llvm_eval'"),
-        'Finding 11: HeyMirLlvm.hey retires llvm_is_pure_read_symbol? and hey_llvm_eval prefix check')
+        'Finding 11: JytMirLlvm.hey retires llvm_is_pure_read_symbol? and hey_llvm_eval prefix check')
 
 # --- 3. Finding 31: Win64 c_long on hey_llvm_slice_value + retired ABI/void symbol tables ---------
 verified_path = File.join(t.out, 'slice_c.verified.json')
@@ -188,9 +188,9 @@ if ok_win
             eq_decl.fn_attr?('memory', memory_mode: 'read'),
           'Finding 11: descriptor pure_read effect emits readonly/memory(read) attributes on hey_llvm_string_equal')
 end
-t.check(!llvm_src.include?('llvm_c_long_spec'), 'Finding 31: HeyMirLlvm.hey retires llvm_c_long_spec symbol table')
-t.check(!llvm_src.include?("runtime == 'hey_llvm_says_bool'"), 'Finding 31: HeyMirLlvm.hey retires void runtime symbol table')
-t.check(!c_src.include?("runtime == 'hey_llvm_says_bool'"), 'Finding 31: HeyMirC.hey retires void runtime symbol table')
+t.check(!llvm_src.include?('llvm_c_long_spec'), 'Finding 31: JytMirLlvm.hey retires llvm_c_long_spec symbol table')
+t.check(!llvm_src.include?("runtime == 'hey_llvm_says_bool'"), 'Finding 31: JytMirLlvm.hey retires void runtime symbol table')
+t.check(!c_src.include?("runtime == 'hey_llvm_says_bool'"), 'Finding 31: JytMirC.hey retires void runtime symbol table')
 
 # --- 4. Closed physical MIR opcodes & verifier negative controls ----------------------------------
 expected_opcodes = %w[

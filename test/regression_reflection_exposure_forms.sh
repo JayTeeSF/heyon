@@ -17,7 +17,7 @@ ruby -rjson -e '
   abort "List.map exposure missing" unless map
   abort "List.map symbol drifted" unless map.fetch("symbol") == "List.map"
   abort "List.map forms drifted" unless map.fetch("forms") == ["qualified", "dotted"]
-  abort "List.map location missing" unless map.dig("source_location", "path") == "stdlib/List.hey" && map.dig("source_location", "line").to_i > 0
+  abort "List.map location missing" unless map.dig("source_location", "path") == "stdlib/List.jyt" && map.dig("source_location", "line").to_i > 0
   abort "private List helper leaked" if list.fetch("exposures").any? { |entry| entry.fetch("name").start_with?("list_") }
 ' "$out"
 printf '%s\n' 'PASS: Reflection.module publishes authoritative stdlib exposure names, forms, symbols, and locations'

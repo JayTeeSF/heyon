@@ -24,14 +24,14 @@ trap 'rm -rf "$WORK_DIR"' EXIT INT HUP TERM
 
 # 1. Default-outer authority lives in the canonical module exposure projection. The
 # resolver may not carry a second spelling table that can drift from it.
-if grep -R -F 'candidate_names_outer_exposure' compiler/generated/final_syntax stdlib/HeyNames.hey >/dev/null 2>&1; then
+if grep -R -F 'candidate_names_outer_exposure' compiler/generated/final_syntax stdlib/JytNames.jyt >/dev/null 2>&1; then
   printf '%s\n' 'candidate resolver retained a duplicate default-outer exposure authority' >&2
   exit 1
 fi
 
 # 2. Sources parse.
-"$FRONTEND" check compiler/generated/final_syntax/HeyFinalSyntaxNames.hey
-"$FRONTEND" check stdlib/HeyNames.hey
+"$FRONTEND" check compiler/generated/final_syntax/JytFinalSyntaxNames.jyt
+"$FRONTEND" check stdlib/JytNames.jyt
 
 # 3. Isolation: the resolver consumes already-built nodes only, and may not reach back to the active parser.
 for needle in \
@@ -41,20 +41,20 @@ for needle in \
   'make_synthetic_source_text_file' \
   'final_syntax_node:'
 do
-  if grep -F "$needle" stdlib/HeyNames.hey >/dev/null; then
+  if grep -F "$needle" stdlib/JytNames.jyt >/dev/null; then
     printf '%s\n' "candidate resolver crossed its isolation boundary: $needle" >&2
     exit 1
   fi
 done
 
 # 4. Representation: fail closed if a node worklist re-enters immutable accumulator state.
-if grep -E 'queue:|\[\.\.\..*\.queue' stdlib/HeyNames.hey >/dev/null; then
+if grep -E 'queue:|\[\.\.\..*\.queue' stdlib/JytNames.jyt >/dev/null; then
   printf '%s\n' 'candidate resolver reintroduced a node worklist in accumulator state' >&2
   exit 1
 fi
 # 5. Public fact transport has no mixed-stride decoder.
 if grep -E 'fact_stride|fact_index \* 10|cursor \+ 12' \
-  stdlib/HeyNames.hey compiler/generated/final_syntax/HeyFinalSyntaxNames.hey >/dev/null
+  stdlib/JytNames.jyt compiler/generated/final_syntax/JytFinalSyntaxNames.jyt >/dev/null
 then
   printf '%s\n' 'resolver retained a mixed-stride public fact path' >&2
   exit 1

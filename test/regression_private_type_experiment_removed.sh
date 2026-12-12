@@ -22,7 +22,7 @@ done
 
 # The product launchers refuse the retired option (it was a heyc option; stage 0 deleted).
 for launcher in ./bin/hey ./bin/hey; do
-  if "$launcher" --types stdlib/Text.hey >"$OUT/stdout" 2>"$OUT/stderr"; then
+  if "$launcher" --types stdlib/Text.jyt >"$OUT/stdout" 2>"$OUT/stderr"; then
     echo "retired --types option unexpectedly succeeded through $launcher" >&2
     exit 1
   fi

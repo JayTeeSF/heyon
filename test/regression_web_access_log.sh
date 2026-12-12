@@ -397,9 +397,9 @@ pass g14/disabled "HEY_WEB_ACCESS_LOG=0 emits nothing, on a server that demonstr
 
 # Structural, not a timing measurement: the env flag must be evaluated BEFORE the middleware scan in the single pure-Hey dispatcher, and a disabled log must skip parsing HEY_WEB_LOG_HEADERS.
 step "assert-disabled-path-shape"
-grep -q "let log_on = web_access_log_env_enabled() and web_has_middleware(mws, 'log_requests')" stdlib/Web.hey \
-  || fail "stdlib/Web.hey no longer short-circuits the middleware scan behind the env flag"
-grep -A2 'if log_on' stdlib/Web.hey | grep -q 'web_alog_config()' \
+grep -q "let log_on = web_access_log_env_enabled() and web_has_middleware(mws, 'log_requests')" stdlib/Web.jyt \
+  || fail "stdlib/Web.jyt no longer short-circuits the middleware scan behind the env flag"
+grep -A2 'if log_on' stdlib/Web.jyt | grep -q 'web_alog_config()' \
   || fail "a disabled access log no longer skips parsing HEY_WEB_LOG_HEADERS"
 pass g14/disabled-cost-shape "pure-Hey dispatcher short-circuits on the env flag before scanning middlewares; a disabled log parses no header list"
 

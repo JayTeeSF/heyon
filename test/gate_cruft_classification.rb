@@ -29,14 +29,14 @@ Dir.mktmpdir('hey-cruft-classification-', tmpdir) do |work|
   Dir.children(File.join(root, 'stdlib')).each do |entry|
     from = File.join(root, 'stdlib', entry)
     to = File.join(work, 'stdlib', entry)
-    if entry == 'HeyHir.hey'
+    if entry == 'JytHir.hey'
       FileUtils.cp(from, to)
     else
       File.symlink(from, to)
     end
   end
-  pipeline = File.join(work, 'tools/hey_selfc_pipeline.hey')
-  other = File.join(work, 'stdlib/HeyHir.hey')
+  pipeline = File.join(work, 'tools/jyt_selfc_pipeline.jyt')
+  other = File.join(work, 'stdlib/JytHir.jyt')
   baseline = File.read(pipeline)
   driver = File.read(other)
   count = lambda do

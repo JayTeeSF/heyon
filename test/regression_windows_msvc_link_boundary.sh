@@ -3,7 +3,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-verifier=tools/windows/hey-windows-native-verify.ps1
+verifier=tools/windows/jyt-windows-native-verify.ps1
 
 grep -F '@("/Fe:$Output", "/link") + $linkLibraries' "$verifier" >/dev/null
 for library in kernel32 ws2_32; do

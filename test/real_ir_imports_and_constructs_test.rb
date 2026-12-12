@@ -5,7 +5,7 @@
 #    Array/Record spreads, property_read, interpolation, short-circuit, write, fail, defaults,
 #    split-namespace prelude calls, parameter/for mutability, toolchain annotations, function_ref)
 # 3. Contender B Layer 1 call-instance semantic typing (#TypeTuple, cap <= 8, depth <= 4, escaped soundness)
-# 4. Self-host compiler source closure (tools/hey_selfc_pipeline.hey -> resolve-source -> emit-hir -> lower-mir -> plan-mir)
+# 4. Self-host compiler source closure (tools/jyt_selfc_pipeline.jyt -> resolve-source -> emit-hir -> lower-mir -> plan-mir)
 
 WT = File.expand_path('..', __dir__)
 ENV['XDG_CACHE_HOME'] ||= "#{WT}/build/cache"
@@ -531,10 +531,10 @@ receipt[:specialization_cases] << {
 puts 'specialization/layer1: PASS'
 
 # =============================================================================
-# PART 4: Self-Host Compiler Closure (tools/hey_selfc_pipeline.hey)
+# PART 4: Self-Host Compiler Closure (tools/jyt_selfc_pipeline.jyt)
 # =============================================================================
 selfhost_dir = "#{OUT}/selfhost-closure"
-selfhost_src = "#{WT}/tools/hey_selfc_pipeline.hey"
+selfhost_src = "#{WT}/tools/jyt_selfc_pipeline.jyt"
 selfhost_res = compile_full(selfhost_src, selfhost_dir)
 need(selfhost_res[:stages].length == 4 && selfhost_res[:stages].all? { |s| s[:ok] },
      "self-host closure failed: #{selfhost_res[:stages].map { |s| [s[:phase], s[:exit], s[:stderr]] }.inspect}")

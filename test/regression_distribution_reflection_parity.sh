@@ -10,7 +10,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 [ -x build/hey-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
-./bin/hey tools/hey_dist_stage.hey \
+./bin/hey tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$SDK" \
   --bootstrap build/hey-toolchain \

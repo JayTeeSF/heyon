@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The product toolchain's runtime object cache (tools/hey_toolchain_core.hey tc_runtime_object) is keyed on the
+# The product toolchain's runtime object cache (tools/jyt_toolchain_core.jyt tc_runtime_object) is keyed on the
 # CONTENT of the runtime sources and every header they include, never on mtimes. A copy of build/hey-toolchain in
 # $WORK compiles the runtime from $WORK/runtime (tc_runtime_dir: the runtime beside the executable) and links the
 # product's LLVM IR for hello.hey; formerly bin/heyc stage0-build did the compile (stage 0 deleted).

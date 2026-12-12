@@ -105,10 +105,10 @@ for lock in $(find "$CACHE" -maxdepth 1 -type f -name '*.lock'); do
   "$OUT/lock_free_probe" "$lock" || { echo "runtime object lock still held after the builders exited: $lock" >&2; exit 1; }
 done
 # Concurrent interpreter launchers rebuilding a stale build/hey must all run it: no worker may observe a missing or partially written interpreter.
-cp -p tools/hey_repl.hey "$OUT/hey_repl.hey.timestamp"
-restore_timestamp() { touch -r "$OUT/hey_repl.hey.timestamp" tools/hey_repl.hey 2>/dev/null || true; }
+cp -p tools/jyt_repl.jyt "$OUT/hey_repl.hey.timestamp"
+restore_timestamp() { touch -r "$OUT/hey_repl.hey.timestamp" tools/jyt_repl.jyt 2>/dev/null || true; }
 trap restore_timestamp EXIT HUP INT TERM
-touch tools/hey_repl.hey
+touch tools/jyt_repl.jyt
 : >"$OUT/bootstrap-pids"
 worker=1
 while [ "$worker" -le 4 ]; do

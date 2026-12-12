@@ -1,0 +1,2351 @@
+# hey-module-abi: compiled-in
+# Lowers 'job_decl' forms alongside functions, workers, and actors.
+# hey-module-abi-reason: single-pass AST-to-HIR stage with dense integer unit/target indexing
+
+import 'JytHirGraph.jyt'
+import 'JytIr.jyt'
+import 'Result.jyt'
+import 'Text.jyt'
+import 'JytResolutionAttachment.jyt'
+import 'JytHirStatements.jyt'
+import 'JytHirExpressions.jyt'
+import 'JytHirInference.jyt'
+import 'JytHirTypes.jyt'
+import 'JytHirModules.jyt'
+import 'JytWorkerConstructors.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNames.jyt'
+
+private fn hctx_empty(count, fill)
+  let out = []
+  for _i in 0..<count
+    set out = push(out, fill)
+  end
+  return out
+end
+
+private fn hctx_take(items, count)
+  let out = []
+  for i in 0..<count
+    set out = push(out, items[i])
+  end
+  return out
+end
+
+private fn hctx_put_2d(grid, u, id, val)
+  let out = grid
+  while len(out) <= u
+    set out = push(out, [])
+  end
+  let row = out[u]
+  set out = put(out, u, [])
+  while len(row) <= id
+    set row = push(row, nil)
+  end
+  return put(out, u, put(row, id, val))
+end
+
+private fn hctx_push_at(arr, idx, val)
+  let sub = arr[idx]
+  let a1 = put(arr, idx, [])
+  return put(a1, idx, push(sub, val))
+end
+
+private fn hctx_put_field(rec, key, idx, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, put(arr, idx, val))
+end
+
+private fn hctx_push_field(rec, key, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, push(arr, val))
+end
+
+private fn hctx_get_2d(grid, u, id)
+  if grid != nil and u >= 0 and u < len(grid)
+    let row = grid[u]
+    if id >= 0 and id < len(row)
+      return row[id]
+    end
+  end
+  return nil
+end
+
+private fn hctx_prepend_one(head, tail)
+  let out = [head]
+  for item in tail
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn hctx_origin(node)
+  return {kind_id: JytHirGraph.NK_NODE_REF(), unit_id: JytFinalSyntaxNodes.unit_id(node), node_id: JytFinalSyntaxNodes.node_id(node)}
+end
+
+private fn hctx_children(node, owner, containing, branch, loop_scope, rest)
+  let kid = JytFinalSyntaxNodes.kind_id(node)
+  let children = JytFinalSyntaxNodes.children(node)
+  let binder = JytFinalSyntaxNodes.binder(node)
+  let body = []
+  let then_body = []
+  let else_body = []
+  if kid == JytFinalSyntaxNodes.NK_WHILE_STMT() or kid == JytFinalSyntaxNodes.NK_UNTIL_STMT() or kid == JytFinalSyntaxNodes.NK_FOR_STMT()
+    set body = JytFinalSyntaxNodes.body(node)
+  elsif kid == JytFinalSyntaxNodes.NK_IF_STMT()
+    set then_body = JytFinalSyntaxNodes.then_body(node)
+    set else_body = JytFinalSyntaxNodes.else_body(node)
+  end
+  let body_cursor = len(body) - 1
+  let then_cursor = len(then_body) - 1
+  let else_cursor = len(else_body) - 1
+  let parent_id = JytFinalSyntaxNodes.node_id(node)
+  let cursor = len(children)
+  let pending = rest
+  while cursor > 0
+    set cursor = cursor - 1
+    let child = children[cursor]
+    let child_owner = owner
+    let is_binder = binder != nil and JytFinalSyntaxNodes.node_id(child) == JytFinalSyntaxNodes.node_id(binder)
+    if (kid == JytFinalSyntaxNodes.NK_FUNCTION_DECL() or kid == JytFinalSyntaxNodes.NK_WORKER_DECL() or kid == JytFinalSyntaxNodes.NK_ACTOR_DECL()) and is_binder
+      set child_owner = containing
+    elsif kid == JytFinalSyntaxNodes.NK_FOR_STMT() and is_binder
+      set child_owner = loop_scope
+    end
+    if body_cursor >= 0 and JytFinalSyntaxNodes.node_id(child) == JytFinalSyntaxNodes.node_id(body[body_cursor])
+      set child_owner = loop_scope
+      set body_cursor = body_cursor - 1
+    end
+    if then_cursor >= 0 and JytFinalSyntaxNodes.node_id(child) == JytFinalSyntaxNodes.node_id(then_body[then_cursor])
+      set child_owner = branch.then_scope
+      set then_cursor = then_cursor - 1
+    end
+    if else_cursor >= 0 and JytFinalSyntaxNodes.node_id(child) == JytFinalSyntaxNodes.node_id(else_body[else_cursor])
+      set child_owner = branch.else_scope
+      set else_cursor = else_cursor - 1
+    end
+    set pending = {node: child, owner: child_owner, parent_kind: kid, parent_id: parent_id, binder: is_binder, rest: pending}
+  end
+  return pending
+end
+
+private fn hctx_index_scopes(scopes, count)
+  let branch_scopes = hctx_empty(count, nil)
+  let occurrence_blocks = hctx_empty(count, nil)
+  let scope_functions = hctx_empty(len(scopes), nil)
+  let scope_by_origin = hctx_empty(count, [])
+  for scope in scopes
+    let identity = scope.id
+    let index = identity.scope_id
+    let origin = scope.origin
+    let nid = origin.node_id
+    set scope_by_origin = hctx_push_at(scope_by_origin, nid, scope)
+    let fn_sc = nil
+    if scope.parent != nil
+      set fn_sc = scope_functions[scope.parent.scope_id]
+    end
+    let kind = scope.kind
+    if kind == JytFinalSyntaxNames.SCOPE_FUNCTION() or kind == JytFinalSyntaxNames.SCOPE_PROGRAM() or kind == JytFinalSyntaxNames.SCOPE_WORKER() or kind == JytFinalSyntaxNames.SCOPE_ACTOR()
+      set fn_sc = identity
+    end
+    set scope_functions = put(scope_functions, index, fn_sc)
+    if kind == JytFinalSyntaxNames.SCOPE_IF()
+      let branch = branch_scopes[nid]
+      if branch == nil
+        set branch = {origin: origin, parent: scope.parent, then_scope: identity, else_scope: nil}
+      else
+        set branch = {...branch, else_scope: identity}
+      end
+      set branch_scopes = put(branch_scopes, nid, branch)
+    elsif kind == JytFinalSyntaxNames.SCOPE_WHILE() or kind == JytFinalSyntaxNames.SCOPE_UNTIL() or kind == JytFinalSyntaxNames.SCOPE_FOR()
+      set occurrence_blocks = put(occurrence_blocks, nid, index)
+    end
+  end
+  return {branch_scopes: branch_scopes, occurrence_blocks: occurrence_blocks, scope_functions: scope_functions, scope_by_origin: scope_by_origin}
+end
+
+private fn hctx_scope_at(scope_by_origin, node_id, kind_id)
+  let selected = nil
+  for sc in scope_by_origin[node_id]
+    if sc.kind == kind_id
+      if selected != nil
+        return Result.error_with('hir_context_scope', 'a structural scope occurrence has duplicate numeric authority')
+      end
+      set selected = sc
+    end
+  end
+  if selected == nil
+    return Result.error_with('hir_context_scope', 'a structural scope occurrence has no verified numeric authority')
+  end
+  return Result.ok(selected)
+end
+
+private fn hctx_decl_scope_kind(kid)
+  if kid == JytFinalSyntaxNodes.NK_MODULE_DECL()
+    return JytFinalSyntaxNames.SCOPE_MODULE()
+  elsif kid == JytFinalSyntaxNodes.NK_PROGRAM_DECL()
+    return JytFinalSyntaxNames.SCOPE_PROGRAM()
+  elsif kid == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+    return JytFinalSyntaxNames.SCOPE_FUNCTION()
+  elsif kid == JytFinalSyntaxNodes.NK_WORKER_DECL()
+    return JytFinalSyntaxNames.SCOPE_WORKER()
+  elsif kid == JytFinalSyntaxNodes.NK_ACTOR_DECL()
+    return JytFinalSyntaxNames.SCOPE_ACTOR()
+  end
+  return 0
+end
+
+private fn hctx_enter_decl_scope(node, kid, index, frame_owner, scope_by_origin, state)
+  let sk_id = hctx_decl_scope_kind(kid)
+  if sk_id == 0
+    return Result.ok({child_owner: frame_owner, state: state})
+  end
+  let sc = hctx_scope_at(scope_by_origin, index, sk_id)
+  if !sc.ok
+    return sc
+  end
+  if sc.value.parent != frame_owner
+    return Result.error_with('hir_context_scope', 'scope authority contradicts its structural parent')
+  end
+  let child_owner = sc.value.id
+  let cur = state
+  if kid == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+    set cur = hctx_put_field(cur, 'function_scopes', index, child_owner)
+  elsif kid == JytFinalSyntaxNodes.NK_PROGRAM_DECL()
+    set cur = hctx_push_field(hctx_put_field(cur, 'program_scopes', index, child_owner), 'program_origins', hctx_origin(node))
+  elsif kid == JytFinalSyntaxNodes.NK_WORKER_DECL()
+    set cur = hctx_push_field(hctx_put_field(cur, 'worker_scopes', index, child_owner), 'worker_origins', hctx_origin(node))
+  elsif kid == JytFinalSyntaxNodes.NK_ACTOR_DECL()
+    set cur = hctx_push_field(hctx_put_field(cur, 'actor_scopes', index, child_owner), 'actor_origins', hctx_origin(node))
+  end
+  return Result.ok({child_owner: child_owner, state: cur})
+end
+
+private fn hctx_step_tree_decl(node, kid, index, cursor, count, frame, scope_by_origin, st_in)
+  if cursor >= count or index != cursor
+    return Result.error_with('hir_context_tree', 'context projection requires the exact attached preorder forest')
+  end
+  if kid == JytFinalSyntaxNodes.NK_ERROR_EXPR()
+    return Result.error_with('hir_context_unsupported_scope', 'syntax error expression cannot be lowered to HIR')
+  end
+  let st = st_in
+  if (kid == JytFinalSyntaxNodes.NK_JOB_DECL() or kid == JytFinalSyntaxNodes.NK_LET_STMT()) and (frame.parent_kind == JytFinalSyntaxNodes.NK_SYNTAX_TREE() or (kid == JytFinalSyntaxNodes.NK_LET_STMT() and frame.parent_kind == JytFinalSyntaxNodes.NK_MODULE_DECL()))
+    if kid == JytFinalSyntaxNodes.NK_JOB_DECL() and len(st.program_origins) > 0
+      return Result.error_with('hir_job_order', 'job declaration must appear before program')
+    end
+    set st = hctx_push_field(st, 'top_jobs', node)
+  end
+  return hctx_enter_decl_scope(node, kid, index, frame.owner, scope_by_origin, st)
+end
+
+private fn hctx_unit_tree(tree, unit, scopes)
+  let count = unit.occurrence_count
+  let sidx = hctx_index_scopes(scopes, count)
+  let root = hctx_scope_at(sidx.scope_by_origin, JytFinalSyntaxNodes.node_id(tree), JytFinalSyntaxNames.SCOPE_ROOT())
+  if !root.ok
+    return root
+  end
+  let nodes = hctx_empty(count, nil)
+  let owners = hctx_empty(count, nil)
+  let parents = hctx_empty(count, 0)
+  let parent_ids = hctx_empty(count, -1)
+  let binders = hctx_empty(count, false)
+  let st = {function_scopes: hctx_empty(count, nil), program_scopes: hctx_empty(count, nil), worker_scopes: hctx_empty(count, nil), actor_scopes: hctx_empty(count, nil), program_origins: [], worker_origins: [], actor_origins: [], top_jobs: []}
+  let pending = {node: tree, owner: root.value.id, parent_kind: 0, parent_id: -1, binder: false, rest: nil}
+  let cursor = 0
+  while pending != nil
+    let frame = pending
+    set pending = frame.rest
+    let node = frame.node
+    let kid = JytFinalSyntaxNodes.kind_id(node)
+    let index = JytFinalSyntaxNodes.node_id(node)
+    let entered = hctx_step_tree_decl(node, kid, index, cursor, count, frame, sidx.scope_by_origin, st)
+    if !entered.ok
+      return entered
+    end
+    set st = entered.value.state
+    set nodes = put(nodes, index, node)
+    set owners = put(owners, index, frame.owner)
+    set parents = put(parents, index, frame.parent_kind)
+    set parent_ids = put(parent_ids, index, frame.parent_id)
+    set binders = put(binders, index, frame.binder)
+    let loop_scope = nil
+    if sidx.occurrence_blocks[index] != nil
+      set loop_scope = {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: unit.unit_id, scope_id: sidx.occurrence_blocks[index]}
+    end
+    set pending = hctx_children(node, entered.value.child_owner, frame.owner, sidx.branch_scopes[index], loop_scope, pending)
+    set cursor = cursor + 1
+  end
+  if cursor != count
+    return Result.error_with('hir_context_tree', 'context projection requires every attached occurrence')
+  end
+  return Result.ok({...st, nodes: nodes, owners: owners, parents: parents, parent_ids: parent_ids, binders: binders, branch_scopes: sidx.branch_scopes, occurrence_blocks: sidx.occurrence_blocks, scope_functions: sidx.scope_functions})
+end
+
+private fn hctx_carrier_spec(kind, sem_fallback)
+  let pairs = [
+    ['i64', JytIr.REP_I64(), JytHirTypes.TY_INT(), false, true],
+    ['int64', JytIr.REP_I64(), JytHirTypes.TY_INT(), false, false],
+    ['long', JytIr.REP_I64(), JytHirTypes.TY_INT(), false, true],
+    ['f64', JytIr.REP_F64(), JytHirTypes.TY_FLOAT(), false, false],
+    ['bool', JytIr.REP_BOOL(), JytHirTypes.TY_BOOL(), false, true],
+    ['nil', JytIr.REP_NIL(), JytHirTypes.TY_NIL(), false, false],
+    ['void', JytIr.REP_VOID(), JytHirTypes.TY_VOID(), false, false],
+    ['str', JytIr.REP_STRING16(), JytHirTypes.TY_STRING(), true, false],
+    ['cstr', JytIr.REP_STRING16(), JytHirTypes.TY_STRING(), true, false],
+    ['heystr', JytIr.REP_STRING16(), JytHirTypes.TY_STRING(), false, false],
+    ['mi', JytIr.REP_MANAGED_INT(), JytHirTypes.TY_INT(), false, false],
+    ['bytes', JytIr.REP_BYTES(), JytHirTypes.TY_BYTES(), false, false],
+    ['arr', JytIr.REP_ARRAY(), JytHirTypes.TY_ARRAY(), false, false],
+    ['obj', JytIr.REP_OBJECT(), JytHirTypes.TY_OBJECT(), false, false],
+    ['range', JytIr.REP_RANGE(), JytHirTypes.TY_RANGE(), false, false],
+    ['callable', JytIr.REP_CALLABLE(), JytHirTypes.TY_CALLABLE(), false, false],
+    ['actor', JytIr.REP_ACTOR(), JytHirTypes.TY_ACTOR(), false, false]
+  ]
+  for p in pairs
+    if kind == p[0]
+      return {rep: p[1], tp: p[2], sds: p[3], c_long: p[4]}
+    end
+  end
+  if sem_fallback == JytHirTypes.TY_BYTES()
+    return {rep: JytIr.REP_BYTES(), tp: JytHirTypes.TY_BYTES(), sds: false, c_long: false}
+  elsif JytHirTypes.array_type?(sem_fallback)
+    return {rep: JytIr.REP_ARRAY(), tp: sem_fallback, sds: false, c_long: false}
+  elsif sem_fallback == JytHirTypes.TY_OBJECT()
+    return {rep: JytIr.REP_OBJECT(), tp: JytHirTypes.TY_OBJECT(), sds: false, c_long: false}
+  elsif sem_fallback == JytHirTypes.TY_CALLABLE()
+    return {rep: JytIr.REP_CALLABLE(), tp: JytHirTypes.TY_CALLABLE(), sds: false, c_long: false}
+  elsif sem_fallback == JytHirTypes.TY_ACTOR()
+    return {rep: JytIr.REP_ACTOR(), tp: JytHirTypes.TY_ACTOR(), sds: false, c_long: false}
+  end
+  return {rep: JytIr.REP_DYNAMIC(), tp: JytHirTypes.TY_VALUE(), sds: false, c_long: false}
+end
+
+private fn hctx_extern_type_from_name(name)
+  for ty in 1..20
+    if JytHirTypes.type_name(ty) == name
+      return ty
+    end
+  end
+  if name == 'boxed'
+    return JytHirTypes.TY_VALUE()
+  end
+  let cs = hctx_carrier_spec(name, -1)
+  if cs.rep != JytIr.REP_DYNAMIC()
+    return cs.tp
+  end
+  return -1
+end
+
+private fn hctx_extern_type(node)
+  let ann = JytFinalSyntaxNodes.annotation(node)
+  if ann != nil and JytFinalSyntaxNodes.kind_id(ann) == JytFinalSyntaxNodes.NK_TYPE_NAME()
+    let ty = hctx_extern_type_from_name(JytFinalSyntaxNodes.name(ann))
+    if ty >= 0
+      return ty
+    end
+  end
+  let raw = JytFinalSyntaxNodes.type_annotation(node)
+  if type(raw) == 'string' and raw != ''
+    let ty = hctx_extern_type_from_name(raw)
+    if ty >= 0
+      return ty
+    end
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hctx_own_from_word(word, rep, is_result)
+  if word == 'consume'
+    return JytIr.OWN_CONSUME()
+  elsif word == 'borrow'
+    return JytIr.OWN_BORROW()
+  elsif word == 'owned'
+    return JytIr.OWN_OWNED()
+  elsif !JytIr.rep_managed?(rep)
+    return JytIr.OWN_NONE()
+  elsif is_result
+    return JytIr.OWN_OWNED()
+  end
+  return JytIr.OWN_BORROW()
+end
+
+private fn hctx_intrinsic_op_from_name(name)
+  let pairs = [
+    ['length', JytIr.OP_LENGTH()], ['stringify', JytIr.OP_STRINGIFY()],
+    ['value_type', JytIr.OP_VALUE_TYPE()], ['container_has', JytIr.OP_CONTAINER_HAS()],
+    ['container_push', JytIr.OP_CONTAINER_PUSH()], ['container_put', JytIr.OP_CONTAINER_PUT()],
+    ['container_delete', JytIr.OP_CONTAINER_DELETE()], ['container_keys', JytIr.OP_CONTAINER_KEYS()],
+    ['slice', JytIr.OP_SLICE()], ['value_to_i64', JytIr.OP_VALUE_TO_I64()],
+    ['index', JytIr.OP_INDEX()], ['divide', JytIr.INTR_DIVIDE()], ['float_cast', JytIr.INTR_FLOAT_CAST()]
+  ]
+  for p in pairs
+    if name == p[0]
+      return p[1]
+    end
+  end
+  return 0
+end
+
+private fn hctx_lower_extern_overload(rov, fallback_res)
+  let p_tps = []
+  for pname in rov.param_type_names
+    let pt = hctx_extern_type_from_name(pname)
+    if pt < 0
+      set pt = JytHirTypes.TY_VALUE()
+    end
+    set p_tps = push(p_tps, pt)
+  end
+  let r_tp = hctx_extern_type_from_name(rov.return_type_name)
+  if r_tp < 0
+    set r_tp = fallback_res
+  end
+  return hctx_lower_extern_def(rov.raw_abi, r_tp, p_tps)
+end
+
+private fn hctx_lower_extern_flags(flags, default_eff)
+  let eff = default_eff
+  let seeds = false
+  let flag_fk = 0
+  for fl in flags
+    if fl == 'pure'
+      set eff = eff | JytIr.EFF_PURE()
+    elsif fl == 'allocates'
+      set eff = eff | JytIr.EFF_ALLOCATES()
+    elsif fl == 'may_fail'
+      set eff = eff | JytIr.EFF_MAY_FAIL()
+    elsif fl == 'observes_state'
+      set eff = eff | JytIr.EFF_OBSERVES_STATE()
+    elsif fl == 'publishes_heap'
+      set eff = eff | JytIr.EFF_PUBLISHES_HEAP()
+    elsif fl == 'fresh'
+      set eff = eff | JytIr.EFF_FRESH()
+    elsif fl == 'non_escaping_cb'
+      set eff = eff | JytIr.EFF_NON_ESCAPING_CB()
+    elsif fl == 'blocking'
+      set eff = eff | JytIr.EFF_BLOCKING()
+    elsif fl == 'seeds_actors'
+      set seeds = true
+    elsif fl == 'projection'
+      set flag_fk = JytIr.FK_PROJECTION()
+    elsif fl == 'borrow_obs'
+      set flag_fk = JytIr.FK_BORROW_OBS()
+    end
+  end
+  return {effects: eff, seeds_actors: seeds, flag_fk: flag_fk}
+end
+
+private fn hctx_derive_extern_fkind_warn(intr_op, effects, flag_fk, cow_sym, arity, res_rep, has_rng, rng_min, rng_max)
+  let fk = flag_fk
+  let wk = 0
+  if intr_op == JytIr.OP_LENGTH()
+    set fk = JytIr.FK_LENGTH()
+  elsif intr_op == JytIr.OP_STRINGIFY() or intr_op == JytIr.OP_VALUE_TYPE()
+    set fk = JytIr.FK_FRESH()
+  elsif intr_op == JytIr.OP_CONTAINER_HAS()
+    set fk = JytIr.FK_BORROW_OBS()
+    set wk = 3
+  elsif intr_op == JytIr.OP_CONTAINER_PUSH()
+    set fk = JytIr.FK_PUSH()
+    set wk = 2
+  elsif intr_op == JytIr.OP_CONTAINER_PUT()
+    set fk = JytIr.FK_PUT()
+    set wk = 1
+  elsif intr_op == JytIr.OP_SLICE()
+    set fk = JytIr.FK_SLICE()
+    set wk = 4
+  elsif intr_op == JytIr.OP_INDEX()
+    set fk = JytIr.FK_PROJECTION()
+    set wk = 5
+  elsif (effects & JytIr.EFF_PUBLISHES_HEAP()) != 0
+    set fk = JytIr.FK_PUBLISH()
+  elsif cow_sym != ''
+    set fk = JytIr.FK_PUT()
+    if arity == 3 and res_rep == JytIr.REP_OBJECT()
+      set wk = 6
+    end
+  elsif fk == 0 and (effects & JytIr.EFF_FRESH()) != 0
+    set fk = JytIr.FK_FRESH()
+  end
+  if wk == 0 and has_rng and rng_min == 0 and rng_max == 255
+    set wk = 4
+  end
+  return {fkind: fk, warn_kind: wk}
+end
+
+private fn hctx_lower_extern_params(raw_abi, param_sem_types)
+  let p_reps = []
+  let p_tps = []
+  let p_owns = []
+  let p_sds = []
+  let p_long = []
+  let raw_powns = JytIr.opt_array(raw_abi, 'param_owns')
+  for i in 0..<len(raw_abi.arg_kinds)
+    let p_fb = -1
+    if i < len(param_sem_types)
+      set p_fb = param_sem_types[i]
+    end
+    let s = hctx_carrier_spec(raw_abi.arg_kinds[i], p_fb)
+    let ow_word = ''
+    if i < len(raw_powns)
+      set ow_word = raw_powns[i]
+    end
+    let p_ow = hctx_own_from_word(ow_word, s.rep, false)
+    if p_ow == JytIr.OWN_CONSUME() and raw_abi.arg_kinds[i] == 'boxed'
+      set p_ow = JytIr.OWN_BORROW()
+    end
+    set p_reps = push(p_reps, s.rep)
+    set p_tps = push(p_tps, s.tp)
+    set p_owns = push(p_owns, p_ow)
+    set p_sds = push(p_sds, s.sds)
+    set p_long = push(p_long, s.c_long)
+  end
+  return {reps: p_reps, types: p_tps, owns: p_owns, sds: p_sds, c_long: p_long}
+end
+
+private fn hctx_opt_extern_type(raw_abi, key)
+  let s = JytIr.opt_str(raw_abi, key, '')
+  if s != ''
+    return hctx_extern_type_from_name(s)
+  end
+  return 0
+end
+
+private fn hctx_lower_extern_def(raw_abi, decl_res, param_sem_types)
+  if raw_abi == nil
+    return nil
+  end
+  if raw_abi.unlowered
+    return {...raw_abi, param_reps: [], param_types: [], param_owns: [], param_sds: [], param_c_long: [], result_rep: JytIr.REP_DYNAMIC(), result_type: decl_res, result_own: JytIr.OWN_NONE(), result_sds: false, result_c_long: false, effects: 0, fkind: 0, intrinsic_op: 0, nullable_type: 0, result_payload_type: 0, warn_kind: 0, seeds_actors: false, overloads: []}
+  end
+  let ps = hctx_lower_extern_params(raw_abi, param_sem_types)
+  let rs = hctx_carrier_spec(raw_abi.result_kind, decl_res)
+  let cow_sym = JytIr.opt_str(raw_abi, 'cow_c_symbol', '')
+  let def_eff = JytIr.EFF_MAY_FAIL()
+  if JytIr.rep_managed?(rs.rep)
+    set def_eff = def_eff | JytIr.EFF_ALLOCATES()
+  end
+  if rs.rep == JytIr.REP_STRING16() or cow_sym != ''
+    set def_eff = def_eff | JytIr.EFF_FRESH()
+  end
+  let fl_res = hctx_lower_extern_flags(JytIr.opt_array(raw_abi, 'flags'), def_eff)
+  let intr_op = hctx_intrinsic_op_from_name(JytIr.opt_str(raw_abi, 'intrinsic', ''))
+  let nul_tp = hctx_opt_extern_type(raw_abi, 'nullable_type')
+  let rpay_tp = hctx_opt_extern_type(raw_abi, 'result_payload_type')
+  let ovs = []
+  for rov in JytIr.opt_array(raw_abi, 'overloads')
+    set ovs = push(ovs, hctx_lower_extern_overload(rov, decl_res))
+  end
+  let has_rng = JytIr.opt_bool(raw_abi, 'has_range', false)
+  let r_min = JytIr.opt_int(raw_abi, 'range_min', 0)
+  let r_max = JytIr.opt_int(raw_abi, 'range_max', 0)
+  if intr_op == JytIr.OP_LENGTH() and !has_rng
+    set has_rng = true
+    set r_min = 0
+    set r_max = 9223372036854775807
+  end
+  let fkw = hctx_derive_extern_fkind_warn(intr_op, fl_res.effects, fl_res.flag_fk, cow_sym, raw_abi.arity, rs.rep, has_rng, r_min, r_max)
+  return {c_symbol: raw_abi.c_symbol, cow_c_symbol: cow_sym, arity: raw_abi.arity, arg_kinds: raw_abi.arg_kinds, result_kind: raw_abi.result_kind, param_reps: ps.reps, param_types: ps.types, param_owns: ps.owns, param_sds: ps.sds, param_c_long: ps.c_long, result_rep: rs.rep, result_type: rs.tp, result_own: hctx_own_from_word(JytIr.opt_str(raw_abi, 'result_own', ''), rs.rep, true), result_sds: rs.sds, result_c_long: rs.c_long, effects: fl_res.effects, fkind: fkw.fkind, intrinsic_op: intr_op, nullable_type: nul_tp, result_payload_type: rpay_tp, has_range: has_rng, range_min: r_min, range_max: r_max, warn_kind: fkw.warn_kind, seeds_actors: fl_res.seeds_actors, overloads: ovs, unlowered: false}
+end
+
+private fn hctx_classify_let_row(row, kid, parent_k, is_binder, prepared, scopes)
+  if kid == JytFinalSyntaxNodes.NK_BINDING_DECL() and (parent_k == JytFinalSyntaxNodes.NK_LET_STMT() or parent_k == JytFinalSyntaxNodes.NK_JOB_DECL()) and is_binder
+    let is_mod_let = scopes[row.scope_id].kind == JytFinalSyntaxNames.SCOPE_MODULE()
+    let lsem = JytHirTypes.TY_UNKNOWN()
+    if parent_k == JytFinalSyntaxNodes.NK_JOB_DECL()
+      set lsem = JytHirTypes.TY_VALUE()
+    end
+    return {ok: true, sem: lsem, shared: false, force_mut: false, job: parent_k == JytFinalSyntaxNodes.NK_JOB_DECL() or is_mod_let, provider: nil}
+  elsif (kid == JytFinalSyntaxNodes.NK_IMPORT_DECL() or kid == JytFinalSyntaxNodes.NK_IMPORT_SELECTOR()) and has?(row, 'target_unit_id') and type(row.target_unit_id) == 'integer' and has?(row, 'target_declaration_id') and type(row.target_declaration_id) == 'integer'
+    return {ok: true, sem: JytHirTypes.TY_VALUE(), shared: true, force_mut: false, job: false, provider: {kind_id: JytHirGraph.NK_BINDING_REF(), unit_id: row.target_unit_id, declaration_id: row.target_declaration_id}}
+  elsif kid == JytFinalSyntaxNodes.NK_BINDING_DECL() and parent_k == JytFinalSyntaxNodes.NK_FUNCTION_DECL() and !is_binder
+    let pid = prepared.parent_ids[row.node_id]
+    if pid >= 0 and JytFinalSyntaxNodes.role(prepared.nodes[pid]) + '' == 'ehy_template' and scopes[row.scope_id].kind == JytFinalSyntaxNames.SCOPE_FUNCTION()
+      return {ok: true, sem: JytHirTypes.TY_VALUE(), shared: false, force_mut: false, job: false, provider: nil}
+    end
+  end
+  return {ok: false}
+end
+
+private fn hctx_import_decl_or_sel?(kid)
+  return kid == JytFinalSyntaxNodes.NK_IMPORT_SELECTOR() or kid == JytFinalSyntaxNodes.NK_IMPORT_DECL()
+end
+
+private fn hctx_classify_binding_row(row, prepared, scopes)
+  let node = prepared.nodes[row.node_id]
+  let kid = JytFinalSyntaxNodes.kind_id(node)
+  let parent_k = prepared.parents[row.node_id]
+  let is_binder = prepared.binders[row.node_id]
+  let bd = kid == JytFinalSyntaxNodes.NK_BINDING_DECL() and is_binder
+  if row.role == JytFinalSyntaxNames.ROLE_MODULE() and kid == JytFinalSyntaxNodes.NK_MODULE_DECL()
+    return {ok: true, sem: JytHirTypes.TY_OBJECT(), shared: false, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_IMPORT_NAMESPACE() and kid == JytFinalSyntaxNodes.NK_IMPORT_DECL()
+    return {ok: true, sem: JytHirTypes.TY_OBJECT(), shared: true, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_IMPORT_ALIAS() and (kid == JytFinalSyntaxNodes.NK_IMPORT_DECL() or kid == JytFinalSyntaxNodes.NK_IMPORT_ALIAS())
+    return {ok: true, sem: JytHirTypes.TY_OBJECT(), shared: true, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_IMPORT() and hctx_import_decl_or_sel?(kid)
+    return {ok: true, sem: JytHirTypes.TY_CALLABLE(), shared: true, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_FUNCTION() and bd and parent_k == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+    return {ok: true, sem: JytHirTypes.TY_CALLABLE(), shared: false, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_WORKER() and ((bd and parent_k == JytFinalSyntaxNodes.NK_WORKER_DECL()) or hctx_import_decl_or_sel?(kid))
+    return {ok: true, sem: JytHirTypes.TY_WORKER(), shared: hctx_import_decl_or_sel?(kid), force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_ACTOR() and ((bd and parent_k == JytFinalSyntaxNodes.NK_ACTOR_DECL()) or hctx_import_decl_or_sel?(kid))
+    return {ok: true, sem: JytHirTypes.TY_ACTOR_DEF(), shared: hctx_import_decl_or_sel?(kid), force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_PARAMETER() and kid == JytFinalSyntaxNodes.NK_PARAMETER() and (parent_k == JytFinalSyntaxNodes.NK_FUNCTION_DECL() or parent_k == JytFinalSyntaxNodes.NK_WORKER_DECL() or parent_k == JytFinalSyntaxNodes.NK_ACTOR_DECL())
+    let psem = JytHirTypes.TY_VALUE()
+    let pid = prepared.parent_ids[row.node_id]
+    if pid >= 0 and parent_k == JytFinalSyntaxNodes.NK_FUNCTION_DECL() and JytFinalSyntaxNodes.linkage(prepared.nodes[pid]) == 'extern'
+      set psem = hctx_extern_type(node)
+    end
+    return {ok: true, sem: psem, shared: false, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_STATE() and bd and parent_k == JytFinalSyntaxNodes.NK_STATE_STMT()
+    return {ok: true, sem: JytHirTypes.TY_VALUE(), shared: false, force_mut: true, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_RECEIVE_BINDING() and bd and parent_k == JytFinalSyntaxNodes.NK_RECEIVE_STMT()
+    return {ok: true, sem: JytHirTypes.TY_VALUE(), shared: false, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_FOR_BINDING() and bd and parent_k == JytFinalSyntaxNodes.NK_FOR_STMT() and scopes[row.scope_id].kind == JytFinalSyntaxNames.SCOPE_FOR()
+    return {ok: true, sem: JytHirTypes.TY_VALUE(), shared: false, force_mut: false, job: false, provider: nil}
+  elsif row.role == JytFinalSyntaxNames.ROLE_LET()
+    return hctx_classify_let_row(row, kid, parent_k, is_binder, prepared, scopes)
+  end
+  return {ok: false}
+end
+
+private fn hctx_compute_mutable_flags(unit, references)
+  let max_decl_id = -1
+  for row in unit.bindings
+    if type(row.declaration_id) == 'integer' and row.declaration_id > max_decl_id
+      set max_decl_id = row.declaration_id
+    end
+  end
+  let mutable = hctx_empty(max_decl_id + 1, false)
+  for reference in references
+    if reference != nil and (reference.kind == JytFinalSyntaxNames.REF_SET_TARGET() or reference.kind == JytFinalSyntaxNames.REF_STATE_UPDATE_TARGET()) and reference.selected != nil and reference.selected.unit_id == unit.unit_id
+      let did = reference.selected.declaration_id
+      if did >= 0 and did <= max_decl_id
+        set mutable = put(mutable, did, true)
+      end
+    end
+  end
+  return {mutable: mutable, next_decl_id: max_decl_id + 1}
+end
+
+private fn hctx_alloc_template_builders(unit_id, prepared, bindings_in, start_decl_id)
+  let bindings = bindings_in
+  let template_builders = hctx_empty(len(prepared.nodes), nil)
+  let next_decl_id = start_decl_id
+  for pnode in prepared.nodes
+    if pnode != nil and JytFinalSyntaxNodes.kind_id(pnode) == JytFinalSyntaxNodes.NK_FUNCTION_DECL() and JytFinalSyntaxNodes.role(pnode) + '' == 'ehy_template'
+      let fn_nid = JytFinalSyntaxNodes.node_id(pnode)
+      let fn_scope = prepared.function_scopes[fn_nid]
+      if fn_scope != nil
+        let b_id = {kind_id: JytHirGraph.NK_BINDING_REF(), unit_id: unit_id, declaration_id: next_decl_id}
+        set next_decl_id = next_decl_id + 1
+        set bindings = push(bindings, {kind_id: JytHirGraph.NK_HIR_BINDING(), id: b_id, scope: fn_scope, origin: hctx_origin(pnode), semantic_type: JytHirTypes.TY_STRING(), mutable: true, label: '__template_output'})
+        set template_builders = put(template_builders, fn_nid, b_id)
+      end
+    end
+  end
+  return {bindings: bindings, template_builders: template_builders}
+end
+
+private fn hctx_binding_banks(unit, prepared, scopes, references)
+  let m_info = hctx_compute_mutable_flags(unit, references)
+  let declarations = []
+  let bindings = []
+  let root_let_bindings = []
+  let imported_let_bindings = []
+  let origins = hctx_empty(len(prepared.nodes), false)
+  for row in unit.bindings
+    let cls = hctx_classify_binding_row(row, prepared, scopes)
+    if !cls.ok
+      return Result.error_with('hir_context_binding', 'active declaration has unsupported role or contradicts its structural numeric owner')
+    end
+    let node = prepared.nodes[row.node_id]
+    if type(row.order) != 'integer' or row.order < 0 or prepared.owners[row.node_id] != {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: unit.unit_id, scope_id: row.scope_id}
+      return Result.error_with('hir_context_binding', 'active declaration has unsupported role or contradicts its structural numeric owner')
+    end
+    if !cls.shared and origins[row.node_id]
+      return Result.error_with('hir_context_duplicate_binding', 'an active declaration occurrence has more than one numeric binding')
+    end
+    set origins = put(origins, row.node_id, true)
+    let identity = {kind_id: JytHirGraph.NK_BINDING_REF(), unit_id: unit.unit_id, declaration_id: row.declaration_id}
+    let origin = hctx_origin(node)
+    let scope = prepared.owners[row.node_id]
+    let is_mut = !cls.job and cls.provider == nil and (cls.force_mut or m_info.mutable[row.declaration_id])
+    let b_label = ''
+    if has?(row, 'name') and type(row.name) == 'string'
+      set b_label = row.name
+    elsif type(JytFinalSyntaxNodes.name(node)) == 'string'
+      set b_label = JytFinalSyntaxNodes.name(node)
+    end
+    set declarations = push(declarations, {kind_id: JytHirGraph.NK_RESOLUTION_BINDING(), id: identity, origin: origin, scope: scope, role: row.role})
+    let binding = {kind_id: JytHirGraph.NK_HIR_BINDING(), id: identity, scope: scope, origin: origin, semantic_type: cls.sem, mutable: is_mut, label: b_label}
+    if cls.provider != nil
+      set binding = {...binding, provider: cls.provider}
+      set imported_let_bindings = push(imported_let_bindings, identity)
+    end
+    set bindings = push(bindings, binding)
+    if row.role == JytFinalSyntaxNames.ROLE_LET() and (row.scope_id == 0 or scopes[row.scope_id].kind == JytFinalSyntaxNames.SCOPE_MODULE() or cls.provider != nil)
+      set root_let_bindings = push(root_let_bindings, identity)
+    end
+  end
+  let tpl = hctx_alloc_template_builders(unit.unit_id, prepared, bindings, m_info.next_decl_id)
+  return Result.ok({resolution_bindings: declarations, bindings: tpl.bindings, root_let_bindings: root_let_bindings, imported_let_bindings: imported_let_bindings, template_builders: tpl.template_builders})
+end
+
+private fn hctx_available(reference, binding, scopes)
+  let scope = reference.scope
+  let owner = binding.scope
+  if owner.unit_id == scope.unit_id and owner.scope_id >= 0 and owner.scope_id < len(scopes) and scopes[owner.scope_id].kind == JytFinalSyntaxNames.SCOPE_MODULE()
+    return true
+  end
+  let steps = 0
+  while scope != nil and steps < len(scopes)
+    if scope == owner
+      return true
+    end
+    set scope = scopes[scope.scope_id].parent
+    set steps = steps + 1
+  end
+  return false
+end
+
+private fn hctx_project_unit_calls(attached, references)
+  let refs = references
+  let calls = []
+  let selectors = []
+  let claimed = hctx_empty(len(refs), false)
+  for call in attached.calls
+    set claimed = put(claimed, call.origin.node_id, true)
+    let nkid = JytFinalSyntaxNodes.kind_id(call.node)
+    if nkid == JytFinalSyntaxNodes.NK_MEMBER_EXPR() and call.target == nil
+      set selectors = push(selectors, {kind_id: JytHirGraph.NK_RESOLUTION_SELECTOR(), origin: call.origin})
+    elsif call.target != nil
+      if call.signature == nil or (nkid != JytFinalSyntaxNodes.NK_CALL_EXPR() and nkid != JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR() and nkid != JytFinalSyntaxNodes.NK_INFIX_EXPR() and !(nkid == JytFinalSyntaxNodes.NK_MEMBER_EXPR() and call.fact.receiver_argument == 0)) or (call.fact.receiver_argument != -1 and call.fact.receiver_argument != 0)
+        return Result.error_with('hir_context_unsupported_call', 'this context slice requires verified source direct-call relations')
+      end
+      let unbound_prelude = call.selected == nil and call.fact.binding_declaration_id == nil
+      if call.selected == nil and !unbound_prelude
+        return Result.error_with('hir_context_unsupported_call', 'this context slice requires verified source direct-call relations')
+      end
+      let call_args = call.arguments
+      if (nkid == JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR() or nkid == JytFinalSyntaxNodes.NK_MEMBER_EXPR()) and call.fact.receiver_argument == 0
+        set call_args = hctx_prepend_one(hctx_origin(JytFinalSyntaxNodes.receiver(call.node)), call.arguments)
+      elsif nkid == JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+        let receiver = JytFinalSyntaxNodes.receiver(call.node)
+        let ridx = JytFinalSyntaxNodes.node_id(receiver)
+        let ref = refs[ridx]
+        if ref == nil or ref.selected != call.selected or ref.kind != JytFinalSyntaxNames.REF_RECEIVER_BASE()
+          return Result.error_with('hir_context_call', 'qualified call contradicts its attached numeric receiver selection')
+        end
+        set refs = put(refs, ridx, {...ref, call: call.origin})
+      end
+      set calls = push(calls, {kind_id: JytHirGraph.NK_DIRECT_CALL(), origin: call.origin, callee: call.callee, scope: {kind_id: JytHirGraph.NK_SCOPE_REF(), unit_id: attached.unit_id, scope_id: call.fact.scope_id}, selected: call.selected, target: call.target, arguments: call_args, receiver_argument: call.fact.receiver_argument})
+    end
+  end
+  return Result.ok({references: refs, calls: calls, selectors: selectors, claimed: claimed})
+end
+
+private fn hctx_collect_special_refs(attached, sig_names_2d, claimed_in)
+  let claimed = claimed_in
+  let function_values = []
+  if has?(attached, 'function_references') and type(attached.function_references) == 'array'
+    for fref in attached.function_references
+      set claimed = put(claimed, fref.origin.node_id, true)
+      let fname = hctx_get_2d(sig_names_2d, fref.target.unit_id, fref.target.function_id)
+      if fname != nil and fname != ''
+        set function_values = push(function_values, {origin: fref.origin, target: fref.target, name: fname})
+      end
+    end
+  end
+  let worker_references = []
+  if has?(attached, 'worker_references') and type(attached.worker_references) == 'array'
+    set worker_references = attached.worker_references
+    for wref in worker_references
+      set claimed = put(claimed, wref.origin.node_id, true)
+    end
+  end
+  let actor_constructions = []
+  if has?(attached, 'actor_constructions') and type(attached.actor_constructions) == 'array'
+    set actor_constructions = attached.actor_constructions
+    for ac in actor_constructions
+      if ac.application.unit_id == attached.unit_id
+        set claimed = put(claimed, ac.application.node_id, true)
+      end
+    end
+  end
+  let actor_references = []
+  if has?(attached, 'actor_references') and type(attached.actor_references) == 'array'
+    set actor_references = attached.actor_references
+    for aref in actor_references
+      set claimed = put(claimed, aref.origin.node_id, true)
+    end
+  end
+  return {claimed: claimed, function_values: function_values, worker_references: worker_references, actor_constructions: actor_constructions, actor_references: actor_references}
+end
+
+private fn hctx_admit_compact_refs(attached, references, bindings)
+  let binding_by_unit = []
+  for sem_b in bindings
+    if hctx_get_2d(binding_by_unit, sem_b.id.unit_id, sem_b.id.declaration_id) == nil
+      set binding_by_unit = hctx_put_2d(binding_by_unit, sem_b.id.unit_id, sem_b.id.declaration_id, sem_b)
+    else
+      set binding_by_unit = hctx_put_2d(binding_by_unit, sem_b.id.unit_id, sem_b.id.declaration_id, JytHirGraph.duplicate_sentinel())
+    end
+  end
+  let compact = []
+  for reference in references
+    if reference != nil
+      if reference.status == JytFinalSyntaxNames.STATUS_BOUND() and reference.selected != nil and reference.selected.unit_id == attached.unit_id
+        let found_b = hctx_get_2d(binding_by_unit, reference.selected.unit_id, reference.selected.declaration_id)
+        if found_b == nil
+          return Result.error_with('hir_context_binding', 'selected identity has no active semantic declaration')
+        end
+        if JytHirGraph.duplicate_sentinel?(found_b)
+          return Result.error_with('hir_context_duplicate_binding', 'selected identity has duplicate semantic declarations')
+        end
+        if !hctx_available(reference, found_b, attached.scopes)
+          return Result.error_with('hir_context_reference', 'selected binding is outside lexical ownership or precedes initialization')
+        end
+        set compact = push(compact, reference)
+      elsif reference.selected == nil and (reference.status == JytFinalSyntaxNames.STATUS_OUTER_EXPOSURE() or reference.status == JytFinalSyntaxNames.STATUS_UNRESOLVED())
+        set compact = push(compact, reference)
+      else
+        return Result.error_with('hir_context_reference', 'this context slice requires active selected references')
+      end
+    end
+  end
+  return Result.ok({binding_by_unit: binding_by_unit, kept_refs: compact})
+end
+
+private fn hctx_expression_context(attached, banks, prepared, signatures, sig_names_2d, worker_meta_2d, actor_meta_2d)
+  let cproj = hctx_project_unit_calls(attached, attached.references)
+  if !cproj.ok
+    return cproj
+  end
+  let references = cproj.value.references
+  let selectors = cproj.value.selectors
+  let sp = hctx_collect_special_refs(attached, sig_names_2d, cproj.value.claimed)
+  let ns_role_2d = []
+  for rb in banks.resolution_bindings
+    if rb.role == JytFinalSyntaxNames.ROLE_MODULE() or rb.role == JytFinalSyntaxNames.ROLE_IMPORT_NAMESPACE() or rb.role == JytFinalSyntaxNames.ROLE_IMPORT_ALIAS()
+      set ns_role_2d = hctx_put_2d(ns_role_2d, rb.id.unit_id, rb.id.declaration_id, true)
+    end
+  end
+  for syntax_node in prepared.nodes
+    if JytFinalSyntaxNodes.kind_id(syntax_node) == JytFinalSyntaxNodes.NK_MEMBER_EXPR()
+      let nid = JytFinalSyntaxNodes.node_id(syntax_node)
+      if !sp.claimed[nid] and references[nid] == nil
+        let recv = JytFinalSyntaxNodes.receiver(syntax_node)
+        let is_ns = false
+        if recv != nil and JytFinalSyntaxNodes.kind_id(recv) == JytFinalSyntaxNodes.NK_NAME_EXPR()
+          let rref = references[JytFinalSyntaxNodes.node_id(recv)]
+          if rref != nil and rref.status == JytFinalSyntaxNames.STATUS_BOUND() and rref.selected != nil and hctx_get_2d(ns_role_2d, rref.selected.unit_id, rref.selected.declaration_id) == true
+            set is_ns = true
+          end
+        end
+        if !is_ns
+          set selectors = push(selectors, {kind_id: JytHirGraph.NK_RESOLUTION_SELECTOR(), origin: {kind_id: JytHirGraph.NK_NODE_REF(), unit_id: attached.unit_id, node_id: nid}})
+        end
+      end
+    end
+  end
+  let adm_refs = hctx_admit_compact_refs(attached, references, banks.bindings)
+  if !adm_refs.ok
+    return adm_refs
+  end
+  let indirect_calls = []
+  if has?(attached, 'indirect_calls') and type(attached.indirect_calls) == 'array'
+    set indirect_calls = attached.indirect_calls
+  end
+  let runtime_calls = []
+  if has?(attached, 'runtime_calls') and type(attached.runtime_calls) == 'array'
+    set runtime_calls = attached.runtime_calls
+  end
+  return Result.ok({resolution_bindings: banks.resolution_bindings, scopes: attached.scopes, branch_scopes: prepared.branch_scopes, occurrence_blocks: prepared.occurrence_blocks, scope_functions: prepared.scope_functions, references: adm_refs.value.kept_refs, binding_by_unit: adm_refs.value.binding_by_unit, calls: cproj.value.calls, runtime_calls: runtime_calls, function_values: sp.function_values, worker_references: sp.worker_references, actor_constructions: sp.actor_constructions, actor_references: sp.actor_references, worker_meta: worker_meta_2d, actor_meta: actor_meta_2d, top_jobs: prepared.top_jobs, root_let_bindings: banks.root_let_bindings, imported_let_bindings: banks.imported_let_bindings, template_builders: banks.template_builders, indirect_calls: indirect_calls, signatures: signatures, bindings: banks.bindings, selectors: selectors})
+end
+
+private fn hctx_member_seeds_actors?(member)
+  if JytFinalSyntaxNodes.kind_id(member) != JytFinalSyntaxNodes.NK_FUNCTION_DECL() or JytFinalSyntaxNodes.linkage(member) != 'extern'
+    return false
+  end
+  let abi = JytFinalSyntaxNodes.extern_abi(member)
+  if abi != nil and type(abi) == 'object'
+    for fl in JytIr.opt_array(abi, 'flags')
+      if fl == 'seeds_actors'
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn hctx_named_actor_targets(attached, snapshot)
+  let origins = []
+  for u in 0..<len(snapshot.parse_artifact.units)
+    for top in JytFinalSyntaxNodes.forms(snapshot.parse_artifact.units[u].tree)
+      if hctx_member_seeds_actors?(top)
+        set origins = hctx_put_2d(origins, u, JytFinalSyntaxNodes.node_id(top), true)
+      elsif JytFinalSyntaxNodes.kind_id(top) == JytFinalSyntaxNodes.NK_MODULE_DECL()
+        for member in JytFinalSyntaxNodes.body(top)
+          if hctx_member_seeds_actors?(member)
+            set origins = hctx_put_2d(origins, u, JytFinalSyntaxNodes.node_id(member), true)
+          end
+        end
+      end
+    end
+  end
+  let list = []
+  for sig in attached.signatures
+    if hctx_get_2d(origins, sig.origin.unit_id, sig.origin.node_id) == true
+      set list = push(list, sig.target)
+    end
+  end
+  return list
+end
+
+private fn hctx_unit_scope_fn_origins(scopes)
+  let scope_fn_origins = hctx_empty(len(scopes), nil)
+  let wa_origins_list = []
+  for scope in scopes
+    let fn_orig = nil
+    if scope.parent != nil
+      set fn_orig = scope_fn_origins[scope.parent.scope_id]
+    end
+    let sk = scope.kind
+    if sk == JytFinalSyntaxNames.SCOPE_FUNCTION() or sk == JytFinalSyntaxNames.SCOPE_WORKER() or sk == JytFinalSyntaxNames.SCOPE_ACTOR()
+      set fn_orig = scope.origin
+    end
+    if sk == JytFinalSyntaxNames.SCOPE_WORKER() or sk == JytFinalSyntaxNames.SCOPE_ACTOR()
+      set wa_origins_list = push(wa_origins_list, scope.origin)
+    end
+    set scope_fn_origins = put(scope_fn_origins, scope.id.scope_id, fn_orig)
+  end
+  return {scope_fn_origins: scope_fn_origins, wa_origins: wa_origins_list}
+end
+
+private fn hctx_push_edge_2d(grid, orig, target)
+  let prev = hctx_get_2d(grid, orig.unit_id, orig.node_id)
+  let g1 = grid
+  if prev == nil
+    set prev = []
+  else
+    set g1 = hctx_put_2d(g1, orig.unit_id, orig.node_id, nil)
+  end
+  return hctx_put_2d(g1, orig.unit_id, orig.node_id, push(prev, target))
+end
+
+private fn hctx_record_unit_wa_edges(unit, scope_fn_origins, wa_edges_in)
+  let wa_edges_2d = wa_edges_in
+  let u_rwa = []
+  let wa_refs = []
+  if has?(unit, 'worker_references') and type(unit.worker_references) == 'array'
+    for wref in unit.worker_references
+      set wa_refs = push(wa_refs, {scope_id: wref.scope_id, target: wref.target})
+    end
+  end
+  if has?(unit, 'actor_constructions') and type(unit.actor_constructions) == 'array'
+    for ac in unit.actor_constructions
+      set wa_refs = push(wa_refs, {scope_id: ac.scope_id, target: ac.target})
+    end
+  end
+  if has?(unit, 'actor_references') and type(unit.actor_references) == 'array'
+    for aref in unit.actor_references
+      set wa_refs = push(wa_refs, {scope_id: aref.scope_id, target: aref.target})
+    end
+  end
+  for waref in wa_refs
+    let fn_orig = nil
+    if waref.scope_id != nil
+      set fn_orig = scope_fn_origins[waref.scope_id]
+    end
+    if fn_orig != nil
+      set wa_edges_2d = hctx_push_edge_2d(wa_edges_2d, fn_orig, waref.target)
+    else
+      set u_rwa = push(u_rwa, waref.target)
+    end
+  end
+  return {wa_edges_2d: wa_edges_2d, u_rwa: u_rwa}
+end
+
+private fn hctx_record_unit_fn_edges(unit, scope_fn_origins, edges_in)
+  let edges_2d = edges_in
+  let u_rt = []
+  for call in unit.calls
+    if call.target != nil
+      let fn_orig = scope_fn_origins[call.fact.scope_id]
+      if fn_orig != nil
+        set edges_2d = hctx_push_edge_2d(edges_2d, fn_orig, call.target)
+      else
+        set u_rt = push(u_rt, call.target)
+      end
+    end
+  end
+  if has?(unit, 'function_references') and type(unit.function_references) == 'array'
+    for fref in unit.function_references
+      let fn_orig = scope_fn_origins[fref.scope.scope_id]
+      if fn_orig != nil
+        set edges_2d = hctx_push_edge_2d(edges_2d, fn_orig, fref.target)
+      else
+        set u_rt = push(u_rt, fref.target)
+      end
+    end
+  end
+  return {edges_2d: edges_2d, u_rt: u_rt}
+end
+
+private fn hctx_record_unit_jobs_ctors(unit, u, scope_fn_origins, jobs_origins_in, root_jobs_in)
+  let jobs_origins = jobs_origins_in
+  let root_jobs = root_jobs_in
+  if has?(unit, 'runtime_calls') and type(unit.runtime_calls) == 'array'
+    for rcall in unit.runtime_calls
+      if rcall.target.id == JytWorkerConstructors.JOBS_DEFINE() or rcall.target.id == JytWorkerConstructors.JOBS_ENSURE()
+        let fn_orig = scope_fn_origins[rcall.scope.scope_id]
+        if fn_orig != nil
+          set jobs_origins = hctx_put_2d(jobs_origins, fn_orig.unit_id, fn_orig.node_id, true)
+        else
+          set root_jobs = put(root_jobs, u, true)
+        end
+      end
+    end
+  end
+  return {jobs_origins: jobs_origins, root_jobs: root_jobs}
+end
+
+private fn hctx_push_cat_entry(map_in, key, entry)
+  let prev = []
+  let m = map_in
+  if has?(m, key)
+    set prev = m[key]
+    for item in prev
+      if item.target == entry.target
+        return m
+      end
+    end
+    set m = put(m, key, [])
+  end
+  return put(m, key, push(prev, entry))
+end
+
+private fn hctx_unit_export_entries(res_unit, sig_by_decl, raw_names_2d)
+  let out = []
+  if !has?(res_unit, 'exposure_targets') or type(res_unit.exposure_targets) != 'array'
+    return out
+  end
+  for exp in res_unit.exposure_targets
+    let sig = hctx_get_2d(sig_by_decl, exp.target_unit_id, exp.target_declaration_id)
+    let rname = hctx_get_2d(raw_names_2d, exp.target_unit_id, exp.target_declaration_id)
+    if sig != nil and rname != nil
+      let has_d = false
+      let has_p = false
+      for fm in exp.forms
+        if fm + '' == 'dotted'
+          set has_d = true
+        elsif fm + '' == 'property'
+          set has_p = true
+        end
+      end
+      if has_d or has_p
+        set out = push(out, {selector: exp.selector + '', target: sig.target, fname: rname.fname, pforms: sig.parameter_forms, has_dotted: has_d, has_prop: has_p})
+      end
+    end
+  end
+  return out
+end
+
+private fn hctx_merge_export_list(u_props_in, u_dotted_in, entries)
+  let up = u_props_in
+  let ud = u_dotted_in
+  for ent in entries
+    if ent.has_prop
+      set up = hctx_push_cat_entry(up, ent.selector, ent)
+    end
+    if ent.has_dotted
+      set ud = hctx_push_cat_entry(ud, ent.selector, ent)
+    end
+  end
+  return {props: up, dotted: ud}
+end
+
+private fn hctx_index_prelude_and_sigs(attached, snapshot, unit_count)
+  let prelude_uid = -1
+  for u in 0..<unit_count
+    let pu = snapshot.parse_artifact.units[u]
+    if has?(pu, 'is_prelude') and pu.is_prelude == true
+      set prelude_uid = u
+    end
+  end
+  let raw_names_2d = []
+  for rsig in snapshot.resolution.signatures
+    set raw_names_2d = hctx_put_2d(raw_names_2d, rsig.binding_unit_id, rsig.binding_declaration_id, {mod_name: rsig.module + '', fname: rsig.name + ''})
+  end
+  let sig_by_decl = []
+  let dyn_prop_target = nil
+  let core_targets = {}
+  for sig in attached.signatures
+    set sig_by_decl = hctx_put_2d(sig_by_decl, sig.binding.unit_id, sig.binding.declaration_id, sig)
+    if sig.origin.unit_id == prelude_uid
+      let rn = hctx_get_2d(raw_names_2d, sig.binding.unit_id, sig.binding.declaration_id)
+      if rn != nil
+        if rn.mod_name == '' and len(sig.parameters) == 3 and !Text.starts_with?(rn.fname, 'prelude_')
+          set dyn_prop_target = sig.target
+        elsif rn.mod_name == 'Core'
+          set core_targets = put(core_targets, rn.fname, {target: sig.target, fname: rn.fname, pforms: sig.parameter_forms})
+        end
+      end
+    end
+  end
+  return {prelude_uid: prelude_uid, sig_by_decl: sig_by_decl, raw_names_2d: raw_names_2d, dyn_prop_target: dyn_prop_target, core_targets: core_targets}
+end
+
+private fn hctx_derive_core_own_key_accessors(prelude_exports, core_targets)
+  let own_keys = {}
+  for ent in prelude_exports
+    if ent.has_dotted and has?(core_targets, ent.selector)
+      let ct = core_targets[ent.selector]
+      if ct.target == ent.target
+        let req_count = 0
+        for pf in ent.pforms
+          if pf.kind == JytHirGraph.PF_REQUIRED()
+            set req_count = req_count + 1
+          end
+        end
+        if req_count == 1
+          set own_keys = put(own_keys, ent.selector, true)
+        end
+      end
+    end
+  end
+  return own_keys
+end
+
+private fn hctx_imp_selector_name(imp)
+  if has?(imp, 'selector') and imp.selector != nil
+    return imp.selector + ''
+  end
+  if has?(imp, 'name') and imp.name != nil
+    return imp.name + ''
+  end
+  return ''
+end
+
+private fn hctx_imp_order(res_u, imp)
+  if has?(res_u, 'declaration_registry') and imp.binding_declaration_id >= 0 and imp.binding_declaration_id < len(res_u.declaration_registry)
+    let decl = res_u.declaration_registry[imp.binding_declaration_id]
+    if decl != nil and has?(decl, 'order')
+      return decl.order
+    end
+  end
+  return -1
+end
+
+private fn hctx_unit_concealed_root(res_u)
+  let names = {}
+  let all_bi = false
+  if has?(res_u, 'concealed_entries') and type(res_u.concealed_entries) == 'array'
+    for entry in res_u.concealed_entries
+      if entry.scope_id == 0
+        if entry.all_builtins
+          set all_bi = true
+        else
+          let prev = -1
+          if has?(names, entry.name)
+            set prev = names[entry.name]
+          end
+          if entry.order > prev
+            set names = put(names, entry.name, entry.order)
+          end
+        end
+      end
+    end
+  end
+  let restored = {}
+  if (all_bi or len(keys(names)) > 0) and has?(res_u, 'imported_symbols') and type(res_u.imported_symbols) == 'array'
+    for imp in res_u.imported_symbols
+      if imp.scope_id == 0
+        let snm = hctx_imp_selector_name(imp)
+        if snm != '' and (!has?(names, snm) or hctx_imp_order(res_u, imp) > names[snm])
+          set restored = put(restored, snm, true)
+        end
+      end
+    end
+  end
+  return {all_builtins: all_bi, names: names, restored: restored}
+end
+
+private fn hctx_filter_concealed_exports(entries, conc_root, core_targets)
+  if !conc_root.all_builtins and len(keys(conc_root.names)) == 0
+    return entries
+  end
+  let out = []
+  for ent in entries
+    let hidden = !has?(conc_root.restored, ent.selector) and (has?(conc_root.names, ent.selector) or (conc_root.all_builtins and has?(core_targets, ent.selector)))
+    if !hidden
+      set out = push(out, ent)
+    end
+  end
+  return out
+end
+
+private fn hctx_unit_catalog_entry(u, exports_by_unit, res_u, edges, prelude_units, sig_by_decl, unit_count, conc_root, core_targets)
+  let merged = hctx_merge_export_list({}, {}, exports_by_unit[u])
+  if has?(res_u, 'imported_symbols') and type(res_u.imported_symbols) == 'array'
+    for imp in res_u.imported_symbols
+      let snm = hctx_imp_selector_name(imp)
+      let imp_hidden = imp.scope_id == 0 and has?(conc_root.names, snm) and hctx_imp_order(res_u, imp) <= conc_root.names[snm]
+      let isig = hctx_get_2d(sig_by_decl, imp.target_unit_id, imp.target_declaration_id)
+      if !imp_hidden and snm != '' and isig != nil
+        let has_d = false
+        let has_p = false
+        for fm in imp.forms
+          if fm + '' == 'dotted'
+            set has_d = true
+          elsif fm + '' == 'property'
+            set has_p = true
+          end
+        end
+        if has_d or has_p
+          set merged = hctx_merge_export_list(merged.props, merged.dotted, [{selector: snm, target: isig.target, fname: imp.link_name + '', pforms: isig.parameter_forms, has_dotted: has_d, has_prop: has_p}])
+        end
+      end
+    end
+  end
+  for edge in edges
+    if edge.source_unit == u and !(has?(edge, 'is_private') and edge.is_private == true) and edge.target_unit >= 0 and edge.target_unit < unit_count
+      set merged = hctx_merge_export_list(merged.props, merged.dotted, hctx_filter_concealed_exports(exports_by_unit[edge.target_unit], conc_root, core_targets))
+    end
+  end
+  for p_u in prelude_units
+    set merged = hctx_merge_export_list(merged.props, merged.dotted, hctx_filter_concealed_exports(exports_by_unit[p_u], conc_root, core_targets))
+  end
+  return merged
+end
+
+private fn hctx_build_receiver_catalog(attached, snapshot)
+  let unit_count = len(attached.units)
+  let idx = hctx_index_prelude_and_sigs(attached, snapshot, unit_count)
+  let prelude_units = []
+  if idx.prelude_uid >= 0
+    set prelude_units = [idx.prelude_uid]
+    for edge in snapshot.parse_artifact.edges
+      if edge.source_unit == idx.prelude_uid and !(has?(edge, 'is_private') and edge.is_private == true)
+        set prelude_units = push(prelude_units, edge.target_unit)
+      end
+    end
+  end
+  let exports_by_unit = []
+  let all_prop_targets = []
+  for u in 0..<unit_count
+    let u_exps = hctx_unit_export_entries(snapshot.resolution.units[u], idx.sig_by_decl, idx.raw_names_2d)
+    set exports_by_unit = push(exports_by_unit, u_exps)
+    for ent in u_exps
+      if ent.has_prop
+        set all_prop_targets = push(all_prop_targets, ent.target)
+      end
+    end
+  end
+  let unit_props = []
+  let unit_dotted = []
+  let unit_concealed = []
+  for u in 0..<unit_count
+    let conc_root = hctx_unit_concealed_root(snapshot.resolution.units[u])
+    let merged = hctx_unit_catalog_entry(u, exports_by_unit, snapshot.resolution.units[u], snapshot.parse_artifact.edges, prelude_units, idx.sig_by_decl, unit_count, conc_root, idx.core_targets)
+    set unit_props = push(unit_props, merged.props)
+    set unit_dotted = push(unit_dotted, merged.dotted)
+    set unit_concealed = push(unit_concealed, conc_root)
+  end
+  let core_own_keys = {}
+  if idx.prelude_uid >= 0
+    set core_own_keys = hctx_derive_core_own_key_accessors(exports_by_unit[idx.prelude_uid], idx.core_targets)
+  end
+  return {unit_props: unit_props, unit_dotted: unit_dotted, unit_concealed: unit_concealed, dyn_prop_target: idx.dyn_prop_target, core_targets: idx.core_targets, core_own_key_accessors: core_own_keys, all_prop_targets: all_prop_targets}
+end
+
+private fn hctx_push_recv_edge(st_in, cur_fn, target)
+  if target == nil
+    return st_in
+  end
+  if cur_fn != nil
+    let e2d = st_in.edges_2d
+    let st1 = {...st_in, edges_2d: []}
+    return {...st1, edges_2d: hctx_push_edge_2d(e2d, cur_fn, target)}
+  end
+  let urt = st_in.u_rt
+  let st1 = {...st_in, u_rt: []}
+  return {...st1, u_rt: push(urt, target)}
+end
+
+private fn hctx_walk_unit_recv_edges(node, cur_fn, claimed_calls, u_props, u_dotted, rcat, st_in)
+  if node == nil or !JytFinalSyntaxNodes.node?(node)
+    return st_in
+  end
+  let st = st_in
+  let next_fn = cur_fn
+  let kid = JytFinalSyntaxNodes.kind_id(node)
+  if kid == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+    set next_fn = hctx_origin(node)
+  elsif kid == JytFinalSyntaxNodes.NK_WORKER_DECL() or kid == JytFinalSyntaxNodes.NK_ACTOR_DECL() or kid == JytFinalSyntaxNodes.NK_PROGRAM_DECL()
+    set next_fn = nil
+  elsif kid == JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    let nid = JytFinalSyntaxNodes.node_id(node)
+    if nid >= 0 and nid < len(claimed_calls) and !claimed_calls[nid]
+      let mname = JytFinalSyntaxNodes.member(node) + ''
+      if has?(u_dotted, mname)
+        for cand in u_dotted[mname]
+          set st = hctx_push_recv_edge(st, next_fn, cand.target)
+        end
+      end
+    end
+  elsif kid == JytFinalSyntaxNodes.NK_MEMBER_EXPR()
+    let mname = JytFinalSyntaxNodes.member(node) + ''
+    if has?(u_props, mname)
+      for cand in u_props[mname]
+        set st = hctx_push_recv_edge(st, next_fn, cand.target)
+      end
+      set st = hctx_push_recv_edge(st, next_fn, rcat.dyn_prop_target)
+    end
+    if has?(rcat.core_own_key_accessors, mname) and has?(rcat.core_targets, mname)
+      set st = hctx_push_recv_edge(st, next_fn, rcat.core_targets[mname].target)
+    end
+  end
+  for child in JytFinalSyntaxNodes.children(node)
+    set st = hctx_walk_unit_recv_edges(child, next_fn, claimed_calls, u_props, u_dotted, rcat, st)
+  end
+  return st
+end
+
+private fn hctx_collect_unit_edges(attached, snapshot, rcat)
+  let unit_count = len(attached.units)
+  let edges_2d = []
+  let wa_edges_2d = []
+  let jobs_origins = []
+  let root_jobs = hctx_empty(unit_count, false)
+  let unit_root_targets = hctx_empty(unit_count, [])
+  let unit_root_wa = hctx_empty(unit_count, [])
+  let unit_wa_origins = hctx_empty(unit_count, [])
+  let unit_ijobs = hctx_empty(unit_count, [])
+  let jobs_unit = -1
+  for u in 0..<unit_count
+    let pu = snapshot.parse_artifact.units[u]
+    if u > 0 and has?(pu, 'is_jobs') and pu.is_jobs == true
+      set jobs_unit = u
+    end
+    let unit = attached.units[u]
+    let ijobs = []
+    let raw_decls = snapshot.resolution.units[u].declaration_registry
+    for ref in unit.references
+      if ref != nil and ref.status == JytFinalSyntaxNames.STATUS_BOUND() and ref.selected != nil
+        let rdecl = raw_decls[ref.selected.declaration_id]
+        if rdecl != nil and rdecl.role == JytFinalSyntaxNames.ROLE_LET() and has?(rdecl, 'target_unit_id') and type(rdecl.target_unit_id) == 'integer'
+          set ijobs = push(ijobs, rdecl.target_unit_id)
+        end
+      end
+    end
+    set unit_ijobs = put(unit_ijobs, u, ijobs)
+    let sc_info = hctx_unit_scope_fn_origins(unit.scopes)
+    set unit_wa_origins = put(unit_wa_origins, u, sc_info.wa_origins)
+    let jc = hctx_record_unit_jobs_ctors(unit, u, sc_info.scope_fn_origins, jobs_origins, root_jobs)
+    set jobs_origins = jc.jobs_origins
+    set root_jobs = jc.root_jobs
+    let fn_res = hctx_record_unit_fn_edges(unit, sc_info.scope_fn_origins, edges_2d)
+    let claimed_calls = hctx_empty(snapshot.resolution.units[u].occurrence_count, false)
+    for c in unit.calls
+      set claimed_calls = put(claimed_calls, c.origin.node_id, true)
+    end
+    let r_walk = hctx_walk_unit_recv_edges(pu.tree, nil, claimed_calls, rcat.unit_props[u], rcat.unit_dotted[u], rcat, {edges_2d: fn_res.edges_2d, u_rt: fn_res.u_rt})
+    set edges_2d = r_walk.edges_2d
+    let wa_res = hctx_record_unit_wa_edges(unit, sc_info.scope_fn_origins, wa_edges_2d)
+    set wa_edges_2d = wa_res.wa_edges_2d
+    set unit_root_targets = put(unit_root_targets, u, r_walk.u_rt)
+    set unit_root_wa = put(unit_root_wa, u, wa_res.u_rwa)
+  end
+  return {edges_2d: edges_2d, wa_edges_2d: wa_edges_2d, unit_root_targets: unit_root_targets, unit_root_wa: unit_root_wa, unit_wa_origins: unit_wa_origins, unit_ijobs: unit_ijobs, jobs_origins: jobs_origins, root_jobs: root_jobs, jobs_unit: jobs_unit}
+end
+
+private fn hctx_enqueue_fn_target(st_in, sig_2d, target)
+  let sig = hctx_get_2d(sig_2d, target.unit_id, target.function_id)
+  if sig == nil or hctx_get_2d(st_in.seen_fn, target.unit_id, target.function_id) == true
+    return {st: st_in, added: false}
+  end
+  let sfn = st_in.seen_fn
+  let au = st_in.active_units
+  let so = st_in.seen_orig
+  let qo = st_in.queue_origins
+  let st1 = {...st_in, seen_fn: [], active_units: [], seen_orig: [], queue_origins: []}
+  set sfn = hctx_put_2d(sfn, target.unit_id, target.function_id, true)
+  set au = put(au, sig.origin.unit_id, true)
+  if hctx_get_2d(so, sig.origin.unit_id, sig.origin.node_id) != true
+    set so = hctx_put_2d(so, sig.origin.unit_id, sig.origin.node_id, true)
+    set qo = push(qo, sig.origin)
+  end
+  return {st: {...st1, seen_fn: sfn, active_units: au, seen_orig: so, queue_origins: qo}, added: true}
+end
+
+private fn hctx_enqueue_wa_target(st_in, unit_wa_origins, wat)
+  let is_w = JytHirGraph.kind_id(wat) == JytHirGraph.NK_WORKER_TARGET_REF()
+  let sw = st_in.seen_w
+  let sa = st_in.seen_a
+  let st0 = {...st_in, seen_w: [], seen_a: []}
+  let alr = false
+  if is_w
+    set alr = hctx_get_2d(sw, wat.unit_id, wat.declaration_id) == true
+    set sw = hctx_put_2d(sw, wat.unit_id, wat.declaration_id, true)
+  else
+    set alr = hctx_get_2d(sa, wat.unit_id, wat.declaration_id) == true
+    set sa = hctx_put_2d(sa, wat.unit_id, wat.declaration_id, true)
+  end
+  if alr
+    return {st: {...st0, seen_w: sw, seen_a: sa}, added: false}
+  end
+  let au = st0.active_units
+  let so = st0.seen_orig
+  let qo = st0.queue_origins
+  let st1 = {...st0, active_units: [], seen_orig: [], queue_origins: []}
+  set au = put(au, wat.unit_id, true)
+  for wa_orig in unit_wa_origins[wat.unit_id]
+    if hctx_get_2d(so, wa_orig.unit_id, wa_orig.node_id) != true
+      set so = hctx_put_2d(so, wa_orig.unit_id, wa_orig.node_id, true)
+      set qo = push(qo, wa_orig)
+    end
+  end
+  return {st: {...st1, seen_w: sw, seen_a: sa, active_units: au, seen_orig: so, queue_origins: qo}, added: true}
+end
+
+private fn hctx_seed_closure_roots(attached, graph, unit_count)
+  let seen_fn = []
+  let seen_orig = []
+  let queue_origins = []
+  let active_units = put(hctx_empty(unit_count, false), 0, true)
+  for sig in attached.signatures
+    if sig.origin.unit_id == 0 and hctx_get_2d(seen_fn, 0, sig.target.function_id) != true
+      set seen_fn = hctx_put_2d(seen_fn, 0, sig.target.function_id, true)
+      if hctx_get_2d(seen_orig, 0, sig.origin.node_id) != true
+        set seen_orig = hctx_put_2d(seen_orig, 0, sig.origin.node_id, true)
+        set queue_origins = push(queue_origins, sig.origin)
+      end
+    end
+  end
+  for wa_orig in graph.unit_wa_origins[0]
+    if hctx_get_2d(seen_orig, 0, wa_orig.node_id) != true
+      set seen_orig = hctx_put_2d(seen_orig, 0, wa_orig.node_id, true)
+      set queue_origins = push(queue_origins, wa_orig)
+    end
+  end
+  return {seen_fn: seen_fn, seen_orig: seen_orig, queue_origins: queue_origins, seen_w: [], seen_a: [], active_units: active_units}
+end
+
+private fn hctx_seed_all_actors(st_in, snapshot, unit_wa_origins, unit_count)
+  let seen_a = st_in.seen_a
+  let active_units = st_in.active_units
+  let seen_orig = st_in.seen_orig
+  let queue_origins = st_in.queue_origins
+  let st1 = {...st_in, seen_a: [], active_units: [], seen_orig: [], queue_origins: []}
+  let progress = false
+  for u_act in 0..<unit_count
+    for decl in snapshot.resolution.units[u_act].declaration_registry
+      if decl.role == JytFinalSyntaxNames.ROLE_ACTOR()
+        set seen_a = hctx_put_2d(seen_a, u_act, decl.declaration_id, true)
+        set active_units = put(active_units, u_act, true)
+        set progress = true
+        for wa_orig in unit_wa_origins[u_act]
+          if hctx_get_2d(seen_orig, wa_orig.unit_id, wa_orig.node_id) != true
+            set seen_orig = hctx_put_2d(seen_orig, wa_orig.unit_id, wa_orig.node_id, true)
+            set queue_origins = push(queue_origins, wa_orig)
+          end
+        end
+      end
+    end
+  end
+  return {st: {...st1, seen_a: seen_a, active_units: active_units, seen_orig: seen_orig, queue_origins: queue_origins}, progress: progress}
+end
+
+private fn hctx_seed_active_units_step(st_in, sig_2d, graph, seeded_in, unit_count)
+  let st = st_in
+  let seeded = seeded_in
+  let progress = false
+  for u_seed in 0..<unit_count
+    if st.active_units[u_seed] and !seeded[u_seed]
+      set seeded = put(seeded, u_seed, true)
+      set progress = true
+      for imp_u in graph.unit_ijobs[u_seed]
+        set st = hctx_put_field(st, 'active_units', imp_u, true)
+      end
+      if graph.root_jobs[u_seed] and graph.jobs_unit >= 0
+        set st = hctx_put_field(st, 'active_units', graph.jobs_unit, true)
+      end
+      for target in graph.unit_root_targets[u_seed]
+        set st = hctx_enqueue_fn_target(st, sig_2d, target).st
+      end
+      for wat in graph.unit_root_wa[u_seed]
+        set st = hctx_enqueue_wa_target(st, graph.unit_wa_origins, wat).st
+      end
+    end
+  end
+  return {st: st, seeded: seeded, progress: progress}
+end
+
+private fn hctx_drain_closure_step(st_in, sig_2d, graph, seeded_in, cursor_in, unit_count)
+  let su = hctx_seed_active_units_step(st_in, sig_2d, graph, seeded_in, unit_count)
+  let st = su.st
+  let seeded = su.seeded
+  let cursor = cursor_in
+  let progress = su.progress
+  while cursor < len(st.queue_origins)
+    let cur_origin = st.queue_origins[cursor]
+    set cursor = cursor + 1
+    if graph.jobs_unit >= 0 and hctx_get_2d(graph.jobs_origins, cur_origin.unit_id, cur_origin.node_id) == true and !st.active_units[graph.jobs_unit]
+      set st = hctx_put_field(st, 'active_units', graph.jobs_unit, true)
+      set progress = true
+    end
+    let callees = hctx_get_2d(graph.edges_2d, cur_origin.unit_id, cur_origin.node_id)
+    if callees != nil
+      for ct in callees
+        let r = hctx_enqueue_fn_target(st, sig_2d, ct)
+        set st = r.st
+        if r.added
+          set progress = true
+        end
+      end
+    end
+    let wa_list = hctx_get_2d(graph.wa_edges_2d, cur_origin.unit_id, cur_origin.node_id)
+    if wa_list != nil
+      for wat in wa_list
+        let r = hctx_enqueue_wa_target(st, graph.unit_wa_origins, wat)
+        set st = r.st
+        if r.added
+          set progress = true
+        end
+      end
+    end
+  end
+  return {st: st, seeded: seeded, cursor: cursor, progress: progress}
+end
+
+private fn hctx_seed_module_registry(st_in, sig_2d, snapshot)
+  if !has?(snapshot, 'module_registry') or snapshot.module_registry == nil
+    return st_in
+  end
+  let seen_fn = st_in.seen_fn
+  let seen_orig = st_in.seen_orig
+  let queue_origins = st_in.queue_origins
+  let active_units = st_in.active_units
+  let st1 = {...st_in, seen_fn: [], seen_orig: [], queue_origins: [], active_units: []}
+  for mod_entry in snapshot.module_registry.modules
+    for fn_entry in mod_entry.functions
+      let sig = hctx_get_2d(sig_2d, fn_entry.unit_id, fn_entry.function_id)
+      if sig != nil and hctx_get_2d(seen_fn, fn_entry.unit_id, fn_entry.function_id) != true
+        set seen_fn = hctx_put_2d(seen_fn, fn_entry.unit_id, fn_entry.function_id, true)
+        set active_units = put(active_units, fn_entry.unit_id, true)
+        if hctx_get_2d(seen_orig, sig.origin.unit_id, sig.origin.node_id) != true
+          set seen_orig = hctx_put_2d(seen_orig, sig.origin.unit_id, sig.origin.node_id, true)
+          set queue_origins = push(queue_origins, sig.origin)
+        end
+      end
+    end
+  end
+  return {...st1, seen_fn: seen_fn, seen_orig: seen_orig, queue_origins: queue_origins, active_units: active_units}
+end
+
+private fn hctx_reachable_closure(attached, snapshot, rcat)
+  let unit_count = len(attached.units)
+  let sig_2d = []
+  for sig in attached.signatures
+    set sig_2d = hctx_put_2d(sig_2d, sig.target.unit_id, sig.target.function_id, sig)
+  end
+  let named_actor_targets = hctx_named_actor_targets(attached, snapshot)
+  let graph = hctx_collect_unit_edges(attached, snapshot, rcat)
+  let st = hctx_seed_module_registry(hctx_seed_closure_roots(attached, graph, unit_count), sig_2d, snapshot)
+  let seeded_units = hctx_empty(unit_count, false)
+  let uses_named_actor = false
+  let cursor = 0
+  let progress = true
+  while progress
+    let step = hctx_drain_closure_step(st, sig_2d, graph, seeded_units, cursor, unit_count)
+    set st = step.st
+    set seeded_units = step.seeded
+    set cursor = step.cursor
+    set progress = step.progress
+    if !uses_named_actor
+      for nat in named_actor_targets
+        if hctx_get_2d(st.seen_fn, nat.unit_id, nat.function_id) == true
+          set uses_named_actor = true
+        end
+      end
+      if uses_named_actor
+        let sa = hctx_seed_all_actors(st, snapshot, graph.unit_wa_origins, unit_count)
+        set st = sa.st
+        if sa.progress
+          set progress = true
+        end
+      end
+    end
+  end
+  let reachable = []
+  let seen_fn = st.seen_fn
+  let seen_w = st.seen_w
+  let seen_a = st.seen_a
+  let active_units = st.active_units
+  for sig in attached.signatures
+    if hctx_get_2d(seen_fn, sig.target.unit_id, sig.target.function_id) == true
+      set reachable = push(reachable, sig)
+      set active_units = put(active_units, sig.origin.unit_id, true)
+    end
+  end
+  return {signatures: reachable, active_units: active_units, seen_w: seen_w, seen_a: seen_a, edges_2d: graph.edges_2d}
+end
+
+private fn hctx_single_fn_descriptor(signature, unit_rec)
+  let index = signature.origin.node_id
+  let scope = unit_rec.prepared.function_scopes[index]
+  if scope == nil
+    return Result.error_with('hir_context_signature', 'source signature lacks an owned function occurrence')
+  end
+  let fn_node = unit_rec.prepared.nodes[index]
+  let parameter_types = []
+  for parameter in signature.parameters
+    let selected = hctx_get_2d(unit_rec.binding_by_unit, parameter.unit_id, parameter.declaration_id)
+    if selected == nil or JytHirGraph.duplicate_sentinel?(selected) or selected.scope != scope
+      return Result.error_with('hir_context_signature', 'parameter identity missing or belongs to another function scope')
+    end
+    set parameter_types = push(parameter_types, selected.semantic_type)
+  end
+  let is_extern = JytFinalSyntaxNodes.linkage(fn_node) == 'extern'
+  let is_gpu_kernel = JytFinalSyntaxNodes.linkage(fn_node) == 'gpu_kernel'
+  let decl_res = nil
+  let init_inf = JytHirTypes.TY_UNKNOWN()
+  let ext_prov = ''
+  let ext_callee = ''
+  let ext_abi = nil
+  if is_extern
+    set decl_res = hctx_extern_type(fn_node)
+    set init_inf = decl_res
+    if type(JytFinalSyntaxNodes.runtime_provider(fn_node)) == 'string'
+      set ext_prov = JytFinalSyntaxNodes.runtime_provider(fn_node)
+    end
+    if type(JytFinalSyntaxNodes.runtime_callee(fn_node)) == 'string'
+      set ext_callee = JytFinalSyntaxNodes.runtime_callee(fn_node)
+    end
+    set ext_abi = hctx_lower_extern_def(JytFinalSyntaxNodes.extern_abi(fn_node), decl_res, parameter_types)
+    if ext_abi == nil
+      return Result.error_with('hir_context_signature', 'extern declaration has no ABI binding for ' + ext_prov + '.' + ext_callee)
+    end
+    set decl_res = ext_abi.result_type
+    set init_inf = decl_res
+  end
+  return Result.ok({
+    fn_desc: {unit_id: signature.origin.unit_id, signature: signature, function_scope: scope, is_extern: is_extern, is_gpu_kernel: is_gpu_kernel, runtime_callee: ext_callee, extern_abi: ext_abi},
+    summary: {kind_id: JytHirGraph.NK_HIR_SIGNATURE(), target: signature.target, parameters: parameter_types, declared_result: decl_res, inferred_result: init_inf}
+  })
+end
+
+private fn hctx_descriptors(signatures, all_signatures, units_arr)
+  let functions = []
+  let summaries = []
+  for signature in signatures
+    let single = hctx_single_fn_descriptor(signature, units_arr[signature.origin.unit_id])
+    if !single.ok
+      return single
+    end
+    set functions = push(functions, single.value.fn_desc)
+    set summaries = push(summaries, single.value.summary)
+  end
+  let unit0 = units_arr[0]
+  let sig_count_u0 = []
+  for sig in all_signatures
+    if sig.binding.unit_id == 0
+      let prev = hctx_get_2d(sig_count_u0, 0, sig.binding.declaration_id)
+      if prev == nil
+        set prev = 0
+      end
+      set sig_count_u0 = hctx_put_2d(sig_count_u0, 0, sig.binding.declaration_id, prev + 1)
+    end
+  end
+  for decl in unit0.context.resolution_bindings
+    if decl.role == JytFinalSyntaxNames.ROLE_FUNCTION() and hctx_get_2d(sig_count_u0, 0, decl.id.declaration_id) != 1
+      return Result.error_with('hir_context_signature', 'every active source function requires exactly one verified signature')
+    end
+  end
+  return Result.ok({functions: functions, summaries: summaries})
+end
+
+private fn hctx_scope_calls_grid(defined_indices, functions, units_arr, count)
+  let calls_by_scope_2d = []
+  let seen_u = hctx_empty(len(units_arr), false)
+  for pos in 0..<count
+    let uid = functions[defined_indices[pos]].unit_id
+    if !seen_u[uid]
+      set seen_u = put(seen_u, uid, true)
+      let uctx = units_arr[uid].context
+      for call in uctx.calls
+        let fsc = uctx.scope_functions[call.scope.scope_id]
+        if fsc != nil
+          set calls_by_scope_2d = hctx_push_edge_2d(calls_by_scope_2d, {unit_id: fsc.unit_id, node_id: fsc.scope_id}, call.target)
+        end
+      end
+    end
+  end
+  return calls_by_scope_2d
+end
+
+private fn hctx_build_scc_adj(defined_indices, functions, units_arr, count, closure_edges_2d)
+  let def_pos_2d = []
+  for pos in 0..<count
+    let t = functions[defined_indices[pos]].signature.target
+    set def_pos_2d = hctx_put_2d(def_pos_2d, t.unit_id, t.function_id, pos)
+  end
+  let calls_by_scope_2d = hctx_scope_calls_grid(defined_indices, functions, units_arr, count)
+  let callees = hctx_empty(count, [])
+  let callers = hctx_empty(count, [])
+  for pos in 0..<count
+    let fn_desc = functions[defined_indices[pos]]
+    let fsc = fn_desc.function_scope
+    let orig = fn_desc.signature.origin
+    let clist = hctx_get_2d(calls_by_scope_2d, fsc.unit_id, fsc.scope_id)
+    let rlist = hctx_get_2d(closure_edges_2d, orig.unit_id, orig.node_id)
+    let combined = []
+    if clist != nil
+      set combined = clist
+    end
+    if rlist != nil
+      for rt in rlist
+        set combined = push(combined, rt)
+      end
+    end
+    if len(combined) > 0
+      let seen_edge = hctx_empty(count, false)
+      for ct in combined
+        let cpos = hctx_get_2d(def_pos_2d, ct.unit_id, ct.function_id)
+        if cpos != nil and !seen_edge[cpos]
+          set seen_edge = put(seen_edge, cpos, true)
+          set callees = hctx_push_at(callees, pos, cpos)
+          set callers = hctx_push_at(callers, cpos, pos)
+        end
+      end
+    end
+  end
+  return {callees: callees, callers: callers}
+end
+
+private fn hctx_scc_postorder(callees, count)
+  let visited = hctx_empty(count, false)
+  let next_edge = hctx_empty(count, 0)
+  let stack = hctx_empty(count, 0)
+  let postorder = []
+  for root in 0..<count
+    if !visited[root]
+      set visited = put(visited, root, true)
+      set stack = put(stack, 0, root)
+      let depth = 1
+      while depth > 0
+        let v = stack[depth - 1]
+        let e_idx = next_edge[v]
+        if e_idx < len(callees[v])
+          let w = callees[v][e_idx]
+          set next_edge = put(next_edge, v, e_idx + 1)
+          if !visited[w]
+            set visited = put(visited, w, true)
+            set stack = put(stack, depth, w)
+            set depth = depth + 1
+          end
+        else
+          set postorder = push(postorder, v)
+          set depth = depth - 1
+        end
+      end
+    end
+  end
+  return postorder
+end
+
+private fn hctx_collect_scc_comp(root, comp_id, comp_of_in, callers, callees, count)
+  let comp_of = put(comp_of_in, root, comp_id)
+  let stack = put(hctx_empty(count, 0), 0, root)
+  let members = []
+  let depth = 1
+  while depth > 0
+    set depth = depth - 1
+    let v = stack[depth]
+    set members = push(members, v)
+    for u in callers[v]
+      if comp_of[u] == -1
+        set comp_of = put(comp_of, u, comp_id)
+        set stack = put(stack, depth, u)
+        set depth = depth + 1
+      end
+    end
+  end
+  let cyclic = len(members) > 1
+  if !cyclic
+    for w in callees[root]
+      if w == root
+        set cyclic = true
+      end
+    end
+  end
+  return {comp_of: comp_of, scc: {indices: members, cyclic: cyclic}}
+end
+
+private fn hctx_topo_sccs(defined_indices, functions, units_arr, closure_edges_2d)
+  let count = len(defined_indices)
+  if count == 0
+    return []
+  end
+  let adj = hctx_build_scc_adj(defined_indices, functions, units_arr, count, closure_edges_2d)
+  let postorder = hctx_scc_postorder(adj.callees, count)
+  let comp_of = hctx_empty(count, -1)
+  let raw_sccs = []
+  let p_cursor = len(postorder)
+  while p_cursor > 0
+    set p_cursor = p_cursor - 1
+    let root = postorder[p_cursor]
+    if comp_of[root] == -1
+      let got = hctx_collect_scc_comp(root, len(raw_sccs), comp_of, adj.callers, adj.callees, count)
+      set comp_of = got.comp_of
+      set raw_sccs = push(raw_sccs, got.scc)
+    end
+  end
+  let ordered_sccs = []
+  let s_cursor = len(raw_sccs)
+  while s_cursor > 0
+    set s_cursor = s_cursor - 1
+    set ordered_sccs = push(ordered_sccs, raw_sccs[s_cursor])
+  end
+  return ordered_sccs
+end
+
+private fn hctx_collect_wa_descriptors(prepared_arr, active_unit_ids, seen_w, seen_a)
+  let worker_meta_2d = []
+  let actor_meta_2d = []
+  let worker_descriptors = []
+  let actor_descriptors = []
+  for unit_id in active_unit_ids
+    let pre = prepared_arr[unit_id]
+    for worigin in pre.prepared.worker_origins
+      let wnode = pre.prepared.nodes[worigin.node_id]
+      let wbinder = JytFinalSyntaxNodes.binder(wnode)
+      if wbinder != nil
+        let wname = hctx_node_qual_name(pre.prepared, worigin.node_id, JytFinalSyntaxNodes.name(wbinder))
+        let wbnid = JytFinalSyntaxNodes.node_id(wbinder)
+        for rb in pre.banks.resolution_bindings
+          if rb.role == JytFinalSyntaxNames.ROLE_WORKER() and rb.origin.node_id == wbnid
+            let wtarget = {kind_id: JytHirGraph.NK_WORKER_TARGET_REF(), unit_id: unit_id, declaration_id: rb.id.declaration_id}
+            let wdesc = {unit_id: unit_id, target: wtarget, origin: worigin, binder_node_id: wbnid, body_scope: pre.prepared.worker_scopes[worigin.node_id], name: wname}
+            set worker_meta_2d = hctx_put_2d(worker_meta_2d, unit_id, rb.id.declaration_id, wdesc)
+            if unit_id == 0 or hctx_get_2d(seen_w, unit_id, rb.id.declaration_id) == true
+              set worker_descriptors = push(worker_descriptors, wdesc)
+            end
+          end
+        end
+      end
+    end
+    for aorigin in pre.prepared.actor_origins
+      let anode = pre.prepared.nodes[aorigin.node_id]
+      let abinder = JytFinalSyntaxNodes.binder(anode)
+      if abinder != nil
+        let aname = JytFinalSyntaxNodes.name(abinder)
+        let abnid = JytFinalSyntaxNodes.node_id(abinder)
+        let aarity = len(JytFinalSyntaxNodes.parameters(anode))
+        for rb in pre.banks.resolution_bindings
+          if rb.role == JytFinalSyntaxNames.ROLE_ACTOR() and rb.origin.node_id == abnid
+            let atarget = {kind_id: JytHirGraph.NK_ACTOR_TARGET_REF(), unit_id: unit_id, declaration_id: rb.id.declaration_id}
+            let adesc = {unit_id: unit_id, target: atarget, origin: aorigin, binder_node_id: abnid, body_scope: pre.prepared.actor_scopes[aorigin.node_id], name: aname, arity: aarity}
+            set actor_meta_2d = hctx_put_2d(actor_meta_2d, unit_id, rb.id.declaration_id, adesc)
+            if unit_id == 0 or hctx_get_2d(seen_a, unit_id, rb.id.declaration_id) == true
+              set actor_descriptors = push(actor_descriptors, adesc)
+            end
+          end
+        end
+      end
+    end
+  end
+  return {worker_meta_2d: worker_meta_2d, actor_meta_2d: actor_meta_2d, worker_descriptors: worker_descriptors, actor_descriptors: actor_descriptors}
+end
+
+private fn hctx_build_targets(functions, summaries, units_arr, sig_names_2d, worker_descriptors, actor_descriptors)
+  let targets = []
+  for index in 0..<len(functions)
+    let fn_desc = functions[index]
+    let sig = fn_desc.signature
+    let unit_rec = units_arr[fn_desc.unit_id]
+    let fn_node = unit_rec.prepared.nodes[sig.origin.node_id]
+    let fn_binder = JytFinalSyntaxNodes.binder(fn_node)
+    let trec = {kind_id: JytHirGraph.NK_HIR_TARGET(), target: sig.target, origin: sig.origin, signature: summaries[index]}
+    let fname = hctx_get_2d(sig_names_2d, sig.target.unit_id, sig.target.function_id)
+    if fname != nil and fname != ''
+      set trec = {...trec, fn_name: fname}
+    end
+    if fn_desc.unit_id == 0 and JytFinalSyntaxNodes.visibility(fn_node) != 'private' and fname != nil and fname != ''
+      let fixed_pos = true
+      for pnode in JytFinalSyntaxNodes.parameters(fn_node)
+        if JytFinalSyntaxNodes.parameter_kind(pnode) + '' != 'positional' or JytFinalSyntaxNodes.value(pnode) != nil
+          set fixed_pos = false
+        end
+      end
+      set trec = {...trec, export_name: fname, fixed_positional: fixed_pos}
+    end
+    let fn_dsrcs = unit_rec.att_unit.declaration_sources
+    if fn_binder != nil
+      let fb_id = JytFinalSyntaxNodes.node_id(fn_binder)
+      if fb_id >= 0 and fb_id < len(fn_dsrcs) and fn_dsrcs[fb_id] != nil
+        set trec = {...trec, declaration_source: fn_dsrcs[fb_id]}
+      end
+    end
+    if fn_desc.is_extern
+      set trec = {...trec, external: true, runtime_callee: fn_desc.runtime_callee, extern_abi: fn_desc.extern_abi}
+    end
+    if fn_desc.is_gpu_kernel
+      set trec = {...trec, gpu_kernel: true}
+    end
+    set targets = push(targets, trec)
+  end
+  for wdesc in worker_descriptors
+    let w_unit_rec = units_arr[wdesc.unit_id]
+    let w_sig = {kind_id: JytHirGraph.NK_HIR_SIGNATURE(), target: wdesc.target, parameters: [JytHirTypes.TY_VALUE()], declared_result: nil, inferred_result: JytHirTypes.TY_VALUE()}
+    let w_trec = {kind_id: JytHirGraph.NK_HIR_TARGET(), target: wdesc.target, origin: wdesc.origin, signature: w_sig}
+    let w_dsrcs = w_unit_rec.att_unit.declaration_sources
+    if wdesc.binder_node_id >= 0 and wdesc.binder_node_id < len(w_dsrcs) and w_dsrcs[wdesc.binder_node_id] != nil
+      set w_trec = {...w_trec, declaration_source: w_dsrcs[wdesc.binder_node_id]}
+    end
+    set targets = push(targets, w_trec)
+  end
+  for adesc in actor_descriptors
+    let a_params = hctx_empty(adesc.arity, JytHirTypes.TY_VALUE())
+    let a_sig = {kind_id: JytHirGraph.NK_HIR_SIGNATURE(), target: adesc.target, parameters: a_params, declared_result: nil, inferred_result: JytHirTypes.TY_VOID()}
+    set targets = push(targets, {kind_id: JytHirGraph.NK_HIR_TARGET(), target: adesc.target, origin: adesc.origin, signature: a_sig})
+  end
+  return targets
+end
+
+private fn hctx_prepare_active_units(attached, snapshot, active_units, unit_count)
+  let active_unit_ids = []
+  let prepared_arr = hctx_empty(unit_count, nil)
+  for unit_id in 0..<unit_count
+    if active_units[unit_id]
+      let tree = snapshot.parse_artifact.units[unit_id].tree
+      let raw = snapshot.resolution.units[unit_id]
+      let att_unit = attached.units[unit_id]
+      let prepared = hctx_unit_tree(tree, raw, att_unit.scopes)
+      if !prepared.ok
+        return prepared
+      end
+      let banks = hctx_binding_banks(raw, prepared.value, att_unit.scopes, att_unit.references)
+      if !banks.ok
+        return banks
+      end
+      set prepared_arr = put(prepared_arr, unit_id, {unit_id: unit_id, tree: tree, att_unit: att_unit, prepared: prepared.value, banks: banks.value})
+      set active_unit_ids = push(active_unit_ids, unit_id)
+    end
+  end
+  return Result.ok({active_unit_ids: active_unit_ids, prepared_arr: prepared_arr})
+end
+
+private fn hctx_build_unit_contexts(snapshot, active_unit_ids, prepared_arr, signatures, sig_names_2d, wa, unit_count)
+  let units_arr = hctx_empty(unit_count, nil)
+  let root_lets = hctx_empty(unit_count, [])
+  let imported_lets = hctx_empty(unit_count, [])
+  for unit_id in active_unit_ids
+    let pre = prepared_arr[unit_id]
+    let expr_ctx = hctx_expression_context(pre.att_unit, pre.banks, pre.prepared, signatures, sig_names_2d, wa.worker_meta_2d, wa.actor_meta_2d)
+    if !expr_ctx.ok
+      return expr_ctx
+    end
+    let expr_ctx_val = expr_ctx.value
+    if has?(snapshot, 'embedded_constants_by_unit') and type(snapshot.embedded_constants_by_unit) == 'array' and unit_id < len(snapshot.embedded_constants_by_unit) and len(snapshot.embedded_constants_by_unit[unit_id]) > 0
+      set expr_ctx_val = {...expr_ctx_val, embedded_constants: snapshot.embedded_constants_by_unit[unit_id]}
+    end
+    if has?(snapshot, 'module_registry') and snapshot.module_registry != nil and unit_id == snapshot.module_registry.module_unit_id
+      set expr_ctx_val = {...expr_ctx_val, module_registry: snapshot.module_registry}
+    end
+    let hhe_u = JytHirExpressions.prepare_unit(pre.tree, expr_ctx_val, pre.prepared.nodes)
+    if !hhe_u.ok
+      return hhe_u
+    end
+    let base_ctx = {...expr_ctx_val, __hhe_unit: hhe_u.value, unit_locator: snapshot.parse_artifact.units[unit_id].locator + ''}
+    let full_ctx = JytHirStatements.enrich_unit_context(base_ctx, len(pre.prepared.nodes))
+    set root_lets = put(root_lets, unit_id, pre.banks.root_let_bindings)
+    set imported_lets = put(imported_lets, unit_id, pre.banks.imported_let_bindings)
+    set units_arr = put(units_arr, unit_id, {unit_id: unit_id, tree: pre.tree, att_unit: pre.att_unit, context: full_ctx, prepared: pre.prepared, bindings: pre.banks.bindings, binding_by_unit: full_ctx.binding_by_unit, scopes: pre.att_unit.scopes})
+  end
+  return Result.ok({units_arr: units_arr, root_lets: root_lets, imported_lets: imported_lets})
+end
+
+private fn hctx_lower_scc_functions(functions, summaries, units_arr, closure_edges_2d)
+  let defined_indices = []
+  for idx in 0..<len(functions)
+    if !functions[idx].is_extern
+      set defined_indices = push(defined_indices, idx)
+    end
+  end
+  let sccs = hctx_topo_sccs(defined_indices, functions, units_arr, closure_edges_2d)
+  let lowered_functions = []
+  let ordered_sums = []
+  let ordered_fns = []
+  let emitted_scopes = []
+  let scc_reindexed = []
+  for scc in sccs
+    let new_members = []
+    for def_pos in scc.indices
+      let orig_idx = defined_indices[def_pos]
+      let function = functions[orig_idx]
+      let unit_rec = units_arr[function.unit_id]
+      let lowered = JytHirStatements.lower_function(unit_rec.tree, function.signature, {...unit_rec.context, function_scope: function.function_scope})
+      if !lowered.ok
+        return lowered
+      end
+      set new_members = push(new_members, len(lowered_functions))
+      set lowered_functions = push(lowered_functions, lowered.value)
+      set ordered_sums = push(ordered_sums, summaries[orig_idx])
+      set ordered_fns = push(ordered_fns, function)
+      set emitted_scopes = hctx_put_2d(emitted_scopes, function.function_scope.unit_id, function.function_scope.scope_id, true)
+    end
+    set scc_reindexed = push(scc_reindexed, {indices: new_members, cyclic: scc.cyclic})
+  end
+  for idx in 0..<len(functions)
+    if functions[idx].is_extern
+      set ordered_fns = push(ordered_fns, functions[idx])
+      set ordered_sums = push(ordered_sums, summaries[idx])
+    end
+  end
+  return Result.ok({lowered_functions: lowered_functions, ordered_sums: ordered_sums, ordered_fns: ordered_fns, emitted_scopes: emitted_scopes, scc_reindexed: scc_reindexed})
+end
+
+private fn hctx_top_job_deps_in_node(node, refs_by_node, binding_by_unit, deps_in)
+  if node == nil or !JytFinalSyntaxNodes.node?(node)
+    return deps_in
+  end
+  let deps = deps_in
+  let nid = JytFinalSyntaxNodes.node_id(node)
+  if nid >= 0 and nid < len(refs_by_node)
+    for ref in refs_by_node[nid]
+      if ref.status == JytFinalSyntaxNames.STATUS_BOUND() and ref.selected != nil
+        let bmeta = hctx_get_2d(binding_by_unit, ref.selected.unit_id, ref.selected.declaration_id)
+        if bmeta != nil and has?(bmeta, 'provider') and bmeta.provider != nil
+          let pu = bmeta.provider.unit_id
+          if !hctx_int_in_arr?(deps, pu)
+            set deps = push(deps, pu)
+          end
+        end
+      end
+    end
+  end
+  for child in JytFinalSyntaxNodes.children(node)
+    set deps = hctx_top_job_deps_in_node(child, refs_by_node, binding_by_unit, deps)
+  end
+  return deps
+end
+
+private fn hctx_int_in_arr?(arr, target)
+  for x in arr
+    if x == target
+      return true
+    end
+  end
+  return false
+end
+
+private fn hctx_order_unit_inits(active_unit_ids, units_arr)
+  let cands = []
+  let deps_by_u = hctx_empty(len(units_arr), [])
+  for uid in active_unit_ids
+    let rec = units_arr[uid]
+    if len(rec.prepared.top_jobs) > 0 and (uid != 0 or len(rec.prepared.program_origins) == 0)
+      set cands = push(cands, uid)
+      let dlist = []
+      for tj in rec.prepared.top_jobs
+        set dlist = hctx_top_job_deps_in_node(tj, rec.context.refs_by_node, rec.context.binding_by_unit, dlist)
+      end
+      set deps_by_u = put(deps_by_u, uid, dlist)
+    end
+  end
+  let ordered = []
+  let done = hctx_empty(len(units_arr), false)
+  let prog = true
+  while len(ordered) < len(cands) and prog
+    set prog = false
+    let c_idx = len(cands)
+    while c_idx > 0
+      set c_idx = c_idx - 1
+      let cu = cands[c_idx]
+      if !done[cu]
+        let ready = true
+        for du in deps_by_u[cu]
+          if hctx_int_in_arr?(cands, du) and du != cu and !done[du]
+            set ready = false
+          end
+        end
+        if ready
+          set done = put(done, cu, true)
+          set ordered = push(ordered, cu)
+          set prog = true
+        end
+      end
+    end
+  end
+  if len(ordered) < len(cands)
+    return Result.error_with('hir_constant_cycle', 'cyclic module constant initializer across imported units')
+  end
+  return Result.ok(ordered)
+end
+
+private fn hctx_lower_uinit_and_program(active_unit_ids, units_arr, emitted_in)
+  let emitted_scopes = emitted_in
+  let ordered_u = hctx_order_unit_inits(active_unit_ids, units_arr)
+  if !ordered_u.ok
+    return ordered_u
+  end
+  let lowered_unit_inits = []
+  for ui_uid in ordered_u.value
+    let ui_rec = units_arr[ui_uid]
+    let lui = JytHirStatements.lower_unit_init(ui_rec.tree, ui_rec.context)
+    if !lui.ok
+      return lui
+    end
+    set lowered_unit_inits = push(lowered_unit_inits, lui.value)
+    set emitted_scopes = hctx_put_2d(emitted_scopes, ui_uid, 0, true)
+  end
+  let program_carrier = nil
+  let unit0 = units_arr[0]
+  if len(unit0.prepared.program_origins) > 1
+    return Result.error_with('hir_context_program', 'a compilation unit may own at most one program block')
+  end
+  if len(unit0.prepared.program_origins) == 1
+    let prog_origin = unit0.prepared.program_origins[0]
+    let prog_scope = unit0.prepared.program_scopes[prog_origin.node_id]
+    let lprog = JytHirStatements.lower_program_body(unit0.tree, prog_origin, prog_scope, unit0.context)
+    if !lprog.ok
+      return lprog
+    end
+    set program_carrier = lprog.value
+    set emitted_scopes = hctx_put_2d(emitted_scopes, prog_scope.unit_id, prog_scope.scope_id, true)
+  end
+  return Result.ok({lowered_unit_inits: lowered_unit_inits, program_carrier: program_carrier, emitted_scopes: emitted_scopes})
+end
+
+private fn hctx_lower_extra_carriers(wa, active_unit_ids, units_arr, emitted_in)
+  let emitted_scopes = emitted_in
+  let lowered_workers = []
+  for wdesc in wa.worker_descriptors
+    let unit_rec = units_arr[wdesc.unit_id]
+    let lw = JytHirStatements.lower_worker(unit_rec.tree, wdesc, {...unit_rec.context, function_scope: wdesc.body_scope})
+    if !lw.ok
+      return lw
+    end
+    set lowered_workers = push(lowered_workers, lw.value)
+    set emitted_scopes = hctx_put_2d(emitted_scopes, wdesc.body_scope.unit_id, wdesc.body_scope.scope_id, true)
+  end
+  let lowered_actors = []
+  for adesc in wa.actor_descriptors
+    let unit_rec = units_arr[adesc.unit_id]
+    let la = JytHirStatements.lower_actor(unit_rec.tree, adesc, {...unit_rec.context, function_scope: adesc.body_scope})
+    if !la.ok
+      return la
+    end
+    set lowered_actors = push(lowered_actors, la.value)
+    set emitted_scopes = hctx_put_2d(emitted_scopes, adesc.body_scope.unit_id, adesc.body_scope.scope_id, true)
+  end
+  let up = hctx_lower_uinit_and_program(active_unit_ids, units_arr, emitted_scopes)
+  if !up.ok
+    return up
+  end
+  return Result.ok({...up.value, lowered_workers: lowered_workers, lowered_actors: lowered_actors})
+end
+
+private fn hctx_collect_module_banks(snapshot, active_unit_ids, units_arr, emitted_scopes)
+  let all_scopes = []
+  let all_bindings = []
+  let branches = []
+  for unit_id in active_unit_ids
+    let unit_rec = units_arr[unit_id]
+    for sc in unit_rec.scopes
+      set all_scopes = push(all_scopes, sc)
+    end
+    for bd in unit_rec.bindings
+      set all_bindings = push(all_bindings, bd)
+    end
+    for branch in unit_rec.prepared.branch_scopes
+      if branch != nil
+        let owner_fsc = unit_rec.prepared.scope_functions[branch.parent.scope_id]
+        if owner_fsc != nil and hctx_get_2d(emitted_scopes, owner_fsc.unit_id, owner_fsc.scope_id) == true
+          set branches = push(branches, branch)
+        end
+      end
+    end
+  end
+  let unit_locators = []
+  for u_idx in 0..<len(snapshot.parse_artifact.units)
+    let pu = snapshot.parse_artifact.units[u_idx]
+    let ukey_str = pu.key + ''
+    set unit_locators = push(unit_locators, {unit_id: u_idx, locator: pu.locator + '', key: ukey_str, is_stdlib: u_idx != 0 and starts_with?(ukey_str, 'stdlib:')})
+  end
+  let warning_levels = []
+  let resolution_warnings = []
+  if has?(snapshot, 'diagnostics') and type(snapshot.diagnostics) == 'object'
+    if has?(snapshot.diagnostics, 'levels') and type(snapshot.diagnostics.levels) == 'array'
+      set warning_levels = snapshot.diagnostics.levels
+    end
+    if has?(snapshot.diagnostics, 'warnings') and type(snapshot.diagnostics.warnings) == 'array'
+      set resolution_warnings = snapshot.diagnostics.warnings
+    end
+  end
+  let refl_json = ''
+  if has?(snapshot, 'reflection_json') and type(snapshot.reflection_json) == 'string'
+    set refl_json = snapshot.reflection_json
+  end
+  return {all_scopes: all_scopes, all_bindings: all_bindings, branches: branches, unit_locators: unit_locators, warning_levels: warning_levels, resolution_warnings: resolution_warnings, reflection_json: refl_json}
+end
+
+private fn hctx_node_qual_name(prepared, node_id, bare_name)
+  if bare_name == ''
+    return ''
+  end
+  let pid = prepared.parent_ids[node_id]
+  while pid >= 0
+    let pnode = prepared.nodes[pid]
+    if pnode != nil and JytFinalSyntaxNodes.kind_id(pnode) == JytFinalSyntaxNodes.NK_MODULE_DECL()
+      let mod_name = JytFinalSyntaxNodes.module_name(pnode) + ''
+      if mod_name != '' and !starts_with?(mod_name, 'HeySessionEntry')
+        return mod_name + '.' + bare_name
+      end
+      return bare_name
+    end
+    set pid = prepared.parent_ids[pid]
+  end
+  return bare_name
+end
+
+private fn hctx_build_sig_names_2d(signatures, prepared_arr)
+  let bare_2d = []
+  let qual_2d = []
+  for sig in signatures
+    let prep_u = prepared_arr[sig.origin.unit_id]
+    if prep_u != nil
+      let fn_node = prep_u.prepared.nodes[sig.origin.node_id]
+      let binder = JytFinalSyntaxNodes.binder(fn_node)
+      let fname = ''
+      if binder != nil
+        set fname = JytFinalSyntaxNodes.name(binder)
+      end
+      let qname = hctx_node_qual_name(prep_u.prepared, sig.origin.node_id, fname)
+      set bare_2d = hctx_put_2d(bare_2d, sig.target.unit_id, sig.target.function_id, fname)
+      set qual_2d = hctx_put_2d(qual_2d, sig.target.unit_id, sig.target.function_id, qname)
+    end
+  end
+  return {bare: bare_2d, qual: qual_2d}
+end
+
+private fn hctx_project(snapshot)
+  let attachment = JytResolutionAttachment.attach_occurrences(snapshot)
+  if !attachment.ok
+    return attachment
+  end
+  let attached = attachment.value
+  let unit_count = len(attached.units)
+  let rcat = hctx_build_receiver_catalog(attached, snapshot)
+  let closure = hctx_reachable_closure(attached, snapshot, rcat)
+  let prep = hctx_prepare_active_units(attached, snapshot, closure.active_units, unit_count)
+  if !prep.ok
+    return prep
+  end
+  let snames = hctx_build_sig_names_2d(attached.signatures, prep.value.prepared_arr)
+  let wa = hctx_collect_wa_descriptors(prep.value.prepared_arr, prep.value.active_unit_ids, closure.seen_w, closure.seen_a)
+  let uctxs = hctx_build_unit_contexts(snapshot, prep.value.active_unit_ids, prep.value.prepared_arr, closure.signatures, snames.qual, wa, unit_count)
+  if !uctxs.ok
+    return uctxs
+  end
+  let descriptors = hctx_descriptors(closure.signatures, attached.signatures, uctxs.value.units_arr)
+  if !descriptors.ok
+    return descriptors
+  end
+  let lfns = hctx_lower_scc_functions(descriptors.value.functions, descriptors.value.summaries, uctxs.value.units_arr, closure.edges_2d)
+  if !lfns.ok
+    return lfns
+  end
+  let lextras = hctx_lower_extra_carriers(wa, prep.value.active_unit_ids, uctxs.value.units_arr, lfns.value.emitted_scopes)
+  if !lextras.ok
+    return lextras
+  end
+  let mbanks = hctx_collect_module_banks(snapshot, prep.value.active_unit_ids, uctxs.value.units_arr, lextras.value.emitted_scopes)
+  let targets = hctx_build_targets(lfns.value.ordered_fns, lfns.value.ordered_sums, uctxs.value.units_arr, snames.bare, wa.worker_descriptors, wa.actor_descriptors)
+  let inferred = JytHirInference.analyze_program(lfns.value.scc_reindexed, lfns.value.lowered_functions, lextras.value.program_carrier, lextras.value.lowered_workers, lextras.value.lowered_actors, lextras.value.lowered_unit_inits, mbanks.all_bindings, hctx_take(lfns.value.ordered_sums, len(lfns.value.lowered_functions)), targets, mbanks.unit_locators, rcat)
+  if !inferred.ok
+    return inferred
+  end
+  let metadata = {scopes: mbanks.all_scopes, bindings: inferred.value.bindings, targets: inferred.value.targets, branches: mbanks.branches, program_carrier: inferred.value.program_carrier, lowered_unit_inits: inferred.value.lowered_unit_inits, lowered_workers: inferred.value.lowered_workers, lowered_actors: inferred.value.lowered_actors, root_let_bindings_by_unit: uctxs.value.root_lets, imported_let_bindings_by_unit: uctxs.value.imported_lets, call_instances: inferred.value.call_instances, specialized_functions: inferred.value.specialized_functions, unit_locators: mbanks.unit_locators, target_names: snames.bare, warning_levels: mbanks.warning_levels, resolution_warnings: mbanks.resolution_warnings, reflection_json: mbanks.reflection_json}
+  return Result.ok({source_identity: attached.source_identity, lowered_functions: inferred.value.lowered_functions, metadata: metadata})
+end
+
+private fn hctx_user_refusal?(code, err)
+  if type(code) != 'string' or code == '' or code == 'hir_internal'
+    return false
+  end
+  if starts_with?(code, 'hir_types_')
+    return code != 'hir_types_duplicate_binding' and code != 'hir_types_invalid_type' and code != 'hir_types_invalid_operator' and code != 'hir_types_operator_arity'
+  end
+  if code == 'hir_expression_reference'
+    return err == 'binding read requires a selected value reference' or err == 'module namespace cannot become a value receiver'
+  end
+  if code == 'hir_context_reference'
+    return err == 'selected binding is outside lexical ownership or precedes initialization'
+  end
+  if code == 'hir_call_arguments' or code == 'hir_call_spread' or code == 'hir_job_unknown_option' or code == 'hir_job_bounded_options' or code == 'hir_job_order' or code == 'hir_actor_await_not_last' or code == 'hir_actor_await_context' or code == 'hir_break_outside_loop' or code == 'hir_next_outside_loop'
+    return true
+  end
+  if code == 'hir_worker_parameters' or code == 'hir_program_unsupported_statement' or code == 'hir_function_unsupported_statement' or code == 'hir_template_parameters' or code == 'hir_template_context'
+    return true
+  end
+  return code == 'hir_function_rebind' or code == 'hir_function_duplicate_binding' or code == 'hir_module_control_flow' or code == 'hir_context_program' or code == 'hir_expression_spread' or code == 'hir_expression_record_value' or code == 'hir_expression_array_element' or code == 'hir_actor_state'
+end
+
+private fn hctx_map_session_origin(locator, line, snapshot)
+  if type(snapshot) == 'object' and has?(snapshot, 'session_origins') and type(snapshot.session_origins) == 'array'
+    for origin in snapshot.session_origins
+      if type(origin) == 'object' and origin.file == locator and type(origin.origin_label) == 'string'
+        let mapped = line
+        if type(line) == 'integer' and type(origin.start_line) == 'integer' and type(origin.end_line) == 'integer' and type(origin.origin_line) == 'integer' and line >= origin.start_line and line <= origin.end_line
+          set mapped = origin.origin_line + (line - origin.start_line)
+        end
+        return {path: origin.origin_label + '', line: mapped}
+      end
+    end
+  end
+  return {path: locator + '', line: line}
+end
+
+private fn hctx_normalize_hir_failure(failure, snapshot)
+  if type(failure.value) == 'array'
+    return failure
+  end
+  if type(failure.value) == 'object' and has?(failure.value, 'locator') and has?(failure.value, 'line') and has?(failure.value, 'column') and has?(failure.value, 'reason')
+    let mapped = hctx_map_session_origin(failure.value.locator, failure.value.line, snapshot)
+    return Result.error_with(failure.code, mapped.path + ':' + to_s(mapped.line) + ':' + to_s(failure.value.column) + ': error: ' + failure.value.reason)
+  end
+  if hctx_user_refusal?(failure.code, failure.error)
+    let msg = failure.error + ''
+    if find(msg, ': error: ') < 0 and type(snapshot) == 'object' and type(snapshot.parse_artifact) == 'object' and type(snapshot.parse_artifact.units) == 'array' and len(snapshot.parse_artifact.units) > 0
+      let u0 = snapshot.parse_artifact.units[0]
+      if type(u0) == 'object' and type(u0.locator) == 'string' and u0.locator != ''
+        let mapped_u0 = hctx_map_session_origin(u0.locator, 0, snapshot)
+        set msg = mapped_u0.path + ': error: ' + msg
+      end
+    end
+    return Result.error_with(failure.code, msg)
+  end
+  return Result.error_with('hir_internal', failure.error)
+end
+
+module JytHir
+  fn from_snapshot(snapshot)
+    let projected = hctx_project(snapshot)
+    if !projected.ok
+      return hctx_normalize_hir_failure(projected, snapshot)
+    end
+    let context = projected.value
+    let assembled = JytHirModules.assemble_module(context.source_identity, context.lowered_functions, context.metadata)
+    if !assembled.ok
+      return hctx_normalize_hir_failure(assembled, snapshot)
+    end
+    return assembled
+  end
+end

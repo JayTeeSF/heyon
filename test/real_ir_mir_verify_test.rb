@@ -713,7 +713,7 @@ record_case.call('reject_unlowered_semantic_mir_in_verify_and_emit_llvm', 'bound
   need([1, 70].include?(st_l.exitstatus) && !File.exist?(ll_out), "emit-llvm must exit non-zero with no output on semantic MIR: #{err_l}")
   row[:verify_code] = parse_error_code(err_v)
   row[:emit_code] = parse_error_code(err_l)
-  need(!row[:emit_code].nil?, 'emit-llvm must report structured HeyMirVerify error code')
+  need(!row[:emit_code].nil?, 'emit-llvm must report structured JytMirVerify error code')
 end
 
 # --- Cleanup-Slot & borrow_owner_phi Flavor Soundness Refusals ---
@@ -1329,7 +1329,7 @@ negative_mutations.each do |name, expected_code, builder|
 
     _, stderr_l, st_l = run_phase('emit-llvm', in_path, ll_out)
     need([1, 70].include?(st_l.exitstatus) && !File.exist?(ll_out), "emit-llvm must also reject #{name} with zero output")
-    need(parse_error_code(stderr_l) == expected_code, "emit-llvm must propagate HeyMirVerify diagnostic code #{expected_code}")
+    need(parse_error_code(stderr_l) == expected_code, "emit-llvm must propagate JytMirVerify diagnostic code #{expected_code}")
 
 if name == "neg2_unproved_i64_add"
   message = parse_error_message(stderr_v).to_s

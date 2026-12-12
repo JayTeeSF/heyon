@@ -14,7 +14,7 @@ printf 'false\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n' > "$expected"
 "$work/llvm" > "$work/llvm.out"
 cmp "$expected" "$work/llvm.out"
 
-if grep -F 'native-c-fallback' "$ROOT/tools/hey_run.hey" >/dev/null
+if grep -F 'native-c-fallback' "$ROOT/tools/jyt_run.jyt" >/dev/null
 then
   echo 'source runner still contains native-C fallback' >&2
   exit 1

@@ -11,7 +11,7 @@ make_repo() {
   cp "$ROOT/tools/hey_finalize_release.hey" "$repo/tools/hey_finalize_release.hey"
   chmod 0755 "$repo/libexec/hey-finalize-release"
   printf 'build/\n' > "$repo/.gitignore"
-  cat > "$repo/stdlib/Version.hey" <<'HEY'
+  cat > "$repo/stdlib/Version.jyt" <<'HEY'
 module Version
   fn current()
     return '0.99.382a'

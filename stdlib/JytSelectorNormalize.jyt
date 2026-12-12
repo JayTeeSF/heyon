@@ -1,0 +1,97 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: syntax-only call normalization consumed by the canonical name resolver
+
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+import 'stdlib:Text'
+
+private fn hey_selector_normalize_text_value(value)
+  if value == nil
+    return ''
+  end
+  return value
+end
+
+private fn hey_selector_normalize_node?(value)
+  return value != nil and JytFinalSyntaxNodes.node?(value)
+end
+
+private fn hey_selector_normalize_record_value(node, form, qualifier, selector, receiver, arguments)
+  let callee = nil
+  if JytFinalSyntaxNodes.kind_id(node) == JytFinalSyntaxNodes.NK_CALL_EXPR()
+    set callee = JytFinalSyntaxNodes.callee(node)
+  end
+  let operands = arguments
+  let receiver_operands = 0
+  if receiver != nil
+    let ops = [receiver]
+    for arg in arguments
+      set ops = push(ops, arg)
+    end
+    set operands = ops
+    set receiver_operands = 1
+  end
+  return {
+    form: form,
+    callee: callee,
+    qualifier: qualifier,
+    selector: selector,
+    receiver: receiver,
+    arguments: arguments,
+    operands: operands,
+    explicit_argument_count: len(arguments),
+    receiver_operand_count: receiver_operands,
+    span: JytFinalSyntaxNodes.span(node)
+  }
+end
+
+private fn hey_selector_normalize_receiver_value(node, receiver, member, arguments)
+  let selector = hey_selector_normalize_text_value(member)
+  if hey_selector_normalize_node?(receiver) and JytFinalSyntaxNodes.kind_id(receiver) == JytFinalSyntaxNodes.NK_NAME_EXPR()
+    let base = hey_selector_normalize_text_value(JytFinalSyntaxNodes.name(receiver))
+    let segments = JytFinalSyntaxNodes.module_path(receiver)
+    if segments != nil and len(segments) > 0
+      set base = Text.join(segments, '/')
+    end
+    return hey_selector_normalize_record_value(node, 'unresolved_selection', base, selector, receiver, arguments)
+  end
+  return hey_selector_normalize_record_value(node, 'value_receiver', '', selector, receiver, arguments)
+end
+
+private fn hey_selector_normalize_call_value(node)
+  let callee = JytFinalSyntaxNodes.callee(node)
+  let arguments = JytFinalSyntaxNodes.arguments(node)
+  if !hey_selector_normalize_node?(callee)
+    return hey_selector_normalize_record_value(node, 'callable_value', '', '', nil, arguments)
+  end
+  let callee_kind = JytFinalSyntaxNodes.kind_id(callee)
+  if callee_kind == JytFinalSyntaxNodes.NK_MEMBER_EXPR()
+    return hey_selector_normalize_receiver_value(node, JytFinalSyntaxNodes.receiver(callee), JytFinalSyntaxNodes.member(callee), arguments)
+  end
+  if callee_kind == JytFinalSyntaxNodes.NK_NAME_EXPR()
+    return hey_selector_normalize_record_value(node, 'bare', '', hey_selector_normalize_text_value(JytFinalSyntaxNodes.name(callee)), nil, arguments)
+  end
+  return hey_selector_normalize_record_value(node, 'callable_value', '', '', nil, arguments)
+end
+
+module JytSelectorNormalize
+  fn call_site(node)
+    if !hey_selector_normalize_node?(node)
+      return nil
+    end
+    let kind = JytFinalSyntaxNodes.kind_id(node)
+    if kind == JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+      return hey_selector_normalize_receiver_value(node, JytFinalSyntaxNodes.receiver(node), JytFinalSyntaxNodes.member(node), JytFinalSyntaxNodes.arguments(node))
+    end
+    if kind == JytFinalSyntaxNodes.NK_CALL_EXPR()
+      return hey_selector_normalize_call_value(node)
+    end
+    return nil
+  end
+
+  fn member_site(node)
+    if !hey_selector_normalize_node?(node) or JytFinalSyntaxNodes.kind_id(node) != JytFinalSyntaxNodes.NK_MEMBER_EXPR()
+      return nil
+    end
+    return hey_selector_normalize_receiver_value(node, JytFinalSyntaxNodes.receiver(node), JytFinalSyntaxNodes.member(node), [])
+  end
+end

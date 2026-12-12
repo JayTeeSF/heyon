@@ -50,16 +50,16 @@ if grep -rho '<link rel="canonical"[^>]*>' "$site" | grep -v "href=\"$ORIGIN/" >
 fi
 
 # --- A2. the origin is configurable in the generator and defaults to https://hey-lang.org
-if ! grep -q 'https://hey-lang\.org' stdlib/Docs.hey; then
-  echo 'FAIL stdlib/Docs.hey no longer defaults to https://hey-lang.org' >&2
+if ! grep -q 'https://hey-lang\.org' stdlib/Docs.jyt; then
+  echo 'FAIL stdlib/Docs.jyt no longer defaults to https://hey-lang.org' >&2
   fail=1
 fi
-if ! grep -q "Env\.default('HEY_DOCS_ORIGIN'" stdlib/Docs.hey; then
-  echo 'FAIL stdlib/Docs.hey docs_canonical_origin() no longer reads HEY_DOCS_ORIGIN' >&2
+if ! grep -q "Env\.default('HEY_DOCS_ORIGIN'" stdlib/Docs.jyt; then
+  echo 'FAIL stdlib/Docs.jyt docs_canonical_origin() no longer reads HEY_DOCS_ORIGIN' >&2
   fail=1
 fi
-if ! grep -q 'MUST be built from' stdlib/Docs.hey; then
-  echo 'FAIL stdlib/Docs.hey lost the canonical-domain rule comment' >&2
+if ! grep -q 'MUST be built from' stdlib/Docs.jyt; then
+  echo 'FAIL stdlib/Docs.jyt lost the canonical-domain rule comment' >&2
   fail=1
 fi
 

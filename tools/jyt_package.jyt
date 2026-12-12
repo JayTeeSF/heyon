@@ -1,0 +1,202 @@
+# Package/distribution command: all orchestration stays in Hey, with no Python/Node/Ruby body.
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:PackageAudit'
+import 'stdlib:Packages'
+import 'stdlib:Text'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytTokens'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+
+# The module declarations of one syntax tree that hold no `exposes` declaration, by name.
+fn package_bare_modules(tree)
+  let bare = []
+  for node in JytFinalSyntaxNodes.children(tree)
+    if JytFinalSyntaxNodes.kind_id(node) == JytFinalSyntaxNodes.NK_MODULE_DECL()
+      let declared = false
+      for item in JytFinalSyntaxNodes.children(node)
+        if JytFinalSyntaxNodes.kind_id(item) == JytFinalSyntaxNodes.NK_EXPOSES_DECL()
+          set declared = true
+        end
+      end
+      if !declared
+        set bare = push(bare, JytFinalSyntaxNodes.module_name(node))
+      end
+    end
+  end
+  return bare
+end
+
+# A published package names its public surface: every module file the manifest lists must give each of its
+# modules an `exposes` line. Scripts and apps are never packed, so they keep the all-public default.
+fn package_surface_refusals(root)
+  let manifest_path = Files.join(root, 'jyt-package.json')
+  if !Files.exists?(manifest_path)
+    set manifest_path = Files.join(root, 'hey-package.json')
+  end
+  if !Files.exists?(manifest_path)
+    return []
+  end
+  let manifest = Json.decode(Files.read_text(manifest_path))
+  if type(manifest) != 'object' or type(manifest.modules) != 'object'
+    return []
+  end
+  let refusals = []
+  for alias in keys(manifest.modules)
+    let relative = manifest.modules[alias]
+    if type(relative) == 'string' and Files.exists?(Files.join(root, relative))
+      let tokens = read_source_text_into_tokens(Files.read_text(Files.join(root, relative)))
+      if len(tokens) > 0 and tokens[len(tokens) - 1].kind_id == JytTokens.TOK_EOF()
+        let tree = JytSyntaxTree.parse_tokens(tokens)
+        for name in package_bare_modules(tree)
+          set refusals = push(refusals, "#{relative}: module #{name} has no `exposes` line. A published module names its public surface: add `exposes` followed by the names other packages may use; the rest stay private to the package. Scripts and apps need no `exposes` line.")
+        end
+      end
+    end
+  end
+  return refusals
+end
+
+private fn package_publish_staged_dist(stage, dest)
+  let backup = dest + '.old'
+  if Files.exists?(backup)
+    let _cleared = Files.remove_tree(backup)
+  end
+  if Files.exists?(dest)
+    let _kept = Files.move(dest, backup)
+    if Files.exists?(dest)
+      let _removed = Files.remove_tree(stage)
+      fail 'distribution_backup_failed'
+    end
+  end
+  let _published = Files.move(stage, dest)
+  if !Files.exists?(dest) or Files.exists?(stage)
+    if Files.exists?(backup)
+      let _restored = Files.move(backup, dest)
+    end
+    fail 'distribution_publish_failed'
+  end
+  if Files.exists?(backup)
+    let _cleared = Files.remove_tree(backup)
+  end
+end
+
+fn package_vendor_dist(args)
+  let source = Cli.flag(args, 'source', '')
+  let dest = Cli.flag(args, 'dest', '')
+  if source == '' or dest == ''
+    fail 'package_usage: vendor-dist requires --source and --dest'
+  end
+  let parent = Files.dirname(dest)
+  let _ensured = Files.ensure_dir(parent)
+  let staged = Files.temp_dir(parent, '.hey-vendor')
+  if !staged.ok
+    fail 'distribution_invalid: cannot stage beside ' + dest + ': ' + staged.error
+  end
+  let stage = staged.value
+  let copied = Files.copy_sdk_tree(source, stage)
+  if !copied.ok
+    let _removed = Files.remove_tree(stage)
+    fail 'distribution_invalid: ' + copied.error
+  end
+  for relative in ['bin/hey', 'bin/hey-selfc', 'libexec/hey/hey-toolchain']
+    let path = Files.join(stage, relative)
+    if !Files.file?(path) or !Files.make_executable(path).ok
+      let _removed = Files.remove_tree(stage)
+      fail 'distribution_invalid: ' + path
+    end
+  end
+  package_publish_staged_dist(stage, dest)
+  says 'vendored distribution to ' + dest
+end
+
+private fn package_parse_audit_args(args)
+  let target_dir = ''
+  let json_mode = false
+  let strict_mode = false
+  let project_mode = false
+  let lock_args = ['audit']
+  let i = 1
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--json'
+      set json_mode = true
+    elsif tok == '--strict'
+      set strict_mode = true
+    elsif tok == '--project' and i + 1 < len(args)
+      set project_mode = true
+      set target_dir = args[i + 1]
+      set lock_args = push(push(lock_args, tok), args[i + 1])
+      set i = i + 1
+    elsif tok == '--registry' and i + 1 < len(args)
+      set lock_args = push(push(lock_args, tok), args[i + 1])
+      set i = i + 1
+    elsif !Text.starts_with?(tok, '-') and len(target_dir) == 0
+      set target_dir = tok
+    else
+      set lock_args = push(lock_args, tok)
+    end
+    set i = i + 1
+  end
+  if len(target_dir) == 0
+    set target_dir = '.'
+  end
+  return {target_dir: target_dir, json_mode: json_mode, strict_mode: strict_mode, project_mode: project_mode, lock_args: lock_args}
+end
+
+private fn package_run_audit(args)
+  let opts = package_parse_audit_args(args)
+  let has_lock = Files.file?(Files.join(opts.target_dir, 'jyt.lock.json')) or Files.file?(Files.join(opts.target_dir, 'hey.lock.json'))
+  if opts.project_mode and has_lock
+    let lock_res = Packages.command(opts.lock_args)
+    if !lock_res.ok
+      fail lock_res.code + ': ' + lock_res.error
+    end
+    if !opts.json_mode
+      for msg in lock_res.value.messages
+        says msg
+      end
+    end
+  end
+  let cap_res = PackageAudit.audit(opts.target_dir)
+  if !cap_res.ok
+    fail cap_res.code + ': ' + cap_res.error
+  end
+  if opts.json_mode
+    says PackageAudit.report_json(cap_res.value)
+  else
+    for line in PackageAudit.report_lines(cap_res.value)
+      says line
+    end
+  end
+  if opts.strict_mode and len(cap_res.value.undeclared_capabilities) > 0
+    fail 'package_audit_undeclared_capabilities: ' + Text.join(cap_res.value.undeclared_capabilities, ', ')
+  end
+end
+
+program
+  let args = Cli.args()
+  if len(args) >= 1 and args[0] == 'vendor-dist'
+    package_vendor_dist(args)
+    return
+  end
+  if len(args) >= 1 and args[0] == 'audit'
+    package_run_audit(args)
+    return
+  end
+  if len(args) >= 2 and args[0] == 'pack'
+    let refusals = package_surface_refusals(args[1])
+    if len(refusals) > 0
+      fail 'package_surface_undeclared: ' + Text.join(refusals, "\npackage_surface_undeclared: ")
+    end
+  end
+  let result = Packages.command(args)
+  if !result.ok
+    fail result.code + ': ' + result.error
+  end
+  for message in result.value.messages
+    says message
+  end
+end

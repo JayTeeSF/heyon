@@ -77,7 +77,7 @@ HEY_REACTOR_STATS=1 "$OUT/shutdown" >"$OUT/shutdown.out" 2>"$OUT/shutdown.err"
 printf '%s\n' "$shutdown_total" >"$OUT/shutdown.expected"
 cmp "$OUT/shutdown.expected" "$OUT/shutdown.out"
 
-./bin/hey tools/check_reactor_stats.hey \
+./bin/hey tools/check_reactor_stats.jyt \
   "$OUT/thousand.err" "$stress_total" "$OUT/shutdown.err" "$shutdown_total"
 printf 'persistent reactor registration and shutdown regression ok waits=%s soft_fd_limit=%s\n' \
   "$(( stress_total + shutdown_total ))" "$soft_limit"

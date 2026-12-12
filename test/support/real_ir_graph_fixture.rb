@@ -4,17 +4,17 @@ require 'fileutils'
 require 'open3'
 require_relative 'native_hey_driver'
 
-# HeyIr's MIR opcode numbers, read from stdlib/HeyIr.hey's structured HeyIr.all_ops() list via a compiled Hey driver,
+# JytIr's MIR opcode numbers, read from stdlib/JytIr.jyt's structured JytIr.all_ops() list via a compiled Hey driver,
 # so the tests never keep a second copy of the numbers or branch on cold formatting strings. The printed table is
-# cached under build/ by the digest of everything that determines it (HeyIr.hey, Result.hey, the driver, hey-compile,
+# cached under build/ by the digest of everything that determines it (JytIr.hey, Result.hey, the driver, hey-compile,
 # and the pipeline product).
 module HeyIrOpcodes
   ROOT = File.expand_path('../..', __dir__)
   DRIVER = File.join(ROOT, 'test', 'fixtures', 'compiler', 'real_ir_correction', 'opcode_table_driver.hey')
-  INPUTS = [File.join(ROOT, 'stdlib', 'HeyIr.hey'), File.join(ROOT, 'stdlib', 'Result.hey'), DRIVER].freeze
+  INPUTS = [File.join(ROOT, 'stdlib', 'JytIr.hey'), File.join(ROOT, 'stdlib', 'Result.hey'), DRIVER].freeze
   CACHE = File.join(ROOT, 'build', 'test-support', 'hey-ir-opcodes')
 
-  # Compiles the driver into WORK and returns HeyIr's structured opcode descriptors, without the cache.
+  # Compiles the driver into WORK and returns JytIr's structured opcode descriptors, without the cache.
   def self.read_descriptors_from_heyir(work, pipeline: NativeHeyDriver.pipeline)
     exe = NativeHeyDriver.compile(DRIVER, File.join(work, 'opcode_table_driver'), work: work, pipeline: pipeline)
     stdout, stderr, status = Open3.capture3(NativeHeyDriver.clean_env(work, pipeline), exe, chdir: ROOT)
@@ -22,7 +22,7 @@ module HeyIrOpcodes
     parse_descriptors(stdout)
   end
 
-  # Compiles the driver into WORK and returns HeyIr's table as {name => id}, without the cache.
+  # Compiles the driver into WORK and returns JytIr's table as {name => id}, without the cache.
   def self.read_from_heyir(work, pipeline: NativeHeyDriver.pipeline)
     descriptors_to_table(read_descriptors_from_heyir(work, pipeline: pipeline))
   end
@@ -36,8 +36,8 @@ module HeyIrOpcodes
       id = Integer(m[1])
       name = m[2]
       terminator = (m[3] == 'terminator')
-      raise "HeyIr names opcode #{name} twice" if seen_names.key?(name)
-      raise "HeyIr assigns opcode id #{id} twice (#{seen_ids[id]} and #{name})" if seen_ids.key?(id)
+      raise "JytIr names opcode #{name} twice" if seen_names.key?(name)
+      raise "JytIr assigns opcode id #{id} twice (#{seen_ids[id]} and #{name})" if seen_ids.key?(id)
       seen_names[name] = true
       seen_ids[id] = name
       { id: id, name: name, terminator: terminator }.freeze
@@ -45,7 +45,7 @@ module HeyIrOpcodes
     raise 'opcode_table_driver printed no opcodes' if descriptors.empty?
     expected_ids = (1..descriptors.size).to_a
     actual_ids = descriptors.map { |d| d[:id] }.sort
-    raise "HeyIr opcode ids must be dense 1..#{descriptors.size}, got #{actual_ids.inspect}" unless actual_ids == expected_ids
+    raise "JytIr opcode ids must be dense 1..#{descriptors.size}, got #{actual_ids.inspect}" unless actual_ids == expected_ids
     descriptors.freeze
   end
 
@@ -57,12 +57,12 @@ module HeyIrOpcodes
     descriptors_to_table(parse_descriptors(text))
   end
 
-  # Raises unless TABLE ({name => id}) is exactly HeyIr's table HEYIR.
+  # Raises unless TABLE ({name => id}) is exactly JytIr's table HEYIR.
   def self.check_agreement!(table, heyir)
     diffs = (table.keys | heyir.keys).sort.filter_map do |name|
-      "#{name}: test table #{table[name].inspect}, HeyIr #{heyir[name].inspect}" unless table[name] == heyir[name]
+      "#{name}: test table #{table[name].inspect}, JytIr #{heyir[name].inspect}" unless table[name] == heyir[name]
     end
-    raise "test opcode table disagrees with stdlib/HeyIr.hey: #{diffs.join('; ')}" unless diffs.empty?
+    raise "test opcode table disagrees with stdlib/JytIr.jyt: #{diffs.join('; ')}" unless diffs.empty?
     table
   end
 

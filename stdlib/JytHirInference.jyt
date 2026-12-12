@@ -1,0 +1,3835 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: pure-IR reaching-definitions dataflow, SCC summaries, call-site parameter join, and specialization
+
+import 'JytHirGraph.jyt'
+import 'JytIr.jyt'
+import 'Result.jyt'
+import 'JytHirTypes.jyt'
+
+private fn hi_FACT_UNSET()
+  return -1
+end
+
+private fn hi_BOOL_FALSE()
+  return -2
+end
+
+private fn hi_BOOL_TRUE()
+  return -3
+end
+
+private fn hi_EMPTY_ARRAY()
+  return 21
+end
+
+private fn hi_sk_join()
+  return 0
+end
+
+private fn hi_sk_result_ok()
+  return 1
+end
+
+private fn hi_sk_result_err()
+  return 2
+end
+
+private fn hi_sk_range_elem()
+  return 3
+end
+
+private fn hi_sk_iter_elem()
+  return 4
+end
+
+private fn hi_sk_type_guard_base()
+  return 100
+end
+
+private fn hi_id(ref)
+  return ref.hir_id
+end
+
+private fn hi_empty(count, fill)
+  let out = []
+  for _i in 0..<count
+    set out = push(out, fill)
+  end
+  return out
+end
+
+private fn hi_put_2d(grid, u, id, val)
+  let out = grid
+  while len(out) <= u
+    set out = push(out, [])
+  end
+  let row = out[u]
+  set out = put(out, u, [])
+  while len(row) <= id
+    set row = push(row, nil)
+  end
+  return put(out, u, put(row, id, val))
+end
+
+private fn hi_push_at(arr, idx, val)
+  let sub = arr[idx]
+  let a1 = put(arr, idx, [])
+  return put(a1, idx, push(sub, val))
+end
+
+private fn hi_put_field(rec, key, idx, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, put(arr, idx, val))
+end
+
+private fn hi_push_field(rec, key, val)
+  let arr = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, push(arr, val))
+end
+
+private fn hi_put_2d_field(rec, key, u, fid, val)
+  let grid = rec[key]
+  let r1 = put(rec, key, [])
+  return put(r1, key, hi_put_2d(grid, u, fid, val))
+end
+
+private fn hi_get_2d(grid, u, id)
+  if grid != nil and u >= 0 and u < len(grid)
+    let row = grid[u]
+    if id >= 0 and id < len(row)
+      return row[id]
+    end
+  end
+  return nil
+end
+
+
+private fn hi_bool_fact(val)
+  if val
+    return hi_BOOL_TRUE()
+  end
+  return hi_BOOL_FALSE()
+end
+
+private fn hi_err?(val)
+  return type(val) == 'object' and val.ok == false
+end
+
+private fn hi_result_fact?(fact)
+  return type(fact) == 'object' and fact.ok != false
+end
+
+private fn hi_public_type(fact)
+  if fact == hi_EMPTY_ARRAY()
+    return JytHirTypes.TY_ARRAY()
+  elsif fact == hi_BOOL_FALSE() or fact == hi_BOOL_TRUE()
+    return JytHirTypes.TY_BOOL()
+  elsif type(fact) == 'object'
+    return JytHirTypes.TY_OBJECT()
+  elsif fact == JytHirTypes.TY_UNKNOWN() or fact == hi_FACT_UNSET()
+    return JytHirTypes.TY_VALUE()
+  end
+  return fact
+end
+
+private fn hi_variant_join(left, right)
+  if left == nil
+    return right
+  elsif right == nil
+    return left
+  end
+  return {value: JytHirTypes.join2(left.value, right.value), error: JytHirTypes.join2(left.error, right.error)}
+end
+
+private fn hi_result_field(fact, field)
+  let out = 0
+  for variant in [fact.ok, fact.err]
+    if variant != nil
+      set out = JytHirTypes.join2(out, variant[field])
+    end
+  end
+  if out == 0
+    return JytHirTypes.TY_VALUE()
+  end
+  return out
+end
+
+private fn hi_join_facts(left, right)
+  if left == hi_FACT_UNSET()
+    return right
+  elsif right == hi_FACT_UNSET() or left == right
+    return left
+  elsif left == hi_EMPTY_ARRAY() and JytHirTypes.array_type?(right)
+    return right
+  elsif right == hi_EMPTY_ARRAY() and JytHirTypes.array_type?(left)
+    return left
+  elsif hi_result_fact?(left) and hi_result_fact?(right)
+    return {ok: hi_variant_join(left.ok, right.ok), err: hi_variant_join(left.err, right.err)}
+  end
+  let jt = JytHirTypes.join_types(hi_public_type(left), hi_public_type(right))
+  if !jt.ok
+    return jt
+  end
+  return jt.value
+end
+
+private fn hi_push_all(dst, items)
+  if items == nil or len(items) == 0
+    return dst
+  end
+  let out = dst
+  for item in items
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn hi_prepend_one(head, tail)
+  let out = [head]
+  for item in tail
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn hi_variant_equal?(a, b)
+  if a == nil or b == nil
+    return a == nil and b == nil
+  end
+  return a.value == b.value and a.error == b.error
+end
+
+private fn hi_fact_equal?(a, b)
+  let ra = hi_result_fact?(a)
+  let rb = hi_result_fact?(b)
+  if ra or rb
+    return ra and rb and hi_variant_equal?(a.ok, b.ok) and hi_variant_equal?(a.err, b.err)
+  end
+  return a == b
+end
+
+private fn hi_facts_equal?(a, b)
+  if len(a) != len(b)
+    return false
+  end
+  let idx = 0
+  while idx < len(a)
+    if !hi_fact_equal?(a[idx], b[idx])
+      return false
+    end
+    set idx = idx + 1
+  end
+  return true
+end
+
+private fn hi_tuple_find_idx(entries, args)
+  if entries == nil
+    return -1
+  end
+  let idx = 0
+  while idx < len(entries)
+    if hi_facts_equal?(entries[idx].args, args)
+      return idx
+    end
+    set idx = idx + 1
+  end
+  return -1
+end
+
+private fn hi_put_2d_tuple(grid, u, fid, args, ret_val)
+  let out = grid
+  while len(out) <= u
+    set out = push(out, [])
+  end
+  let urow = out[u]
+  set out = put(out, u, [])
+  while len(urow) <= fid
+    set urow = push(urow, nil)
+  end
+  let entries = urow[fid]
+  if entries == nil
+    set entries = []
+  end
+  set urow = put(urow, fid, [])
+  let pos = hi_tuple_find_idx(entries, args)
+  if pos >= 0
+    set entries = put(entries, pos, {args: args, ret: ret_val})
+  else
+    set entries = push(entries, {args: args, ret: ret_val})
+  end
+  return put(out, u, put(urow, fid, entries))
+end
+
+private fn hi_scalar_array_type(et)
+  if et == JytHirTypes.TY_INT()
+    return JytHirTypes.TY_INT_ARRAY()
+  elsif et == JytHirTypes.TY_FLOAT()
+    return JytHirTypes.TY_FLOAT_ARRAY()
+  elsif et == JytHirTypes.TY_BOOL()
+    return JytHirTypes.TY_BOOL_ARRAY()
+  end
+  return JytHirTypes.TY_ARRAY()
+end
+
+private fn hi_runtime_result_shape(val_tp)
+  return {
+    ok: {value: val_tp, error: JytHirTypes.TY_STRING()},
+    err: {value: JytHirTypes.TY_VALUE(), error: JytHirTypes.TY_STRING()}
+  }
+end
+
+private fn hi_dynamic_extern_abi?(abi)
+  if abi == nil or abi.unlowered
+    return false
+  end
+  if abi.result_payload_type > 0 or abi.result_rep == JytIr.REP_OBJECT()
+    return true
+  end
+  for ov in JytIr.opt_array(abi, 'overloads')
+    if ov.result_type != abi.result_type
+      return true
+    end
+  end
+  let iop = abi.intrinsic_op
+  return iop == JytIr.OP_CONTAINER_PUSH() or iop == JytIr.OP_CONTAINER_PUT() or iop == JytIr.OP_SLICE()
+end
+
+private fn hi_selector_names(carrier)
+  let count = len(carrier.selectors)
+  let out = hi_empty(count, '')
+  for sel in carrier.selectors
+    let cid = sel.key.constant_id
+    if cid >= 0 and cid < len(carrier.constants)
+      let payload = carrier.constants[cid].payload
+      if JytHirGraph.kind_id(payload) == JytHirGraph.NK_CONST_UTF8()
+        set out = put(out, sel.id.selector_id, payload.value)
+      end
+    end
+  end
+  return out
+end
+
+private fn hi_const_payload(constants, node)
+  if JytHirGraph.kind_id(node) != JytHirGraph.NK_HIR_CONST() or constants == nil
+    return nil
+  end
+  let cid = node.value.constant_id
+  if cid < 0 or cid >= len(constants)
+    return nil
+  end
+  return constants[cid].payload
+end
+
+private fn hi_extern_abi(extern_abis, node)
+  if JytHirGraph.kind_id(node) == JytHirGraph.NK_HIR_DIRECT_CALL()
+    return hi_get_2d(extern_abis, node.target.unit_id, node.target.function_id)
+  end
+  return nil
+end
+
+private fn hi_type_query_binding(nodes, extern_abis, expr_node)
+  let abi = hi_extern_abi(extern_abis, expr_node)
+  if abi != nil and abi.intrinsic_op == JytIr.OP_VALUE_TYPE() and len(expr_node.arguments) == 1
+    let inner = nodes[hi_id(expr_node.arguments[0])]
+    if JytHirGraph.kind_id(inner) == JytHirGraph.NK_HIR_BINDING_READ()
+      return inner.binding
+    end
+  end
+  return nil
+end
+
+private fn hi_seed_1arg_eq_or_call(carrier, expr, tag, p_b, u, fid, extern_abis, state)
+  if tag == JytHirGraph.NK_HIR_BINARY() and expr.operation == JytHirTypes.OP_EQUAL()
+    for pair in [[expr.left, expr.right], [expr.right, expr.left]]
+      let lpay = hi_const_payload(carrier.constants, carrier.nodes[hi_id(pair[1])])
+      if lpay != nil and JytHirGraph.kind_id(lpay) == JytHirGraph.NK_CONST_UTF8()
+        let gb = hi_type_query_binding(carrier.nodes, extern_abis, carrier.nodes[hi_id(pair[0])])
+        let gt = JytHirTypes.runtime_type_query_target(lpay.value)
+        if gb == p_b and gt > 0
+          return hi_put_2d_field(state, 'type_guards', u, fid, gt)
+        end
+      end
+    end
+  elsif tag == JytHirGraph.NK_HIR_DIRECT_CALL() and len(expr.arguments) == 1
+    let arg0 = carrier.nodes[hi_id(expr.arguments[0])]
+    if JytHirGraph.kind_id(arg0) == JytHirGraph.NK_HIR_BINDING_READ() and arg0.binding == p_b
+      let abi = hi_extern_abi(extern_abis, expr)
+      if abi != nil and abi.nullable_type > 0
+        return hi_put_2d_field(state, 'nullable_targets', u, fid, abi.nullable_type)
+      end
+    end
+  end
+  return state
+end
+
+private fn hi_seed_1arg_carrier(carrier, extern_roles, state)
+  let fn_rec = carrier.function
+  if len(fn_rec.parameters) != 1 or len(fn_rec.body) != 1
+    return state
+  end
+  let p_b = fn_rec.parameters[0]
+  let stmt = carrier.nodes[hi_id(fn_rec.body[0])]
+  if JytHirGraph.kind_id(stmt) != JytHirGraph.NK_HIR_RETURN() or stmt.value == nil
+    return state
+  end
+  let sel_names = hi_selector_names(carrier)
+  let expr = carrier.nodes[hi_id(stmt.value)]
+  let tag = JytHirGraph.kind_id(expr)
+  let u = fn_rec.target.unit_id
+  let fid = fn_rec.target.function_id
+  if tag == JytHirGraph.NK_HIR_PROPERTY_READ() and sel_names[expr.selector.selector_id] == 'ok'
+    let rnode = carrier.nodes[hi_id(expr.receiver)]
+    if JytHirGraph.kind_id(rnode) == JytHirGraph.NK_HIR_BINDING_READ() and rnode.binding == p_b
+      return hi_put_2d_field(state, 'result_preds', u, fid, hi_sk_result_ok())
+    end
+  elsif tag == JytHirGraph.NK_HIR_UNARY() and expr.operation == JytHirTypes.OP_LOGICAL_NOT()
+    let inner = carrier.nodes[hi_id(expr.operand)]
+    if JytHirGraph.kind_id(inner) == JytHirGraph.NK_HIR_PROPERTY_READ() and sel_names[inner.selector.selector_id] == 'ok'
+      let rnode = carrier.nodes[hi_id(inner.receiver)]
+      if JytHirGraph.kind_id(rnode) == JytHirGraph.NK_HIR_BINDING_READ() and rnode.binding == p_b
+        return hi_put_2d_field(state, 'result_preds', u, fid, hi_sk_result_err())
+      end
+    end
+  end
+  return hi_seed_1arg_eq_or_call(carrier, expr, tag, p_b, u, fid, extern_roles, state)
+end
+
+private fn hi_propagate_1arg_carrier(carrier, state)
+  let fn_rec = carrier.function
+  if len(fn_rec.parameters) != 1 or len(fn_rec.body) != 1
+    return state
+  end
+  let p_b = fn_rec.parameters[0]
+  let stmt = carrier.nodes[hi_id(fn_rec.body[0])]
+  if JytHirGraph.kind_id(stmt) != JytHirGraph.NK_HIR_RETURN() or stmt.value == nil
+    return state
+  end
+  let expr = carrier.nodes[hi_id(stmt.value)]
+  let tag = JytHirGraph.kind_id(expr)
+  let u = fn_rec.target.unit_id
+  let fid = fn_rec.target.function_id
+  let cur = state
+  if tag == JytHirGraph.NK_HIR_DIRECT_CALL() and len(expr.arguments) == 1
+    let argn = carrier.nodes[hi_id(expr.arguments[0])]
+    if JytHirGraph.kind_id(argn) == JytHirGraph.NK_HIR_BINDING_READ() and argn.binding == p_b
+      let cu = expr.target.unit_id
+      let cf = expr.target.function_id
+      let tg = hi_get_2d(cur.type_guards, cu, cf)
+      if tg != nil
+        set cur = hi_put_2d_field(cur, 'type_guards', u, fid, tg)
+      end
+      let rp = hi_get_2d(cur.result_preds, cu, cf)
+      if rp != nil
+        set cur = hi_put_2d_field(cur, 'result_preds', u, fid, rp)
+      end
+      let nt = hi_get_2d(cur.nullable_targets, cu, cf)
+      if nt != nil
+        set cur = hi_put_2d_field(cur, 'nullable_targets', u, fid, nt)
+      end
+    end
+  elsif tag == JytHirGraph.NK_HIR_UNARY() and expr.operation == JytHirTypes.OP_LOGICAL_NOT()
+    let inner = carrier.nodes[hi_id(expr.operand)]
+    if JytHirGraph.kind_id(inner) == JytHirGraph.NK_HIR_DIRECT_CALL() and len(inner.arguments) == 1
+      let argn = carrier.nodes[hi_id(inner.arguments[0])]
+      if JytHirGraph.kind_id(argn) == JytHirGraph.NK_HIR_BINDING_READ() and argn.binding == p_b and hi_get_2d(cur.result_preds, inner.target.unit_id, inner.target.function_id) == hi_sk_result_ok()
+        set cur = hi_put_2d_field(cur, 'result_preds', u, fid, hi_sk_result_err())
+      end
+    end
+  end
+  return cur
+end
+
+private fn hi_ctor_expr_src(carrier, params, expr_node)
+  let tag = JytHirGraph.kind_id(expr_node)
+  if tag == JytHirGraph.NK_HIR_BINDING_READ()
+    for i in 0..<len(params)
+      if params[i] == expr_node.binding
+        return {param: i}
+      end
+    end
+  elsif tag == JytHirGraph.NK_HIR_CONST()
+    let bpay = hi_const_payload(carrier.constants, expr_node)
+    if bpay != nil and JytHirGraph.kind_id(bpay) == JytHirGraph.NK_CONST_BOOL()
+      return {fact: hi_bool_fact(bpay.value)}
+    elsif expr_node.header.semantic_type != JytHirTypes.TY_UNKNOWN()
+      return {fact: expr_node.header.semantic_type}
+    end
+  end
+  return nil
+end
+
+private fn hi_seed_result_ctor(carrier, ctors)
+  let fn_rec = carrier.function
+  if len(fn_rec.body) != 1
+    return ctors
+  end
+  let stmt = carrier.nodes[hi_id(fn_rec.body[0])]
+  if JytHirGraph.kind_id(stmt) != JytHirGraph.NK_HIR_RETURN() or stmt.value == nil
+    return ctors
+  end
+  let expr = carrier.nodes[hi_id(stmt.value)]
+  if JytHirGraph.kind_id(expr) != JytHirGraph.NK_HIR_RECORD()
+    return ctors
+  end
+  let ok_s = nil
+  let val_s = nil
+  let err_s = nil
+  for entry in expr.entries
+    if entry.key == nil
+      return ctors
+    end
+    let kpay = hi_const_payload(carrier.constants, carrier.nodes[hi_id(entry.key)])
+    if kpay == nil or JytHirGraph.kind_id(kpay) != JytHirGraph.NK_CONST_UTF8()
+      return ctors
+    end
+    let vnode = carrier.nodes[hi_id(entry.value)]
+    if kpay.value == 'ok'
+      set ok_s = hi_ctor_expr_src(carrier, fn_rec.parameters, vnode)
+    elsif kpay.value == 'value'
+      set val_s = hi_ctor_expr_src(carrier, fn_rec.parameters, vnode)
+    elsif kpay.value == 'error'
+      set err_s = hi_ctor_expr_src(carrier, fn_rec.parameters, vnode)
+    end
+  end
+  if ok_s != nil and val_s != nil and err_s != nil
+    if has?(ok_s, 'param') or ok_s.fact == hi_BOOL_TRUE() or ok_s.fact == hi_BOOL_FALSE() or ok_s.fact == JytHirTypes.TY_BOOL()
+      return hi_put_2d(ctors, fn_rec.target.unit_id, fn_rec.target.function_id, {arity: len(fn_rec.parameters), ok_src: ok_s, val_src: val_s, err_src: err_s})
+    end
+  end
+  return ctors
+end
+
+private fn hi_map_ctor_src(carrier, params, args, src)
+  if has?(src, 'fact')
+    return src
+  end
+  return hi_ctor_expr_src(carrier, params, carrier.nodes[hi_id(args[src.param])])
+end
+
+private fn hi_prop_result_ctor(carrier, ctors)
+  let fn_rec = carrier.function
+  if len(fn_rec.body) != 1
+    return ctors
+  end
+  let stmt = carrier.nodes[hi_id(fn_rec.body[0])]
+  if JytHirGraph.kind_id(stmt) != JytHirGraph.NK_HIR_RETURN() or stmt.value == nil
+    return ctors
+  end
+  let expr = carrier.nodes[hi_id(stmt.value)]
+  if JytHirGraph.kind_id(expr) != JytHirGraph.NK_HIR_DIRECT_CALL() or (has?(expr, 'pieces') and type(expr.pieces) == 'array')
+    return ctors
+  end
+  let base = hi_get_2d(ctors, expr.target.unit_id, expr.target.function_id)
+  if base == nil or len(expr.arguments) != base.arity
+    return ctors
+  end
+  let ok_s = hi_map_ctor_src(carrier, fn_rec.parameters, expr.arguments, base.ok_src)
+  let val_s = hi_map_ctor_src(carrier, fn_rec.parameters, expr.arguments, base.val_src)
+  let err_s = hi_map_ctor_src(carrier, fn_rec.parameters, expr.arguments, base.err_src)
+  if ok_s != nil and val_s != nil and err_s != nil
+    return hi_put_2d(ctors, fn_rec.target.unit_id, fn_rec.target.function_id, {arity: len(fn_rec.parameters), ok_src: ok_s, val_src: val_s, err_src: err_s})
+  end
+  return ctors
+end
+
+private fn hi_detect_1arg_predicates(lowered_functions, extern_roles)
+  let state = {result_preds: [], type_guards: [], nullable_targets: []}
+  let ctors = []
+  for carrier in lowered_functions
+    set state = hi_seed_1arg_carrier(carrier, extern_roles, state)
+    set ctors = hi_seed_result_ctor(carrier, ctors)
+  end
+  for _pass in 0..<2
+    for carrier in lowered_functions
+      set state = hi_propagate_1arg_carrier(carrier, state)
+      set ctors = hi_prop_result_ctor(carrier, ctors)
+    end
+  end
+  return {...state, result_ctors: ctors}
+end
+
+private fn hi_detect_each_line_wrappers(lowered_functions, targets)
+  let out = []
+  for trec in targets
+    if has?(trec, 'external') and trec.external == true and trec.extern_abi != nil and (trec.extern_abi.effects & JytIr.EFF_NON_ESCAPING_CB()) != 0
+      set out = hi_put_2d(out, trec.target.unit_id, trec.target.function_id, true)
+    end
+  end
+  for _pass in 0..<2
+    for carrier in lowered_functions
+      let fn_rec = carrier.function
+      if len(fn_rec.parameters) == 2 and len(fn_rec.body) == 1
+        let stmt = carrier.nodes[hi_id(fn_rec.body[0])]
+        if JytHirGraph.kind_id(stmt) == JytHirGraph.NK_HIR_RETURN() and stmt.value != nil
+          let expr = carrier.nodes[hi_id(stmt.value)]
+          if JytHirGraph.kind_id(expr) == JytHirGraph.NK_HIR_DIRECT_CALL() and hi_get_2d(out, expr.target.unit_id, expr.target.function_id) == true and len(expr.arguments) == 2
+            let a0 = carrier.nodes[hi_id(expr.arguments[0])]
+            let a1 = carrier.nodes[hi_id(expr.arguments[1])]
+            if JytHirGraph.kind_id(a0) == JytHirGraph.NK_HIR_BINDING_READ() and a0.binding == fn_rec.parameters[0] and JytHirGraph.kind_id(a1) == JytHirGraph.NK_HIR_BINDING_READ() and a1.binding == fn_rec.parameters[1]
+              set out = hi_put_2d(out, fn_rec.target.unit_id, fn_rec.target.function_id, true)
+            end
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn hi_scan_carrier_refs(nodes, each_line_wrappers, state)
+  let rc = state.ref_counts
+  let okc = state.ok_ref_counts
+  let dc = state.direct_counts
+  let esc = state.escaped
+  let spr = state.spread_called
+  for node in nodes
+    let tag = JytHirGraph.kind_id(node)
+    if tag == JytHirGraph.NK_HIR_FUNCTION_REF() and JytHirGraph.kind_id(node.target) == JytHirGraph.NK_USER_TARGET_REF()
+      let u = node.target.unit_id
+      let f = node.target.function_id
+      set esc = hi_put_2d(esc, u, f, true)
+      let prev = hi_get_2d(rc, u, f)
+      if prev == nil
+        set prev = 0
+      end
+      set rc = hi_put_2d(rc, u, f, prev + 1)
+    elsif tag == JytHirGraph.NK_HIR_DIRECT_CALL()
+      let u = node.target.unit_id
+      let f = node.target.function_id
+      let prev = hi_get_2d(dc, u, f)
+      if prev == nil
+        set prev = 0
+      end
+      set dc = hi_put_2d(dc, u, f, prev + 1)
+      if has?(node, 'pieces') and type(node.pieces) == 'array'
+        set spr = hi_put_2d(spr, u, f, true)
+      end
+      if hi_get_2d(each_line_wrappers, u, f) == true and len(node.arguments) == 2
+        let cb = nodes[hi_id(node.arguments[1])]
+        if JytHirGraph.kind_id(cb) == JytHirGraph.NK_HIR_FUNCTION_REF() and JytHirGraph.kind_id(cb.target) == JytHirGraph.NK_USER_TARGET_REF()
+          let cu = cb.target.unit_id
+          let cf = cb.target.function_id
+          let cprev = hi_get_2d(okc, cu, cf)
+          if cprev == nil
+            set cprev = 0
+          end
+          set okc = hi_put_2d(okc, cu, cf, cprev + 1)
+        end
+      end
+    end
+  end
+  return {ref_counts: rc, ok_ref_counts: okc, direct_counts: dc, escaped: esc, spread_called: spr}
+end
+
+private fn hi_alloc_local_vars(carrier, params)
+  let var_to_binding = []
+  let binding_to_var = []
+  let local_bound = []
+  for p in params
+    let v = len(var_to_binding)
+    set var_to_binding = push(var_to_binding, p)
+    set binding_to_var = hi_put_2d(binding_to_var, p.unit_id, p.declaration_id, v)
+    set local_bound = push(local_bound, false)
+  end
+  for node in carrier.nodes
+    let tag = JytHirGraph.kind_id(node)
+    if tag == JytHirGraph.NK_HIR_BIND() or tag == JytHirGraph.NK_HIR_REBIND() or tag == JytHirGraph.NK_HIR_FOR() or tag == JytHirGraph.NK_HIR_BINDING_READ()
+      let b = node.binding
+      let v = hi_get_2d(binding_to_var, b.unit_id, b.declaration_id)
+      if v == nil
+        set v = len(var_to_binding)
+        set var_to_binding = push(var_to_binding, b)
+        set binding_to_var = hi_put_2d(binding_to_var, b.unit_id, b.declaration_id, v)
+        set local_bound = push(local_bound, false)
+      end
+      if tag == JytHirGraph.NK_HIR_BIND() or tag == JytHirGraph.NK_HIR_FOR()
+        set local_bound = put(local_bound, v, true)
+      end
+    end
+  end
+  return {var_to_binding: var_to_binding, binding_to_var: binding_to_var, local_bound: local_bound}
+end
+
+private fn hi_add_slot(cur, deps, seed, sk)
+  return hi_push_field(hi_push_field(hi_push_field(cur, 'dependencies', deps), 'seeds', seed), 'slot_kinds', sk)
+end
+
+private fn hi_set_dep_seed(cur, id, deps, seed)
+  return hi_put_field(hi_put_field(cur, 'dependencies', id, deps), 'seeds', id, seed)
+end
+
+private fn hi_join_slot(state, inputs)
+  let id = len(state.dependencies)
+  return {state: hi_add_slot(state, inputs, hi_FACT_UNSET(), hi_sk_join()), id: id}
+end
+
+private fn hi_expr_deps(state, root, defs)
+  let pending = [hi_id(root)]
+  let cursor = 0
+  while cursor < len(pending)
+    let id = pending[cursor]
+    set cursor = cursor + 1
+    if !state.visited[id]
+      set state = hi_put_field(state, 'visited', id, true)
+      let node = state.nodes[id]
+      if JytHirGraph.kind_id(node) == JytHirGraph.NK_HIR_BINDING_READ()
+        let v = hi_get_2d(state.binding_to_var, node.binding.unit_id, node.binding.declaration_id)
+        if v != nil and defs[v] >= 0
+          set state = hi_set_dep_seed(state, id, [defs[v]], -1)
+        end
+      end
+      for operand in JytHirGraph.expression_operands(node)
+        set pending = push(pending, hi_id(operand))
+      end
+    end
+  end
+  return state
+end
+
+private fn hi_extract_guards(state, cond_id, defs)
+  let node = state.nodes[cond_id]
+  let tag = JytHirGraph.kind_id(node)
+  if tag == JytHirGraph.NK_HIR_UNARY() and node.operation == JytHirTypes.OP_LOGICAL_NOT()
+    let inner = hi_extract_guards(state, hi_id(node.operand), defs)
+    return {then_list: inner.else_list, else_list: inner.then_list}
+  elsif tag == JytHirGraph.NK_HIR_BINARY() and node.operation == JytHirTypes.OP_LOGICAL_AND()
+    let lg = hi_extract_guards(state, hi_id(node.left), defs)
+    let rg = hi_extract_guards(state, hi_id(node.right), defs)
+    return {then_list: [...lg.then_list, ...rg.then_list], else_list: []}
+  elsif tag == JytHirGraph.NK_HIR_BINARY() and node.operation == JytHirTypes.OP_LOGICAL_OR()
+    let lg = hi_extract_guards(state, hi_id(node.left), defs)
+    let rg = hi_extract_guards(state, hi_id(node.right), defs)
+    return {then_list: [], else_list: [...lg.else_list, ...rg.else_list]}
+  elsif tag == JytHirGraph.NK_HIR_PROPERTY_READ() and state.selector_names[node.selector.selector_id] == 'ok'
+    let rnode = state.nodes[hi_id(node.receiver)]
+    if JytHirGraph.kind_id(rnode) == JytHirGraph.NK_HIR_BINDING_READ()
+      return {then_list: [{binding: rnode.binding, result_guard: hi_sk_result_ok()}], else_list: [{binding: rnode.binding, result_guard: hi_sk_result_err()}]}
+    end
+  elsif tag == JytHirGraph.NK_HIR_DIRECT_CALL() and len(node.arguments) == 1
+    let argn = state.nodes[hi_id(node.arguments[0])]
+    if JytHirGraph.kind_id(argn) == JytHirGraph.NK_HIR_BINDING_READ()
+      let cu = node.target.unit_id
+      let cf = node.target.function_id
+      let rp = hi_get_2d(state.env.result_preds, cu, cf)
+      if rp == hi_sk_result_ok()
+        return {then_list: [{binding: argn.binding, result_guard: hi_sk_result_ok()}], else_list: [{binding: argn.binding, result_guard: hi_sk_result_err()}]}
+      elsif rp == hi_sk_result_err()
+        return {then_list: [{binding: argn.binding, result_guard: hi_sk_result_err()}], else_list: [{binding: argn.binding, result_guard: hi_sk_result_ok()}]}
+      end
+      let tg = hi_get_2d(state.env.type_guards, cu, cf)
+      if tg != nil
+        return {then_list: [{binding: argn.binding, target_type: tg}], else_list: []}
+      end
+    end
+  elsif tag == JytHirGraph.NK_HIR_BINARY() and (node.operation == JytHirTypes.OP_EQUAL() or node.operation == JytHirTypes.OP_NOT_EQUAL())
+    return hi_extract_eq_guards(state, node, defs)
+  end
+  return {then_list: [], else_list: []}
+end
+
+private fn hi_extract_eq_guards(state, node, defs)
+  let is_neq = node.operation == JytHirTypes.OP_NOT_EQUAL()
+  for pair in [[node.left, node.right], [node.right, node.left]]
+    let expr_node = state.nodes[hi_id(pair[0])]
+    let payload = hi_const_payload(state.constants, state.nodes[hi_id(pair[1])])
+    if payload != nil
+      let ptag = JytHirGraph.kind_id(payload)
+      if ptag == JytHirGraph.NK_CONST_UTF8()
+        let gb = hi_type_query_binding(state.nodes, state.env.extern_abis, expr_node)
+        let gt = JytHirTypes.runtime_type_query_target(payload.value)
+        if gb != nil and gt > 0
+          let item = {binding: gb, target_type: gt}
+          if is_neq
+            return {then_list: [], else_list: [item]}
+          end
+          return {then_list: [item], else_list: []}
+        end
+      elsif ptag == JytHirGraph.NK_CONST_BOOL()
+        let sub = hi_extract_guards(state, hi_id(pair[0]), defs)
+        if (!payload.value and !is_neq) or (payload.value and is_neq)
+          return {then_list: sub.else_list, else_list: sub.then_list}
+        end
+        return sub
+      elsif ptag == JytHirGraph.NK_CONST_NIL() and JytHirGraph.kind_id(expr_node) == JytHirGraph.NK_HIR_BINDING_READ()
+        let v = hi_get_2d(state.binding_to_var, expr_node.binding.unit_id, expr_node.binding.declaration_id)
+        if v != nil and state.nullable_defs[v] != nil and defs[v] == state.nullable_defs[v].def_id
+          let item = {binding: expr_node.binding, target_type: state.nullable_defs[v].target_type}
+          if is_neq
+            return {then_list: [item], else_list: []}
+          end
+          return {then_list: [], else_list: [item]}
+        end
+      end
+    end
+  end
+  return {then_list: [], else_list: []}
+end
+
+private fn hi_apply_branch_guards(state, defs, guard_list)
+  let cur = state
+  let out_defs = defs
+  let narrowings = []
+  for g in guard_list
+    let v = hi_get_2d(cur.binding_to_var, g.binding.unit_id, g.binding.declaration_id)
+    if v != nil and out_defs[v] >= 0
+      let slot_id = len(cur.dependencies)
+      if has?(g, 'result_guard')
+        set cur = hi_add_slot(cur, [out_defs[v]], hi_FACT_UNSET(), g.result_guard)
+        set out_defs = put(out_defs, v, slot_id)
+      else
+        set cur = hi_add_slot(cur, [out_defs[v]], hi_FACT_UNSET(), hi_sk_type_guard_base() + g.target_type)
+        set out_defs = put(out_defs, v, slot_id)
+        set narrowings = push(narrowings, g)
+      end
+    end
+  end
+  return {state: cur, defs: out_defs, narrowings: narrowings}
+end
+
+private fn hi_body_if(state, node, ref_id, defs)
+  let st1 = hi_expr_deps(state, node.condition, defs)
+  let guards = hi_extract_guards(st1, hi_id(node.condition), defs)
+  let t_app = hi_apply_branch_guards(st1, defs, guards.then_list)
+  let e_app = hi_apply_branch_guards(t_app.state, defs, guards.else_list)
+  let cur = e_app.state
+  if len(t_app.narrowings) > 0 or len(e_app.narrowings) > 0
+    set cur = hi_put_field(cur, 'if_narrowings', ref_id, {then_narrowings: t_app.narrowings, else_narrowings: e_app.narrowings})
+  end
+  let left = hi_body_deps(cur, node.then_body, t_app.defs)
+  let right = hi_body_deps(left.state, node.else_body, e_app.defs)
+  set cur = right.state
+  let out_defs = defs
+  for v in 0..<len(defs)
+    if left.live and right.live
+      if left.defs[v] == right.defs[v]
+        set out_defs = put(out_defs, v, left.defs[v])
+      elsif left.defs[v] >= 0 and right.defs[v] >= 0
+        let joined = hi_join_slot(cur, [left.defs[v], right.defs[v]])
+        set cur = joined.state
+        set out_defs = put(out_defs, v, joined.id)
+      end
+    elsif left.live
+      set out_defs = put(out_defs, v, left.defs[v])
+    elsif right.live
+      set out_defs = put(out_defs, v, right.defs[v])
+    end
+  end
+  return {state: cur, defs: out_defs, live: left.live or right.live}
+end
+
+private fn hi_push_loop_def(cur, field, defs)
+  if !has?(cur, field) or cur[field] == nil
+    return cur
+  end
+  let prev = cur[field]
+  let clean = put(cur, field, [])
+  return put(clean, field, push(prev, defs))
+end
+
+private fn hi_body_loop(state, node, tag, defs)
+  let cur = state
+  if tag == JytHirGraph.NK_HIR_FOR()
+    set cur = hi_expr_deps(cur, node.iterable, defs)
+  end
+  let before = defs
+  let loop_defs = defs
+  for v in 0..<len(before)
+    if before[v] >= 0
+      let joined = hi_join_slot(cur, [before[v]])
+      set cur = joined.state
+      set loop_defs = put(loop_defs, v, joined.id)
+    end
+  end
+  let body_defs = loop_defs
+  if tag == JytHirGraph.NK_HIR_WHILE()
+    set cur = hi_expr_deps(cur, node.condition, loop_defs)
+  else
+    let iter_node = cur.nodes[hi_id(node.iterable)]
+    let elem_slot = len(cur.dependencies)
+    if JytHirGraph.kind_id(iter_node) == JytHirGraph.NK_HIR_BINARY() and (iter_node.operation == JytHirTypes.OP_RANGE_HALF_OPEN() or iter_node.operation == JytHirTypes.OP_RANGE_CLOSED())
+      set cur = hi_add_slot(cur, [hi_id(iter_node.left)], hi_FACT_UNSET(), hi_sk_range_elem())
+    else
+      set cur = hi_add_slot(cur, [hi_id(node.iterable)], hi_FACT_UNSET(), hi_sk_iter_elem())
+    end
+    let ev = hi_get_2d(cur.binding_to_var, node.binding.unit_id, node.binding.declaration_id)
+    let wrs = cur.writes
+    set cur = {...cur, writes: []}
+    set cur = {...cur, writes: hi_push_at(wrs, ev, elem_slot)}
+    set body_defs = put(loop_defs, ev, elem_slot)
+  end
+  let prev_breaks = nil
+  if has?(cur, 'loop_break_defs')
+    set prev_breaks = cur.loop_break_defs
+  end
+  let prev_nexts = nil
+  if has?(cur, 'loop_next_defs')
+    set prev_nexts = cur.loop_next_defs
+  end
+  let back = hi_body_deps({...cur, loop_break_defs: [], loop_next_defs: []}, node.body, body_defs)
+  let break_defs = back.state.loop_break_defs
+  let next_defs = back.state.loop_next_defs
+  set cur = {...back.state, loop_break_defs: prev_breaks, loop_next_defs: prev_nexts}
+  for v in 0..<len(before)
+    if before[v] >= 0
+      let back_in = [before[v]]
+      if back.live and back.defs[v] != before[v]
+        set back_in = push(back_in, back.defs[v])
+      end
+      for nd in next_defs
+        if nd[v] >= 0 and nd[v] != before[v]
+          set back_in = push(back_in, nd[v])
+        end
+      end
+      if len(back_in) > 1
+        set cur = hi_put_field(cur, 'dependencies', loop_defs[v], back_in)
+      end
+    end
+  end
+  let exit_defs = loop_defs
+  if len(break_defs) > 0
+    for v in 0..<len(before)
+      if before[v] >= 0
+        let ex_in = [loop_defs[v]]
+        for bd in break_defs
+          if bd[v] >= 0 and bd[v] != loop_defs[v]
+            set ex_in = push(ex_in, bd[v])
+          end
+        end
+        if len(ex_in) > 1
+          let joined = hi_join_slot(cur, ex_in)
+          set cur = joined.state
+          set exit_defs = put(exit_defs, v, joined.id)
+        end
+      end
+    end
+  end
+  return {state: cur, defs: exit_defs, live: true}
+end
+
+private fn hi_body_actor_loop(state, node, defs)
+  let prev_breaks = nil
+  if has?(state, 'loop_break_defs')
+    set prev_breaks = state.loop_break_defs
+  end
+  let prev_nexts = nil
+  if has?(state, 'loop_next_defs')
+    set prev_nexts = state.loop_next_defs
+  end
+  let inner = hi_body_deps({...state, loop_break_defs: [], loop_next_defs: []}, node.body, defs)
+  let break_defs = inner.state.loop_break_defs
+  let cur = {...inner.state, loop_break_defs: prev_breaks, loop_next_defs: prev_nexts}
+  if len(break_defs) == 0
+    return {state: cur, defs: defs, live: false}
+  end
+  let exit_defs = break_defs[0]
+  if len(break_defs) > 1
+    for v in 0..<len(exit_defs)
+      if exit_defs[v] >= 0
+        let ex_in = [exit_defs[v]]
+        for bi in 1..<len(break_defs)
+          if break_defs[bi][v] >= 0 and break_defs[bi][v] != exit_defs[v]
+            set ex_in = push(ex_in, break_defs[bi][v])
+          end
+        end
+        if len(ex_in) > 1
+          let joined = hi_join_slot(cur, ex_in)
+          set cur = joined.state
+          set exit_defs = put(exit_defs, v, joined.id)
+        end
+      end
+    end
+  end
+  return {state: cur, defs: exit_defs, live: true}
+end
+
+private fn hi_body_bind_or_val(cur_in, node, tag, rid, defs_in)
+  let cur = cur_in
+  let defs = defs_in
+  let value = node.value
+  if value != nil
+    set cur = hi_expr_deps(cur, value, defs)
+    set cur = hi_set_dep_seed(cur, rid, [hi_id(value)], -1)
+  end
+  if tag == JytHirGraph.NK_HIR_BIND() or tag == JytHirGraph.NK_HIR_REBIND()
+    let v = hi_get_2d(cur.binding_to_var, node.binding.unit_id, node.binding.declaration_id)
+    let vid = hi_id(value)
+    set defs = put(defs, v, vid)
+    let val_node = cur.nodes[vid]
+    let nullable_t = nil
+    let vabi = hi_extern_abi(cur.env.extern_abis, val_node)
+    if vabi != nil and vabi.nullable_type > 0 and len(val_node.arguments) == 1
+      set nullable_t = vabi.nullable_type
+    elsif JytHirGraph.kind_id(val_node) == JytHirGraph.NK_HIR_DIRECT_CALL() and len(val_node.arguments) == 1
+      set nullable_t = hi_get_2d(cur.env.nullable_targets, val_node.target.unit_id, val_node.target.function_id)
+    end
+    let nd = nil
+    if nullable_t != nil
+      set nd = {def_id: vid, target_type: nullable_t}
+    end
+    set cur = hi_put_field(cur, 'nullable_defs', v, nd)
+    let wrs = cur.writes
+    set cur = {...cur, writes: []}
+    set cur = {...cur, writes: hi_push_at(wrs, v, vid)}
+  end
+  return {state: cur, defs: defs, live: tag != JytHirGraph.NK_HIR_RETURN() and tag != JytHirGraph.NK_HIR_FAIL()}
+end
+
+private fn hi_body_deps(state, body, incoming)
+  let cur = state
+  let defs = incoming
+  let live = true
+  for reference in body
+    if live
+      let rid = hi_id(reference)
+      let node = cur.nodes[rid]
+      let tag = JytHirGraph.kind_id(node)
+      if tag == JytHirGraph.NK_HIR_IF()
+        let r = hi_body_if(cur, node, rid, defs)
+        set cur = r.state
+        set defs = r.defs
+        set live = r.live
+      elsif tag == JytHirGraph.NK_HIR_WHILE() or tag == JytHirGraph.NK_HIR_FOR()
+        let r = hi_body_loop(cur, node, tag, defs)
+        set cur = r.state
+        set defs = r.defs
+      elsif tag == JytHirGraph.NK_HIR_ACTOR_LOOP()
+        let r = hi_body_actor_loop(cur, node, defs)
+        set cur = r.state
+        set defs = r.defs
+        set live = r.live
+      elsif tag == JytHirGraph.NK_HIR_WRITE() or tag == JytHirGraph.NK_HIR_AWAIT() or tag == JytHirGraph.NK_HIR_LOG()
+        let arg_ids = []
+        for warg in node.arguments
+          set cur = hi_expr_deps(cur, warg, defs)
+          set arg_ids = push(arg_ids, hi_id(warg))
+        end
+        set cur = hi_set_dep_seed(cur, rid, arg_ids, JytHirTypes.TY_VOID())
+      elsif tag == JytHirGraph.NK_HIR_SEND()
+        set cur = hi_expr_deps(hi_expr_deps(cur, node.target, defs), node.value, defs)
+        set cur = hi_set_dep_seed(cur, rid, [hi_id(node.target), hi_id(node.value)], JytHirTypes.TY_VOID())
+      elsif tag == JytHirGraph.NK_HIR_STOP() or tag == JytHirGraph.NK_HIR_JOIN()
+        set cur = hi_expr_deps(cur, node.target, defs)
+        set cur = hi_set_dep_seed(cur, rid, [hi_id(node.target)], JytHirTypes.TY_VOID())
+      elsif tag == JytHirGraph.NK_HIR_SLEEP()
+        set cur = hi_expr_deps(cur, node.value, defs)
+        set cur = hi_set_dep_seed(cur, rid, [hi_id(node.value)], JytHirTypes.TY_VOID())
+      elsif tag == JytHirGraph.NK_HIR_ACTOR_EXIT()
+        set cur = hi_set_dep_seed(cur, rid, [], JytHirTypes.TY_VOID())
+        set live = false
+      elsif tag == JytHirGraph.NK_HIR_BREAK()
+        set cur = hi_push_loop_def(hi_set_dep_seed(cur, rid, [], JytHirTypes.TY_VOID()), 'loop_break_defs', defs)
+        set live = false
+      elsif tag == JytHirGraph.NK_HIR_NEXT()
+        set cur = hi_push_loop_def(hi_set_dep_seed(cur, rid, [], JytHirTypes.TY_VOID()), 'loop_next_defs', defs)
+        set live = false
+      else
+        let bv = hi_body_bind_or_val(cur, node, tag, rid, defs)
+        set cur = bv.state
+        set defs = bv.defs
+        set live = bv.live
+      end
+    end
+  end
+  return {state: cur, defs: defs, live: live}
+end
+
+private fn hi_seed_arena_nodes(carrier, env)
+  let dependencies = []
+  let seeds = []
+  let slot_kinds = []
+  for node in carrier.nodes
+    let tag = JytHirGraph.kind_id(node)
+    let inputs = []
+    if tag == JytHirGraph.NK_HIR_WRITE()
+      for warg in node.arguments
+        set inputs = push(inputs, hi_id(warg))
+      end
+    else
+      for operand in JytHirGraph.expression_operands(node)
+        set inputs = push(inputs, hi_id(operand))
+      end
+    end
+    let seed = node.header.semantic_type
+    if seed == JytHirTypes.TY_UNKNOWN()
+      set seed = JytHirTypes.TY_VALUE()
+    end
+    if tag == JytHirGraph.NK_HIR_CONST() and seed == JytHirTypes.TY_BOOL()
+      let bpay = hi_const_payload(carrier.constants, node)
+      if bpay != nil and JytHirGraph.kind_id(bpay) == JytHirGraph.NK_CONST_BOOL()
+        set seed = hi_bool_fact(bpay.value)
+      end
+    elsif tag == JytHirGraph.NK_HIR_PARAMETER_DEFAULT()
+      let dinfo = hi_lookup_default_const(env, node.target, node.parameter)
+      if dinfo != nil
+        set seed = dinfo.sem_fact
+      end
+    end
+    if tag == JytHirGraph.NK_HIR_UNARY() or tag == JytHirGraph.NK_HIR_BINARY() or tag == JytHirGraph.NK_HIR_ARRAY() or tag == JytHirGraph.NK_HIR_RECORD() or tag == JytHirGraph.NK_HIR_SPREAD() or tag == JytHirGraph.NK_HIR_PROPERTY_READ() or tag == JytHirGraph.NK_HIR_INDEX() or tag == JytHirGraph.NK_HIR_CONTAINER_PUT() or tag == JytHirGraph.NK_HIR_DIRECT_CALL() or tag == JytHirGraph.NK_HIR_INDIRECT_CALL() or hi_dynamic_extern_abi?(hi_extern_abi(env.extern_abis, node))
+      set seed = -1
+    end
+    set dependencies = push(dependencies, inputs)
+    set seeds = push(seeds, seed)
+    set slot_kinds = push(slot_kinds, 0)
+  end
+  return {dependencies: dependencies, seeds: seeds, slot_kinds: slot_kinds}
+end
+
+private fn hi_seed_var_slots(vars, param_count, base)
+  let var_count = len(vars.var_to_binding)
+  let deps = base.dependencies
+  let seeds = base.seeds
+  let skinds = base.slot_kinds
+  let incoming = hi_empty(var_count, -1)
+  let initial_seeds = hi_empty(var_count, -1)
+  let param_slots = []
+  for p_i in 0..<param_count
+    let slot_id = len(deps)
+    set deps = push(deps, [])
+    set seeds = push(seeds, JytHirTypes.TY_VALUE())
+    set skinds = push(skinds, 0)
+    set incoming = put(incoming, p_i, slot_id)
+    set initial_seeds = put(initial_seeds, p_i, slot_id)
+    set param_slots = push(param_slots, slot_id)
+  end
+  let outer_vars = []
+  for v in param_count..<var_count
+    if !vars.local_bound[v]
+      let slot_id = len(deps)
+      set deps = push(deps, [])
+      set seeds = push(seeds, JytHirTypes.TY_VALUE())
+      set skinds = push(skinds, 0)
+      set incoming = put(incoming, v, slot_id)
+      set initial_seeds = put(initial_seeds, v, slot_id)
+      set outer_vars = push(outer_vars, {var_idx: v, slot_id: slot_id, binding: vars.var_to_binding[v]})
+    end
+  end
+  return {dependencies: deps, seeds: seeds, slot_kinds: skinds, incoming: incoming, initial_seeds: initial_seeds, param_slots: param_slots, outer_vars: outer_vars}
+end
+
+private fn hi_wire_actor_or_body(st_in, body, state_binds, incoming, var_count)
+  if state_binds == nil or len(state_binds) == 0
+    return hi_body_deps(st_in, body, incoming).state
+  end
+  let val_slot = len(st_in.dependencies)
+  let st = hi_add_slot(st_in, [], JytHirTypes.TY_VALUE(), hi_sk_join())
+  let after_inits = hi_body_deps(st, state_binds, incoming)
+  set st = after_inits.state
+  let before = after_inits.defs
+  let loop_defs = before
+  for v in 0..<var_count
+    if incoming[v] < 0 and before[v] >= 0
+      let joined = hi_join_slot(st, [before[v], val_slot])
+      set st = joined.state
+      set loop_defs = put(loop_defs, v, joined.id)
+      let wrs = st.writes
+      set st = {...st, writes: []}
+      set st = {...st, writes: hi_push_at(wrs, v, val_slot)}
+    end
+  end
+  let back = hi_body_deps(st, body, loop_defs)
+  set st = back.state
+  if back.live
+    for v in 0..<var_count
+      if incoming[v] < 0 and before[v] >= 0
+        set st = hi_put_field(st, 'dependencies', loop_defs[v], [before[v], val_slot, back.defs[v]])
+      end
+    end
+  end
+  return st
+end
+
+private fn hi_finalize_graph(carrier, sel_names, env, vars, vslots, st, has_defs)
+  let total = len(st.dependencies)
+  let users = hi_empty(total, [])
+  let init_facts = hi_empty(total, -1)
+  let init_queue = []
+  let init_queued = []
+  for id in 0..<total
+    set init_queue = push(init_queue, id)
+    set init_queued = push(init_queued, true)
+    for op in st.dependencies[id]
+      set users = hi_push_at(users, op, id)
+    end
+  end
+  let node_tags = []
+  let ret_nodes = []
+  let call_nodes = []
+  let prop_nodes = []
+  let rcall_nodes = []
+  for id in 0..<len(carrier.nodes)
+    let cn = carrier.nodes[id]
+    let tg = JytHirGraph.kind_id(cn)
+    set node_tags = push(node_tags, tg)
+    if tg == JytHirGraph.NK_HIR_RETURN()
+      set ret_nodes = push(ret_nodes, id)
+    elsif tg == JytHirGraph.NK_HIR_DIRECT_CALL()
+      set call_nodes = push(call_nodes, id)
+    elsif tg == JytHirGraph.NK_HIR_PROPERTY_READ() and !(has?(cn, 'for_receiver_call') and cn.for_receiver_call == true)
+      set prop_nodes = push(prop_nodes, id)
+    elsif tg == JytHirGraph.NK_HIR_INDIRECT_CALL() and has?(cn, 'is_receiver_call') and cn.is_receiver_call == true
+      set rcall_nodes = push(rcall_nodes, id)
+    end
+  end
+  return {carrier: carrier, nodes: carrier.nodes, node_tags: node_tags, constants: carrier.constants, selector_names: sel_names, env: env, var_to_binding: vars.var_to_binding, initial_seeds: vslots.initial_seeds, param_slots: vslots.param_slots, outer_vars: vslots.outer_vars, writes: st.writes, if_narrowings: st.if_narrowings, dependencies: st.dependencies, base_seeds: st.seeds, slot_kinds: st.slot_kinds, users: users, init_facts: init_facts, init_queue: init_queue, init_queued: init_queued, ret_nodes: ret_nodes, call_nodes: call_nodes, prop_nodes: prop_nodes, rcall_nodes: rcall_nodes, has_defaults: has_defs}
+end
+
+private fn hi_build_graph(carrier, body, params, defaults, state_binds, env)
+  let vars = hi_alloc_local_vars(carrier, params)
+  let var_count = len(vars.var_to_binding)
+  let node_count = len(carrier.nodes)
+  let sel_names = hi_selector_names(carrier)
+  let vslots = hi_seed_var_slots(vars, len(params), hi_seed_arena_nodes(carrier, env))
+  let st = {nodes: carrier.nodes, constants: carrier.constants, selector_names: sel_names, env: env, binding_to_var: vars.binding_to_var, nullable_defs: hi_empty(var_count, nil), if_narrowings: hi_empty(node_count, nil), dependencies: vslots.dependencies, seeds: vslots.seeds, slot_kinds: vslots.slot_kinds, visited: hi_empty(node_count, false), writes: hi_empty(var_count, [])}
+  set st = hi_wire_actor_or_body(st, body, state_binds, vslots.incoming, var_count)
+  let has_defs = false
+  if defaults != nil
+    let def_defs = hi_empty(var_count, -1)
+    for ov in vslots.outer_vars
+      set def_defs = put(def_defs, ov.var_idx, ov.slot_id)
+    end
+    for p_i in 0..<len(defaults)
+      if defaults[p_i] != nil
+        set has_defs = true
+        set st = hi_expr_deps(st, defaults[p_i], def_defs)
+      end
+      if p_i < len(vslots.param_slots)
+        set def_defs = put(def_defs, p_i, vslots.param_slots[p_i])
+      end
+    end
+  end
+  return hi_finalize_graph(carrier, sel_names, env, vars, vslots, st, has_defs)
+end
+
+private fn hi_transfer_result_guard(in_t, sk)
+  if in_t == hi_FACT_UNSET()
+    return hi_FACT_UNSET()
+  end
+  if hi_result_fact?(in_t)
+    if sk == hi_sk_result_ok() and in_t.ok != nil
+      return {...in_t, err: nil}
+    elsif sk == hi_sk_result_err() and in_t.err != nil
+      return {...in_t, ok: nil}
+    end
+  end
+  return in_t
+end
+
+private fn hi_transfer_type_guard(in_t, target_t)
+  if in_t == hi_FACT_UNSET()
+    return hi_FACT_UNSET()
+  end
+  let pub_t = hi_public_type(in_t)
+  if pub_t == target_t or (target_t == JytHirTypes.TY_ARRAY() and JytHirTypes.array_type?(pub_t)) or (target_t == JytHirTypes.TY_OBJECT() and hi_result_fact?(in_t))
+    return in_t
+  end
+  return target_t
+end
+
+private fn hi_transfer_synth_slot(graph, id, facts, allow_empty_elem)
+  let inputs = graph.dependencies[id]
+  let sk = graph.slot_kinds[id]
+  if sk == hi_sk_result_ok() or sk == hi_sk_result_err()
+    return hi_transfer_result_guard(facts[inputs[0]], sk)
+  elsif sk >= hi_sk_type_guard_base()
+    return hi_transfer_type_guard(facts[inputs[0]], sk - hi_sk_type_guard_base())
+  elsif sk == hi_sk_range_elem()
+    if facts[inputs[0]] == hi_FACT_UNSET()
+      return hi_FACT_UNSET()
+    end
+    return JytHirTypes.TY_INT()
+  elsif sk == hi_sk_iter_elem()
+    let iter_t = facts[inputs[0]]
+    if iter_t == hi_FACT_UNSET() or (iter_t == hi_EMPTY_ARRAY() and !allow_empty_elem)
+      return hi_FACT_UNSET()
+    elsif iter_t == JytHirTypes.TY_INT_ARRAY()
+      return JytHirTypes.TY_INT()
+    elsif iter_t == JytHirTypes.TY_FLOAT_ARRAY()
+      return JytHirTypes.TY_FLOAT()
+    elsif iter_t == JytHirTypes.TY_BOOL_ARRAY()
+      return JytHirTypes.TY_BOOL()
+    end
+    return JytHirTypes.TY_VALUE()
+  end
+  let joined = hi_FACT_UNSET()
+  for inp in inputs
+    if facts[inp] != hi_FACT_UNSET()
+      let next = hi_join_facts(joined, facts[inp])
+      if hi_err?(next)
+        return next
+      end
+      set joined = next
+    end
+  end
+  return joined
+end
+
+private fn hi_overload_type_matches?(param_t, arg_t)
+  if param_t == JytHirTypes.TY_VALUE() or param_t == arg_t
+    return true
+  end
+  return param_t == JytHirTypes.TY_ARRAY() and JytHirTypes.array_type?(arg_t)
+end
+
+private fn hi_match_extern_overload_res(abi, types)
+  for ov in JytIr.opt_array(abi, 'overloads')
+    if len(ov.param_types) == len(types)
+      let ok = true
+      for k in 0..<len(types)
+        if !hi_overload_type_matches?(ov.param_types[k], types[k])
+          set ok = false
+        end
+      end
+      if ok
+        return ov.result_type
+      end
+    end
+  end
+  return nil
+end
+
+private fn hi_overload_has_typed_array?(abi)
+  for ov in JytIr.opt_array(abi, 'overloads')
+    for pt in ov.param_types
+      if pt == JytHirTypes.TY_INT_ARRAY() or pt == JytHirTypes.TY_FLOAT_ARRAY() or pt == JytHirTypes.TY_BOOL_ARRAY()
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn hi_transfer_intrinsic_container_op(iop, raw_types, types)
+  if iop == JytIr.OP_CONTAINER_PUSH() and len(raw_types) == 2
+    let rt = raw_types[0]
+    let et = types[1]
+    if rt == hi_EMPTY_ARRAY()
+      return hi_scalar_array_type(et)
+    elsif (rt == JytHirTypes.TY_INT_ARRAY() and et == JytHirTypes.TY_INT()) or (rt == JytHirTypes.TY_FLOAT_ARRAY() and et == JytHirTypes.TY_FLOAT()) or (rt == JytHirTypes.TY_BOOL_ARRAY() and et == JytHirTypes.TY_BOOL())
+      return rt
+    elsif JytHirTypes.array_type?(rt)
+      return JytHirTypes.TY_ARRAY()
+    end
+    return JytHirTypes.TY_VALUE()
+  elsif iop == JytIr.OP_CONTAINER_PUT() and len(raw_types) == 3
+    let rt = raw_types[0]
+    let vt = types[2]
+    if rt == JytHirTypes.TY_OBJECT() or hi_result_fact?(rt)
+      return JytHirTypes.TY_OBJECT()
+    elsif rt == hi_EMPTY_ARRAY()
+      return hi_scalar_array_type(vt)
+    elsif (rt == JytHirTypes.TY_INT_ARRAY() and vt == JytHirTypes.TY_INT()) or (rt == JytHirTypes.TY_FLOAT_ARRAY() and vt == JytHirTypes.TY_FLOAT()) or (rt == JytHirTypes.TY_BOOL_ARRAY() and vt == JytHirTypes.TY_BOOL())
+      return rt
+    elsif JytHirTypes.array_type?(rt)
+      return JytHirTypes.TY_ARRAY()
+    end
+    return JytHirTypes.TY_VALUE()
+  elsif iop == JytIr.OP_SLICE() and len(raw_types) == 3
+    let rt = raw_types[0]
+    if rt == JytHirTypes.TY_STRING() or rt == JytHirTypes.TY_BYTES() or rt == hi_EMPTY_ARRAY() or JytHirTypes.array_type?(rt)
+      return rt
+    end
+    return JytHirTypes.TY_VALUE()
+  end
+  return nil
+end
+
+private fn hi_transfer_extern_abi(abi, iop_override, raw_types, types, allow_empty_elem)
+  let iop = iop_override
+  if abi != nil and iop == 0
+    set iop = abi.intrinsic_op
+  end
+  let intr_res = hi_transfer_intrinsic_container_op(iop, raw_types, types)
+  if intr_res != nil
+    return intr_res
+  end
+  if abi != nil
+    if hi_has_pending_empty_arg?(raw_types, allow_empty_elem) and hi_overload_has_typed_array?(abi)
+      return hi_FACT_UNSET()
+    end
+    let ov_res = hi_match_extern_overload_res(abi, types)
+    if ov_res != nil
+      return ov_res
+    elsif abi.result_payload_type > 0
+      return hi_runtime_result_shape(abi.result_payload_type)
+    elsif abi.result_rep == JytIr.REP_OBJECT()
+      return JytHirTypes.TY_OBJECT()
+    end
+  end
+  return nil
+end
+
+private fn hi_transfer_record(graph, node, facts)
+  let has_spread = false
+  let ok_fact = hi_FACT_UNSET()
+  let error_fact = hi_FACT_UNSET()
+  let value_fact = hi_FACT_UNSET()
+  for entry in node.entries
+    if entry.key == nil
+      set has_spread = true
+    else
+      let kpay = hi_const_payload(graph.constants, graph.nodes[hi_id(entry.key)])
+      if kpay != nil and JytHirGraph.kind_id(kpay) == JytHirGraph.NK_CONST_UTF8()
+        if kpay.value == 'ok'
+          set ok_fact = facts[hi_id(entry.value)]
+        elsif kpay.value == 'error'
+          set error_fact = facts[hi_id(entry.value)]
+        elsif kpay.value == 'value'
+          set value_fact = facts[hi_id(entry.value)]
+        end
+      else
+        set has_spread = true
+      end
+    end
+  end
+  if !has_spread and ok_fact != hi_FACT_UNSET() and error_fact != hi_FACT_UNSET() and value_fact != hi_FACT_UNSET()
+    let variant = {value: hi_public_type(value_fact), error: hi_public_type(error_fact)}
+    if ok_fact == hi_BOOL_TRUE()
+      return {ok: variant, err: nil}
+    elsif ok_fact == hi_BOOL_FALSE()
+      return {ok: nil, err: variant}
+    elsif ok_fact == JytHirTypes.TY_BOOL()
+      return {ok: variant, err: variant}
+    end
+  end
+  return JytHirTypes.TY_OBJECT()
+end
+
+private fn hi_unconstrained_p0?(c)
+  return c == nil or c <= 1 or c == 14 or c >= 19
+end
+
+private fn hi_param0_matches?(constraint, rtype)
+  if hi_unconstrained_p0?(constraint) or hi_unconstrained_p0?(rtype)
+    return true
+  elsif constraint == JytHirTypes.TY_INT()
+    return rtype == JytHirTypes.TY_INT() or rtype == JytHirTypes.TY_FLOAT()
+  elsif constraint == JytHirTypes.TY_ARRAY()
+    return JytHirTypes.array_type?(rtype) or rtype == JytHirTypes.TY_RANGE()
+  elsif constraint == JytHirTypes.TY_CALLABLE()
+    return rtype == JytHirTypes.TY_CALLABLE() or rtype == JytHirTypes.TY_WORKER() or rtype == JytHirTypes.TY_ACTOR_DEF()
+  end
+  return rtype == constraint
+end
+
+private fn hi_name_in_arr?(arr, needle)
+  for item in arr
+    if item == needle
+      return true
+    end
+  end
+  return false
+end
+
+private fn hi_summarize_pforms(pforms)
+  let min_pos = 0
+  let max_pos = 0
+  let has_rest = false
+  let has_kw_rest = false
+  let allowed_kw = []
+  let req_kw = []
+  for pf in pforms
+    if pf.kind == JytHirGraph.PF_REQUIRED()
+      set min_pos = min_pos + 1
+      set max_pos = max_pos + 1
+    elsif pf.kind == JytHirGraph.PF_OPTIONAL()
+      set max_pos = max_pos + 1
+    elsif pf.kind == JytHirGraph.PF_REST()
+      set has_rest = true
+    elsif pf.kind == JytHirGraph.PF_KEYWORD()
+      set allowed_kw = push(allowed_kw, pf.label)
+      set req_kw = push(req_kw, pf.label)
+    elsif pf.kind == JytHirGraph.PF_KEYWORD_OPTIONAL()
+      set allowed_kw = push(allowed_kw, pf.label)
+    elsif pf.kind == JytHirGraph.PF_KEYWORD_REST()
+      set has_kw_rest = true
+    end
+  end
+  return {min_pos: min_pos, max_pos: max_pos, has_rest: has_rest, has_kw_rest: has_kw_rest, allowed_kw: allowed_kw, req_kw: req_kw}
+end
+
+private fn hi_pieces_match_pforms?(recv_pieces, pforms)
+  for piece in recv_pieces
+    if piece.form == JytHirGraph.PIECE_SPREAD()
+      return len(pforms) >= 1
+    end
+  end
+  let sum = hi_summarize_pforms(pforms)
+  let pos_count = 1
+  let seen_kw = []
+  for piece in recv_pieces
+    if piece.form == JytHirGraph.PIECE_NAMED()
+      if hi_name_in_arr?(seen_kw, piece.label) or (!sum.has_kw_rest and !hi_name_in_arr?(sum.allowed_kw, piece.label))
+        return false
+      end
+      set seen_kw = push(seen_kw, piece.label)
+    else
+      set pos_count = pos_count + 1
+    end
+  end
+  if pos_count < sum.min_pos or (!sum.has_rest and pos_count > sum.max_pos)
+    return false
+  end
+  for rk in sum.req_kw
+    if !hi_name_in_arr?(seen_kw, rk)
+      return false
+    end
+  end
+  return true
+end
+
+private fn hi_select_prop_cand(env, u, sname, rtype)
+  if env.rcat == nil or u < 0 or u >= len(env.rcat.unit_props)
+    return nil
+  end
+  let u_props = env.rcat.unit_props[u]
+  if !has?(u_props, sname)
+    return nil
+  end
+  let cands = u_props[sname]
+  if rtype == JytHirTypes.TY_OBJECT()
+    for cand in cands
+      if hi_get_2d(env.obj_props, cand.target.unit_id, cand.target.function_id) == true
+        return cand
+      end
+    end
+    return nil
+  end
+  if rtype == JytHirTypes.TY_VALUE()
+    return cands[0]
+  end
+  let fallback = nil
+  for cand in cands
+    let c0 = hi_get_2d(env.p0_constraints, cand.target.unit_id, cand.target.function_id)
+    if hi_param0_matches?(c0, rtype)
+      if !hi_unconstrained_p0?(c0)
+        return cand
+      end
+      if fallback == nil
+        set fallback = cand
+      end
+    end
+  end
+  return fallback
+end
+
+private fn hi_select_dotted_cand(env, u, sname, rtype, recv_pieces)
+  if env.rcat == nil or u < 0 or u >= len(env.rcat.unit_dotted)
+    return nil
+  end
+  let u_dotted = env.rcat.unit_dotted[u]
+  if !has?(u_dotted, sname)
+    return nil
+  end
+  let specific = nil
+  let generic = nil
+  for cand in u_dotted[sname]
+    if hi_pieces_match_pforms?(recv_pieces, cand.pforms)
+      let c0 = hi_get_2d(env.p0_constraints, cand.target.unit_id, cand.target.function_id)
+      if hi_unconstrained_p0?(c0)
+        if generic == nil
+          set generic = cand
+        end
+      elsif hi_param0_matches?(c0, rtype)
+        if specific == nil
+          set specific = cand
+        end
+      end
+    end
+  end
+  if rtype == JytHirTypes.TY_VALUE()
+    if generic != nil
+      return generic
+    end
+    return specific
+  end
+  if specific != nil
+    return specific
+  end
+  return generic
+end
+
+private fn hi_target_return_fact(target, general_returns)
+  if general_returns != nil
+    let gen = hi_get_2d(general_returns, target.unit_id, target.function_id)
+    if gen != nil
+      return gen
+    end
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_has_pending_empty_arg?(arg_raw, allow_empty_elem)
+  if allow_empty_elem
+    return false
+  end
+  for rf in arg_raw
+    if rf == hi_EMPTY_ARRAY()
+      return true
+    end
+  end
+  return false
+end
+
+private fn hi_lookup_padded_target_return(env, target, pforms, base_raws, allow_empty_elem, instance_returns, general_returns)
+  let u = target.unit_id
+  let fid = target.function_id
+  if instance_returns != nil
+    let raws = hi_pad_default_raw_args(env, target, pforms, base_raws)
+    if raws != nil
+      let fn_inst = hi_get_2d(instance_returns, u, fid)
+      if fn_inst != nil
+        let rpos = hi_tuple_find_idx(fn_inst, raws)
+        if rpos >= 0
+          return fn_inst[rpos].ret
+        end
+      end
+      if hi_has_pending_empty_arg?(raws, allow_empty_elem)
+        return hi_FACT_UNSET()
+      end
+      if fn_inst != nil
+        let pubs = []
+        for rf in raws
+          set pubs = push(pubs, hi_public_type(rf))
+        end
+        let ppos = hi_tuple_find_idx(fn_inst, pubs)
+        if ppos >= 0
+          return fn_inst[ppos].ret
+        end
+      end
+    end
+  end
+  return hi_target_return_fact(target, general_returns)
+end
+
+private fn hi_unit_conceals_name?(env, u, sname)
+  if env.rcat == nil or !has?(env.rcat, 'unit_concealed') or u < 0 or u >= len(env.rcat.unit_concealed)
+    return false
+  end
+  let cr = env.rcat.unit_concealed[u]
+  if cr == nil or has?(cr.restored, sname)
+    return false
+  end
+  return has?(cr.names, sname) or (cr.all_builtins and has?(env.rcat.core_targets, sname))
+end
+
+private fn hi_core_direct_prop_target(env, u, sname)
+  if env.rcat == nil or !has?(env.rcat.core_own_key_accessors, sname) or !has?(env.rcat.core_targets, sname) or hi_unit_conceals_name?(env, u, sname)
+    return nil
+  end
+  let ct = env.rcat.core_targets[sname]
+  let eabi = hi_get_2d(env.extern_abis, ct.target.unit_id, ct.target.function_id)
+  if eabi != nil and (eabi.result_type == JytHirTypes.TY_VALUE() or eabi.intrinsic_op == JytIr.OP_VALUE_TYPE())
+    return nil
+  end
+  return ct
+end
+
+private fn hi_transfer_property(graph, node, raw_r, rtype, allow_empty_elem, instance_returns, general_returns)
+  if has?(node, 'for_receiver_call') and node.for_receiver_call == true
+    return raw_r
+  end
+  let sname = graph.selector_names[node.selector.selector_id]
+  if sname == ''
+    return JytHirTypes.TY_VALUE()
+  end
+  if hi_result_fact?(raw_r)
+    if sname == 'ok'
+      if raw_r.err == nil
+        return hi_BOOL_TRUE()
+      elsif raw_r.ok == nil
+        return hi_BOOL_FALSE()
+      end
+      return JytHirTypes.TY_BOOL()
+    elsif sname == 'error' or sname == 'value'
+      return hi_result_field(raw_r, sname)
+    end
+  end
+  if rtype != JytHirTypes.TY_OBJECT() and rtype != JytHirTypes.TY_VALUE()
+    let ct = hi_core_direct_prop_target(graph.env, graph.carrier.unit_id, sname)
+    if ct != nil
+      return hi_lookup_padded_target_return(graph.env, ct.target, ct.pforms, [raw_r], allow_empty_elem, instance_returns, general_returns)
+    end
+  end
+  let pcand = hi_select_prop_cand(graph.env, graph.carrier.unit_id, sname, rtype)
+  if pcand != nil
+    if rtype == JytHirTypes.TY_VALUE() and hi_get_2d(graph.env.obj_props, pcand.target.unit_id, pcand.target.function_id) != true
+      return JytHirTypes.TY_VALUE()
+    end
+    return hi_lookup_padded_target_return(graph.env, pcand.target, pcand.pforms, [raw_r], allow_empty_elem, instance_returns, general_returns)
+  end
+  if raw_r == hi_EMPTY_ARRAY() and !allow_empty_elem
+    return hi_FACT_UNSET()
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_transfer_array(graph, inputs, raw_types, types)
+  if len(inputs) == 0
+    return hi_EMPTY_ARRAY()
+  end
+  let acc_arr = hi_EMPTY_ARRAY()
+  for k in 0..<len(inputs)
+    let contrib = JytHirTypes.TY_ARRAY()
+    if graph.node_tags[inputs[k]] == JytHirGraph.NK_HIR_SPREAD()
+      let st = raw_types[k]
+      if st == hi_EMPTY_ARRAY() or JytHirTypes.array_type?(st)
+        set contrib = st
+      end
+    else
+      if types[k] == JytHirTypes.TY_VOID()
+        return Result.error_with('hir_types_void_element', 'a no-value result cannot be an array element')
+      end
+      set contrib = hi_scalar_array_type(types[k])
+    end
+    let merged = hi_join_facts(acc_arr, contrib)
+    if hi_err?(merged)
+      return merged
+    end
+    set acc_arr = merged
+  end
+  return acc_arr
+end
+
+private fn hi_eval_ctor_src(src, args, facts)
+  if has?(src, 'fact')
+    return src.fact
+  end
+  return facts[hi_id(args[src.param])]
+end
+
+private fn hi_eval_result_ctor(ctor, args, facts)
+  let ok_f = hi_eval_ctor_src(ctor.ok_src, args, facts)
+  let val_f = hi_eval_ctor_src(ctor.val_src, args, facts)
+  let err_f = hi_eval_ctor_src(ctor.err_src, args, facts)
+  let variant = {value: hi_public_type(val_f), error: hi_public_type(err_f)}
+  if ok_f == hi_BOOL_TRUE()
+    return {ok: variant, err: nil}
+  elsif ok_f == hi_BOOL_FALSE()
+    return {ok: nil, err: variant}
+  elsif ok_f == JytHirTypes.TY_BOOL()
+    return {ok: variant, err: variant}
+  end
+  return JytHirTypes.TY_OBJECT()
+end
+
+private fn hi_transfer_direct_call(env, node, facts, allow_empty_elem, instance_returns, general_returns)
+  let u = node.target.unit_id
+  let fid = node.target.function_id
+  if !(has?(node, 'pieces') and type(node.pieces) == 'array')
+    let ctor = hi_get_2d(env.result_ctors, u, fid)
+    if ctor != nil and len(node.arguments) == ctor.arity
+      return hi_eval_result_ctor(ctor, node.arguments, facts)
+    end
+    if instance_returns != nil
+      let arg_raw = []
+      let arg_pub = []
+      for aref in node.arguments
+        let rf = facts[hi_id(aref)]
+        set arg_raw = push(arg_raw, rf)
+        set arg_pub = push(arg_pub, hi_public_type(rf))
+      end
+      let fn_inst = hi_get_2d(instance_returns, u, fid)
+      if fn_inst != nil
+        let rpos = hi_tuple_find_idx(fn_inst, arg_raw)
+        if rpos >= 0
+          return fn_inst[rpos].ret
+        end
+      end
+      if hi_has_pending_empty_arg?(arg_raw, allow_empty_elem)
+        return hi_FACT_UNSET()
+      end
+      if fn_inst != nil
+        let ppos = hi_tuple_find_idx(fn_inst, arg_pub)
+        if ppos >= 0
+          return fn_inst[ppos].ret
+        end
+      end
+    end
+  end
+  if general_returns != nil
+    let gen = hi_get_2d(general_returns, u, fid)
+    if gen != nil
+      return gen
+    end
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_transfer_index(raw_r, rcv_t, allow_empty_elem)
+  if raw_r == hi_EMPTY_ARRAY() and !allow_empty_elem
+    return hi_FACT_UNSET()
+  end
+  if rcv_t == JytHirTypes.TY_INT_ARRAY() or rcv_t == JytHirTypes.TY_RANGE() or rcv_t == JytHirTypes.TY_BYTES()
+    return JytHirTypes.TY_INT()
+  elsif rcv_t == JytHirTypes.TY_FLOAT_ARRAY()
+    return JytHirTypes.TY_FLOAT()
+  elsif rcv_t == JytHirTypes.TY_BOOL_ARRAY()
+    return JytHirTypes.TY_BOOL()
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_transfer_indirect_recv_call(graph, node, facts, allow_empty_elem, instance_returns, general_returns)
+  if !(has?(node, 'is_receiver_call') and node.is_receiver_call == true)
+    return JytHirTypes.TY_VALUE()
+  end
+  let prop_node = graph.nodes[hi_id(node.callee)]
+  let sname = graph.selector_names[prop_node.selector.selector_id]
+  let raw_r = facts[hi_id(prop_node.receiver)]
+  let rtype = hi_public_type(raw_r)
+  let dcand = hi_select_dotted_cand(graph.env, graph.carrier.unit_id, sname, rtype, node.recv_pieces)
+  if dcand == nil
+    if raw_r == hi_EMPTY_ARRAY() and !allow_empty_elem
+      return hi_FACT_UNSET()
+    end
+    return JytHirTypes.TY_VALUE()
+  end
+  let raws = [raw_r]
+  let pubs = [rtype]
+  for aref in node.arguments
+    let af = facts[hi_id(aref)]
+    set raws = push(raws, af)
+    set pubs = push(pubs, hi_public_type(af))
+  end
+  let eabi = hi_get_2d(graph.env.extern_abis, dcand.target.unit_id, dcand.target.function_id)
+  if hi_dynamic_extern_abi?(eabi) and len(node.arguments) == len(dcand.pforms) - 1
+    let ext_ans = hi_transfer_extern_abi(eabi, 0, raws, pubs, allow_empty_elem)
+    if ext_ans != nil
+      return ext_ans
+    end
+  end
+  let all_pos = true
+  for piece in node.recv_pieces
+    if piece.form != JytHirGraph.PIECE_POSITIONAL()
+      set all_pos = false
+    end
+  end
+  if all_pos
+    return hi_lookup_padded_target_return(graph.env, dcand.target, dcand.pforms, raws, allow_empty_elem, instance_returns, general_returns)
+  end
+  return hi_target_return_fact(dcand.target, general_returns)
+end
+private fn hi_passthrough_node?(tag)
+  return tag == JytHirGraph.NK_HIR_BINDING_READ() or tag == JytHirGraph.NK_HIR_SPREAD() or tag == JytHirGraph.NK_HIR_BIND() or tag == JytHirGraph.NK_HIR_REBIND() or tag == JytHirGraph.NK_HIR_OBSERVE() or tag == JytHirGraph.NK_HIR_FAIL() or tag == JytHirGraph.NK_HIR_RETURN() or tag == JytHirGraph.NK_HIR_EXPR_EFFECT()
+end
+
+private fn hi_concrete_non_nil?(tp)
+  return tp >= JytHirTypes.TY_BOOL() and tp <= JytHirTypes.TY_WORKER()
+end
+
+private fn hi_transfer_op(node, raw_types, types)
+  if node.operation == JytHirTypes.OP_ADD() and len(raw_types) == 2 and (raw_types[0] == hi_EMPTY_ARRAY() or raw_types[1] == hi_EMPTY_ARRAY())
+    if (raw_types[0] == hi_EMPTY_ARRAY() or JytHirTypes.array_type?(raw_types[0])) and (raw_types[1] == hi_EMPTY_ARRAY() or JytHirTypes.array_type?(raw_types[1]))
+      return hi_join_facts(raw_types[0], raw_types[1])
+    end
+  end
+  if (node.operation == JytHirTypes.OP_EQUAL() or node.operation == JytHirTypes.OP_NOT_EQUAL()) and len(types) == 2
+    let is_eq = node.operation == JytHirTypes.OP_EQUAL()
+    let t0 = types[0]
+    let t1 = types[1]
+    if t0 == JytHirTypes.TY_NIL() and t1 == JytHirTypes.TY_NIL()
+      return hi_bool_fact(is_eq)
+    elsif (t0 == JytHirTypes.TY_NIL() and hi_concrete_non_nil?(t1)) or (t1 == JytHirTypes.TY_NIL() and hi_concrete_non_nil?(t0))
+      return hi_bool_fact(!is_eq)
+    end
+  end
+  let operated = JytHirTypes.operator_result(node.operation, types)
+  if !operated.ok
+    return Result.error_value(operated.code, operated.error, node.header.span)
+  end
+  return operated.value
+end
+
+private fn hi_transfer_compound(graph, node, tag, inputs, ext_abi, iop_override, facts, allow_empty_elem)
+  let raw_types = []
+  let types = []
+  for inp in inputs
+    let rf = facts[inp]
+    set raw_types = push(raw_types, rf)
+    set types = push(types, hi_public_type(rf))
+  end
+  if tag == JytHirGraph.NK_HIR_UNARY() or tag == JytHirGraph.NK_HIR_BINARY()
+    return hi_transfer_op(node, raw_types, types)
+  elsif tag == JytHirGraph.NK_HIR_ARRAY()
+    return hi_transfer_array(graph, inputs, raw_types, types)
+  end
+  let ext_ans = hi_transfer_extern_abi(ext_abi, iop_override, raw_types, types, allow_empty_elem)
+  if ext_ans != nil
+    return ext_ans
+  end
+  if ext_abi != nil
+    return ext_abi.result_type
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_transfer(graph, id, seeds, facts, allow_empty_elem, instance_returns, general_returns)
+  if seeds[id] != -1
+    return seeds[id]
+  end
+  if id >= len(graph.nodes)
+    return hi_transfer_synth_slot(graph, id, facts, allow_empty_elem)
+  end
+  let inputs = graph.dependencies[id]
+  for inp in inputs
+    if facts[inp] == -1
+      return -1
+    end
+  end
+  let tag = graph.node_tags[id]
+  if hi_passthrough_node?(tag) and len(inputs) == 1
+    return facts[inputs[0]]
+  end
+  let node = graph.nodes[id]
+  if tag == JytHirGraph.NK_HIR_PROPERTY_READ() and len(inputs) == 1
+    let rf = facts[inputs[0]]
+    return hi_transfer_property(graph, node, rf, hi_public_type(rf), allow_empty_elem, instance_returns, general_returns)
+  elsif tag == JytHirGraph.NK_HIR_INDIRECT_CALL()
+    return hi_transfer_indirect_recv_call(graph, node, facts, allow_empty_elem, instance_returns, general_returns)
+  elsif tag == JytHirGraph.NK_HIR_INDEX() and len(inputs) == 2
+    let rf0 = facts[inputs[0]]
+    return hi_transfer_index(rf0, hi_public_type(rf0), allow_empty_elem)
+  elsif tag == JytHirGraph.NK_HIR_RECORD()
+    return hi_transfer_record(graph, node, facts)
+  elsif tag == JytHirGraph.NK_HIR_DIRECT_CALL()
+    let eabi = hi_extern_abi(graph.env.extern_abis, node)
+    if hi_dynamic_extern_abi?(eabi)
+      return hi_transfer_compound(graph, node, tag, inputs, eabi, 0, facts, allow_empty_elem)
+    end
+    return hi_transfer_direct_call(graph.env, node, facts, allow_empty_elem, instance_returns, general_returns)
+  elsif tag == JytHirGraph.NK_HIR_UNARY() or tag == JytHirGraph.NK_HIR_BINARY() or tag == JytHirGraph.NK_HIR_ARRAY()
+    return hi_transfer_compound(graph, node, tag, inputs, nil, 0, facts, allow_empty_elem)
+  elsif tag == JytHirGraph.NK_HIR_CONTAINER_PUT()
+    return hi_transfer_compound(graph, node, tag, inputs, nil, JytIr.OP_CONTAINER_PUT(), facts, allow_empty_elem)
+  end
+  return JytHirTypes.TY_VALUE()
+end
+
+private fn hi_seed_solve_slots(graph, param_facts, bindings_2d)
+  if len(graph.param_slots) == 0 and len(graph.outer_vars) == 0
+    return graph.base_seeds
+  end
+  let seeds = [...graph.base_seeds]
+  for p_i in 0..<len(graph.param_slots)
+    let slot_id = graph.param_slots[p_i]
+    let pval = JytHirTypes.TY_VALUE()
+    if param_facts != nil and p_i < len(param_facts)
+      set pval = param_facts[p_i]
+    else
+      let pb = graph.var_to_binding[p_i]
+      let bmeta = hi_get_2d(bindings_2d, pb.unit_id, pb.declaration_id)
+      if bmeta != nil and bmeta.semantic_type != JytHirTypes.TY_UNKNOWN()
+        set pval = bmeta.semantic_type
+      end
+    end
+    set seeds = put(seeds, slot_id, pval)
+  end
+  for ov in graph.outer_vars
+    let bmeta = hi_get_2d(bindings_2d, ov.binding.unit_id, ov.binding.declaration_id)
+    let oval = JytHirTypes.TY_VALUE()
+    if bmeta != nil and bmeta.semantic_type != JytHirTypes.TY_UNKNOWN()
+      set oval = bmeta.semantic_type
+    end
+    set seeds = put(seeds, ov.slot_id, oval)
+  end
+  return seeds
+end
+
+private fn hi_collect_solve_returns(graph, facts)
+  let raw_ret = hi_FACT_UNSET()
+  let pub_rets = []
+  for rid in graph.ret_nodes
+    let rnode = graph.nodes[rid]
+    if rnode.value != nil
+      let rf = facts[hi_id(rnode.value)]
+      set pub_rets = push(pub_rets, hi_public_type(rf))
+      let jr = hi_join_facts(raw_ret, rf)
+      if !hi_err?(jr)
+        set raw_ret = jr
+      else
+        set raw_ret = JytHirTypes.TY_VALUE()
+      end
+    else
+      set pub_rets = push(pub_rets, JytHirTypes.TY_NIL())
+      set raw_ret = JytHirTypes.TY_NIL()
+    end
+  end
+  return Result.ok({facts: facts, raw_return: raw_ret, pub_returns: pub_rets})
+end
+
+private fn hi_solve_graph(graph, param_facts, bindings_2d, instance_returns, general_returns)
+  let seeds = hi_seed_solve_slots(graph, param_facts, bindings_2d)
+  let total = len(graph.dependencies)
+  let facts = [...graph.init_facts]
+  let queue = [...graph.init_queue]
+  let queued = [...graph.init_queued]
+  let cursor = 0
+  let finalized_empty = false
+  while cursor < len(queue) or !finalized_empty
+    if cursor == len(queue)
+      set finalized_empty = true
+      for id in 0..<total
+        if facts[id] == -1 and !queued[id]
+          set queue = push(queue, id)
+          set queued = put(queued, id, true)
+        end
+      end
+    else
+      let id = queue[cursor]
+      set cursor = cursor + 1
+      set queued = put(queued, id, false)
+      let inferred = hi_transfer(graph, id, seeds, facts, finalized_empty, instance_returns, general_returns)
+      if hi_err?(inferred)
+        return inferred
+      end
+      if id >= len(graph.nodes) and graph.slot_kinds[id] == hi_sk_join() and facts[id] != hi_FACT_UNSET()
+        set inferred = hi_join_facts(facts[id], inferred)
+        if hi_err?(inferred)
+          return inferred
+        end
+      end
+      if inferred != facts[id]
+        set facts = put(facts, id, inferred)
+        for user in graph.users[id]
+          if !queued[user]
+            set queue = push(queue, user)
+            set queued = put(queued, user, true)
+          end
+        end
+      end
+    end
+  end
+  return hi_collect_solve_returns(graph, facts)
+end
+
+private fn hi_check_call_spreads(nodes, facts)
+  for id in 0..<len(nodes)
+    let node = nodes[id]
+    let tag = JytHirGraph.kind_id(node)
+    if (tag == JytHirGraph.NK_HIR_DIRECT_CALL() or tag == JytHirGraph.NK_HIR_INDIRECT_CALL()) and has?(node, 'pieces') and type(node.pieces) == 'array'
+      let refs = node.arguments
+      if tag == JytHirGraph.NK_HIR_DIRECT_CALL()
+        set refs = node.evaluation
+      end
+      for idx in 0..<len(node.pieces)
+        if node.pieces[idx].form == JytHirGraph.PIECE_SPREAD()
+          let stype = hi_public_type(facts[hi_id(refs[idx])])
+          if JytHirTypes.non_spread_type?(stype)
+            return Result.error_with('hir_call_spread', 'a spread argument must be a List or a Map, not ' + JytHirTypes.type_name(stype))
+          end
+        end
+      end
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn hi_remap_hir_refs(val, remap)
+  if type(val) == 'array'
+    let out = []
+    for item in val
+      set out = push(out, hi_remap_hir_refs(item, remap))
+    end
+    return out
+  elsif type(val) == 'object'
+    if has?(val, 'kind_id') and val.kind_id == JytHirGraph.NK_HIR_REF()
+      let hid = val.hir_id
+      if hid < 0
+        return {...val, hir_id: -1 - hid}
+      elsif hid < len(remap)
+        return {...val, hir_id: remap[hid]}
+      end
+      return val
+    end
+    let out_obj = {}
+    for k in keys(val)
+      set out_obj = put(out_obj, k, hi_remap_hir_refs(val[k], remap))
+    end
+    return out_obj
+  end
+  return val
+end
+
+private fn hi_remap_carrier_fields(carrier, remap, out_nodes, out_consts, sem_roots)
+  if len(out_nodes) == len(remap)
+    return {...carrier, nodes: out_nodes, constants: out_consts, semantic_types: sem_roots}
+  end
+  let base = {...carrier, nodes: [], constants: [], semantic_types: []}
+  let remapped = hi_remap_hir_refs(base, remap)
+  return {...remapped, nodes: hi_remap_hir_refs(out_nodes, remap), constants: out_consts, semantic_types: sem_roots}
+end
+
+private fn hi_rw_append_node(rw_in, base_header, sem, rec)
+  let hid = len(rw_in.out_nodes)
+  let ref = {kind_id: JytHirGraph.NK_HIR_REF(), unit_id: rw_in.unit_id, hir_id: -1 - hid}
+  let hdr = {...base_header, id: ref, synthetic_id: rw_in.next_syn, semantic_type: sem}
+  let ns = rw_in.out_nodes
+  let fs = rw_in.out_facts
+  let rw1 = {...rw_in, out_nodes: [], out_facts: []}
+  return {rw: {...rw1, out_nodes: push(ns, {...rec, header: hdr}), out_facts: push(fs, sem), next_syn: rw1.next_syn + 1}, ref: ref}
+end
+
+private fn hi_rw_const_payload(rw_in, payload)
+  let cid = len(rw_in.constants)
+  let cref = {kind_id: JytHirGraph.NK_CONSTANT_REF(), unit_id: rw_in.unit_id, constant_id: cid}
+  let cdef = {kind_id: JytHirGraph.NK_CONSTANT_DEFINITION(), id: cref, payload: payload}
+  let cs = rw_in.constants
+  let rw1 = {...rw_in, constants: []}
+  return {rw: {...rw1, constants: push(cs, cdef)}, cref: cref}
+end
+
+private fn hi_rw_utf8_const(rw_in, text)
+  return hi_rw_const_payload(rw_in, {kind_id: JytHirGraph.NK_CONST_UTF8(), value: text})
+end
+
+private fn hi_lookup_default_const(env, target, param_idx)
+  if env == nil or !has?(env, 'default_consts')
+    return nil
+  end
+  let dlist = hi_get_2d(env.default_consts, target.unit_id, target.function_id)
+  if dlist != nil and param_idx >= 0 and param_idx < len(dlist)
+    return dlist[param_idx]
+  end
+  return nil
+end
+
+private fn hi_rw_fill_missing_slot(rw_in, env, base_header, target, pf, p_idx, rest_elems, kw_entries)
+  let pfk = pf.kind
+  if pfk == JytHirGraph.PF_OPTIONAL() or pfk == JytHirGraph.PF_KEYWORD_OPTIONAL()
+    let dinfo = hi_lookup_default_const(env, target, p_idx)
+    if dinfo != nil
+      return hi_rw_emit_default_const(rw_in, base_header, dinfo)
+    end
+    return hi_rw_append_node(rw_in, base_header, JytHirTypes.TY_VALUE(), {kind_id: JytHirGraph.NK_HIR_PARAMETER_DEFAULT(), target: target, parameter: p_idx})
+  elsif pfk == JytHirGraph.PF_REST()
+    return hi_rw_append_node(rw_in, base_header, JytHirTypes.TY_ARRAY(), {kind_id: JytHirGraph.NK_HIR_ARRAY(), elements: rest_elems})
+  end
+  let cur_rw = rw_in
+  let entries = []
+  for ke in kw_entries
+    let kc = hi_rw_utf8_const(cur_rw, ke.label)
+    let kn = hi_rw_append_node(kc.rw, base_header, JytHirTypes.TY_STRING(), {kind_id: JytHirGraph.NK_HIR_CONST(), value: kc.cref})
+    set cur_rw = kn.rw
+    set entries = push(entries, {key: kn.ref, value: ke.value})
+  end
+  return hi_rw_append_node(cur_rw, base_header, JytHirTypes.TY_OBJECT(), {kind_id: JytHirGraph.NK_HIR_RECORD(), entries: entries})
+end
+
+private fn hi_rw_spread_call(cur_rw_in, base_header, pub_sem, target, pforms, eval_refs, all_pieces)
+  let cur_rw = cur_rw_in
+  let sp_slots = []
+  for p_i in 0..<len(pforms)
+    let ph = hi_rw_append_node(cur_rw, base_header, JytHirTypes.TY_VALUE(), {kind_id: JytHirGraph.NK_HIR_PARAMETER_DEFAULT(), target: target, parameter: p_i})
+    set cur_rw = ph.rw
+    set sp_slots = push(sp_slots, ph.ref)
+  end
+  return {rw: cur_rw, node: {kind_id: JytHirGraph.NK_HIR_DIRECT_CALL(), header: {...base_header, semantic_type: pub_sem}, target: target, arguments: sp_slots, evaluation: eval_refs, pieces: all_pieces}}
+end
+
+private fn hi_rw_bind_direct_call(rw_in, env, base_header, pub_sem, target, pforms, eval_refs, all_pieces)
+  for piece in all_pieces
+    if piece.form == JytHirGraph.PIECE_SPREAD()
+      return hi_rw_spread_call(rw_in, base_header, pub_sem, target, pforms, eval_refs, all_pieces)
+    end
+  end
+  let cur_rw = rw_in
+  let pos_indices = []
+  let kw_map = {}
+  for idx in 0..<len(pforms)
+    let pfk = pforms[idx].kind
+    if pfk == JytHirGraph.PF_REQUIRED() or pfk == JytHirGraph.PF_OPTIONAL()
+      set pos_indices = push(pos_indices, idx)
+    elsif pfk == JytHirGraph.PF_KEYWORD() or pfk == JytHirGraph.PF_KEYWORD_OPTIONAL()
+      set kw_map = put(kw_map, pforms[idx].label, idx)
+    end
+  end
+  let slots = hi_empty(len(pforms), nil)
+  let rest_elems = []
+  let kw_entries = []
+  let pos_cur = 0
+  for k in 0..<len(eval_refs)
+    let piece = all_pieces[k]
+    let aref = eval_refs[k]
+    if piece.form == JytHirGraph.PIECE_NAMED()
+      if has?(kw_map, piece.label)
+        set slots = put(slots, kw_map[piece.label], aref)
+      else
+        set kw_entries = push(kw_entries, {label: piece.label, value: aref})
+      end
+    elsif pos_cur < len(pos_indices)
+      set slots = put(slots, pos_indices[pos_cur], aref)
+      set pos_cur = pos_cur + 1
+    else
+      set rest_elems = push(rest_elems, aref)
+    end
+  end
+  for idx in 0..<len(pforms)
+    if slots[idx] == nil
+      let filled = hi_rw_fill_missing_slot(cur_rw, env, base_header, target, pforms[idx], idx, rest_elems, kw_entries)
+      set cur_rw = filled.rw
+      set slots = put(slots, idx, filled.ref)
+    end
+  end
+  return {rw: cur_rw, node: {kind_id: JytHirGraph.NK_HIR_DIRECT_CALL(), header: {...base_header, semantic_type: pub_sem}, target: target, arguments: slots, evaluation: eval_refs}}
+end
+
+private fn hi_rw_dyn_prop_call(rw_in, orig, pub_sem, dyn_target, sname, pcand)
+  let kc = hi_rw_utf8_const(rw_in, sname)
+  let kn = hi_rw_append_node(kc.rw, orig.header, JytHirTypes.TY_STRING(), {kind_id: JytHirGraph.NK_HIR_CONST(), value: kc.cref})
+  let fc = hi_rw_utf8_const(kn.rw, pcand.fname)
+  let fn_node = hi_rw_append_node(fc.rw, orig.header, JytHirTypes.TY_CALLABLE(), {kind_id: JytHirGraph.NK_HIR_FUNCTION_REF(), target: pcand.target, name: fc.cref})
+  return {rw: fn_node.rw, node: {kind_id: JytHirGraph.NK_HIR_DIRECT_CALL(), header: {...orig.header, semantic_type: pub_sem}, target: dyn_target, arguments: [orig.receiver, kn.ref, fn_node.ref], evaluation: [orig.receiver]}}
+end
+
+private fn hi_pure_hir_expr?(nodes, ref)
+  let tg = JytHirGraph.kind_id(nodes[hi_id(ref)])
+  return tg == JytHirGraph.NK_HIR_CONST() or tg == JytHirGraph.NK_HIR_BINDING_READ() or tg == JytHirGraph.NK_HIR_PARAMETER_DEFAULT()
+end
+
+private fn hi_rewrite_property_read(graph, facts, rw_in, raw_orig, orig, pub_sem)
+  let sname = graph.selector_names[orig.selector.selector_id]
+  let plain = !(graph.env.rcat != nil and has?(graph.env.rcat.core_own_key_accessors, sname))
+  if has?(orig, 'for_receiver_call') and orig.for_receiver_call == true
+    return Result.ok({rw: rw_in, node: {...orig, header: {...orig.header, semantic_type: JytHirTypes.TY_VALUE()}, plain_property: plain}})
+  end
+  let raw_r = facts[hi_id(raw_orig.receiver)]
+  let rtype = hi_public_type(raw_r)
+  let pos0 = [{form: JytHirGraph.PIECE_POSITIONAL(), label: ''}]
+  if !hi_result_fact?(raw_r) and rtype != JytHirTypes.TY_OBJECT() and rtype != JytHirTypes.TY_VALUE()
+    let ct = hi_core_direct_prop_target(graph.env, rw_in.unit_id, sname)
+    if ct != nil
+      return Result.ok(hi_rw_bind_direct_call(rw_in, graph.env, orig.header, pub_sem, ct.target, ct.pforms, [orig.receiver], pos0))
+    end
+  end
+  let pcand = hi_select_prop_cand(graph.env, rw_in.unit_id, sname, rtype)
+  if pcand != nil
+    if rtype == JytHirTypes.TY_VALUE() and hi_get_2d(graph.env.obj_props, pcand.target.unit_id, pcand.target.function_id) != true
+      return Result.ok(hi_rw_dyn_prop_call(rw_in, orig, pub_sem, graph.env.rcat.dyn_prop_target, sname, pcand))
+    end
+    return Result.ok(hi_rw_bind_direct_call(rw_in, graph.env, orig.header, pub_sem, pcand.target, pcand.pforms, [orig.receiver], pos0))
+  end
+  return Result.ok({rw: rw_in, node: {...orig, header: {...orig.header, semantic_type: pub_sem}, plain_property: plain}})
+end
+
+private fn hi_rewrite_default_node(rw_in, orig, dinfo)
+  let hdr = {...orig.header, semantic_type: dinfo.pub_sem}
+  if dinfo.mode == 1
+    return {rw: rw_in, node: {kind_id: JytHirGraph.NK_HIR_RECORD(), header: hdr, entries: []}}
+  elsif dinfo.mode == 2
+    return {rw: rw_in, node: {kind_id: JytHirGraph.NK_HIR_ARRAY(), header: hdr, elements: []}}
+  end
+  let dc = hi_rw_const_payload(rw_in, dinfo.payload)
+  return {rw: dc.rw, node: {kind_id: JytHirGraph.NK_HIR_CONST(), header: hdr, value: dc.cref}}
+end
+
+private fn hi_rewrite_stamped_node(graph, facts, rw_in, id, raw_orig, orig, raw_sem, pub_sem)
+  let tag = JytHirGraph.kind_id(orig)
+  if tag == JytHirGraph.NK_HIR_IF() and graph.if_narrowings[id] != nil
+    let info = graph.if_narrowings[id]
+    return Result.ok({rw: rw_in, node: {...orig, header: {...orig.header, semantic_type: pub_sem}, then_narrowings: info.then_narrowings, else_narrowings: info.else_narrowings}})
+  end
+  if tag == JytHirGraph.NK_HIR_PARAMETER_DEFAULT()
+    let dinfo = hi_lookup_default_const(graph.env, orig.target, orig.parameter)
+    if dinfo != nil
+      return Result.ok(hi_rewrite_default_node(rw_in, orig, dinfo))
+    end
+  end
+  if tag == JytHirGraph.NK_HIR_BINARY() and (raw_sem == hi_BOOL_TRUE() or raw_sem == hi_BOOL_FALSE()) and hi_pure_hir_expr?(graph.nodes, raw_orig.left) and hi_pure_hir_expr?(graph.nodes, raw_orig.right)
+    let bc = hi_rw_const_payload(rw_in, {kind_id: JytHirGraph.NK_CONST_BOOL(), value: raw_sem == hi_BOOL_TRUE()})
+    return Result.ok({rw: bc.rw, node: {kind_id: JytHirGraph.NK_HIR_CONST(), header: {...orig.header, semantic_type: JytHirTypes.TY_BOOL()}, value: bc.cref}})
+  end
+  if tag == JytHirGraph.NK_HIR_PROPERTY_READ()
+    return hi_rewrite_property_read(graph, facts, rw_in, raw_orig, orig, pub_sem)
+  end
+  if tag == JytHirGraph.NK_HIR_INDIRECT_CALL() and has?(orig, 'is_receiver_call') and orig.is_receiver_call == true
+    let prop_node = graph.nodes[hi_id(raw_orig.callee)]
+    let sname = graph.selector_names[prop_node.selector.selector_id]
+    let rtype = hi_public_type(facts[hi_id(prop_node.receiver)])
+    let dcand = hi_select_dotted_cand(graph.env, rw_in.unit_id, sname, rtype, orig.recv_pieces)
+    if dcand != nil
+      let eval_refs = hi_prepend_one(prop_node.receiver, orig.arguments)
+      let all_pieces = hi_prepend_one({form: JytHirGraph.PIECE_POSITIONAL(), label: ''}, orig.recv_pieces)
+      return Result.ok(hi_rw_bind_direct_call(rw_in, graph.env, orig.header, pub_sem, dcand.target, dcand.pforms, eval_refs, all_pieces))
+    end
+    if rtype != JytHirTypes.TY_OBJECT() and rtype != JytHirTypes.TY_VALUE()
+      if hi_unit_conceals_name?(graph.env, rw_in.unit_id, sname)
+        return Result.error_value('concealed_name', "'" + sname + "' is concealed in this scope by `conceals:`; remove it from `conceals:`, re-import it with `import 'stdlib:BuiltIns' exposing: [" + sname + "]`, or call `BuiltIns." + sname + "(...)`", orig.header.span)
+      end
+      return Result.error_value('hir_call_arguments', 'no receiver method ' + sname + ' matches ' + JytHirTypes.type_name(rtype) + ' with these arguments', orig.header.span)
+    end
+  end
+  return Result.ok({rw: rw_in, node: {...orig, header: {...orig.header, semantic_type: pub_sem}}})
+end
+
+private fn hi_update_carrier_writes(graph, facts, bindings_2d)
+  let bgrid = bindings_2d
+  for v in 0..<len(graph.writes)
+    let wlist = graph.writes[v]
+    if len(wlist) > 0
+      let b = graph.var_to_binding[v]
+      let bmeta = hi_get_2d(bgrid, b.unit_id, b.declaration_id)
+      if bmeta != nil
+        let sem = -1
+        if graph.initial_seeds[v] >= 0
+          set sem = facts[graph.initial_seeds[v]]
+        end
+        for w in wlist
+          let jw = hi_join_facts(sem, facts[w])
+          if hi_err?(jw)
+            return jw
+          end
+          set sem = jw
+        end
+        set bgrid = hi_put_2d(bgrid, b.unit_id, b.declaration_id, {...bmeta, semantic_type: hi_public_type(sem)})
+      end
+    end
+  end
+  return Result.ok(bgrid)
+end
+
+private fn hi_push_stamped_node(rw_in, node, raw_sem)
+  let new_id = len(rw_in.out_nodes)
+  let tag_id = new_id
+  if new_id != len(rw_in.remap)
+    set tag_id = -1 - new_id
+  end
+  let final_node = {...node, header: {...node.header, id: {...node.header.id, hir_id: tag_id}}}
+  let ns = rw_in.out_nodes
+  let fs = rw_in.out_facts
+  let rm = rw_in.remap
+  let rw1 = {...rw_in, out_nodes: [], out_facts: [], remap: []}
+  return {...rw1, out_nodes: push(ns, final_node), out_facts: push(fs, raw_sem), remap: push(rm, new_id)}
+end
+
+private fn hi_stamp_carrier(graph, solved, bindings_2d)
+  let facts = solved.facts
+  let syn_count = 0
+  for pre_n in graph.nodes
+    if pre_n.header.synthetic_id != -1
+      set syn_count = syn_count + 1
+    end
+  end
+  let rw = {out_nodes: [], out_facts: [], remap: [], constants: [...graph.carrier.constants], next_syn: syn_count, unit_id: graph.carrier.unit_id}
+  for id in 0..<len(graph.nodes)
+    let raw_sem = facts[id]
+    if raw_sem == -1
+      return Result.error_with('hir_inference_undefined', 'reachable HIR value has no definition fact')
+    end
+    let orig = graph.nodes[id]
+    let step = hi_rewrite_stamped_node(graph, facts, rw, id, orig, orig, raw_sem, hi_public_type(raw_sem))
+    if !step.ok
+      return step
+    end
+    set rw = hi_push_stamped_node(step.value.rw, step.value.node, raw_sem)
+  end
+  let sem_roots = []
+  for root in graph.carrier.roots
+    set sem_roots = push(sem_roots, hi_public_type(facts[hi_id(root)]))
+  end
+  let final_carrier = hi_remap_carrier_fields(graph.carrier, rw.remap, rw.out_nodes, rw.constants, sem_roots)
+  let spread_ok = hi_check_call_spreads(final_carrier.nodes, rw.out_facts)
+  if !spread_ok.ok
+    return spread_ok
+  end
+  let wr_res = hi_update_carrier_writes(graph, facts, bindings_2d)
+  if !wr_res.ok
+    return wr_res
+  end
+  return Result.ok({carrier: final_carrier, bindings_2d: wr_res.value})
+end
+
+private fn hi_infer_fn_return(sig, pub_returns)
+  let obs = pub_returns
+  if len(obs) == 0
+    if sig.declared_result != nil and sig.declared_result != JytHirTypes.TY_UNKNOWN()
+      set obs = [sig.declared_result]
+    else
+      set obs = [JytHirTypes.TY_NIL()]
+    end
+  end
+  for r in obs
+    let chk = JytHirTypes.signature_result({...sig, inferred_result: r})
+    if !chk.ok
+      return chk
+    end
+  end
+  let inf = JytHirTypes.infer_signature(sig, obs)
+  if !inf.ok
+    return inf
+  end
+  return JytHirTypes.signature_result(inf.value)
+end
+
+private fn hi_graph_seed_snapshot(graph, bindings_2d)
+  let out = []
+  for p_i in 0..<len(graph.param_slots)
+    let pb = graph.var_to_binding[p_i]
+    let bmeta = hi_get_2d(bindings_2d, pb.unit_id, pb.declaration_id)
+    let pval = JytHirTypes.TY_VALUE()
+    if bmeta != nil and bmeta.semantic_type != JytHirTypes.TY_UNKNOWN()
+      set pval = bmeta.semantic_type
+    end
+    set out = push(out, pval)
+  end
+  for ov in graph.outer_vars
+    let bmeta = hi_get_2d(bindings_2d, ov.binding.unit_id, ov.binding.declaration_id)
+    let oval = JytHirTypes.TY_VALUE()
+    if bmeta != nil and bmeta.semantic_type != JytHirTypes.TY_UNKNOWN()
+      set oval = bmeta.semantic_type
+    end
+    set out = push(out, oval)
+  end
+  return out
+end
+
+private fn hi_graph_callee_snapshot(graph, general_returns)
+  let out = []
+  for cid in graph.call_nodes
+    let t = graph.nodes[cid].target
+    let gr = hi_get_2d(general_returns, t.unit_id, t.function_id)
+    if gr == nil
+      set gr = JytHirTypes.TY_VALUE()
+    end
+    set out = push(out, gr)
+  end
+  return out
+end
+
+private fn hi_graph_uses_instances?(graph, instance_returns)
+  if instance_returns == nil or len(instance_returns) == 0
+    return false
+  end
+  if len(graph.prop_nodes) > 0 or len(graph.rcall_nodes) > 0
+    return true
+  end
+  for cid in graph.call_nodes
+    let cnode = graph.nodes[cid]
+    if hi_get_2d(instance_returns, cnode.target.unit_id, cnode.target.function_id) != nil
+      return true
+    end
+  end
+  return false
+end
+
+private fn hi_make_solve_cache(graph, solved_val, stamped_carrier, bindings_2d, general_returns)
+  return {
+    solved: solved_val,
+    stamped: stamped_carrier,
+    seeds: hi_graph_seed_snapshot(graph, bindings_2d),
+    callees: hi_graph_callee_snapshot(graph, general_returns)
+  }
+end
+
+private fn hi_solve_cache_valid?(cache, graph, bindings_2d, instance_returns, general_returns)
+  if cache == nil or hi_graph_uses_instances?(graph, instance_returns)
+    return false
+  end
+  if !hi_facts_equal?(cache.seeds, hi_graph_seed_snapshot(graph, bindings_2d))
+    return false
+  end
+  return hi_facts_equal?(cache.callees, hi_graph_callee_snapshot(graph, general_returns))
+end
+
+private fn hi_commit_scc_fn(idx, fn_graphs, state, unit_locators)
+  let g = fn_graphs[idx]
+  let uloc = unit_locators[g.carrier.unit_id].locator
+  let solved = hi_solve_graph(g, nil, state.bindings_2d, nil, state.general_returns)
+  if !solved.ok
+    return JytHirTypes.located_at_span(solved, uloc)
+  end
+  let ret_chk = hi_infer_fn_return(state.summaries[idx], solved.value.pub_returns)
+  if !ret_chk.ok
+    return ret_chk
+  end
+  let pub_r = ret_chk.value
+  let next_sum = {...state.summaries[idx], inferred_result: pub_r}
+  let raw_r = pub_r
+  if hi_result_fact?(solved.value.raw_return)
+    set raw_r = solved.value.raw_return
+  end
+  let st_b2d = state.bindings_2d
+  let st_gen = state.general_returns
+  let st_fc = state.fn_caches
+  let st1 = hi_put_field({...state, bindings_2d: [], general_returns: [], fn_caches: []}, 'summaries', idx, next_sum)
+  let stamped = hi_stamp_carrier(g, solved.value, st_b2d)
+  if !stamped.ok
+    return stamped
+  end
+  let next_gen = hi_put_2d(st_gen, next_sum.target.unit_id, next_sum.target.function_id, raw_r)
+  let c_entry = hi_make_solve_cache(g, solved.value, stamped.value.carrier, stamped.value.bindings_2d, next_gen)
+  return Result.ok({
+    summaries: st1.summaries,
+    general_returns: next_gen,
+    bindings_2d: stamped.value.bindings_2d,
+    fn_caches: put(st_fc, idx, c_entry)
+  })
+end
+
+private fn hi_seed_cyclic_scc(indices, fn_graphs, state)
+  let cur_sums = state.summaries
+  let cur_gen = state.general_returns
+  let b2d = state.bindings_2d
+  let st1 = {...state, summaries: [], general_returns: []}
+  for idx in indices
+    let prior = cur_sums[idx]
+    let seed_r = JytHirTypes.TY_VALUE()
+    let probe = hi_solve_graph(fn_graphs[idx], nil, b2d, nil, cur_gen)
+    if probe.ok
+      let base_r = 0
+      for pr in probe.value.pub_returns
+        if pr != JytHirTypes.TY_UNKNOWN() and pr != JytHirTypes.TY_VALUE()
+          set base_r = JytHirTypes.join2(base_r, pr)
+        end
+      end
+      if base_r > 0 and base_r != JytHirTypes.TY_VALUE()
+        set seed_r = base_r
+      end
+    end
+    set cur_sums = put(cur_sums, idx, {...prior, inferred_result: seed_r})
+    set cur_gen = hi_put_2d(cur_gen, prior.target.unit_id, prior.target.function_id, seed_r)
+  end
+  return {...st1, summaries: cur_sums, general_returns: cur_gen}
+end
+
+private fn hi_step_cyclic_scc(indices, fn_graphs, state)
+  let cur_sums = state.summaries
+  let cur_gen = state.general_returns
+  let b2d = state.bindings_2d
+  let st1 = {...state, summaries: [], general_returns: []}
+  let changed = false
+  for idx in indices
+    let trial = hi_solve_graph(fn_graphs[idx], nil, b2d, nil, cur_gen)
+    if !trial.ok
+      return {force_widen: true, changed: false, state: {...st1, summaries: cur_sums, general_returns: cur_gen}}
+    end
+    let rchk = hi_infer_fn_return(cur_sums[idx], trial.value.pub_returns)
+    if !rchk.ok
+      return {force_widen: true, changed: false, state: {...st1, summaries: cur_sums, general_returns: cur_gen}}
+    end
+    let next_r = rchk.value
+    if next_r == JytHirTypes.TY_UNKNOWN()
+      set next_r = JytHirTypes.TY_VALUE()
+    end
+    let next_raw = next_r
+    if hi_result_fact?(trial.value.raw_return)
+      set next_raw = trial.value.raw_return
+    end
+    let prev_raw = hi_get_2d(cur_gen, cur_sums[idx].target.unit_id, cur_sums[idx].target.function_id)
+    if next_r != cur_sums[idx].inferred_result or next_raw != prev_raw
+      let prev_s = cur_sums[idx]
+      set cur_sums = put(cur_sums, idx, {})
+      set cur_sums = put(cur_sums, idx, {...prev_s, inferred_result: next_r})
+      set cur_gen = hi_put_2d(cur_gen, prev_s.target.unit_id, prev_s.target.function_id, next_raw)
+      set changed = true
+    end
+  end
+  return {force_widen: false, changed: changed, state: {...st1, summaries: cur_sums, general_returns: cur_gen}}
+end
+
+private fn hi_run_scc_summaries(sccs, fn_graphs, summaries, bindings_2d, general_returns, unit_locators)
+  let state = {summaries: summaries, general_returns: general_returns, bindings_2d: bindings_2d, fn_caches: hi_empty(len(fn_graphs), nil)}
+  for scc in sccs
+    if !scc.cyclic
+      let res = hi_commit_scc_fn(scc.indices[0], fn_graphs, state, unit_locators)
+      if !res.ok
+        return res
+      end
+      set state = res.value
+    else
+      set state = hi_seed_cyclic_scc(scc.indices, fn_graphs, state)
+      let max_iters = len(scc.indices) + 4
+      let iter = 0
+      let converged = false
+      while iter < max_iters and !converged
+        set iter = iter + 1
+        let step = hi_step_cyclic_scc(scc.indices, fn_graphs, state)
+        set state = step.state
+        if step.force_widen
+          let widened = false
+          for idx in scc.indices
+            let s_i = state.summaries[idx]
+            if s_i.inferred_result != JytHirTypes.TY_VALUE()
+              set state = hi_put_field(state, 'summaries', idx, {...s_i, inferred_result: JytHirTypes.TY_VALUE()})
+              set state = hi_put_2d_field(state, 'general_returns', s_i.target.unit_id, s_i.target.function_id, JytHirTypes.TY_VALUE())
+              set widened = true
+            end
+          end
+          set converged = !widened
+        else
+          set converged = !step.changed
+        end
+      end
+      for idx in scc.indices
+        let res = hi_commit_scc_fn(idx, fn_graphs, state, unit_locators)
+        if !res.ok
+          return res
+        end
+        set state = res.value
+      end
+    end
+  end
+  return Result.ok(state)
+end
+
+private fn hi_build_callers_map(fn_graphs, root_graphs, fn_idx_2d)
+  let n_fns = len(fn_graphs)
+  let callers_of = hi_empty(n_fns, [])
+  for caller_idx in 0..<n_fns
+    let g = fn_graphs[caller_idx]
+    for cid in g.call_nodes
+      let t = g.nodes[cid].target
+      let fidx = hi_get_2d(fn_idx_2d, t.unit_id, t.function_id)
+      if fidx != nil
+        let lst = callers_of[fidx]
+        if len(lst) == 0 or lst[len(lst) - 1] != caller_idx
+          set callers_of = hi_push_at(callers_of, fidx, caller_idx)
+        end
+      end
+    end
+  end
+  let root_callees = hi_empty(n_fns, false)
+  for rg in root_graphs
+    for cid in rg.call_nodes
+      let t = rg.nodes[cid].target
+      let fidx = hi_get_2d(fn_idx_2d, t.unit_id, t.function_id)
+      if fidx != nil
+        set root_callees = put(root_callees, fidx, true)
+      end
+    end
+  end
+  return {callers_of: callers_of, root_callees: root_callees}
+end
+
+private fn hi_mark_callers_dirty(dirty_in, reached, callers)
+  let dirty = dirty_in
+  for c_i in callers
+    if reached == nil or reached[c_i]
+      set dirty = put(dirty, c_i, true)
+    end
+  end
+  return dirty
+end
+
+private fn hi_any_true?(arr)
+  for flag in arr
+    if flag
+      return true
+    end
+  end
+  return false
+end
+
+private fn hi_accumulate_call_joins(graph, facts, fn_idx_2d, fn_graphs, fn_facts_arr, opt_params_in, reached_in, dirty_in)
+  let opt_params = opt_params_in
+  let reached = reached_in
+  let dirty = dirty_in
+  for cid in graph.call_nodes
+    let cnode = graph.nodes[cid]
+    if !(has?(cnode, 'pieces') and type(cnode.pieces) == 'array')
+      let fidx = hi_get_2d(fn_idx_2d, cnode.target.unit_id, cnode.target.function_id)
+      if fidx != nil
+        if !reached[fidx]
+          set reached = put(reached, fidx, true)
+          set dirty = put(dirty, fidx, true)
+        end
+        let row = opt_params[fidx]
+        set opt_params = put(opt_params, fidx, [])
+        let callee_fn = fn_graphs[fidx].carrier.function
+        let callee_facts = fn_facts_arr[fidx]
+        for p_i in 0..<len(cnode.arguments)
+          let aref = cnode.arguments[p_i]
+          let aty = JytHirTypes.TY_VALUE()
+          if graph.node_tags[hi_id(aref)] == JytHirGraph.NK_HIR_PARAMETER_DEFAULT()
+            let dref = callee_fn.defaults[p_i]
+            if dref != nil and callee_facts != nil
+              set aty = hi_public_type(callee_facts[hi_id(dref)])
+            elsif dref != nil
+              set aty = 0
+            end
+          else
+            set aty = hi_public_type(facts[hi_id(aref)])
+          end
+          let next_t = JytHirTypes.join2(row[p_i], aty)
+          if next_t != row[p_i]
+            set row = put(row, p_i, next_t)
+            set dirty = put(dirty, fidx, true)
+          end
+        end
+        set opt_params = put(opt_params, fidx, row)
+      end
+    end
+  end
+  return {opt_params: opt_params, reached: reached, dirty: dirty}
+end
+
+private fn hi_materialize_opt_params(row)
+  let out = []
+  for t in row
+    if t <= 0
+      set out = push(out, JytHirTypes.TY_VALUE())
+    else
+      set out = push(out, t)
+    end
+  end
+  return out
+end
+
+private fn hi_step_opt_fn(f_i, fn_graphs, fn_idx_2d, cmap, summaries, st_in)
+  let st = hi_put_field(st_in, 'dirty', f_i, false)
+  let g = fn_graphs[f_i]
+  let p_facts = hi_materialize_opt_params(st.opt_params[f_i])
+  let s = hi_solve_graph(g, p_facts, st.bindings_2d, nil, st.opt_gen)
+  if !s.ok
+    let wide = hi_empty(len(p_facts), JytHirTypes.TY_VALUE())
+    if wide != st.opt_params[f_i]
+      return hi_put_field(hi_put_field(st, 'opt_params', f_i, wide), 'dirty', f_i, true)
+    end
+    return st
+  end
+  let first_defs = st.fn_facts_arr[f_i] == nil and g.has_defaults
+  set st = hi_put_field(st, 'fn_facts_arr', f_i, s.value.facts)
+  let rchk = hi_infer_fn_return(summaries[f_i], s.value.pub_returns)
+  let next_raw = JytHirTypes.TY_VALUE()
+  if rchk.ok and rchk.value != JytHirTypes.TY_UNKNOWN()
+    set next_raw = rchk.value
+  end
+  if hi_result_fact?(s.value.raw_return)
+    set next_raw = s.value.raw_return
+  end
+  let u = summaries[f_i].target.unit_id
+  let fid = summaries[f_i].target.function_id
+  let opt_gen = st.opt_gen
+  set st = {...st, opt_gen: []}
+  let prev_raw = hi_get_2d(opt_gen, u, fid)
+  let gen_ch = next_raw != prev_raw
+  if gen_ch
+    set opt_gen = hi_put_2d(opt_gen, u, fid, next_raw)
+  end
+  let op0 = st.opt_params
+  let rc0 = st.reached
+  let dr0 = st.dirty
+  set st = {...st, opt_params: [], reached: [], dirty: []}
+  let acc = hi_accumulate_call_joins(g, s.value.facts, fn_idx_2d, fn_graphs, st.fn_facts_arr, op0, rc0, dr0)
+  let dirty1 = acc.dirty
+  let r_dirty = st.roots_dirty
+  if gen_ch or first_defs
+    set dirty1 = hi_mark_callers_dirty(dirty1, acc.reached, cmap.callers_of[f_i])
+    if cmap.root_callees[f_i]
+      set r_dirty = true
+    end
+  end
+  return {...st, opt_params: acc.opt_params, reached: acc.reached, dirty: dirty1, roots_dirty: r_dirty, opt_gen: opt_gen}
+end
+
+private fn hi_set_param_binding_types(cur_b2d_in, params, p_types)
+  let cur_b2d = cur_b2d_in
+  for p_i in 0..<len(params)
+    let pb = params[p_i]
+    let bmeta = hi_get_2d(cur_b2d, pb.unit_id, pb.declaration_id)
+    if bmeta != nil
+      set cur_b2d = hi_put_2d(cur_b2d, pb.unit_id, pb.declaration_id, {...bmeta, semantic_type: p_types[p_i]})
+    end
+  end
+  return cur_b2d
+end
+
+private fn hi_widen_written_params(g, facts, p_types_in)
+  let p_types = p_types_in
+  let widened = false
+  for p_i in 0..<len(p_types)
+    let wlist = g.writes[p_i]
+    if len(wlist) > 0
+      let sem = facts[g.initial_seeds[p_i]]
+      for w in wlist
+        let jw = hi_join_facts(sem, facts[w])
+        if hi_err?(jw)
+          set sem = JytHirTypes.TY_VALUE()
+        else
+          set sem = jw
+        end
+      end
+      let pub_w = hi_public_type(sem)
+      if pub_w != p_types[p_i]
+        set p_types = put(p_types, p_i, pub_w)
+        set widened = true
+      end
+    end
+  end
+  return {p_types: p_types, widened: widened}
+end
+
+private fn hi_commit_refined_fn(f_i, g, p_types, trial_val, target_idx_2d, st1, cur_b2d, cur_gen, cur_fc)
+  let fn_rec = g.carrier.function
+  let rchk = hi_infer_fn_return(st1.summaries[f_i], trial_val.pub_returns)
+  let pub_r = st1.summaries[f_i].inferred_result
+  if rchk.ok and rchk.value != JytHirTypes.TY_UNKNOWN()
+    set pub_r = rchk.value
+  end
+  let next_sig = {...st1.summaries[f_i], parameters: p_types, inferred_result: pub_r}
+  let ti = hi_get_2d(target_idx_2d, fn_rec.target.unit_id, fn_rec.target.function_id)
+  let next_t = {...st1.targets[ti], signature: next_sig}
+  let st2 = hi_put_field(hi_put_field(st1, 'summaries', f_i, next_sig), 'targets', ti, next_t)
+  let raw_r = pub_r
+  if hi_result_fact?(trial_val.raw_return)
+    set raw_r = trial_val.raw_return
+  end
+  let next_gen = hi_put_2d(cur_gen, fn_rec.target.unit_id, fn_rec.target.function_id, raw_r)
+  let next_fc = put(cur_fc, f_i, hi_make_solve_cache(g, trial_val, nil, cur_b2d, next_gen))
+  return {...st2, bindings_2d: cur_b2d, general_returns: next_gen, fn_caches: next_fc}
+end
+
+private fn hi_try_refine_single_fn(f_i, fn_graphs, row, target_idx_2d, state)
+  let g = fn_graphs[f_i]
+  let params = g.carrier.function.parameters
+  let orig_types = [...state.summaries[f_i].parameters]
+  let p_types = [...orig_types]
+  let fn_changed = false
+  for p_i in 0..<len(row)
+    let jt = row[p_i]
+    if jt > 0 and jt != JytHirTypes.TY_VALUE() and jt != p_types[p_i]
+      set p_types = put(p_types, p_i, jt)
+      set fn_changed = true
+    end
+  end
+  if !fn_changed
+    return state
+  end
+  let cur_b2d = state.bindings_2d
+  let cur_gen = state.general_returns
+  let cur_fc = state.fn_caches
+  let st1 = {...state, bindings_2d: [], general_returns: [], fn_caches: []}
+  set cur_b2d = hi_set_param_binding_types(cur_b2d, params, p_types)
+  let trial = hi_solve_graph(g, nil, cur_b2d, nil, cur_gen)
+  if !trial.ok
+    return {...st1, bindings_2d: hi_set_param_binding_types(cur_b2d, params, orig_types), general_returns: cur_gen, fn_caches: cur_fc}
+  end
+  let wchk = hi_widen_written_params(g, trial.value.facts, p_types)
+  if wchk.widened
+    set p_types = wchk.p_types
+    set cur_b2d = hi_set_param_binding_types(cur_b2d, params, p_types)
+    if p_types == orig_types
+      return {...st1, bindings_2d: cur_b2d, general_returns: cur_gen, fn_caches: cur_fc}
+    end
+    set trial = hi_solve_graph(g, nil, cur_b2d, nil, cur_gen)
+    if !trial.ok
+      return {...st1, bindings_2d: hi_set_param_binding_types(cur_b2d, params, orig_types), general_returns: cur_gen, fn_caches: cur_fc}
+    end
+  end
+  return hi_commit_refined_fn(f_i, g, p_types, trial.value, target_idx_2d, st1, cur_b2d, cur_gen, cur_fc)
+end
+
+private fn hi_init_opt_cw_state(fn_graphs, eligible_fn, summaries, bindings_2d, general_returns)
+  let opt_params = []
+  let reached = []
+  for f_i in 0..<len(fn_graphs)
+    let p_len = len(fn_graphs[f_i].param_slots)
+    if eligible_fn[f_i]
+      set opt_params = push(opt_params, hi_empty(p_len, 0))
+      set reached = push(reached, p_len == 0)
+    else
+      set opt_params = push(opt_params, summaries[f_i].parameters)
+      set reached = push(reached, true)
+    end
+  end
+  return {opt_params: opt_params, reached: reached, dirty: reached, roots_dirty: true, opt_gen: general_returns, fn_facts_arr: hi_empty(len(fn_graphs), nil), bindings_2d: bindings_2d}
+end
+
+private fn hi_refine_closed_world_params(fn_graphs, root_graphs, fn_idx_2d, cmap, eligible_fn, summaries, targets, target_idx_2d, bindings_2d, general_returns, fn_caches_in)
+  let st = hi_init_opt_cw_state(fn_graphs, eligible_fn, summaries, bindings_2d, general_returns)
+  let root_caches = hi_empty(len(root_graphs), nil)
+  let n_fns = len(fn_graphs)
+  let pass = 0
+  while pass < 8 and (st.roots_dirty or hi_any_true?(st.dirty))
+    set pass = pass + 1
+    if st.roots_dirty
+      set st = {...st, roots_dirty: false}
+      for r_i in 0..<len(root_graphs)
+        let rg = root_graphs[r_i]
+        let rs = hi_solve_graph(rg, nil, st.bindings_2d, nil, st.opt_gen)
+        if rs.ok
+          set root_caches = put(root_caches, r_i, hi_make_solve_cache(rg, rs.value, nil, st.bindings_2d, st.opt_gen))
+          let op0 = st.opt_params
+          let rc0 = st.reached
+          let dr0 = st.dirty
+          set st = {...st, opt_params: [], reached: [], dirty: []}
+          let acc = hi_accumulate_call_joins(rg, rs.value.facts, fn_idx_2d, fn_graphs, st.fn_facts_arr, op0, rc0, dr0)
+          set st = {...st, opt_params: acc.opt_params, reached: acc.reached, dirty: acc.dirty}
+        end
+      end
+    end
+    let cursor = n_fns
+    while cursor > 0
+      set cursor = cursor - 1
+      if st.dirty[cursor]
+        set st = hi_step_opt_fn(cursor, fn_graphs, fn_idx_2d, cmap, summaries, st)
+      end
+    end
+  end
+  let out = {bindings_2d: bindings_2d, summaries: summaries, targets: targets, general_returns: st.opt_gen, fn_caches: fn_caches_in, root_caches: root_caches}
+  for f_i in 0..<n_fns
+    if eligible_fn[f_i] and st.reached[f_i]
+      set out = hi_try_refine_single_fn(f_i, fn_graphs, st.opt_params[f_i], target_idx_2d, out)
+    end
+  end
+  return out
+end
+
+private fn hi_record_spec_entry(cur_in, cnode, callee_idx, u, fid, raw_args, pub_args, gen_pub, gen_raw, depth, is_new_pub)
+  let ir0 = cur_in.instance_returns
+  let cur = {...cur_in, instance_returns: []}
+  set cur = {...cur, instance_returns: hi_put_2d_tuple(ir0, u, fid, raw_args, gen_raw)}
+  if is_new_pub
+    let pb0 = cur.pub_by_2d
+    set cur = {...cur, pub_by_2d: []}
+    let p_entries = hi_get_2d(pb0, u, fid)
+    let p_idx = 0
+    if p_entries != nil
+      set p_idx = len(p_entries)
+    end
+    set cur = {...cur, pub_by_2d: hi_put_2d_tuple(pb0, u, fid, pub_args, {target: cnode.target, argument_types: pub_args, result_type: gen_pub, depth: depth + 1, sampled: false})}
+    set cur = hi_push_field(cur, 'pub_order', {u: u, fid: fid, idx: p_idx})
+    set cur = hi_put_field(cur, 'counts', callee_idx, cur.counts[callee_idx] + 1)
+  end
+  return cur
+end
+
+private fn hi_try_enqueue_target_spec(cur_in, env, target, raw_args, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns)
+  let u = target.unit_id
+  let fid = target.function_id
+  let callee_idx = hi_get_2d(fn_idx_2d, u, fid)
+  if callee_idx == nil or hi_get_2d(escaped, u, fid) == true or len(raw_args) != len(fn_graphs[callee_idx].param_slots)
+    return cur_in
+  end
+  let pub_args = []
+  let has_concrete = false
+  for rf in raw_args
+    let pf = hi_public_type(rf)
+    set pub_args = push(pub_args, pf)
+    if pf != JytHirTypes.TY_VALUE() or hi_result_fact?(rf)
+      set has_concrete = true
+    end
+  end
+  if hi_tuple_find_idx(hi_get_2d(cur_in.instance_returns, u, fid), raw_args) >= 0
+    return cur_in
+  end
+  let p_entries = hi_get_2d(cur_in.pub_by_2d, u, fid)
+  let is_new_pub = hi_tuple_find_idx(p_entries, pub_args) < 0
+  if is_new_pub and cur_in.counts[callee_idx] >= 8
+    return cur_in
+  end
+  let callee_g = fn_graphs[callee_idx]
+  let gen_pub = summaries[callee_idx].inferred_result
+  let gen_raw = hi_get_2d(general_returns, u, fid)
+  let cur = hi_record_spec_entry(cur_in, {target: target}, callee_idx, u, fid, raw_args, pub_args, gen_pub, gen_raw, depth, is_new_pub)
+  let ctor = hi_get_2d(env.result_ctors, u, fid)
+  if has_concrete and ctor == nil
+    set cur = hi_push_field(cur, 'worklist', {graph: callee_g, u: u, fid: fid, depth: depth + 1, specialized: true, param_facts: raw_args, pub_args: pub_args, cache_kind: 0, cache_idx: -1})
+  end
+  return cur
+end
+
+private fn hi_pad_default_raw_args(env, target, pforms, base_raws)
+  let out = base_raws
+  for idx in len(base_raws)..<len(pforms)
+    let pf = pforms[idx]
+    if pf.kind == JytHirGraph.PF_OPTIONAL() or pf.kind == JytHirGraph.PF_KEYWORD_OPTIONAL()
+      let dinfo = hi_lookup_default_const(env, target, idx)
+      if dinfo != nil
+        set out = push(out, dinfo.sem_fact)
+      else
+        set out = push(out, JytHirTypes.TY_VALUE())
+      end
+    else
+      return nil
+    end
+  end
+  return out
+end
+
+private fn hi_enqueue_prop_specs(g, active_facts, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, cur_in)
+  let cur = cur_in
+  for pid in g.prop_nodes
+    let pnode = g.nodes[pid]
+    let sname = g.selector_names[pnode.selector.selector_id]
+    let raw_r = active_facts[hi_id(pnode.receiver)]
+    let rtype = hi_public_type(raw_r)
+    let ptarget = nil
+    let ppforms = nil
+    let ct = nil
+    if !hi_result_fact?(raw_r) and rtype != JytHirTypes.TY_OBJECT() and rtype != JytHirTypes.TY_VALUE()
+      set ct = hi_core_direct_prop_target(g.env, g.carrier.unit_id, sname)
+    end
+    if ct != nil
+      set ptarget = ct.target
+      set ppforms = ct.pforms
+    elsif rtype != JytHirTypes.TY_VALUE()
+      let pcand = hi_select_prop_cand(g.env, g.carrier.unit_id, sname, rtype)
+      if pcand != nil
+        set ptarget = pcand.target
+        set ppforms = pcand.pforms
+      end
+    end
+    if ptarget != nil
+      let raws = hi_pad_default_raw_args(g.env, ptarget, ppforms, [raw_r])
+      if raws != nil
+        set cur = hi_try_enqueue_target_spec(cur, g.env, ptarget, raws, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns)
+      end
+    end
+  end
+  return cur
+end
+
+private fn hi_enqueue_rcall_specs(g, active_facts, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, cur_in)
+  let cur = cur_in
+  for rid in g.rcall_nodes
+    let rnode = g.nodes[rid]
+    let all_pos = true
+    for piece in rnode.recv_pieces
+      if piece.form != JytHirGraph.PIECE_POSITIONAL()
+        set all_pos = false
+      end
+    end
+    if all_pos
+      let prop_node = g.nodes[hi_id(rnode.callee)]
+      let sname = g.selector_names[prop_node.selector.selector_id]
+      let raw_r = active_facts[hi_id(prop_node.receiver)]
+      let rtype = hi_public_type(raw_r)
+      if rtype != JytHirTypes.TY_VALUE()
+        let dcand = hi_select_dotted_cand(g.env, g.carrier.unit_id, sname, rtype, rnode.recv_pieces)
+        if dcand != nil
+          let base_raws = [raw_r]
+          for aref in rnode.arguments
+            set base_raws = push(base_raws, active_facts[hi_id(aref)])
+          end
+          let raws = hi_pad_default_raw_args(g.env, dcand.target, dcand.pforms, base_raws)
+          if raws != nil
+            set cur = hi_try_enqueue_target_spec(cur, g.env, dcand.target, raws, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns)
+          end
+        end
+      end
+    end
+  end
+  return cur
+end
+
+private fn hi_enqueue_call_specializations(g, active_facts, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, sp)
+  let cur = sp
+  for cid in g.call_nodes
+    let cnode = g.nodes[cid]
+    if !(has?(cnode, 'pieces') and type(cnode.pieces) == 'array')
+      let raw_args = []
+      for aref in cnode.arguments
+        set raw_args = push(raw_args, active_facts[hi_id(aref)])
+      end
+      set cur = hi_try_enqueue_target_spec(cur, g.env, cnode.target, raw_args, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns)
+    end
+  end
+  set cur = hi_enqueue_prop_specs(g, active_facts, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, cur)
+  return hi_enqueue_rcall_specs(g, active_facts, depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, cur)
+end
+
+private fn hi_update_spec_sample(sp, item, srun_val)
+  let jraw = srun_val.raw_return
+  if jraw == hi_FACT_UNSET()
+    set jraw = JytHirTypes.TY_NIL()
+  end
+  let jpub = hi_public_type(jraw)
+  let p_entries = hi_get_2d(sp.pub_by_2d, item.u, item.fid)
+  let ppos = hi_tuple_find_idx(p_entries, item.pub_args)
+  let irec = p_entries[ppos].ret
+  let next_res_t = jpub
+  if irec.sampled and irec.result_type != jpub
+    set next_res_t = JytHirTypes.join2(irec.result_type, jpub)
+  end
+  let next_irec = {...irec, result_type: next_res_t, sampled: true}
+  let ir0 = sp.instance_returns
+  let pb0 = sp.pub_by_2d
+  let sp1 = {...sp, instance_returns: [], pub_by_2d: []}
+  return {...sp1, instance_returns: hi_put_2d_tuple(ir0, item.u, item.fid, item.param_facts, jraw), pub_by_2d: hi_put_2d_tuple(pb0, item.u, item.fid, item.pub_args, next_irec)}
+end
+
+private fn hi_solve_unspecialized_item(sp, item, bindings_2d, general_returns)
+  let g = item.graph
+  let c = nil
+  if item.cache_kind == 1
+    set c = sp.root_caches[item.cache_idx]
+  elsif item.cache_kind == 2
+    set c = sp.fn_caches[item.cache_idx]
+  end
+  if hi_solve_cache_valid?(c, g, bindings_2d, sp.instance_returns, general_returns)
+    return {sp: sp, facts: c.solved.facts}
+  end
+  let rrun = hi_solve_graph(g, nil, bindings_2d, sp.instance_returns, general_returns)
+  if !rrun.ok
+    return {sp: sp, facts: nil}
+  end
+  if !hi_graph_uses_instances?(g, sp.instance_returns)
+    let fresh = hi_make_solve_cache(g, rrun.value, nil, bindings_2d, general_returns)
+    if item.cache_kind == 1
+      return {sp: hi_put_field(sp, 'root_caches', item.cache_idx, fresh), facts: rrun.value.facts}
+    elsif item.cache_kind == 2
+      return {sp: hi_put_field(sp, 'fn_caches', item.cache_idx, fresh), facts: rrun.value.facts}
+    end
+  end
+  return {sp: sp, facts: rrun.value.facts}
+end
+
+private fn hi_rebuild_converged_pub_instances(sp_in)
+  let pb = sp_in.pub_by_2d
+  for pitem in sp_in.pub_order
+    let r = hi_get_2d(pb, pitem.u, pitem.fid)[pitem.idx].ret
+    let pb0 = pb
+    set pb = hi_put_2d_tuple(pb0, pitem.u, pitem.fid, r.argument_types, {...r, sampled: false})
+  end
+  for item in sp_in.worklist
+    if item.specialized
+      let ir_entries = hi_get_2d(sp_in.instance_returns, item.u, item.fid)
+      let ipos = hi_tuple_find_idx(ir_entries, item.param_facts)
+      if ipos >= 0
+        let jpub = hi_public_type(ir_entries[ipos].ret)
+        let p_entries = hi_get_2d(pb, item.u, item.fid)
+        let ppos = hi_tuple_find_idx(p_entries, item.pub_args)
+        if ppos >= 0
+          let irec = p_entries[ppos].ret
+          let next_t = jpub
+          if irec.sampled and irec.result_type != jpub
+            set next_t = JytHirTypes.join2(irec.result_type, jpub)
+          end
+          let pb0 = pb
+          set pb = hi_put_2d_tuple(pb0, item.u, item.fid, item.pub_args, {...irec, result_type: next_t, sampled: true})
+        end
+      end
+    end
+  end
+  return {...sp_in, pub_by_2d: pb}
+end
+
+private fn hi_converge_spec_worklist(sp_in, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  let sp = sp_in
+  let pass_i = 0
+  let changed = true
+  while pass_i < 5 and changed
+    set changed = false
+    let idx = len(sp.worklist) - 1
+    while idx >= 0
+      let item = sp.worklist[idx]
+      if item.specialized
+        let srun = hi_solve_graph(item.graph, item.param_facts, bindings_2d, sp.instance_returns, general_returns)
+        if srun.ok
+          let jraw = srun.value.raw_return
+          if jraw == hi_FACT_UNSET()
+            set jraw = JytHirTypes.TY_NIL()
+          end
+          let ir_entries = hi_get_2d(sp.instance_returns, item.u, item.fid)
+          let ipos = hi_tuple_find_idx(ir_entries, item.param_facts)
+          if ipos < 0 or ir_entries[ipos].ret != jraw
+            let ir0 = sp.instance_returns
+            set sp = {...sp, instance_returns: []}
+            set sp = {...sp, instance_returns: hi_put_2d_tuple(ir0, item.u, item.fid, item.param_facts, jraw)}
+            set changed = true
+            if item.depth < 8
+              set sp = hi_enqueue_call_specializations(item.graph, srun.value.facts, item.depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, sp)
+            end
+          end
+        end
+      end
+      set idx = idx - 1
+    end
+    set pass_i = pass_i + 1
+  end
+  return sp
+end
+
+private fn hi_invalidate_instance_caches(caches, graphs, instance_returns)
+  if caches == nil
+    return nil
+  end
+  let out = caches
+  for i in 0..<len(graphs)
+    if i < len(out) and out[i] != nil and hi_graph_uses_instances?(graphs[i], instance_returns)
+      set out = put(out, i, nil)
+    end
+  end
+  return out
+end
+
+private fn hi_drain_spec_tail(sp_in, start_cursor, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  let sp = sp_in
+  let cursor = start_cursor
+  while cursor < len(sp.worklist)
+    let tail_item = sp.worklist[cursor]
+    set cursor = cursor + 1
+    if tail_item.specialized
+      let trun = hi_solve_graph(tail_item.graph, tail_item.param_facts, bindings_2d, sp.instance_returns, general_returns)
+      if trun.ok
+        set sp = hi_update_spec_sample(sp, tail_item, trun.value)
+        if tail_item.depth < 8
+          set sp = hi_enqueue_call_specializations(tail_item.graph, trun.value.facts, tail_item.depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, sp)
+        end
+      end
+    end
+  end
+  return sp
+end
+
+private fn hi_rescan_unspec_callers(sp_in, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  let sp = sp_in
+  for _round in 0..<2
+    let before_len = len(sp.worklist)
+    for idx in 0..<before_len
+      let item = sp.worklist[idx]
+      if !item.specialized and hi_graph_uses_instances?(item.graph, sp.instance_returns)
+        let rrun = hi_solve_graph(item.graph, nil, bindings_2d, sp.instance_returns, general_returns)
+        if rrun.ok and item.depth < 8
+          set sp = hi_enqueue_call_specializations(item.graph, rrun.value.facts, item.depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, sp)
+        end
+      end
+    end
+    if len(sp.worklist) > before_len
+      set sp = hi_drain_spec_tail(sp, before_len, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+      set sp = hi_converge_spec_worklist(sp, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+    end
+  end
+  return sp
+end
+
+private fn hi_specialize_worklist(fn_graphs, root_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns, fn_caches, root_caches)
+  let worklist = []
+  for r_i in 0..<len(root_graphs)
+    set worklist = push(worklist, {graph: root_graphs[r_i], u: 0, fid: 0, depth: 0, specialized: false, param_facts: nil, pub_args: nil, cache_kind: 1, cache_idx: r_i})
+  end
+  for f_i in 0..<len(fn_graphs)
+    set worklist = push(worklist, {graph: fn_graphs[f_i], u: 0, fid: 0, depth: 0, specialized: false, param_facts: nil, pub_args: nil, cache_kind: 2, cache_idx: f_i})
+  end
+  let sp = {pub_by_2d: [], pub_order: [], instance_returns: [], counts: hi_empty(len(fn_graphs), 0), worklist: worklist, fn_caches: fn_caches, root_caches: root_caches}
+  let cursor = 0
+  while cursor < len(sp.worklist)
+    let item = sp.worklist[cursor]
+    set cursor = cursor + 1
+    let g = item.graph
+    let active_facts = nil
+    if item.specialized
+      let srun = hi_solve_graph(g, item.param_facts, bindings_2d, sp.instance_returns, general_returns)
+      if srun.ok
+        set active_facts = srun.value.facts
+        set sp = hi_update_spec_sample(sp, item, srun.value)
+      end
+    else
+      let unspec = hi_solve_unspecialized_item(sp, item, bindings_2d, general_returns)
+      set sp = unspec.sp
+      set active_facts = unspec.facts
+    end
+    if active_facts != nil and item.depth < 8
+      set sp = hi_enqueue_call_specializations(g, active_facts, item.depth, fn_graphs, fn_idx_2d, escaped, summaries, general_returns, sp)
+    end
+  end
+  set sp = hi_converge_spec_worklist(sp, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  set sp = hi_drain_spec_tail(sp, cursor, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  set sp = hi_rescan_unspec_callers(sp, fn_graphs, fn_idx_2d, escaped, summaries, bindings_2d, general_returns)
+  set sp = hi_rebuild_converged_pub_instances(sp)
+  let clean_fc = hi_invalidate_instance_caches(sp.fn_caches, fn_graphs, sp.instance_returns)
+  let clean_rc = hi_invalidate_instance_caches(sp.root_caches, root_graphs, sp.instance_returns)
+  let call_instances = []
+  for pitem in sp.pub_order
+    let r = hi_get_2d(sp.pub_by_2d, pitem.u, pitem.fid)[pitem.idx].ret
+    set call_instances = push(call_instances, {target: r.target, argument_types: r.argument_types, result_type: r.result_type, depth: r.depth})
+  end
+  return {instance_returns: sp.instance_returns, call_instances: call_instances, fn_caches: clean_fc, root_caches: clean_rc}
+end
+
+private fn hi_stamp_graph_list(graphs, caches, cache_offset, cur_b2d_in, instance_returns, cur_gen, unit_locators)
+  let cur_b2d = cur_b2d_in
+  let out = []
+  for idx in 0..<len(graphs)
+    let g = graphs[idx]
+    let uloc = unit_locators[g.carrier.unit_id].locator
+    let c = nil
+    let c_idx = cache_offset + idx
+    if caches != nil and c_idx >= 0 and c_idx < len(caches)
+      set c = caches[c_idx]
+    end
+    let sol_val = nil
+    if hi_solve_cache_valid?(c, g, cur_b2d, instance_returns, cur_gen)
+      set sol_val = c.solved
+    else
+      let sol = hi_solve_graph(g, nil, cur_b2d, instance_returns, cur_gen)
+      if !sol.ok
+        return JytHirTypes.located_at_span(sol, uloc)
+      end
+      set sol_val = sol.value
+    end
+    let st = hi_stamp_carrier(g, sol_val, cur_b2d)
+    if !st.ok
+      return st
+    end
+    set cur_b2d = st.value.bindings_2d
+    set out = push(out, st.value.carrier)
+  end
+  return Result.ok({carriers: out, bindings_2d: cur_b2d})
+end
+
+private fn hi_update_finalized_return(idx, solved_val, pub_r, callers_of, target_idx_2d, st_in)
+  if pub_r == st_in.cur_sums[idx].inferred_result
+    return st_in
+  end
+  let next_sig = {...st_in.cur_sums[idx], inferred_result: pub_r}
+  let ti = hi_get_2d(target_idx_2d, next_sig.target.unit_id, next_sig.target.function_id)
+  let next_t = {...st_in.cur_targets[ti], signature: next_sig}
+  let st = hi_put_field(hi_put_field(st_in, 'cur_sums', idx, next_sig), 'cur_targets', ti, next_t)
+  let raw_r = pub_r
+  if hi_result_fact?(solved_val.raw_return)
+    set raw_r = solved_val.raw_return
+  end
+  let cg0 = st.cur_gen
+  let fd0 = st.fin_dirty
+  set st = {...st, cur_gen: [], fin_dirty: []}
+  return {...st, cur_gen: hi_put_2d(cg0, next_sig.target.unit_id, next_sig.target.function_id, raw_r), fin_dirty: hi_mark_callers_dirty(fd0, nil, callers_of[idx]), sig_changed: true}
+end
+
+private fn hi_sync_stamped_param_sig(idx, fn_rec, b2d, callers_of, target_idx_2d, st_in)
+  let cur_sig = st_in.cur_sums[idx]
+  let p_types = cur_sig.parameters
+  let changed = false
+  for p_i in 0..<len(fn_rec.parameters)
+    let pb = fn_rec.parameters[p_i]
+    let bmeta = hi_get_2d(b2d, pb.unit_id, pb.declaration_id)
+    if bmeta != nil and bmeta.semantic_type != JytHirTypes.TY_UNKNOWN() and p_types[p_i] != bmeta.semantic_type
+      if !changed
+        set p_types = [...p_types]
+        set changed = true
+      end
+      set p_types = put(p_types, p_i, bmeta.semantic_type)
+    end
+  end
+  if !changed
+    return st_in
+  end
+  let next_sig = {...cur_sig, parameters: p_types}
+  let ti = hi_get_2d(target_idx_2d, next_sig.target.unit_id, next_sig.target.function_id)
+  let next_t = {...st_in.cur_targets[ti], signature: next_sig}
+  let st = hi_put_field(hi_put_field(hi_put_field(st_in, 'cur_sums', idx, next_sig), 'cur_targets', ti, next_t), 'fn_caches', idx, nil)
+  let fd0 = st.fin_dirty
+  set st = {...st, fin_dirty: []}
+  let fd1 = put(hi_mark_callers_dirty(fd0, nil, callers_of[idx]), idx, true)
+  return {...st, fin_dirty: fd1, sig_changed: true}
+end
+
+private fn hi_finalize_one_fn(idx, g, callers_of, target_idx_2d, instance_returns, unit_locators, st_in)
+  let st = hi_put_field(st_in, 'fin_dirty', idx, false)
+  let c = st.fn_caches[idx]
+  let solved_val = nil
+  let can_reuse_stamp = false
+  if hi_solve_cache_valid?(c, g, st.cur_b2d, instance_returns, st.cur_gen)
+    set solved_val = c.solved
+    set can_reuse_stamp = c.stamped != nil
+  else
+    let solved = hi_solve_graph(g, nil, st.cur_b2d, instance_returns, st.cur_gen)
+    if !solved.ok
+      return JytHirTypes.located_at_span(solved, unit_locators[g.carrier.unit_id].locator)
+    end
+    set solved_val = solved.value
+  end
+  let rchk = hi_infer_fn_return(st.cur_sums[idx], solved_val.pub_returns)
+  if !rchk.ok
+    return rchk
+  end
+  let pub_r = rchk.value
+  if pub_r == JytHirTypes.TY_UNKNOWN()
+    set pub_r = JytHirTypes.TY_VALUE()
+  end
+  set st = hi_update_finalized_return(idx, solved_val, pub_r, callers_of, target_idx_2d, st)
+  if can_reuse_stamp
+    let out_cached = {...c.stamped, function: {...c.stamped.function, result_type: pub_r}}
+    return Result.ok(hi_put_field(st, 'out_fns', idx, out_cached))
+  end
+  let cb0 = st.cur_b2d
+  set st = {...st, cur_b2d: []}
+  let stamped = hi_stamp_carrier(g, solved_val, cb0)
+  if !stamped.ok
+    return stamped
+  end
+  let b2d_out = stamped.value.bindings_2d
+  set st = hi_sync_stamped_param_sig(idx, g.carrier.function, b2d_out, callers_of, target_idx_2d, st)
+  let out_fn = {...stamped.value.carrier, function: {...stamped.value.carrier.function, result_type: pub_r}}
+  return Result.ok(hi_put_field({...st, cur_b2d: b2d_out}, 'out_fns', idx, out_fn))
+end
+
+private fn hi_finalize_fn_graphs(fn_graphs, callers_of, summaries, targets, target_idx_2d, bindings_2d, instance_returns, general_returns, unit_locators, fn_caches)
+  let n_fns = len(fn_graphs)
+  let st = {cur_b2d: bindings_2d, cur_sums: summaries, cur_targets: targets, cur_gen: general_returns, fin_dirty: hi_empty(n_fns, true), sig_changed: true, out_fns: hi_empty(n_fns, nil), fn_caches: fn_caches}
+  let rpass = 0
+  while rpass < 6 and st.sig_changed
+    set st = {...st, sig_changed: false}
+    for idx in 0..<n_fns
+      if st.fin_dirty[idx]
+        let step = hi_finalize_one_fn(idx, fn_graphs[idx], callers_of, target_idx_2d, instance_returns, unit_locators, st)
+        if !step.ok
+          return step
+        end
+        set st = step.value
+      end
+    end
+    set rpass = rpass + 1
+  end
+  return Result.ok({lowered_functions: st.out_fns, bindings_2d: st.cur_b2d, targets: st.cur_targets, general_returns: st.cur_gen})
+end
+
+private fn hi_finalize_all_carriers(fn_graphs, worker_graphs, actor_graphs, uinit_graphs, prog_graph, callers_of, summaries, targets, target_idx_2d, bindings_2d, instance_returns, general_returns, unit_locators, fn_caches, root_caches)
+  let fn_fin = hi_finalize_fn_graphs(fn_graphs, callers_of, summaries, targets, target_idx_2d, bindings_2d, instance_returns, general_returns, unit_locators, fn_caches)
+  if !fn_fin.ok
+    return fn_fin
+  end
+  let cur_gen = fn_fin.value.general_returns
+  let p_off = 0
+  let cur_b2d = fn_fin.value.bindings_2d
+  let out_prog = nil
+  if prog_graph != nil
+    set p_off = 1
+  end
+  let w_off = p_off
+  let a_off = w_off + len(worker_graphs)
+  let u_off = a_off + len(actor_graphs)
+  let w_fin = hi_stamp_graph_list(worker_graphs, root_caches, w_off, cur_b2d, instance_returns, cur_gen, unit_locators)
+  if !w_fin.ok
+    return w_fin
+  end
+  let a_fin = hi_stamp_graph_list(actor_graphs, root_caches, a_off, w_fin.value.bindings_2d, instance_returns, cur_gen, unit_locators)
+  if !a_fin.ok
+    return a_fin
+  end
+  let u_fin = hi_stamp_graph_list(uinit_graphs, root_caches, u_off, a_fin.value.bindings_2d, instance_returns, cur_gen, unit_locators)
+  if !u_fin.ok
+    return u_fin
+  end
+  set cur_b2d = u_fin.value.bindings_2d
+  if prog_graph != nil
+    let p_fin = hi_stamp_graph_list([prog_graph], root_caches, 0, cur_b2d, instance_returns, cur_gen, unit_locators)
+    if !p_fin.ok
+      return p_fin
+    end
+    set cur_b2d = p_fin.value.bindings_2d
+    set out_prog = p_fin.value.carriers[0]
+  end
+  return Result.ok({lowered_functions: fn_fin.value.lowered_functions, lowered_workers: w_fin.value.carriers, lowered_actors: a_fin.value.carriers, lowered_unit_inits: u_fin.value.carriers, program_carrier: out_prog, bindings_2d: cur_b2d, targets: fn_fin.value.targets, general_returns: cur_gen})
+end
+
+private fn hi_init_target_tables(targets, bindings)
+  let target_idx_2d = []
+  let extern_abis = []
+  let general_returns = []
+  for ti in 0..<len(targets)
+    let trec = targets[ti]
+    if JytHirGraph.kind_id(trec.target) == JytHirGraph.NK_USER_TARGET_REF()
+      let u = trec.target.unit_id
+      let fid = trec.target.function_id
+      set target_idx_2d = hi_put_2d(target_idx_2d, u, fid, ti)
+      let rtype = trec.signature.inferred_result
+      if rtype == JytHirTypes.TY_UNKNOWN()
+        set rtype = JytHirTypes.TY_VALUE()
+      end
+      set general_returns = hi_put_2d(general_returns, u, fid, rtype)
+      if has?(trec, 'external') and trec.external == true and trec.extern_abi != nil
+        set extern_abis = hi_put_2d(extern_abis, u, fid, trec.extern_abi)
+        if trec.extern_abi.result_payload_type > 0
+          set general_returns = hi_put_2d(general_returns, u, fid, hi_runtime_result_shape(trec.extern_abi.result_payload_type))
+        elsif trec.extern_abi.result_rep == JytIr.REP_OBJECT()
+          set general_returns = hi_put_2d(general_returns, u, fid, JytHirTypes.TY_OBJECT())
+        end
+      end
+    end
+  end
+  let bindings_2d = []
+  for b in bindings
+    set bindings_2d = hi_put_2d(bindings_2d, b.id.unit_id, b.id.declaration_id, b)
+  end
+  return {target_idx_2d: target_idx_2d, extern_abis: extern_abis, general_returns: general_returns, bindings_2d: bindings_2d}
+end
+
+private fn hi_prepare_fn_eligibility(lowered_functions, scan, target_idx_2d, summaries, targets, bindings_2d)
+  let cur_sums = summaries
+  let cur_targets = targets
+  let cur_b2d = bindings_2d
+  let fn_idx_2d = []
+  let eligible_fn = []
+  for idx in 0..<len(lowered_functions)
+    let fn_rec = lowered_functions[idx].function
+    let u = fn_rec.target.unit_id
+    let fid = fn_rec.target.function_id
+    set fn_idx_2d = hi_put_2d(fn_idx_2d, u, fid, idx)
+    let rc = hi_get_2d(scan.ref_counts, u, fid)
+    let okc = hi_get_2d(scan.ok_ref_counts, u, fid)
+    let dc = hi_get_2d(scan.direct_counts, u, fid)
+    let ti = hi_get_2d(target_idx_2d, u, fid)
+    if len(fn_rec.parameters) == 2 and rc != nil and okc != nil and rc == okc and dc == nil
+      for p_b in fn_rec.parameters
+        let bm = hi_get_2d(cur_b2d, p_b.unit_id, p_b.declaration_id)
+        set cur_b2d = hi_put_2d(cur_b2d, p_b.unit_id, p_b.declaration_id, {...bm, semantic_type: JytHirTypes.TY_INT()})
+      end
+      let next_sig = {...cur_sums[idx], parameters: [JytHirTypes.TY_INT(), JytHirTypes.TY_INT()]}
+      set cur_sums = put(cur_sums, idx, next_sig)
+      let prev_t = cur_targets[ti]
+      set cur_targets = put(cur_targets, ti, {})
+      set cur_targets = put(cur_targets, ti, {...prev_t, signature: next_sig})
+    end
+    let can_refine = !has?(cur_targets[ti], 'export_name') and hi_get_2d(scan.escaped, u, fid) != true and hi_get_2d(scan.prop_targets, u, fid) != true and hi_get_2d(scan.spread_called, u, fid) != true
+    set eligible_fn = push(eligible_fn, can_refine)
+  end
+  return {fn_idx_2d: fn_idx_2d, eligible_fn: eligible_fn, summaries: cur_sums, targets: cur_targets, bindings_2d: cur_b2d}
+end
+
+private fn hi_build_all_graphs(lowered_functions, lowered_workers, lowered_actors, lowered_unit_inits, program_carrier, env)
+  let fn_graphs = []
+  for c in lowered_functions
+    set fn_graphs = push(fn_graphs, hi_build_graph(c, c.function.body, c.function.parameters, c.function.defaults, nil, env))
+  end
+  let worker_graphs = []
+  for wc in lowered_workers
+    set worker_graphs = push(worker_graphs, hi_build_graph(wc, wc.worker.body, wc.worker.parameters, nil, nil, env))
+  end
+  let actor_graphs = []
+  for ac in lowered_actors
+    set actor_graphs = push(actor_graphs, hi_build_graph(ac, ac.actor.body, ac.actor.parameters, nil, ac.actor.state_binds, env))
+  end
+  let uinit_graphs = []
+  for uc in lowered_unit_inits
+    set uinit_graphs = push(uinit_graphs, hi_build_graph(uc, uc.body, [], nil, nil, env))
+  end
+  let prog_graph = nil
+  if program_carrier != nil
+    set prog_graph = hi_build_graph(program_carrier, program_carrier.body, [], nil, nil, env)
+  end
+  return {fn_graphs: fn_graphs, worker_graphs: worker_graphs, actor_graphs: actor_graphs, uinit_graphs: uinit_graphs, prog_graph: prog_graph}
+end
+
+private fn hi_reads_binding?(nodes, ref, b)
+  let inner = nodes[hi_id(ref)]
+  return JytHirGraph.kind_id(inner) == JytHirGraph.NK_HIR_BINDING_READ() and inner.binding == b
+end
+
+private fn hi_numeric_const?(constants, nodes, ref)
+  let pay = hi_const_payload(constants, nodes[hi_id(ref)])
+  return pay != nil and (JytHirGraph.kind_id(pay) == JytHirGraph.NK_CONST_INT() or JytHirGraph.kind_id(pay) == JytHirGraph.NK_CONST_FLOAT())
+end
+
+private fn hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c_in, obj_probe_in)
+  let cur_c = cur_c_in
+  let obj_probe = obj_probe_in
+  let tag = JytHirGraph.kind_id(expr)
+  if tag == JytHirGraph.NK_HIR_UNARY() and expr.operation == JytHirTypes.OP_NEGATE() and hi_reads_binding?(c.nodes, expr.operand, p0)
+    return {cur_c: JytHirTypes.TY_INT(), obj_probe: obj_probe}
+  end
+  if tag == JytHirGraph.NK_HIR_BINARY()
+    let op = expr.operation
+    let r_l = hi_reads_binding?(c.nodes, expr.left, p0)
+    let r_r = hi_reads_binding?(c.nodes, expr.right, p0)
+    if (op == JytHirTypes.OP_SUBTRACT() or op == JytHirTypes.OP_MULTIPLY() or op == JytHirTypes.OP_DIVIDE() or op == JytHirTypes.OP_MODULO() or op == JytHirTypes.OP_POWER()) and (r_l or r_r)
+      return {cur_c: JytHirTypes.TY_INT(), obj_probe: obj_probe}
+    end
+    if (op == JytHirTypes.OP_LESS() or op == JytHirTypes.OP_LESS_EQUAL() or op == JytHirTypes.OP_GREATER() or op == JytHirTypes.OP_GREATER_EQUAL()) and ((r_l and hi_numeric_const?(c.constants, c.nodes, expr.right)) or (r_r and hi_numeric_const?(c.constants, c.nodes, expr.left)))
+      return {cur_c: JytHirTypes.TY_INT(), obj_probe: obj_probe}
+    end
+  elsif tag == JytHirGraph.NK_HIR_IF() and len(expr.then_body) > 0
+    let cond = c.nodes[hi_id(expr.condition)]
+    let last_th = c.nodes[hi_id(expr.then_body[len(expr.then_body) - 1])]
+    if JytHirGraph.kind_id(cond) == JytHirGraph.NK_HIR_BINARY() and cond.operation == JytHirTypes.OP_NOT_EQUAL() and JytHirGraph.kind_id(last_th) == JytHirGraph.NK_HIR_FAIL()
+      let gb = hi_type_query_binding(c.nodes, extern_abis, c.nodes[hi_id(cond.left)])
+      let pay = hi_const_payload(c.constants, c.nodes[hi_id(cond.right)])
+      if gb == p0 and pay != nil and JytHirGraph.kind_id(pay) == JytHirGraph.NK_CONST_UTF8()
+        let qt = JytHirTypes.runtime_type_query_target(pay.value)
+        if qt > 0
+          return {cur_c: qt, obj_probe: obj_probe}
+        end
+      end
+    end
+  elsif tag == JytHirGraph.NK_HIR_FOR() and cur_c == JytHirTypes.TY_VALUE() and hi_reads_binding?(c.nodes, expr.iterable, p0)
+    set cur_c = JytHirTypes.TY_ARRAY()
+  elsif tag == JytHirGraph.NK_HIR_DIRECT_CALL() and len(expr.arguments) >= 1 and hi_reads_binding?(c.nodes, expr.arguments[0], p0)
+    let abi = hi_extern_abi(extern_abis, expr)
+    if abi != nil and abi.intrinsic_op == JytIr.OP_CONTAINER_HAS()
+      set obj_probe = true
+    end
+    if cur_c == JytHirTypes.TY_VALUE()
+      let cal_c = hi_get_2d(p0_grid, expr.target.unit_id, expr.target.function_id)
+      if !hi_unconstrained_p0?(cal_c)
+        set cur_c = cal_c
+      end
+    end
+  end
+  return {cur_c: cur_c, obj_probe: obj_probe}
+end
+
+private fn hi_infer_param0_constraints(sccs, lowered_functions, targets, extern_abis)
+  let p0_grid = []
+  let obj_props = []
+  for trec in targets
+    if JytHirGraph.kind_id(trec.target) == JytHirGraph.NK_USER_TARGET_REF() and len(trec.signature.parameters) >= 1
+      let init_p0 = trec.signature.parameters[0]
+      if hi_unconstrained_p0?(init_p0)
+        set init_p0 = JytHirTypes.TY_VALUE()
+      end
+      set p0_grid = hi_put_2d(p0_grid, trec.target.unit_id, trec.target.function_id, init_p0)
+    end
+  end
+  for scc in sccs
+    for idx in scc.indices
+      let c = lowered_functions[idx]
+      let f = c.function
+      if len(f.parameters) >= 1
+        let p0 = f.parameters[0]
+        let cur_c = JytHirTypes.TY_VALUE()
+        let obj_probe = false
+        for expr in c.nodes
+          let r = hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c, obj_probe)
+          set cur_c = r.cur_c
+          set obj_probe = r.obj_probe
+        end
+        set p0_grid = hi_put_2d(p0_grid, f.target.unit_id, f.target.function_id, cur_c)
+        if obj_probe
+          set obj_props = hi_put_2d(obj_props, f.target.unit_id, f.target.function_id, true)
+        end
+      end
+    end
+  end
+  return {p0_constraints: p0_grid, obj_props: obj_props}
+end
+
+private fn hi_rw_emit_default_const(rw_in, base_header, dinfo)
+  if dinfo.mode == 1
+    return hi_rw_append_node(rw_in, base_header, JytHirTypes.TY_OBJECT(), {kind_id: JytHirGraph.NK_HIR_RECORD(), entries: []})
+  elsif dinfo.mode == 2
+    return hi_rw_append_node(rw_in, base_header, JytHirTypes.TY_ARRAY(), {kind_id: JytHirGraph.NK_HIR_ARRAY(), elements: []})
+  end
+  let dc = hi_rw_const_payload(rw_in, dinfo.payload)
+  return hi_rw_append_node(dc.rw, base_header, dinfo.pub_sem, {kind_id: JytHirGraph.NK_HIR_CONST(), value: dc.cref})
+end
+
+private fn hi_extract_default_const(carrier, dref)
+  if dref == nil
+    return nil
+  end
+  let dnode = carrier.nodes[hi_id(dref)]
+  let tag = JytHirGraph.kind_id(dnode)
+  if tag == JytHirGraph.NK_HIR_CONST()
+    let pay = hi_const_payload(carrier.constants, dnode)
+    if pay != nil
+      let psem = dnode.header.semantic_type
+      let sfact = psem
+      if psem == JytHirTypes.TY_BOOL() and JytHirGraph.kind_id(pay) == JytHirGraph.NK_CONST_BOOL()
+        set sfact = hi_bool_fact(pay.value)
+      end
+      return {mode: 0, payload: pay, pub_sem: psem, sem_fact: sfact}
+    end
+  elsif tag == JytHirGraph.NK_HIR_RECORD() and len(dnode.entries) == 0
+    return {mode: 1, payload: nil, pub_sem: JytHirTypes.TY_OBJECT(), sem_fact: JytHirTypes.TY_OBJECT()}
+  elsif tag == JytHirGraph.NK_HIR_ARRAY() and len(dnode.elements) == 0
+    return {mode: 2, payload: nil, pub_sem: JytHirTypes.TY_ARRAY(), sem_fact: hi_EMPTY_ARRAY()}
+  end
+  return nil
+end
+
+private fn hi_collect_default_consts(lowered_functions)
+  let grid = []
+  for carrier in lowered_functions
+    let fn_rec = carrier.function
+    let defs = fn_rec.defaults
+    if defs != nil and len(defs) > 0
+      let dlist = []
+      let any_c = false
+      for dref in defs
+        let entry = hi_extract_default_const(carrier, dref)
+        if entry != nil
+          set any_c = true
+        end
+        set dlist = push(dlist, entry)
+      end
+      if any_c
+        set grid = hi_put_2d(grid, fn_rec.target.unit_id, fn_rec.target.function_id, dlist)
+      end
+    end
+  end
+  return grid
+end
+
+private fn hi_materialize_one_spec_fn(g, cinst, spec_seq, bindings_2d, instance_returns, general_returns)
+  let srun = hi_solve_graph(g, cinst.argument_types, bindings_2d, instance_returns, general_returns)
+  if !srun.ok
+    return nil
+  end
+  let spec_b2d = bindings_2d
+  for p_i in 0..<len(cinst.argument_types)
+    let pb = g.var_to_binding[p_i]
+    let bm = hi_get_2d(spec_b2d, pb.unit_id, pb.declaration_id)
+    set spec_b2d = hi_put_2d(spec_b2d, pb.unit_id, pb.declaration_id, {...bm, semantic_type: cinst.argument_types[p_i]})
+  end
+  let stamped = hi_stamp_carrier(g, srun.value, spec_b2d)
+  if !stamped.ok
+    return nil
+  end
+  let sc = stamped.value.carrier
+  let sb2d = stamped.value.bindings_2d
+  let local_bindings = []
+  for vb in g.var_to_binding
+    set local_bindings = push(local_bindings, hi_get_2d(sb2d, vb.unit_id, vb.declaration_id))
+  end
+  let starget = {kind_id: JytHirGraph.NK_USER_TARGET_REF(), unit_id: cinst.target.unit_id, function_id: 500000 + spec_seq}
+  let res_tp = cinst.result_type
+  if res_tp == JytHirTypes.TY_UNKNOWN()
+    set res_tp = JytHirTypes.TY_VALUE()
+  end
+  let spec_fn = {...sc.function, target: starget, result_type: res_tp}
+  return {unit_id: cinst.target.unit_id, worker_of: cinst.target, argument_types: cinst.argument_types, function: spec_fn, nodes: sc.nodes, constants: sc.constants, selectors: sc.selectors, bindings: local_bindings}
+end
+
+private fn hi_materialize_specialized_functions(call_instances, fn_graphs, fn_idx_2d, targets, target_idx_2d, bindings_2d, instance_returns, general_returns)
+  let out = []
+  let seq = 0
+  for cinst in call_instances
+    let u = cinst.target.unit_id
+    let fid = cinst.target.function_id
+    let fidx = hi_get_2d(fn_idx_2d, u, fid)
+    let ti = hi_get_2d(target_idx_2d, u, fid)
+    if fidx != nil and ti != nil
+      let sig = targets[ti].signature
+      let has_conc = false
+      for atp in cinst.argument_types
+        if atp != JytHirTypes.TY_VALUE()
+          set has_conc = true
+        end
+      end
+      if has_conc and (sig.parameters != cinst.argument_types or sig.inferred_result != cinst.result_type)
+        let built = hi_materialize_one_spec_fn(fn_graphs[fidx], cinst, seq, bindings_2d, instance_returns, general_returns)
+        if built != nil
+          set out = push(out, built)
+          set seq = seq + 1
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn hi_scan_all_carriers(lowered_functions, lowered_workers, lowered_actors, lowered_unit_inits, program_carrier, el_wrappers, rcat)
+  let scan = {ref_counts: [], ok_ref_counts: [], direct_counts: [], escaped: [], spread_called: [], prop_targets: []}
+  for c in hi_push_all(hi_push_all(hi_push_all(lowered_functions, lowered_workers), lowered_actors), lowered_unit_inits)
+    set scan = hi_scan_carrier_refs(c.nodes, el_wrappers, scan)
+  end
+  if program_carrier != nil
+    set scan = hi_scan_carrier_refs(program_carrier.nodes, el_wrappers, scan)
+  end
+  let pgrid = []
+  if rcat != nil
+    for pt in rcat.all_prop_targets
+      set pgrid = hi_put_2d(pgrid, pt.unit_id, pt.function_id, true)
+    end
+  end
+  return {...scan, prop_targets: pgrid}
+end
+
+private fn hi_sync_target_sigs(targets, cur_sums, target_idx_2d)
+  let cur_targets = targets
+  for idx in 0..<len(cur_sums)
+    let ti = hi_get_2d(target_idx_2d, cur_sums[idx].target.unit_id, cur_sums[idx].target.function_id)
+    let prev_t = cur_targets[ti]
+    set cur_targets = put(cur_targets, ti, {})
+    set cur_targets = put(cur_targets, ti, {...prev_t, signature: cur_sums[idx]})
+  end
+  return cur_targets
+end
+
+private fn hi_forwarding_callee(c)
+  let f = c.function
+  if len(f.body) != 1
+    return nil
+  end
+  let stmt = c.nodes[hi_id(f.body[0])]
+  if JytHirGraph.kind_id(stmt) != JytHirGraph.NK_HIR_RETURN() or stmt.value == nil
+    return nil
+  end
+  let call = c.nodes[hi_id(stmt.value)]
+  if JytHirGraph.kind_id(call) != JytHirGraph.NK_HIR_DIRECT_CALL() or len(call.arguments) != len(f.parameters)
+    return nil
+  end
+  for k in 0..<len(f.parameters)
+    if !hi_reads_binding?(c.nodes, call.arguments[k], f.parameters[k])
+      return nil
+    end
+  end
+  return call.target
+end
+
+private fn hi_propagate_forwarding_abis(sccs, lowered_functions, init0)
+  let e_abis = init0.extern_abis
+  let g_rets = init0.general_returns
+  for scc in sccs
+    for idx in scc.indices
+      let c = lowered_functions[idx]
+      let cal = hi_forwarding_callee(c)
+      if cal != nil
+        let abi = hi_get_2d(e_abis, cal.unit_id, cal.function_id)
+        if abi != nil
+          let ft = c.function.target
+          set e_abis = hi_put_2d(e_abis, ft.unit_id, ft.function_id, abi)
+          let gret = hi_get_2d(g_rets, cal.unit_id, cal.function_id)
+          if gret != nil
+            set g_rets = hi_put_2d(g_rets, ft.unit_id, ft.function_id, gret)
+          end
+        end
+      end
+    end
+  end
+  return {...init0, extern_abis: e_abis, general_returns: g_rets}
+end
+
+private fn hi_collect_bindings_list(bindings, b2d)
+  let out = []
+  for b in bindings
+    set out = push(out, hi_get_2d(b2d, b.id.unit_id, b.id.declaration_id))
+  end
+  return out
+end
+
+module JytHirInference
+  fn analyze_program(sccs, lowered_functions, program_carrier, lowered_workers, lowered_actors, lowered_unit_inits, bindings, summaries, targets, unit_locators, rcat)
+    let init = hi_propagate_forwarding_abis(sccs, lowered_functions, hi_init_target_tables(targets, bindings))
+    let preds = hi_detect_1arg_predicates(lowered_functions, init.extern_abis)
+    let scan = hi_scan_all_carriers(lowered_functions, lowered_workers, lowered_actors, lowered_unit_inits, program_carrier, hi_detect_each_line_wrappers(lowered_functions, targets), rcat)
+    let elig = hi_prepare_fn_eligibility(lowered_functions, scan, init.target_idx_2d, summaries, targets, init.bindings_2d)
+    let fn_idx_2d = elig.fn_idx_2d
+    let p0_info = hi_infer_param0_constraints(sccs, lowered_functions, elig.targets, init.extern_abis)
+    let env = {extern_abis: init.extern_abis, result_preds: preds.result_preds, type_guards: preds.type_guards, nullable_targets: preds.nullable_targets, result_ctors: preds.result_ctors, rcat: rcat, p0_constraints: p0_info.p0_constraints, obj_props: p0_info.obj_props, default_consts: hi_collect_default_consts(lowered_functions)}
+    let gs = hi_build_all_graphs(lowered_functions, lowered_workers, lowered_actors, lowered_unit_inits, program_carrier, env)
+    let scc_res = hi_run_scc_summaries(sccs, gs.fn_graphs, elig.summaries, elig.bindings_2d, init.general_returns, unit_locators)
+    if !scc_res.ok
+      return scc_res
+    end
+    let cur_sums = scc_res.value.summaries
+    let general_returns = scc_res.value.general_returns
+    let bindings_2d = scc_res.value.bindings_2d
+    let fn_caches = scc_res.value.fn_caches
+    let cur_targets = hi_sync_target_sigs(elig.targets, cur_sums, init.target_idx_2d)
+    let root_graphs = [...gs.worker_graphs, ...gs.actor_graphs, ...gs.uinit_graphs]
+    if gs.prog_graph != nil
+      set root_graphs = hi_prepend_one(gs.prog_graph, root_graphs)
+    end
+    let root_caches = hi_empty(len(root_graphs), nil)
+    let cmap = hi_build_callers_map(gs.fn_graphs, root_graphs, fn_idx_2d)
+    if gs.prog_graph != nil
+      let cw = hi_refine_closed_world_params(gs.fn_graphs, root_graphs, fn_idx_2d, cmap, elig.eligible_fn, cur_sums, cur_targets, init.target_idx_2d, bindings_2d, general_returns, fn_caches)
+      set bindings_2d = cw.bindings_2d
+      set cur_sums = cw.summaries
+      set cur_targets = cw.targets
+      set general_returns = cw.general_returns
+      set fn_caches = cw.fn_caches
+      set root_caches = cw.root_caches
+    end
+    let spec = hi_specialize_worklist(gs.fn_graphs, root_graphs, fn_idx_2d, scan.escaped, cur_sums, bindings_2d, general_returns, fn_caches, root_caches)
+    let fin = hi_finalize_all_carriers(gs.fn_graphs, gs.worker_graphs, gs.actor_graphs, gs.uinit_graphs, gs.prog_graph, cmap.callers_of, cur_sums, cur_targets, init.target_idx_2d, bindings_2d, spec.instance_returns, general_returns, unit_locators, spec.fn_caches, spec.root_caches)
+    if !fin.ok
+      return fin
+    end
+    let spec_fns = hi_materialize_specialized_functions(spec.call_instances, gs.fn_graphs, fn_idx_2d, fin.value.targets, init.target_idx_2d, fin.value.bindings_2d, spec.instance_returns, fin.value.general_returns)
+    return Result.ok({call_instances: spec.call_instances, specialized_functions: spec_fns, lowered_functions: fin.value.lowered_functions, program_carrier: fin.value.program_carrier, lowered_workers: fin.value.lowered_workers, lowered_actors: fin.value.lowered_actors, lowered_unit_inits: fin.value.lowered_unit_inits, bindings: hi_collect_bindings_list(bindings, fin.value.bindings_2d), targets: fin.value.targets})
+  end
+end

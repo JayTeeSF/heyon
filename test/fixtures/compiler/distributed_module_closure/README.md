@@ -1,6 +1,6 @@
 Run without rebuilding the compiler:
 
-    HEY_ROOT="$PWD" HEY_STDLIB_PATH="$PWD/stdlib" /path/to/heyc tools/hey_resolve_program.hey test/fixtures/compiler/distributed_actor_call.hey /tmp/actor.resolution
+    HEY_ROOT="$PWD" HEY_STDLIB_PATH="$PWD/stdlib" /path/to/heyc tools/jyt_resolve_program.jyt test/fixtures/compiler/distributed_actor_call.hey /tmp/actor.resolution
     ruby test/gate_distributed_module_closure.rb /path/to/heyc /tmp/actor.resolution /tmp/closure-gate
 
 The resolver already owns Node call identities and links. The regression was

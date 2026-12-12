@@ -18,7 +18,7 @@ fi
 
 for path in \
   runtime/hey_native_abi.h \
-  stdlib/Native.hey \
+  stdlib/Native.jyt \
   test/fixtures/native/math/hey.native.json \
   test/regression_native_ffi_generation.sh \
   test/regression_native_ffi_loader.sh \

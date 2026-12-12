@@ -156,5 +156,5 @@ results=CASES.map do |name,c|
   end
   puts JSON.generate(row);row
 end
-File.write("#{DIR}/results.json",JSON.pretty_generate({scope:'Native SSA core unit tests; not source pipeline SSA qualification',driver_sha256:Digest::SHA256.file(DRIVER).hexdigest,current_core_source_sha256:Digest::SHA256.file(ROOT+'/stdlib/HeyMirSsa.hey').hexdigest,cases:results})+"\n")
+File.write("#{DIR}/results.json",JSON.pretty_generate({scope:'Native SSA core unit tests; not source pipeline SSA qualification',driver_sha256:Digest::SHA256.file(DRIVER).hexdigest,current_core_source_sha256:Digest::SHA256.file(ROOT+'/stdlib/JytMirSsa.jyt').hexdigest,cases:results})+"\n")
 exit(results.all?{|r|r[:passed]} ? 0 : 1)

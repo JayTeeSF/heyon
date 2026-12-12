@@ -16,7 +16,7 @@ run=->(name,args,expected=0,extra={}){o,e,s=Open3.capture3(env.merge(extra),'tim
 unless ENV['PROBE']
  run.call('build-probe',[hey,'build',root+'/test/fixtures/compiler/declared_return_shadow_probe.hey','-o',probe])
 end
-paths=[__FILE__,host,probe,toolchain,root+'/test/fixtures/compiler/native_string_conversion.hey',root+'/test/fixtures/native/native_string_conversion.c',root+'/test/fixtures/compiler/admitted_hir_boundary/main.hey',root+'/test/fixtures/compiler/admitted_hir_boundary/labels.hey',*Dir.glob(root+'/{stdlib,compiler/generated,compiler/schema,runtime}/**/*').select{|p|File.file?(p)&&p.match?(/\.(hey|c|h|inc|json|tsv)$/)}]
+paths=[__FILE__,host,probe,toolchain,root+'/test/fixtures/compiler/native_string_conversion.hey',root+'/test/fixtures/native/native_string_conversion.c',root+'/test/fixtures/compiler/admitted_hir_boundary/main.hey',root+'/test/fixtures/compiler/admitted_hir_boundary/labels.hey',*Dir.glob(root+'/{stdlib,compiler/generated,compiler/schema,runtime}/**/*').select{|p|File.file?(p)&&p.match?(/\.(jyt|hey|c|h|inc|json|tsv)$/)}]
 hashes=->{paths.to_h{|p|[p,Digest::SHA256.file(p).hexdigest]}};inputs=hashes.call
 cc=ENV.fetch('CC','clang');profile,=run.call('target',[hey,'toolchain','--target-profile','--compiler',cc]);File.write(out+'/target.json',profile);phase=['--target-profile',out+'/target.json']
 source=root+'/test/fixtures/compiler/native_string_conversion.hey'
@@ -35,7 +35,7 @@ Dir.children(root+'/stdlib').each do |name|
  name=='runtime_bindings' ? FileUtils.cp_r(root+'/stdlib/'+name,sandbox+'/stdlib/'+name) : File.symlink(root+'/stdlib/'+name,sandbox+'/stdlib/'+name)
 end
 File.symlink(root+'/compiler',sandbox+'/compiler')
-prelude=sandbox+'/stdlib/runtime_bindings/HeyPrelude.hey';original_prelude=File.read(prelude);needle='implicit bare to_s extern fn to_s(value: Value) -> String = hey_llvm_to_s_value_string(boxed) -> str intrinsic(stringify)';raise 'missing original declaration' unless original_prelude.scan(needle).size==1
+prelude=sandbox+'/stdlib/runtime_bindings/JytPrelude.jyt';original_prelude=File.read(prelude);needle='implicit bare to_s extern fn to_s(value: Value) -> String = hey_llvm_to_s_value_string(boxed) -> str intrinsic(stringify)';raise 'missing original declaration' unless original_prelude.scan(needle).size==1
 {'no-implicit'=>needle.delete_prefix('implicit '),'no-declaration'=>'','wrong-result'=>needle.sub('-> String','-> Bool')}.each do |mutation,replacement|
  File.write(prelude,original_prelude.sub(needle,replacement))
  {'direct'=>"program\n says to_s(7)\nend\n",'interpolation'=>"program\n says \"v=\#{7}\"\nend\n"}.each do |kind,text|

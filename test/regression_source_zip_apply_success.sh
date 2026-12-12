@@ -35,11 +35,11 @@ grep 'hey source apply ok mode=upgrade' "$root/apply.out" >/dev/null
 test ! -e "$repo/docs/obsolete-release-note.md"
 test -f "$repo/Makefile"
 test ! -e "$repo/bin/hirb"
-test -f "$repo/tools/hey_repl.hey"
+test -f "$repo/tools/jyt_repl.jyt"
 test -x "$repo/libexec/hey-apply-source-zip"
 test -f "$repo/runtime/hey_runtime_bundle.c"
 test -f "$repo/learning/portal/index.html"
 expected_version=$(./bin/subcmds/hey-version current)
-grep "return '$expected_version'" "$repo/stdlib/Version.hey" >/dev/null
+grep "return '$expected_version'" "$repo/stdlib/Version.jyt" >/dev/null
 
 printf 'source zip apply regression ok staged=true obsolete_removed=true complete_tree=true version=%s\n' "$expected_version"

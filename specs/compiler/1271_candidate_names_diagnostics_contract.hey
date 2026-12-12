@@ -2,11 +2,11 @@ spec 'Candidate resolver diagnostics are stable, coded, and non-authoritative'
   expect stdout "PASS: candidate names diagnostics contract\n"
 end
 
-import 'stdlib:HeyTokens'
-import 'stdlib:HeySyntaxTree'
-import 'stdlib:HeyNames'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+import 'stdlib:JytTokens'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytNames'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNames.jyt'
 
 private fn candidate_diagnostics_require(condition, message)
   if !condition
@@ -15,14 +15,14 @@ private fn candidate_diagnostics_require(condition, message)
 end
 
 private fn candidate_diagnostics_cell(inventory, fact_index, column)
-  return HeyFinalSyntaxNames.cell(inventory.facts[fact_index], column)
+  return JytFinalSyntaxNames.cell(inventory.facts[fact_index], column)
 end
 
 private fn candidate_diagnostics_has?(inventory, diagnostic_code)
   for fact_index in 0..<inventory.fact_count
-    if HeyFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'diagnostic'
+    if JytFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'diagnostic'
       if candidate_diagnostics_cell(inventory, fact_index, 3) == diagnostic_code
-        if candidate_diagnostics_cell(inventory, fact_index, 1) == HeyFinalSyntaxNames.diagnostic_id(diagnostic_code)
+        if candidate_diagnostics_cell(inventory, fact_index, 1) == JytFinalSyntaxNames.diagnostic_id(diagnostic_code)
           return true
         end
       end
@@ -37,19 +37,19 @@ private fn candidate_diagnostics_require_code(inventory, diagnostic_code)
     'missing resolver diagnostic ' + diagnostic_code
   )
   candidate_diagnostics_require(
-    HeyFinalSyntaxNames.diagnostic_severity(diagnostic_code) != '',
+    JytFinalSyntaxNames.diagnostic_severity(diagnostic_code) != '',
     'resolver diagnostic ' + diagnostic_code + ' has no declared severity'
   )
 end
 
 private fn candidate_diagnostics_collect(source_text)
-  return HeyNames.collect(HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source_text)))
+  return JytNames.collect(JytSyntaxTree.parse_tokens(read_source_text_into_tokens(source_text)))
 end
 
 private fn candidate_diagnostics_has_exposure?(inventory, exposure_kind_name, name_text)
   for fact_index in 0..<inventory.fact_count
-    if HeyFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'exposure'
-      if HeyFinalSyntaxNames.exposure_kind_name(candidate_diagnostics_cell(inventory, fact_index, 1)) == exposure_kind_name
+    if JytFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'exposure'
+      if JytFinalSyntaxNames.exposure_kind_name(candidate_diagnostics_cell(inventory, fact_index, 1)) == exposure_kind_name
         if candidate_diagnostics_cell(inventory, fact_index, 3) == name_text
           return true
         end
@@ -74,7 +74,7 @@ program
   candidate_diagnostics_require_code(unknown_name_inventory, 'unknown_name')
   candidate_diagnostics_require(unknown_name_inventory.unresolved == 1, 'exactly one name should have failed to resolve')
   candidate_diagnostics_require(
-    HeyFinalSyntaxNames.diagnostic_severity('unknown_name') == 'error',
+    JytFinalSyntaxNames.diagnostic_severity('unknown_name') == 'error',
     'unknown_name must stay an error severity'
   )
   candidate_diagnostics_require(len(unknown_name_inventory.diagnostics) == 0, 'resolution findings must not leak into traversal diagnostics')
@@ -91,7 +91,7 @@ program
   candidate_diagnostics_require_code(shadow_inventory, 'name_shadows_outer_binding')
   candidate_diagnostics_require(shadow_inventory.shadowed == 1, 'exactly one shadowing binding was expected')
   candidate_diagnostics_require(
-    HeyFinalSyntaxNames.diagnostic_severity('name_shadows_outer_binding') == 'warning',
+    JytFinalSyntaxNames.diagnostic_severity('name_shadows_outer_binding') == 'warning',
     'shadowing must stay a warning, never an error'
   )
 
@@ -184,26 +184,26 @@ program
 
   # Operator diagnostics run against generated nodes, so the contract does not depend on the tokenizer ever producing an unspellable operator.
   let span = candidate_diagnostics_span()
-  let one = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
-  let two = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '2')
-  let operator_tree = HeyFinalSyntaxNodes.make_syntax_tree(
+  let one = JytFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
+  let two = JytFinalSyntaxNodes.make_literal_expr(span, 'integer', '2')
+  let operator_tree = JytFinalSyntaxNodes.make_syntax_tree(
     span,
     [
-      HeyFinalSyntaxNodes.make_infix_expr(span, '~~', one, two),
-      HeyFinalSyntaxNodes.make_prefix_expr(span, '+', one)
+      JytFinalSyntaxNodes.make_infix_expr(span, '~~', one, two),
+      JytFinalSyntaxNodes.make_prefix_expr(span, '+', one)
     ],
     [],
     8
   )
-  let admitted_operator_tree = HeyFinalSyntaxNodes.seal_occurrences(operator_tree, 0)
+  let admitted_operator_tree = JytFinalSyntaxNodes.seal_occurrences(operator_tree, 0)
   candidate_diagnostics_require(admitted_operator_tree.ok, 'synthetic operator occurrences were not admitted')
-  let operator_inventory = HeyNames.collect(admitted_operator_tree.node)
+  let operator_inventory = JytNames.collect(admitted_operator_tree.node)
   candidate_diagnostics_require_code(operator_inventory, 'unknown_operator')
   candidate_diagnostics_require_code(operator_inventory, 'operator_form_unavailable')
   candidate_diagnostics_require(operator_inventory.complete, 'synthetic operator tree traversal did not complete')
 
   # Non-syntax_tree input stays a stable, coded refusal rather than a crash.
-  let refused = HeyNames.collect(nil)
+  let refused = JytNames.collect(nil)
   candidate_diagnostics_require(len(refused.diagnostics) == 1, 'non-tree input must produce exactly one refusal diagnostic')
   candidate_diagnostics_require(refused.diagnostics[0].code == 'expected_syntax_tree', 'non-tree refusal code drifted')
   candidate_diagnostics_require(refused.fact_count == 0, 'non-tree refusal must not emit facts')

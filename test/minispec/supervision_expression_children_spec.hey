@@ -1,20 +1,20 @@
 import 'stdlib:Minispec'
-import 'stdlib:HeyTokens'
-import 'stdlib:HeySyntaxTree'
-import 'stdlib:HeyNames'
-import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import 'stdlib:JytTokens'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:JytNames'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
 program
   let s = Minispec.suite('supervision preserves actor and restart-bound children')
-  let parsed = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens('supervise Missing max retries()'))
+  let parsed = JytSyntaxTree.parse_expression_tokens(read_source_text_into_tokens('supervise Missing max retries()'))
   set s = Minispec.to_equal(s, 'normalization does not require actor existence', len(parsed.diagnostics), 0)
-  set s = Minispec.to_equal(s, 'construction has a structural node', HeyFinalSyntaxNodes.kind(parsed.node), 'supervise_expr')
-  if HeyFinalSyntaxNodes.kind(parsed.node) == 'supervise_expr'
-    set s = Minispec.to_equal(s, 'actor operand retains its own span and name', HeyFinalSyntaxNodes.name(HeyFinalSyntaxNodes.operand(parsed.node)), 'Missing')
-    set s = Minispec.to_equal(s, 'restart bound retains its call expression', HeyFinalSyntaxNodes.kind(HeyFinalSyntaxNodes.value(parsed.node)), 'call_expr')
+  set s = Minispec.to_equal(s, 'construction has a structural node', JytFinalSyntaxNodes.kind(parsed.node), 'supervise_expr')
+  if JytFinalSyntaxNodes.kind(parsed.node) == 'supervise_expr'
+    set s = Minispec.to_equal(s, 'actor operand retains its own span and name', JytFinalSyntaxNodes.name(JytFinalSyntaxNodes.operand(parsed.node)), 'Missing')
+    set s = Minispec.to_equal(s, 'restart bound retains its call expression', JytFinalSyntaxNodes.kind(JytFinalSyntaxNodes.value(parsed.node)), 'call_expr')
   end
   let source = "fn retries()\n  return 3\nend\nactor Once\n  receive value\n  says value\nend\nprogram\n  let sup = supervise Once max retries()\nend\n"
-  let tree = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source))
-  let resolved = HeyNames.collect_program([tree])
+  let tree = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(source))
+  let resolved = JytNames.collect_program([tree])
   set s = Minispec.to_equal(s, 'actor reference resolves once', len(resolved.units[0].resolved_actors), 1)
   let calls = 0
   for call in resolved.resolved_calls
@@ -31,7 +31,7 @@ program
   end
   set s = Minispec.to_equal(s, 'construction keywords are not names', labels, 0)
   for malformed in ['supervise', 'supervise Once', 'supervise Once max']
-    let bad = HeySyntaxTree.parse_expression_tokens(read_source_text_into_tokens(malformed))
+    let bad = JytSyntaxTree.parse_expression_tokens(read_source_text_into_tokens(malformed))
     set s = Minispec.to_be_true(s, 'missing operands rejected: ' + malformed, len(bad.diagnostics) > 0)
   end
   Minispec.finish(s)

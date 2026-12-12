@@ -1,12 +1,12 @@
 /* GENERATED FILE -- do not edit by hand.
  *
  * Regenerate with:
- *   ./bin/hey tools/hey_abi_id.hey --emit
+ *   ./bin/hey tools/jyt_abi_id.jyt --emit
  *
  * The runtime ABI identity (INV-1, item A tribunal decision). The
  * id is a sha256 over the HeyKind enum text, compile-time-probed HeyValue
  * layout facts, the referenced runtime signature list, and Version.current().
- * tools/hey_abi_id.hey --verify recomputes it and requires this file to
+ * tools/jyt_abi_id.jyt --verify recomputes it and requires this file to
  * match byte for byte, so any ABI input drift fails a gate.
  *
  * The signature list is every runtime export ABI declared by source-owned

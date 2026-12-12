@@ -1,4 +1,4 @@
-import 'stdlib:HeyMir'
+import 'stdlib:JytMir'
 import 'stdlib:Minispec'
 
 fn owner_shadow_policy(initializer, body, result, parameters, returned)
@@ -8,7 +8,7 @@ fn owner_shadow_policy(initializer, body, result, parameters, returned)
     set source = source + "  binding b2 param carrier:boxed\n"
   end
   set source = source + '  local b10 text:str = ' + initializer + "\n" + body + "\n  ret " + result + ' ' + returned + "\n  end\n"
-  let plan = HeyMir.owned_string_local_slots(HeyMir.parse_text(source).module)
+  let plan = JytMir.owned_string_local_slots(JytMir.parse_text(source).module)
   return {plan: plan, header: header}
 end
 
@@ -51,16 +51,16 @@ program
   set s = Minispec.to_equal(s, 'initializer and every replacement carry exact sites', len(keys(slot.sites)), 3)
   for key in keys(slot.sites)
     let row = slot.sites[key]
-    let consumed = HeyMir.string_local_owner_store_plan(slot, parse_int(key), row.expression)
+    let consumed = JytMir.string_local_owner_store_plan(slot, parse_int(key), row.expression)
     set s = Minispec.to_be_true(s, 'exact decoded site consumes its ownership contract ' + key, consumed.ok)
     set s = Minispec.to_equal(s, 'exact decoded site preserves ownership ' + key, consumed.ownership, row.ownership)
-    set s = Minispec.to_be_false(s, 'changed expression cannot consume another site ' + key, HeyMir.string_local_owner_store_plan(slot, parse_int(key), 'different').ok)
+    set s = Minispec.to_be_false(s, 'changed expression cannot consume another site ' + key, JytMir.string_local_owner_store_plan(slot, parse_int(key), 'different').ok)
   end
-  set s = Minispec.to_be_false(s, 'missing site refuses cleanup', HeyMir.string_local_owner_store_plan(slot, 999999, 'value').ok)
+  set s = Minispec.to_be_false(s, 'missing site refuses cleanup', JytMir.string_local_owner_store_plan(slot, 999999, 'value').ok)
   let unknown = {storage: 'nullable-owner-shadow', sites: {'1': {ok: true, expression: 'value', ownership: 'unknown', conversion: 'external-borrow'}}}
-  set s = Minispec.to_be_false(s, 'unknown matching row ownership cannot silently become null', HeyMir.string_local_owner_store_plan(unknown, 1, 'value').ok)
+  set s = Minispec.to_be_false(s, 'unknown matching row ownership cannot silently become null', JytMir.string_local_owner_store_plan(unknown, 1, 'value').ok)
   let invalid = {storage: 'nullable-owner-shadow', sites: {'1': {ok: false, expression: 'value', ownership: 'borrowed', conversion: 'external-borrow'}}}
-  set s = Minispec.to_be_false(s, 'invalid matching row cannot authorize cleanup', HeyMir.string_local_owner_store_plan(invalid, 1, 'value').ok)
-  set s = Minispec.to_be_false(s, 'wrong storage refuses cleanup', HeyMir.string_local_owner_store_plan({...slot, storage: 'raw'}, 1, 'value').ok)
+  set s = Minispec.to_be_false(s, 'invalid matching row cannot authorize cleanup', JytMir.string_local_owner_store_plan(invalid, 1, 'value').ok)
+  set s = Minispec.to_be_false(s, 'wrong storage refuses cleanup', JytMir.string_local_owner_store_plan({...slot, storage: 'raw'}, 1, 'value').ok)
   Minispec.finish(s)
 end

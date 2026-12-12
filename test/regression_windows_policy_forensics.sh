@@ -2,10 +2,10 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-verifier=tools/windows/hey-windows-native-verify.ps1
+verifier=tools/windows/jyt-windows-native-verify.ps1
 component=runtime/hey_windows_component_receipt.c
-bundle=tools/hey_windows_test_bundle.hey
-installer=tools/windows/hey-windows-install-and-test.ps1
+bundle=tools/jyt_windows_test_bundle.jyt
+installer=tools/windows/jyt-windows-install-and-test.ps1
 
 for marker in \
   'HEY_WINDOWS_COMPONENT_CONTROL' \

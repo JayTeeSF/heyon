@@ -1,0 +1,139 @@
+# Compiler multi-character operator lexer table.
+
+import 'stdlib:Text'
+
+private fn op_tok_scan_len3(b0, b1, b2)
+  if b0 == 46 and b1 == 46
+    if b2 == 46
+      return '...'
+    end
+    if b2 == 60
+      return '..<'
+    end
+  end
+  return ''
+end
+
+private fn op_tok_scan_len2_assign(b0)
+  if b0 == 61
+    return '=='
+  end
+  if b0 == 33
+    return '!='
+  end
+  if b0 == 60
+    return '<='
+  end
+  if b0 == 62
+    return '>='
+  end
+  if b0 == 43
+    return '+='
+  end
+  if b0 == 45
+    return '-='
+  end
+  if b0 == 42
+    return '*='
+  end
+  if b0 == 47
+    return '/='
+  end
+  if b0 == 37
+    return '%='
+  end
+  return ''
+end
+
+private fn op_tok_scan_len2(b0, b1)
+  if b1 == 61
+    return op_tok_scan_len2_assign(b0)
+  end
+  if b0 == b1
+    if b0 == 42
+      return '**'
+    end
+    if b0 == 38
+      return '&&'
+    end
+    if b0 == 124
+      return '||'
+    end
+    if b0 == 60
+      return '<<'
+    end
+    if b0 == 62
+      return '>>'
+    end
+    if b0 == 46
+      return '..'
+    end
+  end
+  return ''
+end
+
+private fn op_tok_scan_len1(b0)
+  if b0 == 43
+    return '+'
+  end
+  if b0 == 45
+    return '-'
+  end
+  if b0 == 42
+    return '*'
+  end
+  if b0 == 47
+    return '/'
+  end
+  if b0 == 37
+    return '%'
+  end
+  if b0 == 60
+    return '<'
+  end
+  if b0 == 62
+    return '>'
+  end
+  if b0 == 33
+    return '!'
+  end
+  if b0 == 38
+    return '&'
+  end
+  if b0 == 124
+    return '|'
+  end
+  if b0 == 94
+    return '^'
+  end
+  if b0 == 61
+    return '='
+  end
+  if b0 == 46
+    return '.'
+  end
+  return ''
+end
+
+module JytOperatorTokens
+  fn read_longest_operator_spelling(source_text, source_offset)
+    let rem = len(source_text) - source_offset
+    if rem <= 0
+      return ''
+    end
+    let b0 = Text.byte_at(source_text, source_offset)
+    if rem >= 3
+      let m3 = op_tok_scan_len3(b0, Text.byte_at(source_text, source_offset + 1), Text.byte_at(source_text, source_offset + 2))
+      if m3 != ''
+        return m3
+      end
+    end
+    if rem >= 2
+      let m2 = op_tok_scan_len2(b0, Text.byte_at(source_text, source_offset + 1))
+      if m2 != ''
+        return m2
+      end
+    end
+    return op_tok_scan_len1(b0)
+  end
+end

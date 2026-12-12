@@ -63,7 +63,7 @@ CMDS
 HEY_LLVM_UNSUPPORTED_JOBS="${HEY_LLVM_UNSUPPORTED_JOBS:-${HEY_RELEASE_JOBS:-2}}" make llvm-v205-unsupported-closure
 if ./libexec/hey-toolchain-receipt sidecar build/llvm-v205-closure-receipt.json >/dev/null 2>&1; then
   ./libexec/hey-zip-source --out build/verification-source.zip >/dev/null &&
-    ./bin/hey tools/hey_test_receipt.hey record llvm_v205_exact_closure build/verification-source.zip build/llvm-v205-closure-receipt.json >/dev/null
+    ./bin/hey tools/jyt_test_receipt.jyt record llvm_v205_exact_closure build/verification-source.zip build/llvm-v205-closure-receipt.json >/dev/null
 fi
 
 step "REPL, bootstrap oracle, and sanitizer gates"

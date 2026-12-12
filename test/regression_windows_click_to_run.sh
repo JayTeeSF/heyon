@@ -3,10 +3,10 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-start=tools/windows/hey-windows-start-here.cmd
-launcher=tools/windows/hey-windows-test.cmd
-installer=tools/windows/hey-windows-install-and-test.ps1
-bundle=tools/hey_windows_test_bundle.hey
+start=tools/windows/jyt-windows-start-here.cmd
+launcher=tools/windows/jyt-windows-test.cmd
+installer=tools/windows/jyt-windows-install-and-test.ps1
+bundle=tools/jyt_windows_test_bundle.jyt
 docs=docs/developers/windows-installation.md
 
 for path in "$start" "$launcher" "$installer" "$bundle" "$docs"; do

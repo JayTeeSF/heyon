@@ -32,4 +32,4 @@ case "$hey_version_out" in
   *) printf 'bootstrap retirement: bin/hey --version printed no version-shaped string (got: %s)\n' "$hey_version_out" >&2; exit 1 ;;
 esac
 PATH="$TMP:$PATH" "$ROOT/bin/hey" test "$ROOT/specs/language/001_hello.hey" >/dev/null
-PATH="$TMP:$PATH" "$ROOT/bin/hey" "$ROOT/tools/check_markdown_links.hey" | grep 'docs ok' >/dev/null
+PATH="$TMP:$PATH" "$ROOT/bin/hey" "$ROOT/tools/check_markdown_links.jyt" | grep 'docs ok' >/dev/null

@@ -94,7 +94,7 @@ expect_in_log repl_fresh '^2$'
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/stale-rebuild-gate.XXXXXX")"
 mkdir -p "$SCRATCH/build" "$SCRATCH/tools"
 cp -R "$ROOT/stdlib" "$SCRATCH/stdlib"
-cp "$ROOT/tools/hey_version_cli.hey" "$SCRATCH/tools/hey_version_cli.hey"
+cp "$ROOT/tools/jyt_version_cli.jyt" "$SCRATCH/tools/jyt_version_cli.jyt"
 
 # B-control must run BEFORE the broken probe, so a red below cannot be blamed on the scratch tree.
 # hey_version_current answers through build/hey (bin/lib/hey-version-lib).

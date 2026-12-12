@@ -1,0 +1,1893 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: compile-time GPU legality verifier and multi-backend GPU codegen (Metal 4 MSL, NVPTX, AMDGCN, SPIR-V) over verified MIR
+
+import 'JytIr.jyt'
+import 'JytHirTypes.jyt'
+import 'Result.jyt'
+import 'Text.jyt'
+
+private fn gty_unknown()
+  return 0
+end
+
+private fn gty_i64()
+  return 1
+end
+
+private fn gty_f32()
+  return 2
+end
+
+private fn gty_bool()
+  return 3
+end
+
+private fn gty_buf_global()
+  return 4
+end
+
+private fn gty_buf_shared()
+  return 5
+end
+
+private fn gty_void()
+  return 6
+end
+
+private fn gpu_hex_nibble(ch)
+  if ch >= '0' and ch <= '9'
+    return Text.byte_at(ch, 0) - 48
+  elsif ch >= 'a' and ch <= 'f'
+    return Text.byte_at(ch, 0) - 87
+  elsif ch >= 'A' and ch <= 'F'
+    return Text.byte_at(ch, 0) - 55
+  end
+  return 0
+end
+
+private fn gpu_parse_hex32(s)
+  let acc = 0
+  for i in 0..<len(s)
+    set acc = acc * 16 + gpu_hex_nibble(slice(s, i, 1))
+  end
+  return acc
+end
+
+private fn gpu_u32_hex8(v)
+  let digits = '0123456789ABCDEF'
+  let out = []
+  let cur = v
+  for _i in 0..<8
+    let nib = cur % 16
+    set out = push(out, slice(digits, nib, 1))
+    set cur = div(cur, 16)
+  end
+  let rev = []
+  let j = 7
+  while j >= 0
+    set rev = push(rev, out[j])
+    set j = j - 1
+  end
+  return join(rev, '')
+end
+
+private fn gpu_f64_bits_to_f32_parts(bits16)
+  if len(bits16) != 16
+    return {u32: 0, hex8: '00000000', llvm_hex16: '0000000000000000'}
+  end
+  let hi32 = gpu_parse_hex32(slice(bits16, 0, 8))
+  let lo32 = gpu_parse_hex32(slice(bits16, 8, 8))
+  let sign = div(hi32, 2147483648) % 2
+  let exp64 = div(hi32, 1048576) % 2048
+  let frac_hi = hi32 % 1048576
+  let u32 = 0
+  let exp32 = 0
+  let mant23 = 0
+  if exp64 == 0
+    set u32 = sign * 2147483648
+  elsif exp64 == 2047
+    set u32 = sign * 2147483648 + 2139095040
+  else
+    set exp32 = exp64 - 1023 + 127
+    let top3 = div(lo32, 536870912) % 8
+    set mant23 = frac_hi * 8 + top3
+    let rbit = div(lo32, 268435456) % 2
+    let sticky = (lo32 % 268435456) != 0
+    if rbit == 1 and (sticky or (mant23 % 2) == 1)
+      set mant23 = mant23 + 1
+      if mant23 == 8388608
+        set mant23 = 0
+        set exp32 = exp32 + 1
+      end
+    end
+    if exp32 <= 0
+      set exp32 = 0
+      set mant23 = 0
+      set u32 = sign * 2147483648
+    elsif exp32 >= 255
+      set exp32 = 255
+      set mant23 = 0
+      set u32 = sign * 2147483648 + 2139095040
+    else
+      set u32 = sign * 2147483648 + exp32 * 8388608 + mant23
+    end
+  end
+  let out_hi64 = sign * 2147483648
+  let out_lo64 = 0
+  if exp32 > 0 and exp32 < 255
+    let out_e64 = exp32 - 127 + 1023
+    set out_hi64 = sign * 2147483648 + out_e64 * 1048576 + div(mant23, 8)
+    set out_lo64 = (mant23 % 8) * 536870912
+  elsif exp32 == 255
+    set out_hi64 = sign * 2147483648 + 2146435072
+  end
+  return {u32: u32, hex8: gpu_u32_hex8(u32), llvm_hex16: gpu_u32_hex8(out_hi64) + gpu_u32_hex8(out_lo64)}
+end
+
+private fn gpu_kernel_link?(link)
+  return link != nil and has?(link, 'gpu_kernel') and link.gpu_kernel == true
+end
+
+private fn gpu_kernel_name(tinfo)
+  if tinfo == nil
+    return 'kernel'
+  end
+  if tinfo.link != nil and has?(tinfo.link, 'fn_name') and type(tinfo.link.fn_name) == 'string' and len(tinfo.link.fn_name) > 0
+    return tinfo.link.fn_name
+  end
+  if tinfo.link != nil and has?(tinfo.link, 'export_name') and type(tinfo.link.export_name) == 'string' and len(tinfo.link.export_name) > 0
+    return tinfo.link.export_name
+  end
+  return tinfo.symbol
+end
+
+private fn gpu_sanitize_ident(name)
+  let parts = []
+  for i in 0..<len(name)
+    let ch = slice(name, i, 1)
+    let ok = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_'
+    if ok
+      set parts = push(parts, ch)
+    else
+      set parts = push(parts, '_')
+    end
+  end
+  return join(parts, '')
+end
+
+private fn gpu_intrinsic_kind_for_name(name)
+  if name == 'gpu_global_id' or name == 'global_id' or name == 'gpu_global_id_ext'
+    return 'global_id'
+  elsif name == 'gpu_thread_id' or name == 'thread_id' or name == 'gpu_thread_id_ext'
+    return 'thread_id'
+  elsif name == 'gpu_group_id' or name == 'group_id' or name == 'gpu_group_id_ext'
+    return 'group_id'
+  elsif name == 'gpu_group_dim' or name == 'group_dim' or name == 'gpu_group_dim_ext'
+    return 'group_dim'
+  elsif name == 'gpu_grid_dim' or name == 'grid_dim' or name == 'gpu_grid_dim_ext'
+    return 'grid_dim'
+  elsif name == 'gpu_barrier' or name == 'barrier' or name == 'gpu_barrier_ext'
+    return 'barrier'
+  elsif name == 'gpu_shared_f32' or name == 'shared_f32' or name == 'gpu_shared_f32_ext'
+    return 'shared_f32'
+  elsif name == 'gpu_store' or name == 'store' or name == 'gpu_store_ext'
+    return 'store'
+  elsif name == 'gpu_exp' or name == 'exp' or name == 'gpu_exp_ext'
+    return 'exp'
+  elsif name == 'gpu_sqrt' or name == 'sqrt' or name == 'gpu_sqrt_ext'
+    return 'sqrt'
+  elsif name == 'gpu_max' or name == 'max' or name == 'gpu_max_ext'
+    return 'max'
+  elsif name == 'gpu_min' or name == 'min' or name == 'gpu_min_ext'
+    return 'min'
+  elsif name == 'gpu_fma' or name == 'fma' or name == 'gpu_fma_ext'
+    return 'fma'
+  elsif name == 'to_f' or name == 'Float'
+    return 'to_f'
+  elsif name == 'to_i' or name == 'Int' or name == 'prelude_to_i_value' or name == 'prelude_int_cast_value'
+    return 'to_i'
+  end
+  return ''
+end
+
+private fn gpu_intrinsic_kind_for_rt_name(rc)
+  if rc == 'hey_llvm_to_f_f64' or rc == 'hey_llvm_float_cast_f64'
+    return 'to_f'
+  elsif rc == 'hey_llvm_int_cast_mi' or rc == 'hey_llvm_to_i_i64'
+    return 'to_i'
+  elsif rc == 'hey_llvm_gpu_intrinsic_global_id'
+    return 'global_id'
+  elsif rc == 'hey_llvm_gpu_intrinsic_thread_id'
+    return 'thread_id'
+  elsif rc == 'hey_llvm_gpu_intrinsic_group_id'
+    return 'group_id'
+  elsif rc == 'hey_llvm_gpu_intrinsic_group_dim'
+    return 'group_dim'
+  elsif rc == 'hey_llvm_gpu_intrinsic_grid_dim'
+    return 'grid_dim'
+  elsif rc == 'hey_llvm_gpu_intrinsic_barrier'
+    return 'barrier'
+  elsif rc == 'hey_llvm_gpu_intrinsic_shared_f32'
+    return 'shared_f32'
+  elsif rc == 'hey_llvm_gpu_intrinsic_store'
+    return 'store'
+  elsif rc == 'hey_llvm_gpu_intrinsic_exp'
+    return 'exp'
+  elsif rc == 'hey_llvm_gpu_intrinsic_sqrt'
+    return 'sqrt'
+  elsif rc == 'hey_llvm_gpu_intrinsic_max'
+    return 'max'
+  elsif rc == 'hey_llvm_gpu_intrinsic_min'
+    return 'min'
+  elsif rc == 'hey_llvm_gpu_intrinsic_fma'
+    return 'fma'
+  end
+  return ''
+end
+
+private fn gpu_resolve_call_intrinsic(op, target_grid)
+  if op.op == JytIr.OP_RUNTIME_CALL()
+    let rtn = gpu_runtime_call_name(op)
+    return {kind: gpu_intrinsic_kind_for_rt_name(rtn), callee_name: rtn}
+  end
+  if !has?(op.attributes, 'target') or op.attributes.target == nil
+    return {kind: '', callee_name: ''}
+  end
+  let cinfo = JytIr.target_get(target_grid, op.attributes.target)
+  if cinfo == nil
+    return {kind: '', callee_name: ''}
+  end
+  let cname = ''
+  if cinfo.link != nil and has?(cinfo.link, 'fn_name') and type(cinfo.link.fn_name) == 'string' and len(cinfo.link.fn_name) > 0
+    set cname = cinfo.link.fn_name
+  elsif cinfo.link != nil and has?(cinfo.link, 'export_name') and type(cinfo.link.export_name) == 'string' and len(cinfo.link.export_name) > 0
+    set cname = cinfo.link.export_name
+  else
+    set cname = cinfo.symbol
+  end
+  let ik = gpu_intrinsic_kind_for_name(cname)
+  if len(ik) == 0 and cinfo.link != nil and has?(cinfo.link, 'runtime_callee') and type(cinfo.link.runtime_callee) == 'string'
+    set ik = gpu_intrinsic_kind_for_rt_name(cinfo.link.runtime_callee)
+  end
+  return {kind: ik, callee_name: cname}
+end
+
+private fn gpu_runtime_call_name(op)
+  if has?(op, 'attributes') and type(op.attributes) == 'object'
+    if has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object' and has?(op.attributes.physical, 'runtime') and type(op.attributes.physical.runtime) == 'string'
+      return op.attributes.physical.runtime
+    end
+    if has?(op.attributes, 'callee') and type(op.attributes.callee) == 'string'
+      return op.attributes.callee
+    end
+  end
+  return ''
+end
+
+private fn gpu_forbidden_runtime_reason(rt_name)
+  if len(rt_name) == 0
+    return ''
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_says') or Text.starts_with?(rt_name, 'hey_llvm_print') or Text.starts_with?(rt_name, 'hey_llvm_warn') or Text.starts_with?(rt_name, 'hey_llvm_write') or Text.starts_with?(rt_name, 'hey_llvm_log') or Text.starts_with?(rt_name, 'hey_llvm_io_')
+    return 'host IO (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_str_') or Text.starts_with?(rt_name, 'hey_llvm_string_') or Text.starts_with?(rt_name, 'hey_llvm_concat') or Text.starts_with?(rt_name, 'hey_llvm_to_s')
+    return 'string operation (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_actor_') or Text.starts_with?(rt_name, 'hey_llvm_spawn') or Text.starts_with?(rt_name, 'hey_llvm_send')
+    return 'actor operation (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_json_array') or Text.starts_with?(rt_name, 'hey_llvm_json_object') or Text.starts_with?(rt_name, 'hey_llvm_json_record') or Text.starts_with?(rt_name, 'hey_llvm_small_')
+    return 'dynamic heap container allocation (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_callable_') or Text.starts_with?(rt_name, 'hey_llvm_closure_')
+    return 'closure/callable (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  if Text.starts_with?(rt_name, 'hey_llvm_fail') or Text.starts_with?(rt_name, 'hey_runtime_fail')
+    return 'host fail/exception (' + rt_name + ') is forbidden inside a GPU kernel'
+  end
+  return ''
+end
+
+private fn gpu_collect_const_ints(fn_ir)
+  let cints = []
+  for _v in fn_ir.values
+    set cints = push(cints, nil)
+  end
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      if op.result != nil
+        if op.op == JytIr.OP_CONSTANT() and type(op.attributes.value) == 'integer'
+          set cints = put(cints, op.result, op.attributes.value)
+        elsif (op.op == JytIr.OP_CONVERT() or op.op == JytIr.OP_TO_OWNED() or op.op == JytIr.OP_MOVE() or op.op == JytIr.OP_VALUE_TO_I64()) and len(op.operands) == 1 and cints[op.operands[0]] != nil
+          set cints = put(cints, op.result, cints[op.operands[0]])
+        end
+      end
+    end
+  end
+  return cints
+end
+
+private fn gpu_verify_single_op(op, fn_ir, target_grid, kname, cints)
+  let oid = op.op
+  if oid == JytIr.OP_CONSTANT()
+    let val_info = fn_ir.values[op.result]
+    let vty = val_info.type
+    let vrep = val_info.representation
+    if vty == JytHirTypes.TY_STRING() or vrep == JytIr.REP_STRING16()
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': string literal is forbidden inside a GPU kernel")
+    end
+    if vty == JytHirTypes.TY_BYTES() or vrep == JytIr.REP_BYTES()
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': bytes literal is forbidden inside a GPU kernel")
+    end
+    if vrep == JytIr.REP_ARRAY() or JytHirTypes.array_type?(vty)
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': dynamic array allocation is forbidden inside a GPU kernel; use gpu_shared_f32(N) for static shared memory")
+    end
+    if vrep == JytIr.REP_OBJECT() or vty == JytHirTypes.TY_OBJECT()
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': map/object allocation or property access is forbidden inside a GPU kernel")
+    end
+    return Result.ok(true)
+  elsif oid == JytIr.OP_STRINGIFY()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': string interpolation/concatenation is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_ARRAY() or oid == JytIr.OP_ARRAY_SEED() or oid == JytIr.OP_ARRAY_SPREAD() or oid == JytIr.OP_CONTAINER_PUSH() or oid == JytIr.OP_SLICE() or oid == JytIr.OP_BORROW_SLICE()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': dynamic array allocation is forbidden inside a GPU kernel; use gpu_shared_f32(N) for static shared memory")
+  elsif oid == JytIr.OP_RECORD() or oid == JytIr.OP_OBJECT_SEED() or oid == JytIr.OP_RECORD_SPREAD() or oid == JytIr.OP_MAP_UPSERT() or oid == JytIr.OP_PROPERTY_READ() or oid == JytIr.OP_BORROW_FIELD() or oid == JytIr.OP_CONTAINER_DELETE() or oid == JytIr.OP_CONTAINER_KEYS() or oid == JytIr.OP_CONTAINER_HAS()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': map/object allocation or property access is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_FUNCTION_REF() or oid == JytIr.OP_CALL_INDIRECT()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': closures and indirect calls are forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_ACTOR_DEF_REF() or oid == JytIr.OP_ACTOR_SPAWN() or oid == JytIr.OP_ACTOR_SUPERVISE() or oid == JytIr.OP_ACTOR_SEND() or oid == JytIr.OP_ACTOR_STOP() or oid == JytIr.OP_ACTOR_JOIN() or oid == JytIr.OP_ACTOR_AWAIT() or oid == JytIr.OP_ACTOR_SLOT_LOAD() or oid == JytIr.OP_ACTOR_SLOT_TAKE() or oid == JytIr.OP_ACTOR_SLOT_STORE() or oid == JytIr.OP_ACTOR_IS_STOP() or oid == JytIr.OP_ACTOR_IS_INIT() or oid == JytIr.OP_ACTOR_SET_MAILBOX() or oid == JytIr.OP_WORKERS_CREATE() or oid == JytIr.OP_JOBS_DEFINE() or oid == JytIr.OP_SLEEP()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': actor/concurrency construct is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_LOG() or oid == JytIr.OP_OBSERVE() or oid == JytIr.OP_GLOBAL_LOAD() or oid == JytIr.OP_GLOBAL_STORE()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': host IO or global state access is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_LENGTH() or oid == JytIr.OP_VALUE_TYPE() or oid == JytIr.OP_ITER_BEGIN() or oid == JytIr.OP_ITER_ADVANCE() or oid == JytIr.OP_ITER_CURRENT()
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': host container/iterator op '" + JytIr.op_name(oid) + "' is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_RUNTIME_CALL()
+    let rt_name = gpu_runtime_call_name(op)
+    let reason = gpu_forbidden_runtime_reason(rt_name)
+    if len(reason) > 0
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': " + reason)
+    end
+    if Text.starts_with?(rt_name, 'hey_llvm_gpu_intrinsic_')
+      let ik = gpu_intrinsic_kind_for_rt_name(rt_name)
+      if ik == 'global_id' or ik == 'thread_id' or ik == 'group_id' or ik == 'group_dim' or ik == 'grid_dim'
+        if len(op.operands) != 1 or cints[op.operands[0]] == nil or cints[op.operands[0]] < 0 or cints[op.operands[0]] > 2
+          return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': gpu_" + ik + " requires a compile-time constant axis 0, 1, or 2")
+        end
+      elsif ik == 'shared_f32'
+        if len(op.operands) != 1 or cints[op.operands[0]] == nil or cints[op.operands[0]] <= 0 or cints[op.operands[0]] > 16384
+          return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': gpu_shared_f32(N) requires a compile-time positive constant size N <= 16384")
+        end
+      end
+      return Result.ok(true)
+    end
+    if rt_name == 'hey_llvm_to_f_f64' or rt_name == 'hey_llvm_int_cast_mi' or rt_name == 'hey_llvm_to_i_i64' or rt_name == 'hey_llvm_float_cast_f64' or Text.starts_with?(rt_name, 'hey_mir_rt_')
+      return Result.ok(true)
+    end
+    return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': host runtime call '" + rt_name + "' is forbidden inside a GPU kernel")
+  elsif oid == JytIr.OP_CALL()
+    if has?(op.attributes, 'target') and op.attributes.target == fn_ir.target
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': recursion is forbidden inside a GPU kernel")
+    end
+    let intr = gpu_resolve_call_intrinsic(op, target_grid)
+    if len(intr.kind) == 0
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': call to non-GPU function '" + intr.callee_name + "' is forbidden inside a GPU kernel")
+    end
+    if intr.kind == 'global_id' or intr.kind == 'thread_id' or intr.kind == 'group_id' or intr.kind == 'group_dim' or intr.kind == 'grid_dim'
+      if len(op.operands) != 1 or cints[op.operands[0]] == nil or cints[op.operands[0]] < 0 or cints[op.operands[0]] > 2
+        return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': gpu_" + intr.kind + " requires a compile-time constant axis 0, 1, or 2")
+      end
+    elsif intr.kind == 'shared_f32'
+      if len(op.operands) != 1 or cints[op.operands[0]] == nil or cints[op.operands[0]] <= 0 or cints[op.operands[0]] > 16384
+        return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': gpu_shared_f32(N) requires a compile-time positive constant size N <= 16384")
+      end
+    end
+    return Result.ok(true)
+  end
+  return Result.ok(true)
+end
+
+private fn gpu_verify_function(fn_ir, target_grid, kname)
+  let cints = gpu_collect_const_ints(fn_ir)
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      let ok = gpu_verify_single_op(op, fn_ir, target_grid, kname, cints)
+      if !ok.ok
+        return ok
+      end
+    end
+    if blk.terminator.op == JytIr.TERM_FAIL()
+      return Result.error_with('gpu_kernel_illegal', "@gpu kernel fn '" + kname + "': fail statement is forbidden inside a GPU kernel")
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn gpu_infer_set_ty(tys, vid, new_ty, changed_in)
+  if vid == nil or vid < 0 or vid >= len(tys) or new_ty == gty_unknown()
+    return {tys: tys, changed: changed_in}
+  end
+  let prev = tys[vid]
+  if prev == new_ty
+    return {tys: tys, changed: changed_in}
+  end
+  if prev == gty_unknown()
+    return {tys: put(tys, vid, new_ty), changed: true}
+  end
+  if (prev == gty_buf_global() or prev == gty_buf_shared()) and (new_ty == gty_buf_global() or new_ty == gty_buf_shared())
+    if new_ty == gty_buf_shared() and prev != gty_buf_shared()
+      return {tys: put(tys, vid, gty_buf_shared()), changed: true}
+    end
+    return {tys: tys, changed: changed_in}
+  end
+  if prev == gty_i64() and new_ty == gty_f32()
+    return {tys: tys, changed: changed_in}
+  end
+  return {tys: tys, changed: changed_in}
+end
+
+private fn gpu_infer_set_alias(aliases, vid, src_alias, changed_in)
+  if vid == nil or src_alias == nil
+    return {aliases: aliases, changed: changed_in}
+  end
+  if aliases[vid] == nil
+    return {aliases: put(aliases, vid, src_alias), changed: true}
+  end
+  return {aliases: aliases, changed: changed_in}
+end
+
+private fn gpu_analyze_kernel(fn_ir, target_grid, kname)
+  let nvals = len(fn_ir.values)
+  let tys = []
+  let aliases = []
+  let const_i64 = []
+  let const_f32 = []
+  let const_bool = []
+  for _i in 0..<nvals
+    set tys = push(tys, gty_unknown())
+    set aliases = push(aliases, nil)
+    set const_i64 = push(const_i64, nil)
+    set const_f32 = push(const_f32, nil)
+    set const_bool = push(const_bool, nil)
+  end
+  for pi in 0..<len(fn_ir.parameters)
+    let pvid = fn_ir.parameters[pi]
+    set aliases = put(aliases, pvid, 'p' + to_s(pi))
+  end
+  let cints = gpu_collect_const_ints(fn_ir)
+  let shared_decls = []
+  let shared_by_vid = {}
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      let oid = op.op
+      if oid == JytIr.OP_CONSTANT() and op.result != nil
+        let rv = fn_ir.values[op.result]
+        if rv.representation == JytIr.REP_I64() or type(op.attributes.value) == 'integer'
+          set tys = put(tys, op.result, gty_i64())
+          set const_i64 = put(const_i64, op.result, op.attributes.value)
+        elsif rv.representation == JytIr.REP_F64() or rv.type == JytHirTypes.TY_FLOAT()
+          set tys = put(tys, op.result, gty_f32())
+          let bits = ''
+          if has?(op.attributes, 'physical') and has?(op.attributes.physical, 'literal') and has?(op.attributes.physical.literal, 'bits')
+            set bits = op.attributes.physical.literal.bits
+          elsif type(op.attributes.value) == 'string'
+            set bits = op.attributes.value
+          end
+          set const_f32 = put(const_f32, op.result, gpu_f64_bits_to_f32_parts(bits))
+        elsif rv.representation == JytIr.REP_BOOL() or type(op.attributes.value) == 'boolean'
+          set tys = put(tys, op.result, gty_bool())
+          set const_bool = put(const_bool, op.result, op.attributes.value == true)
+        else
+          set tys = put(tys, op.result, gty_void())
+        end
+      elsif oid == JytIr.OP_CALL() or oid == JytIr.OP_RUNTIME_CALL()
+        let intr = gpu_resolve_call_intrinsic(op, target_grid)
+        if intr.kind == 'shared_f32' and op.result != nil
+          let sidx = len(shared_decls)
+          let ssize = cints[op.operands[0]]
+          let sname = '_sh' + to_s(sidx)
+          set shared_decls = push(shared_decls, {id: sidx, name: sname, size: ssize, vid: op.result})
+          set shared_by_vid = put(shared_by_vid, to_s(op.result), sidx)
+          set tys = put(tys, op.result, gty_buf_shared())
+          set aliases = put(aliases, op.result, sname)
+        end
+      end
+    end
+  end
+
+  let changed = true
+  let iters = 0
+  while changed and iters < 24
+    set changed = false
+    set iters = iters + 1
+    for blk in fn_ir.blocks
+      for op in blk.operations
+        let oid = op.op
+        let res = op.result
+        if oid == JytIr.OP_INDEX() or oid == JytIr.OP_BORROW_INDEX()
+          let bvid = op.operands[0]
+          let ivid = op.operands[1]
+          let s1 = gpu_infer_set_ty(tys, bvid, gty_buf_global(), changed)
+          let s2 = gpu_infer_set_ty(s1.tys, ivid, gty_i64(), s1.changed)
+          let s3 = gpu_infer_set_ty(s2.tys, res, gty_f32(), s2.changed)
+          set tys = s3.tys
+          set changed = s3.changed
+        elsif oid == JytIr.OP_CONTAINER_PUT()
+          let bvid = op.operands[0]
+          let ivid = op.operands[1]
+          let vvid = op.operands[2]
+          let s1 = gpu_infer_set_ty(tys, bvid, gty_buf_global(), changed)
+          let s2 = gpu_infer_set_ty(s1.tys, ivid, gty_i64(), s1.changed)
+          let s3 = gpu_infer_set_ty(s2.tys, vvid, gty_f32(), s2.changed)
+          let bty = s3.tys[bvid]
+          let s4 = gpu_infer_set_ty(s3.tys, res, bty, s3.changed)
+          let a1 = gpu_infer_set_alias(aliases, res, aliases[bvid], s4.changed)
+          set tys = s4.tys
+          set aliases = a1.aliases
+          set changed = a1.changed
+        elsif oid == JytIr.OP_CALL() or oid == JytIr.OP_RUNTIME_CALL()
+          let intr = gpu_resolve_call_intrinsic(op, target_grid)
+          if intr.kind == 'global_id' or intr.kind == 'thread_id' or intr.kind == 'group_id' or intr.kind == 'group_dim' or intr.kind == 'grid_dim' or intr.kind == 'to_i'
+            let s1 = gpu_infer_set_ty(tys, res, gty_i64(), changed)
+            set tys = s1.tys
+            set changed = s1.changed
+          elsif intr.kind == 'exp' or intr.kind == 'sqrt' or intr.kind == 'max' or intr.kind == 'min' or intr.kind == 'fma' or intr.kind == 'to_f'
+            let s1 = gpu_infer_set_ty(tys, res, gty_f32(), changed)
+            set tys = s1.tys
+            set changed = s1.changed
+            if intr.kind != 'to_f'
+              for a in op.operands
+                let sa = gpu_infer_set_ty(tys, a, gty_f32(), changed)
+                set tys = sa.tys
+                set changed = sa.changed
+              end
+            end
+          elsif intr.kind == 'store'
+            let s1 = gpu_infer_set_ty(tys, op.operands[0], gty_buf_global(), changed)
+            let s2 = gpu_infer_set_ty(s1.tys, op.operands[1], gty_i64(), s1.changed)
+            let s3 = gpu_infer_set_ty(s2.tys, op.operands[2], gty_f32(), s2.changed)
+            let s4 = gpu_infer_set_ty(s3.tys, res, gty_void(), s3.changed)
+            set tys = s4.tys
+            set changed = s4.changed
+          elsif intr.kind == 'barrier'
+            let s1 = gpu_infer_set_ty(tys, res, gty_void(), changed)
+            set tys = s1.tys
+            set changed = s1.changed
+          end
+        elsif oid == JytIr.OP_BINARY()
+          let bop = op.attributes.operator
+          let lv = op.operands[0]
+          let rv = op.operands[1]
+          let lt = tys[lv]
+          let rt = tys[rv]
+          if bop >= JytHirTypes.OP_EQUAL() and bop <= JytHirTypes.OP_GREATER_EQUAL()
+            let s0 = gpu_infer_set_ty(tys, res, gty_bool(), changed)
+            set tys = s0.tys
+            set changed = s0.changed
+            if lt != gty_unknown() and rt == gty_unknown()
+              let s1 = gpu_infer_set_ty(tys, rv, lt, changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            elsif rt != gty_unknown() and lt == gty_unknown()
+              let s1 = gpu_infer_set_ty(tys, lv, rt, changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            end
+          elsif bop == JytHirTypes.OP_MODULO() or bop == JytHirTypes.OP_BIT_AND() or bop == JytHirTypes.OP_BIT_OR() or bop == JytHirTypes.OP_BIT_XOR() or bop == JytHirTypes.OP_SHIFT_LEFT() or bop == JytHirTypes.OP_SHIFT_RIGHT()
+            let s1 = gpu_infer_set_ty(tys, lv, gty_i64(), changed)
+            let s2 = gpu_infer_set_ty(s1.tys, rv, gty_i64(), s1.changed)
+            let s3 = gpu_infer_set_ty(s2.tys, res, gty_i64(), s2.changed)
+            set tys = s3.tys
+            set changed = s3.changed
+          else
+            if lt == gty_f32() or rt == gty_f32() or tys[res] == gty_f32()
+              let s1 = gpu_infer_set_ty(tys, res, gty_f32(), changed)
+              let s2 = gpu_infer_set_ty(s1.tys, lv, gty_f32(), s1.changed)
+              let s3 = gpu_infer_set_ty(s2.tys, rv, gty_f32(), s2.changed)
+              set tys = s3.tys
+              set changed = s3.changed
+            elsif lt == gty_i64() or rt == gty_i64() or tys[res] == gty_i64()
+              let s1 = gpu_infer_set_ty(tys, res, gty_i64(), changed)
+              let s2 = gpu_infer_set_ty(s1.tys, lv, gty_i64(), s1.changed)
+              let s3 = gpu_infer_set_ty(s2.tys, rv, gty_i64(), s2.changed)
+              set tys = s3.tys
+              set changed = s3.changed
+            end
+          end
+        elsif oid == JytIr.OP_UNARY()
+          let uop = op.attributes.operator
+          let ov = op.operands[0]
+          if uop == JytHirTypes.OP_LOGICAL_NOT()
+            let s1 = gpu_infer_set_ty(tys, res, gty_bool(), changed)
+            let s2 = gpu_infer_set_ty(s1.tys, ov, gty_bool(), s1.changed)
+            set tys = s2.tys
+            set changed = s2.changed
+          else
+            let ot = tys[ov]
+            let rty = tys[res]
+            if ot != gty_unknown()
+              let s1 = gpu_infer_set_ty(tys, res, ot, changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            elsif rty != gty_unknown()
+              let s1 = gpu_infer_set_ty(tys, ov, rty, changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            end
+          end
+        elsif oid == JytIr.OP_TRUTHY()
+          let s1 = gpu_infer_set_ty(tys, res, gty_bool(), changed)
+          set tys = s1.tys
+          set changed = s1.changed
+        elsif oid == JytIr.OP_VALUE_TO_I64()
+          let s1 = gpu_infer_set_ty(tys, res, gty_i64(), changed)
+          set tys = s1.tys
+          set changed = s1.changed
+        elsif oid == JytIr.OP_CONVERT() or oid == JytIr.OP_TO_OWNED() or oid == JytIr.OP_MOVE()
+          if len(op.operands) >= 1 and res != nil
+            let src = op.operands[0]
+            let dst_rep = fn_ir.values[res].representation
+            if oid == JytIr.OP_CONVERT() and dst_rep == JytIr.REP_F64()
+              let s1 = gpu_infer_set_ty(tys, res, gty_f32(), changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            elsif oid == JytIr.OP_CONVERT() and dst_rep == JytIr.REP_I64()
+              let s1 = gpu_infer_set_ty(tys, res, gty_i64(), changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            elsif oid == JytIr.OP_CONVERT() and dst_rep == JytIr.REP_BOOL()
+              let s1 = gpu_infer_set_ty(tys, res, gty_bool(), changed)
+              set tys = s1.tys
+              set changed = s1.changed
+            else
+              let st = tys[src]
+              let dt = tys[res]
+              if st != gty_unknown()
+                let s1 = gpu_infer_set_ty(tys, res, st, changed)
+                set tys = s1.tys
+                set changed = s1.changed
+              elsif dt != gty_unknown()
+                let s1 = gpu_infer_set_ty(tys, src, dt, changed)
+                set tys = s1.tys
+                set changed = s1.changed
+              end
+              let a1 = gpu_infer_set_alias(aliases, res, aliases[src], changed)
+              set aliases = a1.aliases
+              set changed = a1.changed
+            end
+          end
+        end
+      end
+      for edge in blk.terminator.edges
+        let tblk = fn_ir.blocks[edge.target]
+        for k in 0..<len(edge.arguments)
+          let av = edge.arguments[k]
+          let pv = tblk.parameters[k]
+          let at = tys[av]
+          let pt = tys[pv]
+          if at != gty_unknown()
+            let s1 = gpu_infer_set_ty(tys, pv, at, changed)
+            set tys = s1.tys
+            set changed = s1.changed
+          elsif pt != gty_unknown()
+            let s1 = gpu_infer_set_ty(tys, av, pt, changed)
+            set tys = s1.tys
+            set changed = s1.changed
+          end
+          if aliases[av] != nil
+            let a1 = gpu_infer_set_alias(aliases, pv, aliases[av], changed)
+            set aliases = a1.aliases
+            set changed = a1.changed
+          elsif aliases[pv] != nil
+            let a1 = gpu_infer_set_alias(aliases, av, aliases[pv], changed)
+            set aliases = a1.aliases
+            set changed = a1.changed
+          end
+        end
+      end
+    end
+  end
+
+  for i in 0..<nvals
+    if tys[i] == gty_unknown()
+      let rep = fn_ir.values[i].representation
+      if rep == JytIr.REP_F64()
+        set tys = put(tys, i, gty_f32())
+      elsif rep == JytIr.REP_BOOL()
+        set tys = put(tys, i, gty_bool())
+      elsif rep == JytIr.REP_NIL()
+        set tys = put(tys, i, gty_void())
+      else
+        set tys = put(tys, i, gty_i64())
+      end
+    end
+  end
+
+  let sig_chars = []
+  let param_types = []
+  for pi in 0..<len(fn_ir.parameters)
+    let pt = tys[fn_ir.parameters[pi]]
+    set param_types = push(param_types, pt)
+    if pt == gty_buf_global()
+      set sig_chars = push(sig_chars, 'B')
+    elsif pt == gty_f32()
+      set sig_chars = push(sig_chars, 'F')
+    else
+      set sig_chars = push(sig_chars, 'I')
+    end
+  end
+
+  let entry_name = 'hey_gpu_' + gpu_sanitize_ident(kname)
+  return {
+    name: kname,
+    entry_name: entry_name,
+    sig: join(sig_chars, ''),
+    param_types: param_types,
+    tys: tys,
+    aliases: aliases,
+    cints: cints,
+    const_i64: const_i64,
+    const_f32: const_f32,
+    const_bool: const_bool,
+    shared_decls: shared_decls,
+    shared_by_vid: shared_by_vid,
+    fn_ir: fn_ir,
+    target_grid: target_grid
+  }
+end
+
+private fn gpu_compute_reach_and_preds(fn_ir)
+  let nb = len(fn_ir.blocks)
+  let reach = []
+  let preds = []
+  let loop_headers = []
+  for _i in 0..<nb
+    set reach = push(reach, false)
+    set preds = push(preds, [])
+    set loop_headers = push(loop_headers, false)
+  end
+  set reach = put(reach, 0, true)
+  let queue = [0]
+  let qi = 0
+  while qi < len(queue)
+    let bid = queue[qi]
+    set qi = qi + 1
+    let blk = fn_ir.blocks[bid]
+    for ei in 0..<len(blk.terminator.edges)
+      let tgt = blk.terminator.edges[ei].target
+      if !reach[tgt]
+        set reach = put(reach, tgt, true)
+        set queue = push(queue, tgt)
+      end
+    end
+  end
+  for bid in 0..<nb
+    if reach[bid]
+      let blk = fn_ir.blocks[bid]
+      for ei in 0..<len(blk.terminator.edges)
+        let tgt = blk.terminator.edges[ei].target
+        let prev = preds[tgt]
+        set preds = put(put(preds, tgt, []), tgt, push(prev, {block: bid, edge: ei}))
+      end
+    end
+  end
+  # Exact iterative dominators over reachable blocks (immune to critical-edge trampoline numbering).
+  let dom = []
+  for bid in 0..<nb
+    let row = []
+    for j in 0..<nb
+      if bid == 0
+        set row = push(row, j == 0)
+      else
+        set row = push(row, reach[bid])
+      end
+    end
+    set dom = push(dom, row)
+  end
+  let changed = true
+  let it = 0
+  while changed and it < nb + 4
+    set changed = false
+    set it = it + 1
+    for bid in 1..<nb
+      if reach[bid] and len(preds[bid]) > 0
+        let new_row = []
+        for j in 0..<nb
+          let keep = j == bid
+          if !keep
+            set keep = true
+            for pr in preds[bid]
+              if !dom[pr.block][j]
+                set keep = false
+              end
+            end
+          end
+          set new_row = push(new_row, keep)
+          if keep != dom[bid][j]
+            set changed = true
+          end
+        end
+        set dom = put(dom, bid, new_row)
+      end
+    end
+  end
+  for bid in 0..<nb
+    if reach[bid]
+      for edge in fn_ir.blocks[bid].terminator.edges
+        if dom[bid][edge.target]
+          set loop_headers = put(loop_headers, edge.target, true)
+        end
+      end
+    end
+  end
+  return {reach: reach, preds: preds, dom: dom, loop_headers: loop_headers}
+end
+
+private fn gpu_msl_var(plan, vid)
+  let t = plan.tys[vid]
+  if t == gty_buf_global() or t == gty_buf_shared()
+    if plan.aliases[vid] != nil
+      return plan.aliases[vid]
+    end
+  end
+  return 'v' + to_s(vid)
+end
+
+private fn gpu_msl_as_f32(plan, vid)
+  let expr = gpu_msl_var(plan, vid)
+  if plan.tys[vid] == gty_i64()
+    return '(float)(' + expr + ')'
+  elsif plan.tys[vid] == gty_bool()
+    return '(' + expr + ' ? 1.0f : 0.0f)'
+  end
+  return expr
+end
+
+private fn gpu_msl_as_i64(plan, vid)
+  let expr = gpu_msl_var(plan, vid)
+  if plan.tys[vid] == gty_f32()
+    return '(long)(' + expr + ')'
+  elsif plan.tys[vid] == gty_bool()
+    return '(' + expr + ' ? 1L : 0L)'
+  end
+  return expr
+end
+
+private fn gpu_msl_as_bool(plan, vid)
+  let expr = gpu_msl_var(plan, vid)
+  if plan.tys[vid] == gty_i64()
+    return '(' + expr + ' != 0L)'
+  elsif plan.tys[vid] == gty_f32()
+    return '(' + expr + ' != 0.0f)'
+  end
+  return expr
+end
+
+private fn gpu_msl_axis_comp(axis)
+  if axis == 0
+    return 'x'
+  elsif axis == 1
+    return 'y'
+  end
+  return 'z'
+end
+
+private fn gpu_msl_emit_op(plan, op, indent, lines_in)
+  let oid = op.op
+  let res = op.result
+  if oid == JytIr.OP_RETAIN() or oid == JytIr.OP_DROP() or oid == JytIr.OP_END_BORROW() or oid == JytIr.OP_OBSERVE() or oid == JytIr.OP_REGION_ENTER() or oid == JytIr.OP_REGION_EXIT() or oid == JytIr.OP_REGION_RESET_MARK()
+    return lines_in
+  end
+  if oid == JytIr.OP_CONSTANT() and res != nil
+    let rty = plan.tys[res]
+    if rty == gty_i64()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + to_s(plan.const_i64[res]) + 'L;')
+    elsif rty == gty_f32()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = as_type<float>(0x' + plan.const_f32[res].hex8 + 'u);')
+    elsif rty == gty_bool()
+      let btxt = 'false'
+      if plan.const_bool[res]
+        set btxt = 'true'
+      end
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + btxt + ';')
+    end
+    return lines_in
+  elsif oid == JytIr.OP_INDEX() or oid == JytIr.OP_BORROW_INDEX()
+    let bname = gpu_msl_var(plan, op.operands[0])
+    let iexpr = gpu_msl_as_i64(plan, op.operands[1])
+    return push(lines_in, indent + 'v' + to_s(res) + ' = ' + bname + '[' + iexpr + '];')
+  elsif oid == JytIr.OP_CONTAINER_PUT()
+    let bname = gpu_msl_var(plan, op.operands[0])
+    let iexpr = gpu_msl_as_i64(plan, op.operands[1])
+    let vexpr = gpu_msl_as_f32(plan, op.operands[2])
+    return push(lines_in, indent + bname + '[' + iexpr + '] = ' + vexpr + ';')
+  elsif oid == JytIr.OP_CALL() or oid == JytIr.OP_RUNTIME_CALL()
+    let intr = gpu_resolve_call_intrinsic(op, plan.target_grid)
+    if intr.kind == 'global_id'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (long)_hey_gid.' + gpu_msl_axis_comp(plan.cints[op.operands[0]]) + ';')
+    elsif intr.kind == 'thread_id'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (long)_hey_tid.' + gpu_msl_axis_comp(plan.cints[op.operands[0]]) + ';')
+    elsif intr.kind == 'group_id'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (long)_hey_bid.' + gpu_msl_axis_comp(plan.cints[op.operands[0]]) + ';')
+    elsif intr.kind == 'group_dim'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (long)_hey_bdim.' + gpu_msl_axis_comp(plan.cints[op.operands[0]]) + ';')
+    elsif intr.kind == 'grid_dim'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (long)_hey_gdim.' + gpu_msl_axis_comp(plan.cints[op.operands[0]]) + ';')
+    elsif intr.kind == 'barrier'
+      return push(lines_in, indent + 'threadgroup_barrier(mem_flags::mem_threadgroup);')
+    elsif intr.kind == 'shared_f32'
+      return lines_in
+    elsif intr.kind == 'store'
+      let bname = gpu_msl_var(plan, op.operands[0])
+      let iexpr = gpu_msl_as_i64(plan, op.operands[1])
+      let vexpr = gpu_msl_as_f32(plan, op.operands[2])
+      return push(lines_in, indent + bname + '[' + iexpr + '] = ' + vexpr + ';')
+    elsif intr.kind == 'exp'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = exp(' + gpu_msl_as_f32(plan, op.operands[0]) + ');')
+    elsif intr.kind == 'sqrt'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = sqrt(' + gpu_msl_as_f32(plan, op.operands[0]) + ');')
+    elsif intr.kind == 'max'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = fmax(' + gpu_msl_as_f32(plan, op.operands[0]) + ', ' + gpu_msl_as_f32(plan, op.operands[1]) + ');')
+    elsif intr.kind == 'min'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = fmin(' + gpu_msl_as_f32(plan, op.operands[0]) + ', ' + gpu_msl_as_f32(plan, op.operands[1]) + ');')
+    elsif intr.kind == 'fma'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = fma(' + gpu_msl_as_f32(plan, op.operands[0]) + ', ' + gpu_msl_as_f32(plan, op.operands[1]) + ', ' + gpu_msl_as_f32(plan, op.operands[2]) + ');')
+    elsif intr.kind == 'to_f'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_f32(plan, op.operands[0]) + ';')
+    elsif intr.kind == 'to_i'
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_i64(plan, op.operands[0]) + ';')
+    end
+    return lines_in
+  elsif oid == JytIr.OP_UNARY() and res != nil
+    let uop = op.attributes.operator
+    if uop == JytHirTypes.OP_LOGICAL_NOT()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = !(' + gpu_msl_as_bool(plan, op.operands[0]) + ');')
+    elsif plan.tys[res] == gty_f32()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = -(' + gpu_msl_as_f32(plan, op.operands[0]) + ');')
+    else
+      return push(lines_in, indent + 'v' + to_s(res) + ' = -(' + gpu_msl_as_i64(plan, op.operands[0]) + ');')
+    end
+  elsif oid == JytIr.OP_TRUTHY() and res != nil
+    return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_bool(plan, op.operands[0]) + ';')
+  elsif oid == JytIr.OP_VALUE_TO_I64() and res != nil
+    return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_i64(plan, op.operands[0]) + ';')
+  elsif (oid == JytIr.OP_CONVERT() or oid == JytIr.OP_TO_OWNED() or oid == JytIr.OP_MOVE()) and res != nil and len(op.operands) >= 1
+    let rty = plan.tys[res]
+    if rty == gty_buf_global() or rty == gty_buf_shared() or rty == gty_void()
+      return lines_in
+    elsif rty == gty_f32()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_f32(plan, op.operands[0]) + ';')
+    elsif rty == gty_i64()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_i64(plan, op.operands[0]) + ';')
+    elsif rty == gty_bool()
+      return push(lines_in, indent + 'v' + to_s(res) + ' = ' + gpu_msl_as_bool(plan, op.operands[0]) + ';')
+    end
+    return lines_in
+  elsif oid == JytIr.OP_BINARY() and res != nil
+    let bop = op.attributes.operator
+    let lv = op.operands[0]
+    let rv = op.operands[1]
+    let rty = plan.tys[res]
+    if bop >= JytHirTypes.OP_EQUAL() and bop <= JytHirTypes.OP_GREATER_EQUAL()
+      let cmp_ops = ['==', '!=', '<', '<=', '>', '>=']
+      let sym = cmp_ops[bop - JytHirTypes.OP_EQUAL()]
+      let use_f = plan.tys[lv] == gty_f32() or plan.tys[rv] == gty_f32()
+      if use_f
+        return push(lines_in, indent + 'v' + to_s(res) + ' = (' + gpu_msl_as_f32(plan, lv) + ' ' + sym + ' ' + gpu_msl_as_f32(plan, rv) + ');')
+      end
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (' + gpu_msl_as_i64(plan, lv) + ' ' + sym + ' ' + gpu_msl_as_i64(plan, rv) + ');')
+    elsif rty == gty_f32()
+      let fop = '+'
+      if bop == JytHirTypes.OP_SUBTRACT()
+        set fop = '-'
+      elsif bop == JytHirTypes.OP_MULTIPLY()
+        set fop = '*'
+      elsif bop == JytHirTypes.OP_DIVIDE()
+        set fop = '/'
+      end
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (' + gpu_msl_as_f32(plan, lv) + ' ' + fop + ' ' + gpu_msl_as_f32(plan, rv) + ');')
+    else
+      let iop = '+'
+      if bop == JytHirTypes.OP_SUBTRACT()
+        set iop = '-'
+      elsif bop == JytHirTypes.OP_MULTIPLY()
+        set iop = '*'
+      elsif bop == JytHirTypes.OP_DIVIDE()
+        set iop = '/'
+      elsif bop == JytHirTypes.OP_MODULO()
+        set iop = '%'
+      elsif bop == JytHirTypes.OP_BIT_AND()
+        set iop = '&'
+      elsif bop == JytHirTypes.OP_BIT_OR()
+        set iop = '|'
+      elsif bop == JytHirTypes.OP_BIT_XOR()
+        set iop = '^'
+      elsif bop == JytHirTypes.OP_SHIFT_LEFT()
+        set iop = '<<'
+      elsif bop == JytHirTypes.OP_SHIFT_RIGHT()
+        set iop = '>>'
+      end
+      return push(lines_in, indent + 'v' + to_s(res) + ' = (' + gpu_msl_as_i64(plan, lv) + ' ' + iop + ' ' + gpu_msl_as_i64(plan, rv) + ');')
+    end
+  end
+  return lines_in
+end
+
+private fn gpu_msl_emit_edge_copies(plan, edge, indent, lines_in)
+  let tblk = plan.fn_ir.blocks[edge.target]
+  let n = len(edge.arguments)
+  if n == 0
+    return lines_in
+  end
+  let out = lines_in
+  let copies = []
+  for k in 0..<n
+    let pvid = tblk.parameters[k]
+    let avid = edge.arguments[k]
+    let pty = plan.tys[pvid]
+    if pty == gty_i64() or pty == gty_f32() or pty == gty_bool()
+      set copies = push(copies, {pvid: pvid, avid: avid, pty: pty})
+    end
+  end
+  if len(copies) == 0
+    return out
+  end
+  if len(copies) == 1
+    let c = copies[0]
+    let rhs = gpu_msl_as_i64(plan, c.avid)
+    if c.pty == gty_f32()
+      set rhs = gpu_msl_as_f32(plan, c.avid)
+    elsif c.pty == gty_bool()
+      set rhs = gpu_msl_as_bool(plan, c.avid)
+    end
+    return push(out, indent + 'v' + to_s(c.pvid) + ' = ' + rhs + ';')
+  end
+  set out = push(out, indent + '{')
+  for k in 0..<len(copies)
+    let c = copies[k]
+    let cty = 'long'
+    let rhs = gpu_msl_as_i64(plan, c.avid)
+    if c.pty == gty_f32()
+      set cty = 'float'
+      set rhs = gpu_msl_as_f32(plan, c.avid)
+    elsif c.pty == gty_bool()
+      set cty = 'bool'
+      set rhs = gpu_msl_as_bool(plan, c.avid)
+    end
+    set out = push(out, indent + '  ' + cty + ' _phi_' + to_s(k) + ' = ' + rhs + ';')
+  end
+  for k in 0..<len(copies)
+    set out = push(out, indent + '  v' + to_s(copies[k].pvid) + ' = _phi_' + to_s(k) + ';')
+  end
+  return push(out, indent + '}')
+end
+
+private fn gpu_msl_reachable_no_back(fn_ir, cfg, start_bb, stop_bb, loop_hdr)
+  let nb = len(fn_ir.blocks)
+  let vis = []
+  for _i in 0..<nb
+    set vis = push(vis, false)
+  end
+  let order = []
+  let queue = [start_bb]
+  let qi = 0
+  while qi < len(queue)
+    let cur = queue[qi]
+    set qi = qi + 1
+    if cur >= 0 and cur < nb and cur != stop_bb and !vis[cur]
+      set vis = put(vis, cur, true)
+      set order = push(order, cur)
+      for edge in fn_ir.blocks[cur].terminator.edges
+        let nxt = edge.target
+        let is_back = cfg.dom[cur][nxt]
+        if nxt != loop_hdr and !is_back
+          set queue = push(queue, nxt)
+        end
+      end
+    end
+  end
+  return {vis: vis, order: order}
+end
+
+private fn gpu_msl_find_merge(fn_ir, cfg, b_true, b_false, stop_bb, loop_hdr)
+  if b_true == stop_bb
+    return stop_bb
+  end
+  if b_false == stop_bb
+    return stop_bb
+  end
+  if b_true == b_false
+    return b_true
+  end
+  let r_t = gpu_msl_reachable_no_back(fn_ir, cfg, b_true, stop_bb, loop_hdr)
+  let r_f = gpu_msl_reachable_no_back(fn_ir, cfg, b_false, stop_bb, loop_hdr)
+  for cand in r_t.order
+    if r_f.vis[cand]
+      return cand
+    end
+  end
+  return stop_bb
+end
+
+private fn gpu_msl_find_loop_exit(fn_ir, cfg, hdr_bb)
+  let blk = fn_ir.blocks[hdr_bb]
+  let term = blk.terminator
+  if term.op == JytIr.TERM_CONDITIONAL_BRANCH() and len(term.edges) == 2
+    let e0 = term.edges[0].target
+    let e1 = term.edges[1].target
+    let r0 = gpu_msl_reachable_no_back(fn_ir, cfg, e0, -1, hdr_bb)
+    let r1 = gpu_msl_reachable_no_back(fn_ir, cfg, e1, -1, hdr_bb)
+    let b0_loops = false
+    let b1_loops = false
+    for b in r0.order
+      for ed in fn_ir.blocks[b].terminator.edges
+        if ed.target == hdr_bb
+          set b0_loops = true
+        end
+      end
+    end
+    for b in r1.order
+      for ed in fn_ir.blocks[b].terminator.edges
+        if ed.target == hdr_bb
+          set b1_loops = true
+        end
+      end
+    end
+    if b0_loops and !b1_loops
+      return e1
+    elsif b1_loops and !b0_loops
+      return e0
+    end
+    return e1
+  end
+  return -1
+end
+
+private fn gpu_msl_emit_region(plan, cfg, start_bb, stop_bb, loop_hdr, loop_exit, indent, lines_in, depth)
+  if depth > 64
+    return lines_in
+  end
+  let out = lines_in
+  let cur = start_bb
+  let max_steps = len(plan.fn_ir.blocks) * 4 + 8
+  let steps = 0
+  while cur >= 0 and cur != stop_bb and steps < max_steps
+    set steps = steps + 1
+    if cur == loop_hdr and loop_hdr >= 0
+      return push(out, indent + 'continue;')
+    end
+    if cur == loop_exit and loop_exit >= 0
+      return push(out, indent + 'break;')
+    end
+    let blk = plan.fn_ir.blocks[cur]
+    if cfg.loop_headers[cur] and cur != loop_hdr
+      let l_exit = gpu_msl_find_loop_exit(plan.fn_ir, cfg, cur)
+      set out = push(out, indent + 'while (true) {')
+      let inner_ind = indent + '  '
+      for op in blk.operations
+        set out = gpu_msl_emit_op(plan, op, inner_ind, out)
+      end
+      let term = blk.terminator
+      if term.op == JytIr.TERM_CONDITIONAL_BRANCH() and len(term.edges) == 2
+        let e_t = term.edges[0]
+        let e_f = term.edges[1]
+        let cond = gpu_msl_as_bool(plan, term.operands[0])
+        if e_f.target == l_exit
+          set out = push(out, inner_ind + 'if (!(' + cond + ')) {')
+          set out = gpu_msl_emit_edge_copies(plan, e_f, inner_ind + '  ', out)
+          set out = push(out, inner_ind + '  break;')
+          set out = push(out, inner_ind + '}')
+          set out = gpu_msl_emit_edge_copies(plan, e_t, inner_ind, out)
+          set out = gpu_msl_emit_region(plan, cfg, e_t.target, l_exit, cur, l_exit, inner_ind, out, depth + 1)
+        elsif e_t.target == l_exit
+          set out = push(out, inner_ind + 'if (' + cond + ') {')
+          set out = gpu_msl_emit_edge_copies(plan, e_t, inner_ind + '  ', out)
+          set out = push(out, inner_ind + '  break;')
+          set out = push(out, inner_ind + '}')
+          set out = gpu_msl_emit_edge_copies(plan, e_f, inner_ind, out)
+          set out = gpu_msl_emit_region(plan, cfg, e_f.target, l_exit, cur, l_exit, inner_ind, out, depth + 1)
+        else
+          set out = push(out, inner_ind + 'if (' + cond + ') {')
+          set out = gpu_msl_emit_edge_copies(plan, e_t, inner_ind + '  ', out)
+          set out = gpu_msl_emit_region(plan, cfg, e_t.target, l_exit, cur, l_exit, inner_ind + '  ', out, depth + 1)
+          set out = push(out, inner_ind + '} else {')
+          set out = gpu_msl_emit_edge_copies(plan, e_f, inner_ind + '  ', out)
+          set out = gpu_msl_emit_region(plan, cfg, e_f.target, l_exit, cur, l_exit, inner_ind + '  ', out, depth + 1)
+          set out = push(out, inner_ind + '}')
+        end
+      elsif term.op == JytIr.TERM_BRANCH() and len(term.edges) == 1
+        set out = gpu_msl_emit_edge_copies(plan, term.edges[0], inner_ind, out)
+        set out = gpu_msl_emit_region(plan, cfg, term.edges[0].target, l_exit, cur, l_exit, inner_ind, out, depth + 1)
+      elsif term.op == JytIr.TERM_RETURN()
+        set out = push(out, inner_ind + 'return;')
+      end
+      set out = push(out, indent + '}')
+      set cur = l_exit
+    else
+      for op in blk.operations
+        set out = gpu_msl_emit_op(plan, op, indent, out)
+      end
+      let term = blk.terminator
+      if term.op == JytIr.TERM_RETURN()
+        return push(out, indent + 'return;')
+      elsif term.op == JytIr.TERM_BRANCH() and len(term.edges) == 1
+        let e0 = term.edges[0]
+        set out = gpu_msl_emit_edge_copies(plan, e0, indent, out)
+        if e0.target == loop_hdr and loop_hdr >= 0
+          return push(out, indent + 'continue;')
+        elsif e0.target == loop_exit and loop_exit >= 0
+          return push(out, indent + 'break;')
+        end
+        set cur = e0.target
+      elsif term.op == JytIr.TERM_CONDITIONAL_BRANCH() and len(term.edges) == 2
+        let e_t = term.edges[0]
+        let e_f = term.edges[1]
+        let cond = gpu_msl_as_bool(plan, term.operands[0])
+        let merge_bb = gpu_msl_find_merge(plan.fn_ir, cfg, e_t.target, e_f.target, stop_bb, loop_hdr)
+        set out = push(out, indent + 'if (' + cond + ') {')
+        set out = gpu_msl_emit_edge_copies(plan, e_t, indent + '  ', out)
+        if e_t.target != merge_bb
+          set out = gpu_msl_emit_region(plan, cfg, e_t.target, merge_bb, loop_hdr, loop_exit, indent + '  ', out, depth + 1)
+        end
+        let has_else = e_f.target != merge_bb or len(e_f.arguments) > 0
+        if has_else
+          set out = push(out, indent + '} else {')
+          set out = gpu_msl_emit_edge_copies(plan, e_f, indent + '  ', out)
+          if e_f.target != merge_bb
+            set out = gpu_msl_emit_region(plan, cfg, e_f.target, merge_bb, loop_hdr, loop_exit, indent + '  ', out, depth + 1)
+          end
+        end
+        set out = push(out, indent + '}')
+        set cur = merge_bb
+      else
+        return out
+      end
+    end
+  end
+  return out
+end
+
+private fn gpu_emit_msl(plan)
+  let cfg = gpu_compute_reach_and_preds(plan.fn_ir)
+  let lines = [
+    '#include <metal_stdlib>',
+    'using namespace metal;',
+    'kernel void ' + plan.entry_name + '('
+  ]
+  for pi in 0..<len(plan.param_types)
+    let pt = plan.param_types[pi]
+    let pdecl = '  constant long& p' + to_s(pi) + ' [[buffer(' + to_s(pi) + ')]],'
+    if pt == gty_buf_global()
+      set pdecl = '  device float* p' + to_s(pi) + ' [[buffer(' + to_s(pi) + ')]],'
+    elsif pt == gty_f32()
+      set pdecl = '  constant float& p' + to_s(pi) + ' [[buffer(' + to_s(pi) + ')]],'
+    end
+    set lines = push(lines, pdecl)
+  end
+  set lines = push(lines, '  uint3 _hey_gid [[thread_position_in_grid]],')
+  set lines = push(lines, '  uint3 _hey_tid [[thread_position_in_threadgroup]],')
+  set lines = push(lines, '  uint3 _hey_bid [[threadgroup_position_in_grid]],')
+  set lines = push(lines, '  uint3 _hey_bdim [[threads_per_threadgroup]],')
+  set lines = push(lines, '  uint3 _hey_gdim [[threadgroups_per_grid]]')
+  set lines = push(lines, ') {')
+  for sd in plan.shared_decls
+    set lines = push(lines, '  threadgroup float ' + sd.name + '[' + to_s(sd.size) + '];')
+  end
+  for vid in 0..<len(plan.tys)
+    let t = plan.tys[vid]
+    if t == gty_i64()
+      set lines = push(lines, '  long v' + to_s(vid) + ' = 0L;')
+    elsif t == gty_f32()
+      set lines = push(lines, '  float v' + to_s(vid) + ' = 0.0f;')
+    elsif t == gty_bool()
+      set lines = push(lines, '  bool v' + to_s(vid) + ' = false;')
+    end
+  end
+  for pi in 0..<len(plan.fn_ir.parameters)
+    let pvid = plan.fn_ir.parameters[pi]
+    let pt = plan.param_types[pi]
+    if pt == gty_i64() or pt == gty_f32()
+      set lines = push(lines, '  v' + to_s(pvid) + ' = p' + to_s(pi) + ';')
+    end
+  end
+  set lines = gpu_msl_emit_region(plan, cfg, 0, -1, -1, -1, '  ', lines, 0)
+  set lines = push(lines, '}')
+  return join(lines, "\n") + "\n"
+end
+
+private fn gpu_llvm_ty(t)
+  if t == gty_f32()
+    return 'float'
+  elsif t == gty_bool()
+    return 'i1'
+  elsif t == gty_buf_global()
+    return 'ptr addrspace(1)'
+  elsif t == gty_buf_shared()
+    return 'ptr addrspace(3)'
+  end
+  return 'i64'
+end
+
+private fn gpu_llvm_declare(decls_in, name, sig)
+  if has?(decls_in, name)
+    return decls_in
+  end
+  return put(decls_in, name, sig)
+end
+
+private fn gpu_llvm_val_ref(plan, vid, param_map)
+  let t = plan.tys[vid]
+  if t == gty_buf_global()
+    let al = plan.aliases[vid]
+    if al != nil
+      return '%' + al
+    end
+  elsif t == gty_buf_shared()
+    let al = plan.aliases[vid]
+    if al != nil
+      return '@hey_sh_' + plan.entry_name + '_' + al
+    end
+  end
+  if has?(param_map, to_s(vid))
+    return '%' + param_map[to_s(vid)]
+  end
+  return '%v' + to_s(vid)
+end
+
+private fn gpu_llvm_coerce(plan, vid, want_ty, tag, param_map, lines_in)
+  let cur_ty = plan.tys[vid]
+  let ref = gpu_llvm_val_ref(plan, vid, param_map)
+  if cur_ty == want_ty
+    return {ref: ref, lines: lines_in}
+  end
+  let tmp = '%c_' + tag
+  if want_ty == gty_f32()
+    if cur_ty == gty_i64()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = sitofp i64 ' + ref + ' to float')}
+    elsif cur_ty == gty_bool()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = uitofp i1 ' + ref + ' to float')}
+    end
+  elsif want_ty == gty_i64()
+    if cur_ty == gty_f32()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = fptosi float ' + ref + ' to i64')}
+    elsif cur_ty == gty_bool()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = zext i1 ' + ref + ' to i64')}
+    end
+  elsif want_ty == gty_bool()
+    if cur_ty == gty_i64()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = icmp ne i64 ' + ref + ', 0')}
+    elsif cur_ty == gty_f32()
+      return {ref: tmp, lines: push(lines_in, '  ' + tmp + ' = fcmp one float ' + ref + ', 0.0')}
+    end
+  end
+  return {ref: ref, lines: lines_in}
+end
+
+private fn gpu_llvm_emit_thread_id(target, kind, axis, res_var, tag, decls_in, lines_in)
+  let ax_ch = gpu_msl_axis_comp(axis)
+  if target == 'nvptx64'
+    if kind == 'thread_id'
+      let sym = 'llvm.nvvm.read.ptx.sreg.tid.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    elsif kind == 'group_id'
+      let sym = 'llvm.nvvm.read.ptx.sreg.ctaid.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    elsif kind == 'group_dim'
+      let sym = 'llvm.nvvm.read.ptx.sreg.ntid.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    elsif kind == 'grid_dim'
+      let sym = 'llvm.nvvm.read.ptx.sreg.nctaid.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    else
+      let st = 'llvm.nvvm.read.ptx.sreg.tid.' + ax_ch
+      let sb = 'llvm.nvvm.read.ptx.sreg.ctaid.' + ax_ch
+      let sn = 'llvm.nvvm.read.ptx.sreg.ntid.' + ax_ch
+      let d = gpu_llvm_declare(gpu_llvm_declare(gpu_llvm_declare(decls_in, st, 'declare i32 @' + st + '()'), sb, 'declare i32 @' + sb + '()'), sn, 'declare i32 @' + sn + '()')
+      let l = push(lines_in, '  %tid_' + tag + ' = call i32 @' + st + '()')
+      set l = push(l, '  %bid_' + tag + ' = call i32 @' + sb + '()')
+      set l = push(l, '  %bdm_' + tag + ' = call i32 @' + sn + '()')
+      set l = push(l, '  %mul_' + tag + ' = mul i32 %bid_' + tag + ', %bdm_' + tag)
+      set l = push(l, '  %gid_' + tag + ' = add i32 %mul_' + tag + ', %tid_' + tag)
+      return {decls: d, lines: push(l, '  ' + res_var + ' = zext i32 %gid_' + tag + ' to i64')}
+    end
+  elsif target == 'amdgcn'
+    if kind == 'thread_id'
+      let sym = 'llvm.amdgcn.workitem.id.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    elsif kind == 'group_id'
+      let sym = 'llvm.amdgcn.workgroup.id.' + ax_ch
+      let d = gpu_llvm_declare(decls_in, sym, 'declare i32 @' + sym + '()')
+      let l1 = push(lines_in, '  %t32_' + tag + ' = call i32 @' + sym + '()')
+      return {decls: d, lines: push(l1, '  ' + res_var + ' = zext i32 %t32_' + tag + ' to i64')}
+    elsif kind == 'group_dim'
+      let d = gpu_llvm_declare(decls_in, 'llvm.amdgcn.dispatch.ptr', 'declare ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      let off = 4 + axis * 2
+      let l = push(lines_in, '  %dp_' + tag + ' = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      set l = push(l, '  %wp_' + tag + ' = getelementptr inbounds i8, ptr addrspace(4) %dp_' + tag + ', i64 ' + to_s(off))
+      set l = push(l, '  %w16_' + tag + ' = load i16, ptr addrspace(4) %wp_' + tag + ', align 2')
+      return {decls: d, lines: push(l, '  ' + res_var + ' = zext i16 %w16_' + tag + ' to i64')}
+    elsif kind == 'grid_dim'
+      let d = gpu_llvm_declare(decls_in, 'llvm.amdgcn.dispatch.ptr', 'declare ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      let woff = 4 + axis * 2
+      let goff = 12 + axis * 4
+      let l = push(lines_in, '  %dp_' + tag + ' = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      set l = push(l, '  %wp_' + tag + ' = getelementptr inbounds i8, ptr addrspace(4) %dp_' + tag + ', i64 ' + to_s(woff))
+      set l = push(l, '  %w16_' + tag + ' = load i16, ptr addrspace(4) %wp_' + tag + ', align 2')
+      set l = push(l, '  %w32_' + tag + ' = zext i16 %w16_' + tag + ' to i32')
+      set l = push(l, '  %gp_' + tag + ' = getelementptr inbounds i8, ptr addrspace(4) %dp_' + tag + ', i64 ' + to_s(goff))
+      set l = push(l, '  %g32_' + tag + ' = load i32, ptr addrspace(4) %gp_' + tag + ', align 4')
+      set l = push(l, '  %q32_' + tag + ' = udiv i32 %g32_' + tag + ', %w32_' + tag)
+      return {decls: d, lines: push(l, '  ' + res_var + ' = zext i32 %q32_' + tag + ' to i64')}
+    else
+      let st = 'llvm.amdgcn.workitem.id.' + ax_ch
+      let sb = 'llvm.amdgcn.workgroup.id.' + ax_ch
+      let d = gpu_llvm_declare(gpu_llvm_declare(gpu_llvm_declare(decls_in, st, 'declare i32 @' + st + '()'), sb, 'declare i32 @' + sb + '()'), 'llvm.amdgcn.dispatch.ptr', 'declare ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      let woff = 4 + axis * 2
+      let l = push(lines_in, '  %tid_' + tag + ' = call i32 @' + st + '()')
+      set l = push(l, '  %bid_' + tag + ' = call i32 @' + sb + '()')
+      set l = push(l, '  %dp_' + tag + ' = call ptr addrspace(4) @llvm.amdgcn.dispatch.ptr()')
+      set l = push(l, '  %wp_' + tag + ' = getelementptr inbounds i8, ptr addrspace(4) %dp_' + tag + ', i64 ' + to_s(woff))
+      set l = push(l, '  %w16_' + tag + ' = load i16, ptr addrspace(4) %wp_' + tag + ', align 2')
+      set l = push(l, '  %w32_' + tag + ' = zext i16 %w16_' + tag + ' to i32')
+      set l = push(l, '  %mul_' + tag + ' = mul i32 %bid_' + tag + ', %w32_' + tag)
+      set l = push(l, '  %gid_' + tag + ' = add i32 %mul_' + tag + ', %tid_' + tag)
+      return {decls: d, lines: push(l, '  ' + res_var + ' = zext i32 %gid_' + tag + ' to i64')}
+    end
+  else
+    let fn_sym = '_Z13get_global_idj'
+    if kind == 'thread_id'
+      set fn_sym = '_Z12get_local_idj'
+    elsif kind == 'group_id'
+      set fn_sym = '_Z12get_group_idj'
+    elsif kind == 'group_dim'
+      set fn_sym = '_Z14get_local_sizej'
+    elsif kind == 'grid_dim'
+      set fn_sym = '_Z14get_num_groupsj'
+    end
+    let d = gpu_llvm_declare(decls_in, fn_sym, 'declare i64 @' + fn_sym + '(i32)')
+    return {decls: d, lines: push(lines_in, '  ' + res_var + ' = call i64 @' + fn_sym + '(i32 ' + to_s(axis) + ')')}
+  end
+end
+
+private fn gpu_llvm_emit_op(plan, target, op, tag, param_map, decls_in, lines_in)
+  let oid = op.op
+  let res = op.result
+  if oid == JytIr.OP_RETAIN() or oid == JytIr.OP_DROP() or oid == JytIr.OP_END_BORROW() or oid == JytIr.OP_OBSERVE() or oid == JytIr.OP_REGION_ENTER() or oid == JytIr.OP_REGION_EXIT() or oid == JytIr.OP_REGION_RESET_MARK()
+    return {decls: decls_in, lines: lines_in}
+  end
+  if oid == JytIr.OP_CONSTANT() and res != nil
+    let rty = plan.tys[res]
+    if rty == gty_i64()
+      return {decls: decls_in, lines: push(lines_in, '  %v' + to_s(res) + ' = add i64 0, ' + to_s(plan.const_i64[res]))}
+    elsif rty == gty_f32()
+      return {decls: decls_in, lines: push(lines_in, '  %v' + to_s(res) + ' = fadd float 0.0, 0x' + plan.const_f32[res].llvm_hex16)}
+    elsif rty == gty_bool()
+      let bv = 'false'
+      if plan.const_bool[res]
+        set bv = 'true'
+      end
+      return {decls: decls_in, lines: push(lines_in, '  %v' + to_s(res) + ' = or i1 false, ' + bv)}
+    end
+    return {decls: decls_in, lines: lines_in}
+  elsif oid == JytIr.OP_INDEX() or oid == JytIr.OP_BORROW_INDEX()
+    let bvid = op.operands[0]
+    let iv = gpu_llvm_coerce(plan, op.operands[1], gty_i64(), tag + '_i', param_map, lines_in)
+    let bty = plan.tys[bvid]
+    let bref = gpu_llvm_val_ref(plan, bvid, param_map)
+    if bty == gty_buf_shared()
+      let sz = 1
+      for sd in plan.shared_decls
+        if sd.name == plan.aliases[bvid]
+          set sz = sd.size
+        end
+      end
+      let l1 = push(iv.lines, '  %gep_' + tag + ' = getelementptr inbounds [' + to_s(sz) + ' x float], ptr addrspace(3) ' + bref + ', i64 0, i64 ' + iv.ref)
+      return {decls: decls_in, lines: push(l1, '  %v' + to_s(res) + ' = load float, ptr addrspace(3) %gep_' + tag + ', align 4')}
+    end
+    let l1 = push(iv.lines, '  %gep_' + tag + ' = getelementptr inbounds float, ptr addrspace(1) ' + bref + ', i64 ' + iv.ref)
+    return {decls: decls_in, lines: push(l1, '  %v' + to_s(res) + ' = load float, ptr addrspace(1) %gep_' + tag + ', align 4')}
+  elsif oid == JytIr.OP_CONTAINER_PUT()
+    let bvid = op.operands[0]
+    let iv = gpu_llvm_coerce(plan, op.operands[1], gty_i64(), tag + '_i', param_map, lines_in)
+    let vv = gpu_llvm_coerce(plan, op.operands[2], gty_f32(), tag + '_v', param_map, iv.lines)
+    let bty = plan.tys[bvid]
+    let bref = gpu_llvm_val_ref(plan, bvid, param_map)
+    if bty == gty_buf_shared()
+      let sz = 1
+      for sd in plan.shared_decls
+        if sd.name == plan.aliases[bvid]
+          set sz = sd.size
+        end
+      end
+      let l1 = push(vv.lines, '  %gep_' + tag + ' = getelementptr inbounds [' + to_s(sz) + ' x float], ptr addrspace(3) ' + bref + ', i64 0, i64 ' + iv.ref)
+      return {decls: decls_in, lines: push(l1, '  store float ' + vv.ref + ', ptr addrspace(3) %gep_' + tag + ', align 4')}
+    end
+    let l1 = push(vv.lines, '  %gep_' + tag + ' = getelementptr inbounds float, ptr addrspace(1) ' + bref + ', i64 ' + iv.ref)
+    return {decls: decls_in, lines: push(l1, '  store float ' + vv.ref + ', ptr addrspace(1) %gep_' + tag + ', align 4')}
+  elsif oid == JytIr.OP_CALL() or oid == JytIr.OP_RUNTIME_CALL()
+    let intr = gpu_resolve_call_intrinsic(op, plan.target_grid)
+    if intr.kind == 'global_id' or intr.kind == 'thread_id' or intr.kind == 'group_id' or intr.kind == 'group_dim' or intr.kind == 'grid_dim'
+      return gpu_llvm_emit_thread_id(target, intr.kind, plan.cints[op.operands[0]], '%v' + to_s(res), tag, decls_in, lines_in)
+    elsif intr.kind == 'barrier'
+      if target == 'nvptx64'
+        let d = gpu_llvm_declare(decls_in, 'llvm.nvvm.barrier0', 'declare void @llvm.nvvm.barrier0()')
+        return {decls: d, lines: push(lines_in, '  call void @llvm.nvvm.barrier0()')}
+      elsif target == 'amdgcn'
+        let d = gpu_llvm_declare(decls_in, 'llvm.amdgcn.s.barrier', 'declare void @llvm.amdgcn.s.barrier()')
+        return {decls: d, lines: push(lines_in, '  call void @llvm.amdgcn.s.barrier()')}
+      else
+        let d = gpu_llvm_declare(decls_in, '_Z7barrierj', 'declare void @_Z7barrierj(i32)')
+        return {decls: d, lines: push(lines_in, '  call void @_Z7barrierj(i32 1)')}
+      end
+    elsif intr.kind == 'shared_f32'
+      return {decls: decls_in, lines: lines_in}
+    elsif intr.kind == 'store'
+      let bvid = op.operands[0]
+      let iv = gpu_llvm_coerce(plan, op.operands[1], gty_i64(), tag + '_i', param_map, lines_in)
+      let vv = gpu_llvm_coerce(plan, op.operands[2], gty_f32(), tag + '_v', param_map, iv.lines)
+      let bty = plan.tys[bvid]
+      let bref = gpu_llvm_val_ref(plan, bvid, param_map)
+      if bty == gty_buf_shared()
+        let sz = 1
+        for sd in plan.shared_decls
+          if sd.name == plan.aliases[bvid]
+            set sz = sd.size
+          end
+        end
+        let l1 = push(vv.lines, '  %gep_' + tag + ' = getelementptr inbounds [' + to_s(sz) + ' x float], ptr addrspace(3) ' + bref + ', i64 0, i64 ' + iv.ref)
+        return {decls: decls_in, lines: push(l1, '  store float ' + vv.ref + ', ptr addrspace(3) %gep_' + tag + ', align 4')}
+      end
+      let l1 = push(vv.lines, '  %gep_' + tag + ' = getelementptr inbounds float, ptr addrspace(1) ' + bref + ', i64 ' + iv.ref)
+      return {decls: decls_in, lines: push(l1, '  store float ' + vv.ref + ', ptr addrspace(1) %gep_' + tag + ', align 4')}
+    elsif intr.kind == 'exp'
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_x', param_map, lines_in)
+      let d = gpu_llvm_declare(decls_in, 'llvm.exp2.f32', 'declare float @llvm.exp2.f32(float)')
+      let l1 = push(xv.lines, '  %exps_' + tag + ' = fmul float ' + xv.ref + ', 0x3FF7154760000000')
+      return {decls: d, lines: push(l1, '  %v' + to_s(res) + ' = call float @llvm.exp2.f32(float %exps_' + tag + ')')}
+    elsif intr.kind == 'sqrt'
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_x', param_map, lines_in)
+      let d = gpu_llvm_declare(decls_in, 'llvm.sqrt.f32', 'declare float @llvm.sqrt.f32(float)')
+      return {decls: d, lines: push(xv.lines, '  %v' + to_s(res) + ' = call float @llvm.sqrt.f32(float ' + xv.ref + ')')}
+    elsif intr.kind == 'max'
+      let av = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_a', param_map, lines_in)
+      let bv = gpu_llvm_coerce(plan, op.operands[1], gty_f32(), tag + '_b', param_map, av.lines)
+      let d = gpu_llvm_declare(decls_in, 'llvm.maxnum.f32', 'declare float @llvm.maxnum.f32(float, float)')
+      return {decls: d, lines: push(bv.lines, '  %v' + to_s(res) + ' = call float @llvm.maxnum.f32(float ' + av.ref + ', float ' + bv.ref + ')')}
+    elsif intr.kind == 'min'
+      let av = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_a', param_map, lines_in)
+      let bv = gpu_llvm_coerce(plan, op.operands[1], gty_f32(), tag + '_b', param_map, av.lines)
+      let d = gpu_llvm_declare(decls_in, 'llvm.minnum.f32', 'declare float @llvm.minnum.f32(float, float)')
+      return {decls: d, lines: push(bv.lines, '  %v' + to_s(res) + ' = call float @llvm.minnum.f32(float ' + av.ref + ', float ' + bv.ref + ')')}
+    elsif intr.kind == 'fma'
+      let av = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_a', param_map, lines_in)
+      let bv = gpu_llvm_coerce(plan, op.operands[1], gty_f32(), tag + '_b', param_map, av.lines)
+      let cv = gpu_llvm_coerce(plan, op.operands[2], gty_f32(), tag + '_c', param_map, bv.lines)
+      let d = gpu_llvm_declare(decls_in, 'llvm.fma.f32', 'declare float @llvm.fma.f32(float, float, float)')
+      return {decls: d, lines: push(cv.lines, '  %v' + to_s(res) + ' = call float @llvm.fma.f32(float ' + av.ref + ', float ' + bv.ref + ', float ' + cv.ref + ')')}
+    elsif intr.kind == 'to_f'
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_x', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = fadd float ' + xv.ref + ', 0.0')}
+    elsif intr.kind == 'to_i'
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_i64(), tag + '_x', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = add i64 ' + xv.ref + ', 0')}
+    end
+    return {decls: decls_in, lines: lines_in}
+  elsif oid == JytIr.OP_UNARY() and res != nil
+    let uop = op.attributes.operator
+    if uop == JytHirTypes.OP_LOGICAL_NOT()
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_bool(), tag + '_u', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = xor i1 ' + xv.ref + ', true')}
+    elsif plan.tys[res] == gty_f32()
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_u', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = fneg float ' + xv.ref)}
+    else
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_i64(), tag + '_u', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = sub i64 0, ' + xv.ref)}
+    end
+  elsif oid == JytIr.OP_TRUTHY() and res != nil
+    let xv = gpu_llvm_coerce(plan, op.operands[0], gty_bool(), tag + '_t', param_map, lines_in)
+    return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = or i1 ' + xv.ref + ', false')}
+  elsif oid == JytIr.OP_VALUE_TO_I64() and res != nil
+    let xv = gpu_llvm_coerce(plan, op.operands[0], gty_i64(), tag + '_vi', param_map, lines_in)
+    return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = add i64 ' + xv.ref + ', 0')}
+  elsif (oid == JytIr.OP_CONVERT() or oid == JytIr.OP_TO_OWNED() or oid == JytIr.OP_MOVE()) and res != nil and len(op.operands) >= 1
+    let rty = plan.tys[res]
+    if rty == gty_buf_global() or rty == gty_buf_shared() or rty == gty_void()
+      return {decls: decls_in, lines: lines_in}
+    elsif rty == gty_f32()
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_f32(), tag + '_cv', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = fadd float ' + xv.ref + ', 0.0')}
+    elsif rty == gty_i64()
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_i64(), tag + '_cv', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = add i64 ' + xv.ref + ', 0')}
+    elsif rty == gty_bool()
+      let xv = gpu_llvm_coerce(plan, op.operands[0], gty_bool(), tag + '_cv', param_map, lines_in)
+      return {decls: decls_in, lines: push(xv.lines, '  %v' + to_s(res) + ' = or i1 ' + xv.ref + ', false')}
+    end
+    return {decls: decls_in, lines: lines_in}
+  elsif oid == JytIr.OP_BINARY() and res != nil
+    let bop = op.attributes.operator
+    let lv = op.operands[0]
+    let rv = op.operands[1]
+    let rty = plan.tys[res]
+    if bop >= JytHirTypes.OP_EQUAL() and bop <= JytHirTypes.OP_GREATER_EQUAL()
+      let use_f = plan.tys[lv] == gty_f32() or plan.tys[rv] == gty_f32()
+      if use_f
+        let l = gpu_llvm_coerce(plan, lv, gty_f32(), tag + '_l', param_map, lines_in)
+        let r = gpu_llvm_coerce(plan, rv, gty_f32(), tag + '_r', param_map, l.lines)
+        let fcmps = ['fcmp oeq float', 'fcmp une float', 'fcmp olt float', 'fcmp ole float', 'fcmp ogt float', 'fcmp oge float']
+        return {decls: decls_in, lines: push(r.lines, '  %v' + to_s(res) + ' = ' + fcmps[bop - JytHirTypes.OP_EQUAL()] + ' ' + l.ref + ', ' + r.ref)}
+      end
+      let l = gpu_llvm_coerce(plan, lv, gty_i64(), tag + '_l', param_map, lines_in)
+      let r = gpu_llvm_coerce(plan, rv, gty_i64(), tag + '_r', param_map, l.lines)
+      let icmps = ['icmp eq i64', 'icmp ne i64', 'icmp slt i64', 'icmp sle i64', 'icmp sgt i64', 'icmp sge i64']
+      return {decls: decls_in, lines: push(r.lines, '  %v' + to_s(res) + ' = ' + icmps[bop - JytHirTypes.OP_EQUAL()] + ' ' + l.ref + ', ' + r.ref)}
+    elsif rty == gty_f32()
+      let l = gpu_llvm_coerce(plan, lv, gty_f32(), tag + '_l', param_map, lines_in)
+      let r = gpu_llvm_coerce(plan, rv, gty_f32(), tag + '_r', param_map, l.lines)
+      let fop = 'fadd'
+      if bop == JytHirTypes.OP_SUBTRACT()
+        set fop = 'fsub'
+      elsif bop == JytHirTypes.OP_MULTIPLY()
+        set fop = 'fmul'
+      elsif bop == JytHirTypes.OP_DIVIDE()
+        set fop = 'fdiv'
+      end
+      return {decls: decls_in, lines: push(r.lines, '  %v' + to_s(res) + ' = ' + fop + ' float ' + l.ref + ', ' + r.ref)}
+    else
+      let l = gpu_llvm_coerce(plan, lv, gty_i64(), tag + '_l', param_map, lines_in)
+      let r = gpu_llvm_coerce(plan, rv, gty_i64(), tag + '_r', param_map, l.lines)
+      let iop = 'add'
+      if bop == JytHirTypes.OP_SUBTRACT()
+        set iop = 'sub'
+      elsif bop == JytHirTypes.OP_MULTIPLY()
+        set iop = 'mul'
+      elsif bop == JytHirTypes.OP_DIVIDE()
+        set iop = 'sdiv'
+      elsif bop == JytHirTypes.OP_MODULO()
+        set iop = 'srem'
+      elsif bop == JytHirTypes.OP_BIT_AND()
+        set iop = 'and'
+      elsif bop == JytHirTypes.OP_BIT_OR()
+        set iop = 'or'
+      elsif bop == JytHirTypes.OP_BIT_XOR()
+        set iop = 'xor'
+      elsif bop == JytHirTypes.OP_SHIFT_LEFT()
+        set iop = 'shl'
+      elsif bop == JytHirTypes.OP_SHIFT_RIGHT()
+        set iop = 'ashr'
+      end
+      return {decls: decls_in, lines: push(r.lines, '  %v' + to_s(res) + ' = ' + iop + ' i64 ' + l.ref + ', ' + r.ref)}
+    end
+  end
+  return {decls: decls_in, lines: lines_in}
+end
+
+private fn gpu_emit_llvm_ir(plan, target)
+  let cfg = gpu_compute_reach_and_preds(plan.fn_ir)
+  let param_map = {}
+  let param_decls = []
+  for pi in 0..<len(plan.fn_ir.parameters)
+    let pvid = plan.fn_ir.parameters[pi]
+    let pname = 'p' + to_s(pi)
+    set param_map = put(param_map, to_s(pvid), pname)
+    set param_decls = push(param_decls, gpu_llvm_ty(plan.param_types[pi]) + ' %' + pname)
+  end
+  let decls = {}
+  let body = []
+  let cc = 'ptx_kernel'
+  if target == 'amdgcn'
+    set cc = 'amdgpu_kernel'
+  elsif target == 'spirv64'
+    set cc = 'spir_kernel'
+  end
+  set body = push(body, 'define ' + cc + ' void @' + plan.entry_name + '(' + join(param_decls, ', ') + ') {')
+
+  let edge_coerced = {}
+  for bid in 0..<len(plan.fn_ir.blocks)
+    if cfg.reach[bid]
+      let blk = plan.fn_ir.blocks[bid]
+      for ei in 0..<len(blk.terminator.edges)
+        let edge = blk.terminator.edges[ei]
+        let tblk = plan.fn_ir.blocks[edge.target]
+        for k in 0..<len(edge.arguments)
+          let pvid = tblk.parameters[k]
+          let avid = edge.arguments[k]
+          let pty = plan.tys[pvid]
+          if (pty == gty_i64() or pty == gty_f32() or pty == gty_bool()) and plan.tys[avid] != pty
+            let key = to_s(bid) + '_' + to_s(ei) + '_' + to_s(k)
+            set edge_coerced = put(edge_coerced, key, '%c_ec_' + key)
+          end
+        end
+      end
+    end
+  end
+  for bid in 0..<len(plan.fn_ir.blocks)
+    if cfg.reach[bid]
+      let blk = plan.fn_ir.blocks[bid]
+      set body = push(body, 'bb_' + to_s(bid) + ':')
+      for k in 0..<len(blk.parameters)
+        let pvid = blk.parameters[k]
+        let pty = plan.tys[pvid]
+        if pty == gty_i64() or pty == gty_f32() or pty == gty_bool()
+          let incomings = []
+          for pr in cfg.preds[bid]
+            let pedge = plan.fn_ir.blocks[pr.block].terminator.edges[pr.edge]
+            let avid = pedge.arguments[k]
+            let key = to_s(pr.block) + '_' + to_s(pr.edge) + '_' + to_s(k)
+            let aref = gpu_llvm_val_ref(plan, avid, param_map)
+            if has?(edge_coerced, key)
+              set aref = edge_coerced[key]
+            end
+            set incomings = push(incomings, '[ ' + aref + ', %bb_' + to_s(pr.block) + ' ]')
+          end
+          if len(incomings) > 0
+            set body = push(body, '  %v' + to_s(pvid) + ' = phi ' + gpu_llvm_ty(pty) + ' ' + join(incomings, ', '))
+          end
+        end
+      end
+      for oi in 0..<len(blk.operations)
+        let tag = to_s(bid) + '_' + to_s(oi)
+        let em = gpu_llvm_emit_op(plan, target, blk.operations[oi], tag, param_map, decls, body)
+        set decls = em.decls
+        set body = em.lines
+      end
+      let term = blk.terminator
+      for ei in 0..<len(term.edges)
+        let edge = term.edges[ei]
+        let tblk = plan.fn_ir.blocks[edge.target]
+        for k in 0..<len(edge.arguments)
+          let pvid = tblk.parameters[k]
+          let avid = edge.arguments[k]
+          let pty = plan.tys[pvid]
+          if (pty == gty_i64() or pty == gty_f32() or pty == gty_bool()) and plan.tys[avid] != pty
+            let key = to_s(bid) + '_' + to_s(ei) + '_' + to_s(k)
+            let cv = gpu_llvm_coerce(plan, avid, pty, 'ec_' + key, param_map, body)
+            set body = cv.lines
+          end
+        end
+      end
+      if term.op == JytIr.TERM_RETURN()
+        set body = push(body, '  ret void')
+      elsif term.op == JytIr.TERM_BRANCH() and len(term.edges) == 1
+        set body = push(body, '  br label %bb_' + to_s(term.edges[0].target))
+      elsif term.op == JytIr.TERM_CONDITIONAL_BRANCH() and len(term.edges) == 2
+        let cond = gpu_llvm_coerce(plan, term.operands[0], gty_bool(), 'br_' + to_s(bid), param_map, body)
+        set body = push(cond.lines, '  br i1 ' + cond.ref + ', label %bb_' + to_s(term.edges[0].target) + ', label %bb_' + to_s(term.edges[1].target))
+      else
+        set body = push(body, '  ret void')
+      end
+    end
+  end
+  set body = push(body, '}')
+
+  let hdr = ['; Hey compiler-native GPU kernel: ' + plan.name + ' (' + target + ')']
+  if target == 'nvptx64'
+    set hdr = push(hdr, 'target datalayout = "e-i64:64-i128:128-v16:16-v32:32-n16:32:64"')
+    set hdr = push(hdr, 'target triple = "nvptx64-nvidia-cuda"')
+  elsif target == 'amdgcn'
+    set hdr = push(hdr, 'target triple = "amdgcn-amd-amdhsa"')
+  else
+    set hdr = push(hdr, 'target triple = "spirv64-unknown-unknown"')
+  end
+  if len(plan.shared_decls) > 0
+    set hdr = push(hdr, '')
+    for sd in plan.shared_decls
+      set hdr = push(hdr, '@hey_sh_' + plan.entry_name + '_' + sd.name + ' = internal addrspace(3) global [' + to_s(sd.size) + ' x float] undef, align 4')
+    end
+  end
+  let dkeys = sort(keys(decls))
+  if len(dkeys) > 0
+    set hdr = push(hdr, '')
+    for dk in dkeys
+      set hdr = push(hdr, decls[dk])
+    end
+  end
+  set hdr = push(hdr, '')
+  for bl in body
+    set hdr = push(hdr, bl)
+  end
+  return join(hdr, "\n") + "\n"
+end
+
+private fn gpu_enrich_target_grid(module, target_grid)
+  let out = target_grid
+  for fn_ir in module.functions
+    if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+      let cur = JytIr.target_get(out, fn_ir.target)
+      let orig = JytIr.target_get(out, fn_ir.worker_of)
+      if cur != nil and orig != nil and orig.link != nil and has?(orig.link, 'fn_name')
+        let new_link = cur.link
+        if new_link == nil
+          set new_link = {fn_name: orig.link.fn_name}
+        elsif !has?(new_link, 'fn_name') or len(new_link.fn_name) == 0
+          set new_link = {...new_link, fn_name: orig.link.fn_name}
+        end
+        set out = JytIr.target_put(out, fn_ir.target, {...cur, link: new_link})
+      end
+    end
+  end
+  return out
+end
+
+module JytGpuCodegen
+  fn is_gpu_kernel_link?(link)
+    return gpu_kernel_link?(link)
+  end
+
+  fn kernel_name_for_info(tinfo)
+    return gpu_kernel_name(tinfo)
+  end
+
+  fn verify_gpu_kernels(module, functions, target_grid)
+    let egrid = gpu_enrich_target_grid(module, target_grid)
+    for fn_ir in functions
+      let tinfo = JytIr.target_get(egrid, fn_ir.target)
+      if tinfo != nil and gpu_kernel_link?(tinfo.link)
+        let kname = gpu_kernel_name(tinfo)
+        let vres = gpu_verify_function(fn_ir, egrid, kname)
+        if !vres.ok
+          return vres
+        end
+      end
+    end
+    return Result.ok(true)
+  end
+
+  fn emit_kernel_bundle(fn_ir, target_grid, tinfo, module = nil)
+    let egrid = target_grid
+    if module != nil
+      set egrid = gpu_enrich_target_grid(module, target_grid)
+    end
+    let kname = gpu_kernel_name(tinfo)
+    let plan = gpu_analyze_kernel(fn_ir, egrid, kname)
+    return {
+      name: plan.name,
+      entry_name: plan.entry_name,
+      sig: plan.sig,
+      msl: gpu_emit_msl(plan),
+      nvptx64: gpu_emit_llvm_ir(plan, 'nvptx64'),
+      amdgcn: gpu_emit_llvm_ir(plan, 'amdgcn'),
+      spirv64: gpu_emit_llvm_ir(plan, 'spirv64')
+    }
+  end
+
+  fn emit_module_gpu_ir(module, target_kind)
+    let target_grid = JytIr.grid_empty()
+    for link in module.targets
+      set target_grid = JytIr.target_put(target_grid, link.target, {symbol: link.symbol, link: link})
+    end
+    set target_grid = gpu_enrich_target_grid(module, target_grid)
+    let chunks = []
+    for fn_ir in module.functions
+      let tinfo = JytIr.target_get(target_grid, fn_ir.target)
+      if tinfo != nil and gpu_kernel_link?(tinfo.link)
+        let b = JytGpuCodegen.emit_kernel_bundle(fn_ir, target_grid, tinfo)
+        if target_kind == 'msl'
+          set chunks = push(chunks, b.msl)
+        elsif target_kind == 'nvptx64' or target_kind == 'ptx'
+          set chunks = push(chunks, b.nvptx64)
+        elsif target_kind == 'amdgcn' or target_kind == 'rocm'
+          set chunks = push(chunks, b.amdgcn)
+        elsif target_kind == 'spirv64' or target_kind == 'spirv'
+          set chunks = push(chunks, b.spirv64)
+        else
+          return Result.error_with('gpu_emit_target', 'unknown GPU IR target: ' + target_kind + ' (expected msl, nvptx64, amdgcn, or spirv64)')
+        end
+      end
+    end
+    if len(chunks) == 0
+      return Result.error_with('gpu_emit_empty', 'module contains no @gpu kernel fn declarations')
+    end
+    return Result.ok(join(chunks, "\n"))
+  end
+end

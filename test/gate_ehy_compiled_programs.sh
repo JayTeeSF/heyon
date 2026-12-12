@@ -51,7 +51,7 @@ done < "$WORK/programs.tsv"
 [ "$index" = 5 ] || fail "ran $index programs, not 5"
 
 mkdir -p "$WORK/control"
-sed "s|^import '../../stdlib/Ehy.hey'\$|import 'stdlib:Ehy'|" "$ROOT/specs/language/712_ehy_templating.hey" > "$WORK/control/green.hey"
+sed "s|^import '../../stdlib/Ehy.jyt'\$|import 'stdlib:Ehy'|" "$ROOT/specs/language/712_ehy_templating.hey" > "$WORK/control/green.hey"
 grep -qxF "import 'stdlib:Ehy'" "$WORK/control/green.hey" || fail 'control: the copy of spec 712 does not import stdlib:Ehy'
 status=$(compiled_test "$WORK/control" green.hey "$WORK/green.out")
 [ "$status" = 0 ] && grep -qxF 'PASS: ehy templating' "$WORK/green.out" || { cat "$WORK/green.out" >&2; fail "GREEN control: the unchanged copy of spec 712 did not pass (exit $status)"; }

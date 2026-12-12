@@ -10,7 +10,7 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-TOOL="tools/check_citations.hey"
+TOOL="tools/check_citations.jyt"
 FIXTURES="test/fixtures/citations"
 HEY_BIN="$ROOT/build/hey"
 [ -x "$HEY_BIN" ] || HEY_BIN="$ROOT/bin/hey"

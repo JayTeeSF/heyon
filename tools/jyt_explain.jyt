@@ -1,0 +1,773 @@
+# Developer-facing ownership, escape, SROA/stack-promotion, Goose @region, and --warn-boxed explainer.
+# Runs the real JytProgramResolution -> JytHir -> JytMirSsa -> JytMirPhysical -> JytMirFacts -> JytMirOwnership -> JytMirVerify pipeline
+# via the compiled self-hosted pipeline binary (`hey-selfc-pipeline`) and inspects the emitted HIR + verified owned MIR artifacts.
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:JytHirTypes'
+import 'stdlib:JytIr'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn exp_help()
+  return <<~HELP
+    hey explain - Inspect ownership, escape analysis, SROA/stack promotion, Goose @region spans, and --warn-boxed hits
+
+    Usage:
+      hey explain [OPTIONS] <file.hey>
+
+    Options:
+      --ownership     Show per-function/per-binding escape reasons and stack-promotion / SROA eligibility
+      --regions       Show Goose @region / Zero-RC region spans and drop-elision decisions
+      --warn-boxed    Show MIR boxed-fallback and managed_int fallback diagnostics with file:line pointers
+      --json          Emit machine-readable JSON (schema: hey-explain-v1)
+      --all           Include stdlib functions in addition to user-module functions
+      -h, --help      Show this help message
+  HELP
+end
+
+private fn exp_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn exp_find_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let p = Files.dirname(Files.dirname(exe))
+    if Files.file?(Files.join(p, 'stdlib/Version.jyt'))
+      return p
+    end
+  end
+  return Env.cwd()
+end
+
+private fn exp_find_pipeline(root)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/hey-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  warn 'hey explain: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+  Process.exit(70)
+  return ''
+end
+
+private fn exp_parse_args(args)
+  let show_ownership = false
+  let show_regions = false
+  let show_warn_boxed = false
+  let any_section = false
+  let as_json = false
+  let include_all = false
+  let show_help = false
+  let file_path = ''
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--ownership'
+      set show_ownership = true
+      set any_section = true
+    elsif tok == '--regions'
+      set show_regions = true
+      set any_section = true
+    elsif tok == '--warn-boxed'
+      set show_warn_boxed = true
+      set any_section = true
+    elsif tok == '--json'
+      set as_json = true
+    elsif tok == '--all'
+      set include_all = true
+    elsif tok == '--help' or tok == '-h' or tok == 'help'
+      set show_help = true
+    elsif Text.starts_with?(tok, '-')
+      warn 'hey explain: unknown option ' + tok
+      Process.exit(2)
+    elsif len(file_path) == 0
+      set file_path = tok
+    else
+      warn 'hey explain: unexpected extra argument ' + tok
+      Process.exit(2)
+    end
+    set i = i + 1
+  end
+  if !any_section
+    set show_ownership = true
+    set show_regions = true
+    set show_warn_boxed = true
+  end
+  return {
+    show_ownership: show_ownership,
+    show_regions: show_regions,
+    show_warn_boxed: show_warn_boxed,
+    as_json: as_json,
+    include_all: include_all,
+    show_help: show_help,
+    file_path: file_path
+  }
+end
+
+private fn exp_rep_name(rep)
+  let names = ['void', 'i64', 'f64', 'bool', 'nil', 'heystr', 'managed_int', 'bytes', 'array', 'object', 'range', 'range_i64', 'callable', 'actor', 'dynamic', 'region_token']
+  if rep >= 0 and rep < len(names)
+    return names[rep]
+  end
+  return 'rep_' + to_s(rep)
+end
+
+private fn exp_origin_loc(origin_locations, origin)
+  if origin_locations == nil or type(origin) != 'object' or !has?(origin, 'unit_id') or !has?(origin, 'node_id')
+    return nil
+  end
+  let loc = JytIr.grid_get(origin_locations, origin.unit_id, origin.node_id)
+  if loc == nil or len(loc.path) == 0
+    return nil
+  end
+  return {path: loc.path, line: loc.line, column: loc.column, is_stdlib: loc.is_stdlib == true}
+end
+
+private fn exp_user_unit_flags(module_ir)
+  let flags = []
+  if has?(module_ir, 'unit_locators') and type(module_ir.unit_locators) == 'array'
+    for u in module_ir.unit_locators
+      let uid = u.unit_id
+      while len(flags) <= uid
+        set flags = push(flags, false)
+      end
+      set flags = put(flags, uid, u.is_stdlib != true)
+    end
+  end
+  return flags
+end
+
+private fn exp_is_user_unit?(user_units, uid)
+  if uid >= 0 and uid < len(user_units)
+    return user_units[uid] == true
+  end
+  return uid == 0
+end
+
+private fn exp_build_target_names(hir_mod, mir_mod)
+  let names = JytIr.grid_empty()
+  if has?(hir_mod, 'target_names') and type(hir_mod.target_names) == 'array'
+    for u in 0..<len(hir_mod.target_names)
+      let row = hir_mod.target_names[u]
+      if type(row) == 'array'
+        for d in 0..<len(row)
+          if row[d] != nil and type(row[d]) == 'string' and len(row[d]) > 0
+            set names = JytIr.grid_put(names, u, d, row[d])
+          end
+        end
+      end
+    end
+  end
+  if has?(mir_mod, 'entry') and mir_mod.entry != nil
+    set names = JytIr.grid_put(names, mir_mod.entry.unit, mir_mod.entry.id, '<program>')
+  end
+  let syms = JytIr.grid_empty()
+  let ext_syms = JytIr.grid_empty()
+  if has?(mir_mod, 'targets') and type(mir_mod.targets) == 'array'
+    for t in mir_mod.targets
+      if has?(t, 'target') and has?(t, 'symbol') and type(t.symbol) == 'string'
+        set syms = JytIr.grid_put(syms, t.target.unit, t.target.id, t.symbol)
+        if has?(t, 'actor_name') and type(t.actor_name) == 'string' and len(t.actor_name) > 0
+          set names = JytIr.grid_put(names, t.target.unit, t.target.id, 'actor ' + t.actor_name)
+        end
+      end
+      if has?(t, 'target') and has?(t, 'extern_abi') and type(t.extern_abi) == 'object' and has?(t.extern_abi, 'c_symbol') and type(t.extern_abi.c_symbol) == 'string'
+        set ext_syms = JytIr.grid_put(ext_syms, t.target.unit, t.target.id, t.extern_abi.c_symbol)
+      end
+    end
+  end
+  return {names: names, syms: syms, ext_syms: ext_syms}
+end
+
+private fn exp_fn_display_name(fn_ir, tmap)
+  let base_target = fn_ir.target
+  let is_worker = false
+  if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+    set base_target = fn_ir.worker_of
+    set is_worker = true
+  end
+  let nm = JytIr.grid_get(tmap.names, base_target.unit, base_target.id)
+  let sym = JytIr.grid_get(tmap.syms, fn_ir.target.unit, fn_ir.target.id)
+  if nm != nil and type(nm) == 'string' and len(nm) > 0
+    if is_worker
+      return nm + ' [specialized]'
+    end
+    return nm
+  end
+  if sym != nil and type(sym) == 'string' and len(sym) > 0
+    return sym
+  end
+  return 'fn_u' + to_s(fn_ir.target.unit) + '_' + to_s(fn_ir.target.id)
+end
+
+private fn exp_value_label(fn_ir, vid, binding_labels, origin_binding_labels)
+  let val = fn_ir.values[vid]
+  if has?(val, 'binding') and type(val.binding) == 'object' and binding_labels != nil
+    let binfo = JytIr.grid_get(binding_labels, val.binding.unit_id, val.binding.declaration_id)
+    if binfo != nil and has?(binfo, 'name') and type(binfo.name) == 'string' and len(binfo.name) > 0
+      return {name: binfo.name, is_param: binfo.is_parameter == true, named: true}
+    end
+  end
+  if origin_binding_labels != nil and type(val.origin) == 'object' and has?(val.origin, 'unit_id') and has?(val.origin, 'node_id')
+    let oinfo = JytIr.grid_get(origin_binding_labels, val.origin.unit_id, val.origin.node_id)
+    if oinfo != nil and has?(oinfo, 'name') and type(oinfo.name) == 'string' and len(oinfo.name) > 0
+      return {name: oinfo.name, is_param: oinfo.is_parameter == true, named: true}
+    end
+  end
+  return {name: '%v' + to_s(vid), is_param: false, named: false}
+end
+
+private fn exp_push_unique(items, item)
+  for existing in items
+    if existing == item
+      return items
+    end
+  end
+  return push(items, item)
+end
+
+private fn exp_is_passthrough_op?(op)
+  let oid = op.op
+  return oid == JytIr.OP_MOVE() or oid == JytIr.OP_RETAIN() or oid == JytIr.OP_CONVERT() or oid == JytIr.OP_TO_OWNED()
+end
+
+private fn exp_classify_use_escape(op, operand_idx, facts_by_target, ext_syms)
+  let oid = op.op
+  if oid == JytIr.TERM_RETURN()
+    return 'escaped via return'
+  elsif oid == JytIr.OP_ACTOR_SEND() or oid == JytIr.OP_ACTOR_SPAWN() or oid == JytIr.OP_ACTOR_SUPERVISE() or oid == JytIr.OP_ACTOR_SLOT_STORE()
+    return 'escaped via actor send'
+  elsif oid == JytIr.OP_FUNCTION_REF() or oid == JytIr.OP_WORKERS_CREATE() or oid == JytIr.OP_JOBS_DEFINE()
+    return 'escaped via closure'
+  elsif oid == JytIr.OP_GLOBAL_STORE()
+    return 'escaped via global'
+  elsif oid == JytIr.OP_ARRAY() or oid == JytIr.OP_ARRAY_SPREAD() or oid == JytIr.OP_RECORD() or oid == JytIr.OP_RECORD_SPREAD()
+    return 'escaped via container'
+  elsif oid == JytIr.OP_CONTAINER_PUSH() or oid == JytIr.OP_CONTAINER_PUT() or oid == JytIr.OP_REUSE()
+    if operand_idx >= 1
+      return 'escaped via container'
+    end
+    return ''
+  elsif oid == JytIr.OP_CALL()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'target')
+      let cfacts = JytIr.target_get(facts_by_target, op.attributes.target)
+      if cfacts != nil and operand_idx < len(cfacts.parameter_escapes) and !cfacts.parameter_escapes[operand_idx]
+        return ''
+      end
+    end
+    return 'escaped via call'
+  elsif oid == JytIr.OP_RUNTIME_CALL()
+    let csym = ''
+    if type(op.attributes) == 'object' and has?(op.attributes, 'target')
+      let found_sym = JytIr.grid_get(ext_syms, op.attributes.target.unit, op.attributes.target.id)
+      if found_sym != nil
+        set csym = found_sym
+      end
+    end
+    let clabel = ''
+    if type(op.attributes) == 'object' and has?(op.attributes, 'callee_label') and type(op.attributes.callee_label) == 'string'
+      set clabel = op.attributes.callee_label
+    end
+    if clabel == 'bind' or Text.contains?(csym, 'bind')
+      return 'escaped via closure'
+    elsif clabel == 'push' or clabel == 'put' or Text.contains?(csym, '_push_') or Text.contains?(csym, '_put_')
+      if operand_idx >= 1
+        return 'escaped via container'
+      end
+      return ''
+    end
+    if type(op.attributes) == 'object' and has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+      let phys = op.attributes.physical
+      if has?(phys, 'ownership') and operand_idx < len(phys.ownership.operands) and JytIr.own_id(phys.ownership.operands[operand_idx]) == JytIr.OWN_BORROW()
+        return ''
+      end
+    end
+    return 'escaped via call'
+  elsif oid == JytIr.OP_CALL_INDIRECT()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+      let phys2 = op.attributes.physical
+      if has?(phys2, 'ownership') and operand_idx < len(phys2.ownership.operands) and JytIr.own_id(phys2.ownership.operands[operand_idx]) == JytIr.OWN_BORROW()
+        return ''
+      end
+    end
+    return 'escaped via call'
+  end
+  return ''
+end
+
+private fn exp_trace_escape_reasons(fn_ir, start_vid, is_escaping, facts_by_target, ext_syms)
+  let reasons = []
+  let nvals = len(fn_ir.values)
+  let visited = []
+  for _ in 0..<nvals
+    set visited = push(visited, false)
+  end
+  set visited = put(visited, start_vid, true)
+  let queue = [start_vid]
+  let cur = 0
+  while cur < len(queue)
+    let vid = queue[cur]
+    set cur = cur + 1
+    if vid < len(fn_ir.uses)
+      for u in fn_ir.uses[vid]
+        let blk = fn_ir.blocks[u.block]
+        if u.edge != nil
+          let target_blk = fn_ir.blocks[blk.terminator.edges[u.edge].target]
+          if u.operand < len(target_blk.parameters)
+            let phi_v = target_blk.parameters[u.operand]
+            if !visited[phi_v]
+              set visited = put(visited, phi_v, true)
+              set queue = push(queue, phi_v)
+            end
+          end
+        elsif u.position == len(blk.operations)
+          let r_term = exp_classify_use_escape(blk.terminator, u.operand, facts_by_target, ext_syms)
+          if len(r_term) > 0
+            set reasons = exp_push_unique(reasons, r_term)
+          end
+        elsif u.position >= 0 and u.position < len(blk.operations)
+          let op = blk.operations[u.position]
+          if exp_is_passthrough_op?(op) and op.result != nil
+            if !visited[op.result]
+              set visited = put(visited, op.result, true)
+              set queue = push(queue, op.result)
+            end
+          else
+            let r_op = exp_classify_use_escape(op, u.operand, facts_by_target, ext_syms)
+            if len(r_op) > 0
+              set reasons = exp_push_unique(reasons, r_op)
+            end
+            if (op.op == JytIr.OP_CONTAINER_PUSH() or op.op == JytIr.OP_CONTAINER_PUT() or op.op == JytIr.OP_REUSE()) and u.operand == 0 and op.result != nil and !visited[op.result]
+              set visited = put(visited, op.result, true)
+              set queue = push(queue, op.result)
+            end
+          end
+        end
+      end
+    end
+  end
+  if is_escaping and len(reasons) == 0
+    set reasons = push(reasons, 'escaped via value flow')
+  end
+  return reasons
+end
+
+private fn exp_def_op_of(fn_ir, vid)
+  if vid >= len(fn_ir.definitions)
+    return nil
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn != nil and defn.position >= 0 and defn.block >= 0 and defn.block < len(fn_ir.blocks)
+    let ops = fn_ir.blocks[defn.block].operations
+    if defn.position < len(ops)
+      return ops[defn.position]
+    end
+  end
+  return nil
+end
+
+private fn exp_is_alloc_op?(op)
+  if op == nil
+    return false
+  end
+  let oid = op.op
+  return oid == JytIr.OP_RECORD() or oid == JytIr.OP_OBJECT_SEED() or oid == JytIr.OP_ARRAY() or oid == JytIr.OP_ARRAY_SEED() or oid == JytIr.OP_STRINGIFY() or oid == JytIr.OP_FUNCTION_REF()
+end
+
+private fn exp_is_record_op?(op)
+  if op == nil
+    return false
+  end
+  return op.op == JytIr.OP_RECORD() or op.op == JytIr.OP_OBJECT_SEED()
+end
+
+private fn exp_analyze_binding(fn_ir, vid, ffacts, facts_by_target, ext_syms, origin_locations, binding_labels, origin_binding_labels)
+  let val = fn_ir.values[vid]
+  let lbl = exp_value_label(fn_ir, vid, binding_labels, origin_binding_labels)
+  let def_op = exp_def_op_of(fn_ir, vid)
+  let has_sroa = has?(val, 'stack_alloca_keys')
+  if !has_sroa and has?(val, 'stack_alloca_part') and !lbl.named
+    return nil
+  end
+  let zrc_tok = JytIr.opt_int(val, 'zero_rc_tok', -1)
+  let managed = JytIr.rep_managed?(val.representation)
+  if !lbl.named and !has_sroa and zrc_tok < 0 and !exp_is_alloc_op?(def_op)
+    return nil
+  end
+  if val.representation == JytIr.REP_REGION_TOKEN() or val.representation == JytIr.REP_VOID()
+    return nil
+  end
+  let esc_flag = ffacts != nil and vid < len(ffacts.escaping_values) and ffacts.escaping_values[vid] == true
+  let reasons = exp_trace_escape_reasons(fn_ir, vid, esc_flag, facts_by_target, ext_syms)
+  let escaped = esc_flag or len(reasons) > 0
+  if !managed
+    set escaped = false
+    set reasons = []
+  end
+  let sroa_keys = []
+  if has?(val, 'stack_alloca_keys') and type(val.stack_alloca_keys) == 'array'
+    set sroa_keys = val.stack_alloca_keys
+  end
+  let stack_promoted = has_sroa or zrc_tok >= 0
+  let sroa_eligible = has_sroa or (!escaped and managed and exp_is_record_op?(def_op))
+  let stack_promo_eligible = stack_promoted or (!escaped and managed and exp_is_alloc_op?(def_op))
+  let storage = 'register-unboxed'
+  if has_sroa
+    set storage = 'stack-promoted (SROA)'
+  elsif zrc_tok >= 0
+    set storage = 'region-zero-rc (drop elided)'
+  elsif managed and !escaped
+    set storage = 'stack-promotion eligible (non-escaping)'
+  elsif managed and escaped
+    set storage = 'heap-allocated (escaping)'
+  end
+  let loc = exp_origin_loc(origin_locations, val.origin)
+  let loc_path = ''
+  let loc_line = 0
+  if loc != nil
+    set loc_path = loc.path
+    set loc_line = loc.line
+  end
+  return {
+    value_id: vid,
+    name: lbl.name,
+    is_parameter: lbl.is_param,
+    type: JytHirTypes.type_name(val.type),
+    representation: exp_rep_name(val.representation),
+    managed: managed,
+    escaped: escaped,
+    escape_reasons: reasons,
+    stack_promoted: stack_promoted,
+    stack_promotion_eligible: stack_promo_eligible,
+    sroa_eligible: sroa_eligible,
+    sroa_fields: sroa_keys,
+    zero_rc_drop_elided: zrc_tok >= 0,
+    zero_rc_token: zrc_tok,
+    storage: storage,
+    path: loc_path,
+    line: loc_line
+  }
+end
+
+private fn exp_analyze_regions(fn_ir, origin_locations, binding_labels, origin_binding_labels)
+  let regions = []
+  let drop_count = 0
+  let reuse_count = 0
+  for bid in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[bid]
+    for pos in 0..<len(blk.operations)
+      let op = blk.operations[pos]
+      if op.op == JytIr.OP_DROP()
+        set drop_count = drop_count + 1
+      elsif op.op == JytIr.OP_REUSE()
+        set reuse_count = reuse_count + 1
+      elsif op.op == JytIr.OP_REGION_ENTER() and op.result != nil
+        let tok_id = op.result
+        let is_zrc = JytIr.opt_bool(op.attributes, 'zero_rc', false)
+        let exit_blocks = []
+        let promote_count = 0
+        let poly_calls = 0
+        for ebid in 0..<len(fn_ir.blocks)
+          for eop in fn_ir.blocks[ebid].operations
+            if eop.op == JytIr.OP_REGION_EXIT() and len(eop.operands) > 0 and eop.operands[0] == tok_id
+              set exit_blocks = exp_push_unique(exit_blocks, ebid)
+            elsif eop.op == JytIr.OP_TO_OWNED() and JytIr.opt_bool(eop.attributes, 'region_promote', false) and len(eop.operands) >= 2 and eop.operands[1] == tok_id
+              set promote_count = promote_count + 1
+            elsif eop.op == JytIr.OP_CALL() and JytIr.opt_int(eop.attributes, 'region_poly_tok', -1) == tok_id
+              set poly_calls = poly_calls + 1
+            end
+          end
+        end
+        let elided_names = []
+        for vid in 0..<len(fn_ir.values)
+          if JytIr.opt_int(fn_ir.values[vid], 'zero_rc_tok', -1) == tok_id
+            let elbl = exp_value_label(fn_ir, vid, binding_labels, origin_binding_labels)
+            set elided_names = push(elided_names, elbl.name)
+          end
+        end
+        let rloc = exp_origin_loc(origin_locations, op.origin)
+        let rpath = ''
+        let rline = 0
+        if rloc != nil
+          set rpath = rloc.path
+          set rline = rloc.line
+        end
+        set regions = push(regions, {
+          token_id: tok_id,
+          zero_rc: is_zrc,
+          enter_block: bid,
+          exit_blocks: exit_blocks,
+          elided_drops: len(elided_names),
+          elided_values: elided_names,
+          promoted_escapes: promote_count,
+          region_poly_calls: poly_calls,
+          path: rpath,
+          line: rline
+        })
+      end
+    end
+  end
+  return {regions: regions, remaining_drops: drop_count, reuse_ops: reuse_count}
+end
+
+private fn exp_collect_boxed_warnings(verified_mod)
+  let out = []
+  if !has?(verified_mod, 'warnings') or type(verified_mod.warnings) != 'array'
+    return out
+  end
+  for w in verified_mod.warnings
+    if type(w) == 'object' and has?(w, 'code') and (w.code == 'boxed_fallback' or w.code == 'managed_int_fallback')
+      set out = push(out, {
+        code: w.code,
+        path: w.path,
+        line: w.line,
+        column: w.column,
+        message: w.message
+      })
+    end
+  end
+  return out
+end
+
+private fn exp_run_pipeline(abs_path)
+  let root = exp_find_root()
+  let pipe_bin = exp_find_pipeline(root)
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-explain')
+  if !td.ok
+    warn 'hey explain: failed to create temp work dir: ' + td.error
+    Process.exit(70)
+  end
+  let work = td.value
+  let hir_out = Files.join(work, 'program.hir')
+  let mir_out = Files.join(work, 'program.mir')
+  let penv = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+  }
+  let r1 = Process.run_env_argv(penv, [pipe_bin, 'compile-hir', abs_path, hir_out])
+  if !r1.ok
+    if type(r1.stderr) == 'string' and len(Text.trim(r1.stderr)) > 0
+      warn Text.chomp(r1.stderr)
+    end
+    let _c1 = Files.remove_tree(work)
+    if r1['exit'] == 2
+      Process.exit(2)
+    end
+    Process.exit(70)
+  end
+  let r2 = Process.run_env_argv(penv, [pipe_bin, 'compile-mir', hir_out, mir_out])
+  if !r2.ok
+    if type(r2.stderr) == 'string' and len(Text.trim(r2.stderr)) > 0
+      warn Text.chomp(r2.stderr)
+    end
+    let _c2 = Files.remove_tree(work)
+    if r2['exit'] == 2
+      Process.exit(2)
+    end
+    Process.exit(70)
+  end
+  let hir_mod = Json.decode(Files.read_text(hir_out))
+  let mir_mod = Json.decode(Files.read_text(mir_out))
+  let _c3 = Files.remove_tree(work)
+  return {hir: hir_mod, mir: mir_mod}
+end
+
+private fn exp_analyze_program(abs_path, opts)
+  let artifacts = exp_run_pipeline(abs_path)
+  let hir_mod = artifacts.hir
+  let mod_ir = artifacts.mir
+  let facts_by_target = JytIr.grid_empty()
+  if has?(mod_ir, 'facts') and type(mod_ir.facts) == 'object' and has?(mod_ir.facts, 'functions') and type(mod_ir.facts.functions) == 'array'
+    for ff in mod_ir.facts.functions
+      if type(ff) == 'object' and has?(ff, 'target')
+        set facts_by_target = JytIr.target_put(facts_by_target, ff.target, ff)
+      end
+    end
+  end
+  let user_units = exp_user_unit_flags(mod_ir)
+  let tmap = exp_build_target_names(hir_mod, mod_ir)
+  let origin_locations = JytIr.opt_obj(mod_ir, 'origin_locations')
+  let binding_labels = JytIr.opt_obj(mod_ir, 'binding_labels')
+  let origin_binding_labels = JytIr.opt_obj(mod_ir, 'origin_binding_labels')
+  let fn_reports = []
+  for fn_ir in mod_ir.functions
+    let base_unit = fn_ir.target.unit
+    if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+      set base_unit = fn_ir.worker_of.unit
+    end
+    if opts.include_all or exp_is_user_unit?(user_units, base_unit)
+      let ffacts = JytIr.target_get(facts_by_target, fn_ir.target)
+      let bindings = []
+      for vid in 0..<len(fn_ir.values)
+        let brep = exp_analyze_binding(fn_ir, vid, ffacts, facts_by_target, tmap.ext_syms, origin_locations, binding_labels, origin_binding_labels)
+        if brep != nil
+          set bindings = push(bindings, brep)
+        end
+      end
+      let rinfo = exp_analyze_regions(fn_ir, origin_locations, binding_labels, origin_binding_labels)
+      let cf_slots = 0
+      if has?(fn_ir, 'cleanup_frame') and type(fn_ir.cleanup_frame) == 'object'
+        set cf_slots = fn_ir.cleanup_frame.count
+      end
+      let sym = JytIr.grid_get(tmap.syms, fn_ir.target.unit, fn_ir.target.id)
+      if sym == nil
+        set sym = ''
+      end
+      let arena_safe = ffacts != nil and ffacts.arena_safe == true
+      let pure_zrc = ffacts != nil and ffacts.pure_zero_rc_safe == true
+      let alloc_heavy = ffacts != nil and ffacts.alloc_heavy == true
+      let rcands = 0
+      if ffacts != nil and has?(ffacts, 'region_candidates') and type(ffacts.region_candidates) == 'array'
+        set rcands = len(ffacts.region_candidates)
+      end
+      set fn_reports = push(fn_reports, {
+        name: exp_fn_display_name(fn_ir, tmap),
+        symbol: sym,
+        arena_safe: arena_safe,
+        pure_zero_rc_safe: pure_zrc,
+        alloc_heavy: alloc_heavy,
+        region_poly_eligible: JytIr.opt_bool(fn_ir, 'region_poly_eligible', false),
+        region_candidates: rcands,
+        remaining_drops: rinfo.remaining_drops,
+        reuse_ops: rinfo.reuse_ops,
+        cleanup_frame_slots: cf_slots,
+        bindings: bindings,
+        regions: rinfo.regions
+      })
+    end
+  end
+  let boxed_warnings = exp_collect_boxed_warnings(mod_ir)
+  return {
+    schema: 'hey-explain-v1',
+    source: abs_path,
+    functions: fn_reports,
+    boxed_warnings: boxed_warnings
+  }
+end
+
+private fn exp_format_loc(path, line)
+  if len(path) > 0 and line > 0
+    return ' (' + path + ':' + to_s(line) + ')'
+  end
+  return ''
+end
+
+private fn exp_print_human(report, opts)
+  says 'hey explain: ' + report.source
+  for f in report.functions
+    says ''
+    let flags = []
+    if f.pure_zero_rc_safe
+      set flags = push(flags, 'pure-zero-rc')
+    elsif f.arena_safe
+      set flags = push(flags, 'arena-safe')
+    end
+    if f.region_poly_eligible
+      set flags = push(flags, 'region-poly')
+    end
+    if f.alloc_heavy
+      set flags = push(flags, 'alloc-heavy')
+    end
+    let flag_str = ''
+    if len(flags) > 0
+      set flag_str = ' [' + Text.join(flags, ', ') + ']'
+    end
+    says 'fn ' + f.name + flag_str
+    if opts.show_ownership
+      if len(f.bindings) == 0
+        says '  ownership: (no tracked bindings)'
+      else
+        for b in f.bindings
+          let esc_txt = 'non-escaping'
+          if b.escaped
+            set esc_txt = Text.join(b.escape_reasons, ', ')
+          end
+          let sroa_txt = ''
+          if b.stack_promoted and len(b.sroa_fields) > 0
+            set sroa_txt = ' | SROA stack-promoted {' + Text.join(b.sroa_fields, ', ') + '}'
+          elsif b.zero_rc_drop_elided
+            set sroa_txt = ' | @region Zero-RC drop-elided (tok %v' + to_s(b.zero_rc_token) + ')'
+          elsif b.sroa_eligible
+            set sroa_txt = ' | SROA / stack-promotion eligible'
+          elsif b.stack_promotion_eligible
+            set sroa_txt = ' | stack-promotion eligible'
+          end
+          says '  binding ' + b.name + ' : ' + b.type + ' [' + b.representation + '] -> ' + esc_txt + sroa_txt + exp_format_loc(b.path, b.line)
+        end
+      end
+    end
+    if opts.show_regions
+      if len(f.regions) == 0
+        says '  @region: none (remaining drops=' + to_s(f.remaining_drops) + ', Perceus reuse=' + to_s(f.reuse_ops) + ', cleanup slots=' + to_s(f.cleanup_frame_slots) + ')'
+      else
+        for r in f.regions
+          let kind = 'standard'
+          if r.zero_rc
+            set kind = 'Zero-RC'
+          end
+          let exits = []
+          for eb in r.exit_blocks
+            set exits = push(exits, 'bb' + to_s(eb))
+          end
+          let exit_str = Text.join(exits, ',')
+          if len(exit_str) == 0
+            set exit_str = 'none'
+          end
+          says '  @region tok=%v' + to_s(r.token_id) + ' (' + kind + ') enter=bb' + to_s(r.enter_block) + ' exit=[' + exit_str + '] elided_drops=' + to_s(r.elided_drops) + ' promoted_escapes=' + to_s(r.promoted_escapes) + ' poly_calls=' + to_s(r.region_poly_calls) + exp_format_loc(r.path, r.line)
+        end
+        says '  region summary: remaining_drops=' + to_s(f.remaining_drops) + ', Perceus reuse=' + to_s(f.reuse_ops) + ', cleanup_slots=' + to_s(f.cleanup_frame_slots)
+      end
+    end
+  end
+  if opts.show_warn_boxed
+    says ''
+    if len(report.boxed_warnings) == 0
+      says '--warn-boxed: 0 hits (all hot arithmetic and loops are statically unboxed)'
+    else
+      says '--warn-boxed: ' + to_s(len(report.boxed_warnings)) + ' hit(s):'
+      for w in report.boxed_warnings
+        says '  ' + w.path + ':' + to_s(w.line) + ':' + to_s(w.column) + ': [' + w.code + '] ' + w.message
+      end
+    end
+  end
+end
+
+program
+  let opts = exp_parse_args(Cli.args())
+  if opts.show_help
+    print exp_help()
+    return
+  end
+  if len(opts.file_path) == 0
+    warn 'hey explain: missing source file; run hey explain --help'
+    Process.exit(2)
+  end
+  let abs_path = exp_abs_path(opts.file_path)
+  if !Files.file?(abs_path)
+    warn 'hey explain: file not found: ' + opts.file_path
+    Process.exit(2)
+  end
+  let report = exp_analyze_program(abs_path, opts)
+  if opts.as_json
+    says to_json(report)
+  else
+    exp_print_human(report, opts)
+  end
+end

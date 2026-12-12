@@ -4,7 +4,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 doc=docs/humans/native-mobile-plumbing-porcelain.md
-zip_tool=tools/hey_zip_source.hey
+zip_tool=tools/jyt_zip_source.jyt
 
 test -f "$doc"
 

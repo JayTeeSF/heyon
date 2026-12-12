@@ -1,0 +1,80 @@
+# `hey doc --reserved [--format tsv|json]`: the built-ins by namespace, derived on demand from the prelude.
+#
+# Every function the prelude declares is a built-in, named by its namespace (the module that declares it) and
+# its member name; the qualified name is what is reserved. Core built-ins are also visible bare. The list is read
+# from the prelude unit's parsed syntax tree, as the resolver admitted it: each name from its declaration, the
+# namespace from the module declaration that holds it, whether it is core from the declaration, the unit from
+# the resolver's semantic key, and the one-line summary from the doc comment the parser recorded on the
+# declaration. Nothing here is a checked-in copy; the docs site runs this command from the built toolchain when
+# it publishes.
+
+import 'stdlib:Cli'
+import 'stdlib:Json'
+import 'stdlib:Text'
+import 'stdlib:JytProgramResolution'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+
+fn reserved_summary(doc)
+  if doc == nil or doc == ''
+    return ''
+  end
+  return Text.split(doc + '', "\n")[0]
+end
+
+fn reserved_rows(prelude_path)
+  let collected = JytProgramResolution.collect(prelude_path)
+  if !collected.ok
+    fail 'hey doc --reserved: could not read the prelude: ' + collected.error
+  end
+  let rows = []
+  for unit in collected.value.parse_artifact.units
+    if unit.key + '' == 'stdlib:runtime_bindings/JytPrelude.jyt'
+      for form in JytFinalSyntaxNodes.forms(unit.tree)
+        if JytFinalSyntaxNodes.kind_id(form) == JytFinalSyntaxNodes.NK_MODULE_DECL()
+          for declaration in JytFinalSyntaxNodes.body(form)
+            if JytFinalSyntaxNodes.kind_id(declaration) == JytFinalSyntaxNodes.NK_FUNCTION_DECL()
+              set rows = push(rows, {name: JytFinalSyntaxNodes.module_name(form) + '.' + JytFinalSyntaxNodes.name(declaration), core: JytFinalSyntaxNodes.implicit(declaration) == true, module: JytFinalSyntaxNodes.module_name(form) + '', unit: unit.key + '', summary: reserved_summary(JytFinalSyntaxNodes.doc(declaration))})
+            end
+          end
+        end
+      end
+    end
+  end
+  if len(rows) == 0
+    fail 'hey doc --reserved: the prelude declares no built-ins'
+  end
+  return rows
+end
+
+program
+  let args = Cli.args()
+  if len(args) < 1
+    fail 'usage: hey_doc_reserved <prelude.hey> [--format text|tsv|json]'
+  end
+  let format = 'text'
+  if len(args) >= 3 and args[1] == '--format'
+    set format = args[2]
+  elsif len(args) != 1
+    fail 'usage: hey doc --reserved [--format text|tsv|json]'
+  end
+  let rows = reserved_rows(args[0])
+  if format == 'tsv'
+    says 'name' + "\t" + 'core' + "\t" + 'module' + "\t" + 'unit' + "\t" + 'summary'
+    for row in rows
+      says row.name + "\t" + to_s(row.core) + "\t" + row.module + "\t" + row.unit + "\t" + row.summary
+    end
+  elsif format == 'json'
+    says Json.encode(rows)
+  elsif format == 'text'
+    says 'Built-ins (Hey prelude), by namespace. Core built-ins are also visible bare. A module that defines a member of a built-in namespace, or a definition that a bare call to a core built-in reaches instead, compiles with a warning.'
+    for row in rows
+      let marker = ''
+      if row.core
+        set marker = ' (core)'
+      end
+      says '  ' + row.name + marker + '  ' + row.summary
+    end
+  else
+    fail 'hey doc --reserved: unknown format ' + format + ' (text, tsv or json)'
+  end
+end

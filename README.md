@@ -8,15 +8,15 @@ Every Jayotee script, binary, test, standard library module, and interactive REP
 
 ```text
 Jayotee source (user modules + pure-Jayotee stdlib/*.jyt)
-  -> HeyTokens & lossless HeySyntaxTree
+  -> JytTokens & lossless JytSyntaxTree
   -> 67-kind Core AST & numeric (unit_id, node_id) resolution
   -> Typed Tree HIR (#TypeTuple call-instance typing)
   -> Sealed-block MIR-SSA (range proofs, 63b InlineInt, borrows, Perceus reuse, arenas)
-  -> HeyMirVerify (8 structural, SSA, borrow, credit, and region invariants)
-  -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc) -> native machine code
+  -> JytMirVerify (8 structural, SSA, borrow, credit, and region invariants)
+  -> JytMirLlvm + cached ThinLTO OS PAL (pal.bc) -> native machine code
 ```
 
-There is no C syntax-tree interpreter and no separate `heyc` driver. A committed, zero-bridge C bootstrap seed (`stdlib/HeyMirC.hey` -> `seed/`) builds Stage 1 from C once during source bootstrap and verifies the `stage2 == stage3` self-hosting fixed point; user programs always compile to native code through LLVM.
+There is no C syntax-tree interpreter and no separate `heyc` driver. A committed, zero-bridge C bootstrap seed (`stdlib/JytMirC.jyt` -> `seed/`) builds Stage 1 from C once during source bootstrap and verifies the `stage2 == stage3` self-hosting fixed point; user programs always compile to native code through LLVM.
 
 Public scripts may start with `#!/usr/bin/env jayotee`. On a warm run (`2–3 ms`), the zero-shell C11 `jayotee` launcher verifies content-addressed stamps across the script, its transitive import graph, and the compiler, then `exec`s the cached native binary directly without starting the compiler.
 

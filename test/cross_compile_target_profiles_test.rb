@@ -5,14 +5,14 @@
 # (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-musl-x64`, `windows-x64`,
 # plus `windows-gnu-x64` / Android targets):
 #   1. Target catalog, normalization, datalayout/triple/linker metadata, and fail-closed ABI rejections
-#      in `stdlib/HeyTargetProfile.hey` and `tools/hey_toolchain_core.hey`.
+#      in `stdlib/JytTargetProfile.jyt` and `tools/jyt_toolchain_core.jyt`.
 #   2. Target-aware LLVM IR emission across AAPCS64, System V x86_64, and Win64 (`x86_64-pc-windows-msvc`
 #      and `x86_64-w64-windows-gnu`), verifying Win64 `HeyStr` hidden `ptr sret(%HeyStr) align 8`
 #      indirect returns, Win64 LLP64 C `long` (`i32`) adaptation, and internal `[2 x i64]` `musttail`
 #      preservation.
 #   3. Real native object codegen (`llc -filetype=obj`) across Mach-O 64-bit, ELF64 (glibc & musl),
 #      and Win64 COFF (`0x8664`), plus C <-> Hey LLVM IR Win64 `HeyStr` / `long` ABI agreement.
-#   4. `tools/hey_toolchain.hey` and `tools/hey_selfc_pipeline.hey` `--target` plumbing without host `clang`.
+#   4. `tools/jyt_toolchain.jyt` and `tools/jyt_selfc_pipeline.jyt` `--target` plumbing without host `clang`.
 #   5. Self-contained clang-free `bin/subcmds/hey-compile --target` PE32+ executable linking (`llc` + `lld-link`)
 #      and fail-closed refusal of unconfigured host `cc` (Maintainer Ruling B3 exit `2`).
 
@@ -458,7 +458,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   File.write(min_mir_path, JSON.generate(build_minimal_entry_mir_module))
 
   # ============================================================================
-  # 1 & 2. HeyMirLlvm Target Catalog, Rejections & Multi-Target IR Emission
+  # 1 & 2. JytMirLlvm Target Catalog, Rejections & Multi-Target IR Emission
   #        (batched in a single hey invocation for <0.5s runtime)
   # ============================================================================
   batch_hey = File.join(tmp, 'emit_batch.hey')
@@ -467,8 +467,8 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     import 'stdlib:Cli'
     import 'stdlib:Files'
     import 'stdlib:Json'
-    import 'stdlib:HeyTargetProfile'
-    import 'stdlib:HeyMirLlvm'
+    import 'stdlib:JytTargetProfile'
+    import 'stdlib:JytMirLlvm'
 
     program
       let args = Cli.args()
@@ -477,7 +477,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
       let out_dir = args[2]
       let report_path = args[3]
 
-      let supported = HeyTargetProfile.supported_targets()
+      let supported = JytTargetProfile.supported_targets()
       let specs = [
         'darwin-arm64',
         'darwin-x64',
@@ -490,12 +490,12 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
       let profiles = {}
       let ir_files = {}
       for spec in specs
-        let pr = HeyTargetProfile.resolve(spec)
+        let pr = JytTargetProfile.resolve(spec)
         if !pr.ok
           fail 'resolve failed for ' + spec + ': ' + to_json(pr)
         end
         set profiles = put(profiles, spec, pr.value)
-        let em = HeyMirLlvm.emit_module_for_target(mir, spec)
+        let em = JytMirLlvm.emit_module_for_target(mir, spec)
         if !em.ok
           fail 'emit_module_for_target failed for ' + spec + ': ' + to_json(em)
         end
@@ -507,7 +507,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
         set ir_files = put(ir_files, spec, ll_path)
       end
 
-      let min_win = HeyMirLlvm.emit_module_for_target(min_mir, 'windows-x64')
+      let min_win = JytMirLlvm.emit_module_for_target(min_mir, 'windows-x64')
       if !min_win.ok
         fail 'emit_module_for_target min_win failed: ' + to_json(min_win)
       end
@@ -526,7 +526,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
       ]
       let rejections = {}
       for bspec in bad_specs
-        let br = HeyTargetProfile.resolve(bspec)
+        let br = JytTargetProfile.resolve(bspec)
         set rejections = put(rejections, bspec, {ok: br.ok})
       end
 
@@ -545,13 +545,13 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   HEY
 
   out, err, rc = run_cmd(env, HEY_BIN, batch_hey, mir_path, min_mir_path, tmp, batch_json_path)
-  check('HeyMirLlvm multi-target profile + IR batch succeeds', rc == 0, "rc=#{rc} err=#{err} out=#{out}")
+  check('JytMirLlvm multi-target profile + IR batch succeeds', rc == 0, "rc=#{rc} err=#{err} out=#{out}")
   abort('cannot continue without batch report') unless File.exist?(batch_json_path)
 
   report = JSON.parse(File.read(batch_json_path))
   required_targets = %w[darwin-arm64 darwin-x64 linux-x64 linux-arm64 linux-musl-x64 windows-x64]
   required_targets.each do |t|
-    check("HeyMirLlvm.supported_targets includes #{t}", report['supported'].include?(t))
+    check("JytMirLlvm.supported_targets includes #{t}", report['supported'].include?(t))
   end
 
   expected_profiles = {
@@ -705,7 +705,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
       c_mod = LlvmIntrinsicAbi.probe_module(c_probe_bc)
       c_sret = c_mod.decl('hey_str_from_static')
       c_push = c_mod.decl('hey_frame_cleanup_push')
-      check('Win64 C frontend agrees with HeyMirLlvm: HeyStr uses sret(%struct.HeyStr) align 8 and long is i32',
+      check('Win64 C frontend agrees with JytMirLlvm: HeyStr uses sret(%struct.HeyStr) align 8 and long is i32',
             c_sret&.signature?('ptr', 'ptr', returns: 'void') &&
               c_sret.sret?(0, align: 8, type_includes: 'HeyStr') &&
               c_push&.signature?('ptr', 'ptr', 'ptr', 'i32', returns: 'void'))
@@ -713,7 +713,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   end
 
   # ============================================================================
-  # 4. `tools/hey_toolchain.hey` & `tools/hey_selfc_pipeline.hey` `--target`
+  # 4. `tools/jyt_toolchain.jyt` & `tools/jyt_selfc_pipeline.jyt` `--target`
   # ============================================================================
   # Run hey_toolchain with PATH stripped of clang/cc so clang-free target-profile is proven
   minimal_sys_bin = File.join(tmp, 'sys-bin')
@@ -973,7 +973,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   fake_sdk = File.join(tmp, 'fake-musl-collision-sdk')
   FileUtils.mkdir_p(File.join(fake_sdk, 'lib/hey/targets/linux-arm64'))
   FileUtils.mkdir_p(File.join(fake_sdk, 'stdlib'))
-  FileUtils.cp(File.join(ROOT, 'stdlib/Version.hey'), File.join(fake_sdk, 'stdlib/Version.hey'))
+  FileUtils.cp(File.join(ROOT, 'stdlib/Version.jyt'), File.join(fake_sdk, 'stdlib/Version.jyt'))
   File.write(File.join(fake_sdk, 'lib/hey/targets/linux-arm64/hey_runtime.o'), 'GLIBC_RT_SENTINEL')
   _, err_musl_rt, rc_musl_rt = run_cmd(
     clang_free_env.merge('HEY_ROOT' => fake_sdk, 'HEY_PIPELINE_BIN' => stub_pipeline),

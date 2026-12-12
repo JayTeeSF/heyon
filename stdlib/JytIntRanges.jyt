@@ -1,0 +1,307 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: exact machine-integer interval algebra shared by MIR facts, physical selection, and verification
+import 'JytHirTypes.jyt'
+
+private fn hir_min_i64()
+  return -9223372036854775808
+end
+
+private fn hir_max_i64()
+  return 9223372036854775807
+end
+
+private fn hir_min_bound(a, b)
+  if a == nil or b == nil
+    return nil
+  end
+  if a < b
+    return a
+  end
+  return b
+end
+
+private fn hir_max_bound(a, b)
+  if a == nil or b == nil
+    return nil
+  end
+  if a > b
+    return a
+  end
+  return b
+end
+
+private fn hir_mul_range(left, right)
+  if left.min == nil or left.max == nil or right.min == nil or right.max == nil
+    if left.min != nil and left.min >= 0 and right.min != nil and right.min >= 0
+      return JytIntRanges.make(left.min * right.min, nil)
+    elsif left.max != nil and left.max <= 0 and right.max != nil and right.max <= 0
+      return JytIntRanges.make(left.max * right.max, nil)
+    elsif left.min != nil and left.min >= 0 and right.max != nil and right.max <= 0
+      return JytIntRanges.make(nil, left.min * right.max)
+    elsif left.max != nil and left.max <= 0 and right.min != nil and right.min >= 0
+      return JytIntRanges.make(nil, left.max * right.min)
+    end
+    return JytIntRanges.unbounded()
+  end
+  let p1 = left.min * right.min
+  let p2 = left.min * right.max
+  let p3 = left.max * right.min
+  let p4 = left.max * right.max
+  let lo = hir_min_bound(hir_min_bound(p1, p2), hir_min_bound(p3, p4))
+  let hi = hir_max_bound(hir_max_bound(p1, p2), hir_max_bound(p3, p4))
+  return JytIntRanges.make(lo, hi)
+end
+
+private fn hir_next_pow2_minus_1(val)
+  let mask = 1
+  while mask < val and mask < 4611686018427387904
+    set mask = mask * 2 + 1
+  end
+  if mask < val
+    return hir_max_i64()
+  end
+  return mask
+end
+
+private fn hir_bitwise_range(op_id, left, right)
+  if op_id == JytHirTypes.OP_BIT_AND()
+    if right.min != nil and right.min >= 0 and right.max != nil
+      if left.min != nil and left.min >= 0 and left.max != nil
+        return JytIntRanges.make(0, hir_min_bound(left.max, right.max))
+      end
+      return JytIntRanges.make(0, right.max)
+    elsif left.min != nil and left.min >= 0 and left.max != nil
+      return JytIntRanges.make(0, left.max)
+    end
+  end
+  if left.min == nil or left.max == nil or right.min == nil or right.max == nil
+    return JytIntRanges.unbounded()
+  end
+  if op_id == JytHirTypes.OP_BIT_AND() and right.min >= 0
+    return JytIntRanges.make(0, right.max)
+  elsif op_id == JytHirTypes.OP_BIT_AND() and left.min >= 0
+    return JytIntRanges.make(0, left.max)
+  elsif (op_id == JytHirTypes.OP_BIT_OR() or op_id == JytHirTypes.OP_BIT_XOR()) and left.min >= 0 and right.min >= 0
+    let top = hir_max_bound(left.max, right.max)
+    if top <= hir_max_i64()
+      return JytIntRanges.make(0, hir_next_pow2_minus_1(top))
+    end
+  elsif op_id == JytHirTypes.OP_SHIFT_LEFT() and left.min >= 0 and right.min >= 0 and right.max <= 62
+    return JytIntRanges.make(left.min << right.min, left.max << right.max)
+  elsif op_id == JytHirTypes.OP_SHIFT_RIGHT() and left.min >= 0 and right.min >= 0 and right.max <= 62
+    return JytIntRanges.make(left.min >> right.max, left.max >> right.min)
+  end
+  if JytIntRanges.fits_i64?(left) and JytIntRanges.fits_i64?(right) and op_id != JytHirTypes.OP_SHIFT_LEFT()
+    return JytIntRanges.i64_range()
+  end
+  return JytIntRanges.unbounded()
+end
+
+private fn hir_abs_int(x)
+  if x < 0
+    return 0 - x
+  end
+  return x
+end
+
+module JytIntRanges
+  fn make(lo, hi)
+    return {empty: false, min: lo, max: hi}
+  end
+
+  fn unbounded()
+    return {empty: false, min: nil, max: nil}
+  end
+
+  fn empty()
+    return {empty: true, min: nil, max: nil}
+  end
+
+  fn empty?(r)
+    return r != nil and r.empty
+  end
+
+  fn constant(value)
+    if type(value) != 'integer'
+      return {empty: false, min: nil, max: nil}
+    end
+    return {empty: false, min: value, max: value}
+  end
+
+  fn i64_range()
+    return {empty: false, min: hir_min_i64(), max: hir_max_i64()}
+  end
+
+  fn i32_range()
+    return {empty: false, min: -2147483648, max: 2147483647}
+  end
+
+  fn fits_i64?(r)
+    if r == nil or r.empty or r.min == nil or r.max == nil
+      return false
+    end
+    return r.min >= hir_min_i64() and r.max <= hir_max_i64()
+  end
+
+  fn fits_i32?(r)
+    if r == nil or r.empty or r.min == nil or r.max == nil
+      return false
+    end
+    return r.min >= -2147483648 and r.max <= 2147483647
+  end
+
+  fn has_narrow_length?(ty_id)
+    return ty_id == JytHirTypes.TY_STRING() or ty_id == JytHirTypes.TY_BYTES() or (ty_id >= JytHirTypes.TY_ARRAY() and ty_id <= JytHirTypes.TY_BOOL_ARRAY())
+  end
+
+  fn join(left, right)
+    if left == nil
+      return right
+    elsif right == nil
+      return left
+    elsif left.empty
+      return right
+    elsif right.empty
+      return left
+    end
+    return {empty: false, min: hir_min_bound(left.min, right.min), max: hir_max_bound(left.max, right.max)}
+  end
+
+  fn widen(previous, next_r)
+    if previous == nil
+      return next_r
+    elsif next_r == nil
+      return previous
+    elsif previous.empty
+      return next_r
+    elsif next_r.empty
+      return previous
+    end
+    let lo = next_r.min
+    if previous.min == nil or (lo != nil and lo < previous.min)
+      set lo = nil
+    end
+    let hi = next_r.max
+    if previous.max == nil or (hi != nil and hi > previous.max)
+      set hi = nil
+    end
+    return {empty: false, min: lo, max: hi}
+  end
+
+  fn intersect(left, right)
+    if left == nil
+      return right
+    elsif right == nil
+      return left
+    elsif left.empty or right.empty
+      return JytIntRanges.empty()
+    end
+    let lo = left.min
+    if lo == nil or (right.min != nil and right.min > lo)
+      set lo = right.min
+    end
+    let hi = left.max
+    if hi == nil or (right.max != nil and right.max < hi)
+      set hi = right.max
+    end
+    if lo != nil and hi != nil and lo > hi
+      return {empty: false, min: lo, max: lo}
+    end
+    return {empty: false, min: lo, max: hi}
+  end
+
+  fn intersect_strict(left, right)
+    if left == nil
+      return right
+    elsif right == nil
+      return left
+    elsif left.empty or right.empty
+      return JytIntRanges.empty()
+    end
+    let lo = left.min
+    if lo == nil or (right.min != nil and right.min > lo)
+      set lo = right.min
+    end
+    let hi = left.max
+    if hi == nil or (right.max != nil and right.max < hi)
+      set hi = right.max
+    end
+    if lo != nil and hi != nil and lo > hi
+      return JytIntRanges.empty()
+    end
+    return {empty: false, min: lo, max: hi}
+  end
+
+  fn negate(r)
+    if r == nil
+      return nil
+    elsif r.empty
+      return r
+    end
+    let lo = nil
+    if r.max != nil
+      set lo = 0 - r.max
+    end
+    let hi = nil
+    if r.min != nil
+      set hi = 0 - r.min
+    end
+    return {empty: false, min: lo, max: hi}
+  end
+
+  fn modulo(left, right)
+    if left == nil or right == nil
+      return nil
+    elsif left.empty or right.empty
+      return JytIntRanges.empty()
+    end
+    if right.min == nil or right.max == nil
+      return JytIntRanges.unbounded()
+    end
+    if right.min == 0 and right.max == 0
+      return JytIntRanges.unbounded()
+    end
+    let cap = 0
+    if right.min == -9223372036854775808
+      set cap = 9223372036854775807
+    else
+      let mag_min = hir_abs_int(right.min)
+      let mag_max = hir_abs_int(right.max)
+      let bound = mag_max
+      if mag_min > bound
+        set bound = mag_min
+      end
+      set cap = bound - 1
+    end
+    if left.min != nil and left.min >= 0
+      return {empty: false, min: 0, max: cap}
+    end
+    return {empty: false, min: 0 - cap, max: cap}
+  end
+
+  fn binary(op_id, left, right)
+    if left == nil or right == nil
+      return nil
+    elsif left.empty or right.empty
+      return JytIntRanges.empty()
+    end
+    if op_id == JytHirTypes.OP_ADD()
+      let lo = nil
+      if left.min != nil and right.min != nil
+        set lo = left.min + right.min
+      end
+      let hi = nil
+      if left.max != nil and right.max != nil
+        set hi = left.max + right.max
+      end
+      return {empty: false, min: lo, max: hi}
+    elsif op_id == JytHirTypes.OP_SUBTRACT()
+      return JytIntRanges.binary(JytHirTypes.OP_ADD(), left, JytIntRanges.negate(right))
+    elsif op_id == JytHirTypes.OP_MULTIPLY()
+      return hir_mul_range(left, right)
+    elsif op_id >= JytHirTypes.OP_BIT_AND() and op_id <= JytHirTypes.OP_SHIFT_RIGHT()
+      return hir_bitwise_range(op_id, left, right)
+    end
+    return {empty: false, min: nil, max: nil}
+  end
+end

@@ -2,13 +2,13 @@
 
 # Canonical MIR schemas B (Findings 28, 29, 30, 34):
 #   - Finding 28: one canonical property key attribute (op.attributes.key); reject field/member/property/selector
-#     and conflicting physical.key across HeyMirPhysical, HeyMirVerify, HeyMirLlvm, and HeyMirC.
+#     and conflicting physical.key across JytMirPhysical, JytMirVerify, JytMirLlvm, and JytMirC.
 #   - Finding 29: one canonical spread_indices + compact string keys schema; retire spread_prefix, spreads,
 #     entries, and nil-key fallbacks, and reject duplicate/unsorted/out-of-bounds spread indices.
 #   - Finding 30: require explicit valid op.attributes.mode on OP_OBSERVE matching the physical helper; never
 #     default to 'says' or guess from op.attributes.name.
 #   - Finding 34: collision-free host export symbols (ready? vs ready_), strict HEY_HOST_CONTRACTS validation,
-#     and full host_exports verification in HeyMirVerify before LLVM or C emission.
+#     and full host_exports verification in JytMirVerify before LLVM or C emission.
 require_relative 'support/runtime_descriptor_harness'
 require_relative 'support/real_ir_graph_fixture'
 
@@ -151,7 +151,7 @@ verify_mutants = {
 }
 t.refuse_all(verify_mutants)
 
-# Finding 34: Host export symbol collision ('ready?' vs 'ready_'), strict HEY_HOST_CONTRACTS, and HeyMirVerify host_exports
+# Finding 34: Host export symbol collision ('ready?' vs 'ready_'), strict HEY_HOST_CONTRACTS, and JytMirVerify host_exports
 exp_adm = File.join(t.out, 'exp.admitted.json')
 exp_hir = File.join(t.out, 'exp.hir.json')
 ok_ea, log_ea = t.phase('resolve-source', EXPORT_FIXTURE, exp_adm)
@@ -270,7 +270,7 @@ if st_lm.success?
   t.refuse_all(host_mutants)
 end
 
-# Strict HEY_HOST_CONTRACTS validation in HeyMirLinkPlan
+# Strict HEY_HOST_CONTRACTS validation in JytMirLinkPlan
 bad_contracts = {
   'contracts_non_array_object' => '{}',
   'contracts_scalar_entry' => '[123]',

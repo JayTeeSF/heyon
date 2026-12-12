@@ -2,7 +2,7 @@
 
 # Shared driver for the runtime-descriptor family tests (docs/developers/runtime-descriptor.md). Each family
 # test compiles a fixture through the public phase driver, mutates single contract fields to prove
-# HeyMirVerify refuses them before either backend emits code, and runs the fixture natively through LLVM
+# JytMirVerify refuses them before either backend emits code, and runs the fixture natively through LLVM
 # and through the C bootstrap route under HEY_RC_ASSERT=1. It needs a built native phase driver and
 # product and refuses clearly when either is absent rather than interpreting the pipeline.
 require 'json'
@@ -14,7 +14,7 @@ module RuntimeDescriptorHarness
   ROOT = File.expand_path('../..', __dir__)
   DRIVER = File.expand_path(ENV.fetch('VERIFY_PIPELINE', File.join(ROOT, 'build', 'hey-selfc-pipeline')))
   HEY = File.expand_path(ENV.fetch('HEY_PRODUCT', File.join(ROOT, 'build', 'hey')))
-  MIR_FILES = %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify HeyMirLlvm HeyMirC].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
+  MIR_FILES = %w[JytMirPhysical JytMirFacts JytMirOwnership JytMirVerify JytMirLlvm JytMirC].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
 
   module_function
 
@@ -145,7 +145,7 @@ module RuntimeDescriptorHarness
 
     # No non-backend MIR phase names the family by C symbol, number or name.
     def single_authority(pattern, label)
-      %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }.each do |path|
+      %w[JytMirPhysical JytMirFacts JytMirOwnership JytMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }.each do |path|
         hits = File.read(path).scan(pattern)
         check(hits.empty?, "#{File.basename(path)} matches no #{label} symbol, number or name (#{hits.size} found)")
       end

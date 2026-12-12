@@ -119,7 +119,7 @@ File.write(host, Open3.capture2(clean, heyc, 'toolchain', '--target-profile', '-
 lanes = pair.transform_values { |built| built.fetch('hey_selfc_pipeline') }
 lanes['reference'] = reference if reference
 programs.each do |relative|
-  name = File.basename(relative, '.hey')
+  name = File.basename(relative, File.extname(relative))
   texts = lanes.to_h do |lane, pipeline|
     base = "#{out}/programs/#{lane}/#{name}"
     FileUtils.mkdir_p(File.dirname(base))

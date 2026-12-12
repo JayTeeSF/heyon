@@ -4,12 +4,12 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"; cd "$ROOT"
 if [ -x build/hey-repl ]; then HEY_REPL="./build/hey-repl"; else HEY_REPL="./bin/hey"; fi
 out_dir="build/repl-selfhost-import-smoke"; rm -rf "$out_dir"; mkdir -p "$out_dir"
 cat > "$out_dir/input.in" <<'HEY'
-import "stdlib/HeySource.hey"
-import "stdlib/HeyTokens.hey"
-import "stdlib/HeySyntaxTree.hey"
+import "stdlib/JytSource.jyt"
+import "stdlib/JytTokens.jyt"
+import "stdlib/JytSyntaxTree.jyt"
 let src = make_synthetic_source_text_file(0, "<inline>", "program\n  says \"ok\"\nend\n")
 let tokens = read_source_file_into_tokens(src)
-let tree = HeySyntaxTree.parse_unit_tokens(tokens, 0)
+let tree = JytSyntaxTree.parse_unit_tokens(tokens, 0)
 says len(tokens) > 0
 says tree != nil
 quit

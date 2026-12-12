@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The product link dead-strips unreachable code (tools/hey_toolchain_core.hey tc_dead_strip). Decided from the
+# The product link dead-strips unreachable code (tools/jyt_toolchain_core.jyt tc_dead_strip). Decided from the
 # linked executable's symbol table (nm), never from IR text:
 #   1. a module with a called and an uncalled function: the called one is defined in the executable, the
 #      uncalled one is not;

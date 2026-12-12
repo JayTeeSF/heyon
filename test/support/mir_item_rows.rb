@@ -1,4 +1,4 @@
-# Typed MIR item rows for a source program, read from HeyMir.parse_text_typed (never the MIR text). One row per
+# Typed MIR item rows for a source program, read from JytMir.parse_text_typed (never the MIR text). One row per
 # function item: [target, parameter kinds, result kind, parameter semantic types, local name:representation].
 # MirItemRows.new(label, tmp_prefix).items(source, name); #route(name) is its HIR route; #fail(message) aborts
 # with the label and evidence dir.
@@ -24,23 +24,23 @@ class MirItemRows
     probe = out + '/probe.hey'
     File.write(probe, <<~'HEY')
       import 'stdlib:Cli'
-      import 'stdlib:HeyProgramResolution'
-      import 'stdlib:HeyHir'
-      import 'stdlib:HeyMir'
+      import 'stdlib:JytProgramResolution'
+      import 'stdlib:JytHir'
+      import 'stdlib:JytMir'
       import 'stdlib:Files'
       import 'stdlib:Text'
 
       program
         let args = Cli.args()
         if args[0] == 'resolve'
-          HeyProgramResolution.run_admitted(args[1], args[2], args[2] + '.admitted.json')
+          JytProgramResolution.run_admitted(args[1], args[2], args[2] + '.admitted.json')
         elsif args[0] == 'hir'
-          HeyHir.emit_file_to_path(args[1], args[2], args[3])
+          JytHir.emit_file_to_path(args[1], args[2], args[3])
         elsif args[0] == 'mir'
-          HeyMir.lower_file_to_path(args[1], args[2])
+          JytMir.lower_file_to_path(args[1], args[2])
         else
           # One row per function item: definition target, parameter kinds, result kind, boxed binding count.
-          let parsed = HeyMir.parse_text_typed(Files.read_text(args[1]))
+          let parsed = JytMir.parse_text_typed(Files.read_text(args[1]))
           if !parsed.ok
             says 'PARSE-FAILED ' + parsed.error
           else

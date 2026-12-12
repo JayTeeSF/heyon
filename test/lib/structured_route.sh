@@ -22,7 +22,7 @@ sr_pipe() { # sr_pipe <root> <pipeline arguments...>
   if [ -n "${PIPELINE:-}" ] && [ "$sp_root" = "$ROOT" ]; then
     sr_env "$sp_root" "$PIPELINE" "$@"
   else
-    sr_env "$sp_root" "$ROOT/build/hey" "$sp_root/tools/hey_selfc_pipeline.hey" "$@"
+    sr_env "$sp_root" "$ROOT/build/hey" "$sp_root/tools/jyt_selfc_pipeline.jyt" "$@"
   fi
 }
 

@@ -54,16 +54,16 @@ fi
 trap 'rm -rf "$WORK"' EXIT
 
 # The files that DECIDE how a program is lowered. Only these can permit a degraded lowering.
-DRIVER_FILES="tools/hey_selfc_pipeline.hey tools/hey_resolve_program.hey stdlib/HeyHir.hey stdlib/HeyMir.hey stdlib/HeyMirLowering.hey stdlib/HeyMirPhysical.hey stdlib/HeyMirOwnership.hey stdlib/HeyMirVerify.hey stdlib/HeyMirLlvm.hey stdlib/HeyMirC.hey"
+DRIVER_FILES="tools/jyt_selfc_pipeline.jyt tools/jyt_resolve_program.jyt stdlib/JytHir.jyt stdlib/JytMir.jyt stdlib/JytMirLowering.jyt stdlib/JytMirPhysical.jyt stdlib/JytMirOwnership.jyt stdlib/JytMirVerify.jyt stdlib/JytMirLlvm.jyt stdlib/JytMirC.jyt"
 # Entry points a USER build goes through (minimal C11 launcher + pure-Hey compiler driver).
 if [ -f runtime/hey_cli_driver.c ]; then
-  ENTRY_FILES="runtime/hey_cli_driver.c runtime/hey_run_fast.c runtime/driver_common.c tools/hey_driver.hey tools/hey_driver_cli.hey tools/hey_driver_pipeline.hey tools/hey_driver_runtime_cache.hey tools/hey_driver_targets.hey"
+  ENTRY_FILES="runtime/hey_cli_driver.c runtime/hey_run_fast.c runtime/driver_common.c tools/jyt_driver.jyt tools/jyt_driver_cli.jyt tools/jyt_driver_pipeline.jyt tools/jyt_driver_runtime_cache.jyt tools/jyt_driver_targets.jyt"
 else
   ENTRY_FILES="bin/subcmds/hey-compile bin/subcmds/hey-phase bin/subcmds/hey-selfc"
 fi
 # Class 2's screen runs over every production .hey source, because an optional-artifact hatch can be
 # introduced in any module the drivers call into.
-ARTIFACT_FILES="$(ls tools/*.hey stdlib/*.hey 2>/dev/null)"
+ARTIFACT_FILES="$(ls tools/*.jyt stdlib/*.jyt 2>/dev/null)"
 
 # Strip Hey/shell/C comments, preserving `#{...}` string interpolation.
 strip_comments() {
@@ -106,15 +106,15 @@ exclude_env() {
 # Class 2: `<ident> == ''` sites that are not "proceed without a required artifact".
 exclude_artifact() {
   case "$1" in
-    # Fails CLOSED on empty -- the opposite of a hatch (tools/check_source_archive.hey -- `fail 'source archive version is empty'`).
-    "tools/check_source_archive.hey	archive_version") return 0 ;;
+    # Fails CLOSED on empty -- the opposite of a hatch (tools/check_source_archive.jyt -- `fail 'source archive version is empty'`).
+    "tools/check_source_archive.jyt	archive_version") return 0 ;;
     # Filesystem predicates (tc_accessible_file? / tc_readable? return false), PATH env splitting (tc_executable_path),
     # and SDK-vs-checkout layout inspection (tc_link_inputs returns exit 70 when runtime inputs are incomplete).
-    "tools/hey_toolchain_core.hey	path") return 0 ;;
+    "tools/jyt_toolchain_core.jyt	path") return 0 ;;
     # A string-derivation helper (namespace from a path); no artifact is read (hey_names_namespace_from_path_value).
-    "stdlib/HeyNames.hey	import_path") return 0 ;;
-    # Refuses on empty: compiler execution input without a path and digest (HeyCompilerExecution).
-    "tools/hey_compiler_execution.hey	path") return 0 ;;
+    "stdlib/JytNames.jyt	import_path") return 0 ;;
+    # Refuses on empty: compiler execution input without a path and digest (JytCompilerExecution).
+    "tools/jyt_compiler_execution.jyt	path") return 0 ;;
   esac
   return 1
 }
@@ -201,7 +201,7 @@ count_unlowered_target() {
       bd, root = ARGV
       prod = File.join(bd, "hey-selfc-pipeline-product")
       rec_path = "#{prod}.build-cache.json"
-      src_path = File.join(root, "tools/hey_selfc_pipeline.hey")
+      src_path = File.join(root, "tools/jyt_selfc_pipeline.jyt")
       exit 1 unless File.file?(prod) && File.file?(rec_path) && File.file?(src_path)
       rec = JSON.parse(File.read(rec_path))
       exit 1 unless rec["fixpoint"] == "verified" && !rec["first_ll_sha256"].to_s.empty? && rec["first_ll_sha256"] == rec["second_ll_sha256"]
@@ -210,15 +210,15 @@ count_unlowered_target() {
       entry = inputs.find { |i| i.is_a?(Hash) && File.expand_path(i["path"].to_s) == File.expand_path(src_path) }
       exit 1 unless entry && entry["sha256"] == Digest::SHA256.file(src_path).hexdigest
     ' "$BD" "$ROOT" 2>/dev/null; then
-      "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/hey_selfc_pipeline.hey -o "$out/hey-selfc-pipeline" >"$out/hey-selfc-pipeline.log" 2>&1 \
-        || printf 'hey-selfc-pipeline\ttools/hey_selfc_pipeline.hey\n'
+      "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/jyt_selfc_pipeline.jyt -o "$out/hey-selfc-pipeline" >"$out/hey-selfc-pipeline.log" 2>&1 \
+        || printf 'hey-selfc-pipeline\ttools/jyt_selfc_pipeline.jyt\n'
     fi
 
-    "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/hey_run.hey -o "$out/hey-full" >"$out/hey-full.log" 2>&1 \
-      || printf 'hey-full\ttools/hey_run.hey\n'
+    "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/jyt_run.jyt -o "$out/hey-full" >"$out/hey-full.log" 2>&1 \
+      || printf 'hey-full\ttools/jyt_run.jyt\n'
 
-    "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/hey_package.hey -o "$out/hey-package" >"$out/hey-package.log" 2>&1 \
-      || printf 'hey-package\ttools/hey_package.hey\n'
+    "$ROOT/bin/subcmds/hey-compile" build --keep-ir tools/jyt_package.jyt -o "$out/hey-package" >"$out/hey-package.log" 2>&1 \
+      || printf 'hey-package\ttools/jyt_package.jyt\n'
   )
 }
 

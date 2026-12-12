@@ -6,7 +6,7 @@ import 'stdlib:Files'
 import 'stdlib:Json'
 import 'stdlib:Process'
 import 'stdlib:Text'
-import 'stdlib:HeyHirTypes'
+import 'stdlib:JytHirTypes'
 
 fn must(label, ok)
   if !ok
@@ -65,8 +65,8 @@ program
 
   let main_hir = emit_hir_doc(main, work + '/main')
   let r3 = must('the frontend emits HIR for the repro', main_hir != nil)
-  let r4 = must('the declaration joined to Value (was: choice:Int)', has_mutable_binding_of_type?(main_hir, HeyHirTypes.TY_VALUE()))
-  let r5 = must('the mutable binding did not stay Int', !has_mutable_binding_of_type?(main_hir, HeyHirTypes.TY_INT()))
+  let r4 = must('the declaration joined to Value (was: choice:Int)', has_mutable_binding_of_type?(main_hir, JytHirTypes.TY_VALUE()))
+  let r5 = must('the mutable binding did not stay Int', !has_mutable_binding_of_type?(main_hir, JytHirTypes.TY_INT()))
 
   let family = work + '/family.hey'
   let staged_family = Files.write_atomic(family, "import 'stdlib:Json'\n\nfn show(value)\n  return '' + value\nend\n\nfn pick(body)\n  let inner = -1\n  set inner = body.choice\n  return inner\nend\n\nprogram\n  let body = Json.decode('{\"choice\":\"abc\"}')\n  let said = -1\n  set said = body.choice\n  says 'A' + said\n  let passed = -1\n  set passed = body.choice\n  says 'B' + show(passed)\n  says 'C' + show(pick(body))\n  let stored = -1\n  set stored = body.choice\n  let obj = {picked: stored}\n  says 'D' + obj.picked\n  let guarded = -1\n  if has?(body, 'choice')\n    set guarded = body.choice\n  end\n  says 'E' + show(guarded)\n  let flag = false\n  set flag = body.choice\n  says 'F' + show(flag)\nend\n")
@@ -96,8 +96,8 @@ program
     fail 'could not stage the accumulator control'
   end
   let acc_hir = emit_hir_doc(acc, work + '/accumulator')
-  let r9 = must('the arithmetic accumulator KEEPS its Int declaration', has_mutable_binding_of_type?(acc_hir, HeyHirTypes.TY_INT()))
-  let r10 = must('and does not widen to Value', !has_mutable_binding_of_type?(acc_hir, HeyHirTypes.TY_VALUE()))
+  let r9 = must('the arithmetic accumulator KEEPS its Int declaration', has_mutable_binding_of_type?(acc_hir, JytHirTypes.TY_INT()))
+  let r10 = must('and does not widen to Value', !has_mutable_binding_of_type?(acc_hir, JytHirTypes.TY_VALUE()))
   let acc_i = Process.run_argv(['./bin/hey', acc])
   let built_acc = Process.run_argv(['./bin/hey', 'build', acc, '-o', work + '/acc-bin'])
   let acc_c = Process.run_argv([work + '/acc-bin'])

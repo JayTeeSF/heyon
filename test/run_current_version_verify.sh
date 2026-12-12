@@ -68,7 +68,7 @@ run 'Windows generated child promotion receipt contract' ./bin/hey test specs/la
 run 'Windows generated child test bundle' test/regression_windows_native_test_bundle.sh
 
 if [ "$scope" = '--current-slice' ]; then
-  run 'verification manifest' ./bin/hey tools/check_verification_manifest.hey
+  run 'verification manifest' ./bin/hey tools/check_verification_manifest.jyt
   printf '\ncurrent verification ok scope=%s\n' "$scope"
   exit 0
 fi
@@ -144,7 +144,7 @@ run 'executable Tour of Hey' ./bin/hey tour verify
 run 'Tour unrelated cwd regression' test/regression_tour_of_hey.sh
 run 'Tour language contract' ./bin/hey test specs/language/1014_executable_tour_of_hey.hey
 run 'documentation information architecture contract' ./bin/hey test specs/language/1015_documentation_information_architecture.hey
-run 'documentation information architecture audit' ./bin/hey tools/check_docs_information_architecture.hey
+run 'documentation information architecture audit' ./bin/hey tools/check_docs_information_architecture.jyt
 run 'browser playground profile contract' ./bin/hey test specs/language/1020_browser_playground_profile.hey
 run 'integrated learning portal contract' ./bin/hey test specs/language/1021_integrated_learning_portal.hey
 run 'learning portal product contract' ./bin/hey test specs/compiler/997_browser_learning_portal_product_contract.hey
@@ -155,7 +155,7 @@ run 'Linux target-contained SDK and run bundle' test/regression_linux_sdk_target
 run 'Darwin target-contained SDK and run bundle' test/regression_darwin_sdk_target_closure.sh
 run 'Linux release and contained-toolchain closure' test/regression_vendor_container_modern_llvm.sh
 run 'scheduler profile smoke' ./libexec/perf scheduler --skip-build --max-workers 2 --runs 1 --actor-items 200 --worker-items 200 --job-items 100 --stream-items 40 --rounds 2 --out build/regression-scheduler-profile
-run 'verification manifest' ./bin/hey tools/check_verification_manifest.hey
+run 'verification manifest' ./bin/hey tools/check_verification_manifest.jyt
 run 'documentation smoke' make docs-smoke
 run 'documentation layout smoke' make docs-layout-smoke
 

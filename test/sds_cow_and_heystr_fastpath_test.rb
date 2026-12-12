@@ -107,7 +107,7 @@ def compile_hey_c_program(name, hey_source)
     c_out, RUNTIME_OBJ,
     DEAD_STRIP_FLAG, *OPENSSL_LIBS, '-lm', '-lpthread', '-o', bin
   )
-  need(st_c.success?, "#{name} HeyMirC clang compile failed:\n#{out_c}\n#{err_c}")
+  need(st_c.success?, "#{name} JytMirC clang compile failed:\n#{out_c}\n#{err_c}")
   [File.read(c_out), bin]
 end
 
@@ -479,7 +479,7 @@ need(st3f.success? && out3f.strip == '800:abcdabcd:abcdefghijklm?', "MIR SDS app
 results << 'mir_to_llvm_sds_append_loop_and_static_negative_control'
 
 # ==============================================================================
-# 4. MIR/LLVM + HeyMirC End-to-End: Unboxed HeyStr/i64 Specialization & COW Twin
+# 4. MIR/LLVM + JytMirC End-to-End: Unboxed HeyStr/i64 Specialization & COW Twin
 # ==============================================================================
 hey_map_src = <<~'HEY'
   import 'stdlib:Files'
@@ -555,11 +555,11 @@ out4f, err4f, st4f = run_bin(bin_map, utf8_input, env: { 'HEY_RC_COW_FORCE_SHARE
 need(st4f.success? && out4f.strip == '8.0|-5.5|snap_has_abo=false', "MIR HeyStr map/split/fixed force-shared failed: #{out4f} #{err4f}")
 results << 'mir_to_llvm_heystr_stream_map_split_fixed_and_cow_snapshot'
 
-# 5. Verified MIR C emitter (HeyMirC) parity on the exact same program!
+# 5. Verified MIR C emitter (JytMirC) parity on the exact same program!
 c_map, cbin_map = compile_hey_c_program('mir_c_heystr_map_split_fixed', hey_map_src)
-need(c_map.include?('hey_llvm_json_put_str_value_take_receiver('), 'expected HeyMirC output to contain hey_llvm_json_put_str_value_take_receiver')
+need(c_map.include?('hey_llvm_json_put_str_value_take_receiver('), 'expected JytMirC output to contain hey_llvm_json_put_str_value_take_receiver')
 out5, err5, st5 = run_bin(cbin_map, utf8_input)
-need(st5.success? && out5.strip == '8.0|-5.5|snap_has_abo=false', "HeyMirC run failed (exit #{st5.exitstatus}): #{out5} #{err5}")
+need(st5.success? && out5.strip == '8.0|-5.5|snap_has_abo=false', "JytMirC run failed (exit #{st5.exitstatus}): #{out5} #{err5}")
 results << 'mir_to_c_heystr_parity'
 
 FileUtils.rm_rf(OUT) unless ENV.key?('OUT')

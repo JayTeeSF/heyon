@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # THE CARRIED FACT AN ARRAY PARAMETER LOSES WHEN IT IS PASSED ON.
 #
-# `hey_hir_i64_param_marks` (stdlib/HeyHir.hey) publishes `@i64param:<fn>#<idx>` for a
+# `hey_hir_i64_param_marks` (stdlib/JytHir.jyt) publishes `@i64param:<fn>#<idx>` for a
 # parameter that is read-only-array-shaped AND is handed a proven-i64-element array at every
 # call site. When it fires, the callee's `a[i]` types Int and the whole boxed element/compare
 # tower disappears. It DOES fire when the caller owns the array itself -- that is the first
@@ -55,7 +55,7 @@ rm -rf "$work"
 mkdir -p "$work"
 
 emit() { # $1=label
-  ./bin/hey tools/hey_selfc_pipeline.hey emit-hir "$work/$1.hey" "$work/$1.hir" \
+  ./bin/hey tools/jyt_selfc_pipeline.jyt emit-hir "$work/$1.hey" "$work/$1.hir" \
     > "$work/$1.log" 2>&1 || {
       echo "array-element-param-chain gate: emit-hir refused fixture '$1'" >&2
       tail -5 "$work/$1.log" >&2

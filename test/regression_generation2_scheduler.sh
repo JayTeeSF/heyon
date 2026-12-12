@@ -25,4 +25,4 @@ done
   --stream-items 100 \
   --rounds 5 >/dev/null
 
-./bin/hey tools/check_generation2_scheduler.hey "$OUT/matrix.tsv"
+./bin/hey tools/check_generation2_scheduler.jyt "$OUT/matrix.tsv"

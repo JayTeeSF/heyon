@@ -59,7 +59,7 @@ awk -F '\t' -v max_ratio="$tokenizer_max_ratio" '
     printf "A: worst tokenizer clone doubling ratio %.3f (n=%d -> n=%d) threshold %.2f\n",
            worst, worst_from, worst_to, max_ratio
     if (worst > max_ratio) {
-      printf "regression_value_clone_thresholds.sh: FAIL -- tokenizer clone doubling ratio %.3f exceeds %.2f; the accumulator is being copied again (see stdlib/HeyTokens.hey read_source_file_into_tokens)\n",
+      printf "regression_value_clone_thresholds.sh: FAIL -- tokenizer clone doubling ratio %.3f exceeds %.2f; the accumulator is being copied again (see stdlib/JytTokens.jyt read_source_file_into_tokens)\n",
              worst, max_ratio > "/dev/stderr"
       exit 1
     }
@@ -101,7 +101,7 @@ awk -v r="$spread_default_ratio" -v m="$linear_max_ratio" 'BEGIN{exit !(r>m)}' \
 awk -v r="$spread_ratio" -v m="$spread_min_ratio" 'BEGIN{exit !(r<m)}' \
   && fail "the forced-shared spread control is no longer quadratic (ratio $spread_ratio) -- this gate has stopped comparing anything; re-derive it before deleting it"
 awk -v r="$map_byte_ratio" -v m="$linear_max_ratio" 'BEGIN{exit !(r>m)}' \
-  && fail "Collections.map copies a superlinear number of BYTES again (ratio $map_byte_ratio) -- see the header of stdlib/Collections.hey"
+  && fail "Collections.map copies a superlinear number of BYTES again (ratio $map_byte_ratio) -- see the header of stdlib/Collections.jyt"
 awk -v r="$map_count_ratio" -v m="$map_count_max_ratio" 'BEGIN{exit !(r>m)}' \
   && fail "Collections.map clone count got worse than the recorded ratchet (ratio $map_count_ratio)"
 

@@ -2,9 +2,9 @@
 #
 # Maintainer ruling 2026-07-27 (docs/agents/in-progress.md "Maintainer
 # RULINGS" block): bin/lib/hey-version-lib is a CHECKER, not a mode. The Hey
-# tool (tools/hey_version_cli.hey via a built hey) is the ONLY version
+# tool (tools/jyt_version_cli.jyt via a built hey) is the ONLY version
 # ANSWERER once build/hey exists; the POSIX read-loop below over
-# stdlib/Version.hey answers ONLY during the true bootstrap window, before a
+# stdlib/Version.jyt answers ONLY during the true bootstrap window, before a
 # hey binary exists at all.
 #
 # Once build/hey exists, a broken or missing Hey tool is a bug, not a
@@ -24,7 +24,7 @@
 
 hey_version_file() {
   root="${1:-${ROOT:-.}}"
-  printf '%s/stdlib/Version.hey\n' "$root"
+  printf '%s/stdlib/Version.jyt\n' "$root"
 }
 
 # True only during the real bootstrap window: no built hey launcher yet at all.
@@ -51,7 +51,7 @@ hey_version_broken_tool() {
   mode="${2:-current}"
   detail="${3:-}"
   {
-    printf 'hey-version-lib: build/hey exists but tools/hey_version_cli.hey failed to answer "%s" (root=%s).\n' "$mode" "$root"
+    printf 'hey-version-lib: build/hey exists but tools/jyt_version_cli.jyt failed to answer "%s" (root=%s).\n' "$mode" "$root"
     printf 'hey-version-lib: this is a BROKEN TOOL, not a bootstrap gap - fix the tool or the build.\n'
     printf 'hey-version-lib: the shell fallback will NOT paper over it (HEY_VERSION_BOOTSTRAP_FALLBACK=1 is for a deliberate bootstrap/test escape only).\n'
     if [ -n "$detail" ]; then printf '%s\n' "$detail"; fi
@@ -63,7 +63,7 @@ hey_version_exec_tool() {
   root="$1"
   mode="$2"
   bin="$root/build/hey"
-  tool="$root/tools/hey_version_cli.hey"
+  tool="$root/tools/jyt_version_cli.jyt"
   eff_root="$root"
   eff_build="$root/build"
   if [ -L "$bin" ] && [ ! -d "$root/compiler" ]; then
@@ -89,7 +89,7 @@ hey_version_from_hey() {
   root="${1:-${ROOT:-.}}"
   mode="${2:-current}"
   bin="$root/build/hey"
-  tool="$root/tools/hey_version_cli.hey"
+  tool="$root/tools/jyt_version_cli.jyt"
   if [ ! -x "$bin" ] || [ ! -f "$tool" ]; then return 1; fi
   hey_version_exec_tool "$root" "$mode" 2>/dev/null || return 1
 }
@@ -252,7 +252,7 @@ hey_version_c_define() {
 
 # Drift detector (the CHECKER half of the ruling): when build/hey exists,
 # verifies the Hey tool's answer for "current" matches what the shell parser
-# reads directly out of stdlib/Version.hey. A passing check means the two
+# reads directly out of stdlib/Version.jyt. A passing check means the two
 # would still agree even if we were forced into the bootstrap fallback. This
 # is not on the answerer path above (that path already fails loudly on a
 # broken tool) - it is the explicit, cheap, standalone gate a test step
@@ -260,14 +260,14 @@ hey_version_c_define() {
 hey_version_check() {
   root="${1:-${ROOT:-.}}"
   bin="$root/build/hey"
-  tool="$root/tools/hey_version_cli.hey"
+  tool="$root/tools/jyt_version_cli.jyt"
 
   if [ ! -x "$bin" ]; then
     printf 'hey_version_check: build/hey absent (bootstrap window) - nothing to cross-check yet, shell parser is the only answerer\n' >&2
     return 0
   fi
   if [ ! -f "$tool" ]; then
-    printf 'hey_version_check: MISMATCH - build/hey exists but tools/hey_version_cli.hey is missing\n' >&2
+    printf 'hey_version_check: MISMATCH - build/hey exists but tools/jyt_version_cli.jyt is missing\n' >&2
     return 1
   fi
 
@@ -281,12 +281,12 @@ hey_version_check() {
   shell_value="$(hey_version_current_fallback "$root")"
   shell_rc=$?
   if [ "$shell_rc" -ne 0 ] || [ -z "$shell_value" ]; then
-    printf 'hey_version_check: MISMATCH - shell parser could not read stdlib/Version.hey (rc=%s)\n' "$shell_rc" >&2
+    printf 'hey_version_check: MISMATCH - shell parser could not read stdlib/Version.jyt (rc=%s)\n' "$shell_rc" >&2
     return 1
   fi
 
   if [ "$tool_value" != "$shell_value" ]; then
-    printf 'hey_version_check: MISMATCH - Hey tool says "%s", shell parse of stdlib/Version.hey says "%s" (root=%s)\n' "$tool_value" "$shell_value" "$root" >&2
+    printf 'hey_version_check: MISMATCH - Hey tool says "%s", shell parse of stdlib/Version.jyt says "%s" (root=%s)\n' "$tool_value" "$shell_value" "$root" >&2
     return 1
   fi
 

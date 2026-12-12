@@ -4,8 +4,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 source_file=runtime/hey_windows_component_receipt.c
-verifier=tools/windows/hey-windows-native-verify.ps1
-bundle=tools/hey_windows_test_bundle.hey
+verifier=tools/windows/jyt-windows-native-verify.ps1
+bundle=tools/jyt_windows_test_bundle.jyt
 for path in "$source_file" "$verifier" "$bundle"; do test -f "$path"; done
 
 for component in CONTROL PLATFORM PROCESS IOCP HTTP MANAGED; do

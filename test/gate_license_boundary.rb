@@ -218,7 +218,7 @@ end
 # Boundary check 1: No Apache-2.0 .hey file may directly or transitively import any MPL-2.0 .hey file.
 hey_imports = {}
 tracked.each do |rel|
-  next unless rel.end_with?('.hey')
+  next unless rel.end_with?('.jyt', '.hey')
 
   full = File.join(ROOT, rel)
   next unless File.file?(full)
@@ -242,10 +242,14 @@ tracked.each do |rel|
     target = Regexp.last_match(1)
     resolved = if target.start_with?('stdlib:')
                  mod = target.delete_prefix('stdlib:')
-                 c1 = "stdlib/#{mod}.hey"
-                 c2 = "stdlib/runtime_bindings/#{mod}.hey"
-                 file_license.key?(c1) ? c1 : (file_license.key?(c2) ? c2 : nil)
-               elsif target.end_with?('.hey')
+                 cands = [
+                   "stdlib/#{mod}.jyt",
+                   "stdlib/runtime_bindings/#{mod}.jyt",
+                   "stdlib/#{mod}.hey",
+                   "stdlib/runtime_bindings/#{mod}.hey"
+                 ]
+                 cands.find { |c| file_license.key?(c) }
+               elsif target.end_with?('.jyt', '.hey')
                  exp = File.expand_path(target, File.dirname(full))
                  exp.start_with?("#{ROOT}/") ? exp.delete_prefix("#{ROOT}/") : nil
                end

@@ -7,7 +7,7 @@ class StageEquivalenceHarnessTest < Minitest::Test
     row={'kind'=>'temp','binding'=>'b1','representation'=>'i64','value'=>{'kind'=>'literal','value'=>1}}
     error = assert_raises(StageEquivalence::Failure) { StageEquivalence.require_equal('mir', [row], [row,row.merge('binding'=>'b2')], 'equivalent MIR') }
     assert_equal 'mir',error.stage
-    assert_equal 'HeyMir',error.owner
+    assert_equal 'JytMir',error.owner
   end
   def test_output_and_counter_fail_closed
     assert_raises(StageEquivalence::Failure) { StageEquivalence.require_equal('native',"11\n22\n","11\n11\n",'output') }

@@ -44,7 +44,7 @@ if [ "$index" -ne 59 ]; then
   exit 2
 fi
 
-SERIAL_PATH="tools/check_ergonomic_examples.hey"
+SERIAL_PATH="tools/check_ergonomic_examples.jyt"
 awk -F '\t' -v serial="$SERIAL_PATH" '$2 != serial {print}' "$OUT/index.tsv" | xargs -P "$JOBS" -n 2 sh -c '
   out_root="$1"
   number="$2"

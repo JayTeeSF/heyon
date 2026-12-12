@@ -14,7 +14,7 @@ The maintained official pipeline is now two-level:
 ```
 
 HIR/MIR production, validation, and lowering are owned by Hey modules in
-`stdlib/HeyHir.hey` and `stdlib/HeyMir.hey`. Native C is private Stage-0 recovery/comparison machinery. It must not become a competing public compiler path.
+`stdlib/JytHir.jyt` and `stdlib/JytMir.jyt`. Native C is private Stage-0 recovery/comparison machinery. It must not become a competing public compiler path.
 
 `926_llvm_boxed_return_mixed_parameter_abi.hey`
 protects the mixed parameter convention needed by an LLVM-hosted compiler.

@@ -216,7 +216,7 @@ if [ -n "$LLC_CAND" ] && [ -n "$LLD_CAND" ]; then
   mkdir -p "$SDK/libexec/hey/codegen/bin"
   ln -s "$LLC_CAND" "$SDK/libexec/hey/codegen/bin/llc"
   ln -s "$LLD_CAND" "$SDK/libexec/hey/codegen/bin/$LLD_NAME"
-  "$HEY" "$ROOT/tools/hey_codegen_stubs.hey" \
+  "$HEY" "$ROOT/tools/jyt_codegen_stubs.jyt" \
     --target "$HOST_TARGET" \
     --out "$SDK/libexec/hey/codegen/stubs/$HOST_TARGET" \
     --llc "$LLC_CAND" \

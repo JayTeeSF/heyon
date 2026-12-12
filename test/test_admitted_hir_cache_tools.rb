@@ -15,8 +15,8 @@ class AdmittedHirCacheToolsTest < Minitest::Test
     assert_equal 'source-loaded', tools.mode
     assert_equal({
       'driver'=>['/seed/heyc',root+'/tools/hey_selfc.hey'],
-      'resolver'=>['/seed/heyc',root+'/tools/hey_resolve_program.hey'],
-      'pipeline'=>['/seed/heyc',root+'/tools/hey_selfc_pipeline.hey']
+      'resolver'=>['/seed/heyc',root+'/tools/jyt_resolve_program.jyt'],
+      'pipeline'=>['/seed/heyc',root+'/tools/jyt_selfc_pipeline.jyt']
     }, tools.commands)
   end
 

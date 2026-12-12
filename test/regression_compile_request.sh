@@ -7,7 +7,7 @@ for tool in build/hey-selfc; do
 done
 out=build/regression-compile-request
 rm -rf "$out" && mkdir -p "$out"
-./build/hey tools/check_compile_request.hey
+./build/hey tools/check_compile_request.jyt
 HEY_COMPILER_BUILD_DIR="$out/compiler" \
   ./build/hey-selfc --receipt examples/hello.hey -o "$out/hello" >"$out/receipt"
 grep '^selfhost_emitter_backend=llvm$' "$out/receipt" >/dev/null

@@ -16,14 +16,14 @@ WORK="${TMPDIR:-/tmp}/receiver-form-$$"
 mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "provenance resolver_source=$HEY_STDLIB_PATH/HeyNames.hey"
-echo "provenance resolver_hash=$(shasum -a 256 stdlib/HeyNames.hey | cut -d' ' -f1)"
-echo "provenance artifact_source=$HEY_STDLIB_PATH/HeyProgramResolution.hey"
-echo "provenance artifact_hash=$(shasum -a 256 stdlib/HeyProgramResolution.hey | cut -d' ' -f1)"
+echo "provenance resolver_source=$HEY_STDLIB_PATH/JytNames.hey"
+echo "provenance resolver_hash=$(shasum -a 256 stdlib/JytNames.jyt | cut -d' ' -f1)"
+echo "provenance artifact_source=$HEY_STDLIB_PATH/JytProgramResolution.hey"
+echo "provenance artifact_hash=$(shasum -a 256 stdlib/JytProgramResolution.jyt | cut -d' ' -f1)"
 
 fail() { echo "RED: $1" >&2; exit 1; }
 resolve() {
-  hey_hermetic_exec ./build/hey tools/hey_resolve_program.hey \
+  hey_hermetic_exec ./build/hey tools/jyt_resolve_program.jyt \
     "test/fixtures/resolution/$1.hey" "$WORK/$1.res" >"$WORK/$1.log" 2>&1 \
     || { cat "$WORK/$1.log" >&2; fail "resolve failed for $1"; }
 }

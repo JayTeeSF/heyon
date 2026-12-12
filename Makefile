@@ -107,7 +107,7 @@ RUNTIME_IMPLEMENTATION_DEPS := $(RUNTIME_MEMBER_SRCS) runtime/hey_rt_internal.h 
 	runtime/hey_rt_actors.c runtime/hey_rt_workers_jobs.c \
 	runtime/hey_openssl_abi.h runtime/hey_windows_schannel.c runtime/hey_windows_schannel.h \
 	runtime/hey_runtime_web_shard_loop.inc runtime/hey_runtime_web_uring.inc
-REPL_SRC := tools/hey_repl.hey
+REPL_SRC := tools/jyt_repl.jyt
 HEY_RUN_FAST_SRC := runtime/hey_run_fast.c
 HEY_CLI_DRIVER_SRC := runtime/hey_cli_driver.c
 HEY_CLI_DRIVER_DEPS := runtime/hey_cli_driver.h runtime/hey_driver_platform.h runtime/hey_sha256.h \
@@ -131,10 +131,10 @@ HEY_RAISE_STACK := ulimit -s $(HEY_BUILD_STACK_KB) 2>/dev/null || true;
 SELFC_PIPELINE_PRODUCT := $(BUILD_DIR)/hey-selfc-pipeline-product
 SELFC_PIPELINE := $(BUILD_DIR)/hey-selfc-pipeline
 SELFC_RESOLVER := $(BUILD_DIR)/hey-resolve
-# The native toolchain owner (tools/hey_toolchain_core.hey): the link and toolchain host of every native build.
+# The native toolchain owner (tools/jyt_toolchain_core.jyt): the link and toolchain host of every native build.
 # The C seed and the executables clang builds from it (P1); see update-seed below.
 SEED_DIR ?= seed
-SEED_COMPILER_UNITS := hey_selfc_pipeline=tools/hey_selfc_pipeline.hey hey_resolve=tools/hey_resolve_program.hey
+SEED_COMPILER_UNITS := hey_selfc_pipeline=tools/jyt_selfc_pipeline.jyt hey_resolve=tools/jyt_resolve_program.jyt
 SEED_BUILT_PIPELINE := $(BUILD_DIR)/hey-selfc-pipeline-seed
 SEED_RESOLVER := $(BUILD_DIR)/hey-resolve-seed
 # `make update-seed` is driven by the self-hosted product pipeline built from this tree.
@@ -171,7 +171,7 @@ all: $(BOOTSTRAP_BIN)
 $(BOOTSTRAP_BIN): bootstrap.c runtime/hey_xz_boot.h runtime/hey_driver_platform.h runtime/hey_sha256.h | $(BUILD_STAMP)
 	$(CC) -O2 -std=c11 bootstrap.c -o $@
 
-$(HEY_BOOTSTRAP): $(BOOTSTRAP_BIN) tools/hey_bootstrap.hey tools/hey_bootstrap_cache.hey tools/hey_bootstrap_seed.hey
+$(HEY_BOOTSTRAP): $(BOOTSTRAP_BIN) tools/jyt_bootstrap.jyt tools/jyt_bootstrap_cache.jyt tools/jyt_bootstrap_seed.jyt
 	$(HEY_RAISE_STACK) ./$(BOOTSTRAP_BIN) --seed-only
 
 # The platform libraries every direct native link of the runtime needs; tools/native_link_libs.{sh,hey} read them here.
@@ -186,85 +186,85 @@ $(BUILD_STAMP):
 	touch $(BUILD_STAMP)
 
 # INV-1: both hey_abi_assert.h and hey_abi_id.h must be prerequisites, because the generated id is baked into the object's exported anchor symbol name and an #include LINE's text does not change when the included file's bytes do.
-$(DEBUG_RUNTIME_OBJ): $(RUNTIME_SRC) $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.hey | $(BUILD_STAMP)
+$(DEBUG_RUNTIME_OBJ): $(RUNTIME_SRC) $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.jyt | $(BUILD_STAMP)
 	$(CC) $(HEY_CFLAGS) $(HEY_TEST_HOOKS_CFLAGS) $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $(RUNTIME_SRC) -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
-$(BUILD_DIR)/hey_rt_member_%.o: runtime/hey_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.hey | $(BUILD_STAMP)
+$(BUILD_DIR)/hey_rt_member_%.o: runtime/hey_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.jyt | $(BUILD_STAMP)
 	$(CC) $(HEY_CFLAGS) $(HEY_DARWIN_MIN_CFLAGS) $(HEY_TEST_HOOKS_CFLAGS) $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
 $(DEBUG_RUNTIME_ARCHIVE): $(RUNTIME_MEMBER_OBJS) | $(BUILD_STAMP)
 	rm -f $@.tmp.$$$$ && ar rcs $@.tmp.$$$$ $(RUNTIME_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
 
 SELFC_FRONTEND_SOURCES := \
-	compiler/generated/HeyOperatorTokens.hey \
-	compiler/generated/final_syntax/HeyFinalSyntaxNames.hey \
-	compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey \
-	compiler/generated/final_syntax/HeyFinalSyntaxOperators.hey \
-	stdlib/Bytes.hey \
-	stdlib/Cli.hey \
-	stdlib/Collections.hey \
-	stdlib/Crypto.hey \
-	stdlib/Env.hey \
-	stdlib/Files.hey \
-	stdlib/HeyDiagnostics.hey \
-	stdlib/HeyEhyTemplate.hey \
-	stdlib/HeyXFrontend.hey \
-	stdlib/HeyHir.hey \
-	stdlib/HeyHirGraph.hey \
-	stdlib/HeyWorkerConstructors.hey \
-	stdlib/HeyHirInference.hey \
-	stdlib/HeyHirExpressions.hey \
-	stdlib/HeyHirModules.hey \
-	stdlib/HeyHirStatements.hey \
-	stdlib/HeyHirTypes.hey \
-	stdlib/HeyIr.hey \
-	stdlib/HeyIntRanges.hey \
-	stdlib/HeyMirBackendPrep.hey \
-	stdlib/HeyMirFacts.hey \
-	stdlib/HeyMirPhysical.hey \
-	stdlib/HeyMirLiveness.hey \
-	stdlib/HeyLiteralData.hey \
-	stdlib/HeyMir.hey \
-	stdlib/HeyMirC.hey \
-	stdlib/HeyMirLinkPlan.hey \
-	stdlib/HeyMirLlvm.hey \
-	stdlib/HeyGpuCodegen.hey \
-	stdlib/HeyMirLowering.hey \
-	stdlib/HeyMirOwnership.hey \
-	stdlib/HeyMirSsa.hey \
-	stdlib/HeyMirTier0.hey \
-	stdlib/HeyMirVerify.hey \
-	stdlib/HeyMirWarnings.hey \
-	stdlib/HeyTargetProfile.hey \
-	stdlib/HeyNames.hey \
-	stdlib/HeyPhaseProfile.hey \
-	stdlib/HeyModuleCache.hey \
-	stdlib/HeyProgramResolution.hey \
-	stdlib/HeyResolutionAttachment.hey \
-	stdlib/HeySelectorNormalize.hey \
-	stdlib/HeySource.hey \
-	stdlib/HeySymbolInterner.hey \
-	stdlib/HeySyntaxBuffer.hey \
-	stdlib/HeySyntaxTree.hey \
-	stdlib/HeyTokenBuffer.hey \
-	stdlib/HeyTokens.hey \
-	stdlib/Json.hey \
-	stdlib/Process.hey \
-	stdlib/Ranges.hey \
-	stdlib/Result.hey \
-	stdlib/Text.hey \
-	stdlib/Time.hey \
-	stdlib/Version.hey \
-	stdlib/runtime_bindings/HeyPrelude.hey \
-	tools/hey_compile_request.hey \
-	tools/hey_compiler_execution.hey \
-	tools/hey_resolve_program.hey \
-	tools/hey_selfc_pipeline.hey
+	compiler/generated/JytOperatorTokens.jyt \
+	compiler/generated/final_syntax/JytFinalSyntaxNames.jyt \
+	compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt \
+	compiler/generated/final_syntax/JytFinalSyntaxOperators.jyt \
+	stdlib/Bytes.jyt \
+	stdlib/Cli.jyt \
+	stdlib/Collections.jyt \
+	stdlib/Crypto.jyt \
+	stdlib/Env.jyt \
+	stdlib/Files.jyt \
+	stdlib/JytDiagnostics.jyt \
+	stdlib/JytEjytTemplate.jyt \
+	stdlib/JytXFrontend.jyt \
+	stdlib/JytHir.jyt \
+	stdlib/JytHirGraph.jyt \
+	stdlib/JytWorkerConstructors.jyt \
+	stdlib/JytHirInference.jyt \
+	stdlib/JytHirExpressions.jyt \
+	stdlib/JytHirModules.jyt \
+	stdlib/JytHirStatements.jyt \
+	stdlib/JytHirTypes.jyt \
+	stdlib/JytIr.jyt \
+	stdlib/JytIntRanges.jyt \
+	stdlib/JytMirBackendPrep.jyt \
+	stdlib/JytMirFacts.jyt \
+	stdlib/JytMirPhysical.jyt \
+	stdlib/JytMirLiveness.jyt \
+	stdlib/JytLiteralData.jyt \
+	stdlib/JytMir.jyt \
+	stdlib/JytMirC.jyt \
+	stdlib/JytMirLinkPlan.jyt \
+	stdlib/JytMirLlvm.jyt \
+	stdlib/JytGpuCodegen.jyt \
+	stdlib/JytMirLowering.jyt \
+	stdlib/JytMirOwnership.jyt \
+	stdlib/JytMirSsa.jyt \
+	stdlib/JytMirTier0.jyt \
+	stdlib/JytMirVerify.jyt \
+	stdlib/JytMirWarnings.jyt \
+	stdlib/JytTargetProfile.jyt \
+	stdlib/JytNames.jyt \
+	stdlib/JytPhaseProfile.jyt \
+	stdlib/JytModuleCache.jyt \
+	stdlib/JytProgramResolution.jyt \
+	stdlib/JytResolutionAttachment.jyt \
+	stdlib/JytSelectorNormalize.jyt \
+	stdlib/JytSource.jyt \
+	stdlib/JytSymbolInterner.jyt \
+	stdlib/JytSyntaxBuffer.jyt \
+	stdlib/JytSyntaxTree.jyt \
+	stdlib/JytTokenBuffer.jyt \
+	stdlib/JytTokens.jyt \
+	stdlib/Json.jyt \
+	stdlib/Process.jyt \
+	stdlib/Ranges.jyt \
+	stdlib/Result.jyt \
+	stdlib/Text.jyt \
+	stdlib/Time.jyt \
+	stdlib/Version.jyt \
+	stdlib/runtime_bindings/JytPrelude.jyt \
+	tools/jyt_compile_request.jyt \
+	tools/jyt_compiler_execution.jyt \
+	tools/jyt_resolve_program.jyt \
+	tools/jyt_selfc_pipeline.jyt
 SELFC_COMPILER_SOURCES := $(SELFC_FRONTEND_SOURCES)
 
 .PHONY: update-seed check-seed
-update-seed: $(HEY_BOOTSTRAP) $(SELFC_PIPELINE_PRODUCT) $(BUILD_DIR)/hey $(HOST_MULTICALL_BINS) tools/hey_abi_id.hey
-	./bin/hey tools/hey_abi_id.hey --emit
+update-seed: $(HEY_BOOTSTRAP) $(SELFC_PIPELINE_PRODUCT) $(BUILD_DIR)/hey $(HOST_MULTICALL_BINS) tools/jyt_abi_id.jyt
+	./bin/hey tools/jyt_abi_id.jyt --emit
 	$(HEY_RAISE_STACK) ./$(HEY_BOOTSTRAP) update-seed --out $(SEED_DIR) --pipeline $(SEED_PIPELINE) --lower $(BUILD_DIR)/update-seed-work $(SEED_COMPILER_UNITS)
 	rm -rf $(BUILD_DIR)/update-seed-work
 
@@ -285,10 +285,10 @@ $(STAGE1_PIPELINE): $(SEED_BUILT_PIPELINE) $(SELFC_COMPILER_SOURCES)
 $(STAGE1_RESOLVER): $(STAGE1_PIPELINE)
 	@test -f $@
 
-$(DEBUG_HEY_RUN_FAST_OBJ): $(HEY_RUN_FAST_SRC) $(HEY_CLI_DRIVER_DEPS) runtime/compiler_input_directory.h stdlib/Version.hey | $(BUILD_STAMP)
+$(DEBUG_HEY_RUN_FAST_OBJ): $(HEY_RUN_FAST_SRC) $(HEY_CLI_DRIVER_DEPS) runtime/compiler_input_directory.h stdlib/Version.jyt | $(BUILD_STAMP)
 	$(CC) $(HEY_CFLAGS) -O2 $(HEY_TEST_HOOKS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime -c $(HEY_RUN_FAST_SRC) -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
-$(DEBUG_HEY_CLI_DRIVER_OBJ): $(HEY_CLI_DRIVER_SRC) $(HEY_CLI_DRIVER_DEPS) stdlib/Version.hey | $(BUILD_STAMP)
+$(DEBUG_HEY_CLI_DRIVER_OBJ): $(HEY_CLI_DRIVER_SRC) $(HEY_CLI_DRIVER_DEPS) stdlib/Version.jyt | $(BUILD_STAMP)
 	$(CC) $(HEY_CFLAGS) -O2 $(HEY_VERSION_DEFINE) -Iruntime -c $(HEY_CLI_DRIVER_SRC) -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
 $(BUILD_DIR)/hey-compile: $(DEBUG_HEY_RUN_FAST_OBJ) $(DEBUG_HEY_CLI_DRIVER_OBJ) | $(BUILD_STAMP)
@@ -309,7 +309,7 @@ $(SELFC_PIPELINE): $(SELFC_PIPELINE_PRODUCT)
 	cp -f $< $@.tmp.$$$$ && chmod 0755 $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 	if [ -f $<.build-cache.json ]; then cp -f $<.build-cache.json $@.build-cache.json.tmp.$$$$ && mv -f $@.build-cache.json.tmp.$$$$ $@.build-cache.json; fi
 
-$(BUILD_DIR)/hey-full: $(SELFC_PIPELINE_PRODUCT) $(BUILD_DIR)/hey-compile $(SELFC_RESOLVER) tools/hey_driver.hey tools/hey_driver_cli.hey tools/hey_driver_pipeline.hey tools/hey_driver_runtime_cache.hey tools/hey_driver_targets.hey tools/hey_driver_target_mgr.hey tools/hey_build_self.hey tools/hey_run.hey tools/hey_toolchain_core.hey tools/hey_toolchain_test.hey tools/hey_repl.hey
+$(BUILD_DIR)/hey-full: $(SELFC_PIPELINE_PRODUCT) $(BUILD_DIR)/hey-compile $(SELFC_RESOLVER) tools/jyt_driver.jyt tools/jyt_driver_cli.jyt tools/jyt_driver_pipeline.jyt tools/jyt_driver_runtime_cache.jyt tools/jyt_driver_targets.jyt tools/jyt_driver_target_mgr.jyt tools/jyt_build_self.jyt tools/jyt_run.jyt tools/jyt_toolchain_core.jyt tools/jyt_toolchain_test.jyt tools/jyt_repl.jyt
 	@[ -x $(BOOTSTRAP_BIN) ] || $(CC) -O2 -std=c11 bootstrap.c -o $(BOOTSTRAP_BIN)
 	$(HEY_RAISE_STACK) ./$(BOOTSTRAP_BIN) --jobs $(HEY_MAKE_JOBS)
 
@@ -339,14 +339,14 @@ $(RELEASE_BUILD_STAMP):
 	mkdir -p $(RELEASE_BUILD_DIR)
 	touch $(RELEASE_BUILD_STAMP)
 
-$(RELEASE_TOOLCHAIN): $(BOOTSTRAP_BIN) $(SELFC_COMPILER_SOURCES) $(RUNTIME_SRC) $(RUNTIME_IMPLEMENTATION_DEPS) $(HEY_RUN_FAST_SRC) $(HEY_CLI_DRIVER_SRC) $(HEY_CLI_DRIVER_DEPS) tools/hey_driver.hey tools/hey_driver_cli.hey tools/hey_driver_pipeline.hey tools/hey_driver_runtime_cache.hey tools/hey_driver_targets.hey tools/hey_driver_target_mgr.hey tools/hey_build_self.hey tools/hey_run.hey tools/hey_repl.hey tools/hey_package.hey stdlib/PackageAudit.hey tools/hey_toolchain.hey tools/hey_toolchain_core.hey tools/hey_packager.hey tools/hey_install.hey stdlib/Version.hey | $(RELEASE_BUILD_STAMP)
+$(RELEASE_TOOLCHAIN): $(BOOTSTRAP_BIN) $(SELFC_COMPILER_SOURCES) $(RUNTIME_SRC) $(RUNTIME_IMPLEMENTATION_DEPS) $(HEY_RUN_FAST_SRC) $(HEY_CLI_DRIVER_SRC) $(HEY_CLI_DRIVER_DEPS) tools/jyt_driver.jyt tools/jyt_driver_cli.jyt tools/jyt_driver_pipeline.jyt tools/jyt_driver_runtime_cache.jyt tools/jyt_driver_targets.jyt tools/jyt_driver_target_mgr.jyt tools/jyt_build_self.jyt tools/jyt_run.jyt tools/jyt_repl.jyt tools/jyt_package.jyt stdlib/PackageAudit.jyt tools/jyt_toolchain.jyt tools/jyt_toolchain_core.jyt tools/jyt_packager.jyt tools/jyt_install.jyt stdlib/Version.jyt | $(RELEASE_BUILD_STAMP)
 	$(HEY_RAISE_STACK) RELEASE_BUILD_DIR=$(RELEASE_BUILD_DIR) ./$(BOOTSTRAP_BIN) --jobs $(HEY_MAKE_JOBS) release-build
 
 $(RELEASE_BUILD_DIR)/hey $(RELEASE_BUILD_DIR)/hey-driver $(RELEASE_BUILD_DIR)/hey-full $(RELEASE_BUILD_DIR)/hey-selfc $(RELEASE_SELFC_RESOLVER) $(RELEASE_BUILD_DIR)/hey-package $(RELEASE_BUILD_DIR)/hey-selfc-pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product $(RELEASE_RUNTIME_OBJ): $(RELEASE_TOOLCHAIN)
 	@test -f $@
 
 package-tool: $(PRODUCT_TOOLS)
-	./bin/hey build tools/hey_package.hey -o $(BUILD_DIR)/hey-package-llvm
+	./bin/hey build tools/jyt_package.jyt -o $(BUILD_DIR)/hey-package-llvm
 
 clean:
 	@i=0; while [ $$i -lt 3 ]; do rm -rf $(BUILD_DIR) 2>/dev/null && exit 0; i=$$((i + 1)); sleep 1; done; \
@@ -552,13 +552,13 @@ sanitize-smoke: $(SMOKE_PREREQ_TOOLS)
 	@echo "sanitize-smoke ok"
 
 docs-smoke: $(SMOKE_PREREQ_TOOLS)
-	./bin/hey tools/check_markdown_links.hey | grep 'docs ok' >/dev/null
-	./bin/hey tools/check_tutorial_docs.hey | grep 'tutorial docs ok' >/dev/null
-	./bin/hey tools/check_docs_information_architecture.hey | grep 'developer docs information architecture ok' >/dev/null
+	./bin/hey tools/check_markdown_links.jyt | grep 'docs ok' >/dev/null
+	./bin/hey tools/check_tutorial_docs.jyt | grep 'tutorial docs ok' >/dev/null
+	./bin/hey tools/check_docs_information_architecture.jyt | grep 'developer docs information architecture ok' >/dev/null
 	./bin/hey tour verify | grep 'tour verify ok lessons=8' >/dev/null
 	./bin/hey challenge verify | grep 'challenge verify ok challenges=4' >/dev/null
 	./bin/hey learn build --out $(BUILD_DIR)/docs-learning-portal | grep 'static learning portal build ok' >/dev/null
-	./bin/hey tools/check_ergonomic_examples.hey | grep 'ergonomic docs and examples ok' >/dev/null
+	./bin/hey tools/check_ergonomic_examples.jyt | grep 'ergonomic docs and examples ok' >/dev/null
 
 learning-portal-smoke: all
 	test/regression_learning_portal_product_lane.sh
@@ -603,7 +603,7 @@ version-smoke: $(SMOKE_PREREQ_TOOLS)
 
 source-zip-smoke: $(SMOKE_PREREQ_TOOLS)
 	./libexec/hey-zip-source --out $(BUILD_DIR)/source-zip-smoke.zip >/dev/null
-	./bin/hey tools/check_source_archive.hey $(BUILD_DIR)/source-zip-smoke.zip $(BUILD_DIR)/source-zip-smoke-extract
+	./bin/hey tools/check_source_archive.jyt $(BUILD_DIR)/source-zip-smoke.zip $(BUILD_DIR)/source-zip-smoke-extract
 	test/regression_source_zip_apply_success.sh $(BUILD_DIR)/source-zip-smoke.zip
 
 conformance-smoke: $(SMOKE_PREREQ_TOOLS)
@@ -658,7 +658,7 @@ value-semantics-falsification: $(PRODUCT_TOOLS)
 backend-world-smoke: $(SMOKE_PREREQ_TOOLS)
 	rm -rf $(BUILD_DIR)/backend-world-smoke
 	./bin/subcmds/hey-backend-world --paths "examples/hello.hey examples/llvm_scalar_smoke.hey specs/language/358_function_branch_returns.hey" --backends llvm --out $(BUILD_DIR)/backend-world-smoke | grep 'winner_by_coverage=' >/dev/null
-	./bin/subcmds/hey-backend-world --paths "examples/hello.hey tools/check_markdown_links.hey test/fixtures/workloads/c10k_actor_ping.hey" --backends llvm --out $(BUILD_DIR)/backend-world-scope-smoke > $(BUILD_DIR)/backend-world-scope-smoke.out
+	./bin/subcmds/hey-backend-world --paths "examples/hello.hey tools/check_markdown_links.jyt test/fixtures/workloads/c10k_actor_ping.hey" --backends llvm --out $(BUILD_DIR)/backend-world-scope-smoke > $(BUILD_DIR)/backend-world-scope-smoke.out
 	grep 'backend_scope_summary=language_surface' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
 	grep 'backend_scope_summary=development_tooling' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
 	grep 'backend_scope_summary=challenge_benchmark' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
@@ -774,7 +774,7 @@ package-help:
 	@echo '  libexec/hey-zip-source create a source handoff zip and continuation prompt'
 	@echo '  make learning-portal-smoke verify static browser runtime and docs integration'
 	@echo '  make source-zip-smoke verify source handoff zip excludes generated cruft'
-	@echo '  make version-smoke verify stdlib/Version.hey is the single source of active version truth'
+	@echo '  make version-smoke verify stdlib/Version.jyt is the single source of active version truth'
 
 # `make test` runs the fast persistent suite. Use `make full-test` before releases.
 # Smoke tests exercise the current product, never an older launcher left in build/.
@@ -803,7 +803,7 @@ test: $(PRODUCT_TOOLS)
 	ruby -E UTF-8 test/stage_equivalence_harness_test.rb
 	sh test/gate_version_surface_agreement.sh
 	# runtime/hey_abi_id.h covers every runtime export signature: adding, removing or re-signing one must change it.
-	./bin/hey tools/hey_abi_id.hey --verify
+	./bin/hey tools/jyt_abi_id.jyt --verify
 	ruby test/gate_abi_id_covers_exports.rb
 	# The committed C seed is written for this runtime ABI: its manifest and every unit name runtime/hey_abi_id.h's id.
 	ruby test/gate_seed_single_unit.rb
@@ -827,7 +827,7 @@ test: $(PRODUCT_TOOLS)
 	sh test/gate_v011_missing_program_and_sdk_ux.sh
 	sh test/gate_v012_jayotee_cli_and_extensions.sh
 	sh test/gate_v013_jyt_native_and_env.sh
-	./bin/hey tools/string_length_ratchet.hey --check
+	./bin/hey tools/string_length_ratchet.jyt --check
 	bash test/gate_string_length_stored.sh
 	./bin/hey test/minispec/supervision_expression_children_spec.hey
 	sh test/regression_boxed_boolean_false_truthy.sh
@@ -924,26 +924,26 @@ dist-app: dist-run-host
 dist-host: dist-sdk-host
 
 dist-sdk-host: release-build
-	$(RELEASE_BUILD_DIR)/hey tools/hey_dist_stage.hey --kind sdk --dest $(DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target $(DIST_PLATFORM) $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
+	$(RELEASE_BUILD_DIR)/hey tools/jyt_dist_stage.jyt --kind sdk --dest $(DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target $(DIST_PLATFORM) $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
 
-$(BUILD_DIR)/hey-lsp: $(PRODUCT_TOOLS) tools/hey_lsp.hey
-	./bin/hey build --release tools/hey_lsp.hey -o $@
+$(BUILD_DIR)/hey-lsp: $(PRODUCT_TOOLS) tools/jyt_lsp.jyt
+	./bin/hey build --release tools/jyt_lsp.jyt -o $@
 
-$(BUILD_DIR)/hey-fix: $(PRODUCT_TOOLS) tools/hey_fix.hey
-	./bin/hey build --release tools/hey_fix.hey -o $@
+$(BUILD_DIR)/hey-fix: $(PRODUCT_TOOLS) tools/jyt_fix.jyt
+	./bin/hey build --release tools/jyt_fix.jyt -o $@
 
-$(BUILD_DIR)/hey-explain: $(PRODUCT_TOOLS) tools/hey_explain.hey
-	./bin/hey build --release tools/hey_explain.hey -o $@
+$(BUILD_DIR)/hey-explain: $(PRODUCT_TOOLS) tools/jyt_explain.jyt
+	./bin/hey build --release tools/jyt_explain.jyt -o $@
 
-$(BUILD_DIR)/hey-audit: $(PRODUCT_TOOLS) tools/hey_audit.hey
-	./bin/hey build --release tools/hey_audit.hey -o $@
+$(BUILD_DIR)/hey-audit: $(PRODUCT_TOOLS) tools/jyt_audit.jyt
+	./bin/hey build --release tools/jyt_audit.jyt -o $@
 
-$(BUILD_DIR)/hey-native-gen: $(PRODUCT_TOOLS) tools/hey_native_generate.hey
-	./bin/hey build --release tools/hey_native_generate.hey -o $@
+$(BUILD_DIR)/hey-native-gen: $(PRODUCT_TOOLS) tools/jyt_native_generate.jyt
+	./bin/hey build --release tools/jyt_native_generate.jyt -o $@
 
 # Slim hermetic Jayotee codegen SDK (opt + llc + lld + prebuilt libhey_rt.a + clean-room stubs; zero clang).
 dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/hey-toolchain $(BUILD_DIR)/hey-resolve $(BUILD_DIR)/hey-lsp $(BUILD_DIR)/hey-fix $(BUILD_DIR)/hey-explain $(BUILD_DIR)/hey-audit $(BUILD_DIR)/hey-native-gen $(DEBUG_RUNTIME_ARCHIVE)
-	$(BUILD_DIR)/hey tools/hey_codegen_sdk.hey --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(DEBUG_RUNTIME_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
+	$(BUILD_DIR)/hey tools/jyt_codegen_sdk.jyt --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(DEBUG_RUNTIME_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
 
 # Require a target-contained SDK: compiler tools/resources, target sysroot, and relocatable native libraries are supplied as explicit trees.
 dist-sdk-host-contained:
@@ -958,7 +958,7 @@ dist-sdk-host-contained:
 # Stage one already-compiled application without any compiler. Example: make dist-run-host RUN_APP=build/my-app RUN_APP_NAME=my-app
 dist-run-host:
 	@test -n "$(RUN_APP)" || { echo "RUN_APP is required" >&2; exit 2; }
-	$(BUILD_DIR)/hey tools/hey_dist_stage.hey --kind run --dest $(RUN_BUNDLE_DIR) --app $(RUN_APP) $(if $(RUN_APP_NAME),--name $(RUN_APP_NAME),) --target $(DIST_PLATFORM) $(if $(HEY_RUN_NATIVE_ROOT),--native-root $(HEY_RUN_NATIVE_ROOT),)
+	$(BUILD_DIR)/hey tools/jyt_dist_stage.jyt --kind run --dest $(RUN_BUNDLE_DIR) --app $(RUN_APP) $(if $(RUN_APP_NAME),--name $(RUN_APP_NAME),) --target $(DIST_PLATFORM) $(if $(HEY_RUN_NATIVE_ROOT),--native-root $(HEY_RUN_NATIVE_ROOT),)
 
 install-host: dist-host
 	mkdir -p $(DESTDIR)$(INSTALL_PREFIX)/lib/hey $(DESTDIR)$(INSTALL_PREFIX)/bin
@@ -978,11 +978,11 @@ uninstall-host:
 
 dist-linux-x64: release-build
 	@if [ "$(DIST_PLATFORM)" != "linux-x64" ]; then echo "dist-linux-x64 requires a linux-x64 build host or cross compiler"; exit 2; fi
-	$(RELEASE_BUILD_DIR)/hey tools/hey_dist_stage.hey --dest $(LINUX_X64_DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target linux-x64 $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
+	$(RELEASE_BUILD_DIR)/hey tools/jyt_dist_stage.jyt --dest $(LINUX_X64_DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target linux-x64 $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
 
 dist-darwin-arm64: release-build
 	@if [ "$(DIST_PLATFORM)" != "darwin-arm64" ]; then echo "dist-darwin-arm64 requires an Apple Silicon macOS build host or cross compiler"; exit 2; fi
-	$(RELEASE_BUILD_DIR)/hey tools/hey_dist_stage.hey --dest $(DARWIN_ARM64_DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target darwin-arm64 $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
+	$(RELEASE_BUILD_DIR)/hey tools/jyt_dist_stage.jyt --dest $(DARWIN_ARM64_DIST_DIR) --bootstrap $(RELEASE_TOOLCHAIN) --pipeline $(RELEASE_BUILD_DIR)/hey-selfc-pipeline-product --hey $(RELEASE_BUILD_DIR)/hey --driver $(RELEASE_BUILD_DIR)/hey-driver --hey-full $(RELEASE_BUILD_DIR)/hey-full --repl $(RELEASE_BUILD_DIR)/hey-repl --selfc $(RELEASE_BUILD_DIR)/hey-selfc --resolver $(RELEASE_SELFC_RESOLVER) --package $(RELEASE_BUILD_DIR)/hey-package --runtime-object $(RELEASE_RUNTIME_OBJ) --target darwin-arm64 $(if $(HEY_SDK_TOOLCHAIN_ROOT),--toolchain-root $(HEY_SDK_TOOLCHAIN_ROOT),) $(if $(HEY_SDK_SYSROOT_ROOT),--sysroot-root $(HEY_SDK_SYSROOT_ROOT),) $(if $(HEY_SDK_NATIVE_ROOT),--native-root $(HEY_SDK_NATIVE_ROOT),)
 
 .PHONY: llvm-v205-unsupported-closure
 llvm-v205-unsupported-closure: $(PRODUCT_TOOLS)

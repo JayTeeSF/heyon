@@ -102,7 +102,7 @@ verified=$(
     -u HEY_STDLIB_PATH \
     -u HEY_RUN_CACHE_DIR \
     HOME="$tmp" \
-    "$dist_abs/bin/hey" "$root_abs/tools/hey_vendor_verify.hey"
+    "$dist_abs/bin/hey" "$root_abs/tools/jyt_vendor_verify.jyt"
 )
 
 printf '%s\n' "$verified" | grep '"ok":true' >/dev/null

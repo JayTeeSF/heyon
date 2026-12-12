@@ -2,7 +2,7 @@
 # an x86_64 SysV host. Here: the fixture (join3 in registers, join4 and later Strings on the stack) builds and runs
 # on the host (same expected output, the host control); its physical MIR is made with the toolchain-constructed
 # x86_64-pc-linux-gnu profile, is configured for SysV, passes String arguments byval (typed attribute records) and
-# lowers through emit-llvm; the same eleven mutants are refused by HeyMir.verify_physical_module. Before linux's
+# lowers through emit-llvm; the same eleven mutants are refused by JytMir.verify_physical_module. Before linux's
 # repair annotate-mir refused it: "compiled indirect argument copy not migrated". The spill_* helpers but
 # spill_byval_count are linux's, unchanged.
 
@@ -26,7 +26,7 @@ end
 import 'stdlib:Cli'
 import 'stdlib:Env'
 import 'stdlib:Files'
-import 'stdlib:HeyMir'
+import 'stdlib:JytMir'
 import 'stdlib:Json'
 import 'stdlib:Process'
 import 'stdlib:Text'
@@ -209,7 +209,7 @@ program
   if spill_byval_count(physical) == 0
     fail 'the x86_64 physical MIR passes no String argument byval'
   end
-  let control = HeyMir.verify_physical_module(physical)
+  let control = JytMir.verify_physical_module(physical)
   if !control.ok or spill_count(physical) == 0 or spill_consuming_count(physical) == 0
     fail 'control lacks independently verified String address transport'
   end
@@ -219,7 +219,7 @@ program
       fail 'String address mutant did not change its control: ' + fault
     end
     _ = Files.write_text(out + '/mutant-' + fault + '.json', Json.encode(mutant))
-    let checked = HeyMir.verify_physical_module(mutant)
+    let checked = JytMir.verify_physical_module(mutant)
     if checked.ok
       fail 'independent verifier accepted String address mutant ' + fault
     end

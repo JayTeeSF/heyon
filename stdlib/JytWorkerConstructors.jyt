@@ -1,0 +1,134 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: semantic worker constructor declarations
+
+import 'JytHirTypes.jyt'
+import 'Text.jyt'
+
+# Closed integer constructor IDs and semantic option contracts for Jobs.define, Jobs.ensure, and workers.
+private fn worker_ctor_jobs_options()
+  return [
+    {id: 16, name: 'attempt_timeout_ns', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 9, name: 'backoff_ms', type: JytHirTypes.TY_INT(), minimum: 0},
+    {id: 5, name: 'capacity', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 1, name: 'count', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 8, name: 'dead_letter_capacity', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 11, name: 'idempotency_capacity', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 13, name: 'journal_compact_after', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 12, name: 'journal_path', type: JytHirTypes.TY_STRING(), minimum: 0},
+    {id: 4, name: 'latency_target_ns', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 10, name: 'max_backoff_ms', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 3, name: 'max_workers', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 2, name: 'min_workers', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 14, name: 'partition_by', type: JytHirTypes.TY_CALLABLE(), minimum: 0},
+    {id: 15, name: 'partitions', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 7, name: 'result_capacity', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 6, name: 'retries', type: JytHirTypes.TY_INT(), minimum: 0},
+    {id: 18, name: 'scale_down_idle_ms', type: JytHirTypes.TY_INT(), minimum: 1},
+    {id: 17, name: 'scale_interval_ms', type: JytHirTypes.TY_INT(), minimum: 1}
+  ]
+end
+
+private fn worker_ctor_option_names_text(options)
+  let names = []
+  for opt in options
+    set names = push(names, opt.name)
+  end
+  return Text.join(names, ' ')
+end
+
+module JytWorkerConstructors
+  fn JOBS_DEFINE()
+    return 1
+  end
+
+  fn JOBS_ENSURE()
+    return 2
+  end
+
+  fn WORKERS_POOL()
+    return 3
+  end
+
+  fn known?(target)
+    return target == 1 or target == 2 or target == 3
+  end
+
+  fn target_for_module_symbol(module_key, symbol)
+    if module_key == 'stdlib:Jobs'
+      if symbol == 'define'
+        return 1
+      end
+      if symbol == 'ensure'
+        return 2
+      end
+      return -1
+    end
+    if module_key == 'BuiltIns' and symbol == 'workers'
+      return 3
+    end
+    return -1
+  end
+
+  fn target_for_callee(callee)
+    if callee == 'Jobs.define'
+      return 1
+    end
+    if callee == 'Jobs.ensure'
+      return 2
+    end
+    if callee == 'workers'
+      return 3
+    end
+    return -1
+  end
+
+  fn contract(target)
+    if target == 1 or target == 2
+      return {ok: true, positional_arity: 2, worker_argument: 1, options: worker_ctor_jobs_options()}
+    end
+    if target == 3
+      return {ok: true, positional_arity: 1, worker_argument: 0, options: [
+        {id: 2, name: 'capacity', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 1, name: 'count', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 7, name: 'latency_target_ns', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 6, name: 'max_workers', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 5, name: 'min_workers', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 4, name: 'scale_down_idle_ms', type: JytHirTypes.TY_INT(), minimum: 1},
+        {id: 3, name: 'scale_interval_ms', type: JytHirTypes.TY_INT(), minimum: 1}
+      ]}
+    end
+    return {ok: false}
+  end
+
+  fn runtime_contract(target)
+    let spec = JytWorkerConstructors.contract(target)
+    if !spec.ok
+      return {ok: false}
+    end
+    return {ok: true, positional_arity: spec.positional_arity, worker_argument: spec.worker_argument, options: worker_ctor_option_names_text(spec.options)}
+  end
+
+  fn option_id(target, name)
+    let spec = JytWorkerConstructors.contract(target)
+    if spec.ok
+      for option in spec.options
+        if option.name == name
+          return option.id
+        end
+      end
+    end
+    return -1
+  end
+
+  fn option(target, id)
+    let spec = JytWorkerConstructors.contract(target)
+    if spec.ok
+      for option in spec.options
+        if option.id == id
+          return {...option, ok: true}
+        end
+      end
+    end
+    return {ok: false}
+  end
+end

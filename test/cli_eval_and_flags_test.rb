@@ -15,7 +15,7 @@ INTERP_BUILD_BIN = File.join(ROOT, 'build/hey')
 HEY_BIN = File.join(ROOT, 'bin/hey')
 HEYC_BIN = File.join(ROOT, 'bin/heyc')
 HIRB_BIN = File.join(ROOT, 'bin/hirb')
-VERSION = File.read(File.join(ROOT, 'stdlib/Version.hey'))[/return\s+'([^']+)'/, 1] || abort('cannot read Version.hey')
+VERSION = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return\s+'([^']+)'/, 1] || abort('cannot read Version.hey')
 
 $failures = []
 
@@ -252,12 +252,12 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_eq('unbuilt SDK hey -e refuses honestly with exit 70', 70, code)
   assert_true('unbuilt SDK hey -e names missing launcher', err.include?('launcher is missing'), err)
 
-  # 6. Full compiled-launcher SDK farm: exercises `build/hey` (hey_run_fast.c + hey_cli_driver.c) + `hey-full` (tools/hey_run.hey)
+  # 6. Full compiled-launcher SDK farm: exercises `build/hey` (hey_run_fast.c + hey_cli_driver.c) + `hey-full` (tools/jyt_run.jyt)
   sdk = File.join(tmp, 'farm-sdk')
   FileUtils.mkdir_p([File.join(sdk, 'bin/subcmds'), File.join(sdk, 'build'), File.join(sdk, 'libexec/hey')])
   raise 'cannot clone stdlib into farm' unless system('cp', '-cR', File.join(ROOT, 'stdlib'), File.join(sdk, 'stdlib'))
   # Ehy.hey imports the compiled-in virtual unit `ehy:program`; remove it from the source-loaded farm stdlib copy.
-  FileUtils.rm_f(File.join(sdk, 'stdlib/Ehy.hey'))
+  FileUtils.rm_f(File.join(sdk, 'stdlib/Ehy.jyt'))
   raise 'cannot clone tools into farm' unless system('cp', '-cR', File.join(ROOT, 'tools'), File.join(sdk, 'tools'))
   %w[compiler runtime].each { |d| File.symlink(File.join(ROOT, d), File.join(sdk, d)) }
   FileUtils.cp(File.join(ROOT, 'bin/hey'), File.join(sdk, 'bin/hey'))
@@ -280,7 +280,7 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_eq('compile runtime/hey_run_fast.c + hey_cli_driver.c cleanly with -Werror', 0, cc_code)
   assert_eq('compile runtime/hey_run_fast.c + hey_cli_driver.c zero warnings', '', cc_err)
 
-  # Stand-in toolchain & compiler in farm SDK so tools/hey_run.hey + runtime/hey_run_fast.c run full cache + exec pipeline
+  # Stand-in toolchain & compiler in farm SDK so tools/jyt_run.jyt + runtime/hey_run_fast.c run full cache + exec pipeline
   toolchain_bin = File.join(sdk, 'build/hey-toolchain')
   File.write(toolchain_bin, "#!/bin/sh\nexit 0\n")
   File.chmod(0o755, toolchain_bin)

@@ -1,5 +1,5 @@
 # frozen_string_literal: true
-# Thin Ruby test-harness adapter over pure-Hey tools/llvm_intrinsic_abi.hey.
+# Thin Ruby test-harness adapter over pure-Hey tools/llvm_intrinsic_abi.jyt.
 require 'fileutils'
 require 'json'
 require 'open3'
@@ -10,7 +10,7 @@ class LlvmIntrinsicAbi
   class Unavailable < Invalid; end
 
   ROOT = File.expand_path('../..', __dir__)
-  TOOL = File.join(ROOT, 'tools/llvm_intrinsic_abi.hey')
+  TOOL = File.join(ROOT, 'tools/llvm_intrinsic_abi.jyt')
 
   def self.hey_bin
     cand = File.join(ROOT, 'build/hey')

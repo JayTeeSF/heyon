@@ -6,10 +6,10 @@ cd "$ROOT"
 for tool in build/hey build/hey-selfc; do
   [ -x "$tool" ] || { echo "llvm-only tooling: RED $tool is missing (run make $tool)" >&2; exit 1; }
 done
-! grep -F "'build', '--backend', 'native-c'" tools/hey_zip_source.hey >/dev/null
+! grep -F "'build', '--backend', 'native-c'" tools/jyt_zip_source.jyt >/dev/null
 ! grep -F "'build', '--backend', 'native-c'" specs/language/707_script_audit_tooling.hey >/dev/null
 ! grep -F '/usr/bin/time' bin/subcmds/hey-script-startup-benchmark tools/benchmark_script_startup.hey >/dev/null
-./bin/hey build tools/hey_script_audit.hey -o build/regression-llvm-only-script-audit >/dev/null
+./bin/hey build tools/jyt_script_audit.jyt -o build/regression-llvm-only-script-audit >/dev/null
 out=build/regression-llvm-only-tooling
 receipt=build/regression-llvm-only-tooling.receipt
 rm -f "$receipt"

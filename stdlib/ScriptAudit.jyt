@@ -1,0 +1,355 @@
+# Scans executable shell positions, not whole files, so blank lines, comments, and heredoc bodies never inflate dependency counts.
+
+import 'stdlib:Text'
+import 'JytSyntaxTree.jyt'
+import 'JytTokens.jyt'
+import '../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+
+fn script_audit_dependency_table_value()
+  return {
+    python: 'migration_required',
+    python3: 'migration_required',
+    ruby: 'migration_required',
+    perl: 'migration_required',
+    node: 'migration_required',
+    sh: 'thin_launcher',
+    bash: 'thin_launcher',
+    sed: 'migration_required',
+    awk: 'migration_required',
+    grep: 'migration_required',
+    find: 'migration_required',
+    sort: 'migration_required',
+    head: 'migration_required',
+    tail: 'migration_required',
+    tee: 'migration_required',
+    zip: 'migration_required',
+    unzip: 'migration_required',
+    tar: 'migration_required',
+    curl: 'migration_required',
+    wget: 'migration_required',
+    chmod: 'migration_required',
+    stat: 'migration_required',
+    mktemp: 'migration_required',
+    cp: 'migration_required',
+    mv: 'migration_required',
+    rm: 'migration_required',
+    mkdir: 'migration_required',
+    uname: 'migration_required',
+    pwd: 'migration_required',
+    cat: 'migration_required',
+    tr: 'migration_required',
+    wc: 'migration_required',
+    xargs: 'migration_required',
+    make: 'explicit_boundary',
+    cc: 'explicit_boundary',
+    clang: 'explicit_boundary',
+    docker: 'explicit_boundary',
+    codesign: 'explicit_boundary',
+    xattr: 'explicit_boundary',
+    git: 'explicit_boundary'
+  }
+end
+
+fn script_audit_tokens_value(line)
+  let prepared = Text.replace_all(line, '&&', ' && ')
+  set prepared = Text.replace_all(prepared, '||', ' || ')
+  set prepared = Text.replace_all(prepared, ';', ' ; ')
+  set prepared = Text.replace_all(prepared, '|', ' | ')
+  return Text.words(prepared)
+end
+
+fn script_audit_basename_value(token)
+  let clean = token
+  if Text.starts_with?(clean, '!')
+    set clean = Text.slice(clean, 1, len(clean) - 1)
+  end
+  let parts = Text.split(clean, '/')
+  if len(parts) == 0
+    return clean
+  end
+  return parts[len(parts) - 1]
+end
+
+fn script_audit_assignment?(token)
+  let equal = Text.find(token, '=')
+  if equal <= 0
+    return false
+  end
+  if Text.starts_with?(token, '-')
+    return false
+  end
+  return true
+end
+
+fn script_audit_scope_value(path)
+  if path == 'Makefile' or Text.starts_with?(path, 'test/')
+    return 'verification'
+  end
+  if Text.starts_with?(path, 'bin/')
+    return 'command'
+  end
+  if Text.starts_with?(path, 'stdlib/') or Text.starts_with?(path, 'tools/')
+    return 'implementation'
+  end
+  return 'other'
+end
+
+fn script_audit_dependency_classification_value(command)
+  if command == 'sh' or command == 'bash'
+    return 'thin_launcher'
+  end
+  if command == 'make' or command == 'cc' or command == 'clang' or command == 'docker' or command == 'codesign' or command == 'xattr' or command == 'git'
+    return 'explicit_boundary'
+  end
+  if command == 'python' or command == 'python3' or command == 'ruby' or command == 'perl' or command == 'node' or command == 'sed' or command == 'awk' or command == 'grep' or command == 'find' or command == 'sort' or command == 'head' or command == 'tail' or command == 'tee' or command == 'zip' or command == 'unzip' or command == 'tar' or command == 'curl' or command == 'wget' or command == 'chmod' or command == 'stat' or command == 'mktemp' or command == 'cp' or command == 'mv' or command == 'rm' or command == 'mkdir' or command == 'uname' or command == 'pwd' or command == 'cat' or command == 'tr' or command == 'wc' or command == 'xargs'
+    return 'migration_required'
+  end
+  return ''
+end
+
+fn script_audit_record_value(path, line_number, command, source)
+  let classification = script_audit_dependency_classification_value(command)
+  if classification == ''
+    return nil
+  end
+  return {
+    kind: 'script_dependency',
+    path: path,
+    line: line_number,
+    command: command,
+    classification: classification,
+    source: source,
+    scope: script_audit_scope_value(path)
+  }
+end
+
+fn script_audit_shebang_value(path, line_number, line)
+  if !Text.starts_with?(line, '#!')
+    return []
+  end
+  let body = Text.trim(Text.slice(line, 2, len(line) - 2))
+  let words = Text.words(body)
+  if len(words) == 0
+    return []
+  end
+  let command = script_audit_basename_value(words[0])
+  if command == 'env' and len(words) > 1
+    set command = script_audit_basename_value(words[1])
+  end
+  let record = script_audit_record_value(path, line_number, command, 'shebang')
+  if record == nil
+    return []
+  end
+  return [record]
+end
+
+fn script_audit_assignment_open_quote_value(token)
+  let equal = Text.find(token, '=')
+  if equal < 0 or equal + 1 >= len(token)
+    return ''
+  end
+  let value = Text.slice(token, equal + 1, len(token) - equal - 1)
+  if Text.starts_with?(value, '"') and !Text.ends_with?(value, '"')
+    return '"'
+  end
+  if Text.starts_with?(value, "'") and !Text.ends_with?(value, "'")
+    return "'"
+  end
+  return ''
+end
+
+fn script_audit_control_keyword?(token)
+  return token == 'if' or token == 'then' or token == 'elif' or token == 'else' or token == 'do' or token == 'while' or token == 'until' or token == '!'
+end
+
+fn script_audit_wrapper_token?(token)
+  return token == 'exec' or token == 'time' or token == 'nohup' or token == 'env'
+end
+
+fn script_audit_step_token(path, line_number, state, token)
+  if state.quote != ''
+    let next_q = state.quote
+    if Text.ends_with?(token, state.quote)
+      set next_q = ''
+    end
+    return {...state, quote: next_q, expect: true}
+  end
+  if token == ';' or token == '&&' or token == '||' or token == '|'
+    return {...state, expect: true, probe: false}
+  end
+  if !state.expect or script_audit_control_keyword?(token) or script_audit_wrapper_token?(token)
+    return state
+  end
+  if script_audit_assignment?(token)
+    return {...state, quote: script_audit_assignment_open_quote_value(token), expect: true}
+  end
+  if token == 'command'
+    return {...state, expect: true, probe: true}
+  end
+  if state.probe
+    if token == '-v'
+      return {...state, expect: true}
+    end
+    # `command -v name` probes availability without invoking it; the real invocation is reported after the next shell separator.
+    return {...state, expect: false, probe: false}
+  end
+  let record = script_audit_record_value(path, line_number, script_audit_basename_value(token), 'command')
+  let out = state.out
+  let clean = {...state, out: [], expect: false}
+  if record != nil
+    set out = push(out, record)
+  end
+  return {...clean, out: out}
+end
+
+fn script_audit_command_records_value(path, line_number, line)
+  let st = {out: [], expect: true, probe: false, quote: ''}
+  for token in script_audit_tokens_value(line)
+    set st = script_audit_step_token(path, line_number, st, token)
+  end
+  return st.out
+end
+
+fn script_audit_heredoc_end_value(line)
+  let marker = Text.find(line, '<<')
+  if marker < 0
+    return ''
+  end
+  let rest = Text.trim(Text.slice(line, marker + 2, len(line) - marker - 2))
+  if Text.starts_with?(rest, '-')
+    set rest = Text.trim(Text.slice(rest, 1, len(rest) - 1))
+  end
+  let words = Text.words(rest)
+  if len(words) == 0
+    return ''
+  end
+  let delimiter = words[0]
+  if len(delimiter) >= 2
+    let first = Text.slice(delimiter, 0, 1)
+    let last = Text.slice(delimiter, len(delimiter) - 1, 1)
+    if first == last and (first == '"' or first == "'")
+      set delimiter = Text.slice(delimiter, 1, len(delimiter) - 2)
+    end
+  end
+  return delimiter
+end
+
+fn script_audit_scan_lines_value(path, lines, index, heredoc_end, records)
+  let out = records
+  let i = index
+  let active_heredoc = heredoc_end
+  while i < lines.length
+    let line = lines[i]
+    let clean = Text.trim(line)
+    if active_heredoc != ''
+      if clean == active_heredoc
+        set active_heredoc = ''
+      end
+    else
+      if clean == '' or Text.starts_with?(clean, '#')
+        for sb in script_audit_shebang_value(path, i + 1, clean)
+          set out = push(out, sb)
+        end
+      else
+        for cmd_rec in script_audit_command_records_value(path, i + 1, line)
+          set out = push(out, cmd_rec)
+        end
+        set active_heredoc = script_audit_heredoc_end_value(line)
+      end
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn script_audit_hey_node_record(path, node)
+  if JytFinalSyntaxNodes.kind_id(node) != JytFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR() or JytFinalSyntaxNodes.member(node) != 'run_argv'
+    return nil
+  end
+  let recv = JytFinalSyntaxNodes.receiver(node)
+  if recv == nil or JytFinalSyntaxNodes.kind_id(recv) != JytFinalSyntaxNodes.NK_NAME_EXPR() or JytFinalSyntaxNodes.name(recv) != 'Process'
+    return nil
+  end
+  let args = JytFinalSyntaxNodes.arguments(node)
+  if args == nil or len(args) == 0 or JytFinalSyntaxNodes.kind_id(args[0]) != JytFinalSyntaxNodes.NK_ARRAY_EXPR()
+    return nil
+  end
+  let elems = JytFinalSyntaxNodes.elements(args[0])
+  if elems == nil or len(elems) == 0
+    return nil
+  end
+  let cmd_node = elems[0]
+  if JytFinalSyntaxNodes.kind_id(cmd_node) != JytFinalSyntaxNodes.NK_LITERAL_EXPR() or JytFinalSyntaxNodes.literal_kind(cmd_node) != 'STRING'
+    return nil
+  end
+  let command = JytFinalSyntaxNodes.decoded_value(cmd_node)
+  if type(command) != 'string' or command == ''
+    return nil
+  end
+  return script_audit_record_value(path, JytFinalSyntaxNodes.span(cmd_node).line, script_audit_basename_value(command), 'hey_process_argv')
+end
+
+private fn script_audit_walk_hey_ast(path, node, records)
+  let out = records
+  let rec = script_audit_hey_node_record(path, node)
+  if rec != nil
+    set out = push(out, rec)
+  end
+  for child in JytFinalSyntaxNodes.children(node)
+    set out = script_audit_walk_hey_ast(path, child, out)
+  end
+  return out
+end
+
+fn script_audit_scan_hey_text_value(path, body)
+  if body == ''
+    return []
+  end
+  let tokens = read_source_text_into_tokens(body)
+  if len(tokens) == 0 or tokens[len(tokens) - 1].kind_id != JytTokens.TOK_EOF()
+    return []
+  end
+  return script_audit_walk_hey_ast(path, JytSyntaxTree.parse_tokens(tokens), [])
+end
+
+module ScriptAudit
+  exposes dependencies forms: [:qualified]
+  exposes scan_text, scan_hey_text, summarize, summarize_by_scope forms: [:qualified, :dotted]
+  fn dependencies()
+    return script_audit_dependency_table_value()
+  end
+
+  fn scan_text(path, body)
+    return script_audit_scan_lines_value(path, Text.lines(body), 0, '', [])
+  end
+
+  fn scan_hey_text(path, body)
+    return script_audit_scan_hey_text_value(path, body)
+  end
+
+  fn summarize(records)
+    let counts = {}
+    for record in records
+      let key = record.classification + ':' + record.command
+      let count = 0
+      if has?(counts, key)
+        set count = counts[key]
+      end
+      set counts = put(counts, key, count + 1)
+    end
+    return counts
+  end
+
+  fn summarize_by_scope(records)
+    let counts = {}
+    for record in records
+      let key = record.scope + ':' + record.classification + ':' + record.command
+      let count = 0
+      if has?(counts, key)
+        set count = counts[key]
+      end
+      set counts = put(counts, key, count + 1)
+    end
+    return counts
+  end
+end

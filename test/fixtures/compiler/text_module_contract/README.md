@@ -2,8 +2,8 @@
 
 `test/gate_text_module_contract.sh` qualifies every public `Text` member against
 literal expectations in `cases.json`. The inventory is the 38 public declarations
-in `stdlib/Text.hey` and their declared exposures. Expected values and diagnostics
-come from that source, `stdlib/Result.hey`, and the runtime primitives those bodies
+in `stdlib/Text.jyt` and their declared exposures. Expected values and diagnostics
+come from that source, `stdlib/Result.jyt`, and the runtime primitives those bodies
 call. The runner never uses interpreter output to manufacture expected output.
 
 Every member has a direct baseline and a generic `Value` argument control. Generic

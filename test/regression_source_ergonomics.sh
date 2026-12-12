@@ -15,7 +15,7 @@ cleanup() { rm -f "$tmp_fixture"; rmdir "$lock_dir" 2>/dev/null || true; }
 trap cleanup EXIT HUP INT TERM
 
 [ -x build/hey-selfc ] || { echo 'source_ergonomics: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-./bin/hey build tools/check_source_ergonomics.hey -o build/check-source-ergonomics >/dev/null
+./bin/hey build tools/check_source_ergonomics.jyt -o build/check-source-ergonomics >/dev/null
 build/check-source-ergonomics > build/source-ergonomics.out
 grep 'source ergonomics audit ok' build/source-ergonomics.out >/dev/null
 

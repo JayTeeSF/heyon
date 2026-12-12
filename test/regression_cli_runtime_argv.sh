@@ -6,7 +6,7 @@ mkdir -p build/regression-cli-argv
 # Built with the product compiler (`hey build`; it was heyc stage0-build). A missing product compiler fails.
 [ -x "$ROOT/build/hey-selfc" ] || { echo 'cli runtime argv: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
 cat > build/regression-cli-argv/app.hey <<'HEY'
-import '../../stdlib/Cli.hey'
+import '../../stdlib/Cli.jyt'
 
 program
   let parsed = Cli.current()

@@ -1,6 +1,6 @@
 #!/bin/sh
 # `import 'stdlib:X'` names the toolchain's stdlib, wherever the compile runs. A program importing stdlib:Text is
-# built from a directory that holds a decoy stdlib/Text.hey whose Text.upper answers 'DECOY'; the program must
+# built from a directory that holds a decoy stdlib/Text.jyt whose Text.upper answers 'DECOY'; the program must
 # print the real Text.upper's answer. Found when a compile run from another checkout used that checkout's Text.hey
 # (stdlib/HeyParser.hey
 # hey_parser_stdlib_import_value tried the cwd-relative stdlib/X.hey first).
@@ -26,7 +26,7 @@ end
 mkdir -p "$WORK/plain" "$WORK/decoy/stdlib"
 printf '%s' "$program" > "$WORK/plain/main.hey"
 printf '%s' "$program" > "$WORK/decoy/main.hey"
-cat > "$WORK/decoy/stdlib/Text.hey" <<'HEY'
+cat > "$WORK/decoy/stdlib/Text.jyt" <<'HEY'
 module Text
   fn upper(value)
     return 'DECOY'
@@ -40,6 +40,6 @@ echo "ok   control: built where no stdlib/ folder exists, Text.upper is the tool
 
 build "$WORK/decoy" main.hey "$WORK/decoy/main" "$WORK/decoy.log" || { cat "$WORK/decoy.log" >&2; fail 'the program did not build beside a decoy stdlib/'; }
 got=$("$WORK/decoy/main")
-[ "$got" = 'REAL' ] || fail "built beside a decoy stdlib/Text.hey, the program printed $got: stdlib:Text resolved to the cwd's folder"
-echo "ok   built beside a decoy stdlib/Text.hey, stdlib:Text is still the toolchain's (REAL)"
+[ "$got" = 'REAL' ] || fail "built beside a decoy stdlib/Text.jyt, the program printed $got: stdlib:Text resolved to the cwd's folder"
+echo "ok   built beside a decoy stdlib/Text.jyt, stdlib:Text is still the toolchain's (REAL)"
 echo "gate_stdlib_import_root: PASS"

@@ -19,17 +19,17 @@ else
   exit 2
 fi
 
-"$FRONTEND" check compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey
-"$FRONTEND" check compiler/generated/final_syntax/HeyFinalSyntaxOperators.hey
-"$FRONTEND" check stdlib/HeySyntaxBuffer.hey
-"$FRONTEND" check stdlib/HeySyntaxTree.hey
-"$FRONTEND" check stdlib/HeyNames.hey
+"$FRONTEND" check compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt
+"$FRONTEND" check compiler/generated/final_syntax/JytFinalSyntaxOperators.jyt
+"$FRONTEND" check stdlib/JytSyntaxBuffer.jyt
+"$FRONTEND" check stdlib/JytSyntaxTree.jyt
+"$FRONTEND" check stdlib/JytNames.jyt
 
 ruby <<'RUBY'
-abort 'node storage must use slots, not values' if File.read('compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey').include?('node.values')
-parser = File.read('stdlib/HeySyntaxTree.hey', encoding: 'UTF-8')
-names = File.read('stdlib/HeyNames.hey', encoding: 'UTF-8')
-buffer = File.read('stdlib/HeySyntaxBuffer.hey', encoding: 'UTF-8')
+abort 'node storage must use slots, not values' if File.read('compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt').include?('node.values')
+parser = File.read('stdlib/JytSyntaxTree.jyt', encoding: 'UTF-8')
+names = File.read('stdlib/JytNames.jyt', encoding: 'UTF-8')
+buffer = File.read('stdlib/JytSyntaxBuffer.jyt', encoding: 'UTF-8')
 [
   "import 'stdlib:HeyParser'",
   'read_source_file_into_tokens',
@@ -39,12 +39,12 @@ buffer = File.read('stdlib/HeySyntaxBuffer.hey', encoding: 'UTF-8')
   abort "parser/resolver crossed its token boundary: #{needle}" if (parser + names + buffer).include?(needle)
 end
 abort 'resolver crossed its token boundary: read_source_text_into_tokens' if (names + buffer).include?('read_source_text_into_tokens')
-abort 'parser does not use bounded syntax buffers' unless parser.include?('HeySyntaxBuffer.start') && parser.include?('HeySyntaxBuffer.finish')
+abort 'parser does not use bounded syntax buffers' unless parser.include?('JytSyntaxBuffer.start') && parser.include?('JytSyntaxBuffer.finish')
 abort 'parser constructs non-generated syntax nodes' if parser.match?(/\{\s*kind_id:/)
 RUBY
 
 # Keep the parser as source-compiled Hey, never a native facade that reparses.
-if grep -REn '"(HeySyntaxTree)\.[a-z_]+"' runtime/ \
+if grep -REn '"(JytSyntaxTree)\.[a-z_]+"' runtime/ \
   >"$BUILD_DIR/authority-facades.txt"
 then
   printf '%s\n' 'a runtime facade exposes the Agent 60 sidecar:' >&2

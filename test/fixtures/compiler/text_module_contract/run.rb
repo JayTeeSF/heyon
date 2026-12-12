@@ -41,7 +41,7 @@ all = manifest.fetch('cases')
 abort 'duplicate case identity' unless all.map { |c| c.fetch('id') }.uniq.length == all.length
 members = manifest.fetch('members')
 abort 'member inventory must contain exactly 38 unique names' unless members.uniq.length == 38
-source_members = File.read(File.join(root, 'stdlib/Text.hey')).scan(/^  fn ([^(]+)\(/).flatten
+source_members = File.read(File.join(root, 'stdlib/Text.jyt')).scan(/^  fn ([^(]+)\(/).flatten
 abort 'Text source member inventory changed' unless source_members.sort == members.sort
 abort 'case/member inventory differs' unless all.map { |c| c.fetch('member') }.uniq.sort == members.sort
 members.each do |m|
@@ -54,7 +54,7 @@ end
 cases = all.select { |c| (!options[:member] || c['member'] == options[:member]) && (!options[:pattern] || options[:pattern].match?(c['id'])) }
 abort 'selection contains no cases' if cases.empty?
 FileUtils.mkdir_p(options[:out])
-identity_paths = %w[build/hey-toolchain build/hey-selfc build/hey-selfc-pipeline-product bin/hey stdlib/Text.hey stdlib/Result.hey compiler/generated/runtime_callables.json]
+identity_paths = %w[build/hey-toolchain build/hey-selfc build/hey-selfc-pipeline-product bin/hey stdlib/Text.jyt stdlib/Result.jyt compiler/generated/runtime_callables.json]
 identity = lambda { identity_paths.to_h { |p| [p, File.file?(File.join(root, p)) ? Digest::SHA256.file(File.join(root, p)).hexdigest : nil] } }
 starting_identity = identity.call
 # No inherited test/falsification switches silently change this gate's contract.

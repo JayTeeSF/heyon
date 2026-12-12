@@ -48,7 +48,7 @@ test -f "$stage/lib/liblldELF-fixture.dylib"
 test -f "$stage/lib/clang/fixture/include/stddef.h"
 
 wrapper=bin/subcmds/hey-windows-sdk
-stage_tool=tools/hey_windows_sdk_stage.hey
+stage_tool=tools/jyt_windows_sdk_stage.jyt
 grep -F 'hey-stage-host-llvm-toolchain' "$wrapper" >/dev/null
 grep -F -- '--toolchain-lib-root "$tmp/toolchain/lib"' "$wrapper" >/dev/null
 grep -F 'codesign --force --sign - "$compiler"' "$wrapper" >/dev/null

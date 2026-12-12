@@ -187,7 +187,7 @@ grep -q 'unknown function.*StmtPosUnknownModule\.missing' "$OUT/unknown.interp.e
   || { cat "$OUT/unknown.interp.err" >&2; fail_step "step 6 (the compile-and-run lane did not name the unknown function)"; }
 echo "unknown callee: the product refuses it by name and leaves no artifact; compile-and-run refuses and exits $unknown_interp_status"
 
-# Steps 7 and 8 went with stage 0: step 7 grepped the IR heyc emitted for tools/hey_run.hey (heyc's truncation
+# Steps 7 and 8 went with stage 0: step 7 grepped the IR heyc emitted for tools/jyt_run.jyt (heyc's truncation
 # guard and hey_run_index_lookup's call count), step 8 was an informational stage0-build run.
 
 echo "== step 9: BLOCK TAIL -- the call is the LAST statement of a NESTED block =="

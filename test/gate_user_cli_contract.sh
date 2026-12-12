@@ -45,7 +45,7 @@ done
 #    records its arguments at a farm's bin/hey-selfc-pipeline beside a copy of the product's
 #    bin/subcmds/hey-compile (no environment variable selects another compiler).
 mkdir -p "$WORK/farm/bin/subcmds" "$WORK/farm/lib/hey/runtime" "$WORK/farm/stdlib" "$WORK/farm/build"
-cp stdlib/Version.hey "$WORK/farm/stdlib/Version.hey"
+cp stdlib/Version.jyt "$WORK/farm/stdlib/Version.jyt"
 cp build/hey_runtime.o "$WORK/farm/lib/hey/runtime/hey_runtime.o"
 cp build/hey-driver "$WORK/farm/build/hey-driver"
 cp bin/subcmds/hey-compile "$WORK/farm/bin/subcmds/"

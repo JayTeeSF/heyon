@@ -1,6 +1,6 @@
 #!/bin/sh
 # A production distribution of a Hey program is its native binary and nothing that can compile Hey:
-#   1. `make dist-app RUN_APP=<built program>` stages the run bundle (tools/hey_dist_stage.hey --kind run);
+#   1. `make dist-app RUN_APP=<built program>` stages the run bundle (tools/jyt_dist_stage.jyt --kind run);
 #   2. the bundle holds bin/<app> and its status record only: no driver, pipeline, resolver, toolchain tool,
 #      stdlib source or archive, runtime object or seed, and no developer interpreter (hey, SDK-only);
 #   3. the program runs from a directory outside any checkout with an empty environment (no HEY_ROOT, no SDK);

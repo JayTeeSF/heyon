@@ -49,7 +49,7 @@ class ModuleClosureManifestToolTest < Minitest::Test
     assert result.success?, err
     manifest = JSON.parse(out)
     assert_equal 'compiled-in', manifest.fetch('authority').fetch('default_stance')
-    assert_equal 'tools/hey_bootstrap.hey', manifest.fetch('authority').fetch('generator')
+    assert_equal 'tools/jyt_bootstrap.jyt', manifest.fetch('authority').fetch('generator')
     assert_equal ['Alpha'], manifest.fetch('compiled_in').map { |row| row.fetch('module') }
     assert_equal "α authority", manifest.fetch('compiled_in').first.fetch('reason')
     assert_includes first, '\u03b1'
