@@ -2,25 +2,25 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-clang=${HEY_WINDOWS_CLANG:-clang}
+clang=${JYT_WINDOWS_CLANG:-clang}
 command -v "$clang" >/dev/null 2>&1 || { echo 'Windows process shim requires clang' >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 "$clang" --target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -Wall -Wextra -Werror -Iruntime \
-  -c runtime/hey_windows_process.c -o "$tmp/hey_windows_process.obj"
-magic=$(od -An -tx1 -N2 "$tmp/hey_windows_process.obj" | tr -d ' \n')
+  -c runtime/jyt_windows_process.c -o "$tmp/jyt_windows_process.obj"
+magic=$(od -An -tx1 -N2 "$tmp/jyt_windows_process.obj" | tr -d ' \n')
 [ "$magic" = 6486 ] || { echo "Windows process shim is not AMD64 COFF: $magic" >&2; exit 1; }
 
-symbols=$(strings "$tmp/hey_windows_process.obj")
+symbols=$(strings "$tmp/jyt_windows_process.obj")
 for symbol in \
-  hey_win_pipe_create \
-  hey_win_process_start \
-  hey_win_process_wait \
-  hey_win_process_exit_code \
-  hey_win_process_terminate \
-  hey_win_library_open \
+  jyt_win_pipe_create \
+  jyt_win_process_start \
+  jyt_win_process_wait \
+  jyt_win_process_exit_code \
+  jyt_win_process_terminate \
+  jyt_win_library_open \
   CreatePipe \
   SetHandleInformation \
   CreateProcessW \

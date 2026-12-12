@@ -13,17 +13,17 @@
 # This end-to-end contract compares the interpreter and compiled product so a backend return-kind
 # regression cannot hide behind a cached parser tree.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
-HEY="$REPO_ROOT/bin/hey"
+HEY="$REPO_ROOT/bin/jayotee"
 # A missing product compiler is a failure, never a skip.
-[ -x "$REPO_ROOT/build/hey-selfc" ] || { echo "module_wrapper_str_return=RED build/hey-selfc is missing (run make build/hey-selfc)" >&2; exit 1; }
+[ -x "$REPO_ROOT/build/jyt-selfc" ] || { echo "module_wrapper_str_return=RED build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-modwrap.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-cat > "$WORK/probe.hey" <<'HEY'
+cat > "$WORK/probe.jyt" <<'HEY'
 import 'stdlib:Text'
 fn inner_value(v)
   return Text.trim(v)
@@ -38,8 +38,8 @@ program
 end
 HEY
 
-interpreted="$("$HEY_RUN" "$WORK/probe.hey" 2>/dev/null | tail -1)"
-"$HEY" build "$WORK/probe.hey" -o "$WORK/probe" >"$WORK/build.log" 2>&1 || {
+interpreted="$("$HEY_RUN" "$WORK/probe.jyt" 2>/dev/null | tail -1)"
+"$HEY" build "$WORK/probe.jyt" -o "$WORK/probe" >"$WORK/build.log" 2>&1 || {
   echo "module_wrapper_str_return: RED probe did not build" >&2; exit 1; }
 compiled="$("$WORK/probe" 2>/dev/null | tail -1)"
 

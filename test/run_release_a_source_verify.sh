@@ -10,14 +10,14 @@ defer_full="${HEY_VERIFIED_DEFER_FULL_SUITE:-0}"
 
 if [ "$reuse_verified" = 1 ]; then
   step "reusing verified build"
-  for tool in build/hey build/hey-full build/hey-selfc-pipeline-product build/hey-toolchain build/hey-repl; do
+  for tool in build/jayotee build/jyt-full build/jyt-selfc-pipeline-product build/jyt-toolchain build/jyt-repl; do
     test -x "$tool" || { echo "release-a: RED $tool is missing for HEY_VERIFIED_BUILD_REUSE=1" >&2; exit 1; }
   done
 else
   step "make clean"
   make clean
   step "make"
-  make -j "${HEY_RELEASE_JOBS:-2}"
+  make -j "${JYT_RELEASE_JOBS:-2}"
 fi
 
 step "version, docs, archive, and public command surfaces"
@@ -60,10 +60,10 @@ make llvm-build-dir-smoke
 make llvm-toolchain-smoke
 make selfhost-llvm-emitter-smoke
 CMDS
-HEY_LLVM_UNSUPPORTED_JOBS="${HEY_LLVM_UNSUPPORTED_JOBS:-${HEY_RELEASE_JOBS:-2}}" make llvm-v205-unsupported-closure
-if ./libexec/hey-toolchain-receipt sidecar build/llvm-v205-closure-receipt.json >/dev/null 2>&1; then
-  ./libexec/hey-zip-source --out build/verification-source.zip >/dev/null &&
-    ./bin/hey tools/jyt_test_receipt.jyt record llvm_v205_exact_closure build/verification-source.zip build/llvm-v205-closure-receipt.json >/dev/null
+JYT_LLVM_UNSUPPORTED_JOBS="${JYT_LLVM_UNSUPPORTED_JOBS:-${JYT_RELEASE_JOBS:-2}}" make llvm-v205-unsupported-closure
+if ./libexec/jyt-toolchain-receipt sidecar build/llvm-v205-closure-receipt.json >/dev/null 2>&1; then
+  ./libexec/jyt-zip-source --out build/verification-source.zip >/dev/null &&
+    ./bin/jayotee tools/jyt_test_receipt.jyt record llvm_v205_exact_closure build/verification-source.zip build/llvm-v205-closure-receipt.json >/dev/null
 fi
 
 step "REPL, bootstrap oracle, and sanitizer gates"
@@ -94,4 +94,4 @@ else
   ./libexec/test --full
 fi
 
-printf '\nrelease_a_source_verify ok release_jobs=%s north_star_lanes=2\n' "${HEY_RELEASE_JOBS:-2}"
+printf '\nrelease_a_source_verify ok release_jobs=%s north_star_lanes=2\n' "${JYT_RELEASE_JOBS:-2}"

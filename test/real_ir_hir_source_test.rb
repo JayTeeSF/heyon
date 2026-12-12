@@ -22,7 +22,7 @@ DRIVER=File.expand_path(ENV.fetch('HIR_PIPELINE', NativeHeyDriver.pipeline))
 cases=ENV.fetch("ONLY", "local_chain local_bool local_snapshot arithmetic boolean float dynamic_parameter branch_merge while_sum branch_early_return branch_nested_local_call short_circuit dynamic_comparison index_unknown bytes_literal range_value intermediate_overflow huge_exact_integer negate_minimum").split
 def need(ok,message);raise message unless ok;end
 results=cases.map do |name|
-  source="#{ROOT}/test/fixtures/compiler/real_ir_correction/#{name}.hey"
+  source="#{ROOT}/test/fixtures/compiler/real_ir_correction/#{name}.jyt"
   admitted="#{BASE}/#{name}.admitted.json";hir="#{BASE}/#{name}.hir.json"
   row={name:name,source:source,stages:[],passed:false}
   [['resolve-source',source,admitted],['emit-hir',admitted,hir]].each do |phase,input,output|

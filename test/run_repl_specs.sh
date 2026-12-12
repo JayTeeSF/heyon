@@ -2,7 +2,7 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-if [ ! -x build/hey-repl ]; then
+if [ ! -x build/jyt-repl ]; then
   [ -x build/bootstrap ] || { mkdir -p build && "${CC:-cc}" -O2 -std=c11 bootstrap.c -o build/bootstrap; }
   ./build/bootstrap >/dev/null
 fi
@@ -11,7 +11,7 @@ for input in specs/repl/*.in; do
   expected="${input%.in}.out"
   name="${input#specs/repl/}"
   output="$(mktemp)"
-  ./bin/hey < "$input" > "$output" 2>&1 || { cat "$output"; rm -f "$output"; exit 1; }
+  ./bin/jayotee < "$input" > "$output" 2>&1 || { cat "$output"; rm -f "$output"; exit 1; }
   while IFS= read -r expected_line; do
     [ -z "$expected_line" ] && continue
     if ! grep -F "$expected_line" "$output" >/dev/null; then

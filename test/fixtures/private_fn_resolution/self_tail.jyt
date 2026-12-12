@@ -1,0 +1,21 @@
+# A2b.0-A2 FOLLOW-THROUGH. A `private fn` whose self tail call is BOXED. Giving private functions identity
+# made `hey_mir_self_tail_call` (which decides by IDENTITY equality) start recognising these, so JytLlvm's
+# BOXED self-tail arm began seeing a call carrying ` @t<unit>.<fn>`. That arm normalises
+# `tail.self boxed call <expr>` for the `ret boxed` path and used to DROP the `call ` marker -- fine while a
+# call body was bare text, fatal once it carried an identity, because it produced `ret boxed @t0.1 f(args)`,
+# which no arm parses. One refused line takes the WHOLE program to the legacy consumer.
+#
+# The SCALAR arm (`tail.self i64 ...`) is deliberately refused and falls to stage-0, so this fixture must
+# stay BOXED or it measures the wrong thing and reports fallback_count=1 for an intended reason.
+private fn collect(n, acc)
+  if n <= 0
+    return acc
+  end
+  return collect(n - 1, push(acc, n))
+end
+
+program
+  let out = collect(4, [])
+  let total = len(out)
+  says total
+end

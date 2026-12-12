@@ -9,7 +9,6 @@ cd "$ROOT"
 
 JAYOTEE="$ROOT/bin/jayotee"
 JT="$ROOT/bin/jt"
-HEY="$ROOT/bin/hey"
 
 fail() {
   echo "gate_v012_jayotee_cli_and_extensions: FAIL: $*" >&2
@@ -19,17 +18,14 @@ fail() {
 [ -x "$JAYOTEE" ] || fail "missing executable $JAYOTEE"
 [ -L "$JT" ] || fail "$JT must be a native OS symlink (not a wrapper script)"
 [ "$(readlink "$JT")" = "jayotee" ] || fail "$JT symlink target must be 'jayotee' (got $(readlink "$JT"))"
-[ -x "$HEY" ] || fail "missing transitional executable/symlink $HEY"
 
-VER="$(./bin/subcmds/hey-version current 2>/dev/null || "$JAYOTEE" --version)"
+VER="$(./bin/subcmds/jayotee-version current 2>/dev/null || "$JAYOTEE" --version)"
 
-# 1. Version parity across jayotee, jt, hey
+# 1. Version parity across jayotee and jt
 v_jyt="$("$JAYOTEE" --version)"
 v_jt="$("$JT" --version)"
-v_hey="$("$HEY" --version)"
 [ "$v_jyt" = "$VER" ] || fail "jayotee --version mismatch: expected $VER, got $v_jyt"
 [ "$v_jt" = "$VER" ] || fail "jt --version mismatch: expected $VER, got $v_jt"
-[ "$v_hey" = "$VER" ] || fail "hey --version mismatch: expected $VER, got $v_hey"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayotee-v012.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -62,7 +58,7 @@ program
 end
 JYT
 
-out_jyt="$(cd "$WORK/app" && HEY_CACHE_HOME="$CACHE_DIR" "$JAYOTEE" main.jyt)"
+out_jyt="$(cd "$WORK/app" && JYT_CACHE_HOME="$CACHE_DIR" "$JAYOTEE" main.jyt)"
 case "$out_jyt" in
   *"Hello Jayotee! Answer=42"*) ;;
   *) fail "direct .jyt + .ejyt run mismatch: got '$out_jyt'" ;;
@@ -72,22 +68,22 @@ esac
 ls "$CACHE_DIR/modules/"*.jytmod >/dev/null 2>&1 || fail "expected .jytmod cache files under $CACHE_DIR/modules"
 
 # Build .jyt with `jt build` and run compiled binary
-(cd "$WORK/app" && HEY_CACHE_HOME="$CACHE_DIR" "$JT" build main.jyt -o "$WORK/app/main_bin" >/dev/null)
+(cd "$WORK/app" && JYT_CACHE_HOME="$CACHE_DIR" "$JT" build main.jyt -o "$WORK/app/main_bin" >/dev/null)
 out_bin="$("$WORK/app/main_bin")"
 case "$out_bin" in
   *"Hello Jayotee! Answer=42"*) ;;
   *) fail "jt build .jyt binary output mismatch: got '$out_bin'" ;;
 esac
 
-# 3. Transition read-compat: .hey file importing .hey + .ehy still works
-cat > "$WORK/legacy.hey" <<'HEY'
+# 3. Direct .jyt execution works cleanly
+cat > "$WORK/hello.jyt" <<'JYT'
 program
-  says "legacy-hey-compat=ok"
+  says "jyt-direct=ok"
 end
-HEY
+JYT
 
-out_legacy="$("$JAYOTEE" "$WORK/legacy.hey")"
-[ "$out_legacy" = "legacy-hey-compat=ok" ] || fail "legacy .hey read-compat failed: got '$out_legacy'"
+out_direct="$("$JAYOTEE" "$WORK/hello.jyt")"
+[ "$out_direct" = "jyt-direct=ok" ] || fail "direct .jyt run failed: got '$out_direct'"
 
 # 4. Slim SDK hermetic verification under strict env -i (ZERO clang on PATH)
 os_s="$(uname -s)"

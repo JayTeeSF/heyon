@@ -6,8 +6,8 @@ OUT=build/regression-higher-order-collections-llvm
 rm -rf "$OUT"
 mkdir -p "$OUT"
 # A missing product compiler is a failure, never a skip.
-[ -x "$ROOT/build/hey-selfc" ] || { echo 'higher-order collections: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
-./bin/hey build test/fixtures/compiler/higher_order_collections_llvm.hey -o "$OUT/app" >"$OUT/build.out" 2>"$OUT/build.err"
+[ -x "$ROOT/build/jyt-selfc" ] || { echo 'higher-order collections: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+./bin/jayotee build test/fixtures/compiler/higher_order_collections_llvm.jyt -o "$OUT/app" >"$OUT/build.out" 2>"$OUT/build.err"
 "$OUT/app" >"$OUT/stdout" 2>"$OUT/stderr"
 cat >"$OUT/expected" <<'EXPECTED'
 [2,4,6,8,10]

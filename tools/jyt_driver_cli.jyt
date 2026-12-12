@@ -11,16 +11,10 @@ import 'stdlib:Text'
 import 'stdlib:Version'
 
 private fn dc_has_stdlib_version?(root)
-  return Files.file?(Files.join(root, 'stdlib/Version.jyt')) or Files.file?(Files.join(root, 'stdlib/Version.hey'))
+  return Files.file?(Files.join(root, 'stdlib/Version.jyt'))
 end
 
 private fn dc_resolve_tool_file(root, rel)
-  if Text.ends_with?(rel, '.hey')
-    let jyt_p = Files.join(root, Text.slice(rel, 0, len(rel) - 4) + '.jyt')
-    if Files.file?(jyt_p)
-      return jyt_p
-    end
-  end
   return Files.join(root, rel)
 end
 
@@ -168,24 +162,24 @@ private fn dc_help_main_head()
 
     Everyday use
       ./bin/jayotee                                 Start interactive Hey (compiled REPL)
-      ./bin/jayotee -i [FILE.hey [args...]]         Run optional FILE.hey, then stay interactive (--interactive)
-      ./bin/jayotee FILE.hey [args...]              Compile/cache and run a Hey program
-      ./bin/jayotee run FILE.hey [args...]          Compile/cache and run a Hey program
-      ./bin/jayotee --warn-boxed FILE.hey [args...] Report MIR boxed-fallback optimization tips
-      ./bin/jayotee --phase-profile PATH FILE.hey   Write per-phase compiler telemetry to PATH
-      ./bin/jayotee -- FILE.hey [args...]           Run a script whose name begins with -
-      ./bin/jayotee -e CODE [args...]               Compile/cache and run inline Hey code (--eval)
-      ./bin/jayotee build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.hey -o APP  Build a native application
-      ./bin/jayotee check [--warn-boxed] [--phase-profile PATH] FILE.hey   Check and type/MIR-verify a Hey program
+      ./bin/jayotee -i [FILE.jyt [args...]]         Run optional FILE.jyt, then stay interactive (--interactive)
+      ./bin/jayotee FILE.jyt [args...]              Compile/cache and run a Jayotee program
+      ./bin/jayotee run FILE.jyt [args...]          Compile/cache and run a Jayotee program
+      ./bin/jayotee --warn-boxed FILE.jyt [args...] Report MIR boxed-fallback optimization tips
+      ./bin/jayotee --phase-profile PATH FILE.jyt   Write per-phase compiler telemetry to PATH
+      ./bin/jayotee -- FILE.jyt [args...]           Run a script whose name begins with -
+      ./bin/jayotee -e CODE [args...]               Compile/cache and run inline Jayotee code (--eval)
+      ./bin/jayotee build [--dev|--release] [--tier0] [--emit-bc] [--value-layout default|compact16] [--warn-boxed] [--phase-profile PATH] FILE.jyt -o APP  Build a native application
+      ./bin/jayotee check [--warn-boxed] [--phase-profile PATH] FILE.jyt   Check and type/MIR-verify a Jayotee program
       ./bin/jayotee fix [--check] PATH...       Auto-fix warnings, legacy bare builtins, and .length/.size
       ./bin/jayotee fix rename [--check] OLD NEW PATH... Symbol-ID-based rename across files
       ./bin/jayotee fix migrate-hey [--check] PATH... Migrate legacy Hey files, manifests, and env vars to Jayotee
       ./bin/jayotee audit [PATH...] [--json] [--strict]  Audit re-let shadowing, deprecations, and capabilities
-      ./bin/jayotee explain [--ownership] [--regions] [--json] FILE.hey  Inspect ownership, regions, and --warn-boxed
+      ./bin/jayotee explain [--ownership] [--regions] [--json] FILE.jyt  Inspect ownership, regions, and --warn-boxed
       ./bin/jayotee lsp                             Start self-hosted Hey LSP server (JSON-RPC 2.0 stdio)
       ./bin/jayotee doctor                          Check SDK health, codegen tools, and installed targets
       ./bin/jayotee target list|info|add ...        List, inspect, or install cross-compile targets
-      ./bin/jayotee test FILE.hey                   Run embedded specs in one source file
+      ./bin/jayotee test FILE.jyt                   Run embedded specs in one source file
       ./bin/jayotee -v | --version                  Print the Hey toolchain version
       ./bin/jayotee test [TEST-OPTIONS]              Run repository verification
       ./bin/jayotee verify preflight|focused|matrix  Run explicit verification tiers
@@ -297,7 +291,7 @@ private fn dc_native_main(root, args)
         jayotee native --manifest jyt.native.json --out build/generated
         jayotee native include-dir
 
-      Reads a structured native-extension manifest (jyt.native.json or hey.native.json),
+      Reads a structured native-extension manifest (jyt.native.json),
       checks its ABI v2 value and handle shapes, and writes the C ABI headers, glue,
       and native lockfile.
     HELP
@@ -458,12 +452,6 @@ private fn dc_cmd_doc(root, args)
     return 0
   elsif sub == '--reserved'
     let pre = Files.join(root, 'stdlib/runtime_bindings/JytPrelude.jyt')
-    if !Files.file?(pre)
-      set pre = Files.join(root, 'stdlib/runtime_bindings/HeyPrelude.jyt')
-    end
-    if !Files.file?(pre)
-      set pre = Files.join(root, 'stdlib/runtime_bindings/JytPrelude.jyt')
-    end
     return dc_exec_hey_tool(root, 'tools/jyt_doc_reserved.jyt', pre, dc_slice_args(args, 2))
   end
   return dc_exec_hey_tool(root, 'tools/jyt_docs.jyt', '', dc_slice_args(args, 1))
@@ -570,7 +558,7 @@ private fn dc_find_package_project_root()
     set cur = JytDriverTargets.abs_path(explicit)
   end
   while len(cur) > 0
-    if (Files.file?(Files.join(cur, 'jyt-package.json')) and Files.file?(Files.join(cur, 'jyt.lock.json'))) or (Files.file?(Files.join(cur, 'hey-package.json')) and Files.file?(Files.join(cur, 'hey.lock.json')))
+    if Files.file?(Files.join(cur, 'jyt-package.json')) and Files.file?(Files.join(cur, 'jyt.lock.json'))
       return cur
     end
     let parent = Files.dirname(cur)
@@ -613,13 +601,7 @@ private fn dc_try_package_command(root, args)
     return false
   end
   let pkg_dir_path = Files.join(project, '.jyt/packages')
-  if !Files.directory?(pkg_dir_path)
-    set pkg_dir_path = Files.join(project, '.hey/packages')
-  end
   let lock_file_path = Files.join(project, 'jyt.lock.json')
-  if !Files.file?(lock_file_path)
-    set lock_file_path = Files.join(project, 'hey.lock.json')
-  end
   let env_map = {
     JYT_ROOT: root,
     JYT_STDLIB_PATH: Files.join(root, 'stdlib'),
@@ -724,7 +706,7 @@ private fn dc_dispatch_compiler_cmds(root, self_loc, cmd, args)
     if t1 == '--all' or t1 == 'all'
       return {handled: true, rc: dc_exec_rel_script(root, 'bin/subcmds/jayotee-test', ['--full'])}
     end
-    if Text.ends_with?(t1, '.jyt') or Text.ends_with?(t1, '.hey') or Text.ends_with?(t1, '.jytx') or Text.ends_with?(t1, '.heyx')
+    if Text.ends_with?(t1, '.jyt') or Text.ends_with?(t1, '.jytx')
       return {handled: true, rc: dc_exec_full_launcher(root, 'hey: compiled test launcher is missing; run make build/jayotee', '--test', rest)}
     end
     return {handled: true, rc: dc_exec_rel_script(root, 'libexec/test', rest)}

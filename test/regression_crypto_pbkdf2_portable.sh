@@ -12,7 +12,7 @@ cat > "$OUT/pbkdf2_vector.c" <<'EOF'
 #include <stdio.h>
 #include <string.h>
 
-extern int hey_crypto_pbkdf2_sha256_portable(
+extern int jyt_crypto_pbkdf2_sha256_portable(
     const unsigned char *password, size_t password_len,
     const unsigned char *salt, size_t salt_len,
     unsigned int iterations, unsigned char *out, size_t out_len);
@@ -21,7 +21,7 @@ static int check(unsigned int iterations, const unsigned char expected[32]) {
   const unsigned char password[] = "password";
   const unsigned char salt[] = "salt";
   unsigned char out[32];
-  if (!hey_crypto_pbkdf2_sha256_portable(password, 8, salt, 4, iterations, out, sizeof(out))) return 0;
+  if (!jyt_crypto_pbkdf2_sha256_portable(password, 8, salt, 4, iterations, out, sizeof(out))) return 0;
   return memcmp(out, expected, sizeof(out)) == 0;
 }
 
@@ -41,18 +41,18 @@ int main(void) {
 }
 EOF
 
-OPENSSL_PREFIX="$("$ROOT/bin/subcmds/hey-openssl-flags" prefix 2>/dev/null || true)"
+OPENSSL_PREFIX="$("$ROOT/bin/subcmds/jayotee-openssl-flags" prefix 2>/dev/null || true)"
 SSL_INC=''
 SSL_LIB=''
 if [ -n "$OPENSSL_PREFIX" ]; then
   SSL_INC="-I$OPENSSL_PREFIX/include"
   SSL_LIB="-L$OPENSSL_PREFIX/lib"
 fi
-if [ -f "$ROOT/build/hey_runtime.o" ]; then
-  RT_OBJ="$ROOT/build/hey_runtime.o"
+if [ -f "$ROOT/build/jyt_runtime.o" ]; then
+  RT_OBJ="$ROOT/build/jyt_runtime.o"
 else
   # shellcheck disable=SC2086
-  cc -O1 -w -std=c11 -DHEY_RUNTIME_TEST_HOOKS=1 -pthread $SSL_INC -DHEY_VERSION='"pbkdf2-test"' -Iruntime -c runtime/hey_runtime_bundle.c -o "$OUT/hey_runtime.o"
+  cc -O1 -w -std=c11 -DHEY_RUNTIME_TEST_HOOKS=1 -pthread $SSL_INC -DHEY_VERSION='"pbkdf2-test"' -Iruntime -c runtime/jyt_runtime_bundle.c -o "$OUT/hey_runtime.o"
   RT_OBJ="$OUT/hey_runtime.o"
 fi
 cc -O1 -Wall -Wextra -Werror -std=c11 -DHEY_RUNTIME_TEST_HOOKS=1 -c "$OUT/pbkdf2_vector.c" -o "$OUT/pbkdf2_vector.o"

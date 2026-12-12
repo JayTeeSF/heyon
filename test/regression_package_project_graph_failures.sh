@@ -14,10 +14,10 @@ make_package() {
   name=$1 version=$2 dependencies=$3 value=$4
   root="$WORK/$name-$version"
   mkdir -p "$root/src"
-  cat > "$root/hey-package.json" <<JSON
-{"manifest_version":1,"name":"$name","version":"$version","modules":{"main":"src/main.hey"},"files":["src/main.hey"],"dependencies":$dependencies}
+  cat > "$root/jyt-package.json" <<JSON
+{"manifest_version":1,"name":"$name","version":"$version","modules":{"main":"src/main.jyt"},"files":["src/main.jyt"],"dependencies":$dependencies}
 JSON
-  cat > "$root/src/main.hey" <<HEY
+  cat > "$root/src/main.jyt" <<HEY
 module Fixture
   exposes value
   fn value()
@@ -25,7 +25,7 @@ module Fixture
   end
 end
 HEY
-  ./bin/hey package pack "$root" --out "$WORK/releases" >/dev/null
+  ./bin/jayotee package pack "$root" --out "$WORK/releases" >/dev/null
 }
 entry() {
   release=$1
@@ -52,26 +52,26 @@ cat > "$WORK/registry/index.json" <<JSON
 JSON
 
 mkdir -p "$WORK/conflict" "$WORK/cycle"
-cat > "$WORK/conflict/hey-package.json" <<'JSON'
+cat > "$WORK/conflict/jyt-package.json" <<'JSON'
 {"manifest_version":1,"name":"conflict_consumer","version":"0.1.0","modules":{},"files":[],"registry":"../registry/index.json","dependencies":{"root_left":"=1.0.0","root_right":"=1.0.0"}}
 JSON
-if ./bin/hey package ensure --project "$WORK/conflict" --update-lock >"$WORK/conflict.out" 2>"$WORK/conflict.err"; then
+if ./bin/jayotee package ensure --project "$WORK/conflict" --update-lock >"$WORK/conflict.out" 2>"$WORK/conflict.err"; then
   echo 'incompatible transitive constraints unexpectedly resolved' >&2
   exit 1
 fi
 grep -F 'package_version_conflict' "$WORK/conflict.err" >/dev/null
-test ! -e "$WORK/conflict/hey.lock.json"
-test ! -e "$WORK/conflict/.hey/packages"
+test ! -e "$WORK/conflict/jyt.lock.json"
+test ! -e "$WORK/conflict/.jyt/packages"
 
-cat > "$WORK/cycle/hey-package.json" <<'JSON'
+cat > "$WORK/cycle/jyt-package.json" <<'JSON'
 {"manifest_version":1,"name":"cycle_consumer","version":"0.1.0","modules":{},"files":[],"registry":"../registry/index.json","dependencies":{"cycle_a":"=1.0.0"}}
 JSON
-if ./bin/hey package ensure --project "$WORK/cycle" --update-lock >"$WORK/cycle.out" 2>"$WORK/cycle.err"; then
+if ./bin/jayotee package ensure --project "$WORK/cycle" --update-lock >"$WORK/cycle.out" 2>"$WORK/cycle.err"; then
   echo 'dependency cycle unexpectedly resolved' >&2
   exit 1
 fi
 grep -F 'package_dependency_cycle' "$WORK/cycle.err" >/dev/null
-test ! -e "$WORK/cycle/hey.lock.json"
-test ! -e "$WORK/cycle/.hey/packages"
+test ! -e "$WORK/cycle/jyt.lock.json"
+test ! -e "$WORK/cycle/.jyt/packages"
 
 printf '%s\n' 'package graph failure regression ok conflict_rejected=true cycle_rejected=true partial_publish=false'

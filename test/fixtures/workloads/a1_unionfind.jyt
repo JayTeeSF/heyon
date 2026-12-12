@@ -1,0 +1,32 @@
+# UNION-FIND with path compression, over stdlib UnionFind, in the Maintainer's `.reduce`
+# spelling. The answer is a component count, checked before any timing.
+# a1b_unionfind_loop.jyt is the SAME algorithm written as an explicit while loop; the pair
+# exists to answer whether the `.reduce` spelling lowers worse, which is a finding either way.
+import 'stdlib:UnionFind'
+import 'stdlib:Collections'
+
+fn uf_next(state)
+  return ((state * 1103515245) + 12345) % 2147483648
+end
+
+fn uf_edges(remaining, size, state, acc)
+  if remaining <= 0
+    return acc
+  end
+  let a = uf_next(state)
+  let b = uf_next(a)
+  return uf_edges(remaining - 1, size, b, push(acc, {a: a % size, b: b % size}))
+end
+
+fn uf_union_edge(forest, edge)
+  return UnionFind.union(forest, edge.a, edge.b)
+end
+
+program
+  let size = 220
+  let edges = uf_edges(330, size, 12345, [])
+  let joined = Collections.reduce(edges, UnionFind.new(size), uf_union_edge)
+  says UnionFind.component_count(joined)
+  says UnionFind.find(joined, 0)
+  says UnionFind.length(joined)
+end

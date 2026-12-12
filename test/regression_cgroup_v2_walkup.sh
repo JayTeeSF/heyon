@@ -19,7 +19,7 @@ leaf="$base/system.slice/hey.service/leafscope"
 mkdir -p "$leaf"
 printf '0::/system.slice/hey.service/leafscope\n' > "$tmp/selfcgroup"
 
-probe="$tmp/probe.hey"
+probe="$tmp/probe.jyt"
 cat > "$probe" <<'HEY'
 program
   let t = memory_total_bytes()
@@ -28,8 +28,8 @@ end
 HEY
 
 run_probe() {
-  HEY_CGROUP_BASE="$base" HEY_CGROUP_SELF_FILE="$tmp/selfcgroup" \
-    ./build/hey "$probe" 2>/dev/null | tail -1
+  JYT_CGROUP_BASE="$base" JYT_CGROUP_SELF_FILE="$tmp/selfcgroup" \
+    ./build/jayotee "$probe" 2>/dev/null | tail -1
 }
 
 # --- 1: ancestor-only limit (root has NO memory.max, like a real host) ---

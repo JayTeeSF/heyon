@@ -43,7 +43,7 @@ module ObserverLink
   end
 
   def self.objcopy = @objcopy ||= tool('HEY_LLVM_OBJCOPY', %w[llvm-objcopy])
-  def self.nm = @nm ||= tool('HEY_LLVM_NM', %w[llvm-nm])
+  def self.nm = @nm ||= tool('JYT_LLVM_NM', %w[llvm-nm])
 
   # The object header names the format; Mach-O C symbols carry a leading underscore, ELF and COFF-x64 do not.
   def self.prefix(object)

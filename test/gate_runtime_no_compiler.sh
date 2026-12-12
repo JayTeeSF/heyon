@@ -5,10 +5,10 @@
 #      compiler command: heyc, bin/heyc, heyc-bootstrap, hey-selfc, the pipeline, hey-toolchain, stage0-build, link-ll;
 #   2. its symbol table defines no compiler entry point (heyc_*, hey_selfc_*).
 # RED control: an object holding the literal "./bin/heyc %s" is refused by check 1.
-#   sh test/gate_runtime_no_compiler.sh [runtime object]   (default: build/hey_runtime.o)
+#   sh test/gate_runtime_no_compiler.sh [runtime object]   (default: build/jyt_runtime.o)
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OBJECT=${1:-$ROOT/build/hey_runtime.o}
+OBJECT=${1:-$ROOT/build/jyt_runtime.o}
 [ -f "$OBJECT" ] || { echo "runtime no-compiler: $OBJECT is missing; run make" >&2; exit 2; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hey-runtime-compiler.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT

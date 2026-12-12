@@ -1,0 +1,30 @@
+spec 'hey --test asserts expect blocks in both verdict directions'
+  expect stdout "PASS: hey --test asserts expect blocks\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let satisfied = Process.run_argv(['./bin/jayotee', 'test', 'test/fixtures/compiler/spec_expect_satisfied.jyt'])
+  if !satisfied.ok
+    fail 'satisfied expect block was not reported as a pass: ' + satisfied.stdout + satisfied.stderr
+  end
+  if !Text.contains?(satisfied.stdout, 'PASS: satisfied expect block')
+    fail 'satisfied expect block produced no PASS line: ' + satisfied.stdout
+  end
+  for fixture in [
+    'test/fixtures/compiler/spec_expect_wrong_stdout.jyt',
+    'test/fixtures/compiler/spec_expect_unexpected_stderr.jyt',
+    'test/fixtures/compiler/spec_expect_wrong_exit.jyt'
+  ]
+    let violated = Process.run_argv(['./bin/jayotee', 'test', fixture])
+    if violated.ok
+      fail 'violated expect block was reported as a pass: ' + fixture
+    end
+    if !Text.contains?(violated.stdout + violated.stderr, 'FAIL: ')
+      fail 'violated expect block produced no FAIL line: ' + fixture
+    end
+  end
+  says 'PASS: hey --test asserts expect blocks'
+end

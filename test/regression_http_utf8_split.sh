@@ -6,7 +6,7 @@ cd "$root"
 . ./libexec/htgz-env.sh
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-cat >"$work/probe.hey" <<'HEY'
+cat >"$work/probe.jyt" <<'HEY'
 import 'stdlib:Http'
 import 'stdlib:Bytes'
 import 'stdlib:Binary'
@@ -41,6 +41,6 @@ A|1
 |3
 😀!|0
 OUT
-./bin/hey "$work/probe.hey" >"$work/interp.out"
+./bin/jayotee "$work/probe.jyt" >"$work/interp.out"
 cmp -s "$work/expected" "$work/interp.out" || { diff -u "$work/expected" "$work/interp.out"; exit 1; }
 echo 'http-utf8-split: PASS (source lane: 2/3/4-byte codepoints straddle reads; compiled Http is gated by final stdlib archive)'

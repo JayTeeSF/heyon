@@ -4,8 +4,8 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Scrub the environment FIRST: HEY_SELFC_DRIVER can point the shipping lane at an arbitrary binary.
-unset HEY_SELFC_DRIVER \
+# Scrub the environment FIRST: JYT_SELFC_DRIVER can point the shipping lane at an arbitrary binary.
+unset JYT_SELFC_DRIVER \
       HEY_STDLIB_HEYC HEY_SELFC_SEED_COMPILER 2>/dev/null || true
 
 CC="${CC:-cc}"
@@ -14,11 +14,11 @@ mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT INT TERM
 
 # stage0 lane retired: stage 0 deleted. The shipping lane is the only compiled lane; cell 3 now bounds it directly.
-# The shipping lane is the structured route, built on the stage pipeline (make build/hey-selfc-pipeline-product).
-export PIPELINE="${PIPELINE:-$ROOT/build/hey-selfc-pipeline-product}" STRUCTURED_WORK="$OUT/route"
-RUNTIME=runtime/hey_rt_actors.c
+# The shipping lane is the structured route, built on the stage pipeline (make build/jyt-selfc-pipeline-product).
+export PIPELINE="${PIPELINE:-$ROOT/build/jyt-selfc-pipeline-product}" STRUCTURED_WORK="$OUT/route"
+RUNTIME=runtime/jyt_rt_actors.c
 PROBE=test/fixtures/native/actor_footprint_probe.c
-CAP=test/fixtures/workloads/actor_capacity.hey
+CAP=test/fixtures/workloads/actor_capacity.jyt
 
 # THE GOAL, and its source. Beating this is why the gate exists.
 PONY_REFERENCE=240
@@ -29,8 +29,8 @@ STRUCT_CEILING=80
 # Population for the slope: large enough that page granularity and the scheduler's fixed worker stacks are noise against the per-actor term.
 POPULATION=100000
 
-TLS_CFLAGS="$(./bin/subcmds/hey-openssl-flags cflags 2>/dev/null || true)"
-TLS_LIBS="$(./bin/subcmds/hey-openssl-flags libs 2>/dev/null || true)"
+TLS_CFLAGS="$(./bin/subcmds/jayotee-openssl-flags cflags 2>/dev/null || true)"
+TLS_LIBS="$(./bin/subcmds/jayotee-openssl-flags libs 2>/dev/null || true)"
 case "$(uname -s)" in
   Linux) LOADER_LIBS="-ldl" ;;
   *)     LOADER_LIBS="" ;;
@@ -54,16 +54,16 @@ build_probe() { # $1=runtime-include-dir $2=out-binary
 }
 
 echo "== cell 0: the record is where the gate thinks, and the name is not per-actor =="
-grep -q 'struct HeyActor {' "$RUNTIME" \
-  || fail_cell "cell 0 (struct HeyActor is gone from $RUNTIME -- this gate measures a record that no longer exists)"
+grep -q 'struct JytActor {' "$RUNTIME" \
+  || fail_cell "cell 0 (struct JytActor is gone from $RUNTIME -- this gate measures a record that no longer exists)"
 # An un-interned name would become a per-actor malloc the struct census cannot see, and the slope would drift above the struct with no way to say why.
-grep -q 'actor->name_id = hey_actor_name_intern(name);' "$RUNTIME" \
+grep -q 'actor->name_id = jyt_actor_name_intern(name);' "$RUNTIME" \
   || fail_cell "cell 0 (the actor name is no longer interned -- it has become a per-actor allocation and cell 3's reconciliation no longer holds)"
 # The pooled-default check on runtime/heyc.c is retired with stage 0: the product always pools actors, and a thread
 # actor's ~22 KB stack could not pass cell 2's bound.
-echo "  HeyActor present, name interned"
+echo "  JytActor present, name interned"
 
-echo "== cell 1: STRUCT BYTES -- sizeof(HeyActor) under $STRUCT_CEILING =="
+echo "== cell 1: STRUCT BYTES -- sizeof(JytActor) under $STRUCT_CEILING =="
 build_probe "runtime" "$OUT/probe" \
   || { tail -20 "$OUT/probe.build.log" >&2; fail_cell "cell 1 (the census probe did not build)"; }
 "$OUT/probe" > "$OUT/census.txt" 2>&1 || { cat "$OUT/census.txt" >&2; fail_cell "cell 1 (the census probe did not run)"; }
@@ -72,8 +72,8 @@ sync_bytes=$(probe_field "$OUT/census.txt" actor_sync_pair_bytes)
 sync_pct=$(probe_field "$OUT/census.txt" sync_pair_percent)
 [ -n "$struct_bytes" ] && [ -n "$sync_bytes" ] || { cat "$OUT/census.txt" >&2; fail_cell "cell 1 (the census produced no reading)"; }
 [ "$struct_bytes" -le "$STRUCT_CEILING" ] \
-  || fail_cell "cell 1 (sizeof(HeyActor) grew to $struct_bytes, over the $STRUCT_CEILING B ceiling -- every actor pays this)"
-echo "  sizeof(HeyActor)=$struct_bytes B, of which the mutex/cond pair is $sync_bytes B (${sync_pct}%)"
+  || fail_cell "cell 1 (sizeof(JytActor) grew to $struct_bytes, over the $STRUCT_CEILING B ceiling -- every actor pays this)"
+echo "  sizeof(JytActor)=$struct_bytes B, of which the mutex/cond pair is $sync_bytes B (${sync_pct}%)"
 
 echo "== cell 2: THE GOAL -- RSS slope under Pony's $PONY_REFERENCE B, IN THE SHIPPING LANE =="
 # The headline asserts the SHIPPING lane (the structured route). (Historically a Stage-0 lane was reported beside it; stage 0 is deleted.)
@@ -118,10 +118,10 @@ cp runtime/*.c runtime/*.h runtime/*.inc "$OUT/mutant/runtime/" 2>/dev/null \
 [ -f "$OUT/mutant/$RUNTIME" ] \
   || fail_cell "cell 4 (the copied runtime is missing -- the mutation cannot be applied and the anchor check would misdiagnose it)"
 # Anchored on the field the census reports an offset for, so a rename breaks the mutation loudly instead of silently applying to nothing.
-if ! grep -q '  struct HeyActor \*next_actor;' "$OUT/mutant/$RUNTIME"; then
+if ! grep -q '  struct JytActor \*next_actor;' "$OUT/mutant/$RUNTIME"; then
   fail_cell "cell 4 (the mutation anchor 'next_actor' is gone -- the falsification would apply to nothing and pass vacuously)"
 fi
-awk '{ print; if ($0 == "  struct HeyActor *next_actor;") print "  void *hey_footprint_mutation_probe;" }' \
+awk '{ print; if ($0 == "  struct JytActor *next_actor;") print "  void *hey_footprint_mutation_probe;" }' \
   "$OUT/mutant/$RUNTIME" > "$OUT/mutant/$RUNTIME.new" && mv "$OUT/mutant/$RUNTIME.new" "$OUT/mutant/$RUNTIME"
 grep -q 'hey_footprint_mutation_probe' "$OUT/mutant/$RUNTIME" \
   || fail_cell "cell 4 (the mutation did not apply)"

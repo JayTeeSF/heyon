@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # The distributed example runners teach the user path: `hey build` the example once, then start the
 # binary in each role (server/client, worker/coordinator). They never drive the internal heyc driver,
-# never need HEYC or HEY_STDLIB_PATH, and never compile once per process.
+# never need HEYC or JYT_STDLIB_PATH, and never compile once per process.
 set -eu
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -11,8 +11,8 @@ red() { printf 'regression_distributed_runners_build_once: RED: %s\n' "$*" >&2; 
 
 for f in examples/distributed/run_*.sh examples/distributed/verify_all.sh; do
   name=$(basename "$f")
-  if grep -nE '(^|[^a-z_])heyc([^a-z_]|$)|HEYC|HEY_STDLIB_PATH|htgz-env' "$f" >/dev/null; then
-    red "$name still drives heyc or needs HEYC/HEY_STDLIB_PATH: $(grep -nE '(^|[^a-z_])heyc([^a-z_]|$)|HEYC|HEY_STDLIB_PATH|htgz-env' "$f" | head -1)"
+  if grep -nE '(^|[^a-z_])heyc([^a-z_]|$)|HEYC|JYT_STDLIB_PATH|htgz-env' "$f" >/dev/null; then
+    red "$name still drives heyc or needs HEYC/JYT_STDLIB_PATH: $(grep -nE '(^|[^a-z_])heyc([^a-z_]|$)|HEYC|JYT_STDLIB_PATH|htgz-env' "$f" | head -1)"
   fi
 done
 

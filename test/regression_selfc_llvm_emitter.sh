@@ -11,13 +11,13 @@ phase() { printf 'selfc-llvm-emitter: %s\n' "$1" >&2; }
 out="build/selfc-llvm-emitter-smoke"
 log="$out.build.log"
 rm -f "$out" "$out.ll" "$log"
-phase 'hello.hey compiled-lane build and route markers'
-./bin/subcmds/hey-selfc --receipt --keep-ir \
-  examples/hello.hey \
+phase 'hello.jyt compiled-lane build and route markers'
+./bin/subcmds/jayotee-selfc --receipt --keep-ir \
+  examples/hello.jyt \
   -o "$out" >"$log"
 grep -x 'selfhost_emitter_backend=llvm' "$log" >/dev/null
 grep -x 'selfhost_output_backend=llvm' "$log" >/dev/null
-# hello.hey is inside HeyLlvm's supported class, so the product path must route through the Hey-owned emitter.
+# hello.jyt is inside JytLlvm's supported class, so the product path must route through the Hey-owned emitter.
 grep -x 'selfhost_consumer=hey-llvm-text' "$log" >/dev/null
 grep -x 'selfhost_hir=hey-hir-0.1' "$log" >/dev/null
 grep -x 'selfhost_mir=hey-mir-0.1' "$log" >/dev/null
@@ -44,7 +44,7 @@ for prog in control_flow actor_counter workers_quickstart tour_04_workers json_t
   h="build/selfc-llvm-emitter-smoke-$prog"
   rm -f "$h" "$h.ll" "$h.out" "$h.out2"
 
-  if ! ./bin/subcmds/hey-selfc "examples/$prog.hey" -o "$h" >/dev/null 2>&1; then
+  if ! ./bin/subcmds/jayotee-selfc "examples/$prog.jyt" -o "$h" >/dev/null 2>&1; then
     sweep_buildfail="$sweep_buildfail $prog"
     continue
   fi
@@ -75,55 +75,55 @@ fi
 
 phase 'length property: four spellings, boxed-local and call receivers'
 lp="build/selfc-llvm-emitter-smoke-length-property"
-lpsrc="test/fixtures/compiler/llvm_call_length_string_part.hey"
+lpsrc="test/fixtures/compiler/llvm_call_length_string_part.jyt"
 lpexpect="n=3|empty=0|nested=3|record=not-a-count|local_length=3|local_len=3|local_size=3|local_count=3|call_len=3|call_size=3|call_count=3|"
 rm -f "$lp" "$lp.ll" "$lp.log"
-./bin/subcmds/hey-selfc --receipt "$lpsrc" -o "$lp" >"$lp.log"
+./bin/subcmds/jayotee-selfc --receipt "$lpsrc" -o "$lp" >"$lp.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$lp.log" >/dev/null
 [ "$("$lp" | tr '\n' '|')" = "$lpexpect" ]
 # The interpreter must agree.
-[ "$(./bin/hey "$lpsrc" | tr '\n' '|')" = "$lpexpect" ]
+[ "$(./bin/jayotee "$lpsrc" | tr '\n' '|')" = "$lpexpect" ]
 
 # Each block below asserts the Hey LLVM route and, where it has one, the pinned output.
 phase 'retirement rung 2 slice 2: scalar-builtin parse_int(Env.default(...))'
 fb="build/selfc-llvm-emitter-smoke-scalar-builtin"
-fbsrc="test/fixtures/compiler/hir_scalar_builtin_locals.hey"
+fbsrc="test/fixtures/compiler/hir_scalar_builtin_locals.jyt"
 rm -f "$fb" "$fb.ll" "$fb.log"
-./bin/subcmds/hey-selfc --receipt "$fbsrc" -o "$fb" >"$fb.log"
+./bin/subcmds/jayotee-selfc --receipt "$fbsrc" -o "$fb" >"$fb.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$fb.log" >/dev/null
 
 # Web-facade boxed records: assert the route and run it.
 phase 'retirement rung 2 slice 3: web-facade boxed records'
 wb="build/selfc-llvm-emitter-smoke-web-dispatch"
-wbsrc="specs/language/841_llvm_web_dispatch_runtime_facade_backend.hey"
+wbsrc="specs/language/841_llvm_web_dispatch_runtime_facade_backend.jyt"
 rm -f "$wb" "$wb.ll" "$wb.log"
-./bin/subcmds/hey-selfc --receipt "$wbsrc" -o "$wb" >"$wb.log"
+./bin/subcmds/jayotee-selfc --receipt "$wbsrc" -o "$wb" >"$wb.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$wb.log" >/dev/null
 "$wb" | grep '"ok":true,"service":"llvm_web"' >/dev/null
 
 # Net loopback facades: route only -- the live-loopback run belongs to spec 852.
 phase 'retirement rung 2 slice 3c: net loopback facades'
 nl="build/selfc-llvm-emitter-smoke-net-loopback"
-nlsrc="specs/language/support/web/live_serve_app.hey"
+nlsrc="specs/language/support/web/live_serve_app.jyt"
 rm -f "$nl" "$nl.ll" "$nl.log"
-./bin/subcmds/hey-selfc --receipt "$nlsrc" -o "$nl" >"$nl.log"
+./bin/subcmds/jayotee-selfc --receipt "$nlsrc" -o "$nl" >"$nl.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$nl.log" >/dev/null
 
 # Version.current() const-fold, four evaluator contexts; the compiled emitter itself calls Version.current(), so only this lane can see the divergence.
 phase 'retirement rung 2 slice 2b-iv: Version.current() const-fold'
 vf="build/selfc-llvm-emitter-smoke-version-fold"
-vfsrc="test/fixtures/compiler/llvm_version_fold_2biv.hey"
+vfsrc="test/fixtures/compiler/llvm_version_fold_2biv.jyt"
 rm -f "$vf" "$vf.ll" "$vf.log"
-./bin/subcmds/hey-selfc --receipt "$vfsrc" -o "$vf" >"$vf.log"
+./bin/subcmds/jayotee-selfc --receipt "$vfsrc" -o "$vf" >"$vf.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$vf.log" >/dev/null
 "$vf" | grep -x 'match' >/dev/null
 
 # Bool-context facades: only the selfc-COMPILED lane can see host-compiler inference divergences, so gate route and behaviour here.
 phase 'retirement rung 2 slice 2b-v: bool-context facades'
 bf="build/selfc-llvm-emitter-smoke-bool-facades"
-bfsrc="test/fixtures/compiler/llvm_bool_facades_2bv.hey"
+bfsrc="test/fixtures/compiler/llvm_bool_facades_2bv.jyt"
 rm -f "$bf" "$bf.ll" "$bf.log"
-./bin/subcmds/hey-selfc --receipt "$bfsrc" -o "$bf" >"$bf.log"
+./bin/subcmds/jayotee-selfc --receipt "$bfsrc" -o "$bf" >"$bf.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$bf.log" >/dev/null
 [ "$("$bf" | tr '\n' '|')" = "false|false|false|true|false|true|false|true|false|false|" ]
 
@@ -132,70 +132,70 @@ grep -x 'selfhost_consumer=hey-llvm-text' "$bf.log" >/dev/null
 # 2b-vii shape A: `!Text.starts_with?(<boxed local>, ...)` negation leaf.
 phase '2b-vii shape A: negated Text.starts_with?'
 sa="build/selfc-llvm-emitter-smoke-2bvii-negated-starts-with"
-sasrc="test/fixtures/compiler/llvm_negated_starts_with_2bvii.hey"
+sasrc="test/fixtures/compiler/llvm_negated_starts_with_2bvii.jyt"
 rm -f "$sa" "$sa.ll" "$sa.log"
-./bin/subcmds/hey-selfc --receipt "$sasrc" -o "$sa" >"$sa.log"
+./bin/subcmds/jayotee-selfc --receipt "$sasrc" -o "$sa" >"$sa.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$sa.log" >/dev/null
 [ "$("$sa" | tr '\n' '|')" = "false|true|" ]
 
 # 2b-vii shapes B/C: boxed-local flag-predicate or-chains.
 phase '2b-vii shapes B/C: flag-predicate or-chains'
 sb="build/selfc-llvm-emitter-smoke-2bvii-flag-predicates"
-sbsrc="test/fixtures/compiler/llvm_launcher_flag_predicates_2bvii.hey"
+sbsrc="test/fixtures/compiler/llvm_launcher_flag_predicates_2bvii.jyt"
 rm -f "$sb" "$sb.ll" "$sb.log"
-./bin/subcmds/hey-selfc --receipt "$sbsrc" -o "$sb" >"$sb.log"
+./bin/subcmds/jayotee-selfc --receipt "$sbsrc" -o "$sb" >"$sb.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$sb.log" >/dev/null
 [ "$("$sb" | tr '\n' '|')" = "true|false|true|false|" ]
 
 # 2b-vii shape D: boxed self-spread append with a bare user-fn call element (seed + push only, no merge).
 phase '2b-vii shape D: spread-append with call element'
 sd="build/selfc-llvm-emitter-smoke-2bvii-spread-append-call"
-sdsrc="test/fixtures/compiler/llvm_spread_append_call_2bvii.hey"
+sdsrc="test/fixtures/compiler/llvm_spread_append_call_2bvii.jyt"
 rm -f "$sd" "$sd.ll" "$sd.log"
-./bin/subcmds/hey-selfc --receipt "$sdsrc" -o "$sd" >"$sd.log"
+./bin/subcmds/jayotee-selfc --receipt "$sdsrc" -o "$sd" >"$sd.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$sd.log" >/dev/null
 [ "$("$sd" | tr '\n' '|')" = '[{"path":"a"},{"path":"bb"},{"path":"ccc"}]|' ]
 
 # 2b-vii shape E: the run is env-controlled so the output is deterministic.
 phase '2b-vii shape E: str-context env/crypto facades'
 se="build/selfc-llvm-emitter-smoke-2bvii-str-context-facades"
-sesrc="test/fixtures/compiler/llvm_str_context_facades_2bvii.hey"
+sesrc="test/fixtures/compiler/llvm_str_context_facades_2bvii.jyt"
 rm -f "$se" "$se.ll" "$se.log"
-./bin/subcmds/hey-selfc --receipt "$sesrc" -o "$se" >"$se.log"
+./bin/subcmds/jayotee-selfc --receipt "$sesrc" -o "$se" >"$se.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$se.log" >/dev/null
-[ "$(env HEY_CACHE_HOME=/tmp/xc HEY_SHA_DIR=/tmp/xs "$se" | tr '\n' '|')" = "/tmp/xc|/tmp/xs|" ]
+[ "$(env JYT_CACHE_HOME=/tmp/xc HEY_SHA_DIR=/tmp/xs "$se" | tr '\n' '|')" = "/tmp/xc|/tmp/xs|" ]
 
 # 2b-viii launcher user-fn composition: assert the route and run it.
 phase '2b-viii: launcher user-fn composition (userfn-concat)'
 uc="build/selfc-llvm-emitter-smoke-2bviii-userfn-concat"
-ucsrc="test/fixtures/compiler/llvm_userfn_concat_2bviii.hey"
+ucsrc="test/fixtures/compiler/llvm_userfn_concat_2bviii.jyt"
 rm -f "$uc" "$uc.ll" "$uc.log"
-./bin/subcmds/hey-selfc --receipt "$ucsrc" -o "$uc" >"$uc.log"
+./bin/subcmds/jayotee-selfc --receipt "$ucsrc" -o "$uc" >"$uc.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$uc.log" >/dev/null
 [ "$("$uc" | tr '\n' '|')" = "r/a#r/b#r/c#|seed:x#y#|r#r/a#r/b#|4aa1121495ec777b|" ]
 
 # 2b-x shapes A/B/C: the hey-llvm-text consumer must be selected and the artifact must print the pinned output.
 phase '2b-x shape A: statement-position discarded call'
 sp="build/selfc-llvm-emitter-smoke-2bx-stmtpos-call"
-spsrc="test/fixtures/compiler/llvm_stmtpos_call_2bx.hey"
+spsrc="test/fixtures/compiler/llvm_stmtpos_call_2bx.jyt"
 rm -f "$sp" "$sp.ll" "$sp.log"
-./bin/subcmds/hey-selfc --receipt "$spsrc" -o "$sp" >"$sp.log"
+./bin/subcmds/jayotee-selfc --receipt "$spsrc" -o "$sp" >"$sp.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$sp.log" >/dev/null
 [ "$("$sp" | tr '\n' '|')" = "trace:positive|4|side:9|4|trace:key=abc|noargs|6|trace:entry-level|" ]
 
 phase '2b-x shape B: implicit-nil fall-through'
 ni="build/selfc-llvm-emitter-smoke-2bx-implicit-nil"
-nisrc="test/fixtures/compiler/llvm_implicit_nil_return_2bx.hey"
+nisrc="test/fixtures/compiler/llvm_implicit_nil_return_2bx.jyt"
 rm -f "$ni" "$ni.ll" "$ni.log"
-./bin/subcmds/hey-selfc --receipt "$nisrc" -o "$ni" >"$ni.log"
+./bin/subcmds/jayotee-selfc --receipt "$nisrc" -o "$ni" >"$ni.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$ni.log" >/dev/null
 [ "$("$ni" | tr '\n' '|')" = "p:a|s:b|c:d|1|2|" ]
 
 phase '2b-x shape C: spread record literal with mixed fields'
 sr="build/selfc-llvm-emitter-smoke-2bx-spread-record"
-srsrc="test/fixtures/compiler/llvm_spread_record_env_2bx.hey"
+srsrc="test/fixtures/compiler/llvm_spread_record_env_2bx.jyt"
 rm -f "$sr" "$sr.ll" "$sr.log"
-./bin/subcmds/hey-selfc --receipt "$srsrc" -o "$sr" >"$sr.log"
+./bin/subcmds/jayotee-selfc --receipt "$srsrc" -o "$sr" >"$sr.log"
 grep -x 'selfhost_consumer=hey-llvm-text' "$sr.log" >/dev/null
 [ "$("$sr" | tr '\n' '|')" = "b|/r|/r/stdlib|/r/build|sdk:/r|defaulted|/r/heyc|" ]
 

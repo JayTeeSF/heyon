@@ -1,0 +1,106 @@
+# 02 — Remote.send to a real remote actor MAILBOX (DEVELOPMENT milestone over
+# plain TCP). Node A sends an immutable STRUCTURED value, fire-and-forget, to a
+# NAMED actor on node B. B's serve loop maps the actor_id -> local actor pid and
+# delivers the decoded value to that actor's mailbox via ordinary send_pid; the
+# actor receives it and prints it.
+#
+# Remote.send is AT-MOST-ONCE: A's success means "accepted for transport", NOT
+# "processed remotely". The value crosses the boundary by copy (encode -> bytes
+# -> decode -> a NEW immutable value); there is no cross-machine alias.
+#
+# Run: examples/distributed/run_demo.sh examples/distributed/02_remote_actor.jyt <port>
+
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Env'
+
+# A real local actor on node B; the remotely-addressable name 'inbox' maps to it.
+actor inbox
+  receive msg
+  says 'B inbox received event=' + msg.event + ' user=' + msg.user.name + ' tags=' + msg.tags.length
+  exit
+end
+
+fn run_server(port)
+  let node = Node.start({name: 'B', host: '127.0.0.1', listen_port: port, advertised_port: port, app: 'remoteactor', build: 'v0'})
+  says 'B up incarnation=' + Node.incarnation(node)
+  let ls = DistTransport.listen('127.0.0.1', port)
+  if Result.error?(ls)
+    says 'B listen failed: ' + Result.message(ls)
+    return false
+  end
+  let listener = Result.value(ls)['listener']
+  says 'B listening on 127.0.0.1:' + port
+
+  # Spawn the local actor and register its pid under the remote address 'inbox'.
+  let box = spawn inbox
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({}, {inbox: pid(box)}), Node.incarnation(node))
+
+  let ss = DistTransport.accept_stream(listener, 5000)
+  if Result.error?(ss)
+    says 'B accept failed: ' + Result.message(ss)
+    return false
+  end
+  let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'B handshake rejected peer: ' + Result.message(hs)
+    return false
+  end
+  says 'B handshake ok'
+
+  let served = Node.run_server(Result.value(hs), dispatch, 4)
+  # Let the async actor drain its mailbox before we tear down.
+  sleep 200
+  join box
+  says 'B done'
+  return true
+end
+
+fn run_client(port)
+  let node = Node.start({name: 'A', host: '127.0.0.1', app: 'remoteactor', build: 'v0'})
+  says 'A up incarnation=' + Node.incarnation(node)
+  let peer_host = Env.default('HEY_DIST_PEER', '127.0.0.1')
+  let cs = DistTransport.connect(peer_host, port)
+  if Result.error?(cs)
+    says 'A connect failed: ' + Result.message(cs)
+    return false
+  end
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'A handshake failed: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says 'A handshake ok'
+
+  let server_id = {name: 'B', host: peer_host, port: port, incarnation: peer.peer.incarnation}
+  let target = Remote.pid(server_id, 'inbox')
+  let msg = {event: 'user_joined', user: {id: 7, name: 'zoe'}, tags: ['ops', 'eu']}
+  let sr = Remote.send(peer, target, msg)
+  if Result.error?(sr)
+    says 'A send failed: ' + Result.message(sr)
+    return false
+  end
+  says 'A sent (accepted for transport, at-most-once)'
+  DistTransport.bye(Result.value(sr))
+  return true
+end
+
+program
+  let args = argv()
+  let role = 'client'
+  let port = 9102
+  if args.length > 0
+    set role = args[0]
+  end
+  if args.length > 1
+    set port = parse_int(args[1])
+  end
+  if role == 'server'
+    run_server(port)
+  else
+    run_client(port)
+  end
+end

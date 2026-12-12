@@ -7,7 +7,7 @@ require 'tmpdir'
 
 class ModuleClosureManifestToolTest < Minitest::Test
   ROOT = File.expand_path('..', __dir__)
-  TOOL = File.join(ROOT, 'build/hey-bootstrap')
+  TOOL = File.join(ROOT, 'build/jyt-bootstrap')
 
   def setup
     @root = Dir.mktmpdir('hey-module-closure-')
@@ -21,7 +21,7 @@ class ModuleClosureManifestToolTest < Minitest::Test
   end
 
   def source(name, text)
-    File.write(File.join(@root, 'stdlib', name + '.hey'), text)
+    File.write(File.join(@root, 'stdlib', name + '.jyt'), text)
   end
 
   def run_tool(*args)

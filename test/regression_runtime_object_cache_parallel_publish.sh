@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
-# Two concurrent product links (build/hey-toolchain link-ll of the product's LLVM IR; formerly two concurrent
+# Two concurrent product links (build/jyt-toolchain link-ll of the product's LLVM IR; formerly two concurrent
 # bin/heyc stage0-build runs, stage 0 deleted) must compile the runtime object exactly once and publish it
 # atomically. RED: a compile count other than 1, a second cached object, a leaked temporary or a held lock.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-for tool in build/hey-selfc build/hey-toolchain build/hey_runtime.o; do
+for tool in build/jyt-selfc build/jyt-toolchain build/jyt_runtime.o; do
   [ -e "$tool" ] || { echo "runtime object cache parallel publish: $tool is missing (run make $tool)" >&2; exit 1; }
 done
 OUT=build/regression-runtime-object-cache-parallel
@@ -14,12 +14,12 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 # The IR is produced first by the ordinary product build, so only the two links below race.
 for program in hello functions; do
-  ./bin/hey build --keep-ir "examples/$program.hey" -o "$OUT/$program-ir" >"$OUT/$program-ir.log" 2>&1 \
+  ./bin/jayotee build --keep-ir "examples/$program.jyt" -o "$OUT/$program-ir" >"$OUT/$program-ir.log" 2>&1 \
     || { cat "$OUT/$program-ir.log" >&2; exit 1; }
 done
 
 # Proves publication and locking, not optimized-runtime speed: the real runtime is compiled at -O0 through a counting wrapper so parallel callers can be asserted to perform exactly one compilation.
-# The toolchain compiles the runtime with its LLVM C compiler (HEY_LLVM_CC, then CLANG, then clang).
+# The toolchain compiles the runtime with its LLVM C compiler (JYT_LLVM_CC, then CLANG, then clang).
 REAL_CC=$(command -v "${CLANG:-clang}")
 CC_WRAPPER="$OUT/cc-counting-wrapper"
 CC_COUNT="$OUT/runtime-compile-count"
@@ -43,7 +43,7 @@ do
   fi
 done
 case "\$original_args" in
-  *' -c '*hey_runtime_bundle.c*|*' -c '*hey_runtime.c*)
+  *' -c '*jyt_runtime_bundle.c*|*' -c '*hey_runtime.c*)
     while ! mkdir "\$lock_dir" 2>/dev/null; do sleep 0.01; done
     count=\$(cat "\$count_file")
     printf '%s\n' "\$((count + 1))" > "\$count_file"
@@ -54,11 +54,11 @@ exec "\$real_cc" "\$@"
 WRAPPER
 chmod +x "$CC_WRAPPER"
 
-HEY_LLVM_CC="$ROOT/$CC_WRAPPER" HEY_RUNTIME_OBJECT_CACHE_DIR="$CACHE" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-  ./build/hey-toolchain link-ll "$OUT/hello-ir.ll" -o "$OUT/hello" >"$OUT/hello.log" 2>&1 &
+JYT_LLVM_CC="$ROOT/$CC_WRAPPER" JYT_RUNTIME_OBJECT_CACHE_DIR="$CACHE" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+  ./build/jyt-toolchain link-ll "$OUT/hello-ir.ll" -o "$OUT/hello" >"$OUT/hello.log" 2>&1 &
 hello_pid=$!
-HEY_LLVM_CC="$ROOT/$CC_WRAPPER" HEY_RUNTIME_OBJECT_CACHE_DIR="$CACHE" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-  ./build/hey-toolchain link-ll "$OUT/functions-ir.ll" -o "$OUT/functions" >"$OUT/functions.log" 2>&1 &
+JYT_LLVM_CC="$ROOT/$CC_WRAPPER" JYT_RUNTIME_OBJECT_CACHE_DIR="$CACHE" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+  ./build/jyt-toolchain link-ll "$OUT/functions-ir.ll" -o "$OUT/functions" >"$OUT/functions.log" 2>&1 &
 functions_pid=$!
 
 status=0
@@ -104,7 +104,7 @@ PROBE
 for lock in $(find "$CACHE" -maxdepth 1 -type f -name '*.lock'); do
   "$OUT/lock_free_probe" "$lock" || { echo "runtime object lock still held after the builders exited: $lock" >&2; exit 1; }
 done
-# Concurrent interpreter launchers rebuilding a stale build/hey must all run it: no worker may observe a missing or partially written interpreter.
+# Concurrent interpreter launchers rebuilding a stale build/jayotee must all run it: no worker may observe a missing or partially written interpreter.
 cp -p tools/jyt_repl.jyt "$OUT/hey_repl.hey.timestamp"
 restore_timestamp() { touch -r "$OUT/hey_repl.hey.timestamp" tools/jyt_repl.jyt 2>/dev/null || true; }
 trap restore_timestamp EXIT HUP INT TERM
@@ -112,7 +112,7 @@ touch tools/jyt_repl.jyt
 : >"$OUT/bootstrap-pids"
 worker=1
 while [ "$worker" -le 4 ]; do
-  ./bin/hey test specs/language/000_core_smoke.hey >"$OUT/bootstrap-$worker.log" 2>&1 &
+  ./bin/jayotee test specs/language/000_core_smoke.jyt >"$OUT/bootstrap-$worker.log" 2>&1 &
   printf '%s\n' "$!" >>"$OUT/bootstrap-pids"
   worker=$((worker + 1))
 done
@@ -129,8 +129,8 @@ if grep -E 'binary not found|Text file busy|Permission denied' "$OUT"/bootstrap-
   cat "$OUT"/bootstrap-*.log >&2
   exit 1
 fi
-[ -x build/hey ]
-[ -x build/hey-repl ]
+[ -x build/jayotee ]
+[ -x build/jyt-repl ]
 [ ! -d build/.hey-build.lock ]
 
 printf 'parallel runtime and bootstrap publication regression ok runtime_object=true single_compile=true recursive_cache_parent=true atomic_interp=true workers=4\n'

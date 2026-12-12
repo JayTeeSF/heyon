@@ -38,7 +38,7 @@ class CorpusExecutionEvidenceTest < Minitest::Test
       raise 'real timeout required' unless timeout
       scripts={
         'timeout'=>"#!/bin/sh\nshift\nexec '#{timeout}' 1 \"$@\"\n",
-        'pipeline'=>"#!/bin/sh\ncase \"$2\" in */a2.hey) if [ \"$CORPUS_TEST_MODE\" = mixed ]; then echo 'intentional requested-program refusal' >&2; exit 70; fi ;; esac\nexit 0\n",
+        'pipeline'=>"#!/bin/sh\ncase \"$2\" in */a2.jyt) if [ \"$CORPUS_TEST_MODE\" = mixed ]; then echo 'intentional requested-program refusal' >&2; exit 70; fi ;; esac\nexit 0\n",
         'clang'=>"#!/bin/sh\nexit 0\n",
         'toolchain'=><<~'SH'
           #!/bin/sh
@@ -52,7 +52,7 @@ class CorpusExecutionEvidenceTest < Minitest::Test
           printf '#!/bin/sh\necho fixture\n' > "$out"
           if [ "$CORPUS_TEST_MODE" != no-stats ]; then
             cat >> "$out" <<'PROGRAM'
-          printf 'HEY_ALLOC_STATS {"boxes_live":0}\n' >&2
+          printf 'JYT_ALLOC_STATS {"boxes_live":0}\n' >&2
           PROGRAM
           fi
           case "$CORPUS_TEST_MODE" in

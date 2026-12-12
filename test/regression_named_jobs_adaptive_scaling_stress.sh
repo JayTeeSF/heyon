@@ -5,7 +5,7 @@ cd "$ROOT"
 OUT=build/regression-adaptive-jobs-stress
 rm -rf "$OUT"
 mkdir -p "$OUT"
-./bin/hey build test/fixtures/compiler/adaptive_job_app.hey -o "$OUT/jobs" >/dev/null
+./bin/jayotee build test/fixtures/compiler/adaptive_job_app.jyt -o "$OUT/jobs" >/dev/null
 printf 'true\n3\n3\n2\n4\n6\n1\n2\n' > "$OUT/expected"
 i=0
 while [ "$i" -lt 20 ]; do

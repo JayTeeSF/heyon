@@ -23,18 +23,18 @@
 # Reduced from a 92-module stdlib fixture to these eight lines. Reproduces with and without a `module`
 # wrapper, and with and without a separate imported file, so neither is part of the cause.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 REPO_ROOT="${HEY_REPO_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 cd "$REPO_ROOT"
 
-# The native lane is the product compiler (`bin/hey build`); a missing driver is a FAIL, never a skip.
-HEY="$REPO_ROOT/bin/hey"
-[ -x "$REPO_ROOT/build/hey-selfc" ] || { printf '%s\n' "missing $REPO_ROOT/build/hey-selfc; build it first" >&2; exit 1; }
+# The native lane is the product compiler (`bin/jayotee build`); a missing driver is a FAIL, never a skip.
+HEY="$REPO_ROOT/bin/jayotee"
+[ -x "$REPO_ROOT/build/jyt-selfc" ] || { printf '%s\n' "missing $REPO_ROOT/build/jyt-selfc; build it first" >&2; exit 1; }
 
 WORK="${BUILD_DIR:-$REPO_ROOT/build/known-red-boxed-boolean-false}"
 rm -rf "$WORK"; mkdir -p "$WORK"
 
-cat > "$WORK/case.hey" <<'HEY'
+cat > "$WORK/case.jyt" <<'HEY'
 fn probe()
   let a = put([true, true], 1, false)
   if a[1]
@@ -48,13 +48,13 @@ program
 end
 HEY
 
-env HEY_ROOT="$REPO_ROOT" HEY_STDLIB_PATH="$REPO_ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$REPO_ROOT/build" \
-  "$HEY" build "$WORK/case.hey" -o "$WORK/case" >"$WORK/build.log" 2>&1 || {
+env JYT_ROOT="$REPO_ROOT" JYT_STDLIB_PATH="$REPO_ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$REPO_ROOT/build" \
+  "$HEY" build "$WORK/case.jyt" -o "$WORK/case" >"$WORK/build.log" 2>&1 || {
     echo "boxed_boolean_false_truthy=UNEXPECTED build failed (this defect builds CLEAN; a refusal is a different bug)" >&2
     tail -5 "$WORK/build.log" >&2; exit 1; }
 
 native="$(env -i "$WORK/case" 2>&1 | tr -d '\r')"
-interpreted="$(env HEY_ROOT="$REPO_ROOT" HEY_STDLIB_PATH="$REPO_ROOT/stdlib" "$HEY_RUN" "$WORK/case.hey" 2>/dev/null | tr -d '\r')"
+interpreted="$(env JYT_ROOT="$REPO_ROOT" JYT_STDLIB_PATH="$REPO_ROOT/stdlib" "$HEY_RUN" "$WORK/case.jyt" 2>/dev/null | tr -d '\r')"
 
 printf '  interpreted(oracle)=%s\n  native=%s\n' "$interpreted" "$native"
 

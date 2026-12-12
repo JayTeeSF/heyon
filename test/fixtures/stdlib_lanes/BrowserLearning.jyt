@@ -1,0 +1,59 @@
+# Every public member of stdlib BrowserLearning over a tiny learning tree created under argv[0].
+import 'stdlib:BrowserLearning'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+fn seed_learning_tree(root)
+  let portal = Files.ensure_dir(Files.join(root, 'learning/portal'))
+  let index = Files.write_text(Files.join(root, 'learning/portal/index.html'), "<!doctype html><title>fixture portal</title>\n")
+  let app = Files.write_text(Files.join(root, 'learning/portal/app.js'), "// fixture\n")
+  let examples = Files.ensure_dir(Files.join(root, 'examples'))
+  for name in ['tour_01_values', 'tour_02_functions', 'tour_03_actors', 'tour_04_workers', 'tour_05_jobs', 'tour_06_streams', 'tour_07_io_and_results', 'tour_08_web']
+    let written = Files.write_text(Files.join(root, 'examples/' + name + '.jyt'), "program\n  says '" + name + "'\nend\n")
+  end
+  for slug in ['run-length', 'balanced-delimiters', 'word-frequency', 'ordered-parallel-map']
+    let made = Files.ensure_dir(Files.join(root, 'challenges/' + slug))
+    let written = Files.write_text(Files.join(root, 'challenges/' + slug + '/starter.jyt'), "# starter for " + slug + "\nprogram\n  says 'todo'\nend\n")
+  end
+  return root
+end
+
+program
+  let args = argv()
+  let dir = args[0]
+  let root = seed_learning_tree(dir)
+  says Json.encode(BrowserLearning.profile())
+  let examples = BrowserLearning.examples(root)
+  says len(examples)
+  says Json.encode(examples)
+  let challenges = BrowserLearning.challenges(root)
+  says len(challenges)
+  says Json.encode(challenges)
+  let catalog = BrowserLearning.catalog(root)
+  says catalog.kind
+  says len(catalog.version) > 0
+  says len(catalog.examples)
+  says len(catalog.challenges)
+  says catalog.examples[7].slug
+  says catalog.challenges[3].slug
+  says Json.encode(catalog.profile) == Json.encode(BrowserLearning.profile())
+  let out = Files.join(dir, 'site/learn')
+  let built = BrowserLearning.build(root, out)
+  says built.kind
+  says built.out == out
+  says built.examples
+  says built.challenges
+  says built.static
+  says Files.file?(Files.join(out, 'index.html'))
+  says Files.file?(Files.join(out, 'app.js'))
+  says Files.read_text(Files.join(out, 'index.html')) == Files.read_text(Files.join(root, 'learning/portal/index.html'))
+  let written = Json.decode(Text.trim(Files.read_text(Files.join(out, 'catalog.json'))))
+  says written.kind
+  says len(written.examples)
+  says len(written.challenges)
+  says written.examples[0].source
+  let rebuilt = BrowserLearning.build(root, out)
+  says rebuilt.kind
+  says Files.file?(Files.join(out, 'catalog.json'))
+end

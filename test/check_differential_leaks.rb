@@ -33,8 +33,8 @@ def command!(*argv)
 end
 runtime = File.join(work, 'accounted-runtime.o')
 accounting = File.join(work, 'allocation-accounting.o')
-flags = Shellwords.split(command!(File.join(root, 'bin/subcmds/hey-openssl-flags'), 'cflags'))
-libs = Shellwords.split(command!(File.join(root, 'bin/subcmds/hey-openssl-flags'), 'libs'))
+flags = Shellwords.split(command!(File.join(root, 'bin/subcmds/jayotee-openssl-flags'), 'cflags'))
+libs = Shellwords.split(command!(File.join(root, 'bin/subcmds/jayotee-openssl-flags'), 'libs'))
 compiler = Shellwords.split(ENV.fetch('CC', 'cc'))
 abort 'CC must name a compiler' if compiler.empty?
 unless File.file?(runtime)
@@ -54,8 +54,8 @@ linux_libs = RUBY_PLATFORM.include?('linux') ? ['-ldl'] : []
 command!('clang', '-Wno-override-module', '-O2', llvm, runtime, accounting,
          *libs, *linux_libs, '-pthread', '-lm', '-o', binary)
 lanes = {
-  'normal' => {'HEY_RC_ASSERT' => '1'},
-  'forced-copy' => {'HEY_RC_COW_FORCE_SHARED' => '1', 'HEY_RC_ASSERT' => '1'}
+  'normal' => {'JYT_RC_ASSERT' => '1'},
+  'forced-copy' => {'JYT_RC_COW_FORCE_SHARED' => '1', 'JYT_RC_ASSERT' => '1'}
 }
 reports = lanes.map do |lane, environment|
   samples = [0, 5000].map do |iterations|

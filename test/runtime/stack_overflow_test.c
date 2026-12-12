@@ -1,8 +1,8 @@
-/* Stack overflow is a clean failure. Linked as the runtime's own source, after hey_runtime_init:
+/* Stack overflow is a clean failure. Linked as the runtime's own source, after jyt_runtime_init:
  *   overflow  unbounded recursion stops with "hey: stack overflow" on stderr and exit status 70, as other
  *             runtime failures do, instead of dying by SIGSEGV
  *   wild      a fault anywhere else keeps its old behaviour: the process dies by SIGSEGV */
-#include "../../runtime/hey_runtime_bundle.c"
+#include "../../runtime/jyt_runtime_bundle.c"
 
 #include <stdio.h>
 
@@ -13,7 +13,7 @@ static long recurse(long depth) {
 }
 
 int main(int argc, char **argv) {
-  hey_runtime_init();
+  jyt_runtime_init();
   if (argc > 1 && strcmp(argv[1], "wild") == 0) {
     volatile int *wild = (volatile int *)(uintptr_t)16;
     return *wild;

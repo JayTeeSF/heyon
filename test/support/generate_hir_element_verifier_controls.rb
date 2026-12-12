@@ -16,7 +16,7 @@ def target(parts = []) = {kind: 'definition', unit_id: 0, function_id: 0, declar
 def expression(kind, type, fields = {}) = {kind: kind, semantic_type: type, origin: origin}.merge(fields)
 def statement(value) = {kind: 'say', origin: origin, semantic_type: value.fetch(:semantic_type), value: value}
 def base
-  {metadata: {language: 'hey', unit_kind: 'application', source_identity: {path: 'typed-control.hey', sha256: 'a' * 64}, source_graph_identity: 'b' * 64},
+  {metadata: {language: 'hey', unit_kind: 'application', source_identity: {path: 'typed-control.jyt', sha256: 'a' * 64}, source_graph_identity: 'b' * 64},
    declarations: [], items: [{kind: 'entry', parameters: [], body: [], semantic_result: 'Value', origin: origin}]}
 end
 def functions
@@ -58,7 +58,7 @@ m[:items][1][:body] = [statement(expression('call', 'Value', target: target(['In
 add.call('direct_call_without_element', m, 'call keyed on a list element passes a list without that element fact')
 # Generic callback accepts a String list; only the fnref target changes in the mutant.
 m = functions
-callback = expression('fnref', 'Callable', target: target, reflection: {source: 'read_value', path: 'typed-control.hey', line: 1})
+callback = expression('fnref', 'Callable', target: target, reflection: {source: 'read_value', path: 'typed-control.jyt', line: 1})
 words = expression('aggregate', 'Value', aggregate: 'list', elements: [expression('literal', 'String', literal: 'string', flavor: 'string', value: 'word')])
 m[:items][0][:body] = [statement(expression('dynamic_call', 'Value', callee: callback, arguments: [words]))]
 add.call('ordinary_callback_string_list', copy(m))

@@ -1,0 +1,32 @@
+spec 'query-suffixed predicates execute through every maintained compiler lane'
+  expect stdout "PASS: predicate query surface has interpreter and LLVM evidence\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+# The regression runs the interpreter and the product (`bin/jayotee build`) lanes against 24 expected answers.
+# stage0 lane retired: stage 0 deleted -- a regression that still runs stage 0 (bin/heyc, stage0-build) fails here.
+program
+  let regression = Files.read_text('test/regression_predicate_query_surface.sh')
+  let fixture = Files.read_text('test/fixtures/compiler/predicate_query_surface.jyt')
+  for marker in ['predicates=24', 'interpreter=true', 'llvm=true', 'build test/fixtures/compiler/predicate_query_surface.jyt']
+    if !Text.contains?(regression, marker)
+      fail 'predicate query regression marker missing: ' + marker
+    end
+  end
+  if !Text.contains?(regression, 'bin/jayotee build') and !Text.contains?(regression, 'bin/jayotee" build')
+    fail 'predicate query regression does not build with the product (bin/jayotee build)'
+  end
+  for retired in ['bin/heyc', 'stage0-build', 'native_c=true']
+    if Text.contains?(regression, retired)
+      fail 'predicate query regression still runs stage 0: ' + retired
+    end
+  end
+  for marker in ['Text.contains?(', 'Files.exists?(', 'Result.ok?(', 'Re.matches?(', 'Packages.valid?(', 'Cli.flag?(', 'Archive.safe_entry_path?(']
+    if !Text.contains?(fixture, marker)
+      fail 'predicate query fixture marker missing: ' + marker
+    end
+  end
+  says 'PASS: predicate query surface has interpreter and LLVM evidence'
+end

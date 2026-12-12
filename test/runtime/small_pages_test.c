@@ -6,7 +6,7 @@
  *   rss          freeing a large retained population returns most of its pages to the system, adjacent pages
  *                together: one system call per batch of adjacent pages, not one per page. It runs first, so its
  *                pages are fresh from the segments in address order and the count depends on no other thread. */
-#include "../../runtime/hey_runtime_bundle.c"
+#include "../../runtime/jyt_runtime_bundle.c"
 
 #include <stdio.h>
 #if defined(__APPLE__)
@@ -34,53 +34,53 @@ static size_t resident_bytes(void) {
 
 static void accounting(void) {
   static const char *const keys[] = {"word", "freq"};
-  size_t before[HEY_SMALL_CLASSES], after[HEY_SMALL_CLASSES];
-  HeyValue *warm = hey_llvm_json_record_seed_value(keys, 2);
-  hey_llvm_release_value_ptr(warm);
-  hey_small_debug_live(before);
+  size_t before[JYT_SMALL_CLASSES], after[JYT_SMALL_CLASSES];
+  JytValue *warm = jyt_llvm_json_record_seed_value(keys, 2);
+  jyt_llvm_release_value_ptr(warm);
+  jyt_small_debug_live(before);
   for (int i = 0; i < 64; i++) {
-    HeyValue *record = hey_llvm_json_record_seed_value(keys, 2);
-    hey_json_object_unshape(record->as.json_value);
-    hey_llvm_release_value_ptr(record);
-    HeyStringBacking *backing = hey_string_backing_new_owned("abc", 3);
-    backing = hey_string_backing_grow(backing, 100);
+    JytValue *record = jyt_llvm_json_record_seed_value(keys, 2);
+    jyt_json_object_unshape(record->as.json_value);
+    jyt_llvm_release_value_ptr(record);
+    JytStringBacking *backing = jyt_string_backing_new_owned("abc", 3);
+    backing = jyt_string_backing_grow(backing, 100);
     if (memcmp(backing->base, "abc", 4) != 0) { CHECK(0, "case=accounting grown backing lost its bytes"); break; }
-    hey_string_backing_release(backing);
+    jyt_string_backing_release(backing);
   }
-  hey_small_debug_live(after);
-  for (unsigned int c = 0; c < HEY_SMALL_CLASSES; c++)
-    CHECK(before[c] == after[c], "case=accounting class_bytes=%zu before=%zu after=%zu", hey_small_class_bytes(c), before[c], after[c]);
+  jyt_small_debug_live(after);
+  for (unsigned int c = 0; c < JYT_SMALL_CLASSES; c++)
+    CHECK(before[c] == after[c], "case=accounting class_bytes=%zu before=%zu after=%zu", jyt_small_class_bytes(c), before[c], after[c]);
 }
 
 #define CROSS_COUNT 50000
-static HeyStringBacking *cross_blocks[CROSS_COUNT];
+static JytStringBacking *cross_blocks[CROSS_COUNT];
 static void *cross_release(void *arg) {
   (void)arg;
-  for (int i = 0; i < CROSS_COUNT; i++) hey_string_backing_release(cross_blocks[i]);
+  for (int i = 0; i < CROSS_COUNT; i++) jyt_string_backing_release(cross_blocks[i]);
   return NULL;
 }
 
 static void cross_thread(void) {
   for (int round = 0; round < 3; round++) {
-    for (int i = 0; i < CROSS_COUNT; i++) cross_blocks[i] = hey_string_backing_new_owned("cross-thread", 12);
-    size_t mapped = hey_small_debug_pages_mapped();
+    for (int i = 0; i < CROSS_COUNT; i++) cross_blocks[i] = jyt_string_backing_new_owned("cross-thread", 12);
+    size_t mapped = jyt_small_debug_pages_mapped();
     pthread_t thread;
     pthread_create(&thread, NULL, cross_release, NULL);
     pthread_join(thread, NULL);
-    for (int i = 0; i < CROSS_COUNT; i++) cross_blocks[i] = hey_string_backing_new_owned("cross-thread", 12);
-    CHECK(hey_small_debug_pages_mapped() <= mapped + 1, "case=cross-thread round=%d pages before=%zu after=%zu", round,
-          mapped, hey_small_debug_pages_mapped());
-    for (int i = 0; i < CROSS_COUNT; i++) hey_string_backing_release(cross_blocks[i]);
+    for (int i = 0; i < CROSS_COUNT; i++) cross_blocks[i] = jyt_string_backing_new_owned("cross-thread", 12);
+    CHECK(jyt_small_debug_pages_mapped() <= mapped + 1, "case=cross-thread round=%d pages before=%zu after=%zu", round,
+          mapped, jyt_small_debug_pages_mapped());
+    for (int i = 0; i < CROSS_COUNT; i++) jyt_string_backing_release(cross_blocks[i]);
   }
 }
 
 #define STRESS_THREADS 8
 #define STRESS_SLOTS 4096
-static HeyStringBacking *stress_slots[STRESS_SLOTS];
+static JytStringBacking *stress_slots[STRESS_SLOTS];
 static pthread_mutex_t stress_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int stress_bad = 0;
 
-static int backing_ok(HeyStringBacking *b) {
+static int backing_ok(JytStringBacking *b) {
   size_t n = b->length;
   for (size_t i = 0; i < n; i++) if ((unsigned char)b->base[i] != (unsigned char)('a' + (n + i) % 26)) return 0;
   return b->base[n] == '\0';
@@ -93,15 +93,15 @@ static void *stress_worker(void *arg) {
     seed = seed * 1103515245u + 12345u;
     size_t n = 1 + (seed >> 8) % 200;
     for (size_t k = 0; k < n; k++) text[k] = (char)('a' + (n + k) % 26);
-    HeyStringBacking *mine = hey_string_backing_new_owned(text, n);
+    JytStringBacking *mine = jyt_string_backing_new_owned(text, n);
     size_t slot = (seed >> 4) % STRESS_SLOTS;
     pthread_mutex_lock(&stress_lock);
-    HeyStringBacking *theirs = stress_slots[slot];
+    JytStringBacking *theirs = stress_slots[slot];
     stress_slots[slot] = mine;
     pthread_mutex_unlock(&stress_lock);
     if (theirs) {
       if (!backing_ok(theirs)) atomic_fetch_add(&stress_bad, 1);
-      hey_string_backing_release(theirs);
+      jyt_string_backing_release(theirs);
     }
   }
   return NULL;
@@ -113,19 +113,19 @@ static void stress(void) {
   for (int t = 0; t < STRESS_THREADS; t++) pthread_join(threads[t], NULL);
   for (size_t s = 0; s < STRESS_SLOTS; s++) {
     if (stress_slots[s] && !backing_ok(stress_slots[s])) atomic_fetch_add(&stress_bad, 1);
-    hey_string_backing_release(stress_slots[s]);
+    jyt_string_backing_release(stress_slots[s]);
     stress_slots[s] = NULL;
   }
   CHECK(atomic_load(&stress_bad) == 0, "case=stress corrupted=%d", atomic_load(&stress_bad));
   /* Every worker has exited: its pages were abandoned. Adopting them all must find every block free. */
-  hey_small_debug_adopt_all();
-  size_t live[HEY_SMALL_CLASSES];
-  hey_small_debug_live(live);
+  jyt_small_debug_adopt_all();
+  size_t live[JYT_SMALL_CLASSES];
+  jyt_small_debug_live(live);
   size_t total = 0;
-  for (unsigned int c = 0; c < HEY_SMALL_CLASSES; c++) total += live[c];
+  for (unsigned int c = 0; c < JYT_SMALL_CLASSES; c++) total += live[c];
   CHECK(total == 0, "case=stress live_after_all_freed=%zu", total);
-  CHECK(hey_small_debug_pages_mapped() <= HEY_SMALL_POOL_PAGES + HEY_SMALL_CLASSES,
-        "case=stress pages_still_mapped=%zu", hey_small_debug_pages_mapped());
+  CHECK(jyt_small_debug_pages_mapped() <= JYT_SMALL_POOL_PAGES + JYT_SMALL_CLASSES,
+        "case=stress pages_still_mapped=%zu", jyt_small_debug_pages_mapped());
 }
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -139,17 +139,17 @@ static void stress(void) {
 #ifndef SMALL_PAGES_TSAN
 #define RSS_COUNT 400000
 static void rss_returned(void) {
-  HeyStringBacking **many = calloc(RSS_COUNT, sizeof *many);
+  JytStringBacking **many = calloc(RSS_COUNT, sizeof *many);
   size_t start = resident_bytes();
-  for (int i = 0; i < RSS_COUNT; i++) many[i] = hey_string_backing_new_owned("retained population", 19);
+  for (int i = 0; i < RSS_COUNT; i++) many[i] = jyt_string_backing_new_owned("retained population", 19);
   size_t peak = resident_bytes();
-  size_t mapped = hey_small_debug_pages_mapped(), calls = hey_small_debug_return_calls();
-  for (int i = 0; i < RSS_COUNT; i++) hey_string_backing_release(many[i]);
+  size_t mapped = jyt_small_debug_pages_mapped(), calls = jyt_small_debug_return_calls();
+  for (int i = 0; i < RSS_COUNT; i++) jyt_string_backing_release(many[i]);
   size_t end = resident_bytes();
-  size_t returned = mapped - hey_small_debug_pages_mapped(), return_calls = hey_small_debug_return_calls() - calls;
+  size_t returned = mapped - jyt_small_debug_pages_mapped(), return_calls = jyt_small_debug_return_calls() - calls;
   /* A full batch of adjacent pages is one call; a batch splits only where one segment ends and the next is not
    * adjacent to it, and the first and last batches may be partial. */
-  size_t call_bound = returned / HEY_SMALL_RETURN_BATCH + returned / HEY_SMALL_SEGMENT_PAGES + 2;
+  size_t call_bound = returned / JYT_SMALL_RETURN_BATCH + returned / JYT_SMALL_SEGMENT_PAGES + 2;
   CHECK(returned > 0 && return_calls <= call_bound, "case=rss pages_returned=%zu return_calls=%zu bound=%zu", returned, return_calls, call_bound);
   free(many);
   CHECK(peak > start && end < start + (peak - start) / 4, "case=rss start=%zu peak=%zu end=%zu", start, peak, end);
@@ -157,8 +157,8 @@ static void rss_returned(void) {
 #endif
 
 int main(void) {
-  hey_runtime_init();
-  if (!hey_box_pool_current(1)) { puts("small_pages=SKIP reason=allocator-off"); return 0; }
+  jyt_runtime_init();
+  if (!jyt_box_pool_current(1)) { puts("small_pages=SKIP reason=allocator-off"); return 0; }
   int cases = 3;
 #ifndef SMALL_PAGES_TSAN
   /* Sanitizer shadow memory follows the application pages, so resident size says nothing there. First, while
@@ -169,7 +169,7 @@ int main(void) {
   accounting();
   cross_thread();
   stress();
-  hey_runtime_shutdown();
+  jyt_runtime_shutdown();
   if (failures) return 1;
   printf("small_pages=PASS cases=%d\n", cases);
   return 0;

@@ -73,7 +73,7 @@ For a representative application:
 
 ```sh
 ./libexec/perf script-startup \
-  --source examples/hello.hey \
+  --source examples/hello.jyt \
   --iterations 50 \
   --out build/hello-startup
 ```

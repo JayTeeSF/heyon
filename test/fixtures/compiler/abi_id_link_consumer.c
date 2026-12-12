@@ -3,7 +3,7 @@
  * A consuming object emits an UNDEFINED reference to the anchor symbol whose
  * NAME encodes the abi_id it was built against. Linked against a runtime that
  * defines the same anchor, the link succeeds; against any other abi_id it
- * fails with `undefined symbol: hey_abi_id_<hex>`.
+ * fails with `undefined symbol: jyt_abi_id_<hex>`.
  *
  * test/regression_abi_id_link_gate.sh drives this file twice:
  *
@@ -17,12 +17,12 @@
  * meaning at the next version bump (the v0.99.398a landmine: abi_id includes
  * Version.current()).
  */
-#include "hey_abi_assert.h"
+#include "jyt_abi_assert.h"
 
 #ifdef HEY_ABI_ID_CONSUMER_SYMBOL
-HEY_ABI_ID_REQUIRE_ANCHOR(HEY_ABI_ID_CONSUMER_SYMBOL)
+JYT_ABI_ID_REQUIRE_ANCHOR(HEY_ABI_ID_CONSUMER_SYMBOL)
 #else
-HEY_ABI_ID_REQUIRE_ANCHOR(HEY_ABI_ID_SYMBOL)
+JYT_ABI_ID_REQUIRE_ANCHOR(JYT_ABI_ID_SYMBOL)
 #endif
 
 /* A live entry point, so nothing in this object is dead by construction and

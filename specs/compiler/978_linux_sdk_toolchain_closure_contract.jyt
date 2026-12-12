@@ -1,0 +1,75 @@
+spec 'Linux SDK carries its compiler toolchain and resources through the canonical distribution graph'
+  expect stdout "PASS: Linux SDK compiler toolchain closure contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let stage = Files.read_text('tools/jyt_dist_stage.jyt')
+  let vendor = Files.read_text('stdlib/Vendor.jyt')
+  let makefile = Files.read_text('Makefile')
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+
+  # The Linux SDK runtime must carry these direct environment PAL primitives.
+  for marker in [
+    'jyt_llvm_env_cwd_string',
+    'jyt_llvm_env_executable_path_string',
+    'jyt_llvm_env_os_string',
+    'jyt_llvm_env_arch_string',
+    'jyt_llvm_env_get_string',
+    'jyt_env_has_builtin'
+  ]
+    if !Text.contains?(runtime, marker)
+      fail 'runtime omitted direct environment PAL primitive ' + marker
+    end
+  end
+
+  for marker in [
+    "Files.join(toolchain_root, 'bin/clang')",
+    'bin/ld.lld or bin/ld64.lld',
+    "'lib/clang'",
+    'compiler_toolchain_contained=',
+    'Bundled LLVM resource directory:'
+  ]
+    if !Text.contains?(stage, marker)
+      fail 'SDK staging omitted compiler-toolchain closure marker ' + marker
+    end
+  end
+
+  for marker in [
+    'toolchain_root=/tmp/hey-sdk-toolchain',
+    'clang --print-resource-dir',
+    'JYT_SDK_TOOLCHAIN_ROOT="$toolchain_root"',
+    'JYT_SDK_SYSROOT_ROOT="$sysroot_root"',
+    'JYT_SDK_NATIVE_ROOT="$native_root"',
+    'PATH=/nonexistent',
+    '/bin/jayotee-selfc'
+  ]
+    if !Text.contains?(vendor, marker)
+      fail 'container vendoring omitted compiler-contained SDK marker ' + marker
+    end
+  end
+
+  if !Text.contains?(makefile, 'dist-sdk-host-contained')
+    fail 'Makefile omitted the compiler-contained SDK target'
+  end
+  let regression_source = Files.read_text('test/regression_linux_sdk_toolchain_closure.sh')
+  if !Text.contains?(regression_source, 'make --no-print-directory package-tool')
+    fail 'clean-tree SDK regression does not build its required package command'
+  end
+  if !Text.contains?(regression_source, '--jyt-full build/jyt-full')
+    fail 'SDK regression does not stage the full cache-miss launcher beside the native dispatcher'
+  end
+
+  let regression = Process.run_argv(['test/regression_linux_sdk_toolchain_closure.sh'])
+  if !regression.ok
+    fail 'Linux SDK compiler toolchain regression failed: ' + regression.stdout + regression.stderr
+  end
+  if !Text.contains?(regression.stdout, 'path_scrubbed=true') and !Text.contains?(regression.stdout, 'skipped')
+    fail 'Linux SDK regression emitted neither a PATH-scrubbed proof nor an explicit host skip'
+  end
+
+  says 'PASS: Linux SDK compiler toolchain closure contract'
+end

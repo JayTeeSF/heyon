@@ -15,7 +15,7 @@ fail() { echo "FAIL: $*"; RC=1; }
 pass() { echo "PASS: $*"; }
 
 # ---- fixtures ---------------------------------------------------------------
-cat > "$OUT/helper.hey" <<'EOF'
+cat > "$OUT/helper.jyt" <<'EOF'
 fn store(arr, idx, val)
   return put(arr, idx, val)
 end
@@ -26,7 +26,7 @@ program
 end
 EOF
 
-cat > "$OUT/modulo.hey" <<'EOF'
+cat > "$OUT/modulo.jyt" <<'EOF'
 program
   let a = [0, 0, 0, 0]
   let i = 0
@@ -38,7 +38,7 @@ program
 end
 EOF
 
-cat > "$OUT/controls.hey" <<'EOF'
+cat > "$OUT/controls.jyt" <<'EOF'
 program
   let o = {'a': 1}
   set o = put(o, 'b', 2)
@@ -50,7 +50,7 @@ program
 end
 EOF
 
-cat > "$OUT/licensed.hey" <<'EOF'
+cat > "$OUT/licensed.jyt" <<'EOF'
 program
   let acc = []
   let s = 0
@@ -72,13 +72,13 @@ program
 end
 EOF
 
-# Build through the product (`bin/hey build`). The SHIM-CHOICE half of this gate (ir_has/ir_lacks/fn_has/fn_lacks
+# Build through the product (`bin/jayotee build`). The SHIM-CHOICE half of this gate (ir_has/ir_lacks/fn_has/fn_lacks
 # over the IR `heyc build-mir` emitted) was a grep of stage-0-emitted IR and is deleted with stage 0; the product
 # exposes no typed record of the put shim it selected, so only the value half remains (see the header).
 build_app() { # $1 = fixture stem
   _s="$1"
-  ./bin/hey build "$OUT/$_s.hey" -o "$OUT/$_s.bin" > "$OUT/$_s.build.log" 2>&1
-  [ $? -eq 0 ] || { fail "$_s: bin/hey build failed"; tail -3 "$OUT/$_s.build.log" | sed 's/^/    | /'; return 1; }
+  ./bin/jayotee build "$OUT/$_s.jyt" -o "$OUT/$_s.bin" > "$OUT/$_s.build.log" 2>&1
+  [ $? -eq 0 ] || { fail "$_s: bin/jayotee build failed"; tail -3 "$OUT/$_s.build.log" | sed 's/^/    | /'; return 1; }
   [ -x "$OUT/$_s.bin" ] || { fail "$_s: no executable built -- a check that cannot run is not a check that passed"; return 1; }
   return 0
 }
@@ -86,7 +86,7 @@ build_app() { # $1 = fixture stem
 # Compares the compiled binary against the ORACLE lane on the same source.
 oracle_agrees() { # $1=stem
   _s="$1"
-  ./bin/hey "$OUT/$_s.hey" > "$OUT/$_s.oracle.out" 2> "$OUT/$_s.oracle.err"; _orc=$?
+  ./bin/jayotee "$OUT/$_s.jyt" > "$OUT/$_s.oracle.out" 2> "$OUT/$_s.oracle.err"; _orc=$?
   "$OUT/$_s.bin" > "$OUT/$_s.compiled.out" 2> "$OUT/$_s.compiled.err"; _crc=$?
   if [ "$_orc" -ne 0 ]; then
     fail "$_s: ORACLE lane failed rc=$_orc"; sed 's/^/    | /' "$OUT/$_s.oracle.err"; return 1

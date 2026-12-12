@@ -1,0 +1,34 @@
+spec 'JSONL records sort by a reusable multi-key comparator'
+  expect stdout "{\"id\":2,\"email\":\"pro@mailinator.com\",\"pro\":true,\"action\":\"cards\",\"duration\":1,\"db_time\":1,\"allocations\":1}\n{\"id\":3,\"email\":\"second@mailinator.com\",\"pro\":false,\"action\":\"cards\",\"duration\":10,\"db_time\":9,\"allocations\":2}\n{\"id\":1,\"email\":\"first@mailinator.com\",\"pro\":false,\"action\":\"cards\",\"duration\":10,\"db_time\":8,\"allocations\":5}\n"
+end
+
+# Sort a JSON Lines file by pro status, duration, database time, and
+# allocations, all greatest to least. The stable standard-library sort keeps
+# input order when every comparison key is equal.
+
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Collections' exposing: [first, sort] forms: [:dotted]
+import 'stdlib:Jsonl'
+
+fn compare_users(left, right)
+  return Collections.compare_chain([
+    Collections.compare_desc(left.pro, right.pro),
+    Collections.compare_desc(left.duration, right.duration),
+    Collections.compare_desc(left.db_time, right.db_time),
+    Collections.compare_desc(left.allocations, right.allocations)
+  ])
+end
+
+program
+  let paths = Cli.positionals(Cli.args())
+  let path = paths.first('test/fixtures/jsonl/mailinator_users.jsonl')
+  if paths.length > 1
+    fail <<~'USAGE'
+      usage: hey jsonl_sort_mailinator_users.jyt [FILE.jsonl]
+    USAGE
+  end
+
+  let users = Jsonl.read(path)
+  print Jsonl.encode(users.sort(compare_users))
+end

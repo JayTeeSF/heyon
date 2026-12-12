@@ -2,24 +2,24 @@
 # Drive a two-process same-host distributed demo (DEVELOPMENT milestone over
 # plain TCP; the TLS/two-node run is the acceptance bar).
 #
-# Usage: run_demo.sh <example.hey> [port]
+# Usage: run_demo.sh <example.jyt> [port]
 #   Starts node B (server) in the background, then node A (client) in the
 #   foreground, printing both processes' output with a [B]/[A] prefix.
 #
-# Env: HEY may name the hey command (default: this checkout's bin/hey). The example is
+# Env: HEY may name the hey command (default: this checkout's bin/jayotee). The example is
 #      built once with `hey build`; both nodes run that binary in their role.
 set -u
 
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$HERE/../.." && pwd)"
-EXAMPLE="${1:-$HERE/01_ping_pong.hey}"
+EXAMPLE="${1:-$HERE/01_ping_pong.jyt}"
 PORT="${2:-9101}"
 MODE="${3:-tls}"   # 'tls' (default; acceptance path, needs certs via HEY_DIST_*) | 'tcp' (explicit same-host dev, no certs)
 
-HEY="${HEY:-$ROOT/bin/hey}"
+HEY="${HEY:-$ROOT/bin/jayotee}"
 BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hey-dist.XXXXXX")"
 trap 'rm -rf "$BIN_DIR"' EXIT
-BIN="$BIN_DIR/$(basename "$EXAMPLE" .hey)"
+BIN="$BIN_DIR/$(basename "$EXAMPLE" .jyt)"
 "$HEY" build "$EXAMPLE" -o "$BIN" >/dev/null || { echo "== build failed: $(basename "$EXAMPLE") =="; exit 1; }
 
 run_node() { # role port

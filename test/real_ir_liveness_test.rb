@@ -121,7 +121,7 @@ if ARGV.empty?
   at_exit { FileUtils.rm_rf(out) }
   fixtures_only = false
   driver = NativeHeyDriver.compile(
-    File.expand_path('fixtures/compiler/real_ir_correction/liveness_driver.hey', __dir__),
+    File.expand_path('fixtures/compiler/real_ir_correction/liveness_driver.jyt', __dir__),
     File.join(out, 'liveness_driver'),
     work: File.join(out, 'driver-build')
   )

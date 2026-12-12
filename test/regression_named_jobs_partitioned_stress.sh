@@ -5,7 +5,7 @@ cd "$ROOT"
 OUT=build/regression-named-jobs-partitioned-stress
 rm -rf "$OUT"
 mkdir -p "$OUT"
-./bin/hey build test/fixtures/compiler/partitioned_job_app.hey -o "$OUT/partitioned" >/dev/null
+./bin/jayotee build test/fixtures/compiler/partitioned_job_app.jyt -o "$OUT/partitioned" >/dev/null
 printf '1,2,3,4\n1,1,1,1\n' > "$OUT/expected"
 run=1
 while [ "$run" -le 20 ]; do

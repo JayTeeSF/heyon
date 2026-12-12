@@ -4,9 +4,9 @@ REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 . "$REPO_ROOT/libexec/htgz-env.sh"
 
-[ -x build/hey ] || { echo 'reflection_exposure_forms: RED build/hey is missing (run make build/hey)' >&2; exit 1; }
-./build/hey test test/known_red/reflection_module_exposure_forms_contract.hey
-out="$(./build/hey -e "import 'stdlib:Reflection'
+[ -x build/jayotee ] || { echo 'reflection_exposure_forms: RED build/jayotee is missing (run make build/jayotee)' >&2; exit 1; }
+./build/jayotee test test/known_red/reflection_module_exposure_forms_contract.jyt
+out="$(./build/jayotee -e "import 'stdlib:Reflection'
 import 'stdlib:Json'
 program
   says Json.encode(Reflection.module('stdlib:List'))

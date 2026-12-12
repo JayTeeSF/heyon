@@ -15,7 +15,7 @@ require 'open3'
 require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
-hey_bin = File.executable?(File.join(root, 'build/hey')) ? File.join(root, 'build/hey') : File.join(root, 'bin/hey')
+hey_bin = File.executable?(File.join(root, 'build/jayotee')) ? File.join(root, 'build/jayotee') : File.join(root, 'bin/jayotee')
 tool = File.join(root, 'tools/check_citations.jyt')
 fixtures = File.join(root, 'test/fixtures/citations/relocate')
 docs = %w[moved_unique ambiguous gone unchanged range]

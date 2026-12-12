@@ -3,7 +3,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=build/regression-llvm-lexical-loop-binding-identity
-CACHE="${HEY_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
+CACHE="${JYT_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
 rm -rf "$OUT"
 mkdir -p "$OUT" "$CACHE"
 
@@ -51,18 +51,18 @@ OUT
 # The native-c compiler host (the stage-0 pipeline) and its HIR/MIR byte comparison with the llvm host are gone:
 # stage0 lane retired: stage 0 deleted. The llvm host is the product.
 for host in llvm; do
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
-    --emit-hir test/fixtures/compiler/llvm_lexical_loop_binding_identity.hey \
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
+    --emit-hir test/fixtures/compiler/llvm_lexical_loop_binding_identity.jyt \
     -o "$OUT/$host.hir" >/dev/null
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
-    --emit-mir test/fixtures/compiler/llvm_lexical_loop_binding_identity.hey \
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
+    --emit-mir test/fixtures/compiler/llvm_lexical_loop_binding_identity.jyt \
     -o "$OUT/$host.mir" >/dev/null
 done
 
 # --keep-ir leaves app.ll beside the binary for the slot checks below.
-./bin/hey build --keep-ir test/fixtures/compiler/llvm_lexical_loop_binding_identity.hey -o "$OUT/app" >/dev/null
+./bin/jayotee build --keep-ir test/fixtures/compiler/llvm_lexical_loop_binding_identity.jyt -o "$OUT/app" >/dev/null
 "$OUT/app" commands > "$OUT/commands.out" 2> "$OUT/commands.err"
 "$OUT/app" indented > "$OUT/indented.out" 2> "$OUT/indented.err"
 cmp "$OUT/expected-commands" "$OUT/commands.out"

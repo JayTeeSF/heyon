@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# A comment must be semantically inert: half A pins which line shapes tolerate a trailing comment through `./bin/hey build` (the SHIPPING command; formerly `./bin/heyc build` -- the MIR recipe answered correctly while `heyc build` did not), half B requires orig/strip/deco variants of every examples/*.hey to agree byte for byte. Tunables: HEY_METAMORPHIC_JOBS, HEY_METAMORPHIC_TIMEOUT, HEY_METAMORPHIC_WORK.
+# A comment must be semantically inert: half A pins which line shapes tolerate a trailing comment through `./bin/jayotee build` (the SHIPPING command; formerly `./bin/heyc build` -- the MIR recipe answered correctly while `heyc build` did not), half B requires orig/strip/deco variants of every examples/*.jyt to agree byte for byte. Tunables: HEY_METAMORPHIC_JOBS, HEY_METAMORPHIC_TIMEOUT, HEY_METAMORPHIC_WORK.
 set -u
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -16,9 +16,9 @@ probe_pass=0; probe_fail=0; probe_notes=""
 
 probe() { # $1=tag  $2=expectation(inert|refused|wrong)  $3=source
   _t=$1; _e=$2; _s=$3
-  printf '%s' "$_s" > "$WORK/probe/$_t.hey"
-  _interp=$(./bin/hey "$WORK/probe/$_t.hey" 2>&1)
-  ./bin/hey build "$WORK/probe/$_t.hey" -o "$WORK/probe/$_t.bin" > "$WORK/probe/$_t.build" 2>&1
+  printf '%s' "$_s" > "$WORK/probe/$_t.jyt"
+  _interp=$(./bin/jayotee "$WORK/probe/$_t.jyt" 2>&1)
+  ./bin/jayotee build "$WORK/probe/$_t.jyt" -o "$WORK/probe/$_t.bin" > "$WORK/probe/$_t.build" 2>&1
   _brc=$?
   if [ "$_brc" -eq 0 ]; then
     _built=$("$WORK/probe/$_t.bin" 2>&1)
@@ -95,7 +95,7 @@ if [ "$probe_fail" -ne 0 ]; then
   printf "$probe_notes\n"
 fi
 
-# HALF B corpus relation. The transformer must stay syntax-aware and mirror stdlib/HeySyntax.hey: a naive `sed 's/#.*//'` corrupts `"a#b"`, interpolation, heredoc bodies and triple-quoted blocks, and a corrupted variant reports a harness bug as a compiler divergence.
+# HALF B corpus relation. The transformer must stay syntax-aware and mirror stdlib/HeySyntax.jyt: a naive `sed 's/#.*//'` corrupts `"a#b"`, interpolation, heredoc bodies and triple-quoted blocks, and a corrupted variant reports a harness bug as a compiler divergence.
 XFORM="$WORK/xform.awk"
 cat > "$XFORM" <<'METAMORPHIC_AWK'
 BEGIN { if (MODE == "") MODE = "strip"; NOTE = " # m"; tq = 0; tqd = ""; hd = ""; hd_dedent = 0; depth = 0; in_job = 0 }
@@ -198,30 +198,30 @@ done
 
 names=""
 trivial_strip=0; trivial_deco=0; ncorpus=0
-for src in examples/*.hey; do
-  name=$(basename "$src" .hey)
+for src in examples/*.jyt; do
+  name=$(basename "$src" .jyt)
   ncorpus=$((ncorpus + 1))
   names="$names $name"
-  awk -v MODE=strip    -f "$XFORM" "$src" > "$WORK/strip/examples/$name.hey"
-  awk -v MODE=decorate -f "$XFORM" "$src" > "$WORK/deco/examples/$name.hey"
+  awk -v MODE=strip    -f "$XFORM" "$src" > "$WORK/strip/examples/$name.jyt"
+  awk -v MODE=decorate -f "$XFORM" "$src" > "$WORK/deco/examples/$name.jyt"
 done
 
 # Self-check, no compiler involved: strip(deco(x)) == strip(x) catches a transformer that mangled a string, and deco(x) != strip(x) catches a decorator that annotated nothing and would make half B vacuous.
 selfcheck_fail=0
 for name in $names; do
-  awk -v MODE=strip -f "$XFORM" "$WORK/deco/examples/$name.hey" > "$WORK/logs/$name.decostrip"
-  if ! cmp -s "$WORK/logs/$name.decostrip" "$WORK/strip/examples/$name.hey"; then
+  awk -v MODE=strip -f "$XFORM" "$WORK/deco/examples/$name.jyt" > "$WORK/logs/$name.decostrip"
+  if ! cmp -s "$WORK/logs/$name.decostrip" "$WORK/strip/examples/$name.jyt"; then
     echo "TRANSFORMER-BUG $name: strip(deco(x)) != strip(x)"
-    diff "$WORK/strip/examples/$name.hey" "$WORK/logs/$name.decostrip" | head -6
+    diff "$WORK/strip/examples/$name.jyt" "$WORK/logs/$name.decostrip" | head -6
     selfcheck_fail=1
   fi
-  if cmp -s "$WORK/deco/examples/$name.hey" "$WORK/strip/examples/$name.hey"; then
+  if cmp -s "$WORK/deco/examples/$name.jyt" "$WORK/strip/examples/$name.jyt"; then
     echo "TRANSFORMER-BUG $name: decorator annotated nothing (half B would be vacuous)"
     selfcheck_fail=1
   fi
   rm -f "$WORK/logs/$name.decostrip"
-  cmp -s "$WORK/orig/examples/$name.hey" "$WORK/strip/examples/$name.hey" && trivial_strip=$((trivial_strip + 1))
-  cmp -s "$WORK/orig/examples/$name.hey" "$WORK/deco/examples/$name.hey"  && trivial_deco=$((trivial_deco + 1))
+  cmp -s "$WORK/orig/examples/$name.jyt" "$WORK/strip/examples/$name.jyt" && trivial_strip=$((trivial_strip + 1))
+  cmp -s "$WORK/orig/examples/$name.jyt" "$WORK/deco/examples/$name.jyt"  && trivial_deco=$((trivial_deco + 1))
 done
 if [ "$selfcheck_fail" -ne 0 ]; then
   echo "metamorphic-comments: FAILED (transformer self-check) -- no compiler verdict was taken"
@@ -233,11 +233,11 @@ if [ "$trivial_deco" -ne 0 ]; then
   exit 1
 fi
 
-# Warm the shipping pipeline ONCE before the fan-out: the first `bin/hey build` in a fresh tree compiles the self-hosted LLVM sidecar, and a racing pool repeats that per worker.
-./bin/hey build "$WORK/orig/examples/hello.hey" -o "$WORK/logs/_warm" > "$WORK/logs/_warm.log" 2>&1
+# Warm the shipping pipeline ONCE before the fan-out: the first `bin/jayotee build` in a fresh tree compiles the self-hosted LLVM sidecar, and a racing pool repeats that per worker.
+./bin/jayotee build "$WORK/orig/examples/hello.jyt" -o "$WORK/logs/_warm" > "$WORK/logs/_warm.log" 2>&1
 warm_rc=$?
 if [ "$warm_rc" -ne 0 ]; then
-  echo "metamorphic-comments: FAILED (cannot build examples/hello.hey at all; see $WORK/logs/_warm.log)"
+  echo "metamorphic-comments: FAILED (cannot build examples/hello.jyt at all; see $WORK/logs/_warm.log)"
   tail -20 "$WORK/logs/_warm.log"
   exit 1
 fi
@@ -290,7 +290,7 @@ capture() { # $1=variant $2=tag -> normalized output+status at $W/logs/$name.$2.
 }
 
 build() { # $1=variant
-  ./bin/hey build "$W/$1/examples/$name.hey" -o "$W/$1/app_$name" \
+  ./bin/jayotee build "$W/$1/examples/$name.jyt" -o "$W/$1/app_$name" \
     > "$W/logs/$name.$1.build" 2>&1
 }
 
@@ -309,7 +309,7 @@ if ! cmp -s "$W/logs/$name.a.out" "$W/logs/$name.b.out"; then
 fi
 
 for v in strip deco; do
-  if cmp -s "$W/orig/examples/$name.hey" "$W/$v/examples/$name.hey"; then
+  if cmp -s "$W/orig/examples/$name.jyt" "$W/$v/examples/$name.jyt"; then
     echo "TRIVIAL $name $v" >> "$W/logs/$name.notes"
     continue
   fi

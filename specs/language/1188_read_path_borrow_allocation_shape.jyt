@@ -1,0 +1,29 @@
+spec 'per-access read cost is constant in map size, not linear'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# Per-access read cost must be CONSTANT in map size: over 100 reads, clones went 7/13/28/51 at n=2/8/23/46 before the borrow to 3/3/3/3 after and strdups 2/8/23/46 to 0; the counters are opt-in via JYT_ALLOC_STATS=1 and read zero with the flag off, so the off-state assertion is what keeps the comparison non-vacuous.
+
+import 'stdlib:Process'
+
+program
+  let small_built = Process.run_argv(['./bin/jayotee', 'build', 'test/fixtures/compiler/read_borrow_sweep_small.jyt', '-o', 'build/read-borrow-sweep-small'])
+  let large_built = Process.run_argv(['./bin/jayotee', 'build', 'test/fixtures/compiler/read_borrow_sweep_large.jyt', '-o', 'build/read-borrow-sweep-large'])
+  says small_built.ok and large_built.ok
+
+  let small = Process.run_argv(['/usr/bin/env', 'JYT_ALLOC_STATS=1', 'build/read-borrow-sweep-small'])
+  let large = Process.run_argv(['/usr/bin/env', 'JYT_ALLOC_STATS=1', 'build/read-borrow-sweep-large'])
+
+  # Identical per-access cost at n=2 and n=46: total, clones, strdups.
+  says small.stdout == large.stdout
+
+  # Zero clones per borrowed read (POP_BORROW_FIELD/POP_BORROW_JSON_STR) and the two strdups of the setup.
+  says small.stdout == "0\n0\n2\n"
+
+  # NOT VACUOUS: the counters really are live in that window.
+  says small.stdout != "0\n0\n0\n"
+
+  # Off-state: with the flag unset the same binary reports zero, so the comparison read live counters.
+  let off = Process.run_argv(['build/read-borrow-sweep-large'])
+  says off.stdout == "0\n0\n0\n"
+end

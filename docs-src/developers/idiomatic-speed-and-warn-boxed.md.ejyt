@@ -134,4 +134,4 @@ Once a hot module is clean, lock that guarantee in your file header or Continuou
 warnings deny: [:boxed_fallback, :managed_int_fallback]
 ```
 
-See [Building and checking programs](heyc.md), [Operators and arithmetic](operators-and-arithmetic.md), and [Bytes and binary scanning](stdlib/bytes.md).
+See [Building and checking programs](jayoteec.md), [Operators and arithmetic](operators-and-arithmetic.md), and [Bytes and binary scanning](stdlib/bytes.md).

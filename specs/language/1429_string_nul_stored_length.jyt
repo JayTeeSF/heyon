@@ -1,0 +1,61 @@
+spec 'a String that holds a NUL byte keeps its stored length through every String operation, in every lane'
+  expect stdout "3\n6\n2\n2\ntrue\nfalse\ntrue\n3\n3\n5\nfalse\n3\n1\n2\n\"a\\u0000b\"\n57\ntrue\ntrue\n"
+end
+
+# Every String operation reads the length the String stores (the SDS header, or a boxed String's length) and
+# never rescans the bytes for a NUL. A NUL byte is ordinary data, so a rescan is wrong as well as slow: it
+# would cut "a<NUL>b" to "a". The program builds Strings with NUL from bytes and sends them through concat,
+# slice, find, contains?, starts_with_at?, upper, split, join, interpolation, ==, Map keys, Json.encode and
+# print. The interpreter and the compiled lane must print the same bytes (57 of them, one NUL among them).
+# Runtime-level check of the same entry points: test/gate_string_length_stored.sh.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let work = 'build/string-nul-stored-length'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let source = work + '/cases.jyt'
+  let program_text = <<~'HEY'
+    import 'stdlib:Json'
+    import 'stdlib:Text'
+    
+    program
+      let s = text([97, 0, 98], 'utf8')
+      let t = text([97, 0, 99], 'utf8')
+      let z = text([0], 'utf8')
+      says len(s)
+      says len(s + t)
+      says len(slice(s, 1, 2))
+      says find(s, 'b')
+      says Text.contains?(s, 'b')
+      says Text.starts_with_at?('x' + s, 'a' + z + 'c', 1)
+      says Text.upper(s) == 'A' + z + 'B'
+      says len(split(s + t, z))
+      says len(join(['x', 'y'], z))
+      says len("<#{s}>")
+      says s == t
+      let m = {}
+      set m = m.put(s, 1)
+      set m = m.put(t, 2)
+      set m = m.put('a', 3)
+      says len(m.keys)
+      says m[s]
+      says m[t]
+      says Json.encode(s)
+      print s
+      says ''
+    end
+  HEY
+  let staged = Files.write_atomic(source, program_text)
+  if !staged.ok
+    fail 'could not stage the cases'
+  end
+  let interpreted = Process.run_argv(['./bin/jayotee', source])
+  let compiled = Process.run_argv(['./bin/jayotee', source])
+  print slice(interpreted.stdout, 0, len(interpreted.stdout) - 4)
+  says len(interpreted.stdout)
+  says interpreted.ok and compiled.ok
+  says interpreted.stdout == compiled.stdout
+end

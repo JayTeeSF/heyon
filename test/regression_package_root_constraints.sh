@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
-# Package resolution honours every project root before choosing a transitive release, and a parent keeps its graph ordinal while child insertion updates the graph. Builds the pure-Hey package driver through ./bin/hey build.
+# Package resolution honours every project root before choosing a transitive release, and a parent keeps its graph ordinal while child insertion updates the graph. Builds the pure-Hey package driver through ./bin/jayotee build.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=build/regression-package-root-constraints
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cat > "$OUT/driver.hey" <<'HEY'
+cat > "$OUT/driver.jyt" <<'HEY'
 import 'stdlib:Cli'
 import 'stdlib:Json'
 import 'stdlib:Packages'
@@ -20,7 +20,7 @@ program
   end
 end
 HEY
-./bin/hey build "$OUT/driver.hey" -o "$OUT/driver" > "$OUT/build.log" 2>&1 || {
+./bin/jayotee build "$OUT/driver.jyt" -o "$OUT/driver" > "$OUT/build.log" 2>&1 || {
   echo "regression_package_root_constraints: driver build failed" >&2
   tail -20 "$OUT/build.log" >&2
   exit 1

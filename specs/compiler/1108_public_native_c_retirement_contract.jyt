@@ -1,0 +1,28 @@
+spec 'public builds reject native-C and every retired compiler route (stage 0 deleted)'
+  expect stdout "PASS: public native-C retirement is executable\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+
+# The regression runs test/gate_jytc_retired_compiler_routes.rb against the product and writes a typed receipt:
+# every wrong-route barrier and positive control it actually invoked, and the failures among them. Formerly this
+# spec also required an explicit Stage-0 recovery route; stage 0 is deleted, so the contract is the product's
+# refusals alone. Broken since 2d00c3ad1, which replaced the gate's public_rejected/stage0_explicit lines with
+# the receipt; the spec now reads the receipt instead of scanning stdout.
+program
+  let out = 'build/regression-public-native-c-retired'
+  let result = Process.run_argv(['env', 'OUT=' + out, 'test/regression_public_native_c_retired.sh'])
+  if !result.ok
+    fail 'native-C retirement regression failed: ' + result.stdout + result.stderr
+  end
+  let receipt = Json.decode(Files.read_text(out + '/receipt.json'))
+  if type(receipt.rows) != 'array' or len(receipt.rows) == 0
+    fail 'native-C retirement receipt invoked no route'
+  end
+  if type(receipt.failures) != 'array' or len(receipt.failures) != 0
+    fail 'native-C retirement receipt records failures'
+  end
+  says 'PASS: public native-C retirement is executable'
+end

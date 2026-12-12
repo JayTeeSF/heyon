@@ -9,26 +9,26 @@ WORK="$(mktemp -d "$ROOT/build/tmp/hey-repl-parity.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 # 1. Verify AOT user binary has ZERO libLLVM dependency.
-cat > "$WORK/aot_check.hey" <<'EOF'
+cat > "$WORK/aot_check.jyt" <<'EOF'
 program
   says 'clean'
 end
 EOF
-./libexec/hey-hermetic-run ./build/hey build -o "$WORK/aot_check" "$WORK/aot_check.hey" >/dev/null
+./libexec/jyt-hermetic-run ./build/jayotee build -o "$WORK/aot_check" "$WORK/aot_check.jyt" >/dev/null
 [ "$("$WORK/aot_check")" = "clean" ]
 if [ "$(uname -s)" = "Darwin" ]; then
   if otool -L "$WORK/aot_check" | grep -qi 'libLLVM'; then
     echo "FAIL: ordinary AOT binary unexpectedly links libLLVM" >&2
     exit 1
   fi
-  if ! otool -L "$ROOT/build/hey-repl" | grep -qi 'libLLVM'; then
-    echo "FAIL: build/hey-repl does not link libLLVM" >&2
+  if ! otool -L "$ROOT/build/jyt-repl" | grep -qi 'libLLVM'; then
+    echo "FAIL: build/jyt-repl does not link libLLVM" >&2
     exit 1
   fi
 fi
 
 # 2. REPL ORC JIT vs Stage-1 fallback vs AOT byte-for-byte parity test.
-cat > "$WORK/parity_aot.hey" <<'EOF'
+cat > "$WORK/parity_aot.jyt" <<'EOF'
 import 'stdlib:Collections'
 import 'stdlib:Json'
 import 'stdlib:Bytes'
@@ -137,22 +137,22 @@ join a
 :quit
 EOF
 
-./libexec/hey-hermetic-run ./build/hey build -o "$WORK/parity_aot" "$WORK/parity_aot.hey" >/dev/null
+./libexec/jyt-hermetic-run ./build/jayotee build -o "$WORK/parity_aot" "$WORK/parity_aot.jyt" >/dev/null
 "$WORK/parity_aot" > "$WORK/aot.out"
 
 # Strip REPL declaration announcement lines ('imported ...', 'defined ...') to compare expression outputs byte-for-byte.
-./libexec/hey-hermetic-run ./build/hey-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/jit.err" \
+./libexec/jyt-hermetic-run ./build/jyt-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/jit.err" \
   | grep -v -E '^(imported |defined )' > "$WORK/jit.out"
 diff -u "$WORK/aot.out" "$WORK/jit.out"
 
 # RC-assert mode with ORC JIT!
-./libexec/hey-hermetic-run env HEY_RC_ASSERT=1 ./build/hey-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/rc.err" \
+./libexec/jyt-hermetic-run env JYT_RC_ASSERT=1 ./build/jyt-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/rc.err" \
   | grep -v -E '^(imported |defined )' > "$WORK/rc.out"
 diff -u "$WORK/aot.out" "$WORK/rc.out"
 
 # Stage-1 -O0 fallback parity check!
-./libexec/hey-hermetic-run env HEY_REPL_DISABLE_JIT=1 ./build/hey-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/stage1.err" \
+./libexec/jyt-hermetic-run env JYT_REPL_DISABLE_JIT=1 ./build/jyt-repl --quiet < "$WORK/parity_repl.in" 2>"$WORK/stage1.err" \
   | grep -v -E '^(imported |defined )' > "$WORK/stage1.out"
 diff -u "$WORK/aot.out" "$WORK/stage1.out"
 
-echo "PASS: gate_repl_jit_aot_parity (AOT == ORC JIT == HEY_RC_ASSERT == Stage-1 -O0 fallback, zero libLLVM in AOT)"
+echo "PASS: gate_repl_jit_aot_parity (AOT == ORC JIT == JYT_RC_ASSERT == Stage-1 -O0 fallback, zero libLLVM in AOT)"

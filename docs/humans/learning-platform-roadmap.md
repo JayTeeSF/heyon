@@ -22,7 +22,7 @@ RubyQuiz is useful because it made learning social and project driven. Jayotee s
 
 - Every maintained developer page is linked from one executable learning-path map.
 - The landing page separates tutorials, how-to guides, explanations, and reference pages and offers explicit newcomer, experienced-programmer, systems/concurrency, and application/package-author routes.
-- `why-hey.md`, the local quick start, and the eight-lesson Tour form the first-experience sequence.
+- `why-jayotee.md`, the local quick start, and the eight-lesson Tour form the first-experience sequence.
 - `./bin/jayotee tour list|run|verify` connects curated prose to ordinary self-testing source under `examples/tour`.
 - Documentation smoke, generated HTML, full tests, and source archives gate the Tour and the map.
 - Generated API/reference pages remain subordinate to curated learning pages.

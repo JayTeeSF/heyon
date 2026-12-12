@@ -17,9 +17,9 @@ if grep -R -n -E 'sqlite3_|MYSQL_OPT_|mysql_real_connect|mysql_store_result' run
 fi
 
 for path in \
-  runtime/hey_native_abi.h \
+  runtime/jyt_native_abi.h \
   stdlib/Native.jyt \
-  test/fixtures/native/math/hey.native.json \
+  test/fixtures/native/math/jyt.native.json \
   test/regression_native_ffi_generation.sh \
   test/regression_native_ffi_loader.sh \
   docs/developers/databases.md \
@@ -30,9 +30,9 @@ do
 done
 
 for marker in \
-  'Hey owns generic plumbing' \
+  'Jayotee owns generic plumbing' \
   'Potentially blocking native functions must declare `blocking: true`.' \
-  'The Hey documentation describes these foundations only.'
+  'The Jayotee documentation describes these foundations only.'
 do
   grep -F "$marker" docs/developers/databases.md >/dev/null || {
     echo "database foundation guide omitted $marker" >&2

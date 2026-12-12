@@ -1,0 +1,62 @@
+# SOURCE-UNIT-IDENTITY — the semantic source key, exercised directly.
+#
+# ★ THE RULED ARCHITECTURE THIS PINS ★
+#     semantic source identity = LOGICAL SOURCE ROOT + lexically normalized ROOT-RELATIVE path
+#     physical locator         = the absolute path, for opening files and diagnostics ONLY
+#
+# Every line printed is `KEY <label> <value>`; test/gate_source_unit_identity.sh asserts each one. The
+# fixture prints rather than asserts so the gate can report WHICH cell moved and to what, instead of a
+# latched boolean that says only that something is wrong.
+import '../../../stdlib/JytProgramResolution.jyt'
+
+program
+  let checkout_a = '/checkout-a'
+  let checkout_b = '/elsewhere/checkout-b'
+  let stdlib_a = '/checkout-a/stdlib'
+
+  # ── CELL 1 — ALIAS COLLAPSE. The measured defect: one file, two import spellings, two units. ──────────
+  # This is the Result.jyt / Env.jyt shape from the corpus, reduced to its essentials.
+  says 'KEY alias_absolute ' + resolve_semantic_source_key_in('/checkout-a/examples/../stdlib/Result.jyt', stdlib_a, checkout_a)
+  says 'KEY alias_relative ' + resolve_semantic_source_key_in('stdlib/Result.jyt', stdlib_a, checkout_a)
+  says 'KEY alias_dotslash ' + resolve_semantic_source_key_in('./stdlib/Result.jyt', stdlib_a, checkout_a)
+
+  # ── CELL 2 — NESTED ROOTS: LONGEST MATCH WINS. ──────────────────────────────────────────────────────
+  # `/checkout-a` and `/checkout-a/stdlib` BOTH match. The stdlib root is wider, so it must win, and the
+  # answer must NOT be `project:stdlib/Result.jyt`.
+  says 'KEY nested_longest ' + resolve_semantic_source_key_in('/checkout-a/stdlib/Result.jyt', stdlib_a, checkout_a)
+
+  # ── CELL 3 — SELECTION IS BY WIDTH IN **BOTH** DIRECTIONS. ──────────────────────────────────────────
+  # Cell 2 proves a candidate offered FIRST and wider wins. This proves the converse: with the roles
+  # deliberately swapped, `/checkout-a/stdlib` arrives as the PROJECT root and is therefore offered LAST,
+  # yet still wins on width (18 > 11) over `/checkout-a` in the stdlib slot. So the answer tracks MATCH
+  # WIDTH and not offer position -- which is the whole content of "root-list order must not matter".
+  # ★ The tag legitimately reads `project:` here: order-independence means the ORDER of candidates cannot
+  #   change the answer, NOT that the IDENTITY of a root is negotiable. Telling the function that
+  #   `/checkout-a/stdlib` is the project root makes `project:` the correct answer, and a cell asserting
+  #   `stdlib:` would have been asserting that the function should ignore its own inputs. ★
+  says 'KEY widest_wins_when_offered_last ' + resolve_semantic_source_key_in('/checkout-a/stdlib/Result.jyt', checkout_a, stdlib_a)
+
+  # ── CELL 4 — WORKTREE INVARIANCE. The strongest falsifier against absolute paths as identity. ────────
+  # The same logical file in two different checkouts must produce the SAME semantic key.
+  says 'KEY worktree_a ' + resolve_semantic_source_key_in('/checkout-a/examples/demo.jyt', stdlib_a, checkout_a)
+  says 'KEY worktree_b ' + resolve_semantic_source_key_in('/elsewhere/checkout-b/examples/demo.jyt', '/elsewhere/checkout-b/stdlib', checkout_b)
+
+  # ── CELL 5 — DISTINCT LOGICAL ROOTS STAY DISTINCT. Over-collapsing is as wrong as under-collapsing. ──
+  # Two packages both containing `src/util.jyt` must NOT become one unit.
+  says 'KEY pkg_a ' + resolve_semantic_source_key_in('/checkout-a/.jyt/packages/alpha/1.0.0/src/util.jyt', stdlib_a, checkout_a)
+  says 'KEY pkg_b ' + resolve_semantic_source_key_in('/checkout-a/.jyt/packages/beta/1.0.0/src/util.jyt', stdlib_a, checkout_a)
+  # A project file and a stdlib file sharing a relative spelling are also different units.
+  says 'KEY same_spelling_project ' + resolve_semantic_source_key_in('/checkout-a/Result.jyt', stdlib_a, checkout_a)
+
+  # ── CELL 7 — A RELATIVE PROJECT SPELLING IS THE SAME UNIT AS ITS ABSOLUTE TWIN. ─────────────────────
+  # The compiled unit and half the import graph are spelled RELATIVELY (that is what makes an import resolve
+  # from the working directory in the first place). If a relative spelling fell through to `unrooted:` while
+  # its absolute twin tagged `project:`, one file would still be two units -- the defect surviving inside the
+  # fix. Measured: before this fallback existed, unit 0 of every artifact came back `unrooted:`.
+  says 'KEY relative_project ' + resolve_semantic_source_key_in('examples/demo.jyt', stdlib_a, checkout_a)
+  # A `../` escape genuinely leaves the root and must stay fail-visible rather than claim a root it is not under.
+  says 'KEY relative_escape ' + resolve_semantic_source_key_in('../outside/demo.jyt', stdlib_a, checkout_a)
+
+  # ── CELL 6 — FAIL-VISIBLE. An unclassifiable path must announce itself, never impersonate a rooted key. ──
+  says 'KEY unrooted ' + resolve_semantic_source_key_in('/somewhere/else/entirely/x.jyt', stdlib_a, checkout_a)
+end

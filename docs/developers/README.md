@@ -6,9 +6,9 @@ Start here:
 
 ## Learning paths
 
-1. [Why Jayotee?](why-hey.md)
+1. [Why Jayotee?](why-jayotee.md)
 2. [Quick start](00-quick-start.md)
-3. [Tour of Jayotee](02-tour-of-hey.md) & [Browser playground](04-browser-playground.md)
+3. [Tour of Jayotee](02-tour-of-jayotee.md) & [Browser playground](04-browser-playground.md)
 4. [Language guide](01-language-guide.md)
 5. [Language reference](13-language-reference.md)
 6. [Modules and imports](modules-and-packages.md)

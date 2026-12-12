@@ -10,12 +10,12 @@ require 'shellwords'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-INTERP_BIN = File.join(ROOT, 'bin/hey')
-INTERP_BUILD_BIN = File.join(ROOT, 'build/hey')
-HEY_BIN = File.join(ROOT, 'bin/hey')
+INTERP_BIN = File.join(ROOT, 'bin/jayotee')
+INTERP_BUILD_BIN = File.join(ROOT, 'build/jayotee')
+JYT_BIN = File.join(ROOT, 'bin/jayotee')
 HEYC_BIN = File.join(ROOT, 'bin/heyc')
 HIRB_BIN = File.join(ROOT, 'bin/hirb')
-VERSION = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return\s+'([^']+)'/, 1] || abort('cannot read Version.hey')
+VERSION = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return\s+'([^']+)'/, 1] || abort('cannot read Version.jyt')
 
 $failures = []
 
@@ -59,8 +59,8 @@ def clean_env(cache_home, tmp_dir)
     'PATH' => "/opt/homebrew/bin:/usr/bin:/bin:#{ENV.fetch('PATH', '')}",
     'TMPDIR' => tmp_dir,
     'XDG_CACHE_HOME' => cache_home,
-    'HEY_CACHE_HOME' => File.join(cache_home, 'Hey', File.basename(ROOT)),
-    'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache
+    'JYT_CACHE_HOME' => File.join(cache_home, 'Hey', File.basename(ROOT)),
+    'JYT_RUNTIME_OBJECT_CACHE_DIR' => rt_cache
   )
 end
 
@@ -83,31 +83,31 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_true('build/hey-interp is not built', !File.exist?(File.join(ROOT, 'build/hey-interp')), 'build/hey-interp still exists')
   assert_true('runtime/heyc.c is deleted', !File.exist?(File.join(ROOT, 'runtime/heyc.c')), 'runtime/heyc.c still exists')
 
-  _out, interp_flag_err, interp_flag_code = run_cmd(env, HEY_BIN, '--interpret', 'examples/hello.hey')
-  assert_eq('bin/hey --interpret exits 2', 2, interp_flag_code)
-  assert_true('bin/hey --interpret reports unknown option', interp_flag_err.include?('unknown option --interpret'), interp_flag_err)
+  _out, interp_flag_err, interp_flag_code = run_cmd(env, JYT_BIN, '--interpret', 'examples/hello.jyt')
+  assert_eq('bin/jayotee --interpret exits 2', 2, interp_flag_code)
+  assert_true('bin/jayotee --interpret reports unknown option', interp_flag_err.include?('unknown option --interpret'), interp_flag_err)
 
   out, _err, code = run_cmd(env, INTERP_BIN, '-v')
-  assert_eq('bin/hey -v exits 0', 0, code)
-  assert_eq('bin/hey -v prints version', "#{VERSION}\n", out)
+  assert_eq('bin/jayotee -v exits 0', 0, code)
+  assert_eq('bin/jayotee -v prints version', "#{VERSION}\n", out)
 
-  out, _err, code = run_cmd(env, HEY_BIN, '-i', '-v')
-  assert_eq('bin/hey -i -v exits 0', 0, code)
-  assert_eq('bin/hey -i -v prints version', "#{VERSION}\n", out)
+  out, _err, code = run_cmd(env, JYT_BIN, '-i', '-v')
+  assert_eq('bin/jayotee -i -v exits 0', 0, code)
+  assert_eq('bin/jayotee -i -v prints version', "#{VERSION}\n", out)
 
   # 2. Help output documents -e/--eval, -v, and --
   %w[--help -h help].each do |flag|
-    out, _err, code = run_cmd(env, HEY_BIN, flag)
-    assert_eq("bin/hey #{flag} exits 0", 0, code)
-    assert_true("bin/hey #{flag} documents -e", out.include?('-e '))
-    assert_true("bin/hey #{flag} documents --", out.include?('hey -- '))
-    assert_true("bin/hey #{flag} documents -v", out.include?('-v'))
+    out, _err, code = run_cmd(env, JYT_BIN, flag)
+    assert_eq("bin/jayotee #{flag} exits 0", 0, code)
+    assert_true("bin/jayotee #{flag} documents -e", out.include?('-e '))
+    assert_true("bin/jayotee #{flag} documents --", out.include?('hey -- '))
+    assert_true("bin/jayotee #{flag} documents -v", out.include?('-v'))
   end
 
   out, _err, code = run_cmd(env, INTERP_BIN, '--help')
-  assert_eq('bin/hey --help exits 0', 0, code)
-  assert_true('bin/hey --help documents -e/--eval', out.include?('-e') && out.include?('--eval'))
-  assert_true('bin/hey --help documents -v', out.include?('-v'))
+  assert_eq('bin/jayotee --help exits 0', 0, code)
+  assert_true('bin/jayotee --help documents -e/--eval', out.include?('-e') && out.include?('--eval'))
+  assert_true('bin/jayotee --help documents -v', out.include?('-v'))
 
   # 3. hey & hey inline evaluation (-e, --eval, --eval=)
   out, err, code = run_cmd(env, INTERP_BIN, '-e', 'says 1 + 2')
@@ -123,13 +123,13 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_eq('hey --eval=CODE exits 0', 0, code)
   assert_eq('hey --eval=CODE stdout', "inline\n", out)
 
-  out, _err, code = run_cmd(env, HEY_BIN, '-e', 'says 10 + 5')
+  out, _err, code = run_cmd(env, JYT_BIN, '-e', 'says 10 + 5')
   assert_eq('hey -e CODE exits 0', 0, code)
   assert_eq('hey -e CODE stdout', "15\n", out)
 
   # Multiple -e fragments + trailing Cli.args() with and without --
   out, _err, code = run_cmd(
-    env, HEY_BIN, 
+    env, JYT_BIN, 
     '-e', "import 'stdlib:Cli'",
     '-e', 'says to_json(Cli.args())',
     'alpha', '--beta', '-n', '3'
@@ -203,18 +203,18 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   # Relative import from $PWD without leaving temp files in $PWD
   rel_dir = File.join(tmp, 'rel-project')
   FileUtils.mkdir_p(rel_dir)
-  File.write(File.join(rel_dir, 'local_math.hey'), "module LocalMath\n  fn seven()\n    return 7\n  end\nend\n")
-  out, err, code = run_cmd(env, INTERP_BIN, '-e', "import './local_math.hey'\nsays LocalMath.seven()", chdir: rel_dir)
+  File.write(File.join(rel_dir, 'local_math.jyt'), "module LocalMath\n  fn seven()\n    return 7\n  end\nend\n")
+  out, err, code = run_cmd(env, INTERP_BIN, '-e', "import './local_math.jyt'\nsays LocalMath.seven()", chdir: rel_dir)
   assert_eq('hey -e resolves relative import from cwd exits 0', 0, code)
   assert_eq('hey -e resolves relative import stdout', "7\n", out)
-  assert_eq('hey -e leaves zero temp files in cwd', ['local_math.hey'], Dir.children(rel_dir).sort)
+  assert_eq('hey -e leaves zero temp files in cwd', ['local_math.jyt'], Dir.children(rel_dir).sort)
 
   # Negative controls for -e
   _out, err, code = run_cmd(env, INTERP_BIN, '-e')
   assert_eq('hey -e without code exits 2', 2, code)
   assert_true('hey -e without code mentions argument', !err.empty?)
 
-  _out, err, code = run_cmd(env, HEY_BIN, '-e')
+  _out, err, code = run_cmd(env, JYT_BIN, '-e')
   assert_eq('hey -e without code exits 2', 2, code)
   assert_true('hey -e without code mentions argument', !err.empty?)
 
@@ -222,70 +222,70 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_eq('hey -e runtime failure exits 1', 1, code)
   assert_true('hey -e runtime failure reports error', err.include?('eval_kaboom'))
 
-  # 4. -- FILE.hey [ARGS...] end-of-options on hey and hey 
+  # 4. -- FILE.jyt [ARGS...] end-of-options on hey and hey 
   dash_dir = File.join(tmp, 'dash-files')
   FileUtils.mkdir_p(dash_dir)
-  File.write(File.join(dash_dir, '-dash.hey'), "import 'stdlib:Cli'\nprogram\n  says to_json(Cli.args())\nend\n")
-  File.write(File.join(dash_dir, '-dash_spec.hey'), "spec 'dash spec'\n  expect stdout \"ok\\n\"\nend\nprogram\n  says 'ok'\nend\n")
+  File.write(File.join(dash_dir, '-dash.jyt'), "import 'stdlib:Cli'\nprogram\n  says to_json(Cli.args())\nend\n")
+  File.write(File.join(dash_dir, '-dash_spec.jyt'), "spec 'dash spec'\n  expect stdout \"ok\\n\"\nend\nprogram\n  says 'ok'\nend\n")
 
-  out, _err, code = run_cmd(env, INTERP_BIN, '--', '-dash.hey', 'arg1', '--flag2', chdir: dash_dir)
-  assert_eq('hey -- -dash.hey exits 0', 0, code)
-  assert_eq('hey -- -dash.hey forwards args', "[\"arg1\",\"--flag2\"]\n", out)
+  out, _err, code = run_cmd(env, INTERP_BIN, '--', '-dash.jyt', 'arg1', '--flag2', chdir: dash_dir)
+  assert_eq('hey -- -dash.jyt exits 0', 0, code)
+  assert_eq('hey -- -dash.jyt forwards args', "[\"arg1\",\"--flag2\"]\n", out)
 
-  out, _err, code = run_cmd(env, HEY_BIN, '--', '-dash.hey', 'arg1', '--flag2', chdir: dash_dir)
-  assert_eq('hey -- -dash.hey exits 0', 0, code)
-  assert_eq('hey -- -dash.hey forwards args', "[\"arg1\",\"--flag2\"]\n", out)
+  out, _err, code = run_cmd(env, JYT_BIN, '--', '-dash.jyt', 'arg1', '--flag2', chdir: dash_dir)
+  assert_eq('hey -- -dash.jyt exits 0', 0, code)
+  assert_eq('hey -- -dash.jyt forwards args', "[\"arg1\",\"--flag2\"]\n", out)
 
-  out, _err, code = run_cmd(env, INTERP_BIN, 'test', './-dash_spec.hey', chdir: dash_dir)
-  assert_eq('hey test ./-dash_spec.hey exits 0', 0, code)
-  assert_true('hey test ./-dash_spec.hey passes', out.include?('PASS: dash spec'))
+  out, _err, code = run_cmd(env, INTERP_BIN, 'test', './-dash_spec.jyt', chdir: dash_dir)
+  assert_eq('hey test ./-dash_spec.jyt exits 0', 0, code)
+  assert_true('hey test ./-dash_spec.jyt passes', out.include?('PASS: dash spec'))
 
   # 5. Honest unbuilt launcher refusal for `hey -e` (never silently falls back to interpreter!)
   unbuilt_sdk = File.join(tmp, 'unbuilt-sdk')
   FileUtils.mkdir_p(File.join(unbuilt_sdk, 'bin/subcmds'))
   FileUtils.mkdir_p(File.join(unbuilt_sdk, 'libexec'))
-  FileUtils.cp(File.join(ROOT, 'bin/hey'), File.join(unbuilt_sdk, 'bin/hey'))
-  FileUtils.cp(File.join(ROOT, 'libexec/hey-command'), File.join(unbuilt_sdk, 'libexec/hey-command'))
+  FileUtils.cp(File.join(ROOT, 'bin/jayotee'), File.join(unbuilt_sdk, 'bin/jayotee'))
+  FileUtils.cp(File.join(ROOT, 'libexec/jayotee-command'), File.join(unbuilt_sdk, 'libexec/jayotee-command'))
   File.symlink(File.join(ROOT, 'stdlib'), File.join(unbuilt_sdk, 'stdlib'))
-  unbuilt_env = clean_env(cache_home, tmp).merge('HEY_ROOT' => unbuilt_sdk, 'HEY_STDLIB_PATH' => File.join(unbuilt_sdk, 'stdlib'))
-  _out, err, code = run_cmd(unbuilt_env, File.join(unbuilt_sdk, 'bin/hey'), '-e', 'says 1 + 2')
+  unbuilt_env = clean_env(cache_home, tmp).merge('JYT_ROOT' => unbuilt_sdk, 'JYT_STDLIB_PATH' => File.join(unbuilt_sdk, 'stdlib'))
+  _out, err, code = run_cmd(unbuilt_env, File.join(unbuilt_sdk, 'bin/jayotee'), '-e', 'says 1 + 2')
   assert_eq('unbuilt SDK hey -e refuses honestly with exit 70', 70, code)
   assert_true('unbuilt SDK hey -e names missing launcher', err.include?('launcher is missing'), err)
 
-  # 6. Full compiled-launcher SDK farm: exercises `build/hey` (hey_run_fast.c + hey_cli_driver.c) + `hey-full` (tools/jyt_run.jyt)
+  # 6. Full compiled-launcher SDK farm: exercises `build/jayotee` (jyt_run_fast.c + jyt_cli_driver.c) + `hey-full` (tools/jyt_run.jyt)
   sdk = File.join(tmp, 'farm-sdk')
   FileUtils.mkdir_p([File.join(sdk, 'bin/subcmds'), File.join(sdk, 'build'), File.join(sdk, 'libexec/hey')])
   raise 'cannot clone stdlib into farm' unless system('cp', '-cR', File.join(ROOT, 'stdlib'), File.join(sdk, 'stdlib'))
-  # Ehy.hey imports the compiled-in virtual unit `ehy:program`; remove it from the source-loaded farm stdlib copy.
+  # Ehy.jyt imports the compiled-in virtual unit `ehy:program`; remove it from the source-loaded farm stdlib copy.
   FileUtils.rm_f(File.join(sdk, 'stdlib/Ehy.jyt'))
   raise 'cannot clone tools into farm' unless system('cp', '-cR', File.join(ROOT, 'tools'), File.join(sdk, 'tools'))
   %w[compiler runtime].each { |d| File.symlink(File.join(ROOT, d), File.join(sdk, d)) }
-  FileUtils.cp(File.join(ROOT, 'bin/hey'), File.join(sdk, 'bin/hey'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/hey-selfc'), File.join(sdk, 'bin/subcmds/hey-selfc'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/hey-compile'), File.join(sdk, 'bin/subcmds/hey-compile'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/hey-help'), File.join(sdk, 'bin/subcmds/hey-help'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/hey-package-command'), File.join(sdk, 'bin/subcmds/hey-package-command'))
-  FileUtils.cp(File.join(ROOT, 'libexec/hey-command'), File.join(sdk, 'libexec/hey-command'))
+  FileUtils.cp(File.join(ROOT, 'bin/jayotee'), File.join(sdk, 'bin/jayotee'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-selfc'), File.join(sdk, 'bin/subcmds/jayotee-selfc'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-compile'), File.join(sdk, 'bin/subcmds/jayotee-compile'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-help'), File.join(sdk, 'bin/subcmds/jayotee-help'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-package-command'), File.join(sdk, 'bin/subcmds/jayotee-package-command'))
+  FileUtils.cp(File.join(ROOT, 'libexec/jayotee-command'), File.join(sdk, 'libexec/jayotee-command'))
 
-  # Compile build/hey (runtime/hey_run_fast.c + runtime/hey_cli_driver.c) into the farm SDK without OpenSSL
+  # Compile build/jayotee (runtime/jyt_run_fast.c + runtime/jyt_cli_driver.c) into the farm SDK without OpenSSL
   cc_cmd = [
     'cc', '-O2', '-Wall', '-Wextra', '-Werror', '-std=c11',
     "-DHEY_VERSION=\"#{VERSION}\"",
     "-I#{File.join(ROOT, 'runtime')}",
-    File.join(ROOT, 'runtime/hey_run_fast.c'),
-    File.join(ROOT, 'runtime/hey_cli_driver.c'),
-    '-o', File.join(sdk, 'build/hey')
+    File.join(ROOT, 'runtime/jyt_run_fast.c'),
+    File.join(ROOT, 'runtime/jyt_cli_driver.c'),
+    '-o', File.join(sdk, 'build/jayotee')
   ]
   _cc_out, cc_err, cc_code = run_cmd(env, *cc_cmd)
-  assert_eq('compile runtime/hey_run_fast.c + hey_cli_driver.c cleanly with -Werror', 0, cc_code)
-  assert_eq('compile runtime/hey_run_fast.c + hey_cli_driver.c zero warnings', '', cc_err)
+  assert_eq('compile runtime/jyt_run_fast.c + jyt_cli_driver.c cleanly with -Werror', 0, cc_code)
+  assert_eq('compile runtime/jyt_run_fast.c + jyt_cli_driver.c zero warnings', '', cc_err)
 
-  # Stand-in toolchain & compiler in farm SDK so tools/jyt_run.jyt + runtime/hey_run_fast.c run full cache + exec pipeline
-  toolchain_bin = File.join(sdk, 'build/hey-toolchain')
+  # Stand-in toolchain & compiler in farm SDK so tools/jyt_run.jyt + runtime/jyt_run_fast.c run full cache + exec pipeline
+  toolchain_bin = File.join(sdk, 'build/jyt-toolchain')
   File.write(toolchain_bin, "#!/bin/sh\nexit 0\n")
   File.chmod(0o755, toolchain_bin)
 
-  hey_full_real = File.join(ROOT, 'build/hey-full')
+  hey_full_real = File.join(ROOT, 'build/jyt-full')
   hey_full_calls = File.join(tmp, 'hey-full.calls')
   hey_full_bin = File.join(sdk, 'libexec/hey/hey-full')
   File.write(hey_full_bin, <<~SH)
@@ -297,7 +297,7 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
 
   compiled_store = File.join(tmp, 'compiled-store')
   FileUtils.mkdir_p(compiled_store)
-  compile_bin = File.join(sdk, 'bin/hey-compile')
+  compile_bin = File.join(sdk, 'bin/jayotee-compile')
   File.write(compile_bin, <<~RUBY)
     #!#{RbConfig.ruby}
     require 'digest'
@@ -308,7 +308,7 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
     root = #{ROOT.inspect}
     sdk = #{sdk.inspect}
     version = #{VERSION.inspect}
-    real_compile = #{File.join(ROOT, 'bin/hey-compile').inspect}
+    real_compile = #{File.join(ROOT, 'bin/jayotee-compile').inspect}
     real_cache = #{File.join(tmp, 'real-compile-cache').inspect}
     store = #{compiled_store.inspect}
     self_path = File.expand_path(__FILE__)
@@ -343,14 +343,14 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
     out_path = ARGV[out_idx + 1]
     source_path = ARGV[out_idx - 1]
     source_sha = Digest::SHA256.file(source_path).hexdigest
-    stored_source = File.join(store, source_sha + '.hey')
+    stored_source = File.join(store, source_sha + '.jyt')
     FileUtils.cp(source_path, stored_source)
 
     compile_env = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |k| [k, nil] }.merge(
-      'HEY_ROOT' => root,
-      'HEY_STDLIB_PATH' => File.join(root, 'stdlib'),
-      'HEY_COMPILER_BUILD_DIR' => File.join(root, 'build'),
-      'HEY_CACHE_HOME' => real_cache
+      'JYT_ROOT' => root,
+      'JYT_STDLIB_PATH' => File.join(root, 'stdlib'),
+      'JYT_COMPILER_BUILD_DIR' => File.join(root, 'build'),
+      'JYT_CACHE_HOME' => real_cache
     )
     build_args = ARGV.include?('--admitted') ? ['--admitted', source_path] : [source_path]
     out, err, st = Open3.capture3(compile_env, real_compile, 'build', *build_args, '-o', out_path, chdir: root)
@@ -364,21 +364,21 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
 
   farm_cache = File.join(tmp, 'farm-cache')
   farm_env = clean_env(cache_home, tmp).merge(
-    'HEY_ROOT' => sdk,
-    'HEY_STDLIB_PATH' => File.join(sdk, 'stdlib'),
-    'HEY_CACHE_HOME' => farm_cache,
-    'HEY_RUN_TRACE' => '1'
+    'JYT_ROOT' => sdk,
+    'JYT_STDLIB_PATH' => File.join(sdk, 'stdlib'),
+    'JYT_CACHE_HOME' => farm_cache,
+    'JYT_RUN_TRACE' => '1'
   )
 
   # 6a. `hey -v` works even if a file literally named `-v` exists in $PWD!
   File.write(File.join(dash_dir, '-v'), "program\n  says 'hijacked'\nend\n")
-  out, _err, code = run_cmd(farm_env, File.join(sdk, 'bin/hey'), '-v', chdir: dash_dir)
+  out, _err, code = run_cmd(farm_env, File.join(sdk, 'bin/jayotee'), '-v', chdir: dash_dir)
   assert_eq('hey -v exits 0 even with -v file in cwd', 0, code)
   assert_eq('hey -v prints version instead of running -v file', "#{VERSION}\n", out)
 
-  # 6b. `hey repl` refuses naming `hey -i` through BOTH `build/hey` and `hey-full` (dead repl cruft removed!)
-  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/hey'), 'repl', chdir: dash_dir)
-  assert_eq('hey repl exits 2 through build/hey', 2, code)
+  # 6b. `hey repl` refuses naming `hey -i` through BOTH `build/jayotee` and `hey-full` (dead repl cruft removed!)
+  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/jayotee'), 'repl', chdir: dash_dir)
+  assert_eq('hey repl exits 2 through build/jayotee', 2, code)
   assert_true('hey repl names hey -i', (out + err).include?('hey -i'))
 
   out, err, code = run_cmd(farm_env, hey_full_bin, 'repl', chdir: dash_dir)
@@ -387,7 +387,7 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
 
   # 6c. `hey -e CODE [ARGS...]` compiles, caches, and forwards args via compiled launcher
   out, err, code = run_cmd(
-    farm_env, File.join(sdk, 'bin/hey'),
+    farm_env, File.join(sdk, 'bin/jayotee'),
     '-e', "import 'stdlib:Cli'\nfn add(a, b)\n  return a + b\nend\nsays to_s(add(3, 4)) + ':' + to_json(Cli.args())",
     'x', '--y',
     chdir: rel_dir
@@ -397,7 +397,7 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
   assert_true('farm hey -e cold run compiled cache miss', err.include?('cache=miss'), "err=#{err.inspect}")
 
   out, err, code = run_cmd(
-    farm_env, File.join(sdk, 'bin/hey'),
+    farm_env, File.join(sdk, 'bin/jayotee'),
     '-e', "import 'stdlib:Cli'\nfn add(a, b)\n  return a + b\nend\nsays to_s(add(3, 4)) + ':' + to_json(Cli.args())",
     'warm',
     chdir: rel_dir
@@ -408,30 +408,30 @@ Dir.mktmpdir('hey-cli-eval-test-', select_writable_tmp_parent) do |raw_tmp|
 
   # Relative import inside `hey -e`
   out, err, code = run_cmd(
-    farm_env, File.join(sdk, 'bin/hey'),
-    '-e', "import './local_math.hey'\nsays LocalMath.seven()",
+    farm_env, File.join(sdk, 'bin/jayotee'),
+    '-e', "import './local_math.jyt'\nsays LocalMath.seven()",
     chdir: rel_dir
   )
   assert_eq('farm hey -e relative import exits 0', 0, code, "err=#{err.inspect}")
   assert_eq('farm hey -e relative import stdout', "7\n", out)
 
-  # 6d. `hey -- -dash.hey arg1 --flag2` works cold (hey_run.hey) AND warm (hey_run_fast.c C fast path!)
-  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/hey'), '--', '-dash.hey', 'arg1', '--flag2', chdir: dash_dir)
-  assert_eq('farm hey -- -dash.hey cold run exits 0', 0, code, "err=#{err.inspect}")
-  assert_eq('farm hey -- -dash.hey cold run stdout', "[\"arg1\",\"--flag2\"]\n", out)
-  assert_true('farm hey -- -dash.hey cold run compiled', err.include?('cache=miss'), "err=#{err.inspect}")
+  # 6d. `hey -- -dash.jyt arg1 --flag2` works cold (jyt_run.jyt) AND warm (jyt_run_fast.c C fast path!)
+  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/jayotee'), '--', '-dash.jyt', 'arg1', '--flag2', chdir: dash_dir)
+  assert_eq('farm hey -- -dash.jyt cold run exits 0', 0, code, "err=#{err.inspect}")
+  assert_eq('farm hey -- -dash.jyt cold run stdout', "[\"arg1\",\"--flag2\"]\n", out)
+  assert_true('farm hey -- -dash.jyt cold run compiled', err.include?('cache=miss'), "err=#{err.inspect}")
 
   calls_before_warm = File.exist?(hey_full_calls) ? File.readlines(hey_full_calls).length : 0
-  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/hey'), '--', '-dash.hey', 'warm1', '--warm2', chdir: dash_dir)
+  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/jayotee'), '--', '-dash.jyt', 'warm1', '--warm2', chdir: dash_dir)
   calls_after_warm = File.exist?(hey_full_calls) ? File.readlines(hey_full_calls).length : 0
-  assert_eq('farm hey -- -dash.hey warm C fast-path exits 0', 0, code, "err=#{err.inspect}")
-  assert_eq('farm hey -- -dash.hey warm C fast-path stdout', "[\"warm1\",\"--warm2\"]\n", out)
-  assert_true('farm hey -- -dash.hey warm run hits cache', err.include?('hey-run: cache=hit'), "err=#{err.inspect}")
-  assert_eq('farm hey -- -dash.hey warm run served directly by hey_run_fast.c without spawning hey-full', calls_before_warm, calls_after_warm, "err=#{err.inspect}")
+  assert_eq('farm hey -- -dash.jyt warm C fast-path exits 0', 0, code, "err=#{err.inspect}")
+  assert_eq('farm hey -- -dash.jyt warm C fast-path stdout', "[\"warm1\",\"--warm2\"]\n", out)
+  assert_true('farm hey -- -dash.jyt warm run hits cache', err.include?('hey-run: cache=hit'), "err=#{err.inspect}")
+  assert_eq('farm hey -- -dash.jyt warm run served directly by jyt_run_fast.c without spawning hey-full', calls_before_warm, calls_after_warm, "err=#{err.inspect}")
 
   # 6e. `hey -- build arg1` runs a file literally named `build` instead of subcommand `hey build`!
   File.write(File.join(dash_dir, 'build'), "#!/usr/bin/env hey\nimport 'stdlib:Cli'\nprogram\n  says 'file-build:' + to_json(Cli.args())\nend\n")
-  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/hey'), '--', 'build', 'target-arg', chdir: dash_dir)
+  out, err, code = run_cmd(farm_env, File.join(sdk, 'bin/jayotee'), '--', 'build', 'target-arg', chdir: dash_dir)
   assert_eq('farm hey -- build runs script named build', 0, code, "err=#{err.inspect}")
   assert_eq('farm hey -- build stdout', "file-build:[\"target-arg\"]\n", out)
 end

@@ -20,11 +20,11 @@ make_package() {
   name=$1 version=$2 dependencies=$3 body=$4
   root="$WORK/${name}-${version}"
   mkdir -p "$root/src"
-  cat > "$root/hey-package.json" <<JSON
-{"manifest_version":1,"name":"$name","version":"$version","modules":{"main":"src/main.hey"},"files":["src/main.hey"],"dependencies":$dependencies}
+  cat > "$root/jyt-package.json" <<JSON
+{"manifest_version":1,"name":"$name","version":"$version","modules":{"main":"src/main.jyt"},"files":["src/main.jyt"],"dependencies":$dependencies}
 JSON
-  printf '%s\n' "$body" > "$root/src/main.hey"
-  ./bin/hey package pack "$root" --out "$WORK/releases" >/dev/null
+  printf '%s\n' "$body" > "$root/src/main.jyt"
+  ./bin/jayotee package pack "$root" --out "$WORK/releases" >/dev/null
 }
 entry() {
   release=$1
@@ -75,10 +75,10 @@ guard1=$(entry "$WORK/releases/guard_pkg-1.0.0.release.json")
 cat > "$WORK/registry/index.json" <<JSON
 {"registry_version":1,"packages":{"common_pkg":{"1.0.0":$common1,"2.0.0":$common2},"chooser_pkg":{"1.0.0":$chooser1,"2.0.0":$chooser2},"guard_pkg":{"1.0.0":$guard1}}}
 JSON
-cat > "$WORK/project/hey-package.json" <<'JSON'
-{"manifest_version":1,"name":"backtracking_consumer","version":"0.1.0","modules":{"main":"app.hey"},"files":["app.hey"],"registry":"../registry/index.json","dependencies":{"chooser_pkg":">=1.0.0 <3.0.0","guard_pkg":"=1.0.0"}}
+cat > "$WORK/project/jyt-package.json" <<'JSON'
+{"manifest_version":1,"name":"backtracking_consumer","version":"0.1.0","modules":{"main":"app.jyt"},"files":["app.jyt"],"registry":"../registry/index.json","dependencies":{"chooser_pkg":">=1.0.0 <3.0.0","guard_pkg":"=1.0.0"}}
 JSON
-cat > "$WORK/project/app.hey" <<'HEY'
+cat > "$WORK/project/app.jyt" <<'HEY'
 import 'pkg:chooser_pkg@1.0.0/main'
 import 'pkg:guard_pkg@1.0.0/main'
 program
@@ -86,14 +86,14 @@ program
 end
 HEY
 
-output=$(./bin/hey package ensure --project "$WORK/project" --update-lock)
+output=$(./bin/jayotee package ensure --project "$WORK/project" --update-lock)
 printf '%s\n' "$output" | grep -F 'ensured chooser_pkg@1.0.0' >/dev/null
 ! printf '%s\n' "$output" | grep -F 'ensured chooser_pkg@2.0.0' >/dev/null
-grep -F '"chooser_pkg":{"archive"' "$WORK/project/hey.lock.json" >/dev/null
-grep -F '"version":"1.0.0"' "$WORK/project/hey.lock.json" >/dev/null
-! grep -F '"version":"2.0.0"' "$WORK/project/hey.lock.json" >/dev/null
-test ! -e "$WORK/project/.hey/packages/common_pkg/2.0.0"
-test "$(HEY_PACKAGE_PATH="$WORK/project/.hey/packages" HEY_LOCKFILE="$WORK/project/hey.lock.json" ./bin/hey "$WORK/project/app.hey")" = 12
-./bin/hey package verify --project "$WORK/project" >/dev/null
+grep -F '"chooser_pkg":{"archive"' "$WORK/project/jyt.lock.json" >/dev/null
+grep -F '"version":"1.0.0"' "$WORK/project/jyt.lock.json" >/dev/null
+! grep -F '"version":"2.0.0"' "$WORK/project/jyt.lock.json" >/dev/null
+test ! -e "$WORK/project/.jyt/packages/common_pkg/2.0.0"
+test "$(JYT_PACKAGE_PATH="$WORK/project/.jyt/packages" JYT_LOCKFILE="$WORK/project/jyt.lock.json" ./bin/jayotee "$WORK/project/app.jyt")" = 12
+./bin/jayotee package verify --project "$WORK/project" >/dev/null
 
 printf '%s\n' 'package graph backtracking regression ok highest_first=true parent_fallback=true abandoned_tree_removed=true graph_verified=true packages=3 edges=2'

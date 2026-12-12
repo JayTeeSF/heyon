@@ -1,0 +1,76 @@
+spec 'I5 stage (a): every allocation, copy and free of a JSON object or array maintains refs'
+  expect stdout "PASS: the refcount field is maintained at all six chokepoints, and the surface that could bypass them is closed\n"
+end
+
+# The `refs` field is read by nothing yet, so behaviour cannot falsify it: this pins the six chokepoints structurally and pins that the containment surface (opaque headers, one allocation site per kind) stays closed -- a stray `sizeof(JytJsonObject)` would be a header born without a count.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  let internal = Files.read_text('runtime/jyt_runtime_internal.h')
+  let header = Files.read_text('runtime/jyt_runtime.h')
+
+  # ---- the field must stay the FIRST member, so it shares the cacheline the hot fields already touch ----
+  if !Text.contains?(internal, "struct JytJsonObject {\n  uint32_t refs;")
+    fail 'JytJsonObject no longer leads with the I5 refs field'
+  end
+  if !Text.contains?(runtime, "struct JytJsonArray {\n  size_t refs;")
+    fail 'JytJsonArray no longer leads with the I5 refs field'
+  end
+
+  # ---- Local containers stay plain-RC; L-ACT-36 sticky bit 29 (JYT_RC_SHARED_ATOMIC_BIT32) upgrades frozen containers to atomic RC with pre-sealed shape_id/index ----
+  if Text.contains?(internal, "struct JytJsonObject {\n  atomic")
+    fail 'the JSON object refcount became unconditionally atomic; local containers must keep plain uint32_t refs with sticky bit 29 freeze-on-share.'
+  end
+  if !Text.contains?(internal, 'JYT_RC_SHARED_ATOMIC_BIT32') or !Text.contains?(internal, 'pre-sealed')
+    fail 'the L-ACT-36 freeze-on-share atomic-RC / pre-sealed shape_id contract is no longer recorded beside the field'
+  end
+
+  # ---- the six chokepoints; birth is one allocation site per kind, inside `_new` ----
+  if !Text.contains?(runtime, 'object->refs = 1;')
+    fail 'chokepoint 1/6 gone: jyt_json_object_new no longer mints a count'
+  end
+  if !Text.contains?(runtime, 'array->refs = 1;')
+    fail 'chokepoint 4/6 gone: jyt_json_array_new no longer mints a count'
+  end
+  # Copy: the copy comes from `_new` (refs=1) and the SOURCE is asserted live.
+  if !Text.contains?(runtime, 'JYT_RC_ASSERT_LIVE("json_object", "jyt_json_object_clone (source)"')
+    fail 'chokepoint 2/6 gone: jyt_json_object_clone no longer checks its source'
+  end
+  if !Text.contains?(runtime, 'JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_clone (source)"')
+    fail 'chokepoint 5/6 gone: jyt_json_array_clone no longer checks its source'
+  end
+  # Death: live header asserted on release before decrementing refs.
+  if !Text.contains?(runtime, 'JYT_RC_ASSERT_LIVE("json_object", "jyt_json_object_release"')
+    fail 'chokepoint 3/6 gone: jyt_json_object_release no longer asserts live ownership'
+  end
+  if !Text.contains?(runtime, 'JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_release"')
+    fail 'chokepoint 6/6 gone: jyt_json_array_release no longer asserts live ownership'
+  end
+
+  # ---- containment: opaque in the header, so no other translation unit can construct one ----
+  if !Text.contains?(header, 'typedef struct JytJsonObject JytJsonObject;')
+    fail 'JytJsonObject is no longer an opaque forward declaration in the public header'
+  end
+  if !Text.contains?(header, 'typedef struct JytJsonArray JytJsonArray;')
+    fail 'JytJsonArray is no longer an opaque forward declaration in the public header'
+  end
+  # The legacy C interpreter is retired; no translation unit outside hey_runtime.c can reach into JSON headers.
+  if Files.exists?('runtime/hey_repl.c')
+    fail 'legacy C interpreter runtime/hey_repl.c returned'
+  end
+
+  # ---- run_release_verify.sh globs test/regression_*.sh, so the gate's NAME is its registration ----
+  let gate = Files.read_text('test/regression_rc_field_assert.sh')
+  if !Text.contains?(gate, 'JYT_RC_ASSERT')
+    fail 'the refcount gate no longer exercises JYT_RC_ASSERT'
+  end
+  let verifier = Files.read_text('Makefile')
+  if !Text.contains?(verifier, 'test/regression_rc_field_assert.sh')
+    fail 'Makefile no longer wires test/regression_rc_field_assert.sh into behavioral runtime gates'
+  end
+
+  says 'PASS: the refcount field is maintained at all six chokepoints, and the surface that could bypass them is closed'
+end

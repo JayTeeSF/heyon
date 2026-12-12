@@ -14,7 +14,7 @@ or early-return branches in archived Hey bodies. Arbitrary value receiver method
 are not Text exposures: there are no Text provider receiver protocol rows.
 
 The full gate runs the interpreter, then builds
-through `bin/hey build` (the product compiler, which has no fallback; formerly `bin/heyc build`).
+through `bin/jayotee build` (the product compiler, which has no fallback; formerly `bin/heyc build`).
 Valid programs must
 build and match their literal assertions and stdout.
 Invalid programs must produce their specific semantic diagnostic with exit 70 and
@@ -48,11 +48,11 @@ requires the original import/decode cases in the next combined correctness
 release. Their unchanged literal oracles and constructor guards also remain
 in separate regression fixtures, which are independently required.
 
-- `upper-adopted-bare`: `test/fixtures/resolution/exposing_text_upper_interpreter.hey`.
+- `upper-adopted-bare`: `test/fixtures/resolution/exposing_text_upper_interpreter.jyt`.
 
-- `slice-embedded-nul`: `test/fixtures/compiler/bytes_decode_nul_slice.hey`.
+- `slice-embedded-nul`: `test/fixtures/compiler/bytes_decode_nul_slice.jyt`.
 
-- `words-embedded-nul`: `test/fixtures/compiler/bytes_decode_nul_words.hey`.
+- `words-embedded-nul`: `test/fixtures/compiler/bytes_decode_nul_words.jyt`.
 
 The import repair must project the existing scoped resolver authority into the
 evaluator. NUL decode needs length-preserving MIR physical storage and forwarding.

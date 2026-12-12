@@ -25,7 +25,7 @@ Public distribution commands are compiled from `.jyt` source. `jayotee` itself s
 
 # v0.99.210a dependency note
 
-The backend timing body moved from shell plus `awk`/`sed` parsing into `tools/hey_compiler_matrix.hey`; `hey-dual-timing` and `hey-backend-timing` are now thin compatibility launchers. The matrix still invokes explicit compiler/linker boundaries. The LLVM closure remains shell-orchestrated and is still a future Jayotee-rehome target.
+The backend timing body moved from shell plus `awk`/`sed` parsing into `tools/hey_compiler_matrix.jyt`; `hey-dual-timing` and `hey-backend-timing` are now thin compatibility launchers. The matrix still invokes explicit compiler/linker boundaries. The LLVM closure remains shell-orchestrated and is still a future Jayotee-rehome target.
 
 The v0.99.213a semantic audit covers **175 maintained files and 1,318 executable-position dependencies**. HIR/MIR production, validation, lowering, golden maintenance, and sidecar cache policy are implemented in Jayotee. Implementation scope remains deliberately narrow: one migration-required `curl`, plus Darwin-only `codesign` and `xattr` trust boundaries. Command and verification scopes still contain shell/text utilities and remain migration work; no Python, Ruby, Perl, Node, host ZIP, or host tar implementation body was added.
 
@@ -75,7 +75,7 @@ Jayotee is intended to build and operate its maintained tools in Jayotee. A comm
 Completed:
 
 - `jayotee package` no longer has a Python implementation. Its command body is Jayotee and release distributions carry an LLVM-built target executable.
-- `hey-zip-source` no longer invokes host `zip`; it delegates archive enumeration and deterministic packing to `tools/hey_source_archive.hey` plus `stdlib:Archive`.
+- `hey-zip-source` no longer invokes host `zip`; it delegates archive enumeration and deterministic packing to `tools/jyt_source_archive.jyt` plus `stdlib:Archive`.
 - The dependency audit scans executable positions, preserves shell quoting, and ignores comments, prose, and heredoc bodies. It no longer turns `--nodes` option assignments into a false `node` dependency.
 
 Still migration work:
@@ -100,8 +100,8 @@ These may remain only when surfaced in help/distribution metadata and covered by
 ## Audit commands
 
 ```sh
-./bin/heyc tools/hey_script_audit.hey
-./bin/heyc tools/hey_script_audit.hey --details
+./bin/heyc tools/jyt_script_audit.jyt
+./bin/heyc tools/jyt_script_audit.jyt --details
 ```
 
 Counts are an inventory, not a score. Each location must be classified as a thin launcher, migration-required behavior, or an explicit boundary.

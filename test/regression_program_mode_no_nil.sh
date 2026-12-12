@@ -4,7 +4,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 
-cat > "$work/program.hey" <<'HEY'
+cat > "$work/program.jyt" <<'HEY'
 fn side_effect()
   says 'visible-output'
   return nil
@@ -15,7 +15,7 @@ program
 end
 HEY
 
-"$ROOT/bin/hey" "$work/program.hey" > "$work/out" 2> "$work/err"
+"$ROOT/bin/jayotee" "$work/program.jyt" > "$work/out" 2> "$work/err"
 printf 'visible-output\n' > "$work/expected"
 cmp "$work/expected" "$work/out"
 test ! -s "$work/err"

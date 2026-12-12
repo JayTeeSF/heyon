@@ -28,20 +28,20 @@ cp -a "$(dirname "$resource_dir")/." "$TOOLCHAIN/lib/clang/"
 chmod +x "$TOOLCHAIN/bin/clang" "$TOOLCHAIN/bin/ld.lld"
 
 # The ordinary source build omits the optional package command, so build it here rather than depend on residue from a previous distribution build.
-[ -x build/hey-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
+[ -x build/jyt-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
 
-./bin/hey tools/jyt_dist_stage.jyt \
+./bin/jayotee tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$SDK" \
-  --bootstrap build/hey-toolchain \
-  --hey build/hey \
-  --hey-full build/hey-full \
-  --repl build/hey-repl \
-  --selfc build/hey-selfc \
-  --pipeline build/hey-selfc-pipeline-product \
-  --resolver build/hey-resolve \
-  --package build/hey-package-llvm \
-  --runtime-object build/hey_runtime.o \
+  --bootstrap build/jyt-toolchain \
+  --hey build/jayotee \
+  --jyt-full build/jyt-full \
+  --repl build/jyt-repl \
+  --selfc build/jyt-selfc \
+  --pipeline build/jyt-selfc-pipeline-product \
+  --resolver build/jyt-resolve \
+  --package build/jyt-package-llvm \
+  --runtime-object build/jyt_runtime.o \
   --toolchain-root "$TOOLCHAIN" \
   --target linux-x64 >"$OUT/stage.out"
 
@@ -51,9 +51,9 @@ grep -F 'compiler_toolchain_contained=true' "$SDK/lib/hey/toolchain/STATUS.md" >
 (
   cd /tmp
   PATH=/nonexistent \
-  HEY_ROOT="$ROOT/$SDK" \
-  HEY_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
-    "$ROOT/$SDK/libexec/hey/hey-toolchain" toolchain >"$ROOT/$OUT/toolchain.out"
+  JYT_ROOT="$ROOT/$SDK" \
+  JYT_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
+    "$ROOT/$SDK/libexec/jyt/jyt-toolchain" toolchain >"$ROOT/$OUT/toolchain.out"
 )
 grep -x 'llvm_toolchain_source=sdk-bundled' "$OUT/toolchain.out" >/dev/null
 grep -x 'llvm_linker=sdk-bundled-lld' "$OUT/toolchain.out" >/dev/null
@@ -63,29 +63,29 @@ grep -x 'compiler_toolchain_contained=ready' "$OUT/toolchain.out" >/dev/null
 (
   cd /tmp
   PATH=/nonexistent \
-  HEY_ROOT="$ROOT/$SDK" \
-  HEY_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
-    "$ROOT/$SDK/bin/hey-selfc" \
-      "$ROOT/examples/hello.hey" \
+  JYT_ROOT="$ROOT/$SDK" \
+  JYT_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
+    "$ROOT/$SDK/bin/jayotee-selfc" \
+      "$ROOT/examples/hello.jyt" \
       -o "$ROOT/$OUT/hello" >/dev/null
 )
 "$OUT/hello" >"$OUT/hello.out"
 grep -x 'Hello, world' "$OUT/hello.out" >/dev/null
 
-# A packaged SDK without an SDK-matching HEY_ROOT must not reuse an inherited source-checkout compiler pipeline.
+# A packaged SDK without an SDK-matching JYT_ROOT must not reuse an inherited source-checkout compiler pipeline.
 mkdir -p "$OUT/sdk-home"
 (
   cd /tmp
-  env -u HEY_ROOT -u HEY_SDK_COMPILER_BUILD_DIR \
+  env -u JYT_ROOT -u HEY_SDK_COMPILER_BUILD_DIR \
     PATH=/usr/bin:/bin \
     HOME="$ROOT/$OUT/sdk-home" \
-    HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-    "$ROOT/$SDK/bin/hey-selfc" \
-      --receipt "$ROOT/examples/hello.hey" \
+    JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+    "$ROOT/$SDK/bin/jayotee-selfc" \
+      --receipt "$ROOT/examples/hello.jyt" \
       -o "$ROOT/$OUT/hello-isolated"
 ) >"$OUT/sdk-cache-isolation.out"
-grep -F "selfhost_pipeline=$ROOT/$SDK/libexec/hey/hey-selfc-pipeline" "$OUT/sdk-cache-isolation.out" >/dev/null
-if grep -F "selfhost_pipeline=$ROOT/build/hey-selfc-pipeline" "$OUT/sdk-cache-isolation.out" >/dev/null; then
+grep -F "selfhost_pipeline=$ROOT/$SDK/libexec/jyt/jyt-selfc-pipeline" "$OUT/sdk-cache-isolation.out" >/dev/null
+if grep -F "selfhost_pipeline=$ROOT/build/jyt-selfc-pipeline" "$OUT/sdk-cache-isolation.out" >/dev/null; then
   echo 'packaged SDK reused a foreign source-checkout compiler cache' >&2
   exit 1
 fi

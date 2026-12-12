@@ -208,12 +208,6 @@ private fn hp_version_gt?(left, right)
 end
 
 private fn hp_manifest_name(pkg_root)
-  if Files.file?(Files.join(pkg_root, 'jyt-package.json'))
-    return 'jyt-package.json'
-  end
-  if Files.file?(Files.join(pkg_root, 'hey-package.json'))
-    return 'hey-package.json'
-  end
   return 'jyt-package.json'
 end
 
@@ -222,18 +216,7 @@ private fn hp_manifest_path(pkg_root)
 end
 
 private fn hp_lock_path(dir)
-  let jyt_lock = Files.join(dir, 'jyt.lock.json')
-  if Files.file?(jyt_lock)
-    return jyt_lock
-  end
-  let hey_lock = Files.join(dir, 'hey.lock.json')
-  if Files.file?(hey_lock)
-    return hey_lock
-  end
-  if Files.file?(Files.join(dir, 'hey-package.json')) and !Files.file?(Files.join(dir, 'jyt-package.json'))
-    return hey_lock
-  end
-  return jyt_lock
+  return Files.join(dir, 'jyt.lock.json')
 end
 
 private fn hp_package_dir_path(dir)
@@ -241,16 +224,9 @@ private fn hp_package_dir_path(dir)
   if Files.directory?(jyt_dir)
     return jyt_dir
   end
-  let hey_dir = Files.join(dir, '.hey/packages')
-  if Files.directory?(hey_dir)
-    return hey_dir
-  end
   let env_pkg = hp_env_first(['JAYOTEE_PACKAGE_PATH', 'JYT_PACKAGE_PATH', 'JYT_PACKAGE_PATH'])
   if len(env_pkg) > 0
     return env_pkg
-  end
-  if Files.file?(Files.join(dir, 'hey-package.json')) and !Files.file?(Files.join(dir, 'jyt-package.json'))
-    return hey_dir
   end
   return jyt_dir
 end
@@ -259,9 +235,6 @@ private fn hp_version_files_name(pkg_root)
   if Files.file?(Files.join(pkg_root, 'jyt-version-files'))
     return 'jyt-version-files'
   end
-  if Files.file?(Files.join(pkg_root, 'hey-version-files'))
-    return 'hey-version-files'
-  end
   return ''
 end
 
@@ -269,10 +242,6 @@ private fn hp_native_manifest_path(pkg_root)
   let jyt_loc = Files.join(pkg_root, 'jyt.native.json')
   if Files.file?(jyt_loc)
     return jyt_loc
-  end
-  let hey_loc = Files.join(pkg_root, 'hey.native.json')
-  if Files.file?(hey_loc)
-    return hey_loc
   end
   return ''
 end
@@ -463,15 +432,11 @@ private fn hp_require_docs(pkg_root)
   end
   let ex_dir = Files.join(pkg_root, 'docs/examples')
   if !Files.directory?(ex_dir)
-    hp_fail('at least one docs/examples/*.jyt or docs/examples/*.hey file is required')
+    hp_fail('at least one docs/examples/*.jyt file is required')
   end
-  let exs = Files.files(ex_dir, '.jyt')
-  for f in Files.files(ex_dir, '.hey')
-    set exs = push(exs, f)
-  end
-  set exs = sort(exs)
+  let exs = sort(Files.files(ex_dir, '.jyt'))
   if len(exs) == 0
-    hp_fail('at least one docs/examples/*.jyt or docs/examples/*.hey file is required')
+    hp_fail('at least one docs/examples/*.jyt file is required')
   end
   return exs[0]
 end
@@ -480,7 +445,7 @@ private fn hp_check_archive_entries(pkg_root)
   let man = hp_json(hp_manifest_path(pkg_root))
   let seen = {}
   for entry in man.files
-    if entry == 'jyt-package.json' or entry == 'hey-package.json'
+    if entry == 'jyt-package.json'
       hp_fail("archive entry check: files[] lists '" + entry + "'; it is added implicitly")
     end
     if has(seen, entry)
@@ -574,7 +539,7 @@ private fn hp_load_version_files(pkg_root)
       if Text.starts_with?(rel, '/') or rel == '..' or Text.starts_with?(rel, '../') or Text.contains?(rel, '/../')
         hp_fail(decl_name + ':' + to_s(lno) + ': path must stay inside the package root: ' + rel)
       end
-      if rel == 'VERSION' or rel == './VERSION' or rel == 'jyt-package.json' or rel == './jyt-package.json' or rel == 'hey-package.json' or rel == './hey-package.json'
+      if rel == 'VERSION' or rel == './VERSION' or rel == 'jyt-package.json' or rel == './jyt-package.json'
         hp_fail(decl_name + ':' + to_s(lno) + ': ' + rel + ' is moved by bump itself; remove the line')
       end
       if !Files.file?(Files.join(pkg_root, rel))
@@ -642,8 +607,8 @@ private fn hp_run_test_controls(hey_bin, hey_root, cwd_dir)
     hp_fail('cannot create temp dir for test controls')
   end
   let dir = tmp.value
-  let red_loc = Files.join(dir, 'red_control_spec.hey')
-  let grn_loc = Files.join(dir, 'green_control_spec.hey')
+  let red_loc = Files.join(dir, 'red_control_spec.jyt')
+  let grn_loc = Files.join(dir, 'green_control_spec.jyt')
   let _ct0 = Files.write_text(red_loc, "spec 'hey package test red control'\n  expect stdout \"red control expects a line the program never prints\\n\"\nend\n\nprogram\n  says 'red control ran'\nend\n")
   let _ct1 = Files.write_text(grn_loc, "spec 'hey package test green control'\n  expect stdout \"green control ran\\n\"\nend\n\nprogram\n  says 'green control ran'\nend\n")
   let red_res = hp_run_spec_one(hey_bin, hey_root, cwd_dir, red_loc)
@@ -672,18 +637,14 @@ private fn hp_discover_specs(pkg_root)
   if !Files.directory?(sdir)
     return []
   end
-  let found = Files.files_slow(sdir, '_spec.jyt')
-  for f in Files.files_slow(sdir, '_spec.hey')
-    set found = push(found, f)
-  end
-  return sort(found)
+  return sort(Files.files_slow(sdir, '_spec.jyt'))
 end
 
 private fn hp_resolve_spec_paths(pkg_root, spec_list)
   if len(spec_list) == 0
     let found = hp_discover_specs(pkg_root)
     if len(found) == 0
-      hp_fail('test: no spec files given and no specs/**/*_spec.jyt or specs/**/*_spec.hey under ' + pkg_root)
+      hp_fail('test: no spec files given and no specs/**/*_spec.jyt under ' + pkg_root)
     end
     return found
   end
@@ -1035,11 +996,9 @@ private fn hp_measure_program_callables(entry_path)
           let p = JytFinalSyntaxNodes.path_literal(node)
           if type(p) == 'string' and len(p) > 0 and !Text.contains?(p, ':')
             let rel_cand = hp_abs(base_dir, p)
-            if !Text.ends_with?(rel_cand, '.jyt') and !Text.ends_with?(rel_cand, '.hey')
+            if !Text.ends_with?(rel_cand, '.jyt')
               if Files.file?(rel_cand + '.jyt')
                 set rel_cand = rel_cand + '.jyt'
-              elsif Files.file?(rel_cand + '.hey')
-                set rel_cand = rel_cand + '.hey'
               end
             end
             if Files.file?(rel_cand) and !has(visited, rel_cand)
@@ -1374,7 +1333,7 @@ private fn hp_apply_bump_writes(pkg_root, pkg_name, old_ver, new_ver, norm, vfs)
     end
     hp_preserve_write(vloc, Text.join(out_lines, "\n") + "\n")
   end
-  for lock_name in ['jyt.lock.json', 'hey.lock.json']
+  for lock_name in ['jyt.lock.json']
     let lock_loc = Files.join(pkg_root, lock_name)
     if Files.file?(lock_loc)
       let from_span = '"project":{"name":"' + pkg_name + '","version":"' + old_ver + '"}'

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # THE TWO REQUIRED VERSION SURFACES MUST AGREE, AND THE AGREEMENT MUST BE CHECKED WITHOUT A BUILD.
 #
-# CONTRACT: `specs/language/980_boxed_version_surface.hey` pins, as literal text, the exact five
+# CONTRACT: `specs/language/980_boxed_version_surface.jyt` pins, as literal text, the exact five
 # lines `stdlib/Version.jyt` makes the compiler print -- current, current_tag, next, next_tag,
 # c_define. Those two files are the REQUIRED version surfaces, and
 # a bump that lands one without the other stamps two compilers with the same version.
@@ -12,13 +12,13 @@
 # stdlib/Version.jyt, because the bump tool was being worked around by hand rather than run.
 #
 # WHY THE EXISTING VERSION CHECKS CANNOT CATCH IT. `make version-smoke` compares everything against
-# $(VERSION), and $(VERSION) is itself `./bin/subcmds/hey-version current` -- read out of
+# $(VERSION), and $(VERSION) is itself `./bin/subcmds/jayotee-version current` -- read out of
 # stdlib/Version.jyt. `hey_version_check` compares the Hey tool's answer to a shell parse of that
 # same file. Both are self-referential: they prove the compiler agrees with the file it was built
 # from, which is true no matter how far spec 980 has drifted.
 #
 # This gate therefore reads the FILE, never the built compiler -- the compiler is downstream of the
-# thing under test -- and it reuses bin/lib/hey-version-lib's parser rather than adding a second
+# thing under test -- and it reuses bin/lib/jyt-version-lib's parser rather than adding a second
 # one, because a shell twin of the version parser is the drift this repo has already paid for once.
 #
 # The commit-distance receipt below is deliberately NON-FAILING. No gate can know when a "set of
@@ -30,16 +30,16 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 VERSION_FILE="stdlib/Version.jyt"
-SPEC_FILE="specs/language/980_boxed_version_surface.hey"
+SPEC_FILE="specs/language/980_boxed_version_surface.jyt"
 
-for f in "$VERSION_FILE" "$SPEC_FILE" bin/lib/hey-version-lib; do
+for f in "$VERSION_FILE" "$SPEC_FILE" bin/lib/jyt-version-lib; do
   if [ ! -f "$f" ]; then
     printf 'gate_version_surface_agreement: FAIL - %s is missing\n' "$f" >&2
     exit 1
   fi
 done
 
-. "$ROOT/bin/lib/hey-version-lib"
+. "$ROOT/bin/lib/jyt-version-lib"
 
 current="$(hey_version_current_fallback "$ROOT")" || {
   printf 'gate_version_surface_agreement: FAIL - could not parse a version out of %s\n' "$VERSION_FILE" >&2
@@ -58,7 +58,7 @@ if ! grep -Fq -- "$expected" "$SPEC_FILE"; then
     printf '  %s pins:\n' "$SPEC_FILE"
     grep -n 'expect stdout' "$SPEC_FILE" | sed 's/^/    /'
     printf '\n  expected that pin to be:\n    %s\n\n' "$expected"
-    printf '  Update both stdlib/Version.jyt and specs/language/980_boxed_version_surface.hey together.\n'
+    printf '  Update both stdlib/Version.jyt and specs/language/980_boxed_version_surface.jyt together.\n'
   } >&2
   exit 1
 fi

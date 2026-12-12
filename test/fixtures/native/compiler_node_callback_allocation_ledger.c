@@ -123,7 +123,7 @@ INTERPOSE(observed_realloc, realloc);
 INTERPOSE(observed_free, free);
 
 #else
-#include "hey_runtime.h"
+#include "jyt_runtime.h"
 #include "hey_compiler_nodes.h"
 
 extern void hey_callback_ledger_begin(void);
@@ -133,45 +133,45 @@ extern int hey_callback_test_storage_contract(void);
 extern size_t hey_callback_test_pool_drain(void);
 extern size_t hey_callback_test_pool_count(void);
 extern void hey_callback_test_counts(unsigned long long *, unsigned long long *);
-static HeyValue last_borrow;
+static JytValue last_borrow;
 static long callbacks;
 static const char callback_name[] = "ledger_is_fn";
 
-static HeyValue *is_fn(HeyValue **argv, long argc) {
+static JytValue *is_fn(JytValue **argv, long argc) {
   if (argc != 1 || !argv || !argv[0]) exit(2);
   last_borrow = *argv[0];
-  HeyValue kind = hey_compiler_node_borrow_peek(last_borrow);
+  JytValue kind = hey_compiler_node_borrow_peek(last_borrow);
   ++callbacks;
-  return hey_llvm_bool_value(kind.kind == HEY_STRING && !strcmp(kind.as.string_value, "fn"));
+  return jyt_llvm_bool_value(kind.kind == JYT_STRING && !strcmp(kind.as.string_value, "fn"));
 }
 
-static void one_scope(HeyValue *node) {
-  HeyValue *caller = hey_llvm_callable_direct_value(callback_name, 1, is_fn);
-  HeyValue *consumer = hey_llvm_value_clone_ptr(caller);
-  HeyValue *borrow = hey_llvm_compiler_node_read_index_borrowed_value(node, 0);
+static void one_scope(JytValue *node) {
+  JytValue *caller = hey_llvm_callable_direct_value(callback_name, 1, is_fn);
+  JytValue *consumer = jyt_llvm_value_clone_ptr(caller);
+  JytValue *borrow = hey_llvm_compiler_node_read_index_borrowed_value(node, 0);
   if (!borrow || borrow->box_refs != 0 || !hey_value_is_compiler_node_borrow(*borrow)) exit(2);
-  HeyValue *result = hey_llvm_compiler_node_with_borrow_callable_value(borrow, consumer, hey_llvm_callable_invoke_1);
-  if (!result || result->kind != HEY_BOOL || !result->as.bool_value) exit(2);
-  hey_llvm_release_value_ptr(result);
-  if (hey_compiler_node_borrow_peek(last_borrow).kind != HEY_NIL ||
-      caller->kind != HEY_CALLABLE || strcmp(hey_callable_name(*caller), callback_name)) exit(2);
-  hey_llvm_release_value_ptr(caller);
+  JytValue *result = hey_llvm_compiler_node_with_borrow_callable_value(borrow, consumer, hey_llvm_callable_invoke_1);
+  if (!result || result->kind != JYT_BOOL || !result->as.bool_value) exit(2);
+  jyt_llvm_release_value_ptr(result);
+  if (hey_compiler_node_borrow_peek(last_borrow).kind != JYT_NIL ||
+      caller->kind != JYT_CALLABLE || strcmp(jyt_callable_name(*caller), callback_name)) exit(2);
+  jyt_llvm_release_value_ptr(caller);
 }
 
-static int counted_bridge_contract(HeyValue *node) {
+static int counted_bridge_contract(JytValue *node) {
   const char bytes[3] = {'a', 0, 'b'};
-  HeyValue *field = hey_llvm_string_value(HEY_SDS_ARG("text"));
-  HeyValue *payload = hey_llvm_string_range_value(bytes, sizeof bytes);
-  HeyValue *rewritten = hey_llvm_compiler_node_with_field_value(node, field, payload);
-  HeyValue *read = hey_llvm_compiler_node_read_index_value(rewritten, hey_compiler_node_logical_field_id_cstr("text"));
-  int okay = rewritten && rewritten->box_refs == 0 && read && read->box_refs == 0 && read->kind == HEY_STRING && read->as.str.length == sizeof bytes && !memcmp(read->as.string_value, bytes, sizeof bytes) && payload->as.str.length == sizeof bytes && !memcmp(payload->as.string_value, bytes, sizeof bytes);
-  hey_llvm_release_value_ptr(read);
-  hey_llvm_release_value_ptr(rewritten);
-  hey_llvm_release_value_ptr(field);
-  hey_llvm_release_value_ptr(payload);
-  HeyValue *original = hey_llvm_compiler_node_read_index_value(node, hey_compiler_node_logical_field_id_cstr("text"));
-  okay = okay && original && original->box_refs == 0 && original->kind == HEY_STRING && !strcmp(original->as.string_value, "fn probe()");
-  hey_llvm_release_value_ptr(original);
+  JytValue *field = hey_llvm_string_value(HEY_SDS_ARG("text"));
+  JytValue *payload = jyt_llvm_string_range_value(bytes, sizeof bytes);
+  JytValue *rewritten = hey_llvm_compiler_node_with_field_value(node, field, payload);
+  JytValue *read = hey_llvm_compiler_node_read_index_value(rewritten, hey_compiler_node_logical_field_id_cstr("text"));
+  int okay = rewritten && rewritten->box_refs == 0 && read && read->box_refs == 0 && read->kind == JYT_STRING && read->as.str.length == sizeof bytes && !memcmp(read->as.string_value, bytes, sizeof bytes) && payload->as.str.length == sizeof bytes && !memcmp(payload->as.string_value, bytes, sizeof bytes);
+  jyt_llvm_release_value_ptr(read);
+  jyt_llvm_release_value_ptr(rewritten);
+  jyt_llvm_release_value_ptr(field);
+  jyt_llvm_release_value_ptr(payload);
+  JytValue *original = hey_llvm_compiler_node_read_index_value(node, hey_compiler_node_logical_field_id_cstr("text"));
+  okay = okay && original && original->box_refs == 0 && original->kind == JYT_STRING && !strcmp(original->as.string_value, "fn probe()");
+  jyt_llvm_release_value_ptr(original);
   return okay;
 }
 
@@ -201,13 +201,13 @@ int main(int argc, char **argv) {
   if (*end || iterations < 1 || iterations > 4096) return 2;
   int control = observer_control();
   if (control) return control;
-  hey_runtime_init();
+  jyt_runtime_init();
   if (!hey_callback_test_storage_contract()) return 4;
-  HeyValue *legacy = hey_llvm_json_parse_cstr(
-    HEY_SDS_ARG("{\"kind\":\"fn\",\"source\":\"ledger.hey\",\"line\":1,\"text\":\"fn probe()\","
+  JytValue *legacy = hey_llvm_json_parse_cstr(
+    HEY_SDS_ARG("{\"kind\":\"fn\",\"source\":\"ledger.jyt\",\"line\":1,\"text\":\"fn probe()\","
     "\"name\":\"probe\",\"params\":[],\"param_types\":[],\"return_type\":\"\",\"private\":false,\"body\":[]}"));
-  HeyValue *node = hey_llvm_compiler_node_from_legacy_value(legacy);
-  hey_llvm_release_value_ptr(legacy);
+  JytValue *node = hey_llvm_compiler_node_from_legacy_value(legacy);
+  jyt_llvm_release_value_ptr(legacy);
   if (!counted_bridge_contract(node)) return 4;
   for (long i = 0; i < 32; ++i) one_scope(node);
   size_t warm_cells = hey_callback_test_pool_drain();
@@ -221,11 +221,11 @@ int main(int argc, char **argv) {
   LedgerStats measured = hey_callback_ledger_end();
   if (!warm_cells || !parked_cells || parked_cells != drained_cells) return 4;
   size_t boxes, names, other;
-  hey_callback_ledger_survivors(sizeof(HeyValue), sizeof callback_name, &boxes, &names, &other);
-  HeyValue *kind = hey_llvm_compiler_node_read_index_value(node, 0);
-  int semantic_ok = kind && kind->kind == HEY_STRING && !strcmp(kind->as.string_value, "fn");
-  hey_llvm_release_value_ptr(kind); hey_llvm_release_value_ptr(node);
-  hey_runtime_shutdown();
+  hey_callback_ledger_survivors(sizeof(JytValue), sizeof callback_name, &boxes, &names, &other);
+  JytValue *kind = hey_llvm_compiler_node_read_index_value(node, 0);
+  int semantic_ok = kind && kind->kind == JYT_STRING && !strcmp(kind->as.string_value, "fn");
+  jyt_llvm_release_value_ptr(kind); jyt_llvm_release_value_ptr(node);
+  jyt_runtime_shutdown();
   printf("callback_allocation_ledger iterations=%ld callbacks=%ld allocations=%zu frees=%zu live=%zu live_bytes=%zu live_boxes=%zu live_names=%zu live_other=%zu error=%u caller=node,callable-preserved view=stale observer_control=PASS\n",
     iterations, callbacks, measured.allocations, measured.frees, measured.live, measured.live_bytes,
     boxes, names, other, measured.error);

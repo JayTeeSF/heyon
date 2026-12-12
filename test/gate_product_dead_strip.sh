@@ -11,7 +11,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 WORK="${DEAD_STRIP_WORK:-$ROOT/build/gate-product-dead-strip}"
 rm -rf "$WORK"; mkdir -p "$WORK"
 fail() { echo "gate_product_dead_strip: RED: $*" >&2; exit 1; }
-cat >"$WORK/DeadStripProbe.hey" <<'HEY'
+cat >"$WORK/DeadStripProbe.jyt" <<'HEY'
 import 'stdlib:Tls'
 
 module DeadStripProbe
@@ -24,15 +24,15 @@ module DeadStripProbe
   end
 end
 HEY
-cat >"$WORK/one.hey" <<'HEY'
-import './DeadStripProbe.hey'
+cat >"$WORK/one.jyt" <<'HEY'
+import './DeadStripProbe.jyt'
 
 program
   says DeadStripProbe.deadstrip_kept_probe()
 end
 HEY
-cat >"$WORK/both.hey" <<'HEY'
-import './DeadStripProbe.hey'
+cat >"$WORK/both.jyt" <<'HEY'
+import './DeadStripProbe.jyt'
 
 program
   says DeadStripProbe.deadstrip_kept_probe()
@@ -41,13 +41,13 @@ end
 HEY
 defines() { nm "$1" | awk -v want="$2" '($2 == "T" || $2 == "t") && index($3, want) > 0 { found = 1 } END { exit found ? 0 : 1 }'; }
 for program in one both; do
-  "$ROOT/bin/hey" build "$WORK/$program.hey" -o "$WORK/$program" >"$WORK/$program.build.log" 2>&1 \
-    || { tail -20 "$WORK/$program.build.log" >&2; fail "$program.hey did not build"; }
+  "$ROOT/bin/jayotee" build "$WORK/$program.jyt" -o "$WORK/$program" >"$WORK/$program.build.log" 2>&1 \
+    || { tail -20 "$WORK/$program.build.log" >&2; fail "$program.jyt did not build"; }
 done
-[ "$("$WORK/one")" = 'true' ] || fail 'one.hey printed the wrong output'
-[ "$("$WORK/both")" = "$(printf 'true\ntrue')" ] || fail 'both.hey printed the wrong output'
-defines "$WORK/both" hey_llvm_tls_provider_value || fail 'RED control: nm does not show the called symbol in both'
-defines "$WORK/both" hey_llvm_tls_provider_version_value || fail 'RED control: nm does not show the second called symbol in both'
-defines "$WORK/one" hey_llvm_tls_provider_value || fail 'the called symbol is missing from one'
-if defines "$WORK/one" hey_llvm_tls_provider_version_value; then fail 'the uncalled function survived the product link'; fi
+[ "$("$WORK/one")" = 'true' ] || fail 'one.jyt printed the wrong output'
+[ "$("$WORK/both")" = "$(printf 'true\ntrue')" ] || fail 'both.jyt printed the wrong output'
+defines "$WORK/both" jyt_llvm_tls_provider_value || fail 'RED control: nm does not show the called symbol in both'
+defines "$WORK/both" jyt_llvm_tls_provider_version_value || fail 'RED control: nm does not show the second called symbol in both'
+defines "$WORK/one" jyt_llvm_tls_provider_value || fail 'the called symbol is missing from one'
+if defines "$WORK/one" jyt_llvm_tls_provider_version_value; then fail 'the uncalled function survived the product link'; fi
 echo 'gate_product_dead_strip: PASS'

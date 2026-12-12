@@ -215,7 +215,7 @@ module CAbiTypes
 end
 
 if $PROGRAM_NAME == __FILE__
-  cc = ENV.fetch('HEY_LLVM_CC', 'clang')
+  cc = ENV.fetch('JYT_LLVM_CC', 'clang')
   target, header, *includes = ARGV
   begin
     raise CAbiTypes::Refused, 'usage: c_abi_types.rb TARGET HEADER [INCLUDE_DIR...]' unless target && header

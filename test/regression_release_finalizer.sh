@@ -6,9 +6,9 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 make_repo() {
   repo=$1
   mkdir -p "$repo/bin/lib" "$repo/libexec" "$repo/stdlib" "$repo/tools" "$repo/build"
-  cp "$ROOT/bin/lib/hey-version-lib" "$repo/bin/lib/hey-version-lib"
+  cp "$ROOT/bin/lib/jyt-version-lib" "$repo/bin/lib/jyt-version-lib"
   cp "$ROOT/libexec/hey-finalize-release" "$repo/libexec/hey-finalize-release"
-  cp "$ROOT/tools/hey_finalize_release.hey" "$repo/tools/hey_finalize_release.hey"
+  cp "$ROOT/tools/hey_finalize_release.jyt" "$repo/tools/hey_finalize_release.jyt"
   chmod 0755 "$repo/libexec/hey-finalize-release"
   printf 'build/\n' > "$repo/.gitignore"
   cat > "$repo/stdlib/Version.jyt" <<'HEY'

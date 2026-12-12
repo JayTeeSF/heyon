@@ -350,16 +350,14 @@ static void boot_push_link_flags(BootArgv *a, const char *root, const char *ossl
   }
 }
 
-static void boot_resolve_source(const char *root, const char *rel_jyt, const char *rel_hey, char *out, size_t cap) {
+static void boot_resolve_source(const char *root, const char *rel_jyt, char *out, size_t cap) {
   snprintf(out, cap, "%s/%s", root, rel_jyt);
-  if (jyt_os_is_file(out)) return;
-  snprintf(out, cap, "%s/%s", root, rel_hey);
 }
 
 static void boot_read_version(const char *root, char out[64]) {
   snprintf(out, 64, "0.0.0");
   char ver_path[4096];
-  boot_resolve_source(root, "stdlib/Version.jyt", "stdlib/Version.hey", ver_path, sizeof(ver_path));
+  boot_resolve_source(root, "stdlib/Version.jyt", ver_path, sizeof(ver_path));
   size_t len = 0;
   char *txt = jyt_os_read_file(ver_path, &len);
   if (!txt) return;
@@ -389,7 +387,7 @@ static bool boot_has_runtime_source_ext(const char *name) {
 
 static bool boot_runtime_tree_newer_than(const char *root, const char *target_path) {
   char ver_path[4096], rt_dir[4096];
-  boot_resolve_source(root, "stdlib/Version.jyt", "stdlib/Version.hey", ver_path, sizeof(ver_path));
+  boot_resolve_source(root, "stdlib/Version.jyt", ver_path, sizeof(ver_path));
   if (jyt_os_is_newer(ver_path, target_path)) return true;
   snprintf(rt_dir, sizeof(rt_dir), "%s/runtime", root);
 #if defined(_WIN32)
@@ -878,6 +876,7 @@ int main(int argc, char **argv) {
     if (strcmp(sub_cmd, "distclean") == 0) {
       snprintf(bdir, sizeof(bdir), "%s/release", root); jyt_os_rm_rf(bdir);
       snprintf(bdir, sizeof(bdir), "%s/dist", root); jyt_os_rm_rf(bdir);
+      snprintf(bdir, sizeof(bdir), "%s/.jyt", root); jyt_os_rm_rf(bdir);
       snprintf(bdir, sizeof(bdir), "%s/.hey", root); jyt_os_rm_rf(bdir);
     }
     free(root);
@@ -1030,17 +1029,17 @@ int main(int argc, char **argv) {
 
   char drv_hey_src[4096], drv_hey_bin[4096], drv_cli[4096], drv_pipe[4096], drv_rt[4096], drv_tgt[4096];
   char boot_hey_src[4096], boot_hey_bin[4096], pipe_seed[4096], s2[4096], s3[4096];
-  boot_resolve_source(root, "tools/jyt_driver.jyt", "tools/jyt_driver.jyt", drv_hey_src, sizeof(drv_hey_src));
+  boot_resolve_source(root, "tools/jyt_driver.jyt", drv_hey_src, sizeof(drv_hey_src));
   snprintf(drv_hey_bin, sizeof(drv_hey_bin), "%s/build/jyt-driver", root);
-  boot_resolve_source(root, "tools/jyt_driver_cli.jyt", "tools/jyt_driver_cli.jyt", drv_cli, sizeof(drv_cli));
-  boot_resolve_source(root, "tools/jyt_driver_pipeline.jyt", "tools/jyt_driver_pipeline.jyt", drv_pipe, sizeof(drv_pipe));
-  boot_resolve_source(root, "tools/jyt_driver_runtime_cache.jyt", "tools/jyt_driver_runtime_cache.jyt", drv_rt, sizeof(drv_rt));
-  boot_resolve_source(root, "tools/jyt_driver_targets.jyt", "tools/jyt_driver_targets.jyt", drv_tgt, sizeof(drv_tgt));
-  boot_resolve_source(root, "tools/jyt_bootstrap.jyt", "tools/jyt_bootstrap.jyt", boot_hey_src, sizeof(boot_hey_src));
+  boot_resolve_source(root, "tools/jyt_driver_cli.jyt", drv_cli, sizeof(drv_cli));
+  boot_resolve_source(root, "tools/jyt_driver_pipeline.jyt", drv_pipe, sizeof(drv_pipe));
+  boot_resolve_source(root, "tools/jyt_driver_runtime_cache.jyt", drv_rt, sizeof(drv_rt));
+  boot_resolve_source(root, "tools/jyt_driver_targets.jyt", drv_tgt, sizeof(drv_tgt));
+  boot_resolve_source(root, "tools/jyt_bootstrap.jyt", boot_hey_src, sizeof(boot_hey_src));
   snprintf(boot_hey_bin, sizeof(boot_hey_bin), "%s/build/jyt-bootstrap", root);
   snprintf(pipe_seed, sizeof(pipe_seed), "%s/build/jyt-selfc-pipeline-seed", root);
-  boot_resolve_source(root, "tools/jyt_bootstrap_seed.jyt", "tools/jyt_bootstrap_seed.jyt", s2, sizeof(s2));
-  boot_resolve_source(root, "tools/jyt_bootstrap_cache.jyt", "tools/jyt_bootstrap_cache.jyt", s3, sizeof(s3));
+  boot_resolve_source(root, "tools/jyt_bootstrap_seed.jyt", s2, sizeof(s2));
+  boot_resolve_source(root, "tools/jyt_bootstrap_cache.jyt", s3, sizeof(s3));
 
   bool drv_stale = !jyt_os_is_executable(drv_hey_bin) ||
                    jyt_os_is_newer(drv_hey_src, drv_hey_bin) ||

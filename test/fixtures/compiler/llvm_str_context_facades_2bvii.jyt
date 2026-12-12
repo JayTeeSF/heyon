@@ -1,0 +1,30 @@
+# Slice 2b-vii shape E: in str context only, bare `Env.cwd()` -> jyt_llvm_env_cwd_string and `Crypto.sha256_text(<str>)` -> hey_llvm_sha256_text_string; SCOPE GUARD -- the nested Text.slice(Crypto.sha256_text(...)) and bare-boxed Env.cwd() forms stay generic (pinned by llvm_nested_facade_generic / llvm_env_cwd_generic).
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+
+fn cache_home()
+  let explicit = Env.default('JYT_CACHE_HOME', '')
+  if explicit != ''
+    return explicit
+  end
+  let home = Env.default('HOME', Env.cwd())
+  if Env.os() == 'Darwin'
+    return Files.join(Files.join(home, 'Library/Caches'), 'Hey')
+  end
+  return Files.join(Files.join(home, '.cache'), 'hey')
+end
+
+fn seed_dir()
+  let explicit = Env.default('HEY_SHA_DIR', '')
+  if explicit != ''
+    return explicit
+  end
+  let seed = Env.default('HEY_SHA_SEED', Crypto.sha256_text('seed'))
+  return Files.join(seed, 'cache')
+end
+
+program
+  says cache_home()
+  says seed_dir()
+end

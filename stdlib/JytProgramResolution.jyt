@@ -153,10 +153,6 @@ private fn resolve_package_marker_at(text)
   if at >= 0
     return {at: at, len: 14}
   end
-  let at2 = find(text, '.hey/packages/')
-  if at2 >= 0
-    return {at: at2, len: 14}
-  end
   return {at: -1, len: 0}
 end
 
@@ -246,12 +242,6 @@ private fn resolve_prelude_path_value()
   if len(prelude_root) == 0
     set prelude_root = 'stdlib'
   end
-  for leaf in ['JytPrelude.jyt', 'HeyPrelude.jyt', 'HeyPrelude.hey']
-    let cand = prelude_root + '/runtime_bindings/' + leaf
-    if Files.exists?(cand)
-      return cand
-    end
-  end
   return prelude_root + '/runtime_bindings/JytPrelude.jyt'
 end
 
@@ -326,7 +316,7 @@ private fn resolve_store_preload(store_in)
   if !Files.exists?(prelude)
     let explicit_stdlib = resolve_env_first(['JAYOTEE_STDLIB_PATH', 'JYT_STDLIB_PATH', 'JYT_STDLIB_PATH'])
     if len(explicit_stdlib) > 0
-      fail('hey_resolve_program: explicit stdlib path is missing HeyPrelude.hey: ' + prelude)
+      fail('hey_resolve_program: explicit stdlib path is missing JytPrelude.jyt: ' + prelude)
     end
     return store
   end
@@ -475,8 +465,8 @@ private fn resolve_session_eval_mode?(mode)
 end
 
 private fn resolve_session_from_record_value(record, label)
-  let refused = {ok: false, error: 'hey_resolve_program: ' + label + ' is not a hey-repl-session v2 record'}
-  if type(record) != 'object' or record.format != 'hey-repl-session' or record.version != 2 or type(record.session_id) != 'string' or len(record.session_id) == 0 or type(record.generation) != 'integer' or record.generation < 1 or type(record.bindings) != 'array' or type(record.committed) != 'array' or type(record.eval) != 'string' or !resolve_session_eval_mode?(record.eval) or type(record.cwd) != 'string' or len(record.cwd) == 0 or type(record.origins) != 'array'
+  let refused = {ok: false, error: 'hey_resolve_program: ' + label + ' is not a jyt-repl-session v2 record'}
+  if type(record) != 'object' or (record.format != 'jyt-repl-session' and record.format != 'hey-repl-session') or record.version != 2 or type(record.session_id) != 'string' or len(record.session_id) == 0 or type(record.generation) != 'integer' or record.generation < 1 or type(record.bindings) != 'array' or type(record.committed) != 'array' or type(record.eval) != 'string' or !resolve_session_eval_mode?(record.eval) or type(record.cwd) != 'string' or len(record.cwd) == 0 or type(record.origins) != 'array'
     return refused
   end
   let names = []
@@ -831,12 +821,7 @@ private fn resolve_native_find_in_dir(dir, pkg_name)
     Files.join(Files.join(dir, pkg_name), 'jyt.native.lock.json'),
     Files.join(Files.join(Files.join(dir, 'native'), pkg_name), 'jyt.native.lock.json'),
     Files.join(Files.join(Files.join(dir, '.jyt/native'), pkg_name), 'jyt.native.lock.json'),
-    Files.join(Files.join(Files.join(dir, '.jyt/packages'), pkg_name), 'jyt.native.lock.json'),
-    Files.join(dir, 'hey.native.lock.json'),
-    Files.join(Files.join(dir, pkg_name), 'hey.native.lock.json'),
-    Files.join(Files.join(Files.join(dir, 'native'), pkg_name), 'hey.native.lock.json'),
-    Files.join(Files.join(Files.join(dir, '.hey/native'), pkg_name), 'hey.native.lock.json'),
-    Files.join(Files.join(Files.join(dir, '.hey/packages'), pkg_name), 'hey.native.lock.json')
+    Files.join(Files.join(Files.join(dir, '.jyt/packages'), pkg_name), 'jyt.native.lock.json')
   ]
   for cand in candidates
     if resolve_native_lock_matches_pkg?(cand, pkg_name)
@@ -954,7 +939,7 @@ private fn resolve_native_synthesize_source(pkg_name, functions)
   let decls = []
   for fn_entry in functions
     if type(fn_entry) != 'object' or !resolve_native_ident_ok?(fn_entry.name)
-      return {ok: false, error: 'invalid function entry in hey.native.lock.json for ' + pkg_name}
+      return {ok: false, error: 'invalid function entry in jyt.native.lock.json for ' + pkg_name}
     end
     let wsym = 'hey_nwrap_' + pkg_name + '_' + fn_entry.name
     if has?(fn_entry, 'wrapper_symbol') and type(fn_entry.wrapper_symbol) == 'string' and resolve_native_ident_ok?(fn_entry.wrapper_symbol)
@@ -988,7 +973,7 @@ private fn resolve_native_import_occurrence(source, raw_spec)
   end
   let lock_path = resolve_find_native_lockfile(source, pkg_name)
   if len(lock_path) == 0
-    return {ok: false, code: 'native_lock_missing', locator: '', error: 'hey_resolve_program: native lockfile hey.native.lock.json not found for ' + raw_spec + ' (run `hey native` or set JYT_NATIVE_LOCK_PATH)'}
+    return {ok: false, code: 'native_lock_missing', locator: '', error: 'hey_resolve_program: native lockfile jyt.native.lock.json not found for ' + raw_spec + ' (run `jayotee native` or set JYT_NATIVE_LOCK_PATH)'}
   end
   let read = Files.read_result(lock_path)
   if !read.ok
@@ -1004,9 +989,6 @@ private fn resolve_native_import_occurrence(source, raw_spec)
   end
   let lock_dir = Files.dirname(lock_path)
   let sibling_manifest = Files.join(lock_dir, 'jyt.native.json')
-  if !Files.file?(sibling_manifest)
-    set sibling_manifest = Files.join(lock_dir, 'hey.native.json')
-  end
   if Files.file?(sibling_manifest)
     let actual_sha = Crypto.sha256_file(sibling_manifest)
     if !actual_sha.ok or actual_sha.value != lock_doc.manifest_sha256
@@ -1158,7 +1140,7 @@ private fn resolve_admit_file_unit_row(acc, path, key)
       set store = {...clean_u, unit_summaries: put(usums, key, sum)}
     end
   end
-  let row = {unit_id: unit_idx, key: key, locator: path, tree: tree, source: admitted.value.source, digest: digest, modules: resolve_declared_modules_value(tree), origin: 'file', is_prelude: resolve_prelude_unit?(key), is_jobs: key == 'stdlib:Jobs.jyt' or key == 'stdlib:Jobs.hey' or key == 'stdlib:Jobs'}
+  let row = {unit_id: unit_idx, key: key, locator: path, tree: tree, source: admitted.value.source, digest: digest, modules: resolve_declared_modules_value(tree), origin: 'file', is_prelude: resolve_prelude_unit?(key), is_jobs: key == 'stdlib:Jobs.jyt' or key == 'stdlib:Jobs'}
   let sealed = store.sealed
   let clean_s = {...store, sealed: {}}
   set store = {...clean_s, sealed: resolve_sealed_put(sealed, path, unit_idx, row)}
@@ -1197,7 +1179,7 @@ private fn resolve_admit_unit(acc, path)
 end
 
 private fn resolve_prelude_unit?(key)
-  return key == 'stdlib:runtime_bindings/JytPrelude.jyt' or key == 'stdlib:runtime_bindings/HeyPrelude.jyt' or key == 'stdlib:runtime_bindings/HeyPrelude.hey'
+  return key == 'stdlib:runtime_bindings/JytPrelude.jyt'
 end
 
 private fn resolve_eval_host_modules()
@@ -1557,17 +1539,10 @@ private fn resolve_find_lockfile_for_source(source)
   end
   let proj_root = resolve_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'JYT_PROJECT_ROOT'])
   if len(proj_root) > 0
-    let jyt_proj_lock = Files.join(proj_root, 'jyt.lock.json')
-    if Files.file?(jyt_proj_lock)
-      return jyt_proj_lock
-    end
-    return Files.join(proj_root, 'hey.lock.json')
+    return Files.join(proj_root, 'jyt.lock.json')
   end
   if Files.file?('jyt.lock.json')
     return 'jyt.lock.json'
-  end
-  if Files.file?('hey.lock.json')
-    return 'hey.lock.json'
   end
   let cur_dir = Files.dirname(source)
   let steps = 0
@@ -1576,18 +1551,14 @@ private fn resolve_find_lockfile_for_source(source)
     if Files.file?(jyt_candidate)
       return jyt_candidate
     end
-    let candidate = Files.join(cur_dir, 'hey.lock.json')
-    if Files.file?(candidate)
-      return candidate
-    end
     let parent_dir = Files.dirname(cur_dir)
     if parent_dir == cur_dir
-      return 'hey.lock.json'
+      return 'jyt.lock.json'
     end
     set cur_dir = parent_dir
     set steps = steps + 1
   end
-  return 'hey.lock.json'
+  return 'jyt.lock.json'
 end
 
 private fn resolve_find_pkg_root_for_source(source, lock_loc)
@@ -1597,29 +1568,18 @@ private fn resolve_find_pkg_root_for_source(source, lock_loc)
   end
   let proj_root = resolve_env_first(['JAYOTEE_PROJECT_ROOT', 'JYT_PROJECT_ROOT', 'JYT_PROJECT_ROOT'])
   if len(proj_root) > 0
-    let jyt_proj_pkgs = Files.join(proj_root, '.jyt/packages')
-    if Files.directory?(jyt_proj_pkgs)
-      return jyt_proj_pkgs
-    end
-    return Files.join(proj_root, '.hey/packages')
+    return Files.join(proj_root, '.jyt/packages')
   end
   if Files.directory?('.jyt/packages')
     return '.jyt/packages'
   end
-  if Files.directory?('.hey/packages')
-    return '.hey/packages'
-  end
   if len(lock_loc) > 0 and Files.file?(lock_loc)
     let lock_dir = Files.dirname(lock_loc)
     if len(lock_dir) > 0 and lock_dir != '.'
-      let jyt_lock_pkgs = Files.join(lock_dir, '.jyt/packages')
-      if Files.directory?(jyt_lock_pkgs)
-        return jyt_lock_pkgs
-      end
-      return Files.join(lock_dir, '.hey/packages')
+      return Files.join(lock_dir, '.jyt/packages')
     end
   end
-  return '.hey/packages'
+  return '.jyt/packages'
 end
 
 private fn resolve_verify_pkg_install(pkg_name, ver, rel_mod, full_loc, meta_loc, meta_doc, lock_loc, lock_entry)
@@ -1645,18 +1605,14 @@ private fn resolve_verify_pkg_install(pkg_name, ver, rel_mod, full_loc, meta_loc
       end
     end
     if !mod_Allowed
-      return {ok: false, code: 'package_module_unexposed', locator: '', error: 'hey_resolve_program: package module is not listed in hey-package.json exposes: ' + rel_mod}
+      return {ok: false, code: 'package_module_unexposed', locator: '', error: 'hey_resolve_program: package module is not listed in jyt-package.json exposes: ' + rel_mod}
     end
   end
   return {ok: true, code: '', locator: full_loc, error: ''}
 end
 
 private fn resolve_pkg_install_meta_loc(pkg_dir)
-  let jyt_m = Files.join(pkg_dir, '.jyt-package-install.json')
-  if Files.file?(jyt_m)
-    return jyt_m
-  end
-  return Files.join(pkg_dir, '.hey-package-install.json')
+  return Files.join(pkg_dir, '.jyt-package-install.json')
 end
 
 private fn resolve_pkg_import_occurrence(source, pkg_name, pkg_ver, pkg_target, raw_spec)
@@ -1695,13 +1651,8 @@ private fn resolve_pkg_import_occurrence(source, pkg_name, pkg_ver, pkg_target, 
   elsif meta_doc != nil and type(meta_doc) == 'object' and has?(meta_doc, 'modules') and type(meta_doc.modules) == 'object' and has?(meta_doc.modules, pkg_target) and type(meta_doc.modules[pkg_target]) == 'string'
     set rel_mod = meta_doc.modules[pkg_target]
   end
-  if !Text.ends_with?(rel_mod, '.jyt') and !Text.ends_with?(rel_mod, '.hey') and !Text.ends_with?(rel_mod, '.jytx') and !Text.ends_with?(rel_mod, '.heyx')
-    let jyt_mod = rel_mod + '.jyt'
-    if Files.file?(Files.join(pkg_dir, jyt_mod)) or (meta_doc != nil and type(meta_doc) == 'object' and has?(meta_doc, 'file_sha256') and type(meta_doc.file_sha256) == 'object' and has?(meta_doc.file_sha256, jyt_mod))
-      set rel_mod = jyt_mod
-    else
-      set rel_mod = rel_mod + '.hey'
-    end
+  if !Text.ends_with?(rel_mod, '.jyt') and !Text.ends_with?(rel_mod, '.jytx')
+    set rel_mod = rel_mod + '.jyt'
   end
   if !resolve_pkg_segment_safe?(rel_mod)
     return {ok: false, code: 'import_missing', locator: '', error: 'hey_resolve_program: unsafe package module target: ' + rel_mod}
@@ -1709,101 +1660,23 @@ private fn resolve_pkg_import_occurrence(source, pkg_name, pkg_ver, pkg_target, 
   return resolve_verify_pkg_install(pkg_name, ver, rel_mod, Files.join(pkg_dir, rel_mod), meta_loc, meta_doc, lock_loc, lock_entry)
 end
 
-private fn resolve_hey_jyt_stem_alt(cand, old_ext, new_ext)
-  let stem = Text.slice(cand, 0, len(cand) - len(old_ext))
-  let direct = stem + new_ext
-  if Files.exists?(direct)
-    return direct
-  end
-  let dir = Files.dirname(stem)
-  let base = Files.basename(stem)
-  let swapped = ''
-  if Text.starts_with?(base, 'Hey')
-    set swapped = 'Jyt' + Text.slice(base, 3, len(base) - 3) + new_ext
-  elsif Text.starts_with?(base, 'Jyt')
-    set swapped = 'Hey' + Text.slice(base, 3, len(base) - 3) + new_ext
-  end
-  if len(swapped) > 0
-    let alt = swapped
-    if dir != '.' and len(dir) > 0
-      set alt = Files.join(dir, swapped)
-    end
-    if Files.exists?(alt)
-      return alt
-    end
-  end
-  return ''
-end
-
 private fn resolve_source_ext_fallback(cand)
   if len(cand) == 0 or Files.exists?(cand)
     return cand
   end
-  if Text.ends_with?(cand, '.hey')
-    let hit = resolve_hey_jyt_stem_alt(cand, '.hey', '.jyt')
-    if len(hit) > 0
-      return hit
-    end
-  elsif Text.ends_with?(cand, '.jyt')
-    let hit = resolve_hey_jyt_stem_alt(cand, '.jyt', '.hey')
-    if len(hit) > 0
-      return hit
-    end
-  elsif Text.ends_with?(cand, '.heyx')
-    let alt = Text.slice(cand, 0, len(cand) - 5) + '.jytx'
-    if Files.exists?(alt)
-      return alt
-    end
-  elsif Text.ends_with?(cand, '.jytx')
-    let alt = Text.slice(cand, 0, len(cand) - 5) + '.heyx'
-    if Files.exists?(alt)
-      return alt
-    end
-  elsif Text.ends_with?(cand, '.ehy')
-    let alt = Text.slice(cand, 0, len(cand) - 4) + '.ejyt'
-    if Files.exists?(alt)
-      return alt
-    end
-  elsif Text.ends_with?(cand, '.ejyt')
-    let alt = Text.slice(cand, 0, len(cand) - 5) + '.ehy'
-    if Files.exists?(alt)
-      return alt
-    end
-  else
+  if !Text.ends_with?(cand, '.jyt') and !Text.ends_with?(cand, '.jytx') and !Text.ends_with?(cand, '.ejyt')
     if Files.exists?(cand + '.jyt')
       return cand + '.jyt'
-    end
-    if Files.exists?(cand + '.hey')
-      return cand + '.hey'
     end
   end
   return cand
 end
 
 private fn resolve_stdlib_target_file(root, raw_target)
-  if Text.ends_with?(raw_target, '.jyt') or Text.ends_with?(raw_target, '.hey')
-    return resolve_source_ext_fallback(Files.join(root, raw_target))
+  if Text.ends_with?(raw_target, '.jyt')
+    return Files.join(root, raw_target)
   end
-  let jyt_loc = Files.join(root, raw_target + '.jyt')
-  if Files.file?(jyt_loc)
-    return jyt_loc
-  end
-  let hey_loc = Files.join(root, raw_target + '.hey')
-  if Files.file?(hey_loc)
-    return hey_loc
-  end
-  if Text.starts_with?(raw_target, 'Hey')
-    let jyt_swap = Files.join(root, 'Jyt' + Text.slice(raw_target, 3, len(raw_target) - 3) + '.jyt')
-    if Files.file?(jyt_swap)
-      return jyt_swap
-    end
-  elsif Text.starts_with?(raw_target, 'Jyt')
-    let hey_swap = Files.join(root, 'Hey' + Text.slice(raw_target, 3, len(raw_target) - 3) + '.hey')
-    if Files.file?(hey_swap)
-      return hey_swap
-    end
-  end
-  return hey_loc
+  return Files.join(root, raw_target + '.jyt')
 end
 
 private fn resolve_occurrence_locator(source, occurrence)
@@ -1887,15 +1760,15 @@ end
 private fn resolve_import_base_locator(acc)
   if acc.session != nil and len(acc.units) > 0 and (acc.source == acc.units[0].locator or resolve_session_view_value(acc, acc.source) != nil)
     if acc.session.cwd == '.' or acc.session.cwd == Env.cwd()
-      return '__repl__.hey'
+      return '__repl__.jyt'
     end
-    return Files.join(acc.session.cwd, '__repl__.hey')
+    return Files.join(acc.session.cwd, '__repl__.jyt')
   end
   if acc.inline_eval != nil and len(acc.units) > 0 and acc.source == acc.units[0].locator
     if acc.inline_eval.cwd == '.' or acc.inline_eval.cwd == Env.cwd()
-      return '__eval__.hey'
+      return '__eval__.jyt'
     end
-    return Files.join(acc.inline_eval.cwd, '__eval__.hey')
+    return Files.join(acc.inline_eval.cwd, '__eval__.jyt')
   end
   return acc.source
 end
@@ -2091,15 +1964,12 @@ private fn resolve_admit_prelude_lazy(state_in, prelude)
         set added = true
       end
     end
-    if plan.needs_jobs and !has?(admitted_keys, 'stdlib:Jobs.jyt') and !has?(admitted_keys, 'stdlib:Jobs.hey')
+    if plan.needs_jobs and !has?(admitted_keys, 'stdlib:Jobs.jyt')
       let sroot = state.sroot
       if len(sroot) == 0
         set sroot = 'stdlib'
       end
       let jobs_loc = Files.join(sroot, 'Jobs.jyt')
-      if !Files.exists?(jobs_loc)
-        set jobs_loc = Files.join(sroot, 'Jobs.hey')
-      end
       if Files.exists?(jobs_loc)
         set state = resolve_admit_unit(state, jobs_loc)
         if !state.ok
@@ -2414,10 +2284,10 @@ private fn resolve_ehy_rounds_with_inline_value(source_path, session, inline_eva
 end
 
 private fn resolve_unit_module_key(key)
-  if len(key) > 5 and (slice(key, len(key) - 5, 5) == '.jytx' or slice(key, len(key) - 5, 5) == '.heyx')
+  if len(key) > 5 and slice(key, len(key) - 5, 5) == '.jytx'
     return slice(key, 0, len(key) - 5)
   end
-  if len(key) > 4 and (slice(key, len(key) - 4, 4) == '.jyt' or slice(key, len(key) - 4, 4) == '.hey')
+  if len(key) > 4 and slice(key, len(key) - 4, 4) == '.jyt'
     return slice(key, 0, len(key) - 4)
   end
   return key
@@ -3277,7 +3147,7 @@ private fn resolve_stdlib_module?(name)
   if len(root) == 0
     set root = 'stdlib'
   end
-  return Files.exists?(root + '/' + name + '.jyt') or Files.exists?(root + '/' + name + '.hey')
+  return Files.exists?(root + '/' + name + '.jyt')
 end
 
 private fn resolve_user_unit?(key)
@@ -3288,10 +3158,10 @@ private fn resolve_user_unit?(key)
 end
 
 private fn resolve_locked_package_locator?(path)
-  if find(path, '/.jyt/packages/') >= 0 or find(path, '\\.jyt\\packages\\') >= 0 or find(path, '/.hey/packages/') >= 0 or find(path, '\\.hey\\packages\\') >= 0
+  if find(path, '/.jyt/packages/') >= 0 or find(path, '\\.jyt\\packages\\') >= 0
     return true
   end
-  if len(path) >= 14 and (slice(path, 0, 14) == '.jyt/packages/' or slice(path, 0, 14) == '.jyt\\packages\\' or slice(path, 0, 14) == '.hey/packages/' or slice(path, 0, 14) == '.hey\\packages\\')
+  if len(path) >= 14 and (slice(path, 0, 14) == '.jyt/packages/' or slice(path, 0, 14) == '.jyt\\packages\\')
     return true
   end
   return false
@@ -3359,10 +3229,10 @@ private fn resolve_import_ns_from_spec(spec)
   let seg = parts1[len(parts1) - 1]
   let parts2 = Text.split(seg, ':')
   let tail = parts2[len(parts2) - 1]
-  if len(tail) > 5 and (Text.ends_with?(tail, '.jytx') or Text.ends_with?(tail, '.heyx'))
+  if len(tail) > 5 and Text.ends_with?(tail, '.jytx')
     return Text.slice(tail, 0, len(tail) - 5)
   end
-  if len(tail) > 4 and (Text.ends_with?(tail, '.jyt') or Text.ends_with?(tail, '.hey'))
+  if len(tail) > 4 and Text.ends_with?(tail, '.jyt')
     return Text.slice(tail, 0, len(tail) - 4)
   end
   return tail
@@ -3465,7 +3335,7 @@ end
 private fn resolve_stdlib_spec_from_key(ukey)
   if Text.starts_with?(ukey, 'stdlib:') and !Text.starts_with?(ukey, 'stdlib:runtime_bindings/')
     let body = Text.slice(ukey, 7, len(ukey) - 7)
-    if len(body) > 4 and (Text.ends_with?(body, '.jyt') or Text.ends_with?(body, '.hey'))
+    if len(body) > 4 and Text.ends_with?(body, '.jyt')
       return 'stdlib:' + Text.slice(body, 0, len(body) - 4)
     end
     return 'stdlib:' + body
@@ -3509,7 +3379,7 @@ private fn resolve_find_sibling_module_spec(mod_name, member_name, source_file)
   for entry in entries
     if checked < 64 and Files.file?(entry)
       let leaf = Files.basename(entry)
-      if !Text.starts_with?(leaf, '.') and (Text.ends_with?(leaf, '.jyt') or Text.ends_with?(leaf, '.hey')) and resolve_normalize_source_path(entry) != self_norm
+      if !Text.starts_with?(leaf, '.') and Text.ends_with?(leaf, '.jyt') and resolve_normalize_source_path(entry) != self_norm
         set checked = checked + 1
         let stem = Text.slice(leaf, 0, len(leaf) - 4)
         let rd = Files.read_result(entry)
@@ -3535,7 +3405,7 @@ private fn resolve_scan_stdlib_dir_for_module(sdir, direct, mod_name, member_nam
   for entry in Files.entries(sdir)
     if entry != direct and Files.file?(entry)
       let leaf = Files.basename(entry)
-      if (Text.ends_with?(leaf, '.jyt') or Text.ends_with?(leaf, '.hey')) and (Text.starts_with?(mod_name, 'Jyt') or Text.starts_with?(mod_name, 'Hey') or (!Text.starts_with?(leaf, 'Jyt') and !Text.starts_with?(leaf, 'Hey')))
+      if Text.ends_with?(leaf, '.jyt') and (Text.starts_with?(mod_name, 'Jyt') or !Text.starts_with?(leaf, 'Jyt'))
         let rd = Files.read_result(entry)
         if rd.ok and Text.contains?(rd.value, 'module ' + mod_name)
           let tree = resolve_parse_text_tree(rd.value)
@@ -3567,9 +3437,6 @@ private fn resolve_find_stdlib_module_spec(mod_name, member_name, sroot_in)
     return ''
   end
   let direct = Files.join(sdir, mod_name + '.jyt')
-  if !Files.file?(direct)
-    set direct = Files.join(sdir, mod_name + '.hey')
-  end
   let direct_mod_only = ''
   if Files.file?(direct)
     let rd = Files.read_result(direct)
@@ -4199,10 +4066,10 @@ private fn resolve_refl_register_pkg_keys(out_in, ukey, ns, src_path, st)
     set out = put(out, ns, resolve_refl_build_surface(ns, ns, src_path, st))
   end
   let pkg_key = 'pkg:' + pkg
-  if rel == 'main.jyt' or rel == 'main.hey' or !has?(out, pkg_key)
+  if rel == 'main.jyt' or !has?(out, pkg_key)
     set out = put(out, pkg_key, resolve_refl_build_surface(pkg_key, ns, src_path, st))
   end
-  if Text.ends_with?(rel, '.jyt') or Text.ends_with?(rel, '.hey')
+  if Text.ends_with?(rel, '.jyt')
     let sub_key = pkg_key + '/' + slice(rel, 0, len(rel) - 4)
     set out = put(out, sub_key, resolve_refl_build_surface(sub_key, ns, src_path, st))
   end
@@ -4215,7 +4082,7 @@ private fn resolve_refl_register_unit(out_in, ukey, locator, tree)
   let order = collected.order
   let by_ns = collected.by_ns
   set collected = nil
-  let is_std = Text.starts_with?(ukey, 'stdlib:') and (Text.ends_with?(ukey, '.jyt') or Text.ends_with?(ukey, '.hey'))
+  let is_std = Text.starts_with?(ukey, 'stdlib:') and Text.ends_with?(ukey, '.jyt')
   let src_path = locator + ''
   let std_stem = ''
   if is_std
@@ -4276,10 +4143,6 @@ private fn resolve_refl_load_unimported_std(out_in, wanted, sroot_in)
       let mod_rel = slice(skey, 7, len(skey) - 7)
       let abs_path = Files.join(sroot, mod_rel + '.jyt')
       let std_ext = '.jyt'
-      if !Files.file?(abs_path)
-        set abs_path = Files.join(sroot, mod_rel + '.hey')
-        set std_ext = '.hey'
-      end
       if Files.file?(abs_path)
         let toks = read_source_text_into_tokens(Files.read_text(abs_path))
         if len(toks) > 0 and toks[len(toks) - 1].kind_id == JytTokens.TOK_EOF()
@@ -4383,7 +4246,7 @@ private fn resolve_embed_boundary_root(src_dir, entry_dir)
   let probe = canon_src
   let depth = 0
   while depth < 32 and len(probe) > 0
-    if Files.file?(Files.join(probe, 'jyt-package.json')) or Files.file?(Files.join(probe, 'jyt.lock.json')) or Files.file?(Files.join(probe, 'hey-package.json')) or Files.file?(Files.join(probe, 'hey.lock.json'))
+    if Files.file?(Files.join(probe, 'jyt-package.json')) or Files.file?(Files.join(probe, 'jyt.lock.json'))
       return probe
     end
     let parent = Files.dirname(probe)
@@ -4694,7 +4557,7 @@ private fn resolve_build_module_registry(snapshot, unit_state, trees)
   for u_idx in 0..<len(unit_state.units)
     let ukey = unit_state.units[u_idx].key + ''
     let is_std = Text.starts_with?(ukey, 'stdlib:')
-    let skip_u = resolve_prelude_unit?(ukey) or u_idx == mod_uid or (is_std and (!resolve_bool_get?(explicit_std, u_idx) or Text.starts_with?(ukey, 'stdlib:Hey') or Text.starts_with?(ukey, 'stdlib:Jyt')))
+    let skip_u = resolve_prelude_unit?(ukey) or u_idx == mod_uid or (is_std and (!resolve_bool_get?(explicit_std, u_idx) or Text.starts_with?(ukey, 'stdlib:Jyt')))
     if !skip_u
       for form in JytFinalSyntaxNodes.forms(trees[u_idx])
         if JytFinalSyntaxNodes.kind_id(form) == JytFinalSyntaxNodes.NK_MODULE_DECL()

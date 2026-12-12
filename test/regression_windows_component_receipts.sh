@@ -3,13 +3,13 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-source_file=runtime/hey_windows_component_receipt.c
+source_file=runtime/jyt_windows_component_receipt.c
 verifier=tools/windows/jyt-windows-native-verify.ps1
 bundle=tools/jyt_windows_test_bundle.jyt
 for path in "$source_file" "$verifier" "$bundle"; do test -f "$path"; done
 
 for component in CONTROL PLATFORM PROCESS IOCP HTTP MANAGED; do
-  grep -F "HEY_WINDOWS_COMPONENT_$component" "$source_file" >/dev/null
+  grep -F "JYT_WINDOWS_COMPONENT_$component" "$source_file" >/dev/null
 done
 
 # Assert the DECLARATIONS, not interpolated stage names: the verifier executes the array in declaration order.
@@ -41,10 +41,10 @@ grep -F 'components=control,platform,process,iocp,http,managed' "$verifier" >/de
 grep -F 'blocked_component=$($Matches[1])' "$verifier" >/dev/null
 grep -F 'component=$name status=blocked' "$verifier" >/dev/null
 grep -F 'component=aggregate status=blocked' "$verifier" >/dev/null
-grep -F "'runtime/hey_windows_component_receipt.c'" "$bundle" >/dev/null
+grep -F "'runtime/jyt_windows_component_receipt.c'" "$bundle" >/dev/null
 
 aggregate=$(awk '/\$sources = @\(/,/^\)/ { print }' "$verifier")
-if printf '%s\n' "$aggregate" | grep -F 'hey_windows_managed.c' >/dev/null; then
+if printf '%s\n' "$aggregate" | grep -F 'jyt_windows_managed.c' >/dev/null; then
   echo 'aggregate native receipt still links the separately tested unused managed object' >&2
   exit 1
 fi
@@ -53,13 +53,13 @@ if grep -F 'winhttp.lib' "$verifier" >/dev/null; then
   exit 1
 fi
 
-clang_path=${HEY_WINDOWS_CLANG:-$(command -v clang 2>/dev/null || true)}
+clang_path=${JYT_WINDOWS_CLANG:-$(command -v clang 2>/dev/null || true)}
 if [ -n "$clang_path" ] && [ -x "$clang_path" ]; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT HUP INT TERM
   for component in CONTROL PLATFORM PROCESS IOCP HTTP MANAGED; do
     "$clang_path" --target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -Wall -Wextra -Werror \
-      -D_WIN32 -D"HEY_WINDOWS_COMPONENT_$component=1" -Iruntime -c "$source_file" -o "$tmp/$component.obj"
+      -D_WIN32 -D"JYT_WINDOWS_COMPONENT_$component=1" -Iruntime -c "$source_file" -o "$tmp/$component.obj"
     test -s "$tmp/$component.obj"
   done
 fi

@@ -1,0 +1,41 @@
+spec 'take-discipline indexed store: value semantics across all three lanes'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# `set a = put(a, j, a[0])` moves the collection out of the slot's box so refs==1 takes the in-place path by the existing rule: 2908.8 -> 40.7 ns/put at N=512, flat.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let source = 'test/fixtures/compiler/take_put_value_semantics.jyt'
+  let expected = "66\n55\n66\n2\n1\n8\n9\n8\n3\n1\n4\n"
+
+  # (1) The interpreter: never had either lowering, and the oracle for the other two.
+  let interp = Process.run_argv(['./bin/jayotee', source])
+  says interp.ok
+  says interp.stdout == expected
+
+  # (2) The product build (`bin/jayotee build`). This spec once ran here a stage-0 build that fell back to native C, because the mirror's `put(` arm refused block (a)'s non-self-store with a subscript-read value; the product build has no fallback.
+  let work = 'build/take-indexed-store'
+  let prepared = Files.ensure_dir(work)
+  says prepared.ok
+  let app = work + '/vs'
+  let built = Process.run_argv(['./bin/jayotee', 'build', source, '-o', app])
+  says built.ok
+
+  # (3) The ordinary run. Copy-on-write is always on; the removed clone was a refs bump that made the uniqueness test report SHARED.
+  let ran = Process.run_argv([app])
+  says ran.ok
+  says ran.stdout == expected
+
+  # (4) Force-shared control: copy-on-write must copy on every mutation and no answer may move.
+  let ran_shared = Process.run_argv(['env', 'HEY_RC_COW_FORCE_SHARED=1', app])
+  says ran_shared.ok
+  says ran_shared.stdout == expected
+
+  # (5) The goldened IR fixture agrees with the interpreter, so spec 1296's shape vehicle is correct, not merely stable.
+  let shape_src = 'test/fixtures/compiler/llvm_take_indexed_store.jyt'
+  let shape_interp = Process.run_argv(['./bin/jayotee', shape_src])
+  says shape_interp.stdout == "7\n11\n66\n2\n6\n"
+end

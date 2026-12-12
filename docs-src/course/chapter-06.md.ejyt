@@ -58,7 +58,7 @@ Two practical features round out the front end:
   never re-parsed. The cache format carries a schema version so a
   parser change can invalidate stale entries wholesale.
 
-## Where it lives: `stdlib/HeyParser.hey`
+## Where it lives: `stdlib/HeyParser.jyt`
 
 One module, ~1,800 lines. Its public face (from the `module` block at
 the bottom of the file):

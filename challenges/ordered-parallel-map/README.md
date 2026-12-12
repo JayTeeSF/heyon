@@ -8,5 +8,5 @@ worker-backed stream API. Work may execute concurrently, but the result must
 match serial input order.
 
 ```sh
-./bin/hey challenge verify ordered-parallel-map
+./bin/jayotee challenge verify ordered-parallel-map
 ```

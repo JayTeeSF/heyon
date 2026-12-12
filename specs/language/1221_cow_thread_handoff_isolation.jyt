@@ -1,0 +1,78 @@
+spec 'sharing stops at the thread boundary, so the refcount stays a plain field'
+  expect stdout "PASS: the two thread handoffs take an isolating copy, and no atomic or fence was added\n"
+end
+
+# `refs` stays PLAIN because every thread handoff takes an isolating deep copy: an atomic refcount would leave the lazily computed shape_id (written on read) racing anyway, and no atomic_thread_fence may stand in for the acq_rel decrements the genuinely shared kinds use.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  let internal = Files.read_text('runtime/jyt_runtime_internal.h')
+  let gate = Files.read_text('test/regression_rc_cow_ab.sh')
+
+  # ---- the field did not become atomic, and did not grow ----
+  if !Text.contains?(runtime, 'size_t refs;')
+    fail 'the refcount field is gone from the JSON headers'
+  end
+  # L-ACT-36: refs stays uint32_t/size_t (plain for local containers) and upgrades via sticky bit 29 only after pre-sealing shape_id & hash index (solving the lazy shape cache race).
+  if !Text.contains?(internal, 'JYT_RC_SHARED_ATOMIC_BIT32') or !Text.contains?(internal, 'pre-sealed')
+    fail 'the recorded L-ACT-36 freeze-on-share / pre-sealed shape_id invariant is gone'
+  end
+  # Stage (a)'s size tripwire still guards the allocation budget.
+  if !Text.contains?(runtime, '_Static_assert(sizeof(JytJsonObject) == 40')
+    fail 'the JytJsonObject size tripwire is gone'
+  end
+  if !Text.contains?(runtime, '_Static_assert(sizeof(JytJsonArray) == 32')
+    fail 'the JytJsonArray size tripwire is gone'
+  end
+
+  # ---- the fence audit ----
+  if Text.contains?(runtime, 'atomic_thread_fence')
+    fail 'a standalone atomic_thread_fence appeared: TSAN does not model fences (google/sanitizers#1415) -- use fetch_sub(1, memory_order_acq_rel)'
+  end
+  # The genuinely thread-shared kinds must keep the acq_rel decrement idiom; a release-store plus a fence makes the TSAN gate produce untriageable noise.
+  if !Text.contains?(runtime, 'atomic_fetch_sub_explicit(&callable->refs, 1, memory_order_acq_rel)')
+    fail 'the callable refcount no longer uses the acq_rel decrement idiom'
+  end
+
+  # ---- the isolating copy exists and is recursive ----
+  if !Text.contains?(runtime, 'JYT_RT_INTERNAL JytValue jyt_value_copy_isolated(JytValue value)')
+    fail 'the thread-handoff isolating copy is gone'
+  end
+  if !Text.contains?(runtime, 'jyt_value_copy_isolated(*jyt_json_value_at_into(source, i, &tmp_v))') and !Text.contains?(runtime, 'jyt_value_copy_isolated(*jyt_json_value_at(source, i))')
+    fail 'the isolating copy is no longer RECURSIVE: a shallow isolation shares the children across the thread boundary'
+  end
+  if !Text.contains?(runtime, 'jyt_value_copy_isolated(source->storage.items[i])')
+    fail 'the isolating copy no longer recurses through array elements'
+  end
+
+  # ---- both handoffs, and long-lived shared reads ----
+  if !Text.contains?(runtime, 'node->value = jyt_value_isolate_owned(message);')
+    fail 'the actor mailbox handoff no longer isolates: a mailbox message can now share a header across threads'
+  end
+  if !Text.contains?(runtime, 'jyt_value_isolate_owned(values[i])')
+    fail 'the actor spawn-argument handoff no longer isolates'
+  end
+  if !Text.contains?(runtime, 'jyt_value_copy_isolated(value.as.callable_value->environment)')
+    fail 'the callable environment is cloned again instead of isolated: it is reachable from every thread holding the callable'
+  end
+  # Found by TSAN, not by reading: a stateless worker bumped the header the main thread was decrementing in jyt_jobs_named_enqueue_builtin; pinned by name because a value's reachable set is not greppable.
+  if !Text.contains?(runtime, 'task->message = jyt_value_isolate_owned(message);')
+    fail 'the stateless-worker task message is no longer isolated: TSAN reported this exact race'
+  end
+  if !Text.contains?(runtime, 'slot->state = jyt_value_copy_isolated(state);')
+    fail 'the named-job slot state is no longer isolated: it is read and stepped across job worker and retry threads'
+  end
+  if !Text.contains?(runtime, 'completion->payload = jyt_value_copy_isolated(payload);')
+    fail 'the named-job completion payload is no longer isolated'
+  end
+
+  # ---- the gate runs the fence audit before its first sanitized run ----
+  if !Text.contains?(gate, 'google/sanitizers#1415')
+    fail 'the gate no longer performs the fence audit the linux TSAN preflight requires'
+  end
+
+  says 'PASS: the two thread handoffs take an isolating copy, and no atomic or fence was added'
+end

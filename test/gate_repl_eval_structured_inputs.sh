@@ -13,7 +13,7 @@ fail() { echo "FAIL $1: $2"; failures=$((failures + 1)); }
 
 # repl_case NAME INPUT: one interactive hey session over INPUT; stdout+stderr land in $WORK/NAME.out.
 hirb_case() {
-  ( cd "$WORK" && printf '%s' "$2" | "$ROOT/bin/hey" -i --quiet --session-dir "$WORK/$1.session" ) > "$WORK/$1.out" 2>&1
+  ( cd "$WORK" && printf '%s' "$2" | "$ROOT/bin/jayotee" -i --quiet --session-dir "$WORK/$1.session" ) > "$WORK/$1.out" 2>&1
 }
 has() { grep -F -- "$2" "$WORK/$1.out" >/dev/null; }
 show() { tr '\n' '|' < "$WORK/$1.out" | cut -c1-400; }
@@ -35,18 +35,18 @@ quit
 if has repeated 'hi Ada' && has repeated 'yo Ada' && grep -x '2' "$WORK/repeated.out" >/dev/null; then pass 'repeated cells'; else fail 'repeated cells' "$(show repeated)"; fi
 
 # 2. Aliased imports of one unit: each alias is its own binding, in the cell that adds the second and afterwards.
-printf '%s\n' "import 'stdlib:Json' as Two" 'says One.encode([1])' 'says Two.encode([2])' > "$WORK/alias_cell.hey"
+printf '%s\n' "import 'stdlib:Json' as Two" 'says One.encode([1])' 'says Two.encode([2])' > "$WORK/alias_cell.jyt"
 hirb_case alias "import 'stdlib:Json' as One
-:load alias_cell.hey
+:load alias_cell.jyt
 says One.encode([3]) + Two.encode([4])
 quit
 "
 if has alias '[1]' && has alias '[2]' && has alias '[3][4]' && ! has alias 'error'; then pass 'aliased imports'; else fail 'aliased imports' "$(show alias)"; fi
 
 # 3. Selective imports of one unit: each exposing clause adopts its own names.
-printf '%s\n' "import 'stdlib:Text' exposing: [lower]" 'says upper("a") + lower("B")' > "$WORK/selective_cell.hey"
+printf '%s\n' "import 'stdlib:Text' exposing: [lower]" 'says upper("a") + lower("B")' > "$WORK/selective_cell.jyt"
 hirb_case selective "import 'stdlib:Text' exposing: [upper]
-:load selective_cell.hey
+:load selective_cell.jyt
 says lower(upper(\"c\"))
 quit
 "
@@ -127,32 +127,32 @@ if grep -x '5' "$WORK/defs.out" >/dev/null && grep -x 'actor' "$WORK/defs.out" >
 
 # hey -e: the fragments are one program; declarations and statements keep their order and spans.
 mkdir -p "$WORK/cwd"
-printf '%s\n' 'fn helper()' '  return "from lib"' 'end' > "$WORK/cwd/lib.hey"
-( cd "$WORK/cwd" && "$ROOT/bin/hey" -e "import './lib.hey'" -e 'says helper()' ) > "$WORK/e_import.out" 2>&1
+printf '%s\n' 'fn helper()' '  return "from lib"' 'end' > "$WORK/cwd/lib.jyt"
+( cd "$WORK/cwd" && "$ROOT/bin/jayotee" -e "import './lib.jyt'" -e 'says helper()' ) > "$WORK/e_import.out" 2>&1
 if has e_import 'from lib'; then pass 'hey -e relative import'; else fail 'hey -e relative import' "$(show e_import)"; fi
 
-"$ROOT/bin/hey" -e 'says twice(2)' -e 'fn twice(x)' -e '  return x * 2' -e 'end' > "$WORK/e_decl.out" 2>&1
+"$ROOT/bin/jayotee" -e 'says twice(2)' -e 'fn twice(x)' -e '  return x * 2' -e 'end' > "$WORK/e_decl.out" 2>&1
 if grep -x '4' "$WORK/e_decl.out" >/dev/null; then pass 'hey -e declaration after statement'; else fail 'hey -e declaration after statement' "$(show e_decl)"; fi
 
 
-"$ROOT/bin/hey" -e "says 'a#b'" -e "says \"x\" + 'y'" > "$WORK/e_text.out" 2>&1
+"$ROOT/bin/jayotee" -e "says 'a#b'" -e "says \"x\" + 'y'" > "$WORK/e_text.out" 2>&1
 if grep -x 'a#b' "$WORK/e_text.out" >/dev/null && grep -x 'xy' "$WORK/e_text.out" >/dev/null; then pass 'hey -e source text kept'; else fail 'hey -e source text kept' "$(show e_text)"; fi
 
-"$ROOT/bin/hey" --eval "import 'stdlib:Cli'" --eval=says\ to_json\(Cli.args\(\)\) -- alpha -e > "$WORK/e_flags.out" 2>&1
+"$ROOT/bin/jayotee" --eval "import 'stdlib:Cli'" --eval=says\ to_json\(Cli.args\(\)\) -- alpha -e > "$WORK/e_flags.out" 2>&1
 if grep -x '\["alpha","-e"\]' "$WORK/e_flags.out" >/dev/null; then pass 'hey --eval/--eval= and args'; else fail 'hey --eval/--eval= and args' "$(show e_flags)"; fi
 
 mkdir -p "$WORK/a\\b"
-printf '%s\n' 'fn helper()' '  return "ok"' 'end' > "$WORK/a\\b/lib.hey"
-( cd "$WORK/a\\b" && "$ROOT/bin/hey" -e "import './lib.hey'" -e 'let s = """head
+printf '%s\n' 'fn helper()' '  return "ok"' 'end' > "$WORK/a\\b/lib.jyt"
+( cd "$WORK/a\\b" && "$ROOT/bin/jayotee" -e "import './lib.jyt'" -e 'let s = """head
 program
 fn fake()
 end"""' -e 'fn wrap(x)' -e '  return helper() + ":" + x' -e 'end' -e 'says wrap(s)' ) > "$WORK/e_multiline.out" 2>&1
 if has e_multiline 'ok:head' && has e_multiline 'fn fake()' && ! has e_multiline 'error'; then pass 'hey -e multiline keywords and raw cwd import'; else fail 'hey -e multiline keywords and raw cwd import' "$(show e_multiline)"; fi
 
-( cd "$WORK/cwd" && "$ROOT/bin/hey" -e "import './lib.hey'" -e 'says missing_fn()' -e 'fn after()' -e '  return 1' -e 'end' ) > "$WORK/e_span.out" 2>&1
+( cd "$WORK/cwd" && "$ROOT/bin/jayotee" -e "import './lib.jyt'" -e 'says missing_fn()' -e 'fn after()' -e '  return 1' -e 'end' ) > "$WORK/e_span.out" 2>&1
 if has e_span ":2:6: error: unknown function 'missing_fn'"; then pass 'hey -e diagnostic span preserved'; else fail 'hey -e diagnostic span preserved' "$(show e_span)"; fi
 
-HEY_CACHE_HOME="$WORK/prof_cache" HEY_PHASE_PROFILE="$WORK/e_prof.log" "$ROOT/bin/hey" -e 'says 40 + 2' > "$WORK/e_once.out" 2>&1
+JYT_CACHE_HOME="$WORK/prof_cache" JYT_PHASE_PROFILE="$WORK/e_prof.log" "$ROOT/bin/jayotee" -e 'says 40 + 2' > "$WORK/e_once.out" 2>&1
 e_lex_eval="$(awk '/hey_phase=resolver_unit_lex / && /event=done / && /unit=.*\/eval\// { c += 1 } END { print c + 0 }' "$WORK/e_prof.log" 2>/dev/null)"
 e_parse_eval="$(awk '/hey_phase=resolver_unit_parse / && /event=done / && /unit=.*\/eval\// { c += 1 } END { print c + 0 }' "$WORK/e_prof.log" 2>/dev/null)"
 e_dup_units="$(awk '($1 == "hey_phase=resolver_unit_lex" || $1 == "hey_phase=resolver_unit_parse") && $2 == "event=done" { seen[$1 " " $6] += 1 } END { d = 0; for (k in seen) if (seen[k] > 1) d += 1; print d }' "$WORK/e_prof.log" 2>/dev/null)"

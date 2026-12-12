@@ -1,0 +1,30 @@
+spec 'generation two scheduling preserves one bounded managed runtime'
+  expect stdout "PASS: generation-2 scheduler contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  for marker in [
+    'lock-free-worker-run-queues-with-runnext-and-global-injection',
+    'bounded-random-half-stealing-by-spinning-workers',
+    'scheduler_generation',
+    'injection_drains',
+    'steal_batches',
+    'running_workers',
+    'spinning_workers',
+    'parked_workers'
+  ]
+    if !Text.contains?(runtime, marker)
+      fail 'generation-2 scheduler omitted ' + marker
+    end
+  end
+  let result = Process.run_argv(['test/regression_generation2_scheduler.sh'])
+  if !result.ok
+    fail 'generation-2 scheduler regression failed: ' + result.stdout + result.stderr
+  end
+  says 'PASS: generation-2 scheduler contract'
+end

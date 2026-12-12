@@ -4,17 +4,17 @@
 # an uncaught runtime error, an actor stopped by a runtime error -- flushes stdout before its first
 # stderr byte. Lanes: the native binary from `hey build` and the interpreter (`hey FILE`, proved by its
 set -euo pipefail
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 for v in $(env | grep -oE '^HEY_[A-Z0-9_]+' || true); do unset "$v"; done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HEY="${HEY:-$ROOT/build/hey}"
+HEY="${HEY:-$ROOT/build/jayotee}"
 [[ -x "$HEY" ]] || { echo "gate_fail_fast_stdout_order: missing $HEY (run make all)" >&2; exit 1; }
 [[ -x "$HEY_RUN" ]] || { echo "gate_fail_fast_stdout_order: missing $HEY_RUN (run make all)" >&2; exit 1; }
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-fail-order.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-cat > "$WORK/fail.hey" <<'HEY'
+cat > "$WORK/fail.jyt" <<'HEY'
 program
   says "one"
   says "two"
@@ -23,7 +23,7 @@ end
 HEY
 printf 'one\ntwo\nhey error: boom\n' > "$WORK/fail.expected"
 
-cat > "$WORK/divide.hey" <<'HEY'
+cat > "$WORK/divide.jyt" <<'HEY'
 fn divide(a, b)
   return a / b
 end
@@ -35,7 +35,7 @@ end
 HEY
 printf 'one\nhey error: arithmetic: / by zero\n' > "$WORK/divide.expected"
 
-cat > "$WORK/actor.hey" <<'HEY'
+cat > "$WORK/actor.jyt" <<'HEY'
 actor Breaks
   receive message
   fail "actor boom"
@@ -51,7 +51,7 @@ end
 HEY
 printf 'one\nhey error: actor boom\nhey: actor Breaks (pid PID) stopped by a runtime error\ntwo\n' > "$WORK/actor.expected"
 
-cat > "$WORK/warn.hey" <<'HEY'
+cat > "$WORK/warn.jyt" <<'HEY'
 program
   says "one"
   warn "careful"
@@ -75,13 +75,13 @@ check() {
 }
 
 for name in fail divide actor warn; do
-  "$HEY" build "$WORK/$name.hey" -o "$WORK/$name.bin" > "$WORK/$name.build" 2>&1 || {
+  "$HEY" build "$WORK/$name.jyt" -o "$WORK/$name.bin" > "$WORK/$name.build" 2>&1 || {
     echo "FAIL native $name: build failed" >&2; cat "$WORK/$name.build" >&2; failures=$((failures + 1)); continue;
   }
   # `| cat` makes stdout a pipe, the case where stdio block-buffers it.
   { "$WORK/$name.bin" 2>&1 || true; } | cat > "$WORK/$name.native"
   check native "$name" "$WORK/$name.native"
-  { "$HEY_RUN" "$WORK/$name.hey" 2>&1 || true; } | cat > "$WORK/$name.interp"
+  { "$HEY_RUN" "$WORK/$name.jyt" 2>&1 || true; } | cat > "$WORK/$name.interp"
   check interpret "$name" "$WORK/$name.interp"
 done
 

@@ -20,12 +20,12 @@ $.extra:extra_field
 OUT
 
 # stage0 lane retired: stage 0 deleted (the native-C `heyc stage0-build` lane). The interpreter and the product each
-[ -x build/hey-selfc ] || { echo 'schema_validation_llvm: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-FIXTURE=test/fixtures/compiler/schema_validation_llvm.hey
-./bin/hey "$FIXTURE" >"$OUT/interp.out" 2>"$OUT/interp.err"
+[ -x build/jyt-selfc ] || { echo 'schema_validation_llvm: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+FIXTURE=test/fixtures/compiler/schema_validation_llvm.jyt
+./bin/jayotee "$FIXTURE" >"$OUT/interp.out" 2>"$OUT/interp.err"
 cmp "$OUT/expected" "$OUT/interp.out"
 
-./bin/hey build --receipt "$FIXTURE" \
+./bin/jayotee build --receipt "$FIXTURE" \
   -o "$OUT/llvm" >"$OUT/llvm-build.out" 2>"$OUT/llvm-build.err"
 "$OUT/llvm" >"$OUT/llvm.out" 2>"$OUT/llvm.err"
 cmp "$OUT/expected" "$OUT/llvm.out"

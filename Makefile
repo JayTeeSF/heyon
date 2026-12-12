@@ -114,9 +114,9 @@ JYT_CLI_DRIVER_DEPS := runtime/jyt_cli_driver.h runtime/jyt_driver_platform.h ru
 	runtime/driver_common.h runtime/driver_common.c
 HOST_MULTICALL_SUBCMD_BINS := bin/jayotee-compile bin/subcmds/jayotee-compile bin/subcmds/jayotee-phase bin/subcmds/jayotee-selfc bin/subcmds/jayotee-native bin/subcmds/jayotee-openssl-flags bin/subcmds/jayotee-toolchain bin/subcmds/jayotee-help libexec/jayotee-command
 HOST_MULTICALL_BINS := bin/jayotee bin/jt $(HOST_MULTICALL_SUBCMD_BINS)
-LANGUAGE_SPECS := $(sort $(wildcard specs/language/*.hey))
+LANGUAGE_SPECS := $(sort $(wildcard specs/language/*.jyt))
 REPL_SPECS := $(sort $(wildcard specs/repl/*.in))
-EXAMPLE_SPECS := $(sort $(wildcard examples/*.hey))
+EXAMPLE_SPECS := $(sort $(wildcard examples/*.jyt))
 
 .PHONY: value-semantics-falsification all help package-tool clean distclean rebuild fresh retest verify test test-actor-gates test-wired-regressions test-platform-regressions test-watched-red full-test examples ci language-specs example-specs native-specs native-full-test native-build-smoke sanitize-smoke actor-capacity-smoke scheduler-profile-smoke profile-smoke repl-specs repl-backend-matrix repl-selfhost-import-smoke regression-smoke docs-smoke docs-layout-smoke doc-site-canonical-smoke learning-portal-smoke doc-notation-smoke source-zip-smoke conformance-smoke compiler-contract-smoke mir-boxed-dominance-smoke version-smoke backend-world-smoke llvm-build-smoke backend-world-hang-probe-smoke llvm-actor-args-smoke llvm-expected-error-smoke llvm-build-dir-smoke llvm-toolchain-smoke dist-product-run-smoke dist-gates self-hosted-ir-handoff-smoke selfhost-llvm-emitter-smoke backend-selection-smoke backend-public-surface-smoke package-help dist dist-host dist-sdk-host dist-sdk-host-contained dist-sdk-slim dist-run-host dist-linux-x64 dist-darwin-arm64 install-host install-dist uninstall-host release-build docker-linux docker-linux-runtime docker-linux-dev docker-linux-test docker-devtools docker-devtools-arm64 docker-devtools-test
 
@@ -125,7 +125,7 @@ JYT_BUILD_STACK_KB ?= 65520
 JYT_RAISE_STACK := ulimit -s $(JYT_BUILD_STACK_KB) 2>/dev/null || true;
 # The self-hosted driver has one MIR consumer, the Hey LLVM emitter: MIR it cannot lower fails the build.
 # Measured lane state: test/gate_stdlib_three_lanes.sh (stdlib modules, run by `make test`) and
-# test/gate_examples_three_lanes.sh (examples/*.hey, run by hand).
+# test/gate_examples_three_lanes.sh (examples/*.jyt, run by hand).
 
 # The APPLICATION lane's pipeline: every HIR/MIR/LLVM byte emitted by the Hey implementations.
 SELFC_PIPELINE_PRODUCT := $(BUILD_DIR)/jyt-selfc-pipeline-product
@@ -327,10 +327,6 @@ bin/jt: bin/jayotee
 	@mkdir -p $(dir $@)
 	ln -sfn jayotee $@
 
-bin/jayotee: bin/jayotee
-	@mkdir -p $(dir $@)
-	ln -sfn jayotee $@
-
 $(HOST_MULTICALL_SUBCMD_BINS): $(BUILD_DIR)/jyt-compile
 	@mkdir -p $(dir $@)
 	cp -f $< $@.tmp.$$$$ && chmod 0755 $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
@@ -356,7 +352,7 @@ clean:
 	test ! -e $(BUILD_DIR)
 
 distclean: clean
-	rm -rf .hey .jyt bootstrap $(HOST_MULTICALL_BINS) bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-compile bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-lsp bin/jayotee-fix bin/jayotee-audit bin/jayotee-explain
+	rm -rf .jyt .jyt bootstrap $(HOST_MULTICALL_BINS) bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-compile bin/jayotee-package bin/jayotee-packager bin/jayotee-install bin/jayotee-lsp bin/jayotee-fix bin/jayotee-audit bin/jayotee-explain
 
 rebuild: clean all
 
@@ -445,21 +441,21 @@ native-full-test: $(PRODUCT_TOOLS)
 
 # Product builds and their program output.
 native-build-smoke: $(SMOKE_PREREQ_TOOLS)
-	./bin/jayotee build examples/imports_main.hey -o $(BUILD_DIR)/imports-app
+	./bin/jayotee build examples/imports_main.jyt -o $(BUILD_DIR)/imports-app
 	./$(BUILD_DIR)/imports-app | grep -E 'Hello, Ada|Ada: 2' >/dev/null
-	./bin/jayotee build examples/hello.hey -o $(BUILD_DIR)/hello-native
+	./bin/jayotee build examples/hello.jyt -o $(BUILD_DIR)/hello-native
 	./$(BUILD_DIR)/hello-native | grep 'Hello, world' >/dev/null
-	./bin/jayotee build specs/language/230_typed_ir_compression_native.hey -o $(BUILD_DIR)/typed-ir-compression
+	./bin/jayotee build specs/language/230_typed_ir_compression_native.jyt -o $(BUILD_DIR)/typed-ir-compression
 	./$(BUILD_DIR)/typed-ir-compression | grep '^5$$' >/dev/null
 	# RED control: a planted wrong expected value must not match.
 	! ./$(BUILD_DIR)/typed-ir-compression | grep '^6$$' >/dev/null
-	./bin/jayotee build specs/language/240_typed_function_native.hey -o $(BUILD_DIR)/typed-function-native
+	./bin/jayotee build specs/language/240_typed_function_native.jyt -o $(BUILD_DIR)/typed-function-native
 	./$(BUILD_DIR)/typed-function-native | grep -E '^42$$|^84$$' >/dev/null
-	./bin/jayotee build specs/language/260_json_string_key_fast_path.hey -o $(BUILD_DIR)/json-string-key-fast
+	./bin/jayotee build specs/language/260_json_string_key_fast_path.jyt -o $(BUILD_DIR)/json-string-key-fast
 	./$(BUILD_DIR)/json-string-key-fast | grep 'Ada' >/dev/null
-	./bin/jayotee build specs/language/300_streaming_file_and_parse_primitives.hey -o $(BUILD_DIR)/stream-parse-native
+	./bin/jayotee build specs/language/300_streaming_file_and_parse_primitives.jyt -o $(BUILD_DIR)/stream-parse-native
 	./$(BUILD_DIR)/stream-parse-native | grep '^123$$' >/dev/null
-	./bin/jayotee build examples/pooled_counter.hey -o $(BUILD_DIR)/pooled-counter
+	./bin/jayotee build examples/pooled_counter.jyt -o $(BUILD_DIR)/pooled-counter
 	./$(BUILD_DIR)/pooled-counter | grep 'visits: 2' >/dev/null
 
 scheduler-profile-smoke: $(PRODUCT_TOOLS)
@@ -470,7 +466,7 @@ scheduler-profile-smoke: $(PRODUCT_TOOLS)
 # The product profiles its own compiled binary.
 profile-smoke: $(PRODUCT_TOOLS)
 	rm -rf $(BUILD_DIR)/profile-smoke
-	./bin/subcmds/jayotee-profile-native test/fixtures/workloads/c10k_actor_ping.hey --out $(BUILD_DIR)/profile-smoke >/dev/null
+	./bin/subcmds/jayotee-profile-native test/fixtures/workloads/c10k_actor_ping.jyt --out $(BUILD_DIR)/profile-smoke >/dev/null
 	test -s $(BUILD_DIR)/profile-smoke/report.txt
 
 repl-specs: $(SMOKE_PREREQ_TOOLS)
@@ -483,7 +479,7 @@ repl-selfhost-import-smoke: $(SMOKE_PREREQ_TOOLS)
 	test/run_repl_selfhost_import_smoke.sh
 
 actor-capacity-smoke: all
-	./bin/jayotee build test/fixtures/workloads/actor_capacity.hey -o $(BUILD_DIR)/actor-capacity-smoke >/dev/null
+	./bin/jayotee build test/fixtures/workloads/actor_capacity.jyt -o $(BUILD_DIR)/actor-capacity-smoke >/dev/null
 	$(BUILD_DIR)/actor-capacity-smoke 10000 80 > $(BUILD_DIR)/actor-capacity-smoke.out
 	grep '^status=ok$$' $(BUILD_DIR)/actor-capacity-smoke.out >/dev/null
 	grep '^actors=10000$$' $(BUILD_DIR)/actor-capacity-smoke.out >/dev/null
@@ -493,7 +489,7 @@ doc-notation-smoke:
 	! grep -R "push(items" examples >/dev/null
 
 # Actor shutdown gate: interpreter actor paths stay data-race free (TSan strict) and memory-error free during execution (ASan with detect_leaks=0 -- the end-of-process leak audit is a separate ledgered item).
-SANITIZE_SMOKE_SPECS := specs/language/975_named_jobs_reliability.hey specs/language/976_named_jobs_cancellation.hey specs/language/981_named_jobs_adaptive_scaling.hey specs/language/986_named_jobs_partitioned.hey specs/language/988_thin_job_declaration.hey specs/language/991_scheduler_contention_reduction.hey specs/language/992_generation2_scheduler.hey specs/language/993_reactor_persistent_registration_stress.hey specs/language/030_actor_echo.hey specs/language/100_supervisor_restart.hey
+SANITIZE_SMOKE_SPECS := specs/language/975_named_jobs_reliability.jyt specs/language/976_named_jobs_cancellation.jyt specs/language/981_named_jobs_adaptive_scaling.jyt specs/language/986_named_jobs_partitioned.jyt specs/language/988_thin_job_declaration.jyt specs/language/991_scheduler_contention_reduction.jyt specs/language/992_generation2_scheduler.jyt specs/language/993_reactor_persistent_registration_stress.jyt specs/language/030_actor_echo.jyt specs/language/100_supervisor_restart.jyt
 TSAN_CC ?= $(CC)
 ASAN_CC ?= $(CC)
 ifeq ($(shell uname -s),Linux)
@@ -519,31 +515,31 @@ sanitize-smoke: $(SMOKE_PREREQ_TOOLS)
 	  ASAN_OPTIONS=$(ASAN_SMOKE_OPTIONS) "$(BUILD_DIR)/sanitize-bins/asan-$$safe" >/dev/null 2>$(BUILD_DIR)/sanitize-asan.log || { cat $(BUILD_DIR)/sanitize-asan.log; exit 1; }; \
 	done
 	@echo "tsan reactor shutdown program"
-	@JYT_LLVM_CC="$(TSAN_CC) -fsanitize=thread -fno-omit-frame-pointer" ./bin/jayotee build test/fixtures/compiler/reactor_shutdown_app.hey -o $(BUILD_DIR)/sanitize-bins/reactor-tsan >/dev/null
+	@JYT_LLVM_CC="$(TSAN_CC) -fsanitize=thread -fno-omit-frame-pointer" ./bin/jayotee build test/fixtures/compiler/reactor_shutdown_app.jyt -o $(BUILD_DIR)/sanitize-bins/reactor-tsan >/dev/null
 	@$(BUILD_DIR)/sanitize-bins/reactor-tsan >/dev/null 2>$(BUILD_DIR)/sanitize-reactor-tsan.log || { cat $(BUILD_DIR)/sanitize-reactor-tsan.log; exit 1; }
 	@! grep -q "WARNING: ThreadSanitizer" $(BUILD_DIR)/sanitize-reactor-tsan.log
 	@echo "asan+ubsan reactor shutdown program"
-	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/reactor_shutdown_app.hey -o $(BUILD_DIR)/sanitize-bins/reactor-asan >/dev/null
+	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/reactor_shutdown_app.jyt -o $(BUILD_DIR)/sanitize-bins/reactor-asan >/dev/null
 	@ASAN_OPTIONS=$(ASAN_SMOKE_OPTIONS) $(BUILD_DIR)/sanitize-bins/reactor-asan >/dev/null 2>$(BUILD_DIR)/sanitize-reactor-asan.log || { cat $(BUILD_DIR)/sanitize-reactor-asan.log; exit 1; }
 	@echo "tsan I5 refcount field: actor.send + Jobs.enqueue, with and without JYT_RC_ASSERT"
-	@JYT_LLVM_CC="$(TSAN_CC) -fsanitize=thread -fno-omit-frame-pointer" ./bin/jayotee build test/fixtures/compiler/rc_field_tsan_workload.hey -o $(BUILD_DIR)/sanitize-bins/rcfield-tsan >/dev/null
+	@JYT_LLVM_CC="$(TSAN_CC) -fsanitize=thread -fno-omit-frame-pointer" ./bin/jayotee build test/fixtures/compiler/rc_field_tsan_workload.jyt -o $(BUILD_DIR)/sanitize-bins/rcfield-tsan >/dev/null
 	@for mode in "" 1; do \
 	  JYT_RC_ASSERT=$$mode $(BUILD_DIR)/sanitize-bins/rcfield-tsan >/dev/null 2>$(BUILD_DIR)/sanitize-rcfield-tsan.log || { cat $(BUILD_DIR)/sanitize-rcfield-tsan.log; exit 1; }; \
 	  if grep -q "WARNING: ThreadSanitizer" $(BUILD_DIR)/sanitize-rcfield-tsan.log; then cat $(BUILD_DIR)/sanitize-rcfield-tsan.log; exit 1; fi; \
 	  if grep -q "JYT_RC_ASSERT violation" $(BUILD_DIR)/sanitize-rcfield-tsan.log; then cat $(BUILD_DIR)/sanitize-rcfield-tsan.log; exit 1; fi; \
 	done
 	@echo "asan+ubsan I5 refcount field: actor.send + Jobs.enqueue, with and without JYT_RC_ASSERT"
-	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/rc_field_tsan_workload.hey -o $(BUILD_DIR)/sanitize-bins/rcfield-asan >/dev/null
+	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/rc_field_tsan_workload.jyt -o $(BUILD_DIR)/sanitize-bins/rcfield-asan >/dev/null
 	@for mode in "" 1; do \
 	  ASAN_OPTIONS=$(ASAN_SMOKE_OPTIONS) JYT_RC_ASSERT=$$mode $(BUILD_DIR)/sanitize-bins/rcfield-asan >/dev/null 2>$(BUILD_DIR)/sanitize-rcfield-asan.log || { cat $(BUILD_DIR)/sanitize-rcfield-asan.log; exit 1; }; \
 	  if grep -q "ERROR: AddressSanitizer" $(BUILD_DIR)/sanitize-rcfield-asan.log; then cat $(BUILD_DIR)/sanitize-rcfield-asan.log; exit 1; fi; \
 	done
 	@echo "asan+ubsan I5 copy-on-write value-semantics workload"
-	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/rc_cow_ab_workload.hey -o $(BUILD_DIR)/sanitize-bins/rccow-asan >/dev/null
+	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/compiler/rc_cow_ab_workload.jyt -o $(BUILD_DIR)/sanitize-bins/rccow-asan >/dev/null
 	@ASAN_OPTIONS=$(ASAN_SMOKE_OPTIONS) $(BUILD_DIR)/sanitize-bins/rccow-asan >/dev/null 2>$(BUILD_DIR)/sanitize-rccow-asan.log || { cat $(BUILD_DIR)/sanitize-rccow-asan.log; exit 1; }
 	@if grep -q "ERROR: AddressSanitizer" $(BUILD_DIR)/sanitize-rccow-asan.log; then cat $(BUILD_DIR)/sanitize-rccow-asan.log; exit 1; fi
 	@echo "asan+ubsan web bounded connection pool"
-	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/web_conn_pool/serve_pool_finite.hey -o $(BUILD_DIR)/sanitize-bins/pool-asan >/dev/null
+	@JYT_LLVM_CC="$(ASAN_CC) $(ASAN_UBSAN_FLAGS)" ./bin/jayotee build test/fixtures/web_conn_pool/serve_pool_finite.jyt -o $(BUILD_DIR)/sanitize-bins/pool-asan >/dev/null
 	@ASAN_OPTIONS=$(ASAN_SMOKE_OPTIONS) $(BUILD_DIR)/sanitize-bins/pool-asan >/dev/null 2>$(BUILD_DIR)/sanitize-pool-asan.log || { cat $(BUILD_DIR)/sanitize-pool-asan.log; exit 1; }
 	@! grep -q "AddressSanitizer" $(BUILD_DIR)/sanitize-pool-asan.log || { cat $(BUILD_DIR)/sanitize-pool-asan.log; exit 1; }
 	@echo "asan+ubsan web bounded connection pool SATURATED past its bound"
@@ -578,7 +574,7 @@ docs-layout-smoke:
 	test -f $(BUILD_DIR)/docs-layout-reference/docs__developers__concurrency-and-jobs.html
 	test -f $(BUILD_DIR)/docs-layout-reference/docs__developers__stdlib__collections.html
 	test -f $(BUILD_DIR)/docs-layout-reference/learn/index.html
-	test -f $(BUILD_DIR)/docs-layout-reference/learn/assets/hey-browser.js
+	test -f $(BUILD_DIR)/docs-layout-reference/learn/assets/jyt-browser.js
 	test -f $(BUILD_DIR)/docs-layout-water/learn/index.html
 	! grep -R '/api/run' $(BUILD_DIR)/docs-layout-reference/learn $(BUILD_DIR)/docs-layout-water/learn >/dev/null
 	! grep -R 'bootstrap@' $(BUILD_DIR)/docs-layout-reference $(BUILD_DIR)/docs-layout-water >/dev/null
@@ -593,7 +589,7 @@ version-smoke: $(SMOKE_PREREQ_TOOLS)
 	./bin/subcmds/jayotee-version current-tag | grep '^v$(VERSION)$$' >/dev/null
 	./bin/subcmds/jayotee-version next | grep '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$$' >/dev/null
 	test "$$(./bin/subcmds/jayotee-version next)" != "$(VERSION)"
-	./bin/jayotee test specs/language/675_version_module_single_source.hey
+	./bin/jayotee test specs/language/675_version_module_single_source.jyt
 	./bin/jayotee --version | grep '^$(VERSION)$$' >/dev/null
 	./bin/jayotee -i --version | grep '^$(VERSION)$$' >/dev/null
 	./libexec/test --version | grep '^$(VERSION)$$' >/dev/null
@@ -643,8 +639,8 @@ regression-smoke: $(SMOKE_PREREQ_TOOLS)
 	test/regression_statement_position_calls.sh
 	test/regression_path_spelling_unit_kind.sh
 	test/regression_launcher_spelling_matrix.sh
-	test/regression_hey_cache_compiler_build_dir.sh
-	test/regression_hey_calibrate.sh
+	test/regression_jyt_cache_compiler_build_dir.sh
+	test/regression_jyt_calibrate.sh
 	test/regression_1195_actor_footprint_bound.sh
 	test/regression_1196_actor_send_single_clone.sh
 	test/regression_tvos_prohibited_apis.sh
@@ -657,13 +653,13 @@ value-semantics-falsification: $(PRODUCT_TOOLS)
 
 backend-world-smoke: $(SMOKE_PREREQ_TOOLS)
 	rm -rf $(BUILD_DIR)/backend-world-smoke
-	./bin/subcmds/jayotee-backend-world --paths "examples/hello.hey examples/llvm_scalar_smoke.hey specs/language/358_function_branch_returns.hey" --backends llvm --out $(BUILD_DIR)/backend-world-smoke | grep 'winner_by_coverage=' >/dev/null
-	./bin/subcmds/jayotee-backend-world --paths "examples/hello.hey tools/check_markdown_links.jyt test/fixtures/workloads/c10k_actor_ping.hey" --backends llvm --out $(BUILD_DIR)/backend-world-scope-smoke > $(BUILD_DIR)/backend-world-scope-smoke.out
+	./bin/subcmds/jayotee-backend-world --paths "examples/hello.jyt examples/llvm_scalar_smoke.jyt specs/language/358_function_branch_returns.jyt" --backends llvm --out $(BUILD_DIR)/backend-world-smoke | grep 'winner_by_coverage=' >/dev/null
+	./bin/subcmds/jayotee-backend-world --paths "examples/hello.jyt tools/check_markdown_links.jyt test/fixtures/workloads/c10k_actor_ping.jyt" --backends llvm --out $(BUILD_DIR)/backend-world-scope-smoke > $(BUILD_DIR)/backend-world-scope-smoke.out
 	grep 'backend_scope_summary=language_surface' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
 	grep 'backend_scope_summary=development_tooling' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
 	grep 'backend_scope_summary=challenge_benchmark' $(BUILD_DIR)/backend-world-scope-smoke.out >/dev/null
 	test -s $(BUILD_DIR)/backend-world-smoke/backend-world.tsv
-	grep '^examples/hello.hey	llvm	' $(BUILD_DIR)/backend-world-smoke/backend-world.tsv >/dev/null
+	grep '^examples/hello.jyt	llvm	' $(BUILD_DIR)/backend-world-smoke/backend-world.tsv >/dev/null
 
 llvm-build-smoke: $(SMOKE_PREREQ_TOOLS)
 	test/run_llvm_build_smoke.sh
@@ -674,21 +670,21 @@ llvm-mir-example-world: $(SMOKE_PREREQ_TOOLS)
 	./bin/subcmds/jayotee-backend-world --paths "$(EXAMPLE_SPECS)" --backends llvm --out $(BUILD_DIR)/llvm-mir-example-world
 
 backend-world-hang-probe-smoke: $(SMOKE_PREREQ_TOOLS)
-	./bin/subcmds/jayotee-backend-world-hang-probe --paths examples/hello.hey --backends llvm --per-row-timeout-seconds 20 --build-timeout-seconds 15 --run-timeout-seconds 5 --out $(BUILD_DIR)/backend-world-hang-probe-smoke | grep 'hang_probe_summary status=ok' >/dev/null
+	./bin/subcmds/jayotee-backend-world-hang-probe --paths examples/hello.jyt --backends llvm --per-row-timeout-seconds 20 --build-timeout-seconds 15 --run-timeout-seconds 5 --out $(BUILD_DIR)/backend-world-hang-probe-smoke | grep 'hang_probe_summary status=ok' >/dev/null
 
 
 llvm-actor-args-smoke: $(SMOKE_PREREQ_TOOLS)
 	test/run_llvm_actor_args_smoke.sh
 
 llvm-expected-error-smoke: $(SMOKE_PREREQ_TOOLS)
-	@for spec in specs/language/055_fail_statement.hey specs/language/056_runtime_error_send.hey specs/language/361_spawn_named_negative.hey specs/language/637_supervise_named_negative.hey examples/runtime_error_sub.hey examples/fail_statement.hey examples/runtime_error_send.hey; do \
+	@for spec in specs/language/055_fail_statement.jyt specs/language/056_runtime_error_send.jyt specs/language/361_spawn_named_negative.jyt specs/language/637_supervise_named_negative.jyt examples/runtime_error_sub.jyt examples/fail_statement.jyt examples/runtime_error_send.jyt; do \
 	  safe=$$(printf '%s' "$$spec" | tr '/.' '__'); \
 	  ./bin/jayotee build "$$spec" -o $(BUILD_DIR)/llvm-expected-$$safe >/dev/null || { echo "llvm-expected-error-smoke: product build failed: $$spec"; exit 1; }; \
 	  if $(BUILD_DIR)/llvm-expected-$$safe >$(BUILD_DIR)/llvm-expected-$$safe.out 2>$(BUILD_DIR)/llvm-expected-$$safe.err; then echo "expected llvm error did not fail: $$spec"; exit 1; fi; \
 	  grep 'hey error:' $(BUILD_DIR)/llvm-expected-$$safe.err >/dev/null || { echo "llvm-expected-error-smoke: no hey error: line: $$spec"; exit 1; }; \
 	done
 	@# RED control: a program that succeeds must not pass as an expected error.
-	@./bin/jayotee build examples/hello.hey -o $(BUILD_DIR)/llvm-expected-red-hello >/dev/null
+	@./bin/jayotee build examples/hello.jyt -o $(BUILD_DIR)/llvm-expected-red-hello >/dev/null
 	@$(BUILD_DIR)/llvm-expected-red-hello >/dev/null 2>$(BUILD_DIR)/llvm-expected-red-hello.err
 	@! grep 'hey error:' $(BUILD_DIR)/llvm-expected-red-hello.err >/dev/null
 
@@ -696,8 +692,8 @@ llvm-expected-error-smoke: $(SMOKE_PREREQ_TOOLS)
 llvm-build-dir-smoke: $(SMOKE_PREREQ_TOOLS)
 	rm -rf $(BUILD_DIR)/llvm-build-dir-smoke
 	mkdir -p $(BUILD_DIR)/llvm-build-dir-smoke
-	./bin/jayotee build examples/llvm_scalar_smoke.hey -o $(BUILD_DIR)/llvm-build-dir-smoke/scalar >/dev/null
-	./bin/jayotee build examples/llvm_runtime_call_smoke.hey -o $(BUILD_DIR)/llvm-build-dir-smoke/runtime_calls >/dev/null
+	./bin/jayotee build examples/llvm_scalar_smoke.jyt -o $(BUILD_DIR)/llvm-build-dir-smoke/scalar >/dev/null
+	./bin/jayotee build examples/llvm_runtime_call_smoke.jyt -o $(BUILD_DIR)/llvm-build-dir-smoke/runtime_calls >/dev/null
 	$(BUILD_DIR)/llvm-build-dir-smoke/scalar | grep -E 'llvm smoke|42' >/dev/null
 	$(BUILD_DIR)/llvm-build-dir-smoke/runtime_calls | grep 'alpha beta' >/dev/null
 	! $(BUILD_DIR)/llvm-build-dir-smoke/runtime_calls | grep 'alpha gamma' >/dev/null
@@ -718,13 +714,13 @@ selfhost-llvm-emitter-smoke: $(SMOKE_PREREQ_TOOLS)
 
 self-hosted-ir-handoff-smoke: $(SMOKE_PREREQ_TOOLS) $(SMOKE_PREREQ_SELFC)
 	rm -f $(BUILD_DIR)/self-hosted-mir-smoke.mir
-	./bin/subcmds/jayotee-selfc --emit-mir test/fixtures/compiler/ir_scalar_smoke.hey -o $(BUILD_DIR)/self-hosted-mir-smoke.mir >/dev/null
+	./bin/subcmds/jayotee-selfc --emit-mir test/fixtures/compiler/ir_scalar_smoke.jyt -o $(BUILD_DIR)/self-hosted-mir-smoke.mir >/dev/null
 	grep -F 'hey-mir' $(BUILD_DIR)/self-hosted-mir-smoke.mir >/dev/null
 
 # The product is the only compiler: bin/jayotee build is the self-hosted driver and its receipt names the route.
 backend-selection-smoke: $(SMOKE_PREREQ_TOOLS)
 	rm -f $(BUILD_DIR)/hello-backend-default $(BUILD_DIR)/hello-backend-native-c
-	./bin/jayotee build --receipt examples/hello.hey -o $(BUILD_DIR)/hello-backend-default > $(BUILD_DIR)/hello-backend-default.receipt
+	./bin/jayotee build --receipt examples/hello.jyt -o $(BUILD_DIR)/hello-backend-default > $(BUILD_DIR)/hello-backend-default.receipt
 	grep -qx 'selfhost_emitter_backend=llvm' $(BUILD_DIR)/hello-backend-default.receipt
 	grep -qx 'selfhost_output_backend=llvm' $(BUILD_DIR)/hello-backend-default.receipt
 	grep -qx 'selfhost_consumer=hey-llvm-text' $(BUILD_DIR)/hello-backend-default.receipt
@@ -732,20 +728,20 @@ backend-selection-smoke: $(SMOKE_PREREQ_TOOLS)
 	grep -q '^selfhost_mir=hey-mir-' $(BUILD_DIR)/hello-backend-default.receipt
 	$(BUILD_DIR)/hello-backend-default | grep 'Hello, world' >/dev/null
 	# RED: there is no backend selector; hey build refuses the option (exit 2) and writes nothing.
-	! ./bin/jayotee build '--back''end' native-c examples/hello.hey -o $(BUILD_DIR)/hello-backend-native-c >/dev/null 2>&1
+	! ./bin/jayotee build '--back''end' native-c examples/hello.jyt -o $(BUILD_DIR)/hello-backend-native-c >/dev/null 2>&1
 	test ! -e $(BUILD_DIR)/hello-backend-native-c
-	./bin/jayotee test specs/compiler/944_default_north_star_backend_contract.hey
+	./bin/jayotee test specs/compiler/944_default_north_star_backend_contract.jyt
 
 backend-public-surface-smoke: $(SMOKE_PREREQ_HEY)
 	./bin/jayotee help >/dev/null
 	! ./bin/jayotee help | grep -- '--r[u]nner' >/dev/null
-	! ./bin/jayotee build '--run''ner' llvm examples/hello.hey -o $(BUILD_DIR)/backend-public-surface-runner >/dev/null 2>&1
+	! ./bin/jayotee build '--run''ner' llvm examples/hello.jyt -o $(BUILD_DIR)/backend-public-surface-runner >/dev/null 2>&1
 	! grep -R -- '--r[u]nner' README.md docs/developers/00-quick-start.md docs/developers/tutorial.md docs/README.md >/dev/null
 
 package-help:
 	@echo 'Useful targets:'
 	@echo '  make rebuild   clean build/ and rebuild the Hey toolchain'
-	@echo '  make fresh     clean build/ and .hey/ then rebuild the Hey toolchain'
+	@echo '  make fresh     clean build/ and .jyt/ then rebuild the Hey toolchain'
 	@echo '  make test      run the fast persistent language/REPL/CLI/doc suite'
 	@echo '  make full-test run every persistent language and REPL spec'
 	@echo '  make examples  run all example program specs'
@@ -781,6 +777,7 @@ package-help:
 # Compiler design and idiomatic Hey coaching are audited via `hey_advisor` and `hey-coach`.
 test: $(PRODUCT_TOOLS)
 	sh test/gate_make_no_stage0.sh
+	sh test/gate_zero_legacy_brand.sh
 	sh test/gate_zero_pii.sh
 	ruby test/gate_license_boundary.rb
 	ruby test/gate_zero_cruft_architecture.rb
@@ -790,7 +787,7 @@ test: $(PRODUCT_TOOLS)
 	ruby test/gate_interpreter_mode_before_file.rb
 	sh test/gate_package_test_red_control.sh
 	sh test/regression_jyt_packager.sh
-	sh test/gate_hey_toolchain_routes.sh
+	sh test/gate_jyt_toolchain_routes.sh
 	sh test/gate_stdlib_import_root.sh
 	sh test/gate_checked_stdout_write.sh
 	bash test/gate_native_link_libs_single_source.sh
@@ -823,17 +820,17 @@ test: $(PRODUCT_TOOLS)
 	ruby test/gate_native_string_conversion.rb
 	ruby test/gate_native_type_source_matrix.rb
 	sh test/gate_repl_eval_structured_inputs.sh
-	sh test/gate_interactive_hey_repl.sh
+	sh test/gate_interactive_jyt_repl.sh
 	sh test/gate_v011_missing_program_and_sdk_ux.sh
 	sh test/gate_v012_jayotee_cli_and_extensions.sh
 	sh test/gate_v013_jyt_native_and_env.sh
 	./bin/jayotee tools/string_length_ratchet.jyt --check
 	bash test/gate_string_length_stored.sh
-	./bin/jayotee test/minispec/supervision_expression_children_spec.hey
+	./bin/jayotee test/minispec/supervision_expression_children_spec.jyt
 	sh test/regression_boxed_boolean_false_truthy.sh
 	ruby test/warn_boxed_and_narrowing_test.rb
 	ruby test/optional_pkg_import_and_lock_trim_test.rb
-	ruby test/sds_cow_and_heystr_fastpath_test.rb
+	ruby test/sds_cow_and_jytstr_fastpath_test.rb
 	ruby test/record_shape_ic_test.rb
 	ruby test/native_compiler_test_drivers_test.rb
 	ruby test/real_ir_graph_fixture_opcodes_test.rb
@@ -893,8 +890,8 @@ docker-linux: docker-linux-runtime docker-linux-dev
 docker-linux-test: docker-linux
 	$(DOCKER) run --rm $(DOCKER_IMAGE) --version | grep '$(VERSION)' >/dev/null
 	$(DOCKER) run --rm --entrypoint sh $(DOCKER_IMAGE) -lc 'command -v hey' >/dev/null
-	$(DOCKER) run --rm $(DOCKER_DEV_IMAGE) sh -lc 'hey test /opt/hey/examples/hello.hey' | grep 'PASS: hello world' >/dev/null
-	$(DOCKER) run --rm $(DOCKER_DEV_IMAGE) sh -lc 'hey build /opt/hey/examples/hello.hey -o /tmp/hello && /tmp/hello' | grep 'Hello, world' >/dev/null
+	$(DOCKER) run --rm $(DOCKER_DEV_IMAGE) sh -lc 'hey test /opt/hey/examples/hello.jyt' | grep 'PASS: hello world' >/dev/null
+	$(DOCKER) run --rm $(DOCKER_DEV_IMAGE) sh -lc 'hey build /opt/hey/examples/hello.jyt -o /tmp/hello && /tmp/hello' | grep 'Hello, world' >/dev/null
 
 # Developer/profiling image. On an M3 Mac, linux/arm64 runs natively inside Docker Desktop/Rancher Desktop.
 docker-devtools:
@@ -1094,7 +1091,7 @@ WIRED_REGRESSION_SCRIPTS := \
 	test/regression_unified_io_product_lanes.sh \
 	test/regression_extern_boxed_comparison.sh \
 	test/regression_llvm_spread_positions.sh \
-	test/regression_hey_native_cache_dispatch.sh \
+	test/regression_jyt_native_cache_dispatch.sh \
 	test/regression_crypto_argon2id_kdf.sh \
 	test/regression_delete_runtime_abi.sh \
 	test/regression_vendor_parallel_jobs.sh \
@@ -1120,9 +1117,9 @@ WIRED_REGRESSION_SCRIPTS := \
 	test/regression_ergonomic_strings_and_negation.sh \
 	test/regression_htgz_run_local_script.sh \
 	test/regression_interactive_shell_handoff.sh \
-	test/regression_hey_installer_env_namespace.sh \
-	test/regression_installed_hey_cache.sh \
-	test/regression_hey_run_canonical_source_dependencies.sh \
+	test/regression_jyt_installer_env_namespace.sh \
+	test/regression_installed_jayotee_cache.sh \
+	test/regression_jyt_run_canonical_source_dependencies.sh \
 	test/regression_htgz_env_isolation.sh \
 	test/regression_interpreter_while_contained_condition_cleanup.sh \
 	test/regression_l8_product_matrix_capability_coverage.sh \

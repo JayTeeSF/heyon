@@ -4,7 +4,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT="build/regression-actor-local-loop-dominance"
 rm -rf "$OUT" "$OUT.ll"
-./bin/hey build --keep-ir test/fixtures/compiler/actor_local_loop_dominance.hey -o "$OUT" >/dev/null
+./bin/jayotee build --keep-ir test/fixtures/compiler/actor_local_loop_dominance.jyt -o "$OUT" >/dev/null
 awk '
   /^define .* @(__hey_program_main|hey_actor_turn_)/ { in_fn = 1; first_block = 0; bad_alloca = 0; next }
   in_fn && /^}/ { in_fn = 0; next }

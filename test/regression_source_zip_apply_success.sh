@@ -27,7 +27,7 @@ printf 'obsolete\n' > "$repo/docs/obsolete-release-note.md"
   git commit -qm baseline
 )
 
-unzip -p "$archive" libexec/hey-apply-source-zip > "$installer"
+unzip -p "$archive" libexec/jyt-apply-source-zip > "$installer"
 chmod +x "$installer"
 "$installer" "$archive" --repo "$repo" > "$root/apply.out"
 
@@ -36,10 +36,10 @@ test ! -e "$repo/docs/obsolete-release-note.md"
 test -f "$repo/Makefile"
 test ! -e "$repo/bin/hirb"
 test -f "$repo/tools/jyt_repl.jyt"
-test -x "$repo/libexec/hey-apply-source-zip"
-test -f "$repo/runtime/hey_runtime_bundle.c"
+test -x "$repo/libexec/jyt-apply-source-zip"
+test -f "$repo/runtime/jyt_runtime_bundle.c"
 test -f "$repo/learning/portal/index.html"
-expected_version=$(./bin/subcmds/hey-version current)
+expected_version=$(./bin/subcmds/jayotee-version current)
 grep "return '$expected_version'" "$repo/stdlib/Version.jyt" >/dev/null
 
 printf 'source zip apply regression ok staged=true obsolete_removed=true complete_tree=true version=%s\n' "$expected_version"

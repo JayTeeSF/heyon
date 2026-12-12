@@ -9,12 +9,12 @@ if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
   exit 0
 fi
 
-VERSION=$(./bin/hey --version)
+VERSION=$(./bin/jayotee --version)
 
-./bin/hey test specs/compiler/967_vendor_container_modern_llvm_contract.hey >/dev/null
-./bin/hey test specs/compiler/978_linux_sdk_toolchain_closure_contract.hey >/dev/null
-./bin/hey test specs/language/980_boxed_version_surface.hey >/dev/null
-./bin/hey test specs/language/995_vendor_compiler_contained_sdk.hey >/dev/null
+./bin/jayotee test specs/compiler/967_vendor_container_modern_llvm_contract.jyt >/dev/null
+./bin/jayotee test specs/compiler/978_linux_sdk_toolchain_closure_contract.jyt >/dev/null
+./bin/jayotee test specs/language/980_boxed_version_surface.jyt >/dev/null
+./bin/jayotee test specs/language/995_vendor_compiler_contained_sdk.jyt >/dev/null
 
 build_root="build/vendor-release-closure"
 release_dir="$build_root/release-$(uname -s)-$(uname -m)"
@@ -43,8 +43,8 @@ else
 fi
 
 make --no-print-directory \
-  HEY_RELEASE_CFLAGS='-O0 -g0 -Wall -Wextra -Werror -std=c11 -pthread' \
-  HEY_SDK_TOOLCHAIN_ROOT="$toolchain_root" \
+  JYT_RELEASE_CFLAGS='-O0 -g0 -Wall -Wextra -Werror -std=c11 -pthread' \
+  JYT_SDK_TOOLCHAIN_ROOT="$toolchain_root" \
   BUILD_DIR="$build_root" \
   RELEASE_BUILD_DIR="$release_dir" \
   DIST_DIR="$dist_dir" \
@@ -57,52 +57,52 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 cd "$tmp"
 env \
-  -u HEY_ROOT \
+  -u JYT_ROOT \
   -u HEY_STDLIB_HEYC \
   -u HEY_SELFC_SEED_COMPILER \
-  -u HEY_STDLIB_PATH \
-  -u HEY_RUN_CACHE_DIR \
+  -u JYT_STDLIB_PATH \
+  -u JYT_RUN_CACHE_DIR \
   PATH=/nonexistent \
   HOME="$tmp" \
   "$dist_abs/libexec/hey/hey-toolchain" toolchain >"$tmp/toolchain.out"
 grep -x 'compiler_toolchain_contained=ready' "$tmp/toolchain.out" >/dev/null
 
 env \
-  -u HEY_ROOT \
+  -u JYT_ROOT \
   -u HEY_STDLIB_HEYC \
   -u HEY_SELFC_SEED_COMPILER \
-  -u HEY_STDLIB_PATH \
-  -u HEY_RUN_CACHE_DIR \
+  -u JYT_STDLIB_PATH \
+  -u JYT_RUN_CACHE_DIR \
   PATH=/nonexistent \
   HOME="$tmp" \
-  "$dist_abs/bin/hey-selfc" \
-  --emit-hir "$root_abs/examples/hello.hey" \
+  "$dist_abs/bin/jayotee-selfc" \
+  --emit-hir "$root_abs/examples/hello.jyt" \
   -o "$tmp/hello.hir" >/dev/null
 
 test -s "$tmp/hello.hir"
 
 env \
-  -u HEY_ROOT \
+  -u JYT_ROOT \
   -u HEY_STDLIB_HEYC \
   -u HEY_SELFC_SEED_COMPILER \
-  -u HEY_STDLIB_PATH \
-  -u HEY_RUN_CACHE_DIR \
+  -u JYT_STDLIB_PATH \
+  -u JYT_RUN_CACHE_DIR \
   PATH=/nonexistent \
   HOME="$tmp" \
-  "$dist_abs/bin/hey-selfc" \
-  "$root_abs/examples/hello.hey" \
+  "$dist_abs/bin/jayotee-selfc" \
+  "$root_abs/examples/hello.jyt" \
   -o "$tmp/hello" >/dev/null
 "$tmp/hello" | grep -x 'Hello, world' >/dev/null
 
 verified=$(
   env \
-    -u HEY_ROOT \
+    -u JYT_ROOT \
     -u HEY_STDLIB_HEYC \
     -u HEY_SELFC_SEED_COMPILER \
-    -u HEY_STDLIB_PATH \
-    -u HEY_RUN_CACHE_DIR \
+    -u JYT_STDLIB_PATH \
+    -u JYT_RUN_CACHE_DIR \
     HOME="$tmp" \
-    "$dist_abs/bin/hey" "$root_abs/tools/jyt_vendor_verify.jyt"
+    "$dist_abs/bin/jayotee" "$root_abs/tools/jyt_vendor_verify.jyt"
 )
 
 printf '%s\n' "$verified" | grep '"ok":true' >/dev/null

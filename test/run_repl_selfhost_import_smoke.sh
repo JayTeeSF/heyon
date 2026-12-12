@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"; cd "$ROOT"
-if [ -x build/hey-repl ]; then HEY_REPL="./build/hey-repl"; else HEY_REPL="./bin/hey"; fi
+if [ -x build/jyt-repl ]; then HEY_REPL="./build/jyt-repl"; else HEY_REPL="./bin/jayotee"; fi
 out_dir="build/repl-selfhost-import-smoke"; rm -rf "$out_dir"; mkdir -p "$out_dir"
 cat > "$out_dir/input.in" <<'HEY'
 import "stdlib/JytSource.jyt"

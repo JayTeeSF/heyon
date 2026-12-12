@@ -1,0 +1,34 @@
+spec "alpha structural sources and Hey package command"
+  expect stdout "PASS: alpha structural sources and Hey package command\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Packages'
+import 'stdlib:Version'
+import 'stdlib:Docs'
+import 'stdlib:Text'
+
+fn require(value, message)
+  if !value
+    fail message
+  end
+  return true
+end
+
+program
+  let checked = true
+  set checked = require(Files.exists?('stdlib/Version.jyt'), 'stdlib/Version.jyt is missing')
+  set checked = require(!Files.exists?('Version.jyt'), 'duplicate root Version.jyt returned')
+  set checked = require(!Files.exists?('stdlib/hey_versions.jyt'), 'duplicate hey_versions module returned')
+  set checked = require(!Files.exists?('stdlib/hey_docs.jyt'), 'duplicate hey_docs module returned')
+  set checked = require(Text.contains?(Files.read_text('bin/subcmds/jayotee-package'), 'tools/jyt_package.jyt'), 'package launcher lost Hey command')
+  set checked = require(!Text.contains?(Files.read_text('bin/subcmds/jayotee-package'), 'python'), 'package launcher restored Python')
+  let plan = Packages.manager_rehome_plan()
+  set checked = require(plan['current_language'] == 'hey', 'package manager is not Hey-owned')
+  set checked = require(plan['python_removed'], 'Python package manager remains')
+  set checked = require(len(Text.split(Version.current(), '.')) == 3 and !Text.ends_with?(Version.current(), 'a'), 'SemVer version contract changed')
+  set checked = require(Docs.has?('Packages.manifest'), 'package manifest docs disappeared')
+  let verified = Packages.command(['verify', 'ecosystem/jyt_package_template'])
+  set checked = require(verified['ok'], 'package template verification failed')
+  says 'PASS: alpha structural sources and Hey package command'
+end

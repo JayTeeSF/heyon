@@ -88,7 +88,7 @@ run_case_dir() {
   # $1 = row dir, $2 = prelude key, $3 = expr; writes obs_i and obs_c files
   rdir="$1"
   mkdir -p "$rdir"
-  src="$rdir/case.hey"
+  src="$rdir/case.jyt"
   prelude "$2" > "$src"
   printf 'program\n' >> "$src"
   setup_line "$2" >> "$src"
@@ -96,9 +96,9 @@ run_case_dir() {
   printf 'end\n' >> "$src"
 
   set +e
-  ./bin/hey "$src" > "$rdir/i.out" 2> "$rdir/i.err" < /dev/null
+  ./bin/jayotee "$src" > "$rdir/i.out" 2> "$rdir/i.err" < /dev/null
   ist=$?
-  ./bin/hey build "$src" -o "$rdir/case.bin" > "$rdir/b.log" 2>&1 < /dev/null
+  ./bin/jayotee build "$src" -o "$rdir/case.bin" > "$rdir/b.log" 2>&1 < /dev/null
   bst=$?
   set -e
   normalize "$rdir/i.out" "$rdir/i.err" "$ist" > "$rdir/obs_i"

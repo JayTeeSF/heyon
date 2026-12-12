@@ -6,25 +6,25 @@
 # and every leaked clone held a reference to the map, so a later put on it had to copy the whole
 # map. emit-llvm's own escape-scan helpers (hey_llvm_reg_escapes_direct?, alias_succ_escapes?)
 # leaked the module-wide function table this way, about 94% of emit-llvm's leaked bytes.
-# The fixture runs at two sizes with HEY_ALLOC_STATS=1; live boxes at exit must not grow.
-# Usage: test/gate_tail_loop_forward_no_leak.sh   (the product builds the fixture: bin/hey build)
+# The fixture runs at two sizes with JYT_ALLOC_STATS=1; live boxes at exit must not grow.
+# Usage: test/gate_tail_loop_forward_no_leak.sh   (the product builds the fixture: bin/jayotee build)
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 WORK="${BUILD_DIR:-$ROOT/build}/gate-tail-loop-forward-no-leak"
 rm -rf "$WORK"; mkdir -p "$WORK"
 fail() { printf 'tail-loop-forward-no-leak: FAIL %s\n' "$1" >&2; exit 1; }
-[ -x "$ROOT/build/hey-selfc" ] || fail 'build/hey-selfc is missing (run make)'
+[ -x "$ROOT/build/jyt-selfc" ] || fail 'build/jyt-selfc is missing (run make)'
 
-"$ROOT/bin/hey" build test/fixtures/tail_loop_forward_leak/tail_loop_forward_leak.hey -o "$WORK/app" > "$WORK/build.log" 2>&1 \
+"$ROOT/bin/jayotee" build test/fixtures/tail_loop_forward_leak/tail_loop_forward_leak.jyt -o "$WORK/app" > "$WORK/build.log" 2>&1 \
   || { tail -5 "$WORK/build.log" >&2; fail 'the fixture did not build'; }
 
 live_after() {
-  TAIL_N="$1" HEY_ALLOC_STATS=1 "$WORK/app" > "$WORK/run-$1.out" 2> "$WORK/run-$1.err" || fail "the fixture failed at $1 steps"
+  TAIL_N="$1" JYT_ALLOC_STATS=1 "$WORK/app" > "$WORK/run-$1.out" 2> "$WORK/run-$1.err" || fail "the fixture failed at $1 steps"
   grep -qx "hits $(( ($1 + 1) / 2 ))" "$WORK/run-$1.out" || fail "wrong answer at $1 steps: $(cat "$WORK/run-$1.out")"
   ruby -e '
-    live = File.read(ARGV[0])[/"boxes_live":(\d+)/, 1] or abort "no boxes_live counter in HEY_ALLOC_STATS"
-    print live' "$WORK/run-$1.err" || fail 'HEY_ALLOC_STATS carried no box accounting'
+    live = File.read(ARGV[0])[/"boxes_live":(\d+)/, 1] or abort "no boxes_live counter in JYT_ALLOC_STATS"
+    print live' "$WORK/run-$1.err" || fail 'JYT_ALLOC_STATS carried no box accounting'
 }
 
 small=1000

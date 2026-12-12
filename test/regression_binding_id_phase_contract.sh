@@ -3,10 +3,10 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=build/regression-binding-id-phase-contract
-CACHE="${HEY_COMPILER_BUILD_DIR:-$ROOT/build}"
+CACHE="${JYT_COMPILER_BUILD_DIR:-$ROOT/build}"
 rm -rf "$OUT"
 mkdir -p "$OUT" "$CACHE"
-cp test/fixtures/compiler/binding_id_phase_contract.hey "$OUT/source.hey"
+cp test/fixtures/compiler/binding_id_phase_contract.jyt "$OUT/source.jyt"
 
 cat > "$OUT/expected.out" <<'OUT'
 6
@@ -15,11 +15,11 @@ cat > "$OUT/expected.out" <<'OUT'
 OUT
 
 # The parse artifact must be deterministic and carry enough source identity to emit HIR without rereading the source.
-./bin/hey phase ast "$OUT/source.hey" -o "$OUT/one.ast.json" >/dev/null
-./bin/hey phase ast "$OUT/source.hey" -o "$OUT/two.ast.json" >/dev/null
+./bin/jayotee phase ast "$OUT/source.jyt" -o "$OUT/one.ast.json" >/dev/null
+./bin/jayotee phase ast "$OUT/source.jyt" -o "$OUT/two.ast.json" >/dev/null
 cmp "$OUT/one.ast.json" "$OUT/two.ast.json"
-./bin/hey phase hir "$OUT/one.ast.json" -o "$OUT/from-ast.hir" >/dev/null
-./bin/hey phase mir "$OUT/from-ast.hir" -o "$OUT/from-hir.mir" >/dev/null
+./bin/jayotee phase hir "$OUT/one.ast.json" -o "$OUT/from-ast.hir" >/dev/null
+./bin/jayotee phase mir "$OUT/from-ast.hir" -o "$OUT/from-hir.mir" >/dev/null
 
 grep -F -x 'bindings hey-binding-v1' "$OUT/from-ast.hir" >/dev/null
 grep -F -x 'bindings hey-binding-v1' "$OUT/from-hir.mir" >/dev/null
@@ -37,14 +37,14 @@ grep -E '^  local b[0-9]+ probe:actor = spawn binding_id_probe\(1\)$' "$OUT/from
 
 # Both compiler hosts must agree on the same IDs and artifacts.
 for host in native-c llvm; do
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
     --sidecar-dir "$OUT/$host-hir-sidecars" \
-    --emit-hir "$OUT/source.hey" -o "$OUT/$host.hir" >/dev/null
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
+    --emit-hir "$OUT/source.jyt" -o "$OUT/$host.hir" >/dev/null
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
     --sidecar-dir "$OUT/$host-mir-sidecars" \
-    --emit-mir "$OUT/source.hey" -o "$OUT/$host.mir" >/dev/null
+    --emit-mir "$OUT/source.jyt" -o "$OUT/$host.mir" >/dev/null
 done
 cmp "$OUT/native-c.hir" "$OUT/llvm.hir"
 cmp "$OUT/native-c.mir" "$OUT/llvm.mir"
@@ -52,9 +52,9 @@ cmp "$OUT/from-ast.hir" "$OUT/llvm.hir"
 cmp "$OUT/from-hir.mir" "$OUT/llvm.mir"
 
 # The MIR is a complete replay boundary: the source is deleted here on purpose, so nothing below may reread it.
-rm "$OUT/source.hey"
-./bin/hey phase llvm "$OUT/from-hir.mir" -o "$OUT/app.ll"
-./bin/hey phase build "$OUT/from-hir.mir" -o "$OUT/app" >/dev/null
+rm "$OUT/source.jyt"
+./bin/jayotee phase llvm "$OUT/from-hir.mir" -o "$OUT/app.ll"
+./bin/jayotee phase build "$OUT/from-hir.mir" -o "$OUT/app" >/dev/null
 "$OUT/app" > "$OUT/app.out" 2> "$OUT/app.err"
 cmp "$OUT/expected.out" "$OUT/app.out"
 test ! -s "$OUT/app.err"

@@ -1,30 +1,30 @@
 #!/usr/bin/env sh
-# Pooled actors are the default in the product's compiled lanes (bin/hey build and the structured route) and in the
+# Pooled actors are the default in the product's compiled lanes (bin/jayotee build and the structured route) and in the
 # interpreter. stage0 lane retired: stage 0 deleted. The product always pools: the dedicated-thread model and its
 # --thread-actors / --pool-actors flags existed only in stage 0, so its source-shape and thread-model cells went with it. `supervise` is pooled too and has its own gate: test/gate_supervised_actor_pooled.sh.
 # The structured lane (source -> HIR -> MIR -> physical MIR -> LLVM) is built by test/support/structured_native_build.rb on the
-# stage pipeline, PIPELINE (default build/hey-selfc-pipeline-product; make build/hey-selfc-pipeline-product builds it).
+# stage pipeline, PIPELINE (default build/jyt-selfc-pipeline-product; make build/jyt-selfc-pipeline-product builds it).
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 # The subject is a DEFAULT, so every env override that could forge it must be unset before any cell runs.
-unset HEY_SELFC_DRIVER \
+unset JYT_SELFC_DRIVER \
       HEY_STDLIB_HEYC HEY_SELFC_SEED_COMPILER 2>/dev/null || true
 
 OUT="${TMPDIR:-/tmp}/hey-actor-pool-default.$$"
 mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT INT TERM
 
-HEY="$ROOT/bin/hey"
+HEY="$ROOT/bin/jayotee"
 # A missing product compiler is a failure, never a skip.
-[ -x "$ROOT/build/hey-selfc" ] || { echo "gate_actor_pool_default: FAILED build/hey-selfc is missing (run make build/hey-selfc)" >&2; exit 1; }
+[ -x "$ROOT/build/jyt-selfc" ] || { echo "gate_actor_pool_default: FAILED build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
 REGISTRY=compiler/generated/runtime_callables.json
 STRUCTURED="ruby test/support/structured_native_build.rb"
-export PIPELINE="${PIPELINE:-$ROOT/build/hey-selfc-pipeline-product}" STRUCTURED_WORK="$OUT/route"
-CAP=test/fixtures/workloads/actor_capacity.hey
-FIXTURE=test/fixtures/compiler/actor_model_ab_workload.hey
+export PIPELINE="${PIPELINE:-$ROOT/build/jyt-selfc-pipeline-product}" STRUCTURED_WORK="$OUT/route"
+CAP=test/fixtures/workloads/actor_capacity.jyt
+FIXTURE=test/fixtures/compiler/actor_model_ab_workload.jyt
 
 # Far above the thread model's ~4,096 host ceiling, so thread-limit luck cannot carry it over.
 TARGET_ACTORS=100000
@@ -67,10 +67,10 @@ $STRUCTURED "$CAP" "$OUT/cap-structured" > "$OUT/build-structured.txt" 2>&1 \
   || { tail -5 "$OUT/build-structured.txt" >&2; fail_cell "cell 0 (the structured route did not build the capacity benchmark)"; }
 ruby -rjson -e '
   pooled = %w[
-    hey_llvm_actor_spawn_record_values
-    hey_llvm_actor_spawn_definition_values
-    hey_llvm_actor_supervise_record
-    hey_llvm_actor_supervise_definition_values
+    jyt_llvm_actor_spawn_record_values
+    jyt_llvm_actor_spawn_definition_values
+    jyt_llvm_actor_supervise_record
+    jyt_llvm_actor_supervise_definition_values
   ]
   ops = JSON.parse(File.read(ARGV[0]))
   spawns = ops.select { |o| o["kind"] == "actor_spawn" }
@@ -83,9 +83,9 @@ ruby -rjson -e '
 
 
 echo "== cell 1: CAPACITY -- the DEFAULT build reaches $TARGET_ACTORS actors =="
-# No flags. This is the whole claim: what an ordinary user gets (bin/hey build).
+# No flags. This is the whole claim: what an ordinary user gets (bin/jayotee build).
 "$HEY" build "$CAP" -o "$OUT/cap-default" > "$OUT/build-default.txt" 2>&1 \
-  || { cat "$OUT/build-default.txt" >&2; fail_cell "cell 1 (default bin/hey build of the capacity benchmark failed)"; }
+  || { cat "$OUT/build-default.txt" >&2; fail_cell "cell 1 (default bin/jayotee build of the capacity benchmark failed)"; }
 "$OUT/cap-default" "$TARGET_ACTORS" > "$OUT/run-default.txt" 2>&1 \
   || { cat "$OUT/run-default.txt" >&2; fail_cell "cell 1 (the default build could not run the capacity benchmark)"; }
 why=$(capacity_ok "$OUT/run-default.txt") || { cat "$OUT/run-default.txt" >&2; fail_cell "cell 1 (default build: $why)"; }
@@ -146,7 +146,7 @@ echo "== cell 5: BEHAVIOUR -- byte-identical across the default build, the struc
 # The model is a RESOURCE decision; the state-carrying actor is where it would move an answer. (The stage-0
 # --thread-actors arm is deleted with stage 0; the product has one actor model.)
 "$HEY" build "$FIXTURE" -o "$OUT/ab-default" > "$OUT/build-ab-default.txt" 2>&1 \
-  || { cat "$OUT/build-ab-default.txt" >&2; fail_cell "cell 5 (default bin/hey build of the A/B fixture failed)"; }
+  || { cat "$OUT/build-ab-default.txt" >&2; fail_cell "cell 5 (default bin/jayotee build of the A/B fixture failed)"; }
 $STRUCTURED "$FIXTURE" "$OUT/ab-selfc" > "$OUT/build-ab-selfc.txt" 2>&1 \
   || { tail -5 "$OUT/build-ab-selfc.txt" >&2; fail_cell "cell 5 (structured-route build of the A/B fixture failed)"; }
 "$OUT/ab-default" > "$OUT/ab-default.txt" 2>&1 || fail_cell "cell 5 (the default-model fixture run failed)"
@@ -171,7 +171,7 @@ echo "  $lines lines, byte-identical across default / structured / interpreted"
 
 echo "== cell 6: LIVENESS -- park/unpark under contention, repeated, with a ceiling =="
 # A lost wakeup HANGS rather than crashing, so every run needs a CPU ceiling and a non-zero exit is a failure, not a skip.
-CONTEND=test/fixtures/compiler/actor_park_contention.hey
+CONTEND=test/fixtures/compiler/actor_park_contention.jyt
 "$HEY" build "$CONTEND" -o "$OUT/contend" > "$OUT/contend-build.txt" 2>&1 \
   || { cat "$OUT/contend-build.txt" >&2; fail_cell "cell 6 (the contention fixture did not build)"; }
 # Repeated because an intermittent stall is invisible in one green run; 8 runs stays inside the fast tier.

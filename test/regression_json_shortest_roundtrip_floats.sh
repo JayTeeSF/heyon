@@ -14,11 +14,11 @@ cat > "$tmp/expected" <<'OUT'
 -0.0
 OUT
 
-./bin/hey test/fixtures/compiler/json_shortest_roundtrip_floats.hey > "$tmp/interpreter"
+./bin/jayotee test/fixtures/compiler/json_shortest_roundtrip_floats.jyt > "$tmp/interpreter"
 cmp "$tmp/expected" "$tmp/interpreter"
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
-./bin/hey build test/fixtures/compiler/json_shortest_roundtrip_floats.hey -o "$tmp/llvm" >/dev/null
+./bin/jayotee build test/fixtures/compiler/json_shortest_roundtrip_floats.jyt -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected" "$tmp/llvm.out"
 
@@ -38,8 +38,8 @@ expect_nonfinite_rejected() {
   grep -E 'JSON cannot encode a non-finite float|JSON float out of range' "$tmp/$label.err" >/dev/null
 }
 
-expect_nonfinite_rejected interpreter ./bin/hey test/fixtures/compiler/json_nonfinite_rejected.hey
-./bin/hey build test/fixtures/compiler/json_nonfinite_rejected.hey -o "$tmp/nonfinite-llvm" >/dev/null
+expect_nonfinite_rejected interpreter ./bin/jayotee test/fixtures/compiler/json_nonfinite_rejected.jyt
+./bin/jayotee build test/fixtures/compiler/json_nonfinite_rejected.jyt -o "$tmp/nonfinite-llvm" >/dev/null
 expect_nonfinite_rejected llvm "$tmp/nonfinite-llvm"
 
 printf 'json shortest-roundtrip float regression ok finite=true exact_roundtrip=true float_kind=true negative_zero=true nonfinite_rejected=true interpreter=true llvm=true stage0=retired\n'

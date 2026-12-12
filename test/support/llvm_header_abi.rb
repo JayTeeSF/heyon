@@ -12,9 +12,9 @@ class LlvmHeaderAbi
   TOOL = File.join(ROOT, 'tools/llvm_header_abi.jyt')
 
   def self.hey_bin
-    cand = File.join(ROOT, 'build/hey')
+    cand = File.join(ROOT, 'build/jayotee')
     return cand if File.executable?(cand)
-    File.join(ROOT, 'bin/hey')
+    File.join(ROOT, 'bin/jayotee')
   end
 
   def self.declaration_abi_from_ir(ir_text, name = nil, work: nil)

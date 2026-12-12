@@ -17,11 +17,11 @@ cat > "$tmp/expected.out" <<'EXPECTED'
 {"id":1,"pro":false,"duration":10,"db_time":8,"allocations":5}
 EXPECTED
 
-./bin/hey test/fixtures/compiler/jsonl_comparator_sort.hey > "$tmp/interpreter.out"
+./bin/jayotee test/fixtures/compiler/jsonl_comparator_sort.jyt > "$tmp/interpreter.out"
 cmp "$tmp/expected.out" "$tmp/interpreter.out"
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
-./bin/hey build test/fixtures/compiler/jsonl_comparator_sort.hey -o "$tmp/llvm" >/dev/null
+./bin/jayotee build test/fixtures/compiler/jsonl_comparator_sort.jyt -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected.out" "$tmp/llvm.out"
 
@@ -42,10 +42,10 @@ $tmp/primary.jsonl
 atomic
 EXPECTED
 
-./bin/hey test/fixtures/compiler/jsonl_file_io.hey "$tmp/primary.jsonl" "$tmp/atomic.jsonl" > "$tmp/io.interpreter"
+./bin/jayotee test/fixtures/compiler/jsonl_file_io.jyt "$tmp/primary.jsonl" "$tmp/atomic.jsonl" > "$tmp/io.interpreter"
 cmp "$tmp/io.expected" "$tmp/io.interpreter"
 
-./bin/hey build test/fixtures/compiler/jsonl_file_io.hey -o "$tmp/io-llvm" >/dev/null
+./bin/jayotee build test/fixtures/compiler/jsonl_file_io.jyt -o "$tmp/io-llvm" >/dev/null
 "$tmp/io-llvm" "$tmp/primary-llvm.jsonl" "$tmp/atomic-llvm.jsonl" > "$tmp/io.llvm"
 sed "s|$tmp/primary-llvm.jsonl|$tmp/primary.jsonl|g" "$tmp/io.llvm" > "$tmp/io.llvm.normalized"
 cmp "$tmp/io.expected" "$tmp/io.llvm.normalized"

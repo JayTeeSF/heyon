@@ -15,9 +15,9 @@ grep -F "Cli.flag(args, 'jobs'" "$VENDOR" >/dev/null || fail "plan omits jobs"
 grep -F 'vendor parallelism requested=' "$VENDOR" >/dev/null || fail "container command omits parallelism receipt"
 grep -F -- '-j"$jobs" --output-sync=target' "$VENDOR" >/dev/null || fail "Make does not receive calculated jobs"
 grep -F 'if test "$jobs" -gt "$available_jobs"' "$VENDOR" >/dev/null || fail "requested jobs are not capped"
-grep -F "Env.default('HEY_VENDOR_JOBS', 'auto')" "$VENDOR" >/dev/null || fail "HEY_VENDOR_JOBS fallback missing"
+grep -F "Env.default('JYT_VENDOR_JOBS', 'auto')" "$VENDOR" >/dev/null || fail "JYT_VENDOR_JOBS fallback missing"
 
-source_file="$(mktemp "${TMPDIR:-/tmp}/hey-vendor-jobs.XXXXXX.hey")"
+source_file="$(mktemp "${TMPDIR:-/tmp}/hey-vendor-jobs.XXXXXX.jyt")"
 out_file="$(mktemp "${TMPDIR:-/tmp}/hey-vendor-jobs.XXXXXX.out")"
 lane_dir="$(mktemp -d "${TMPDIR:-/tmp}/hey-vendor-jobs-lane.XXXXXX")"
 cleanup() {
@@ -41,8 +41,8 @@ end
 HEY
 
 # --check the file; a missing interpreter is now a failure, never a skip (stage 0 deleted). RED: any other output.
-[ -x "$ROOT/build/hey" ] || { printf 'build/hey is missing (run make build/hey)\n' >&2; exit 1; }
-HEY_STDLIB_PATH="$ROOT/stdlib" "$ROOT/build/hey" "$source_file" > "$out_file"
+[ -x "$ROOT/build/jayotee" ] || { printf 'build/jayotee is missing (run make build/jayotee)\n' >&2; exit 1; }
+JYT_STDLIB_PATH="$ROOT/stdlib" "$ROOT/build/jayotee" "$source_file" > "$out_file"
 expected=$'true\n12\ntrue\ntrue\ntrue'
 actual="$(cat "$out_file")"
 if [ "$actual" != "$expected" ]; then

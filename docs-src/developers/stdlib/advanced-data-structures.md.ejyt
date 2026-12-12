@@ -322,11 +322,11 @@ migration plan.
 
 ## Complete examples
 
-- `examples/balanced_tree_family.hey`
-- `examples/range_trees_and_matrix.hey`
-- `examples/graph_representations_and_traversals.hey`
-- `examples/minimum_spanning_trees.hey`
-- `examples/bloom_filter_membership.hey`
+- `examples/balanced_tree_family.jyt`
+- `examples/range_trees_and_matrix.jyt`
+- `examples/graph_representations_and_traversals.jyt`
+- `examples/minimum_spanning_trees.jyt`
+- `examples/bloom_filter_membership.jyt`
 
 Algorithm examples using these structures are indexed in
 [Algorithms](algorithms.md). Neural-network and Transformer examples are indexed

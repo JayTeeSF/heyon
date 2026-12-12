@@ -9,7 +9,7 @@ require 'shellwords'
 
 root = File.expand_path('..', __dir__)
 out = File.expand_path(ENV.fetch('OUT', root + '/build/typed-host-exports-' + Time.now.strftime('%Y%m%dT%H%M%S') + '-' + Process.pid.to_s))
-pipeline = File.expand_path(ENV.fetch('PIPELINE', root + '/build/hey-selfc-pipeline-product'))
+pipeline = File.expand_path(ENV.fetch('PIPELINE', root + '/build/jyt-selfc-pipeline-product'))
 raise 'canonical pipeline artifact required: ' + pipeline unless File.executable?(pipeline)
 profile = ENV['TARGET_PROFILE'] && File.expand_path(ENV['TARGET_PROFILE'])
 raise 'fresh output directory required' if File.exist?(out)
@@ -27,9 +27,9 @@ at_exit do
 end
 
 env = ENV.keys.grep(/\A(?:HEY_|HTGZ_)/).to_h { |key| [key, nil] }.merge(
-  'HEY_ROOT' => root,
-  'HEY_STDLIB_PATH' => root + '/stdlib',
-  'HEY_CACHE_HOME' => out + '/cache/' + File.basename(root)
+  'JYT_ROOT' => root,
+  'JYT_STDLIB_PATH' => root + '/stdlib',
+  'JYT_CACHE_HOME' => out + '/cache/' + File.basename(root)
 )
 
 run = lambda do |name, args, want = 0, extra = {}|
@@ -41,9 +41,9 @@ run = lambda do |name, args, want = 0, extra = {}|
   [stdout, stderr]
 end
 
-source = root + '/test/fixtures/compiler/typed_host_exports/application.hey'
+source = root + '/test/fixtures/compiler/typed_host_exports/application.jyt'
 unless profile
-  text, = run.call('profile', [root + '/bin/hey', 'toolchain', '--target-profile', '--compiler', 'clang'])
+  text, = run.call('profile', [root + '/bin/jayotee', 'toolchain', '--target-profile', '--compiler', 'clang'])
   profile = out + '/target.json'
   File.write(profile, text)
 end
@@ -59,7 +59,7 @@ compile_host = lambda do |label, src, stem, exports_env: {}, want_lower: 0|
   run.call("#{label}-verify", [pipeline, 'verify-mir', "#{stem}.owned.mir", "#{stem}.verified.mir"])
 end
 
-compile_host.call('app', source, out + '/module', exports_env: { 'HEY_BUILD_EXPORTS' => 'manifest,code,echo' })
+compile_host.call('app', source, out + '/module', exports_env: { 'JYT_BUILD_EXPORTS' => 'manifest,code,echo' })
 exports = JSON.parse(File.read(out + '/module.verified.mir.exports'))
 raise 'wrong host inventory schema' unless exports['schema'] == 'hey-host-exports-v1'
 rows_by_name = exports.fetch('exports').to_h { |row| [row.fetch('name'), row] }
@@ -67,13 +67,13 @@ raise 'host capabilities changed' unless rows_by_name.keys == %w[manifest code e
 
 # Private or missing functions must be refused at MIR link planning (`lower-mir` exits 70)
 %w[hidden absent].each_with_index do |names, index|
-  compile_host.call("refusal-#{index}", source, out + "/refusal-#{index}", exports_env: { 'HEY_BUILD_EXPORTS' => names }, want_lower: 70)
+  compile_host.call("refusal-#{index}", source, out + "/refusal-#{index}", exports_env: { 'JYT_BUILD_EXPORTS' => names }, want_lower: 70)
 end
 
 # Host contract arity mismatch must be refused
 bad_contracts = out + '/bad_contracts.json'
 File.write(bad_contracts, JSON.generate([{ name: 'code', signature: { parameters: %w[boxed boxed], result_kind: 'boxed' } }]))
-compile_host.call('arity-mismatch', source, out + '/arity-mismatch', exports_env: { 'HEY_HOST_CONTRACTS' => bad_contracts }, want_lower: 70)
+compile_host.call('arity-mismatch', source, out + '/arity-mismatch', exports_env: { 'JYT_HOST_CONTRACTS' => bad_contracts }, want_lower: 70)
 
 # Tampered host_exports entries must be refused by `verify-mir` without overwriting target output
 verified_src = JSON.parse(File.read(out + '/module.owned.mir'))
@@ -100,10 +100,10 @@ File.write(out + '/host_symbols.h', %w[manifest code echo].map { |name| "#define
 rt_dir = out + '/rt'
 FileUtils.mkdir_p(rt_dir)
 FileUtils.cp_r(Dir[root + '/runtime/*'], rt_dir + '/')
-err_c_path = rt_dir + '/hey_rt_errors.c'
+err_c_path = rt_dir + '/jyt_rt_errors.c'
 err_c = File.binread(err_c_path)
 birth = %q{  backing->base[length] = '\0';  /* ALWAYS, including length == 0 */}
-death = '  int adopted = hey_string_backing_origin(backing) == HEY_STRING_ORIGIN_ADOPTED;'
+death = '  int adopted = jyt_string_backing_origin(backing) == JYT_STRING_ORIGIN_ADOPTED;'
 raise 'backing anchors changed' unless err_c.scan(birth).size == 1 && err_c.scan(death).size == 1
 instrumented = "static unsigned long long host_births, host_retirements;\n" +
                err_c.sub(birth) { birth + "\n  host_births++;" }.sub(death) { "  host_retirements++;\n" + death } +
@@ -114,7 +114,7 @@ File.write(out + '/runtime-pins.json', JSON.pretty_generate(
   instrumented: Digest::SHA256.hexdigest(instrumented)
 ) + "\n")
 
-flags = ->(kind) { stdout, stderr, status = Open3.capture3(root + '/bin/subcmds/hey-openssl-flags', kind); raise stderr unless status.success?; Shellwords.split(stdout) }
+flags = ->(kind) { stdout, stderr, status = Open3.capture3(root + '/bin/subcmds/jayotee-openssl-flags', kind); raise stderr unless status.success?; Shellwords.split(stdout) }
 cflags = flags.call('cflags')
 libs = flags.call('libs')
 variants = {
@@ -124,8 +124,8 @@ variants = {
   'ubsan' => %w[-O1 -g -fsanitize=undefined -fno-sanitize-recover=all]
 }
 extra = {
-  'HEY_RC_ASSERT' => '1',
-  'HEY_ALLOC_STATS' => '1',
+  'JYT_RC_ASSERT' => '1',
+  'JYT_ALLOC_STATS' => '1',
   'ASAN_OPTIONS' => 'detect_leaks=0:detect_stack_use_after_return=1',
   'UBSAN_OPTIONS' => 'halt_on_error=1'
 }
@@ -134,20 +134,20 @@ variants.each do |name, opts|
   library = out + '/' + name + (RUBY_PLATFORM.include?('darwin') ? '.dylib' : '.so')
   shared = RUBY_PLATFORM.include?('darwin') ? ['-dynamiclib', '-Wl,-install_name,' + library] : ['-shared']
   common = ['clang', '-std=c11', '-pthread', '-DHEY_RUNTIME_TEST_HOOKS', *opts, *cflags, '-I' + rt_dir, '-I' + out]
-  sources = [rt_dir + '/hey_runtime_bundle.c']
+  sources = [rt_dir + '/jyt_runtime_bundle.c']
   run.call(name + '-library', [*common, *shared, '-fPIC', '-Wno-override-module', out + '/module.ll', *sources, *libs, '-lm', '-o', library])
   run.call(name + '-build', [*common, root + '/test/fixtures/native/typed_host_exports.c', library, *libs, '-lm', '-o', out + '/' + name])
   stdout, stderr = run.call(name + '-native', [out + '/' + name], 0, extra)
   raise 'backing oracle absent' unless stdout.match?(/\Ahost PASS backings=\d+ retired=\d+ live=0\n\z/)
-  line = stderr.lines.find { |l| l.start_with?('HEY_ALLOC_STATS ') } || raise('box census absent')
-  stats = JSON.parse(line.delete_prefix('HEY_ALLOC_STATS '))
+  line = stderr.lines.find { |l| l.start_with?('JYT_ALLOC_STATS ') } || raise('box census absent')
+  stats = JSON.parse(line.delete_prefix('JYT_ALLOC_STATS '))
   raise 'box credits leaked or unexercised' unless stats['boxes_made'] > 0 && stats['boxes_made'] == stats['boxes_retired'] && stats['boxes_live'] == 0
   measurements[name] = stats
   if name == 'o2'
     run.call('application-build', [*common, '-Wno-override-module', out + '/module.ll', *sources, *libs, '-lm', '-o', out + '/application'])
     actual, error = run.call('application-native', [out + '/application'], 0, extra)
     raise 'original source callers changed under public ABI adaptation' unless actual == "{\"title\":\"x\"}\n1001\n7\nroot\n"
-    stats = JSON.parse(error.lines.find { |l| l.start_with?('HEY_ALLOC_STATS ') }.delete_prefix('HEY_ALLOC_STATS '))
+    stats = JSON.parse(error.lines.find { |l| l.start_with?('JYT_ALLOC_STATS ') }.delete_prefix('JYT_ALLOC_STATS '))
     raise 'source callers leaked boxes' unless stats['boxes_made'] > 0 && stats['boxes_made'] == stats['boxes_retired'] && stats['boxes_live'] == 0
     measurements['application'] = stats
     run.call('release-withdrawal-build', [*common, '-DWITHDRAW_HOST_RESULT_RELEASE', root + '/test/fixtures/native/typed_host_exports.c', library, *libs, '-lm', '-o', out + '/release-withdrawal'])

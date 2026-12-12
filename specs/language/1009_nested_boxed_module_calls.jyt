@@ -1,0 +1,20 @@
+spec 'nested module and predicate calls preserve boxed parameter ABI'
+  expect stdout "PASS: nested boxed module calls preserve public and canonical symbol identity\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let source = Files.read_text('test/fixtures/compiler/nested_boxed_module_call.jyt')
+  if !Text.contains?(source, 'nested_boxed.done?(nested_boxed.step(')
+    fail 'nested boxed fixture lost the public module/predicate call chain'
+  end
+  let built = Process.run_argv(['./bin/jayotee', 'build', 'test/fixtures/compiler/nested_boxed_module_call.jyt', '-o', 'build/spec-1009-nested-boxed'])
+  let ran = Process.run_argv(['build/spec-1009-nested-boxed'])
+  if !built.ok or !ran.ok or ran.stdout == ''
+    fail 'nested boxed fixture failed to compile and execute'
+  end
+  says 'PASS: nested boxed module calls preserve public and canonical symbol identity'
+end

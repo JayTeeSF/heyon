@@ -347,10 +347,10 @@ private fn lsp_discover_stdlib_modules(sroot)
     return out
   end
   for entry in Files.entries(sroot)
-    if Files.file?(entry) and (Text.ends_with?(entry, '.jyt') or Text.ends_with?(entry, '.hey'))
+    if Files.file?(entry) and Text.ends_with?(entry, '.jyt')
       let base = Files.basename(entry)
       let stem = Text.slice(base, 0, len(base) - 4)
-      if len(stem) > 0 and !Text.starts_with?(stem, 'Hey')
+      if len(stem) > 0 and !Text.starts_with?(stem, 'Jyt')
         let b0 = Text.byte_at(stem, 0)
         if b0 >= 65 and b0 <= 90
           set out = push(out, {name: stem, path: entry})
@@ -368,7 +368,7 @@ private fn lsp_collect_doc_module_exports(hir_mod, prelude_ns)
   end
   if hir_mod != nil and has?(hir_mod, 'unit_locators') and type(hir_mod.unit_locators) == 'array'
     for u in hir_mod.unit_locators
-      if u.unit_id > 0 and has?(u, 'locator') and type(u.locator) == 'string' and Files.file?(u.locator) and !Text.ends_with?(u.locator, 'HeyPrelude.hey')
+      if u.unit_id > 0 and has?(u, 'locator') and type(u.locator) == 'string' and Files.file?(u.locator) and !Text.ends_with?(u.locator, 'JytPrelude.jyt')
         let ukey = u.locator
         if has?(u, 'key') and type(u.key) == 'string' and len(u.key) > 0
           set ukey = u.key
@@ -407,13 +407,9 @@ private fn lsp_analyze_document(state, uri, text, version)
     set stage_dir = state.work_dir
   end
   let seq = state.seq + 1
-  let ext = '.hey'
+  let ext = '.jyt'
   if Text.ends_with?(doc_path, '.jytx')
     set ext = '.jytx'
-  elsif Text.ends_with?(doc_path, '.heyx')
-    set ext = '.heyx'
-  elsif Text.ends_with?(doc_path, '.jyt')
-    set ext = '.jyt'
   end
   let staged_src = Files.join(stage_dir, '.hey_lsp_' + to_s(Env.pid()) + '_' + to_s(seq) + ext)
   let hir_out = Files.join(state.work_dir, 'doc_' + to_s(seq) + '.hir')
@@ -685,10 +681,6 @@ private fn lsp_lookup_module_members(state, doc, mod_name)
   end
   let cand_path = Files.join(state.stdlib_root, mod_name + '.jyt')
   let cand_key = 'stdlib:' + mod_name + '.jyt'
-  if !Files.file?(cand_path)
-    set cand_path = Files.join(state.stdlib_root, mod_name + '.hey')
-    set cand_key = 'stdlib:' + mod_name + '.hey'
-  end
   if Files.file?(cand_path)
     let sum = JytModuleCache.load_or_build_unit_summary(cand_key, cand_path, nil, nil, nil)
     if sum != nil and has?(sum, 'exports') and type(sum.exports) == 'object'

@@ -5,8 +5,8 @@
  * a copy, so no two Hey names can be made to denote one string backing,
  * and a surviving copy MASKS the very defect this stage risks
  * introducing. Calling the runtime ABI directly is the only way to build
- * the shape shared backings make possible -- TWO HeyValues naming ONE
- * HeyStringBacking -- and then assert the text is still readable through
+ * the shape shared backings make possible -- TWO JytValues naming ONE
+ * JytStringBacking -- and then assert the text is still readable through
  * one of them after the other has been released.
  *
  * WHAT CAN GO WRONG, in opposite directions:
@@ -17,7 +17,7 @@
  *     bytes, so the string reads back CORRECTLY on most runs and wrongly
  *     on some. Guard Malloc / ASan is the only reliable detector, which
  *     is why the gate runs this binary under the sanitiser too and why
- *     HEY_VIOLATE_STRING_BACKING exists.
+ *     JYT_VIOLATE_STRING_BACKING exists.
  *
  *   NO SHARING AT ALL -- clone silently never bumps, the stage is INERT,
  *     and every behaviour assertion below still passes because a deep
@@ -46,14 +46,14 @@
 #include <string.h>
 #include <time.h>
 
-#include "hey_runtime.h"
+#include "jyt_runtime.h"
 
 static int failures = 0;
 
 /* The observable contract: what does the text READ BACK as, through this
  * particular holder, right now. */
-static void check_text(const char *name, HeyValue borrowed, const char *expected) {
-  const char *actual = borrowed.kind == HEY_STRING && borrowed.as.string_value
+static void check_text(const char *name, JytValue borrowed, const char *expected) {
+  const char *actual = borrowed.kind == JYT_STRING && borrowed.as.string_value
                          ? borrowed.as.string_value
                          : "<not a string>";
   if (strcmp(actual, expected) != 0) {
@@ -64,8 +64,8 @@ static void check_text(const char *name, HeyValue borrowed, const char *expected
   }
 }
 
-static void check_len(const char *name, HeyValue borrowed, size_t expected) {
-  size_t actual = borrowed.kind == HEY_STRING && borrowed.as.string_value
+static void check_len(const char *name, JytValue borrowed, size_t expected) {
+  size_t actual = borrowed.kind == JYT_STRING && borrowed.as.string_value
                     ? strlen(borrowed.as.string_value)
                     : (size_t)-1;
   if (actual != expected) {
@@ -77,7 +77,7 @@ static void check_len(const char *name, HeyValue borrowed, size_t expected) {
 }
 
 /* ---------------------------------------------------------------------
- * THE ALIAS. hey_value_clone is a deep copy with the flag off and a
+ * THE ALIAS. jyt_value_clone is a deep copy with the flag off and a
  * refcount bump with it on, so this ONE call produces "an independent
  * copy" in one mode and "a second name for one backing" in the other.
  * Every case must hold in BOTH modes; the mode where it is hard is the
@@ -88,12 +88,12 @@ static void run_checks(void) {
 
   /* 1. The two-holder base case. */
   {
-    HeyValue a = hey_string("the quick brown fox");
-    HeyValue b = hey_value_clone(a);
-    hey_value_release(a);                       /* the FIRST holder goes away */
+    JytValue a = jyt_string("the quick brown fox");
+    JytValue b = jyt_value_clone(a);
+    jyt_value_release(a);                       /* the FIRST holder goes away */
     check_text("survivor after first release", b, "the quick brown fox");
     check_len("survivor length intact", b, 19);
-    hey_value_release(b);
+    jyt_value_release(b);
   }
 
   /* 2. The eight-alias release battery. A missed decrement surfaces here
@@ -101,24 +101,24 @@ static void run_checks(void) {
    *    which is exactly why this case exists AND why the gate also runs
    *    this binary guarded. */
   {
-    HeyValue base = hey_string("eight-way shared payload");
-    HeyValue copies[8];
-    for (int i = 0; i < 8; i++) copies[i] = hey_value_clone(base);
-    hey_value_release(base);
-    for (int i = 0; i < 7; i++) hey_value_release(copies[i]);
+    JytValue base = jyt_string("eight-way shared payload");
+    JytValue copies[8];
+    for (int i = 0; i < 8; i++) copies[i] = jyt_value_clone(base);
+    jyt_value_release(base);
+    for (int i = 0; i < 7; i++) jyt_value_release(copies[i]);
     check_text("last of eight aliases", copies[7], "eight-way shared payload");
-    hey_value_release(copies[7]);
+    jyt_value_release(copies[7]);
   }
 
   /* 3. Release order must not matter. Same shape, freed back to front. */
   {
-    HeyValue base = hey_string("order independence");
-    HeyValue copies[4];
-    for (int i = 0; i < 4; i++) copies[i] = hey_value_clone(base);
-    for (int i = 3; i >= 1; i--) hey_value_release(copies[i]);
-    hey_value_release(base);
+    JytValue base = jyt_string("order independence");
+    JytValue copies[4];
+    for (int i = 0; i < 4; i++) copies[i] = jyt_value_clone(base);
+    for (int i = 3; i >= 1; i--) jyt_value_release(copies[i]);
+    jyt_value_release(base);
     check_text("survivor under reverse release", copies[0], "order independence");
-    hey_value_release(copies[0]);
+    jyt_value_release(copies[0]);
   }
 
   /* 4. The alias OUTLIVES its container. A string put into an object and
@@ -126,30 +126,30 @@ static void run_checks(void) {
    *    the shape where a container teardown that frees a shared backing
    *    would be caught. */
   {
-    HeyValue held = hey_string("outlives its container");
-    HeyValue obj = hey_json_parse(hey_string("{}"));
-    HeyValue *box = &obj;
-    HeyValue *out = hey_llvm_json_put_key_cstr(box, HEY_SDS("k"), HEY_SDS("outlives its container"));
-    HeyValue fetched = hey_json_get_key(hey_value_clone(*out), "k");
-    HeyValue survivor = hey_value_clone(fetched);
-    hey_value_release(fetched);
-    hey_value_release(*out); free(out);
-    hey_value_release(obj);
+    JytValue held = jyt_string("outlives its container");
+    JytValue obj = hey_json_parse(jyt_string("{}"));
+    JytValue *box = &obj;
+    JytValue *out = hey_llvm_json_put_key_cstr(box, JYT_SDS("k"), JYT_SDS("outlives its container"));
+    JytValue fetched = jyt_json_get_key(jyt_value_clone(*out), "k");
+    JytValue survivor = jyt_value_clone(fetched);
+    jyt_value_release(fetched);
+    jyt_value_release(*out); free(out);
+    jyt_value_release(obj);
     check_text("string outlives the object", survivor, "outlives its container");
-    hey_value_release(survivor);
-    hey_value_release(held);
+    jyt_value_release(survivor);
+    jyt_value_release(held);
   }
 
   /* 5. The empty string. Its backing is one byte holding '\0'; a NULL
    *    payload would crash ~100 unguarded borrow sites, so the empty
    *    case must still be a real, releasable, readable value. */
   {
-    HeyValue e = hey_string("");
-    HeyValue f = hey_value_clone(e);
-    hey_value_release(e);
+    JytValue e = jyt_string("");
+    JytValue f = jyt_value_clone(e);
+    jyt_value_release(e);
     check_text("empty string survives", f, "");
     check_len("empty string length", f, 0);
-    hey_value_release(f);
+    jyt_value_release(f);
   }
 
   /* 6. A long payload, so the backing is not in a small-malloc class and
@@ -158,37 +158,37 @@ static void run_checks(void) {
     char big[4097];
     memset(big, 'x', sizeof(big) - 1);
     big[sizeof(big) - 1] = '\0';
-    HeyValue a = hey_string(big);
-    HeyValue b = hey_value_clone(a);
-    HeyValue c = hey_value_clone(b);
-    hey_value_release(a);
-    hey_value_release(b);
+    JytValue a = jyt_string(big);
+    JytValue b = jyt_value_clone(a);
+    JytValue c = jyt_value_clone(b);
+    jyt_value_release(a);
+    jyt_value_release(b);
     check_len("4096-byte payload intact", c, 4096);
-    hey_value_release(c);
+    jyt_value_release(c);
   }
 
   /* 7. Clone of a clone of a clone -- the chain must be one hop to the
    *    backing, never a chain of headers. */
   {
-    HeyValue a = hey_string("chained");
-    HeyValue b = hey_value_clone(a);
-    HeyValue c = hey_value_clone(b);
-    HeyValue d = hey_value_clone(c);
-    hey_value_release(a); hey_value_release(b); hey_value_release(c);
+    JytValue a = jyt_string("chained");
+    JytValue b = jyt_value_clone(a);
+    JytValue c = jyt_value_clone(b);
+    JytValue d = jyt_value_clone(c);
+    jyt_value_release(a); jyt_value_release(b); jyt_value_release(c);
     check_text("three-deep clone chain", d, "chained");
-    hey_value_release(d);
+    jyt_value_release(d);
   }
 
   /* 8. Round trip through the owned-cstr reader, which BORROWS its
    *    argument on every branch. It must not disturb the backing. */
   {
-    HeyValue a = hey_string("borrowed by the reader");
-    HeyValue b = hey_value_clone(a);
-    char *owned = hey_value_to_owned_cstr(a);
+    JytValue a = jyt_string("borrowed by the reader");
+    JytValue b = jyt_value_clone(a);
+    char *owned = jyt_value_to_owned_cstr(a);
     free(owned);
-    hey_value_release(a);
+    jyt_value_release(a);
     check_text("reader did not consume the backing", b, "borrowed by the reader");
-    hey_value_release(b);
+    jyt_value_release(b);
   }
 }
 
@@ -196,10 +196,10 @@ static void run_checks(void) {
  * THE O(1)-LENGTH INVARIANT.
  *
  * `.length()` now reads `str.length` instead of walking the string, so
- * the whole language depends on ONE fact: for every HeyValue of kind
- * HEY_STRING reachable from Hey source, str.length == strlen(data).
+ * the whole language depends on ONE fact: for every JytValue of kind
+ * JYT_STRING reachable from Hey source, str.length == strlen(data).
  *
- * It holds because strings cannot contain an embedded NUL (hey_strdup
+ * It holds because strings cannot contain an embedded NUL (jyt_strdup
  * stops at the first one), suffix views inherit the backing's own
  * terminator, and every construction path goes through a constructor
  * that sets both. That is an ARGUMENT; this is the check. A single
@@ -207,8 +207,8 @@ static void run_checks(void) {
  * `.length()` in the language into a silent wrong answer, and no other
  * assertion in this file would see it.
  * ------------------------------------------------------------------- */
-static void check_invariant(const char *name, HeyValue v) {
-  if (v.kind != HEY_STRING) { printf("  FAIL %-44s not a string\n", name); failures++; return; }
+static void check_invariant(const char *name, JytValue v) {
+  if (v.kind != JYT_STRING) { printf("  FAIL %-44s not a string\n", name); failures++; return; }
   size_t walked = strlen(v.as.string_value);
   if (v.as.str.length != walked) {
     printf("  FAIL %-44s str.length=%zu strlen=%zu\n", name, v.as.str.length, walked);
@@ -221,28 +221,28 @@ static void check_invariant(const char *name, HeyValue v) {
 static void run_length_invariant(void) {
   printf("== str.length == strlen(data) on every construction path ==\n");
 
-  { HeyValue v = hey_string("plain");            check_invariant("hey_string", v);            hey_value_release(v); }
-  { HeyValue v = hey_string("");                 check_invariant("hey_string empty", v);      hey_value_release(v); }
-  { HeyValue a = hey_string("cloned payload");
-    HeyValue v = hey_value_clone(a);             check_invariant("clone", v);
-    hey_value_release(a); hey_value_release(v); }
+  { JytValue v = jyt_string("plain");            check_invariant("jyt_string", v);            jyt_value_release(v); }
+  { JytValue v = jyt_string("");                 check_invariant("jyt_string empty", v);      jyt_value_release(v); }
+  { JytValue a = jyt_string("cloned payload");
+    JytValue v = jyt_value_clone(a);             check_invariant("clone", v);
+    jyt_value_release(a); jyt_value_release(v); }
 
   /* concat -- the adopt-in-place path, where length is passed in by the
    * caller rather than measured, so a wrong arithmetic would show here */
-  { HeyValue l = hey_string("left-hand-side");
-    HeyValue r = hey_string("+right");
-    HeyValue v = hey_add(l, r);                  check_invariant("concat (adopted)", v);
-    hey_value_release(v); }
+  { JytValue l = jyt_string("left-hand-side");
+    JytValue r = jyt_string("+right");
+    JytValue v = jyt_add(l, r);                  check_invariant("concat (adopted)", v);
+    jyt_value_release(v); }
 
   /* a value that came back out of a container */
-  { HeyValue obj = hey_json_parse(hey_string("{\"k\":\"from a container\"}"));
-    HeyValue v = hey_json_get_key(hey_value_clone(obj), "k");
+  { JytValue obj = hey_json_parse(jyt_string("{\"k\":\"from a container\"}"));
+    JytValue v = jyt_json_get_key(jyt_value_clone(obj), "k");
     check_invariant("out of an object", v);
-    hey_value_release(v); hey_value_release(obj); }
+    jyt_value_release(v); jyt_value_release(obj); }
 
   /* long, and a length that crosses a small-allocation class */
   { char big[5000]; memset(big, 'q', sizeof(big) - 1); big[sizeof(big) - 1] = '\0';
-    HeyValue v = hey_string(big);                check_invariant("5000-byte payload", v);     hey_value_release(v); }
+    JytValue v = jyt_string(big);                check_invariant("5000-byte payload", v);     jyt_value_release(v); }
 
   /* every length modulo the alignment quantum -- this is the shape that
    * faulted the sanitiser, because the backing's own alignment depended
@@ -250,9 +250,9 @@ static void run_length_invariant(void) {
   { int bad = 0;
     for (size_t n = 0; n <= 64; n++) {
       char buf[80]; memset(buf, 'z', n); buf[n] = '\0';
-      HeyValue v = hey_string(buf);
+      JytValue v = jyt_string(buf);
       if (v.as.str.length != n || strlen(v.as.string_value) != n) bad++;
-      hey_value_release(v);
+      jyt_value_release(v);
     }
     if (bad) { printf("  FAIL %-44s %d of 65 lengths wrong\n", "lengths 0..64", bad); failures++; }
     else printf("  ok   %-44s 65 lengths\n", "lengths 0..64");
@@ -270,14 +270,14 @@ static void run_bench(long n, long width) {
   memset(payload, 'a', (size_t)width);
   payload[width] = '\0';
 
-  HeyValue source = hey_string(payload);
+  JytValue source = jyt_string(payload);
   struct timespec t0, t1;
 
   /* CLONE: the whole point. Deep copy with the flag off, bump with it on. */
   clock_gettime(CLOCK_MONOTONIC, &t0);
   for (long i = 0; i < n; i++) {
-    HeyValue c = hey_value_clone(source);
-    hey_value_release(c);
+    JytValue c = jyt_value_clone(source);
+    jyt_value_release(c);
   }
   clock_gettime(CLOCK_MONOTONIC, &t1);
   double clone_ns = ns_per_op(t0, t1, n);
@@ -288,23 +288,23 @@ static void run_bench(long n, long width) {
    * measurement moved rather than the mechanism. */
   clock_gettime(CLOCK_MONOTONIC, &t0);
   for (long i = 0; i < n; i++) {
-    HeyValue s = hey_string(payload);
-    hey_value_release(s);
+    JytValue s = jyt_string(payload);
+    jyt_value_release(s);
   }
   clock_gettime(CLOCK_MONOTONIC, &t1);
   double mint_ns = ns_per_op(t0, t1, n);
 
   printf("clone_ns=%.1f mint_ns=%.1f n=%ld width=%ld\n", clone_ns, mint_ns, n, width);
 
-  hey_value_release(source);
+  jyt_value_release(source);
   free(payload);
 }
 
 int main(int argc, char **argv) {
-  /* Line-buffered on purpose: HEY_VIOLATE_STRING_BACKING can crash the
+  /* Line-buffered on purpose: JYT_VIOLATE_STRING_BACKING can crash the
    * process, and a red with no evidence printed is not a red. */
   setvbuf(stdout, NULL, _IOLBF, 0);
-  hey_runtime_init();
+  jyt_runtime_init();
 
   const char *mode = argc > 1 ? argv[1] : "check";
   int rc = 0;
@@ -318,6 +318,6 @@ int main(int argc, char **argv) {
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ok", failures);
     rc = failures ? 1 : 0;
   }
-  hey_runtime_shutdown();
+  jyt_runtime_shutdown();
   return rc;
 }

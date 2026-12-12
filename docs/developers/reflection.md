@@ -67,7 +67,7 @@ The resolver and Reflection consume projections of the same module exposure fact
   kind: 'fn',
   arity: 2,
   forms: ['qualified', 'dotted'],
-  source_location: {path: 'stdlib/List.hey', line: 161}
+  source_location: {path: 'stdlib/List.jyt', line: 161}
 }
 ```
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Negative-control & latency gate for M1 content-addressed .heymod module & prelude cache.
+# Negative-control & latency gate for M1 content-addressed .jytmod module & prelude cache.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -12,7 +12,7 @@ CACHE="$WORK/cache"
 mkdir -p "$CACHE"
 
 # 1. Hello world: cold miss -> warm hit + < 25ms resolver_unit_discovery + zero unused stdlib parsing.
-cat > "$WORK/hello.hey" <<'EOF'
+cat > "$WORK/hello.jyt" <<'EOF'
 program
   says 'hello'
 end
@@ -21,23 +21,23 @@ EOF
 COLD_LOG="$WORK/cold.log"
 WARM_LOG="$WORK/warm.log"
 
-./libexec/hey-hermetic-run --private-cache "$CACHE" -- \
-  env HEY_PHASE_PROFILE="$COLD_LOG" ./build/hey build -o "$WORK/hello" "$WORK/hello.hey" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$CACHE" -- \
+  env JYT_PHASE_PROFILE="$COLD_LOG" ./build/jayotee build -o "$WORK/hello" "$WORK/hello.jyt" >/dev/null
 [ "$("$WORK/hello")" = "hello" ]
 grep -q 'hey_phase=module_cache_miss' "$COLD_LOG"
 ls "$CACHE/modules/"*.jytmod >/dev/null 2>&1
 
 rm -f "$WORK/hello" "$WORK/hello.build-cache.json"
-./libexec/hey-hermetic-run --private-cache "$CACHE" -- \
-  env HEY_PHASE_PROFILE="$WARM_LOG" ./build/hey build -o "$WORK/hello" "$WORK/hello.hey" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$CACHE" -- \
+  env JYT_PHASE_PROFILE="$WARM_LOG" ./build/jayotee build -o "$WORK/hello" "$WORK/hello.jyt" >/dev/null
 [ "$("$WORK/hello")" = "hello" ]
 grep -q 'hey_phase=module_cache_hit' "$WARM_LOG"
 if grep -q 'stdlib/Jobs.jyt' "$WARM_LOG"; then
-  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Jobs.jyt" >&2
+  echo "FAIL: warm hello.jyt should not lex/parse unused stdlib/Jobs.jyt" >&2
   exit 1
 fi
 if grep -q 'stdlib/Json.jyt' "$WARM_LOG"; then
-  echo "FAIL: warm hello.hey should not lex/parse unused stdlib/Json.jyt" >&2
+  echo "FAIL: warm hello.jyt should not lex/parse unused stdlib/Json.jyt" >&2
   exit 1
 fi
 
@@ -48,16 +48,16 @@ if [ -z "$WARM_MS" ] || [ "$WARM_MS" -ge 25 ]; then
   exit 1
 fi
 
-# 2. Negative control 1: editing an imported user module invalidates its .heymod entry & updates output.
-cat > "$WORK/dep.hey" <<'EOF'
+# 2. Negative control 1: editing an imported user module invalidates its .jytmod entry & updates output.
+cat > "$WORK/dep.jyt" <<'EOF'
 module Dep
   fn value()
     return 'v1'
   end
 end
 EOF
-cat > "$WORK/main.hey" <<'EOF'
-import './dep.hey'
+cat > "$WORK/main.jyt" <<'EOF'
+import './dep.jyt'
 program
   says Dep.value()
 end
@@ -65,12 +65,12 @@ EOF
 
 DEP_LOG1="$WORK/dep1.log"
 DEP_LOG2="$WORK/dep2.log"
-./libexec/hey-hermetic-run --private-cache "$CACHE" -- \
-  env HEY_PHASE_PROFILE="$DEP_LOG1" ./build/hey build -o "$WORK/app" "$WORK/main.hey" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$CACHE" -- \
+  env JYT_PHASE_PROFILE="$DEP_LOG1" ./build/jayotee build -o "$WORK/app" "$WORK/main.jyt" >/dev/null
 [ "$("$WORK/app")" = "v1" ]
-grep -q 'hey_phase=module_cache_miss.*dep.hey' "$DEP_LOG1"
+grep -q 'hey_phase=module_cache_miss.*dep.jyt' "$DEP_LOG1"
 
-cat > "$WORK/dep.hey" <<'EOF'
+cat > "$WORK/dep.jyt" <<'EOF'
 module Dep
   fn value()
     return 'v2-edited'
@@ -78,17 +78,17 @@ module Dep
 end
 EOF
 rm -f "$WORK/app" "$WORK/app.build-cache.json"
-./libexec/hey-hermetic-run --private-cache "$CACHE" -- \
-  env HEY_PHASE_PROFILE="$DEP_LOG2" ./build/hey build -o "$WORK/app" "$WORK/main.hey" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$CACHE" -- \
+  env JYT_PHASE_PROFILE="$DEP_LOG2" ./build/jayotee build -o "$WORK/app" "$WORK/main.jyt" >/dev/null
 [ "$("$WORK/app")" = "v2-edited" ]
-grep -q 'hey_phase=module_cache_miss.*dep.hey' "$DEP_LOG2"
+grep -q 'hey_phase=module_cache_miss.*dep.jyt' "$DEP_LOG2"
 
 # 3. Negative control 2: editing a stdlib dependency invalidates the prelude bundle .heymod.
 STDLIB_COPY="$WORK/stdlib_copy"
 cp -R "$ROOT/stdlib" "$STDLIB_COPY"
 STD_CACHE="$WORK/std_cache"
 mkdir -p "$STD_CACHE"
-cat > "$WORK/use_text.hey" <<'EOF'
+cat > "$WORK/use_text.jyt" <<'EOF'
 import 'stdlib:Text'
 program
   says Text.trim('  ok  ')
@@ -97,14 +97,14 @@ EOF
 
 STD_LOG1="$WORK/std1.log"
 STD_LOG2="$WORK/std2.log"
-./libexec/hey-hermetic-run --private-cache "$STD_CACHE" -- \
-  env HEY_STDLIB_PATH="$STDLIB_COPY" HEY_PHASE_PROFILE="$STD_LOG1" ./build/hey-selfc-pipeline-product compile-llvm "$WORK/use_text.hey" "$WORK/use_text.ll" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$STD_CACHE" -- \
+  env JYT_STDLIB_PATH="$STDLIB_COPY" JYT_PHASE_PROFILE="$STD_LOG1" ./build/jyt-selfc-pipeline-product compile-llvm "$WORK/use_text.jyt" "$WORK/use_text.ll" >/dev/null
 BUNDLE_BEFORE="$(ls "$STD_CACHE/modules/"prelude_[0-9a-f]*.jytmod | sort)"
 
-printf '\n# negative-control edit\n' >> "$STDLIB_COPY/Text.hey"
+printf '\n# negative-control edit\n' >> "$STDLIB_COPY/Text.jyt"
 rm -f "$WORK/use_text.ll"
-./libexec/hey-hermetic-run --private-cache "$STD_CACHE" -- \
-  env HEY_STDLIB_PATH="$STDLIB_COPY" HEY_PHASE_PROFILE="$STD_LOG2" ./build/hey-selfc-pipeline-product compile-llvm "$WORK/use_text.hey" "$WORK/use_text.ll" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$STD_CACHE" -- \
+  env JYT_STDLIB_PATH="$STDLIB_COPY" JYT_PHASE_PROFILE="$STD_LOG2" ./build/jyt-selfc-pipeline-product compile-llvm "$WORK/use_text.jyt" "$WORK/use_text.ll" >/dev/null
 grep -q 'hey_phase=module_cache_miss.*prelude-bundle' "$STD_LOG2"
 BUNDLE_AFTER="$(ls "$STD_CACHE/modules/"prelude_[0-9a-f]*.jytmod | sort)"
 if [ "$BUNDLE_BEFORE" = "$BUNDLE_AFTER" ]; then
@@ -115,8 +115,8 @@ fi
 # 4. Negative control 3: changing compiler_abi_id invalidates the cache.
 ABI_LOG="$WORK/abi.log"
 rm -f "$WORK/hello" "$WORK/hello.build-cache.json"
-./libexec/hey-hermetic-run --private-cache "$CACHE" -- \
-  env HEY_MODULE_CACHE_ABI_SALT="abi-neg-control-v2" HEY_PHASE_PROFILE="$ABI_LOG" ./build/hey build -o "$WORK/hello" "$WORK/hello.hey" >/dev/null
+./libexec/jyt-hermetic-run --private-cache "$CACHE" -- \
+  env JYT_MODULE_CACHE_ABI_SALT="abi-neg-control-v2" JYT_PHASE_PROFILE="$ABI_LOG" ./build/jayotee build -o "$WORK/hello" "$WORK/hello.jyt" >/dev/null
 [ "$("$WORK/hello")" = "hello" ]
 grep -q 'hey_phase=module_cache_miss.*prelude-bundle' "$ABI_LOG"
 

@@ -4,14 +4,14 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/build/regression-htgz-run-local-script"
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cat > "$OUT/local-tool.hey" <<'TOOL'
+cat > "$OUT/local-tool.jyt" <<'TOOL'
 #!/usr/bin/env sh
 printf '%s\n' local-tool-ran
 TOOL
-chmod +x "$OUT/local-tool.hey"
+chmod +x "$OUT/local-tool.jyt"
 (
   cd "$OUT"
   . "$ROOT/libexec/htgz-env.sh"
-  [ "$(htgz_run local-tool.hey)" = 'local-tool-ran' ]
+  [ "$(htgz_run local-tool.jyt)" = 'local-tool-ran' ]
 )
 printf '%s\n' 'PASS: htgz_run normalizes an executable file in the current directory'

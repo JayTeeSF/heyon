@@ -5,7 +5,7 @@ require 'open3'
 require 'rbconfig'
 
 class AdmittedHirCacheTools
-  SOURCES = {'driver'=>'hey_selfc.hey', 'resolver'=>'hey_resolve_program.hey', 'pipeline'=>'hey_selfc_pipeline.hey'}.freeze
+  SOURCES = {'driver'=>'hey_selfc.jyt', 'resolver'=>'jyt_resolve_program.jyt', 'pipeline'=>'jyt_selfc_pipeline.jyt'}.freeze
   KEYS = SOURCES.keys.to_h { |role| [role, 'HEY_ADMITTED_CACHE_TOOL_' + role.upcase] }.freeze
   class ConfigurationError < StandardError; end
   attr_reader :mode, :commands

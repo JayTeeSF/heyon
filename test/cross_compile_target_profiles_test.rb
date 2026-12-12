@@ -7,13 +7,13 @@
 #   1. Target catalog, normalization, datalayout/triple/linker metadata, and fail-closed ABI rejections
 #      in `stdlib/JytTargetProfile.jyt` and `tools/jyt_toolchain_core.jyt`.
 #   2. Target-aware LLVM IR emission across AAPCS64, System V x86_64, and Win64 (`x86_64-pc-windows-msvc`
-#      and `x86_64-w64-windows-gnu`), verifying Win64 `HeyStr` hidden `ptr sret(%HeyStr) align 8`
+#      and `x86_64-w64-windows-gnu`), verifying Win64 `JytStr` hidden `ptr sret(%JytStr) align 8`
 #      indirect returns, Win64 LLP64 C `long` (`i32`) adaptation, and internal `[2 x i64]` `musttail`
 #      preservation.
 #   3. Real native object codegen (`llc -filetype=obj`) across Mach-O 64-bit, ELF64 (glibc & musl),
-#      and Win64 COFF (`0x8664`), plus C <-> Hey LLVM IR Win64 `HeyStr` / `long` ABI agreement.
+#      and Win64 COFF (`0x8664`), plus C <-> Hey LLVM IR Win64 `JytStr` / `long` ABI agreement.
 #   4. `tools/jyt_toolchain.jyt` and `tools/jyt_selfc_pipeline.jyt` `--target` plumbing without host `clang`.
-#   5. Self-contained clang-free `bin/subcmds/hey-compile --target` PE32+ executable linking (`llc` + `lld-link`)
+#   5. Self-contained clang-free `bin/subcmds/jayotee-compile --target` PE32+ executable linking (`llc` + `lld-link`)
 #      and fail-closed refusal of unconfigured host `cc` (Maintainer Ruling B3 exit `2`).
 
 require 'fileutils'
@@ -24,12 +24,12 @@ require 'open3'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-HEY_BIN = File.join(ROOT, 'bin/hey')
-HEY_COMPILE = File.join(ROOT, 'bin/subcmds/hey-compile')
-HEY_PHASE = File.join(ROOT, 'bin/subcmds/hey-phase')
-HEY_SELFC = File.join(ROOT, 'bin/subcmds/hey-selfc')
-TOOLCHAIN_BIN = [File.join(ROOT, 'build/hey-toolchain'), File.join(ROOT, 'libexec/hey/hey-toolchain')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-toolchain')
-PIPELINE_BIN = [File.join(ROOT, 'build/hey-selfc-pipeline-product'), File.join(ROOT, 'build/hey-selfc-pipeline'), File.join(ROOT, 'libexec/hey/hey-selfc-pipeline')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-selfc-pipeline-product')
+JYT_BIN = File.join(ROOT, 'bin/jayotee')
+HEY_COMPILE = File.join(ROOT, 'bin/subcmds/jayotee-compile')
+HEY_PHASE = File.join(ROOT, 'bin/subcmds/jayotee-phase')
+HEY_SELFC = File.join(ROOT, 'bin/subcmds/jayotee-selfc')
+TOOLCHAIN_BIN = [File.join(ROOT, 'build/jyt-toolchain'), File.join(ROOT, 'libexec/hey/hey-toolchain')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/jyt-toolchain')
+PIPELINE_BIN = [File.join(ROOT, 'build/jyt-selfc-pipeline-product'), File.join(ROOT, 'build/jyt-selfc-pipeline'), File.join(ROOT, 'libexec/hey/hey-selfc-pipeline')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/jyt-selfc-pipeline-product')
 
 $pass_count = 0
 $failures = []
@@ -69,10 +69,10 @@ def base_env(tmp_dir, extra = {})
     'PATH' => "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:#{ENV.fetch('PATH', '')}",
     'TMPDIR' => tmp_dir,
     'XDG_CACHE_HOME' => File.join(tmp_dir, 'xdg-cache'),
-    'HEY_CACHE_HOME' => File.join(tmp_dir, 'hey-cache'),
-    'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache,
-    'HEY_ROOT' => ROOT,
-    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib')
+    'JYT_CACHE_HOME' => File.join(tmp_dir, 'hey-cache'),
+    'JYT_RUNTIME_OBJECT_CACHE_DIR' => rt_cache,
+    'JYT_ROOT' => ROOT,
+    'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib')
   ).merge(extra)
 end
 
@@ -83,7 +83,7 @@ end
 
 MIR_ENVELOPE = Dir.mktmpdir('hey-cross-env-') do |d|
   env = base_env(d)
-  probe_hey = File.join(d, 'probe.hey')
+  probe_hey = File.join(d, 'probe.jyt')
   probe_adm = File.join(d, 'probe.adm.json')
   probe_hir = File.join(d, 'probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
@@ -96,9 +96,9 @@ MIR_ENVELOPE = Dir.mktmpdir('hey-cross-env-') do |d|
 end
 
 # Minimal verified MIR builder exercising:
-# - C `HeyStr` returns (`hey_str_from_bytes`, `hey_str_from_static`, `hey_str_slice`, `hey_str_to_owned`, `hey_llvm_string_append_owned`)
-# - C `long` LLP64 boundaries (`hey_frame_cleanup_push`, `hey_llvm_json_array_literal_seed_value`, `hey_llvm_container_length_i64`, `HeyCallableEntry`)
-# - Internal `@hey_fn_*` `[2 x i64]` `musttail` call (`hey_fn_tail_str`)
+# - C `JytStr` returns (`jyt_str_from_bytes`, `jyt_str_from_static`, `jyt_str_slice`, `jyt_str_to_owned`, `jyt_llvm_string_append_owned`)
+# - C `long` LLP64 boundaries (`jyt_frame_cleanup_push`, `jyt_llvm_json_array_literal_seed_value`, `jyt_llvm_container_length_i64`, `JytCallableEntry`)
+# - Internal `@jyt_fn_*` `[2 x i64]` `musttail` call (`hey_fn_tail_str`)
 # - Program `@main` entry wrapper
 NK_NODE_REF = 1
 NK_SCOPE_REF = 3
@@ -166,8 +166,8 @@ end
 
 def abi_for(rep)
   case rep
-  when REP_MANAGED_INT, REP_BYTES, REP_ARRAY, REP_OBJECT, REP_RANGE, REP_CALLABLE, REP_ACTOR, REP_DYNAMIC then 'HeyValue*'
-  when REP_STRING16 then 'HeyStr'
+  when REP_MANAGED_INT, REP_BYTES, REP_ARRAY, REP_OBJECT, REP_RANGE, REP_CALLABLE, REP_ACTOR, REP_DYNAMIC then 'JytValue*'
+  when REP_STRING16 then 'JytStr'
   when REP_RANGE_I64 then '{int64_t, int64_t}'
   when REP_REGION_TOKEN then 'void*'
   when REP_F64 then 'double'
@@ -280,19 +280,19 @@ def build_cross_abi_mir_module
   entry_sig = make_sig([], slot(TY_INT, REP_I64, OWN_NONE))
   tail_sig = make_sig([slot(TY_INT, REP_I64, OWN_NONE), slot(TY_STRING, REP_STRING16, OWN_CONSUME)], slot(TY_STRING, REP_STRING16, OWN_OWNED), may_fail: false, allocates: false)
 
-  # Function 0: exercises C HeyStr returns, C long calls, cleanup_frame, function_ref, and calls tail_str
+  # Function 0: exercises C JytStr returns, C long calls, cleanup_frame, function_ref, and calls tail_str
   fn0_vals = [
-    val_rec(0, TY_STRING, REP_STRING16, cleanup_slot: 0), # heap string16_constant -> hey_str_from_bytes
+    val_rec(0, TY_STRING, REP_STRING16, cleanup_slot: 0), # heap string16_constant -> jyt_str_from_bytes
     val_rec(1, TY_INT, REP_I64),                          # slice start = 1
     val_rec(2, TY_INT, REP_I64),                          # slice len = 14
-    val_rec(3, TY_STRING, REP_STRING16, owner: 0),        # borrow_slice -> hey_str_slice
-    val_rec(4, TY_STRING, REP_STRING16, cleanup_slot: 2), # to_owned -> hey_str_to_owned
-    val_rec(5, TY_STRING, REP_STRING16),                  # >12B static string -> hey_str_from_static
-    val_rec(6, TY_STRING, REP_STRING16, cleanup_slot: 0), # append -> hey_llvm_string_append_owned
+    val_rec(3, TY_STRING, REP_STRING16, owner: 0),        # borrow_slice -> jyt_str_slice
+    val_rec(4, TY_STRING, REP_STRING16, cleanup_slot: 2), # to_owned -> jyt_str_to_owned
+    val_rec(5, TY_STRING, REP_STRING16),                  # >12B static string -> jyt_str_from_static
+    val_rec(6, TY_STRING, REP_STRING16, cleanup_slot: 0), # append -> jyt_llvm_string_append_owned
     val_rec(7, TY_INT, REP_I64),                          # elem = 2 (c_long boundary!)
-    val_rec(8, TY_ARRAY, REP_ARRAY, cleanup_slot: 1),     # hey_llvm_json_array_literal_seed_value(c_long)
-    val_rec(9, TY_INT, REP_I64),                          # hey_llvm_container_length_i64(ptr) -> c_long
-    val_rec(10, TY_CALLABLE, REP_CALLABLE),               # function_ref -> HeyCallableEntry(ptr, c_long)
+    val_rec(8, TY_ARRAY, REP_ARRAY, cleanup_slot: 1),     # jyt_llvm_json_array_literal_seed_value(c_long)
+    val_rec(9, TY_INT, REP_I64),                          # jyt_llvm_container_length_i64(ptr) -> c_long
+    val_rec(10, TY_CALLABLE, REP_CALLABLE),               # function_ref -> JytCallableEntry(ptr, c_long)
     val_rec(11, TY_STRING, REP_STRING16),                 # call @hey_fn_tail_str
     val_rec(12, TY_ARRAY, REP_ARRAY, cleanup_slot: 1)     # json_push_i64_owned(ptr, c_long)
   ]
@@ -310,7 +310,7 @@ def build_cross_abi_mir_module
     op_rec('constant', 7, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 2),
     op_rec('array_seed', 8, [], make_contract(POP_ARR_SEED, 'arr_seed', [], REP_ARRAY, [], OWN_OWNED, may_fail: true, allocates: true), capacity: 2),
     op_rec('reuse', 12, [8, 7], make_contract(POP_JSON_PUSH_I64_OWNED, 'json_push_i64_owned', [REP_ARRAY, REP_I64], REP_ARRAY, [OWN_CONSUME, OWN_NONE], OWN_OWNED, proof: { kind: PROOF_PERCEUS_REUSE }, may_fail: true, allocates: true)),
-    op_rec('length', 9, [12], make_contract(POP_ARR_LEN, 'arr_len', [REP_ARRAY], REP_I64, [OWN_BORROW], OWN_NONE, may_fail: true).merge(abi: { arguments: ['HeyValue*'], result: 'long', platform_requirement: nil })),
+    op_rec('length', 9, [12], make_contract(POP_ARR_LEN, 'arr_len', [REP_ARRAY], REP_I64, [OWN_BORROW], OWN_NONE, may_fail: true).merge(abi: { arguments: ['JytValue*'], result: 'long', platform_requirement: nil })),
     op_rec('drop', nil, [12], make_contract(POP_DROP_BOX, 'drop_box', [REP_ARRAY], REP_VOID, [OWN_CONSUME], OWN_NONE)),
     op_rec('function_ref', 10, [], make_contract(POP_FUNCTION_REF, 'function_ref', [], REP_CALLABLE, [], OWN_OWNED, allocates: true), target: { unit: 0, id: 1 }),
     op_rec('drop', nil, [10], make_contract(POP_DROP_BOX, 'drop_box', [REP_CALLABLE], REP_VOID, [OWN_CONSUME], OWN_NONE)),
@@ -461,7 +461,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   # 1 & 2. JytMirLlvm Target Catalog, Rejections & Multi-Target IR Emission
   #        (batched in a single hey invocation for <0.5s runtime)
   # ============================================================================
-  batch_hey = File.join(tmp, 'emit_batch.hey')
+  batch_hey = File.join(tmp, 'emit_batch.jyt')
   batch_json_path = File.join(tmp, 'batch_report.json')
   File.write(batch_hey, <<~HEY)
     import 'stdlib:Cli'
@@ -544,7 +544,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     end
   HEY
 
-  out, err, rc = run_cmd(env, HEY_BIN, batch_hey, mir_path, min_mir_path, tmp, batch_json_path)
+  out, err, rc = run_cmd(env, JYT_BIN, batch_hey, mir_path, min_mir_path, tmp, batch_json_path)
   check('JytMirLlvm multi-target profile + IR batch succeeds', rc == 0, "rc=#{rc} err=#{err} out=#{out}")
   abort('cannot continue without batch report') unless File.exist?(batch_json_path)
 
@@ -585,23 +585,23 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     check("fail-closed target ABI rejection for #{bad_spec}", res['ok'] == false, res.inspect)
   end
 
-  # Verify LP64 / two-GPR `HeyStr` targets (`darwin-*`, `linux-*`)
+  # Verify LP64 / two-GPR `JytStr` targets (`darwin-*`, `linux-*`)
   %w[darwin-arm64 darwin-x64 linux-x64 linux-arm64 linux-musl-x64].each do |spec|
     mod = LlvmIntrinsicAbi.probe_module(report.dig('ir_files', spec))
     prof = report.dig('profiles', spec)
     check("IR header triple + datalayout for #{spec}",
           mod.target_triple == prof['triple'] && mod.data_layout == prof['data_layout'])
-    check("LP64 #{spec} uses direct [2 x i64] C HeyStr returns (zero sret)",
-          mod.decl('hey_str_from_static')&.signature?('ptr', returns: '[2 x i64]') &&
-            mod.decl('hey_str_slice')&.signature?('ptr', 'i64', 'i64', returns: '[2 x i64]') &&
-            mod.decl('hey_str_to_owned')&.signature?('ptr', returns: '[2 x i64]') &&
-            mod.decl('hey_llvm_string_append_owned')&.signature?('ptr', 'ptr', returns: '[2 x i64]') &&
+    check("LP64 #{spec} uses direct [2 x i64] C JytStr returns (zero sret)",
+          mod.decl('jyt_str_from_static')&.signature?('ptr', returns: '[2 x i64]') &&
+            mod.decl('jyt_str_slice')&.signature?('ptr', 'i64', 'i64', returns: '[2 x i64]') &&
+            mod.decl('jyt_str_to_owned')&.signature?('ptr', returns: '[2 x i64]') &&
+            mod.decl('jyt_llvm_string_append_owned')&.signature?('ptr', 'ptr', returns: '[2 x i64]') &&
             mod.decls.none?(&:any_sret?))
     entry_fn = mod.fn('__hey_callable_entry_hey_fn_tail_str')
-    check("LP64 #{spec} uses i64 for C long runtime boundaries and HeyCallableEntry",
-          mod.decl('hey_frame_cleanup_push')&.signature?('ptr', 'ptr', 'ptr', 'i64', returns: 'void') &&
-            mod.decl('hey_llvm_json_array_literal_seed_value')&.signature?('i64', returns: 'ptr') &&
-            mod.decl('hey_llvm_container_length_i64')&.signature?('ptr', returns: 'i64') &&
+    check("LP64 #{spec} uses i64 for C long runtime boundaries and JytCallableEntry",
+          mod.decl('jyt_frame_cleanup_push')&.signature?('ptr', 'ptr', 'ptr', 'i64', returns: 'void') &&
+            mod.decl('jyt_llvm_json_array_literal_seed_value')&.signature?('i64', returns: 'ptr') &&
+            mod.decl('jyt_llvm_container_length_i64')&.signature?('ptr', returns: 'i64') &&
             entry_fn&.linkage == 'private' && entry_fn.signature?('ptr', 'i64', returns: 'ptr'))
     tail_fn = mod.fn('hey_fn_tail_str')
     check("LP64 #{spec} preserves [2 x i64] musttail internal calls",
@@ -616,22 +616,22 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     prof = report.dig('profiles', spec)
     check("Win64 IR header triple + COFF datalayout for #{spec}",
           mod.target_triple == prof['triple'] && mod.data_layout == prof['data_layout'])
-    sret_decl = ->(nm, *pts) { (d = mod.decl(nm)) && d.signature?(*pts, returns: 'void') && d.sret?(0, align: 8, type_includes: 'HeyStr') }
-    check("Win64 #{spec} lowers C HeyStr returns via hidden ptr sret(%HeyStr) align 8",
-          mod.inst?('alloca', align: 8, allocated_type_includes: 'HeyStr') &&
-            sret_decl.call('hey_str_from_static', 'ptr', 'ptr') &&
-            sret_decl.call('hey_str_slice', 'ptr', 'ptr', 'i64', 'i64') &&
-            sret_decl.call('hey_str_to_owned', 'ptr', 'ptr') &&
-            sret_decl.call('hey_llvm_string_append_owned', 'ptr', 'ptr', 'ptr') &&
-            mod.calls?('hey_str_slice', return_type: 'void', sret_align: 8, sret_type_includes: 'HeyStr') &&
+    sret_decl = ->(nm, *pts) { (d = mod.decl(nm)) && d.signature?(*pts, returns: 'void') && d.sret?(0, align: 8, type_includes: 'JytStr') }
+    check("Win64 #{spec} lowers C JytStr returns via hidden ptr sret(%JytStr) align 8",
+          mod.inst?('alloca', align: 8, allocated_type_includes: 'JytStr') &&
+            sret_decl.call('jyt_str_from_static', 'ptr', 'ptr') &&
+            sret_decl.call('jyt_str_slice', 'ptr', 'ptr', 'i64', 'i64') &&
+            sret_decl.call('jyt_str_to_owned', 'ptr', 'ptr') &&
+            sret_decl.call('jyt_llvm_string_append_owned', 'ptr', 'ptr', 'ptr') &&
+            mod.calls?('jyt_str_slice', return_type: 'void', sret_align: 8, sret_type_includes: 'JytStr') &&
             mod.inst?('load', type: '[2 x i64]', align: 8) &&
             mod.decls.none? { |d| d.name.start_with?('hey_str_') && d.return_type == '[2 x i64]' })
     entry_fn = mod.fn('__hey_callable_entry_hey_fn_tail_str')
     check("Win64 #{spec} lowers LLP64 C long boundaries as i32 with trunc/sext around i64 SSA",
-          mod.decl('hey_frame_cleanup_push')&.signature?('ptr', 'ptr', 'ptr', 'i32', returns: 'void') &&
-            mod.calls?('hey_frame_cleanup_push', return_type: 'void') &&
-            mod.decl('hey_llvm_json_array_literal_seed_value')&.signature?('i32', returns: 'ptr') &&
-            mod.decl('hey_llvm_container_length_i64')&.signature?('ptr', returns: 'i32') &&
+          mod.decl('jyt_frame_cleanup_push')&.signature?('ptr', 'ptr', 'ptr', 'i32', returns: 'void') &&
+            mod.calls?('jyt_frame_cleanup_push', return_type: 'void') &&
+            mod.decl('jyt_llvm_json_array_literal_seed_value')&.signature?('i32', returns: 'ptr') &&
+            mod.decl('jyt_llvm_container_length_i64')&.signature?('ptr', returns: 'i32') &&
             mod.inst?('trunc', from: 'i64', to: 'i32') &&
             mod.inst?('sext', from: 'i32', to: 'i64') &&
             entry_fn&.linkage == 'private' && entry_fn.signature?('ptr', 'i32', returns: 'ptr'))
@@ -692,22 +692,22 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     File.write(c_probe, <<~C)
       #include <stdint.h>
       #include <stddef.h>
-      typedef struct HeyStr { uint32_t length; char inline_bytes[4]; const char *ptr; } HeyStr;
-      HeyStr hey_str_from_static(const char *s);
-      void hey_frame_cleanup_push(void *f, void *const *s, const char *k, long count);
-      HeyStr probe_call(const char *s, void *f, long n) {
-        hey_frame_cleanup_push(f, 0, "S", n);
-        return hey_str_from_static(s);
+      typedef struct JytStr { uint32_t length; char inline_bytes[4]; const char *ptr; } JytStr;
+      JytStr jyt_str_from_static(const char *s);
+      void jyt_frame_cleanup_push(void *f, void *const *s, const char *k, long count);
+      JytStr probe_call(const char *s, void *f, long n) {
+        jyt_frame_cleanup_push(f, 0, "S", n);
+        return jyt_str_from_static(s);
       }
     C
     _, _err_c, rc_c = run_cmd(env, CLANG_BIN, '-target', 'x86_64-pc-windows-msvc', '-O1', '-c', '-emit-llvm', c_probe, '-o', c_probe_bc)
     if rc_c == 0 && File.exist?(c_probe_bc)
       c_mod = LlvmIntrinsicAbi.probe_module(c_probe_bc)
-      c_sret = c_mod.decl('hey_str_from_static')
-      c_push = c_mod.decl('hey_frame_cleanup_push')
-      check('Win64 C frontend agrees with JytMirLlvm: HeyStr uses sret(%struct.HeyStr) align 8 and long is i32',
+      c_sret = c_mod.decl('jyt_str_from_static')
+      c_push = c_mod.decl('jyt_frame_cleanup_push')
+      check('Win64 C frontend agrees with JytMirLlvm: JytStr uses sret(%struct.JytStr) align 8 and long is i32',
             c_sret&.signature?('ptr', 'ptr', returns: 'void') &&
-              c_sret.sret?(0, align: 8, type_includes: 'HeyStr') &&
+              c_sret.sret?(0, align: 8, type_includes: 'JytStr') &&
               c_push&.signature?('ptr', 'ptr', 'ptr', 'i32', returns: 'void'))
     end
   end
@@ -715,7 +715,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   # ============================================================================
   # 4. `tools/jyt_toolchain.jyt` & `tools/jyt_selfc_pipeline.jyt` `--target`
   # ============================================================================
-  # Run hey_toolchain with PATH stripped of clang/cc so clang-free target-profile is proven
+  # Run jyt_toolchain with PATH stripped of clang/cc so clang-free target-profile is proven
   minimal_sys_bin = File.join(tmp, 'sys-bin')
   FileUtils.mkdir_p(minimal_sys_bin)
   %w[env sh uname dirname basename pwd printf test mkdir cp mv rm cat chmod mktemp tr awk sed grep head shasum sha256sum].each do |util|
@@ -771,7 +771,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     clang_free_env, PIPELINE_BIN, '--target=linux-musl-x64', 'emit-llvm', min_mir_path, pipe_musl_ll
   )
   musl_mod = rc_pm == 0 && File.exist?(pipe_musl_ll) ? LlvmIntrinsicAbi.probe_module(pipe_musl_ll) : nil
-  check('hey_selfc_pipeline.hey --target=linux-musl-x64 emit-llvm writes musl target headers',
+  check('jyt_selfc_pipeline.jyt --target=linux-musl-x64 emit-llvm writes musl target headers',
         !musl_mod.nil? &&
           musl_mod.target_triple == 'x86_64-unknown-linux-musl' &&
           musl_mod.data_layout.start_with?('e-m:e-'),
@@ -803,7 +803,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     set -eu
     stage="$1"
     out="$3"
-    printf '%s' "${HEY_TARGET:-}" > "#{target_capture}"
+    printf '%s' "${JYT_TARGET:-}" > "#{target_capture}"
     if [ "$stage" = "verify-mir" ]; then
       cp "$2" "$out"
       exit 0
@@ -820,7 +820,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   SH
   File.chmod(0o755, stub_pipeline)
 
-  entry_src = File.join(tmp, 'hello_cross.hey')
+  entry_src = File.join(tmp, 'hello_cross.jyt')
   File.write(entry_src, "program\nend\n")
 
   check('lld-link available for clang-free Windows PE32+ executable link test', !LLD_LINK_BIN.nil?, 'lld-link not found')
@@ -833,20 +833,20 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
 
       declare i32 @main(i32, ptr)
 
-      define void @hey_runtime_init() {
+      define void @jyt_runtime_init() {
         ret void
       }
 
-      define void @hey_runtime_set_argv(i32 %argc, ptr %argv) {
+      define void @jyt_runtime_set_argv(i32 %argc, ptr %argv) {
         ret void
       }
 
-      define i64 @hey_runtime_run_entry(ptr %thunk) {
+      define i64 @jyt_runtime_run_entry(ptr %thunk) {
         %rc = call i64 %thunk()
         ret i64 %rc
       }
 
-      define void @hey_runtime_shutdown() {
+      define void @jyt_runtime_shutdown() {
         ret void
       }
 
@@ -860,17 +860,17 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
 
     pe_out = File.join(tmp, 'cross_app.exe')
     win_build_env = clang_free_env.merge(
-      'HEY_PIPELINE_BIN' => stub_pipeline,
-      'HEY_TARGET_RUNTIME_OBJECT' => rt_shim_obj,
-      'HEY_TARGET_LLC' => LLC_BIN,
-      'HEY_TARGET_LINKER' => LLD_LINK_BIN
+      'JYT_PIPELINE_BIN' => stub_pipeline,
+      'JYT_TARGET_RUNTIME_OBJECT' => rt_shim_obj,
+      'JYT_TARGET_LLC' => LLC_BIN,
+      'JYT_TARGET_LINKER' => LLD_LINK_BIN
     )
     _, err_build, rc_build = run_cmd(win_build_env, HEY_COMPILE, 'build', '--target', 'windows-x64', '--keep-ir', entry_src, '-o', pe_out)
     check('hey-compile build --target windows-x64 succeeds with ZERO clang/zig and poison cc on PATH',
           rc_build == 0 && File.exist?(pe_out) && !File.exist?(poison_marker),
           "rc=#{rc_build} err=#{err_build}")
 
-    check('hey-compile forwards canonical HEY_TARGET=x86_64-pc-windows-msvc to pipeline',
+    check('hey-compile forwards canonical JYT_TARGET=x86_64-pc-windows-msvc to pipeline',
           File.exist?(target_capture) && File.read(target_capture) == 'x86_64-pc-windows-msvc')
     check('hey-compile --keep-ir writes sidecar .ll for cross target', File.exist?("#{pe_out}.ll"))
 
@@ -894,27 +894,27 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   # Verify hey-phase --target forwarding
   phase_ll = File.join(tmp, 'phase_out.ll')
   _, err_ph, rc_ph = run_cmd(
-    clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline),
+    clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline),
     HEY_PHASE, 'llvm', '--target=linux-arm64', min_mir_path, '-o', phase_ll
   )
-  check('hey-phase forwards --target=linux-arm64 via HEY_TARGET',
+  check('hey-phase forwards --target=linux-arm64 via JYT_TARGET',
         rc_ph == 0 && %w[linux-arm64 aarch64-unknown-linux-gnu].include?(File.read(target_capture)), err_ph)
 
   # Negative fail-closed controls (Maintainer Ruling B3 exit code 2, never invoking poison host cc)
   _, err_bad_t, rc_bad_t = run_cmd(
-    clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline),
+    clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline),
     HEY_COMPILE, 'build', '--target', 'sparc64-unknown-linux', entry_src, '-o', File.join(tmp, 'bad1')
   )
   check('hey-compile rejects unknown target with exit 2', rc_bad_t == 2 && err_bad_t.include?('unsupported target'), "rc=#{rc_bad_t}")
 
   _, err_x32, rc_x32 = run_cmd(
-    clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline),
+    clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline),
     HEY_COMPILE, 'build', '--target', 'x86_64-linux-gnux32', entry_src, '-o', File.join(tmp, 'bad2')
   )
   check('hey-compile rejects 32-bit pointer ABI gnux32 with exit 2', rc_x32 == 2 && err_x32.include?('32-bit pointer'), "rc=#{rc_x32}")
 
   _, err_refuse_cc, rc_refuse_cc = run_cmd(
-    clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline, 'HEY_TARGET_LLC' => LLC_BIN.to_s),
+    clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline, 'JYT_TARGET_LLC' => LLC_BIN.to_s),
     HEY_COMPILE, 'build', '--target', 'linux-musl-x64', entry_src, '-o', File.join(tmp, 'bad_musl')
   )
   check('hey-compile refuses unconfigured host cc on cross target (exit 2, poison cc untouched)',
@@ -945,7 +945,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   ].each do |spec_arg, expected_name, expected_triple, expected_zig_target|
     FileUtils.rm_f([target_capture, zig_log])
     _, err_cls, rc_cls = run_cmd(
-      clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline),
+      clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline),
       HEY_COMPILE, 'build', '--target', spec_arg, entry_src, '-o', File.join(tmp, "cls_#{expected_name}")
     )
     check(
@@ -958,7 +958,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
     )
 
     _, _err_zig, rc_zig = run_cmd(
-      clang_free_env.merge('HEY_PIPELINE_BIN' => stub_pipeline, 'HEY_ZIG' => stub_zig),
+      clang_free_env.merge('JYT_PIPELINE_BIN' => stub_pipeline, 'JYT_ZIG' => stub_zig),
       HEY_COMPILE, 'build', '--target', spec_arg, entry_src, '-o', File.join(tmp, "zig_#{expected_name}")
     )
     zig_args = File.exist?(zig_log) ? File.read(zig_log) : ''
@@ -976,7 +976,7 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   FileUtils.cp(File.join(ROOT, 'stdlib/Version.jyt'), File.join(fake_sdk, 'stdlib/Version.jyt'))
   File.write(File.join(fake_sdk, 'lib/hey/targets/linux-arm64/hey_runtime.o'), 'GLIBC_RT_SENTINEL')
   _, err_musl_rt, rc_musl_rt = run_cmd(
-    clang_free_env.merge('HEY_ROOT' => fake_sdk, 'HEY_PIPELINE_BIN' => stub_pipeline),
+    clang_free_env.merge('JYT_ROOT' => fake_sdk, 'JYT_PIPELINE_BIN' => stub_pipeline),
     HEY_COMPILE, 'build', '--target', 'aarch64-unknown-linux-musl', entry_src, '-o', File.join(tmp, 'musl_no_collide')
   )
   check(

@@ -11,7 +11,7 @@ require 'tmpdir'
 require_relative 'support/llvm_intrinsic_abi'
 
 ROOT = File.expand_path('..', __dir__)
-HEY_BIN = File.join(ROOT, 'bin', 'hey')
+JYT_BIN = File.join(ROOT, 'bin', 'hey')
 
 failures = []
 pass_count = 0
@@ -32,11 +32,11 @@ all_diagnostic_outputs = []
 
 run_hey = lambda do |*args, cache_home:|
   env = {
-    'HEY_ROOT' => ROOT,
-    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-    'HEY_CACHE_HOME' => cache_home
+    'JYT_ROOT' => ROOT,
+    'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'JYT_CACHE_HOME' => cache_home
   }
-  out, err, st = Open3.capture3(env, HEY_BIN, *args, chdir: ROOT)
+  out, err, st = Open3.capture3(env, JYT_BIN, *args, chdir: ROOT)
   all_diagnostic_outputs << err unless err.empty?
   [out, err, st]
 end
@@ -49,7 +49,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   # 1. Dynamic parameter in hot arithmetic loop: quiet by default, warns under
   #    --warn-boxed across check / build / run, exits 2 under --deny.
   # ==========================================================================
-  unannotated_src = File.join(tmp, 'sum_dynamic.hey')
+  unannotated_src = File.join(tmp, 'sum_dynamic.jyt')
   File.write(unannotated_src, <<~HEY)
     import 'stdlib:Text'
     import 'stdlib:Collections'
@@ -80,14 +80,14 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   check('default hey build emits zero boxed_fallback warnings', !quiet_bld_err.include?('boxed_fallback'), quiet_bld_err)
 
   run_out, run_err, run_st = run_hey.call(unannotated_src, cache_home: cache_home)
-  check('default hey <file.hey> exits 0 and runs', run_st.exitstatus == 0 && run_out == "ok:45\n", "out=#{run_out.inspect} err=#{run_err}")
-  check('default hey <file.hey> emits zero boxed_fallback warnings', !run_err.include?('boxed_fallback'), run_err)
+  check('default hey <file.jyt> exits 0 and runs', run_st.exitstatus == 0 && run_out == "ok:45\n", "out=#{run_out.inspect} err=#{run_err}")
+  check('default hey <file.jyt> emits zero boxed_fallback warnings', !run_err.include?('boxed_fallback'), run_err)
 
   _o, wb_chk_err, wb_chk_st = run_hey.call('check', '--warn-boxed', unannotated_src, cache_home: cache_home)
   check('hey check --warn-boxed exits 0', wb_chk_st.exitstatus == 0, wb_chk_err)
   check(
     'hey check --warn-boxed formats file:line:col: warning[boxed_fallback]:',
-    wb_chk_err.match?(/sum_dynamic\.hey:7:\d+: warning\[boxed_fallback\]:/), # NOT-A-CITATION: expected diagnostic text.
+    wb_chk_err.match?(/sum_dynamic\.jyt:7:\d+: warning\[boxed_fallback\]:/), # NOT-A-CITATION: expected diagnostic text.
     wb_chk_err
   )
   check(
@@ -107,14 +107,14 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   check('hey build --warn-boxed emits warning[boxed_fallback]', wb_bld_err.include?('warning[boxed_fallback]:'), wb_bld_err)
 
   wb_run_out1, wb_run_err1, wb_run_st1 = run_hey.call('--warn-boxed', unannotated_src, cache_home: cache_home)
-  check('hey --warn-boxed <file.hey> cold run exits 0 with expected stdout', wb_run_st1.exitstatus == 0 && wb_run_out1 == "ok:45\n", wb_run_err1)
-  check('hey --warn-boxed <file.hey> cold run emits warning[boxed_fallback]', wb_run_err1.include?('warning[boxed_fallback]:'), wb_run_err1)
+  check('hey --warn-boxed <file.jyt> cold run exits 0 with expected stdout', wb_run_st1.exitstatus == 0 && wb_run_out1 == "ok:45\n", wb_run_err1)
+  check('hey --warn-boxed <file.jyt> cold run emits warning[boxed_fallback]', wb_run_err1.include?('warning[boxed_fallback]:'), wb_run_err1)
 
   wb_run_out2, wb_run_err2, wb_run_st2 = run_hey.call('--warn-boxed', unannotated_src, cache_home: cache_home)
-  check('hey --warn-boxed <file.hey> warm cached run replays warning[boxed_fallback]', wb_run_st2.exitstatus == 0 && wb_run_out2 == "ok:45\n" && wb_run_err2.include?('warning[boxed_fallback]:'), wb_run_err2)
+  check('hey --warn-boxed <file.jyt> warm cached run replays warning[boxed_fallback]', wb_run_st2.exitstatus == 0 && wb_run_out2 == "ok:45\n" && wb_run_err2.include?('warning[boxed_fallback]:'), wb_run_err2)
 
   plain_after_wb_out, plain_after_wb_err, plain_after_wb_st = run_hey.call(unannotated_src, cache_home: cache_home)
-  check('plain hey <file.hey> after --warn-boxed stays quiet', plain_after_wb_st.exitstatus == 0 && plain_after_wb_out == "ok:45\n" && !plain_after_wb_err.include?('boxed_fallback'), plain_after_wb_err)
+  check('plain hey <file.jyt> after --warn-boxed stays quiet', plain_after_wb_st.exitstatus == 0 && plain_after_wb_out == "ok:45\n" && !plain_after_wb_err.include?('boxed_fallback'), plain_after_wb_err)
 
   _o, deny_chk_err, deny_chk_st = run_hey.call('check', '--deny', 'boxed_fallback', unannotated_src, cache_home: cache_home)
   check('hey check --deny boxed_fallback exits 2', deny_chk_st.exitstatus == 2, "exit=#{deny_chk_st.exitstatus} err=#{deny_chk_err}")
@@ -125,7 +125,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   check('hey build --deny boxed_fallback exits 2 and writes no binary', deny_bld_st.exitstatus == 2 && !File.exist?(denied_app), "exit=#{deny_bld_st.exitstatus} err=#{deny_bld_err}")
 
   _o, deny_run_err, deny_run_st = run_hey.call('--deny', 'boxed_fallback', unannotated_src, cache_home: cache_home)
-  check('hey --deny boxed_fallback <file.hey> exits 2', deny_run_st.exitstatus == 2 && deny_run_err.include?('error[boxed_fallback]:'), deny_run_err)
+  check('hey --deny boxed_fallback <file.jyt> exits 2', deny_run_st.exitstatus == 2 && deny_run_err.include?('error[boxed_fallback]:'), deny_run_err)
 
   _o, lr_allow_err, lr_allow_st = run_hey.call('check', '--warn-boxed', '--allow', 'boxed_fallback', unannotated_src, cache_home: cache_home)
   check('--warn-boxed followed by --allow boxed_fallback silences warning', lr_allow_st.exitstatus == 0 && !lr_allow_err.include?('boxed_fallback'), lr_allow_err)
@@ -137,7 +137,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   # 2. Idiomatic Integer Narrowing (n.to_i, Int(n), is_int?, type(n) == 'int',
   #    Text.parse_int != nil) -> 0 warnings under --deny + native `add i64` IR!
   # ==========================================================================
-  int_narrowed_src = File.join(tmp, 'int_narrowed.hey')
+  int_narrowed_src = File.join(tmp, 'int_narrowed.jyt')
   File.write(int_narrowed_src, <<~HEY)
     import 'stdlib:Text'
 
@@ -242,7 +242,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   run_hey.call('phase', 'admit', int_narrowed_src, '-o', int_mir_path + '.admitted', cache_home: cache_home)
   run_hey.call('phase', 'hir', int_mir_path + '.admitted', '-o', int_mir_path + '.hir', cache_home: cache_home)
   _o, int_mir_err, int_mir_st = run_hey.call('phase', 'mir', int_mir_path + '.hir', '-o', int_mir_path, cache_home: cache_home)
-  check('hey phase mir succeeds on int_narrowed.hey', int_mir_st.exitstatus == 0 && File.file?(int_mir_path), int_mir_err)
+  check('hey phase mir succeeds on int_narrowed.jyt', int_mir_st.exitstatus == 0 && File.file?(int_mir_path), int_mir_err)
   int_mir_json = JSON.parse(File.read(int_mir_path), max_nesting: false)
   user_mir_fns = int_mir_json.fetch('functions').select { |fn| fn.dig('target', 'unit') == 0 && fn['target'] != int_mir_json['entry'] && fn['worker_of'].nil? }
   check('all 6 user int functions present in verified MIR', user_mir_fns.length == 6, "got #{user_mir_fns.length}")
@@ -269,21 +269,21 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
     if idx == 5
       check("int narrowed fn f#{idx} emits native add i64", fn_ir.inst?('add', type: 'i64'), fn_ir.insts.inspect)
     else
-      check("int narrowed fn f#{idx} emits unboxed managed_int add", fn_ir.calls?('hey_llvm_mi_add') || fn_ir.calls?('__hey_inl_mi_add'), fn_ir.called_symbols.inspect)
+      check("int narrowed fn f#{idx} emits unboxed managed_int add", fn_ir.calls?('jyt_llvm_mi_add') || fn_ir.calls?('__hey_inl_mi_add'), fn_ir.called_symbols.inspect)
     end
-    check("int narrowed fn f#{idx} emits unboxed int comparison", fn_ir.icmp?('slt', 'i64') || fn_ir.calls?('hey_llvm_mi_less') || fn_ir.calls?('__hey_inl_mi_less'), fn_ir.icmps.inspect)
-    check("int narrowed fn f#{idx} emits zero boxed hey_llvm_add_value or hey_llvm_value_less_i64 calls",
-          !fn_ir.calls?('hey_llvm_add_value') && !fn_ir.calls?('hey_llvm_value_less_i64'), fn_ir.called_symbols.inspect)
+    check("int narrowed fn f#{idx} emits unboxed int comparison", fn_ir.icmp?('slt', 'i64') || fn_ir.calls?('jyt_llvm_mi_less') || fn_ir.calls?('__hey_inl_mi_less'), fn_ir.icmps.inspect)
+    check("int narrowed fn f#{idx} emits zero boxed jyt_llvm_add_value or jyt_llvm_value_less_i64 calls",
+          !fn_ir.calls?('jyt_llvm_add_value') && !fn_ir.calls?('jyt_llvm_value_less_i64'), fn_ir.called_symbols.inspect)
   end
-  check('pure i64 counted loop fn f5 emits zero hey_llvm_add_value calls',
-        !user_int_fns[5].nil? && !user_int_fns[5].calls?('hey_llvm_add_value'), user_int_fns[5]&.called_symbols.inspect)
+  check('pure i64 counted loop fn f5 emits zero jyt_llvm_add_value calls',
+        !user_int_fns[5].nil? && !user_int_fns[5].calls?('jyt_llvm_add_value'), user_int_fns[5]&.called_symbols.inspect)
 
   # ==========================================================================
   # 3. Dynamic map lookup & Float / String narrowing: warns before narrowing,
   #    passes --deny boxed_fallback + emits native `fadd double` / `fmul double`
   #    after `.to_f`, `Float(x)`, `is_float?(x)`, `.to_s`, `is_string?(x)`!
   # ==========================================================================
-  unboxed_map_bad = File.join(tmp, 'rows_dynamic.hey')
+  unboxed_map_bad = File.join(tmp, 'rows_dynamic.jyt')
   File.write(unboxed_map_bad, <<~HEY)
     fn sum_prices(rows)
       let total = 0.0
@@ -305,7 +305,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   check('dynamic map lookup in loop warns under --warn-boxed', map_warn_st.exitstatus == 0 && map_warn_err.include?('warning[boxed_fallback]:'), map_warn_err)
   check('dynamic map lookup warning names rows[i]["price"] and suggests .to_f', (map_warn_err.include?('rows[i]["price"]') || map_warn_err.include?('row["price"]')) && map_warn_err.include?('.to_f'), map_warn_err)
 
-  float_str_narrowed_src = File.join(tmp, 'float_str_narrowed.hey')
+  float_str_narrowed_src = File.join(tmp, 'float_str_narrowed.jyt')
   File.write(float_str_narrowed_src, <<~HEY)
     fn weighted_total(rows, scale, bonus)
       let factor = Float(scale)
@@ -362,7 +362,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   run_hey.call('phase', 'admit', float_str_narrowed_src, '-o', flt_mir_path + '.admitted', cache_home: cache_home)
   run_hey.call('phase', 'hir', flt_mir_path + '.admitted', '-o', flt_mir_path + '.hir', cache_home: cache_home)
   _o, flt_mir_err, flt_mir_st = run_hey.call('phase', 'mir', flt_mir_path + '.hir', '-o', flt_mir_path, cache_home: cache_home)
-  check('hey phase mir succeeds on float_str_narrowed.hey', flt_mir_st.exitstatus == 0 && File.file?(flt_mir_path), flt_mir_err)
+  check('hey phase mir succeeds on float_str_narrowed.jyt', flt_mir_st.exitstatus == 0 && File.file?(flt_mir_path), flt_mir_err)
   flt_mir_json = JSON.parse(File.read(flt_mir_path), max_nesting: false)
   flt_fn_mir = flt_mir_json.fetch('functions').find { |fn| fn.dig('target', 'unit') == 0 && fn.dig('target', 'id') == 0 }
   flt_opcodes = flt_fn_mir.fetch('blocks').flat_map { |b| b.fetch('operations') }.map { |op| op.dig('attributes', 'physical', 'opcode') }
@@ -373,16 +373,16 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   str_fn_ir = flt_mod.fn('hey_fn_u0_f1')
   check('weighted_total emits native fmul double in LLVM IR', !flt_fn_ir.nil? && flt_fn_ir.inst?('fmul', type: 'double'), flt_fn_ir&.insts.inspect)
   check('weighted_total emits native fadd double in LLVM IR', !flt_fn_ir.nil? && flt_fn_ir.inst?('fadd', type: 'double'), flt_fn_ir&.insts.inspect)
-  check('weighted_total emits zero boxed hey_llvm_add_value or hey_llvm_mul_value',
-        !flt_fn_ir.nil? && !flt_fn_ir.calls?('hey_llvm_add_value') && !flt_fn_ir.calls?('hey_llvm_mul_value'), flt_fn_ir&.called_symbols.inspect)
-  check('repeat_tag emits unboxed HeyStr concat/append in LLVM IR',
-        !str_fn_ir.nil? && (str_fn_ir.calls?('hey_llvm_string_concat') || str_fn_ir.calls?('hey_llvm_string_append_owned')) && !str_fn_ir.calls?('hey_llvm_add_value'),
+  check('weighted_total emits zero boxed jyt_llvm_add_value or jyt_llvm_mul_value',
+        !flt_fn_ir.nil? && !flt_fn_ir.calls?('jyt_llvm_add_value') && !flt_fn_ir.calls?('jyt_llvm_mul_value'), flt_fn_ir&.called_symbols.inspect)
+  check('repeat_tag emits unboxed JytStr concat/append in LLVM IR',
+        !str_fn_ir.nil? && (str_fn_ir.calls?('jyt_llvm_string_concat') || str_fn_ir.calls?('jyt_llvm_string_append_owned')) && !str_fn_ir.calls?('jyt_llvm_add_value'),
         str_fn_ir&.called_symbols.inspect)
 
   # ==========================================================================
   # 4. Per-(file, line, kind) deduplication & file-level `warnings` overrides
   # ==========================================================================
-  dedup_src = File.join(tmp, 'dedup_line.hey')
+  dedup_src = File.join(tmp, 'dedup_line.jyt')
   File.write(dedup_src, <<~HEY)
     fn combine_line(a, b, c)
       let acc = 0
@@ -400,10 +400,10 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   HEY
 
   _o, dedup_err, dedup_st = run_hey.call('check', '--warn-boxed', dedup_src, cache_home: cache_home)
-  line5_arith_warnings = dedup_err.lines.select { |l| l.include?('dedup_line.hey:5:') && l.include?("loop arithmetic '+'") } # NOT-A-CITATION: expected diagnostic text.
+  line5_arith_warnings = dedup_err.lines.select { |l| l.include?('dedup_line.jyt:5:') && l.include?("loop arithmetic '+'") } # NOT-A-CITATION: expected diagnostic text.
   check('chained dynamic arithmetic on one line deduplicates to 1 arithmetic warning', dedup_st.exitstatus == 0 && line5_arith_warnings.length == 1, dedup_err)
 
-  decl_deny_over_allow_src = File.join(tmp, 'decl_deny_over_allow.hey')
+  decl_deny_over_allow_src = File.join(tmp, 'decl_deny_over_allow.jyt')
   File.write(decl_deny_over_allow_src, <<~HEY)
     warnings deny: [:boxed_fallback]
 
@@ -425,7 +425,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   _o, dw_err, dw_st = run_hey.call('check', '--allow', 'boxed_fallback', decl_deny_over_allow_src, cache_home: cache_home)
   check('file-level warnings deny: [:boxed_fallback] overrides CLI --allow', dw_st.exitstatus == 2 && dw_err.include?('error[boxed_fallback]:'), dw_err)
 
-  decl_allow_src = File.join(tmp, 'decl_allow.hey')
+  decl_allow_src = File.join(tmp, 'decl_allow.jyt')
   File.write(decl_allow_src, <<~HEY)
     warnings allow: [:boxed_fallback]
 
@@ -447,7 +447,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   _o, da_err, da_st = run_hey.call('check', '--deny', 'boxed_fallback', decl_allow_src, cache_home: cache_home)
   check('file-level warnings allow: [:boxed_fallback] overrides CLI --deny', da_st.exitstatus == 0 && !da_err.include?('boxed_fallback'), da_err)
 
-  decl_deny_src = File.join(tmp, 'decl_deny.hey')
+  decl_deny_src = File.join(tmp, 'decl_deny.jyt')
   File.write(decl_deny_src, <<~HEY)
     warnings deny: [:boxed_fallback]
 
@@ -475,7 +475,7 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   # ==========================================================================
   data_file = File.join(tmp, 'records.txt')
   File.write(data_file, "alpha;12.5\nbeta;-3.4\nalpha;7.5\n")
-  fast_uprog = File.join(tmp, 'inlineint_map_bytes_fast.hey')
+  fast_uprog = File.join(tmp, 'inlineint_map_bytes_fast.jyt')
   File.write(fast_uprog, <<~HEY)
     import 'stdlib:Bytes'
     import 'stdlib:Map'
@@ -561,27 +561,27 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   _o, fu_err, fu_st = run_hey.call('build', '--deny', 'boxed_fallback', '--keep-ir', fast_uprog, '-o', fast_uprog_bin, cache_home: cache_home)
   check('idiomatic InlineInt + Map.update/increment + Bytes + Result<Bytes> program builds with 0 boxed warnings', fu_st.exitstatus == 0 && fu_err.empty?, fu_err)
 
-  fu_out, fu_run_err, fu_run_st = Open3.capture3({ 'HEY_RC_ASSERT' => '1' }, fast_uprog_bin)
+  fu_out, fu_run_err, fu_run_st = Open3.capture3({ 'JYT_RC_ASSERT' => '1' }, fast_uprog_bin)
   expected_fu = "14950\n55\n20\n9223372036854775808\n10\n15\n123\ntrue\n125\n-42\n-125\n123\n31\n"
-  check('InlineInt + Map.update/increment + Bytes + Result<Bytes> binary runs cleanly under HEY_RC_ASSERT=1', fu_run_st.exitstatus == 0 && fu_out == expected_fu, "out=#{fu_out.inspect} err=#{fu_run_err}")
+  check('InlineInt + Map.update/increment + Bytes + Result<Bytes> binary runs cleanly under JYT_RC_ASSERT=1', fu_run_st.exitstatus == 0 && fu_out == expected_fu, "out=#{fu_out.inspect} err=#{fu_run_err}")
 
   fu_mod = LlvmIntrinsicAbi.probe_module("#{fast_uprog_bin}.ll")
-  check('unbounded while/recursive loops emit 63-bit InlineInt fast helpers (@hey_llvm_mi_add)',
-        fu_mod.calls?('hey_llvm_mi_add') && fu_mod.calls?('hey_llvm_i64_to_mi'), 'missing InlineInt helpers')
+  check('unbounded while/recursive loops emit 63-bit InlineInt fast helpers (@jyt_llvm_mi_add)',
+        fu_mod.calls?('jyt_llvm_mi_add') && fu_mod.calls?('jyt_llvm_i64_to_mi'), 'missing InlineInt helpers')
   check('IntArray loop update emits unboxed array_set_{i64,mi}_take_receiver',
-        fu_mod.calls?('hey_llvm_array_set_i64_take_receiver') || fu_mod.calls?('hey_llvm_array_set_mi_take_receiver'),
+        fu_mod.calls?('jyt_llvm_array_set_i64_take_receiver') || fu_mod.calls?('jyt_llvm_array_set_mi_take_receiver'),
         'missing array_set_{i64,mi}_take_receiver')
   has_map_helper = ->(base) { fu_mod.calls?(base) || fu_mod.calls?("#{base}_take_receiver") }
   check('Map.increment and Map.update lower to single-probe runtime helpers',
-        has_map_helper.call('hey_llvm_map_increment_str_i64') &&
-          has_map_helper.call('hey_llvm_map_increment_i64_value') &&
-          has_map_helper.call('hey_llvm_map_update_str_value'),
+        has_map_helper.call('jyt_llvm_map_increment_str_i64') &&
+          has_map_helper.call('jyt_llvm_map_increment_i64_value') &&
+          has_map_helper.call('jyt_llvm_map_update_str_value'),
         'missing single-probe map helpers')
   check('Bytes slice helpers lower directly to zero-copy native symbols',
-        fu_mod.calls?('hey_llvm_bytes_slice_equals_i64') && fu_mod.calls?('hey_llvm_bytes_parse_fixed_slice_i64') && fu_mod.calls?('hey_llvm_bytes_parse_int_slice_i64') && fu_mod.calls?('hey_llvm_bytes_each_line_value'),
+        fu_mod.calls?('jyt_llvm_bytes_slice_equals_i64') && fu_mod.calls?('jyt_llvm_bytes_parse_fixed_slice_i64') && fu_mod.calls?('jyt_llvm_bytes_parse_int_slice_i64') && fu_mod.calls?('jyt_llvm_bytes_each_line_value'),
         'missing Bytes native symbols')
 
-  warn_extra_src = File.join(tmp, 'warn_demote_map_bit.hey')
+  warn_extra_src = File.join(tmp, 'warn_demote_map_bit.jyt')
   File.write(warn_extra_src, <<~HEY)
     fn demote_arr(n)
       let xs = [1, 2, 3]
@@ -637,10 +637,10 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   HEY
 
   _o, we_err, we_st = run_hey.call('check', '--warn-boxed', warn_extra_src, cache_home: cache_home)
-  check('array demotion to boxed emits exact file:line:col warning', we_st.exitstatus == 0 && we_err.include?('warn_demote_map_bit.hey:3:12: warning[boxed_fallback]:') && we_err.include?('IntArray'), we_err) # NOT-A-CITATION: expected diagnostic text.
-  check('3-probe has?+get+put map loop emits exact file:line:col warning suggesting Map.increment/Map.update', we_err.include?('warn_demote_map_bit.hey:13:15: warning[boxed_fallback]:') && we_err.include?('Map.increment') && we_err.include?('Map.update'), we_err) # NOT-A-CITATION: expected diagnostic text.
-  check('dynamic bitwise op in loop emits exact file:line:col warning suggesting .to_i', we_err.include?('warn_demote_map_bit.hey:26:22: warning[boxed_fallback]:') && we_err.include?("bitwise operation '&'") && we_err.include?('.to_i'), we_err) # NOT-A-CITATION: expected diagnostic text.
-  check('indirect call in loop emits boxed_fallback warning naming cb', we_err.include?("loop indirect call through 'cb' boxes arguments and result as HeyValue"), we_err)
+  check('array demotion to boxed emits exact file:line:col warning', we_st.exitstatus == 0 && we_err.include?('warn_demote_map_bit.jyt:3:12: warning[boxed_fallback]:') && we_err.include?('IntArray'), we_err) # NOT-A-CITATION: expected diagnostic text.
+  check('3-probe has?+get+put map loop emits exact file:line:col warning suggesting Map.increment/Map.update', we_err.include?('warn_demote_map_bit.jyt:13:15: warning[boxed_fallback]:') && we_err.include?('Map.increment') && we_err.include?('Map.update'), we_err) # NOT-A-CITATION: expected diagnostic text.
+  check('dynamic bitwise op in loop emits exact file:line:col warning suggesting .to_i', we_err.include?('warn_demote_map_bit.jyt:26:22: warning[boxed_fallback]:') && we_err.include?("bitwise operation '&'") && we_err.include?('.to_i'), we_err) # NOT-A-CITATION: expected diagnostic text.
+  check('indirect call in loop emits boxed_fallback warning naming cb', we_err.include?("loop indirect call through 'cb' boxes arguments and result as JytValue"), we_err)
 
   # ==========================================================================
   # 6. Zero TypeScript-style `: Type` syntax anywhere in diagnostic messages!
@@ -654,9 +654,9 @@ Dir.mktmpdir('hey-warn-boxed-test-') do |tmp|
   )
 end
 
-phys_src = File.read(File.join(ROOT, 'stdlib', 'JytMirPhysical.hey'))
-warn_src = File.read(File.join(ROOT, 'stdlib', 'JytMirWarnings.hey'))
-diag_src = File.read(File.join(ROOT, 'stdlib', 'JytDiagnostics.hey'))
+phys_src = File.read(File.join(ROOT, 'stdlib', 'JytMirPhysical.jyt'))
+warn_src = File.read(File.join(ROOT, 'stdlib', 'JytMirWarnings.jyt'))
+diag_src = File.read(File.join(ROOT, 'stdlib', 'JytDiagnostics.jyt'))
 tip_literals = (phys_src.scan(/'[^']*tip:[^']*'|\"[^\"]*tip:[^\"]*\"/) + warn_src.scan(/'[^']*tip:[^']*'|\"[^\"]*tip:[^\"]*\"/) + diag_src.scan(/'[^']*boxed_fallback[^']*'/))
 check(
   'compiler diagnostic source templates contain zero TypeScript `: Type` syntax suggestions',

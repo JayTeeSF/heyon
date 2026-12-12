@@ -6,9 +6,9 @@
 for v in $(env | sed -n 's/^\(HEY_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(HTGZ_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 
 ehy_build() { # ehy_build SOURCE OUTPUT LOG: compile from the source's directory (the project root)
-  (cd "$(dirname -- "$1")" && env HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-    HEY_SELFC_SEED_COMPILER="$ROOT/build/hey-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/hey-resolve" \
-    "$ROOT/build/hey-selfc" \
+  (cd "$(dirname -- "$1")" && env JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+    HEY_SELFC_SEED_COMPILER="$ROOT/build/jyt-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/jyt-resolve" \
+    "$ROOT/build/jyt-selfc" \
     "$(basename -- "$1")" -o "$2") > "$3" 2>&1
 }
 
@@ -40,8 +40,8 @@ ehy_run_dir_untouched() {
 }
 
 ehy_resolve() { # ehy_resolve SOURCE OUT.resolution LOG: the build's resolution phase, run alone; its records land in OUT.errors
-  (cd "$(dirname -- "$1")" && env HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-    "$ROOT/build/hey-resolve" "$(basename -- "$1")" "$2") > "$3" 2>&1
+  (cd "$(dirname -- "$1")" && env JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+    "$ROOT/build/jyt-resolve" "$(basename -- "$1")" "$2") > "$3" 2>&1
 }
 
 # ehy_error_record FILE.errors CODE: prints `path<TAB>line<TAB>column<TAB>message` of the one record with CODE, read

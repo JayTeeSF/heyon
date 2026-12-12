@@ -3,9 +3,9 @@
 # runs the maintained tools and checks their outputs; recipients need no Ruby.
 require 'json';require 'digest';require 'fileutils';require 'open3';require 'shellwords'
 root=File.expand_path('..',__dir__);out=File.expand_path(ENV.fetch('OUT'));FileUtils.mkdir_p(out)
-toolchain=root+'/build/hey-toolchain';abort "missing #{toolchain} (run make)" unless File.executable?(toolchain);interp=root+'/build/hey';abort "missing #{interp} (run make)" unless File.executable?(interp);driver=File.expand_path(ENV.fetch('DRIVER',root+'/build/hey-selfc'))
+toolchain=root+'/build/jyt-toolchain';abort "missing #{toolchain} (run make)" unless File.executable?(toolchain);interp=root+'/build/jayotee';abort "missing #{interp} (run make)" unless File.executable?(interp);driver=File.expand_path(ENV.fetch('DRIVER',root+'/build/jyt-selfc'))
 requests=JSON.parse(File.read(ENV.fetch('TARGET_REQUESTS')))
-rows=[];env=ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |k| [k,nil] }.merge('HEY_ROOT'=>root,'HEY_STDLIB_PATH'=>root+'/stdlib','HEY_CACHE_HOME'=>out+'/cache','HEY_COMPILER_SIDECAR_DIR'=>out+'/sidecars','HEY_COMPILER_BUILD_DIR'=>root+'/build','HEY_SELFC_BOOTSTRAP_PIPELINE'=>ENV.fetch('PIPELINE',root+'/build/hey-selfc-pipeline-product'),'HEY_SELFC_RESOLVER'=>ENV.fetch('RESOLVER',root+'/build/hey-resolve'),'HEY_SELFC_PROGRESS'=>'1')
+rows=[];env=ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |k| [k,nil] }.merge('JYT_ROOT'=>root,'JYT_STDLIB_PATH'=>root+'/stdlib','JYT_CACHE_HOME'=>out+'/cache','HEY_COMPILER_SIDECAR_DIR'=>out+'/sidecars','JYT_COMPILER_BUILD_DIR'=>root+'/build','JYT_SELFC_BOOTSTRAP_PIPELINE'=>ENV.fetch('PIPELINE',root+'/build/jyt-selfc-pipeline-product'),'HEY_SELFC_RESOLVER'=>ENV.fetch('RESOLVER',root+'/build/jyt-resolve'),'HEY_SELFC_PROGRESS'=>'1')
 env['HEY_SELFC_SEED_COMPILER']=toolchain
 run=->(name,args,want=0) do
   o,e,s=Open3.capture3(env,*args,chdir:root,rlimit_core:0)
@@ -15,7 +15,7 @@ run=->(name,args,want=0) do
   o
 end
 begin
-  source=root+'/test/fixtures/compiler/typed_host_exports/application.hey'
+  source=root+'/test/fixtures/compiler/typed_host_exports/application.jyt'
   contract=->(name,params,result) { {name:name,signature:{semantic_parameters:params,semantic_result:result,parameters:params.map { 'boxed' },result_kind:'boxed',parameter_modes:params.map { 'borrow' },result_ownership:'owned'}} }
   File.write(out+'/contracts.json',JSON.generate([contract.call('manifest',[],'String'),contract.call('code',['Int'],'Int')]))
   profile_options=->(r) { ['--target-compiler',r.fetch('compiler'),'--target-triple',r.fetch('target'),*r.fetch('flags').flat_map { |flag| ['--target-flag',flag] }] }
@@ -73,9 +73,9 @@ begin
   raise 'flag forwarding anchor changed' unless original_core.scan(anchor).length==1
   withdrawn=original_core.sub(anchor) { anchor.sub('...flags, ','') }
   lab=out+'/toolchain-flags-withdrawn';FileUtils.mkdir_p(lab)
-  File.binwrite(lab+'/hey_toolchain_core.hey',withdrawn);FileUtils.cp(root+'/tools/jyt_toolchain_test.jyt',lab+'/hey_toolchain_test.hey')
+  File.binwrite(lab+'/jyt_toolchain_core.jyt',withdrawn);FileUtils.cp(root+'/tools/jyt_toolchain_test.jyt',lab+'/jyt_toolchain_test.jyt')
   File.write(out+'/withdrawal-pins.json',JSON.pretty_generate(original_sha256:Digest::SHA256.hexdigest(original_core),withdrawn_sha256:Digest::SHA256.hexdigest(withdrawn))+"\n")
-  result=run.call('flag-forwarding-withdrawal',[interp,lab+'/hey_toolchain_test.hey','toolchain','--target-profile','--compiler',original.fetch('compiler'),'--target',original.fetch('target'),'--flag','-fhey-nonexistent-compiler-option'])
+  result=run.call('flag-forwarding-withdrawal',[interp,lab+'/jyt_toolchain_test.jyt','toolchain','--target-profile','--compiler',original.fetch('compiler'),'--target',original.fetch('target'),'--flag','-fhey-nonexistent-compiler-option'])
   raise 'actual flag forwarding withdrawal did not expose acceptance' unless JSON.parse(result).fetch('triple').include?(original.fetch('expected_triple_fragment'))
 rescue StandardError=>e
   failure=e.message

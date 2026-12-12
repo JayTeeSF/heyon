@@ -223,7 +223,7 @@ private fn pa_collect_hey_files_walk(root, rel_dir, out_in)
       let full = Files.join(root, rel)
       if Files.directory?(full)
         set out = pa_collect_hey_files_walk(root, rel, out)
-      elsif Files.file?(full) and (Text.ends_with?(name, '.jyt') or Text.ends_with?(name, '.hey') or Text.ends_with?(name, '.jytx') or Text.ends_with?(name, '.heyx'))
+      elsif Files.file?(full) and (Text.ends_with?(name, '.jyt') or Text.ends_with?(name, '.jytx'))
         set out = pa_add_unique(out, rel)
       end
     end
@@ -237,14 +237,14 @@ private fn pa_manifest_declared_files(root, man)
     if has?(man, 'modules') and type(man.modules) == 'object'
       for alias in Collections.sort_strings(keys(man.modules))
         let rel = man.modules[alias]
-        if type(rel) == 'string' and (Text.ends_with?(rel, '.jyt') or Text.ends_with?(rel, '.hey') or Text.ends_with?(rel, '.jytx') or Text.ends_with?(rel, '.heyx')) and Files.file?(Files.join(root, rel))
+        if type(rel) == 'string' and (Text.ends_with?(rel, '.jyt') or Text.ends_with?(rel, '.jytx')) and Files.file?(Files.join(root, rel))
           set rels = pa_add_unique(rels, rel)
         end
       end
     end
     if has?(man, 'files') and type(man.files) == 'array'
       for rel in man.files
-        if type(rel) == 'string' and (Text.ends_with?(rel, '.jyt') or Text.ends_with?(rel, '.hey') or Text.ends_with?(rel, '.jytx') or Text.ends_with?(rel, '.heyx')) and Files.file?(Files.join(root, rel))
+        if type(rel) == 'string' and (Text.ends_with?(rel, '.jyt') or Text.ends_with?(rel, '.jytx')) and Files.file?(Files.join(root, rel))
           set rels = pa_add_unique(rels, rel)
         end
       end
@@ -255,9 +255,6 @@ end
 
 private fn pa_read_manifest(root)
   let loc = Files.join(root, 'jyt-package.json')
-  if !Files.file?(loc)
-    set loc = Files.join(root, 'hey-package.json')
-  end
   if !Files.file?(loc)
     return nil
   end
@@ -295,15 +292,9 @@ private fn pa_audit_dependencies(root)
   let deps = []
   let pkg_dir = Files.join(root, '.jyt/packages')
   if !Files.directory?(pkg_dir)
-    set pkg_dir = Files.join(root, '.hey/packages')
-  end
-  if !Files.directory?(pkg_dir)
     return deps
   end
   let lock_loc = Files.join(root, 'jyt.lock.json')
-  if !Files.file?(lock_loc)
-    set lock_loc = Files.join(root, 'hey.lock.json')
-  end
   if Files.file?(lock_loc)
     let decoded = Json.decode_result(Files.read_text(lock_loc))
     if decoded.ok and type(decoded.value) == 'object' and has?(decoded.value, 'packages') and type(decoded.value.packages) == 'object'
@@ -360,7 +351,7 @@ private fn pa_build_findings(caps_declared, granted, used, mods, deps)
     if should_flag
       set undeclared = push(undeclared, cap)
       let srcs = pa_cap_sources(mods, deps, cap)
-      let reason = "capability '" + cap + "' is used in [" + Text.join(srcs, ', ') + "] but not declared in hey-package.json capabilities"
+      let reason = "capability '" + cap + "' is used in [" + Text.join(srcs, ', ') + "] but not declared in jyt-package.json capabilities"
       set findings = push(findings, {severity: 'warning', code: 'undeclared_capability', capability: cap, sources: srcs, message: reason})
     end
   end

@@ -1,0 +1,93 @@
+spec 'product matrix registers CLI, web, iOS, Android, and AppleTV commands honestly'
+  expect stdout "PASS: product matrix registers every product with bounded commands and honest gaps\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Asserts product-matrix REGISTRATION only, never product behavior: a product must not silently drop out of the registry and a receipt must not be reported green without having been run.
+
+private fn product_matrix_registry_rows(text)
+  let rows = []
+  for line in Text.split(text, "\n")
+    let trimmed = Text.trim(line)
+    if trimmed != '' and !Text.starts_with?(trimmed, '#')
+      set rows = [...rows, line]
+    end
+  end
+  return rows
+end
+
+program
+  let registry_path = 'tools/product_matrix/registry.tsv'
+  if !Files.exists?(registry_path)
+    fail 'product matrix registry is missing: ' + registry_path
+  end
+  let registry = Files.read_text(registry_path)
+  let rows = product_matrix_registry_rows(registry)
+  if rows.length < 5
+    fail 'product matrix registry has too few rows: ' + rows.length
+  end
+
+  # Every product that matters must own at least one registered command.
+  for product in ['cli', 'web', 'ios', 'android', 'appletv']
+    let found = false
+    for row in rows
+      let fields = Text.split(row, "\t")
+      if fields.length == 9 and fields[1] == product
+        set found = true
+      end
+    end
+    if !found
+      fail 'product matrix registry has no command for product: ' + product
+    end
+  end
+
+  # Shape: nine fields, a closed capture vocabulary, and a positive whole-second timeout per row -- an unbounded row is how the 48-minute sidecar hang comes back.
+  let modes = ['bounded-run', 'host-probe', 'build-required', 'device-required', 'external-repo', 'package-required']
+  for row in rows
+    let fields = Text.split(row, "\t")
+    if fields.length != 9
+      fail 'product matrix row does not have nine tab-separated fields: ' + row
+    end
+    let capture = fields[4]
+    let bound = Text.trim(fields[6])
+    let known = false
+    for mode in modes
+      if mode == capture
+        set known = true
+      end
+    end
+    if !known
+      fail 'product matrix row has an unknown capture mode: ' + capture
+    end
+    if bound == '' or !Text.int_token?(bound) or Text.parse_int(bound) <= 0
+      fail 'product matrix row has no positive timeout: ' + row
+    end
+  end
+
+  # The CLI sentinel the campaign asked to restore must stay registered by name.
+  if !Text.contains?(registry, 'generate-dailies-index.jyt')
+    fail 'product matrix dropped the generate-dailies-index.jyt CLI sentinel'
+  end
+
+  # Signing, publication and device execution are separate evidence levels and must never collapse into the compile gates.
+  for level in ['sign', 'device-required', 'package-required']
+    if !Text.contains?(registry, level)
+      fail 'product matrix collapsed an evidence level: ' + level
+    end
+  end
+
+  let harness = Process.run_argv(['test/regression_product_matrix_harness.sh'])
+  if !harness.ok
+    fail 'product matrix harness regression failed: ' + harness.stdout + harness.stderr
+  end
+  for marker in ['product matrix harness regression ok', 'products=5', 'bounded=true', 'fabrication_guard=true']
+    if !Text.contains?(harness.stdout, marker)
+      fail 'product matrix harness receipt omitted ' + marker
+    end
+  end
+
+  says 'PASS: product matrix registers every product with bounded commands and honest gaps'
+end

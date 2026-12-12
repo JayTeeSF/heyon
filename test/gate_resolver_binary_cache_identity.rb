@@ -12,16 +12,16 @@ def resolved(path)
 rescue Errno::ENOENT
   File.expand_path(path)
 end
-DRIVER = resolved(ENV.fetch('HEY_TEST_SELFC', File.join(ROOT, 'build/hey-selfc')))
-RESOLVER = resolved(ENV.fetch('HEY_TEST_RESOLVER', File.join(ROOT, 'build/hey-resolve')))
-PIPELINE = resolved(ENV.fetch('HEY_TEST_PIPELINE', File.join(ROOT, 'build/hey-selfc-pipeline-product')))
+DRIVER = resolved(ENV.fetch('HEY_TEST_SELFC', File.join(ROOT, 'build/jyt-selfc')))
+RESOLVER = resolved(ENV.fetch('HEY_TEST_RESOLVER', File.join(ROOT, 'build/jyt-resolve')))
+PIPELINE = resolved(ENV.fetch('HEY_TEST_PIPELINE', File.join(ROOT, 'build/jyt-selfc-pipeline-product')))
 [DRIVER, RESOLVER, PIPELINE].each do |executable|
   abort "missing test prerequisite executable: #{executable}" unless File.file?(executable) && File.executable?(executable)
 end
 
 work_root = ENV.fetch('HEY_TEST_CACHE_WORK_ROOT', File.join(ROOT, 'build'))
 FileUtils.mkdir_p(work_root)
-source = ENV.fetch('HEY_TEST_CACHE_SOURCE', File.join(ROOT, 'specs/language/000_core_smoke.hey'))
+source = ENV.fetch('HEY_TEST_CACHE_SOURCE', File.join(ROOT, 'specs/language/000_core_smoke.jyt'))
 Dir.mktmpdir('resolver-binary-cache-', work_root) do |out|
   wrapper = File.join(out, 'selected-resolver')
   write_wrapper = lambda do |label|
@@ -29,14 +29,14 @@ Dir.mktmpdir('resolver-binary-cache-', work_root) do |out|
     File.chmod(0o755, wrapper)
   end
   environment = ENV.to_h.merge(
-    'HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-    'HEY_COMPILER_BUILD_DIR' => File.join(out, 'compiler'), 'HEY_CACHE_HOME' => File.join(out, 'cache'),
-    'HEY_PARSER_CACHE_DIR' => File.join(out, 'parser'), 'HEY_COMPILER_SIDECAR_DIR' => File.join(out, 'sidecars'),
-    'HEY_SELFC_BOOTSTRAP_PIPELINE' => PIPELINE
+    'JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'JYT_COMPILER_BUILD_DIR' => File.join(out, 'compiler'), 'JYT_CACHE_HOME' => File.join(out, 'cache'),
+    'JYT_PARSER_CACHE_DIR' => File.join(out, 'parser'), 'HEY_COMPILER_SIDECAR_DIR' => File.join(out, 'sidecars'),
+    'JYT_SELFC_BOOTSTRAP_PIPELINE' => PIPELINE
   )
   emit = lambda do |label, resolver|
     target = File.join(out, label + '.hir')
-    stdout, stderr, status = HeyGateProcess.capture(
+    stdout, stderr, status = JytGateProcess.capture(
       environment.merge('HEY_SELFC_RESOLVER' => resolver),
       [DRIVER, '--emit-hir', source, '-o', target],
       directory: ROOT, timeout: 60

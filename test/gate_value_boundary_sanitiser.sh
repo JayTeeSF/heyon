@@ -5,10 +5,10 @@ set -eu
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 . ./libexec/htgz-env.sh
-HEY_NO_RUNTIME_OBJECT_CACHE=1; export HEY_NO_RUNTIME_OBJECT_CACHE
+JYT_NO_RUNTIME_OBJECT_CACHE=1; export JYT_NO_RUNTIME_OBJECT_CACHE
 
-# The product (bin/hey build) builds every fixture (formerly build/heyc; stage 0 deleted).
-HEY="$REPO_ROOT/bin/hey"
+# The product (bin/jayotee build) builds every fixture (formerly build/heyc; stage 0 deleted).
+HEY="$REPO_ROOT/bin/jayotee"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/gate-value-boundary-sanitiser}"
 GMALLOC=/usr/lib/libgmalloc.dylib
 ITERS=20000
@@ -23,7 +23,7 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 1
 fi
 if [ ! -r "$GMALLOC" ]; then fail "the instrument is missing: $GMALLOC is not readable"; fi
-[ -x "$REPO_ROOT/build/hey-selfc" ] || fail "build/hey-selfc is missing (run make)"
+[ -x "$REPO_ROOT/build/jyt-selfc" ] || fail "build/jyt-selfc is missing (run make)"
 rm -rf "$BUILD_DIR"; mkdir -p "$BUILD_DIR"
 
 # RC is SET, not returned: `$?` after `if ! cmd` is the inverted status and would report a fault as rc=0, the one answer this gate must never produce.
@@ -95,7 +95,7 @@ printf '%s\n' 'cell2=PASS[wrapper-trap] the same UAF exits 0 with no banner thro
 
 # Keep these fixtures identical in shape to value_boundary_box_leak's cells (same decls, same call expression) so both arms measure the SAME boundaries; only the iteration count differs, because double-free/UAF are per-call faults.
 emit() { # emit <name> <decls> <call-expr>
-  cat > "$BUILD_DIR/$1.hey" <<EOF
+  cat > "$BUILD_DIR/$1.jyt" <<EOF
 $2
 program
   let i = 0
@@ -110,7 +110,7 @@ program
   says n
 end
 EOF
-  if ! "$HEY" build "$BUILD_DIR/$1.hey" -o "$BUILD_DIR/$1" >"$BUILD_DIR/$1.build.log" 2>&1; then
+  if ! "$HEY" build "$BUILD_DIR/$1.jyt" -o "$BUILD_DIR/$1" >"$BUILD_DIR/$1.build.log" 2>&1; then
     fail "$1 did not build: $(tail -1 "$BUILD_DIR/$1.build.log")"
   fi
 }
@@ -179,7 +179,7 @@ end' 'al(xs)'
 printf '%s\n' 'cell4=PASS[baseline] all four registered leak shapes, the callee-local control and the aliased site are free of double-free and use-after-free'
 
 # CELL 5 [FALSIFICATION] -- inject a premature release into a heap-boxed fixture's LLVM IR (release COUNT unchanged, only the LIFETIME wrong) so the tracked tree is never mutated; must exit non-zero if no injection site is found.
-cat > "$BUILD_DIR/premature_src.hey" <<EOF
+cat > "$BUILD_DIR/premature_src.jyt" <<EOF
 fn al(b)
   return b[0]
 end
@@ -195,20 +195,20 @@ program
 end
 EOF
 
-if ! "$REPO_ROOT/build/hey-selfc-pipeline-product" compile-llvm "$BUILD_DIR/premature_src.hey" "$BUILD_DIR/premature.ll" \
+if ! "$REPO_ROOT/build/jyt-selfc-pipeline-product" compile-llvm "$BUILD_DIR/premature_src.jyt" "$BUILD_DIR/premature.ll" \
      >"$BUILD_DIR/premature.build.log" 2>&1; then
-  printf 'cell5 could not compile premature_src.hey: %s\n' "$(tail -2 "$BUILD_DIR/premature.build.log")" >&2
+  printf 'cell5 could not compile premature_src.jyt: %s\n' "$(tail -2 "$BUILD_DIR/premature.build.log")" >&2
   fail 'cell5 compile-llvm failed'
 fi
 
 ruby -e '
   ll = File.read(ARGV[0])
-  pushes = ll.scan(/^(\s*(%[A-Za-z0-9_.]+)\s*=\s*call ptr @hey_llvm_array_push_i64_owned\([^\n]*\))$/m)
+  pushes = ll.scan(/^(\s*(%[A-Za-z0-9_.]+)\s*=\s*call ptr @jyt_llvm_array_push_i64_owned\([^\n]*\))$/m)
   abort("premature-release: NO PUSH SITE") if pushes.empty?
   full_ln, reg = pushes.last
-  rel_rx = /^\s*call void @hey_llvm_release_value_ptr\(ptr #{Regexp.escape(reg)}\)\s*\n/
+  rel_rx = /^\s*call void @jyt_llvm_release_value_ptr\(ptr #{Regexp.escape(reg)}\)\s*\n/
   abort("premature-release: NO RELEASE SITE FOR #{reg}") unless ll.sub!(rel_rx, "")
-  ll.sub!(full_ln, "#{full_ln}\n  call void @hey_llvm_release_value_ptr(ptr #{reg})")
+  ll.sub!(full_ln, "#{full_ln}\n  call void @jyt_llvm_release_value_ptr(ptr #{reg})")
   File.write(ARGV[0], ll)
 ' "$BUILD_DIR/premature.ll" >>"$BUILD_DIR/premature.build.log" 2>&1 \
   || fail "cell5 could not inject premature release: $(tail -2 "$BUILD_DIR/premature.build.log")"

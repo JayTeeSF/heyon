@@ -1,10 +1,10 @@
 # Compiler phases
 
-Jayotee compiles every `.jyt` and `.jytx` program, standard library module, spec, LSP query, and interactive `jayotee` prompt entry through one eight-stage pipeline driven by Jayotee's pure-Jayotee compiler driver (`jayotee build-self`, `tools/hey_selfc_pipeline.hey`):
+Jayotee compiles every `.jyt` and `.jytx` program, standard library module, spec, LSP query, and interactive `jayotee` prompt entry through one eight-stage pipeline driven by Jayotee's pure-Jayotee compiler driver (`jayotee build-self`, `tools/jyt_selfc_pipeline.jyt`):
 
 ```text
 source files (.jyt / .jytx) + import graph
-  -> 1. HeyXFrontend (1:1 spans + content cache) -> HeyTokens + lossless HeySyntaxTree
+  -> 1. JytXFrontend (1:1 spans + content cache) -> HeyTokens + lossless HeySyntaxTree
   -> 2. 67-kind Core AST + numeric (unit_id, node_id) resolution (HeyProgramResolution, stdlib-isolated .jytmod cache)
   -> 3. Typed Tree HIR + #TypeTuple call-instance typing (HeyHir + HeyHirInference)
   -> 4. Braun sealed-block MIR-SSA (closed integer HeyIr opcodes) + interval/guard/escape facts (HeyMirSsa + HeyMirFacts)
@@ -22,7 +22,7 @@ source files (.jyt / .jytx) + import graph
 | Stage | Decides | Must not decide |
 |---|---|---|
 | Operator schema | spelling, forms, precedence, associativity, overridability, lowering contract | runtime control flow for a particular program |
-| `.jytx` & Tokenizer (`HeyXFrontend`, `HeyTokens`) | template lowering with 1:1 spans, token boundaries, and longest match | prefix versus infix meaning |
+| `.jytx` & Tokenizer (`JytXFrontend`, `HeyTokens`) | template lowering with 1:1 spans, token boundaries, and longest match | prefix versus infix meaning |
 | Parser & Core AST (`HeySyntaxTree`, `HeyFinalSyntaxNodes`) | grammar form, precedence, associativity, destructuring, post-parse `elsif` / `case` desugaring | which imported declaration a name denotes |
 | Resolver (`HeyNames`, `HeyProgramResolution`) | numeric `(unit_id, node_id)` bindings, module surfaces, receiver/operator binding, warnings | precedence or associativity |
 | Typed Tree HIR (`HeyHir`, `HeyHirInference`) | monotone flow inference, `#TypeTuple` call-instance typing, `Result<T>` payloads | raw source text parsing or identifier-spelling heuristics |
@@ -58,7 +58,7 @@ Before adding any runtime C entrypoint, check whether the feature belongs in pur
 
 Only low-level OS syscalls, scheduler primitives, and slab/region allocators enter the C Operating System Platform Abstraction Layer (`PAL`):
 
-1. Declare the narrow C helper and its borrow/purity schema in `compiler/schema/` plus its internal-only `extern fn` in `stdlib/runtime_bindings/HeyPrelude.hey` (user code cannot declare `extern fn`).
-2. Regenerate the checked-in `.jyt` projections (`O(log N)` indexed `HeyRuntimeCallables.hey` and `HeyReceiverProtocols.hey`, `HeyModuleExposures.hey`, `hey_abi_id.h`) and advance the `HeyMirC.hey` bootstrap `seed/` only when the bootstrap compiler itself calls the new PAL symbol, verifying the `stage2 == stage3` fixed point.
+1. Declare the narrow C helper and its borrow/purity schema in `compiler/schema/` plus its internal-only `extern fn` in `stdlib/runtime_bindings/JytPrelude.jyt` (user code cannot declare `extern fn`).
+2. Regenerate the checked-in `.jyt` projections (`O(log N)` indexed `HeyRuntimeCallables.jyt` and `HeyReceiverProtocols.jyt`, `HeyModuleExposures.jyt`, `hey_abi_id.h`) and advance the `HeyMirC.jyt` bootstrap `seed/` only when the bootstrap compiler itself calls the new PAL symbol, verifying the `stage2 == stage3` fixed point.
 
 See [Runtime boundary](../humans/runtime-boundary.md) and [Compiler pipeline](../humans/compiler-pipeline.md).

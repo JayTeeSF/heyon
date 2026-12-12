@@ -1,0 +1,125 @@
+import 'stdlib:Ranges'
+import 'stdlib:Files'
+import 'stdlib:JytLiteralData'
+import 'stdlib:Minispec'
+import 'stdlib:JytTokens'
+import 'stdlib:JytSyntaxTree'
+import '../../compiler/generated/final_syntax/JytFinalSyntaxNodes.jyt'
+
+# Provenance headers and consumed token count are not semantic grammar slots.
+# Every other slot, list order and explicit group node must survive.
+private fn same_syntax(left, right)
+  if JytFinalSyntaxNodes.node?(left) or JytFinalSyntaxNodes.node?(right)
+    if !JytFinalSyntaxNodes.node?(left) or !JytFinalSyntaxNodes.node?(right)
+      return false
+    end
+    if left.kind_id != right.kind_id or len(left.slots) != len(right.slots)
+      return false
+    end
+    for index in Ranges.until(0, len(left.slots))
+      if !(left.kind_id == 1 and index == 2) and !same_syntax(left.slots[index], right.slots[index])
+        return false
+      end
+    end
+    return true
+  end
+  if type(left) == 'array' or type(right) == 'array'
+    if type(left) != 'array' or type(right) != 'array' or len(left) != len(right)
+      return false
+    end
+    for index in Ranges.until(0, len(left))
+      if !same_syntax(left[index], right[index])
+        return false
+      end
+    end
+    return true
+  end
+  return left == right
+end
+
+program
+  let suite = Minispec.suite('canonical syntax source printer')
+  for source in ["program\n says 1\nend\n", "fn pick(value = 7)\n if value == 1\n return (11 + 2) * 3\n else\n return 22\n end\nend\nprogram\n says pick(...[1])\nend\n", "program\n let n = 2\n says \"value=\#{n}\"\nend\n"]
+    let tree = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(source))
+    let printed = JytSyntaxTree.print_source(tree)
+    set suite = Minispec.to_be_true(suite, 'supported syntax prints', printed.ok)
+    if printed.ok
+      let reparsed = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(printed.source))
+      set suite = Minispec.to_be_true(suite, 'every semantic grammar slot roundtrips', same_syntax(tree, reparsed))
+    end
+  end
+  let edge_tree = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(Files.read_text('test/fixtures/compiler/syntax_source_printer/edges.jyt')))
+  let edge_printed = JytSyntaxTree.print_source(edge_tree)
+  set suite = Minispec.to_be_true(suite, 'escaped literals, grouping, objects, loops, calls and spreads print', edge_printed.ok)
+  if edge_printed.ok
+    set suite = Minispec.to_be_true(suite, 'escaped literal data and semantic slots roundtrip', same_syntax(edge_tree, JytSyntaxTree.parse_tokens(read_source_text_into_tokens(edge_printed.source))))
+  end
+  let edge_forms = JytFinalSyntaxNodes.forms(edge_tree)
+  let escaped_program = edge_forms[len(edge_forms) - 1]
+  let escaped_says = JytFinalSyntaxNodes.body(escaped_program)[1]
+  let interpolation = JytFinalSyntaxNodes.value(escaped_says)
+  let segments = JytFinalSyntaxNodes.segments(interpolation)
+  set suite = Minispec.to_equal(suite, 'escaped data surrounds an actual interpolation child', [JytFinalSyntaxNodes.kind(interpolation), len(segments)], ['interpolation_expr', 3])
+  for segment in [segments[0], segments[2]]
+    let payload = JytLiteralData.double_body_bytes(JytFinalSyntaxNodes.text(segment))
+    set suite = Minispec.to_be_true(suite, 'segment source escapes use owned literal transport', payload.ok and text(payload.data, 'utf8') == JytFinalSyntaxNodes.decoded_value(segment))
+    set suite = Minispec.to_be_true(suite, 'escaped segment source differs from decoded payload', JytFinalSyntaxNodes.text(segment) != JytFinalSyntaxNodes.decoded_value(segment))
+  end
+  set suite = Minispec.to_be_true(suite, 'interpolation-looking escaped text stays inert data', find(JytFinalSyntaxNodes.decoded_value(segments[0]), '#' + '{literal}') >= 0)
+  let changed_text = 'changed \n \" \#{inert} '
+  let changed_payload = JytLiteralData.double_body_bytes(changed_text)
+  let changed_segment = JytFinalSyntaxNodes.with_decoded_value(JytFinalSyntaxNodes.make_interpolation_segment(segments[0].span, changed_text, nil), text(changed_payload.data, 'utf8'))
+  let changed_interpolation = JytFinalSyntaxNodes.make_interpolation_expr(interpolation.span, JytFinalSyntaxNodes.literal_kind(interpolation), [changed_segment, segments[1], segments[2]])
+  set changed_interpolation = JytFinalSyntaxNodes.with_literal_flavor(changed_interpolation, JytFinalSyntaxNodes.literal_flavor(interpolation))
+  set changed_interpolation = JytFinalSyntaxNodes.with_raw(changed_interpolation, JytFinalSyntaxNodes.raw(interpolation))
+  set changed_interpolation = JytFinalSyntaxNodes.with_dedent(changed_interpolation, JytFinalSyntaxNodes.dedent(interpolation))
+  let changed_escaped_says = JytFinalSyntaxNodes.with_value(escaped_says, changed_interpolation)
+  let changed_escaped_program = JytFinalSyntaxNodes.with_body(escaped_program, [JytFinalSyntaxNodes.body(escaped_program)[0], changed_escaped_says])
+  let changed_edge_tree = JytFinalSyntaxNodes.make_syntax_tree(edge_tree.span, [edge_forms[0], edge_forms[1], changed_escaped_program], [], 0)
+  let changed_edge_printed = JytSyntaxTree.print_source(changed_edge_tree)
+  set suite = Minispec.to_be_true(suite, 'mutated escaped interpolation data prints from AST', changed_edge_printed.ok and find(changed_edge_printed.source, changed_text) >= 0)
+  if changed_edge_printed.ok
+    set suite = Minispec.to_be_true(suite, 'mutated escaped interpolation roundtrips structurally', same_syntax(changed_edge_tree, JytSyntaxTree.parse_tokens(read_source_text_into_tokens(changed_edge_printed.source))))
+  end
+  let tree = JytSyntaxTree.parse_tokens(read_source_text_into_tokens("program\n says 1\nend\n"))
+  let literal = JytFinalSyntaxNodes.value(JytFinalSyntaxNodes.body(JytFinalSyntaxNodes.forms(tree)[0])[0])
+  let changed_literal = JytFinalSyntaxNodes.with_decoded_value(JytFinalSyntaxNodes.make_literal_expr(literal.span, 'INTEGER', '2'), 2)
+  set changed_literal = JytFinalSyntaxNodes.with_literal_flavor(changed_literal, 'integer')
+  let changed_says = JytFinalSyntaxNodes.make_says_stmt(literal.span, changed_literal)
+  let changed_program = JytFinalSyntaxNodes.make_program_decl(literal.span, [changed_says])
+  let changed_tree = JytFinalSyntaxNodes.make_syntax_tree(literal.span, [changed_program], [], 0)
+  let printed = JytSyntaxTree.print_source(changed_tree)
+  set suite = Minispec.to_be_true(suite, 'AST mutation prints independently of captured source', printed.ok and find(printed.source, '2') >= 0)
+  let unsupported = JytFinalSyntaxNodes.make_error_expr(literal.span, 'unsupported')
+  set suite = Minispec.to_be_true(suite, 'unsupported syntax fails closed', !JytSyntaxTree.print_source(unsupported).ok)
+  let unsupported_tree = JytFinalSyntaxNodes.make_syntax_tree(literal.span, [JytFinalSyntaxNodes.make_program_decl(literal.span, [unsupported])], [], 0)
+  set suite = Minispec.to_be_true(suite, 'unsupported nested grammar refuses', !JytSyntaxTree.print_source(unsupported_tree).ok)
+  let bad_says = {...changed_says, slots: [nil]}
+  let malformed = JytFinalSyntaxNodes.make_syntax_tree(literal.span, [JytFinalSyntaxNodes.make_program_decl(literal.span, [bad_says])], [], 0)
+  set suite = Minispec.to_be_true(suite, 'malformed child fails closed', !JytSyntaxTree.print_source(malformed).ok)
+  let contradictory = JytFinalSyntaxNodes.with_decoded_value(changed_literal, 9)
+  let contradictory_tree = JytFinalSyntaxNodes.make_syntax_tree(literal.span, [JytFinalSyntaxNodes.make_program_decl(literal.span, [JytFinalSyntaxNodes.make_says_stmt(literal.span, contradictory)])], [], 0)
+  set suite = Minispec.to_be_true(suite, 'contradictory literal spelling/data refuses', !JytSyntaxTree.print_source(contradictory_tree).ok)
+  # A qualified name prints once: its module path segments, a rooted flag, and the member the enclosing node holds.
+  let qualified_sources = [
+    ["module Shapes/Area\n fn rect(w, h)\n return w * h\n end\nend\nprogram\n says Shapes/Area.rect(3, 4)\n let f = Shapes/Area.rect\n says f(1, 2)\nend\n", ["Shapes/Area.rect(3, 4)", "f = Shapes/Area.rect\n"]],
+    ["module Shapes\n fn area(w)\n return w\n end\nend\nprogram\n says ::Shapes.area(3)\n let g = ::Shapes.area\nend\n", ["::Shapes.area(3)", "g = ::Shapes.area\n"]],
+    ["module Outer\n module Inner\n fn one()\n return 1\n end\n end\n fn two()\n return Inner.one() + 1\n end\nend\nprogram\n says Outer/Inner.one()\nend\n", ["module Inner\n", "Outer/Inner.one()"]]
+  ]
+  for qualified in qualified_sources
+    let qualified_tree = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(qualified[0]))
+    let qualified_printed = JytSyntaxTree.print_source(qualified_tree)
+    set suite = Minispec.to_be_true(suite, 'qualified names print: ' + qualified[1][0], qualified_printed.ok)
+    if qualified_printed.ok
+      for spelling in qualified[1]
+        set suite = Minispec.to_be_true(suite, 'qualified name prints once: ' + spelling, find(qualified_printed.source, spelling) >= 0)
+      end
+      set suite = Minispec.to_be_true(suite, 'qualified names roundtrip: ' + qualified[1][0], same_syntax(qualified_tree, JytSyntaxTree.parse_tokens(read_source_text_into_tokens(qualified_printed.source))))
+    end
+  end
+  let grouped = JytSyntaxTree.parse_tokens(read_source_text_into_tokens("program\n says (1 + 2) * 3\nend\n"))
+  let grouped_printed = JytSyntaxTree.print_source(grouped)
+  set suite = Minispec.to_be_true(suite, 'explicit grouping remains source syntax', grouped_printed.ok and find(grouped_printed.source, '(1 + 2) * 3') >= 0)
+  Minispec.finish(suite)
+
+end

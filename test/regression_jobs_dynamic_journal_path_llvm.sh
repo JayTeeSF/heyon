@@ -4,7 +4,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-SOURCE="test/fixtures/compiler/jobs_dynamic_journal_path_llvm.hey"
+SOURCE="test/fixtures/compiler/jobs_dynamic_journal_path_llvm.jyt"
 BUILD_DIR="build/regression-jobs-dynamic-journal-path-llvm"
 EXPECTED="$BUILD_DIR/expected.txt"
 
@@ -18,17 +18,17 @@ true
 true
 OUT
 
-./bin/hey "$SOURCE" > "$BUILD_DIR/interpreted.out"
+./bin/jayotee "$SOURCE" > "$BUILD_DIR/interpreted.out"
 diff -u "$EXPECTED" "$BUILD_DIR/interpreted.out"
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
 rm -rf build/jobs-dynamic-journal-path-fixture
-./bin/hey build "$SOURCE" -o "$BUILD_DIR/llvm"
+./bin/jayotee build "$SOURCE" -o "$BUILD_DIR/llvm"
 "$BUILD_DIR/llvm" > "$BUILD_DIR/llvm.out"
 diff -u "$EXPECTED" "$BUILD_DIR/llvm.out"
 
 rm -rf build/jobs-dynamic-journal-path-fixture build/jobs-durable-example
-./bin/hey build examples/jobs_durable_replay.hey -o "$BUILD_DIR/jobs-durable-replay"
+./bin/jayotee build examples/jobs_durable_replay.jyt -o "$BUILD_DIR/jobs-durable-replay"
 "$BUILD_DIR/jobs-durable-replay" > "$BUILD_DIR/jobs-durable-replay.out"
 diff -u "$EXPECTED" "$BUILD_DIR/jobs-durable-replay.out"
 

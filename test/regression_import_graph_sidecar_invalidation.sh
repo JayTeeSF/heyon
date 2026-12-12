@@ -2,33 +2,33 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-HEY="$ROOT/bin/hey"
+HEY="$ROOT/bin/jayotee"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/project/src"
-cat > "$tmp/project/src/message.hey" <<'HEY'
+cat > "$tmp/project/src/message.jyt" <<'HEY'
 module Message
   fn value()
     return 'first-import-version'
   end
 end
 HEY
-cat > "$tmp/project/app.hey" <<'HEY'
-import './src/message.hey'
+cat > "$tmp/project/app.jyt" <<'HEY'
+import './src/message.jyt'
 program
   says Message.value()
 end
 HEY
-"$HEY" build --receipt "$tmp/project/app.hey" -o "$tmp/first" > "$tmp/first.log"
+"$HEY" build --receipt "$tmp/project/app.jyt" -o "$tmp/first" > "$tmp/first.log"
 test "$("$tmp/first")" = 'first-import-version'
-cat > "$tmp/project/src/message.hey" <<'HEY'
+cat > "$tmp/project/src/message.jyt" <<'HEY'
 module Message
   fn value()
     return 'second-import-version'
   end
 end
 HEY
-"$HEY" build --receipt "$tmp/project/app.hey" -o "$tmp/second" > "$tmp/second.log"
+"$HEY" build --receipt "$tmp/project/app.jyt" -o "$tmp/second" > "$tmp/second.log"
 test "$("$tmp/second")" = 'second-import-version'
 first_key=$(sed -n 's/.*"llvm_sha256":"\([0-9a-f]*\)".*/\1/p' "$tmp/first.build-cache.json")
 second_key=$(sed -n 's/.*"llvm_sha256":"\([0-9a-f]*\)".*/\1/p' "$tmp/second.build-cache.json")

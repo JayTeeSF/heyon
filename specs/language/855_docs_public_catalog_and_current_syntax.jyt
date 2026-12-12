@@ -1,0 +1,37 @@
+spec 'docs site publishes a curated catalog and examples use current syntax'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Process'
+import 'stdlib:Collections'
+
+program
+  let root = 'build/docs-public-catalog-src'
+  let out = 'build/docs-public-catalog-site'
+  let made = Process.run_argv(['mkdir', '-p', root + '/docs/developers/stdlib', root + '/docs/humans/features', root + '/docs/humans/backend', root + '/docs/agents'])
+
+  write root + '/README.md', "# Root\n\n[Guide](docs/developers/tutorial.md)\n[Todo](docs/agents/todo.md)\n[Feature](docs/humans/features/999-done.md)\n"
+  write root + '/docs/README.md', "# Docs\n"
+  write root + '/docs/developers/00-quick-start.md', "# Quick\n"
+  write root + '/docs/developers/tutorial.md', "# Tutorial\n\n```hey\nlet user = {name: 'Ada'}\nsays user.name\n```\n"
+  write root + '/docs/developers/modules-and-packages.md', "# Modules\n\n```hey\nmodule Public\n  fn helper()\n    return true\n  end\n  exposes helper forms: [:qualified, :unqualified]\nend\n\nimport './public.jyt' exposing: [helper]\n```\n"
+  write root + '/docs/developers/visibility-and-private-imports.md', "# Visibility\n"
+  write root + '/docs/agents/todo.md', "# Todo\n"
+  write root + '/docs/humans/features/999-done.md', "# Done\n"
+  write root + '/docs/humans/backend/llvm-gap.md', "# Gap\n"
+  write root + '/docs/developers/stdlib/README.md', "# Stdlib\n"
+
+  let result = Docs.generate(['--source', root, '--out', out, '--theme', 'plain', '--no-cdn', '--jobs', '1'])
+  let pages = result['value']['pages']
+  let root_html = read(out + '/index_doc.html')
+  let tutorial_html = read(out + '/docs__developers__tutorial.html')
+  let modules_html = read(out + '/docs__developers__modules-and-packages.html')
+
+  says result['ok']
+  says Collections.includes?(pages, 'docs/developers/tutorial.md') and Collections.includes?(pages, 'docs/developers/modules-and-packages.md')
+  says !Collections.includes?(pages, 'docs/agents/todo.md')
+  says !Collections.includes?(pages, 'docs/humans/features/999-done.md') and !Collections.includes?(pages, 'docs/humans/backend/llvm-gap.md')
+  says find(root_html, 'docs__agents__todo.html') < 0 and find(root_html, 'docs__humans__features__999-done.html') < 0
+  says find(tutorial_html, 'user.name') >= 0 and find(modules_html, 'exposes helper') >= 0 and find(modules_html, 'exposing: [helper]') >= 0
+end

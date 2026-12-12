@@ -23,7 +23,7 @@ driver = if ENV.key?('FACTS_PIPELINE') && !ENV['FACTS_PIPELINE'].to_s.empty?
            File.expand_path(ENV.fetch('FACTS_PIPELINE'))
          else
            NativeHeyDriver.compile(
-             File.join(ROOT, 'test/fixtures/compiler/real_ir_correction/mir_facts_driver.hey'),
+             File.join(ROOT, 'test/fixtures/compiler/real_ir_correction/mir_facts_driver.jyt'),
              File.join(out, 'mir_facts_driver'),
              work: File.join(out, 'driver-build')
            )

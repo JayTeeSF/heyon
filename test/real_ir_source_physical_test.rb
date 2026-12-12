@@ -35,7 +35,7 @@ if mir_dir.nil? || mir_dir.empty?
   Array.new(4) do
     Thread.new do
       while (fname = q.pop)
-        src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.hey")
+        src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.jyt")
         hir = File.join(mir_dir, "#{fname}.hir.json")
         mir = File.join(mir_dir, "#{fname}.mir.json")
         _, e1, s1 = Open3.capture3(NativeHeyDriver.clean_env(out, driver), driver, 'compile-hir', src, hir, chdir: ROOT)

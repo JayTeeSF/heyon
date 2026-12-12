@@ -7,27 +7,27 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/test/lib" "$work/bin" "$work/fixtures" "$work/libexec"
 cp "$root/test/gate_stdlib_three_lanes.sh" "$work/test/"
 : > "$work/libexec/htgz-env.sh"
-for name in Percent Backslash Following; do : > "$work/fixtures/$name.hey"; done
+for name in Percent Backslash Following; do : > "$work/fixtures/$name.jyt"; done
 printf 'Percent\tred-llvm\nBackslash\tred-llvm\nFollowing\tred-llvm\n' > "$work/fixtures/expectations.tsv"
 # Compilation is the external boundary: no compiler build is needed to exercise the actual table/report code.
-# The product lane is `bin/hey build`; the reference lane is `bin/hey FILE` (and `bin/hey test FILE`).
+# The product lane is `bin/jayotee build`; the reference lane is `bin/jayotee FILE` (and `bin/jayotee test FILE`).
 # stage0 lane retired: stage 0 deleted.
-cat > "$work/bin/hey" <<'COMPILER'
+cat > "$work/bin/jayotee" <<'COMPILER'
 #!/usr/bin/env bash
 case "$1" in
   build)
     case "$*" in
-      *Percent.hey*) printf '%s\n' 'error: LLVM value %2 at 100%';;
-      *Backslash.hey*) printf '%s\n' 'error: literal \c and \n survive';;
+      *Percent.jyt*) printf '%s\n' 'error: LLVM value %2 at 100%';;
+      *Backslash.jyt*) printf '%s\n' 'error: literal \c and \n survive';;
       *) printf '%s\n' 'error: final diagnostic';;
     esac
     exit 1;;
   test) printf '%s\n' reference;;
-  *.hey) printf '%s\n' reference;;
+  *.jyt) printf '%s\n' reference;;
   *) echo "unexpected hey $1" >&2; exit 2;;
 esac
 COMPILER
-chmod +x "$work/bin/hey"
+chmod +x "$work/bin/jayotee"
 set +e
 HEY_LANES_DIR=fixtures HEY_STDLIB_LANES_PORT=49999 bash "$work/test/gate_stdlib_three_lanes.sh" \
   Percent Backslash Following Missing > "$work/report" 2> "$work/stderr"

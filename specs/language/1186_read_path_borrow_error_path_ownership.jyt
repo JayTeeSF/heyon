@@ -1,0 +1,20 @@
+spec 'a failed borrowed read does not free the caller collection'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+# The BORROWED read's error branch must not transcribe hey_json_get_key's release, which would free the caller's document and leave the epilogue to release it twice: assert exit 70 exactly, since a double free surfaces as 134/139 and never as 70.
+
+import 'stdlib:Process'
+
+program
+  let built = Process.run_argv(['./bin/jayotee', 'build', 'test/fixtures/compiler/read_borrow_error_path.jyt', '-o', 'build/read-borrow-error-path'])
+  says built.ok
+  let ran = Process.run_argv(['build/read-borrow-error-path'])
+
+  # exit 1 or 70: a runtime error, not a crash (134/139) and not a success (0).
+  says ran.exit == 1 or ran.exit == 70
+  # The borrowed reader names its ownership mode in the diagnostic (d411699e6).
+  says ran.stderr == "hey error: get string-key fast path [borrowed] expects a JSON object; got string for key k\n"
+  # everything before the failing read still ran, and nothing after it did.
+  says ran.stdout == "before\n"
+end

@@ -8,9 +8,9 @@ WORK=build/regression-web-sigpipe
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-FIXTURE=test/fixtures/web_sigpipe/serve_sigpipe.hey
+FIXTURE=test/fixtures/web_sigpipe/serve_sigpipe.jyt
 # Servers are built by the product (`hey build`; formerly build/heyc build, stage 0 deleted).
-HEY=./bin/hey
+HEY=./bin/jayotee
 SERVER="$WORK/serve_sigpipe"
 
 STEP="startup"
@@ -26,7 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-[ -x build/hey-selfc ] || fail "missing build/hey-selfc (run make build/hey-selfc)"
+[ -x build/jyt-selfc ] || fail "missing build/jyt-selfc (run make build/jyt-selfc)"
 [ -f "$FIXTURE" ] || fail "missing fixture $FIXTURE"
 command -v ruby >/dev/null 2>&1 || fail "ruby is required: only a raw socket client can RST a connection mid-response"
 command -v lsof >/dev/null 2>&1 || fail "lsof is required to prove the process under measurement owns the listener"
@@ -271,7 +271,7 @@ printf '  big response:   %s\n' "$BIG"
 echo "$BIG" | grep -q 'status=200' \
   || fail "the big response did not come back 200: $BIG"
 echo "$BIG" | grep -q 'complete=True' \
-  || fail "TRUNCATED RESPONSE: $BIG -- the server announced a content-length it then failed to deliver. That is hey_web_writev_all treating EAGAIN as failure on a non-blocking accepted socket"
+  || fail "TRUNCATED RESPONSE: $BIG -- the server announced a content-length it then failed to deliver. That is jyt_web_writev_all treating EAGAIN as failure on a non-blocking accepted socket"
 # Vacuity guard: the body must exceed a socket buffer pair, or the write loop never iterated.
 BIG_CL=$(echo "$BIG" | sed -n 's/.*content_length=\([0-9]*\).*/\1/p')
 [ -n "$BIG_CL" ] && [ "$BIG_CL" -ge 1048576 ] \

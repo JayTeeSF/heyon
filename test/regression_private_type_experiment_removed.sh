@@ -8,11 +8,11 @@ mkdir -p "$OUT"
 
 for path in \
   bin/subcmds/hey-types \
-  tools/hey_type_pass.hey \
-  stdlib/hey_type_probe.hey \
-  stdlib/hey_type_mismatch_probe.hey \
-  stdlib/hey_type_benchmark.hey \
-  stdlib/.hey_type_probe.hey/types.h
+  tools/hey_type_pass.jyt \
+  stdlib/hey_type_probe.jyt \
+  stdlib/hey_type_mismatch_probe.jyt \
+  stdlib/hey_type_benchmark.jyt \
+  stdlib/.hey_type_probe.jyt/types.h
  do
   if [ -e "$path" ]; then
     echo "retired private type artifact remains: $path" >&2
@@ -21,7 +21,7 @@ for path in \
 done
 
 # The product launchers refuse the retired option (it was a heyc option; stage 0 deleted).
-for launcher in ./bin/hey ./bin/hey; do
+for launcher in ./bin/jayotee ./bin/jayotee; do
   if "$launcher" --types stdlib/Text.jyt >"$OUT/stdout" 2>"$OUT/stderr"; then
     echo "retired --types option unexpectedly succeeded through $launcher" >&2
     exit 1

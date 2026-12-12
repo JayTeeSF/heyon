@@ -33,7 +33,7 @@ The complete checked-in MIR for hello-world, golden file
 hey-mir 0.1
 language 0.99.382a
 unit application
-source specs/conformance/core/001_hello.hey
+source specs/conformance/core/001_hello.jyt
 source-sha256 925644ace5d10a9c040b72db5a5f89f251b724eafdff3d094887f27aabd64231
 hir-sha256 8af71759fd3149a2d1145112886d45a0faa596c22788bed362c98bde938a660d
 abi hey-runtime-abi-v1
@@ -86,7 +86,7 @@ event, not a refactor. The gains:
 - **Independence.** The back end (next chapter) needs no knowledge of
   Jayotee syntax at all — its entire input world is this small format.
 
-## Where it lives: `stdlib/HeyMir.hey`
+## Where it lives: `stdlib/JytMir.jyt`
 
 At ~650 lines, lowering is the smallest stage — by design: most
 intelligence sits in HIR typing before it and LLVM emission after it.

@@ -48,7 +48,7 @@ cases = {
 end
 File.open(File.join(root, 'cases.tsv'), 'w') do |manifest|
   cases.each do |label, (source, reader_name, table)|
-    File.write(File.join(root, "#{label}.hey"), source)
+    File.write(File.join(root, "#{label}.jyt"), source)
     manifest.puts [label, reader_name, table].join("\t")
   end
 end

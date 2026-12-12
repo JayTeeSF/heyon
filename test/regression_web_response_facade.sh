@@ -8,23 +8,23 @@ OUT=build/regression-web-response-facade
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-PARITY_SRC=test/fixtures/compiler/web_response_facade_parity.hey
+PARITY_SRC=test/fixtures/compiler/web_response_facade_parity.jyt
 
 fail=0
 note_fail() { fail=1; echo "WEBFACADE FAIL $*" >&2; }
 
 echo "== receipt: which toolchain =="
-echo "driver=./bin/hey build"
-echo "HEY_COMPILER_BUILD_DIR=${HEY_COMPILER_BUILD_DIR:-<unset, defaults to ./build>}"
-echo "HEY_STDLIB_PATH=${HEY_STDLIB_PATH:-<unset>}"
-echo "HEY_ROOT=${HEY_ROOT:-<unset>}"
+echo "driver=./bin/jayotee build"
+echo "JYT_COMPILER_BUILD_DIR=${JYT_COMPILER_BUILD_DIR:-<unset, defaults to ./build>}"
+echo "JYT_STDLIB_PATH=${JYT_STDLIB_PATH:-<unset>}"
+echo "JYT_ROOT=${JYT_ROOT:-<unset>}"
 
 echo "== 1/2 build the parity fixture (the product, hey build; formerly heyc build --backend llvm) =="
-[ -x build/hey-selfc ] || { echo 'WEBFACADE FAIL build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-./bin/hey build "$PARITY_SRC" -o "$OUT/parity" > "$OUT/parity.build.log" 2>&1
+[ -x build/jyt-selfc ] || { echo 'WEBFACADE FAIL build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+./bin/jayotee build "$PARITY_SRC" -o "$OUT/parity" > "$OUT/parity.build.log" 2>&1
 
 echo "== 2/2 byte-identity: interpreted vs compiled =="
-./bin/hey "$PARITY_SRC" > "$OUT/interpreted.out" 2> "$OUT/interpreted.err"
+./bin/jayotee "$PARITY_SRC" > "$OUT/interpreted.out" 2> "$OUT/interpreted.err"
 if [ -s "$OUT/interpreted.err" ]; then
   note_fail "interpreted lane wrote to stderr:"
   cat "$OUT/interpreted.err" >&2

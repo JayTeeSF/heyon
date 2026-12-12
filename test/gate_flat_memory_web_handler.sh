@@ -29,7 +29,7 @@ REPO_ROOT="$HTGZ_ROOT"
 
 WORK="${BUILD_DIR:-$REPO_ROOT/build}/gate-flat-memory-web-handler"
 rm -rf "$WORK"; mkdir -p "$WORK"
-FIXTURE=test/fixtures/flat_memory/web_handler_loop.hey
+FIXTURE=test/fixtures/flat_memory/web_handler_loop.jyt
 SMALL=5000
 LARGE=20000
 ALLOWANCE=262144
@@ -46,8 +46,8 @@ esac
 
 build() { # $1 = handler, $2 = iterations
   out="$WORK/$1_$2"
-  sed -e "s/@N@/$2/g" -e "s/@HANDLER@/$1/g" "$FIXTURE" > "$out.hey"
-  bin/hey build "$out.hey" -o "$out" > "$out.build.log" 2>&1 || fail "$1 at $2: build failed; see $out.build.log"
+  sed -e "s/@N@/$2/g" -e "s/@HANDLER@/$1/g" "$FIXTURE" > "$out.jyt"
+  bin/jayotee build "$out.jyt" -o "$out" > "$out.build.log" 2>&1 || fail "$1 at $2: build failed; see $out.build.log"
   [ "$(env -i "$out")" = "$(($2 * 200))" ] || fail "$1 at $2: wrong answer (every response must have status 200)"
 }
 

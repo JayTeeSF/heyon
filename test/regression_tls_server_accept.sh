@@ -2,7 +2,7 @@
 # Acceptance: a Hey TLS server (Tls.listen + Tls.accept / SSL_accept) and a Hey
 # Tls.connect client complete a handshake and round-trip a binary payload both ways
 # over Io.write_all / Io.read_exact (Bytes, binary-safe), and the client rejects a
-# mismatched-hostname peer. Server accept reuses the HEY_IO_TLS read/write path.
+# mismatched-hostname peer. Server accept reuses the JYT_IO_TLS read/write path.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -15,9 +15,9 @@ rm -f "$SERVER_APP" "$SERVER_APP.c" "$SERVER_APP.ll" "$CLIENT_APP" "$CLIENT_APP.
 
 # Both apps are built by the product (`hey build`). They were built with stage0-build (the C-transpile backend, then
 # the only compiled route with full Bytes support); stage0 lane retired: stage 0 deleted.
-[ -x build/hey-selfc ] || { echo 'tls_server_accept: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-./bin/hey build test/fixtures/tls/server_accept.hey -o "$SERVER_APP" >/dev/null
-./bin/hey build test/fixtures/tls/roundtrip_client.hey -o "$CLIENT_APP" >/dev/null
+[ -x build/jyt-selfc ] || { echo 'tls_server_accept: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+./bin/jayotee build test/fixtures/tls/server_accept.jyt -o "$SERVER_APP" >/dev/null
+./bin/jayotee build test/fixtures/tls/roundtrip_client.jyt -o "$CLIENT_APP" >/dev/null
 
 "$SERVER_APP" "$PORT" >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!

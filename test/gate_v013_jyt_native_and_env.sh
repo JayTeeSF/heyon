@@ -24,7 +24,6 @@ chk_inc1="$("$JAYOTEE" --sdk-include)"
 chk_inc2="$("$JAYOTEE" native include-dir)"
 [ "$chk_inc1" = "$chk_inc2" ] || fail "checkout --sdk-include ($chk_inc1) != native include-dir ($chk_inc2)"
 [ -f "$chk_inc1/jyt_native_abi.h" ] || fail "missing jyt_native_abi.h in $chk_inc1"
-[ -f "$chk_inc1/hey_native_abi.h" ] || fail "missing hey_native_abi.h in $chk_inc1"
 
 # 2. Verify canonical JAYOTEE_* / JYT_* env var precedence over HEY_*
 mkdir -p "$WORK/env_jyt_cache" "$WORK/env_jayotee_cache" "$WORK/env_hey_cache"
@@ -42,8 +41,8 @@ c_jayotee="$(JAYOTEE_CACHE_DIR="$WORK/env_jayotee_cache" JYT_CACHE_DIR="$WORK/en
 c_jyt="$(JYT_CACHE_DIR="$WORK/env_jyt_cache" HEY_CACHE_HOME="$WORK/env_hey_cache" "$JAYOTEE" "$WORK/cache_probe.jyt")"
 [ "$c_jyt" = "$WORK/env_jyt_cache" ] || fail "JYT_CACHE_DIR precedence failed: got '$c_jyt'"
 
-c_hey="$(HEY_CACHE_HOME="$WORK/env_hey_cache" "$JAYOTEE" "$WORK/cache_probe.jyt")"
-[ "$c_hey" = "$WORK/env_hey_cache" ] || fail "HEY_CACHE_HOME fallback failed: got '$c_hey'"
+c_jyt_home="$(JYT_CACHE_HOME="$WORK/env_hey_cache" "$JAYOTEE" "$WORK/cache_probe.jyt")"
+[ "$c_jyt_home" = "$WORK/env_hey_cache" ] || fail "JYT_CACHE_HOME fallback failed: got '$c_jyt_home'"
 
 # 3. Verify explicit descriptor_symbol override in jyt.native.json
 mkdir -p "$WORK/custom_pkg"
@@ -97,9 +96,7 @@ if [ -n "$plat" ] && [ -f "$ARCHIVE" ]; then
   [ -x "$SDK_ROOT/libexec/hey/hey-native-gen" ] || fail "slim SDK missing libexec/hey/hey-native-gen"
   [ -L "$SDK_BIN/jayotee-native" ] || fail "slim SDK missing bin/jayotee-native symlink"
   [ -f "$SDK_ROOT/include/jyt_native_abi.h" ] || fail "slim SDK missing include/jyt_native_abi.h"
-  [ -f "$SDK_ROOT/include/hey_native_abi.h" ] || fail "slim SDK missing include/hey_native_abi.h"
-  [ -f "$SDK_ROOT/libexec/hey/include/jyt_native_abi.h" ] || fail "slim SDK missing libexec/hey/include/jyt_native_abi.h"
-  [ -f "$SDK_ROOT/libexec/hey/include/hey_native_abi.h" ] || fail "slim SDK missing libexec/hey/include/hey_native_abi.h"
+  [ -f "$SDK_ROOT/libexec/jyt/include/jyt_native_abi.h" ] || fail "slim SDK missing libexec/jyt/include/jyt_native_abi.h"
 
   sdk_inc1="$(env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" "$SDK_BIN/jayotee" --sdk-include)"
   sdk_inc2="$(env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" "$SDK_BIN/jayotee" native include-dir)"

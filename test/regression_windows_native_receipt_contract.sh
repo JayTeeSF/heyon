@@ -12,7 +12,7 @@ for token in \
   'iocp=true' \
   'winhttp=true' \
   'system_trust=true'; do
-  grep -F "$token" runtime/hey_windows_native_receipt.c >/dev/null
+  grep -F "$token" runtime/jyt_windows_native_receipt.c >/dev/null
 done
 grep -F 'clang-cl.exe' tools/windows/jyt-windows-native-verify.ps1 >/dev/null
 grep -F '@("kernel32", "ws2_32")' tools/windows/jyt-windows-native-verify.ps1 >/dev/null

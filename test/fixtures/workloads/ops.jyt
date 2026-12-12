@@ -1,0 +1,191 @@
+# Complexity-slope probe for core Hey operations.
+#
+# One op at one size N per process. Prints `ns=<elapsed>` for the timed window
+# only (setup excluded). The run.sh driver sweeps doubling N and reports ns/op;
+# a FLAT ns/op is O(n), a ns/op that ~doubles when N doubles is O(n^2).
+#
+# ops:
+#   apush    set a = push(a, i)                    sole-owned array append
+#   aput     fill a, then set a = put(a, i, v)     sole-owned in-place index write
+#   aidx     read a[i] in a loop                   sole-owned index read
+#   mbuild   set m = put(m, 'k'+i, i)              map insert, N distinct keys
+#   mbuildm  set m = m.put('k'+i, i)                THE SAME OPERATION, RECEIVER FORM.
+#            Its twin `mbuild` is the identical map insert written bare. Any gap between the two
+#            is not a property of the operation -- it is the cost of how it was SPELLED, and the
+#            pair exists so that gap is a measured number instead of an argument.
+#   mlookup  build map once, then get(m, 'k'+i)    map lookup, N distinct keys
+#   sconcat  set s = s + 'x'                       string accumulation by concat
+#   sbuild   push chars to array, then join        string build via array+join
+#
+# Usage: ops.jyt <op> <N>
+
+import 'stdlib:Cli'
+import 'stdlib:Time'
+import 'stdlib:Text'
+
+fn run_apush(n)
+  let a = []
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set a = push(a, i)
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(len(a))
+  says 'ns=' + to_s(ns)
+end
+
+fn run_aput(n)
+  let a = []
+  let i = 0
+  while i < n
+    set a = push(a, 0)
+    set i = i + 1
+  end
+  set i = 0
+  let t = Time.now_ns()
+  while i < n
+    set a = put(a, i, (i * 3) + 7)
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(a[n - 1])
+  says 'ns=' + to_s(ns)
+end
+
+fn run_aidx(n)
+  let a = []
+  let i = 0
+  while i < n
+    set a = push(a, i)
+    set i = i + 1
+  end
+  let sum = 0
+  set i = 0
+  let t = Time.now_ns()
+  while i < n
+    set sum = sum + a[i]
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(sum)
+  says 'ns=' + to_s(ns)
+end
+
+fn run_mbuild(n)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = put(m, 'k' + i, i)
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(len(keys(m)))
+  says 'ns=' + to_s(ns)
+end
+
+# The receiver-form twin of run_mbuild. NOT a different operation: the same map insert, the same
+# keys, the same loop -- only the spelling differs. There is deliberately NO import here, because
+# the absence of one is the variable under test.
+fn run_mbuildm(n)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = m.put('k' + i, i)
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(len(keys(m)))
+  says 'ns=' + to_s(ns)
+end
+
+fn run_mlookup(n)
+  let m = {}
+  let i = 0
+  while i < n
+    set m = put(m, 'k' + i, i)
+    set i = i + 1
+  end
+  let sum = 0
+  set i = 0
+  let t = Time.now_ns()
+  while i < n
+    set sum = sum + get(m, 'k' + i)
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(sum)
+  says 'ns=' + to_s(ns)
+end
+
+fn run_sconcat(n)
+  let s = ''
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set s = s + 'x'
+    set i = i + 1
+  end
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(len(s))
+  says 'ns=' + to_s(ns)
+end
+
+fn run_sbuild(n)
+  let parts = []
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set parts = push(parts, 'x')
+    set i = i + 1
+  end
+  let s = Text.join(parts, '')
+  let ns = Time.elapsed_ns(t)
+  says 'checksum=' + to_s(len(s))
+  says 'ns=' + to_s(ns)
+end
+
+program
+  let args = Cli.args()
+  if len(args) != 2
+    fail 'usage: ops.jyt <op> <N>'
+  end
+  let op = args[0]
+  let n = Text.parse_int(args[1])
+  if op == 'apush'
+    run_apush(n)
+  else
+    if op == 'aput'
+      run_aput(n)
+    else
+      if op == 'aidx'
+        run_aidx(n)
+      else
+        if op == 'mbuild'
+          run_mbuild(n)
+        else
+        if op == 'mbuildm'
+          run_mbuildm(n)
+        else
+          if op == 'mlookup'
+            run_mlookup(n)
+          else
+            if op == 'sconcat'
+              run_sconcat(n)
+            else
+              if op == 'sbuild'
+                run_sbuild(n)
+              else
+                fail 'unknown op ' + op
+              end
+            end
+          end
+        end
+        end
+      end
+    end
+  end
+end

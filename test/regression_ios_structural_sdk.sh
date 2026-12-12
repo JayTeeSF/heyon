@@ -5,9 +5,9 @@ cd "$ROOT"
 OUT=build/regression-ios-structural-sdk
 rm -rf "$OUT"
 
-doctor="$(./bin/hey mobile ios doctor)"
+doctor="$(./bin/jayotee mobile ios doctor)"
 printf '%s\n' "$doctor" | grep -F 'object_emission_ready=true' >/dev/null
-receipt="$(./bin/hey mobile ios sdk --out "$OUT")"
+receipt="$(./bin/jayotee mobile ios sdk --out "$OUT")"
 for marker in 'objects=3' 'device_arm64=true' 'simulator_arm64=true' 'simulator_x86_64=true' 'mach_o=true' 'native_link=false' 'signed_ipa=false'; do
   printf '%s\n' "$receipt" | grep -F "$marker" >/dev/null
 done

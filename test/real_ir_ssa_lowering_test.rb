@@ -33,7 +33,7 @@ HIR_DIR = if ENV['HIR_DIR'].nil? || ENV['HIR_DIR'].empty?
             Array.new(4) do
               Thread.new do
                 while (fname = q.pop)
-                  src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.hey")
+                  src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.jyt")
                   hir = File.join(hdir, "#{fname}.hir.json")
                   _, e1, s1 = Open3.capture3(NativeHeyDriver.clean_env(OUT, MIR), MIR, 'compile-hir', src, hir, chdir: ROOT)
                   errs << "compile-hir #{fname}: #{e1}" unless s1.success?

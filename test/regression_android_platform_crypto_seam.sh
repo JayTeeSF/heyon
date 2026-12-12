@@ -10,7 +10,7 @@ OUT="${BUILD_DIR:-$ROOT/build/regression-android-platform-crypto-seam}"
 rm -rf "$OUT"
 mkdir -p "$OUT/include"
 
-CLANG="${HEY_ANDROID_CLANG:-}"
+CLANG="${JYT_ANDROID_CLANG:-}"
 TARGET="${HEY_ANDROID_TARGET:-aarch64-linux-android35}"
 if [ -z "$CLANG" ]; then
   for candidate in \
@@ -28,8 +28,8 @@ cat > "$OUT/include/hey_runtime_platform_crypto_fixture.h" <<'EOF'
 #ifndef HEY_RUNTIME_PLATFORM_CRYPTO_FIXTURE_H
 #define HEY_RUNTIME_PLATFORM_CRYPTO_FIXTURE_H
 #include <stddef.h>
-int hey_runtime_platform_random_bytes(unsigned char *out, size_t length);
-int hey_runtime_platform_constant_time_bcmp(const void *left, const void *right, size_t length);
+int jyt_runtime_platform_random_bytes(unsigned char *out, size_t length);
+int jyt_runtime_platform_constant_time_bcmp(const void *left, const void *right, size_t length);
 #endif
 EOF
 
@@ -42,7 +42,7 @@ env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH \
   -DHEY_RUNTIME_PLATFORM_CRYPTO=1 \
   -DHEY_RUNTIME_PLATFORM_CRYPTO_HEADER='"hey_runtime_platform_crypto_fixture.h"' \
   -I"$OUT/include" -Iruntime -Icompiler/generated \
-  -MMD -MF "$OUT/runtime.d" -c runtime/hey_runtime_bundle.c -o "$OUT/runtime.o"
+  -MMD -MF "$OUT/runtime.d" -c runtime/jyt_runtime_bundle.c -o "$OUT/runtime.o"
 
 tr ' \\' '\n\n' < "$OUT/runtime.d" | grep -Ei 'CommonCrypto|openssl' > "$OUT/foreign-headers.txt" || true
 if [ -s "$OUT/foreign-headers.txt" ]; then
@@ -60,11 +60,11 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 
-"$NM" -u "$OUT/runtime.o" | grep -q 'hey_runtime_platform_random_bytes' ||
+"$NM" -u "$OUT/runtime.o" | grep -q 'jyt_runtime_platform_random_bytes' ||
   { echo "regression_android_platform_crypto_seam: RED: neutral random provider is not used" >&2; exit 1; }
-"$NM" -u "$OUT/runtime.o" | grep -q 'hey_runtime_platform_constant_time_bcmp' ||
+"$NM" -u "$OUT/runtime.o" | grep -q 'jyt_runtime_platform_constant_time_bcmp' ||
   { echo "regression_android_platform_crypto_seam: RED: neutral constant-time compare provider is not used" >&2; exit 1; }
-"$NM" "$OUT/runtime.o" | grep -Eq ' [Tt] hey_crypto_pbkdf2_sha256_portable$' ||
+"$NM" "$OUT/runtime.o" | grep -Eq ' [Tt] jyt_crypto_pbkdf2_sha256_portable$' ||
   { echo "regression_android_platform_crypto_seam: RED: portable PBKDF2 helper is not compiled into Android runtime" >&2; exit 1; }
 
 echo "android_platform_crypto_seam=PASS target=$TARGET pbkdf2=portable"

@@ -126,18 +126,18 @@ for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.
   copy_native_library "$name"
  done
 
-./bin/hey tools/jyt_dist_stage.jyt \
+./bin/jayotee tools/jyt_dist_stage.jyt \
   --kind sdk \
   --dest "$sdk" \
-  --bootstrap build/hey-toolchain \
-  --hey build/hey \
-  --hey-full build/hey-full \
-  --repl build/hey-repl \
-  --selfc build/hey-selfc \
-  --pipeline build/hey-selfc-pipeline-product \
-  --resolver build/hey-resolve \
-  --package build/hey-package-llvm \
-  --runtime-object build/hey_runtime.o \
+  --bootstrap build/jyt-toolchain \
+  --hey build/jayotee \
+  --jyt-full build/jyt-full \
+  --repl build/jyt-repl \
+  --selfc build/jyt-selfc \
+  --pipeline build/jyt-selfc-pipeline-product \
+  --resolver build/jyt-resolve \
+  --package build/jyt-package-llvm \
+  --runtime-object build/jyt_runtime.o \
   --target linux-x64 \
   --toolchain-root "$toolchain" \
   --sysroot-root "$sysroot" \
@@ -146,7 +146,7 @@ for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.
 mv "$sdk" "$relocated"
 
 env PATH=/nonexistent HOME="$tmp" \
-  "$relocated/libexec/hey/hey-toolchain" toolchain >"$tmp/toolchain.out"
+  "$relocated/libexec/jyt/jyt-toolchain" toolchain >"$tmp/toolchain.out"
 grep -x 'compiler_toolchain_contained=ready' "$tmp/toolchain.out" >/dev/null
 grep -x 'target_sysroot_contained=ready' "$tmp/toolchain.out" >/dev/null
 grep -x 'native_libraries_contained=ready' "$tmp/toolchain.out" >/dev/null
@@ -156,16 +156,16 @@ mkdir -p "$tmp/app"
 (
   cd "$tmp/app"
   env \
-    -u HEY_ROOT \
+    -u JYT_ROOT \
     -u HEY_STDLIB_HEYC \
     -u HEY_SELFC_SEED_COMPILER \
-    -u HEY_STDLIB_PATH \
-    -u HEY_RUN_CACHE_DIR \
+    -u JYT_STDLIB_PATH \
+    -u JYT_RUN_CACHE_DIR \
     PATH=/nonexistent \
     LD_LIBRARY_PATH=/nonexistent \
     HOME="$tmp" \
-    "$relocated/bin/hey-selfc" \
-      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.hey" \
+    "$relocated/bin/jayotee-selfc" \
+      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.jyt" \
       -o "$tmp/app/hello" >/dev/null
 )
 
@@ -175,7 +175,7 @@ readelf -d "$tmp/app/hello" >"$tmp/app.ldd"
 grep "$relocated/lib/hey/native" "$tmp/app.ldd" >/dev/null
 grep '\$ORIGIN/../lib/hey/native' "$tmp/app.ldd" >/dev/null
 
-./bin/hey tools/jyt_dist_stage.jyt \
+./bin/jayotee tools/jyt_dist_stage.jyt \
   --kind run \
   --dest "$run_bundle" \
   --app "$tmp/app/hello" \
@@ -190,12 +190,12 @@ readelf -d "$run_bundle/bin/hello" >"$tmp/run.ldd"
 grep '\$ORIGIN/../lib/hey/native' "$tmp/run.ldd" >/dev/null
 grep -x 'bundled_native_libraries=true' "$run_bundle/lib/hey/toolchain/STATUS.md" >/dev/null
 
-if [ -n "${HEY_LINUX_SDK_EXPORT:-}" ]; then
-  export_parent=$(dirname "$HEY_LINUX_SDK_EXPORT")
+if [ -n "${JYT_LINUX_SDK_EXPORT:-}" ]; then
+  export_parent=$(dirname "$JYT_LINUX_SDK_EXPORT")
   mkdir -p "$export_parent"
-  rm -rf "$HEY_LINUX_SDK_EXPORT"
-  if ! mv "$tmp/sdk-no-longer-at-linked-path" "$HEY_LINUX_SDK_EXPORT" 2>/dev/null; then
-    cp -a "$tmp/sdk-no-longer-at-linked-path" "$HEY_LINUX_SDK_EXPORT"
+  rm -rf "$JYT_LINUX_SDK_EXPORT"
+  if ! mv "$tmp/sdk-no-longer-at-linked-path" "$JYT_LINUX_SDK_EXPORT" 2>/dev/null; then
+    cp -a "$tmp/sdk-no-longer-at-linked-path" "$JYT_LINUX_SDK_EXPORT"
   fi
 fi
 

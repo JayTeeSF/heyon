@@ -6,7 +6,7 @@ Jayotee runs one pure-Jayotee compiler driver (`jayotee build-self`), one fronte
 Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
         |
         v
-1. HEYX, TOKENIZER & LOSSLESS SYNTAX (HeyXFrontend -> HeyTokens -> HeySyntaxTree)
+1. HEYX, TOKENIZER & LOSSLESS SYNTAX (JytXFrontend -> HeyTokens -> HeySyntaxTree)
    1:1 .jytx spans + content cache; exact byte spans; operator-table precedence
         |
         v
@@ -34,7 +34,7 @@ Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
         |
         +---> HeyMirLlvm: LLVM SSA (!range, !tbaa, alwaysinline) + cached ThinLTO OS PAL (pal.bc) + hermetic llc/lld
         |       -> standalone binaries (jayotee build), 2–3 ms cached script runs (hey), jayotee test,
-        |          and compiled REPL prompt entries (jayotee / jayotee -i via tools/hey_repl.hey + Native.open)
+        |          and compiled REPL prompt entries (jayotee / jayotee -i via tools/jyt_repl.jyt + Native.open)
         |
         +---> Pure-Jayotee Tier-0 Mach-O/ELF dev codegen (jayotee build --dev --tier0)
         |

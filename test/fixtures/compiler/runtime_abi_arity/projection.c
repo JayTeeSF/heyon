@@ -15,10 +15,10 @@ int main(void) {
     const HeyRuntimeCallableEntry *entry = &hey_runtime_callable_table[i];
     const char *identity = entry->identity;
     assert(strcmp(identity, "bytes") && strcmp(identity, "text") && strcmp(identity, "to_i") && strcmp(identity, "Int"));
-    if (strcmp(identity, "HeyRuntimeBindings.bytes_value") == 0) { seen++; single(entry, 1, "hey_llvm_bytes_value", "boxed"); }
-    if (strcmp(identity, "HeyRuntimeBindings.bytes_encoded") == 0) { seen++; single(entry, 2, "hey_llvm_bytes_encoding_value", "boxed,boxed"); }
-    if (strcmp(identity, "HeyRuntimeBindings.to_i_value") == 0) { seen++; single(entry, 1, "hey_llvm_value_to_i64", "boxed"); }
-    if (strcmp(identity, "HeyRuntimeBindings.to_i_base") == 0) { seen++; single(entry, 2, "hey_llvm_value_to_i_boxed_base64", "boxed,boxed"); }
+    if (strcmp(identity, "HeyRuntimeBindings.bytes_value") == 0) { seen++; single(entry, 1, "jyt_llvm_bytes_value", "boxed"); }
+    if (strcmp(identity, "HeyRuntimeBindings.bytes_encoded") == 0) { seen++; single(entry, 2, "jyt_llvm_bytes_encoding_value", "boxed,boxed"); }
+    if (strcmp(identity, "HeyRuntimeBindings.to_i_value") == 0) { seen++; single(entry, 1, "jyt_llvm_value_to_i64", "boxed"); }
+    if (strcmp(identity, "HeyRuntimeBindings.to_i_base") == 0) { seen++; single(entry, 2, "jyt_llvm_value_to_i_boxed_base64", "boxed,boxed"); }
     if (strcmp(identity, "basename") == 0) {
       fixed_seen++;
       assert(entry->llvm_abi_count == 1 && entry->llvm_arity == 1);

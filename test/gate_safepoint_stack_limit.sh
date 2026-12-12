@@ -11,8 +11,8 @@ trap 'rm -rf "$OUT"' EXIT
 DL=''
 [ "$(uname -s)" != Linux ] || DL='-ldl'
 ${CC:-cc} -O0 -g -Wall -Wextra -Werror -std=c11 -pthread -Iruntime -DHEY_VERSION='"gate"' \
-  $(bin/subcmds/hey-openssl-flags cflags) test/fixtures/native/safepoint_stack_driver.c runtime/hey_runtime_bundle.c \
-  $(bin/subcmds/hey-openssl-flags libs) $DL -lm -o "$OUT/probe"
+  $(bin/subcmds/jayotee-openssl-flags cflags) test/fixtures/native/safepoint_stack_driver.c runtime/jyt_runtime_bundle.c \
+  $(bin/subcmds/jayotee-openssl-flags libs) $DL -lm -o "$OUT/probe"
 
 "$OUT/probe" unit
 "$OUT/probe" spurious

@@ -1,0 +1,153 @@
+# `==` compares tag AND payload, so a tag mismatch is never equal: every row must print a BRANCH rather than a rendered boolean, and stay inline (an untyped helper parameter flattens to i64 at an LLVM-direct call site).
+
+program
+  says 'control'
+
+  let b_false = false
+  let b_true = true
+  let s_false = 'false'
+  let s_true = 'true'
+  let i_42 = 42
+  let s_42 = '42'
+
+  # ---- e1: boolean == boolean. Compared as BOOLEANS, not as spellings. -----
+  if b_false == false
+    says 'e1=T'
+  else
+    says 'e1=F'
+  end
+
+  # ---- e2: boolean == the STRING that spells it. THE DEFECT ROW. ----------
+  if b_false == 'false'
+    says 'e2=T'
+  else
+    says 'e2=F'
+  end
+
+  # ---- e3: string == string. Two provable strings still compare as text. --
+  if s_false == 'false'
+    says 'e3=T'
+  else
+    says 'e3=F'
+  end
+
+  # ---- e4: int == int -----------------------------------------------------
+  if i_42 == 42
+    says 'e4=T'
+  else
+    says 'e4=F'
+  end
+
+  # ---- e5: int == the STRING that spells it -------------------------------
+  if i_42 == '42'
+    says 'e5=T'
+  else
+    says 'e5=F'
+  end
+
+  # ---- e6: a BOXED nil == the string that spells it. ----------------------
+  let n_nil = nil
+  if n_nil == 'nil'
+    says 'e6=T'
+  else
+    says 'e6=F'
+  end
+
+  # ---- e7: the mirrored operand order of e2 -------------------------------
+  if false == s_false
+    says 'e7=T'
+  else
+    says 'e7=F'
+  end
+
+  # ---- e8: true against the string that spells it -------------------------
+  if b_true == 'true'
+    says 'e8=T'
+  else
+    says 'e8=F'
+  end
+
+  # ---- e9: string == string, for `true` -----------------------------------
+  if s_true == 'true'
+    says 'e9=T'
+  else
+    says 'e9=F'
+  end
+
+  # ---- e10: two DIFFERENT booleans ----------------------------------------
+  if b_false == b_true
+    says 'e10=T'
+  else
+    says 'e10=F'
+  end
+
+  # ---- e11: string == int literal, mirrored ------------------------------
+  if s_42 == 42
+    says 'e11=T'
+  else
+    says 'e11=F'
+  end
+
+  # ---- b1..b9: the same questions through EXACT NODE FIELDS and BORROWS, which only the tagged runtime comparator can answer.
+  let n_str = __compiler_node_make('expr', ['eq.jyt', 1, 'text', 'return'])
+  let bor = __compiler_node_borrow_begin(n_str, 18)
+  if bor == 'return'
+    says 'b1=T'
+  else
+    says 'b1=F'
+  end
+  if bor == 'while'
+    says 'b2=T'
+  else
+    says 'b2=F'
+  end
+  __compiler_node_borrow_end(bor)
+
+  let n_false = __compiler_node_make('expr', ['eq.jyt', 1, 'text', false])
+  let f_false = __compiler_node_read(n_false, 18)
+  if f_false == 'false'
+    says 'b3=T'
+  else
+    says 'b3=F'
+  end
+  if f_false == false
+    says 'b4=T'
+  else
+    says 'b4=F'
+  end
+
+  let n_sfalse = __compiler_node_make('expr', ['eq.jyt', 1, 'text', 'false'])
+  let f_sfalse = __compiler_node_read(n_sfalse, 18)
+  if f_sfalse == 'false'
+    says 'b5=T'
+  else
+    says 'b5=F'
+  end
+  if f_sfalse == false
+    says 'b6=T'
+  else
+    says 'b6=F'
+  end
+
+  let n_int = __compiler_node_make('expr', ['eq.jyt', 1, 'text', 42])
+  let f_int = __compiler_node_read(n_int, 18)
+  if f_int == '42'
+    says 'b7=T'
+  else
+    says 'b7=F'
+  end
+  if f_int == 42
+    says 'b8=T'
+  else
+    says 'b8=F'
+  end
+
+  # ---- b9: boolean field vs string field -- the pair a `false`-only special case cannot separate.
+  if f_false == f_sfalse
+    says 'b9=T'
+  else
+    says 'b9=F'
+  end
+
+  says 'done'
+end

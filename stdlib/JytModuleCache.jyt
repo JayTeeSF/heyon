@@ -1,5 +1,5 @@
 # hey-module-abi: compiled-in
-# hey-module-abi-reason: content-addressed .heymod module interface and prelude summary cache
+# hey-module-abi-reason: content-addressed .jytmod module interface and prelude summary cache
 
 import 'stdlib:Bytes'
 import 'stdlib:Collections'
@@ -63,20 +63,10 @@ private fn mc_cache_dir()
 end
 
 private fn mc_read_heymod(path)
-  let actual = path
-  if !Files.file?(actual)
-    if Text.ends_with?(actual, '.jytmod')
-      let legacy = Text.slice(actual, 0, len(actual) - 7) + '.heymod'
-      if Files.file?(legacy)
-        set actual = legacy
-      else
-        return nil
-      end
-    else
-      return nil
-    end
+  if !Files.file?(path)
+    return nil
   end
-  let raw = Files.read_bytes(actual)
+  let raw = Files.read_bytes(path)
   if len(raw) == 0 or Bytes.find_byte(raw, 0, 0) >= 0 or !Text.utf8?(raw)
     return nil
   end
@@ -402,7 +392,7 @@ private fn mc_collect_prelude_decl_catalog(tree)
       end
       if alias == ''
         let tgt = JytFinalSyntaxNodes.import_target(form) + ''
-        if Text.ends_with?(tgt, '.jyt') or Text.ends_with?(tgt, '.hey')
+        if Text.ends_with?(tgt, '.jyt')
           set tgt = Text.slice(tgt, 0, len(tgt) - 4)
         end
         set alias = tgt
@@ -490,7 +480,7 @@ private fn mc_build_prelude_meta(tree)
       let tgt = JytFinalSyntaxNodes.import_target(form) + ''
       if alias == ''
         let base_t = tgt
-        if Text.ends_with?(base_t, '.jyt') or Text.ends_with?(base_t, '.hey')
+        if Text.ends_with?(base_t, '.jyt')
           set base_t = Text.slice(base_t, 0, len(base_t) - 4)
         end
         set alias = base_t
@@ -761,23 +751,8 @@ private fn mc_fallback_jyt_hey(loc)
   if Files.file?(loc)
     return loc
   end
-  if Text.ends_with?(loc, '.hey')
-    let alt = Text.slice(loc, 0, len(loc) - 4) + '.jyt'
-    if Files.file?(alt)
-      return alt
-    end
-  elsif Text.ends_with?(loc, '.jyt')
-    let alt = Text.slice(loc, 0, len(loc) - 4) + '.hey'
-    if Files.file?(alt)
-      return alt
-    end
-  else
-    if Files.file?(loc + '.jyt')
-      return loc + '.jyt'
-    end
-    if Files.file?(loc + '.hey')
-      return loc + '.hey'
-    end
+  if !Text.ends_with?(loc, '.jyt') and Files.file?(loc + '.jyt')
+    return loc + '.jyt'
   end
   return loc
 end
@@ -786,12 +761,8 @@ private fn mc_resolve_stdlib_dep_path(base_path, sroot, imp)
   let root = mc_raw_stdlib_root(sroot)
   if imp.import_kind == 'stdlib'
     let tgt = imp.import_target
-    if !Text.ends_with?(tgt, '.jyt') and !Text.ends_with?(tgt, '.hey')
-      if Files.file?(Files.join(root, tgt + '.jyt'))
-        set tgt = tgt + '.jyt'
-      else
-        set tgt = tgt + '.hey'
-      end
+    if !Text.ends_with?(tgt, '.jyt')
+      set tgt = tgt + '.jyt'
     end
     let loc = mc_fallback_jyt_hey(Files.join(root, tgt))
     let rel = mc_rel_path_for_stdlib('', loc, root)

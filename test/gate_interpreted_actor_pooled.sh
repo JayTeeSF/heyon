@@ -2,13 +2,13 @@
 # An actor run through the launcher (hey FILE, and interactive hey) is a pooled record run by the worker pool, not an OS thread,
 # so a person at the REPL can run a million actors. It replaces the known-red row interpreted_actor_thread_bound.
 #
-#   [HEY_RUN=build/hey] [HEY_REPL_BIN=build/hey-repl] [REPL_ACTORS=1000000] sh test/gate_interpreted_actor_pooled.sh
+#   [HEY_RUN=build/jayotee] [HEY_REPL_BIN=build/jyt-repl] [REPL_ACTORS=1000000] sh test/gate_interpreted_actor_pooled.sh
 #
 # Negative controls, run when this gate was written (November 5, 2026): the tree before the change (thread actors)
 # fails cells 2 and 3 with the thread-ceiling diagnostic near 4,096 actors; the tree with the fiber host-state hooks
 # withdrawn (repl_register_fiber_hooks registering nothing) fails cell 4 with "function is not visible: square_of".
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/bin/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/bin/jayotee}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -16,12 +16,12 @@ OUT="${TMPDIR:-/tmp}/hey-launcher-actor-pooled.$$"
 mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT INT TERM
 
-HEY_REPL_BIN="${HEY_REPL_BIN:-./build/hey-repl}"
+HEY_REPL_BIN="${HEY_REPL_BIN:-./build/jyt-repl}"
 REPL_ACTORS="${REPL_ACTORS:-1000000}"
 REPL=tools/jyt_repl.jyt
 EMITTER=stdlib/JytMirLlvm.jyt
-CAP=test/fixtures/workloads/actor_capacity.hey
-SLEEPER=test/fixtures/differential/actor_sleep_inside_function_call.hey
+CAP=test/fixtures/workloads/actor_capacity.jyt
+SLEEPER=test/fixtures/differential/actor_sleep_inside_function_call.jyt
 
 fail_cell() {
   echo "gate_interpreted_actor_pooled: FAILED at $1" >&2
@@ -45,11 +45,11 @@ bounded() {
 
 echo "== cell 1: the compiled REPL spawns user actors pooled, never on a dedicated thread =="
 [ ! -e runtime/hey_repl.c ] || fail_cell "cell 1 (legacy runtime/hey_repl.c still exists)"
-pooled_sites=$(grep -c 'hey_llvm_actor_spawn_record_values' "$EMITTER" || true)
+pooled_sites=$(grep -c 'jyt_llvm_actor_spawn_record_values' "$EMITTER" || true)
 thread_sites=$(grep -c 'hey_actor_spawn(' "$EMITTER" || true)
 [ "$pooled_sites" -ge 1 ] || fail_cell "cell 1 ($EMITTER names no pooled record actor spawn)"
 [ "$thread_sites" -eq 0 ] || fail_cell "cell 1 ($EMITTER calls dedicated-thread hey_actor_spawn)"
-grep -q 'hey_llvm_actor_name_register' "$EMITTER" \
+grep -q 'jyt_llvm_actor_name_register' "$EMITTER" \
   || fail_cell "cell 1 ($EMITTER no longer registers session actor definitions)"
 echo "  $pooled_sites pooled site(s), 0 thread sites, compiled session actors registered"
 
@@ -113,7 +113,7 @@ echo "  3 runs, seen 60 total 70270"
 
 echo "== cell 5: a supervisor and its child are pooled: 20,000 supervisions need no thread each =="
 # With a thread per supervisor and per child, 20,000 supervisions would need 40,000 threads, far past the host ceiling of about 4,096.
-cat > "$OUT/supervised.hey" <<'EOF'
+cat > "$OUT/supervised.jyt" <<'EOF'
 actor parked
   receive msg
   if msg == 'stop'
@@ -131,7 +131,7 @@ program
 end
 EOF
 set +e
-bounded 120 "$HEY_RUN" "$OUT/supervised.hey" > "$OUT/supervised.txt" 2>&1
+bounded 120 "$HEY_RUN" "$OUT/supervised.jyt" > "$OUT/supervised.txt" 2>&1
 rc=$?
 set -e
 [ "$rc" -eq 0 ] || { grep -v '^  at' "$OUT/supervised.txt" | head -3 >&2; fail_cell "cell 5 (20,000 interpreted supervisions exited $rc)"; }

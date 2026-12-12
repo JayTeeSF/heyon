@@ -35,7 +35,7 @@ The maintained iOS path is executable:
 
 ```sh
 ./bin/jayotee mobile ios native-app \
-  --source examples/mobile/native_ios_app.hey \
+  --source examples/mobile/native_ios_app.jyt \
   --out "$HOME/dev/hey-ios-native-app" \
   --launch
 ```

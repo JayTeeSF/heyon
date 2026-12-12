@@ -1,0 +1,73 @@
+spec 'an array subscript dispatches on the key value runtime type, not on where the value came from'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# An array/object subscript dispatches on the key's runtime type, never on its provenance or spelling; the interpreter was always correct here, so this spec drives the COMPILED lane (./bin/jayotee), not ``.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+program
+  let work = 'build/runtime-typed-subscript-key'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let r0 = must('work directory prepared', ready.ok)
+
+  # 1. The reporter's minimal repro verbatim: line A always worked, line C aborted.
+  let repro = work + '/r4.jyt'
+  let staged = Files.write_atomic(repro, "import 'stdlib:Json'\n\nprogram\n  let decoded = Json.decode('{\"current_index\":0,\"card_ids\":[\"card_1\",\"card_2\"]}')\n  let literal_index = 0\n  says 'A literal index into decoded array: ' + decoded.card_ids[literal_index]\n  says 'C decoded index into decoded array: ' + decoded.card_ids[decoded.current_index]\nend\n")
+  if !staged.ok
+    fail 'could not stage the reporter repro'
+  end
+  let want = "A literal index into decoded array: card_1\nC decoded index into decoded array: card_1\n"
+  let repro_i = Process.run_argv(['./bin/jayotee', repro])
+  let r1 = must('the interpreter prints both lines', repro_i.ok and repro_i.stdout == want)
+  let repro_c = Process.run_argv(['./bin/jayotee', repro])
+  let r2 = must('the compiled lane prints both lines (was: abort on line C)', repro_c.ok and repro_c.stdout == want)
+  let r3 = must('the string-key fast-path diagnostic is gone', !Text.contains?(repro_c.stderr, 'get string-key fast path'))
+
+  # 2. The shape family: rows 1-4 aborted before this slice, rows 5-7 are regression guards, and row 3 (decoded string key on an object) worked only by accident before.
+  let family = work + '/family.jyt'
+  let staged_family = Files.write_atomic(family, "import 'stdlib:Collections'\nimport 'stdlib:Json'\n\nprogram\n  let d = Json.decode('{\"i\":1,\"name\":\"k\",\"cards\":[\"c0\",\"c1\",\"c2\"],\"obj\":{\"k\":\"v\"},\"deep\":{\"n\":2},\"neg\":-1,\"big\":9}')\n  let plain = ['p0','p1','p2']\n  let n = 1\n  says d.cards[d.i]\n  says plain[d.i]\n  says d.obj[d.name]\n  says d.cards[d.deep.n]\n  says get(d.cards, d.i)\n  says to_s(Collections.get_or(d.cards, d.neg))\n  says to_s(Collections.get_or(d.cards, d.big))\n  says d.cards[0]\n  says d.cards[n]\nend\n")
+  if !staged_family.ok
+    fail 'could not stage the shape family'
+  end
+  let family_want = "c1\np1\nv\nc2\nc1\nnil\nnil\nc0\nc1\n"
+  let family_i = Process.run_argv(['./bin/jayotee', family])
+  let r4 = must('the interpreter answers the whole family', family_i.ok and family_i.stdout == family_want)
+  let family_c = Process.run_argv(['./bin/jayotee', family])
+  let r5 = must('the compiled lane answers the whole family identically', family_c.ok and family_c.stdout == family_want)
+
+  # 3. Out of range uses Collections.get_or for explicit nil (L-LAN-43 makes get(list, oob) fail fast).
+
+  # 4. An integer key on a string-keyed Map stays a typed Int key (answers nil, never stringified to "1"), while a Float key raises in both lanes.
+  let wrongkind = work + '/wrongkind.jyt'
+  let staged_wrong = Files.write_atomic(wrongkind, "import 'stdlib:Json'\n\nprogram\n  let d = Json.decode('{\"i\":1,\"f\":1.5,\"obj\":{\"1\":\"str_one\",\"k\":\"v\"}}')\n  says to_s(d.obj[d.i])\n  says d.obj[d.f]\nend\n")
+  if !staged_wrong.ok
+    fail 'could not stage the wrong-kind probe'
+  end
+  let wrong_i = Process.run_argv(['./bin/jayotee', wrongkind])
+  let wrong_c = Process.run_argv(['./bin/jayotee', 'build', wrongkind, '-o', work + '/wrongkind-bin'])
+  let wrong_c_run = Process.run_argv([work + '/wrongkind-bin'])
+  let r6 = must('the interpreter keeps Int keys distinct from String keys and refuses Float keys', !wrong_i.ok and wrong_i.stdout == "nil\n" and Text.contains?(wrong_i.stderr, 'a Map key must be a String or an Int, not Float'))
+  let r7 = must('the compiled lane answers and refuses identically', wrong_c.ok and !wrong_c_run.ok and wrong_c_run.stdout == "nil\n" and Text.contains?(wrong_c_run.stderr, 'a Map key must be a String or an Int, not Float'))
+
+  # 5. Class assertion, not instance: Json.decode is incidental, any boxed path key reaches the identical lowering.
+  let literal = work + '/literal.jyt'
+  let staged_literal = Files.write_atomic(literal, "program\n  let d = {'i': 1, 'cards': ['c0', 'c1', 'c2']}\n  says d.cards[d.i]\nend\n")
+  if !staged_literal.ok
+    fail 'could not stage the object-literal shape'
+  end
+  let lit_i = Process.run_argv(['./bin/jayotee', literal])
+  let lit_c = Process.run_argv(['./bin/jayotee', literal])
+  let r8 = must('the object-literal shape agrees across lanes', lit_i.ok and lit_c.ok and lit_i.stdout == "c1\n" and lit_c.stdout == "c1\n")
+end

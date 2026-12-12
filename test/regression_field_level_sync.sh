@@ -1,15 +1,15 @@
 #!/usr/bin/env sh
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 # (`hey build`) are each held to the pinned expected output. A missing product tool fails, never skips.
-[ -x "$ROOT/build/hey-selfc" ] || { echo 'field level sync: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/jyt-selfc" ] || { echo 'field level sync: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
 expected='field_sync=true'
-"$HEY_RUN" test/fixtures/compiler/field_level_sync.hey > "$tmp/interpreter"
-./bin/hey build test/fixtures/compiler/field_level_sync.hey -o "$tmp/llvm" >/dev/null
+"$HEY_RUN" test/fixtures/compiler/field_level_sync.jyt > "$tmp/interpreter"
+./bin/jayotee build test/fixtures/compiler/field_level_sync.jyt -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 for output in "$tmp/interpreter" "$tmp/llvm.out"; do
   test "$(cat "$output")" = "$expected"

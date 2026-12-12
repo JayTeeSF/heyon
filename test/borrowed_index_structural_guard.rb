@@ -8,7 +8,7 @@ module BorrowedIndexStructuralGuard
         if (m=line.match(/call void @hey_llvm_json_index_borrow_end\(ptr [^,]+, ptr (%[\w.]+)\)/))
           ended[m[1]]=index
         end
-        if (m=line.match(/call void @hey_llvm_(?:release_value_ptr|actor_value_release)\(ptr (%[\w.]+)\)/)) && ended.key?(m[1])
+        if (m=line.match(/call void @jyt_llvm_(?:release_value_ptr|actor_value_release)\(ptr (%[\w.]+)\)/)) && ended.key?(m[1])
           failures << {function:body.lines.first.strip,register:m[1],end_line:ended[m[1]],drop_line:index}
         end
       end

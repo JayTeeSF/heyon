@@ -3,7 +3,7 @@
 # from compiler IR or assembly text (lesson 97): the symbol table gives the function's address range in
 # the text section, and the relocation table gives every symbol the code in that range refers to. Calls
 # the optimiser inlined leave no relocation, so "the specialised function publishes no owner frame"
-# becomes "no relocation inside it names hey_frame_cleanup_push" -- a fact of the built object.
+# becomes "no relocation inside it names jyt_frame_cleanup_push" -- a fact of the built object.
 #
 #   ObjectReferences.referenced(object, function)  -> sorted symbol names (platform prefix stripped)
 #   ObjectReferences.functions(object)             -> the text-section function symbols with their ranges

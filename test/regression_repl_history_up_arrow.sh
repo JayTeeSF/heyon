@@ -87,7 +87,7 @@ int main(void) {
   pid_t child = forkpty(&master, NULL, NULL, NULL);
   if (child < 0) { perror("forkpty"); return 2; }
   if (child == 0) {
-    execl("./bin/hey", "./bin/hey", (char *)NULL);
+    execl("./bin/jayotee", "./bin/jayotee", (char *)NULL);
     _exit(127);
   }
 

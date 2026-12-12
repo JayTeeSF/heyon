@@ -11,8 +11,8 @@ if [ -f runtime/heyc.c ]; then
 fi
 
 # Retired parser/verifier modules must never reappear in the compiled-in closure.
-test ! -e stdlib/HeyParser.hey
-test ! -e stdlib/HeyVerify.hey
+test ! -e stdlib/HeyParser.jyt
+test ! -e stdlib/HeyVerify.jyt
 
 # Every declared module must name a real source, and must declare a reason.
 missing=0

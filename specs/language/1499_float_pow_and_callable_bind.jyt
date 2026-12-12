@@ -1,0 +1,113 @@
+spec 'Float exponentiation compiles across all lanes and multi-arg bind retains prior captures without deep re-cloning'
+  expect stdout "pow_ok=true\nlanes_ok=true\npow_refused=true\nbind_multi_ok=true\nbind_no_deep_copy=true\nbind_actor_ok=true\n"
+end
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn combine4(items, meta, scale, offset)
+  return (items[0] + items[len(items) - 1]) * scale + meta.bias + offset
+end
+
+actor BindEvaluator
+  receive msg
+  let fn_val = msg.fn_val
+  let reply = msg.reply
+  send reply, fn_val(msg.arg)
+end
+
+actor BindCollector
+  receive value
+  says 'bind_actor_ok=' + (value == 2023)
+  exit
+end
+
+fn verify_compiled_lanes(root, dir)
+  let src = Files.join(dir, 'float_pow_lanes.jyt')
+  let body = "program\n  says (4.0 ** 0.5 == 2.0) and (4 ** 0.5 == 2.0) and (2.5 ** 2 == 6.25) and (2 ** 8 == 256)\nend\n"
+  let wrote = Files.write_atomic(src, body)
+  if !wrote.ok
+    fail 'failed staging float_pow_lanes.jyt'
+  end
+  let env = {JYT_ROOT: root, JYT_STDLIB_PATH: Files.join(root, 'stdlib'), JYT_COMPILER_BUILD_DIR: Files.join(root, 'build')}
+  let pipe = Files.join(root, 'build/jyt-selfc-pipeline-product')
+  let ll = Files.join(dir, 'float_pow_lanes.ll')
+  let c_out = Files.join(dir, 'float_pow_lanes.c')
+  let bin_ll = Files.join(dir, 'float_pow_lanes_ll')
+  let r_ll = Process.run_env_argv(env, [pipe, 'compile-llvm', src, ll])
+  let r_c = Process.run_env_argv(env, [pipe, 'compile-c', src, c_out])
+  if !r_ll.ok or !r_c.ok
+    fail 'compile lanes failed: ll=' + r_ll.stderr + ' c=' + r_c.stderr
+  end
+  let linked = Process.run_env_argv(env, [Files.join(root, 'bin/jayotee'), 'link-ll', ll, '-o', bin_ll])
+  if !linked.ok
+    fail 'link-ll failed: ' + linked.stderr
+  end
+  let ran_ll = Process.run_env_argv(env, [bin_ll])
+  let c_text = Files.read_text(c_out)
+  return ran_ll.ok and ran_ll.stdout == "true\n" and Text.contains?(c_text, 'jyt_llvm_float_pow_f64')
+end
+
+fn verify_pow_refusal(root, dir)
+  let bad = Files.join(dir, 'bad_pow.jyt')
+  let wrote = Files.write_atomic(bad, "program\n  says \"oops\" ** 2\nend\n")
+  if !wrote.ok
+    fail 'failed staging bad_pow.jyt'
+  end
+  let ran = Process.run_argv([Files.join(root, 'build/jayotee'), bad])
+  return !ran.ok and Text.contains?(ran.stderr + '', '`**` expects two numbers: left is String, right is Int')
+end
+
+fn build_large_list(n)
+  let xs = []
+  let i = 1
+  while i <= n
+    set xs = push(xs, 'item-' + i)
+    set i = i + 1
+  end
+  return xs
+end
+
+fn inspect_head_tail(xs, a, b, c)
+  return xs[0] + ':' + xs[len(xs) - 1] + ':' + (a + b + c)
+end
+
+program
+  let p1 = 4.0 ** 0.5 == 2.0
+  let p2 = 4 ** 0.5 == 2.0
+  let p3 = 2.5 ** 2 == 6.25
+  let p4 = 9.0 ** 0.5 == 3.0
+  says 'pow_ok=' + (p1 and p2 and p3 and p4)
+
+  let root = Env.default('JYT_ROOT', Env.cwd())
+  let dir = Files.join(Env.default('TMPDIR', '/tmp'), 'hey-spec-1499-' + Env.default('USER', 'user'))
+  let ensured = Files.ensure_dir(dir)
+  says 'lanes_ok=' + verify_compiled_lanes(root, dir)
+  says 'pow_refused=' + verify_pow_refusal(root, dir)
+
+  let nums = [10, 20, 190]
+  let meta = {bias: 18}
+  let b1 = bind(combine4, nums)
+  let b2 = bind(b1, meta)
+  let b3 = bind(b2, 10)
+  set nums = push(nums, 999)
+  set meta = put(meta, 'bias', -500)
+  says 'bind_multi_ok=' + (b3(5) == 2023 and len(nums) == 4 and meta.bias == -500)
+
+  let large = build_large_list(512)
+  let ignored = reset_allocations()
+  let c1 = bind(inspect_head_tail, large)
+  let c2 = bind(c1, 10)
+  let c3 = bind(c2, 20)
+  let stats = allocations()
+  let xmallocs = get(stats, 'xmalloc_calls')
+  says 'bind_no_deep_copy=' + (c3(12) == 'item-1:item-512:42' and xmallocs < 40)
+
+  let collector = spawn BindCollector
+  let worker_actor = spawn BindEvaluator
+  send worker_actor, {fn_val: b3, arg: 5, reply: collector}
+  join collector
+  stop worker_actor
+end

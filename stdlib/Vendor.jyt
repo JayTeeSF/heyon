@@ -426,11 +426,11 @@ fn vendor_container_command_text_value(plan)
     'for name in libssl.so libssl.so.3 libcrypto.so libcrypto.so.3 libz.so.1 libzstd.so.1; do copy_native_file "$name"; done',
     'mkdir -p "' + 'build/vendor-' + plan.target + '" "$release_dir"',
     'make --no-print-directory -j"$jobs" --output-sync=target BUILD_DIR=build/vendor-' + plan.target + ' RELEASE_BUILD_DIR="$release_dir" JYT_COMPILER_BUILD_DIR="$release_dir/compiler-cache" JYT_SDK_TOOLCHAIN_ROOT="$toolchain_root" JYT_SDK_SYSROOT_ROOT="$sysroot_root" JYT_SDK_NATIVE_ROOT="$native_root" dist-host',
-    'PATH=/nonexistent ' + dist + '/libexec/jyt/hey-toolchain toolchain | grep "self_contained_sdk=ready"',
+    'PATH=/nonexistent ' + dist + '/libexec/jyt/jyt-toolchain toolchain | grep "self_contained_sdk=ready"',
     'cd /tmp',
-    'PATH=/nonexistent JYT_ROOT=' + dist + ' JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey-selfc /src/examples/hello.hey -o /tmp/hey-vendor-hello',
+    'PATH=/nonexistent JYT_ROOT=' + dist + ' JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/jayotee-selfc /src/examples/hello.jyt -o /tmp/hey-vendor-hello',
     '/tmp/hey-vendor-hello',
-    'JYT_ROOT=' + dist + ' JYT_RUN_CACHE_DIR=/tmp/hey-vendor-run-cache JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/hey /src/tools/jyt_vendor_verify.jyt'
+    'JYT_ROOT=' + dist + ' JYT_RUN_CACHE_DIR=/tmp/hey-vendor-run-cache JYT_COMPILER_BUILD_DIR=/tmp/hey-vendor-compiler-cache ' + dist + '/bin/jayotee /src/tools/jyt_vendor_verify.jyt'
   ], "\n")
 end
 
@@ -500,7 +500,7 @@ fn vendor_validate_dist_value(plan)
   if !Files.directory?(plan.dist_dir)
     return vendor_result_error_value('missing_dist', 'missing dist directory: ' + plan.dist_dir)
   end
-  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/jyt/hey-toolchain']
+  for relative in ['bin/jayotee', 'bin/jayotee-selfc', 'bin/jayotee-package', 'libexec/jyt/jyt-toolchain']
     let path = Files.join(plan.dist_dir, relative)
     if !Files.file?(path)
       return vendor_result_error_value('missing_distribution_executable', 'missing executable: ' + path)
@@ -538,10 +538,10 @@ end
 
 fn vendor_macos_binary_paths_value(plan)
   return [
-    Files.join(plan.dest, 'bin/hey'),
-    Files.join(plan.dest, 'bin/hey-selfc'),
-    Files.join(plan.dest, 'bin/hey-package'),
-    Files.join(plan.dest, 'libexec/jyt/hey-toolchain')
+    Files.join(plan.dest, 'bin/jayotee'),
+    Files.join(plan.dest, 'bin/jayotee-selfc'),
+    Files.join(plan.dest, 'bin/jayotee-package'),
+    Files.join(plan.dest, 'libexec/jyt/jyt-toolchain')
   ]
 end
 
@@ -601,7 +601,7 @@ fn vendor_verify_import_value(plan)
     return vendor_result_error_value('mktemp_failed', mktemp.error)
   end
   let tmp_dir = mktemp.value
-  let check_path = Files.join(tmp_dir, 'import_check.hey')
+  let check_path = Files.join(tmp_dir, 'import_check.jyt')
   let cache_path = Files.join(tmp_dir, 'run-cache')
   write check_path, """#!/usr/bin/env hey
 
@@ -612,7 +612,7 @@ program
 end
 """
   # Verify the staged product entrypoint: the launcher must find its compiler, private seed, stdlib, runtime, and tools entirely inside the staged distribution.
-  let verify_hey = Files.join(plan.dest, 'bin/hey')
+  let verify_hey = Files.join(plan.dest, 'bin/jayotee')
   let outcome = Process.run_env_argv({'JYT_ROOT': plan.dest, 'JYT_RUN_CACHE_DIR': cache_path, 'JYT_COMPILER_BUILD_DIR': Files.join(tmp_dir, 'compiler-cache')}, [verify_hey, check_path])
   let clean = Files.remove_tree(tmp_dir)
   if !outcome.ok
@@ -639,7 +639,7 @@ fn vendor_stage_and_verify_dist(plan, stage)
     return copied
   end
   let chmodded = Result.ok(stage)
-  for relative in ['bin/hey', 'bin/hey-selfc', 'bin/hey-package', 'libexec/jyt/hey-toolchain']
+  for relative in ['bin/jayotee', 'bin/jayotee-selfc', 'bin/jayotee-package', 'libexec/jyt/jyt-toolchain']
     if chmodded.ok
       set chmodded = Files.make_executable(Files.join(stage, relative))
     end
@@ -715,7 +715,7 @@ fn vendor_copy_dist_value(plan)
     return published
   end
   let web_status = 'stdlib:Web not present yet'
-  if Files.file?(Files.join(Files.join(plan.dest, 'stdlib'), 'Web.hey'))
+  if Files.file?(Files.join(Files.join(plan.dest, 'stdlib'), 'Web.jyt'))
     set web_status = 'stdlib:Web present'
   end
   let messages = [

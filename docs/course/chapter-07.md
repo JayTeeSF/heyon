@@ -31,7 +31,7 @@ the golden file `specs/hir/001_hello.hir`:
 hey-hir 0.1
 language 0.99.382a
 unit application
-source specs/conformance/core/001_hello.hey
+source specs/conformance/core/001_hello.jyt
 source-sha256 925644ace5d10a9c040b72db5a5f89f251b724eafdff3d094887f27aabd64231
 producer hey
 schema hey-hir-core-v1
@@ -64,7 +64,7 @@ and pinned by exact-output specs (this very file is one).
 
 Three cooperating modules:
 
-**`stdlib/HeySemantics.hey`** (~240 lines) — program-level scanning
+**`stdlib/HeySemantics.jyt`** (~240 lines) — program-level scanning
 and import/symbol checks:
 
 ```jayotee
@@ -78,7 +78,7 @@ module HeySemantics
 end
 ```
 
-**`stdlib/HeySemanticBuiltins.hey`** (~340 lines) — the builtin
+**`stdlib/HeySemanticBuiltins.jyt`** (~340 lines) — the builtin
 contract checker (string- and comment-aware, multi-line-call-aware):
 
 ```jayotee
@@ -91,7 +91,7 @@ module HeySemanticBuiltins
 end
 ```
 
-**`stdlib/HeyHir.hey`** (~2,000 lines) — typing and HIR emission. The
+**`stdlib/JytHir.jyt`** (~2,000 lines) — typing and HIR emission. The
 public API:
 
 ```jayotee

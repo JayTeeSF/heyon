@@ -1,0 +1,26 @@
+spec 'Windows component matrix is bundled and cross-compiled structurally'
+  expect stdout "PASS: Windows component receipts have bundle, cross-object, and evidence contracts\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let regression = Files.read_text('test/regression_windows_component_receipts.sh')
+  let bundle = Files.read_text('tools/jyt_windows_test_bundle.jyt')
+  let installer = Files.read_text('tools/windows/jyt-windows-install-and-test.ps1')
+  for marker in ['components=6', 'order=least-to-most', '--target=x86_64-pc-windows-msvc', 'winhttp=dynamically-loaded']
+    if !Text.contains?(regression, marker)
+      fail 'Windows component regression marker missing: ' + marker
+    end
+  end
+  for marker in ['jyt_windows_component_receipt.c', 'windows-native-component-evidence.txt', "component_order: ['control', 'platform', 'process', 'iocp', 'http', 'managed']"]
+    if !Text.contains?(bundle, marker)
+      fail 'Windows component bundle marker missing: ' + marker
+    end
+  end
+  if !Text.contains?(installer, 'windows-native-component-evidence.txt')
+    fail 'Windows launcher does not preserve component evidence'
+  end
+  says 'PASS: Windows component receipts have bundle, cross-object, and evidence contracts'
+end

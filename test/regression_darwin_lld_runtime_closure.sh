@@ -24,7 +24,7 @@ printf 'llvm-runtime\n' > "$llvm/lib/libLLVM-fixture.dylib"
 printf 'lld-runtime\n' > "$lld/lib/liblldELF.dylib"
 printf 'resource\n' > "$resource/stddef.h"
 
-output=$(./bin/subcmds/hey-stage-darwin-toolchain \
+output=$(./bin/subcmds/jayotee-stage-darwin-toolchain \
   --clang "$llvm/bin/clang" \
   --lld "$lld/bin/ld64.lld" \
   --resource-dir "$resource" \

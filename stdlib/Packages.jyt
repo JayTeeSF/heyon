@@ -334,7 +334,7 @@ private fn packages_compute_source_digest(source, manifest)
       if !packages_module_name_safe?(mod_elem)
         return {ok: false, error: 'unsafe module name: ' + mod_elem, value: ''}
       end
-      let src_file = packages_join2(source_path, mod_elem + '.hey')
+      let src_file = packages_join2(source_path, mod_elem + '.jyt')
       let raw_res = packages_read_raw_file(src_file)
       if !raw_res.ok
         return {ok: false, error: 'could not read module: ' + mod_elem, value: ''}
@@ -475,9 +475,9 @@ module Packages
 
   fn import_path(manifest, module_name)
     if has?(manifest, 'source')
-      return manifest.source.path + '/' + module_name + '.hey'
+      return manifest.source.path + '/' + module_name + '.jyt'
     end
-    return manifest.name + '/' + module_name + '.hey'
+    return manifest.name + '/' + module_name + '.jyt'
   end
 
   fn manifest_json(manifest)
@@ -599,7 +599,7 @@ private fn packages_copy_local_modules(source_path, cache_dir, modules)
   for mod_elem in modules
     if type(mod_elem) == 'string'
       let _cm = packages_require_cstr(mod_elem, 'package module')
-      let file_name = mod_elem + '.hey'
+      let file_name = mod_elem + '.jyt'
       let raw_res = packages_read_raw_file(packages_join2(source_path, file_name))
       if !raw_res.ok
         return {ok: false, count: 0, error: 'could not install module: ' + mod_elem}
@@ -1021,7 +1021,7 @@ module Packages
   end
 
   fn scoped_import_path(cache_root, manifest, module_name)
-    return Packages.cache_path(cache_root, manifest) + '/' + module_name + '.hey'
+    return Packages.cache_path(cache_root, manifest) + '/' + module_name + '.jyt'
   end
 
   fn dependency_scope(owner, locked_dependency)
@@ -1057,7 +1057,7 @@ module Packages
   fn checksum_roles()
     return {
       archive_sha256: 'downloaded archive bytes',
-      manifest_sha256: 'exact hey-package.json bytes',
+      manifest_sha256: 'exact jyt-package.json bytes',
       content_sha256: 'canonical declared file paths, sizes, and hashes'
     }
   end
@@ -1212,7 +1212,7 @@ module Packages
       'docs/GETTING_STARTED.md',
       'docs/ROADMAP.md',
       'docs/TESTING.md',
-      'docs/examples/basic.hey'
+      'docs/examples/basic.jyt'
     ]
   end
 
@@ -1443,9 +1443,6 @@ private fn packages_load_info(root)
     set actual_root = root
   end
   let manifest_path = packages_join2(actual_root, 'jyt-package.json')
-  if !Files.file?(manifest_path)
-    set manifest_path = packages_join2(actual_root, 'hey-package.json')
-  end
   let loaded = packages_parse_manifest_raw(manifest_path)
   if !loaded.ok
     return {ok: false, error: loaded.error}
@@ -1607,7 +1604,7 @@ private fn packages_download_remote_source(project, source, expected_sha256, max
   if type(project) == 'string' and project != ''
     set proj_dir = project
   end
-  let downloads = packages_join2(proj_dir, '.hey/downloads')
+  let downloads = packages_join2(proj_dir, '.jyt/downloads')
   if !Files.ensure_dir(downloads).ok
     return {ok: false, error: 'could not create package download cache: ' + downloads, path: ''}
   end
@@ -1788,7 +1785,7 @@ private fn packages_install_verified_archive(package_root, archive_path, release
     manifest_sha256: info.manifest_sha, content_sha256: info.content_sha,
     modules: info.modules, commands: info.commands, file_sha256: info.file_hashes
   }
-  let wrote_meta = Files.write_atomic(packages_join2(stage, '.hey-package-install.json'), Json.encode_canonical_line(metadata))
+  let wrote_meta = Files.write_atomic(packages_join2(stage, '.jyt-package-install.json'), Json.encode_canonical_line(metadata))
   if !wrote_meta.ok
     let _cl = Files.remove_tree(stage)
     return {ok: false, error: wrote_meta.error, entry: nil, final_path: '', info: nil}
@@ -1801,7 +1798,7 @@ private fn packages_install_verified_archive(package_root, archive_path, release
 end
 
 private fn packages_installed_path_allowed?(info, relative)
-  if relative == 'jyt-package.json' or relative == 'hey-package.json' or relative == '.hey-package-install.json'
+  if relative == 'jyt-package.json' or relative == '.jyt-package-install.json'
     return true
   end
   return packages_declared?(info.files, relative)
@@ -1853,7 +1850,7 @@ private fn packages_verify_installed_entry(package_root, name, entry)
     return {ok: false, error: 'package_lock_invalid: ' + name}
   end
   let installed = packages_join2(packages_join2(package_root, name), version)
-  let meta_res = packages_json_read(packages_join2(installed, '.hey-package-install.json'))
+  let meta_res = packages_json_read(packages_join2(installed, '.jyt-package-install.json'))
   if !meta_res.ok
     return {ok: false, error: 'install_metadata_missing: ' + installed}
   end
@@ -2829,7 +2826,7 @@ private fn packages_registry_config(args, manifest)
 end
 
 private fn packages_transaction_root(project, label)
-  let hey_dir = packages_join2(project, '.hey')
+  let hey_dir = packages_join2(project, '.jyt')
   let ensured = Files.ensure_dir(hey_dir)
   if !ensured.ok
     return {ok: false, error: 'package_transaction_parent_failed: ' + hey_dir, path: ''}
@@ -2965,7 +2962,7 @@ private fn packages_restore_locked_packages(project, staging_package_root, packa
     end
   end
   if len(legacy_names) > 0
-    return {ok: false, error: 'package_lock_mismatch: hey.lock.json contains extraneous legacy file_sha256 keys for ' + Text.join(legacy_names, ', ') + '; re-run hey package ensure --update-lock', messages: next_messages}
+    return {ok: false, error: 'package_lock_mismatch: jyt.lock.json contains extraneous legacy file_sha256 keys for ' + Text.join(legacy_names, ', ') + '; re-run jayotee package ensure --update-lock', messages: next_messages}
   end
   return {ok: true, error: '', messages: next_messages}
 end
@@ -3289,9 +3286,6 @@ private fn packages_project_command(args, command)
     return Result.error_with('package_usage', 'package verify/audit/commands do not accept --update-lock or --locked')
   end
   let proj_manifest = packages_join2(project, 'jyt-package.json')
-  if !Files.file?(proj_manifest)
-    set proj_manifest = packages_join2(project, 'hey-package.json')
-  end
   let proj_read = packages_json_read(proj_manifest)
   if !proj_read.ok
     return packages_project_error(proj_read.error, command)
@@ -3306,15 +3300,7 @@ private fn packages_project_command(args, command)
     return packages_project_error(reg_cfg.error, command)
   end
   let lock_path = packages_join2(project, 'jyt.lock.json')
-  if !Files.file?(lock_path) and Files.file?(packages_join2(project, 'hey.lock.json'))
-    set lock_path = packages_join2(project, 'hey.lock.json')
-  elsif !Files.file?(packages_join2(project, 'jyt-package.json'))
-    set lock_path = packages_join2(project, 'hey.lock.json')
-  end
   let package_root = packages_join2(project, '.jyt/packages')
-  if !Files.directory?(package_root) and !Files.file?(packages_join2(project, 'jyt-package.json'))
-    set package_root = packages_join2(project, '.hey/packages')
-  end
   if update_lock
     return packages_project_update_lock(project, manifest, dependencies, reg_cfg, package_root, lock_path, command)
   end
@@ -3386,10 +3372,7 @@ private fn packages_cmd_digest_verify_pack(args, cmd)
   end
   let archive_name = info.name + '-' + info.version + '.zip'
   let archive_path = packages_join2(out, archive_name)
-  let manifest_leaf = 'hey-package.json'
-  if Files.file?(packages_join2(root, 'jyt-package.json'))
-    set manifest_leaf = 'jyt-package.json'
-  end
+  let manifest_leaf = 'jyt-package.json'
   let packed = Archive.pack(root, packages_prepend_file(manifest_leaf, info.files), archive_path)
   if !packed.ok
     return Result.error_with('package_pack_failed', packed.error)
@@ -3412,9 +3395,9 @@ private fn packages_cmd_verify_install(args)
     return Result.error_with('package_usage', 'installed package path is required')
   end
   let root = args[1]
-  let raw_meta = packages_read_raw_file(packages_join2(root, '.hey-package-install.json'))
+  let raw_meta = packages_read_raw_file(packages_join2(root, '.jyt-package-install.json'))
   if !raw_meta.ok
-    return Result.error_with('install_metadata_missing', 'missing .hey-package-install.json')
+    return Result.error_with('install_metadata_missing', 'missing .jyt-package-install.json')
   end
   if packages_has_nul?(raw_meta.value)
     return Result.error_with('installed_content_tampered', root)
@@ -3479,7 +3462,7 @@ private fn packages_cmd_install(args)
   end
   let root = packages_arg(args, '--root')
   if root == ''
-    set root = '.hey/packages'
+    set root = '.jyt/packages'
   end
   let inst = packages_install_verified_archive(root, archive_path, release, release_path, archive_path)
   if !inst.ok
@@ -3487,11 +3470,7 @@ private fn packages_cmd_install(args)
   end
   let lock_path = packages_arg_opt(args, '--lock')
   if lock_path == nil
-    if Files.file?('jyt.lock.json')
-      set lock_path = 'jyt.lock.json'
-    else
-      set lock_path = 'hey.lock.json'
-    end
+    set lock_path = 'jyt.lock.json'
   elsif len(lock_path) == 0
     return Result.error_with('package_usage', '--lock cannot be empty')
   end
@@ -3511,15 +3490,12 @@ module Packages
       set actual_root = root
     end
     let pub_manifest = packages_join2(actual_root, 'jyt-package.json')
-    if !Files.file?(pub_manifest)
-      set pub_manifest = packages_join2(actual_root, 'hey-package.json')
-    end
     let loaded = packages_parse_manifest_raw(pub_manifest)
     if !loaded.ok
       return Result.error_with('package_manifest_invalid', loaded.error)
     end
     if !has?(loaded.manifest, 'exposes') or type(loaded.manifest.exposes) != 'array'
-      return Result.error_with('package_manifest_invalid', 'hey-package.json requires an exposes array for publish')
+      return Result.error_with('package_manifest_invalid', 'jyt-package.json requires an exposes array for publish')
     end
     let info = packages_load_info(actual_root)
     if !info.ok

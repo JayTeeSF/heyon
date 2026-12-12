@@ -1,0 +1,114 @@
+spec '[...xs, item] Perceus and COW reuse: O(N) in-place growth, snapshot safety, and non-array error parity'
+  expect stdout "PASS: spread-append reuse is O(N) in-place, snapshot-safe, leak-free, and error-identical across lanes\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn lanes_agree_closed?(source, work, tag, message)
+  let interp = Process.run_argv(['./bin/jayotee', source])
+  let bin = work + '/' + tag
+  let built = Process.run_argv(['./bin/jayotee', 'build', source, '-o', bin])
+  if !built.ok
+    return false
+  end
+  let compiled = Process.run_env_argv({HEY_RC_ASSERT: '1'}, [bin])
+  if interp.exit == 0 or interp.exit != compiled.exit
+    return false
+  end
+  if !Text.contains?(interp.stderr, message)
+    return false
+  end
+  if !Text.contains?(compiled.stderr, message)
+    return false
+  end
+  return true
+end
+
+private fn parse_alloc_stats(stderr_text)
+  for line in Text.lines(stderr_text)
+    if Text.starts_with?(line, 'HEY_ALLOC_STATS ')
+      let payload = slice(line, 16, len(line) - 16)
+      return Json.decode(payload)
+    end
+  end
+  return nil
+end
+
+program
+  let work = 'build/spread-append-reuse-spec'
+  let ready = Files.ensure_dir(work)
+  if !ready.ok
+    fail 'could not create work dir: ' + work
+  end
+
+  # (1) Value semantics, snapshot safety, parameter boundary, self-aliases, dynamic & scoped arrays
+  let sem_src = 'test/fixtures/compiler/spread_append_inplace_semantics.jyt'
+  let expected = "3:30:6:60\n12:11:64:63\n3:7:43:5:78\n100:100:3:2:4:alpha_long_heap_string:2\n32:7:29:375\n"
+
+  let interp_sem = Process.run_argv(['./bin/jayotee', sem_src])
+  if !interp_sem.ok or interp_sem.stdout != expected
+    fail 'compile-and-run lane mismatch: ' + interp_sem.stdout + interp_sem.stderr
+  end
+
+  let sem_bin = work + '/sem'
+  let built_sem = Process.run_argv(['./bin/jayotee', 'build', sem_src, '-o', sem_bin])
+  if !built_sem.ok
+    fail 'hey build failed on semantics fixture: ' + built_sem.stderr
+  end
+
+  let comp_sem = Process.run_env_argv({HEY_RC_ASSERT: '1', HEY_ALLOC_STATS: '1'}, [sem_bin])
+  if !comp_sem.ok or comp_sem.stdout != expected
+    fail 'compiled lane mismatch under HEY_RC_ASSERT=1: ' + comp_sem.stdout + comp_sem.stderr
+  end
+  let sem_stats = parse_alloc_stats(comp_sem.stderr)
+  if sem_stats != nil and sem_stats.boxes_live != 0
+    fail 'compiled semantics fixture leaked boxes: ' + to_s(sem_stats.boxes_live)
+  end
+
+  let forced_sem = Process.run_env_argv({HEY_RC_ASSERT: '1', HEY_RC_COW_FORCE_SHARED: '1', HEY_ALLOC_STATS: '1'}, [sem_bin])
+  if !forced_sem.ok or forced_sem.stdout != expected
+    fail 'force-shared lane mismatch: ' + forced_sem.stdout + forced_sem.stderr
+  end
+  let forced_stats = parse_alloc_stats(forced_sem.stderr)
+  if forced_stats != nil and forced_stats.boxes_live != 0
+    fail 'force-shared semantics fixture leaked boxes: ' + to_s(forced_stats.boxes_live)
+  end
+
+  # (2) N = 50,000 `set xs = [...xs, i]` O(N) in-place proof (0 deep copies, 50,000 appends, 0 live boxes)
+  let probe_src = 'test/fixtures/compiler/spread_append_50k_probe.jyt'
+  let probe_bin = work + '/probe50k'
+  let built_probe = Process.run_argv(['./bin/jayotee', 'build', probe_src, '-o', probe_bin])
+  if !built_probe.ok
+    fail 'hey build failed on 50k probe: ' + built_probe.stderr
+  end
+  let ran_probe = Process.run_env_argv({HEY_RC_ASSERT: '1', HEY_ALLOC_STATS: '1'}, [probe_bin])
+  if !ran_probe.ok or ran_probe.stdout != "50000:0:49999\n"
+    fail '50k probe output mismatch: ' + ran_probe.stdout + ran_probe.stderr
+  end
+  let pstats = parse_alloc_stats(ran_probe.stderr)
+  if pstats != nil
+    if pstats.boxes_live != 0
+      fail '50k probe leaked boxes: ' + to_s(pstats.boxes_live)
+    end
+    if pstats.deep_copies != 0
+      fail '50k probe performed unexpected deep copies: ' + to_s(pstats.deep_copies)
+    end
+    if pstats.array_appends != 50000
+      fail '50k probe regressed from O(N) 50000 appends to ' + to_s(pstats.array_appends)
+    end
+  end
+
+  # (3) Non-array spread runtime error parity across interpreted and compiled lanes
+  let err_msg = 'merge expects two JSON objects or two JSON arrays'
+  if !lanes_agree_closed?('test/fixtures/compiler/spread_append_non_array_int.jyt', work, 'bad_int', err_msg)
+    fail 'non-array int spread error disagreed across lanes'
+  end
+  if !lanes_agree_closed?('test/fixtures/compiler/spread_append_non_array_obj.jyt', work, 'bad_obj', err_msg)
+    fail 'non-array object spread error disagreed across lanes'
+  end
+
+  says 'PASS: spread-append reuse is O(N) in-place, snapshot-safe, leak-free, and error-identical across lanes'
+end

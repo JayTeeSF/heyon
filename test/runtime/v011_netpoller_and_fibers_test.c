@@ -4,10 +4,10 @@
  *   2. Concurrent socket I/O + rapid spawn/close/cancel + timeout stress (TSan & ASan/UBSan clean).
  *   3. Demand-paged virtual stack headroom (512 KB default, clamped 256..1024 KB; >256 KB deep recursion
  *      on a fiber stack without overflow; 5,000 idle actors + 200 parked fibers keep physical RSS lean). */
-#define HEY_RT_BUNDLE_TU 1
-#include "hey_runtime_bundle.c"
+#define JYT_RT_BUNDLE_TU 1
+#include "jyt_runtime_bundle.c"
 
-#if HEY_FIBERS_SUPPORTED
+#if JYT_FIBERS_SUPPORTED
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #endif
@@ -49,31 +49,31 @@ static _Atomic int g_cpu_hogs_active = 0;
 static _Atomic int g_cpu_hogs_release = 0;
 static _Atomic int g_cpu_hogs_done = 0;
 
-static long cpu_hog_step(HeyValue *msg) {
-  hey_llvm_release_value_ptr(msg);
+static long cpu_hog_step(JytValue *msg) {
+  jyt_llvm_release_value_ptr(msg);
   atomic_fetch_add(&g_cpu_hogs_active, 1);
-  unsigned long long start = hey_fiber_clock_ns();
+  unsigned long long start = jyt_fiber_clock_ns();
   volatile uint64_t acc = 1;
   /* Peg this OS worker thread until the socket actors migrate & complete (3s safety ceiling). */
   while (atomic_load_explicit(&g_cpu_hogs_release, memory_order_acquire) == 0) {
     for (int k = 0; k < 4096; k++) acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
-    if (hey_fiber_clock_ns() - start > 3000000000ULL) break;
+    if (jyt_fiber_clock_ns() - start > 3000000000ULL) break;
   }
   (void)acc;
   atomic_fetch_add(&g_cpu_hogs_done, 1);
   return 0;
 }
 
-static long migr_io_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long migr_io_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= MIGR_ACTORS) return 0;
   g_before_tid[idx] = pthread_self();
-  g_before_worker[idx] = hey_current_worker_index_reload();
+  g_before_worker[idx] = jyt_current_worker_index_reload();
   atomic_fetch_add(&g_migr_parked, 1);
-  int ready = hey_wait_fd_readable(g_migr_fds[idx][0], 5000);
+  int ready = jyt_wait_fd_readable(g_migr_fds[idx][0], 5000);
   g_after_tid[idx] = pthread_self();
-  g_after_worker[idx] = hey_current_worker_index_reload();
+  g_after_worker[idx] = jyt_current_worker_index_reload();
   if (ready == 1) {
     unsigned char b = 0;
     if (read(g_migr_fds[idx][0], &b, 1) == 1) {
@@ -91,10 +91,10 @@ static int test_cross_thread_migration(void) {
       return 1;
     }
   }
-  HeyValue io_actors[MIGR_ACTORS];
+  JytValue io_actors[MIGR_ACTORS];
   for (int i = 0; i < MIGR_ACTORS; i++) {
-    io_actors[i] = hey_actor_spawn_record_owned("migr_io", migr_io_step, 0, 0, NULL);
-    hey_actor_enqueue_take(io_actors[i].as.actor_value, hey_int(i));
+    io_actors[i] = jyt_actor_spawn_record_owned("migr_io", migr_io_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(io_actors[i].as.actor_value, jyt_int(i));
   }
   for (int spin = 0; spin < 1000 && atomic_load(&g_migr_parked) < MIGR_ACTORS; spin++) {
     struct timespec ts = {0, 1000000L};
@@ -105,21 +105,21 @@ static int test_cross_thread_migration(void) {
     return 1;
   }
   /* Allow all 16 fibers to finish parking in the global netpoller before pegging 3 of 4 worker threads. */
-  for (int spin = 0; spin < 500 && atomic_load(&hey_netpoller.wait_count) < MIGR_ACTORS; spin++) {
+  for (int spin = 0; spin < 500 && atomic_load(&jyt_netpoller.wait_count) < MIGR_ACTORS; spin++) {
     struct timespec ts = {0, 1000000L};
     nanosleep(&ts, NULL);
   }
-  if (atomic_load(&hey_netpoller.wait_count) < MIGR_ACTORS) {
+  if (atomic_load(&jyt_netpoller.wait_count) < MIGR_ACTORS) {
     fprintf(stderr, "FAIL migration: netpoller wait_count=%zu expected %d\n",
-            atomic_load(&hey_netpoller.wait_count), MIGR_ACTORS);
+            atomic_load(&jyt_netpoller.wait_count), MIGR_ACTORS);
     return 1;
   }
 
   /* Peg 3 of the 4 OS worker threads with CPU-bound actors; only 1 worker thread remains free! */
-  HeyValue hogs[CPU_HOGS];
+  JytValue hogs[CPU_HOGS];
   for (int i = 0; i < CPU_HOGS; i++) {
-    hogs[i] = hey_actor_spawn_record_owned("cpu_hog", cpu_hog_step, 0, 0, NULL);
-    hey_actor_enqueue_take(hogs[i].as.actor_value, hey_int(i));
+    hogs[i] = jyt_actor_spawn_record_owned("cpu_hog", cpu_hog_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(hogs[i].as.actor_value, jyt_int(i));
   }
   for (int spin = 0; spin < 1000 && atomic_load(&g_cpu_hogs_active) < CPU_HOGS; spin++) {
     struct timespec ts = {0, 1000000L};
@@ -131,7 +131,7 @@ static int test_cross_thread_migration(void) {
   }
 
   /* Now deliver socket data while 3 of 4 worker threads are pegged on CPU! */
-  unsigned long long t0 = hey_fiber_clock_ns();
+  unsigned long long t0 = jyt_fiber_clock_ns();
   int expected_sum = 0;
   for (int i = 0; i < MIGR_ACTORS; i++) {
     unsigned char b = (unsigned char)(i + 10);
@@ -142,20 +142,20 @@ static int test_cross_thread_migration(void) {
     struct timespec ts = {0, 1000000L};
     nanosleep(&ts, NULL);
   }
-  unsigned long long elapsed_ms = (hey_fiber_clock_ns() - t0) / 1000000ULL;
+  unsigned long long elapsed_ms = (jyt_fiber_clock_ns() - t0) / 1000000ULL;
 
   /* Verify all 16 socket actors finished BEFORE we even release the 3 CPU hogs! */
   int done_before_release = atomic_load(&g_migr_done);
   int hogs_still_pegged = (atomic_load(&g_cpu_hogs_done) == 0);
   atomic_store_explicit(&g_cpu_hogs_release, 1, memory_order_release);
-  hey_runtime_drain_actors();
+  jyt_runtime_drain_actors();
 
   for (int i = 0; i < MIGR_ACTORS; i++) {
-    hey_value_release(io_actors[i]);
+    jyt_value_release(io_actors[i]);
     close(g_migr_fds[i][0]);
     close(g_migr_fds[i][1]);
   }
-  for (int i = 0; i < CPU_HOGS; i++) hey_value_release(hogs[i]);
+  for (int i = 0; i < CPU_HOGS; i++) jyt_value_release(hogs[i]);
 
   int tid_migrated = 0;
   int worker_migrated = 0;
@@ -177,14 +177,14 @@ static int test_cross_thread_migration(void) {
             tid_migrated, worker_migrated);
     return 1;
   }
-  if (atomic_load(&hey_worker_pool.handoffs) != 0) {
+  if (atomic_load(&jyt_worker_pool.handoffs) != 0) {
     fprintf(stderr, "FAIL migration: expected 0 OS thread handoffs, got %llu\n",
-            (unsigned long long)atomic_load(&hey_worker_pool.handoffs));
+            (unsigned long long)atomic_load(&jyt_worker_pool.handoffs));
     return 1;
   }
   printf("cross_thread_migration: PASS (actors=%d/%d tid_migrated=%d worker_migrated=%d netpoller_cross_resumes=%llu latency_ms=%llu handoffs=0)\n",
          done_before_release, MIGR_ACTORS, tid_migrated, worker_migrated,
-         (unsigned long long)atomic_load(&hey_netpoller.cross_thread_resumes), elapsed_ms);
+         (unsigned long long)atomic_load(&jyt_netpoller.cross_thread_resumes), elapsed_ms);
   return 0;
 }
 
@@ -203,19 +203,19 @@ static _Atomic int g_close_ebadf = 0;
 static int g_tmo_fds[STRESS_TIMEOUT_ACTORS][2];
 static _Atomic int g_tmo_done = 0;
 
-static long stress_io_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long stress_io_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= STRESS_IO_ACTORS) return 0;
   int fd = g_stress_fds[idx][0];
   int sum = 0;
   for (int r = 0; r < STRESS_ROUNDS; r++) {
-    int rd = hey_wait_fd_readable(fd, 5000);
+    int rd = jyt_wait_fd_readable(fd, 5000);
     if (rd != 1) return 0;
     unsigned char b = 0;
     if (read(fd, &b, 1) != 1) return 0;
     sum += (int)b;
-    int wr = hey_wait_fd_writable(fd, 5000);
+    int wr = jyt_wait_fd_writable(fd, 5000);
     if (wr != 1) return 0;
     unsigned char ack = (unsigned char)(b + 1);
     if (write(fd, &ack, 1) != 1) return 0;
@@ -225,44 +225,44 @@ static long stress_io_step(HeyValue *msg) {
   return 0;
 }
 
-static long stress_close_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long stress_close_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= STRESS_CLOSE_ACTORS) return 0;
   atomic_fetch_add(&g_close_parked, 1);
   errno = 0;
-  int rc = hey_wait_fd_readable(g_close_fds[idx][0], 5000);
+  int rc = jyt_wait_fd_readable(g_close_fds[idx][0], 5000);
   if (rc == -1 && errno == EBADF) atomic_fetch_add(&g_close_ebadf, 1);
   return 0;
 }
 
-static long stress_timeout_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long stress_timeout_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= STRESS_TIMEOUT_ACTORS) return 0;
-  int rc = hey_wait_fd_readable(g_tmo_fds[idx][0], 10 + (idx % 4) * 5);
+  int rc = jyt_wait_fd_readable(g_tmo_fds[idx][0], 10 + (idx % 4) * 5);
   if (rc == 0) atomic_fetch_add(&g_tmo_done, 1);
   return 0;
 }
 
 static int test_concurrent_io_and_close_stress(void) {
-  HeyValue io_actors[STRESS_IO_ACTORS];
+  JytValue io_actors[STRESS_IO_ACTORS];
   for (int i = 0; i < STRESS_IO_ACTORS; i++) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_stress_fds[i]) != 0) return 1;
-    io_actors[i] = hey_actor_spawn_record_owned("stress_io", stress_io_step, 0, 0, NULL);
-    hey_actor_enqueue_take(io_actors[i].as.actor_value, hey_int(i));
+    io_actors[i] = jyt_actor_spawn_record_owned("stress_io", stress_io_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(io_actors[i].as.actor_value, jyt_int(i));
   }
-  HeyValue close_actors[STRESS_CLOSE_ACTORS];
+  JytValue close_actors[STRESS_CLOSE_ACTORS];
   for (int i = 0; i < STRESS_CLOSE_ACTORS; i++) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_close_fds[i]) != 0) return 1;
-    close_actors[i] = hey_actor_spawn_record_owned("stress_close", stress_close_step, 0, 0, NULL);
-    hey_actor_enqueue_take(close_actors[i].as.actor_value, hey_int(i));
+    close_actors[i] = jyt_actor_spawn_record_owned("stress_close", stress_close_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(close_actors[i].as.actor_value, jyt_int(i));
   }
-  HeyValue tmo_actors[STRESS_TIMEOUT_ACTORS];
+  JytValue tmo_actors[STRESS_TIMEOUT_ACTORS];
   for (int i = 0; i < STRESS_TIMEOUT_ACTORS; i++) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_tmo_fds[i]) != 0) return 1;
-    tmo_actors[i] = hey_actor_spawn_record_owned("stress_tmo", stress_timeout_step, 0, 0, NULL);
-    hey_actor_enqueue_take(tmo_actors[i].as.actor_value, hey_int(i));
+    tmo_actors[i] = jyt_actor_spawn_record_owned("stress_tmo", stress_timeout_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(tmo_actors[i].as.actor_value, jyt_int(i));
   }
 
   /* Wait for close actors to park, then cancel+close concurrently while ping-ponging stress_io actors. */
@@ -282,7 +282,7 @@ static int test_concurrent_io_and_close_stress(void) {
     }
     if (r == 1) {
       for (int i = 0; i < STRESS_CLOSE_ACTORS; i++) {
-        hey_netpoller_cancel_fd(g_close_fds[i][0]);
+        jyt_netpoller_cancel_fd(g_close_fds[i][0]);
         close(g_close_fds[i][0]);
         close(g_close_fds[i][1]);
       }
@@ -293,15 +293,15 @@ static int test_concurrent_io_and_close_stress(void) {
     }
   }
 
-  hey_runtime_drain_actors();
+  jyt_runtime_drain_actors();
   for (int i = 0; i < STRESS_IO_ACTORS; i++) {
-    hey_value_release(io_actors[i]);
+    jyt_value_release(io_actors[i]);
     close(g_stress_fds[i][0]);
     close(g_stress_fds[i][1]);
   }
-  for (int i = 0; i < STRESS_CLOSE_ACTORS; i++) hey_value_release(close_actors[i]);
+  for (int i = 0; i < STRESS_CLOSE_ACTORS; i++) jyt_value_release(close_actors[i]);
   for (int i = 0; i < STRESS_TIMEOUT_ACTORS; i++) {
-    hey_value_release(tmo_actors[i]);
+    jyt_value_release(tmo_actors[i]);
     close(g_tmo_fds[i][0]);
     close(g_tmo_fds[i][1]);
   }
@@ -346,10 +346,10 @@ __attribute__((noinline)) static uint64_t deep_recurse_1kb(int depth, uint64_t s
   return deep_recurse_1kb(depth - 1, seed + local);
 }
 
-static long deep_recursion_actor_step(HeyValue *msg) {
-  hey_llvm_release_value_ptr(msg);
-  /* Park on netpoller first to guarantee we are executing on a real HeyFiber virtual stack, then recurse >256 KB! */
-  if (hey_wait_fd_readable(g_deep_fds[0], 5000) == 1) {
+static long deep_recursion_actor_step(JytValue *msg) {
+  jyt_llvm_release_value_ptr(msg);
+  /* Park on netpoller first to guarantee we are executing on a real JytFiber virtual stack, then recurse >256 KB! */
+  if (jyt_wait_fd_readable(g_deep_fds[0], 5000) == 1) {
     unsigned char ch = 0;
     if (read(g_deep_fds[0], &ch, 1) == 1) {
       uint64_t got = deep_recurse_1kb(DEEP_REC_FRAMES, (uint64_t)ch);
@@ -359,17 +359,17 @@ static long deep_recursion_actor_step(HeyValue *msg) {
   return 0;
 }
 
-static long idle_noop_step(HeyValue *msg) {
-  hey_llvm_release_value_ptr(msg);
+static long idle_noop_step(JytValue *msg) {
+  jyt_llvm_release_value_ptr(msg);
   return 1; /* stay alive */
 }
 
-static long rss_parked_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long rss_parked_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= PARKED_FIBER_COUNT) return 0;
   atomic_fetch_add(&g_rss_parked, 1);
-  if (hey_wait_fd_readable(g_rss_fds[idx][0], 5000) == 1) {
+  if (jyt_wait_fd_readable(g_rss_fds[idx][0], 5000) == 1) {
     unsigned char b = 0;
     if (read(g_rss_fds[idx][0], &b, 1) == 1) atomic_fetch_add(&g_rss_done, 1);
   }
@@ -379,14 +379,14 @@ static long rss_parked_step(HeyValue *msg) {
 static int test_virtual_stack_headroom_and_rss(void) {
   /* Verify >256 KB deep recursion on a demand-paged 512 KB fiber stack succeeds cleanly. */
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_deep_fds) != 0) return 1;
-  HeyValue deep_actor = hey_actor_spawn_record_owned("deep_rec", deep_recursion_actor_step, 0, 0, NULL);
-  hey_actor_enqueue_take(deep_actor.as.actor_value, hey_int(1));
+  JytValue deep_actor = jyt_actor_spawn_record_owned("deep_rec", deep_recursion_actor_step, 0, 0, NULL);
+  jyt_actor_enqueue_take(deep_actor.as.actor_value, jyt_int(1));
   struct timespec settle = {0, 10000000L};
   nanosleep(&settle, NULL);
   unsigned char seed = 42;
   if (write(g_deep_fds[1], &seed, 1) != 1) return 1;
-  hey_runtime_drain_actors();
-  hey_value_release(deep_actor);
+  jyt_runtime_drain_actors();
+  jyt_value_release(deep_actor);
   close(g_deep_fds[0]);
   close(g_deep_fds[1]);
 
@@ -400,26 +400,26 @@ static int test_virtual_stack_headroom_and_rss(void) {
 
   /* Spawn 5,000 idle actors and verify physical RSS stays lean. */
   size_t rss_before_idle = current_rss_bytes();
-  HeyValue *idle_actors = (HeyValue *)calloc(IDLE_ACTOR_COUNT, sizeof(HeyValue));
+  JytValue *idle_actors = (JytValue *)calloc(IDLE_ACTOR_COUNT, sizeof(JytValue));
   if (!idle_actors) return 1;
   for (int i = 0; i < IDLE_ACTOR_COUNT; i++) {
-    idle_actors[i] = hey_actor_spawn_record_owned("idle_actor", idle_noop_step, 0, 0, NULL);
+    idle_actors[i] = jyt_actor_spawn_record_owned("idle_actor", idle_noop_step, 0, 0, NULL);
   }
   size_t rss_after_idle = current_rss_bytes();
   size_t idle_delta_kb = rss_after_idle > rss_before_idle ? (rss_after_idle - rss_before_idle) / 1024u : 0u;
   for (int i = 0; i < IDLE_ACTOR_COUNT; i++) {
-    hey_actor_stop_value(idle_actors[i]);
-    hey_value_release(idle_actors[i]);
+    jyt_actor_stop_value(idle_actors[i]);
+    jyt_value_release(idle_actors[i]);
   }
   free(idle_actors);
 
   /* Park 200 concurrent socket fibers (= 100 MB virtual reservation!) and verify demand-paged RSS is tiny. */
   size_t rss_before_fibers = current_rss_bytes();
-  HeyValue parked_actors[PARKED_FIBER_COUNT];
+  JytValue parked_actors[PARKED_FIBER_COUNT];
   for (int i = 0; i < PARKED_FIBER_COUNT; i++) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_rss_fds[i]) != 0) return 1;
-    parked_actors[i] = hey_actor_spawn_record_owned("rss_parked", rss_parked_step, 0, 0, NULL);
-    hey_actor_enqueue_take(parked_actors[i].as.actor_value, hey_int(i));
+    parked_actors[i] = jyt_actor_spawn_record_owned("rss_parked", rss_parked_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(parked_actors[i].as.actor_value, jyt_int(i));
   }
   for (int spin = 0; spin < 1000 && atomic_load(&g_rss_parked) < PARKED_FIBER_COUNT; spin++) {
     struct timespec ts = {0, 1000000L};
@@ -431,9 +431,9 @@ static int test_virtual_stack_headroom_and_rss(void) {
     unsigned char b = 1;
     if (write(g_rss_fds[i][1], &b, 1) != 1) return 1;
   }
-  hey_runtime_drain_actors();
+  jyt_runtime_drain_actors();
   for (int i = 0; i < PARKED_FIBER_COUNT; i++) {
-    hey_value_release(parked_actors[i]);
+    jyt_value_release(parked_actors[i]);
     close(g_rss_fds[i][0]);
     close(g_rss_fds[i][1]);
   }
@@ -441,7 +441,7 @@ static int test_virtual_stack_headroom_and_rss(void) {
     fprintf(stderr, "FAIL rss_parked: done=%d/%d\n", atomic_load(&g_rss_done), PARKED_FIBER_COUNT);
     return 1;
   }
-#if !HEY_FIBER_TSAN && !defined(__SANITIZE_ADDRESS__)
+#if !JYT_FIBER_TSAN && !defined(__SANITIZE_ADDRESS__)
   /* 5,000 idle actors must stay well under 32 MB RSS; 200 parked 512 KB virtual fibers (100 MB VA) must stay well under 32 MB RSS. */
   if (idle_delta_kb > 32768u) {
     fprintf(stderr, "FAIL idle_5000_rss_kb=%zu exceeds 32768 KB\n", idle_delta_kb);
@@ -449,73 +449,73 @@ static int test_virtual_stack_headroom_and_rss(void) {
   }
   if (fibers_delta_kb > 32768u) {
     fprintf(stderr, "FAIL parked_200_fibers_rss_kb=%zu exceeds 32768 KB (virtual=%zu KB)\n",
-            fibers_delta_kb, (PARKED_FIBER_COUNT * hey_fiber_stack_bytes) / 1024u);
+            fibers_delta_kb, (PARKED_FIBER_COUNT * jyt_fiber_stack_bytes) / 1024u);
     return 1;
   }
 #endif
   printf("virtual_stack_and_rss: PASS (stack_kb=%zu deep_frames=%d (~256KB+) idle_5000_rss_delta_kb=%zu parked_200_va_kb=%zu parked_200_rss_delta_kb=%zu)\n",
-         hey_fiber_stack_bytes / 1024u, DEEP_REC_FRAMES, idle_delta_kb,
-         (PARKED_FIBER_COUNT * hey_fiber_stack_bytes) / 1024u, fibers_delta_kb);
+         jyt_fiber_stack_bytes / 1024u, DEEP_REC_FRAMES, idle_delta_kb,
+         (PARKED_FIBER_COUNT * jyt_fiber_stack_bytes) / 1024u, fibers_delta_kb);
   return 0;
 }
 #else
 static int g_asan_fds[4][2];
 static _Atomic int g_asan_done = 0;
 
-static long asan_io_step(HeyValue *msg) {
-  long idx = (msg && msg->kind == HEY_INT) ? msg->as.int_value : -1;
-  hey_llvm_release_value_ptr(msg);
+static long asan_io_step(JytValue *msg) {
+  long idx = (msg && msg->kind == JYT_INT) ? msg->as.int_value : -1;
+  jyt_llvm_release_value_ptr(msg);
   if (idx < 0 || idx >= 4) return 0;
-  if (hey_wait_fd_readable(g_asan_fds[idx][0], 2000) == 1) {
+  if (jyt_wait_fd_readable(g_asan_fds[idx][0], 2000) == 1) {
     unsigned char ch = 0;
     if (read(g_asan_fds[idx][0], &ch, 1) == 1) atomic_fetch_add(&g_asan_done, 1);
   }
   return 0;
 }
-#endif /* HEY_FIBERS_SUPPORTED */
+#endif /* JYT_FIBERS_SUPPORTED */
 
 int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "--check-stack-kb") == 0) {
-    (void)hey_fibers_enabled();
-    printf("stack_kb=%zu\n", hey_fiber_stack_bytes / 1024u);
+    (void)jyt_fibers_enabled();
+    printf("stack_kb=%zu\n", jyt_fiber_stack_bytes / 1024u);
     return 0;
   }
-  setenv("HEY_WORKERS", "4", 1);
-#if HEY_FIBERS_SUPPORTED
-  setenv("HEY_MAX_BLOCKING_THREADS", "0", 1);
+  setenv("JYT_WORKERS", "4", 1);
+#if JYT_FIBERS_SUPPORTED
+  setenv("JYT_MAX_BLOCKING_THREADS", "0", 1);
 #endif
-  hey_runtime_init();
+  jyt_runtime_init();
 
-#if HEY_FIBERS_SUPPORTED
-  (void)hey_fibers_enabled();
-#if HEY_FIBER_TSAN
+#if JYT_FIBERS_SUPPORTED
+  (void)jyt_fibers_enabled();
+#if JYT_FIBER_TSAN
   size_t expected_stack = (size_t)1024 << 10;
 #else
   size_t expected_stack = (size_t)512 << 10;
 #endif
-  if (hey_fiber_stack_bytes != expected_stack) {
-    fprintf(stderr, "FAIL default hey_fiber_stack_bytes=%zu expected=%zu\n",
-            hey_fiber_stack_bytes, expected_stack);
+  if (jyt_fiber_stack_bytes != expected_stack) {
+    fprintf(stderr, "FAIL default jyt_fiber_stack_bytes=%zu expected=%zu\n",
+            jyt_fiber_stack_bytes, expected_stack);
     return 1;
   }
   if (test_cross_thread_migration() != 0) return 1;
   if (test_concurrent_io_and_close_stress() != 0) return 1;
   if (test_virtual_stack_headroom_and_rss() != 0) return 1;
 #else
-  HeyValue asan_actors[4];
+  JytValue asan_actors[4];
   for (int i = 0; i < 4; i++) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, g_asan_fds[i]) != 0) return 1;
-    asan_actors[i] = hey_actor_spawn_record_owned("asan_io", asan_io_step, 0, 0, NULL);
-    hey_actor_enqueue_take(asan_actors[i].as.actor_value, hey_int(i));
+    asan_actors[i] = jyt_actor_spawn_record_owned("asan_io", asan_io_step, 0, 0, NULL);
+    jyt_actor_enqueue_take(asan_actors[i].as.actor_value, jyt_int(i));
   }
   for (int i = 0; i < 4; i++) {
     unsigned char b = (unsigned char)(i + 1);
     if (write(g_asan_fds[i][1], &b, 1) != 1) return 1;
   }
-  hey_runtime_drain_actors();
+  jyt_runtime_drain_actors();
   for (int i = 0; i < 4; i++) {
-    hey_netpoller_cancel_fd(g_asan_fds[i][0]);
-    hey_value_release(asan_actors[i]);
+    jyt_netpoller_cancel_fd(g_asan_fds[i][0]);
+    jyt_value_release(asan_actors[i]);
     close(g_asan_fds[i][0]);
     close(g_asan_fds[i][1]);
   }
@@ -525,7 +525,7 @@ int main(int argc, char **argv) {
   }
   printf("asan_actor_io_fallback: PASS (4/4 socket actors, 0 ASan/UBSan errors)\n");
 #endif
-  hey_worker_pool_shutdown();
+  jyt_worker_pool_shutdown();
   printf("v011_netpoller_and_fibers_test: ALL PASS\n");
   return 0;
 }

@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const root = path.resolve(process.argv[2] || process.cwd());
-const browser = require(path.join(root, 'learning/portal/assets/hey-browser.js'));
+const browser = require(path.join(root, 'learning/portal/assets/jyt-browser.js'));
 const expected = [
   "Ada has 2 visits\n[\"Ada\",\"Grace\",\"Katherine\"]\nAda still has 1 visit\n",
   "Hello, Ada!\n42\n",
@@ -17,7 +17,7 @@ const expected = [
 (async () => {
   for (let i = 1; i <= 8; i += 1) {
     const prefix = `tour_${String(i).padStart(2, '0')}_`;
-    const name = fs.readdirSync(path.join(root, 'examples')).find((entry) => entry.startsWith(prefix) && entry.endsWith('.hey'));
+    const name = fs.readdirSync(path.join(root, 'examples')).find((entry) => entry.startsWith(prefix) && entry.endsWith('.jyt'));
     if (!name) throw new Error(`missing Tour source ${prefix}`);
     const source = fs.readFileSync(path.join(root, 'examples', name), 'utf8');
     const result = await browser.executeLocal(source);

@@ -378,13 +378,13 @@ engines.
 
 ## Complete examples
 
-- `examples/sorting_searching_and_divide_conquer.hey`
-- `examples/string_and_greedy_algorithms.hey`
-- `examples/dynamic_programming_algorithms.hey`
-- `examples/geometry_and_backtracking.hey`
-- `examples/graph_representations_and_traversals.hey`
-- `examples/shortest_path_algorithms.hey`
-- `examples/minimum_spanning_trees.hey`
+- `examples/sorting_searching_and_divide_conquer.jyt`
+- `examples/string_and_greedy_algorithms.jyt`
+- `examples/dynamic_programming_algorithms.jyt`
+- `examples/geometry_and_backtracking.jyt`
+- `examples/graph_representations_and_traversals.jyt`
+- `examples/shortest_path_algorithms.jyt`
+- `examples/minimum_spanning_trees.jyt`
 
 Each example contains an embedded executable spec and has a matching integrated
 language spec under `specs/language/1337` through `1340`, plus the graph specs

@@ -7,24 +7,24 @@ require 'tmpdir'
 require_relative 'support/real_ir_graph_fixture'
 
 root = File.expand_path('..', __dir__)
-driver_src = File.read(HeyIrOpcodes::DRIVER)
+driver_src = File.read(JytIrOpcodes::DRIVER)
 fixture_src = File.read(File.join(root, 'test', 'support', 'real_ir_graph_fixture.rb'))
-abort 'FAIL opcode_table_driver.hey must not call JytIr.op_name' if driver_src.include?('op_name')
-abort 'FAIL opcode_table_driver.hey must not branch on unknown(' if driver_src.include?('unknown(')
+abort 'FAIL opcode_table_driver.jyt must not call JytIr.op_name' if driver_src.include?('op_name')
+abort 'FAIL opcode_table_driver.jyt must not branch on unknown(' if driver_src.include?('unknown(')
 abort 'FAIL real_ir_graph_fixture.rb must not branch on unknown(' if fixture_src.include?('unknown(')
 
 Dir.mktmpdir('heyir-opcodes') do |work|
-  descriptors = HeyIrOpcodes.read_descriptors_from_heyir(work)
-  heyir = HeyIrOpcodes.descriptors_to_table(descriptors)
-  HeyIrOpcodes.check_agreement!(MIR_OP, heyir)
+  descriptors = JytIrOpcodes.read_descriptors_from_heyir(work)
+  heyir = JytIrOpcodes.descriptors_to_table(descriptors)
+  JytIrOpcodes.check_agreement!(MIR_OP, heyir)
   terms = descriptors.select { |d| d[:terminator] }.map { |d| d[:name] }
   abort "FAIL expected 4 terminators, got #{terms.inspect}" unless terms == %w[branch conditional_branch return fail]
   puts "ok MIR_OP agrees with structured JytIr.all_ops() (#{heyir.size} opcodes, #{terms.size} terminators)"
 
   # Verify JytIr.max_op() and cold JytIr.op_name(id) stay consistent with JytIr.all_ops().
-  probe_src = File.join(work, 'heyir_consistency_probe.hey')
+  probe_src = File.join(work, 'heyir_consistency_probe.jyt')
   File.write(probe_src, <<~HEY)
-    import '#{File.join(root, 'stdlib', 'JytIr.hey')}'
+    import '#{File.join(root, 'stdlib', 'JytIr.jyt')}'
 
     program
       let ops = JytIr.all_ops()
@@ -46,7 +46,7 @@ Dir.mktmpdir('heyir-opcodes') do |work|
 
   tampered = MIR_OP.merge('return' => MIR_OP.fetch('fail'), 'fail' => MIR_OP.fetch('return'))
   begin
-    HeyIrOpcodes.check_agreement!(tampered, heyir)
+    JytIrOpcodes.check_agreement!(tampered, heyir)
     abort 'FAIL negative control: a table with return and fail swapped was accepted'
   rescue RuntimeError => e
     want = "return: test table #{heyir.fetch('fail')}, JytIr #{heyir.fetch('return')}"
@@ -55,7 +55,7 @@ Dir.mktmpdir('heyir-opcodes') do |work|
   end
 
   begin
-    HeyIrOpcodes.parse("1 constant operation\n3 binary operation\n")
+    JytIrOpcodes.parse("1 constant operation\n3 binary operation\n")
     abort 'FAIL negative control: non-dense opcode ids were accepted'
   rescue RuntimeError => e
     abort "FAIL negative control: expected dense-id refusal, got #{e.message}" unless e.message.include?('dense')

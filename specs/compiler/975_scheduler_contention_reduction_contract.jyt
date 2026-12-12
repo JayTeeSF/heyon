@@ -1,0 +1,28 @@
+spec 'measured scheduler contention reduction preserves one runtime and bounded stealing'
+  expect stdout "PASS: scheduler contention reduction contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  for marker in [
+    'bounded-random-half-stealing-by-spinning-workers',
+    'JYT_SCHEDULER_STEAL_PROBES',
+    'steal_lock_attempts',
+    'steal_empty_skips',
+    'steal_probe_rounds',
+    'yield_events'
+  ]
+    if !Text.contains?(runtime, marker)
+      fail 'scheduler contention reduction omitted ' + marker
+    end
+  end
+  let result = Process.run_argv(['test/regression_scheduler_contention_reduction.sh'])
+  if !result.ok
+    fail 'scheduler contention regression failed: ' + result.stdout + result.stderr
+  end
+  says 'PASS: scheduler contention reduction contract'
+end

@@ -9,7 +9,7 @@
 #    (`MPL-2.0`, `Apache-2.0`, or `CC-BY-4.0`) via REUSE.toml and/or in-file SPDX header,
 #    with 0 unclear files and 0 conflicts between headers and REUSE.toml.
 # 3. Zero boundary leaks:
-#    - No `Apache-2.0` `.hey` file directly or transitively imports any `MPL-2.0` `.hey` file.
+#    - No `Apache-2.0` `.jyt` file directly or transitively imports any `MPL-2.0` `.jyt` file.
 #    - No `Apache-2.0` `runtime/` C/H/inc file `#include`s any `MPL-2.0` file.
 
 require 'open3'
@@ -215,10 +215,10 @@ tracked.each do |rel|
   end
 end
 
-# Boundary check 1: No Apache-2.0 .hey file may directly or transitively import any MPL-2.0 .hey file.
+# Boundary check 1: No Apache-2.0 .jyt file may directly or transitively import any MPL-2.0 .jyt file.
 hey_imports = {}
 tracked.each do |rel|
-  next unless rel.end_with?('.jyt', '.hey')
+  next unless rel.end_with?('.jyt', '.jyt')
 
   full = File.join(ROOT, rel)
   next unless File.file?(full)
@@ -245,11 +245,11 @@ tracked.each do |rel|
                  cands = [
                    "stdlib/#{mod}.jyt",
                    "stdlib/runtime_bindings/#{mod}.jyt",
-                   "stdlib/#{mod}.hey",
-                   "stdlib/runtime_bindings/#{mod}.hey"
+                   "stdlib/#{mod}.jyt",
+                   "stdlib/runtime_bindings/#{mod}.jyt"
                  ]
                  cands.find { |c| file_license.key?(c) }
-               elsif target.end_with?('.jyt', '.hey')
+               elsif target.end_with?('.jyt', '.jyt')
                  exp = File.expand_path(target, File.dirname(full))
                  exp.start_with?("#{ROOT}/") ? exp.delete_prefix("#{ROOT}/") : nil
                end

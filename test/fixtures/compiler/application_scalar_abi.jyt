@@ -1,0 +1,64 @@
+# An ORDINARY APPLICATION UNIT. Nothing here is `private`, so semantic resolution publishes a
+# cross-object export ABI row for every one of these functions -- and an application object is
+# closed, so not one of those rows can ever have a caller.
+#
+# `probe` is shaped exactly like bench/src/hey/w12_nqueens.jyt's `ok`: a boxed array plus two
+# integers in, an integer out. Its own MIR definition header projects `i64|bii`; the resolver's
+# published bridge for the same identity is `boxed|bbb`. Both rows ride in the same annotated MIR.
+# test/gate_application_scalar_abi.rb reads the export ABI and linkage records of the physical MIR.
+fn probe(col, r, c)
+  let i = 0
+  while i < r
+    let ci = col[i]
+    if ci == c or (ci - i) == (c - r) or (ci + i) == (c + r)
+      return 0
+    end
+    set i = i + 1
+  end
+  return 1
+end
+
+# A SECOND CALLER SHAPE, and the one that is not a call site the emitter can see. `twice` is reached
+# only as a CALLABLE VALUE, through the runtime trampoline, which unboxes argv into whatever ABI the
+# definition record names and re-boxes the result -- so a scalar definition is exactly as callable as
+# a boxed one. This arm fails loudly if that stops being true.
+# THE HOP THAT KEEPS `probe`'s ARRAY PARAMETER BOXED, and it is here because this gate's
+# subject is ABI PRECEDENCE, not representation. `step` is w12's `solve`: it REBINDS the
+# array it received (`set col = put(...)`), so rung C's flat-buffer analysis refuses it --
+# a rebound parameter keeps the `; takeowned` clone-then-own discipline and is not
+# read-only. Refusing `step` then poisons `probe`, because a parameter is admitted only
+# when EVERY call site hands it a proven flat buffer and this one cannot.
+#
+# Without this hop `probe` was called only from `program` with a flat local, so rung C
+# admitted it, `probe` became `i64|Aii`, and its `targetsig` row stopped being projected
+# at all -- leaving this gate with no pair of DISAGREEING rows anywhere in the fixture and
+# nothing to assert. That is a fixture whose subject moved, not a defect in either lane.
+# It also makes the file finally true to its own comment above: in real w12 `ok`'s array
+# IS boxed, for exactly this reason.
+fn step(col, r, c)
+  set col = put(col, r, c)
+  return probe(col, r, c)
+end
+
+fn twice(n)
+  return n + n
+end
+
+fn invoke(work, value)
+  return work(value)
+end
+
+program
+  let col = []
+  let i = 0
+  while i < 4
+    set col = push(col, i)
+    set i = i + 1
+  end
+  says probe(col, 3, 9)
+  says probe(col, 3, 1)
+  says invoke(twice, 21)
+  says step(col, 3, 9)
+  # 602a proves `step` hands a flat buffer too; an array typed only at run time keeps `probe`'s array boxed.
+  says probe(json('[0, 1, 2, 3]'), 3, 9)
+end

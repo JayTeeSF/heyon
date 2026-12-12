@@ -3,8 +3,8 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
-ORIGIN="${HEY_DOCS_ORIGIN:-https://hey-lang.org}"
-BASE_PATH="${HEY_DOCS_BASE_PATH:-/docs}"
+ORIGIN="${JYT_DOCS_ORIGIN:-https://hey-lang.org}"
+BASE_PATH="${JYT_DOCS_BASE_PATH:-/docs}"
 BASE="${ORIGIN%/}${BASE_PATH}"
 
 out="build/regression-doc-site-canonical"
@@ -12,7 +12,7 @@ site="$out/site"
 rm -rf "$out"
 mkdir -p "$out"
 
-./bin/hey doc-site --source . --out "$site" --kind developers --theme water --layout sidebar --jobs 2 >"$out/docs.out"
+./bin/jayotee doc-site --source . --out "$site" --kind developers --theme water --layout sidebar --jobs 2 >"$out/docs.out"
 
 pages=0
 fail=0
@@ -54,8 +54,8 @@ if ! grep -q 'https://hey-lang\.org' stdlib/Docs.jyt; then
   echo 'FAIL stdlib/Docs.jyt no longer defaults to https://hey-lang.org' >&2
   fail=1
 fi
-if ! grep -q "Env\.default('HEY_DOCS_ORIGIN'" stdlib/Docs.jyt; then
-  echo 'FAIL stdlib/Docs.jyt docs_canonical_origin() no longer reads HEY_DOCS_ORIGIN' >&2
+if ! grep -q "Env\.default('JYT_DOCS_ORIGIN'" stdlib/Docs.jyt; then
+  echo 'FAIL stdlib/Docs.jyt docs_canonical_origin() no longer reads JYT_DOCS_ORIGIN' >&2
   fail=1
 fi
 if ! grep -q 'MUST be built from' stdlib/Docs.jyt; then

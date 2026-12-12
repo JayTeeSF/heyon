@@ -49,26 +49,26 @@ end
 
 compiler = Shellwords.split(ENV.fetch('CC', 'cc'))
 abort 'CC resolved to an empty command' if compiler.empty?
-cflags = Shellwords.split(ENV.fetch('HEY_CFLAGS', ENV.fetch('HEY_DEBUG_CFLAGS', DEFAULT_CFLAGS)))
-tls_cflags = Shellwords.split(ENV.fetch('HEY_TLS_CFLAGS', ''))
+cflags = Shellwords.split(ENV.fetch('JYT_CFLAGS', ENV.fetch('JYT_DEBUG_CFLAGS', DEFAULT_CFLAGS)))
+tls_cflags = Shellwords.split(ENV.fetch('JYT_TLS_CFLAGS', ''))
 
-tls_libs = if ENV.key?('HEY_TLS_LIBS')
-  Shellwords.split(ENV.fetch('HEY_TLS_LIBS'))
+tls_libs = if ENV.key?('JYT_TLS_LIBS')
+  Shellwords.split(ENV.fetch('JYT_TLS_LIBS'))
 else
   stdout, stderr, status = Open3.capture3(
-    root.join('bin/subcmds/hey-openssl-flags').to_s,
+    root.join('bin/subcmds/jayotee-openssl-flags').to_s,
     'libs',
     chdir: root.to_s
   )
   unless status.success?
     warn stderr unless stderr.empty?
-    abort 'failed to resolve TLS linker flags through bin/subcmds/hey-openssl-flags'
+    abort 'failed to resolve TLS linker flags through bin/subcmds/jayotee-openssl-flags'
   end
   Shellwords.split(stdout)
 end
 
-native_loader_libs = if ENV.key?('HEY_NATIVE_LOADER_LIBS')
-  Shellwords.split(ENV.fetch('HEY_NATIVE_LOADER_LIBS'))
+native_loader_libs = if ENV.key?('JYT_NATIVE_LOADER_LIBS')
+  Shellwords.split(ENV.fetch('JYT_NATIVE_LOADER_LIBS'))
 elsif RUBY_PLATFORM.include?('linux')
   ['-ldl']
 else

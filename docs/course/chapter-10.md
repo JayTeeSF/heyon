@@ -19,8 +19,8 @@ instructions cannot sensibly do alone:
 - talk to the **operating system** — files, sockets, processes, time.
 
 Jayotee packages these services as a modular C11 runtime and Platform Abstraction
-Layer (`runtime/hey_runtime_bundle.c` over `runtime/hey_rt_*.c` and `runtime/pal_*.c`,
-with public header `runtime/hey_runtime.h`). The emitted code
+Layer (`runtime/jyt_runtime_bundle.c` over `runtime/hey_rt_*.c` and `runtime/pal_*.c`,
+with public header `runtime/jyt_runtime.h`). The emitted code
 from Chapter 9 calls into it through the declared helper surface you
 saw in the prelude.
 
@@ -38,7 +38,7 @@ program could forge or corrupt.
 
 ## The runtime's shape, in signatures
 
-From `runtime/hey_runtime.h` (verbatim; `HeyValue` is the C-side type
+From `runtime/jyt_runtime.h` (verbatim; `HeyValue` is the C-side type
 of every Jayotee value, scalar or boxed):
 
 ```c

@@ -1,0 +1,19 @@
+spec 'debug stack diagnostic contract'
+  expect stdout "app.jyt:12 in compile\ndiagnostic\nerror: app.jyt:12:3: bad import\nstdout\ncompile {\"file\":\"app.jyt\"}\n"
+end
+
+import '../../stdlib/Debug.jyt'
+
+program
+  let frame = Debug.frame('app.jyt', 12, 'compile')
+  let stack = Debug.stack([frame])
+  says Debug.stack_text(stack)
+  let span = Debug.source_span('app.jyt', 12, 3, 12, 9)
+  let diagnostic = Debug.diagnostic('error', 'bad import', span)
+  says diagnostic['kind']
+  says Debug.diagnostic_text(diagnostic)
+  let sink = Debug.log_sink('stdout', 'info')
+  let entry = Debug.emit_log(sink, Debug.event('compile', {file: 'app.jyt'}))
+  says entry['sink']
+  says entry['line']
+end

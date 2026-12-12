@@ -500,7 +500,7 @@ import 'stdlib:Time'
 
 module Views
   fn layout(title, body)
-    return Ehy.render_file_with('examples/templates/layout.ehy', {title: title, body: body})
+    return Ehy.render_file_with('examples/templates/layout.ejyt', {title: title, body: body})
   end
 
   fn form()
@@ -569,7 +569,7 @@ program
 end
 ```
 
-`examples/templates/layout.ehy`:
+`examples/templates/layout.ejyt`:
 
 ```html
 <!doctype html>

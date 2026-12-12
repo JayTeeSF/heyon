@@ -4,11 +4,11 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 . "$ROOT/libexec/htgz-env.sh"
-ROOT="$HEY_ROOT"
+ROOT="$JYT_ROOT"
 
-HEY_BIN="${HEY_BIN:-$ROOT/bin/hey}"
-if [ ! -x "$HEY_BIN" ]; then
-  printf '%s\n' 'FAIL: bin/hey is missing; run make first' >&2
+JYT_BIN="${JYT_BIN:-$ROOT/bin/jayotee}"
+if [ ! -x "$JYT_BIN" ]; then
+  printf '%s\n' 'FAIL: bin/jayotee is missing; run make first' >&2
   exit 2
 fi
 
@@ -21,8 +21,8 @@ build_fixture() {
   source=$1
   out=$2
   rm -f "$out" "$out.ll" "$out.log" "$out.err"
-  if ! "$HEY_BIN" build --keep-ir "$source" -o "$out" >"$out.log" 2>"$out.err"; then
-    printf '%s\n' "FAIL: $source did not build through bin/hey build" >&2
+  if ! "$JYT_BIN" build --keep-ir "$source" -o "$out" >"$out.log" 2>"$out.err"; then
+    printf '%s\n' "FAIL: $source did not build through bin/jayotee build" >&2
     cat "$out.log" "$out.err" >&2
     return 1
   fi
@@ -34,7 +34,7 @@ check_runtime() {
   expected_stderr=$3
   failed=0
   test -x "$out" || failed=1
-  HEY_RC_ASSERT=1 "$out" >"$out.stdout" 2>"$out.stderr" || failed=1
+  JYT_RC_ASSERT=1 "$out" >"$out.stdout" 2>"$out.stderr" || failed=1
   test "$(cat "$out.stdout")" = "$expected_stdout" || failed=1
   test "$(cat "$out.stderr")" = "$expected_stderr" || failed=1
   if [ "$failed" -ne 0 ]; then
@@ -48,14 +48,14 @@ check_runtime() {
 }
 
 BOXED_OUT="$WORK_DIR/selfc-actor-warn-boxed"
-build_fixture test/fixtures/compiler/llvm_actor_warn_boxed.hey "$BOXED_OUT"
+build_fixture test/fixtures/compiler/llvm_actor_warn_boxed.jyt "$BOXED_OUT"
 awk '
-  /call void @hey_llvm_warn_value\(ptr / {
+  /call void @jyt_llvm_warn_value\(ptr / {
     if (!match($0, /ptr %[A-Za-z0-9_]+/)) exit 1
     operand = substr($0, RSTART, RLENGTH)
     released = 0
     for (i = 0; i < 4 && getline > 0; i++) {
-      if ($0 == "  call void @hey_llvm_release_value_ptr(" operand ")") {
+      if ($0 == "  call void @jyt_llvm_release_value_ptr(" operand ")") {
         released = 1
         break
       }
@@ -72,14 +72,14 @@ awk '
 check_runtime "$BOXED_OUT" done 'worker failed: n=1'
 
 BORROWED_OUT="$WORK_DIR/selfc-actor-warn-borrowed"
-build_fixture test/fixtures/compiler/llvm_actor_warn_borrowed.hey "$BORROWED_OUT"
+build_fixture test/fixtures/compiler/llvm_actor_warn_borrowed.jyt "$BORROWED_OUT"
 awk '
-  /call void @hey_llvm_warn_value\(ptr / {
+  /call void @jyt_llvm_warn_value\(ptr / {
     count++
     if (!match($0, /ptr %[A-Za-z0-9_]+/)) exit 1
     operand = substr($0, RSTART, RLENGTH)
     while (getline > 0) {
-      if ($0 == "  call void @hey_llvm_release_value_ptr(" operand ")") exit 1
+      if ($0 == "  call void @jyt_llvm_release_value_ptr(" operand ")") exit 1
       if ($0 ~ /^}/) break
     }
   }

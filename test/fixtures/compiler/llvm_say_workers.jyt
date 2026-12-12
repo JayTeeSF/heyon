@@ -1,0 +1,24 @@
+# Worker records: a worker emits as an ordinary jyt_fn_ with a boxed param and a named %fallback.nil ret when the body does not terminate.
+worker Shout(message)
+  says message
+end
+
+program
+  let pool = workers(Shout, count: 1, capacity: 4)
+  pool.enqueue('hi')
+  # stop() cancels queued turns. Observe the documented completed metric first
+  # so this positive's stdout cannot depend on whether the worker won a race.
+  let completed = 0
+  let waited = 0
+  while completed != 1 and waited < 5000
+    set completed = pool.status().completed
+    if completed != 1
+      sleep 1
+      set waited = waited + 1
+    end
+  end
+  if completed != 1
+    fail 'worker completion timed out'
+  end
+  pool.stop()
+end

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Initialized-local cleanup at every function return: nested scopes, shadowed names, nested calls, for-loop
 # temporaries and ordinary fallthrough. Returned aliases must survive the release of the locals they came from, and
-# fallthrough must leave the next call's state balanced. The fixture is built by the product compiler (bin/hey build)
+# fallthrough must leave the next call's state balanced. The fixture is built by the product compiler (bin/jayotee build)
 # and decided by the program's own stdout against a pinned transcript.
 # stage0 lane retired: stage 0 deleted. Cells 0-3 read the generated C of `heyc stage0-build` (hey_s0_slots,
 # hey_s0_mark, hey_s0_release_to before every `goto hey_fn_done`, hey_s0_push after initialization); the product
@@ -12,8 +12,8 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 OUT="${BUILD_DIR:-$ROOT/build/regression-stage0-function-return-cleanup}"
-FIXTURE="$ROOT/test/fixtures/compiler/stage0_function_return_cleanup.hey"
-HEY="$ROOT/bin/hey"
+FIXTURE="$ROOT/test/fixtures/compiler/stage0_function_return_cleanup.jyt"
+HEY="$ROOT/bin/jayotee"
 
 fail() { printf 'regression_function_return_cleanup: RED: %s\n' "$*" >&2; exit 1; }
 [ -x "$HEY" ] || fail "missing product front $HEY"

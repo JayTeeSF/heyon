@@ -57,14 +57,14 @@ Dir.mktmpdir('hey-seed-single-unit-') do |tmp|
   File.write(foreign + '/xz', "#!/usr/bin/env ruby\nFile.open(ENV.fetch('SEED_COMPRESSOR_MARKER'),'a') { |f| f.puts ARGV.inspect }\nexec #{xz.dump}, *ARGV\n")
   File.chmod(0755, foreign + '/xz')
   sources=%w[first second third].map do |name|
-    source=tmp+'/'+name+'.hey'; File.write(source,"program\n  says 1\nend\n")
+    source=tmp+'/'+name+'.jyt'; File.write(source,"program\n  says 1\nend\n")
     physical=tmp+'/'+name+'.physical'
     File.write(physical,JSON.generate('metadata'=>{'target_abi'=>{'family'=>'c-portable'},'unit_kind'=>'application','source_identity'=>{'path'=>source,'sha256'=>Digest::SHA256.file(source).hexdigest},'source_graph_identity'=>'fixture-graph'}))
     [name,source,physical]
   end
   seed=tmp+'/old-seed'; FileUtils.mkdir_p(seed)
   File.write(seed+'/manifest.json',JSON.generate('units'=>sources.map{|name,source,_|{'name'=>name,'source'=>source,'source_sha256'=>'stale','source_graph_identity'=>'fixture-graph'}}))
-  hey_boot = File.join(root, 'build/hey-bootstrap')
+  hey_boot = File.join(root, 'build/jyt-bootstrap')
   abort "missing #{hey_boot}; run ./bootstrap first" unless File.executable?(hey_boot)
   cases={
     'update-physical'=>[hey_boot,'update-seed','--out',tmp+'/physical-seed','--pipeline',pipeline,*sources.map{|name,_,p|name+'='+p}],

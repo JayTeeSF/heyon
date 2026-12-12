@@ -1,0 +1,116 @@
+spec 'assigning to a local never coerces it: the declaration joins, or the value survives'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:JytHirTypes'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+fn emit_hir_doc(source, stem)
+  let pipeline = 'build/jyt-selfc-pipeline-product'
+  let adm = Process.run_argv([pipeline, 'resolve-source', source, stem + '.admitted.json'])
+  if !adm.ok
+    return nil
+  end
+  let hir = Process.run_argv([pipeline, 'emit-hir', stem + '.admitted.json', stem + '.hir'])
+  if !hir.ok
+    return nil
+  end
+  return Json.decode(Files.read_text(stem + '.hir'))
+end
+
+fn has_mutable_binding_of_type?(hir_doc, ty_id)
+  if hir_doc == nil
+    return false
+  end
+  for b in hir_doc.bindings
+    if b.id.unit_id == 0 and b.mutable and b.semantic_type == ty_id
+      return true
+    end
+  end
+  return false
+end
+
+program
+  let work = 'build/typed-local-never-coerces'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let r0 = must('work directory prepared', ready.ok)
+
+  let lib = work + '/lib.jyt'
+  let staged_lib = Files.write_atomic(lib, "module Sink\n  fn show(value)\n    return '' + value\n  end\nend\n")
+  if !staged_lib.ok
+    fail 'could not stage the reporter lib'
+  end
+  let main = work + '/main.jyt'
+  let staged_main = Files.write_atomic(main, "import 'stdlib:Json'\nimport './lib.jyt'\n\nprogram\n  let body = Json.decode('{\"choice\":\"abc\"}')\n  let choice = -1\n  set choice = body.choice\n  says 'passed=[' + Sink.show(choice) + ']'\nend\n")
+  if !staged_main.ok
+    fail 'could not stage the reporter repro'
+  end
+  let repro_i = Process.run_argv(['./bin/jayotee', main])
+  let r1 = must('the interpreter keeps the string', repro_i.ok and repro_i.stdout == "passed=[abc]\n")
+  let built_main = Process.run_argv(['./bin/jayotee', 'build', main, '-o', work + '/main-bin'])
+  let repro_c = Process.run_argv([work + '/main-bin'])
+  let r2 = must('the compiled lane keeps it too (was: passed=[0])', built_main.ok and repro_c.ok and repro_c.stdout == "passed=[abc]\n")
+
+  let main_hir = emit_hir_doc(main, work + '/main')
+  let r3 = must('the frontend emits HIR for the repro', main_hir != nil)
+  let r4 = must('the declaration joined to Value (was: choice:Int)', has_mutable_binding_of_type?(main_hir, JytHirTypes.TY_VALUE()))
+  let r5 = must('the mutable binding did not stay Int', !has_mutable_binding_of_type?(main_hir, JytHirTypes.TY_INT()))
+
+  let family = work + '/family.jyt'
+  let staged_family = Files.write_atomic(family, "import 'stdlib:Json'\n\nfn show(value)\n  return '' + value\nend\n\nfn pick(body)\n  let inner = -1\n  set inner = body.choice\n  return inner\nend\n\nprogram\n  let body = Json.decode('{\"choice\":\"abc\"}')\n  let said = -1\n  set said = body.choice\n  says 'A' + said\n  let passed = -1\n  set passed = body.choice\n  says 'B' + show(passed)\n  says 'C' + show(pick(body))\n  let stored = -1\n  set stored = body.choice\n  let obj = {picked: stored}\n  says 'D' + obj.picked\n  let guarded = -1\n  if has?(body, 'choice')\n    set guarded = body.choice\n  end\n  says 'E' + show(guarded)\n  let flag = false\n  set flag = body.choice\n  says 'F' + show(flag)\nend\n")
+  if !staged_family.ok
+    fail 'could not stage the shape family'
+  end
+  let family_want = "Aabc\nBabc\nCabc\nDabc\nEabc\nFabc\n"
+  let family_i = Process.run_argv(['./bin/jayotee', family])
+  let r6 = must('the interpreter answers the whole family', family_i.ok and family_i.stdout == family_want)
+  let built_fam = Process.run_argv(['./bin/jayotee', 'build', family, '-o', work + '/family-bin'])
+  let family_c = Process.run_argv([work + '/family-bin'])
+  let r7 = must('the compiled lane answers it identically (was: 0/0/0/0/0/false)', built_fam.ok and family_c.ok and family_c.stdout == family_want)
+
+  let literal = work + '/literal.jyt'
+  let staged_literal = Files.write_atomic(literal, "program\n  let d = {'choice': 'abc'}\n  let choice = -1\n  set choice = d.choice\n  says 'lit=' + choice\nend\n")
+  if !staged_literal.ok
+    fail 'could not stage the object-literal shape'
+  end
+  let lit_i = Process.run_argv(['./bin/jayotee', literal])
+  let built_lit = Process.run_argv(['./bin/jayotee', 'build', literal, '-o', work + '/lit-bin'])
+  let lit_c = Process.run_argv([work + '/lit-bin'])
+  let r8 = must('the object-literal shape agrees across lanes', lit_i.ok and built_lit.ok and lit_c.ok and lit_i.stdout == "lit=abc\n" and lit_c.stdout == "lit=abc\n")
+
+  let acc = work + '/accumulator.jyt'
+  let staged_acc = Files.write_atomic(acc, "program\n  let total = 0\n  for i in 0..<5\n    set total = total + i\n  end\n  says 'sum=' + total\nend\n")
+  if !staged_acc.ok
+    fail 'could not stage the accumulator control'
+  end
+  let acc_hir = emit_hir_doc(acc, work + '/accumulator')
+  let r9 = must('the arithmetic accumulator KEEPS its Int declaration', has_mutable_binding_of_type?(acc_hir, JytHirTypes.TY_INT()))
+  let r10 = must('and does not widen to Value', !has_mutable_binding_of_type?(acc_hir, JytHirTypes.TY_VALUE()))
+  let acc_i = Process.run_argv(['./bin/jayotee', acc])
+  let built_acc = Process.run_argv(['./bin/jayotee', 'build', acc, '-o', work + '/acc-bin'])
+  let acc_c = Process.run_argv([work + '/acc-bin'])
+  let r11 = must('and both lanes still answer 10', acc_i.ok and built_acc.ok and acc_c.ok and acc_i.stdout == "sum=10\n" and acc_c.stdout == "sum=10\n")
+
+  let bare = work + '/bare_compare.jyt'
+  let staged_bare = Files.write_atomic(bare, "program\n  let choice = -1\n  says 'lt=[' + (choice < 0) + ']'\nend\n")
+  if !staged_bare.ok
+    fail 'could not stage bare compare control'
+  end
+  let bare_i = Process.run_argv(['./bin/jayotee', bare])
+  let built_bare = Process.run_argv(['./bin/jayotee', 'build', bare, '-o', work + '/bare-bin'])
+  let bare_c = Process.run_argv([work + '/bare-bin'])
+  let r12 = must('bare compare runs in ./bin/jayotee', bare_i.ok and bare_i.stdout == "lt=[true]\n")
+  let r13 = must('bare compare runs in ./bin/jayotee build', built_bare.ok and bare_c.ok and bare_c.stdout == "lt=[true]\n")
+end

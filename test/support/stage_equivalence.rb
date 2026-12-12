@@ -7,7 +7,7 @@ require 'shellwords'
 require_relative 'native_runtime_objects'
 
 module StageEquivalence
-  OWNERS = {'syntax'=>'JytSyntaxTree', 'resolution'=>'JytNames/JytProgramResolution', 'hir'=>'JytHir', 'mir'=>'JytMir', 'llvm'=>'HeyLlvm', 'native'=>'runtime/native backend', 'cache'=>'harness identity'}.freeze
+  OWNERS = {'syntax'=>'JytSyntaxTree', 'resolution'=>'JytNames/JytProgramResolution', 'hir'=>'JytHir', 'mir'=>'JytMir', 'llvm'=>'JytLlvm', 'native'=>'runtime/native backend', 'cache'=>'harness identity'}.freeze
   class Failure < StandardError
     attr_reader :stage, :owner
     def initialize(stage, message)
@@ -61,7 +61,7 @@ module StageEquivalence
     end
     records.fetch('items').each { |item| visit.call(item.fetch('body',[])) }
     {'statement_rows'=>kinds.values.sum,'statement_kinds'=>kinds.sort.to_h,'boxed_binding_sites'=>boxed,
-     'box_allocation_metric'=>'native HEY_ALLOC_STATS boxes_made'}
+     'box_allocation_metric'=>'native JYT_ALLOC_STATS boxes_made'}
   end
   def self.require_equal(stage, expected, actual, label)
     raise Failure.new(stage, "#{label} differs") unless expected == actual
@@ -101,8 +101,8 @@ module StageEquivalence
     Integer(match[1].delete(','))
   end
   def self.allocation_stats(text)
-    rows = text.lines.filter_map { |line| JSON.parse(line.delete_prefix('HEY_ALLOC_STATS ')) if line.start_with?('HEY_ALLOC_STATS ') }
-    raise Failure.new('native', 'missing unique HEY_ALLOC_STATS receipt') unless rows.length == 1
+    rows = text.lines.filter_map { |line| JSON.parse(line.delete_prefix('JYT_ALLOC_STATS ')) if line.start_with?('JYT_ALLOC_STATS ') }
+    raise Failure.new('native', 'missing unique JYT_ALLOC_STATS receipt') unless rows.length == 1
     stats = rows.fetch(0)
     raise Failure.new('native', "boxes_live=#{stats['boxes_live'].inspect}") unless stats.fetch('boxes_live') == 0
     raise Failure.new('native', 'box credits do not balance') unless stats.fetch('boxes_made') == stats.fetch('boxes_retired')
@@ -176,7 +176,7 @@ module StageEquivalence
       @slot_runner = ENV['SLOT_RUNNER']
       raise Failure.new('cache','missing explicit shared slot runner') if @slot_runner && !File.executable?(@slot_runner)
       FileUtils.mkdir_p(out)
-      @env = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |key| [key,nil] }.merge('HEY_SELFC_SEED_COMPILER'=>tools.fetch('heyc'), 'HEY_ROOT'=>root, 'HEY_STDLIB_PATH'=>root+'/stdlib', 'HEY_CACHE_HOME'=>out+'/runtime-cache/'+File.basename(root), 'HEY_COMPILER_BUILD_DIR'=>out+'/cc/'+File.basename(root))
+      @env = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |key| [key,nil] }.merge('HEY_SELFC_SEED_COMPILER'=>tools.fetch('heyc'), 'JYT_ROOT'=>root, 'JYT_STDLIB_PATH'=>root+'/stdlib', 'JYT_CACHE_HOME'=>out+'/runtime-cache/'+File.basename(root), 'JYT_COMPILER_BUILD_DIR'=>out+'/cc/'+File.basename(root))
       @tools.each { |name,path| raise Failure.new('cache', "missing explicit #{name} component: #{path}") unless File.executable?(path) }
       raise Failure.new('cache','missing producer build receipt: '+producer_receipt) unless File.file?(producer_receipt)
       build = JSON.parse(File.read(producer_receipt))
@@ -195,7 +195,7 @@ module StageEquivalence
       # source bytes, so added/removed lookup candidates invalidate a success.
       # Loader-admitted parse edges remain trusted; unit hashes do not authenticate
       # arbitrary edits to the parse-artifact edge bank.
-      paths = Dir.chdir(root) { Dir['stdlib/**/*','compiler/**/*','runtime/**/*','tools/**/*','bin/**/*','libexec/**/*','test/fixtures/compiler/stage_equivalence/**/*.hey'].select { |path| File.file?(path) && !path.match?(/\.expected\.|\/expected\.out$/) }.sort }
+      paths = Dir.chdir(root) { Dir['stdlib/**/*','compiler/**/*','runtime/**/*','tools/**/*','bin/**/*','libexec/**/*','test/fixtures/compiler/stage_equivalence/**/*.jyt'].select { |path| File.file?(path) && !path.match?(/\.expected\.|\/expected\.out$/) }.sort }
       toolchain_stdout,toolchain_stderr,toolchain_status = Open3.capture3(@env,*[@tools.fetch('heyc'),'toolchain'],chdir:root)
       raise Failure.new('cache','cannot identify native toolchain') unless toolchain_status.success?
       # The native driver is selected by the same PATH the public heyc route sees.
@@ -215,7 +215,7 @@ module StageEquivalence
     end
     def run(stage, label, args, directory, extra = {}, expected: 0)
       command = @slot_runner ? [@slot_runner,'wp23-'+label,*args] : args
-      local_env = @env.merge('HEY_CACHE_HOME'=>directory+'/runtime-cache/'+File.basename(@root),'HEY_COMPILER_BUILD_DIR'=>directory+'/cc/'+File.basename(@root))
+      local_env = @env.merge('JYT_CACHE_HOME'=>directory+'/runtime-cache/'+File.basename(@root),'JYT_COMPILER_BUILD_DIR'=>directory+'/cc/'+File.basename(@root))
       stdout,stderr,status = Open3.capture3(local_env.merge(extra), *command, chdir:@root)
       File.write(directory+'/'+label+'.stdout',stdout)
       File.write(directory+'/'+label+'.stderr',stderr)
@@ -252,7 +252,7 @@ module StageEquivalence
         unless @native_objects
           run_native=lambda { |label,argv| run('native',label,argv,@out).first }
           @native_objects=NativeRuntimeObjects.build(root:@root,out:@out+'/runtime',run:run_native,compiler:@clang,profile:@profile)
-          @native_libs=Shellwords.split(run_native.call('native-tls-libs',[@root+'/bin/subcmds/hey-openssl-flags','libs']))+Shellwords.split(run_native.call('native-link-libs',['sh',@root+'/tools/native_link_libs.sh']))
+          @native_libs=Shellwords.split(run_native.call('native-tls-libs',[@root+'/bin/subcmds/jayotee-openssl-flags','libs']))+Shellwords.split(run_native.call('native-link-libs',['sh',@root+'/tools/native_link_libs.sh']))
         end
         @native_objects
       end
@@ -343,7 +343,7 @@ module StageEquivalence
           begin;golden('llvm',stem+'.canonical.ll',StageEquivalence.golden_path(root:@root,unit:unit,stage:'llvm',profile_path:@target_path,profile_sha256:@target_profile_sha256));rescue Failure=>error;result['failures']<<error.to_h;end
           objects = native_objects
           produce('native','link',[@clang,'--target='+@profile.fetch('triple'),'-Werror=override-module','-O2',stem+'.ll',*objects,'-pthread',*@native_libs,'-o',stem+'.bin'],directory,[stem+'.ll',@target_path,*objects],[stem+'.bin'])
-          stdout,stderr = run('native','native-allocation',[stem+'.bin'],directory,{'HEY_ALLOC_STATS'=>'1'})
+          stdout,stderr = run('native','native-allocation',[stem+'.bin'],directory,{'JYT_ALLOC_STATS'=>'1'})
           StageEquivalence.require_equal('native',File.binread(@root+'/'+unit.fetch('output')),stdout,'native output')
           result['metrics']['allocation'] = StageEquivalence.allocation_stats(stderr)
           instructions = []

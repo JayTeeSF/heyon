@@ -1,0 +1,35 @@
+# Independent contract fixture for the `actor_state_str_slot` construct family.
+# It is NOT examples/actor_state_machine.jyt: a three-way str-state cycle whose
+# every observable line depends on a DIFFERENT facet of the str-state lowering --
+#   * the initial 'red' proves the str INIT box was minted (not int_value(i64 "red"));
+#   * the branch chosen proves the compare `color == '<lit>'` dispatches by string;
+#   * the value seen on the NEXT tick proves `set color = '<lit>'` re-stored the
+#     new string box and it PERSISTED across the run-to-completion boundary.
+# Break any one of those and the transition trace diverges: the actor differential route requires the
+# compiled program, the interpreter and actor_state_str_cycle.expected to agree.
+actor light
+  state color = 'red'
+  receive tick
+
+  if color == 'red'
+    set color = 'green'
+    says 'red->green'
+  else
+    if color == 'green'
+      set color = 'yellow'
+      says 'green->yellow'
+    else
+      set color = 'red'
+      says 'yellow->red'
+    end
+  end
+end
+
+program
+  let l = spawn light
+  send l, 'tick'
+  send l, 'tick'
+  send l, 'tick'
+  send l, 'tick'
+  stop l
+end

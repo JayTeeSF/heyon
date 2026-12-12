@@ -7,7 +7,7 @@ require 'tmpdir'
 # declaration used by a call, global initializer, alias, or function pointer may
 # not disappear from the independent C-vs-Hey oracle.
 root = File.expand_path('..', __dir__)
-hey_bin = File.executable?(File.join(root, 'build/hey')) ? File.join(root, 'build/hey') : File.join(root, 'bin/hey')
+hey_bin = File.executable?(File.join(root, 'build/jayotee')) ? File.join(root, 'build/jayotee') : File.join(root, 'bin/jayotee')
 checker = File.expand_path('../tools/check_llvm_parity.jyt', __dir__)
 baseline = <<~LLVM
   @callback = global ptr @consume

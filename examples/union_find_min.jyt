@@ -1,0 +1,19 @@
+spec 'UnionFind cross-unit calls lower through the Hey emitter (D49-c: external-call dispatch)'
+  expect stdout "true\nfalse\n4\n"
+end
+
+# A minimal cross-unit program: it imports a SEPARATE compilation unit (stdlib/UnionFind.jyt) and calls
+# its functions qualified. These calls used to FAIL CLOSED in the Hey self-host emitter -- the callee's
+# `fn` header never enters this unit's MIR. JytNames now resolves them and records each as a neutral
+# `extern` declaration in the MIR (see tools/hey_extern_annotate.jyt); HeyLlvm lowers them through the
+# runtime facade dispatch (a temporary backend choice). Kept deliberately free of unrelated constructs so
+# this receipt isolates the cross-unit external-call mechanism.
+import 'stdlib:UnionFind'
+
+program
+  let f0 = UnionFind.new(5)
+  let f1 = UnionFind.union(f0, 0, 1)
+  says UnionFind.connected?(f1, 0, 1)
+  says UnionFind.connected?(f1, 0, 4)
+  says UnionFind.component_count(f1)
+end

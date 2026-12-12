@@ -11,7 +11,7 @@ have is bounded by memory. A **dedicated-thread** actor is a body blocked on its
 own OS thread; it costs a thread stack, and the host stops granting threads near
 4,096, at which point `spawn` raises.
 
-Measured on one arm64 Darwin box over `benchmarks/hey/actor_capacity.hey`, same
+Measured on one arm64 Darwin box over `benchmarks/hey/actor_capacity.jyt`, same
 source:
 
 | model | capacity | bytes/actor (RSS slope) | allocated per spawn |
@@ -24,18 +24,18 @@ The 32 bytes above the 192-byte actor record are the `HeyValue` handle `spawn` r
 
 ## Resident actor capacity
 
-`benchmarks/hey/actor_capacity.hey` creates dormant actors and reports creation time, resident-memory growth, sample-based capacity, and observed RSS per actor. Its memory percentage is capped at 80%. Linux runs respect effective cgroup limits as well as available memory, so the benchmark stops before exhausting the host or container.
+`benchmarks/hey/actor_capacity.jyt` creates dormant actors and reports creation time, resident-memory growth, sample-based capacity, and observed RSS per actor. Its memory percentage is capped at 80%. Linux runs respect effective cgroup limits as well as available memory, so the benchmark stops before exhausting the host or container.
 
 Use this benchmark for resident actor density. A billion actors is not a fixed language guarantee: capacity depends on actor state, mailbox contents, allocator behavior, and physical memory.
 
 ## Parallel fan-out
 
-`benchmarks/hey/actor_fanout.hey` keeps many actors runnable and reports elapsed time and memory growth. Use it for scheduler throughput. A process ring usually has one runnable actor and primarily measures handoff latency, not all-core parallelism.
+`benchmarks/hey/actor_fanout.jyt` keeps many actors runnable and reports elapsed time and memory growth. Use it for scheduler throughput. A process ring usually has one runnable actor and primarily measures handoff latency, not all-core parallelism.
 
 Compile it normally:
 
 ```sh
-./bin/jayotee build benchmarks/hey/actor_fanout.hey -o build/actor-fanout
+./bin/jayotee build benchmarks/hey/actor_fanout.jyt -o build/actor-fanout
 ```
 
 Then compare the same workload across worker counts:

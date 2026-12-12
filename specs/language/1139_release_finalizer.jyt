@@ -1,0 +1,23 @@
+spec 'release finalization preserves WIP on failure and amends only after complete verification'
+  expect stdout "PASS: release finalization is verify-first and failure-safe\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let finalizer = Files.read_text('tools/hey_finalize_release.jyt')
+  if !Text.contains?(finalizer, "'worktree', 'add', '--detach'")
+    fail 'release finalizer does not verify in an isolated worktree'
+  end
+  if !Text.contains?(finalizer, "HEY_VERIFY_PROMOTION: '1'")
+    fail 'release finalizer does not require promotion'
+  end
+  if !Text.contains?(finalizer, "'commit', '--amend'")
+    fail 'successful finalization does not amend the preserved WIP commit'
+  end
+  if !Text.contains?(finalizer, 'release_commit_preserved=')
+    fail 'failed finalization does not report the preserved WIP commit'
+  end
+  says 'PASS: release finalization is verify-first and failure-safe'
+end

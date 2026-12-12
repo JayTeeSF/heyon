@@ -1,0 +1,51 @@
+spec 'there are no live value-semantics violations, and the history that got here cannot be quietly forgotten'
+  expect stdout "PASS: 0 live value-semantics violations; both are closed and tripwired\n"
+end
+
+# Pins that both value-semantics violations stay closed: the mutable byte-buffer kind stays deleted in every lane, and the promoted `set <param> = <derivation>` case (SIGSEGV/SIGTRAP on the compiled lane before trunk fdf31642) stays a must-pass in the core fixture.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  let header = Files.read_text('runtime/jyt_runtime.h')
+  let repl = Files.read_text('tools/jyt_repl.jyt')
+  let bytes_stdlib = Files.read_text('stdlib/Bytes.jyt')
+  let battery = Files.read_text('test/regression_value_semantics_guard.sh')
+  let core_fixture = Files.read_text('test/fixtures/compiler/value_semantics_guard_core.jyt')
+  let gone = 'byte_' + 'buffer'
+
+  # ---- VIOLATION 1: the kind stays gone in EVERY lane; a partial resurrection in one lane is the divergence this catches ----
+  for lane in [runtime, header, repl, bytes_stdlib]
+    if Text.contains?(lane, gone)
+      fail 'the mutable byte-buffer surface came back in runtime/hey_runtime.{c,h}, tools/jyt_repl.jyt, or stdlib/Bytes.jyt.'
+    end
+  end
+  # And the expected-red list it was the only occupant of must stay empty.
+  if !Text.contains?(battery, 'EXPECTED_RED_CASES=""')
+    fail 'the expected-red list is no longer empty. A live value-semantics violation was added: name and measure it in this spec, or promote it.'
+  end
+
+  # ---- VIOLATION 2 (FIXED): the promoted case must stay in the core fixture as a must-pass on both lanes, never back on an expected-red list ----
+  if !Text.contains?(core_fixture, 'set src = put(src, ')
+    fail 'the promoted parameter-slot case lost the shape it documents: `set <param> = <derivation>` is unexercised again and it was SIGSEGV before fdf31642'
+  end
+  if !Text.contains?(core_fixture, 'case set-reassign|callee-rebinds-parameter-slot')
+    fail 'the promoted parameter-slot case is no longer declared in the core fixture'
+  end
+  # The neighbouring local-copy shape always worked; without it the defect localises to "boxed parameters", which is false.
+  if !Text.contains?(core_fixture, 'let acc = src')
+    fail 'the core fixture lost the neighbouring local-copy shape that localises the parameter-slot defect'
+  end
+  if Text.contains?(battery, 'set-reassign|callee-rebinds-parameter-slot')
+    fail 'the parameter-slot case reappears in the battery: it is FIXED (trunk fdf31642) and belongs in the core fixture as a must-pass case, never back on an expected-red list'
+  end
+
+  # ---- a clean run must SAY it found nothing, not merely print nothing ----
+  if !Text.contains?(battery, 'expected red: none')
+    fail 'the battery summary no longer states its expected-red verdict, so a passing run cannot be told from a run that stopped checking'
+  end
+
+  says 'PASS: 0 live value-semantics violations; both are closed and tripwired'
+end

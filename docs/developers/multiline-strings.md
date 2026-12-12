@@ -99,4 +99,4 @@ Use one heredoc-backed `print` for a block of literal output instead of swapping
 between several one-line `says` calls. Keep separate `says` calls when each line
 is a distinct computed value or when a spec is explicitly teaching output
 semantics. Maintained source is checked for repeated literal-output blocks and
-escaped `\n\nUsage:` help blobs by `tools/check_source_ergonomics.hey`.
+escaped `\n\nUsage:` help blobs by `tools/check_source_ergonomics.jyt`.

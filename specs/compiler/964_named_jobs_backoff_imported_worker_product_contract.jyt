@@ -1,0 +1,32 @@
+spec 'Jobs preserve imported worker identity and delayed idempotent reliability policy through both Hey hosts'
+  expect stdout "PASS: named Jobs backoff and imported worker product contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let lanes = Process.run_argv(['test/regression_named_jobs_backoff_imported_worker_product_lanes.sh'])
+  if !lanes.ok
+    fail 'Jobs imported-worker compiler-host equivalence failed: ' + lanes.stdout + lanes.stderr
+  end
+
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  if !Text.contains?(runtime, 'jyt_named_job_schedule_retry')
+    fail 'missing Jobs retry scheduler PAL capability'
+  end
+
+  let jobs_stdlib = Files.read_text('stdlib/Jobs.jyt')
+  for symbol in [
+    'retry_delay_total_ms',
+    'idempotent_reuses',
+    'jobs_find_idempotency_index'
+  ]
+    if !Text.contains?(jobs_stdlib, symbol)
+      fail 'missing pure-Hey Jobs reliability capability: ' + symbol
+    end
+  end
+
+  says 'PASS: named Jobs backoff and imported worker product contract'
+end

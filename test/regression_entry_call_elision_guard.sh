@@ -8,7 +8,7 @@
 # RED: an empty or truncated stdout, a wrong line count, an interpreter/product disagreement, a _main that calls
 # nothing but the runtime prologue/epilogue.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -16,13 +16,13 @@ OUT=build/regression-entry-call-elision-guard
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-HEY=./bin/hey
-CLI_FIXTURE=test/fixtures/compiler/entry_guard_cli_shape.hey
-INLINE_FIXTURE=test/fixtures/compiler/entry_guard_inline_shape.hey
-EMPTY_FIXTURE=test/fixtures/compiler/entry_guard_empty_program.hey
-DEAD_FIXTURE=test/fixtures/compiler/entry_guard_no_effect_program.hey
-TRUNC_FIXTURE=test/fixtures/compiler/entry_guard_block_truncation.hey
-BOUND_FIXTURE=test/fixtures/compiler/entry_guard_block_truncation_bound.hey
+HEY=./bin/jayotee
+CLI_FIXTURE=test/fixtures/compiler/entry_guard_cli_shape.jyt
+INLINE_FIXTURE=test/fixtures/compiler/entry_guard_inline_shape.jyt
+EMPTY_FIXTURE=test/fixtures/compiler/entry_guard_empty_program.jyt
+DEAD_FIXTURE=test/fixtures/compiler/entry_guard_no_effect_program.jyt
+TRUNC_FIXTURE=test/fixtures/compiler/entry_guard_block_truncation.jyt
+BOUND_FIXTURE=test/fixtures/compiler/entry_guard_block_truncation_bound.jyt
 
 fail_step() {
   echo "regression_entry_call_elision_guard: FAILED at $1" >&2
@@ -30,7 +30,7 @@ fail_step() {
 }
 
 # A missing product tool is a failure, never a skip.
-for tool in build/hey-selfc build/hey; do
+for tool in build/jyt-selfc build/jayotee; do
   [ -x "$ROOT/$tool" ] || fail_step "setup ($tool is missing; run make $tool)"
 done
 
@@ -58,7 +58,7 @@ grep -q 'entry-guard-cli: reached user code' "$OUT/cli.out" \
   || fail_step "step 2 (CLI app ran but never printed from inside user code)"
 echo "CLI shape: built, ran, printed from user code, exit 0"
 
-# (c) binary level: do NOT assert the hey_fn_ call here -- -O2 inlines it into main, so a healthy artifact defines the symbol without `bl`-ing it.
+# (c) binary level: do NOT assert the jyt_fn_ call here -- -O2 inlines it into main, so a healthy artifact defines the symbol without `bl`-ing it.
 main_calls "$OUT/cli" > "$OUT/cli_main.asm"
 echo "---- _main call targets (CLI binary) ----"
 cat "$OUT/cli_main.asm"
@@ -183,7 +183,7 @@ echo "statement position: builds clean, all 3 lines, exit 0, both lanes byte-ide
 
 echo "== step 11: user-written dead code after an EXPLICIT return still builds =="
 # An explicit `return x` followed by more statements is user-written dead code, not an emitter decision.
-cat > "$OUT/explicit_return.hey" <<'EXPLICIT_EOF'
+cat > "$OUT/explicit_return.jyt" <<'EXPLICIT_EOF'
 module EntryGuardExplicit
   fn caller(n)
     return n
@@ -196,7 +196,7 @@ program
   says 'entry-guard-explicit: program tail'
 end
 EXPLICIT_EOF
-$HEY build "$OUT/explicit_return.hey" -o "$OUT/explicit_return" > "$OUT/explicit_return.log" 2>&1 \
+$HEY build "$OUT/explicit_return.jyt" -o "$OUT/explicit_return" > "$OUT/explicit_return.log" 2>&1 \
   || { cat "$OUT/explicit_return.log" >&2; fail_step "step 11 (an explicit return followed by dead code no longer builds)"; }
 set +e
 "$OUT/explicit_return" > "$OUT/explicit_return.out" 2>&1

@@ -5,8 +5,8 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-PROBE_C=runtime/hey_ios_probe.c
-PROBE_H=runtime/hey_ios_probe.h
+PROBE_C=runtime/jyt_ios_probe.c
+PROBE_H=runtime/jyt_ios_probe.h
 DEVICE_TRIPLE=arm64-apple-tvos17.0
 SIM_ARM_TRIPLE=arm64-apple-tvos17.0-simulator
 SIM_X64_TRIPLE=x86_64-apple-tvos17.0-simulator
@@ -54,8 +54,8 @@ fi
 say "sdk_device=$(basename "$SDK_DEVICE") sdk_simulator=$(basename "$SDK_SIM")"
 
 mkdir -p "$tmp/include" "$tmp/objects"
-cp "$PROBE_C" "$tmp/hey_ios_probe.c"
-cp "$PROBE_H" "$tmp/include/hey_ios_probe.h"
+cp "$PROBE_C" "$tmp/jyt_ios_probe.c"
+cp "$PROBE_H" "$tmp/include/jyt_ios_probe.h"
 
 # S1. Compile. Capture `rc` directly off the compiler, never off a pipeline whose status belongs to its last command.
 compile_one() { # $1=label $2=triple $3=sysroot $4=expected-vtool-platform
@@ -65,7 +65,7 @@ compile_one() { # $1=label $2=triple $3=sysroot $4=expected-vtool-platform
   _rc=0
   "$CLANG" --target="$_triple" -isysroot "$_sysroot" \
     -ffreestanding -fno-builtin -fvisibility=hidden -I"$tmp/include" \
-    -c "$tmp/hey_ios_probe.c" -o "$_obj" >"$tmp/$_label.log" 2>&1 || _rc=$?
+    -c "$tmp/jyt_ios_probe.c" -o "$_obj" >"$tmp/$_label.log" 2>&1 || _rc=$?
   if [ "$_rc" -ne 0 ]; then
     cat "$tmp/$_label.log" >&2
     died "S1 compile $_label ($_triple) exited $_rc — the toolchain refused a tvOS object"
@@ -93,10 +93,10 @@ say 'S1 ok objects=3 tvos_objects=true'
 # S2. Link — a real tvOS-simulator executable, not just relocatable objects.
 cat >"$tmp/main.c" <<'MAIN'
 #include <stdio.h>
-#include "hey_ios_probe.h"
+#include "jyt_ios_probe.h"
 int main(void) {
   printf("hey-tvos-canary probe_version=%lld sum=%lld\n",
-         hey_ios_probe_version(), hey_ios_probe_add(20, 22));
+         jyt_ios_probe_version(), jyt_ios_probe_add(20, 22));
   return 0;
 }
 MAIN

@@ -1,0 +1,29 @@
+spec 'warm Hey scripts bypass the full parser and verify every stamped file by content'
+  expect stdout "PASS: fast source index cache compiler contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runner = Files.read_text('tools/jyt_run.jyt')
+  let regression = Files.read_text('test/regression_installed_jayotee_cache.sh')
+
+  if !Text.contains?(runner, 'hey-run-source-index-v9')
+    fail 'the runner does not publish a source metadata index'
+  end
+  if !Text.contains?(runner, 'hey_run_stamp_content_matches(stamp)')
+    fail 'the runner trusts metadata alone to declare a source unchanged'
+  end
+  if !Text.contains?(runner, "index=hit key=")
+    fail 'the runner does not expose the fast metadata path'
+  end
+  if !Text.contains?(runner, 'hey_run_collect(target_in.source, warning_flags, test_mode)')
+    fail 'the runner lost authoritative source-graph invalidation'
+  end
+  if !Text.contains?(regression, 'dependency_change_invalidates=true')
+    fail 'the focused regression does not prove import invalidation'
+  end
+
+  says 'PASS: fast source index cache compiler contract'
+end

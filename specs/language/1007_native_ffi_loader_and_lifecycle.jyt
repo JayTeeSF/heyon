@@ -1,0 +1,32 @@
+spec 'native extension loading is versioned typed and lifecycle-owned'
+  expect stdout "PASS: native FFI loader and lifecycle surface is explicit\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let native_source = Files.read_text('stdlib/Native.jyt')
+  let runtime_source = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  let abi_source = Files.read_text('runtime/jyt_native_abi.h')
+
+  for marker in [
+    'fn open(',
+    'fn call(',
+    'fn call_blocking(',
+    'blocking native function requires Native.call_blocking from a bounded worker or Job',
+    'jyt_rt_register_shutdown_hook(jyt_native_loader_shutdown',
+    'active_calls',
+    'HEY_NATIVE_ABI_VERSION'
+  ]
+    if !Text.contains?(native_source + runtime_source + abi_source, marker)
+      fail 'native loader contract omitted ' + marker
+    end
+  end
+
+  if Text.contains?(abi_source, 'struct JytValue {')
+    fail 'native package ABI exposed JytValue'
+  end
+
+  says 'PASS: native FFI loader and lifecycle surface is explicit'
+end

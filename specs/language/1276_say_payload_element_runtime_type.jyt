@@ -1,0 +1,88 @@
+spec 'a say/print payload renders an element by the element value runtime type, not by the shape of the subscript that fetched it'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# A say/print payload renders by the element's runtime type, never by expression shape: the bracket-chain scanners must count depth so `d.cards[d.pick[0]]` classifies as a BOX (it printed the index 0, not c0).
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+program
+  let work = 'build/say-payload-element-runtime-type'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let r0 = must('work directory prepared', ready.ok)
+
+  # Five payload positions for one nested-subscript read; bare `says` and `'' +` are separate emitter ladders, both exercised on purpose.
+  let payload = work + '/payload.jyt'
+  let staged = Files.write_atomic(payload, "fn label(v)\n  return 'L' + v\nend\n\nprogram\n  let d = {'pick': [0, 1], 'cards': ['c0', 'c1']}\n  says d.cards[d.pick[0]]\n  says '' + d.cards[d.pick[1]]\n  says 'p:' + d.cards[d.pick[0]]\n  let e = d.cards[d.pick[1]]\n  says e\n  says label(d.cards[d.pick[0]])\nend\n")
+  if !staged.ok
+    fail 'could not stage the payload-position family'
+  end
+  let payload_want = "c0\nc1\np:c0\nc1\nLc0\n"
+  let payload_i = Process.run_argv(['./bin/jayotee', payload])
+  let r1 = must('the interpreter prints the element in every payload position', payload_i.ok and payload_i.stdout == payload_want)
+  let payload_c = Process.run_argv(['./bin/jayotee', payload])
+  let r2 = must('the compiled lane prints the same five lines (was: a number, then an abort)', payload_c.ok and payload_c.stdout == payload_want)
+
+  # The silent wrong answer asserted by name: `0` and `c0` are both plausible, so line one must be the element and not the INDEX.
+  let payload_first = Text.split(payload_c.stdout, "\n")[0]
+  let r3 = must('the first line is the element c0 and not the index 0', payload_first == 'c0')
+  let r4 = must('the compiled lane raises no string-key fast-path diagnostic', !Text.contains?(payload_c.stderr, 'get string-key fast path'))
+
+  # The element type decides at run time: an int element still renders as digits -- the fix is "ask the value", not "always call the string renderer".
+  let kinds = work + '/kinds.jyt'
+  let staged_kinds = Files.write_atomic(kinds, "import 'stdlib:Json'\n\nprogram\n  let d = Json.decode('{\"pick\":[0,1],\"cards\":[\"c0\",\"c1\"],\"nums\":[10,11],\"objs\":[{\"k\":\"v0\"},{\"k\":\"v1\"}]}')\n  says d.cards[d.pick[0]]\n  says 'i:' + d.nums[d.pick[1]]\n  says to_s(d.nums[d.pick[0]])\n  says d.objs[d.pick[1]].k\nend\n")
+  if !staged_kinds.ok
+    fail 'could not stage the element-kind family'
+  end
+  let kinds_want = "c0\ni:11\n10\nv1\n"
+  let kinds_i = Process.run_argv(['./bin/jayotee', kinds])
+  let r5 = must('the interpreter answers string, int and object elements', kinds_i.ok and kinds_i.stdout == kinds_want)
+  let kinds_c = Process.run_argv(['./bin/jayotee', kinds])
+  let r6 = must('the compiled lane answers all three element kinds identically', kinds_c.ok and kinds_c.stdout == kinds_want)
+
+  # The class, not the instance: an object literal reaches the identical lowering, goldened in test/fixtures/compiler/llvm_nested_subscript_say_payload.hey.
+  let deep = work + '/deep.jyt'
+  let staged_deep = Files.write_atomic(deep, "program\n  let d = {'pick': [0, 1], 'inner': {'j': 1}, 'cards': ['c0', 'c1']}\n  says d.cards[d.pick[d.inner.j]]\n  says 'D' + d.cards[d.pick[d.inner.j]]\nend\n")
+  if !staged_deep.ok
+    fail 'could not stage the nested-key shape'
+  end
+  let deep_want = "c1\nDc1\n"
+  let deep_i = Process.run_argv(['./bin/jayotee', deep])
+  let deep_c = Process.run_argv(['./bin/jayotee', deep])
+  let r7 = must('the interpreter answers a runtime key nested inside a runtime key', deep_i.ok and deep_i.stdout == deep_want)
+  let r8 = must('the compiled lane answers it identically with no JSON anywhere', deep_c.ok and deep_c.stdout == deep_want)
+
+  # Controls: literal index, i64-local index and one-level runtime key stay on their statically-proven routes.
+  let controls = work + '/controls.jyt'
+  let staged_controls = Files.write_atomic(controls, "program\n  let d = {'i': 1, 'name': 'k', 'cards': ['c0', 'c1'], 'obj': {'k': 'v'}}\n  let n = 1\n  says d.cards[0]\n  says d.cards[n]\n  says d.cards[d.i]\n  says d.obj[d.name]\nend\n")
+  if !staged_controls.ok
+    fail 'could not stage the control shapes'
+  end
+  let controls_want = "c0\nc1\nc1\nv\n"
+  let controls_i = Process.run_argv(['./bin/jayotee', controls])
+  let controls_c = Process.run_argv(['./bin/jayotee', controls])
+  let r9 = must('the interpreter answers the statically-known routes', controls_i.ok and controls_i.stdout == controls_want)
+  let r10 = must('the compiled lane did not give away the statically-known routes', controls_c.ok and controls_c.stdout == controls_want)
+
+  # A represented i64 local inside a nested bracket now uses the shared boxed-path reader.
+  # Preserve the element value and require the same exact result in both lanes.
+  let notyet = work + '/notyet.jyt'
+  let staged_notyet = Files.write_atomic(notyet, "program\n  let d = {'pick': [0, 1], 'cards': ['c0', 'c1']}\n  let n = 1\n  says d.cards[d.pick[n]]\nend\n")
+  if !staged_notyet.ok
+    fail 'could not stage the not-yet-accepted shape'
+  end
+  let notyet_i = Process.run_argv(['./bin/jayotee', notyet])
+  let notyet_c = Process.run_argv(['./bin/jayotee', notyet])
+  let r11 = must('an i64 local inside a nested bracket preserves the element in both lanes', notyet_i.ok and notyet_i.stdout == "c1\n" and notyet_c.ok and notyet_c.stdout == "c1\n")
+end

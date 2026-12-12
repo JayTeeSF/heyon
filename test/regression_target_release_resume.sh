@@ -8,7 +8,7 @@ case "$(uname -s):$(uname -m)" in
   *) echo "target release resume regression skipped host=$(uname -s):$(uname -m) native_linux_required=true"; exit 0 ;;
 esac
 
-version=$(./bin/subcmds/hey-version current)
+version=$(./bin/subcmds/jayotee-version current)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 work=$tmp/work
@@ -16,21 +16,21 @@ sdk=$work/contained-sdk
 archive=$tmp/hey-$version-linux-x64.tar.gz
 mkdir -p "$sdk/bin" "$sdk/libexec/hey" "$sdk/lib/hey/runtime" "$sdk/lib/hey/toolchain" "$sdk/stdlib"
 
-cat > "$sdk/bin/hey" <<EOF_HEY
+cat > "$sdk/bin/jayotee" <<EOF_HEY
 #!/bin/sh
 if [ "\${1:-}" = "--version" ]; then printf '%s\n' '$version'; exit 0; fi
 printf '%s fixture\n' hey
 EOF_HEY
-chmod +x "$sdk/bin/hey"
+chmod +x "$sdk/bin/jayotee"
 
-cat > "$sdk/bin/hey-package" <<EOF_PACKAGE
+cat > "$sdk/bin/jayotee-package" <<EOF_PACKAGE
 #!/bin/sh
 if [ "\${1:-}" = "--version" ]; then printf '%s\n' '$version'; exit 0; fi
 printf '%s fixture\n' hey-package
 EOF_PACKAGE
-chmod +x "$sdk/bin/hey-package"
+chmod +x "$sdk/bin/jayotee-package"
 
-cat > "$sdk/bin/hey-selfc" <<'EOF_SELFC'
+cat > "$sdk/bin/jayotee-selfc" <<'EOF_SELFC'
 #!/bin/sh
 set -eu
 if [ "${1:-}" = "--version" ]; then printf '%s\n' '__HEY_VERSION__'; exit 0; fi
@@ -47,17 +47,17 @@ done
 [ -n "$source" ]
 /bin/cat > "$out" <<'EOF_APP'
 #!/bin/sh
-printf '%s\n' greet 1 reflection_smoke.hey
+printf '%s\n' greet 1 reflection_smoke.jyt
 EOF_APP
 /bin/chmod +x "$out"
 printf '{"schema":"hey-reflection-v1","source":"%s"}\n' "$source" > "$out.reflection.json"
 EOF_SELFC
-sed -i.bak "s/__HEY_VERSION__/$version/g" "$sdk/bin/hey-selfc" 2>/dev/null || {
-  sed "s/__HEY_VERSION__/$version/g" "$sdk/bin/hey-selfc" > "$sdk/bin/hey-selfc.tmp"
-  mv "$sdk/bin/hey-selfc.tmp" "$sdk/bin/hey-selfc"
+sed -i.bak "s/__HEY_VERSION__/$version/g" "$sdk/bin/jayotee-selfc" 2>/dev/null || {
+  sed "s/__HEY_VERSION__/$version/g" "$sdk/bin/jayotee-selfc" > "$sdk/bin/jayotee-selfc.tmp"
+  mv "$sdk/bin/jayotee-selfc.tmp" "$sdk/bin/jayotee-selfc"
 }
-rm -f "$sdk/bin/hey-selfc.bak"
-chmod +x "$sdk/bin/hey-selfc"
+rm -f "$sdk/bin/jayotee-selfc.bak"
+chmod +x "$sdk/bin/jayotee-selfc"
 cat > "$sdk/libexec/hey/hey-toolchain" <<EOF_BOOTSTRAP
 #!/bin/sh
 printf '%s\n' '$version'
@@ -66,9 +66,9 @@ chmod +x "$sdk/libexec/hey/hey-toolchain"
 # Required-path packaging placeholders only; not working compiler SDK binaries.
 cp "$sdk/libexec/hey/hey-toolchain" "$sdk/libexec/hey/hey-full"
 cp "$sdk/libexec/hey/hey-toolchain" "$sdk/libexec/hey/hey-resolve"
-cp "$sdk/libexec/hey/hey-toolchain" "$sdk/libexec/hey-target-profile"
+cp "$sdk/libexec/hey/hey-toolchain" "$sdk/libexec/jyt-target-profile"
 printf 'fixture runtime object\n' > "$sdk/lib/hey/runtime/hey_runtime.o"
-printf 'fixture stdlib\n' > "$sdk/stdlib/core.hey"
+printf 'fixture stdlib\n' > "$sdk/stdlib/core.jyt"
 cat > "$sdk/lib/hey/toolchain/STATUS.md" <<EOF_STATUS
 Hey v$version compiler SDK
 Target: linux-x64
@@ -78,14 +78,14 @@ self_contained_target_sysroot=true
 native_libraries_contained=true
 EOF_STATUS
 
-./libexec/hey-zip-source --out "$tmp/source-identity.zip" >/dev/null
+./libexec/jyt-zip-source --out "$tmp/source-identity.zip" >/dev/null
 source_sha=$(sha256sum "$tmp/source-identity.zip" | awk '{print $1}')
 cat > "$work/PREPARED-RELEASE.json" <<EOF_RECEIPT
-{"receipt_version":1,"hey_version":"$version","target":"linux-x64","host":"linux-x64","source_sha256":"$source_sha","sdk":"contained-sdk","closure_log":"closure.log","self_contained_sdk":true,"native_closure":true}
+{"receipt_version":1,"jyt_version":"$version","target":"linux-x64","host":"linux-x64","source_sha256":"$source_sha","sdk":"contained-sdk","closure_log":"closure.log","self_contained_sdk":true,"native_closure":true}
 EOF_RECEIPT
 printf 'fixture closure passed\n' > "$work/closure.log"
 
-./bin/hey target release finish \
+./bin/jayotee target release finish \
   --target linux-x64 \
   --work-dir "$work" \
   --out "$archive" > "$tmp/finish.out"
@@ -105,7 +105,7 @@ test -f "$work/STAGED-ARCHIVE.json"
 grep -x "target release stage=archive-staging status=running target=linux-x64 work_dir=$work" "$tmp/finish.out" >/dev/null
 grep -x "target release stage=archive-staging status=passed target=linux-x64 work_dir=$work" "$tmp/finish.out" >/dev/null
 
-./bin/hey target release finish \
+./bin/jayotee target release finish \
   --target linux-x64 \
   --work-dir "$work" \
   --out "$tmp/reused.tar.gz" > "$tmp/reused.out"
@@ -114,7 +114,7 @@ grep -x "target release stage=archive-staging status=reused target=linux-x64 wor
 cp "$work/PREPARED-RELEASE.json" "$tmp/receipt-good"
 sed 's/"source_sha256":"[^"]*"/"source_sha256":"stale"/' "$tmp/receipt-good" > "$work/PREPARED-RELEASE.json"
 set +e
-./bin/hey target release finish --target linux-x64 --work-dir "$work" --out "$tmp/stale.tar.gz" > "$tmp/stale.out" 2>&1
+./bin/jayotee target release finish --target linux-x64 --work-dir "$work" --out "$tmp/stale.tar.gz" > "$tmp/stale.out" 2>&1
 status=$?
 set -e
 test "$status" -ne 0

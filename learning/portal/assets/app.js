@@ -107,7 +107,7 @@
     try {
       const result = await HeyBrowser.execute(source.value, {
         timeoutMs: catalog.profile.wall_clock_ms || 2500,
-        workerUrl: 'assets/hey-browser.js'
+        workerUrl: 'assets/jyt-browser.js'
       });
       output.textContent = [result.stdout || '', result.stderr || ''].filter(Boolean).join('\n');
       renderDiagnostics(result.diagnostics);

@@ -3,18 +3,18 @@
 # a program declaring 4,100 functions (exceeding the retired 4,096 fixed-table ceiling) compiles and executes
 # cleanly with zero dropped declarations and exact return values across the table.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/hey}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
 REPO_ROOT="${HEY_REPO_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 cd "$REPO_ROOT"
 . ./libexec/htgz-env.sh
 
-[ -x "$HEY_RUN" ] || { printf '%s\n' "missing $HEY_RUN; run make build/hey" >&2; exit 1; }
+[ -x "$HEY_RUN" ] || { printf '%s\n' "missing $HEY_RUN; run make build/jayotee" >&2; exit 1; }
 
 COUNT=4100
 WORK="${BUILD_DIR:-$REPO_ROOT/build/regression-function-table-overflow}"
 rm -rf "$WORK"
 mkdir -p "$WORK"
-SRC="$WORK/overflow.hey"
+SRC="$WORK/overflow.jyt"
 
 awk -v n="$COUNT" 'BEGIN {
   for (i = 0; i < n; i++) {

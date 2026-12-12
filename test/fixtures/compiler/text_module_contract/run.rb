@@ -25,13 +25,13 @@ abort 'group size and timeout must be positive' unless options[:group] > 0 && op
 cache_base = ENV['XDG_CACHE_HOME'] || File.join(ENV.fetch('HOME'), RUBY_PLATFORM.include?('darwin') ? 'Library/Caches' : '.cache')
 cache_home = File.join(cache_base, 'Hey', File.basename(root))
 owned_env = {
-  'HEY_ROOT' => root, 'HEY_STDLIB_PATH' => File.join(root, 'stdlib'),
-  'HEY_COMPILER_BUILD_DIR' => File.join(root, 'build'),
-  'HEY_CACHE_HOME' => cache_home,
-  'HEY_PARSER_CACHE_DIR' => File.join(cache_home, 'parser'),
-  'HEY_RUN_CACHE_DIR' => File.join(cache_home, 'run'),
-  'HEY_SOURCE_INDEX_CACHE_DIR' => File.join(cache_home, 'source-index'),
-  'HEY_RUNTIME_OBJECT_CACHE_DIR' => File.join(cache_home, 'runtime-objects')
+  'JYT_ROOT' => root, 'JYT_STDLIB_PATH' => File.join(root, 'stdlib'),
+  'JYT_COMPILER_BUILD_DIR' => File.join(root, 'build'),
+  'JYT_CACHE_HOME' => cache_home,
+  'JYT_PARSER_CACHE_DIR' => File.join(cache_home, 'parser'),
+  'JYT_RUN_CACHE_DIR' => File.join(cache_home, 'run'),
+  'JYT_SOURCE_INDEX_CACHE_DIR' => File.join(cache_home, 'source-index'),
+  'JYT_RUNTIME_OBJECT_CACHE_DIR' => File.join(cache_home, 'runtime-objects')
 }
 owned_env.each do |key, expected|
   abort "Text gate: #{key} must be #{expected}; run test/gate_text_module_contract.sh" unless ENV[key] == expected
@@ -54,13 +54,13 @@ end
 cases = all.select { |c| (!options[:member] || c['member'] == options[:member]) && (!options[:pattern] || options[:pattern].match?(c['id'])) }
 abort 'selection contains no cases' if cases.empty?
 FileUtils.mkdir_p(options[:out])
-identity_paths = %w[build/hey-toolchain build/hey-selfc build/hey-selfc-pipeline-product bin/hey stdlib/Text.jyt stdlib/Result.jyt compiler/generated/runtime_callables.json]
+identity_paths = %w[build/jyt-toolchain build/jyt-selfc build/jyt-selfc-pipeline-product bin/jayotee stdlib/Text.jyt stdlib/Result.jyt compiler/generated/runtime_callables.json]
 identity = lambda { identity_paths.to_h { |p| [p, File.file?(File.join(root, p)) ? Digest::SHA256.file(File.join(root, p)).hexdigest : nil] } }
 starting_identity = identity.call
 # No inherited test/falsification switches silently change this gate's contract.
 base_env = ENV.to_h.reject { |k, _| k.start_with?('HEY_') }
 base_env.merge!(owned_env)
-%w[HEY_BUILD_CACHE HEY_BUILD_CACHE_MAX_BYTES].each do |key|
+%w[JYT_BUILD_CACHE JYT_BUILD_CACHE_MAX_BYTES].each do |key|
   base_env[key] = ENV[key] if ENV.key?(key)
 end
 helper = <<~HEY
@@ -119,18 +119,18 @@ end
 success = lambda { |r, expected| r[:exit] == 0 && !r[:timeout] && !r[:signal] && r[:stdout] == expected && r[:stderr].empty? }
 qualify = lambda do |rows, label|
   dir = File.join(options[:out], label); FileUtils.mkdir_p(dir)
-  source = File.join(dir, 'program.hey'); binary = File.join(dir, 'program')
+  source = File.join(dir, 'program.jyt'); binary = File.join(dir, 'program')
   File.write(source, source_for.call(rows)); File.write(File.join(dir, 'expected.stdout'), expected_for.call(rows))
   return [true, 'prepared'] if options[:prepare]
   expected = expected_for.call(rows); diagnostic = rows.first['diagnostic']
   errors = []
-  r = run.call(dir, 'reference', [File.join(root, 'build/hey'), source], base_env)
+  r = run.call(dir, 'reference', [File.join(root, 'build/jayotee'), source], base_env)
   good = diagnostic ? refused.call(r, expected, diagnostic) : success.call(r, expected)
   errors << 'reference' unless good
   return [errors.empty?, errors.join(',')] if options[:reference]
   # Remove all candidate artifacts so failed builds cannot inherit prior success.
   [binary, binary + '.ll'].each { |p| FileUtils.rm_f(p) }
-  build = run.call(dir, 'build', [File.join(root, 'bin/hey'), 'build', '--keep-ir', source, '-o', binary], base_env)
+  build = run.call(dir, 'build', [File.join(root, 'bin/jayotee'), 'build', '--keep-ir', source, '-o', binary], base_env)
   if build[:exit] != 0 || build[:signal] || build[:timeout]
     semantic_refusal = diagnostic && !build[:signal] && !build[:timeout] &&
       (build[:stdout] + build[:stderr]).include?(diagnostic) && !File.exist?(binary) && !File.exist?(binary + '.ll')

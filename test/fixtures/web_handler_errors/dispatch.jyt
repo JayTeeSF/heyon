@@ -1,0 +1,27 @@
+# Web.dispatch cells for test/gate_web_handler_errors.sh: one transcript, both lanes.
+import 'stdlib:Web'
+import './routes.jyt'
+
+module Show
+  fn line(label, response)
+    says label + ' ' + response.status + ' ' + response.body
+  end
+end
+
+program
+  let plain = ErrApp.plain()
+  let stack = ErrApp.stack()
+  let recovering = ErrApp.recovering()
+  Show.line('boom n=7', Web.dispatch(plain, {method: 'GET', path: '/boom', query: {n: '7'}, headers: {}, body: ''}))
+  Show.line('boom n=ab', Web.dispatch(plain, {method: 'GET', path: '/boom', query: {n: 'ab'}, headers: {}, body: ''}))
+  Show.line('ok after boom', Web.dispatch(plain, {method: 'GET', path: '/ok', query: {}, headers: {}, body: ''}))
+  Show.line('fail', Web.dispatch(plain, {method: 'GET', path: '/fail', query: {}, headers: {}, body: ''}))
+  Show.line('nested', Web.dispatch(plain, {method: 'GET', path: '/nested', query: {}, headers: {}, body: ''}))
+  Show.line('middleware', Web.dispatch(stack, {method: 'GET', path: '/mw-boom', query: {}, headers: {}, body: ''}))
+  Show.line('stack ok', Web.dispatch(stack, {method: 'GET', path: '/ok', query: {}, headers: {}, body: ''}))
+  let recovered = Web.dispatch(recovering, {method: 'GET', path: '/boom', query: {n: 'ab'}, headers: {}, body: ''})
+  Show.line('recover boom', recovered)
+  says 'recover boom nosniff ' + recovered.headers['x-content-type-options']
+  Show.line('recover ok', Web.dispatch(recovering, {method: 'GET', path: '/ok', query: {}, headers: {}, body: ''}))
+  says 'program goes on'
+end

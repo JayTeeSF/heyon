@@ -86,7 +86,7 @@ reads verified physical MIR and calls `HeyLlvm.emit_module(module_value)`; its
 LLVM writer does not reconstruct source expressions. The historical details
 below are retained as migration context, not current API documentation.
 
-### Where it lived: `stdlib/HeyLlvm.hey`
+### Where it lived: `stdlib/HeyLlvm.jyt`
 
 The compiler's largest module (~10,400 lines) with its smallest
 public API:

@@ -8,11 +8,11 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 test -f tools/android/jyt_native_ui_runtime.java
 test -f tools/android/jyt_native_bridge.c
-grep -F '"screens"' examples/mobile/native_android_app.hey >/dev/null
-grep -F '"kind":"secure"' examples/mobile/native_android_app.hey >/dev/null
+grep -F '"screens"' examples/mobile/native_android_app.jyt >/dev/null
+grep -F '"kind":"secure"' examples/mobile/native_android_app.jyt >/dev/null
 
 set +e
-./bin/hey mobile android app --out "$tmp/app" --plan-only > "$tmp/out" 2> "$tmp/err"
+./bin/jayotee mobile android app --out "$tmp/app" --plan-only > "$tmp/out" 2> "$tmp/err"
 rc=$?
 set -e
 if [ "$rc" -eq 69 ] && grep -F 'the Android NDK clang is required' "$tmp/err" >/dev/null; then
@@ -61,8 +61,8 @@ do
   grep -F "$marker" "$receipt" >/dev/null
 done
 
-grep -F '"screens"' "$tmp/app/src/app.hey" >/dev/null
-grep -F '"kind":"secure"' "$tmp/app/src/app.hey" >/dev/null
+grep -F '"screens"' "$tmp/app/src/app.jyt" >/dev/null
+grep -F '"kind":"secure"' "$tmp/app/src/app.jyt" >/dev/null
 
 test -f tools/android/jyt_native_ui_runtime.java
 test -f tools/android/jyt_native_bridge.c

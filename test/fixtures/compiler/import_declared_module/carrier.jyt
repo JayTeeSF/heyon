@@ -1,0 +1,24 @@
+import 'stdlib:JytNames'
+import 'stdlib:JytTokens'
+import 'stdlib:JytSyntaxTree'
+import 'stdlib:Files'
+import 'stdlib:Cli'
+
+program
+  let source = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(Files.read_text('test/fixtures/compiler/import_declared_module/main.jyt')))
+  let provider = JytSyntaxTree.parse_tokens(read_source_text_into_tokens(Files.read_text('test/fixtures/compiler/import_declared_module/ProviderFile.jyt')))
+  let trees = [source, provider]
+  let mode = Cli.args()[0]
+  let edges = []
+  if mode == 'valid'
+    set edges = [{source_unit: 0, import_path: './ProviderFile.jyt', target_unit: 1}]
+  end
+  if mode == 'wrong-source'
+    set edges = [{source_unit: 1, import_path: './ProviderFile.jyt', target_unit: 1}]
+  end
+  if mode == 'invalid-target'
+    set edges = [{source_unit: 0, import_path: './ProviderFile.jyt', target_unit: 99}]
+  end
+  let result = JytNames.collect_program_resolved(trees, edges)
+  says len(result.resolved_calls)
+end

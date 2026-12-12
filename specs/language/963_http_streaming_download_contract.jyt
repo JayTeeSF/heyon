@@ -1,0 +1,24 @@
+spec 'HTTP download is byte preserving bounded checksum aware and atomically published'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Http'
+import 'stdlib:Text'
+import 'stdlib:Tls'
+
+program
+  let http_source = Files.read_text('stdlib/Http.jyt')
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  let downloader = Files.read_text('test/fixtures/tls/live_download_client.jyt')
+  let capabilities = Http.transport_capabilities()
+  says Text.contains?(http_source, 'fn download(url, destination, options)')
+  says Text.contains?(http_source, 'curl_replacement_ready: true')
+  says Text.contains?(http_source, 'http_download_stream_chunked')
+  says Text.contains?(http_source, 'expected_sha256')
+  says Text.contains?(http_source, 'Files.move(temporary, destination)') and !Text.contains?(runtime, 'hey_http_download_builtin')
+  says Text.contains?(downloader, "Http.download('https://127.0.0.1:'")
+  says !Text.contains?(downloader, "Process.run_argv(['curl'")
+  says capabilities.curl_replacement_ready
+  says Tls.provider() == 'openssl'
+end

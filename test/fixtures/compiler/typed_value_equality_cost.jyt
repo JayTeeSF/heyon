@@ -1,0 +1,52 @@
+# Measures loop-count invariance, not absolute totals: the gate runs this at two HEY_EQ_COST_ITERATIONS values and requires identical deltas, counts and bytes reported separately and never netted.
+
+program
+  says 'control'
+  let n1 = __compiler_node_make('expr', ['cost.jyt', 1, 'text', 42])
+  let n2 = __compiler_node_make('expr', ['cost.jyt', 1, 'text', 42])
+  let f1 = __compiler_node_read(n1, 18)
+  let f2 = __compiler_node_read(n2, 18)
+  let n3 = __compiler_node_make('expr', ['cost.jyt', 1, 'text', 'return'])
+  let bor = __compiler_node_borrow_begin(n3, 18)
+  let hits = 0
+
+  # First touch of each shape must stay BEFORE the window, or one-time lazy-init traffic is charged to the loop.
+  if f1 == f2
+    set hits = hits + 1
+  end
+  if bor == 'return'
+    set hits = hits + 1
+  end
+
+  # Read and convert the iteration count BEFORE the window: the env string's length differs between runs and would look like a per-comparison cost.
+  let limit = to_i(env_get('HEY_EQ_COST_ITERATIONS'))
+
+  let a0 = allocations()
+  says 'pre_xmalloc_calls=' + a0.xmalloc_calls
+  says 'pre_xmalloc_bytes=' + a0.xmalloc_bytes
+  says 'pre_strdup_calls=' + a0.strdup_calls
+  says 'pre_strdup_bytes=' + a0.strdup_bytes
+  says 'pre_clones=' + a0.clones
+  says 'pre_string_values=' + a0.string_values
+
+  let i = 0
+  while i < limit
+    if f1 == f2
+      set hits = hits + 1
+    end
+    if bor == 'return'
+      set hits = hits + 1
+    end
+    set i = i + 1
+  end
+
+  let a1 = allocations()
+  says 'post_xmalloc_calls=' + a1.xmalloc_calls
+  says 'post_xmalloc_bytes=' + a1.xmalloc_bytes
+  says 'post_strdup_calls=' + a1.strdup_calls
+  says 'post_strdup_bytes=' + a1.strdup_bytes
+  says 'post_clones=' + a1.clones
+  says 'post_string_values=' + a1.string_values
+  __compiler_node_borrow_end(bor)
+  says 'done'
+end

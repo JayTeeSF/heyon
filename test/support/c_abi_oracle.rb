@@ -31,7 +31,7 @@ module CAbiOracle
   end
 
   # The runtime header's declarations on TARGET, validated. `out` receives the stub headers and the record.
-  def describe(target, root:, out:, cc: ENV.fetch('HEY_LLVM_CC', 'clang'), header: 'runtime/hey_runtime.h')
+  def describe(target, root:, out:, cc: ENV.fetch('JYT_LLVM_CC', 'clang'), header: 'runtime/jyt_runtime.h')
     record = CAbiTypes.describe(cc: cc, target: target, header: File.join(root, header),
                                 includes: [File.join(root, 'runtime'), File.join(root, 'compiler/generated')],
                                 flags: ['-nostdlibinc', '-isystem', stubs(out)])

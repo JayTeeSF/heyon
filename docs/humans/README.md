@@ -21,7 +21,7 @@ These documents describe the current language, compiler, runtime, and release di
 ## Build and distribution
 
 - [Install, cross-compile & deploy everywhere](install-and-deploy-everywhere.md) — plain-English start-to-ship guide across CLIs, Web APIs, Desktop GUIs, and Mobile/TV apps.
-- [Distributed Jayotee: work, durability, and package boundaries](distributed-hey-work-and-durability.md) — design recommendation and failure conformance matrix; distributed Jobs is not yet implemented.
+- [Distributed Jayotee: work, durability, and package boundaries](distributed-jayotee-work-and-durability.md) — design recommendation and failure conformance matrix; distributed Jobs is not yet implemented.
 
 ## Maintenance
 

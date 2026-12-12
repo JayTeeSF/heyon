@@ -63,7 +63,7 @@ An immutable Jayotee object containing a handle does not make the underlying res
 
 ## Jayotee-compiled libraries (the compiled REPL)
 
-One kind of library is not a package: a library the Jayotee compiler itself emits, today only a compiled REPL entry (`jayotee repl`, `tools/hey_repl.hey`). It is loaded by the same `Native.open`, with three additions to ABI v2 that a package can never use:
+One kind of library is not a package: a library the Jayotee compiler itself emits, today only a compiled REPL entry (`jayotee repl`, `tools/jyt_repl.jyt`). It is loaded by the same `Native.open`, with three additions to ABI v2 that a package can never use:
 
 - the value tag `HEY_NATIVE_VALUE_HEY` (9): a Jayotee value passed as the runtime's own value cell, opaque in the header. As an argument it is borrowed for the call; as a result the callee hands over a cell it owns, taken unchanged. No conversion and no copy happen at the crossing;
 - the function flag `HEY_NATIVE_FUNCTION_HEY_ABI`: tag 9 is legal only on a function with this flag, and `Native.open` refuses a descriptor that uses it elsewhere;

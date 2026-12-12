@@ -3,16 +3,16 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-hey_bin="${HEY_BIN:-${HEY_RUN:-}}"
+hey_bin="${JYT_BIN:-${HEY_RUN:-}}"
 if [ -z "$hey_bin" ]; then
-  if [ -x ./bin/hey ]; then
-    hey_bin=./bin/hey
-  elif [ -n "${HEY_COMPILER_BUILD_DIR:-}" ] && [ -x "$HEY_COMPILER_BUILD_DIR/hey" ]; then
-    hey_bin="$HEY_COMPILER_BUILD_DIR/hey"
-  elif [ -x ./build/hey ]; then
-    hey_bin=./build/hey
+  if [ -x ./bin/jayotee ]; then
+    hey_bin=./bin/jayotee
+  elif [ -n "${JYT_COMPILER_BUILD_DIR:-}" ] && [ -x "$JYT_COMPILER_BUILD_DIR/hey" ]; then
+    hey_bin="$JYT_COMPILER_BUILD_DIR/hey"
+  elif [ -x ./build/jayotee ]; then
+    hey_bin=./build/jayotee
   else
-    hey_bin="${HEY_BIN:-./bin/hey}"
+    hey_bin="${JYT_BIN:-./bin/jayotee}"
   fi
 fi
 

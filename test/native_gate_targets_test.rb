@@ -18,7 +18,7 @@ class NativeGateTargetsTest < Minitest::Test
     profile = if ENV.key?('TARGET_PROFILE') && !ENV['TARGET_PROFILE'].to_s.empty?
                 JSON.parse(File.read(ENV.fetch('TARGET_PROFILE')))
               else
-                JSON.parse(command([File.join(ROOT, 'bin/hey'), 'toolchain', '--target-profile', '--compiler', 'clang']))
+                JSON.parse(command([File.join(ROOT, 'bin/jayotee'), 'toolchain', '--target-profile', '--compiler', 'clang']))
               end
     native_target = NativeRuntimeObjects.target_flags(profile)
     Dir.mktmpdir('native-gate-targets-') do |o|

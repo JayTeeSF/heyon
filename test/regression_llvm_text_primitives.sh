@@ -24,12 +24,12 @@ set -eu
 REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO"
 . ./libexec/htgz-env.sh
-export HEY_NO_RUNTIME_OBJECT_CACHE=1
+export JYT_NO_RUNTIME_OBJECT_CACHE=1
 
-HEY="$REPO/bin/hey"
-HEY_RUN="$REPO/bin/hey"
+HEY="$REPO/bin/jayotee"
+HEY_RUN="$REPO/bin/jayotee"
 # A missing product tool is a failure, never a skip.
-for _tool in build/hey-selfc build/hey; do
+for _tool in build/jyt-selfc build/jayotee; do
   [ -x "$REPO/$_tool" ] || { printf 'llvm-text-primitives: RED: %s missing (make %s)\n' "$_tool" "$_tool" >&2; exit 1; }
 done
 
@@ -42,7 +42,7 @@ fail() { printf 'llvm-text-primitives: %s\n' "$1" >&2; exit 1; }
 # application passes. A str/pstr receiver took the literal-separator sub-arm and built even unrepaired,
 # so a str fixture would have caught none of this -- `str_split` is here to pin exactly that.
 
-cat > "$TMP/boxed_split.hey" <<'HEY'
+cat > "$TMP/boxed_split.jyt" <<'HEY'
 private fn segs(name)
   let parts = split(name, '.')
   says len(parts)
@@ -52,7 +52,7 @@ program
 end
 HEY
 
-cat > "$TMP/str_split.hey" <<'HEY'
+cat > "$TMP/str_split.jyt" <<'HEY'
 program
   let name = 'a.b.c'
   let parts = split(name, '.')
@@ -60,7 +60,7 @@ program
 end
 HEY
 
-cat > "$TMP/text_split.hey" <<'HEY'
+cat > "$TMP/text_split.jyt" <<'HEY'
 import 'stdlib:Text'
 
 private fn segs(path)
@@ -72,7 +72,7 @@ program
 end
 HEY
 
-cat > "$TMP/text_split_literals.hey" <<'HEY'
+cat > "$TMP/text_split_literals.jyt" <<'HEY'
 import 'stdlib:Text'
 
 program
@@ -84,7 +84,7 @@ HEY
 # A boxed PATH receiver. hey_llvm_str_part_value resolves whole locals only and cannot see this, so
 # dropping the `formatted` guard alone would NOT have fixed it -- and the application spells six of its
 # call sites exactly this way (Text.split(entry.path, '/')).
-cat > "$TMP/path_receiver.hey" <<'HEY'
+cat > "$TMP/path_receiver.jyt" <<'HEY'
 import 'stdlib:Text'
 
 private fn seg(entry)
@@ -96,7 +96,7 @@ program
 end
 HEY
 
-cat > "$TMP/text_lines.hey" <<'HEY'
+cat > "$TMP/text_lines.jyt" <<'HEY'
 import 'stdlib:Text'
 
 private fn count(document)
@@ -108,7 +108,7 @@ program
 end
 HEY
 
-cat > "$TMP/len_inline.hey" <<'HEY'
+cat > "$TMP/len_inline.jyt" <<'HEY'
 private fn nsegs(name)
   return len(split(name, '.'))
 end
@@ -117,7 +117,7 @@ program
 end
 HEY
 
-cat > "$TMP/nontext_for_target.hey" <<'HEY'
+cat > "$TMP/nontext_for_target.jyt" <<'HEY'
 private fn mk(s)
   return split(s, ',')
 end
@@ -130,7 +130,7 @@ HEY
 
 # A for-target containing a SPACE. The 4-token `split(for_body, ' ')` reparse killed this one line
 # before the target chain could look at it, with a DIFFERENT diagnostic ("unsupported for record").
-cat > "$TMP/spaced_for_target.hey" <<'HEY'
+cat > "$TMP/spaced_for_target.jyt" <<'HEY'
 private fn mk2(a, b)
   return split(a, b)
 end
@@ -141,7 +141,7 @@ program
 end
 HEY
 
-cat > "$TMP/lines_for_target.hey" <<'HEY'
+cat > "$TMP/lines_for_target.jyt" <<'HEY'
 import 'stdlib:Text'
 
 private fn each(document)
@@ -158,7 +158,7 @@ HEY
 # collection AFTERWARDS -- the target expression is evaluated three separate times, so a lowering that
 # consumed, corrupted or mis-owned the collection changes the second and third answers. The `len(...)`
 # in the middle is the same expression read in a different consuming position.
-cat > "$TMP/lines_semantics.hey" <<'HEY'
+cat > "$TMP/lines_semantics.jyt" <<'HEY'
 import 'stdlib:Text'
 
 private fn each(document)
@@ -177,7 +177,7 @@ HEY
 
 # THE ARCHITECTURE FALSIFIER. `rows` is an arbitrary in-unit function returning a list literal: not a
 # builtin, not Text, not on hey_llvm_native_facade_module?.
-cat > "$TMP/arbitrary_for_target.hey" <<'HEY'
+cat > "$TMP/arbitrary_for_target.jyt" <<'HEY'
 private fn rows(a, b)
   return [a, b, 'z']
 end
@@ -193,10 +193,10 @@ FIXTURES="boxed_split str_split text_split text_split_literals path_receiver tex
 # ---- GREEN: the HEY emitter owns every build AND reproduces the interpreter ------------------------
 printf 'green (oracle = the interpreter):\n'
 for f in $FIXTURES; do
-  "$HEY_RUN" "$TMP/$f.hey" >"$TMP/$f.oracle" 2>&1 \
+  "$HEY_RUN" "$TMP/$f.jyt" >"$TMP/$f.oracle" 2>&1 \
     || fail "$f: the INTERPRETER could not run this fixture: $(cat "$TMP/$f.oracle")"
 
-  "$HEY" build --receipt "$TMP/$f.hey" -o "$TMP/$f.bin" >"$TMP/$f.log" 2>&1 \
+  "$HEY" build --receipt "$TMP/$f.jyt" -o "$TMP/$f.bin" >"$TMP/$f.log" 2>&1 \
     || fail "$f: llvm build failed; see $TMP/$f.log"
   # Correct output through the LEGACY consumer would look identical, so assert the Hey emitter answered.
   ! grep -q 'MIR-to-LLVM emission failed' "$TMP/$f.log" \

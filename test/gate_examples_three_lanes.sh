@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every example program under examples/*.hey answers IDENTICALLY (stdout and exit code) on the interpreter, the stage0
+# Every example program under examples/*.jyt answers IDENTICALLY (stdout and exit code) on the interpreter, the stage0
 # lane and the Hey LLVM lane, the Hey LLVM binary under env -i -- and the interpreter
 # is first held to the example's own `spec` block, so a stale example is red too. The Maintainer's order: the one-true
 # compiler must never discover a bug in the stdlib OR in any example Hey code. Same engine and expectations

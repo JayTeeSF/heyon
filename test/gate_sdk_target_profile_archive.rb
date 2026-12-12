@@ -4,18 +4,18 @@ require 'json'
 require 'digest'
 require 'fileutils'
 require 'open3'
-HEY_RUN_BIN = ENV.fetch('HEY_RUN', File.expand_path('../build/hey', __dir__))
+HEY_RUN_BIN = ENV.fetch('HEY_RUN', File.expand_path('../build/jayotee', __dir__))
 root = File.expand_path('..', __dir__)
 seed = File.expand_path(ENV.fetch('HEYC'))
 out = File.expand_path(ENV.fetch('OUT'))
 sdk = out+'/sdk'
 raise 'fresh archive fixture required' if File.exist?(sdk)
-%w[bin libexec/hey lib/hey/runtime lib/hey/toolchain stdlib].each { |dir| FileUtils.mkdir_p(sdk+'/'+dir) }
-%w[bin/hey bin/hey-selfc bin/hey-package libexec/hey/hey-toolchain libexec/hey/hey-full libexec/hey/hey-resolve libexec/hey-target-profile].each { |file| FileUtils.cp(seed,sdk+'/'+file) }
-%w[hey_runtime.o].each { |file| File.write(sdk+'/lib/hey/runtime/'+file,"packaging fixture only\n") }
+%w[bin libexec/jyt lib/hey/runtime lib/hey/toolchain stdlib].each { |dir| FileUtils.mkdir_p(sdk+'/'+dir) }
+%w[bin/jayotee bin/jayotee-selfc bin/jayotee-package libexec/jyt/jyt-toolchain libexec/jyt/jyt-full libexec/jyt/jyt-resolve libexec/jyt-target-profile].each { |file| FileUtils.cp(seed,sdk+'/'+file) }
+%w[jyt_runtime.o].each { |file| File.write(sdk+'/lib/hey/runtime/'+file,"packaging fixture only\n") }
 File.write(sdk+'/lib/hey/toolchain/STATUS.md',"Target: linux-x64\nself_contained_sdk=true\nPackaging fixture only; not product qualification.\n")
-File.write(sdk+'/stdlib/fixture.hey',"# packaging fixture only\n")
-env = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |key| [key,nil] }.merge('HEY_ROOT'=>root,'HEY_STDLIB_PATH'=>root+'/stdlib')
+File.write(sdk+'/stdlib/fixture.jyt',"# packaging fixture only\n")
+env = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |key| [key,nil] }.merge('JYT_ROOT'=>root,'JYT_STDLIB_PATH'=>root+'/stdlib')
 rows = []; failures = []
 run = lambda do |name,args,expected=0|
   stdout,stderr,status = Open3.capture3(env,*args,chdir:root)
@@ -28,7 +28,7 @@ tool = [HEY_RUN_BIN,root+'/tools/jyt_target_archive.jyt']
 archive = out+'/complete.tar.gz'
 run.call('pack-present',tool+['pack','--sdk',sdk,'--target','linux-x64','--out',archive])
 run.call('verify-present',tool+['verify','--archive',archive,'--target','linux-x64','--extract-to',out+'/verified'])
-required = %w[libexec/hey-target-profile libexec/hey/hey-full libexec/hey/hey-resolve]
+required = %w[libexec/jyt-target-profile libexec/jyt/jyt-full libexec/jyt/jyt-resolve]
 payload = Dir.glob(out+'/verified/hey-*').find { |path| File.directory?(path) } || raise('no verified payload')
 required.each_with_index do |relative,index|
   held = out+'/withheld-'+index.to_s

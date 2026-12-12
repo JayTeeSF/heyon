@@ -12,7 +12,7 @@ clean_env = ENV.keys.grep(/\A(HEY_|HTGZ_)/).to_h { |k| [k, nil] }
 Dir.mktmpdir('native-test-drivers') do |tmp|
   withheld = File.join(tmp, 'withheld', 'hey-selfc-pipeline-product')
   env = clean_env.merge('PIPELINE' => withheld, 'C_PIPELINE' => withheld)
-  %w[test/hey_ir_rewrites_test.rb test/real_ir_c_exec_test.rb].each do |driver|
+  %w[test/jyt_ir_rewrites_test.rb test/real_ir_c_exec_test.rb].each do |driver|
     out = File.join(tmp, File.basename(driver, '.rb'))
     stdout, stderr, status = Open3.capture3(env.merge('OUT' => out), RbConfig.ruby, driver, chdir: ROOT)
     text = stdout + stderr
@@ -27,15 +27,15 @@ Dir.mktmpdir('native-test-drivers') do |tmp|
   end
 
   # Negative controls for retired hey-interp and --interpret mode:
-  %w[bin/hey build/hey build/hey-full].each do |rel|
+  %w[bin/jayotee build/jayotee build/jyt-full].each do |rel|
     exe = File.join(ROOT, rel)
     unless File.executable?(exe)
       failures << "#{rel}: expected compiled launcher executable to exist"
       next
     end
     stdout, stderr, status = Open3.capture3(
-      clean_env.merge('HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'), 'HEY_CACHE_HOME' => File.join(tmp, 'cache')),
-      exe, '--interpret', 'examples/hello.hey',
+      clean_env.merge('JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'), 'JYT_CACHE_HOME' => File.join(tmp, 'cache')),
+      exe, '--interpret', 'examples/hello.jyt',
       chdir: ROOT
     )
     text = stdout + stderr

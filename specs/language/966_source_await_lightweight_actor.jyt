@@ -1,0 +1,18 @@
+spec 'source await yields native pooled actors and re-enters through the mailbox'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let fixture = Files.read_text('test/fixtures/io/await_actor.jyt')
+  let compiler = Files.read_text('stdlib/JytMirLowering.jyt') + "\n" + Files.read_text('stdlib/JytMirBackendPrep.jyt') + "\n" + Files.read_text('stdlib/JytMirLlvm.jyt')
+  let runtime = (Files.read_text('runtime/jyt_str.c') + "\n" + Files.read_text('runtime/jyt_rt_internal.h') + "\n" + Files.read_text('runtime/jyt_rt_alloc.c') + "\n" + Files.read_text('runtime/jyt_rt_errors.c') + "\n" + Files.read_text('runtime/jyt_rt_strings.c') + "\n" + Files.read_text('runtime/jyt_rt_bigint.c') + "\n" + Files.read_text('runtime/jyt_rt_containers.c') + "\n" + Files.read_text('runtime/jyt_rt_bytes.c') + "\n" + Files.read_text('runtime/jyt_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/jyt_rt_actors.c') + "\n" + Files.read_text('runtime/jyt_rt_workers_jobs.c'))
+  says Text.contains?(fixture, "await [reader], 2000, 'pipe-ready'")
+  says Text.contains?(compiler, 'jyt_llvm_actor_await')
+  says Text.contains?(compiler, 'jyt_llvm_actor_spawn_record')
+  says Text.contains?(runtime, 'jyt_io_select_async_builtin')
+  says Text.contains?(runtime, 'return "epoll"')
+  says Text.contains?(runtime, 'return "kqueue"')
+end

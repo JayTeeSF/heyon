@@ -6,14 +6,14 @@ OUT=build/regression-generation2-scheduler
 rm -rf "$OUT"
 mkdir -p "$OUT"
 # The workloads are built with the product compiler (`hey build`). A missing product compiler fails, never skips.
-[ -x "$ROOT/build/hey-selfc" ] || { echo 'generation2 scheduler: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/jyt-selfc" ] || { echo 'generation2 scheduler: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
 
 for workload in actor worker job stream
 do
-  ./bin/hey build "test/fixtures/workloads/scheduler_${workload}_profile.hey" -o "$OUT/$workload" >/dev/null
+  ./bin/jayotee build "test/fixtures/workloads/scheduler_${workload}_profile.jyt" -o "$OUT/$workload" >/dev/null
 done
 
-./libexec/perf scheduler \
+./bin/subcmds/jayotee-scheduler-profile \
   --skip-build \
   --workloads actor,worker,job,stream \
   --out "$OUT" \
@@ -25,4 +25,4 @@ done
   --stream-items 100 \
   --rounds 5 >/dev/null
 
-./bin/hey tools/check_generation2_scheduler.jyt "$OUT/matrix.tsv"
+./bin/jayotee tools/check_generation2_scheduler.jyt "$OUT/matrix.tsv"

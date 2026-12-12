@@ -4,14 +4,14 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-SELFC="$ROOT/build/hey-selfc"
+SELFC="$ROOT/build/jyt-selfc"
 test -x "$SELFC"
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT HUP INT TERM
 
 mkdir -p "$OUT/project/probes"
-cat > "$OUT/project/probes/p.hey" <<'EOF'
+cat > "$OUT/project/probes/p.jyt" <<'EOF'
 program
   says 'spelling-token'
 end
@@ -22,10 +22,10 @@ emit() {
   spelling=$2
   label=$3
   ( cd "$OUT/project" && env \
-      HEY_ROOT="$ROOT" \
-      HEY_STDLIB_PATH="$ROOT/stdlib" \
-      HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-      HEY_PARSER_CACHE_DIR="$OUT/parser-$order" \
+      JYT_ROOT="$ROOT" \
+      JYT_STDLIB_PATH="$ROOT/stdlib" \
+      JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+      JYT_PARSER_CACHE_DIR="$OUT/parser-$order" \
       "$SELFC" --emit-hir "$spelling" --sidecar-dir "$OUT/sidecars-$order-$label" \
       -o "$OUT/$order-$label.hir" ) > "$OUT/$order-$label.log" 2>&1
 }
@@ -46,22 +46,22 @@ assert_application() {
 
 # Order A: the `./` spelling populates the shared parser cache first.
 mkdir -p "$OUT/parser-a"
-emit a "./probes/p.hey" dot
-emit a "probes/p.hey"   bare
+emit a "./probes/p.jyt" dot
+emit a "probes/p.jyt"   bare
 assert_application "$OUT/a-dot.hir"  "dot-first / dot"
 assert_application "$OUT/a-bare.hir" "dot-first / bare"
 
 # Order B: the bare spelling populates it first -- flipping WHICH spelling breaks is the signature of the cache-order defect.
 mkdir -p "$OUT/parser-b"
-emit b "probes/p.hey"   bare
-emit b "./probes/p.hey" dot
+emit b "probes/p.jyt"   bare
+emit b "./probes/p.jyt" dot
 assert_application "$OUT/b-bare.hir" "bare-first / bare"
 assert_application "$OUT/b-dot.hir"  "bare-first / dot"
 
 # Deeper `/./` and `/../` spellings of the same file must agree too.
 mkdir -p "$OUT/parser-c"
-emit c "probes/./p.hey"        dotmid
-emit c "probes/../probes/p.hey" dotdot
+emit c "probes/./p.jyt"        dotmid
+emit c "probes/../probes/p.jyt" dotdot
 assert_application "$OUT/c-dotmid.hir" "embedded ./"
 assert_application "$OUT/c-dotdot.hir" "embedded ../"
 

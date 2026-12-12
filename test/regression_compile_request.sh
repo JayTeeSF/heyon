@@ -2,14 +2,14 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-for tool in build/hey-selfc; do
+for tool in build/jyt-selfc; do
   [ -x "$tool" ] || { echo "compile request: $tool is missing; run make $tool" >&2; exit 1; }
 done
 out=build/regression-compile-request
 rm -rf "$out" && mkdir -p "$out"
-./build/hey tools/check_compile_request.jyt
-HEY_COMPILER_BUILD_DIR="$out/compiler" \
-  ./build/hey-selfc --receipt examples/hello.hey -o "$out/hello" >"$out/receipt"
+./build/jayotee tools/check_compile_request.jyt
+JYT_COMPILER_BUILD_DIR="$out/compiler" \
+  ./build/jyt-selfc --receipt examples/hello.jyt -o "$out/hello" >"$out/receipt"
 grep '^selfhost_emitter_backend=llvm$' "$out/receipt" >/dev/null
 grep '^selfhost_output_backend=llvm$' "$out/receipt" >/dev/null
 grep '^selfhost_consumer=hey-llvm-text$' "$out/receipt" >/dev/null

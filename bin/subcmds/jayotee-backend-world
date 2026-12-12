@@ -21,7 +21,7 @@ usage() {
   cat <<'HELP'
 Hey whole-repository backend gate
 
-Discovers repository .hey files, runs their specs on the interpreter where present,
+Discovers repository .jyt files, runs their specs on the interpreter where present,
 runs program files on the interpreter (the reference lane, proved by its lane
 receipt), builds/runs them through the requested product lanes, and records
 unsupported, build_failed, run_failed, lane_unproven, output_mismatch, and ok rows
@@ -42,7 +42,7 @@ Options:
   --paths "examples specs/language"  directories/files to scan
   --backend NAME                     interpreter, self-hosted, llvm, or all
   --backends "interpreter llvm"      backend list
-  --max N                            stop after N discovered .hey files; 0 means all
+  --max N                            stop after N discovered .jyt files; 0 means all
   --timeout-seconds N                alias for --run-timeout-seconds; default 10
   --run-timeout-seconds N            per-app run timeout when timeout(1) exists; default 10
   --build-timeout-seconds N          per-build timeout when timeout(1) exists; default 0 disables build timeout
@@ -191,11 +191,11 @@ compare_output() { # compare_output REF_RUN_STATUS REF_OUT PRODUCT_OUT DIFF
 # required) and its transcript is compared with a product transcript that differs by one character.
 red_dir="$OUT/red-control"
 rm -rf "$red_dir"; mkdir -p "$red_dir"
-printf "program\n  says 'red control'\nend\n" >"$red_dir/planted.hey"
+printf "program\n  says 'red control'\nend\n" >"$red_dir/planted.jyt"
 printf 'red control!\n' >"$red_dir/planted-product.out"
 red_status=run_failed
-if run_app "$red_dir/planted-interp.out" "$red_dir/planted-interp.time" "$ROOT/bin/jayotee" "$red_dir/planted.hey" ; then red_status=ok; fi
-[ "$red_status" = ok ] || { echo "hey-backend-world: RED control could not run: the compile-and-run lane did not run $red_dir/planted.hey" >&2; exit 1; }
+if run_app "$red_dir/planted-interp.out" "$red_dir/planted-interp.time" "$ROOT/bin/jayotee" "$red_dir/planted.jyt" ; then red_status=ok; fi
+[ "$red_status" = ok ] || { echo "hey-backend-world: RED control could not run: the compile-and-run lane did not run $red_dir/planted.jyt" >&2; exit 1; }
 red_verdict="$(compare_output ok "$red_dir/planted-interp.out" "$red_dir/planted-product.out" "$red_dir/planted.diff")"
 same_verdict="$(compare_output ok "$red_dir/planted-interp.out" "$red_dir/planted-interp.out" "$red_dir/same.diff")"
 if [ "$red_verdict" != output_mismatch ] || [ "$same_verdict" != ok ]; then
@@ -207,9 +207,9 @@ list_file="$OUT/files.list"
 : >"$list_file"
 for item in $PATHS; do
   if [ -f "$ROOT/$item" ]; then
-    case "$item" in *.hey) printf '%s\n' "$item" >>"$list_file" ;; esac
+    case "$item" in *.jyt) printf '%s\n' "$item" >>"$list_file" ;; esac
   elif [ -d "$ROOT/$item" ]; then
-    (cd "$ROOT" && find "$item" -type f -name '*.hey' | sort) >>"$list_file"
+    (cd "$ROOT" && find "$item" -type f -name '*.jyt' | sort) >>"$list_file"
   fi
 done
 # De-duplicate while preserving order enough for deterministic smoke use.
@@ -226,10 +226,10 @@ if [ "$JOBS" -gt 1 ]; then
   if ! command -v xargs >/dev/null 2>&1; then echo "--jobs requires xargs" >&2; exit 2; fi
   # Warm the shared runtime object and self-host emitter BEFORE workers start, or each worker recompiles both.
   if printf '%s\n' "$BACKENDS" | grep 'llvm' >/dev/null 2>&1; then
-    "$ROOT/bin/jayotee" build "$ROOT/examples/hello.hey" -o "$OUT/apps/.backend-world-prewarm-llvm" >/dev/null 2>&1 || true
+    "$ROOT/bin/jayotee" build "$ROOT/examples/hello.jyt" -o "$OUT/apps/.backend-world-prewarm-llvm" >/dev/null 2>&1 || true
   fi
   if printf '%s\n' "$BACKENDS" | grep 'self-hosted' >/dev/null 2>&1; then
-    JYT_ROOT="$ROOT" "$ROOT/bin/subcmds/jayotee-selfc" "$ROOT/examples/hello.hey" -o "$OUT/apps/.backend-world-prewarm-self" >/dev/null 2>&1 || true
+    JYT_ROOT="$ROOT" "$ROOT/bin/subcmds/jayotee-selfc" "$ROOT/examples/hello.jyt" -o "$OUT/apps/.backend-world-prewarm-self" >/dev/null 2>&1 || true
   fi
   worker_list="$OUT/files.work.list"
   if [ "$MAX" -gt 0 ]; then awk -v max="$MAX" 'NR <= max { print }' "$list_file" >"$worker_list"; else cp "$list_file" "$worker_list"; fi

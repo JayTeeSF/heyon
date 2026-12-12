@@ -5,11 +5,11 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-SRC=runtime/hey_runtime_bundle.c
+SRC=runtime/jyt_runtime_bundle.c
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
-# Half A: a call is COVERED only in the guard half tvOS never compiles — spawn family in the #else of `#if defined(HEY_RUNTIME_NO_PROCESS_SPAWN)`, sigaltstack in the #if of `#if !defined(HEY_RUNTIME_NO_SIGALTSTACK)`.
+# Half A: a call is COVERED only in the guard half tvOS never compiles — spawn family in the #else of `#if defined(JYT_RUNTIME_NO_PROCESS_SPAWN)`, sigaltstack in the #if of `#if !defined(JYT_RUNTIME_NO_SIGALTSTACK)`.
 audit() {
   awk '
     function strip(l) {            # crude but sufficient comment/# removal
@@ -42,8 +42,8 @@ audit() {
       }
       if (line ~ /^[ \t]*#[ \t]*if(def|ndef)?([^A-Za-z0-9_]|$)/) {
         depth++
-        if (line ~ /HEY_RUNTIME_NO_PROCESS_SPAWN/ && line !~ /!defined/) kind[depth] = "spawn"
-        else if (line ~ /HEY_RUNTIME_NO_SIGALTSTACK/ && line ~ /!defined/) kind[depth] = "sigalt"
+        if (line ~ /JYT_RUNTIME_NO_PROCESS_SPAWN/ && line !~ /!defined/) kind[depth] = "spawn"
+        else if (line ~ /JYT_RUNTIME_NO_SIGALTSTACK/ && line ~ /!defined/) kind[depth] = "sigalt"
         else kind[depth] = "other"
         branch[depth] = "then"
         next
@@ -62,9 +62,9 @@ audit() {
       # early draft of this gate reported "ok" on the very source that fails
       # to compile because of it. A gate has to be seen red.
       if (line ~ /(^|[^A-Za-z0-9_])sigaltstack[ \t]*\(/ && !sigalt_ok)
-        printf "UNGUARDED %s:%d sigaltstack (needs HEY_RUNTIME_NO_SIGALTSTACK)\n", FILENAME, FNR
+        printf "UNGUARDED %s:%d sigaltstack (needs JYT_RUNTIME_NO_SIGALTSTACK)\n", FILENAME, FNR
       if (line ~ /(^|[^A-Za-z0-9_])(posix_spawn|posix_spawnp|posix_spawn_file_actions_[a-z0-9_]+|posix_spawnattr_[a-z0-9_]+|execv|execve|execvp|execvP|execl|execlp|execle|fork|vfork|system)[ \t]*\(/ && !spawn_ok)
-        printf "UNGUARDED %s:%d prohibited-spawn-family (needs HEY_RUNTIME_NO_PROCESS_SPAWN)\n", FILENAME, FNR
+        printf "UNGUARDED %s:%d prohibited-spawn-family (needs JYT_RUNTIME_NO_PROCESS_SPAWN)\n", FILENAME, FNR
     }
   ' "$1"
 }
@@ -77,7 +77,7 @@ done
 if [ -s "$tmp/audit.txt" ]; then
   cat "$tmp/audit.txt" >&2
   echo "regression: $SRC calls a tvOS/watchOS-prohibited API outside its guard." >&2
-  echo "Wrap it like hey_command_run_direct (spawn) or hey_web_install_fatal_handlers (sigaltstack)." >&2
+  echo "Wrap it like hey_command_run_direct (spawn) or jyt_web_install_fatal_handlers (sigaltstack)." >&2
   exit 1
 fi
 echo "tvos-prohibited-apis: half A ok — every prohibited call site is guard-covered"

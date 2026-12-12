@@ -1,0 +1,31 @@
+spec "parallel sleep example"
+  expect stdout "done\ndone\ndone\ndone\n"
+end
+
+# Demonstrates native worker-pool actors: each actor receives one sleep duration,
+# sleeps independently, prints done, and exits. A compiled build (bin/jayotee build)
+# always schedules these actors on the runtime worker pool, not one pthread per actor.
+
+actor sleeper
+  receive ms
+  sleep ms
+  says 'done'
+  exit
+end
+
+program
+  let a = spawn sleeper
+  let b = spawn sleeper
+  let c = spawn sleeper
+  let d = spawn sleeper
+
+  send a, 100
+  send b, 100
+  send c, 100
+  send d, 100
+
+  join a
+  join b
+  join c
+  join d
+end

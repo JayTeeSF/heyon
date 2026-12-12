@@ -23,17 +23,17 @@ else
 end
 
 ENV['XDG_CACHE_HOME'] = File.join(OUT, 'xdg-cache')
-ENV['HEY_CACHE_HOME'] = File.join(OUT, 'hey-cache')
-ENV['HEY_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
-ENV['HEY_ROOT'] = ROOT
-ENV['HEY_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
+ENV['JYT_CACHE_HOME'] = File.join(OUT, 'hey-cache')
+ENV['JYT_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
+ENV['JYT_ROOT'] = ROOT
+ENV['JYT_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
 ENV['TMPDIR'] ||= Dir.tmpdir
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
-DRIVER = File.expand_path(ENV.fetch('OWNERSHIP_PIPELINE', File.join(ROOT, 'build/hey-selfc-pipeline-product')))
+DRIVER = File.expand_path(ENV.fetch('OWNERSHIP_PIPELINE', File.join(ROOT, 'build/jyt-selfc-pipeline-product')))
 
 MIR_ENVELOPE = begin
-  probe_hey = File.join(OUT, 'envelope_probe.hey')
+  probe_hey = File.join(OUT, 'envelope_probe.jyt')
   probe_adm = File.join(OUT, 'envelope_probe.adm.json')
   probe_hir = File.join(OUT, 'envelope_probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
@@ -153,7 +153,7 @@ def verify_ownership(module_ir)
             owner_rep = values.fetch(owner_id).fetch('representation')
             need(owner_rep == mir_rep_id('array'), "borrow_index is legal on Array only, never #{owner_rep}")
             need(phys['operand_representations'] == [mir_rep_id('array'), mir_rep_id('i64')] && phys['runtime'].nil?, 'Array borrow_index must use closed pure-IR borrow_index_arr')
-            need(phys['runtime'] != 'hey_llvm_json_get_index_borrowed_value', 'never use TLS scratch borrower hey_llvm_json_get_index_borrowed_value')
+            need(phys['runtime'] != 'jyt_llvm_json_get_index_borrowed_value', 'never use TLS scratch borrower jyt_llvm_json_get_index_borrowed_value')
           end
         elsif kind == 'convert' && phys.dig('ownership', 'result') == mir_own_id('borrowed')
           borrowed_views[op.fetch('result')] = op.fetch('operands').fetch(0)
@@ -164,7 +164,7 @@ def verify_ownership(module_ir)
           need(op.fetch('operands').length >= 1, 'to_owned requires view operand')
           res_rep = values.fetch(op.fetch('result')).fetch('representation')
           if res_rep == mir_rep_id('string16')
-            need(phys.dig('effects', 'allocates') == true && phys['runtime'].nil?, 'borrowed HeyStr promotion must use closed allocating to_owned_str, never retain')
+            need(phys.dig('effects', 'allocates') == true && phys['runtime'].nil?, 'borrowed JytStr promotion must use closed allocating to_owned_str, never retain')
           else
             need(phys.dig('effects', 'allocates') == false && phys['runtime'].nil?, 'box promotion must use Perceus zero-clone retain')
           end
@@ -347,7 +347,7 @@ define_case.call('simultaneous_array_views_and_scalar_range_index') do
   i1 = g.int(1)
   e0 = g.op(0, 'index', 'Object', [xs, i0])
   e1 = g.op(0, 'index', 'Object', [xs, i1])
-  # Both e0 and e1 are simultaneously live HeyValue* views across len(e0) + len(e1)!
+  # Both e0 and e1 are simultaneously live JytValue* views across len(e0) + len(e1)!
   l0 = g.op(0, 'length', 'Int', [e0])
   l1 = g.op(0, 'length', 'Int', [e1])
   sum_l = g.binary('add', l0, l1)
@@ -369,8 +369,8 @@ define_case.call('simultaneous_array_views_and_scalar_range_index') do
        'Array borrow_index uses closed borrow_index_arr')
   range_idx_ops = all_ops(fn).select { |op| op['op'] == MIR_OP['index'] && op['attributes']['physical']['operand_representations'] == [mir_rep_id('range_i64'), mir_rep_id('i64')] }
   need(range_idx_ops.length == 1, 'counted Range subscript must lower to scalar range_index_i64')
-  need(all_ops(fn).none? { |op| op['attributes']['physical']['runtime'] == 'hey_llvm_json_get_index_borrowed_value' },
-       'TLS single-slot borrower hey_llvm_json_get_index_borrowed_value is strictly forbidden')
+  need(all_ops(fn).none? { |op| op['attributes']['physical']['runtime'] == 'jyt_llvm_json_get_index_borrowed_value' },
+       'TLS single-slot borrower jyt_llvm_json_get_index_borrowed_value is strictly forbidden')
   # Both e0 and e1 must be used before either's owner dies; check 0 retains and >=2 end_borrows
   need(ops_of_kind(fn, 'retain').empty? && ops_of_kind(fn, 'to_owned').empty?, '0 retains/promotions for simultaneous borrowed reads')
   need(ops_of_kind(fn, 'end_borrow').length >= 2, 'simultaneous Array views close with end_borrow')
@@ -381,7 +381,7 @@ end
 # 3. [view, owner] phi join across if/else + mixed view/owned split-edge twin
 # ---------------------------------------------------------------------------
 define_case.call('view_joins_and_split_edge_promotion') do
-  # 3a: Both branches borrow HeyStr slices from a shared String owner (s[0..2] vs s[1..3]), non-escaping join -> zero-copy view_phi!
+  # 3a: Both branches borrow JytStr slices from a shared String owner (s[0..2] vs s[1..3]), non-escaping join -> zero-copy view_phi!
   g1 = Graph.new(0, 'Int')
   cond = g1.parameter('Bool')
   s1 = g1.parameter('String')
@@ -400,7 +400,7 @@ define_case.call('view_joins_and_split_edge_promotion') do
   res_len = g1.op(join, 'length', 'Int', [v_phi])
   g1.ret(res_len, join)
 
-  # 3b: Left branch is borrowed HeyStr slice s_param[0..2], right branch is owned String concat, returned -> split-edge to_owned_str ONLY on left!
+  # 3b: Left branch is borrowed JytStr slice s_param[0..2], right branch is owned String concat, returned -> split-edge to_owned_str ONLY on left!
   g2 = Graph.new(1, 'String')
   cond2 = g2.parameter('Bool')
   s_param = g2.parameter('String')
@@ -436,7 +436,7 @@ define_case.call('view_joins_and_split_edge_promotion') do
   _, owned = run_plan_and_own('view_joins_and_split_edge_promotion', build_module([g1, g2, g3]))
   fn1 = owned['functions'][0]
   join_blk1 = fn1['blocks'][join]
-  need(join_blk1['parameters'].length == 1, 'join of HeyStr views from shared owner keeps single view_phi')
+  need(join_blk1['parameters'].length == 1, 'join of JytStr views from shared owner keeps single view_phi')
   vp_id = join_blk1['parameters'].first
   need(fn1['values'][vp_id]['owner'] == s1, 'view_phi records shared owner provenance on SSA value')
   need(ops_of_kind(fn1, 'to_owned').empty? && ops_of_kind(fn1, 'retain').empty?, 'shared-owner view join needs 0 promotions/retains')
@@ -444,7 +444,7 @@ define_case.call('view_joins_and_split_edge_promotion') do
   fn2 = owned['functions'][1]
   promotions = ops_of_kind(fn2, 'to_owned')
   need(promotions.length == 1, "mixed view/fresh join must promote ONLY the borrowed branch via to_owned, got #{promotions.length}")
-  need(promotions[0]['attributes']['physical']['result_representation'] == mir_rep_id('string16') && promotions[0]['attributes']['physical'].dig('effects', 'allocates') == true, 'HeyStr promotion uses allocating to_owned_str')
+  need(promotions[0]['attributes']['physical']['result_representation'] == mir_rep_id('string16') && promotions[0]['attributes']['physical'].dig('effects', 'allocates') == true, 'JytStr promotion uses allocating to_owned_str')
 
   fn3 = owned['functions'][2]
   need(ops_of_kind(fn3, 'to_owned').empty?, 'Perceus box property_read across join uses O(1) RC without deep-clone to_owned')
@@ -499,7 +499,7 @@ define_case.call('loop_view_and_recursive_borrow_callee') do
 end
 
 # ---------------------------------------------------------------------------
-# 5. String16 (HeyStr) 0/12/13/NUL constants, borrow_slice vs hey_str_to_owned, coercion
+# 5. String16 (JytStr) 0/12/13/NUL constants, borrow_slice vs jyt_str_to_owned, coercion
 # ---------------------------------------------------------------------------
 define_case.call('string16_hey_str_contracts_and_slice_twins') do
   # Function 0: non-escaping slice + 0/12/13/NUL literals + String == / < + Value + ''
@@ -528,7 +528,7 @@ define_case.call('string16_hey_str_contracts_and_slice_twins') do
   g0.ret(sl_len, lt_t)
   g0.ret(coerced_len, lt_f)
 
-  # Function 1: escaping slice twin -> MUST promote via hey_str_to_owned, NEVER hey_llvm_string_retain!
+  # Function 1: escaping slice twin -> MUST promote via jyt_str_to_owned, NEVER jyt_llvm_string_retain!
   g1 = Graph.new(1, 'String')
   src_s = g1.parameter('String')
   i_start = g1.int(2)
@@ -561,7 +561,7 @@ define_case.call('string16_hey_str_contracts_and_slice_twins') do
   fn1_promos = ops_of_kind(fn1, 'to_owned')
   need(fn1_promos.length == 1 && fn1_promos[0]['attributes']['physical']['result_representation'] == mir_rep_id('string16') && fn1_promos[0]['attributes']['physical'].dig('effects', 'allocates') == true,
        'escaping String slice must promote via closed to_owned_str')
-  need(ops_of_kind(fn1, 'retain').empty?, 'borrowed HeyStr must NEVER emit retain_str')
+  need(ops_of_kind(fn1, 'retain').empty?, 'borrowed JytStr must NEVER emit retain_str')
   { string16_constants: consts.length, non_escaping_promotions: 0, escaping_promotions: fn1_promos.length }
 end
 
@@ -733,18 +733,18 @@ define_case.call('selfhost_closure_builtins_externs_and_interleaved_spreads') do
     }
   end
   ext_targets = [
-    mk_ext.call(1, 'Files.read_text', 'String', 'hey_llvm_read_text_value', [:boxed], :boxed),
-    mk_ext.call(3, 'HeyPrelude.to_i_base', 'Int', 'hey_llvm_value_to_i_boxed_base64', %i[boxed boxed], :i64),
-    mk_ext.call(4, 'HeyPrelude.bytes_value', 'Bytes', 'hey_llvm_bytes_value', [:boxed], :bytes),
-    mk_ext.call(5, 'HeyPrelude.bytes_encoded', 'Bytes', 'hey_llvm_bytes_encoding_value', %i[boxed boxed], :bytes),
-    mk_ext.call(6, 'HeyPrelude.text_value', 'String', 'hey_llvm_text_boxed_value', [:boxed], :boxed),
-    mk_ext.call(7, 'HeyPrelude.text_decoded', 'String', 'hey_llvm_text_encoding_boxed_value', %i[boxed boxed], :boxed),
-    mk_ext.call(8, 'HeyPrelude.parse_int', 'Int', 'hey_llvm_parse_int_value_i64', [:boxed], :i64),
-    mk_ext.call(9, 'HeyPrelude.div', 'Value', 'hey_llvm_div_value', %i[boxed boxed], :boxed),
-    mk_ext.call(10, 'HeyPrelude.path_exists', 'Bool', 'hey_llvm_path_exists_i64', [:str], :bool),
-    mk_ext.call(11, 'HeyPrelude.env_cwd', 'String', 'hey_llvm_env_cwd_string', [], :str),
-    mk_ext.call(12, 'Bytes.at', 'Int', 'hey_llvm_byte_at_value_i64', %i[bytes i64], :i64, has_rng: true, rmin: 0, rmax: 255),
-    mk_ext.call(13, 'HeyPrelude.to_i_base64', 'Int', 'hey_llvm_value_to_i_base64', %i[boxed long], :long)
+    mk_ext.call(1, 'Files.read_text', 'String', 'jyt_llvm_read_text_value', [:boxed], :boxed),
+    mk_ext.call(3, 'JytPrelude.to_i_base', 'Int', 'jyt_llvm_value_to_i_boxed_base64', %i[boxed boxed], :i64),
+    mk_ext.call(4, 'JytPrelude.bytes_value', 'Bytes', 'jyt_llvm_bytes_value', [:boxed], :bytes),
+    mk_ext.call(5, 'JytPrelude.bytes_encoded', 'Bytes', 'jyt_llvm_bytes_encoding_value', %i[boxed boxed], :bytes),
+    mk_ext.call(6, 'JytPrelude.text_value', 'String', 'jyt_llvm_text_boxed_value', [:boxed], :boxed),
+    mk_ext.call(7, 'JytPrelude.text_decoded', 'String', 'jyt_llvm_text_encoding_boxed_value', %i[boxed boxed], :boxed),
+    mk_ext.call(8, 'JytPrelude.parse_int', 'Int', 'jyt_llvm_parse_int_value_i64', [:boxed], :i64),
+    mk_ext.call(9, 'JytPrelude.div', 'Value', 'jyt_llvm_div_value', %i[boxed boxed], :boxed),
+    mk_ext.call(10, 'JytPrelude.path_exists', 'Bool', 'jyt_llvm_path_exists_i64', [:str], :bool),
+    mk_ext.call(11, 'JytPrelude.env_cwd', 'String', 'jyt_llvm_env_cwd_string', [], :str),
+    mk_ext.call(12, 'Bytes.at', 'Int', 'jyt_llvm_byte_at_value_i64', %i[bytes i64], :i64, has_rng: true, rmin: 0, rmax: 255),
+    mk_ext.call(13, 'JytPrelude.to_i_base64', 'Int', 'jyt_llvm_value_to_i_base64', %i[boxed long], :long)
   ]
 
   tp_str = g.op(0, 'value_type', 'String', [dyn_x])
@@ -797,25 +797,25 @@ define_case.call('selfhost_closure_builtins_externs_and_interleaved_spreads') do
   need(!ops_of_kind(fn, 'index').empty?, 'expected pure-IR bytes index op')
   need(!ops_of_kind(fn, 'value_to_i64').empty?, 'expected pure-IR value_to_i64 op')
   expected_syms = %w[
-    hey_llvm_parse_int_value_i64
-    hey_llvm_div_value
-    hey_llvm_path_exists_i64
-    hey_llvm_env_cwd_string
-    hey_llvm_read_text_value
-    hey_llvm_bytes_value
-    hey_llvm_bytes_encoding_value
-    hey_llvm_text_boxed_value
-    hey_llvm_text_encoding_boxed_value
-    hey_llvm_value_to_i_base64
-    hey_llvm_value_to_i_boxed_base64
+    jyt_llvm_parse_int_value_i64
+    jyt_llvm_div_value
+    jyt_llvm_path_exists_i64
+    jyt_llvm_env_cwd_string
+    jyt_llvm_read_text_value
+    jyt_llvm_bytes_value
+    jyt_llvm_bytes_encoding_value
+    jyt_llvm_text_boxed_value
+    jyt_llvm_text_encoding_boxed_value
+    jyt_llvm_value_to_i_base64
+    jyt_llvm_value_to_i_boxed_base64
   ]
   expected_syms.each do |sym|
     need(!runtime_ops(fn, sym).empty?, "expected extern_call runtime symbol #{sym} to be selected")
   end
-  exists_op = runtime_ops(fn, 'hey_llvm_path_exists_i64').first
+  exists_op = runtime_ops(fn, 'jyt_llvm_path_exists_i64').first
   need(exists_op['attributes']['physical'].dig('sds_bridge', 'arguments') == [true], 'str arg carries SDS bridge')
-  cwd_op = runtime_ops(fn, 'hey_llvm_env_cwd_string').first
-  need(cwd_op['attributes']['physical'].dig('sds_bridge', 'adopt_result') == true, 'str return carries hey_str_adopt_sds bridge')
+  cwd_op = runtime_ops(fn, 'jyt_llvm_env_cwd_string').first
+  need(cwd_op['attributes']['physical'].dig('sds_bridge', 'adopt_result') == true, 'str return carries jyt_str_adopt_sds bridge')
   { pure_ir_ops_verified: 4, runtime_symbols_verified: expected_syms.length }
 end
 
@@ -824,10 +824,10 @@ end
 # ---------------------------------------------------------------------------
 define_case.call('perceus_reuse_positive_and_live_loan_negative_twin') do
   # 8a Positive:
-  # - fresh unique record `{a: 1, b: 2}` updated via `{...r, b: 3}` -> reuse (hey_llvm_json_reuse_open_take)
-  # - fresh unique array `[10]` pushed via `push(arr, 20)` -> reuse (hey_llvm_json_push_i64_owned)
-  # - fresh unique object `{k: 1}` put via `put(m, 'k2', 2)` -> reuse (hey_llvm_json_put_value_take_receiver)
-  # - fresh non-static string `(dyn_s + '!') + '?'` -> reuse (hey_llvm_string_append_owned)
+  # - fresh unique record `{a: 1, b: 2}` updated via `{...r, b: 3}` -> reuse (jyt_llvm_json_reuse_open_take)
+  # - fresh unique array `[10]` pushed via `push(arr, 20)` -> reuse (jyt_llvm_json_push_i64_owned)
+  # - fresh unique object `{k: 1}` put via `put(m, 'k2', 2)` -> reuse (jyt_llvm_json_put_value_take_receiver)
+  # - fresh non-static string `(dyn_s + '!') + '?'` -> reuse (jyt_llvm_string_append_owned)
   # - static string literal `'abcdefghijklm' + '?'` -> MUST NOT reuse immutable static literal!
   pos_g = Graph.new(0, 'Int')
   dyn_s = pos_g.parameter('String')
@@ -1063,140 +1063,140 @@ define_case.call('regions_word_records_twins_and_c_runtime_execution') do
   need(ops_of_kind(fn_esc, 'region_enter').empty? && ops_of_kind(fn_esc, 'region_exit').empty?,
        'word_records_escapes MUST NOT open an iteration region when elements escape to outer accumulator')
 
-  # Now compile & execute C runtime verification against runtime/hey_runtime_bundle.c!
+  # Now compile & execute C runtime verification against runtime/jyt_runtime_bundle.c!
   c_dir = File.join(OUT, 'c-runtime-check')
   FileUtils.mkdir_p(c_dir)
   c_src = File.join(c_dir, 'ownership_regions_harness.c')
   c_bin = File.join(c_dir, 'ownership_regions_harness')
   File.write(c_src, <<~'C')
-    #include "hey_runtime.h"
-    #include "hey_str.h"
+    #include "jyt_runtime.h"
+    #include "jyt_str.h"
     #include <assert.h>
     #include <stdio.h>
     #include <stdlib.h>
     #include <string.h>
 
-    static HeyValue *build_records(int64_t n, int64_t seed) {
-      HeyValue *out = hey_llvm_json_array_literal_seed_value(0);
+    static JytValue *build_records(int64_t n, int64_t seed) {
+      JytValue *out = jyt_llvm_json_array_literal_seed_value(0);
       for (int64_t i = 0; i < n; i++) {
-        HeyValue *num_box = hey_llvm_int_value(seed + i);
-        HeyStr num_s = hey_llvm_to_s_value_string(num_box);
-        hey_llvm_release_value_ptr(num_box);
-        HeyStr w_pre = hey_str_from_bytes("w", 1);
-        HeyStr word = hey_llvm_string_concat(&w_pre, &num_s);
-        hey_llvm_string_release(&num_s);
+        JytValue *num_box = jyt_llvm_int_value(seed + i);
+        JytStr num_s = jyt_llvm_to_s_value_string(num_box);
+        jyt_llvm_release_value_ptr(num_box);
+        JytStr w_pre = jyt_str_from_bytes("w", 1);
+        JytStr word = jyt_llvm_string_concat(&w_pre, &num_s);
+        jyt_llvm_string_release(&num_s);
 
-        HeyValue *word_box = hey_llvm_string_box(&word);
-        hey_llvm_string_release(&word);
+        JytValue *word_box = jyt_llvm_string_box(&word);
+        jyt_llvm_string_release(&word);
 
         int64_t weight = ((seed * 31 + i) % 97 + 97) % 97;
-        HeyValue *rec = hey_llvm_json_object_literal_seed_value(2);
-        rec = hey_llvm_json_put_key_value_owned(rec, "word", word_box);
-        hey_llvm_release_value_ptr(word_box);
-        rec = hey_llvm_json_put_key_i64_owned(rec, "weight", weight);
-        out = hey_llvm_json_push_value_take_receiver(out, rec);
-        hey_llvm_release_value_ptr(rec);
+        JytValue *rec = jyt_llvm_json_object_literal_seed_value(2);
+        rec = jyt_llvm_json_put_key_value_owned(rec, "word", word_box);
+        jyt_llvm_release_value_ptr(word_box);
+        rec = jyt_llvm_json_put_key_i64_owned(rec, "weight", weight);
+        out = jyt_llvm_json_push_value_take_receiver(out, rec);
+        jyt_llvm_release_value_ptr(rec);
       }
       return out;
     }
 
-    static int64_t sum_records_borrowed(HeyValue *rows) {
+    static int64_t sum_records_borrowed(JytValue *rows) {
       int64_t sum = 0;
-      int64_t len = hey_llvm_container_length_i64(rows);
+      int64_t len = jyt_llvm_container_length_i64(rows);
       for (int64_t idx = 0; idx < len; idx++) {
-        HeyValue *row = hey_llvm_index_read_index_borrowed_value(rows, idx);
-        HeyValue *w_view = hey_llvm_json_plain_property_borrowed_value(row, "weight");
-        HeyValue *s_view = hey_llvm_json_plain_property_borrowed_value(row, "word");
-        sum += hey_llvm_checked_int_i64(w_view) + hey_llvm_container_length_i64(s_view);
+        JytValue *row = jyt_llvm_index_read_index_borrowed_value(rows, idx);
+        JytValue *w_view = jyt_llvm_json_plain_property_borrowed_value(row, "weight");
+        JytValue *s_view = jyt_llvm_json_plain_property_borrowed_value(row, "word");
+        sum += jyt_llvm_checked_int_i64(w_view) + jyt_llvm_container_length_i64(s_view);
       }
       return sum;
     }
 
     static int test_hey_str_and_cleanup_shadows(void) {
-      HeyStr s0 = hey_str_empty();
-      HeyStr s12 = hey_str_from_bytes("abcdefghijkl", 12);
-      HeyStr s13 = hey_str_from_bytes("abcdefghijklm_long_payload", 26);
-      HeyStr snul = hey_str_from_bytes("ab\0cd", 5);
-      if (hey_str_length(&s0) != 0 || hey_str_length(&s12) != 12 || hey_str_length(&s13) != 26 || hey_str_length(&snul) != 5) return 10;
-      if (!hey_str_has_nul(&snul)) return 11;
+      JytStr s0 = jyt_str_empty();
+      JytStr s12 = jyt_str_from_bytes("abcdefghijkl", 12);
+      JytStr s13 = jyt_str_from_bytes("abcdefghijklm_long_payload", 26);
+      JytStr snul = jyt_str_from_bytes("ab\0cd", 5);
+      if (jyt_str_length(&s0) != 0 || jyt_str_length(&s12) != 12 || jyt_str_length(&s13) != 26 || jyt_str_length(&snul) != 5) return 10;
+      if (!jyt_str_has_nul(&snul)) return 11;
 
-      /* Borrowed long slice (>12B) + hey_str_to_owned survival after parent release! */
-      HeyStr view = hey_str_slice(&s13, 2, 16);
-      if (hey_str_class(&view) != HEY_STR_BORROWED) return 12;
-      HeyStr owned_copy = hey_str_to_owned(&view);
-      if (hey_str_class(&owned_copy) != HEY_STR_OWNED) return 13;
+      /* Borrowed long slice (>12B) + jyt_str_to_owned survival after parent release! */
+      JytStr view = jyt_str_slice(&s13, 2, 16);
+      if (jyt_str_class(&view) != JYT_STR_BORROWED) return 12;
+      JytStr owned_copy = jyt_str_to_owned(&view);
+      if (jyt_str_class(&owned_copy) != JYT_STR_OWNED) return 13;
       /* End borrow of view, then drop owner s13; owned_copy MUST remain valid! */
-      hey_llvm_string_release(&s13);
-      if (memcmp(hey_str_data(&owned_copy), "cdefghijklm_long", 16) != 0) return 14;
-      hey_llvm_string_release(&owned_copy);
+      jyt_llvm_string_release(&s13);
+      if (memcmp(jyt_str_data(&owned_copy), "cdefghijklm_long", 16) != 0) return 14;
+      jyt_llvm_string_release(&owned_copy);
 
       /* Cleanup shadow frame ('v' + 'S') under simulated failure unwind! */
-      HeyRuntimeRecovery rec;
-      hey_runtime_recovery_push(&rec);
-      if (HEY_RUNTIME_RECOVERY_MARK(&rec) == 0) {
-        HeyValue *v_slot = hey_llvm_json_object_literal_seed_value(1);
-        HeyStr s_slot = hey_str_from_bytes("0123456789abcdef_owned_str", 26);
+      JytRuntimeRecovery rec;
+      jyt_runtime_recovery_push(&rec);
+      if (JYT_RUNTIME_RECOVERY_MARK(&rec) == 0) {
+        JytValue *v_slot = jyt_llvm_json_object_literal_seed_value(1);
+        JytStr s_slot = jyt_str_from_bytes("0123456789abcdef_owned_str", 26);
         void *slots[2] = { &v_slot, &s_slot };
         const char kinds[2] = { 'v', 'S' };
-        HeyFrameCleanup frame;
-        hey_frame_cleanup_push(&frame, slots, kinds, 2);
-        hey_runtime_error_range("simulated_unwind", 16);
+        JytFrameCleanup frame;
+        jyt_frame_cleanup_push(&frame, slots, kinds, 2);
+        jyt_runtime_error_range("simulated_unwind", 16);
       } else {
-        hey_runtime_recovery_pop(&rec, 1);
+        jyt_runtime_recovery_pop(&rec, 1);
       }
       return 0;
     }
 
     int main(int argc, char **argv) {
-      hey_runtime_init();
+      jyt_runtime_init();
       int mode = argc > 1 ? atoi(argv[1]) : 0;
       if (mode == 0) {
         /* Positive word_records: 300 iterations with per-iteration region_enter / region_exit! */
         int64_t grand = 0;
         for (int64_t i = 0; i < 300; i++) {
-          void *rgn = hey_region_push();
-          HeyValue *rows = build_records(50, i);
+          void *rgn = jyt_region_push();
+          JytValue *rows = build_records(50, i);
           grand += sum_records_borrowed(rows);
-          hey_llvm_release_value_ptr(rows);
-          hey_region_pop(rgn);
+          jyt_llvm_release_value_ptr(rows);
+          jyt_region_pop(rgn);
         }
         int rc = test_hey_str_and_cleanup_shadows();
         if (rc != 0) return rc;
         printf("grand=%lld\n", (long long)grand);
       } else {
         /* Escaping word_records_escapes: 0 regions placed; Perceus push_value_take_receiver into outer `all`! */
-        HeyValue *all = hey_llvm_json_array_literal_seed_value(0);
+        JytValue *all = jyt_llvm_json_array_literal_seed_value(0);
         for (int64_t i = 0; i < 30; i++) {
-          HeyValue *rows = build_records(50, i);
-          int64_t n = hey_llvm_container_length_i64(rows);
+          JytValue *rows = build_records(50, i);
+          int64_t n = jyt_llvm_container_length_i64(rows);
           for (int64_t j = 0; j < n; j++) {
-            HeyValue *row_view = hey_llvm_index_read_index_borrowed_value(rows, j);
-            HeyValue *row_owned = hey_llvm_box_retain(row_view);
-            all = hey_llvm_json_push_value_take_receiver(all, row_owned);
-            hey_llvm_release_value_ptr(row_owned);
+            JytValue *row_view = jyt_llvm_index_read_index_borrowed_value(rows, j);
+            JytValue *row_owned = jyt_llvm_box_retain(row_view);
+            all = jyt_llvm_json_push_value_take_receiver(all, row_owned);
+            jyt_llvm_release_value_ptr(row_owned);
           }
-          hey_llvm_release_value_ptr(rows);
+          jyt_llvm_release_value_ptr(rows);
         }
         int64_t total = sum_records_borrowed(all);
-        hey_llvm_release_value_ptr(all);
+        jyt_llvm_release_value_ptr(all);
         printf("escaped_total=%lld\n", (long long)total);
       }
       return 0;
     }
   C
 
-  tls_cflags, _, s_cf = Open3.capture3(File.join(ROOT, 'bin/subcmds/hey-openssl-flags'), 'cflags')
-  tls_libs, _, s_lb = Open3.capture3(File.join(ROOT, 'bin/subcmds/hey-openssl-flags'), 'libs')
-  need(s_cf.success? && s_lb.success?, 'hey-openssl-flags must succeed')
+  tls_cflags, _, s_cf = Open3.capture3(File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags'), 'cflags')
+  tls_libs, _, s_lb = Open3.capture3(File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags'), 'libs')
+  need(s_cf.success? && s_lb.success?, 'jayotee-openssl-flags must succeed')
 
-  prebuilt_rt = File.join(ROOT, 'build/hey_runtime.o')
+  prebuilt_rt = File.join(ROOT, 'build/jyt_runtime.o')
   if File.file?(prebuilt_rt)
     rt_obj = prebuilt_rt
   else
     rt_obj = File.join(c_dir, 'hey_runtime.o')
     _, err1, st1 = Open3.capture3('clang', '-std=c11', '-O2', '-pthread', *tls_cflags.split, '-DHEY_VERSION="0.99.613a"',
                                   '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{ROOT}/runtime", '-ffunction-sections', '-fdata-sections',
-                                  '-c', "#{ROOT}/runtime/hey_runtime_bundle.c", '-o', rt_obj)
+                                  '-c', "#{ROOT}/runtime/jyt_runtime_bundle.c", '-o', rt_obj)
     need(st1.success?, "runtime compile failed: #{err1}")
   end
   extra_objs = []
@@ -1220,17 +1220,17 @@ define_case.call('regions_word_records_twins_and_c_runtime_execution') do
     (0...50).sum { |j| ((i * 31 + j) % 97) + 1 + (i + j).to_s.bytesize }
   end
 
-  out_pos, err_pos, st_pos = Open3.capture3({ 'HEY_REGION_STATS' => '1', 'HEY_RC_ASSERT' => '1' }, c_bin, '0')
+  out_pos, err_pos, st_pos = Open3.capture3({ 'JYT_REGION_STATS' => '1', 'JYT_RC_ASSERT' => '1' }, c_bin, '0')
   need(st_pos.success?, "positive C runtime run failed (exit #{st_pos.exitstatus}): #{err_pos}")
   need(out_pos.include?("grand=#{expected_grand}"), "unexpected word_records sum (expected #{expected_grand}): #{out_pos.strip}")
   need(err_pos.include?('opened=300') && err_pos.include?('outlived=0'),
-       "expected HEY_REGION_STATS opened=300 and outlived=0, got: #{err_pos.strip}")
+       "expected JYT_REGION_STATS opened=300 and outlived=0, got: #{err_pos.strip}")
 
-  out_esc, err_esc, st_esc = Open3.capture3({ 'HEY_REGION_STATS' => '1', 'HEY_RC_ASSERT' => '1' }, c_bin, '1')
+  out_esc, err_esc, st_esc = Open3.capture3({ 'JYT_REGION_STATS' => '1', 'JYT_RC_ASSERT' => '1' }, c_bin, '1')
   need(st_esc.success?, "escaping C runtime run failed (exit #{st_esc.exitstatus}): #{err_esc}")
   need(out_esc.include?("escaped_total=#{expected_escaped}"), "unexpected word_records_escapes sum (expected #{expected_escaped}): #{out_esc.strip}")
   need(err_esc.include?('opened=0') && err_esc.include?('outlived=0'),
-       "expected HEY_REGION_STATS opened=0 and outlived=0 on escaping twin, got: #{err_esc.strip}")
+       "expected JYT_REGION_STATS opened=0 and outlived=0 on escaping twin, got: #{err_esc.strip}")
 
   { positive_regions: wr_enters.length, escaping_regions: 0, runtime_stats: err_pos.strip }
 end
@@ -1250,7 +1250,7 @@ define_case.call('source_19_fixtures_ownership_closure') do
       huge_exact_integer negate_minimum
     ]
     fixture_names.each do |fname|
-      src = File.join(ROOT, "test/fixtures/compiler/real_ir_correction/#{fname}.hey")
+      src = File.join(ROOT, "test/fixtures/compiler/real_ir_correction/#{fname}.jyt")
       adm = File.join(mir_dir, "#{fname}.admitted.json")
       hir = File.join(mir_dir, "#{fname}.hir.json")
       mir = File.join(mir_dir, "#{fname}.mir.json")
@@ -1322,11 +1322,11 @@ define_case.call('negative_ownership_verifier_mutation_controls') do
   dr_op['attributes']['physical']['operand_representations'] = [m3['functions'][0]['values'][bf_op['result']]['representation']]
   expect_reject.call('drop_borrowed_view', m3, 'must never be dropped')
 
-  # 11d: TLS scratch borrower hey_llvm_json_get_index_borrowed_value on borrow_index
+  # 11d: TLS scratch borrower jyt_llvm_json_get_index_borrowed_value on borrow_index
   arr_owned = JSON.parse(File.read(File.join(OUT, 'simultaneous_array_views_and_scalar_range_index.owned.json')))
   m4 = JSON.parse(JSON.generate(arr_owned))
   bi_op = m4['functions'][0]['blocks'][0]['operations'].find { |op| op['op'] == MIR_OP['borrow_index'] }
-  bi_op['attributes']['physical']['runtime'] = 'hey_llvm_json_get_index_borrowed_value'
+  bi_op['attributes']['physical']['runtime'] = 'jyt_llvm_json_get_index_borrowed_value'
   expect_reject.call('tls_scratch_borrower', m4, 'borrow_index_arr')
 
   # 11e: String16 promotion claiming non-allocating retain instead of allocating to_owned_str
@@ -1365,7 +1365,7 @@ end
 # 12. Escaping boxed to_owned from inner if-scope + in-place record reuse
 # ---------------------------------------------------------------------------
 define_case.call('escaping_boxed_to_owned_and_inplace_reuse_soundness') do
-  src_path = File.join(OUT, 'repro_v39_to_owned_escape.hey')
+  src_path = File.join(OUT, 'repro_v39_to_owned_escape.jyt')
   bin_path = File.join(OUT, 'repro_v39_to_owned_escape_bin')
   File.write(src_path, <<~'HEY')
     fn lookup_svc(url)
@@ -1397,8 +1397,8 @@ define_case.call('escaping_boxed_to_owned_and_inplace_reuse_soundness') do
     end
   HEY
 
-  hey_bin = File.join(ROOT, 'bin/hey')
-  env = { 'HEY_PIPELINE_BIN' => DRIVER, 'HEY_ROOT' => ROOT, 'HEY_RC_ASSERT' => '1' }
+  hey_bin = File.join(ROOT, 'bin/jayotee')
+  env = { 'JYT_PIPELINE_BIN' => DRIVER, 'JYT_ROOT' => ROOT, 'JYT_RC_ASSERT' => '1' }
   _, check_err, check_st = Open3.capture3(env, hey_bin, 'check', src_path)
   need(check_st.success?, "hey check failed on escaping boxed to_owned repro: #{check_err}")
 
@@ -1406,7 +1406,7 @@ define_case.call('escaping_boxed_to_owned_and_inplace_reuse_soundness') do
   need(build_st.success?, "hey build failed on escaping boxed to_owned repro: #{build_err}")
 
   out, run_err, run_st = Open3.capture3(env, bin_path)
-  need(run_st.success?, "compiled binary failed under HEY_RC_ASSERT=1: #{run_err}")
+  need(run_st.success?, "compiled binary failed under JYT_RC_ASSERT=1: #{run_err}")
   need(out == "HBO:hbo.com:true\n", "unexpected output: #{out.inspect}")
   { output: out.strip }
 end
@@ -1497,7 +1497,7 @@ define_case.call('cleanup_slot_coalescing_move_elision_and_aliased_slot_gate') d
   forged_path = File.join(OUT, 'forged_aliased_cslot.json')
   forged_ll = File.join(OUT, 'forged_aliased_cslot.ll')
   File.write(forged_path, JSON.generate(forged))
-  _, v_err, v_st = Open3.capture3({ 'HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib') }, DRIVER, 'emit-llvm', forged_path, forged_ll)
+  _, v_err, v_st = Open3.capture3({ 'JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib') }, DRIVER, 'emit-llvm', forged_path, forged_ll)
   need(!v_st.success? && v_err.include?('verify_aliased_cleanup_slot'),
        "expected JytMirVerify to reject aliased live cleanup slots with verify_aliased_cleanup_slot, got: #{v_err}")
 
@@ -1509,7 +1509,7 @@ end
 #     regions, boundary escape promotion, and global-publish escape safety!
 # ---------------------------------------------------------------------------
 define_case.call('goose_zero_rc_regions_escape_summaries_and_promotion') do
-  src_path = File.join(OUT, 'goose_zero_rc_and_escape.hey')
+  src_path = File.join(OUT, 'goose_zero_rc_and_escape.jyt')
   bin_path = File.join(OUT, 'goose_zero_rc_and_escape_bin')
   c_out_path = File.join(OUT, 'goose_zero_rc_and_escape.c')
   File.write(src_path, <<~'HEY')
@@ -1576,20 +1576,20 @@ define_case.call('goose_zero_rc_regions_escape_summaries_and_promotion') do
     end
   HEY
 
-  hey_bin = File.join(ROOT, 'bin/hey')
-  env = { 'HEY_PIPELINE_BIN' => DRIVER, 'HEY_ROOT' => ROOT, 'HEY_RC_ASSERT' => '1', 'HEY_REGION_STATS' => '1' }
+  hey_bin = File.join(ROOT, 'bin/jayotee')
+  env = { 'JYT_PIPELINE_BIN' => DRIVER, 'JYT_ROOT' => ROOT, 'JYT_RC_ASSERT' => '1', 'JYT_REGION_STATS' => '1' }
   _, build_err, build_st = Open3.capture3(env, hey_bin, 'build', '--keep-ir', src_path, '-o', bin_path)
   need(build_st.success?, "hey build failed on goose_zero_rc_and_escape: #{build_err}")
 
   ll_text = File.read("#{bin_path}.ll")
-  need(ll_text.include?('@hey_region_mark_zero_rc'), 'expected Zero-RC region to emit @hey_region_mark_zero_rc in LLVM IR')
-  need(ll_text.include?('@hey_llvm_region_promote_value'), 'expected mixed loop escaping value to emit @hey_llvm_region_promote_value in LLVM IR')
+  need(ll_text.include?('@jyt_region_mark_zero_rc'), 'expected Zero-RC region to emit @jyt_region_mark_zero_rc in LLVM IR')
+  need(ll_text.include?('@jyt_llvm_region_promote_value'), 'expected mixed loop escaping value to emit @jyt_llvm_region_promote_value in LLVM IR')
 
   out, run_err, run_st = Open3.capture3(env, bin_path)
-  need(run_st.success?, "goose_zero_rc_and_escape failed under HEY_RC_ASSERT=1: #{run_err}")
+  need(run_st.success?, "goose_zero_rc_and_escape failed under JYT_RC_ASSERT=1: #{run_err}")
   expected = ["127", (40 * 63).to_s, "63", "63", "pub-4:12"]
   need(out.lines.map(&:chomp) == expected, "unexpected output: #{out.lines.map(&:chomp).inspect} vs #{expected.inspect}")
-  need(run_err.include?('outlived=0'), "expected outlived=0 in HEY_REGION_STATS, got: #{run_err.strip}")
+  need(run_err.include?('outlived=0'), "expected outlived=0 in JYT_REGION_STATS, got: #{run_err.strip}")
   opened_m = run_err[/opened=(\d+)/, 1].to_i
   need(opened_m >= 41, "expected >= 41 Zero-RC regions opened (stretch + 40 loop iters), got opened=#{opened_m} (#{run_err.strip})")
 
@@ -1597,8 +1597,8 @@ define_case.call('goose_zero_rc_regions_escape_summaries_and_promotion') do
   _, c_err, c_st = Open3.capture3(env, DRIVER, 'compile-c', src_path, c_out_path)
   need(c_st.success?, "JytMirC compile-c failed on goose_zero_rc_and_escape: #{c_err}")
   c_text = File.read(c_out_path)
-  need(c_text.include?('hey_region_mark_zero_rc'), 'JytMirC must emit hey_region_mark_zero_rc')
-  need(c_text.include?('hey_llvm_region_promote_value'), 'JytMirC must emit hey_llvm_region_promote_value')
+  need(c_text.include?('jyt_region_mark_zero_rc'), 'JytMirC must emit jyt_region_mark_zero_rc')
+  need(c_text.include?('jyt_llvm_region_promote_value'), 'JytMirC must emit jyt_llvm_region_promote_value')
   c_obj_path = File.join(OUT, 'goose_zero_rc_and_escape.c.o')
   _, cc_err, cc_st = Open3.capture3('clang', '-std=c11', '-O1', '-Wall', '-Werror', '-c', c_out_path, '-o', c_obj_path)
   need(cc_st.success?, "JytMirC generated C failed clang -std=c11 -Wall -Werror: #{cc_err}")

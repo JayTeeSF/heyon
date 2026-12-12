@@ -1,0 +1,56 @@
+# Value-clone receipt for ONE tokenizer run (lane 81-value-clone-performance).
+#
+# Same measurement window as benchmarks/frontend/tokenize_scaling.jyt -- the
+# `read_source_text_into_tokens` call and nothing else -- but it reports the
+# BYTE counters as first-class output alongside the call counters.
+#
+# WHY BOTH. Clone COUNT and copied BYTES are different quantities and they can
+# have different growth orders. `clones` counts calls to jyt_value_clone,
+# including the recursive ones an object/array clone makes per field, so a
+# structure with many tiny fields inflates the count without moving much
+# memory. `strdup_bytes` + `xmalloc_bytes` is what actually gets copied. The
+# cursor-driven tokenizer makes the COUNT close to linear while the copied
+# BYTES stay superlinear, and that distinction is only visible if both are
+# recorded. Do not report one as if it were the other.
+#
+# Requires JYT_ALLOC_STATS=1. Every counter below reads 0 without it
+# (runtime/hey_runtime.c, jyt_alloc_stats_enabled, read once in
+# jyt_runtime_init).
+#
+# Usage:
+#   JYT_ALLOC_STATS=1 \
+#     ./bin/jayotee benchmarks/value_clone/tokenize_receipt.jyt <source.jyt>
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Time'
+import 'stdlib:JytTokens'
+
+program
+  let args = Cli.args()
+  if len(args) != 1
+    fail 'usage: tokenize_receipt.jyt <source.jyt>'
+  end
+
+  let source_path = args[0]
+  let source_text = Files.read_text(source_path)
+
+  # Window opens after the read so the receipt describes tokenization, not I/O.
+  let ignored = reset_allocations()
+  let started_ns = Time.now_ns()
+  let tokens = read_source_text_into_tokens(source_text)
+  let elapsed_ns = Time.elapsed_ns(started_ns)
+  let stats = allocations()
+
+  says 'source_bytes=' + to_s(len(source_text))
+  says 'tokens=' + to_s(len(tokens))
+  says 'elapsed_ns=' + to_s(elapsed_ns)
+  says 'clones=' + to_s(get(stats, 'clones'))
+  says 'releases=' + to_s(get(stats, 'releases'))
+  says 'strdup_calls=' + to_s(get(stats, 'strdup_calls'))
+  says 'strdup_bytes=' + to_s(get(stats, 'strdup_bytes'))
+  says 'xmalloc_calls=' + to_s(get(stats, 'xmalloc_calls'))
+  says 'xmalloc_bytes=' + to_s(get(stats, 'xmalloc_bytes'))
+  says 'copied_bytes=' + to_s(get(stats, 'strdup_bytes') + get(stats, 'xmalloc_bytes'))
+  says 'array_appends=' + to_s(get(stats, 'array_appends'))
+end

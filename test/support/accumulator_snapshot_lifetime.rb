@@ -22,13 +22,13 @@ module AccumulatorSnapshotLifetime
       loads[load[1]] = index if load
       copy = line.match(/^  (%t\d+) = call ptr @hey_llvm_string_acc_cstr\(ptr (%t\d+)\)$/)
       snapshots << [index, copy[1]] if copy && loads.key?(copy[2])
-      release = line.match(/^  call void @hey_llvm_release_value_ptr\(ptr (%t\d+)\)$/)
+      release = line.match(/^  call void @jyt_llvm_release_value_ptr\(ptr (%t\d+)\)$/)
       cleanup << index if release && loads.key?(release[1])
     end
     raise Error, 'expected exactly one owned readout from the selected accumulator' unless snapshots.size == 1
     readout, snapshot = snapshots.fetch(0)
     prints = lines.each_index.select { |i| lines[i] == "  call i32 (ptr, ...) @printf(ptr @.fmt_str, ptr #{snapshot})" }
-    retirement_line = "  call void @hey_llvm_release_string_ptr(ptr #{snapshot})"
+    retirement_line = "  call void @jyt_llvm_release_string_ptr(ptr #{snapshot})"
     retirements = lines.each_index.select { |i| lines[i] == retirement_line }
     unless prints.size == 1 && retirements.size == 1 && cleanup.size == 1 &&
         readout < prints[0] && prints[0] < retirements[0] && retirements[0] < cleanup[0]

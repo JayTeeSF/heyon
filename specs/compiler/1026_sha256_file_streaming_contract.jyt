@@ -1,0 +1,26 @@
+spec 'large file SHA-256 is correct and bounded in the product lane'
+  expect stdout "PASS: large file SHA-256 is correct and bounded in the product lane\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+# stage0 lane retired: stage 0 deleted -- the regression builds with the product (`bin/jayotee build`) only, and a
+# regression that still runs stage 0 (bin/heyc, stage0-build) fails here.
+program
+  let regression = Files.read_text('test/regression_sha256_file_streaming.sh')
+  for marker in ['bs=1M count=128', 'test/fixtures/compiler/sha256_large_file.jyt', 'timeout 30', 'llvm=true', 'target_neutral_sha256=true', 'bounded_buffer=true']
+    if !Text.contains?(regression, marker)
+      fail 'large-file SHA-256 regression omitted marker: ' + marker
+    end
+  end
+  if !Text.contains?(regression, 'bin/jayotee build') and !Text.contains?(regression, 'bin/jayotee" build')
+    fail 'large-file SHA-256 regression does not build with the product (bin/jayotee build)'
+  end
+  for retired in ['bin/heyc', 'stage0-build', 'native_c=true']
+    if Text.contains?(regression, retired)
+      fail 'large-file SHA-256 regression still runs stage 0: ' + retired
+    end
+  end
+  says 'PASS: large file SHA-256 is correct and bounded in the product lane'
+end

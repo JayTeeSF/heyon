@@ -14,7 +14,7 @@ Local and literal keys keep their exact emitted instructions (pinned here
 from before the repair). A key whose binding representation has no put shim
 (bool) refuses; withdrawing the key's binding refuses.
 
-program.hey is the hey_sqlite3 row-builder shape and an indexed-array key.
+program.jyt is the hey_sqlite3 row-builder shape and an indexed-array key.
 It must build and print what the
 interpreter prints.
 

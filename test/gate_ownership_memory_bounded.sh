@@ -6,30 +6,30 @@ REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$REPO_ROOT/tools/time_rss.sh"
 cd "$REPO_ROOT"
 . ./libexec/htgz-env.sh
-HEY_NO_RUNTIME_OBJECT_CACHE=1; export HEY_NO_RUNTIME_OBJECT_CACHE
+JYT_NO_RUNTIME_OBJECT_CACHE=1; export JYT_NO_RUNTIME_OBJECT_CACHE
 
-HEY="$REPO_ROOT/bin/hey"   # the product compiler (stage 0 is deleted)
+HEY="$REPO_ROOT/bin/jayotee"   # the product compiler (stage 0 is deleted)
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/gate-ownership-memory-bounded}"
 fail() { printf 'RED: %s\n' "$*" >&2; exit 1; }
-[ -x "$REPO_ROOT/build/hey-selfc" ] || fail "missing build/hey-selfc (run make build/hey-selfc); this gate never builds it"
+[ -x "$REPO_ROOT/build/jyt-selfc" ] || fail "missing build/jyt-selfc (run make build/jyt-selfc); this gate never builds it"
 rm -rf "$BUILD_DIR"; mkdir -p "$BUILD_DIR"
 
 BOUNDED_CEIL=8      # B/call; the repaired workload must stay under this
 LEAK_FLOOR=16       # B/call; the unrepaired neighbour must stay above this
 
 # Print the experiment's own parameters every run, or a later run cannot tell whether it compared the same experiment (a probe once silently read a different checkout's stdlib).
-printf 'compiler        %s\n' "$("$HEY" --version 2>/dev/null | head -1) (built_by=bin/hey build)"
+printf 'compiler        %s\n' "$("$HEY" --version 2>/dev/null | head -1) (built_by=bin/jayotee build)"
 printf 'commit          %s\n' "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 printf 'instrument      /usr/bin/time -l  ru_maxrss (process PEAK per run, not an intra-run sample)\n'
-printf 'env             HEY_NO_RUNTIME_OBJECT_CACHE=%s\n' \
-  "$HEY_NO_RUNTIME_OBJECT_CACHE"
+printf 'env             JYT_NO_RUNTIME_OBJECT_CACHE=%s\n' \
+  "$JYT_NO_RUNTIME_OBJECT_CACHE"
 printf 'warmup          none -- each run is a fresh process, measured whole\n'
 printf 'thresholds      repaired < %s B/call ; unrepaired control > %s B/call\n' "$BOUNDED_CEIL" "$LEAK_FLOOR"
 printf '\n'
 
 # ONE template for every cell, so all cells measure the same program shape; unused locals such as `v` cost one entry-block alloca and nothing per iteration, so they cancel exactly out of every slope.
 emit() { # emit <label> <iters> <decls> <expr>
-  cat > "$BUILD_DIR/$1_$2.hey" <<EOF
+  cat > "$BUILD_DIR/$1_$2.jyt" <<EOF
 $3
 program
   let i = 0
@@ -44,7 +44,7 @@ program
   says n
 end
 EOF
-  "$HEY" build "$BUILD_DIR/$1_$2.hey" -o "$BUILD_DIR/$1_$2" >"$BUILD_DIR/$1_$2.build.log" 2>&1 \
+  "$HEY" build "$BUILD_DIR/$1_$2.jyt" -o "$BUILD_DIR/$1_$2" >"$BUILD_DIR/$1_$2.build.log" 2>&1 \
     || fail "$1 at $2 iterations did not build: $(tail -1 "$BUILD_DIR/$1_$2.build.log")"
 }
 
@@ -193,7 +193,7 @@ printf 'cell2d=PASS[bounded] the parameter-read conversion temporary is flat acr
 
 # CELL 3 [MEASUREMENT VALIDITY] -- a live-retaining neighbour must grow above LEAK_FLOOR in the SAME invocation so we prove hey_max_rss_bytes distinguishes O(N) retention from O(1) bounded execution.
 emit_retaining() { # emit_retaining <label> <iters>
-  cat > "$BUILD_DIR/$1_$2.hey" <<EOF
+  cat > "$BUILD_DIR/$1_$2.jyt" <<EOF
 program
   let i = 0
   let n = 0
@@ -211,7 +211,7 @@ program
   says n
 end
 EOF
-  "$HEY" build "$BUILD_DIR/$1_$2.hey" -o "$BUILD_DIR/$1_$2" >"$BUILD_DIR/$1_$2.build.log" 2>&1 \
+  "$HEY" build "$BUILD_DIR/$1_$2.jyt" -o "$BUILD_DIR/$1_$2" >"$BUILD_DIR/$1_$2.build.log" 2>&1 \
     || fail "$1 at $2 iterations did not build: $(tail -1 "$BUILD_DIR/$1_$2.build.log")"
 }
 emit_retaining liveRetain 100000

@@ -1,0 +1,32 @@
+spec 'installed Hey uses centralized caches and stable command discovery'
+  expect stdout "PASS: installed Hey cache and command contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let cache = Files.read_text('stdlib/Cache.jyt')
+  let launcher = Files.read_text('runtime/jyt_cli_driver.c')
+  let native_dispatch = Files.read_text('runtime/jyt_driver_platform.h')
+  let installer = Files.read_text('tools/jyt_install.jyt')
+  let command = Files.read_text('bin/subcmds/jayotee-cache')
+
+  if !Text.contains?(cache, "Library/Caches") or !Text.contains?(cache, "XDG_CACHE_HOME")
+    fail 'centralized host cache defaults are missing'
+  end
+  if !Text.contains?(launcher, 'jyt_driver_resolve_checkout_root')
+    fail 'the checkout launcher does not immediately enter the native dispatcher'
+  end
+  if !Text.contains?(native_dispatch, 'realpath(argv0, resolved)')
+    fail 'the installed native command cannot resolve its SDK root through symlinks'
+  end
+  if !Text.contains?(installer, 'jayotee-openssl-flags') or !Text.contains?(installer, 'bootstrap.c') or !Text.contains?(installer, 'JYT_CACHE_HOME')
+    fail 'the native source installer does not validate toolchain prerequisites and cache environment'
+  end
+  if !Text.contains?(command, 'cache_gc_removed=')
+    fail 'hey cache gc does not publish a stable receipt'
+  end
+
+  says 'PASS: installed Hey cache and command contract'
+end

@@ -10,7 +10,7 @@ trap 'rm -rf "$OUT"' EXIT HUP INT TERM
 PROJECT="$OUT/project"
 mkdir -p "$PROJECT/probes"
 TOKEN="launcher-matrix-$$"
-cat > "$PROJECT/probes/probe.hey" <<EOF
+cat > "$PROJECT/probes/probe.jyt" <<EOF
 program
   says '$TOKEN'
 end
@@ -24,15 +24,15 @@ run_hey() {
   spelling=$2
   label=$3
   ( cd "$workdir" && env \
-      HEY_ROOT="$ROOT" \
-      HEY_STDLIB_PATH="$ROOT/stdlib" \
-      HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-      HEY_CACHE_HOME="$CACHE" \
-      HEY_RUN_CACHE_DIR="$CACHE/run" \
-      HEY_PARSER_CACHE_DIR="$CACHE/parser" \
-      HEY_SOURCE_INDEX_CACHE_DIR="$CACHE/source-index" \
-      HEY_RUNTIME_OBJECT_CACHE_DIR="$CACHE/runtime-objects" \
-      "$ROOT/bin/hey" "$spelling" ) > "$OUT/$label.out" 2> "$OUT/$label.err" && status=0 || status=$?
+      JYT_ROOT="$ROOT" \
+      JYT_STDLIB_PATH="$ROOT/stdlib" \
+      JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+      JYT_CACHE_HOME="$CACHE" \
+      JYT_RUN_CACHE_DIR="$CACHE/run" \
+      JYT_PARSER_CACHE_DIR="$CACHE/parser" \
+      JYT_SOURCE_INDEX_CACHE_DIR="$CACHE/source-index" \
+      JYT_RUNTIME_OBJECT_CACHE_DIR="$CACHE/runtime-objects" \
+      "$ROOT/bin/jayotee" "$spelling" ) > "$OUT/$label.out" 2> "$OUT/$label.err" && status=0 || status=$?
   if [ "$status" -ne 0 ]; then
     echo "launcher failed: $label (exit $status)" >&2
     cat "$OUT/$label.err" >&2
@@ -54,10 +54,10 @@ run_hey() {
 pass=0
 while [ "$pass" -lt 2 ]; do
   pass=$((pass + 1))
-  run_hey "$PROJECT" "probes/probe.hey"           "root-bare-$pass"
-  run_hey "$PROJECT" "./probes/probe.hey"         "root-dot-$pass"
-  run_hey "$OUT"     "project/probes/probe.hey"   "up-bare-$pass"
-  run_hey "$OUT"     "./project/probes/probe.hey" "up-dot-$pass"
+  run_hey "$PROJECT" "probes/probe.jyt"           "root-bare-$pass"
+  run_hey "$PROJECT" "./probes/probe.jyt"         "root-dot-$pass"
+  run_hey "$OUT"     "project/probes/probe.jyt"   "up-bare-$pass"
+  run_hey "$OUT"     "./project/probes/probe.jyt" "up-dot-$pass"
 done
 
 # All four cells must be byte-identical to each other.
@@ -70,22 +70,22 @@ cmp "$OUT/root-bare-1.out" "$OUT/up-bare-2.out"
 cmp "$OUT/root-bare-1.out" "$OUT/up-dot-2.out"
 
 # A library-kind unit must fail loudly rather than publish a run-cache entry; the before/after unit count is what proves nothing was minted.
-cat > "$PROJECT/probes/library.hey" <<'EOF'
+cat > "$PROJECT/probes/library.jyt" <<'EOF'
 fn helper(value)
   return value
 end
 EOF
 before=$(find "$CACHE/run" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 if ( cd "$PROJECT" && env \
-      HEY_ROOT="$ROOT" \
-      HEY_STDLIB_PATH="$ROOT/stdlib" \
-      HEY_COMPILER_BUILD_DIR="$ROOT/build" \
-      HEY_CACHE_HOME="$CACHE" \
-      HEY_RUN_CACHE_DIR="$CACHE/run" \
-      HEY_PARSER_CACHE_DIR="$CACHE/parser" \
-      HEY_SOURCE_INDEX_CACHE_DIR="$CACHE/source-index" \
-      HEY_RUNTIME_OBJECT_CACHE_DIR="$CACHE/runtime-objects" \
-      "$ROOT/bin/hey" ./probes/library.hey ) > "$OUT/library.out" 2> "$OUT/library.err"; then
+      JYT_ROOT="$ROOT" \
+      JYT_STDLIB_PATH="$ROOT/stdlib" \
+      JYT_COMPILER_BUILD_DIR="$ROOT/build" \
+      JYT_CACHE_HOME="$CACHE" \
+      JYT_RUN_CACHE_DIR="$CACHE/run" \
+      JYT_PARSER_CACHE_DIR="$CACHE/parser" \
+      JYT_SOURCE_INDEX_CACHE_DIR="$CACHE/source-index" \
+      JYT_RUNTIME_OBJECT_CACHE_DIR="$CACHE/runtime-objects" \
+      "$ROOT/bin/jayotee" ./probes/library.jyt ) > "$OUT/library.out" 2> "$OUT/library.err"; then
   echo "a library-kind source ran as a silent no-op instead of failing" >&2
   exit 1
 fi

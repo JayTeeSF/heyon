@@ -4,17 +4,17 @@
 #
 # WHY A SEPARATE FIXTURE. Cleanup is only safe if each invocation releases ITS OWN locals. Nested calls exercise "a
 # callee runs while a caller has live locals"; only recursion exercises "MANY frames of the SAME function are live
-# at once". The fixture is built by the product compiler (bin/hey build) and decided by its stdout.
+# at once". The fixture is built by the product compiler (bin/jayotee build) and decided by its stdout.
 # stage0 lane retired: stage 0 deleted. Cells 0-2 read the generated C of `heyc stage0-build` (per-function
-# hey_s0_mark, guarded `goto hey_fn_done`, the hey_value_clone in return position, no hey_s0_push of a parameter);
+# hey_s0_mark, guarded `goto hey_fn_done`, the jyt_value_clone in return position, no hey_s0_push of a parameter);
 # the product emits no C, so those cells went with stage 0. Cells 3 and 4 (deep-recursion values, 20 re-entries)
 # are the product lane below.
 # RED control: a wrong expected transcript must be refused by the same comparison.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-HEY="$ROOT/bin/hey"
-FIXTURE="$ROOT/test/fixtures/compiler/stage0_recursion_mark_nesting.hey"
+HEY="$ROOT/bin/jayotee"
+FIXTURE="$ROOT/test/fixtures/compiler/stage0_recursion_mark_nesting.jyt"
 fail() { printf 'stage0_recursion_mark_nesting=FAIL %s\n' "$1" >&2; exit 1; }
 [ -x "$HEY" ] || fail "missing product front $HEY"
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/stage0-recursion-mark.XXXXXX")"

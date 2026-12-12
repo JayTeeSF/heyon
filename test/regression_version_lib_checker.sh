@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
-# Drift detector for bin/lib/hey-version-lib: the Hey tool is the only version ANSWERER once build/hey exists and the shell parser is a fragile twin, so this falsifies hey_version_check by re-quoting stdlib/Version.jyt's current() with double quotes in an ISOLATED scratch checkout (valid Hey, but invisible to the shell fallback's single-quote pattern) and requires it to go red, then green again on restore.
+# Drift detector for bin/lib/jyt-version-lib: the Hey tool is the only version ANSWERER once build/jayotee exists and the shell parser is a fragile twin, so this falsifies hey_version_check by re-quoting stdlib/Version.jyt's current() with double quotes in an ISOLATED scratch checkout (valid Hey, but invisible to the shell fallback's single-quote pattern) and requires it to go red, then green again on restore.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-. "$ROOT/bin/lib/hey-version-lib"
+. "$ROOT/bin/lib/jyt-version-lib"
 
 GREEN_LOG="$(mktemp "${TMPDIR:-/tmp}/hvc-green.XXXXXX")"
 trap 'rm -f "$GREEN_LOG"' EXIT INT TERM
@@ -18,7 +18,7 @@ if ! grep -Eq 'OK -|bootstrap window' "$GREEN_LOG"; then
   exit 1
 fi
 
-if [ ! -x "$ROOT/build/hey" ]; then
+if [ ! -x "$ROOT/build/jayotee" ]; then
   echo "regression_version_lib_checker ok green=true falsify=skipped(bootstrap_window) restore=skipped"
   exit 0
 fi
@@ -28,7 +28,7 @@ trap 'rm -rf "$SCRATCH" "$GREEN_LOG"' EXIT INT TERM
 mkdir -p "$SCRATCH/build" "$SCRATCH/tools"
 cp -R "$ROOT/stdlib" "$SCRATCH/stdlib"
 cp "$ROOT/tools/jyt_version_cli.jyt" "$SCRATCH/tools/jyt_version_cli.jyt"
-ln -s "$ROOT/build/hey" "$SCRATCH/build/hey"
+ln -s "$ROOT/build/jayotee" "$SCRATCH/build/jayotee"
 
 # Sanity: the freshly-copied scratch tree must itself agree before corruption, otherwise a mismatch below would prove nothing about the checker.
 PRECHECK_LOG="$(mktemp "${TMPDIR:-/tmp}/hvc-pre.XXXXXX")"

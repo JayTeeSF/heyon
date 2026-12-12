@@ -1,0 +1,99 @@
+# Negative control for "a String plus a call solved in a later inference pass is a String" (GREEN:
+# specs/language/1449). The spec's program is emitted as typed HIR; every Columns.drop item (the [Value, Int]
+# instance Markdown hit) must have semantic_result String. Then the instance's semantic_result is set to Int (a typed
+# record edit through test/support/jyt_ir_query.sh mutate): the HIR decoder must refuse it with the declared result
+# contract reason, so the verifier (stdlib/JytHir.jyt, hey_hir_validate_module_value) still refuses a real
+# contradiction.
+# Usage, from the repository root after make all: ./bin/jayotee test/gate_never_operand_add.jyt [OUT]
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn gate_tail(text)
+  if len(text) > 400
+    return slice(text, len(text) - 400, 400)
+  end
+  return text
+end
+
+fn gate_run(out, label, args)
+  let ran = Process.run_argv(args)
+  let text = ran.stdout + ran.stderr
+  _ = Files.write_text(out + '/' + label + '.log', text)
+  return {ok: ran.ok, text: text, stdout: ran.stdout}
+end
+
+program
+  let args = Cli.args()
+  let out = 'build/gate-never-operand-add'
+  if len(args) > 0
+    set out = args[0]
+  end
+  _ = Files.remove_tree(out)
+  _ = Files.ensure_dir(out)
+  let pipeline = 'build/jyt-selfc-pipeline-product'
+  let query = 'test/support/jyt_ir_query.sh'
+  let hir = out + '/main.hir'
+  let failures = []
+
+  let emitted = gate_run(out, 'emit-hir', [pipeline, 'emit-hir', 'specs/language/1449_string_plus_unsolved_call_is_string.jyt', hir])
+  if !emitted.ok
+    fail 'gate_never_operand_add: RED: the program does not emit typed HIR: ' + gate_tail(emitted.text)
+  end
+  let summary = gate_run(out, 'summary', [query, 'summary', hir])
+  if !summary.ok
+    fail 'gate_never_operand_add: RED: the decoder refused the emitted HIR: ' + gate_tail(summary.text)
+  end
+  let instance = nil
+  # The summary shows a target as a {kind, path} stub; an instance is told by its parameters' semantic types.
+  for function in Json.decode(summary.stdout).functions
+    if function.kind == 'function' and Text.ends_with?(function.name, 'drop')
+      let types = []
+      for parameter in function.parameters
+        set types = push(types, parameter.semantic_type)
+      end
+      if function.semantic_result != 'String'
+        set failures = push(failures, function.name + ' ' + Json.encode(types) + ' has semantic_result ' + function.semantic_result + ', want String')
+      end
+      if Json.encode(types) == '["Value","Int"]'
+        set instance = function
+      end
+    end
+  end
+  if instance == nil
+    fail 'gate_never_operand_add: RED: no [Value, Int] instance of Columns.drop (the shape Markdown hit)'
+  end
+
+  let spec = [{select: {function: instance.name, kind: 'function', where: {'target.instance': ['Value', 'Int']}}, op: 'set', field: 'semantic_result', value: 'Int'}]
+  _ = Files.write_text(out + '/contradict.spec.json', Json.encode(spec))
+  let mutated = gate_run(out, 'mutate', [query, 'mutate', hir, out + '/contradict.spec.json', out + '/contradict.hir'])
+  if !mutated.ok
+    set failures = push(failures, 'mutate: the typed mutant did not apply: ' + gate_tail(mutated.text))
+  else
+    let verdict = gate_run(out, 'verify-contradict', [query, 'verify', out + '/contradict.hir'])
+    let want = 'typed HIR: function instance contradicts its declared result contract'
+    if !verdict.ok
+      set failures = push(failures, 'verify: the query tool failed: ' + gate_tail(verdict.text))
+    else
+      let answer = Json.decode(verdict.stdout)
+      if answer.ok
+        set failures = push(failures, 'contradict: the decoder accepted an instance whose result contradicts its declaration')
+      elsif !Text.starts_with?(answer.error + '', want)
+        set failures = push(failures, 'contradict: refused for another reason: ' + answer.error)
+      elsif !Text.contains?(answer.error + '', instance.name + ' ') or !Text.contains?(answer.error + '', ' declared String, instance Int')
+        # The refusal names the function and both results, so a refused build says which function to read.
+        set failures = push(failures, 'contradict: the refusal does not name the function and its two results: ' + answer.error)
+      end
+    end
+  end
+
+  if len(failures) > 0
+    for failure in failures
+      warn failure
+    end
+    fail 'gate_never_operand_add: RED (' + len(failures) + ' failures)'
+  end
+  says 'gate_never_operand_add: PASS Columns.drop is String in every instance; an instance result that contradicts its declaration is refused'
+end

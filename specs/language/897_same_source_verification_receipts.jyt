@@ -1,0 +1,20 @@
+spec 'focused promotion receipts are content addressed and invalidate on source change'
+  expect stdout "true\nrecorded\nfresh\nstale\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let source = Files.write_text('build/receipt-contract-source.zip', 'first')
+  let receipt = 'build/receipt-contract.json'
+  let recorded = Process.run_argv(['./bin/jayotee', 'tools/jyt_test_receipt.jyt', 'record', 'contract', source, receipt])
+  says recorded['ok']
+  says Text.chomp(recorded['stdout'])
+  let fresh = Process.run_argv(['./bin/jayotee', 'tools/jyt_test_receipt.jyt', 'check', 'contract', source, receipt])
+  says Text.chomp(fresh['stdout'])
+  let changed = Files.write_text(source, 'second')
+  let stale = Process.run_argv(['./bin/jayotee', 'tools/jyt_test_receipt.jyt', 'check', 'contract', source, receipt])
+  says Text.chomp(stale['stdout'])
+end

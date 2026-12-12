@@ -23,8 +23,8 @@ trap cleanup EXIT INT TERM
 sleep 0.3
 # Every client is built by the product (`hey build`; formerly heyc build --backend llvm-direct and, for the HTTP
 # client, heyc stage0-build: stage0 lane retired, stage 0 deleted).
-[ -x build/hey-selfc ] || { echo 'tls_validation: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-./bin/hey build test/fixtures/tls/live_client.hey -o "$APP" >/dev/null
+[ -x build/jyt-selfc ] || { echo 'tls_validation: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+./bin/jayotee build test/fixtures/tls/live_client.jyt -o "$APP" >/dev/null
 OUTPUT="$($APP "$PORT")"
 EXPECTED='true
 true
@@ -38,7 +38,7 @@ if [ "$OUTPUT" != "$EXPECTED" ]; then
   cat "$LOG" >&2 || true
   exit 1
 fi
-./bin/hey build test/fixtures/tls/live_http_client.hey -o "$HTTP_APP" >/dev/null
+./bin/jayotee build test/fixtures/tls/live_http_client.jyt -o "$HTTP_APP" >/dev/null
 HTTP_OUTPUT="$($HTTP_APP "$PORT")"
 HTTP_EXPECTED='true
 true'
@@ -47,7 +47,7 @@ if [ "$HTTP_OUTPUT" != "$HTTP_EXPECTED" ]; then
   cat "$LOG" >&2 || true
   exit 1
 fi
-./bin/hey build test/fixtures/tls/live_download_client.hey -o "$DOWNLOAD_APP" >/dev/null
+./bin/jayotee build test/fixtures/tls/live_download_client.jyt -o "$DOWNLOAD_APP" >/dev/null
 DOWNLOAD_OUTPUT="$("$DOWNLOAD_APP" "$PORT")"
 DOWNLOAD_EXPECTED='true
 true

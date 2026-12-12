@@ -1,15 +1,15 @@
-#include "hey_runtime.h"
+#include "jyt_runtime.h"
 #include <stdio.h>
-extern long gate_retire_subject(HeyValue *);
+extern long gate_retire_subject(JytValue *);
 /* The callee prints the live box count while it runs; the subject's held argument box must already be
  * retired at that point. */
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
-  hey_runtime_init();
-  HeyValue *input = hey_llvm_string_value(HEY_SDS_ARG("unused"));
+  jyt_runtime_init();
+  JytValue *input = hey_llvm_string_value(HEY_SDS_ARG("unused"));
   long result = gate_retire_subject(input);
-  hey_llvm_release_value_ptr(input);
+  jyt_llvm_release_value_ptr(input);
   printf("RESULT %ld\n", result);
-  hey_runtime_shutdown();
+  jyt_runtime_shutdown();
   return 0;
 }

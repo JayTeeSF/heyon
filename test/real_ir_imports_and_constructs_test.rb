@@ -17,7 +17,7 @@ require 'digest'
 require 'fileutils'
 require_relative 'support/real_ir_graph_fixture'
 
-DEFAULT_PIPELINE = ["#{WT}/build/hey-selfc-pipeline-product", "#{WT}/build/evidence-out/pipeline"].find { |p| File.executable?(p) } || "#{WT}/build/hey-selfc-pipeline-product"
+DEFAULT_PIPELINE = ["#{WT}/build/jyt-selfc-pipeline-product", "#{WT}/build/evidence-out/pipeline"].find { |p| File.executable?(p) } || "#{WT}/build/jyt-selfc-pipeline-product"
 PIPELINE = File.expand_path(ENV.fetch('PIPELINE', DEFAULT_PIPELINE))
 OUT = File.expand_path(ENV.fetch('OUT', "#{WT}/build/evidence-out/imports-and-constructs"))
 FileUtils.rm_rf(OUT)
@@ -31,9 +31,9 @@ end
 need(File.executable?(PIPELINE), "missing native pipeline binary at #{PIPELINE}")
 
 COMMON_ENV = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |k| [k, nil] }.merge(
-  'HEY_ROOT' => WT,
-  'HEY_STDLIB_PATH' => "#{WT}/stdlib",
-  'HEY_COMPILER_BUILD_DIR' => "#{WT}/build",
+  'JYT_ROOT' => WT,
+  'JYT_STDLIB_PATH' => "#{WT}/stdlib",
+  'JYT_COMPILER_BUILD_DIR' => "#{WT}/build",
   'XDG_CACHE_HOME' => ENV['XDG_CACHE_HOME'],
   'TMPDIR' => ENV['TMPDIR']
 ).freeze
@@ -193,22 +193,22 @@ PROVIDER_BANK = <<~HEY
 HEY
 
 AUDIT_IMPORT_CASES = [
-  ['namespace', "import './bank.hey'", 'Bank.visible()', true],
-  ['module_alias', "import './bank.hey' as Accounts", 'Accounts.visible()', true],
-  ['rooted', "import './bank.hey'", '::Bank.visible()', true],
-  ['explicit', "import './bank.hey' exposing: [visible]", 'visible()', true],
-  ['star', "import './bank.hey' exposing: *", 'visible()', true],
-  ['reexport', "import './facade.hey' exposing: [visible]", 'visible()', true],
-  ['reexport_qualified', "import './facade_explicit.hey'", 'FacadeExplicit.visible()', true],
-  ['dotted_allowed', "import './bank.hey' exposing: [bump] forms: [:dotted]", '7.bump()', true],
-  ['hidden_qualified', "import './bank.hey'", 'Bank.hidden()', false],
-  ['omitted_qualified', "import './bank.hey'", 'Bank.omitted()', false],
-  ['hidden_explicit', "import './bank.hey' exposing: [hidden]", 'hidden()', false],
-  ['omitted_explicit', "import './bank.hey' exposing: [omitted]", 'omitted()', false],
-  ['selector_alias', "import './bank.hey' exposing: [visible as current]", 'current()', false],
-  ['dotted_only_bare', "import './bank.hey' exposing: [visible] forms: [:dotted]", 'visible()', false],
-  ['no_reexport', "import './sealed.hey' exposing: [visible]", 'visible()', false],
-  ['alias_as_value', "import './bank.hey' as Accounts", 'Accounts', false]
+  ['namespace', "import './bank.jyt'", 'Bank.visible()', true],
+  ['module_alias', "import './bank.jyt' as Accounts", 'Accounts.visible()', true],
+  ['rooted', "import './bank.jyt'", '::Bank.visible()', true],
+  ['explicit', "import './bank.jyt' exposing: [visible]", 'visible()', true],
+  ['star', "import './bank.jyt' exposing: *", 'visible()', true],
+  ['reexport', "import './facade.jyt' exposing: [visible]", 'visible()', true],
+  ['reexport_qualified', "import './facade_explicit.jyt'", 'FacadeExplicit.visible()', true],
+  ['dotted_allowed', "import './bank.jyt' exposing: [bump] forms: [:dotted]", '7.bump()', true],
+  ['hidden_qualified', "import './bank.jyt'", 'Bank.hidden()', false],
+  ['omitted_qualified', "import './bank.jyt'", 'Bank.omitted()', false],
+  ['hidden_explicit', "import './bank.jyt' exposing: [hidden]", 'hidden()', false],
+  ['omitted_explicit', "import './bank.jyt' exposing: [omitted]", 'omitted()', false],
+  ['selector_alias', "import './bank.jyt' exposing: [visible as current]", 'current()', false],
+  ['dotted_only_bare', "import './bank.jyt' exposing: [visible] forms: [:dotted]", 'visible()', false],
+  ['no_reexport', "import './sealed.jyt' exposing: [visible]", 'visible()', false],
+  ['alias_as_value', "import './bank.jyt' as Accounts", 'Accounts', false]
 ].freeze
 
 import_q = Queue.new
@@ -221,11 +221,11 @@ Array.new(4) do
       (name, import_stmt, expr, allowed), idx = item
       dir = "#{OUT}/imports/#{name}"
       FileUtils.mkdir_p(dir)
-      File.write("#{dir}/bank.hey", PROVIDER_BANK)
-      File.write("#{dir}/facade.hey", "module Facade\n  import './bank.hey' exposing: [visible]\n  exposes *\nend\n")
-      File.write("#{dir}/facade_explicit.hey", "module FacadeExplicit\n  import './bank.hey' exposing: [visible]\n  exposes visible forms: [:qualified, :unqualified]\nend\n")
-      File.write("#{dir}/sealed.hey", "module Sealed\n  import './bank.hey' exposing: [visible]\nend\n")
-      main = "#{dir}/main.hey"
+      File.write("#{dir}/bank.jyt", PROVIDER_BANK)
+      File.write("#{dir}/facade.jyt", "module Facade\n  import './bank.jyt' exposing: [visible]\n  exposes *\nend\n")
+      File.write("#{dir}/facade_explicit.jyt", "module FacadeExplicit\n  import './bank.jyt' exposing: [visible]\n  exposes visible forms: [:qualified, :unqualified]\nend\n")
+      File.write("#{dir}/sealed.jyt", "module Sealed\n  import './bank.jyt' exposing: [visible]\nend\n")
+      main = "#{dir}/main.jyt"
       File.write(main, "#{import_stmt}\nfn answer()\n  return #{expr}\nend\n")
       res = allowed ? compile_full(main, dir) : run_stage('resolve-source', main, "#{dir}/resolved.json", dir)
       import_results[idx] = [name, allowed, dir, res]
@@ -411,7 +411,7 @@ CONSTRUCT_CASES = {
 CONSTRUCT_CASES.each do |name, spec|
   dir = "#{OUT}/constructs/#{name}"
   FileUtils.mkdir_p(dir)
-  src = "#{dir}/main.hey"
+  src = "#{dir}/main.jyt"
   File.write(src, spec[:source])
   res = compile_full(src, dir)
   need(res[:stages].length == 4 && res[:stages].all? { |s| s[:ok] },
@@ -429,7 +429,7 @@ end
 # =============================================================================
 spec_dir = "#{OUT}/specialization"
 FileUtils.mkdir_p(spec_dir)
-spec_src = "#{spec_dir}/layer1.hey"
+spec_src = "#{spec_dir}/layer1.jyt"
 File.write(spec_src, <<~HEY)
   private fn poly_combine(a, b)
     return a + b
@@ -561,7 +561,7 @@ receipt[:selfhost_closure] = {
   call_instances: sh_hir.fetch('call_instances').length,
   entry: sh_mir['entry']
 }
-puts "selfhost/hey_selfc_pipeline: PASS (functions=#{fn_count}, externs=#{extern_links.length}, call_instances=#{sh_hir.fetch('call_instances').length})"
+puts "selfhost/jyt_selfc_pipeline: PASS (functions=#{fn_count}, externs=#{extern_links.length}, call_instances=#{sh_hir.fetch('call_instances').length})"
 
 File.write("#{OUT}/results.json", JSON.pretty_generate(receipt) + "\n")
 puts "ALL TRACK 3 GATES PASSED -> #{OUT}/results.json"

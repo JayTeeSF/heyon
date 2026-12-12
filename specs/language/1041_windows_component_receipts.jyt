@@ -1,0 +1,37 @@
+spec 'Windows native promotion isolates runtime components before the aggregate image'
+  expect stdout "PASS: Windows component receipts isolate endpoint policy without weakening security\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let component = Files.read_text('runtime/jyt_windows_component_receipt.c')
+  let verifier = Files.read_text('tools/windows/jyt-windows-native-verify.ps1')
+  for marker in [
+    'JYT_WINDOWS_COMPONENT_CONTROL',
+    'JYT_WINDOWS_COMPONENT_PLATFORM',
+    'JYT_WINDOWS_COMPONENT_PROCESS',
+    'JYT_WINDOWS_COMPONENT_IOCP',
+    'JYT_WINDOWS_COMPONENT_HTTP',
+    'JYT_WINDOWS_COMPONENT_MANAGED',
+  ]
+    if !Text.contains?(component, marker)
+      fail 'Windows component receipt marker missing: ' + marker
+    end
+  end
+  let aggregate = Text.slice(verifier, Text.find(verifier, '$sources = @('), Text.find(verifier, '$compileArguments = Get-HeyCompileArguments') - Text.find(verifier, '$sources = @('))
+  if Text.contains?(aggregate, 'jyt_windows_managed.c')
+    fail 'aggregate receipt links the separately tested unused managed object'
+  end
+  if Text.contains?(verifier, 'winhttp.lib')
+    fail 'WinHTTP import library is linked despite dynamic loading'
+  end
+  if Text.find(verifier, 'Name = "control"') >= Text.find(verifier, 'Name = "platform"')
+    fail 'control receipt does not precede runtime components'
+  end
+  if Text.find(verifier, 'foreach ($component in $components)') >= Text.find(verifier, '$aggregatePassed = Invoke-HeyLoggedNative -Stage "execute-native-receipt"')
+    fail 'component matrix does not precede aggregate execution'
+  end
+  says 'PASS: Windows component receipts isolate endpoint policy without weakening security'
+end

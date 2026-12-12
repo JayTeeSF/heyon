@@ -1,0 +1,53 @@
+# Borrowed readers must bump the same jyt_alloc_stats counter EXACTLY ONCE and after the shim's null guard; these three counters are ungated, so no JYT_ALLOC_STATS env is needed.
+program
+  let d = {'a': 1, 'b': 2}
+
+  # 100 string-key reads -> json_get_key_fast exactly 100, nothing else moves.
+  let r1 = reset_allocations()
+  let i1 = 0
+  let t1 = 0
+  while i1 < 100
+    set t1 = t1 + d['a']
+    set i1 = i1 + 1
+  end
+  let s1 = allocations()
+  says get(s1, 'json_get_key_fast') == 100
+  says get(s1, 'json_gets') == 0
+  says get(s1, 'json_has_key_fast') == 0
+
+  # 100 has? probes -> json_has_key_fast exactly 100.
+  let r2 = reset_allocations()
+  let i2 = 0
+  let t2 = 0
+  while i2 < 100
+    if has?(d, 'a')
+      set t2 = t2 + 1
+    end
+    set i2 = i2 + 1
+  end
+  let s2 = allocations()
+  says get(s2, 'json_has_key_fast') == 100
+  says get(s2, 'json_get_key_fast') == 0
+  says t2 == 100
+
+  # 100 dynamic-key reads: which get-family counter the lane picks is a lane detail, so sum the family rather than naming one.
+  let r3 = reset_allocations()
+  let key = 'b'
+  let i3 = 0
+  let t3 = 0
+  while i3 < 100
+    set t3 = t3 + get(d, key)
+    set i3 = i3 + 1
+  end
+  let s3 = allocations()
+  says get(s3, 'json_gets') + get(s3, 'json_get_key_fast') == 100
+  says get(s3, 'json_has_key_fast') == 0
+  says t3 == 200
+
+  # A read off a NULL-shaped/absent key still counts exactly once.
+  let r4 = reset_allocations()
+  let missing = d['nope']
+  let s4 = allocations()
+  says get(s4, 'json_get_key_fast') == 1
+  says missing == nil
+end

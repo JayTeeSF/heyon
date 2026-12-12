@@ -5,7 +5,7 @@
 #
 # Observable contract, through the public phase driver and the native products:
 #   1. The fixture prints the same output through LLVM and through the C bootstrap route under
-#      HEY_RC_ASSERT=1, and the counted tally loop still verifies (its element bump stays a raw i64 add).
+#      JYT_RC_ASSERT=1, and the counted tally loop still verifies (its element bump stays a raw i64 add).
 #   2. JytMirVerify refuses, before either backend emits code, a family operation whose contract is missing
 #      its descriptor, names another descriptor, implements a different semantic operator, lies about the
 #      C ABI, the C `long` data-model requirement, effects or ownership, or claims an extraction cannot fail
@@ -19,7 +19,7 @@ require_relative 'support/runtime_descriptor_harness'
 require_relative 'support/llvm_intrinsic_abi'
 
 H = RuntimeDescriptorHarness
-FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'runtime_descriptor_integer.hey')
+FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'runtime_descriptor_integer.jyt')
 EXPECTED = <<~OUT
   18446744073709551616
   -15
@@ -53,7 +53,7 @@ any = /"code":"verify_[a-z0-9_]+"/
 add = by.call('i64_add_mi')
 mutants = {
   'add_legacy_descriptor' => [t.mutate(owned, add) { |c, _| c['descriptor'] = 12_345 }, any],
-  'add_runtime_symbol_lie' => [t.mutate(owned, add) { |c, _| c['runtime'] = 'hey_llvm_i64_add_mi' }, any],
+  'add_runtime_symbol_lie' => [t.mutate(owned, add) { |c, _| c['runtime'] = 'jyt_llvm_i64_add_mi' }, any],
   'add_as_subtract_opcode' => [t.mutate(owned, add) { |c, _| c['opcode'] = 'i64_sub_mi' }, any],
   'add_abi_lie' => [t.mutate(owned, add) { |c, _| c['abi']['arguments'] = %w[double double] }, any],
   'add_result_borrowed_lie' => [t.mutate(owned, add) { |c, _| c['ownership']['result'] = 'none' }, any],
@@ -66,8 +66,8 @@ t.refuse_all(mutants)
 
 # --- 3. native execution, exact prototypes and the Win64 C-long width ----------------------------
 c_text = t.native(FIXTURE, EXPECTED)
-['extern HeyValue* hey_llvm_int_pow_value(long, long);', 'extern HeyValue* hey_llvm_i64_div_mi(int64_t, int64_t);',
- 'extern HeyValue* hey_llvm_checked_mi_value(HeyValue*);'].each do |decl|
+['extern JytValue* jyt_llvm_int_pow_value(long, long);', 'extern JytValue* jyt_llvm_i64_div_mi(int64_t, int64_t);',
+ 'extern JytValue* jyt_llvm_checked_mi_value(JytValue*);'].each do |decl|
   t.check(c_text.include?(decl), "bootstrap C declares #{decl}")
 end
 verified = File.join(t.out, 'integer.verified.json')
@@ -76,13 +76,13 @@ ok, log = t.phase('--target', 'x86_64-pc-windows-msvc', 'emit-llvm', verified, w
 t.check(ok, "emit-llvm targets Win64#{ok ? '' : ": #{log[0, 300]}"}")
 if ok
   mod = LlvmIntrinsicAbi.probe_module(win_ll)
-  pow_decl = mod.decl('hey_llvm_int_pow_value')
+  pow_decl = mod.decl('jyt_llvm_int_pow_value')
   t.check(pow_decl&.signature?('i32', 'i32', returns: 'ptr'), 'Win64 LLVM passes the power helper its C long operands as i32')
 end
 
 # --- 4. one authority -----------------------------------------------------------------------------
-t.single_authority(/'hey_llvm_(?:i64_(?:add|sub|mul|div|neg|shl)_mi|int_(?:add|sub|mul|div|neg|shl)_promote|int_pow_value|checked_int_i64|checked_mi_value|checked_int_value)'/,
+t.single_authority(/'jyt_llvm_(?:i64_(?:add|sub|mul|div|neg|shl)_mi|int_(?:add|sub|mul|div|neg|shl)_promote|int_pow_value|checked_int_i64|checked_mi_value|checked_int_value)'/,
                    'checked integer / checked extraction')
-verify_text = File.read(File.join(H::ROOT, 'stdlib', 'JytMirVerify.hey'))
+verify_text = File.read(File.join(H::ROOT, 'stdlib', 'JytMirVerify.jyt'))
 t.check(!verify_text.include?('verify_checked_int_extract?'), 'JytMirVerify has no verify_checked_int_extract? symbol predicate')
 t.finish

@@ -1,0 +1,73 @@
+spec 'SDK bundles prefer local LLVM tools and precompiled runtime objects while run bundles omit the compiler'
+  expect stdout "PASS: SDK packaging and toolchain discovery contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn require_ok(outcome, action)
+  if !outcome.ok
+    fail action + ': ' + outcome.error
+  end
+  return outcome.value
+end
+
+program
+  let root = 'build/sdk-packaging-contract'
+  let removed = require_ok(Files.remove_tree(root), 'clean contract root')
+  # The product toolchain owner as an SDK installs it (libexec/jyt/jyt-toolchain); stage 0's heyc-bootstrap is gone.
+  let compiler = Files.join(root, 'libexec/jyt/jyt-toolchain')
+  let stdlib_marker = Files.join(root, 'stdlib/.sdk-layout')
+  let tool = Files.join(root, 'libexec/jyt/toolchain/bin/clang')
+  let linker = Files.join(root, 'libexec/jyt/toolchain/bin/ld.lld')
+  let runtime_object = Files.join(root, 'lib/hey/runtime/jyt_runtime.o')
+  let resource_marker = Files.join(root, 'libexec/jyt/toolchain/lib/clang/17/include/stddef.h')
+
+  if !Files.exists?('build/jyt-toolchain')
+    fail 'build/jyt-toolchain is missing; run make build/jyt-toolchain'
+  end
+  let copied = require_ok(Files.copy_tree('build/jyt-toolchain', compiler), 'copy toolchain')
+  let layout_written = require_ok(Files.write_atomic(stdlib_marker, 'sdk-layout'), 'write SDK stdlib layout marker')
+  let compiler_mode = require_ok(Files.make_executable(compiler), 'make toolchain executable')
+  let tool_written = require_ok(Files.write_atomic(tool, '#!/bin/sh' + "\n" + 'echo bundled-clang-17' + "\n"), 'write bundled clang')
+  let tool_mode = require_ok(Files.make_executable(tool), 'make bundled clang executable')
+  let linker_written = require_ok(Files.write_atomic(linker, '#!/bin/sh' + "\n" + 'echo bundled-lld' + "\n"), 'write bundled lld')
+  let linker_mode = require_ok(Files.make_executable(linker), 'make bundled lld executable')
+  let runtime_written = require_ok(Files.write_atomic(runtime_object, 'precompiled-runtime-object'), 'write runtime object marker')
+  let resource_written = require_ok(Files.write_atomic(resource_marker, 'resource-marker'), 'write bundled clang resource marker')
+
+  let status = Process.run_argv([compiler, 'toolchain'])
+  if !status.ok
+    fail 'SDK-local toolchain was not accepted: ' + status.stderr
+  end
+  if !Text.contains?(status.stdout, 'llvm_toolchain_source=sdk-bundled')
+    fail 'compiler did not prefer SDK-local clang over PATH'
+  end
+  if !Text.contains?(status.stdout, 'llvm_linker=sdk-bundled-lld')
+    fail 'compiler did not select the SDK-local LLD linker'
+  end
+  if !Text.contains?(status.stdout, 'prebuilt_runtime_object=available')
+    fail 'compiler did not discover the SDK target runtime object'
+  end
+  if !Text.contains?(status.stdout, 'llvm_resource_dir=sdk-bundled')
+    fail 'compiler did not discover SDK-local clang resource files'
+  end
+  if !Text.contains?(status.stdout, 'compiler_toolchain_contained=ready')
+    fail 'compiler did not report a contained SDK toolchain'
+  end
+
+  let stage = Files.read_text('tools/jyt_dist_stage.jyt')
+  let makefile = Files.read_text('Makefile')
+  if !Text.contains?(stage, "kind == 'run'") or !Text.contains?(stage, "kind == 'sdk'")
+    fail 'distribution staging does not separate run and SDK bundles'
+  end
+  if !Text.contains?(makefile, 'dist-run-host') or !Text.contains?(makefile, 'dist-sdk-host')
+    fail 'Makefile does not expose separate run and SDK bundles'
+  end
+  if !Text.contains?(makefile, '--runtime-object $(RELEASE_RUNTIME_OBJ)')
+    fail 'SDK distribution does not stage the precompiled target runtime object'
+  end
+
+  says 'PASS: SDK packaging and toolchain discovery contract'
+end

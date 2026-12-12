@@ -7,17 +7,17 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 # A missing product tool is a failure, never a skip.
-[ -x "$ROOT/build/hey-selfc" ] || { echo 'boxed relational compare: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/jyt-selfc" ] || { echo 'boxed relational compare: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
 
 check_fixture() {
   name="$1"
-  src="$ROOT/test/fixtures/compiler/$name.hey"
-  "$ROOT/bin/hey" "$src" > "$work/$name.interp" 2>"$work/$name.interp.err" || {
+  src="$ROOT/test/fixtures/compiler/$name.jyt"
+  "$ROOT/bin/jayotee" "$src" > "$work/$name.interp" 2>"$work/$name.interp.err" || {
     echo "compile-and-run lane failed for $name" >&2
     cat "$work/$name.interp.err" >&2
     exit 1
   }
-  "$ROOT/bin/hey" build "$src" -o "$work/$name.bin" > "$work/$name.build.log" 2>&1 || {
+  "$ROOT/bin/jayotee" build "$src" -o "$work/$name.bin" > "$work/$name.build.log" 2>&1 || {
     echo "the product compiler (hey build) did not build $name" >&2
     tail -5 "$work/$name.build.log" >&2
     exit 1

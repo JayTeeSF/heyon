@@ -10,21 +10,21 @@
 # identities that MUST NOT collapse.
 set -e
 cd "$(dirname "$0")/.."
-. ./libexec/hey-hermetic-env.sh
+. ./libexec/jyt-hermetic-env.sh
 
 WORK="${TMPDIR:-/tmp}/receiver-form-$$"
 mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "provenance resolver_source=$HEY_STDLIB_PATH/JytNames.hey"
+echo "provenance resolver_source=$JYT_STDLIB_PATH/JytNames.jyt"
 echo "provenance resolver_hash=$(shasum -a 256 stdlib/JytNames.jyt | cut -d' ' -f1)"
-echo "provenance artifact_source=$HEY_STDLIB_PATH/JytProgramResolution.hey"
+echo "provenance artifact_source=$JYT_STDLIB_PATH/JytProgramResolution.jyt"
 echo "provenance artifact_hash=$(shasum -a 256 stdlib/JytProgramResolution.jyt | cut -d' ' -f1)"
 
 fail() { echo "RED: $1" >&2; exit 1; }
 resolve() {
-  hey_hermetic_exec ./build/hey tools/jyt_resolve_program.jyt \
-    "test/fixtures/resolution/$1.hey" "$WORK/$1.res" >"$WORK/$1.log" 2>&1 \
+  hey_hermetic_exec ./build/jayotee tools/jyt_resolve_program.jyt \
+    "test/fixtures/resolution/$1.jyt" "$WORK/$1.res" >"$WORK/$1.log" 2>&1 \
     || { cat "$WORK/$1.log" >&2; fail "resolve failed for $1"; }
 }
 # Call rows for the fixture's OWN unit only; provider units are not under test.

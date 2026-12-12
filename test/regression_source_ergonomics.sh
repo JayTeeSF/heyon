@@ -2,7 +2,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-tmp_fixture="test/fixtures/source_ergonomics_violation_tmp.hey"
+tmp_fixture="test/fixtures/source_ergonomics_violation_tmp.jyt"
 lock_dir="build/.source_ergonomics_regression.lock"
 mkdir -p build
 lock_waits=0
@@ -14,8 +14,8 @@ done
 cleanup() { rm -f "$tmp_fixture"; rmdir "$lock_dir" 2>/dev/null || true; }
 trap cleanup EXIT HUP INT TERM
 
-[ -x build/hey-selfc ] || { echo 'source_ergonomics: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-./bin/hey build tools/check_source_ergonomics.jyt -o build/check-source-ergonomics >/dev/null
+[ -x build/jyt-selfc ] || { echo 'source_ergonomics: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+./bin/jayotee build tools/check_source_ergonomics.jyt -o build/check-source-ergonomics >/dev/null
 build/check-source-ergonomics > build/source-ergonomics.out
 grep 'source ergonomics audit ok' build/source-ergonomics.out >/dev/null
 

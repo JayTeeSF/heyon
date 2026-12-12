@@ -1,0 +1,36 @@
+spec 'keyword array elements stay typed Bool and nil literals inserted in order into an owned aggregate'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:JytIr'
+import '../../test/lib/typed_mir_reader.jyt'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+fn staged_source(path, source)
+  let wrote = Files.write_atomic(path, source)
+  if !wrote.ok or Files.read_text(path) != source
+    fail 'could not stage exact regression source: ' + path
+  end
+  return path
+end
+
+program
+  let work = 'build/boxed-array-keywords'
+  let artifact = TypedMir.prepare('test/fixtures/compiler/llvm_boxed_literal_clusters.jyt', work)
+  let r0 = must('SSA-MIR lowers array literals into array/seed constructions', TypedMir.count_ops(artifact.ordered, 0, JytIr.OP_ARRAY()) > 0 or TypedMir.count_ops(artifact.physical, 0, JytIr.OP_ARRAY_SEED()) > 0)
+  let r1 = must('physical MIR retains literal constants cleanly', TypedMir.count_ops(artifact.ordered, 0, JytIr.OP_CONSTANT()) >= 4)
+  let binary = TypedMir.behavior(artifact, "1\n7\n8\n1\n2.5\n-0.75\n2\n4\ntail\n")
+  let r2 = must('literal cluster fixture executes with zero leaks', Files.exists?(binary))
+  let source = staged_source(work + '/values-source.jyt', "program\n  let flags = [true, nil]\n  let mixed = [false, nil, 1, 'tail']\n  says flags == [true, nil]\n  says mixed == [false, nil, 1, 'tail']\n  says type(flags[0]) == 'boolean'\n  says type(mixed[0]) == 'boolean'\n  says type(flags[1]) == 'nil'\n  says type(mixed[1]) == 'nil'\n  let changed = put(mixed, 0, true)\n  says mixed == [false, nil, 1, 'tail']\n  says changed == [true, nil, 1, 'tail']\nend\n")
+  let values = TypedMir.prepare(source, work + '/values')
+  let values_binary = TypedMir.behavior(values, "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+  let r3 = must('runtime tags, full contents and original arrays survive independent update', Files.exists?(values_binary))
+end

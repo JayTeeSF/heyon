@@ -13,19 +13,19 @@ while [ "$i" -lt 24 ]; do
   i=$((i + 1))
 done
 
-./bin/hey test/fixtures/compiler/predicate_query_surface.hey > "$tmp/interpreter.out"
+./bin/jayotee test/fixtures/compiler/predicate_query_surface.jyt > "$tmp/interpreter.out"
 cmp "$expected" "$tmp/interpreter.out"
 
 # The native-C lane is gone (stage0 lane retired: stage 0 deleted). Its own fixture's four predicates are kept
 # and answered by the interpreter and the product instead of being dropped with the lane.
 printf 'true\ntrue\ntrue\ntrue\n' > "$tmp/native-c-expected.out"
-./bin/hey test/fixtures/compiler/predicate_query_native_c.hey > "$tmp/native-c-fixture.interpreter.out"
+./bin/jayotee test/fixtures/compiler/predicate_query_native_c.jyt > "$tmp/native-c-fixture.interpreter.out"
 cmp "$tmp/native-c-expected.out" "$tmp/native-c-fixture.interpreter.out"
-./bin/hey build test/fixtures/compiler/predicate_query_native_c.hey -o "$tmp/native-c-fixture" >/dev/null
+./bin/jayotee build test/fixtures/compiler/predicate_query_native_c.jyt -o "$tmp/native-c-fixture" >/dev/null
 "$tmp/native-c-fixture" > "$tmp/native-c-fixture.out"
 cmp "$tmp/native-c-expected.out" "$tmp/native-c-fixture.out"
 
-./bin/hey build test/fixtures/compiler/predicate_query_surface.hey -o "$tmp/llvm" >/dev/null
+./bin/jayotee build test/fixtures/compiler/predicate_query_surface.jyt -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$expected" "$tmp/llvm.out"
 

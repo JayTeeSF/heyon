@@ -664,18 +664,18 @@ possible.
 
 The repository includes executable programs for every module group:
 
-- `examples/list_pipeline.hey`
-- `examples/queue_deque_worklist.hey`
-- `examples/stack_rpn_calculator.hey`
-- `examples/set_permissions.hey`
-- `examples/dictionary_word_count.hey`
-- `examples/ordered_dictionary_scores.hey`
-- `examples/binary_packet.hey`
-- `examples/bits_flags.hey`
-- `examples/priority_queue_scheduler.hey`
-- `examples/tree_ordered_map.hey`
-- `examples/graph_routes.hey`
-- `examples/union_find_network.hey`
+- `examples/list_pipeline.jyt`
+- `examples/queue_deque_worklist.jyt`
+- `examples/stack_rpn_calculator.jyt`
+- `examples/set_permissions.jyt`
+- `examples/dictionary_word_count.jyt`
+- `examples/ordered_dictionary_scores.jyt`
+- `examples/binary_packet.jyt`
+- `examples/bits_flags.jyt`
+- `examples/priority_queue_scheduler.jyt`
+- `examples/tree_ordered_map.jyt`
+- `examples/graph_routes.jyt`
+- `examples/union_find_network.jyt`
 
 These examples use qualified module calls because generic receiver resolution is
 not yet complete:

@@ -7,7 +7,7 @@ WORK=build/regression-1196-actor-send-single-clone
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-cat > "$WORK/program.hey" <<'HEY'
+cat > "$WORK/program.jyt" <<'HEY'
 actor CloneSink
   receive message
   exit
@@ -28,8 +28,8 @@ end
 HEY
 
 # Built with the product compiler (formerly heyc build --backend llvm-direct; stage 0 is deleted).
-[ -x build/hey-selfc ] || { echo "regression 1196: FAIL build/hey-selfc is missing (run make build/hey-selfc)" >&2; exit 1; }
-./bin/hey build "$WORK/program.hey" -o "$WORK/program" >/dev/null
+[ -x build/jyt-selfc ] || { echo "regression 1196: FAIL build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
+./bin/jayotee build "$WORK/program.jyt" -o "$WORK/program" >/dev/null
 "$WORK/program" > "$WORK/stdout.txt" 2>/dev/null
 
 APPENDS=$(sed -n '1p' "$WORK/stdout.txt")

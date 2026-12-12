@@ -61,7 +61,7 @@ if [ -f runtime/jyt_cli_driver.c ]; then
 else
   ENTRY_FILES="bin/subcmds/jayotee-compile bin/subcmds/jayotee-phase bin/subcmds/jayotee-selfc"
 fi
-# Class 2's screen runs over every production .hey source, because an optional-artifact hatch can be
+# Class 2's screen runs over every production .jyt source, because an optional-artifact hatch can be
 # introduced in any module the drivers call into.
 ARTIFACT_FILES="$(ls tools/*.jyt stdlib/*.jyt 2>/dev/null)"
 
@@ -183,7 +183,7 @@ count_legacy_consumer() {
 }
 
 # --- Class 4: MEASURED, not grepped. -------------------------------------------------------------
-# Rebuilds jyt-selfc-pipeline, jyt-full (hey_run.hey), and jyt-package fail-closed through jyt-compile.
+# Rebuilds jyt-selfc-pipeline, jyt-full (jyt_run.jyt), and jyt-package fail-closed through jyt-compile.
 CLASS4_MEASURED=0
 count_unlowered_target() {
   BD="${JYT_CRUFT_BUILD_DIR:-$ROOT/build}"

@@ -30,7 +30,7 @@ fn android_action_code(action_id)
 end
 ```
 
-The maintained example is `examples/mobile/native_android_app.hey`.
+The maintained example is `examples/mobile/native_android_app.jyt`.
 
 ## Generate the project
 
@@ -39,7 +39,7 @@ cd "$HOME/dev/hey-lang"
 rm -rf "$HOME/dev/hey-android-app"
 
 ./bin/jayotee mobile android app \
-  --source examples/mobile/native_android_app.hey \
+  --source examples/mobile/native_android_app.jyt \
   --out "$HOME/dev/hey-android-app" \
   --plan-only
 ```
@@ -102,7 +102,7 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/NDK_VERSION"
 
 ./bin/jayotee mobile android app \
-  --source examples/mobile/native_android_app.hey \
+  --source examples/mobile/native_android_app.jyt \
   --out "$HOME/dev/hey-android-app" \
   --build \
   --launch

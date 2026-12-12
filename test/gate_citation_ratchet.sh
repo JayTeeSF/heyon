@@ -12,16 +12,16 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 TOOL="tools/check_citations.jyt"
 FIXTURES="test/fixtures/citations"
-HEY_BIN="$ROOT/build/hey"
-[ -x "$HEY_BIN" ] || HEY_BIN="$ROOT/bin/hey"
-[ -x "$HEY_BIN" ] || { echo "citation_ratchet=FAIL missing build/hey or bin/hey" >&2; exit 1; }
+JYT_BIN="$ROOT/build/jayotee"
+[ -x "$JYT_BIN" ] || JYT_BIN="$ROOT/bin/jayotee"
+[ -x "$JYT_BIN" ] || { echo "citation_ratchet=FAIL missing build/jayotee or bin/jayotee" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-cite.XXXXXX")"; trap 'rm -rf "$WORK"' EXIT INT TERM
 
 # ---- SELF-TEST: prove the checker still sees each defect, and still clears the non-defects --------
 selftest() { # selftest <fixture[.ext]> <field> <expected>   (no extension means .md)
   case "$1" in *.*) fixture="$FIXTURES/$1" ;; *) fixture="$FIXTURES/$1.md" ;; esac
-  got=$("$HEY_BIN" "$TOOL" "$fixture" | head -1 | tr ' ' '\n' | sed -n "s/^$2=//p")
+  got=$("$JYT_BIN" "$TOOL" "$fixture" | head -1 | tr ' ' '\n' | sed -n "s/^$2=//p")
   if [ "${got:-missing}" != "$3" ]; then
     echo "citation_ratchet=FAIL instrument self-test: $1 expected $2=$3, got $2=${got:-missing}" >&2
     echo "  The CHECKER changed behaviour, not the tree. See $FIXTURES/README.md before touching a fixture." >&2
@@ -47,11 +47,11 @@ selftest not_a_citation       missing_file   0
 selftest bare_new             bare           1
 selftest bare_new             ok             1
 selftest good                 bare           0
-selftest expect_line.hey           not_citation   1
-selftest expect_line.hey           bare           0
-selftest expect_line.hey           out_of_range   0
-selftest expect_line_elsewhere.hey bare           1
-selftest expect_line_elsewhere.hey out_of_range   1
+selftest expect_line.jyt           not_citation   1
+selftest expect_line.jyt           bare           0
+selftest expect_line.jyt           out_of_range   0
+selftest expect_line_elsewhere.jyt bare           1
+selftest expect_line_elsewhere.jyt out_of_range   1
 selftest expect_line_md            bare           1
 selftest expect_line_md            out_of_range   1
 
@@ -59,13 +59,13 @@ ruby test/check_citation_relocate.rb > "$WORK/relocate-selftest.log" 2>&1 || {
   echo "citation_ratchet=FAIL instrument self-test: $(tail -1 "$WORK/relocate-selftest.log")" >&2; exit 1; }
 if [ "${1:-}" = "--relocate" ]; then
   shift
-  "$HEY_BIN" "$TOOL" --relocate "$@"
+  "$JYT_BIN" "$TOOL" --relocate "$@"
   exit 0
 fi
 
 # ---- STRICT ZERO-VIOLATION & ZERO-BARE CHECK -----------------------------------------------------
-"$HEY_BIN" "$TOOL" --baseline > "$WORK/now.tsv"
-"$HEY_BIN" "$TOOL" --bare > "$WORK/bare_now.tsv"
+"$JYT_BIN" "$TOOL" --baseline > "$WORK/now.tsv"
+"$JYT_BIN" "$TOOL" --bare > "$WORK/bare_now.tsv"
 
 if [ -s "$WORK/now.tsv" ]; then
   while IFS="$(printf '\t')" read -r kind src cited n; do
@@ -87,4 +87,4 @@ if [ -s "$WORK/bare_now.tsv" ]; then
   exit 1
 fi
 
-echo "citation_ratchet=PASS $("$HEY_BIN" "$TOOL" --quiet) bare_allowlist=0 rows (target 0)"
+echo "citation_ratchet=PASS $("$JYT_BIN" "$TOOL" --quiet) bare_allowlist=0 rows (target 0)"

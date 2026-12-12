@@ -3,8 +3,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-helper=bin/subcmds/hey-windows-azure-vm
-router=bin/subcmds/hey-windows
+helper=bin/subcmds/jayotee-windows-azure-vm
+router=bin/subcmds/jayotee-windows
 guide=docs/developers/windows-installation.md
 
 for path in "$helper" "$router" "$guide"; do

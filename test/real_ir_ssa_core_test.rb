@@ -3,7 +3,7 @@ require 'open3'
 require 'digest'
 require "tmpdir"
 require "fileutils"
-# Compile fixtures/compiler/real_ir_correction/ssa_core_driver.hey through the
+# Compile fixtures/compiler/real_ir_correction/ssa_core_driver.jyt through the
 # frozen native bootstrap, then pass that executable here. This test never
 # interprets Hey and does not qualify the source compiler pipeline.
 # Usage: ruby test/real_ir_ssa_core_test.rb NATIVE_DRIVER [ARTIFACT_DIRECTORY]
@@ -13,7 +13,7 @@ if ARGV.empty?
   DIR = Dir.mktmpdir("hey-ssa-core-")
   at_exit { FileUtils.rm_rf(DIR) }
   DRIVER = NativeHeyDriver.compile(
-    File.join(ROOT, "test/fixtures/compiler/real_ir_correction/ssa_core_driver.hey"),
+    File.join(ROOT, "test/fixtures/compiler/real_ir_correction/ssa_core_driver.jyt"),
     File.join(DIR, "ssa_core_driver"),
     work: File.join(DIR, "driver-build")
   )

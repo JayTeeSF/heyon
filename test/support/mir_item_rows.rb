@@ -14,14 +14,14 @@ class MirItemRows
     @routes = {}
     root = File.expand_path("../..", __dir__)
     # The phases run on the interpreter (HEY_RUN); a caller's HEYC is never read (stage 0 is deleted).
-    heyc = ENV.fetch('HEY_RUN', root + '/build/hey')
+    heyc = ENV.fetch('HEY_RUN', root + '/build/jayotee')
     out = ENV.fetch('OUT') { Dir.mktmpdir(tmp_prefix) }
     @out = out
     FileUtils.mkdir_p(out)
     env = ENV.to_h.select { |key, _| key.start_with?('HEY_') }.transform_values { nil }
-    env.merge!('HEY_ROOT' => root, 'HEY_STDLIB_PATH' => root + '/stdlib',
-               'HEY_CACHE_HOME' => out + '/cache', 'HEY_COMPILER_BUILD_DIR' => out + '/compiler-cache')
-    probe = out + '/probe.hey'
+    env.merge!('JYT_ROOT' => root, 'JYT_STDLIB_PATH' => root + '/stdlib',
+               'JYT_CACHE_HOME' => out + '/cache', 'JYT_COMPILER_BUILD_DIR' => out + '/compiler-cache')
+    probe = out + '/probe.jyt'
     File.write(probe, <<~'HEY')
       import 'stdlib:Cli'
       import 'stdlib:JytProgramResolution'

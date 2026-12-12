@@ -1,0 +1,27 @@
+# Fixture for test/regression_web_access_log.sh: keep it configuring nothing about the log — JYT_WEB_ACCESS_LOG/LOG_HEADERS/TRUSTED_PROXIES are runtime-read operator env vars.
+import 'stdlib:Web'
+import 'stdlib:Env'
+
+module AccessLogFixture
+  fn health(request)
+    return Web.text('ok')
+  end
+
+  # Must NOT echo the request body: a body reaching the log via the RESPONSE would look like the log leaking it.
+  fn advance(request)
+    return Web.json({ok: true})
+  end
+end
+
+program
+  let port = Env.int_default('HEY_PROBE_PORT', 0)
+  let routes = Web.routes([
+    Web.get('/health', AccessLogFixture.health),
+    Web.post('/rooms/:code/advance', AccessLogFixture.advance)
+  ])
+  # max_body is small on purpose: it drives a 413 from INSIDE the dispatcher, before any handler runs.
+  let stacked = Web.stack([Web.log_requests(), Web.max_body(96)], routes)
+  says 'fixture-armed'
+  let served = Web.serve(stacked, {host: '127.0.0.1', port: port, workers: 2, read_timeout_ms: 2000})
+  says 'fixture-returned'
+end

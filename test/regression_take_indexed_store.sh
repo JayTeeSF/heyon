@@ -41,15 +41,15 @@ gen() { # $1=N  $2=iters  $3=out
 }
 
 # Built by the product (`hey build --keep-ir`; formerly build/heyc build --keep-ir, stage 0 deleted).
-[ -x build/hey-selfc ] || { echo 'take_indexed_store: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+[ -x build/jyt-selfc ] || { echo 'take_indexed_store: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
 build_app() { # $1=src $2=stem  -> echoes nothing; sets BUILD_RC
-  ./bin/hey build --keep-ir "$1" -o "$2" > "$OUT/build.log" 2>&1
+  ./bin/jayotee build --keep-ir "$1" -o "$2" > "$OUT/build.log" 2>&1
   BUILD_RC=$?
 }
 
 # (0) Without this, the two measurements below could both pass on a build where the take arm never fired.
-gen 32 1 "$OUT/probe.hey"
-build_app "$OUT/probe.hey" "$OUT/probe"
+gen 32 1 "$OUT/probe.jyt"
+build_app "$OUT/probe.jyt" "$OUT/probe"
 if [ "$BUILD_RC" -ne 0 ]; then
   fail "step 0 (probe build failed rc=$BUILD_RC); see $OUT/build.log"
   cat "$OUT/build.log"
@@ -60,7 +60,7 @@ if [ ! -s "$OUT/probe.ll" ]; then
   fail "step 0 (hey build --keep-ir produced no .ll — nothing to inspect)"
 else
   takes_idx=$(ruby test/support/llvm_facts.rb calls "$OUT/probe.ll" hey_llvm_json_put_index_value_take)
-  takes_both=$(ruby test/support/llvm_facts.rb calls "$OUT/probe.ll" hey_llvm_json_put_value_take_both)
+  takes_both=$(ruby test/support/llvm_facts.rb calls "$OUT/probe.ll" jyt_llvm_json_put_value_take_both)
   takes=$(( takes_idx + takes_both ))
   clones=$(ruby test/support/llvm_facts.rb calls "$OUT/probe.ll" hey_llvm_json_put_index_value)
   if [ "$takes" = "1" ] && [ "$clones" = "0" ]; then
@@ -74,8 +74,8 @@ fi
 ITERS=100000
 CURVE_LIMIT_NUM=6      # ratio limit, N=512 total vs N=8 total
 for n in 8 512; do
-  gen "$n" "$ITERS" "$OUT/curve_$n.hey"
-  build_app "$OUT/curve_$n.hey" "$OUT/curve_$n"
+  gen "$n" "$ITERS" "$OUT/curve_$n.jyt"
+  build_app "$OUT/curve_$n.jyt" "$OUT/curve_$n"
   if [ "$BUILD_RC" -ne 0 ]; then fail "step 1 (N=$n build rc=$BUILD_RC)"; cat "$OUT/build.log"; continue; fi
   best=""
   r=0
@@ -121,8 +121,8 @@ rss_of() { # $1=app ; echoes bytes on stdout, empty on failure
 }
 LEAK_OK=1
 for it in 200000 2000000; do
-  gen 64 "$it" "$OUT/leak_$it.hey"
-  build_app "$OUT/leak_$it.hey" "$OUT/leak_$it"
+  gen 64 "$it" "$OUT/leak_$it.jyt"
+  build_app "$OUT/leak_$it.jyt" "$OUT/leak_$it"
   if [ "$BUILD_RC" -ne 0 ]; then fail "step 2 (iters=$it build rc=$BUILD_RC)"; cat "$OUT/build.log"; LEAK_OK=0; continue; fi
   bytes=$(rss_of "$OUT/leak_$it")
   if [ -z "$bytes" ]; then

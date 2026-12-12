@@ -8,14 +8,14 @@ cd "$REPO_ROOT"
 if [ "$#" = 2 ] && [ "$1" = '--frontend' ]; then
   FRONTEND="$2"
 elif [ "$#" = 0 ]; then
-  FRONTEND="$REPO_ROOT/bin/hey"
+  FRONTEND="$REPO_ROOT/bin/jayotee"
 else
   printf '%s\n' 'usage: regression_candidate_names_resolver.sh [--frontend PATH]' >&2
   exit 2
 fi
 
 # A missing product tool is a failure (never a skip, never an implicit build).
-for tool in build/hey-selfc; do
+for tool in build/jyt-selfc; do
   [ -x "$REPO_ROOT/$tool" ] || { printf '%s\n' "$tool is missing; run make $tool" >&2; exit 1; }
 done
 
@@ -61,10 +61,10 @@ then
 fi
 
 # 6. Executable contracts.
-for spec in specs/compiler/1270_candidate_names_resolver_contract.hey \
-            specs/compiler/1271_candidate_names_diagnostics_contract.hey \
-            specs/compiler/1263_agent60_final_names_contract.hey; do
-  ./bin/hey test "$spec"
+for spec in specs/compiler/1270_candidate_names_resolver_contract.jyt \
+            specs/compiler/1271_candidate_names_diagnostics_contract.jyt \
+            specs/compiler/1263_agent60_final_names_contract.jyt; do
+  ./bin/jayotee test "$spec"
 done
 
 printf '%s\n' 'PASS: resolver is generated, isolated, deterministic, and uses declared fact families'

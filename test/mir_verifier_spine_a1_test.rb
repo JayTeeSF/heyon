@@ -11,8 +11,8 @@ require_relative 'support/runtime_descriptor_harness'
 require_relative 'support/real_ir_graph_fixture'
 
 H = RuntimeDescriptorHarness
-FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_verifier_spine_a1.hey')
-TALLY_FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'counted_loop_array_tally.hey')
+FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_verifier_spine_a1.jyt')
+TALLY_FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'counted_loop_array_tally.jyt')
 EXPECTED = <<~OUT
   true:4:-9223372036854775815
   [13,7,-10,true]
@@ -313,7 +313,7 @@ fail_mutants = {
     any
   ],
   'zero_fail_arbitrary_symbol' => [
-    zero_fail_module(valid_zero_fail_contract.merge('runtime' => 'hey_llvm_fail_borrowed_value')),
+    zero_fail_module(valid_zero_fail_contract.merge('runtime' => 'jyt_llvm_fail_borrowed_value')),
     any
   ],
   'zero_fail_unknown_opcode' => [

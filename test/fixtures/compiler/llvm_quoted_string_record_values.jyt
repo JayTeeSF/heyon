@@ -1,0 +1,71 @@
+# Quoted String values in boxed, array and record positions.
+#
+# The shape is top5_table_cards (top5_game/domain/top5.jyt:132; CITATION-WITHDRAWN top5_game/domain/top5.jyt:132: a file of another application, not in this repository) reduced to the fixture: a record
+# literal whose FIRST field is an interpolated id and whose remaining fields are ordinary reads off
+# the loop binding. Before the shared quoted lowering the whole record refused, so the ordinary
+# zero-fallback build could not compile the application at all.
+#
+# It runs the loop more than once and puts more than one field per record on purpose: the folded
+# cstr is a heap allocation each consumer COPIES, so a missing release leaks once per field per
+# iteration and a double release crashes here rather than in an application.
+
+fn label_for(entry)
+  return entry.text
+end
+
+fn table_cards(pool, round)
+  let cards = []
+  let index = 0
+  for entry in pool
+    set index = index + 1
+    let card = {
+      id: "r#{round}-c#{index}",
+      text: entry.text,
+      why: entry.why,
+      normalized: entry.normalized,
+      owners: entry.owners,
+      mentions: entry.mentions,
+      position: round
+    }
+    set cards = [...cards, card]
+  end
+  return cards
+end
+
+program
+  let pool = [
+    {text: 'snow 雪', why: 'cold', normalized: 'snow', owners: ['ada'], mentions: 2},
+    {text: 'café "quoted"', why: 'warm', normalized: 'cafe', owners: ['bo', 'cy'], mentions: 5}
+  ]
+  says to_json(table_cards(pool, 3))
+
+  # Controls: the static fast path must keep interning a borrowed global.
+  says to_json({k: 'plain'})
+  says to_json({k: ''})
+  says to_json({k: "quote \" and tab \t"})
+  says to_json({k: "an escaped \#{marker} stays text"})
+
+  # The same quoted value in the other two positions the repair shares.
+  let round = 7
+  let name = 'ada'
+  says to_json("bare boxed #{round}")
+  says to_json(['static', "element #{round}"])
+  says to_json({outer: {inner: "nested #{round}"}, list: ['a', "b#{round}"]})
+
+  # A str local, and a resolved call whose identity (not spelling) selects the callee.
+  says to_json({who: "#{name} in round #{round}"})
+  says to_json({label: "#{label_for(pool[0])}!"})
+
+  # Many iterations: a per-iteration leak or double-free shows up here, not in an application.
+  let ids = []
+  let n = 0
+  for entry in pool
+    set n = n + 1
+    let inner = 0
+    for again in pool
+      set inner = inner + 1
+      set ids = [...ids, "i#{n}-j#{inner}"]
+    end
+  end
+  says to_json(ids)
+end

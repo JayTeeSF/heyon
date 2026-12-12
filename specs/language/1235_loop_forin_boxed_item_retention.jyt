@@ -1,0 +1,25 @@
+spec 'a for-in loop variable and its body bindings retain nothing per iteration'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# A for-in loop variable's slot owns a freshly boxed clone per iteration, so it needs its OWN unconditional release (the `let` arm's loop-depth gate never sees the opener's store) and that release must not disturb the borrowed source collection; dropping it leaves every value line green, so only the slope lines catch it.
+
+import 'stdlib:Process'
+
+program
+  let expected = "true\ntrue\n3327500\n55\n"
+  let source = 'test/fixtures/compiler/loop_forin_boxed_retention.jyt'
+
+  let built = Process.run_argv(['./bin/subcmds/jayotee-selfc', source, '-o', 'build/loop-forin-boxed-retention'])
+  says built.ok
+  let ran = Process.run_argv(['build/loop-forin-boxed-retention'])
+  says ran.ok
+  says ran.stdout == expected
+
+  let interp = Process.run_argv(['./bin/jayotee', source])
+  says interp.ok
+  says interp.stdout == expected
+
+  # DUAL-LANE AGREEMENT on the observable.
+  says ran.stdout == interp.stdout
+end

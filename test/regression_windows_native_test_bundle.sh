@@ -4,7 +4,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 # The bundle tooling runs on the interpreter; a missing interpreter is a failure, never an implicit build.
-[ -x build/hey ] || { echo "$0: build/hey is missing (run make build/hey)" >&2; exit 1; }
+[ -x build/jayotee ] || { echo "$0: build/jayotee is missing (run make build/jayotee)" >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -14,7 +14,7 @@ bundle="$tmp/hey-windows-native-test.zip"
 phase() { printf 'windows-native-test-bundle: %s\n' "$1" >&2; }
 
 phase 'build and extract the bundle zip'
-./bin/hey windows runtime-test-bundle --out "$bundle" >"$tmp/bundle.out"
+./bin/jayotee windows runtime-test-bundle --out "$bundle" >"$tmp/bundle.out"
 unzip -tq "$bundle" >/dev/null
 unzip -q "$bundle" -d "$tmp/extracted"
 
@@ -29,14 +29,14 @@ for path in \
   bin/hey-windows-install-and-test.ps1 \
   bin/hey-windows-native-verify.ps1 \
   bin/hey-windows-authenticode-sign.ps1 \
-  runtime/hey_windows_launch_probe.c \
-  runtime/hey_windows_component_receipt.c \
-  runtime/hey_windows_native_receipt.c \
-  runtime/hey_windows_platform.c \
-  runtime/hey_windows_process.c \
-  runtime/hey_windows_iocp.c \
-  runtime/hey_windows_http.c \
-  runtime/hey_windows_managed.c \
+  runtime/jyt_windows_launch_probe.c \
+  runtime/jyt_windows_component_receipt.c \
+  runtime/jyt_windows_native_receipt.c \
+  runtime/jyt_windows_platform.c \
+  runtime/jyt_windows_process.c \
+  runtime/jyt_windows_iocp.c \
+  runtime/jyt_windows_http.c \
+  runtime/jyt_windows_managed.c \
   test/fixtures/process/exit_zero_child.c
 do
   test -f "$tmp/extracted/$path"

@@ -6,15 +6,15 @@ set -eu
 REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO"
 . ./libexec/htgz-env.sh
-export HEY_NO_RUNTIME_OBJECT_CACHE=1
+export JYT_NO_RUNTIME_OBJECT_CACHE=1
 
 TMP="build/llvm-spread-positions"
 rm -rf "$TMP"; mkdir -p "$TMP"
 ROOT="$REPO"; OUT="$REPO/$TMP"
-PIPELINE="${PIPELINE:-$ROOT/build/hey-selfc-pipeline}"
+PIPELINE="${PIPELINE:-$ROOT/build/jyt-selfc-pipeline}"
 . ./test/lib/structured_route.sh
 
-cat > "$TMP/spread.hey" <<'HEY'
+cat > "$TMP/spread.jyt" <<'HEY'
 private fn lead_spreads(node)
   return [...node.slots[0], ...node.slots[1]]
 end
@@ -64,20 +64,20 @@ $2"
 }
 
 printf 'green lanes:\n'
-check interpreter "$(./bin/hey "$TMP/spread.hey" 2>&1)"
+check interpreter "$(./bin/jayotee "$TMP/spread.jyt" 2>&1)"
 
-phase="$(sr_build "$ROOT" "$TMP/spread.hey" "$OUT/spread")" || fail "structured route failed at $phase; see $OUT/spread.$phase.log"
-check structured "$(env -i HEY_RC_ASSERT=1 "$OUT/spread.native" 2>&1)"
+phase="$(sr_build "$ROOT" "$TMP/spread.jyt" "$OUT/spread")" || fail "structured route failed at $phase; see $OUT/spread.$phase.log"
+check structured "$(env -i JYT_RC_ASSERT=1 "$OUT/spread.native" 2>&1)"
 
-# The Stage-0 lane is gone (stage0 lane retired: stage 0 deleted); the shipping `bin/hey build` holds its slot.
-./bin/hey build "$TMP/spread.hey" -o "$TMP/product.bin" > "$TMP/product.log" 2>&1 \
-  || fail "bin/hey build failed; see $TMP/product.log"
+# The Stage-0 lane is gone (stage0 lane retired: stage 0 deleted); the shipping `bin/jayotee build` holds its slot.
+./bin/jayotee build "$TMP/spread.jyt" -o "$TMP/product.bin" > "$TMP/product.log" 2>&1 \
+  || fail "bin/jayotee build failed; see $TMP/product.log"
 check product "$("$TMP/product.bin" 2>&1)"
 
 # The point of the gate: a refusal still yields correct output via the legacy consumer, so only the log can distinguish them.
 
 # Evaluation order and once-only evaluation, with a side effect per source.
-cat > "$TMP/order.hey" <<'HEY'
+cat > "$TMP/order.jyt" <<'HEY'
 private fn mk(tag)
   says 'eval ' + tag
   return [tag]
@@ -95,7 +95,7 @@ end
 program
   says joined(build())
 HEY
-printf 'end\n' >> "$TMP/order.hey"
+printf 'end\n' >> "$TMP/order.jyt"
 
 ORDER_EXPECTED="eval A
 eval B
@@ -107,8 +107,8 @@ $ORDER_EXPECTED
 $2"; printf '  %-12s ok\n' "$1"; }
 
 printf 'evaluation order (each source once, left to right):\n'
-check_order interpreter "$(./bin/hey "$TMP/order.hey" 2>&1)"
-phase="$(sr_build "$ROOT" "$TMP/order.hey" "$OUT/order")" || fail "order build failed at $phase; see $OUT/order.$phase.log"
-check_order structured "$(env -i HEY_RC_ASSERT=1 "$OUT/order.native" 2>&1)"
+check_order interpreter "$(./bin/jayotee "$TMP/order.jyt" 2>&1)"
+phase="$(sr_build "$ROOT" "$TMP/order.jyt" "$OUT/order")" || fail "order build failed at $phase; see $OUT/order.$phase.log"
+check_order structured "$(env -i JYT_RC_ASSERT=1 "$OUT/order.native" 2>&1)"
 
 printf 'PASS: spreads lower in any position from any boxed source, including bfor elements, with once-only left-to-right evaluation.\n'

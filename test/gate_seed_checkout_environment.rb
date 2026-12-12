@@ -16,9 +16,9 @@ end
 
 Dir.mktmpdir('hey-seed-cache-') do |cache|
   ENV['XDG_CACHE_HOME'] = cache
-  ENV['HEY_ROOT'] = '/foreign/hey-lang-probe'
-  ENV['HEY_CACHE_HOME'] = '/foreign/shared-cache'
-  ENV['HEY_PARSER_CACHE_DIR'] = '/foreign/parser'
+  ENV['JYT_ROOT'] = '/foreign/hey-lang-probe'
+  ENV['JYT_CACHE_HOME'] = '/foreign/shared-cache'
+  ENV['JYT_PARSER_CACHE_DIR'] = '/foreign/parser'
   ENV['HEY_UNEXPECTED_TEST_INPUT'] = 'must-not-leak'
   before = ENV.to_h
   code = 'require "json"; print JSON.generate(ENV.to_h.select { |k,_| k.start_with?("HEY_", "HTGZ_") })'
@@ -27,14 +27,14 @@ Dir.mktmpdir('hey-seed-cache-') do |cache|
   actual = JSON.parse(stdout)
   expected_cache = cache + '/Hey/' + File.basename(root)
   expected = {
-    'HEY_ROOT' => root,
-    'HEY_STDLIB_PATH' => root + '/stdlib',
-    'HEY_COMPILER_BUILD_DIR' => root + '/build',
-    'HEY_CACHE_HOME' => expected_cache,
-    'HEY_PARSER_CACHE_DIR' => expected_cache + '/parser',
-    'HEY_RUN_CACHE_DIR' => expected_cache + '/run',
-    'HEY_SOURCE_INDEX_CACHE_DIR' => expected_cache + '/source-index',
-    'HEY_RUNTIME_OBJECT_CACHE_DIR' => expected_cache + '/runtime-objects'
+    'JYT_ROOT' => root,
+    'JYT_STDLIB_PATH' => root + '/stdlib',
+    'JYT_COMPILER_BUILD_DIR' => root + '/build',
+    'JYT_CACHE_HOME' => expected_cache,
+    'JYT_PARSER_CACHE_DIR' => expected_cache + '/parser',
+    'JYT_RUN_CACHE_DIR' => expected_cache + '/run',
+    'JYT_SOURCE_INDEX_CACHE_DIR' => expected_cache + '/source-index',
+    'JYT_RUNTIME_OBJECT_CACHE_DIR' => expected_cache + '/runtime-objects'
   }
   expected.each { |key, value| raise "#{key}: expected #{value}, got #{actual[key].inspect}" unless actual[key] == value }
   raise 'foreign variable leaked' if actual.key?('HEY_UNEXPECTED_TEST_INPUT')

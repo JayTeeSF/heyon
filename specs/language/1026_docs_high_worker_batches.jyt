@@ -1,0 +1,30 @@
+spec 'documentation high-worker rendering uses bounded batches'
+  expect stdout "33\n11\n11\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Result'
+
+program
+  let src = 'build/docs-high-worker-src'
+  let out = 'build/docs-high-worker-site'
+  let cleaned_src = Files.remove_tree(src)
+  let cleaned_out = Files.remove_tree(out)
+  let i = 0
+  while i < 33
+    let written = Files.write_text(src + '/docs/developers/page-' + i + '.md', '# Page ' + i + '\n\nBatch-safe documentation page.')
+    set i = i + 1
+  end
+
+  let generated = Docs.generate(['--source', src, '--out', out, '--kind', 'all', '--theme', 'plain', '--no-cdn', '--jobs', '11'])
+  if Result.error?(generated)
+    fail Result.message(generated)
+  end
+  let site = generated.value
+  says site.pages.length
+  says site.jobs
+  says site.chunks
+  says site.written.length == 33
+  says Files.file?(out + '/learn/assets/jyt-browser.js')
+end

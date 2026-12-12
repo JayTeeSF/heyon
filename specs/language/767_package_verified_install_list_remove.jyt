@@ -1,0 +1,36 @@
+spec 'package verified install list remove'
+  expect stdout "sha256\ntrue\nchecksum_failed? package_checksum_failed\ntrue\ncards@1.2.3\ntrue\n0\ncards/main\n"
+end
+
+import '../../stdlib/Packages.jyt'
+import '../../stdlib/Result.jyt'
+
+program
+  let main_file = file('build/pkg_verify_main.jyt', 'w')
+  write main_file, "program\n  says 'verified main'\nend\n"
+  let util_file = file('build/pkg_verify_util.jyt', 'w')
+  write util_file, "fn util_value()\n  return 42\nend\n"
+
+  let manifest = Packages.manifest('cards', '1.2.3', ['pkg_verify_main', 'pkg_verify_util'])
+  let source = Packages.file_source('build', ['pkg_verify_main', 'pkg_verify_util'])
+  let digest_result = Packages.source_digest(source, manifest)
+  let digest = Result.value(digest_result)
+  says digest['algorithm']
+  let trusted = Result.value(Packages.trust_source(source, manifest))
+  says trusted['trusted']
+
+  let bad = Packages.trusted_source(source, Packages.sha256('0000000000000000'))
+  let lock = Packages.lockfile(manifest, [])
+  says 'checksum_failed? ' + Result.code(Packages.install_verified_local('build/pkg-cache-verified', manifest, bad, lock))
+
+  let installed = Packages.install_verified_local('build/pkg-cache-verified', manifest, trusted, lock)
+  says Result.ok?(installed)
+  let listed = Result.value(Packages.list_installed('build/pkg-cache-verified'))
+  says at(listed, 0)
+  let removed = Packages.remove('build/pkg-cache-verified', manifest)
+  says Result.ok?(removed)
+  says len(Result.value(Packages.list_installed('build/pkg-cache-verified')))
+
+  let alias = Packages.import_alias('main', 'cards')
+  says alias['alias'] + '/' + alias['module']
+end

@@ -1,0 +1,27 @@
+# A2b.0-A2 -- `private fn` was INVISIBLE TO THE RESOLVER, in every unit.
+#
+# `block_opener?` tested token 0 against a keyword list, and `private fn f()` puts `private` there. The line
+# failed the test, was parsed as a STATEMENT rather than opening a frame, never became a `function_decl`, and
+# ProgramResolution published NO decl, bind, sig, link or call row for it. Every call to it lost the identity
+# the resolver would otherwise have owned. This is NOT about visibility policy: `private` is not enforced
+# across units today (an importer can call `lib_private` and it runs), so nothing here grants new access.
+import './lib/helpers.jyt'
+
+fn entry_public(v)
+  return v + 1
+end
+
+private fn entry_private(v)
+  return v + 2
+end
+
+program
+  let a = entry_public(1)
+  let b = entry_private(1)
+  let c = lib_public(1)
+  let d = lib_entry(1)
+  says 'a=' + a
+  says 'b=' + b
+  says 'c=' + c
+  says 'd=' + d
+end

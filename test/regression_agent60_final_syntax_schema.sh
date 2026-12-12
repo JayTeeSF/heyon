@@ -7,13 +7,13 @@ cd "$REPO_ROOT"
 
 mkdir -p "$BUILD_DIR"
 # The front end is a `hey` launcher: each file is checked with `FRONTEND check FILE` (the product compiler's
-# `hey check`). It defaults to the checkout's bin/hey; stage 0 (`heyc --check`) is deleted.
+# `hey check`). It defaults to the checkout's bin/jayotee; stage 0 (`heyc --check`) is deleted.
 if [ "$#" = 2 ] && [ "$1" = '--frontend' ]; then
   FRONTEND="$2"
 elif [ "$#" = 0 ]; then
   # A missing product compiler is a failure (never a skip, never an implicit build).
-  [ -x "$REPO_ROOT/build/hey-selfc" ] || { printf '%s\n' 'build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
-  FRONTEND="$REPO_ROOT/bin/hey"
+  [ -x "$REPO_ROOT/build/jyt-selfc" ] || { printf '%s\n' 'build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+  FRONTEND="$REPO_ROOT/bin/jayotee"
 else
   printf '%s\n' 'usage: regression_agent60_final_syntax_schema.sh [--frontend PATH]' >&2
   exit 2

@@ -1,0 +1,84 @@
+spec 'compiled REPL: an entry reads a committed prompt variable; an ill-typed entry is refused at compile time; a failed entry commits nothing; a prompt fn cannot see a prompt variable'
+  expect stdout "positive stdout=42|\npositive generation=2 entries=2 committed=2\npositive entry 2 names x and reads it from the host\nrefused stdout has 42=false\nrefused at compile time=true\nrefused generation=0 entries=0\nnegative stdout has 42=false\nnegative entry 1 error shown=true\nnegative generation=0 entries=1 committed=0\nrule stdout=\nrule refusal says pass it in=true\nrule generation=1\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Everything a stream gives until its end.
+fn drain(handle)
+  let out = ''
+  let reading = true
+  while reading
+    let read = Io.read(handle, 65536)
+    if !read.ok
+      set reading = false
+    else
+      set out = out + Bytes.decode(read.value.data, 'utf-8')
+      if read.value.eof or read.value.count == 0
+        set reading = false
+      end
+    end
+  end
+  return out
+end
+
+# One `hey -i --quiet` session over `input`, its files kept in `dir`: {stdout, stderr, state}.
+fn session(root, dir, input)
+  let removed = Files.remove_tree(dir)
+  let spawned = Process.spawn([Files.join(root, 'bin/jayotee'), '-i', '--quiet', '--session-dir', dir], {})
+  if !spawned.ok
+    fail 'could not start hey repl: ' + spawned.error
+  end
+  let wrote = Files.write_all(spawned.value.stdin, input)
+  let closed = Files.close(spawned.value.stdin)
+  let out = drain(spawned.value.stdout)
+  let err = drain(spawned.value.stderr)
+  let waited = Process.wait(spawned.value.child, 600000)
+  return {stdout: out, stderr: err, state: Json.decode(Files.read_text(Files.join(dir, 'session.json')))}
+end
+
+fn committed(state)
+  let count = 0
+  for entry in state.entries
+    if entry.status == 'committed'
+      set count = count + 1
+    end
+  end
+  return count
+end
+
+program
+  let root = Env.get('JYT_ROOT')
+  let work = Files.join(Env.default('TMPDIR', '/tmp'), 'hey-spec-1280-' + Env.default('USER', 'user'))
+
+  let positive = session(root, Files.join(work, 'positive'), "let x = 40\nx + 2\nquit\n")
+  says 'positive stdout=' + Text.replace_all(positive.stdout, "\n", '|')
+  says 'positive generation=' + positive.state.generation + ' entries=' + len(positive.state.entries) + ' committed=' + committed(positive.state)
+  let second = Json.decode(Files.read_text(Files.join(Files.join(work, 'positive'), 'entry_2.session.json')))
+  if len(second.bindings) == 1 and second.bindings[0].name == 'x' and second.generation == 2
+    says 'positive entry 2 names x and reads it from the host'
+  end
+
+  # Two proven operand types `-` has no implementation for: the compiler refuses the entry, so nothing is loaded.
+  let refused = session(root, Files.join(work, 'refused'), "let x = \"oops\" - 1\nx + 2\nquit\n")
+  says 'refused stdout has 42=' + Text.contains?(refused.stdout, '42')
+  says 'refused at compile time=' + Text.contains?(refused.stderr, '<repl>:1:9: error: `-` expects two numbers: left is String, right is Int')
+  says 'refused generation=' + refused.state.generation + ' entries=' + len(refused.state.entries)
+
+  # A divisor known only when the entry runs: entry 1 is loaded, its Job attempt fails, and nothing commits.
+  let negative = session(root, Files.join(work, 'negative'), "let x = 40 / parse_int(\"0\")\nx + 2\nquit\n")
+  says 'negative stdout has 42=' + Text.contains?(negative.stdout, '42')
+  says 'negative entry 1 error shown=' + Text.contains?(negative.stderr, '/ by zero')
+  says 'negative generation=' + negative.state.generation + ' entries=' + len(negative.state.entries) + ' committed=' + committed(negative.state)
+
+  let rule = session(root, Files.join(work, 'rule'), "let rate = 0.2\nfn tax(p)\n  return p * rate\nend\nquit\n")
+  says 'rule stdout=' + Text.replace_all(rule.stdout, "\n", '|')
+  says 'rule refusal says pass it in=' + (Text.contains?(rule.stderr, 'rate is a prompt variable') and Text.contains?(rule.stderr, 'fn tax(p, rate)'))
+  says 'rule generation=' + rule.state.generation
+end

@@ -59,7 +59,7 @@ source (.jyt / .jytx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MI
 - `jayotee check` parses, resolves, and type/MIR-verifies without running your program (exiting `2` on compile errors). Adding `--warn-boxed` reports `[boxed_fallback]` and `[managed_int_fallback]` diagnostics on hot loops; see [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md).
 - `jayotee explain` inspects the real verified MIR for a file and prints per-binding escape reasons, scalar/tuple replacement eligibility (`--ownership`), region spans and drop elision (`--regions`), and boxed-fallback pointers (`--warn-boxed`), or machine-readable JSON (`--json`).
 - `jayotee test` compiles and runs embedded `spec` blocks (exiting `1` on failed assertions).
-- To lint a codebase for unsafe `==` / `!=` comparisons on `Secret` values, run `./bin/jayotee tools/hey_secret_lint.hey PATH...`.
+- To lint a codebase for unsafe `==` / `!=` comparisons on `Secret` values, run `./bin/jayotee tools/jyt_secret_lint.jyt PATH...`.
 
 ## Auto-fix code and rename symbols (`jayotee fix`)
 

@@ -11,17 +11,17 @@ STEP="startup"
 step() { STEP="$1"; printf 'step: %s\n' "$1"; }
 fail() { printf 'regression_llvm_web_read_borrow FAILED at [%s]: %s\n' "$STEP" "$1" >&2; exit 1; }
 
-FIXTURE=test/fixtures/compiler/web_read_borrow_dispatch.hey
+FIXTURE=test/fixtures/compiler/web_read_borrow_dispatch.jyt
 BIN="$WORK/dispatch"
 
 step "1/5 build the served-dispatch measurement driver"
-# The product route (`bin/hey build`; formerly `heyc build --backend llvm`, chosen over the since-retired llvm-direct lane, whose Net.listen_loopback handle did not survive into Net.connect_loopback in this shape).
-./bin/hey build "$FIXTURE" -o "$BIN" > "$WORK/build.log" 2>&1 ||
+# The product route (`bin/jayotee build`; formerly `heyc build --backend llvm`, chosen over the since-retired llvm-direct lane, whose Net.listen_loopback handle did not survive into Net.connect_loopback in this shape).
+./bin/jayotee build "$FIXTURE" -o "$BIN" > "$WORK/build.log" 2>&1 ||
   { cat "$WORK/build.log" >&2; fail "driver build failed"; }
 
 step "2/5 collect the allocation receipts for both request shapes"
-HEY_ALLOC_STATS=1 "$BIN" > "$WORK/on.txt" 2> "$WORK/on.err" ||
-  { cat "$WORK/on.err" >&2; fail "driver run failed with HEY_ALLOC_STATS=1"; }
+JYT_ALLOC_STATS=1 "$BIN" > "$WORK/on.txt" 2> "$WORK/on.err" ||
+  { cat "$WORK/on.err" >&2; fail "driver run failed with JYT_ALLOC_STATS=1"; }
 [ "$(wc -l < "$WORK/on.txt")" -eq 9 ] || { cat "$WORK/on.txt" >&2; fail "driver did not emit 9 receipt lines"; }
 
 C_H2="$(sed -n 1p "$WORK/on.txt")"
@@ -53,16 +53,16 @@ step "4/5 read counts per dispatch are exact and independent of request size"
 # Independent sensitivity control: add exactly one copy of an existing counted
 # driver read per request. This replaces the removed delegation-envelope control.
 # Neither the handler nor request sizes nor original allocation bounds change.
-PROBE_FIXTURE="$WORK/one-extra-read.hey"
+PROBE_FIXTURE="$WORK/one-extra-read.jyt"
 ruby - "$FIXTURE" "$PROBE_FIXTURE" <<'RUBY_CONTROL'
 source = File.binread(ARGV.fetch(0))
 anchor = "    let conn = connected['value']\n"
 abort 'expected exactly one driver read anchor' unless source.scan(anchor).length == 1
 File.binwrite(ARGV.fetch(1), source.sub(anchor, "    let counter_probe = connected['value']\n" + anchor))
 RUBY_CONTROL
-./bin/hey build "$PROBE_FIXTURE" -o "$WORK/one-extra-read" > "$WORK/one-extra-read-build.log" 2>&1 ||
+./bin/jayotee build "$PROBE_FIXTURE" -o "$WORK/one-extra-read" > "$WORK/one-extra-read-build.log" 2>&1 ||
   { cat "$WORK/one-extra-read-build.log" >&2; fail "counter sensitivity driver build failed"; }
-HEY_ALLOC_STATS=1 "$WORK/one-extra-read" > "$WORK/one-extra-read.txt" 2> "$WORK/one-extra-read.err" ||
+JYT_ALLOC_STATS=1 "$WORK/one-extra-read" > "$WORK/one-extra-read.txt" 2> "$WORK/one-extra-read.err" ||
   { cat "$WORK/one-extra-read.err" >&2; fail "counter sensitivity driver failed"; }
 [ "$(wc -l < "$WORK/one-extra-read.txt")" -eq 9 ] || fail "counter sensitivity receipt must have9lines"
 PROBE_H2="$(sed -n 7p "$WORK/one-extra-read.txt")"
@@ -72,10 +72,10 @@ PROBE_H22="$(sed -n 8p "$WORK/one-extra-read.txt")"
 [ "$(sed -n 9p "$WORK/one-extra-read.txt")" = true ] || fail "counter sensitivity changed response equality"
 printf 'receipt: canonical json_get_key_fast=%s one_extra_driver_read=%s/%s\n' "$GKF_H2" "$PROBE_H2" "$PROBE_H22"
 
-# json_get_key_fast is NOT HEY_ALLOC_STATS-gated: same number with the flag off, and the gated counters must read zero.
-env -u HEY_ALLOC_STATS "$BIN" > "$WORK/off.txt" 2>/dev/null || fail "driver run failed with the flag off"
+# json_get_key_fast is NOT JYT_ALLOC_STATS-gated: same number with the flag off, and the gated counters must read zero.
+env -u JYT_ALLOC_STATS "$BIN" > "$WORK/off.txt" 2>/dev/null || fail "driver run failed with the flag off"
 printf '0\n0\n0\n0\n0\n0\n%s\n%s\ntrue\n' "$GKF_H2" "$GKF_H22" > "$WORK/off.expected"
-cmp "$WORK/off.expected" "$WORK/off.txt" || fail "HEY_ALLOC_STATS off-state semantics changed"
+cmp "$WORK/off.expected" "$WORK/off.txt" || fail "JYT_ALLOC_STATS off-state semantics changed"
 
 step "5/5 the dispatch-path reads do not copy the request"
 # SLOPE first -- it is the shape verdict: a read that copies the whole request costs one clone and one strdup per header.

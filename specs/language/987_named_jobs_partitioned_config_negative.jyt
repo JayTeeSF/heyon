@@ -1,0 +1,22 @@
+spec 'partitioned Jobs require a complete one-argument routing policy'
+  expect stdout "PASS: partitioned Job configuration is explicit\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  for fixture in [
+    'test/fixtures/compiler/partitioned_job_invalid_partial.jyt',
+    'test/fixtures/compiler/partitioned_job_invalid_arity.jyt'
+  ]
+    let built = Process.run_argv(['./bin/jayotee', 'build', fixture, '-o', 'build/partitioned-invalid'])
+    if built.ok
+      fail 'invalid partitioned Job configuration compiled: ' + fixture
+    end
+    if !Text.contains?(built.stdout + built.stderr, 'valid bounded Jobs options')
+      fail 'invalid partitioned Job configuration lacked bounded diagnostic: ' + fixture
+    end
+  end
+  says 'PASS: partitioned Job configuration is explicit'
+end

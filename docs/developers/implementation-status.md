@@ -8,7 +8,7 @@ One pure-Jayotee frontend and one MIR-SSA middle-end own tokenization, `.jytx` t
 
 Frontend authority requires:
 
-1. tokenizer, Core AST, and resolved-name facts stay identical across native builds, `jayotee test`, interactive `jayotee` (`tools/hey_repl.hey`), `jayotee lsp`, and the `HeyMirC.hey` bootstrap seed (`seed/`);
+1. tokenizer, Core AST, and resolved-name facts stay identical across native builds, `jayotee test`, interactive `jayotee` (`tools/jyt_repl.jyt`), `jayotee lsp`, and the `HeyMirC.jyt` bootstrap seed (`seed/`);
 2. generated compiler-node readers use scoped borrows with zero local snapshot clones while every escaping value remains explicitly owned;
 3. CLI, web, iOS, Android, and Apple TV compile receipts exercise the same facts;
 4. scaling evidence has no unresolved superlinear copy mechanism; and
@@ -23,7 +23,7 @@ Frontend authority requires:
 | Core language & `.jytx` | works today | Immutable bindings, array/record destructuring, strict `Int`/`Float` + `Int.parse`/`Float.parse`, out-of-bounds fail-fast, first-class `.jytx` with 1:1 source spans, 134 legacy bare builtins retired |
 | Actors & execution budgets | works today | Zero-copy atomic-RC sends & last-use moves, 30 s default Web request budget, configurable actor turn timeouts, graceful-then-interrupt stop/cancel |
 | Distributed `JobsCluster` | works today | Durable write-ahead log (`wal_path`), fail-closed `quorum_log` adapter, `partition_by` shard ordering, automatic `SIGTERM` drain |
-| Security & secrets | works today | Constant-time `Secret.equal?`, `[secret_equality]` compiler warning, `tools/hey_secret_lint.hey` |
+| Security & secrets | works today | Constant-time `Secret.equal?`, `[secret_equality]` compiler warning, `tools/jyt_secret_lint.jyt` |
 | Native extensions & TLS | works today | Static Native ABI v2, compile-time blocking check (`L-ACT-37`), Apple `Network.framework` TLS on macOS, runtime `dlopen` OpenSSL 3 on Linux, native Schannel TLS on Windows |
 | Developer tooling | works today | `jayotee fix`, `jayotee fix rename`, `jayotee explain`, self-hosted `jayotee lsp`, `jayotee build --dev --tier0`, `--phase-profile`, pure-Jayotee driver (`jayotee build-self`), slim ~49 MB `llc`/`lld` codegen SDK |
 

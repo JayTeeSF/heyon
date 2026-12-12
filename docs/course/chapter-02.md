@@ -92,12 +92,12 @@ Three reasons, and they recur throughout this book:
 
 | Stage | Lives in | Language |
 |---|---|---|
-| Parser | `stdlib/HeyParser.hey` | Jayotee |
-| Semantics + HIR | `stdlib/HeySemantics.hey`, `stdlib/HeyHir.hey` | Jayotee |
-| MIR lowering | `stdlib/HeyMir.hey` | Jayotee |
-| LLVM emission | `stdlib/HeyLlvm.hey` | Jayotee |
-| Pipeline driver | `tools/hey_selfc.hey`, `tools/hey_selfc_pipeline.hey` | Jayotee |
-| Runtime PAL | `runtime/hey_runtime_bundle.c` (`runtime/hey_rt_*.c`, `runtime/pal_*.c`) | C |
+| Parser | `stdlib/HeyParser.jyt` | Jayotee |
+| Semantics + HIR | `stdlib/HeySemantics.jyt`, `stdlib/JytHir.jyt` | Jayotee |
+| MIR lowering | `stdlib/JytMir.jyt` | Jayotee |
+| LLVM emission | `stdlib/HeyLlvm.jyt` | Jayotee |
+| Pipeline driver | `tools/hey_selfc.jyt`, `tools/jyt_selfc_pipeline.jyt` | Jayotee |
+| Runtime PAL | `runtime/jyt_runtime_bundle.c` (`runtime/hey_rt_*.c`, `runtime/pal_*.c`) | C |
 | Launcher + linker step | thin native `heyc` shell | C |
 
 Chapters 6–10 give per-file function signatures for each of these.

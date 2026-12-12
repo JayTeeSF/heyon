@@ -86,7 +86,7 @@ private fn audit_collect_files(start_roots)
     end
     set stack = next_stack
     if Files.file?(cur)
-      if (Text.ends_with?(cur, '.jyt') or Text.ends_with?(cur, '.hey') or Text.ends_with?(cur, '.jytx') or Text.ends_with?(cur, '.heyx')) and !has?(seen, cur)
+      if (Text.ends_with?(cur, '.jyt') or Text.ends_with?(cur, '.jytx')) and !has?(seen, cur)
         set seen = put(seen, cur, true)
         set files = push(files, cur)
       end
@@ -97,7 +97,7 @@ private fn audit_collect_files(start_roots)
         set i = i - 1
         let ent = entries[i]
         let leaf = Files.basename(ent)
-        if leaf == '.jyt' or leaf == '.hey'
+        if leaf == '.jyt'
           let pkg_dir = Files.join(ent, 'packages')
           if Files.directory?(pkg_dir)
             set stack = push(stack, pkg_dir)
@@ -116,7 +116,7 @@ private fn audit_classify_owner(file_loc)
   let i = 0
   while i < len(segs)
     let s = segs[i]
-    if (s == '.jyt' or s == '.hey') and i + 3 < len(segs) and segs[i + 1] == 'packages'
+    if s == '.jyt' and i + 3 < len(segs) and segs[i + 1] == 'packages'
       return {owner: segs[i + 2] + '@' + segs[i + 3], owner_kind: 'dependency'}
     elsif (s == 'packages' or s == 'vendor') and i + 2 < len(segs)
       return {owner: s + '/' + segs[i + 1], owner_kind: 'dependency'}
@@ -195,10 +195,10 @@ private fn audit_import_namespace(spec)
   let seg = p1[len(p1) - 1]
   let p2 = Text.split(seg, ':')
   let tail = p2[len(p2) - 1]
-  if len(tail) > 5 and (Text.ends_with?(tail, '.jytx') or Text.ends_with?(tail, '.heyx'))
+  if len(tail) > 5 and Text.ends_with?(tail, '.jytx')
     return Text.slice(tail, 0, len(tail) - 5)
   end
-  if len(tail) > 4 and (Text.ends_with?(tail, '.jyt') or Text.ends_with?(tail, '.hey'))
+  if len(tail) > 4 and Text.ends_with?(tail, '.jyt')
     return Text.slice(tail, 0, len(tail) - 4)
   end
   return tail
@@ -212,7 +212,7 @@ private fn audit_parse_standalone(file_loc)
     return nil
   end
   let src = rd.value
-  if Text.ends_with?(file_loc, '.jytx') or Text.ends_with?(file_loc, '.heyx')
+  if Text.ends_with?(file_loc, '.jytx')
     let lowered = JytXFrontend.lower(src)
     if !lowered.ok
       return nil

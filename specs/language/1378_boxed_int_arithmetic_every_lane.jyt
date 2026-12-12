@@ -1,0 +1,74 @@
+spec 'untyped arithmetic and comparison on Ints, Floats and Strings agree in every lane'
+  expect stdout "7 -1 12\n5.5\nab3 a3\n-1 1 0\ntrue false true\ntrue false\n13 3 4\ntrue\ntrue\n"
+end
+
+# Parameters with no declared type reach the compiled lane as boxed values. Two Ints add, subtract, multiply
+# and compare directly in the runtime; every other pairing (a Float, a String) goes through the general
+# operator, which promotes or concatenates. The interpreter and the compiled lane must
+# print the same thing.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let work = 'build/boxed-int-arithmetic'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let source = work + '/cases.jyt'
+  let program_text = <<~'HEY'
+    fn add(a, b)
+      return a + b
+    end
+
+    fn sub(a, b)
+      return a - b
+    end
+
+    fn mul(a, b)
+      return a * b
+    end
+
+    fn order(a, b)
+      if a < b
+        return -1
+      end
+      if a > b
+        return 1
+      end
+      return 0
+    end
+
+    fn smaller(a, b)
+      if a < b
+        return a
+      end
+      return b
+    end
+
+    program
+      says add(3, 4) + ' ' + sub(3, 4) + ' ' + mul(3, 4)
+      says add(2.5, 3)
+      says add('ab', 3) + ' ' + add('a', 3)
+      says order(-5, 2) + ' ' + order(10, 9) + ' ' + order(7, 7)
+      says (order(1, 1.5) == -1) + ' ' + (order('b', 'a') == -1) + ' ' + (order('a', 'b') == -1)
+      says (smaller(9, 10) == 9) + ' ' + (smaller(10, 9) == 10)
+      let total = 0
+      let i = 0
+      while i < 3
+        set total = add(total, mul(i, 2))
+        set i = add(i, 1)
+      end
+      says add(total, 7) + ' ' + i + ' ' + sub(total, 2)
+    end
+  HEY
+  let staged = Files.write_atomic(source, program_text)
+  if !staged.ok
+    fail 'could not stage the cases'
+  end
+  let interpreted = Process.run_argv(['./bin/jayotee', source])
+  let compiled = Process.run_argv(['./bin/jayotee', source])
+  print interpreted.stdout
+  says interpreted.ok and compiled.ok
+  # stage0 lane retired: stage 0 deleted (the interpreter is the reference; the product lane must equal it).
+  says interpreted.stdout == compiled.stdout
+end

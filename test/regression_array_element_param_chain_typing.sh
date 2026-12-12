@@ -30,12 +30,12 @@
 # ratios live in the lane's bench receipt, which is dated and re-derivable.
 #
 # The shape: once `ci` types Int, the element's three comparisons stop boxing `c`, `(c - r)` and
-# `(c + r)` into HeyValues to call value_eq_i64, and lower to bare `icmp eq i64`. That is what
+# `(c + r)` into JytValues to call value_eq_i64, and lower to bare `icmp eq i64`. That is what
 # this gate asserts, and it asserts it as a TYPE, not as a speed.
 #
 # TWO THINGS THIS DOES NOT REACH, so nobody reads a win here as the whole story:
 #   * the element READ still goes through json_get_index_value + value_to_i64 + release -- a box
-#     allocated and immediately torn down, per element. `col` is still a boxed HeyJsonArray;
+#     allocated and immediately torn down, per element. `col` is still a boxed JytJsonArray;
 #     making it a raw HeyI64Arr across the call needs an i64arr PARAMETER ABI, which NEITHER
 #     emitter has (agent30_hey_llvm_fn_header_value refuses any param type outside
 #     i64/f64/boxed/callable/str/bool; runtime/heyc.c renders only i64 or ptr, and its
@@ -55,7 +55,7 @@ rm -rf "$work"
 mkdir -p "$work"
 
 emit() { # $1=label
-  ./bin/hey tools/jyt_selfc_pipeline.jyt emit-hir "$work/$1.hey" "$work/$1.hir" \
+  ./bin/jayotee tools/jyt_selfc_pipeline.jyt emit-hir "$work/$1.jyt" "$work/$1.hir" \
     > "$work/$1.log" 2>&1 || {
       echo "array-element-param-chain gate: emit-hir refused fixture '$1'" >&2
       tail -5 "$work/$1.log" >&2
@@ -66,7 +66,7 @@ emit() { # $1=label
 # ---------------------------------------------------------------- POSITIVE CONTROL 0
 # One hop. The caller owns the array. This ALREADY passes -- it is here so that deleting or
 # disabling hey_hir_i64_param_marks outright fails this gate instead of quietly satisfying it.
-cat > "$work/pos0.hey" <<'HEY'
+cat > "$work/pos0.jyt" <<'HEY'
 fn rd(a, n)
   let t = 0
   let i = 0
@@ -98,7 +98,7 @@ grep -Eq 'local b[0-9]+ v:Int = a\[i\]' "$work/pos0.hir" || {
 # Two hops, w12's exact shape: the intermediary takes the array as a parameter, rebinds it
 # ONLY through the self-op `put(col, ...)` with an Int value, and passes it on to a reader.
 # The reader's element MUST be Int.
-cat > "$work/pos1.hey" <<'HEY'
+cat > "$work/pos1.jyt" <<'HEY'
 fn rd(col, r)
   let i = 0
   let t = 0
@@ -138,7 +138,7 @@ grep -Eq 'local b[0-9]+ ci:Int = col\[i\]' "$work/pos1.hir" || {
 # The intermediary rebinds the array to something that is NOT a self-op on itself. Nothing is
 # known about what it holds afterwards, so the fact must NOT travel. Typing the element Int
 # here would read a string as an integer.
-cat > "$work/negA.hey" <<'HEY'
+cat > "$work/negA.jyt" <<'HEY'
 fn rd(col, r)
   let i = 0
   let t = 0
@@ -174,7 +174,7 @@ fi
 # ---------------------------------------------------------------- NEGATIVE CONTROL B
 # One call site out of two passes a STRING array. `hey_hir_validate_calls` is fail-closed over
 # ALL call sites, and adding a hop must not turn that into an any-site rule.
-cat > "$work/negB.hey" <<'HEY'
+cat > "$work/negB.jyt" <<'HEY'
 fn rd(col, r)
   let i = 0
   let t = 0
@@ -217,7 +217,7 @@ fi
 # (hey_hir_int_element_arrays, which is fail-closed on a string literal). So every surviving
 # carrier traces back to a real local proof. This control is that induction's base case; if
 # anyone later loosens the local proof, this fails here rather than in a user's program.
-cat > "$work/negD.hey" <<'HEY'
+cat > "$work/negD.jyt" <<'HEY'
 fn rd(col, r)
   let i = 0
   let t = 0
@@ -247,12 +247,12 @@ fi
 # ---------------------------------------------------------------- NEGATIVE CONTROL C
 # THE FLAT-STORAGE LICENCE IS A DIFFERENT, STRONGER QUESTION AND MUST NOT MOVE.
 # `IntArray` is the HIR spelling that makes the emitter back a local with a raw HeyI64Arr
-# buffer instead of a boxed HeyJsonArray. A local that is handed to a function RETAINS a
+# buffer instead of a boxed JytJsonArray. A local that is handed to a function RETAINS a
 # reference the escape analysis cannot see past, so it must stay a boxed `Value` local --
 # a borrowed raw buffer whose callee keeps it is a use-after-free, not a slow program.
 # Element typing above refines a TYPE; this one changes a REPRESENTATION, and relaxing the
 # first must not relax the second.
-cat > "$work/negC.hey" <<'HEY'
+cat > "$work/negC.jyt" <<'HEY'
 fn keep(a)
   return a
 end
@@ -275,7 +275,7 @@ if grep -Eq 'local b[0-9]+ xs:IntArray' "$work/negC.hir"; then
   exit 1
 fi
 # ...and the positive half of the same rule: a local that never leaves IS flat.
-cat > "$work/negC2.hey" <<'HEY'
+cat > "$work/negC2.jyt" <<'HEY'
 program
   let xs = []
   let i = 0

@@ -19,7 +19,7 @@ fail() { echo "gate_user_cli_contract: FAIL $*" >&2; failed=1; }
 ok() { echo "ok   $*"; }
 
 # 1. hey FILE ARGS: every argument after FILE reaches the program, including the driver's own mode words.
-cat > "$WORK/args.hey" <<'HEY'
+cat > "$WORK/args.jyt" <<'HEY'
 import 'stdlib:Cli'
 
 program
@@ -28,10 +28,10 @@ program
   end
 end
 HEY
-printf 'program\n  says "x"\nend\n' > "$WORK/prog.hey"
+printf 'program\n  says "x"\nend\n' > "$WORK/prog.jyt"
 for args in "--top=5 sample" "-n 3" "--run" "--test" "--check" "x" "--verbose -- a"; do
   # shellcheck disable=SC2086
-  if bin/hey "$WORK/args.hey" $args > "$WORK/run.out" 2>&1; then :; fi
+  if bin/jayotee "$WORK/args.jyt" $args > "$WORK/run.out" 2>&1; then :; fi
   # shellcheck disable=SC2086
   expected="$(printf '%s\n' $args)"
   if [ "$(cat "$WORK/run.out")" = "$expected" ]; then
@@ -42,29 +42,29 @@ for args in "--top=5 sample" "-n 3" "--run" "--test" "--check" "x" "--verbose --
 done
 
 # 2. hey build prints no compiler-internal lines unless --receipt is requested. A stand-in 8-stage pipeline
-#    records its arguments at a farm's bin/hey-selfc-pipeline beside a copy of the product's
-#    bin/subcmds/hey-compile (no environment variable selects another compiler).
+#    records its arguments at a farm's bin/jayotee-selfc-pipeline beside a copy of the product's
+#    bin/subcmds/jayotee-compile (no environment variable selects another compiler).
 mkdir -p "$WORK/farm/bin/subcmds" "$WORK/farm/lib/hey/runtime" "$WORK/farm/stdlib" "$WORK/farm/build"
 cp stdlib/Version.jyt "$WORK/farm/stdlib/Version.jyt"
-cp build/hey_runtime.o "$WORK/farm/lib/hey/runtime/hey_runtime.o"
-cp build/hey-driver "$WORK/farm/build/hey-driver"
-cp bin/subcmds/hey-compile "$WORK/farm/bin/subcmds/"
-cat > "$WORK/farm/bin/hey-selfc-pipeline" <<'SH'
+cp build/jyt_runtime.o "$WORK/farm/lib/hey/runtime/hey_runtime.o"
+cp build/jyt-driver "$WORK/farm/build/jyt-driver"
+cp bin/subcmds/jayotee-compile "$WORK/farm/bin/subcmds/"
+cat > "$WORK/farm/bin/jayotee-selfc-pipeline" <<'SH'
 #!/bin/sh
 printf '%s\n' "$@" > "$(dirname "$0")/pipeline.args"
 printf 'define i32 @main() {\n  ret i32 0\n}\n' > "$3"
 SH
-chmod +x "$WORK/farm/bin/hey-selfc-pipeline"
+chmod +x "$WORK/farm/bin/jayotee-selfc-pipeline"
 ARGS="$WORK/farm/bin/pipeline.args"
 rm -f "$ARGS" "$WORK/prog.bin" "$WORK/prog.bin.build-cache.json"
-"$WORK/farm/bin/subcmds/hey-compile" build "$WORK/prog.hey" -o "$WORK/prog.bin" > "$WORK/farm.plain.out" 2>&1 || true
+"$WORK/farm/bin/subcmds/jayotee-compile" build "$WORK/prog.jyt" -o "$WORK/prog.bin" > "$WORK/farm.plain.out" 2>&1 || true
 if [ -f "$ARGS" ] && grep -qx -- 'compile-llvm' "$ARGS" && [ ! -s "$WORK/farm.plain.out" ] && [ ! -e "$WORK/prog.bin.build-cache.json" ]; then
   ok "hey build stays quiet and invokes the 8-stage pipeline"
 else
   fail "hey build farm plain run: out=$(tr '\n' ' ' < "$WORK/farm.plain.out" 2>/dev/null) args=$(tr '\n' ' ' < "$ARGS" 2>/dev/null)"
 fi
 rm -f "$ARGS" "$WORK/prog.bin" "$WORK/prog.bin.build-cache.json"
-"$WORK/farm/bin/subcmds/hey-compile" build --receipt "$WORK/prog.hey" -o "$WORK/prog.bin" > "$WORK/farm.rec.out" 2>&1 || true
+"$WORK/farm/bin/subcmds/jayotee-compile" build --receipt "$WORK/prog.jyt" -o "$WORK/prog.bin" > "$WORK/farm.rec.out" 2>&1 || true
 if [ -f "$ARGS" ] && grep -qx -- 'selfhost_build_outcome=ok' "$WORK/farm.rec.out" && [ -f "$WORK/prog.bin.build-cache.json" ]; then
   ok "hey build --receipt prints the machine receipt"
 else
@@ -73,11 +73,11 @@ fi
 
 # 3. End to end with the real toolchain: a build, a failing build and a run print no compiler-internal line, and
 #    `hey FILE --flag=value ARG` reaches the program.
-printf 'program\n  says nope(1)\nend\n' > "$WORK/bad.hey"
-bin/hey build "$WORK/prog.hey" -o "$WORK/real.bin" > "$WORK/build.out" 2>&1 || fail "hey build of a valid program: $(cat "$WORK/build.out")"
-bin/hey build "$WORK/bad.hey" -o "$WORK/bad.bin" > "$WORK/bad.out" 2>&1 && fail "hey build of an invalid program succeeded"
-bin/hey "$WORK/bad.hey" > "$WORK/badrun.out" 2>&1 && fail "hey FILE of an invalid program succeeded"
-bin/hey "$WORK/prog.hey" > "$WORK/run.out" 2>&1 || fail "hey FILE: $(cat "$WORK/run.out")"
+printf 'program\n  says nope(1)\nend\n' > "$WORK/bad.jyt"
+bin/jayotee build "$WORK/prog.jyt" -o "$WORK/real.bin" > "$WORK/build.out" 2>&1 || fail "hey build of a valid program: $(cat "$WORK/build.out")"
+bin/jayotee build "$WORK/bad.jyt" -o "$WORK/bad.bin" > "$WORK/bad.out" 2>&1 && fail "hey build of an invalid program succeeded"
+bin/jayotee "$WORK/bad.jyt" > "$WORK/badrun.out" 2>&1 && fail "hey FILE of an invalid program succeeded"
+bin/jayotee "$WORK/prog.jyt" > "$WORK/run.out" 2>&1 || fail "hey FILE: $(cat "$WORK/run.out")"
 for f in build.out bad.out badrun.out run.out; do
   if grep -q 'selfhost_' "$WORK/$f"; then fail "$f shows compiler-internal lines: $(grep -m3 selfhost_ "$WORK/$f" | tr '\n' ' ')"
   else ok "$f has no compiler-internal line"; fi
@@ -85,7 +85,7 @@ done
 [ "$(cat "$WORK/run.out")" = x ] && ok "hey FILE prints only the program's output" || fail "hey FILE output: $(cat "$WORK/run.out")"
 # `hey build` leaves only the executable in the output folder; the reflection metadata is linked into it.
 mkdir -p "$WORK/out"
-cat > "$WORK/reflect.hey" <<'HEY'
+cat > "$WORK/reflect.jyt" <<'HEY'
 import 'stdlib:Reflection'
 
 fn helper(a, b)
@@ -97,19 +97,19 @@ program
   says info.source_location.line
 end
 HEY
-bin/hey build "$WORK/reflect.hey" -o "$WORK/out/reflect" > "$WORK/reflect.build" 2>&1 || fail "hey build of a reflection program: $(cat "$WORK/reflect.build")"
+bin/jayotee build "$WORK/reflect.jyt" -o "$WORK/out/reflect" > "$WORK/reflect.build" 2>&1 || fail "hey build of a reflection program: $(cat "$WORK/reflect.build")"
 if [ "$(ls "$WORK/out")" = reflect ]; then ok "hey build leaves only the executable next to it"
 else fail "hey build left side files: $(ls "$WORK/out" | tr '\n' ' ')"; fi
 [ "$("$WORK/out/reflect" 2>&1)" = 3 ] && ok "a built program answers Reflection from its own executable" \
   || fail "built program reflection: $("$WORK/out/reflect" 2>&1 | head -2)"
-if [ "$(bin/hey "$WORK/args.hey" --top=5 sample 2>&1)" = "$(printf -- '--top=5\nsample')" ]; then ok "hey FILE --top=5 sample reaches the program"
-else fail "hey FILE --top=5 sample: $(bin/hey "$WORK/args.hey" --top=5 sample 2>&1 | head -3)"; fi
-if [ "$(bin/hey "$WORK/args.hey" --test 2>&1)" = "--test" ]; then ok "hey FILE --test hands --test to the program"
-else fail "hey FILE --test: $(bin/hey "$WORK/args.hey" --test 2>&1 | head -3)"; fi
-printf 'spec "says hello"\n  expect stdout "hello\\n"\nend\n\nprogram\n  says "hello"\nend\n' > "$WORK/hello_spec.hey"
-bin/hey test "$WORK/hello_spec.hey" > "$WORK/spec.out" 2>&1 && ok "hey test FILE runs FILE's spec" || fail "hey test FILE: $(tail -3 "$WORK/spec.out")"
-bin/hey check "$WORK/prog.hey" > "$WORK/check.out" 2>&1 && ok "hey check FILE checks FILE" || fail "hey check FILE: $(tail -3 "$WORK/check.out")"
-bin/hey build --receipt "$WORK/prog.hey" -o "$WORK/receipt.bin" > "$WORK/receipt.out" 2>&1 || true
+if [ "$(bin/jayotee "$WORK/args.jyt" --top=5 sample 2>&1)" = "$(printf -- '--top=5\nsample')" ]; then ok "hey FILE --top=5 sample reaches the program"
+else fail "hey FILE --top=5 sample: $(bin/jayotee "$WORK/args.jyt" --top=5 sample 2>&1 | head -3)"; fi
+if [ "$(bin/jayotee "$WORK/args.jyt" --test 2>&1)" = "--test" ]; then ok "hey FILE --test hands --test to the program"
+else fail "hey FILE --test: $(bin/jayotee "$WORK/args.jyt" --test 2>&1 | head -3)"; fi
+printf 'spec "says hello"\n  expect stdout "hello\\n"\nend\n\nprogram\n  says "hello"\nend\n' > "$WORK/hello_spec.jyt"
+bin/jayotee test "$WORK/hello_spec.jyt" > "$WORK/spec.out" 2>&1 && ok "hey test FILE runs FILE's spec" || fail "hey test FILE: $(tail -3 "$WORK/spec.out")"
+bin/jayotee check "$WORK/prog.jyt" > "$WORK/check.out" 2>&1 && ok "hey check FILE checks FILE" || fail "hey check FILE: $(tail -3 "$WORK/check.out")"
+bin/jayotee build --receipt "$WORK/prog.jyt" -o "$WORK/receipt.bin" > "$WORK/receipt.out" 2>&1 || true
 grep -qx 'selfhost_build_outcome=ok' "$WORK/receipt.out" && ok "hey build --receipt prints the receipt" \
   || fail "hey build --receipt printed no receipt: $(tail -3 "$WORK/receipt.out")"
 

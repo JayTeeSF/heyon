@@ -13,7 +13,7 @@
 #   facts_require TARGET [LL]             validate only through LlvmFacts.load.
 
 if [ -n "${FACTS_QUERY_ROOT:-}" ]; then :
-elif [ -n "${HEY_ROOT:-}" ]; then FACTS_QUERY_ROOT=$HEY_ROOT
+elif [ -n "${JYT_ROOT:-}" ]; then FACTS_QUERY_ROOT=$JYT_ROOT
 elif [ -n "${BASH_SOURCE:-}" ]; then FACTS_QUERY_ROOT=$(CDPATH= cd -- "$(dirname -- "$BASH_SOURCE")/../.." && pwd)
 else FACTS_QUERY_ROOT=$(pwd)
 fi

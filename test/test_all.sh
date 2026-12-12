@@ -4,5 +4,5 @@ cd "$(dirname "$0")/.."
 if command -v make >/dev/null 2>&1; then
   make test
 else
-  ./bin/subcmds/hey-test
+  ./bin/subcmds/jayotee-test
 fi

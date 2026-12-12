@@ -13,7 +13,7 @@ require_relative 'support/runtime_descriptor_harness'
 require_relative 'support/real_ir_graph_fixture'
 
 H = RuntimeDescriptorHarness
-FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_verifier_spine_a2.hey')
+FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_verifier_spine_a2.jyt')
 EXPECTED = <<~OUT
   20
   alpha:9
@@ -288,10 +288,10 @@ def make_sig(params, res_type, res_rep, res_own = 'none')
   c_ty = lambda do |rep|
     case mir_rep_id(rep)
     when mir_rep_id('i64') then 'int64_t'
-    when mir_rep_id('string16') then 'HeyStr'
+    when mir_rep_id('string16') then 'JytStr'
     when mir_rep_id('void') then 'void'
     when mir_rep_id('bool') then 'i1'
-    else 'HeyValue*'
+    else 'JytValue*'
     end
   end
   norm_params = params.map do |p|
@@ -524,7 +524,7 @@ mutants['convert_string_unbox_from_value'] = [
     'effects' => { 'may_fail' => true, 'allocates' => false },
     'ownership' => { 'operands' => [mir_own_id('borrow')], 'result' => mir_own_id('owned') }, 'proof' => nil
   }).tap do |m|
-    # v1 is already owned from hey_llvm_string_unbox; return v1 directly
+    # v1 is already owned from jyt_llvm_string_unbox; return v1 directly
     fn = m['functions'][0]
     fn['values'].pop
     fn['blocks'][0]['operations'].pop

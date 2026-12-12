@@ -13,9 +13,9 @@ module PhysicalReferenceLoadCases
     used={};walk(m){|h|used[h['binding']]=true if h['binding']};n=900001;n+=1 while used['b'+n.to_s];'b'+n.to_s
   end
   def self.box_store(body) = body.find{|s|s['kind']=='machine_store'&&s.dig('value','representation')=='boxed'}
-  def self.box_release(body, binding) = body.find{|s|s.dig('value','abi','symbol')=='hey_llvm_release_value_ptr'&&s.dig('value','arguments',0,'binding')==binding}
+  def self.box_release(body, binding) = body.find{|s|s.dig('value','abi','symbol')=='jyt_llvm_release_value_ptr'&&s.dig('value','arguments',0,'binding')==binding}
   def self.add_box_shadow(m)
-    body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='hey_frame_cleanup_push'};original=box_store(body);address=copy(original['address']);address['binding']=fresh(m)
+    body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='jyt_frame_cleanup_push'};original=box_store(body);address=copy(original['address']);address['binding']=fresh(m)
     original_allocation=body.find{|s|s['binding']==original['address']['binding']}
     allocation=copy(original_allocation);allocation['binding']=address['binding']
     # Define the new address before the descriptor-vector initializer uses it.
@@ -45,7 +45,7 @@ module PhysicalReferenceLoadCases
   end
   def self.borrow(input, stale:false)
     m=copy(input);body=m['items'][0]['body'];original=box_store(body);binding=fresh(m);reference=copy(original['value']);reference['binding']=binding;body.insert(body.index(original)+1,load(binding,original,'borrowed','borrow'))
-    unbox=body.find{|s|s.dig('value','abi','symbol')=='hey_llvm_string_unbox'};unbox['value']['arguments'][0]=copy(reference);unbox['value']['machine_arguments'][0]=copy(reference)
+    unbox=body.find{|s|s.dig('value','abi','symbol')=='jyt_llvm_string_unbox'};unbox['value']['arguments'][0]=copy(reference);unbox['value']['machine_arguments'][0]=copy(reference)
     if stale
       index=body.index(unbox);group=body.slice!(index,4);clear=body.find{|s|s['kind']=='machine_clear'&&s['address']['binding']==original['address']['binding']};body.insert(body.index(clear)+1,*group)
     end
@@ -58,15 +58,15 @@ module PhysicalReferenceLoadCases
     binding=fresh(m);reference={'kind'=>'name','binding'=>binding,'representation'=>'boxed','semantic_type'=>semantic};argument={'kind'=>'name','binding'=>scalar,'representation'=>representation,'semantic_type'=>scalar_type}
     boxed={'kind'=>'temp','binding'=>binding,'representation'=>'boxed','semantic_type'=>semantic,'ownership'=>'owned','value'=>{'kind'=>'physical_call','target'=>{'kind'=>'runtime','runtime_target_id'=>abi['runtime_target_id']},'abi'=>copy(abi),'arguments'=>[argument]}}
     stored=copy(original);stored['address']=copy(address);stored['value']=copy(reference);scalar_row=body.find{|s|s['binding']==scalar};body.insert(body.index(scalar_row)+1,boxed,stored)
-    unbox=body.find{|s|s.dig('value','abi','symbol')=='hey_llvm_string_unbox'};unbox['value']['arguments'][0]=copy(reference);unbox['value']['machine_arguments'][0]=copy(reference);finish_extra(body,original,address,reference);m
+    unbox=body.find{|s|s.dig('value','abi','symbol')=='jyt_llvm_string_unbox'};unbox['value']['arguments'][0]=copy(reference);unbox['value']['machine_arguments'][0]=copy(reference);finish_extra(body,original,address,reference);m
   end
   def self.scalar_box_positive(input, abi, semantic)
     m=non_string_unbox(input,abi,semantic);body=m['items'][0]['body'];original=box_store(body)
-    unbox=body.find{|s|s.dig('value','abi','symbol')=='hey_llvm_string_unbox'}
+    unbox=body.find{|s|s.dig('value','abi','symbol')=='jyt_llvm_string_unbox'}
     unbox['value']['arguments'][0]=copy(original['value']);unbox['value']['machine_arguments'][0]=copy(original['value']);m
   end
   def self.publication_write(input, part, clear:false)
-    m=copy(input);body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='hey_frame_cleanup_push'};address=push['value']['arguments'][part]
+    m=copy(input);body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='jyt_frame_cleanup_push'};address=push['value']['arguments'][part]
     if clear
       declaration=body.find{|s|s['binding']==address['binding']};operation={'kind'=>'machine_clear','address'=>copy(address),'storage_type'=>copy(declaration['value']['storage_type']),'alignment'=>declaration['value']['alignment']}
     else
@@ -75,7 +75,7 @@ module PhysicalReferenceLoadCases
     body.insert(body.index(push)+1,operation);m
   end
   def self.kind_width(input, bits)
-    m=copy(input);body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='hey_frame_cleanup_push'};binding=push['value']['arguments'][2]['binding'];allocation=body.find{|s|s['binding']==binding};allocation['value']['storage_type']['element']['bits']=bits;allocation['value']['alignment']=bits/8
+    m=copy(input);body=m['items'][0]['body'];push=body.find{|s|s.dig('value','abi','symbol')=='jyt_frame_cleanup_push'};binding=push['value']['arguments'][2]['binding'];allocation=body.find{|s|s['binding']==binding};allocation['value']['storage_type']['element']['bits']=bits;allocation['value']['alignment']=bits/8
     walk(m){|h|h['machine_type']['pointee']['element']['bits']=bits if h['binding']==binding&&h.dig('machine_type','pointee','kind')=='array'}
     store=body.find{|s|s['kind']=='machine_array_store'&&s['address']['binding']==binding};store['element_type']['bits']=bits;store['alignment']=bits/8;bindings=store['values'].map{|r|r['binding']};walk(m){|h|h['machine_type']['bits']=bits if bindings.include?(h['binding'])&&h.dig('machine_type','kind')=='integer'};m
   end

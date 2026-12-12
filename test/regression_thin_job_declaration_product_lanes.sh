@@ -3,23 +3,23 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=build/regression-thin-job-declaration-product-lanes
-CACHE="${HEY_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
+CACHE="${JYT_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
 rm -rf "$OUT"
 mkdir -p "$OUT" "$CACHE"
 
 # stage0 lane retired: stage 0 deleted. The `--compiler-backend native-c` host (a pipeline built by stage 0) and its
 # MIR byte comparisons went with stage 0; the product host's thin and explicit MIR bodies must still be identical and
 # `hey build` (formerly heyc build) answers the pinned transcript. RED: differing MIR bodies, a different transcript.
-[ -x build/hey-selfc ] || { echo 'thin_job_declaration_product_lanes: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
-THIN=test/fixtures/compiler/thin_job_syntax_app.hey
-EXPLICIT=test/fixtures/compiler/explicit_job_syntax_app.hey
+[ -x build/jyt-selfc ] || { echo 'thin_job_declaration_product_lanes: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+THIN=test/fixtures/compiler/thin_job_syntax_app.jyt
+EXPLICIT=test/fixtures/compiler/explicit_job_syntax_app.jyt
 for host in llvm; do
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
     --emit-mir "$THIN" \
     -o "$OUT/thin-$host.mir" >/dev/null
-  HEY_COMPILER_BUILD_DIR="$CACHE" \
-  ./bin/subcmds/hey-selfc \
+  JYT_COMPILER_BUILD_DIR="$CACHE" \
+  ./bin/subcmds/jayotee-selfc \
     --emit-mir "$EXPLICIT" \
     -o "$OUT/explicit-$host.mir" >/dev/null
 done
@@ -68,8 +68,8 @@ ruby -rjson -e '
 cmp "$OUT/thin.semantic" "$OUT/explicit.semantic"
 grep -F '"Doubles"' "$OUT/thin-llvm.mir" >/dev/null
 grep -F '"Double"' "$OUT/thin-llvm.mir" >/dev/null
-./bin/hey build "$THIN" -o "$OUT/thin" >/dev/null
-./bin/hey build "$EXPLICIT" -o "$OUT/explicit" >/dev/null
+./bin/jayotee build "$THIN" -o "$OUT/thin" >/dev/null
+./bin/jayotee build "$EXPLICIT" -o "$OUT/explicit" >/dev/null
 "$OUT/thin" > "$OUT/thin.out"
 "$OUT/explicit" > "$OUT/explicit.out"
 printf '40\n42\n' > "$OUT/expected"

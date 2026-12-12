@@ -6,7 +6,7 @@
 #   install output must verify under the package manager's own verifier.
 #
 # `hey package install` is the single-package installation path. `hey package ensure --project` is the
-# project path. Both write the same lock and the same `.hey-package-install.json` receipt, and
+# project path. Both write the same lock and the same `.jyt-package-install.json` receipt, and
 # `hey package verify --project` reads both. So whatever `install` writes, `verify` must accept --
 # otherwise the product's own installation path produces state the product rejects, and the only way
 # to ship is expert hand-repair of a lock file.
@@ -36,7 +36,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 WORK="${BUILD_DIR:-$ROOT/build}/package-install-lock-v2"
-HEY="$ROOT/bin/hey"
+HEY="$ROOT/bin/jayotee"
 say() { printf 'regression_package_install_lock_v2: %s\n' "$*"; }
 fail() { printf 'regression_package_install_lock_v2: RED: %s\n' "$*" >&2; exit 1; }
 
@@ -46,10 +46,10 @@ mkdir -p "$WORK/releases" "$WORK/src_a/src" "$WORK/src_a/bin" "$WORK/src_b/src" 
 # pkg_a carries a COMMAND on purpose: `commands` is one of the two fields the broken installer
 # dropped, and it is the field hpkg_verify_installed_entry compares three ways (lock vs installed
 # manifest vs receipt). A fixture without commands would pass even while the defect was present.
-cat > "$WORK/src_a/hey-package.json" <<'JSON'
-{"manifest_version":1,"name":"pkg_a","version":"0.1.0","modules":{"main":"src/main.hey"},"commands":{"pkg-a-tool":"bin/tool.hey"},"files":["src/main.hey","bin/tool.hey"],"dependencies":{}}
+cat > "$WORK/src_a/jyt-package.json" <<'JSON'
+{"manifest_version":1,"name":"pkg_a","version":"0.1.0","modules":{"main":"src/main.jyt"},"commands":{"pkg-a-tool":"bin/tool.jyt"},"files":["src/main.jyt","bin/tool.jyt"],"dependencies":{}}
 JSON
-cat > "$WORK/src_a/src/main.hey" <<'HEY'
+cat > "$WORK/src_a/src/main.jyt" <<'HEY'
 module PkgA
   exposes value
   fn value()
@@ -57,15 +57,15 @@ module PkgA
   end
 end
 HEY
-cat > "$WORK/src_a/bin/tool.hey" <<'HEY'
+cat > "$WORK/src_a/bin/tool.jyt" <<'HEY'
 fn main()
   say "pkg_a tool"
 end
 HEY
-cat > "$WORK/src_b/hey-package.json" <<'JSON'
-{"manifest_version":1,"name":"pkg_b","version":"0.1.0","modules":{"main":"src/main.hey"},"files":["src/main.hey"],"dependencies":{}}
+cat > "$WORK/src_b/jyt-package.json" <<'JSON'
+{"manifest_version":1,"name":"pkg_b","version":"0.1.0","modules":{"main":"src/main.jyt"},"files":["src/main.jyt"],"dependencies":{}}
 JSON
-cat > "$WORK/src_b/src/main.hey" <<'HEY'
+cat > "$WORK/src_b/src/main.jyt" <<'HEY'
 module PkgB
   exposes value
   fn value()
@@ -96,12 +96,12 @@ pretty = {indent: ' ', space: ' ', object_nl: "\n", array_nl: "\n", ascii_only: 
 File.write(File.join(work, 'project/config/packages-registry.json'), JSON.pretty_generate(registry, pretty))
 manifest = {'manifest_version' => 1, 'name' => 'fixture_project', 'version' => '0.1.0',
             'modules' => {}, 'files' => [], 'dependencies' => {'pkg_a' => '0.1.0', 'pkg_b' => '0.1.0'}}
-File.write(File.join(work, 'project/hey-package.json'), JSON.pretty_generate(manifest, pretty))
+File.write(File.join(work, 'project/jyt-package.json'), JSON.pretty_generate(manifest, pretty))
 RUBY
 ( cd "$WORK/project" && "$HEY" package ensure --project . --update-lock \
     --registry config/packages-registry.json >/dev/null 2>&1 ) \
   || fail 'cell0: the project lane could not build the baseline v2 lock'
-cp "$WORK/project/hey.lock.json" "$WORK/lock_before.json"
+cp "$WORK/project/jyt.lock.json" "$WORK/lock_before.json"
 say 'cell0=PASS baseline v2 project built by the project lane'
 
 say '== cell 1: the baseline verifies (so any later refusal is the installer, not the fixture) =='
@@ -117,7 +117,7 @@ say '== cell 2: install a package that is ALREADY in a multi-package v2 lock =='
 ( cd "$WORK/project" && "$HEY" package install \
     --release "$WORK/releases/pkg_a-0.1.0.release.json" \
     --archive "$WORK/releases/pkg_a-0.1.0.zip" \
-    --root .hey/packages --lock hey.lock.json >/dev/null 2>&1 ) \
+    --root .jyt/packages --lock jyt.lock.json >/dev/null 2>&1 ) \
   || fail 'cell2: hey package install failed outright'
 say 'cell2=PASS install completed'
 
@@ -126,7 +126,7 @@ ruby - "$WORK" <<'RUBY' || exit 1
 require 'json'
 work = ARGV.fetch(0)
 before = JSON.parse(File.read(File.join(work, 'lock_before.json')))
-after = JSON.parse(File.read(File.join(work, 'project/hey.lock.json')))
+after = JSON.parse(File.read(File.join(work, 'project/jyt.lock.json')))
 bad = []
 version = after['lock_version']
 shown = version.nil? ? 'None' : version == true ? 'True' : version == false ? 'False' : version.to_s
@@ -153,7 +153,7 @@ say '== cell 4: the install receipt carries archive_sha256 and commands =='
 ruby - "$WORK" <<'RUBY' || exit 1
 require 'json'
 work = ARGV.fetch(0)
-receipt = JSON.parse(File.read(File.join(work, 'project/.hey/packages/pkg_a/0.1.0/.hey-package-install.json')))
+receipt = JSON.parse(File.read(File.join(work, 'project/.jyt/packages/pkg_a/0.1.0/.jyt-package-install.json')))
 missing = %w[archive_sha256 commands name version manifest_sha256 content_sha256 modules file_sha256].reject { |key| receipt.key?(key) }
 unless missing.empty?
   warn 'regression_package_install_lock_v2: RED: cell4: the install receipt is missing ' + missing.join(' ') + ' -- hpkg_verify_installed_entry compares every one of these against the lock and the installed manifest, so an incomplete receipt is a refusal.'
@@ -174,11 +174,11 @@ mkdir -p "$WORK/fresh"
 ( cd "$WORK/fresh" && "$HEY" package install \
     --release "$WORK/releases/pkg_a-0.1.0.release.json" \
     --archive "$WORK/releases/pkg_a-0.1.0.zip" \
-    --root .hey/packages --lock hey.lock.json >/dev/null 2>&1 ) \
+    --root .jyt/packages --lock jyt.lock.json >/dev/null 2>&1 ) \
   || fail 'cell6: install into an empty directory failed'
 ruby - "$WORK" <<'RUBY' || exit 1
 require 'json'
-lock = JSON.parse(File.read(File.join(ARGV.fetch(0), 'fresh/hey.lock.json')))
+lock = JSON.parse(File.read(File.join(ARGV.fetch(0), 'fresh/jyt.lock.json')))
 version = lock['lock_version']
 shown = version.nil? ? 'None' : version == true ? 'True' : version == false ? 'False' : version.to_s
 unless version == 2
@@ -192,7 +192,7 @@ unless missing.empty?
   exit 1
 end
 if entry.key?('file_sha256')
-  warn 'regression_package_install_lock_v2: RED: cell6: hey.lock.json must not embed bloated per-file file_sha256 maps (.hey-package-install.json owns local unpacked file hashes)'
+  warn 'regression_package_install_lock_v2: RED: cell6: jyt.lock.json must not embed bloated per-file file_sha256 maps (.jyt-package-install.json owns local unpacked file hashes)'
   exit 1
 end
 RUBY

@@ -13,11 +13,11 @@ local-version
 true
 OUT
 
-./bin/hey test/fixtures/compiler/lexical_module_shadowing.hey > "$tmp/interpreter"
+./bin/jayotee test/fixtures/compiler/lexical_module_shadowing.jyt > "$tmp/interpreter"
 cmp "$tmp/expected" "$tmp/interpreter"
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
-./bin/hey build test/fixtures/compiler/lexical_module_shadowing.hey -o "$tmp/llvm" >/dev/null
+./bin/jayotee build test/fixtures/compiler/lexical_module_shadowing.jyt -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected" "$tmp/llvm.out"
 

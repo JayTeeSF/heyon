@@ -63,8 +63,8 @@ at_exit do
 end
 admit = lambda do |name, source, expected_error = nil|
   path = out + '/' + name
-  File.write(path + '.hey', source)
-  args = parser_only ? [pipeline, path + '.hey', path + '.ast.json'] : [pipeline, 'resolve-source', path + '.hey', path + '.ast.json']
+  File.write(path + '.jyt', source)
+  args = parser_only ? [pipeline, path + '.jyt', path + '.ast.json'] : [pipeline, 'resolve-source', path + '.jyt', path + '.ast.json']
   stdout, stderr, status = Open3.capture3(*args, chdir: root)
   File.write(path + '.stdout', stdout)
   File.write(path + '.stderr', stderr)

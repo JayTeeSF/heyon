@@ -6,7 +6,7 @@ cd "$ROOT"
 
 PATHS_FILE="${HEY_LLVM_UNSUPPORTED_PATHS:-test/llvm-v205-unsupported.paths}"
 OUT_OVERRIDE="${HEY_LLVM_UNSUPPORTED_OUT:-}"
-JOBS="${HEY_LLVM_UNSUPPORTED_JOBS:-4}"
+JOBS="${JYT_LLVM_UNSUPPORTED_JOBS:-4}"
 
 # Contracts may invoke this inventory concurrently, so a fixed default output directory would let one run delete another's results: default to an isolated run dir, removed only after success.
 ephemeral_out=false
@@ -28,7 +28,7 @@ fi
 
 # Every path builds with the product compiler (formerly heyc build; stage 0 is deleted). A missing product compiler
 # is a failure, never a skip.
-[ -x build/hey-selfc ] || { echo "llvm unsupported closure: RED build/hey-selfc is missing (run make build/hey-selfc)" >&2; exit 1; }
+[ -x build/jyt-selfc ] || { echo "llvm unsupported closure: RED build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
 mkdir -p "$OUT/bin" "$OUT/log" "$OUT/result"
 
 index=0
@@ -52,7 +52,7 @@ awk -F '\t' -v serial="$SERIAL_PATH" '$2 != serial {print}' "$OUT/index.tsv" | x
   binary="$out_root/bin/$number"
   log="$out_root/log/$number.log"
   result="$out_root/result/$number.tsv"
-  if ./bin/hey build "$path" -o "$binary" >"$log" 2>&1; then
+  if ./bin/jayotee build "$path" -o "$binary" >"$log" 2>&1; then
     printf "%s\tpass\t%s\n" "$number" "$path" > "$result"
   else
     printf "%s\tfail\t%s\n" "$number" "$path" > "$result"
@@ -64,7 +64,7 @@ while IFS="$(printf '\t')" read -r number path; do
   binary="$OUT/bin/$number"
   log="$OUT/log/$number.log"
   result="$OUT/result/$number.tsv"
-  if ./bin/hey build "$path" -o "$binary" >"$log" 2>&1; then
+  if ./bin/jayotee build "$path" -o "$binary" >"$log" 2>&1; then
     printf '%s\tpass\t%s\n' "$number" "$path" > "$result"
   else
     printf '%s\tfail\t%s\n' "$number" "$path" > "$result"

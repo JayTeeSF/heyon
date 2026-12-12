@@ -1,0 +1,77 @@
+# Stale-incarnation FALSIFICATION (deterministic, single process over a real TCP
+# pair). A restarted node is a NEW logical runtime: a frame addressed to a
+# DIFFERENT node incarnation than the receiver's own MUST NOT be routed to a
+# local actor/handler. This proves the enforcement in Node.serve_once directly,
+# without process-kill flakiness (the kill/restart end-to-end demo is
+# examples/distributed/04_stale_incarnation.jyt).
+spec 'distributed stale-incarnation rejection'
+  expect stdout "incarnation delivery: 4 passed, 0 failed\n"
+end
+
+import 'stdlib:Minispec'
+import 'stdlib:DistTransport'
+import 'stdlib:DistNode'
+import 'stdlib:Codec'
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+# A registered call handler on the receiver (B#2). If a stale-incarnation 'call'
+# were (wrongly) routed, this would run and the event would be 'answered'.
+fn pong_handler(body)
+  return 'answered'
+end
+
+# Deliver ONE envelope to a receiver bound to incarnation `own_inc` over a fresh
+# TCP pair, and return the serve_once event. `own_inc` is the receiver's current
+# incarnation; `env.to_incarnation` is what the (possibly stale) sender addressed.
+fn deliver_event(listener, addr, own_inc, env)
+  let node = {name: 'B', host: '127.0.0.1', port: 0, incarnation: own_inc}
+  let cs = Net.connect(addr['host'], addr['port'], {})
+  let client = cs['value']
+  let ss = Net.accept(listener, 1000)
+  let server = ss['value']['connection']
+  let cpeer = DistTransport.wrap(client, node, 1024)
+  let speer = DistTransport.wrap(server, node, 1024)
+  let enc = Codec.encode(env)
+  let f = DistTransport.frame(DistTransport.ft_data(), 0, Result.value(enc))
+  DistTransport.send_frame(cpeer, f)
+  # Receiver B#2 binds its own incarnation into the dispatch, enabling the guard.
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({pong: pong_handler}, {}), own_inc)
+  let step = Node.serve_once(speer, dispatch)
+  Io.close(client)
+  Io.close(server)
+  return Result.value(step).event
+end
+
+program
+  let inc_b1 = 'inc-B1'
+  let inc_b2 = 'inc-B2'
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let listener = lr['value']['listener']
+  let addr = lr['value']['local_address']
+
+  let s1 = Minispec.suite('incarnation delivery')
+
+  # (a) STALE send: addressed to B#1's incarnation, receiver is B#2 -> rejected,
+  #     NOT routed. This is the core falsification (old RemotePid must not deliver).
+  let stale_send = deliver_event(listener, addr, inc_b2, {m: 'send', to: 'ghost', to_incarnation: inc_b1, body: 1})
+  set s1 = Minispec.to_equal(s1, 'stale send rejected', stale_send, 'stale_incarnation')
+
+  # (b) FRESH send: addressed to the receiver's OWN incarnation -> delivered.
+  let fresh_send = deliver_event(listener, addr, inc_b2, {m: 'send', to: 'ghost', to_incarnation: inc_b2, body: 1})
+  set s1 = Minispec.to_equal(s1, 'current send delivered', fresh_send, 'delivered')
+
+  # (c) STALE call: addressed to B#1 -> rejected BEFORE the handler runs (would be
+  #     'answered' if wrongly routed).
+  let stale_call = deliver_event(listener, addr, inc_b2, {m: 'call', to: 'pong', to_incarnation: inc_b1, request_id: 'r1', reply_to: nil, body: 1})
+  set s1 = Minispec.to_equal(s1, 'stale call rejected', stale_call, 'stale_incarnation')
+
+  # (d) UNADDRESSED send (to_incarnation nil): enforcement disabled -> delivered
+  #     (hand-crafted / legacy frames are not spuriously rejected).
+  let unaddr = deliver_event(listener, addr, inc_b2, {m: 'send', to: 'ghost', to_incarnation: nil, body: 1})
+  set s1 = Minispec.to_equal(s1, 'unaddressed send delivered', unaddr, 'delivered')
+
+  Minispec.report(s1)
+  Io.close(listener)
+end

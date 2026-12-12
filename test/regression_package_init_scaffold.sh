@@ -5,7 +5,7 @@ TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT HUP INT TERM
 PACKAGE="$TMP/sample_tools"
-PACKAGER="$TMP/hey_packager"
+PACKAGER="$TMP/jyt_packager"
 
 cd "$ROOT"
 ./bin/jayotee package init sample_tools \
