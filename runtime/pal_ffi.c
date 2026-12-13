@@ -29,16 +29,35 @@ struct JytNativeHandleBox {
  *      `handle_id`.
  *   4. A call and a close/reuse cannot miss each other: `jyt_native_call_enter` increments `active_calls`
  *      and then re-checks both `closing == 0` and `handle_id == requested` with `seq_cst` ordering. */
+#define JYT_NATIVE_CALL_SHARDS 64u
+
+typedef struct JytNativeCallShard {
+  _Alignas(JYT_ALLOC_SHARD_LINE) _Atomic size_t count;
+  char pad[JYT_ALLOC_SHARD_LINE - sizeof(_Atomic size_t)];
+} JytNativeCallShard;
+
+_Static_assert(sizeof(JytNativeCallShard) == JYT_ALLOC_SHARD_LINE,
+               "JytNativeCallShard must occupy one cacheline");
+
+typedef struct JytNativeFnSlot {
+  uint64_t hash;
+  const char *name;
+  size_t name_len;
+  size_t index;
+} JytNativeFnSlot;
+
 typedef struct JytNativeLoadedExtension {
   _Atomic long handle_id;
   void *module;
   _Atomic(const JytNativeExtensionV1 *) extension;
+  JytNativeFnSlot *fn_table;
+  size_t fn_table_mask;
   char *path;
   char *resolved_path;
   char *descriptor_symbol;
   size_t open_refs;
   _Atomic int closing;
-  _Atomic size_t active_calls;
+  JytNativeCallShard *call_shards;
   pthread_mutex_t invoke_mutex;
   pthread_cond_t idle_cond;
   /* A library with a JYT_NATIVE_FUNCTION_JYT_ABI function (Hey-compiled code) is resident: code it handed out
@@ -51,6 +70,78 @@ static pthread_mutex_t jyt_native_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 static JytNativeLoadedExtension *_Atomic jyt_native_registry = NULL;
 static long jyt_native_next_handle = 1;
 static JytNativeJitCompileFn jyt_native_jit_compile_hook = NULL;
+static _Atomic uint32_t jyt_native_shard_next = ATOMIC_VAR_INIT(0);
+static _Thread_local uint32_t jyt_native_tls_shard = UINT32_MAX;
+
+static inline size_t jyt_native_thread_shard(void) {
+  uint32_t idx = jyt_native_tls_shard;
+  if (__builtin_expect(idx == UINT32_MAX, 0)) {
+    idx = atomic_fetch_add_explicit(&jyt_native_shard_next, 1u, memory_order_relaxed) & (JYT_NATIVE_CALL_SHARDS - 1u);
+    jyt_native_tls_shard = idx;
+  }
+  return (size_t)idx;
+}
+
+static JytNativeCallShard *jyt_native_alloc_call_shards(void) {
+  size_t bytes = JYT_NATIVE_CALL_SHARDS * sizeof(JytNativeCallShard);
+  void *mem = NULL;
+#if !defined(_WIN32)
+  if (posix_memalign(&mem, JYT_ALLOC_SHARD_LINE, bytes) != 0 || !mem) {
+    fprintf(stderr, "hey: out of memory\n");
+    abort();
+  }
+#else
+  mem = jyt_xmalloc(bytes);
+#endif
+  memset(mem, 0, bytes);
+  return (JytNativeCallShard *)mem;
+}
+
+static size_t jyt_native_active_calls_total(const JytNativeLoadedExtension *entry) {
+  if (!entry || !entry->call_shards) return 0u;
+  size_t total = 0u;
+  for (size_t i = 0; i < JYT_NATIVE_CALL_SHARDS; i++) {
+    total += atomic_load_explicit(&entry->call_shards[i].count, memory_order_seq_cst);
+  }
+  return total;
+}
+
+static uint64_t jyt_native_fn_hash(const char *name, size_t len) {
+  uint64_t h = 1469598103934665603ULL;
+  for (size_t i = 0; i < len; i++) {
+    h ^= (unsigned char)name[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static void jyt_native_build_fn_table(const JytNativeExtensionV1 *ext, JytNativeFnSlot **table_out, size_t *mask_out) {
+  *table_out = NULL;
+  *mask_out = 0u;
+  if (!ext || ext->function_count == 0u) return;
+  size_t cap = 16u;
+  while (cap < ext->function_count * 2u) cap <<= 1u;
+  JytNativeFnSlot *table = (JytNativeFnSlot *)calloc(cap, sizeof(JytNativeFnSlot));
+  if (!table) {
+    fprintf(stderr, "hey: out of memory\n");
+    abort();
+  }
+  size_t mask = cap - 1u;
+  for (size_t i = 0; i < ext->function_count; i++) {
+    const char *name = ext->functions[i].name;
+    if (!name) continue;
+    size_t len = strlen(name);
+    uint64_t h = jyt_native_fn_hash(name, len);
+    size_t slot = (size_t)h & mask;
+    while (table[slot].name != NULL) slot = (slot + 1u) & mask;
+    table[slot].hash = h;
+    table[slot].name = name;
+    table[slot].name_len = len;
+    table[slot].index = i;
+  }
+  *table_out = table;
+  *mask_out = mask;
+}
 
 void jyt_native_register_jit_compiler(JytNativeJitCompileFn fn) {
   jyt_native_jit_compile_hook = fn;
@@ -172,7 +263,7 @@ static JytNativeLoadedExtension *jyt_native_find_dormant_locked(const char *reso
        entry = atomic_load_explicit(&entry->next, memory_order_relaxed)) {
     if (entry->open_refs == 0 && entry->module == NULL && !entry->resident &&
         atomic_load_explicit(&entry->closing, memory_order_acquire) == 0 &&
-        atomic_load_explicit(&entry->active_calls, memory_order_acquire) == 0) {
+        jyt_native_active_calls_total(entry) == 0u) {
       if (entry->resolved_path && strcmp(entry->resolved_path, resolved_path) == 0 &&
           entry->descriptor_symbol && strcmp(entry->descriptor_symbol, symbol) == 0) {
         return entry;
@@ -183,10 +274,10 @@ static JytNativeLoadedExtension *jyt_native_find_dormant_locked(const char *reso
   return fallback;
 }
 
-/* A call leaves an entry. The last call out of a closing entry wakes the close (rule 4 above). */
-static void jyt_native_call_leave(JytNativeLoadedExtension *entry) {
-  if (atomic_fetch_sub_explicit(&entry->active_calls, 1, memory_order_seq_cst) == 1 &&
-      atomic_load_explicit(&entry->closing, memory_order_seq_cst)) {
+/* A call leaves an entry. Each thread updates only its own cache-line-padded shard. */
+static void jyt_native_call_leave(JytNativeLoadedExtension *entry, size_t shard) {
+  size_t prev = atomic_fetch_sub_explicit(&entry->call_shards[shard].count, 1u, memory_order_seq_cst);
+  if (__builtin_expect(atomic_load_explicit(&entry->closing, memory_order_acquire) != 0, 0) && prev == 1u) {
     pthread_mutex_lock(&jyt_native_registry_mutex);
     pthread_cond_broadcast(&entry->idle_cond);
     pthread_mutex_unlock(&jyt_native_registry_mutex);
@@ -194,31 +285,50 @@ static void jyt_native_call_leave(JytNativeLoadedExtension *entry) {
 }
 
 /* A call enters the open entry for handle_id without a lock, or answers NULL when there is none. */
-static JytNativeLoadedExtension *jyt_native_call_enter(long handle_id) {
+static JytNativeLoadedExtension *jyt_native_call_enter(long handle_id, size_t *shard_out) {
   if (handle_id <= 0) return NULL;
+  size_t shard = jyt_native_thread_shard();
   for (JytNativeLoadedExtension *entry = atomic_load_explicit(&jyt_native_registry, memory_order_acquire); entry;
        entry = atomic_load_explicit(&entry->next, memory_order_acquire)) {
     if (atomic_load_explicit(&entry->handle_id, memory_order_acquire) != handle_id) continue;
-    atomic_fetch_add_explicit(&entry->active_calls, 1, memory_order_seq_cst);
-    if (atomic_load_explicit(&entry->closing, memory_order_seq_cst) ||
-        atomic_load_explicit(&entry->handle_id, memory_order_seq_cst) != handle_id) {
-      jyt_native_call_leave(entry);
+    atomic_fetch_add_explicit(&entry->call_shards[shard].count, 1u, memory_order_seq_cst);
+    if (__builtin_expect(atomic_load_explicit(&entry->closing, memory_order_acquire) ||
+                         atomic_load_explicit(&entry->handle_id, memory_order_relaxed) != handle_id, 0)) {
+      jyt_native_call_leave(entry, shard);
       return NULL;
     }
+    if (shard_out) *shard_out = shard;
     return entry;
   }
   return NULL;
 }
 
-static const JytNativeFunctionV1 *jyt_native_find_function(
+static const JytNativeFunctionV1 *jyt_native_find_function_fast(
+  const JytNativeLoadedExtension *entry,
   const JytNativeExtensionV1 *extension,
   const char *name,
+  size_t name_len,
   size_t *index_out
 ) {
   if (!extension || !name) return NULL;
+  if (__builtin_expect(entry && entry->fn_table != NULL, 1)) {
+    uint64_t h = jyt_native_fn_hash(name, name_len);
+    size_t mask = entry->fn_table_mask;
+    size_t slot = (size_t)h & mask;
+    for (;;) {
+      const JytNativeFnSlot *s = &entry->fn_table[slot];
+      if (!s->name) return NULL;
+      if (s->hash == h && s->name_len == name_len && (name_len == 0u || memcmp(s->name, name, name_len) == 0)) {
+        if (index_out) *index_out = s->index;
+        return &extension->functions[s->index];
+      }
+      slot = (slot + 1u) & mask;
+    }
+  }
   for (size_t i = 0; i < extension->function_count; i++) {
     const JytNativeFunctionV1 *function = &extension->functions[i];
-    if (function->name && strcmp(function->name, name) == 0) {
+    if (function->name && strlen(function->name) == name_len &&
+        (name_len == 0u || memcmp(function->name, name, name_len) == 0)) {
       if (index_out) *index_out = i;
       return function;
     }
@@ -240,7 +350,7 @@ static JytValue jyt_native_extension_status_value(const JytNativeLoadedExtension
   jyt_json_object_set_take(out, "manifest_sha256", jyt_string(extension && extension->manifest_sha256 ? extension->manifest_sha256 : ""));
   jyt_json_object_set_take(out, "function_count", jyt_int(extension ? (long)extension->function_count : 0));
   jyt_json_object_set_take(out, "open_refs", jyt_int(entry ? (long)entry->open_refs : 0));
-  jyt_json_object_set_take(out, "active_calls", jyt_int(entry ? (long)atomic_load(&entry->active_calls) : 0));
+  jyt_json_object_set_take(out, "active_calls", jyt_int(entry ? (long)jyt_native_active_calls_total(entry) : 0));
   jyt_json_object_set_take(out, "closing", jyt_bool(entry ? atomic_load(&entry->closing) : 0));
   jyt_json_object_set_take(out, "resident", jyt_bool(entry ? entry->resident : 0));
   return jyt_json_value_take(out);
@@ -409,7 +519,7 @@ static JytValue jyt_native_value_to_hey(const JytNativeValueV1 *value, char *err
 /* A Hey-ABI function is Hey code: a runtime failure inside it unwinds like any Hey call, to the caller's own
  * recovery (a Job attempt, an actor turn). It passes through here only to leave the entry and free the C argument
  * array this call made; the argument values are released by the caller's frame cleanup. */
-static int jyt_native_invoke_hey_abi(JytNativeLoadedExtension *entry, const JytNativeExtensionV1 *ext, size_t function_index,
+static int jyt_native_invoke_hey_abi(JytNativeLoadedExtension *entry, size_t shard, const JytNativeExtensionV1 *ext, size_t function_index,
                                      JytNativeValueV1 *arguments, size_t argument_count, int free_arguments,
                                      JytNativeValueV1 *result, JytNativeErrorV1 *error) {
   JytRuntimeRecovery recovery;
@@ -417,7 +527,7 @@ static int jyt_native_invoke_hey_abi(JytNativeLoadedExtension *entry, const JytN
   if (JYT_RUNTIME_RECOVERY_MARK(&recovery) != 0) {
     jyt_runtime_recovery_pop(&recovery, 1);
     if (free_arguments) free(arguments);
-    jyt_native_call_leave(entry);
+    jyt_native_call_leave(entry, shard);
     jyt_runtime_recovery_resume_outer();
     return 0;
   }
@@ -500,6 +610,8 @@ JytValue jyt_native_open_builtin(JytValue path_value, JytValue descriptor_value)
     memset(entry, 0, sizeof(*entry));
     pthread_mutex_init(&entry->invoke_mutex, NULL);
     pthread_cond_init(&entry->idle_cond, NULL);
+    entry->call_shards = jyt_native_alloc_call_shards();
+    jyt_native_build_fn_table(extension, &entry->fn_table, &entry->fn_table_mask);
     entry->module = NULL;
     entry->path = jyt_strdup("<jit>");
     entry->resolved_path = jyt_strdup("<jit>");
@@ -590,6 +702,8 @@ JytValue jyt_native_open_builtin(JytValue path_value, JytValue descriptor_value)
   if (entry) {
     atomic_store_explicit(&entry->closing, 1, memory_order_seq_cst);
     entry->module = module;
+    free(entry->fn_table);
+    jyt_native_build_fn_table(extension, &entry->fn_table, &entry->fn_table_mask);
     jyt_native_replace_cstr(&entry->path, path);
     jyt_native_replace_cstr(&entry->resolved_path, lookup_path);
     jyt_native_replace_cstr(&entry->descriptor_symbol, symbol);
@@ -603,6 +717,8 @@ JytValue jyt_native_open_builtin(JytValue path_value, JytValue descriptor_value)
     memset(entry, 0, sizeof(*entry));
     pthread_mutex_init(&entry->invoke_mutex, NULL);
     pthread_cond_init(&entry->idle_cond, NULL);
+    entry->call_shards = jyt_native_alloc_call_shards();
+    jyt_native_build_fn_table(extension, &entry->fn_table, &entry->fn_table_mask);
     entry->module = module;
     entry->path = jyt_strdup(path);
     entry->resolved_path = jyt_strdup(lookup_path);
@@ -639,54 +755,42 @@ JytValue jyt_native_status_builtin(JytValue handle_value) {
   return out;
 }
 
-static JytValue jyt_native_call_dispatch(JytValue handle_value, JytValue function_value, JytValue arguments_value, JytValue allow_blocking_value, int materialize_rows) {
-  JytFrameCleanup argument_frame; void *argument_slots[]={&handle_value,&function_value,&arguments_value,&allow_blocking_value};
-  jyt_frame_cleanup_push(&argument_frame, argument_slots, "VVVV", 4);
+static JytValue jyt_native_call_dispatch_borrowed(const JytValue *handle_value, const JytValue *function_value, const JytValue *arguments_value, int allow_blocking, int allow_blocking_valid, int materialize_rows) {
   jyt_browser_capability_require("native libraries");
-  if (handle_value.kind != JYT_INT || function_value.kind != JYT_STRING ||
-      arguments_value.kind != JYT_ARRAY || allow_blocking_value.kind != JYT_BOOL) {
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_call_invalid", "native call expects handle, function name, argument array, and blocking boolean");
+  if (!handle_value || handle_value->kind != JYT_INT ||
+      !function_value || function_value->kind != JYT_STRING ||
+      !arguments_value || arguments_value->kind != JYT_ARRAY ||
+      !allow_blocking_valid) {
+    return jyt_result_error_cstr("native_call_invalid", "native call expects handle, function name, argument array, and blocking boolean");
   }
-  long handle_id = handle_value.as.int_value;
-  size_t function_index = 0;
-  JytCstrLease function_lease;
-  const char *function_name = jyt_cstr_lease_take(&function_lease, &function_value, "native function name");
-  if (!function_name) {
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_call_invalid", "native function name cannot contain NUL");
+  long handle_id = handle_value->as.int_value;
+  const char *function_name = jyt_string_value_data(function_value);
+  size_t function_name_len = jyt_string_value_length(function_value);
+  if (!function_name) function_name = "";
+  if (__builtin_expect(function_name_len > 0u && memchr(function_name, '\0', function_name_len) != NULL, 0)) {
+    return jyt_result_error_cstr("native_call_invalid", "native function name cannot contain NUL");
   }
-  JytNativeLoadedExtension *entry = jyt_native_call_enter(handle_id);
+  size_t shard = 0u;
+  JytNativeLoadedExtension *entry = jyt_native_call_enter(handle_id, &shard);
   if (!entry) {
-    jyt_cstr_lease_close(&function_lease);
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_handle_closed", "native extension handle is not open");
+    return jyt_result_error_cstr("native_handle_closed", "native extension handle is not open");
   }
   const JytNativeExtensionV1 *ext = atomic_load_explicit(&entry->extension, memory_order_acquire);
-  const JytNativeFunctionV1 *function = jyt_native_find_function(ext, function_name, &function_index);
-  jyt_cstr_lease_close(&function_lease);
+  size_t function_index = 0;
+  const JytNativeFunctionV1 *function = jyt_native_find_function_fast(entry, ext, function_name, function_name_len, &function_index);
   if (!function) {
-    jyt_native_call_leave(entry);
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_function_missing", "native extension does not export the requested function");
+    jyt_native_call_leave(entry, shard);
+    return jyt_result_error_cstr("native_function_missing", "native extension does not export the requested function");
   }
-  if ((function->flags & JYT_NATIVE_FUNCTION_BLOCKING) && !allow_blocking_value.as.bool_value) {
-    jyt_native_call_leave(entry);
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_call_blocking", "blocking native function requires Native.call_blocking from a bounded worker or Job");
+  if ((function->flags & JYT_NATIVE_FUNCTION_BLOCKING) && !allow_blocking) {
+    jyt_native_call_leave(entry, shard);
+    return jyt_result_error_cstr("native_call_blocking", "blocking native function requires Native.call_blocking from a bounded worker or Job");
   }
 
-  size_t argument_count = arguments_value.as.array_value ? arguments_value.as.array_value->count : 0;
+  size_t argument_count = arguments_value->as.array_value ? arguments_value->as.array_value->count : 0;
   if (argument_count != function->argument_count) {
-    jyt_native_call_leave(entry);
-    jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-    jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-    jyt_frame_cleanup_pop(&argument_frame); return jyt_result_error_cstr("native_argument_count", "native argument count does not match the generated descriptor");
+    jyt_native_call_leave(entry, shard);
+    return jyt_result_error_cstr("native_argument_count", "native argument count does not match the generated descriptor");
   }
   JytNativeValueV1 stack_args[8];
   JytValue stack_elems[8];
@@ -704,7 +808,7 @@ static JytValue jyt_native_call_dispatch(JytValue handle_value, JytValue functio
   char error[1024] = {0};
   int converted = 1;
   for (size_t i = 0; i < argument_count; i++) {
-    arg_elems[i] = jyt_json_array_get_elem(arguments_value.as.array_value, i);
+    arg_elems[i] = jyt_json_array_get_elem(arguments_value->as.array_value, i);
     if (!jyt_native_value_from_hey(&arg_elems[i], function->argument_tags[i], &arguments[i], error, sizeof(error))) {
       converted = 0;
       break;
@@ -723,7 +827,7 @@ static JytValue jyt_native_call_dispatch(JytValue handle_value, JytValue functio
     int ok;
     if (function->flags & JYT_NATIVE_FUNCTION_JYT_ABI) {
       int heap_arguments = (arguments != NULL && arguments != stack_args);
-      ok = jyt_native_invoke_hey_abi(entry, ext, function_index, arguments, argument_count, heap_arguments, &result, &native_error);
+      ok = jyt_native_invoke_hey_abi(entry, shard, ext, function_index, arguments, argument_count, heap_arguments, &result, &native_error);
     } else {
       if (!thread_safe) pthread_mutex_lock(&entry->invoke_mutex);
       ok = ext->invoke(function_index, arguments, argument_count, &result, &native_error);
@@ -763,14 +867,23 @@ static JytValue jyt_native_call_dispatch(JytValue handle_value, JytValue functio
   }
   if (arguments && arguments != stack_args) free(arguments);
 
-  jyt_native_call_leave(entry);
-  jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
-  jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
-  jyt_frame_cleanup_pop(&argument_frame); return out;
+  jyt_native_call_leave(entry, shard);
+  return out;
 }
 
 JytValue jyt_native_call_builtin(JytValue handle_value, JytValue function_value, JytValue arguments_value, JytValue allow_blocking_value) {
-  return jyt_native_call_dispatch(handle_value, function_value, arguments_value, allow_blocking_value, 0);
+  JytFrameCleanup argument_frame; void *argument_slots[]={&handle_value,&function_value,&arguments_value,&allow_blocking_value};
+  jyt_frame_cleanup_push(&argument_frame, argument_slots, "VVVV", 4);
+  JytValue out = jyt_native_call_dispatch_borrowed(
+    &handle_value, &function_value, &arguments_value,
+    allow_blocking_value.kind == JYT_BOOL && allow_blocking_value.as.bool_value,
+    allow_blocking_value.kind == JYT_BOOL,
+    0
+  );
+  jyt_value_release(handle_value); handle_value=jyt_nil(); jyt_value_release(function_value); function_value=jyt_nil();
+  jyt_value_release(arguments_value); arguments_value=jyt_nil(); jyt_value_release(allow_blocking_value); allow_blocking_value=jyt_nil();
+  jyt_frame_cleanup_pop(&argument_frame);
+  return out;
 }
 
 static JytValue jyt_native_materialize_rows_builtin(JytValue bytes_value) {
@@ -795,7 +908,7 @@ static void jyt_native_unload_locked_and_park(JytNativeLoadedExtension *entry, i
   entry->open_refs = 0;
   atomic_store_explicit(&entry->closing, 1, memory_order_seq_cst);
   atomic_store_explicit(&entry->handle_id, 0, memory_order_seq_cst);
-  while (atomic_load_explicit(&entry->active_calls, memory_order_seq_cst)) {
+  while (jyt_native_active_calls_total(entry) != 0u) {
     pthread_cond_wait(&entry->idle_cond, &jyt_native_registry_mutex);
   }
   void *mod = entry->module;
@@ -808,12 +921,15 @@ static void jyt_native_unload_locked_and_park(JytNativeLoadedExtension *entry, i
   pthread_mutex_lock(&jyt_native_registry_mutex);
   entry->module = NULL;
   atomic_store_explicit(&entry->extension, NULL, memory_order_release);
+  free(entry->fn_table);
+  entry->fn_table = NULL;
+  entry->fn_table_mask = 0u;
   if (free_strings) {
     free(entry->path); entry->path = NULL;
     free(entry->resolved_path); entry->resolved_path = NULL;
     free(entry->descriptor_symbol); entry->descriptor_symbol = NULL;
   }
-  while (atomic_load_explicit(&entry->active_calls, memory_order_seq_cst)) {
+  while (jyt_native_active_calls_total(entry) != 0u) {
     pthread_cond_wait(&entry->idle_cond, &jyt_native_registry_mutex);
   }
   atomic_store_explicit(&entry->closing, 0, memory_order_seq_cst);
@@ -887,30 +1003,20 @@ JytValue *jyt_llvm_native_status_value(JytValue *handle) {
 }
 
 JytValue *jyt_llvm_native_call_value(JytValue *handle, JytValue *function, JytValue *arguments, JytValue *allow_blocking) {
-  return jyt_llvm_box_value(jyt_native_call_builtin(
-    handle ? jyt_value_clone(*handle) : jyt_nil(),
-    function ? jyt_value_clone(*function) : jyt_nil(),
-    arguments ? jyt_value_clone(*arguments) : jyt_nil(),
-    allow_blocking ? jyt_value_clone(*allow_blocking) : jyt_nil()
+  return jyt_llvm_box_value(jyt_native_call_dispatch_borrowed(
+    handle, function, arguments,
+    allow_blocking && allow_blocking->kind == JYT_BOOL && allow_blocking->as.bool_value,
+    allow_blocking && allow_blocking->kind == JYT_BOOL,
+    0
   ));
 }
 
 JytValue *jyt_llvm_native_call_nonblocking_value(JytValue *handle, JytValue *function, JytValue *arguments) {
-  return jyt_llvm_box_value(jyt_native_call_builtin(
-    handle ? jyt_value_clone(*handle) : jyt_nil(),
-    function ? jyt_value_clone(*function) : jyt_nil(),
-    arguments ? jyt_value_clone(*arguments) : jyt_nil(),
-    jyt_bool(0)
-  ));
+  return jyt_llvm_box_value(jyt_native_call_dispatch_borrowed(handle, function, arguments, 0, 1, 0));
 }
 
 JytValue *jyt_llvm_native_call_blocking_value(JytValue *handle, JytValue *function, JytValue *arguments) {
-  return jyt_llvm_box_value(jyt_native_call_builtin(
-    handle ? jyt_value_clone(*handle) : jyt_nil(),
-    function ? jyt_value_clone(*function) : jyt_nil(),
-    arguments ? jyt_value_clone(*arguments) : jyt_nil(),
-    jyt_bool(1)
-  ));
+  return jyt_llvm_box_value(jyt_native_call_dispatch_borrowed(handle, function, arguments, 1, 1, 0));
 }
 
 JytValue *jyt_llvm_native_materialize_rows_value(JytValue *bytes) {
@@ -918,23 +1024,11 @@ JytValue *jyt_llvm_native_materialize_rows_value(JytValue *bytes) {
 }
 
 JytValue *jyt_llvm_native_call_rows_nonblocking_value(JytValue *handle, JytValue *function, JytValue *arguments) {
-  return jyt_llvm_box_value(jyt_native_call_dispatch(
-    handle ? jyt_value_clone(*handle) : jyt_nil(),
-    function ? jyt_value_clone(*function) : jyt_nil(),
-    arguments ? jyt_value_clone(*arguments) : jyt_nil(),
-    jyt_bool(0),
-    1
-  ));
+  return jyt_llvm_box_value(jyt_native_call_dispatch_borrowed(handle, function, arguments, 0, 1, 1));
 }
 
 JytValue *jyt_llvm_native_call_rows_blocking_value(JytValue *handle, JytValue *function, JytValue *arguments) {
-  return jyt_llvm_box_value(jyt_native_call_dispatch(
-    handle ? jyt_value_clone(*handle) : jyt_nil(),
-    function ? jyt_value_clone(*function) : jyt_nil(),
-    arguments ? jyt_value_clone(*arguments) : jyt_nil(),
-    jyt_bool(1),
-    1
-  ));
+  return jyt_llvm_box_value(jyt_native_call_dispatch_borrowed(handle, function, arguments, 1, 1, 1));
 }
 
 JytValue *jyt_llvm_native_close_value(JytValue *handle) {
