@@ -65,6 +65,7 @@ struct JytTensor {
 
 static _Thread_local const char *jyt_tensor_last_backend = "none";
 static _Thread_local const char *jyt_tensor_last_fallback_reason = "";
+static _Thread_local const char *jyt_tensor_last_policy_reason = "";
 static _Thread_local const char *jyt_tensor_last_dtype = "none";
 static _Thread_local const char *jyt_tensor_last_device_req = "none";
 static _Thread_local double jyt_tensor_last_setup_us = 0.0;
@@ -275,6 +276,9 @@ typedef struct JytTensorBackends {
   void *mtl_finite_flags_ptr;
   atomic_uint mtl_finite_slots_busy[64];
   int metal_finite_available;
+  atomic_int metal_mps_warm;
+  atomic_int metal_graph_warm;
+  atomic_size_t metal_auto_heavy_calls;
 #endif
 
 #if defined(__linux__)
@@ -288,6 +292,7 @@ typedef struct JytTensorBackends {
   JytCublasDgemmFn cublas_dgemm;
   void *cublas_handle;
   pthread_mutex_t cublas_mutex;
+  atomic_int cuda_warm;
 #endif
 } JytTensorBackends;
 
@@ -697,6 +702,43 @@ static int jyt_tensor_parse_device(const JytValue *v, uint8_t *out) {
   return 0;
 }
 
+static int jyt_tensor_apply_env_device_override(uint8_t *dev_io, int *env_forced_out) {
+  *env_forced_out = 0;
+  if (*dev_io != JYT_TENSOR_DEV_AUTO) return 1;
+  const char *env = getenv("JYT_TENSOR_DEVICE");
+  if (!env || !env[0] || strcmp(env, "auto") == 0) return 1;
+  if (strcmp(env, "cpu") == 0) {
+    *dev_io = JYT_TENSOR_DEV_CPU;
+    *env_forced_out = 1;
+    return 1;
+  }
+  if (strcmp(env, "scalar") == 0) {
+    *dev_io = JYT_TENSOR_DEV_SCALAR;
+    *env_forced_out = 1;
+    return 1;
+  }
+  if (strcmp(env, "gpu") == 0 || strcmp(env, "metal") == 0 || strcmp(env, "cuda") == 0) {
+    jyt_tensor_backends_ensure();
+    if (strcmp(env, "metal") == 0 && !jyt_tb.metal_available) {
+      jyt_runtime_error("tensor: JYT_TENSOR_DEVICE=metal requested but Metal GPU backend is unavailable on this host");
+      return 0;
+    }
+    if (strcmp(env, "cuda") == 0 && !jyt_tb.cuda_available) {
+      jyt_runtime_error("tensor: JYT_TENSOR_DEVICE=cuda requested but CUDA GPU backend is unavailable on this host");
+      return 0;
+    }
+    if (!jyt_tensor_gpu_available()) {
+      jyt_runtime_error("tensor: JYT_TENSOR_DEVICE=gpu requested but no GPU backend (Metal/CUDA) is available on this host");
+      return 0;
+    }
+    *dev_io = JYT_TENSOR_DEV_GPU;
+    *env_forced_out = 1;
+    return 1;
+  }
+  jyt_runtime_error("tensor: invalid JYT_TENSOR_DEVICE (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')");
+  return 0;
+}
+
 static JytTensorStorage *jyt_tensor_storage_alloc(size_t count, uint8_t dtype, uint8_t device_pref, int zero_init) {
   jyt_tensor_backends_ensure();
   size_t byte_len = 0u;
@@ -728,7 +770,7 @@ static JytTensorStorage *jyt_tensor_storage_alloc(size_t count, uint8_t dtype, u
                       dtype == JYT_TENSOR_QINT4);
   if (jyt_tb.metal_available && mtl_dtype_ok &&
       (device_pref == JYT_TENSOR_DEV_GPU ||
-       (device_pref == JYT_TENSOR_DEV_AUTO && alloc_len >= 16384u))) {
+       (device_pref == JYT_TENSOR_DEV_AUTO && alloc_len >= 65536u))) {
     typedef void *(*ContentsFn)(void *, void *);
     void *buf = jyt_metal_new_shared_buffer(alloc_len);
     if (buf) {
@@ -920,7 +962,8 @@ static int jyt_tensor_compute_row_major_strides(uint8_t ndim, const int64_t *sha
   return 1;
 }
 
-static JytTensor *jyt_tensor_alloc_new(uint8_t ndim, const int64_t *shape, uint8_t dtype, uint8_t device_pref, int zero_init) {
+static JytTensor *jyt_tensor_alloc_new_with_storage(uint8_t ndim, const int64_t *shape, uint8_t dtype,
+                                                    uint8_t logical_dev, uint8_t storage_dev, int zero_init) {
   if (ndim > JYT_TENSOR_MAX_DIMS) {
     jyt_runtime_error("tensor: shape rank exceeds maximum (32)");
     return NULL;
@@ -937,13 +980,13 @@ static JytTensor *jyt_tensor_alloc_new(uint8_t ndim, const int64_t *shape, uint8
     jyt_runtime_error("tensor: shape element count overflows size_t");
     return NULL;
   }
-  JytTensorStorage *st = jyt_tensor_storage_alloc(numel, dtype, device_pref, zero_init);
+  JytTensorStorage *st = jyt_tensor_storage_alloc(numel, dtype, storage_dev, zero_init);
   if (!st) return NULL;
   JytTensor *t = (JytTensor *)jyt_xmalloc(sizeof(JytTensor));
   atomic_init(&t->refs, 1u);
   t->storage = st;
   t->dtype = dtype;
-  t->device_pref = device_pref;
+  t->device_pref = logical_dev;
   t->ndim = ndim;
   t->is_contiguous = 1;
   t->offset = 0;
@@ -957,6 +1000,10 @@ static JytTensor *jyt_tensor_alloc_new(uint8_t ndim, const int64_t *shape, uint8
     t->strides[i] = 0;
   }
   return t;
+}
+
+static JytTensor *jyt_tensor_alloc_new(uint8_t ndim, const int64_t *shape, uint8_t dtype, uint8_t device_pref, int zero_init) {
+  return jyt_tensor_alloc_new_with_storage(ndim, shape, dtype, device_pref, device_pref, zero_init);
 }
 
 static JytTensor *jyt_tensor_make_contiguous_copy(const JytTensor *src, uint8_t target_dtype, uint8_t target_dev) {
@@ -2685,6 +2732,7 @@ static int jyt_metal_mps_gemm_ex(uint8_t dtype, size_t batch, size_t M, size_t N
       const volatile uint32_t *slot_ptr = (const volatile uint32_t *)((const char *)jyt_tb.mtl_finite_flags_ptr + (size_t)finite_slot * 64u);
       *gpu_finite_status_out = (*slot_ptr == 0u) ? 1 : -1;
     }
+    atomic_store_explicit(&jyt_tb.metal_mps_warm, 1, memory_order_release);
     ok = 1;
   }
   jyt_metal_finite_release_slot(finite_slot);
@@ -2884,6 +2932,7 @@ static int jyt_cuda_cublas_gemm_f32(size_t M, size_t N, size_t K, float alpha,
     jyt_tensor_last_sync_us += (t3 - t2);
     if (st == 0 && jyt_tb.cuda_memcpy(C, dC, sC, 2) == 0) {
       jyt_tensor_last_convert_us += (jyt_tensor_now_us() - t3);
+      atomic_store_explicit(&jyt_tb.cuda_warm, 1, memory_order_release);
       ok = 1;
     }
   }
@@ -2920,6 +2969,7 @@ static int jyt_cuda_cublas_gemm_f64(size_t M, size_t N, size_t K, double alpha,
     jyt_tensor_last_sync_us += (t3 - t2);
     if (st == 0 && jyt_tb.cuda_memcpy(C, dC, sC, 2) == 0) {
       jyt_tensor_last_convert_us += (jyt_tensor_now_us() - t3);
+      atomic_store_explicit(&jyt_tb.cuda_warm, 1, memory_order_release);
       ok = 1;
     }
   }
@@ -2958,7 +3008,154 @@ static void jyt_gemm_f16_bf16_scalar(const uint16_t *A, int transA, int lda,
   }
 }
 
-static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor *b, double alpha, size_t repeats) {
+/* Backend-aware, dtype-aware, shape-aware, residency-aware, warmth-aware auto policy for matmul.
+ * Returns 1 to run on GPU, 0 to run on CPU, and populates *reason_out with an inspectable policy reason. */
+static int jyt_tensor_matmul_decide_auto(uint8_t dtype, size_t batch, size_t M, size_t N, size_t K,
+                                         size_t repeats, int a_resident_gpu, int b_resident_gpu,
+                                         const char **reason_out) {
+  if (!jyt_tensor_gpu_available()) {
+    *reason_out = "no_gpu_available";
+    return 0;
+  }
+  int gpu_dtype = (dtype == JYT_TENSOR_F32 || dtype == JYT_TENSOR_F16 || dtype == JYT_TENSOR_BF16 ||
+                   (jyt_tb.cuda_available && dtype == JYT_TENSOR_F64));
+  if (!gpu_dtype) {
+    if (dtype == JYT_TENSOR_F64 && jyt_tb.metal_available) {
+      *reason_out = "unsupported_dtype_f64_on_metal";
+    } else {
+      *reason_out = "unsupported_dtype_on_gpu";
+    }
+    return 0;
+  }
+
+  size_t es = jyt_tensor_dtype_size(dtype);
+  double dm = (double)M, dn = (double)N, dk = (double)K, db = (double)batch, dr = (double)repeats;
+  double flops = 2.0 * db * dm * dn * dk * dr;
+  double a_bytes = db * dm * dk * (double)es;
+  double b_bytes = db * dk * dn * (double)es;
+  double c_bytes = db * dm * dn * (double)es;
+  double io_bytes = a_bytes + b_bytes + c_bytes;
+  double intensity = (io_bytes > 0.0) ? (flops / io_bytes) : 0.0;
+
+  /* Estimate CPU cost (us) using available BLAS/AMX backend and dtype conversion work. */
+  double cpu_us = 0.0;
+  if (jyt_tb.accelerate_available) {
+    if (dtype == JYT_TENSOR_F16 || dtype == JYT_TENSOR_BF16) {
+      cpu_us = 15.0 + (io_bytes / 1.5e3) + (flops / 3.8e6);
+    } else if (dtype == JYT_TENSOR_F64) {
+      cpu_us = 15.0 + (flops / 1.9e6) + (io_bytes / 1.5e5);
+    } else {
+      cpu_us = 15.0 + (flops / 3.8e6) + (io_bytes / 1.5e5);
+    }
+  } else if (jyt_tb.openblas_available) {
+    if (dtype == JYT_TENSOR_F16 || dtype == JYT_TENSOR_BF16) {
+      cpu_us = 25.0 + (io_bytes / 1.5e3) + (flops / 3.5e5);
+    } else if (dtype == JYT_TENSOR_F64) {
+      cpu_us = 25.0 + (flops / 1.8e5) + (io_bytes / 4.0e4);
+    } else {
+      cpu_us = 25.0 + (flops / 3.5e5) + (io_bytes / 4.0e4);
+    }
+  } else {
+    cpu_us = 25.0 + (flops / 3.0e4) + (io_bytes / 2.0e4);
+  }
+
+#if defined(__APPLE__)
+  if (jyt_tb.metal_available) {
+    double max_buf = a_bytes > b_bytes ? a_bytes : b_bytes;
+    if (c_bytes > max_buf) max_buf = c_bytes;
+    if (jyt_tb.mtl_max_buffer_length > 0u && max_buf > (double)jyt_tb.mtl_max_buffer_length) {
+      *reason_out = "exceeds_gpu_buffer_limit";
+      return 0;
+    }
+    if (jyt_tb.gpu_memory_bytes > 0u && io_bytes > (double)jyt_tb.gpu_memory_bytes * 0.75) {
+      *reason_out = "exceeds_gpu_buffer_limit";
+      return 0;
+    }
+
+    if (dtype == JYT_TENSOR_F32 && (M == 1u || N == 1u || K == 1u || intensity < 16.0)) {
+      *reason_out = "auto_cpu_low_intensity";
+      return 0;
+    }
+
+    double stage_bytes = (a_resident_gpu ? 0.0 : a_bytes) + (b_resident_gpu ? 0.0 : b_bytes);
+    double stage_us = stage_bytes / 3.0e4;
+    double dispatch_us = 380.0;
+    double gpu_compute_us = 0.0;
+    if (dtype == JYT_TENSOR_F16) {
+      gpu_compute_us = (flops / 2.8e7) + (io_bytes / 2.5e5);
+    } else if (dtype == JYT_TENSOR_BF16) {
+      gpu_compute_us = 150.0 + (flops / 1.2e7) + (io_bytes / 1.0e5);
+    } else {
+      gpu_compute_us = (flops / 1.4e7) + (io_bytes / 2.5e5);
+    }
+    double warm_gpu_us = dispatch_us + stage_us + gpu_compute_us;
+    double resident_gpu_us = dispatch_us + gpu_compute_us;
+    int both_resident = (a_resident_gpu && b_resident_gpu);
+    double margin = both_resident ? 1.25 : 1.50;
+
+    if (cpu_us <= warm_gpu_us * margin) {
+      if (!both_resident && cpu_us > resident_gpu_us * 1.25) {
+        *reason_out = "auto_cpu_host_transfer";
+      } else {
+        *reason_out = "auto_cpu_small_work";
+      }
+      return 0;
+    }
+
+    int is_warm = atomic_load_explicit(&jyt_tb.metal_mps_warm, memory_order_acquire);
+    if (!is_warm && repeats == 1u) {
+      double cold_penalty_us = 10000.0;
+      if (cpu_us <= (warm_gpu_us + cold_penalty_us) * 1.10) {
+        size_t prev_heavy = atomic_fetch_add_explicit(&jyt_tb.metal_auto_heavy_calls, 1u, memory_order_acq_rel);
+        if (prev_heavy == 0u) {
+          *reason_out = "auto_cpu_cold_gpu";
+          return 0;
+        }
+      }
+    }
+
+    if (dtype == JYT_TENSOR_F16 || dtype == JYT_TENSOR_BF16) {
+      *reason_out = "auto_metal_f16_threshold";
+    } else if (both_resident) {
+      *reason_out = "auto_metal_device_resident";
+    } else {
+      *reason_out = "auto_metal_dense_threshold";
+    }
+    return 1;
+  }
+#endif
+
+#if defined(__linux__)
+  if (jyt_tb.cuda_available) {
+    if (dtype == JYT_TENSOR_F32 && (M == 1u || N == 1u || K == 1u || intensity < 16.0)) {
+      *reason_out = "auto_cpu_low_intensity";
+      return 0;
+    }
+    double pcie_us = io_bytes / 1.2e4;
+    double dispatch_us = 350.0;
+    double gpu_compute_us = (dtype == JYT_TENSOR_F64)
+      ? (flops / 1.5e6)
+      : (flops / 1.0e7);
+    double gpu_us = dispatch_us + pcie_us + gpu_compute_us;
+    if (cpu_us <= gpu_us * 1.40) {
+      *reason_out = (pcie_us > gpu_compute_us) ? "auto_cpu_host_transfer" : "auto_cpu_small_work";
+      return 0;
+    }
+    *reason_out = "auto_cuda_dense_threshold";
+    return 1;
+  }
+#endif
+
+  (void)a_resident_gpu;
+  (void)b_resident_gpu;
+  (void)intensity;
+  (void)cpu_us;
+  *reason_out = "no_gpu_available";
+  return 0;
+}
+
+static JytTensor *jyt_tensor_matmul_core_ex_dev(const JytTensor *a, const JytTensor *b, double alpha,
+                                                size_t repeats, uint8_t force_dev_override) {
   jyt_tensor_backends_ensure();
   if (repeats == 0) repeats = 1;
   if ((a->ndim != 2 && a->ndim != 3) || a->ndim != b->ndim) {
@@ -2987,10 +3184,15 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
   uint8_t dev = a->device_pref;
   if (b->device_pref == JYT_TENSOR_DEV_GPU) dev = JYT_TENSOR_DEV_GPU;
   else if (dev == JYT_TENSOR_DEV_AUTO && b->device_pref != JYT_TENSOR_DEV_AUTO) dev = b->device_pref;
+  if (force_dev_override != JYT_TENSOR_DEV_AUTO) dev = force_dev_override;
+
+  int env_forced = 0;
+  if (!jyt_tensor_apply_env_device_override(&dev, &env_forced)) return NULL;
 
   jyt_tensor_last_dtype = jyt_tensor_dtype_name(a->dtype);
   jyt_tensor_last_device_req = jyt_tensor_device_name(dev);
   jyt_tensor_last_fallback_reason = "";
+  jyt_tensor_last_policy_reason = "";
   jyt_tensor_last_setup_us = 0.0;
   jyt_tensor_last_convert_us = 0.0;
   jyt_tensor_last_sync_us = 0.0;
@@ -3005,22 +3207,52 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
     out_shape[1] = (int64_t)N;
   }
 
-  double t_alloc0 = jyt_tensor_now_us();
-  JytTensor *out = jyt_tensor_alloc_new(a->ndim, out_shape, a->dtype, dev, (M == 0 || N == 0 || K == 0));
-  if (!out) return NULL;
-  jyt_tensor_last_setup_us += (jyt_tensor_now_us() - t_alloc0);
   if (batch == 0 || M == 0 || N == 0 || K == 0) {
+    JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, out_shape, a->dtype, dev, JYT_TENSOR_DEV_CPU, 1);
+    if (!out) return NULL;
     jyt_tensor_last_backend = "empty";
     jyt_tensor_last_fallback_reason = "empty_input";
+    jyt_tensor_last_policy_reason = "empty_input";
     return out;
   }
 
   /* Detect zero-copy transposed 2D views so BLAS/MPS consume them without copying! */
   int transA = (a->ndim == 2 && !a->is_contiguous && jyt_tensor_is_2d_transposed_contiguous(a));
   int transB = (b->ndim == 2 && !b->is_contiguous && jyt_tensor_is_2d_transposed_contiguous(b));
+  int a_resident_gpu = ((a->is_contiguous || transA) && a->offset == 0 && a->storage->is_metal_shared);
+  int b_resident_gpu = ((b->is_contiguous || transB) && b->offset == 0 && b->storage->is_metal_shared);
+
+  /* Decide CPU vs GPU BEFORE allocating output buffer so CPU-routed auto ops avoid MTLBuffer overhead. */
+  const char *policy_reason = "";
+  int want_gpu = 0;
+  if (a->dtype == JYT_TENSOR_I64) {
+    if (dev == JYT_TENSOR_DEV_CPU) policy_reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+    else if (dev == JYT_TENSOR_DEV_SCALAR) policy_reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+    else if (jyt_tb.metal_available) policy_reason = "unsupported_dtype_i64_on_metal";
+    else if (jyt_tb.cuda_available) policy_reason = "unsupported_dtype_i64_on_cuda";
+    else policy_reason = "unsupported_dtype_i64";
+  } else if (dev == JYT_TENSOR_DEV_SCALAR) {
+    policy_reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  } else if (dev == JYT_TENSOR_DEV_CPU) {
+    policy_reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  } else if (dev == JYT_TENSOR_DEV_GPU) {
+    want_gpu = 1;
+    policy_reason = env_forced ? "env_forced_gpu" : "forced_gpu";
+  } else {
+    want_gpu = jyt_tensor_matmul_decide_auto(a->dtype, batch, M, N, K, repeats,
+                                             a_resident_gpu, b_resident_gpu, &policy_reason);
+  }
+
+  uint8_t storage_dev = want_gpu ? JYT_TENSOR_DEV_GPU : JYT_TENSOR_DEV_CPU;
+  uint8_t logical_out_dev = env_forced ? JYT_TENSOR_DEV_AUTO : dev;
+  double t_alloc0 = jyt_tensor_now_us();
+  JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, out_shape, a->dtype, logical_out_dev, storage_dev, 0);
+  if (!out) return NULL;
+  jyt_tensor_last_setup_us += (jyt_tensor_now_us() - t_alloc0);
+
   double t_contig0 = jyt_tensor_now_us();
-  JytTensor *ac = (a->is_contiguous || transA) ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, dev);
-  JytTensor *bc = (b->is_contiguous || transB) ? NULL : jyt_tensor_make_contiguous_copy(b, b->dtype, dev);
+  JytTensor *ac = (a->is_contiguous || transA) ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, storage_dev);
+  JytTensor *bc = (b->is_contiguous || transB) ? NULL : jyt_tensor_make_contiguous_copy(b, b->dtype, storage_dev);
   if (ac || bc) jyt_tensor_last_convert_us += (jyt_tensor_now_us() - t_contig0);
   const JytTensor *ua = ac ? ac : a;
   const JytTensor *ub = bc ? bc : b;
@@ -3041,11 +3273,8 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
       }
     }
     jyt_tensor_last_backend = "cpu_i64";
-    if (dev == JYT_TENSOR_DEV_CPU) jyt_tensor_last_fallback_reason = "forced_cpu";
-    else if (dev == JYT_TENSOR_DEV_SCALAR) jyt_tensor_last_fallback_reason = "forced_scalar";
-    else if (jyt_tb.metal_available) jyt_tensor_last_fallback_reason = "unsupported_dtype_i64_on_metal";
-    else if (jyt_tb.cuda_available) jyt_tensor_last_fallback_reason = "unsupported_dtype_i64_on_cuda";
-    else jyt_tensor_last_fallback_reason = "unsupported_dtype_i64";
+    jyt_tensor_last_fallback_reason = policy_reason;
+    jyt_tensor_last_policy_reason = policy_reason;
     goto done;
   }
 
@@ -3076,17 +3305,10 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
       }
     }
     jyt_tensor_last_backend = "cpu_scalar";
-    jyt_tensor_last_fallback_reason = "forced_scalar";
+    jyt_tensor_last_fallback_reason = policy_reason;
+    jyt_tensor_last_policy_reason = policy_reason;
     goto done;
   }
-
-  /* Empirical M5 Ultra crossover law: single-op Metal commit+wait ~260us; GPU beats AMX at >= 5e8 FLOPs (or >= 2.5e8 for f16 / pipelined) or explicit GPU. */
-  int gpu_dtype = (a->dtype == JYT_TENSOR_F32 || a->dtype == JYT_TENSOR_F16 || a->dtype == JYT_TENSOR_BF16 ||
-                   (jyt_tb.cuda_available && a->dtype == JYT_TENSOR_F64));
-  size_t gpu_thresh = (a->dtype == JYT_TENSOR_F16 || repeats > 1) ? 250000000u : 500000000u;
-  int want_gpu = (dev == JYT_TENSOR_DEV_GPU) ||
-                 (dev == JYT_TENSOR_DEV_AUTO && gpu_dtype &&
-                  jyt_tensor_gpu_available() && (flops * repeats) >= gpu_thresh);
 
   if (want_gpu) {
     int ran_gpu = 0;
@@ -3107,12 +3329,15 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
             ? (repeats > 1 ? "metal_mps_f16_pipelined" : "metal_mps_f16")
             : (repeats > 1 ? "metal_mps_pipelined" : "metal_mps");
           jyt_tensor_last_fallback_reason = "";
+          jyt_tensor_last_policy_reason = policy_reason;
         }
       } else if (a->dtype == JYT_TENSOR_BF16) {
         ran_gpu = jyt_metal_bf16_gemm(batch, M, N, K, transA, transB, alpha, ua, ub, out, repeats);
         if (ran_gpu) {
+          atomic_store_explicit(&jyt_tb.metal_mps_warm, 1, memory_order_release);
           jyt_tensor_last_backend = repeats > 1 ? "metal_mps_bf16_pipelined" : "metal_mps_bf16";
           jyt_tensor_last_fallback_reason = "";
+          jyt_tensor_last_policy_reason = policy_reason;
         }
       } else if (dev == JYT_TENSOR_DEV_GPU) {
         /* Explicit Device.gpu() on f64: stage to Metal MPS f32 so GPU never silently runs on CPU. */
@@ -3134,6 +3359,7 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
             jyt_tensor_last_convert_us += (jyt_tensor_now_us() - t_up0);
             jyt_tensor_last_backend = "metal_mps";
             jyt_tensor_last_fallback_reason = "staged_f64_to_f32_on_metal";
+            jyt_tensor_last_policy_reason = "staged_f64_to_f32_on_metal";
           }
         }
         jyt_tensor_release(cf);
@@ -3164,6 +3390,7 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
         if (ran_gpu) {
           jyt_tensor_last_backend = "cuda_cublas";
           jyt_tensor_last_fallback_reason = "";
+          jyt_tensor_last_policy_reason = policy_reason;
         }
       } else {
         JytTensor *cf = (a->dtype == JYT_TENSOR_F32) ? NULL : jyt_tensor_alloc_new(a->ndim, out_shape, JYT_TENSOR_F32, dev, 0);
@@ -3188,6 +3415,7 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
         if (ran_gpu) {
           jyt_tensor_last_backend = "cuda_cublas";
           jyt_tensor_last_fallback_reason = "";
+          jyt_tensor_last_policy_reason = policy_reason;
         }
       }
       jyt_tensor_release(ca);
@@ -3203,24 +3431,12 @@ static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor 
       jyt_runtime_error("tensor.matmul: GPU kernel execution failed on explicit Device.gpu()");
       return NULL;
     }
+    policy_reason = "gpu_kernel_failed";
   }
 
-  /* Record exact fallback reason when executing on CPU / AMX / OpenBLAS. */
-  if (dev == JYT_TENSOR_DEV_CPU) {
-    jyt_tensor_last_fallback_reason = "forced_cpu";
-  } else if (want_gpu) {
-    jyt_tensor_last_fallback_reason = "gpu_kernel_failed";
-  } else if (!jyt_tensor_gpu_available()) {
-    jyt_tensor_last_fallback_reason = "no_gpu_available";
-  } else if (!gpu_dtype) {
-    if (a->dtype == JYT_TENSOR_F64 && jyt_tb.metal_available) {
-      jyt_tensor_last_fallback_reason = "unsupported_dtype_f64_on_metal";
-    } else {
-      jyt_tensor_last_fallback_reason = "unsupported_dtype_on_gpu";
-    }
-  } else {
-    jyt_tensor_last_fallback_reason = "below_gpu_flop_threshold";
-  }
+  /* Record exact fallback & policy reason when executing on CPU / AMX / OpenBLAS. */
+  jyt_tensor_last_fallback_reason = policy_reason;
+  jyt_tensor_last_policy_reason = policy_reason;
 
   /* CPU / AMX / OpenBLAS fast path (f16/bf16 convert through f32 AMX sgemm). */
   if (a->dtype == JYT_TENSOR_F16 || a->dtype == JYT_TENSOR_BF16) {
@@ -3323,8 +3539,12 @@ done:
   return out;
 }
 
+static JytTensor *jyt_tensor_matmul_core_ex(const JytTensor *a, const JytTensor *b, double alpha, size_t repeats) {
+  return jyt_tensor_matmul_core_ex_dev(a, b, alpha, repeats, JYT_TENSOR_DEV_AUTO);
+}
+
 static JytTensor *jyt_tensor_matmul_core(const JytTensor *a, const JytTensor *b, double alpha) {
-  return jyt_tensor_matmul_core_ex(a, b, alpha, 1u);
+  return jyt_tensor_matmul_core_ex_dev(a, b, alpha, 1u, JYT_TENSOR_DEV_AUTO);
 }
 
 /* ----------------------------------------------------------------------------
@@ -3338,7 +3558,7 @@ static int jyt_tensor_same_shape(const JytTensor *a, const JytTensor *b) {
 }
 
 /* op: 0=add, 1=sub, 2=mul */
-static JytTensor *jyt_tensor_binop_core(const JytTensor *a, const JytTensor *b, int op) {
+static JytTensor *jyt_tensor_binop_core_dev(const JytTensor *a, const JytTensor *b, int op, uint8_t storage_dev_override) {
   jyt_tensor_backends_ensure();
   if (a->dtype != b->dtype) {
     jyt_runtime_error("tensor elementwise op expects matching dtypes");
@@ -3350,12 +3570,14 @@ static JytTensor *jyt_tensor_binop_core(const JytTensor *a, const JytTensor *b, 
     return NULL;
   }
   uint8_t dev = (b->device_pref == JYT_TENSOR_DEV_GPU) ? JYT_TENSOR_DEV_GPU : a->device_pref;
-  JytTensor *out = jyt_tensor_alloc_new(a->ndim, a->shape, a->dtype, dev, 0);
+  uint8_t st_dev = (storage_dev_override != JYT_TENSOR_DEV_AUTO) ? storage_dev_override : JYT_TENSOR_DEV_CPU;
+  if (storage_dev_override == JYT_TENSOR_DEV_AUTO && dev == JYT_TENSOR_DEV_GPU) st_dev = JYT_TENSOR_DEV_GPU;
+  JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, a->shape, a->dtype, dev, st_dev, 0);
   if (!out) return NULL;
   if (a->numel == 0) return out;
 
-  JytTensor *ac = a->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, dev);
-  JytTensor *bc = b->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(b, b->dtype, dev);
+  JytTensor *ac = a->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, st_dev);
+  JytTensor *bc = b->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(b, b->dtype, st_dev);
   const JytTensor *ua = ac ? ac : a;
   const JytTensor *ub = bc ? bc : b;
   size_t n = a->numel;
@@ -3445,6 +3667,92 @@ static JytTensor *jyt_tensor_binop_core(const JytTensor *a, const JytTensor *b, 
 
   jyt_tensor_release(ac);
   jyt_tensor_release(bc);
+  if (!jyt_tensor_check_finite_buffer(out)) { jyt_tensor_release(out); return NULL; }
+  return out;
+}
+
+static JytTensor *jyt_tensor_binop_core(const JytTensor *a, const JytTensor *b, int op) {
+  return jyt_tensor_binop_core_dev(a, b, op, JYT_TENSOR_DEV_AUTO);
+}
+
+static JytTensor *jyt_tensor_relu_core_dev(const JytTensor *a, uint8_t storage_dev_override) {
+  uint8_t st_dev = (storage_dev_override != JYT_TENSOR_DEV_AUTO) ? storage_dev_override : JYT_TENSOR_DEV_CPU;
+  if (storage_dev_override == JYT_TENSOR_DEV_AUTO && a->device_pref == JYT_TENSOR_DEV_GPU) st_dev = JYT_TENSOR_DEV_GPU;
+  JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, a->shape, a->dtype, a->device_pref, st_dev, 0);
+  if (!out) return NULL;
+  if (a->numel == 0) return out;
+  JytTensor *ac = a->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, st_dev);
+  const JytTensor *ua = ac ? ac : a;
+  size_t n = a->numel;
+  if (a->dtype == JYT_TENSOR_F32) {
+    const float *pa = (const float *)ua->storage->data + ua->offset;
+    float *pc = (float *)out->storage->data;
+    for (size_t i = 0; i < n; i++) pc[i] = pa[i] > 0.0f ? pa[i] : 0.0f;
+  } else if (a->dtype == JYT_TENSOR_F64) {
+    const double *pa = (const double *)ua->storage->data + ua->offset;
+    double *pc = (double *)out->storage->data;
+    for (size_t i = 0; i < n; i++) pc[i] = pa[i] > 0.0 ? pa[i] : 0.0;
+  } else if (a->dtype == JYT_TENSOR_F16 || a->dtype == JYT_TENSOR_BF16) {
+    const uint16_t *pa = (const uint16_t *)ua->storage->data + ua->offset;
+    uint16_t *pc = (uint16_t *)out->storage->data;
+    int is_bf16 = (a->dtype == JYT_TENSOR_BF16);
+    for (size_t i = 0; i < n; i++) {
+      float v = is_bf16 ? jyt_bf16_to_f32(pa[i]) : jyt_f16_to_f32(pa[i]);
+      float r = v > 0.0f ? v : 0.0f;
+      pc[i] = is_bf16 ? jyt_f32_to_bf16(r) : jyt_f32_to_f16(r);
+    }
+  } else {
+    const int64_t *pa = (const int64_t *)ua->storage->data + ua->offset;
+    int64_t *pc = (int64_t *)out->storage->data;
+    for (size_t i = 0; i < n; i++) pc[i] = pa[i] > 0 ? pa[i] : 0;
+  }
+  jyt_tensor_release(ac);
+  return out;
+}
+
+static JytTensor *jyt_tensor_gelu_core_dev(const JytTensor *a, uint8_t storage_dev_override) {
+  if (a->dtype == JYT_TENSOR_I64) {
+    jyt_runtime_error("tensor.gelu expects a floating-point tensor");
+    return NULL;
+  }
+  uint8_t st_dev = (storage_dev_override != JYT_TENSOR_DEV_AUTO) ? storage_dev_override : JYT_TENSOR_DEV_CPU;
+  if (storage_dev_override == JYT_TENSOR_DEV_AUTO && a->device_pref == JYT_TENSOR_DEV_GPU) st_dev = JYT_TENSOR_DEV_GPU;
+  JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, a->shape, a->dtype, a->device_pref, st_dev, 0);
+  if (!out) return NULL;
+  if (a->numel == 0) return out;
+  JytTensor *ac = a->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, st_dev);
+  const JytTensor *ua = ac ? ac : a;
+  size_t n = a->numel;
+  const double c0 = 0.7978845608028654;
+  const double c1 = 0.044715;
+  if (a->dtype == JYT_TENSOR_F32) {
+    const float *pa = (const float *)ua->storage->data + ua->offset;
+    float *pc = (float *)out->storage->data;
+    for (size_t i = 0; i < n; i++) {
+      double x = (double)pa[i];
+      double u = c0 * (x + c1 * x * x * x);
+      pc[i] = (float)(0.5 * x * (1.0 + tanh(u)));
+    }
+  } else if (a->dtype == JYT_TENSOR_F64) {
+    const double *pa = (const double *)ua->storage->data + ua->offset;
+    double *pc = (double *)out->storage->data;
+    for (size_t i = 0; i < n; i++) {
+      double x = pa[i];
+      double u = c0 * (x + c1 * x * x * x);
+      pc[i] = 0.5 * x * (1.0 + tanh(u));
+    }
+  } else {
+    const uint16_t *pa = (const uint16_t *)ua->storage->data + ua->offset;
+    uint16_t *pc = (uint16_t *)out->storage->data;
+    int is_bf16 = (a->dtype == JYT_TENSOR_BF16);
+    for (size_t i = 0; i < n; i++) {
+      double x = (double)(is_bf16 ? jyt_bf16_to_f32(pa[i]) : jyt_f16_to_f32(pa[i]));
+      double u = c0 * (x + c1 * x * x * x);
+      float y = (float)(0.5 * x * (1.0 + tanh(u)));
+      pc[i] = is_bf16 ? jyt_f32_to_bf16(y) : jyt_f32_to_f16(y);
+    }
+  }
+  jyt_tensor_release(ac);
   if (!jyt_tensor_check_finite_buffer(out)) { jyt_tensor_release(out); return NULL; }
   return out;
 }
@@ -3899,6 +4207,7 @@ JytValue *jyt_llvm_tensor_device_info_value(void) {
   jyt_json_object_set_take(obj, "gpu_memory_bytes", jyt_int((long)jyt_tb.gpu_memory_bytes));
   jyt_json_object_set_take(obj, "last_backend", jyt_string(jyt_tensor_last_backend ? jyt_tensor_last_backend : "none"));
   jyt_json_object_set_take(obj, "last_fallback_reason", jyt_string(jyt_tensor_last_fallback_reason ? jyt_tensor_last_fallback_reason : ""));
+  jyt_json_object_set_take(obj, "last_policy_reason", jyt_string(jyt_tensor_last_policy_reason ? jyt_tensor_last_policy_reason : ""));
   jyt_json_object_set_take(obj, "last_dtype", jyt_string(jyt_tensor_last_dtype ? jyt_tensor_last_dtype : "none"));
   jyt_json_object_set_take(obj, "last_device_requested", jyt_string(jyt_tensor_last_device_req ? jyt_tensor_last_device_req : "none"));
   jyt_json_object_set_take(obj, "last_setup_us", jyt_float(jyt_tensor_last_setup_us));
@@ -4321,34 +4630,7 @@ double jyt_llvm_tensor_max_abs_diff_f64(JytValue *a_v, JytValue *b_v) {
 JytValue *jyt_llvm_tensor_relu_value(JytValue *a_v) {
   JytTensor *a = jyt_tensor_require(a_v, "relu");
   if (!a) return jyt_llvm_box_value(jyt_nil());
-  JytTensor *out = jyt_tensor_alloc_new(a->ndim, a->shape, a->dtype, a->device_pref, 0);
-  if (!out) return jyt_llvm_box_value(jyt_nil());
-  JytTensor *ac = a->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(a, a->dtype, a->device_pref);
-  const JytTensor *ua = ac ? ac : a;
-  if (a->dtype == JYT_TENSOR_F32) {
-    const float *pa = (const float *)ua->storage->data + ua->offset;
-    float *pc = (float *)out->storage->data;
-    for (size_t i = 0; i < a->numel; i++) pc[i] = pa[i] > 0.0f ? pa[i] : 0.0f;
-  } else if (a->dtype == JYT_TENSOR_F64) {
-    const double *pa = (const double *)ua->storage->data + ua->offset;
-    double *pc = (double *)out->storage->data;
-    for (size_t i = 0; i < a->numel; i++) pc[i] = pa[i] > 0.0 ? pa[i] : 0.0;
-  } else if (a->dtype == JYT_TENSOR_F16 || a->dtype == JYT_TENSOR_BF16) {
-    const uint16_t *pa = (const uint16_t *)ua->storage->data + ua->offset;
-    uint16_t *pc = (uint16_t *)out->storage->data;
-    int is_bf16 = (a->dtype == JYT_TENSOR_BF16);
-    for (size_t i = 0; i < a->numel; i++) {
-      float v = is_bf16 ? jyt_bf16_to_f32(pa[i]) : jyt_f16_to_f32(pa[i]);
-      float r = v > 0.0f ? v : 0.0f;
-      pc[i] = is_bf16 ? jyt_f32_to_bf16(r) : jyt_f32_to_f16(r);
-    }
-  } else {
-    const int64_t *pa = (const int64_t *)ua->storage->data + ua->offset;
-    int64_t *pc = (int64_t *)out->storage->data;
-    for (size_t i = 0; i < a->numel; i++) pc[i] = pa[i] > 0 ? pa[i] : 0;
-  }
-  jyt_tensor_release(ac);
-  return jyt_llvm_box_value(jyt_tensor_value_take(out));
+  return jyt_llvm_box_value(jyt_tensor_value_take(jyt_tensor_relu_core_dev(a, JYT_TENSOR_DEV_AUTO)));
 }
 
 JytValue *jyt_llvm_tensor_relu_backward_value(JytValue *grad_v, JytValue *x_v) {
@@ -6212,6 +6494,9 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
   memset(vals, 0, N * sizeof(JytTensor *));
 
   int all_gpu_dtype = 1;
+  int has_f16 = 0;
+  uint8_t first_dtype = JYT_TENSOR_F32;
+  int seen_input = 0;
   size_t compute_ops = 0;
   uint8_t inferred_dev = dev;
 
@@ -6236,6 +6521,8 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
       JytTensor *t = iv.as.tensor_value;
       jyt_tensor_retain(t);
       vals[i] = t;
+      if (!seen_input) { first_dtype = t->dtype; seen_input = 1; }
+      if (t->dtype == JYT_TENSOR_F16) has_f16 = 1;
       if (t->dtype != JYT_TENSOR_F32 && t->dtype != JYT_TENSOR_F16) all_gpu_dtype = 0;
       if (inferred_dev == JYT_TENSOR_DEV_AUTO && t->device_pref != JYT_TENSOR_DEV_AUTO) inferred_dev = t->device_pref;
     } else {
@@ -6243,12 +6530,133 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
     }
   }
 
+  int env_forced = 0;
+  if (!jyt_tensor_apply_env_device_override(&inferred_dev, &env_forced)) goto fail_cleanup;
+
+  /* Concrete O(N) shape & roofline work estimation for auto graph placement. */
+  typedef struct { uint8_t ndim; uint8_t dtype; int64_t s[4]; size_t numel; } JytGraphShape;
+  JytGraphShape *gshapes = (JytGraphShape *)jyt_xmalloc(N * sizeof(JytGraphShape));
+  memset(gshapes, 0, N * sizeof(JytGraphShape));
+  double graph_matmul_flops = 0.0;
+  double graph_matmul_io_bytes = 0.0;
+  double graph_elem_ops = 0.0;
+  double graph_elem_bytes = 0.0;
+  double graph_non_resident_bytes = 0.0;
+  double graph_peak_buf_bytes = 0.0;
+
+  for (size_t i = 0; i < N; i++) {
+    if (ops[i] == JYT_GOP_INPUT) {
+      const JytTensor *t = vals[i];
+      gshapes[i].ndim = t->ndim;
+      gshapes[i].dtype = t->dtype;
+      gshapes[i].numel = t->numel;
+      for (uint8_t d = 0; d < t->ndim && d < 4u; d++) gshapes[i].s[d] = t->shape[d];
+      double bsz = (double)t->numel * (double)jyt_tensor_dtype_size(t->dtype);
+      if (bsz > graph_peak_buf_bytes) graph_peak_buf_bytes = bsz;
+      if (!t->is_contiguous || !t->storage->is_metal_shared) graph_non_resident_bytes += bsz;
+      continue;
+    }
+    int64_t ia = aid[i], ib = bid[i];
+    if (ia < 0 || (size_t)ia >= i) continue;
+    const JytGraphShape *sa = &gshapes[ia];
+    const JytGraphShape *sb = (ib >= 0 && (size_t)ib < i) ? &gshapes[ib] : NULL;
+    size_t es = jyt_tensor_dtype_size(sa->dtype);
+    if (ops[i] == JYT_GOP_MATMUL && sb && sa->ndim == sb->ndim && (sa->ndim == 2 || sa->ndim == 3)) {
+      size_t batch = (sa->ndim == 3) ? (size_t)sa->s[0] : 1u;
+      size_t M = (size_t)sa->s[sa->ndim - 2];
+      size_t K = (size_t)sa->s[sa->ndim - 1];
+      size_t Ndim = (size_t)sb->s[sb->ndim - 1];
+      gshapes[i].ndim = sa->ndim;
+      gshapes[i].dtype = sa->dtype;
+      if (sa->ndim == 2) { gshapes[i].s[0] = (int64_t)M; gshapes[i].s[1] = (int64_t)Ndim; }
+      else { gshapes[i].s[0] = (int64_t)batch; gshapes[i].s[1] = (int64_t)M; gshapes[i].s[2] = (int64_t)Ndim; }
+      gshapes[i].numel = batch * M * Ndim;
+      graph_matmul_flops += 2.0 * (double)batch * (double)M * (double)Ndim * (double)K;
+      double io = (double)batch * ((double)M * (double)K + (double)K * (double)Ndim + (double)M * (double)Ndim) * (double)es;
+      graph_matmul_io_bytes += io;
+      double out_b = (double)gshapes[i].numel * (double)es;
+      if (out_b > graph_peak_buf_bytes) graph_peak_buf_bytes = out_b;
+    } else {
+      gshapes[i] = *sa;
+      graph_elem_ops += (double)sa->numel;
+      graph_elem_bytes += (double)sa->numel * (double)es;
+      double out_b = (double)sa->numel * (double)es;
+      if (out_b > graph_peak_buf_bytes) graph_peak_buf_bytes = out_b;
+    }
+  }
+  free(gshapes);
+
+  const char *graph_policy_reason = "";
+  int want_gpu = 0;
+  if (inferred_dev == JYT_TENSOR_DEV_CPU) {
+    graph_policy_reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  } else if (inferred_dev == JYT_TENSOR_DEV_SCALAR) {
+    graph_policy_reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  } else if (inferred_dev == JYT_TENSOR_DEV_GPU) {
+    want_gpu = 1;
+    graph_policy_reason = env_forced ? "env_forced_gpu" : "forced_gpu";
+  } else {
+#if defined(__APPLE__)
+    if (!jyt_tb.metal_available) {
+      graph_policy_reason = "no_gpu_available";
+    } else if (!all_gpu_dtype) {
+      graph_policy_reason = (first_dtype == JYT_TENSOR_F64) ? "unsupported_dtype_f64_on_metal" : "unsupported_dtype_on_gpu";
+    } else if (jyt_tb.mtl_max_buffer_length > 0u && graph_peak_buf_bytes > (double)jyt_tb.mtl_max_buffer_length) {
+      graph_policy_reason = "exceeds_gpu_buffer_limit";
+    } else if (compute_ops == 0u) {
+      graph_policy_reason = "auto_cpu_graph_small_work";
+    } else {
+      /* Roofline cost model for fused Metal DAG vs sequential CPU graph. */
+      double cpu_graph_us = 15.0;
+      if (jyt_tb.accelerate_available) {
+        if (has_f16) {
+          cpu_graph_us += ((graph_matmul_io_bytes + graph_elem_bytes) / 1.5e3) + (graph_matmul_flops / 3.8e6);
+        } else {
+          cpu_graph_us += (graph_matmul_flops / 3.8e6) + (graph_matmul_io_bytes / 1.5e5) + (graph_elem_bytes / 3.0e4);
+        }
+      } else {
+        cpu_graph_us += (graph_matmul_flops / 3.0e5) + ((graph_matmul_io_bytes + graph_elem_bytes) / 2.5e4);
+      }
+      double metal_graph_us = 450.0 + ((double)compute_ops * 25.0)
+                            + (graph_matmul_flops / (has_f16 ? 2.8e7 : 1.4e7))
+                            + (graph_elem_bytes / 2.5e5)
+                            + (graph_non_resident_bytes / 3.0e4);
+      double margin = (graph_non_resident_bytes > 262144.0) ? 1.30 : 1.15;
+      if (cpu_graph_us > metal_graph_us * margin) {
+        want_gpu = 1;
+        graph_policy_reason = (graph_non_resident_bytes <= 262144.0) ? "auto_metal_graph_fused" : "auto_metal_graph_dense";
+      } else {
+        want_gpu = 0;
+        graph_policy_reason = (graph_elem_ops < 65536.0 && graph_matmul_flops < 5.0e7)
+          ? "auto_cpu_graph_small_work"
+          : "auto_cpu_small_work";
+      }
+    }
+#else
+    (void)has_f16;
+    (void)first_dtype;
+    (void)graph_matmul_flops;
+    (void)graph_matmul_io_bytes;
+    (void)graph_elem_ops;
+    (void)graph_elem_bytes;
+    (void)graph_non_resident_bytes;
+    (void)graph_peak_buf_bytes;
+    graph_policy_reason = "no_gpu_available";
+#endif
+  }
+
+  jyt_tensor_last_dtype = jyt_tensor_dtype_name(first_dtype);
+  jyt_tensor_last_device_req = jyt_tensor_device_name(inferred_dev);
+  jyt_tensor_last_fallback_reason = "";
+  jyt_tensor_last_policy_reason = graph_policy_reason;
+  jyt_tensor_last_setup_us = 0.0;
+  jyt_tensor_last_convert_us = 0.0;
+  jyt_tensor_last_sync_us = 0.0;
+
   int ran_gpu_graph = 0;
 #if defined(__APPLE__)
-  int want_gpu = (inferred_dev == JYT_TENSOR_DEV_GPU) ||
-                 (inferred_dev == JYT_TENSOR_DEV_AUTO && all_gpu_dtype &&
-                  jyt_tb.metal_available && compute_ops >= 2u);
   if (want_gpu && all_gpu_dtype && jyt_metal_shaders_ensure()) {
+    double t_gsetup0 = jyt_tensor_now_us();
     void *pool = jyt_tb.pool_push ? jyt_tb.pool_push() : NULL;
     JytMtlReleaseList rlist = {NULL, 0, 0};
     typedef void *(*ObjNoArgFn)(void *, void *);
@@ -6368,9 +6776,15 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
 
     if (gpu_ok) {
       /* ONE commit + ONE waitUntilCompleted for the ENTIRE DAG (Guardrail #2)! */
+      double t_gsync0 = jyt_tensor_now_us();
+      jyt_tensor_last_setup_us = t_gsync0 - t_gsetup0;
       if (jyt_metal_commit_and_wait(cb)) {
+        jyt_tensor_last_sync_us = jyt_tensor_now_us() - t_gsync0;
+        atomic_store_explicit(&jyt_tb.metal_graph_warm, 1, memory_order_release);
         ran_gpu_graph = 1;
         jyt_tensor_last_backend = "metal_graph_fused";
+        jyt_tensor_last_fallback_reason = "";
+        jyt_tensor_last_policy_reason = graph_policy_reason;
       }
     }
     jyt_mtl_release_list_drain(&rlist);
@@ -6403,6 +6817,7 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
 #endif
 
   if (!ran_gpu_graph) {
+    uint8_t cpu_op_dev = (inferred_dev == JYT_TENSOR_DEV_SCALAR) ? JYT_TENSOR_DEV_SCALAR : JYT_TENSOR_DEV_CPU;
     for (size_t i = 0; i < N; i++) {
       if (ops[i] == JYT_GOP_INPUT) continue;
       int64_t ia = aid[i], ib = bid[i];
@@ -6414,32 +6829,13 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
       const JytTensor *tb = (ib >= 0 && (size_t)ib < i) ? vals[ib] : NULL;
       JytTensor *res = NULL;
       switch (ops[i]) {
-        case JYT_GOP_MATMUL:     res = tb ? jyt_tensor_matmul_core(ta, tb, 1.0) : NULL; break;
-        case JYT_GOP_ADD:        res = tb ? jyt_tensor_binop_core(ta, tb, 0) : NULL; break;
-        case JYT_GOP_SUB:        res = tb ? jyt_tensor_binop_core(ta, tb, 1) : NULL; break;
-        case JYT_GOP_MUL:        res = tb ? jyt_tensor_binop_core(ta, tb, 2) : NULL; break;
+        case JYT_GOP_MATMUL:     res = tb ? jyt_tensor_matmul_core_ex_dev(ta, tb, 1.0, 1u, cpu_op_dev) : NULL; break;
+        case JYT_GOP_ADD:        res = tb ? jyt_tensor_binop_core_dev(ta, tb, 0, JYT_TENSOR_DEV_CPU) : NULL; break;
+        case JYT_GOP_SUB:        res = tb ? jyt_tensor_binop_core_dev(ta, tb, 1, JYT_TENSOR_DEV_CPU) : NULL; break;
+        case JYT_GOP_MUL:        res = tb ? jyt_tensor_binop_core_dev(ta, tb, 2, JYT_TENSOR_DEV_CPU) : NULL; break;
         case JYT_GOP_SCALE:      res = jyt_tensor_scale_core(ta, sc[i]); break;
-        case JYT_GOP_RELU: {
-          res = jyt_tensor_alloc_new(ta->ndim, ta->shape, ta->dtype, ta->device_pref, 0);
-          if (res) {
-            for (size_t k = 0; k < ta->numel; k++) {
-              double v = jyt_tensor_read_elem_f64(ta, jyt_tensor_logical_to_storage_index(ta, k));
-              jyt_tensor_write_elem_f64(res, k, v > 0.0 ? v : 0.0);
-            }
-          }
-          break;
-        }
-        case JYT_GOP_GELU: {
-          res = jyt_tensor_alloc_new(ta->ndim, ta->shape, ta->dtype, ta->device_pref, 0);
-          if (res) {
-            for (size_t k = 0; k < ta->numel; k++) {
-              double x = jyt_tensor_read_elem_f64(ta, jyt_tensor_logical_to_storage_index(ta, k));
-              double u = 0.7978845608028654 * (x + 0.044715 * x * x * x);
-              jyt_tensor_write_elem_f64(res, k, 0.5 * x * (1.0 + tanh(u)));
-            }
-          }
-          break;
-        }
+        case JYT_GOP_RELU:       res = jyt_tensor_relu_core_dev(ta, JYT_TENSOR_DEV_CPU); break;
+        case JYT_GOP_GELU:       res = jyt_tensor_gelu_core_dev(ta, JYT_TENSOR_DEV_CPU); break;
         case JYT_GOP_SILU:       res = jyt_tensor_silu_core(ta); break;
         case JYT_GOP_SWIGLU:     res = tb ? jyt_tensor_swiglu_core(ta, tb) : NULL; break;
         case JYT_GOP_RMS_NORM:   res = jyt_tensor_rms_norm_core(ta, tb, sc[i]); break;
@@ -6450,7 +6846,12 @@ JytValue *jyt_llvm_tensor_graph_eval_value(JytValue *ops_v, JytValue *a_ids_v, J
       if (!res) goto fail_cleanup;
       vals[i] = res;
     }
+    if (want_gpu) graph_policy_reason = "gpu_kernel_failed";
     jyt_tensor_last_backend = (inferred_dev == JYT_TENSOR_DEV_SCALAR) ? "cpu_scalar_graph" : "cpu_graph_fused";
+    jyt_tensor_last_dtype = jyt_tensor_dtype_name(first_dtype);
+    jyt_tensor_last_device_req = jyt_tensor_device_name(inferred_dev);
+    jyt_tensor_last_fallback_reason = graph_policy_reason;
+    jyt_tensor_last_policy_reason = graph_policy_reason;
   }
 
   JytJsonArray *out_arr = jyt_json_array_new();
