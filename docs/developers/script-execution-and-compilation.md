@@ -1,6 +1,6 @@
 # Running cached scripts and precompiled applications
 
-Jayotee provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + cached ThinLTO OS PAL (pal.bc)` pipeline. Choose the path according to who owns compilation and deployment.
+JAyoTee provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + cached ThinLTO OS PAL (pal.bc)` pipeline. Choose the path according to who owns compilation and deployment.
 
 ## Run source and reuse the native cache
 
@@ -41,7 +41,7 @@ native executable:
 ./build/app
 ```
 
-The output is a standalone native executable that needs no source dispatcher or Jayotee installation on startup. Package the executable with any native extension libraries your project links (`hey_native_abi.h`).
+The output is a standalone native executable that needs no source dispatcher or JAyoTee installation on startup. Package the executable with any native extension libraries your project links (`hey_native_abi.h`).
 
 Use explicit precompilation when:
 
@@ -92,6 +92,6 @@ cached program. It does not start `hey-full` or a compiler.
 ./libexec/perf script-startup --iterations 25
 ```
 
-This benchmark uses Jayotee's monotonic `Time.now_ns` clock. It deliberately points
+This benchmark uses JAyoTee's monotonic `Time.now_ns` clock. It deliberately points
 `HEY_RUN_FULL` at a forbidden path during warm iterations; any fallback therefore
 fails the benchmark rather than being misreported as a cache hit.

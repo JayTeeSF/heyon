@@ -77,7 +77,7 @@ oversize bodies, redirect limits) are `Result.error`.
 
 There is one request function, `Http.request(method, url, options)`, and one
 verb helper per method: `Http.get`, `post`, `put`, `patch`, `delete`, `head`.
-Jayotee has no anonymous closures (it has `bind`) and no mutable request objects, so what Ruby spells as
+JAyoTee has no anonymous closures (it has `bind`) and no mutable request objects, so what Ruby spells as
 `Net::HTTP.start { |http| ... }`, `req.basic_auth`, `req.set_form_data` and
 `req.body = JSON.generate(...)` is one options record:
 
@@ -102,7 +102,7 @@ let probe = Http.head('http://127.0.0.1:3072/v1/health', {})
 says Result.value(probe).headers['content-length']
 ```
 
-| Ruby Net::HTTP | Jayotee |
+| Ruby Net::HTTP | JAyoTee |
 |---|---|
 | `Net::HTTP.get_response(uri)` | `Http.get(url, {})` |
 | `Net::HTTP.post(uri, body, headers)` | `Http.post(url, {body: body, headers: headers})` |
@@ -120,9 +120,9 @@ says Result.value(probe).headers['content-length']
 A redirected `POST` follows `301`/`302`/`303` as a `GET` without its body, as
 Ruby, curl and browsers do; `307`/`308` keep the method and body.
 
-## Where Ruby reaches for a block, Jayotee passes a value
+## Where Ruby reaches for a block, JAyoTee passes a value
 
-Jayotee has no anonymous closures. It has first-class named functions, `bind` for
+JAyoTee has no anonymous closures. It has first-class named functions, `bind` for
 partial application, actors for identity with serialized state, workers for
 stateless replicated work, and Jobs for receipts, retries and cancellation.
 Every place Net::HTTP takes a block maps to one of those, with the state made
@@ -218,7 +218,7 @@ loop: the runtime owns the pool, and a slow endpoint cannot exhaust the process.
 ### A session with identity: an actor that owns the socket
 
 Net::HTTP's `start(host, port) { |http| ... }` keeps one connection for several
-requests. In Jayotee that is an actor, because a socket is process state and an actor
+requests. In JAyoTee that is an actor, because a socket is process state and an actor
 serializes access to it:
 
 ```jayotee
@@ -266,7 +266,7 @@ let response = Http.get(url, apply_all({}, stages))
 
 ### Native compilation and RFC 9112 parsing
 
-`stdlib:Http` is written in pure Jayotee — including its RFC 9112 HTTP/1.1 parser helpers — and compiles directly through `MIR-SSA -> LLVM SSA` alongside your program over the cached ThinLTO OS `PAL` (`stdlib:Net` sockets and native OS `stdlib:Tls`: Apple `Network.framework` on macOS, runtime `dlopen` OpenSSL 3 on Linux, and native Schannel on Windows). Stand-alone binaries built with `jayotee build` carry only the reachable HTTP client code and need no Jayotee toolchain or OpenSSL `-dev` headers installed on the target host.
+`stdlib:Http` is written in pure JAyoTee — including its RFC 9112 HTTP/1.1 parser helpers — and compiles directly through `MIR-SSA -> LLVM SSA` alongside your program over the cached ThinLTO OS `PAL` (`stdlib:Net` sockets and native OS `stdlib:Tls`: Apple `Network.framework` on macOS, runtime `dlopen` OpenSSL 3 on Linux, and native Schannel on Windows). Stand-alone binaries built with `jayotee build` carry only the reachable HTTP client code and need no JAyoTee toolchain or OpenSSL `-dev` headers installed on the target host.
 
 ## HTTPS and binary downloads
 

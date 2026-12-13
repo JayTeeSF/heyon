@@ -1,4 +1,4 @@
-# Tour of Jayotee
+# Tour of JAyoTee
 
 The Tour is a guided introduction backed by eight maintained programs. Every chapter has a self-testing source file under `examples/tour`, and the repository exposes one command surface for listing, running, and verifying them.
 

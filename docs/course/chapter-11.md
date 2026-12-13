@@ -1,7 +1,7 @@
 # Chapter 11 — Tooling: REPL, Specs, and Verification
 
 A language is more than a compiler. This chapter covers the three
-tools that make Jayotee usable and — more importantly for this course —
+tools that make JAyoTee usable and — more importantly for this course —
 *trustworthy*: the interactive prompt, the executable test format, and
 the verification gates the project runs before any change lands.
 
@@ -11,7 +11,7 @@ A **REPL** ("read–evaluate–print loop") is an interactive prompt: you
 type an expression, it prints the result, and definitions accumulate
 so you can build up a session incrementally.
 
-Jayotee's REPL honors the one-pipeline rule from Chapter 1: there is no
+JAyoTee's REPL honors the one-pipeline rule from Chapter 1: there is no
 separate interpreter hiding behind the prompt. Each input becomes a
 **fragment** — a small, complete program assembled from your
 accumulated session (bindings, imports, function definitions) plus the
@@ -29,15 +29,15 @@ The visible payoff: anything the compiler accepts, the REPL accepts,
 with identical meaning — because it *is* the compiler.
 
 A related, deliberately fenced capability is `Eval` — a standard-library
-module that lets a program compile and run Jayotee source *at runtime*.
+module that lets a program compile and run JAyoTee source *at runtime*.
 Eval is a **restricted capability**: tooling (like the REPL) uses it,
 but ordinary programs must opt in explicitly. A language that can
-compile itself must decide who else gets that power; Jayotee's answer is
+compile itself must decide who else gets that power; JAyoTee's answer is
 "only those who ask out loud."
 
 ## Specs: executable expectations
 
-Jayotee's test format is the **spec** — a file that states an expectation
+JAyoTee's test format is the **spec** — a file that states an expectation
 and contains the program that must meet it:
 
 ```jayotee
@@ -105,7 +105,7 @@ work proceed fearlessly later.
 
 1. Exact-output tests are brittle on purpose. When is byte-exactness
    the right bar, and when would a fuzzier assertion serve better?
-2. Jayotee's REPL compiles every input. Name a convenience a
+2. JAyoTee's REPL compiles every input. Name a convenience a
    separate-interpreter REPL could offer more easily, and how you
    might recover it within the one-pipeline rule.
 3. Why should `Eval` be opt-in for ordinary programs? Sketch an

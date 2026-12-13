@@ -1,18 +1,18 @@
 # Mobile and television target roadmap
 
-Jayotee's target north star is one ordinary language and compiler pipeline across
+JAyoTee's target north star is one ordinary language and compiler pipeline across
 servers, desktops, phones, tablets, and television devices:
 
 ```text
-Jayotee source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
+JAyoTee source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
 ```
 
 The compiler, value semantics, actors, workers, Jobs, packages, and capability
 rules remain shared. Platform UI and operating-system services are narrow native
-hosts around code generated from ordinary Jayotee. The ownership decision is defined
+hosts around code generated from ordinary JAyoTee. The ownership decision is defined
 in [`native-mobile-plumbing-porcelain.md`](native-mobile-plumbing-porcelain.md):
 core syntax stays scarce, target/ABI machinery is plumbing, build/install flows
-are Jayotee CLI porcelain, and reusable UI/platform behavior begins in packages.
+are JAyoTee CLI porcelain, and reusable UI/platform behavior begins in packages.
 
 ## Target order
 
@@ -40,8 +40,8 @@ The maintained iOS path is executable:
   --launch
 ```
 
-Ordinary Jayotee is lowered through semantic HIR, ABI MIR, and direct LLVM into an
-iOS Mach-O object. UIKit calls the exported Jayotee manifest and action functions
+Ordinary JAyoTee is lowered through semantic HIR, ABI MIR, and direct LLVM into an
+iOS Mach-O object. UIKit calls the exported JAyoTee manifest and action functions
 directly. The generated host includes native navigation/list/form/secure-field
 views, device-only Keychain, complete-protection storage, HTTPS health checking,
 and a privacy manifest. These host facilities are evidence for future
@@ -69,7 +69,7 @@ native iOS, Android, tvOS, or Google TV promotion.
 Native mobile work proceeds in parallel with desktop publication because VSS
 exposes concrete compiler and capability requirements. Store publication still
 depends on reusable signing, provenance, and release-index contracts. Android
-now links ordinary-Jayotee direct-LLVM ELF objects through JNI; do
+now links ordinary-JAyoTee direct-LLVM ELF objects through JNI; do
 not describe the current structural project as parity with native iOS. After
 iOS and Android prove common lifecycle and view contracts, extract package
 candidates before considering any standard-library promotion.

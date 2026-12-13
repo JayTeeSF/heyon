@@ -1,6 +1,6 @@
-# Jayotee reserved words and target-safe names
+# JAyoTee reserved words and target-safe names
 
-Jayotee reserves words that own source structure or expression meaning. Names used only by LLVM, C, a linker, or one operating system are not automatically reserved; generated symbols are private compiler details.
+JAyoTee reserves words that own source structure or expression meaning. Names used only by LLVM, C, a linker, or one operating system are not automatically reserved; generated symbols are private compiler details.
 
 ## Structural words
 
@@ -25,9 +25,9 @@ true  false  nil  and  or  not
 
 These have fixed expression meanings. `and` and `or` are the loosest boolean operators; `not` is the loose prefix negation. The symbolic forms `&&`, `||`, and `!` are separate operators with tighter precedence.
 
-## Target/toolchain words remain legal Jayotee names
+## Target/toolchain words remain legal JAyoTee names
 
-A target implementation may reserve words such as `double`, `switch`, or `static`. They remain legal Jayotee names:
+A target implementation may reserve words such as `double`, `switch`, or `static`. They remain legal JAyoTee names:
 
 ```jayotee
 fn combine(double, switch)
@@ -40,7 +40,7 @@ program
 end
 ```
 
-The compiler preserves the Jayotee-level names and privately canonicalizes generated symbols. Application code never refers to the generated spelling.
+The compiler preserves the JAyoTee-level names and privately canonicalizes generated symbols. Application code never refers to the generated spelling.
 
 ## Built-ins and imported names
 

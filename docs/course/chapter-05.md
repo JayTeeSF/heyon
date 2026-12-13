@@ -7,7 +7,7 @@ languages hide their sharpest knives: two activities touching the same
 memory at the same time (a **data race**) produce bugs that appear and
 vanish with timing.
 
-Jayotee's answer is architectural, not advisory: *make data races
+JAyoTee's answer is architectural, not advisory: *make data races
 inexpressible.* The model rests on the immutability you met in
 Chapter 1 plus four building blocks.
 
@@ -69,7 +69,7 @@ Richer actors take parameters and carry private state bindings that
 their receive body may `set` — the counter pattern (accumulate on each
 message, report on request) is a stateful actor whose messages are
 objects like `{kind: 'add', amount: 2}`, inspected as `msg.kind`.
-Because messages are ordinary Jayotee values — and all values are
+Because messages are ordinary JAyoTee values — and all values are
 immutable — sending can never create a shared mutable path between
 sender and receiver, whatever the actor's internal state does.
 
@@ -79,12 +79,12 @@ An **actor** is for *state*; a **worker** is for *work*. Workers are
 stateless functions the runtime may run in parallel on many processor
 cores. Because they hold no state between invocations and receive only
 immutable inputs, any number can run simultaneously with no
-coordination at all. Workers are how a Jayotee program saturates a
+coordination at all. Workers are how a JAyoTee program saturates a
 multi-core machine on data-parallel jobs.
 
 ## Jobs and the scheduler
 
-You do not create operating-system threads in Jayotee. The runtime
+You do not create operating-system threads in JAyoTee. The runtime
 (Chapter 10) maintains a **worker pool** — a set of OS threads, sized
 to the machine — and schedules **jobs** (runnable pieces: an actor
 with a non-empty mailbox, a worker invocation) onto that pool. Idle
@@ -116,7 +116,7 @@ syntax these are ordinary worker pools fed in sequence.
 
 ## What is deliberately missing
 
-Jayotee has **no shared mutable memory** and **no general-purpose
+JAyoTee has **no shared mutable memory** and **no general-purpose
 channels** (the free-floating pipes some languages provide, which
 reintroduce shared-state reasoning through the back door: who reads?
 who closes it? in what order?). Every concurrency need routes through

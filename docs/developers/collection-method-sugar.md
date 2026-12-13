@@ -64,4 +64,4 @@ let transformed = values
   .collect()
 ```
 
-Imports control the receiver vocabulary in each file. Jayotee does not patch a global method table.
+Imports control the receiver vocabulary in each file. JAyoTee does not patch a global method table.

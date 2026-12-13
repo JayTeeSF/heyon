@@ -1,6 +1,6 @@
 # Workers and Jobs, step by step
 
-Jayotee separates **parallel execution** from **stateful identity**:
+JAyoTee separates **parallel execution** from **stateful identity**:
 
 - a `worker` handles one immutable message and retains no state;
 - `workers(...)` creates a low-level bounded pool;

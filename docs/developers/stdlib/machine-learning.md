@@ -1,7 +1,7 @@
 # Neural networks and Transformer reference implementations
 
-Jayotee's initial machine-learning modules are executable, immutable reference
-implementations. They prove that ordinary Jayotee can express forward passes,
+JAyoTee's initial machine-learning modules are executable, immutable reference
+implementations. They prove that ordinary JAyoTee can express forward passes,
 backpropagation, self-attention, residual connections, normalization, and
 feed-forward layers without classes or hidden mutable tensors.
 
@@ -168,7 +168,7 @@ let attended = Transformer.self_attention(tokens, block, true)
 ```
 
 With `causal: true`, token row `i` cannot attend to a later row `j > i`.
-The implementation subtracts the row maximum before its ordinary-Jayotee exponential
+The implementation subtracts the row maximum before its ordinary-JAyoTee exponential
 series, then normalizes unmasked weights.
 
 ### Complete block
@@ -196,7 +196,7 @@ is universally authoritative.
 ## Numerical scope
 
 The Transformer reference module implements square root and exponential
-approximations in ordinary Jayotee so the architecture is executable before a
+approximations in ordinary JAyoTee so the architecture is executable before a
 specialized math/tensor runtime exists.
 
 That choice is appropriate for small deterministic examples. Production work

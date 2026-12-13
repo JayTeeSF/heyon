@@ -1,6 +1,6 @@
 # Lazy integer ranges
 
-Jayotee half-open ranges use `start..<stop`. They are immutable values and exclude
+JAyoTee half-open ranges use `start..<stop`. They are immutable values and exclude
 `stop`, matching the common indexing shape where `0..<items.length` visits every
 valid index.
 

@@ -85,7 +85,7 @@ The same helper can be called by ordinary code, actors, workers, and Jobs.
 
 Sending a large immutable array or record to another actor doesn't deep-copy it.
 
-- **Freeze-on-share with atomic reference counting:** When you send an immutable container that you still need in the sender, Jayotee freezes it onto an atomic reference count and passes the handle straight through the mailbox with zero copying. Both actors read the same memory safely, and neither can mutate the other's view.
+- **Freeze-on-share with atomic reference counting:** When you send an immutable container that you still need in the sender, JAyoTee freezes it onto an atomic reference count and passes the handle straight through the mailbox with zero copying. Both actors read the same memory safely, and neither can mutate the other's view.
 - **Last-use unique moves:** When the compiler proves you're the sole owner of a value and won't read it again after `send`, it hands the whole value straight into the mailbox without even bumping a reference count.
 - **Bounded inline idle turns:** When a target actor is idle and ready to run, the runtime can execute a bounded inline turn without unnecessary context switches, and reclaims idle fiber stacks automatically.
 
@@ -93,7 +93,7 @@ No raw pointer, borrowed compiler value, or shared mutable application object ev
 
 ## Supervision, budgets, and failure
 
-Jayotee fails fast, the Erlang way: a runtime error (or `fail`) inside an actor ends **that actor only**. Other actors and the program keep running. Nothing catches the error; the actor's relationships decide what happens next.
+JAyoTee fails fast, the Erlang way: a runtime error (or `fail`) inside an actor ends **that actor only**. Other actors and the program keep running. Nothing catches the error; the actor's relationships decide what happens next.
 
 - The failed actor's exit reason is `error: <message>`. Its mailbox is released.
 - Messages it sent before the failure are delivered.
@@ -120,11 +120,11 @@ As in Erlang, mail already queued at a child when it fails is released with it, 
 
 ### Execution budgets and graceful-then-interrupt stop
 
-Runaway loops shouldn't wedge a server forever. Jayotee enforces bounded execution and graceful shutdown across actors, Jobs, and Web handlers:
+Runaway loops shouldn't wedge a server forever. JAyoTee enforces bounded execution and graceful shutdown across actors, Jobs, and Web handlers:
 
 - **Web requests:** Each `Web.serve` request has a 30-second execution budget by default (`HEY_WEB_REQUEST_BUDGET_DEFAULT_MS = 30000`). A handler that exceeds its budget unwinds cleanly at the next safepoint without taking down the server.
 - **Actor turns:** Set `HEY_ACTOR_TURN_TIMEOUT_MS` to cap any single actor turn; a turn that runs past its budget stops that actor with `error: actor turn budget exceeded` so its supervisor can restart it.
-- **Graceful-then-interrupt `stop`:** Calling `stop` on an actor gives the active turn a grace period to finish cleanly (5 seconds by default, configurable with `HEY_ACTOR_STOP_GRACE_MS`). If a pure-Jayotee loop is still running when the grace window expires, the runtime interrupts it at the next safepoint.
+- **Graceful-then-interrupt `stop`:** Calling `stop` on an actor gives the active turn a grace period to finish cleanly (5 seconds by default, configurable with `HEY_ACTOR_STOP_GRACE_MS`). If a pure-JAyoTee loop is still running when the grace window expires, the runtime interrupts it at the next safepoint.
 - **Jobs:** A Job attempt that hits a runtime error fails with error kind `runtime_error` (applying `retries` and dead letters as usual). A Job defined with `attempt_timeout_ns:` fails an overdue attempt with error `timeout`, and `Jobs.cancel` gives active attempts a 5-second grace window (`HEY_JOBS_CANCEL_GRACE_MS`) before interrupting them at a safepoint.
 - **Mailbox ceilings:** An actor whose mailbox passes its ceiling ends with reason `budget: mailbox_ceiling` and its queued mail is released; senders never see an error. The default ceiling is 1,048,576 queued messages; `spawn Worker(args, mailbox_ceiling: 1000)` sets a lower one.
 

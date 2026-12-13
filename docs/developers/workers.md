@@ -1,6 +1,6 @@
 # Stateless workers
 
-Workers are Jayotee's low-level parallel-work primitive. A worker handles one immutable message, retains no persistent state, and runs as a lightweight turn on the runtime-managed bounded OS-thread scheduler.
+Workers are JAyoTee's low-level parallel-work primitive. A worker handles one immutable message, retains no persistent state, and runs as a lightweight turn on the runtime-managed bounded OS-thread scheduler.
 
 Use an actor for identity and persistent state. Use a Job when the runtime should own receipts, results, retries, cancellation, idempotency, durability, metrics, and lifecycle.
 

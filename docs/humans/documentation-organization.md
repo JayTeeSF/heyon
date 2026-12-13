@@ -1,12 +1,12 @@
 # Documentation organization
 
-Jayotee separates stable public documentation from current implementation status and operational history.
+JAyoTee separates stable public documentation from current implementation status and operational history.
 
 ```text
 docs/
   public-docs.tsv          curated public catalog
   publication-status.tsv  one transition/stability banner
-  developers/              people writing Jayotee programs
+  developers/              people writing JAyoTee programs
   humans/                  language/compiler/runtime maintainers
   agents/                  operational handoff; not public language docs
 ```

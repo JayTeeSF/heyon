@@ -1,6 +1,6 @@
 # Stateful files, mappings, and byte search
 
-Jayotee represents live operating-system resources with opaque `io_handle` values. Files, process streams, pipes, TCP connections, mappings, and cancellation handles are not JSON descriptors.
+JAyoTee represents live operating-system resources with opaque `io_handle` values. Files, process streams, pipes, TCP connections, mappings, and cancellation handles are not JSON descriptors.
 
 ```text
 Bytes / byte views / byte buffers
@@ -91,7 +91,7 @@ Positioned operations do not change the shared sequential offset. They are appro
 
 ```jayotee
 let file = Files.open('output.txt', 'write').value
-file.write_all("Hello from Jayotee\n")
+file.write_all("Hello from JAyoTee\n")
 file.flush()
 file.sync()
 file.truncate(4096)

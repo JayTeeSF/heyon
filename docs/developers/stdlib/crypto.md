@@ -21,7 +21,7 @@ A digest proves byte identity, not publisher identity. Package verification comb
 
 ## Large files
 
-`Crypto.sha256_file(path)` reads through a fixed 1 MiB buffer and delegates SHA-256 compression to OpenSSL EVP. Memory use is independent of file size, and the returned digest is identical to `sha256sum`/`shasum -a 256`. Text hashing retains Jayotee's portable deterministic implementation.
+`Crypto.sha256_file(path)` reads through a fixed 1 MiB buffer and delegates SHA-256 compression to OpenSSL EVP. Memory use is independent of file size, and the returned digest is identical to `sha256sum`/`shasum -a 256`. Text hashing retains JAyoTee's portable deterministic implementation.
 
 ```jayotee
 let digest = Result.value(Crypto.sha256_file('dist/jayotee-linux-x64.tar.gz'))

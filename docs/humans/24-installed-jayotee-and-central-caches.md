@@ -1,4 +1,4 @@
-# Installed Jayotee and centralized caches
+# Installed JAyoTee and centralized caches
 
 A language user should be able to write `#!/usr/bin/env jayotee` without maintaining
 wrapper scripts, checkout-specific symlinks, or project-local cache directories.
@@ -6,7 +6,7 @@ The installation boundary therefore owns command discovery, SDK-root discovery,
 prerequisite detection, cache placement, and shell activation.
 
 The source installer is bootstrap plumbing and remains POSIX shell because it
-must run before Jayotee exists. It detects macOS and Linux package managers, installs
+must run before JAyoTee exists. It detects macOS and Linux package managers, installs
 only explicitly authorized prerequisites, and builds the fixed-point toolchain.
 The installed `jayotee` command targets the native cache dispatcher directly;
 `--no-links` instead places the checkout `build/` and `bin/` directories in the
@@ -25,8 +25,8 @@ Warm execution uses a two-level identity:
 2. the immutable LLVM application remains keyed by the complete content graph.
 
 Unchanged metadata is validated by the small native `jayotee` dispatcher, which
-then `exec`s the existing LLVM application directly without booting the full Jayotee
-runtime. Any metadata change transfers to the Jayotee-authored `hey-full` launcher
+then `exec`s the existing LLVM application directly without booting the full JAyoTee
+runtime. Any metadata change transfers to the JAyoTee-authored `hey-full` launcher
 for authoritative parsing, content hashing, compilation, and index publication.
 This preserves correctness while keeping warm startup close to direct execution.
 

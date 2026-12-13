@@ -1,6 +1,6 @@
 # Schema validation (`stdlib:Schema`)
 
-`stdlib:Schema` validates ordinary immutable Jayotee values with data-first
+`stdlib:Schema` validates ordinary immutable JAyoTee values with data-first
 descriptors. Descriptors are JSON-shaped values, not callbacks or a second
 language, so they can be stored, inspected, combined, and compiled through the
 normal HIR/MIR/direct-LLVM pipeline.

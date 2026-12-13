@@ -1,6 +1,6 @@
 # Imported-source sidecar identity
 
-The fixed-point compiler caches semantic HIR and ABI MIR by content identity. The key includes the root source, compiler pipeline, and every imported Jayotee source discovered by an uncached parser traversal.
+The fixed-point compiler caches semantic HIR and ABI MIR by content identity. The key includes the root source, compiler pipeline, and every imported JAyoTee source discovered by an uncached parser traversal.
 
 This matters for ordinary multi-file applications:
 

@@ -2,7 +2,7 @@
 
 ## Single source of active version truth
 
-`stdlib/Version.jyt` is the only active Jayotee version source.
+`stdlib/Version.jyt` is the only active JAyoTee version source.
 
 ```jayotee
 import 'stdlib:Version'

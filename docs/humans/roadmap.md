@@ -17,7 +17,7 @@ architecture. Product workflows must first use stdlib and lock-bound packages.
 
 ## Completed source implementation through v0.99.382a
 
-- v0.99.379a makes release products use the LLVM-hosted Jayotee frontend,
+- v0.99.379a makes release products use the LLVM-hosted JAyoTee frontend,
   inventories every native source, retires public native-C application builds,
   and adds fail-safe WIP-to-Release finalization.
 - v0.99.380a introduces one compiler-owned scalar compilation request and binds
@@ -54,7 +54,7 @@ architecture. Product workflows must first use stdlib and lock-bound packages.
 - v0.99.366a through v0.99.375a proved script startup, Ruby-like
   synchronous iteration, television adapters, room/lobby transport, and five
   game reducers. Corrected v0.99.376a extracts all television, party, and game
-  porcelain from Jayotee core into `jyt_tv`, `jyt_ios_tv`, `jyt_android_tv`, and
+  porcelain from JAyoTee core into `jyt_tv`, `jyt_ios_tv`, `jyt_android_tv`, and
   `jyt_party`; core retains generic LLVM/native/package/stdlib plumbing only.
 - v0.99.377a enforces unqualified builtin `get` arity at the shared semantic
   boundary, preserves valid boxed query-row lowering, and adds replayable
@@ -79,7 +79,7 @@ architecture. Product workflows must first use stdlib and lock-bound packages.
    redefinition through the LLVM session rather than the C evaluator.
 3. **Restricted Eval migration.** Route Eval through the same fragment compiler,
    then remove the C expression evaluator.
-4. **Jayotee-owned MIR-to-LLVM progression.** Move textual LLVM emission policy out
+4. **JAyoTee-owned MIR-to-LLVM progression.** Move textual LLVM emission policy out
    of the native bootstrap while preserving semantic HIR and ABI MIR.
 5. **Stage-0 isolation and fixed point.** Remove remaining ordinary tooling uses
    of native-C, publish host bootstrap artifacts, and prove Stage 1/Stage 2.
@@ -98,7 +98,7 @@ TV application
 
 The ownership split is deliberate:
 
-- **Jayotee core:** target triples, object emission, runtime ABI, lifecycle callbacks,
+- **JAyoTee core:** target triples, object emission, runtime ABI, lifecycle callbacks,
   SDK inspection, capability discovery, and honest structural/native receipts.
 - **Packages:** native TV UI/lifecycle adapters, QR rendering, web-service
   composition, configuration, persistence, and UI contracts.
@@ -112,7 +112,7 @@ demo to `jyt_app_ecosystem`, `jyt_app`, `jyt_project`, `jyt_config`, `jyt_cli`,
 
 ## Package ownership
 
-Jayotee core owns project declarations, complete graph resolution, registry-neutral
+JAyoTee core owns project declarations, complete graph resolution, registry-neutral
 indexes, release/archive/manifest/content verification, immutable locks, exact
 restore, complete installed-tree verification, online audit, safe
 filesystem/archive/process APIs, generic templates and schema validation,
@@ -131,7 +131,7 @@ policy. Applications own dependency choice and product behavior.
 | Windows x64 | structural SDK plus click-to-run runtime test harness | contained `jayotee.exe` compiler archive/AuthentiCode product not complete |
 | iOS/iPadOS | direct LLVM Mach-O objects and generated native apps; physical-device command exists | device/signing/TestFlight/App Store evidence application-owned |
 | Android | direct LLVM ELF/JNI and generated native app project | configured NDK/Gradle build, emulator/device, and store receipts incomplete |
-| tvOS | generic Jayotee LLVM/native plumbing plus package-owned `jyt_ios_tv` adapter | simulator/device/signing/App Store receipt pending |
+| tvOS | generic JAyoTee LLVM/native plumbing plus package-owned `jyt_ios_tv` adapter | simulator/device/signing/App Store receipt pending |
 | Google TV/Android TV | generic Android native plumbing plus package-owned `jyt_android_tv` adapter | emulator/device/signing/Play receipt pending |
 
 Structural compilation is never called a native receipt. A native receipt is
@@ -159,14 +159,14 @@ the aggregate summary.
 ## Beta gate
 
 Beta still requires multiple signed promoted desktop archives, stable package
-contracts and migration policy, blocking performance budgets over ordinary Jayotee
+contracts and migration policy, blocking performance budgets over ordinary JAyoTee
 code, reproducible CI/SBOM/license evidence, truthful mobile/television receipts,
 and at least two maintained applications.
 
 ## Performance and beta acceptance
 
 The compiler/runtime campaign retains a **20x improvement objective** for
-ordinary Jayotee workloads while preserving the fixed-point HIR/MIR/LLVM path.
+ordinary JAyoTee workloads while preserving the fixed-point HIR/MIR/LLVM path.
 Useful package/application vertical slices before beta must remain independently
 versioned and must not become benchmark-shaped core intrinsics.
 

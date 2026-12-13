@@ -1,6 +1,6 @@
 # Algorithms
 
-The algorithm modules are ordinary Jayotee functions over immutable arrays,
+The algorithm modules are ordinary JAyoTee functions over immutable arrays,
 strings, matrices, and persistent graph values. They are useful as executable
 reference implementations, teaching material, and correctness baselines for
 future optimization.

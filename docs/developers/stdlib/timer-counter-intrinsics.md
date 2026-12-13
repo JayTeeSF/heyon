@@ -2,7 +2,7 @@
 
 Status: roadmap/design note. This is not implemented yet.
 
-Jayotee should avoid introducing numeric subtypes just to make common runtime values safer or faster. `Timer` and counter-style modules can be standard-library porcelain with compiler-recognized intrinsic contracts underneath.
+JAyoTee should avoid introducing numeric subtypes just to make common runtime values safer or faster. `Timer` and counter-style modules can be standard-library porcelain with compiler-recognized intrinsic contracts underneath.
 
 The pattern is:
 
@@ -84,7 +84,7 @@ ReductionCounter may be privatized per worker and merged at the join point.
 
 The biggest optimization is not choosing unsigned integers. It is recognizing reduction semantics. A hot parallel loop should not need every worker to perform expensive atomic increments when the work can be represented as worker-local counts plus a final sum.
 
-Possible Jayotee shape:
+Possible JAyoTee shape:
 
 ```jayotee
 let c = Counter.new()

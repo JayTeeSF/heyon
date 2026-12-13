@@ -7,7 +7,7 @@ must merge independent fields without decrypting data on the server.
 ## Clocks
 
 A persisted wall-clock millisecond is not unique. Two edits can happen during
-the same millisecond, and device clocks can move backward. Jayotee therefore uses a
+the same millisecond, and device clocks can move backward. JAyoTee therefore uses a
 hybrid logical clock with three ordered parts:
 
 ```jayotee

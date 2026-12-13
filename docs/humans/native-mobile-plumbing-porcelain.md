@@ -9,7 +9,7 @@ belong. It is deliberately conservative about language-core changes.
 language core      only semantics that libraries and host tooling cannot express
 runtime plumbing   target-neutral ABI, lifecycle, scheduling, and opaque handles
 stdlib             stable application-neutral workflows with multiple consumers
-Jayotee CLI porcelain  build, sign, install, launch, inspect, and receipt workflows
+JAyoTee CLI porcelain  build, sign, install, launch, inspect, and receipt workflows
 third-party package reusable platform or UI behavior with an independent cadence
 application        product UI, schema, credentials, policy, store metadata, releases
 ```
@@ -22,7 +22,7 @@ new class, callback, annotation, or lifecycle method.
 ## Language core: no new mobile syntax
 
 The current iOS evidence and Android foundation do **not** justify new language
-syntax. Jayotee already has the necessary semantic building blocks:
+syntax. JAyoTee already has the necessary semantic building blocks:
 
 - functions and modules for application policy;
 - immutable values for manifests, commands, and messages;
@@ -41,14 +41,14 @@ are not language semantics.
 
 ## Compiler and runtime plumbing
 
-Jayotee owns the narrow target-neutral machinery that packages cannot safely fake:
+JAyoTee owns the narrow target-neutral machinery that packages cannot safely fake:
 
 - target triples, pointer width, calling convention, object format, and ABI MIR;
 - direct LLVM object emission for device and simulator/emulator targets;
 - deterministic native symbol export and callback descriptors;
 - target framework/library metadata carried through package manifests;
 - opaque host handles with explicit ownership and lifecycle;
-- safe host-to-Jayotee callback entry and managed-runtime attachment;
+- safe host-to-JAyoTee callback entry and managed-runtime attachment;
 - scheduler wake-up and cancellation hooks that preserve actor/worker/Job rules;
 - main-thread handoff as a general host-executor capability if both iOS and
   Android prove the same requirement;
@@ -57,9 +57,9 @@ Jayotee owns the narrow target-neutral machinery that packages cannot safely fak
 - machine-readable build, link, signing, install, launch, and publication
   evidence boundaries.
 
-Platform SDK objects must remain outside the Jayotee value model. Plumbing may carry
+Platform SDK objects must remain outside the JAyoTee value model. Plumbing may carry
 an opaque capability or validated descriptor; it must not expose Objective-C,
-Swift, Java, Kotlin, JNI, or raw pointers as ordinary Jayotee values.
+Swift, Java, Kotlin, JNI, or raw pointers as ordinary JAyoTee values.
 
 ## Standard library: promote only proven cross-platform workflows
 
@@ -75,7 +75,7 @@ Do not add `stdlib:uikit`, `stdlib:android`, or store-specific modules. A future
 and preferably a second application, demonstrate one stable target-neutral
 contract. Until then, lifecycle and UI remain package APIs.
 
-## Jayotee CLI porcelain
+## JAyoTee CLI porcelain
 
 The language repository may provide small target-neutral developer workflows:
 
@@ -111,7 +111,7 @@ A target-neutral package candidate for:
 - platform capability interfaces;
 - test doubles and deterministic host receipts.
 
-It should be ordinary Jayotee wherever possible and use actors/Jobs rather than
+It should be ordinary JAyoTee wherever possible and use actors/Jobs rather than
 inventing another event/channel model.
 
 ### `jyt_ios`
@@ -125,7 +125,7 @@ An independently versioned native package candidate for:
 - Apple framework link metadata and entitlement helpers.
 
 It may use Objective-C/Swift behind the native package ABI. It must expose
-opaque capabilities and ordinary Jayotee values, not Apple objects or pointers.
+opaque capabilities and ordinary JAyoTee values, not Apple objects or pointers.
 
 ### `jyt_android`
 
@@ -164,7 +164,7 @@ application, not the generated `.app`, APK, AAB, IPA, Gradle, or Xcode output.
 
 ## Concurrency on mobile
 
-Use Jayotee's existing model on every target:
+Use JAyoTee's existing model on every target:
 
 - actor: application session, navigation coordinator, account, vault, or other
   persistent private state;
@@ -184,7 +184,7 @@ Move a capability inward only with executable evidence:
 1. one application proves the problem and keeps the first solution locally;
 2. a second consumer proves the reusable boundary;
 3. extract an independently versioned package;
-4. promote only the irreducible target-neutral plumbing to Jayotee;
+4. promote only the irreducible target-neutral plumbing to JAyoTee;
 5. promote package porcelain to stdlib only when stability and broad demand are
    demonstrated;
 6. change language syntax only when every library/package approach is inadequate.
@@ -193,20 +193,20 @@ Move a capability inward only with executable evidence:
 
 | Capability | Current home | Direction |
 |---|---|---|
-| iOS/Android object emission, target ABI, native callbacks | compiler/runtime plumbing | keep in Jayotee |
-| SDK discovery, sysroot selection, sign/install/launch receipts | Jayotee CLI porcelain | keep small and target-neutral |
+| iOS/Android object emission, target ABI, native callbacks | compiler/runtime plumbing | keep in JAyoTee |
+| SDK discovery, sysroot selection, sign/install/launch receipts | JAyoTee CLI porcelain | keep small and target-neutral |
 | native screen/navigation manifest | current iOS host implementation | extract toward `jyt_mobile` + platform packages |
 | UIKit/CryptoKit/Keychain/biometrics | application/native host today | extract toward `jyt_ios` |
-| Android Activity/JNI/Keystore/biometrics | direct ordinary-Jayotee JNI app plus host Activity | extract lifecycle/security toward `jyt_android`; keep object/callback plumbing in Jayotee |
+| Android Activity/JNI/Keystore/biometrics | direct ordinary-JAyoTee JNI app plus host Activity | extract lifecycle/security toward `jyt_android`; keep object/callback plumbing in JAyoTee |
 | crypto, TLS, HTTP, Jobs, streams, sync metadata | stdlib/runtime | reuse; do not duplicate in mobile packages |
 | VSS protocol conflict selection | `sync_protocol` package | keep independent |
-| product vault UI, account policy, recovery, store metadata | VSS app/server | never move into Jayotee core |
+| product vault UI, account policy, recovery, store metadata | VSS app/server | never move into JAyoTee core |
 
 ## Current native target evidence
 
 - direct native iOS application through Mach-O/UIKit: passed;
 - development-signed iOS physical-device porcelain: structurally passed, target receipt pending;
-- ordinary Jayotee direct LLVM Android application: passed;
+- ordinary JAyoTee direct LLVM Android application: passed;
 - native Android navigation/list/form/secure-field/accessibility host: passed;
 - Android multi-ABI ELF matrix and JNI callback registration: passed;
 - Android Gradle/APK/device execution: target-host receipt pending;
@@ -219,5 +219,5 @@ Move a capability inward only with executable evidence:
 3. Prove equivalent iOS and Android lifecycle/callback/main-thread needs.
 4. Extract `jyt_mobile`, `jyt_ios`, and `jyt_android` package candidates with
    their own source-ZIP, tests, docs, and release cadence.
-5. Add only package-neutral compiler/runtime fixtures to Jayotee.
+5. Add only package-neutral compiler/runtime fixtures to JAyoTee.
 6. Consider stdlib promotion after multiple applications use the package APIs.

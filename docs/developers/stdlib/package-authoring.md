@@ -1,6 +1,6 @@
-# Authoring a third-party Jayotee package
+# Authoring a third-party JAyoTee package
 
-This page shows the current package shape for a small third-party package. It is intentionally file-first and cache-first: package metadata is ordinary Jayotee data, modules are copied into a local cache, and trust is enforced with SHA-256 checksums before install.
+This page shows the current package shape for a small third-party package. It is intentionally file-first and cache-first: package metadata is ordinary JAyoTee data, modules are copied into a local cache, and trust is enforced with SHA-256 checksums before install.
 
 ## Suggested layout
 

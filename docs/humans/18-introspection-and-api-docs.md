@@ -9,7 +9,7 @@
 - Markdown/EHY rendering;
 - static-site planning and generation.
 
-`tools/jyt_docs.jyt` is the Jayotee implementation command layered on `stdlib:Docs`. It is not a second stdlib. The generated directory commonly named `${HEY_DOCS_OUT:-$HOME/hey_docs}` is only website output.
+`tools/jyt_docs.jyt` is the JAyoTee implementation command layered on `stdlib:Docs`. It is not a second stdlib. The generated directory commonly named `${HEY_DOCS_OUT:-$HOME/hey_docs}` is only website output.
 
 The former `stdlib/hey_docs.jyt` catalog was merged into `stdlib/Docs.jyt` and deleted.
 
@@ -39,7 +39,7 @@ All surfaces should consume the same metadata. Adding a symbol to a private form
 
 ## Current metadata strategy
 
-Until parser-level doc annotations are mature, explicit Jayotee values in `stdlib/Docs.jyt` provide signatures, arguments, return shapes, and fields. Future source-near annotations should compile into this same catalog contract rather than introduce another public documentation subsystem.
+Until parser-level doc annotations are mature, explicit JAyoTee values in `stdlib/Docs.jyt` provide signatures, arguments, return shapes, and fields. Future source-near annotations should compile into this same catalog contract rather than introduce another public documentation subsystem.
 
 ## Next steps
 

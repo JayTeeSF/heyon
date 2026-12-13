@@ -1,6 +1,6 @@
 # Immutable record style
 
-Jayotee records hold data. Modules hold behavior. Receiver syntax makes statically selected module functions readable without introducing classes or mutable instances.
+JAyoTee records hold data. Modules hold behavior. Receiver syntax makes statically selected module functions readable without introducing classes or mutable instances.
 
 ## Data stays data
 

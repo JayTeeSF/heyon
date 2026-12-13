@@ -1,6 +1,6 @@
 # String literals and multiline text
 
-Jayotee provides concise raw and interpolating forms for both short and long text.
+JAyoTee provides concise raw and interpolating forms for both short and long text.
 
 ## Ordinary strings
 
@@ -25,14 +25,14 @@ says %qq(Hello #{name}; both 'single' and "double" quotes are easy)
 says %Q[paired delimiters [may nest] for #{name}]
 ```
 
-`%qq` is Jayotee's explicit interpolating partner to `%q`; `%Q` is accepted for
+`%qq` is JAyoTee's explicit interpolating partner to `%q`; `%Q` is accepted for
 Ruby familiarity. Any non-alphanumeric punctuation delimiter may be used.
 
 ## Interpolation expressions
 
 Interpolation accepts ordinary expressions, including indexed values, function
 calls, and nested object literals. Quote normalization inside `#{...}` follows
-the same rules as surrounding Jayotee source.
+the same rules as surrounding JAyoTee source.
 
 ```jayotee
 import 'stdlib:Text'
@@ -82,7 +82,7 @@ interpolation. Triple single quotes are raw.
 ```jayotee
 let name = 'Ada'
 let page = """<h1>Hello #{name}</h1>
-<p>Welcome to Jayotee.</p>
+<p>Welcome to JAyoTee.</p>
 """
 
 let template = '''Hello #{name}

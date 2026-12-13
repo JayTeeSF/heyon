@@ -6,11 +6,11 @@ Keep the joy: low ceremony, great strings, good names, and expressive code.
 
 ## Native systems languages
 
-Produce compact native executables through semantic HIR, ABI MIR, and LLVM. Keep manual memory, platform ABI, and toolchain details behind ordinary Jayotee values and runtime services.
+Produce compact native executables through semantic HIR, ABI MIR, and LLVM. Keep manual memory, platform ABI, and toolchain details behind ordinary JAyoTee values and runtime services.
 
 ## JavaScript object practice
 
-Jayotee object notation borrows the practical literal shape common in JavaScript style guides: use literal objects, prefer readable properties, and quote only keys that are not identifiers. Jayotee does **not** copy JavaScript's prototype model.
+JAyoTee object notation borrows the practical literal shape common in JavaScript style guides: use literal objects, prefer readable properties, and quote only keys that are not identifiers. JAyoTee does **not** copy JavaScript's prototype model.
 
 ```jayotee
 let user = {name:'Ada', visits:2, 'data-id':123}
@@ -22,11 +22,11 @@ Isolated actors, mailboxes, fail-fast thinking, links, monitors, and supervisors
 
 ## Pony
 
-Data-race avoidance matters. Jayotee avoids shared mutable state across actors and workers by default.
+Data-race avoidance matters. JAyoTee avoids shared mutable state across actors and workers by default.
 
 ## Go
 
-Jayotee borrows operational practicality: native binaries, useful tooling, runtime diagnostics, bounded OS-thread pools, worker-local scheduling, and managed parallel execution. Jayotee does not copy channels into the public language; stateless workers, Jobs, and streams provide the ordinary parallel-work surface.
+JAyoTee borrows operational practicality: native binaries, useful tooling, runtime diagnostics, bounded OS-thread pools, worker-local scheduling, and managed parallel execution. JAyoTee does not copy channels into the public language; stateless workers, Jobs, and streams provide the ordinary parallel-work surface.
 
 ## Lisp
 
@@ -34,7 +34,7 @@ AST clarity and code transformation matter, but macros wait until the language c
 
 ## Concurrency direction
 
-Jayotee presents one model:
+JAyoTee presents one model:
 
 ```text
 immutable values

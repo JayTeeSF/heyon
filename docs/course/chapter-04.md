@@ -1,7 +1,7 @@
 # Chapter 4 — Values and Types
 
 A **type** classifies values and determines what operations make sense
-on them. Jayotee's type story has two layers: a small set of *scalar*
+on them. JAyoTee's type story has two layers: a small set of *scalar*
 types that map directly onto machine representations, and a universal
 *boxed* layer for everything structured or dynamic. Understanding this
 split explains half of the compiler's back end.
@@ -9,7 +9,7 @@ split explains half of the compiler's back end.
 ## Scalars
 
 A **scalar** is a value the machine can hold in a single register — no
-internal structure to point into. Jayotee's scalars:
+internal structure to point into. JAyoTee's scalars:
 
 | Type | Values | Machine shape |
 |---|---|---|
@@ -23,7 +23,7 @@ though the text itself lives in memory.)
 
 ### Sidebar: why you will rarely see a `Float`
 
-Jayotee has `Float`, yet idiomatic Jayotee code — including the compiler
+JAyoTee has `Float`, yet idiomatic JAyoTee code — including the compiler
 itself and the flagship data-crunching examples — is overwhelmingly
 integer-typed. That is a deliberate consequence of Chapter 1's
 philosophy. **Floating-point** numbers approximate fractions in a
@@ -34,7 +34,7 @@ culture is "compare every output byte-for-byte" (Chapter 11) and
 whose bootstrap proof is "byte-identical, bit-for-bit" (Chapter 12)
 prizes arithmetic that is *exact*.
 
-So for decimal-looking data, idiomatic Jayotee uses **fixed-point
+So for decimal-looking data, idiomatic JAyoTee uses **fixed-point
 arithmetic**: parse `"1.5"` with the builtin `parse_fixed`, which
 returns the *scaled integer* 15 ("how many tenths?") of type `Int`;
 compute everything in exact integer math; scale back only when
@@ -53,7 +53,7 @@ kind of value it is; the program passes around a pointer to the box.
 Boxing is what lets one variable hold *any* shape of data, at the cost
 of a pointer indirection.
 
-Jayotee's boxed data comes in two literal shapes:
+JAyoTee's boxed data comes in two literal shapes:
 
 - **Arrays** — ordered collections: `[1, 2, 3]`, indexed as `arr[0]`,
   measured with `len(arr)`, extended with `push(arr, x)` (which, per
@@ -69,7 +69,7 @@ value).
 
 ## Type inference and conversions
 
-Jayotee is **statically typed**: the compiler determines a type for every
+JAyoTee is **statically typed**: the compiler determines a type for every
 binding *before the program runs*, and rejects programs that misuse
 types. But you never write types, because of **type inference** — the
 compiler deduces types from evidence:
@@ -115,7 +115,7 @@ let port = '8080'.to_i
 ```
 
 `Int(value)` aliases `to_i(value)`: integers stay exact, floats truncate toward zero (producing an arbitrary-precision `Int` when needed), booleans convert to `1` / `0`, and strings parse strictly—the entire string must be a valid integer or conversion raises a runtime error (use `Int.parse(text)` or `Text.parse_int(text)` when untrusted text may return `nil`).
-`Float(value)` aliases `to_f(value)`. `Bool(value)` uses Jayotee truthiness: only
+`Float(value)` aliases `to_f(value)`. `Bool(value)` uses JAyoTee truthiness: only
 `false` and `nil` are false, so zero, the empty string, and an empty array are
 true.
 
@@ -145,13 +145,13 @@ possible future formatting).
 
 You may notice type names like `i64` in the compiler's internal
 representations in Chapters 7–10. Type *annotations* exist only as
-compiler-internal machinery; they are not part of user-facing Jayotee,
+compiler-internal machinery; they are not part of user-facing JAyoTee,
 and application code should never contain them. If a piece of code
 needs a specific type, reach for a conversion.
 
 ## Why the scalar/boxed split matters
 
-The split is invisible in day-to-day Jayotee code but decisive inside the
+The split is invisible in day-to-day JAyoTee code but decisive inside the
 compiler:
 
 - Scalars compile to *direct machine arithmetic* — an `Int` add is one
@@ -186,7 +186,7 @@ for repetition) instead of dispatching at runtime.
 1. Dynamically typed languages (Python, JavaScript) effectively box
    *everything*. What do they gain? Measure the cost: how many machine
    steps might `a + b` take if both operands must be unboxed first?
-2. Jayotee infers `let n = s.to_i` as `Int` because the builtin's
+2. JAyoTee infers `let n = s.to_i` as `Int` because the builtin's
    signature is known. What could the compiler do if `to_i` might
    fail on bad input? (Look back at "Errors and results" in
    Chapter 3.)

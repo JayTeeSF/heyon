@@ -1,12 +1,12 @@
-# The Design of Jayotee — A Course Reader
+# The Design of JAyoTee — A Course Reader
 
 This folder is a self-contained reader on the design and implementation
-of the **Jayotee programming language**, written for an introductory
+of the **JAyoTee programming language**, written for an introductory
 university course on programming-language design. No prior compiler
 experience is assumed: every technical term is defined the first time
 it appears, and each chapter builds only on the ones before it.
 
-> **Scope note.** This reader describes Jayotee in its finished
+> **Scope note.** This reader describes JAyoTee in its finished
 > architecture — the fully self-hosted toolchain. It does not describe
 > historical or transitional forms of the compiler.
 
@@ -14,7 +14,7 @@ it appears, and each chapter builds only on the ones before it.
 
 Chapters 1–5 are about the *language*: what programs look like and what
 they mean. Chapters 6–11 are about the *implementation*: the pipeline
-that turns a Jayotee program into a running executable, one stage per
+that turns a JAyoTee program into a running executable, one stage per
 chapter, ending with real file names and function signatures so you can
 find your way around the source tree. Chapter 12 explains how a
 compiler written in its own language can exist at all. The glossary
@@ -24,7 +24,7 @@ collects every defined term.
 
 | Chapter | Title | You will learn |
 |---|---|---|
-| [01](chapter-01.md) | What Is Jayotee? | The language's goals, philosophy, and a first program |
+| [01](chapter-01.md) | What Is JAyoTee? | The language's goals, philosophy, and a first program |
 | [02](chapter-02.md) | The Shape of the Compiler | The whole pipeline in one picture |
 | [03](chapter-03.md) | A Tour of the Language | Variables, functions, control flow, strings |
 | [04](chapter-04.md) | Values and Types | Scalars, boxed values, and type inference |

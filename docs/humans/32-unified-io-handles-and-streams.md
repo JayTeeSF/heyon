@@ -88,7 +88,7 @@ rather than pretending to be a sequential stream.
 
 Source methods lower to ordinary module calls and then to a small compiler-owned runtime
 ABI. The compiler does not recognize applications or protocols. LLVM cannot
-optimize a kernel syscall, but it can optimize the surrounding Jayotee control flow
+optimize a kernel syscall, but it can optimize the surrounding JAyoTee control flow
 when handles, byte views, offsets, lengths, ownership, and Result tags remain
 explicit.
 

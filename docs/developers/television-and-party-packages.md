@@ -1,15 +1,15 @@
 # Television and party applications belong in packages
 
-Jayotee keeps a strict plumbing/porcelain boundary for television applications.
+JAyoTee keeps a strict plumbing/porcelain boundary for television applications.
 
 ```text
-Jayotee language/core
+JAyoTee language/core
   ordinary functions, immutable values, actors, workers, Jobs, packages
 
-Jayotee compiler/runtime plumbing
+JAyoTee compiler/runtime plumbing
   HIR/MIR, direct LLVM, generic native ABI/callbacks, object emission
 
-Jayotee stdlib
+JAyoTee stdlib
   Web, Http, Crypto, Json, Time, Process, Jobs, package locking
 
 Third-party packages
@@ -47,9 +47,9 @@ verification. Built-in commands cannot be shadowed. The platform packages call
 public compiler/mobile porcelain and do not depend on private product code in
 `bin/subcmds` or `tools`.
 
-## What remains in Jayotee
+## What remains in JAyoTee
 
-Jayotee may retain only irreducible application-neutral plumbing:
+JAyoTee may retain only irreducible application-neutral plumbing:
 
 - portable LLVM IR and native object generation;
 - target triples, ABI, pointer width, calling conventions, and object formats;

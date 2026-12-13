@@ -1,8 +1,8 @@
-# Third-party Jayotee packages
+# Third-party JAyoTee packages
 
-Jayotee packages are ordinary source repositories with immutable versioned releases.
+JAyoTee packages are ordinary source repositories with immutable versioned releases.
 Package APIs, compatibility matrices, and release notes belong in each package
-repository. Jayotee defines the generic consumer trust boundary: graph resolution,
+repository. JAyoTee defines the generic consumer trust boundary: graph resolution,
 locks, integrity, installation, audit, import verification, and registered
 commands.
 
@@ -82,7 +82,7 @@ public aliases; their archive paths are private implementation details.
 
 ## Use package-provided commands
 
-A package may declare ordinary Jayotee command source files in its manifest. The
+A package may declare ordinary JAyoTee command source files in its manifest. The
 project lock derives a collision-checked registry:
 
 ```sh
@@ -92,12 +92,12 @@ jayotee serve --port 8080
 ```
 
 Built-in commands cannot be shadowed, two packages cannot claim the same command,
-and command source paths must be safe declared package files. Jayotee verifies the
+and command source paths must be safe declared package files. JAyoTee verifies the
 complete installed tree before every lookup/dispatch.
 
 ## Registry index
 
-Jayotee consumes a registry-neutral JSON index. Each package/version entry binds an
+JAyoTee consumes a registry-neutral JSON index. Each package/version entry binds an
 immutable release JSON and archive plus their expected hashes. Local paths and
 bounded HTTP/HTTPS sources use the same contract. Hosting layout, credentials,
 publication policy, and Git workflow remain external.
@@ -134,7 +134,7 @@ NAME-VERSION.release.json
 The release metadata binds archive, manifest, canonical content, and file hashes.
 Moving branch archives and mutable `latest` URLs are not verified releases.
 Required documentation sets, website paths, source/LLM handoffs, Git commits,
-tags, credentials, and registry publication policy do not belong in Jayotee core.
+tags, credentials, and registry publication policy do not belong in JAyoTee core.
 
 ## Native artifact boundary
 
@@ -155,7 +155,7 @@ UI and operating-system services remain package-shaped:
 - application-owned screen vocabulary, room/session protocol, QR presentation,
   scoring, credentials, privacy/store metadata, and release policy.
 
-Jayotee owns target triples, object emission, stable ABI/callback plumbing, opaque
+JAyoTee owns target triples, object emission, stable ABI/callback plumbing, opaque
 handles, general network/image facilities, and small build/install/receipt
 porcelain. A package bug should be reduced to a package-neutral compiler/runtime
 fixture before changing core.
@@ -181,6 +181,6 @@ The first extracted television/application packages are deliberately external:
 - `jyt_party` — room transport, lobby, mobile controllers, and game reducers.
 
 These packages may register lock-bound commands such as `ios-tv-app`,
-`android-tv-app`, and `party`. They are not built-in Jayotee commands. The language
+`android-tv-app`, and `party`. They are not built-in JAyoTee commands. The language
 repository tests only package-neutral compiler/runtime/stdlib contracts and the
 absence of product porcelain from core.

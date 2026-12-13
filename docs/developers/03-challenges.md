@@ -1,4 +1,4 @@
-# Jayotee challenge catalog
+# JAyoTee challenge catalog
 
 The challenge catalog follows the executable Tour. It is for practice, comparison,
 and experimentation rather than another language tutorial.
@@ -13,7 +13,7 @@ and experimentation rather than another language tutorial.
 
 Each maintained challenge has:
 
-- an original Jayotee-owned statement;
+- an original JAyoTee-owned statement;
 - a starter file;
 - a separate correctness fixture;
 - an enforced wall-clock verification deadline and an advisory memory budget for later sandbox enforcement;
@@ -31,7 +31,7 @@ Challenge source lives under `challenges/<slug>/`. `verify` executes the editori
 ## RubyQuiz provenance boundary
 
 RubyQuiz inspired the social, project-driven shape of this catalog, but RubyQuiz
-statements and solutions are not copied into maintained Jayotee documentation.
+statements and solutions are not copied into maintained JAyoTee documentation.
 
 RubyQuiz currently serves its historical index and quiz pages over legacy HTTP. The archiver records that reachable origin without treating transport as a publication license.
 

@@ -1,6 +1,6 @@
 # Iteration and higher-order collections
 
-Jayotee keeps common synchronous iteration concise while making parallel work an
+JAyoTee keeps common synchronous iteration concise while making parallel work an
 explicit choice.
 
 ```jayotee

@@ -1,13 +1,13 @@
-# Jayotee
+# JAyoTee
 
-Jayotee is an alpha compiled language for readable programs, native executables, immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
+JAyoTee is an alpha compiled language for readable programs, native executables, immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
 ## Unified native compiler (`0.1.0`)
 
-Every Jayotee script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
+Every JAyoTee script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
 
 ```text
-Jayotee source (user modules + pure-Jayotee stdlib/*.jyt)
+JAyoTee source (user modules + pure-JAyoTee stdlib/*.jyt)
   -> JytTokens & lossless JytSyntaxTree
   -> 67-kind Core AST & numeric (unit_id, node_id) resolution
   -> Typed Tree HIR (#TypeTuple call-instance typing)
@@ -22,7 +22,7 @@ Public scripts may start with `#!/usr/bin/env jayotee`. On a warm run (`2–3 ms
 
 The command-line runner, compiler, and interactive shell is `jayotee` (`jayotee` or `jayotee -i [FILE.jyt]`), and source files use `.jyt`.
 
-## Install Jayotee
+## Install JAyoTee
 
 From a source checkout, run the distro-aware installer:
 
@@ -30,33 +30,33 @@ From a source checkout, run the distro-aware installer:
 ./install.sh
 ```
 
-It detects macOS/Homebrew or the active Linux package manager, installs missing C, LLVM, and OpenSSL prerequisites when authorized, builds Jayotee, links `jayotee`, and configures user caches. Verify the install:
+It detects macOS/Homebrew or the active Linux package manager, installs missing C, LLVM, and OpenSSL prerequisites when authorized, builds JAyoTee, links `jayotee`, and configures user caches. Verify the install:
 
 ```sh
 jayotee --version
 jayotee cache path
 ```
 
-See [Installing Jayotee](docs/developers/installation.md) for unattended, system, and cache-management options.
+See [Installing JAyoTee](docs/developers/installation.md) for unattended, system, and cache-management options.
 
-## Learn Jayotee
+## Learn JAyoTee
 
 Start with the path that matches your task:
 
-- [Quick start](docs/developers/00-quick-start.md) — build Jayotee and run your first program.
+- [Quick start](docs/developers/00-quick-start.md) — build JAyoTee and run your first program.
 - [Executable Tour](docs/developers/02-tour-of-jayotee.md) and [browser learning portal](docs/developers/04-browser-playground.md) — learn from runnable native examples and the static browser Tour.
 - [Tutorial](docs/developers/tutorial.md) — build progressively larger programs.
 - [Language guide](docs/developers/01-language-guide.md) — everyday syntax, immutable values, and functions.
 - [Language reference](docs/developers/13-language-reference.md) — concise reference for syntax, operators, and built-ins.
 - [Idiomatic speed and `--warn-boxed`](docs/developers/idiomatic-speed-and-warn-boxed.md) — 63-bit `InlineInt`, native bitwise ops, homogeneous arrays, single-probe `Map.update`, zero-copy `Bytes`, and loop boxing audits.
-- [REPL guide](docs/developers/11-repl-guide.md) and [REPL recipes](docs/developers/10-repl-recipes.md) — explore Jayotee interactively with `jayotee` and `jayotee -i`.
+- [REPL guide](docs/developers/11-repl-guide.md) and [REPL recipes](docs/developers/10-repl-recipes.md) — explore JAyoTee interactively with `jayotee` and `jayotee -i`.
 - [Concurrency and Jobs](docs/developers/concurrency-and-jobs.md) — actors, stateless workers, `Jobs`, streams, ordering, and backpressure.
 - [Workers and Jobs tutorial](docs/developers/tutorials/workers-and-jobs.md) — runnable examples with receipts, retries, and policies.
 - [Actors and mailboxes](docs/developers/12-actors-and-mailboxes.md) — identity, private state, supervision, and serial turns.
 - [Modules, packages, and visibility](docs/developers/modules-and-packages.md) — local, `stdlib:`, and unversioned `pkg:` imports (`jyt.lock.json`).
-- [Standard library](docs/developers/stdlib/README.md) — pure-Jayotee web, HTTP, jobs, files, zero-copy `Bytes`, JSON, compression/tar archives, packages, crypto, and processes.
+- [Standard library](docs/developers/stdlib/README.md) — pure-JAyoTee web, HTTP, jobs, files, zero-copy `Bytes`, JSON, compression/tar archives, packages, crypto, and processes.
 
-Current release highlights live in the [release notes](docs/RELEASE_NOTES.md). The [documentation index](docs/README.md) separates [developers using Jayotee](docs/developers/README.md) and [humans maintaining Jayotee](docs/humans/README.md).
+Current release highlights live in the [release notes](docs/RELEASE_NOTES.md). The [documentation index](docs/README.md) separates [developers using JAyoTee](docs/developers/README.md) and [humans maintaining JAyoTee](docs/humans/README.md).
 
 Discover the command surface:
 
@@ -80,7 +80,7 @@ Verify and publish the learning portal and documentation site:
 
 ## Concurrency model
 
-Jayotee keeps public concurrency small:
+JAyoTee keeps public concurrency small:
 
 ```text
 immutable values + isolated actors + stateless workers + runtime-managed Jobs
@@ -105,11 +105,11 @@ end
 
 ```jayotee
 spec 'hello'
-  expect stdout "Hello, Jayotee!\n"
+  expect stdout "Hello, JAyoTee!\n"
 end
 
 program
-  let name = 'Jayotee'
+  let name = 'JAyoTee'
   says "Hello, #{name}!"
 end
 ```
@@ -138,8 +138,8 @@ Run verification suites:
 ./libexec/test --docs
 ```
 
-## Implementing Jayotee
+## Implementing JAyoTee
 
 - [Backend-opaque language conformance](docs/humans/language-conformance.md)
 - [Compiler pipeline: MIR-SSA, verifier, and ThinLTO OS PAL](docs/humans/compiler-pipeline.md)
-- [Runtime boundary: pure-Jayotee stdlib over the thin C OS PAL](docs/humans/runtime-boundary.md)
+- [Runtime boundary: pure-JAyoTee stdlib over the thin C OS PAL](docs/humans/runtime-boundary.md)

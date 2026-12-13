@@ -29,7 +29,7 @@ if spawned.ok
   let output = spawned.value.stdout
   let errors = spawned.value.stderr
 
-  input.write_all("Hello from Jayotee\n")
+  input.write_all("Hello from JAyoTee\n")
   input.close()
 
   let response = output.read_exact(15)
@@ -222,7 +222,7 @@ The runtime duplicates registered descriptors and installs each duplicate once i
 The implemented architecture is:
 
 ```text
-Jayotee actor
+JAyoTee actor
     |
     | await handles, timeout_ms, tag
     v

@@ -2,7 +2,7 @@
 
 ## Decision
 
-Jayotee core is registry-neutral but owns the complete consumer trust boundary.
+JAyoTee core is registry-neutral but owns the complete consumer trust boundary.
 Applications should not reimplement dependency graphs, locks, checksums, or
 installation under project-local wrapper scripts.
 
@@ -42,22 +42,22 @@ manifest.
 
 | Responsibility | Owner |
 |---|---|
-| Read dependency declarations | Jayotee core |
-| Resolve complete transitive graph | Jayotee core |
-| Consume machine-readable registry index | Jayotee core |
-| Download release metadata/archive | Jayotee core |
-| Verify release/archive/manifest/content/file hashes | Jayotee core |
-| Reject same-version content replacement | Jayotee core |
-| Safe atomic whole-graph installation | Jayotee core |
-| Generate/update `jyt.lock.json` | Jayotee core |
-| Restore exactly from lock | Jayotee core |
-| Verify complete installed tree | Jayotee core and `heyc` import boundary |
-| Audit registry/release/archive identity | Jayotee core |
-| Register collision-checked package CLI extensions | Jayotee core |
-| Safe filesystem/archive and structured process APIs | Jayotee core/stdlib |
+| Read dependency declarations | JAyoTee core |
+| Resolve complete transitive graph | JAyoTee core |
+| Consume machine-readable registry index | JAyoTee core |
+| Download release metadata/archive | JAyoTee core |
+| Verify release/archive/manifest/content/file hashes | JAyoTee core |
+| Reject same-version content replacement | JAyoTee core |
+| Safe atomic whole-graph installation | JAyoTee core |
+| Generate/update `jyt.lock.json` | JAyoTee core |
+| Restore exactly from lock | JAyoTee core |
+| Verify complete installed tree | JAyoTee core and `heyc` import boundary |
+| Audit registry/release/archive identity | JAyoTee core |
+| Register collision-checked package CLI extensions | JAyoTee core |
+| Safe filesystem/archive and structured process APIs | JAyoTee core/stdlib |
 | Generic text/EHY templates | stdlib |
 | Generic JSON/schema validation | `stdlib:Schema` |
-| Compiler target/capability discovery | Jayotee CLI/compiler |
+| Compiler target/capability discovery | JAyoTee CLI/compiler |
 | Build package ZIP/release JSON | `hey_packager` |
 | Enforce package documentation policy | `hey_packager` |
 | Publish website/Git release | `hey_packager` |

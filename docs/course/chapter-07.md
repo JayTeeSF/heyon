@@ -57,7 +57,7 @@ Read it top to bottom:
 - `say String "Hello, world"` — the body: one print-line operation,
   annotated with the *language-level* type `String`.
 
-Notice HIR is **textual**, like every Jayotee IR — printable, diffable,
+Notice HIR is **textual**, like every JAyoTee IR — printable, diffable,
 and pinned by exact-output specs (this very file is one).
 
 ## Where it lives
@@ -127,5 +127,5 @@ are introduced.
    can use that hash to decide "nothing to do" without re-running the
    front end.
 3. Why does the builtin arity checker need to be string- and
-   comment-aware? Write a line of Jayotee that would fool a naive
+   comment-aware? Write a line of JAyoTee that would fool a naive
    count-the-commas checker.

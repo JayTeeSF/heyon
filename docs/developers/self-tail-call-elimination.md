@@ -1,6 +1,6 @@
 # Self-tail-call elimination
 
-Jayotee v0.99.356a recognizes scalar self-tail calls at the HIR-to-MIR boundary.
+JAyoTee v0.99.356a recognizes scalar self-tail calls at the HIR-to-MIR boundary.
 
 ```jayotee
 fn sum_down(remaining, total)

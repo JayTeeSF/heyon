@@ -55,7 +55,7 @@ See [Idiomatic speed and `--warn-boxed`](../idiomatic-speed-and-warn-boxed.md) f
 
 ## No mutable byte buffer
 
-Jayotee has no mutable byte-buffer type (`Bytes.buffer`, `Bytes.append`, and `Bytes.freeze` were permanently removed by Maintainer ruling so every `Bytes` value stays immutable and shareable across actors and `Jobs`). Build output from pieces by collecting chunks in an array and joining once:
+JAyoTee has no mutable byte-buffer type (`Bytes.buffer`, `Bytes.append`, and `Bytes.freeze` were permanently removed by Maintainer ruling so every `Bytes` value stays immutable and shareable across actors and `Jobs`). Build output from pieces by collecting chunks in an array and joining once:
 
 ```jayotee
 import 'stdlib:Text'

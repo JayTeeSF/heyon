@@ -1,6 +1,6 @@
 # Standard-library data structures
 
-Jayotee's core compound-value foundation stays intentionally small:
+JAyoTee's core compound-value foundation stays intentionally small:
 
 - arrays provide indexed ordered storage;
 - objects provide immutable named fields and string-keyed application data;
@@ -125,7 +125,7 @@ whether dotted form adoption exists.
 The table is a compact orientation guide. Refer to each module's source and the
 executable examples for exact signatures and return shapes.
 
-## How the modules round out Jayotee
+## How the modules round out JAyoTee
 
 | Need | Module | Why it exists beside arrays and objects |
 |---|---|---|
@@ -143,7 +143,7 @@ executable examples for exact signatures and return shapes.
 | Relationships and traversal | `Graph` | Vertices, edges, breadth-first traversal, and reachability |
 | Dynamic connectivity | `UnionFind` | Union by rank and persistent path compression |
 
-These are ordinary Jayotee modules. A program pays for only the structures it
+These are ordinary JAyoTee modules. A program pays for only the structures it
 imports and uses.
 
 ## Persistent by default
@@ -170,7 +170,7 @@ A dictionary update has the same shape:
 import 'stdlib:Dictionary'
 
 let original = Dictionary.empty()
-let updated = Dictionary.put(original, 'language', 'Jayotee')
+let updated = Dictionary.put(original, 'language', 'JAyoTee')
 
 says Dictionary.length(original) # 0
 says Dictionary.length(updated)  # 1
@@ -320,7 +320,7 @@ says Set.to_array(expanded).to_json
 
 ## Dictionaries with arbitrary keys
 
-Jayotee objects remain the right choice for records with known field names:
+JAyoTee objects remain the right choice for records with known field names:
 
 ```jayotee
 let account = {
@@ -454,7 +454,7 @@ each value has a separate scheduling priority.
 
 ## Binary data
 
-`Bytes` is Jayotee's core immutable binary value. `Binary` adds protocol-oriented
+`Bytes` is JAyoTee's core immutable binary value. `Binary` adds protocol-oriented
 packing and reading:
 
 ```jayotee
@@ -638,7 +638,7 @@ application structures.
 
 ## Representation and performance status
 
-These are correctness-first persistent implementations in ordinary Jayotee.
+These are correctness-first persistent implementations in ordinary JAyoTee.
 
 That is intentional: their APIs can prove usefulness before any representation
 is promoted into the runtime.
@@ -649,7 +649,7 @@ Current cost centers are explicit:
 - `Tree.delete` rebuilds from ordered entries rather than performing native
   red-black deletion;
 - persistent array-update costs affect `Heap` and `UnionFind`;
-- recursive traversals depend on Jayotee completing its bounded-stack guarantees;
+- recursive traversals depend on JAyoTee completing its bounded-stack guarantees;
 - `Bits` uses arithmetic until native bitwise operations reach every compiler
   lane; and
 - facade modules improve naming but do not change underlying complexity.
@@ -713,7 +713,7 @@ Expected result:
 ```text
 PASS: 15 modules, 12 examples, and 12 integrated specs
 PASS: interpreted and stage-0 native outputs match for every example
-PASS: new Jayotee source contains no mutable local set statements
+PASS: new JAyoTee source contains no mutable local set statements
 ```
 
 Add the self-hosted compiler lane:
@@ -757,6 +757,6 @@ Expected result:
 ```text
 PASS: 25 modules, 12 examples, and 12 integrated specs
 PASS: interpreted and stage-0 native outputs match for every example
-PASS: new Jayotee source contains no mutable local set statements
+PASS: new JAyoTee source contains no mutable local set statements
 PASS: advanced stdlib documentation inventory is complete
 ```

@@ -1,10 +1,10 @@
-# Build an application with Jayotee
+# Build an application with JAyoTee
 
-This task-oriented tutorial grows a small application from values and functions into isolated state, bounded background work, and a web endpoint. For a concept-by-concept introduction whose programs can all be executed directly, begin with the [Tour of Jayotee](02-tour-of-jayotee.md).
+This task-oriented tutorial grows a small application from values and functions into isolated state, bounded background work, and a web endpoint. For a concept-by-concept introduction whose programs can all be executed directly, begin with the [Tour of JAyoTee](02-tour-of-jayotee.md).
 
-Jayotee is an alpha compiled language for small, readable programs that still want native builds, actor-style concurrency, immutable data, built-in specs, and a path toward self-hosted tooling.
+JAyoTee is an alpha compiled language for small, readable programs that still want native builds, actor-style concurrency, immutable data, built-in specs, and a path toward self-hosted tooling.
 
-Jayotee's quickest story is web-shaped: describe a route, handle a request with normal functions, return immutable response values, and move expensive work to Jobs when needed. The official web path is [`stdlib:Web`](stdlib/web.md).
+JAyoTee's quickest story is web-shaped: describe a route, handle a request with normal functions, return immutable response values, and move expensive work to Jobs when needed. The official web path is [`stdlib:Web`](stdlib/web.md).
 
 This tutorial teaches the application-facing surface. Lower-level runtime, backend, and release-tracking details belong in the human maintainer records.
 
@@ -20,7 +20,7 @@ Each larger example starts with a small contract block before the code:
 
 Inspect signatures for cataloged symbols from the terminal with `./bin/jayotee doc SYMBOL`.
 
-Before choosing names, read [Jayotee reserved words and backend-safe names](reserved-words.md). Jayotee syntax words and backend-only C11 keywords are deliberately different categories.
+Before choosing names, read [JAyoTee reserved words and backend-safe names](reserved-words.md). JAyoTee syntax words and backend-only C11 keywords are deliberately different categories.
 
 ## Hello
 
@@ -30,11 +30,11 @@ Create `hello.jyt`:
 
 ```jayotee
 spec 'hello'
-  expect stdout "Hello, Jayotee!\n"
+  expect stdout "Hello, JAyoTee!\n"
 end
 
 program
-  says 'Hello, Jayotee!'
+  says 'Hello, JAyoTee!'
 end
 ```
 
@@ -48,7 +48,7 @@ Run it:
 Expected output:
 
 ```text
-Hello, Jayotee!
+Hello, JAyoTee!
 ```
 
 `program` is the entry point. `spec` is an executable contract for the file.
@@ -62,7 +62,7 @@ import 'stdlib:Web'
 
 module GreetingController
   fn show(request)
-    return Web.json({message: 'Hello from Jayotee!', path: request.path})
+    return Web.json({message: 'Hello from JAyoTee!', path: request.path})
   end
 end
 
@@ -94,14 +94,14 @@ curl http://127.0.0.1:3072/
 Expected response:
 
 ```json
-{"message":"Hello from Jayotee!","path":"/"}
+{"message":"Hello from JAyoTee!","path":"/"}
 ```
 
 The `Web.serve(...)` call spans several lines because a statement continues while a `(`, `[`, or `{` opened in it is still unclosed. No continuation characters are needed; forgetting the closer is a precise error such as `unterminated '(' opened on line N`.
 
 `workers: 0` asks the runtime to use its online-CPU default. Keep socket workers focused on request parsing and responses; enqueue slow or retryable work through Jobs. `Web.service(routes, options)` returns a composable service descriptor. Pure `Web.dispatch(...)` remains useful for fast controller specs, but both are test/composition boundaries—not substitutes for the live `Web.serve(...)` server demonstrated above.
 
-See the [web stdlib guide](stdlib/web.md) for the maintained foundation. Higher-level server/client packages document their own APIs and compatibility outside the Jayotee repository.
+See the [web stdlib guide](stdlib/web.md) for the maintained foundation. Higher-level server/client packages document their own APIs and compatibility outside the JAyoTee repository.
 
 ## Strings
 
@@ -151,7 +151,7 @@ Expected output:
 ababab
 ```
 
-Conversions are how Jayotee code controls a value's type: there are no type annotations in user code. When a value could be either text or a number and the difference matters, write `value.to_i` or `value.to_s` at the point of use.
+Conversions are how JAyoTee code controls a value's type: there are no type annotations in user code. When a value could be either text or a number and the difference matters, write `value.to_i` or `value.to_s` at the point of use.
 
 ## Values, bindings, and interpolation
 
@@ -186,7 +186,7 @@ true
 nil
 ```
 
-Jayotee source currently avoids visible type ceremony. The compiler and runtime still collect type and shape facts for optimization and backend lowering.
+JAyoTee source currently avoids visible type ceremony. The compiler and runtime still collect type and shape facts for optimization and backend lowering.
 
 There is no dedicated `const` form yet. Treat `let` bindings as normal scoped bindings today; any future `const` syntax must include parser, REPL, HIR/MIR/LLVM, and diagnostic contracts.
 
@@ -194,7 +194,7 @@ There is no dedicated `const` form yet. Treat `let` bindings as normal scoped bi
 
 For the complete lookup and collision rules, see [Object field access](object-field-access.md).
 
-Jayotee arrays and maps are immutable values. Updating a collection returns a new value.
+JAyoTee arrays and maps are immutable values. Updating a collection returns a new value.
 
 **Important calls and operators:**
 
@@ -204,7 +204,7 @@ Jayotee arrays and maps are immutable values. Updating a collection returns a ne
 | `{...obj, key: value}` | returns a new map with updated fields |
 | `xs[index]` | reads an array item |
 | `obj.field` | reads a field from a map |
-| `value.to_json` | renders a Jayotee value as JSON text |
+| `value.to_json` | renders a JAyoTee value as JSON text |
 
 ```jayotee
 program
@@ -237,14 +237,14 @@ For higher-level collection algorithms, import `stdlib:Collections`. Receiver-or
 
 ## JSON is a boundary
 
-Jayotee object and array literals are core values. JSON is a codec over those values.
+JAyoTee object and array literals are core values. JSON is a codec over those values.
 
 **Important calls:**
 
 | Call | Arguments | Returns |
 |---|---|---|
-| `Json.decode(text)` | JSON text | Jayotee object/array/string/number/bool/nil value |
-| `Json.encode(value)` | Jayotee value | JSON text |
+| `Json.decode(text)` | JSON text | JAyoTee object/array/string/number/bool/nil value |
+| `Json.encode(value)` | JAyoTee value | JSON text |
 | `keys(map)` | map | array of string keys |
 
 ```jayotee
@@ -347,7 +347,7 @@ Expected output:
 Hello, Ada
 ```
 
-Modules plus immutable maps are the current organization path. Jayotee does not need classes to start building useful programs.
+Modules plus immutable maps are the current organization path. JAyoTee does not need classes to start building useful programs.
 
 Application and package namespaces should normally use `UpperCamelCase`, while ordinary values remain lowercase. This is a readability convention; lexical values still win semantically. For example, a parameter named `result` makes `Result.ok` a field access even when `stdlib:Result` is imported elsewhere in the file.
 
@@ -407,7 +407,7 @@ For hot loops, keep counters and strings in simple locals. That gives HIR/MIR an
 The complete guides cover [the common I/O model](io.md), [stateful files and mappings](tutorials/stateful-io-handles.md), and [processes, pipes, TCP, UDP, readiness, and cancellation](tutorials/processes-pipes-and-networking.md).
 
 
-Jayotee has small public I/O statements today.
+JAyoTee has small public I/O statements today.
 
 **Important calls/statements:**
 
@@ -672,7 +672,7 @@ program
   says names.first(nil)
   says names.includes?('Grace')
   says records.group_by_key('team').to_json
-  says Text.replace('hello world', 'world', 'Jayotee')
+  says Text.replace('hello world', 'world', 'JAyoTee')
   says Text.strip_suffix('Archive.zip', '.zip')
   says Re.matches?('^h.llo$', 'hello')
   says Debug.label('names', names.uniq)
@@ -687,7 +687,7 @@ Expected output:
 Ada
 true
 {"compiler":[{"name":"Ada","team":"compiler"},{"name":"Grace","team":"compiler"}]}
-hello Jayotee
+hello JAyoTee
 archive
 true
 names=["Ada","Grace"]
@@ -749,7 +749,7 @@ program
 end
 ```
 
-Read this as a contract for application ergonomics. The package, validation, debug, and service values are ordinary Jayotee objects. The friendly API is the porcelain; lower-level details such as lockfile cache layout, diagnostic sinks, socket accept loops, TLS policy, and supervised listener workers are plumbing.
+Read this as a contract for application ergonomics. The package, validation, debug, and service values are ordinary JAyoTee objects. The friendly API is the porcelain; lower-level details such as lockfile cache layout, diagnostic sinks, socket accept loops, TLS policy, and supervised listener workers are plumbing.
 
 This example matters for LLVM because it forces the backend to support realistic language shapes: imports, module-qualified calls, nested calls, arrays, object literals, string fields, boxed values, indexing, and structured return values.
 
@@ -795,7 +795,7 @@ The current default rejects `..`, dotfiles, backslashes, colons, and percent-enc
 
 ## EHY templates
 
-`stdlib:Ehy` is Jayotee's ERB-style template layer. Templates are plain text plus three tags:
+`stdlib:Ehy` is JAyoTee's ERB-style template layer. Templates are plain text plus three tags:
 
 | Tag | Meaning |
 |---|---|
@@ -821,7 +821,7 @@ n=1
 n=2
 ```
 
-`Ehy.result_with(template, bindings)` turns each binding into a `let`, compiles the template to a standalone Jayotee program, runs it, and returns stdout.
+`Ehy.result_with(template, bindings)` turns each binding into a `let`, compiles the template to a standalone JAyoTee program, runs it, and returns stdout.
 
 ## Lower-level HTTP requests, responses, and routes
 

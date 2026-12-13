@@ -2,7 +2,7 @@
 
 ## Persistent REPL history
 
-The Jayotee REPL stores commands across sessions. History selection follows this order:
+The JAyoTee REPL stores commands across sessions. History selection follows this order:
 
 1. `HEY_REPL_HISTORY`, when explicitly set;
 2. `.ihyc` in the current directory, when present;
@@ -114,7 +114,7 @@ Dynamic actor spawning validates that the value is an actor definition and repor
 
 ## Captured closures
 
-Jayotee's current explicit closure constructor is `bind`. Each call binds one leading argument and returns another callable with an owned environment:
+JAyoTee's current explicit closure constructor is `bind`. Each call binds one leading argument and returns another callable with an owned environment:
 
 ```jayotee
 fn multiply(factor, value)
@@ -155,7 +155,7 @@ ABI MIR callable / actor_definition
       +---- dynamic call -----------> generated program dispatcher
 ```
 
-The dispatcher is generated from reachable Jayotee functions and actors. Application functions are not embedded in the C runtime (`runtime/jyt_runtime_bundle.c`). Invalid arity and invalid callable operations produce bounded diagnostics.
+The dispatcher is generated from reachable JAyoTee functions and actors. Application functions are not embedded in the C runtime (`runtime/jyt_runtime_bundle.c`). Invalid arity and invalid callable operations produce bounded diagnostics.
 
 The maintained product gate covers bare and module-qualified function values, callable parameters, arrays, objects, actor messages, Jobs payloads, actor-definition values, dynamic spawn, captured environments, and negative arity/binding cases through semantic HIR, ABI MIR, and direct LLVM.
 

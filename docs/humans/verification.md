@@ -1,6 +1,6 @@
 # Verification Manifest
 
-Canonical maintainer verification commands and audited repository paths for Jayotee (`v0.1.0+`). See [Maintain the Jayotee language](README.md) and [Install and deploy everywhere](install-and-deploy-everywhere.md).
+Canonical maintainer verification commands and audited repository paths for JAyoTee (`v0.1.0+`). See [Maintain the JAyoTee language](README.md) and [Install and deploy everywhere](install-and-deploy-everywhere.md).
 
 ## Verification commands
 

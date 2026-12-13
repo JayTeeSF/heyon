@@ -1,6 +1,6 @@
-# Jayotee north star
+# JAyoTee north star
 
-Jayotee should make fast native applications readable, immutable by default, concurrency-safe, and operationally honest.
+JAyoTee should make fast native applications readable, immutable by default, concurrency-safe, and operationally honest.
 
 ## Language
 
@@ -48,7 +48,7 @@ A performance claim requires:
 - a failing threshold;
 - product behavior unchanged.
 
-Exit evidence includes the native web-server target, fannkuch, native-Jayotee 1BRC, compiler scaling, and real CLI/web/mobile/TV application builds.
+Exit evidence includes the native web-server target, fannkuch, native-JAyoTee 1BRC, compiler scaling, and real CLI/web/mobile/TV application builds.
 
 ## Distribution
 

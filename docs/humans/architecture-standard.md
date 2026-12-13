@@ -1,4 +1,4 @@
-# Jayotee-lang Architecture Standard
+# JAyoTee-lang Architecture Standard
 
 This document describes the design boundary used when deciding whether a capability belongs in the language, runtime, standard library, or a third-party package.
 
@@ -63,7 +63,7 @@ The language owns the small semantic distinction between stateful actors, statel
 
 ## Data model rule
 
-Jayotee-lang owns core values. JSON is a codec.
+JAyoTee-lang owns core values. JSON is a codec.
 
 The current runtime still uses legacy `HeyJsonObject` names internally, but the language direction is:
 

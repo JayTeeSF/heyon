@@ -1,6 +1,6 @@
 # Building and checking programs with `jayotee`
 
-`jayotee` compiles, checks, tests, caches, and builds native Jayotee executables through one eight-stage pipeline (`HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm + cached ThinLTO OS PAL`).
+`jayotee` compiles, checks, tests, caches, and builds native JAyoTee executables through one eight-stage pipeline (`HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm + cached ThinLTO OS PAL`).
 
 > **Returning from an earlier alpha?** The separate `heyc` compiler wrapper, `hey-interp` C syntax-tree interpreter, and `hirb` alias have been retired. Use `jayotee` (or `jayotee -i [FILE.jyt]`), `jayotee build`, `jayotee check`, `jayotee test`, and `jayotee phase`.
 

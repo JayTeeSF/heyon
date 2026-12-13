@@ -1,6 +1,6 @@
 # Callable name suffixes
 
-Jayotee function and actor names may end in `?` or `!`:
+JAyoTee function and actor names may end in `?` or `!`:
 
 ```jayotee
 fn ready?(value)

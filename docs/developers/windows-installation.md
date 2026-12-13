@@ -1,9 +1,9 @@
-# Install and verify Jayotee on Windows x64
+# Install and verify JAyoTee on Windows x64
 
-> **Current scope:** this ZIP is a native runtime promotion test, not the final Jayotee compiler installer. It temporarily discovers or installs Microsoft C++ Build Tools so Windows itself compiles the receipt. The promoted product archive must instead contain `jayotee.exe`, its LLVM/linker/runtime closure, and require no Visual Studio installation.
+> **Current scope:** this ZIP is a native runtime promotion test, not the final JAyoTee compiler installer. It temporarily discovers or installs Microsoft C++ Build Tools so Windows itself compiles the receipt. The promoted product archive must instead contain `jayotee.exe`, its LLVM/linker/runtime closure, and require no Visual Studio installation.
 
 
-Jayotee's native Windows promotion test is distributed as a small ZIP. You do not need Git, Make, a Unix shell, a complete Jayotee source checkout, a specific ZIP filename, or a specific extracted-folder name on the Windows machine. Extract it anywhere and double-click `START-HERE.cmd`; do not type PowerShell commands.
+JAyoTee's native Windows promotion test is distributed as a small ZIP. You do not need Git, Make, a Unix shell, a complete JAyoTee source checkout, a specific ZIP filename, or a specific extracted-folder name on the Windows machine. Extract it anywhere and double-click `START-HERE.cmd`; do not type PowerShell commands.
 
 Administrator rights are not required to execute the test. If Microsoft C++ Build Tools are absent, Windows may show a UAC prompt only for that prerequisite installation. Running the test as Administrator does not bypass CrowdStrike, Defender, AppLocker, or WDAC.
 
@@ -20,7 +20,7 @@ decision before the program enters `main`.
 The current bundle therefore:
 
 1. compiles a minimal kernel32-only launch probe;
-2. stages it under `%LOCALAPPDATA%\Programs\Jayotee\PromotionTest\VERSION`
+2. stages it under `%LOCALAPPDATA%\Programs\JAyoTee\PromotionTest\VERSION`
    instead of executing from Downloads;
 3. records SHA-256, Authenticode status, and Zone.Identifier presence;
 4. runs the launch probe before the complete runtime receipt;
@@ -65,7 +65,7 @@ This route creates a short-lived Windows Server VM hosted by Microsoft, restrict
 - Homebrew on the Mac;
 - Microsoft Windows App or another RDP client on the Mac.
 
-From the Jayotee repository, run:
+From the JAyoTee repository, run:
 
 ```sh
 ./bin/jayotee windows azure-create
@@ -111,7 +111,7 @@ The VM and public IP can incur Azure charges while they exist. Deleting the comp
 
 ### 1. Build the Windows test ZIP on macOS or Linux
 
-From the Jayotee repository:
+From the JAyoTee repository:
 
 ```sh
 ./bin/jayotee windows runtime-test-bundle \
@@ -157,7 +157,7 @@ This installation is temporary promotion scaffolding. It will be removed from th
 
 The latest returned v0.99.286a evidence is more specific than the first access-denied run:
 
-- the minimal kernel32-only launch probe executes successfully from the Jayotee user-install area;
+- the minimal kernel32-only launch probe executes successfully from the JAyoTee user-install area;
 - the richer aggregate runtime receipt compiles and links;
 - endpoint policy denies that aggregate before `main`.
 
@@ -167,7 +167,7 @@ v0.99.291a runs a control image plus every independently compiled receipt, and c
 launch probe -> control -> platform -> process -> IOCP -> HTTP -> managed -> aggregate
 ```
 
-The control uses the same component-receipt scaffold but no Jayotee runtime API. If it is blocked after the launch probe passes, the evidence points to policy shared by the component-image form rather than a specific runtime API. If control passes, the first later block isolates the runtime boundary.
+The control uses the same component-receipt scaffold but no JAyoTee runtime API. If it is blocked after the launch probe passes, the evidence points to policy shared by the component-image form rather than a specific runtime API. If control passes, the first later block isolates the runtime boundary.
 
 Return `windows-native-component-evidence.txt`, `windows-endpoint-policy-evidence.txt`, and the log. Each attempt records a distinct SHA-256, Authenticode state, Zone.Identifier state, and available Code Integrity, AppLocker, Defender, and CrowdStrike/Falcon Application events. The aggregate omits the separately tested unused managed object and does not link `winhttp.lib`; WinHTTP is loaded dynamically. Keep CrowdStrike and other endpoint protection enabled.
 
@@ -216,7 +216,7 @@ jayotee build .\hello.jyt -o .\hello.exe
 .\hello.exe
 ```
 
-The final Windows archive should install under `%LOCALAPPDATA%\Programs\Jayotee\VERSION`, add its `bin` directory to the user `PATH`, and include a precompiled runtime plus contained LLVM/LLD components. Optional `.jyt` file association, editor extensions, and a desktop IDE can be added later without changing the command-line language model.
+The final Windows archive should install under `%LOCALAPPDATA%\Programs\JAyoTee\VERSION`, add its `bin` directory to the user `PATH`, and include a precompiled runtime plus contained LLVM/LLD components. Optional `.jyt` file association, editor extensions, and a desktop IDE can be added later without changing the command-line language model.
 
 ## Generate the test ZIP from the source checkout
 

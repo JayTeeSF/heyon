@@ -17,7 +17,7 @@ quit
 ## Values and comparisons
 
 ```jayotee
-let name = 'Jayotee person'
+let name = 'JAyoTee person'
 let answer = 40 + 2
 says 'Hello, ' + name
 says 'Count: ' + answer
@@ -30,7 +30,7 @@ quit
 ## JSON/hash object
 
 ```jayotee
-let doc = {'name':'Jayotee','visits':2,'ok':true}
+let doc = {'name':'JAyoTee','visits':2,'ok':true}
 doc.name
 doc = {...doc, visits: doc.visits + 1}
 doc.to_json
@@ -42,7 +42,7 @@ quit
 
 ```jayotee
 let xs = [1, 2]
-xs = [...xs, {name:'Jayotee'}]
+xs = [...xs, {name:'JAyoTee'}]
 xs[2]
 xs.to_json
 quit
@@ -167,7 +167,7 @@ stop sink_actor
 quit
 ```
 
-## Real Jayotee process ring
+## Real JAyoTee process ring
 
 ```jayotee
 actor ring_node(id)
@@ -238,7 +238,7 @@ fn add(a, b)
   a + b
 end
 
-says greet('Jayotee person')
+says greet('JAyoTee person')
 says add(40, 2)
 functions
 quit

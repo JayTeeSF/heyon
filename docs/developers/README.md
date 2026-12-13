@@ -1,14 +1,14 @@
-# Jayotee developer documentation
+# JAyoTee developer documentation
 
-Jayotee is an immutable, native application language built around ordinary values, functions, lexical modules, isolated actors, stateless workers, and explicit effects.
+JAyoTee is an immutable, native application language built around ordinary values, functions, lexical modules, isolated actors, stateless workers, and explicit effects.
 
 Start here:
 
 ## Learning paths
 
-1. [Why Jayotee?](why-jayotee.md)
+1. [Why JAyoTee?](why-jayotee.md)
 2. [Quick start](00-quick-start.md)
-3. [Tour of Jayotee](02-tour-of-jayotee.md) & [Browser playground](04-browser-playground.md)
+3. [Tour of JAyoTee](02-tour-of-jayotee.md) & [Browser playground](04-browser-playground.md)
 4. [Language guide](01-language-guide.md)
 5. [Language reference](13-language-reference.md)
 6. [Modules and imports](modules-and-packages.md)

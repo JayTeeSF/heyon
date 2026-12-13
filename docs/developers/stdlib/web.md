@@ -1,6 +1,6 @@
 # Web stdlib (`stdlib:Web`)
 
-`stdlib:Web` is Jayotee's official web surface. Use it for normal application code:
+`stdlib:Web` is JAyoTee's official web surface. Use it for normal application code:
 
 ```jayotee
 import 'stdlib:Web'
@@ -10,7 +10,7 @@ It sits above the lower-level `stdlib:Http` parser/serializer and `stdlib:Net` l
 
 ## Why dispatch works without opening a socket
 
-`Web.dispatch(routes, request)` takes ordinary Jayotee values and returns an ordinary response value. That lets controller and routing specs run quickly and deterministically with no port conflicts, no sleeps, and no network flakiness.
+`Web.dispatch(routes, request)` takes ordinary JAyoTee values and returns an ordinary response value. That lets controller and routing specs run quickly and deterministically with no port conflicts, no sleeps, and no network flakiness.
 
 A real service still uses sockets at the boundary. Build the executable descriptor with `Web.service(routes, options)` and consume it with `Web.start(service)`; `Web.serve(routes, options)` is the convenience composition of those two operations. Most app behavior should be tested below that boundary; a smaller number of integration specs can exercise `Web.serve`/listener plumbing.
 
@@ -616,6 +616,6 @@ Web.serve(routes, {listener: listener, max_requests: 1, workers: 2})
 
 ## Request execution budgets and `.jytx` views
 
-- **30-second default request budget:** Every `Web.serve` request runs under a 30-second execution budget by default (`HEY_WEB_REQUEST_BUDGET_DEFAULT_MS = 30000`). A runaway pure-Jayotee handler unwinds cleanly at its next safepoint and returns an error response instead of wedging the server.
+- **30-second default request budget:** Every `Web.serve` request runs under a 30-second execution budget by default (`HEY_WEB_REQUEST_BUDGET_DEFAULT_MS = 30000`). A runaway pure-JAyoTee handler unwinds cleanly at its next safepoint and returns an error response instead of wedging the server.
 - **No blocking native calls in handlers:** The MIR verifier checks at compile time (`L-ACT-37`) that blocking native extensions aren't called straight inside a Web route handler; hand heavy or blocking work to a bounded `Jobs` pool instead.
 - **First-class `.jytx` views:** Alongside `stdlib:Ehy` templates, you can write `.jytx` files directly and import them into controllers. The frontend compiles `.jytx` with 1:1 original source spans and content-addressed caching.

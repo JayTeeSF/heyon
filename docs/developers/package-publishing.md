@@ -1,4 +1,4 @@
-# Publishing a Jayotee package
+# Publishing a JAyoTee package
 
 ## Repository layout
 
@@ -19,7 +19,7 @@ A minimal manifest:
   "manifest_version": 1,
   "name": "my_package",
   "version": "0.1.0",
-  "description": "A useful Jayotee package",
+  "description": "A useful JAyoTee package",
   "modules": {
     "main": "src/main.jyt"
   },
@@ -40,7 +40,7 @@ jayotee package verify .
 jayotee package pack . --out dist
 ```
 
-The maintained command body is Jayotee; release distributions compile it with LLVM for the target environment. Packing uses `stdlib:Archive` deterministic ZIP bytes and emits canonical JSON release metadata with archive, manifest, and content SHA-256 values. Run it from a clean checkout. Commit the manifest and lockfile, but normally ignore `dist/`.
+The maintained command body is JAyoTee; release distributions compile it with LLVM for the target environment. Packing uses `stdlib:Archive` deterministic ZIP bytes and emits canonical JSON release metadata with archive, manifest, and content SHA-256 values. Run it from a clean checkout. Commit the manifest and lockfile, but normally ignore `dist/`.
 
 A published package names its public surface. `jayotee package pack` refuses any module listed under `modules` in the manifest that has no `exposes` line, and names the file and the module:
 
@@ -66,7 +66,7 @@ gh release create v0.1.0 \
   dist/my_package-0.1.0.zip \
   dist/my_package-0.1.0.release.json \
   --title "my_package 0.1.0" \
-  --notes "Initial immutable Jayotee package release."
+  --notes "Initial immutable JAyoTee package release."
 ```
 
 Consumers should use the release asset URL and hashes from the release JSON, never a branch-generated GitHub source archive.
@@ -88,7 +88,7 @@ Installation verifies the archive, exact manifest bytes, and canonical declared 
 
 Use `jayotee package verify-install PATH` to audit an installed package. Package checksum, lockfile pinning, and `exposes` verification are always enforced (`HEY_PACKAGE_VERIFY=off` has been removed).
 
-## Vendoring a Jayotee distribution
+## Vendoring a JAyoTee distribution
 
 ```sh
 jayotee package vendor-dist --source dist/jayotee-VERSION-TARGET --dest vendor/jayotee/TARGET
@@ -118,7 +118,7 @@ Use the package-project generator instead of copying another package by hand:
 ```sh
 jayotee package init my_package \
   --path "$HOME/dev/my_package" \
-  --description "Reusable helpers for Jayotee applications"
+  --description "Reusable helpers for JAyoTee applications"
 ```
 
 The generated project includes code, specs, `VERSION`, `jyt-package.json`, all

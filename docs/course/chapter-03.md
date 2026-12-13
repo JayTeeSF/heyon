@@ -1,7 +1,7 @@
 # Chapter 3 — A Tour of the Language
 
-This chapter teaches enough Jayotee to read every example in the rest of
-the book. Jayotee's surface syntax is deliberately small and line-oriented:
+This chapter teaches enough JAyoTee to read every example in the rest of
+the book. JAyoTee's surface syntax is deliberately small and line-oriented:
 one statement per line, blocks closed with `end`, no semicolons. The
 single exception is bracket continuation: a statement keeps going
 across lines while a `(`, `[`, or `{` it opened is still unclosed, so
@@ -34,7 +34,7 @@ end
 
 - `program ... end` is the entry point.
 - `let` introduces a **binding** — a name for a value. Bindings are
-  how Jayotee talks about "variables," but remember from Chapter 1 that
+  how JAyoTee talks about "variables," but remember from Chapter 1 that
   values themselves are **immutable** (never modified in place).
 - `set x = ...` rebinds an existing name to a *new* value. `let`
   creates; `set` replaces. The old value is not altered — the name
@@ -51,7 +51,7 @@ end
 
 ## Strings
 
-Jayotee has two string literal forms with different superpowers:
+JAyoTee has two string literal forms with different superpowers:
 
 - **Single-quoted** strings are *raw*: backslashes and `#{...}` are
   literal text. Only two escapes are recognized — `\'` for a quote and
@@ -116,12 +116,12 @@ else
 end
 ```
 
-Jayotee tries the conditions from top to bottom and runs only the first
+JAyoTee tries the conditions from top to bottom and runs only the first
 one that holds; the `else` part runs when none does, and it can be
 left out. Writing `elsif c` means exactly the same as writing `else`
 followed by a nested `if c`; the compiler turns it into that nested
 form before anything else looks at it. (It is spelled `elsif`, as in
-Ruby; `elif` and `else if` are not Jayotee.)
+Ruby; `elif` and `else if` are not JAyoTee.)
 
 When every test compares one value against fixed choices, `case` says
 so directly:
@@ -178,7 +178,7 @@ compile-time casing error even on a filesystem that would tolerate
 it. By
 convention, functions returning true/false end with `?`. The
 **standard library** (`stdlib/`) ships modules for text, files,
-processes, networking, JSON, and more — and, because Jayotee is
+processes, networking, JSON, and more — and, because JAyoTee is
 self-hosted, the compiler's own stages (`HeyParser`, `HeyLlvm`, …) are
 simply more stdlib modules.
 
@@ -194,7 +194,7 @@ whose `ok` field is true or false — records are defined in Chapter 4).
 
 ## Discussion questions
 
-1. Jayotee separates `let` (create) from `set` (rebind). What class of
+1. JAyoTee separates `let` (create) from `set` (rebind). What class of
    bug does this distinction catch that a single `=` cannot?
 2. Raw single-quoted strings keep backslashes literal. When is that a
    feature? (Hint: Chapter 9 embeds one language inside another, and

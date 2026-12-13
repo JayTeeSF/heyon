@@ -1,8 +1,8 @@
 # Quick start
 
-You want to run your first Jayotee program and see native compilation in action right away. Within two minutes you'll build Jayotee, run a script, compile a standalone binary, and test an embedded spec.
+You want to run your first JAyoTee program and see native compilation in action right away. Within two minutes you'll build JAyoTee, run a script, compile a standalone binary, and test an embedded spec.
 
-## Build Jayotee
+## Build JAyoTee
 
 From a source checkout:
 
@@ -10,7 +10,7 @@ From a source checkout:
 make -j8
 ```
 
-Run a source file directly (Jayotee caches the compiled native binary so repeat runs take 2–3 ms):
+Run a source file directly (JAyoTee caches the compiled native binary so repeat runs take 2–3 ms):
 
 ```sh
 ./bin/jayotee hello.jyt
@@ -145,7 +145,7 @@ Operator shape is fixed by the language registry. Imports can supply or override
 
 ## Embedded specs and everyday tools
 
-Every Jayotee file can carry its own executable specs right next to the code:
+Every JAyoTee file can carry its own executable specs right next to the code:
 
 ```jayotee
 spec 'answer'
@@ -157,7 +157,7 @@ program
 end
 ```
 
-Run the spec, auto-fix warnings, or inspect how Jayotee compiled your hot loops:
+Run the spec, auto-fix warnings, or inspect how JAyoTee compiled your hot loops:
 
 ```sh
 ./bin/jayotee test answer.jyt

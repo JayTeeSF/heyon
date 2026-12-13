@@ -1,6 +1,6 @@
 # Compiler phases
 
-Jayotee compiles every `.jyt` and `.jytx` program, standard library module, spec, LSP query, and interactive `jayotee` prompt entry through one eight-stage pipeline driven by Jayotee's pure-Jayotee compiler driver (`jayotee build-self`, `tools/jyt_selfc_pipeline.jyt`):
+JAyoTee compiles every `.jyt` and `.jytx` program, standard library module, spec, LSP query, and interactive `jayotee` prompt entry through one eight-stage pipeline driven by JAyoTee's pure-JAyoTee compiler driver (`jayotee build-self`, `tools/jyt_selfc_pipeline.jyt`):
 
 ```text
 source files (.jyt / .jytx) + import graph
@@ -12,7 +12,7 @@ source files (.jyt / .jytx) + import graph
   -> 7. Zero-RC borrows, zero-copy actor last-use moves, Perceus reuse, lexical scope arenas (HeyMirLiveness + HeyMirOwnership)
   -> 8. Independent verifier (HeyMirVerify: SSA, RC, regions, L-ACT-37 blocking check)
         -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc) + hermetic llc/lld
-        -> or pure-Jayotee Tier-0 Mach-O/ELF dev codegen (--dev --tier0)
+        -> or pure-JAyoTee Tier-0 Mach-O/ELF dev codegen (--dev --tier0)
 ```
 
 `HeyProgramResolution` admits source through `HeySyntaxTree` (integer parser frames) and `HeyHirStatements` (integer statement plans), retaining Core AST nodes and numeric resolution facts in one admitted snapshot. Legacy statement-tree `.ast`/`.syntax` sidecars, text-IR scanners, `STRING_TABLE_LOOKUP` blobs, `hey_runtime_callables.inc`, and the C syntax-tree interpreter are retired.
@@ -40,13 +40,13 @@ source files (.jyt / .jytx) + import graph
 ./bin/jayotee phase run build/app.mir -- argument
 ```
 
-Each phase consumes the previous phase's artifact. `admit` writes the `hey-admitted-program` v6 record: the admitted dependency graph, every unit's held bytes and digest, the resolution, and the producer (Jayotee release and syntax/resolver schemas). `hir` lowers that record and writes a `hey-hir-artifact` v1; `mir` lowers that to a verified `hey-mir-artifact` v1; `llvm`, `build`, and `run` verify and lower that MIR artifact. Each phase checks its input's format, version, producer, and source identity before running and reads no source, so an edit after `admit` does not change the later artifacts.
+Each phase consumes the previous phase's artifact. `admit` writes the `hey-admitted-program` v6 record: the admitted dependency graph, every unit's held bytes and digest, the resolution, and the producer (JAyoTee release and syntax/resolver schemas). `hir` lowers that record and writes a `hey-hir-artifact` v1; `mir` lowers that to a verified `hey-mir-artifact` v1; `llvm`, `build`, and `run` verify and lower that MIR artifact. Each phase checks its input's format, version, producer, and source identity before running and reads no source, so an edit after `admit` does not change the later artifacts.
 
 For day-to-day performance and ownership inspection without dumping raw MIR:
 
 - `./bin/jayotee explain --ownership --regions --warn-boxed app.jyt` prints plain-English escape reasons, scalar replacement, region spans, and boxed fallbacks straight from the verified MIR artifact.
 - `./bin/jayotee build --phase-profile build/profile.json app.jyt -o build/app` writes per-phase compile timings to JSON.
-- `./bin/jayotee build --dev --tier0 app.jyt -o build/app` uses Jayotee's pure-Jayotee Tier-0 Mach-O/ELF codegen for quick edit-compile-run loops.
+- `./bin/jayotee build --dev --tier0 app.jyt -o build/app` uses JAyoTee's pure-JAyoTee Tier-0 Mach-O/ELF codegen for quick edit-compile-run loops.
 
 ## Exact compiler nodes and deterministic identity
 
@@ -54,7 +54,7 @@ Syntax nodes carry exact byte spans, and resolved declarations carry numeric `(u
 
 ## Standard library vs OS PAL intrinsics
 
-Before adding any runtime C entrypoint, check whether the feature belongs in pure Jayotee (`stdlib/*.jyt`). Codecs (`Deflate`, `Zlib`, `Gzip`, `Xz`, `Zstd`, `Tar`), arbitrary-precision math (`BigInt`), package management (`Packages`), `Json`, `Path`, `Text`, `Http` (including RFC 9112 parser helpers), `Web`, `Jobs`, and `JobsCluster` all live in `stdlib/*.jyt` and compile straight through MIR-SSA.
+Before adding any runtime C entrypoint, check whether the feature belongs in pure JAyoTee (`stdlib/*.jyt`). Codecs (`Deflate`, `Zlib`, `Gzip`, `Xz`, `Zstd`, `Tar`), arbitrary-precision math (`BigInt`), package management (`Packages`), `Json`, `Path`, `Text`, `Http` (including RFC 9112 parser helpers), `Web`, `Jobs`, and `JobsCluster` all live in `stdlib/*.jyt` and compile straight through MIR-SSA.
 
 Only low-level OS syscalls, scheduler primitives, and slab/region allocators enter the C Operating System Platform Abstraction Layer (`PAL`):
 

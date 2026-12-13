@@ -1,6 +1,6 @@
 # Static browser playground and learning portal
 
-Jayotee publishes the Tour of Jayotee as a static HTML/CSS/JavaScript application. It is generated as part of the ordinary documentation site, so it can be committed directly to `static hosting` and served by GitHub Pages without an API server.
+JAyoTee publishes the Tour of JAyoTee as a static HTML/CSS/JavaScript application. It is generated as part of the ordinary documentation site, so it can be committed directly to `static hosting` and served by GitHub Pages without an API server.
 
 ## Publish with the documentation site
 
@@ -31,10 +31,10 @@ There is no `/api/run` endpoint and no `./bin/jayotee learn serve` command.
 
 ## Browser backend
 
-The browser backend is a constrained Jayotee-to-JavaScript transpiler and runtime. Execution occurs in a Web Worker:
+The browser backend is a constrained JAyoTee-to-JavaScript transpiler and runtime. Execution occurs in a Web Worker:
 
 ```text
-Jayotee editor source
+JAyoTee editor source
   -> browser-safe parser/transpiler
   -> generated JavaScript
   -> isolated Web Worker runtime
@@ -52,7 +52,7 @@ It supports the complete maintained eight-lesson Tour surface:
 - virtual in-memory files, handles, and Result values;
 - route values and pure web dispatch.
 
-This is deliberately not the native compiler pretending to be available on a static host. Browser support is an explicit secondary output backend with parity fixtures against the ordinary Tour programs. Native Jayotee remains the performance and deployment north star.
+This is deliberately not the native compiler pretending to be available on a static host. Browser support is an explicit secondary output backend with parity fixtures against the ordinary Tour programs. Native JAyoTee remains the performance and deployment north star.
 
 ## Inspect generated Tour assets
 

@@ -1,6 +1,6 @@
-# Input and output in Jayotee
+# Input and output in JAyoTee
 
-Jayotee moves bytes through opaque handles and layers protocols on top. Live files, mappings, child streams, pipes, TCP connections, UDP sockets, and cancellation tokens are runtime resources—not JSON descriptors.
+JAyoTee moves bytes through opaque handles and layers protocols on top. Live files, mappings, child streams, pipes, TCP connections, UDP sockets, and cancellation tokens are runtime resources—not JSON descriptors.
 
 ## Common stream operations
 

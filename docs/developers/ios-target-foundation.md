@@ -1,8 +1,8 @@
 # iOS and iPadOS target foundation
 
-Jayotee has one maintained native iOS direction plus a structural object-emission surface:
+JAyoTee has one maintained native iOS direction plus a structural object-emission surface:
 
-- [`jayotee mobile ios native-app`](ios-native-app.md) lowers ordinary Jayotee through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
+- [`jayotee mobile ios native-app`](ios-native-app.md) lowers ordinary JAyoTee through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
 - `jayotee mobile ios sdk` emits structural device/simulator probe objects;
 
 ## Check the native prerequisites
@@ -52,14 +52,14 @@ The structural bundle currently proves:
 
 The structural SDK alone does not prove:
 
-- application behavior from ordinary Jayotee;
+- application behavior from ordinary JAyoTee;
 - simulator launch;
 - real-device launch;
 - code signing or provisioning profiles;
 - signed IPA production;
 - App Store submission.
 
-The direct-native application command now closes UIKit linking and direct Jayotee function invocation. Device signing, provisioning, archive/IPA generation, and App Store validation remain separate evidence levels.
+The direct-native application command now closes UIKit linking and direct JAyoTee function invocation. Device signing, provisioning, archive/IPA generation, and App Store validation remain separate evidence levels.
 
 ## Canonical `$HOME/dev` commands
 

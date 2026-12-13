@@ -2,7 +2,7 @@
 
 ## Decision
 
-Jayotee's public concurrency model is:
+JAyoTee's public concurrency model is:
 
 ```text
 immutable values
@@ -87,4 +87,4 @@ Use sequence tagging and `.resequence` when only result order matters. Use `part
 
 ## Runtime boundary
 
-The runtime may use queue nodes, work stealing, condition variables, atomics, or platform completion APIs internally. None of those mechanisms may expose shared mutable state or channel ownership to Jayotee programs.
+The runtime may use queue nodes, work stealing, condition variables, atomics, or platform completion APIs internally. None of those mechanisms may expose shared mutable state or channel ownership to JAyoTee programs.

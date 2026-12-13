@@ -1,7 +1,7 @@
-# Install, Cross-Compile & Deploy Everywhere with Jayotee
+# Install, Cross-Compile & Deploy Everywhere with JAyoTee
 
 > Web edition (with inline SVG diagrams): https://jayotee.org/docs/install-and-deploy.html
-> Audited against Jayotee **v0.1.4**.
+> Audited against JAyoTee **v0.1.4**.
 >
 > **Pre-release notice:** Public one-line installer downloads (`install.sh` / `install.ps1`) and prebuilt release archives are currently **held pending public release**. Until the public release goes live, install from a local source checkout (`./install.sh`) or an offline SDK directory (`--from-dir DIR`).
 
@@ -9,7 +9,7 @@ You want to ship a Command-Line Interface (CLI) tool, a web service, a desktop a
 
 ## 1. One-Line Zero-Dependency Install (macOS, Linux, Windows)
 
-Everything Jayotee needs—its self-hosted compiler, LLVM linkers (`ld.lld`, `lld-link`, `ld64.lld`), standard library, modular runtime, and Language Server Protocol (LSP) server—ships inside one ~97 MB bundle verified by Secure Hash Algorithm 256-bit (SHA-256) before extraction. Zero Clang, zero Xcode, zero Visual Studio, zero Ruby.
+Everything JAyoTee needs—its self-hosted compiler, LLVM linkers (`ld.lld`, `lld-link`, `ld64.lld`), standard library, modular runtime, and Language Server Protocol (LSP) server—ships inside one ~97 MB bundle verified by Secure Hash Algorithm 256-bit (SHA-256) before extraction. Zero Clang, zero Xcode, zero Visual Studio, zero Ruby.
 
 **macOS & Linux:**
 ```sh
@@ -21,7 +21,7 @@ curl -fsSL https://jayotee.org/install.sh | sh
 irm https://jayotee.org/install.ps1 | iex
 ```
 
-Both scripts install under `~/.jyt` (macOS/Linux) or `%LOCALAPPDATA%\Jayotee` (Windows), update `PATH`, and finish by running `jayotee doctor`:
+Both scripts install under `~/.jyt` (macOS/Linux) or `%LOCALAPPDATA%\JAyoTee` (Windows), update `PATH`, and finish by running `jayotee doctor`:
 
 ```text
 $ jayotee doctor
@@ -162,11 +162,11 @@ ENTRYPOINT ["/app/server"]
 
 ### Production Deploy Modes: Choose Compiled Binary vs. Inspectable Source
 
-Jayotee supports **two first-class production deployment modes** side-by-side—pick whichever fits your security, operations, and iteration model:
+JAyoTee supports **two first-class production deployment modes** side-by-side—pick whichever fits your security, operations, and iteration model:
 
 | Dimension | Mode 1 — Compiled Binary Only | Mode 2 — Inspectable / Editable Source |
 |---|---|---|
-| **What lands on the server** | Single native executable (with static assets baked in via `embed_text` / `embed_bytes`) | Lightweight Jayotee runner (`install.sh --runtime-only` / `install.ps1 -RuntimeOnly`) + your `.jyt` source tree |
+| **What lands on the server** | Single native executable (with static assets baked in via `embed_text` / `embed_bytes`) | Lightweight JAyoTee runner (`install.sh --runtime-only` / `install.ps1 -RuntimeOnly`) + your `.jyt` source tree |
 | **Source code on server** | **Zero `.jyt` source** (IP-protected, immutable artifact) | **Full `.jyt` source** (SSH in, read/inspect/hot-edit directly) |
 | **Toolchain / SDK on server** | **Zero compiler, zero SDK, zero `stdlib/`** | Lightweight runner + `stdlib/` only (dev LSP, REPL, formatter, auditor, packager, and cross-compile targets omitted) |
 | **Build / deploy command** | `jayotee build --release --target linux-x64 server.jyt -o dist/server` | `curl -fsSL https://jayotee.org/install.sh \| sh -s -- --runtime-only` then `jayotee run server.jyt` (or `jayotee server.jyt`) |
@@ -200,7 +200,7 @@ ssh prod '/opt/jayotee/bin/jayotee run /srv/myapp/server.jyt'
 
 ## 6. Track 3 — Desktop GUI Apps (macOS, Windows, Linux via `jyt_native` `.jytx`)
 
-Write `.jytx` screens once—Jayotee compiles `.jytx` natively with 1:1 line numbers so `jayotee test counter.jytx` verifies clicks and state transitions on any laptop without Xcode, Wine, or a VM:
+Write `.jytx` screens once—JAyoTee compiles `.jytx` natively with 1:1 line numbers so `jayotee test counter.jytx` verifies clicks and state transitions on any laptop without Xcode, Wine, or a VM:
 
 ```jayotee
 import 'pkg:jyt_native/app'
@@ -241,7 +241,7 @@ end
 ```
 
 Package per desktop OS:
-- **macOS (`.app` / `.dmg`) — works today:** `jayotee-mac-app.sh --source counter.jytx --name Counter --bundle-id com.example.counter --renderer gpu --out dist/mac` (supports `--renderer widgets` for AppKit or `--renderer gpu` for pure-Jayotee Metal), then wrap with `hdiutil create ... dist/Counter.dmg`.
+- **macOS (`.app` / `.dmg`) — works today:** `jayotee-mac-app.sh --source counter.jytx --name Counter --bundle-id com.example.counter --renderer gpu --out dist/mac` (supports `--renderer widgets` for AppKit or `--renderer gpu` for pure-JAyoTee Metal), then wrap with `hdiutil create ... dist/Counter.dmg`.
 - **Windows (`.exe` / installer) — works today:** configure `jayotee-windows-app.json` (`"kind": "native"`, `"source": "counter.jytx"`) and run `jayotee-windows-app check ./my-windows-app`.
 - **Linux (native binary / `.AppImage` / `.deb`) — partly works:** `jayotee-linux-app.sh --source counter.jytx --name counter --out dist/linux` (GTK3/software renderer; Vulkan/Wayland GPU mode is proposed).
 

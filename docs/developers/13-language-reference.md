@@ -1,4 +1,4 @@
-# Jayotee language reference
+# JAyoTee language reference
 
 This page is the compact source-language reference. It describes the settled contract consumed by the restructured frontend.
 
@@ -74,7 +74,7 @@ There is no assignment expression.
 
 Ordinary programs use `.jyt`. Files ending in `.jytx` are first-class template/component files lowered directly by the frontend with 1:1 original source spans and content-addressed caching. You can import or run a `.jytx` file anywhere you use a `.jyt` file.
 
-Jayotee keeps its global prelude deliberately slim: file, time, crypto, environment, and process helpers live in explicit standard library modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). Legacy bare globals are retired; `jayotee fix PATH` rewrites older scripts automatically.
+JAyoTee keeps its global prelude deliberately slim: file, time, crypto, environment, and process helpers live in explicit standard library modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). Legacy bare globals are retired; `jayotee fix PATH` rewrites older scripts automatically.
 
 ## Functions
 
@@ -211,7 +211,7 @@ program uses.
 
 These are refused at their line: an `elsif` outside an `if`, a `when` outside a `case`, a statement between
 `case` and its first `when`, a `case` with no `when`, and an Int or String literal listed in two arms of
-one `case`. `elif` and `else if` are not Jayotee spellings.
+one `case`. `elif` and `else if` are not JAyoTee spellings.
 
 Actors add `receive`, `send`, lifecycle, link, monitor, and supervision forms. Workers/Jobs are documented separately.
 
@@ -247,7 +247,7 @@ a and b or c  # (a and b) or c
 
 ### Casts convey type, annotations do not
 
-Jayotee is fully typed and the compiler fully recognizes and enforces every type.
+JAyoTee is fully typed and the compiler fully recognizes and enforces every type.
 What changes is only *how a type is indicated in user-facing source*: instead of a
 written `-> type` annotation (no `-> bool`/`-> i64` in user code), a value is
 **cast**, and the compiler reads the exact same type off the cast. This is a
@@ -261,9 +261,9 @@ real as if it had been written out.
 | `x.to_s` | `Str` | |
 | `x.to_f` | `Float` | |
 
-The callable scalar constructors are aliases for Jayotee's strict conversions:
+The callable scalar constructors are aliases for JAyoTee's strict conversions:
 `Int(value)` uses `to_i`, `Float(value)` uses `to_f`, and `String(value)` uses
-`to_s`. `Bool(value)` applies Jayotee truthiness: only `false` and `nil` become
+`to_s`. `Bool(value)` applies JAyoTee truthiness: only `false` and `nil` become
 false; `0`, `''`, and empty collections are true. On text, `to_i`, `Int`, `to_f`,
 and `Float` parse strictly: the whole string must be a valid number or conversion
 fails at run time. Use `Int.parse(text)` / `Float.parse(text)` (or `Text.parse_int`)

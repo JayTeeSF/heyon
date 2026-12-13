@@ -1,14 +1,14 @@
-# Writing idiomatic fast Jayotee and auditing hot loops with `--warn-boxed`
+# Writing idiomatic fast JAyoTee and auditing hot loops with `--warn-boxed`
 
 Suppose you write a log analyzer that hashes millions of lines, tallies per-route counts in a `Map`, and parses integer timestamps out of a multi-gigabyte file. You don't want to litter your source with explicit integer type annotations, borrow lifetimes, or `unsafe` blocks just to get compiled speed.
 
-Jayotee never asks for user type annotations. Through Static Single Assignment (`MIR-SSA -> LLVM SSA`) and the cached Link-Time Optimization (`ThinLTO`) Operating System Platform Abstraction Layer (`PAL`, `pal.bc`), ordinary Jayotee compiles to CPU registers, contiguous unboxed arrays, single-probe flat maps, and zero-copy byte views when you lean on five idioms—and `jayotee check --warn-boxed` points out any hot loop that slipped back to dynamic dispatch.
+JAyoTee never asks for user type annotations. Through Static Single Assignment (`MIR-SSA -> LLVM SSA`) and the cached Link-Time Optimization (`ThinLTO`) Operating System Platform Abstraction Layer (`PAL`, `pal.bc`), ordinary JAyoTee compiles to CPU registers, contiguous unboxed arrays, single-probe flat maps, and zero-copy byte views when you lean on five idioms—and `jayotee check --warn-boxed` points out any hot loop that slipped back to dynamic dispatch.
 
 ## 1. Keep integer and bitwise math in CPU registers (`InlineInt`, `Bits`, `Binary`)
 
 What would you predict happens when a loop shifts and XORs a 64-bit hash accumulator without a single type annotation?
 
-In `v0.99.617a`, Jayotee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
+In `v0.99.617a`, JAyoTee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
 
 ```text
 Tier 1 — Proven i64 (HeyMirFacts interval proof):
@@ -48,7 +48,7 @@ Mixing strings, records, and integers inside the same hot array forces 32-byte `
 
 When you update a local array by rebinding its sole owner (`set counts = counts.put(idx, counts[idx] + 1)`), the compiler hoists `{ data_ptr, len }` out of the loop, eliminates proven bounds checks (including cyclic integer-array ranges), and mutates the backing buffer in place when it's uniquely owned (`refcount == 1`). Temporary tuples and small containers also benefit from scalar replacement (unboxing fields straight into registers), small records (`<= 4` fields) store entries inline without a secondary allocation, and counted numeric loops lower to SIMD reductions and `musttail` calls where eligible.
 
-When you send a large immutable array or record to an actor, Jayotee freezes it onto an atomic reference count with zero copying — or moves it straight across the mailbox if it's your last use of a uniquely owned value.
+When you send a large immutable array or record to an actor, JAyoTee freezes it onto an atomic reference count with zero copying — or moves it straight across the mailbox if it's your last use of a uniquely owned value.
 
 ## 3. Replace three-probe map updates with `Map.increment` and `Map.update`
 

@@ -1,6 +1,6 @@
 # Language conformance
 
-Jayotee conformance is an outside-in behavioral contract. An implementation conforms when it accepts/rejects the specified source and produces the specified observable behavior. Portable conformance does not require a particular host language, IR, object layout, or backend.
+JAyoTee conformance is an outside-in behavioral contract. An implementation conforms when it accepts/rejects the specified source and produces the specified observable behavior. Portable conformance does not require a particular host language, IR, object layout, or backend.
 
 ## Portable manifest
 
@@ -49,11 +49,11 @@ The conformance runner invokes the produced executable with the fixture's declar
 ./bin/subcmds/hey-conformance --adapter ./path/to/adapter
 ```
 
-An independent C, Rust, Go, JVM, JavaScript, WebAssembly, interpreter, or other implementation can therefore participate without adopting Jayotee's internal compiler pipeline.
+An independent C, Rust, Go, JVM, JavaScript, WebAssembly, interpreter, or other implementation can therefore participate without adopting JAyoTee's internal compiler pipeline.
 
 ## Reference implementation
 
-Jayotee's reference compiler uses the shared source contract:
+JAyoTee's reference compiler uses the shared source contract:
 
 ```text
 source -> tokens -> final syntax -> resolved names -> HIR -> MIR -> LLVM

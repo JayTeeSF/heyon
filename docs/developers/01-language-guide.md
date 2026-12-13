@@ -1,4 +1,4 @@
-# Jayotee language guide
+# JAyoTee language guide
 
 This guide describes the settled source language owned by the frontend.
 
@@ -40,7 +40,7 @@ end
 
 ## Values
 
-Jayotee's core values include:
+JAyoTee's core values include:
 
 - `nil`;
 - booleans;
@@ -107,7 +107,7 @@ See [Object field access](object-field-access.md) for fixed fields, callable fie
 
 `Int(value)` and `Float(value)` parse text strictly and fail on malformed input. When you're parsing untrusted input that might not be a valid number, use `Int.parse(text)` or `Float.parse(text)` (or `Text.parse_int(text)`), and use `BigInt.parse(text, radix)` for arbitrary-precision integers.
 
-Jayotee keeps its global prelude deliberately small: file, time, environment, process, and crypto operations live in explicit modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). If you're migrating older scripts that called retired bare globals, run `jayotee fix PATH` to rewrite them automatically.
+JAyoTee keeps its global prelude deliberately small: file, time, environment, process, and crypto operations live in explicit modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). If you're migrating older scripts that called retired bare globals, run `jayotee fix PATH` to rewrite them automatically.
 
 ## First-class `.jytx` templates
 

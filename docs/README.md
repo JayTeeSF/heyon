@@ -1,8 +1,8 @@
-# Jayotee documentation
+# JAyoTee documentation
 
-Jayotee documentation is split by purpose rather than by release history.
+JAyoTee documentation is split by purpose rather than by release history.
 
-- [`docs/developers`](developers/README.md) teaches people writing Jayotee programs.
+- [`docs/developers`](developers/README.md) teaches people writing JAyoTee programs.
 - [`docs/humans`](humans/documentation-organization.md) records stable language, compiler, runtime, verification, and maintenance design.
 
 The public site at `https://jayotee.org/docs/` is generated from the curated catalog in [`docs/public-docs.tsv`](public-docs.tsv). That catalog intentionally excludes agent prompts, alpha archaeology, stale migration reports, and application-specific scratch notes.

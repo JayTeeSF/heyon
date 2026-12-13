@@ -1,6 +1,6 @@
 # Repeatable Brand Architecture and Rebranding Playbook
 
-This guide documents the single-source brand architecture of Jayotee and the deterministic, repeatable procedure for rebranding the entire ecosystem from any brand configuration (`brand.json`) to any new brand — and doing so again cleanly without accumulated drift.
+This guide documents the single-source brand architecture of JAyoTee and the deterministic, repeatable procedure for rebranding the entire ecosystem from any brand configuration (`brand.json`) to any new brand — and doing so again cleanly without accumulated drift.
 
 ## 1. Single-Source Brand Architecture
 
@@ -25,7 +25,7 @@ brand.json (28 canonical keys)
 
 | Key | Current Value | Purpose |
 |---|---|---|
-| `lang_name` | `Jayotee` | Human-facing display name |
+| `lang_name` | `JAyoTee` | Human-facing display name |
 | `lang_slug` | `jayotee` | Lowercase repository/directory slug |
 | `lang_cli` | `jayotee` | Primary CLI executable name |
 | `lang_alias` | `jt` | Short CLI alias (`bin/jt -> jayotee`) |
@@ -56,7 +56,7 @@ brand.json (28 canonical keys)
 
 ### Consuming Brand Metadata in Applications and Tools
 
-- **Jayotee code**: `import 'stdlib:Brand'` exposes pure accessors (`Brand.name()`, `Brand.cli()`, `Brand.ext()`, `Brand.all()`, etc.) plus `Brand.i18n_catalog()` returning an `{en: {...}}` record directly consumable by `pkg:jyt_i18n` (`I18n.t` / `I18n.format`).
+- **JAyoTee code**: `import 'stdlib:Brand'` exposes pure accessors (`Brand.name()`, `Brand.cli()`, `Brand.ext()`, `Brand.all()`, etc.) plus `Brand.i18n_catalog()` returning an `{en: {...}}` record directly consumable by `pkg:jyt_i18n` (`I18n.t` / `I18n.format`).
 - **C runtime / native extensions**: `#include "jyt_brand.h"` (automatically included by `jyt_runtime.h`) provides `JYT_BRAND_*` macros.
 - **External UIs / web frontends / localization**: load `brand/locales/en.json` as the baseline catalog and layer additional locales beside it.
 - **Documentation**: edit `docs-src/**/*.ejyt`, `README.md.ejyt`, or `TRADEMARKS.md.ejyt`, then run:

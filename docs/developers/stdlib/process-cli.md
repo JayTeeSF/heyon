@@ -1,6 +1,6 @@
 # Processes, command-line arguments, and environment
 
-Use `stdlib:Process`, `stdlib:Cli`, and `stdlib:Env` for Jayotee-native command tools.
+Use `stdlib:Process`, `stdlib:Cli`, and `stdlib:Env` for JAyoTee-native command tools.
 
 ```jayotee
 import 'stdlib:Cli'

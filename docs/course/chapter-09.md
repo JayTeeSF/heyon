@@ -1,6 +1,6 @@
 # Chapter 9 — The Back End: Emitting LLVM
 
-The back end turns MIR into something a machine can run. Jayotee does not
+The back end turns MIR into something a machine can run. JAyoTee does not
 generate machine instructions itself; it generates **LLVM IR** and
 lets the LLVM toolchain do the last mile. This chapter explains that
 choice, teaches you to read a little LLVM IR, and maps the emitter —
@@ -20,8 +20,8 @@ types (`i64`, `i32`, `i1`, `ptr`) are written everywhere; code is
 organized into labeled basic blocks (Chapter 8) inside functions
 (`define ... { ... }`); global constants are named `@something`.
 
-For Jayotee, targeting LLVM completes a clean division of labor: every
-*decision* about what a Jayotee program means is made in Jayotee source
+For JAyoTee, targeting LLVM completes a clean division of labor: every
+*decision* about what a JAyoTee program means is made in JAyoTee source
 (Chapters 6–8 plus this emitter), while raw code-generation muscle —
 register allocation, instruction selection, optimization — is
 delegated to a battle-tested external tool through a documented,
@@ -47,7 +47,7 @@ entry:
   constants (`@.str.0`) and referenced by pointer.
 - Temporaries are numbered `%t0, %t1, ...` in emission order.
 - A `say` of a plain string becomes a call to `puts`, the C library's
-  print-line routine. No Jayotee runtime needed for this program.
+  print-line routine. No JAyoTee runtime needed for this program.
 
 Now a real excerpt from a compiled actor's message dispatch — this is
 Chapter 5's `msg.kind == 'scan'` comparison, exactly as emitted:

@@ -1,10 +1,10 @@
 # Implementation status
 
-The public manual describes the settled Jayotee language contract (currently `v0.99.617a`). This page shows what ships today and how release availability is tracked without weakening that contract.
+The public manual describes the settled JAyoTee language contract (currently `v0.99.617a`). This page shows what ships today and how release availability is tracked without weakening that contract.
 
 ## One compiler, every surface
 
-One pure-Jayotee frontend and one MIR-SSA middle-end own tokenization, `.jytx` template lowering, Core AST desugaring, numeric name resolution, module surfaces, receiver calls, operator bindings, range/lifetime facts, and diagnostics across `jayotee`, `jayotee -i`, `jayotee build`, `jayotee test`, `jayotee check`, `jayotee explain`, `jayotee lsp`, `jayotee fix`, and self-hosted builds (`jayotee build-self`, `stage2 == stage3`).
+One pure-JAyoTee frontend and one MIR-SSA middle-end own tokenization, `.jytx` template lowering, Core AST desugaring, numeric name resolution, module surfaces, receiver calls, operator bindings, range/lifetime facts, and diagnostics across `jayotee`, `jayotee -i`, `jayotee build`, `jayotee test`, `jayotee check`, `jayotee explain`, `jayotee lsp`, `jayotee fix`, and self-hosted builds (`jayotee build-self`, `stage2 == stage3`).
 
 Frontend authority requires:
 
@@ -25,7 +25,7 @@ Frontend authority requires:
 | Distributed `JobsCluster` | works today | Durable write-ahead log (`wal_path`), fail-closed `quorum_log` adapter, `partition_by` shard ordering, automatic `SIGTERM` drain |
 | Security & secrets | works today | Constant-time `Secret.equal?`, `[secret_equality]` compiler warning, `tools/jyt_secret_lint.jyt` |
 | Native extensions & TLS | works today | Static Native ABI v2, compile-time blocking check (`L-ACT-37`), Apple `Network.framework` TLS on macOS, runtime `dlopen` OpenSSL 3 on Linux, native Schannel TLS on Windows |
-| Developer tooling | works today | `jayotee fix`, `jayotee fix rename`, `jayotee explain`, self-hosted `jayotee lsp`, `jayotee build --dev --tier0`, `--phase-profile`, pure-Jayotee driver (`jayotee build-self`), slim ~49 MB `llc`/`lld` codegen SDK |
+| Developer tooling | works today | `jayotee fix`, `jayotee fix rename`, `jayotee explain`, self-hosted `jayotee lsp`, `jayotee build --dev --tier0`, `--phase-profile`, pure-JAyoTee driver (`jayotee build-self`), slim ~49 MB `llc`/`lld` codegen SDK |
 
 ## Settled source contract
 
@@ -49,7 +49,7 @@ source (.jyt / .jytx) and import graph
   -> Typed Tree HIR (#TypeTuple call-instance typing)
   -> Sealed-block MIR-SSA (closed integer HeyIr opcodes, O(log N) tables, SROA, fused Map upsert)
   -> HeyMirVerify (SSA, ownership, regions, L-ACT-37 blocking checks)
-  -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc)  [or --dev --tier0 pure-Jayotee dev backend]
+  -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc)  [or --dev --tier0 pure-JAyoTee dev backend]
   -> native executable (via hermetic llc/lld)
 ```
 

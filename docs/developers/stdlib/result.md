@@ -1,6 +1,6 @@
 # Result values (`stdlib:Result`)
 
-Jayotee standard-library operations use one shared result shape instead of inventing a different success/error record in each module.
+JAyoTee standard-library operations use one shared result shape instead of inventing a different success/error record in each module.
 
 ```jayotee
 import 'stdlib:Result'

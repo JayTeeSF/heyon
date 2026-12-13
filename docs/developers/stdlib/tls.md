@@ -39,7 +39,7 @@ says Tls.provider()         # platform provider name
 says Tls.provider_version() # exact runtime provider version
 ```
 
-Jayotee uses each operating system's native TLS stack so recipients never need OpenSSL development headers installed just to build or run HTTPS apps:
+JAyoTee uses each operating system's native TLS stack so recipients never need OpenSSL development headers installed just to build or run HTTPS apps:
 
 - **macOS (and Apple platforms):** Uses Apple's native `Network.framework` and `Security.framework` (auto-linked into compiled binaries with zero extra linker flags).
 - **Linux:** Dynamically loads the system's OpenSSL 3 runtime (`libssl.so.3` and `libcrypto.so.3`) on demand via `dlopen` — no build-time `-dev` headers required.

@@ -77,7 +77,7 @@ let names = ['grace', 'ada', 'linus'].sort
 let reverse_names = Collections.sort_order(names, 'descending')
 ```
 
-Use `sort_by` when ordering records by a derived key. Jayotee uses a stable decorate-sort-undecorate implementation, so the key function runs exactly once per item and equal keys retain input order:
+Use `sort_by` when ordering records by a derived key. JAyoTee uses a stable decorate-sort-undecorate implementation, so the key function runs exactly once per item and equal keys retain input order:
 
 ```jayotee
 fn score(record)

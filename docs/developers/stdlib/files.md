@@ -20,7 +20,7 @@ let entries = Files.entries('docs')
 let sources = Files.hey_files('.')
 ```
 
-`Files.files` uses the runtime recursive walker and returns a sorted array. `Files.files_slow` is the readable Jayotee parity/debugging implementation.
+`Files.files` uses the runtime recursive walker and returns a sorted array. `Files.files_slow` is the readable JAyoTee parity/debugging implementation.
 
 ## No-follow metadata
 

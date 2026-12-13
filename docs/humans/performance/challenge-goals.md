@@ -1,10 +1,10 @@
 # Performance challenge goals
 
-Jayotee keeps separate evidence for language/code-generation overhead, multicore actor scheduling, resident actor capacity, evented I/O, and application-shaped workloads. Every result must name the exact source, compiler version, target, machine, warmup/repetition policy, and peak RSS where available.
+JAyoTee keeps separate evidence for language/code-generation overhead, multicore actor scheduling, resident actor capacity, evented I/O, and application-shaped workloads. Every result must name the exact source, compiler version, target, machine, warmup/repetition policy, and peak RSS where available.
 
 ## 1BRC
 
-The programs (examples/one_brc_single.jyt, examples/one_brc_actors.jyt) are ordinary, self-contained Jayotee: read the lines, split, parse_fixed, a map of per-station records, sort and join. No benchmark library, no challenge-specific stdlib, compiler or runtime logic, and no tuning knobs. Correctness is gated against the standalone C reference; speed is measured and published in the release scorecard as it is, and improved only by compiler and runtime work that every program benefits from.
+The programs (examples/one_brc_single.jyt, examples/one_brc_actors.jyt) are ordinary, self-contained JAyoTee: read the lines, split, parse_fixed, a map of per-station records, sort and join. No benchmark library, no challenge-specific stdlib, compiler or runtime logic, and no tuning knobs. Correctness is gated against the standalone C reference; speed is measured and published in the release scorecard as it is, and improved only by compiler and runtime work that every program benefits from.
 
 Timings measured before 2026-10-21 came from a benchmark-shaped library and are withdrawn.
 

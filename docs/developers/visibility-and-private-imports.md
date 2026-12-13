@@ -1,6 +1,6 @@
 # Module visibility and re-exports
 
-Jayotee separates declaration visibility, module exposure, and importer selection.
+JAyoTee separates declaration visibility, module exposure, and importer selection.
 
 ## Private declarations
 

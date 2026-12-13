@@ -1,8 +1,8 @@
-# Jayotee REPL guide (`jayotee` / `jayotee -i`)
+# JAyoTee REPL guide (`jayotee` / `jayotee -i`)
 
-Interactive `jayotee` (`tools/jyt_repl.jyt`) is Jayotee's compiled interactive shell. There is no C syntax-tree interpreter: every accepted prompt entry compiles through the exact same eight-stage `HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm` pipeline as `jayotee build`, loads as a session library via `Native.open`, and executes inside an isolated `Jobs` worker so runtime errors don't crash the prompt.
+Interactive `jayotee` (`tools/jyt_repl.jyt`) is JAyoTee's compiled interactive shell. There is no C syntax-tree interpreter: every accepted prompt entry compiles through the exact same eight-stage `HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm` pipeline as `jayotee build`, loads as a session library via `Native.open`, and executes inside an isolated `Jobs` worker so runtime errors don't crash the prompt.
 
-Start interactive Jayotee with no arguments or with `-i` / `--interactive`:
+Start interactive JAyoTee with no arguments or with `-i` / `--interactive`:
 
 ```sh
 ./bin/jayotee

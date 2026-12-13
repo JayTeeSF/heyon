@@ -1,6 +1,6 @@
 # Actor scalability
 
-Jayotee actors are lightweight isolated mailbox processes scheduled as one-message turns on a bounded native worker pool. Ordinary compiled actors do not own operating-system threads. Actor state and FIFO mailbox order remain private while workers execute runnable turns in parallel.
+JAyoTee actors are lightweight isolated mailbox processes scheduled as one-message turns on a bounded native worker pool. Ordinary compiled actors do not own operating-system threads. Actor state and FIFO mailbox order remain private while workers execute runnable turns in parallel.
 
 ## Which actors get the pool, and which still get a thread
 

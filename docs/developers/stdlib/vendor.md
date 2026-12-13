@@ -1,12 +1,12 @@
 # Vendor stdlib and command
 
-`stdlib:Vendor` owns Jayotee distribution vendoring. The command-line entry point is:
+`stdlib:Vendor` owns JAyoTee distribution vendoring. The command-line entry point is:
 
 ```sh
 ./bin/jayotee vendor --repo ../my_app
 ```
 
-The launcher is intentionally thin. It sets the Jayotee source root and runs the compiled `stdlib:Vendor` tool (`tools/hey_vendor_cli.jyt`), keeping argument parsing, target selection, copying, verification, and container cross-build planning in Jayotee instead of a growing shell script.
+The launcher is intentionally thin. It sets the JAyoTee source root and runs the compiled `stdlib:Vendor` tool (`tools/hey_vendor_cli.jyt`), keeping argument parsing, target selection, copying, verification, and container cross-build planning in JAyoTee instead of a growing shell script.
 
 ## What vendoring does
 
@@ -16,7 +16,7 @@ For a target app repository:
 ./bin/jayotee vendor --repo ../my_app
 ```
 
-Jayotee copies the current platform dist into:
+JAyoTee copies the current platform dist into:
 
 ```text
 ../my_app/vendor/jayotee/<target>/
@@ -28,7 +28,7 @@ For an exact vendor root:
 ./bin/jayotee vendor --vendor-dir ../my_app/vendor/hey
 ```
 
-Jayotee copies into:
+JAyoTee copies into:
 
 ```text
 ../my_app/vendor/jayotee/<target>/
@@ -37,7 +37,7 @@ Jayotee copies into:
 A successful run prints:
 
 ```text
-vendored Jayotee 0.99.xa for darwin-arm64
+vendored JAyoTee 0.99.xa for darwin-arm64
 source: /path/to/hey/dist/hey-0.99.xa-darwin-arm64
 dest:   /path/to/app/vendor/jayotee/darwin-arm64
 stdlib:Web present
@@ -54,7 +54,7 @@ stdlib:Web present
 --container VALUE       auto, docker, podman, or off.
 --container-image IMG   Default debian:bookworm-slim.
 --help                  Print usage.
---version               Print Jayotee version.
+--version               Print JAyoTee version.
 ```
 
 Use `--repo` or `--vendor-dir`, not both.
@@ -72,7 +72,7 @@ vendor/jayotee/darwin-arm64/bin/jayotee --version
 make check
 git status --short
 git add vendor/hey
-git commit -m "Revendor Jayotee $(vendor/jayotee/darwin-arm64/bin/jayotee --version) darwin-arm64"
+git commit -m "Revendor JAyoTee $(vendor/jayotee/darwin-arm64/bin/jayotee --version) darwin-arm64"
 ./bin/update_llm
 ```
 
@@ -98,7 +98,7 @@ cd "$HOME/dev/hey-lang"
 
 The container installs the source-build dependencies in `debian:bookworm-slim`, builds the Linux distribution with `make dist-host`, verifies that distribution inside the target container, and only then publishes it to the host app repository.
 
-The release build uses the same current LLVM pointer mode as an ordinary Jayotee build. Vendoring does not force an older LLVM compatibility mode into `hey-selfc`; the release compiler, semantic HIR emitter, ABI MIR lowering, and target verification all use one tested LLVM contract.
+The release build uses the same current LLVM pointer mode as an ordinary JAyoTee build. Vendoring does not force an older LLVM compatibility mode into `hey-selfc`; the release compiler, semantic HIR emitter, ABI MIR lowering, and target verification all use one tested LLVM contract.
 
 This is good for producing a runnable vendored Linux binary. It is not a trustworthy performance benchmark environment.
 
@@ -112,7 +112,7 @@ find vendor/jayotee/linux-x64/stdlib -maxdepth 1 -type f | sort | tail
 
 git status --short
 git add vendor/hey
-git commit -m "Revendor Jayotee linux-x64"
+git commit -m "Revendor JAyoTee linux-x64"
 ./bin/update_llm
 ```
 
@@ -164,7 +164,7 @@ For app repos on your own Mac, `hey-vendor` can still make the vendored Darwin b
   --macos-trust local
 ```
 
-`--macos-trust local` removes the `com.apple.quarantine` attribute from the vendored tree and ad-hoc signs the vendored Jayotee command-line binaries with:
+`--macos-trust local` removes the `com.apple.quarantine` attribute from the vendored tree and ad-hoc signs the vendored JAyoTee command-line binaries with:
 
 ```sh
 codesign --force --sign - PATH

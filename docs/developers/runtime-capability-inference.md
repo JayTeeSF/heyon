@@ -1,6 +1,6 @@
 # Runtime-capability inference
 
-Jayotee application source remains annotation-free. When an ordinary helper wraps a maintained runtime capability, semantic HIR uses the capability's argument contract to preserve facts that are already certain.
+JAyoTee application source remains annotation-free. When an ordinary helper wraps a maintained runtime capability, semantic HIR uses the capability's argument contract to preserve facts that are already certain.
 
 ```jayotee
 fn resolve(left, right, clock, revision_id)

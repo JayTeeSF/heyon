@@ -1,10 +1,10 @@
-# Jayotee command line
+# JAyoTee command line
 
-Jayotee gives you one small, unified command surface for running scripts, building binaries, refactoring code, inspecting optimizations, and powering your editor:
+JAyoTee gives you one small, unified command surface for running scripts, building binaries, refactoring code, inspecting optimizations, and powering your editor:
 
 ```text
-jayotee              start interactive Jayotee (compiled REPL)
-jayotee -i [FILE]    run optional FILE.jyt, then remain in interactive Jayotee (--interactive)
+jayotee              start interactive JAyoTee (compiled REPL)
+jayotee -i [FILE]    run optional FILE.jyt, then remain in interactive JAyoTee (--interactive)
 jayotee FILE.jyt     compile/cache and run programs (.jyt or .jytx)
 ```
 
@@ -35,7 +35,7 @@ Files under `bin/subcmds/` and `tools/` are internal plumbing, not separate publ
 Choose your build mode when compiling executables:
 
 ```sh
-./bin/jayotee build --dev --tier0 app.jyt -o build/app      # fast pure-Jayotee Tier-0 dev build
+./bin/jayotee build --dev --tier0 app.jyt -o build/app      # fast pure-JAyoTee Tier-0 dev build
 ./bin/jayotee build --release app.jyt -o build/app          # full LLVM + ThinLTO release build
 ./bin/jayotee build --emit-bc app.jyt -o build/app.bc       # emit LLVM bitcode
 ./bin/jayotee build --phase-profile prof.json app.jyt -o build/app  # record per-phase timings
@@ -79,7 +79,7 @@ source (.jyt / .jytx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MI
 ./bin/jayotee lsp
 ```
 
-Starts Jayotee's self-hosted Language Server Protocol server over standard JSON-RPC 2.0 stdio. Backed directly by the real compiler frontend and `.jytmod` incremental cache, it supports live diagnostics, hover, and completions on `.jyt` files.
+Starts JAyoTee's self-hosted Language Server Protocol server over standard JSON-RPC 2.0 stdio. Backed directly by the real compiler frontend and `.jytmod` incremental cache, it supports live diagnostics, hover, and completions on `.jyt` files.
 
 ## Inspect compiler phases
 
@@ -170,4 +170,4 @@ Current target availability belongs in [Implementation status](implementation-st
 ./bin/jayotee rebuild
 ```
 
-`jayotee build-self` runs the pure-Jayotee self-host build orchestrator and driver.
+`jayotee build-self` runs the pure-JAyoTee self-host build orchestrator and driver.

@@ -1,6 +1,6 @@
 # Chapter 8 — MIR: The ABI Boundary
 
-MIR is the middle of the pipeline and the hinge of Jayotee's whole
+MIR is the middle of the pipeline and the hinge of JAyoTee's whole
 architecture. It is short — this chapter mostly reads one real file —
 but the *idea* it embodies (a stable, typed, textual contract in the
 middle of a compiler) is the single most transferable lesson in this
@@ -9,7 +9,7 @@ book.
 ## From HIR to MIR
 
 **Lowering** (Chapter 2) translates HIR's language-level view into
-machine-level commitments. Concretely, Jayotee's lowering maps every
+machine-level commitments. Concretely, JAyoTee's lowering maps every
 language type onto its **ABI type** — the representation the runtime
 and back end agree on:
 
@@ -84,7 +84,7 @@ event, not a refactor. The gains:
   to *inspect* each translation step; textual MIR makes the middle of
   the compiler a document, not a memory dump.
 - **Independence.** The back end (next chapter) needs no knowledge of
-  Jayotee syntax at all — its entire input world is this small format.
+  JAyoTee syntax at all — its entire input world is this small format.
 
 ## Where it lives: `stdlib/JytMir.jyt`
 
@@ -120,5 +120,5 @@ loudly at the boundary it crossed, not three stages later.
 2. MIR chains hashes: `source-sha256` and `hir-sha256`. Design the
    staleness check for a three-stage build cache using these fields —
    what exactly do you compare, and when can you skip work?
-3. Suppose Jayotee wanted to add a `Float` scalar. List every place this
+3. Suppose JAyoTee wanted to add a `Float` scalar. List every place this
    chapter and Chapter 7 tell you must change, in order.

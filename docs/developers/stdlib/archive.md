@@ -51,4 +51,4 @@ Extraction validates the central directory before publication. It rejects traver
 
 Deterministic ZIP entries preserve the one portable permission distinction needed by source and distribution handoffs: regular files are normalized to `0644`, while executable regular files are normalized to `0755`. Extraction restores that distinction. Symlinks and non-regular source entries are rejected.
 
-This means a freshly extracted Jayotee source archive can run `bin/jayotee`, subcommands, and executable regression scripts without a repair-time `chmod` sweep.
+This means a freshly extracted JAyoTee source archive can run `bin/jayotee`, subcommands, and executable regression scripts without a repair-time `chmod` sweep.

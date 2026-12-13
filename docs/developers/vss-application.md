@@ -1,6 +1,6 @@
 # VSS encrypted vault application
 
-VSS is maintained as an independent Jayotee application repository, not as a language subsystem or an `applications/`/`ecosystem/` directory inside Jayotee.
+VSS is maintained as an independent JAyoTee application repository, not as a language subsystem or an `applications/`/`ecosystem/` directory inside JAyoTee.
 
 ## Repository directory
 
@@ -44,9 +44,9 @@ Because clocks, revision IDs, ancestry, and tombstone state remain visible, the 
 - `v0.1.0`: encrypted local vault core, client-side scrypt/AES-GCM envelopes, append-only ciphertext storage, CLI, docs, and verification.
 - `v0.2.0`: blind ciphertext-only HTTP synchronization service, protocol routes, deterministic metadata merge, conflict preservation, and server contracts.
 - `v0.3.0`: installable offline-capable PWA shell, landing page, service worker, phone guidance, ciphertext-only health receipt, and an explicit HTTPS reverse-proxy boundary.
-- `v0.4.0`: direct Jayotee-to-iOS Mach-O application object and a native UIKit process calling exported Jayotee functions.
-- `v0.5.0`: native UIKit navigation, vault/item lists, forms, secure text fields, and conflict-review screens driven by the Jayotee manifest.
-- `v0.6.0`: Jayotee-directed opaque device-only Keychain, complete-protection storage, HTTPS blind-sync health, and Apple privacy-manifest capabilities.
+- `v0.4.0`: direct JAyoTee-to-iOS Mach-O application object and a native UIKit process calling exported JAyoTee functions.
+- `v0.5.0`: native UIKit navigation, vault/item lists, forms, secure text fields, and conflict-review screens driven by the JAyoTee manifest.
+- `v0.6.0`: JAyoTee-directed opaque device-only Keychain, complete-protection storage, HTTPS blind-sync health, and Apple privacy-manifest capabilities.
 
 Each version is a real commit and annotated tag in the VSS repository and is packaged from that exact tag rather than copied from the current working tree.
 
@@ -71,7 +71,7 @@ cd "$HOME/dev/vss"
 HEY_ROOT="$HOME/dev/hey-lang" ./bin/vss serve   --host 127.0.0.1   --port 7443   --data "$HOME/.vss-server"   --public-origin http://127.0.0.1:7443
 ```
 
-Open `http://127.0.0.1:7443` for the compatibility status page. Public server deployment requires `--public-origin https://...` and maintained TLS termination in front of the local Jayotee listener. The status page is not the mobile application architecture.
+Open `http://127.0.0.1:7443` for the compatibility status page. Public server deployment requires `--public-origin https://...` and maintained TLS termination in front of the local JAyoTee listener. The status page is not the mobile application architecture.
 
 ## Build the native iOS client
 
@@ -85,7 +85,7 @@ export HEY_ROOT="$HOME/dev/hey-lang"
 
 `ios plan` is portable and proves direct LLVM/Mach-O generation. `ios launch`
 requires a Mac with Xcode and produces the target-host simulator receipt.
-The generated app uses UIKit and calls native Jayotee functions directly.
+The generated app uses UIKit and calls native JAyoTee functions directly.
 
 ## Verify and package
 

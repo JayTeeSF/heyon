@@ -1,6 +1,6 @@
 # Modules, imports, and public surfaces
 
-Jayotee modules are lexical and static. The resolver chooses every imported name, receiver call, and operator binding before HIR is produced. Runtime never repeats those choices.
+JAyoTee modules are lexical and static. The resolver chooses every imported name, receiver call, and operator binding before HIR is produced. Runtime never repeats those choices.
 
 ## A module declares its complete public surface
 

@@ -1,18 +1,18 @@
 # Chapter 12 — Bootstrapping: A Compiler That Compiles Itself
 
 Chapter 1 promised an answer to the riddle self-hosting creates: if
-the Jayotee compiler is written in Jayotee, what compiled the compiler? This
+the JAyoTee compiler is written in JAyoTee, what compiled the compiler? This
 chapter is the answer, and it introduces the last two ideas of the
 course: **bootstrapping** and the **fixed point**.
 
 ## The riddle, and the historical answer
 
-You cannot run Jayotee source without a Jayotee compiler, and the Jayotee compiler
-*is* Jayotee source. Every self-hosted language (C, Rust, Go, and Jayotee
+You cannot run JAyoTee source without a JAyoTee compiler, and the JAyoTee compiler
+*is* JAyoTee source. Every self-hosted language (C, Rust, Go, and JAyoTee
 alike) breaks this circle the same way: at the beginning, someone
 writes a first compiler in a language that already runs.
 
-For Jayotee, that first compiler — call it the **seed** — was written in
+For JAyoTee, that first compiler — call it the **seed** — was written in
 C. The seed did not need to be beautiful, fast, or complete; it needed
 only to compile the real compiler once. From there, development
 proceeded in **stages**, and this staging vocabulary is standard
@@ -24,14 +24,14 @@ across the industry:
 
 ```mermaid
 flowchart LR
-    C0["Stage 0: seed compiler<br/>(written in C)"] -->|compiles| S1["Stage 1: Jayotee compiler<br/>(written in Jayotee,<br/>built by the seed)"]
-    S1 -->|compiles the same source| S2["Stage 2: Jayotee compiler<br/>(built by itself)"]
+    C0["Stage 0: seed compiler<br/>(written in C)"] -->|compiles| S1["Stage 1: JAyoTee compiler<br/>(written in JAyoTee,<br/>built by the seed)"]
+    S1 -->|compiles the same source| S2["Stage 2: JAyoTee compiler<br/>(built by itself)"]
     S2 -->|compiles the same source| S2b["Stage 2 again"]
     S2 === S2b
 ```
 
 Once the language reached maturity, the seed retired from daily life.
-Today no C code participates in compiling Jayotee: the toolchain you
+Today no C code participates in compiling JAyoTee: the toolchain you
 studied in Chapters 6–10 is Stage 2 all the way down, and clean-slate
 installs start from *published bootstrap artifacts* — pre-built,
 checksummed compiler binaries for each platform, themselves products
@@ -52,10 +52,10 @@ changing under self-application. It is a *fixed point* of itself: any
 influence of the seed has washed out, and compiler and language
 definition agree perfectly.
 
-Jayotee automates this check, and its release process re-proves the fixed
+JAyoTee automates this check, and its release process re-proves the fixed
 point rather than trusting it. Byte-identity may sound like an
 extreme bar, but you saw in Chapter 11 that exact-output comparison is
-Jayotee's house style: it is cheap to check, impossible to argue with, and
+JAyoTee's house style: it is cheap to check, impossible to argue with, and
 any drift — down to one byte — demands an explanation.
 
 ## Trust, all the way down
@@ -80,9 +80,9 @@ toolchain's provenance a checkable claim instead of an act of faith.
 ## The end state
 
 The finished architecture can now be stated in one paragraph, and you
-know every term in it: Jayotee is a self-hosted language whose parser,
+know every term in it: JAyoTee is a self-hosted language whose parser,
 semantic analysis, HIR, MIR lowering, and LLVM emission are ordinary
-Jayotee modules; whose only native components are a minimal runtime
+JAyoTee modules; whose only native components are a minimal runtime
 library and a thin launcher/linker containing no language semantics;
 whose every stage is pinned by exact-output specs behind gates; and
 whose releases re-prove a byte-identical fixed point from published
@@ -96,5 +96,5 @@ this book.
 2. State precisely why byte-identity of Stage 2 with "Stage 2 rebuilt
    by itself" implies the seed's influence is gone. What does the
    argument assume?
-3. Read about "Reflections on Trusting Trust." Which of Jayotee's three
+3. Read about "Reflections on Trusting Trust." Which of JAyoTee's three
    defenses would trouble Thompson's attacker most, and why?

@@ -1,18 +1,18 @@
-# Compile an ordinary Jayotee program into a native iOS app
+# Compile an ordinary JAyoTee program into a native iOS app
 
 `jayotee mobile ios native-app` is the maintained mobile direction. It compiles the
 application through the normal product pipeline:
 
 ```text
-ordinary Jayotee -> semantic HIR -> ABI MIR -> direct LLVM -> iOS Mach-O object
+ordinary JAyoTee -> semantic HIR -> ABI MIR -> direct LLVM -> iOS Mach-O object
                                                     -> native UIKit executable
 ```
 
-The UIKit process calls two Jayotee functions, linked with the Jayotee runtime.
-Application logic and native capability requests remain in the ordinary Jayotee
+The UIKit process calls two JAyoTee functions, linked with the JAyoTee runtime.
+Application logic and native capability requests remain in the ordinary JAyoTee
 compilation pipeline. The build publishes `src/app.exports`, one row per function
 the host calls (`export <name> <symbol> <result> <params>`); the UIKit glue calls
-those symbols with boxed Jayotee values and never builds a symbol from a function
+those symbols with boxed JAyoTee values and never builds a symbol from a function
 name. `--entry` and `--action-entry` name the two functions (defaults
 `ios_app_manifest` and `ios_action_code`).
 
@@ -67,7 +67,7 @@ The no-argument `ios_app_manifest()` function returns a static JSON manifest.
 UIKit renders its `screens` as native navigation, list, and form controllers.
 Fields with `kind: "secure"` become native secure `UITextField` controls.
 Actions call the integer function `ios_action_code(action_id)` inside
-the Mach-O object generated from Jayotee.
+the Mach-O object generated from JAyoTee.
 
 ## Opaque native capabilities
 
@@ -75,7 +75,7 @@ The UIKit host interprets selected integer results from `ios_action_code` as
 narrow platform capabilities: `6101` ensures a device-only Keychain secret,
 `6102` validates the configured HTTPS blind-sync health endpoint, and `6103`
 creates complete-protection local storage. Native objects and secret bytes never
-enter the Jayotee value model. The application bundle also contains
+enter the JAyoTee value model. The application bundle also contains
 `PrivacyInfo.xcprivacy`.
 
 
@@ -85,7 +85,7 @@ The current UIKit/view/capability host is generic compiler evidence. Reusable
 navigation, lifecycle, accessibility, Keychain, biometric, storage, and Apple
 framework behavior should move toward independent `jyt_mobile` and `jyt_ios`
 packages after equivalent Android requirements are proven. They are not language
-syntax and should not become product policy inside the Jayotee repository. See
+syntax and should not become product policy inside the JAyoTee repository. See
 [`../humans/native-mobile-plumbing-porcelain.md`](../humans/native-mobile-plumbing-porcelain.md).
 
 ## Run on a physical iPhone or iPad
@@ -103,7 +103,7 @@ export HEY_IOS_DEVELOPMENT_PROVISIONING_PROFILE="$HOME/Library/MobileDevice/Prov
   --source examples/mobile/native_ios_app.jyt \
   --out "$HOME/Desktop/hey-ios-device-app" \
   --bundle-id com.example.jayotee-native \
-  --display-name 'Jayotee Native' \
+  --display-name 'JAyoTee Native' \
   --device DEVICE_ID
 ```
 

@@ -1,6 +1,6 @@
 # Fields, callable fields, and receiver calls
 
-Jayotee uses dot syntax for fixed fields and for statically resolved receiver calls. The parser records the shape; the resolver selects the binding.
+JAyoTee uses dot syntax for fixed fields and for statically resolved receiver calls. The parser records the shape; the resolver selects the binding.
 
 ## Fixed fields
 

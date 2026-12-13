@@ -1,6 +1,6 @@
 # Profile the managed scheduler
 
-Jayotee's actors, stateless workers, Jobs, and parallel streams share one bounded managed scheduler. Performance work must begin with repeated measurements of the same ordinary Jayotee workloads rather than with workload-specific runtime shortcuts.
+JAyoTee's actors, stateless workers, Jobs, and parallel streams share one bounded managed scheduler. Performance work must begin with repeated measurements of the same ordinary JAyoTee workloads rather than with workload-specific runtime shortcuts.
 
 ## One command
 
@@ -11,7 +11,7 @@ Jayotee's actors, stateless workers, Jobs, and parallel streams share one bounde
   --out build/scheduler-profile
 ```
 
-The command compiles four ordinary Jayotee workloads once and runs each across `1..max-workers`:
+The command compiles four ordinary JAyoTee workloads once and runs each across `1..max-workers`:
 
 - actor fan-out;
 - stateless worker fan-out;

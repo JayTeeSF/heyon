@@ -3,7 +3,7 @@
 #ifndef JYT_BRAND_H
 #define JYT_BRAND_H
 
-#define JYT_BRAND_NAME "Jayotee"
+#define JYT_BRAND_NAME "JAyoTee"
 #define JYT_BRAND_SLUG "jayotee"
 #define JYT_BRAND_CLI "jayotee"
 #define JYT_BRAND_ALIAS "jt"

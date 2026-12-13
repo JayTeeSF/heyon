@@ -68,8 +68,8 @@ cache pressure, actor startup, and merge cost.
 
 Track both:
 
-- **language ratio:** Jayotee versus the standalone C reference (benchmarks/c/one_brc_reference.c);
-- **challenge ratio:** Jayotee versus the fastest trusted implementation under the
+- **language ratio:** JAyoTee versus the standalone C reference (benchmarks/c/one_brc_reference.c);
+- **challenge ratio:** JAyoTee versus the fastest trusted implementation under the
   same machine/cache policy.
 
 The first identifies compiler/runtime overhead. The second also includes

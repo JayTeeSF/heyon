@@ -1,16 +1,16 @@
-# Distributed Jayotee: work, durability, and package boundaries
+# Distributed JAyoTee: work, durability, and package boundaries
 
 > **Status update (`v0.99.617a`):** `stdlib:JobsCluster` and `stdlib:Distributed` now ship durable write-ahead logging (`wal_path`), a fail-closed `quorum_log` (`{append, replay}`) replication hook, per-key `partition_by` shard ordering, and automatic `SIGTERM` graceful draining backed by `Process.install_sigterm_handler()` (verified by `test/gate_v617a_distributed_quorum_drain.sh`). See [Jobs](../developers/stdlib/jobs.md) and [Concurrency and Jobs](../developers/concurrency-and-jobs.md) for current usage. The sections below preserve the original 2026-09-05 architecture recommendation and package-boundary rationale.
 
 Design recommendation, 2026-09-05. This document adds a contract and implementation
 sequence; it does **not** announce a distributed Jobs implementation. The article
-[How to run Distributed Jayotee](https://jayotee.org/docs/distributed-hey.html)
+[How to run Distributed JAyoTee](https://jayotee.org/docs/distributed-hey.html)
 is the motivating design: ordinary immutable jobs, more workers, and visible
 failure handling. Its `Jobs.cluster`/`Jobs.map` example remains proposed syntax.
 
 ## Decision
 
-Keep portable distribution in Jayotee's standard library. Keep storage engines and
+Keep portable distribution in JAyoTee's standard library. Keep storage engines and
 replication policies in independently versioned packages. Offer durable jobs by
 composing the two through a narrow provider contract, without introducing a
 compiler primitive or a compulsory journal into every distributed program.
@@ -18,7 +18,7 @@ compiler primitive or a compulsory journal into every distributed program.
 `jyt_durable_log` should be the first durability provider, not copied into stdlib.
 It already implements the difficult storage boundary, has its own native build,
 format version, recovery and failure gates, and its replication adapter already
-uses Distributed Jayotee. Making stdlib depend on that package would reverse that
+uses Distributed JAyoTee. Making stdlib depend on that package would reverse that
 dependency and couple ordinary messaging to storage release and deployment work.
 An eventual stdlib facade is possible without moving the storage implementation.
 
@@ -62,7 +62,7 @@ is acknowledged as a durable result.
 
 ## Current evidence and limits
 
-Source inspected: Jayotee `a3fcde527`; `jyt_durable_log`
+Source inspected: JAyoTee `a3fcde527`; `jyt_durable_log`
 `f934d2da13d66d9d51cabd7d6490df254546e808`; article checkout `649101c9`.
 The article was read from `docs/humans/distributed-jayotee-work-and-durability.md`
 in that local checkout. This is source inspection, not a new execution of the
@@ -102,7 +102,7 @@ job; the job policy interprets that observation and records the resulting action
 
 Keep protocol records ordinary immutable values. Deploy handlers on workers;
 do not serialize closures or automatically ship code. The following record names
-are a proposed wire/storage schema, not available Jayotee API spellings.
+are a proposed wire/storage schema, not available JAyoTee API spellings.
 
 1. A client supplies `job_id` scoped to application/tenant, a handler name and
    version, immutable arguments, and an explicit policy. Persist `submitted`
@@ -203,7 +203,7 @@ effect but before saving its result; a durable queue alone cannot close that gap
 The next code slice should be **one durable job partition, two workers, one
 idempotent handler**, with a provider adapter and no automatic discovery. First
 pin the replay/authority boundary above with `jyt_durable_log`. Then implement
-the ordinary-Jayotee reducer and drive its actual append/dispatch/replay consumer
+the ordinary-JAyoTee reducer and drive its actual append/dispatch/replay consumer
 through crash injection. Keep transport peer ownership outside the reducer.
 Do not launch a separate distributed Jobs framework that bypasses ordinary Jobs.
 

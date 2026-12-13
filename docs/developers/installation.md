@@ -1,13 +1,13 @@
-# Installing Jayotee
+# Installing JAyoTee
 
-Jayotee ships one source installer for macOS and the major Linux package-manager
+JAyoTee ships one source installer for macOS and the major Linux package-manager
 families. It detects the host, installs missing C/LLVM/OpenSSL prerequisites
 when authorized, builds the source checkout, installs stable command links, and
 configures centralized per-user caches.
 
 ## User installation
 
-From a Jayotee source checkout:
+From a JAyoTee source checkout:
 
 ```sh
 ./install.sh
@@ -69,12 +69,12 @@ Use `--no-packages` to prohibit package-manager changes.
 
 ## Centralized caches
 
-Jayotee does not create `.jyt/` in each project by default. Cache locations follow
+JAyoTee does not create `.jyt/` in each project by default. Cache locations follow
 host conventions:
 
-- macOS: `~/Library/Caches/Jayotee`;
+- macOS: `~/Library/Caches/JAyoTee`;
 - Linux: `${XDG_CACHE_HOME:-~/.cache}/hey`;
-- Windows runtime convention: `%LOCALAPPDATA%/Jayotee/Cache`.
+- Windows runtime convention: `%LOCALAPPDATA%/JAyoTee/Cache`.
 
 Inspect them with:
 
@@ -97,7 +97,7 @@ jayotee cache gc --all
 
 A warm script invocation validates compact file metadata in the native cache
 dispatcher and immediately replaces that process with the cached LLVM
-executable. It boots the full Jayotee-authored launcher and reparses/rehashes the
+executable. It boots the full JAyoTee-authored launcher and reparses/rehashes the
 source graph only after an entry file, import, compiler input, or artifact changes.
 
 ## System command links

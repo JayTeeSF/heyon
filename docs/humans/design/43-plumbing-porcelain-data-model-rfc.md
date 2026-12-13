@@ -2,7 +2,7 @@
 
 ## Stable language/runtime plumbing
 
-Jayotee keeps a small set of concurrency capabilities:
+JAyoTee keeps a small set of concurrency capabilities:
 
 - immutable values and ownership-safe transport;
 - isolated actors with serial private-state turns;
@@ -30,4 +30,4 @@ Jobs should provide safe defaults and allow advanced replacement of retry, scali
 
 ## Data boundary
 
-In-process messages may carry ordinary immutable Jayotee values, callables, actor handles, and opaque I/O handles where ownership permits. Durable/distributed Jobs will require an explicit serializable payload contract; that future boundary must not retroactively force all local messages into JSON.
+In-process messages may carry ordinary immutable JAyoTee values, callables, actor handles, and opaque I/O handles where ownership permits. Durable/distributed Jobs will require an explicit serializable payload contract; that future boundary must not retroactively force all local messages into JSON.

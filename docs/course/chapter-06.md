@@ -15,9 +15,9 @@ language: identifiers, numbers, string literals, punctuation. A
 builds a tree-shaped description of the program (traditionally an
 **AST**, abstract syntax tree).
 
-## How Jayotee organizes the same work
+## How JAyoTee organizes the same work
 
-Jayotee's syntax is *line-oriented* (Chapter 3: one statement per line,
+JAyoTee's syntax is *line-oriented* (Chapter 3: one statement per line,
 blocks closed by `end`, with bracket continuation as the one
 exception — a statement continues across lines while a `(`, `[`, or
 `{` it opened is unclosed). The parser leans into that: instead of a
@@ -95,7 +95,7 @@ bottom exports the short public names.
 
 ## Discussion questions
 
-1. Line-oriented syntax simplified Jayotee's front end (no freeform
+1. Line-oriented syntax simplified JAyoTee's front end (no freeform
    token stream). What syntax *features* does a language give up by
    making newlines significant?
 2. Import resolution during parsing means later stages see one merged

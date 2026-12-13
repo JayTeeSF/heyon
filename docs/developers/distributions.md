@@ -2,16 +2,16 @@
 
 ## Versioning policy
 
-Jayotee follows a two-phase versioning policy maintained by the project Maintainer:
+JAyoTee follows a two-phase versioning policy maintained by the project Maintainer:
 
 - **Pre-`1.0` (`0.1.x`) cadence:** Releases during private beta and early development use conservative patch increments (`0.1.2`, `0.1.3`, `0.1.4`, ...). Minor version bumps (`0.2.0`, etc.) are deliberately slow and reserved until the Maintainer formally begins the roadmap toward `1.0.0`.
-- **Road to `1.0.0` and beyond:** Once the formal roadmap to `1.0.0` begins, Jayotee adopts strict Semantic Versioning (`MAJOR.MINOR.PATCH`) backed by a documented stability, deprecation, and migration plan.
+- **Road to `1.0.0` and beyond:** Once the formal roadmap to `1.0.0` begins, JAyoTee adopts strict Semantic Versioning (`MAJOR.MINOR.PATCH`) backed by a documented stability, deprecation, and migration plan.
 
 See [`docs/RELEASE_NOTES.md`](../RELEASE_NOTES.md) for the release history.
 
 ## Product requirement: one target archive, no recipient toolchain
 
-Jayotee should be installed the way users experience Go or Rust: download one archive for the exact operating system and architecture, extract it into one versioned directory, and put its public commands on `PATH`.
+JAyoTee should be installed the way users experience Go or Rust: download one archive for the exact operating system and architecture, extract it into one versioned directory, and put its public commands on `PATH`.
 
 That does **not** require the archive to contain literally one executable. The compiler still needs its standard library, target runtime object, linker, target system interface, and package metadata. Combining all of those into one enormous executable would make updates, signing, diagnostics, and licensing harder without improving the user experience.
 
@@ -26,10 +26,10 @@ jayotee-VERSION-windows-x64.zip
 Each target archive must:
 
 - run `jayotee`, `jayotee -i`, and package commands without an installed C/C++ compiler;
-- contain the target LLVM compiler/linker pieces actually used by Jayotee;
-- contain a precompiled Jayotee runtime and every redistributable native dependency;
+- contain the target LLVM compiler/linker pieces actually used by JAyoTee;
+- contain a precompiled JAyoTee runtime and every redistributable native dependency;
 - compile and run a real application after the archive is moved away from its build path;
-- install under `/opt/jayotee/VERSION` or `~/.local/jayotee/VERSION` on Unix, and `%LOCALAPPDATA%\Programs\Jayotee\VERSION` on Windows;
+- install under `/opt/jayotee/VERSION` or `~/.local/jayotee/VERSION` on Unix, and `%LOCALAPPDATA%\Programs\JAyoTee\VERSION` on Windows;
 - expose small links or launchers in `/usr/local/bin`, `~/.local/bin`, or the Windows user `PATH`.
 
 Visual Studio Build Tools, Xcode, Homebrew LLVM, GCC, and Clang are release-builder dependencies only. They must not be ordinary recipient prerequisites once a target archive is promoted.
@@ -54,7 +54,7 @@ different:
 
 That ZIP collects native Win32 runtime evidence and temporarily uses Build
 Tools. It is not a compiler distribution. There is no supported
-`target release --target windows-x64` until prebuilt Jayotee/LLVM/linker/runtime
+`target release --target windows-x64` until prebuilt JAyoTee/LLVM/linker/runtime
 closure exists. See the [complete command-line guide](command-line.md).
 
 ## Linux and Darwin target archive pack, verify, and release proof
@@ -214,13 +214,13 @@ Publication tooling may change those fields only after exact third-party version
 
 ### Slim hermetic codegen SDK (~49 MB) vs full Clang SDK
 
-Ordinary Jayotee compilation doesn't need a C frontend at all — Jayotee compiles straight to LLVM IR (`.ll` / `.bc`). In `v0.99.617a`, the slim hermetic codegen packager (`tools/jyt_codegen_sdk.jyt`) bundles just `llc`, `lld`, the prebuilt runtime archive (`libhey_rt.a`), and clean-room system stubs, bringing a self-contained SDK down to roughly 49 MB instead of a ~350 MB bundled Clang tree.
+Ordinary JAyoTee compilation doesn't need a C frontend at all — JAyoTee compiles straight to LLVM IR (`.ll` / `.bc`). In `v0.99.617a`, the slim hermetic codegen packager (`tools/jyt_codegen_sdk.jyt`) bundles just `llc`, `lld`, the prebuilt runtime archive (`libhey_rt.a`), and clean-room system stubs, bringing a self-contained SDK down to roughly 49 MB instead of a ~350 MB bundled Clang tree.
 
 ### Native TLS with zero recipient `-dev` headers
 
 Recipients never need OpenSSL development headers installed just to build or run HTTPS apps:
 
-- **macOS (and Apple platforms):** Jayotee auto-links Apple's native `Network.framework` and `Security.framework` directly into compiled binaries.
+- **macOS (and Apple platforms):** JAyoTee auto-links Apple's native `Network.framework` and `Security.framework` directly into compiled binaries.
 - **Linux:** Compiled binaries load system OpenSSL 3 (`libssl.so.3` and `libcrypto.so.3`) dynamically at runtime via `dlopen` when TLS or EVP crypto is used.
 - **Windows:** Compiled binaries use Windows' built-in Schannel TLS and I/O Completion Ports (IOCP) directly with no OpenSSL dependency.
 
@@ -242,7 +242,7 @@ lib/hey/native
 stdlib
 ```
 
-Ordinary application builds link the cached target OS `PAL`. Recipients do not install C or OpenSSL development headers merely to use Jayotee.
+Ordinary application builds link the cached target OS `PAL`. Recipients do not install C or OpenSSL development headers merely to use JAyoTee.
 
 The compiler searches for LLVM codegen/linking tools in this order:
 
@@ -272,7 +272,7 @@ Installed tools must work outside the source checkout:
 
 - `bin/jayotee-selfc` discovers `libexec/hey/hey-selfc-pipeline` and the copied `stdlib/`;
 - `bin/jayotee` resolves the SDK root from its installed path and passes that root into cached applications;
-- delegated pure-Jayotee stdlib calls use temporary files, never checkout-local `build/` state;
+- delegated pure-JAyoTee stdlib calls use temporary files, never checkout-local `build/` state;
 - target linking uses only the staged compiler, linker, sysroot, runtime object, and native roots.
 
 ## Current platform truth
@@ -281,7 +281,7 @@ Installed tools must work outside the source checkout:
 |---|---:|---:|---:|---:|
 | Linux x64 | real contained SDK packed/installed/compiled | proven | no | executable archive receipt passed |
 | macOS arm64 | archive v2 and strict release gate implemented | run-bundle candidate | no by design | blocked before closure by missing `ld64.lld` on the tested Mac |
-| Windows x64 | not yet built as the product Jayotee compiler | native runtime promotion harness only | current test harness temporarily installs Build Tools | minimal probe passed; rich aggregate blocked; component matrix pending |
+| Windows x64 | not yet built as the product JAyoTee compiler | native runtime promotion harness only | current test harness temporarily installs Build Tools | minimal probe passed; rich aggregate blocked; component matrix pending |
 
 Windows is not implemented as a promoted product compiler distribution yet. The v0.99.277a-v0.99.291a ZIP is a target-host **runtime promotion test**, not the intended language installer. Its Microsoft C++ installation step exists only to compile the receipt on the target while the actual self-contained `jayotee.exe` distribution is unfinished.
 
@@ -312,7 +312,7 @@ application on Apple Silicon. Optional mode can never set a platform promoted.
 
 ## Windows command-line use
 
-Windows users routinely use command-line development tools through Windows Terminal, PowerShell, Command Prompt, IDE terminals, and editor tasks. Jayotee does not need a GUI merely to run programs.
+Windows users routinely use command-line development tools through Windows Terminal, PowerShell, Command Prompt, IDE terminals, and editor tasks. JAyoTee does not need a GUI merely to run programs.
 
 The intended product commands are:
 
@@ -326,7 +326,7 @@ A `.jyt` file can also be associated with `jayotee.exe` later, but file associat
 
 ## Shell-script policy
 
-Released public commands are compiled Jayotee binaries. Distribution staging does not ship Bash, Ruby, Python, or Node launchers.
+Released public commands are compiled JAyoTee binaries. Distribution staging does not ship Bash, Ruby, Python, or Node launchers.
 
 A source checkout may retain tiny bootstrap scripts before an installed `jayotee` exists. Target promotion harnesses may also contain platform scripts, but those scripts must not be confused with the final product archive.
 
@@ -375,7 +375,7 @@ linked into the executable. The resulting release sidecar contains
   --compiler-smoke
 ```
 
-Payload checksums are generated inside one Jayotee process with streaming SHA-256.
+Payload checksums are generated inside one JAyoTee process with streaming SHA-256.
 This avoids launching one checksum utility per file while retaining the portable
 `SHA256SUMS` format used by Linux and macOS verification tools.
 
@@ -392,7 +392,7 @@ generation, and mobile commands, use
 A packaged SDK ignores a foreign `HEY_COMPILER_BUILD_DIR` inherited from a
 source checkout. `HEY_COMPILER_BUILD_DIR` remains valid when `HEY_ROOT` names
 the same SDK; `HEY_SDK_COMPILER_BUILD_DIR` is the explicit SDK-only override.
-Otherwise compiler helpers default to a cache under `$HOME/.cache/Jayotee` keyed
+Otherwise compiler helpers default to a cache under `$HOME/.cache/JAyoTee` keyed
 by the SDK version and resolved SDK location.
 On Darwin, internal compiler helper processes receive the relocated
 `lib/hey/native` directory through `DYLD_LIBRARY_PATH`.

@@ -4,7 +4,7 @@
 
 ## Goal
 
-A Jayotee app should be able to expose a configured public directory without accidentally serving `../` paths, hidden files, Windows-style backslash traversal, encoded traversal, or arbitrary absolute filesystem paths. HTTP middleware can later put this facade behind actor-supervised listeners, caching, content types, range requests, compression, and sendfile-style runtime primitives.
+A JAyoTee app should be able to expose a configured public directory without accidentally serving `../` paths, hidden files, Windows-style backslash traversal, encoded traversal, or arbitrary absolute filesystem paths. HTTP middleware can later put this facade behind actor-supervised listeners, caching, content types, range requests, compression, and sendfile-style runtime primitives.
 
 ## Current API
 

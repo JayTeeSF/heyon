@@ -1,25 +1,25 @@
-# Build and launch a native Jayotee Android application
+# Build and launch a native JAyoTee Android application
 
-The Android application command compiles ordinary annotation-free Jayotee through
+The Android application command compiles ordinary annotation-free JAyoTee through
 semantic HIR, ABI MIR, and direct LLVM into real Android ELF objects. It then
 generates an Android Studio/Gradle project whose JNI library links those objects
-with the Jayotee runtime and calls the Jayotee manifest and action functions. The build
+with the JAyoTee runtime and calls the JAyoTee manifest and action functions. The build
 publishes `src/app.exports`, one row per function the host calls
 (`export <name> <symbol> <result> <params>`); the JNI glue calls those symbols
-with boxed Jayotee values and never builds a symbol from a function name.
+with boxed JAyoTee values and never builds a symbol from a function name.
 
 The project targets the 64-bit ABIs (`arm64-v8a`, `x86_64`) at Android API 29
 or later, and needs the Android NDK (`ANDROID_NDK_HOME`, or an NDK under
 `~/Library/Android/sdk/ndk`).
 
 The Java Activity is a platform host. Application policy and observable action
-behavior remain ordinary Jayotee source.
+behavior remain ordinary JAyoTee source.
 
 ## Application source
 
 ```jayotee
 fn android_app_manifest()
-  return %q({"title":"Jayotee Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native Jayotee"})
+  return %q({"title":"JAyoTee Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native JAyoTee"})
 end
 
 fn android_action_code(action_id)
@@ -122,7 +122,7 @@ adb devices
 
 ## Evidence boundary
 
-Project generation proves the ordinary-Jayotee compiler path, native ELF objects,
+Project generation proves the ordinary-JAyoTee compiler path, native ELF objects,
 JNI callbacks, and native Android view host. `--build` proves a debug APK on a
 configured Android toolchain. `--launch` proves installation and Activity
 execution on a target device or emulator.

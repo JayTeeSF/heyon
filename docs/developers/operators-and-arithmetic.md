@@ -1,6 +1,6 @@
 # Operators and arithmetic
 
-Jayotee's operator set is closed. One machine-readable registry owns spelling, forms, precedence, associativity, overridability, semantic operation, failure behavior, HIR meaning, MIR lowering, and LLVM/runtime implementation.
+JAyoTee's operator set is closed. One machine-readable registry owns spelling, forms, precedence, associativity, overridability, semantic operation, failure behavior, HIR meaning, MIR lowering, and LLVM/runtime implementation.
 
 ## Complete operator surface
 

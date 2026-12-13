@@ -1,10 +1,10 @@
-# Regions and reuse: how Jayotee avoids per-value allocation, and why it is correct
+# Regions and reuse: how JAyoTee avoids per-value allocation, and why it is correct
 
 Status: shipped and active in `v0.99.617a` across `stdlib/JytMirFacts.jyt`, `HeyMirLiveness.jyt`, `HeyMirOwnership.jyt`, `HeyMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`hey_region_push` / `hey_region_pop`). Run `jayotee explain --ownership --regions FILE.jyt` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Following the Maintainer's D3 ruling (2026-10-21), escape, borrow, Perceus reuse, and region facts are computed over structured `HeyIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `HeyMirVerify.jyt` before LLVM emission. The original design notes below explain why each invariant holds.
 
 ## The problem
 
-Jayotee values are immutable. A program that builds a record, reads it and drops it pays for one allocation per
+JAyoTee values are immutable. A program that builds a record, reads it and drops it pays for one allocation per
 record, one reference-count update per share, and one free per record, walked one value at a time. Programs
 that build trees (a parsed document, a JSON response, a syntax tree, a binary tree) or rebuild a record per
 loop iteration spend most of their time in `malloc`, `free` and the release walk, not in their own logic.
@@ -18,7 +18,7 @@ Two well-studied techniques remove that cost without changing what a program mea
   Lean 4's reset/reuse). When a value is uniquely owned and dead after an operation, the operation writes its
   result into the dead value's memory instead of allocating.
 
-Jayotee uses both. Which one applies at a site is decided from the same facts (below); neither is ever chosen by
+JAyoTee uses both. Which one applies at a site is decided from the same facts (below); neither is ever chosen by
 recognising a program, a function name or a benchmark.
 
 ## Rule zero: no special cases
@@ -85,7 +85,7 @@ a unique, dead-after record of the same shape writes into the old record's memor
 
 F2 and F4 are dataflow facts over the same control flow, solved by one worklist solver over bit sets (forward
 for "definitely consumed", backward for liveness and last use), as in any compiler textbook (see also
-static analysis research on uninitialized locals). Jayotee's immutability
+static analysis research on uninitialized locals). JAyoTee's immutability
 keeps every transfer function simple: only local bindings change, there is no aliasing through mutation, and
 a `let` that is never `set` is assigned exactly once.
 

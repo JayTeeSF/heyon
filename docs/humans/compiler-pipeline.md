@@ -1,9 +1,9 @@
 # Compiler pipeline
 
-Jayotee runs one pure-Jayotee compiler driver (`jayotee build-self`), one frontend (`.jyt` and `.jytx`), one Static Single Assignment (`MIR-SSA`) middle-end, and zero C syntax-tree interpreter across `jayotee`, `jayotee -i`, `jayotee build`, `jayotee test`, `jayotee check`, `jayotee fix`, `jayotee explain`, and `jayotee lsp`.
+JAyoTee runs one pure-JAyoTee compiler driver (`jayotee build-self`), one frontend (`.jyt` and `.jytx`), one Static Single Assignment (`MIR-SSA`) middle-end, and zero C syntax-tree interpreter across `jayotee`, `jayotee -i`, `jayotee build`, `jayotee test`, `jayotee check`, `jayotee fix`, `jayotee explain`, and `jayotee lsp`.
 
 ```text
-Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
+JAyoTee source (user .jyt / .jytx modules + pure-JAyoTee stdlib/*.jyt)
         |
         v
 1. HEYX, TOKENIZER & LOSSLESS SYNTAX (JytXFrontend -> HeyTokens -> HeySyntaxTree)
@@ -21,7 +21,7 @@ Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
 4–7. SEALED-BLOCK MIR-SSA (HeyMirLowering -> HeyMirSsa -> HeyMirFacts -> HeyMirPhysical -> HeyMirLiveness -> HeyMirOwnership)
    - Braun sealed-block SSA over closed integer HeyIr opcodes (OP_* / TERM_*; zero op.kind string dispatch)
    - O(log N) binary-searched integer-indexed HeyRuntimeCallables / HeyReceiverProtocols tables
-   - Exact [lo..hi] i64 & cyclic IntArray interval proofs, 63-bit LSB InlineInt, pure-Jayotee BigInt overflow
+   - Exact [lo..hi] i64 & cyclic IntArray interval proofs, 63-bit LSB InlineInt, pure-JAyoTee BigInt overflow
    - Native i64 bitwise (& | ^ << >>), Bits.*64 intrinsics, inline Binary.read_u64/u32, 64-bit >4 GiB Bytes
    - Loop-invariant {data_ptr, len} hoisting (LICM), bounds-check elimination (BCE), SIMD reductions, musttail
    - Tuple/scalar replacement (SROA), compiler-fused single-probe OP_MAP_UPSERT, flat Array / inline small-object slots
@@ -36,7 +36,7 @@ Jayotee source (user .jyt / .jytx modules + pure-Jayotee stdlib/*.jyt)
         |       -> standalone binaries (jayotee build), 2–3 ms cached script runs (hey), jayotee test,
         |          and compiled REPL prompt entries (jayotee / jayotee -i via tools/jyt_repl.jyt + Native.open)
         |
-        +---> Pure-Jayotee Tier-0 Mach-O/ELF dev codegen (jayotee build --dev --tier0)
+        +---> Pure-JAyoTee Tier-0 Mach-O/ELF dev codegen (jayotee build --dev --tier0)
         |
         +---> HeyMirC: zero-bridge C bootstrap seed (seed/, bootstrap only; stage2 == stage3)
 ```
@@ -57,7 +57,7 @@ Generators emit checked-in `.jyt` projections consumed by ordinary builds, and v
 - The tokenizer never decides prefix versus infix `-`.
 - The parser never invents precedence outside the operator schema.
 - The resolver never alters precedence or associativity, and compiler passes never guess types from identifier spelling.
-- HIR and MIR pass structured Jayotee graphs with closed integer `HeyIr` opcodes and `O(log N)` indexed callable/protocol tables—never raw expression strings, `op.kind` string dispatch, `STRING_TABLE_LOOKUP` text blobs, or text-IR sidecars.
+- HIR and MIR pass structured JAyoTee graphs with closed integer `HeyIr` opcodes and `O(log N)` indexed callable/protocol tables—never raw expression strings, `op.kind` string dispatch, `STRING_TABLE_LOOKUP` text blobs, or text-IR sidecars.
 - LLVM never invents language arithmetic; overflow and shift semantics are explicit in MIR-SSA.
 - Interactive `jayotee` compiles prompt entries through the exact same pipeline; there is no C interpreter twin.
 

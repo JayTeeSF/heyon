@@ -1,6 +1,6 @@
 # Jobs
 
-Jobs are Jayotee's normal interface for managed background and parallel work. A Job owns a bounded pool of one stateless worker declaration and adds receipts, result records, acknowledgements, retries, cancellation, dead letters, idempotency, optional durable replay, metrics, and lifecycle.
+Jobs are JAyoTee's normal interface for managed background and parallel work. A Job owns a bounded pool of one stateless worker declaration and adds receipts, result records, acknowledgements, retries, cancellation, dead letters, idempotency, optional durable replay, metrics, and lifecycle.
 
 Start with [Workers and Jobs, step by step](../tutorials/workers-and-jobs.md) for complete annotated programs.
 
@@ -176,7 +176,7 @@ Delayed attempts live in one runtime timer queue; they do not occupy worker inst
 let cancellation = Jobs.cancel(ImportUsers, receipt)
 ```
 
-The returned object contains `cancelled` and `status`. Queued and delayed work is cancelled immediately before execution. An already-running attempt gets a graceful drain window (5 seconds by default, configurable via `HEY_JOBS_CANCEL_GRACE_MS`) before the runtime interrupts a pure-Jayotee loop at its next safepoint. Blocking native C calls finish before observing cancellation.
+The returned object contains `cancelled` and `status`. Queued and delayed work is cancelled immediately before execution. An already-running attempt gets a graceful drain window (5 seconds by default, configurable via `HEY_JOBS_CANCEL_GRACE_MS`) before the runtime interrupts a pure-JAyoTee loop at its next safepoint. Blocking native C calls finish before observing cancellation.
 
 ## Dead letters
 

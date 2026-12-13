@@ -1,6 +1,6 @@
 # Advanced persistent data structures
 
-Jayotee's advanced data-structure layer is written in ordinary Jayotee. Public values
+JAyoTee's advanced data-structure layer is written in ordinary JAyoTee. Public values
 are immutable records and arrays; public operations are module functions. There
 are no classes, hidden mutable buffers, or object identity requirements.
 
@@ -315,7 +315,7 @@ population and acceptable false-positive rate.
 | `DSU` | inverse-Ackermann logical bound | persistent parent/rank updates | actual array copying is not hidden |
 | `BloomFilter` | `O(k)` hashes | `O(k)` logical bit updates | probabilistic membership |
 
-These are ordinary-Jayotee correctness implementations. Logical algorithmic
+These are ordinary-JAyoTee correctness implementations. Logical algorithmic
 complexity and current persistent representation cost are both relevant. Do not
 promote a runtime specialization without benchmark evidence and an API-compatible
 migration plan.

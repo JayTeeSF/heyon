@@ -4,7 +4,7 @@
 
 ## Publish the public site
 
-From the Jayotee source checkout:
+From the JAyoTee source checkout:
 
 ```sh
 ./bin/jayotee docs publish

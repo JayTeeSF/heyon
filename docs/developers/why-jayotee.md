@@ -1,6 +1,6 @@
-# Why Jayotee?
+# Why JAyoTee?
 
-Jayotee aims to make concurrent native applications read like ordinary application code:
+JAyoTee aims to make concurrent native applications read like ordinary application code:
 
 ```text
 immutable values
@@ -46,7 +46,7 @@ Imports choose qualified, unqualified, receiver, and operator forms lexically. R
 - **Jobs** add receipts, results, retries, cancellation, durability, and metrics.
 - **Streams** build bounded transformation chains over workers and Jobs.
 
-Jayotee does not make callers manually coordinate shared mutable objects or expose one vague concurrency primitive for every problem.
+JAyoTee does not make callers manually coordinate shared mutable objects or expose one vague concurrency primitive for every problem.
 
 ## Specs live beside programs
 

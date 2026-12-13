@@ -1,8 +1,8 @@
 # JSON Codecs
 
-JSON is standard-library porcelain over Jayotee-lang core values.
+JSON is standard-library porcelain over JAyoTee-lang core values.
 
-Jayotee-lang owns immutable core values:
+JAyoTee-lang owns immutable core values:
 
 ```text
 map/record
@@ -63,7 +63,7 @@ module Json
 end
 ```
 
-Public Jayotee code should use `stdlib:Json` at codec boundaries, bracket/property syntax for structured values, and `value.to_json` when JSON text is needed.
+Public JAyoTee code should use `stdlib:Json` at codec boundaries, bracket/property syntax for structured values, and `value.to_json` when JSON text is needed.
 
 ## Immutability rule
 
@@ -102,7 +102,7 @@ Backends consume the MIR type rather than re-inferring whether `json(value)` mea
 ## Floating-point text
 
 Finite floats use the shortest decimal representation that parses back to the
-same IEEE-754 value. Jayotee also preserves the distinction between a float and an
+same IEEE-754 value. JAyoTee also preserves the distinction between a float and an
 integer at its own JSON boundary:
 
 ```jayotee
