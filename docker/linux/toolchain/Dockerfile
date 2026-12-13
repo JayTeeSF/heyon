@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Canonical /src Alpine/musl fleet toolchain image layout shared by the 6 production apps.
-ARG ALPINE_VERSION=3.21
+ARG ALPINE_VERSION=3.23
 
 FROM alpine:${ALPINE_VERSION} AS base
 

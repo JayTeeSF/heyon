@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG ALPINE_VERSION=3.21
+ARG ALPINE_VERSION=3.23
 
 FROM alpine:${ALPINE_VERSION} AS build
 RUN apk add --no-cache build-base openssl-dev openssl clang lld llvm linux-headers
