@@ -519,7 +519,7 @@ static JytValue jyt_native_value_to_hey(const JytNativeValueV1 *value, char *err
 /* A Hey-ABI function is Hey code: a runtime failure inside it unwinds like any Hey call, to the caller's own
  * recovery (a Job attempt, an actor turn). It passes through here only to leave the entry and free the C argument
  * array this call made; the argument values are released by the caller's frame cleanup. */
-static int jyt_native_invoke_hey_abi(JytNativeLoadedExtension *entry, size_t shard, const JytNativeExtensionV1 *ext, size_t function_index,
+static int jyt_native_invoke_jyt_abi(JytNativeLoadedExtension *entry, size_t shard, const JytNativeExtensionV1 *ext, size_t function_index,
                                      JytNativeValueV1 *arguments, size_t argument_count, int free_arguments,
                                      JytNativeValueV1 *result, JytNativeErrorV1 *error) {
   JytRuntimeRecovery recovery;
@@ -827,7 +827,7 @@ static JytValue jyt_native_call_dispatch_borrowed(const JytValue *handle_value, 
     int ok;
     if (function->flags & JYT_NATIVE_FUNCTION_JYT_ABI) {
       int heap_arguments = (arguments != NULL && arguments != stack_args);
-      ok = jyt_native_invoke_hey_abi(entry, shard, ext, function_index, arguments, argument_count, heap_arguments, &result, &native_error);
+      ok = jyt_native_invoke_jyt_abi(entry, shard, ext, function_index, arguments, argument_count, heap_arguments, &result, &native_error);
     } else {
       if (!thread_safe) pthread_mutex_lock(&entry->invoke_mutex);
       ok = ext->invoke(function_index, arguments, argument_count, &result, &native_error);

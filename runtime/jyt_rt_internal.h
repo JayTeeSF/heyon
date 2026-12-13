@@ -1320,9 +1320,9 @@ static inline int jyt_string_backing_is_permanent(const JytStringBacking *b) {
 
 static inline void jyt_string_backing_mark_shared(JytStringBacking *b) {
   if (!b || jyt_string_backing_is_permanent(b)) return;
-  size_t refs = atomic_load_explicit(&b->refs, memory_order_relaxed);
+  size_t refs = atomic_load_explicit(&b->refs, memory_order_acquire);
   if ((refs & JYT_STR_SHARED_ATOMIC_BIT) != 0u) return;
-  atomic_fetch_or_explicit(&b->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_release);
+  atomic_fetch_or_explicit(&b->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_acq_rel);
 }
 
 /* The raw-string ABI shares the same texts: a raw String the compiled code releases with

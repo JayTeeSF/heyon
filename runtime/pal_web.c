@@ -3059,6 +3059,7 @@ JytValue jyt_web_serve_pal_with_invoker(JytValue dispatch_fn, JytValue armed, Jy
   state.dispatch_fn = jyt_value_clone(dispatch_fn);
   jyt_value_prepare_global_share(&state.dispatch_fn);
   state.armed = jyt_value_copy_isolated(armed);
+  jyt_value_prepare_global_share(&state.armed);
   state.invoker = invoker;
   state.resource_open = resource_open;
   state.resource_close = resource_close;

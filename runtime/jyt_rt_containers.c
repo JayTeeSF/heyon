@@ -5608,8 +5608,13 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
   }
   if (value->kind == JYT_JSON && value->as.json_value) {
     JytJsonObject *obj = value->as.json_value;
+    uint32_t refs = __atomic_load_n(&obj->refs, __ATOMIC_ACQUIRE);
+    if (refs >= JYT_IMMORTAL_REFS32 || (refs & JYT_RC_SHARED_ATOMIC_BIT32) != 0u) return;
     if (jyt_json_object_is_flat(obj)) {
       const JytFlatRecordDesc *desc = jyt_json_flat_desc(obj);
+      if (!obj->shape_id) {
+        obj->shape_id = jyt_shaped_keys_shape_id(desc->keys, obj->count);
+      }
       if ((desc->flags & 1u) != 0u) {
         for (uint32_t i = 0; i < obj->count; i++) {
           if (desc->slot_kinds[i] == JYT_FLAT_SLOT_VALUE) {
@@ -5635,6 +5640,9 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
         }
       }
     } else {
+      if (!obj->shape_id) {
+        obj->shape_id = jyt_shaped_keys_shape_id(jyt_json_shaped_keys(obj), obj->count);
+      }
       JytValue *vals = jyt_json_shaped_values(obj);
       for (uint32_t i = 0; i < obj->count; i++) {
         if (vals[i].kind == JYT_JSON || vals[i].kind == JYT_ARRAY || vals[i].kind == JYT_STRING ||
@@ -5643,8 +5651,11 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
         }
       }
     }
+    __atomic_fetch_or(&obj->refs, JYT_RC_SHARED_ATOMIC_BIT32, __ATOMIC_RELEASE);
   } else if (value->kind == JYT_ARRAY && value->as.array_value) {
     JytJsonArray *arr = value->as.array_value;
+    size_t refs = __atomic_load_n(&arr->refs, __ATOMIC_ACQUIRE);
+    if (refs >= JYT_IMMORTAL_REFS_SZ || (refs & JYT_RC_SHARED_ATOMIC_BIT_SZ) != 0u) return;
     if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         JytValue *elem = &arr->storage.items[i];
@@ -5654,6 +5665,7 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
         }
       }
     }
+    __atomic_fetch_or(&arr->refs, JYT_RC_SHARED_ATOMIC_BIT_SZ, __ATOMIC_RELEASE);
   } else if ((value->kind == JYT_CALLABLE || value->kind == JYT_ACTOR_DEFINITION) && value->as.callable_value) {
     jyt_value_prepare_global_share(&value->as.callable_value->environment);
   }
@@ -9023,7 +9035,11 @@ static JytValue jyt_value_copy_isolated_heap(JytValue value) {
     if (jyt_value_str_is_owned_sds(&value)) {
       JytStringBacking *backing = jyt_sds_header(jyt_string_value_data(&value));
       if (jyt_string_backing_in_region(backing)) {
-        return jyt_string_from_range(jyt_string_value_data(&value), jyt_string_value_length(&value));
+        JytValue promoted = jyt_string_from_range(jyt_string_value_data(&value), jyt_string_value_length(&value));
+        if (jyt_value_str_is_owned_sds(&promoted)) {
+          jyt_string_backing_mark_shared(jyt_sds_header(jyt_string_value_data(&promoted)));
+        }
+        return promoted;
       }
       jyt_string_backing_mark_shared(backing);
     }
@@ -9054,6 +9070,9 @@ static JytValue jyt_value_copy_isolated_heap(JytValue value) {
     jyt_json_object_reserve_exact(copy, source->count + 1);
     for (uint32_t i = 0; i < source->count; i++) {
       copy->entries[i].key = jyt_json_key_copy_range(jyt_json_key_at(source, i), jyt_json_key_length_at(source, i));
+      if (copy->entries[i].key) {
+        jyt_string_backing_mark_shared(jyt_sds_header(copy->entries[i].key));
+      }
       JytValue tmp_v;
       copy->entries[i].value = jyt_value_copy_isolated(*jyt_json_value_at_into(source, i, &tmp_v));
     }

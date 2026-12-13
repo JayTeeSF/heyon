@@ -123,12 +123,15 @@ static inline JYT_STR_ALWAYS_INLINE JytStr jyt_str_empty(void) {
 
 static inline JYT_STR_ALWAYS_INLINE JytStrSdsHeader *jyt_str_sds_header_of(const char *data) { return (JytStrSdsHeader *)(uintptr_t)data - 1; }
 
+/* Mark an owned SDS backing shared-atomic strictly BEFORE cross-thread publication
+ * (globals, actor sends, Web.serve routes/closures, worker handoffs). Once set,
+ * JYT_STR_SHARED_ATOMIC_BIT is permanent so all threads take the atomic RMW path. */
 static inline void jyt_str_sds_mark_shared(const char *data) {
   if (!data) return;
   JytStrSdsHeader *hdr = jyt_str_sds_header_of(data);
-  size_t refs = atomic_load_explicit(&hdr->refs, memory_order_relaxed);
+  size_t refs = atomic_load_explicit(&hdr->refs, memory_order_acquire);
   if (refs >= JYT_STR_IMMORTAL_REFS || (refs & JYT_STR_SHARED_ATOMIC_BIT) != 0u) return;
-  atomic_fetch_or_explicit(&hdr->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_release);
+  atomic_fetch_or_explicit(&hdr->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_acq_rel);
 }
 
 /* A new reference. Short, STATIC and BORROWED cost nothing (BORROWED is never retained: it owns nothing).

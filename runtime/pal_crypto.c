@@ -729,6 +729,9 @@ JytValue jyt_secret_new_builtin(JytValue value) {
     jyt_runtime_error("Secret.new expects a String or Bytes");
     return jyt_nil();
   }
+  if (value.kind == JYT_STRING && jyt_value_str_is_owned_sds(&value)) {
+    jyt_string_backing_mark_shared(jyt_sds_header(jyt_string_value_data(&value)));
+  }
   JytSecret *secret = (JytSecret *)jyt_xmalloc(sizeof(JytSecret));
   atomic_init(&secret->refs, 1);
   secret->inner = jyt_value_for_storage(value);
