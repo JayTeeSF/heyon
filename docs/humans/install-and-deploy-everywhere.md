@@ -1,7 +1,7 @@
 # Install, Cross-Compile & Deploy Everywhere with JAyoTee
 
 > Web edition (with inline SVG diagrams): https://jayotee.org/docs/install-and-deploy.html
-> Audited against JAyoTee **v0.1.4**.
+> Audited against JAyoTee **v0.1.5**.
 >
 > **Pre-release notice:** Public one-line installer downloads (`install.sh` / `install.ps1`) and prebuilt release archives are currently **held pending public release**. Until the public release goes live, install from a local source checkout (`./install.sh`) or an offline SDK directory (`--from-dir DIR`).
 
@@ -26,7 +26,7 @@ Both scripts install under `~/.jyt` (macOS/Linux) or `%LOCALAPPDATA%\JAyoTee` (W
 ```text
 $ jayotee doctor
 jayotee toolchain status
-version=0.1.4
+version=0.1.5
 host_os=Darwin
 host_arch=arm64
 default_product_compiler=selfhost-llvm->hir->mir->llvm
