@@ -345,8 +345,12 @@ private fn hp_parse_config(pkg_root)
       end
     end
   end
+  let pkg_name = ''
+  if has(man, 'name') and type(man.name) == 'string'
+    set pkg_name = man.name
+  end
   let has_pkg_dep = has(man, 'dependencies') and type(man.dependencies) == 'object' and (has(man.dependencies, 'jyt_packager') or has(man.dependencies, 'hey_packager'))
-  return {cfg_key: cfg_key, checks_declared: checks_decl, checks: checks, specs: specs, extra_specs: alias_specs, function_table: ft_progs, modules: mods, has_packager_dep: has_pkg_dep}
+  return {pkg_name: pkg_name, cfg_key: cfg_key, checks_declared: checks_decl, checks: checks, specs: specs, extra_specs: alias_specs, function_table: ft_progs, modules: mods, has_packager_dep: has_pkg_dep}
 end
 
 private fn hp_is_launcher_env_line?(t)
@@ -389,12 +393,12 @@ private fn hp_is_launcher_file?(loc)
   return len(kept) == 1 and hp_is_launcher_exec_line?(kept[0])
 end
 
-private fn hp_walk_drift(pkg_root, cur_dir)
+private fn hp_walk_drift(pkg_root, cur_dir, pkg_name)
   for full in sort(Files.entries(cur_dir))
     let leaf = Files.basename(full)
     if leaf != '.git' and leaf != '.hey' and leaf != '.jyt' and leaf != 'dist' and leaf != 'build' and leaf != 'node_modules'
       if Files.directory?(full) and !Files.metadata(full).symlink
-        hp_walk_drift(pkg_root, full)
+        hp_walk_drift(pkg_root, full, pkg_name)
       else
         let pfx = pkg_root + '/'
         let rel = full
@@ -405,7 +409,7 @@ private fn hp_walk_drift(pkg_root, cur_dir)
         if leaf == retired_shim
           hp_fail('heyc_shim: ' + rel + ' is a ' + retired_shim + ' shim; the stage-0 compiler is retired. Delete it and call $JAYOTEE_ROOT/bin/jayotee')
         end
-        if leaf == 'jyt-packager' or leaf == 'jayotee-packager'
+        if pkg_name != 'jyt_packager' and (leaf == 'jyt-packager' or leaf == 'jayotee-packager')
           if !(Files.file?(full) and hp_is_launcher_file?(full))
             hp_fail('vendored_packager: ' + rel + ' is a vendored copy of ' + leaf + '; delete it and call $JAYOTEE_ROOT/bin/jayotee-packager')
           end
@@ -419,7 +423,7 @@ private fn hp_refuse_drift(pkg_root, cfg)
   if cfg.has_packager_dep
     hp_fail('packager_dependency: ' + hp_manifest_name(pkg_root) + ' depends on the packager package; remove the dependency (the SDK provides $JAYOTEE_ROOT/bin/jayotee-packager)')
   end
-  hp_walk_drift(pkg_root, pkg_root)
+  hp_walk_drift(pkg_root, pkg_root, cfg.pkg_name)
 end
 
 private fn hp_require_docs(pkg_root)

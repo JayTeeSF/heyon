@@ -14,6 +14,7 @@ private extern fn web_raw_string_ext(raw) = jyt_llvm_web_raw_string_value(boxed)
 private extern fn web_parse_raw_checked_ext(raw, peer) = jyt_llvm_web_parse_raw_checked_value(boxed, boxed) -> boxed
 private extern fn web_call_contained_ext(callable, request, route_or_nil, mw_name, silence) = jyt_llvm_web_call_contained_value(boxed, boxed, boxed, boxed, boxed) -> boxed
 private extern fn web_call_route_ext(callable, request, route_or_nil, recover_on) = jyt_llvm_web_call_route_value(boxed, boxed, boxed, boxed) -> boxed
+private extern fn web_match_extract_params_ext(pattern, path) = jyt_llvm_web_match_extract_params_value(boxed, boxed) -> boxed
 private extern fn web_serve_pal_ext(dispatch_fn, armed, capture_peer, options) = jyt_llvm_web_serve_pal_value(boxed, boxed, boxed, boxed) -> boxed
 
 private fn web_text_has_nul?(value)
@@ -1122,25 +1123,28 @@ private fn web_match_param_candidates(armed, cands, method, path)
   let n = len(cands)
   while i < n
     let idx = cands[i]
-    if armed.methods[idx] == method and web_pattern_matches_str?(armed.patterns[idx], path)
-      return idx
+    if armed.methods[idx] == method
+      let extracted = web_match_extract_params_ext(armed.patterns[idx], path)
+      if extracted != nil
+        return {idx: idx, params: extracted}
+      end
     end
     set i = i + 1
   end
-  return -1
+  return {idx: -1, params: nil}
 end
 
 private fn web_fast_match_param(armed, method, path)
   let seg = web_first_segment(path)
-  let best = -1
+  let best = {idx: -1, params: nil}
   if has?(armed.param_buckets, seg)
     set best = web_match_param_candidates(armed, armed.param_buckets[seg], method, path)
   end
   let wild = armed.param_wild
   if len(wild) > 0
-    let widx = web_match_param_candidates(armed, wild, method, path)
-    if widx >= 0 and (best < 0 or widx < best)
-      set best = widx
+    let wres = web_match_param_candidates(armed, wild, method, path)
+    if wres.idx >= 0 and (best.idx < 0 or wres.idx < best.idx)
+      set best = wres
     end
   end
   return best
@@ -1160,10 +1164,14 @@ private fn web_finish_response(armed, req, response, label, flags, log_on, log_s
   return out
 end
 
-private fn web_invoke_route_idx(armed, req, path, idx, has_colon, raw_validated, recover_on)
+private fn web_invoke_route_idx(armed, req, path, idx, has_colon, pre_params, raw_validated, recover_on)
   let req_for_handler = req
   if has_colon
-    set req_for_handler = put(req_for_handler, 'params', web_route_extract_params(armed.patterns[idx], path))
+    if pre_params != nil
+      set req_for_handler = put(req_for_handler, 'params', pre_params)
+    else
+      set req_for_handler = put(req_for_handler, 'params', web_route_extract_params(armed.patterns[idx], path))
+    end
   elsif !raw_validated and !has?(req_for_handler, 'params')
     set req_for_handler = put(req_for_handler, 'params', {})
   end
@@ -1180,7 +1188,7 @@ private fn web_dispatch_slow(armed, req, method, path, flags, log_on, log_start_
     set response = Web.not_found({error: 'not_found'})
   else
     set label = armed.labels[sel.index]
-    set response = web_invoke_route_idx(armed, req, path, sel.index, sel.has_colon, raw_validated, (flags / 8) % 2 == 1)
+    set response = web_invoke_route_idx(armed, req, path, sel.index, sel.has_colon, nil, raw_validated, (flags / 8) % 2 == 1)
   end
   return web_finish_response(armed, req, response, label, flags, log_on, log_start_ns, is_head)
 end
@@ -1208,16 +1216,19 @@ private fn web_dispatch_finalize(armed, req, method, path, flags, log_on, log_st
   if armed.meta[1] < 0 and !is_head
     let idx = -1
     let has_colon = false
+    let pre_params = nil
     if method == 'GET' and has?(armed.exact_get, path)
       set idx = armed.exact_get[path]
     elsif method != 'GET' and has?(armed.exact_other, method + ' ' + path)
       set idx = armed.exact_other[method + ' ' + path]
     elsif armed.has_params
-      set idx = web_fast_match_param(armed, method, path)
+      let pm = web_fast_match_param(armed, method, path)
+      set idx = pm.idx
+      set pre_params = pm.params
       set has_colon = idx >= 0
     end
     if idx >= 0
-      let resp = web_invoke_route_idx(armed, req, path, idx, has_colon, raw_validated, (flags / 8) % 2 == 1)
+      let resp = web_invoke_route_idx(armed, req, path, idx, has_colon, pre_params, raw_validated, (flags / 8) % 2 == 1)
       if flags == 0
         return resp
       end

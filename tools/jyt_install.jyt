@@ -364,7 +364,7 @@ private fn hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
   return env_loc
 end
 
-private fn hi_verify_installed(verify_bin, cache_home, cmd_dir, dry)
+private fn hi_verify_installed(verify_bin, cache_home, cmd_dir, is_slim, dry)
   says '== Verify installation =='
   if dry
     return
@@ -382,9 +382,17 @@ private fn hi_verify_installed(verify_bin, cache_home, cmd_dir, dry)
   if !v1.ok
     hi_fail('verification --version failed: ' + v1.stderr, 70)
   end
-  let v2 = Process.run_env_argv(venv, [verify_bin, 'cache', 'path'])
-  if !v2.ok
-    hi_fail('verification cache path failed: ' + v2.stderr, 70)
+  let v2 = nil
+  if is_slim
+    set v2 = Process.run_env_argv(venv, [verify_bin, 'doctor'])
+    if !v2.ok
+      hi_fail('verification doctor failed: ' + v2.stderr, 70)
+    end
+  else
+    set v2 = Process.run_env_argv(venv, [verify_bin, 'cache', 'path'])
+    if !v2.ok
+      hi_fail('verification cache path failed: ' + v2.stderr, 70)
+    end
   end
   if len(v2.stdout) > 0
     print v2.stdout
@@ -513,11 +521,12 @@ program
   hi_maybe_build(opts, src_root, jobs)
   let cmd_dir = hi_install_payload(opts, src_root, prefix, bin_dir)
   let env_loc = hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
+  let is_slim = hi_use_slim_sdk?(opts)
   let verify_bin = Files.join(src_root, 'build/jayotee')
-  if hi_use_slim_sdk?(opts)
+  if is_slim
     set verify_bin = Files.join(cmd_dir, 'jayotee')
   end
-  hi_verify_installed(verify_bin, cache_home, cmd_dir, opts.dry)
+  hi_verify_installed(verify_bin, cache_home, cmd_dir, is_slim, opts.dry)
   print <<~DONE
     Jayotee installation complete.
     Activate now with: . '#{env_loc}'

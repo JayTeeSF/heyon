@@ -686,6 +686,7 @@ JytValue *jyt_llvm_web_raw_string_value(JytValue *raw);
 JytValue *jyt_llvm_web_parse_raw_checked_value(JytValue *raw, JytValue *peer);
 JytValue *jyt_llvm_web_call_contained_value(JytValue *callable, JytValue *request, JytValue *route, JytValue *mw_name, JytValue *silence);
 JytValue *jyt_llvm_web_call_route_value(JytValue *callable, JytValue *request, JytValue *route, JytValue *recover_on);
+JytValue *jyt_llvm_web_match_extract_params_value(JytValue *pattern, JytValue *path);
 JytValue *jyt_llvm_web_serve_pal_value(JytValue *dispatch_fn, JytValue *armed, JytValue *capture_peer, JytValue *options);
 JytValue jyt_lines_builtin(JytValue source);
 JytValue jyt_path_exists_builtin(JytValue path);
