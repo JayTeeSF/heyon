@@ -40,14 +40,21 @@ program
 end
 HEY
 defines() { nm "$1" | awk -v want="$2" '($2 == "T" || $2 == "t") && index($3, want) > 0 { found = 1 } END { exit found ? 0 : 1 }'; }
+defines_any() {
+  bin="$1"; shift
+  for sym in "$@"; do
+    if defines "$bin" "$sym"; then return 0; fi
+  done
+  return 1
+}
 for program in one both; do
   "$ROOT/bin/jayotee" build "$WORK/$program.jyt" -o "$WORK/$program" >"$WORK/$program.build.log" 2>&1 \
     || { tail -20 "$WORK/$program.build.log" >&2; fail "$program.jyt did not build"; }
 done
 [ "$("$WORK/one")" = 'true' ] || fail 'one.jyt printed the wrong output'
 [ "$("$WORK/both")" = "$(printf 'true\ntrue')" ] || fail 'both.jyt printed the wrong output'
-defines "$WORK/both" jyt_llvm_tls_provider_value || fail 'RED control: nm does not show the called symbol in both'
-defines "$WORK/both" jyt_llvm_tls_provider_version_value || fail 'RED control: nm does not show the second called symbol in both'
-defines "$WORK/one" jyt_llvm_tls_provider_value || fail 'the called symbol is missing from one'
-if defines "$WORK/one" jyt_llvm_tls_provider_version_value; then fail 'the uncalled function survived the product link'; fi
+defines_any "$WORK/both" jyt_llvm_tls_provider_value jyt_tls_provider_builtin || fail 'RED control: nm does not show the called symbol in both'
+defines_any "$WORK/both" jyt_llvm_tls_provider_version_value jyt_tls_provider_version_builtin || fail 'RED control: nm does not show the second called symbol in both'
+defines_any "$WORK/one" jyt_llvm_tls_provider_value jyt_tls_provider_builtin || fail 'the called symbol is missing from one'
+if defines_any "$WORK/one" jyt_llvm_tls_provider_version_value jyt_tls_provider_version_builtin; then fail 'the uncalled function survived the product link'; fi
 echo 'gate_product_dead_strip: PASS'

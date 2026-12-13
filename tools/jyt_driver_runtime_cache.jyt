@@ -315,7 +315,7 @@ private fn drc_build_single_runtime_obj(root, version, rt_cmd, thinlto, enable_h
 end
 
 private fn drc_ensure_runtime_object(root, version, rt_cmd, thinlto, vlayout)
-  if vlayout == 'default'
+  if vlayout == 'default' and !thinlto
     let host_name = JytDriverTargets.host_target_name()
     for rel in ['lib/hey/runtime/libjyt_rt.a', 'lib/hey/runtime/libhey_runtime.a', 'lib/hey/runtime/jyt_runtime.o', 'lib/hey/targets/' + host_name + '/libjyt_rt.a', 'lib/hey/targets/' + host_name + '/libhey_runtime.a']
       let p = Files.join(root, rel)
@@ -988,11 +988,47 @@ private fn drc_direct_host_info()
   return {host_name: 'linux-x64', triple: 'x86_64-unknown-linux-gnu', darwin_arch: '', is_darwin: false, is_arm: false}
 end
 
-private fn drc_build_direct_lld_cmd(hinfo, lld_bin, stubs_dir, staged_bin, module_obj, rt_archive, native_links)
+private fn drc_read_thinlto_meta(meta_file)
+  let dl = ''
+  let attrs = ''
+  if Files.file?(meta_file)
+    let rd = Files.read_result(meta_file)
+    if rd.ok
+      for line in Text.lines(rd.value)
+        if Text.starts_with?(line, 'datalayout=')
+          set dl = Text.trim(Text.slice(line, 11, len(line) - 11))
+        elsif Text.starts_with?(line, 'attrs=')
+          set attrs = Text.trim(Text.slice(line, 6, len(line) - 6))
+        end
+      end
+    end
+  end
+  return {datalayout: dl, attrs: attrs}
+end
+
+private fn drc_select_direct_thinlto_archive(rt_archive)
+  if len(Env.default('JYT_TARGET_RUNTIME_ARCHIVE', '')) > 0 or len(Env.default('JYT_TARGET_RUNTIME_OBJECT', '')) > 0
+    return ''
+  end
+  if Env.default('JYT_THINLTO', '') == '0'
+    return ''
+  end
+  let cand = Files.join(Files.dirname(rt_archive), 'libjyt_rt_thinlto.a')
+  if Files.file?(cand)
+    return cand
+  end
+  return ''
+end
+
+private fn drc_build_direct_lld_cmd(hinfo, lld_bin, stubs_dir, staged_bin, module_obj, rt_archive, native_links, lto_opt)
+  let lto_flags = []
+  if len(lto_opt) > 0
+    set lto_flags = ['--lto-' + lto_opt]
+  end
   if hinfo.is_darwin
     return [
       lld_bin, '-arch', hinfo.darwin_arch, '-platform_version', 'macos', '13.0.0', '13.0.0',
-      '-syslibroot', stubs_dir, '-dead_strip', '-exported_symbol', '_main', '-exported_symbol', '_jyt_native_v2_*', '-exported_symbol', '_hey_native_v2_*', '-o', staged_bin,
+      '-syslibroot', stubs_dir, '-dead_strip', '-exported_symbol', '_main', '-exported_symbol', '_jyt_native_v2_*', '-exported_symbol', '_hey_native_v2_*', ...lto_flags, '-o', staged_bin,
       module_obj, ...native_links.archives, rt_archive,
       '-lSystem', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation',
       ...native_links.libs
@@ -1006,11 +1042,67 @@ private fn drc_build_direct_lld_cmd(hinfo, lld_bin, stubs_dir, staged_bin, modul
   else
     set cmd = [...cmd, 'elf_x86_64', '-dynamic-linker', '/lib64/ld-linux-x86-64.so.2']
   end
-  set cmd = [...cmd, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=jyt_native_v2_*', '--export-dynamic-symbol=hey_native_v2_*', '-o', staged_bin]
+  set cmd = [...cmd, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=jyt_native_v2_*', '--export-dynamic-symbol=hey_native_v2_*', ...lto_flags, '-o', staged_bin]
   if Files.file?(crt1)
     set cmd = push(cmd, crt1)
   end
   return [...cmd, module_obj, ...native_links.archives, rt_archive, '-L' + stubs_lib, '-lc', '-lm', '-lpthread', '-ldl', ...native_links.libs]
+end
+
+private fn drc_direct_emit_thinlto_bc(hinfo, opt_bin, opt_flag, thinlto_arc, ll_input, work_dir)
+  let lto_lvl = 'O2'
+  if opt_flag == '-O3'
+    set lto_lvl = 'O3'
+  end
+  let meta = drc_read_thinlto_meta(thinlto_arc + '.meta')
+  let ll_src = ll_input
+  if len(meta.attrs) > 0
+    let stamped = drc_stamp_thinlto_ll(ll_input, work_dir, meta.attrs)
+    if len(stamped) > 0
+      set ll_src = stamped
+    end
+  end
+  let module_bc = Files.join(work_dir, 'module.thinlto.bc')
+  let opt_cmd = [opt_bin, '-mtriple=' + hinfo.triple]
+  if len(meta.datalayout) > 0
+    set opt_cmd = push(opt_cmd, '-data-layout=' + meta.datalayout)
+  end
+  set opt_cmd = [...opt_cmd, '-passes=thinlto-pre-link<' + lto_lvl + '>', ll_src, '-o', module_bc]
+  let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, opt_cmd)
+  if !opt_res.ok or !Files.file?(module_bc)
+    if len(opt_res.stderr) > 0
+      warn opt_res.stderr
+    end
+    warn 'jyt-compile: direct ThinLTO opt failed for ' + ll_input
+    Process.exit(70)
+  end
+  return {input: module_bc, rt: thinlto_arc, lto_opt: lto_lvl}
+end
+
+private fn drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_flag, rt_archive, ll_input, work_dir)
+  let llc_in = ll_input
+  if opt_flag != '-O0' and len(opt_bin) > 0
+    let opt_bc = Files.join(work_dir, 'module.opt.bc')
+    let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, opt_flag, ll_input, '-o', opt_bc])
+    if !opt_res.ok or !Files.file?(opt_bc)
+      if len(opt_res.stderr) > 0
+        warn opt_res.stderr
+      end
+      warn 'jyt-compile: direct opt ' + opt_flag + ' failed for ' + ll_input
+      Process.exit(70)
+    end
+    set llc_in = opt_bc
+  end
+  let module_obj = Files.join(work_dir, 'module.o')
+  let llc_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [llc_bin, '-mtriple=' + hinfo.triple, '-relocation-model=pic', opt_flag, '-filetype=obj', llc_in, '-o', module_obj])
+  if !llc_res.ok or !Files.file?(module_obj)
+    if len(llc_res.stderr) > 0
+      warn llc_res.stderr
+    end
+    warn 'jyt-compile: direct llc compilation failed for ' + ll_input
+    Process.exit(70)
+  end
+  return {input: module_obj, rt: rt_archive, lto_opt: ''}
 end
 
 private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, opt_override)
@@ -1031,7 +1123,7 @@ private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, op
   end
   let rt_archive = drc_select_direct_rt_archive(root, hinfo.host_name)
   if len(rt_archive) == 0
-    warn 'jyt-compile: --direct-linker requires prebuilt libjyt_rt.a (run make build/libjyt_rt.a or set JYT_TARGET_RUNTIME_ARCHIVE)'
+    warn 'jyt-compile: --direct-linker requires prebuilt libjyt_rt.a (run make build/libjyt_rt_release.a or set JYT_TARGET_RUNTIME_ARCHIVE)'
     Process.exit(2)
   end
   let stubs_dir = drc_select_direct_stubs_dir(root, hinfo.host_name)
@@ -1040,30 +1132,16 @@ private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, op
     Process.exit(2)
   end
   let opt_info = drc_select_opt_flag(opt_override)
-  let llc_in = ll_input
-  if opt_info.flag != '-O0'
-    let opt_bin = drc_select_direct_tool(root, '', 'opt')
-    if len(opt_bin) > 0
-      let opt_bc = Files.join(work_dir, 'module.opt.bc')
-      let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, opt_info.flag, ll_input, '-o', opt_bc])
-      if !opt_res.ok or !Files.file?(opt_bc)
-        if len(opt_res.stderr) > 0
-          warn opt_res.stderr
-        end
-        warn 'jyt-compile: direct opt ' + opt_info.flag + ' failed for ' + ll_input
-        Process.exit(70)
-      end
-      set llc_in = opt_bc
-    end
+  let opt_bin = drc_select_direct_tool(root, '', 'opt')
+  let thinlto_arc = ''
+  if opt_info.allow_thinlto
+    set thinlto_arc = drc_select_direct_thinlto_archive(rt_archive)
   end
-  let module_obj = Files.join(work_dir, 'module.o')
-  let llc_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [llc_bin, '-mtriple=' + hinfo.triple, '-relocation-model=pic', opt_info.flag, '-filetype=obj', llc_in, '-o', module_obj])
-  if !llc_res.ok or !Files.file?(module_obj)
-    if len(llc_res.stderr) > 0
-      warn llc_res.stderr
-    end
-    warn 'jyt-compile: direct llc compilation failed for ' + ll_input
-    Process.exit(70)
+  let prepared = {}
+  if len(thinlto_arc) > 0 and len(opt_bin) > 0
+    set prepared = drc_direct_emit_thinlto_bc(hinfo, opt_bin, opt_info.flag, thinlto_arc, ll_input, work_dir)
+  else
+    set prepared = drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_info.flag, rt_archive, ll_input, work_dir)
   end
   let native_links = drc_collect_native_links(ll_input)
   let out_dir = Files.dirname(out_bin)
@@ -1072,7 +1150,7 @@ private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, op
   let _rm0 = Files.remove_tree(stage_dir)
   let _mk1 = Files.ensure_dir(stage_dir)
   let staged_bin = Files.join(stage_dir, Files.basename(out_bin))
-  let link_cmd = drc_build_direct_lld_cmd(hinfo, lld_bin, stubs_dir, staged_bin, module_obj, rt_archive, native_links)
+  let link_cmd = drc_build_direct_lld_cmd(hinfo, lld_bin, stubs_dir, staged_bin, prepared.input, prepared.rt, native_links, prepared.lto_opt)
   let link_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, link_cmd)
   if !link_res.ok
     if len(link_res.stderr) > 0
@@ -1087,7 +1165,7 @@ private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, op
   if !mv.ok
     Process.exit(2)
   end
-  return rt_archive
+  return prepared.rt
 end
 
 private fn drc_build_host_link_cmd(root, rt_cmd, opt_flag, use_thinlto, lto_info, host_lld, sdk, tls_libs, work_dir, module_obj, runtime_obj, native_links, staged_bin)

@@ -27,6 +27,12 @@ RELEASE_BUILD_STAMP := $(RELEASE_BUILD_DIR)/.dir
 BUILD_STAMP := $(BUILD_DIR)/.dir
 DEBUG_RUNTIME_OBJ := $(BUILD_DIR)/jyt_runtime.o
 DEBUG_RUNTIME_ARCHIVE := $(BUILD_DIR)/libjyt_rt.a
+RELEASE_RUNTIME_ARCHIVE := $(BUILD_DIR)/libjyt_rt_release.a
+RELEASE_THINLTO_ARCHIVE := $(BUILD_DIR)/libjyt_rt_thinlto.a
+RELEASE_THINLTO_META := $(BUILD_DIR)/libjyt_rt_thinlto.a.meta
+JYT_LLVM_BIN_DIR := $(firstword $(wildcard /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin))
+JYT_THINLTO_CC ?= $(if $(and $(JYT_LLVM_BIN_DIR),$(wildcard $(JYT_LLVM_BIN_DIR)/clang)),$(JYT_LLVM_BIN_DIR)/clang,$(CC))
+JYT_THINLTO_AR ?= $(if $(and $(JYT_LLVM_BIN_DIR),$(wildcard $(JYT_LLVM_BIN_DIR)/llvm-ar)),$(JYT_LLVM_BIN_DIR)/llvm-ar,$(or $(shell command -v llvm-ar 2>/dev/null),ar))
 DEBUG_HEY_RUN_FAST_OBJ := $(BUILD_DIR)/jyt_run_fast.o
 DEBUG_HEY_CLI_DRIVER_OBJ := $(BUILD_DIR)/jyt_cli_driver.o
 RELEASE_RUNTIME_OBJ := $(RELEASE_BUILD_DIR)/jyt_runtime.o
@@ -99,6 +105,8 @@ RUNTIME_SRC := runtime/jyt_runtime_bundle.c
 RUNTIME_MEMBER_NAMES := tensor tls_crypto net_web actors_jobs io_fs_proc bigint containers core
 RUNTIME_MEMBER_SRCS := $(patsubst %,runtime/jyt_rt_member_%.c,$(RUNTIME_MEMBER_NAMES))
 RUNTIME_MEMBER_OBJS := $(patsubst %,$(BUILD_DIR)/jyt_rt_member_%.o,$(RUNTIME_MEMBER_NAMES))
+RELEASE_RUNTIME_MEMBER_OBJS := $(patsubst %,$(BUILD_DIR)/jyt_rt_release_member_%.o,$(RUNTIME_MEMBER_NAMES))
+RELEASE_THINLTO_MEMBER_OBJS := $(patsubst %,$(BUILD_DIR)/jyt_rt_thinlto_member_%.o,$(RUNTIME_MEMBER_NAMES))
 RUNTIME_IMPLEMENTATION_DEPS := $(RUNTIME_MEMBER_SRCS) runtime/jyt_rt_internal.h runtime/jyt_opt_sketch.h runtime/jyt_str.c runtime/jyt_str.h \
 	runtime/jyt_rt_alloc.c runtime/jyt_rt_errors.c runtime/jyt_rt_strings.c \
 	runtime/jyt_rt_bigint.c runtime/jyt_rt_containers.c runtime/jyt_rt_bytes.c \
@@ -194,6 +202,27 @@ $(BUILD_DIR)/jyt_rt_member_%.o: runtime/jyt_rt_member_%.c $(RUNTIME_IMPLEMENTATI
 
 $(DEBUG_RUNTIME_ARCHIVE): $(RUNTIME_MEMBER_OBJS) | $(BUILD_STAMP)
 	rm -f $@.tmp.$$$$ && ar rcs $@.tmp.$$$$ $(RUNTIME_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
+
+$(BUILD_DIR)/jyt_rt_release_member_%.o: runtime/jyt_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/jyt_runtime.h runtime/jyt_runtime_internal.h runtime/jyt_native_abi.h runtime/jyt_abi_assert.h runtime/jyt_abi_id.h stdlib/Version.jyt | $(BUILD_STAMP)
+	$(CC) $(JYT_RELEASE_CFLAGS) $(JYT_DARWIN_MIN_CFLAGS) -DJYT_RELEASE_RUNTIME=1 $(JYT_TLS_CFLAGS) $(JYT_VERSION_DEFINE) -Iruntime $(JYT_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+
+$(RELEASE_RUNTIME_ARCHIVE): $(RELEASE_RUNTIME_MEMBER_OBJS) | $(BUILD_STAMP)
+	rm -f $@.tmp.$$$$ && ZERO_AR_DATE=1 ar rcs $@.tmp.$$$$ $(RELEASE_RUNTIME_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
+
+$(BUILD_DIR)/jyt_rt_thinlto_member_%.o: runtime/jyt_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/jyt_runtime.h runtime/jyt_runtime_internal.h runtime/jyt_native_abi.h runtime/jyt_abi_assert.h runtime/jyt_abi_id.h stdlib/Version.jyt | $(BUILD_STAMP)
+	$(JYT_THINLTO_CC) $(JYT_RELEASE_CFLAGS) -flto=thin $(JYT_DARWIN_MIN_CFLAGS) -DJYT_RELEASE_RUNTIME=1 $(JYT_TLS_CFLAGS) $(JYT_VERSION_DEFINE) -Iruntime $(JYT_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+
+$(RELEASE_THINLTO_ARCHIVE): $(RELEASE_THINLTO_MEMBER_OBJS) | $(BUILD_STAMP)
+	rm -f $@.tmp.$$$$ && ZERO_AR_DATE=1 $(JYT_THINLTO_AR) rcs $@.tmp.$$$$ $(RELEASE_THINLTO_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
+
+$(RELEASE_THINLTO_META): $(RELEASE_THINLTO_ARCHIVE) | $(BUILD_STAMP)
+	@p="$(BUILD_DIR)/.thinlto_probe.$$$$"; \
+	printf 'void _jyt_lto_probe(void) {}\n' > "$$p.c" && \
+	$(JYT_THINLTO_CC) $(JYT_RELEASE_CFLAGS) $(JYT_DARWIN_MIN_CFLAGS) -S -emit-llvm "$$p.c" -o "$$p.ll" && \
+	dl=$$(grep '^target datalayout' "$$p.ll" | sed 's/.*= "\(.*\)"/\1/') && \
+	at=$$(grep '^attributes #0 = {' "$$p.ll" | sed 's/.*\("target-cpu"[^}]*\)}/\1/' | sed 's/[[:space:]]*$$//') && \
+	printf 'datalayout=%s\nattrs=%s\n' "$$dl" "$$at" > $@.tmp.$$$$ && \
+	rm -f "$$p.c" "$$p.ll" && mv -f $@.tmp.$$$$ $@
 
 SELFC_FRONTEND_SOURCES := \
 	compiler/generated/JytOperatorTokens.jyt \
@@ -941,9 +970,9 @@ $(BUILD_DIR)/jyt-audit: $(PRODUCT_TOOLS) tools/jyt_audit.jyt
 $(BUILD_DIR)/jyt-native-gen: $(PRODUCT_TOOLS) tools/jyt_native_generate.jyt
 	./bin/jayotee build --release tools/jyt_native_generate.jyt -o $@
 
-# Slim hermetic Jayotee codegen SDK (opt + llc + lld + prebuilt libjyt_rt.a + clean-room stubs; zero clang).
-dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/jyt-toolchain $(BUILD_DIR)/jyt-resolve $(BUILD_DIR)/jyt-lsp $(BUILD_DIR)/jyt-fix $(BUILD_DIR)/jyt-rebrand $(BUILD_DIR)/jyt-explain $(BUILD_DIR)/jyt-audit $(BUILD_DIR)/jyt-native-gen $(DEBUG_RUNTIME_ARCHIVE)
-	$(BUILD_DIR)/jayotee tools/jyt_codegen_sdk.jyt --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(DEBUG_RUNTIME_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
+# Slim hermetic Jayotee codegen SDK (opt + llc + lld + prebuilt -O3 -DNDEBUG libjyt_rt.a + ThinLTO bitcode archive + clean-room stubs; zero clang).
+dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/jyt-toolchain $(BUILD_DIR)/jyt-resolve $(BUILD_DIR)/jyt-lsp $(BUILD_DIR)/jyt-fix $(BUILD_DIR)/jyt-rebrand $(BUILD_DIR)/jyt-explain $(BUILD_DIR)/jyt-audit $(BUILD_DIR)/jyt-native-gen $(RELEASE_RUNTIME_ARCHIVE) $(RELEASE_THINLTO_ARCHIVE) $(RELEASE_THINLTO_META)
+	$(BUILD_DIR)/jayotee tools/jyt_codegen_sdk.jyt --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(RELEASE_RUNTIME_ARCHIVE) --thinlto-archive $(RELEASE_THINLTO_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
 
 # Require a target-contained SDK: compiler tools/resources, target sysroot, and relocatable native libraries are supplied as explicit trees.
 dist-sdk-host-contained:

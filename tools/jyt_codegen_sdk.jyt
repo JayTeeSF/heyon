@@ -354,9 +354,17 @@ private fn sdk_write_target_manifest(dest, tname, kind)
   return sdk_require_ok(Files.write_atomic(loc, Json.encode_canonical_line(doc) + "\n"), 'target manifest write failed')
 end
 
-private fn sdk_stage_all_targets(root, dest, target, rt_archive, codegen_bin_dir, cross_csv, stage_cross_rt)
+private fn sdk_stage_all_targets(root, dest, target, rt_archive, thinlto_archive, codegen_bin_dir, cross_csv, stage_cross_rt)
   let rt_dst = Files.join(dest, 'lib/hey/targets/' + target + '/libjyt_rt.a')
   let _cprt = sdk_copy(rt_archive, rt_dst)
+  if len(thinlto_archive) > 0 and Files.file?(thinlto_archive)
+    let lto_dst = Files.join(dest, 'lib/hey/targets/' + target + '/libjyt_rt_thinlto.a')
+    let _cplto = sdk_copy(thinlto_archive, lto_dst)
+    let meta_src = thinlto_archive + '.meta'
+    if Files.file?(meta_src)
+      let _cpmeta = sdk_copy(meta_src, lto_dst + '.meta')
+    end
+  end
   let _tm0 = sdk_write_target_manifest(dest, target, 'native')
   let llc_b = Files.join(codegen_bin_dir, 'llc')
   let host_lld = Files.join(codegen_bin_dir, 'ld.lld')
@@ -504,9 +512,13 @@ program
     set lld_name = 'ld64.lld'
   end
   let lld_src = sdk_locate_tool(Cli.flag(args, 'lld', ''), lld_name)
-  let rt_archive = Cli.flag(args, 'runtime-archive', Files.join(root, 'build/libjyt_rt.a'))
+  let rt_archive = Cli.flag(args, 'runtime-archive', Files.join(root, 'build/libjyt_rt_release.a'))
   if !Files.file?(rt_archive)
-    fail 'hey_codegen_sdk: prebuilt runtime archive not found: ' + rt_archive + ' (run make build/libjyt_rt.a)'
+    fail 'hey_codegen_sdk: prebuilt release runtime archive not found: ' + rt_archive + ' (run make build/libjyt_rt_release.a)'
+  end
+  let thinlto_archive = Cli.flag(args, 'thinlto-archive', Files.join(root, 'build/libjyt_rt_thinlto.a'))
+  if !Files.file?(thinlto_archive)
+    set thinlto_archive = ''
   end
   let _rm = sdk_require_ok(Files.remove_tree(dest), 'cleanup failed')
   let _mk = sdk_require_ok(Files.ensure_dir(dest), 'dest creation failed')
@@ -515,7 +527,7 @@ program
   let cg = sdk_stage_codegen_bins(dest, target, llc_src, lld_src, opt_src)
   let cross_csv = Cli.flag(args, 'cross-targets', '')
   let stage_cross_rt = !Cli.flag?(args, 'no-cross-rt-stubs')
-  let staged_targets = sdk_stage_all_targets(root, dest, target, rt_archive, cg.bin_dir, cross_csv, stage_cross_rt)
+  let staged_targets = sdk_stage_all_targets(root, dest, target, rt_archive, thinlto_archive, cg.bin_dir, cross_csv, stage_cross_rt)
   let _meta = sdk_write_manifests(dest, target, staged_targets, cg.libs)
   let out_archive = Cli.flag(args, 'out-archive', '')
   let arc_sha = ''
