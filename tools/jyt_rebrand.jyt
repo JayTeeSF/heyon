@@ -4,6 +4,7 @@
 # exclusively from --from <old-brand.json> and --to <new-brand.json>.
 # Zero hardcoded source or target language names.
 
+import './jyt_brand_common.jyt'
 import 'stdlib:Brand'
 import 'stdlib:Bytes'
 import 'stdlib:Cli'
@@ -93,108 +94,21 @@ private fn rb_valid_ident?(s)
   return true
 end
 
-private fn rb_req_str(obj, key, label)
-  if !has?(obj, key)
-    rb_fail(label + ' missing required key: ' + key, 65)
-  end
-  let val = get(obj, key)
-  if type(val) != 'string' or len(val) == 0
-    rb_fail(label + ' key must be non-empty string: ' + key, 65)
-  end
-  return val
-end
-
-private fn rb_opt_str(obj, key, fallback)
-  if has?(obj, key)
-    let val = get(obj, key)
-    if type(val) == 'string' and len(val) > 0
-      return val
-    end
-  end
-  return fallback
-end
-
 private fn rb_load_brand(brand_file, label)
-  if !Files.file?(brand_file)
-    rb_fail(label + ' file not found: ' + brand_file, 66)
+  let res = JytBrandCommon.load_brand(brand_file, label)
+  if !res.ok
+    rb_fail(res.error, res.code)
   end
-  let parsed = Json.decode_result(Files.read_text(brand_file))
-  if !parsed.ok or type(parsed.value) != 'object'
-    rb_fail(label + ' is not a valid JSON object: ' + brand_file, 65)
-  end
-  let b = parsed.value
-  let lang_name = rb_req_str(b, 'lang_name', label)
-  let lang_slug = rb_req_str(b, 'lang_slug', label)
-  let lang_cli = rb_req_str(b, 'lang_cli', label)
-  let lang_alias = rb_req_str(b, 'lang_alias', label)
-  let lang_ext = rb_req_str(b, 'lang_ext', label)
-  if !Text.starts_with?(lang_ext, '.') or len(lang_ext) < 2
-    rb_fail(label + ' lang_ext must start with "." and have >= 2 chars', 65)
-  end
-  let default_short = Text.slice(lang_ext, 1, len(lang_ext) - 1)
-  let lang_short_lower = rb_opt_str(b, 'lang_short_lower', default_short)
-  let default_pascal = Text.upper(Text.slice(lang_short_lower, 0, 1)) + Text.slice(lang_short_lower, 1, len(lang_short_lower) - 1)
-  let lang_short_pascal = rb_opt_str(b, 'lang_short_pascal', default_pascal)
-  let lang_short_upper = rb_opt_str(b, 'lang_short_upper', Text.upper(lang_short_lower))
-  let lang_env_prefix = rb_opt_str(b, 'lang_env_prefix', Text.upper(Text.replace(lang_slug, '-', '_')))
-  let lang_tmpl_ext = rb_req_str(b, 'lang_tmpl_ext', label)
-  let lang_ui_ext = rb_req_str(b, 'lang_ui_ext', label)
-  let lang_mod_ext = rb_req_str(b, 'lang_mod_ext', label)
-  for ext_val in [lang_tmpl_ext, lang_ui_ext, lang_mod_ext]
+  let b = res.brand
+  for ext_val in [b.lang_ext, b.lang_tmpl_ext, b.lang_ui_ext, b.lang_mod_ext]
     if !Text.starts_with?(ext_val, '.') or len(ext_val) < 2
       rb_fail(label + ' extension must start with ".": ' + ext_val, 65)
     end
   end
-  if !rb_valid_ident?(lang_slug) or !rb_valid_ident?(lang_short_lower) or !rb_valid_ident?(lang_cli) or !rb_valid_ident?(lang_alias)
+  if !rb_valid_ident?(b.lang_slug) or !rb_valid_ident?(b.lang_short_lower) or !rb_valid_ident?(b.lang_cli) or !rb_valid_ident?(b.lang_alias)
     rb_fail(label + ' slug/short_lower/cli/alias must be valid ASCII identifiers', 65)
   end
-  let lang_pkg_prefix = rb_req_str(b, 'lang_pkg_prefix', label)
-  let lang_manifest = rb_req_str(b, 'lang_manifest', label)
-  let lang_lockfile = rb_req_str(b, 'lang_lockfile', label)
-  let lang_native_manifest = rb_opt_str(b, 'lang_native_manifest', lang_short_lower + '.native.json')
-  let lang_install_receipt = rb_opt_str(b, 'lang_install_receipt', '.' + lang_short_lower + '-package-install.json')
-  let lang_cache_dir = rb_req_str(b, 'lang_cache_dir', label)
-  let lang_home_dir = rb_opt_str(b, 'lang_home_dir', '.' + lang_slug)
-  let lang_config_dir = rb_opt_str(b, 'lang_config_dir', '.config/' + lang_slug)
-  let lang_domain = rb_req_str(b, 'lang_domain', label)
-  let lang_site_domain = rb_opt_str(b, 'lang_site_domain', lang_domain)
-  let lang_registry_url = rb_opt_str(b, 'lang_registry_url', 'https://' + lang_site_domain + '/packages/registry-v1.json')
-  let lang_org = rb_req_str(b, 'lang_org', label)
-  let lang_repo = rb_req_str(b, 'lang_repo', label)
-  let lang_ops_repo = rb_opt_str(b, 'lang_ops_repo', lang_org + '/' + lang_slug + '-ops')
-  let lang_coach_repo = rb_opt_str(b, 'lang_coach_repo', lang_org + '/' + lang_slug + '-coach')
-  let lang_toolchain_image = rb_opt_str(b, 'lang_toolchain_image', 'ghcr.io/' + lang_org + '/' + lang_slug + '-toolchain')
-
-  return {
-    lang_name: lang_name,
-    lang_slug: lang_slug,
-    lang_cli: lang_cli,
-    lang_alias: lang_alias,
-    lang_short_lower: lang_short_lower,
-    lang_short_pascal: lang_short_pascal,
-    lang_short_upper: lang_short_upper,
-    lang_env_prefix: lang_env_prefix,
-    lang_ext: lang_ext,
-    lang_tmpl_ext: lang_tmpl_ext,
-    lang_ui_ext: lang_ui_ext,
-    lang_mod_ext: lang_mod_ext,
-    lang_pkg_prefix: lang_pkg_prefix,
-    lang_manifest: lang_manifest,
-    lang_lockfile: lang_lockfile,
-    lang_native_manifest: lang_native_manifest,
-    lang_install_receipt: lang_install_receipt,
-    lang_cache_dir: lang_cache_dir,
-    lang_home_dir: lang_home_dir,
-    lang_config_dir: lang_config_dir,
-    lang_domain: lang_domain,
-    lang_site_domain: lang_site_domain,
-    lang_registry_url: lang_registry_url,
-    lang_org: lang_org,
-    lang_repo: lang_repo,
-    lang_ops_repo: lang_ops_repo,
-    lang_coach_repo: lang_coach_repo,
-    lang_toolchain_image: lang_toolchain_image
-  }
+  return b
 end
 
 private fn rb_validate_pair(src, dst)
@@ -285,11 +199,7 @@ private fn rb_sort_rules_desc(rules)
   return out
 end
 
-private fn rb_build_content_rules(src, dst)
-  let src_tmpl_pascal = rb_pascal_from_ext(src.lang_tmpl_ext)
-  let dst_tmpl_pascal = rb_pascal_from_ext(dst.lang_tmpl_ext)
-
-  # Tier 1: exact URL/repo/image/domain/manifest/config/home/preprocessor rules (longest first)
+private fn rb_tier1_rules(src, dst)
   let t1 = []
   set t1 = rb_add_rule(t1, src.lang_registry_url, dst.lang_registry_url, 'exact')
   set t1 = rb_add_rule(t1, src.lang_toolchain_image, dst.lang_toolchain_image, 'exact')
@@ -297,8 +207,6 @@ private fn rb_build_content_rules(src, dst)
   set t1 = rb_add_rule(t1, src.lang_ops_repo, dst.lang_ops_repo, 'exact')
   set t1 = rb_add_rule(t1, src.lang_coach_repo, dst.lang_coach_repo, 'exact')
   set t1 = rb_add_rule(t1, src.lang_repo, dst.lang_repo, 'exact')
-  # Add lang_domain before lang_site_domain so identical values map to canonical lang_domain,
-  # while distinct longer lang_site_domain values still sort first via rb_sort_rules_desc.
   set t1 = rb_add_rule(t1, src.lang_domain, dst.lang_domain, 'exact')
   set t1 = rb_add_rule(t1, src.lang_site_domain, dst.lang_site_domain, 'exact')
   set t1 = rb_add_rule(t1, src.lang_install_receipt, dst.lang_install_receipt, 'exact')
@@ -320,18 +228,22 @@ private fn rb_build_content_rules(src, dst)
   set t1 = rb_add_rule(t1, src.lang_cli + '-', dst.lang_cli + '-', 'left')
   set t1 = rb_add_rule(t1, src.lang_slug + '-', dst.lang_slug + '-', 'left')
   set t1 = rb_add_rule(t1, src.lang_short_lower + '-', dst.lang_short_lower + '-', 'left')
-  set t1 = rb_sort_rules_desc(t1)
+  return rb_sort_rules_desc(t1)
+end
 
-  # Tier 2: file extensions & cache dir (longest first, right-boundary checked)
+private fn rb_tier2_rules(src, dst)
   let t2 = []
   set t2 = rb_add_rule(t2, src.lang_tmpl_ext, dst.lang_tmpl_ext, 'right')
   set t2 = rb_add_rule(t2, src.lang_ui_ext, dst.lang_ui_ext, 'right')
   set t2 = rb_add_rule(t2, src.lang_mod_ext, dst.lang_mod_ext, 'right')
   set t2 = rb_add_rule(t2, src.lang_ext, dst.lang_ext, 'right')
   set t2 = rb_add_rule(t2, src.lang_cache_dir, dst.lang_cache_dir, 'right')
-  set t2 = rb_sort_rules_desc(t2)
+  return rb_sort_rules_desc(t2)
+end
 
-  # Tier 3: env prefixes, C/identifier prefixes, PascalCase module/type prefixes, segment-bounded names
+private fn rb_tier3_rules(src, dst)
+  let src_tmpl_pascal = rb_pascal_from_ext(src.lang_tmpl_ext)
+  let dst_tmpl_pascal = rb_pascal_from_ext(dst.lang_tmpl_ext)
   let t3 = []
   set t3 = rb_add_rule(t3, src.lang_env_prefix + '_', dst.lang_env_prefix + '_', 'left_seg')
   set t3 = rb_add_rule(t3, src.lang_short_upper + '_', dst.lang_short_upper + '_', 'left_seg')
@@ -353,9 +265,38 @@ private fn rb_build_content_rules(src, dst)
   set t3 = rb_add_rule(t3, src.lang_short_upper, dst.lang_short_upper, 'seg')
   set t3 = rb_add_rule(t3, src.lang_short_pascal, dst.lang_short_pascal, 'seg')
   set t3 = rb_add_rule(t3, src.lang_short_lower, dst.lang_short_lower, 'seg')
-  set t3 = rb_sort_rules_desc(t3)
+  return rb_sort_rules_desc(t3)
+end
 
-  return [...t1, ...t2, ...t3]
+private fn rb_build_content_rules(src, dst)
+  return [...rb_tier1_rules(src, dst), ...rb_tier2_rules(src, dst), ...rb_tier3_rules(src, dst)]
+end
+
+private fn rb_boundary_ok?(text, tlen, at, after, kind)
+  if kind == 'left' or kind == 'word' or kind == 'pascal_prefix'
+    if at > 0 and rb_is_ident_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
+      return false
+    end
+  elsif kind == 'left_seg' or kind == 'seg'
+    if at > 0 and rb_is_alnum_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
+      return false
+    end
+  elsif kind == 'pascal_inner' and at > 0
+    let prev_b = Text.byte_at(text, at - 1)
+    if rb_is_upper_byte?(prev_b) or (prev_b >= 48 and prev_b <= 57)
+      return false
+    end
+  end
+  if kind == 'right' or kind == 'word'
+    return after >= tlen or !rb_is_ident_byte?(Text.byte_at(text, after))
+  elsif kind == 'seg'
+    return after >= tlen or !rb_is_alnum_byte?(Text.byte_at(text, after))
+  elsif kind == 'pascal_prefix'
+    return after < tlen and rb_is_upper_byte?(Text.byte_at(text, after))
+  elsif kind == 'pascal_inner'
+    return after >= tlen or !rb_is_alnum_byte?(Text.byte_at(text, after)) or rb_is_upper_byte?(Text.byte_at(text, after))
+  end
+  return true
 end
 
 private fn rb_replace_bounded(text, needle, repl, kind)
@@ -377,41 +318,7 @@ private fn rb_replace_bounded(text, needle, repl, kind)
       break
     end
     let after = at + nlen
-    let ok = true
-    if kind == 'left' or kind == 'word' or kind == 'pascal_prefix'
-      if at > 0 and rb_is_ident_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
-        set ok = false
-      end
-    elsif kind == 'left_seg' or kind == 'seg'
-      if at > 0 and rb_is_alnum_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
-        set ok = false
-      end
-    elsif kind == 'pascal_inner'
-      if at > 0
-        let prev_b = Text.byte_at(text, at - 1)
-        if rb_is_upper_byte?(prev_b) or (prev_b >= 48 and prev_b <= 57)
-          set ok = false
-        end
-      end
-    end
-    if ok and (kind == 'right' or kind == 'word')
-      if after < tlen and rb_is_ident_byte?(Text.byte_at(text, after))
-        set ok = false
-      end
-    elsif ok and kind == 'seg'
-      if after < tlen and rb_is_alnum_byte?(Text.byte_at(text, after))
-        set ok = false
-      end
-    elsif ok and kind == 'pascal_prefix'
-      if after >= tlen or !rb_is_upper_byte?(Text.byte_at(text, after))
-        set ok = false
-      end
-    elsif ok and kind == 'pascal_inner'
-      if after < tlen and rb_is_alnum_byte?(Text.byte_at(text, after)) and !rb_is_upper_byte?(Text.byte_at(text, after))
-        set ok = false
-      end
-    end
-    if ok
+    if rb_boundary_ok?(text, tlen, at, after, kind)
       if at > out_start
         set chunks = push(chunks, Text.slice(text, out_start, at - out_start))
       end
@@ -474,37 +381,48 @@ private fn rb_rewrite_content(text, rules)
   return Text.join(out_lines, "\n")
 end
 
-private fn rb_rewrite_basename(base, parent_base, src, dst)
-  # Exact manifest / receipt / dot-dir / bin alias names
-  if base == src.lang_install_receipt
-    return dst.lang_install_receipt
-  end
-  if base == src.lang_manifest
-    return dst.lang_manifest
-  end
-  if base == src.lang_lockfile
-    return dst.lang_lockfile
-  end
-  if base == src.lang_native_manifest
-    return dst.lang_native_manifest
-  end
-  if base == src.lang_home_dir
-    return dst.lang_home_dir
-  end
-  if base == src.lang_cache_dir
-    return dst.lang_cache_dir
+private fn rb_exact_basename(base, parent_base, src, dst)
+  let pairs = [
+    [src.lang_install_receipt, dst.lang_install_receipt],
+    [src.lang_manifest, dst.lang_manifest],
+    [src.lang_lockfile, dst.lang_lockfile],
+    [src.lang_native_manifest, dst.lang_native_manifest],
+    [src.lang_home_dir, dst.lang_home_dir],
+    [src.lang_cache_dir, dst.lang_cache_dir],
+    [src.lang_short_lower, dst.lang_short_lower],
+    [src.lang_short_lower + 'x', dst.lang_short_lower + 'x']
+  ]
+  for pair in pairs
+    if base == pair[0]
+      return pair[1]
+    end
   end
   if parent_base == 'bin' and base == src.lang_alias
     return dst.lang_alias
   end
-  if base == src.lang_short_lower
-    return dst.lang_short_lower
-  end
-  if base == src.lang_short_lower + 'x'
-    return dst.lang_short_lower + 'x'
-  end
+  return nil
+end
 
-  # Rewrite extensions (longest first)
+private fn rb_stem_rules(src, dst)
+  let rules = []
+  set rules = rb_add_rule(rules, 'lib' + src.lang_pkg_prefix, 'lib' + dst.lang_pkg_prefix, 'left')
+  set rules = rb_add_rule(rules, 'lib' + src.lang_short_lower + '_', 'lib' + dst.lang_short_lower + '_', 'left')
+  set rules = rb_add_rule(rules, src.lang_cli + '-', dst.lang_cli + '-', 'left')
+  set rules = rb_add_rule(rules, src.lang_slug + '-', dst.lang_slug + '-', 'left')
+  set rules = rb_add_rule(rules, src.lang_short_lower + '-', dst.lang_short_lower + '-', 'left')
+  for r in rb_tier3_rules(src, dst)
+    if r.old != src.lang_env_prefix + '_'
+      set rules = push(rules, r)
+    end
+  end
+  return rb_sort_rules_desc(rules)
+end
+
+private fn rb_rewrite_basename(base, parent_base, src, dst)
+  let exact = rb_exact_basename(base, parent_base, src, dst)
+  if exact != nil
+    return exact
+  end
   let out = base
   let ext_pairs = [
     {old: src.lang_tmpl_ext, repl: dst.lang_tmpl_ext},
@@ -518,37 +436,7 @@ private fn rb_rewrite_basename(base, parent_base, src, dst)
       break
     end
   end
-
-  # Rewrite stem tokens cleanly (longest first, segment-boundary-safe)
-  let src_tmpl_pascal = rb_pascal_from_ext(src.lang_tmpl_ext)
-  let dst_tmpl_pascal = rb_pascal_from_ext(dst.lang_tmpl_ext)
-  let stem_rules = []
-  set stem_rules = rb_add_rule(stem_rules, 'lib' + src.lang_pkg_prefix, 'lib' + dst.lang_pkg_prefix, 'left')
-  set stem_rules = rb_add_rule(stem_rules, 'lib' + src.lang_short_lower + '_', 'lib' + dst.lang_short_lower + '_', 'left')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_cli + '-', dst.lang_cli + '-', 'left')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_slug + '-', dst.lang_slug + '-', 'left')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_lower + '-', dst.lang_short_lower + '-', 'left')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_pkg_prefix, dst.lang_pkg_prefix, 'left_seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_lower + '_', dst.lang_short_lower + '_', 'left_seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_upper + '_', dst.lang_short_upper + '_', 'left_seg')
-  set stem_rules = rb_add_rule(stem_rules, src_tmpl_pascal, dst_tmpl_pascal, 'pascal_inner')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_name, dst.lang_name, 'pascal_prefix')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_slug, dst.lang_slug, 'pascal_prefix')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_pascal, dst.lang_short_pascal, 'pascal_prefix')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_slug + 'c', dst.lang_slug + 'c', 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_lower + 'c', dst.lang_short_lower + 'c', 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_lower + 'x', dst.lang_short_lower + 'x', 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_upper + 'X', dst.lang_short_upper + 'X', 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_name, dst.lang_name, 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_slug, dst.lang_slug, 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_cli, dst.lang_cli, 'seg')
-  set stem_rules = rb_add_rule(stem_rules, Text.upper(src.lang_name), Text.upper(dst.lang_name), 'seg')
-  set stem_rules = rb_add_rule(stem_rules, Text.upper(src.lang_slug), Text.upper(dst.lang_slug), 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_upper, dst.lang_short_upper, 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_pascal, dst.lang_short_pascal, 'seg')
-  set stem_rules = rb_add_rule(stem_rules, src.lang_short_lower, dst.lang_short_lower, 'seg')
-  set stem_rules = rb_sort_rules_desc(stem_rules)
-  for r in stem_rules
+  for r in rb_stem_rules(src, dst)
     set out = rb_replace_bounded(out, r.old, r.repl, r.kind)
   end
   return out
@@ -656,314 +544,18 @@ private fn rb_format_brand_json(b)
   return Text.join(lines, "\n") + "\n"
 end
 
-private fn rb_sq(s)
-  let out = Text.replace(s, "\\", "\\\\")
-  set out = Text.replace(out, "'", "\\'")
-  return "'" + out + "'"
-end
-
-private fn rb_dq(s)
-  let out = Text.replace(s, "\\", "\\\\")
-  set out = Text.replace(out, '"', '\\"')
-  return '"' + out + '"'
-end
-
-private fn rb_i18n_en_entries(b)
-  return {
-    'brand.name': b.lang_name,
-    'brand.slug': b.lang_slug,
-    'brand.cli': b.lang_cli,
-    'brand.alias': b.lang_alias,
-    'brand.ext': b.lang_ext,
-    'brand.tmpl_ext': b.lang_tmpl_ext,
-    'brand.ui_ext': b.lang_ui_ext,
-    'brand.mod_ext': b.lang_mod_ext,
-    'brand.pkg_prefix': b.lang_pkg_prefix,
-    'brand.manifest': b.lang_manifest,
-    'brand.lockfile': b.lang_lockfile,
-    'brand.native_manifest': b.lang_native_manifest,
-    'brand.domain': b.lang_domain,
-    'brand.registry_url': b.lang_registry_url,
-    'brand.repo': b.lang_repo,
-    'cli.banner': b.lang_name + ' command line',
-    'cli.usage': 'Usage: ' + b.lang_cli + ' {cmd}',
-    'cli.missing_file': b.lang_cli + ': file not found: {file}',
-    'cli.unknown_command': b.lang_cli + ': unknown command: {cmd}; run ' + b.lang_cli + ' help',
-    'cli.doctor_ready': b.lang_name + ' toolchain ready ({version})',
-    'cli.install_hint': 'Install ' + b.lang_name + ' into ~/' + b.lang_home_dir + ' with ./install.sh',
-    'pkg.manifest_missing': 'Missing ' + b.lang_manifest + ' in {dir}',
-    'pkg.installed': 'Installed {pkg} from ' + b.lang_registry_url
-  }
-end
-
-private fn rb_render_stdlib_brand(b)
-  let org_expr = rb_sq(b.lang_org)
-  if Text.starts_with?(b.lang_repo, b.lang_org + '/')
-    set org_expr = "Text.split(Brand.repo(), '/')[0]"
-  end
-  let en = rb_i18n_en_entries(b)
-  let en_keys = Collections.sort_strings(keys(en))
-  let cat_lines = []
-  let i = 0
-  while i < len(en_keys)
-    let k = en_keys[i]
-    let comma = ','
-    if i + 1 == len(en_keys)
-      set comma = ''
-    end
-    set cat_lines = push(cat_lines, '        ' + rb_sq(k) + ': ' + rb_sq(get(en, k)) + comma)
-    set i = i + 1
-  end
-  let lines = [
-    '# SPDX-License-Identifier: Apache-2.0',
-    '# GENERATED FROM brand.json BY tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' — DO NOT EDIT BY HAND.',
-    '# Re-sync after editing brand.json: ' + b.lang_cli + ' tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' --write',
-    '',
-    "import 'Text" + b.lang_ext + "'",
-    '',
-    'module Brand',
-    '  exposes name, slug, cli, alias, short_lower, short_pascal, short_upper, env_prefix, ext, tmpl_ext, ui_ext, mod_ext, pkg_prefix, manifest, lockfile, native_manifest, install_receipt, cache_dir, home_dir, config_dir, domain, site_domain, registry_url, org, repo, ops_repo, coach_repo, toolchain_image, all, i18n_catalog forms: [:qualified, :dotted]',
-    '',
-    '  fn name()',
-    '    return ' + rb_sq(b.lang_name),
-    '  end',
-    '',
-    '  fn slug()',
-    '    return ' + rb_sq(b.lang_slug),
-    '  end',
-    '',
-    '  fn cli()',
-    '    return ' + rb_sq(b.lang_cli),
-    '  end',
-    '',
-    '  fn alias()',
-    '    return ' + rb_sq(b.lang_alias),
-    '  end',
-    '',
-    '  fn short_lower()',
-    '    return ' + rb_sq(b.lang_short_lower),
-    '  end',
-    '',
-    '  fn short_pascal()',
-    '    return ' + rb_sq(b.lang_short_pascal),
-    '  end',
-    '',
-    '  fn short_upper()',
-    '    return ' + rb_sq(b.lang_short_upper),
-    '  end',
-    '',
-    '  fn env_prefix()',
-    '    return ' + rb_sq(b.lang_env_prefix),
-    '  end',
-    '',
-    '  fn ext()',
-    '    return ' + rb_sq(b.lang_ext),
-    '  end',
-    '',
-    '  fn tmpl_ext()',
-    '    return ' + rb_sq(b.lang_tmpl_ext),
-    '  end',
-    '',
-    '  fn ui_ext()',
-    '    return ' + rb_sq(b.lang_ui_ext),
-    '  end',
-    '',
-    '  fn mod_ext()',
-    '    return ' + rb_sq(b.lang_mod_ext),
-    '  end',
-    '',
-    '  fn pkg_prefix()',
-    '    return ' + rb_sq(b.lang_pkg_prefix),
-    '  end',
-    '',
-    '  fn manifest()',
-    '    return ' + rb_sq(b.lang_manifest),
-    '  end',
-    '',
-    '  fn lockfile()',
-    '    return ' + rb_sq(b.lang_lockfile),
-    '  end',
-    '',
-    '  fn native_manifest()',
-    '    return ' + rb_sq(b.lang_native_manifest),
-    '  end',
-    '',
-    '  fn install_receipt()',
-    '    return ' + rb_sq(b.lang_install_receipt),
-    '  end',
-    '',
-    '  fn cache_dir()',
-    '    return ' + rb_sq(b.lang_cache_dir),
-    '  end',
-    '',
-    '  fn home_dir()',
-    '    return ' + rb_sq(b.lang_home_dir),
-    '  end',
-    '',
-    '  fn config_dir()',
-    '    return ' + rb_sq(b.lang_config_dir),
-    '  end',
-    '',
-    '  fn domain()',
-    '    return ' + rb_sq(b.lang_domain),
-    '  end',
-    '',
-    '  fn site_domain()',
-    '    return ' + rb_sq(b.lang_site_domain),
-    '  end',
-    '',
-    '  fn registry_url()',
-    '    return ' + rb_sq(b.lang_registry_url),
-    '  end',
-    '',
-    '  fn org()',
-    '    return ' + org_expr,
-    '  end',
-    '',
-    '  fn repo()',
-    '    return ' + rb_sq(b.lang_repo),
-    '  end',
-    '',
-    '  fn ops_repo()',
-    '    return ' + rb_sq(b.lang_ops_repo),
-    '  end',
-    '',
-    '  fn coach_repo()',
-    '    return ' + rb_sq(b.lang_coach_repo),
-    '  end',
-    '',
-    '  fn toolchain_image()',
-    '    return ' + rb_sq(b.lang_toolchain_image),
-    '  end',
-    '',
-    '  fn all()',
-    '    return {',
-    '      lang_name: Brand.name(),',
-    '      lang_slug: Brand.slug(),',
-    '      lang_cli: Brand.cli(),',
-    '      lang_alias: Brand.alias(),',
-    '      lang_short_lower: Brand.short_lower(),',
-    '      lang_short_pascal: Brand.short_pascal(),',
-    '      lang_short_upper: Brand.short_upper(),',
-    '      lang_env_prefix: Brand.env_prefix(),',
-    '      lang_ext: Brand.ext(),',
-    '      lang_tmpl_ext: Brand.tmpl_ext(),',
-    '      lang_ui_ext: Brand.ui_ext(),',
-    '      lang_mod_ext: Brand.mod_ext(),',
-    '      lang_pkg_prefix: Brand.pkg_prefix(),',
-    '      lang_manifest: Brand.manifest(),',
-    '      lang_lockfile: Brand.lockfile(),',
-    '      lang_native_manifest: Brand.native_manifest(),',
-    '      lang_install_receipt: Brand.install_receipt(),',
-    '      lang_cache_dir: Brand.cache_dir(),',
-    '      lang_home_dir: Brand.home_dir(),',
-    '      lang_config_dir: Brand.config_dir(),',
-    '      lang_domain: Brand.domain(),',
-    '      lang_site_domain: Brand.site_domain(),',
-    '      lang_registry_url: Brand.registry_url(),',
-    '      lang_org: Brand.org(),',
-    '      lang_repo: Brand.repo(),',
-    '      lang_ops_repo: Brand.ops_repo(),',
-    '      lang_coach_repo: Brand.coach_repo(),',
-    '      lang_toolchain_image: Brand.toolchain_image()',
-    '    }',
-    '  end',
-    '',
-    '  fn i18n_catalog()',
-    '    return {',
-    '      en: {',
-    ...cat_lines,
-    '      }',
-    '    }',
-    '  end',
-    'end',
-    ''
-  ]
-  return Text.join(lines, "\n")
-end
-
-private fn rb_render_runtime_header(b)
-  let p = b.lang_short_upper
-  let lines = [
-    '// SPDX-License-Identifier: Apache-2.0',
-    '// GENERATED FROM brand.json BY tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' — DO NOT EDIT BY HAND.',
-    '#ifndef ' + p + '_BRAND_H',
-    '#define ' + p + '_BRAND_H',
-    '',
-    '#define ' + p + '_BRAND_NAME ' + rb_dq(b.lang_name),
-    '#define ' + p + '_BRAND_SLUG ' + rb_dq(b.lang_slug),
-    '#define ' + p + '_BRAND_CLI ' + rb_dq(b.lang_cli),
-    '#define ' + p + '_BRAND_ALIAS ' + rb_dq(b.lang_alias),
-    '#define ' + p + '_BRAND_SHORT_LOWER ' + rb_dq(b.lang_short_lower),
-    '#define ' + p + '_BRAND_SHORT_PASCAL ' + rb_dq(b.lang_short_pascal),
-    '#define ' + p + '_BRAND_SHORT_UPPER ' + rb_dq(b.lang_short_upper),
-    '#define ' + p + '_BRAND_ENV_PREFIX ' + rb_dq(b.lang_env_prefix),
-    '#define ' + p + '_BRAND_EXT ' + rb_dq(b.lang_ext),
-    '#define ' + p + '_BRAND_TMPL_EXT ' + rb_dq(b.lang_tmpl_ext),
-    '#define ' + p + '_BRAND_UI_EXT ' + rb_dq(b.lang_ui_ext),
-    '#define ' + p + '_BRAND_MOD_EXT ' + rb_dq(b.lang_mod_ext),
-    '#define ' + p + '_BRAND_PKG_PREFIX ' + rb_dq(b.lang_pkg_prefix),
-    '#define ' + p + '_BRAND_MANIFEST ' + rb_dq(b.lang_manifest),
-    '#define ' + p + '_BRAND_LOCKFILE ' + rb_dq(b.lang_lockfile),
-    '#define ' + p + '_BRAND_NATIVE_MANIFEST ' + rb_dq(b.lang_native_manifest),
-    '#define ' + p + '_BRAND_INSTALL_RECEIPT ' + rb_dq(b.lang_install_receipt),
-    '#define ' + p + '_BRAND_HOME_DIR ' + rb_dq(b.lang_home_dir),
-    '#define ' + p + '_BRAND_CACHE_DIR ' + rb_dq(b.lang_cache_dir),
-    '#define ' + p + '_BRAND_CONFIG_DIR ' + rb_dq(b.lang_config_dir),
-    '#define ' + p + '_BRAND_DOMAIN ' + rb_dq(b.lang_domain),
-    '#define ' + p + '_BRAND_REGISTRY_URL ' + rb_dq(b.lang_registry_url),
-    '#define ' + p + '_BRAND_REPO ' + rb_dq(b.lang_repo),
-    '#define ' + p + '_BRAND_TOOLCHAIN_IMAGE ' + rb_dq(b.lang_toolchain_image),
-    '',
-    '#endif',
-    ''
-  ]
-  return Text.join(lines, "\n")
-end
-
-private fn rb_render_locale_json(b)
-  let en = rb_i18n_en_entries(b)
-  let en_keys = Collections.sort_strings(keys(en))
-  let lines = ['{', '  "en": {']
-  let i = 0
-  while i < len(en_keys)
-    let k = en_keys[i]
-    let comma = ','
-    if i + 1 == len(en_keys)
-      set comma = ''
-    end
-    set lines = push(lines, '    ' + Json.encode(k) + ': ' + Json.encode(get(en, k)) + comma)
-    set i = i + 1
-  end
-  set lines = push(lines, '  }')
-  set lines = push(lines, '}')
-  return Text.join(lines, "\n") + "\n"
-end
-
-private fn rb_render_template(raw, b)
-  let out = raw
-  for k in keys(b)
-    let v = get(b, k)
-    if type(v) == 'string'
-      set out = Text.replace(out, '<%= ' + k + ' %>', v)
-      set out = Text.replace(out, '<%=' + k + '%>', v)
-    end
-  end
-  return out
-end
-
 private fn rb_sync_core_derived(target, dst)
   let docs_rendered = 0
   let _w0 = Files.write_text(Files.join(target, 'brand.json'), rb_format_brand_json(dst))
   if Files.directory?(Files.join(target, 'stdlib'))
-    let _w1 = Files.write_text(Files.join(target, 'stdlib/Brand' + dst.lang_ext), rb_render_stdlib_brand(dst))
+    let _w1 = Files.write_text(Files.join(target, 'stdlib/Brand' + dst.lang_ext), JytBrandCommon.render_stdlib_brand(dst))
   end
   if Files.directory?(Files.join(target, 'runtime'))
-    let _w2 = Files.write_text(Files.join(target, 'runtime/' + dst.lang_short_lower + '_brand.h'), rb_render_runtime_header(dst))
+    let _w2 = Files.write_text(Files.join(target, 'runtime/' + dst.lang_short_lower + '_brand.h'), JytBrandCommon.render_runtime_header(dst))
   end
   let loc_dir = Files.join(target, 'brand/locales')
   let _d1 = Files.ensure_dir(loc_dir)
-  let _w3 = Files.write_text(Files.join(loc_dir, 'en.json'), rb_render_locale_json(dst))
+  let _w3 = Files.write_text(Files.join(loc_dir, 'en.json'), JytBrandCommon.render_locale_json(dst))
 
   let tmpl_ext = dst.lang_tmpl_ext
   for pair in [
@@ -971,7 +563,7 @@ private fn rb_sync_core_derived(target, dst)
     {src: Files.join(target, 'TRADEMARKS.md' + tmpl_ext), dst: Files.join(target, 'TRADEMARKS.md')}
   ]
     if Files.file?(pair.src)
-      let _wr = Files.write_text(pair.dst, rb_render_template(Files.read_text(pair.src), dst))
+      let _wr = Files.write_text(pair.dst, JytBrandCommon.render_template(Files.read_text(pair.src), dst))
       set docs_rendered = docs_rendered + 1
     end
   end
@@ -985,7 +577,7 @@ private fn rb_sync_core_derived(target, dst)
       let out_rel = Text.slice(rel, 0, len(rel) - len(tmpl_ext))
       let out_file = Files.join(Files.join(target, 'docs'), out_rel)
       let _ed = Files.ensure_dir(Files.dirname(out_file))
-      let _wr = Files.write_text(out_file, rb_render_template(Files.read_text(tmpl), dst))
+      let _wr = Files.write_text(out_file, JytBrandCommon.render_template(Files.read_text(tmpl), dst))
       set docs_rendered = docs_rendered + 1
     end
   end

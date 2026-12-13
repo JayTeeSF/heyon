@@ -6,11 +6,11 @@
 #   3. brand/locales/en.json      (pkg:jyt_i18n-compatible English catalog)
 # Optional: --render-docs renders README.md.ejyt, TRADEMARKS.md.ejyt, and docs-src/**/*.md.ejyt.
 
+import './jyt_brand_common.jyt'
 import 'stdlib:Brand'
 import 'stdlib:Cli'
 import 'stdlib:Collections'
 import 'stdlib:Files'
-import 'stdlib:Json'
 import 'stdlib:Process'
 import 'stdlib:Text'
 
@@ -23,394 +23,12 @@ private fn bs_fail(msg, code)
   Process.exit(code)
 end
 
-private fn bs_req_str(obj, key)
-  if !has?(obj, key)
-    bs_fail('brand.json missing required key: ' + key, 65)
-  end
-  let val = get(obj, key)
-  if type(val) != 'string' or len(val) == 0
-    bs_fail('brand.json key must be a non-empty string: ' + key, 65)
-  end
-  return val
-end
-
-private fn bs_opt_str(obj, key, fallback)
-  if has?(obj, key)
-    let val = get(obj, key)
-    if type(val) == 'string' and len(val) > 0
-      return val
-    end
-  end
-  return fallback
-end
-
 private fn bs_load_brand(brand_file)
-  if !Files.file?(brand_file)
-    bs_fail('brand file not found: ' + brand_file, 66)
+  let res = JytBrandCommon.load_brand(brand_file, 'brand.json')
+  if !res.ok
+    bs_fail(res.error, res.code)
   end
-  let parsed = Json.decode_result(Files.read_text(brand_file))
-  if !parsed.ok or type(parsed.value) != 'object'
-    bs_fail('invalid JSON object in ' + brand_file, 65)
-  end
-  let b = parsed.value
-  let lang_name = bs_req_str(b, 'lang_name')
-  let lang_slug = bs_req_str(b, 'lang_slug')
-  let lang_cli = bs_req_str(b, 'lang_cli')
-  let lang_alias = bs_req_str(b, 'lang_alias')
-  let lang_ext = bs_req_str(b, 'lang_ext')
-  let default_short = Text.slice(lang_ext, 1, len(lang_ext) - 1)
-  let lang_short_lower = bs_opt_str(b, 'lang_short_lower', default_short)
-  let default_pascal = Text.upper(Text.slice(lang_short_lower, 0, 1)) + Text.slice(lang_short_lower, 1, len(lang_short_lower) - 1)
-  let lang_short_pascal = bs_opt_str(b, 'lang_short_pascal', default_pascal)
-  let lang_short_upper = bs_opt_str(b, 'lang_short_upper', Text.upper(lang_short_lower))
-  let lang_env_prefix = bs_opt_str(b, 'lang_env_prefix', Text.upper(Text.replace(lang_slug, '-', '_')))
-  let lang_tmpl_ext = bs_req_str(b, 'lang_tmpl_ext')
-  let lang_ui_ext = bs_req_str(b, 'lang_ui_ext')
-  let lang_mod_ext = bs_req_str(b, 'lang_mod_ext')
-  let lang_pkg_prefix = bs_req_str(b, 'lang_pkg_prefix')
-  let lang_manifest = bs_req_str(b, 'lang_manifest')
-  let lang_lockfile = bs_req_str(b, 'lang_lockfile')
-  let lang_native_manifest = bs_opt_str(b, 'lang_native_manifest', lang_short_lower + '.native.json')
-  let lang_install_receipt = bs_opt_str(b, 'lang_install_receipt', '.' + lang_short_lower + '-package-install.json')
-  let lang_cache_dir = bs_req_str(b, 'lang_cache_dir')
-  let lang_home_dir = bs_opt_str(b, 'lang_home_dir', '.' + lang_slug)
-  let lang_config_dir = bs_opt_str(b, 'lang_config_dir', '.config/' + lang_slug)
-  let lang_domain = bs_req_str(b, 'lang_domain')
-  let lang_site_domain = bs_opt_str(b, 'lang_site_domain', lang_domain)
-  let lang_registry_url = bs_opt_str(b, 'lang_registry_url', 'https://' + lang_site_domain + '/packages/registry-v1.json')
-  let lang_org = bs_req_str(b, 'lang_org')
-  let lang_repo = bs_req_str(b, 'lang_repo')
-  let lang_ops_repo = bs_opt_str(b, 'lang_ops_repo', lang_org + '/' + lang_slug + '-ops')
-  let lang_coach_repo = bs_opt_str(b, 'lang_coach_repo', lang_org + '/' + lang_slug + '-coach')
-  let lang_toolchain_image = bs_opt_str(b, 'lang_toolchain_image', 'ghcr.io/' + lang_org + '/' + lang_slug + '-toolchain')
-
-  return {
-    lang_name: lang_name,
-    lang_slug: lang_slug,
-    lang_cli: lang_cli,
-    lang_alias: lang_alias,
-    lang_short_lower: lang_short_lower,
-    lang_short_pascal: lang_short_pascal,
-    lang_short_upper: lang_short_upper,
-    lang_env_prefix: lang_env_prefix,
-    lang_ext: lang_ext,
-    lang_tmpl_ext: lang_tmpl_ext,
-    lang_ui_ext: lang_ui_ext,
-    lang_mod_ext: lang_mod_ext,
-    lang_pkg_prefix: lang_pkg_prefix,
-    lang_manifest: lang_manifest,
-    lang_lockfile: lang_lockfile,
-    lang_native_manifest: lang_native_manifest,
-    lang_install_receipt: lang_install_receipt,
-    lang_cache_dir: lang_cache_dir,
-    lang_home_dir: lang_home_dir,
-    lang_config_dir: lang_config_dir,
-    lang_domain: lang_domain,
-    lang_site_domain: lang_site_domain,
-    lang_registry_url: lang_registry_url,
-    lang_org: lang_org,
-    lang_repo: lang_repo,
-    lang_ops_repo: lang_ops_repo,
-    lang_coach_repo: lang_coach_repo,
-    lang_toolchain_image: lang_toolchain_image
-  }
-end
-
-private fn bs_sq(s)
-  let out = Text.replace(s, "\\", "\\\\")
-  set out = Text.replace(out, "'", "\\'")
-  return "'" + out + "'"
-end
-
-private fn bs_dq(s)
-  let out = Text.replace(s, "\\", "\\\\")
-  set out = Text.replace(out, '"', '\\"')
-  return '"' + out + '"'
-end
-
-private fn bs_i18n_en_entries(b)
-  return {
-    'brand.name': b.lang_name,
-    'brand.slug': b.lang_slug,
-    'brand.cli': b.lang_cli,
-    'brand.alias': b.lang_alias,
-    'brand.ext': b.lang_ext,
-    'brand.tmpl_ext': b.lang_tmpl_ext,
-    'brand.ui_ext': b.lang_ui_ext,
-    'brand.mod_ext': b.lang_mod_ext,
-    'brand.pkg_prefix': b.lang_pkg_prefix,
-    'brand.manifest': b.lang_manifest,
-    'brand.lockfile': b.lang_lockfile,
-    'brand.native_manifest': b.lang_native_manifest,
-    'brand.domain': b.lang_domain,
-    'brand.registry_url': b.lang_registry_url,
-    'brand.repo': b.lang_repo,
-    'cli.banner': b.lang_name + ' command line',
-    'cli.usage': 'Usage: ' + b.lang_cli + ' {cmd}',
-    'cli.missing_file': b.lang_cli + ': file not found: {file}',
-    'cli.unknown_command': b.lang_cli + ': unknown command: {cmd}; run ' + b.lang_cli + ' help',
-    'cli.doctor_ready': b.lang_name + ' toolchain ready ({version})',
-    'cli.install_hint': 'Install ' + b.lang_name + ' into ~/' + b.lang_home_dir + ' with ./install.sh',
-    'pkg.manifest_missing': 'Missing ' + b.lang_manifest + ' in {dir}',
-    'pkg.installed': 'Installed {pkg} from ' + b.lang_registry_url
-  }
-end
-
-private fn bs_render_stdlib_brand(b)
-  let org_expr = bs_sq(b.lang_org)
-  if Text.starts_with?(b.lang_repo, b.lang_org + '/')
-    set org_expr = "Text.split(Brand.repo(), '/')[0]"
-  end
-  let en = bs_i18n_en_entries(b)
-  let en_keys = Collections.sort_strings(keys(en))
-  let cat_lines = []
-  let i = 0
-  while i < len(en_keys)
-    let k = en_keys[i]
-    let comma = ','
-    if i + 1 == len(en_keys)
-      set comma = ''
-    end
-    set cat_lines = push(cat_lines, '        ' + bs_sq(k) + ': ' + bs_sq(get(en, k)) + comma)
-    set i = i + 1
-  end
-
-  let lines = [
-    '# SPDX-License-Identifier: Apache-2.0',
-    '# GENERATED FROM brand.json BY tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' — DO NOT EDIT BY HAND.',
-    '# Re-sync after editing brand.json: ' + b.lang_cli + ' tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' --write',
-    '',
-    "import 'Text" + b.lang_ext + "'",
-    '',
-    'module Brand',
-    '  exposes name, slug, cli, alias, short_lower, short_pascal, short_upper, env_prefix, ext, tmpl_ext, ui_ext, mod_ext, pkg_prefix, manifest, lockfile, native_manifest, install_receipt, cache_dir, home_dir, config_dir, domain, site_domain, registry_url, org, repo, ops_repo, coach_repo, toolchain_image, all, i18n_catalog forms: [:qualified, :dotted]',
-    '',
-    '  fn name()',
-    '    return ' + bs_sq(b.lang_name),
-    '  end',
-    '',
-    '  fn slug()',
-    '    return ' + bs_sq(b.lang_slug),
-    '  end',
-    '',
-    '  fn cli()',
-    '    return ' + bs_sq(b.lang_cli),
-    '  end',
-    '',
-    '  fn alias()',
-    '    return ' + bs_sq(b.lang_alias),
-    '  end',
-    '',
-    '  fn short_lower()',
-    '    return ' + bs_sq(b.lang_short_lower),
-    '  end',
-    '',
-    '  fn short_pascal()',
-    '    return ' + bs_sq(b.lang_short_pascal),
-    '  end',
-    '',
-    '  fn short_upper()',
-    '    return ' + bs_sq(b.lang_short_upper),
-    '  end',
-    '',
-    '  fn env_prefix()',
-    '    return ' + bs_sq(b.lang_env_prefix),
-    '  end',
-    '',
-    '  fn ext()',
-    '    return ' + bs_sq(b.lang_ext),
-    '  end',
-    '',
-    '  fn tmpl_ext()',
-    '    return ' + bs_sq(b.lang_tmpl_ext),
-    '  end',
-    '',
-    '  fn ui_ext()',
-    '    return ' + bs_sq(b.lang_ui_ext),
-    '  end',
-    '',
-    '  fn mod_ext()',
-    '    return ' + bs_sq(b.lang_mod_ext),
-    '  end',
-    '',
-    '  fn pkg_prefix()',
-    '    return ' + bs_sq(b.lang_pkg_prefix),
-    '  end',
-    '',
-    '  fn manifest()',
-    '    return ' + bs_sq(b.lang_manifest),
-    '  end',
-    '',
-    '  fn lockfile()',
-    '    return ' + bs_sq(b.lang_lockfile),
-    '  end',
-    '',
-    '  fn native_manifest()',
-    '    return ' + bs_sq(b.lang_native_manifest),
-    '  end',
-    '',
-    '  fn install_receipt()',
-    '    return ' + bs_sq(b.lang_install_receipt),
-    '  end',
-    '',
-    '  fn cache_dir()',
-    '    return ' + bs_sq(b.lang_cache_dir),
-    '  end',
-    '',
-    '  fn home_dir()',
-    '    return ' + bs_sq(b.lang_home_dir),
-    '  end',
-    '',
-    '  fn config_dir()',
-    '    return ' + bs_sq(b.lang_config_dir),
-    '  end',
-    '',
-    '  fn domain()',
-    '    return ' + bs_sq(b.lang_domain),
-    '  end',
-    '',
-    '  fn site_domain()',
-    '    return ' + bs_sq(b.lang_site_domain),
-    '  end',
-    '',
-    '  fn registry_url()',
-    '    return ' + bs_sq(b.lang_registry_url),
-    '  end',
-    '',
-    '  fn org()',
-    '    return ' + org_expr,
-    '  end',
-    '',
-    '  fn repo()',
-    '    return ' + bs_sq(b.lang_repo),
-    '  end',
-    '',
-    '  fn ops_repo()',
-    '    return ' + bs_sq(b.lang_ops_repo),
-    '  end',
-    '',
-    '  fn coach_repo()',
-    '    return ' + bs_sq(b.lang_coach_repo),
-    '  end',
-    '',
-    '  fn toolchain_image()',
-    '    return ' + bs_sq(b.lang_toolchain_image),
-    '  end',
-    '',
-    '  fn all()',
-    '    return {',
-    '      lang_name: Brand.name(),',
-    '      lang_slug: Brand.slug(),',
-    '      lang_cli: Brand.cli(),',
-    '      lang_alias: Brand.alias(),',
-    '      lang_short_lower: Brand.short_lower(),',
-    '      lang_short_pascal: Brand.short_pascal(),',
-    '      lang_short_upper: Brand.short_upper(),',
-    '      lang_env_prefix: Brand.env_prefix(),',
-    '      lang_ext: Brand.ext(),',
-    '      lang_tmpl_ext: Brand.tmpl_ext(),',
-    '      lang_ui_ext: Brand.ui_ext(),',
-    '      lang_mod_ext: Brand.mod_ext(),',
-    '      lang_pkg_prefix: Brand.pkg_prefix(),',
-    '      lang_manifest: Brand.manifest(),',
-    '      lang_lockfile: Brand.lockfile(),',
-    '      lang_native_manifest: Brand.native_manifest(),',
-    '      lang_install_receipt: Brand.install_receipt(),',
-    '      lang_cache_dir: Brand.cache_dir(),',
-    '      lang_home_dir: Brand.home_dir(),',
-    '      lang_config_dir: Brand.config_dir(),',
-    '      lang_domain: Brand.domain(),',
-    '      lang_site_domain: Brand.site_domain(),',
-    '      lang_registry_url: Brand.registry_url(),',
-    '      lang_org: Brand.org(),',
-    '      lang_repo: Brand.repo(),',
-    '      lang_ops_repo: Brand.ops_repo(),',
-    '      lang_coach_repo: Brand.coach_repo(),',
-    '      lang_toolchain_image: Brand.toolchain_image()',
-    '    }',
-    '  end',
-    '',
-    '  fn i18n_catalog()',
-    '    return {',
-    '      en: {',
-    ...cat_lines,
-    '      }',
-    '    }',
-    '  end',
-    'end',
-    ''
-  ]
-  return Text.join(lines, "\n")
-end
-
-private fn bs_render_runtime_header(b)
-  let p = b.lang_short_upper
-  let lines = [
-    '// SPDX-License-Identifier: Apache-2.0',
-    '// GENERATED FROM brand.json BY tools/' + b.lang_short_lower + '_brand_sync' + b.lang_ext + ' — DO NOT EDIT BY HAND.',
-    '#ifndef ' + p + '_BRAND_H',
-    '#define ' + p + '_BRAND_H',
-    '',
-    '#define ' + p + '_BRAND_NAME ' + bs_dq(b.lang_name),
-    '#define ' + p + '_BRAND_SLUG ' + bs_dq(b.lang_slug),
-    '#define ' + p + '_BRAND_CLI ' + bs_dq(b.lang_cli),
-    '#define ' + p + '_BRAND_ALIAS ' + bs_dq(b.lang_alias),
-    '#define ' + p + '_BRAND_SHORT_LOWER ' + bs_dq(b.lang_short_lower),
-    '#define ' + p + '_BRAND_SHORT_PASCAL ' + bs_dq(b.lang_short_pascal),
-    '#define ' + p + '_BRAND_SHORT_UPPER ' + bs_dq(b.lang_short_upper),
-    '#define ' + p + '_BRAND_ENV_PREFIX ' + bs_dq(b.lang_env_prefix),
-    '#define ' + p + '_BRAND_EXT ' + bs_dq(b.lang_ext),
-    '#define ' + p + '_BRAND_TMPL_EXT ' + bs_dq(b.lang_tmpl_ext),
-    '#define ' + p + '_BRAND_UI_EXT ' + bs_dq(b.lang_ui_ext),
-    '#define ' + p + '_BRAND_MOD_EXT ' + bs_dq(b.lang_mod_ext),
-    '#define ' + p + '_BRAND_PKG_PREFIX ' + bs_dq(b.lang_pkg_prefix),
-    '#define ' + p + '_BRAND_MANIFEST ' + bs_dq(b.lang_manifest),
-    '#define ' + p + '_BRAND_LOCKFILE ' + bs_dq(b.lang_lockfile),
-    '#define ' + p + '_BRAND_NATIVE_MANIFEST ' + bs_dq(b.lang_native_manifest),
-    '#define ' + p + '_BRAND_INSTALL_RECEIPT ' + bs_dq(b.lang_install_receipt),
-    '#define ' + p + '_BRAND_HOME_DIR ' + bs_dq(b.lang_home_dir),
-    '#define ' + p + '_BRAND_CACHE_DIR ' + bs_dq(b.lang_cache_dir),
-    '#define ' + p + '_BRAND_CONFIG_DIR ' + bs_dq(b.lang_config_dir),
-    '#define ' + p + '_BRAND_DOMAIN ' + bs_dq(b.lang_domain),
-    '#define ' + p + '_BRAND_REGISTRY_URL ' + bs_dq(b.lang_registry_url),
-    '#define ' + p + '_BRAND_REPO ' + bs_dq(b.lang_repo),
-    '#define ' + p + '_BRAND_TOOLCHAIN_IMAGE ' + bs_dq(b.lang_toolchain_image),
-    '',
-    '#endif',
-    ''
-  ]
-  return Text.join(lines, "\n")
-end
-
-private fn bs_render_locale_json(b)
-  let en = bs_i18n_en_entries(b)
-  let en_keys = Collections.sort_strings(keys(en))
-  let lines = ['{', '  "en": {']
-  let i = 0
-  while i < len(en_keys)
-    let k = en_keys[i]
-    let comma = ','
-    if i + 1 == len(en_keys)
-      set comma = ''
-    end
-    set lines = push(lines, '    ' + Json.encode(k) + ': ' + Json.encode(get(en, k)) + comma)
-    set i = i + 1
-  end
-  set lines = push(lines, '  }')
-  set lines = push(lines, '}')
-  return Text.join(lines, "\n") + "\n"
-end
-
-private fn bs_render_template(raw, b)
-  let out = raw
-  for k in keys(b)
-    let v = get(b, k)
-    if type(v) == 'string'
-      set out = Text.replace(out, '<%= ' + k + ' %>', v)
-      set out = Text.replace(out, '<%=' + k + '%>', v)
-    end
-  end
-  return out
+  return res.brand
 end
 
 private fn bs_sync_one(target_file, expected, check_only)
@@ -441,7 +59,7 @@ private fn bs_render_docs(root, b, check_only)
   ]
   for pair in top_pairs
     if Files.file?(pair.src)
-      let rendered = bs_render_template(Files.read_text(pair.src), b)
+      let rendered = JytBrandCommon.render_template(Files.read_text(pair.src), b)
       if !bs_sync_one(pair.dst, rendered, check_only)
         set ok = false
       end
@@ -457,7 +75,7 @@ private fn bs_render_docs(root, b, check_only)
       let rel = Text.slice(tmpl, prefix_len, len(tmpl) - prefix_len)
       let out_rel = Text.slice(rel, 0, len(rel) - len(tmpl_ext))
       let dst = Files.join(Files.join(root, 'docs'), out_rel)
-      let rendered = bs_render_template(Files.read_text(tmpl), b)
+      let rendered = JytBrandCommon.render_template(Files.read_text(tmpl), b)
       if !bs_sync_one(dst, rendered, check_only)
         set ok = false
       end
@@ -507,13 +125,13 @@ program
   let locale_out = Files.join(root, 'brand/locales/en.json')
 
   let ok = true
-  if !bs_sync_one(stdlib_out, bs_render_stdlib_brand(b), check_only)
+  if !bs_sync_one(stdlib_out, JytBrandCommon.render_stdlib_brand(b), check_only)
     set ok = false
   end
-  if !bs_sync_one(header_out, bs_render_runtime_header(b), check_only)
+  if !bs_sync_one(header_out, JytBrandCommon.render_runtime_header(b), check_only)
     set ok = false
   end
-  if !bs_sync_one(locale_out, bs_render_locale_json(b), check_only)
+  if !bs_sync_one(locale_out, JytBrandCommon.render_locale_json(b), check_only)
     set ok = false
   end
 
@@ -530,14 +148,13 @@ program
     Process.exit(1)
   end
 
+  let doc_suffix = ''
   if check_only
-    let doc_suffix = ''
     if render_docs
       set doc_suffix = ', ' + docs_rendered + ' docs'
     end
     says 'brand-sync: OK (' + b.lang_name + ', 3 core outputs' + doc_suffix + ')'
   else
-    let doc_suffix = ''
     if render_docs
       set doc_suffix = ' (+ ' + docs_rendered + ' docs)'
     end

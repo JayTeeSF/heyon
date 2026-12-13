@@ -960,7 +960,7 @@ $(BUILD_DIR)/jyt-lsp: $(PRODUCT_TOOLS) tools/jyt_lsp.jyt
 $(BUILD_DIR)/jyt-fix: $(PRODUCT_TOOLS) tools/jyt_fix.jyt
 	./bin/jayotee build --release tools/jyt_fix.jyt -o $@
 
-$(BUILD_DIR)/jyt-rebrand: $(PRODUCT_TOOLS) tools/jyt_rebrand.jyt
+$(BUILD_DIR)/jyt-rebrand: $(PRODUCT_TOOLS) tools/jyt_rebrand.jyt tools/jyt_brand_common.jyt
 	./bin/jayotee build --release tools/jyt_rebrand.jyt -o $@
 
 $(BUILD_DIR)/jyt-explain: $(PRODUCT_TOOLS) tools/jyt_explain.jyt
