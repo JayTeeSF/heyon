@@ -1,6 +1,14 @@
 # JAyoTee release notes
 
-> **Versioning policy:** Pre-`1.0` (`0.1.x`) releases use conservative patch increments (`0.1.2`, `0.1.3`, `0.1.4`, `0.1.5`, ...) while minor bumps (`0.2.0`, etc.) remain deliberately slow until the formal roadmap toward `1.0.0` begins; strict SemVer (`MAJOR.MINOR.PATCH`) with a documented stability, deprecation, and migration plan starts on the road to `1.0.0`. See [Versioning policy](developers/distributions.md#versioning-policy) for details.
+> **Versioning policy:** Pre-`1.0` (`0.1.x`) releases use conservative patch increments (`0.1.2`, `0.1.3`, `0.1.4`, `0.1.5`, `0.1.6`, ...) while minor bumps (`0.2.0`, etc.) remain deliberately slow until the formal roadmap toward `1.0.0` begins; strict SemVer (`MAJOR.MINOR.PATCH`) with a documented stability, deprecation, and migration plan starts on the road to `1.0.0`. See [Versioning policy](developers/distributions.md#versioning-policy) for details.
+
+## v0.1.6 — Pure-JAyoTee `Json`/`Text`/`Web` stdlib, unified deterministic tensor auto policy, TSAN-hardened shared strings, and factored brand tooling
+
+- **Pure-JAyoTee `stdlib:Json`, `Text.escape_html`, and `stdlib:Web` `:param` matching:** Deleted ~1,000 lines of redundant C runtime JSON/HTML/route code and restored optimized pure-JAyoTee implementations in `stdlib/Json.jyt` (RFC 8259 compliant with fast chunked string/key encoding), `stdlib/Text.jyt` (`Text.escape_html` single-pass zero-allocation fast path), and `stdlib/Web.jyt` (single-pass zero-allocation-on-mismatch `:param` matching).
+- **Unified deterministic `Tensor`/`Matrix` auto policy & explicit `Device.gpu()` fail-loud guarantees:** Split `runtime/pal_tensor.c` into six modular `.inc` units with one capability-calibrated deterministic policy helper (`jyt_tensor_policy_choose`) across all tensor ops and Metal/CUDA graphs, cached `JYT_TENSOR_DEVICE` once at backend init, fixed CPU-fallback graph ops (`silu`, `swiglu`, `rms_norm`, `layer_norm`, `softmax`) from bouncing to Metal, and enforced loud runtime errors when explicit `Device.gpu()` receives unsupported `f64`/`i64` or `k > 32` inputs.
+- **TSAN-hardened cross-thread shared strings & runtime FFI cleanup:** Hardened cross-thread string and container publication paths (`jyt_value_prepare_global_share`, `jyt_value_copy_isolated_heap`, `Web.serve`, `Secret`) with acquire/release atomic shared-bit transitions verified race-free and leak-free under ThreadSanitizer (`-fsanitize=thread`) and `JYT_RC_ASSERT=1`, and renamed internal FFI helper symbols cleanly.
+- **Factored brand-sync and rebrand tooling:** Extracted shared brand loading and template rendering helpers into `tools/jyt_brand_common.jyt`, eliminating duplicated code between `tools/jyt_brand_sync.jyt` and `tools/jyt_rebrand.jyt`.
+- **Docker deploy guide update:** Updated the Alpine container base image in `docs/humans/install-and-deploy-everywhere.md` to `alpine:3.23`.
 
 ## v0.1.5 — Roofline `auto` CPU/GPU device policy, native row-wise `argmax_rows`/`top_k_rows`, single-pass Web `:param` matching, and Slipstream Brand Kit
 
