@@ -276,6 +276,11 @@ typedef struct JytTensorBackends {
   void *mtl_finite_flags_ptr;
   atomic_uint mtl_finite_slots_busy[64];
   int metal_finite_available;
+  void *pso_argmax_rows_f32;
+  void *pso_argmax_rows_f16;
+  void *pso_top_k_rows_f32;
+  void *pso_top_k_rows_f16;
+  int metal_reduce_available;
   atomic_int metal_mps_warm;
   atomic_int metal_graph_warm;
   atomic_size_t metal_auto_heavy_calls;
@@ -2425,6 +2430,206 @@ static inline void jyt_metal_finite_release_slot(int slot) {
   if (slot >= 0 && slot < 64) {
     atomic_store_explicit(&jyt_tb.mtl_finite_slots_busy[slot], 0u, memory_order_release);
   }
+}
+
+static pthread_once_t jyt_mtl_reduce_once = PTHREAD_ONCE_INIT;
+
+static const char *jyt_mtl_reduce_shader_src =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct ReduceRowParams { ulong rows; ulong cols; uint k; uint _pad; };\n"
+"kernel void jyt_argmax_rows_f32(\n"
+"    device const float* x [[buffer(0)]], device long* out_idx [[buffer(1)]],\n"
+"    device atomic_uint* nan_flag [[buffer(2)]], constant ReduceRowParams& p [[buffer(3)]],\n"
+"    uint tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {\n"
+"  ulong row = ulong(tgid);\n"
+"  if (row >= p.rows) return;\n"
+"  device const float* xr = x + row * p.cols;\n"
+"  threadgroup float s_val[256];\n"
+"  threadgroup ulong s_idx[256];\n"
+"  const ulong NONE = 0xFFFFFFFFFFFFFFFFUL;\n"
+"  float best_v = -INFINITY;\n"
+"  ulong best_i = NONE;\n"
+"  uint saw_nan = 0u;\n"
+"  for (ulong c = ulong(tid); c < p.cols; c += 256UL) {\n"
+"    float v = xr[c];\n"
+"    if (isnan(v)) { saw_nan = 1u; }\n"
+"    else if (best_i == NONE || v > best_v || (v == best_v && c < best_i)) { best_v = v; best_i = c; }\n"
+"  }\n"
+"  if (saw_nan != 0u) atomic_store_explicit(nan_flag, 1u, memory_order_relaxed);\n"
+"  s_val[tid] = best_v;\n"
+"  s_idx[tid] = best_i;\n"
+"  for (uint stride = 128u; stride > 0u; stride >>= 1u) {\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (tid < stride) {\n"
+"      ulong oi = s_idx[tid + stride];\n"
+"      float ov = s_val[tid + stride];\n"
+"      ulong ci = s_idx[tid];\n"
+"      float cv = s_val[tid];\n"
+"      if (oi != NONE && (ci == NONE || ov > cv || (ov == cv && oi < ci))) {\n"
+"        s_val[tid] = ov; s_idx[tid] = oi;\n"
+"      }\n"
+"    }\n"
+"  }\n"
+"  if (tid == 0u) out_idx[row] = long(s_idx[0]);\n"
+"}\n"
+"kernel void jyt_argmax_rows_f16(\n"
+"    device const half* x [[buffer(0)]], device long* out_idx [[buffer(1)]],\n"
+"    device atomic_uint* nan_flag [[buffer(2)]], constant ReduceRowParams& p [[buffer(3)]],\n"
+"    uint tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {\n"
+"  ulong row = ulong(tgid);\n"
+"  if (row >= p.rows) return;\n"
+"  device const half* xr = x + row * p.cols;\n"
+"  threadgroup float s_val[256];\n"
+"  threadgroup ulong s_idx[256];\n"
+"  const ulong NONE = 0xFFFFFFFFFFFFFFFFUL;\n"
+"  float best_v = -INFINITY;\n"
+"  ulong best_i = NONE;\n"
+"  uint saw_nan = 0u;\n"
+"  for (ulong c = ulong(tid); c < p.cols; c += 256UL) {\n"
+"    float v = float(xr[c]);\n"
+"    if (isnan(v)) { saw_nan = 1u; }\n"
+"    else if (best_i == NONE || v > best_v || (v == best_v && c < best_i)) { best_v = v; best_i = c; }\n"
+"  }\n"
+"  if (saw_nan != 0u) atomic_store_explicit(nan_flag, 1u, memory_order_relaxed);\n"
+"  s_val[tid] = best_v;\n"
+"  s_idx[tid] = best_i;\n"
+"  for (uint stride = 128u; stride > 0u; stride >>= 1u) {\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (tid < stride) {\n"
+"      ulong oi = s_idx[tid + stride];\n"
+"      float ov = s_val[tid + stride];\n"
+"      ulong ci = s_idx[tid];\n"
+"      float cv = s_val[tid];\n"
+"      if (oi != NONE && (ci == NONE || ov > cv || (ov == cv && oi < ci))) {\n"
+"        s_val[tid] = ov; s_idx[tid] = oi;\n"
+"      }\n"
+"    }\n"
+"  }\n"
+"  if (tid == 0u) out_idx[row] = long(s_idx[0]);\n"
+"}\n"
+"kernel void jyt_top_k_rows_f32(\n"
+"    device const float* x [[buffer(0)]], device long* out_idx [[buffer(1)]],\n"
+"    device float* out_val [[buffer(2)]], device atomic_uint* nan_flag [[buffer(3)]],\n"
+"    constant ReduceRowParams& p [[buffer(4)]],\n"
+"    uint tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {\n"
+"  ulong row = ulong(tgid);\n"
+"  if (row >= p.rows) return;\n"
+"  device const float* xr = x + row * p.cols;\n"
+"  threadgroup float s_val[256];\n"
+"  threadgroup ulong s_idx[256];\n"
+"  threadgroup ulong picked[32];\n"
+"  const ulong NONE = 0xFFFFFFFFFFFFFFFFUL;\n"
+"  uint saw_nan = 0u;\n"
+"  for (uint pass = 0u; pass < p.k; pass++) {\n"
+"    float best_v = -INFINITY;\n"
+"    ulong best_i = NONE;\n"
+"    for (ulong c = ulong(tid); c < p.cols; c += 256UL) {\n"
+"      float v = xr[c];\n"
+"      if (pass == 0u && isnan(v)) { saw_nan = 1u; continue; }\n"
+"      bool skip = false;\n"
+"      for (uint j = 0u; j < pass; j++) { if (picked[j] == c) { skip = true; break; } }\n"
+"      if (skip) continue;\n"
+"      if (best_i == NONE || v > best_v || (v == best_v && c < best_i)) { best_v = v; best_i = c; }\n"
+"    }\n"
+"    if (pass == 0u && saw_nan != 0u) atomic_store_explicit(nan_flag, 1u, memory_order_relaxed);\n"
+"    s_val[tid] = best_v;\n"
+"    s_idx[tid] = best_i;\n"
+"    for (uint stride = 128u; stride > 0u; stride >>= 1u) {\n"
+"      threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"      if (tid < stride) {\n"
+"        ulong oi = s_idx[tid + stride];\n"
+"        float ov = s_val[tid + stride];\n"
+"        ulong ci = s_idx[tid];\n"
+"        float cv = s_val[tid];\n"
+"        if (oi != NONE && (ci == NONE || ov > cv || (ov == cv && oi < ci))) {\n"
+"          s_val[tid] = ov; s_idx[tid] = oi;\n"
+"        }\n"
+"      }\n"
+"    }\n"
+"    if (tid == 0u) {\n"
+"      picked[pass] = s_idx[0];\n"
+"      out_idx[row * ulong(p.k) + ulong(pass)] = long(s_idx[0]);\n"
+"      out_val[row * ulong(p.k) + ulong(pass)] = s_val[0];\n"
+"    }\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  }\n"
+"}\n"
+"kernel void jyt_top_k_rows_f16(\n"
+"    device const half* x [[buffer(0)]], device long* out_idx [[buffer(1)]],\n"
+"    device half* out_val [[buffer(2)]], device atomic_uint* nan_flag [[buffer(3)]],\n"
+"    constant ReduceRowParams& p [[buffer(4)]],\n"
+"    uint tgid [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {\n"
+"  ulong row = ulong(tgid);\n"
+"  if (row >= p.rows) return;\n"
+"  device const half* xr = x + row * p.cols;\n"
+"  threadgroup float s_val[256];\n"
+"  threadgroup ulong s_idx[256];\n"
+"  threadgroup ulong picked[32];\n"
+"  const ulong NONE = 0xFFFFFFFFFFFFFFFFUL;\n"
+"  uint saw_nan = 0u;\n"
+"  for (uint pass = 0u; pass < p.k; pass++) {\n"
+"    float best_v = -INFINITY;\n"
+"    ulong best_i = NONE;\n"
+"    for (ulong c = ulong(tid); c < p.cols; c += 256UL) {\n"
+"      float v = float(xr[c]);\n"
+"      if (pass == 0u && isnan(v)) { saw_nan = 1u; continue; }\n"
+"      bool skip = false;\n"
+"      for (uint j = 0u; j < pass; j++) { if (picked[j] == c) { skip = true; break; } }\n"
+"      if (skip) continue;\n"
+"      if (best_i == NONE || v > best_v || (v == best_v && c < best_i)) { best_v = v; best_i = c; }\n"
+"    }\n"
+"    if (pass == 0u && saw_nan != 0u) atomic_store_explicit(nan_flag, 1u, memory_order_relaxed);\n"
+"    s_val[tid] = best_v;\n"
+"    s_idx[tid] = best_i;\n"
+"    for (uint stride = 128u; stride > 0u; stride >>= 1u) {\n"
+"      threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"      if (tid < stride) {\n"
+"        ulong oi = s_idx[tid + stride];\n"
+"        float ov = s_val[tid + stride];\n"
+"        ulong ci = s_idx[tid];\n"
+"        float cv = s_val[tid];\n"
+"        if (oi != NONE && (ci == NONE || ov > cv || (ov == cv && oi < ci))) {\n"
+"          s_val[tid] = ov; s_idx[tid] = oi;\n"
+"        }\n"
+"      }\n"
+"    }\n"
+"    if (tid == 0u) {\n"
+"      picked[pass] = s_idx[0];\n"
+"      out_idx[row * ulong(p.k) + ulong(pass)] = long(s_idx[0]);\n"
+"      out_val[row * ulong(p.k) + ulong(pass)] = half(s_val[0]);\n"
+"    }\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  }\n"
+"}\n";
+
+static void jyt_metal_reduce_init_impl(void) {
+  if (!jyt_tb.metal_available || !jyt_tb.cls_nsstring || !jyt_tb.sel_newLibraryWithSource) return;
+  void *pool = jyt_tb.pool_push ? jyt_tb.pool_push() : NULL;
+  typedef void *(*StrFn)(void *, void *, const char *);
+  typedef void *(*NewLibFn)(void *, void *, void *, void *, void **);
+  void *ns_src = ((StrFn)jyt_tb.objc_msgSend_ptr)(jyt_tb.cls_nsstring, jyt_tb.sel_stringWithUTF8String, jyt_mtl_reduce_shader_src);
+  void *err = NULL;
+  void *lib = ns_src ? ((NewLibFn)jyt_tb.objc_msgSend_ptr)(jyt_tb.mtl_device, jyt_tb.sel_newLibraryWithSource, ns_src, NULL, &err) : NULL;
+  if (lib) {
+    jyt_tb.pso_argmax_rows_f32 = jyt_metal_make_pso(lib, "jyt_argmax_rows_f32");
+    jyt_tb.pso_argmax_rows_f16 = jyt_metal_make_pso(lib, "jyt_argmax_rows_f16");
+    jyt_tb.pso_top_k_rows_f32 = jyt_metal_make_pso(lib, "jyt_top_k_rows_f32");
+    jyt_tb.pso_top_k_rows_f16 = jyt_metal_make_pso(lib, "jyt_top_k_rows_f16");
+    jyt_objc_release(lib);
+    if (jyt_tb.pso_argmax_rows_f32 && jyt_tb.pso_argmax_rows_f16 &&
+        jyt_tb.pso_top_k_rows_f32 && jyt_tb.pso_top_k_rows_f16) {
+      jyt_tb.metal_reduce_available = 1;
+    }
+  }
+  if (jyt_tb.pool_pop && pool) jyt_tb.pool_pop(pool);
+}
+
+static inline int jyt_metal_reduce_ensure(void) {
+  jyt_tensor_backends_ensure();
+  if (!jyt_tb.metal_available) return 0;
+  pthread_once(&jyt_mtl_reduce_once, jyt_metal_reduce_init_impl);
+  return jyt_tb.metal_reduce_available && jyt_metal_finite_ensure();
 }
 
 typedef struct JytMtlReleaseList {
@@ -6879,6 +7084,549 @@ fail_cleanup:
   for (size_t i = 0; i < N; i++) jyt_tensor_release(vals[i]);
   free(vals); free(ops); free(aid); free(bid); free(sc);
   return jyt_llvm_box_value(jyt_nil());
+}
+
+/* ============================================================================
+ * Native Near-Data Row-Wise Reductions: argmax_rows & top_k_rows
+ * Deterministic smallest-index tie-breaking, strict NaN rejection, zero full-matrix boxing.
+ * ============================================================================ */
+
+typedef struct JytTopKPair {
+  double val;
+  int64_t idx;
+} JytTopKPair;
+
+static inline int jyt_topk_better(double va, int64_t ia, double vb, int64_t ib) {
+  return (va > vb) || (va == vb && ia < ib);
+}
+
+static inline int jyt_topk_worse(JytTopKPair a, JytTopKPair b) {
+  return (a.val < b.val) || (a.val == b.val && a.idx > b.idx);
+}
+
+static inline void jyt_topk_heap_sift_down(JytTopKPair *h, size_t n, size_t pos) {
+  for (;;) {
+    size_t left = 2u * pos + 1u;
+    if (left >= n) break;
+    size_t right = left + 1u;
+    size_t worst = left;
+    if (right < n && jyt_topk_worse(h[right], h[left])) worst = right;
+    if (!jyt_topk_worse(h[worst], h[pos])) break;
+    JytTopKPair tmp = h[pos];
+    h[pos] = h[worst];
+    h[worst] = tmp;
+    pos = worst;
+  }
+}
+
+static inline void jyt_topk_heap_sift_up(JytTopKPair *h, size_t pos) {
+  while (pos > 0u) {
+    size_t parent = (pos - 1u) >> 1u;
+    if (!jyt_topk_worse(h[pos], h[parent])) break;
+    JytTopKPair tmp = h[pos];
+    h[pos] = h[parent];
+    h[parent] = tmp;
+    pos = parent;
+  }
+}
+
+static void jyt_topk_sort_desc(JytTopKPair *arr, size_t k) {
+  /* Extract from min-heap (worst at root) into descending order in-place. */
+  for (size_t end = k; end > 1u; end--) {
+    JytTopKPair tmp = arr[0];
+    arr[0] = arr[end - 1u];
+    arr[end - 1u] = tmp;
+    jyt_topk_heap_sift_down(arr, end - 1u, 0u);
+  }
+}
+
+#if defined(__APPLE__)
+typedef struct JytMtlReduceRowParams {
+  uint64_t rows;
+  uint64_t cols;
+  uint32_t k;
+  uint32_t _pad;
+} JytMtlReduceRowParams;
+
+static int jyt_metal_argmax_rows(const JytTensor *u, JytTensor *out_idx, int *saw_nan_out) {
+  *saw_nan_out = 0;
+  if (!jyt_metal_reduce_ensure()) return 0;
+  int slot = jyt_metal_finite_claim_slot();
+  if (slot < 0) return 0;
+
+  void *pool = jyt_tb.pool_push ? jyt_tb.pool_push() : NULL;
+  JytMtlReleaseList rlist = {NULL, 0, 0};
+  typedef void *(*ObjNoArgFn)(void *, void *);
+  int ok = 0;
+
+  size_t offX = 0;
+  double t0 = jyt_tensor_now_us();
+  void *bufX = jyt_metal_tensor_buffer(u, &rlist, &offX);
+  size_t out_bytes = out_idx->storage->byte_len > 0 ? out_idx->storage->byte_len : 64u;
+  void *bufOut = jyt_metal_new_shared_buffer(out_bytes);
+  if (bufOut) jyt_mtl_release_list_push(&rlist, bufOut);
+  if (!bufX || !bufOut) goto done;
+
+  uint32_t *flag_ptr = (uint32_t *)((char *)jyt_tb.mtl_finite_flags_ptr + (size_t)slot * 64u);
+  *flag_ptr = 0u;
+
+  void *cb = ((ObjNoArgFn)jyt_tb.objc_msgSend_ptr)(jyt_tb.mtl_queue, jyt_tb.sel_commandBuffer);
+  if (!cb) goto done;
+
+  size_t rows = (size_t)u->shape[0];
+  size_t cols = (size_t)u->shape[1];
+  JytMtlReduceRowParams rp = { (uint64_t)rows, (uint64_t)cols, 1u, 0u };
+  void *bufs[3] = { bufX, bufOut, jyt_tb.mtl_finite_flags_buf };
+  size_t offs[3] = { offX, 0u, (size_t)slot * 64u };
+  void *pso = (u->dtype == JYT_TENSOR_F16) ? jyt_tb.pso_argmax_rows_f16 : jyt_tb.pso_argmax_rows_f32;
+  JytMtlSize gtg = { rows, 1u, 1u }, tgs = { 256u, 1u, 1u };
+  jyt_metal_encode_tg_dispatch(cb, pso, gtg, tgs, bufs, offs, 3u, &rp, sizeof(rp), 3u);
+
+  double t_sync0 = jyt_tensor_now_us();
+  jyt_tensor_last_setup_us = t_sync0 - t0;
+  if (jyt_metal_commit_and_wait(cb)) {
+    jyt_tensor_last_sync_us = jyt_tensor_now_us() - t_sync0;
+    const volatile uint32_t *vflag = (const volatile uint32_t *)flag_ptr;
+    if (*vflag != 0u) {
+      *saw_nan_out = 1;
+      ok = 1;
+    } else {
+      const void *src = ((ObjNoArgFn)jyt_tb.objc_msgSend_ptr)(bufOut, jyt_tb.sel_contents);
+      memcpy(out_idx->storage->data, src, out_idx->storage->byte_len);
+      ok = 1;
+    }
+  }
+
+done:
+  jyt_metal_finite_release_slot(slot);
+  jyt_mtl_release_list_drain(&rlist);
+  if (jyt_tb.pool_pop && pool) jyt_tb.pool_pop(pool);
+  return ok;
+}
+
+static int jyt_metal_top_k_rows(const JytTensor *u, size_t k, JytTensor *out_idx, JytTensor *out_val, int *saw_nan_out) {
+  *saw_nan_out = 0;
+  if (k == 0u || k > 32u || !jyt_metal_reduce_ensure()) return 0;
+  int slot = jyt_metal_finite_claim_slot();
+  if (slot < 0) return 0;
+
+  void *pool = jyt_tb.pool_push ? jyt_tb.pool_push() : NULL;
+  JytMtlReleaseList rlist = {NULL, 0, 0};
+  typedef void *(*ObjNoArgFn)(void *, void *);
+  int ok = 0;
+
+  size_t offX = 0;
+  double t0 = jyt_tensor_now_us();
+  void *bufX = jyt_metal_tensor_buffer(u, &rlist, &offX);
+  size_t idx_bytes = out_idx->storage->byte_len > 0 ? out_idx->storage->byte_len : 64u;
+  size_t val_bytes = out_val->storage->byte_len > 0 ? out_val->storage->byte_len : 64u;
+  void *bufIdx = jyt_metal_new_shared_buffer(idx_bytes);
+  void *bufVal = jyt_metal_new_shared_buffer(val_bytes);
+  if (bufIdx) jyt_mtl_release_list_push(&rlist, bufIdx);
+  if (bufVal) jyt_mtl_release_list_push(&rlist, bufVal);
+  if (!bufX || !bufIdx || !bufVal) goto done;
+
+  uint32_t *flag_ptr = (uint32_t *)((char *)jyt_tb.mtl_finite_flags_ptr + (size_t)slot * 64u);
+  *flag_ptr = 0u;
+
+  void *cb = ((ObjNoArgFn)jyt_tb.objc_msgSend_ptr)(jyt_tb.mtl_queue, jyt_tb.sel_commandBuffer);
+  if (!cb) goto done;
+
+  size_t rows = (size_t)u->shape[0];
+  size_t cols = (size_t)u->shape[1];
+  JytMtlReduceRowParams rp = { (uint64_t)rows, (uint64_t)cols, (uint32_t)k, 0u };
+  void *bufs[4] = { bufX, bufIdx, bufVal, jyt_tb.mtl_finite_flags_buf };
+  size_t offs[4] = { offX, 0u, 0u, (size_t)slot * 64u };
+  void *pso = (u->dtype == JYT_TENSOR_F16) ? jyt_tb.pso_top_k_rows_f16 : jyt_tb.pso_top_k_rows_f32;
+  JytMtlSize gtg = { rows, 1u, 1u }, tgs = { 256u, 1u, 1u };
+  jyt_metal_encode_tg_dispatch(cb, pso, gtg, tgs, bufs, offs, 4u, &rp, sizeof(rp), 4u);
+
+  double t_sync0 = jyt_tensor_now_us();
+  jyt_tensor_last_setup_us = t_sync0 - t0;
+  if (jyt_metal_commit_and_wait(cb)) {
+    jyt_tensor_last_sync_us = jyt_tensor_now_us() - t_sync0;
+    const volatile uint32_t *vflag = (const volatile uint32_t *)flag_ptr;
+    if (*vflag != 0u) {
+      *saw_nan_out = 1;
+      ok = 1;
+    } else {
+      const void *src_i = ((ObjNoArgFn)jyt_tb.objc_msgSend_ptr)(bufIdx, jyt_tb.sel_contents);
+      const void *src_v = ((ObjNoArgFn)jyt_tb.objc_msgSend_ptr)(bufVal, jyt_tb.sel_contents);
+      memcpy(out_idx->storage->data, src_i, out_idx->storage->byte_len);
+      memcpy(out_val->storage->data, src_v, out_val->storage->byte_len);
+      ok = 1;
+    }
+  }
+
+done:
+  jyt_metal_finite_release_slot(slot);
+  jyt_mtl_release_list_drain(&rlist);
+  if (jyt_tb.pool_pop && pool) jyt_tb.pool_pop(pool);
+  return ok;
+}
+#endif
+
+JytValue *jyt_llvm_tensor_argmax_rows_value(JytValue *t_v) {
+  jyt_tensor_ensure_ops();
+  jyt_tensor_backends_ensure();
+  JytTensor *t = jyt_tensor_require(t_v, "argmax_rows");
+  if (!t) return jyt_llvm_box_value(jyt_nil());
+  if (t->ndim != 2 || jyt_tensor_is_quant_dtype(t->dtype)) {
+    jyt_runtime_error("tensor.argmax_rows expects a 2D non-quantized tensor [rows, cols]");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  size_t rows = (size_t)t->shape[0];
+  size_t cols = (size_t)t->shape[1];
+  if (rows > 0 && cols == 0) {
+    jyt_runtime_error("tensor.argmax_rows requires cols >= 1");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+
+  uint8_t dev = t->device_pref;
+  int env_forced = 0;
+  if (!jyt_tensor_apply_env_device_override(&dev, &env_forced)) return jyt_llvm_box_value(jyt_nil());
+
+  jyt_tensor_last_dtype = jyt_tensor_dtype_name(t->dtype);
+  jyt_tensor_last_device_req = jyt_tensor_device_name(dev);
+  jyt_tensor_last_fallback_reason = "";
+  jyt_tensor_last_policy_reason = "";
+  jyt_tensor_last_setup_us = 0.0;
+  jyt_tensor_last_convert_us = 0.0;
+  jyt_tensor_last_sync_us = 0.0;
+
+  int64_t out_shape[1] = { (int64_t)rows };
+  JytTensor *out = jyt_tensor_alloc_new_with_storage(1, out_shape, JYT_TENSOR_I64, JYT_TENSOR_DEV_CPU, JYT_TENSOR_DEV_CPU, 0);
+  if (!out) return jyt_llvm_box_value(jyt_nil());
+  if (rows == 0) {
+    jyt_tensor_last_backend = "empty";
+    jyt_tensor_last_fallback_reason = "empty_input";
+    jyt_tensor_last_policy_reason = "empty_input";
+    return jyt_llvm_box_value(jyt_tensor_value_take(out));
+  }
+
+  JytTensor *tc = t->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(t, t->dtype, dev == JYT_TENSOR_DEV_GPU ? JYT_TENSOR_DEV_GPU : JYT_TENSOR_DEV_CPU);
+  const JytTensor *u = tc ? tc : t;
+  const char *reason = "";
+  int want_gpu = 0;
+
+#if defined(__APPLE__)
+  int gpu_dtype = (u->dtype == JYT_TENSOR_F32 || u->dtype == JYT_TENSOR_F16);
+  if (dev == JYT_TENSOR_DEV_CPU) {
+    reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  } else if (dev == JYT_TENSOR_DEV_SCALAR) {
+    reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  } else if (dev == JYT_TENSOR_DEV_GPU) {
+    if (jyt_tb.metal_available && gpu_dtype) {
+      want_gpu = 1;
+      reason = env_forced ? "env_forced_gpu" : "forced_gpu";
+    } else {
+      reason = "unsupported_dtype_on_gpu";
+    }
+  } else if (jyt_tb.metal_available && gpu_dtype) {
+    /* Near-data GPU reduction wins on large multi-row resident buffers; CPU wins on small/1-row scans. */
+    size_t numel = rows * cols;
+    int resident = (u->offset == 0 && u->storage->is_metal_shared);
+    if (rows >= 64u && numel >= (u->dtype == JYT_TENSOR_F16 ? 262144u : (resident ? 1048576u : 2097152u))) {
+      want_gpu = 1;
+      reason = resident ? "auto_metal_device_resident" : "auto_metal_dense_threshold";
+    } else {
+      reason = "auto_cpu_small_work";
+    }
+  } else {
+    reason = jyt_tb.metal_available ? "unsupported_dtype_on_gpu" : "no_gpu_available";
+  }
+
+  if (want_gpu) {
+    int saw_nan = 0;
+    if (jyt_metal_argmax_rows(u, out, &saw_nan)) {
+      jyt_tensor_release(tc);
+      if (saw_nan) {
+        jyt_tensor_release(out);
+        jyt_runtime_fail(JYT_FAILURE_ARITHMETIC, "tensor.argmax_rows: input contains NaN");
+        return jyt_llvm_box_value(jyt_nil());
+      }
+      jyt_tensor_last_backend = "metal_argmax_rows";
+      jyt_tensor_last_fallback_reason = "";
+      jyt_tensor_last_policy_reason = reason;
+      return jyt_llvm_box_value(jyt_tensor_value_take(out));
+    }
+    if (dev == JYT_TENSOR_DEV_GPU) {
+      jyt_tensor_release(tc);
+      jyt_tensor_release(out);
+      jyt_runtime_error("tensor.argmax_rows: Metal GPU execution failed on explicit Device.gpu()");
+      return jyt_llvm_box_value(jyt_nil());
+    }
+    reason = "gpu_kernel_failed";
+  }
+#else
+  (void)want_gpu;
+  if (dev == JYT_TENSOR_DEV_CPU) reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  else if (dev == JYT_TENSOR_DEV_SCALAR) reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  else reason = "no_gpu_available";
+#endif
+
+  int64_t *dst = (int64_t *)out->storage->data;
+  int saw_nan = 0;
+  if (u->dtype == JYT_TENSOR_F32) {
+    const float *p = (const float *)u->storage->data + u->offset;
+    for (size_t r = 0; r < rows && !saw_nan; r++) {
+      const float *row = p + r * cols;
+      float best_v = row[0];
+      if (isnan(best_v)) { saw_nan = 1; break; }
+      size_t best_c = 0;
+      for (size_t c = 1; c < cols; c++) {
+        float v = row[c];
+        if (isnan(v)) { saw_nan = 1; break; }
+        if (v > best_v) { best_v = v; best_c = c; }
+      }
+      dst[r] = (int64_t)best_c;
+    }
+  } else if (u->dtype == JYT_TENSOR_F64) {
+    const double *p = (const double *)u->storage->data + u->offset;
+    for (size_t r = 0; r < rows && !saw_nan; r++) {
+      const double *row = p + r * cols;
+      double best_v = row[0];
+      if (isnan(best_v)) { saw_nan = 1; break; }
+      size_t best_c = 0;
+      for (size_t c = 1; c < cols; c++) {
+        double v = row[c];
+        if (isnan(v)) { saw_nan = 1; break; }
+        if (v > best_v) { best_v = v; best_c = c; }
+      }
+      dst[r] = (int64_t)best_c;
+    }
+  } else if (u->dtype == JYT_TENSOR_F16 || u->dtype == JYT_TENSOR_BF16) {
+    const uint16_t *p = (const uint16_t *)u->storage->data + u->offset;
+    int is_bf16 = (u->dtype == JYT_TENSOR_BF16);
+    for (size_t r = 0; r < rows && !saw_nan; r++) {
+      const uint16_t *row = p + r * cols;
+      float best_v = is_bf16 ? jyt_bf16_to_f32(row[0]) : jyt_f16_to_f32(row[0]);
+      if (isnan(best_v)) { saw_nan = 1; break; }
+      size_t best_c = 0;
+      for (size_t c = 1; c < cols; c++) {
+        float v = is_bf16 ? jyt_bf16_to_f32(row[c]) : jyt_f16_to_f32(row[c]);
+        if (isnan(v)) { saw_nan = 1; break; }
+        if (v > best_v) { best_v = v; best_c = c; }
+      }
+      dst[r] = (int64_t)best_c;
+    }
+  } else {
+    const int64_t *p = (const int64_t *)u->storage->data + u->offset;
+    for (size_t r = 0; r < rows; r++) {
+      const int64_t *row = p + r * cols;
+      int64_t best_v = row[0];
+      size_t best_c = 0;
+      for (size_t c = 1; c < cols; c++) {
+        if (row[c] > best_v) { best_v = row[c]; best_c = c; }
+      }
+      dst[r] = (int64_t)best_c;
+    }
+  }
+
+  jyt_tensor_release(tc);
+  if (saw_nan) {
+    jyt_tensor_release(out);
+    jyt_runtime_fail(JYT_FAILURE_ARITHMETIC, "tensor.argmax_rows: input contains NaN");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  jyt_tensor_last_backend = "cpu_argmax_rows";
+  jyt_tensor_last_fallback_reason = reason;
+  jyt_tensor_last_policy_reason = reason;
+  return jyt_llvm_box_value(jyt_tensor_value_take(out));
+}
+
+JytValue *jyt_llvm_tensor_top_k_rows_value(JytValue *t_v, int64_t k_in) {
+  jyt_tensor_ensure_ops();
+  jyt_tensor_backends_ensure();
+  JytTensor *t = jyt_tensor_require(t_v, "top_k_rows");
+  if (!t) return jyt_llvm_box_value(jyt_nil());
+  if (t->ndim != 2 || jyt_tensor_is_quant_dtype(t->dtype)) {
+    jyt_runtime_error("tensor.top_k_rows expects a 2D non-quantized tensor [rows, cols]");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  size_t rows = (size_t)t->shape[0];
+  size_t cols = (size_t)t->shape[1];
+  if (k_in <= 0 || (rows > 0 && (size_t)k_in > cols)) {
+    jyt_runtime_error("tensor.top_k_rows requires 1 <= k <= cols");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  size_t k = (size_t)k_in;
+
+  uint8_t dev = t->device_pref;
+  int env_forced = 0;
+  if (!jyt_tensor_apply_env_device_override(&dev, &env_forced)) return jyt_llvm_box_value(jyt_nil());
+
+  jyt_tensor_last_dtype = jyt_tensor_dtype_name(t->dtype);
+  jyt_tensor_last_device_req = jyt_tensor_device_name(dev);
+  jyt_tensor_last_fallback_reason = "";
+  jyt_tensor_last_policy_reason = "";
+  jyt_tensor_last_setup_us = 0.0;
+  jyt_tensor_last_convert_us = 0.0;
+  jyt_tensor_last_sync_us = 0.0;
+
+  int64_t out_shape[2] = { (int64_t)rows, (int64_t)k };
+  JytTensor *out_idx = jyt_tensor_alloc_new_with_storage(2, out_shape, JYT_TENSOR_I64, JYT_TENSOR_DEV_CPU, JYT_TENSOR_DEV_CPU, 0);
+  JytTensor *out_val = out_idx ? jyt_tensor_alloc_new_with_storage(2, out_shape, t->dtype, JYT_TENSOR_DEV_CPU, JYT_TENSOR_DEV_CPU, 0) : NULL;
+  if (!out_idx || !out_val) {
+    jyt_tensor_release(out_idx);
+    jyt_tensor_release(out_val);
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  if (rows == 0) {
+    jyt_tensor_last_backend = "empty";
+    jyt_tensor_last_fallback_reason = "empty_input";
+    jyt_tensor_last_policy_reason = "empty_input";
+    JytJsonObject *obj = jyt_json_object_new();
+    jyt_json_object_set_take(obj, "indices", jyt_tensor_value_take(out_idx));
+    jyt_json_object_set_take(obj, "values", jyt_tensor_value_take(out_val));
+    return jyt_llvm_box_value(jyt_json_value_take(obj));
+  }
+
+  JytTensor *tc = t->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(t, t->dtype, dev == JYT_TENSOR_DEV_GPU ? JYT_TENSOR_DEV_GPU : JYT_TENSOR_DEV_CPU);
+  const JytTensor *u = tc ? tc : t;
+  const char *reason = "";
+  int want_gpu = 0;
+
+#if defined(__APPLE__)
+  int gpu_ok_dtype_k = ((u->dtype == JYT_TENSOR_F32 || u->dtype == JYT_TENSOR_F16) && k <= 32u);
+  if (dev == JYT_TENSOR_DEV_CPU) {
+    reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  } else if (dev == JYT_TENSOR_DEV_SCALAR) {
+    reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  } else if (dev == JYT_TENSOR_DEV_GPU) {
+    if (jyt_tb.metal_available && gpu_ok_dtype_k) {
+      want_gpu = 1;
+      reason = env_forced ? "env_forced_gpu" : "forced_gpu";
+    } else {
+      reason = (k > 32u) ? "auto_cpu_large_k" : "unsupported_dtype_on_gpu";
+    }
+  } else if (jyt_tb.metal_available && gpu_ok_dtype_k) {
+    size_t numel = rows * cols;
+    int resident = (u->offset == 0 && u->storage->is_metal_shared);
+    if (rows >= 64u && numel >= (u->dtype == JYT_TENSOR_F16 ? 131072u : (resident ? 524288u : 1048576u))) {
+      want_gpu = 1;
+      reason = resident ? "auto_metal_device_resident" : "auto_metal_dense_threshold";
+    } else {
+      reason = "auto_cpu_small_work";
+    }
+  } else {
+    reason = !jyt_tb.metal_available ? "no_gpu_available" : ((k > 32u) ? "auto_cpu_large_k" : "unsupported_dtype_on_gpu");
+  }
+
+  if (want_gpu) {
+    int saw_nan = 0;
+    if (jyt_metal_top_k_rows(u, k, out_idx, out_val, &saw_nan)) {
+      jyt_tensor_release(tc);
+      if (saw_nan) {
+        jyt_tensor_release(out_idx);
+        jyt_tensor_release(out_val);
+        jyt_runtime_fail(JYT_FAILURE_ARITHMETIC, "tensor.top_k_rows: input contains NaN");
+        return jyt_llvm_box_value(jyt_nil());
+      }
+      jyt_tensor_last_backend = "metal_top_k_rows";
+      jyt_tensor_last_fallback_reason = "";
+      jyt_tensor_last_policy_reason = reason;
+      JytJsonObject *obj = jyt_json_object_new();
+      jyt_json_object_set_take(obj, "indices", jyt_tensor_value_take(out_idx));
+      jyt_json_object_set_take(obj, "values", jyt_tensor_value_take(out_val));
+      return jyt_llvm_box_value(jyt_json_value_take(obj));
+    }
+    if (dev == JYT_TENSOR_DEV_GPU) {
+      jyt_tensor_release(tc);
+      jyt_tensor_release(out_idx);
+      jyt_tensor_release(out_val);
+      jyt_runtime_error("tensor.top_k_rows: Metal GPU execution failed on explicit Device.gpu()");
+      return jyt_llvm_box_value(jyt_nil());
+    }
+    reason = "gpu_kernel_failed";
+  }
+#else
+  (void)want_gpu;
+  if (dev == JYT_TENSOR_DEV_CPU) reason = env_forced ? "env_forced_cpu" : "forced_cpu";
+  else if (dev == JYT_TENSOR_DEV_SCALAR) reason = env_forced ? "env_forced_scalar" : "forced_scalar";
+  else reason = "no_gpu_available";
+#endif
+
+  JytTopKPair stack_heap[64];
+  JytTopKPair *heap = (k <= 64u) ? stack_heap : (JytTopKPair *)jyt_xmalloc(k * sizeof(JytTopKPair));
+  int64_t *dst_idx = (int64_t *)out_idx->storage->data;
+  int saw_nan = 0;
+
+  if (u->dtype == JYT_TENSOR_I64) {
+    const int64_t *p = (const int64_t *)u->storage->data + u->offset;
+    int64_t *dst_v = (int64_t *)out_val->storage->data;
+    for (size_t r = 0; r < rows; r++) {
+      const int64_t *row = p + r * cols;
+      size_t hsz = 0;
+      for (size_t c = 0; c < cols; c++) {
+        double v = (double)row[c];
+        if (hsz < k) {
+          heap[hsz].val = v;
+          heap[hsz].idx = (int64_t)c;
+          jyt_topk_heap_sift_up(heap, hsz);
+          hsz++;
+        } else if (jyt_topk_better(v, (int64_t)c, heap[0].val, heap[0].idx)) {
+          heap[0].val = v;
+          heap[0].idx = (int64_t)c;
+          jyt_topk_heap_sift_down(heap, k, 0u);
+        }
+      }
+      jyt_topk_sort_desc(heap, k);
+      for (size_t j = 0; j < k; j++) {
+        dst_idx[r * k + j] = heap[j].idx;
+        dst_v[r * k + j] = row[(size_t)heap[j].idx];
+      }
+    }
+  } else {
+    for (size_t r = 0; r < rows && !saw_nan; r++) {
+      size_t row_off = u->offset + r * cols;
+      size_t hsz = 0;
+      for (size_t c = 0; c < cols; c++) {
+        double v = 0.0;
+        if (u->dtype == JYT_TENSOR_F32) v = (double)((const float *)u->storage->data)[row_off + c];
+        else if (u->dtype == JYT_TENSOR_F64) v = ((const double *)u->storage->data)[row_off + c];
+        else if (u->dtype == JYT_TENSOR_F16) v = (double)jyt_f16_to_f32(((const uint16_t *)u->storage->data)[row_off + c]);
+        else v = (double)jyt_bf16_to_f32(((const uint16_t *)u->storage->data)[row_off + c]);
+        if (isnan(v)) { saw_nan = 1; break; }
+        if (hsz < k) {
+          heap[hsz].val = v;
+          heap[hsz].idx = (int64_t)c;
+          jyt_topk_heap_sift_up(heap, hsz);
+          hsz++;
+        } else if (jyt_topk_better(v, (int64_t)c, heap[0].val, heap[0].idx)) {
+          heap[0].val = v;
+          heap[0].idx = (int64_t)c;
+          jyt_topk_heap_sift_down(heap, k, 0u);
+        }
+      }
+      if (saw_nan) break;
+      jyt_topk_sort_desc(heap, k);
+      for (size_t j = 0; j < k; j++) {
+        dst_idx[r * k + j] = heap[j].idx;
+        if (u->dtype == JYT_TENSOR_F32) ((float *)out_val->storage->data)[r * k + j] = (float)heap[j].val;
+        else if (u->dtype == JYT_TENSOR_F64) ((double *)out_val->storage->data)[r * k + j] = heap[j].val;
+        else if (u->dtype == JYT_TENSOR_F16) ((uint16_t *)out_val->storage->data)[r * k + j] = jyt_f32_to_f16((float)heap[j].val);
+        else ((uint16_t *)out_val->storage->data)[r * k + j] = jyt_f32_to_bf16((float)heap[j].val);
+      }
+    }
+  }
+
+  if (heap != stack_heap) free(heap);
+  jyt_tensor_release(tc);
+  if (saw_nan) {
+    jyt_tensor_release(out_idx);
+    jyt_tensor_release(out_val);
+    jyt_runtime_fail(JYT_FAILURE_ARITHMETIC, "tensor.top_k_rows: input contains NaN");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+
+  jyt_tensor_last_backend = "cpu_top_k_rows";
+  jyt_tensor_last_fallback_reason = reason;
+  jyt_tensor_last_policy_reason = reason;
+  JytJsonObject *obj = jyt_json_object_new();
+  jyt_json_object_set_take(obj, "indices", jyt_tensor_value_take(out_idx));
+  jyt_json_object_set_take(obj, "values", jyt_tensor_value_take(out_val));
+  return jyt_llvm_box_value(jyt_json_value_take(obj));
 }
 
 #endif /* JYT_RT_IN_TENSOR */

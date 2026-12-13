@@ -218,7 +218,7 @@ private fn matrix_binop_tensors(left, right, op_code)
 end
 
 module Matrix
-  exposes from_rows, from_rows_with, f32, f16, f64, filled, zeros, identity, valid?, shape, dtype, device, at, row, column, put, transpose, map, add, subtract, hadamard, scale, dot, multiply, multiply_cpu, flatten, to_rows, to_dtype, as_f32, to_device, to_tensor, from_tensor, from_tensor_backed, max_abs_diff, last_backend, last_fallback_reason, last_dispatch forms: [:qualified, :dotted]
+  exposes from_rows, from_rows_with, f32, f16, f64, filled, zeros, identity, valid?, shape, dtype, device, at, row, column, put, transpose, map, add, subtract, hadamard, scale, dot, multiply, multiply_cpu, argmax_rows, top_k_rows, flatten, to_rows, to_dtype, as_f32, to_device, to_tensor, from_tensor, from_tensor_backed, max_abs_diff, last_backend, last_fallback_reason, last_dispatch forms: [:qualified, :dotted]
 
   fn from_rows(rows)
     if len(rows) == 0
@@ -509,6 +509,21 @@ module Matrix
 
   fn max_abs_diff(left, right)
     return Tensor.max_abs_diff(matrix_ensure_tensor(left), matrix_ensure_tensor(right))
+  end
+
+  fn argmax_rows(matrix)
+    if matrix.row_count == 0
+      return []
+    end
+    return Tensor.to_flat_array(Tensor.argmax_rows(matrix_ensure_tensor(matrix)))
+  end
+
+  fn top_k_rows(matrix, k)
+    if matrix.row_count == 0
+      return {indices: [], values: []}
+    end
+    let res = Tensor.top_k_rows(matrix_ensure_tensor(matrix), k)
+    return {indices: Tensor.to_array(res.indices), values: Tensor.to_array(res.values)}
   end
 
   fn last_backend()
