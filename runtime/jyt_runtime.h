@@ -686,7 +686,6 @@ JytValue *jyt_llvm_web_raw_string_value(JytValue *raw);
 JytValue *jyt_llvm_web_parse_raw_checked_value(JytValue *raw, JytValue *peer);
 JytValue *jyt_llvm_web_call_contained_value(JytValue *callable, JytValue *request, JytValue *route, JytValue *mw_name, JytValue *silence);
 JytValue *jyt_llvm_web_call_route_value(JytValue *callable, JytValue *request, JytValue *route, JytValue *recover_on);
-JytValue *jyt_llvm_web_match_extract_params_value(JytValue *pattern, JytValue *path);
 JytValue *jyt_llvm_web_serve_pal_value(JytValue *dispatch_fn, JytValue *armed, JytValue *capture_peer, JytValue *options);
 JytValue jyt_lines_builtin(JytValue source);
 JytValue jyt_path_exists_builtin(JytValue path);
@@ -1258,14 +1257,6 @@ JytValue *jyt_llvm_http_pool_take_value(JytValue *key_val);
 int64_t jyt_llvm_http_pool_put_value(JytValue *key_val, JytValue *conn_val, int64_t is_tls);
 JytValue *jyt_llvm_text_ascii_lower_value(JytValue *val);
 JytValue *jyt_llvm_text_ascii_upper_value(JytValue *val);
-JytValue *jyt_llvm_text_escape_html_string(JytValue *val);
-JytStr jyt_llvm_text_escape_html_str(const JytStr *val);
-JytStr jyt_llvm_json_encode_str(JytValue *value);
-JytStr jyt_llvm_json_encode_canonical_str(JytValue *value);
-JytValue *jyt_llvm_json_decode_value(JytValue *text);
-JytValue *jyt_llvm_json_decode_str_value(const JytStr *text);
-JytValue *jyt_llvm_json_decode_result_value(JytValue *text);
-JytValue *jyt_llvm_json_decode_result_str_value(const JytStr *text);
 JytValue *jyt_llvm_jobs_define_worker_value(const char *name, const char *worker_name, JytLlvmWorkerFn fn, long count,
                                             long min_workers, long max_workers, long latency_target_ns, long capacity,
                                             long retries, long result_capacity, long dead_letter_capacity,

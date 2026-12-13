@@ -14,7 +14,6 @@ private extern fn web_raw_string_ext(raw) = jyt_llvm_web_raw_string_value(boxed)
 private extern fn web_parse_raw_checked_ext(raw, peer) = jyt_llvm_web_parse_raw_checked_value(boxed, boxed) -> boxed
 private extern fn web_call_contained_ext(callable, request, route_or_nil, mw_name, silence) = jyt_llvm_web_call_contained_value(boxed, boxed, boxed, boxed, boxed) -> boxed
 private extern fn web_call_route_ext(callable, request, route_or_nil, recover_on) = jyt_llvm_web_call_route_value(boxed, boxed, boxed, boxed) -> boxed
-private extern fn web_match_extract_params_ext(pattern, path) = jyt_llvm_web_match_extract_params_value(boxed, boxed) -> boxed
 private extern fn web_serve_pal_ext(dispatch_fn, armed, capture_peer, options) = jyt_llvm_web_serve_pal_value(boxed, boxed, boxed, boxed) -> boxed
 
 private fn web_text_has_nul?(value)
@@ -1118,13 +1117,99 @@ private fn web_check_body_guards(armed, req, max_body, require_json_on, log_on, 
   return nil
 end
 
+private fn web_match_extract_params(pattern, path)
+  let plen = len(pattern)
+  let rlen = len(path)
+  if !web_pattern_has_colon?(pattern)
+    if pattern == path
+      return {}
+    end
+    return nil
+  end
+  let params = nil
+  let pp = 0
+  let rp = 0
+  while true
+    let ps = pp
+    if ps < plen and Text.byte_at(pattern, ps) == 47
+      set ps = ps + 1
+    end
+    let pe = ps
+    while pe < plen and Text.byte_at(pattern, pe) != 47
+      set pe = pe + 1
+    end
+    let psl = pe - ps
+    let p_has = psl > 0 or (pe < plen and Text.byte_at(pattern, pe) == 47)
+    let p_next = pe
+    if pe < plen and Text.byte_at(pattern, pe) == 47
+      set p_next = pe + 1
+    end
+
+    let rs = rp
+    if rs < rlen and Text.byte_at(path, rs) == 47
+      set rs = rs + 1
+    end
+    let re = rs
+    while re < rlen and Text.byte_at(path, re) != 47
+      set re = re + 1
+    end
+    let rsl = re - rs
+    let r_has = rsl > 0 or (re < rlen and Text.byte_at(path, re) == 47)
+    let r_next = re
+    if re < rlen and Text.byte_at(path, re) == 47
+      set r_next = re + 1
+    end
+
+    if !p_has and !r_has
+      if params == nil
+        return {}
+      end
+      return params
+    end
+    if p_has != r_has
+      return nil
+    end
+    if psl > 0 and Text.byte_at(pattern, ps) == 58
+      if rsl == 0
+        return nil
+      end
+      if psl > 1
+        if params == nil
+          set params = {}
+        end
+        set params = put(params, slice(pattern, ps + 1, psl - 1), slice(path, rs, rsl))
+      end
+    else
+      if psl != rsl
+        return nil
+      end
+      let k = 0
+      while k < psl
+        if Text.byte_at(pattern, ps + k) != Text.byte_at(path, rs + k)
+          return nil
+        end
+        set k = k + 1
+      end
+    end
+    set pp = p_next
+    set rp = r_next
+    if pp >= plen and rp >= rlen
+      if params == nil
+        return {}
+      end
+      return params
+    end
+  end
+  return nil
+end
+
 private fn web_match_param_candidates(armed, cands, method, path)
   let i = 0
   let n = len(cands)
   while i < n
     let idx = cands[i]
     if armed.methods[idx] == method
-      let extracted = web_match_extract_params_ext(armed.patterns[idx], path)
+      let extracted = web_match_extract_params(armed.patterns[idx], path)
       if extracted != nil
         return {idx: idx, params: extracted}
       end

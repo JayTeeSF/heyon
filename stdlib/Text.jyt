@@ -200,8 +200,57 @@ module Text
   end
 
   # Single-pass HTML escape for &, <, >, ", and '; returns the input string zero-copy when unchanged.
-  extern fn escape_html(value: String) -> String = jyt_llvm_text_escape_html_str(heystr) -> heystr :borrow_obs
-  extern fn escape_html(value) = jyt_llvm_text_escape_html_string(boxed) -> boxed :borrow_obs
+  fn escape_html(value)
+    if type(value) != 'string'
+      fail 'Text.escape_html expects a string'
+    end
+    let n = len(value)
+    let first = -1
+    let i = 0
+    while i < n
+      let b = text_byte_at_ext(value, i)
+      if b <= 62 and (b == 38 or b == 60 or b == 62 or b == 34 or b == 39)
+        set first = i
+        set i = n
+      else
+        set i = i + 1
+      end
+    end
+    if first < 0
+      return value
+    end
+    let parts = []
+    if first > 0
+      set parts = push(parts, slice(value, 0, first))
+    end
+    let run_start = first
+    set i = first
+    while i < n
+      let c = text_byte_at_ext(value, i)
+      if c <= 62 and (c == 38 or c == 60 or c == 62 or c == 34 or c == 39)
+        if i > run_start
+          set parts = push(parts, slice(value, run_start, i - run_start))
+        end
+        if c == 38
+          set parts = push(parts, '&amp;')
+        elsif c == 60
+          set parts = push(parts, '&lt;')
+        elsif c == 62
+          set parts = push(parts, '&gt;')
+        elsif c == 34
+          set parts = push(parts, '&quot;')
+        else
+          set parts = push(parts, '&#39;')
+        end
+        set run_start = i + 1
+      end
+      set i = i + 1
+    end
+    if n > run_start
+      set parts = push(parts, slice(value, run_start, n - run_start))
+    end
+    return join(parts, '')
+  end
 
   fn repeat(value, count)
     return JytPureAlgos.text_repeat(value, count)
