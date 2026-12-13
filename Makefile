@@ -114,7 +114,9 @@ RUNTIME_IMPLEMENTATION_DEPS := $(RUNTIME_MEMBER_SRCS) runtime/jyt_rt_internal.h 
 	runtime/pal_crypto.c runtime/pal_net_tls.c runtime/pal_web.c runtime/pal_ffi.c runtime/pal_tensor.c runtime/pal_gpu_kernel.c \
 	runtime/jyt_rt_actors.c runtime/jyt_rt_workers_jobs.c \
 	runtime/jyt_openssl_abi.h runtime/jyt_windows_schannel.c runtime/jyt_windows_schannel.h \
-	runtime/jyt_runtime_web_shard_loop.inc runtime/jyt_runtime_web_uring.inc
+	runtime/jyt_runtime_web_shard_loop.inc runtime/jyt_runtime_web_uring.inc \
+	runtime/pal_tensor_policy.inc runtime/pal_tensor_metal_cuda.inc runtime/pal_tensor_matmul.inc \
+	runtime/pal_tensor_api.inc runtime/pal_tensor_ops.inc runtime/pal_tensor_graph.inc
 REPL_SRC := tools/jyt_repl.jyt
 JYT_RUN_FAST_SRC := runtime/jyt_run_fast.c
 JYT_CLI_DRIVER_SRC := runtime/jyt_cli_driver.c

@@ -1,0 +1,117 @@
+spec "Tensor unified policy is deterministic, fails loudly on unsupported Device.gpu(), and keeps CPU graphs off GPU"
+  expect stdout "cpu_graph_no_bounce=true\ngpu_f64_matmul_err=true\ngpu_f64_argmax_err=true\ngpu_i64_argmax_err=true\ngpu_f64_topk_err=true\ngpu_k33_topk_err=true\ndeterministic_auto=true\n"
+  expect stderr "Device.gpu()"
+end
+
+import 'stdlib:Tensor'
+
+fn check_cpu_graph_no_bounce()
+  # Use > 131072 elements (512x320 = 163840) with device='auto' inputs inside a CPU-forced graph.
+  # Before P0 #2 fix, silu/swiglu/rms_norm/layer_norm/softmax ignored cpu_op_dev and bounced to Metal.
+  let x = Tensor.full_with([512, 320], 0.5, 'f32', 'auto')
+  let y = Tensor.full_with([512, 320], 0.25, 'f32', 'auto')
+  let w = Tensor.full_with([320], 1.0, 'f32', 'auto')
+  let g0 = Tensor.graph_new_with('cpu')
+  let nx = Tensor.graph_input(g0, x)
+  let ny = Tensor.graph_input(nx.graph, y)
+  let nw = Tensor.graph_input(ny.graph, w)
+  let n1 = Tensor.graph_silu(nw.graph, nx.id)
+  let n2 = Tensor.graph_swiglu(n1.graph, n1.id, ny.id)
+  let n3 = Tensor.graph_rms_norm(n2.graph, n2.id, nw.id, 0.00001)
+  let n4 = Tensor.graph_layer_norm(n3.graph, n3.id, 0.00001)
+  let n5 = Tensor.graph_softmax(n4.graph, n4.id)
+  let out = Tensor.graph_eval(n5.graph, n5.id)
+  let d = Tensor.last_dispatch()
+  let v0 = Tensor.at(out, [0, 0])
+  let ok_val = v0 > 0.0 and v0 < 1.0
+  return ok_val and d.backend == 'cpu_graph_fused' and d.policy_reason == 'forced_cpu'
+end
+
+actor GpuMatmulF64Worker()
+  receive _go
+  let a = Tensor.full_with([4, 4], 1.0, 'f64', 'gpu')
+  let b = Tensor.full_with([4, 4], 2.0, 'f64', 'gpu')
+  let _c = Tensor.matmul(a, b)
+end
+
+actor GpuArgmaxF64Worker()
+  receive _go
+  let a = Tensor.full_with([4, 8], 1.0, 'f64', 'gpu')
+  let _r = Tensor.argmax_rows(a)
+end
+
+actor GpuArgmaxI64Worker()
+  receive _go
+  let a = Tensor.full_with([4, 8], 1, 'i64', 'gpu')
+  let _r = Tensor.argmax_rows(a)
+end
+
+actor GpuTopKF64Worker()
+  receive _go
+  let a = Tensor.full_with([4, 8], 1.0, 'f64', 'gpu')
+  let _r = Tensor.top_k_rows(a, 2)
+end
+
+actor GpuTopKK33Worker()
+  receive _go
+  let a = Tensor.full_with([4, 40], 1.0, 'f32', 'gpu')
+  let _r = Tensor.top_k_rows(a, 33)
+end
+
+fn run_expect_fail(w)
+  let m = monitor(w)
+  send w, true
+  stop w
+  join w
+  return monitor_info(m).reason != 'normal'
+end
+
+fn check_gpu_f64_matmul_err()
+  let info = Device.info()
+  if info.cuda_available
+    return true
+  end
+  return run_expect_fail(spawn GpuMatmulF64Worker)
+end
+
+fn check_gpu_f64_argmax_err()
+  return run_expect_fail(spawn GpuArgmaxF64Worker)
+end
+
+fn check_gpu_i64_argmax_err()
+  return run_expect_fail(spawn GpuArgmaxI64Worker)
+end
+
+fn check_gpu_f64_topk_err()
+  return run_expect_fail(spawn GpuTopKF64Worker)
+end
+
+fn check_gpu_k33_topk_err()
+  return run_expect_fail(spawn GpuTopKK33Worker)
+end
+
+fn check_deterministic_auto()
+  let a = Tensor.full_with([512, 512], 0.25, 'f16', 'auto')
+  let b = Tensor.full_with([512, 512], 0.5, 'f16', 'auto')
+  let _c1 = Tensor.matmul(a, b)
+  let d1 = Tensor.last_dispatch()
+  let _c2 = Tensor.matmul(a, b)
+  let d2 = Tensor.last_dispatch()
+  let s1 = Tensor.full_with([256, 256], 0.5, 'f32', 'auto')
+  let s2 = Tensor.full_with([256, 256], 0.25, 'f32', 'auto')
+  let _m1 = Tensor.matmul(s1, s2)
+  let ds1 = Tensor.last_dispatch()
+  let _m2 = Tensor.matmul(s1, s2)
+  let ds2 = Tensor.last_dispatch()
+  return d1.backend == d2.backend and d1.policy_reason == d2.policy_reason and ds1.backend == ds2.backend and ds1.policy_reason == ds2.policy_reason
+end
+
+program
+  says 'cpu_graph_no_bounce=' + to_s(check_cpu_graph_no_bounce())
+  says 'gpu_f64_matmul_err=' + to_s(check_gpu_f64_matmul_err())
+  says 'gpu_f64_argmax_err=' + to_s(check_gpu_f64_argmax_err())
+  says 'gpu_i64_argmax_err=' + to_s(check_gpu_i64_argmax_err())
+  says 'gpu_f64_topk_err=' + to_s(check_gpu_f64_topk_err())
+  says 'gpu_k33_topk_err=' + to_s(check_gpu_k33_topk_err())
+  says 'deterministic_auto=' + to_s(check_deterministic_auto())
+end
