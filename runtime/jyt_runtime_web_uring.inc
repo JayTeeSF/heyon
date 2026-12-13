@@ -1123,6 +1123,7 @@ static void *jyt_web_uring_shard_main(void *arg) {
   s->listening = 1;
   atomic_fetch_add_explicit(&serve->workers_live, 1, memory_order_relaxed);
   s->batch_now_ns = jyt_now_ns();
+  jyt_web_batch_now_ns = s->batch_now_ns;
   s->last_active_ns = s->batch_now_ns;
   s->idle_collected = 1;
 
@@ -1154,6 +1155,7 @@ static void *jyt_web_uring_shard_main(void *arg) {
     if (r < 0 && r != -ETIME && r != -EAGAIN && r != -EBUSY) { s->broken = 1; break; }
 
     s->batch_now_ns = jyt_now_ns();
+    jyt_web_batch_now_ns = s->batch_now_ns;
     int got = jyt_ur_drain_cq(s);
     if (got > 0) {
       s->last_active_ns = s->batch_now_ns;
@@ -1173,6 +1175,7 @@ static void *jyt_web_uring_shard_main(void *arg) {
   }
 
   /* Drain & cancel outstanding ops before releasing buffers. */
+  jyt_web_batch_now_ns = 0;
   s->closing = 1;
   for (size_t i = 0; i < s->conns_cap; i++) {
     if (s->conns[i].flags & JYT_UR_F_OPEN) jyt_ur_close_conn(s, (uint32_t)i);

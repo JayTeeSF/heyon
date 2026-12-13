@@ -147,8 +147,10 @@ static JytWebWatchSlot *jyt_web_watch_slot_for_thread(void) {
   return slot;
 }
 
+static _Thread_local unsigned long long jyt_web_batch_now_ns = 0;
+
 /* `route` is borrowed; only its method and path (or combined label string) are read, and only while a watchdog runs. */
-static JytWebWatchSlot *jyt_web_watch_begin(JytValue route) {
+static JytWebWatchSlot *jyt_web_watch_begin_at(JytValue route, unsigned long long now_ns) {
   if (atomic_load_explicit(&jyt_web_watch_threshold_ns, memory_order_relaxed) == 0) return NULL;
   if (route.kind == JYT_STRING) {
     JytWebWatchSlot *slot = jyt_web_watch_slot_for_thread();
@@ -160,7 +162,7 @@ static JytWebWatchSlot *jyt_web_watch_begin(JytValue route) {
     if (__builtin_expect(clen > 0u && clen == slot->last_label_len &&
                          memcmp(slot->last_label_copy, ldata, clen) == 0, 1)) {
       atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
-      atomic_store_explicit(&slot->started_ns, jyt_now_ns(), memory_order_release);
+      atomic_store_explicit(&slot->started_ns, now_ns ? now_ns : jyt_now_ns(), memory_order_release);
       return slot;
     }
     uint64_t s = atomic_load_explicit(&slot->seq, memory_order_relaxed);
@@ -169,7 +171,7 @@ static JytWebWatchSlot *jyt_web_watch_begin(JytValue route) {
     if (clen > 0u) memcpy(slot->last_label_copy, ldata, clen);
     slot->last_label_len = clen;
     atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
-    atomic_store_explicit(&slot->started_ns, jyt_now_ns(), memory_order_release);
+    atomic_store_explicit(&slot->started_ns, now_ns ? now_ns : jyt_now_ns(), memory_order_release);
     atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
     return slot;
   }
@@ -187,9 +189,13 @@ static JytWebWatchSlot *jyt_web_watch_begin(JytValue route) {
                             path ? path : "", path ? strlen(path) : 0u);
   slot->last_label_len = 0u;
   atomic_store_explicit(&slot->reported, 0u, memory_order_relaxed);
-  atomic_store_explicit(&slot->started_ns, jyt_now_ns(), memory_order_release);
+  atomic_store_explicit(&slot->started_ns, now_ns ? now_ns : jyt_now_ns(), memory_order_release);
   atomic_store_explicit(&slot->seq, s + 2u, memory_order_release);
   return slot;
+}
+
+static JytWebWatchSlot *jyt_web_watch_begin(JytValue route) {
+  return jyt_web_watch_begin_at(route, 0);
 }
 
 static void jyt_web_watch_seconds(char *out, size_t cap, unsigned long long ns) {
@@ -420,10 +426,15 @@ static JytValue jyt_web_call_route_direct(JytValue *callable_ptr, JytValue *requ
   }
   int before_errors = jyt_runtime_error_count();
   if (recover_on) jyt_runtime_error_silence_push();
-  JytWebWatchSlot *volatile watch = route.kind == JYT_NIL ? NULL : jyt_web_watch_begin(route);
-  const JytValue *volatile route_ref = &route;
+  unsigned long long now_ns = jyt_web_batch_now_ns;
+  jyt_web_batch_now_ns = 0;
   unsigned long long budget_ns = jyt_web_resolve_request_budget_ns();
-  void *volatile deadline = budget_ns ? jyt_unit_deadline_begin(budget_ns) : NULL;
+  int need_watch = (route.kind != JYT_NIL) &&
+                   (atomic_load_explicit(&jyt_web_watch_threshold_ns, memory_order_relaxed) != 0);
+  if (!now_ns && (need_watch || budget_ns)) now_ns = jyt_now_ns();
+  JytWebWatchSlot *volatile watch = need_watch ? jyt_web_watch_begin_at(route, now_ns) : NULL;
+  const JytValue *volatile route_ref = &route;
+  void *volatile deadline = budget_ns ? jyt_unit_deadline_begin_at(budget_ns, now_ns) : NULL;
   JytRuntimeRecovery recovery;
   jyt_unit_failed_reason = JYT_UNIT_REASON_NONE;
   jyt_runtime_recovery_push(&recovery);
@@ -3153,6 +3164,7 @@ JytValue jyt_web_serve_pal_with_invoker(JytValue dispatch_fn, JytValue armed, Jy
   state.listen_fd = listen_fd;
   state.close_listener = close_listener;
   state.dispatch_fn = jyt_value_clone(dispatch_fn);
+  jyt_value_prepare_global_share(&state.dispatch_fn);
   state.armed = jyt_value_copy_isolated(armed);
   state.invoker = invoker;
   state.resource_open = resource_open;

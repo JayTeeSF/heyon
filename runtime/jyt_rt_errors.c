@@ -140,6 +140,7 @@ void jyt_runtime_init(void) {
 #endif
     if (!jyt_box_pool_disabled && pthread_key_create(&jyt_box_pool_key, jyt_box_pool_thread_end) == 0) {
       jyt_box_pool_main_thread = pthread_self();
+      jyt_box_pool_main.self_id = (uintptr_t)jyt_box_pool_main_thread;
 #if JYT_BOX_MAIN_SHORTCUT
       if (pthread_main_np() == 1) {
         jyt_box_main_stack.stack_bytes = (uintptr_t)pthread_get_stacksize_np(jyt_box_pool_main_thread);
@@ -729,23 +730,26 @@ static void *jyt_unit_watch_main(void *unused) {
         next_due = due;
       }
     }
-    /* Publish planned wake time with seq_cst, then re-scan TLS slots so a lock-free
-     * writer that stored due_ns before reading next_wake_ns can never miss a wakeup. */
-    atomic_store_explicit(&jyt_unit_watch_next_wake_ns, next_due, memory_order_seq_cst);
+    /* Publish planned wake time with release, then re-scan TLS slots with acquire.
+     * When idle (!next_due) while TLS deadline slots exist, bound the wait to 5 ms so
+     * hot request threads can use release/acquire without a seq_cst fence per request. */
+    atomic_store_explicit(&jyt_unit_watch_next_wake_ns, next_due, memory_order_release);
     int rescan_changed = 0;
+    int has_tls_slots = 0;
     for (JytUnitDeadline *d = jyt_unit_watch_list; d; d = d->next) {
       if (!d->is_tls_slot) continue;
-      unsigned long long due = atomic_load_explicit(&d->due_ns, memory_order_seq_cst);
+      has_tls_slots = 1;
+      unsigned long long due = atomic_load_explicit(&d->due_ns, memory_order_acquire);
       if (due == 0) continue;
       if (due <= now || !next_due || due < next_due) { rescan_changed = 1; break; }
     }
     if (rescan_changed) continue;
-    if (!next_due) {
+    if (!next_due && !has_tls_slots) {
       pthread_cond_wait(&jyt_unit_watch_cond, &jyt_unit_watch_mutex);
     } else {
       struct timespec wake;
       clock_gettime(CLOCK_REALTIME, &wake);
-      unsigned long long wait_ns = next_due - now;
+      unsigned long long wait_ns = next_due ? (next_due - now) : 5000000ULL;
       wake.tv_sec += (time_t)(wait_ns / 1000000000ULL);
       wake.tv_nsec += (long)(wait_ns % 1000000000ULL);
       if (wake.tv_nsec >= 1000000000L) { wake.tv_sec += 1; wake.tv_nsec -= 1000000000L; }
@@ -835,18 +839,18 @@ static JytUnitDeadline *jyt_unit_deadline_ensure_tls_slot(void) {
   return slot;
 }
 
-static void *jyt_unit_deadline_begin_internal(unsigned long long timeout_ns, int allow_zero) {
+static void *jyt_unit_deadline_begin_internal(unsigned long long timeout_ns, int allow_zero, unsigned long long now_ns) {
   if (timeout_ns == 0 && !allow_zero) return NULL;
   /* Lock-free fast path for non-nested timed units (Web.serve requests, actor turns):
-   * reuses the thread's persistent slot with zero malloc, zero free, zero mutex, and zero cond_signal. */
+   * reuses the thread's persistent slot with zero malloc, zero free, zero mutex, zero seq_cst, and zero cond_signal. */
   if (__builtin_expect(!allow_zero && jyt_unit_deadline_current == NULL, 1)) {
     JytUnitDeadline *slot = jyt_unit_deadline_ensure_tls_slot();
     if (__builtin_expect(slot != NULL, 1)) {
-      unsigned long long now = jyt_now_ns();
+      unsigned long long now = now_ns ? now_ns : jyt_now_ns();
       unsigned long long due = timeout_ns > ULLONG_MAX - now ? ULLONG_MAX : now + timeout_ns;
       atomic_store_explicit(&slot->fired, 0, memory_order_relaxed);
-      atomic_store_explicit(&slot->due_ns, due, memory_order_seq_cst);
-      unsigned long long wake = atomic_load_explicit(&jyt_unit_watch_next_wake_ns, memory_order_seq_cst);
+      atomic_store_explicit(&slot->due_ns, due, memory_order_release);
+      unsigned long long wake = atomic_load_explicit(&jyt_unit_watch_next_wake_ns, memory_order_acquire);
       if (__builtin_expect(wake == 0 || due < wake, 0)) {
         pthread_mutex_lock(&jyt_unit_watch_mutex);
         pthread_cond_signal(&jyt_unit_watch_cond);
@@ -862,7 +866,7 @@ static void *jyt_unit_deadline_begin_internal(unsigned long long timeout_ns, int
   deadline->trigger_reason = JYT_UNIT_REASON_TIMEOUT;
   unsigned long long due = ULLONG_MAX;
   if (timeout_ns > 0) {
-    unsigned long long now = jyt_now_ns();
+    unsigned long long now = now_ns ? now_ns : jyt_now_ns();
     due = timeout_ns > ULLONG_MAX - now ? ULLONG_MAX : now + timeout_ns;
   }
   atomic_init(&deadline->due_ns, due);
@@ -889,11 +893,15 @@ static void *jyt_unit_deadline_begin_internal(unsigned long long timeout_ns, int
 }
 
 __attribute__((noinline)) void *jyt_unit_deadline_begin(unsigned long long timeout_ns) {
-  return jyt_unit_deadline_begin_internal(timeout_ns, 0);
+  return jyt_unit_deadline_begin_internal(timeout_ns, 0, 0);
+}
+
+JYT_RT_INTERNAL void *jyt_unit_deadline_begin_at(unsigned long long timeout_ns, unsigned long long now_ns) {
+  return jyt_unit_deadline_begin_internal(timeout_ns, 0, now_ns);
 }
 
 JYT_RT_INTERNAL void *jyt_unit_deadline_begin_cancelable(unsigned long long timeout_ns) {
-  return jyt_unit_deadline_begin_internal(timeout_ns, 1);
+  return jyt_unit_deadline_begin_internal(timeout_ns, 1, 0);
 }
 
 JYT_RT_INTERNAL void jyt_unit_deadline_arm_cancel_after(void *handle, unsigned long long grace_ns, int reason) {
@@ -1184,14 +1192,31 @@ JYT_RT_INTERNAL JytStringBacking *jyt_string_backing_new_owned(const char *text,
 }
 
 JYT_RT_INTERNAL void jyt_string_backing_retain(JytStringBacking *backing) {
-  if (backing && !jyt_string_backing_is_permanent(backing)) atomic_fetch_add_explicit(&backing->refs, 1, memory_order_relaxed);
+  if (!backing || jyt_string_backing_is_permanent(backing)) return;
+  size_t refs = atomic_load_explicit(&backing->refs, memory_order_relaxed);
+  if (__builtin_expect((refs & JYT_STR_SHARED_ATOMIC_BIT) == 0u, 1)) {
+    atomic_store_explicit(&backing->refs, refs + 1u, memory_order_relaxed);
+    return;
+  }
+  atomic_fetch_add_explicit(&backing->refs, 1u, memory_order_relaxed);
 }
 
 JYT_RT_INTERNAL void jyt_string_backing_release(JytStringBacking *backing) {
   if (!backing || jyt_string_backing_is_permanent(backing)) return;
   /* Falsification: free on every release instead of at zero; the alias battery and sanitiser must go red or they are not detectors. */
   if (!jyt_violate_string_backing_enabled) {
-    if (atomic_fetch_sub_explicit(&backing->refs, 1, memory_order_acq_rel) != 1) return;
+    size_t refs = atomic_load_explicit(&backing->refs, memory_order_relaxed);
+    if (__builtin_expect(jyt_rc_assert_enabled && (refs & ~JYT_STR_SHARED_ATOMIC_BIT) < 1u, 0)) {
+      jyt_rc_assert_fail("string", "jyt_string_backing_release", backing, refs, "refs >= 1 (live header)");
+    }
+    if (__builtin_expect((refs & JYT_STR_SHARED_ATOMIC_BIT) == 0u, 1)) {
+      if (refs > 1u) {
+        atomic_store_explicit(&backing->refs, refs - 1u, memory_order_relaxed);
+        return;
+      }
+    } else {
+      if ((atomic_fetch_sub_explicit(&backing->refs, 1u, memory_order_acq_rel) & ~JYT_STR_SHARED_ATOMIC_BIT) != 1u) return;
+    }
   }
   int adopted = jyt_string_backing_origin(backing) == JYT_STRING_ORIGIN_ADOPTED;
   if (jyt_alloc_stats_enabled) jyt_alloc_shard_bump(jyt_alloc_shard_local(), JYT_SHARD_STRING_BACKINGS_RETIRED, 1);
@@ -1600,26 +1625,41 @@ JYT_RT_INTERNAL void jyt_buffer_append_slice(JytBuffer *buffer, const char *text
 }
 
 JYT_RT_INTERNAL void jyt_buffer_append_json_string_range(JytBuffer *buffer, const char *text, size_t length) {
-  jyt_buffer_append_char(buffer, '"');
+  static const char hex_digits[] = "0123456789abcdef";
+  jyt_buffer_reserve(buffer, length + 2u);
+  buffer->data[buffer->length++] = '"';
   const unsigned char *p = (const unsigned char *)text;
-  for (size_t i = 0; i < length; i++, p++) {
-    switch (*p) {
-    case '"': jyt_buffer_append(buffer, "\\\""); break;
-    case '\\': jyt_buffer_append(buffer, "\\\\"); break;
-    case '\n': jyt_buffer_append(buffer, "\\n"); break;
-    case '\r': jyt_buffer_append(buffer, "\\r"); break;
-    case '\t': jyt_buffer_append(buffer, "\\t"); break;
+  size_t i = 0u;
+  while (i < length) {
+    size_t start = i;
+    while (i < length && p[i] >= 32u && p[i] != '"' && p[i] != '\\') i++;
+    if (i > start) {
+      size_t run = i - start;
+      jyt_buffer_reserve(buffer, run);
+      memcpy(buffer->data + buffer->length, p + start, run);
+      buffer->length += run;
+    }
+    if (i >= length) break;
+    unsigned char c = p[i++];
+    jyt_buffer_reserve(buffer, 6u);
+    char *dst = buffer->data + buffer->length;
+    switch (c) {
+    case '"':  dst[0] = '\\'; dst[1] = '"';  buffer->length += 2u; break;
+    case '\\': dst[0] = '\\'; dst[1] = '\\'; buffer->length += 2u; break;
+    case '\n': dst[0] = '\\'; dst[1] = 'n';  buffer->length += 2u; break;
+    case '\r': dst[0] = '\\'; dst[1] = 'r';  buffer->length += 2u; break;
+    case '\t': dst[0] = '\\'; dst[1] = 't';  buffer->length += 2u; break;
     default:
-      if (*p < 32) {
-        char escaped[8];
-        snprintf(escaped, sizeof(escaped), "\\u%04x", *p);
-        jyt_buffer_append(buffer, escaped);
-      } else {
-        jyt_buffer_append_char(buffer, (char)*p);
-      }
+      dst[0] = '\\'; dst[1] = 'u'; dst[2] = '0'; dst[3] = '0';
+      dst[4] = hex_digits[(c >> 4) & 15u];
+      dst[5] = hex_digits[c & 15u];
+      buffer->length += 6u;
+      break;
     }
   }
-  jyt_buffer_append_char(buffer, '"');
+  jyt_buffer_reserve(buffer, 1u);
+  buffer->data[buffer->length++] = '"';
+  buffer->data[buffer->length] = '\0';
 }
 
 JYT_RT_INTERNAL void jyt_buffer_append_json_string(JytBuffer *buffer, const char *text) {

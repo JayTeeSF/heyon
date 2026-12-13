@@ -190,6 +190,7 @@ typedef struct JytBoxPool {
   unsigned int count;
   /* Decided once when this thread first boxes a value; workers isolate cells. */
   unsigned int cacheline_cells;
+  uintptr_t self_id;               /* Cached (uintptr_t)pthread_self() for fast jyt_small_give ownership checks */
   struct JytSmallHeap *small_heap; /* SMALL BLOCK PAGES: this thread's heap, made on first use */
   JytOptThreadSketch *opt_sketch;  /* JYT_OPT_PROFILE=1: NULL when off (default) */
   int64_t box_sample_countdown;    /* JYT_OPT_PROFILE=1: thread-local Poisson countdown */
@@ -199,9 +200,12 @@ static int jyt_box_pool_ready = 0;
 static pthread_key_t jyt_box_pool_key;
 static pthread_t jyt_box_pool_main_thread;
 static JytBoxPool jyt_box_pool_main = {.box_sample_countdown = INT64_MAX};
-#if JYT_FAST_TLS
+#if JYT_FAST_TLS || defined(__APPLE__)
+#define JYT_BOX_POOL_TLS 1
 #define jyt_box_pool_tls_get() ((JytBoxPool *)jyt_hot_tls.box_pool)
 #define jyt_box_pool_tls_set(p) (jyt_hot_tls.box_pool = (void *)(p))
+#else
+#define JYT_BOX_POOL_TLS 0
 #endif
 #if !JYT_FAST_TLS && defined(__APPLE__)
 /* MAIN STACK SHORTCUT. Without fast thread-local storage every box made or retired asks pthread_getspecific
@@ -275,7 +279,7 @@ JYT_RT_INTERNAL void jyt_box_pool_thread_end(void *pool) {
   jyt_box_pool_drain((JytBoxPool *)pool);
   if (pool != &jyt_box_pool_main) free(pool);
   pthread_setspecific(jyt_box_pool_key, &jyt_box_pool_ended);
-#if JYT_FAST_TLS
+#if JYT_BOX_POOL_TLS
   jyt_box_pool_tls_set(&jyt_box_pool_ended);
 #endif
 }
@@ -293,16 +297,27 @@ static void *jyt_box_pool_alloc_aligned(void) {
 /* The calling thread's list, made on first use when CREATE is set; NULL when reuse is off. */
 __attribute__((noinline)) static JytBoxPool *jyt_box_pool_current_slow(int create) {
   if (!jyt_box_pool_ready) return NULL;
-#if JYT_FAST_TLS
+#if JYT_BOX_POOL_TLS
   JytBoxPool *pool = jyt_box_pool_tls_get();
+  if (!pool) pool = (JytBoxPool *)pthread_getspecific(jyt_box_pool_key);
 #else
   JytBoxPool *pool = (JytBoxPool *)pthread_getspecific(jyt_box_pool_key);
 #endif
-  if (pool || !create) return pool;
-  pool = pthread_equal(pthread_self(), jyt_box_pool_main_thread) ? &jyt_box_pool_main : (JytBoxPool *)jyt_box_pool_alloc_aligned();
+  if (pool) {
+#if JYT_BOX_POOL_TLS
+    jyt_box_pool_tls_set(pool);
+#endif
+    return pool;
+  }
+  if (!create) return NULL;
+  pthread_t self = pthread_self();
+  pool = pthread_equal(self, jyt_box_pool_main_thread) ? &jyt_box_pool_main : (JytBoxPool *)jyt_box_pool_alloc_aligned();
   /* Compute the worker-vs-ordinary allocation policy here, not on every new box.
    * Darwin _Thread_local reads are calls and the actor send path is latency-sensitive. */
-  if (pool) pool->cacheline_cells = jyt_current_worker_index != SIZE_MAX;
+  if (pool) {
+    pool->cacheline_cells = jyt_current_worker_index != SIZE_MAX;
+    pool->self_id = (uintptr_t)self;
+  }
   if (pool && pthread_setspecific(jyt_box_pool_key, pool) != 0) {
     if (pool != &jyt_box_pool_main) free(pool);
     pool = NULL;
@@ -314,7 +329,7 @@ __attribute__((noinline)) static JytBoxPool *jyt_box_pool_current_slow(int creat
 #if JYT_BOX_MAIN_SHORTCUT
   if (pool == &jyt_box_pool_main) atomic_store_explicit(&jyt_box_main_stack.span, jyt_box_main_stack.stack_bytes, memory_order_relaxed);
 #endif
-#if JYT_FAST_TLS
+#if JYT_BOX_POOL_TLS
   jyt_box_pool_tls_set(pool);
 #endif
   return pool;
@@ -328,7 +343,8 @@ static inline JytBoxPool *jyt_box_pool_current(int create) {
                        1)) {
     return &jyt_box_pool_main;
   }
-#elif JYT_FAST_TLS
+#endif
+#if JYT_BOX_POOL_TLS
   JytBoxPool *pool = jyt_box_pool_tls_get();
   if (__builtin_expect(pool != NULL, 1)) return pool;
 #endif
@@ -339,6 +355,11 @@ JYT_RT_INTERNAL void *jyt_box_pool_current_opaque(int create) {
   return (void *)jyt_box_pool_current(create);
 }
 
+static inline int jyt_box_cell_in_region(const void *box) {
+  if (__builtin_expect(!__atomic_load_n(&jyt_zero_rc_ever_opened, __ATOMIC_RELAXED), 1)) return 0;
+  return jyt_region_owns_box_cell(box);
+}
+
 /* Retire a box CELL whose payload is already gone (released, or moved into a container by a consuming
  * shim). The cell joins its thread's free list exactly as jyt_llvm_release_value_ptr's does, so a shim
  * that takes its argument box hands the cell to the next box instead of to free(). A plain free() here
@@ -346,7 +367,7 @@ JYT_RT_INTERNAL void *jyt_box_pool_current_opaque(int create) {
  * the next box. */
 JYT_RT_INTERNAL void jyt_box_cell_retire(JytValue *box) {
   if (!box) return;
-  if (__builtin_expect(jyt_region_owns_box_cell(box), 0)) return;
+  if (__builtin_expect(jyt_box_cell_in_region(box), 0)) return;
   if (jyt_alloc_stats_enabled) jyt_alloc_shard_bump(jyt_alloc_shard_local(), JYT_SHARD_BOXES_RETIRED, 1);
   JytBoxPool *pool = jyt_box_pool_current(1);
   if (JYT_BOX_CELL_REUSE && pool && pool->count < JYT_BOX_POOL_CAP) {
@@ -1016,9 +1037,8 @@ JYT_RT_INTERNAL void jyt_small_give(void *block, size_t bytes) {
     abort();
   }
 #endif
-  uintptr_t self_id = (jyt_box_pool_current(0) == &jyt_box_pool_main)
-                          ? (uintptr_t)jyt_box_pool_main_thread
-                          : (uintptr_t)pthread_self();
+  JytBoxPool *pool = jyt_box_pool_current(0);
+  uintptr_t self_id = (pool && pool->self_id) ? pool->self_id : (uintptr_t)pthread_self();
   if (atomic_load_explicit(&page->owner, memory_order_relaxed) == self_id) {
     JYT_SMALL_POISON(block, jyt_small_class_bytes(page->cls));
     jyt_small_set_link(block, page->free);
@@ -1874,6 +1894,9 @@ void jyt_region_mark_zero_rc(void *opaque) {
   if (!arena || arena->active != frame) return;
   frame->zero_rc = 1;
   arena->zero_rc_depth++;
+  if (!__atomic_load_n(&jyt_zero_rc_ever_opened, __ATOMIC_RELAXED)) {
+    __atomic_store_n(&jyt_zero_rc_ever_opened, 1, __ATOMIC_RELAXED);
+  }
   jyt_hot_tls_sync_zrc(arena);
   if (arena->head_slab && arena->head_slab->zero_rc_watermark == SIZE_MAX) {
     arena->head_slab->zero_rc_watermark = frame->saved_used;
@@ -2078,6 +2101,7 @@ JYT_RT_INTERNAL void jyt_arena_shutdown(void) {
   _Atomic(atomic_uchar *) *table = atomic_load_explicit(&jyt_arena_map, memory_order_acquire);
   if (!table) {
     __atomic_store_n(&jyt_regions_ever_opened, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&jyt_zero_rc_ever_opened, 0, __ATOMIC_RELAXED);
     return;
   }
   int any_remaining = 0;
@@ -2099,6 +2123,7 @@ JYT_RT_INTERNAL void jyt_arena_shutdown(void) {
     atomic_store_explicit(&jyt_arena_map, NULL, memory_order_release);
     free(table);
     __atomic_store_n(&jyt_regions_ever_opened, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&jyt_zero_rc_ever_opened, 0, __ATOMIC_RELAXED);
   }
 }
 
@@ -2180,7 +2205,7 @@ JYT_RT_INTERNAL JytValue jyt_region_promote_value(JytValue value) {
 
 JytValue *jyt_llvm_region_promote_value(JytValue *value) {
   if (!value || ((uintptr_t)value & 1u) != 0u) return value;
-  int box_in_arena = jyt_region_owns_box_cell(value);
+  int box_in_arena = jyt_box_cell_in_region(value);
   if (!box_in_arena && !jyt_value_has_region_storage(*value)) return value;
   JytRegionSuspend susp = jyt_region_suspend_begin();
   JytValue promoted = jyt_region_promote_value_suspended(*value);
@@ -2232,11 +2257,13 @@ __attribute__((noinline)) static JytValue *jyt_box_cell_alloc(const JytBoxPool *
 }
 
 JYT_RT_INTERNAL JytValue *jyt_llvm_box_value(JytValue value) {
-  JytValue *arena_box = (JytValue *)jyt_region_carve_zero_rc_box();
-  if (__builtin_expect(arena_box != NULL, 0)) {
-    *arena_box = jyt_value_for_storage(value);
-    arena_box->box_refs = 0;
-    return arena_box;
+  if (__builtin_expect(__atomic_load_n(&jyt_zero_rc_ever_opened, __ATOMIC_RELAXED) != 0, 0)) {
+    JytValue *arena_box = (JytValue *)jyt_region_carve_zero_rc_box();
+    if (__builtin_expect(arena_box != NULL, 0)) {
+      *arena_box = jyt_value_for_storage(value);
+      arena_box->box_refs = 0;
+      return arena_box;
+    }
   }
   JytBoxPool *pool = jyt_box_pool_current(0);
   JytValue *box = JYT_BOX_CELL_REUSE && pool ? pool->head : NULL;
@@ -2413,19 +2440,14 @@ void jyt_allocations_reset(void) {
 }
 
 __attribute__((noinline)) static void jyt_llvm_release_value_ptr_slow(JytValue *value) {
-  if (__builtin_expect(atomic_load_explicit(&jyt_concurrent_user_threads, memory_order_relaxed) == 0, 1)) {
-    unsigned int refs = value->box_refs;
-    if (refs >= JYT_IMMORTAL_REFS32) return;
-    if (refs != 0u) {
-      value->box_refs = refs - 1u;
-      return;
-    }
-  } else {
-    unsigned int refs = __atomic_load_n(&value->box_refs, __ATOMIC_ACQUIRE);
-    if (refs >= JYT_IMMORTAL_REFS32) return;
-    while (refs != 0u) {
-      if (__atomic_compare_exchange_n(&value->box_refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    }
+  unsigned int refs = __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED);
+  if (__builtin_expect(refs >= JYT_IMMORTAL_REFS32, 0)) return;
+  if (__builtin_expect((refs & JYT_RC_SHARED_ATOMIC_BIT32) != 0u, 0)) {
+    unsigned int prev = __atomic_fetch_sub(&value->box_refs, 1u, __ATOMIC_ACQ_REL);
+    if ((prev & ~JYT_RC_SHARED_ATOMIC_BIT32) != 0u) return;
+  } else if (refs != 0u) {
+    value->box_refs = refs - 1u;
+    return;
   }
   if (__builtin_expect(!jyt_alloc_stats_enabled && !jyt_scheduler_profile_enabled, 1)) {
     JytKind k = value->kind;
@@ -2493,10 +2515,26 @@ JYT_RT_INTERNAL JytValue *jyt_llvm_box_int(int64_t value) {
 }
 
 void jyt_llvm_release_value_ptr(JytValue *value) {
-  if (__builtin_expect(!value || ((uintptr_t)value & 1u) != 0u, 1)) return;
+  if (__builtin_expect(!value || ((uintptr_t)value & 1u) != 0u, 0)) return;
   unsigned int br = __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED);
+  if (__builtin_expect(br == 0u, 1)) {
+    if (__builtin_expect(!jyt_alloc_stats_enabled && !jyt_scheduler_profile_enabled, 1)) {
+      JytKind k = value->kind;
+      if (k == JYT_INT || k == JYT_FLOAT || k == JYT_BOOL || k == JYT_NIL) {
+        jyt_box_cell_retire(value);
+        return;
+      }
+      if (k == JYT_STRING) {
+        jyt_value_str_release(value);
+        jyt_box_cell_retire(value);
+        return;
+      }
+    }
+    jyt_llvm_release_value_ptr_slow(value);
+    return;
+  }
   if (__builtin_expect(br >= JYT_IMMORTAL_REFS32, 0)) return;
-  if (__builtin_expect(br > 0u && atomic_load_explicit(&jyt_concurrent_user_threads, memory_order_relaxed) == 0, 0)) {
+  if (__builtin_expect((br & JYT_RC_SHARED_ATOMIC_BIT32) == 0u, 1)) {
     value->box_refs = br - 1u;
     return;
   }
@@ -2512,12 +2550,13 @@ void jyt_box_assert_sole(const JytValue *box, const char *site) {
   abort();
 }
 
-/* The retain half of the box refcount pair. */
+/* The retain half of the box refcount pair: thread-local boxes use non-atomic ++ even under multi-worker serve;
+ * boxes published across threads via global slots carry sticky JYT_RC_SHARED_ATOMIC_BIT32. */
 JytValue *jyt_llvm_box_retain(JytValue *value) {
-  if (!value || ((uintptr_t)value & 1u) != 0u) return value;
+  if (__builtin_expect(!value || ((uintptr_t)value & 1u) != 0u, 0)) return value;
   unsigned int br = __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED);
-  if (br >= JYT_IMMORTAL_REFS32) return value;
-  if (__builtin_expect(atomic_load_explicit(&jyt_concurrent_user_threads, memory_order_relaxed) == 0, 1)) {
+  if (__builtin_expect(br >= JYT_IMMORTAL_REFS32, 0)) return value;
+  if (__builtin_expect((br & JYT_RC_SHARED_ATOMIC_BIT32) == 0u, 1)) {
     value->box_refs = br + 1u;
     return value;
   }
@@ -2618,7 +2657,7 @@ void jyt_llvm_global_slot_store(void *slot_ptr, JytValue *value) {
   int promoted_temp = 0;
   if (value && ((uintptr_t)value & 1u) == 0u) {
     if (__builtin_expect(__atomic_load_n(&jyt_regions_ever_opened, __ATOMIC_RELAXED), 0) &&
-        (jyt_region_owns_box_cell(value) || jyt_value_has_region_storage(*value))) {
+        (jyt_box_cell_in_region(value) || jyt_value_has_region_storage(*value))) {
       JytRegionSuspend susp = jyt_region_suspend_begin();
       JytValue hval = jyt_region_promote_value_suspended(*value);
       value = jyt_llvm_box_value(hval);
@@ -2628,9 +2667,17 @@ void jyt_llvm_global_slot_store(void *slot_ptr, JytValue *value) {
     if (jyt_rt_container_ops && jyt_rt_container_ops->prepare_global_share) {
       jyt_rt_container_ops->prepare_global_share(value);
     }
-    if (!promoted_temp &&
-        __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED) < JYT_IMMORTAL_REFS32) {
-      __atomic_fetch_add(&value->box_refs, 1u, __ATOMIC_RELAXED);
+    if (!promoted_temp) {
+      unsigned int br = __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED);
+      if (br < JYT_IMMORTAL_REFS32) {
+        if ((br & JYT_RC_SHARED_ATOMIC_BIT32) != 0u) {
+          __atomic_fetch_add(&value->box_refs, 1u, __ATOMIC_RELAXED);
+        } else {
+          __atomic_store_n(&value->box_refs, (br + 1u) | JYT_RC_SHARED_ATOMIC_BIT32, __ATOMIC_RELEASE);
+        }
+      }
+    } else {
+      __atomic_store_n(&value->box_refs, JYT_RC_SHARED_ATOMIC_BIT32, __ATOMIC_RELEASE);
     }
   }
   JytValue **slot = (JytValue **)slot_ptr;

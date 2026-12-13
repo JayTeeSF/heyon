@@ -1318,6 +1318,13 @@ static inline int jyt_string_backing_is_permanent(const JytStringBacking *b) {
          atomic_load_explicit(&b->refs, memory_order_relaxed) >= JYT_STR_IMMORTAL_REFS;
 }
 
+static inline void jyt_string_backing_mark_shared(JytStringBacking *b) {
+  if (!b || jyt_string_backing_is_permanent(b)) return;
+  size_t refs = atomic_load_explicit(&b->refs, memory_order_relaxed);
+  if ((refs & JYT_STR_SHARED_ATOMIC_BIT) != 0u) return;
+  atomic_fetch_or_explicit(&b->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_release);
+}
+
 /* The raw-string ABI shares the same texts: a raw String the compiled code releases with
  * jyt_llvm_release_string_ptr may be one of these, which that release recognises and skips. Only that
  * release may see one, so only the shims whose results it releases hand them out. */
@@ -2335,6 +2342,7 @@ JYT_RT_INTERNAL char *jyt_runtime_failure_reason(void);
 JYT_RT_INTERNAL void *jyt_unit_deadline_park(void);
 JYT_RT_INTERNAL void jyt_unit_deadline_resume(void *handle);
 JYT_RT_INTERNAL void *jyt_unit_deadline_begin_cancelable(unsigned long long timeout_ns);
+JYT_RT_INTERNAL void *jyt_unit_deadline_begin_at(unsigned long long timeout_ns, unsigned long long now_ns);
 JYT_RT_INTERNAL void jyt_unit_deadline_arm_cancel_after(void *handle, unsigned long long grace_ns, int reason);
 JYT_RT_INTERNAL int jyt_safepoint_interrupt_arm(_Atomic uintptr_t *guard, _Atomic int *reason, int why);
 JYT_RT_INTERNAL void jyt_safepoint_interrupt_disarm(_Atomic int *reason, int expected_why, int clear_flag);
@@ -2691,6 +2699,8 @@ _Static_assert(JYT_RC_SHARED_ATOMIC_BIT32 < JYT_IMMORTAL_REFS32,
                "JYT_RC_SHARED_ATOMIC_BIT32 must sit strictly below JYT_IMMORTAL_REFS32");
 _Static_assert(JYT_RC_SHARED_ATOMIC_BIT_SZ < JYT_IMMORTAL_REFS_SZ,
                "JYT_RC_SHARED_ATOMIC_BIT_SZ must sit strictly below JYT_IMMORTAL_REFS_SZ");
+_Static_assert(JYT_STR_SHARED_ATOMIC_BIT == JYT_RC_SHARED_ATOMIC_BIT_SZ,
+               "JYT_STR_SHARED_ATOMIC_BIT must match JYT_RC_SHARED_ATOMIC_BIT_SZ");
 
 JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value);
 JYT_RT_INTERNAL void jyt_mir_drain_const_aggregates(void);
@@ -2786,9 +2796,11 @@ JYT_RT_INTERNAL void jyt_buffer_append_json_string(JytBuffer *buffer, const char
 
 #if JYT_RT_IN_CORE
 JYT_RT_GLOBAL int jyt_regions_ever_opened = 0;
+JYT_RT_GLOBAL int jyt_zero_rc_ever_opened = 0;
 JYT_RT_GLOBAL int jyt_region_stats_enabled = 0;
 #else
 JYT_RT_GLOBAL_DECL int jyt_regions_ever_opened;
+JYT_RT_GLOBAL_DECL int jyt_zero_rc_ever_opened;
 JYT_RT_GLOBAL_DECL int jyt_region_stats_enabled;
 #endif
 

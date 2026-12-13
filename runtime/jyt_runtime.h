@@ -386,13 +386,13 @@ static inline unsigned char *jyt_bytes_value_data(const JytValue *v) { return v-
 static inline size_t jyt_bytes_value_length(const JytValue *v) { return v->as.bytes_box ? v->as.bytes_box->length : 0u; }
 static inline JytBytesBacking *jyt_bytes_value_backing(const JytValue *v) { return v->as.bytes_box ? v->as.bytes_box->backing : NULL; }
 #else
-static inline size_t jyt_string_value_length(const JytValue *value) { return jyt_str_length(&value->as.str); }
+static inline JYT_STR_ALWAYS_INLINE size_t jyt_string_value_length(const JytValue *value) { return jyt_str_length(&value->as.str); }
 /* Borrowed counted bytes: VALUE must remain at its stable address while the
  * pointer is used. This is not a NUL-terminated C-string conversion. */
-static inline const char *jyt_string_value_data(const JytValue *value) { return jyt_str_data(&value->as.str); }
-static inline int jyt_value_str_is_owned_sds(const JytValue *value) { return jyt_str_class(&value->as.str) == JYT_STR_OWNED; }
-static inline void jyt_value_str_retain(const JytValue *value) { jyt_str_retain(&value->as.str); }
-static inline void jyt_value_str_release(const JytValue *value) { jyt_str_release(&value->as.str); }
+static inline JYT_STR_ALWAYS_INLINE const char *jyt_string_value_data(const JytValue *value) { return jyt_str_data(&value->as.str); }
+static inline JYT_STR_ALWAYS_INLINE int jyt_value_str_is_owned_sds(const JytValue *value) { return jyt_str_class(&value->as.str) == JYT_STR_OWNED; }
+static inline JYT_STR_ALWAYS_INLINE void jyt_value_str_retain(const JytValue *value) { jyt_str_retain(&value->as.str); }
+static inline JYT_STR_ALWAYS_INLINE void jyt_value_str_release(const JytValue *value) { jyt_str_release(&value->as.str); }
 static inline JytStr jyt_value_to_heystr_borrowed(const JytValue *value) { return value->as.str; }
 static inline JytStr jyt_value_to_heystr_owned(const JytValue *value) { return jyt_str_to_owned(&value->as.str); }
 static inline void jyt_value_set_str_consume(JytValue *dst, JytStr s) {
@@ -1258,6 +1258,14 @@ JytValue *jyt_llvm_http_pool_take_value(JytValue *key_val);
 int64_t jyt_llvm_http_pool_put_value(JytValue *key_val, JytValue *conn_val, int64_t is_tls);
 JytValue *jyt_llvm_text_ascii_lower_value(JytValue *val);
 JytValue *jyt_llvm_text_ascii_upper_value(JytValue *val);
+JytValue *jyt_llvm_text_escape_html_string(JytValue *val);
+JytStr jyt_llvm_text_escape_html_str(const JytStr *val);
+JytStr jyt_llvm_json_encode_str(JytValue *value);
+JytStr jyt_llvm_json_encode_canonical_str(JytValue *value);
+JytValue *jyt_llvm_json_decode_value(JytValue *text);
+JytValue *jyt_llvm_json_decode_str_value(const JytStr *text);
+JytValue *jyt_llvm_json_decode_result_value(JytValue *text);
+JytValue *jyt_llvm_json_decode_result_str_value(const JytStr *text);
 JytValue *jyt_llvm_jobs_define_worker_value(const char *name, const char *worker_name, JytLlvmWorkerFn fn, long count,
                                             long min_workers, long max_workers, long latency_target_ns, long capacity,
                                             long retries, long result_capacity, long dead_letter_capacity,

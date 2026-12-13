@@ -64,48 +64,56 @@ _Static_assert(sizeof(JytStrSdsHeader) == 32, "SDS header is 32 bytes before the
 
 /* An SDS literal's count starts at 2^62 (JYT_SDS); anything at or above 2^61 is immortal. */
 #define JYT_STR_IMMORTAL_REFS ((size_t)1 << 61)
+/* Sticky shared-atomic RC flag bit inside JytStrSdsHeader::refs (matches JYT_RC_SHARED_ATOMIC_BIT_SZ). */
+#define JYT_STR_SHARED_ATOMIC_BIT ((size_t)1u << 29)
 #define JYT_STR_CLASS_SHIFT 54
 #define JYT_STR_CLASS_BITS (((uint64_t)3) << JYT_STR_CLASS_SHIFT)
 
-static inline uint64_t jyt_str_word_pack(uintptr_t address, JytStrClass klass) {
+#if defined(__GNUC__) || defined(__clang__)
+#define JYT_STR_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define JYT_STR_ALWAYS_INLINE
+#endif
+
+static inline JYT_STR_ALWAYS_INLINE uint64_t jyt_str_word_pack(uintptr_t address, JytStrClass klass) {
   return (uint64_t)address | ((uint64_t)klass << JYT_STR_CLASS_SHIFT);
 }
 
-static inline uint64_t jyt_str_word_address(uint64_t word) { return word & ~JYT_STR_CLASS_BITS; }
+static inline JYT_STR_ALWAYS_INLINE uint64_t jyt_str_word_address(uint64_t word) { return word & ~JYT_STR_CLASS_BITS; }
 
-static inline JytStrClass jyt_str_word_class(uint64_t word) { return (JytStrClass)((word >> JYT_STR_CLASS_SHIFT) & 3u); }
+static inline JYT_STR_ALWAYS_INLINE JytStrClass jyt_str_word_class(uint64_t word) { return (JytStrClass)((word >> JYT_STR_CLASS_SHIFT) & 3u); }
 
 /* ---- the tagged word ---- */
 
-static inline uint64_t jyt_str_word(const JytStr *s) {
+static inline JYT_STR_ALWAYS_INLINE uint64_t jyt_str_word(const JytStr *s) {
   uint64_t word;
   memcpy(&word, s->bytes + 4, sizeof word);
   return word;
 }
 
-static inline int jyt_str_is_short(const JytStr *s) { return s->length <= JYT_STR_INLINE_MAX; }
+static inline JYT_STR_ALWAYS_INLINE int jyt_str_is_short(const JytStr *s) { return s->length <= JYT_STR_INLINE_MAX; }
 
 /* The JytStr arm of the one length accessor (jyt_string_length in jyt_runtime.h); WP12 routes it there. */
-static inline size_t jyt_str_length(const JytStr *s) { return s->length; }
+static inline JYT_STR_ALWAYS_INLINE size_t jyt_str_length(const JytStr *s) { return s->length; }
 
-static inline JytStrClass jyt_str_class(const JytStr *s) {
+static inline JYT_STR_ALWAYS_INLINE JytStrClass jyt_str_class(const JytStr *s) {
   if (jyt_str_is_short(s)) return JYT_STR_SHORT;
   return jyt_str_word_class(jyt_str_word(s));
 }
 
 /* The bytes: inside the value for a short String (valid while *s is), else the block or the parent's bytes. */
-static inline const char *jyt_str_data(const JytStr *s) {
+static inline JYT_STR_ALWAYS_INLINE const char *jyt_str_data(const JytStr *s) {
   if (jyt_str_is_short(s)) return (const char *)s->bytes;
   return (const char *)(uintptr_t)jyt_str_word_address(jyt_str_word(s));
 }
 
 /* The first four bytes (zero-filled past the end) as a big-endian number: comparing two prefixes as integers
  * orders them like memcmp. */
-static inline uint32_t jyt_str_prefix(const JytStr *s) {
+static inline JYT_STR_ALWAYS_INLINE uint32_t jyt_str_prefix(const JytStr *s) {
   return ((uint32_t)s->bytes[0] << 24) | ((uint32_t)s->bytes[1] << 16) | ((uint32_t)s->bytes[2] << 8) | (uint32_t)s->bytes[3];
 }
 
-static inline JytStr jyt_str_empty(void) {
+static inline JYT_STR_ALWAYS_INLINE JytStr jyt_str_empty(void) {
   JytStr s;
   memset(&s, 0, sizeof s);
   return s;
@@ -113,14 +121,30 @@ static inline JytStr jyt_str_empty(void) {
 
 /* ---- ownership ---- */
 
-static inline JytStrSdsHeader *jyt_str_sds_header_of(const char *data) { return (JytStrSdsHeader *)(uintptr_t)data - 1; }
+static inline JYT_STR_ALWAYS_INLINE JytStrSdsHeader *jyt_str_sds_header_of(const char *data) { return (JytStrSdsHeader *)(uintptr_t)data - 1; }
 
-/* A new reference. Short, STATIC and BORROWED cost nothing (BORROWED is never retained: it owns nothing). */
-static inline void jyt_str_retain(const JytStr *s) {
+static inline void jyt_str_sds_mark_shared(const char *data) {
+  if (!data) return;
+  JytStrSdsHeader *hdr = jyt_str_sds_header_of(data);
+  size_t refs = atomic_load_explicit(&hdr->refs, memory_order_relaxed);
+  if (refs >= JYT_STR_IMMORTAL_REFS || (refs & JYT_STR_SHARED_ATOMIC_BIT) != 0u) return;
+  atomic_fetch_or_explicit(&hdr->refs, JYT_STR_SHARED_ATOMIC_BIT, memory_order_release);
+}
+
+/* A new reference. Short, STATIC and BORROWED cost nothing (BORROWED is never retained: it owns nothing).
+ * Thread-local OWNED blocks use non-atomic load/store; cross-thread shared blocks carry JYT_STR_SHARED_ATOMIC_BIT. */
+static inline JYT_STR_ALWAYS_INLINE void jyt_str_retain(const JytStr *s) {
   if (jyt_str_is_short(s)) return;
   uint64_t word = jyt_str_word(s);
   if (jyt_str_word_class(word) != JYT_STR_OWNED) return;
-  atomic_fetch_add_explicit(&jyt_str_sds_header_of((const char *)(uintptr_t)jyt_str_word_address(word))->refs, 1, memory_order_relaxed);
+  JytStrSdsHeader *hdr = jyt_str_sds_header_of((const char *)(uintptr_t)jyt_str_word_address(word));
+  size_t refs = atomic_load_explicit(&hdr->refs, memory_order_relaxed);
+  if (__builtin_expect(refs >= JYT_STR_IMMORTAL_REFS, 0)) return;
+  if (__builtin_expect((refs & JYT_STR_SHARED_ATOMIC_BIT) == 0u, 1)) {
+    atomic_store_explicit(&hdr->refs, refs + 1u, memory_order_relaxed);
+    return;
+  }
+  atomic_fetch_add_explicit(&hdr->refs, 1u, memory_order_relaxed);
 }
 
 void jyt_str_release_last(const char *data);
@@ -128,12 +152,25 @@ void jyt_str_release_last(const char *data);
 void jyt_alloc_note_string_release(int owned);
 
 /* Drop a reference. The last OWNED reference frees the block through the runtime (jyt_sds_release). */
-static inline void jyt_str_release(const JytStr *s) {
+static inline JYT_STR_ALWAYS_INLINE void jyt_str_release(const JytStr *s) {
   if (jyt_str_is_short(s)) return;
   uint64_t word = jyt_str_word(s);
   if (jyt_str_word_class(word) != JYT_STR_OWNED) return;
   const char *data = (const char *)(uintptr_t)jyt_str_word_address(word);
-  if (atomic_fetch_sub_explicit(&jyt_str_sds_header_of(data)->refs, 1, memory_order_acq_rel) == 1) jyt_str_release_last(data);
+  JytStrSdsHeader *hdr = jyt_str_sds_header_of(data);
+  size_t refs = atomic_load_explicit(&hdr->refs, memory_order_relaxed);
+  if (__builtin_expect(refs >= JYT_STR_IMMORTAL_REFS, 0)) return;
+  if (__builtin_expect((refs & JYT_STR_SHARED_ATOMIC_BIT) == 0u, 1)) {
+    if (refs > 1u) {
+      atomic_store_explicit(&hdr->refs, refs - 1u, memory_order_relaxed);
+      return;
+    }
+    jyt_str_release_last(data);
+    return;
+  }
+  if ((atomic_fetch_sub_explicit(&hdr->refs, 1u, memory_order_acq_rel) & ~JYT_STR_SHARED_ATOMIC_BIT) == 1u) {
+    jyt_str_release_last(data);
+  }
 }
 
 /* ---- comparison ---- */

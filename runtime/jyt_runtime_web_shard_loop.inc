@@ -1011,6 +1011,7 @@ static void *jyt_web_shard_main(void *arg) {
   atomic_fetch_add_explicit(&serve->workers_live, 1, memory_order_relaxed);
 
   s->batch_now_ns = jyt_now_ns();
+  jyt_web_batch_now_ns = s->batch_now_ns;
   s->last_active_ns = s->batch_now_ns;
   s->idle_collected = 1;
 
@@ -1043,6 +1044,7 @@ static void *jyt_web_shard_main(void *arg) {
       break;
     }
     s->batch_now_ns = jyt_now_ns();
+    jyt_web_batch_now_ns = s->batch_now_ns;
     if (ready > 0) {
       s->last_active_ns = s->batch_now_ns;
       s->idle_collected = 0;
@@ -1091,6 +1093,7 @@ static void *jyt_web_shard_main(void *arg) {
       break;
     }
     s->batch_now_ns = jyt_now_ns();
+    jyt_web_batch_now_ns = s->batch_now_ns;
     if (ready > 0) {
       s->last_active_ns = s->batch_now_ns;
       s->idle_collected = 0;
@@ -1146,6 +1149,7 @@ static void *jyt_web_shard_main(void *arg) {
     if (s->conns[i].fd >= 0) jyt_web_shard_drop(s, &s->conns[i]);
   }
   jyt_web_shard_flush_counts(s);
+  jyt_web_batch_now_ns = 0;
   jyt_web_current_request_budget_ms = prev_budget_ms;
   if (s->armed_box) { jyt_llvm_release_value_ptr(s->armed_box); s->armed_box = NULL; }
   if (s->resource_opened) {
