@@ -1,0 +1,90 @@
+spec "Matrix and Tensor auto device policy routes small and skinny work to CPU and large dense work to GPU"
+  expect stdout "small_auto_ok=true\nskinny_auto_ok=true\nlarge_auto_ok=true\nforced_cpu_ok=true\nforced_gpu_ok=true\nprecision_ok=true\n"
+end
+
+import 'stdlib:Matrix'
+import 'stdlib:Tensor'
+
+fn check_small_auto()
+  let a = Tensor.full_with([256, 256], 0.5, 'f32', 'auto')
+  let b = Tensor.full_with([256, 256], 0.25, 'f32', 'auto')
+  let out = Tensor.matmul(a, b)
+  let d = Tensor.last_dispatch()
+  let cpu_ref = Tensor.matmul(Tensor.to_device(a, 'cpu'), Tensor.to_device(b, 'cpu'))
+  let is_cpu = d.backend == 'accelerate_amx' or d.backend == 'openblas' or d.backend == 'cpu_c11'
+  let reason_ok = d.policy_reason == 'auto_cpu_small_work' or d.policy_reason == 'no_gpu_available'
+  return is_cpu and reason_ok and Tensor.max_abs_diff(out, cpu_ref) == 0.0 and Tensor.device(out) == 'auto'
+end
+
+fn check_skinny_auto()
+  let q = Tensor.full_with([1, 256], 0.5, 'f32', 'auto')
+  let db = Tensor.full_with([256, 4096], 0.25, 'f32', 'auto')
+  let out = Tensor.matmul(q, db)
+  let d = Tensor.last_dispatch()
+  let is_cpu = d.backend == 'accelerate_amx' or d.backend == 'openblas' or d.backend == 'cpu_c11'
+  let reason_ok = d.policy_reason == 'auto_cpu_low_intensity' or d.policy_reason == 'no_gpu_available'
+  return is_cpu and reason_ok and Tensor.at(out, [0, 0]) == 32.0 and Tensor.at(out, [0, 4095]) == 32.0
+end
+
+fn check_large_auto()
+  let info = Device.info()
+  let a = Tensor.full_with([512, 512], 0.25, 'f16', 'auto')
+  let b = Tensor.full_with([512, 512], 0.5, 'f16', 'auto')
+  let _first = Tensor.matmul(a, b)
+  let out = Tensor.matmul(a, b)
+  let d = Tensor.last_dispatch()
+  let val_ok = Tensor.at(out, [0, 0]) == 64.0 and Tensor.at(out, [511, 511]) == 64.0
+  if info.gpu_available
+    let gpu_bk = d.backend == 'metal_mps_f16' or d.backend == 'cuda_cublas'
+    return val_ok and gpu_bk and d.fallback_reason == '' and d.policy_reason != ''
+  end
+  return val_ok
+end
+
+fn check_forced_cpu()
+  let a = Matrix.from_rows_with([[1.5, 2.5], [3.5, 4.5]], 'f32', 'auto')
+  let b = Matrix.from_rows_with([[2.0, 0.0], [0.0, 2.0]], 'f32', 'auto')
+  let out = Matrix.multiply_cpu(a, b)
+  let d = Matrix.last_dispatch()
+  let is_cpu = d.backend == 'accelerate_amx' or d.backend == 'openblas' or d.backend == 'cpu_c11'
+  return is_cpu and d.fallback_reason == 'forced_cpu' and d.policy_reason == 'forced_cpu' and Matrix.at(out, 0, 0, 0.0) == 3.0 and Matrix.at(out, 1, 1, 0.0) == 9.0
+end
+
+fn check_forced_gpu()
+  let info = Device.info()
+  if !info.gpu_available
+    return true
+  end
+  let a = Tensor.from_array_with([[1.0, 2.0], [3.0, 4.0]], [2, 2], 'f32', 'gpu')
+  let b = Tensor.from_array_with([[5.0, 6.0], [7.0, 8.0]], [2, 2], 'f32', 'gpu')
+  let out = Tensor.matmul(a, b)
+  let d = Tensor.last_dispatch()
+  let gpu_bk = d.backend == 'metal_mps' or d.backend == 'cuda_cublas'
+  return gpu_bk and d.fallback_reason == '' and d.policy_reason == 'forced_gpu' and Tensor.at(out, [0, 0]) == 19.0 and Tensor.at(out, [1, 1]) == 50.0
+end
+
+fn check_precision()
+  let a64 = Matrix.from_rows([[1000000000.0, 0.125]])
+  let b64 = Matrix.from_rows([[1.0], [1.0]])
+  let c64 = Matrix.multiply(a64, b64)
+  let d64 = Matrix.last_dispatch()
+  let f64_ok = Matrix.at(c64, 0, 0, 0.0) == 1000000000.125
+  let info = Device.info()
+  if info.metal_available and !info.cuda_available
+    set f64_ok = f64_ok and d64.fallback_reason == 'unsupported_dtype_f64_on_metal' and d64.policy_reason == 'unsupported_dtype_f64_on_metal'
+  end
+  let ai = Matrix.from_rows([[3, 2], [1, 4]])
+  let bi = Matrix.from_rows([[5, 1], [2, 6]])
+  let ci = Matrix.multiply(ai, bi)
+  let i64_ok = Matrix.at(ci, 0, 0, 0) == 19 and Matrix.at(ci, 1, 1, 0) == 25 and Matrix.last_backend() == 'cpu_i64'
+  return f64_ok and i64_ok
+end
+
+program
+  says 'small_auto_ok=' + to_s(check_small_auto())
+  says 'skinny_auto_ok=' + to_s(check_skinny_auto())
+  says 'large_auto_ok=' + to_s(check_large_auto())
+  says 'forced_cpu_ok=' + to_s(check_forced_cpu())
+  says 'forced_gpu_ok=' + to_s(check_forced_gpu())
+  says 'precision_ok=' + to_s(check_precision())
+end
