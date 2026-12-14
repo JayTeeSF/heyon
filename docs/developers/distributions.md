@@ -49,7 +49,7 @@ for `darwin-arm64` or `linux-x64`. The temporary Windows command is deliberately
 different:
 
 ```sh
-./bin/jayotee windows runtime-test-bundle --out hey-windows-native-test.zip
+./bin/jayotee windows runtime-test-bundle --out jayotee-windows-native-test.zip
 ```
 
 That ZIP collects native Win32 runtime evidence and temporarily uses Build
@@ -300,7 +300,7 @@ a compiler semantic.
 
 Compiler matrices must remain runnable on ordinary development hosts. Contract
 979 therefore invokes the Darwin closure gate with
-`HEY_TARGET_RECEIPT_MODE=optional`: when `ld64.lld`, the macOS SDK, or OpenSSL
+`JYT_TARGET_RECEIPT_MODE=optional`: when `ld64.lld`, the macOS SDK, or OpenSSL
 is unavailable, the contract records an explicit skip and continues checking
 the source/layout invariants.
 
@@ -388,10 +388,10 @@ generation, and mobile commands, use
 
 ### SDK-local compiler helper cache
 
-A packaged SDK ignores a foreign `HEY_COMPILER_BUILD_DIR` inherited from a
-source checkout. `HEY_COMPILER_BUILD_DIR` remains valid when `HEY_ROOT` names
-the same SDK; `HEY_SDK_COMPILER_BUILD_DIR` is the explicit SDK-only override.
+A packaged SDK ignores a foreign `JYT_COMPILER_BUILD_DIR` inherited from a
+source checkout. `JYT_COMPILER_BUILD_DIR` remains valid when `JYT_ROOT` names
+the same SDK; `JYT_SDK_COMPILER_BUILD_DIR` is the explicit SDK-only override.
 Otherwise compiler helpers default to a cache under `$HOME/.cache/JAyoTee` keyed
 by the SDK version and resolved SDK location.
 On Darwin, internal compiler helper processes receive the relocated
-`lib/hey/native` directory through `DYLD_LIBRARY_PATH`.
+`lib/jyt/native` directory through `DYLD_LIBRARY_PATH`.

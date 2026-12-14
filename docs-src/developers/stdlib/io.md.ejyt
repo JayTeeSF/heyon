@@ -46,4 +46,4 @@ The reactor keeps one persistent `kqueue` registration set on Darwin/BSD, one pe
 
 See [Stateful files and mappings](../tutorials/stateful-io-handles.md) and [Processes and networking](../tutorials/processes-pipes-and-networking.md).
 
-Set `HEY_REACTOR_STATS=1` to emit shutdown accounting. A healthy completed process reports `active_registrations: 0` and matching `register_calls`/`unregister_calls`.
+Set `JYT_REACTOR_STATS=1` to emit shutdown accounting. A healthy completed process reports `active_registrations: 0` and matching `register_calls`/`unregister_calls`.

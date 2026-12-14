@@ -6,7 +6,7 @@
 ./bin/jayotee vendor --repo ../my_app
 ```
 
-The launcher is intentionally thin. It sets the JAyoTee source root and runs the compiled `stdlib:Vendor` tool (`tools/hey_vendor_cli.jyt`), keeping argument parsing, target selection, copying, verification, and container cross-build planning in JAyoTee instead of a growing shell script.
+The launcher is intentionally thin. It sets the JAyoTee source root and runs the compiled `stdlib:Vendor` tool (`tools/jyt_vendor.jyt`), keeping argument parsing, target selection, copying, verification, and container cross-build planning in JAyoTee instead of a growing shell script.
 
 ## What vendoring does
 
@@ -25,7 +25,7 @@ JAyoTee copies the current platform dist into:
 For an exact vendor root:
 
 ```sh
-./bin/jayotee vendor --vendor-dir ../my_app/vendor/hey
+./bin/jayotee vendor --vendor-dir ../my_app/vendor/jayotee
 ```
 
 JAyoTee copies into:
@@ -38,7 +38,7 @@ A successful run prints:
 
 ```text
 vendored JAyoTee 0.99.xa for darwin-arm64
-source: /path/to/hey/dist/hey-0.99.xa-darwin-arm64
+source: /path/to/jayotee/dist/jayotee-0.1.6-darwin-arm64
 dest:   /path/to/app/vendor/jayotee/darwin-arm64
 stdlib:Web present
 ```
@@ -64,14 +64,14 @@ Use `--repo` or `--vendor-dir`, not both.
 On an M3 Mac:
 
 ```sh
-cd "$HOME/dev/hey-lang"
+cd "$HOME/dev/jayotee"
 ./bin/jayotee vendor --repo "$HOME/dev/my_app"
 
 cd "$HOME/dev/my_app"
 vendor/jayotee/darwin-arm64/bin/jayotee --version
 make check
 git status --short
-git add vendor/hey
+git add vendor/jayotee
 git commit -m "Revendor JAyoTee $(vendor/jayotee/darwin-arm64/bin/jayotee --version) darwin-arm64"
 ./bin/update_llm
 ```
@@ -87,7 +87,7 @@ vendor/jayotee/darwin-arm64/
 When `--target` differs from the host target and the target is Linux, `stdlib:Vendor` can run the vendoring command inside Docker or Podman with a matching `--platform`.
 
 ```sh
-cd "$HOME/dev/hey-lang"
+cd "$HOME/dev/jayotee"
 ./bin/jayotee vendor \
   --repo "$HOME/dev/my_app" \
   --target linux-x64 \
@@ -98,7 +98,7 @@ cd "$HOME/dev/hey-lang"
 
 The container installs the source-build dependencies in `debian:bookworm-slim`, builds the Linux distribution with `make dist-host`, verifies that distribution inside the target container, and only then publishes it to the host app repository.
 
-The release build uses the same current LLVM pointer mode as an ordinary JAyoTee build. Vendoring does not force an older LLVM compatibility mode into `hey-selfc`; the release compiler, semantic HIR emitter, ABI MIR lowering, and target verification all use one tested LLVM contract.
+The release build uses the same current LLVM pointer mode as an ordinary JAyoTee build. Vendoring does not force an older LLVM compatibility mode into `jayotee-selfc`; the release compiler, semantic HIR emitter, ABI MIR lowering, and target verification all use one tested LLVM contract.
 
 This is good for producing a runnable vendored Linux binary. It is not a trustworthy performance benchmark environment.
 
@@ -111,7 +111,7 @@ file vendor/jayotee/linux-x64/bin/jayotee
 find vendor/jayotee/linux-x64/stdlib -maxdepth 1 -type f | sort | tail
 
 git status --short
-git add vendor/hey
+git add vendor/jayotee
 git commit -m "Revendor JAyoTee linux-x64"
 ./bin/update_llm
 ```
@@ -137,7 +137,7 @@ Vendor.run(['--repo', '../app'])
 
 ## Verification
 
-After copying, vendoring writes a tiny program that imports `stdlib:Json` and runs it with `HEY_STDLIB_PATH` pointing at the vendored stdlib. This catches broken launcher, stdlib, or import-path layouts before the command reports success.
+After copying, vendoring writes a tiny program that imports `stdlib:Json` and runs it with `JYT_STDLIB_PATH` pointing at the vendored stdlib. This catches broken launcher, stdlib, or import-path layouts before the command reports success.
 
 ## Should vendoring copy docs?
 
@@ -155,7 +155,7 @@ Minimal mode copies only `bin/`, `stdlib/`, `Version.jyt`, and `README.md`.
 
 `Known Developer` is an Apple distribution property. To get that label for people outside your machine, sign with an Apple Developer ID certificate and notarize the distributed artifact with Apple. Local vendoring cannot fake Developer ID or notarization.
 
-For app repos on your own Mac, `hey-vendor` can still make the vendored Darwin binaries easier to run:
+For app repos on your own Mac, `jayotee vendor` can still make the vendored Darwin binaries easier to run:
 
 ```sh
 ./bin/jayotee vendor \

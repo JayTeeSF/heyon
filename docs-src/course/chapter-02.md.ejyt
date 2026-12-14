@@ -10,16 +10,16 @@ walk each stage in detail.
 
 ```mermaid
 flowchart LR
-    SRC["<%= lang_name %> source<br/>(<%= lang_ext %> files)"] --> P["Parser<br/><i>HeyParser</i>"]
-    P --> SEM["Semantic analysis<br/><i>HeySemantics + HeyHir</i>"]
+    SRC["<%= lang_name %> source<br/>(<%= lang_ext %> files)"] --> P["Parser<br/><i>JytSyntaxTree</i>"]
+    P --> SEM["Semantic analysis<br/><i>JytProgramResolution + JytHir</i>"]
     SEM --> HIR["HIR<br/>(typed program IR)"]
-    HIR --> LOW["Lowering<br/><i>HeyMir</i>"]
-    LOW --> MIR["MIR<br/>(textual ABI IR)"]
-    MIR --> EMIT["LLVM emission<br/><i>HeyLlvm</i>"]
+    HIR --> LOW["Lowering<br/><i>JytMir</i>"]
+    LOW --> MIR["MIR<br/>(SSA ABI IR)"]
+    MIR --> EMIT["LLVM emission<br/><i>JytMirLlvm</i>"]
     EMIT --> LL[".ll file<br/>(LLVM IR text)"]
     LL --> LINK["Object + link<br/>(thin native step)"]
     LINK --> EXE["Executable"]
-    RT["Runtime PAL<br/>(hey_runtime_bundle.c)"] -.->|linked in when needed| LINK
+    RT["Runtime PAL<br/>(jyt_runtime_bundle.c)"] -.->|linked in when needed| LINK
 ```
 
 Modules written in *italics* above are ordinary <%= lang_name %> source files in
@@ -63,7 +63,7 @@ below it can trust the format.
 **LLVM emission** (Chapter 9). **LLVM** is a widely used, open-source
 compiler infrastructure; its own textual IR (a `.ll` file) can be
 turned into fast machine code for essentially every mainstream
-processor. <%= lang_name %>'s back end, the `HeyLlvm` module, translates MIR text
+processor. <%= lang_name %>'s back end, the `JytMirLlvm` module, translates MIR
 into LLVM IR text. By targeting LLVM, <%= lang_name %> gets decades of optimization
 and portability work for free — while keeping every *decision* about
 what code to generate in <%= lang_name %> source.
@@ -92,13 +92,13 @@ Three reasons, and they recur throughout this book:
 
 | Stage | Lives in | Language |
 |---|---|---|
-| Parser | `stdlib/HeyParser.jyt` | <%= lang_name %> |
-| Semantics + HIR | `stdlib/HeySemantics.jyt`, `stdlib/JytHir.jyt` | <%= lang_name %> |
+| Parser | `stdlib/JytTokens.jyt`, `stdlib/JytSyntaxTree.jyt` | <%= lang_name %> |
+| Semantics + HIR | `stdlib/JytProgramResolution.jyt`, `stdlib/JytHir.jyt` | <%= lang_name %> |
 | MIR lowering | `stdlib/JytMir.jyt` | <%= lang_name %> |
-| LLVM emission | `stdlib/HeyLlvm.jyt` | <%= lang_name %> |
-| Pipeline driver | `tools/hey_selfc.jyt`, `tools/jyt_selfc_pipeline.jyt` | <%= lang_name %> |
-| Runtime PAL | `runtime/jyt_runtime_bundle.c` (`runtime/hey_rt_*.c`, `runtime/pal_*.c`) | C |
-| Launcher + linker step | thin native `heyc` shell | C |
+| LLVM emission | `stdlib/JytMirLlvm.jyt` | <%= lang_name %> |
+| Pipeline driver | `tools/jyt_selfc_pipeline.jyt` | <%= lang_name %> |
+| Runtime PAL | `runtime/jyt_runtime_bundle.c` (`runtime/jyt_rt_*.c`, `runtime/pal_*.c`) | C |
+| Launcher + linker step | thin native `<%= lang_cli %>` driver (`runtime/jyt_cli_driver.c`) | C |
 
 Chapters 6–10 give per-file function signatures for each of these.
 

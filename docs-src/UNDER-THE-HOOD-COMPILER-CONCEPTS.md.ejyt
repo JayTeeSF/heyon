@@ -366,7 +366,7 @@ end
 **Status:** Live in `v0.1.6`
 
 ### Plain-English picture
-Writing a world-class machine-code generator for ARM64, x86_64, macOS, Linux, Windows, iOS, and Android from scratch takes decades. Instead, once <%= lang_name %>'s own MIR verifier finishes checking safety, ownership, and types, `JytMirLlvm` emits **LLVM IR** (`.ll`) — a clean, typed, portable assembly language annotated with `!range` and `!tbaa` (Type-Based Alias Analysis) metadata.
+Writing a world-class machine-code generator for ARM64, x86_64, macOS, Linux, Windows, iOS, and Android from scratch takes decades. Instead, once <%= lang_name %>'s own MIR verifier finishes checking safety, ownership, and types, `JytMirLlvm` emits **LLVM IR** (`.ll`) — a clean, typed, portable assembly language annotated with `!alias.scope` / `!noalias` (memory aliasing), `!prof` (branch weights), `!llvm.loop` (loop optimization hints), `alwaysinline`, and `musttail`.
 
 Then **LLVM** takes over:
 1. **`opt -O3`** runs decades of battle-tested optimizations: inlining, loop vectorization (NEON / AVX), constant folding, dead-code elimination, and tail-call elimination (`musttail`).
@@ -381,14 +381,14 @@ Normally, a compiler optimizes your `.jyt` code in Room A and compiles the C run
 And when you just want an instant edit-compile-run loop during development, `<%= lang_cli %> build --dev --tier0` skips LLVM `-O3` altogether and emits native Mach-O/ELF code straight from pure <%= lang_name %> (`JytMirTier0.jyt`).
 
 ### Where it lives in <%= lang_name %>
-- `stdlib/JytMirLlvm.jyt` — deterministic LLVM IR encoder (`!range`, `!tbaa`, `alwaysinline`, `musttail`).
+- `stdlib/JytMirLlvm.jyt` — deterministic LLVM IR encoder (`!alias.scope`/`!noalias`, `!prof`, `!llvm.loop`, `alwaysinline`, `musttail`).
 - `stdlib/JytMirTier0.jyt` — pure-<%= lang_name %> Tier-0 native dev backend.
 - `Makefile` & `runtime/jyt_rt_member_*.c` — builds `libjyt_rt_thinlto.a` with `-flto=thin`.
 - `tools/jyt_codegen_sdk.jyt` — packages hermetic `opt`, `llc`, and `lld` into the zero-dependency slim SDK.
 
 ### Go deeper
 - Chris Lattner and Vikram Adve, [*LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation*](https://llvm.org/pubs/2004-01-30-CGO-LLVM.html) (CGO 2004).
-- [*LLVM Language Reference Manual*](https://llvm.org/docs/LangRef.html) (`!range`, `!tbaa`, `musttail`, `alwaysinline`).
+- [*LLVM Language Reference Manual*](https://llvm.org/docs/LangRef.html) (`!alias.scope`, `!noalias`, `!prof`, `!llvm.loop`, `musttail`, `alwaysinline`).
 - Teresa Johnson, Mehdi Amini, and Xinliang David Li, [*ThinLTO: Scalable and Incremental LTO*](https://dl.acm.org/doi/10.1109/CGO.2017.7863733) (CGO 2017).
 
 ---

@@ -32,7 +32,7 @@ JAyoTee source (user .jyt / .jytx modules + pure-JAyoTee stdlib/*.jyt)
    SSA, borrow, credit, region, and L-ACT-37 blocking-call invariants verified before emission
    (inspected directly by `jayotee explain --ownership --regions --warn-boxed`)
         |
-        +---> JytMirLlvm: LLVM SSA (!range, !tbaa, alwaysinline) + cached ThinLTO OS PAL (libjyt_rt_thinlto.a) + hermetic llc/lld
+        +---> JytMirLlvm: LLVM SSA (!alias.scope/!noalias, !prof, !llvm.loop, alwaysinline, musttail) + cached ThinLTO OS PAL (libjyt_rt_thinlto.a) + hermetic llc/lld
         |       -> standalone binaries (jayotee build), 2–3 ms cached script runs (jayotee), jayotee test,
         |          and compiled REPL prompt entries (jayotee / jayotee -i via tools/jyt_repl.jyt + Native.open)
         |

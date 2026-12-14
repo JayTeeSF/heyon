@@ -64,38 +64,13 @@ and pinned by exact-output specs (this very file is one).
 
 Three cooperating modules:
 
-**`stdlib/HeySemantics.jyt`** (~240 lines) — program-level scanning
-and import/symbol checks:
-
-```jayotee
-fn hey_semantics_scan_forms_value(source: str, text: str) -> boxed
-fn hey_semantics_collect_symbols_value(forms: boxed) -> boxed
-fn hey_semantics_check_imports_value(forms: boxed, errors: boxed) -> boxed
-
-module HeySemantics
-  fn analyze_text(source, text)
-  fn analyze_file(path)
-end
-```
-
-**`stdlib/HeySemanticBuiltins.jyt`** (~340 lines) — the builtin
-contract checker (string- and comment-aware, multi-line-call-aware):
-
-```jayotee
-fn hey_semantic_builtin_arg_count_scan(expr: str, start: i64, finish: i64) -> i64
-fn hey_semantic_builtin_expr_error_scan(expr: str) -> str
-
-module HeySemanticBuiltins
-  fn validate_tree(tree: boxed) -> boxed
-  fn validate_source(text: str) -> boxed
-end
-```
+**`stdlib/JytProgramResolution.jyt`** — program-level resolution, module closure, and import/symbol checks (successor to the early prototype `HeySemantics` / `HeySemanticBuiltins` split).
 
 **`stdlib/JytHir.jyt`** (~2,000 lines) — typing and HIR emission. The
 public API:
 
 ```jayotee
-module HeyHir
+module JytHir
   fn admitted_program(held: boxed, source: str, source_hash: str, graph_digest: str) -> boxed
   fn admitted_expression(node: boxed, frame: boxed) -> boxed
   fn emit_file_to_path(source: str, output: str, resolution: str) -> bool

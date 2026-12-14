@@ -79,7 +79,7 @@ Jobs let you declare bounded versions of:
 - enqueue capacity and backpressure;
 - retained results;
 - retries and capped exponential backoff (`backoff_ms` and `max_backoff_ms`);
-- per-attempt timeouts (`attempt_timeout_ns`) and graceful-then-interrupt cancellation (`HEY_JOBS_CANCEL_GRACE_MS`, 5 seconds by default before interrupting runaway JAyoTee loops at a safepoint);
+- per-attempt timeouts (`attempt_timeout_ns`) and graceful-then-interrupt cancellation (`JYT_JOBS_CANCEL_GRACE_MS`, 5 seconds by default before interrupting runaway JAyoTee loops at a safepoint);
 - dead letters;
 - idempotency keys (`idempotency_capacity`);
 - durable journals and replay (`journal_path`);

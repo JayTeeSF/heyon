@@ -10,16 +10,16 @@ walk each stage in detail.
 
 ```mermaid
 flowchart LR
-    SRC["JAyoTee source<br/>(.jyt files)"] --> P["Parser<br/><i>HeyParser</i>"]
-    P --> SEM["Semantic analysis<br/><i>HeySemantics + HeyHir</i>"]
+    SRC["JAyoTee source<br/>(.jyt files)"] --> P["Parser<br/><i>JytSyntaxTree</i>"]
+    P --> SEM["Semantic analysis<br/><i>JytProgramResolution + JytHir</i>"]
     SEM --> HIR["HIR<br/>(typed program IR)"]
-    HIR --> LOW["Lowering<br/><i>HeyMir</i>"]
-    LOW --> MIR["MIR<br/>(textual ABI IR)"]
-    MIR --> EMIT["LLVM emission<br/><i>HeyLlvm</i>"]
+    HIR --> LOW["Lowering<br/><i>JytMir</i>"]
+    LOW --> MIR["MIR<br/>(SSA ABI IR)"]
+    MIR --> EMIT["LLVM emission<br/><i>JytMirLlvm</i>"]
     EMIT --> LL[".ll file<br/>(LLVM IR text)"]
     LL --> LINK["Object + link<br/>(thin native step)"]
     LINK --> EXE["Executable"]
-    RT["Runtime PAL<br/>(hey_runtime_bundle.c)"] -.->|linked in when needed| LINK
+    RT["Runtime PAL<br/>(jyt_runtime_bundle.c)"] -.->|linked in when needed| LINK
 ```
 
 Modules written in *italics* above are ordinary JAyoTee source files in
@@ -63,7 +63,7 @@ below it can trust the format.
 **LLVM emission** (Chapter 9). **LLVM** is a widely used, open-source
 compiler infrastructure; its own textual IR (a `.ll` file) can be
 turned into fast machine code for essentially every mainstream
-processor. JAyoTee's back end, the `HeyLlvm` module, translates MIR text
+processor. JAyoTee's back end, the `JytMirLlvm` module, translates MIR
 into LLVM IR text. By targeting LLVM, JAyoTee gets decades of optimization
 and portability work for free — while keeping every *decision* about
 what code to generate in JAyoTee source.
@@ -92,13 +92,13 @@ Three reasons, and they recur throughout this book:
 
 | Stage | Lives in | Language |
 |---|---|---|
-| Parser | `stdlib/HeyParser.jyt` | JAyoTee |
-| Semantics + HIR | `stdlib/HeySemantics.jyt`, `stdlib/JytHir.jyt` | JAyoTee |
+| Parser | `stdlib/JytTokens.jyt`, `stdlib/JytSyntaxTree.jyt` | JAyoTee |
+| Semantics + HIR | `stdlib/JytProgramResolution.jyt`, `stdlib/JytHir.jyt` | JAyoTee |
 | MIR lowering | `stdlib/JytMir.jyt` | JAyoTee |
-| LLVM emission | `stdlib/HeyLlvm.jyt` | JAyoTee |
-| Pipeline driver | `tools/hey_selfc.jyt`, `tools/jyt_selfc_pipeline.jyt` | JAyoTee |
-| Runtime PAL | `runtime/jyt_runtime_bundle.c` (`runtime/hey_rt_*.c`, `runtime/pal_*.c`) | C |
-| Launcher + linker step | thin native `heyc` shell | C |
+| LLVM emission | `stdlib/JytMirLlvm.jyt` | JAyoTee |
+| Pipeline driver | `tools/jyt_selfc_pipeline.jyt` | JAyoTee |
+| Runtime PAL | `runtime/jyt_runtime_bundle.c` (`runtime/jyt_rt_*.c`, `runtime/pal_*.c`) | C |
+| Launcher + linker step | thin native `jayotee` driver (`runtime/jyt_cli_driver.c`) | C |
 
 Chapters 6–10 give per-file function signatures for each of these.
 

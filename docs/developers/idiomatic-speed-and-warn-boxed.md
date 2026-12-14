@@ -15,12 +15,12 @@ Tier 1 — Proven i64 (JytMirFacts interval proof):
   [ 64-bit signed two's-complement CPU register ]  -> 1-cycle add / mul / and / shl
 
 Tier 2 — Unbounded 63-bit InlineInt (register-tagged in LSB):
-  bits 63..1: signed 63-bit payload (±4.61e18)   | bit 0 = 0 (inline register value)
-  bits 63..1: aligned JytBigInt* heap pointer    | bit 0 = 1 (overflow past 63 bits)
+  bits 63..1: signed 63-bit payload (±4.61e18)   | bit 0 = 1 (inline register value)
+  bits 63..1: aligned JytBigInt* heap pointer    | bit 0 = 0 (overflow past 63 bits)
 ```
 
 - **Bounded loops and specialized workers run in raw `i64`/`i32` registers:** When `JytMirFacts` proves an expression fits 64 bits—counted-loop induction variables, `IntArray` accumulators, guard-narrowed branches, `Bytes.at` values in `0..255`, masked hashes, or `seed_range` specialized worker parameters—`JytMirLlvm` emits raw hardware instructions (`add`, `mul`, `and`, `or`, `xor`, `shl`, `ashr`).
-- **Unbounded integers use 63-bit Least Significant Bit (`LSB`) `InlineInt`:** Even when static bounds aren't proven, integers in `[-2^62, 2^62 - 1]` stay in one 64-bit CPU register with `(word & 1) == 0` and zero heap allocation, promoting to a heap `BigInt` only when a hardware overflow flag fires.
+- **Unbounded integers use 63-bit Least Significant Bit (`LSB`) `InlineInt`:** Even when static bounds aren't proven, integers in `[-2^62, 2^62 - 1]` stay in one 64-bit CPU register with `(word & 1) != 0` and zero heap allocation, promoting to a heap `BigInt` only when a hardware overflow flag fires.
 - **Bitwise and word-level intrinsics:** `& | ^ << >>` operate on two's-complement integers (a negative shift count exits with status `70`; `<<` past 63 bits promotes cleanly to `BigInt`; `>>` by 63 or more yields `0` or `-1`). For explicit fixed-width unsigned word math and little-endian header decoding, use `Bits.ctz64`, `Bits.clz64`, `Bits.popcount64`, `Bits.bswap64`, wrapping `Bits.u64_add` / `Bits.u64_sub` / `Bits.u64_mul` / `Bits.u64_shr`, and `Binary.read_u64_le` / `Binary.read_i64_le` / `Binary.read_u32_le`:
 
 ```jayotee

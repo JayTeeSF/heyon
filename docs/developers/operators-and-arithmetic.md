@@ -80,7 +80,7 @@ Whole-number overflow widens rather than silently wrapping:
 # 9223372036854775808
 ```
 
-When `HeyMirFacts` proves an expression fits signed 64-bit bounds, it runs in raw `i64` CPU registers; unbounded integers run in a single 64-bit register via 63-bit Least Significant Bit (`LSB`) `InlineInt` (`[-2^62, 2^62 - 1]`, zero heap allocation) and promote to a heap `BigInt` on hardware overflow.
+When `JytMirFacts` proves an expression fits signed 64-bit bounds, it runs in raw `i64` CPU registers; unbounded integers run in a single 64-bit register via 63-bit Least Significant Bit (`LSB`) `InlineInt` (`[-2^62, 2^62 - 1]`, zero heap allocation) and promote to a heap `BigInt` on hardware overflow.
 
 `Math.pow` and `**` preserve a whole result when the mathematics stays whole. Fractional or negative exponents may produce decimals. A complex result is rejected rather than silently producing a complex value or NaN.
 

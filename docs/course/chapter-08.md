@@ -92,7 +92,7 @@ At ~650 lines, lowering is the smallest stage — by design: most
 intelligence sits in HIR typing before it and LLVM emission after it.
 
 ```jayotee
-module HeyMir
+module JytMir
   fn lower_module_configured(hir_module: boxed, configuration: boxed) -> boxed  # typed HIR -> typed MIR
   fn lower_physical_module(module_value: boxed) -> boxed                        # typed MIR -> physical MIR
   fn verify_physical_module(module_value: boxed) -> boxed
@@ -107,7 +107,7 @@ end
 | `hey_mir_abi_type(value: str) -> str` (l. 21) | the type table above |
 | `hey_mir_operation_valid?(line: str) -> bool` (l. 451) | per-record validation |
 
-Note that `validate_text` exists here (and in `HeyHir`): each stage
+Note that `validate_text` exists here (and in `JytHir`): each stage
 can *check* its own format independently of producing it. The pipeline
 driver validates at every hand-off, so a malformed intermediate fails
 loudly at the boundary it crossed, not three stages later.

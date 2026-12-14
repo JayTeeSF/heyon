@@ -177,7 +177,7 @@ runtime-dispatch site into static scalar code. The read-only
 flows into runtime dispatch (its coverage is growing; today it
 reports boxed `*` sites), with the exact conversion that would
 make it static — and the opt-in strict mode
-(`HEY_STRICT_DISPATCH=1`) turns those sites into diagnostics that
+(`JYT_STRICT_DISPATCH=1`) turns those sites into diagnostics that
 offer the same options (`x.to_i * 4` for arithmetic, `x.to_s * 4`
 for repetition) instead of dispatching at runtime.
 
