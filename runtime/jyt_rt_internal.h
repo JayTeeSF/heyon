@@ -1131,12 +1131,33 @@ static inline JytValue *jyt_json_find_value(JytJsonObject *object, const char *k
            key_var##__stop && ((void)value_var, 1); key_var##__stop = 0)
 
 typedef enum {
-  JYT_ARRAY_REPR_EMPTY = 0,
-  JYT_ARRAY_REPR_I64   = 1,
-  JYT_ARRAY_REPR_F64   = 2,
-  JYT_ARRAY_REPR_BOXED = 3,
-  JYT_ARRAY_REPR_BOOL  = 4
+  JYT_ARRAY_REPR_EMPTY  = 0,
+  JYT_ARRAY_REPR_I64    = 1,
+  JYT_ARRAY_REPR_F64    = 2,
+  JYT_ARRAY_REPR_BOXED  = 3,
+  JYT_ARRAY_REPR_BOOL   = 4,
+  JYT_ARRAY_REPR_RECORD = 5
 } JytArrayRepr;
+
+#define JYT_RECORD_ARRAY_MAX_FIELDS 15u
+
+typedef struct JytRecordArrayBuf {
+  const JytFlatRecordDesc *desc; /* non-NULL for flat-packed AoS; NULL for shaped JytValue AoS */
+  const char *const *keys;       /* static key table (borrowed, immortal for program lifetime) */
+  uint32_t shape_id;             /* canonical interned shape_id (non-zero) */
+  uint32_t layout_id;            /* desc->layout_id when flat; 0 when shaped */
+  uint32_t field_count;          /* 1..JYT_RECORD_ARRAY_MAX_FIELDS */
+  uint32_t elem_bytes;           /* byte stride per element (multiple of 8) */
+  uint32_t has_managed;          /* 1 if any slot may hold refcounted JytValue; 0 if pure primitive */
+  uint32_t reserved;
+  uint64_t pad_align;
+} JytRecordArrayBuf;
+
+_Static_assert(sizeof(JytRecordArrayBuf) == 48,
+               "JytRecordArrayBuf header must be 48 bytes (16-byte aligned payload)");
+_Static_assert(offsetof(JytRecordArrayBuf, layout_id) == 20 &&
+               offsetof(JytRecordArrayBuf, elem_bytes) == 28,
+               "JytMirLlvm record-array fast paths rely on JytRecordArrayBuf {layout_id@20, elem_bytes@28, data@48}");
 
 struct JytJsonArray {
   size_t refs; /* I5 stage (a) -- see the note on JytJsonObject::refs */
@@ -1148,6 +1169,7 @@ struct JytJsonArray {
     int64_t *i64_items;
     double *f64_items;
     uint8_t *bool_items;
+    JytRecordArrayBuf *rec_buf;
   } storage;
 };
 
@@ -1199,6 +1221,7 @@ extern const uint8_t jyt_llvm_rt_hooks_flag;
 #endif
 
 static inline JytValue jyt_json_array_get_elem(const JytJsonArray *array, size_t index);
+JYT_RT_INTERNAL JytValue jyt_json_array_materialize_record_elem(const JytJsonArray *array, size_t index);
 
 struct JytBytesBacking {
   atomic_size_t refs;
@@ -2418,6 +2441,7 @@ JYT_RT_INTERNAL JytValue jyt_rc_cow_unshare_array(JytValue collection);
 JYT_RT_INTERNAL void jyt_buffer_dispose(JytBuffer *buffer);
 JYT_RT_INTERNAL int jyt_i64_to_decimal(char *out, int64_t value);
 JYT_RT_INTERNAL void jyt_buffer_init(JytBuffer *buffer);
+JYT_RT_INTERNAL void jyt_buffer_reserve(JytBuffer *buffer, size_t extra);
 JYT_RT_INTERNAL void jyt_buffer_append(JytBuffer *buffer, const char *text);
 JYT_RT_INTERNAL void jyt_buffer_append_slice(JytBuffer *buffer, const char *text, size_t len);
 JYT_RT_INTERNAL const char *jyt_shape_kind_name(JytValue value);
@@ -2560,7 +2584,8 @@ JYT_RT_INTERNAL void jyt_workers_jobs_reset_init_state(void);
 _Static_assert(JYT_JSON_ARRAY_REPR_SHIFT == 59 &&
                JYT_ARRAY_REPR_I64 == 1 &&
                JYT_ARRAY_REPR_F64 == 2 &&
-               JYT_ARRAY_REPR_BOOL == 4,
+               JYT_ARRAY_REPR_BOOL == 4 &&
+               JYT_ARRAY_REPR_RECORD == 5,
                "JytJsonArray capacity repr bits must fit 3-bit repr + 3 flags in 64-bit size_t");
 #endif
 
@@ -2608,10 +2633,38 @@ static inline JytValue jyt_json_array_get_elem(const JytJsonArray *array, size_t
     return jyt_bool(array->storage.bool_items[index] != 0);
   case JYT_ARRAY_REPR_BOXED:
     return array->storage.items[index];
+  case JYT_ARRAY_REPR_RECORD:
   case JYT_ARRAY_REPR_EMPTY:
   default:
     return jyt_nil();
   }
+}
+
+static inline JytValue jyt_json_array_clone_elem(const JytJsonArray *array, size_t index) {
+  switch (jyt_json_array_repr(array)) {
+  case JYT_ARRAY_REPR_I64:
+    return jyt_i64_to_value(array->storage.i64_items[index]);
+  case JYT_ARRAY_REPR_F64:
+    return jyt_f64_to_value_unchecked(array->storage.f64_items[index]);
+  case JYT_ARRAY_REPR_BOOL:
+    return jyt_bool(array->storage.bool_items[index] != 0);
+  case JYT_ARRAY_REPR_BOXED:
+    return jyt_value_clone(array->storage.items[index]);
+  case JYT_ARRAY_REPR_RECORD:
+    return jyt_json_array_materialize_record_elem(array, index);
+  case JYT_ARRAY_REPR_EMPTY:
+  default:
+    return jyt_nil();
+  }
+}
+
+static inline JytValue jyt_json_array_borrow_elem(const JytJsonArray *array, size_t index, int *must_release) {
+  if (__builtin_expect(jyt_json_array_repr(array) == JYT_ARRAY_REPR_RECORD, 0)) {
+    *must_release = 1;
+    return jyt_json_array_materialize_record_elem(array, index);
+  }
+  *must_release = 0;
+  return jyt_json_array_get_elem(array, index);
 }
 
 

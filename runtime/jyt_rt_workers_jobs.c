@@ -1904,10 +1904,12 @@ static void jyt_jobs_pal_init_slot(JytJobSlot *job) {
   if (isolated_replay.kind == JYT_ARRAY && isolated_replay.as.array_value) {
     JytJsonArray *arr = isolated_replay.as.array_value;
     for (size_t i = 0; i < arr->count; i++) {
-      JytValue item = jyt_json_array_get_elem(arr, i);
+      int item_rel = 0;
+      JytValue item = jyt_json_array_borrow_elem(arr, i, &item_rel);
       long rid = jyt_json_long_field(item, "receipt_id", 0);
       long att = jyt_json_long_field(item, "attempt", 1);
       JytValue payload = jyt_json_get_key_borrowed(&item, "payload");
+      if (item_rel) jyt_value_release(item);
       long p_idx = jyt_named_job_partition_index(job, payload);
       JytNamedJobCompletion *completion = (JytNamedJobCompletion *)jyt_xmalloc(sizeof(JytNamedJobCompletion));
       completion->job = job;
@@ -3145,7 +3147,7 @@ JytValue *jyt_llvm_workers_map_parallel_value(JytValue *items_box, JytValue *fn_
     jyt_json_array_resize_storage(out, count, JYT_ARRAY_REPR_BOXED);
     JytValue local_fn = jyt_value_copy_isolated(fn_v);
     for (size_t i = 0; i < count; i++) {
-      JytValue elem = jyt_value_clone(jyt_json_array_get_elem(arr, i));
+      JytValue elem = jyt_json_array_clone_elem(arr, i);
       jyt_json_array_append_take(out, jyt_map_parallel_run_item(&local_fn, elem, (long)i, pass_index));
     }
     jyt_value_release(local_fn);
@@ -3166,7 +3168,10 @@ JytValue *jyt_llvm_workers_map_parallel_value(JytValue *items_box, JytValue *fn_
   batch.fn_copies = (JytValue *)jyt_xmalloc(sizeof(JytValue) * eff_conc);
   batch.fn_in_use = (unsigned char *)calloc(eff_conc, 1);
   for (size_t i = 0; i < count; i++) {
-    batch.inputs[i] = jyt_value_copy_isolated(jyt_json_array_get_elem(arr, i));
+    int elem_rel = 0;
+    JytValue elem = jyt_json_array_borrow_elem(arr, i, &elem_rel);
+    batch.inputs[i] = jyt_value_copy_isolated(elem);
+    if (elem_rel) jyt_value_release(elem);
     batch.results[i] = jyt_nil();
   }
   for (size_t s = 0; s < eff_conc; s++) {
@@ -3298,9 +3303,11 @@ JytValue *jyt_llvm_streams_stage_parallel_value(JytValue *entries_box, JytValue 
     long *seqs = (long *)jyt_xmalloc(sizeof(long) * bcount);
     JytValue *orig_vals = (JytValue *)jyt_xmalloc(sizeof(JytValue) * bcount);
     for (size_t i = 0; i < bcount; i++) {
-      JytValue entry = jyt_json_array_get_elem(in_arr, offset + i);
+      int entry_rel = 0;
+      JytValue entry = jyt_json_array_borrow_elem(in_arr, offset + i, &entry_rel);
       seqs[i] = entry.kind == JYT_JSON ? jyt_json_long_field(entry, "sequence", (long)(offset + i)) : (long)(offset + i);
       JytValue v = entry.kind == JYT_JSON ? jyt_json_get_key_borrowed(&entry, "value") : jyt_value_clone(entry);
+      if (entry_rel) jyt_value_release(entry);
       orig_vals[i] = v;
     }
 
@@ -3516,8 +3523,8 @@ JytValue *jyt_llvm_jobs_collect_unordered_value(JytValue *job_box, JytValue *rec
     size_t progressed = 0;
     for (size_t i = 0; i < n; i++) {
       if (done[i]) continue;
-      JytValue rcpt = jyt_json_array_get_elem(in_r, i);
-      JytValue outcome = jyt_jobs_named_result_builtin(jyt_value_clone(job_v), jyt_value_clone(rcpt), jyt_int(0));
+      JytValue rcpt = jyt_json_array_clone_elem(in_r, i);
+      JytValue outcome = jyt_jobs_named_result_builtin(jyt_value_clone(job_v), rcpt, jyt_int(0));
       int ok = jyt_json_bool_field(outcome, "ok");
       if (ok) {
         JytJsonObject *item = jyt_json_object_new();

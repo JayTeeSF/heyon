@@ -2021,7 +2021,8 @@ JytValue jyt_io_select_async_builtin(JytValue handles_value, JytValue timeout_va
   JytIoAsyncEntry *entries = input_count ? (JytIoAsyncEntry *)jyt_xmalloc(sizeof(JytIoAsyncEntry) * input_count) : NULL;
   size_t entry_count = 0;
   for (size_t i = 0; i < input_count; i++) {
-    JytValue item = jyt_json_array_get_elem(handles_value.as.array_value, i);
+    int item_rel = 0;
+    JytValue item = jyt_json_array_borrow_elem(handles_value.as.array_value, i, &item_rel);
     JytValue handle_value = jyt_nil();
     short interests = POLLIN;
     if (item.kind == JYT_IO_HANDLE) handle_value = jyt_value_clone(item);
@@ -2038,6 +2039,7 @@ JytValue jyt_io_select_async_builtin(JytValue handles_value, JytValue timeout_va
       }
       jyt_value_release(readable); jyt_value_release(writable);
     }
+    if (item_rel) jyt_value_release(item);
     if (handle_value.kind != JYT_IO_HANDLE || !handle_value.as.io_handle_value || interests == 0) { jyt_value_release(handle_value); continue; }
     JytIoHandle *handle = handle_value.as.io_handle_value;
     pthread_mutex_lock(&handle->mutex);
@@ -3216,7 +3218,8 @@ JytValue *jyt_llvm_http_batch_raw_value(JytValue *specs_box, long concurrency) {
   for (size_t i = 0; i < count; i++) {
     slots[i].fd = -1;
     slots[i].state = JYT_HTTP_BATCH_PENDING;
-    JytValue spec = jyt_json_array_get_elem(arr, i);
+    int spec_rel = 0;
+    JytValue spec = jyt_json_array_borrow_elem(arr, i, &spec_rel);
     slots[i].host = jyt_object_field_cstr_dup(spec, "host");
     slots[i].port = jyt_object_field_int(spec, "port", -1);
     slots[i].secure = (int)jyt_object_field_int(spec, "secure", 0);
@@ -3234,6 +3237,7 @@ JytValue *jyt_llvm_http_batch_raw_value(JytValue *specs_box, long concurrency) {
       slots[i].tx_buf[slots[i].tx_len] = '\0';
     }
     jyt_value_release(req_v);
+    if (spec_rel) jyt_value_release(spec);
   }
 
   jyt_worker_before_blocking();

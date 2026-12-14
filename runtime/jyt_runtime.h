@@ -1031,6 +1031,12 @@ _Static_assert(sizeof(JytFlatRecordDesc) == 48, "JytFlatRecordDesc must stay 48 
 
 JytValue *jyt_llvm_flat_record_new_box(JytFlatRecordDesc *desc, JytJsonObject **out_obj);
 JytValue *jyt_llvm_flat_record_new_box_reg(void *arena_ptr, JytFlatRecordDesc *desc, JytJsonObject **out_obj);
+unsigned char *jyt_llvm_array_push_flat_record_begin(JytValue *collection, JytFlatRecordDesc *desc, JytJsonObject **out_fallback_obj, int64_t take_receiver);
+JytValue *jyt_llvm_array_push_flat_record_finish(JytValue *collection, JytJsonObject *fallback_obj, int64_t take_receiver);
+JytValue *jyt_llvm_array_borrow_record_field_ic_into(JytValue *collection, int64_t index, const char *key, size_t key_len, _Atomic uint64_t *ic, _Atomic uint64_t *ric, JytValue *tmp, int64_t check_bounds);
+int64_t jyt_llvm_array_get_record_field_i64_ic(JytValue *collection, int64_t index, const char *key, size_t key_len, _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds);
+JytValue *jyt_llvm_array_get_record_field_val_ic(JytValue *collection, int64_t index, const char *key, size_t key_len, _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds);
+int64_t jyt_llvm_json_try_encode_record_array_str(JytValue *root, int64_t canonical, JytStr *out, int64_t consume_root);
 void jyt_llvm_flat_slot_store_value(JytValue *dst_slot, JytValue *val_box, int64_t take);
 void jyt_llvm_flat_slot_store_str16(JytValue *dst_slot, const JytStr *str_val, int64_t take);
 void jyt_llvm_value_release_inline(JytValue *v);

@@ -903,7 +903,7 @@ JytValue jyt_add(JytValue left, JytValue right) {
     const JytJsonArray *sides[2] = { left.as.array_value, right.as.array_value };
     for (int side = 0; side < 2; side++) {
       size_t count = sides[side] ? sides[side]->count : 0;
-      for (size_t i = 0; i < count; i++) jyt_json_array_append_take(joined, jyt_value_clone(jyt_json_array_get_elem(sides[side], i)));
+      for (size_t i = 0; i < count; i++) jyt_json_array_append_take(joined, jyt_json_array_clone_elem(sides[side], i));
     }
     JytValue result = jyt_json_array_value_take(joined);
     jyt_owned_binary_drop(&left);
@@ -1218,6 +1218,73 @@ static int jyt_value_equal_raw(JytValue left, JytValue right);
 /* Two Arrays, or two Maps, compared structurally: an Array element by element in order, a Map by its key set and
  * then key by key in any order. Every nested value goes back through jyt_value_equal_raw, so it compares exactly
  * as it does bare (1 == 1.0, actors and handles by identity, a Secret only with a Secret). Nothing is encoded. */
+static inline JytValue jyt_record_array_slot_value_view(const JytRecordArrayBuf *buf, const unsigned char *row, uint32_t k) {
+  if (buf->desc) {
+    uint8_t sk = buf->desc->slot_kinds[k];
+    size_t foff = (size_t)(buf->desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+    if (sk == JYT_FLAT_SLOT_I64) {
+      int64_t iv;
+      memcpy(&iv, row + foff, sizeof(iv));
+      return jyt_i64_to_value(iv);
+    }
+    if (sk == JYT_FLAT_SLOT_F64) {
+      double fv;
+      memcpy(&fv, row + foff, sizeof(fv));
+      return jyt_f64_to_value_unchecked(fv);
+    }
+    if (sk == JYT_FLAT_SLOT_BOOL) return jyt_bool(row[foff] != 0u);
+    if (sk == JYT_FLAT_SLOT_NIL) return jyt_nil();
+    return *(const JytValue *)(const void *)(row + foff);
+  }
+  return ((const JytValue *)(const void *)row)[k];
+}
+
+static int jyt_record_array_row_equal_obj(const JytRecordArrayBuf *buf, size_t idx, JytJsonObject *obj) {
+  if (!obj) return 0;
+  size_t obj_live = 0;
+  JYT_JSON_FOREACH_KV(rk, rv, obj) { (void)rk; (void)rv; obj_live++; }
+  if (obj_live != (size_t)buf->field_count) return 0;
+  const unsigned char *row = (const unsigned char *)(const void *)(buf + 1) + idx * (size_t)buf->elem_bytes;
+  for (uint32_t k = 0; k < buf->field_count; k++) {
+    const char *key = buf->keys[k] ? buf->keys[k] : "";
+    JytValue other_tmp;
+    JytValue *other = jyt_json_find_value_range_into(obj, key, strlen(key), &other_tmp);
+    if (!other) return 0;
+    if (!jyt_value_equal_raw(jyt_record_array_slot_value_view(buf, row, k), *other)) return 0;
+  }
+  return 1;
+}
+
+static int jyt_record_array_rows_equal(const JytRecordArrayBuf *la, size_t lidx,
+                                       const JytRecordArrayBuf *ra, size_t ridx) {
+  if (la->field_count != ra->field_count) return 0;
+  const unsigned char *lrow = (const unsigned char *)(const void *)(la + 1) + lidx * (size_t)la->elem_bytes;
+  const unsigned char *rrow = (const unsigned char *)(const void *)(ra + 1) + ridx * (size_t)ra->elem_bytes;
+  if (la->shape_id == ra->shape_id && la->shape_id != 0u) {
+    for (uint32_t k = 0; k < la->field_count; k++) {
+      if (!jyt_value_equal_raw(jyt_record_array_slot_value_view(la, lrow, k),
+                               jyt_record_array_slot_value_view(ra, rrow, k))) return 0;
+    }
+    return 1;
+  }
+  for (uint32_t k = 0; k < la->field_count; k++) {
+    const char *lk = la->keys[k] ? la->keys[k] : "";
+    size_t lkl = strlen(lk);
+    int found = 0;
+    for (uint32_t j = 0; j < ra->field_count; j++) {
+      const char *rk = ra->keys[j] ? ra->keys[j] : "";
+      if (rk == lk || (strlen(rk) == lkl && memcmp(rk, lk, lkl) == 0)) {
+        if (!jyt_value_equal_raw(jyt_record_array_slot_value_view(la, lrow, k),
+                                 jyt_record_array_slot_value_view(ra, rrow, j))) return 0;
+        found = 1;
+        break;
+      }
+    }
+    if (!found) return 0;
+  }
+  return 1;
+}
+
 static int jyt_container_equal_raw(JytValue left, JytValue right) {
   if (left.kind == JYT_ARRAY) {
     JytJsonArray *left_array = left.as.array_value, *right_array = right.as.array_value;
@@ -1225,9 +1292,34 @@ static int jyt_container_equal_raw(JytValue left, JytValue right) {
     size_t count = left_array ? left_array->count : 0;
     if (count != (right_array ? right_array->count : 0)) return 0;
     if (!count) return 1;
-    if (jyt_json_array_repr(left_array) == JYT_ARRAY_REPR_I64 &&
-        jyt_json_array_repr(right_array) == JYT_ARRAY_REPR_I64) {
+    JytArrayRepr lrepr = jyt_json_array_repr(left_array);
+    JytArrayRepr rrepr = jyt_json_array_repr(right_array);
+    if (lrepr == JYT_ARRAY_REPR_I64 && rrepr == JYT_ARRAY_REPR_I64) {
       return memcmp(left_array->storage.i64_items, right_array->storage.i64_items, count * sizeof(int64_t)) == 0;
+    }
+    if (lrepr == JYT_ARRAY_REPR_RECORD && rrepr == JYT_ARRAY_REPR_RECORD) {
+      const JytRecordArrayBuf *lb = left_array->storage.rec_buf;
+      const JytRecordArrayBuf *rb = right_array->storage.rec_buf;
+      for (size_t i = 0; i < count; i++) {
+        if (!jyt_record_array_rows_equal(lb, i, rb, i)) return 0;
+      }
+      return 1;
+    }
+    if (lrepr == JYT_ARRAY_REPR_RECORD) {
+      const JytRecordArrayBuf *lb = left_array->storage.rec_buf;
+      for (size_t i = 0; i < count; i++) {
+        JytValue rv = jyt_json_array_get_elem(right_array, i);
+        if (rv.kind != JYT_JSON || !jyt_record_array_row_equal_obj(lb, i, rv.as.json_value)) return 0;
+      }
+      return 1;
+    }
+    if (rrepr == JYT_ARRAY_REPR_RECORD) {
+      const JytRecordArrayBuf *rb = right_array->storage.rec_buf;
+      for (size_t i = 0; i < count; i++) {
+        JytValue lv = jyt_json_array_get_elem(left_array, i);
+        if (lv.kind != JYT_JSON || !jyt_record_array_row_equal_obj(rb, i, lv.as.json_value)) return 0;
+      }
+      return 1;
     }
     for (size_t i = 0; i < count; i++) {
       if (!jyt_value_equal_raw(jyt_json_array_get_elem(left_array, i), jyt_json_array_get_elem(right_array, i))) return 0;
@@ -1657,6 +1749,17 @@ JYT_ALWAYS_INLINE JytValue *jyt_llvm_add_value_take_left(JytValue *left, JytValu
       }
       if (__builtin_expect(left->box_refs >= JYT_IMMORTAL_REFS32, 1)) {
         return jyt_llvm_box_int(r);
+      }
+    }
+  } else if (left && right && left->kind == JYT_FLOAT && right->kind == JYT_FLOAT) {
+    double r = left->as.float_value + right->as.float_value;
+    if (__builtin_expect(__builtin_fabs(r) < __builtin_inf(), 1)) {
+      if (left->box_refs == 0u) {
+        left->as.float_value = r;
+        return left;
+      }
+      if (__builtin_expect(left->box_refs >= JYT_IMMORTAL_REFS32, 1)) {
+        return jyt_llvm_box_value(jyt_float(r));
       }
     }
   }

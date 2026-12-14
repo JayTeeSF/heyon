@@ -18,7 +18,7 @@ JytValue jyt_callable_bound_at(JytValue value, long index) {
   JytValue environment = value.as.callable_value->environment;
   if (environment.kind != JYT_ARRAY || !environment.as.array_value || (size_t)index >= environment.as.array_value->count) return jyt_nil();
   if (jyt_rc_assert_enabled) jyt_callable_assert_one_thread(value.as.callable_value);
-  return jyt_value_clone(jyt_json_array_get_elem(environment.as.array_value, (size_t)index));
+  return jyt_json_array_clone_elem(environment.as.array_value, (size_t)index);
 }
 
 JYT_RT_INTERNAL JytValue jyt_callable_make(JytKind kind, const char *name, long arity, JytValue environment,
@@ -555,7 +555,7 @@ JytValue *jyt_llvm_callable_call_packed_value(JytValue *callable, const char *ca
       long total = bound + pos_count;
       JytValue *items = jyt_xmalloc((size_t)(total > 0 ? total : 1) * sizeof(JytValue));
       for (long i = 0; i < bound; ++i) items[i] = jyt_callable_bound_at(*callable, i);
-      for (long i = 0; i < pos_count; ++i) items[bound + i] = jyt_value_clone(jyt_json_array_get_elem(pos_arr, (size_t)i));
+      for (long i = 0; i < pos_count; ++i) items[bound + i] = jyt_json_array_clone_elem(pos_arr, (size_t)i);
       positional = jyt_json_array_new_values((size_t)total, items);
       free(items);
     }
@@ -588,7 +588,7 @@ JytValue *jyt_llvm_callable_call_packed_value(JytValue *callable, const char *ca
   }
   JytValue **unpacked = pos_count > 0 ? jyt_xmalloc((size_t)pos_count * sizeof(*unpacked)) : NULL;
   for (long i = 0; i < pos_count; ++i) {
-    unpacked[i] = jyt_llvm_box_value(jyt_value_clone(jyt_json_array_get_elem(pos_arr, (size_t)i)));
+    unpacked[i] = jyt_llvm_box_value(jyt_json_array_clone_elem(pos_arr, (size_t)i));
   }
   return jyt_callable_invoke_unpacked_guarded(callable, unpacked, pos_count);
 }

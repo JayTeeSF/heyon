@@ -7376,7 +7376,7 @@ JytValue *jyt_llvm_dist_actor_spawn_by_def_value(JytValue *def_or_name, JytValue
   }
   JytValue *owned_args = argc ? (JytValue *)jyt_xmalloc(sizeof(JytValue) * argc) : NULL;
   for (size_t i = 0; i < argc; i++) {
-    owned_args[i] = jyt_value_clone(jyt_json_array_get_elem(arr, i));
+    owned_args[i] = jyt_json_array_clone_elem(arr, i);
   }
   JytValue spawned = jyt_actor_spawn_record_owned(label, step, state_count > 0 ? (size_t)state_count : 0, argc, owned_args);
   free(owned_args);
