@@ -807,8 +807,13 @@ static JytValue jyt_native_call_dispatch_borrowed(const JytValue *handle_value, 
   }
   char error[1024] = {0};
   int converted = 1;
+  int args_are_records = (jyt_json_array_repr(arguments_value->as.array_value) == JYT_ARRAY_REPR_RECORD);
+  size_t populated_args = 0;
   for (size_t i = 0; i < argument_count; i++) {
-    arg_elems[i] = jyt_json_array_get_elem(arguments_value->as.array_value, i);
+    arg_elems[i] = args_are_records
+                     ? jyt_json_array_materialize_record_elem(arguments_value->as.array_value, i)
+                     : jyt_json_array_get_elem(arguments_value->as.array_value, i);
+    populated_args = i + 1;
     if (!jyt_native_value_from_hey(&arg_elems[i], function->argument_tags[i], &arguments[i], error, sizeof(error))) {
       converted = 0;
       break;
@@ -864,6 +869,9 @@ static JytValue jyt_native_call_dispatch_borrowed(const JytValue *handle_value, 
       if (error[0]) out = jyt_result_error_cstr("native_result_unsupported", error);
       else out = jyt_result_ok_take(converted_result);
     }
+  }
+  if (args_are_records) {
+    for (size_t i = 0; i < populated_args; i++) jyt_value_release(arg_elems[i]);
   }
   if (arguments && arguments != stack_args) free(arguments);
 

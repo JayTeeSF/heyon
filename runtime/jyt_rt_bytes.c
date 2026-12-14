@@ -772,8 +772,11 @@ static int jyt_codec_enc_value(JytCodecEncCtx *ctx, const JytValue *v) {
         return 1;
       }
       for (size_t i = 0; i < count; i++) {
-        JytValue elem = jyt_json_array_get_elem(arr, i);
-        if (!jyt_codec_enc_value(ctx, &elem)) return 0;
+        int rel = 0;
+        JytValue elem = jyt_json_array_borrow_elem(arr, i, &rel);
+        int ok = jyt_codec_enc_value(ctx, &elem);
+        if (rel) jyt_value_release(elem);
+        if (!ok) return 0;
       }
       return 1;
     }

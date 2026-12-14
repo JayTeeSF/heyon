@@ -1588,7 +1588,7 @@ JYT_RT_INTERNAL void jyt_buffer_init(JytBuffer *buffer) {
   buffer->data[0] = '\0';
 }
 
-static void jyt_buffer_reserve(JytBuffer *buffer, size_t extra) {
+JYT_RT_INTERNAL void jyt_buffer_reserve(JytBuffer *buffer, size_t extra) {
   if (buffer->length == SIZE_MAX || extra > SIZE_MAX - buffer->length - 1) {
     fprintf(stderr, "hey: string buffer is too large\n"); abort();
   }

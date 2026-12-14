@@ -2166,9 +2166,31 @@ static int jyt_value_has_region_storage(JytValue value) {
   if (value.kind == JYT_ARRAY && value.as.array_value) {
     JytJsonArray *arr = value.as.array_value;
     if (jyt_json_array_in_region(arr) || jyt_json_array_storage_in_region(arr)) return 1;
-    if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
+    JytArrayRepr arr_repr = jyt_json_array_repr(arr);
+    if (arr_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         if (jyt_value_has_region_storage(arr->storage.items[i])) return 1;
+      }
+    } else if (arr_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
+      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      const unsigned char *base = (const unsigned char *)(const void *)(buf + 1);
+      if (buf->desc) {
+        const JytFlatRecordDesc *desc = buf->desc;
+        for (size_t i = 0; i < arr->count; i++) {
+          const unsigned char *row = base + i * (size_t)buf->elem_bytes;
+          for (uint32_t k = 0; k < buf->field_count; k++) {
+            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+              const JytValue *sv = (const JytValue *)(const void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+              if (jyt_value_has_region_storage(*sv)) return 1;
+            }
+          }
+        }
+      } else {
+        const JytValue *vals = (const JytValue *)(const void *)base;
+        size_t total = arr->count * (size_t)buf->field_count;
+        for (size_t i = 0; i < total; i++) {
+          if (jyt_value_has_region_storage(vals[i])) return 1;
+        }
       }
     }
     return 0;

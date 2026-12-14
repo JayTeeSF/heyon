@@ -1074,6 +1074,268 @@ JYT_RT_INTERNAL JytValue jyt_json_array_value_take(JytJsonArray *array) {
 }
 
 
+JYT_RT_INTERNAL JytJsonObject *jyt_json_shaped_new_uninit(const char *const *keys, uint32_t count);
+
+/* =========================================================================
+ * Track B (Pos 991.3): JYT_ARRAY_REPR_RECORD -- Contiguous AoS Record Arrays
+ *
+ * Homogeneous arrays of flat or shaped records store fields contiguously in a
+ * single JytRecordArrayBuf allocation (48-byte 16B-aligned header followed by
+ * cap * elem_bytes payload). Pure-primitive records copy/drop in O(1) memcpy /
+ * free with zero per-element JytJsonObject heap allocations; records containing
+ * managed JytValue fields retain/release those slots cleanly under Perceus COW.
+ * Inserting any incompatible shape or non-record widens once to BOXED.
+ * ========================================================================= */
+static inline unsigned char *jyt_record_array_data(const JytRecordArrayBuf *buf) {
+  return (unsigned char *)(void *)(buf + 1);
+}
+
+static size_t jyt_record_array_total_bytes(size_t cap, uint32_t elem_bytes) {
+  if (elem_bytes > 0u && cap > (SIZE_MAX - sizeof(JytRecordArrayBuf)) / (size_t)elem_bytes) {
+    fprintf(stderr, "hey: out of memory\n");
+    abort();
+  }
+  return sizeof(JytRecordArrayBuf) + cap * (size_t)elem_bytes;
+}
+
+static void jyt_record_array_alloc_buf(JytJsonArray *array, size_t cap,
+                                       const JytFlatRecordDesc *desc,
+                                       const char *const *keys,
+                                       uint32_t shape_id, uint32_t layout_id,
+                                       uint32_t field_count, uint32_t elem_bytes,
+                                       uint32_t has_managed) {
+  size_t total = jyt_record_array_total_bytes(cap, elem_bytes);
+  int old_inline = jyt_json_array_values_inline(array);
+  int old_reg_storage = jyt_json_array_storage_in_region(array);
+  void *old_raw = array->storage.raw_data;
+  size_t new_storage_flag = 0;
+  JytRecordArrayBuf *buf = NULL;
+  if (jyt_json_array_in_region(array)) {
+    buf = (JytRecordArrayBuf *)jyt_region_carve_aux_for(array, total);
+    if (buf) new_storage_flag = JYT_JSON_ARRAY_STORAGE_REGION_FLAG;
+  }
+  if (!buf) {
+    buf = (JytRecordArrayBuf *)malloc(total);
+    if (!buf) { fprintf(stderr, "hey: out of memory\n"); abort(); }
+  }
+  buf->desc = desc;
+  buf->keys = keys;
+  buf->shape_id = shape_id;
+  buf->layout_id = layout_id;
+  buf->field_count = field_count;
+  buf->elem_bytes = elem_bytes;
+  buf->has_managed = has_managed;
+  buf->reserved = 0u;
+  buf->pad_align = 0ULL;
+  if (old_raw && !old_inline && !old_reg_storage) free(old_raw);
+  array->storage.rec_buf = buf;
+  array->capacity = cap | (array->capacity & JYT_JSON_ARRAY_REGION_FLAG) |
+                    new_storage_flag | jyt_json_array_repr_bits(JYT_ARRAY_REPR_RECORD);
+}
+
+static void jyt_record_array_grow(JytJsonArray *array, size_t next_cap) {
+  JytRecordArrayBuf *old_buf = array->storage.rec_buf;
+  uint32_t elem_bytes = old_buf->elem_bytes;
+  size_t total = jyt_record_array_total_bytes(next_cap, elem_bytes);
+  size_t copy_bytes = sizeof(JytRecordArrayBuf) + array->count * (size_t)elem_bytes;
+  int old_inline = jyt_json_array_values_inline(array);
+  int old_reg_storage = jyt_json_array_storage_in_region(array);
+  if (jyt_json_array_in_region(array)) {
+    JytRecordArrayBuf *carved = (JytRecordArrayBuf *)jyt_region_carve_aux_for(array, total);
+    if (carved) {
+      memcpy(carved, old_buf, copy_bytes);
+      if (!old_inline && !old_reg_storage) free(old_buf);
+      array->storage.rec_buf = carved;
+      array->capacity = next_cap | JYT_JSON_ARRAY_REGION_FLAG | JYT_JSON_ARRAY_STORAGE_REGION_FLAG |
+                        jyt_json_array_repr_bits(JYT_ARRAY_REPR_RECORD);
+      return;
+    }
+  }
+  JytRecordArrayBuf *buf;
+  if (old_inline || old_reg_storage) {
+    buf = (JytRecordArrayBuf *)malloc(total);
+    if (buf) memcpy(buf, old_buf, copy_bytes);
+  } else {
+    buf = (JytRecordArrayBuf *)realloc(old_buf, total);
+  }
+  if (!buf) { fprintf(stderr, "hey: out of memory\n"); abort(); }
+  array->storage.rec_buf = buf;
+  array->capacity = next_cap | (array->capacity & JYT_JSON_ARRAY_REGION_FLAG) |
+                    jyt_json_array_repr_bits(JYT_ARRAY_REPR_RECORD);
+}
+
+static inline void jyt_record_array_zero_managed_slot(const JytRecordArrayBuf *buf, unsigned char *slot) {
+  if (!buf->has_managed) return;
+  if (buf->desc) {
+    const JytFlatRecordDesc *desc = buf->desc;
+    for (uint32_t k = 0; k < buf->field_count; k++) {
+      if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+        JytValue *sv = (JytValue *)(void *)(slot + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+        *sv = jyt_nil();
+      }
+    }
+  } else {
+    JytValue *vals = (JytValue *)(void *)slot;
+    for (uint32_t k = 0; k < buf->field_count; k++) vals[k] = jyt_nil();
+  }
+}
+
+static inline void jyt_record_array_release_slot(const JytRecordArrayBuf *buf, size_t index) {
+  if (!buf->has_managed) return;
+  unsigned char *slot = jyt_record_array_data(buf) + index * (size_t)buf->elem_bytes;
+  if (buf->desc) {
+    const JytFlatRecordDesc *desc = buf->desc;
+    for (uint32_t k = 0; k < buf->field_count; k++) {
+      if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+        JytValue *sv = (JytValue *)(void *)(slot + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+        jyt_value_release(*sv);
+      }
+    }
+  } else {
+    JytValue *vals = (JytValue *)(void *)slot;
+    for (uint32_t k = 0; k < buf->field_count; k++) jyt_value_release(vals[k]);
+  }
+}
+
+static void jyt_record_array_retain_range(const JytRecordArrayBuf *buf, size_t start, size_t count) {
+  if (!buf->has_managed || count == 0) return;
+  unsigned char *base = jyt_record_array_data(buf) + start * (size_t)buf->elem_bytes;
+  if (buf->desc) {
+    const JytFlatRecordDesc *desc = buf->desc;
+    for (size_t i = 0; i < count; i++) {
+      unsigned char *slot = base + i * (size_t)buf->elem_bytes;
+      for (uint32_t k = 0; k < buf->field_count; k++) {
+        if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+          JytValue *sv = (JytValue *)(void *)(slot + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+          *sv = jyt_value_for_storage(jyt_value_clone(*sv));
+        }
+      }
+    }
+  } else {
+    JytValue *vals = (JytValue *)(void *)base;
+    size_t total = count * (size_t)buf->field_count;
+    for (size_t i = 0; i < total; i++) {
+      vals[i] = jyt_value_for_storage(jyt_value_clone(vals[i]));
+    }
+  }
+}
+
+static inline int jyt_record_array_obj_compatible(const JytRecordArrayBuf *buf, const JytJsonObject *obj) {
+  if (!buf || !obj) return 0;
+  if (buf->desc) {
+    if (!jyt_json_object_is_flat(obj)) return 0;
+    const JytFlatRecordDesc *odesc = jyt_json_flat_desc(obj);
+    if (__builtin_expect(odesc == buf->desc, 1)) return 1;
+    if (buf->layout_id != 0u && odesc &&
+        __atomic_load_n(&odesc->layout_id, __ATOMIC_RELAXED) == buf->layout_id) {
+      return 1;
+    }
+    return 0;
+  }
+  return jyt_json_object_is_shaped(obj) &&
+         obj->count == buf->field_count &&
+         obj->shape_id != 0u &&
+         obj->shape_id == buf->shape_id;
+}
+
+static inline void jyt_record_array_write_from_obj(const JytRecordArrayBuf *buf,
+                                                   unsigned char *slot,
+                                                   JytJsonObject *obj,
+                                                   int consume_obj) {
+  uint32_t refs = __atomic_load_n(&obj->refs, __ATOMIC_ACQUIRE);
+  int move_fields = consume_obj && (refs == 1u);
+  if (buf->desc) {
+    memcpy(slot, (const unsigned char *)obj + JYT_JSON_SHAPED_VALUES_OFFSET, buf->elem_bytes);
+    if (!move_fields && buf->has_managed) {
+      const JytFlatRecordDesc *desc = buf->desc;
+      for (uint32_t k = 0; k < buf->field_count; k++) {
+        if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+          JytValue *sv = (JytValue *)(void *)(slot + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+          *sv = jyt_value_for_storage(jyt_value_clone(*sv));
+        }
+      }
+    }
+    if (consume_obj) {
+      if (move_fields) {
+        if (obj->capacity & JYT_JSON_SHAPED_REGION_FLAG) jyt_region_object_died(obj);
+        else jyt_small_give(obj, (size_t)buf->desc->total_bytes);
+      } else {
+        jyt_json_object_release(obj);
+      }
+    }
+    return;
+  }
+  JytValue *dst = (JytValue *)(void *)slot;
+  JytValue *src = jyt_json_shaped_values(obj);
+  if (move_fields) {
+    memcpy(dst, src, (size_t)buf->field_count * sizeof(JytValue));
+    if (obj->capacity & JYT_JSON_SHAPED_REGION_FLAG) jyt_region_object_died(obj);
+    else jyt_small_give(obj, JYT_JSON_SHAPED_VALUES_OFFSET + (size_t)obj->count * sizeof(JytValue));
+  } else {
+    for (uint32_t k = 0; k < buf->field_count; k++) {
+      dst[k] = jyt_value_for_storage(jyt_value_clone(src[k]));
+    }
+    if (consume_obj) jyt_json_object_release(obj);
+  }
+}
+
+static JytJsonObject *jyt_record_array_materialize_obj(const JytRecordArrayBuf *buf, size_t index, int move_fields) {
+  const unsigned char *src = jyt_record_array_data(buf) + index * (size_t)buf->elem_bytes;
+  if (buf->desc) {
+    const JytFlatRecordDesc *desc = buf->desc;
+    size_t bytes = (size_t)desc->total_bytes;
+    JytJsonObject *obj = (JytJsonObject *)jyt_region_carve_object(bytes);
+    uint32_t region_flag = obj ? JYT_JSON_SHAPED_REGION_FLAG : 0u;
+    if (!obj) {
+      obj = (JytJsonObject *)jyt_small_take(bytes);
+      jyt_alloc_note_xmalloc(bytes);
+    }
+    obj->refs = 1u;
+    obj->count = buf->field_count;
+    obj->capacity = buf->field_count | JYT_JSON_FLAT_FLAG | region_flag;
+    obj->shape_id = buf->shape_id;
+    obj->entries = (JytJsonPair *)(void *)desc;
+    memcpy((unsigned char *)obj + JYT_JSON_SHAPED_VALUES_OFFSET, src, buf->elem_bytes);
+    if (!move_fields && buf->has_managed) {
+      for (uint32_t k = 0; k < buf->field_count; k++) {
+        if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+          JytValue *sv = (JytValue *)(void *)((unsigned char *)obj + desc->offsets[k]);
+          *sv = jyt_value_for_storage(jyt_value_clone(*sv));
+        }
+      }
+    }
+    return obj;
+  }
+  JytJsonObject *obj = jyt_json_shaped_new_uninit(buf->keys, buf->field_count);
+  obj->shape_id = buf->shape_id;
+  JytValue *dst = jyt_json_shaped_values(obj);
+  const JytValue *svals = (const JytValue *)(const void *)src;
+  if (move_fields) {
+    memcpy(dst, svals, (size_t)buf->field_count * sizeof(JytValue));
+  } else {
+    for (uint32_t k = 0; k < buf->field_count; k++) {
+      dst[k] = jyt_value_for_storage(jyt_value_clone(svals[k]));
+    }
+  }
+  return obj;
+}
+
+JYT_RT_INTERNAL JytValue jyt_json_array_materialize_record_elem(const JytJsonArray *array, size_t index) {
+  if (!array || jyt_json_array_repr(array) != JYT_ARRAY_REPR_RECORD || !array->storage.rec_buf) {
+    return jyt_nil();
+  }
+  return jyt_json_value_take(jyt_record_array_materialize_obj(array->storage.rec_buf, index, 0));
+}
+
+static inline int jyt_record_array_buf_compatible(const JytRecordArrayBuf *a, const JytRecordArrayBuf *b) {
+  if (!a || !b) return 0;
+  if (a->desc || b->desc) {
+    if (!a->desc || !b->desc) return 0;
+    return a->desc == b->desc || (a->layout_id != 0u && a->layout_id == b->layout_id);
+  }
+  return a->field_count == b->field_count && a->shape_id != 0u && a->shape_id == b->shape_id;
+}
+
 /* The one place an array's element storage changes size inside a given representation. Inline values are copied
  * out to malloc (the inline flag is cleared); the region flag is kept. */
 JYT_RT_INTERNAL void jyt_json_array_resize_storage(JytJsonArray *array, size_t next, JytArrayRepr repr) {
@@ -1134,6 +1396,11 @@ static void jyt_json_array_ensure_boxed(JytJsonArray *array) {
   } else if (repr == JYT_ARRAY_REPR_BOOL) {
     const uint8_t *src = array->storage.bool_items;
     for (size_t i = 0; i < count; i++) items[i] = jyt_bool(src[i] != 0);
+  } else if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
+    const JytRecordArrayBuf *buf = array->storage.rec_buf;
+    for (size_t i = 0; i < count; i++) {
+      items[i] = jyt_json_value_take(jyt_record_array_materialize_obj(buf, i, 1));
+    }
   }
   if (!jyt_json_array_values_inline(array) && !jyt_json_array_storage_in_region(array)) free(array->storage.raw_data);
   array->storage.items = items;
@@ -1298,6 +1565,61 @@ JYT_RT_INTERNAL void jyt_json_array_append_take(JytJsonArray *array, JytValue va
     jyt_json_array_append_bool(array, value.as.bool_value != 0);
     return;
   }
+  if (value.kind == JYT_JSON && value.as.json_value != NULL) {
+    JytJsonObject *obj = value.as.json_value;
+    int is_flat = jyt_json_object_is_flat(obj);
+    int is_shaped = !is_flat && jyt_json_object_is_shaped(obj);
+    if ((is_flat || is_shaped) && obj->count >= 1u && obj->count <= JYT_RECORD_ARRAY_MAX_FIELDS) {
+      JytArrayRepr repr = jyt_json_array_repr(array);
+      if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf &&
+          jyt_record_array_obj_compatible(array->storage.rec_buf, obj)) {
+        JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_append_take", array);
+        jyt_rc_assert_acyclic(array, value, "jyt_json_array_append_take");
+        size_t cap = jyt_json_array_capacity(array);
+        if (__builtin_expect(array->count == cap, 0)) {
+          jyt_record_array_grow(array, cap ? cap * 2 : 4);
+        }
+        JytRecordArrayBuf *buf = array->storage.rec_buf;
+        unsigned char *slot = jyt_record_array_data(buf) + array->count * (size_t)buf->elem_bytes;
+        jyt_record_array_write_from_obj(buf, slot, obj, 1);
+        array->count++;
+        jyt_alloc_count(JYT_SHARD_ARRAY_APPENDS);
+        return;
+      }
+      if (repr == JYT_ARRAY_REPR_EMPTY) {
+        JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_append_take", array);
+        jyt_rc_assert_acyclic(array, value, "jyt_json_array_append_take");
+        const JytFlatRecordDesc *desc = NULL;
+        const char *const *keys = NULL;
+        uint32_t sid = 0u, lid = 0u, eb = 0u, hm = 0u;
+        if (is_flat) {
+          JytFlatRecordDesc *fdesc = (JytFlatRecordDesc *)(void *)jyt_json_flat_desc(obj);
+          jyt_flat_desc_ensure_ids(fdesc);
+          desc = fdesc;
+          keys = fdesc->keys;
+          sid = __atomic_load_n(&fdesc->shape_id, __ATOMIC_RELAXED);
+          lid = __atomic_load_n(&fdesc->layout_id, __ATOMIC_RELAXED);
+          eb = (uint32_t)(fdesc->total_bytes - JYT_JSON_SHAPED_VALUES_OFFSET);
+          hm = (fdesc->flags & 1u) != 0u ? 1u : 0u;
+        } else {
+          keys = jyt_json_shaped_keys(obj);
+          sid = obj->shape_id ? obj->shape_id : jyt_shaped_keys_shape_id(keys, obj->count);
+          if (sid) obj->shape_id = sid;
+          eb = obj->count * (uint32_t)sizeof(JytValue);
+          hm = 1u;
+        }
+        if (sid != 0u) {
+          size_t cap = jyt_json_array_capacity(array);
+          jyt_record_array_alloc_buf(array, cap ? cap : 4u, desc, keys, sid, lid, obj->count, eb, hm);
+          JytRecordArrayBuf *buf = array->storage.rec_buf;
+          jyt_record_array_write_from_obj(buf, jyt_record_array_data(buf), obj, 1);
+          array->count = 1;
+          jyt_alloc_count(JYT_SHARD_ARRAY_APPENDS);
+          return;
+        }
+      }
+    }
+  }
   void *field_slots[] = {&value};
   JytFrameCleanup field_frame;
   jyt_frame_cleanup_push(&field_frame, field_slots, "V", 1);
@@ -1338,6 +1660,18 @@ JYT_RT_INTERNAL void jyt_json_array_set_take(JytJsonArray *array, size_t index, 
     jyt_json_array_set_bool(array, index, value.as.bool_value != 0);
     return;
   }
+  if (jyt_json_array_repr(array) == JYT_ARRAY_REPR_RECORD &&
+      value.kind == JYT_JSON && value.as.json_value != NULL &&
+      array->storage.rec_buf &&
+      jyt_record_array_obj_compatible(array->storage.rec_buf, value.as.json_value)) {
+    JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_set_take", array);
+    jyt_rc_assert_acyclic(array, value, "jyt_json_array_set_take");
+    JytRecordArrayBuf *buf = array->storage.rec_buf;
+    jyt_record_array_release_slot(buf, index);
+    jyt_record_array_write_from_obj(buf, jyt_record_array_data(buf) + index * (size_t)buf->elem_bytes,
+                                    value.as.json_value, 1);
+    return;
+  }
   void *field_slots[] = {&value};
   JytFrameCleanup field_frame;
   jyt_frame_cleanup_push(&field_frame, field_slots, "V", 1);
@@ -1365,8 +1699,14 @@ JYT_RT_INTERNAL void jyt_json_array_release(JytJsonArray *array) {
       if (__atomic_compare_exchange_n(&array->refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     }
   }
-  if (jyt_json_array_repr(array) == JYT_ARRAY_REPR_BOXED && array->storage.items) {
+  JytArrayRepr rel_repr = jyt_json_array_repr(array);
+  if (rel_repr == JYT_ARRAY_REPR_BOXED && array->storage.items) {
     for (size_t i = 0; i < array->count; i++) jyt_value_release(array->storage.items[i]);
+  } else if (rel_repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
+    JytRecordArrayBuf *buf = array->storage.rec_buf;
+    if (buf->has_managed) {
+      for (size_t i = 0; i < array->count; i++) jyt_record_array_release_slot(buf, i);
+    }
   }
   if (!jyt_json_array_values_inline(array) && !jyt_json_array_storage_in_region(array)) free(array->storage.raw_data);
   if (jyt_json_array_in_region(array)) jyt_region_object_died(array);
@@ -1378,7 +1718,9 @@ JYT_RT_INTERNAL JytJsonArray *jyt_json_array_clone(JytJsonArray *array) {
   JYT_RC_ASSERT_LIVE("json_array", "jyt_json_array_clone (source)", array);
   if (!array || !array->count) return jyt_json_array_new();
   JytArrayRepr repr = jyt_json_array_repr(array);
-  size_t elem_sz = jyt_json_array_elem_size(repr);
+  size_t elem_sz = (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf)
+                     ? (size_t)array->storage.rec_buf->elem_bytes
+                     : jyt_json_array_elem_size(repr);
   size_t count = array->count;
   if (__builtin_expect(jyt_opt_profile_enabled, 0)) {
     jyt_opt_note_cow_copy(sizeof(JytJsonArray) + count * elem_sz,
@@ -1390,6 +1732,22 @@ JYT_RT_INTERNAL JytJsonArray *jyt_json_array_clone(JytJsonArray *array) {
     jyt_alloc_shard_bump(jyt_alloc_shard_local(), JYT_SHARD_DEEP_COPY_BYTES, count * elem_sz);
   }
 #endif
+  if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
+    const JytRecordArrayBuf *src_buf = array->storage.rec_buf;
+    JytJsonArray *copy = jyt_json_array_new();
+    jyt_record_array_alloc_buf(copy, count, src_buf->desc, src_buf->keys,
+                               src_buf->shape_id, src_buf->layout_id,
+                               src_buf->field_count, src_buf->elem_bytes,
+                               src_buf->has_managed);
+    memcpy(jyt_record_array_data(copy->storage.rec_buf),
+           jyt_record_array_data(src_buf),
+           count * (size_t)src_buf->elem_bytes);
+    if (src_buf->has_managed) {
+      jyt_record_array_retain_range(copy->storage.rec_buf, 0, count);
+    }
+    copy->count = count;
+    return copy;
+  }
   /* Homogeneous I64 / F64 / BOOL arrays clone in one memcpy with zero per-element retain loop. */
   if (repr == JYT_ARRAY_REPR_I64 || repr == JYT_ARRAY_REPR_F64 || repr == JYT_ARRAY_REPR_BOOL) {
     size_t payload_bytes = count * elem_sz;
@@ -1467,6 +1825,36 @@ static void jyt_json_array_extend_from(JytJsonArray *array, const JytJsonArray *
     array->count += count;
     return;
   }
+  if (src_repr == JYT_ARRAY_REPR_RECORD && from->storage.rec_buf &&
+      (dst_repr == JYT_ARRAY_REPR_EMPTY ||
+       (dst_repr == JYT_ARRAY_REPR_RECORD &&
+        jyt_record_array_buf_compatible(array->storage.rec_buf, from->storage.rec_buf)))) {
+    size_t old_count = array->count;
+    size_t needed = old_count + count;
+    size_t cap = jyt_json_array_capacity(array);
+    const JytRecordArrayBuf *sbuf_init = from->storage.rec_buf;
+    if (dst_repr == JYT_ARRAY_REPR_EMPTY) {
+      size_t next = cap * 2 > needed ? cap * 2 : needed;
+      jyt_record_array_alloc_buf(array, next, sbuf_init->desc, sbuf_init->keys,
+                                 sbuf_init->shape_id, sbuf_init->layout_id,
+                                 sbuf_init->field_count, sbuf_init->elem_bytes,
+                                 sbuf_init->has_managed);
+    } else if (cap < needed) {
+      size_t next = cap * 2 > needed ? cap * 2 : needed;
+      jyt_record_array_grow(array, next);
+    }
+    const JytRecordArrayBuf *sbuf = from->storage.rec_buf;
+    JytRecordArrayBuf *dbuf = array->storage.rec_buf;
+    size_t eb = (size_t)dbuf->elem_bytes;
+    memmove(jyt_record_array_data(dbuf) + old_count * eb,
+            jyt_record_array_data(sbuf),
+            count * eb);
+    if (dbuf->has_managed) {
+      jyt_record_array_retain_range(dbuf, old_count, count);
+    }
+    array->count = needed;
+    return;
+  }
   jyt_json_array_ensure_boxed(array);
   size_t needed = array->count + count;
   size_t cap = jyt_json_array_capacity(array);
@@ -1474,7 +1862,7 @@ static void jyt_json_array_extend_from(JytJsonArray *array, const JytJsonArray *
     jyt_json_array_resize_storage(array, cap * 2 > needed ? cap * 2 : needed, JYT_ARRAY_REPR_BOXED);
   }
   for (size_t i = 0; i < count; i++) {
-    jyt_json_array_append_take(array, jyt_value_clone(jyt_json_array_get_elem(from, i)));
+    jyt_json_array_append_take(array, jyt_json_array_clone_elem(from, i));
   }
 }
 
@@ -1562,11 +1950,159 @@ JytValue jyt_json_empty_object(void) {
 /* Core formatting & buffer helpers live in jyt_rt_errors.c (rt_core). */
 
 static void jyt_json_append_value_mode(JytBuffer *buffer, JytValue value, int canonical);
+static void jyt_json_append_map_key(JytBuffer *buffer, const char *key, size_t length);
+
+static int jyt_json_key_is_plain_ascii(const char *key, size_t len) {
+  if (!key) return 0;
+  if (len >= 2 && (unsigned char)key[0] == 0xffu) return 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)key[i];
+    if (c < 32u || c == '"' || c == '\\') return 0;
+  }
+  return 1;
+}
+
+static void jyt_json_append_record_array_mode(JytBuffer *buffer, const JytJsonArray *array, int canonical) {
+  const JytRecordArrayBuf *buf = array->storage.rec_buf;
+  uint32_t fc = buf->field_count;
+  const char *const *keys = buf->keys;
+  uint32_t order[JYT_RECORD_ARRAY_MAX_FIELDS];
+  size_t key_lens[JYT_RECORD_ARRAY_MAX_FIELDS];
+  for (uint32_t k = 0; k < fc; k++) {
+    order[k] = k;
+    key_lens[k] = keys[k] ? strlen(keys[k]) : 0u;
+  }
+  if (canonical && fc > 1u) {
+    for (uint32_t i = 1u; i < fc; i++) {
+      uint32_t cur = order[i];
+      const char *ck = keys[cur] ? keys[cur] : "";
+      size_t cl = key_lens[cur];
+      uint32_t j = i;
+      while (j > 0u) {
+        uint32_t prev = order[j - 1u];
+        const char *pk = keys[prev] ? keys[prev] : "";
+        size_t pl = key_lens[prev];
+        size_t shared = pl < cl ? pl : cl;
+        int cmp = shared ? memcmp(pk, ck, shared) : 0;
+        if (cmp == 0) cmp = (pl > cl) - (pl < cl);
+        if (cmp <= 0) break;
+        order[j] = prev;
+        j--;
+      }
+      order[j] = cur;
+    }
+  }
+  char pfx_buf[512];
+  size_t pfx_off[JYT_RECORD_ARRAY_MAX_FIELDS];
+  size_t pfx_len[JYT_RECORD_ARRAY_MAX_FIELDS];
+  size_t pfx_used = 0u;
+  int use_fast_pfx = 1;
+  for (uint32_t m = 0; m < fc; m++) {
+    uint32_t k = order[m];
+    size_t kl = key_lens[k];
+    size_t need = kl + 4u; /* `{"` or `,"` + key + `":` */
+    if (!jyt_json_key_is_plain_ascii(keys[k], kl) || pfx_used + need > sizeof(pfx_buf)) {
+      use_fast_pfx = 0;
+      break;
+    }
+    pfx_off[m] = pfx_used;
+    pfx_len[m] = need;
+    pfx_buf[pfx_used++] = (m == 0u) ? '{' : ',';
+    pfx_buf[pfx_used++] = '"';
+    if (kl) {
+      memcpy(pfx_buf + pfx_used, keys[k], kl);
+      pfx_used += kl;
+    }
+    pfx_buf[pfx_used++] = '"';
+    pfx_buf[pfx_used++] = ':';
+  }
+  size_t row_est = (use_fast_pfx ? pfx_used : (size_t)fc * 16u) + (size_t)fc * 10u + 2u;
+  if (array->count <= (SIZE_MAX - 16u) / (row_est ? row_est : 1u)) {
+    jyt_buffer_reserve(buffer, array->count * row_est + 2u);
+  }
+  const unsigned char *base = jyt_record_array_data(buf);
+  size_t stride = (size_t)buf->elem_bytes;
+  const JytFlatRecordDesc *desc = buf->desc;
+  int display = jyt_display_rendering_active();
+  char num[64];
+  for (size_t i = 0; i < array->count; i++) {
+    if (i > 0u) jyt_buffer_append_char(buffer, ',');
+    if (!use_fast_pfx) jyt_buffer_append_char(buffer, '{');
+    const unsigned char *row = base + i * stride;
+    for (uint32_t m = 0; m < fc; m++) {
+      uint32_t k = order[m];
+      if (use_fast_pfx) {
+        jyt_buffer_append_slice(buffer, pfx_buf + pfx_off[m], pfx_len[m]);
+      } else {
+        if (m > 0u) jyt_buffer_append_char(buffer, ',');
+        jyt_json_append_map_key(buffer, keys[k] ? keys[k] : "", key_lens[k]);
+        jyt_buffer_append_char(buffer, ':');
+      }
+      if (desc) {
+        uint8_t sk = desc->slot_kinds[k];
+        size_t foff = (size_t)(desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+        if (sk == JYT_FLAT_SLOT_I64) {
+          int64_t iv;
+          memcpy(&iv, row + foff, sizeof(iv));
+          int len = jyt_i64_to_decimal(num, iv);
+          jyt_buffer_append_slice(buffer, num, (size_t)len);
+        } else if (sk == JYT_FLAT_SLOT_F64) {
+          double fv;
+          memcpy(&fv, row + foff, sizeof(fv));
+          if (!(display ? jyt_format_double_display(num, sizeof(num), fv)
+                        : jyt_format_double_shortest(num, sizeof(num), fv))) {
+            jyt_runtime_error("JSON cannot encode a non-finite float");
+            jyt_buffer_append_slice(buffer, "null", 4u);
+          } else {
+            jyt_buffer_append(buffer, num);
+          }
+        } else if (sk == JYT_FLAT_SLOT_BOOL) {
+          if (row[foff] != 0u) jyt_buffer_append_slice(buffer, "true", 4u);
+          else jyt_buffer_append_slice(buffer, "false", 5u);
+        } else if (sk == JYT_FLAT_SLOT_NIL) {
+          jyt_buffer_append_slice(buffer, "null", 4u);
+        } else {
+          const JytValue *v = (const JytValue *)(const void *)(row + foff);
+          if (v->kind == JYT_STRING) {
+            jyt_buffer_append_json_string_range(buffer, jyt_string_value_data(v), jyt_string_value_length(v));
+          } else if (v->kind == JYT_INT) {
+            int len = jyt_i64_to_decimal(num, v->as.int_value);
+            jyt_buffer_append_slice(buffer, num, (size_t)len);
+          } else if (v->kind == JYT_BOOL) {
+            if (v->as.bool_value) jyt_buffer_append_slice(buffer, "true", 4u);
+            else jyt_buffer_append_slice(buffer, "false", 5u);
+          } else if (v->kind == JYT_NIL) {
+            jyt_buffer_append_slice(buffer, "null", 4u);
+          } else {
+            jyt_json_append_value_mode(buffer, *v, canonical);
+          }
+        }
+      } else {
+        const JytValue *v = &((const JytValue *)(const void *)row)[k];
+        if (v->kind == JYT_STRING) {
+          jyt_buffer_append_json_string_range(buffer, jyt_string_value_data(v), jyt_string_value_length(v));
+        } else if (v->kind == JYT_INT) {
+          int len = jyt_i64_to_decimal(num, v->as.int_value);
+          jyt_buffer_append_slice(buffer, num, (size_t)len);
+        } else if (v->kind == JYT_BOOL) {
+          if (v->as.bool_value) jyt_buffer_append_slice(buffer, "true", 4u);
+          else jyt_buffer_append_slice(buffer, "false", 5u);
+        } else if (v->kind == JYT_NIL) {
+          jyt_buffer_append_slice(buffer, "null", 4u);
+        } else {
+          jyt_json_append_value_mode(buffer, *v, canonical);
+        }
+      }
+    }
+    jyt_buffer_append_char(buffer, '}');
+  }
+}
 
 static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, int canonical) {
   jyt_buffer_append_char(buffer, '[');
   if (array && array->count) {
-    if (jyt_json_array_repr(array) == JYT_ARRAY_REPR_I64) {
+    JytArrayRepr repr = jyt_json_array_repr(array);
+    if (repr == JYT_ARRAY_REPR_I64) {
       char num[24];
       const int64_t *vals = array->storage.i64_items;
       for (size_t i = 0; i < array->count; i++) {
@@ -1574,6 +2110,8 @@ static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, i
         int len = jyt_i64_to_decimal(num, vals[i]);
         jyt_buffer_append_slice(buffer, num, (size_t)len);
       }
+    } else if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
+      jyt_json_append_record_array_mode(buffer, array, canonical);
     } else {
       for (size_t i = 0; i < array->count; i++) {
         if (i > 0) jyt_buffer_append_char(buffer, ',');
@@ -1582,6 +2120,35 @@ static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, i
     }
   }
   jyt_buffer_append_char(buffer, ']');
+}
+
+int64_t jyt_llvm_json_try_encode_record_array_str(JytValue *root, int64_t canonical, JytStr *out, int64_t consume_root) {
+  if (__builtin_expect(!root || root->kind != JYT_ARRAY || !root->as.array_value ||
+                       jyt_json_array_repr(root->as.array_value) != JYT_ARRAY_REPR_RECORD ||
+                       !root->as.array_value->storage.rec_buf || !out, 1)) {
+    return 0;
+  }
+  JytJsonArray *array = root->as.array_value;
+  if (array->count == 0u) {
+    *out = jyt_str_from_bytes("[]", 2u);
+    if (consume_root) jyt_llvm_release_value_ptr(root);
+    return 1;
+  }
+  JytBuffer buffer;
+  jyt_buffer_init_sds(&buffer);
+  JytValue *root_slot = consume_root ? root : NULL;
+  void *buf_slots[] = {&buffer, &root_slot};
+  JytFrameCleanup buf_frame;
+  jyt_frame_cleanup_push(&buf_frame, buf_slots, "bv", consume_root ? 2 : 1);
+  jyt_buffer_append_char(&buffer, '[');
+  jyt_json_append_record_array_mode(&buffer, array, canonical != 0);
+  jyt_buffer_append_char(&buffer, ']');
+  char *sds = jyt_buffer_finish_sds(&buffer);
+  root_slot = NULL;
+  jyt_frame_cleanup_pop(&buf_frame);
+  if (consume_root) jyt_llvm_release_value_ptr(root);
+  *out = jyt_str_adopt_sds(sds);
+  return 1;
 }
 
 typedef struct JytJsonKeyValueView {
@@ -2333,7 +2900,7 @@ JytValue jyt_json_delete(JytValue collection, JytValue key) {
     JytJsonArray *copy = jyt_json_array_new();
     long index = key.as.int_value;
     JytJsonArray *array = collection.as.array_value;
-    for (size_t i = 0; array && i < array->count; i++) if ((long)i != index) jyt_json_array_append_take(copy, jyt_value_clone(jyt_json_array_get_elem(array, i)));
+    for (size_t i = 0; array && i < array->count; i++) if ((long)i != index) jyt_json_array_append_take(copy, jyt_json_array_clone_elem(array, i));
     jyt_value_release(collection); jyt_value_release(key);
     return jyt_json_array_value_take(copy);
   }
@@ -2396,7 +2963,7 @@ JytValue jyt_json_entries(JytValue value) {
     for (size_t i = 0; value.as.array_value && i < value.as.array_value->count; i++) {
       JytJsonArray *entry = jyt_json_array_new(); entry_owner = jyt_json_array_value_take(entry);
       jyt_json_array_append_take(entry, jyt_int((long)i));
-      jyt_json_array_append_take(entry, jyt_value_clone(jyt_json_array_get_elem(value.as.array_value, i)));
+      jyt_json_array_append_take(entry, jyt_json_array_clone_elem(value.as.array_value, i));
       JytValue moved_entry = entry_owner; entry_owner = jyt_nil();
       jyt_json_array_append_take(array, moved_entry);
     }
@@ -2518,7 +3085,7 @@ JYT_RT_INTERNAL JytValue jyt_json_get_borrowed(const JytValue *collection, const
     size_t index = 0;
     JytJsonArray *array = collection->as.array_value;
     jyt_int_index_size_borrowed(key, &index);
-    return jyt_value_clone(jyt_json_array_get_elem(array, index));
+    return jyt_json_array_clone_elem(array, index);
   }
   if (collection->kind == JYT_BYTES) {
     if (!jyt_value_is_int(*key)) {
@@ -2614,7 +3181,7 @@ static JytValue jyt_json_entries_borrowed(const JytValue *value) {
     for (size_t i = 0; value->as.array_value && i < value->as.array_value->count; i++) {
       JytJsonArray *entry = jyt_json_array_new();
       jyt_json_array_append_take(entry, jyt_int((long)i));
-      jyt_json_array_append_take(entry, jyt_value_clone(jyt_json_array_get_elem(value->as.array_value, i)));
+      jyt_json_array_append_take(entry, jyt_json_array_clone_elem(value->as.array_value, i));
       jyt_json_array_append_take(array, jyt_json_array_value_take(entry));
     }
   } else {
@@ -3033,7 +3600,7 @@ JytValue *jyt_llvm_json_get_index_value(JytValue *collection, long index) {
   if (collection && collection->kind == JYT_ARRAY) {
     if (!jyt_index_position_in_range(collection, index)) return jyt_llvm_box_value(jyt_nil());
     /* Borrow the collection and clone only the selected element; deep-cloning the whole array per indexed read makes ordinary loops O(n^2). */
-    return jyt_llvm_box_value(jyt_value_clone(jyt_json_array_get_elem(collection->as.array_value, (size_t)index)));
+    return jyt_llvm_box_value(jyt_json_array_clone_elem(collection->as.array_value, (size_t)index));
   }
   return jyt_llvm_box_value(jyt_nil());
 }
@@ -3083,7 +3650,7 @@ JytValue *jyt_llvm_index_read_int_value(JytValue *collection, long index) {
   if (collection && collection->kind == JYT_ARRAY && collection->as.array_value &&
       index >= 0 && (size_t)index < collection->as.array_value->count) {
     jyt_alloc_count(JYT_SHARD_JSON_GETS);
-    return jyt_llvm_box_value(jyt_value_clone(jyt_json_array_get_elem(collection->as.array_value, (size_t)index)));
+    return jyt_llvm_box_value(jyt_json_array_clone_elem(collection->as.array_value, (size_t)index));
   }
   JytValue key = jyt_int(index);
   return jyt_llvm_index_read_value(collection, &key);
@@ -4960,7 +5527,7 @@ JytValue *jyt_llvm_for_current_value(JytValue *state) {
     JytJsonArray *src = values[0].as.array_value;
     long idx = values[1].as.int_value;
     if (idx >= 0 && (size_t)idx < src->count) {
-      return jyt_llvm_box_value(jyt_value_clone(jyt_json_array_get_elem(src, (size_t)idx)));
+      return jyt_llvm_box_value(jyt_json_array_clone_elem(src, (size_t)idx));
     }
   }
   return jyt_llvm_box_value(jyt_json_get_borrowed(&values[0], &values[1]));
@@ -5806,12 +6373,40 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
     JytJsonArray *arr = value->as.array_value;
     size_t refs = __atomic_load_n(&arr->refs, __ATOMIC_ACQUIRE);
     if (refs >= JYT_IMMORTAL_REFS_SZ || (refs & JYT_RC_SHARED_ATOMIC_BIT_SZ) != 0u) return;
-    if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
+    JytArrayRepr arr_repr = jyt_json_array_repr(arr);
+    if (arr_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         JytValue *elem = &arr->storage.items[i];
         if (elem->kind == JYT_JSON || elem->kind == JYT_ARRAY || elem->kind == JYT_STRING ||
             elem->kind == JYT_CALLABLE || elem->kind == JYT_ACTOR_DEFINITION) {
           jyt_value_prepare_global_share(elem);
+        }
+      }
+    } else if (arr_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
+      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      unsigned char *base = jyt_record_array_data(buf);
+      if (buf->desc) {
+        const JytFlatRecordDesc *desc = buf->desc;
+        for (size_t i = 0; i < arr->count; i++) {
+          unsigned char *row = base + i * (size_t)buf->elem_bytes;
+          for (uint32_t k = 0; k < buf->field_count; k++) {
+            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+              JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+              if (sv->kind == JYT_JSON || sv->kind == JYT_ARRAY || sv->kind == JYT_STRING ||
+                  sv->kind == JYT_CALLABLE || sv->kind == JYT_ACTOR_DEFINITION) {
+                jyt_value_prepare_global_share(sv);
+              }
+            }
+          }
+        }
+      } else {
+        JytValue *vals = (JytValue *)(void *)base;
+        size_t total = arr->count * (size_t)buf->field_count;
+        for (size_t i = 0; i < total; i++) {
+          if (vals[i].kind == JYT_JSON || vals[i].kind == JYT_ARRAY || vals[i].kind == JYT_STRING ||
+              vals[i].kind == JYT_CALLABLE || vals[i].kind == JYT_ACTOR_DEFINITION) {
+            jyt_value_prepare_global_share(&vals[i]);
+          }
         }
       }
     }
@@ -6299,6 +6894,416 @@ JytValue *jyt_llvm_field_get_flat_ic(const JytValue *collection, const char *key
   return jyt_llvm_field_get_ic(collection, key, key_len, ic);
 }
 
+/* =========================================================================
+ * Track B (Pos 991.3): ThinLTO C fast-path helpers for Flat Record Arrays
+ *   1) jyt_llvm_array_push_flat_record_begin -- direct AoS slot push
+ *   2) jyt_llvm_array_borrow_record_field_ic_into -- zero-alloc arr[i].field
+ *   3) jyt_llvm_array_get_record_field_i64_ic -- direct i64 arr[i].field
+ *   4) jyt_llvm_array_get_record_field_val_ic -- direct boxed arr[i].field
+ * ========================================================================= */
+__attribute__((noinline)) static unsigned char *jyt_llvm_array_push_flat_record_begin_slow(
+    JytValue *collection, JytFlatRecordDesc *desc, JytJsonObject **out_fallback_obj, int64_t take_receiver) {
+  if (out_fallback_obj) *out_fallback_obj = NULL;
+  jyt_rt_containers_ensure_ops();
+  jyt_flat_desc_ensure_ids(desc);
+  if (take_receiver && collection && desc && out_fallback_obj &&
+      collection->box_refs == 0u && collection->kind == JYT_ARRAY &&
+      collection->as.array_value != NULL &&
+      desc->count > 0u && desc->count <= JYT_RECORD_ARRAY_MAX_FIELDS) {
+    JytJsonArray *arr = collection->as.array_value;
+    JYT_RC_ASSERT_LIVE("json_array", "jyt_llvm_array_push_flat_record_begin", arr);
+    if (jyt_rc_array_is_unique(arr)) {
+      JytArrayRepr repr = jyt_json_array_repr(arr);
+      if (repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf != NULL &&
+          arr->storage.rec_buf->desc == desc) {
+        (void)jyt_rc_write_decision(1);
+        size_t cap = jyt_json_array_capacity(arr);
+        if (arr->count == cap) {
+          jyt_record_array_grow(arr, cap ? cap * 2 : 4);
+        }
+        JytRecordArrayBuf *buf = arr->storage.rec_buf;
+        unsigned char *slot = jyt_record_array_data(buf) + arr->count * (size_t)buf->elem_bytes;
+        jyt_record_array_zero_managed_slot(buf, slot);
+        arr->count++;
+        jyt_alloc_count(JYT_SHARD_ARRAY_APPENDS);
+        return slot;
+      }
+      if (repr == JYT_ARRAY_REPR_EMPTY) {
+        uint32_t sid = __atomic_load_n(&desc->shape_id, __ATOMIC_RELAXED);
+        uint32_t lid = __atomic_load_n(&desc->layout_id, __ATOMIC_RELAXED);
+        if (sid != 0u) {
+          (void)jyt_rc_write_decision(1);
+          size_t cap = jyt_json_array_capacity(arr);
+          jyt_record_array_alloc_buf(arr, cap ? cap : 4u, desc, desc->keys, sid, lid, desc->count,
+                                     (uint32_t)(desc->total_bytes - JYT_JSON_SHAPED_VALUES_OFFSET),
+                                     (desc->flags & 1u) != 0u ? 1u : 0u);
+          JytRecordArrayBuf *buf = arr->storage.rec_buf;
+          unsigned char *slot = jyt_record_array_data(buf);
+          jyt_record_array_zero_managed_slot(buf, slot);
+          arr->count = 1;
+          jyt_alloc_count(JYT_SHARD_ARRAY_APPENDS);
+          return slot;
+        }
+      }
+    }
+  }
+  size_t bytes = (size_t)desc->total_bytes;
+  JytJsonObject *obj = (JytJsonObject *)jyt_region_carve_object(bytes);
+  uint32_t region_flag = obj ? JYT_JSON_SHAPED_REGION_FLAG : 0u;
+  if (!obj) {
+    obj = (JytJsonObject *)jyt_small_take(bytes);
+    jyt_alloc_note_xmalloc(bytes);
+  }
+  obj->refs = 1u;
+  obj->count = desc->count;
+  obj->capacity = desc->count | JYT_JSON_FLAT_FLAG | region_flag;
+  obj->shape_id = __atomic_load_n(&desc->shape_id, __ATOMIC_RELAXED);
+  obj->entries = (JytJsonPair *)(void *)desc;
+  jyt_flat_zero_value_slots(obj, desc);
+  if (out_fallback_obj) *out_fallback_obj = obj;
+  return (unsigned char *)obj + JYT_JSON_SHAPED_VALUES_OFFSET;
+}
+
+JYT_ALWAYS_INLINE unsigned char *jyt_llvm_array_push_flat_record_begin(
+    JytValue *collection, JytFlatRecordDesc *desc, JytJsonObject **out_fallback_obj, int64_t take_receiver) {
+  if (__builtin_expect(take_receiver != 0 && collection != NULL && desc != NULL && out_fallback_obj != NULL &&
+                       collection->box_refs == 0u && collection->kind == JYT_ARRAY &&
+                       collection->as.array_value != NULL &&
+                       !jyt_rc_assert_enabled && !jyt_alloc_stats_enabled, 1)) {
+    JytJsonArray *arr = collection->as.array_value;
+    if (__builtin_expect(jyt_rc_count_is_unique(arr->refs) &&
+                         jyt_json_array_repr(arr) == JYT_ARRAY_REPR_RECORD &&
+                         arr->storage.rec_buf != NULL &&
+                         arr->storage.rec_buf->desc == desc &&
+                         arr->count < jyt_json_array_capacity(arr), 1)) {
+      JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      unsigned char *slot = jyt_record_array_data(buf) + arr->count * (size_t)buf->elem_bytes;
+      if (__builtin_expect(buf->has_managed != 0u, 0)) {
+        jyt_record_array_zero_managed_slot(buf, slot);
+      }
+      arr->count++;
+      *out_fallback_obj = NULL;
+      return slot;
+    }
+  }
+  return jyt_llvm_array_push_flat_record_begin_slow(collection, desc, out_fallback_obj, take_receiver);
+}
+
+__attribute__((noinline)) static JytValue *jyt_llvm_array_push_flat_record_finish_slow(
+    JytValue *collection, JytJsonObject *fallback_obj, int64_t take_receiver) {
+  JytValue field = jyt_json_value_take(fallback_obj);
+  if (!collection) {
+    jyt_value_release(field);
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  if (!take_receiver || collection->box_refs != 0u) {
+    JytValue result = jyt_json_push(jyt_value_clone(*collection), field);
+    if (take_receiver) jyt_llvm_release_value_ptr(collection);
+    return jyt_llvm_box_value(result);
+  }
+  jyt_box_assert_sole(collection, __func__);
+  JytValue incoming = *collection;
+  jyt_box_store(collection, jyt_nil());
+  jyt_box_store(collection, jyt_json_push(incoming, field));
+  return collection;
+}
+
+JYT_ALWAYS_INLINE JytValue *jyt_llvm_array_push_flat_record_finish(
+    JytValue *collection, JytJsonObject *fallback_obj, int64_t take_receiver) {
+  if (__builtin_expect(fallback_obj == NULL, 1)) return collection;
+  return jyt_llvm_array_push_flat_record_finish_slow(collection, fallback_obj, take_receiver);
+}
+
+static inline int jyt_record_array_find_slot(const JytRecordArrayBuf *buf, const char *key, size_t key_len,
+                                             uint8_t *sk_out, uint16_t *foff_out, _Atomic uint64_t *ric) {
+  if (ric) {
+    uint64_t cached = atomic_load_explicit(ric, memory_order_relaxed);
+    if (cached != 0ULL) {
+      uint32_t tag = (uint32_t)(cached >> 32);
+      if (buf->desc) {
+        if (__builtin_expect(tag == buf->layout_id && buf->layout_id != 0u, 1)) {
+          *sk_out = (uint8_t)((cached >> 16) & 0xffu);
+          *foff_out = (uint16_t)(cached & 0xffffu);
+          return 1;
+        }
+      } else {
+        if (__builtin_expect(tag == (buf->shape_id | 0x80000000u) && buf->shape_id != 0u, 1)) {
+          *sk_out = JYT_FLAT_SLOT_VALUE;
+          *foff_out = (uint16_t)(cached & 0xffffu);
+          return 1;
+        }
+      }
+    }
+  }
+  const char *const *keys = buf->keys;
+  for (uint32_t k = 0; k < buf->field_count; k++) {
+    const char *kk = keys[k];
+    if (kk == key || (kk && jyt_json_key_equal_range(kk, strlen(kk), key, key_len))) {
+      uint8_t sk;
+      uint16_t foff;
+      if (buf->desc) {
+        sk = buf->desc->slot_kinds[k];
+        foff = (uint16_t)(buf->desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+        if (ric && buf->layout_id > 0u && buf->layout_id < 0x80000000u) {
+          uint64_t packed = ((uint64_t)buf->layout_id << 32) | ((uint64_t)sk << 16) | (uint64_t)foff;
+          atomic_store_explicit(ric, packed, memory_order_relaxed);
+        }
+      } else {
+        sk = JYT_FLAT_SLOT_VALUE;
+        foff = (uint16_t)(k * sizeof(JytValue));
+        if (ric && buf->shape_id > 0u && buf->shape_id < 0x80000000u) {
+          uint64_t packed = ((uint64_t)(buf->shape_id | 0x80000000u) << 32) |
+                            ((uint64_t)JYT_FLAT_SLOT_VALUE << 16) | (uint64_t)foff;
+          atomic_store_explicit(ric, packed, memory_order_relaxed);
+        }
+      }
+      *sk_out = sk;
+      *foff_out = foff;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+__attribute__((noinline)) static JytValue *jyt_llvm_array_borrow_record_field_ic_into_slow(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, JytValue *tmp, int64_t check_bounds) {
+  if (collection != NULL && collection->kind == JYT_ARRAY &&
+      collection->as.array_value != NULL && index >= 0 &&
+      (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+      jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+      collection->as.array_value->storage.rec_buf != NULL && key != NULL) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint8_t sk = 0u;
+    uint16_t foff = 0u;
+    if (jyt_record_array_find_slot(buf, key, key_len, &sk, &foff, ric)) {
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + (size_t)foff;
+      if (sk == JYT_FLAT_SLOT_VALUE) return (JytValue *)(void *)fp;
+      memset(tmp, 0, sizeof(*tmp));
+      tmp->box_refs = JYT_IMMORTAL_REFS32;
+      if (sk == JYT_FLAT_SLOT_I64) {
+        int64_t iv;
+        memcpy(&iv, fp, sizeof(iv));
+        tmp->kind = JYT_INT;
+        tmp->as.int_value = (long)iv;
+      } else if (sk == JYT_FLAT_SLOT_F64) {
+        double fv;
+        memcpy(&fv, fp, sizeof(fv));
+        tmp->kind = JYT_FLOAT;
+        tmp->as.float_value = fv;
+      } else if (sk == JYT_FLAT_SLOT_BOOL) {
+        tmp->kind = JYT_BOOL;
+        tmp->as.bool_value = (*fp != 0u) ? 1 : 0;
+      } else {
+        tmp->kind = JYT_NIL;
+      }
+      return tmp;
+    }
+    if (!jyt_json_is_builtin_dot_property(key, key_len) &&
+        key[key_len] == '\0' && (key_len == 0 || memchr(key, '\0', key_len) == NULL)) {
+      memset(tmp, 0, sizeof(*tmp));
+      tmp->kind = JYT_NIL;
+      tmp->box_refs = JYT_IMMORTAL_REFS32;
+      return tmp;
+    }
+  }
+  JytValue *elem = check_bounds
+                     ? jyt_llvm_index_read_index_borrowed_value(collection, (long)index)
+                     : jyt_llvm_json_get_index_borrowed_value(collection, (long)index);
+  return jyt_llvm_field_borrow_flat_ic_into(elem, key, key_len, ic, NULL, tmp);
+}
+
+JYT_ALWAYS_INLINE JytValue *jyt_llvm_array_borrow_record_field_ic_into(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, JytValue *tmp, int64_t check_bounds) {
+  if (__builtin_expect(collection != NULL && collection->kind == JYT_ARRAY &&
+                       collection->as.array_value != NULL && index >= 0 &&
+                       (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+                       jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+                       collection->as.array_value->storage.rec_buf != NULL && ric != NULL, 1)) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint64_t cached = atomic_load_explicit(ric, memory_order_relaxed);
+    uint32_t want = (uint32_t)(cached >> 32);
+    if (__builtin_expect(buf->layout_id != 0u && want == buf->layout_id, 1)) {
+      uint8_t sk = (uint8_t)((cached >> 16) & 0xffu);
+      size_t foff = (size_t)(cached & 0xffffu);
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + foff;
+      if (sk == JYT_FLAT_SLOT_VALUE) return (JytValue *)(void *)fp;
+      tmp->box_refs = JYT_IMMORTAL_REFS32;
+      if (sk == JYT_FLAT_SLOT_I64) {
+        int64_t iv;
+        memcpy(&iv, fp, sizeof(iv));
+        tmp->kind = JYT_INT;
+        tmp->as.int_value = (long)iv;
+        return tmp;
+      }
+      if (sk == JYT_FLAT_SLOT_F64) {
+        double fv;
+        memcpy(&fv, fp, sizeof(fv));
+        tmp->kind = JYT_FLOAT;
+        tmp->as.float_value = fv;
+        return tmp;
+      }
+      if (sk == JYT_FLAT_SLOT_BOOL) {
+        tmp->kind = JYT_BOOL;
+        tmp->as.bool_value = (*fp != 0u) ? 1 : 0;
+        return tmp;
+      }
+      if (sk == JYT_FLAT_SLOT_NIL) {
+        tmp->kind = JYT_NIL;
+        return tmp;
+      }
+    }
+  }
+  return jyt_llvm_array_borrow_record_field_ic_into_slow(collection, index, key, key_len, ic, ric, tmp, check_bounds);
+}
+
+__attribute__((noinline)) static int64_t jyt_llvm_array_get_record_field_i64_ic_slow(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds) {
+  if (collection != NULL && collection->kind == JYT_ARRAY &&
+      collection->as.array_value != NULL && index >= 0 &&
+      (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+      jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+      collection->as.array_value->storage.rec_buf != NULL && key != NULL) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint8_t sk = 0u;
+    uint16_t foff = 0u;
+    if (jyt_record_array_find_slot(buf, key, key_len, &sk, &foff, ric)) {
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + (size_t)foff;
+      if (sk == JYT_FLAT_SLOT_I64) {
+        int64_t iv;
+        memcpy(&iv, fp, sizeof(iv));
+        return iv;
+      }
+      if (sk == JYT_FLAT_SLOT_F64) {
+        double fv;
+        memcpy(&fv, fp, sizeof(fv));
+        return (int64_t)fv;
+      }
+      if (sk == JYT_FLAT_SLOT_BOOL) return (*fp != 0u) ? 1 : 0;
+      if (sk == JYT_FLAT_SLOT_NIL) return 0;
+      return (int64_t)jyt_llvm_value_to_i64((JytValue *)(void *)fp);
+    }
+    if (!jyt_json_is_builtin_dot_property(key, key_len) &&
+        key[key_len] == '\0' && (key_len == 0 || memchr(key, '\0', key_len) == NULL)) {
+      return 0;
+    }
+    JytValue mat = jyt_json_array_materialize_record_elem(collection->as.array_value, (size_t)index);
+    void *mslots[] = {&mat};
+    JytFrameCleanup mframe;
+    jyt_frame_cleanup_push(&mframe, mslots, "V", 1);
+    int64_t out = (int64_t)jyt_llvm_field_dot_i64_ic(&mat, key, key_len, ic);
+    jyt_value_release(mat);
+    mat = jyt_nil();
+    jyt_frame_cleanup_pop(&mframe);
+    return out;
+  }
+  JytValue *elem = check_bounds
+                     ? jyt_llvm_index_read_index_borrowed_value(collection, (long)index)
+                     : jyt_llvm_json_get_index_borrowed_value(collection, (long)index);
+  return jyt_llvm_field_dot_i64_flat_ic(elem, key, key_len, ic, NULL);
+}
+
+JYT_ALWAYS_INLINE int64_t jyt_llvm_array_get_record_field_i64_ic(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds) {
+  if (__builtin_expect(collection != NULL && collection->kind == JYT_ARRAY &&
+                       collection->as.array_value != NULL && index >= 0 &&
+                       (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+                       jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+                       collection->as.array_value->storage.rec_buf != NULL && ric != NULL, 1)) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint64_t cached = atomic_load_explicit(ric, memory_order_relaxed);
+    uint32_t want = (uint32_t)(cached >> 32);
+    if (__builtin_expect(buf->layout_id != 0u && want == buf->layout_id &&
+                         ((cached >> 16) & 0xffu) == JYT_FLAT_SLOT_I64, 1)) {
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + (size_t)(cached & 0xffffu);
+      int64_t iv;
+      memcpy(&iv, fp, sizeof(iv));
+      return iv;
+    }
+  }
+  return jyt_llvm_array_get_record_field_i64_ic_slow(collection, index, key, key_len, ic, ric, check_bounds);
+}
+
+__attribute__((noinline)) static JytValue *jyt_llvm_array_get_record_field_val_ic_slow(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds) {
+  if (collection != NULL && collection->kind == JYT_ARRAY &&
+      collection->as.array_value != NULL && index >= 0 &&
+      (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+      jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+      collection->as.array_value->storage.rec_buf != NULL && key != NULL) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint8_t sk = 0u;
+    uint16_t foff = 0u;
+    if (jyt_record_array_find_slot(buf, key, key_len, &sk, &foff, ric)) {
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + (size_t)foff;
+      if (sk == JYT_FLAT_SLOT_I64) {
+        int64_t iv;
+        memcpy(&iv, fp, sizeof(iv));
+        return jyt_llvm_box_int((long)iv);
+      }
+      if (sk == JYT_FLAT_SLOT_F64) {
+        double fv;
+        memcpy(&fv, fp, sizeof(fv));
+        return jyt_llvm_box_value(jyt_float(fv));
+      }
+      if (sk == JYT_FLAT_SLOT_BOOL) return jyt_llvm_box_value(jyt_bool(*fp != 0u));
+      if (sk == JYT_FLAT_SLOT_NIL) return jyt_llvm_box_value(jyt_nil());
+      return jyt_llvm_box_value(jyt_value_clone(*(JytValue *)(void *)fp));
+    }
+    if (!jyt_json_is_builtin_dot_property(key, key_len) &&
+        key[key_len] == '\0' && (key_len == 0 || memchr(key, '\0', key_len) == NULL)) {
+      return jyt_llvm_box_value(jyt_nil());
+    }
+    JytValue mat = jyt_json_array_materialize_record_elem(collection->as.array_value, (size_t)index);
+    void *mslots[] = {&mat};
+    JytFrameCleanup mframe;
+    jyt_frame_cleanup_push(&mframe, mslots, "V", 1);
+    JytValue *out = jyt_llvm_field_get_ic(&mat, key, key_len, ic);
+    jyt_value_release(mat);
+    mat = jyt_nil();
+    jyt_frame_cleanup_pop(&mframe);
+    return out;
+  }
+  JytValue *elem = check_bounds
+                     ? jyt_llvm_index_read_index_borrowed_value(collection, (long)index)
+                     : jyt_llvm_json_get_index_borrowed_value(collection, (long)index);
+  return jyt_llvm_field_get_flat_ic(elem, key, key_len, ic, NULL);
+}
+
+JYT_ALWAYS_INLINE JytValue *jyt_llvm_array_get_record_field_val_ic(
+    JytValue *collection, int64_t index, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *ric, int64_t check_bounds) {
+  if (__builtin_expect(collection != NULL && collection->kind == JYT_ARRAY &&
+                       collection->as.array_value != NULL && index >= 0 &&
+                       (uint64_t)index < (uint64_t)collection->as.array_value->count &&
+                       jyt_json_array_repr(collection->as.array_value) == JYT_ARRAY_REPR_RECORD &&
+                       collection->as.array_value->storage.rec_buf != NULL && ric != NULL, 1)) {
+    const JytRecordArrayBuf *buf = collection->as.array_value->storage.rec_buf;
+    uint64_t cached = atomic_load_explicit(ric, memory_order_relaxed);
+    uint32_t want = (uint32_t)(cached >> 32);
+    if (__builtin_expect(buf->layout_id != 0u && want == buf->layout_id, 1)) {
+      uint8_t sk = (uint8_t)((cached >> 16) & 0xffu);
+      unsigned char *fp = jyt_record_array_data(buf) + (size_t)index * (size_t)buf->elem_bytes + (size_t)(cached & 0xffffu);
+      if (sk == JYT_FLAT_SLOT_I64) {
+        int64_t iv;
+        memcpy(&iv, fp, sizeof(iv));
+        return jyt_llvm_box_int((long)iv);
+      }
+      if (sk == JYT_FLAT_SLOT_F64) {
+        double fv;
+        memcpy(&fv, fp, sizeof(fv));
+        return jyt_llvm_box_value(jyt_f64_to_value_unchecked(fv));
+      }
+      if (sk == JYT_FLAT_SLOT_BOOL) return jyt_llvm_box_value(jyt_bool(*fp != 0u));
+    }
+  }
+  return jyt_llvm_array_get_record_field_val_ic_slow(collection, index, key, key_len, ic, ric, check_bounds);
+}
+
 static inline unsigned char *jyt_json_flat_owned_slot_ic_fast(
     JytValue *object, _Atomic uint64_t *ic, uint8_t want_sk) {
   if (__builtin_expect(jyt_rc_assert_enabled || jyt_alloc_stats_enabled, 0)) return NULL;
@@ -6668,6 +7673,7 @@ JYT_RT_INTERNAL long jyt_rt_json_get_index_i64(JytValue *collection, long index)
     JytValue bv = jyt_bool(array->storage.bool_items[(size_t)index] != 0);
     return jyt_llvm_value_to_i64(&bv);
   }
+  if (repr == JYT_ARRAY_REPR_RECORD) return 0;
   return jyt_llvm_value_to_i64(&array->storage.items[(size_t)index]);
 }
 
@@ -6702,6 +7708,12 @@ JYT_RT_INTERNAL double jyt_rt_json_get_index_f64(JytValue *collection, long inde
   if (repr == JYT_ARRAY_REPR_BOOL) {
     JytValue bv = jyt_bool(array->storage.bool_items[(size_t)index] != 0);
     return jyt_rt_value_to_f64(&bv);
+  }
+  if (repr == JYT_ARRAY_REPR_RECORD) {
+    JytValue mv = jyt_json_array_materialize_record_elem(array, (size_t)index);
+    double out = jyt_rt_value_to_f64(&mv);
+    jyt_value_release(mv);
+    return out;
   }
   return jyt_rt_value_to_f64(&array->storage.items[(size_t)index]);
 }
@@ -6883,9 +7895,28 @@ static void jyt_cagg_set_immortal_recursive(JytValue *val, int immortal) {
     __atomic_store_n(&obj->refs, immortal ? JYT_IMMORTAL_REFS32 : 1u, __ATOMIC_RELAXED);
   } else if (val->kind == JYT_ARRAY && val->as.array_value) {
     JytJsonArray *arr = val->as.array_value;
-    if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
+    JytArrayRepr imm_repr = jyt_json_array_repr(arr);
+    if (imm_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         jyt_cagg_set_immortal_recursive(&arr->storage.items[i], immortal);
+      }
+    } else if (imm_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
+      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      unsigned char *base = jyt_record_array_data(buf);
+      if (buf->desc) {
+        const JytFlatRecordDesc *desc = buf->desc;
+        for (size_t i = 0; i < arr->count; i++) {
+          unsigned char *row = base + i * (size_t)buf->elem_bytes;
+          for (uint32_t k = 0; k < buf->field_count; k++) {
+            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+              jyt_cagg_set_immortal_recursive((JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET), immortal);
+            }
+          }
+        }
+      } else {
+        JytValue *vals = (JytValue *)(void *)base;
+        size_t total = arr->count * (size_t)buf->field_count;
+        for (size_t i = 0; i < total; i++) jyt_cagg_set_immortal_recursive(&vals[i], immortal);
       }
     }
     __atomic_store_n(&arr->refs, immortal ? JYT_IMMORTAL_REFS_SZ : (size_t)1u, __ATOMIC_RELAXED);
@@ -8766,9 +9797,31 @@ static int jyt_value_can_freeze_shared(JytValue value) {
     if (!arr) return 1;
     size_t refs = __atomic_load_n(&arr->refs, __ATOMIC_ACQUIRE);
     if (refs >= JYT_IMMORTAL_REFS_SZ || (refs & JYT_RC_SHARED_ATOMIC_BIT_SZ)) return 1;
-    if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
+    JytArrayRepr frz_repr = jyt_json_array_repr(arr);
+    if (frz_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         if (!jyt_value_can_freeze_shared(arr->storage.items[i])) return 0;
+      }
+    } else if (frz_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
+      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      unsigned char *base = jyt_record_array_data(buf);
+      if (buf->desc) {
+        const JytFlatRecordDesc *desc = buf->desc;
+        for (size_t i = 0; i < arr->count; i++) {
+          unsigned char *row = base + i * (size_t)buf->elem_bytes;
+          for (uint32_t k = 0; k < buf->field_count; k++) {
+            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+              JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+              if (!jyt_value_can_freeze_shared(*sv)) return 0;
+            }
+          }
+        }
+      } else {
+        JytValue *vals = (JytValue *)(void *)base;
+        size_t total = arr->count * (size_t)buf->field_count;
+        for (size_t i = 0; i < total; i++) {
+          if (!jyt_value_can_freeze_shared(vals[i])) return 0;
+        }
       }
     }
     return 1;
@@ -8834,9 +9887,31 @@ static JytValue jyt_value_freeze_shared_value(JytValue child, int regions_open) 
       jyt_value_release(child);
       return jyt_value_freeze_shared_value(promoted, regions_open);
     }
-    if (jyt_json_array_repr(arr) == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
+    JytArrayRepr fsv_repr = jyt_json_array_repr(arr);
+    if (fsv_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         arr->storage.items[i] = jyt_value_freeze_shared_value(arr->storage.items[i], regions_open);
+      }
+    } else if (fsv_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
+      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
+      unsigned char *base = jyt_record_array_data(buf);
+      if (buf->desc) {
+        const JytFlatRecordDesc *desc = buf->desc;
+        for (size_t i = 0; i < arr->count; i++) {
+          unsigned char *row = base + i * (size_t)buf->elem_bytes;
+          for (uint32_t k = 0; k < buf->field_count; k++) {
+            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+              JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+              *sv = jyt_value_freeze_shared_value(*sv, regions_open);
+            }
+          }
+        }
+      } else {
+        JytValue *vals = (JytValue *)(void *)base;
+        size_t total = arr->count * (size_t)buf->field_count;
+        for (size_t i = 0; i < total; i++) {
+          vals[i] = jyt_value_freeze_shared_value(vals[i], regions_open);
+        }
       }
     }
     __atomic_fetch_or(&arr->refs, JYT_RC_SHARED_ATOMIC_BIT_SZ, __ATOMIC_RELEASE);
@@ -8981,6 +10056,27 @@ JYT_RT_INTERNAL JytValue jyt_value_isolate_owned(JytValue value) {
       if (repr == JYT_ARRAY_REPR_BOXED && array->storage.items) {
         for (size_t i = 0; i < array->count; i++) {
           array->storage.items[i] = jyt_value_isolate_owned_child(array->storage.items[i]);
+        }
+      } else if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf && array->storage.rec_buf->has_managed) {
+        const JytRecordArrayBuf *buf = array->storage.rec_buf;
+        unsigned char *base = jyt_record_array_data(buf);
+        if (buf->desc) {
+          const JytFlatRecordDesc *desc = buf->desc;
+          for (size_t i = 0; i < array->count; i++) {
+            unsigned char *row = base + i * (size_t)buf->elem_bytes;
+            for (uint32_t k = 0; k < buf->field_count; k++) {
+              if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+                JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+                *sv = jyt_value_isolate_owned_child(*sv);
+              }
+            }
+          }
+        } else {
+          JytValue *vals = (JytValue *)(void *)base;
+          size_t total = array->count * (size_t)buf->field_count;
+          for (size_t i = 0; i < total; i++) {
+            vals[i] = jyt_value_isolate_owned_child(vals[i]);
+          }
         }
       }
       return jyt_value_for_storage(value);
@@ -9232,6 +10328,36 @@ static JytValue jyt_rt_containers_promote_region_value(JytValue value) {
       dst->count = src->count;
       return jyt_json_array_value_take(dst);
     }
+    if (repr == JYT_ARRAY_REPR_RECORD && src->storage.rec_buf) {
+      const JytRecordArrayBuf *sbuf = src->storage.rec_buf;
+      jyt_record_array_alloc_buf(dst, src->count, sbuf->desc, sbuf->keys,
+                                 sbuf->shape_id, sbuf->layout_id,
+                                 sbuf->field_count, sbuf->elem_bytes, sbuf->has_managed);
+      unsigned char *dbase = jyt_record_array_data(dst->storage.rec_buf);
+      memcpy(dbase, jyt_record_array_data(sbuf), src->count * (size_t)sbuf->elem_bytes);
+      if (sbuf->has_managed) {
+        if (sbuf->desc) {
+          const JytFlatRecordDesc *desc = sbuf->desc;
+          for (size_t i = 0; i < src->count; i++) {
+            unsigned char *row = dbase + i * (size_t)sbuf->elem_bytes;
+            for (uint32_t k = 0; k < sbuf->field_count; k++) {
+              if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+                JytValue *dv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+                *dv = jyt_value_for_storage(jyt_region_promote_value_suspended(*dv));
+              }
+            }
+          }
+        } else {
+          JytValue *vals = (JytValue *)(void *)dbase;
+          size_t total = src->count * (size_t)sbuf->field_count;
+          for (size_t i = 0; i < total; i++) {
+            vals[i] = jyt_value_for_storage(jyt_region_promote_value_suspended(vals[i]));
+          }
+        }
+      }
+      dst->count = src->count;
+      return jyt_json_array_value_take(dst);
+    }
     jyt_json_array_resize_storage(dst, src->count, JYT_ARRAY_REPR_BOXED);
     for (size_t i = 0; i < src->count; i++) {
       jyt_json_array_append_take(dst, jyt_region_promote_value_suspended(src->storage.items[i]));
@@ -9386,6 +10512,36 @@ static JytValue jyt_value_copy_isolated_heap(JytValue value) {
       size_t elem_sz = jyt_json_array_elem_size(repr);
       jyt_json_array_resize_storage(copy, source->count, repr);
       memcpy(copy->storage.raw_data, source->storage.raw_data, source->count * elem_sz);
+      copy->count = source->count;
+      return jyt_json_array_value_take(copy);
+    }
+    if (repr == JYT_ARRAY_REPR_RECORD && source->storage.rec_buf) {
+      const JytRecordArrayBuf *sbuf = source->storage.rec_buf;
+      jyt_record_array_alloc_buf(copy, source->count, sbuf->desc, sbuf->keys,
+                                 sbuf->shape_id, sbuf->layout_id,
+                                 sbuf->field_count, sbuf->elem_bytes, sbuf->has_managed);
+      unsigned char *dbase = jyt_record_array_data(copy->storage.rec_buf);
+      memcpy(dbase, jyt_record_array_data(sbuf), source->count * (size_t)sbuf->elem_bytes);
+      if (sbuf->has_managed) {
+        if (sbuf->desc) {
+          const JytFlatRecordDesc *desc = sbuf->desc;
+          for (size_t i = 0; i < source->count; i++) {
+            unsigned char *row = dbase + i * (size_t)sbuf->elem_bytes;
+            for (uint32_t k = 0; k < sbuf->field_count; k++) {
+              if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
+                JytValue *dv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
+                *dv = jyt_value_for_storage(jyt_value_copy_isolated(*dv));
+              }
+            }
+          }
+        } else {
+          JytValue *vals = (JytValue *)(void *)dbase;
+          size_t total = source->count * (size_t)sbuf->field_count;
+          for (size_t i = 0; i < total; i++) {
+            vals[i] = jyt_value_for_storage(jyt_value_copy_isolated(vals[i]));
+          }
+        }
+      }
       copy->count = source->count;
       return jyt_json_array_value_take(copy);
     }
