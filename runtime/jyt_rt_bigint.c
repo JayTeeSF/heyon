@@ -1352,37 +1352,8 @@ int jyt_truthy(JytValue value) {
   return 1;
 }
 
-JYT_RT_INTERNAL int jyt_worker_handoff_before_blocking(void);
-JYT_RT_INTERNAL int jyt_fiber_sleep(unsigned long long duration_ns);
-
-void jyt_sleep_ms(JytValue value) {
-  double ms = 0.0;
-  if (value.kind == JYT_INT) {
-    ms = (double)value.as.int_value;
-  } else if (value.kind == JYT_FLOAT) {
-    ms = value.as.float_value;
-  } else {
-    jyt_runtime_error("sleep expects a numeric millisecond value");
-  }
-  if (ms < 0.0) ms = 0.0;
-  double seconds = ms / 1000.0;
-  time_t whole_seconds = (time_t)seconds;
-  double fractional_seconds = seconds - (double)whole_seconds;
-  long nanos = (long)(fractional_seconds * 1000000000.0 + 0.5);
-  if (nanos >= 1000000000L) {
-    whole_seconds += 1;
-    nanos -= 1000000000L;
-  }
-  struct timespec req;
-  req.tv_sec = whole_seconds;
-  req.tv_nsec = nanos;
-  if (whole_seconds <= 0 && nanos <= 0) return;
-  /* Inside an actor turn on a worker, the turn parks on its own stack and the worker runs other actors until it is due (jyt_fiber_sleep); no thread is held. */
-  if (jyt_fiber_sleep((unsigned long long)whole_seconds * 1000000000ULL + (unsigned long long)nanos)) return;
-  /* Anywhere else a sleeping thread must not take a core with it, nor strand the actors queued behind it. */
-  jyt_worker_before_blocking();
-  while (nanosleep(&req, &req) == -1 && errno == EINTR) { }
-}
+/* jyt_sleep_ms lives in jyt_rt_actors.c alongside jyt_fiber_sleep and jyt_worker_before_blocking
+ * so bigint archive members do not pull actors_jobs into compute-only binaries. */
 
 JYT_RT_INTERNAL int jyt_value_is_string_literal(JytValue value, const char *literal) {
   return value.kind == JYT_STRING && jyt_string_value_compare_cstr(&value, literal) == 0;
@@ -1578,57 +1549,8 @@ JytValue *jyt_llvm_value_clone_ptr(JytValue *value) {
   return jyt_llvm_box_value(value ? jyt_value_clone(*value) : jyt_nil());
 }
 
-JytValue *jyt_llvm_read_async_value(JytValue *source, JytValue *watcher) {
-  JytValue source_value = source ? jyt_value_clone(*source) : jyt_nil();
-  JytValue watcher_value = watcher ? jyt_value_clone(*watcher) : jyt_nil();
-  JytValue task = jyt_read_async(source_value, watcher_value);
-  jyt_value_release(source_value);
-  jyt_value_release(watcher_value);
-  return jyt_llvm_box_value(task);
-}
-
-/* Result semantics, including validation/rename/directory fsync, stay in the
- * language builtin. The resolved ABI borrows its two tagged input carriers. */
-JytValue *jyt_llvm_path_write_atomic_value(JytValue *path, JytValue *text) {
-  return jyt_llvm_box_value(jyt_path_write_atomic_builtin(
-      path ? jyt_value_clone(*path) : jyt_nil(),
-      text ? jyt_value_clone(*text) : jyt_nil()));
-}
-
-JytValue *jyt_llvm_path_move_value(JytValue *source, JytValue *destination) {
-  return jyt_llvm_box_value(jyt_path_move_builtin(
-      source ? jyt_value_clone(*source) : jyt_nil(),
-      destination ? jyt_value_clone(*destination) : jyt_nil()));
-}
-
-JytValue *jyt_llvm_path_entries_value(JytValue *path) {
-  return jyt_llvm_box_value(jyt_path_entries_builtin(path ? jyt_value_clone(*path) : jyt_nil()));
-}
-
-JytValue *jyt_llvm_path_metadata_value(const char *path) {
-  if (!path) return jyt_llvm_box_value(jyt_nil());
-
-  return jyt_llvm_box_value(jyt_path_metadata_builtin(jyt_sds_value(path)));
-}
-
-JytValue *jyt_llvm_path_ensure_dir_value(const char *path) {
-  if (!path) return jyt_llvm_box_value(jyt_nil());
-
-  return jyt_llvm_box_value(jyt_path_ensure_dir_builtin(jyt_sds_value(path)));
-}
-
-JytValue *jyt_llvm_path_temp_dir_value(const char *parent, const char *prefix) {
-  if (!parent || !prefix) return jyt_llvm_box_value(jyt_nil());
-
-  return jyt_llvm_box_value(jyt_path_temp_dir_builtin(
-      jyt_string(parent ? parent : ""), jyt_string(prefix ? prefix : "")));
-}
-
-JytValue *jyt_llvm_path_make_executable_value(const char *path) {
-  if (!path) return jyt_llvm_box_value(jyt_nil());
-
-  return jyt_llvm_box_value(jyt_path_make_executable_builtin(jyt_string(path ? path : "")));
-}
+/* Path and async-read LLVM shims live alongside their implementations in pal_fs_io.c and pal_net_tls.c
+ * so bigint archive members do not pull IO/TLS/Network frameworks into compute-only binaries. */
 
 /* An operand of a boxed operator, cloned for the operator to consume; a missing box is nil, so the operator's own
  * check refuses it (nil + 1 fails fast, docket C2) instead of answering nil. */

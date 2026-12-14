@@ -1192,24 +1192,8 @@ JytValue jyt_process_signal_builtin(JytValue target_value, JytValue sig_value) {
 #endif
 }
 
-/* Fixed-point magnitudes for parse_fixed accumulate unsigned and are checked
- * against the signed 64-bit range of their sign, so the negative end keeps its one extra value. */
-#define JYT_FIXED_MAGNITUDE_LIMIT ((unsigned long)LONG_MAX + 1UL)
-
-JYT_RT_INTERNAL int jyt_fixed_digit_push(unsigned long *value, unsigned long digit) {
-  if (*value > (JYT_FIXED_MAGNITUDE_LIMIT - digit) / 10) return 0;
-  *value = *value * 10 + digit;
-  return 1;
-}
-
-/* *out = sign * (whole * factor + fraction) when that fits in 64 bits; FRACTION is below FACTOR. */
-JYT_RT_INTERNAL int jyt_fixed_compose(unsigned long whole, unsigned long factor, unsigned long fraction, int negative, long *out) {
-  unsigned long limit = negative ? JYT_FIXED_MAGNITUDE_LIMIT : (unsigned long)LONG_MAX;
-  if (whole > (limit - fraction) / factor) return 0;
-  unsigned long magnitude = whole * factor + fraction;
-  *out = !negative ? (long)magnitude : magnitude == JYT_FIXED_MAGNITUDE_LIMIT ? LONG_MIN : -(long)magnitude;
-  return 1;
-}
+/* jyt_fixed_digit_push and jyt_fixed_compose live in jyt_rt_containers.c (containers member)
+ * so container/bytes callers do not pull io_fs_proc into compute-only binaries. */
 
 long jyt_cpu_count_builtin(void) {
 #ifdef _SC_NPROCESSORS_ONLN
@@ -1551,13 +1535,7 @@ JYT_RT_INTERNAL char *jyt_object_field_cstr_dup(JytValue object, const char *key
   return out;
 }
 
-JYT_RT_INTERNAL long jyt_object_field_int(JytValue object, const char *key, long fallback) {
-  JytValue field = jyt_json_get_key_borrowed(&object, key);
-  long out = fallback;
-  if (field.kind == JYT_INT) out = field.as.int_value;
-  jyt_value_release(field);
-  return out;
-}
+/* jyt_object_field_int lives in jyt_rt_containers.c (containers member). */
 
 JYT_RT_INTERNAL int jyt_mkdir_p_cstr(const char *path) {
   if (!path || !*path) return 0;

@@ -3515,6 +3515,35 @@ __attribute__((noinline)) JYT_RT_INTERNAL int jyt_fiber_sleep(unsigned long long
   return 1;
 }
 
+void jyt_sleep_ms(JytValue value) {
+  double ms = 0.0;
+  if (value.kind == JYT_INT) {
+    ms = (double)value.as.int_value;
+  } else if (value.kind == JYT_FLOAT) {
+    ms = value.as.float_value;
+  } else {
+    jyt_runtime_error("sleep expects a numeric millisecond value");
+  }
+  if (ms < 0.0) ms = 0.0;
+  double seconds = ms / 1000.0;
+  time_t whole_seconds = (time_t)seconds;
+  double fractional_seconds = seconds - (double)whole_seconds;
+  long nanos = (long)(fractional_seconds * 1000000000.0 + 0.5);
+  if (nanos >= 1000000000L) {
+    whole_seconds += 1;
+    nanos -= 1000000000L;
+  }
+  struct timespec req;
+  req.tv_sec = whole_seconds;
+  req.tv_nsec = nanos;
+  if (whole_seconds <= 0 && nanos <= 0) return;
+  /* Inside an actor turn on a worker, the turn parks on its own stack and the worker runs other actors until it is due (jyt_fiber_sleep); no thread is held. */
+  if (jyt_fiber_sleep((unsigned long long)whole_seconds * 1000000000ULL + (unsigned long long)nanos)) return;
+  /* Anywhere else a sleeping thread must not take a core with it, nor strand the actors queued behind it. */
+  jyt_worker_before_blocking();
+  while (nanosleep(&req, &req) == -1 && errno == EINTR) { }
+}
+
 /* Parks the current actor turn on the global shared netpoller until `fd` is readable/writable or `timeout_ms`
  * elapses, yielding the OS worker thread immediately. Any free worker may resume this fiber on readiness.
  * Returns 1 when ready, 0 on timeout, -1 on cancel/error, or -2 when this turn cannot park (fallback to poll()). */
@@ -6701,45 +6730,9 @@ static JytValue jyt_supervisor_spawn_spec(const char *name, JytRecordActorStepFn
   return jyt_actor_value(actor);
 }
 
-/* `await handles, timeout_ms, tag` in a record actor's turn: the running actor watches the handles, and the
- * turn then ends. The registration builtin takes its operands, so the borrowed ones are cloned for it. */
-void jyt_llvm_actor_await(JytValue *handles, JytValue *timeout_ms, JytValue *tag) {
+JYT_RT_INTERNAL JytActor *jyt_current_pooled_record_actor(void) {
   JytActor *self = jyt_current_actor;
-  if (!self || self->model != JYT_ACTOR_MODEL_POOLED_RECORD) {
-    jyt_runtime_error("await outside its actor turn");
-    return;
-  }
-  JytValue registration = jyt_io_select_async_builtin(jyt_value_clone(handles ? *handles : jyt_nil()),
-                                                      jyt_value_clone(timeout_ms ? *timeout_ms : jyt_nil()),
-                                                      jyt_actor_value(self),
-                                                      jyt_value_clone(tag ? *tag : jyt_nil()));
-  jyt_value_release(registration);
-}
-
-/* L-ACT-36 Gap A: last-use move variant of await consuming `tag` with box_refs guard. */
-void jyt_llvm_actor_await_take(JytValue *handles, JytValue *timeout_ms, JytValue *tag) {
-  JytValue tag_val = jyt_nil();
-  if (tag) {
-    if (__builtin_expect(__atomic_load_n(&tag->box_refs, __ATOMIC_ACQUIRE) != 0u, 0)) {
-      tag_val = jyt_value_clone(*tag);
-      jyt_llvm_release_value_ptr(tag);
-    } else {
-      tag_val = *tag;
-      tag->kind = JYT_NIL;
-      jyt_box_cell_retire(tag);
-    }
-  }
-  JytActor *self = jyt_current_actor;
-  if (!self || self->model != JYT_ACTOR_MODEL_POOLED_RECORD) {
-    jyt_value_release(tag_val);
-    jyt_runtime_error("await outside its actor turn");
-    return;
-  }
-  JytValue registration = jyt_io_select_async_builtin(jyt_value_clone(handles ? *handles : jyt_nil()),
-                                                      jyt_value_clone(timeout_ms ? *timeout_ms : jyt_nil()),
-                                                      jyt_actor_value(self),
-                                                      tag_val);
-  jyt_value_release(registration);
+  return (self && self->model == JYT_ACTOR_MODEL_POOLED_RECORD) ? self : NULL;
 }
 
 /* `supervise Actor(args) max n` for a compiled record actor: the supervisor restarts its record child, at most

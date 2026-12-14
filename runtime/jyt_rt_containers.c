@@ -8646,6 +8646,33 @@ static inline JytValue jyt_value_isolate_owned_child(JytValue child) {
   return jyt_value_isolate_owned(child);
 }
 
+/* Fixed-point magnitudes for parse_fixed accumulate unsigned and are checked
+ * against the signed 64-bit range of their sign, so the negative end keeps its one extra value. */
+#define JYT_FIXED_MAGNITUDE_LIMIT ((unsigned long)LONG_MAX + 1UL)
+
+JYT_RT_INTERNAL int jyt_fixed_digit_push(unsigned long *value, unsigned long digit) {
+  if (*value > (JYT_FIXED_MAGNITUDE_LIMIT - digit) / 10) return 0;
+  *value = *value * 10 + digit;
+  return 1;
+}
+
+/* *out = sign * (whole * factor + fraction) when that fits in 64 bits; FRACTION is below FACTOR. */
+JYT_RT_INTERNAL int jyt_fixed_compose(unsigned long whole, unsigned long factor, unsigned long fraction, int negative, long *out) {
+  unsigned long limit = negative ? JYT_FIXED_MAGNITUDE_LIMIT : (unsigned long)LONG_MAX;
+  if (whole > (limit - fraction) / factor) return 0;
+  unsigned long magnitude = whole * factor + fraction;
+  *out = !negative ? (long)magnitude : magnitude == JYT_FIXED_MAGNITUDE_LIMIT ? LONG_MIN : -(long)magnitude;
+  return 1;
+}
+
+JYT_RT_INTERNAL long jyt_object_field_int(JytValue object, const char *key, long fallback) {
+  JytValue field = jyt_json_get_key_borrowed(&object, key);
+  long out = fallback;
+  if (field.kind == JYT_INT) out = field.as.int_value;
+  jyt_value_release(field);
+  return out;
+}
+
 JYT_RT_INTERNAL JytValue jyt_value_isolate_owned(JytValue value) {
   /* Immediate scalars and actor handles carry no mutable heap backing and need zero isolation work. */
   if (__builtin_expect(value.kind == JYT_INT || value.kind == JYT_FLOAT ||
@@ -8653,8 +8680,9 @@ JYT_RT_INTERNAL JytValue jyt_value_isolate_owned(JytValue value) {
                        value.kind == JYT_ACTOR, 1)) {
     return value;
   }
-  if (value.kind == JYT_IO_HANDLE)
-    return jyt_io_handle_cross_actor_boundary(value);
+  if (value.kind == JYT_IO_HANDLE) {
+    return jyt_rt_io_handle_cross_actor_fn ? jyt_rt_io_handle_cross_actor_fn(value) : value;
+  }
   if (value.kind == JYT_STRING) {
     if (jyt_value_str_is_owned_sds(&value)) {
       JytStringBacking *backing = jyt_sds_header(jyt_string_value_data(&value));

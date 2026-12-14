@@ -495,6 +495,10 @@ static void jyt_split_append_piece(JytJsonArray *array, const JytValue *text, si
   jyt_json_array_append_take(array, jyt_string_from_str_owned(jyt_str_to_owned(&piece)));
 }
 
+JYT_RT_INTERNAL void jyt_array_append_cstr_range(JytJsonArray *array, const char *start, size_t len) {
+  jyt_json_array_append_take(array, jyt_string_from_range(start, len));
+}
+
 JytValue jyt_split_builtin(JytValue text, JytValue separator) {
   if (text.kind != JYT_STRING || separator.kind != JYT_STRING) {
     jyt_value_release(text);

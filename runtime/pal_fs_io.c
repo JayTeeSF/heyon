@@ -92,6 +92,11 @@ JytValue jyt_io_handle_cross_actor_boundary(JytValue value) {
   return jyt_io_handle_commit_transfer(value);
 }
 
+__attribute__((constructor))
+static void jyt_rt_register_io_handle_ops(void) {
+  jyt_rt_io_handle_cross_actor_fn = jyt_io_handle_cross_actor_boundary;
+}
+
 JytValue *jyt_llvm_io_into_actor_borrowed(JytValue *handle) {
   if (!handle || handle->kind != JYT_IO_HANDLE || !handle->as.io_handle_value) {
     jyt_runtime_error("Io.into_actor requires an io-handle");
@@ -323,9 +328,8 @@ JytValue jyt_read_mode(JytValue source, JytValue mode) {
   return jyt_string_take(buf, len);
 }
 
-JYT_RT_INTERNAL void jyt_array_append_cstr_range(JytJsonArray *array, const char *start, size_t len) {
-  jyt_json_array_append_take(array, jyt_string_from_range(start, len));
-}
+/* jyt_array_append_cstr_range lives in jyt_rt_strings.c (containers member) so container/string
+ * callers do not pull io_fs_proc into compute-only binaries. */
 
 JytValue jyt_lines_builtin(JytValue source) {
   JytValue text = jyt_read(source);
@@ -2371,4 +2375,112 @@ JYT_RT_INTERNAL JytValue jyt_read_async(JytValue source, JytValue watcher) {
 JytValue *jyt_llvm_path_exists_value(JytValue *arg0) {
   JytValue v0 = arg0 ? jyt_value_clone(*arg0) : jyt_nil();
   return jyt_llvm_box_value(jyt_path_exists_builtin(v0));
+}
+
+JytValue *jyt_llvm_read_async_value(JytValue *source, JytValue *watcher) {
+  JytValue source_value = source ? jyt_value_clone(*source) : jyt_nil();
+  JytValue watcher_value = watcher ? jyt_value_clone(*watcher) : jyt_nil();
+  JytValue task = jyt_read_async(source_value, watcher_value);
+  jyt_value_release(source_value);
+  jyt_value_release(watcher_value);
+  return jyt_llvm_box_value(task);
+}
+
+/* Result semantics, including validation/rename/directory fsync, stay in the
+ * language builtin. The resolved ABI borrows its two tagged input carriers. */
+JytValue *jyt_llvm_path_write_atomic_value(JytValue *path, JytValue *text) {
+  return jyt_llvm_box_value(jyt_path_write_atomic_builtin(
+      path ? jyt_value_clone(*path) : jyt_nil(),
+      text ? jyt_value_clone(*text) : jyt_nil()));
+}
+
+JytValue *jyt_llvm_path_move_value(JytValue *source, JytValue *destination) {
+  return jyt_llvm_box_value(jyt_path_move_builtin(
+      source ? jyt_value_clone(*source) : jyt_nil(),
+      destination ? jyt_value_clone(*destination) : jyt_nil()));
+}
+
+JytValue *jyt_llvm_path_ensure_dir_value(const char *path) {
+  if (!path) return jyt_llvm_box_value(jyt_nil());
+
+  return jyt_llvm_box_value(jyt_path_ensure_dir_builtin(jyt_sds_value(path)));
+}
+
+JytValue *jyt_llvm_path_temp_dir_value(const char *parent, const char *prefix) {
+  if (!parent || !prefix) return jyt_llvm_box_value(jyt_nil());
+
+  return jyt_llvm_box_value(jyt_path_temp_dir_builtin(
+      jyt_string(parent ? parent : ""), jyt_string(prefix ? prefix : "")));
+}
+
+JytValue *jyt_llvm_path_make_executable_value(const char *path) {
+  if (!path) return jyt_llvm_box_value(jyt_nil());
+
+  return jyt_llvm_box_value(jyt_path_make_executable_builtin(jyt_string(path ? path : "")));
+}
+
+JYT_RT_INTERNAL int jyt_wait_fd_readable(int fd, long timeout_ms) {
+  jyt_turn_flush_sends();
+  struct pollfd pfd;
+  pfd.fd = fd;
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  int ready;
+  do { ready = poll(&pfd, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready != 0 || timeout_ms == 0) return ready;
+  int parked = jyt_fiber_wait_fd(fd, 0, timeout_ms);
+  if (parked >= -1) return parked;
+  jyt_worker_before_blocking();
+  do { ready = poll(&pfd, 1, (int)timeout_ms); } while (ready < 0 && errno == EINTR);
+  return ready;
+}
+
+JytValue jyt_path_is_dir_builtin(JytValue path_value) {
+  /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
+  void *owned_slots[] = {&path_value};
+  JytFrameCleanup owned_frame;
+  jyt_frame_cleanup_push(&owned_frame, owned_slots, "V", 1);
+  if (!jyt_cstr_value_require(path_value, "path_is_dir path_value")) {
+    jyt_value_release(path_value); path_value = jyt_nil();
+    { JytValue returned = jyt_nil(); jyt_frame_cleanup_pop(&owned_frame); return returned; }
+  }
+
+  jyt_browser_capability_require("filesystem access");
+  int is_dir = 0;
+  if (path_value.kind == JYT_STRING) {
+    JytCstrLease lease;
+    const char *path = jyt_cstr_lease_take(&lease, &path_value, "jyt_path_is_dir_builtin");
+    struct stat st;
+    is_dir = path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    if (path) jyt_cstr_lease_close(&lease);
+  } else {
+    jyt_runtime_error("is_dir expects a path string");
+  }
+  jyt_value_release(path_value); path_value = jyt_nil();
+  { JytValue returned = jyt_bool(is_dir); jyt_frame_cleanup_pop(&owned_frame); return returned; }
+}
+
+JytValue jyt_path_is_file_builtin(JytValue path_value) {
+  /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
+  void *owned_slots[] = {&path_value};
+  JytFrameCleanup owned_frame;
+  jyt_frame_cleanup_push(&owned_frame, owned_slots, "V", 1);
+  if (!jyt_cstr_value_require(path_value, "path_is_file path_value")) {
+    jyt_value_release(path_value); path_value = jyt_nil();
+    { JytValue returned = jyt_nil(); jyt_frame_cleanup_pop(&owned_frame); return returned; }
+  }
+
+  jyt_browser_capability_require("filesystem access");
+  int is_file = 0;
+  if (path_value.kind == JYT_STRING) {
+    JytCstrLease lease;
+    const char *path = jyt_cstr_lease_take(&lease, &path_value, "jyt_path_is_file_builtin");
+    struct stat st;
+    is_file = path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    if (path) jyt_cstr_lease_close(&lease);
+  } else {
+    jyt_runtime_error("is_file expects a path string");
+  }
+  jyt_value_release(path_value); path_value = jyt_nil();
+  { JytValue returned = jyt_bool(is_file); jyt_frame_cleanup_pop(&owned_frame); return returned; }
 }

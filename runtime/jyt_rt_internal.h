@@ -2864,6 +2864,9 @@ typedef struct JytRtOptProfileOps {
   void (*note_box_sample_slow)(JytOptThreadSketch *sk, int64_t *countdown_ptr, uintptr_t caller_pc);
 } JytRtOptProfileOps;
 
+typedef JytValue (*JytRtIoHandleCrossActorFn)(JytValue value);
+JYT_RT_INTERNAL JytActor *jyt_current_pooled_record_actor(void);
+
 JYT_RT_INTERNAL void *jyt_box_pool_current_opaque(int create);
 JYT_RT_INTERNAL int jyt_box_pool_is_ended_opaque(const void *pool);
 JYT_RT_INTERNAL JytOptThreadSketch **jyt_box_pool_opt_sketch_slot(void *pool);
@@ -2877,6 +2880,7 @@ JYT_RT_GLOBAL const JytRtSecretOps *jyt_rt_secret_ops = NULL;
 JYT_RT_GLOBAL const JytRtTensorOps *jyt_rt_tensor_ops = NULL;
 JYT_RT_GLOBAL const JytRtNativeHandleOps *jyt_rt_native_handle_ops = NULL;
 JYT_RT_GLOBAL const JytRtOptProfileOps *jyt_rt_opt_profile_ops = NULL;
+JYT_RT_GLOBAL JytRtIoHandleCrossActorFn jyt_rt_io_handle_cross_actor_fn = NULL;
 #else
 JYT_RT_GLOBAL_DECL const JytRtContainerOps *jyt_rt_container_ops;
 JYT_RT_GLOBAL_DECL const JytRtBigIntOps *jyt_rt_bigint_ops;
@@ -2885,6 +2889,7 @@ JYT_RT_GLOBAL_DECL const JytRtSecretOps *jyt_rt_secret_ops;
 JYT_RT_GLOBAL_DECL const JytRtTensorOps *jyt_rt_tensor_ops;
 JYT_RT_GLOBAL_DECL const JytRtNativeHandleOps *jyt_rt_native_handle_ops;
 JYT_RT_GLOBAL_DECL const JytRtOptProfileOps *jyt_rt_opt_profile_ops;
+JYT_RT_GLOBAL_DECL JytRtIoHandleCrossActorFn jyt_rt_io_handle_cross_actor_fn;
 #endif
 
 #endif /* JYT_RT_INTERNAL_H */

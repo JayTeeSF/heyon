@@ -18,21 +18,7 @@ JYT_RT_INTERNAL int jyt_wait_fd_writable(int fd, long timeout_ms) {
   return ready;
 }
 
-JYT_RT_INTERNAL int jyt_wait_fd_readable(int fd, long timeout_ms) {
-  jyt_turn_flush_sends();
-  struct pollfd pfd;
-  pfd.fd = fd;
-  pfd.events = POLLIN;
-  pfd.revents = 0;
-  int ready;
-  do { ready = poll(&pfd, 1, 0); } while (ready < 0 && errno == EINTR);
-  if (ready != 0 || timeout_ms == 0) return ready;
-  int parked = jyt_fiber_wait_fd(fd, 0, timeout_ms);
-  if (parked >= -1) return parked;
-  jyt_worker_before_blocking();
-  do { ready = poll(&pfd, 1, (int)timeout_ms); } while (ready < 0 && errno == EINTR);
-  return ready;
-}
+/* jyt_wait_fd_readable lives in pal_fs_io.c so io_fs_proc does not pull tls_crypto/Network frameworks. */
 
 static int jyt_write_all_fd_timeout_cstr(int fd, const char *data, size_t len, long timeout_ms, size_t *sent_out, int *timed_out) {
   size_t sent = 0;
@@ -2500,55 +2486,8 @@ JytValue jyt_net_close_fd_builtin(JytValue connection) {
   return jyt_result_ok_take(jyt_bool(1));
 }
 
-JytValue jyt_path_is_dir_builtin(JytValue path_value) {
-  /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
-  void *owned_slots[] = {&path_value};
-  JytFrameCleanup owned_frame;
-  jyt_frame_cleanup_push(&owned_frame, owned_slots, "V", 1);
-  if (!jyt_cstr_value_require(path_value, "path_is_dir path_value")) {
-    jyt_value_release(path_value); path_value = jyt_nil();
-    { JytValue returned = jyt_nil(); jyt_frame_cleanup_pop(&owned_frame); return returned; }
-  }
-
-  jyt_browser_capability_require("filesystem access");
-  int is_dir = 0;
-  if (path_value.kind == JYT_STRING) {
-    JytCstrLease lease;
-    const char *path = jyt_cstr_lease_take(&lease, &path_value, "jyt_path_is_dir_builtin");
-    struct stat st;
-    is_dir = path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-    if (path) jyt_cstr_lease_close(&lease);
-  } else {
-    jyt_runtime_error("is_dir expects a path string");
-  }
-  jyt_value_release(path_value); path_value = jyt_nil();
-  { JytValue returned = jyt_bool(is_dir); jyt_frame_cleanup_pop(&owned_frame); return returned; }
-}
-
-JytValue jyt_path_is_file_builtin(JytValue path_value) {
-  /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
-  void *owned_slots[] = {&path_value};
-  JytFrameCleanup owned_frame;
-  jyt_frame_cleanup_push(&owned_frame, owned_slots, "V", 1);
-  if (!jyt_cstr_value_require(path_value, "path_is_file path_value")) {
-    jyt_value_release(path_value); path_value = jyt_nil();
-    { JytValue returned = jyt_nil(); jyt_frame_cleanup_pop(&owned_frame); return returned; }
-  }
-
-  jyt_browser_capability_require("filesystem access");
-  int is_file = 0;
-  if (path_value.kind == JYT_STRING) {
-    JytCstrLease lease;
-    const char *path = jyt_cstr_lease_take(&lease, &path_value, "jyt_path_is_file_builtin");
-    struct stat st;
-    is_file = path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
-    if (path) jyt_cstr_lease_close(&lease);
-  } else {
-    jyt_runtime_error("is_file expects a path string");
-  }
-  jyt_value_release(path_value); path_value = jyt_nil();
-  { JytValue returned = jyt_bool(is_file); jyt_frame_cleanup_pop(&owned_frame); return returned; }
-}
+/* jyt_path_is_dir_builtin and jyt_path_is_file_builtin live in pal_fs_io.c so io_fs_proc
+ * does not pull tls_crypto/Network frameworks into non-networking binaries. */
 
 JytValue jyt_path_metadata_builtin(JytValue path_value) {
   /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
@@ -2710,6 +2649,16 @@ JytValue jyt_path_entries_builtin(JytValue path_value) {
   closedir(dir);
   jyt_cstr_lease_close(&root_lease); jyt_value_release(path_value); path_value = jyt_nil();
   { JytValue returned = jyt_json_array_value_take(array); jyt_frame_cleanup_pop(&owned_frame); return returned; }
+}
+
+JytValue *jyt_llvm_path_entries_value(JytValue *path) {
+  return jyt_llvm_box_value(jyt_path_entries_builtin(path ? jyt_value_clone(*path) : jyt_nil()));
+}
+
+JytValue *jyt_llvm_path_metadata_value(const char *path) {
+  if (!path) return jyt_llvm_box_value(jyt_nil());
+
+  return jyt_llvm_box_value(jyt_path_metadata_builtin(jyt_sds_value(path)));
 }
 
 JYT_RT_INTERNAL long jyt_find_bytes(const unsigned char *haystack, size_t hay_len, const unsigned char *needle, size_t needle_len);
@@ -5316,6 +5265,47 @@ JytValue *jyt_llvm_cancel_token_value(void) { return jyt_llvm_box_value(jyt_canc
 JytValue *jyt_llvm_cancel_value(JytValue *token) { return jyt_llvm_box_value(jyt_cancel_builtin(token ? jyt_value_clone(*token) : jyt_nil())); }
 JytValue *jyt_llvm_io_select_value(JytValue *handles, JytValue *timeout) { return jyt_llvm_box_value(jyt_io_select_builtin(handles ? jyt_value_clone(*handles) : jyt_json_empty_array(), timeout ? jyt_value_clone(*timeout) : jyt_int(-1))); }
 JytValue *jyt_llvm_io_select_async_value(JytValue *handles, JytValue *timeout, JytValue *watcher, JytValue *tag) { return jyt_llvm_box_value(jyt_io_select_async_builtin(handles ? jyt_value_clone(*handles) : jyt_json_empty_array(), timeout ? jyt_value_clone(*timeout) : jyt_int(-1), watcher ? jyt_value_clone(*watcher) : jyt_nil(), tag ? jyt_value_clone(*tag) : jyt_nil())); }
+
+/* `await handles, timeout_ms, tag` in a record actor's turn: lives alongside jyt_io_select_async_builtin
+ * so actors_jobs does not pull tls_crypto/Network frameworks into non-networking binaries. */
+void jyt_llvm_actor_await(JytValue *handles, JytValue *timeout_ms, JytValue *tag) {
+  JytActor *self = jyt_current_pooled_record_actor();
+  if (!self) {
+    jyt_runtime_error("await outside its actor turn");
+    return;
+  }
+  JytValue registration = jyt_io_select_async_builtin(jyt_value_clone(handles ? *handles : jyt_nil()),
+                                                      jyt_value_clone(timeout_ms ? *timeout_ms : jyt_nil()),
+                                                      jyt_actor_value(self),
+                                                      jyt_value_clone(tag ? *tag : jyt_nil()));
+  jyt_value_release(registration);
+}
+
+/* L-ACT-36 Gap A: last-use move variant of await consuming `tag` with box_refs guard. */
+void jyt_llvm_actor_await_take(JytValue *handles, JytValue *timeout_ms, JytValue *tag) {
+  JytValue tag_val = jyt_nil();
+  if (tag) {
+    if (__builtin_expect(__atomic_load_n(&tag->box_refs, __ATOMIC_ACQUIRE) != 0u, 0)) {
+      tag_val = jyt_value_clone(*tag);
+      jyt_llvm_release_value_ptr(tag);
+    } else {
+      tag_val = *tag;
+      tag->kind = JYT_NIL;
+      jyt_box_cell_retire(tag);
+    }
+  }
+  JytActor *self = jyt_current_pooled_record_actor();
+  if (!self) {
+    jyt_value_release(tag_val);
+    jyt_runtime_error("await outside its actor turn");
+    return;
+  }
+  JytValue registration = jyt_io_select_async_builtin(jyt_value_clone(handles ? *handles : jyt_nil()),
+                                                      jyt_value_clone(timeout_ms ? *timeout_ms : jyt_nil()),
+                                                      jyt_actor_value(self),
+                                                      tag_val);
+  jyt_value_release(registration);
+}
 JytValue *jyt_llvm_io_reactor_backend_value(void) { return jyt_llvm_box_value(jyt_io_reactor_backend_builtin()); }
 JytValue *jyt_llvm_tls_available_value(void) { return jyt_llvm_box_value(jyt_tls_available_builtin()); }
 JytValue *jyt_llvm_tls_provider_value(void) { return jyt_llvm_box_value(jyt_tls_provider_builtin()); }
