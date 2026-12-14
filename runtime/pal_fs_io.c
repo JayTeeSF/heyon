@@ -78,7 +78,10 @@ JYT_RT_INTERNAL JytValue jyt_io_handle_commit_transfer(JytValue value) {
 JytValue jyt_io_handle_cross_actor_boundary(JytValue value) {
   JytIoHandle *source = value.as.io_handle_value;
   if (!source) return value;
-  if (!jyt_io_kind_is_actor_governed(source->io_kind)) return value;
+  if (!jyt_io_kind_is_actor_governed(source->io_kind)) {
+    atomic_store_explicit(&source->shared_cross_thread, 1, memory_order_release);
+    return value;
+  }
   if (source->poisoned) {
     jyt_runtime_error("an io-handle whose ownership was already moved cannot cross an actor boundary again");
     jyt_value_release(value);
@@ -540,6 +543,7 @@ JYT_RT_INTERNAL JytIoHandle *jyt_io_handle_new(JytIoKind kind, int fd, FILE *fil
   handle->tls_state = NULL;
   handle->transfer_armed = 0;
   handle->poisoned = 0;
+  atomic_init(&handle->shared_cross_thread, 0);
   return handle;
 }
 
@@ -552,6 +556,7 @@ static JytIoHandle *jyt_stdin_handle_singleton = NULL;
 
 static void jyt_init_stdin_handle(void) {
   jyt_stdin_handle_singleton = jyt_io_handle_new(JYT_IO_PIPE_READ, STDIN_FILENO, NULL, "stdin");
+  atomic_store_explicit(&jyt_stdin_handle_singleton->shared_cross_thread, 1, memory_order_release);
 }
 
 static JytIoHandle *jyt_io_stdin_handle(void) {
@@ -2179,7 +2184,8 @@ JYT_ALWAYS_INLINE JytValue *jyt_llvm_stream_each_line_fold_direct_take(JytValue 
     return jyt_stream_each_line_fold_impl(init, handle_val, limit, max_rows, NULL, direct_cb, 1);
   }
   JytIoHandle *handle = handle_val->as.io_handle_value;
-  int need_lock = __builtin_expect(atomic_load_explicit(&jyt_concurrent_user_threads, memory_order_relaxed) != 0, 0);
+  int need_lock = __builtin_expect(
+      atomic_load_explicit(&handle->shared_cross_thread, memory_order_acquire) != 0, 0);
   if (__builtin_expect(need_lock || !handle->file || handle->closed, 0)) {
     return jyt_stream_each_line_fold_impl(init, handle_val, limit, max_rows, NULL, direct_cb, 1);
   }
@@ -2196,12 +2202,21 @@ JYT_ALWAYS_INLINE JytValue *jyt_llvm_stream_each_line_fold_direct_take(JytValue 
         (uintptr_t)__builtin_frame_address(0) < jyt_unit_guard) {
       jyt_safepoint_slow(0);
     }
+    int mid_shared = __builtin_expect(
+        atomic_load_explicit(&handle->shared_cross_thread, memory_order_acquire) != 0, 0);
+    if (__builtin_expect(mid_shared, 0)) pthread_mutex_lock(&handle->mutex);
+    if (__builtin_expect(handle->closed || !handle->file, 0)) {
+      if (mid_shared) pthread_mutex_unlock(&handle->mutex);
+      failed = 1;
+      break;
+    }
     size_t unread = handle->rbuf_end - handle->rbuf_start;
     if (__builtin_expect(unread == 0, 0)) {
       ssize_t got = jyt_io_fill(handle);
       if (got <= 0) {
         if (got == 0) handle->eof = 1;
         else failed = 1;
+        if (mid_shared) pthread_mutex_unlock(&handle->mutex);
         break;
       }
       unread = handle->rbuf_end - handle->rbuf_start;
@@ -2243,6 +2258,17 @@ JYT_ALWAYS_INLINE JytValue *jyt_llvm_stream_each_line_fold_direct_take(JytValue 
     if (__builtin_expect(hit != NULL, 1)) {
       size_t count = (size_t)(hit - start);
       handle->rbuf_start += count + 1u;
+      if (__builtin_expect(mid_shared, 0)) {
+        JytStr copied = jyt_str_from_bytes((const char *)start, count);
+        pthread_mutex_unlock(&handle->mutex);
+        jyt_str_release(&tmp_owned_line);
+        tmp_owned_line = copied;
+        JytValue *cur_acc = acc;
+        acc = NULL;
+        acc = direct_cb(cur_acc, &tmp_owned_line);
+        rows++;
+        continue;
+      }
       JytStr line_str = jyt_str_borrow_bytes((const char *)start, count);
       JytValue *cur_acc = acc;
       acc = NULL;
@@ -2250,6 +2276,7 @@ JYT_ALWAYS_INLINE JytValue *jyt_llvm_stream_each_line_fold_direct_take(JytValue 
       rows++;
       continue;
     }
+    if (__builtin_expect(mid_shared, 0)) pthread_mutex_unlock(&handle->mutex);
     int step = jyt_stream_fold_direct_slow_line(handle, limit, &acc, &tmp_owned_line, direct_cb, &failed, &too_long);
     if (step == 0) break;
     rows++;

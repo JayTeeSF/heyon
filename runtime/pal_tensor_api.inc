@@ -292,6 +292,732 @@ JytValue *jyt_llvm_tensor_from_array_value(JytValue *data_v, JytValue *shape_v, 
   return jyt_llvm_box_value(jyt_tensor_value_take(t));
 }
 
+/* ----------------------------------------------------------------------------
+ * Direct Result-returning binary & JSON Tensor loaders (v0.1.7)
+ * ---------------------------------------------------------------------------- */
+
+static int jyt_tensor_try_parse_shape(JytValue *shape_val, uint8_t *ndim_out, int64_t *shape_out,
+                                      size_t *numel_out, const char **err_code, char *err_msg, size_t err_cap) {
+  if (!shape_val || ((uintptr_t)shape_val & 1u) != 0u || shape_val->kind != JYT_ARRAY || !shape_val->as.array_value) {
+    *err_code = "tensor_invalid_shape";
+    snprintf(err_msg, err_cap, "%s", "tensor: shape must be an Array of non-negative integers");
+    return 0;
+  }
+  JytJsonArray *arr = shape_val->as.array_value;
+  if (arr->count > JYT_TENSOR_MAX_DIMS) {
+    *err_code = "tensor_invalid_shape";
+    snprintf(err_msg, err_cap, "%s", "tensor: shape rank exceeds maximum (32)");
+    return 0;
+  }
+  JytArrayRepr repr = jyt_json_array_repr(arr);
+  for (size_t i = 0; i < arr->count; i++) {
+    int64_t d = 0;
+    if (repr == JYT_ARRAY_REPR_I64) {
+      d = arr->storage.i64_items[i];
+    } else if (repr == JYT_ARRAY_REPR_BOXED) {
+      JytValue elem = arr->storage.items[i];
+      if (elem.kind != JYT_INT) {
+        *err_code = "tensor_invalid_shape";
+        snprintf(err_msg, err_cap, "%s", "tensor: shape elements must be integers");
+        return 0;
+      }
+      d = (int64_t)elem.as.int_value;
+    } else {
+      *err_code = "tensor_invalid_shape";
+      snprintf(err_msg, err_cap, "%s", "tensor: shape elements must be integers");
+      return 0;
+    }
+    if (d < 0) {
+      *err_code = "tensor_invalid_shape";
+      snprintf(err_msg, err_cap, "%s", "tensor: shape dimensions must be non-negative");
+      return 0;
+    }
+    shape_out[i] = d;
+  }
+  *ndim_out = (uint8_t)arr->count;
+  int64_t strides[JYT_TENSOR_MAX_DIMS];
+  if (!jyt_tensor_compute_row_major_strides(*ndim_out, shape_out, strides, numel_out)) {
+    *err_code = "tensor_invalid_shape";
+    snprintf(err_msg, err_cap, "%s", "tensor: shape element count overflows size_t");
+    return 0;
+  }
+  return 1;
+}
+
+static int jyt_tensor_try_parse_dense_dtype(const JytValue *v, uint8_t *out,
+                                            const char **err_code, char *err_msg, size_t err_cap) {
+  if (!v || ((uintptr_t)v & 1u) != 0u || v->kind == JYT_NIL) {
+    *out = JYT_TENSOR_F64;
+    return 1;
+  }
+  if (v->kind != JYT_STRING) {
+    *err_code = "tensor_invalid_dtype";
+    snprintf(err_msg, err_cap, "%s", "tensor: dtype must be a String ('f64', 'f32', 'i64', 'f16', or 'bf16')");
+    return 0;
+  }
+  const char *s = jyt_string_value_data(v);
+  size_t n = jyt_string_value_length(v);
+  if (n == 3 && memcmp(s, "f64", 3) == 0) { *out = JYT_TENSOR_F64; return 1; }
+  if (n == 3 && memcmp(s, "f32", 3) == 0) { *out = JYT_TENSOR_F32; return 1; }
+  if (n == 3 && memcmp(s, "i64", 3) == 0) { *out = JYT_TENSOR_I64; return 1; }
+  if (n == 3 && memcmp(s, "f16", 3) == 0) { *out = JYT_TENSOR_F16; return 1; }
+  if (n == 4 && memcmp(s, "bf16", 4) == 0) { *out = JYT_TENSOR_BF16; return 1; }
+  *err_code = "tensor_invalid_dtype";
+  snprintf(err_msg, err_cap, "%s", "tensor: unsupported dense dtype (expected 'f64', 'f32', 'i64', 'f16', or 'bf16')");
+  return 0;
+}
+
+static int jyt_tensor_try_parse_device(const JytValue *v, uint8_t *out,
+                                       const char **err_code, char *err_msg, size_t err_cap) {
+  if (!v || ((uintptr_t)v & 1u) != 0u || v->kind == JYT_NIL) {
+    *out = JYT_TENSOR_DEV_AUTO;
+    return 1;
+  }
+  if (v->kind != JYT_STRING) {
+    *err_code = "tensor_invalid_device";
+    snprintf(err_msg, err_cap, "%s", "tensor: device must be a String ('auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')");
+    return 0;
+  }
+  const char *s = jyt_string_value_data(v);
+  size_t n = jyt_string_value_length(v);
+  if (n == 4 && memcmp(s, "auto", 4) == 0) { *out = JYT_TENSOR_DEV_AUTO; return 1; }
+  if (n == 3 && memcmp(s, "cpu", 3) == 0) { *out = JYT_TENSOR_DEV_CPU; return 1; }
+  if (n == 6 && memcmp(s, "scalar", 6) == 0) { *out = JYT_TENSOR_DEV_SCALAR; return 1; }
+  if ((n == 3 && memcmp(s, "gpu", 3) == 0) ||
+      (n == 5 && memcmp(s, "metal", 5) == 0) ||
+      (n == 4 && memcmp(s, "cuda", 4) == 0)) {
+    jyt_tensor_backends_ensure();
+    if (n == 5 && memcmp(s, "metal", 5) == 0 && !jyt_tb.metal_available) {
+      *err_code = "tensor_device_unavailable";
+      snprintf(err_msg, err_cap, "%s", "tensor: Device.metal() requested but Metal GPU backend is unavailable on this host");
+      return 0;
+    }
+    if (n == 4 && memcmp(s, "cuda", 4) == 0 && !jyt_tb.cuda_available) {
+      *err_code = "tensor_device_unavailable";
+      snprintf(err_msg, err_cap, "%s", "tensor: Device.cuda() requested but CUDA GPU backend is unavailable on this host");
+      return 0;
+    }
+    if (!jyt_tensor_gpu_available()) {
+      *err_code = "tensor_device_unavailable";
+      snprintf(err_msg, err_cap, "%s", "tensor: Device.gpu() requested but no GPU backend (Metal/CUDA) is available on this host");
+      return 0;
+    }
+    *out = JYT_TENSOR_DEV_GPU;
+    return 1;
+  }
+  *err_code = "tensor_invalid_device";
+  snprintf(err_msg, err_cap, "%s", "tensor: unknown device (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')");
+  return 0;
+}
+
+static int jyt_tensor_buffer_is_finite_quiet(const JytTensor *t) {
+  if (t->dtype == JYT_TENSOR_I64 || t->numel == 0u) return 1;
+  if (t->dtype == JYT_TENSOR_F64) {
+    return jyt_tensor_all_finite_f64((const double *)t->storage->data + t->offset, t->numel);
+  }
+  if (t->dtype == JYT_TENSOR_F32) {
+    return jyt_tensor_all_finite_f32((const float *)t->storage->data + t->offset, t->numel);
+  }
+  if (t->dtype == JYT_TENSOR_F16) {
+    return jyt_tensor_all_finite_u16_mask((const uint16_t *)t->storage->data + t->offset, t->numel, 0x7C00u);
+  }
+  if (t->dtype == JYT_TENSOR_BF16) {
+    return jyt_tensor_all_finite_u16_mask((const uint16_t *)t->storage->data + t->offset, t->numel, 0x7F80u);
+  }
+  return 1;
+}
+
+JytValue *jyt_llvm_tensor_from_bytes_value(JytValue *bytes_v, JytValue *shape_v, JytValue *dtype_v, JytValue *dev_v) {
+  jyt_tensor_ensure_ops();
+  const char *err_code = "tensor_invalid_input";
+  char err_msg[256];
+  err_msg[0] = '\0';
+
+  if (!bytes_v || ((uintptr_t)bytes_v & 1u) != 0u || bytes_v->kind != JYT_BYTES) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_bytes", "tensor.from_bytes: expected Bytes buffer"));
+  }
+  uint8_t dtype = JYT_TENSOR_F64, dev = JYT_TENSOR_DEV_AUTO, ndim = 0;
+  int64_t shape[JYT_TENSOR_MAX_DIMS];
+  size_t numel = 0u;
+  if (!jyt_tensor_try_parse_dense_dtype(dtype_v, &dtype, &err_code, err_msg, sizeof(err_msg))) {
+    return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+  }
+  if (!jyt_tensor_try_parse_device(dev_v, &dev, &err_code, err_msg, sizeof(err_msg))) {
+    return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+  }
+  if (!jyt_tensor_try_parse_shape(shape_v, &ndim, shape, &numel, &err_code, err_msg, sizeof(err_msg))) {
+    return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+  }
+
+  size_t elem_sz = jyt_tensor_dtype_size(dtype);
+  if (elem_sz == 0u || numel > SIZE_MAX / elem_sz) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_shape", "tensor.from_bytes: byte size overflows size_t"));
+  }
+  size_t expected_bytes = numel * elem_sz;
+  size_t actual_bytes = jyt_bytes_value_length(bytes_v);
+  if (actual_bytes != expected_bytes) {
+    snprintf(err_msg, sizeof(err_msg),
+             "tensor.from_bytes: expected %zu bytes for shape/dtype '%s', got %zu bytes",
+             expected_bytes, jyt_tensor_dtype_name(dtype), actual_bytes);
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_byte_length_mismatch", err_msg));
+  }
+
+  JytTensor *t = jyt_tensor_alloc_new(ndim, shape, dtype, dev, 0);
+  if (!t) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_alloc_failed", "tensor.from_bytes: allocation failed"));
+  }
+  if (expected_bytes > 0u) {
+    const unsigned char *src = jyt_bytes_value_data(bytes_v);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    unsigned char *dst = (unsigned char *)t->storage->data;
+    for (size_t i = 0; i < numel; i++) {
+      for (size_t b = 0; b < elem_sz; b++) {
+        dst[i * elem_sz + b] = src[i * elem_sz + (elem_sz - 1u - b)];
+      }
+    }
+#else
+    memcpy(t->storage->data, src, expected_bytes);
+#endif
+  }
+  if (!jyt_tensor_buffer_is_finite_quiet(t)) {
+    jyt_tensor_release(t);
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_non_finite",
+                                                    "tensor.from_bytes: buffer contains non-finite value (NaN or Inf)"));
+  }
+  return jyt_llvm_box_value(jyt_result_ok_take(jyt_tensor_value_take(t)));
+}
+
+JytValue *jyt_llvm_tensor_to_bytes_value(JytValue *t_v) {
+  JytTensor *t = jyt_tensor_require(t_v, "to_bytes");
+  if (!t) return jyt_llvm_box_value(jyt_nil());
+  if (jyt_tensor_is_quant_dtype(t->dtype)) {
+    jyt_runtime_error("tensor.to_bytes does not support quantized dtypes (dequantize first)");
+    return jyt_llvm_box_value(jyt_nil());
+  }
+  if (!jyt_tensor_check_finite_buffer(t)) return jyt_llvm_box_value(jyt_nil());
+  size_t elem_sz = jyt_tensor_dtype_size(t->dtype);
+  size_t byte_len = t->numel * elem_sz;
+  if (byte_len == 0u) {
+    return jyt_llvm_box_value(jyt_bytes_from_parts((const unsigned char *)"", 0u));
+  }
+  JytTensor *contig = t->is_contiguous ? NULL : jyt_tensor_make_contiguous_copy(t, t->dtype, JYT_TENSOR_DEV_CPU);
+  const JytTensor *src_t = contig ? contig : t;
+  const unsigned char *src = (const unsigned char *)src_t->storage->data + src_t->offset * elem_sz;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  unsigned char *tmp = (unsigned char *)jyt_xmalloc(byte_len);
+  for (size_t i = 0; i < src_t->numel; i++) {
+    for (size_t b = 0; b < elem_sz; b++) {
+      tmp[i * elem_sz + b] = src[i * elem_sz + (elem_sz - 1u - b)];
+    }
+  }
+  JytValue out = jyt_bytes_from_parts(tmp, byte_len);
+  free(tmp);
+#else
+  JytValue out = jyt_bytes_from_parts(src, byte_len);
+#endif
+  if (contig) jyt_tensor_release(contig);
+  return jyt_llvm_box_value(out);
+}
+
+/* Direct typed numeric JSON -> Tensor storage decoder (zero intermediate boxed tree). */
+typedef struct {
+  const unsigned char *p;
+  const unsigned char *end;
+  uint8_t dtype;
+  void *dst;
+  size_t cursor;
+  size_t cap;
+  const char *err_code;
+  const char *err_msg;
+} JytTensorJsonDec;
+
+static inline int jyt_tjson_is_ws(unsigned char c) {
+  return c <= 32u && (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\v' || c == '\f');
+}
+
+static inline int jyt_tjson_is_delim(unsigned char c) {
+  return c == ',' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+static inline void jyt_tjson_skip_ws(JytTensorJsonDec *d) {
+  const unsigned char *p = d->p;
+  const unsigned char *end = d->end;
+  while (p < end && jyt_tjson_is_ws(*p)) p++;
+  d->p = p;
+}
+
+static int jyt_tjson_parse_number(JytTensorJsonDec *d) {
+  if (d->cursor >= d->cap) {
+    d->err_code = "tensor_shape_mismatch";
+    d->err_msg = "tensor.from_json: JSON contains more elements than shape capacity";
+    return 0;
+  }
+  const unsigned char *start = d->p;
+  const unsigned char *p = start;
+  const unsigned char *end = d->end;
+  if (p >= end) {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "tensor.from_json: expected JSON number";
+    return 0;
+  }
+
+  /* Ultra-fast zero pixel / zero scalar path (dominant in sparse matrices & MNIST). */
+  if (*p == '0' && (p + 1 == end || jyt_tjson_is_delim(p[1]))) {
+    d->p = p + 1;
+    size_t idx = d->cursor++;
+    if (d->dtype == JYT_TENSOR_F64) ((double *)d->dst)[idx] = 0.0;
+    else if (d->dtype == JYT_TENSOR_F32) ((float *)d->dst)[idx] = 0.0f;
+    else if (d->dtype == JYT_TENSOR_I64) ((int64_t *)d->dst)[idx] = 0;
+    else ((uint16_t *)d->dst)[idx] = 0u;
+    return 1;
+  }
+
+  int neg = 0;
+  if (*p == '-') {
+    neg = 1;
+    p++;
+  }
+  if (p >= end) {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "tensor.from_json: bad JSON number";
+    return 0;
+  }
+
+  uint64_t mantissa = 0u;
+  int sig_digits = 0;
+  int truncated = 0;
+  int is_big_int = 0;
+
+  unsigned char first = *p;
+  if (first == '0') {
+    p++;
+  } else if (first >= '1' && first <= '9') {
+    mantissa = (uint64_t)(first - '0');
+    sig_digits = 1;
+    p++;
+    while (p < end && *p >= '0' && *p <= '9') {
+      unsigned dig = (unsigned)(*p - '0');
+      p++;
+      if (sig_digits < 18) {
+        mantissa = mantissa * 10u + dig;
+        sig_digits++;
+      } else {
+        is_big_int = 1;
+        if (sig_digits == 18) {
+          mantissa = mantissa * 10u + dig;
+          sig_digits = 19;
+        } else {
+          truncated = 1;
+        }
+      }
+    }
+  } else {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "tensor.from_json: expected numeric JSON element";
+    return 0;
+  }
+
+  int is_float = 0;
+  int frac_exp = 0;
+  if (p < end && *p == '.') {
+    is_float = 1;
+    p++;
+    if (p >= end || *p < '0' || *p > '9') {
+      d->err_code = "tensor_invalid_json";
+      d->err_msg = "tensor.from_json: bad JSON number";
+      return 0;
+    }
+    while (p < end && *p >= '0' && *p <= '9') {
+      unsigned dig = (unsigned)(*p - '0');
+      p++;
+      if (!truncated) {
+        if (mantissa == 0u && dig == 0u) {
+          if (frac_exp > -100000) frac_exp--;
+        } else if (sig_digits < 19) {
+          mantissa = mantissa * 10u + dig;
+          sig_digits++;
+          if (frac_exp > -100000) frac_exp--;
+        } else {
+          truncated = 1;
+        }
+      }
+    }
+  }
+
+  int exp_val = 0;
+  int exp_neg = 0;
+  if (p < end && (*p == 'e' || *p == 'E')) {
+    is_float = 1;
+    p++;
+    if (p < end && (*p == '+' || *p == '-')) {
+      exp_neg = (*p == '-');
+      p++;
+    }
+    if (p >= end || *p < '0' || *p > '9') {
+      d->err_code = "tensor_invalid_json";
+      d->err_msg = "tensor.from_json: bad JSON number";
+      return 0;
+    }
+    while (p < end && *p >= '0' && *p <= '9') {
+      if (exp_val < 10000) exp_val = exp_val * 10 + (int)(*p - '0');
+      p++;
+    }
+  }
+
+  if (p < end && !jyt_tjson_is_delim(*p)) {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "tensor.from_json: bad JSON number";
+    return 0;
+  }
+
+  if (d->dtype == JYT_TENSOR_I64) {
+    if (is_float) {
+      d->err_code = "tensor_invalid_json";
+      d->err_msg = "tensor.from_json: i64 tensor requires integer JSON elements";
+      return 0;
+    }
+    int64_t iv = 0;
+    if (!is_big_int) {
+      iv = neg ? -(int64_t)mantissa : (int64_t)mantissa;
+    } else {
+      JytValue parsed = jyt_nil();
+      if (!jyt_bigint_parse_decimal((const char *)start, (size_t)(p - start), &parsed)) {
+        d->err_code = "tensor_invalid_json";
+        d->err_msg = "tensor.from_json: bad JSON integer";
+        return 0;
+      }
+      if (parsed.kind != JYT_INT) {
+        jyt_value_release(parsed);
+        d->err_code = "tensor_invalid_json";
+        d->err_msg = "tensor.from_json: integer element out of i64 range";
+        return 0;
+      }
+      iv = (int64_t)parsed.as.int_value;
+    }
+    d->p = p;
+    ((int64_t *)d->dst)[d->cursor++] = iv;
+    return 1;
+  }
+
+  double dv = 0.0;
+  if (!is_float && !is_big_int) {
+    int64_t iv = neg ? -(int64_t)mantissa : (int64_t)mantissa;
+    dv = (double)iv;
+  } else if (!truncated && jyt_fast_decimal_to_f64(mantissa, frac_exp + (exp_neg ? -exp_val : exp_val), neg, &dv)) {
+    /* Exact IEEE-754 fast path hit. */
+  } else {
+    size_t tok_len = (size_t)(p - start);
+    char stack_buf[128];
+    char *copy = (tok_len < sizeof(stack_buf)) ? stack_buf : (char *)jyt_xmalloc(tok_len + 1u);
+    memcpy(copy, start, tok_len);
+    copy[tok_len] = '\0';
+    dv = strtod(copy, NULL);
+    if (copy != stack_buf) free(copy);
+    if (!isfinite(dv)) {
+      d->err_code = "tensor_non_finite";
+      d->err_msg = "tensor.from_json: JSON float out of range";
+      return 0;
+    }
+  }
+
+  d->p = p;
+  size_t idx = d->cursor++;
+  if (d->dtype == JYT_TENSOR_F64) {
+    ((double *)d->dst)[idx] = dv;
+  } else if (d->dtype == JYT_TENSOR_F32) {
+    float fv = (float)dv;
+    if (!isfinite(fv)) {
+      d->err_code = "tensor_non_finite";
+      d->err_msg = "tensor.from_json: float value overflows f32 range";
+      return 0;
+    }
+    ((float *)d->dst)[idx] = fv;
+  } else if (d->dtype == JYT_TENSOR_F16) {
+    float fv = (float)dv;
+    uint16_t hv = jyt_f32_to_f16(fv);
+    if ((hv & 0x7C00u) == 0x7C00u) {
+      d->err_code = "tensor_non_finite";
+      d->err_msg = "tensor.from_json: float value overflows f16 range";
+      return 0;
+    }
+    ((uint16_t *)d->dst)[idx] = hv;
+  } else {
+    float fv = (float)dv;
+    uint16_t bv = jyt_f32_to_bf16(fv);
+    if ((bv & 0x7F80u) == 0x7F80u) {
+      d->err_code = "tensor_non_finite";
+      d->err_msg = "tensor.from_json: float value overflows bf16 range";
+      return 0;
+    }
+    ((uint16_t *)d->dst)[idx] = bv;
+  }
+  return 1;
+}
+
+static int jyt_tjson_parse_rec(JytTensorJsonDec *d, int depth) {
+  jyt_tjson_skip_ws(d);
+  if (d->p >= d->end) {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "tensor.from_json: unexpected end of JSON input";
+    return 0;
+  }
+  if (*d->p != '[') {
+    return jyt_tjson_parse_number(d);
+  }
+  if (depth > 256) {
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "JSON nesting depth exceeds maximum (256)";
+    return 0;
+  }
+  d->p++; /* skip '[' */
+  jyt_tjson_skip_ws(d);
+  if (d->p < d->end && *d->p == ']') {
+    d->p++;
+    return 1;
+  }
+  /* Tight non-recursive inner loop for flat numeric leaf rows (zero per-element recursion). */
+  if (d->p < d->end && *d->p != '[') {
+    for (;;) {
+      const unsigned char *p = d->p;
+      const unsigned char *end = d->end;
+      if (d->dtype == JYT_TENSOR_F64) {
+        double *dst = (double *)d->dst;
+        size_t cur = d->cursor;
+        size_t cap = d->cap;
+        while (p < end && *p == '0' && (p + 1 == end || p[1] == ',' || p[1] == ']')) {
+          if (__builtin_expect(cur >= cap, 0)) {
+            d->p = p;
+            d->cursor = cur;
+            d->err_code = "tensor_shape_mismatch";
+            d->err_msg = "tensor.from_json: JSON contains more elements than shape capacity";
+            return 0;
+          }
+          dst[cur++] = 0.0;
+          p++;
+          if (p < end && *p == ',') {
+            p++;
+            continue;
+          }
+          if (p < end && *p == ']') {
+            d->p = p + 1;
+            d->cursor = cur;
+            return 1;
+          }
+          break;
+        }
+        d->p = p;
+        d->cursor = cur;
+      }
+      jyt_tjson_skip_ws(d);
+      if (d->p < d->end && *d->p == ']') {
+        d->p++;
+        return 1;
+      }
+      if (d->p < d->end && *d->p == '[') {
+        if (!jyt_tjson_parse_rec(d, depth + 1)) return 0;
+      } else {
+        if (!jyt_tjson_parse_number(d)) return 0;
+      }
+      jyt_tjson_skip_ws(d);
+      if (d->p < d->end && *d->p == ',') {
+        d->p++;
+        jyt_tjson_skip_ws(d);
+        if (d->p < d->end && *d->p == ']') {
+          d->p++;
+          return 1;
+        }
+        continue;
+      }
+      if (d->p < d->end && *d->p == ']') {
+        d->p++;
+        return 1;
+      }
+      d->err_code = "tensor_invalid_json";
+      d->err_msg = "JSON array items must be separated by ','";
+      return 0;
+    }
+  }
+  for (;;) {
+    if (!jyt_tjson_parse_rec(d, depth + 1)) return 0;
+    jyt_tjson_skip_ws(d);
+    if (d->p < d->end && *d->p == ',') {
+      d->p++;
+      jyt_tjson_skip_ws(d);
+      if (d->p < d->end && *d->p == ']') {
+        d->p++;
+        return 1;
+      }
+      continue;
+    }
+    if (d->p < d->end && *d->p == ']') {
+      d->p++;
+      return 1;
+    }
+    d->err_code = "tensor_invalid_json";
+    d->err_msg = "JSON array items must be separated by ','";
+    return 0;
+  }
+}
+
+/* Structural pre-scan used only when shape is omitted (nil) in Tensor.from_json_with. */
+typedef struct {
+  const unsigned char *p;
+  const unsigned char *end;
+  int64_t shape[JYT_TENSOR_MAX_DIMS];
+  uint8_t dim_seen[JYT_TENSOR_MAX_DIMS];
+  uint8_t max_ndim;
+  int saw_leaf_depth;
+  const char *err_code;
+  const char *err_msg;
+} JytTensorJsonInfer;
+
+static int jyt_tjson_infer_rec(JytTensorJsonInfer *st, int depth) {
+  while (st->p < st->end && jyt_tjson_is_ws(*st->p)) st->p++;
+  if (st->p >= st->end) {
+    st->err_code = "tensor_invalid_json";
+    st->err_msg = "tensor.from_json: unexpected end of JSON input";
+    return 0;
+  }
+  if (*st->p != '[') {
+    /* Leaf number token: skip to delimiter. */
+    const unsigned char *start = st->p;
+    while (st->p < st->end && !jyt_tjson_is_delim(*st->p)) st->p++;
+    if (st->p == start) {
+      st->err_code = "tensor_invalid_json";
+      st->err_msg = "tensor.from_json: expected numeric JSON element";
+      return 0;
+    }
+    if (st->saw_leaf_depth < 0) st->saw_leaf_depth = depth;
+    else if (st->saw_leaf_depth != depth) {
+      st->err_code = "tensor_shape_mismatch";
+      st->err_msg = "tensor.from_json: ragged nested JSON array";
+      return 0;
+    }
+    return 1;
+  }
+  if (depth >= JYT_TENSOR_MAX_DIMS) {
+    st->err_code = "tensor_invalid_shape";
+    st->err_msg = "tensor: shape rank exceeds maximum (32)";
+    return 0;
+  }
+  st->p++; /* skip '[' */
+  if ((uint8_t)(depth + 1) > st->max_ndim) st->max_ndim = (uint8_t)(depth + 1);
+  while (st->p < st->end && jyt_tjson_is_ws(*st->p)) st->p++;
+  int64_t count = 0;
+  if (st->p < st->end && *st->p == ']') {
+    st->p++;
+  } else {
+    for (;;) {
+      if (!jyt_tjson_infer_rec(st, depth + 1)) return 0;
+      count++;
+      while (st->p < st->end && jyt_tjson_is_ws(*st->p)) st->p++;
+      if (st->p < st->end && *st->p == ',') {
+        st->p++;
+        while (st->p < st->end && jyt_tjson_is_ws(*st->p)) st->p++;
+        if (st->p < st->end && *st->p == ']') { st->p++; break; }
+        continue;
+      }
+      if (st->p < st->end && *st->p == ']') { st->p++; break; }
+      st->err_code = "tensor_invalid_json";
+      st->err_msg = "JSON array items must be separated by ','";
+      return 0;
+    }
+  }
+  if (!st->dim_seen[depth]) {
+    st->dim_seen[depth] = 1;
+    st->shape[depth] = count;
+  } else if (st->shape[depth] != count) {
+    st->err_code = "tensor_shape_mismatch";
+    st->err_msg = "tensor.from_json: ragged nested JSON array";
+    return 0;
+  }
+  return 1;
+}
+
+JytValue *jyt_llvm_tensor_from_json_value(JytValue *text_v, JytValue *shape_v, JytValue *dtype_v, JytValue *dev_v) {
+  jyt_tensor_ensure_ops();
+  const char *err_code = "tensor_invalid_input";
+  char err_msg[256];
+  err_msg[0] = '\0';
+
+  if (!text_v || ((uintptr_t)text_v & 1u) != 0u || text_v->kind != JYT_STRING) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_json", "tensor.from_json: expected JSON String"));
+  }
+  const char *data = jyt_string_value_data(text_v);
+  size_t len = jyt_string_value_length(text_v);
+  if (len > 0u && memchr(data, '\0', len) != NULL) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_json", "JSON text cannot contain NUL bytes"));
+  }
+
+  uint8_t dtype = JYT_TENSOR_F64, dev = JYT_TENSOR_DEV_AUTO, ndim = 0;
+  int64_t shape[JYT_TENSOR_MAX_DIMS];
+  size_t numel = 0u;
+  if (!jyt_tensor_try_parse_dense_dtype(dtype_v, &dtype, &err_code, err_msg, sizeof(err_msg))) {
+    return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+  }
+  if (!jyt_tensor_try_parse_device(dev_v, &dev, &err_code, err_msg, sizeof(err_msg))) {
+    return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+  }
+  if (shape_v && ((uintptr_t)shape_v & 1u) == 0u && shape_v->kind != JYT_NIL) {
+    if (!jyt_tensor_try_parse_shape(shape_v, &ndim, shape, &numel, &err_code, err_msg, sizeof(err_msg))) {
+      return jyt_llvm_box_value(jyt_result_error_cstr(err_code, err_msg));
+    }
+  } else {
+    JytTensorJsonInfer inf;
+    memset(&inf, 0, sizeof(inf));
+    inf.p = (const unsigned char *)(data ? data : "");
+    inf.end = inf.p + len;
+    inf.saw_leaf_depth = -1;
+    if (!jyt_tjson_infer_rec(&inf, 0)) {
+      return jyt_llvm_box_value(jyt_result_error_cstr(inf.err_code ? inf.err_code : "tensor_invalid_json",
+                                                      inf.err_msg ? inf.err_msg : "tensor.from_json: invalid JSON"));
+    }
+    while (inf.p < inf.end && jyt_tjson_is_ws(*inf.p)) inf.p++;
+    if (inf.p != inf.end) {
+      return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_json", "extra data after JSON value"));
+    }
+    ndim = inf.max_ndim;
+    for (uint8_t i = 0; i < ndim; i++) shape[i] = inf.shape[i];
+    int64_t strides[JYT_TENSOR_MAX_DIMS];
+    if (!jyt_tensor_compute_row_major_strides(ndim, shape, strides, &numel)) {
+      return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_shape", "tensor: shape element count overflows size_t"));
+    }
+  }
+
+  JytTensor *t = jyt_tensor_alloc_new(ndim, shape, dtype, dev, 0);
+  if (!t) {
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_alloc_failed", "tensor.from_json: allocation failed"));
+  }
+
+  JytTensorJsonDec dec;
+  dec.p = (const unsigned char *)(data ? data : "");
+  dec.end = dec.p + len;
+  dec.dtype = dtype;
+  dec.dst = t->storage->data;
+  dec.cursor = 0u;
+  dec.cap = t->numel;
+  dec.err_code = NULL;
+  dec.err_msg = NULL;
+
+  if (!jyt_tjson_parse_rec(&dec, 0)) {
+    jyt_tensor_release(t);
+    return jyt_llvm_box_value(jyt_result_error_cstr(dec.err_code ? dec.err_code : "tensor_invalid_json",
+                                                    dec.err_msg ? dec.err_msg : "tensor.from_json: invalid JSON"));
+  }
+  jyt_tjson_skip_ws(&dec);
+  if (dec.p != dec.end) {
+    jyt_tensor_release(t);
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_invalid_json", "extra data after JSON value"));
+  }
+  if (dec.cursor != t->numel) {
+    jyt_tensor_release(t);
+    snprintf(err_msg, sizeof(err_msg), "tensor.from_json: expected %zu numeric elements for shape, got %zu",
+             t->numel, dec.cursor);
+    return jyt_llvm_box_value(jyt_result_error_cstr("tensor_shape_mismatch", err_msg));
+  }
+  return jyt_llvm_box_value(jyt_result_ok_take(jyt_tensor_value_take(t)));
+}
+
 JytValue *jyt_llvm_tensor_to_array_value(JytValue *t_v) {
   JytTensor *t = jyt_tensor_require(t_v, "to_array");
   if (!t) return jyt_llvm_box_value(jyt_nil());

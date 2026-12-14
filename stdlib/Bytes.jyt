@@ -172,12 +172,15 @@ private fn bytes_b64url_decode_vals(vals)
 end
 
 private extern fn bytes_slice_equals_ext(bytes, offset, other_bytes) = jyt_llvm_bytes_slice_equals_i64(boxed, i64, boxed) -> bool
+private extern fn bytes_find_byte_ext(bytes, byte_val, start) = jyt_llvm_bytes_find_byte_i64(boxed, i64, i64) -> i64
+private extern fn bytes_hash_slice_ext(bytes, start, length) = jyt_llvm_bytes_hash_slice_i64(boxed, i64, i64) -> i64
+private extern fn bytes_equals_slice_ext(a, a_off, b, b_off, length) = jyt_llvm_bytes_equals_slice_i64(boxed, i64, boxed, i64, i64) -> bool
 private extern fn bytes_parse_int_slice_ext(bytes, offset, length) = jyt_llvm_bytes_parse_int_slice_i64(boxed, i64, i64) -> i64
 private extern fn bytes_parse_fixed_slice_ext(bytes, offset, length, scale) = jyt_llvm_bytes_parse_fixed_slice_i64(boxed, i64, i64, i64) -> i64
 private extern fn bytes_each_line_ext(bytes, fn) = jyt_llvm_bytes_each_line_value(boxed, boxed) -> boxed :non_escaping_cb
 
 module Bytes
-  exposes from_text, from_ints, at, get_or, slice, find_byte, find_sequence, decode, hex, to_hex, from_hex, bin, from_bin, oct, from_oct, base64, to_base64, from_base64, base64url, to_base64url, from_base64url, slice_equals?, parse_int_slice, parse_fixed_slice, parse_int, parse_fixed, split_once, each_line forms: [:qualified, :dotted]
+  exposes from_text, from_ints, at, get_or, slice, find_byte, find_sequence, hash_slice, equals_slice, equals_slice?, decode, hex, to_hex, from_hex, bin, from_bin, oct, from_oct, base64, to_base64, from_base64, base64url, to_base64url, from_base64url, slice_equals?, parse_int_slice, parse_fixed_slice, parse_int, parse_fixed, split_once, each_line forms: [:qualified, :dotted]
 
   fn from_text(value, encoding)
     return bytes(value, encoding)
@@ -208,20 +211,30 @@ module Bytes
     return slice(value, start, count)
   end
 
-  # Find byte from start through the end of the byte view.
+  # Find byte from start through the end of the byte view (SIMD/memchr backed).
   fn find_byte(value, byte, start)
-    if type(value) != 'bytes' or type(byte) != 'integer' or byte < 0 or byte > 255 or type(start) != 'integer' or start < 0
-      fail 'find_byte expects bytes, a byte value, and non-negative bounds'
+    if is_int?(byte) and is_int?(start)
+      return bytes_find_byte_ext(value, byte.to_i, start.to_i)
     end
-    let n = len(value)
-    let i = start
-    while i < n
-      if Bytes.at(value, i) == byte
-        return i
-      end
-      set i = i + 1
+    fail 'find_byte expects bytes, a byte value, and non-negative bounds'
+  end
+
+  fn hash_slice(value, start, length)
+    if is_int?(start) and is_int?(length)
+      return bytes_hash_slice_ext(value, start.to_i, length.to_i)
     end
-    return 0 - 1
+    fail 'Bytes.hash_slice expects bytes, non-negative start, and non-negative length'
+  end
+
+  fn equals_slice(a, a_off, b, b_off, length)
+    if is_int?(a_off) and is_int?(b_off) and is_int?(length)
+      return bytes_equals_slice_ext(a, a_off.to_i, b, b_off.to_i, length.to_i)
+    end
+    fail 'Bytes.equals_slice expects two Bytes values and non-negative offsets and length'
+  end
+
+  fn equals_slice?(a, a_off, b, b_off, length)
+    return Bytes.equals_slice(a, a_off, b, b_off, length)
   end
 
   fn find_sequence(value, needle, start, finish)

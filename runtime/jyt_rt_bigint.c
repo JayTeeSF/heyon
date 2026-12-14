@@ -510,32 +510,85 @@ int jyt_bigint_parse_decimal(const char *text, size_t length, JytValue *out) {
 }
 
 /* Strict Float text (docket C2): an optional sign, digits, optionally a dot and digits, optionally an exponent; the
- * whole text and nothing else, and the value must be finite (C1). Returns 0 otherwise. */
+ * whole text and nothing else, and the value must be finite (C1). Returns 0 otherwise.
+ * Uses Clinger's exact IEEE-754 decimal fast path (mantissa <= 2^53-1 and |exp10| <= 22 => 100% bit-identical to
+ * strtod with single IEEE rounding) and a stack buffer fallback to strtod (zero heap alloc for lengths < 128). */
 int jyt_float_parse_text(const char *text, size_t length, double *out) {
   size_t i = 0;
-  if (i < length && (text[i] == '-' || text[i] == '+')) i++;
+  int neg = 0;
+  if (i < length && (text[i] == '-' || text[i] == '+')) {
+    neg = (text[i] == '-');
+    i++;
+  }
   size_t digits = 0;
-  while (i < length && text[i] >= '0' && text[i] <= '9') { i++; digits++; }
+  uint64_t mantissa = 0;
+  int sig_digits = 0;
+  int truncated = 0;
+  int frac_exp = 0;
+  while (i < length && text[i] >= '0' && text[i] <= '9') {
+    unsigned d = (unsigned)(text[i] - '0');
+    i++;
+    digits++;
+    if (!truncated) {
+      if (mantissa != 0u || d != 0u) {
+        if (sig_digits < 19) {
+          mantissa = mantissa * 10u + d;
+          sig_digits++;
+        } else {
+          truncated = 1;
+        }
+      }
+    }
+  }
   if (!digits) return 0;
   if (i < length && text[i] == '.') {
     i++;
     size_t fraction = 0;
-    while (i < length && text[i] >= '0' && text[i] <= '9') { i++; fraction++; }
+    while (i < length && text[i] >= '0' && text[i] <= '9') {
+      unsigned d = (unsigned)(text[i] - '0');
+      i++;
+      fraction++;
+      if (!truncated) {
+        if (mantissa == 0u && d == 0u) {
+          if (frac_exp > -100000) frac_exp--;
+        } else if (sig_digits < 19) {
+          mantissa = mantissa * 10u + d;
+          sig_digits++;
+          if (frac_exp > -100000) frac_exp--;
+        } else {
+          truncated = 1;
+        }
+      }
+    }
     if (!fraction) return 0;
   }
+  int exp_val = 0;
+  int exp_neg = 0;
   if (i < length && (text[i] == 'e' || text[i] == 'E')) {
     i++;
-    if (i < length && (text[i] == '-' || text[i] == '+')) i++;
+    if (i < length && (text[i] == '-' || text[i] == '+')) {
+      exp_neg = (text[i] == '-');
+      i++;
+    }
     size_t exponent = 0;
-    while (i < length && text[i] >= '0' && text[i] <= '9') { i++; exponent++; }
+    while (i < length && text[i] >= '0' && text[i] <= '9') {
+      if (exp_val < 10000) exp_val = exp_val * 10 + (int)(text[i] - '0');
+      i++;
+      exponent++;
+    }
     if (!exponent) return 0;
   }
   if (i != length) return 0;
-  char *copy = (char *)jyt_xmalloc(length + 1);
+  if (!truncated) {
+    int exp10 = frac_exp + (exp_neg ? -exp_val : exp_val);
+    if (jyt_fast_decimal_to_f64(mantissa, exp10, neg, out)) return 1;
+  }
+  char stack_buf[128];
+  char *copy = (length < sizeof(stack_buf)) ? stack_buf : (char *)jyt_xmalloc(length + 1);
   memcpy(copy, text, length);
   copy[length] = '\0';
   double value = strtod(copy, NULL);
-  free(copy);
+  if (copy != stack_buf) free(copy);
   if (!isfinite(value)) return 0;
   *out = value;
   return 1;

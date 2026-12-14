@@ -1494,7 +1494,132 @@ struct JytIoHandle {
      source whose fd/SSL* were moved out: any subsequent Io.* on it is a clean runtime error, never UB. */
   int transfer_armed;
   int poisoned;
+  atomic_int shared_cross_thread;
 };
+
+/* Exact IEEE-754 decimal-to-f64 fast path (Clinger + Eisel-Lemire 128-bit for q in [-30, 30]).
+ * Guaranteed 100% bit-identical to strtod; returns 0 on rare tie/extreme cases so caller falls back to strtod. */
+static inline int jyt_fast_decimal_to_f64(uint64_t mantissa, int exp10, int neg, double *out) {
+  static const double pow10_exact[23] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+  };
+  if (mantissa == 0u) {
+    *out = neg ? -0.0 : 0.0;
+    return 1;
+  }
+  if (mantissa <= 9007199254740991ULL && exp10 >= -22 && exp10 <= 22) {
+    double v = (double)mantissa;
+    if (exp10 > 0) v *= pow10_exact[exp10];
+    else if (exp10 < 0) v /= pow10_exact[-exp10];
+    if (neg) v = -v;
+    *out = v;
+    return 1;
+  }
+#if defined(__SIZEOF_INT128__)
+  if (exp10 >= -30 && exp10 <= 30) {
+    static const struct { uint64_t hi; uint64_t lo; int16_t exp2; } pow5_tbl[61] = {
+      {0xa2425ff75e14fc31ULL, 0xa1258379a94d028dULL, -70}, /* 5^-30 */
+      {0xcad2f7f5359a3b3eULL, 0x096ee45813a04330ULL, -68}, /* 5^-29 */
+      {0xfd87b5f28300ca0dULL, 0x8bca9d6e188853fcULL, -66}, /* 5^-28 */
+      {0x9e74d1b791e07e48ULL, 0x775ea264cf55347dULL, -63}, /* 5^-27 */
+      {0xc612062576589ddaULL, 0x95364afe032a819dULL, -61}, /* 5^-26 */
+      {0xf79687aed3eec551ULL, 0x3a83ddbd83f52204ULL, -59}, /* 5^-25 */
+      {0x9abe14cd44753b52ULL, 0xc4926a9672793542ULL, -56}, /* 5^-24 */
+      {0xc16d9a0095928a27ULL, 0x75b7053c0f178293ULL, -54}, /* 5^-23 */
+      {0xf1c90080baf72cb1ULL, 0x5324c68b12dd6338ULL, -52}, /* 5^-22 */
+      {0x971da05074da7beeULL, 0xd3f6fc16ebca5e03ULL, -49}, /* 5^-21 */
+      {0xbce5086492111aeaULL, 0x88f4bb1ca6bcf584ULL, -47}, /* 5^-20 */
+      {0xec1e4a7db69561a5ULL, 0x2b31e9e3d06c32e5ULL, -45}, /* 5^-19 */
+      {0x9392ee8e921d5d07ULL, 0x3aff322e62439fcfULL, -42}, /* 5^-18 */
+      {0xb877aa3236a4b449ULL, 0x09befeb9fad487c2ULL, -40}, /* 5^-17 */
+      {0xe69594bec44de15bULL, 0x4c2ebe687989a9b3ULL, -38}, /* 5^-16 */
+      {0x901d7cf73ab0acd9ULL, 0x0f9d37014bf60a10ULL, -35}, /* 5^-15 */
+      {0xb424dc35095cd80fULL, 0x538484c19ef38c94ULL, -33}, /* 5^-14 */
+      {0xe12e13424bb40e13ULL, 0x2865a5f206b06fb9ULL, -31}, /* 5^-13 */
+      {0x8cbccc096f5088cbULL, 0xf93f87b7442e45d3ULL, -28}, /* 5^-12 */
+      {0xafebff0bcb24aafeULL, 0xf78f69a51539d748ULL, -26}, /* 5^-11 */
+      {0xdbe6fecebdedd5beULL, 0xb573440e5a884d1bULL, -24}, /* 5^-10 */
+      {0x89705f4136b4a597ULL, 0x31680a88f8953030ULL, -21}, /* 5^-9 */
+      {0xabcc77118461cefcULL, 0xfdc20d2b36ba7c3dULL, -19}, /* 5^-8 */
+      {0xd6bf94d5e57a42bcULL, 0x3d32907604691b4cULL, -17}, /* 5^-7 */
+      {0x8637bd05af6c69b5ULL, 0xa63f9a49c2c1b10fULL, -14}, /* 5^-6 */
+      {0xa7c5ac471b478423ULL, 0x0fcf80dc33721d53ULL, -12}, /* 5^-5 */
+      {0xd1b71758e219652bULL, 0xd3c36113404ea4a8ULL, -10}, /* 5^-4 */
+      {0x83126e978d4fdf3bULL, 0x645a1cac083126e9ULL, -7},  /* 5^-3 */
+      {0xa3d70a3d70a3d70aULL, 0x3d70a3d70a3d70a3ULL, -5},  /* 5^-2 */
+      {0xccccccccccccccccULL, 0xccccccccccccccccULL, -3},  /* 5^-1 */
+      {0x8000000000000000ULL, 0x0000000000000000ULL, 0},   /* 5^0 */
+      {0xa000000000000000ULL, 0x0000000000000000ULL, 2},   /* 5^1 */
+      {0xc800000000000000ULL, 0x0000000000000000ULL, 4},   /* 5^2 */
+      {0xfa00000000000000ULL, 0x0000000000000000ULL, 6},   /* 5^3 */
+      {0x9c40000000000000ULL, 0x0000000000000000ULL, 9},   /* 5^4 */
+      {0xc350000000000000ULL, 0x0000000000000000ULL, 11},  /* 5^5 */
+      {0xf424000000000000ULL, 0x0000000000000000ULL, 13},  /* 5^6 */
+      {0x9896800000000000ULL, 0x0000000000000000ULL, 16},  /* 5^7 */
+      {0xbebc200000000000ULL, 0x0000000000000000ULL, 18},  /* 5^8 */
+      {0xee6b280000000000ULL, 0x0000000000000000ULL, 20},  /* 5^9 */
+      {0x9502f90000000000ULL, 0x0000000000000000ULL, 23},  /* 5^10 */
+      {0xba43b74000000000ULL, 0x0000000000000000ULL, 25},  /* 5^11 */
+      {0xe8d4a51000000000ULL, 0x0000000000000000ULL, 27},  /* 5^12 */
+      {0x9184e72a00000000ULL, 0x0000000000000000ULL, 30},  /* 5^13 */
+      {0xb5e620f480000000ULL, 0x0000000000000000ULL, 32},  /* 5^14 */
+      {0xe35fa931a0000000ULL, 0x0000000000000000ULL, 34},  /* 5^15 */
+      {0x8e1bc9bf04000000ULL, 0x0000000000000000ULL, 37},  /* 5^16 */
+      {0xb1a2bc2ec5000000ULL, 0x0000000000000000ULL, 39},  /* 5^17 */
+      {0xde0b6b3a76400000ULL, 0x0000000000000000ULL, 41},  /* 5^18 */
+      {0x8ac7230489e80000ULL, 0x0000000000000000ULL, 44},  /* 5^19 */
+      {0xad78ebc5ac620000ULL, 0x0000000000000000ULL, 46},  /* 5^20 */
+      {0xd8d726b7177a8000ULL, 0x0000000000000000ULL, 48},  /* 5^21 */
+      {0x878678326eac9000ULL, 0x0000000000000000ULL, 51},  /* 5^22 */
+      {0xa968163f0a57b400ULL, 0x0000000000000000ULL, 53},  /* 5^23 */
+      {0xd3c21bcecceda100ULL, 0x0000000000000000ULL, 55},  /* 5^24 */
+      {0x84595161401484a0ULL, 0x0000000000000000ULL, 58},  /* 5^25 */
+      {0xa56fa5b99019a5c8ULL, 0x0000000000000000ULL, 60},  /* 5^26 */
+      {0xcecb8f27f4200f3aULL, 0x0000000000000000ULL, 62},  /* 5^27 */
+      {0x813f3978f8940984ULL, 0x4000000000000000ULL, 65},  /* 5^28 */
+      {0xa18f07d736b90be5ULL, 0x5000000000000000ULL, 67},  /* 5^29 */
+      {0xc9f2c9cd04674edeULL, 0xa400000000000000ULL, 69},  /* 5^30 */
+    };
+    int lz = __builtin_clzll(mantissa);
+    uint64_t w_norm = mantissa << lz;
+    uint64_t p_hi = pow5_tbl[exp10 + 30].hi;
+    uint64_t p_lo = pow5_tbl[exp10 + 30].lo;
+    int e2 = (int)pow5_tbl[exp10 + 30].exp2;
+    __uint128_t p1 = (__uint128_t)w_norm * (__uint128_t)p_hi;
+    __uint128_t p0 = (__uint128_t)w_norm * (__uint128_t)p_lo;
+    uint64_t lo = (uint64_t)p1;
+    uint64_t hi = (uint64_t)(p1 >> 64);
+    uint64_t mid = (uint64_t)(p0 >> 64);
+    uint64_t sum = lo + mid;
+    if (sum < lo) hi++;
+    if (__builtin_expect(sum >= UINT64_MAX - 1u, 0)) return 0;
+    int top = (int)(hi >> 63);
+    int biased_exp = e2 + exp10 - lz + top + 63 + 1023;
+    if (__builtin_expect(biased_exp <= 0 || biased_exp >= 2047, 0)) return 0;
+    unsigned rshift = (unsigned)(10 + top);
+    uint64_t mask = (1ULL << rshift) - 1u;
+    uint64_t half = 1ULL << (rshift - 1u);
+    uint64_t rem = hi & mask;
+    if (__builtin_expect(rem == half && sum <= 2u, 0)) return 0;
+    uint64_t mant = hi >> rshift;
+    if (rem >= half) {
+      mant++;
+      if (__builtin_expect(mant == (1ULL << 53), 0)) {
+        mant >>= 1;
+        biased_exp++;
+        if (biased_exp >= 2047) return 0;
+      }
+    }
+    uint64_t bits = ((uint64_t)(neg ? 1u : 0u) << 63) | ((uint64_t)biased_exp << 52) | (mant & 0xFFFFFFFFFFFFFULL);
+    double res = 0.0;
+    memcpy(&res, &bits, sizeof(res));
+    *out = res;
+    return 1;
+  }
+#endif
+  return 0;
+}
 
 /* Actor-owned-IO: inline predicate so core and io members share zero cross-TU edge. */
 static inline int jyt_io_kind_is_actor_governed(JytIoKind kind) {

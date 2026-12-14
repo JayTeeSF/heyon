@@ -29,7 +29,6 @@ static void jyt_gemm_f16_bf16_scalar(const uint16_t *A, int transA, int lda,
 
 static JytTensor *jyt_tensor_matmul_core_ex_dev(const JytTensor *a, const JytTensor *b, double alpha,
                                                 size_t repeats, uint8_t force_dev_override) {
-  jyt_tensor_backends_ensure();
   if (repeats == 0) repeats = 1;
   if ((a->ndim != 2 && a->ndim != 3) || a->ndim != b->ndim) {
     jyt_runtime_error("tensor.matmul expects two 2D [M,K]@[K,N] or two 3D [B,M,K]@[B,K,N] tensors");
@@ -58,6 +57,7 @@ static JytTensor *jyt_tensor_matmul_core_ex_dev(const JytTensor *a, const JytTen
   if (b->device_pref == JYT_TENSOR_DEV_GPU) req_dev = JYT_TENSOR_DEV_GPU;
   else if (req_dev == JYT_TENSOR_DEV_AUTO && b->device_pref != JYT_TENSOR_DEV_AUTO) req_dev = b->device_pref;
   if (force_dev_override != JYT_TENSOR_DEV_AUTO) req_dev = force_dev_override;
+  jyt_tensor_backends_ensure_for_dev(req_dev);
 
   jyt_tensor_last_dtype = jyt_tensor_dtype_name(a->dtype);
   jyt_tensor_last_device_req = jyt_tensor_device_name(req_dev);
@@ -417,7 +417,6 @@ static int jyt_tensor_same_shape(const JytTensor *a, const JytTensor *b) {
 
 /* op: 0=add, 1=sub, 2=mul */
 static JytTensor *jyt_tensor_binop_core_dev(const JytTensor *a, const JytTensor *b, int op, uint8_t storage_dev_override) {
-  jyt_tensor_backends_ensure();
   if (a->dtype != b->dtype) {
     jyt_runtime_error("tensor elementwise op expects matching dtypes");
     return NULL;
@@ -428,6 +427,7 @@ static JytTensor *jyt_tensor_binop_core_dev(const JytTensor *a, const JytTensor 
     return NULL;
   }
   uint8_t dev = (b->device_pref == JYT_TENSOR_DEV_GPU) ? JYT_TENSOR_DEV_GPU : a->device_pref;
+  jyt_tensor_backends_ensure_for_dev(dev);
   uint8_t st_dev = (storage_dev_override != JYT_TENSOR_DEV_AUTO) ? storage_dev_override : JYT_TENSOR_DEV_CPU;
   if (storage_dev_override == JYT_TENSOR_DEV_AUTO && dev == JYT_TENSOR_DEV_GPU) st_dev = JYT_TENSOR_DEV_GPU;
   JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, a->shape, a->dtype, dev, st_dev, 0);
@@ -616,12 +616,12 @@ static JytTensor *jyt_tensor_gelu_core_dev(const JytTensor *a, uint8_t storage_d
 }
 
 static JytTensor *jyt_tensor_scale_core_dev(const JytTensor *a, double scalar, uint8_t force_dev_override) {
-  jyt_tensor_backends_ensure();
   if (!isfinite(scalar)) {
     jyt_runtime_fail(JYT_FAILURE_ARITHMETIC, "tensor.scale: non-finite scalar");
     return NULL;
   }
   uint8_t dev = (force_dev_override != JYT_TENSOR_DEV_AUTO) ? force_dev_override : a->device_pref;
+  jyt_tensor_backends_ensure_for_dev(dev);
   uint8_t storage_dev = (dev == JYT_TENSOR_DEV_GPU) ? JYT_TENSOR_DEV_GPU : JYT_TENSOR_DEV_CPU;
   JytTensor *out = jyt_tensor_alloc_new_with_storage(a->ndim, a->shape, a->dtype, dev, storage_dev, 0);
   if (!out) return NULL;
@@ -677,12 +677,12 @@ static JytTensor *jyt_tensor_scale_core(const JytTensor *a, double scalar) {
 }
 
 static JytTensor *jyt_tensor_softmax_core_dev(const JytTensor *a, uint8_t force_dev_override) {
-  jyt_tensor_backends_ensure();
   if (a->ndim == 0 || a->dtype == JYT_TENSOR_I64) {
     jyt_runtime_error("tensor.softmax expects a floating-point tensor of rank >= 1");
     return NULL;
   }
   uint8_t req_dev = (force_dev_override != JYT_TENSOR_DEV_AUTO) ? force_dev_override : a->device_pref;
+  jyt_tensor_backends_ensure_for_dev(req_dev);
   size_t es = jyt_tensor_dtype_size(a->dtype);
   int a_res = (a->is_contiguous && a->offset == 0 && a->storage->is_metal_shared);
   JytTensorOpWork work;
@@ -824,12 +824,12 @@ static JytTensor *jyt_tensor_softmax_core(const JytTensor *a) {
 }
 
 static JytTensor *jyt_tensor_layer_norm_core_dev(const JytTensor *a, double eps, uint8_t force_dev_override) {
-  jyt_tensor_backends_ensure();
   if (a->ndim == 0 || a->dtype == JYT_TENSOR_I64) {
     jyt_runtime_error("tensor.layer_norm expects a floating-point tensor of rank >= 1");
     return NULL;
   }
   uint8_t req_dev = (force_dev_override != JYT_TENSOR_DEV_AUTO) ? force_dev_override : a->device_pref;
+  jyt_tensor_backends_ensure_for_dev(req_dev);
   JytTensorOpWork work;
   memset(&work, 0, sizeof(work));
   work.kind = JYT_TOP_ELEMENTWISE;

@@ -328,9 +328,11 @@ typedef struct JytTensorHwProfile {
 
 static JytTensorBackends jyt_tb;
 static JytTensorHwProfile jyt_hw_prof;
-static pthread_once_t jyt_tb_once = PTHREAD_ONCE_INIT;
+static pthread_once_t jyt_tb_cpu_once = PTHREAD_ONCE_INIT;
+static pthread_once_t jyt_tb_gpu_once = PTHREAD_ONCE_INIT;
 
-static void jyt_tensor_hw_profile_init(JytTensorHwProfile *prof);
+static void jyt_tensor_hw_profile_init_cpu(JytTensorHwProfile *prof);
+static void jyt_tensor_hw_profile_init_gpu(JytTensorHwProfile *prof);
 
 #if defined(__APPLE__)
 static void jyt_objc_release(void *obj) {
@@ -347,9 +349,8 @@ static void *jyt_metal_new_shared_buffer(size_t length) {
 }
 #endif
 
-static void jyt_tensor_backends_init_impl(void) {
-  memset(&jyt_tb, 0, sizeof(jyt_tb));
-  snprintf(jyt_tb.gpu_name, sizeof(jyt_tb.gpu_name), "%s", "none");
+static void jyt_tensor_cpu_backends_init_impl(void) {
+  if (!jyt_tb.gpu_name[0]) snprintf(jyt_tb.gpu_name, sizeof(jyt_tb.gpu_name), "%s", "none");
 
 #if defined(__APPLE__) && !defined(_WIN32)
   /* 1. Lazy dlopen Apple Accelerate (AMX cblas_sgemm / cblas_dgemm / vDSP / vForce). */
@@ -375,7 +376,34 @@ static void jyt_tensor_backends_init_impl(void) {
       jyt_tb.accelerate_available = 1;
     }
   }
+#elif defined(__linux__) && !defined(_WIN32)
+  /* 1. Lazy dlopen OpenBLAS for CPU GEMM. */
+  const char *blas_names[] = {"libopenblas.so.0", "libopenblas.so", "libblas.so.3", NULL};
+  for (int i = 0; blas_names[i]; i++) {
+    void *h = dlopen(blas_names[i], RTLD_LAZY | RTLD_LOCAL);
+    if (h) {
+      JytCblasSgemmFn sf = (JytCblasSgemmFn)dlsym(h, "cblas_sgemm");
+      JytCblasDgemmFn df = (JytCblasDgemmFn)dlsym(h, "cblas_dgemm");
+      if (sf && df) {
+        jyt_tb.cblas_sgemm = sf;
+        jyt_tb.cblas_dgemm = df;
+        jyt_tb.openblas_available = 1;
+        break;
+      }
+    }
+  }
+#endif
+  jyt_tensor_hw_profile_init_cpu(&jyt_hw_prof);
+}
 
+static inline void jyt_tensor_cpu_backends_ensure(void) {
+  pthread_once(&jyt_tb_cpu_once, jyt_tensor_cpu_backends_init_impl);
+}
+
+static void jyt_tensor_gpu_backends_init_impl(void) {
+  jyt_tensor_cpu_backends_ensure();
+
+#if defined(__APPLE__) && !defined(_WIN32)
   /* 2. Lazy dlopen Metal + MetalPerformanceShaders via pure-C libobjc. */
   void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY | RTLD_LOCAL);
   void *mtl = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY | RTLD_LOCAL);
@@ -469,22 +497,6 @@ static void jyt_tensor_backends_init_impl(void) {
     }
   }
 #elif defined(__linux__) && !defined(_WIN32)
-  /* 1. Lazy dlopen OpenBLAS for CPU GEMM. */
-  const char *blas_names[] = {"libopenblas.so.0", "libopenblas.so", "libblas.so.3", NULL};
-  for (int i = 0; blas_names[i]; i++) {
-    void *h = dlopen(blas_names[i], RTLD_LAZY | RTLD_LOCAL);
-    if (h) {
-      JytCblasSgemmFn sf = (JytCblasSgemmFn)dlsym(h, "cblas_sgemm");
-      JytCblasDgemmFn df = (JytCblasDgemmFn)dlsym(h, "cblas_dgemm");
-      if (sf && df) {
-        jyt_tb.cblas_sgemm = sf;
-        jyt_tb.cblas_dgemm = df;
-        jyt_tb.openblas_available = 1;
-        break;
-      }
-    }
-  }
-
   /* 2. Lazy dlopen NVIDIA CUDA + cuBLAS (0 DT_NEEDED). */
   pthread_mutex_init(&jyt_tb.cublas_mutex, NULL);
   const char *cudart_names[] = {"libcudart.so", "libcudart.so.12", "libcudart.so.11", NULL};
@@ -524,11 +536,19 @@ static void jyt_tensor_backends_init_impl(void) {
     }
   }
 #endif
-  jyt_tensor_hw_profile_init(&jyt_hw_prof);
+  jyt_tensor_hw_profile_init_gpu(&jyt_hw_prof);
 }
 
 static inline void jyt_tensor_backends_ensure(void) {
-  pthread_once(&jyt_tb_once, jyt_tensor_backends_init_impl);
+  pthread_once(&jyt_tb_gpu_once, jyt_tensor_gpu_backends_init_impl);
+}
+
+static inline void jyt_tensor_backends_ensure_for_dev(uint8_t dev) {
+  if (dev == JYT_TENSOR_DEV_CPU || dev == JYT_TENSOR_DEV_SCALAR) {
+    jyt_tensor_cpu_backends_ensure();
+  } else {
+    jyt_tensor_backends_ensure();
+  }
 }
 
 static inline int jyt_tensor_gpu_available(void) {
@@ -737,7 +757,6 @@ static int jyt_tensor_parse_device(const JytValue *v, uint8_t *out) {
 }
 
 static JytTensorStorage *jyt_tensor_storage_alloc(size_t count, uint8_t dtype, uint8_t device_pref, int zero_init) {
-  jyt_tensor_backends_ensure();
   size_t byte_len = 0u;
   if (!jyt_tensor_storage_byte_len_checked(count, dtype, &byte_len)) {
     jyt_runtime_error("tensor: allocation byte size overflows size_t");
@@ -761,10 +780,16 @@ static JytTensorStorage *jyt_tensor_storage_alloc(size_t count, uint8_t dtype, u
 
 #if defined(__APPLE__)
   /* Zero-copy Unified Memory MTLBuffer backing for Metal-eligible f32/f16/bf16/quantized tensors.
-   * Dynamically respects mtl_device.maxBufferLength and falls back cleanly to host memory if larger. */
+   * Dynamically respects mtl_device.maxBufferLength and falls back cleanly to host memory if larger.
+   * Defer GPU backend discovery completely when device_pref is CPU/SCALAR or dtype/size cannot use Metal. */
   int mtl_dtype_ok = (dtype == JYT_TENSOR_F32 || dtype == JYT_TENSOR_F16 ||
                       dtype == JYT_TENSOR_BF16 || dtype == JYT_TENSOR_QINT8 ||
                       dtype == JYT_TENSOR_QINT4);
+  if (mtl_dtype_ok &&
+      (device_pref == JYT_TENSOR_DEV_GPU ||
+       (device_pref == JYT_TENSOR_DEV_AUTO && alloc_len >= 65536u))) {
+    jyt_tensor_backends_ensure();
+  }
   if (jyt_tb.metal_available && mtl_dtype_ok &&
       (device_pref == JYT_TENSOR_DEV_GPU ||
        (device_pref == JYT_TENSOR_DEV_AUTO && alloc_len >= 65536u))) {

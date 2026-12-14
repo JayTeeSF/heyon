@@ -935,6 +935,19 @@ JytValue *jyt_llvm_text_encoding_boxed_value(JytValue *value, JytValue *encoding
 long jyt_llvm_byte_at_value_i64(JytValue *value, long index);
 long jyt_llvm_byte_at_mi_i64(JytValue *value, JytValue *index);
 long jyt_llvm_bytes_slice_equals_i64(JytValue *bytes, long offset, JytValue *other);
+long jyt_llvm_bytes_find_byte_i64(JytValue *bytes, long byte_val, long start);
+long jyt_llvm_bytes_hash_slice_i64(JytValue *bytes, long start, long length);
+long jyt_llvm_bytes_equals_slice_i64(JytValue *a, long a_off, JytValue *b, long b_off, long length);
+long jyt_llvm_binary_read_u16_le_i64(JytValue *bytes, long offset);
+long jyt_llvm_binary_read_u16_be_i64(JytValue *bytes, long offset);
+long jyt_llvm_binary_read_u32_le_i64(JytValue *bytes, long offset);
+long jyt_llvm_binary_read_u32_be_i64(JytValue *bytes, long offset);
+long jyt_llvm_binary_read_i64_le_i64(JytValue *bytes, long offset);
+long jyt_llvm_binary_read_i64_be_i64(JytValue *bytes, long offset);
+long jyt_llvm_bits_ctz64_i64(long x);
+long jyt_llvm_bits_clz64_i64(long x);
+long jyt_llvm_bits_popcount64_i64(long x);
+long jyt_llvm_bits_bswap64_i64(long x);
 long jyt_llvm_bytes_parse_int_slice_i64(JytValue *bytes, long offset, long length);
 long jyt_llvm_bytes_parse_fixed_slice_i64(JytValue *bytes, long offset, long length, long scale);
 JytValue *jyt_llvm_bytes_each_line_value(JytValue *bytes, JytValue *fn);
@@ -1047,6 +1060,8 @@ JytValue *jyt_llvm_json_put_key_value_owned_ic(JytValue *object, const char *key
 JytValue *jyt_llvm_json_put_key_value_owned_take_ic(JytValue *object, const char *key, size_t key_len, JytValue *value, _Atomic uint64_t *ic);
 /* wtakeput MOVES the collection out of the caller's box (leaving nil) and the value out of its carrier, returning a FRESH box; legal only for a self-store with a FRESH value box. */
 /* Borrows all input boxes and returns a fresh owned result box. */
+JytValue *jyt_llvm_json_decode_value(JytValue *text);
+JytValue *jyt_llvm_json_decode_result_value(JytValue *text);
 JytValue *jyt_llvm_json_put_value(JytValue *collection, JytValue *key, JytValue *value);
 /* S3 in-place indexed store returns THE SAME box: store it back and SKIP the slot release (releasing is a use-after-free); legal only when sole ownership was proven. */
 JytValue *jyt_llvm_json_push_i64(JytValue *collection, long value);

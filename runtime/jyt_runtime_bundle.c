@@ -8,6 +8,7 @@
 #include "jyt_rt_strings.c"
 #include "jyt_rt_bigint.c"
 #include "jyt_rt_containers.c"
+#include "jyt_rt_json.c"
 #include "jyt_rt_bytes.c"
 #include "jyt_rt_callable.c"
 #include "pal_process_env.c"

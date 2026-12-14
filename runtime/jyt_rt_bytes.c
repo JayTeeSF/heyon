@@ -82,19 +82,25 @@ JytValue *jyt_llvm_text_encoding_boxed_value(JytValue *value, JytValue *encoding
   return jyt_llvm_box_value(jyt_llvm_text_borrowed_result(value, encoding, 1));
 }
 
-long jyt_llvm_byte_at_value_i64(JytValue *value, long index) {
+__attribute__((noinline, cold))
+static long jyt_llvm_byte_at_value_slow(JytValue *value, long index) {
   if (!value || value->kind != JYT_BYTES) {
     jyt_runtime_error("Bytes.at expects bytes");
     return 0;
   }
-  if (index < 0 || (size_t)index >= jyt_bytes_value_length(value)) {
-    char message[128];
-    snprintf(message, sizeof(message), "index %ld is %s a Bytes of %zu", index,
-             index < 0 ? "before the start of" : "past the end of", jyt_bytes_value_length(value));
-    jyt_runtime_fail(JYT_FAILURE_INDEX, message);
-    return 0;
+  char message[128];
+  snprintf(message, sizeof(message), "index %ld is %s a Bytes of %zu", index,
+           index < 0 ? "before the start of" : "past the end of", jyt_bytes_value_length(value));
+  jyt_runtime_fail(JYT_FAILURE_INDEX, message);
+  return 0;
+}
+
+long jyt_llvm_byte_at_value_i64(JytValue *value, long index) {
+  if (__builtin_expect(value != NULL && value->kind == JYT_BYTES &&
+                       (uint64_t)index < (uint64_t)jyt_bytes_value_length(value), 1)) {
+    return (long)jyt_bytes_value_data(value)[(size_t)index];
   }
-  return (long)jyt_bytes_value_data(value)[index];
+  return jyt_llvm_byte_at_value_slow(value, index);
 }
 
 /* jyt_llvm_actors_value, jyt_llvm_scheduler_info_value, jyt_llvm_actor_pid_i64 live in jyt_rt_actors.c (rt_actors_jobs). */
@@ -116,6 +122,272 @@ long jyt_llvm_bytes_slice_equals_i64(JytValue *bytes, long offset, JytValue *oth
   if (off > len1 || len2 > len1 - off) return 0;
   if (len2 == 0) return 1;
   return memcmp(jyt_bytes_value_data(&b1) + off, jyt_bytes_value_data(&b2), len2) == 0 ? 1 : 0;
+}
+
+__attribute__((noinline, cold))
+static long jyt_llvm_bytes_find_byte_slow(void) {
+  jyt_runtime_error("find_byte expects bytes, a byte value, and non-negative bounds");
+  return -1;
+}
+
+long jyt_llvm_bytes_find_byte_i64(JytValue *bytes, long byte_val, long start) {
+  if (__builtin_expect(!bytes || bytes->kind != JYT_BYTES ||
+                       (uint64_t)byte_val > 255u || start < 0, 0)) {
+    return jyt_llvm_bytes_find_byte_slow();
+  }
+  size_t n = jyt_bytes_value_length(bytes);
+  size_t s = (size_t)start;
+  if (__builtin_expect(s >= n, 0)) return -1;
+  const unsigned char *data = jyt_bytes_value_data(bytes);
+  const unsigned char *p = data + s;
+  size_t rem = n - s;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  /* 64-bit SWAR fast prefix for short spans (lines/delimiters); falls through to SIMD memchr for long spans. */
+  size_t fast_n = rem < 32u ? rem : 32u;
+  uint64_t mask = (uint64_t)(unsigned char)byte_val * 0x0101010101010101ULL;
+  size_t i = 0u;
+  while (i + 8u <= fast_n) {
+    uint64_t word = 0u;
+    memcpy(&word, p + i, 8u);
+    uint64_t x = word ^ mask;
+    uint64_t has = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+    if (has) return (long)(s + i + ((unsigned)__builtin_ctzll(has) >> 3));
+    i += 8u;
+  }
+  if (rem <= 32u) {
+    unsigned char target = (unsigned char)byte_val;
+    for (; i < rem; i++) {
+      if (p[i] == target) return (long)(s + i);
+    }
+    return -1;
+  }
+  p += i;
+  rem -= i;
+#endif
+  const unsigned char *hit = (const unsigned char *)memchr(p, (int)byte_val, rem);
+  return hit ? (long)(hit - data) : -1;
+}
+
+static inline uint64_t jyt_wyhash_mix(uint64_t a, uint64_t b) {
+#if defined(__SIZEOF_INT128__)
+  __uint128_t r = (__uint128_t)a * (__uint128_t)b;
+  return (uint64_t)r ^ (uint64_t)(r >> 64);
+#else
+  uint64_t x = a ^ b;
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+#endif
+}
+
+static inline uint64_t jyt_read_u64_le_unaligned(const unsigned char *p) {
+  uint64_t v = 0u;
+  memcpy(&v, p, 8u);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  v = __builtin_bswap64(v);
+#endif
+  return v;
+}
+
+static inline uint32_t jyt_read_u32_le_unaligned(const unsigned char *p) {
+  uint32_t v = 0u;
+  memcpy(&v, p, 4u);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  v = __builtin_bswap32(v);
+#endif
+  return v;
+}
+
+static inline uint16_t jyt_read_u16_le_unaligned(const unsigned char *p) {
+  uint16_t v = 0u;
+  memcpy(&v, p, 2u);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  v = __builtin_bswap16(v);
+#endif
+  return v;
+}
+
+__attribute__((noinline, cold))
+static long jyt_llvm_bytes_hash_slice_slow(JytValue *bytes) {
+  if (!bytes || bytes->kind != JYT_BYTES) {
+    jyt_runtime_error("Bytes.hash_slice expects bytes, non-negative start, and non-negative length");
+    return 0;
+  }
+  jyt_runtime_fail(JYT_FAILURE_INDEX, "Bytes.hash_slice slice out of bounds");
+  return 0;
+}
+
+long jyt_llvm_bytes_hash_slice_i64(JytValue *bytes, long start, long length) {
+  if (__builtin_expect(!bytes || bytes->kind != JYT_BYTES || start < 0 || length < 0, 0)) {
+    return jyt_llvm_bytes_hash_slice_slow(bytes);
+  }
+  size_t total = jyt_bytes_value_length(bytes);
+  size_t off = (size_t)start;
+  size_t len = (size_t)length;
+  if (__builtin_expect(off > total || len > total - off, 0)) {
+    return jyt_llvm_bytes_hash_slice_slow(bytes);
+  }
+  const unsigned char *p = jyt_bytes_value_data(bytes) + off;
+  const uint64_t s0 = 0xa0761d6478bd642fULL;
+  const uint64_t s1 = 0xe7037ed1a0b428dbULL;
+  const uint64_t s2 = 0x8ebc6af09c88c6e3ULL;
+  uint64_t seed = s0 ^ jyt_wyhash_mix((uint64_t)len, s1);
+  uint64_t a = 0u, b = 0u;
+  if (len <= 16u) {
+    if (len >= 4u) {
+      a = ((uint64_t)jyt_read_u32_le_unaligned(p) << 32) | jyt_read_u32_le_unaligned(p + ((len >> 3) << 2));
+      b = ((uint64_t)jyt_read_u32_le_unaligned(p + len - 4u) << 32) | jyt_read_u32_le_unaligned(p + len - 4u - ((len >> 3) << 2));
+    } else if (len > 0u) {
+      a = ((uint64_t)p[0] << 16) | ((uint64_t)p[len >> 1] << 8) | (uint64_t)p[len - 1u];
+      b = 0u;
+    }
+  } else {
+    size_t i = len;
+    const unsigned char *cur = p;
+    while (i > 16u) {
+      seed = jyt_wyhash_mix(jyt_read_u64_le_unaligned(cur) ^ s1, jyt_read_u64_le_unaligned(cur + 8u) ^ seed);
+      cur += 16u;
+      i -= 16u;
+    }
+    a = jyt_read_u64_le_unaligned(p + len - 16u);
+    b = jyt_read_u64_le_unaligned(p + len - 8u);
+  }
+  uint64_t h = jyt_wyhash_mix(s1 ^ (uint64_t)len, jyt_wyhash_mix(a ^ s1, b ^ seed) ^ s2);
+  return (long)(int64_t)h;
+}
+
+__attribute__((noinline, cold))
+static long jyt_llvm_bytes_equals_slice_slow(JytValue *a, JytValue *b) {
+  if (!a || a->kind != JYT_BYTES || !b || b->kind != JYT_BYTES) {
+    jyt_runtime_error("Bytes.equals_slice expects two Bytes values and non-negative offsets and length");
+    return 0;
+  }
+  jyt_runtime_fail(JYT_FAILURE_INDEX, "Bytes.equals_slice slice out of bounds");
+  return 0;
+}
+
+long jyt_llvm_bytes_equals_slice_i64(JytValue *a, long a_off, JytValue *b, long b_off, long length) {
+  if (__builtin_expect(!a || a->kind != JYT_BYTES || !b || b->kind != JYT_BYTES ||
+                       a_off < 0 || b_off < 0 || length < 0, 0)) {
+    return jyt_llvm_bytes_equals_slice_slow(a, b);
+  }
+  size_t la = jyt_bytes_value_length(a);
+  size_t lb = jyt_bytes_value_length(b);
+  size_t oa = (size_t)a_off;
+  size_t ob = (size_t)b_off;
+  size_t n = (size_t)length;
+  if (__builtin_expect(oa > la || n > la - oa || ob > lb || n > lb - ob, 0)) {
+    return jyt_llvm_bytes_equals_slice_slow(a, b);
+  }
+  if (n == 0u) return 1;
+  return memcmp(jyt_bytes_value_data(a) + oa, jyt_bytes_value_data(b) + ob, n) == 0 ? 1 : 0;
+}
+
+__attribute__((noinline, cold))
+static long jyt_llvm_binary_read_slow(JytValue *bytes, long offset, size_t width) {
+  if (!bytes || bytes->kind != JYT_BYTES) {
+    jyt_runtime_error("Bytes.at expects bytes");
+    return 0;
+  }
+  size_t total = jyt_bytes_value_length(bytes);
+  long bad_idx = offset < 0 ? offset : (long)(offset + (long)width - 1L);
+  if (offset >= 0 && (size_t)offset >= total) bad_idx = offset;
+  char message[128];
+  snprintf(message, sizeof(message), "index %ld is %s a Bytes of %zu", bad_idx,
+           bad_idx < 0 ? "before the start of" : "past the end of", total);
+  jyt_runtime_fail(JYT_FAILURE_INDEX, message);
+  return 0;
+}
+
+long jyt_llvm_binary_read_u16_le_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 2u, 1)) {
+      return (long)jyt_read_u16_le_unaligned(jyt_bytes_value_data(bytes) + off);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 2u);
+}
+
+long jyt_llvm_binary_read_u16_be_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 2u, 1)) {
+      uint16_t v = jyt_read_u16_le_unaligned(jyt_bytes_value_data(bytes) + off);
+      return (long)__builtin_bswap16(v);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 2u);
+}
+
+long jyt_llvm_binary_read_u32_le_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 4u, 1)) {
+      return (long)(uint64_t)jyt_read_u32_le_unaligned(jyt_bytes_value_data(bytes) + off);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 4u);
+}
+
+long jyt_llvm_binary_read_u32_be_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 4u, 1)) {
+      uint32_t v = jyt_read_u32_le_unaligned(jyt_bytes_value_data(bytes) + off);
+      return (long)(uint64_t)__builtin_bswap32(v);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 4u);
+}
+
+long jyt_llvm_binary_read_i64_le_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 8u, 1)) {
+      return (long)(int64_t)jyt_read_u64_le_unaligned(jyt_bytes_value_data(bytes) + off);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 8u);
+}
+
+long jyt_llvm_binary_read_i64_be_i64(JytValue *bytes, long offset) {
+  if (__builtin_expect(bytes != NULL && bytes->kind == JYT_BYTES && offset >= 0, 1)) {
+    size_t total = jyt_bytes_value_length(bytes);
+    size_t off = (size_t)offset;
+    if (__builtin_expect(off <= total && total - off >= 8u, 1)) {
+      uint64_t v = jyt_read_u64_le_unaligned(jyt_bytes_value_data(bytes) + off);
+      return (long)(int64_t)__builtin_bswap64(v);
+    }
+  }
+  return jyt_llvm_binary_read_slow(bytes, offset, 8u);
+}
+
+long jyt_llvm_bits_ctz64_i64(long x) {
+  uint64_t u = (uint64_t)(int64_t)x;
+  return u == 0u ? 64L : (long)__builtin_ctzll(u);
+}
+
+long jyt_llvm_bits_clz64_i64(long x) {
+  uint64_t u = (uint64_t)(int64_t)x;
+  return u == 0u ? 64L : (long)__builtin_clzll(u);
+}
+
+long jyt_llvm_bits_popcount64_i64(long x) {
+  uint64_t u = (uint64_t)(int64_t)x;
+  return (long)__builtin_popcountll(u);
+}
+
+long jyt_llvm_bits_bswap64_i64(long x) {
+  uint64_t u = (uint64_t)(int64_t)x;
+  return (long)(int64_t)__builtin_bswap64(u);
 }
 
 static long jyt_bytes_parse_int_range_checked(const unsigned char *data, size_t len) {

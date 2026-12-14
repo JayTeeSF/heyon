@@ -1,5 +1,10 @@
 # Native 64-bit integer bit operations and SWAR word arithmetic.
 
+private extern fn bits_ctz64_ext(word) = jyt_llvm_bits_ctz64_i64(i64) -> i64
+private extern fn bits_clz64_ext(word) = jyt_llvm_bits_clz64_i64(i64) -> i64
+private extern fn bits_popcount64_ext(word) = jyt_llvm_bits_popcount64_i64(i64) -> i64
+private extern fn bits_bswap64_ext(word) = jyt_llvm_bits_bswap64_i64(i64) -> i64
+
 private fn bits_require_nonnegative(value, label)
   if !is_int?(value)
     fail label + ' expects a non-negative integer'
@@ -247,52 +252,19 @@ module Bits
   end
 
   fn popcount64(value)
-    let w = bits_to_word64(value)
-    let bit63 = ((w >> 62) >> 1) & 1
-    let v = w & 9223372036854775807
-    set v = v - ((v >> 1) & 6148914691236517205)
-    set v = (v & 3689348814741910323) + ((v >> 2) & 3689348814741910323)
-    set v = (v + (v >> 4)) & 1085102592571150095
-    set v = v + (v >> 8)
-    set v = v + (v >> 16)
-    set v = v + (v >> 32)
-    return (v & 127) + bit63
+    return bits_popcount64_ext(bits_to_word64(value))
   end
 
   fn ctz64(value)
-    let w = bits_to_word64(value)
-    let wm1 = Bits.u64_sub(w, 1)
-    let mask = ((-1) ^ w) & wm1
-    return Bits.popcount64(mask)
+    return bits_ctz64_ext(bits_to_word64(value))
   end
 
   fn clz64(value)
-    let w = bits_to_word64(value)
-    if w < 0
-      return 0
-    end
-    let s = w & 9223372036854775807
-    set s = s | (s >> 1)
-    set s = s | (s >> 2)
-    set s = s | (s >> 4)
-    set s = s | (s >> 8)
-    set s = s | (s >> 16)
-    set s = s | (s >> 32)
-    return 64 - Bits.popcount64(s)
+    return bits_clz64_ext(bits_to_word64(value))
   end
 
   fn bswap64(value)
-    let w = bits_to_word64(value)
-    let b0 = w & 255
-    let b1 = (w >> 8) & 255
-    let b2 = (w >> 16) & 255
-    let b3 = (w >> 24) & 255
-    let b4 = (w >> 32) & 255
-    let b5 = (w >> 40) & 255
-    let b6 = (w >> 48) & 255
-    let b7 = (w >> 56) & 255
-    let low56 = b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48)
-    return low56 | (((b0 ^ 128) - 128) << 56)
+    return bits_bswap64_ext(bits_to_word64(value))
   end
 
   fn u64_add(left, right)

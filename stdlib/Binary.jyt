@@ -5,6 +5,12 @@ import 'stdlib:Bytes'
 private extern fn binary_crc32c_ext(data) = jyt_llvm_crc32c_bytes_i64(boxed) -> i64
 private extern fn binary_float_to_bits_ext(value) = jyt_llvm_float_to_bits_i64(f64) -> i64
 private extern fn binary_float_from_bits_ext(bits) = jyt_llvm_float_from_bits_f64(i64) -> f64
+private extern fn binary_read_u16_le_ext(data, offset) = jyt_llvm_binary_read_u16_le_i64(boxed, i64) -> i64
+private extern fn binary_read_u16_be_ext(data, offset) = jyt_llvm_binary_read_u16_be_i64(boxed, i64) -> i64
+private extern fn binary_read_u32_le_ext(data, offset) = jyt_llvm_binary_read_u32_le_i64(boxed, i64) -> i64
+private extern fn binary_read_u32_be_ext(data, offset) = jyt_llvm_binary_read_u32_be_i64(boxed, i64) -> i64
+private extern fn binary_read_i64_le_ext(data, offset) = jyt_llvm_binary_read_i64_le_i64(boxed, i64) -> i64
+private extern fn binary_read_i64_be_ext(data, offset) = jyt_llvm_binary_read_i64_be_i64(boxed, i64) -> i64
 
 private fn binary_integers_from_bytes(value, index)
   let acc = []
@@ -65,34 +71,21 @@ module Binary
 
   fn read_u16_be(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 2 <= len(value)
-        return (Bytes.at(value, off) << 8) | Bytes.at(value, off + 1)
-      end
+      return binary_read_u16_be_ext(value, offset.to_i)
     end
     return (Bytes.at(value, offset) << 8) | Bytes.at(value, offset + 1)
   end
 
   fn read_u16_le(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 2 <= len(value)
-        return Bytes.at(value, off) | (Bytes.at(value, off + 1) << 8)
-      end
+      return binary_read_u16_le_ext(value, offset.to_i)
     end
     return Bytes.at(value, offset) | (Bytes.at(value, offset + 1) << 8)
   end
 
   fn read_u32_be(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 4 <= len(value)
-        let b0 = Bytes.at(value, off)
-        let b1 = Bytes.at(value, off + 1)
-        let b2 = Bytes.at(value, off + 2)
-        let b3 = Bytes.at(value, off + 3)
-        return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
-      end
+      return binary_read_u32_be_ext(value, offset.to_i)
     end
     let sb0 = Bytes.at(value, offset)
     let sb1 = Bytes.at(value, offset + 1)
@@ -103,14 +96,7 @@ module Binary
 
   fn read_u32_le(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 4 <= len(value)
-        let b0 = Bytes.at(value, off)
-        let b1 = Bytes.at(value, off + 1)
-        let b2 = Bytes.at(value, off + 2)
-        let b3 = Bytes.at(value, off + 3)
-        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-      end
+      return binary_read_u32_le_ext(value, offset.to_i)
     end
     let sb0 = Bytes.at(value, offset)
     let sb1 = Bytes.at(value, offset + 1)
@@ -121,19 +107,7 @@ module Binary
 
   fn read_i64_le(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 8 <= len(value)
-        let b0 = Bytes.at(value, off)
-        let b1 = Bytes.at(value, off + 1)
-        let b2 = Bytes.at(value, off + 2)
-        let b3 = Bytes.at(value, off + 3)
-        let b4 = Bytes.at(value, off + 4)
-        let b5 = Bytes.at(value, off + 5)
-        let b6 = Bytes.at(value, off + 6)
-        let b7 = Bytes.at(value, off + 7)
-        let low56 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48)
-        return low56 | (((b7 ^ 128) - 128) << 56)
-      end
+      return binary_read_i64_le_ext(value, offset.to_i)
     end
     let sb0 = Bytes.at(value, offset)
     let sb1 = Bytes.at(value, offset + 1)
@@ -149,19 +123,7 @@ module Binary
 
   fn read_i64_be(value, offset)
     if is_int?(offset)
-      let off = offset.to_i
-      if off >= 0 and off + 8 <= len(value)
-        let b0 = Bytes.at(value, off)
-        let b1 = Bytes.at(value, off + 1)
-        let b2 = Bytes.at(value, off + 2)
-        let b3 = Bytes.at(value, off + 3)
-        let b4 = Bytes.at(value, off + 4)
-        let b5 = Bytes.at(value, off + 5)
-        let b6 = Bytes.at(value, off + 6)
-        let b7 = Bytes.at(value, off + 7)
-        let low56 = b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48)
-        return low56 | (((b0 ^ 128) - 128) << 56)
-      end
+      return binary_read_i64_be_ext(value, offset.to_i)
     end
     let sb0 = Bytes.at(value, offset)
     let sb1 = Bytes.at(value, offset + 1)

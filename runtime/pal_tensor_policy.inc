@@ -59,11 +59,7 @@ typedef struct JytTensorPolicyDecision {
   char error_msg[256];
 } JytTensorPolicyDecision;
 
-static void jyt_tensor_hw_profile_init(JytTensorHwProfile *prof) {
-  memset(prof, 0, sizeof(*prof));
-  prof->is_metal = jyt_tb.metal_available ? 1 : 0;
-  prof->is_cuda = jyt_tb.cuda_available ? 1 : 0;
-  prof->has_gpu = (prof->is_metal || prof->is_cuda) ? 1 : 0;
+static void jyt_tensor_hw_profile_init_cpu(JytTensorHwProfile *prof) {
   prof->has_accelerate = jyt_tb.accelerate_available ? 1 : 0;
   prof->has_openblas = jyt_tb.openblas_available ? 1 : 0;
 
@@ -89,6 +85,12 @@ static void jyt_tensor_hw_profile_init(JytTensorHwProfile *prof) {
     prof->cpu_elem_bytes_per_us = 2.0e4;
     prof->cpu_f16_conv_bytes_per_us = 1.5e3;
   }
+}
+
+static void jyt_tensor_hw_profile_init_gpu(JytTensorHwProfile *prof) {
+  prof->is_metal = jyt_tb.metal_available ? 1 : 0;
+  prof->is_cuda = jyt_tb.cuda_available ? 1 : 0;
+  prof->has_gpu = (prof->is_metal || prof->is_cuda) ? 1 : 0;
 
   if (prof->is_metal) {
     prof->gpu_dispatch_us = 380.0;
