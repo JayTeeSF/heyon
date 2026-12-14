@@ -6,7 +6,7 @@
 
 set -eu
 
-JAYOTEE_DEFAULT_VERSION="0.1.6"
+JAYOTEE_DEFAULT_VERSION="0.1.7"
 JAYOTEE_DEFAULT_BASE_URL="https://github.com/JayTeeSF/jayotee/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Jayotee version to install (default: 0.1.6)
+  --version VER       Jayotee version to install (default: 0.1.7)
   --prefix DIR        Installation root (default: ~/.jayotee)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
