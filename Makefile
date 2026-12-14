@@ -251,6 +251,7 @@ SELFC_FRONTEND_SOURCES := \
 	stdlib/JytIr.jyt \
 	stdlib/JytIntRanges.jyt \
 	stdlib/JytMirBackendPrep.jyt \
+	stdlib/JytMirResultAbi.jyt \
 	stdlib/JytMirFacts.jyt \
 	stdlib/JytMirPhysical.jyt \
 	stdlib/JytMirLiveness.jyt \
@@ -1160,7 +1161,8 @@ WIRED_REGRESSION_SCRIPTS := \
 	test/regression_htgz_env_isolation.sh \
 	test/regression_interpreter_while_contained_condition_cleanup.sh \
 	test/regression_l8_product_matrix_capability_coverage.sh \
-	test/regression_literal_carrier_take_shape.sh
+	test/regression_literal_carrier_take_shape.sh \
+	test/regression_unboxed_result_multi_return.sh
 
 test-wired-regressions: $(SMOKE_PREREQ_TOOLS)
 	@if [ ! -x bin/jayotee-install ]; then \

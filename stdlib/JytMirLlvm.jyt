@@ -7,6 +7,7 @@ import 'JytIr.jyt'
 import 'JytMirVerify.jyt'
 import 'JytTargetProfile.jyt'
 import 'JytMirBackendPrep.jyt'
+import 'JytMirResultAbi.jyt'
 import 'JytGpuCodegen.jyt'
 import 'JytSyntaxBuffer.jyt'
 import 'JytSymbolInterner.jyt'
@@ -694,6 +695,402 @@ private fn llvm_ensure_try_unbox_i64_helper(emitter)
   let bodies = emitter.fn_bodies_by_sym
   let cur_det = {...emitter, fn_bodies_by_sym: {}}
   return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_mret_release_err_helper(emitter)
+  let hsym = '.jyt.release.mret.err'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(emitter, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
+  let body = join([
+    'define private void @.jyt.release.mret.err(i1 %ok, ptr %p) alwaysinline {',
+    'entry:', '  br i1 %ok, label %done, label %err, !prof !0',
+    'done:', '  ret void',
+    'err:', '  tail call void @jyt_llvm_release_value_ptr(ptr %p)', '  ret void', '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_mret_release_str_helper(emitter)
+  let hsym = '.jyt.release.mret.str'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(llvm_declare(emitter, 'jyt_llvm_string_release', 'void', ['ptr']), 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
+  let body = join([
+    'define private void @.jyt.release.mret.str(i1 %ok, ptr %pin, ptr %errp) alwaysinline {',
+    'entry:', '  br i1 %ok, label %ok_rel, label %err_rel, !prof !0',
+    'ok_rel:', '  tail call void @jyt_llvm_string_release(ptr %pin)', '  ret void',
+    'err_rel:', '  tail call void @jyt_llvm_release_value_ptr(ptr %errp)', '  ret void', '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_mi_retain_helper(emitter)
+  let hsym = '.jyt.retain.mi'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(emitter, 'jyt_llvm_box_retain', 'ptr', ['ptr'])
+  let body = join([
+    'define private ptr @.jyt.retain.mi(ptr %p) alwaysinline {',
+    'entry:', '  %pi = ptrtoint ptr %p to i64', '  %bit = and i64 %pi, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  br i1 %is_smi, label %done, label %slow, !prof !0',
+    'done:', '  ret ptr %p',
+    'slow:', '  %r = tail call ptr @jyt_llvm_box_retain(ptr %p)', '  ret ptr %r', '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_i64_to_mi_helper(emitter)
+  let hsym = '.jyt.i64.to.mi'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(emitter, 'jyt_llvm_i64_to_mi', 'ptr', ['i64'])
+  let body = join([
+    'define private ptr @.jyt.i64.to.mi(i64 %v) alwaysinline {',
+    'entry:', '  %sh = shl i64 %v, 1', '  %un = ashr i64 %sh, 1', '  %fits = icmp eq i64 %un, %v',
+    '  br i1 %fits, label %fast, label %slow, !prof !0',
+    'fast:', '  %tag = or i64 %sh, 1', '  %p = inttoptr i64 %tag to ptr', '  ret ptr %p',
+    'slow:', '  %r = tail call ptr @jyt_llvm_i64_to_mi(i64 %v)', '  ret ptr %r', '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_emit_mret_call(emitter, lines_in, op, mc, call_args, prep)
+  let r = op.result
+  let rs = to_s(r)
+  let out = push(lines_in, '  %mret_pair_' + rs + ' = call ' + mc.ret_ty + ' ' + llvm_at_sym(mc.callee_sym + '__mret') + '(' + join(call_args, ', ') + ')')
+  set out = push(out, '  %mret_ok_' + rs + ' = extractvalue ' + mc.ret_ty + ' %mret_pair_' + rs + ', 0')
+  let lhs = llvm_lhs_var(prep, r)
+  if mc.ok_kind == 'mi' or mc.ok_kind == 'box'
+    set out = push(out, '  ' + lhs + ' = extractvalue ' + mc.ret_ty + ' %mret_pair_' + rs + ', 1')
+  elsif mc.ok_kind == 'i64' or mc.ok_kind == 'bool'
+    set out = push(out, '  %mret_raw_' + rs + ' = extractvalue ' + mc.ret_ty + ' %mret_pair_' + rs + ', 1')
+    set out = push(out, '  %mret_ep_' + rs + ' = inttoptr i64 %mret_raw_' + rs + ' to ptr')
+    set out = push(out, '  ' + lhs + ' = select i1 %mret_ok_' + rs + ', ptr null, ptr %mret_ep_' + rs)
+  elsif mc.ok_kind == 'f64'
+    set out = push(out, '  %mret_raw_' + rs + ' = extractvalue ' + mc.ret_ty + ' %mret_pair_' + rs + ', 1')
+    set out = push(out, '  %mret_bits_' + rs + ' = bitcast double %mret_raw_' + rs + ' to i64')
+    set out = push(out, '  %mret_ep_' + rs + ' = inttoptr i64 %mret_bits_' + rs + ' to ptr')
+    set out = push(out, '  ' + lhs + ' = select i1 %mret_ok_' + rs + ', ptr null, ptr %mret_ep_' + rs)
+  elsif mc.ok_kind == 'str16'
+    set out = push(out, '  %mret_raw_' + rs + ' = extractvalue ' + mc.ret_ty + ' %mret_pair_' + rs + ', 1')
+    set out = push(out, '  store [2 x i64] %mret_raw_' + rs + ', ptr %mret_str_pin_' + rs + ', align 8')
+    set out = push(out, '  %mret_w0_' + rs + ' = extractvalue [2 x i64] %mret_raw_' + rs + ', 0')
+    set out = push(out, '  %mret_ep_' + rs + ' = inttoptr i64 %mret_w0_' + rs + ' to ptr')
+    set out = push(out, '  ' + lhs + ' = select i1 %mret_ok_' + rs + ', ptr null, ptr %mret_ep_' + rs)
+    if mc.str_cslot_idx >= 0
+      set out = push(out, '  %mret_scs_' + rs + ' = select i1 %mret_ok_' + rs + ', [2 x i64] %mret_raw_' + rs + ', [2 x i64] zeroinitializer')
+      set out = push(out, '  store [2 x i64] %mret_scs_' + rs + ', ptr %cslot_' + to_s(mc.str_cslot_idx) + ', align 8')
+    end
+  end
+  return {emitter: emitter, lines: out, eff_musttail: false}
+end
+
+private fn llvm_emit_mret_drop(cur_in, out_in, droot, mc, expr)
+  let rs = to_s(droot)
+  if mc.ok_kind == 'i64' or mc.ok_kind == 'f64' or mc.ok_kind == 'bool'
+    let cur = llvm_ensure_mret_release_err_helper(cur_in)
+    return {emitter: cur, lines: push(out_in, '  call void @.jyt.release.mret.err(i1 %mret_ok_' + rs + ', ptr ' + expr + ')')}
+  elsif mc.ok_kind == 'mi'
+    let cur = llvm_ensure_mi_release_helper(cur_in)
+    return {emitter: cur, lines: push(out_in, '  call void @.jyt.release.mi(ptr ' + expr + ')')}
+  elsif mc.ok_kind == 'box'
+    let cur = llvm_declare(cur_in, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
+    return {emitter: cur, lines: push(out_in, '  call void @jyt_llvm_release_value_ptr(ptr ' + expr + ')')}
+  end
+  let cur = llvm_ensure_mret_release_str_helper(cur_in)
+  let out = out_in
+  if mc.str_cslot_idx >= 0
+    set out = push(out, '  store %JytStr zeroinitializer, ptr %cslot_' + to_s(mc.str_cslot_idx) + ', align 8')
+  end
+  return {emitter: cur, lines: push(out, '  call void @.jyt.release.mret.str(i1 %mret_ok_' + rs + ', ptr %mret_str_pin_' + rs + ', ptr ' + expr + ')')}
+end
+
+private fn llvm_emit_mret_scalar_bf_tmp(cur, out_in, res_id, rr, ok_kind, op_tag)
+  let hvt = llvm_hv_type(cur)
+  let sp = '%bf_tmp_' + to_s(res_id)
+  let rs = to_s(rr)
+  let out = push(out_in, '  %mbf_k_' + op_tag + ' = getelementptr inbounds ' + hvt + ', ptr ' + sp + ', i32 0, i32 0')
+  set out = push(out, '  %mbf_r_' + op_tag + ' = getelementptr inbounds ' + hvt + ', ptr ' + sp + ', i32 0, i32 1')
+  set out = push(out, '  %mbf_a_' + op_tag + ' = getelementptr inbounds ' + hvt + ', ptr ' + sp + ', i32 0, i32 2')
+  if !llvm_compact16?(cur)
+    set out = push(out, '  %mbf_b_' + op_tag + ' = getelementptr inbounds ' + hvt + ', ptr ' + sp + ', i32 0, i32 3')
+    set out = push(out, '  %mbf_c_' + op_tag + ' = getelementptr inbounds ' + hvt + ', ptr ' + sp + ', i32 0, i32 4')
+    set out = push(out, '  store i64 0, ptr %mbf_b_' + op_tag + ', align 8')
+    set out = push(out, '  store i64 0, ptr %mbf_c_' + op_tag + ', align 8')
+  end
+  set out = push(out, '  store i32 1073741824, ptr %mbf_r_' + op_tag + ', align 4')
+  if ok_kind == 'i64'
+    set out = push(out, '  store i32 2, ptr %mbf_k_' + op_tag + ', align 4')
+    set out = push(out, '  store i64 %mret_raw_' + rs + ', ptr %mbf_a_' + op_tag + ', align 8')
+  elsif ok_kind == 'bool'
+    set out = push(out, '  store i32 3, ptr %mbf_k_' + op_tag + ', align 4')
+    set out = push(out, '  store i64 %mret_raw_' + rs + ', ptr %mbf_a_' + op_tag + ', align 8')
+  elsif ok_kind == 'f64'
+    set out = push(out, '  store i32 8, ptr %mbf_k_' + op_tag + ', align 4')
+    set out = push(out, '  %mbf_fb_' + op_tag + ' = bitcast double %mret_raw_' + rs + ' to i64')
+    set out = push(out, '  store i64 %mbf_fb_' + op_tag + ', ptr %mbf_a_' + op_tag + ', align 8')
+  end
+  return push(out, '  %v' + to_s(res_id) + ' = getelementptr i8, ptr ' + sp + ', i64 0')
+end
+
+private fn llvm_emit_mret_borrow_field(cur, out, op, prep, op_tag)
+  let mc_plan = prep.mret_calls
+  let bfr = prep.copy_roots[op.result]
+  if mc_plan.ok_bfs[bfr] >= 0
+    return {handled: true, emitter: cur, lines: out}
+  elsif mc_plan.val_bfs[bfr] >= 0
+    let rr = mc_plan.val_bfs[bfr]
+    let mc = mc_plan.calls[rr]
+    if mc.ok_kind == 'box'
+      return {handled: true, emitter: cur, lines: push(out, '  %v' + to_s(op.result) + ' = getelementptr i8, ptr %v' + to_s(rr) + ', i64 0')}
+    elsif mc_plan.val_bf_tmp[bfr]
+      return {handled: true, emitter: cur, lines: llvm_emit_mret_scalar_bf_tmp(cur, out, op.result, rr, mc.ok_kind, op_tag)}
+    end
+    return {handled: true, emitter: cur, lines: out}
+  end
+  return {handled: false, emitter: cur, lines: out}
+end
+
+private fn llvm_emit_mret_val_conv(cur, lines, lhs, res_rep, rr, mc)
+  let rs = to_s(rr)
+  let ok_kind = mc.ok_kind
+  if ok_kind == 'i64'
+    if res_rep == JytIr.REP_I64()
+      return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = add i64 %mret_raw_' + rs + ', 0')}
+    elsif res_rep == JytIr.REP_MANAGED_INT()
+      let cur2 = llvm_ensure_i64_to_mi_helper(cur)
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call ptr @.jyt.i64.to.mi(i64 %mret_raw_' + rs + ')')}
+    elsif res_rep == JytIr.REP_F64()
+      return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = sitofp i64 %mret_raw_' + rs + ' to double')}
+    end
+  elsif ok_kind == 'f64' and res_rep == JytIr.REP_F64()
+    return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = select i1 true, double %mret_raw_' + rs + ', double %mret_raw_' + rs)}
+  elsif ok_kind == 'bool' and res_rep == JytIr.REP_BOOL()
+    return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = trunc i64 %mret_raw_' + rs + ' to i1')}
+  elsif ok_kind == 'mi'
+    if res_rep == JytIr.REP_MANAGED_INT()
+      let cur2 = llvm_ensure_mi_retain_helper(cur)
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call ptr @.jyt.retain.mi(ptr %v' + rs + ')')}
+    elsif res_rep == JytIr.REP_I64()
+      let cur2 = llvm_declare(cur, 'jyt_llvm_mi_to_i64', 'i64', ['ptr'])
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call i64 @jyt_llvm_mi_to_i64(ptr %v' + rs + ')')}
+    elsif res_rep == JytIr.REP_F64()
+      let cur2 = llvm_declare(cur, 'jyt_llvm_mi_to_f64', 'double', ['ptr'])
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call double @jyt_llvm_mi_to_f64(ptr %v' + rs + ')')}
+    elsif res_rep == JytIr.REP_DYNAMIC()
+      let cur2 = llvm_declare(cur, 'jyt_llvm_mi_to_dynamic', 'ptr', ['ptr'])
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call ptr @jyt_llvm_mi_to_dynamic(ptr %v' + rs + ')')}
+    end
+  elsif ok_kind == 'str16' and res_rep == JytIr.REP_STRING16()
+    let cur2 = llvm_declare(cur, 'jyt_llvm_string_retain', 'void', ['ptr'])
+    let l1 = push(lines, '  call void @jyt_llvm_string_retain(ptr %mret_str_pin_' + rs + ')')
+    return {handled: true, emitter: cur2, lines: push(l1, '  ' + lhs + ' = load [2 x i64], ptr %mret_str_pin_' + rs + ', align 8')}
+  end
+  return {handled: false, emitter: cur, lines: lines}
+end
+
+private fn llvm_emit_mret_prop_val_box(cur, lines, lhs, rr, ok_kind, op_tag)
+  let rs = to_s(rr)
+  if ok_kind == 'i64'
+    let sa = llvm_emit_small_alloc_class_call(cur, lines, 0, 'mpr_i_' + op_tag)
+    let cur2 = llvm_declare(sa.emitter, 'jyt_llvm_small_box_init_i64', 'ptr', ['ptr', 'i64'])
+    return {handled: true, emitter: cur2, lines: push(sa.lines, '  ' + lhs + ' = call ptr @jyt_llvm_small_box_init_i64(ptr ' + sa.block_expr + ', i64 %mret_raw_' + rs + ')')}
+  elsif ok_kind == 'f64'
+    let sa = llvm_emit_small_alloc_class_call(cur, lines, 0, 'mpr_f_' + op_tag)
+    let cur2 = llvm_declare(sa.emitter, 'jyt_llvm_small_box_init_f64', 'ptr', ['ptr', 'double'])
+    return {handled: true, emitter: cur2, lines: push(sa.lines, '  ' + lhs + ' = call ptr @jyt_llvm_small_box_init_f64(ptr ' + sa.block_expr + ', double %mret_raw_' + rs + ')')}
+  elsif ok_kind == 'bool'
+    let sa = llvm_emit_small_alloc_class_call(cur, lines, 0, 'mpr_b_' + op_tag)
+    let cur2 = llvm_declare(sa.emitter, 'jyt_llvm_small_box_init_bool', 'ptr', ['ptr', 'i64'])
+    return {handled: true, emitter: cur2, lines: push(sa.lines, '  ' + lhs + ' = call ptr @jyt_llvm_small_box_init_bool(ptr ' + sa.block_expr + ', i64 %mret_raw_' + rs + ')')}
+  elsif ok_kind == 'box'
+    let cur2 = llvm_declare(cur, 'jyt_llvm_box_retain', 'ptr', ['ptr'])
+    return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call ptr @jyt_llvm_box_retain(ptr %v' + rs + ')')}
+  end
+  return {handled: false, emitter: cur, lines: lines}
+end
+
+private fn llvm_try_emit_mret_consumer(cur, lines, op, fn_ir, prep, op_tag)
+  if !has?(prep, 'mret_calls') or !prep.mret_calls.has_any or op.result == nil or len(op.operands) < 1
+    return {handled: false, emitter: cur, lines: lines}
+  end
+  let mc_plan = prep.mret_calls
+  let op0 = prep.copy_roots[op.operands[0]]
+  let lhs = llvm_lhs_var(prep, op.result)
+  let res_rep = fn_ir.values[op.result].representation
+  if (op.op == JytIr.OP_CONVERT() or op.op == JytIr.OP_TRUTHY()) and op0 < len(mc_plan.ok_bfs)
+    if mc_plan.ok_bfs[op0] >= 0
+      return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = icmp ne i1 %mret_ok_' + to_s(mc_plan.ok_bfs[op0]) + ', false')}
+    elsif mc_plan.val_bfs[op0] >= 0
+      let rr = mc_plan.val_bfs[op0]
+      let mc = mc_plan.calls[rr]
+      let r_conv = llvm_emit_mret_val_conv(cur, lines, lhs, res_rep, rr, mc)
+      if r_conv.handled
+        return r_conv
+      end
+    end
+  elsif op.op == JytIr.OP_PROPERTY_READ() and has?(op.attributes, 'key') and op0 < len(mc_plan.calls) and mc_plan.calls[op0] != nil
+    let mc = mc_plan.calls[op0]
+    let k = op.attributes.key
+    if k == 'ok' and res_rep == JytIr.REP_BOOL()
+      return {handled: true, emitter: cur, lines: push(lines, '  ' + lhs + ' = icmp ne i1 %mret_ok_' + to_s(op0) + ', false')}
+    elsif k == 'value'
+      let r_conv = llvm_emit_mret_val_conv(cur, lines, lhs, res_rep, op0, mc)
+      if r_conv.handled
+        return r_conv
+      end
+      return llvm_emit_mret_prop_val_box(cur, lines, lhs, op0, mc.ok_kind, op_tag)
+    end
+  end
+  return {handled: false, emitter: cur, lines: lines}
+end
+
+private fn llvm_emit_mret_pack_err(lines_in, bid, ok_kind, ret_ty, err_expr)
+  let bs = to_s(bid)
+  let out = lines_in
+  if ok_kind == 'mi' or ok_kind == 'box'
+    set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 false, ptr null }, ptr ' + err_expr + ', 1')
+  elsif ok_kind == 'i64' or ok_kind == 'bool'
+    set out = push(out, '  %mret_ei_' + bs + ' = ptrtoint ptr ' + err_expr + ' to i64')
+    set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 false, i64 0 }, i64 %mret_ei_' + bs + ', 1')
+  elsif ok_kind == 'f64'
+    set out = push(out, '  %mret_ei_' + bs + ' = ptrtoint ptr ' + err_expr + ' to i64')
+    set out = push(out, '  %mret_ef_' + bs + ' = bitcast i64 %mret_ei_' + bs + ' to double')
+    set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 false, double 0.0 }, double %mret_ef_' + bs + ', 1')
+  elsif ok_kind == 'str16'
+    set out = push(out, '  %mret_ei_' + bs + ' = ptrtoint ptr ' + err_expr + ' to i64')
+    set out = push(out, '  %mret_ea_' + bs + ' = insertvalue [2 x i64] zeroinitializer, i64 %mret_ei_' + bs + ', 0')
+    set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 false, [2 x i64] zeroinitializer }, [2 x i64] %mret_ea_' + bs + ', 1')
+  end
+  return push(out, '  ret ' + ret_ty + ' %mret_r_' + bs)
+end
+
+private fn llvm_emit_mret_ok_const(cur_in, lines_in, bid, ok_kind, ret_ty, site)
+  let cur = cur_in
+  let out = lines_in
+  let bs = to_s(bid)
+  if ok_kind == 'i64'
+    return {emitter: cur, lines: push(out, '  ret { i1, i64 } { i1 true, i64 ' + to_s(site.const_val) + ' }')}
+  elsif ok_kind == 'bool'
+    let bv = '0'
+    if site.const_val == true
+      set bv = '1'
+    end
+    return {emitter: cur, lines: push(out, '  ret { i1, i64 } { i1 true, i64 ' + bv + ' }')}
+  elsif ok_kind == 'f64'
+    return {emitter: cur, lines: push(out, '  ret { i1, double } { i1 true, double ' + site.const_f64_hex + ' }')}
+  elsif ok_kind == 'mi'
+    let iv = site.const_val
+    if iv >= -4611686018427387904 and iv <= 4611686018427387903
+      set out = push(out, '  %mret_cm_' + bs + ' = inttoptr i64 ' + to_s(iv * 2 + 1) + ' to ptr')
+    else
+      set cur = llvm_ensure_i64_to_mi_helper(cur)
+      set out = push(out, '  %mret_cm_' + bs + ' = call ptr @.jyt.i64.to.mi(i64 ' + to_s(iv) + ')')
+    end
+    set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 true, ptr null }, ptr %mret_cm_' + bs + ', 1')
+    return {emitter: cur, lines: push(out, '  ret ' + ret_ty + ' %mret_r_' + bs)}
+  end
+  let sval = '%mret_cs_' + bs
+  if len(site.const_str_bytes) <= 12
+    let sglob = llvm_add_short_str_global(cur, site.const_str_bytes)
+    set cur = sglob.emitter
+    set out = push(out, '  ' + sval + ' = load [2 x i64], ptr ' + sglob.symbol + ', align 8')
+  else
+    let sds = llvm_add_sds_static_global(cur, site.const_str_bytes)
+    let em = llvm_emit_c_heystr_call(sds.emitter, out, '%sret_heystr', sval, 'jyt_str_from_static', ['ptr'], [sds.data_ptr_expr])
+    set cur = em.emitter
+    set out = em.lines
+  end
+  set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' { i1 true, [2 x i64] zeroinitializer }, [2 x i64] ' + sval + ', 1')
+  return {emitter: cur, lines: push(out, '  ret ' + ret_ty + ' %mret_r_' + bs)}
+end
+
+private fn llvm_emit_mret_ok_val(cur_in, lines_in, fn_ir, bid, ok_kind, ret_ty, site, prep, has_cf, cf_ctx)
+  let cur = cur_in
+  let out = lines_in
+  let bs = to_s(bid)
+  let pexpr = prep.expr_map[site.payload_vid]
+  let val_expr = pexpr
+  if site.needs_i64_to_mi
+    set cur = llvm_ensure_i64_to_mi_helper(cur)
+    set val_expr = '%mret_ov_' + bs
+    set out = push(out, '  ' + val_expr + ' = call ptr @.jyt.i64.to.mi(i64 ' + pexpr + ')')
+  elsif site.needs_retain
+    set val_expr = '%mret_ov_' + bs
+    if ok_kind == 'mi'
+      set cur = llvm_ensure_mi_retain_helper(cur)
+      set out = push(out, '  ' + val_expr + ' = call ptr @.jyt.retain.mi(ptr ' + pexpr + ')')
+    elsif ok_kind == 'box'
+      set cur = llvm_declare(cur, 'jyt_llvm_box_retain', 'ptr', ['ptr'])
+      set out = push(out, '  ' + val_expr + ' = call ptr @jyt_llvm_box_retain(ptr ' + pexpr + ')')
+    elsif ok_kind == 'str16'
+      set cur = llvm_declare(cur, 'jyt_llvm_string_retain', 'void', ['ptr'])
+      set out = push(out, '  call void @jyt_llvm_string_retain(ptr ' + prep.pin_map[site.payload_vid] + ')')
+      set out = push(out, '  ' + val_expr + ' = load [2 x i64], ptr ' + prep.pin_map[site.payload_vid] + ', align 8')
+    end
+  elsif ok_kind == 'bool'
+    set val_expr = '%mret_ov_' + bs
+    set out = push(out, '  ' + val_expr + ' = zext i1 ' + pexpr + ' to i64')
+  end
+  if has_cf
+    if !site.needs_retain
+      set out = llvm_emit_cslot_clear(out, fn_ir, JytMirBackendPrep.value_cleanup_slot(fn_ir, site.payload_vid), cf_ctx)
+    end
+    set out = llvm_emit_cf_pop(out, cf_ctx)
+  end
+  let init_agg = '{ i1 true, i64 0 }'
+  let elem_ty = 'i64'
+  if ok_kind == 'f64'
+    set init_agg = '{ i1 true, double 0.0 }'
+    set elem_ty = 'double'
+  elsif ok_kind == 'mi' or ok_kind == 'box'
+    set init_agg = '{ i1 true, ptr null }'
+    set elem_ty = 'ptr'
+  elsif ok_kind == 'str16'
+    set init_agg = '{ i1 true, [2 x i64] zeroinitializer }'
+    set elem_ty = '[2 x i64]'
+  end
+  set out = push(out, '  %mret_r_' + bs + ' = insertvalue ' + ret_ty + ' ' + init_agg + ', ' + elem_ty + ' ' + val_expr + ', 1')
+  return {emitter: cur, lines: push(out, '  ret ' + ret_ty + ' %mret_r_' + bs)}
+end
+
+private fn llvm_emit_mret_return(cur, lines_in, fn_ir, bid, term, prep, has_cf, cf_ctx, block_ended_with_musttail)
+  let ms = prep.mret_self
+  let site = ms.sites[bid]
+  let out = lines_in
+  let r_id = term.operands[0]
+  if site.mode == 'ok_val'
+    return llvm_emit_mret_ok_val(cur, out, fn_ir, bid, ms.ok_kind, ms.ret_ty, site, prep, has_cf and !block_ended_with_musttail, cf_ctx)
+  end
+  if has_cf and !block_ended_with_musttail
+    if site.mode == 'err_ptr' or site.mode == 'forward_call'
+      set out = llvm_emit_cslot_clear(out, fn_ir, JytMirBackendPrep.value_cleanup_slot(fn_ir, r_id), cf_ctx)
+      let rr = prep.copy_roots[r_id]
+      if has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.calls[rr] != nil and prep.mret_calls.calls[rr].str_cslot_idx >= 0
+        set out = push(out, '  store %JytStr zeroinitializer, ptr %cslot_' + to_s(prep.mret_calls.calls[rr].str_cslot_idx) + ', align 8')
+      end
+    end
+    set out = llvm_emit_cf_pop(out, cf_ctx)
+  end
+  if site.mode == 'ok_const'
+    return llvm_emit_mret_ok_const(cur, out, bid, ms.ok_kind, ms.ret_ty, site)
+  elsif site.mode == 'forward_call'
+    return {emitter: cur, lines: push(out, '  ret ' + ms.ret_ty + ' %mret_pair_' + to_s(site.call_root))}
+  end
+  return {emitter: cur, lines: llvm_emit_mret_pack_err(out, bid, ms.ok_kind, ms.ret_ty, prep.expr_map[site.err_vid])}
 end
 
 private fn llvm_recv_proven_json?(fn_ir, prep, vid)
@@ -2136,6 +2533,9 @@ private fn llvm_emit_drop_op(cur_in, out_in, op, fn_ir, prep, op_tag)
   let cur = cur_in
   let out = out_in
   let droot = prep.copy_roots[op.operands[0]]
+  if has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.calls[droot] != nil
+    return llvm_emit_mret_drop(cur, out, droot, prep.mret_calls.calls[droot], prep.expr_map[op.operands[0]])
+  end
   if has?(fn_ir.values[droot], 'stack_alloca_keys')
     let skeys = fn_ir.values[droot].stack_alloca_keys
     let sreps = fn_ir.values[droot].stack_alloca_reps
@@ -2221,6 +2621,9 @@ private fn llvm_emit_to_owned_or_region_enter(cur_in, out_in, op, fn_ir, prep)
     end
     return llvm_emit_c_heystr_call(cur, out, '%sret_heystr', lhs, 'jyt_str_to_owned', ['ptr'], [prep.pin_map[op.operands[0]]])
   end
+  if has?(prep, 'mret_calls') and prep.mret_calls.has_any and op.result != nil and prep.mret_calls.dead_reg_toks[op.result]
+    return {emitter: cur, lines: out}
+  end
   set cur = llvm_declare(cur, 'jyt_region_push', 'ptr', [])
   set out = push(out, '  ' + lhs + ' = call ptr @jyt_region_push()')
   if JytIr.opt_bool(op.attributes, 'zero_rc', false)
@@ -2261,6 +2664,12 @@ private fn llvm_emit_borrow_or_mem_op(emitter, lines, op, contract, fn_ir, prep,
   let s16 = JytIr.REP_STRING16()
   if op.op == JytIr.OP_BORROW_FIELD()
     let bf_obj = prep.copy_roots[op.operands[0]]
+    if has?(prep, 'mret_calls') and prep.mret_calls.has_any and op.result != nil
+      let mbf = llvm_emit_mret_borrow_field(cur, out, op, prep, op_tag)
+      if mbf.handled
+        return {emitter: mbf.emitter, lines: mbf.lines}
+      end
+    end
     if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(bf_obj))
       if op.attributes.key == 'left'
         return {emitter: cur, lines: push(out, '  %v' + to_s(op.result) + ' = getelementptr i8, ptr %spl_l_' + to_s(bf_obj) + ', i64 0')}
@@ -2326,9 +2735,15 @@ private fn llvm_emit_borrow_or_mem_op(emitter, lines, op, contract, fn_ir, prep,
   elsif op.op == JytIr.OP_DROP()
     return llvm_emit_drop_op(cur, out, op, fn_ir, prep, op_tag)
   elsif op.op == JytIr.OP_REGION_EXIT()
+    if has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.dead_reg_toks[prep.copy_roots[op.operands[0]]]
+      return {emitter: cur, lines: out}
+    end
     set cur = llvm_declare(cur, 'jyt_region_pop', 'void', ['ptr'])
     return {emitter: cur, lines: push(out, '  call void @jyt_region_pop(ptr ' + prep.expr_map[op.operands[0]] + ')')}
   elsif op.op == JytIr.OP_REGION_RESET_MARK()
+    if has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.dead_reg_toks[prep.copy_roots[op.operands[0]]]
+      return {emitter: cur, lines: out}
+    end
     set cur = llvm_declare(cur, 'jyt_region_reset_mark', 'void', ['ptr'])
     return {emitter: cur, lines: push(out, '  call void @jyt_region_reset_mark(ptr ' + prep.expr_map[op.operands[0]] + ')')}
   elsif op.op == JytIr.OP_REUSE() and JytIr.opt_int(contract, 'orig_op', 0) == JytIr.OP_OBJECT_SEED()
@@ -2524,6 +2939,12 @@ private fn llvm_emit_call_family_op(emitter, lines, op, target_grid, prep, has_c
       set decl_tys = push(decl_tys, pty)
     end
     let callee_ret_ty = llvm_type(callee_sig.result.representation)
+    if callee_info.defined and op.result != nil and has?(prep, 'mret_calls') and prep.mret_calls.has_any
+      let mr = prep.mret_calls.calls[prep.copy_roots[op.result]]
+      if mr != nil
+        return llvm_emit_mret_call(emitter, lines, op, mr, call_args, prep)
+      end
+    end
     let cur = emitter
     let target_sym = callee_info.symbol
     let use_reg_callee = false
@@ -2620,6 +3041,10 @@ private fn llvm_emit_non_inline_op(emitter, lines, op, contract, fn_ir, target_g
   let rng_em = llvm_emit_range_op(emitter, lines, op, contract, prep, op_tag)
   if rng_em.handled
     return {emitter: rng_em.emitter, lines: rng_em.lines}
+  end
+  let mret_cons = llvm_try_emit_mret_consumer(emitter, lines, op, fn_ir, prep, op_tag)
+  if mret_cons.handled
+    return {emitter: mret_cons.emitter, lines: mret_cons.lines}
   end
   let chk_rep = JytMirBackendPrep.checked_box_target_rep(op)
   if chk_rep >= 0
@@ -3007,10 +3432,11 @@ private fn llvm_emit_non_inline_op(emitter, lines, op, contract, fn_ir, target_g
   fail 'unsupported verified MIR op in JytMirLlvm: kind=' + JytIr.op_name(op.op)
 end
 
-private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf)
+private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf, extra_str_slots)
   let cur = emitter
   let scount = len(cf.slots)
-  let lines = push(push(lines_in, '  %cleanup_frame = alloca { ptr, ptr, ptr, i64 }, align 8'), '  %cleanup_slots = alloca [' + to_s(scount) + ' x ptr], align 8')
+  let total_slots = scount + extra_str_slots
+  let lines = push(push(lines_in, '  %cleanup_frame = alloca { ptr, ptr, ptr, i64 }, align 8'), '  %cleanup_slots = alloca [' + to_s(total_slots) + ' x ptr], align 8')
   if lazy_mi_cf
     set lines = push(push(push(lines, '  %cslot_buf = alloca [' + to_s(scount) + ' x ptr], align 8'), '  %cf_pushed = alloca i8, align 1'), '  store i8 0, ptr %cf_pushed, align 1')
     return {emitter: cur, lines: lines}
@@ -3019,11 +3445,19 @@ private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf)
     let tag = cf.slots[s].tag
     set lines = push(push(lines, '  %cslot_' + to_s(s) + ' = alloca ' + llvm_slot_alloca_ty(tag) + ', align 8'), '  store ' + llvm_slot_zero_val(tag) + ', ptr %cslot_' + to_s(s) + ', align 8')
     let gep_s = '%cslot_gep_' + to_s(s)
-    set lines = push(push(lines, '  ' + gep_s + ' = getelementptr inbounds [' + to_s(scount) + ' x ptr], ptr %cleanup_slots, i64 0, i64 ' + to_s(s)), '  store ptr %cslot_' + to_s(s) + ', ptr ' + gep_s + ', align 8')
+    set lines = push(push(lines, '  ' + gep_s + ' = getelementptr inbounds [' + to_s(total_slots) + ' x ptr], ptr %cleanup_slots, i64 0, i64 ' + to_s(s)), '  store ptr %cslot_' + to_s(s) + ', ptr ' + gep_s + ', align 8')
   end
-  let kglob = llvm_add_cstr_global(cur, cf.kinds)
+  let kinds_str = cf.kinds
+  for e in 0..<extra_str_slots
+    let idx = scount + e
+    set lines = push(push(lines, '  %cslot_' + to_s(idx) + ' = alloca %JytStr, align 8'), '  store %JytStr zeroinitializer, ptr %cslot_' + to_s(idx) + ', align 8')
+    let gep_e = '%cslot_gep_' + to_s(idx)
+    set lines = push(push(lines, '  ' + gep_e + ' = getelementptr inbounds [' + to_s(total_slots) + ' x ptr], ptr %cleanup_slots, i64 0, i64 ' + to_s(idx)), '  store ptr %cslot_' + to_s(idx) + ', ptr ' + gep_e + ', align 8')
+    set kinds_str = kinds_str + 'S'
+  end
+  let kglob = llvm_add_cstr_global(cur, kinds_str)
   set cur = llvm_declare(kglob.emitter, 'jyt_frame_cleanup_pop', 'void', ['ptr'])
-  let cf_push = llvm_emit_c_call(cur, lines, 'cf_entry', '', 'void', 'jyt_frame_cleanup_push', ['ptr', 'ptr', 'ptr', 'c_long'], ['%cleanup_frame', '%cleanup_slots', kglob.info.symbol, to_s(scount)])
+  let cf_push = llvm_emit_c_call(cur, lines, 'cf_entry', '', 'void', 'jyt_frame_cleanup_push', ['ptr', 'ptr', 'ptr', 'c_long'], ['%cleanup_frame', '%cleanup_slots', kglob.info.symbol, to_s(total_slots)])
   return {emitter: cf_push.emitter, lines: cf_push.lines}
 end
 
@@ -3065,6 +3499,11 @@ private fn llvm_emit_entry_allocas(emitter, lines_in, fn_ir, prep, has_cf, lazy_
       set lines = push(push(lines, '  %spl_l_' + to_s(sp_v) + ' = alloca %JytStr, align 8'), '  %spl_r_' + to_s(sp_v) + ' = alloca %JytStr, align 8')
     end
   end
+  if has?(prep, 'mret_calls') and prep.mret_calls.has_any
+    for ms_v in prep.mret_calls.str_roots
+      set lines = push(lines, '  %mret_str_pin_' + to_s(ms_v) + ' = alloca %JytStr, align 8')
+    end
+  end
   for v in 0..<len(fn_ir.values)
     if fn_ir.values[v].representation == s16 and prep.copy_roots[v] == v and prep.needs_pin_root[v]
       set lines = push(lines, '  %str_pin_' + to_s(v) + ' = alloca %JytStr, align 8')
@@ -3097,7 +3536,11 @@ private fn llvm_emit_entry_allocas(emitter, lines_in, fn_ir, prep, has_cf, lazy_
     set lines = push(push(lines, '  %ip_sval = alloca ' + em.store_ty + ', align ' + em.align), '  store ' + em.store_ty + ' ' + em.zero + ', ptr %ip_sval, align ' + em.align)
   end
   if has_cf
-    let cfa = llvm_emit_entry_cf_allocas(cur, lines, fn_ir.cleanup_frame, lazy_mi_cf)
+    let extra_sc = 0
+    if has?(prep, 'mret_calls') and !lazy_mi_cf
+      set extra_sc = prep.mret_calls.str_cslot_count
+    end
+    let cfa = llvm_emit_entry_cf_allocas(cur, lines, fn_ir.cleanup_frame, lazy_mi_cf, extra_sc)
     set cur = cfa.emitter
     set lines = cfa.lines
   end
@@ -3152,6 +3595,9 @@ private fn llvm_emit_terminator(emitter, lines_in, fn_ir, bid, term, prep, has_c
         set lines = llvm_emit_cf_pop(lines, cf_ctx)
       end
       return {emitter: cur, lines: push(lines, '  ret void')}
+    end
+    if has?(prep, 'mret_self') and prep.mret_self != nil
+      return llvm_emit_mret_return(cur, lines, fn_ir, bid, term, prep, has_cf, cf_ctx, block_ended_with_musttail)
     end
     let r_id = term.operands[0]
     if has_cf and !block_ended_with_musttail
@@ -5457,7 +5903,7 @@ private fn llvm_match_field_add_const_i64(fn_ir, blk, pos, prep)
   end
   let f_root = prep.copy_roots[op0.result]
   let obj_root = prep.copy_roots[op0.operands[0]]
-  if f_root != op0.result or prep.use_counts[f_root] != 2 or has?(fn_ir.values[obj_root], 'stack_alloca_keys') or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(obj_root)))
+  if f_root != op0.result or prep.use_counts[f_root] != 2 or has?(fn_ir.values[obj_root], 'stack_alloca_keys') or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(obj_root))) or (has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.calls[obj_root] != nil)
     return nil
   end
   let nops = len(blk.operations)
@@ -7710,6 +8156,9 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
   let nops = len(blk.operations)
   let cur_prep = prep
   while pos < nops
+    if has?(cur_prep, 'mret_self') and JytMirResultAbi.skip_op?(cur_prep.mret_self, bid, pos)
+      set pos = pos + 1
+    else
     let fused = llvm_try_fuse_map_update_devirt(cur, lines, fn_ir, blk, pos, target_grid, cur_prep, has_cf, cf_ctx, bid, traits.max_argv)
     if fused == nil
       set fused = llvm_try_fuse_int_box_binop(cur, lines, fn_ir, blk, pos, target_grid, cur_prep, has_cf, cf_ctx, bid, traits.max_argv)
@@ -7751,14 +8200,16 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
         set ended_mt = true
       end
       if op.op == JytIr.OP_BORROW_FIELD() and op.result != nil
+        let is_mret_bf = has?(cur_prep, 'mret_calls') and cur_prep.mret_calls.has_any and (cur_prep.mret_calls.ok_bfs[cur_prep.copy_roots[op.result]] >= 0 or cur_prep.mret_calls.val_bfs[cur_prep.copy_roots[op.result]] >= 0)
         let bf_key = to_s(cur_prep.copy_roots[op.operands[0]]) + ':' + op.attributes.key
-        if !has?(cur_prep.bf_cse, bf_key)
+        if !is_mret_bf and !has?(cur_prep.bf_cse, bf_key)
           let bf_map = cur_prep.bf_cse
           let prep_det = {...cur_prep, bf_cse: {}}
           set cur_prep = {...prep_det, bf_cse: put(bf_map, bf_key, op.result)}
         end
       end
       set pos = pos + 1
+    end
     end
   end
   let term_em = llvm_emit_terminator(cur, lines, fn_ir, bid, blk.terminator, cur_prep, has_cf, cf_ctx, ended_mt)
@@ -9075,6 +9526,9 @@ private fn llvm_nh_op_safe?(fn_ir, op, prep)
     if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(r))
       return false
     end
+    if has?(prep, 'mret_calls') and prep.mret_calls.has_any and (prep.mret_calls.calls[r] != nil or prep.mret_calls.ok_bfs[r] >= 0 or prep.mret_calls.val_bfs[r] >= 0)
+      return false
+    end
   end
   let oid = op.op
   if oid == JytIr.OP_REGION_ENTER() and JytIr.opt_bool(op.attributes, 'zero_rc', false)
@@ -9464,7 +9918,7 @@ private fn llvm_emit_hoisted_or_block(cur, lines, fn_ir, bid, target_grid, prep,
   return {emitter: bem.emitter, lines: bem.lines, skip_blocks: skip_blocks, prep: next_prep}
 end
 
-private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, is_reg_clone, ip_specs, clone_kind)
+private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, is_reg_clone, ip_specs, clone_kind, mret_specs)
   let tinfo = JytIr.target_get(target_grid, fn_ir.target)
   let base_sym = tinfo.symbol
   let sym = base_sym
@@ -9474,6 +9928,8 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     set sym = base_sym + '__dense'
   elsif clone_kind == 'inplace'
     set sym = base_sym + '__inplace'
+  elsif clone_kind == 'mret'
+    set sym = base_sym + '__mret'
   end
   if !is_reg_clone and clone_kind == '' and JytGpuCodegen.is_gpu_kernel_link?(tinfo.link)
     let param_defs = []
@@ -9503,16 +9959,22 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
   end
   let dro_self = nil
   let ip_self = nil
+  let mret_self = nil
   if clone_kind == 'dense_ro'
     set dro_self = ip_specs.dense_ro_map[base_sym]
   elsif clone_kind == 'inplace'
     set ip_self = ip_specs.inplace_map[base_sym]
+  elsif clone_kind == 'mret'
+    set mret_self = mret_specs[base_sym]
   end
-  let prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr, dense_ro_map: ip_specs.dense_ro_map, inplace_map: ip_specs.inplace_map, dense_ro_self: dro_self, inplace_self: ip_self}
   let has_cf = init_st.has_cf
   let lazy_mi_cf = init_st.lazy_mi_cf
   let cf_ctx = init_st.cf_ctx
   if is_reg_clone and has_cf and llvm_reg_clone_can_elide_cf?(fn_ir, target_grid, reg_poly_syms)
+    set has_cf = false
+    set lazy_mi_cf = false
+    set cf_ctx = nil
+  elsif mret_self != nil and has_cf and JytMirResultAbi.can_elide_cf?(fn_ir, mret_self)
     set has_cf = false
     set lazy_mi_cf = false
     set cf_ctx = nil
@@ -9526,6 +9988,11 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
       set cf_ctx = {...cf_ctx, skip_vids: ip_self.arr_vids, roots: ip_self.roots}
     end
   end
+  let mret_calls = JytMirResultAbi.empty_call_plan()
+  if !is_reg_clone and (clone_kind == '' or clone_kind == 'mret')
+    set mret_calls = JytMirResultAbi.plan_fn_calls(fn_ir, target_grid, init_st.prep.copy_roots, mret_specs, mret_self, has_cf, lazy_mi_cf)
+  end
+  let prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr, dense_ro_map: ip_specs.dense_ro_map, inplace_map: ip_specs.inplace_map, dense_ro_self: dro_self, inplace_self: ip_self, mret_self: mret_self, mret_calls: mret_calls}
   if has_cf and cf_ctx != nil
     set cf_ctx = llvm_attach_phi_cslot_plan(fn_ir, cf_ctx, prep.copy_roots)
   end
@@ -9539,6 +10006,9 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     set param_defs = push(push(param_defs, 'ptr %d_items'), 'i64 %d_cnt')
   end
   let ret_ty = llvm_type(fn_ir.signature.result.representation)
+  if mret_self != nil
+    set ret_ty = mret_self.ret_ty
+  end
   let fn_attrs_sfx = ''
   if clone_kind == 'dense_ro'
     set fn_attrs_sfx = ' alwaysinline'
@@ -9548,6 +10018,8 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     else
       set fn_attrs_sfx = ' inlinehint'
     end
+  elsif clone_kind == 'mret' and len(fn_ir.blocks) <= 12
+    set fn_attrs_sfx = ' inlinehint'
   end
   let lkg_pfx = llvm_linkage_prefix(fn_ir.linkage)
   if is_reg_clone or clone_kind != ''
@@ -9948,16 +10420,21 @@ private fn llvm_build_module_emitter(m, meta, has_entry, session_opts)
   let emitter = {next_global_id: 0, global_slot_count: gslot_count, global_slot_inits: gslot_inits, target_family: meta.target_family, value_layout: vlayout, debug_bounds: dbg_bounds, observes_allocations: obs_alloc, globals_buf: init_globals, cstr_symbols: JytSymbolInterner.empty(), cstr_infos: [], short_pool: {}, sds_pool: {}, rkeys_pool: {}, flat_desc_pool: {}, cagg_pool: {}, ival_pool: {}, decls: {}, fn_bodies_by_sym: {}, entry_bodies: [], session_origins: s_origins}
   let reg_poly_syms = llvm_collect_reg_poly_syms(fn_by_sym, target_grid)
   let ip_specs = llvm_collect_inplace_specs(fn_by_sym, target_grid, reg_poly_syms)
+  let mret_info = JytMirResultAbi.collect_specs(fn_by_sym, target_grid)
+  let mret_specs = mret_info.specs
   for fsym in sort(keys(fn_by_sym))
-    set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, '').emitter
+    set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, '', mret_specs).emitter
     if has?(reg_poly_syms, fsym)
-      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, true, ip_specs, '').emitter
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, true, ip_specs, '', mret_specs).emitter
     end
     if has?(ip_specs.dense_ro_map, fsym)
-      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'dense_ro').emitter
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'dense_ro', mret_specs).emitter
     end
     if has?(ip_specs.inplace_map, fsym)
-      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'inplace').emitter
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'inplace', mret_specs).emitter
+    end
+    if has?(mret_info.used_syms, fsym)
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'mret', mret_specs).emitter
     end
   end
   return {emitter: emitter, target_grid: target_grid}
