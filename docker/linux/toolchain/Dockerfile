@@ -56,13 +56,16 @@ RUN rm -rf build dist .hey bootstrap \
  && clang -O2 -std=c11 bootstrap.c -o bootstrap \
  && ./bootstrap --jobs "$jobs" release \
  && make -j"$jobs" all \
+ && mkdir -p /src/include \
+ && ln -sf /src/runtime/jyt_native_abi.h /src/include/jyt_native_abi.h \
  && ln -sf /src/bin/jayotee /usr/local/bin/jayotee \
  && ln -sf /src/bin/jayotee-selfc /usr/local/bin/jayotee-selfc \
  && ln -sf /src/bin/jayotee-compile /usr/local/bin/jayotee-compile \
  && ln -sf /src/bin/jayotee-package /usr/local/bin/jayotee-package \
  && expected_version="$(if [ -f VERSION ]; then tr -d '[:space:]' < VERSION; else ./bin/subcmds/jayotee-version current; fi)" \
  && test -n "$expected_version" \
- && test "$(hey --version)" = "$expected_version" \
+ && test "$(jayotee --version)" = "$expected_version" \
+ && test -f /src/include/jyt_native_abi.h \
  && test -f /usr/include/sqlite3.h \
  && command -v readelf >/dev/null
 
