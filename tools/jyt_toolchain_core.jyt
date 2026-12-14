@@ -1491,7 +1491,7 @@ private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir,
   end
   if target_row.object_format == 'elf'
     if len(zig_bin) > 0
-      let link_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      let link_cmd = [zig_bin, 'cc', '-target', target_row.zig_target, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,-u,jyt_native_v2_bytes_view', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
       if target_row.libc == 'glibc'
         set link_cmd = push(link_cmd, '-ldl')
       end
@@ -1499,7 +1499,7 @@ private fn tc_build_cross_link_cmd(target_row, linker_bin, zig_bin, sysroot_dir,
     end
     let cc_bin = tc_locate_optional_exec('JYT_TARGET_CC', 'clang', 'clang')
     if len(cc_bin) > 0 and len(linker_bin) > 0 and len(sysroot_dir) > 0
-      let link_cmd = [cc_bin, '-target', target_row.triple, '--ld-path=' + linker_bin, '--sysroot=' + sysroot_dir, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
+      let link_cmd = [cc_bin, '-target', target_row.triple, '--ld-path=' + linker_bin, '--sysroot=' + sysroot_dir, ir_obj, ...objects, runtime_obj, '-Wl,--gc-sections', '-Wl,-u,jyt_native_v2_bytes_view', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*', '-pthread', '-lm']
       if target_row.libc == 'glibc'
         set link_cmd = push(link_cmd, '-ldl')
       end
@@ -1780,7 +1780,7 @@ private fn tc_build_host_link_cmd(compiler, clang, linker, ir_input, opt_flag, o
   end
   set command = push(push(push(command, runtime_obj), strip), '-pthread')
   if link_kind != 'session-host' and Env.os() == 'Linux'
-    set command = push(push(command, '-Wl,--export-dynamic-symbol=jyt_native_v2_*'), '-Wl,--export-dynamic-symbol=hey_native_v2_*')
+    set command = [...command, '-Wl,-u,jyt_native_v2_bytes_view', '-Wl,--export-dynamic-symbol=jyt_native_v2_*', '-Wl,--export-dynamic-symbol=hey_native_v2_*']
   elsif link_kind != 'session-host' and Env.os() == 'Darwin'
     set command = [...command, '-Wl,-export_dynamic', '-Wl,-u,_jyt_native_v2_bytes_view', '-Wl,-exported_symbol,_main', '-Wl,-exported_symbol,_jyt_native_v2_*', '-Wl,-exported_symbol,_hey_native_v2_*']
   end
@@ -2038,7 +2038,7 @@ private fn tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, objec
     end
     let lib_dir = Files.join(stubs_dir, 'lib')
     let crt1 = Files.join(lib_dir, 'crt1.o')
-    let cmd = [lld_bin, '-m', emul, '--eh-frame-hdr', '--gc-sections', '--export-dynamic-symbol=jyt_native_v2_*', '--export-dynamic-symbol=hey_native_v2_*', '-dynamic-linker', dyn, '-o', link_output]
+    let cmd = [lld_bin, '-m', emul, '--eh-frame-hdr', '--gc-sections', '-u', 'jyt_native_v2_bytes_view', '--export-dynamic-symbol=jyt_native_v2_*', '--export-dynamic-symbol=hey_native_v2_*', '-dynamic-linker', dyn, '-o', link_output]
     if Files.file?(crt1)
       set cmd = push(cmd, crt1)
     end

@@ -1461,7 +1461,18 @@ JYT_NATIVE_EXPORT int hey_native_v2_handle_close_boxed(const void *boxed_ptr) {
 }
 
 typedef void (*JytNativeV2BridgeFn)(void);
-static const JytNativeV2BridgeFn jyt_native_v2_abi_bridge_table[] = {
+#if defined(__ELF__) && defined(__has_attribute)
+#if __has_attribute(retain)
+#define JYT_NATIVE_V2_KEEP __attribute__((used, retain))
+#else
+#define JYT_NATIVE_V2_KEEP __attribute__((used))
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define JYT_NATIVE_V2_KEEP __attribute__((used))
+#else
+#define JYT_NATIVE_V2_KEEP
+#endif
+static const JytNativeV2BridgeFn JYT_NATIVE_V2_KEEP jyt_native_v2_abi_bridge_table[] = {
   (JytNativeV2BridgeFn)jyt_native_v2_fail,
   (JytNativeV2BridgeFn)jyt_native_v2_utf8_view,
   (JytNativeV2BridgeFn)jyt_native_v2_boxed_utf8_view,
@@ -1499,9 +1510,9 @@ static const JytNativeV2BridgeFn jyt_native_v2_abi_bridge_table[] = {
   (JytNativeV2BridgeFn)hey_native_v2_handle_type_name_boxed,
   (JytNativeV2BridgeFn)hey_native_v2_handle_close_boxed
 };
-static const void *volatile jyt_native_v2_abi_bridge_anchor = NULL;
+static const void *volatile JYT_NATIVE_V2_KEEP jyt_native_v2_abi_bridge_anchor = NULL;
 
-static void jyt_native_v2_retain_bridge(void) {
+static void JYT_NATIVE_V2_KEEP jyt_native_v2_retain_bridge(void) {
   jyt_native_v2_abi_bridge_anchor = (const void *)jyt_native_v2_abi_bridge_table;
 }
 
