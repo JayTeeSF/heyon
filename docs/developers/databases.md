@@ -27,7 +27,7 @@ JAyoTee owns generic plumbing:
 - Results, workers, Jobs, partitioning, bounded queues, retries, and supervision;
 - database-neutral compiler fixtures for nested handles, boxed booleans, and module calls.
 
-Package-facing native sources must not include or depend on the runtime-internal `HeyValue` representation.
+Package-facing native sources must not include or depend on the runtime-internal `JytValue` representation.
 
 ## What packages own
 

@@ -176,21 +176,21 @@ receipt; public signing/publication automation remains separate work.
 A target-contained SDK is staged from three explicit roots:
 
 ```text
-HEY_SDK_TOOLCHAIN_ROOT  -> libexec/hey/toolchain
-HEY_SDK_SYSROOT_ROOT    -> libexec/hey/sysroot
-HEY_SDK_NATIVE_ROOT     -> lib/hey/native
+JYT_SDK_TOOLCHAIN_ROOT  -> libexec/jyt/toolchain
+JYT_SDK_SYSROOT_ROOT    -> libexec/jyt/sysroot
+JYT_SDK_NATIVE_ROOT     -> lib/jyt/native
 ```
 
 Build it with:
 
 ```sh
 make dist-sdk-host-contained \
-  HEY_SDK_TOOLCHAIN_ROOT=/path/to/clang-lld-resources \
-  HEY_SDK_SYSROOT_ROOT=/path/to/target-sysroot \
-  HEY_SDK_NATIVE_ROOT=/path/to/relocatable-native-libraries
+  JYT_SDK_TOOLCHAIN_ROOT=/path/to/clang-lld-resources \
+  JYT_SDK_SYSROOT_ROOT=/path/to/target-sysroot \
+  JYT_SDK_NATIVE_ROOT=/path/to/relocatable-native-libraries
 ```
 
-Installed compilation uses the SDK-local compiler, linker, sysroot, runtime object, and native libraries. Linux applications receive `$ORIGIN/../lib/hey/native`; Darwin applications receive `@loader_path/../lib/hey/native`.
+Installed compilation uses the SDK-local compiler, linker, sysroot, runtime object, and native libraries. Linux applications receive `$ORIGIN/../lib/jyt/native`; Darwin applications receive `@loader_path/../lib/jyt/native`.
 
 Darwin contained builds now require `bin/ld64.lld` in the staged toolchain and pass its exact path to relocated Clang through `--ld-path=...`. This prevents relocated Clang from falling back to a missing `ld` on `PATH`.
 
@@ -214,7 +214,7 @@ Publication tooling may change those fields only after exact third-party version
 
 ### Slim hermetic codegen SDK (~49 MB) vs full Clang SDK
 
-Ordinary JAyoTee compilation doesn't need a C frontend at all — JAyoTee compiles straight to LLVM IR (`.ll` / `.bc`). In `v0.99.617a`, the slim hermetic codegen packager (`tools/jyt_codegen_sdk.jyt`) bundles just `llc`, `lld`, the prebuilt runtime archive (`libhey_rt.a`), and clean-room system stubs, bringing a self-contained SDK down to roughly 49 MB instead of a ~350 MB bundled Clang tree.
+Ordinary JAyoTee compilation doesn't need a C frontend at all — JAyoTee compiles straight to LLVM IR (`.ll` / `.bc`). In `v0.1.6`, the slim hermetic codegen packager (`tools/jyt_codegen_sdk.jyt`) bundles `opt`, `llc`, `lld`, the prebuilt runtime archive (`libjyt_rt.a` + `libjyt_rt_thinlto.a`), and clean-room system stubs, keeping the self-contained SDK compact instead of shipping a ~350 MB bundled Clang tree.
 
 ### Native TLS with zero recipient `-dev` headers
 
@@ -232,13 +232,12 @@ The SDK contains the native compiler commands, standard library, documentation, 
 bin/jayotee
 bin/jayotee-selfc
 bin/jayotee-package
-libexec/hey/hey-repl
-libexec/hey/hey-selfc-pipeline
-libexec/hey/toolchain/bin/llc (or clang)
-libexec/hey/toolchain/bin/ld.lld or ld64.lld
-libexec/hey/sysroot
-lib/hey/runtime/pal.bc (or libhey_rt.a)
-lib/hey/native
+libexec/jyt/jyt-repl
+libexec/jyt/jyt-selfc-pipeline
+libexec/jyt/codegen/bin/opt, llc, ld.lld or ld64.lld
+libexec/jyt/sysroot
+lib/jyt/runtime/libjyt_rt.a (+ libjyt_rt_thinlto.a)
+lib/jyt/native
 stdlib
 ```
 
@@ -246,11 +245,11 @@ Ordinary application builds link the cached target OS `PAL`. Recipients do not i
 
 The compiler searches for LLVM codegen/linking tools in this order:
 
-1. `HEY_LLVM_CC` or `CLANG` when explicitly configured for development;
-2. `libexec/hey/toolchain/bin/llc` + `lld` (or `clang`) inside the installed SDK;
+1. `JYT_LLVM_CC` or `CLANG` when explicitly configured for development;
+2. `libexec/jyt/codegen/bin/{opt,llc,lld}` (or `libexec/jyt/toolchain/bin/clang`) inside the installed SDK;
 3. `clang` on `PATH` only as a source-checkout fallback.
 
-A contained Darwin compiler also resolves `libexec/hey/toolchain/bin/ld64.lld` and passes it explicitly. A contained Linux compiler selects the bundled LLD driver.
+A contained Darwin compiler also resolves `libexec/jyt/toolchain/bin/ld64.lld` and passes it explicitly. A contained Linux compiler selects the bundled LLD driver.
 
 ### Precompiled application bundle
 
@@ -266,11 +265,11 @@ The result contains `bin/my-app` plus the native libraries that application need
 
 ## Relocation and compiler closure
 
-`make dist-host` is the canonical SDK construction graph used by local releases and container vendoring. Vendoring does not maintain a second compiler bootstrap. The graph pins `hey-selfc`, `jayotee`, and `hey-package` to the bootstrap compiler inside their own release directory.
+`make dist-host` is the canonical SDK construction graph used by local releases and container vendoring. Vendoring does not maintain a second compiler bootstrap. The graph pins `jayotee-selfc`, `jayotee`, and `jayotee-package` to the bootstrap compiler inside their own release directory.
 
 Installed tools must work outside the source checkout:
 
-- `bin/jayotee-selfc` discovers `libexec/hey/hey-selfc-pipeline` and the copied `stdlib/`;
+- `bin/jayotee-selfc` discovers `libexec/jyt/jyt-selfc-pipeline` and the copied `stdlib/`;
 - `bin/jayotee` resolves the SDK root from its installed path and passes that root into cached applications;
 - delegated pure-JAyoTee stdlib calls use temporary files, never checkout-local `build/` state;
 - target linking uses only the staged compiler, linker, sysroot, runtime object, and native roots.

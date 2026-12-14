@@ -18,7 +18,7 @@ source:
 | --- | --- | --- | --- |
 | pooled, native pipeline (`<%= lang_cli %>`, `<%= lang_cli %> build`) | 100,000 (memory-bound) | 225 | 224 |
 
-The 32 bytes above the 192-byte actor record are the `HeyValue` handle `spawn` returns to the caller. Two independent instruments agree on the decomposition: an RSS slope, and `test/regression_1195_actor_footprint_bound.sh`, which asserts allocated bytes per spawn from the runtime's `xmalloc_bytes` counter at `192 + 32 = 224`.
+The 32 bytes above the 192-byte actor record are the `JytValue` handle `spawn` returns to the caller. Two independent instruments agree on the decomposition: an RSS slope, and `test/regression_1195_actor_footprint_bound.sh`, which asserts allocated bytes per spawn from the runtime's `xmalloc_bytes` counter at `192 + 32 = 224`.
 
 **Every `spawn` and `supervise` in a compiled program or interactive `<%= lang_cli %>` session is pooled.** A supervisor is an actor the worker pool runs one message at a time, and its child is pooled on the same worker set, so supervision trees have no OS thread ceiling. `stop sup` returns only after the child has exited without blocking a worker thread inside the supervisor (`test/gate_actor_pool_default.sh`).
 
@@ -43,7 +43,7 @@ Then compare the same workload across worker counts:
 ```sh
 for workers in 1 2 4 8 16
 do
-  HEY_WORKERS="$workers" ./build/actor-fanout 20000 200
+  JYT_WORKERS="$workers" ./build/actor-fanout 20000 200
 done
 ```
 
@@ -52,11 +52,11 @@ done
 Detailed counters are deliberately opt-in because measurement must not add permanent hot-path synchronization:
 
 ```sh
-HEY_WORKERS=4 HEY_SCHEDULER_STATS=1 \
+JYT_WORKERS=4 JYT_SCHEDULER_STATS=1 \
   ./build/actor-fanout 20000 200
 ```
 
-At shutdown the runtime writes one `HEY_SCHEDULER_STATS` JSON object to stderr with worker count, ready-depth high-water mark, enqueue/dequeue counts, processed turns, steals, sleep events, and wake signals. Compare counters only across identical actor workloads. Use profiling-disabled runs for promoted performance numbers.
+At shutdown the runtime writes one `JYT_SCHEDULER_STATS` JSON object to stderr with worker count, ready-depth high-water mark, enqueue/dequeue counts, processed turns, steals, sleep events, and wake signals. Compare counters only across identical actor workloads. Use profiling-disabled runs for promoted performance numbers.
 
 ## Current evidence
 

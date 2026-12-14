@@ -23,20 +23,18 @@ The default user installation creates a native `jayotee` command link in `~/bin`
 when that existing directory is already in `PATH`; otherwise it uses
 `~/.local/bin`. The link targets the built cache dispatcher, not the shell
 command router.
-The installer writes `~/.config/hey/env.sh` (or `$XDG_CONFIG_HOME/hey/env.sh`)
+The installer writes `~/.config/jayotee/env.sh` (or `$XDG_CONFIG_HOME/jayotee/env.sh`)
 and adds one source line to the active Bash, Zsh, or POSIX shell profile.
 
 The configured values include:
 
 ```text
-HEY_ROOT
-HEY_STDLIB_PATH
-HEY_COMPILER_BUILD_DIR
-HEY_CACHE_HOME
-HEY_PARSER_CACHE_DIR
-HEY_RUN_CACHE_DIR
-HEY_SOURCE_INDEX_CACHE_DIR
-HEY_RUNTIME_OBJECT_CACHE_DIR
+JAYOTEE_CACHE_HOME
+JYT_CACHE_HOME
+JYT_PARSER_CACHE_DIR
+JYT_RUN_CACHE_DIR
+JYT_SOURCE_INDEX_CACHE_DIR
+JYT_RUNTIME_OBJECT_CACHE_DIR
 ```
 
 Use `--no-profile` when another environment manager owns shell startup.
@@ -48,7 +46,7 @@ To use a source checkout without any command links:
 ./install.sh --no-links
 ```
 
-That environment places `$HEY_ROOT/build` before `$HEY_ROOT/bin`, so
+That environment places `$JYT_ROOT/build` before `$JYT_ROOT/bin`, so
 `#!/usr/bin/env jayotee` resolves directly to the native cache dispatcher while
 compiler and maintenance commands remain available from the checkout.
 
@@ -73,7 +71,7 @@ JAyoTee does not create `.jyt/` in each project by default. Cache locations foll
 host conventions:
 
 - macOS: `~/Library/Caches/JAyoTee`;
-- Linux: `${XDG_CACHE_HOME:-~/.cache}/hey`;
+- Linux: `${XDG_CACHE_HOME:-~/.cache}/jayotee`;
 - Windows runtime convention: `%LOCALAPPDATA%/JAyoTee/Cache`.
 
 Inspect them with:

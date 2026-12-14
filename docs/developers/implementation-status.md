@@ -1,6 +1,6 @@
 # Implementation status
 
-The public manual describes the settled JAyoTee language contract (currently `v0.99.617a`). This page shows what ships today and how release availability is tracked without weakening that contract.
+The public manual describes the settled JAyoTee language contract (currently `v0.1.6`). This page shows what ships today and how release availability is tracked without weakening that contract.
 
 ## One compiler, every surface
 
@@ -8,7 +8,7 @@ One pure-JAyoTee frontend and one MIR-SSA middle-end own tokenization, `.jytx` t
 
 Frontend authority requires:
 
-1. tokenizer, Core AST, and resolved-name facts stay identical across native builds, `jayotee test`, interactive `jayotee` (`tools/jyt_repl.jyt`), `jayotee lsp`, and the `HeyMirC.jyt` bootstrap seed (`seed/`);
+1. tokenizer, Core AST, and resolved-name facts stay identical across native builds, `jayotee test`, interactive `jayotee` (`tools/jyt_repl.jyt`), `jayotee lsp`, and the `JytMirC.jyt` bootstrap seed (`seed/`);
 2. generated compiler-node readers use scoped borrows with zero local snapshot clones while every escaping value remains explicitly owned;
 3. CLI, web, iOS, Android, and Apple TV compile receipts exercise the same facts;
 4. scaling evidence has no unresolved superlinear copy mechanism; and
@@ -16,7 +16,7 @@ Frontend authority requires:
 
 `docs/publication-status.tsv` is the publication-time availability record. A transition state adds one site-wide notice. A stable state removes that notice; language pages do not change.
 
-## What ships today (`v0.99.617a`)
+## What ships today (`v0.1.6`)
 
 | Area | Status | Notes |
 |---|---|---|
@@ -44,12 +44,12 @@ Reusable import surfaces are ordinary facade modules. A separate compile-time se
 
 ```text
 source (.jyt / .jytx) and import graph
-  -> tokens + lossless HeySyntaxTree (1:1 spans)
+  -> tokens + lossless JytSyntaxTree (1:1 spans)
   -> 67-kind Core AST + numeric (unit_id, node_id) resolution
   -> Typed Tree HIR (#TypeTuple call-instance typing)
-  -> Sealed-block MIR-SSA (closed integer HeyIr opcodes, O(log N) tables, SROA, fused Map upsert)
-  -> HeyMirVerify (SSA, ownership, regions, L-ACT-37 blocking checks)
-  -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc)  [or --dev --tier0 pure-JAyoTee dev backend]
+  -> Sealed-block MIR-SSA (closed integer JytIr opcodes, O(log N) tables, SROA, fused Map upsert)
+  -> JytMirVerify (SSA, ownership, regions, L-ACT-37 blocking checks)
+  -> JytMirLlvm + cached ThinLTO OS PAL (libjyt_rt_thinlto.a)  [or --dev --tier0 pure-JAyoTee dev backend]
   -> native executable (via hermetic llc/lld)
 ```
 

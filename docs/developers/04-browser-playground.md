@@ -11,7 +11,7 @@ JAyoTee publishes the Tour of JAyoTee as a static HTML/CSS/JavaScript applicatio
 The command writes the interactive site under:
 
 ```text
-${HEY_DOCS_OUT:-$HOME/hey_docs}/learn/
+${JYT_DOCS_OUT:-$HOME/jayotee_docs}/learn/
 ```
 
 The generated pages use relative asset paths and remain valid below `https://jayotee.org/docs/`.

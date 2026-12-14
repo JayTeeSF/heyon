@@ -2,7 +2,7 @@
 
 JAyoTee is an alpha compiled language for readable programs, native executables, immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
-## Unified native compiler (`0.1.0`)
+## Unified native compiler (`0.1.6`)
 
 Every JAyoTee script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
 
@@ -16,7 +16,7 @@ JAyoTee source (user modules + pure-JAyoTee stdlib/*.jyt)
   -> JytMirLlvm + cached ThinLTO OS PAL (pal.bc) -> native machine code
 ```
 
-There is no C syntax-tree interpreter and no separate `heyc` driver. A committed, zero-bridge C bootstrap seed (`stdlib/JytMirC.jyt` -> `seed/`) builds Stage 1 from C once during source bootstrap and verifies the `stage2 == stage3` self-hosting fixed point; user programs always compile to native code through LLVM.
+There is no C syntax-tree interpreter and no separate `jayoteec` driver. A committed, zero-bridge C bootstrap seed (`stdlib/JytMirC.jyt` -> `seed/`) builds Stage 1 from C once during source bootstrap and verifies the `stage2 == stage3` self-hosting fixed point; user programs always compile to native code through LLVM.
 
 Public scripts may start with `#!/usr/bin/env jayotee`. On a warm run (`2–3 ms`), the zero-shell C11 `jayotee` launcher verifies content-addressed stamps across the script, its transitive import graph, and the compiler, then `exec`s the cached native binary directly without starting the compiler.
 
@@ -128,7 +128,7 @@ Run, test, and build a standalone native binary:
 ```sh
 make -j8
 ./bin/jayotee --version
-./bin/jayotee check --warn-boxed examples/hello.hey
+./bin/jayotee check --warn-boxed examples/hello.jyt
 ```
 
 Run verification suites:
@@ -140,6 +140,7 @@ Run verification suites:
 
 ## Implementing JAyoTee
 
+- [Under the hood: every compiler & runtime concept](docs/UNDER-THE-HOOD-COMPILER-CONCEPTS.md) — plain-English visual guide to every concept powering JAyoTee (AST, HIR, Koka desugaring, MIR-SSA, Perceus/FBIP, regions, German Strings, shaped-record ICs, ThinLTO, actors, `io_uring`/`kqueue`, AMX/Metal/CUDA & Mojo/MLIR, PQ crypto).
 - [Backend-opaque language conformance](docs/humans/language-conformance.md)
 - [Compiler pipeline: MIR-SSA, verifier, and ThinLTO OS PAL](docs/humans/compiler-pipeline.md)
 - [Runtime boundary: pure-JAyoTee stdlib over the thin C OS PAL](docs/humans/runtime-boundary.md)

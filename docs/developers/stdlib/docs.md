@@ -13,14 +13,14 @@ From the JAyoTee source checkout:
 The default destination is:
 
 ```text
-${HEY_DOCS_OUT:-$HOME/hey_docs}
+${JYT_DOCS_OUT:-$HOME/jayotee_docs}
 ```
 
 Choose another output for review:
 
 ```sh
 ./bin/jayotee docs publish \
-  --out build/hey-docs-preview \
+  --out build/jayotee-docs-preview \
   --theme reference \
   --layout sidebar \
   --jobs 4

@@ -1,6 +1,6 @@
 # Regions and reuse: how <%= lang_name %> avoids per-value allocation, and why it is correct
 
-Status: shipped and active in `v0.99.617a` across `stdlib/JytMirFacts.jyt`, `HeyMirLiveness.jyt`, `HeyMirOwnership.jyt`, `HeyMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`hey_region_push` / `hey_region_pop`). Run `<%= lang_cli %> explain --ownership --regions FILE<%= lang_ext %>` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Following the Maintainer's D3 ruling (2026-10-21), escape, borrow, Perceus reuse, and region facts are computed over structured `HeyIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `HeyMirVerify.jyt` before LLVM emission. The original design notes below explain why each invariant holds.
+Status: shipped and active in `v0.1.6` across `stdlib/JytMirFacts.jyt`, `stdlib/JytMirLiveness.jyt`, `stdlib/JytMirOwnership.jyt`, `stdlib/JytMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`jyt_region_push` / `jyt_region_pop`). Run `<%= lang_cli %> explain --ownership --regions FILE<%= lang_ext %>` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Escape, borrow, Perceus reuse, and region facts are computed over structured `JytIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `JytMirVerify.jyt` before LLVM emission. The design notes below explain why each invariant holds.
 
 ## The problem
 
@@ -91,7 +91,7 @@ a `let` that is never `set` is assigned exactly once.
 
 ## Lowering
 
-- **Region scope entry**: `hey_region_push` makes a new region the thread's active region.
+- **Region scope entry**: `jyt_region_push` makes a new region the thread's active region.
 - **Allocation**: while a region is active, record and array headers with their entry storage, and inline
   string backings, are carved from the region's blocks (a pointer bump) and carry a region flag in their
   header. Everything else (keys, hash indexes, adopted string buffers, I/O handles) is allocated as usual.
@@ -99,7 +99,7 @@ a `let` that is never `set` is assigned exactly once.
   before, so copy-on-write's uniqueness test stays valid. The only difference is the last step: when a
   region object's count reaches zero, it tells its region (one atomic decrement of the region's live-object
   count) instead of calling `free`.
-- **Region scope exit**: `hey_region_pop` marks the region closed. If its live-object count is zero, its
+- **Region scope exit**: `jyt_region_pop` marks the region closed. If its live-object count is zero, its
   blocks go back to a per-thread pool at once; otherwise the region stays alive and is returned when its last
   object dies.
 - **Failure**: a runtime error that unwinds through a region scope pops the region (the recovery record holds
@@ -112,8 +112,7 @@ The count is incremented for every object carved from the region and decremented
 runtime would have called `free` on that object, which reference counting already guarantees happens only after
 the last reference is gone. So no reference into region memory can exist when the memory is reused. This holds
 whatever MIR concluded; MIR's facts only decide where regions are opened, which affects how soon memory comes
-back and how much allocation work is saved. A checked mode (`HEY_REGION_CHECK=1`) also verifies that no
-region object is ever passed to `free` or `realloc` and reports every region that outlives its scope.
+back and how much allocation work is saved. A checked mode (`JYT_RC_ASSERT=1`) also verifies reference-count and region-storage invariants during testing.
 
 ## Choosing between a region and reuse
 

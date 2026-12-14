@@ -4,30 +4,30 @@
 
 ```text
 source files (<%= lang_ext %> / <%= lang_ui_ext %>) + import graph
-  -> 1. JytXFrontend (1:1 spans + content cache) -> HeyTokens + lossless HeySyntaxTree
-  -> 2. 67-kind Core AST + numeric (unit_id, node_id) resolution (HeyProgramResolution, stdlib-isolated <%= lang_mod_ext %> cache)
-  -> 3. Typed Tree HIR + #TypeTuple call-instance typing (HeyHir + HeyHirInference)
-  -> 4. Braun sealed-block MIR-SSA (closed integer HeyIr opcodes) + interval/guard/escape facts (HeyMirSsa + HeyMirFacts)
-  -> 5–6. Layer 2 carrier/borrow workers, tuple/scalar replacement (SROA), fused single-probe Map upsert, musttail, SIMD reductions (HeyMirPhysical)
-  -> 7. Zero-RC borrows, zero-copy actor last-use moves, Perceus reuse, lexical scope arenas (HeyMirLiveness + HeyMirOwnership)
-  -> 8. Independent verifier (HeyMirVerify: SSA, RC, regions, L-ACT-37 blocking check)
-        -> HeyMirLlvm + cached ThinLTO OS PAL (pal.bc) + hermetic llc/lld
+  -> 1. JytXFrontend (1:1 spans + content cache) -> JytTokens + lossless JytSyntaxTree
+  -> 2. 67-kind Core AST + numeric (unit_id, node_id) resolution (JytProgramResolution, stdlib-isolated <%= lang_mod_ext %> cache)
+  -> 3. Typed Tree HIR + #TypeTuple call-instance typing (JytHir + JytHirInference)
+  -> 4. Braun sealed-block MIR-SSA (closed integer JytIr opcodes) + interval/guard/escape facts (JytMirSsa + JytMirFacts)
+  -> 5–6. Layer 2 carrier/borrow workers, tuple/scalar replacement (SROA), fused single-probe Map upsert, musttail, SIMD reductions (JytMirPhysical)
+  -> 7. Zero-RC borrows, zero-copy actor last-use moves, Perceus reuse, lexical scope arenas (JytMirLiveness + JytMirOwnership)
+  -> 8. Independent verifier (JytMirVerify: SSA, RC, regions, L-ACT-37 blocking check)
+        -> JytMirLlvm + cached ThinLTO OS PAL (pal.bc) + hermetic llc/lld
         -> or pure-<%= lang_name %> Tier-0 Mach-O/ELF dev codegen (--dev --tier0)
 ```
 
-`HeyProgramResolution` admits source through `HeySyntaxTree` (integer parser frames) and `HeyHirStatements` (integer statement plans), retaining Core AST nodes and numeric resolution facts in one admitted snapshot. Legacy statement-tree `.ast`/`.syntax` sidecars, text-IR scanners, `STRING_TABLE_LOOKUP` blobs, `hey_runtime_callables.inc`, and the C syntax-tree interpreter are retired.
+`JytProgramResolution` admits source through `JytSyntaxTree` (integer parser frames) and `JytHirStatements` (integer statement plans), retaining Core AST nodes and numeric resolution facts in one admitted snapshot. Legacy statement-tree `.ast`/`.syntax` sidecars, text-IR scanners, `STRING_TABLE_LOOKUP` blobs, and the C syntax-tree interpreter are retired.
 
 ## Stage ownership
 
 | Stage | Decides | Must not decide |
 |---|---|---|
 | Operator schema | spelling, forms, precedence, associativity, overridability, lowering contract | runtime control flow for a particular program |
-| `<%= lang_ui_ext %>` & Tokenizer (`JytXFrontend`, `HeyTokens`) | template lowering with 1:1 spans, token boundaries, and longest match | prefix versus infix meaning |
-| Parser & Core AST (`HeySyntaxTree`, `HeyFinalSyntaxNodes`) | grammar form, precedence, associativity, destructuring, post-parse `elsif` / `case` desugaring | which imported declaration a name denotes |
-| Resolver (`HeyNames`, `HeyProgramResolution`) | numeric `(unit_id, node_id)` bindings, module surfaces, receiver/operator binding, warnings | precedence or associativity |
-| Typed Tree HIR (`HeyHir`, `HeyHirInference`) | monotone flow inference, `#TypeTuple` call-instance typing, `Result<T>` payloads | raw source text parsing or identifier-spelling heuristics |
-| MIR-SSA & Lifetimes (`HeyMirSsa`..`HeyMirOwnership`) | closed integer `HeyIr` opcodes, `O(log N)` callable/protocol tables, range & cyclic `IntArray` bounds, `InlineInt`, SROA, fused `Map` upsert, zero-copy actor last-use moves, Perceus reuse, regions | different arithmetic semantics from HIR |
-| Verifier & Backends (`HeyMirVerify`, `HeyMirLlvm`, Tier-0) | independent SSA/RC/borrow/region check + `L-ACT-37` blocking check; `--warn-boxed` and `[secret_equality]` warnings; LLVM `.ll`/`.bc` + hermetic `llc`/`lld` or fast `--dev --tier0` native objects | reinterpreting source or inventing semantics |
+| `<%= lang_ui_ext %>` & Tokenizer (`JytXFrontend`, `JytTokens`) | template lowering with 1:1 spans, token boundaries, and longest match | prefix versus infix meaning |
+| Parser & Core AST (`JytSyntaxTree`, `JytFinalSyntaxNodes`) | grammar form, precedence, associativity, destructuring, post-parse `elsif` / `case` desugaring | which imported declaration a name denotes |
+| Resolver (`JytNames`, `JytProgramResolution`) | numeric `(unit_id, node_id)` bindings, module surfaces, receiver/operator binding, warnings | precedence or associativity |
+| Typed Tree HIR (`JytHir`, `JytHirInference`) | monotone flow inference, `#TypeTuple` call-instance typing, `Result<T>` payloads | raw source text parsing or identifier-spelling heuristics |
+| MIR-SSA & Lifetimes (`JytMirSsa`..`JytMirOwnership`) | closed integer `JytIr` opcodes, `O(log N)` callable/protocol tables, range & cyclic `IntArray` bounds, `InlineInt`, SROA, fused `Map` upsert, zero-copy actor last-use moves, Perceus reuse, regions | different arithmetic semantics from HIR |
+| Verifier & Backends (`JytMirVerify`, `JytMirLlvm`, Tier-0) | independent SSA/RC/borrow/region check + `L-ACT-37` blocking check; `--warn-boxed` and `[secret_equality]` warnings; LLVM `.ll`/`.bc` + hermetic `llc`/`lld` or fast `--dev --tier0` native objects | reinterpreting source or inventing semantics |
 
 ## Inspect admission, timings, and ownership
 
@@ -59,6 +59,6 @@ Before adding any runtime C entrypoint, check whether the feature belongs in pur
 Only low-level OS syscalls, scheduler primitives, and slab/region allocators enter the C Operating System Platform Abstraction Layer (`PAL`):
 
 1. Declare the narrow C helper and its borrow/purity schema in `compiler/schema/` plus its internal-only `extern fn` in `stdlib/runtime_bindings/JytPrelude.jyt` (user code cannot declare `extern fn`).
-2. Regenerate the checked-in `<%= lang_ext %>` projections (`O(log N)` indexed `HeyRuntimeCallables.jyt` and `HeyReceiverProtocols.jyt`, `HeyModuleExposures.jyt`, `hey_abi_id.h`) and advance the `HeyMirC.jyt` bootstrap `seed/` only when the bootstrap compiler itself calls the new PAL symbol, verifying the `stage2 == stage3` fixed point.
+2. Regenerate the checked-in `<%= lang_ext %>` projections (`O(log N)` indexed `JytRuntimeCallables.jyt` and `JytReceiverProtocols.jyt`, `JytModuleExposures.jyt`, `jyt_abi_id.h`) and advance the `JytMirC.jyt` bootstrap `seed/` only when the bootstrap compiler itself calls the new PAL symbol, verifying the `stage2 == stage3` fixed point.
 
-See [Runtime boundary](../humans/runtime-boundary.md) and [Compiler pipeline](../humans/compiler-pipeline.md).
+See [Under the hood: every compiler & runtime concept](../UNDER-THE-HOOD-COMPILER-CONCEPTS.md), [Runtime boundary](../humans/runtime-boundary.md), and [Compiler pipeline](../humans/compiler-pipeline.md).

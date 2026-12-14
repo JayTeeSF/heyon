@@ -7,6 +7,7 @@ These documents describe the current language, compiler, runtime, and release di
 - [North star](north-star.md)
 - [Roadmap](roadmap.md)
 - [Compiler pipeline](compiler-pipeline.md)
+- [Under the hood: every compiler & runtime concept](../UNDER-THE-HOOD-COMPILER-CONCEPTS.md)
 - [Runtime boundary](runtime-boundary.md)
 - [Native mobile plumbing and porcelain](native-mobile-plumbing-porcelain.md)
 - [Language conformance](language-conformance.md)

@@ -14,6 +14,7 @@ Start here:
 6. [Modules and imports](modules-and-packages.md)
 7. [Operators and arithmetic](operators-and-arithmetic.md)
 8. [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md)
+9. [Under the hood: every compiler & runtime concept](../UNDER-THE-HOOD-COMPILER-CONCEPTS.md)
 
 The public manual describes the settled language contract owned by the frontend. [Implementation status](implementation-status.md) records implementation and release availability without changing the language rules.
 

@@ -29,7 +29,7 @@ build/scheduler-profile/summary.tsv
 
 ## What is measured
 
-Set `HEY_SCHEDULER_PROFILE=1` to emit one `HEY_SCHEDULER_PROFILE` JSON record at process shutdown. The record separates:
+Set `JYT_SCHEDULER_PROFILE=1` to emit one `JYT_SCHEDULER_PROFILE` JSON record at process shutdown. The record separates:
 
 - actor-registry lock wait, acquisitions, and scanned nodes;
 - mailbox lock wait, enqueues, and dequeues;
@@ -116,7 +116,7 @@ park_events
 yield_events
 ```
 
-`HEY_SCHEDULER_STEAL_PROBES` can temporarily lower the internal probe count for diagnostics. It is not a public language or deployment contract.
+`JYT_SCHEDULER_STEAL_PROBES` can temporarily lower the internal probe count for diagnostics. It is not a public language or deployment contract.
 
 ### Retained alternating evidence
 
@@ -155,6 +155,6 @@ injection_drains
 state_transitions
 ```
 
-The state counts are observational metrics, not a user-facing scheduling API. `HEY_SCHEDULER_PROFILE` remains opt-in.
+The state counts are observational metrics, not a user-facing scheduling API. `JYT_SCHEDULER_PROFILE` remains opt-in.
 
 Alternating seven-run medians on the current Linux host showed approximately flat one-worker actor time, a 1.5 percent one-worker worker regression, a 1.7 percent four-worker actor improvement, and a 1.3 percent four-worker worker improvement versus v0.99.255a. These are local measurements, not broad platform claims.

@@ -4,6 +4,7 @@ JAyoTee documentation is split by purpose rather than by release history.
 
 - [`docs/developers`](developers/README.md) teaches people writing JAyoTee programs.
 - [`docs/humans`](humans/documentation-organization.md) records stable language, compiler, runtime, verification, and maintenance design.
+- [Under the hood: every compiler & runtime concept](UNDER-THE-HOOD-COMPILER-CONCEPTS.md) explains every compiler and runtime idea JAyoTee relies on in plain English, with diagrams, source locations, and primary papers.
 
 The public site at `https://jayotee.org/docs/` is generated from the curated catalog in [`docs/public-docs.tsv`](public-docs.tsv). That catalog intentionally excludes agent prompts, alpha archaeology, stale migration reports, and application-specific scratch notes.
 
@@ -16,13 +17,13 @@ The public site at `https://jayotee.org/docs/` is generated from the curated cat
 The command renders into a sibling staging directory, validates the generated site, and replaces the destination only after generation succeeds. Its default destination is:
 
 ```text
-${HEY_DOCS_OUT:-$HOME/hey_docs}
+${JYT_DOCS_OUT:-$HOME/jayotee_docs}
 ```
 
 Override it when needed:
 
 ```sh
-./bin/jayotee docs publish --out build/hey-docs-preview --jobs 4
+./bin/jayotee docs publish --out build/jayotee-docs-preview --jobs 4
 ```
 
 Low-level rendering remains available:

@@ -1,6 +1,6 @@
 # Running cached scripts and precompiled applications
 
-<%= lang_name %> provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + cached ThinLTO OS PAL (pal.bc)` pipeline. Choose the path according to who owns compilation and deployment.
+<%= lang_name %> provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> JytMirVerify -> LLVM SSA + cached ThinLTO OS PAL (libjyt_rt_thinlto.a)` pipeline. Choose the path according to who owns compilation and deployment.
 
 ## Run source and reuse the native cache
 
@@ -23,7 +23,7 @@ identity changed.
 Inspect a cache decision while diagnosing startup:
 
 ```sh
-HEY_RUN_TRACE=1 ./bin/<%= lang_cli %> path/to/report<%= lang_ext %>
+JYT_RUN_TRACE=1 ./bin/<%= lang_cli %> path/to/report<%= lang_ext %>
 ```
 
 The cache is correctness machinery, not a stale-output shortcut: changing any
@@ -41,7 +41,7 @@ native executable:
 ./build/app
 ```
 
-The output is a standalone native executable that needs no source dispatcher or <%= lang_name %> installation on startup. Package the executable with any native extension libraries your project links (`hey_native_abi.h`).
+The output is a standalone native executable that needs no source dispatcher or <%= lang_name %> installation on startup. Package the executable with any native extension libraries your project links (`jyt_native_abi.h`).
 
 Use explicit precompilation when:
 
@@ -86,12 +86,12 @@ metadata-validation and dispatch cost.
 The source-index record includes canonical `request_identity` and
 `request_mode`. On a valid warm hit, the thin dispatcher validates source and
 compiler stamps plus the `backend=llvm` receipt, then directly executes the
-cached program. It does not start `hey-full` or a compiler.
+cached program. It does not start `jyt-full` or a compiler.
 
 ```sh
 ./libexec/perf script-startup --iterations 25
 ```
 
 This benchmark uses <%= lang_name %>'s monotonic `Time.now_ns` clock. It deliberately points
-`HEY_RUN_FULL` at a forbidden path during warm iterations; any fallback therefore
+`JYT_RUN_FULL` at a forbidden path during warm iterations; any fallback therefore
 fails the benchmark rather than being misreported as a cache hit.

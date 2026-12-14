@@ -12,8 +12,8 @@ This is the authoritative map for maintained application-developer documentation
 4. [JAyoTee challenge catalog](03-challenges.md)
 5. [Browser playground and learning portal](04-browser-playground.md)
 6. [Application tutorial](tutorial.md)
-5. [Language guide](01-language-guide.md)
-6. [Language reference](13-language-reference.md)
+7. [Language guide](01-language-guide.md)
+8. [Language reference](13-language-reference.md)
 
 ### Experienced application programmers
 
@@ -89,6 +89,7 @@ This is the authoritative map for maintained application-developer documentation
 - [Functions and callable values](functions-and-callables.md)
 - [Immutable object style](immutable-object-style.md)
 - [Regions and Perceus reuse](regions-and-reuse.md)
+- [Under the hood: every compiler & runtime concept](../UNDER-THE-HOOD-COMPILER-CONCEPTS.md)
 - [Self-tail-call elimination](self-tail-call-elimination.md)
 - [Reflection](reflection.md)
 - [Evaluate source in the REPL](eval.md)

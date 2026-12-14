@@ -1,6 +1,6 @@
 # Building and checking programs with `jayotee`
 
-`jayotee` compiles, checks, tests, caches, and builds native JAyoTee executables through one eight-stage pipeline (`HeySyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> HeyMirVerify -> HeyMirLlvm + cached ThinLTO OS PAL`).
+`jayotee` compiles, checks, tests, caches, and builds native JAyoTee executables through one eight-stage pipeline (`JytSyntaxTree -> Core AST -> Tree HIR -> MIR-SSA -> JytMirVerify -> JytMirLlvm + cached ThinLTO OS PAL`).
 
 > **Returning from an earlier alpha?** The separate `heyc` compiler wrapper, `hey-interp` C syntax-tree interpreter, and `hirb` alias have been retired. Use `jayotee` (or `jayotee -i [FILE.jyt]`), `jayotee build`, `jayotee check`, `jayotee test`, and `jayotee phase`.
 
@@ -19,7 +19,7 @@ Cross-compile for a specific target profile (`darwin-arm64`, `darwin-x64`, `linu
 
 ## Audit hot loops with `--warn-boxed`
 
-Pass `--warn-boxed` to `jayotee check` or `jayotee build` to report loops in user files that fall back to 32-byte dynamic `HeyValue` cells (`[boxed_fallback]`) or unchecked `InlineInt` overflow guards (`[managed_int_fallback]`):
+Pass `--warn-boxed` to `jayotee check` or `jayotee build` to report loops in user files that fall back to dynamic `JytValue` cells (`[boxed_fallback]`) or unchecked `InlineInt` overflow guards (`[managed_int_fallback]`):
 
 ```sh
 ./bin/jayotee check --warn-boxed app.jyt
@@ -71,7 +71,7 @@ Interactive `jayotee` compiles each prompt entry through `MIR-SSA -> LLVM` (`too
 Native builds link your module's LLVM IR against cached ThinLTO bitcode (`pal.bc`, `-flto=thin`) for the thin C Operating System Platform Abstraction Layer (`PAL`). Cache identity is content-addressed—never timestamp-only—from:
 
 - the C OS `PAL` sources and `runtime/jyt_native_abi.h` / `runtime/jyt_str.h`;
-- the active compiler binary digest and ABI guard (`hey_abi_id.h`);
+- the active compiler binary digest and ABI guard (`jyt_abi_id.h`);
 - target triple, pointer width, and compile/link flags;
 - on-demand TLS/OpenSSL link configuration when `stdlib:Tls` or `stdlib:Crypto` is reached.
 

@@ -44,7 +44,7 @@ Choose your build mode when compiling executables:
 Application compilation follows one path:
 
 ```text
-source (.jyt / .jytx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + ThinLTO OS PAL (or --dev --tier0) -> native executable
+source (.jyt / .jytx) -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> JytMirVerify -> LLVM SSA + ThinLTO OS PAL (or --dev --tier0) -> native executable
 ```
 
 ## Check, test, explain, and audit hot loops
@@ -122,7 +122,7 @@ Publish the curated public documentation atomically:
 Choose an explicit output directory or preview the resolved operation:
 
 ```sh
-./bin/jayotee docs publish --out build/hey-docs
+./bin/jayotee docs publish --out build/jayotee-docs
 ./bin/jayotee docs publish --dry-run
 ```
 
@@ -135,7 +135,7 @@ Choose an explicit output directory or preview the resolved operation:
 ```
 
 - `package` resolves, locks, restores, verifies, audits, and publishes package graphs (`jyt.lock.json`);
-- `native` generates and verifies static Native ABI v2 shims (`hey_native_abi.h`);
+- `native` generates and verifies static Native ABI v2 shims (`jyt_native_abi.h`);
 - `vendor` copies a constructed target distribution into an application.
 
 ## Cross-compile targets and distributions

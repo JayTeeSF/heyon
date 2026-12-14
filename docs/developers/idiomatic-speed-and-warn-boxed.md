@@ -8,18 +8,18 @@ JAyoTee never asks for user type annotations. Through Static Single Assignment (
 
 What would you predict happens when a loop shifts and XORs a 64-bit hash accumulator without a single type annotation?
 
-In `v0.99.617a`, JAyoTee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
+In `v0.1.6`, JAyoTee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
 
 ```text
-Tier 1 — Proven i64 (HeyMirFacts interval proof):
+Tier 1 — Proven i64 (JytMirFacts interval proof):
   [ 64-bit signed two's-complement CPU register ]  -> 1-cycle add / mul / and / shl
 
 Tier 2 — Unbounded 63-bit InlineInt (register-tagged in LSB):
   bits 63..1: signed 63-bit payload (±4.61e18)   | bit 0 = 0 (inline register value)
-  bits 63..1: aligned HeyBigInt* heap pointer    | bit 0 = 1 (overflow past 63 bits)
+  bits 63..1: aligned JytBigInt* heap pointer    | bit 0 = 1 (overflow past 63 bits)
 ```
 
-- **Bounded loops and specialized workers run in raw `i64`/`i32` registers:** When `HeyMirFacts` proves an expression fits 64 bits—counted-loop induction variables, `IntArray` accumulators, guard-narrowed branches, `Bytes.at` values in `0..255`, masked hashes, or `seed_range` specialized worker parameters—`HeyMirLlvm` emits raw hardware instructions (`add`, `mul`, `and`, `or`, `xor`, `shl`, `ashr`).
+- **Bounded loops and specialized workers run in raw `i64`/`i32` registers:** When `JytMirFacts` proves an expression fits 64 bits—counted-loop induction variables, `IntArray` accumulators, guard-narrowed branches, `Bytes.at` values in `0..255`, masked hashes, or `seed_range` specialized worker parameters—`JytMirLlvm` emits raw hardware instructions (`add`, `mul`, `and`, `or`, `xor`, `shl`, `ashr`).
 - **Unbounded integers use 63-bit Least Significant Bit (`LSB`) `InlineInt`:** Even when static bounds aren't proven, integers in `[-2^62, 2^62 - 1]` stay in one 64-bit CPU register with `(word & 1) == 0` and zero heap allocation, promoting to a heap `BigInt` only when a hardware overflow flag fires.
 - **Bitwise and word-level intrinsics:** `& | ^ << >>` operate on two's-complement integers (a negative shift count exits with status `70`; `<<` past 63 bits promotes cleanly to `BigInt`; `>>` by 63 or more yields `0` or `-1`). For explicit fixed-width unsigned word math and little-endian header decoding, use `Bits.ctz64`, `Bits.clz64`, `Bits.popcount64`, `Bits.bswap64`, wrapping `Bits.u64_add` / `Bits.u64_sub` / `Bits.u64_mul` / `Bits.u64_shr`, and `Binary.read_u64_le` / `Binary.read_i64_le` / `Binary.read_u32_le`:
 
@@ -40,11 +40,12 @@ end
 
 ## 2. Keep hot `Array`s homogeneous and rebind sole-owned locals
 
-Mixing strings, records, and integers inside the same hot array forces 32-byte `HeyValue` elements. Keep hot arrays homogeneous instead:
+Mixing strings, records, and integers inside the same hot array forces boxed `JytValue` elements. Keep hot arrays homogeneous instead:
 
-- All `Int`s (`HEY_ARRAY_REPR_I64`, contiguous `int64_t[]`)
-- All `Float`s (`HEY_ARRAY_REPR_F64`, contiguous `double[]`)
-- All records with identical static field keys (`HEY_ARRAY_REPR_SHAPED`, contiguous scalar slots sharing one compile-time `shape_id`)
+- All `Int`s (`JYT_ARRAY_REPR_I64`, contiguous `int64_t[]`)
+- All `Float`s (`JYT_ARRAY_REPR_F64`, contiguous `double[]`)
+- All `Bool`s (`JYT_ARRAY_REPR_BOOL`, contiguous `uint8_t[]`)
+- All records with identical static field keys (sharing one `shape_id` so field access hits the 5-instruction ThinLTO shaped-record borrow inline cache)
 
 When you update a local array by rebinding its sole owner (`set counts = counts.put(idx, counts[idx] + 1)`), the compiler hoists `{ data_ptr, len }` out of the loop, eliminates proven bounds checks (including cyclic integer-array ranges), and mutates the backing buffer in place when it's uniquely owned (`refcount == 1`). Temporary tuples and small containers also benefit from scalar replacement (unboxing fields straight into registers), small records (`<= 4` fields) store entries inline without a secondary allocation, and counted numeric loops lower to SIMD reductions and `musttail` calls where eligible.
 
@@ -121,7 +122,7 @@ end
 
 Run `jayotee check --warn-boxed FILE.jyt` (or `jayotee build --warn-boxed FILE.jyt -o app`) to see where a loop slipped back to dynamic dispatch, or run `jayotee explain --ownership --regions --warn-boxed FILE.jyt` to see per-binding escape reasons, scalar replacement, and region spans in one view. The compiler reports two opt-in warning codes with `file:line:col` spans and actionable fixes:
 
-- **`[boxed_fallback]`** — a loop operation, accumulator, or indexed read/write fell back to 32-byte `HeyValue` dispatch because an input arrived with an unconstrained dynamic type or heterogeneous array carrier:
+- **`[boxed_fallback]`** — a loop operation, accumulator, or indexed read/write fell back to dynamic `JytValue` dispatch because an input arrived with an unconstrained dynamic type or heterogeneous array carrier:
   ```text
   /tmp/sum_dynamic.jyt:5:17: warning[boxed_fallback]: loop add uses boxed fallback (operands: dynamic, Int); narrow loop inputs to Int/Float before the loop for unboxed native speed
   ```

@@ -339,7 +339,7 @@ Run embedded specs with:
 ## Compiler contract
 
 ```text
-source -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + ThinLTO OS PAL
+source -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> JytMirVerify -> LLVM SSA + ThinLTO OS PAL
 ```
 
 No stage after name resolution may reinterpret raw source to rediscover syntax or binding decisions.
