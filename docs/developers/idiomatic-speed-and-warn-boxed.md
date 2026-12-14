@@ -8,7 +8,7 @@ JAyoTee never asks for user type annotations. Through Static Single Assignment (
 
 What would you predict happens when a loop shifts and XORs a 64-bit hash accumulator without a single type annotation?
 
-In `v0.1.6`, JAyoTee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
+In `v0.1.7`, JAyoTee keeps integers off the heap across two tiers before touching arbitrary-precision limbs:
 
 ```text
 Tier 1 — Proven i64 (JytMirFacts interval proof):

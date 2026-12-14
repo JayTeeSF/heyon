@@ -1,6 +1,6 @@
 # Regions and reuse: how JAyoTee avoids per-value allocation, and why it is correct
 
-Status: shipped and active in `v0.1.6` across `stdlib/JytMirFacts.jyt`, `stdlib/JytMirLiveness.jyt`, `stdlib/JytMirOwnership.jyt`, `stdlib/JytMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`jyt_region_push` / `jyt_region_pop`). Run `jayotee explain --ownership --regions FILE.jyt` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Escape, borrow, Perceus reuse, and region facts are computed over structured `JytIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `JytMirVerify.jyt` before LLVM emission. The design notes below explain why each invariant holds.
+Status: shipped and active in `v0.1.7` across `stdlib/JytMirFacts.jyt`, `stdlib/JytMirLiveness.jyt`, `stdlib/JytMirOwnership.jyt`, `stdlib/JytMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`jyt_region_push` / `jyt_region_pop`). Run `jayotee explain --ownership --regions FILE.jyt` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Escape, borrow, Perceus reuse, and region facts are computed over structured `JytIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `JytMirVerify.jyt` before LLVM emission. The design notes below explain why each invariant holds.
 
 ## The problem
 

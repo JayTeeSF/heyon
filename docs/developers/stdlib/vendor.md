@@ -38,7 +38,7 @@ A successful run prints:
 
 ```text
 vendored JAyoTee 0.99.xa for darwin-arm64
-source: /path/to/jayotee/dist/jayotee-0.1.6-darwin-arm64
+source: /path/to/jayotee/dist/jayotee-0.1.7-darwin-arm64
 dest:   /path/to/app/vendor/jayotee/darwin-arm64
 stdlib:Web present
 ```

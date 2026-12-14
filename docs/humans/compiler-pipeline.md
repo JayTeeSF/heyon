@@ -22,9 +22,10 @@ JAyoTee source (user .jyt / .jytx modules + pure-JAyoTee stdlib/*.jyt)
    - Braun sealed-block SSA over closed integer JytIr opcodes (OP_* / TERM_*; zero op.kind string dispatch)
    - O(log N) binary-searched integer-indexed JytRuntimeCallables / JytReceiverProtocols tables
    - Exact [lo..hi] i64 & cyclic IntArray interval proofs, 63-bit LSB InlineInt, pure-JAyoTee BigInt overflow
-   - Native i64 bitwise (& | ^ << >>), Bits.*64 intrinsics, inline Binary.read_u64/u32, 64-bit >4 GiB Bytes
+   - Native i64 bitwise (& | ^ << >>), direct LLVM Bits.*64 intrinsics (@llvm.cttz/ctlz/ctpop/bswap.i64, 0 lines of C), inline Binary.read_u64/u32, 64-bit >4 GiB Bytes
    - Loop-invariant {data_ptr, len} hoisting (LICM), bounds-check elimination (BCE), SIMD reductions, musttail
-   - Tuple/scalar replacement (SROA), compiler-fused single-probe OP_MAP_UPSERT, flat Array / inline small-object slots
+   - Tuple/scalar replacement (SROA), compiler-fused single-probe OP_MAP_UPSERT, flat Array / contiguous AoS JYT_ARRAY_REPR_RECORD push+scan fusion / inline small-object slots
+   - Closed-MIR interprocedural unboxed multi-return Result ABI (JytMirResultAbi -> __mret register pairs { i1, i64/double/ptr/[2 x i64] })
    - Owner-scoped zero-RC borrows, zero-copy actor last-use moves, Perceus reuse, lexical scope arenas
         |
         v

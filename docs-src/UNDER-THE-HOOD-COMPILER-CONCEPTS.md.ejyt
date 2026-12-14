@@ -5,7 +5,7 @@
 > **How to read it:** Every concept below follows the same four-part recipe:
 > 1. **Plain-English picture** — what problem it solves and how it works in real life.
 > 2. **Tiny concrete example** — a few lines of <%= lang_name %> or a quick visual diagram.
-> 3. **Where it lives in <%= lang_name %>** — exact files in `stdlib/` and `runtime/` (verified against **`v0.1.6`** — with planned **`v0.1.7`** items clearly labeled so you always know what is live today versus on deck).
+> 3. **Where it lives in <%= lang_name %>** — exact files in `stdlib/` and `runtime/` (verified against **`v0.1.7`** — with any future **`v0.1.8+`** items clearly labeled so you always know what is live today versus on deck).
 > 4. **Go deeper** — the original papers, specs, and textbooks we built on.
 
 ---
@@ -40,13 +40,13 @@ You can actually watch your own code move through every single stop on that asse
 <%= lang_cli %> explain --ownership --regions --warn-boxed app<%= lang_ext %>
 ```
 
-Now let's pop the hood on all **15 core concepts** powering that pipeline and runtime.
+Now let's pop the hood on all **18 core concepts** powering that pipeline and runtime.
 
 ---
 
 ## 1. Lexing & Recursive-Descent Parsing → AST (Abstract Syntax Tree)
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Computers don't read source code like sentences — to a CPU, `let total = price * count + tax` is just a flat row of 31 bytes. Turning text into meaning happens in two separate steps:
@@ -83,7 +83,7 @@ flowchart TD
 
 ## 2. Program Resolution & Module Closure (`JytProgramResolution`)
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Imagine a conference with three people named "Alex" in three different rooms. Calling out *"Hey Alex!"* causes chaos. **Name resolution** walks through every file in your project (plus every `stdlib:` and `pkg:` import), computes the complete **module closure** (the exact set of files needed to build your program), checks every module's explicit `exposes` contract, and pins a permanent numeric badge `(unit_id, node_id)` onto every declaration and every reference.
@@ -117,7 +117,7 @@ end
 
 ## 3. HIR (High-Level IR) & Koka-Style Desugaring
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Humans love expressive syntax: `for` loops, `elsif` chains, `"Hello, #{name}!"` string interpolation, receiver-style calls like `items.map(...)`, `worker` / `actor` / `job` blocks, and `Result` error propagation. Optimizers *hate* having 40 different syntactic ways to say the same thing — every extra construct multiplies edge cases across every optimization pass.
@@ -163,7 +163,7 @@ One tiny core loop construct means bounds-check elimination, range proofs, and S
 
 ## 4. MIR (Mid-Level IR) & SSA (Static Single Assignment Form)
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Suppose a variable `x` gets reassigned three times inside a function. To prove whether `x` is always positive, or whether an array index is safe to skip bounds-checking, a naive compiler has to constantly ask: *"Wait — WHICH version of `x` are we talking about right here?"*
@@ -210,7 +210,7 @@ flowchart TD
 
 ## 5. Perceus Reference Counting, Reuse Analysis, FBIP, & COW
 
-**Status:** Live in `v0.1.6` (including sound linear scoped-undo specialization!)
+**Status:** Live in `v0.1.7` (including sound linear scoped-undo specialization!)
 
 ### Plain-English picture
 <%= lang_name %> values are **immutable**: updating a record or array conceptually produces a brand-new value, so you never suffer spooky action-at-a-distance bugs. Naively, immutability sounds slow — copying a 10,000-element array just to change one slot would be awful!
@@ -247,7 +247,7 @@ end
 
 ## 6. Memory Regions, Slabs & Ownership Placement (Goose-Informed Regions)
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Imagine a restaurant serving a table of six. You could hire a busser to track every single crumb, napkin, and olive pit individually — or you can spread a **paper tablecloth** (`a region`) over the table, let everyone drop plates onto it with a single pointer-bump, and roll up the entire tablecloth in one instant when the table stands up.
@@ -282,7 +282,7 @@ Run `<%= lang_cli %> explain --ownership --regions app<%= lang_ext %>` on any pr
 
 ## 7. German Strings (Umbra-Style Inline Short Strings + Prefix Comparison)
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Most strings in real programs — JSON keys like `"id"`, `"name"`, `"status"`, ISO dates, short codes — are **12 bytes or shorter**. Putting every tiny string on the heap wastes an allocation, a pointer chase, and a CPU cache miss just to read four characters.
@@ -321,7 +321,7 @@ Long string (length > 12):    4-byte inline prefix + tagged 8-byte pointer
 
 ## 8. Shaped Records, Hidden Classes & Inline Caches (ICs)
 
-**Status:** Live in `v0.1.6` (with ThinLTO C fast-path borrow IC!)
+**Status:** Live in `v0.1.7` (ThinLTO C fast-path borrow IC + zero-boxing record-array field ICs!)
 
 ### Plain-English picture
 In a dynamic hash-map object, writing `user.email` hashes the string `"email"`, probes a hash table, checks for collisions, and pulls out the value — every single time the line runs.
@@ -351,7 +351,7 @@ end
 ```
 
 ### Where it lives in <%= lang_name %>
-- `runtime/jyt_rt_containers.c` — shaped record layout (`JytJsonObject`, `shape_id`, `jyt_json_shaped_values`) and the `v0.1.6` C fast-path borrow IC (`jyt_llvm_field_borrow_flat_ic_into` + `noinline` slow path `jyt_llvm_field_borrow_flat_ic_slow`).
+- `runtime/jyt_rt_containers.c` — shaped record layout (`JytJsonObject`, `shape_id`, `jyt_json_shaped_values`), the C fast-path borrow IC (`jyt_llvm_field_borrow_flat_ic_into` + `noinline` slow path `jyt_llvm_field_borrow_flat_ic_slow`), and the `v0.1.7` zero-boxing record-array field ICs (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`; see [Concept 16](#16-flat-unboxed-record-arrays-jyt_array_repr_record-aos-value-types)).
 - `stdlib/JytMirLlvm.jyt` — emits per-site atomic IC globals and calls the fast path so LLVM ThinLTO inlines those 5 instructions directly into the compiled loop.
 
 ### Go deeper
@@ -363,7 +363,7 @@ end
 
 ## 9. LLVM IR, Optimization Passes (`-O3`), & ThinLTO
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 Writing a world-class machine-code generator for ARM64, x86_64, macOS, Linux, Windows, iOS, and Android from scratch takes decades. Instead, once <%= lang_name %>'s own MIR verifier finishes checking safety, ownership, and types, `JytMirLlvm` emits **LLVM IR** (`.ll`) — a clean, typed, portable assembly language annotated with `!alias.scope` / `!noalias` (memory aliasing), `!prof` (branch weights), `!llvm.loop` (loop optimization hints), `alwaysinline`, and `musttail`.
@@ -395,7 +395,7 @@ And when you just want an instant edit-compile-run loop during development, `<%=
 
 ## 10. Cold-Bootstrap Self-Hosting & Stage-2 == Stage-3 Fixpoint Verification
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 <%= lang_name %>'s compiler is written in **<%= lang_name %> itself** (`stdlib/Jyt*.jyt` + `tools/jyt_selfc_pipeline.jyt`). Wait — if the compiler is written in <%= lang_name %>, how do you compile it on a brand-new computer that doesn't already have <%= lang_name %> installed? That's the classic **chicken-and-egg bootstrap problem**!
@@ -433,7 +433,7 @@ flowchart LR
 
 ## 11. Actor Model, Isolated Mailboxes, Single-Writer SQLite & Synchronous Group Commit (`JytRailsWriter`)
 
-**Status:** Core Actors/Workers/Jobs live in `v0.1.6`; `JytRailsWriter` pattern live in ecosystem package `pkg:jyt_rails` (over `pkg:jyt_sqlite3`)
+**Status:** Core Actors/Workers/Jobs live in `v0.1.7`; `JytRailsWriter` pattern live in ecosystem package `pkg:jyt_rails` (over `pkg:jyt_sqlite3`)
 
 ### Plain-English picture
 Sharing mutable memory across threads with mutex locks is like putting 20 chefs in one tiny kitchen with a single knife — you spend half your life deadlocked or hunting heisenbugs.
@@ -463,7 +463,7 @@ flowchart LR
 When 20 web requests send write messages during the same millisecond, `JytRailsWriter` sweeps all waiting writes from its mailbox into **one single `BEGIN ... COMMIT` transaction** (**Synchronous Group Commit**) — paying **one disk `fsync` for 20 callers**, eliminating `SQLITE_BUSY` contention, and letting a separate checkpointer actor run non-blocking passive WAL checkpoints on the side!
 
 ### Where it lives in <%= lang_name %>
-- **Core (`v0.1.6`):** `stdlib/Actor.jyt`, `stdlib/Jobs.jyt`, `stdlib/JobsCluster.jyt`, `runtime/jyt_rt_actors.c`, `runtime/jyt_rt_workers_jobs.c`, `runtime/jyt_native_abi.h`, `runtime/pal_ffi.c`.
+- **Core (`v0.1.7`):** `stdlib/Actor.jyt`, `stdlib/Jobs.jyt`, `stdlib/JobsCluster.jyt`, `runtime/jyt_rt_actors.c`, `runtime/jyt_rt_workers_jobs.c`, `runtime/jyt_native_abi.h`, `runtime/pal_ffi.c`.
 - **Ecosystem (`pkg:jyt_rails` + `pkg:jyt_sqlite3`):** `JytRailsWriter` (`writer.jyt` / `database.jyt`), built strictly over core Actors and Native ABI v2 (see [Database integration foundations](developers/databases.md)).
 
 ### Go deeper
@@ -476,7 +476,7 @@ When 20 web requests send write messages during the same millisecond, `JytRailsW
 
 ## 12. Evented Non-Blocking I/O (`kqueue`, `epoll`, `io_uring`, `IOCP`) & `AF_UNIX` Local Sockets
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7`
 
 ### Plain-English picture
 If a web server spawns one OS thread per open TCP connection, 50,000 idle browser tabs chew through gigabytes of stack RAM and thrash the CPU scheduler.
@@ -510,13 +510,13 @@ When a reverse proxy (like Nginx/Caddy) talks to a <%= lang_name %> web server o
 
 ## 13. Heterogeneous Compute (AMX / Accelerate / OpenBLAS, Metal MPS, CUDA / cuBLAS) & How <%= lang_name %> Relates to Mojo & MLIR
 
-**Status:** Live in `v0.1.6`
+**Status:** Live in `v0.1.7` (with lazy CPU-only GPU probe deferral!)
 
 ### Plain-English picture
-Launching work on a GPU isn't free — encoding a Metal or CUDA command buffer costs microseconds of overhead. Multiplying two tiny `16×16` matrices on a GPU is actually *slower* than running them on Apple Silicon's built-in **AMX** matrix coprocessor (via Accelerate) or CPU **OpenBLAS**. Conversely, multiplying two `2048×2048` matrices on a GPU is orders of magnitude faster!
+Launching work on a GPU isn't free — encoding a Metal or CUDA command buffer costs microseconds of overhead, and even *initializing* Metal or CUDA at process startup wastes milliseconds if your program only runs CPU math. Multiplying two tiny `16×16` matrices on a GPU is actually *slower* than running them on Apple Silicon's built-in **AMX** matrix coprocessor (via Accelerate) or CPU **OpenBLAS**. Conversely, multiplying two `2048×2048` matrices on a GPU is orders of magnitude faster!
 
-<%= lang_name %> (`v0.1.6`) ships **one unified, deterministic, roofline-calibrated device policy** (`jyt_tensor_policy_choose` in `runtime/pal_tensor_policy.inc`):
-- **Calibrated once at startup** for the actual machine's CPU FLOPs/bandwidth (Apple Accelerate AMX, OpenBLAS, or scalar SIMD) vs GPU FLOPs/bandwidth (Apple Metal MPS unified memory or NVIDIA CUDA / cuBLAS).
+<%= lang_name %> (`v0.1.7`) ships **one unified, deterministic, roofline-calibrated device policy** (`jyt_tensor_policy_choose` in `runtime/pal_tensor_policy.inc`) with **lazy CPU/GPU backend initialization** (`jyt_tensor_cpu_backends_ensure` / `jyt_tensor_backends_ensure_for_dev` in `runtime/pal_tensor.c`):
+- **Calibrated lazily and deterministically:** CPU-only workloads initialize only CPU/BLAS capabilities and never probe Metal or CUDA; GPU discovery runs once on demand for GPU-eligible shapes/devices.
 - **100% deterministic:** zero flaky warm-up counters or hidden flips. Small/memory-bound ops stay on CPU; large compute-bound ops dispatch automatically to Metal or CUDA.
 - **Fail-loud explicit control:** asking explicitly for `Device.gpu()` with an unsupported dtype (like `f64` on Metal) fails loudly instead of silently downcasting your precision behind your back.
 - **Compiler-native `@gpu kernel fn`:** `stdlib/JytGpuCodegen.jyt` verifies GPU legality at compile time and compiles annotated <%= lang_name %> kernels directly into **Metal Shading Language (MSL)**, **NVPTX** (NVIDIA), **AMDGCN**, and **SPIR-V**.
@@ -528,7 +528,7 @@ Developers often ask: *"Does <%= lang_name %> use MLIR like Mojo?"* Here is the 
 - **What MLIR is** (Chris Lattner et al., CGO 2021): **Multi-Level Intermediate Representation** is an LLVM umbrella framework that lets compiler authors define stacks of composable "dialects" (`linalg` → `affine` → `scf` → `gpu` → `llvm`) so high-level math lowers gradually all the way to silicon.
 - **What Mojo is** (Modular): a Python-family systems/AI language built directly *on top of* MLIR and LLVM, bringing value semantics, ownership/borrowing, and compile-time metaprogramming to CPUs and GPUs.
 
-| Idea | Mojo + MLIR | <%= lang_name %> (`v0.1.6`) |
+| Idea | Mojo + MLIR | <%= lang_name %> (`v0.1.7`) |
 |---|---|---|
 | **Progressive multi-level lowering** | Extensible C++ MLIR dialects → LLVM | Clean, self-hosted 4-level stack: **Core AST → Typed HIR → SSA MIR → LLVM IR / GPU targets** |
 | **Memory model** | Value semantics + ownership/borrowing (no GC) | Immutable values + Perceus RC/reuse + regions + borrowing (no GC) |
@@ -553,7 +553,7 @@ In short: <%= lang_name %> borrows the **architectural wisdom** of multi-level I
 
 ## 14. Modern & Post-Quantum Cryptography (`AES-256-GCM`, `ML-KEM`, `ML-DSA`, Hybrid `X25519MLKEM768`)
 
-**Status:** `AES-256-GCM`, `Argon2id`/`scrypt`/`PBKDF2`, `SHA-256`, `Secret`, and provider-delegated TLS (including OpenSSL 3.5+ hybrid TLS 1.3) **live in `v0.1.6`**; first-class `ML-KEM` / `ML-DSA` `stdlib:Crypto` APIs **planned for `v0.1.7+`**
+**Status:** `AES-256-GCM`, `Argon2id`/`scrypt`/`PBKDF2`, `SHA-256`, `Secret`, and provider-delegated TLS (including OpenSSL 3.5+ hybrid TLS 1.3) **live in `v0.1.7`**; first-class `ML-KEM` / `ML-DSA` `stdlib:Crypto` APIs **planned for `v0.1.8+`**
 
 ### Plain-English picture
 Modern internet security relies on two families of math:
@@ -565,12 +565,12 @@ NIST standardized two lattice-based replacements in August 2024:
 - **`ML-DSA` (FIPS 204, formerly Dilithium):** Quantum-resistant **Digital Signature Algorithm** (proving software packages, tokens, or messages came from the real author).
 - **Hybrid `X25519MLKEM768`:** Combines classic `X25519` *and* post-quantum `ML-KEM-768` together in one TLS 1.3 handshake — like putting *two* different deadbolts on the door so an attacker has to break both!
 
-### What is live in `v0.1.6` vs on deck
-- **Live in `v0.1.6`:**
+### What is live in `v0.1.7` vs on deck
+- **Live in `v0.1.7`:**
   - `stdlib:Crypto` (`stdlib/Crypto.jyt`, `runtime/pal_crypto.c`) provides **AES-256-GCM AEAD** (`Crypto.encrypt` / `Crypto.decrypt`), **SHA-256**, **Argon2id** (via OpenSSL 3.2+ dynamic `dlopen`), **scrypt**, **PBKDF2**, **CSPRNG** (`Crypto.random_bytes`), and constant-time comparison (`Crypto.constant_time_equal?`).
   - `stdlib:Secret` redacts sensitive values automatically in logs/JSON and triggers the compiler's `[secret_equality]` warning if you ever accidentally compare secrets with `==`.
   - `stdlib:Tls` (`runtime/pal_net_tls.c`, `runtime/jyt_openssl_abi.h`) delegates dynamically to the host TLS stack (OpenSSL 3 via zero-header `dlopen`, Apple `Network.framework`, or Windows Schannel) — so on systems running OpenSSL 3.5+ or modern OS TLS stacks, TLS 1.3 automatically negotiates hybrid **`X25519MLKEM768`** key exchange with zero recompilation.
-- **Planned for `v0.1.7+`:** Direct `stdlib:Crypto` / EVP APIs for **`ML-KEM` (FIPS 203)** encapsulation and **`ML-DSA` (FIPS 204)** signing/verification so packages and apps can sign artifacts and seal envelopes natively with post-quantum primitives.
+- **Planned for `v0.1.8+`:** Direct `stdlib:Crypto` / EVP APIs for **`ML-KEM` (FIPS 203)** encapsulation and **`ML-DSA` (FIPS 204)** signing/verification so packages and apps can sign artifacts and seal envelopes natively with post-quantum primitives.
 
 ### Go deeper
 - NIST FIPS 203: [*Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)*](https://csrc.nist.gov/pubs/fips/203/final) (Aug 2024).
@@ -581,36 +581,183 @@ NIST standardized two lattice-based replacements in August 2024:
 
 ---
 
-## 15. Roadmap Preview (`v0.1.7`): Unboxed Multi-Return `Result` & Flat Unboxed Record Arrays
+## 15. Unboxed Multi-Return `Result` (Register-Returned `{ ok, payload }`)
 
-**Status:** **Planned for `v0.1.7`** *(not yet shipped in `v0.1.6`)*
+**Status:** **LIVE in `v0.1.7`!**
 
-Two high-leverage memory-layout upgrades are next in line on top of `v0.1.6`'s verified MIR-SSA and ThinLTO foundation:
+### Plain-English picture
+Clean error handling in <%= lang_name %> uses `Result` values (`{ok: true, value: ...}` or `{ok: false, error: ...}`) instead of hidden exceptions. That makes control flow honest and easy to read — until a parser, decoder, or tight math helper returns a `Result` ten million times per second. Previously, every single `Result.ok(x)` had to build a boxed shaped record in memory (even inside a region) just so the caller could immediately read `.ok` and `.value` and throw the wrapper away!
 
-### 15a. Unboxed Multi-Return `Result` (Register-Returned `{ok, payload}`)
-- **Today (`v0.1.6`):** Returning `Result.ok(value)` or `Result.error(msg)` packages `{ok, value, error}` as a boxed/shaped record value (often region-allocated, still touching memory).
-- **Planned (`v0.1.7`):** Lower `Result<T>` across internal call boundaries directly into **CPU registers** — e.g., `r0 = ok_tag (0 or 1)`, `r1 = unboxed payload (or error pointer)`. That eliminates heap/arena allocations on every `Result`-returning parser, decoder, and hot loop!
+In **`v0.1.7`**, `stdlib/JytMirResultAbi.jyt` runs a **closed-MIR interprocedural analysis** across your program's internal call graph:
+1. **Callee discovery:** It inspects every return site of an internal function over closed `JytIr` MIR opcodes. When every return path constructs a `Result` record (`ok`, `value`, `error`, `kind`, `code`) with a consistent ok-payload representation, the function qualifies for an **unboxed multi-return `__mret` sibling**.
+2. **Predecessor-closure CFG dominance:** At every call site, `mret_compute_ok_guards` / `mret_propagate_guarded` computes predecessor-closure dominance across the caller's control-flow graph to prove that every `.value` read is strictly dominated by an `ok == true` branch and every `.error` read is strictly dominated by an `ok == false` branch (with zero escaping references to the wrapper object).
+3. **ARM64 & x86_64 CPU-register multi-return:** `JytMirLlvm` emits an internal `__mret` sibling returning a first-class LLVM register aggregate — `{ i1, i64 }` (for `i64` / `bool`), `{ i1, double }` (for `f64`), `{ i1, ptr }` (for managed/boxed payloads), or `{ i1, [2 x i64] }` (for 16-byte German `JytStr`!). On both ARM64 (AAPCS64) and x86_64 (System V AMD64), those pairs travel straight back in CPU registers with **zero heap or region allocations** in hot loops — while the original boxed entrypoint stays available for dynamic or escaping callers!
 
-### 15b. Flat Unboxed Record Arrays (AoS & SoA — Data-Oriented Design)
-- **Today (`v0.1.6`):** Homogeneous arrays of scalars (`IntArray`, `FloatArray`, `BoolArray`) are packed tightly as contiguous raw bytes, while arrays of records (`[{x: 1.0, y: 2.0}, ...]`) still store an array of pointers to individual shaped record objects.
-- **Planned (`v0.1.7`):** Pack homogeneous arrays of shaped records contiguously with zero per-element heap headers — in **Array-of-Structs (AoS)** layout (`[x0, y0, x1, y1, ...]`) or **Struct-of-Arrays (SoA)** layout (`[x0, x1, ...], [y0, y1, ...]`). Instead of chasing pointers across RAM and stalling the CPU cache, loops stream straight through L1 cache with full hardware prefetching and SIMD vectorization!
+### Tiny example & verified `v0.1.7` speedups
+
+```<%= lang_slug %>
+fn parse_port(n)
+  if n < 1 or n > 65535
+    return Result.error('port out of range')
+  end
+  return Result.ok(n)
+end
+
+# In a hot loop, calls parse_port__mret() -> returns { i1, i64 } straight in CPU registers!
+let r = parse_port(8080)
+if r.ok
+  set total = total + r.value
+end
+```
+
+```mermaid
+flowchart LR
+    CALL["Caller Hot Loop"] -->|"call parse_port__mret(8080)"| CALLEE["parse_port__mret"]
+    CALLEE -->|"returns { i1 true, i64 8080 } in registers"| EXTRACT["Zero-alloc branch on ok (i1) + direct i64 value"]
+    EXTRACT -->|"0 heap allocs!"| NEXT["Next Loop Iteration"]
+```
+
+**Measured `v0.1.7` wins:**
+- **`i64` `Result` hot loop:** **31.2× faster**
+- **`bool` `Result` hot loop:** **27.2× faster**
+- **`f64` `Result` hot loop:** **6.5× faster**
+- **3-deep `Result` propagation chain:** **4.8× faster**
+- **Self-hosted compiler itself:** **348 internal `__mret` functions** automatically lowered, accelerating the <%= lang_name %> compiler itself by **14%**!
+
+### Where it lives in <%= lang_name %>
+- `stdlib/JytMirResultAbi.jyt` — closed-MIR interprocedural `Result` ABI analysis, return-site matching, predecessor-closure CFG dominance (`mret_propagate_guarded`), and call-site planning.
+- `stdlib/JytMirLlvm.jyt` — emits `__mret` register-returning siblings (`{ i1, i64 }`, `{ i1, double }`, `{ i1, ptr }`, `{ i1, [2 x i64] }`) and rewrites dominated call sites.
+- `test/regression_unboxed_result_multi_return.sh` — end-to-end regression suite verifying register multi-return lowering and parity.
+
+### Go deeper
+- [*LLVM Language Reference Manual — Aggregate Types & Multiple Return Values*](https://llvm.org/docs/LangRef.html#structure-type).
+- ARM Limited, [*Procedure Call Standard for the Arm 64-bit Architecture (AAPCS64)*](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) & [*System V Application Binary Interface AMD64*](https://gitlab.com/x86-psABIs/x86-64-ABI) — why small `{ i1, T }` aggregates pass and return directly in registers.
+- Swift Evolution / Compiler Docs, [*Error Handling Rationale & Calling Convention*](https://github.com/swiftlang/swift/blob/main/docs/ErrorHandlingRationale.rst) — register-carried error propagation in a value-oriented compiled language.
+
+---
+
+## 16. Flat Unboxed Record Arrays (`JYT_ARRAY_REPR_RECORD` AoS Value Types)
+
+**Status:** **LIVE in `v0.1.7`!** *(Contiguous AoS value layout live today; optional SoA columnar specialization on deck for `v0.1.8+`)*
+
+### Plain-English picture
+Homogeneous arrays of numbers (`IntArray`, `FloatArray`, `BoolArray`) have long been stored as tight flat bytes in <%= lang_name %>. But an array of a million records — like `[{id: 1, x: 1.5, y: 2.5}, ...]` — used to allocate a million separate shaped record objects scattered across memory and store an array of pointers to them. Every loop iteration chased a pointer to a cold cache line just to read one field!
+
+In **`v0.1.7`**, <%= lang_name %> introduces **`JYT_ARRAY_REPR_RECORD`** — a **contiguous Array-of-Structs (AoS)** backing buffer (`JytRecordArrayBuf`) inside `JytJsonArray`:
+1. **Zero-intermediate `push` fusion:** When `JytMirLlvm` sees straight-line `push(arr, {a: ..., b: ...})` of a flat record literal, it fuses the literal straight into the next contiguous slot of `JytRecordArrayBuf` — never allocating a temporary `JytJsonObject` on the heap!
+2. **Zero-boxing `arr[i].field` direct IC reads:** Scanning `arr[i].field` hits ThinLTO-inlined record-array inline caches (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`) that check the cached shape/slot and load directly from `buf + i * stride + field_offset` — **0 heap allocations during scans** and full hardware L1/L2 prefetching!
+3. **100% transparent value semantics (COW, widening, region & shared-freeze safety):** If you share the array across bindings or actors (`refs > 1` or frozen-shared), updates trigger copy-on-write automatically; if you push a record with a different shape or a non-record element, the array transparently widens to boxed storage — and when an array lives inside a lexical memory region, materialized objects allocate cleanly inside the owning array's region via `owner_array` (`jyt_json_shaped_new_uninit_for_array` / `jyt_region_carve_aux_for`) so region lifetimes stay 100% sound!
+
+### Layout comparison & verified `v0.1.7` speedups
 
 ```text
-Pointer-chasing array of records (today):
-  [ ptr0 | ptr1 | ptr2 ]  --->  scattered heap objects (cache misses!)
+Pointer-chasing array of records (pre-v0.1.7):
+  [ ptr0 | ptr1 | ptr2 ]  --->  scattered heap objects (pointer chases + headers!)
 
-Flat unboxed AoS (v0.1.7):
-  [ x0, y0 | x1, y1 | x2, y2 ]  --> 1 contiguous block, 0 pointers!
+Flat unboxed AoS — JYT_ARRAY_REPR_RECORD (LIVE in v0.1.7):
+  [ id0, x0, y0 | id1, x1, y1 | id2, x2, y2 ]  --> 1 contiguous block, 0 per-element headers!
 
-Flat unboxed SoA (v0.1.7):
-  xs: [ x0, x1, x2 ]
-  ys: [ y0, y1, y2 ]            --> pure SIMD vector lanes!
+Future optional SoA layout (on deck for v0.1.8+):
+  ids: [ id0, id1, id2 ]
+  xs:  [  x0,  x1,  x2 ]
+  ys:  [  y0,  y1,  y2 ]                       --> pure SIMD column lanes!
 ```
+
+**Measured `v0.1.7` wins (1,000,000-record push + field scan):**
+- **7.5×–9× faster** end-to-end 1M-record push + scan
+- **−56.2% peak RSS** (more than half the memory footprint eliminated!)
+- **0 heap allocations** during `arr[i].field` scans
+
+### Where it lives in <%= lang_name %>
+- `runtime/jyt_rt_internal.h` & `runtime/jyt_rt_containers.c` — `JYT_ARRAY_REPR_RECORD`, `JytRecordArrayBuf`, transparent COW/shared-freeze/widening, region-safe `owner_array` materialization (`jyt_json_shaped_new_uninit_for_array`), and zero-boxing field-scan ICs (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`).
+- `stdlib/JytMirLlvm.jyt` — straight-line `push(arr, {flat...})` fusion and `arr[i].field` direct IC lowering.
+- `test/regression_flat_record_arrays.sh` & `test/fixtures/native/flat_record_array_repr.c` — comprehensive COW, widening, region, and shared-freeze regression tests.
 
 ### Go deeper
 - Mike Acton, [*Data-Oriented Design and C++*](https://www.youtube.com/watch?v=rX0ItVEVjHc) (CppCon 2014) — the famous talk on why memory layout dominates modern CPU performance.
 - Richard Fabian, [*Data-Oriented Design*](https://www.dataorienteddesign.com/dodbook/) (2018).
+- Ulrich Drepper, [*What Every Programmer Should Know About Memory*](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf) (2007) — hardware prefetching and L1/L2 cache-line behavior.
 - Zig Standard Library: [`MultiArrayList`](https://ziglang.org/documentation/master/std/#std.multi_array_list.MultiArrayList) (Struct-of-Arrays container design).
+
+---
+
+## 17. Runtime-Boundary Discipline (Invariant 18: Pure-<%= lang_name %> Stdlib vs. Thin Hardware/Buffer PAL)
+
+**Status:** **LIVE in `v0.1.7`!**
+
+### Plain-English picture
+When a standard library module feels slow, the tempting shortcut in any compiled language is: *"Just rewrite the whole JSON parser in C and call it from the runtime!"* That shortcut is a trap. Every parser or codec you drop into C becomes an opaque black box that LLVM can't specialize across callers, doubles the surface area for memory bugs, and steals motivation from making the compiler itself fast enough for *everyone's* <%= lang_name %> code!
+
+In **`v0.1.7`**, <%= lang_name %> draws — and **mechanically enforces via Invariant 18** (`test/gate_zero_cruft_architecture.rb`) — a razor-sharp architectural boundary:
+- **Codecs, formats, and high-level logic stay 100% pure <%= lang_name %>** (`stdlib/`). Zero C JSON, YAML, Markdown, Base64, URL, or Hex parsers are permitted in `runtime/`, and the compiler is forbidden from secretly hijacking stdlib units into hidden C routines.
+- **The C OS/Hardware PAL (`runtime/`) stays razor-thin** — strictly narrow hardware primitives, OS syscalls, raw dense buffer transfers, and exact IEEE-754 bit-level math that cannot be expressed directly in portable <%= lang_name %> yet.
+
+```mermaid
+flowchart TD
+    APP["Your App + Pure-<%= lang_name %> stdlib/"] --> PURE["100% Pure <%= lang_name %> (Compiled via MIR-SSA + LLVM -O3)"]
+    PURE --> J["Json.decode (~118 MB/s, 16x faster in pure <%= lang_name %>!)"]
+    PURE --> TJ["Tensor.from_json / from_json_with"]
+    PURE --> BH["Bytes.hash_slice (64-bit word mixing)"]
+    PURE -->|"narrow ThinLTO boundary (Invariant 18 enforced)"| PAL["Thin Hardware / Buffer / OS PAL (runtime/)"]
+    PAL --> TB["Tensor.from_bytes_with / to_bytes + lazy CPU GPU probe"]
+    PAL --> BF["Bytes.find_byte (64-bit SWAR + SIMD memchr)"]
+    PAL --> FP["jyt_float_parse_text (Clinger + Eisel-Lemire + strtod)"]
+    PAL --> SF["Streams.fold_lines (per-handle lock-free shared_cross_thread)"]
+```
+
+Look how well that discipline pays off in **`v0.1.7`**:
+- **Pure-<%= lang_name %> `Json.decode`:** Rewriting the decoder cleanly in idiomatic pure <%= lang_name %> (powered by unboxed `Result`, flat arrays, and `Bytes.find_byte` / `jyt_float_parse_text`) made `Json.decode` **16× faster — reaching ~118 MB/s in 100% pure <%= lang_name %>** with zero C JSON parser!
+- **Pure-<%= lang_name %> `Tensor.from_json*` & `Bytes.hash_slice`:** All JSON tensor decoding and 64-bit byte-slice hashing live in readable, auditable `stdlib/Tensor.jyt` and `stdlib/Bytes.jyt`.
+- **Thin PAL primitives that earn their keep in `runtime/`:**
+  - **`Tensor.from_bytes_with` / `Tensor.to_bytes`** (`runtime/pal_tensor_api.inc`): direct bulk byte-buffer loads/dumps for dense `f64`/`f32`/`i64` tensors, paired with a **lazy CPU-only GPU probe** (`jyt_tensor_cpu_backends_ensure` in `runtime/pal_tensor.c`) so CPU workloads pay zero Metal/CUDA init cost.
+  - **SWAR + SIMD `memchr` `Bytes.find_byte`** (`jyt_llvm_bytes_find_byte_i64` in `runtime/jyt_rt_bytes.c`): uses a 64-bit SWAR fast prefix for short spans (like newlines/delimiters) and falls straight into SIMD `memchr` for long spans.
+  - **Clinger + Eisel-Lemire exact float parsing** (`jyt_float_parse_text` in `runtime/jyt_rt_bigint.c`): bit-exact IEEE-754 decimal-to-`double` conversion on the fast path with `strtod` fallback for extreme edge cases.
+  - **Per-handle lock-free `Streams.fold_lines`** (`shared_cross_thread` atomic flag in `runtime/pal_fs_io.c`): unshared file handles stream line-by-line without touching a mutex, while any handle sent across an actor boundary atomically promotes to mutex-protected reads.
+
+### Where it lives in <%= lang_name %>
+- `test/gate_zero_cruft_architecture.rb` — enforces **Invariant 18** (forbids C JSON/YAML/Markdown/Base64/URL/Hex files, symbols, and compiler stdlib hijacks).
+- `docs/humans/runtime-boundary.md` — normative maintainer contract for what belongs in `stdlib/` vs. `runtime/`.
+- `stdlib/Json.jyt`, `stdlib/Tensor.jyt`, `stdlib/Bytes.jyt` — pure-<%= lang_name %> codecs and hashing.
+- `runtime/pal_tensor_api.inc`, `runtime/pal_tensor.c`, `runtime/jyt_rt_bytes.c`, `runtime/jyt_rt_bigint.c`, `runtime/pal_fs_io.c` — narrow hardware/buffer/OS PAL helpers.
+
+### Go deeper
+- Daniel Lemire, [*Number Parsing at a Gigabyte per Second*](https://arxiv.org/abs/2101.11408) (Software: Practice and Experience, 2021) — the Eisel-Lemire exact float-parsing algorithm.
+- William D. Clinger, [*How to Read Floating Point Numbers Accurately*](https://dl.acm.org/doi/10.1145/93542.93557) (PLDI 1990) — the Clinger exact fast path.
+- IETF RFC 8259, [*The JavaScript Object Notation (JSON) Data Interchange Format*](https://datatracker.ietf.org/doc/html/rfc8259).
+
+---
+
+## 18. Direct LLVM Hardware Intrinsics (`Bits.*64` → Zero Lines of C)
+
+**Status:** **LIVE in `v0.1.7`!**
+
+### Plain-English picture
+Every modern ARM64 and x86_64 processor ships dedicated 1-cycle silicon instructions for fundamental 64-bit bit twiddling: counting trailing zeros (`ctz`), counting leading zeros (`clz`), counting set bits (`popcount`), and flipping byte endianness (`bswap`).
+
+Writing a C wrapper function for a single-cycle CPU instruction is the worst of both worlds: you pay C runtime maintenance overhead for something the CPU already knows how to do in one opcode! In **`v0.1.7`**, <%= lang_name %> skips C entirely:
+- `stdlib/Bits.jyt` declares four internal compiler-intrinsic externs (`jyt_intr_bits_ctz64`, `jyt_intr_bits_clz64`, `jyt_intr_bits_popcount64`, `jyt_intr_bits_bswap64`).
+- `stdlib/JytMirLlvm.jyt` recognizes those four intrinsic names and emits LLVM's native hardware intrinsics directly into the IR stream — **`@llvm.cttz.i64`**, **`@llvm.ctlz.i64`**, **`@llvm.ctpop.i64`**, and **`@llvm.bswap.i64`** — with **0 lines of C**!
+- LLVM lowers them straight to native machine instructions (`rbit`+`clz` / `clz` / `cnt` / `rev` on ARM64; `tzcnt` / `lzcnt` / `popcnt` / `bswap` on x86_64) right inside your caller's loop registers.
+
+### Tiny example
+
+```<%= lang_slug %>
+import 'stdlib:Bits'
+
+let mask = 0x0000_0000_0000_0100
+let tz   = Bits.ctz64(mask)       # -> @llvm.cttz.i64(i64 %mask, i1 false)  => 8
+let lz   = Bits.clz64(mask)       # -> @llvm.ctlz.i64(i64 %mask, i1 false)  => 55
+let ones = Bits.popcount64(mask)  # -> @llvm.ctpop.i64(i64 %mask)           => 1
+let rev  = Bits.bswap64(mask)     # -> @llvm.bswap.i64(i64 %mask)
+```
+
+### Where it lives in <%= lang_name %>
+- `stdlib/Bits.jyt` — public `Bits.ctz64`, `Bits.clz64`, `Bits.popcount64`, and `Bits.bswap64` APIs backed by `jyt_intr_bits_*` extern declarations.
+- `stdlib/JytMirLlvm.jyt` — lowers `jyt_intr_bits_{ctz64,clz64,popcount64,bswap64}` directly to `@llvm.{cttz,ctlz,ctpop,bswap}.i64` (0 lines of C in `runtime/`).
+
+### Go deeper
+- [*LLVM Language Reference Manual — Bit Manipulation Intrinsics*](https://llvm.org/docs/LangRef.html#bit-manipulation-intrinsics) (`llvm.cttz`, `llvm.ctlz`, `llvm.ctpop`, `llvm.bswap`).
+- Henry S. Warren Jr., *Hacker's Delight* (2nd ed., Chapters 5 & 7) — the classic reference for bit counting, SWAR word arithmetic, and byte reversal.
 
 ---
 
@@ -618,21 +765,24 @@ Flat unboxed SoA (v0.1.7):
 
 | # | Concept | Status | Where It Lives | Try It Yourself |
 |---|---|---|---|---|
-| 1 | Lexing, Parsing & Core AST | Live `v0.1.6` | `stdlib/JytTokens.jyt`, `JytSyntaxTree.jyt`, `compiler/generated/` | `<%= lang_cli %> phase admit app<%= lang_ext %> -o out.json` |
-| 2 | Resolution & Module Closure | Live `v0.1.6` | `stdlib/JytProgramResolution.jyt`, `JytNames.jyt`, `JytModuleCache.jyt` | `<%= lang_cli %> check app<%= lang_ext %>` |
-| 3 | HIR & Koka-Style Desugaring | Live `v0.1.6` | `stdlib/JytHir*.jyt` | `<%= lang_cli %> phase hir out.json -o out.hir` |
-| 4 | MIR-SSA, Facts, Liveness, Verify | Live `v0.1.6` | `stdlib/JytIr.jyt`, `JytMirSsa.jyt`, `Facts`, `Physical`, `Liveness`, `Verify` | `<%= lang_cli %> phase mir out.hir -o out.mir` |
-| 5 | Perceus RC, Reuse, FBIP, COW, Scoped Undo | Live `v0.1.6` | `stdlib/JytMirOwnership.jyt`, `JytMirLlvm.jyt`, `runtime/jyt_rt_containers.c` | `<%= lang_cli %> explain --ownership app<%= lang_ext %>` |
-| 6 | Memory Regions & Slabs | Live `v0.1.6` | `runtime/jyt_rt_alloc.c`, `stdlib/JytMirOwnership.jyt` | `<%= lang_cli %> explain --regions app<%= lang_ext %>` |
-| 7 | German Strings (`JytStr` 16B) | Live `v0.1.6` | `runtime/jyt_str.h`, `runtime/jyt_str.c`, `runtime/jyt_rt_strings.c` | `<%= lang_cli %> explain --warn-boxed app<%= lang_ext %>` |
-| 8 | Shaped Records & Inline Caches | Live `v0.1.6` | `runtime/jyt_rt_containers.c`, `stdlib/JytMirLlvm.jyt` | `<%= lang_cli %> build --release app<%= lang_ext %>` |
-| 9 | LLVM IR, `-O3`, ThinLTO & Tier-0 | Live `v0.1.6` | `stdlib/JytMirLlvm.jyt`, `JytMirTier0.jyt`, `libjyt_rt_thinlto.a` | `<%= lang_cli %> phase llvm out.mir -o out.ll` |
-| 10 | Cold Bootstrap & Stage-2 == Stage-3 | Live `v0.1.6` | `bootstrap.c`, `stdlib/JytMirC.jyt`, `seed/` | `make check-seed` / `./build/bootstrap fixpoint` |
-| 11 | Actors, Mailboxes & `JytRailsWriter` | Core `v0.1.6` + `pkg:jyt_rails` | `runtime/jyt_rt_actors.c`, `stdlib/Actor.jyt`, `pkg:jyt_rails` | See [Actors and mailboxes](developers/12-actors-and-mailboxes.md) |
-| 12 | `kqueue` / `epoll` / `io_uring` / `IOCP` & `AF_UNIX` | Live `v0.1.6` | `runtime/pal_web.c`, `jyt_runtime_web_*.inc`, `jyt_windows_iocp.c` | See [`stdlib:Web`](developers/stdlib/web.md) |
-| 13 | AMX / Metal / CUDA & Mojo/MLIR | Live `v0.1.6` | `runtime/pal_tensor*.inc`, `stdlib/JytGpuCodegen.jyt`, `pal_gpu_kernel.c` | See [Machine learning](developers/stdlib/machine-learning.md) |
-| 14 | AES-256-GCM, `Secret`, PQ (`ML-KEM`/`ML-DSA`) | AEAD+TLS `v0.1.6`; PQ APIs `v0.1.7+` | `stdlib/Crypto.jyt`, `stdlib/Secret.jyt`, `runtime/pal_crypto.c`, `pal_net_tls.c` | See [`stdlib:Crypto`](developers/stdlib/crypto.md) |
-| 15 | Unboxed `Result` & Flat AoS/SoA Record Arrays | Planned `v0.1.7` | Roadmap (builds on `JytMirPhysical` + `JytMirLlvm`) | Track in [Release notes](RELEASE_NOTES.md) |
+| 1 | Lexing, Parsing & Core AST | Live `v0.1.7` | `stdlib/JytTokens.jyt`, `JytSyntaxTree.jyt`, `compiler/generated/` | `<%= lang_cli %> phase admit app<%= lang_ext %> -o out.json` |
+| 2 | Resolution & Module Closure | Live `v0.1.7` | `stdlib/JytProgramResolution.jyt`, `JytNames.jyt`, `JytModuleCache.jyt` | `<%= lang_cli %> check app<%= lang_ext %>` |
+| 3 | HIR & Koka-Style Desugaring | Live `v0.1.7` | `stdlib/JytHir*.jyt` | `<%= lang_cli %> phase hir out.json -o out.hir` |
+| 4 | MIR-SSA, Facts, Liveness, Verify | Live `v0.1.7` | `stdlib/JytIr.jyt`, `JytMirSsa.jyt`, `Facts`, `Physical`, `Liveness`, `Verify` | `<%= lang_cli %> phase mir out.hir -o out.mir` |
+| 5 | Perceus RC, Reuse, FBIP, COW, Scoped Undo | Live `v0.1.7` | `stdlib/JytMirOwnership.jyt`, `JytMirLlvm.jyt`, `runtime/jyt_rt_containers.c` | `<%= lang_cli %> explain --ownership app<%= lang_ext %>` |
+| 6 | Memory Regions & Slabs | Live `v0.1.7` | `runtime/jyt_rt_alloc.c`, `stdlib/JytMirOwnership.jyt` | `<%= lang_cli %> explain --regions app<%= lang_ext %>` |
+| 7 | German Strings (`JytStr` 16B) | Live `v0.1.7` | `runtime/jyt_str.h`, `runtime/jyt_str.c`, `runtime/jyt_rt_strings.c` | `<%= lang_cli %> explain --warn-boxed app<%= lang_ext %>` |
+| 8 | Shaped Records & Inline Caches | Live `v0.1.7` | `runtime/jyt_rt_containers.c`, `stdlib/JytMirLlvm.jyt` | `<%= lang_cli %> build --release app<%= lang_ext %>` |
+| 9 | LLVM IR, `-O3`, ThinLTO & Tier-0 | Live `v0.1.7` | `stdlib/JytMirLlvm.jyt`, `JytMirTier0.jyt`, `libjyt_rt_thinlto.a` | `<%= lang_cli %> phase llvm out.mir -o out.ll` |
+| 10 | Cold Bootstrap & Stage-2 == Stage-3 | Live `v0.1.7` | `bootstrap.c`, `stdlib/JytMirC.jyt`, `seed/` | `make check-seed` / `./build/bootstrap fixpoint` |
+| 11 | Actors, Mailboxes & `JytRailsWriter` | Core `v0.1.7` + `pkg:jyt_rails` | `runtime/jyt_rt_actors.c`, `stdlib/Actor.jyt`, `pkg:jyt_rails` | See [Actors and mailboxes](developers/12-actors-and-mailboxes.md) |
+| 12 | `kqueue` / `epoll` / `io_uring` / `IOCP` & `AF_UNIX` | Live `v0.1.7` | `runtime/pal_web.c`, `jyt_runtime_web_*.inc`, `jyt_windows_iocp.c` | See [`stdlib:Web`](developers/stdlib/web.md) |
+| 13 | AMX / Metal / CUDA & Mojo/MLIR | Live `v0.1.7` | `runtime/pal_tensor*.inc`, `stdlib/JytGpuCodegen.jyt`, `pal_gpu_kernel.c` | See [Machine learning](developers/stdlib/machine-learning.md) |
+| 14 | AES-256-GCM, `Secret`, PQ (`ML-KEM`/`ML-DSA`) | AEAD+TLS `v0.1.7`; PQ APIs `v0.1.8+` | `stdlib/Crypto.jyt`, `stdlib/Secret.jyt`, `runtime/pal_crypto.c`, `pal_net_tls.c` | See [`stdlib:Crypto`](developers/stdlib/crypto.md) |
+| 15 | Unboxed Multi-Return `Result` (`__mret`) | Live `v0.1.7` | `stdlib/JytMirResultAbi.jyt`, `stdlib/JytMirLlvm.jyt` | `<%= lang_cli %> phase llvm out.mir -o out.ll` |
+| 16 | Flat Unboxed Record Arrays (AoS; SoA `v0.1.8+`) | Live `v0.1.7` | `runtime/jyt_rt_containers.c`, `stdlib/JytMirLlvm.jyt` | See `test/regression_flat_record_arrays.sh` |
+| 17 | Runtime-Boundary Discipline (Invariant 18) | Live `v0.1.7` | `test/gate_zero_cruft_architecture.rb`, `stdlib/Json.jyt`, `runtime/pal_*.c` | See [Runtime boundary](humans/runtime-boundary.md) |
+| 18 | Direct LLVM Hardware Intrinsics (`Bits.*64`) | Live `v0.1.7` | `stdlib/Bits.jyt`, `stdlib/JytMirLlvm.jyt` | `<%= lang_cli %> phase llvm out.mir -o out.ll` |
 
 ---
 

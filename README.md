@@ -2,7 +2,7 @@
 
 JAyoTee is an alpha compiled language for readable programs, native executables, immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
-## Unified native compiler (`0.1.6`)
+## Unified native compiler (`0.1.7`)
 
 Every JAyoTee script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
 
