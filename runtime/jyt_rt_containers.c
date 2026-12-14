@@ -5869,7 +5869,9 @@ JytValue *jyt_llvm_field_borrow_ic(const JytValue *collection, const char *key, 
   return jyt_llvm_field_borrow_ic_into(collection, key, key_len, ic, NULL);
 }
 
-JytValue *jyt_llvm_field_borrow_flat_ic_into(const JytValue *collection, const char *key, size_t key_len, _Atomic uint64_t *ic, _Atomic uint64_t *fic, JytValue *tmp) {
+__attribute__((noinline)) static JytValue *jyt_llvm_field_borrow_flat_ic_slow(
+    const JytValue *collection, const char *key, size_t key_len,
+    _Atomic uint64_t *ic, _Atomic uint64_t *fic, JytValue *tmp) {
   if (collection && collection->kind == JYT_JSON && collection->as.json_value && key && jyt_json_object_is_flat(collection->as.json_value)) {
     JytJsonObject *obj = collection->as.json_value;
     int slot = jyt_json_flat_find_slot_range(obj, key, key_len);
@@ -5886,6 +5888,23 @@ JytValue *jyt_llvm_field_borrow_flat_ic_into(const JytValue *collection, const c
     return (JytValue *)&jyt_immortal_nil_box;
   }
   return jyt_llvm_field_borrow_ic_into(collection, key, key_len, ic, tmp);
+}
+
+JytValue *jyt_llvm_field_borrow_flat_ic_into(const JytValue *collection, const char *key, size_t key_len, _Atomic uint64_t *ic, _Atomic uint64_t *fic, JytValue *tmp) {
+  if (__builtin_expect(collection && collection->kind == JYT_JSON, 1)) {
+    JytJsonObject *obj = collection->as.json_value;
+    if (__builtin_expect(obj && ic && jyt_json_object_is_shaped(obj), 1)) {
+      uint64_t cached = atomic_load_explicit(ic, memory_order_relaxed);
+      uint32_t want_tag = (uint32_t)(cached >> 32);
+      if (__builtin_expect(want_tag == ((obj->shape_id << 1) | 1u), 1)) {
+        uint32_t slot = (uint32_t)cached;
+        if (__builtin_expect(slot != JYT_IC_ABSENT_SLOT, 1)) {
+          return &jyt_json_shaped_values(obj)[slot];
+        }
+      }
+    }
+  }
+  return jyt_llvm_field_borrow_flat_ic_slow(collection, key, key_len, ic, fic, tmp);
 }
 
 __attribute__((noinline)) static JytValue *jyt_llvm_field_get_ic_slow(
