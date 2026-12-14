@@ -461,7 +461,9 @@ static JytValue jyt_web_call_route_direct(JytValue *callable_ptr, JytValue *requ
     }
     return jyt_web_error_response_value(500, timed_out ? "request_timeout" : "server_error");
   }
-  JytValue *req_box = request_ptr ? jyt_llvm_box_retain(request_ptr) : jyt_llvm_box_value(jyt_nil());
+  /* `request_ptr` is a borrowed extern argument (may be an interior container slot or sentinel);
+   * materialize a fresh owned box (O(1) shallow refcount clone) for owned callable dispatch. */
+  JytValue *req_box = jyt_llvm_box_value(request_ptr ? jyt_value_clone(*request_ptr) : jyt_nil());
   JytValue *argv[] = {req_box};
   JytValue *boxed = jyt_rt_callable_invoke_owned_argv(&callable, argv, 1);
   jyt_runtime_recovery_pop(&recovery, 0);

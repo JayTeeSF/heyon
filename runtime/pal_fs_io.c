@@ -2104,7 +2104,9 @@ JytValue *jyt_llvm_stream_each_line_fold_take_value(JytValue *init, JytValue *ha
 }
 
 JytValue *jyt_llvm_stream_each_line_fold_value(JytValue *init, JytValue *handle, int64_t limit, int64_t max_rows, JytValue *cb) {
-  JytValue *owned_init = init ? jyt_llvm_box_retain(init) : jyt_llvm_nil_value();
+  /* `init` is a borrowed extern argument (may point into an object/array slot or immortal sentinel);
+   * materialize a fresh owned box (O(1) refcount clone of the payload) before entering the fold loop. */
+  JytValue *owned_init = jyt_llvm_box_value(init ? jyt_value_clone(*init) : jyt_nil());
   return jyt_stream_each_line_fold_impl(owned_init, handle, limit, max_rows, cb, NULL, 1);
 }
 

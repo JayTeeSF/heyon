@@ -3128,7 +3128,7 @@ JytValue *jyt_llvm_index_read_index_value(JytValue *collection, long index) {
 /* A borrowed read is never released, so it never returns a fresh box. A missing element reads a
  * permanent nil; a range element (an Int, nothing to release) is written to this thread's one slot,
  * which is enough because MIR lends at most one indexed operand per statement. */
-static const JytValue jyt_borrowed_index_nil = {.kind = JYT_NIL};
+static const JytValue jyt_borrowed_index_nil = {.kind = JYT_NIL, .box_refs = JYT_IMMORTAL_REFS32};
 static _Thread_local JytValue jyt_borrowed_index_range_slot;
 
 #define JYT_BORROWED_SMALL_INT_MIN (-1024)
@@ -3148,6 +3148,7 @@ static inline JytValue *jyt_borrowed_small_int_ptr(int64_t v) {
                                                 memory_order_acq_rel, memory_order_acquire)) {
       for (int i = 0; i < JYT_BORROWED_SMALL_INT_COUNT; i++) {
         jyt_borrowed_small_int_table[i] = jyt_int((long)(JYT_BORROWED_SMALL_INT_MIN + i));
+        jyt_borrowed_small_int_table[i].box_refs = JYT_IMMORTAL_REFS32;
       }
       atomic_store_explicit(&jyt_borrowed_small_ints_state, 2, memory_order_release);
     } else {
@@ -3167,6 +3168,7 @@ JytValue *jyt_llvm_json_get_index_borrowed_value(JytValue *collection, long inde
     JytValue *small_rng = jyt_borrowed_small_int_ptr((int64_t)(range_start + norm));
     if (small_rng) return small_rng;
     jyt_borrowed_index_range_slot = jyt_int(range_start + norm);
+    jyt_borrowed_index_range_slot.box_refs = JYT_IMMORTAL_REFS32;
     return &jyt_borrowed_index_range_slot;
   }
   if (collection && (collection->kind == JYT_ARRAY || collection->kind == JYT_BYTES)) {
@@ -5726,7 +5728,7 @@ long jyt_llvm_dot_property_i64(JytValue *object, const char *name) {
 #define JYT_IC_APPEND_BIT  ((uint64_t)1u << 63)
 #define JYT_IC_FLAT_BIT    ((uint64_t)1u << 62)
 
-static const JytValue jyt_immortal_nil_box = { .kind = JYT_NIL, .box_refs = 0 };
+static const JytValue jyt_immortal_nil_box = { .kind = JYT_NIL, .box_refs = JYT_IMMORTAL_REFS32 };
 
 static inline uint32_t jyt_json_object_ic_tag(const JytJsonObject *obj) {
   if (jyt_json_object_is_flat(obj)) return 0u;

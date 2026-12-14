@@ -2551,7 +2551,10 @@ void jyt_box_assert_sole(const JytValue *box, const char *site) {
 }
 
 /* The retain half of the box refcount pair: thread-local boxes use non-atomic ++ even under multi-worker serve;
- * boxes published across threads via global slots carry sticky JYT_RC_SHARED_ATOMIC_BIT32. */
+ * boxes published across threads via global slots carry sticky JYT_RC_SHARED_ATOMIC_BIT32.
+ * PRECONDITION: `value` MUST be a genuine heap-allocated box (from jyt_llvm_box_value) or an immortal sentinel
+ * (box_refs >= JYT_IMMORTAL_REFS32) — NEVER a borrowed interior container slot (e.g. &obj->entries[i].value or
+ * &arr->items[i]). Borrowed JytValue * inputs must be materialized via jyt_llvm_box_value(jyt_value_clone(*val)). */
 JytValue *jyt_llvm_box_retain(JytValue *value) {
   if (__builtin_expect(!value || ((uintptr_t)value & 1u) != 0u, 0)) return value;
   unsigned int br = __atomic_load_n(&value->box_refs, __ATOMIC_RELAXED);

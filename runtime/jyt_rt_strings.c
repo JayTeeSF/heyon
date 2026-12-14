@@ -1340,9 +1340,10 @@ JYT_RT_INTERNAL const pthread_attr_t *jyt_default_worker_thread_attr(int is_acto
   return jyt_worker_attr_ok ? &jyt_worker_attr_val : NULL;
 }
 
-/* Native ASCII fast path for Text.lower / Text.upper: zero-copy when no byte changes,
- * zero-malloc stack buffer for strings <= 256B, single allocation + tight C loop otherwise;
- * preserves all non-ASCII UTF-8 bytes verbatim. */
+/* Native ASCII fast path for Text.lower / Text.upper: zero-copy string backing when no
+ * byte changes (always materializing a fresh owned box so borrowed field/element pointers
+ * are never returned as owned boxes), zero-malloc stack buffer for strings <= 256B,
+ * single allocation + tight C loop otherwise; preserves all non-ASCII UTF-8 bytes verbatim. */
 JytValue *jyt_llvm_text_ascii_lower_value(JytValue *val) {
   if (!val || val->kind != JYT_STRING) {
     jyt_runtime_error("Text.lower expects a string");
@@ -1352,7 +1353,7 @@ JytValue *jyt_llvm_text_ascii_lower_value(JytValue *val) {
   size_t n = jyt_string_value_length(val);
   size_t first = 0;
   while (first < n && !(s[first] >= 'A' && s[first] <= 'Z')) first++;
-  if (first == n) return jyt_llvm_box_retain(val);
+  if (first == n) return jyt_llvm_box_value(jyt_value_clone(*val));
   char sbuf[256];
   char *dst = (n <= sizeof(sbuf)) ? sbuf : (char *)jyt_xmalloc(n);
   if (first > 0) memcpy(dst, s, first);
@@ -1374,7 +1375,7 @@ JytValue *jyt_llvm_text_ascii_upper_value(JytValue *val) {
   size_t n = jyt_string_value_length(val);
   size_t first = 0;
   while (first < n && !(s[first] >= 'a' && s[first] <= 'z')) first++;
-  if (first == n) return jyt_llvm_box_retain(val);
+  if (first == n) return jyt_llvm_box_value(jyt_value_clone(*val));
   char sbuf[256];
   char *dst = (n <= sizeof(sbuf)) ? sbuf : (char *)jyt_xmalloc(n);
   if (first > 0) memcpy(dst, s, first);
