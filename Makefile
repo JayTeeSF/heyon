@@ -824,6 +824,7 @@ test: $(PRODUCT_TOOLS)
 	bash test/gate_native_link_libs_single_source.sh
 	sh test/gate_product_dead_strip.sh
 	sh test/gate_darwin_thinlto_native_v2_exports.sh
+	sh test/regression_extern_arg_type_mismatch.sh
 	sh test/gate_archive_packages_build_product.sh
 	ruby test/test_c_backend_corpus_nonvacuous.rb
 	ruby test/check_llvm_parity.rb

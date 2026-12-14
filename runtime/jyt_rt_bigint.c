@@ -1438,10 +1438,27 @@ JYT_RT_INTERNAL int jyt_io_target_is_kind(JytValue target, const char *kind) {
 /* `if <boxed>` lowers here and nowhere else; delegate to jyt_truthy, never restate the falsy set. A stale borrow peeks nil and reads falsy; operand borrowed. */
 /* A MIR-planned checked Bool boundary, not a truthiness conversion.
  * The caller owns the operand; a compiler-node borrow is viewed, not freed. */
+static void jyt_checked_arg_mismatch(const char *expected, const JytValue *value) {
+  const char *got = jyt_type_name_borrowed(value);
+  char msg[128];
+  snprintf(msg, sizeof(msg), "argument type mismatch: expected %s, got %s", expected, got ? got : "unknown");
+  jyt_runtime_error(msg);
+}
+
 int64_t jyt_llvm_checked_bool_i64(JytValue *value) {
   JytValue viewed = value ? *value : jyt_nil();
   if (viewed.kind != JYT_BOOL)
     jyt_runtime_error("return type mismatch: expected Bool payload at checked return boundary");
+  return viewed.as.bool_value ? 1 : 0;
+}
+
+int64_t jyt_llvm_checked_arg_bool_i64(JytValue *value) {
+  if (((uintptr_t)value & 1u) != 0u) {
+    jyt_runtime_error("argument type mismatch: expected Bool, got integer");
+    return 0;
+  }
+  JytValue viewed = value ? *value : jyt_nil();
+  if (viewed.kind != JYT_BOOL) jyt_checked_arg_mismatch("Bool", &viewed);
   return viewed.as.bool_value ? 1 : 0;
 }
 
@@ -1462,6 +1479,16 @@ static JytValue jyt_llvm_checked_string_payload(JytValue *value) {
  * payload. The borrowed input remains the caller's owner throughout. */
 JytStr jyt_llvm_checked_string_value(JytValue *value) {
   JytValue viewed = jyt_llvm_checked_string_payload(value);
+  return jyt_value_to_heystr_owned(&viewed);
+}
+
+JytStr jyt_llvm_checked_arg_string_value(JytValue *value) {
+  if (((uintptr_t)value & 1u) != 0u) {
+    jyt_runtime_error("argument type mismatch: expected String, got integer");
+    return jyt_str_empty();
+  }
+  JytValue viewed = value ? *value : jyt_nil();
+  if (viewed.kind != JYT_STRING) jyt_checked_arg_mismatch("String", &viewed);
   return jyt_value_to_heystr_owned(&viewed);
 }
 
@@ -1489,11 +1516,29 @@ long jyt_llvm_checked_int_i64(JytValue *value) {
   return viewed.as.int_value;
 }
 
+long jyt_llvm_checked_arg_int_i64(JytValue *value) {
+  if (((uintptr_t)value & 1u) != 0u) return (long)(((int64_t)(intptr_t)value) >> 1);
+  JytValue viewed = value ? *value : jyt_nil();
+  if (viewed.kind == JYT_INT) return viewed.as.int_value;
+  if (viewed.kind == JYT_BIGINT)
+    jyt_runtime_error("argument type mismatch: Int value out of 64-bit integer range");
+  jyt_checked_arg_mismatch("Int", &viewed);
+  return 0;
+}
+
 double jyt_llvm_checked_float_f64(JytValue *value) {
   if (((uintptr_t)value & 1u) != 0u) return (double)(((int64_t)(intptr_t)value) >> 1);
   JytValue viewed = value ? *value : jyt_nil();
   if (viewed.kind != JYT_FLOAT && !jyt_int_is_canonical(viewed))
     jyt_runtime_error("return type mismatch: expected Float payload at checked return boundary");
+  return jyt_float(jyt_number_as_double(viewed)).as.float_value;
+}
+
+double jyt_llvm_checked_arg_float_f64(JytValue *value) {
+  if (((uintptr_t)value & 1u) != 0u) return (double)(((int64_t)(intptr_t)value) >> 1);
+  JytValue viewed = value ? *value : jyt_nil();
+  if (viewed.kind != JYT_FLOAT && !jyt_int_is_canonical(viewed))
+    jyt_checked_arg_mismatch("Float", &viewed);
   return jyt_float(jyt_number_as_double(viewed)).as.float_value;
 }
 
@@ -1881,6 +1926,21 @@ int64_t jyt_llvm_mi_to_i64(JytValue *value) {
   return jyt_llvm_mi_to_i64_slow(value);
 }
 
+__attribute__((noinline)) static int64_t jyt_llvm_arg_mi_to_i64_slow(JytValue *value) {
+  int64_t out = 0;
+  if (jyt_mi_fits_i64(value, &out)) return out;
+  if (value && value->kind == JYT_BIGINT)
+    jyt_runtime_error("argument type mismatch: Int value out of 64-bit integer range");
+  JytValue viewed = value ? *value : jyt_nil();
+  jyt_checked_arg_mismatch("Int", &viewed);
+  return 0;
+}
+
+int64_t jyt_llvm_arg_mi_to_i64(JytValue *value) {
+  if (__builtin_expect(jyt_mi_is_inline(value), 1)) return jyt_mi_decode_inline(value);
+  return jyt_llvm_arg_mi_to_i64_slow(value);
+}
+
 JytValue *jyt_llvm_mi_to_dynamic(JytValue *value) {
   if (__builtin_expect(jyt_mi_is_inline(value), 1)) {
     return jyt_llvm_box_value(jyt_i64_to_value(jyt_mi_decode_inline(value)));
@@ -1904,6 +1964,24 @@ JytValue *jyt_llvm_checked_mi_value(JytValue *value) {
   JytValue viewed = *value;
   if (!jyt_int_is_canonical(viewed)) {
     jyt_runtime_error("return type mismatch: expected Int payload at checked return boundary");
+    return jyt_mi_encode_inline(0);
+  }
+  if (viewed.kind == JYT_INT) {
+    int64_t iv = (int64_t)viewed.as.int_value;
+    if (jyt_i64_fits_mi(iv)) return jyt_mi_encode_inline(iv);
+  }
+  return jyt_llvm_box_value(jyt_value_clone(viewed));
+}
+
+JytValue *jyt_llvm_checked_arg_mi_value(JytValue *value) {
+  if (!value) {
+    jyt_runtime_error("argument type mismatch: expected Int, got nil");
+    return jyt_mi_encode_inline(0);
+  }
+  if (jyt_mi_is_inline(value)) return value;
+  JytValue viewed = *value;
+  if (!jyt_int_is_canonical(viewed)) {
+    jyt_checked_arg_mismatch("Int", &viewed);
     return jyt_mi_encode_inline(0);
   }
   if (viewed.kind == JYT_INT) {

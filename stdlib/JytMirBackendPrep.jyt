@@ -104,9 +104,13 @@ private fn bprep_binary_sym(bop, core_reps, res_rep, contract, take0)
 end
 
 private fn bprep_unbox_dyn_sym(op, res_rep, contract, fn_ir)
+  let is_arg = JytIr.opt_bool(contract, 'arg_boundary', false)
   if res_rep == JytIr.REP_I64()
     if JytIr.opt_bool(contract, 'range_bound', false)
       return 'jyt_llvm_range_bound_i64'
+    end
+    if is_arg
+      return 'jyt_llvm_checked_arg_int_i64'
     end
     return 'jyt_llvm_checked_int_i64'
   elsif res_rep == JytIr.REP_STRING16() and JytIr.opt_bool(contract, 'proven_str', false)
@@ -114,16 +118,28 @@ private fn bprep_unbox_dyn_sym(op, res_rep, contract, fn_ir)
   elsif res_rep == JytIr.REP_DYNAMIC() and op.result != nil and fn_ir.values[op.result].type == JytHirTypes.TY_NIL()
     return 'jyt_llvm_checked_nil_value'
   elsif res_rep == JytIr.REP_MANAGED_INT()
+    if is_arg
+      return 'jyt_llvm_checked_arg_mi_value'
+    end
     return 'jyt_llvm_checked_mi_value'
   elsif res_rep == JytIr.REP_STRING16()
+    if is_arg
+      return 'jyt_llvm_checked_arg_string_value'
+    end
     return 'jyt_llvm_checked_string_value'
   elsif res_rep == JytIr.REP_CALLABLE()
     return 'jyt_llvm_checked_callable_value'
   elsif res_rep == JytIr.REP_ACTOR()
     return 'jyt_llvm_checked_actor_value'
   elsif res_rep == JytIr.REP_BOOL()
+    if is_arg
+      return 'jyt_llvm_checked_arg_bool_i64'
+    end
     return 'jyt_llvm_checked_bool_i64'
   elsif res_rep == JytIr.REP_F64()
+    if is_arg
+      return 'jyt_llvm_checked_arg_float_f64'
+    end
     return 'jyt_llvm_checked_float_f64'
   end
   return ''
@@ -140,6 +156,9 @@ private fn bprep_convert_sym(op, core_reps, res_rep, contract, fn_ir)
     if res_rep == JytIr.REP_DYNAMIC()
       return 'jyt_llvm_mi_to_dynamic'
     elsif res_rep == JytIr.REP_I64()
+      if JytIr.opt_bool(contract, 'arg_boundary', false)
+        return 'jyt_llvm_arg_mi_to_i64'
+      end
       return 'jyt_llvm_mi_to_i64'
     end
     return 'jyt_llvm_mi_to_f64'

@@ -1456,6 +1456,22 @@ private fn physical_observe(state, operation)
   return physical_error(state, 'unsupported observe contract: ' + to_s(mode))
 end
 
+private fn physical_mark_arg_converts(state, before_len)
+  if state.error != nil or len(state.operations) <= before_len
+    return state
+  end
+  let ops = state.operations
+  let st_det = {...state, operations: []}
+  for i in before_len..<len(ops)
+    let op = ops[i]
+    if op.op == JytIr.OP_CONVERT() and has?(op.attributes, 'physical') and op.attributes.physical != nil and has?(op.attributes.physical, 'effects') and op.attributes.physical.effects.may_fail
+      let phys = {...op.attributes.physical, arg_boundary: true}
+      set ops = put(ops, i, {...op, attributes: {...op.attributes, physical: phys}})
+    end
+  end
+  return {...st_det, operations: ops}
+end
+
 private fn physical_ensure_i64_operand(state, op_id, origin)
   if state.error != nil
     return {state: state, value: op_id}
@@ -1467,7 +1483,9 @@ private fn physical_ensure_i64_operand(state, op_id, origin)
     return {state: state, value: op_id}
   end
   if val.representation == JytIr.REP_MANAGED_INT() or (val.type == int_t and JytIntRanges.fits_i64?(val.range))
-    return physical_convert(state, op_id, physical_slot(int_t, i64, false), nil, origin)
+    let before_ops = len(state.operations)
+    let conv = physical_convert(state, op_id, physical_slot(int_t, i64, false), nil, origin)
+    return {state: physical_mark_arg_converts(conv.state, before_ops), value: conv.value}
   end
   let dyn = JytIr.REP_DYNAMIC()
   let boxed = physical_convert(state, op_id, physical_slot(JytHirTypes.TY_VALUE(), dyn, false), nil, origin)
@@ -1475,7 +1493,7 @@ private fn physical_ensure_i64_operand(state, op_id, origin)
     return boxed
   end
   let i64_tmp = physical_temporary(boxed.state, val, i64, int_t)
-  let chk_contract = {...physical_op_contract([dyn], i64, true, false, false), c_long_mask: 65536, result_type: int_t}
+  let chk_contract = {...physical_op_contract([dyn], i64, true, false, false), c_long_mask: 65536, result_type: int_t, arg_boundary: true}
   let next_st = physical_append(i64_tmp.state, JytIr.operation(JytIr.OP_CONVERT(), i64_tmp.value, [boxed.value], {physical: chk_contract}, origin))
   return {state: next_st, value: i64_tmp.value}
 end
@@ -1833,6 +1851,7 @@ private fn physical_convert_extern_spec_args(state, operands, spec, origin)
     let rep = spec.param_reps[i]
     let tp = spec.param_types[i]
     let step = nil
+    let before_ops = len(cur.operations)
     if rep == JytIr.REP_I64()
       set step = physical_ensure_i64_operand(cur, operands[i], origin)
     elsif rep == JytIr.REP_STRING16()
@@ -1840,7 +1859,7 @@ private fn physical_convert_extern_spec_args(state, operands, spec, origin)
     else
       set step = physical_convert(cur, operands[i], physical_slot(tp, rep, false), nil, origin)
     end
-    set cur = step.state
+    set cur = physical_mark_arg_converts(step.state, before_ops)
     set conv_ops = push(conv_ops, step.value)
     if spec.param_c_long[i]
       set c_long_mask = c_long_mask | (1 << i)
