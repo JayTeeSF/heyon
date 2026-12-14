@@ -432,6 +432,10 @@ private fn llvm_ensure_flat_borrow_helper(emitter)
     return emitter
   end
   let cur = llvm_declare(emitter, 'jyt_llvm_field_borrow_flat_ic_into', 'ptr', ['ptr', 'ptr', 'i64', 'ptr', 'ptr', 'ptr'])
+  let sh_shift = '5'
+  if emitter.value_layout == 'compact16'
+    set sh_shift = '4'
+  end
   let body = join([
     'define private ptr @.hey.flat.borrow.into(ptr %p, ptr %key, i64 %klen, ptr %ic, ptr %fic, ptr %tmp) alwaysinline {',
     'entry:',
@@ -451,7 +455,31 @@ private fn llvm_ensure_flat_borrow_helper(emitter)
     '  %cap = load i32, ptr %cap_p, align 4',
     '  %fbit = and i32 %cap, 268435456',
     '  %is_flat = icmp ne i32 %fbit, 0',
-    '  br i1 %is_flat, label %chk_lid, label %slow, !prof !0',
+    '  br i1 %is_flat, label %chk_lid, label %chk_shaped',
+    'chk_shaped:',
+    '  %sbit = and i32 %cap, 1073741824',
+    '  %is_sh = icmp ne i32 %sbit, 0',
+    '  br i1 %is_sh, label %chk_sh_ic, label %slow, !prof !0',
+    'chk_sh_ic:',
+    '  %sid_p = getelementptr inbounds i8, ptr %obj, i64 12',
+    '  %sid = load i32, ptr %sid_p, align 4',
+    '  %sh1 = shl i32 %sid, 1',
+    '  %stag = or i32 %sh1, 1',
+    '  %scached = load atomic i64, ptr %ic monotonic, align 8',
+    '  %swant64 = lshr i64 %scached, 32',
+    '  %swant = trunc i64 %swant64 to i32',
+    '  %shit = icmp eq i32 %stag, %swant',
+    '  br i1 %shit, label %chk_sh_slot, label %slow, !prof !0',
+    'chk_sh_slot:',
+    '  %sslot32 = trunc i64 %scached to i32',
+    '  %sslot_ok = icmp ne i32 %sslot32, -1',
+    '  br i1 %sslot_ok, label %fast_sh, label %slow, !prof !0',
+    'fast_sh:',
+    '  %sslot64 = zext i32 %sslot32 to i64',
+    '  %soff = shl i64 %sslot64, ' + sh_shift,
+    '  %spos = add i64 %soff, 24',
+    '  %sptr = getelementptr inbounds i8, ptr %obj, i64 %spos',
+    '  ret ptr %sptr',
     'chk_lid:',
     '  %ent_p = getelementptr inbounds i8, ptr %obj, i64 16',
     '  %desc = load ptr, ptr %ent_p, align 8',
@@ -599,8 +627,57 @@ private fn llvm_ensure_flat_borrow_obj_helper(emitter)
     return emitter
   end
   let cur = llvm_declare(emitter, 'jyt_llvm_field_borrow_flat_ic_into', 'ptr', ['ptr', 'ptr', 'i64', 'ptr', 'ptr', 'ptr'])
-  let head = llvm_flat_obj_prefix('define private ptr @.hey.flat.borrow.into.obj(ptr nonnull %p, ptr %key, i64 %klen, ptr %ic, ptr %fic, ptr %tmp) alwaysinline {')
-  let tail = [
+  let sh_shift = '5'
+  if emitter.value_layout == 'compact16'
+    set sh_shift = '4'
+  end
+  let body = join([
+    'define private ptr @.hey.flat.borrow.into.obj(ptr nonnull %p, ptr %key, i64 %klen, ptr %ic, ptr %fic, ptr %tmp) alwaysinline {',
+    'entry:',
+    '  %obj_p = getelementptr inbounds i8, ptr %p, i64 8',
+    '  %obj = load ptr, ptr %obj_p, align 8',
+    '  %obj_ok = icmp ne ptr %obj, null',
+    '  br i1 %obj_ok, label %chk_flat, label %slow, !prof !0',
+    'chk_flat:',
+    '  %cap_p = getelementptr inbounds i8, ptr %obj, i64 8',
+    '  %cap = load i32, ptr %cap_p, align 4',
+    '  %fbit = and i32 %cap, 268435456',
+    '  %is_flat = icmp ne i32 %fbit, 0',
+    '  br i1 %is_flat, label %chk_lid, label %chk_shaped',
+    'chk_shaped:',
+    '  %sbit = and i32 %cap, 1073741824',
+    '  %is_sh = icmp ne i32 %sbit, 0',
+    '  br i1 %is_sh, label %chk_sh_ic, label %slow, !prof !0',
+    'chk_sh_ic:',
+    '  %sid_p = getelementptr inbounds i8, ptr %obj, i64 12',
+    '  %sid = load i32, ptr %sid_p, align 4',
+    '  %sh1 = shl i32 %sid, 1',
+    '  %stag = or i32 %sh1, 1',
+    '  %scached = load atomic i64, ptr %ic monotonic, align 8',
+    '  %swant64 = lshr i64 %scached, 32',
+    '  %swant = trunc i64 %swant64 to i32',
+    '  %shit = icmp eq i32 %stag, %swant',
+    '  br i1 %shit, label %chk_sh_slot, label %slow, !prof !0',
+    'chk_sh_slot:',
+    '  %sslot32 = trunc i64 %scached to i32',
+    '  %sslot_ok = icmp ne i32 %sslot32, -1',
+    '  br i1 %sslot_ok, label %fast_sh, label %slow, !prof !0',
+    'fast_sh:',
+    '  %sslot64 = zext i32 %sslot32 to i64',
+    '  %soff = shl i64 %sslot64, ' + sh_shift,
+    '  %spos = add i64 %soff, 24',
+    '  %sptr = getelementptr inbounds i8, ptr %obj, i64 %spos',
+    '  ret ptr %sptr',
+    'chk_lid:',
+    '  %ent_p = getelementptr inbounds i8, ptr %obj, i64 16',
+    '  %desc = load ptr, ptr %ent_p, align 8',
+    '  %lid_p = getelementptr inbounds i8, ptr %desc, i64 12',
+    '  %lid = load i32, ptr %lid_p, align 4',
+    '  %cached = load atomic i64, ptr %fic monotonic, align 8',
+    '  %want64 = lshr i64 %cached, 32',
+    '  %want = trunc i64 %want64 to i32',
+    '  %hit = icmp eq i32 %lid, %want',
+    '  br i1 %hit, label %fast, label %slow, !prof !0',
     'fast:', '  %sk_sh = lshr i64 %cached, 16', '  %sk = and i64 %sk_sh, 65535', '  %off = and i64 %cached, 65535',
     '  %fp = getelementptr inbounds i8, ptr %obj, i64 %off', '  %is_v = icmp eq i64 %sk, 5', '  br i1 %is_v, label %fast_v, label %chk_i',
     'fast_v:', '  ret ptr %fp',
@@ -611,10 +688,35 @@ private fn llvm_ensure_flat_borrow_obj_helper(emitter)
     'chk_b:', '  %is_b = icmp eq i64 %sk, 3', '  br i1 %is_b, label %fast_b, label %slow',
     'fast_b:', '  %bv8 = load i8, ptr %fp, align 1', '  %bv64 = zext i8 %bv8 to i64', '  store i32 3, ptr %tmp, align 4', '  store i64 %bv64, ptr %tp2, align 8', '  ret ptr %tmp',
     'slow:', '  %sv = tail call ptr @jyt_llvm_field_borrow_flat_ic_into(ptr %p, ptr %key, i64 %klen, ptr %ic, ptr %fic, ptr %tmp)', '  ret ptr %sv', '}'
-  ]
+  ], "\n")
   let bodies = cur.fn_bodies_by_sym
   let cur_det = {...cur, fn_bodies_by_sym: {}}
-  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, llvm_join_line_parts(head, tail))}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_mi_release_helper(emitter)
+  let hsym = '.jyt.release.mi'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(emitter, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
+  let body = join([
+    'define private void @.jyt.release.mi(ptr %p) alwaysinline {',
+    'entry:',
+    '  %pi = ptrtoint ptr %p to i64',
+    '  %bit = and i64 %pi, 1',
+    '  %is_smi = icmp ne i64 %bit, 0',
+    '  br i1 %is_smi, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  tail call void @jyt_llvm_release_value_ptr(ptr %p)',
+    '  ret void',
+    '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
 end
 
 private fn llvm_ensure_is_nonnil_safe_helper(emitter)
@@ -2048,7 +2150,12 @@ private fn llvm_emit_drop_op(cur_in, out_in, op, fn_ir, prep, op_tag)
     let areps = fn_ir.values[droot].stack_arr_reps
     for k in 0..<len(areps)
       let rk = areps[k]
-      if JytIr.rep_box?(rk)
+      if rk == JytIr.REP_MANAGED_INT()
+        set cur = llvm_ensure_mi_release_helper(cur)
+        let dval = '%sarr_dv_' + op_tag + '_' + to_s(k)
+        set out = push(out, '  ' + dval + ' = load ptr, ptr %sarr_' + to_s(droot) + '_' + to_s(k) + ', align 8')
+        set out = push(out, '  call void @.jyt.release.mi(ptr ' + dval + ')')
+      elsif JytIr.rep_box?(rk)
         set cur = llvm_declare(cur, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
         let dval = '%sarr_dv_' + op_tag + '_' + to_s(k)
         set out = push(out, '  ' + dval + ' = load ptr, ptr %sarr_' + to_s(droot) + '_' + to_s(k) + ', align 8')
@@ -2073,6 +2180,10 @@ private fn llvm_emit_drop_op(cur_in, out_in, op, fn_ir, prep, op_tag)
   end
   if has?(prep, 'immortal_const') and prep.immortal_const[droot]
     return {emitter: cur, lines: out}
+  end
+  if drop_rep == JytIr.REP_MANAGED_INT()
+    set cur = llvm_ensure_mi_release_helper(cur)
+    return {emitter: cur, lines: push(out, '  call void @.jyt.release.mi(ptr ' + prep.expr_map[op.operands[0]] + ')')}
   end
   set cur = llvm_declare(cur, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
   return {emitter: cur, lines: push(out, '  call void @jyt_llvm_release_value_ptr(ptr ' + prep.expr_map[op.operands[0]] + ')')}
@@ -4368,7 +4479,7 @@ private fn llvm_emit_fast_loop_strip_mined(emitter, lines_in, fn_ir, plan, fast_
   return {emitter: sp_em.emitter, lines: push(sp_em.lines, '  br label %bb_' + b + '_fast')}
 end
 
-private fn llvm_emit_fast_loop_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx, exit_lbl, skip_sp, target_grid, prep_init, has_cf, cf_ctx, traits)
+private fn llvm_emit_fast_loop_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx, exit_lbl, skip_sp, loop_md, target_grid, prep_init, has_cf, cf_ctx, traits)
   let cur = emitter
   let bid = plan.hdr_id
   let body_id = plan.body_id
@@ -4399,7 +4510,7 @@ private fn llvm_emit_fast_loop_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx
     set cur = stp.emitter
     set lines = stp.lines
   end
-  return {emitter: cur, lines: push(lines, '  br label %bb_' + to_s(bid) + sfx)}
+  return {emitter: cur, lines: push(lines, '  br label %bb_' + to_s(bid) + sfx + loop_md)}
 end
 
 private fn llvm_emit_fast_array_loop(emitter, lines_in, fn_ir, plan, target_grid, prep, has_cf, cf_ctx, traits)
@@ -4411,13 +4522,33 @@ private fn llvm_emit_fast_array_loop(emitter, lines_in, fn_ir, plan, target_grid
   if plan.needs_fast_done
     set fast_exit_lbl = '%bb_' + to_s(bid) + '_fast_done'
   end
+  let sp_mode = JytMirBackendPrep.block_safepoint_mode(fn_ir, bid, traits.has_call)
+  let use_strip = plan.strip_mine_sp
+  let fast_loop_md = ''
+  if use_strip and sp_mode == 0
+    let f64_chk = llvm_collect_strip_defer_f64(fn_ir, plan, fast_prep)
+    if len(f64_chk.check_pids) == 0
+      set use_strip = false
+      let indirect_mut = false
+      for a in plan.arrays
+        if a.mut and !a.need_iv_bound and len(a.affine_checks) == 0
+          set indirect_mut = true
+        end
+      end
+      if indirect_mut and len(fn_ir.blocks[plan.body_id].operations) <= 20
+        set fast_loop_md = ', !llvm.loop !4'
+      else
+        set fast_loop_md = ', !llvm.loop !2'
+      end
+    end
+  end
   let arm_f = nil
   let fast_exit_pfx = '%vf_'
-  if plan.strip_mine_sp
+  if use_strip
     set arm_f = llvm_emit_fast_loop_strip_mined(pre.emitter, pre.lines, fn_ir, plan, fast_prep, fast_exit_lbl, target_grid, prep, has_cf, cf_ctx, traits)
     set fast_exit_pfx = '%vo_'
   else
-    set arm_f = llvm_emit_fast_loop_arm(pre.emitter, pre.lines, fn_ir, plan, fast_prep, '_fast', fast_exit_lbl, false, target_grid, prep, has_cf, cf_ctx, traits)
+    set arm_f = llvm_emit_fast_loop_arm(pre.emitter, pre.lines, fn_ir, plan, fast_prep, '_fast', fast_exit_lbl, false, fast_loop_md, target_grid, prep, has_cf, cf_ctx, traits)
   end
   let cur = arm_f.emitter
   let flines = arm_f.lines
@@ -4453,7 +4584,7 @@ private fn llvm_emit_fast_array_loop(emitter, lines_in, fn_ir, plan, target_grid
     end
     set flines = push(flines, '  br label %bb_' + to_s(bid) + '_exit')
   end
-  let arm_s = llvm_emit_fast_loop_arm(cur, flines, fn_ir, plan, slow_prep, '_slow', '%bb_' + to_s(bid) + '_exit', false, target_grid, prep, has_cf, cf_ctx, traits)
+  let arm_s = llvm_emit_fast_loop_arm(cur, flines, fn_ir, plan, slow_prep, '_slow', '%bb_' + to_s(bid) + '_exit', false, '', target_grid, prep, has_cf, cf_ctx, traits)
   let as_em = arm_s.emitter
   let as_lines = arm_s.lines
   let _d = {...arm_s, lines: []}
@@ -5851,35 +5982,7 @@ private fn llvm_emit_fast_mb_bodies(emitter, lines_in, fn_ir, plan, arm_prep, sf
   return {emitter: cur, lines: lines}
 end
 
-private fn llvm_emit_fast_mb_strip_mined(emitter, lines_in, fn_ir, plan, fast_prep, target_grid, prep_init, has_cf, cf_ctx, traits)
-  let outer_prep = llvm_remap_loop_prep(prep_init, plan.loop_defs, '%vo_', 'o', [], true)
-  let bid = plan.hdr_id
-  let b = to_s(bid)
-  let out_em = llvm_emit_fast_loop_strip_outer(emitter, lines_in, fn_ir, plan, outer_prep, '%bb_' + to_s(plan.exit_id), '%bb_' + b + '_chunk_sp', target_grid, prep_init, has_cf, cf_ctx, traits)
-  let hdr = fn_ir.blocks[bid]
-  let lines = push(out_em.lines, 'bb_' + b + '_inner:')
-  for p_idx in 0..<len(hdr.parameters)
-    let pid = hdr.parameters[p_idx]
-    let pty = llvm_type(fn_ir.values[pid].representation)
-    let b_expr = fast_prep.expr_map[plan.back_edge.arguments[p_idx]]
-    set lines = push(lines, '  %vf_' + to_s(pid) + ' = phi ' + pty + ' [ %vo_' + to_s(pid) + ', %bb_' + b + '_chunk ], [ ' + b_expr + ', %bb_' + to_s(plan.latch_id) + '_fast ]')
-  end
-  set lines = push(lines, '  %icond_' + b + ' = ' + out_em.cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', %clim_' + b)
-  set lines = push(lines, '  br i1 %icond_' + b + ', label %bb_' + to_s(plan.entry_body) + '_fast, label %bb_' + b + '_chunk_end')
-  let bm = llvm_emit_fast_mb_bodies(out_em.emitter, lines, fn_ir, plan, fast_prep, '_fast', '%bb_' + b + '_inner', target_grid, has_cf, cf_ctx, traits)
-  let fl = push(bm.lines, 'bb_' + b + '_chunk_end:')
-  let more_cmp = 'icmp slt'
-  if plan.iv.is_le
-    set more_cmp = 'icmp sle'
-  end
-  set fl = push(fl, '  %cmore_' + b + ' = ' + more_cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', ' + plan.iv.bound_expr)
-  set fl = push(fl, '  br i1 %cmore_' + b + ', label %bb_' + b + '_chunk_sp, label %bb_' + to_s(plan.exit_id))
-  set fl = push(fl, 'bb_' + b + '_chunk_sp:')
-  let sp_em = llvm_emit_block_safepoint(bm.emitter, fl, fn_ir, bid, traits.has_call)
-  return {emitter: sp_em.emitter, lines: push(sp_em.lines, '  br label %bb_' + b + '_fast')}
-end
-
-private fn llvm_emit_fast_multiblock_ro_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx, target_grid, prep_init, has_cf, cf_ctx, traits)
+private fn llvm_emit_fast_mb_arm_core(emitter, lines_in, fn_ir, plan, arm_prep, sfx, init_pred_lbl, skip_sp, target_grid, prep_init, has_cf, cf_ctx, traits)
   let cur = emitter
   let bid = plan.hdr_id
   let hdr = fn_ir.blocks[bid]
@@ -5889,11 +5992,13 @@ private fn llvm_emit_fast_multiblock_ro_arm(emitter, lines_in, fn_ir, plan, arm_
     let pty = llvm_type(fn_ir.values[pid].representation)
     let i_expr = prep_init.expr_map[plan.init_edge.arguments[p_idx]]
     let b_expr = arm_prep.expr_map[plan.back_edge.arguments[p_idx]]
-    set lines = push(lines, '  ' + llvm_lhs_var(arm_prep, pid) + ' = phi ' + pty + ' [ ' + i_expr + ', %bb_' + to_s(bid) + ' ], [ ' + b_expr + ', %bb_' + to_s(plan.latch_id) + sfx + ' ]')
+    set lines = push(lines, '  ' + llvm_lhs_var(arm_prep, pid) + ' = phi ' + pty + ' [ ' + i_expr + ', ' + init_pred_lbl + ' ], [ ' + b_expr + ', %bb_' + to_s(plan.latch_id) + sfx + ' ]')
   end
-  let sp_em = llvm_emit_block_safepoint(cur, lines, fn_ir, bid, traits.has_call)
-  set cur = sp_em.emitter
-  set lines = sp_em.lines
+  if !skip_sp
+    let sp_em = llvm_emit_block_safepoint(cur, lines, fn_ir, bid, traits.has_call)
+    set cur = sp_em.emitter
+    set lines = sp_em.lines
+  end
   for pos in 0..<len(hdr.operations)
     let stp = llvm_emit_block_op_step(cur, lines, hdr.operations[pos], fn_ir, bid, pos, target_grid, arm_prep, has_cf, cf_ctx, traits.max_argv)
     set cur = stp.emitter
@@ -5903,12 +6008,76 @@ private fn llvm_emit_fast_multiblock_ro_arm(emitter, lines_in, fn_ir, plan, arm_
   return llvm_emit_fast_mb_bodies(cur, lines, fn_ir, plan, arm_prep, sfx, '', target_grid, has_cf, cf_ctx, traits)
 end
 
+private fn llvm_emit_fast_mb_strip_mined(emitter, lines_in, fn_ir, plan, fast_prep, target_grid, prep_init, has_cf, cf_ctx, traits)
+  let outer_prep = llvm_remap_loop_prep(prep_init, plan.loop_defs, '%vo_', 'o', [], true)
+  let bid = plan.hdr_id
+  let b = to_s(bid)
+  let hdr = fn_ir.blocks[bid]
+  let cur = emitter
+  let lines = lines_in
+  let strip_lbl = 'bb_' + b + '_fast'
+  let strip_init_pred = '%bb_' + b
+  if plan.iv.dir == 1 and plan.iv.hi_iv_vid < 0 and plan.iv.init_val == 0
+    let flat_prep = llvm_remap_loop_prep(prep_init, plan.loop_defs, '%vfl_', 'fl', llvm_build_loop_dense_map(plan, prep_init), true)
+    let short_cmp = 'icmp sle'
+    if plan.iv.is_le
+      set short_cmp = 'icmp slt'
+    end
+    set lines = push(lines, 'bb_' + b + '_fast:')
+    set lines = push(lines, '  %mb_short_' + b + ' = ' + short_cmp + ' i64 ' + plan.iv.bound_expr + ', 4096')
+    set lines = push(lines, '  br i1 %mb_short_' + b + ', label %bb_' + b + '_flat, label %bb_' + b + '_strip')
+    let fl_em = llvm_emit_fast_mb_arm_core(cur, lines, fn_ir, plan, flat_prep, '_flat', '%bb_' + b + '_fast', true, target_grid, prep_init, has_cf, cf_ctx, traits)
+    set cur = fl_em.emitter
+    set lines = fl_em.lines
+    set strip_lbl = 'bb_' + b + '_strip'
+    set strip_init_pred = '%bb_' + b + '_fast'
+  end
+  set lines = push(lines, strip_lbl + ':')
+  for p_idx in 0..<len(hdr.parameters)
+    let pid = hdr.parameters[p_idx]
+    let pty = llvm_type(fn_ir.values[pid].representation)
+    let i_expr = prep_init.expr_map[plan.init_edge.arguments[p_idx]]
+    set lines = push(lines, '  %vo_' + to_s(pid) + ' = phi ' + pty + ' [ ' + i_expr + ', ' + strip_init_pred + ' ], [ %vf_' + to_s(pid) + ', %bb_' + b + '_chunk_sp ]')
+  end
+  for pos in 0..<len(hdr.operations)
+    let stp = llvm_emit_block_op_step(cur, lines, hdr.operations[pos], fn_ir, bid, pos, target_grid, outer_prep, has_cf, cf_ctx, traits.max_argv)
+    set cur = stp.emitter
+    set lines = stp.lines
+  end
+  set lines = push(lines, '  br i1 ' + outer_prep.expr_map[hdr.terminator.operands[0]] + ', label %bb_' + b + '_chunk, label %bb_' + to_s(plan.exit_id))
+  let ch = llvm_emit_strip_chunk_block(lines, bid, plan.iv)
+  set lines = push(ch.lines, 'bb_' + b + '_inner:')
+  for p_idx in 0..<len(hdr.parameters)
+    let pid = hdr.parameters[p_idx]
+    let pty = llvm_type(fn_ir.values[pid].representation)
+    let b_expr = fast_prep.expr_map[plan.back_edge.arguments[p_idx]]
+    set lines = push(lines, '  %vf_' + to_s(pid) + ' = phi ' + pty + ' [ %vo_' + to_s(pid) + ', %bb_' + b + '_chunk ], [ ' + b_expr + ', %bb_' + to_s(plan.latch_id) + '_fast ]')
+  end
+  set lines = push(lines, '  %icond_' + b + ' = ' + ch.cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', %clim_' + b)
+  set lines = push(lines, '  br i1 %icond_' + b + ', label %bb_' + to_s(plan.entry_body) + '_fast, label %bb_' + b + '_chunk_end')
+  let bm = llvm_emit_fast_mb_bodies(cur, lines, fn_ir, plan, fast_prep, '_fast', '%bb_' + b + '_inner', target_grid, has_cf, cf_ctx, traits)
+  let fl = push(bm.lines, 'bb_' + b + '_chunk_end:')
+  let more_cmp = 'icmp slt'
+  if plan.iv.is_le
+    set more_cmp = 'icmp sle'
+  end
+  set fl = push(fl, '  %cmore_' + b + ' = ' + more_cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', ' + plan.iv.bound_expr)
+  set fl = push(fl, '  br i1 %cmore_' + b + ', label %bb_' + b + '_chunk_sp, label %bb_' + to_s(plan.exit_id))
+  set fl = push(fl, 'bb_' + b + '_chunk_sp:')
+  let sp_em = llvm_emit_block_safepoint(bm.emitter, fl, fn_ir, bid, traits.has_call)
+  return {emitter: sp_em.emitter, lines: push(sp_em.lines, '  br label %' + strip_lbl)}
+end
+
+private fn llvm_emit_fast_multiblock_ro_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx, target_grid, prep_init, has_cf, cf_ctx, traits)
+  return llvm_emit_fast_mb_arm_core(emitter, lines_in, fn_ir, plan, arm_prep, sfx, '%bb_' + to_s(plan.hdr_id), false, target_grid, prep_init, has_cf, cf_ctx, traits)
+end
+
 private fn llvm_emit_fast_multiblock_ro_loop(emitter, lines_in, fn_ir, plan, target_grid, prep, has_cf, cf_ctx, traits)
   let pre = llvm_emit_fast_loop_preheader(emitter, lines_in, plan, prep)
   let fast_prep = llvm_remap_loop_prep(prep, plan.loop_defs, '%vf_', 'f', llvm_build_loop_dense_map(plan, prep), true)
   let slow_prep = llvm_remap_loop_prep(prep, plan.loop_defs, '%vs_', 's', [], false)
   let arm_f = nil
-  if plan.strip_mine_sp
+  if plan.strip_mine_sp and JytMirBackendPrep.block_safepoint_mode(fn_ir, plan.hdr_id, traits.has_call) != 0
     set arm_f = llvm_emit_fast_mb_strip_mined(pre.emitter, pre.lines, fn_ir, plan, fast_prep, target_grid, prep, has_cf, cf_ctx, traits)
   else
     set arm_f = llvm_emit_fast_multiblock_ro_arm(pre.emitter, pre.lines, fn_ir, plan, fast_prep, '_fast', target_grid, prep, has_cf, cf_ctx, traits)
@@ -8802,6 +8971,8 @@ private fn llvm_assemble_sections(emitter, meta)
   set sections = push(sections, '!1 = !{!"branch_weights", i32 1, i32 2000}')
   set sections = push(sections, '!2 = distinct !{!2, !3}')
   set sections = push(sections, '!3 = !{!"llvm.loop.vectorize.enable", i1 true}')
+  set sections = push(sections, '!4 = distinct !{!4, !5}')
+  set sections = push(sections, '!5 = !{!"llvm.loop.unroll.count", i32 4}')
   return join(push(sections, ''), "\n")
 end
 
