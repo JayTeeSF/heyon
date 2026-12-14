@@ -27,8 +27,6 @@ RUN apk add --no-cache \
       pkgconf \
       postgresql-dev \
       ruby \
-      ruby-etc \
-      ruby-json \
       sqlite \
       sqlite-dev \
       sqlite-static \

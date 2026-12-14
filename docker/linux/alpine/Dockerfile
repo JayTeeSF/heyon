@@ -34,7 +34,7 @@ ENTRYPOINT ["hey"]
 CMD ["--help"]
 
 FROM alpine:${ALPINE_VERSION} AS dev
-RUN apk add --no-cache build-base ruby ruby-etc ruby-json bash xz openssl-dev openssl clang lld llvm linux-headers
+RUN apk add --no-cache build-base ruby bash xz openssl-dev openssl clang lld llvm linux-headers
 COPY --from=build /out/hey /opt/hey
 RUN mkdir -p /usr/bin/subcmds \
  && ln -sf /opt/hey/bin/jayotee /usr/bin/jayotee \

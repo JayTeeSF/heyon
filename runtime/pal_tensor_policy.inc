@@ -100,7 +100,11 @@ static void jyt_tensor_hw_profile_init(JytTensorHwProfile *prof) {
     prof->gpu_flops_per_us_f64 = 0.0;
     prof->gpu_bytes_per_us = 2.5e5;
     prof->gpu_stage_bytes_per_us = 3.0e4;
+#if defined(__APPLE__)
     prof->max_gpu_buf_bytes = (double)jyt_tb.mtl_max_buffer_length;
+#else
+    prof->max_gpu_buf_bytes = 0.0;
+#endif
     prof->gpu_mem_limit_bytes = (double)jyt_tb.gpu_memory_bytes * 0.75;
   } else if (prof->is_cuda) {
     prof->gpu_dispatch_us = 350.0;
