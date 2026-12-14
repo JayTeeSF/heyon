@@ -109,7 +109,7 @@ RELEASE_RUNTIME_MEMBER_OBJS := $(patsubst %,$(BUILD_DIR)/jyt_rt_release_member_%
 RELEASE_THINLTO_MEMBER_OBJS := $(patsubst %,$(BUILD_DIR)/jyt_rt_thinlto_member_%.o,$(RUNTIME_MEMBER_NAMES))
 RUNTIME_IMPLEMENTATION_DEPS := $(RUNTIME_MEMBER_SRCS) runtime/jyt_rt_internal.h runtime/jyt_opt_sketch.h runtime/jyt_str.c runtime/jyt_str.h \
 	runtime/jyt_rt_alloc.c runtime/jyt_rt_errors.c runtime/jyt_rt_strings.c \
-	runtime/jyt_rt_bigint.c runtime/jyt_rt_containers.c runtime/jyt_rt_json.c runtime/jyt_rt_bytes.c \
+	runtime/jyt_rt_bigint.c runtime/jyt_rt_containers.c runtime/jyt_rt_bytes.c \
 	runtime/jyt_rt_callable.c runtime/pal_process_env.c runtime/pal_fs_io.c \
 	runtime/pal_crypto.c runtime/pal_net_tls.c runtime/pal_web.c runtime/pal_ffi.c runtime/pal_tensor.c runtime/pal_gpu_kernel.c \
 	runtime/jyt_rt_actors.c runtime/jyt_rt_workers_jobs.c \

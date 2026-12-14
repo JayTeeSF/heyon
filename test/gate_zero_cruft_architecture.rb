@@ -13,6 +13,7 @@
 # 8. Makefile references zero missing test/* or tools/* scripts; tools/jyt_run.jyt uses AST admission; zero unreferenced
 #    private fns exist in stdlib/Hey*.jyt or tools/hey_*.hey.
 # 9. Zero non-extern annotations, zero *_choose ternary helpers, and zero fn/worker/actor/program blocks > 50 lines.
+# 10. Runtime boundary (docs/humans/runtime-boundary.md lines 38-42): zero C stdlib codec files (jyt_rt_{json,yaml,markdown,base64,url,hex}*.c) or jyt_llvm_json_decode* C symbols.
 
 ROOT = File.expand_path('..', __dir__)
 failures = []
@@ -358,6 +359,7 @@ BANNED_TOKENS = %w[
   HeyTypedIntrinsics
   HeyRuntimeDescriptors
   HeyRuntimeCallables
+  jyt_llvm_json_decode
 ].freeze
 BANNED_REGEX = Regexp.union(BANNED_TOKENS)
 
@@ -853,6 +855,32 @@ end
     sub = Regexp.last_match(1)
     next if VALID_CLI_SUBCMDS.include?(sub) || sub.end_with?('.jyt', '.jyt') || %w[error warning lang runtime].include?(sub)
     failures << "retired CLI subcommand citation `hey #{sub}` in #{rel}:#{ln}"
+  end
+end
+
+# Invariant 18 (docs/humans/runtime-boundary.md lines 38-42):
+# Pure-JAyoTee stdlib owns JSON, YAML, Markdown, Base64, URL, and Hex codecs — never C runtime files or jyt_llvm_json_decode* symbols.
+FORBIDDEN_RUNTIME_CODEC_GLOBS = %w[
+  runtime/jyt_rt_json*.c
+  runtime/jyt_rt_yaml*.c
+  runtime/jyt_rt_markdown*.c
+  runtime/jyt_rt_base64*.c
+  runtime/jyt_rt_url*.c
+  runtime/jyt_rt_hex*.c
+].freeze
+FORBIDDEN_RUNTIME_CODEC_GLOBS.each do |pattern|
+  Dir.glob(File.join(ROOT, pattern)).sort.each do |path|
+    rel = path.delete_prefix("#{ROOT}/")
+    failures << "runtime-boundary violation (docs/humans/runtime-boundary.md:38-42): forbidden C codec file #{rel}"
+  end
+end
+Dir.glob(File.join(ROOT, '{runtime,stdlib,tools}/**/*.{c,h,inc,jyt}')).sort.each do |path|
+  rel = path.delete_prefix("#{ROOT}/")
+  content = File.read(path, mode: 'rb')
+  next unless content.include?('jyt_llvm_json_decode')
+  content.each_line.with_index(1) do |line, lineno|
+    next unless line.include?('jyt_llvm_json_decode')
+    failures << "runtime-boundary violation (docs/humans/runtime-boundary.md:38-42): forbidden C JSON decode symbol in #{rel}:#{lineno}: #{line.strip[0, 120]}"
   end
 end
 

@@ -1060,8 +1060,6 @@ JytValue *jyt_llvm_json_put_key_value_owned_ic(JytValue *object, const char *key
 JytValue *jyt_llvm_json_put_key_value_owned_take_ic(JytValue *object, const char *key, size_t key_len, JytValue *value, _Atomic uint64_t *ic);
 /* wtakeput MOVES the collection out of the caller's box (leaving nil) and the value out of its carrier, returning a FRESH box; legal only for a self-store with a FRESH value box. */
 /* Borrows all input boxes and returns a fresh owned result box. */
-JytValue *jyt_llvm_json_decode_value(JytValue *text);
-JytValue *jyt_llvm_json_decode_result_value(JytValue *text);
 JytValue *jyt_llvm_json_put_value(JytValue *collection, JytValue *key, JytValue *value);
 /* S3 in-place indexed store returns THE SAME box: store it back and SKIP the slot release (releasing is a use-after-free); legal only when sole ownership was proven. */
 JytValue *jyt_llvm_json_push_i64(JytValue *collection, long value);

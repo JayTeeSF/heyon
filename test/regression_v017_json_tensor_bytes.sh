@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Regression test for v0.1.7 Track C:
-#   - Pillar 1: Native C Json.decode / Json.decode_result (RFC 8259 + error parity + RC/scribble safety),
+#   - Pillar 1: Pure-JAyoTee Json.decode / Json.decode_result (RFC 8259 + error parity + RC/scribble safety),
 #               jyt_llvm_json_put_value_* array fast path + COW, jyt_float_parse_text exactness
 #   - Pillar 2: Tensor.from_bytes_with, Tensor.to_bytes, Tensor.from_json_with (f64/f32/i64 bit-exactness + Result errors + lazy GPU probe)
 #   - Pillar 3: Bytes.find_byte (SWAR+memchr), Bytes.hash_slice, Bytes.equals_slice,
