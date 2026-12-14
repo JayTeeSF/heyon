@@ -1381,7 +1381,31 @@ private fn llvm_in_ints?(items, needle)
   return false
 end
 
-private fn llvm_emit_edge_cslot_clears(lines, fn_ir, edge, has_cf, cf_ctx)
+private fn llvm_cf_skip_vid?(cf_ctx, vid)
+  if cf_ctx != nil and has?(cf_ctx, 'skip_vids')
+    return cf_ctx.skip_vids[cf_ctx.roots[vid]]
+  end
+  return false
+end
+
+private fn llvm_eff_cslot(fn_ir, vid, cf_ctx)
+  if vid == nil or vid < 0
+    return -1
+  end
+  let r = vid
+  if cf_ctx != nil and has?(cf_ctx, 'roots') and vid < len(cf_ctx.roots)
+    set r = cf_ctx.roots[vid]
+  end
+  if llvm_cf_skip_vid?(cf_ctx, r)
+    return -1
+  end
+  if cf_ctx != nil and has?(cf_ctx, 'slot_override') and r < len(cf_ctx.slot_override) and cf_ctx.slot_override[r] >= 0
+    return cf_ctx.slot_override[r]
+  end
+  return JytMirBackendPrep.value_cleanup_slot(fn_ir, vid)
+end
+
+private fn llvm_emit_edge_cslot_clears(lines, fn_ir, edge, prep, has_cf, cf_ctx)
   if !has_cf
     return lines
   end
@@ -1389,10 +1413,17 @@ private fn llvm_emit_edge_cslot_clears(lines, fn_ir, edge, has_cf, cf_ctx)
   let cleared = []
   let tparams = fn_ir.blocks[edge.target].parameters
   for pi in 0..<len(edge.arguments)
+    let arg = edge.arguments[pi]
+    let tpid = tparams[pi]
+    let skip_a = cf_ctx != nil and has?(cf_ctx, 'skip_vids') and cf_ctx.skip_vids[cf_ctx.roots[arg]]
+    let sid = llvm_eff_cslot(fn_ir, arg, cf_ctx)
+    let psid = llvm_eff_cslot(fn_ir, tpid, cf_ctx)
+    let t_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[tpid]
+    if t_es and psid >= 0 and (sid != psid or skip_a)
+      set out = llvm_emit_cslot_store(out, fn_ir, psid, prep.expr_map[arg], cf_ctx)
+    end
     if JytIr.own_id(edge.ownership[pi]) == JytIr.OWN_TRANSFER()
-      let sid = JytMirBackendPrep.value_cleanup_slot(fn_ir, edge.arguments[pi])
-      let psid = JytMirBackendPrep.value_cleanup_slot(fn_ir, tparams[pi])
-      if sid >= 0 and sid != psid and !llvm_in_ints?(cleared, sid)
+      if !skip_a and sid >= 0 and sid != psid and !llvm_in_ints?(cleared, sid)
         set out = llvm_emit_cslot_clear(out, fn_ir, sid, cf_ctx)
         set cleared = push(cleared, sid)
       end
@@ -1611,57 +1642,6 @@ private fn llvm_lhs_var(prep, res_id)
   return '%v' + to_s(res_id)
 end
 
-private fn llvm_ensure_dense_set_mi_helper(emitter)
-  let obs = JytIr.opt_bool(emitter, 'observes_allocations', false)
-  let hsym = '.jyt.dense.set.mi'
-  if obs
-    set hsym = '.jyt.dense.set.mi.obs'
-  end
-  if has?(emitter.fn_bodies_by_sym, hsym)
-    return emitter
-  end
-  let cur = llvm_declare(emitter, 'jyt_llvm_array_set_mi_take_receiver', 'ptr', ['ptr', 'i64', 'ptr'])
-  let fast_lines = [
-    'fast:',
-    '  %iv = ashr i64 %vi, 1',
-    '  %ep = getelementptr inbounds i64, ptr %items, i64 %idx',
-    '  store i64 %iv, ptr %ep, align 8'
-  ]
-  if obs
-    set cur = llvm_declare(cur, 'jyt_mir_rt_post_dense_puts', 'void', ['i64'])
-    set fast_lines = push(fast_lines, '  call void @jyt_mir_rt_post_dense_puts(i64 1)')
-  end
-  set fast_lines = push(fast_lines, '  ret ptr %c')
-  let head_lines = [
-    'define private ptr @' + hsym + '(ptr %c, ptr %items, ptr %cnt_ptr, i64 %idx, ptr %val) alwaysinline {',
-    'entry:',
-    '  %vi = ptrtoint ptr %val to i64',
-    '  %vbit = and i64 %vi, 1',
-    '  %is_smi = icmp ne i64 %vbit, 0',
-    '  %cnt = load i64, ptr %cnt_ptr, align 8',
-    '  %inb = icmp ult i64 %idx, %cnt',
-    '  %ok = and i1 %is_smi, %inb',
-    '  br i1 %ok, label %fast, label %slow, !prof !0'
-  ]
-  let tail_lines = [
-    'slow:',
-    '  store i64 0, ptr %cnt_ptr, align 8',
-    '  %rv = tail call ptr @jyt_llvm_array_set_mi_take_receiver(ptr %c, i64 %idx, ptr %val)',
-    '  ret ptr %rv',
-    '}'
-  ]
-  let all_lines = head_lines
-  for fl in fast_lines
-    set all_lines = push(all_lines, fl)
-  end
-  for tl in tail_lines
-    set all_lines = push(all_lines, tl)
-  end
-  let bodies = cur.fn_bodies_by_sym
-  let cur_det = {...cur, fn_bodies_by_sym: {}}
-  return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, join(all_lines, "\n"))}
-end
-
 private fn llvm_dense_alias_md(j, n_arrays, has_mut)
   if !has_mut or n_arrays < 2 or n_arrays > 4 or j < 0 or j >= 4
     return ''
@@ -1691,7 +1671,7 @@ private fn llvm_dense_arr_spec(runtime)
   elsif runtime == 'jyt_llvm_array_push_bool_owned' or runtime == 'jyt_llvm_array_push_bool_take_receiver'
     return {mode: 10, d_sym: 'jyt_mir_rt_pre_push_scalar', elem_kind: 2, mut: true, is_push: true}
   elsif runtime == 'jyt_llvm_array_set_mi_take_receiver'
-    return {mode: 11, d_sym: 'jyt_llvm_array_set_mi_take_receiver', elem_kind: 0, mut: true, is_push: false}
+    return {mode: 11, d_sym: 'jyt_mir_rt_dense_set_mi', elem_kind: 0, mut: true, is_push: false}
   end
   return nil
 end
@@ -1781,12 +1761,8 @@ private fn llvm_try_dense_arr_call(emitter, out, op, runtime, prep, core_operand
     if mi_cnt_ptr == ''
       return nil
     end
-    let cur = llvm_ensure_dense_set_mi_helper(emitter)
-    let hsym = '.jyt.dense.set.mi'
-    if JytIr.opt_bool(cur, 'observes_allocations', false)
-      set hsym = '.jyt.dense.set.mi.obs'
-    end
-    return {emitter: cur, lines: push(out, lhs + 'call ptr @' + hsym + '(ptr ' + dinfo.c_expr + ', ptr ' + dinfo.items_expr + ', ptr ' + mi_cnt_ptr + ', i64 ' + prep.expr_map[core_operands[1]] + ', ptr ' + prep.expr_map[core_operands[2]] + ')')}
+    let cur = llvm_declare(emitter, 'jyt_mir_rt_dense_set_mi', 'ptr', ['ptr', 'ptr', 'ptr', 'i64', 'ptr'])
+    return {emitter: cur, lines: push(out, lhs + 'call ptr @jyt_mir_rt_dense_set_mi(ptr ' + dinfo.c_expr + ', ptr ' + dinfo.items_expr + ', ptr ' + mi_cnt_ptr + ', i64 ' + prep.expr_map[core_operands[1]] + ', ptr ' + prep.expr_map[core_operands[2]] + ')')}
   end
   if dinfo.unchecked
     let unc = llvm_try_dense_arr_unchecked(emitter, out, k, lhs, dinfo, prep, core_operands, op_tag)
@@ -1847,10 +1823,46 @@ private fn llvm_emit_small_alloc_class_call(emitter, out, cls, tag)
   return {emitter: cur, lines: push(out, '  ' + blk + ' = call ptr @' + sym + '()'), block_expr: blk}
 end
 
+private fn llvm_inplace_elem_meta(ek)
+  if ek == 0
+    return {sfx: 'i64', store_ty: 'i64', arg_ty: 'i64', align: '8', zero: '0'}
+  elsif ek == 1
+    return {sfx: 'f64', store_ty: 'double', arg_ty: 'double', align: '8', zero: '0.0'}
+  end
+  return {sfx: 'bool', store_ty: 'i8', arg_ty: 'i64', align: '1', zero: '0'}
+end
+
+private fn llvm_try_inplace_arr_set(emitter, out, op, runtime, prep, core_operands, op_tag)
+  if !has?(prep, 'inplace_self') or prep.inplace_self == nil or len(core_operands) < 3
+    return nil
+  end
+  let ip = prep.inplace_self
+  let spec = llvm_dense_arr_spec(runtime)
+  if spec == nil or spec.mode < 5 or spec.mode > 7 or spec.elem_kind != ip.elem_kind or !ip.arr_vids[prep.copy_roots[core_operands[0]]]
+    return nil
+  end
+  let em = llvm_inplace_elem_meta(ip.elem_kind)
+  let set_sym = 'jyt_mir_rt_inplace_set_' + em.sfx
+  let cur = llvm_declare(emitter, set_sym, 'void', ['ptr', 'i64', 'i64', em.arg_ty, 'ptr', 'ptr', 'ptr'])
+  let lines = out
+  let val_e = prep.expr_map[core_operands[2]]
+  if ip.elem_kind == 2
+    let ztmp = '%ipzb_' + op_tag
+    set lines = push(lines, '  ' + ztmp + ' = zext i1 ' + val_e + ' to i64')
+    set val_e = ztmp
+  end
+  set lines = push(lines, '  call void @' + set_sym + '(ptr %d_items, i64 %d_cnt, i64 ' + prep.expr_map[core_operands[1]] + ', ' + em.arg_ty + ' ' + val_e + ', ptr %ip_dirty, ptr %ip_sidx, ptr %ip_sval)')
+  return {emitter: cur, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = getelementptr i8, ptr ' + prep.expr_map[core_operands[0]] + ', i64 0')}
+end
+
 private fn llvm_try_special_runtime_call(emitter, out, op, contract, runtime, fn_ir, prep, core_operands, op_tag)
   let dense_arr = llvm_try_dense_arr_call(emitter, out, op, runtime, prep, core_operands, op_tag)
   if dense_arr != nil
     return dense_arr
+  end
+  let ip_set = llvm_try_inplace_arr_set(emitter, out, op, runtime, prep, core_operands, op_tag)
+  if ip_set != nil
+    return ip_set
   end
   let res_rep = contract.result_representation
   if op.op == JytIr.OP_CONSTANT() and res_rep == JytIr.REP_MANAGED_INT()
@@ -2181,6 +2193,9 @@ private fn llvm_emit_drop_op(cur_in, out_in, op, fn_ir, prep, op_tag)
   if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(droot))
     return {emitter: cur, lines: out}
   end
+  if has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[droot]
+    return {emitter: cur, lines: out}
+  end
   if has?(prep, 'immortal_const') and prep.immortal_const[droot]
     return {emitter: cur, lines: out}
   end
@@ -2302,6 +2317,9 @@ private fn llvm_emit_borrow_or_mem_op(emitter, lines, op, contract, fn_ir, prep,
       set cur = llvm_declare(cur, 'jyt_llvm_string_retain', 'void', ['ptr'])
       set out = push(out, '  call void @jyt_llvm_string_retain(ptr ' + prep.pin_map[op.operands[0]] + ')')
       return {emitter: cur, lines: push(out, '  ' + llvm_lhs_var(prep, op.result) + ' = load [2 x i64], ptr ' + prep.pin_map[op.operands[0]] + ', align 8')}
+    end
+    if has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[prep.copy_roots[op.operands[0]]]
+      return {emitter: cur, lines: push(out, '  ' + llvm_lhs_var(prep, op.result) + ' = getelementptr i8, ptr ' + prep.expr_map[op.operands[0]] + ', i64 0')}
     end
     set cur = llvm_declare(cur, 'jyt_llvm_box_retain', 'ptr', ['ptr'])
     return {emitter: cur, lines: push(out, '  ' + llvm_lhs_var(prep, op.result) + ' = call ptr @jyt_llvm_box_retain(ptr ' + prep.expr_map[op.operands[0]] + ')')}
@@ -2519,7 +2537,28 @@ private fn llvm_emit_call_family_op(emitter, lines, op, target_grid, prep, has_c
         set reg_arena_arg = '%rarena_' + to_s(prep.copy_roots[op.attributes.region_poly_tok])
       end
     end
-    if use_reg_callee
+    let use_ip_callee = false
+    if callee_info.defined and has?(prep, 'inplace_self') and prep.inplace_self != nil
+      let ip = prep.inplace_self
+      if has?(prep, 'dense_ro_map') and has?(prep.dense_ro_map, callee_info.symbol)
+        let dro = prep.dense_ro_map[callee_info.symbol]
+        if dro.elem_kind == ip.elem_kind and dro.param_idx < len(op.operands) and ip.arr_vids[prep.copy_roots[op.operands[dro.param_idx]]]
+          set target_sym = callee_info.symbol + '__dense'
+          set call_args = push(push(call_args, 'ptr %d_items'), 'i64 %d_cnt')
+          set use_ip_callee = true
+        end
+      elsif has?(prep, 'inplace_map') and has?(prep.inplace_map, callee_info.symbol)
+        let cip = prep.inplace_map[callee_info.symbol]
+        if cip.elem_kind == ip.elem_kind and cip.param_idx < len(op.operands) and ip.arr_vids[prep.copy_roots[op.operands[cip.param_idx]]]
+          set target_sym = callee_info.symbol + '__inplace'
+          set call_args = push(push(call_args, 'ptr %d_items'), 'i64 %d_cnt')
+          set use_ip_callee = true
+        end
+      end
+    end
+    if use_ip_callee
+      # specialized dense_ro or inplace callee already resolved
+    elsif use_reg_callee
       set target_sym = callee_info.symbol + '__reg'
       set call_args = push(call_args, 'ptr ' + reg_arena_arg)
     elsif !callee_info.defined
@@ -2527,7 +2566,7 @@ private fn llvm_emit_call_family_op(emitter, lines, op, target_grid, prep, has_c
     end
     let eff_musttail = is_musttail
     let caller_has_reg = has?(prep, 'reg_arena_expr') and prep.reg_arena_expr != ''
-    if eff_musttail and ((caller_has_reg and !use_reg_callee) or (!caller_has_reg and use_reg_callee))
+    if eff_musttail and ((caller_has_reg and !use_reg_callee) or (!caller_has_reg and use_reg_callee) or (has?(prep, 'inplace_self') and prep.inplace_self != nil))
       set eff_musttail = false
     end
     let out = lines
@@ -3051,6 +3090,12 @@ private fn llvm_emit_entry_allocas(emitter, lines_in, fn_ir, prep, has_cf, lazy_
       end
     end
   end
+  if has?(prep, 'inplace_self') and prep.inplace_self != nil
+    let em = llvm_inplace_elem_meta(prep.inplace_self.elem_kind)
+    set lines = push(push(lines, '  %ip_dirty = alloca i8, align 1'), '  store i8 0, ptr %ip_dirty, align 1')
+    set lines = push(push(lines, '  %ip_sidx = alloca i64, align 8'), '  store i64 0, ptr %ip_sidx, align 8')
+    set lines = push(push(lines, '  %ip_sval = alloca ' + em.store_ty + ', align ' + em.align), '  store ' + em.store_ty + ' ' + em.zero + ', ptr %ip_sval, align ' + em.align)
+  end
   if has_cf
     let cfa = llvm_emit_entry_cf_allocas(cur, lines, fn_ir.cleanup_frame, lazy_mi_cf)
     set cur = cfa.emitter
@@ -3061,7 +3106,7 @@ private fn llvm_emit_entry_allocas(emitter, lines_in, fn_ir, prep, has_cf, lazy_
     if fn_ir.values[pid].representation == s16 and prep.needs_pin_root[pid]
       set lines = push(lines, '  store [2 x i64] %arg' + to_s(pid) + ', ptr %str_pin_' + to_s(pid) + ', align 8')
     end
-    if has_cf and JytIr.own_id(fn_ir.signature.parameters[i].ownership) == JytIr.OWN_CONSUME()
+    if has_cf and !llvm_vid_no_cleanup?(prep, pid) and JytIr.own_id(fn_ir.signature.parameters[i].ownership) == JytIr.OWN_CONSUME()
       set lines = llvm_emit_cslot_store(lines, fn_ir, JytMirBackendPrep.value_cleanup_slot(fn_ir, pid), '%arg' + to_s(pid), cf_ctx)
     end
   end
@@ -3089,23 +3134,34 @@ private fn llvm_emit_fail_term(emitter, lines_in, term, prep, has_cf)
 end
 
 private fn llvm_emit_terminator(emitter, lines_in, fn_ir, bid, term, prep, has_cf, cf_ctx, block_ended_with_musttail)
+  let cur = emitter
   let lines = lines_in
   if term.op == JytIr.TERM_RETURN()
+    if has?(prep, 'inplace_self') and prep.inplace_self != nil
+      let ip = prep.inplace_self
+      let em = llvm_inplace_elem_meta(ip.elem_kind)
+      let rest_sym = 'jyt_mir_rt_inplace_restore_' + em.sfx
+      set cur = llvm_declare(cur, rest_sym, 'void', ['ptr', 'ptr', 'i64', em.store_ty])
+      let ri = '%ip_ri_' + to_s(bid)
+      let rv = '%ip_rv_' + to_s(bid)
+      set lines = push(push(lines, '  ' + ri + ' = load i64, ptr %ip_sidx, align 8'), '  ' + rv + ' = load ' + em.store_ty + ', ptr %ip_sval, align ' + em.align)
+      set lines = push(lines, '  call void @' + rest_sym + '(ptr %d_items, ptr %ip_dirty, i64 ' + ri + ', ' + em.store_ty + ' ' + rv + ')')
+    end
     if len(term.operands) == 0
       if has_cf and !block_ended_with_musttail
         set lines = llvm_emit_cf_pop(lines, cf_ctx)
       end
-      return {emitter: emitter, lines: push(lines, '  ret void')}
+      return {emitter: cur, lines: push(lines, '  ret void')}
     end
     let r_id = term.operands[0]
     if has_cf and !block_ended_with_musttail
       set lines = llvm_emit_cf_pop(llvm_emit_cslot_clear(lines, fn_ir, JytMirBackendPrep.value_cleanup_slot(fn_ir, r_id), cf_ctx), cf_ctx)
     end
-    return {emitter: emitter, lines: push(lines, '  ret ' + llvm_type(fn_ir.signature.result.representation) + ' ' + prep.expr_map[r_id])}
+    return {emitter: cur, lines: push(lines, '  ret ' + llvm_type(fn_ir.signature.result.representation) + ' ' + prep.expr_map[r_id])}
   elsif term.op == JytIr.TERM_FAIL()
     return llvm_emit_fail_term(emitter, lines, term, prep, has_cf)
   elsif term.op == JytIr.TERM_BRANCH()
-    set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], has_cf, cf_ctx)
+    set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], prep, has_cf, cf_ctx)
     return {emitter: emitter, lines: push(lines, '  br label %bb_' + to_s(term.edges[0].target))}
   elsif term.op == JytIr.TERM_CONDITIONAL_BRANCH()
     let t0 = term.edges[0].target
@@ -3122,10 +3178,10 @@ private fn llvm_emit_terminator(emitter, lines_in, fn_ir, bid, term, prep, has_c
     end
     set lines = push(lines, '  br i1 ' + prep.expr_map[term.operands[0]] + ', label ' + lbl0 + ', label ' + lbl1)
     if need_tr0
-      set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(bid) + '_edge0:'), fn_ir, term.edges[0], has_cf, cf_ctx), '  br label %bb_' + to_s(t0))
+      set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(bid) + '_edge0:'), fn_ir, term.edges[0], prep, has_cf, cf_ctx), '  br label %bb_' + to_s(t0))
     end
     if need_tr1
-      set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(bid) + '_edge1:'), fn_ir, term.edges[1], has_cf, cf_ctx), '  br label %bb_' + to_s(t1))
+      set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(bid) + '_edge1:'), fn_ir, term.edges[1], prep, has_cf, cf_ctx), '  br label %bb_' + to_s(t1))
     end
   end
   return {emitter: emitter, lines: lines}
@@ -3250,7 +3306,7 @@ private fn llvm_vid_no_cleanup?(prep, vid)
     return false
   end
   let r = prep.copy_roots[vid]
-  return (has?(prep, 'immortal_const') and prep.immortal_const[r]) or (has?(prep, 'empty_str') and prep.empty_str[r]) or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(r)))
+  return (has?(prep, 'immortal_const') and prep.immortal_const[r]) or (has?(prep, 'empty_str') and prep.empty_str[r]) or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(r))) or (has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[r])
 end
 
 private fn llvm_emit_post_op_cslot(lines_in, op, contract, fn_ir, prep, cf_ctx, clear_before)
@@ -3321,7 +3377,7 @@ private fn llvm_emit_block_op_step(cur_in, lines_in, op, fn_ir, bid, pos, target
   return {emitter: cur, lines: lines, ended_mt: ended_mt}
 end
 
-private fn llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf)
+private fn llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf, cf_ctx)
   if cslot < 0
     return true
   end
@@ -3332,7 +3388,7 @@ private fn llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_c
   if !lazy_mi_cf and fn_ir.cleanup_frame.slots[cslot].tag != 'S'
     for pred in preds
       let pedge = fn_ir.blocks[pred.block].terminator.edges[pred.edge]
-      if JytIr.own_id(pedge.ownership[p_idx]) != JytIr.OWN_TRANSFER() or JytMirBackendPrep.value_cleanup_slot(fn_ir, pedge.arguments[p_idx]) != cslot
+      if JytIr.own_id(pedge.ownership[p_idx]) != JytIr.OWN_TRANSFER() or llvm_eff_cslot(fn_ir, pedge.arguments[p_idx], cf_ctx) != cslot
         return false
       end
     end
@@ -3350,7 +3406,7 @@ private fn llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_c
       return false
     end
   end
-  return saw_self and init_id >= 0 and JytMirBackendPrep.value_cleanup_slot(fn_ir, init_id) == cslot
+  return saw_self and init_id >= 0 and llvm_eff_cslot(fn_ir, init_id, cf_ctx) == cslot
 end
 
 private fn llvm_fast_loop_scalar_or_mi_op?(op, fn_ir, has_cf)
@@ -3499,7 +3555,7 @@ private fn llvm_verify_fast_loop_phis_and_ops(fn_ir, bid, hdr, body, init_edge, 
     if fn_ir.values[pid].representation == JytIr.REP_STRING16()
       return nil
     end
-    if has_cf and !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, JytMirBackendPrep.value_cleanup_slot(fn_ir, pid), lazy_mi_cf)
+    if has_cf and !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, JytMirBackendPrep.value_cleanup_slot(fn_ir, pid), lazy_mi_cf, nil)
       return nil
     end
   end
@@ -4228,17 +4284,23 @@ private fn llvm_emit_fast_loop_preheader(emitter, lines_in, plan, prep)
       end
       set lines = push(lines, '  %pitems' + sfx + ' = load ptr, ptr %pre_items_slot, align 8')
     else
-      let pre_sym = 'jyt_mir_rt_pre_arr'
-      let mut_s = '0'
-      if a.mut
-        set mut_s = '1'
-        set pre_sym = 'jyt_mir_rt_pre_arr_ensure_unique'
+      if has?(prep, 'dense_ro_self') and prep.dense_ro_self != nil and !a.mut and prep.copy_roots[a.init_vid] == prep.dense_ro_self.param_vid
+        set pok = 'true'
+        set lines = push(lines, '  %pcnt' + sfx + ' = add i64 %d_cnt, 0')
+        set lines = push(lines, '  %pitems' + sfx + ' = getelementptr i8, ptr %d_items, i64 0')
+      else
+        let pre_sym = 'jyt_mir_rt_pre_arr'
+        let mut_s = '0'
+        if a.mut
+          set mut_s = '1'
+          set pre_sym = 'jyt_mir_rt_pre_arr_ensure_unique'
+        end
+        set cur = llvm_declare(cur, pre_sym, 'i64', ['ptr', 'i64', 'i64', 'ptr', 'ptr'])
+        set lines = push(lines, '  %pa' + sfx + ' = call i64 @' + pre_sym + '(ptr ' + prep.expr_map[a.init_vid] + ', i64 ' + to_s(a.elem_kind) + ', i64 ' + mut_s + ', ptr %pre_cnt_slot, ptr %pre_items_slot)')
+        set lines = push(lines, '  ' + pok + ' = icmp ne i64 %pa' + sfx + ', 0')
+        set lines = push(lines, '  %pcnt' + sfx + ' = load i64, ptr %pre_cnt_slot, align 8')
+        set lines = push(lines, '  %pitems' + sfx + ' = load ptr, ptr %pre_items_slot, align 8')
       end
-      set cur = llvm_declare(cur, pre_sym, 'i64', ['ptr', 'i64', 'i64', 'ptr', 'ptr'])
-      set lines = push(lines, '  %pa' + sfx + ' = call i64 @' + pre_sym + '(ptr ' + prep.expr_map[a.init_vid] + ', i64 ' + to_s(a.elem_kind) + ', i64 ' + mut_s + ', ptr %pre_cnt_slot, ptr %pre_items_slot)')
-      set lines = push(lines, '  ' + pok + ' = icmp ne i64 %pa' + sfx + ', 0')
-      set lines = push(lines, '  %pcnt' + sfx + ' = load i64, ptr %pre_cnt_slot, align 8')
-      set lines = push(lines, '  %pitems' + sfx + ' = load ptr, ptr %pre_items_slot, align 8')
       if JytIr.opt_bool(a, 'has_mi_set', false) and j < 4
         set lines = push(lines, '  %pmicp' + sfx + ' = getelementptr inbounds [4 x i64], ptr %pre_mi_cnt_slots, i64 0, i64 ' + to_s(j))
         set lines = push(lines, '  store i64 %pcnt' + sfx + ', ptr %pmicp' + sfx + ', align 8')
@@ -4256,16 +4318,24 @@ private fn llvm_emit_fast_loop_preheader(emitter, lines_in, plan, prep)
         end
         let bvar = '%pbv' + sfx
         set lines = push(lines, '  ' + bvar + ' = ' + cmp + ' i64 ' + plan.iv.bound_expr + ', ' + lim_v)
-        let next_pok = '%pokb' + sfx
-        set lines = push(lines, '  ' + next_pok + ' = and i1 ' + pok + ', ' + bvar)
-        set pok = next_pok
+        if pok == 'true'
+          set pok = bvar
+        else
+          let next_pok = '%pokb' + sfx
+          set lines = push(lines, '  ' + next_pok + ' = and i1 ' + pok + ', ' + bvar)
+          set pok = next_pok
+        end
       end
       if a.unchecked and a.max_const_idx >= 0
         let cvar = '%pbc' + sfx
         set lines = push(lines, '  ' + cvar + ' = icmp slt i64 ' + to_s(a.max_const_idx) + ', %pcnt' + sfx)
-        let next_pok = '%pokc' + sfx
-        set lines = push(lines, '  ' + next_pok + ' = and i1 ' + pok + ', ' + cvar)
-        set pok = next_pok
+        if pok == 'true'
+          set pok = cvar
+        else
+          let next_pok = '%pokc' + sfx
+          set lines = push(lines, '  ' + next_pok + ' = and i1 ' + pok + ', ' + cvar)
+          set pok = next_pok
+        end
       end
       if a.unchecked and has?(a, 'affine_checks') and len(a.affine_checks) > 0
         let aff_em = llvm_emit_affine_prechecks(lines, a.affine_checks, '%pcnt' + sfx, plan.iv, prep.expr_map, sfx, pok)
@@ -6062,17 +6132,24 @@ private fn llvm_emit_fast_mb_strip_body(cur_in, lines_in, fn_ir, plan, outer_pre
   let b = to_s(bid)
   let hdr = fn_ir.blocks[bid]
   let out_em = llvm_emit_fast_loop_strip_outer_at(cur_in, lines_in, fn_ir, plan, outer_prep, '%bb_' + to_s(plan.exit_id), '%bb_' + b + '_chunk_sp', strip_lbl, strip_init_pred, target_grid, prep_init, has_cf, cf_ctx, traits)
-  let lines = push(out_em.lines, 'bb_' + b + '_inner:')
+  let out_lines = out_em.lines
+  let out_cmp = out_em.cmp
+  let out_emitter = out_em.emitter
+  set out_em = nil
+  let lines = push(out_lines, 'bb_' + b + '_inner:')
   for p_idx in 0..<len(hdr.parameters)
     let pid = hdr.parameters[p_idx]
     let pty = llvm_type(fn_ir.values[pid].representation)
     let b_expr = fast_prep.expr_map[plan.back_edge.arguments[p_idx]]
     set lines = push(lines, '  %vf_' + to_s(pid) + ' = phi ' + pty + ' [ %vo_' + to_s(pid) + ', %bb_' + b + '_chunk ], [ ' + b_expr + ', %bb_' + to_s(plan.latch_id) + '_fast ]')
   end
-  set lines = push(lines, '  %icond_' + b + ' = ' + out_em.cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', %clim_' + b)
+  set lines = push(lines, '  %icond_' + b + ' = ' + out_cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', %clim_' + b)
   set lines = push(lines, '  br i1 %icond_' + b + ', label %bb_' + to_s(plan.entry_body) + '_fast, label %bb_' + b + '_chunk_end')
-  let bm = llvm_emit_fast_mb_bodies(out_em.emitter, lines, fn_ir, plan, fast_prep, '_fast', '%bb_' + b + '_inner', target_grid, has_cf, cf_ctx, traits)
-  let fl = push(bm.lines, 'bb_' + b + '_chunk_end:')
+  let bm = llvm_emit_fast_mb_bodies(out_emitter, lines, fn_ir, plan, fast_prep, '_fast', '%bb_' + b + '_inner', target_grid, has_cf, cf_ctx, traits)
+  let bm_lines = bm.lines
+  let bm_emitter = bm.emitter
+  set bm = nil
+  let fl = push(bm_lines, 'bb_' + b + '_chunk_end:')
   let more_cmp = 'icmp slt'
   if plan.iv.is_le
     set more_cmp = 'icmp sle'
@@ -6080,8 +6157,11 @@ private fn llvm_emit_fast_mb_strip_body(cur_in, lines_in, fn_ir, plan, outer_pre
   set fl = push(fl, '  %cmore_' + b + ' = ' + more_cmp + ' i64 %vf_' + to_s(plan.iv.iv_vid) + ', ' + plan.iv.bound_expr)
   set fl = push(fl, '  br i1 %cmore_' + b + ', label %bb_' + b + '_chunk_sp, label %bb_' + to_s(plan.exit_id))
   set fl = push(fl, 'bb_' + b + '_chunk_sp:')
-  let sp_em = llvm_emit_block_safepoint(bm.emitter, fl, fn_ir, bid, traits.has_call)
-  return {emitter: sp_em.emitter, lines: push(sp_em.lines, '  br label %' + strip_lbl)}
+  let sp_em = llvm_emit_block_safepoint(bm_emitter, fl, fn_ir, bid, traits.has_call)
+  let sp_lines = sp_em.lines
+  let sp_emitter = sp_em.emitter
+  set sp_em = nil
+  return {emitter: sp_emitter, lines: push(sp_lines, '  br label %' + strip_lbl)}
 end
 
 private fn llvm_emit_fast_mb_strip_mined(emitter, lines_in, fn_ir, plan, fast_prep, target_grid, prep_init, has_cf, cf_ctx, traits)
@@ -6095,7 +6175,7 @@ private fn llvm_emit_fast_mb_strip_mined(emitter, lines_in, fn_ir, plan, fast_pr
     end
     let lines = push(lines_in, 'bb_' + b + '_fast:')
     set lines = push(lines, '  %mb_short_' + b + ' = ' + short_cmp + ' i64 ' + plan.iv.bound_expr + ', 4096')
-    set lines = push(lines, '  br i1 %mb_short_' + b + ', label %bb_' + b + '_flat, label %bb_' + b + '_strip')
+    set lines = push(lines, '  br i1 %mb_short_' + b + ', label %bb_' + b + '_flat, label %bb_' + b + '_strip, !prof !0')
     let fl_em = llvm_emit_fast_mb_arm_core(emitter, lines, fn_ir, plan, flat_prep, '_flat', '%bb_' + b + '_fast', true, target_grid, prep_init, has_cf, cf_ctx, traits)
     return llvm_emit_fast_mb_strip_body(fl_em.emitter, fl_em.lines, fn_ir, plan, outer_prep, fast_prep, 'bb_' + b + '_strip', '%bb_' + b + '_fast', target_grid, prep_init, has_cf, cf_ctx, traits)
   end
@@ -6782,8 +6862,9 @@ private fn llvm_emit_fast_cow_nested_arm(emitter, lines_in, fn_ir, plan, arm_pre
   if has_cf
     for p_idx in 0..<len(hdr.parameters)
       let pid = hdr.parameters[p_idx]
-      let cslot = JytMirBackendPrep.value_cleanup_slot(fn_ir, pid)
-      if !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf)
+      let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+      let is_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[pid]
+      if !is_es and !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf, cf_ctx)
         set lines = llvm_emit_cslot_store(lines, fn_ir, cslot, llvm_lhs_var(arm_prep, pid), cf_ctx)
       end
     end
@@ -6831,8 +6912,9 @@ private fn llvm_emit_fast_cow_nested_arm(emitter, lines_in, fn_ir, plan, arm_pre
         if has_cf
           for p_idx in 0..<len(blk.parameters)
             let pid = blk.parameters[p_idx]
-            let cslot = JytMirBackendPrep.value_cleanup_slot(fn_ir, pid)
-            if !llvm_phi_cslot_already_live?(fn_ir, b, p_idx, pid, cslot, lazy_mi_cf)
+            let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+            let is_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[pid]
+            if !is_es and !llvm_phi_cslot_already_live?(fn_ir, b, p_idx, pid, cslot, lazy_mi_cf, cf_ctx)
               set lines = llvm_emit_cslot_store(lines, fn_ir, cslot, llvm_lhs_var(arm_prep, pid), cf_ctx)
             end
           end
@@ -6847,7 +6929,7 @@ private fn llvm_emit_fast_cow_nested_arm(emitter, lines_in, fn_ir, plan, arm_pre
         end
         let term = blk.terminator
         if term.op == JytIr.TERM_BRANCH()
-          set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], has_cf, cf_ctx)
+          set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], arm_prep, has_cf, cf_ctx)
           set lines = push(lines, '  br label %bb_' + to_s(term.edges[0].target) + sfx)
         elsif term.op == JytIr.TERM_CONDITIONAL_BRANCH()
           let t0 = term.edges[0].target
@@ -6864,10 +6946,10 @@ private fn llvm_emit_fast_cow_nested_arm(emitter, lines_in, fn_ir, plan, arm_pre
           end
           set lines = push(lines, '  br i1 ' + arm_prep.expr_map[term.operands[0]] + ', label ' + l0 + ', label ' + l1)
           if tr0
-            set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(b) + '_edge0' + sfx + ':'), fn_ir, term.edges[0], has_cf, cf_ctx), '  br label %bb_' + to_s(t0) + sfx)
+            set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(b) + '_edge0' + sfx + ':'), fn_ir, term.edges[0], arm_prep, has_cf, cf_ctx), '  br label %bb_' + to_s(t0) + sfx)
           end
           if tr1
-            set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(b) + '_edge1' + sfx + ':'), fn_ir, term.edges[1], has_cf, cf_ctx), '  br label %bb_' + to_s(t1) + sfx)
+            set lines = push(llvm_emit_edge_cslot_clears(push(lines, 'bb_' + to_s(b) + '_edge1' + sfx + ':'), fn_ir, term.edges[1], arm_prep, has_cf, cf_ctx), '  br label %bb_' + to_s(t1) + sfx)
           end
         end
       end
@@ -7605,9 +7687,10 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
     if fn_ir.values[pid].representation == JytIr.REP_STRING16() and prep.copy_roots[pid] == pid and prep.needs_pin_root[pid]
       set lines = push(lines, '  store [2 x i64] %v' + to_s(pid) + ', ptr %str_pin_' + to_s(pid) + ', align 8')
     end
-    if has_cf
-      let cslot = JytMirBackendPrep.value_cleanup_slot(fn_ir, pid)
-      if !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf)
+    if has_cf and !llvm_vid_no_cleanup?(prep, pid)
+      let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+      let is_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[pid]
+      if !is_es and !llvm_phi_cslot_already_live?(fn_ir, bid, p_idx, pid, cslot, lazy_mi_cf, cf_ctx)
         set lines = llvm_emit_cslot_store(lines, fn_ir, cslot, '%v' + to_s(pid), cf_ctx)
       end
     end
@@ -7701,6 +7784,655 @@ private fn llvm_init_fn_cf_and_prep(emitter, fn_ir)
     end
   end
   return {emitter: cur, prep: prep, has_cf: has_cf, lazy_mi_cf: lazy_mi_cf, cf_ctx: cf_ctx}
+end
+
+private fn llvm_single_array_param_idx(fn_ir)
+  let found = -1
+  for i in 0..<len(fn_ir.signature.parameters)
+    if fn_ir.signature.parameters[i].representation == JytIr.REP_ARRAY()
+      if found >= 0
+        return -1
+      end
+      set found = i
+    end
+  end
+  return found
+end
+
+private fn llvm_vid_loop_invariant?(fn_ir, vid)
+  for pid in fn_ir.parameters
+    if pid == vid
+      return true
+    end
+  end
+  for b in 0..<len(fn_ir.blocks)
+    for op in fn_ir.blocks[b].operations
+      if op.result == vid
+        let cur_b = b
+        let steps = 0
+        while cur_b != fn_ir.entry and steps < len(fn_ir.blocks)
+          let ps = fn_ir.predecessors[cur_b]
+          if len(ps) != 1 or ps[0].block >= cur_b
+            return false
+          end
+          set cur_b = ps[0].block
+          set steps = steps + 1
+        end
+        return cur_b == fn_ir.entry
+      end
+    end
+  end
+  return false
+end
+
+private fn llvm_dense_ro_check_block(blk, fn_ir, arr_vid, roots, ek_in)
+  let ek = ek_in
+  for op in blk.operations
+    if op.op == JytIr.OP_CALL() or op.op == JytIr.OP_CALL_INDIRECT()
+      return -2
+    end
+    if !JytMirBackendPrep.is_inline_or_alias_op?(op)
+      let asp = llvm_scan_op_arr_spec(op, fn_ir)
+      let core = llvm_core_operands(op, fn_ir)
+      for oi in 0..<len(op.operands)
+        if roots[op.operands[oi]] == arr_vid
+          if asp == nil or asp.mut or asp.mode < 1 or asp.mode > 3 or oi != 0 or len(core) == 0 or roots[core[0]] != arr_vid
+            return -2
+          end
+          if ek < 0
+            set ek = asp.elem_kind
+          elsif ek != asp.elem_kind
+            return -2
+          end
+        end
+      end
+    end
+  end
+  for ov in blk.terminator.operands
+    if roots[ov] == arr_vid
+      return -2
+    end
+  end
+  for ed in blk.terminator.edges
+    for av in ed.arguments
+      if roots[av] == arr_vid
+        return -2
+      end
+    end
+  end
+  return ek
+end
+
+private fn llvm_analyze_dense_ro_callee(fn_ir)
+  if (fn_ir.linkage != JytIr.LINK_LINKONCE_ODR() and fn_ir.linkage != JytIr.LINK_INTERNAL()) or len(fn_ir.blocks) > 16 or JytMirBackendPrep.has_cleanup_frame?(fn_ir)
+    return nil
+  end
+  let pidx = llvm_single_array_param_idx(fn_ir)
+  if pidx < 0
+    return nil
+  end
+  let arr_vid = fn_ir.parameters[pidx]
+  let roots = JytMirBackendPrep.prepare_function_values(fn_ir, true).copy_roots
+  let ek = -1
+  for blk in fn_ir.blocks
+    set ek = llvm_dense_ro_check_block(blk, fn_ir, arr_vid, roots, ek)
+    if ek == -2
+      return nil
+    end
+  end
+  if ek < 0
+    return nil
+  end
+  return {param_idx: pidx, param_vid: arr_vid, elem_kind: ek}
+end
+
+private fn llvm_inplace_step_block_vids(fn_ir, b, arr_vids_in, roots)
+  let arr_vids = arr_vids_in
+  let changed = false
+  let blk = fn_ir.blocks[b]
+  for p_idx in 0..<len(blk.parameters)
+    let bpid = roots[blk.parameters[p_idx]]
+    if fn_ir.values[bpid].representation == JytIr.REP_ARRAY() and !arr_vids[bpid] and len(fn_ir.predecessors[b]) > 0
+      let any_in = false
+      for pr in fn_ir.predecessors[b]
+        if arr_vids[roots[fn_ir.blocks[pr.block].terminator.edges[pr.edge].arguments[p_idx]]]
+          set any_in = true
+        end
+      end
+      if any_in
+        set arr_vids = put(arr_vids, bpid, true)
+        set changed = true
+      end
+    end
+  end
+  for op in blk.operations
+    if op.result != nil and !arr_vids[roots[op.result]]
+      if op.op == JytIr.OP_RETAIN() and len(op.operands) >= 1 and arr_vids[roots[op.operands[0]]]
+        set arr_vids = put(arr_vids, roots[op.result], true)
+        set changed = true
+      else
+        let asp = llvm_scan_op_arr_spec(op, fn_ir)
+        if asp != nil and asp.mode >= 5 and asp.mode <= 7
+          let core = llvm_core_operands(op, fn_ir)
+          if len(core) >= 3 and arr_vids[roots[core[0]]]
+            set arr_vids = put(arr_vids, roots[op.result], true)
+            set changed = true
+          end
+        end
+      end
+    end
+  end
+  return {arr_vids: arr_vids, changed: changed}
+end
+
+private fn llvm_collect_inplace_arr_vids(fn_ir, arr_vid, roots)
+  let arr_vids = []
+  for _ in 0..<len(fn_ir.values)
+    set arr_vids = push(arr_vids, false)
+  end
+  set arr_vids = put(arr_vids, roots[arr_vid], true)
+  let changed = true
+  while changed
+    set changed = false
+    for b in 0..<len(fn_ir.blocks)
+      let step = llvm_inplace_step_block_vids(fn_ir, b, arr_vids, roots)
+      set arr_vids = step.arr_vids
+      if step.changed
+        set changed = true
+      end
+    end
+  end
+  return arr_vids
+end
+
+private fn llvm_inplace_block_linear?(blk, arr_vids, roots)
+  let cur_live = -1
+  for pid in blk.parameters
+    if arr_vids[roots[pid]]
+      if cur_live >= 0
+        return false
+      end
+      set cur_live = roots[pid]
+    end
+  end
+  for op in blk.operations
+    if !JytMirBackendPrep.is_inline_or_alias_op?(op)
+      for ov in op.operands
+        let r = roots[ov]
+        if arr_vids[r]
+          if cur_live < 0
+            set cur_live = r
+          elsif cur_live != r
+            return false
+          end
+        end
+      end
+      if op.result != nil and arr_vids[roots[op.result]] and (op.op == JytIr.OP_RETAIN() or op.op == JytIr.OP_CONTAINER_PUT() or op.op == JytIr.OP_REUSE())
+        set cur_live = roots[op.result]
+      end
+    end
+  end
+  for ed in blk.terminator.edges
+    for av in ed.arguments
+      if arr_vids[roots[av]] and cur_live >= 0 and roots[av] != cur_live
+        return false
+      end
+    end
+  end
+  return true
+end
+
+private fn llvm_inplace_check_linearity?(fn_ir, arr_vids, arr_vid, is_owned, roots)
+  let retain_cnt = 0
+  let param_uses = 0
+  for b in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[b]
+    if blk.terminator.op == JytIr.TERM_FAIL() or !llvm_inplace_block_linear?(blk, arr_vids, roots)
+      return false
+    end
+    for p_idx in 0..<len(blk.parameters)
+      if arr_vids[roots[blk.parameters[p_idx]]]
+        for pr in fn_ir.predecessors[b]
+          if !arr_vids[roots[fn_ir.blocks[pr.block].terminator.edges[pr.edge].arguments[p_idx]]]
+            return false
+          end
+        end
+      end
+    end
+    for op in blk.operations
+      if !JytMirBackendPrep.is_inline_or_alias_op?(op)
+        for ov in op.operands
+          if roots[ov] == roots[arr_vid]
+            set param_uses = param_uses + 1
+          end
+        end
+        if op.op == JytIr.OP_RETAIN() and len(op.operands) >= 1 and arr_vids[roots[op.operands[0]]]
+          if is_owned or roots[op.operands[0]] != roots[arr_vid]
+            return false
+          end
+          set retain_cnt = retain_cnt + 1
+        end
+      end
+    end
+  end
+  if retain_cnt > 1 or (retain_cnt == 1 and param_uses != 1)
+    return false
+  end
+  return true
+end
+
+private fn llvm_inplace_cf_info(fn_ir, arr_vids, roots)
+  if !JytMirBackendPrep.has_cleanup_frame?(fn_ir)
+    return {ok: true, can_lazy_mi: false}
+  end
+  let can_lazy = true
+  for v in 0..<len(fn_ir.values)
+    let sid = JytMirBackendPrep.value_cleanup_slot(fn_ir, v)
+    if sid >= 0 and !arr_vids[roots[v]]
+      if fn_ir.values[v].representation != JytIr.REP_MANAGED_INT() or fn_ir.cleanup_frame.slots[sid].tag != 'v'
+        set can_lazy = false
+      end
+    end
+  end
+  return {ok: true, can_lazy_mi: can_lazy}
+end
+
+private fn llvm_inplace_check_call_op(cur, op, oi, target_grid, dense_ro_map)
+  let cinfo = JytIr.target_get(target_grid, op.attributes.target)
+  if cinfo == nil or !cinfo.defined
+    return {...cur, ok: false}
+  end
+  if has?(dense_ro_map, cinfo.symbol)
+    let dro = dense_ro_map[cinfo.symbol]
+    if dro.param_idx != oi or (cur.ek >= 0 and cur.ek != dro.elem_kind)
+      return {...cur, ok: false}
+    end
+    let ds = cur.dro_syms
+    let c0 = {...cur, dro_syms: []}
+    set ds = push(ds, cinfo.symbol)
+    return {...c0, ek: dro.elem_kind, dro_syms: ds}
+  end
+  let rcs = cur.rec_callees
+  let c0 = {...cur, rec_callees: []}
+  set rcs = push(rcs, {sym: cinfo.symbol, param_idx: oi})
+  return {...c0, rec_callees: rcs}
+end
+
+private fn llvm_inplace_check_op(st, op, fn_ir, arr_vids, roots, target_grid, dense_ro_map)
+  if op.op == JytIr.OP_CALL_INDIRECT() or op.op == JytIr.OP_REGION_ENTER()
+    return {...st, ok: false}
+  end
+  if JytMirBackendPrep.is_inline_or_alias_op?(op) or op.op == JytIr.OP_RETAIN() or op.op == JytIr.OP_DROP()
+    return st
+  end
+  let asp = llvm_scan_op_arr_spec(op, fn_ir)
+  let core = llvm_core_operands(op, fn_ir)
+  let cur = st
+  for oi in 0..<len(op.operands)
+    if arr_vids[roots[op.operands[oi]]]
+      if asp != nil and asp.mode >= 5 and asp.mode <= 7 and oi == 0 and len(core) >= 3 and roots[core[0]] == roots[op.operands[oi]]
+        let own0 = JytIr.own_id(op.attributes.physical.ownership.operands[0])
+        let idx_r = roots[core[1]]
+        if own0 != JytIr.OWN_CONSUME() or fn_ir.values[idx_r].representation != JytIr.REP_I64() or !llvm_vid_loop_invariant?(fn_ir, idx_r)
+          return {...cur, ok: false}
+        end
+        if (cur.ek >= 0 and cur.ek != asp.elem_kind) or (cur.idx_vid >= 0 and cur.idx_vid != idx_r)
+          return {...cur, ok: false}
+        end
+        set cur = {...cur, ek: asp.elem_kind, idx_vid: idx_r}
+      elsif op.op == JytIr.OP_CALL()
+        set cur = llvm_inplace_check_call_op(cur, op, oi, target_grid, dense_ro_map)
+        if !cur.ok
+          return cur
+        end
+      else
+        return {...cur, ok: false}
+      end
+    end
+  end
+  return cur
+end
+
+private fn llvm_inplace_scan_blocks(fn_ir, arr_vids, roots, target_grid, dense_ro_map)
+  let st = {ok: true, ek: -1, idx_vid: -1, dro_syms: [], rec_callees: []}
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      set st = llvm_inplace_check_op(st, op, fn_ir, arr_vids, roots, target_grid, dense_ro_map)
+      if !st.ok
+        return nil
+      end
+    end
+    for ov in blk.terminator.operands
+      if arr_vids[roots[ov]]
+        return nil
+      end
+    end
+    for ed in blk.terminator.edges
+      let tparams = fn_ir.blocks[ed.target].parameters
+      for pi in 0..<len(ed.arguments)
+        if arr_vids[roots[ed.arguments[pi]]] and (pi >= len(tparams) or !arr_vids[roots[tparams[pi]]])
+          return nil
+        end
+      end
+    end
+  end
+  return st
+end
+
+private fn llvm_analyze_inplace_rec_fn(fn_ir, target_grid, dense_ro_map)
+  if len(fn_ir.predecessors[fn_ir.entry]) != 0
+    return nil
+  end
+  let pidx = llvm_single_array_param_idx(fn_ir)
+  if pidx < 0
+    return nil
+  end
+  let arr_vid = fn_ir.parameters[pidx]
+  let is_owned = JytIr.own_id(fn_ir.signature.parameters[pidx].ownership) == JytIr.OWN_CONSUME()
+  let roots = JytMirBackendPrep.prepare_function_values(fn_ir, true).copy_roots
+  let arr_vids = llvm_collect_inplace_arr_vids(fn_ir, arr_vid, roots)
+  if !llvm_inplace_check_linearity?(fn_ir, arr_vids, arr_vid, is_owned, roots)
+    return nil
+  end
+  let st = llvm_inplace_scan_blocks(fn_ir, arr_vids, roots, target_grid, dense_ro_map)
+  if st == nil or st.ek < 0 or st.idx_vid < 0 or len(st.rec_callees) == 0
+    return nil
+  end
+  let cfi = llvm_inplace_cf_info(fn_ir, arr_vids, roots)
+  return {param_idx: pidx, param_vid: arr_vid, elem_kind: st.ek, idx_vid: st.idx_vid, is_owned: is_owned, arr_vids: arr_vids, roots: roots, dro_syms: st.dro_syms, rec_callees: st.rec_callees, can_lazy_mi: cfi.can_lazy_mi}
+end
+
+private fn llvm_prune_inplace_cands(cands_in)
+  let cands = cands_in
+  let changed = true
+  while changed
+    set changed = false
+    let next = {}
+    for fsym in sort(keys(cands))
+      let ip = cands[fsym]
+      let ok = true
+      for rc in ip.rec_callees
+        if !has?(cands, rc.sym) or cands[rc.sym].elem_kind != ip.elem_kind or cands[rc.sym].param_idx != rc.param_idx
+          set ok = false
+        end
+      end
+      if ok
+        set next = put(next, fsym, ip)
+      else
+        set changed = true
+      end
+    end
+    set cands = next
+  end
+  let live = {}
+  let q = []
+  for fsym in sort(keys(cands))
+    if cands[fsym].is_owned
+      set live = put(live, fsym, cands[fsym])
+      set q = push(q, fsym)
+    end
+  end
+  let qi = 0
+  while qi < len(q)
+    let cur_sym = q[qi]
+    set qi = qi + 1
+    for rc in cands[cur_sym].rec_callees
+      if !has?(live, rc.sym)
+        set live = put(live, rc.sym, cands[rc.sym])
+        set q = push(q, rc.sym)
+      end
+    end
+  end
+  return live
+end
+
+private fn llvm_collect_inplace_specs(fn_by_sym, target_grid, reg_poly_syms)
+  let dro_all = {}
+  let cands = {}
+  for fsym in sort(keys(fn_by_sym))
+    if !has?(reg_poly_syms, fsym)
+      let dro = llvm_analyze_dense_ro_callee(fn_by_sym[fsym])
+      if dro != nil
+        set dro_all = put(dro_all, fsym, dro)
+      end
+    end
+  end
+  for fsym in sort(keys(fn_by_sym))
+    if !has?(reg_poly_syms, fsym)
+      let ip = llvm_analyze_inplace_rec_fn(fn_by_sym[fsym], target_grid, dro_all)
+      if ip != nil
+        set cands = put(cands, fsym, ip)
+      end
+    end
+  end
+  let live = llvm_prune_inplace_cands(cands)
+  let used_dro = {}
+  for fsym in sort(keys(live))
+    for ds in live[fsym].dro_syms
+      set used_dro = put(used_dro, ds, dro_all[ds])
+    end
+  end
+  return {inplace_map: live, dense_ro_map: used_dro}
+end
+
+private fn llvm_inplace_finish_dispatch(lines_in, ret_ty, call_tail, pexpr)
+  let lines = lines_in
+  if ret_ty == 'void'
+    set lines = push(lines, '  call void ' + call_tail)
+  else
+    set lines = push(lines, '  %ip_res = call ' + ret_ty + ' ' + call_tail)
+  end
+  set lines = push(lines, '  store ptr null, ptr %ip_cf_v0, align 8')
+  set lines = push(lines, '  call void @jyt_frame_cleanup_pop(ptr %ip_cf)')
+  set lines = push(lines, '  call void @jyt_llvm_release_value_ptr(ptr ' + pexpr + ')')
+  if ret_ty == 'void'
+    return push(lines, '  ret void')
+  end
+  return push(lines, '  ret ' + ret_ty + ' %ip_res')
+end
+
+private fn llvm_inplace_dispatch_args(fn_ir)
+  let cargs = []
+  for i in 0..<len(fn_ir.parameters)
+    let ty = llvm_type(fn_ir.signature.parameters[i].representation)
+    let arg_s = ty + ' %arg' + to_s(fn_ir.parameters[i])
+    set cargs = push(cargs, arg_s)
+  end
+  set cargs = push(cargs, 'ptr %ip_items')
+  set cargs = push(cargs, 'i64 %ip_cnt')
+  return join(cargs, ', ')
+end
+
+private fn llvm_emit_inplace_entry_dispatch(cur_in, lines_in, fn_ir, ip_sym, ip)
+  let cur = llvm_declare(cur_in, 'jyt_mir_rt_pre_arr_ensure_unique', 'i64', ['ptr', 'i64', 'i64', 'ptr', 'ptr'])
+  let kglob = llvm_add_cstr_global(cur, 'v')
+  let kg_sym = kglob.info.symbol
+  let kg_em = kglob.emitter
+  set kglob = nil
+  set cur = llvm_declare(kg_em, 'jyt_frame_cleanup_pop', 'void', ['ptr'])
+  set cur = llvm_declare(cur, 'jyt_llvm_release_value_ptr', 'void', ['ptr'])
+  let ret_ty = llvm_type(fn_ir.signature.result.representation)
+  let call_tail = llvm_at_sym(ip_sym) + '(' + llvm_inplace_dispatch_args(fn_ir) + ')'
+  let pexpr = '%arg' + to_s(ip.param_vid)
+  let lines = push(lines_in, 'ip_entry:')
+  set lines = push(lines, '  %ip_cnt_slot = alloca i64, align 8')
+  set lines = push(lines, '  %ip_items_slot = alloca ptr, align 8')
+  set lines = push(lines, '  %ip_cf = alloca { ptr, ptr, ptr, i64 }, align 8')
+  set lines = push(lines, '  %ip_cf_slots = alloca [1 x ptr], align 8')
+  set lines = push(lines, '  %ip_cf_v0 = alloca ptr, align 8')
+  set lines = push(lines, '  %ip_ok = call i64 @jyt_mir_rt_pre_arr_ensure_unique(ptr ' + pexpr + ', i64 ' + to_s(ip.elem_kind) + ', i64 1, ptr %ip_cnt_slot, ptr %ip_items_slot)')
+  set lines = push(lines, '  %ip_b = icmp ne i64 %ip_ok, 0')
+  set lines = push(lines, '  br i1 %ip_b, label %ip_fast, label %bb_' + to_s(fn_ir.entry) + ', !prof !0')
+  set lines = push(lines, 'ip_fast:')
+  set lines = push(lines, '  store ptr ' + pexpr + ', ptr %ip_cf_v0, align 8')
+  set lines = push(lines, '  store ptr %ip_cf_v0, ptr %ip_cf_slots, align 8')
+  let cf_push = llvm_emit_c_call(cur, lines, 'ip_cf', '', 'void', 'jyt_frame_cleanup_push', ['ptr', 'ptr', 'ptr', 'c_long'], ['%ip_cf', '%ip_cf_slots', kg_sym, '1'])
+  let cf_em = cf_push.emitter
+  let cf_lines = cf_push.lines
+  set cf_push = nil
+  set lines = push(cf_lines, '  %ip_cnt = load i64, ptr %ip_cnt_slot, align 8')
+  set lines = push(lines, '  %ip_items = load ptr, ptr %ip_items_slot, align 8')
+  return {emitter: cf_em, lines: llvm_inplace_finish_dispatch(lines, ret_ty, call_tail, pexpr)}
+end
+
+private fn llvm_blk_pure_scalar_ops?(fn_ir, blk)
+  for op in blk.operations
+    if !JytMirBackendPrep.is_inline_or_alias_op?(op)
+      if !llvm_closed_scalar_or_range_op?(op, op.attributes.physical)
+        return false
+      end
+      if op.result != nil and JytMirBackendPrep.value_cleanup_slot(fn_ir, op.result) >= 0
+        return false
+      end
+      for ov in op.operands
+        if JytMirBackendPrep.value_cleanup_slot(fn_ir, ov) >= 0
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn llvm_count_total_vid_uses(fn_ir, roots)
+  let cnt = []
+  for _ in 0..<len(fn_ir.values)
+    set cnt = push(cnt, 0)
+  end
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      if !JytMirBackendPrep.is_inline_or_alias_op?(op)
+        for ov in op.operands
+          let r = roots[ov]
+          set cnt = put(cnt, r, cnt[r] + 1)
+        end
+      end
+    end
+    for ov in blk.terminator.operands
+      let r = roots[ov]
+      set cnt = put(cnt, r, cnt[r] + 1)
+    end
+    for ed in blk.terminator.edges
+      for av in ed.arguments
+        let r = roots[av]
+        set cnt = put(cnt, r, cnt[r] + 1)
+      end
+    end
+  end
+  return cnt
+end
+
+private fn llvm_all_preds_branch?(fn_ir, bid)
+  let preds = fn_ir.predecessors[bid]
+  if len(preds) == 0
+    return false
+  end
+  for pred in preds
+    if fn_ir.blocks[pred.block].terminator.op != JytIr.TERM_BRANCH()
+      return false
+    end
+  end
+  return true
+end
+
+private fn llvm_override_slot_free?(fn_ir, blk, ed, ov, pid, pi, tslot, cf_ctx)
+  for p2 in blk.parameters
+    if p2 != pid and (llvm_eff_cslot(fn_ir, p2, cf_ctx) == tslot or ov[p2] == tslot)
+      return false
+    end
+  end
+  let tparams = fn_ir.blocks[ed.target].parameters
+  for pj in 0..<len(ed.arguments)
+    if pj != pi
+      let a2 = ed.arguments[pj]
+      let a2r = cf_ctx.roots[a2]
+      if llvm_eff_cslot(fn_ir, a2, cf_ctx) == tslot or ov[a2r] == tslot or llvm_eff_cslot(fn_ir, tparams[pj], cf_ctx) == tslot
+        return false
+      end
+    end
+  end
+  return true
+end
+
+private fn llvm_find_phi_slot_overrides(fn_ir, cf_ctx, roots)
+  let ov = []
+  for _ in 0..<len(fn_ir.values)
+    set ov = push(ov, -1)
+  end
+  let uses = llvm_count_total_vid_uses(fn_ir, roots)
+  for bid in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[bid]
+    if blk.terminator.op == JytIr.TERM_BRANCH() and blk.terminator.edges[0].target != bid and llvm_all_preds_branch?(fn_ir, bid) and llvm_blk_pure_scalar_ops?(fn_ir, blk)
+      let ed = blk.terminator.edges[0]
+      let tblk = fn_ir.blocks[ed.target]
+      if tblk.terminator.op != JytIr.TERM_BRANCH()
+        for pid in blk.parameters
+          let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+          if cslot >= 0 and fn_ir.cleanup_frame.slots[cslot].tag != 'S' and uses[pid] == 1
+            for pi in 0..<len(ed.arguments)
+              if roots[ed.arguments[pi]] == pid and JytIr.own_id(ed.ownership[pi]) == JytIr.OWN_TRANSFER()
+                let tpid = tblk.parameters[pi]
+                let tslot = llvm_eff_cslot(fn_ir, tpid, cf_ctx)
+                if tslot >= 0 and tslot != cslot and ov[tpid] < 0 and fn_ir.cleanup_frame.slots[tslot].tag == fn_ir.cleanup_frame.slots[cslot].tag and llvm_override_slot_free?(fn_ir, blk, ed, ov, pid, pi, tslot, cf_ctx)
+                  set ov = put(ov, pid, tslot)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return ov
+end
+
+private fn llvm_phi_edge_store_ok?(fn_ir, bid, p_idx, cslot, cf_ctx)
+  let blk = fn_ir.blocks[bid]
+  let has_same = false
+  for pred in fn_ir.predecessors[bid]
+    let pedge = fn_ir.blocks[pred.block].terminator.edges[pred.edge]
+    let arg = pedge.arguments[p_idx]
+    let asid = llvm_eff_cslot(fn_ir, arg, cf_ctx)
+    if asid == cslot
+      if JytIr.own_id(pedge.ownership[p_idx]) != JytIr.OWN_TRANSFER()
+        return false
+      end
+      set has_same = true
+    elsif pred.block >= bid
+      return false
+    end
+    for pi2 in 0..<len(pedge.arguments)
+      if pi2 != p_idx
+        if llvm_eff_cslot(fn_ir, pedge.arguments[pi2], cf_ctx) == cslot or llvm_eff_cslot(fn_ir, blk.parameters[pi2], cf_ctx) == cslot
+          return false
+        end
+      end
+    end
+  end
+  return has_same
+end
+
+private fn llvm_attach_phi_cslot_plan(fn_ir, cf_ctx, roots)
+  let c0 = {...cf_ctx, roots: roots}
+  let ov = llvm_find_phi_slot_overrides(fn_ir, c0, roots)
+  let c1 = {...c0, slot_override: ov}
+  let es = []
+  for _ in 0..<len(fn_ir.values)
+    set es = push(es, false)
+  end
+  for bid in 0..<len(fn_ir.blocks)
+    let blk = fn_ir.blocks[bid]
+    if len(fn_ir.predecessors[bid]) >= 2 and llvm_all_preds_branch?(fn_ir, bid)
+      for p_idx in 0..<len(blk.parameters)
+        let pid = blk.parameters[p_idx]
+        let cslot = llvm_eff_cslot(fn_ir, pid, c1)
+        if !llvm_cf_skip_vid?(c1, pid) and cslot >= 0 and fn_ir.cleanup_frame.slots[cslot].tag != 'S' and llvm_phi_edge_store_ok?(fn_ir, bid, p_idx, cslot, c1)
+          set es = put(es, pid, true)
+        end
+      end
+    end
+  end
+  return {...c1, edge_stored_phis: es}
 end
 
 private fn llvm_collect_reg_poly_syms(fn_by_sym, target_grid)
@@ -8291,7 +9023,7 @@ private fn llvm_dnh_emit_slow_arm(emitter, lines_in, fn_ir, plan, slow_prep, tar
     set cur = stp.emitter
     set lines = stp.lines
   end
-  set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, plan.back_edge, has_cf, cf_ctx)
+  set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, plan.back_edge, slow_prep, has_cf, cf_ctx)
   return {emitter: cur, lines: push(lines, '  br label %bb_' + b + '_slow')}
 end
 
@@ -8481,7 +9213,7 @@ private fn llvm_nh_collect_defs(fn_ir, hdr, body_ids, prep)
   end
   for op in hdr.operations
     if op.result != nil
-      set loop_defs = put(loop_defs, prep.copy_roots[op.result], true)
+      set loop_defs = put(loop_defs, op.result, true)
     end
   end
   for b in body_ids
@@ -8491,9 +9223,8 @@ private fn llvm_nh_collect_defs(fn_ir, hdr, body_ids, prep)
     end
     for op in fn_ir.blocks[b].operations
       if op.result != nil
-        let r = prep.copy_roots[op.result]
-        set loop_defs = put(loop_defs, r, true)
-        set body_defs = put(body_defs, r, true)
+        set loop_defs = put(loop_defs, op.result, true)
+        set body_defs = put(body_defs, op.result, true)
       end
     end
   end
@@ -8607,8 +9338,9 @@ private fn llvm_emit_nil_hoist_bodies(emitter, lines_in, fn_ir, plan, arm_prep, 
         set lines = push(lines, '  store [2 x i64] ' + llvm_lhs_var(arm_prep, pid) + ', ptr %str_pin_' + to_s(pid) + ', align 8')
       end
       if has_cf
-        let cslot = JytMirBackendPrep.value_cleanup_slot(fn_ir, pid)
-        if cslot >= 0
+        let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+        let is_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[pid]
+        if cslot >= 0 and !is_es
           set lines = llvm_emit_cslot_store(lines, fn_ir, cslot, llvm_lhs_var(arm_prep, pid), cf_ctx)
         end
       end
@@ -8620,7 +9352,7 @@ private fn llvm_emit_nil_hoist_bodies(emitter, lines_in, fn_ir, plan, arm_prep, 
     end
     let term = blk.terminator
     if term.op == JytIr.TERM_BRANCH()
-      set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], has_cf, cf_ctx)
+      set lines = llvm_emit_edge_cslot_clears(lines, fn_ir, term.edges[0], arm_prep, has_cf, cf_ctx)
       set lines = push(lines, '  br label ' + llvm_mb_target_label(term.edges[0].target, plan.in_loop, sfx, plan.hdr_id, ''))
     elsif term.op == JytIr.TERM_CONDITIONAL_BRANCH()
       let l0 = llvm_mb_target_label(term.edges[0].target, plan.in_loop, sfx, plan.hdr_id, '')
@@ -8653,8 +9385,9 @@ private fn llvm_emit_nil_hoist_arm(emitter, lines_in, fn_ir, plan, arm_prep, sfx
       set lines = push(lines, '  store [2 x i64] ' + llvm_lhs_var(arm_prep, pid) + ', ptr %str_pin_' + to_s(pid) + ', align 8')
     end
     if has_cf
-      let cslot = JytMirBackendPrep.value_cleanup_slot(fn_ir, pid)
-      if cslot >= 0
+      let cslot = llvm_eff_cslot(fn_ir, pid, cf_ctx)
+      let is_es = cf_ctx != nil and has?(cf_ctx, 'edge_stored_phis') and cf_ctx.edge_stored_phis[pid]
+      if cslot >= 0 and !is_es
         set lines = llvm_emit_cslot_store(lines, fn_ir, cslot, llvm_lhs_var(arm_prep, pid), cf_ctx)
       end
     end
@@ -8731,14 +9464,18 @@ private fn llvm_emit_hoisted_or_block(cur, lines, fn_ir, bid, target_grid, prep,
   return {emitter: bem.emitter, lines: bem.lines, skip_blocks: skip_blocks, prep: next_prep}
 end
 
-private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, is_reg_clone)
+private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, is_reg_clone, ip_specs, clone_kind)
   let tinfo = JytIr.target_get(target_grid, fn_ir.target)
   let base_sym = tinfo.symbol
   let sym = base_sym
   if is_reg_clone
     set sym = base_sym + '__reg'
+  elsif clone_kind == 'dense_ro'
+    set sym = base_sym + '__dense'
+  elsif clone_kind == 'inplace'
+    set sym = base_sym + '__inplace'
   end
-  if !is_reg_clone and JytGpuCodegen.is_gpu_kernel_link?(tinfo.link)
+  if !is_reg_clone and clone_kind == '' and JytGpuCodegen.is_gpu_kernel_link?(tinfo.link)
     let param_defs = []
     for i in 0..<len(fn_ir.parameters)
       set param_defs = push(param_defs, llvm_type(fn_ir.signature.parameters[i].representation) + ' %arg' + to_s(fn_ir.parameters[i]))
@@ -8764,7 +9501,14 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
   if is_reg_clone
     set reg_arena_expr = '%reg_arena'
   end
-  let prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr}
+  let dro_self = nil
+  let ip_self = nil
+  if clone_kind == 'dense_ro'
+    set dro_self = ip_specs.dense_ro_map[base_sym]
+  elsif clone_kind == 'inplace'
+    set ip_self = ip_specs.inplace_map[base_sym]
+  end
+  let prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr, dense_ro_map: ip_specs.dense_ro_map, inplace_map: ip_specs.inplace_map, dense_ro_self: dro_self, inplace_self: ip_self}
   let has_cf = init_st.has_cf
   let lazy_mi_cf = init_st.lazy_mi_cf
   let cf_ctx = init_st.cf_ctx
@@ -8772,6 +9516,18 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     set has_cf = false
     set lazy_mi_cf = false
     set cf_ctx = nil
+  elsif ip_self != nil and has_cf
+    if ip_self.can_lazy_mi and !lazy_mi_cf
+      let kglob = llvm_add_cstr_global(cur, fn_ir.cleanup_frame.kinds)
+      set cur = llvm_declare_lazy_mi_cf(kglob.emitter)
+      set lazy_mi_cf = true
+      set cf_ctx = {lazy_mi: true, scount: len(fn_ir.cleanup_frame.slots), kinds_sym: kglob.info.symbol, skip_vids: ip_self.arr_vids, roots: ip_self.roots}
+    else
+      set cf_ctx = {...cf_ctx, skip_vids: ip_self.arr_vids, roots: ip_self.roots}
+    end
+  end
+  if has_cf and cf_ctx != nil
+    set cf_ctx = llvm_attach_phi_cslot_plan(fn_ir, cf_ctx, prep.copy_roots)
   end
   let param_defs = []
   for i in 0..<len(fn_ir.parameters)
@@ -8779,10 +9535,14 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
   end
   if is_reg_clone
     set param_defs = push(param_defs, 'ptr nonnull %reg_arena')
+  elsif clone_kind == 'dense_ro' or clone_kind == 'inplace'
+    set param_defs = push(push(param_defs, 'ptr %d_items'), 'i64 %d_cnt')
   end
   let ret_ty = llvm_type(fn_ir.signature.result.representation)
   let fn_attrs_sfx = ''
-  if (fn_ir.linkage == JytIr.LINK_LINKONCE_ODR() or fn_ir.linkage == JytIr.LINK_INTERNAL()) and !traits.has_call and len(fn_ir.blocks) <= 16
+  if clone_kind == 'dense_ro'
+    set fn_attrs_sfx = ' alwaysinline'
+  elsif (fn_ir.linkage == JytIr.LINK_LINKONCE_ODR() or fn_ir.linkage == JytIr.LINK_INTERNAL()) and !traits.has_call and len(fn_ir.blocks) <= 16
     if len(fn_ir.blocks) <= 12 and !has_cf
       set fn_attrs_sfx = ' alwaysinline'
     else
@@ -8790,10 +9550,15 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     end
   end
   let lkg_pfx = llvm_linkage_prefix(fn_ir.linkage)
-  if is_reg_clone
+  if is_reg_clone or clone_kind != ''
     set lkg_pfx = 'private '
   end
   let lines = ['define ' + lkg_pfx + ret_ty + ' ' + llvm_at_sym(sym) + '(' + join(param_defs, ', ') + ')' + fn_attrs_sfx + ' {']
+  if !is_reg_clone and clone_kind == '' and has?(ip_specs.inplace_map, base_sym) and ip_specs.inplace_map[base_sym].is_owned
+    let disp = llvm_emit_inplace_entry_dispatch(cur, lines, fn_ir, base_sym + '__inplace', ip_specs.inplace_map[base_sym])
+    set cur = disp.emitter
+    set lines = disp.lines
+  end
   let skip_blocks = []
   for _ in 0..<len(fn_ir.blocks)
     set skip_blocks = push(skip_blocks, false)
@@ -9182,10 +9947,17 @@ private fn llvm_build_module_emitter(m, meta, has_entry, session_opts)
   let obs_alloc = dbg_bounds or session_opts != nil or llvm_module_observes_allocations?(m)
   let emitter = {next_global_id: 0, global_slot_count: gslot_count, global_slot_inits: gslot_inits, target_family: meta.target_family, value_layout: vlayout, debug_bounds: dbg_bounds, observes_allocations: obs_alloc, globals_buf: init_globals, cstr_symbols: JytSymbolInterner.empty(), cstr_infos: [], short_pool: {}, sds_pool: {}, rkeys_pool: {}, flat_desc_pool: {}, cagg_pool: {}, ival_pool: {}, decls: {}, fn_bodies_by_sym: {}, entry_bodies: [], session_origins: s_origins}
   let reg_poly_syms = llvm_collect_reg_poly_syms(fn_by_sym, target_grid)
+  let ip_specs = llvm_collect_inplace_specs(fn_by_sym, target_grid, reg_poly_syms)
   for fsym in sort(keys(fn_by_sym))
-    set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false).emitter
+    set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, '').emitter
     if has?(reg_poly_syms, fsym)
-      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, true).emitter
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, true, ip_specs, '').emitter
+    end
+    if has?(ip_specs.dense_ro_map, fsym)
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'dense_ro').emitter
+    end
+    if has?(ip_specs.inplace_map, fsym)
+      set emitter = llvm_emit_function_impl(emitter, fn_by_sym[fsym], target_grid, reg_poly_syms, false, ip_specs, 'inplace').emitter
     end
   end
   return {emitter: emitter, target_grid: target_grid}

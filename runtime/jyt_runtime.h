@@ -1357,6 +1357,16 @@ JytValue *jyt_mir_rt_dense_get_mi(JytValue *c, const void *items, int64_t cnt, i
 JytValue *jyt_mir_rt_dense_set_i64(JytValue *c, void *items, int64_t cnt, int64_t idx, int64_t val);
 JytValue *jyt_mir_rt_dense_set_f64(JytValue *c, void *items, int64_t cnt, int64_t idx, double val);
 JytValue *jyt_mir_rt_dense_set_bool(JytValue *c, void *items, int64_t cnt, int64_t idx, int64_t val);
+JytValue *jyt_mir_rt_dense_set_mi(JytValue *c, void *items, int64_t *cnt_ptr, int64_t idx, JytValue *val);
+void jyt_mir_rt_inplace_set_i64(void *items, int64_t cnt, int64_t idx, int64_t val,
+                                uint8_t *dirty, int64_t *saved_idx, int64_t *saved_val);
+void jyt_mir_rt_inplace_set_f64(void *items, int64_t cnt, int64_t idx, double val,
+                                uint8_t *dirty, int64_t *saved_idx, double *saved_val);
+void jyt_mir_rt_inplace_set_bool(void *items, int64_t cnt, int64_t idx, int64_t val,
+                                 uint8_t *dirty, int64_t *saved_idx, uint8_t *saved_val);
+void jyt_mir_rt_inplace_restore_i64(void *items, uint8_t *dirty, int64_t saved_idx, int64_t saved_val);
+void jyt_mir_rt_inplace_restore_f64(void *items, uint8_t *dirty, int64_t saved_idx, double saved_val);
+void jyt_mir_rt_inplace_restore_bool(void *items, uint8_t *dirty, int64_t saved_idx, uint8_t saved_val);
 void jyt_mir_rt_post_dense_puts(int64_t count);
 int64_t jyt_mir_rt_pre_push_i64(JytValue *c, int64_t add_count, void **out_dst);
 void jyt_mir_rt_post_push_i64(JytValue *c, int64_t add_count);

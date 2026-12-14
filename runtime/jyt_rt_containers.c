@@ -7005,6 +7005,103 @@ JytValue *jyt_mir_rt_dense_set_bool(JytValue *c, void *items, int64_t cnt, int64
   return jyt_mir_rt_dense_set_bool_oob(c, idx, val);
 }
 
+__attribute__((noinline, cold)) static JytValue *jyt_mir_rt_dense_set_mi_slow(
+    JytValue *c, int64_t *cnt_ptr, int64_t idx, JytValue *val) {
+  *cnt_ptr = 0;
+  return jyt_llvm_array_set_mi_take_receiver(c, idx, val);
+}
+
+JytValue *jyt_mir_rt_dense_set_mi(JytValue *c, void *items, int64_t *cnt_ptr, int64_t idx, JytValue *val) {
+  int64_t cnt = *cnt_ptr;
+  if (__builtin_expect(jyt_mi_is_inline(val) && (uint64_t)idx < (uint64_t)cnt, 1)) {
+    jyt_fast_json_puts++;
+    ((int64_t *)items)[(size_t)idx] = jyt_mi_decode_inline(val);
+    return c;
+  }
+  return jyt_mir_rt_dense_set_mi_slow(c, cnt_ptr, idx, val);
+}
+
+__attribute__((noinline, cold)) static void jyt_mir_rt_inplace_put_oob(void) {
+  jyt_llvm_list_put_outside();
+}
+
+__attribute__((noinline, cold)) static void jyt_mir_rt_inplace_put_nonfinite(void) {
+  jyt_llvm_fail_float_not_finite();
+}
+
+void jyt_mir_rt_inplace_set_i64(void *items, int64_t cnt, int64_t idx, int64_t val,
+                                uint8_t *dirty, int64_t *saved_idx, int64_t *saved_val) {
+  if (__builtin_expect((uint64_t)idx >= (uint64_t)cnt, 0)) {
+    jyt_mir_rt_inplace_put_oob();
+    return;
+  }
+  int64_t *p = &((int64_t *)items)[(size_t)idx];
+  if (!*dirty) {
+    *saved_idx = idx;
+    *saved_val = *p;
+    *dirty = 1u;
+  }
+  *p = val;
+  jyt_fast_json_puts++;
+}
+
+void jyt_mir_rt_inplace_set_f64(void *items, int64_t cnt, int64_t idx, double val,
+                                uint8_t *dirty, int64_t *saved_idx, double *saved_val) {
+  if (__builtin_expect((uint64_t)idx >= (uint64_t)cnt, 0)) {
+    jyt_mir_rt_inplace_put_oob();
+    return;
+  }
+  if (__builtin_expect(!isfinite(val), 0)) {
+    jyt_mir_rt_inplace_put_nonfinite();
+    return;
+  }
+  double *p = &((double *)items)[(size_t)idx];
+  if (!*dirty) {
+    *saved_idx = idx;
+    *saved_val = *p;
+    *dirty = 1u;
+  }
+  *p = val;
+  jyt_fast_json_puts++;
+}
+
+void jyt_mir_rt_inplace_set_bool(void *items, int64_t cnt, int64_t idx, int64_t val,
+                                 uint8_t *dirty, int64_t *saved_idx, uint8_t *saved_val) {
+  if (__builtin_expect((uint64_t)idx >= (uint64_t)cnt, 0)) {
+    jyt_mir_rt_inplace_put_oob();
+    return;
+  }
+  uint8_t *p = &((uint8_t *)items)[(size_t)idx];
+  if (!*dirty) {
+    *saved_idx = idx;
+    *saved_val = *p;
+    *dirty = 1u;
+  }
+  *p = val ? 1u : 0u;
+  jyt_fast_json_puts++;
+}
+
+void jyt_mir_rt_inplace_restore_i64(void *items, uint8_t *dirty, int64_t saved_idx, int64_t saved_val) {
+  if (*dirty) {
+    ((int64_t *)items)[(size_t)saved_idx] = saved_val;
+    *dirty = 0u;
+  }
+}
+
+void jyt_mir_rt_inplace_restore_f64(void *items, uint8_t *dirty, int64_t saved_idx, double saved_val) {
+  if (*dirty) {
+    ((double *)items)[(size_t)saved_idx] = saved_val;
+    *dirty = 0u;
+  }
+}
+
+void jyt_mir_rt_inplace_restore_bool(void *items, uint8_t *dirty, int64_t saved_idx, uint8_t saved_val) {
+  if (*dirty) {
+    ((uint8_t *)items)[(size_t)saved_idx] = saved_val;
+    *dirty = 0u;
+  }
+}
+
 void jyt_mir_rt_post_dense_puts(int64_t count) {
   if (__builtin_expect(count > 0, 1)) {
     jyt_fast_json_puts += (uint64_t)count;
