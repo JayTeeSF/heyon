@@ -1781,6 +1781,8 @@ private fn tc_build_host_link_cmd(compiler, clang, linker, ir_input, opt_flag, o
   set command = push(push(push(command, runtime_obj), strip), '-pthread')
   if link_kind != 'session-host' and Env.os() == 'Linux'
     set command = push(push(command, '-Wl,--export-dynamic-symbol=jyt_native_v2_*'), '-Wl,--export-dynamic-symbol=hey_native_v2_*')
+  elsif link_kind != 'session-host' and Env.os() == 'Darwin'
+    set command = [...command, '-Wl,-export_dynamic', '-Wl,-u,_jyt_native_v2_bytes_view', '-Wl,-exported_symbol,_main', '-Wl,-exported_symbol,_jyt_native_v2_*', '-Wl,-exported_symbol,_hey_native_v2_*']
   end
   if contained
     set command = push(command, '-L' + native)
@@ -2025,7 +2027,7 @@ private fn tc_build_direct_lld_cmd(target_row, lld_bin, stubs_dir, ir_obj, objec
       set plat = 'ios'
       set pver = '15.0.0'
     end
-    return [lld_bin, '-arch', arch, '-platform_version', plat, pver, pver, '-syslibroot', stubs_dir, '-dead_strip', '-o', link_output, ir_obj, ...objects, rt_archive, '-lSystem', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation', ...native_libs]
+    return [lld_bin, '-arch', arch, '-platform_version', plat, pver, pver, '-syslibroot', stubs_dir, '-dead_strip', '-export_dynamic', '-u', '_jyt_native_v2_bytes_view', '-exported_symbol', '_main', '-exported_symbol', '_jyt_native_v2_*', '-exported_symbol', '_hey_native_v2_*', '-o', link_output, ir_obj, ...objects, rt_archive, '-lSystem', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation', ...native_libs]
   end
   if target_row.object_format == 'elf'
     let emul = 'elf_x86_64'
