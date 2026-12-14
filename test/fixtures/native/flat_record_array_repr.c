@@ -1,6 +1,7 @@
 /* White-box verification of JYT_ARRAY_REPR_RECORD (Flat Unboxed Record Arrays / AoS Value Types). */
 #include "../../../runtime/jyt_runtime_bundle.c"
 #include <math.h>
+#include <pthread.h>
 
 static int failed, checks;
 static void check(int yes, const char *why) {
@@ -147,8 +148,8 @@ static void trap_borrow_oob(void *p) {
 
 static void trap_json_secret(void *p) {
   TrapCtx *c = p;
-  JytStr out;
-  (void)jyt_llvm_json_try_encode_record_array_str(c->arr, 0, &out, c->consume);
+  JytValue out = jyt_json_stringify(jyt_value_clone(*c->arr));
+  jyt_value_release(out);
 }
 
 static void test_primitive_aos_and_zero_alloc_scan(void) {
@@ -335,32 +336,32 @@ static void test_json_parity_and_error_unwind(void) {
   check(jyt_json_array_repr(barr->as.array_value) == JYT_ARRAY_REPR_BOXED, "control json array is BOXED");
 
   for (int canon = 0; canon <= 1; canon++) {
-    JytStr fast_s;
-    int64_t ok = jyt_llvm_json_try_encode_record_array_str(rarr, canon, &fast_s, 0);
-    check(ok == 1, "try_encode_record_array_str hits fast path");
+    JytValue rec_s = canon ? jyt_json_stringify_canonical(jyt_value_clone(*rarr))
+                           : jyt_json_stringify(jyt_value_clone(*rarr));
+    check(rec_s.kind == JYT_STRING, "record array stringify produces string");
     JytValue boxed_s = canon ? jyt_json_stringify_canonical(jyt_value_clone(*barr))
                              : jyt_json_stringify(jyt_value_clone(*barr));
     check(boxed_s.kind == JYT_STRING, "boxed encode produces string");
-    int same = (jyt_str_length(&fast_s) == jyt_str_length(&boxed_s.as.str) &&
-                memcmp(jyt_str_data(&fast_s), jyt_str_data(&boxed_s.as.str), jyt_str_length(&fast_s)) == 0);
+    int same = (jyt_str_length(&rec_s.as.str) == jyt_str_length(&boxed_s.as.str) &&
+                memcmp(jyt_str_data(&rec_s.as.str), jyt_str_data(&boxed_s.as.str), jyt_str_length(&rec_s.as.str)) == 0);
     if (!same) {
-      fprintf(stderr, "DIFF canon=%d:\n  FAST (%zu): %.*s\n  BOXED(%zu): %.*s\n",
-              canon, jyt_str_length(&fast_s), (int)jyt_str_length(&fast_s), jyt_str_data(&fast_s),
+      fprintf(stderr, "DIFF canon=%d:\n  REC  (%zu): %.*s\n  BOXED(%zu): %.*s\n",
+              canon, jyt_str_length(&rec_s.as.str), (int)jyt_str_length(&rec_s.as.str), jyt_str_data(&rec_s.as.str),
               jyt_str_length(&boxed_s.as.str), (int)jyt_str_length(&boxed_s.as.str), jyt_str_data(&boxed_s.as.str));
     }
     check(same, canon ? "canonical JSON byte-exact parity" : "standard JSON byte-exact parity");
-    jyt_str_release(&fast_s);
+    jyt_value_release(rec_s);
     jyt_value_release(boxed_s);
   }
 
-  /* Test consume_root=1 unwind safety when a slot holds an unencodable Secret value! */
+  /* Test unwind safety when a record array slot holds an unencodable Secret value! */
   JytValue *bad = jyt_llvm_json_array_literal_seed_value(0);
   bad = push_mix_row(bad, 1, jyt_string("ok-before-secret"), 1.0, 1, 1);
   bad = push_mix_row(bad, 2, jyt_secret_new_builtin(jyt_string("top-secret-token")), 2.0, 0, 1);
   check(jyt_json_array_repr(bad->as.array_value) == JYT_ARRAY_REPR_RECORD, "bad array is RECORD");
-  TrapCtx sc = {bad, 0, 1};
-  check(expect_runtime_trap(trap_json_secret, &sc), "to_json on Secret field traps cleanly with consume_root=1");
-  /* Note: bad was consumed and released by cleanup frame during trap! */
+  TrapCtx sc = {bad, 0, 0};
+  check(expect_runtime_trap(trap_json_secret, &sc), "jyt_json_stringify on Secret field traps cleanly without leaking");
+  jyt_llvm_release_value_ptr(bad);
 
   jyt_llvm_release_value_ptr(rarr);
   jyt_llvm_release_value_ptr(barr);
@@ -393,12 +394,168 @@ static void test_slab_and_string_balance(void) {
   }
 }
 
+typedef struct {
+  JytValue *flat_rec_arr;
+  JytValue *shaped_rec_arr;
+  JytValue *i64_arr;
+  JytValue *f64_arr;
+  JytValue *bool_arr;
+  int tid;
+  int errs;
+} SharedReadWorkerCtx;
+
+static void *shared_read_worker(void *arg) {
+  SharedReadWorkerCtx *c = (SharedReadWorkerCtx *)arg;
+  int errs = 0;
+  for (int iter = 0; iter < 500; iter++) {
+    for (long i = 0; i < 8; i++) {
+      JytValue *fr = jyt_llvm_json_get_index_borrowed_value(c->flat_rec_arr, i);
+      if (!fr || fr->kind != JYT_JSON) { errs++; continue; }
+      JytValue idv = jyt_json_get_key_borrowed(fr, "z_id");
+      if (idv.kind != JYT_INT || idv.as.int_value != i + 100) errs++;
+      jyt_value_release(idv);
+
+      JytValue *sr = jyt_llvm_index_read_index_borrowed_value(c->shaped_rec_arr, i);
+      if (!sr || sr->kind != JYT_JSON) errs++;
+
+      JytValue *iv = jyt_llvm_json_get_index_borrowed_value(c->i64_arr, i);
+      if (!iv || iv->kind != JYT_INT || iv->as.int_value != 1000000L + i) errs++;
+
+      JytValue *fv = jyt_llvm_json_get_index_borrowed_value(c->f64_arr, i);
+      if (!fv || fv->kind != JYT_FLOAT || fabs(fv->as.float_value - ((double)i * 1.5)) > 1e-9) errs++;
+
+      JytValue *bv = jyt_llvm_json_get_index_borrowed_value(c->bool_arr, i);
+      if (!bv || bv->kind != JYT_BOOL || bv->as.bool_value != ((i & 1) == 0 ? 1 : 0)) errs++;
+    }
+  }
+  c->errs = errs;
+  return NULL;
+}
+
+/* P0-B1 regression: concurrent multi-thread borrowed-index reads on shared flat record / I64 / F64 / BOOL arrays. */
+static void test_p0_b1_shared_concurrent_reads(void) {
+  JytValue *flat_arr = jyt_llvm_json_array_literal_seed_value(0);
+  JytValue *shaped_arr = jyt_llvm_json_array_literal_seed_value(0);
+  JytValue *i64_arr = jyt_llvm_json_array_literal_seed_value(0);
+  JytValue *f64_arr = jyt_llvm_json_array_literal_seed_value(0);
+  JytValue *bool_arr = jyt_llvm_json_array_literal_seed_value(0);
+  static const char *const sk[2] = {"a", "b"};
+
+  for (int i = 0; i < 8; i++) {
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "shared-concurrent-heap-string-%d-pad", i);
+    flat_arr = push_mix_row(flat_arr, i + 100, jyt_string(name_buf), (double)i * 2.5, (i & 1) == 0, 1);
+
+    JytJsonObject *so = jyt_json_shaped_new(sk, 2);
+    JytValue *sv = jyt_json_shaped_values(so);
+    sv[0] = jyt_int(i + 200);
+    sv[1] = jyt_string(name_buf);
+    JytValue sval = jyt_json_value_take(so);
+    jyt_json_array_append_take(shaped_arr->as.array_value, sval);
+
+    jyt_json_array_append_take(i64_arr->as.array_value, jyt_int(1000000L + i));
+    jyt_json_array_append_take(f64_arr->as.array_value, jyt_float((double)i * 1.5));
+    jyt_json_array_append_take(bool_arr->as.array_value, jyt_bool((i & 1) == 0));
+  }
+  check(jyt_json_array_repr(flat_arr->as.array_value) == JYT_ARRAY_REPR_RECORD, "P0-B1 flat_arr starts RECORD");
+  check(jyt_json_array_repr(shaped_arr->as.array_value) == JYT_ARRAY_REPR_RECORD, "P0-B1 shaped_arr starts RECORD");
+  check(jyt_json_array_repr(i64_arr->as.array_value) == JYT_ARRAY_REPR_I64, "P0-B1 i64_arr starts I64");
+  check(jyt_json_array_repr(f64_arr->as.array_value) == JYT_ARRAY_REPR_F64, "P0-B1 f64_arr starts F64");
+  check(jyt_json_array_repr(bool_arr->as.array_value) == JYT_ARRAY_REPR_BOOL, "P0-B1 bool_arr starts BOOL");
+
+  /* Freeze via jyt_value_freeze_shared_value (flat/i64/f64/bool) and jyt_value_prepare_global_share (shaped). */
+  *flat_arr = jyt_value_freeze_shared_value(*flat_arr, 0);
+  *i64_arr = jyt_value_freeze_shared_value(*i64_arr, 0);
+  *f64_arr = jyt_value_freeze_shared_value(*f64_arr, 0);
+  *bool_arr = jyt_value_freeze_shared_value(*bool_arr, 0);
+  jyt_value_prepare_global_share(shaped_arr);
+
+  check(jyt_json_array_repr(flat_arr->as.array_value) == JYT_ARRAY_REPR_BOXED, "P0-B1 frozen flat_arr materialized to BOXED");
+  check(jyt_json_array_repr(shaped_arr->as.array_value) == JYT_ARRAY_REPR_BOXED, "P0-B1 global-shared shaped_arr materialized to BOXED");
+  check((flat_arr->as.array_value->storage.items[0].as.json_value->refs & JYT_RC_SHARED_ATOMIC_BIT32) != 0u,
+        "P0-B1 frozen element obj has SHARED_ATOMIC bit");
+  check((shaped_arr->as.array_value->storage.items[0].as.json_value->refs & JYT_RC_SHARED_ATOMIC_BIT32) != 0u,
+        "P0-B1 global-shared element obj has SHARED_ATOMIC bit");
+
+  pthread_t threads[4];
+  SharedReadWorkerCtx ctx[4];
+  for (int t = 0; t < 4; t++) {
+    ctx[t] = (SharedReadWorkerCtx){flat_arr, shaped_arr, i64_arr, f64_arr, bool_arr, t, 0};
+    pthread_create(&threads[t], NULL, shared_read_worker, &ctx[t]);
+  }
+  for (int t = 0; t < 4; t++) {
+    pthread_join(threads[t], NULL);
+    check(ctx[t].errs == 0, "P0-B1 concurrent reader thread saw zero errors");
+  }
+  /* Scalar arrays remain unboxed after borrowed reads! */
+  check(jyt_json_array_repr(i64_arr->as.array_value) == JYT_ARRAY_REPR_I64, "P0-B1 i64_arr stays I64 after borrowed reads");
+  check(jyt_json_array_repr(f64_arr->as.array_value) == JYT_ARRAY_REPR_F64, "P0-B1 f64_arr stays F64 after borrowed reads");
+  check(jyt_json_array_repr(bool_arr->as.array_value) == JYT_ARRAY_REPR_BOOL, "P0-B1 bool_arr stays BOOL after borrowed reads");
+
+  jyt_llvm_release_value_ptr(flat_arr);
+  jyt_llvm_release_value_ptr(shaped_arr);
+  jyt_llvm_release_value_ptr(i64_arr);
+  jyt_llvm_release_value_ptr(f64_arr);
+  jyt_llvm_release_value_ptr(bool_arr);
+}
+
+/* P0-B2 regression: heap flat & shaped record arrays widened inside a nested @region must NOT dangle after pop! */
+static void test_p0_b2_region_escape_widen(void) {
+  JytValue *flat_arr = jyt_llvm_json_array_literal_seed_value(0);
+  JytValue *shaped_arr = jyt_llvm_json_array_literal_seed_value(0);
+  static const char *const sk[2] = {"x", "tag"};
+  for (int i = 0; i < 16; i++) {
+    char sbuf[64];
+    snprintf(sbuf, sizeof(sbuf), "region-escape-test-heap-string-%02d-xxxx", i);
+    flat_arr = push_mix_row(flat_arr, i * 10, jyt_string(sbuf), (double)i + 0.25, i & 1, 1);
+    JytJsonObject *so = jyt_json_shaped_new(sk, 2);
+    JytValue *sv = jyt_json_shaped_values(so);
+    sv[0] = jyt_int(i * 100);
+    sv[1] = jyt_string(sbuf);
+    jyt_json_array_append_take(shaped_arr->as.array_value, jyt_json_value_take(so));
+  }
+  check(!jyt_json_array_in_region(flat_arr->as.array_value), "P0-B2 flat_arr is heap-owned");
+  check(!jyt_json_array_in_region(shaped_arr->as.array_value), "P0-B2 shaped_arr is heap-owned");
+  check(jyt_json_array_repr(flat_arr->as.array_value) == JYT_ARRAY_REPR_RECORD, "P0-B2 flat_arr starts RECORD");
+  check(jyt_json_array_repr(shaped_arr->as.array_value) == JYT_ARRAY_REPR_RECORD, "P0-B2 shaped_arr starts RECORD");
+
+  /* Enter an inner lexical @region and widen BOTH outer heap arrays inside it! */
+  void *inner_reg = jyt_region_push();
+  (void)jyt_llvm_json_get_index_borrowed_value(flat_arr, 0);
+  jyt_json_array_append_take(shaped_arr->as.array_value, jyt_int(9999));
+  check(jyt_json_array_repr(flat_arr->as.array_value) == JYT_ARRAY_REPR_BOXED, "P0-B2 flat_arr widened inside inner region");
+  check(jyt_json_array_repr(shaped_arr->as.array_value) == JYT_ARRAY_REPR_BOXED, "P0-B2 shaped_arr widened inside inner region");
+  /* Pop the inner region -- previously this freed every materialized JytJsonObject* (instant UAF)! */
+  jyt_region_pop(inner_reg);
+
+  /* Touch every element AFTER inner_reg is freed/scribbled! */
+  for (int i = 0; i < 16; i++) {
+    JytValue *fo = &flat_arr->as.array_value->storage.items[i];
+    check(fo->kind == JYT_JSON && (fo->as.json_value->capacity & JYT_JSON_SHAPED_REGION_FLAG) == 0u,
+          "P0-B2 widened flat element is heap-owned (no REGION_FLAG)");
+    JytValue idv = jyt_json_get_key_borrowed(fo, "z_id");
+    check(idv.kind == JYT_INT && idv.as.int_value == i * 10, "P0-B2 flat element id survives region pop");
+    jyt_value_release(idv);
+
+    JytValue *so = &shaped_arr->as.array_value->storage.items[i];
+    check(so->kind == JYT_JSON && (so->as.json_value->capacity & JYT_JSON_SHAPED_REGION_FLAG) == 0u,
+          "P0-B2 widened shaped element is heap-owned (no REGION_FLAG)");
+    JytValue xv = jyt_json_get_key_borrowed(so, "x");
+    check(xv.kind == JYT_INT && xv.as.int_value == i * 100, "P0-B2 shaped element x survives region pop");
+    jyt_value_release(xv);
+  }
+  jyt_llvm_release_value_ptr(flat_arr);
+  jyt_llvm_release_value_ptr(shaped_arr);
+}
+
 int main(void) {
   jyt_runtime_init();
   test_primitive_aos_and_zero_alloc_scan();
   test_managed_cow_materialization_and_widening();
   test_shaped_record_and_equality();
   test_json_parity_and_error_unwind();
+  test_p0_b1_shared_concurrent_reads();
+  test_p0_b2_region_escape_widen();
   test_slab_and_string_balance();
   if (failed) return 1;
   printf("FLAT_RECORD_ARRAY_REPR PASS checks=%d\n", checks);

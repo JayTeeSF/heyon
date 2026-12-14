@@ -41,6 +41,13 @@ $CC -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=c11 -pthread 
   -o "$OUT/unboxed_array_repr_asan"
 JYT_RC_ASSERT=1 MallocScribble=1 "$OUT/unboxed_array_repr_asan"
 
+echo "== Part 1d: C white-box flat_record_array_repr (TSAN multi-thread shared read check, P0-B1) =="
+$CC -O2 -g -fsanitize=thread -Wall -Wextra -Werror -std=c11 -pthread -DJYT_RUNTIME_TEST_HOOKS=1 \
+  $TLS_CFLAGS -DJYT_VERSION=\"0.1.7\" -Iruntime \
+  test/fixtures/native/flat_record_array_repr.c $TLS_LIBS $EXTRA_LIBS \
+  -o "$OUT/flat_record_array_repr_tsan"
+"$OUT/flat_record_array_repr_tsan"
+
 echo "== Part 2: Compiled JAyoTee end-to-end flat record array battery =="
 cat > "$OUT/e2e_flat_records.jyt" <<'EOF'
 import 'stdlib:Json'
@@ -218,7 +225,6 @@ if [ -f "$IR_E2E" ]; then
   grep -q 'jyt_llvm_array_push_flat_record_begin' "$IR_E2E" || { echo "FAIL: missing push_flat_record_begin in IR" >&2; exit 1; }
   grep -q 'jyt_llvm_array_push_flat_record_finish' "$IR_E2E" || { echo "FAIL: missing push_flat_record_finish in IR" >&2; exit 1; }
   grep -q 'jyt_llvm_array_get_record_field_i64_ic\|jyt_llvm_array_borrow_record_field_ic_into' "$IR_E2E" || { echo "FAIL: missing array record field IC in IR" >&2; exit 1; }
-  grep -q 'jyt_llvm_json_try_encode_record_array_str' "$IR_E2E" || { echo "FAIL: missing json_try_encode_record_array_str in IR" >&2; exit 1; }
   echo "IR check PASS: all Track B fast-path helpers emitted"
 fi
 

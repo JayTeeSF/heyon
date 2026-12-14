@@ -974,7 +974,33 @@ private fn c_try_inline_mi_call(emitter, out, op, runtime, prep, core_operands)
   return {emitter: cur, lines: push(out, lhs + spec.inl + '(' + prep.expr_map[core_operands[0]] + ', ' + prep.expr_map[core_operands[1]] + ');')}
 end
 
+private fn c_try_bits_intrinsic_call(emitter, out, op, runtime, prep, core_operands)
+  if len(core_operands) != 1
+    return nil
+  end
+  if runtime != 'jyt_intr_bits_ctz64' and runtime != 'jyt_intr_bits_clz64' and runtime != 'jyt_intr_bits_popcount64' and runtime != 'jyt_intr_bits_bswap64'
+    return nil
+  end
+  if op.result < 0
+    return {emitter: emitter, lines: out}
+  end
+  let a = '(uint64_t)(' + prep.expr_map[core_operands[0]] + ')'
+  let lhs = '  v_' + to_s(op.result) + ' = '
+  if runtime == 'jyt_intr_bits_ctz64'
+    return {emitter: emitter, lines: push(out, lhs + '(' + a + ' == 0ULL ? 64LL : (int64_t)__builtin_ctzll(' + a + '));')}
+  elsif runtime == 'jyt_intr_bits_clz64'
+    return {emitter: emitter, lines: push(out, lhs + '(' + a + ' == 0ULL ? 64LL : (int64_t)__builtin_clzll(' + a + '));')}
+  elsif runtime == 'jyt_intr_bits_popcount64'
+    return {emitter: emitter, lines: push(out, lhs + '(int64_t)__builtin_popcountll(' + a + ');')}
+  end
+  return {emitter: emitter, lines: push(out, lhs + '(int64_t)__builtin_bswap64(' + a + ');')}
+end
+
 private fn c_try_special_runtime_call(emitter, out, op, contract, runtime, fn_ir, prep, core_operands, op_tag)
+  let bits_intr = c_try_bits_intrinsic_call(emitter, out, op, runtime, prep, core_operands)
+  if bits_intr != nil
+    return bits_intr
+  end
   let inl_mi = c_try_inline_mi_call(emitter, out, op, runtime, prep, core_operands)
   if inl_mi != nil
     return inl_mi

@@ -2252,7 +2252,39 @@ private fn llvm_try_inplace_arr_set(emitter, out, op, runtime, prep, core_operan
   return {emitter: cur, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = getelementptr i8, ptr ' + prep.expr_map[core_operands[0]] + ', i64 0')}
 end
 
+private fn llvm_try_bits_intrinsic_call(emitter, out, op, runtime, prep, core_operands)
+  if len(core_operands) != 1
+    return nil
+  end
+  if runtime == 'jyt_intr_bits_ctz64' or runtime == 'jyt_intr_bits_clz64'
+    if op.result < 0
+      return {emitter: emitter, lines: out}
+    end
+    let intr = 'llvm.cttz.i64'
+    if runtime == 'jyt_intr_bits_clz64'
+      set intr = 'llvm.ctlz.i64'
+    end
+    let cur = llvm_declare(emitter, intr, 'i64', ['i64', 'i1 immarg'])
+    return {emitter: cur, lines: push(out, '  ' + llvm_lhs_var(prep, op.result) + ' = call i64 @' + intr + '(i64 ' + prep.expr_map[core_operands[0]] + ', i1 false)')}
+  elsif runtime == 'jyt_intr_bits_popcount64' or runtime == 'jyt_intr_bits_bswap64'
+    if op.result < 0
+      return {emitter: emitter, lines: out}
+    end
+    let intr = 'llvm.ctpop.i64'
+    if runtime == 'jyt_intr_bits_bswap64'
+      set intr = 'llvm.bswap.i64'
+    end
+    let cur = llvm_declare(emitter, intr, 'i64', ['i64'])
+    return {emitter: cur, lines: push(out, '  ' + llvm_lhs_var(prep, op.result) + ' = call i64 @' + intr + '(i64 ' + prep.expr_map[core_operands[0]] + ')')}
+  end
+  return nil
+end
+
 private fn llvm_try_special_runtime_call(emitter, out, op, contract, runtime, fn_ir, prep, core_operands, op_tag)
+  let bits_intr = llvm_try_bits_intrinsic_call(emitter, out, op, runtime, prep, core_operands)
+  if bits_intr != nil
+    return bits_intr
+  end
   let dense_arr = llvm_try_dense_arr_call(emitter, out, op, runtime, prep, core_operands, op_tag)
   if dense_arr != nil
     return dense_arr
@@ -10125,38 +10157,6 @@ private fn llvm_emit_hoisted_or_block(cur, lines, fn_ir, bid, target_grid, prep,
   return {emitter: bem.emitter, lines: bem.lines, skip_blocks: skip_blocks, prep: next_prep}
 end
 
-private fn llvm_is_json_encode_impl?(emitter, fn_ir)
-  if !has?(emitter, 'json_unit_id') or emitter.json_unit_id < 0 or fn_ir.target.unit != emitter.json_unit_id
-    return false
-  end
-  if len(fn_ir.signature.parameters) != 2 or fn_ir.signature.result.representation != JytIr.REP_STRING16()
-    return false
-  end
-  let p0 = fn_ir.signature.parameters[0].representation
-  let p1 = fn_ir.signature.parameters[1].representation
-  return (p0 == JytIr.REP_DYNAMIC() or p0 == JytIr.REP_ARRAY()) and p1 == JytIr.REP_BOOL()
-end
-
-private fn llvm_emit_json_encode_recarr_entry(cur_in, lines_in, fn_ir)
-  let cur = llvm_declare(cur_in, 'jyt_llvm_json_try_encode_record_array_str', 'i64', ['ptr', 'i64', 'ptr', 'i64'])
-  let consume_flag = '0'
-  if JytIr.own_id(fn_ir.signature.parameters[0].ownership) == JytIr.OWN_CONSUME()
-    set consume_flag = '1'
-  end
-  let p0 = '%arg' + to_s(fn_ir.parameters[0])
-  let p1 = '%arg' + to_s(fn_ir.parameters[1])
-  let lines = push(lines_in, 'recjson_entry:')
-  set lines = push(lines, '  %rj_out = alloca %JytStr, align 8')
-  set lines = push(lines, '  %rj_canon = zext i1 ' + p1 + ' to i64')
-  set lines = push(lines, '  %rj_ok = call i64 @jyt_llvm_json_try_encode_record_array_str(ptr ' + p0 + ', i64 %rj_canon, ptr %rj_out, i64 ' + consume_flag + ')')
-  set lines = push(lines, '  %rj_hit = icmp ne i64 %rj_ok, 0')
-  set lines = push(lines, '  br i1 %rj_hit, label %recjson_fast, label %bb_' + to_s(fn_ir.entry) + ', !prof !0')
-  set lines = push(lines, 'recjson_fast:')
-  set lines = push(lines, '  %rj_res = load [2 x i64], ptr %rj_out, align 8')
-  set lines = push(lines, '  ret [2 x i64] %rj_res')
-  return {emitter: cur, lines: lines}
-end
-
 private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, is_reg_clone, ip_specs, clone_kind, mret_specs)
   let tinfo = JytIr.target_get(target_grid, fn_ir.target)
   let base_sym = tinfo.symbol
@@ -10269,10 +10269,6 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
     let disp = llvm_emit_inplace_entry_dispatch(cur, lines, fn_ir, base_sym + '__inplace', ip_specs.inplace_map[base_sym])
     set cur = disp.emitter
     set lines = disp.lines
-  elsif !is_reg_clone and clone_kind == '' and llvm_is_json_encode_impl?(cur, fn_ir)
-    let rj = llvm_emit_json_encode_recarr_entry(cur, lines, fn_ir)
-    set cur = rj.emitter
-    set lines = rj.lines
   end
   let skip_blocks = []
   for _ in 0..<len(fn_ir.blocks)
@@ -10629,18 +10625,6 @@ private fn llvm_module_observes_allocations?(m)
   return false
 end
 
-private fn llvm_find_json_unit_id(m)
-  if !has?(m, 'unit_locators') or type(m.unit_locators) != 'array'
-    return -1
-  end
-  for loc in m.unit_locators
-    if has?(loc, 'key') and loc.key == 'stdlib:Json.jyt' and has?(loc, 'unit_id')
-      return loc.unit_id
-    end
-  end
-  return -1
-end
-
 private fn llvm_build_module_emitter(m, meta, has_entry, session_opts)
   let target_grid = JytIr.grid_empty()
   for link in m.targets
@@ -10672,7 +10656,7 @@ private fn llvm_build_module_emitter(m, meta, has_entry, session_opts)
   let dbg_bounds = env_get('JYT_DEBUG_BOUNDS') == '1'
   let vlayout = JytIr.opt_str(m, 'value_layout', 'default')
   let obs_alloc = dbg_bounds or session_opts != nil or llvm_module_observes_allocations?(m)
-  let emitter = {next_global_id: 0, global_slot_count: gslot_count, global_slot_inits: gslot_inits, target_family: meta.target_family, value_layout: vlayout, debug_bounds: dbg_bounds, observes_allocations: obs_alloc, json_unit_id: llvm_find_json_unit_id(m), globals_buf: init_globals, cstr_symbols: JytSymbolInterner.empty(), cstr_infos: [], short_pool: {}, sds_pool: {}, rkeys_pool: {}, flat_desc_pool: {}, cagg_pool: {}, ival_pool: {}, decls: {}, fn_bodies_by_sym: {}, entry_bodies: [], session_origins: s_origins}
+  let emitter = {next_global_id: 0, global_slot_count: gslot_count, global_slot_inits: gslot_inits, target_family: meta.target_family, value_layout: vlayout, debug_bounds: dbg_bounds, observes_allocations: obs_alloc, globals_buf: init_globals, cstr_symbols: JytSymbolInterner.empty(), cstr_infos: [], short_pool: {}, sds_pool: {}, rkeys_pool: {}, flat_desc_pool: {}, cagg_pool: {}, ival_pool: {}, decls: {}, fn_bodies_by_sym: {}, entry_bodies: [], session_origins: s_origins}
   let reg_poly_syms = llvm_collect_reg_poly_syms(fn_by_sym, target_grid)
   let ip_specs = llvm_collect_inplace_specs(fn_by_sym, target_grid, reg_poly_syms)
   let mret_info = JytMirResultAbi.collect_specs(fn_by_sym, target_grid)

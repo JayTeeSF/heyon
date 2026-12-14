@@ -234,10 +234,15 @@ fn test_pillar3_bytes_swar_and_streams(tmp_file)
   assert_true('equals_slice 37', Bytes.equals_slice(s1, 7, s2, 3, 37))
   assert_true('equals_slice? alias', Bytes.equals_slice?(s1, 7, s2, 3, 37))
   assert_true('equals_slice neq', !Bytes.equals_slice(s1, 0, s2, 0, 10))
+  assert_eq('hash_slice match 0', Bytes.hash_slice(s1, 0, 0), Bytes.hash_slice(s2, 5, 0))
   assert_eq('hash_slice match 37', Bytes.hash_slice(s1, 7, 37), Bytes.hash_slice(s2, 3, 37))
   assert_eq('hash_slice match 1', Bytes.hash_slice(s1, 7, 1), Bytes.hash_slice(s2, 3, 1))
   assert_eq('hash_slice match 4', Bytes.hash_slice(s1, 7, 4), Bytes.hash_slice(s2, 3, 4))
+  assert_eq('hash_slice match 7', Bytes.hash_slice(s1, 7, 7), Bytes.hash_slice(s2, 3, 7))
+  assert_eq('hash_slice match 8', Bytes.hash_slice(s1, 7, 8), Bytes.hash_slice(s2, 3, 8))
+  assert_eq('hash_slice match 9', Bytes.hash_slice(s1, 7, 9), Bytes.hash_slice(s2, 3, 9))
   assert_eq('hash_slice match 16', Bytes.hash_slice(s1, 7, 16), Bytes.hash_slice(s2, 3, 16))
+  assert_eq('hash_slice match 23', Bytes.hash_slice(s1, 7, 23), Bytes.hash_slice(s2, 3, 23))
   assert_true('hash_slice diff', Bytes.hash_slice(s1, 0, 10) != Bytes.hash_slice(s2, 0, 10))
 
   # 3c. Binary unaligned loads + Bits intrinsics
@@ -291,14 +296,28 @@ program
 end
 JYT
 
-# 1. Debug build + JYT_RC_ASSERT=1 MallocScribble=1
-"$JYT" build "$WORK/test_v017_track_c.jyt" -o "$WORK/test_debug"
+# 1. Debug build (--keep-ir) + JYT_RC_ASSERT=1 MallocScribble=1 + direct LLVM intrinsic check
+"$JYT" build --keep-ir "$WORK/test_v017_track_c.jyt" -o "$WORK/test_debug"
 OUT_DBG="$(JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/test_debug" "$WORK/lines.txt")"
 [ "$OUT_DBG" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "debug FAIL: $OUT_DBG" >&2; exit 1; }
+if [ -f "$WORK/test_debug.ll" ]; then
+  grep -q '@llvm.cttz.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.cttz.i64" >&2; exit 1; }
+  grep -q '@llvm.ctlz.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.ctlz.i64" >&2; exit 1; }
+  grep -q '@llvm.ctpop.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.ctpop.i64" >&2; exit 1; }
+  grep -q '@llvm.bswap.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.bswap.i64" >&2; exit 1; }
+  if grep -qE 'jyt_llvm_bits_|jyt_llvm_bytes_hash_slice_|jyt_llvm_tensor_from_json' "$WORK/test_debug.ll"; then
+    echo "IR FAIL: unexpected removed C helper symbol in IR" >&2
+    exit 1
+  fi
+fi
 
 # 2. Release (ThinLTO) build + JYT_RC_ASSERT=1 MallocScribble=1
 "$JYT" build --release "$WORK/test_v017_track_c.jyt" -o "$WORK/test_release"
 OUT_REL="$(JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/test_release" "$WORK/lines.txt")"
 [ "$OUT_REL" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "release FAIL: $OUT_REL" >&2; exit 1; }
 
-echo 'PASS: regression_v017_json_tensor_bytes (debug + release + JYT_RC_ASSERT=1 MallocScribble=1)'
+# 3. Direct script execution parity (`jayotee <script>`)
+OUT_RUN="$(JYT_RC_ASSERT=1 MallocScribble=1 "$JYT" "$WORK/test_v017_track_c.jyt" "$WORK/lines.txt")"
+[ "$OUT_RUN" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "run FAIL: $OUT_RUN" >&2; exit 1; }
+
+echo 'PASS: regression_v017_json_tensor_bytes (debug + release + run + LLVM Bits intrinsics + JYT_RC_ASSERT=1 MallocScribble=1)'

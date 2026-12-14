@@ -1279,13 +1279,25 @@ static inline void jyt_record_array_write_from_obj(const JytRecordArrayBuf *buf,
   }
 }
 
-static JytJsonObject *jyt_record_array_materialize_obj(const JytRecordArrayBuf *buf, size_t index, int move_fields) {
+static JytJsonObject *jyt_json_shaped_new_uninit_for_array(const char *const *keys, uint32_t count, const JytJsonArray *owner_array);
+
+static JytJsonObject *jyt_record_array_materialize_obj(const JytRecordArrayBuf *buf, size_t index, int move_fields, const JytJsonArray *owner_array) {
   const unsigned char *src = jyt_record_array_data(buf) + index * (size_t)buf->elem_bytes;
   if (buf->desc) {
     const JytFlatRecordDesc *desc = buf->desc;
     size_t bytes = (size_t)desc->total_bytes;
-    JytJsonObject *obj = (JytJsonObject *)jyt_region_carve_object(bytes);
-    uint32_t region_flag = obj ? JYT_JSON_SHAPED_REGION_FLAG : 0u;
+    JytJsonObject *obj = NULL;
+    uint32_t region_flag = 0u;
+    if (owner_array) {
+      /* P0-B2: when widening an existing array, never carve elements from an unrelated inner @region. */
+      if (jyt_json_array_in_region(owner_array)) {
+        obj = (JytJsonObject *)jyt_region_carve_aux_for(owner_array, bytes);
+        if (obj) region_flag = JYT_JSON_SHAPED_REGION_FLAG;
+      }
+    } else {
+      obj = (JytJsonObject *)jyt_region_carve_object(bytes);
+      if (obj) region_flag = JYT_JSON_SHAPED_REGION_FLAG;
+    }
     if (!obj) {
       obj = (JytJsonObject *)jyt_small_take(bytes);
       jyt_alloc_note_xmalloc(bytes);
@@ -1306,7 +1318,9 @@ static JytJsonObject *jyt_record_array_materialize_obj(const JytRecordArrayBuf *
     }
     return obj;
   }
-  JytJsonObject *obj = jyt_json_shaped_new_uninit(buf->keys, buf->field_count);
+  JytJsonObject *obj = owner_array
+      ? jyt_json_shaped_new_uninit_for_array(buf->keys, buf->field_count, owner_array)
+      : jyt_json_shaped_new_uninit(buf->keys, buf->field_count);
   obj->shape_id = buf->shape_id;
   JytValue *dst = jyt_json_shaped_values(obj);
   const JytValue *svals = (const JytValue *)(const void *)src;
@@ -1324,7 +1338,7 @@ JYT_RT_INTERNAL JytValue jyt_json_array_materialize_record_elem(const JytJsonArr
   if (!array || jyt_json_array_repr(array) != JYT_ARRAY_REPR_RECORD || !array->storage.rec_buf) {
     return jyt_nil();
   }
-  return jyt_json_value_take(jyt_record_array_materialize_obj(array->storage.rec_buf, index, 0));
+  return jyt_json_value_take(jyt_record_array_materialize_obj(array->storage.rec_buf, index, 0, NULL));
 }
 
 static inline int jyt_record_array_buf_compatible(const JytRecordArrayBuf *a, const JytRecordArrayBuf *b) {
@@ -1368,11 +1382,17 @@ JYT_RT_INTERNAL void jyt_json_array_resize_storage(JytJsonArray *array, size_t n
 }
 
 /* Transparent one-way widening to JYT_ARRAY_REPR_BOXED when a heterogeneous element is stored or a caller
- * requires addressable JytValue slots (e.g. generic qsort / merge-sort). */
+ * requires addressable JytValue slots (e.g. generic qsort / merge-sort). Shared or immortal arrays must never
+ * mutate storage in place (P0-B1). */
 static void jyt_json_array_ensure_boxed(JytJsonArray *array) {
   if (!array) return;
   JytArrayRepr repr = jyt_json_array_repr(array);
   if (repr == JYT_ARRAY_REPR_BOXED && array->storage.items) return;
+  size_t refs = __atomic_load_n(&array->refs, __ATOMIC_ACQUIRE);
+  if (refs >= JYT_IMMORTAL_REFS_SZ || (refs & JYT_RC_SHARED_ATOMIC_BIT_SZ) != 0u) {
+    fprintf(stderr, "hey: internal error: cannot widen shared or immortal array in place\n");
+    abort();
+  }
   size_t count = array->count;
   size_t cap = jyt_json_array_capacity(array);
   size_t next_cap = cap >= count ? (cap ? cap : (count ? count : 4)) : count;
@@ -1399,7 +1419,7 @@ static void jyt_json_array_ensure_boxed(JytJsonArray *array) {
   } else if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
     const JytRecordArrayBuf *buf = array->storage.rec_buf;
     for (size_t i = 0; i < count; i++) {
-      items[i] = jyt_json_value_take(jyt_record_array_materialize_obj(buf, i, 1));
+      items[i] = jyt_json_value_take(jyt_record_array_materialize_obj(buf, i, 1, array));
     }
   }
   if (!jyt_json_array_values_inline(array) && !jyt_json_array_storage_in_region(array)) free(array->storage.raw_data);
@@ -1952,152 +1972,6 @@ JytValue jyt_json_empty_object(void) {
 static void jyt_json_append_value_mode(JytBuffer *buffer, JytValue value, int canonical);
 static void jyt_json_append_map_key(JytBuffer *buffer, const char *key, size_t length);
 
-static int jyt_json_key_is_plain_ascii(const char *key, size_t len) {
-  if (!key) return 0;
-  if (len >= 2 && (unsigned char)key[0] == 0xffu) return 0;
-  for (size_t i = 0; i < len; i++) {
-    unsigned char c = (unsigned char)key[i];
-    if (c < 32u || c == '"' || c == '\\') return 0;
-  }
-  return 1;
-}
-
-static void jyt_json_append_record_array_mode(JytBuffer *buffer, const JytJsonArray *array, int canonical) {
-  const JytRecordArrayBuf *buf = array->storage.rec_buf;
-  uint32_t fc = buf->field_count;
-  const char *const *keys = buf->keys;
-  uint32_t order[JYT_RECORD_ARRAY_MAX_FIELDS];
-  size_t key_lens[JYT_RECORD_ARRAY_MAX_FIELDS];
-  for (uint32_t k = 0; k < fc; k++) {
-    order[k] = k;
-    key_lens[k] = keys[k] ? strlen(keys[k]) : 0u;
-  }
-  if (canonical && fc > 1u) {
-    for (uint32_t i = 1u; i < fc; i++) {
-      uint32_t cur = order[i];
-      const char *ck = keys[cur] ? keys[cur] : "";
-      size_t cl = key_lens[cur];
-      uint32_t j = i;
-      while (j > 0u) {
-        uint32_t prev = order[j - 1u];
-        const char *pk = keys[prev] ? keys[prev] : "";
-        size_t pl = key_lens[prev];
-        size_t shared = pl < cl ? pl : cl;
-        int cmp = shared ? memcmp(pk, ck, shared) : 0;
-        if (cmp == 0) cmp = (pl > cl) - (pl < cl);
-        if (cmp <= 0) break;
-        order[j] = prev;
-        j--;
-      }
-      order[j] = cur;
-    }
-  }
-  char pfx_buf[512];
-  size_t pfx_off[JYT_RECORD_ARRAY_MAX_FIELDS];
-  size_t pfx_len[JYT_RECORD_ARRAY_MAX_FIELDS];
-  size_t pfx_used = 0u;
-  int use_fast_pfx = 1;
-  for (uint32_t m = 0; m < fc; m++) {
-    uint32_t k = order[m];
-    size_t kl = key_lens[k];
-    size_t need = kl + 4u; /* `{"` or `,"` + key + `":` */
-    if (!jyt_json_key_is_plain_ascii(keys[k], kl) || pfx_used + need > sizeof(pfx_buf)) {
-      use_fast_pfx = 0;
-      break;
-    }
-    pfx_off[m] = pfx_used;
-    pfx_len[m] = need;
-    pfx_buf[pfx_used++] = (m == 0u) ? '{' : ',';
-    pfx_buf[pfx_used++] = '"';
-    if (kl) {
-      memcpy(pfx_buf + pfx_used, keys[k], kl);
-      pfx_used += kl;
-    }
-    pfx_buf[pfx_used++] = '"';
-    pfx_buf[pfx_used++] = ':';
-  }
-  size_t row_est = (use_fast_pfx ? pfx_used : (size_t)fc * 16u) + (size_t)fc * 10u + 2u;
-  if (array->count <= (SIZE_MAX - 16u) / (row_est ? row_est : 1u)) {
-    jyt_buffer_reserve(buffer, array->count * row_est + 2u);
-  }
-  const unsigned char *base = jyt_record_array_data(buf);
-  size_t stride = (size_t)buf->elem_bytes;
-  const JytFlatRecordDesc *desc = buf->desc;
-  int display = jyt_display_rendering_active();
-  char num[64];
-  for (size_t i = 0; i < array->count; i++) {
-    if (i > 0u) jyt_buffer_append_char(buffer, ',');
-    if (!use_fast_pfx) jyt_buffer_append_char(buffer, '{');
-    const unsigned char *row = base + i * stride;
-    for (uint32_t m = 0; m < fc; m++) {
-      uint32_t k = order[m];
-      if (use_fast_pfx) {
-        jyt_buffer_append_slice(buffer, pfx_buf + pfx_off[m], pfx_len[m]);
-      } else {
-        if (m > 0u) jyt_buffer_append_char(buffer, ',');
-        jyt_json_append_map_key(buffer, keys[k] ? keys[k] : "", key_lens[k]);
-        jyt_buffer_append_char(buffer, ':');
-      }
-      if (desc) {
-        uint8_t sk = desc->slot_kinds[k];
-        size_t foff = (size_t)(desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
-        if (sk == JYT_FLAT_SLOT_I64) {
-          int64_t iv;
-          memcpy(&iv, row + foff, sizeof(iv));
-          int len = jyt_i64_to_decimal(num, iv);
-          jyt_buffer_append_slice(buffer, num, (size_t)len);
-        } else if (sk == JYT_FLAT_SLOT_F64) {
-          double fv;
-          memcpy(&fv, row + foff, sizeof(fv));
-          if (!(display ? jyt_format_double_display(num, sizeof(num), fv)
-                        : jyt_format_double_shortest(num, sizeof(num), fv))) {
-            jyt_runtime_error("JSON cannot encode a non-finite float");
-            jyt_buffer_append_slice(buffer, "null", 4u);
-          } else {
-            jyt_buffer_append(buffer, num);
-          }
-        } else if (sk == JYT_FLAT_SLOT_BOOL) {
-          if (row[foff] != 0u) jyt_buffer_append_slice(buffer, "true", 4u);
-          else jyt_buffer_append_slice(buffer, "false", 5u);
-        } else if (sk == JYT_FLAT_SLOT_NIL) {
-          jyt_buffer_append_slice(buffer, "null", 4u);
-        } else {
-          const JytValue *v = (const JytValue *)(const void *)(row + foff);
-          if (v->kind == JYT_STRING) {
-            jyt_buffer_append_json_string_range(buffer, jyt_string_value_data(v), jyt_string_value_length(v));
-          } else if (v->kind == JYT_INT) {
-            int len = jyt_i64_to_decimal(num, v->as.int_value);
-            jyt_buffer_append_slice(buffer, num, (size_t)len);
-          } else if (v->kind == JYT_BOOL) {
-            if (v->as.bool_value) jyt_buffer_append_slice(buffer, "true", 4u);
-            else jyt_buffer_append_slice(buffer, "false", 5u);
-          } else if (v->kind == JYT_NIL) {
-            jyt_buffer_append_slice(buffer, "null", 4u);
-          } else {
-            jyt_json_append_value_mode(buffer, *v, canonical);
-          }
-        }
-      } else {
-        const JytValue *v = &((const JytValue *)(const void *)row)[k];
-        if (v->kind == JYT_STRING) {
-          jyt_buffer_append_json_string_range(buffer, jyt_string_value_data(v), jyt_string_value_length(v));
-        } else if (v->kind == JYT_INT) {
-          int len = jyt_i64_to_decimal(num, v->as.int_value);
-          jyt_buffer_append_slice(buffer, num, (size_t)len);
-        } else if (v->kind == JYT_BOOL) {
-          if (v->as.bool_value) jyt_buffer_append_slice(buffer, "true", 4u);
-          else jyt_buffer_append_slice(buffer, "false", 5u);
-        } else if (v->kind == JYT_NIL) {
-          jyt_buffer_append_slice(buffer, "null", 4u);
-        } else {
-          jyt_json_append_value_mode(buffer, *v, canonical);
-        }
-      }
-    }
-    jyt_buffer_append_char(buffer, '}');
-  }
-}
-
 static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, int canonical) {
   jyt_buffer_append_char(buffer, '[');
   if (array && array->count) {
@@ -2110,8 +1984,19 @@ static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, i
         int len = jyt_i64_to_decimal(num, vals[i]);
         jyt_buffer_append_slice(buffer, num, (size_t)len);
       }
-    } else if (repr == JYT_ARRAY_REPR_RECORD && array->storage.rec_buf) {
-      jyt_json_append_record_array_mode(buffer, array, canonical);
+    } else if (repr == JYT_ARRAY_REPR_RECORD) {
+      JytValue elem = jyt_nil();
+      void *elem_slots[] = {&elem};
+      JytFrameCleanup elem_frame;
+      jyt_frame_cleanup_push(&elem_frame, elem_slots, "V", 1);
+      for (size_t i = 0; i < array->count; i++) {
+        if (i > 0) jyt_buffer_append_char(buffer, ',');
+        elem = jyt_json_array_clone_elem(array, i);
+        jyt_json_append_value_mode(buffer, elem, canonical);
+        jyt_value_release(elem);
+        elem = jyt_nil();
+      }
+      jyt_frame_cleanup_pop(&elem_frame);
     } else {
       for (size_t i = 0; i < array->count; i++) {
         if (i > 0) jyt_buffer_append_char(buffer, ',');
@@ -2120,35 +2005,6 @@ static void jyt_json_append_array_mode(JytBuffer *buffer, JytJsonArray *array, i
     }
   }
   jyt_buffer_append_char(buffer, ']');
-}
-
-int64_t jyt_llvm_json_try_encode_record_array_str(JytValue *root, int64_t canonical, JytStr *out, int64_t consume_root) {
-  if (__builtin_expect(!root || root->kind != JYT_ARRAY || !root->as.array_value ||
-                       jyt_json_array_repr(root->as.array_value) != JYT_ARRAY_REPR_RECORD ||
-                       !root->as.array_value->storage.rec_buf || !out, 1)) {
-    return 0;
-  }
-  JytJsonArray *array = root->as.array_value;
-  if (array->count == 0u) {
-    *out = jyt_str_from_bytes("[]", 2u);
-    if (consume_root) jyt_llvm_release_value_ptr(root);
-    return 1;
-  }
-  JytBuffer buffer;
-  jyt_buffer_init_sds(&buffer);
-  JytValue *root_slot = consume_root ? root : NULL;
-  void *buf_slots[] = {&buffer, &root_slot};
-  JytFrameCleanup buf_frame;
-  jyt_frame_cleanup_push(&buf_frame, buf_slots, "bv", consume_root ? 2 : 1);
-  jyt_buffer_append_char(&buffer, '[');
-  jyt_json_append_record_array_mode(&buffer, array, canonical != 0);
-  jyt_buffer_append_char(&buffer, ']');
-  char *sds = jyt_buffer_finish_sds(&buffer);
-  root_slot = NULL;
-  jyt_frame_cleanup_pop(&buf_frame);
-  if (consume_root) jyt_llvm_release_value_ptr(root);
-  *out = jyt_str_adopt_sds(sds);
-  return 1;
 }
 
 typedef struct JytJsonKeyValueView {
@@ -3696,7 +3552,18 @@ JytValue *jyt_llvm_index_read_index_value(JytValue *collection, long index) {
  * permanent nil; a range element (an Int, nothing to release) is written to this thread's one slot,
  * which is enough because MIR lends at most one indexed operand per statement. */
 static const JytValue jyt_borrowed_index_nil = {.kind = JYT_NIL, .box_refs = JYT_IMMORTAL_REFS32};
-static _Thread_local JytValue jyt_borrowed_index_range_slot;
+static const JytValue jyt_borrowed_index_false = {.kind = JYT_BOOL, .box_refs = JYT_IMMORTAL_REFS32, .as = {.bool_value = 0}};
+static const JytValue jyt_borrowed_index_true = {.kind = JYT_BOOL, .box_refs = JYT_IMMORTAL_REFS32, .as = {.bool_value = 1}};
+static _Thread_local JytValue jyt_borrowed_scalar_slots[8];
+static _Thread_local unsigned jyt_borrowed_scalar_cursor = 0u;
+
+static inline JytValue *jyt_borrowed_scalar_ptr(JytValue v) {
+  unsigned slot = jyt_borrowed_scalar_cursor & 7u;
+  jyt_borrowed_scalar_cursor = (slot + 1u) & 7u;
+  v.box_refs = JYT_IMMORTAL_REFS32;
+  jyt_borrowed_scalar_slots[slot] = v;
+  return &jyt_borrowed_scalar_slots[slot];
+}
 
 #define JYT_BORROWED_SMALL_INT_MIN (-1024)
 #define JYT_BORROWED_SMALL_INT_MAX 7167
@@ -3734,9 +3601,7 @@ JytValue *jyt_llvm_json_get_index_borrowed_value(JytValue *collection, long inde
     if (norm < 0 || norm >= length) return (JytValue *)&jyt_borrowed_index_nil;
     JytValue *small_rng = jyt_borrowed_small_int_ptr((int64_t)(range_start + norm));
     if (small_rng) return small_rng;
-    jyt_borrowed_index_range_slot = jyt_int(range_start + norm);
-    jyt_borrowed_index_range_slot.box_refs = JYT_IMMORTAL_REFS32;
-    return &jyt_borrowed_index_range_slot;
+    return jyt_borrowed_scalar_ptr(jyt_int(range_start + norm));
   }
   if (collection && (collection->kind == JYT_ARRAY || collection->kind == JYT_BYTES)) {
     if (!jyt_index_position_in_range(collection, index)) return (JytValue *)&jyt_borrowed_index_nil;
@@ -3747,8 +3612,16 @@ JytValue *jyt_llvm_json_get_index_borrowed_value(JytValue *collection, long inde
   JytJsonArray *array = collection->as.array_value;
   JytArrayRepr repr = jyt_json_array_repr(array);
   if (repr == JYT_ARRAY_REPR_I64) {
-    JytValue *small_ptr = jyt_borrowed_small_int_ptr(array->storage.i64_items[index]);
+    int64_t iv = array->storage.i64_items[index];
+    JytValue *small_ptr = jyt_borrowed_small_int_ptr(iv);
     if (small_ptr) return small_ptr;
+    return jyt_borrowed_scalar_ptr(jyt_i64_to_value(iv));
+  }
+  if (repr == JYT_ARRAY_REPR_F64) {
+    return jyt_borrowed_scalar_ptr(jyt_f64_to_value_unchecked(array->storage.f64_items[index]));
+  }
+  if (repr == JYT_ARRAY_REPR_BOOL) {
+    return (JytValue *)(array->storage.bool_items[index] ? &jyt_borrowed_index_true : &jyt_borrowed_index_false);
   }
   if (repr != JYT_ARRAY_REPR_BOXED) {
     jyt_json_array_ensure_boxed(array);
@@ -3937,6 +3810,27 @@ JytValue *jyt_llvm_json_put_key_value_owned(JytValue *object, const char *key, J
  * place. The record becomes a general one only if a key is later added. */
 /* A shaped record of COUNT keys (1 to JYT_JSON_INDEX_THRESHOLD - 1) whose key array KEYS outlives it, every value
  * nil. Compiled record literals and the runtime's own fixed-layout results (jyt_result_make) both build here. */
+static JytJsonObject *jyt_json_shaped_new_uninit_for_array(const char *const *keys, uint32_t count, const JytJsonArray *owner_array) {
+  jyt_rt_containers_ensure_ops();
+  size_t bytes = JYT_JSON_SHAPED_VALUES_OFFSET + (size_t)count * sizeof(JytValue);
+  JytJsonObject *object = NULL;
+  uint32_t region_flag = 0u;
+  if (owner_array && jyt_json_array_in_region(owner_array)) {
+    object = (JytJsonObject *)jyt_region_carve_aux_for(owner_array, bytes);
+    if (object) region_flag = JYT_JSON_SHAPED_REGION_FLAG;
+  }
+  if (!object) {
+    object = (JytJsonObject *)jyt_small_take(bytes);
+    jyt_alloc_note_xmalloc(bytes);
+  }
+  object->refs = 1;
+  object->count = (uint32_t)count;
+  object->capacity = (uint32_t)count | JYT_JSON_SHAPED_FLAG | region_flag;
+  object->shape_id = jyt_shaped_keys_shape_id(keys, count);
+  object->entries = (JytJsonPair *)(void *)keys;
+  return object;
+}
+
 JYT_RT_INTERNAL JytJsonObject *jyt_json_shaped_new_uninit(const char *const *keys, uint32_t count) {
   jyt_rt_containers_ensure_ops();
   size_t bytes = JYT_JSON_SHAPED_VALUES_OFFSET + (size_t)count * sizeof(JytValue);
@@ -6374,39 +6268,18 @@ JYT_RT_INTERNAL void jyt_value_prepare_global_share(JytValue *value) {
     size_t refs = __atomic_load_n(&arr->refs, __ATOMIC_ACQUIRE);
     if (refs >= JYT_IMMORTAL_REFS_SZ || (refs & JYT_RC_SHARED_ATOMIC_BIT_SZ) != 0u) return;
     JytArrayRepr arr_repr = jyt_json_array_repr(arr);
+    if (arr_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf) {
+      /* P0-B1: materialize before setting JYT_RC_SHARED_ATOMIC_BIT_SZ so concurrent borrow-reads
+       * never widen in place and every element object receives atomic RC. */
+      jyt_json_array_ensure_boxed(arr);
+      arr_repr = jyt_json_array_repr(arr);
+    }
     if (arr_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         JytValue *elem = &arr->storage.items[i];
         if (elem->kind == JYT_JSON || elem->kind == JYT_ARRAY || elem->kind == JYT_STRING ||
             elem->kind == JYT_CALLABLE || elem->kind == JYT_ACTOR_DEFINITION) {
           jyt_value_prepare_global_share(elem);
-        }
-      }
-    } else if (arr_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
-      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
-      unsigned char *base = jyt_record_array_data(buf);
-      if (buf->desc) {
-        const JytFlatRecordDesc *desc = buf->desc;
-        for (size_t i = 0; i < arr->count; i++) {
-          unsigned char *row = base + i * (size_t)buf->elem_bytes;
-          for (uint32_t k = 0; k < buf->field_count; k++) {
-            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
-              JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
-              if (sv->kind == JYT_JSON || sv->kind == JYT_ARRAY || sv->kind == JYT_STRING ||
-                  sv->kind == JYT_CALLABLE || sv->kind == JYT_ACTOR_DEFINITION) {
-                jyt_value_prepare_global_share(sv);
-              }
-            }
-          }
-        }
-      } else {
-        JytValue *vals = (JytValue *)(void *)base;
-        size_t total = arr->count * (size_t)buf->field_count;
-        for (size_t i = 0; i < total; i++) {
-          if (vals[i].kind == JYT_JSON || vals[i].kind == JYT_ARRAY || vals[i].kind == JYT_STRING ||
-              vals[i].kind == JYT_CALLABLE || vals[i].kind == JYT_ACTOR_DEFINITION) {
-            jyt_value_prepare_global_share(&vals[i]);
-          }
         }
       }
     }
@@ -7896,6 +7769,10 @@ static void jyt_cagg_set_immortal_recursive(JytValue *val, int immortal) {
   } else if (val->kind == JYT_ARRAY && val->as.array_value) {
     JytJsonArray *arr = val->as.array_value;
     JytArrayRepr imm_repr = jyt_json_array_repr(arr);
+    if (immortal && imm_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf) {
+      jyt_json_array_ensure_boxed(arr);
+      imm_repr = jyt_json_array_repr(arr);
+    }
     if (imm_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         jyt_cagg_set_immortal_recursive(&arr->storage.items[i], immortal);
@@ -9888,30 +9765,15 @@ static JytValue jyt_value_freeze_shared_value(JytValue child, int regions_open) 
       return jyt_value_freeze_shared_value(promoted, regions_open);
     }
     JytArrayRepr fsv_repr = jyt_json_array_repr(arr);
+    if (fsv_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf) {
+      /* P0-B1: materialize before setting JYT_RC_SHARED_ATOMIC_BIT_SZ so shared record arrays
+       * never mutate on read and every element object freezes with JYT_RC_SHARED_ATOMIC_BIT32. */
+      jyt_json_array_ensure_boxed(arr);
+      fsv_repr = jyt_json_array_repr(arr);
+    }
     if (fsv_repr == JYT_ARRAY_REPR_BOXED && arr->storage.items) {
       for (size_t i = 0; i < arr->count; i++) {
         arr->storage.items[i] = jyt_value_freeze_shared_value(arr->storage.items[i], regions_open);
-      }
-    } else if (fsv_repr == JYT_ARRAY_REPR_RECORD && arr->storage.rec_buf && arr->storage.rec_buf->has_managed) {
-      const JytRecordArrayBuf *buf = arr->storage.rec_buf;
-      unsigned char *base = jyt_record_array_data(buf);
-      if (buf->desc) {
-        const JytFlatRecordDesc *desc = buf->desc;
-        for (size_t i = 0; i < arr->count; i++) {
-          unsigned char *row = base + i * (size_t)buf->elem_bytes;
-          for (uint32_t k = 0; k < buf->field_count; k++) {
-            if (desc->slot_kinds[k] == JYT_FLAT_SLOT_VALUE) {
-              JytValue *sv = (JytValue *)(void *)(row + desc->offsets[k] - JYT_JSON_SHAPED_VALUES_OFFSET);
-              *sv = jyt_value_freeze_shared_value(*sv, regions_open);
-            }
-          }
-        }
-      } else {
-        JytValue *vals = (JytValue *)(void *)base;
-        size_t total = arr->count * (size_t)buf->field_count;
-        for (size_t i = 0; i < total; i++) {
-          vals[i] = jyt_value_freeze_shared_value(vals[i], regions_open);
-        }
       }
     }
     __atomic_fetch_or(&arr->refs, JYT_RC_SHARED_ATOMIC_BIT_SZ, __ATOMIC_RELEASE);

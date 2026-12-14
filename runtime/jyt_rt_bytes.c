@@ -168,20 +168,6 @@ long jyt_llvm_bytes_find_byte_i64(JytValue *bytes, long byte_val, long start) {
   return hit ? (long)(hit - data) : -1;
 }
 
-static inline uint64_t jyt_wyhash_mix(uint64_t a, uint64_t b) {
-#if defined(__SIZEOF_INT128__)
-  __uint128_t r = (__uint128_t)a * (__uint128_t)b;
-  return (uint64_t)r ^ (uint64_t)(r >> 64);
-#else
-  uint64_t x = a ^ b;
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebULL;
-  return x ^ (x >> 31);
-#endif
-}
-
 static inline uint64_t jyt_read_u64_le_unaligned(const unsigned char *p) {
   uint64_t v = 0u;
   memcpy(&v, p, 8u);
@@ -207,55 +193,6 @@ static inline uint16_t jyt_read_u16_le_unaligned(const unsigned char *p) {
   v = __builtin_bswap16(v);
 #endif
   return v;
-}
-
-__attribute__((noinline, cold))
-static long jyt_llvm_bytes_hash_slice_slow(JytValue *bytes) {
-  if (!bytes || bytes->kind != JYT_BYTES) {
-    jyt_runtime_error("Bytes.hash_slice expects bytes, non-negative start, and non-negative length");
-    return 0;
-  }
-  jyt_runtime_fail(JYT_FAILURE_INDEX, "Bytes.hash_slice slice out of bounds");
-  return 0;
-}
-
-long jyt_llvm_bytes_hash_slice_i64(JytValue *bytes, long start, long length) {
-  if (__builtin_expect(!bytes || bytes->kind != JYT_BYTES || start < 0 || length < 0, 0)) {
-    return jyt_llvm_bytes_hash_slice_slow(bytes);
-  }
-  size_t total = jyt_bytes_value_length(bytes);
-  size_t off = (size_t)start;
-  size_t len = (size_t)length;
-  if (__builtin_expect(off > total || len > total - off, 0)) {
-    return jyt_llvm_bytes_hash_slice_slow(bytes);
-  }
-  const unsigned char *p = jyt_bytes_value_data(bytes) + off;
-  const uint64_t s0 = 0xa0761d6478bd642fULL;
-  const uint64_t s1 = 0xe7037ed1a0b428dbULL;
-  const uint64_t s2 = 0x8ebc6af09c88c6e3ULL;
-  uint64_t seed = s0 ^ jyt_wyhash_mix((uint64_t)len, s1);
-  uint64_t a = 0u, b = 0u;
-  if (len <= 16u) {
-    if (len >= 4u) {
-      a = ((uint64_t)jyt_read_u32_le_unaligned(p) << 32) | jyt_read_u32_le_unaligned(p + ((len >> 3) << 2));
-      b = ((uint64_t)jyt_read_u32_le_unaligned(p + len - 4u) << 32) | jyt_read_u32_le_unaligned(p + len - 4u - ((len >> 3) << 2));
-    } else if (len > 0u) {
-      a = ((uint64_t)p[0] << 16) | ((uint64_t)p[len >> 1] << 8) | (uint64_t)p[len - 1u];
-      b = 0u;
-    }
-  } else {
-    size_t i = len;
-    const unsigned char *cur = p;
-    while (i > 16u) {
-      seed = jyt_wyhash_mix(jyt_read_u64_le_unaligned(cur) ^ s1, jyt_read_u64_le_unaligned(cur + 8u) ^ seed);
-      cur += 16u;
-      i -= 16u;
-    }
-    a = jyt_read_u64_le_unaligned(p + len - 16u);
-    b = jyt_read_u64_le_unaligned(p + len - 8u);
-  }
-  uint64_t h = jyt_wyhash_mix(s1 ^ (uint64_t)len, jyt_wyhash_mix(a ^ s1, b ^ seed) ^ s2);
-  return (long)(int64_t)h;
 }
 
 __attribute__((noinline, cold))
@@ -368,26 +305,6 @@ long jyt_llvm_binary_read_i64_be_i64(JytValue *bytes, long offset) {
     }
   }
   return jyt_llvm_binary_read_slow(bytes, offset, 8u);
-}
-
-long jyt_llvm_bits_ctz64_i64(long x) {
-  uint64_t u = (uint64_t)(int64_t)x;
-  return u == 0u ? 64L : (long)__builtin_ctzll(u);
-}
-
-long jyt_llvm_bits_clz64_i64(long x) {
-  uint64_t u = (uint64_t)(int64_t)x;
-  return u == 0u ? 64L : (long)__builtin_clzll(u);
-}
-
-long jyt_llvm_bits_popcount64_i64(long x) {
-  uint64_t u = (uint64_t)(int64_t)x;
-  return (long)__builtin_popcountll(u);
-}
-
-long jyt_llvm_bits_bswap64_i64(long x) {
-  uint64_t u = (uint64_t)(int64_t)x;
-  return (long)(int64_t)__builtin_bswap64(u);
 }
 
 static long jyt_bytes_parse_int_range_checked(const unsigned char *data, size_t len) {

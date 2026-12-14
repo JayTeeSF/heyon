@@ -1,5 +1,8 @@
 # Immutable contiguous N-D numeric tensors backed by Apple Accelerate AMX, Metal 4 Unified Memory, and lazy dlopen CUDA/OpenBLAS.
 
+import 'stdlib:Json'
+import 'stdlib:Result'
+
 private extern fn tensor_devices_ext() = jyt_llvm_tensor_devices_value() -> boxed
 private extern fn tensor_device_info_ext() = jyt_llvm_tensor_device_info_value() -> boxed
 private extern fn tensor_last_backend_ext() = jyt_llvm_tensor_last_backend_value() -> boxed
@@ -9,7 +12,6 @@ private extern fn tensor_full_ext(shape, fill_val, dtype, device) = jyt_llvm_ten
 private extern fn tensor_from_array_ext(data, shape, dtype, device) = jyt_llvm_tensor_from_array_value(boxed, boxed, boxed, boxed) -> boxed
 private extern fn tensor_from_bytes_ext(bytes, shape, dtype, device) = jyt_llvm_tensor_from_bytes_value(boxed, boxed, boxed, boxed) -> boxed
 private extern fn tensor_to_bytes_ext(t) = jyt_llvm_tensor_to_bytes_value(boxed) -> boxed
-private extern fn tensor_from_json_ext(text, shape, dtype, device) = jyt_llvm_tensor_from_json_value(boxed, boxed, boxed, boxed) -> boxed
 private extern fn tensor_to_array_ext(t) = jyt_llvm_tensor_to_array_value(boxed) -> boxed
 private extern fn tensor_to_flat_array_ext(t) = jyt_llvm_tensor_to_flat_array_value(boxed) -> boxed
 private extern fn tensor_at_ext(t, indices) = jyt_llvm_tensor_at_value(boxed, boxed) -> boxed
@@ -66,6 +68,268 @@ private extern fn tensor_quantize_int4_ext(t, group_size) = jyt_llvm_tensor_quan
 private extern fn tensor_dequantize_ext(q) = jyt_llvm_tensor_dequantize_value(boxed) -> boxed
 private extern fn tensor_matmul_quantized_ext(x, q_weight) = jyt_llvm_tensor_matmul_quantized_value(boxed, boxed) -> boxed
 private extern fn tensor_graph_eval_ext(ops, a_ids, b_ids, scalars, inputs, out_ids, dev) = jyt_llvm_tensor_graph_eval_value(boxed, boxed, boxed, boxed, boxed, boxed, boxed) -> boxed
+
+private fn tensor_json_resolve_dtype(dtype)
+  if dtype == nil
+    return Result.ok('f64')
+  end
+  if type(dtype) != 'string'
+    return Result.error_with('tensor_invalid_dtype', "tensor: dtype must be a String ('f64', 'f32', 'i64', 'f16', or 'bf16')")
+  end
+  if dtype == 'f64' or dtype == 'f32' or dtype == 'i64' or dtype == 'f16' or dtype == 'bf16'
+    return Result.ok(dtype)
+  end
+  return Result.error_with('tensor_invalid_dtype', "tensor: unsupported dense dtype (expected 'f64', 'f32', 'i64', 'f16', or 'bf16')")
+end
+
+private fn tensor_json_resolve_device(device)
+  if device == nil
+    return Result.ok('auto')
+  end
+  if type(device) != 'string'
+    return Result.error_with('tensor_invalid_device', "tensor: device must be a String ('auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')")
+  end
+  if device == 'auto' or device == 'cpu' or device == 'scalar'
+    return Result.ok(device)
+  end
+  if device == 'gpu' or device == 'metal' or device == 'cuda'
+    let info = tensor_device_info_ext()
+    if device == 'metal' and !info.metal_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.metal() requested but Metal GPU backend is unavailable on this host')
+    end
+    if device == 'cuda' and !info.cuda_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.cuda() requested but CUDA GPU backend is unavailable on this host')
+    end
+    if !info.gpu_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.gpu() requested but no GPU backend (Metal/CUDA) is available on this host')
+    end
+    return Result.ok(device)
+  end
+  return Result.error_with('tensor_invalid_device', "tensor: unknown device (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')")
+end
+
+private fn tensor_json_validate_shape(shape)
+  if type(shape) != 'array'
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape must be an Array of non-negative integers')
+  end
+  let ndim = len(shape)
+  if ndim > 32
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape rank exceeds maximum (32)')
+  end
+  let numel = 1
+  let i = 0
+  while i < ndim
+    let d = shape[i]
+    if type(d) != 'integer'
+      return Result.error_with('tensor_invalid_shape', 'tensor: shape elements must be integers')
+    end
+    if d < 0
+      return Result.error_with('tensor_invalid_shape', 'tensor: shape dimensions must be non-negative')
+    end
+    if d == 0
+      set numel = 0
+    elsif numel > 0
+      if d > 9223372036854775807 / numel
+        return Result.error_with('tensor_invalid_shape', 'tensor: shape element count overflows size_t')
+      end
+      set numel = numel * d
+    end
+    set i = i + 1
+  end
+  return Result.ok(numel)
+end
+
+private fn tensor_json_check_leaf(v, dtype)
+  let t = type(v)
+  if dtype == 'i64'
+    if t != 'integer'
+      return Result.error_with('tensor_invalid_json', 'tensor.from_json: i64 tensor requires integer JSON elements')
+    end
+    if v < -9223372036854775808 or v > 9223372036854775807
+      return Result.error_with('tensor_invalid_json', 'tensor.from_json: integer element out of i64 range')
+    end
+    return nil
+  end
+  if t != 'float' and t != 'integer'
+    return Result.error_with('tensor_invalid_json', 'tensor.from_json: expected numeric JSON element')
+  end
+  if t == 'integer' and (v < -9223372036854775808 or v > 9223372036854775807) and len(to_s(v)) > 309
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: JSON float out of range')
+  end
+  if dtype == 'f64'
+    return nil
+  end
+  let av = to_f(v)
+  if av < 0.0
+    set av = 0.0 - av
+  end
+  if dtype == 'f32' and av > 3.4028234663852886e38
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows f32 range')
+  end
+  if dtype == 'f16' and av > 65504.0
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows f16 range')
+  end
+  if dtype == 'bf16' and av > 3.3895313892515355e38
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows bf16 range')
+  end
+  return nil
+end
+
+private fn tensor_json_walk_known(node, dtype, count_in, cap)
+  if type(node) != 'array'
+    if count_in >= cap
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: JSON contains more elements than shape capacity')
+    end
+    let err = tensor_json_check_leaf(node, dtype)
+    if err != nil
+      return err
+    end
+    return Result.ok(count_in + 1)
+  end
+  let n = len(node)
+  let cnt = count_in
+  let i = 0
+  while i < n
+    let el = node[i]
+    if type(el) == 'array'
+      let sub = tensor_json_walk_known(el, dtype, cnt, cap)
+      if !sub.ok
+        return sub
+      end
+      set cnt = sub.value
+    else
+      if cnt >= cap
+        return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: JSON contains more elements than shape capacity')
+      end
+      let err = tensor_json_check_leaf(el, dtype)
+      if err != nil
+        return err
+      end
+      set cnt = cnt + 1
+    end
+    set i = i + 1
+  end
+  return Result.ok(cnt)
+end
+
+private fn tensor_json_check_leaf_row(row, dtype, depth, dims, leaf_depth)
+  let ld = leaf_depth
+  if ld < 0
+    set ld = depth + 1
+  elsif ld != depth + 1
+    return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+  end
+  let n = len(row)
+  let i = 0
+  while i < n
+    let el = row[i]
+    if type(el) == 'array'
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    let err = tensor_json_check_leaf(el, dtype)
+    if err != nil
+      return err
+    end
+    set i = i + 1
+  end
+  return Result.ok({dims: dims, leaf_depth: ld})
+end
+
+private fn tensor_json_walk_infer(node, depth, dtype, dims_in, leaf_depth_in)
+  if type(node) != 'array'
+    let err = tensor_json_check_leaf(node, dtype)
+    if err != nil
+      return err
+    end
+    if leaf_depth_in >= 0 and leaf_depth_in != depth
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    return Result.ok({dims: dims_in, leaf_depth: depth})
+  end
+  if depth >= 32
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape rank exceeds maximum (32)')
+  end
+  let n = len(node)
+  let dims = dims_in
+  if depth == len(dims)
+    set dims = push(dims, n)
+  elsif dims[depth] != n
+    return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+  end
+  if n == 0
+    return Result.ok({dims: dims, leaf_depth: leaf_depth_in})
+  end
+  if type(node[0]) != 'array'
+    return tensor_json_check_leaf_row(node, dtype, depth, dims, leaf_depth_in)
+  end
+  let ld = leaf_depth_in
+  let i = 0
+  while i < n
+    let el = node[i]
+    if type(el) != 'array'
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    let sub = tensor_json_walk_infer(el, depth + 1, dtype, dims, ld)
+    if !sub.ok
+      return sub
+    end
+    let sv = sub.value
+    set dims = sv.dims
+    set ld = sv.leaf_depth
+    set i = i + 1
+  end
+  return Result.ok({dims: dims, leaf_depth: ld})
+end
+
+private fn tensor_from_json_pure(text, shape, dtype, device)
+  if type(text) != 'string'
+    return Result.error_with('tensor_invalid_json', 'tensor.from_json: expected JSON String')
+  end
+  let r_dt = tensor_json_resolve_dtype(dtype)
+  if !r_dt.ok
+    return r_dt
+  end
+  let r_dev = tensor_json_resolve_device(device)
+  if !r_dev.ok
+    return r_dev
+  end
+  let resolved_dt = r_dt.value
+  let resolved_dev = r_dev.value
+  let expected_numel = -1
+  if shape != nil
+    let r_sh = tensor_json_validate_shape(shape)
+    if !r_sh.ok
+      return r_sh
+    end
+    set expected_numel = r_sh.value
+  end
+  let decoded = Json.decode_result(text)
+  if !decoded.ok
+    return Result.error_with('tensor_invalid_json', decoded.error)
+  end
+  let data = decoded.value
+  let final_shape = shape
+  if shape != nil
+    let walked = tensor_json_walk_known(data, resolved_dt, 0, expected_numel)
+    if !walked.ok
+      return walked
+    end
+    if walked.value != expected_numel
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: expected ' + to_s(expected_numel) + ' numeric elements for shape, got ' + to_s(walked.value))
+    end
+  else
+    let inferred = tensor_json_walk_infer(data, 0, resolved_dt, [], -1)
+    if !inferred.ok
+      return inferred
+    end
+    set final_shape = inferred.value.dims
+    let r_sh2 = tensor_json_validate_shape(final_shape)
+    if !r_sh2.ok
+      return r_sh2
+    end
+  end
+  return Result.ok(tensor_from_array_ext(data, final_shape, resolved_dt, resolved_dev))
+end
 
 module Device
   exposes auto, cpu, gpu, metal, cuda, scalar, info, devices forms: [:qualified, :dotted]
@@ -151,11 +415,11 @@ module Tensor
   end
 
   fn from_json(text, shape = nil)
-    return tensor_from_json_ext(text, shape, 'f64', 'auto')
+    return tensor_from_json_pure(text, shape, 'f64', 'auto')
   end
 
   fn from_json_with(text, shape, dtype, device)
-    return tensor_from_json_ext(text, shape, dtype, device)
+    return tensor_from_json_pure(text, shape, dtype, device)
   end
 
   fn to_array(t)

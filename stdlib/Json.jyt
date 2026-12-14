@@ -638,71 +638,91 @@ private fn json_push_leaf(chunks, cur, t)
   fail 'Json.encode refuses ' + t + '; it is a runtime resource, not data'
 end
 
+private fn json_maybe_object_keys(obj, is_obj, canonical)
+  if !is_obj
+    return nil
+  end
+  let ks = keys(obj)
+  if canonical and len(ks) > 1
+    return json_sort_keys_range(ks, 0, len(ks))
+  end
+  return ks
+end
+
+private fn json_init_meta(is_obj)
+  if is_obj
+    return 3
+  end
+  return 2
+end
+
+private fn json_close_bracket(is_obj)
+  if is_obj
+    return '}'
+  end
+  return ']'
+end
+
+private fn json_push_open(chunks, is_obj, ks)
+  if is_obj
+    return json_push_key(chunks, '{"', ks[0])
+  end
+  return push(chunks, '[')
+end
+
+private fn json_push_sep(chunks, is_obj, ks, idx)
+  if is_obj
+    return json_push_key(chunks, ',"', ks[idx])
+  end
+  return push(chunks, ',')
+end
+
+private fn json_step_child(top, is_obj, ks, idx)
+  if is_obj
+    return get(top, ks[idx])
+  end
+  return top[idx]
+end
+
 private fn json_encode_impl(root, canonical)
   let chunks = []
-  let stack_vals = []
-  let stack_keys = []
-  let stack_meta = []
+  let s_vals = []
+  let s_keys = []
+  let s_meta = []
   let depth = -1
   let cur = root
-  let have_cur = true
-  while have_cur or depth >= 0
-    if have_cur
-      set have_cur = false
+  let have = true
+  while have or depth >= 0
+    if have
       let t = type(cur)
-      if t == 'array' and len(cur) > 0
-        set chunks = push(chunks, '[')
+      let is_obj = t == 'object'
+      let ks = json_maybe_object_keys(cur, is_obj, canonical)
+      if (t == 'array' and len(cur) > 0) or (is_obj and len(ks) > 0)
         set depth = depth + 1
-        set stack_vals = json_stack_put_or_push(stack_vals, depth, cur)
-        set stack_keys = json_stack_put_or_push(stack_keys, depth, nil)
-        set stack_meta = json_stack_put_or_push(stack_meta, depth, 2)
-        set cur = cur[0]
-        set have_cur = true
-      elsif t == 'object'
-        let ks = keys(cur)
-        if len(ks) > 0
-          if canonical and len(ks) > 1
-            set ks = json_sort_keys_range(ks, 0, len(ks))
-          end
-          set chunks = json_push_key(chunks, '{"', ks[0])
-          set depth = depth + 1
-          set stack_vals = json_stack_put_or_push(stack_vals, depth, cur)
-          set stack_keys = json_stack_put_or_push(stack_keys, depth, ks)
-          set stack_meta = json_stack_put_or_push(stack_meta, depth, 3)
-          set cur = get(cur, ks[0])
-          set have_cur = true
-        else
-          set chunks = push(chunks, '{}')
-        end
+        set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+        set s_keys = json_stack_put_or_push(s_keys, depth, ks)
+        set s_meta = json_stack_put_or_push(s_meta, depth, json_init_meta(is_obj))
+        set chunks = json_push_open(chunks, is_obj, ks)
+        set cur = json_step_child(cur, is_obj, ks, 0)
       else
         set chunks = json_push_leaf(chunks, cur, t)
+        set have = false
       end
     else
-      let meta = stack_meta[depth]
+      let meta = s_meta[depth]
       let idx = meta >> 1
-      let top = stack_vals[depth]
-      if (meta & 1) == 0 and idx < len(top)
-        set chunks = push(chunks, ',')
-        set stack_meta = put(stack_meta, depth, meta + 2)
-        set cur = top[idx]
-        set have_cur = true
-      elsif (meta & 1) == 1
-        let ks = stack_keys[depth]
-        if idx < len(ks)
-          let k = ks[idx]
-          set chunks = json_push_key(chunks, ',"', k)
-          set stack_meta = put(stack_meta, depth, meta + 2)
-          set cur = get(top, k)
-          set have_cur = true
-        else
-          set chunks = push(chunks, '}')
-          set stack_vals = put(stack_vals, depth, nil)
-          set stack_keys = put(stack_keys, depth, nil)
-          set depth = depth - 1
-        end
+      let top = s_vals[depth]
+      let is_obj = (meta & 1) == 1
+      let ks = s_keys[depth]
+      if (!is_obj and idx < len(top)) or (is_obj and idx < len(ks))
+        set s_meta = put(s_meta, depth, meta + 2)
+        set chunks = json_push_sep(chunks, is_obj, ks, idx)
+        set cur = json_step_child(top, is_obj, ks, idx)
+        set have = true
       else
-        set chunks = push(chunks, ']')
-        set stack_vals = put(stack_vals, depth, nil)
+        set chunks = push(chunks, json_close_bracket(is_obj))
+        set s_vals = put(s_vals, depth, nil)
+        set s_keys = put(s_keys, depth, nil)
         set depth = depth - 1
       end
     end

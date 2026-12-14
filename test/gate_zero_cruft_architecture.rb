@@ -859,7 +859,8 @@ end
 end
 
 # Invariant 18 (docs/humans/runtime-boundary.md lines 38-42):
-# Pure-JAyoTee stdlib owns JSON, YAML, Markdown, Base64, URL, and Hex codecs — never C runtime files or jyt_llvm_json_decode* symbols.
+# Pure-JAyoTee stdlib owns JSON, YAML, Markdown, Base64, URL, and Hex codecs — never C runtime files,
+# hidden C JSON parsers/encoders, or compiler stdlib-unit hijacks.
 FORBIDDEN_RUNTIME_CODEC_GLOBS = %w[
   runtime/jyt_rt_json*.c
   runtime/jyt_rt_yaml*.c
@@ -874,13 +875,36 @@ FORBIDDEN_RUNTIME_CODEC_GLOBS.each do |pattern|
     failures << "runtime-boundary violation (docs/humans/runtime-boundary.md:38-42): forbidden C codec file #{rel}"
   end
 end
+FORBIDDEN_RUNTIME_CODEC_TOKENS = %w[
+  jyt_llvm_json_decode
+  jyt_tjson_
+  jyt_llvm_tensor_from_json
+  jyt_llvm_json_try_encode_
+  jyt_json_append_record_array_mode
+].freeze
 Dir.glob(File.join(ROOT, '{runtime,stdlib,tools}/**/*.{c,h,inc,jyt}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb')
-  next unless content.include?('jyt_llvm_json_decode')
+  next unless FORBIDDEN_RUNTIME_CODEC_TOKENS.any? { |tok| content.include?(tok) }
   content.each_line.with_index(1) do |line, lineno|
-    next unless line.include?('jyt_llvm_json_decode')
-    failures << "runtime-boundary violation (docs/humans/runtime-boundary.md:38-42): forbidden C JSON decode symbol in #{rel}:#{lineno}: #{line.strip[0, 120]}"
+    FORBIDDEN_RUNTIME_CODEC_TOKENS.each do |tok|
+      next unless line.include?(tok)
+      failures << "runtime-boundary violation (docs/humans/runtime-boundary.md:38-42): forbidden C codec symbol `#{tok}` in #{rel}:#{lineno}: #{line.strip[0, 120]}"
+    end
+  end
+end
+FORBIDDEN_LLVM_STDLIB_HIJACK_TOKENS = %w[
+  json_unit_id
+  llvm_is_json_encode_impl
+].freeze
+llvm_emitter_path = File.join(ROOT, 'stdlib/JytMirLlvm.jyt')
+if File.file?(llvm_emitter_path)
+  content = File.read(llvm_emitter_path, mode: 'rb')
+  content.each_line.with_index(1) do |line, lineno|
+    FORBIDDEN_LLVM_STDLIB_HIJACK_TOKENS.each do |tok|
+      next unless line.include?(tok)
+      failures << "runtime-boundary violation (Invariant 18): forbidden compiler stdlib hijack `#{tok}` in stdlib/JytMirLlvm.jyt:#{lineno}: #{line.strip[0, 120]}"
+    end
   end
 end
 

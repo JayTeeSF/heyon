@@ -173,11 +173,54 @@ end
 
 private extern fn bytes_slice_equals_ext(bytes, offset, other_bytes) = jyt_llvm_bytes_slice_equals_i64(boxed, i64, boxed) -> bool
 private extern fn bytes_find_byte_ext(bytes, byte_val, start) = jyt_llvm_bytes_find_byte_i64(boxed, i64, i64) -> i64
-private extern fn bytes_hash_slice_ext(bytes, start, length) = jyt_llvm_bytes_hash_slice_i64(boxed, i64, i64) -> i64
 private extern fn bytes_equals_slice_ext(a, a_off, b, b_off, length) = jyt_llvm_bytes_equals_slice_i64(boxed, i64, boxed, i64, i64) -> bool
+private extern fn bytes_read_u32_le_ext(bytes, offset) = jyt_llvm_binary_read_u32_le_i64(boxed, i64) -> i64
+private extern fn bytes_read_i64_le_ext(bytes, offset) = jyt_llvm_binary_read_i64_le_i64(boxed, i64) -> i64
 private extern fn bytes_parse_int_slice_ext(bytes, offset, length) = jyt_llvm_bytes_parse_int_slice_i64(boxed, i64, i64) -> i64
 private extern fn bytes_parse_fixed_slice_ext(bytes, offset, length, scale) = jyt_llvm_bytes_parse_fixed_slice_i64(boxed, i64, i64, i64) -> i64
 private extern fn bytes_each_line_ext(bytes, fn) = jyt_llvm_bytes_each_line_value(boxed, boxed) -> boxed :non_escaping_cb
+
+private fn bytes_hash_mix64(a, b)
+  let x = a ^ b
+  let lo = (x & 2147483647) ^ (((x >> 62) & 3) << 29)
+  let hi = (x >> 31) & 2147483647
+  let m1 = lo * 2147483587
+  let m2 = hi * 1597334677
+  let y = m1 ^ (m2 >> 1) ^ ((m2 & 2147483647) << 31) ^ (m1 >> 29)
+  let ylo = y & 2147483647
+  let yhi = (y >> 31) & 2147483647
+  return (ylo * 1597334677) ^ (yhi * 2147483587) ^ (y >> 32)
+end
+
+private fn bytes_hash_slice_pure(value, off, n)
+  let h = bytes_hash_mix64(n, 179424673)
+  let cur = off
+  let rem = n
+  while rem >= 8
+    let w = bytes_read_i64_le_ext(value, cur)
+    set h = bytes_hash_mix64(h, w)
+    set cur = cur + 8
+    set rem = rem - 8
+  end
+  if rem >= 4
+    let w4 = bytes_read_u32_le_ext(value, cur)
+    set h = bytes_hash_mix64(h, w4)
+    set cur = cur + 4
+    set rem = rem - 4
+  end
+  if rem > 0
+    let tail = 0
+    let shift = 0
+    while rem > 0
+      set tail = tail | (Bytes.at(value, cur) << shift)
+      set cur = cur + 1
+      set shift = shift + 8
+      set rem = rem - 1
+    end
+    set h = bytes_hash_mix64(h, tail)
+  end
+  return bytes_hash_mix64(h, n ^ 32416190071)
+end
 
 module Bytes
   exposes from_text, from_ints, at, get_or, slice, find_byte, find_sequence, hash_slice, equals_slice, equals_slice?, decode, hex, to_hex, from_hex, bin, from_bin, oct, from_oct, base64, to_base64, from_base64, base64url, to_base64url, from_base64url, slice_equals?, parse_int_slice, parse_fixed_slice, parse_int, parse_fixed, split_once, each_line forms: [:qualified, :dotted]
@@ -220,10 +263,16 @@ module Bytes
   end
 
   fn hash_slice(value, start, length)
-    if is_int?(start) and is_int?(length)
-      return bytes_hash_slice_ext(value, start.to_i, length.to_i)
+    if type(value) != 'bytes' or !is_int?(start) or !is_int?(length) or start < 0 or length < 0
+      fail 'Bytes.hash_slice expects bytes, non-negative start, and non-negative length'
     end
-    fail 'Bytes.hash_slice expects bytes, non-negative start, and non-negative length'
+    let off = start.to_i
+    let n = length.to_i
+    let total = len(value)
+    if off > total or n > total - off
+      fail 'Bytes.hash_slice slice out of bounds'
+    end
+    return bytes_hash_slice_pure(value, off, n)
   end
 
   fn equals_slice(a, a_off, b, b_off, length)
