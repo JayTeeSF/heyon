@@ -214,7 +214,68 @@ HEY
   tensor_out="$(env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" "$WORK/tensor_softmax_bin")"
   [ "$tensor_out" = "tensor_softmax=ok" ] || fail "slim SDK Tensor.softmax binary output mismatch: '$tensor_out'"
 
-  echo "gate_v012_heyon_cli_and_extensions: PASS (ver=$VER, .hey/.ehey/.heymod + .hey compat + slim-SDK opt -O3 + Tensor.softmax + REPL + argon2id verified)"
+  # Slim SDK CLI subcommands from outside the source repo under strict env -i
+  (cd "$WORK" && env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" package init hello_slim --path "$WORK/hello_slim" >/dev/null) \
+    || fail "slim SDK heyon package init failed under strict env -i"
+  grep -q '"registry": "https://www.heyon.dev/packages/registry-v1.json"' "$WORK/hello_slim/hey-package.json" \
+    || fail "slim SDK package init hey-package.json missing default registry URL"
+  env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" doc --list | grep -q "Packages.manifest" \
+    || fail "slim SDK heyon doc --list failed under strict env -i"
+  env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" doc --reserved | grep -q "print" \
+    || fail "slim SDK heyon doc --reserved failed under strict env -i"
+  env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" expressions | grep -q "." \
+    || fail "slim SDK heyon expressions failed under strict env -i"
+  env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN:/usr/bin:/bin" \
+    "$SDK_BIN/heyon" cache path | grep -q "cache_home=" \
+    || fail "slim SDK heyon cache path failed"
+
+  # Slim SDK offline registry override (both explicit --registry and HEYON_PACKAGE_REGISTRY env)
+  mkdir -p "$WORK/offline_releases" "$WORK/offline_consumer_cli" "$WORK/offline_consumer_env"
+  (cd "$WORK" && env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" package pack "$WORK/hello_slim" --out "$WORK/offline_releases" >/dev/null) \
+    || fail "slim SDK package pack failed under strict env -i"
+  ruby - "$WORK/offline_releases" "$WORK/offline_registry.json" <<'RUBY'
+require 'json'
+require 'digest'
+rel_dir, out_path = ARGV
+rel_path = File.join(rel_dir, 'hello_slim-0.1.0.release.json')
+zip_path = File.join(rel_dir, 'hello_slim-0.1.0.zip')
+rel = JSON.parse(File.read(rel_path))
+reg = {
+  'registry_version' => 1,
+  'packages' => {
+    'hello_slim' => {
+      '0.1.0' => {
+        'release' => rel_path,
+        'release_sha256' => Digest::SHA256.file(rel_path).hexdigest,
+        'archive' => zip_path,
+        'archive_sha256' => rel.fetch('archive_sha256'),
+        'manifest_sha256' => rel.fetch('manifest_sha256'),
+        'content_sha256' => rel.fetch('content_sha256')
+      }
+    }
+  }
+}
+File.write(out_path, JSON.generate(reg) + "\n")
+RUBY
+  for cdir in "$WORK/offline_consumer_cli" "$WORK/offline_consumer_env"; do
+    cat > "$cdir/hey-package.json" <<'JSON'
+{"manifest_version":2,"name":"offline_consumer","version":"0.1.0","dependencies":{"hello_slim":"0.1.0"}}
+JSON
+  done
+  (cd "$WORK/offline_consumer_cli" && env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    "$SDK_BIN/heyon" package ensure --project . --update-lock --registry "$WORK/offline_registry.json" >/dev/null) \
+    || fail "slim SDK explicit --registry offline ensure failed"
+  (cd "$WORK/offline_consumer_env" && env -i HOME="$WORK/sdk_home" TMPDIR="$WORK/sdk_tmp" PATH="$SDK_BIN" \
+    HEYON_PACKAGE_REGISTRY="$WORK/offline_registry.json" \
+    "$SDK_BIN/heyon" package ensure --project . --update-lock >/dev/null) \
+    || fail "slim SDK HEYON_PACKAGE_REGISTRY env override offline ensure failed"
+
+  echo "gate_v012_heyon_cli_and_extensions: PASS (ver=$VER, .hey/.ehey/.heymod + .hey compat + slim-SDK opt -O3 + Tensor.softmax + REPL + argon2id + package init/offline-registry verified)"
 else
   echo "gate_v012_heyon_cli_and_extensions: PASS (ver=$VER, .hey/.ehey/.heymod + .hey compat verified; slim archive not present at $ARCHIVE)"
 fi

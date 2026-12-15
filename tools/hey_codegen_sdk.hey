@@ -130,6 +130,41 @@ private fn sdk_stage_developer_bins(root, dest)
   return true
 end
 
+private fn sdk_stage_cli_tools(root, dest)
+  let cli_tools = [
+    'tools/hey_package_init.hey',
+    'tools/hey_docs.hey',
+    'tools/hey_doc_reserved.hey',
+    'tools/hey_doc_site.hey',
+    'tools/hey_expressions.hey',
+    'tools/hey_calibrate.hey',
+    'tools/hey_advise.hey',
+    'tools/hey_vendor.hey',
+    'tools/hey_brand_sync.hey',
+    'tools/hey_brand_common.hey'
+  ]
+  for rel in cli_tools
+    let src = Files.join(root, rel)
+    if Files.file?(src)
+      let _cp = sdk_copy(src, Files.join(dest, rel))
+    end
+  end
+  let comp_gen = Files.join(root, 'compiler/generated')
+  if Files.directory?(comp_gen)
+    let _cg = sdk_copy(comp_gen, Files.join(dest, 'compiler/generated'))
+  end
+  let cache_subcmd = Files.join(root, 'bin/subcmds/heyon-cache')
+  if Files.file?(cache_subcmd)
+    let _cc = sdk_copy(cache_subcmd, Files.join(dest, 'bin/subcmds/heyon-cache'))
+    let _cx = sdk_exec(Files.join(dest, 'bin/subcmds/heyon-cache'))
+  end
+  let cache_lib = Files.join(root, 'bin/lib/hey-cache-lib')
+  if Files.file?(cache_lib)
+    let _cl = sdk_copy(cache_lib, Files.join(dest, 'bin/lib/hey-cache-lib'))
+  end
+  return true
+end
+
 private fn sdk_darwin_otool_deps(bin_path)
   let r = Process.run_argv(['otool', '-L', bin_path])
   if !r.ok
@@ -524,6 +559,7 @@ program
   let _mk = sdk_require_ok(Files.ensure_dir(dest), 'dest creation failed')
   let _bins = sdk_stage_developer_bins(root, dest)
   let _std = sdk_copy(Files.join(root, 'stdlib'), Files.join(dest, 'stdlib'))
+  let _cli = sdk_stage_cli_tools(root, dest)
   let cg = sdk_stage_codegen_bins(dest, target, llc_src, lld_src, opt_src)
   let cross_csv = Cli.flag(args, 'cross-targets', '')
   let stage_cross_rt = !Cli.flag?(args, 'no-cross-rt-stubs')

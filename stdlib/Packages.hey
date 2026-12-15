@@ -2,8 +2,10 @@
 # and transactional project dependency graph / lockfile / audit / command registration in pure Hey.
 
 import 'stdlib:Archive'
+import 'stdlib:Brand'
 import 'stdlib:Bytes'
 import 'stdlib:Crypto'
+import 'stdlib:Env'
 import 'stdlib:Files'
 import 'stdlib:Http'
 import 'stdlib:Json'
@@ -2807,6 +2809,16 @@ private fn packages_project_positional(args)
   return nil
 end
 
+private fn packages_env_registry()
+  for key in ['HEYON_PACKAGE_REGISTRY', 'HEY_PACKAGE_REGISTRY']
+    let val = Env.default(key, '')
+    if len(val) > 0
+      return val
+    end
+  end
+  return ''
+end
+
 private fn packages_registry_config(args, manifest)
   let source = packages_arg_opt(args, '--registry')
   let sha256 = packages_arg_opt(args, '--registry-sha256')
@@ -2817,6 +2829,14 @@ private fn packages_registry_config(args, manifest)
     elsif type(reg) == 'object'
       set source = packages_opt_str(reg, 'source')
       set sha256 = packages_opt_str(reg, 'sha256')
+    end
+  end
+  if source == nil
+    let env_reg = packages_env_registry()
+    if len(env_reg) > 0
+      set source = env_reg
+    else
+      set source = Brand.registry_url()
     end
   end
   if sha256 != nil and len(sha256) != 64

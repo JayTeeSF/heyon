@@ -34,6 +34,7 @@ grep 'heyon-packager' "$PACKAGE/README.md" >/dev/null
 grep 'hosting policy are owned by heyon-packager' "$PACKAGE/README.md" >/dev/null
 grep 'docs/TESTING.md' "$PACKAGE/hey-package.json" >/dev/null
 grep 'src/main.hey' "$PACKAGE/hey-package.json" >/dev/null
+grep '"registry": "https://www.heyon.dev/packages/registry-v1.json"' "$PACKAGE/hey-package.json" >/dev/null
 grep 'module SampleTools' "$PACKAGE/src/main.hey" >/dev/null
 
 a=0
