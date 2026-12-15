@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+
+export HEY_ROOT="${HEY_ROOT:-$ROOT}"
+export HEY_STDLIB_PATH="${HEY_STDLIB_PATH:-$ROOT/stdlib}"
+
+find_heyon_bin() {
+  for cand in \
+    "${HEYON_BIN:-}" \
+    "$ROOT/bin/heyon" \
+    "$(command -v heyon 2>/dev/null || true)" \
+    "${HOME:-}/.heyon/bin/heyon"
+  do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  printf 'heyon-pq-sign: error: heyon compiler binary not found (set HEYON_BIN or install heyon)\n' >&2
+  return 1
+}
+
+HEYON_EXEC="$(find_heyon_bin)"
+exec "$HEYON_EXEC" "$ROOT/tools/hey_pq_sign.hey" "$@"
