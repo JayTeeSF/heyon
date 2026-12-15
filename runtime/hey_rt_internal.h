@@ -411,11 +411,59 @@ typedef struct HeyOptThreadSketch HeyOptThreadSketch;
   X(X509_STORE_add_cert) X(X509_VERIFY_PARAM_set_hostflags) X(X509_VERIFY_PARAM_set1_host) \
   X(X509_VERIFY_PARAM_set1_ip_asc)
 
+#ifndef TLS1_3_VERSION
+#define TLS1_3_VERSION 0x0304
+#endif
+#ifndef SSL_CTRL_SET_GROUPS_LIST
+#define SSL_CTRL_SET_GROUPS_LIST 92
+#endif
+#ifndef SSL_CTRL_GET_PEER_SIGNATURE_NID
+#define SSL_CTRL_GET_PEER_SIGNATURE_NID 108
+#endif
+#ifndef SSL_CTRL_GET_NEGOTIATED_GROUP
+#define SSL_CTRL_GET_NEGOTIATED_GROUP 134
+#endif
+#ifndef SSL_CTRL_GET_PEER_SIGNATURE_NAME
+#define SSL_CTRL_GET_PEER_SIGNATURE_NAME 141
+#endif
+#ifndef SSL_CTX_set1_groups_list
+#define SSL_CTX_set1_groups_list(ctx, s) \
+  SSL_CTX_ctrl((ctx), SSL_CTRL_SET_GROUPS_LIST, 0, (char *)(s))
+#endif
+#ifndef SSL_get_negotiated_group
+#define SSL_get_negotiated_group(s) \
+  SSL_ctrl((s), SSL_CTRL_GET_NEGOTIATED_GROUP, 0, NULL)
+#endif
+#ifndef SSL_get0_peer_signature_name
+#define SSL_get0_peer_signature_name(s, str) \
+  SSL_ctrl((s), SSL_CTRL_GET_PEER_SIGNATURE_NAME, 0, (void *)(str))
+#endif
+#ifndef SSL_get_peer_signature_nid
+#define SSL_get_peer_signature_nid(s, pn) \
+  SSL_ctrl((s), SSL_CTRL_GET_PEER_SIGNATURE_NID, 0, (void *)(pn))
+#endif
+
 typedef struct HeyOpenSslTable {
 #define HEY_OPENSSL_FIELD(name) __typeof__(&name) name;
   HEY_OPENSSL_SYMBOLS(HEY_OPENSSL_FIELD)
   HEY_OPENSSL_KDF_SYMBOLS(HEY_OPENSSL_FIELD)
 #undef HEY_OPENSSL_FIELD
+  /* Optional OpenSSL 3.x / 3.5+ introspection symbols (softly resolved; NULL if absent). */
+  const char *(*SSL_get_version)(const SSL *s);
+  const SSL_CIPHER *(*SSL_get_current_cipher)(const SSL *s);
+  const char *(*SSL_CIPHER_get_name)(const SSL_CIPHER *c);
+  const char *(*SSL_group_to_name)(SSL *s, int id);
+  const char *(*SSL_get0_group_name)(SSL *s);
+  X509 *(*SSL_get1_peer_certificate)(const SSL *s);
+  struct stack_st_X509 *(*SSL_get_peer_cert_chain)(const SSL *s);
+  int (*SSL_session_reused)(const SSL *s);
+  int (*SSL_is_server)(const SSL *s);
+  int (*OPENSSL_sk_num)(const OPENSSL_STACK *st);
+  void *(*OPENSSL_sk_value)(const OPENSSL_STACK *st, int i);
+  X509_NAME *(*X509_get_subject_name)(const X509 *a);
+  char *(*X509_NAME_oneline)(const X509_NAME *a, char *buf, int size);
+  const char *(*OBJ_nid2sn)(int n);
+  void (*CRYPTO_free)(void *ptr, const char *file, int line);
 } HeyOpenSslTable;
 
 static HeyOpenSslTable hey_openssl_loaded;
@@ -454,8 +502,7 @@ HEY_RT_INTERNAL_HELPER void *hey_openssl_open(const char *library) {
   snprintf(path, sizeof(path), "@rpath/%s", name);
   void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (handle) return handle;
-  void *found = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-  if (found) return found;
+  /* Prefer Homebrew OpenSSL 3.5+ before bare library lookup so older conda/system OpenSSL does not shadow it. */
   static const char *const fallback_dirs[] = {
     "/opt/homebrew/opt/openssl@3/lib",
     "/usr/local/opt/openssl@3/lib",
@@ -468,6 +515,8 @@ HEY_RT_INTERNAL_HELPER void *hey_openssl_open(const char *library) {
     void *fb = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (fb) return fb;
   }
+  void *found = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+  if (found) return found;
   const char *reason = dlerror();
   snprintf(hey_openssl_load_error, sizeof(hey_openssl_load_error), "could not load OpenSSL %s: %s", name, reason ? reason : "not found");
   return NULL;
@@ -538,6 +587,33 @@ HEY_RT_INTERNAL_HELPER void hey_openssl_load(void) {
 #else
   hey_openssl_kdf_ready = 0;
 #endif
+  /* Soft-resolve optional OpenSSL 3.x / 3.5+ introspection symbols; never fail load if absent. */
+#define HEY_OPENSSL_RESOLVE_SOFT(field, primary, fallback_sym) \
+  do { \
+    void *p = dlsym(ssl, (primary)); \
+    if (!p) p = dlsym(crypto, (primary)); \
+    if (!p && (fallback_sym)) { \
+      p = dlsym(ssl, (fallback_sym)); \
+      if (!p) p = dlsym(crypto, (fallback_sym)); \
+    } \
+    hey_openssl_loaded.field = (__typeof__(hey_openssl_loaded.field))p; \
+  } while (0)
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_get_version, "SSL_get_version", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_get_current_cipher, "SSL_get_current_cipher", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_CIPHER_get_name, "SSL_CIPHER_get_name", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_group_to_name, "SSL_group_to_name", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_get0_group_name, "SSL_get0_group_name", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_get1_peer_certificate, "SSL_get1_peer_certificate", "SSL_get_peer_certificate");
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_get_peer_cert_chain, "SSL_get_peer_cert_chain", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_session_reused, "SSL_session_reused", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(SSL_is_server, "SSL_is_server", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(OPENSSL_sk_num, "OPENSSL_sk_num", "sk_num");
+  HEY_OPENSSL_RESOLVE_SOFT(OPENSSL_sk_value, "OPENSSL_sk_value", "sk_value");
+  HEY_OPENSSL_RESOLVE_SOFT(X509_get_subject_name, "X509_get_subject_name", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(X509_NAME_oneline, "X509_NAME_oneline", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(OBJ_nid2sn, "OBJ_nid2sn", NULL);
+  HEY_OPENSSL_RESOLVE_SOFT(CRYPTO_free, "CRYPTO_free", NULL);
+#undef HEY_OPENSSL_RESOLVE_SOFT
   hey_openssl_ready = 1;
 }
 
@@ -1444,6 +1520,8 @@ typedef struct HeyTlsState {
   void *ssl;
 #endif
   void *platform_ctx;
+  int strict_pq;
+  int is_server;
 } HeyTlsState;
 
 HEY_RT_INTERNAL_HELPER void hey_tls_state_release(HeyTlsState *state) {

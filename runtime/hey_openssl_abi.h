@@ -22,9 +22,13 @@ typedef struct evp_kdf_ctx_st EVP_KDF_CTX;
 typedef struct engine_st ENGINE;
 typedef struct ossl_lib_ctx_st OSSL_LIB_CTX;
 typedef struct ssl_st SSL;
+typedef struct ssl_cipher_st SSL_CIPHER;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_method_st SSL_METHOD;
+typedef struct stack_st OPENSSL_STACK;
+struct stack_st_X509;
 typedef struct x509_st X509;
+typedef struct X509_name_st X509_NAME;
 typedef struct x509_store_st X509_STORE;
 typedef struct x509_store_ctx_st X509_STORE_CTX;
 typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
@@ -46,6 +50,9 @@ typedef struct ossl_param_st {
 #ifndef TLS1_2_VERSION
 #define TLS1_2_VERSION 0x0303
 #endif
+#ifndef TLS1_3_VERSION
+#define TLS1_3_VERSION 0x0304
+#endif
 #ifndef SSL_VERIFY_PEER
 #define SSL_VERIFY_PEER 0x01
 #endif
@@ -63,6 +70,18 @@ typedef struct ossl_param_st {
 #endif
 #ifndef SSL_CTRL_SET_MIN_PROTO_VERSION
 #define SSL_CTRL_SET_MIN_PROTO_VERSION 123
+#endif
+#ifndef SSL_CTRL_SET_GROUPS_LIST
+#define SSL_CTRL_SET_GROUPS_LIST 92
+#endif
+#ifndef SSL_CTRL_GET_PEER_SIGNATURE_NID
+#define SSL_CTRL_GET_PEER_SIGNATURE_NID 108
+#endif
+#ifndef SSL_CTRL_GET_NEGOTIATED_GROUP
+#define SSL_CTRL_GET_NEGOTIATED_GROUP 134
+#endif
+#ifndef SSL_CTRL_GET_PEER_SIGNATURE_NAME
+#define SSL_CTRL_GET_PEER_SIGNATURE_NAME 141
 #endif
 #ifndef SSL_ERROR_WANT_READ
 #define SSL_ERROR_WANT_READ 2
@@ -139,6 +158,26 @@ static inline int hey_ossl_err_get_reason(unsigned long errcode) {
   SSL_ctrl((s), SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, (void *)(name))
 #endif
 
+#ifndef SSL_CTX_set1_groups_list
+#define SSL_CTX_set1_groups_list(ctx, s) \
+  SSL_CTX_ctrl((ctx), SSL_CTRL_SET_GROUPS_LIST, 0, (char *)(s))
+#endif
+
+#ifndef SSL_get_negotiated_group
+#define SSL_get_negotiated_group(s) \
+  SSL_ctrl((s), SSL_CTRL_GET_NEGOTIATED_GROUP, 0, NULL)
+#endif
+
+#ifndef SSL_get0_peer_signature_name
+#define SSL_get0_peer_signature_name(s, str) \
+  SSL_ctrl((s), SSL_CTRL_GET_PEER_SIGNATURE_NAME, 0, (void *)(str))
+#endif
+
+#ifndef SSL_get_peer_signature_nid
+#define SSL_get_peer_signature_nid(s, pn) \
+  SSL_ctrl((s), SSL_CTRL_GET_PEER_SIGNATURE_NID, 0, (void *)(pn))
+#endif
+
 /* Function prototypes for __typeof__(&sym) in the dlopen dispatch table only. */
 int BIO_free(BIO *a);
 BIO *BIO_new_mem_buf(const void *buf, int len);
@@ -205,6 +244,23 @@ void EVP_KDF_free(EVP_KDF *kdf);
 OSSL_PARAM OSSL_PARAM_construct_end(void);
 OSSL_PARAM OSSL_PARAM_construct_octet_string(const char *key, void *buf, size_t bsize);
 OSSL_PARAM OSSL_PARAM_construct_uint32(const char *key, uint32_t *buf);
+
+/* Optional OpenSSL 3.x / 3.5+ TLS introspection symbols (resolved softly; NULL if absent). */
+void CRYPTO_free(void *ptr, const char *file, int line);
+const char *OBJ_nid2sn(int n);
+int OPENSSL_sk_num(const OPENSSL_STACK *st);
+void *OPENSSL_sk_value(const OPENSSL_STACK *st, int i);
+const char *SSL_CIPHER_get_name(const SSL_CIPHER *c);
+const SSL_CIPHER *SSL_get_current_cipher(const SSL *s);
+struct stack_st_X509 *SSL_get_peer_cert_chain(const SSL *s);
+const char *SSL_get_version(const SSL *s);
+const char *SSL_get0_group_name(SSL *s);
+X509 *SSL_get1_peer_certificate(const SSL *s);
+const char *SSL_group_to_name(SSL *s, int id);
+int SSL_is_server(const SSL *s);
+int SSL_session_reused(const SSL *s);
+X509_NAME *X509_get_subject_name(const X509 *a);
+char *X509_NAME_oneline(const X509_NAME *a, char *buf, int size);
 
 #ifdef __cplusplus
 }

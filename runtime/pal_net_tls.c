@@ -171,6 +171,264 @@ HeyValue hey_tls_provider_version_builtin(void) {
 #endif
 }
 
+#if !defined(HEY_RUNTIME_NO_TLS_HANDLE)
+
+typedef struct HeyTlsPolicyOptions {
+  int min_version; /* 0 = default (TLS1_2_VERSION), 0x0303 = TLS1.2, 0x0304 = TLS1.3 */
+  char *groups;
+  int strict_pq;
+} HeyTlsPolicyOptions;
+
+static void hey_tls_policy_options_release(HeyTlsPolicyOptions *policy) {
+  if (!policy) return;
+  free(policy->groups);
+  policy->groups = NULL;
+}
+
+static int hey_tls_parse_policy_options(HeyValue options_value, HeyTlsPolicyOptions *out,
+                                        char *error_code, size_t error_code_len,
+                                        char *error, size_t error_len) {
+  memset(out, 0, sizeof(*out));
+  if (options_value.kind != HEY_JSON || !options_value.as.json_value) return 1;
+
+  HeyValue spq = hey_json_get_key_borrowed(&options_value, "strict_pq");
+  if (spq.kind == HEY_BOOL) {
+    out->strict_pq = spq.as.bool_value ? 1 : 0;
+  } else if (spq.kind != HEY_NIL) {
+    hey_value_release(spq);
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+    if (error && error_len) snprintf(error, error_len, "TLS option strict_pq must be a boolean");
+    return 0;
+  }
+  hey_value_release(spq);
+
+  HeyValue mv = hey_json_get_key_borrowed(&options_value, "min_version");
+  if (mv.kind == HEY_STRING) {
+    char *mv_str = hey_value_to_owned_cstr(mv);
+    hey_value_release(mv);
+    if (mv_str && (strcmp(mv_str, "TLS1.3") == 0 || strcmp(mv_str, "1.3") == 0 || strcmp(mv_str, "TLSv1.3") == 0)) {
+      out->min_version = 0x0304;
+    } else if (mv_str && (strcmp(mv_str, "TLS1.2") == 0 || strcmp(mv_str, "1.2") == 0 || strcmp(mv_str, "TLSv1.2") == 0)) {
+      out->min_version = 0x0303;
+    } else {
+      if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+      if (error && error_len) snprintf(error, error_len, "invalid TLS min_version '%s' (expected TLS1.2/1.2 or TLS1.3/1.3)", mv_str ? mv_str : "");
+      free(mv_str);
+      return 0;
+    }
+    free(mv_str);
+  } else if (mv.kind != HEY_NIL) {
+    hey_value_release(mv);
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+    if (error && error_len) snprintf(error, error_len, "TLS option min_version must be a string");
+    return 0;
+  } else {
+    hey_value_release(mv);
+  }
+
+  HeyValue gr = hey_json_get_key_borrowed(&options_value, "groups");
+  if (gr.kind == HEY_STRING) {
+    out->groups = hey_value_to_owned_cstr(gr);
+    hey_value_release(gr);
+    if (!out->groups || !out->groups[0]) {
+      free(out->groups);
+      out->groups = NULL;
+      if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+      if (error && error_len) snprintf(error, error_len, "TLS option groups must be a non-empty string");
+      return 0;
+    }
+  } else if (gr.kind != HEY_NIL) {
+    hey_value_release(gr);
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+    if (error && error_len) snprintf(error, error_len, "TLS option groups must be a string");
+    return 0;
+  } else {
+    hey_value_release(gr);
+  }
+
+  return 1;
+}
+
+#if !defined(HEY_RUNTIME_NO_OPENSSL)
+
+static int hey_tls_cstr_contains_ci(const char *haystack, const char *needle) {
+  if (!haystack || !needle || !*needle) return 0;
+  size_t nlen = strlen(needle);
+  for (const char *p = haystack; *p; p++) {
+    size_t i = 0;
+    while (i < nlen && p[i]) {
+      unsigned char a = (unsigned char)p[i];
+      unsigned char b = (unsigned char)needle[i];
+      if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+      if (a != b) break;
+      i++;
+    }
+    if (i == nlen) return 1;
+  }
+  return 0;
+}
+
+static const char *hey_tls_openssl_negotiated_group_cstr(SSL *ssl) {
+  if (!ssl) return NULL;
+  const HeyOpenSslTable *ossl = hey_openssl_table();
+  if (ossl->SSL_group_to_name) {
+    long gid = SSL_get_negotiated_group(ssl);
+    if (gid > 0) {
+      const char *name = ossl->SSL_group_to_name(ssl, (int)gid);
+      if (name && *name) return name;
+    }
+  }
+  if (ossl->SSL_get0_group_name) {
+    const char *name = ossl->SSL_get0_group_name(ssl);
+    if (name && *name) return name;
+  }
+  return NULL;
+}
+
+static int hey_tls_openssl_has_group_observability(void) {
+  const HeyOpenSslTable *ossl = hey_openssl_table();
+  return (ossl->SSL_group_to_name != NULL) || (ossl->SSL_get0_group_name != NULL);
+}
+
+static int hey_tls_openssl_apply_policy(SSL_CTX *ctx, const HeyTlsPolicyOptions *policy,
+                                        char *error_code, size_t error_code_len,
+                                        char *error, size_t error_len) {
+  int min_ver = (policy && policy->min_version) ? policy->min_version : TLS1_2_VERSION;
+  int strict_pq = policy ? policy->strict_pq : 0;
+  const char *groups = (policy && policy->groups && *policy->groups) ? policy->groups : NULL;
+  if (strict_pq) {
+    min_ver = TLS1_3_VERSION;
+    if (!hey_tls_openssl_has_group_observability()) {
+      if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+      if (error && error_len) snprintf(error, error_len, "strict_pq is unsupported by this OpenSSL runtime (missing SSL_group_to_name)");
+      return 0;
+    }
+    if (groups && !hey_tls_cstr_contains_ci(groups, "MLKEM")) {
+      if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_strict_pq_refused");
+      if (error && error_len) snprintf(error, error_len, "tls_strict_pq_refused: groups '%s' contains no post-quantum MLKEM group", groups);
+      return 0;
+    }
+    if (!groups) groups = "X25519MLKEM768";
+  }
+  if (SSL_CTX_set_min_proto_version(ctx, min_ver) != 1) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+    if (error && error_len) snprintf(error, error_len, "failed to apply TLS min_version");
+    return 0;
+  }
+  if (groups) {
+    if (SSL_CTX_set1_groups_list(ctx, groups) != 1) {
+      if (strict_pq) {
+        if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+        if (error && error_len) snprintf(error, error_len, "strict_pq is unsupported by this OpenSSL runtime (failed to configure groups '%s')", groups);
+      } else {
+        if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_options_invalid");
+        if (error && error_len) snprintf(error, error_len, "failed to apply TLS groups '%s' (unsupported or invalid group)", groups);
+      }
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int hey_tls_openssl_verify_strict_pq(SSL *ssl, char *error_code, size_t error_code_len,
+                                            char *error, size_t error_len) {
+  const HeyOpenSslTable *ossl = hey_openssl_table();
+  const char *ver = (ossl->SSL_get_version && ssl) ? ossl->SSL_get_version(ssl) : NULL;
+  const char *grp = hey_tls_openssl_negotiated_group_cstr(ssl);
+  if (!ver || strcmp(ver, "TLSv1.3") != 0 || !grp || !hey_tls_cstr_contains_ci(grp, "MLKEM")) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_strict_pq_refused");
+    if (error && error_len) {
+      snprintf(error, error_len, "tls_strict_pq_refused: negotiated version=%s kem_group=%s (expected TLSv1.3 with MLKEM)",
+               (ver && *ver) ? ver : "unsupported",
+               (grp && *grp) ? grp : "unsupported");
+    }
+    return 0;
+  }
+  return 1;
+}
+
+static HeyValue hey_tls_openssl_info_value(HeyTlsState *state) {
+  const HeyOpenSslTable *ossl = hey_openssl_table();
+  SSL *ssl = state->ssl;
+
+  const char *ver = (ossl->SSL_get_version && ssl) ? ossl->SSL_get_version(ssl) : NULL;
+  if (!ver || !*ver) ver = "unsupported";
+
+  const char *kem_group = hey_tls_openssl_negotiated_group_cstr(ssl);
+  if (!kem_group || !*kem_group) kem_group = "unsupported";
+
+  const char *cipher = NULL;
+  if (ossl->SSL_get_current_cipher && ossl->SSL_CIPHER_get_name && ssl) {
+    const SSL_CIPHER *c = ossl->SSL_get_current_cipher(ssl);
+    if (c) cipher = ossl->SSL_CIPHER_get_name(c);
+  }
+  if (!cipher || !*cipher) cipher = "unsupported";
+
+  X509 *peer_cert = (ossl->SSL_get1_peer_certificate && ssl) ? ossl->SSL_get1_peer_certificate(ssl) : NULL;
+  int peer_verified = (peer_cert != NULL && SSL_get_verify_result(ssl) == X509_V_OK) ? 1 : 0;
+
+  HeyJsonArray *chain_arr = hey_json_array_new();
+  if (ossl->X509_get_subject_name && ossl->X509_NAME_oneline && ssl) {
+    int is_server = state->is_server || (ossl->SSL_is_server ? (ossl->SSL_is_server(ssl) != 0) : 0);
+    struct stack_st_X509 *chain = ossl->SSL_get_peer_cert_chain ? ossl->SSL_get_peer_cert_chain(ssl) : NULL;
+    int chain_n = (chain && ossl->OPENSSL_sk_num && ossl->OPENSSL_sk_value)
+                  ? ossl->OPENSSL_sk_num((const OPENSSL_STACK *)chain) : 0;
+    if (is_server || chain_n <= 0) {
+      if (peer_cert) {
+        X509_NAME *subj = ossl->X509_get_subject_name(peer_cert);
+        char sbuf[512];
+        if (subj && ossl->X509_NAME_oneline(subj, sbuf, (int)sizeof(sbuf)) && sbuf[0]) {
+          hey_json_array_append_take(chain_arr, hey_string(sbuf));
+        }
+      }
+    }
+    for (int i = 0; i < chain_n; i++) {
+      X509 *c = (X509 *)ossl->OPENSSL_sk_value((const OPENSSL_STACK *)chain, i);
+      if (!c) continue;
+      X509_NAME *subj = ossl->X509_get_subject_name(c);
+      char sbuf[512];
+      if (subj && ossl->X509_NAME_oneline(subj, sbuf, (int)sizeof(sbuf)) && sbuf[0]) {
+        hey_json_array_append_take(chain_arr, hey_string(sbuf));
+      }
+    }
+  }
+  if (peer_cert) X509_free(peer_cert);
+
+  const char *peer_sigalg = NULL;
+  const char *sig_name = NULL;
+  if (ssl && SSL_get0_peer_signature_name(ssl, &sig_name) > 0 && sig_name && *sig_name) {
+    peer_sigalg = sig_name;
+  }
+  if (!peer_sigalg && ssl && ossl->OBJ_nid2sn) {
+    int sig_nid = 0;
+    if (SSL_get_peer_signature_nid(ssl, &sig_nid) > 0 && sig_nid != 0) {
+      const char *sn = ossl->OBJ_nid2sn(sig_nid);
+      if (sn && *sn) peer_sigalg = sn;
+    }
+  }
+  if (!peer_sigalg || !*peer_sigalg) peer_sigalg = "unsupported";
+
+  int resumed = (ossl->SSL_session_reused && ssl) ? (ossl->SSL_session_reused(ssl) != 0) : 0;
+  const char *prov_ver = OpenSSL_version(OPENSSL_VERSION);
+
+  HeyJsonObject *out = hey_json_object_new();
+  hey_json_object_set_take(out, "version", hey_string(ver));
+  hey_json_object_set_take(out, "kem_group", hey_string(kem_group));
+  hey_json_object_set_take(out, "cipher", hey_string(cipher));
+  hey_json_object_set_take(out, "peer_verified", hey_bool(peer_verified));
+  hey_json_object_set_take(out, "cert_chain", hey_json_array_value_take(chain_arr));
+  hey_json_object_set_take(out, "peer_sigalg", hey_string(peer_sigalg));
+  hey_json_object_set_take(out, "resumed", hey_bool(resumed));
+  hey_json_object_set_take(out, "provider", hey_string("openssl"));
+  hey_json_object_set_take(out, "provider_version", hey_string(prov_ver ? prov_ver : "OpenSSL"));
+  return hey_result_ok_take(hey_json_value_take(out));
+}
+
+#endif /* !HEY_RUNTIME_NO_OPENSSL */
+
+#endif /* !HEY_RUNTIME_NO_TLS_HANDLE */
+
 #if !defined(HEY_RUNTIME_NO_TLS_CLIENT) && !defined(HEY_RUNTIME_NO_OPENSSL)
 
 static int hey_tls_ctx_use_pem_inline_cstr(SSL_CTX *ctx, const char *cert_pem, const char *key_pem) {
@@ -196,25 +454,39 @@ static HeyIoHandle *hey_tls_openssl_connect_handle_ex_cstr(const char *host, lon
                                                            const char *ca_file, const char *ca_der_file,
                                                            const char *cert_file, const char *key_file,
                                                            const char *cert_pem, const char *key_pem,
+                                                           const HeyTlsPolicyOptions *policy,
+                                                           char *error_code, size_t error_code_len,
                                                            char *error, size_t error_len) {
   if (!host || !*host || port <= 0 || port > 65535) {
     if (error && error_len) snprintf(error, error_len, "invalid TLS host or port");
     return NULL;
   }
   const char *server_name = server_name_value && *server_name_value ? server_name_value : host;
-  int fd = hey_tcp_connect_fd(host, port);
-  if (fd < 0) {
-    if (error && error_len) snprintf(error, error_len, "connect failed: %s", strerror(errno));
-    return NULL;
-  }
   HeyTlsState *state = (HeyTlsState *)hey_xmalloc(sizeof(HeyTlsState));
   memset(state, 0, sizeof(*state));
   state->ops = &hey_tls_openssl_session_ops;
   state->peer_name = hey_strdup(server_name);
-  int verified = 0;
+  state->strict_pq = policy ? policy->strict_pq : 0;
+  state->is_server = 0;
   state->ctx = SSL_CTX_new(TLS_client_method());
-  if (state->ctx) {
-    SSL_CTX_set_min_proto_version(state->ctx, TLS1_2_VERSION);
+  if (!state->ctx) {
+    if (error && error_len) snprintf(error, error_len, "failed to allocate OpenSSL client context");
+    hey_tls_state_release(state);
+    return NULL;
+  }
+  if (!hey_tls_openssl_apply_policy(state->ctx, policy, error_code, error_code_len, error, error_len)) {
+    hey_tls_state_release(state);
+    return NULL;
+  }
+  int fd = hey_tcp_connect_fd(host, port);
+  if (fd < 0) {
+    if (error && error_len) snprintf(error, error_len, "connect failed: %s", strerror(errno));
+    hey_tls_state_release(state);
+    return NULL;
+  }
+  int verified = 0;
+  int hs_ok = 0;
+  {
     SSL_CTX_set_verify(state->ctx, SSL_VERIFY_PEER, NULL);
     int custom_trust = (ca_file && *ca_file) || (ca_der_file && *ca_der_file);
     int trust_ok = custom_trust ? 1 : SSL_CTX_set_default_verify_paths(state->ctx);
@@ -248,14 +520,28 @@ static HeyIoHandle *hey_tls_openssl_connect_handle_ex_cstr(const char *host, lon
       X509_VERIFY_PARAM *params = SSL_get0_param(state->ssl);
       X509_VERIFY_PARAM_set_hostflags(params, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
       int name_ok = is_ip ? X509_VERIFY_PARAM_set1_ip_asc(params, server_name) : X509_VERIFY_PARAM_set1_host(params, server_name, 0);
-      verified = name_ok == 1 && SSL_connect(state->ssl) == 1 && SSL_get_verify_result(state->ssl) == X509_V_OK;
+      hs_ok = name_ok == 1 && SSL_connect(state->ssl) == 1;
+      verified = hs_ok && SSL_get_verify_result(state->ssl) == X509_V_OK;
+      if (verified && policy && policy->strict_pq) {
+        if (!hey_tls_openssl_verify_strict_pq(state->ssl, error_code, error_code_len, error, error_len)) {
+          verified = 0;
+        }
+      }
     }
   }
   if (!verified) {
     unsigned long ssl_error = ERR_peek_last_error();
-    if (error && error_len) {
-      if (ssl_error) ERR_error_string_n(ssl_error, error, error_len);
-      else snprintf(error, error_len, "TLS handshake, certificate trust, or hostname validation failed");
+    if (error && error_len && !error[0]) {
+      if (policy && policy->strict_pq && !hs_ok && state->ssl && SSL_get_verify_result(state->ssl) == X509_V_OK) {
+        char ssl_buf[192] = {0};
+        if (ssl_error) ERR_error_string_n(ssl_error, ssl_buf, sizeof(ssl_buf));
+        if (error_code && error_code_len && !error_code[0]) snprintf(error_code, error_code_len, "tls_strict_pq_refused");
+        snprintf(error, error_len, "tls_strict_pq_refused: %s", ssl_buf[0] ? ssl_buf : "PQ TLS 1.3 handshake rejected by peer");
+      } else if (ssl_error) {
+        ERR_error_string_n(ssl_error, error, error_len);
+      } else {
+        snprintf(error, error_len, "TLS handshake, certificate trust, or hostname validation failed");
+      }
     }
     hey_tls_state_release(state);
     close(fd);
@@ -300,6 +586,10 @@ typedef struct HeyNwTlsCtx {
   size_t rx_cap;
   int eof;
   int failed;
+  char version[32];
+  char cipher[96];
+  char **cert_subjects;
+  size_t cert_count;
 } HeyNwTlsCtx;
 
 static int hey_nw_b64_val(unsigned char c) {
@@ -424,6 +714,8 @@ static void hey_tls_nw_release(HeyTlsState *state) {
   state->platform_ctx = NULL;
   hey_tls_nw_shutdown_conn(ctx->conn, ctx->queue, ctx->sync);
   if (ctx->custom_anchors) CFRelease(ctx->custom_anchors);
+  for (size_t i = 0; i < ctx->cert_count; i++) free(ctx->cert_subjects[i]);
+  free(ctx->cert_subjects);
   free(ctx->rx_buf);
   free(ctx);
 }
@@ -530,11 +822,115 @@ static const HeyTlsSessionOps hey_tls_nw_session_ops = {
   hey_tls_nw_release, hey_tls_nw_read, hey_tls_nw_write, hey_tls_nw_pending
 };
 
+static const char *hey_nw_tls_version_name(tls_protocol_version_t ver) {
+  switch (ver) {
+    case tls_protocol_version_TLSv13: return "TLSv1.3";
+    case tls_protocol_version_TLSv12: return "TLSv1.2";
+    default: return "unsupported";
+  }
+}
+
+static void hey_nw_tls_ciphersuite_name(tls_ciphersuite_t cs, char *out, size_t out_len) {
+  const char *name = NULL;
+  switch (cs) {
+    case tls_ciphersuite_AES_128_GCM_SHA256: name = "TLS_AES_128_GCM_SHA256"; break;
+    case tls_ciphersuite_AES_256_GCM_SHA384: name = "TLS_AES_256_GCM_SHA384"; break;
+    case tls_ciphersuite_CHACHA20_POLY1305_SHA256: name = "TLS_CHACHA20_POLY1305_SHA256"; break;
+    case tls_ciphersuite_ECDHE_RSA_WITH_AES_128_GCM_SHA256: name = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"; break;
+    case tls_ciphersuite_ECDHE_RSA_WITH_AES_256_GCM_SHA384: name = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"; break;
+    case tls_ciphersuite_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: name = "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"; break;
+    case tls_ciphersuite_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384: name = "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"; break;
+    case tls_ciphersuite_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: name = "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"; break;
+    case tls_ciphersuite_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: name = "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"; break;
+    case tls_ciphersuite_RSA_WITH_AES_128_GCM_SHA256: name = "TLS_RSA_WITH_AES_128_GCM_SHA256"; break;
+    case tls_ciphersuite_RSA_WITH_AES_256_GCM_SHA384: name = "TLS_RSA_WITH_AES_256_GCM_SHA384"; break;
+    default: break;
+  }
+  if (name) snprintf(out, out_len, "%s", name);
+  else if (cs == 0) snprintf(out, out_len, "unsupported");
+  else snprintf(out, out_len, "0x%04X", (unsigned)cs);
+}
+
+static void hey_tls_nw_capture_metadata(HeyNwTlsCtx *ctx) {
+  snprintf(ctx->version, sizeof(ctx->version), "unsupported");
+  snprintf(ctx->cipher, sizeof(ctx->cipher), "unsupported");
+  if (!ctx || !ctx->conn) return;
+  nw_protocol_definition_t tls_def = nw_protocol_copy_tls_definition();
+  if (!tls_def) return;
+  nw_protocol_metadata_t proto_meta = nw_connection_copy_protocol_metadata(ctx->conn, tls_def);
+  nw_release(tls_def);
+  if (!proto_meta) return;
+  sec_protocol_metadata_t sec_meta = nw_tls_copy_sec_protocol_metadata(proto_meta);
+  nw_release(proto_meta);
+  if (!sec_meta) return;
+  tls_protocol_version_t ver = sec_protocol_metadata_get_negotiated_tls_protocol_version(sec_meta);
+  snprintf(ctx->version, sizeof(ctx->version), "%s", hey_nw_tls_version_name(ver));
+  tls_ciphersuite_t cs = sec_protocol_metadata_get_negotiated_tls_ciphersuite(sec_meta);
+  hey_nw_tls_ciphersuite_name(cs, ctx->cipher, sizeof(ctx->cipher));
+  __block char **subs = NULL;
+  __block size_t sub_count = 0;
+  __block size_t sub_cap = 0;
+  sec_protocol_metadata_access_peer_certificate_chain(sec_meta, ^(sec_certificate_t cert) {
+    SecCertificateRef ref = sec_certificate_copy_ref(cert);
+    if (!ref) return;
+    CFStringRef summary = SecCertificateCopySubjectSummary(ref);
+    if (summary) {
+      char sbuf[512];
+      if (CFStringGetCString(summary, sbuf, (CFIndex)sizeof(sbuf), kCFStringEncodingUTF8) && sbuf[0]) {
+        if (sub_count == sub_cap) {
+          size_t nc = sub_cap ? sub_cap * 2u : 4u;
+          char **ns = (char **)realloc(subs, nc * sizeof(char *));
+          if (ns) { subs = ns; sub_cap = nc; }
+        }
+        if (sub_count < sub_cap) subs[sub_count++] = hey_strdup(sbuf);
+      }
+      CFRelease(summary);
+    }
+    CFRelease(ref);
+  });
+  ctx->cert_subjects = subs;
+  ctx->cert_count = sub_count;
+  nw_release(sec_meta);
+}
+
+static HeyValue hey_tls_nw_info_value(HeyTlsState *state) {
+  HeyNwTlsCtx *ctx = (HeyNwTlsCtx *)state->platform_ctx;
+  HeyJsonArray *chain_arr = hey_json_array_new();
+  if (ctx) {
+    for (size_t i = 0; i < ctx->cert_count; i++) {
+      if (ctx->cert_subjects[i]) hey_json_array_append_take(chain_arr, hey_string(ctx->cert_subjects[i]));
+    }
+  }
+  HeyJsonObject *out = hey_json_object_new();
+  hey_json_object_set_take(out, "version", hey_string((ctx && ctx->version[0]) ? ctx->version : "unsupported"));
+  hey_json_object_set_take(out, "kem_group", hey_string("unsupported"));
+  hey_json_object_set_take(out, "cipher", hey_string((ctx && ctx->cipher[0]) ? ctx->cipher : "unsupported"));
+  hey_json_object_set_take(out, "peer_verified", hey_bool(1));
+  hey_json_object_set_take(out, "cert_chain", hey_json_array_value_take(chain_arr));
+  hey_json_object_set_take(out, "peer_sigalg", hey_string("unsupported"));
+  hey_json_object_set_take(out, "resumed", hey_bool(0));
+  hey_json_object_set_take(out, "provider", hey_string("network-framework"));
+  hey_json_object_set_take(out, "provider_version", hey_string("Apple Network.framework"));
+  return hey_result_ok_take(hey_json_value_take(out));
+}
+
 static HeyIoHandle *hey_tls_nw_connect_handle_ex_cstr(const char *host, long port, const char *server_name_value,
                                                       const char *ca_file, const char *ca_der_file,
                                                       const char *cert_file, const char *key_file,
                                                       const char *cert_pem, const char *key_pem,
+                                                      const HeyTlsPolicyOptions *policy,
+                                                      char *error_code, size_t error_code_len,
                                                       char *error, size_t error_len) {
+  if (policy && policy->strict_pq) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+    if (error && error_len) snprintf(error, error_len, "strict_pq is unsupported on the Apple Network.framework backend (no KEM group observability)");
+    return NULL;
+  }
+  if (policy && policy->groups && *policy->groups) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+    if (error && error_len) snprintf(error, error_len, "TLS groups configuration is unsupported on the Apple Network.framework backend");
+    return NULL;
+  }
   if ((cert_file && *cert_file) || (key_file && *key_file) || (cert_pem && *cert_pem) || (key_pem && *key_pem)) {
     if (error && error_len) snprintf(error, error_len, "TLS client certificates (mTLS) are not supported by the Apple Network.framework backend");
     return NULL;
@@ -563,13 +959,16 @@ static HeyIoHandle *hey_tls_nw_connect_handle_ex_cstr(const char *host, long por
     return NULL;
   }
 
+  tls_protocol_version_t min_proto = (policy && policy->min_version == 0x0304)
+                                     ? tls_protocol_version_TLSv13
+                                     : tls_protocol_version_TLSv12;
   struct in_addr v4;
   struct in6_addr v6;
   int is_ip = inet_pton(AF_INET, sni, &v4) == 1 || inet_pton(AF_INET6, sni, &v6) == 1;
   nw_parameters_t params = nw_parameters_create_secure_tcp(^(nw_protocol_options_t tls_options) {
     sec_protocol_options_t sec_opts = nw_tls_copy_sec_protocol_options(tls_options);
     if (sec_opts) {
-      sec_protocol_options_set_min_tls_protocol_version(sec_opts, tls_protocol_version_TLSv12);
+      sec_protocol_options_set_min_tls_protocol_version(sec_opts, min_proto);
       if (!is_ip) sec_protocol_options_set_tls_server_name(sec_opts, sni);
       if (custom_anchors) {
         sec_protocol_options_set_verify_block(sec_opts, ^(sec_protocol_metadata_t metadata,
@@ -662,6 +1061,7 @@ static HeyIoHandle *hey_tls_nw_connect_handle_ex_cstr(const char *host, long por
   ctx->queue = queue;
   ctx->sync = sync;
   ctx->custom_anchors = custom_anchors;
+  hey_tls_nw_capture_metadata(ctx);
 
   HeyTlsState *state = (HeyTlsState *)hey_xmalloc(sizeof(HeyTlsState));
   memset(state, 0, sizeof(*state));
@@ -696,11 +1096,39 @@ static const HeyTlsSessionOps hey_tls_platform_session_ops = {
   hey_tls_platform_release, hey_tls_platform_read, hey_tls_platform_write, hey_tls_platform_pending
 };
 
+static HeyValue hey_tls_platform_info_value(HeyTlsState *state) {
+  (void)state;
+  const char *prov = hey_runtime_platform_tls_provider_name();
+  HeyJsonObject *out = hey_json_object_new();
+  hey_json_object_set_take(out, "version", hey_string("unsupported"));
+  hey_json_object_set_take(out, "kem_group", hey_string("unsupported"));
+  hey_json_object_set_take(out, "cipher", hey_string("unsupported"));
+  hey_json_object_set_take(out, "peer_verified", hey_bool(1));
+  hey_json_object_set_take(out, "cert_chain", hey_json_array_value_take(hey_json_array_new()));
+  hey_json_object_set_take(out, "peer_sigalg", hey_string("unsupported"));
+  hey_json_object_set_take(out, "resumed", hey_bool(0));
+  hey_json_object_set_take(out, "provider", hey_string(prov ? prov : "platform"));
+  hey_json_object_set_take(out, "provider_version", hey_string(prov ? prov : "platform"));
+  return hey_result_ok_take(hey_json_value_take(out));
+}
+
 static HeyIoHandle *hey_tls_platform_connect_handle_ex_cstr(const char *host, long port, const char *server_name_value,
                                                             const char *ca_file, const char *ca_der_file,
                                                             const char *cert_file, const char *key_file,
                                                             const char *cert_pem, const char *key_pem,
+                                                            const HeyTlsPolicyOptions *policy,
+                                                            char *error_code, size_t error_code_len,
                                                             char *error, size_t error_len) {
+  if (policy && policy->strict_pq) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+    if (error && error_len) snprintf(error, error_len, "strict_pq is unsupported on the %s backend (no KEM group observability)", hey_runtime_platform_tls_provider_name());
+    return NULL;
+  }
+  if (policy && policy->groups && *policy->groups) {
+    if (error_code && error_code_len) snprintf(error_code, error_code_len, "tls_pq_unsupported");
+    if (error && error_len) snprintf(error, error_len, "TLS groups configuration is unsupported on the %s backend", hey_runtime_platform_tls_provider_name());
+    return NULL;
+  }
   if ((cert_file && *cert_file) || (key_file && *key_file) || (cert_pem && *cert_pem) || (key_pem && *key_pem)) {
     if (error && error_len) snprintf(error, error_len, "TLS client certificates (mTLS) are not supported by the %s backend", hey_runtime_platform_tls_provider_name());
     return NULL;
@@ -726,25 +1154,32 @@ static HeyIoHandle *hey_tls_connect_handle_ex_cstr(const char *host, long port, 
                                                    const char *ca_file, const char *ca_der_file,
                                                    const char *cert_file, const char *key_file,
                                                    const char *cert_pem, const char *key_pem,
+                                                   const HeyTlsPolicyOptions *policy,
+                                                   char *error_code, size_t error_code_len,
                                                    char *error, size_t error_len) {
 #if defined(HEY_RUNTIME_APPLE_NW_TLS) && !defined(HEY_RUNTIME_NO_OPENSSL)
   int has_client_cert = (cert_file && *cert_file) || (key_file && *key_file) ||
                         (cert_pem && *cert_pem) || (key_pem && *key_pem);
   if (hey_tls_use_apple_nw() && (!has_client_cert || !hey_openssl_available())) {
     return hey_tls_nw_connect_handle_ex_cstr(host, port, server_name_value, ca_file, ca_der_file,
-                                             cert_file, key_file, cert_pem, key_pem, error, error_len);
+                                             cert_file, key_file, cert_pem, key_pem, policy,
+                                             error_code, error_code_len, error, error_len);
   }
   return hey_tls_openssl_connect_handle_ex_cstr(host, port, server_name_value, ca_file, ca_der_file,
-                                                cert_file, key_file, cert_pem, key_pem, error, error_len);
+                                                cert_file, key_file, cert_pem, key_pem, policy,
+                                                error_code, error_code_len, error, error_len);
 #elif defined(HEY_RUNTIME_APPLE_NW_TLS)
   return hey_tls_nw_connect_handle_ex_cstr(host, port, server_name_value, ca_file, ca_der_file,
-                                           cert_file, key_file, cert_pem, key_pem, error, error_len);
+                                           cert_file, key_file, cert_pem, key_pem, policy,
+                                           error_code, error_code_len, error, error_len);
 #elif !defined(HEY_RUNTIME_NO_OPENSSL)
   return hey_tls_openssl_connect_handle_ex_cstr(host, port, server_name_value, ca_file, ca_der_file,
-                                                cert_file, key_file, cert_pem, key_pem, error, error_len);
+                                                cert_file, key_file, cert_pem, key_pem, policy,
+                                                error_code, error_code_len, error, error_len);
 #else
   return hey_tls_platform_connect_handle_ex_cstr(host, port, server_name_value, ca_file, ca_der_file,
-                                                 cert_file, key_file, cert_pem, key_pem, error, error_len);
+                                                 cert_file, key_file, cert_pem, key_pem, policy,
+                                                 error_code, error_code_len, error, error_len);
 #endif
 }
 
@@ -754,7 +1189,7 @@ HeyValue hey_tls_connect_builtin(HeyValue host_value, HeyValue port_value, HeyVa
   HeyFrameCleanup owned_frame;
   hey_frame_cleanup_push(&owned_frame, owned_slots, "VVV", 3);
   if (!hey_cstr_value_require(host_value, "tls_connect host_value") ||
-      !hey_cstr_fields_require(options_value, (const char *const[]){"server_name","ca_file","ca_path","ca_der_file","cert_file","cert_path","key_file","key_path","cert_pem","key_pem"}, 10, "TLS client option")) {
+      !hey_cstr_fields_require(options_value, (const char *const[]){"server_name","ca_file","ca_path","ca_der_file","cert_file","cert_path","key_file","key_path","cert_pem","key_pem","min_version","groups"}, 12, "TLS client option")) {
     hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
     { HeyValue returned = hey_nil(); hey_frame_cleanup_pop(&owned_frame); return returned; }
   }
@@ -768,6 +1203,14 @@ HeyValue hey_tls_connect_builtin(HeyValue host_value, HeyValue port_value, HeyVa
     if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
     { HeyValue returned = hey_io_error("tls_connect_invalid", "Tls.connect expects host, port, and options"); hey_frame_cleanup_pop(&owned_frame); return returned; }
   }
+  char error_code[64] = {0};
+  char error[256] = {0};
+  HeyTlsPolicyOptions policy;
+  if (!hey_tls_parse_policy_options(options_value, &policy, error_code, sizeof(error_code), error, sizeof(error))) {
+    hey_tls_policy_options_release(&policy);
+    if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
+    { HeyValue returned = hey_io_error(error_code[0] ? error_code : "tls_options_invalid", error[0] ? error : "invalid TLS options"); hey_frame_cleanup_pop(&owned_frame); return returned; }
+  }
   char *server_name = hey_object_field_cstr_dup(options_value, "server_name");
   char *ca_file = hey_object_field_cstr_dup(options_value, "ca_file");
   if (!ca_file || !*ca_file) { free(ca_file); ca_file = hey_object_field_cstr_dup(options_value, "ca_path"); }
@@ -778,14 +1221,15 @@ HeyValue hey_tls_connect_builtin(HeyValue host_value, HeyValue port_value, HeyVa
   if (!key_file || !*key_file) { free(key_file); key_file = hey_object_field_cstr_dup(options_value, "key_path"); }
   char *cert_pem = hey_object_field_cstr_dup(options_value, "cert_pem");
   char *key_pem = hey_object_field_cstr_dup(options_value, "key_pem");
-  char error[256] = {0};
   HeyIoHandle *connection = hey_tls_connect_handle_ex_cstr(host, port, server_name, ca_file, ca_der_file,
                                                            cert_file, key_file, cert_pem, key_pem,
+                                                           &policy, error_code, sizeof(error_code),
                                                            error, sizeof(error));
+  hey_tls_policy_options_release(&policy);
   free(server_name); free(ca_file); free(ca_der_file);
   free(cert_file); free(key_file); free(cert_pem); free(key_pem);
   if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
-  if (!connection) { HeyValue returned = hey_io_error("tls_verification_failed", error[0] ? error : "TLS connection failed"); hey_frame_cleanup_pop(&owned_frame); return returned; }
+  if (!connection) { HeyValue returned = hey_io_error(error_code[0] ? error_code : "tls_verification_failed", error[0] ? error : "TLS connection failed"); hey_frame_cleanup_pop(&owned_frame); return returned; }
   { HeyValue returned = hey_result_ok_take(hey_io_handle_value_take(connection)); hey_frame_cleanup_pop(&owned_frame); return returned; }
 }
 
@@ -845,7 +1289,7 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
   void *owned_slots[] = {&host_value, &port_value, &options_value};
   HeyFrameCleanup owned_frame;
   hey_frame_cleanup_push(&owned_frame, owned_slots, "VVV", 3);
-  if (!hey_cstr_value_require(host_value, "tls_listen host_value") || !hey_cstr_fields_require(options_value,(const char *const[]){"cert_file","key_file","client_ca_file","cert_pem","key_pem"},5,"TLS server option")) {
+  if (!hey_cstr_value_require(host_value, "tls_listen host_value") || !hey_cstr_fields_require(options_value,(const char *const[]){"cert_file","key_file","client_ca_file","cert_pem","key_pem","min_version","groups"},7,"TLS server option")) {
     hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
     { HeyValue returned = hey_nil(); hey_frame_cleanup_pop(&owned_frame); return returned; }
   }
@@ -860,6 +1304,14 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
     if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
     { HeyValue returned = hey_io_error("tls_listen_invalid", "Tls.listen expects host, port, and options"); hey_frame_cleanup_pop(&owned_frame); return returned; }
   }
+  char error_code[64] = {0};
+  char error[256] = {0};
+  HeyTlsPolicyOptions policy;
+  if (!hey_tls_parse_policy_options(options_value, &policy, error_code, sizeof(error_code), error, sizeof(error))) {
+    hey_tls_policy_options_release(&policy);
+    if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
+    { HeyValue returned = hey_io_error(error_code[0] ? error_code : "tls_options_invalid", error[0] ? error : "invalid TLS options"); hey_frame_cleanup_pop(&owned_frame); return returned; }
+  }
   char *cert_file = hey_object_field_cstr_dup(options_value, "cert_file");
   char *key_file = hey_object_field_cstr_dup(options_value, "key_file");
   char *cert_pem = hey_object_field_cstr_dup(options_value, "cert_pem");
@@ -867,12 +1319,11 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
   char *client_ca_file = hey_object_field_cstr_dup(options_value, "client_ca_file");
   int verify_client = hey_object_field_bool(options_value, "verify_client", 0);
 
-  char error[256] = {0};
   SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
   int ok = ctx != NULL;
   if (ok) {
-    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-    if (cert_file && *cert_file) ok = SSL_CTX_use_certificate_chain_file(ctx, cert_file) == 1;
+    ok = hey_tls_openssl_apply_policy(ctx, &policy, error_code, sizeof(error_code), error, sizeof(error));
+    if (ok && cert_file && *cert_file) ok = SSL_CTX_use_certificate_chain_file(ctx, cert_file) == 1;
     if (ok && key_file && *key_file) ok = SSL_CTX_use_PrivateKey_file(ctx, key_file, SSL_FILETYPE_PEM) == 1;
     if (ok && ((cert_pem && *cert_pem) || (key_pem && *key_pem))) ok = hey_tls_ctx_use_pem_string(ctx, cert_pem, key_pem);
     if (ok) ok = SSL_CTX_check_private_key(ctx) == 1;
@@ -881,14 +1332,18 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
       if (client_ca_file && *client_ca_file) ok = SSL_CTX_load_verify_locations(ctx, client_ca_file, NULL) == 1;
     }
   }
+  int strict_pq = policy.strict_pq;
+  hey_tls_policy_options_release(&policy);
   free(cert_file); free(key_file); free(cert_pem); free(key_pem); free(client_ca_file);
   if (!ok) {
     unsigned long ssl_error = ERR_peek_last_error();
-    if (ssl_error) ERR_error_string_n(ssl_error, error, sizeof(error));
-    else snprintf(error, sizeof(error), "TLS server context setup failed (cert/key required)");
+    if (!error[0]) {
+      if (ssl_error) ERR_error_string_n(ssl_error, error, sizeof(error));
+      else snprintf(error, sizeof(error), "TLS server context setup failed (cert/key required)");
+    }
     if (ctx) SSL_CTX_free(ctx);
     if (host_leased) { hey_cstr_lease_close(&host_lease); } hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil();
-    { HeyValue returned = hey_io_error("tls_listen_failed", error); hey_frame_cleanup_pop(&owned_frame); return returned; }
+    { HeyValue returned = hey_io_error(error_code[0] ? error_code : "tls_listen_failed", error); hey_frame_cleanup_pop(&owned_frame); return returned; }
   }
 
   int fd = hey_socket_cloexec(address.ss_family, SOCK_STREAM, 0);
@@ -902,6 +1357,8 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
   memset(state, 0, sizeof(*state));
   state->ops = &hey_tls_openssl_session_ops;
   state->ctx = ctx; /* listener owns the server ctx; released on close/finalize */
+  state->strict_pq = strict_pq;
+  state->is_server = 1;
   listener->tls_state = state;
   struct sockaddr_storage local; socklen_t local_length = sizeof(local);
   HeyValue local_value = getsockname(fd, (struct sockaddr *)&local, &local_length) == 0 ? hey_socket_address_value((struct sockaddr *)&local, local_length) : hey_nil();
@@ -944,25 +1401,35 @@ HeyValue hey_tls_accept_builtin(HeyValue listener_value, HeyValue options_value)
   memset(state, 0, sizeof(*state));
   state->ops = &hey_tls_openssl_session_ops;
   state->ctx = NULL; /* shared ctx owned by listener; SSL_new took its own ref */
+  state->strict_pq = listener->tls_state->strict_pq;
+  state->is_server = 1;
+  char error_code[64] = {0};
+  char error[256] = {0};
   int done = 0;
   state->ssl = SSL_new(listener->tls_state->ctx);
   if (state->ssl) {
     SSL_set_fd(state->ssl, fd);
     done = SSL_accept(state->ssl) == 1;
+    if (done && state->strict_pq) {
+      if (!hey_tls_openssl_verify_strict_pq(state->ssl, error_code, sizeof(error_code), error, sizeof(error))) {
+        done = 0;
+      }
+    }
   }
   if (!done) {
     int saved_err = errno;
-    char error[256] = {0};
     unsigned long ssl_error = ERR_peek_last_error();
-    if (ssl_error) ERR_error_string_n(ssl_error, error, sizeof(error));
-    else snprintf(error, sizeof(error), "TLS handshake (SSL_accept) failed");
+    if (!error[0]) {
+      if (ssl_error) ERR_error_string_n(ssl_error, error, sizeof(error));
+      else snprintf(error, sizeof(error), "TLS handshake (SSL_accept) failed");
+    }
     hey_tls_state_release(state);
     close(fd);
     hey_value_release(listener_value); hey_value_release(options_value);
-    if (!ssl_error && (saved_err == EAGAIN || saved_err == EWOULDBLOCK || saved_err == ETIMEDOUT)) {
+    if (!error_code[0] && !ssl_error && (saved_err == EAGAIN || saved_err == EWOULDBLOCK || saved_err == ETIMEDOUT)) {
       return hey_io_error("timeout", "TLS handshake timed out");
     }
-    return hey_io_error("tls_accept_handshake_failed", error);
+    return hey_io_error(error_code[0] ? error_code : "tls_accept_handshake_failed", error);
   }
   if (hs_timeout > 0) {
     struct timeval zero_tv = {0, 0};
@@ -996,6 +1463,48 @@ HeyValue hey_tls_accept_builtin(HeyValue listener_value, HeyValue options_value)
 }
 
 #endif /* HEY_RUNTIME_NO_TLS_SERVER */
+
+HeyValue hey_tls_info_builtin(HeyValue conn_value) {
+#if defined(HEY_RUNTIME_NO_TLS_HANDLE)
+  hey_value_release(conn_value);
+  return hey_io_error("tls_info_unavailable", "Tls.info is unavailable for this target: no TLS capability");
+#else
+  if (conn_value.kind != HEY_IO_HANDLE || !conn_value.as.io_handle_value) {
+    hey_value_release(conn_value);
+    return hey_io_error("tls_info_invalid", "Tls.info expects an open TLS connection");
+  }
+  HeyIoHandle *handle = conn_value.as.io_handle_value;
+  if (handle->io_kind != HEY_IO_TLS || handle->closed || handle->poisoned || !handle->tls_state || !handle->tls_state->ops) {
+    hey_value_release(conn_value);
+    return hey_io_error("tls_info_invalid", "Tls.info expects an open TLS connection");
+  }
+  HeyTlsState *state = handle->tls_state;
+  HeyValue result;
+#if !defined(HEY_RUNTIME_NO_OPENSSL)
+  if (state->ops == &hey_tls_openssl_session_ops) {
+    result = hey_tls_openssl_info_value(state);
+    hey_value_release(conn_value);
+    return result;
+  }
+#endif
+#if !defined(HEY_RUNTIME_NO_TLS_CLIENT) && defined(HEY_RUNTIME_APPLE_NW_TLS)
+  if (state->ops == &hey_tls_nw_session_ops) {
+    result = hey_tls_nw_info_value(state);
+    hey_value_release(conn_value);
+    return result;
+  }
+#endif
+#if !defined(HEY_RUNTIME_NO_TLS_CLIENT) && defined(HEY_RUNTIME_PLATFORM_TLS)
+  if (state->ops == &hey_tls_platform_session_ops) {
+    result = hey_tls_platform_info_value(state);
+    hey_value_release(conn_value);
+    return result;
+  }
+#endif
+  hey_value_release(conn_value);
+  return hey_io_error("tls_info_invalid", "Tls.info: unrecognized TLS session backend");
+#endif
+}
 
 HeyValue hey_net_listen_builtin(HeyValue host_value, HeyValue port_value, HeyValue options_value) {
   /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
@@ -4055,8 +4564,17 @@ static int hey_dist_connect_and_handshake(HeyDistLink *link, char *err_code, siz
     if (!key || !*key) { free(key); key = hey_object_field_cstr_dup(link->tls_opts, "key_path"); }
     char *cpem = hey_object_field_cstr_dup(link->tls_opts, "cert_pem");
     char *kpem = hey_object_field_cstr_dup(link->tls_opts, "key_pem");
+    char terr_code[64] = {0};
     char terr[256] = {0};
-    HeyIoHandle *h = hey_tls_connect_handle_ex_cstr(link->host, link->port, sni, ca, cder, cert, key, cpem, kpem, terr, sizeof(terr));
+    HeyTlsPolicyOptions tpolicy;
+    if (!hey_tls_parse_policy_options(link->tls_opts, &tpolicy, terr_code, sizeof(terr_code), terr, sizeof(terr))) {
+      hey_tls_policy_options_release(&tpolicy);
+      free(sni); free(ca); free(cder); free(cert); free(key); free(cpem); free(kpem);
+      snprintf(err_code, err_len, "connect_failed");
+      return 0;
+    }
+    HeyIoHandle *h = hey_tls_connect_handle_ex_cstr(link->host, link->port, sni, ca, cder, cert, key, cpem, kpem, &tpolicy, terr_code, sizeof(terr_code), terr, sizeof(terr));
+    hey_tls_policy_options_release(&tpolicy);
     free(sni); free(ca); free(cder); free(cert); free(key); free(cpem); free(kpem);
     if (!h) {
       snprintf(err_code, err_len, "connect_failed");
@@ -4724,12 +5242,19 @@ static void *hey_dist_listener_main(void *arg) {
       tls = (HeyTlsState *)hey_xmalloc(sizeof(HeyTlsState));
       memset(tls, 0, sizeof(*tls));
       tls->ops = &hey_tls_openssl_session_ops;
+      tls->strict_pq = ls->listener_handle->tls_state ? ls->listener_handle->tls_state->strict_pq : 0;
+      tls->is_server = 1;
       tls->ssl = (ls->listener_handle->tls_state && ls->listener_handle->tls_state->ctx)
                  ? SSL_new(ls->listener_handle->tls_state->ctx) : NULL;
       int hs_ok = 0;
       if (tls->ssl) {
         SSL_set_fd(tls->ssl, fd);
         hs_ok = SSL_accept(tls->ssl) == 1;
+        if (hs_ok && tls->strict_pq) {
+          char pq_code[64] = {0};
+          char pq_err[256] = {0};
+          hs_ok = hey_tls_openssl_verify_strict_pq(tls->ssl, pq_code, sizeof(pq_code), pq_err, sizeof(pq_err));
+        }
       }
       if (!hs_ok) {
         hey_tls_state_release(tls);
@@ -5317,5 +5842,6 @@ HeyValue *hey_llvm_tls_provider_version_value(void) { return hey_llvm_box_value(
 HeyValue *hey_llvm_tls_connect_value(HeyValue *host, HeyValue *port, HeyValue *options) { return hey_llvm_box_value(hey_tls_connect_builtin(host ? hey_value_clone(*host) : hey_string(""), port ? hey_value_clone(*port) : hey_int(443), options ? hey_value_clone(*options) : hey_json_empty_object())); }
 HeyValue *hey_llvm_tls_listen_value(HeyValue *host, HeyValue *port, HeyValue *options) { return hey_llvm_box_value(hey_tls_listen_builtin(host ? hey_value_clone(*host) : hey_string(""), port ? hey_value_clone(*port) : hey_int(0), options ? hey_value_clone(*options) : hey_json_empty_object())); }
 HeyValue *hey_llvm_tls_accept_value(HeyValue *listener, HeyValue *options) { return hey_llvm_box_value(hey_tls_accept_builtin(listener ? hey_value_clone(*listener) : hey_nil(), options ? hey_value_clone(*options) : hey_json_empty_object())); }
+HeyValue *hey_llvm_tls_info_value(HeyValue *conn) { return hey_llvm_box_value(hey_tls_info_builtin(conn ? hey_value_clone(*conn) : hey_nil())); }
 
 
