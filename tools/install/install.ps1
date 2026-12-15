@@ -55,7 +55,7 @@ function Get-ExpectedSha256 {
     $hash = $parts[0].Trim().ToLowerInvariant()
     $name = $parts[1].Trim().TrimStart('*')
     if ($name.StartsWith('./')) { $name = $name.Substring(2) }
-    if ($name -eq $ArtifactName) {
+    if ($name -ceq $ArtifactName) {
       return $hash
     }
   }
@@ -80,7 +80,7 @@ function Find-OpenSsl35 {
     if ([string]::IsNullOrWhiteSpace($cand) -or (-not (Test-Path -Path $cand -PathType Leaf))) { continue }
     try {
       $verOut = (& $cand version 2>$null) -join "`n"
-      if ($verOut -match '^OpenSSL (\d+)\.(\d+)\.') {
+      if ($verOut -cmatch '^OpenSSL (\d+)\.(\d+)\.') {
         $maj = [int]$Matches[1]
         $min = [int]$Matches[2]
         if (($maj -gt 3) -or (($maj -eq 3) -and ($min -ge 5))) {
@@ -100,12 +100,76 @@ function Find-OpenSsl35 {
 function Test-UtcIso8601 {
   param([string]$Value)
   if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
-  if ($Value -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$') { return $false }
+  if ($Value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$') { return $false }
   try {
     $parsed = [DateTimeOffset]::ParseExact($Value, "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
-    return ($parsed.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") -eq $Value)
+    return ($parsed.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") -ceq $Value)
   } catch {
     return $false
+  }
+}
+
+function Test-UtcFutureSkewExceeded {
+  param(
+    [string]$IssuedIso,
+    [string]$NowIso,
+    [int]$MaxSkewSeconds = 300
+  )
+  $issuedDt = [DateTimeOffset]::ParseExact($IssuedIso, "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+  $nowDt = [DateTimeOffset]::ParseExact($NowIso, "yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+  return ($issuedDt -gt $nowDt.AddSeconds($MaxSkewSeconds))
+}
+
+function Assert-PqNoLineCtrl {
+  param(
+    [string]$Value,
+    [string]$FieldName
+  )
+  if ($null -eq $Value) { return }
+  if (($Value.IndexOf([char]0) -ge 0) -or ($Value.IndexOf("`n") -ge 0) -or ($Value.IndexOf("`r") -ge 0)) {
+    Fail-HeyonInstall "PQ verification failed: forbidden control character (CR/LF/NUL) in $FieldName"
+  }
+}
+
+function Assert-PqCsvArray {
+  param(
+    $Items,
+    [string]$FieldName
+  )
+  if ($null -eq $Items) { return @() }
+  if (($Items -is [string]) -or (-not ($Items -is [System.Collections.IEnumerable]))) {
+    Fail-HeyonInstall "PQ verification failed: $FieldName must be an array of strings"
+  }
+  $out = @()
+  foreach ($item in @($Items)) {
+    if ($item -isnot [string]) {
+      Fail-HeyonInstall "PQ verification failed: non-string element in $FieldName"
+    }
+    Assert-PqNoLineCtrl -Value $item -FieldName $FieldName
+    if ($item.IndexOf(',') -ge 0) {
+      Fail-HeyonInstall "PQ verification failed: forbidden comma in $FieldName element"
+    }
+    $out += $item
+  }
+  return $out
+}
+
+function Read-PqJsonStrict {
+  param(
+    [string]$Path,
+    [string]$Label
+  )
+  $rawText = Get-Content -Path $Path -Raw -Encoding UTF8
+  if ([string]::IsNullOrEmpty($rawText)) {
+    Fail-HeyonInstall "PQ verification failed: empty JSON in $Label"
+  }
+  if ($rawText.IndexOf([char]0) -ge 0) {
+    Fail-HeyonInstall "PQ verification failed: forbidden NUL byte in $Label"
+  }
+  try {
+    return ($rawText | ConvertFrom-Json)
+  } catch {
+    Fail-HeyonInstall "PQ verification failed: invalid JSON in $Label"
   }
 }
 
@@ -126,7 +190,7 @@ function Invoke-OpenSslPqVerify {
     [string]$WorkDir
   )
   $keyText = (& $OpenSslBin pkey -pubin -in $PubPemPath -text -noout 2>$null) -join "`n"
-  if (-not $keyText.StartsWith("$ExpectedAlgo ")) {
+  if (-not $keyText.StartsWith("$ExpectedAlgo ", [System.StringComparison]::Ordinal)) {
     Fail-HeyonInstall "PQ verification failed: public key algorithm mismatch (expected $ExpectedAlgo)"
   }
   $sigBinPath = Join-Path $WorkDir "sig.bin"
@@ -164,21 +228,21 @@ function Verify-SumsPqSignature {
   if (-not (Test-UtcIso8601 -Value $nowIso)) {
     Fail-HeyonInstall "invalid UTC timestamp for HEYON_PQ_NOW: $nowIso"
   }
-  try {
-    $envDoc = Get-Content -Path $SumsSigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $rootDoc = Get-Content -Path $TrustRootPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  } catch {
-    Fail-HeyonInstall "PQ verification failed: invalid JSON in signature or trust root"
-  }
-  if ($envDoc.schema -ne "heyon-sig-v1") { Fail-HeyonInstall "PQ verification failed: unsupported envelope schema" }
-  if ($envDoc.algorithm -ne "ML-DSA-65") { Fail-HeyonInstall "PQ verification failed: expected ML-DSA-65 algorithm" }
-  if ($envDoc.subject -ne "heyon-sha256sums") { Fail-HeyonInstall "PQ wrong-identity refused: expected subject heyon-sha256sums" }
-  if ($envDoc.target_file -ne "SHA256SUMS") { Fail-HeyonInstall "PQ wrong-identity refused: expected target_file SHA256SUMS" }
+  $envDoc = Read-PqJsonStrict -Path $SumsSigPath -Label "SHA256SUMS.sig"
+  $rootDoc = Read-PqJsonStrict -Path $TrustRootPath -Label "trust-root"
+  Assert-PqNoLineCtrl -Value ([string]$envDoc.subject) -FieldName "subject"
+  Assert-PqNoLineCtrl -Value ([string]$envDoc.key_id) -FieldName "key_id"
+  Assert-PqNoLineCtrl -Value ([string]$envDoc.target_file) -FieldName "target_file"
+  $envRelVer = if ($null -ne $envDoc.release_version) { [string]$envDoc.release_version } else { "" }
+  Assert-PqNoLineCtrl -Value $envRelVer -FieldName "release_version"
+  if ($envDoc.schema -cne "heyon-sig-v1") { Fail-HeyonInstall "PQ verification failed: unsupported envelope schema" }
+  if ($envDoc.algorithm -cne "ML-DSA-65") { Fail-HeyonInstall "PQ verification failed: expected ML-DSA-65 algorithm" }
+  if ($envDoc.subject -cne "heyon-sha256sums") { Fail-HeyonInstall "PQ wrong-identity refused: expected subject heyon-sha256sums" }
+  if ($envDoc.target_file -cne "SHA256SUMS") { Fail-HeyonInstall "PQ wrong-identity refused: expected target_file SHA256SUMS" }
   if ([string]::IsNullOrWhiteSpace($envDoc.key_id)) { Fail-HeyonInstall "PQ verification failed: missing key_id" }
   if (($null -eq $envDoc.monotonic_version) -or ([int64]$envDoc.monotonic_version -lt 1)) { Fail-HeyonInstall "PQ verification failed: invalid monotonic_version" }
   if ([string]::IsNullOrWhiteSpace($envDoc.signature_b64)) { Fail-HeyonInstall "PQ verification failed: missing signature_b64" }
-  $envRelVer = if ($null -ne $envDoc.release_version) { [string]$envDoc.release_version } else { "" }
-  if ((-not [string]::IsNullOrWhiteSpace($envRelVer)) -and (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) -and ($envRelVer -ne $ExpectedVersion)) {
+  if ((-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) -and ($envRelVer -cne $ExpectedVersion)) {
     Fail-HeyonInstall "PQ wrong-identity refused: release_version mismatch (expected $ExpectedVersion, got $envRelVer)"
   }
   if ((-not (Test-UtcIso8601 -Value $envDoc.issued_at)) -or (-not (Test-UtcIso8601 -Value $envDoc.expires_at))) {
@@ -187,60 +251,86 @@ function Verify-SumsPqSignature {
   if ([string]::CompareOrdinal($envDoc.expires_at, $envDoc.issued_at) -le 0) {
     Fail-HeyonInstall "PQ verification failed: expires_at must be after issued_at"
   }
+  if (Test-UtcFutureSkewExceeded -IssuedIso $envDoc.issued_at -NowIso $nowIso -MaxSkewSeconds 300) {
+    Fail-HeyonInstall "PQ signature not yet valid: issued_at $($envDoc.issued_at) is in the future (now=$nowIso)"
+  }
   if ([string]::CompareOrdinal($nowIso, $envDoc.expires_at) -gt 0) {
     Fail-HeyonInstall "PQ signature expired at $($envDoc.expires_at) (now=$nowIso)"
   }
   $actualSumsSha = (Get-FileHash -Path $SumsPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  if (([string]$envDoc.payload_sha256).ToLowerInvariant() -ne $actualSumsSha) {
+  if (([string]$envDoc.payload_sha256).ToLowerInvariant() -cne $actualSumsSha) {
     Fail-HeyonInstall "PQ tamper refused: SHA256SUMS digest mismatch"
   }
-  if ($rootDoc.schema -ne "heyon-trust-root-v1") { Fail-HeyonInstall "PQ verification failed: unsupported trust root schema" }
-  $revoked = @()
-  if ($null -ne $rootDoc.revoked_key_ids) { $revoked += @($rootDoc.revoked_key_ids) }
+  if ($rootDoc.schema -cne "heyon-trust-root-v1") { Fail-HeyonInstall "PQ verification failed: unsupported trust root schema" }
+  $revoked = @(Assert-PqCsvArray -Items $rootDoc.revoked_key_ids -FieldName "revoked_key_ids")
   $openSsl = Find-OpenSsl35 -RequiredAlgo "ML-DSA-65"
   $signingPubPem = ""
   if (-not [string]::IsNullOrWhiteSpace($RotationPath)) {
     if (-not (Test-Path -Path $RotationPath -PathType Leaf)) { Fail-HeyonInstall "PQ verification failed: rotation file not found: $RotationPath" }
-    $rotDoc = Get-Content -Path $RotationPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (($rootDoc.root_algorithm -ne "SLH-DSA-SHA2-128s") -or [string]::IsNullOrWhiteSpace($rootDoc.root_public_key_pem) -or [string]::IsNullOrWhiteSpace($rootDoc.root_key_id)) {
+    $rotDoc = Read-PqJsonStrict -Path $RotationPath -Label "key-rotation"
+    Assert-PqNoLineCtrl -Value ([string]$rootDoc.root_key_id) -FieldName "root_key_id"
+    Assert-PqNoLineCtrl -Value ([string]$rotDoc.root_key_id) -FieldName "root_key_id"
+    Assert-PqNoLineCtrl -Value ([string]$rotDoc.delegated_key_id) -FieldName "delegated_key_id"
+    if (($rootDoc.root_algorithm -cne "SLH-DSA-SHA2-128s") -or [string]::IsNullOrWhiteSpace($rootDoc.root_public_key_pem) -or [string]::IsNullOrWhiteSpace($rootDoc.root_key_id)) {
       Fail-HeyonInstall "PQ verification failed: trust root lacks offline SLH-DSA-SHA2-128s root"
     }
-    if (($rotDoc.schema -ne "heyon-key-rotation-v1") -or ($rotDoc.root_algorithm -ne "SLH-DSA-SHA2-128s") -or ($rotDoc.root_key_id -ne $rootDoc.root_key_id) -or ($rotDoc.delegated_algorithm -ne "ML-DSA-65")) {
+    if (($rotDoc.schema -cne "heyon-key-rotation-v1") -or ($rotDoc.root_algorithm -cne "SLH-DSA-SHA2-128s") -or ($rotDoc.root_key_id -cne $rootDoc.root_key_id) -or ($rotDoc.delegated_algorithm -cne "ML-DSA-65") -or [string]::IsNullOrWhiteSpace($rotDoc.delegated_key_id) -or [string]::IsNullOrWhiteSpace($rotDoc.delegated_public_key_pem)) {
       Fail-HeyonInstall "PQ verification failed: invalid rotation certificate metadata"
     }
     if ((-not (Test-UtcIso8601 -Value $rotDoc.issued_at)) -or (-not (Test-UtcIso8601 -Value $rotDoc.expires_at)) -or ([string]::CompareOrdinal($rotDoc.expires_at, $rotDoc.issued_at) -le 0)) {
       Fail-HeyonInstall "PQ verification failed: invalid rotation validity window"
     }
+    if (Test-UtcFutureSkewExceeded -IssuedIso $rotDoc.issued_at -NowIso $nowIso -MaxSkewSeconds 300) {
+      Fail-HeyonInstall "PQ key rotation certificate not yet valid: issued_at $($rotDoc.issued_at) is in the future (now=$nowIso)"
+    }
     if ([string]::CompareOrdinal($nowIso, $rotDoc.expires_at) -gt 0) {
       Fail-HeyonInstall "PQ key rotation certificate expired at $($rotDoc.expires_at)"
     }
+    $rotRolesArr = @(Assert-PqCsvArray -Items $rotDoc.delegated_roles -FieldName "delegated_roles")
+    $rotRevokedArr = @(Assert-PqCsvArray -Items $rotDoc.revoked_key_ids -FieldName "revoked_key_ids")
     $rootPubPath = Join-Path $WorkDir "root.pub.pem"
     $delPubPath = Join-Path $WorkDir "del.pub.pem"
     $rotMsgPath = Join-Path $WorkDir "rot.msg"
     Write-Utf8Lf -Path $rootPubPath -Text ([string]$rootDoc.root_public_key_pem)
     Write-Utf8Lf -Path $delPubPath -Text ([string]$rotDoc.delegated_public_key_pem)
     $delPubSha = (Get-FileHash -Path $delPubPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $rotRoles = @($rotDoc.delegated_roles) -join ","
-    $rotRevoked = if ($null -ne $rotDoc.revoked_key_ids) { @($rotDoc.revoked_key_ids) -join "," } else { "" }
+    $rotRoles = $rotRolesArr -join ","
+    $rotRevoked = $rotRevokedArr -join ","
     $rotMsg = "HEYON-PQ-KEY-ROTATION-V1`n$($rotDoc.root_key_id)`n$($rotDoc.delegated_key_id)`n$($rotDoc.delegated_algorithm)`n$delPubSha`n$rotRoles`n$rotRevoked`n$($rotDoc.issued_at)`n$($rotDoc.expires_at)`n"
     Write-Utf8Lf -Path $rotMsgPath -Text $rotMsg
     $slhOpenSsl = Find-OpenSsl35 -RequiredAlgo "SLH-DSA-SHA2-128s"
     Invoke-OpenSslPqVerify -OpenSslBin $slhOpenSsl -PubPemPath $rootPubPath -ExpectedAlgo "SLH-DSA-SHA2-128s" -MsgPath $rotMsgPath -SigB64 ([string]$rotDoc.signature_b64) -WorkDir $WorkDir
-    if ($null -ne $rotDoc.revoked_key_ids) { $revoked += @($rotDoc.revoked_key_ids) }
-    if ($envDoc.key_id -eq $rotDoc.delegated_key_id) {
-      if (@($rotDoc.delegated_roles) -notcontains "release") { Fail-HeyonInstall "PQ wrong-identity refused: rotated key lacks release role" }
+    $revoked += $rotRevokedArr
+    if ($envDoc.key_id -ceq $rotDoc.delegated_key_id) {
+      if ($rotRolesArr -cnotcontains "release") { Fail-HeyonInstall "PQ wrong-identity refused: rotated key lacks release role" }
       $signingPubPem = [string]$rotDoc.delegated_public_key_pem
     }
   }
-  if ($revoked -contains $envDoc.key_id) { Fail-HeyonInstall "PQ key revoked: $($envDoc.key_id)" }
+  if ($revoked -ccontains $envDoc.key_id) { Fail-HeyonInstall "PQ key revoked: $($envDoc.key_id)" }
   if ([string]::IsNullOrWhiteSpace($signingPubPem)) {
-    if (($rootDoc.key_id -ne $envDoc.key_id) -or ($rootDoc.algorithm -ne "ML-DSA-65")) {
+    Assert-PqNoLineCtrl -Value ([string]$rootDoc.key_id) -FieldName "key_id"
+    if (($rootDoc.key_id -cne $envDoc.key_id) -or ($rootDoc.algorithm -cne "ML-DSA-65")) {
       Fail-HeyonInstall "PQ wrong-identity refused: untrusted key_id $($envDoc.key_id)"
     }
-    if (@($rootDoc.roles) -notcontains "release") { Fail-HeyonInstall "PQ wrong-identity refused: pinned key lacks release role" }
-    if ((-not [string]::IsNullOrWhiteSpace($rootDoc.not_before)) -and (-not [string]::IsNullOrWhiteSpace($rootDoc.not_after))) {
-      if (([string]::CompareOrdinal($nowIso, $rootDoc.not_before) -lt 0) -or ([string]::CompareOrdinal($nowIso, $rootDoc.not_after) -gt 0)) {
-        Fail-HeyonInstall "PQ trust root key outside validity window"
+    $pinRoles = @(Assert-PqCsvArray -Items $rootDoc.roles -FieldName "roles")
+    if ($pinRoles -cnotcontains "release") { Fail-HeyonInstall "PQ wrong-identity refused: pinned key lacks release role" }
+    $pinNb = if ($null -ne $rootDoc.not_before) { [string]$rootDoc.not_before } else { "" }
+    $pinNa = if ($null -ne $rootDoc.not_after) { [string]$rootDoc.not_after } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($pinNb)) {
+      if (-not (Test-UtcIso8601 -Value $pinNb)) { Fail-HeyonInstall "PQ trust root has invalid not_before" }
+      if ([string]::CompareOrdinal($nowIso, $pinNb) -lt 0) {
+        Fail-HeyonInstall "PQ trust root key not yet valid (not_before=$pinNb, now=$nowIso)"
+      }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($pinNa)) {
+      if (-not (Test-UtcIso8601 -Value $pinNa)) { Fail-HeyonInstall "PQ trust root has invalid not_after" }
+      if ([string]::CompareOrdinal($nowIso, $pinNa) -gt 0) {
+        Fail-HeyonInstall "PQ trust root key expired (not_after=$pinNa, now=$nowIso)"
+      }
+    }
+    if ((-not [string]::IsNullOrWhiteSpace($pinNb)) -and (-not [string]::IsNullOrWhiteSpace($pinNa))) {
+      if ([string]::CompareOrdinal($pinNa, $pinNb) -le 0) {
+        Fail-HeyonInstall "PQ trust root has invalid validity window (not_after must be after not_before)"
       }
     }
     $signingPubPem = [string]$rootDoc.public_key_pem
@@ -406,10 +496,82 @@ function Install-HeyonWindows {
     }
 
     $actualSha = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualSha -ne $expectedSha) {
+    if ($actualSha -cne $expectedSha) {
       Fail-HeyonInstall "SHA-256 checksum mismatch for $archiveName (expected $expectedSha, got $actualSha)"
     }
     Write-HeyonLog "verified SHA-256 ($actualSha)"
+
+    $verifiedTargets = @{}
+    if (-not [string]::IsNullOrWhiteSpace($Targets)) {
+      $targetsStageDir = Join-Path $tempRoot "targets"
+      New-Item -ItemType Directory -Path $targetsStageDir -Force | Out-Null
+      foreach ($rawTarget in ($Targets -split ',')) {
+        $extra = $rawTarget.Trim()
+        if ([string]::IsNullOrWhiteSpace($extra)) { continue }
+        if ($extra.Contains("/") -or $extra.Contains("\") -or $extra.Contains("..")) {
+          Fail-HeyonInstall "invalid cross-compile target name: $extra"
+        }
+        $candidates = @(
+          "heyon-target-$Version-$extra.tar.gz",
+          "heyon-target-$Version-$extra.zip",
+          "hey-target-$Version-$extra.tar.gz",
+          "hey-target-$Version-$extra.zip"
+        )
+        $foundCand = ""
+        $foundSha = ""
+        if (-not [string]::IsNullOrWhiteSpace($FromDir)) {
+          foreach ($cand in $candidates) {
+            $localCand = Join-Path $FromDir $cand
+            if (Test-Path -Path $localCand -PathType Leaf) {
+              $foundCand = $cand
+              break
+            }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($foundCand)) {
+            $stagedPack = Join-Path $targetsStageDir $foundCand
+            Copy-Item -Path (Join-Path $FromDir $foundCand) -Destination $stagedPack -Force
+            $foundSha = Get-ExpectedSha256 -SumsPath $sumsPath -ArtifactName $foundCand
+            if (-not [string]::IsNullOrWhiteSpace($foundSha)) {
+              $actualTargetSha = (Get-FileHash -Path $stagedPack -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualTargetSha -cne $foundSha) {
+                Fail-HeyonInstall "SHA-256 checksum mismatch for target archive $foundCand (expected $foundSha, got $actualTargetSha)"
+              }
+              Write-HeyonLog "verified target SHA-256 ($foundCand`: $actualTargetSha)"
+            } elseif ($requirePqSig) {
+              Fail-HeyonInstall "PQ verification failed: SHA256SUMS does not contain an entry for target archive $foundCand"
+            } else {
+              Write-HeyonLog "warning: SHA256SUMS does not contain an entry for $foundCand; proceeding without PQ verification"
+            }
+            $verifiedTargets[$extra] = $stagedPack
+          } elseif ($requirePqSig) {
+            Fail-HeyonInstall "PQ verification failed: target archive for $extra not found in -FromDir: $FromDir"
+          }
+        } else {
+          foreach ($cand in $candidates) {
+            $candSha = Get-ExpectedSha256 -SumsPath $sumsPath -ArtifactName $cand
+            if (-not [string]::IsNullOrWhiteSpace($candSha)) {
+              $foundCand = $cand
+              $foundSha = $candSha
+              break
+            }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($foundCand)) {
+            $stagedPack = Join-Path $targetsStageDir $foundCand
+            $releaseUrl = "$BaseUrl/v$Version"
+            Write-HeyonLog "downloading $releaseUrl/$foundCand"
+            Invoke-WebRequest -Uri "$releaseUrl/$foundCand" -OutFile $stagedPack -UseBasicParsing
+            $actualTargetSha = (Get-FileHash -Path $stagedPack -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualTargetSha -cne $foundSha) {
+              Fail-HeyonInstall "SHA-256 checksum mismatch for target archive $foundCand (expected $foundSha, got $actualTargetSha)"
+            }
+            Write-HeyonLog "verified target SHA-256 ($foundCand`: $actualTargetSha)"
+            $verifiedTargets[$extra] = $stagedPack
+          } elseif ($requirePqSig) {
+            Fail-HeyonInstall "PQ verification failed: SHA256SUMS does not contain an entry for target $extra"
+          }
+        }
+      }
+    }
 
     $toolchainsDir = Join-Path $Prefix "toolchains"
     New-Item -ItemType Directory -Path $toolchainsDir -Force | Out-Null
@@ -507,15 +669,10 @@ function Install-HeyonWindows {
       foreach ($rawTarget in ($Targets -split ',')) {
         $extra = $rawTarget.Trim()
         if ([string]::IsNullOrWhiteSpace($extra)) { continue }
-        $localPack = ""
-        if (-not [string]::IsNullOrWhiteSpace($FromDir)) {
-          $cand1 = Join-Path $FromDir "heyon-target-$Version-$extra.tar.gz"
-          $cand2 = Join-Path $FromDir "hey-target-$Version-$extra.tar.gz"
-          if (Test-Path -Path $cand1 -PathType Leaf) { $localPack = $cand1 }
-          elseif (Test-Path -Path $cand2 -PathType Leaf) { $localPack = $cand2 }
-        }
-        if (-not [string]::IsNullOrWhiteSpace($localPack)) {
-          & $heyonExe target add $extra --from-archive $localPack
+        if ($verifiedTargets.ContainsKey($extra)) {
+          & $heyonExe target add $extra --from-archive $verifiedTargets[$extra]
+        } elseif ($requirePqSig) {
+          Fail-HeyonInstall "PQ verification failed: missing verified archive for target $extra"
         } else {
           & $heyonExe target add $extra
         }

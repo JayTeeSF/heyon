@@ -112,10 +112,18 @@ find_openssl_35() {
   die "ML-DSA-65 verification requires OpenSSL >= 3.5.0 with ${req_algo} support (set HEY_OPENSSL_BIN or install openssl@3)"
 }
 
+check_no_nul_bytes() {
+  file_path=$1
+  label=$2
+  LC_ALL=C tr -d '\000' < "$file_path" | cmp -s - "$file_path" \
+    || die "PQ verification failed: forbidden NUL byte in ${label}"
+}
+
 json_extract_string() {
   json_file=$1
   key_name=$2
-  awk -v key="$key_name" '
+  allow_nl=${3:-0}
+  awk -v key="$key_name" -v allow_nl="$allow_nl" '
     BEGIN { buf = "" }
     { buf = buf $0 "\n" }
     END {
@@ -132,7 +140,8 @@ json_extract_string() {
         }
         rest = after
       }
-      if (!found || substr(rest, 1, 1) != "\"") exit 1
+      if (!found) exit 2
+      if (substr(rest, 1, 1) != "\"") exit 3
       i = 2
       n = length(rest)
       out = ""
@@ -142,23 +151,47 @@ json_extract_string() {
           printf "%s", out
           exit 0
         }
+        if (c == "\n" || c == "\r") exit 3
         if (c == "\\") {
           i++
-          if (i > n) exit 1
+          if (i > n) exit 3
           e = substr(rest, i, 1)
-          if (e == "n") out = out "\n"
-          else if (e == "r") out = out "\r"
-          else if (e == "t") out = out "\t"
-          else if (e == "\"" || e == "\\" || e == "/") out = out e
-          else exit 1
+          if (e == "n") {
+            if (!allow_nl) exit 3
+            out = out "\n"
+          } else if (e == "r") {
+            if (!allow_nl) exit 3
+            out = out "\r"
+          } else if (e == "t") {
+            out = out "\t"
+          } else if (e == "\"" || e == "\\" || e == "/") {
+            out = out e
+          } else {
+            exit 3
+          }
         } else {
           out = out c
         }
         i++
       }
-      exit 1
+      exit 3
     }
   ' "$json_file"
+}
+
+json_get_field() {
+  jf_file=$1
+  jf_key=$2
+  jf_rc=0
+  jf_out=$(json_extract_string "$jf_file" "$jf_key" 0) || jf_rc=$?
+  if [ "$jf_rc" -eq 0 ]; then
+    printf '%s' "$jf_out"
+    return 0
+  elif [ "$jf_rc" -eq 2 ]; then
+    return 0
+  else
+    die "PQ verification failed: forbidden control character (CR/LF/NUL) or invalid string in ${jf_key}"
+  fi
 }
 
 json_extract_int() {
@@ -211,25 +244,86 @@ json_array_csv() {
         }
         rest = after
       }
-      if (!found) exit 0
-      if (substr(rest, 1, 1) != "[") exit 1
-      close_pos = index(rest, "]")
-      if (close_pos == 0) exit 1
-      body = substr(rest, 2, close_pos - 2)
+      if (!found) exit 2
+      if (substr(rest, 1, 1) != "[") exit 3
+      i = 2
+      n = length(rest)
       out = ""
-      while (match(body, /"[^"]*"/)) {
-        item = substr(body, RSTART + 1, RLENGTH - 2)
-        out = (out == "" ? item : out "," item)
-        body = substr(body, RSTART + RLENGTH)
+      count = 0
+      while (i <= n) {
+        c = substr(rest, i, 1)
+        while (i <= n && (c == " " || c == "\t" || c == "\r" || c == "\n")) {
+          i++
+          c = substr(rest, i, 1)
+        }
+        if (i > n) exit 3
+        if (c == "]") {
+          printf "%s", out
+          exit 0
+        }
+        if (count > 0) {
+          if (c != ",") exit 3
+          i++
+          c = substr(rest, i, 1)
+          while (i <= n && (c == " " || c == "\t" || c == "\r" || c == "\n")) {
+            i++
+            c = substr(rest, i, 1)
+          }
+        }
+        if (i > n || c != "\"") exit 3
+        i++
+        item = ""
+        closed = 0
+        while (i <= n) {
+          ch = substr(rest, i, 1)
+          if (ch == "\"") {
+            closed = 1
+            i++
+            break
+          }
+          if (ch == "," || ch == "\n" || ch == "\r") exit 3
+          if (ch == "\\") {
+            i++
+            if (i > n) exit 3
+            e = substr(rest, i, 1)
+            if (e == "\"" || e == "\\" || e == "/") item = item e
+            else if (e == "t") item = item "\t"
+            else exit 3
+          } else {
+            item = item ch
+          }
+          i++
+        }
+        if (!closed) exit 3
+        out = (count == 0 ? item : out "," item)
+        count++
       }
-      printf "%s", out
+      exit 3
     }
   ' "$json_file"
+}
+
+json_get_csv_field() {
+  ja_file=$1
+  ja_key=$2
+  ja_rc=0
+  ja_out=$(json_array_csv "$ja_file" "$ja_key") || ja_rc=$?
+  if [ "$ja_rc" -eq 0 ]; then
+    printf '%s' "$ja_out"
+    return 0
+  elif [ "$ja_rc" -eq 2 ]; then
+    return 0
+  else
+    die "PQ verification failed: forbidden character (CR/LF/NUL/comma) or invalid array in ${ja_key}"
+  fi
 }
 
 csv_contains() {
   csv_list=$1
   needle=$2
+  case "$needle" in
+    *,*) return 1 ;;
+  esac
   case ",${csv_list}," in
     *",${needle},"*) return 0 ;;
     *) return 1 ;;
@@ -257,6 +351,35 @@ utc_lt() {
 
 utc_gt() {
   awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'
+}
+
+utc_to_epoch_s() {
+  awk -v ts="$1" '
+    BEGIN {
+      yr = substr(ts, 1, 4) + 0
+      mo = substr(ts, 6, 2) + 0
+      da = substr(ts, 9, 2) + 0
+      hr = substr(ts, 12, 2) + 0
+      mi = substr(ts, 15, 2) + 0
+      sc = substr(ts, 18, 2) + 0
+      y = (mo <= 2) ? yr - 1 : yr
+      era = int(y / 400)
+      if (y < 0 && y % 400 != 0) era--
+      yoe = y - era * 400
+      mp = (mo > 2) ? mo - 3 : mo + 9
+      doy = int((153 * mp + 2) / 5) + da - 1
+      doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+      days = era * 146097 + doe - 719468
+      printf "%.0f\n", days * 86400 + hr * 3600 + mi * 60 + sc
+    }
+  '
+}
+
+utc_future_skew_exceeded() {
+  issued_s=$(utc_to_epoch_s "$1")
+  now_s=$(utc_to_epoch_s "$2")
+  max_skew=${3:-300}
+  awk -v i="$issued_s" -v n="$now_s" -v s="$max_skew" 'BEGIN { exit !(i > n + s) }'
 }
 
 verify_pq_signature_openssl() {
@@ -289,21 +412,23 @@ verify_sums_pq_signature() {
 
   [ -s "$sums_sig" ] || die "unsigned-downgrade refused: SHA256SUMS.sig is missing or empty"
   [ -f "$trust_root" ] || die "trust root not found: $trust_root"
+  check_no_nul_bytes "$sums_sig" "SHA256SUMS.sig"
+  check_no_nul_bytes "$trust_root" "trust-root"
 
   now_iso=${HEYON_PQ_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   validate_utc_iso8601 "$now_iso" || die "invalid UTC timestamp for HEYON_PQ_NOW: $now_iso"
 
-  env_schema=$(json_extract_string "$sums_sig" "schema" || true)
-  env_algo=$(json_extract_string "$sums_sig" "algorithm" || true)
-  env_subject=$(json_extract_string "$sums_sig" "subject" || true)
-  env_key_id=$(json_extract_string "$sums_sig" "key_id" || true)
-  env_target=$(json_extract_string "$sums_sig" "target_file" || true)
-  env_sha=$(json_extract_string "$sums_sig" "payload_sha256" || true)
+  env_schema=$(json_get_field "$sums_sig" "schema")
+  env_algo=$(json_get_field "$sums_sig" "algorithm")
+  env_subject=$(json_get_field "$sums_sig" "subject")
+  env_key_id=$(json_get_field "$sums_sig" "key_id")
+  env_target=$(json_get_field "$sums_sig" "target_file")
+  env_sha=$(json_get_field "$sums_sig" "payload_sha256")
   env_ver=$(json_extract_int "$sums_sig" "monotonic_version" || true)
-  env_issued=$(json_extract_string "$sums_sig" "issued_at" || true)
-  env_expires=$(json_extract_string "$sums_sig" "expires_at" || true)
-  env_rel_ver=$(json_extract_string "$sums_sig" "release_version" || true)
-  env_sig_b64=$(json_extract_string "$sums_sig" "signature_b64" || true)
+  env_issued=$(json_get_field "$sums_sig" "issued_at")
+  env_expires=$(json_get_field "$sums_sig" "expires_at")
+  env_rel_ver=$(json_get_field "$sums_sig" "release_version")
+  env_sig_b64=$(json_get_field "$sums_sig" "signature_b64")
 
   [ "$env_schema" = "heyon-sig-v1" ] || die "PQ verification failed: unsupported envelope schema"
   [ "$env_algo" = "ML-DSA-65" ] || die "PQ verification failed: expected ML-DSA-65 algorithm"
@@ -313,13 +438,16 @@ verify_sums_pq_signature() {
   [ -n "$env_ver" ] && [ "$env_ver" -ge 1 ] || die "PQ verification failed: invalid monotonic_version"
   [ -n "$env_sig_b64" ] || die "PQ verification failed: missing signature_b64"
 
-  if [ -n "$env_rel_ver" ] && [ -n "$expected_ver" ] && [ "$env_rel_ver" != "$expected_ver" ]; then
+  if [ -n "$expected_ver" ] && [ "$env_rel_ver" != "$expected_ver" ]; then
     die "PQ wrong-identity refused: release_version mismatch (expected ${expected_ver}, got ${env_rel_ver})"
   fi
 
   validate_utc_iso8601 "$env_issued" || die "PQ verification failed: invalid issued_at"
   validate_utc_iso8601 "$env_expires" || die "PQ verification failed: invalid expires_at"
   utc_gt "$env_expires" "$env_issued" || die "PQ verification failed: expires_at must be after issued_at"
+  if utc_future_skew_exceeded "$env_issued" "$now_iso" 300; then
+    die "PQ signature not yet valid: issued_at ${env_issued} is in the future (now=${now_iso})"
+  fi
   if utc_gt "$now_iso" "$env_expires"; then
     die "PQ signature expired at ${env_expires} (now=${now_iso})"
   fi
@@ -330,9 +458,9 @@ verify_sums_pq_signature() {
     die "PQ tamper refused: SHA256SUMS digest mismatch (expected ${env_sha_low}, got ${actual_sums_sha})"
   fi
 
-  root_schema=$(json_extract_string "$trust_root" "schema" || true)
+  root_schema=$(json_get_field "$trust_root" "schema")
   [ "$root_schema" = "heyon-trust-root-v1" ] || die "PQ verification failed: unsupported trust root schema"
-  revoked_csv=$(json_array_csv "$trust_root" "revoked_key_ids" || true)
+  revoked_csv=$(json_get_csv_field "$trust_root" "revoked_key_ids")
 
   openssl_bin=$(find_openssl_35 "ML-DSA-65")
   signing_pub_file="$work_dir/signing.pub.pem"
@@ -340,27 +468,32 @@ verify_sums_pq_signature() {
 
   if [ -n "$rot_file" ]; then
     [ -f "$rot_file" ] || die "PQ verification failed: rotation file not found: $rot_file"
-    root_alg=$(json_extract_string "$trust_root" "root_algorithm" || true)
-    root_kid=$(json_extract_string "$trust_root" "root_key_id" || true)
-    json_extract_string "$trust_root" "root_public_key_pem" > "$work_dir/root.pub.pem" || true
+    check_no_nul_bytes "$rot_file" "key-rotation"
+    root_alg=$(json_get_field "$trust_root" "root_algorithm")
+    root_kid=$(json_get_field "$trust_root" "root_key_id")
+    json_extract_string "$trust_root" "root_public_key_pem" 1 > "$work_dir/root.pub.pem" || true
     [ "$root_alg" = "SLH-DSA-SHA2-128s" ] && [ -n "$root_kid" ] && [ -s "$work_dir/root.pub.pem" ] \
       || die "PQ verification failed: trust root lacks offline SLH-DSA-SHA2-128s root"
-    rot_schema=$(json_extract_string "$rot_file" "schema" || true)
-    rot_root_alg=$(json_extract_string "$rot_file" "root_algorithm" || true)
-    rot_root_kid=$(json_extract_string "$rot_file" "root_key_id" || true)
-    rot_del_kid=$(json_extract_string "$rot_file" "delegated_key_id" || true)
-    rot_del_alg=$(json_extract_string "$rot_file" "delegated_algorithm" || true)
-    json_extract_string "$rot_file" "delegated_public_key_pem" > "$work_dir/del.pub.pem" || true
-    rot_roles=$(json_array_csv "$rot_file" "delegated_roles" || true)
-    rot_revoked=$(json_array_csv "$rot_file" "revoked_key_ids" || true)
-    rot_issued=$(json_extract_string "$rot_file" "issued_at" || true)
-    rot_expires=$(json_extract_string "$rot_file" "expires_at" || true)
-    rot_sig_b64=$(json_extract_string "$rot_file" "signature_b64" || true)
+    rot_schema=$(json_get_field "$rot_file" "schema")
+    rot_root_alg=$(json_get_field "$rot_file" "root_algorithm")
+    rot_root_kid=$(json_get_field "$rot_file" "root_key_id")
+    rot_del_kid=$(json_get_field "$rot_file" "delegated_key_id")
+    rot_del_alg=$(json_get_field "$rot_file" "delegated_algorithm")
+    json_extract_string "$rot_file" "delegated_public_key_pem" 1 > "$work_dir/del.pub.pem" || true
+    rot_roles=$(json_get_csv_field "$rot_file" "delegated_roles")
+    rot_revoked=$(json_get_csv_field "$rot_file" "revoked_key_ids")
+    rot_issued=$(json_get_field "$rot_file" "issued_at")
+    rot_expires=$(json_get_field "$rot_file" "expires_at")
+    rot_sig_b64=$(json_get_field "$rot_file" "signature_b64")
     [ "$rot_schema" = "heyon-key-rotation-v1" ] && [ "$rot_root_alg" = "SLH-DSA-SHA2-128s" ] \
-      && [ "$rot_root_kid" = "$root_kid" ] && [ "$rot_del_alg" = "ML-DSA-65" ] && [ -s "$work_dir/del.pub.pem" ] \
+      && [ "$rot_root_kid" = "$root_kid" ] && [ "$rot_del_alg" = "ML-DSA-65" ] \
+      && [ -n "$rot_del_kid" ] && [ -s "$work_dir/del.pub.pem" ] \
       || die "PQ verification failed: invalid rotation certificate metadata"
     validate_utc_iso8601 "$rot_issued" && validate_utc_iso8601 "$rot_expires" \
       && utc_gt "$rot_expires" "$rot_issued" || die "PQ verification failed: invalid rotation validity window"
+    if utc_future_skew_exceeded "$rot_issued" "$now_iso" 300; then
+      die "PQ key rotation certificate not yet valid: issued_at ${rot_issued} is in the future (now=${now_iso})"
+    fi
     if utc_gt "$now_iso" "$rot_expires"; then
       die "PQ key rotation certificate expired at ${rot_expires}"
     fi
@@ -385,21 +518,30 @@ verify_sums_pq_signature() {
   fi
 
   if [ "$resolved_key" -eq 0 ]; then
-    pin_kid=$(json_extract_string "$trust_root" "key_id" || true)
-    pin_alg=$(json_extract_string "$trust_root" "algorithm" || true)
-    pin_roles=$(json_array_csv "$trust_root" "roles" || true)
-    pin_nb=$(json_extract_string "$trust_root" "not_before" || true)
-    pin_na=$(json_extract_string "$trust_root" "not_after" || true)
+    pin_kid=$(json_get_field "$trust_root" "key_id")
+    pin_alg=$(json_get_field "$trust_root" "algorithm")
+    pin_roles=$(json_get_csv_field "$trust_root" "roles")
+    pin_nb=$(json_get_field "$trust_root" "not_before")
+    pin_na=$(json_get_field "$trust_root" "not_after")
     [ "$pin_kid" = "$env_key_id" ] && [ "$pin_alg" = "ML-DSA-65" ] \
       || die "PQ wrong-identity refused: untrusted key_id ${env_key_id}"
     csv_contains "$pin_roles" "release" || die "PQ wrong-identity refused: pinned key lacks release role"
-    if [ -n "$pin_nb" ] && [ -n "$pin_na" ]; then
-      validate_utc_iso8601 "$pin_nb" && validate_utc_iso8601 "$pin_na" || die "PQ trust root has invalid validity dates"
-      if utc_lt "$now_iso" "$pin_nb" || utc_gt "$now_iso" "$pin_na"; then
-        die "PQ trust root key outside validity window (${pin_nb}..${pin_na})"
+    if [ -n "$pin_nb" ]; then
+      validate_utc_iso8601 "$pin_nb" || die "PQ trust root has invalid not_before"
+      if utc_lt "$now_iso" "$pin_nb"; then
+        die "PQ trust root key not yet valid (not_before=${pin_nb}, now=${now_iso})"
       fi
     fi
-    json_extract_string "$trust_root" "public_key_pem" > "$signing_pub_file" \
+    if [ -n "$pin_na" ]; then
+      validate_utc_iso8601 "$pin_na" || die "PQ trust root has invalid not_after"
+      if utc_gt "$now_iso" "$pin_na"; then
+        die "PQ trust root key expired (not_after=${pin_na}, now=${now_iso})"
+      fi
+    fi
+    if [ -n "$pin_nb" ] && [ -n "$pin_na" ]; then
+      utc_gt "$pin_na" "$pin_nb" || die "PQ trust root has invalid validity window (not_after must be after not_before)"
+    fi
+    json_extract_string "$trust_root" "public_key_pem" 1 > "$signing_pub_file" \
       || die "PQ verification failed: missing public_key_pem in trust root"
   fi
 
@@ -425,6 +567,92 @@ lookup_expected_sha256() {
       }
     }
   ' "$sums_file"
+}
+
+trim_ws() {
+  printf '%s' "$1" | awk '{ gsub(/^[ \t]+|[ \t]+$/, ""); printf "%s", $0 }'
+}
+
+stage_and_verify_extra_targets() {
+  t_csv=$1
+  t_ver=$2
+  t_from_dir=$3
+  t_base_url=$4
+  t_sums=$5
+  t_req_pq=$6
+  t_stage_dir=$7
+
+  mkdir -p "$t_stage_dir"
+  t_old_ifs=$IFS
+  IFS=,
+  for raw_t in $t_csv; do
+    IFS=$t_old_ifs
+    extra_t=$(trim_ws "$raw_t")
+    if [ -n "$extra_t" ]; then
+      case "$extra_t" in
+        */*|*\\*|*..*) die "invalid cross-compile target name: ${extra_t}" ;;
+      esac
+      found_cand=""
+      found_sha=""
+      if [ -n "$t_from_dir" ]; then
+        for cand in \
+          "heyon-target-${t_ver}-${extra_t}.tar.gz" \
+          "heyon-target-${t_ver}-${extra_t}.zip" \
+          "hey-target-${t_ver}-${extra_t}.tar.gz" \
+          "hey-target-${t_ver}-${extra_t}.zip"
+        do
+          if [ -f "$t_from_dir/$cand" ]; then
+            found_cand="$cand"
+            break
+          fi
+        done
+        if [ -n "$found_cand" ]; then
+          cp "$t_from_dir/$found_cand" "$t_stage_dir/$found_cand"
+          found_sha=$(lookup_expected_sha256 "$t_sums" "$found_cand")
+          if [ -n "$found_sha" ]; then
+            actual_t_sha=$(sha256_file "$t_stage_dir/$found_cand")
+            if [ "$actual_t_sha" != "$found_sha" ]; then
+              die "SHA-256 checksum mismatch for target archive ${found_cand} (expected ${found_sha}, got ${actual_t_sha})"
+            fi
+            say "verified target SHA-256 (${found_cand}: ${actual_t_sha})"
+          elif [ "$t_req_pq" -eq 1 ]; then
+            die "PQ verification failed: SHA256SUMS does not contain an entry for target archive ${found_cand}"
+          else
+            say "warning: SHA256SUMS does not contain an entry for ${found_cand}; proceeding without PQ verification"
+          fi
+        elif [ "$t_req_pq" -eq 1 ]; then
+          die "PQ verification failed: target archive for ${extra_t} not found in --from-dir: ${t_from_dir}"
+        fi
+      else
+        for cand in \
+          "heyon-target-${t_ver}-${extra_t}.tar.gz" \
+          "heyon-target-${t_ver}-${extra_t}.zip" \
+          "hey-target-${t_ver}-${extra_t}.tar.gz" \
+          "hey-target-${t_ver}-${extra_t}.zip"
+        do
+          cand_sha=$(lookup_expected_sha256 "$t_sums" "$cand")
+          if [ -n "$cand_sha" ]; then
+            found_cand="$cand"
+            found_sha="$cand_sha"
+            break
+          fi
+        done
+        if [ -n "$found_cand" ]; then
+          say "downloading ${t_base_url}/v${t_ver}/${found_cand}"
+          download_file "${t_base_url}/v${t_ver}/${found_cand}" "$t_stage_dir/$found_cand"
+          actual_t_sha=$(sha256_file "$t_stage_dir/$found_cand")
+          if [ "$actual_t_sha" != "$found_sha" ]; then
+            die "SHA-256 checksum mismatch for target archive ${found_cand} (expected ${found_sha}, got ${actual_t_sha})"
+          fi
+          say "verified target SHA-256 (${found_cand}: ${actual_t_sha})"
+        elif [ "$t_req_pq" -eq 1 ]; then
+          die "PQ verification failed: SHA256SUMS does not contain an entry for target ${extra_t}"
+        fi
+      fi
+    fi
+    IFS=,
+  done
+  IFS=$t_old_ifs
 }
 
 atomic_symlink() {
@@ -698,6 +926,11 @@ main() {
   fi
   say "verified SHA-256 (${actual_sha})"
 
+  targets_stage_dir="$tmp_dir/targets"
+  if [ -n "$targets_csv" ]; then
+    stage_and_verify_extra_targets "$targets_csv" "$version" "$from_dir" "$base_url" "$sums_file" "$require_pq_sig" "$targets_stage_dir"
+  fi
+
   toolchains_dir="$prefix/toolchains"
   mkdir -p "$toolchains_dir" "$prefix/bin"
   stage_dir="$toolchains_dir/.stage.$$"
@@ -795,13 +1028,26 @@ main() {
   if [ -n "$targets_csv" ]; then
     old_ifs=$IFS
     IFS=,
-    for extra_t in $targets_csv; do
+    for raw_t in $targets_csv; do
       IFS=$old_ifs
+      extra_t=$(trim_ws "$raw_t")
       if [ -n "$extra_t" ]; then
-        if [ -n "$from_dir" ] && [ -f "$from_dir/heyon-target-${version}-${extra_t}.tar.gz" ]; then
-          "$prefix/bin/heyon" target add "$extra_t" --from-archive "$from_dir/heyon-target-${version}-${extra_t}.tar.gz"
-        elif [ -n "$from_dir" ] && [ -f "$from_dir/hey-target-${version}-${extra_t}.tar.gz" ]; then
-          "$prefix/bin/heyon" target add "$extra_t" --from-archive "$from_dir/hey-target-${version}-${extra_t}.tar.gz"
+        staged_pack=""
+        for cand in \
+          "heyon-target-${version}-${extra_t}.tar.gz" \
+          "heyon-target-${version}-${extra_t}.zip" \
+          "hey-target-${version}-${extra_t}.tar.gz" \
+          "hey-target-${version}-${extra_t}.zip"
+        do
+          if [ -f "$targets_stage_dir/$cand" ]; then
+            staged_pack="$targets_stage_dir/$cand"
+            break
+          fi
+        done
+        if [ -n "$staged_pack" ]; then
+          "$prefix/bin/heyon" target add "$extra_t" --from-archive "$staged_pack"
+        elif [ "$require_pq_sig" -eq 1 ]; then
+          die "PQ verification failed: missing verified archive for target ${extra_t}"
         else
           "$prefix/bin/heyon" target add "$extra_t"
         fi

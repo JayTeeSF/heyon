@@ -623,4 +623,420 @@ expect_refuse "8m. install.sh SLH-DSA rotation refuses revoked old key FAIL-CLOS
       --no-alias \
       --no-modify-path
 
+# ------------------------------------------------------------------------------
+# 9. Wave 972 Hardening Regressions (P1-1..P1-3, P2-1..P2-3)
+# ------------------------------------------------------------------------------
+
+# P1-1: --targets verification against ML-DSA-65-verified SHA256SUMS
+EXTRA_TARGET="linux-x64"
+TARGET_ARCHIVE="heyon-target-${REL_VER}-${EXTRA_TARGET}.tar.gz"
+MOCK_TGT_SDK="$TMP/mock-sdk-targets/heyon-${REL_VER}-${HOST_TARGET}"
+mkdir -p "$MOCK_TGT_SDK/bin"
+cat > "$MOCK_TGT_SDK/bin/heyon" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "doctor" ]; then
+  echo "heyon doctor: ok"
+  exit 0
+fi
+if [ "${1:-}" = "target" ] && [ "${2:-}" = "add" ]; then
+  printf '%s\n' "$*" >> "$(dirname "$0")/../targets_added.log"
+  exit 0
+fi
+echo "heyon 0.1.7"
+EOF
+chmod +x "$MOCK_TGT_SDK/bin/heyon"
+
+mkdir -p "$TMP/mock-target-pack/lib/hey/targets/${EXTRA_TARGET}"
+printf 'runtime-stub\n' > "$TMP/mock-target-pack/lib/hey/targets/${EXTRA_TARGET}/stub.txt"
+
+REL_TGT_OK="$TMP/rel-targets-ok"
+mkdir -p "$REL_TGT_OK"
+tar -czf "$REL_TGT_OK/$ARCHIVE_NAME" -C "$TMP/mock-sdk-targets" "heyon-${REL_VER}-${HOST_TARGET}"
+tar -czf "$REL_TGT_OK/$TARGET_ARCHIVE" -C "$TMP/mock-target-pack" "lib"
+MAIN_TGT_SHA="$(sha256_of "$REL_TGT_OK/$ARCHIVE_NAME")"
+EXTRA_TGT_SHA="$(sha256_of "$REL_TGT_OK/$TARGET_ARCHIVE")"
+{
+  printf '%s  %s\n' "$MAIN_TGT_SHA" "$ARCHIVE_NAME"
+  printf '%s  %s\n' "$EXTRA_TGT_SHA" "$TARGET_ARCHIVE"
+} > "$REL_TGT_OK/SHA256SUMS"
+
+expect_ok "9a-prep. sign-release with listed cross-target archive" \
+  "$PQ_TOOL" sign-release \
+    --sums "$REL_TGT_OK/SHA256SUMS" \
+    --release-version "$REL_VER" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "heyon-release-2026-01" \
+    --version 1 \
+    --expires-days 30 \
+    --now "$NOW_T0" \
+    --out-dir "$REL_TGT_OK"
+
+INSTALL_TGT_OK="$TMP/install-tgt-ok"
+expect_ok "9a. P1-1: install.sh --targets with verified listed archive PASS" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_TGT_OK" \
+      --version "$REL_VER" \
+      --prefix "$INSTALL_TGT_OK" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --targets "$EXTRA_TARGET" \
+      --no-alias \
+      --no-modify-path
+
+if grep -F "target add ${EXTRA_TARGET} --from-archive " "$INSTALL_TGT_OK/targets_added.log" >/dev/null 2>&1; then
+  pass "9a-check. install.sh passed verified --from-archive to heyon target add"
+else
+  fail "9a-check. expected heyon target add --from-archive invocation"
+fi
+
+# 9b: P1-1 tampered target archive -> FAIL-CLOSED
+REL_TGT_TAMPER="$TMP/rel-targets-tamper"
+mkdir -p "$REL_TGT_TAMPER"
+cp "$REL_TGT_OK/$ARCHIVE_NAME" "$REL_TGT_OK/$TARGET_ARCHIVE" "$REL_TGT_OK/SHA256SUMS" "$REL_TGT_OK/SHA256SUMS.sig" "$REL_TGT_TAMPER/"
+printf 'tampered' >> "$REL_TGT_TAMPER/$TARGET_ARCHIVE"
+expect_refuse "9b. P1-1: install.sh --targets with tampered archive FAIL-CLOSED" \
+  "SHA-256 checksum mismatch for target archive" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_TGT_TAMPER" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-tgt-bad1" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --targets "$EXTRA_TARGET" \
+      --no-alias \
+      --no-modify-path
+
+# 9c: P1-1 unlisted target archive (exists in --from-dir, absent from SHA256SUMS) -> FAIL-CLOSED
+REL_TGT_UNLISTED="$TMP/rel-targets-unlisted"
+mkdir -p "$REL_TGT_UNLISTED"
+cp "$REL_DIR/$ARCHIVE_NAME" "$REL_DIR/SHA256SUMS" "$REL_DIR/SHA256SUMS.sig" "$REL_TGT_UNLISTED/"
+cp "$REL_TGT_OK/$TARGET_ARCHIVE" "$REL_TGT_UNLISTED/$TARGET_ARCHIVE"
+expect_refuse "9c. P1-1: install.sh --targets with unlisted archive under --trust-root FAIL-CLOSED" \
+  "SHA256SUMS does not contain an entry for target archive" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_TGT_UNLISTED" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-tgt-bad2" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --targets "$EXTRA_TARGET" \
+      --no-alias \
+      --no-modify-path
+
+# 9d: P1-1 missing target archive in --from-dir under --trust-root -> FAIL-CLOSED
+expect_refuse "9d. P1-1: install.sh --targets missing archive under --trust-root FAIL-CLOSED" \
+  "target archive for ${EXTRA_TARGET} not found" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-tgt-bad3" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --targets "$EXTRA_TARGET" \
+      --no-alias \
+      --no-modify-path
+
+# P1-2: Empty release_version on heyon-sha256sums with --version pinned -> FAIL-CLOSED
+REL_EMPTY_VER="$TMP/rel-empty-ver"
+mkdir -p "$REL_EMPTY_VER"
+cp "$REL_DIR/$ARCHIVE_NAME" "$REL_DIR/SHA256SUMS" "$REL_DIR/heyon-${REL_VER}.release.sig.json" "$REL_EMPTY_VER/"
+sed 's/"release_version": "[^"]*"/"release_version": ""/' "$REL_DIR/SHA256SUMS.sig" > "$REL_EMPTY_VER/SHA256SUMS.sig"
+
+expect_refuse "9e. P1-2: verify-release refuses empty release_version on SHA256SUMS.sig" \
+  "pq_wrong_identity" \
+  "$PQ_TOOL" verify-release \
+    --sums "$REL_EMPTY_VER/SHA256SUMS" \
+    --sums-sig "$REL_EMPTY_VER/SHA256SUMS.sig" \
+    --release-sig "$REL_EMPTY_VER/heyon-${REL_VER}.release.sig.json" \
+    --release-version "$REL_VER" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+expect_refuse "9f. P1-2: install.sh --version pinned refuses empty release_version on SHA256SUMS.sig" \
+  "release_version mismatch" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_EMPTY_VER" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-empty-ver" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --no-alias \
+      --no-modify-path
+
+# P1-3: Reject CR/LF/NUL in canonical-message string fields and comma in roles/revoked_key_ids (sign & verify)
+NL_KEY_ID="$(printf 'heyon-release\ninjected')"
+CR_REL_VER="$(printf '0.1.7\rinjected')"
+
+expect_refuse "9g. P1-3 sign: sign-registry refuses LF in --key-id" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" sign-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "$NL_KEY_ID" \
+    --version 1 \
+    --expires-days 30 \
+    --now "$NOW_T0" \
+    --out "$TMP/bad-nl.sig.json"
+
+expect_refuse "9h. P1-3 sign: sign-release refuses CR in --release-version" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" sign-release \
+    --sums "$REL_DIR/SHA256SUMS" \
+    --release-version "$CR_REL_VER" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "heyon-release-2026-01" \
+    --version 1 \
+    --expires-days 30 \
+    --now "$NOW_T0" \
+    --out-dir "$TMP/bad-cr-rel"
+
+sed 's/"key_id": "heyon-release-2026-01"/"key_id": "heyon-release-2026-01\\nevil"/' "$REG_DIR/registry-v1.sig.json" > "$TMP/env-nl-kid.sig.json"
+expect_refuse "9i. P1-3 verify: verify-registry refuses injected LF in key_id" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$TMP/env-nl-kid.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+sed 's/"subject": "registry-v1"/"subject": "registry-v1\\revil"/' "$REG_DIR/registry-v1.sig.json" > "$TMP/env-cr-subj.sig.json"
+expect_refuse "9j. P1-3 verify: verify-registry refuses injected CR in subject" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$TMP/env-cr-subj.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+sed 's/"target_file": "registry-v1.json"/"target_file": "registry-v1.json\\nevil"/' "$REG_DIR/registry-v1.sig.json" > "$TMP/env-nl-tgt.sig.json"
+expect_refuse "9k. P1-3 verify: verify-registry refuses injected LF in target_file" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$TMP/env-nl-tgt.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+sed 's/"key_id": "heyon-release-2026-01"/"key_id": "heyon-release-2026-01\\u0000evil"/' "$REG_DIR/registry-v1.sig.json" > "$TMP/env-nul-kid.sig.json"
+expect_refuse "9l. P1-3 verify: verify-registry refuses injected NUL in key_id" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$TMP/env-nul-kid.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+sed 's/"roles": \["registry","release"\]/"roles": ["registry,release"]/' "$KEYS_V1/trust-root.json" > "$TMP/root-comma-role.json"
+expect_refuse "9m. P1-3 verify: verify-registry refuses comma in trust-root roles" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$REG_DIR/registry-v1.sig.json" \
+    --trust-root "$TMP/root-comma-role.json" \
+    --now "$NOW_VALID"
+
+sed 's/"revoked_key_ids": \[\]/"revoked_key_ids": ["k1,k2"]/' "$KEYS_V1/trust-root.json" > "$TMP/root-comma-revoked.json"
+expect_refuse "9n. P1-3 verify: verify-registry refuses comma in revoked_key_ids" \
+  "pq_invalid_field" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$REG_DIR/registry-v1.sig.json" \
+    --trust-root "$TMP/root-comma-revoked.json" \
+    --now "$NOW_VALID"
+
+REL_NL_KID="$TMP/rel-nl-kid"
+mkdir -p "$REL_NL_KID"
+cp "$REL_DIR/$ARCHIVE_NAME" "$REL_DIR/SHA256SUMS" "$REL_NL_KID/"
+sed 's/"key_id": "heyon-release-2026-01"/"key_id": "heyon-release-2026-01\\n"/' "$REL_DIR/SHA256SUMS.sig" > "$REL_NL_KID/SHA256SUMS.sig"
+expect_refuse "9o. P1-3 install.sh: refuses trailing LF in key_id" \
+  "forbidden control character" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_NL_KID" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-nl-kid" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --no-alias \
+      --no-modify-path
+
+expect_refuse "9p. P1-3 install.sh: refuses comma in trust-root roles" \
+  "forbidden character" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-comma-role" \
+      --trust-root "$TMP/root-comma-role.json" \
+      --no-alias \
+      --no-modify-path
+
+expect_refuse "9q. P1-3 install.sh: refuses comma in trust-root revoked_key_ids" \
+  "forbidden character" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-comma-revoked" \
+      --trust-root "$TMP/root-comma-revoked.json" \
+      --no-alias \
+      --no-modify-path
+
+# P2-1: One-sided trust-root not_after expired with empty not_before (and vice versa) -> FAIL-CLOSED
+sed -e 's/"not_before": "[^"]*"/"not_before": ""/' -e 's/"not_after": "[^"]*"/"not_after": "2026-12-16T00:00:00Z"/' \
+  "$KEYS_V1/trust-root.json" > "$TMP/root-onesided-expired.json"
+
+expect_refuse "9r. P2-1: verify-registry refuses expired not_after with empty not_before" \
+  "pq_sig_expired" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$REG_DIR/registry-v1.sig.json" \
+    --trust-root "$TMP/root-onesided-expired.json" \
+    --now "$NOW_VALID"
+
+expect_refuse "9s. P2-1: install.sh refuses expired not_after with empty not_before" \
+  "PQ trust root key expired" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-onesided-exp" \
+      --trust-root "$TMP/root-onesided-expired.json" \
+      --no-alias \
+      --no-modify-path
+
+sed -e 's/"not_before": "[^"]*"/"not_before": "2027-01-01T00:00:00Z"/' -e 's/"not_after": "[^"]*"/"not_after": ""/' \
+  "$KEYS_V1/trust-root.json" > "$TMP/root-onesided-future.json"
+
+expect_refuse "9t. P2-1: verify-registry refuses future not_before with empty not_after" \
+  "pq_key_not_yet_valid" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$REG_DIR/registry-v1.sig.json" \
+    --trust-root "$TMP/root-onesided-future.json" \
+    --now "$NOW_VALID"
+
+expect_refuse "9u. P2-1: install.sh refuses future not_before with empty not_after" \
+  "PQ trust root key not yet valid" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-onesided-fut" \
+      --trust-root "$TMP/root-onesided-future.json" \
+      --no-alias \
+      --no-modify-path
+
+# P2-3: Far-future issued_at (> now + 300s) on envelopes and rotation certs + mismatched monotonic_version
+NOW_FUTURE="2026-12-25T12:00:00Z"
+
+expect_ok "9v-prep. sign-registry with future issued_at" \
+  "$PQ_TOOL" sign-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "heyon-release-2026-01" \
+    --version 1 \
+    --expires-days 30 \
+    --now "$NOW_FUTURE" \
+    --out "$TMP/registry-future.sig.json"
+
+expect_refuse "9v. P2-3: verify-registry refuses far-future envelope issued_at" \
+  "pq_sig_not_yet_valid" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$TMP/registry-future.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+ROT_FUTURE="$TMP/key-rotation-future.sig.json"
+expect_ok "9w-prep. rotate-key with future issued_at" \
+  "$PQ_TOOL" rotate-key \
+    --root-key "$KEYS_V1/root.key.pem" \
+    --root-key-id "heyon-root-2026" \
+    --new-pub "$KEYS_V2/signing.pub.pem" \
+    --new-key-id "heyon-release-2026-02" \
+    --expires-days 180 \
+    --now "$NOW_FUTURE" \
+    --out "$ROT_FUTURE"
+
+expect_refuse "9w. P2-3: verify-registry refuses far-future rotation cert issued_at" \
+  "pq_sig_not_yet_valid" \
+  "$PQ_TOOL" verify-registry \
+    --registry "$REG_DIR/registry-v1.json" \
+    --sig "$REG_DIR/registry-v1-rot.sig.json" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --rotation "$ROT_FUTURE" \
+    --now "$NOW_VALID"
+
+REL_FUTURE="$TMP/rel-future"
+mkdir -p "$REL_FUTURE"
+cp "$REL_DIR/$ARCHIVE_NAME" "$REL_DIR/SHA256SUMS" "$REL_FUTURE/"
+expect_ok "9x-prep. sign-release with future issued_at" \
+  "$PQ_TOOL" sign-release \
+    --sums "$REL_FUTURE/SHA256SUMS" \
+    --release-version "$REL_VER" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "heyon-release-2026-01" \
+    --version 1 \
+    --expires-days 30 \
+    --now "$NOW_FUTURE" \
+    --out-dir "$REL_FUTURE"
+
+expect_refuse "9x. P2-3: install.sh refuses far-future SHA256SUMS.sig issued_at" \
+  "PQ signature not yet valid" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_FUTURE" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-future-env" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --no-alias \
+      --no-modify-path
+
+expect_refuse "9y. P2-3: install.sh refuses far-future rotation cert issued_at" \
+  "PQ key rotation certificate not yet valid" \
+  env HEYON_PQ_NOW="$NOW_VALID" \
+    sh "$INSTALL_SH" \
+      --from-dir "$REL_ROT_DIR" \
+      --version "$REL_VER" \
+      --prefix "$TMP/install-future-rot" \
+      --trust-root "$KEYS_V1/trust-root.json" \
+      --rotation "$ROT_FUTURE" \
+      --no-alias \
+      --no-modify-path
+
+REL_V2_DIR="$TMP/rel-v2"
+mkdir -p "$REL_V2_DIR"
+cp "$REL_DIR/SHA256SUMS" "$REL_V2_DIR/SHA256SUMS"
+expect_ok "9z-prep. sign-release v2 for monotonic_version cross-check" \
+  "$PQ_TOOL" sign-release \
+    --sums "$REL_V2_DIR/SHA256SUMS" \
+    --release-version "$REL_VER" \
+    --key "$KEYS_V1/signing.key.pem" \
+    --key-id "heyon-release-2026-01" \
+    --version 2 \
+    --expires-days 30 \
+    --now "$NOW_T0" \
+    --out-dir "$REL_V2_DIR"
+
+expect_refuse "9z. P2-3: verify-release refuses mismatched monotonic_version between SHA256SUMS.sig and release.sig.json" \
+  "pq_version_mismatch" \
+  "$PQ_TOOL" verify-release \
+    --sums "$REL_DIR/SHA256SUMS" \
+    --sums-sig "$REL_DIR/SHA256SUMS.sig" \
+    --release-sig "$REL_V2_DIR/heyon-${REL_VER}.release.sig.json" \
+    --release-version "$REL_VER" \
+    --trust-root "$KEYS_V1/trust-root.json" \
+    --now "$NOW_VALID"
+
+# P2-2: Verify install.ps1 PQ helpers use case-sensitive comparison operators
+INSTALL_PS1="$ROOT/tools/install/install.ps1"
+if grep -F -- "-cne" "$INSTALL_PS1" >/dev/null 2>&1 \
+  && grep -F -- "-ceq" "$INSTALL_PS1" >/dev/null 2>&1 \
+  && grep -F -- "-ccontains" "$INSTALL_PS1" >/dev/null 2>&1 \
+  && grep -F -- "-cnotcontains" "$INSTALL_PS1" >/dev/null 2>&1; then
+  pass "9za. P2-2: install.ps1 PQ helpers use case-sensitive -ceq/-cne/-ccontains/-cnotcontains"
+else
+  fail "9za. P2-2: install.ps1 missing case-sensitive PQ comparison operators"
+fi
+
 printf '=== Wave 972 PQ Test Suite Summary: %d passed, %d failed ===\n' "$PASS_COUNT" "$FAIL_COUNT"
