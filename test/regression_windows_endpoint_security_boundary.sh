@@ -3,11 +3,11 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-verifier=tools/windows/jyt-windows-native-verify.ps1
-installer=tools/windows/jyt-windows-install-and-test.ps1
-signer=tools/windows/jyt-windows-authenticode-sign.ps1
-bundle=tools/jyt_windows_test_bundle.jyt
-probe=runtime/jyt_windows_launch_probe.c
+verifier=tools/windows/hey-windows-native-verify.ps1
+installer=tools/windows/hey-windows-install-and-test.ps1
+signer=tools/windows/hey-windows-authenticode-sign.ps1
+bundle=tools/hey_windows_test_bundle.hey
+probe=runtime/hey_windows_launch_probe.c
 
 for path in "$verifier" "$installer" "$signer" "$bundle" "$probe"; do
   test -f "$path"
@@ -15,10 +15,10 @@ done
 
 grep -F 'Programs\Hey\PromotionTest' "$verifier" >/dev/null
 grep -F 'compile-launch-probe' "$verifier" >/dev/null
-grep -F 'runtime/jyt_windows_launch_probe.c' "$verifier" >/dev/null
+grep -F 'runtime/hey_windows_launch_probe.c' "$verifier" >/dev/null
 probe_block=$(awk '/\$probeSources = @\(/,/^\)/ { print }' "$verifier")
-printf '%s\n' "$probe_block" | grep -F 'runtime/jyt_windows_launch_probe.c' >/dev/null
-if printf '%s\n' "$probe_block" | grep -F 'jyt_windows_platform.c' >/dev/null; then
+printf '%s\n' "$probe_block" | grep -F 'runtime/hey_windows_launch_probe.c' >/dev/null
+if printf '%s\n' "$probe_block" | grep -F 'hey_windows_platform.c' >/dev/null; then
   echo 'Windows launch probe links the broader runtime and cannot isolate launch policy' >&2
   exit 1
 fi
@@ -35,7 +35,7 @@ grep -F 'Do not disable CrowdStrike' "$installer" >/dev/null
 grep -F 'Get-AuthenticodeSignature' "$verifier" >/dev/null
 grep -F '/fd SHA256 /tr $TimestampUrl /td SHA256' "$signer" >/dev/null
 grep -F 'endpoint_security_disable_required: false' "$bundle" >/dev/null
-grep -F 'runtime/jyt_windows_launch_probe.c' "$bundle" >/dev/null
+grep -F 'runtime/hey_windows_launch_probe.c' "$bundle" >/dev/null
 
 if grep -E 'Set-MpPreference|DisableRealtimeMonitoring|Stop-Service.*CrowdStrike|sc(\.exe)?[[:space:]]+stop|Unblock-File' "$verifier" "$installer" "$signer" >/dev/null; then
   echo 'Windows promotion tooling attempts to disable or bypass endpoint security' >&2

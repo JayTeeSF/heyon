@@ -1,0 +1,25 @@
+## Float `- * / %` must agree across lanes (the i64 scalar path coerced operands and made `3.0 * 1.5` = 3); both lanes are pinned to each other AND to the literal so a fix breaking both together cannot pass, and the int controls must stay truncating (`10 / 4` -> 2, `7 / 2` -> 3).
+spec 'float arithmetic operator matrix agrees across lanes'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Process'
+
+program
+  let expected = "4.5\n5.0\n4.5\n5\n1.5\n1.0\n1.5\n1\n4.5\n6.0\n4.5\n6\n2.5\n2.5\n2.5\n2\n3.0\n3\n1\n-1.5\n-5.0\n-3.0\n"
+
+  # Compiled lane: hey-selfc builds a real binary and its stdout is the evidence.
+  let built = Process.run_argv(['./bin/subcmds/heyon-selfc', 'test/fixtures/compiler/float_arithmetic_matrix.hey', '-o', 'build/float-arith-matrix'])
+  says built.ok
+  let compiled = Process.run_argv(['./build/float-arith-matrix'])
+  says compiled.ok
+  says compiled.stdout == expected
+
+  # INTERPRETED LANE: the oracle.
+  let interp = Process.run_argv(['./bin/heyon', 'test/fixtures/compiler/float_arithmetic_matrix.hey'])
+  says interp.ok
+  says interp.stdout == expected
+
+  # And the two lanes agree with each other, not merely with the literal.
+  says compiled.stdout == interp.stdout
+end

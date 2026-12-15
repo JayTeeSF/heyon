@@ -13,12 +13,12 @@ root = ARGV[0]
 
 BANNED_CI = /jthomas|elders_prayer|elders-prayer|recall_coach|recall-coach|my_queue|my-queue|jayteesf\.com|jayteesf\.github\.io|\/Volumes\/HeyBuilds|gippipity|mmeow|vss_sync|vss-sync|hey-lang-bootstrap-plan|cagents/i
 BANNED_JAYTEESF = /jayteesf/i
-ALLOWED_JAYTEESF_URL = %r{https://github\.com/JayTeeSF/(?:jayotee|hey-lang)(?:/releases/download)?|\bJayTeeSF/jayotee\b}
+ALLOWED_JAYTEESF_URL = %r{https://github\.com/JayTeeSF/(?:heyon|hey-lang)(?:/releases/download)?|\bJayTeeSF/heyon(?:-ops|-coach|-toolchain)?\b}
 ALLOWED_BRAND_ORG_LINES = %r{"lang_org":\s*"JayTeeSF"|`JayTeeSF`}
 ALLOWED_INSTALLER_GATE_LINE = "'JayTeeSF/hey-lang'"
 BANNED_HOME = %r{/Users/}
 BANNED_LAN_IP = /\b192\.168\.\d{1,3}\.\d{1,3}\b/
-PERSONAL_EMAIL = /(?<![A-Za-z0-9_.+*\/-])([A-Za-z0-9][A-Za-z0-9._%+-]*@(?!example\.(?:com|org|net|test|invalid|md)\b|jayotee\.org\b|hey-lang\.org\b|test\.(?:com|local)\b|localhost\b|mailinator\.com\b|x\.org\b|users\.noreply\.github\.com\b|foo\.com\b|bar\.com\b|acme\.com\b|domain\.com\b|company\.com\b|mail\.com\b|hey\.local\b|my\.app\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/
+PERSONAL_EMAIL = /(?<![A-Za-z0-9_.+*\/-])([A-Za-z0-9][A-Za-z0-9._%+-]*@(?!example\.(?:com|org|net|test|invalid|md)\b|heyon\.dev\b|heyon\.org\b|hey-lang\.org\b|test\.(?:com|local)\b|localhost\b|mailinator\.com\b|x\.org\b|users\.noreply\.github\.com\b|foo\.com\b|bar\.com\b|acme\.com\b|domain\.com\b|company\.com\b|mail\.com\b|hey\.local\b|my\.app\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/
 
 violations = []
 scanned = 0

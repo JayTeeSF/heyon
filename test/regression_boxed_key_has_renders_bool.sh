@@ -7,13 +7,13 @@ cd "$REPO_ROOT"
 . ./libexec/htgz-env.sh
 
 # the product compiler (`hey build`) remain. A missing product tool is a failure, never a skip.
-for tool in build/jyt-selfc; do
+for tool in build/hey-selfc; do
   [ -x "$REPO_ROOT/$tool" ] || { printf '%s\n' "missing $tool; run make $tool" >&2; exit 1; }
 done
 
 WORK="${BUILD_DIR:-$REPO_ROOT/build/known-red-boxed-key-has}"
 rm -rf "$WORK"; mkdir -p "$WORK"
-SRC="$WORK/probe.jyt"
+SRC="$WORK/probe.hey"
 
 # Ordinary values only -- no borrow, scoped reader or compiler node -- so a divergence cannot be blamed on borrow marshalling.
 cat >"$SRC" <<'HEY'
@@ -28,9 +28,9 @@ program
 end
 HEY
 
-./build/jayotee "$SRC" >"$WORK/interp.out" 2>"$WORK/interp.err" \
+./build/heyon "$SRC" >"$WORK/interp.out" 2>"$WORK/interp.err" \
   || { printf '%s\n' 'interpreter refused the probe' >&2; cat "$WORK/interp.err" >&2; exit 1; }
-./bin/jayotee build "$SRC" -o "$WORK/ld" >"$WORK/ld.log" 2>&1 \
+./bin/heyon build "$SRC" -o "$WORK/ld" >"$WORK/ld.log" 2>&1 \
   || { printf '%s\n' 'the product compiler (hey build) refused the probe' >&2; tail -5 "$WORK/ld.log" >&2; exit 1; }
 "$WORK/ld" >"$WORK/llvm.out" 2>&1
 

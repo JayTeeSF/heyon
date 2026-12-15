@@ -1,0 +1,436 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: Braun-style single-pass SSA construction over dense 2D integer local definition tables
+
+import 'Result.hey'
+import 'HeyIr.hey'
+
+private fn ssa_push_all(base, extra)
+  let out = base
+  for item in extra
+    set out = push(out, item)
+  end
+  return out
+end
+
+private fn ssa_read_slot(blk, binding)
+  let u = binding.unit_id
+  let d = binding.declaration_id
+  if d < 0
+    let si = -1 - d
+    if si < len(blk.synth_defs)
+      return blk.synth_defs[si]
+    end
+    return -1
+  end
+  if u < len(blk.defs) and d < len(blk.defs[u])
+    return blk.defs[u][d]
+  end
+  return -1
+end
+
+private fn ssa_write_slot(blk, binding, val)
+  let u = binding.unit_id
+  let d = binding.declaration_id
+  if d < 0
+    let si = -1 - d
+    let sdefs = blk.synth_defs
+    let blk1 = {...blk, synth_defs: []}
+    while len(sdefs) <= si
+      set sdefs = push(sdefs, -1)
+    end
+    return {...blk1, synth_defs: put(sdefs, si, val)}
+  end
+  let defs = blk.defs
+  let blk1 = {...blk, defs: []}
+  while len(defs) <= u
+    set defs = push(defs, [])
+  end
+  let row = defs[u]
+  set defs = put(defs, u, [])
+  while len(row) <= d
+    set row = push(row, -1)
+  end
+  return {...blk1, defs: put(defs, u, put(row, d, val))}
+end
+
+private fn ssa_put_block(state, block_id, updated_blk)
+  let blks0 = state.blocks
+  let st1 = {...state, blocks: []}
+  let blks1 = put(blks0, block_id, {})
+  return {...st1, blocks: put(blks1, block_id, updated_blk)}
+end
+
+private fn ssa_resolve(aliases, id)
+  let cur = id
+  while aliases[cur] != cur
+    set cur = aliases[cur]
+  end
+  return cur
+end
+
+private fn ssa_unique_other(aliases, phi_id, incoming)
+  let same = -1
+  for raw in incoming
+    let resolved = ssa_resolve(aliases, raw)
+    if resolved != phi_id
+      if same >= 0 and same != resolved
+        return -2
+      end
+      set same = resolved
+    end
+  end
+  return same
+end
+
+private fn ssa_simplify(state, start_phi)
+  let cur = state
+  let queue = [start_phi]
+  let q_idx = 0
+  while q_idx < len(queue)
+    let phi = queue[q_idx]
+    set q_idx = q_idx + 1
+    if ssa_resolve(cur.aliases, phi) == phi and cur.phi_active[phi]
+      let same = ssa_unique_other(cur.aliases, phi, cur.phi_args[phi])
+      if same >= 0
+        let u0 = cur.users
+        let pa0 = cur.phi_active
+        let al0 = cur.aliases
+        set cur = {...cur, phi_active: [], aliases: [], users: []}
+        let users = u0[phi]
+        let u1 = put(u0, phi, [])
+        let same_users = u1[same]
+        set u1 = put(u1, same, [])
+        set cur = {
+          ...cur,
+          phi_active: put(pa0, phi, false),
+          aliases: put(al0, phi, same),
+          users: put(u1, same, ssa_push_all(same_users, users))
+        }
+        set queue = ssa_push_all(queue, users)
+      end
+    end
+  end
+  return cur
+end
+
+private fn ssa_record_phi_users(state, phi_id, args)
+  let users = state.users
+  let st1 = {...state, users: []}
+  for arg in args
+    let target = ssa_resolve(st1.aliases, arg)
+    if target != phi_id
+      let list = users[target]
+      set users = put(users, target, [])
+      set users = put(users, target, push(list, phi_id))
+    end
+  end
+  return {...st1, users: users}
+end
+
+private fn ssa_fill_phi_from_preds(state, block_id, phi_id, binding, semantic, origin)
+  let cur = state
+  let preds = cur.blocks[block_id].predecessors
+  if len(preds) == 0
+    return Result.error_with('ssa_undefined_binding', 'an incomplete entry read has no definition')
+  end
+  let args = []
+  for pred in preds
+    let rd = HeyMirSsa.read(cur, pred, binding, semantic, origin)
+    if !rd.ok
+      return rd
+    end
+    set cur = rd.value.state
+    set args = push(args, rd.value.value)
+  end
+  let pargs = cur.phi_args
+  set cur = {...cur, phi_args: []}
+  set cur = {...cur, phi_args: put(pargs, phi_id, args)}
+  set cur = ssa_record_phi_users(cur, phi_id, args)
+  return Result.ok(ssa_simplify(cur, phi_id))
+end
+
+private fn ssa_create_phi(state, block_id, binding, semantic, origin)
+  let created = HeyMirSsa.value(state, semantic, origin)
+  let phi = created.value
+  let cur = created.state
+  if binding != nil
+    let vals0 = cur.values
+    set cur = {...cur, values: []}
+    let vrec = vals0[phi]
+    let vals1 = put(vals0, phi, {})
+    set cur = {...cur, values: put(vals1, phi, {...vrec, binding: {unit_id: binding.unit_id, declaration_id: binding.declaration_id}})}
+  end
+  let ip0 = cur.is_phi
+  let pa0 = cur.phi_active
+  let blks0 = cur.blocks
+  set cur = {...cur, is_phi: [], phi_active: [], blocks: []}
+  let blk = blks0[block_id]
+  let blks1 = put(blks0, block_id, {})
+  if binding != nil
+    set blk = ssa_write_slot(blk, binding, phi)
+  end
+  let phis = blk.phis
+  set blk = {...blk, phis: []}
+  set blk = {...blk, phis: push(phis, phi)}
+  return {state: {...cur, is_phi: put(ip0, phi, true), phi_active: put(pa0, phi, true), blocks: put(blks1, block_id, blk)}, value: phi}
+end
+
+private fn ssa_edge_args(state, source_id, target_id, refs)
+  let tgt = state.blocks[target_id]
+  let pred_idx = -1
+  for i in 0..<len(tgt.predecessors)
+    if tgt.predecessors[i] == source_id
+      set pred_idx = i
+    end
+  end
+  if pred_idx < 0
+    return Result.error_with('ssa_edge', 'terminator successor has no matching predecessor')
+  end
+  let out = []
+  for phi in tgt.phis
+    if state.phi_active[phi]
+      let incoming = state.phi_args[phi]
+      if len(incoming) != len(tgt.predecessors)
+        return Result.error_with('ssa_edge', 'block parameter is incomplete')
+      end
+      set out = push(out, refs[incoming[pred_idx]])
+    end
+  end
+  return Result.ok(out)
+end
+
+private fn ssa_finish_single_block(state, raw_blk, refs)
+  if !raw_blk.sealed or raw_blk.terminator == nil or len(raw_blk.incomplete) != 0
+    return Result.error_with('ssa_unfinished_block', 'every emitted block must be filled and sealed')
+  end
+  let params = []
+  for phi in raw_blk.phis
+    if state.phi_active[phi]
+      set params = push(params, refs[phi])
+    end
+  end
+  let ops = []
+  for op in raw_blk.operations
+    set ops = push(ops, HeyIr.map_values(op, refs))
+  end
+  let term_ops = []
+  for op_id in raw_blk.terminator.operands
+    set term_ops = push(term_ops, refs[op_id])
+  end
+  let edges = []
+  for e in raw_blk.terminator.edges
+    let ea = ssa_edge_args(state, raw_blk.id, e.target, refs)
+    if !ea.ok
+      return ea
+    end
+    set edges = push(edges, {target: e.target, arguments: ea.value})
+  end
+  let term = HeyIr.terminator(raw_blk.terminator.op, term_ops, edges, raw_blk.terminator.origin)
+  return Result.ok(HeyIr.block(raw_blk.id, nil, params, ops, term))
+end
+
+module HeyMirSsa
+  fn start()
+    return {blocks: [], values: [], aliases: [], is_phi: [], phi_active: [], phi_args: [], users: []}
+  end
+
+  fn new_block(state)
+    let blks = state.blocks
+    let id = len(blks)
+    let st1 = {...state, blocks: []}
+    let blk = {id: id, sealed: false, predecessors: [], phis: [], incomplete: [], defs: [], synth_defs: [], operations: [], terminator: nil}
+    return {state: {...st1, blocks: push(blks, blk)}, block: id}
+  end
+
+  fn value(state, semantic, origin)
+    let vals = state.values
+    let als = state.aliases
+    let ip = state.is_phi
+    let pa = state.phi_active
+    let pargs = state.phi_args
+    let usrs = state.users
+    let id = len(vals)
+    let st1 = {...state, values: [], aliases: [], is_phi: [], phi_active: [], phi_args: [], users: []}
+    let v = {id: id, type: semantic, representation: nil, origin: origin, owner: nil}
+    return {
+      state: {
+        ...st1,
+        values: push(vals, v),
+        aliases: push(als, id),
+        is_phi: push(ip, false),
+        phi_active: push(pa, false),
+        phi_args: push(pargs, []),
+        users: push(usrs, [])
+      },
+      value: id
+    }
+  end
+
+  fn canonical(state, value_id)
+    return ssa_resolve(state.aliases, value_id)
+  end
+
+  fn emit(state, block_id, operation)
+    let blk = state.blocks[block_id]
+    if blk.terminator != nil
+      return Result.error_with('ssa_filled_block', 'cannot append an operation after a terminator')
+    end
+    let blks0 = state.blocks
+    let st1 = {...state, blocks: []}
+    let blks1 = put(blks0, block_id, {})
+    let ops = blk.operations
+    set blk = {...blk, operations: []}
+    return Result.ok({...st1, blocks: put(blks1, block_id, {...blk, operations: push(ops, operation)})})
+  end
+
+  fn write(state, block_id, binding, value_id)
+    let blk = state.blocks[block_id]
+    if blk.terminator != nil
+      return Result.error_with('ssa_filled_block', 'cannot change definitions after a block terminator')
+    end
+    let resolved = ssa_resolve(state.aliases, value_id)
+    let blks0 = state.blocks
+    let st1 = {...state, blocks: []}
+    let blks1 = put(blks0, block_id, {})
+    return Result.ok({...st1, blocks: put(blks1, block_id, ssa_write_slot(blk, binding, resolved))})
+  end
+
+  fn read(state, block_id, binding, semantic, origin)
+    let blk = state.blocks[block_id]
+    let found = ssa_read_slot(blk, binding)
+    if found >= 0
+      return Result.ok({state: state, value: ssa_resolve(state.aliases, found)})
+    end
+    if !blk.sealed
+      let created = ssa_create_phi(state, block_id, binding, semantic, origin)
+      let phi_id = created.value
+      let c_st = created.state
+      let blks0 = c_st.blocks
+      let st1 = {...c_st, blocks: []}
+      let blk1 = blks0[block_id]
+      let blks1 = put(blks0, block_id, {})
+      let inc = blk1.incomplete
+      set blk1 = {...blk1, incomplete: []}
+      let inc_item = {phi: phi_id, binding: binding, semantic: semantic, origin: origin}
+      return Result.ok({state: {...st1, blocks: put(blks1, block_id, {...blk1, incomplete: push(inc, inc_item)})}, value: phi_id})
+    end
+    if len(blk.predecessors) == 0
+      return Result.error_with('ssa_undefined_binding', 'a reachable local read has no reaching definition')
+    end
+    if len(blk.predecessors) == 1
+      let single = HeyMirSsa.read(state, blk.predecessors[0], binding, semantic, origin)
+      if !single.ok
+        return single
+      end
+      let raw_v = single.value.value
+      let cur = single.value.state
+      let ans = ssa_resolve(cur.aliases, raw_v)
+      let cblks0 = cur.blocks
+      let cur1 = {...cur, blocks: []}
+      let cblk = cblks0[block_id]
+      let cblks = put(cblks0, block_id, {})
+      return Result.ok({state: {...cur1, blocks: put(cblks, block_id, ssa_write_slot(cblk, binding, ans))}, value: ans})
+    end
+    let created = ssa_create_phi(state, block_id, binding, semantic, origin)
+    let phi_id = created.value
+    let c_st = created.state
+    let filled = ssa_fill_phi_from_preds(c_st, block_id, phi_id, binding, semantic, origin)
+    if !filled.ok
+      return filled
+    end
+    return Result.ok({state: filled.value, value: ssa_resolve(filled.value.aliases, phi_id)})
+  end
+
+  fn merge(state, block_id, incoming, semantic, origin)
+    let blk = state.blocks[block_id]
+    if !blk.sealed or blk.terminator != nil or len(incoming) == 0 or len(incoming) != len(blk.predecessors)
+      return Result.error_with('ssa_merge_edges', 'explicit merge requires all predecessor values in a sealed open block')
+    end
+    for v in incoming
+      if v < 0 or v >= len(state.values)
+        return Result.error_with('ssa_merge_value', 'explicit merge requires existing value identities')
+      end
+    end
+    let created = ssa_create_phi(state, block_id, nil, semantic, origin)
+    let phi_id = created.value
+    let c_st = created.state
+    let pargs = c_st.phi_args
+    let st0 = {...c_st, phi_args: []}
+    let st1 = {...st0, phi_args: put(pargs, phi_id, incoming)}
+    let st2 = ssa_simplify(ssa_record_phi_users(st1, phi_id, incoming), phi_id)
+    return Result.ok({state: st2, value: ssa_resolve(st2.aliases, phi_id)})
+  end
+
+  fn add_predecessor(state, target_id, source_id)
+    let tgt = state.blocks[target_id]
+    if tgt.sealed
+      return Result.error_with('ssa_sealed_block', 'no predecessor may enter a sealed block')
+    end
+    if state.blocks[source_id].terminator == nil
+      return Result.error_with('ssa_unfilled_predecessor', 'finish predecessor definitions before adding its outgoing edge')
+    end
+    for existing in tgt.predecessors
+      if existing == source_id
+        return Result.ok(state)
+      end
+    end
+    let blks0 = state.blocks
+    let st1 = {...state, blocks: []}
+    let blks1 = put(blks0, target_id, {})
+    let preds = tgt.predecessors
+    set tgt = {...tgt, predecessors: []}
+    return Result.ok({...st1, blocks: put(blks1, target_id, {...tgt, predecessors: push(preds, source_id)})})
+  end
+
+  fn seal(state, block_id)
+    let blk = state.blocks[block_id]
+    if blk.sealed
+      return Result.error_with('ssa_sealed_block', 'block was already sealed')
+    end
+    let pending = blk.incomplete
+    let cur = ssa_put_block(state, block_id, {...blk, sealed: true, incomplete: []})
+    for item in pending
+      let filled = ssa_fill_phi_from_preds(cur, block_id, item.phi, item.binding, item.semantic, item.origin)
+      if !filled.ok
+        return filled
+      end
+      set cur = filled.value
+    end
+    return Result.ok(cur)
+  end
+
+  fn terminate(state, block_id, terminator)
+    let blk = state.blocks[block_id]
+    if blk.terminator != nil
+      return Result.error_with('ssa_filled_block', 'a block must have exactly one terminator')
+    end
+    return Result.ok(ssa_put_block(state, block_id, {...blk, terminator: terminator}))
+  end
+
+  fn finish(state)
+    let kept_values = []
+    let remap = []
+    for id in 0..<len(state.values)
+      if state.is_phi[id] and !state.phi_active[id]
+        set remap = push(remap, -1)
+      else
+        let new_id = len(kept_values)
+        set remap = push(remap, new_id)
+        set kept_values = push(kept_values, {...state.values[id], id: new_id})
+      end
+    end
+    let refs = []
+    for id in 0..<len(state.values)
+      set refs = push(refs, remap[ssa_resolve(state.aliases, id)])
+    end
+    let blocks = []
+    for raw_blk in state.blocks
+      let fb = ssa_finish_single_block(state, raw_blk, refs)
+      if !fb.ok
+        return fb
+      end
+      set blocks = push(blocks, fb.value)
+    end
+    return Result.ok({values: kept_values, blocks: blocks, references: refs})
+  end
+end

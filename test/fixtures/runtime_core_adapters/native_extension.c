@@ -1,6 +1,6 @@
 /* A minimal native extension for the runtime core adapter fixture: one
  * nonblocking function and one declared blocking function. */
-#include "jyt_native_abi.h"
+#include "hey_native_abi.h"
 
 static const uint32_t two_i64[] = {HEY_NATIVE_VALUE_I64, HEY_NATIVE_VALUE_I64};
 static const HeyNativeFunctionV1 functions[] = {

@@ -5,9 +5,9 @@ cd "$ROOT"
 OUT=build/regression-android-structural-sdk
 rm -rf "$OUT"
 
-doctor="$(./bin/jayotee mobile android doctor)"
+doctor="$(./bin/heyon mobile android doctor)"
 printf '%s\n' "$doctor" | grep -F 'object_emission_ready=true' >/dev/null
-receipt="$(./bin/jayotee mobile android sdk --out "$OUT")"
+receipt="$(./bin/heyon mobile android sdk --out "$OUT")"
 for marker in 'objects=3' 'arm64_v8a=true' 'emulator_x86_64=true' 'armeabi_v7a=true' 'elf=true' 'native_shared_library=false' 'signed_apk=false'; do
   printf '%s\n' "$receipt" | grep -F "$marker" >/dev/null
 done

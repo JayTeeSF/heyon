@@ -50,7 +50,7 @@ MIR_DIR = if ENV.key?('MIR_DIR') && !ENV['MIR_DIR'].to_s.empty?
             FileUtils.mkdir_p(mdir)
             fix_dir = File.join(ROOT, 'test', 'fixtures', 'compiler', 'real_ir_correction')
             names.each do |name|
-              src = File.join(fix_dir, "#{name}.jyt")
+              src = File.join(fix_dir, "#{name}.hey")
               hir = File.join(mdir, "#{name}.hir.json")
               mir = File.join(mdir, "#{name}.mir.json")
               _, e1, s1 = Open3.capture3(NativeHeyDriver.clean_env(OUT, DRIVER), DRIVER, 'compile-hir', src, hir, chdir: ROOT)

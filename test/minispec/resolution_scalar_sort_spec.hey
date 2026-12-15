@@ -1,0 +1,30 @@
+import 'stdlib:Minispec'
+import 'stdlib:Collections'
+import 'stdlib:HeyProgramResolution'
+
+fn resolution_sort_reference(rows)
+  return Collections.sort_by(rows, resolve_row_identity)
+end
+
+program
+  let s = Minispec.suite('resolution rows use scalar sorting')
+  let rows = []
+  let i = 64
+  while i > 0
+    set rows = push(rows, "call\t0\t0\t" + i + "\t1\t" + i + "\t9\tx")
+    set i = i - 1
+  end
+  let z1 = reset_allocations()
+  let expected = resolution_sort_reference(rows)
+  let baseline = allocations()
+  let z2 = reset_allocations()
+  let actual = resolve_sort_rows(rows)
+  let candidate = allocations()
+  set s = Minispec.to_equal(s, 'same complete sorted rows', actual, expected)
+  set s = Minispec.to_be_true(s, 'allocation counter is live', baseline.xmalloc_bytes > 0)
+  set s = Minispec.to_be_true(s, 'less allocation without decoration', candidate.xmalloc_bytes < baseline.xmalloc_bytes)
+  set s = Minispec.to_equal(s, 'empty', resolve_sort_rows([]), [])
+  set s = Minispec.to_equal(s, 'duplicates remain', resolve_sort_rows(['z', 'a', 'a']), ['a', 'a', 'z'])
+  says 'sort_allocated_bytes baseline=' + baseline.xmalloc_bytes + ' candidate=' + candidate.xmalloc_bytes
+  Minispec.finish(s)
+end

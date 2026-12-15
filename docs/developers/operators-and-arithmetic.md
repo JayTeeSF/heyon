@@ -1,6 +1,6 @@
 # Operators and arithmetic
 
-JAyoTee's operator set is closed. One machine-readable registry owns spelling, forms, precedence, associativity, overridability, semantic operation, failure behavior, HIR meaning, MIR lowering, and LLVM/runtime implementation.
+Heyon's operator set is closed. One machine-readable registry owns spelling, forms, precedence, associativity, overridability, semantic operation, failure behavior, HIR meaning, MIR lowering, and LLVM/runtime implementation.
 
 ## Complete operator surface
 
@@ -44,7 +44,7 @@ From loosest to tightest:
 
 Important groupings:
 
-```jayotee
+```heyon
 !a == b       # (!a) == b
 not a == b    # not (a == b)
 a && b || c   # (a && b) || c
@@ -57,7 +57,7 @@ The parser records these structures. HIR, MIR, and LLVM never split source text 
 
 ## Arithmetic behavior
 
-```jayotee
+```heyon
 2 + 3 * 4
 10 / 3
 7 % 2
@@ -67,7 +67,7 @@ The parser records these structures. HIR, MIR, and LLVM never split source text 
 
 Whole-number division truncates toward zero, and `%` is integer modulo (`Int % Int` — decimal modulo is refused at compile time when operand types are known, and fails at run time otherwise):
 
-```jayotee
+```heyon
 -7 / 2  # -3
 ```
 
@@ -75,18 +75,18 @@ Whole-number division by zero is an error. Decimal division follows floating-poi
 
 Whole-number overflow widens rather than silently wrapping:
 
-```jayotee
+```heyon
 9223372036854775807 + 1
 # 9223372036854775808
 ```
 
-When `JytMirFacts` proves an expression fits signed 64-bit bounds, it runs in raw `i64` CPU registers; unbounded integers run in a single 64-bit register via 63-bit Least Significant Bit (`LSB`) `InlineInt` (`[-2^62, 2^62 - 1]`, zero heap allocation) and promote to a heap `BigInt` on hardware overflow.
+When `HeyMirFacts` proves an expression fits signed 64-bit bounds, it runs in raw `i64` CPU registers; unbounded integers run in a single 64-bit register via 63-bit Least Significant Bit (`LSB`) `InlineInt` (`[-2^62, 2^62 - 1]`, zero heap allocation) and promote to a heap `BigInt` on hardware overflow.
 
 `Math.pow` and `**` preserve a whole result when the mathematics stays whole. Fractional or negative exponents may produce decimals. A complex result is rejected rather than silently producing a complex value or NaN.
 
 Exponentiation is non-associative:
 
-```jayotee
+```heyon
 2 ** 3 ** 2  # syntax error: parenthesize the intended reading
 ```
 
@@ -104,7 +104,7 @@ Write `(2 ** 3) ** 2` or `2 ** (3 ** 2)` explicitly.
 | Bytes | Bytes | the two byte strings joined |
 | list | list | a new list: the left list's elements, then the right list's |
 
-```jayotee
+```heyon
 [1, 2] + [3]        # [1, 2, 3]
 let items = []
 set items = items + [{id: 7}]   # a one-element list
@@ -122,7 +122,7 @@ All boolean forms short-circuit. `&&` and `||` are value-oriented tight forms. `
 
 Bitwise operators use two's-complement integer semantics and lower directly to native `i64` instructions (`and`, `or`, `xor`, `shl`, `ashr`) when operands and shift counts are bounded:
 
-```jayotee
+```heyon
 0b1100 & 0b1010  # 0b1000
 0b1100 | 0b0011  # 0b1111
 0b1100 ^ 0b1010  # 0b0110
@@ -138,7 +138,7 @@ Field access, calls, and indexing bind before surrounding bitwise operations. Sh
 
 ## Ranges and spread
 
-```jayotee
+```heyon
 1 ..< 5  # 1, 2, 3, 4
 1 .. 5   # 1, 2, 3, 4, 5
 
@@ -152,14 +152,14 @@ Field access, calls, and indexing bind before surrounding bitwise operations. Sh
 
 Ordinary bindings never change:
 
-```jayotee
+```heyon
 let count = 0
 set count += 1  # error: count is a fixed binding
 ```
 
 An actor-owned state slot may change while the owner processes a message:
 
-```jayotee
+```heyon
 actor Counter
   state count = 0
 
@@ -173,7 +173,7 @@ The target must be private state owned by an actor, monitor, or supervisor. Loca
 
 ## Module-provided operator meaning
 
-```jayotee
+```heyon
 module MathExtensions
   fn pow(base, exponent)
     # implementation

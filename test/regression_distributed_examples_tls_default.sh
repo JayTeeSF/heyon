@@ -14,7 +14,7 @@
 #
 # THE RULE. Secure by default; plaintext opt-in. The runtime half of this is already enforced --
 # DistTransport refuses an unrecognised mode instead of falling back (test/minispec/
-# dist_transport_mode_spec.jyt). This gate is the SOURCE half: it keeps the examples teaching the
+# dist_transport_mode_spec.hey). This gate is the SOURCE half: it keeps the examples teaching the
 # same rule the transport enforces.
 #
 # 02 and 03 are deliberately NOT in scope: they take no mode parameter at all, use the documented
@@ -29,7 +29,7 @@ RC=0
 red() { printf 'regression_distributed_examples_tls_default: RED: %s\n' "$*" >&2; RC=1; }
 
 FOUND=0
-for f in examples/distributed/*.jyt; do
+for f in examples/distributed/*.hey; do
   # Only examples that actually choose a transport mode are in scope.
   grep -qE "^  let mode = '" "$f" || continue
   FOUND=$((FOUND + 1))

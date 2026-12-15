@@ -1,0 +1,478 @@
+# Static capability & import audit for Hey packages and dependencies (L-IMP-55).
+# Pure-Hey AST analysis over HeyTokens, HeySyntaxTree, and HeyFinalSyntaxNodes.
+
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn pa_add_unique(items, val)
+  if type(val) != 'string' or len(val) == 0
+    return items
+  end
+  if Collections.includes?(items, val)
+    return items
+  end
+  return push(items, val)
+end
+
+private fn pa_add_all_unique(items, more)
+  let out = items
+  for val in more
+    set out = pa_add_unique(out, val)
+  end
+  return out
+end
+
+private fn pa_privileged_caps()
+  return ['env', 'eval', 'ffi', 'filesystem', 'network', 'process']
+end
+
+private fn pa_stdlib_capability(import_spec)
+  if !Text.starts_with?(import_spec, 'stdlib:')
+    return ''
+  end
+  let rest = Text.slice(import_spec, 7, len(import_spec) - 7)
+  let slash = Text.find(rest, '/')
+  let mod_name = rest
+  if slash > 0
+    set mod_name = Text.slice(rest, 0, slash)
+  end
+  if Collections.includes?(['Files', 'Io', 'Archive', 'Tar', 'Sqlite', 'Streams'], mod_name)
+    return 'filesystem'
+  elsif Collections.includes?(['Http', 'Net', 'Socket', 'Web', 'Tls', 'Dns', 'Tcp', 'Udp', 'WebSocket'], mod_name)
+    return 'network'
+  elsif mod_name == 'Process'
+    return 'process'
+  elsif mod_name == 'Env' or mod_name == 'Cli'
+    return 'env'
+  elsif mod_name == 'Ffi'
+    return 'ffi'
+  elsif mod_name == 'Module'
+    return 'dynamic_module'
+  elsif mod_name == 'Reflection'
+    return 'reflection'
+  elsif mod_name == 'Eval'
+    return 'eval'
+  elsif mod_name == 'Crypto'
+    return 'crypto'
+  elsif mod_name == 'Time'
+    return 'time'
+  end
+  return ''
+end
+
+private fn pa_receiver_capability(recv_name)
+  if recv_name == 'Files' or recv_name == 'Io' or recv_name == 'Archive' or recv_name == 'Tar' or recv_name == 'Sqlite'
+    return 'filesystem'
+  elsif recv_name == 'Http' or recv_name == 'Net' or recv_name == 'Socket' or recv_name == 'Web' or recv_name == 'Tls'
+    return 'network'
+  elsif recv_name == 'Process'
+    return 'process'
+  elsif recv_name == 'Env' or recv_name == 'Cli'
+    return 'env'
+  elsif recv_name == 'Ffi'
+    return 'ffi'
+  elsif recv_name == 'Module'
+    return 'dynamic_module'
+  elsif recv_name == 'Reflection'
+    return 'reflection'
+  elsif recv_name == 'Eval'
+    return 'eval'
+  end
+  return ''
+end
+
+private fn pa_bare_call_capability(callee_name)
+  if callee_name == 'embed_bytes' or callee_name == 'embed_text'
+    return 'embedded_assets'
+  elsif Collections.includes?(['file', 'exists?', 'file?', 'directory?', 'read_bytes', 'read_text', 'write_text', 'lines'], callee_name)
+    return 'filesystem'
+  elsif callee_name == 'pipe'
+    return 'process'
+  end
+  return ''
+end
+
+private fn pa_extract_embed_literal(call_node)
+  let args = HeyFinalSyntaxNodes.arguments(call_node)
+  if type(args) != 'array' or len(args) != 1
+    return '<non-literal>'
+  end
+  let arg0 = args[0]
+  if HeyFinalSyntaxNodes.kind_id(arg0) == HeyFinalSyntaxNodes.NK_LITERAL_EXPR() and HeyFinalSyntaxNodes.literal_kind(arg0) == 'STRING'
+    return HeyFinalSyntaxNodes.decoded_value(arg0) + ''
+  end
+  return '<non-literal>'
+end
+
+private fn pa_inspect_call_node(node, caps_in, embeds_in)
+  let caps = caps_in
+  let embeds = embeds_in
+  let kid = HeyFinalSyntaxNodes.kind_id(node)
+  if kid == HeyFinalSyntaxNodes.NK_CALL_EXPR()
+    let callee = HeyFinalSyntaxNodes.callee(node)
+    if callee != nil and HeyFinalSyntaxNodes.kind_id(callee) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      let cname = HeyFinalSyntaxNodes.name(callee) + ''
+      let cap = pa_bare_call_capability(cname)
+      if len(cap) > 0
+        set caps = pa_add_unique(caps, cap)
+      end
+      if cname == 'embed_bytes' or cname == 'embed_text'
+        set embeds = pa_add_unique(embeds, pa_extract_embed_literal(node))
+      end
+    end
+  elsif kid == HeyFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    let recv = HeyFinalSyntaxNodes.receiver(node)
+    if recv != nil and HeyFinalSyntaxNodes.kind_id(recv) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      let rname = HeyFinalSyntaxNodes.name(recv) + ''
+      let mname = HeyFinalSyntaxNodes.member(node) + ''
+      let rcap = pa_receiver_capability(rname)
+      if len(rcap) > 0
+        set caps = pa_add_unique(caps, rcap)
+      end
+      if rname == 'Core' and (mname == 'embed_bytes' or mname == 'embed_text')
+        set caps = pa_add_unique(caps, 'embedded_assets')
+        set embeds = pa_add_unique(embeds, pa_extract_embed_literal(node))
+      end
+    end
+  end
+  return {caps: caps, embeds: embeds}
+end
+
+private fn pa_walk_ast(node, state_in)
+  if node == nil or !HeyFinalSyntaxNodes.node?(node)
+    return state_in
+  end
+  let imports = state_in.imports
+  let caps = state_in.caps
+  let embeds = state_in.embeds
+  let externs = state_in.externs
+  let kid = HeyFinalSyntaxNodes.kind_id(node)
+  if kid == HeyFinalSyntaxNodes.NK_IMPORT_DECL()
+    let plit = HeyFinalSyntaxNodes.path_literal(node)
+    if plit != nil
+      let spec = HeyFinalSyntaxNodes.decoded_value(plit) + ''
+      if len(spec) > 0
+        set imports = pa_add_unique(imports, spec)
+        let scap = pa_stdlib_capability(spec)
+        if len(scap) > 0
+          set caps = pa_add_unique(caps, scap)
+        end
+      end
+    end
+  elsif kid == HeyFinalSyntaxNodes.NK_FUNCTION_DECL() and HeyFinalSyntaxNodes.linkage(node) == 'extern'
+    set caps = pa_add_unique(caps, 'ffi')
+    set externs = pa_add_unique(externs, HeyFinalSyntaxNodes.name(node) + '')
+  elsif kid == HeyFinalSyntaxNodes.NK_CALL_EXPR() or kid == HeyFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    let cr = pa_inspect_call_node(node, caps, embeds)
+    set caps = cr.caps
+    set embeds = cr.embeds
+  end
+  let cur = {imports: imports, caps: caps, embeds: embeds, externs: externs}
+  for child in HeyFinalSyntaxNodes.children(node)
+    set cur = pa_walk_ast(child, cur)
+  end
+  return cur
+end
+
+private fn pa_audit_file(abs_file, rel_label)
+  let raw = Files.read_text(abs_file)
+  let tokens = read_source_text_into_tokens(raw)
+  let st = {imports: [], caps: [], embeds: [], externs: []}
+  if len(tokens) > 0 and tokens[len(tokens) - 1].kind_id == HeyTokens.TOK_EOF()
+    let tree = HeySyntaxTree.parse_tokens(tokens)
+    if tree != nil
+      set st = pa_walk_ast(tree, st)
+    end
+  end
+  return {
+    path: rel_label,
+    imports: Collections.sort_strings(st.imports),
+    capabilities: Collections.sort_strings(st.caps),
+    embedded_assets: Collections.sort_strings(st.embeds),
+    extern_symbols: Collections.sort_strings(st.externs)
+  }
+end
+
+private fn pa_skip_dir?(name)
+  return name == '.hey' or name == '.hey' or name == '.git' or name == 'build' or name == 'dist' or name == 'target' or name == 'node_modules'
+end
+
+private fn pa_collect_hey_files_walk(root, rel_dir, out_in)
+  let cur_dir = root
+  if len(rel_dir) > 0
+    set cur_dir = Files.join(root, rel_dir)
+  end
+  let entries = Files.entries(cur_dir)
+  if type(entries) != 'array'
+    return out_in
+  end
+  let out = out_in
+  for entry in Collections.sort_strings(entries)
+    let name = Files.basename(entry)
+    if !pa_skip_dir?(name)
+      let rel = name
+      if len(rel_dir) > 0
+        set rel = rel_dir + '/' + name
+      end
+      let full = Files.join(root, rel)
+      if Files.directory?(full)
+        set out = pa_collect_hey_files_walk(root, rel, out)
+      elsif Files.file?(full) and (Text.ends_with?(name, '.hey') or Text.ends_with?(name, '.heyx'))
+        set out = pa_add_unique(out, rel)
+      end
+    end
+  end
+  return out
+end
+
+private fn pa_manifest_declared_files(root, man)
+  let rels = []
+  if type(man) == 'object'
+    if has?(man, 'modules') and type(man.modules) == 'object'
+      for alias in Collections.sort_strings(keys(man.modules))
+        let rel = man.modules[alias]
+        if type(rel) == 'string' and (Text.ends_with?(rel, '.hey') or Text.ends_with?(rel, '.heyx')) and Files.file?(Files.join(root, rel))
+          set rels = pa_add_unique(rels, rel)
+        end
+      end
+    end
+    if has?(man, 'files') and type(man.files) == 'array'
+      for rel in man.files
+        if type(rel) == 'string' and (Text.ends_with?(rel, '.hey') or Text.ends_with?(rel, '.heyx')) and Files.file?(Files.join(root, rel))
+          set rels = pa_add_unique(rels, rel)
+        end
+      end
+    end
+  end
+  return pa_collect_hey_files_walk(root, '', rels)
+end
+
+private fn pa_read_manifest(root)
+  let loc = Files.join(root, 'hey-package.json')
+  if !Files.file?(loc)
+    return nil
+  end
+  let decoded = Json.decode_result(Files.read_text(loc))
+  if !decoded.ok or type(decoded.value) != 'object'
+    return nil
+  end
+  return decoded.value
+end
+
+private fn pa_audit_package_tree(root, pkg_name, pkg_version, man)
+  let rel_files = pa_manifest_declared_files(root, man)
+  let mods = []
+  let all_caps = []
+  let all_embeds = []
+  if type(man) == 'object' and has?(man, 'native') and man.native != nil
+    set all_caps = pa_add_unique(all_caps, 'ffi')
+  end
+  for rel in Collections.sort_strings(rel_files)
+    let mrep = pa_audit_file(Files.join(root, rel), rel)
+    set all_caps = pa_add_all_unique(all_caps, mrep.capabilities)
+    set all_embeds = pa_add_all_unique(all_embeds, mrep.embedded_assets)
+    set mods = push(mods, mrep)
+  end
+  return {
+    name: pkg_name,
+    version: pkg_version,
+    capabilities: Collections.sort_strings(all_caps),
+    embedded_assets: Collections.sort_strings(all_embeds),
+    modules: mods
+  }
+end
+
+private fn pa_audit_dependencies(root)
+  let deps = []
+  let pkg_dir = Files.join(root, '.hey/packages')
+  if !Files.directory?(pkg_dir)
+    return deps
+  end
+  let lock_loc = Files.join(root, 'hey.lock.json')
+  if Files.file?(lock_loc)
+    let decoded = Json.decode_result(Files.read_text(lock_loc))
+    if decoded.ok and type(decoded.value) == 'object' and has?(decoded.value, 'packages') and type(decoded.value.packages) == 'object'
+      for pname in Collections.sort_strings(keys(decoded.value.packages))
+        let entry = decoded.value.packages[pname]
+        if type(entry) == 'object' and has?(entry, 'version') and type(entry.version) == 'string'
+          let dep_root = Files.join(Files.join(pkg_dir, pname), entry.version)
+          if Files.directory?(dep_root)
+            set deps = push(deps, pa_audit_package_tree(dep_root, pname, entry.version, pa_read_manifest(dep_root)))
+          end
+        end
+      end
+      return deps
+    end
+  end
+  for pentry in Collections.sort_strings(Files.entries(pkg_dir))
+    let pname = Files.basename(pentry)
+    let pdir = Files.join(pkg_dir, pname)
+    if Files.directory?(pdir)
+      for ventry in Collections.sort_strings(Files.entries(pdir))
+        let ver = Files.basename(ventry)
+        let vdir = Files.join(pdir, ver)
+        if Files.directory?(vdir)
+          set deps = push(deps, pa_audit_package_tree(vdir, pname, ver, pa_read_manifest(vdir)))
+        end
+      end
+    end
+  end
+  return deps
+end
+
+private fn pa_cap_sources(mods, deps, cap)
+  let srcs = []
+  for m in mods
+    if Collections.includes?(m.capabilities, cap)
+      set srcs = pa_add_unique(srcs, m.path)
+    end
+  end
+  for d in deps
+    if Collections.includes?(d.capabilities, cap)
+      set srcs = pa_add_unique(srcs, d.name + '@' + d.version)
+    end
+  end
+  return Collections.sort_strings(srcs)
+end
+
+private fn pa_build_findings(caps_declared, granted, used, mods, deps)
+  let undeclared = []
+  let findings = []
+  let priv = pa_privileged_caps()
+  for cap in used
+    let is_granted = Collections.includes?(granted, cap)
+    let should_flag = (caps_declared and !is_granted) or (!caps_declared and Collections.includes?(priv, cap))
+    if should_flag
+      set undeclared = push(undeclared, cap)
+      let srcs = pa_cap_sources(mods, deps, cap)
+      let reason = "capability '" + cap + "' is used in [" + Text.join(srcs, ', ') + "] but not declared in hey-package.json capabilities"
+      set findings = push(findings, {severity: 'warning', code: 'undeclared_capability', capability: cap, sources: srcs, message: reason})
+    end
+  end
+  return {undeclared: undeclared, findings: findings}
+end
+
+private fn pa_extract_granted(man)
+  if type(man) != 'object' or !has?(man, 'capabilities') or type(man.capabilities) != 'array'
+    return {declared: false, granted: []}
+  end
+  let out = []
+  for item in man.capabilities
+    if type(item) == 'string' and len(item) > 0
+      set out = pa_add_unique(out, item)
+    end
+  end
+  return {declared: true, granted: Collections.sort_strings(out)}
+end
+
+private fn pa_load_target_tree(root)
+  let pkg_name = Files.basename(root)
+  let pkg_ver = '0.0.0'
+  if Files.file?(root)
+    let mrep = pa_audit_file(root, pkg_name)
+    return {man: nil, tree: {name: pkg_name, version: pkg_ver, capabilities: mrep.capabilities, embedded_assets: mrep.embedded_assets, modules: [mrep]}}
+  end
+  let man = pa_read_manifest(root)
+  if type(man) == 'object'
+    if has?(man, 'name') and type(man.name) == 'string' and len(man.name) > 0
+      set pkg_name = man.name
+    end
+    if has?(man, 'version') and type(man.version) == 'string' and len(man.version) > 0
+      set pkg_ver = man.version
+    end
+  end
+  return {man: man, tree: pa_audit_package_tree(root, pkg_name, pkg_ver, man)}
+end
+
+private fn pa_build_report(target_dir)
+  let root = target_dir
+  if len(root) == 0
+    set root = '.'
+  end
+  if !Files.exists?(root)
+    return Result.error_with('package_audit_missing', 'audit target does not exist: ' + root)
+  end
+  let loaded = pa_load_target_tree(root)
+  let pkg_tree = loaded.tree
+  let deps = []
+  if Files.directory?(root)
+    set deps = pa_audit_dependencies(root)
+  end
+  let used = pkg_tree.capabilities
+  let all_embeds = pkg_tree.embedded_assets
+  for d in deps
+    set used = pa_add_all_unique(used, d.capabilities)
+    set all_embeds = pa_add_all_unique(all_embeds, d.embedded_assets)
+  end
+  let ginfo = pa_extract_granted(loaded.man)
+  let fnd = pa_build_findings(ginfo.declared, ginfo.granted, Collections.sort_strings(used), pkg_tree.modules, deps)
+  let status = 'clean'
+  if len(fnd.undeclared) > 0
+    set status = 'flagged'
+  end
+  return Result.ok({kind: 'hey_package_audit', package: pkg_tree.name, version: pkg_tree.version, root: root, status: status, capabilities_declared: ginfo.declared, granted_capabilities: ginfo.granted, used_capabilities: Collections.sort_strings(used), undeclared_capabilities: fnd.undeclared, embedded_assets: Collections.sort_strings(all_embeds), modules: pkg_tree.modules, dependencies: deps, findings: fnd.findings})
+end
+
+private fn pa_pad(text, width)
+  let out = text
+  while len(out) < width
+    set out = out + ' '
+  end
+  return out
+end
+
+private fn pa_format_list(items)
+  if len(items) == 0
+    return 'none'
+  end
+  return Text.join(items, ', ')
+end
+
+private fn pa_render_table_lines(report)
+  let lines = [
+    'Package Audit: ' + report.package + '@' + report.version + ' (' + report.root + ')',
+    'Status: ' + report.status + ' | Granted: ' + pa_format_list(report.granted_capabilities) + ' | Used: ' + pa_format_list(report.used_capabilities) + ' | Undeclared: ' + pa_format_list(report.undeclared_capabilities),
+    '--------------------------------------------------------------------------------',
+    pa_pad('MODULE', 28) + ' | ' + pa_pad('CAPABILITIES', 26) + ' | ' + 'IMPORTS / EMBEDS',
+    '--------------------------------------------------------------------------------'
+  ]
+  for m in report.modules
+    let detail = pa_format_list(m.imports)
+    if len(m.embedded_assets) > 0
+      set detail = detail + ' | embeds: ' + Text.join(m.embedded_assets, ', ')
+    end
+    set lines = push(lines, pa_pad(m.path, 28) + ' | ' + pa_pad(pa_format_list(m.capabilities), 26) + ' | ' + detail)
+  end
+  for d in report.dependencies
+    set lines = push(lines, pa_pad('dep:' + d.name + '@' + d.version, 28) + ' | ' + pa_pad(pa_format_list(d.capabilities), 26) + ' | modules=' + to_s(len(d.modules)))
+  end
+  if len(report.findings) > 0
+    set lines = push(lines, 'Findings:')
+    for f in report.findings
+      set lines = push(lines, '  [UNDECLARED] ' + f.capability + ': ' + f.message)
+    end
+  end
+  return lines
+end
+
+module PackageAudit
+  exposes audit, report_lines, report_json forms: [:qualified, :dotted]
+
+  fn audit(target_dir)
+    return pa_build_report(target_dir)
+  end
+
+  fn report_lines(report)
+    return pa_render_table_lines(report)
+  end
+
+  fn report_json(report)
+    return Json.encode_canonical(report)
+  end
+end

@@ -15,9 +15,9 @@ language: identifiers, numbers, string literals, punctuation. A
 builds a tree-shaped description of the program (traditionally an
 **AST**, abstract syntax tree).
 
-## How JAyoTee organizes the same work
+## How Heyon organizes the same work
 
-JAyoTee's syntax is *line-oriented* (Chapter 3: one statement per line,
+Heyon's syntax is *line-oriented* (Chapter 3: one statement per line,
 blocks closed by `end`, with bracket continuation as the one
 exception — a statement continues across lines while a `(`, `[`, or
 `{` it opened is unclosed). The parser leans into that: instead of a
@@ -36,7 +36,7 @@ import resolved.
 
 ```mermaid
 flowchart LR
-    T[".jyt text"] --> N["normalize lines<br/>(strings, heredocs)"]
+    T[".hey text"] --> N["normalize lines<br/>(strings, heredocs)"]
     N --> S["classify statements<br/>+ fold blocks by end"]
     S --> I["resolve imports,<br/>parse imported modules"]
     I --> G["program graph<br/>(forms + bodies)"]
@@ -58,12 +58,12 @@ Two practical features round out the front end:
   never re-parsed. The cache format carries a schema version so a
   parser change can invalidate stale entries wholesale.
 
-## Where it lives: `stdlib/HeyParser.jyt`
+## Where it lives: `stdlib/HeyParser.hey`
 
 One module, ~1,800 lines. Its public face (from the `module` block at
 the bottom of the file):
 
-```jayotee
+```heyon
 module HeyParser
   fn statement(source, line_no, text)      # classify one line
   fn parse_text(source, text)              # whole-program parse of a string
@@ -95,7 +95,7 @@ bottom exports the short public names.
 
 ## Discussion questions
 
-1. Line-oriented syntax simplified JAyoTee's front end (no freeform
+1. Line-oriented syntax simplified Heyon's front end (no freeform
    token stream). What syntax *features* does a language give up by
    making newlines significant?
 2. Import resolution during parsing means later stages see one merged

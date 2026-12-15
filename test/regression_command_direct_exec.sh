@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 mkdir -p build/regression-command
-cat > build/regression-command/command_fast_path.jyt <<'HEY'
+cat > build/regression-command/command_fast_path.hey <<'HEY'
 program
   let direct = command('printf fast')
   if direct['ok'] == false
@@ -21,4 +21,4 @@ program
   says 'command direct exec ok'
 end
 HEY
-./bin/jayotee build/regression-command/command_fast_path.jyt | grep 'command direct exec ok' >/dev/null
+./bin/heyon build/regression-command/command_fast_path.hey | grep 'command direct exec ok' >/dev/null

@@ -14,9 +14,9 @@ test -f "$REGISTRY" || { echo "missing $REGISTRY" >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-JYT_PM_WORK="$tmp/work"
-export JYT_PM_WORK
-mkdir -p "$JYT_PM_WORK"
+HEY_PM_WORK="$tmp/work"
+export HEY_PM_WORK
+mkdir -p "$HEY_PM_WORK"
 
 # A. registry shape
 "$HARNESS" verify >"$tmp/verify.out"
@@ -43,7 +43,7 @@ grep -v '^#' "$REGISTRY" | while IFS="$TAB" read -r id product phases evidence c
 done
 
 # D. bounded execution
-grep -F 'Process.run_argv_timeout(' tools/product_matrix/jyt_product_matrix.jyt >/dev/null \
+grep -F 'Process.run_argv_timeout(' tools/product_matrix/hey_product_matrix.hey >/dev/null \
   || { echo "harness no longer wraps commands in timeout" >&2; exit 1; }
 
 # C. default capture policy + B. receipt schema
@@ -125,13 +125,13 @@ HEY_PRODUCT_MATRIX_TEST_MISSING=1 \
   >"$tmp/missing.out" 2>&1 || true
 # Re-run the same row with the site repo pointed at a path that cannot exist.
 absent="$tmp/absent"
-JYT_SITE_REPO='' "$HARNESS" capture --phase baseline --out "$absent" --id cli-dailies-index-sentinel \
+HEY_SITE_REPO='' "$HARNESS" capture --phase baseline --out "$absent" --id cli-dailies-index-sentinel \
   >"$tmp/absent.out" 2>&1 || { cat "$tmp/absent.out" >&2; echo "absent-requirement capture aborted" >&2; exit 1; }
 line=$(grep -v '^#' "$absent/INDEX.tsv" | awk -F'\t' '$1 == "cli-dailies-index-sentinel" {print; exit}')
 status=$(printf '%s' "$line" | cut -f5)
 result=$(printf '%s' "$line" | cut -f6)
 if [ "$status" = captured ]; then
-  # JYT_SITE_REPO has a default, so a satisfied host still captures: accept a captured pass, never a fail dressed up as a missing requirement.
+  # HEY_SITE_REPO has a default, so a satisfied host still captures: accept a captured pass, never a fail dressed up as a missing requirement.
   [ "$result" = pass ] || { echo "sentinel captured but did not pass: $line" >&2; exit 1; }
 else
   [ "$result" = blocked ] || { echo "unsatisfied requirement reported as $result" >&2; exit 1; }

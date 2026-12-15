@@ -1,19 +1,19 @@
 # Documentation organization
 
-JAyoTee separates stable public documentation from current implementation status and operational history.
+Heyon separates stable public documentation from current implementation status and operational history.
 
 ```text
 docs/
   public-docs.tsv          curated public catalog
   publication-status.tsv  one transition/stability banner
-  developers/              people writing JAyoTee programs
+  developers/              people writing Heyon programs
   humans/                  language/compiler/runtime maintainers
   agents/                  operational handoff; not public language docs
 ```
 
 ## Public site
 
-`./bin/jayotee docs publish` renders the curated `public-docs.tsv` catalog and atomically replaces the destination after validation. The default destination is `${HEY_DOCS_OUT:-$HOME/hey_docs}`.
+`./bin/heyon docs publish` renders the curated `public-docs.tsv` catalog and atomically replaces the destination after validation. The default destination is `${HEY_DOCS_OUT:-$HOME/hey_docs}`.
 
 The public catalog includes durable developer guidance and selected stable maintainer references. It excludes:
 
@@ -23,7 +23,7 @@ The public catalog includes durable developer guidance and selected stable maint
 - application-specific scratch documents;
 - pages whose primary purpose is reporting a temporary red/green gate.
 
-`./bin/jayotee doc-site --kind all` remains an internal audit view and must not be used as the public publishing command.
+`./bin/heyon doc-site --kind all` remains an internal audit view and must not be used as the public publishing command.
 
 ## Developer pages
 

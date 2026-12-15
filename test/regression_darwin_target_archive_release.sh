@@ -8,19 +8,19 @@ case "$(uname -s):$(uname -m)" in
   *) echo "darwin target archive release regression skipped host=$(uname -s):$(uname -m)"; exit 0 ;;
 esac
 
-version=$(./bin/subcmds/jayotee-version current)
+version=$(./bin/subcmds/heyon-version current)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 sdk=$tmp/contained-sdk
 archive=$tmp/hey-$version-darwin-arm64.tar.gz
 
-JYT_TARGET_RECEIPT_MODE=required JYT_DARWIN_SDK_EXPORT="$sdk" \
+HEY_TARGET_RECEIPT_MODE=required HEY_DARWIN_SDK_EXPORT="$sdk" \
   test/regression_darwin_sdk_target_closure.sh > "$tmp/closure.out"
 grep -x 'darwin target-contained SDK and run bundle regression ok path_scrubbed=true relocated=true signed=true aliases=symlinks linker=explicit diagnostics=staged' "$tmp/closure.out" >/dev/null
 grep -F 'self_contained_sdk=true' "$sdk/lib/hey/toolchain/STATUS.md" >/dev/null
 
-./bin/jayotee target pack --sdk "$sdk" --target darwin-arm64 --out "$archive" > "$tmp/pack.out"
-./bin/jayotee target verify --archive "$archive" --target darwin-arm64 --extract-to "$tmp/extracted" \
+./bin/heyon target pack --sdk "$sdk" --target darwin-arm64 --out "$archive" > "$tmp/pack.out"
+./bin/heyon target verify --archive "$archive" --target darwin-arm64 --extract-to "$tmp/extracted" \
   --compiler-smoke > "$tmp/verify.out"
 grep -x "target archive verify ok version=$version target=darwin-arm64 checksums=true provenance=true publication_ready=false relocated=true native_execution=passed" "$tmp/verify.out" >/dev/null
 grep -x "target archive compiler smoke target=darwin-arm64 status=passed reflection_embedded=true unrelated_source=true" "$tmp/verify.out" >/dev/null
@@ -34,16 +34,16 @@ mkdir -p "$tmp/unrelated"
 (
   cd "$tmp/unrelated"
   env \
-    -u JYT_ROOT \
+    -u HEY_ROOT \
     -u HEY_STDLIB_HEYC \
     -u HEY_SELFC_SEED_COMPILER \
-    -u JYT_STDLIB_PATH \
-    -u JYT_RUN_CACHE_DIR \
+    -u HEY_STDLIB_PATH \
+    -u HEY_RUN_CACHE_DIR \
     PATH=/nonexistent \
     DYLD_LIBRARY_PATH=/nonexistent \
     HOME="$tmp/home" \
-    "$installed/bin/jayotee-selfc" \
-      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.jyt" \
+    "$installed/bin/heyon-selfc" \
+      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.hey" \
       -o "$tmp/unrelated/archive-app" >/dev/null
 )
 

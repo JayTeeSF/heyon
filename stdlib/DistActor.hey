@@ -1,0 +1,396 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: location-transparent distributed ActorRef, remote send/call/monitor/link, naming, and placement
+
+import 'stdlib:Actor'
+import 'stdlib:Codec'
+import 'stdlib:DistCluster'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+
+private extern fn dist_actor_bind_node_ext(node_info) = hey_llvm_dist_actor_bind_node_i64(boxed) -> bool
+private extern fn dist_actor_register_hook_ext(hook_fn) = hey_llvm_dist_actor_register_hook_i64(boxed) -> bool
+private extern fn dist_actor_make_proxy_ext(proxy_spec) = hey_llvm_dist_actor_make_proxy_value(boxed) -> boxed
+private extern fn dist_actor_info_ext(actor_val) = hey_llvm_dist_actor_info_value(boxed) -> boxed
+private extern fn dist_actor_notify_down_ext(node_name, incarnation, remote_pid, reason) = hey_llvm_dist_actor_notify_down_i64(boxed, boxed, i64, boxed) -> i64
+private extern fn dist_actor_seed_defs_ext() = hey_llvm_dist_actor_seed_defs_value() -> boxed :seeds_actors
+private extern fn dist_actor_def_name_ext(def_or_name) = hey_llvm_dist_actor_def_name_value(boxed) -> boxed
+private extern fn dist_actor_spawn_by_def_ext(def_or_name, args_arr) = hey_llvm_dist_actor_spawn_by_def_value(boxed, boxed) -> boxed
+private extern fn actor_state_get_ext(slot) = hey_llvm_dist_state_get_value(i64) -> boxed
+private extern fn actor_state_set_ext(slot, val) = hey_llvm_dist_state_set_i64(i64, boxed) -> bool
+private extern fn actor_state_step_ext(slot, step_fn, arg) = hey_llvm_dist_state_step_value(i64, boxed, boxed) -> boxed
+
+private fn dact_step_reg_put(st, arg)
+  if type(st) != 'object'
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let reg = cur.registry
+  set cur = put(cur, 'registry', {})
+  set reg = put(reg, arg.name, arg.ref)
+  return {state: put(cur, 'registry', reg), out: true, notify: true}
+end
+
+private fn dact_step_add_watch(st, w)
+  if type(st) != 'object'
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let ws = cur.remote_watchers
+  set cur = put(cur, 'remote_watchers', [])
+  set ws = push(ws, w)
+  return {state: put(cur, 'remote_watchers', ws), out: true, notify: false}
+end
+
+private fn dact_step_keep_watches(st, next_ws)
+  if type(st) != 'object'
+    return {state: st, out: false, notify: false}
+  end
+  return {state: put(st, 'remote_watchers', next_ws), out: true, notify: false}
+end
+
+private fn dact_resolve_local_target(pid_num, actor_name)
+  if type(pid_num) == 'integer' and pid_num > 0
+    return pid_num
+  end
+  if type(actor_name) == 'string' and actor_name != ''
+    let st = actor_state_get_ext(1)
+    if type(st) == 'object' and has?(st.registry, actor_name)
+      let ref = st.registry[actor_name]
+      let sn = Cluster.self_node()
+      if sn != nil and ref.node_name == sn.name and ref.pid > 0
+        return ref.pid
+      end
+    end
+  end
+  return -1
+end
+
+private fn dact_hook_dispatch(op, rec, arg)
+  if op == 'send'
+    let msg_env = {op: 'actor_send', pid: rec.pid, actor_name: rec.actor_name, to_incarnation: rec.node_incarnation, body: arg}
+    let _ = Cluster.send_node(rec.node_name, DistTransport.ft_actor_send(), DistTransport.chan_actor(), msg_env)
+    return true
+  end
+  if op == 'call'
+    let req = {op: 'actor_call', pid: rec.pid, actor_name: rec.actor_name, to_incarnation: rec.node_incarnation, body: arg.body, timeout_ms: arg.timeout_ms}
+    let rpc = Cluster.rpc_node(rec.node_name, DistTransport.chan_actor(), req, arg.timeout_ms)
+    if Result.error?(rpc)
+      return Result.error_with(Result.code(rpc), Result.message(rpc))
+    end
+    let rv = Result.value(rpc)
+    if type(rv) == 'object' and has?(rv, 'call_ok') and !rv.call_ok
+      return Result.error_with(rv.code, rv.message)
+    end
+    if type(rv) == 'object' and has?(rv, 'reply')
+      return Result.ok(rv.reply)
+    end
+    return Result.ok(rv)
+  end
+  if op == 'monitor' or op == 'link'
+    let sn = Cluster.self_node()
+    if sn == nil
+      return false
+    end
+    let nd = Cluster.node_by_name(rec.node_name)
+    if nd == nil or nd.state == 'dead'
+      let _ = dist_actor_notify_down_ext(rec.node_name, rec.node_incarnation, rec.pid, 'noconnection')
+      return false
+    end
+    let w_env = {op: 'actor_watch', pid: rec.pid, actor_name: rec.actor_name, to_incarnation: rec.node_incarnation, watcher_node: sn.name, watcher_incarnation: sn.incarnation}
+    let sent = Cluster.send_node(rec.node_name, DistTransport.ft_actor_monitor(), DistTransport.chan_actor(), w_env)
+    if Result.error?(sent)
+      let _ = dist_actor_notify_down_ext(rec.node_name, rec.node_incarnation, rec.pid, 'noconnection')
+    end
+    return true
+  end
+  return false
+end
+
+private fn dact_node_supports_def?(node_rec, def_name)
+  if node_rec.state != 'alive'
+    return false
+  end
+  if !has?(node_rec, 'capabilities') or !has?(node_rec.capabilities, 'actor_defs')
+    return true
+  end
+  let defs = node_rec.capabilities.actor_defs
+  if len(defs) == 0
+    return true
+  end
+  for d in defs
+    if d == def_name
+      return true
+    end
+  end
+  return false
+end
+
+private fn dact_select_spawn_node(target, def_name)
+  let sn = Cluster.self_node()
+  if sn == nil
+    return ''
+  end
+  if type(target) == 'string' and target != '' and target != 'least_loaded'
+    return target
+  end
+  if type(target) == 'object' and has?(target, 'name') and type(target.name) == 'string'
+    return target.name
+  end
+  let all = Cluster.nodes()
+  let best_name = ''
+  let best_score = 999999999
+  for n in all
+    if dact_node_supports_def?(n, def_name)
+      let score = 0
+      if has?(n, 'load') and type(n.load) == 'object'
+        set score = n.load.actor_count + n.load.inflight_jobs * 2
+      end
+      if best_name == '' or score < best_score
+        set best_name = n.name
+        set best_score = score
+      end
+    end
+  end
+  if best_name == ''
+    return sn.name
+  end
+  return best_name
+end
+
+private fn dact_handle_watch_msg(msg, sn)
+  if has?(msg, 'to_incarnation') and msg.to_incarnation != '' and msg.to_incarnation != sn.incarnation
+    let _ = Cluster.send_node(msg.watcher_node, DistTransport.ft_actor_down(), DistTransport.chan_actor(), {op: 'actor_exited', pid: msg.pid, node_name: sn.name, incarnation: msg.to_incarnation, reason: 'noproc'})
+    return true
+  end
+  let pid_num = dact_resolve_local_target(msg.pid, msg.actor_name)
+  if pid_num <= 0
+    let _ = Cluster.send_node(msg.watcher_node, DistTransport.ft_actor_down(), DistTransport.chan_actor(), {op: 'actor_exited', pid: msg.pid, node_name: sn.name, incarnation: sn.incarnation, reason: 'noproc'})
+    return true
+  end
+  let _ = actor_state_step_ext(1, dact_step_add_watch, {pid: pid_num, watcher_node: msg.watcher_node, watcher_incarnation: msg.watcher_incarnation})
+  let _ = DistActor.tick_watches()
+  return true
+end
+
+private fn dact_handle_inbound_call(req, sn)
+  if has?(req, 'to_incarnation') and req.to_incarnation != '' and req.to_incarnation != sn.incarnation
+    return Result.ok({call_ok: false, code: 'stale_incarnation', message: 'target node incarnation changed'})
+  end
+  let pid_num = dact_resolve_local_target(req.pid, req.actor_name)
+  if pid_num <= 0
+    return Result.ok({call_ok: false, code: 'no_actor', message: 'remote actor target not found'})
+  end
+  let out = Actor.call(pid_num, req.body, req.timeout_ms)
+  if Result.error?(out)
+    return Result.ok({call_ok: false, code: Result.code(out), message: Result.message(out)})
+  end
+  return Result.ok({call_ok: true, reply: Result.value(out)})
+end
+
+module DistActor
+  exposes seed_defs, init_state, stop_state, register, whereis, try_spawn_on, spawn_on, handle_frame, handle_rpc, on_peer_dead, tick_watches, registry_snapshot, ingest_registry forms: [:qualified, :dotted]
+
+  fn seed_defs()
+    return dist_actor_seed_defs_ext()
+  end
+
+  fn init_state(self_node)
+    let _ = actor_state_set_ext(1, {registry: {}, remote_watchers: []})
+    let _ = dist_actor_register_hook_ext(dact_hook_dispatch)
+    let _ = dist_actor_bind_node_ext(self_node)
+    return true
+  end
+
+  fn stop_state()
+    let _ = dist_actor_bind_node_ext(nil)
+    let _ = actor_state_set_ext(1, nil)
+    return true
+  end
+
+  fn registry_snapshot()
+    let st = actor_state_get_ext(1)
+    if type(st) != 'object'
+      return {}
+    end
+    return st.registry
+  end
+
+  fn ingest_registry(reg_map)
+    if type(reg_map) != 'object'
+      return false
+    end
+    for k in keys(reg_map)
+      let _ = actor_state_step_ext(1, dact_step_reg_put, {name: k, ref: reg_map[k]})
+    end
+    return true
+  end
+
+  fn register(name, actor_val)
+    let ref = dist_actor_info_ext(actor_val)
+    if type(ref) != 'object'
+      return false
+    end
+    let named_ref = put(ref, 'actor_name', name)
+    let _ = actor_state_step_ext(1, dact_step_reg_put, {name: name, ref: named_ref})
+    let _ = Cluster.broadcast_control({op: 'actor_reg_put', name: name, ref: named_ref})
+    return true
+  end
+
+  fn whereis(name)
+    let st = actor_state_get_ext(1)
+    if type(st) == 'object' and has?(st.registry, name)
+      let ref = st.registry[name]
+      let nd = Cluster.node_by_name(ref.node_name)
+      if nd != nil and nd.state != 'dead' and (nd.incarnation == '' or nd.incarnation == ref.node_incarnation)
+        return dist_actor_make_proxy_ext(ref)
+      end
+    end
+    for n in Cluster.nodes()
+      let sn = Cluster.self_node()
+      if sn != nil and n.name != sn.name and n.state != 'dead'
+        let r = Cluster.rpc_node(n.name, DistTransport.chan_actor(), {op: 'actor_whereis', name: name}, 1500)
+        if Result.ok?(r) and type(Result.value(r)) == 'object' and has?(Result.value(r), 'found') and Result.value(r).found
+          let ref2 = Result.value(r).ref
+          let _ = actor_state_step_ext(1, dact_step_reg_put, {name: name, ref: ref2})
+          return dist_actor_make_proxy_ext(ref2)
+        end
+      end
+    end
+    return nil
+  end
+
+  fn try_spawn_on(target, actor_def, args_arr)
+    let _ = DistActor.seed_defs()
+    let def_name = dist_actor_def_name_ext(actor_def)
+    if def_name == ''
+      return Result.error_with('unknown_actor_def', 'spawn_on expects an actor definition')
+    end
+    let dest = dact_select_spawn_node(target, def_name)
+    let sn = Cluster.self_node()
+    if sn == nil or dest == sn.name
+      return dist_actor_spawn_by_def_ext(actor_def, args_arr)
+    end
+    let rpc = Cluster.rpc_node(dest, DistTransport.chan_actor(), {op: 'actor_spawn', def_name: def_name, args: args_arr}, 5000)
+    if Result.error?(rpc)
+      return rpc
+    end
+    let rv = Result.value(rpc)
+    if type(rv) == 'object' and has?(rv, 'actor') and rv.actor != nil
+      return Result.ok(rv.actor)
+    end
+    return Result.error_with('spawn_failed', 'remote spawn failed on ' + dest)
+  end
+
+  fn spawn_on(target, actor_def, args_arr)
+    let res = DistActor.try_spawn_on(target, actor_def, args_arr)
+    if Result.error?(res)
+      fail Result.code(res) + ': ' + Result.message(res)
+    end
+    return Result.value(res)
+  end
+
+  fn on_peer_dead(dead_node, reason)
+    let eff = reason
+    if eff == '' or eff == 'bye' or eff == 'heartbeat_timeout'
+      set eff = 'noconnection'
+    end
+    return dist_actor_notify_down_ext(dead_node.name, dead_node.incarnation, 0, eff)
+  end
+
+  fn tick_watches()
+    let st = actor_state_get_ext(1)
+    let sn = Cluster.self_node()
+    if type(st) != 'object' or sn == nil or len(st.remote_watchers) == 0
+      return 0
+    end
+    let kept = []
+    let fired = 0
+    for w in st.remote_watchers
+      let h = actor_by_pid(w.pid)
+      let exited = true
+      let reason = 'normal'
+      if h != nil
+        let info = actor_info(h)
+        if type(info) == 'object' and has?(info, 'status') and info.status != 'exited' and info.status != 'stopped'
+          set exited = false
+        elsif type(info) == 'object' and has?(info, 'exit_reason') and type(info.exit_reason) == 'string' and info.exit_reason != ''
+          set reason = info.exit_reason
+        end
+      end
+      if exited
+        let _ = Cluster.send_node(w.watcher_node, DistTransport.ft_actor_down(), DistTransport.chan_actor(), {op: 'actor_exited', pid: w.pid, node_name: sn.name, incarnation: sn.incarnation, reason: reason})
+        set fired = fired + 1
+      else
+        set kept = push(kept, w)
+      end
+    end
+    if fired > 0
+      let _ = actor_state_step_ext(1, dact_step_keep_watches, kept)
+    end
+    return fired
+  end
+
+  fn handle_frame(ev)
+    if len(ev.payload) == 0
+      return false
+    end
+    let dec = Codec.decode(ev.payload, Codec.default_limits())
+    if Result.error?(dec) or type(Result.value(dec)) != 'object'
+      return false
+    end
+    let msg = Result.value(dec)
+    let sn = Cluster.self_node()
+    if sn == nil or !has?(msg, 'op')
+      return false
+    end
+    if msg.op == 'actor_reg_put'
+      let _ = actor_state_step_ext(1, dact_step_reg_put, {name: msg.name, ref: msg.ref})
+      return true
+    end
+    if msg.op == 'actor_send'
+      if has?(msg, 'to_incarnation') and msg.to_incarnation != '' and msg.to_incarnation != sn.incarnation
+        return false
+      end
+      let pid_num = dact_resolve_local_target(msg.pid, msg.actor_name)
+      if pid_num > 0
+        send_pid(pid_num, msg.body)
+        return true
+      end
+      return false
+    end
+    if msg.op == 'actor_watch'
+      return dact_handle_watch_msg(msg, sn)
+    end
+    if msg.op == 'actor_exited'
+      let _ = dist_actor_notify_down_ext(msg.node_name, msg.incarnation, msg.pid, msg.reason)
+      return true
+    end
+    return false
+  end
+
+  fn handle_rpc(req)
+    let sn = Cluster.self_node()
+    if sn == nil or type(req) != 'object' or !has?(req, 'op')
+      return Result.error_with('bad_request', 'invalid actor RPC')
+    end
+    if req.op == 'actor_whereis'
+      let st = actor_state_get_ext(1)
+      if type(st) == 'object' and has?(st.registry, req.name)
+        return Result.ok({found: true, ref: st.registry[req.name]})
+      end
+      return Result.ok({found: false})
+    end
+    if req.op == 'actor_spawn'
+      let _ = DistActor.seed_defs()
+      let sp = dist_actor_spawn_by_def_ext(req.def_name, req.args)
+      if Result.error?(sp)
+        return sp
+      end
+      return Result.ok({actor: Result.value(sp)})
+    end
+    if req.op == 'actor_call'
+      return dact_handle_inbound_call(req, sn)
+    end
+    return Result.error_with('unknown_actor_op', 'unknown actor RPC')
+  end
+end

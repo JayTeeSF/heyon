@@ -2,29 +2,29 @@
 #include "path_remove_owner_runtime.c"
 static int failed, injected;
 static void check(int ok,const char *why){if(!ok){fprintf(stderr,"remove owner: %s\n",why);failed=1;}}
-static size_t refs(JytValue v){return v.kind==JYT_STRING&&jyt_str_class(&v.as.str)==JYT_STR_OWNED?jyt_sds_refs(jyt_string_value_data(&v)):0;}
-static void remove_owner_fault(int stage){if(remove_fault_stage==stage){injected++;jyt_runtime_error("remove owner injected failure");}}
-static void failure(JytValue path,const char *diagnostic){
- size_t before=refs(path);JytValue prefix=jyt_string("caller prefix survives consuming remove failure");void *slots[]={&prefix};JytFrameCleanup outer;jyt_frame_cleanup_push(&outer,slots,"V",1);
- JytFrameCleanup *frame=jyt_thread_errors.frames;JytRuntimeRecovery recovery;volatile int returned=0;
- jyt_runtime_error_silence_push();jyt_runtime_recovery_push(&recovery);
- if(JYT_RUNTIME_RECOVERY_MARK(&recovery)==0){JytValue result=hey_path_remove_tree_builtin(jyt_value_clone(path));jyt_value_release(result);returned=1;}
- jyt_runtime_recovery_pop(&recovery,returned?0:1);
- check(!returned,"expected managed failure");check(jyt_thread_errors.count==1,"one first failure");check(strstr(jyt_runtime_last_error_message(),diagnostic)!=NULL,"original first diagnostic");check(jyt_thread_errors.frames==frame,"frame chain restored");check(refs(path)==before,"transferred path credit retired and caller retained");check(prefix.kind==JYT_STRING&&refs(prefix)==1,"outer owner survives");
- jyt_runtime_error_silence_pop();jyt_runtime_clear_error();jyt_owned_values_close(&outer);
+static size_t refs(HeyValue v){return v.kind==HEY_STRING&&hey_str_class(&v.as.str)==HEY_STR_OWNED?hey_sds_refs(hey_string_value_data(&v)):0;}
+static void remove_owner_fault(int stage){if(remove_fault_stage==stage){injected++;hey_runtime_error("remove owner injected failure");}}
+static void failure(HeyValue path,const char *diagnostic){
+ size_t before=refs(path);HeyValue prefix=hey_string("caller prefix survives consuming remove failure");void *slots[]={&prefix};HeyFrameCleanup outer;hey_frame_cleanup_push(&outer,slots,"V",1);
+ HeyFrameCleanup *frame=hey_thread_errors.frames;HeyRuntimeRecovery recovery;volatile int returned=0;
+ hey_runtime_error_silence_push();hey_runtime_recovery_push(&recovery);
+ if(HEY_RUNTIME_RECOVERY_MARK(&recovery)==0){HeyValue result=hey_path_remove_tree_builtin(hey_value_clone(path));hey_value_release(result);returned=1;}
+ hey_runtime_recovery_pop(&recovery,returned?0:1);
+ check(!returned,"expected managed failure");check(hey_thread_errors.count==1,"one first failure");check(strstr(hey_runtime_last_error_message(),diagnostic)!=NULL,"original first diagnostic");check(hey_thread_errors.frames==frame,"frame chain restored");check(refs(path)==before,"transferred path credit retired and caller retained");check(prefix.kind==HEY_STRING&&refs(prefix)==1,"outer owner survives");
+ hey_runtime_error_silence_pop();hey_runtime_clear_error();hey_owned_values_close(&outer);
 }
-static void normal(JytValue path,int ok,const char *code){
- size_t before=refs(path);JytFrameCleanup *frame=jyt_thread_errors.frames;JytValue result=hey_path_remove_tree_builtin(jyt_value_clone(path));
- check(jyt_thread_errors.frames==frame,"normal frame chain restored");check(result.kind==JYT_JSON&&result.as.json_value->count==5,"canonical Result");
- if(result.kind==JYT_JSON&&result.as.json_value->count==5){JytValue *fields=jyt_json_shaped_values(result.as.json_value);check(fields[1].kind==JYT_BOOL&&fields[1].as.bool_value==ok,"Result ok");check(fields[4].kind==JYT_STRING&&jyt_string_value_compare_cstr(&fields[4],code)==0,"Result code");if(ok)check(fields[2].kind==JYT_STRING&&jyt_string_length(&fields[2])==jyt_string_length(&path)&&!memcmp(jyt_string_value_data(&fields[2]),jyt_string_value_data(&path),jyt_string_length(&path)),"owned result path bytes");}
- jyt_value_release(result);check(refs(path)==before,"normal caller credit retained");
+static void normal(HeyValue path,int ok,const char *code){
+ size_t before=refs(path);HeyFrameCleanup *frame=hey_thread_errors.frames;HeyValue result=hey_path_remove_tree_builtin(hey_value_clone(path));
+ check(hey_thread_errors.frames==frame,"normal frame chain restored");check(result.kind==HEY_JSON&&result.as.json_value->count==5,"canonical Result");
+ if(result.kind==HEY_JSON&&result.as.json_value->count==5){HeyValue *fields=hey_json_shaped_values(result.as.json_value);check(fields[1].kind==HEY_BOOL&&fields[1].as.bool_value==ok,"Result ok");check(fields[4].kind==HEY_STRING&&hey_string_value_compare_cstr(&fields[4],code)==0,"Result code");if(ok)check(fields[2].kind==HEY_STRING&&hey_string_length(&fields[2])==hey_string_length(&path)&&!memcmp(hey_string_value_data(&fields[2]),hey_string_value_data(&path),hey_string_length(&path)),"owned result path bytes");}
+ hey_value_release(result);check(refs(path)==before,"normal caller credit retained");
 }
 int main(int argc,char **argv){
- jyt_runtime_init();const char *mode=argc>1?argv[1]:"nul";const char *name=!strcmp(mode,"short")?"s":"owned-long-remove-directory";
+ hey_runtime_init();const char *mode=argc>1?argv[1]:"nul";const char *name=!strcmp(mode,"short")?"s":"owned-long-remove-directory";
  int fs_error=!strcmp(mode,"filesystem-error");char dotted[128];snprintf(dotted,sizeof(dotted),"%s/.",name);
- JytValue path=jyt_string(fs_error?dotted:name);const char bad[]="owned-long-remove-path\0remaining-counted-bytes";
- if(strstr(mode,"nul")){jyt_value_release(path);path=jyt_string_from_range(bad,sizeof(bad)-1);}
- if(!strcmp(mode,"invalid")||!strcmp(mode,"after-error-result")){jyt_value_release(path);path=jyt_int(7);}
+ HeyValue path=hey_string(fs_error?dotted:name);const char bad[]="owned-long-remove-path\0remaining-counted-bytes";
+ if(strstr(mode,"nul")){hey_value_release(path);path=hey_string_from_range(bad,sizeof(bad)-1);}
+ if(!strcmp(mode,"invalid")||!strcmp(mode,"after-error-result")){hey_value_release(path);path=hey_int(7);}
  if(!strcmp(mode,"after-lease"))remove_fault_stage=1;
  if(!strcmp(mode,"after-result")||!strcmp(mode,"after-error-result"))remove_fault_stage=2;
  if(!strcmp(mode,"after-lease-close"))remove_fault_stage=3;
@@ -36,6 +36,6 @@ int main(int argc,char **argv){
   if(fs_error)check(access(name,F_OK)==0,"dot-path rmdir failure preserves owned directory");
  }
  if(remove_fault_stage)check(injected==20,"each real acquisition fault reached");
- if(!strcmp(mode,"retire-inputs")){JytValue result=hey_path_remove_tree_builtin(jyt_value_clone(path));jyt_value_release(path);path=jyt_nil();check(result.kind==JYT_JSON&&result.as.json_value->count==5,"Result survives input retirement");if(result.kind==JYT_JSON&&result.as.json_value->count==5)check(jyt_string_value_compare_cstr(&jyt_json_shaped_values(result.as.json_value)[2],name)==0,"owned result survives caller");jyt_value_release(result);}
- jyt_value_release(path);jyt_runtime_clear_error();check(remove_sds_born==remove_sds_dead,"all String backings retired");unsigned long long made=jyt_alloc_shard_total(JYT_SHARD_BOXES_MADE),retired=jyt_alloc_shard_total(JYT_SHARD_BOXES_RETIRED);check(made==retired,"all boxes retired");printf("remove owner %s %s SDS=%llu/%llu boxes=%llu/%llu\n",mode,failed?"FAIL":"PASS",remove_sds_born,remove_sds_dead,made,retired);jyt_runtime_shutdown();return failed?91:0;
+ if(!strcmp(mode,"retire-inputs")){HeyValue result=hey_path_remove_tree_builtin(hey_value_clone(path));hey_value_release(path);path=hey_nil();check(result.kind==HEY_JSON&&result.as.json_value->count==5,"Result survives input retirement");if(result.kind==HEY_JSON&&result.as.json_value->count==5)check(hey_string_value_compare_cstr(&hey_json_shaped_values(result.as.json_value)[2],name)==0,"owned result survives caller");hey_value_release(result);}
+ hey_value_release(path);hey_runtime_clear_error();check(remove_sds_born==remove_sds_dead,"all String backings retired");unsigned long long made=hey_alloc_shard_total(HEY_SHARD_BOXES_MADE),retired=hey_alloc_shard_total(HEY_SHARD_BOXES_RETIRED);check(made==retired,"all boxes retired");printf("remove owner %s %s SDS=%llu/%llu boxes=%llu/%llu\n",mode,failed?"FAIL":"PASS",remove_sds_born,remove_sds_dead,made,retired);hey_runtime_shutdown();return failed?91:0;
 }

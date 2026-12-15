@@ -1,0 +1,28 @@
+# Demonstrates stateful worker-pool actors. A compiled build (bin/heyon build)
+# always pools actors, so this actor stores state in the pooled actor
+# argument/state frame rather than in an OS-thread stack frame.
+spec 'pooled counter'
+  expect stdout "visits: 1\nvisits: 2\n"
+end
+
+actor counter(label)
+  state count = 0
+  receive msg
+
+  if msg == 'inc'
+    set count = count + 1
+    says label + ': ' + count
+  else
+    if msg == 'stop'
+      exit
+    end
+  end
+end
+
+program
+  let visits = spawn counter('visits')
+  send visits, 'inc'
+  send visits, 'inc'
+  send visits, 'stop'
+  join visits
+end

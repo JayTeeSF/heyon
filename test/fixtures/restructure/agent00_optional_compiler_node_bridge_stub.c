@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "jyt_runtime.h"
-#include "jyt_runtime_internal.h"
+#include "hey_runtime.h"
+#include "hey_runtime_internal.h"
 
 /*
  * These focused contracts exercise runtime-backed node builder/generated-node
@@ -11,8 +11,8 @@
  * earlier declaration, so provide a test-only fail-closed definition. If a
  * contract unexpectedly crosses the parser transport boundary, abort loudly.
  */
-JytValue hey_compiler_node_from_legacy_builtin(JytValue legacy) {
-  jyt_value_release(legacy);
+HeyValue hey_compiler_node_from_legacy_builtin(HeyValue legacy) {
+  hey_value_release(legacy);
   fputs("agent00 test-only compiler-node bridge was called unexpectedly\n", stderr);
   abort();
 }
@@ -41,7 +41,7 @@ __attribute__((weak)) long hey_compiler_node_logical_field_id_cstr(const char *f
   abort();
 }
 
-__attribute__((weak)) JytJsonPair *hey_generated_node_pair_for_field_id(JytJsonObject *object, long field_id) {
+__attribute__((weak)) HeyJsonPair *hey_generated_node_pair_for_field_id(HeyJsonObject *object, long field_id) {
   (void)object;
   (void)field_id;
   fputs("agent00 test-only exact-node introspection dispatch was called unexpectedly\n", stderr);

@@ -1,6 +1,6 @@
 # Windows runtime boundary
 
-JAyoTee's Windows port keeps the same compiler and managed-runtime model as Unix. The files under `runtime/hey_windows_*.c` are a small ABI boundary, not an alternate language implementation.
+Heyon's Windows port keeps the same compiler and managed-runtime model as Unix. The files under `runtime/hey_windows_*.c` are a small ABI boundary, not an alternate language implementation.
 
 ## Platform and process ownership
 
@@ -37,7 +37,7 @@ runs, while endpoint policy denies the richer aggregate executable before
 
 ## v0.99.265a contained cross-SDK candidate
 
-`./bin/jayotee windows sdk --out <directory>` stages a host-specific cross toolchain with Clang, a PE linker, Clang resources, the SDK-independent Win32 modules, a JAyoTee-owned PE bootstrap, a linker-produced PE image, and five AMD64 COFF objects. The regression relocates the SDK and recompiles with `PATH=/nonexistent`.
+`./bin/heyon windows sdk --out <directory>` stages a host-specific cross toolchain with Clang, a PE linker, Clang resources, the SDK-independent Win32 modules, a Heyon-owned PE bootstrap, a linker-produced PE image, and five AMD64 COFF objects. The regression relocates the SDK and recompiles with `PATH=/nonexistent`.
 
 The SDK manifest deliberately reports `native_windows_execution_verified=false` and `windows_promoted=false`. Cross compilation, linking, and native Windows execution are separate receipts.
 
@@ -55,7 +55,7 @@ from the source tree. The harness now runs a minimal launch probe, a shared cont
 Build the transferable target-host bundle with:
 
 ```sh
-./bin/jayotee windows runtime-test-bundle --out "$HOME/Desktop/hey-windows-native-test-v$(./bin/jayotee --version).zip"
+./bin/heyon windows runtime-test-bundle --out "$HOME/Desktop/hey-windows-native-test-v$(./bin/heyon --version).zip"
 ```
 
-On Windows, extract the ZIP and double-click `RUN-WINDOWS-TEST.cmd`. The launcher prints every stage live, persists the same output to `windows-test.log`, installs or discovers Microsoft C++ Build Tools, initializes the x64 developer environment, compiles and executes the maintained receipt, and writes `windows-native-promotion-receipt.txt`. `./bin/jayotee windows azure-create` can create a temporary Microsoft-hosted Windows VM, copy the bundle, and open RDP. See [Install and verify JAyoTee on Windows x64](windows-installation.md) for the complete local, SCP, PowerShell, and Azure instructions.
+On Windows, extract the ZIP and double-click `RUN-WINDOWS-TEST.cmd`. The launcher prints every stage live, persists the same output to `windows-test.log`, installs or discovers Microsoft C++ Build Tools, initializes the x64 developer environment, compiles and executes the maintained receipt, and writes `windows-native-promotion-receipt.txt`. `./bin/heyon windows azure-create` can create a temporary Microsoft-hosted Windows VM, copy the bundle, and open RDP. See [Install and verify Heyon on Windows x64](windows-installation.md) for the complete local, SCP, PowerShell, and Azure instructions.

@@ -1,0 +1,86 @@
+# Reads of an Int element out of an Int array, in range, in both lanes.
+#
+# `col` is written only by a self put and passed down the recursion, and every caller of `ok` and
+# `probe` passes an array of Ints, so `col` takes the flat buffer ABI and the reads are flat reads.
+# The boxed-array inline read route is held by boxed_array_int_read_grown.hey.
+# `probe_range` and `probe_mixed` read a range and a mixed array: their callers do not pass Int
+# arrays, so those reads stay on the boxed route, and they pin that range values and non-Int elements
+# still answer as before. Every read here is in range; out-of-range reads are in
+# boxed_array_int_read_out_of_range.hey, because there the lanes already differ.
+fn ok(col, r, c)
+  let i = 0
+  while i < r
+    let ci = col[i]
+    if ci == c or (ci - i) == (c - r) or (ci + i) == (c + r)
+      return 0
+    end
+    set i = i + 1
+  end
+  return 1
+end
+fn probe(col, i, c)
+  let ci = col[i]
+  if ci == c or (ci - i) == c
+    return 1
+  end
+  return 0
+end
+fn probe_range(col, i, c)
+  let ci = col[i]
+  if ci == c or (ci - i) == c
+    return 1
+  end
+  return 0
+end
+fn probe_mixed(col, i, c)
+  let ci = col[i]
+  if ci == c
+    return 1
+  end
+  return 0
+end
+fn solve(col, r, n)
+  if r == n
+    return 1
+  end
+  let total = 0
+  let c = 0
+  while c < n
+    if ok(col, r, c) == 1
+      set col = put(col, r, c)
+      set total = total + solve(col, r + 1, n)
+    end
+    set c = c + 1
+  end
+  return total
+end
+program
+  let col = []
+  let i = 0
+  while i < 6
+    set col = push(col, 0)
+    set i = i + 1
+  end
+  says solve(col, 0, 6)
+  says solve(col, 0, 1)
+  says probe(col, 0, 0)
+  says probe(col, 5, 0)
+  says probe(col, 5, 0 - 5)
+  let one = []
+  set one = push(one, 0 - 4)
+  says probe(one, 0, 0 - 4)
+  says probe(one, 0, 4)
+  let big = []
+  set big = push(big, 4000000000000)
+  set big = push(big, 0 - 4000000000000)
+  says probe(big, 0, 4000000000000)
+  says probe(big, 1, 0 - 4000000000001)
+  let r = 0..<6
+  says probe_range(r, 3, 3)
+  says probe_range(r, 5, 0)
+  let m = [0, 'x', 2.5, true, nil, [1], 6]
+  says probe_mixed(m, 0, 0)
+  says probe_mixed(m, 1, 0)
+  says probe_mixed(m, 2, 2)
+  says probe_mixed(m, 6, 6)
+end

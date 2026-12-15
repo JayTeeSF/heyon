@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Track B (Pos 991.3): Flat Unboxed Record Arrays (JYT_ARRAY_REPR_RECORD) regression suite.
-# Zero Python. Verifies C white-box invariants (plain + ASAN/UBSAN + JYT_RC_ASSERT=1 + MallocScribble=1),
-# compiled JAyoTee end-to-end semantics, zero-alloc scan via JYT_ALLOC_STATS=1, COW independence,
+# Track B (Pos 991.3): Flat Unboxed Record Arrays (HEY_ARRAY_REPR_RECORD) regression suite.
+# Zero Python. Verifies C white-box invariants (plain + ASAN/UBSAN + HEY_RC_ASSERT=1 + MallocScribble=1),
+# compiled Heyon end-to-end semantics, zero-alloc scan via HEY_ALLOC_STATS=1, COW independence,
 # heterogeneous widening, and byte-exact to_json / Json.encode_canonical parity.
 set -euo pipefail
 
@@ -12,44 +12,44 @@ OUT="build/regression-flat-record-arrays"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-CC="${JYT_LLVM_CC:-${CLANG:-cc}}"
-TLS_CFLAGS="$(./bin/subcmds/jayotee-openssl-flags cflags 2>/dev/null || echo -I/opt/homebrew/opt/openssl@3/include)"
-TLS_LIBS="$(./bin/subcmds/jayotee-openssl-flags libs 2>/dev/null || echo '-L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto')"
+CC="${HEY_LLVM_CC:-${CLANG:-cc}}"
+TLS_CFLAGS="$(./bin/subcmds/heyon-openssl-flags cflags 2>/dev/null || echo -I/opt/homebrew/opt/openssl@3/include)"
+TLS_LIBS="$(./bin/subcmds/heyon-openssl-flags libs 2>/dev/null || echo '-L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto')"
 case "$(uname -s)" in
   Linux) EXTRA_LIBS="-ldl -lm" ;;
   *)     EXTRA_LIBS="-lm" ;;
 esac
 
-echo "== Part 1a: C white-box flat_record_array_repr (plain + JYT_RC_ASSERT=1 + MallocScribble=1) =="
-$CC -O2 -g -Wall -Wextra -Werror -std=c11 -pthread -DJYT_RUNTIME_TEST_HOOKS=1 \
-  $TLS_CFLAGS -DJYT_VERSION=\"0.1.7\" -Iruntime \
+echo "== Part 1a: C white-box flat_record_array_repr (plain + HEY_RC_ASSERT=1 + MallocScribble=1) =="
+$CC -O2 -g -Wall -Wextra -Werror -std=c11 -pthread -DHEY_RUNTIME_TEST_HOOKS=1 \
+  $TLS_CFLAGS -DHEY_VERSION=\"0.1.7\" -Iruntime \
   test/fixtures/native/flat_record_array_repr.c $TLS_LIBS $EXTRA_LIBS \
   -o "$OUT/flat_record_array_repr_plain"
-JYT_RC_ASSERT=1 MallocScribble=1 "$OUT/flat_record_array_repr_plain"
+HEY_RC_ASSERT=1 MallocScribble=1 "$OUT/flat_record_array_repr_plain"
 
-echo "== Part 1b: C white-box flat_record_array_repr (ASAN+UBSAN + JYT_RC_ASSERT=1 + MallocScribble=1) =="
-$CC -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=c11 -pthread -DJYT_RUNTIME_TEST_HOOKS=1 \
-  $TLS_CFLAGS -DJYT_VERSION=\"0.1.7\" -Iruntime \
+echo "== Part 1b: C white-box flat_record_array_repr (ASAN+UBSAN + HEY_RC_ASSERT=1 + MallocScribble=1) =="
+$CC -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=c11 -pthread -DHEY_RUNTIME_TEST_HOOKS=1 \
+  $TLS_CFLAGS -DHEY_VERSION=\"0.1.7\" -Iruntime \
   test/fixtures/native/flat_record_array_repr.c $TLS_LIBS $EXTRA_LIBS \
   -o "$OUT/flat_record_array_repr_asan"
-JYT_RC_ASSERT=1 MallocScribble=1 "$OUT/flat_record_array_repr_asan"
+HEY_RC_ASSERT=1 MallocScribble=1 "$OUT/flat_record_array_repr_asan"
 
-echo "== Part 1c: C white-box unboxed_array_repr regression check (ASAN + JYT_RC_ASSERT=1) =="
-$CC -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=c11 -pthread -DJYT_RUNTIME_TEST_HOOKS=1 \
-  $TLS_CFLAGS -DJYT_VERSION=\"0.1.7\" -Iruntime \
+echo "== Part 1c: C white-box unboxed_array_repr regression check (ASAN + HEY_RC_ASSERT=1) =="
+$CC -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=c11 -pthread -DHEY_RUNTIME_TEST_HOOKS=1 \
+  $TLS_CFLAGS -DHEY_VERSION=\"0.1.7\" -Iruntime \
   test/fixtures/native/unboxed_array_repr.c $TLS_LIBS $EXTRA_LIBS \
   -o "$OUT/unboxed_array_repr_asan"
-JYT_RC_ASSERT=1 MallocScribble=1 "$OUT/unboxed_array_repr_asan"
+HEY_RC_ASSERT=1 MallocScribble=1 "$OUT/unboxed_array_repr_asan"
 
 echo "== Part 1d: C white-box flat_record_array_repr (TSAN multi-thread shared read check, P0-B1) =="
-$CC -O2 -g -fsanitize=thread -Wall -Wextra -Werror -std=c11 -pthread -DJYT_RUNTIME_TEST_HOOKS=1 \
-  $TLS_CFLAGS -DJYT_VERSION=\"0.1.7\" -Iruntime \
+$CC -O2 -g -fsanitize=thread -Wall -Wextra -Werror -std=c11 -pthread -DHEY_RUNTIME_TEST_HOOKS=1 \
+  $TLS_CFLAGS -DHEY_VERSION=\"0.1.7\" -Iruntime \
   test/fixtures/native/flat_record_array_repr.c $TLS_LIBS $EXTRA_LIBS \
   -o "$OUT/flat_record_array_repr_tsan"
 "$OUT/flat_record_array_repr_tsan"
 
-echo "== Part 2: Compiled JAyoTee end-to-end flat record array battery =="
-cat > "$OUT/e2e_flat_records.jyt" <<'EOF'
+echo "== Part 2: Compiled Heyon end-to-end flat record array battery =="
+cat > "$OUT/e2e_flat_records.hey" <<'EOF'
 import 'stdlib:Json'
 
 fn build_prim_rows(n)
@@ -93,7 +93,7 @@ fn build_mixed_rows(n)
 end
 
 fn make_boxed_from_json(items)
-  # Decode produces a BOXED array of general JytJsonObjects (not JYT_ARRAY_REPR_RECORD).
+  # Decode produces a BOXED array of general HeyJsonObjects (not HEY_ARRAY_REPR_RECORD).
   return Json.decode(to_json(items))
 end
 
@@ -155,8 +155,8 @@ program
 end
 EOF
 
-./bin/jayotee build --keep-ir "$OUT/e2e_flat_records.jyt" -o "$OUT/e2e_flat_records"
-JYT_RC_ASSERT=1 MallocScribble=1 "$OUT/e2e_flat_records" > "$OUT/e2e_compiled.out"
+./bin/heyon build --keep-ir "$OUT/e2e_flat_records.hey" -o "$OUT/e2e_flat_records"
+HEY_RC_ASSERT=1 MallocScribble=1 "$OUT/e2e_flat_records" > "$OUT/e2e_compiled.out"
 cat "$OUT/e2e_compiled.out"
 
 grep -q '^prim len=100000 id=4999950000 cnt=100000 sum=4950000$' "$OUT/e2e_compiled.out"
@@ -167,8 +167,8 @@ grep -q '^widen shape_len=7 last_x=10 keep0=short0$' "$OUT/e2e_compiled.out"
 grep -q '^widen int_len=7 last_i=777 keep1=heap-allocated-product-description-1$' "$OUT/e2e_compiled.out"
 grep -q '^json parity std=true can=true lit=true eq=true$' "$OUT/e2e_compiled.out"
 
-echo "== Part 3: Zero-alloc scan verification via JYT_ALLOC_STATS=1 =="
-cat > "$OUT/scan_alloc_probe.jyt" <<'EOF'
+echo "== Part 3: Zero-alloc scan verification via HEY_ALLOC_STATS=1 =="
+cat > "$OUT/scan_alloc_probe.hey" <<'EOF'
 import 'stdlib:Env'
 
 program
@@ -198,9 +198,9 @@ program
 end
 EOF
 
-./bin/jayotee build --keep-ir "$OUT/scan_alloc_probe.jyt" -o "$OUT/scan_alloc_probe"
-SCAN_REPS=1 JYT_ALLOC_STATS=1 JYT_RC_ASSERT=1 "$OUT/scan_alloc_probe" > "$OUT/probe1.out" 2> "$OUT/probe1.err"
-SCAN_REPS=10 JYT_ALLOC_STATS=1 JYT_RC_ASSERT=1 "$OUT/scan_alloc_probe" > "$OUT/probe10.out" 2> "$OUT/probe10.err"
+./bin/heyon build --keep-ir "$OUT/scan_alloc_probe.hey" -o "$OUT/scan_alloc_probe"
+SCAN_REPS=1 HEY_ALLOC_STATS=1 HEY_RC_ASSERT=1 "$OUT/scan_alloc_probe" > "$OUT/probe1.out" 2> "$OUT/probe1.err"
+SCAN_REPS=10 HEY_ALLOC_STATS=1 HEY_RC_ASSERT=1 "$OUT/scan_alloc_probe" > "$OUT/probe10.out" 2> "$OUT/probe10.err"
 cat "$OUT/probe1.err"
 cat "$OUT/probe10.err"
 
@@ -222,9 +222,9 @@ fi
 echo "== Part 4: Verify emitted LLVM IR uses Track B fast paths =="
 IR_E2E="$OUT/e2e_flat_records.ll"
 if [ -f "$IR_E2E" ]; then
-  grep -q 'jyt_llvm_array_push_flat_record_begin' "$IR_E2E" || { echo "FAIL: missing push_flat_record_begin in IR" >&2; exit 1; }
-  grep -q 'jyt_llvm_array_push_flat_record_finish' "$IR_E2E" || { echo "FAIL: missing push_flat_record_finish in IR" >&2; exit 1; }
-  grep -q 'jyt_llvm_array_get_record_field_i64_ic\|jyt_llvm_array_borrow_record_field_ic_into' "$IR_E2E" || { echo "FAIL: missing array record field IC in IR" >&2; exit 1; }
+  grep -q 'hey_llvm_array_push_flat_record_begin' "$IR_E2E" || { echo "FAIL: missing push_flat_record_begin in IR" >&2; exit 1; }
+  grep -q 'hey_llvm_array_push_flat_record_finish' "$IR_E2E" || { echo "FAIL: missing push_flat_record_finish in IR" >&2; exit 1; }
+  grep -q 'hey_llvm_array_get_record_field_i64_ic\|hey_llvm_array_borrow_record_field_ic_into' "$IR_E2E" || { echo "FAIL: missing array record field IC in IR" >&2; exit 1; }
   echo "IR check PASS: all Track B fast-path helpers emitted"
 fi
 

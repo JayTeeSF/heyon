@@ -1,49 +1,49 @@
 #include <float.h>
 #include "float_contracts_runtime.c"
 #include "float_contracts_symbols.h"
-extern JytValue *CALL_IDENTITY(JytValue *), *CALL_FORWARD(JytValue *, JytValue *);
-extern JytValue *CALL_ADD(JytValue *,JytValue *), *CALL_SUBTRACT(JytValue *,JytValue *), *CALL_MULTIPLY(JytValue *,JytValue *), *CALL_DIVIDE(JytValue *,JytValue *), *CALL_MODULO(JytValue *,JytValue *);
-extern JytValue *CALL_NEGATE(JytValue *), *CALL_LOOP(JytValue *,JytValue *), *CALL_ALIAS(JytValue *);
-extern JytValue *CALL_CHECKED(JytValue *), *CALL_OWNED_CHECKED(JytValue *), *CALL_CHOOSE(JytValue *,long), *CALL_CONVERT(JytValue *);
-extern long CALL_EQUAL(JytValue *,JytValue *), CALL_NOT_EQUAL(JytValue *,JytValue *), CALL_LESS(JytValue *,JytValue *), CALL_LESS_EQUAL(JytValue *,JytValue *), CALL_GREATER(JytValue *,JytValue *), CALL_GREATER_EQUAL(JytValue *,JytValue *), CALL_MIXED_LESS(JytValue *,JytValue *), CALL_MIXED_GREATER(JytValue *,JytValue *);
+extern HeyValue *CALL_IDENTITY(HeyValue *), *CALL_FORWARD(HeyValue *, HeyValue *);
+extern HeyValue *CALL_ADD(HeyValue *,HeyValue *), *CALL_SUBTRACT(HeyValue *,HeyValue *), *CALL_MULTIPLY(HeyValue *,HeyValue *), *CALL_DIVIDE(HeyValue *,HeyValue *), *CALL_MODULO(HeyValue *,HeyValue *);
+extern HeyValue *CALL_NEGATE(HeyValue *), *CALL_LOOP(HeyValue *,HeyValue *), *CALL_ALIAS(HeyValue *);
+extern HeyValue *CALL_CHECKED(HeyValue *), *CALL_OWNED_CHECKED(HeyValue *), *CALL_CHOOSE(HeyValue *,long), *CALL_CONVERT(HeyValue *);
+extern long CALL_EQUAL(HeyValue *,HeyValue *), CALL_NOT_EQUAL(HeyValue *,HeyValue *), CALL_LESS(HeyValue *,HeyValue *), CALL_LESS_EQUAL(HeyValue *,HeyValue *), CALL_GREATER(HeyValue *,HeyValue *), CALL_GREATER_EQUAL(HeyValue *,HeyValue *), CALL_MIXED_LESS(HeyValue *,HeyValue *), CALL_MIXED_GREATER(HeyValue *,HeyValue *);
 static int failed;
 static unsigned recoveries;
 static void expect(int ok,const char *s) { if(!ok){fprintf(stderr,"Float: %s\n",s);failed=1;} }
-static JytValue *number(const char *s) { JytValue v=jyt_nil();expect(jyt_bigint_parse_decimal(s,strlen(s),&v),"integer oracle invalid");return jyt_llvm_box_value(v); }
-static void result(JytValue *v,double expected) {
- expect(v&&v->kind==JYT_FLOAT&&isfinite(v->as.float_value),"result not finite Float");
- expect(v&&v->kind==JYT_FLOAT&&memcmp(&v->as.float_value,&expected,sizeof expected)==0,"Float bit pattern differs");
- jyt_llvm_release_value_ptr(v);
+static HeyValue *number(const char *s) { HeyValue v=hey_nil();expect(hey_bigint_parse_decimal(s,strlen(s),&v),"integer oracle invalid");return hey_llvm_box_value(v); }
+static void result(HeyValue *v,double expected) {
+ expect(v&&v->kind==HEY_FLOAT&&isfinite(v->as.float_value),"result not finite Float");
+ expect(v&&v->kind==HEY_FLOAT&&memcmp(&v->as.float_value,&expected,sizeof expected)==0,"Float bit pattern differs");
+ hey_llvm_release_value_ptr(v);
 }
-static void fault(JytValue *v,JytValue *other,int which,const char *kind) {
- JytFrameCleanup *before=jyt_thread_errors.frames;
- size_t string_refs=v&&v->kind==JYT_STRING&&jyt_str_class(&v->as.str)==JYT_STR_OWNED?jyt_sds_refs(jyt_str_data(&v->as.str)):0;
+static void fault(HeyValue *v,HeyValue *other,int which,const char *kind) {
+ HeyFrameCleanup *before=hey_thread_errors.frames;
+ size_t string_refs=v&&v->kind==HEY_STRING&&hey_str_class(&v->as.str)==HEY_STR_OWNED?hey_sds_refs(hey_str_data(&v->as.str)):0;
  unsigned long long live=int_backings_created-int_backings_retired;
- JytRuntimeRecovery recovery;volatile int continued=0;
- jyt_runtime_error_silence_push();jyt_runtime_recovery_push(&recovery);
- if(JYT_RUNTIME_RECOVERY_MARK(&recovery)==0){
-  JytValue *r=which==0?CALL_CHECKED(v):which==1?CALL_OWNED_CHECKED(v):which==2?CALL_CONVERT(v):which==3?CALL_MULTIPLY(v,other):which==4?CALL_DIVIDE(v,other):CALL_MODULO(v,other);
-  jyt_llvm_release_value_ptr(r);continued=1;
+ HeyRuntimeRecovery recovery;volatile int continued=0;
+ hey_runtime_error_silence_push();hey_runtime_recovery_push(&recovery);
+ if(HEY_RUNTIME_RECOVERY_MARK(&recovery)==0){
+  HeyValue *r=which==0?CALL_CHECKED(v):which==1?CALL_OWNED_CHECKED(v):which==2?CALL_CONVERT(v):which==3?CALL_MULTIPLY(v,other):which==4?CALL_DIVIDE(v,other):CALL_MODULO(v,other);
+  hey_llvm_release_value_ptr(r);continued=1;
  }
- jyt_runtime_recovery_pop(&recovery,continued?0:1);
- expect(!continued&&jyt_thread_errors.count==1,"fault continued or emitted repeated diagnostics");
- expect(strstr(jyt_runtime_last_error_message(),kind)!=NULL,"wrong failure category");
- expect(jyt_thread_errors.frames==before,"frame survived unwind");
- if(string_refs)expect(jyt_sds_refs(jyt_str_data(&v->as.str))==string_refs,"failure changed borrowed String reference credit");
+ hey_runtime_recovery_pop(&recovery,continued?0:1);
+ expect(!continued&&hey_thread_errors.count==1,"fault continued or emitted repeated diagnostics");
+ expect(strstr(hey_runtime_last_error_message(),kind)!=NULL,"wrong failure category");
+ expect(hey_thread_errors.frames==before,"frame survived unwind");
+ if(string_refs)expect(hey_sds_refs(hey_str_data(&v->as.str))==string_refs,"failure changed borrowed String reference credit");
  expect(int_backings_created-int_backings_retired==live,"failure leaked BigInt payload");
- jyt_runtime_error_silence_pop();jyt_runtime_clear_error();recoveries++;
+ hey_runtime_error_silence_pop();hey_runtime_clear_error();recoveries++;
 }
 int main(void) {
- jyt_runtime_init();
+ hey_runtime_init();
  const double numbers[]={0.0,-0.0,0.5,-0.5,1.5,2.0,DBL_TRUE_MIN,DBL_MIN,DBL_MAX,-DBL_MAX};
- JytValue *values[sizeof numbers/sizeof numbers[0]];
- for(size_t i=0;i<sizeof values/sizeof values[0];i++)values[i]=jyt_llvm_box_value(jyt_float(numbers[i]));
- JytValue *small=number("7"),*big=number("9223372036854775809"),*exact=jyt_llvm_box_value(jyt_float(9223372036854775808.0));
- char digits[402];memset(digits,'9',400);digits[400]=0;JytValue *huge=number(digits);
- JytValue *goodtext=jyt_llvm_box_value(jyt_string("12.5"));
+ HeyValue *values[sizeof numbers/sizeof numbers[0]];
+ for(size_t i=0;i<sizeof values/sizeof values[0];i++)values[i]=hey_llvm_box_value(hey_float(numbers[i]));
+ HeyValue *small=number("7"),*big=number("9223372036854775809"),*exact=hey_llvm_box_value(hey_float(9223372036854775808.0));
+ char digits[402];memset(digits,'9',400);digits[400]=0;HeyValue *huge=number(digits);
+ HeyValue *goodtext=hey_llvm_box_value(hey_string("12.5"));
  const char embedded[]={'1','2',0,'3'};
- JytValue *bad[]={jyt_llvm_box_value(jyt_bool(1)),jyt_llvm_box_value(jyt_string("7")),jyt_llvm_box_value(jyt_nil())};
- JytValue *badtext[]={jyt_llvm_box_value(jyt_string("12abc")),jyt_llvm_box_value(jyt_string("Inf")),jyt_llvm_box_value(jyt_string("NaN")),jyt_llvm_box_value(jyt_string("1e9999")),jyt_llvm_box_value(jyt_string_from_range(embedded,sizeof embedded)),jyt_llvm_box_value(jyt_string("123456789012345678901234567890123456789012345678901234567890bad"))};
+ HeyValue *bad[]={hey_llvm_box_value(hey_bool(1)),hey_llvm_box_value(hey_string("7")),hey_llvm_box_value(hey_nil())};
+ HeyValue *badtext[]={hey_llvm_box_value(hey_string("12abc")),hey_llvm_box_value(hey_string("Inf")),hey_llvm_box_value(hey_string("NaN")),hey_llvm_box_value(hey_string("1e9999")),hey_llvm_box_value(hey_string_from_range(embedded,sizeof embedded)),hey_llvm_box_value(hey_string("123456789012345678901234567890123456789012345678901234567890bad"))};
  unsigned long long live=int_backings_created-int_backings_retired;
  for(int round=0;round<60;round++) {
   for(size_t i=0;i<sizeof values/sizeof values[0];i++) {
@@ -63,12 +63,12 @@ int main(void) {
   fault(huge,NULL,0,"Int is too large to convert to Float");fault(huge,NULL,1,"Int is too large to convert to Float");fault(huge,NULL,2,"Int is too large to convert to Float");fault(values[8],values[5],3,"arithmetic:");fault(values[4],values[0],4,"arithmetic:");
   expect(int_backings_created-int_backings_retired==live,"iteration leaked BigInt payload");
  }
- JytValue forged=jyt_nil();forged.kind=JYT_FLOAT;forged.as.float_value=INFINITY;fault(&forged,NULL,0,"arithmetic:");forged.as.float_value=NAN;fault(&forged,NULL,1,"arithmetic:");
- JytValue malformed=jyt_nil();malformed.kind=JYT_BIGINT;malformed.as.bigint_value=NULL;fault(&malformed,NULL,0,"return type mismatch");
- for(size_t i=0;i<sizeof values/sizeof values[0];i++)jyt_llvm_release_value_ptr(values[i]);
- for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)jyt_llvm_release_value_ptr(bad[i]);
- for(size_t i=0;i<sizeof badtext/sizeof badtext[0];i++)jyt_llvm_release_value_ptr(badtext[i]);
- jyt_llvm_release_value_ptr(small);jyt_llvm_release_value_ptr(big);jyt_llvm_release_value_ptr(exact);jyt_llvm_release_value_ptr(huge);jyt_llvm_release_value_ptr(goodtext);
- jyt_runtime_shutdown();expect(int_backings_created==int_backings_retired,"BigInt census differs");
+ HeyValue forged=hey_nil();forged.kind=HEY_FLOAT;forged.as.float_value=INFINITY;fault(&forged,NULL,0,"arithmetic:");forged.as.float_value=NAN;fault(&forged,NULL,1,"arithmetic:");
+ HeyValue malformed=hey_nil();malformed.kind=HEY_BIGINT;malformed.as.bigint_value=NULL;fault(&malformed,NULL,0,"return type mismatch");
+ for(size_t i=0;i<sizeof values/sizeof values[0];i++)hey_llvm_release_value_ptr(values[i]);
+ for(size_t i=0;i<sizeof bad/sizeof bad[0];i++)hey_llvm_release_value_ptr(bad[i]);
+ for(size_t i=0;i<sizeof badtext/sizeof badtext[0];i++)hey_llvm_release_value_ptr(badtext[i]);
+ hey_llvm_release_value_ptr(small);hey_llvm_release_value_ptr(big);hey_llvm_release_value_ptr(exact);hey_llvm_release_value_ptr(huge);hey_llvm_release_value_ptr(goodtext);
+ hey_runtime_shutdown();expect(int_backings_created==int_backings_retired,"BigInt census differs");
  printf("Float %s recoveries=%u backings=%llu retired=%llu live=%llu\n",failed?"FAIL":"PASS",recoveries,int_backings_created,int_backings_retired,int_backings_created-int_backings_retired);return failed?91:0;
 }

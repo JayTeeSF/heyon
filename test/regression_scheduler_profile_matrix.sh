@@ -7,18 +7,18 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # The profiles are built by the product (`hey build`; formerly heyc build, stage 0 deleted).
-[ -x build/jyt-selfc ] || { echo 'scheduler_profile_matrix: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-echo 'built_by=bin/jayotee build'
+[ -x build/hey-selfc ] || { echo 'scheduler_profile_matrix: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+echo 'built_by=bin/heyon build'
 
 build_profile() {
   name="$1"
   source="$2"
   cache="$OUT/cache-$name"
   mkdir -p "$cache/compiler" "$cache/parser" "$cache/runtime"
-  if JYT_COMPILER_BUILD_DIR="$cache/compiler" \
-     JYT_PARSER_CACHE_DIR="$cache/parser" \
-     JYT_RUNTIME_OBJECT_CACHE_DIR="$cache/runtime" \
-     ./bin/jayotee build "$source" -o "$OUT/$name" >"$OUT/build-$name.log" 2>&1
+  if HEY_COMPILER_BUILD_DIR="$cache/compiler" \
+     HEY_PARSER_CACHE_DIR="$cache/parser" \
+     HEY_RUNTIME_OBJECT_CACHE_DIR="$cache/runtime" \
+     ./bin/heyon build "$source" -o "$OUT/$name" >"$OUT/build-$name.log" 2>&1
   then
     printf '%s\n' 0 >"$OUT/build-$name.status"
   else
@@ -26,13 +26,13 @@ build_profile() {
   fi
 }
 
-build_profile actor test/fixtures/workloads/scheduler_actor_profile.jyt &
+build_profile actor test/fixtures/workloads/scheduler_actor_profile.hey &
 pid_actor=$!
-build_profile worker test/fixtures/workloads/scheduler_worker_profile.jyt &
+build_profile worker test/fixtures/workloads/scheduler_worker_profile.hey &
 pid_worker=$!
-build_profile job test/fixtures/workloads/scheduler_job_profile.jyt &
+build_profile job test/fixtures/workloads/scheduler_job_profile.hey &
 pid_job=$!
-build_profile stream test/fixtures/workloads/scheduler_stream_profile.jyt &
+build_profile stream test/fixtures/workloads/scheduler_stream_profile.hey &
 pid_stream=$!
 
 wait "$pid_actor" || true
@@ -51,7 +51,7 @@ do
   fi
 done
 
-./bin/subcmds/jayotee-scheduler-profile \
+./bin/subcmds/heyon-scheduler-profile \
   --skip-build \
   --out "$OUT" \
   --max-workers 2 \

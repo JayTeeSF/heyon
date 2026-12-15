@@ -1,0 +1,28 @@
+spec 'arithmetic agrees between the interpreter and the shipping compiled lane'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# Ratchet floor: every fixture row agrees across lanes today, so any failure is a regression; the compiled lane MUST be `bin/heyon build`, the shipping build (a MIR-only build would report green over a broken shipping lane), every fixture expression line must stay BARE since a trailing comment can route it past the shipping emitter, and a divergent row belongs in arithmetic_ledger.tsv, never in this expectation.
+
+import 'stdlib:Process'
+import 'stdlib:Files'
+
+program
+  let source = 'test/fixtures/conformance/arith_lane_convergence_core.hey'
+  let expected = Files.read_text('test/fixtures/conformance/arith_lane_convergence_core.expected')
+
+  # COMPILED LANE -- `bin/heyon build`, the lane users ship.
+  let built = Process.run_argv(['./bin/heyon', 'build', source, '-o', 'build/arith-lane-core'])
+  says built.ok
+  let compiled = Process.run_argv(['./build/arith-lane-core'])
+  says compiled.ok
+  says compiled.stdout == expected
+
+  # INTERPRETED LANE.
+  let interp = Process.run_argv(['./bin/heyon', source])
+  says interp.ok
+  says interp.stdout == expected
+
+  # AND THE TWO LANES AGREE WITH EACH OTHER, not merely with the file.
+  says compiled.stdout == interp.stdout
+end

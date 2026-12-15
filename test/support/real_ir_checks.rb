@@ -17,7 +17,7 @@ module RealIrChecks
     def configure(options)
       @output_dir = Pathname(options[:output_dir] || ROOT.join('build/check-real-ir')).expand_path
       FileUtils.mkdir_p(@output_dir)
-      @frontend = Pathname(options[:frontend] || ROOT.join('bin/jayotee')).expand_path
+      @frontend = Pathname(options[:frontend] || ROOT.join('bin/heyon')).expand_path
     end
 
     # All child commands begin without inherited compiler switches/caches.
@@ -56,13 +56,13 @@ module RealIrChecks
 
     def syntax_trees(label, paths, modes: [])
       abort "missing test frontend: #{frontend}; supply --frontend PATH" unless frontend.file?
-      abort 'missing build/jyt-selfc; run make build/jyt-selfc' unless ROOT.join('build/jyt-selfc').file?
+      abort 'missing build/hey-selfc; run make build/hey-selfc' unless ROOT.join('build/hey-selfc').file?
       raise @syntax_build_failure if @syntax_build_failure
       unless @syntax_reader
         reader = output_dir.join('syntax-admission')
-        _, stderr, status = run('syntax-admission-build', [frontend.to_s, 'build', ROOT.join('test/support/real_ir_syntax.jyt').to_s, '-o', reader.to_s])
+        _, stderr, status = run('syntax-admission-build', [frontend.to_s, 'build', ROOT.join('test/support/real_ir_syntax.hey').to_s, '-o', reader.to_s])
         unless status.success?
-          @syntax_build_failure = "test admission build (bin/jayotee build) failed: #{stderr}"
+          @syntax_build_failure = "test admission build (bin/heyon build) failed: #{stderr}"
           raise @syntax_build_failure
         end
         @syntax_reader = reader

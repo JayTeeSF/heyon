@@ -4,9 +4,9 @@ set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
-HEY="$REPO_ROOT/bin/jayotee"
-HEY_RUN="$REPO_ROOT/bin/jayotee"
-# The Stage-0 lane is gone: stage0 lane retired: stage 0 deleted. The interpreter is the oracle; bin/jayotee build is the compiled lane.
+HEY="$REPO_ROOT/bin/heyon"
+HEY_RUN="$REPO_ROOT/bin/heyon"
+# The Stage-0 lane is gone: stage0 lane retired: stage 0 deleted. The interpreter is the oracle; bin/heyon build is the compiled lane.
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/regression-llvm-nil-coercion-divergence}"
 
 CASE='all'
@@ -21,7 +21,7 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 FAILED=0
 
-cat > "$BUILD_DIR/int.jyt" <<'EOF'
+cat > "$BUILD_DIR/int.hey" <<'EOF'
 program
   let n = 0
   if n == nil
@@ -31,7 +31,7 @@ program
 end
 EOF
 
-cat > "$BUILD_DIR/param.jyt" <<'EOF'
+cat > "$BUILD_DIR/param.hey" <<'EOF'
 fn blank?(x)
   if x == nil or x == ''
     return true
@@ -50,13 +50,13 @@ EOF
 # run_case <name>: the interpreter is the oracle; read statuses off the commands themselves, never off a pipeline whose status is its LAST stage.
 run_case() {
   _c="$1"
-  "$HEY_RUN" "$BUILD_DIR/$_c.jyt" >"$BUILD_DIR/$_c.interp" 2>&1
+  "$HEY_RUN" "$BUILD_DIR/$_c.hey" >"$BUILD_DIR/$_c.interp" 2>&1
 
   # A lane that did not BUILD must set FAILED before returning: absence of a measurement is not agreement.
-  if "$HEY" build "$BUILD_DIR/$_c.jyt" -o "$BUILD_DIR/$_c-ld" >"$BUILD_DIR/$_c.ld.log" 2>&1; then
+  if "$HEY" build "$BUILD_DIR/$_c.hey" -o "$BUILD_DIR/$_c-ld" >"$BUILD_DIR/$_c.ld.log" 2>&1; then
     "$BUILD_DIR/$_c-ld" >"$BUILD_DIR/$_c.ld" 2>&1 || true
   else
-    printf 'NOT-MEASURED %s bin/jayotee build refused: %s\n' "$_c" "$(tail -1 "$BUILD_DIR/$_c.ld.log")"
+    printf 'NOT-MEASURED %s bin/heyon build refused: %s\n' "$_c" "$(tail -1 "$BUILD_DIR/$_c.ld.log")"
     FAILED=1
     return
   fi

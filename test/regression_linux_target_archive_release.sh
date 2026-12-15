@@ -8,21 +8,21 @@ case "$(uname -s):$(uname -m)" in
   *) echo "linux target archive release regression skipped host=$(uname -s):$(uname -m)"; exit 0 ;;
 esac
 
-version=$(./bin/subcmds/jayotee-version current)
+version=$(./bin/subcmds/heyon-version current)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 sdk=$tmp/contained-sdk
 archive=$tmp/hey-$version-linux-x64.tar.gz
 
-JYT_LINUX_SDK_EXPORT="$sdk" test/regression_linux_sdk_target_closure.sh > "$tmp/closure.out"
+HEY_LINUX_SDK_EXPORT="$sdk" test/regression_linux_sdk_target_closure.sh > "$tmp/closure.out"
 grep -x 'linux target-contained SDK and run bundle regression ok path_scrubbed=true relocated=true' "$tmp/closure.out" >/dev/null
 grep -F 'self_contained_sdk=true' "$sdk/lib/hey/toolchain/STATUS.md" >/dev/null
 
-./bin/jayotee target pack \
+./bin/heyon target pack \
   --sdk "$sdk" \
   --target linux-x64 \
   --out "$archive" > "$tmp/pack.out"
-./bin/jayotee target verify \
+./bin/heyon target verify \
   --archive "$archive" \
   --target linux-x64 \
   --extract-to "$tmp/extracted" \
@@ -43,16 +43,16 @@ mkdir -p "$tmp/unrelated"
 (
   cd "$tmp/unrelated"
   env \
-    -u JYT_ROOT \
+    -u HEY_ROOT \
     -u HEY_STDLIB_HEYC \
     -u HEY_SELFC_SEED_COMPILER \
-    -u JYT_STDLIB_PATH \
-    -u JYT_RUN_CACHE_DIR \
+    -u HEY_STDLIB_PATH \
+    -u HEY_RUN_CACHE_DIR \
     PATH=/nonexistent \
     LD_LIBRARY_PATH=/nonexistent \
     HOME="$tmp/home" \
-    "$installed/bin/jayotee-selfc" \
-      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.jyt" \
+    "$installed/bin/heyon-selfc" \
+      "$ROOT/test/fixtures/compiler/sdk_native_crypto_tls_app.hey" \
       -o "$tmp/unrelated/archive-app" >/dev/null
 )
 

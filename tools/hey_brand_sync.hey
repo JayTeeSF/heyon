@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MPL-2.0
+# Canonical single-source brand synchronizer.
+# Reads brand.json and generates (or verifies with --check):
+#   1. stdlib/Brand.hey           (pure stdlib:Brand module + i18n_catalog())
+#   2. runtime/<short>_brand.h    (C11 #define brand constants)
+#   3. brand/locales/en.json      (pkg:hey_i18n-compatible English catalog)
+# Optional: --render-docs renders README.md.ehey, TRADEMARKS.md.ehey, and docs-src/**/*.md.ehey.
+
+import './hey_brand_common.hey'
+import 'stdlib:Brand'
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn bs_usage()
+  return Brand.name() + " brand synchronizer\n\nUsage:\n  " + Brand.cli() + " brand-sync [--brand PATH] [--root DIR] [--write | --check] [--render-docs]\n  " + Brand.cli() + " tools/" + Brand.short_lower() + "_brand_sync" + Brand.ext() + " [--brand PATH] [--root DIR] [--write | --check] [--render-docs]\n\nOptions:\n  --brand PATH     Path to brand.json (default: <root>/brand.json)\n  --root DIR       Target repository root (default: .)\n  --write          Write generated brand files (default)\n  --check          Verify generated files match brand.json (exits 1 on drift)\n  --render-docs    Also render README.md" + Brand.tmpl_ext() + ", TRADEMARKS.md" + Brand.tmpl_ext() + ", and docs-src/**/*.md" + Brand.tmpl_ext() + "\n  -h, --help       Show this help\n"
+end
+
+private fn bs_fail(msg, code)
+  warn 'brand-sync: ' + msg
+  Process.exit(code)
+end
+
+private fn bs_load_brand(brand_file)
+  let res = HeyBrandCommon.load_brand(brand_file, 'brand.json')
+  if !res.ok
+    bs_fail(res.error, res.code)
+  end
+  return res.brand
+end
+
+private fn bs_sync_one(target_file, expected, check_only)
+  if check_only
+    if !Files.file?(target_file)
+      warn 'brand-sync: missing generated file: ' + target_file
+      return false
+    end
+    let actual = Files.read_text(target_file)
+    if actual != expected
+      warn 'brand-sync: drift detected in ' + target_file
+      return false
+    end
+    return true
+  end
+  let _dir = Files.ensure_dir(Files.dirname(target_file))
+  let _wr = Files.write_text(target_file, expected)
+  return true
+end
+
+private fn bs_render_docs(root, b, check_only)
+  let ok = true
+  let count = 0
+  let tmpl_ext = b.lang_tmpl_ext
+  let top_pairs = [
+    {src: Files.join(root, 'README.md' + tmpl_ext), dst: Files.join(root, 'README.md')},
+    {src: Files.join(root, 'TRADEMARKS.md' + tmpl_ext), dst: Files.join(root, 'TRADEMARKS.md')}
+  ]
+  for pair in top_pairs
+    if Files.file?(pair.src)
+      let rendered = HeyBrandCommon.render_template(Files.read_text(pair.src), b)
+      if !bs_sync_one(pair.dst, rendered, check_only)
+        set ok = false
+      end
+      set count = count + 1
+    end
+  end
+  let docs_src = Files.join(root, 'docs-src')
+  if Files.directory?(docs_src)
+    let suffix = '.md' + tmpl_ext
+    let tmpls = Collections.sort_strings(Files.files(docs_src, suffix))
+    let prefix_len = len(docs_src) + 1
+    for tmpl in tmpls
+      let rel = Text.slice(tmpl, prefix_len, len(tmpl) - prefix_len)
+      let out_rel = Text.slice(rel, 0, len(rel) - len(tmpl_ext))
+      let dst = Files.join(Files.join(root, 'docs'), out_rel)
+      let rendered = HeyBrandCommon.render_template(Files.read_text(tmpl), b)
+      if !bs_sync_one(dst, rendered, check_only)
+        set ok = false
+      end
+      set count = count + 1
+    end
+  end
+  return {ok: ok, count: count}
+end
+
+program
+  let args = Cli.args()
+  let root = '.'
+  let brand_file = ''
+  let check_only = false
+  let render_docs = false
+  let i = 0
+  while i < len(args)
+    let a = args[i]
+    if a == '-h' or a == '--help'
+      print bs_usage()
+      return
+    elsif a == '--check'
+      set check_only = true
+    elsif a == '--write'
+      set check_only = false
+    elsif a == '--render-docs'
+      set render_docs = true
+    elsif a == '--root' and i + 1 < len(args)
+      set root = args[i + 1]
+      set i = i + 1
+    elsif a == '--brand' and i + 1 < len(args)
+      set brand_file = args[i + 1]
+      set i = i + 1
+    else
+      bs_fail('unknown option: ' + a, 64)
+    end
+    set i = i + 1
+  end
+
+  if len(brand_file) == 0
+    set brand_file = Files.join(root, 'brand.json')
+  end
+
+  let b = bs_load_brand(brand_file)
+  let stdlib_out = Files.join(root, 'stdlib/Brand' + b.lang_ext)
+  let header_out = Files.join(root, 'runtime/' + b.lang_short_lower + '_brand.h')
+  let locale_out = Files.join(root, 'brand/locales/en.json')
+
+  let ok = true
+  if !bs_sync_one(stdlib_out, HeyBrandCommon.render_stdlib_brand(b), check_only)
+    set ok = false
+  end
+  if !bs_sync_one(header_out, HeyBrandCommon.render_runtime_header(b), check_only)
+    set ok = false
+  end
+  if !bs_sync_one(locale_out, HeyBrandCommon.render_locale_json(b), check_only)
+    set ok = false
+  end
+
+  let docs_rendered = 0
+  if render_docs
+    let dr = bs_render_docs(root, b, check_only)
+    if !dr.ok
+      set ok = false
+    end
+    set docs_rendered = dr.count
+  end
+
+  if !ok
+    Process.exit(1)
+  end
+
+  let doc_suffix = ''
+  if check_only
+    if render_docs
+      set doc_suffix = ', ' + docs_rendered + ' docs'
+    end
+    says 'brand-sync: OK (' + b.lang_name + ', 3 core outputs' + doc_suffix + ')'
+  else
+    if render_docs
+      set doc_suffix = ' (+ ' + docs_rendered + ' docs)'
+    end
+    says 'brand-sync: WROTE ' + stdlib_out + ', ' + header_out + ', ' + locale_out + doc_suffix
+  end
+end

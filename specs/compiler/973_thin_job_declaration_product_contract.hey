@@ -1,0 +1,37 @@
+spec 'thin Job declarations lower identically through both Hey compiler hosts'
+  expect stdout "PASS: thin Job declaration product contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let lanes = Process.run_argv(['test/regression_thin_job_declaration_product_lanes.sh'])
+  if !lanes.ok
+    fail 'thin Job declaration compiler-host equivalence failed: ' + lanes.stdout + lanes.stderr
+  end
+
+  let stress = Process.run_argv(['test/regression_thin_job_declaration_stress.sh'])
+  if !stress.ok
+    fail 'thin Job declaration stress failed: ' + stress.stdout + stress.stderr
+  end
+
+  let syntax = Files.read_text('stdlib/HeySyntaxTree.hey')
+  let hir = Files.read_text('stdlib/HeyHir.hey')
+  for required in ["'job_decl'", 'job']
+    if !Text.contains?(syntax + hir, required)
+      fail 'missing thin Job syntax implementation: ' + required
+    end
+  end
+
+  let docs = Files.read_text('docs/developers/stdlib/jobs.md')
+  if !Text.contains?(docs, 'job Name')
+    fail 'Jobs guide does not explain thin Job declarations'
+  end
+  if !Text.contains?(docs, 'syntax only')
+    fail 'Jobs guide does not state that Job declarations are syntax only'
+  end
+
+  says 'PASS: thin Job declaration product contract'
+end

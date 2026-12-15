@@ -19,10 +19,10 @@ release_field() {
   sed -n 's/.*"'"$2"'":"\([^"]*\)".*/\1/p' "$1"
 }
 
-cat > "$WORK/leaf/jyt-package.json" <<'JSON'
-{"manifest_version":1,"name":"remote_leaf","version":"1.2.0","modules":{"main":"src/main.jyt"},"files":["src/main.jyt"],"dependencies":{}}
+cat > "$WORK/leaf/hey-package.json" <<'JSON'
+{"manifest_version":1,"name":"remote_leaf","version":"1.2.0","modules":{"main":"src/main.hey"},"files":["src/main.hey"],"dependencies":{}}
 JSON
-cat > "$WORK/leaf/src/main.jyt" <<'HEY'
+cat > "$WORK/leaf/src/main.hey" <<'HEY'
 module RemoteLeaf
   exposes value
   fn value()
@@ -30,10 +30,10 @@ module RemoteLeaf
   end
 end
 HEY
-cat > "$WORK/root/jyt-package.json" <<'JSON'
-{"manifest_version":1,"name":"remote_root","version":"2.0.0","modules":{"main":"src/main.jyt"},"files":["src/main.jyt"],"dependencies":{"remote_leaf":"^1.0.0"}}
+cat > "$WORK/root/hey-package.json" <<'JSON'
+{"manifest_version":1,"name":"remote_root","version":"2.0.0","modules":{"main":"src/main.hey"},"files":["src/main.hey"],"dependencies":{"remote_leaf":"^1.0.0"}}
 JSON
-cat > "$WORK/root/src/main.jyt" <<'HEY'
+cat > "$WORK/root/src/main.hey" <<'HEY'
 import 'pkg:remote_leaf@1.2.0/main'
 module RemoteRoot
   exposes value
@@ -43,8 +43,8 @@ module RemoteRoot
 end
 HEY
 
-./bin/jayotee package pack "$WORK/leaf" --out "$WORK/http/releases" >/dev/null
-./bin/jayotee package pack "$WORK/root" --out "$WORK/http/releases" >/dev/null
+./bin/heyon package pack "$WORK/leaf" --out "$WORK/http/releases" >/dev/null
+./bin/heyon package pack "$WORK/root" --out "$WORK/http/releases" >/dev/null
 
 registry_entry() {
   release="$1"
@@ -62,10 +62,10 @@ cat > "$WORK/http/index.json" <<JSON
 {"registry_version":1,"packages":{"remote_leaf":{"1.2.0":$leaf},"remote_root":{"2.0.0":$root}}}
 JSON
 
-cat > "$WORK/project/jyt-package.json" <<JSON
-{"manifest_version":1,"name":"remote_consumer","version":"0.1.0","modules":{"main":"app.jyt"},"files":["app.jyt"],"registry":"http://127.0.0.1:$PORT/index.json","dependencies":{"remote_root":"^2.0.0"}}
+cat > "$WORK/project/hey-package.json" <<JSON
+{"manifest_version":1,"name":"remote_consumer","version":"0.1.0","modules":{"main":"app.hey"},"files":["app.hey"],"registry":"http://127.0.0.1:$PORT/index.json","dependencies":{"remote_root":"^2.0.0"}}
 JSON
-cat > "$WORK/project/app.jyt" <<'HEY'
+cat > "$WORK/project/app.hey" <<'HEY'
 import 'pkg:remote_root@2.0.0/main'
 program
   says RemoteRoot.value()
@@ -73,7 +73,7 @@ end
 HEY
 
 # The registry server fixture is built by the product (formerly heyc stage0-build; stage 0 deleted).
-./bin/jayotee build test/fixtures/http/package_registry_server.jyt -o "$SERVER" >/dev/null
+./bin/heyon build test/fixtures/http/package_registry_server.hey -o "$SERVER" >/dev/null
 READY="$WORK/server.ready"
 "$SERVER" "$PORT" "$WORK/http" "$READY" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
@@ -98,15 +98,15 @@ while [ ! -s "$READY" ]; do
   sleep 0.05
 done
 
-./bin/jayotee package ensure --project "$WORK/project" --update-lock | grep -F 'ensured remote_root@2.0.0' >/dev/null
-./bin/jayotee package audit --project "$WORK/project" | grep -F 'audited project packages=2' >/dev/null
-./bin/jayotee package verify --project "$WORK/project" >/dev/null
-test "$(JYT_PACKAGE_PATH="$WORK/project/.jyt/packages" JYT_LOCKFILE="$WORK/project/jyt.lock.json" ./bin/jayotee "$WORK/project/app.jyt")" = 32
-cp "$WORK/project/jyt.lock.json" "$WORK/lock.before"
-rm -rf "$WORK/project/.jyt/packages"
-./bin/jayotee package ensure --project "$WORK/project" --locked | grep -F 'restored locked project packages=2' >/dev/null
-cmp "$WORK/lock.before" "$WORK/project/jyt.lock.json"
-./bin/jayotee package verify --project "$WORK/project" >/dev/null
+./bin/heyon package ensure --project "$WORK/project" --update-lock | grep -F 'ensured remote_root@2.0.0' >/dev/null
+./bin/heyon package audit --project "$WORK/project" | grep -F 'audited project packages=2' >/dev/null
+./bin/heyon package verify --project "$WORK/project" >/dev/null
+test "$(HEY_PACKAGE_PATH="$WORK/project/.hey/packages" HEY_LOCKFILE="$WORK/project/hey.lock.json" ./bin/heyon "$WORK/project/app.hey")" = 32
+cp "$WORK/project/hey.lock.json" "$WORK/lock.before"
+rm -rf "$WORK/project/.hey/packages"
+./bin/heyon package ensure --project "$WORK/project" --locked | grep -F 'restored locked project packages=2' >/dev/null
+cmp "$WORK/lock.before" "$WORK/project/hey.lock.json"
+./bin/heyon package verify --project "$WORK/project" >/dev/null
 
-grep -F 'http://127.0.0.1:' "$WORK/project/jyt.lock.json" >/dev/null
+grep -F 'http://127.0.0.1:' "$WORK/project/hey.lock.json" >/dev/null
 printf '%s\n' 'package project remote HTTP regression ok registry_download=true release_download=true archive_download=true graph=true audit=true locked_restore=true lock_immutable=true bytes_verified=true readiness_handshake=true'

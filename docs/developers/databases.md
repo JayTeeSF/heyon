@@ -1,6 +1,6 @@
 # Database integration foundations
 
-JAyoTee does not include a database engine, database driver, query builder, migration system, or record/ORM layer. Those are independently maintained packages or application modules. JAyoTee supplies the foundations that let them work without exposing compiler/runtime internals.
+Heyon does not include a database engine, database driver, query builder, migration system, or record/ORM layer. Those are independently maintained packages or application modules. Heyon supplies the foundations that let them work without exposing compiler/runtime internals.
 
 ## Layer boundary
 
@@ -8,15 +8,15 @@ JAyoTee does not include a database engine, database driver, query builder, migr
 application/domain code
   -> record, query, and migration porcelain       package-owned
   -> driver or protocol adapter                   package-owned
-  -> generated native shim or pure-JAyoTee protocol   package-owned
-  -> ABI, loader, packages, Results, Jobs          JAyoTee-owned
+  -> generated native shim or pure-Heyon protocol   package-owned
+  -> ABI, loader, packages, Results, Jobs          Heyon-owned
 ```
 
-A package may combine several upper layers, but the JAyoTee repository must not copy its implementation or release tests merely to prove the language.
+A package may combine several upper layers, but the Heyon repository must not copy its implementation or release tests merely to prove the language.
 
-## What JAyoTee guarantees
+## What Heyon guarantees
 
-JAyoTee owns generic plumbing:
+Heyon owns generic plumbing:
 
 - immutable package archives, release metadata, locks, installed-byte verification, and `pkg:` import resolution;
 - constrained native manifests and deterministic shim/lock generation;
@@ -27,7 +27,7 @@ JAyoTee owns generic plumbing:
 - Results, workers, Jobs, partitioning, bounded queues, retries, and supervision;
 - database-neutral compiler fixtures for nested handles, boxed booleans, and module calls.
 
-Package-facing native sources must not include or depend on the runtime-internal `JytValue` representation.
+Package-facing native sources must not include or depend on the runtime-internal `HeyValue` representation.
 
 ## What packages own
 
@@ -40,11 +40,11 @@ A database package owns all domain behavior:
 - build recipes, target matrices, live-server credentials, product receipts, and release cadence;
 - models, datasets, migrations, validations, associations, and schema policy.
 
-A driver bug normally requires a package release. A JAyoTee release is justified only when a small domain-neutral fixture demonstrates a generic ABI, loader, compiler, package-manager, scheduler, or opaque-handle defect.
+A driver bug normally requires a package release. A Heyon release is justified only when a small domain-neutral fixture demonstrates a generic ABI, loader, compiler, package-manager, scheduler, or opaque-handle defect.
 
 ## Ownership and blocking work
 
-A live connection is mutable external state. Keep one connection and every child statement/result derived from it under one clear owner, commonly one partitioned Job lane. Do not allow concurrent use merely because the JAyoTee value containing the handle is immutable.
+A live connection is mutable external state. Keep one connection and every child statement/result derived from it under one clear owner, commonly one partitioned Job lane. Do not allow concurrent use merely because the Heyon value containing the handle is immutable.
 
 Potentially blocking native functions must declare `blocking: true`. Call them with `Native.call_blocking` from bounded workers or Jobs. The loader intentionally does not invent queue capacity, timeout, retry, or partition policy.
 
@@ -62,10 +62,10 @@ Before adopting a package:
 6. Require receipts for the exact target, client/server combination, and security policy you deploy.
 7. Read package-specific APIs and compatibility notes in that package’s own documentation.
 
-The JAyoTee documentation describes these foundations only. It does not maintain package API examples, current package versions, connector matrices, or database release instructions.
+The Heyon documentation describes these foundations only. It does not maintain package API examples, current package versions, connector matrices, or database release instructions.
 
 ## Current portability boundary
 
 Unix dynamic loading is maintained through interpreter, native-C comparison, and the LLVM-hosted product lane. Native Windows extension loading/execution remains a separate promotion receipt. Browser/Wasm profiles must not load unrestricted native libraries.
 
-Immutable source installation and native artifact construction are currently distinct steps. A future generic, declarative native-build command should record package and manifest hashes, target triple, compiler/linker identity, resolved or vendored dependency hashes, and output hashes. Until that exists, build recipes remain package-owned and must not be treated as JAyoTee language behavior.
+Immutable source installation and native artifact construction are currently distinct steps. A future generic, declarative native-build command should record package and manifest hashes, target triple, compiler/linker identity, resolved or vendored dependency hashes, and output hashes. Until that exists, build recipes remain package-owned and must not be treated as Heyon language behavior.

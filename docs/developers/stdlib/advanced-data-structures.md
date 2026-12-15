@@ -1,6 +1,6 @@
 # Advanced persistent data structures
 
-JAyoTee's advanced data-structure layer is written in ordinary JAyoTee. Public values
+Heyon's advanced data-structure layer is written in ordinary Heyon. Public values
 are immutable records and arrays; public operations are module functions. There
 are no classes, hidden mutable buffers, or object identity requirements.
 
@@ -13,7 +13,7 @@ for `List`, `Queue`, `Deque`, `Stack`, `Set`, `Dictionary`, `Heap`, `Tree`,
 
 Use the `stdlib:` resolver for installed standard-library modules:
 
-```jayotee
+```heyon
 import 'stdlib:AVLTree'
 import 'stdlib:SegmentTree'
 import 'stdlib:Matrix'
@@ -47,7 +47,7 @@ A bare module import such as `import 'AVLTree'` is not a portable stdlib import.
 
 `BinaryTree` carries values without imposing an ordering:
 
-```jayotee
+```heyon
 import 'stdlib:BinaryTree'
 
 let tree = BinaryTree.node(
@@ -67,7 +67,7 @@ whose left/right meaning is supplied by the application.
 
 `BinarySearchTree` stores its comparator in the wrapper:
 
-```jayotee
+```heyon
 import 'stdlib:BinarySearchTree'
 
 fn compare_numbers(left, right)
@@ -97,7 +97,7 @@ choose a balanced tree.
 `AVLTree` stores subtree heights and performs single or double rotations on each
 persistent update path:
 
-```jayotee
+```heyon
 import 'stdlib:AVLTree'
 
 let tree0 = AVLTree.empty(compare_numbers)
@@ -117,7 +117,7 @@ logical size.
 `Tree` remains the canonical red-black implementation. `RedBlackTree` is a thin
 comparator-carrying facade, not a second balancing algorithm:
 
-```jayotee
+```heyon
 import 'stdlib:RedBlackTree'
 
 let tree0 = RedBlackTree.empty(compare_numbers)
@@ -138,7 +138,7 @@ lookup retain the red-black path.
 A splay read changes the preferred root, so `SplayTree.access` returns both the
 new tree and the result:
 
-```jayotee
+```heyon
 import 'stdlib:SplayTree'
 
 let tree0 = SplayTree.empty(compare_numbers)
@@ -161,7 +161,7 @@ the usual locality benefit of a splay tree.
 `SegmentTree` accepts any associative combine function and its identity value.
 Ranges are half-open: `[start, finish)`.
 
-```jayotee
+```heyon
 import 'stdlib:SegmentTree'
 
 fn add_numbers(left, right)
@@ -183,7 +183,7 @@ custom associative summary. The identity must be neutral for that function.
 `FenwickTree` specializes prefix and range sums. Public element indexes are
 zero-based; `prefix_sum(tree, finish)` uses an exclusive finish index.
 
-```jayotee
+```heyon
 import 'stdlib:FenwickTree'
 
 let tree0 = FenwickTree.from_array([2, 1, 5, 3, 4])
@@ -200,7 +200,7 @@ increment.
 
 `Matrix` stores immutable rows and exposes ordinary dense operations:
 
-```jayotee
+```heyon
 import 'stdlib:Matrix'
 
 let left = Matrix.from_rows([[1, 2, 3], [4, 5, 6]])
@@ -229,7 +229,7 @@ input boundaries.
 
 Use `AdjacencyList` for sparse weighted graphs:
 
-```jayotee
+```heyon
 import 'stdlib:AdjacencyList'
 
 let graph0 = AdjacencyList.empty(false)
@@ -247,7 +247,7 @@ neighbor entries but `edges` returns each undirected edge once.
 Use `AdjacencyMatrix` when the graph is dense or all-pairs matrix algorithms are
 central:
 
-```jayotee
+```heyon
 import 'stdlib:AdjacencyMatrix'
 
 let graph0 = AdjacencyMatrix.empty(['A', 'B', 'C'], true)
@@ -266,7 +266,7 @@ It is not replaced by the weighted modules.
 
 `DSU` is a naming facade over the canonical `UnionFind` implementation:
 
-```jayotee
+```heyon
 import 'stdlib:DSU'
 
 let groups0 = DSU.new(5)
@@ -284,7 +284,7 @@ path. `union` uses rank.
 
 `BloomFilter` implements probabilistic membership with deterministic byte hashes:
 
-```jayotee
+```heyon
 import 'stdlib:BloomFilter'
 
 let filter0 = BloomFilter.empty(1024, 5)
@@ -315,18 +315,18 @@ population and acceptable false-positive rate.
 | `DSU` | inverse-Ackermann logical bound | persistent parent/rank updates | actual array copying is not hidden |
 | `BloomFilter` | `O(k)` hashes | `O(k)` logical bit updates | probabilistic membership |
 
-These are ordinary-JAyoTee correctness implementations. Logical algorithmic
+These are ordinary-Heyon correctness implementations. Logical algorithmic
 complexity and current persistent representation cost are both relevant. Do not
 promote a runtime specialization without benchmark evidence and an API-compatible
 migration plan.
 
 ## Complete examples
 
-- `examples/balanced_tree_family.jyt`
-- `examples/range_trees_and_matrix.jyt`
-- `examples/graph_representations_and_traversals.jyt`
-- `examples/minimum_spanning_trees.jyt`
-- `examples/bloom_filter_membership.jyt`
+- `examples/balanced_tree_family.hey`
+- `examples/range_trees_and_matrix.hey`
+- `examples/graph_representations_and_traversals.hey`
+- `examples/minimum_spanning_trees.hey`
+- `examples/bloom_filter_membership.hey`
 
 Algorithm examples using these structures are indexed in
 [Algorithms](algorithms.md). Neural-network and Transformer examples are indexed

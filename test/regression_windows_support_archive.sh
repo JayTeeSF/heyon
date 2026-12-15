@@ -2,9 +2,9 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-installer=tools/windows/jyt-windows-install-and-test.ps1
-launcher=tools/windows/jyt-windows-test.cmd
-bundle=tools/jyt_windows_test_bundle.jyt
+installer=tools/windows/hey-windows-install-and-test.ps1
+launcher=tools/windows/hey-windows-test.cmd
+bundle=tools/hey_windows_test_bundle.hey
 docs=docs/developers/windows-installation.md
 
 for path in "$installer" "$launcher" "$bundle" "$docs"; do test -f "$path"; done

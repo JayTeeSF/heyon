@@ -1,0 +1,86 @@
+spec 'the candidate tokenizer owns complete heredoc lexical boundaries'
+  expect stdout "PASS: tokenizer heredoc boundaries\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:Text'
+
+fn require_heredoc_token(token, expected_kind, expected_text, start_line, start_column, end_line, end_column)
+  if token.kind != expected_kind
+    fail 'expected ' + expected_kind + ', got ' + token.kind + ' for ' + token.text
+  end
+  if token.text != expected_text
+    fail 'unexpected token text for ' + expected_kind + ': ' + token.text
+  end
+  if token.span.line != start_line or token.span.column != start_column
+    fail 'unexpected start span for ' + expected_kind
+  end
+  if token.span.end_line != end_line or token.span.end_column != end_column
+    fail 'unexpected end span for ' + expected_kind
+  end
+  if has?(token, 'precedence') or has?(token, 'type') or has?(token, 'binding')
+    fail 'heredoc token leaked parser, type, or resolver facts'
+  end
+  return true
+end
+
+program
+  let cooked_source = 'let doc = ' + '<' + '<~DOC # note' + "\n" + '  hello #{user["name"]}' + "\n" + '  <' + '<NESTED' + "\n" + '  DOC' + "\n" + 'says doc' + "\n"
+  let cooked = read_source_text_into_tokens(cooked_source)
+
+  require_heredoc_token(cooked[3], 'HEREDOC_START', '<<~DOC', 1, 11, 1, 17)
+  require_heredoc_token(cooked[4], 'HEREDOC_TEXT', '  hello ', 2, 1, 2, 9)
+  require_heredoc_token(cooked[5], 'INTERPOLATION_START', '#{', 2, 9, 2, 11)
+  require_heredoc_token(cooked[6], 'IDENTIFIER', 'user', 2, 11, 2, 15)
+  require_heredoc_token(cooked[7], 'LEFT_BRACKET', '[', 2, 15, 2, 16)
+  require_heredoc_token(cooked[8], 'STRING', '"name"', 2, 16, 2, 22)
+  require_heredoc_token(cooked[9], 'RIGHT_BRACKET', ']', 2, 22, 2, 23)
+  require_heredoc_token(cooked[10], 'INTERPOLATION_END', '}', 2, 23, 2, 24)
+  require_heredoc_token(cooked[11], 'HEREDOC_TEXT', "\n  <<NESTED\n", 2, 24, 4, 1)
+  require_heredoc_token(cooked[12], 'HEREDOC_END', 'DOC', 4, 3, 4, 6)
+  require_heredoc_token(cooked[13], 'NEWLINE', "\n", 4, 6, 5, 1)
+  require_heredoc_token(cooked[14], 'KEYWORD', 'says', 5, 1, 5, 5)
+  require_heredoc_token(cooked[17], 'EOF', '', 6, 1, 6, 1)
+
+  let raw_source = '<' + "<~'RAW'" + "\n" + '  literal #{name}' + "\n" + '  RAW' + "\n"
+  let raw = read_source_text_into_tokens(raw_source)
+  require_heredoc_token(raw[0], 'HEREDOC_START', "<<~'RAW'", 1, 1, 1, 9)
+  require_heredoc_token(raw[1], 'HEREDOC_TEXT', '  literal #{name}' + "\n", 2, 1, 3, 1)
+  require_heredoc_token(raw[2], 'HEREDOC_END', 'RAW', 3, 3, 3, 6)
+  if raw[1].kind == 'INTERPOLATION_START' or len(raw) != 5
+    fail 'single-quoted heredoc tag must keep interpolation markers raw'
+  end
+
+  let plain_source = '<' + '<TAG' + "\n" + 'body' + "\n" + 'TAG' + "\n"
+  let plain = read_source_text_into_tokens(plain_source)
+  require_heredoc_token(plain[0], 'HEREDOC_START', '<<TAG', 1, 1, 1, 6)
+  require_heredoc_token(plain[1], 'HEREDOC_TEXT', "body\n", 2, 1, 3, 1)
+  require_heredoc_token(plain[2], 'HEREDOC_END', 'TAG', 3, 1, 3, 4)
+
+  let dash = read_source_text_into_tokens('<' + '<-TAG' + "\n" + 'body' + "\n" + 'TAG')
+  if dash[0].kind == 'HEREDOC_START' or dash[0].text != '<<' or dash[1].kind != 'MINUS'
+    fail '<<-TAG must remain ordinary operator/name tokens'
+  end
+
+  let trailing = read_source_text_into_tokens('<' + '<TAG + 1' + "\n" + 'body' + "\n" + 'TAG')
+  if trailing[0].kind == 'HEREDOC_START' or trailing[0].text != '<<'
+    fail 'a heredoc opener cannot have a trailing expression'
+  end
+
+  let unterminated = read_source_text_into_tokens('<' + '<TAG' + "\n" + 'body' + "\n")
+  require_heredoc_token(unterminated[0], 'HEREDOC_START', '<<TAG', 1, 1, 1, 6)
+  require_heredoc_token(unterminated[1], 'HEREDOC_TEXT', "body\n", 2, 1, 3, 1)
+  require_heredoc_token(unterminated[2], 'UNTERMINATED_HEREDOC', 'TAG', 3, 1, 3, 1)
+
+  let long_body = Text.repeat('a', 20000)
+  let long_source = '<' + '<TAG' + "\n" + long_body + "\n" + 'TAG' + "\n"
+  let long_tokens = read_source_text_into_tokens(long_source)
+  if len(long_tokens) != 5 or long_tokens[1].kind != 'HEREDOC_TEXT' or len(long_tokens[1].text) != 20001
+    fail 'large heredoc body must tokenize with bounded-stack storage'
+  end
+  if long_tokens[2].kind != 'HEREDOC_END' or long_tokens[2].span.column != 1
+    fail 'large heredoc terminator span was incorrect'
+  end
+
+  says 'PASS: tokenizer heredoc boundaries'
+end

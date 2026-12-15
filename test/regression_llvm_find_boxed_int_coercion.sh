@@ -4,14 +4,14 @@ set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
-HEY="$REPO_ROOT/bin/jayotee"
-HEY_RUN="$REPO_ROOT/bin/jayotee"
+HEY="$REPO_ROOT/bin/heyon"
+HEY_RUN="$REPO_ROOT/bin/heyon"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/regression-llvm-find-boxed-int-coercion}"
 
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
-cat > "$BUILD_DIR/find_int.jyt" <<'EOF'
+cat > "$BUILD_DIR/find_int.hey" <<'EOF'
 fn contains?(haystack, needle)
   return find(haystack, needle) >= 0
 end
@@ -31,7 +31,7 @@ FAILED=0
 # A lane that did not run is not a lane that agreed: both NOT-MEASURED arms below must set FAILED.
 
 # The interpreter is the oracle and must RAISE; if it stops, this row is obsolete and that is a hard failure here, never a silent pass.
-"$HEY_RUN" "$BUILD_DIR/find_int.jyt" >"$BUILD_DIR/interp.out" 2>&1 || true
+"$HEY_RUN" "$BUILD_DIR/find_int.hey" >"$BUILD_DIR/interp.out" 2>&1 || true
 if grep -F "$RAISE" "$BUILD_DIR/interp.out" >/dev/null; then
   printf 'interpreter=RAISES\n'
 else
@@ -41,7 +41,7 @@ else
 fi
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
-if "$HEY" build "$BUILD_DIR/find_int.jyt" -o "$BUILD_DIR/ld" >"$BUILD_DIR/ld.log" 2>&1; then
+if "$HEY" build "$BUILD_DIR/find_int.hey" -o "$BUILD_DIR/ld" >"$BUILD_DIR/ld.log" 2>&1; then
   "$BUILD_DIR/ld" >"$BUILD_DIR/ld.out" 2>&1 || true
   if grep -F "$RAISE" "$BUILD_DIR/ld.out" >/dev/null; then
     printf 'llvm_direct=RAISES\n'

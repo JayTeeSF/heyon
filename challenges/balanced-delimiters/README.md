@@ -7,5 +7,5 @@ Write `balanced_delimiters?(text)` for `()`, `[]`, and `{}`. Delimiters must
 close in reverse opening order. Non-delimiter text is ignored.
 
 ```sh
-./bin/jayotee challenge verify balanced-delimiters
+./bin/heyon challenge verify balanced-delimiters
 ```

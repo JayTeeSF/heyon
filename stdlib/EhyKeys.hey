@@ -1,0 +1,87 @@
+# The run-time half of Ehy's compiled templates: how a render's path finds one of the program's compiled template
+# keys, and the typed failure when it names none. It reads no file, starts no process and compiles nothing: the
+# templates were compiled with the program (stdlib/HeyEheyTemplate.hey builds them; ehy:program dispatches to them).
+
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: run-time key matching for the program's compiled Ehy templates, reached only from the ehy:program unit
+
+# The path's components with `.` and empty components dropped (`./views//x.ehy` -> [views, x.ehy]).
+fn ehy_keys_components_value(path)
+  let out = []
+  for part in split(path, '/')
+    if part != '' and part != '.'
+      set out = push(out, part)
+    end
+  end
+  return out
+end
+
+# True when every component of `key` ends `path`, aligned on whole components.
+fn ehy_keys_suffix?(path_parts, key_parts)
+  let offset = len(path_parts) - len(key_parts)
+  if len(key_parts) == 0 or offset < 0
+    return false
+  end
+  let i = 0
+  while i < len(key_parts)
+    if path_parts[offset + i] != key_parts[i]
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+module EhyKeys
+  exposes file_key, require, not_compiled forms: [:qualified]
+  # The compiled file key a run-time path names: the key equal to the path (a leading `./` and `.` components
+  # dropped), or else the ONE key that ends the path on whole components (`/srv/app/views/x.ehy` finds
+  # `views/x.ehy`). '' when none or more than one does (the caller fails with not_compiled). A path with no
+  # components (empty, `.`, `./`) equals no key and ends with none, so it names no template by the same rule.
+  fn file_key(path, keys)
+    if type(path) != 'string'
+      return ''
+    end
+    let parts = ehy_keys_components_value(path)
+    let normalized = join(parts, '/')
+    for key in keys
+      if key == normalized
+        return key
+      end
+    end
+    let found = ''
+    let count = 0
+    for key in keys
+      if ehy_keys_suffix?(parts, ehy_keys_components_value(key))
+        set found = key
+        set count = count + 1
+      end
+    end
+    if count == 1
+      return found
+    end
+    return ''
+  end
+
+  # `template` when it is one of the compiled inline templates, else the typed failure.
+  fn require(template, keys)
+    for key in keys
+      if key == template
+        return template
+      end
+    end
+    return EhyKeys.not_compiled('text', template)
+  end
+
+  # The typed failure of a render whose template was not compiled into this program.
+  fn not_compiled(kind, subject)
+    if kind == 'file'
+      fail "ehy_template_not_compiled: ehy: template '" + subject + "' was not compiled into this program; name it with a literal path or list it with import '" + subject + "'"
+    end
+    let shown = subject + ''
+    if len(shown) > 60
+      set shown = slice(shown, 0, 60) + '...'
+    end
+    fail 'ehy_template_not_compiled: ehy: inline template ' + to_json(shown) + ' was not compiled into this program; write it as a literal (or a constant) where it is rendered'
+  end
+end

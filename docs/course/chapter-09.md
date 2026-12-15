@@ -1,6 +1,6 @@
 # Chapter 9 — The Back End: Emitting LLVM
 
-The back end turns MIR into something a machine can run. JAyoTee does not
+The back end turns MIR into something a machine can run. Heyon does not
 generate machine instructions itself; it generates **LLVM IR** and
 lets the LLVM toolchain do the last mile. This chapter explains that
 choice, teaches you to read a little LLVM IR, and maps the emitter —
@@ -20,8 +20,8 @@ types (`i64`, `i32`, `i1`, `ptr`) are written everywhere; code is
 organized into labeled basic blocks (Chapter 8) inside functions
 (`define ... { ... }`); global constants are named `@something`.
 
-For JAyoTee, targeting LLVM completes a clean division of labor: every
-*decision* about what a JAyoTee program means is made in JAyoTee source
+For Heyon, targeting LLVM completes a clean division of labor: every
+*decision* about what a Heyon program means is made in Heyon source
 (Chapters 6–8 plus this emitter), while raw code-generation muscle —
 register allocation, instruction selection, optimization — is
 delegated to a battle-tested external tool through a documented,
@@ -47,7 +47,7 @@ entry:
   constants (`@.str.0`) and referenced by pointer.
 - Temporaries are numbered `%t0, %t1, ...` in emission order.
 - A `say` of a plain string becomes a call to `puts`, the C library's
-  print-line routine. No JAyoTee runtime needed for this program.
+  print-line routine. No Heyon runtime needed for this program.
 
 Now a real excerpt from a compiled actor's message dispatch — this is
 Chapter 5's `msg.kind == 'scan'` comparison, exactly as emitted:
@@ -86,12 +86,12 @@ reads verified physical MIR and calls `HeyLlvm.emit_module(module_value)`; its
 LLVM writer does not reconstruct source expressions. The historical details
 below are retained as migration context, not current API documentation.
 
-### Where it lived: `stdlib/HeyLlvm.jyt`
+### Where it lived: `stdlib/HeyLlvm.hey`
 
 The compiler's largest module (~10,400 lines) with its smallest
 public API:
 
-```jayotee
+```heyon
 module HeyLlvm
   fn emit_text(mir_text: str) -> boxed
   fn emit_file_to_path(mir_path: str, ll_path: str) -> bool

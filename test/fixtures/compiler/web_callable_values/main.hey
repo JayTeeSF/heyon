@@ -1,0 +1,26 @@
+import 'stdlib:Web'
+import './Handlers.hey'
+
+program
+  let left = bind(Handlers.prefix, 'left')
+  let right = bind(Handlers.prefix, 'right')
+  let routes = [Web.get('/direct', Handlers.reply), Web.get('/left', left), Web.get('/right', right), Web.get('/nested', Handlers.nested)]
+  for path in ['/direct', '/left', '/nested', '/right', '/left']
+    let response = Web.dispatch(routes, {method: 'GET', path: path})
+    says response.status
+    says response.body
+  end
+  let missing = Web.dispatch(routes, {method: 'GET', path: '/missing'})
+  says missing.status
+  let wrong_method = Web.dispatch(routes, {method: 'POST', path: '/left'})
+  says wrong_method.status
+  let middleware = Web.middleware('tag', bind(Handlers.tag_request, 'custom'))
+  let stack = Web.stack([middleware], [Web.get('/custom', Handlers.tagged)])
+  let custom = Web.dispatch(stack, {method: 'GET', path: '/custom'})
+  says custom.status
+  says custom.body
+  let builtins = Web.stack([Web.request_id(), Web.log_requests(), Web.require_json(), Web.max_body(4096), Web.recover_errors(), Web.secure_headers()], routes)
+  let standard = Web.dispatch(builtins, {method: 'GET', path: '/direct', body: '{}'})
+  says standard.status
+  says standard.body
+end

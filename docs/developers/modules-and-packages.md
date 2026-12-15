@@ -1,10 +1,10 @@
 # Modules, imports, and public surfaces
 
-JAyoTee modules are lexical and static. The resolver chooses every imported name, receiver call, and operator binding before HIR is produced. Runtime never repeats those choices.
+Heyon modules are lexical and static. The resolver chooses every imported name, receiver call, and operator binding before HIR is produced. Runtime never repeats those choices.
 
 ## A module declares its complete public surface
 
-```jayotee
+```heyon
 module BankAccount
   fn new(owner, opening_balance)
     return {owner: owner, balance: opening_balance}
@@ -29,8 +29,8 @@ Each exposure records the public name, supported forms, optional operator symbol
 
 ## Bare import means namespace-only access
 
-```jayotee
-import './bank_account.jyt'
+```heyon
+import './bank_account.hey'
 
 program
   let account = BankAccount.new('Ada', 100)
@@ -42,8 +42,8 @@ Bare import does not inject every public name into the file.
 
 ## `as` renames the module binding
 
-```jayotee
-import './bank_account.jyt' as Accounts
+```heyon
+import './bank_account.hey' as Accounts
 
 program
   says Accounts.new('Ada', 100).owner
@@ -54,8 +54,8 @@ end
 
 ## `exposing:` adopts selected bindings
 
-```jayotee
-import './bank_account.jyt' exposing: [new, deposit]
+```heyon
+import './bank_account.hey' exposing: [new, deposit]
 
 program
   let account = new('Ada', 100)
@@ -65,8 +65,8 @@ end
 
 The selected exposure brings its supported forms into the current lexical scope. Narrow those forms explicitly:
 
-```jayotee
-import './bank_account.jyt' \
+```heyon
+import './bank_account.hey' \
   exposing: [deposit] \
   forms: [:dotted]
 ```
@@ -77,7 +77,7 @@ That file may write `account.deposit(25)` but not bare `deposit(account, 25)`.
 
 ## Alias one selected binding with `old as new`
 
-```jayotee
+```heyon
 import 'stdlib:Json' exposing: [generate as stringify]
 
 program
@@ -89,7 +89,7 @@ Selector lists are compile-time literals. A runtime array cannot decide which na
 
 ## Remove adopted names with `conceals:`
 
-```jayotee
+```heyon
 import 'stdlib:BuiltIns' conceals: [length]
 ```
 
@@ -112,25 +112,25 @@ HIR stores the selected binding identity. Runtime does not search again.
 
 When `deposit` is exposed for dotted use:
 
-```jayotee
+```heyon
 account.deposit(25, 50)
 ```
 
 resolves to:
 
-```jayotee
+```heyon
 deposit(account, 25, 50)
 ```
 
 The receiver is always argument one. Every explicit argument stays in source order. Receiver chains resolve one segment at a time:
 
-```jayotee
+```heyon
 account.deposit(25).withdraw(10).current_balance()
 ```
 
 is structurally equivalent to:
 
-```jayotee
+```heyon
 current_balance(withdraw(deposit(account, 25), 10))
 ```
 
@@ -140,7 +140,7 @@ When a dotted call could mean either a callable field or an imported receiver fo
 
 ## Operator exposure names a function and a fixed symbol
 
-```jayotee
+```heyon
 module MathExtensions
   fn pow(base, exponent)
     # implementation
@@ -156,7 +156,7 @@ The function keeps a pronounceable name. The symbol's spelling, precedence, asso
 
 Importing a module never expands the importing module's public surface by accident. A facade re-exports deliberately:
 
-```jayotee
+```heyon
 module WebPrelude/Fast
   import 'stdlib:Web' exposing: [serve, route, response]
   import 'stdlib:Json' exposing: [parse, generate as stringify]
@@ -169,15 +169,15 @@ end
 
 Facade modules are the reusable compile-time import mechanism:
 
-```jayotee
+```heyon
 import 'stdlib:WebPrelude/Fast' exposing: *
 ```
 
 ## Import path forms
 
-```jayotee
-import './local.jyt'
-import '../shared.jyt'
+```heyon
+import './local.hey'
+import '../shared.hey'
 import 'stdlib:Text'
 import 'pkg:example/main'
 import 'stdlib:WebPrelude/Fast'
@@ -187,7 +187,7 @@ Local paths are source-relative. Standard-library, package, and slash-qualified 
 
 ## Runtime module values are separate
 
-```jayotee
+```heyon
 let plugin = Module.load(plugin_name)
 ```
 

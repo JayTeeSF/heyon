@@ -31,7 +31,7 @@ the golden file `specs/hir/001_hello.hir`:
 hey-hir 0.1
 language 0.99.382a
 unit application
-source specs/conformance/core/001_hello.jyt
+source specs/conformance/core/001_hello.hey
 source-sha256 925644ace5d10a9c040b72db5a5f89f251b724eafdff3d094887f27aabd64231
 producer hey
 schema hey-hir-core-v1
@@ -57,20 +57,20 @@ Read it top to bottom:
 - `say String "Hello, world"` — the body: one print-line operation,
   annotated with the *language-level* type `String`.
 
-Notice HIR is **textual**, like every JAyoTee IR — printable, diffable,
+Notice HIR is **textual**, like every Heyon IR — printable, diffable,
 and pinned by exact-output specs (this very file is one).
 
 ## Where it lives
 
 Three cooperating modules:
 
-**`stdlib/JytProgramResolution.jyt`** — program-level resolution, module closure, and import/symbol checks (successor to the early prototype `HeySemantics` / `HeySemanticBuiltins` split).
+**`stdlib/HeyProgramResolution.hey`** — program-level resolution, module closure, and import/symbol checks (successor to the early prototype `HeySemantics` / `HeySemanticBuiltins` split).
 
-**`stdlib/JytHir.jyt`** (~2,000 lines) — typing and HIR emission. The
+**`stdlib/HeyHir.hey`** (~2,000 lines) — typing and HIR emission. The
 public API:
 
-```jayotee
-module JytHir
+```heyon
+module HeyHir
   fn admitted_program(held: boxed, source: str, source_hash: str, graph_digest: str) -> boxed
   fn admitted_expression(node: boxed, frame: boxed) -> boxed
   fn emit_file_to_path(source: str, output: str, resolution: str) -> bool
@@ -102,5 +102,5 @@ are introduced.
    can use that hash to decide "nothing to do" without re-running the
    front end.
 3. Why does the builtin arity checker need to be string- and
-   comment-aware? Write a line of JAyoTee that would fool a naive
+   comment-aware? Write a line of Heyon that would fool a naive
    count-the-commas checker.

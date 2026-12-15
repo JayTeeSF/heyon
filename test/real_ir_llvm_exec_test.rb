@@ -19,11 +19,11 @@ OUT = if ENV.key?('OUT')
 FileUtils.mkdir_p(OUT)
 
 ENV['XDG_CACHE_HOME'] = File.join(OUT, 'xdg-cache')
-ENV['JYT_CACHE_HOME'] = File.join(OUT, 'hey-cache')
-ENV['JYT_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
+ENV['HEY_CACHE_HOME'] = File.join(OUT, 'hey-cache')
+ENV['HEY_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
 ENV['TMPDIR'] ||= '/private/tmp'
-ENV['JYT_ROOT'] = ROOT
-ENV['JYT_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
+ENV['HEY_ROOT'] = ROOT
+ENV['HEY_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
 DRIVER = File.expand_path(ENV.fetch('LLVM_PIPELINE', ENV.fetch('VERIFY_PIPELINE', File.join(ROOT, 'build', 'hey-selfc-pipeline-product'))))
@@ -32,8 +32,8 @@ def need(ok, message)
   raise message unless ok
 end
 
-OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} cflags`.strip.split
-OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} libs`.strip.split
+OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} cflags`.strip.split
+OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} libs`.strip.split
 
 RUNTIME_OBJ = File.expand_path(ENV.fetch('RUNTIME_OBJ', File.join(ROOT, 'build', 'evidence-out', 'hey_runtime.o')))
 unless File.exist?(RUNTIME_OBJ)
@@ -41,10 +41,10 @@ unless File.exist?(RUNTIME_OBJ)
   cmd = [
     'clang', '-std=c11', '-O2', '-g', '-fno-common', '-ffunction-sections', '-fdata-sections',
     '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{File.join(ROOT, 'runtime')}", *OPENSSL_CFLAGS,
-    '-c', File.join(ROOT, 'runtime/jyt_runtime_bundle.c'), '-o', RUNTIME_OBJ
+    '-c', File.join(ROOT, 'runtime/hey_runtime_bundle.c'), '-o', RUNTIME_OBJ
   ]
   out_c, err_c, st_c = Open3.capture3(*cmd)
-  raise "failed to compile jyt_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
+  raise "failed to compile hey_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
 end
 
 EXTRA_RUNTIME_OBJS = []
@@ -68,7 +68,7 @@ def run_phase(phase, input_path, output_path)
 end
 
 MIR_ENVELOPE = begin
-  probe_hey = File.join(OUT, 'envelope_probe.jyt')
+  probe_hey = File.join(OUT, 'envelope_probe.hey')
   probe_adm = File.join(OUT, 'envelope_probe.adm.json')
   probe_hir = File.join(OUT, 'envelope_probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
@@ -164,7 +164,7 @@ def build_c_harness_macho(name, obj_paths, c_source)
 end
 
 def run_native(bin, *args, extra_env: {})
-  env = { 'JYT_RC_ASSERT' => '1' }.merge(extra_env)
+  env = { 'HEY_RC_ASSERT' => '1' }.merge(extra_env)
   Open3.capture3(env, bin, *args)
 end
 
@@ -206,9 +206,9 @@ end
 
 def abi_for(rep)
   id = mir_rep_id(rep)
-  return 'JytValue*' if mir_box_rep?(id)
+  return 'HeyValue*' if mir_box_rep?(id)
   case id
-  when mir_rep_id('string16') then 'JytStr'
+  when mir_rep_id('string16') then 'HeyStr'
   when mir_rep_id('range_i64') then '{int64_t, int64_t}'
   when mir_rep_id('region_token') then 'void*'
   when mir_rep_id('f64') then 'double'
@@ -317,7 +317,7 @@ record_case = lambda do |name, category, &blk|
 end
 
 # ==============================================================================
-# CATEGORY 1: Real .jyt Source Fixtures, Recursion, @main Entry, musttail, and Unwind Cleanup
+# CATEGORY 1: Real .hey Source Fixtures, Recursion, @main Entry, musttail, and Unwind Cleanup
 # ==============================================================================
 
 record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_real_hey_programs') do |row|
@@ -336,13 +336,13 @@ record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_re
       decls << "int64_t #{sym}(void);"
       checks << "if (#{sym}() != #{expected_c_lit}) return #{err_code};"
     else
-      decls << "JytValue *#{sym}(void);"
-      checks << "{ JytValue *v = #{sym}(); if (jyt_llvm_checked_int_i64(v) != #{expected_c_lit}) return #{err_code}; jyt_llvm_release_value_ptr(v); }"
+      decls << "HeyValue *#{sym}(void);"
+      checks << "{ HeyValue *v = #{sym}(); if (hey_llvm_checked_int_i64(v) != #{expected_c_lit}) return #{err_code}; hey_llvm_release_value_ptr(v); }"
     end
   end
 
   fixture_names.each do |fname|
-    src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.jyt")
+    src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.hey")
     ver, ll = compile_hey_source_to_ll("fix_#{fname}", src)
     # Rename symbols uniquely per fixture object via llvm-objcopy so all 16 link into one fast native test binary
     raw_obj = clang_ir_to_obj(ll, File.join(OUT, "fix_#{fname}_raw.o"))
@@ -376,8 +376,8 @@ record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_re
       decls << "double #{uniq_sym}(void);"
       checks << "if (#{uniq_sym}() != 1.5) return 15;"
     when 'dynamic_parameter'
-      decls << "JytValue *#{uniq_sym}(JytValue *);"
-      checks << "{ JytValue *in = jyt_llvm_int_value(42); JytValue *out = #{uniq_sym}(in); jyt_llvm_release_value_ptr(in); if (jyt_llvm_checked_int_i64(out) != 42) return 16; jyt_llvm_release_value_ptr(out); }"
+      decls << "HeyValue *#{uniq_sym}(HeyValue *);"
+      checks << "{ HeyValue *in = hey_llvm_int_value(42); HeyValue *out = #{uniq_sym}(in); hey_llvm_release_value_ptr(in); if (hey_llvm_checked_int_i64(out) != 42) return 16; hey_llvm_release_value_ptr(out); }"
     when 'branch_merge'
       add_int_check.call(uniq_sym, res_rep, '7', 17)
     when 'while_sum'
@@ -390,32 +390,32 @@ record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_re
       decls << "_Bool #{uniq_sym}(void);"
       checks << "if (#{uniq_sym}()) return 21;"
     when 'dynamic_comparison'
-      decls << "_Bool #{uniq_sym}(JytValue *);"
-      checks << "{ JytValue *nv = jyt_llvm_nil_value(); JytValue *iv = jyt_llvm_int_value(5); if (!#{uniq_sym}(nv) || #{uniq_sym}(iv)) return 22; jyt_llvm_release_value_ptr(nv); jyt_llvm_release_value_ptr(iv); }"
+      decls << "_Bool #{uniq_sym}(HeyValue *);"
+      checks << "{ HeyValue *nv = hey_llvm_nil_value(); HeyValue *iv = hey_llvm_int_value(5); if (!#{uniq_sym}(nv) || #{uniq_sym}(iv)) return 22; hey_llvm_release_value_ptr(nv); hey_llvm_release_value_ptr(iv); }"
     when 'intermediate_overflow'
       add_int_check.call(uniq_sym, res_rep, '9223372036854775807LL', 23)
     when 'huge_exact_integer'
-      decls << "JytValue *#{uniq_sym}(void);"
+      decls << "HeyValue *#{uniq_sym}(void);"
       checks << <<~C
         {
-          JytValue *v = #{uniq_sym}();
-          JytStr s = jyt_llvm_to_s_value_string(v);
+          HeyValue *v = #{uniq_sym}();
+          HeyStr s = hey_llvm_to_s_value_string(v);
           const char *exp = "1606938044258990275541962092341162602522202993782792835301376";
-          if (jyt_str_length(&s) != strlen(exp) || memcmp(jyt_str_data(&s), exp, strlen(exp)) != 0) return 24;
-          jyt_llvm_string_release(&s);
-          jyt_llvm_release_value_ptr(v);
+          if (hey_str_length(&s) != strlen(exp) || memcmp(hey_str_data(&s), exp, strlen(exp)) != 0) return 24;
+          hey_llvm_string_release(&s);
+          hey_llvm_release_value_ptr(v);
         }
       C
     when 'negate_minimum'
-      decls << "JytValue *#{uniq_sym}(void);"
+      decls << "HeyValue *#{uniq_sym}(void);"
       checks << <<~C
         {
-          JytValue *v = #{uniq_sym}();
-          JytStr s = jyt_llvm_to_s_value_string(v);
+          HeyValue *v = #{uniq_sym}();
+          HeyStr s = hey_llvm_to_s_value_string(v);
           const char *exp = "9223372036854775808";
-          if (jyt_str_length(&s) != strlen(exp) || memcmp(jyt_str_data(&s), exp, strlen(exp)) != 0) return 25;
-          jyt_llvm_string_release(&s);
-          jyt_llvm_release_value_ptr(v);
+          if (hey_str_length(&s) != strlen(exp) || memcmp(hey_str_data(&s), exp, strlen(exp)) != 0) return 25;
+          hey_llvm_string_release(&s);
+          hey_llvm_release_value_ptr(v);
         }
       C
     end
@@ -425,16 +425,16 @@ record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_re
     #include <stdint.h>
     #include <stdbool.h>
     #include <string.h>
-    #include "jyt_runtime.h"
+    #include "hey_runtime.h"
     #{decls.join("\n")}
     static int64_t run_all(void) {
       #{checks.join("\n  ")}
       return 0;
     }
     int main(void) {
-      jyt_runtime_init();
-      int64_t rc = jyt_runtime_run_entry(run_all);
-      jyt_runtime_shutdown();
+      hey_runtime_init();
+      int64_t rc = hey_runtime_run_entry(run_all);
+      hey_runtime_shutdown();
       return (int)rc;
     }
   C
@@ -445,8 +445,8 @@ record_case.call('cat1_all_16_real_ir_correction_fixtures_native_exec', 'cat1_re
 end
 
 record_case.call('cat1_standalone_hey_program_recursion_json_files_and_fail70', 'cat1_real_hey_programs') do |row|
-  # Part A: Pure .jyt standalone program with while-loop gcd + multi-function call graph + @main entry (zero C harness!)
-  hey_prog = File.join(OUT, 'standalone_prog.jyt')
+  # Part A: Pure .hey standalone program with while-loop gcd + multi-function call graph + @main entry (zero C harness!)
+  hey_prog = File.join(OUT, 'standalone_prog.hey')
   File.write(hey_prog, <<~HEY)
     fn gcd(a, b)
       let x = a
@@ -490,7 +490,7 @@ record_case.call('cat1_standalone_hey_program_recursion_json_files_and_fail70', 
   need(st_prog.success?, "standalone_prog failed (exit #{st_prog.exitstatus}): #{err_prog}")
 
   # Exercise JSON and Files through their current source modules and native LLVM route.
-  io_source = File.join(OUT, 'standalone_io.jyt')
+  io_source = File.join(OUT, 'standalone_io.hey')
   File.write(io_source, <<~HEY)
     import 'stdlib:Cli'
     import 'stdlib:Files'
@@ -549,7 +549,7 @@ record_case.call('cat1_standalone_hey_program_recursion_json_files_and_fail70', 
   decoded = JSON.parse(File.read(out_json))
   need(decoded == { 'fib10' => 55, 'even14' => true, 'odd14' => false }, "unexpected output: #{decoded.inspect}")
 
-  # Calling with wrong argv triggers `fail` -> exit code 1 cleanly under Ruling B3 & JYT_RC_ASSERT=1!
+  # Calling with wrong argv triggers `fail` -> exit code 1 cleanly under Ruling B3 & HEY_RC_ASSERT=1!
   _, err_fail, st_fail = run_native(io_bin)
   need([1, 70].include?(st_fail.exitstatus), "expected exit 1 on fail, got #{st_fail.exitstatus}: #{err_fail}")
   row[:result] = decoded.merge('gcd_1071_462' => 21, 'lcm_12_18' => 36)
@@ -566,11 +566,11 @@ record_case.call('cat1_linkonce_odr_musttail_100k_and_cleanup_frame_unwind', 'ca
   }
   # Use bounded parameters via mask/clamp? Even cleaner: tail countdown worker `tail_countdown(n, acc)`:
   # To satisfy independent range proof on raw i64 arithmetic without overflow, test n <= 0 ? acc : tail_countdown(0, acc) OR
-  # use `jyt_llvm_checked_int_i64` / proven range! Let's prove exact i64 range by clamping `n` into `0..100000`!
+  # use `hey_llvm_checked_int_i64` / proven range! Let's prove exact i64 range by clamping `n` into `0..100000`!
   # Wait: even simpler! Count down with `i64_subtract` when `n` comes from a constant `100000` inside `entry_runner()` -> wait: interprocedural range analysis joins parameter ranges as full i64, so in `tail_steps(n, steps)` we can decrement `n` via `hey_llvm_int_sub_promote`? No, `musttail` needs no live credits! How do we do raw `i64` decrement in `tail_steps` with proven non-overflowing range?
   # Look! If `n` is `i64` parameter (`[-2^63, 2^63-1]`), `n - 1` could underflow `-2^63` ONLY if `n == -2^63`!
-  # What if we test `n % 1000000` (`i64_modulo` with constant `1000000`, whose recomputed range in `JytMirVerify` is `[-999999, 999999]`!) and subtract `1` (`[-1000000, 999998]`, 100% inside `fits_i64?`!)!!
-  # GENIUS!! `n_bounded = n % 1000000` has range `[-999999, 999999]`, so `n_bounded - 1` has range `[-1000000, 999998]` — 100% proven `fits_i64?` by `JytMirVerify`'s independent range analysis!
+  # What if we test `n % 1000000` (`i64_modulo` with constant `1000000`, whose recomputed range in `HeyMirVerify` is `[-999999, 999999]`!) and subtract `1` (`[-1000000, 999998]`, 100% inside `fits_i64?`!)!!
+  # GENIUS!! `n_bounded = n % 1000000` has range `[-999999, 999999]`, so `n_bounded - 1` has range `[-1000000, 999998]` — 100% proven `fits_i64?` by `HeyMirVerify`'s independent range analysis!
   w_vals = [
     val_rec(0, 'Int', 'i64'),  # param n
     val_rec(1, 'Int', 'i64'),  # param acc
@@ -609,7 +609,7 @@ record_case.call('cat1_linkonce_odr_musttail_100k_and_cleanup_frame_unwind', 'ca
   w_b2_ops[-1] = op_rec('binary', 10, [9, 5], make_contract('i64_add', %w[i64 i64], 'i64', %w[none none], 'none', proof: { kind: 'int_op_range', result: { empty: false, min: -1_000_000_199_998, max: 1_000_000_199_998 } }), operator: 'add')
   w_b2_ops << op_rec('call', 11, [7, 10], make_contract('call', %w[i64 i64], 'i64', %w[none none], 'none'), target: { unit: 0, id: 0 }, signature: worker_sig, tail: 'musttail')
 
-  # Function 1: Track 4 cleanup_frame (`S` + `v` shadow slots) unwind test with real heap JYT_STR_OWNED + JytValue*
+  # Function 1: Track 4 cleanup_frame (`S` + `v` shadow slots) unwind test with real heap HEY_STR_OWNED + HeyValue*
   cf_sig = make_sig([slot('Bool', 'bool', 'none')], slot('Int', 'i64', 'none'))
   cf_vals = [
     val_rec(0, 'Bool', 'bool'),
@@ -711,31 +711,31 @@ record_case.call('cat1_linkonce_odr_musttail_100k_and_cleanup_frame_unwind', 'ca
   c_code = <<~C
     #include <stdint.h>
     #include <stdbool.h>
-    #include "jyt_runtime.h"
+    #include "hey_runtime.h"
     int64_t hey_tail_sum_run(int64_t n);
     int64_t hey_cf_unwind(_Bool ok);
     static int64_t run_fail_path(void) {
       return hey_cf_unwind(false);
     }
     int main(void) {
-      jyt_runtime_init();
+      hey_runtime_init();
       int64_t sum = hey_tail_sum_run(100000);
       if (sum != 5000050000LL) return 31;
       if (hey_cf_unwind(true) != 77) return 32;
-      jyt_runtime_error_silence_push();
-      int64_t fail_status = jyt_runtime_run_entry(run_fail_path);
-      jyt_runtime_error_silence_pop();
+      hey_runtime_error_silence_push();
+      int64_t fail_status = hey_runtime_run_entry(run_fail_path);
+      hey_runtime_error_silence_pop();
       if (fail_status != 70) return 33;
-      JytValue *allocs = jyt_llvm_allocations_value();
-      long live_str = jyt_llvm_json_get_key_i64(allocs, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(allocs);
+      HeyValue *allocs = hey_llvm_allocations_value();
+      long live_str = hey_llvm_json_get_key_i64(allocs, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(allocs);
       if (live_str != 0) return 34;
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 0;
     }
   C
   bin = build_c_harness_macho('musttail_and_cf', [obj], c_code)
-  out, err, st = run_native(bin, extra_env: { 'JYT_ALLOC_STATS' => '1' })
+  out, err, st = run_native(bin, extra_env: { 'HEY_ALLOC_STATS' => '1' })
   need(st.success?, "musttail + cleanup_frame unwind failed (exit #{st.exitstatus}): #{out} #{err}")
   row[:tail_sum_100k] = 5_000_050_000
   row[:unwind_leaks] = 0
@@ -746,7 +746,7 @@ end
 # ==============================================================================
 
 record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_ranges', 'cat2_arithmetic_and_truthiness') do |row|
-  hey_arith = File.join(OUT, 'exact_arith.jyt')
+  hey_arith = File.join(OUT, 'exact_arith.hey')
   File.write(hey_arith, <<~HEY)
     fn promoted_add()
       let max_i64 = 9223372036854775807
@@ -790,35 +790,35 @@ record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_range
     #include <stdint.h>
     #include <stdbool.h>
     #include <string.h>
-    #include "jyt_runtime.h"
-    JytValue *#{sym_add}(void);
-    JytValue *#{sym_neg}(void);
+    #include "hey_runtime.h"
+    HeyValue *#{sym_add}(void);
+    HeyValue *#{sym_neg}(void);
     _Bool #{sym_cmp}(void);
-    int64_t #{sym_truthy}(JytValue *);
+    int64_t #{sym_truthy}(HeyValue *);
     _Bool #{sym_and}(void);
     _Bool #{sym_or}(void);
     static int64_t run_checks(void) {
       const char *exp = "9223372036854775808";
-      JytValue *va = #{sym_add}();
-      JytStr sa = jyt_llvm_to_s_value_string(va);
-      if (jyt_str_length(&sa) != strlen(exp) || memcmp(jyt_str_data(&sa), exp, strlen(exp)) != 0) return 61;
-      jyt_llvm_string_release(&sa);
-      jyt_llvm_release_value_ptr(va);
+      HeyValue *va = #{sym_add}();
+      HeyStr sa = hey_llvm_to_s_value_string(va);
+      if (hey_str_length(&sa) != strlen(exp) || memcmp(hey_str_data(&sa), exp, strlen(exp)) != 0) return 61;
+      hey_llvm_string_release(&sa);
+      hey_llvm_release_value_ptr(va);
 
-      JytValue *vn = #{sym_neg}();
-      JytStr sn = jyt_llvm_to_s_value_string(vn);
-      if (jyt_str_length(&sn) != strlen(exp) || memcmp(jyt_str_data(&sn), exp, strlen(exp)) != 0) return 62;
-      jyt_llvm_string_release(&sn);
-      jyt_llvm_release_value_ptr(vn);
+      HeyValue *vn = #{sym_neg}();
+      HeyStr sn = hey_llvm_to_s_value_string(vn);
+      if (hey_str_length(&sn) != strlen(exp) || memcmp(hey_str_data(&sn), exp, strlen(exp)) != 0) return 62;
+      hey_llvm_string_release(&sn);
+      hey_llvm_release_value_ptr(vn);
 
       if (!#{sym_cmp}()) return 63;
 
-      JytValue *z_int = jyt_llvm_int_value(0);
-      JytValue *z_flt = jyt_llvm_float_value(0.0);
-      JytStr empty_s = jyt_str_empty();
-      JytValue *e_str = jyt_llvm_string_box(&empty_s);
-      JytValue *f_bol = jyt_llvm_bool_value(0);
-      JytValue *n_val = jyt_llvm_nil_value();
+      HeyValue *z_int = hey_llvm_int_value(0);
+      HeyValue *z_flt = hey_llvm_float_value(0.0);
+      HeyStr empty_s = hey_str_empty();
+      HeyValue *e_str = hey_llvm_string_box(&empty_s);
+      HeyValue *f_bol = hey_llvm_bool_value(0);
+      HeyValue *n_val = hey_llvm_nil_value();
 
       int64_t t0 = #{sym_truthy}(z_int);
       int64_t t1 = #{sym_truthy}(z_flt);
@@ -826,11 +826,11 @@ record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_range
       int64_t t3 = #{sym_truthy}(f_bol);
       int64_t t4 = #{sym_truthy}(n_val);
 
-      jyt_llvm_release_value_ptr(z_int);
-      jyt_llvm_release_value_ptr(z_flt);
-      jyt_llvm_release_value_ptr(e_str);
-      jyt_llvm_release_value_ptr(f_bol);
-      jyt_llvm_release_value_ptr(n_val);
+      hey_llvm_release_value_ptr(z_int);
+      hey_llvm_release_value_ptr(z_flt);
+      hey_llvm_release_value_ptr(e_str);
+      hey_llvm_release_value_ptr(f_bol);
+      hey_llvm_release_value_ptr(n_val);
 
       if (t0 != 1 || t1 != 1 || t2 != 1 || t3 != 0 || t4 != 0) return 64;
       if (#{sym_and}()) return 65;
@@ -838,9 +838,9 @@ record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_range
       return 0;
     }
     int main(void) {
-      jyt_runtime_init();
-      int64_t rc = jyt_runtime_run_entry(run_checks);
-      jyt_runtime_shutdown();
+      hey_runtime_init();
+      int64_t rc = hey_runtime_run_entry(run_checks);
+      hey_runtime_shutdown();
       return (int)rc;
     }
   C
@@ -859,7 +859,7 @@ record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_range
     val_rec(5, 'Int', 'i64'),          # elem == 13
     val_rec(6, 'Int', 'i64'),          # hundred = 100
     val_rec(7, 'Int', 'i64'),          # elem_b = elem % 100 == 13 (range -99..99)
-    val_rec(8, 'Range', 'range'),      # boxed range via jyt_llvm_range_until_value
+    val_rec(8, 'Range', 'range'),      # boxed range via hey_llvm_range_until_value
     val_rec(9, 'Range', 'range_i64'),  # extracted via range_extract_counted_i64
     val_rec(10, 'Int', 'i64'),         # extracted len == 5
     val_rec(11, 'Int', 'i64'),         # sum = elem_b + extracted_len = 18
@@ -922,7 +922,7 @@ record_case.call('cat2_exact_arithmetic_promotion_mixed_cmp_truthiness_and_range
 end
 
 # ==============================================================================
-# CATEGORY 3: JytStr 16-Byte ABI, Embedded NULs, JYT_STR_STATIC, borrow_slice & to_owned
+# CATEGORY 3: HeyStr 16-Byte ABI, Embedded NULs, HEY_STR_STATIC, borrow_slice & to_owned
 # ==============================================================================
 
 record_case.call('cat3_heystr_16byte_abi_embedded_nul_borrow_slice_and_to_owned', 'cat3_heystr_abi_and_borrows') do |row|
@@ -945,16 +945,16 @@ record_case.call('cat3_heystr_16byte_abi_embedded_nul_borrow_slice_and_to_owned'
     op_rec('drop', nil, [0], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
   ]
 
-  # Function 1: embedded NUL bytes (length 15 > 12), JYT_STR_STATIC, JYT_STR_SHORT (0 & 12), borrow_slice with 0 extra allocs
+  # Function 1: embedded NUL bytes (length 15 > 12), HEY_STR_STATIC, HEY_STR_SHORT (0 & 12), borrow_slice with 0 extra allocs
   f1_sig = make_sig([slot('String', 'string16', 'borrow')], slot('Int', 'i64', 'none'))
   nul_bytes_a = [65, 0, 66, 0, 67, 68, 69, 70, 71, 72, 73, 74, 75, 0, 90] # len 15, ends with 90 ('Z')
   nul_bytes_b = [65, 0, 66, 0, 67, 68, 69, 70, 71, 72, 73, 74, 75, 0, 89] # len 15, differs ONLY after embedded NULs!
   f1_vals = [
-    val_rec(0, 'String', 'string16'),             # borrowed param JytStr by value ([2 x i64])
+    val_rec(0, 'String', 'string16'),             # borrowed param HeyStr by value ([2 x i64])
     val_rec(1, 'String', 'string16'),             # empty string16_empty_constant (len 0)
     val_rec(2, 'String', 'string16'),             # 12-byte inline short boundary
-    val_rec(3, 'String', 'string16'),             # >12-byte JYT_STR_STATIC literal (nul_bytes_a)
-    val_rec(4, 'String', 'string16'),             # >12-byte JYT_STR_STATIC literal (nul_bytes_b)
+    val_rec(3, 'String', 'string16'),             # >12-byte HEY_STR_STATIC literal (nul_bytes_a)
+    val_rec(4, 'String', 'string16'),             # >12-byte HEY_STR_STATIC literal (nul_bytes_b)
     val_rec(5, 'Bool', 'bool'),                   # equal(v3, v4) == false (full counted comparison past \0!)
     val_rec(6, 'Bool', 'bool'),                   # !equal(v3, v4) == true
     val_rec(7, 'Int', 'i64'),                     # start = 1
@@ -1054,43 +1054,43 @@ record_case.call('cat3_heystr_16byte_abi_embedded_nul_borrow_slice_and_to_owned'
   c_code = <<~C
     #include <stdint.h>
     #include <string.h>
-    #include "jyt_runtime.h"
-    JytStr hey_str_escape_slice(void);
-    int64_t hey_str_nul_and_static_probe(JytStr arg);
+    #include "hey_runtime.h"
+    HeyStr hey_str_escape_slice(void);
+    int64_t hey_str_nul_and_static_probe(HeyStr arg);
     int main(void) {
-      jyt_runtime_init();
-      jyt_allocations_reset();
+      hey_runtime_init();
+      hey_allocations_reset();
 
       /* 1. STATIC + SHORT + BORROWED slice probe must leave 0 live heap string backings AND allocate 0 heap backings! */
-      JytStr short12 = jyt_str_from_bytes("abcdefghijkl", 12);
-      if (jyt_str_class(&short12) != JYT_STR_SHORT) return 41;
+      HeyStr short12 = hey_str_from_bytes("abcdefghijkl", 12);
+      if (hey_str_class(&short12) != HEY_STR_SHORT) return 41;
       int64_t probe = hey_str_nul_and_static_probe(short12);
       /* 14 (slice len) + 90 ('Z') + 12 (short12 len) == 116 */
       if (probe != 116) return 42;
 
-      JytValue *a1 = jyt_llvm_allocations_value();
-      long live_after_static = jyt_llvm_json_get_key_i64(a1, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(a1);
+      HeyValue *a1 = hey_llvm_allocations_value();
+      long live_after_static = hey_llvm_json_get_key_i64(a1, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(a1);
       if (live_after_static != 0) return 43;
 
       /* 2. Promoted to_owned slice outlives dropped parent and releases cleanly to 0 live backings */
-      JytStr escaped = hey_str_escape_slice();
-      if (jyt_str_length(&escaped) != 13 || jyt_str_class(&escaped) != JYT_STR_OWNED) return 44;
-      if (memcmp(jyt_str_data(&escaped), "23456789abcde", 13) != 0) return 45;
-      jyt_llvm_string_release(&escaped);
+      HeyStr escaped = hey_str_escape_slice();
+      if (hey_str_length(&escaped) != 13 || hey_str_class(&escaped) != HEY_STR_OWNED) return 44;
+      if (memcmp(hey_str_data(&escaped), "23456789abcde", 13) != 0) return 45;
+      hey_llvm_string_release(&escaped);
 
-      JytValue *a2 = jyt_llvm_allocations_value();
-      long live_final = jyt_llvm_json_get_key_i64(a2, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(a2);
+      HeyValue *a2 = hey_llvm_allocations_value();
+      long live_final = hey_llvm_json_get_key_i64(a2, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(a2);
       if (live_final != 0) return 46;
 
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 0;
     }
   C
   bin = build_c_harness_macho('heystr_abi', [obj], c_code)
-  out, err, st = run_native(bin, extra_env: { 'JYT_ALLOC_STATS' => '1' })
-  need(st.success?, "JytStr 16-byte ABI test failed (exit #{st.exitstatus}): #{out} #{err}")
+  out, err, st = run_native(bin, extra_env: { 'HEY_ALLOC_STATS' => '1' })
+  need(st.success?, "HeyStr 16-byte ABI test failed (exit #{st.exitstatus}): #{out} #{err}")
   row[:probe] = 116
   row[:string_backings_live] = 0
 end
@@ -1101,7 +1101,7 @@ end
 
 record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_reuse_regions_determinism') do |row|
   # Function 0: Perceus in-place reuse after borrow_field across diamond join + end_borrow,
-  # PLUS jyt_llvm_string_append_owned and jyt_llvm_json_push_i64_owned reuse!
+  # PLUS hey_llvm_string_append_owned and hey_llvm_json_push_i64_owned reuse!
   f0_sig = make_sig([slot('Object', 'object', 'consume'), slot('Bool', 'bool', 'none')], slot('Object', 'object', 'owned'))
   f0_vals = [
     val_rec(0, 'Object', 'object'),               # consumed sole-owned input object
@@ -1150,7 +1150,7 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
     val_rec(5, 'Int', 'i64'),                     # container_length_i64(v4) == 1
     val_rec(6, 'String', 'string16'),             # inline "hello-perceu" (12B)
     val_rec(7, 'String', 'string16'),             # inline "s-" (2B)
-    val_rec(8, 'String', 'string16'),             # heap JYT_STR_OWNED "hello-perceus-" (14B)
+    val_rec(8, 'String', 'string16'),             # heap HEY_STR_OWNED "hello-perceus-" (14B)
     val_rec(9, 'String', 'string16'),             # suffix "reuse!" (6B)
     val_rec(10, 'String', 'string16'),            # reuse str_append_owned(v8, v9) -> len 20
     val_rec(11, 'Int', 'i64'),                    # len(v10) == 20
@@ -1221,42 +1221,42 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
   need(sha_a == sha_b, "canonical LLVM IR emission must be deterministic under function/target permutation (#{sha_a} != #{sha_b})")
 
   det_mod = LlvmIntrinsicAbi.probe_module(ll_a)
-  need(det_mod.calls?('jyt_region_push') && det_mod.calls?('jyt_region_pop'), 'region_enter/exit must lower to @jyt_region_push and @jyt_region_pop')
+  need(det_mod.calls?('hey_region_push') && det_mod.calls?('hey_region_pop'), 'region_enter/exit must lower to @hey_region_push and @hey_region_pop')
 
   obj = clang_ir_to_obj(ll_a, File.join(OUT, 'reuse_det.o'))
   c_code = <<~C
     #include <stdint.h>
     #include <stdbool.h>
-    #include "jyt_runtime.h"
-    JytValue *hey_perceus_reuse_obj(JytValue *obj, _Bool branch);
+    #include "hey_runtime.h"
+    HeyValue *hey_perceus_reuse_obj(HeyValue *obj, _Bool branch);
     int64_t hey_region_and_append_reuse(void);
     int main(void) {
-      jyt_runtime_init();
-      JytValue *seed = jyt_llvm_json_object_literal_seed_value(1);
-      seed = jyt_llvm_json_put_key_i64_owned(seed, JYT_SDS("x"), 32);
-      JytValue *orig_cell = seed;
-      JytValue *reused = hey_perceus_reuse_obj(seed, true);
-      /* Sole-owned cell reused in-place keeps identical JytValue* address and updated field x == 42! */
+      hey_runtime_init();
+      HeyValue *seed = hey_llvm_json_object_literal_seed_value(1);
+      seed = hey_llvm_json_put_key_i64_owned(seed, HEY_SDS("x"), 32);
+      HeyValue *orig_cell = seed;
+      HeyValue *reused = hey_perceus_reuse_obj(seed, true);
+      /* Sole-owned cell reused in-place keeps identical HeyValue* address and updated field x == 42! */
       if (reused != orig_cell) return 51;
-      if (jyt_llvm_json_get_key_i64(reused, JYT_SDS("x")) != 42) return 52;
-      jyt_llvm_release_value_ptr(reused);
+      if (hey_llvm_json_get_key_i64(reused, HEY_SDS("x")) != 42) return 52;
+      hey_llvm_release_value_ptr(reused);
 
-      jyt_allocations_reset();
+      hey_allocations_reset();
       int64_t rsum = hey_region_and_append_reuse();
       if (rsum != 21) return 53;
-      JytValue *allocs = jyt_llvm_allocations_value();
-      int64_t live_boxes = jyt_llvm_json_get_key_i64(allocs, JYT_SDS("boxes_live"));
-      int64_t live_str = jyt_llvm_json_get_key_i64(allocs, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(allocs);
+      HeyValue *allocs = hey_llvm_allocations_value();
+      int64_t live_boxes = hey_llvm_json_get_key_i64(allocs, HEY_SDS("boxes_live"));
+      int64_t live_str = hey_llvm_json_get_key_i64(allocs, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(allocs);
       if (live_boxes != 0) return 54;
       if (live_str != 0) return 55;
 
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 0;
     }
   C
   bin = build_c_harness_macho('reuse_det', [obj], c_code)
-  out, err, st = run_native(bin, extra_env: { 'JYT_REGION_STATS' => '1', 'JYT_ALLOC_STATS' => '1' })
+  out, err, st = run_native(bin, extra_env: { 'HEY_REGION_STATS' => '1', 'HEY_ALLOC_STATS' => '1' })
   need(st.success?, "Perceus reuse & region reclamation failed (exit #{st.exitstatus}): #{out} #{err}")
   row[:ll_sha256] = sha_a
   row[:in_place_cell_reused] = true

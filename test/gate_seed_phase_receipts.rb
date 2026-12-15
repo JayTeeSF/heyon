@@ -4,7 +4,7 @@
 require 'tmpdir';require 'fileutils';require 'open3';require 'json';require 'digest';require 'rbconfig';require 'timeout'
 root=File.expand_path('..',__dir__)
 Dir.mktmpdir('seed-phase-receipt-') do |tmp|
-  pipeline=tmp+'/pipeline';source=tmp+'/source.jyt'
+  pipeline=tmp+'/pipeline';source=tmp+'/source.hey'
   File.write(source,"program\n  says 1\nend\n")
   File.write(pipeline,<<~'FIXTURE')
     #!/usr/bin/env ruby
@@ -22,7 +22,7 @@ Dir.mktmpdir('seed-phase-receipt-') do |tmp|
     end
   FIXTURE
   File.chmod(0755,pipeline)
-  hey_boot=root+'/build/jyt-bootstrap'
+  hey_boot=root+'/build/hey-bootstrap'
   abort "missing #{hey_boot}; run ./bootstrap first" unless File.executable?(hey_boot)
   run=lambda do |label,env={}|
     work=tmp+'/'+label;FileUtils.mkdir_p(work)

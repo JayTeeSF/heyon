@@ -1,0 +1,123 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  cat <<'HELP'
+usage: hey-stage-host-llvm-toolchain \
+  --clang PATH --linker PATH --resource-dir PATH --dest DIR --host HOST
+
+Stages the host executable closure needed by a relocatable Clang/LLD toolchain.
+On Darwin, adjacent LLVM and LLD library roots are merged and the relocated
+executables are ad-hoc signed and executed before publication.
+HELP
+}
+
+clang_path=
+linker_path=
+resource_dir=
+destination=
+host=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --clang) shift; clang_path=${1:?missing --clang value} ;;
+    --linker) shift; linker_path=${1:?missing --linker value} ;;
+    --resource-dir) shift; resource_dir=${1:?missing --resource-dir value} ;;
+    --dest) shift; destination=${1:?missing --dest value} ;;
+    --host) shift; host=${1:?missing --host value} ;;
+    --help|-h) usage; exit 0 ;;
+    *) printf 'unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+[ -x "$clang_path" ] || { printf 'host toolchain staging requires executable clang: %s\n' "$clang_path" >&2; exit 1; }
+[ -x "$linker_path" ] || { printf 'host toolchain staging requires executable linker: %s\n' "$linker_path" >&2; exit 1; }
+
+resolve_tool_path() {
+  path=$1
+  while [ -L "$path" ]; do
+    link=$(readlink "$path")
+    case "$link" in
+      /*) path=$link ;;
+      *) path=$(dirname -- "$path")/$link ;;
+    esac
+  done
+  directory=$(CDPATH= cd -- "$(dirname -- "$path")" && pwd -P)
+  printf '%s/%s\n' "$directory" "$(basename -- "$path")"
+}
+
+resolved_clang=$(resolve_tool_path "$clang_path")
+resolved_linker=$(resolve_tool_path "$linker_path")
+[ -d "$resource_dir" ] || { printf 'host toolchain staging requires Clang resource directory: %s\n' "$resource_dir" >&2; exit 1; }
+[ -n "$destination" ] || { printf 'host toolchain staging requires --dest\n' >&2; exit 1; }
+[ -n "$host" ] || { printf 'host toolchain staging requires --host\n' >&2; exit 1; }
+
+rm -rf "$destination"
+mkdir -p "$destination/bin" "$destination/lib/clang"
+cp -L "$resolved_clang" "$destination/bin/clang"
+cp -L "$resolved_linker" "$destination/bin/lld-link"
+chmod +x "$destination/bin/clang" "$destination/bin/lld-link"
+
+clang_prefix=$(CDPATH= cd -- "$(dirname -- "$resolved_clang")/.." && pwd -P)
+linker_prefix=$(CDPATH= cd -- "$(dirname -- "$resolved_linker")/.." && pwd -P)
+
+copy_lib_tree() {
+  source_prefix=$1
+  label=$2
+  if [ -d "$source_prefix/lib" ]; then
+    ./bin/subcmds/heyon-copy-relocatable-toolchain-tree "$source_prefix/lib" "$destination/lib"
+    printf '%s_lib_root=%s\n' "$label" "$source_prefix/lib"
+  else
+    printf '%s_lib_root=absent\n' "$label"
+  fi
+}
+
+case "$host" in
+  darwin-*)
+    # LLVM and LLD may live in separate prefixes; both need their @loader_path/../lib closure or dyld kills them silently.
+    copy_lib_tree "$clang_prefix" llvm
+    if [ "$linker_prefix" != "$clang_prefix" ]; then
+      copy_lib_tree "$linker_prefix" lld
+    else
+      printf 'lld_lib_root=shared-with-llvm\n'
+    fi
+    lld_dependency_count=0
+    for dependency in "$linker_prefix"/lib/liblld*.dylib; do
+      [ -e "$dependency" ] || continue
+      lld_dependency_count=$((lld_dependency_count + 1))
+      [ -e "$destination/lib/$(basename -- "$dependency")" ] || {
+        printf 'relocated LLD dependency was not staged: %s\n' "$dependency" >&2
+        exit 1
+      }
+    done
+    printf 'lld_runtime_dependencies=%s\n' "$lld_dependency_count"
+    ;;
+  *)
+    # Non-Darwin hosts stage Clang resources only until a non-system closure is demonstrated.
+    ;;
+esac
+
+./bin/subcmds/heyon-copy-tree-preserving-links "$(dirname -- "$resource_dir")" "$destination/lib/clang"
+
+case "$host" in
+  darwin-*)
+    if command -v codesign >/dev/null 2>&1; then
+      codesign --force --sign - "$destination/bin/clang"
+      codesign --force --sign - "$destination/bin/lld-link"
+      codesign --verify --strict "$destination/bin/clang"
+      codesign --verify --strict "$destination/bin/lld-link"
+      signing=ad-hoc
+    else
+      signing=unavailable-non-darwin-fixture
+    fi
+    ;;
+  *) signing=not-required ;;
+esac
+
+# Execute the exact relocated tools before a cross-SDK may claim containment.
+env PATH=/nonexistent "$destination/bin/clang" --version >/dev/null
+env PATH=/nonexistent "$destination/bin/lld-link" --version >/dev/null
+
+printf 'host LLVM toolchain stage ok host=%s clang=%s linker=%s signing=%s relocated_execution=passed resolved_symlinks=true\n' \
+  "$host" "$destination/bin/clang" "$destination/bin/lld-link" "$signing"

@@ -1,0 +1,806 @@
+# Target-archive pack, verify, and release: adds checksums, install metadata and one archive on top of the staged SDK, and never installs a compiler on the recipient machine.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn target_require(outcome, action)
+  if Result.error?(outcome)
+    fail action + ': ' + Result.code(outcome) + ': ' + Result.message(outcome)
+  end
+  return Result.value(outcome)
+end
+
+private fn target_process(outcome, action)
+  if !outcome.ok
+    let detail = ''
+    if has?(outcome, 'stderr') and outcome.stderr != nil
+      set detail = Text.chomp(outcome.stderr)
+    end
+    if detail == '' and has?(outcome, 'stdout') and outcome.stdout != nil
+      set detail = Text.chomp(outcome.stdout)
+    end
+    fail action + ' (exit ' + outcome.exit + '): ' + detail
+  end
+  return outcome
+end
+
+private fn target_flag(args, name)
+  if Cli.missing_value?(args, name)
+    fail '--' + name + ' requires a value'
+  end
+  let value = Cli.flag(args, name, '')
+  if value == ''
+    fail '--' + name + ' is required'
+  end
+  return value
+end
+
+private fn target_help()
+  return <<~'HELP'
+    Hey product target archives
+
+    Usage:
+      ./bin/heyon tools/hey_target_archive.hey doctor --target TARGET
+      ./bin/heyon tools/hey_target_archive.hey matrix [--verify] [--json]
+      ./bin/heyon tools/hey_target_archive.hey pack --sdk DIR --target TARGET --out FILE.tar.gz
+      ./bin/heyon tools/hey_target_archive.hey verify --archive FILE.tar.gz --target TARGET [--extract-to DIR] [--compiler-smoke]
+      ./bin/heyon tools/hey_target_archive.hey release --target TARGET --out FILE.tar.gz [--work-dir DIR] [--fresh]
+      ./bin/heyon tools/hey_target_archive.hey release prepare --target TARGET [--work-dir DIR] [--fresh]
+      ./bin/heyon tools/hey_target_archive.hey release finish --target TARGET --out FILE.tar.gz [--work-dir DIR]
+
+    Product targets: linux-x64, darwin-arm64. Windows remains structural only.
+
+    `target matrix` reports all desktop target families without promoting structural
+    compilation into a native or publication receipt. `--verify` runs the maintained
+    cross-target structural gates; `--json` emits one machine-readable object.
+
+    `target release` builds the actual self-contained Hey compiler distribution for
+    a matching native host. It is not the Windows runtime-test ZIP. The unfinished
+    Windows product archive has no `target release --target windows-x64` equivalent
+    yet; use `./bin/heyon windows runtime-test-bundle --out FILE.zip` only to collect
+    Win32 runtime promotion evidence.
+
+    The SDK must already report self_contained_sdk=true. The archive includes
+    portable SHA-256 checksums, release provenance, third-party inventory, and user/system install and uninstall scripts. Publication readiness remains false until signing, license, SBOM, and native-receipt evidence are attached.
+    Verification executes the compiler only on a matching native host. The release
+    command first runs the strict target-contained SDK gate, then packs and verifies
+    that exact exported SDK. Native releases are checkpointed: `prepare` preserves the
+    identity-bound SDK and closure log, while `finish` packages and verifies it. The
+    one-command form performs both phases and resumes a completed matching preparation.
+  HELP
+end
+
+private fn target_supported?(target)
+  return target == 'linux-x64' or target == 'darwin-arm64'
+end
+
+private fn target_require_supported(target)
+  if !target_supported?(target)
+    fail 'target archive supports linux-x64 and darwin-arm64; received ' + target
+  end
+  return target
+end
+
+private fn target_host()
+  let os_run = target_process(Process.run_argv(['uname', '-s']), 'target host OS detection failed')
+  let arch_run = target_process(Process.run_argv(['uname', '-m']), 'target host architecture detection failed')
+  let os = Text.chomp(os_run.stdout)
+  let arch = Text.chomp(arch_run.stdout)
+  if os == 'Linux' and (arch == 'x86_64' or arch == 'amd64')
+    return 'linux-x64'
+  end
+  if os == 'Darwin' and arch == 'arm64'
+    return 'darwin-arm64'
+  end
+  return 'unsupported-' + Text.lower(os) + '-' + arch
+end
+
+private fn target_required_sdk_paths()
+  return [
+    'bin/heyon',
+    'bin/heyon-selfc',
+    'bin/heyon-package',
+    'libexec/hey/hey-toolchain',
+    'libexec/hey/hey-full',
+    'libexec/hey/hey-resolve',
+    'libexec/hey-target-profile',
+    'lib/hey/runtime/hey_runtime.o',
+    'lib/hey/toolchain/STATUS.md',
+    'stdlib',
+  ]
+end
+
+private fn target_validate_sdk(sdk, target)
+  let supported = target_require_supported(target)
+  if !Files.directory?(sdk)
+    fail 'target archive SDK is not a directory: ' + sdk
+  end
+  for relative in target_required_sdk_paths()
+    if !Files.exists?(Files.join(sdk, relative))
+      fail 'target archive SDK is missing ' + relative
+    end
+  end
+  let status = Files.read_text(Files.join(sdk, 'lib/hey/toolchain/STATUS.md'))
+  if !Text.contains?(status, 'self_contained_sdk=true')
+    fail 'target archive requires a staged SDK with self_contained_sdk=true'
+  end
+  if !Text.contains?(status, 'Target: ' + target)
+    fail 'target archive SDK target does not match ' + target
+  end
+  return true
+end
+
+
+private fn target_write_publication_inventory(root, target)
+  let provenance = {
+    provenance_version: 1,
+    hey_version: Version.current(),
+    target: target,
+    artifact_kind: 'self-contained-compiler-sdk',
+    compiler_pipeline: 'LLVM-hosted Hey -> semantic HIR -> ABI MIR -> direct LLVM',
+    file_inventory: 'SHA256SUMS',
+    third_party_inventory: 'THIRD-PARTY-INVENTORY.json',
+    deterministic_archive_metadata: true,
+    native_target_receipt_required: true,
+    native_target_receipt_embedded: false,
+    publication_signing_required: true,
+    license_inventory_complete: false,
+    sbom_complete: false,
+    publication_ready: false,
+  }
+  let third_party = {
+    inventory_version: 1,
+    hey_version: Version.current(),
+    target: target,
+    components: [
+      {name: 'LLVM/Clang/LLD toolchain', root: 'libexec/hey/toolchain', license_evidence: 'required-before-publication'},
+      {name: 'target sysroot', root: 'libexec/hey/sysroot', license_evidence: 'required-before-publication'},
+      {name: 'native libraries', root: 'lib/hey/native', license_evidence: 'required-before-publication'},
+    ],
+    complete: false,
+    publication_ready: false,
+  }
+  let provenance_written = target_require(Files.write_atomic(Files.join(root, 'RELEASE-PROVENANCE.json'), Json.encode_canonical_line(provenance)), 'target release provenance write failed')
+  let third_party_written = target_require(Files.write_atomic(Files.join(root, 'THIRD-PARTY-INVENTORY.json'), Json.encode_canonical_line(third_party)), 'target third-party inventory write failed')
+  return true
+end
+
+private fn target_write_metadata(root, target)
+  let commands = <<~'COMMANDS'
+    hey
+    hey-selfc
+    hey-package
+  COMMANDS
+  let manifest = {
+    kind: 'hey-target-archive-v3',
+    hey_version: Version.current(),
+    target: target,
+    compiler_pipeline: 'LLVM-hosted Hey -> semantic HIR -> ABI MIR -> direct LLVM',
+    self_contained_sdk: true,
+    recipient_compiler_required: false,
+    public_commands: ['hey', 'hey-selfc', 'hey-package'],
+    default_user_root: '~/.local/hey/' + Version.current(),
+    default_system_root: '/opt/hey/' + Version.current(),
+    installer: 'install.sh',
+    uninstaller: 'uninstall.sh',
+    checksums: 'SHA256SUMS',
+    release_provenance: 'RELEASE-PROVENANCE.json',
+    third_party_inventory: 'THIRD-PARTY-INVENTORY.json',
+    file_inventory: 'SHA256SUMS',
+    signing_required_for_publication: true,
+    license_inventory_complete: false,
+    sbom_complete: false,
+    publication_ready: false,
+  }
+  let version_written = target_require(Files.write_atomic(Files.join(root, 'VERSION.txt'), Version.current() + "\n"), 'target version write failed')
+  let target_written = target_require(Files.write_atomic(Files.join(root, 'TARGET.txt'), target + "\n"), 'target name write failed')
+  let commands_written = target_require(Files.write_atomic(Files.join(root, 'PUBLIC-COMMANDS.txt'), commands), 'public command list write failed')
+  let publication_inventory = target_write_publication_inventory(root, target)
+  let manifest_written = target_require(Files.write_atomic(Files.join(root, 'manifest.json'), Json.encode_canonical_line(manifest)), 'target manifest write failed')
+  let installer = target_require(Files.copy_tree('tools/target_distribution_install.sh', Files.join(root, 'install.sh')), 'target installer copy failed')
+  let uninstaller = target_require(Files.copy_tree('tools/target_distribution_uninstall.sh', Files.join(root, 'uninstall.sh')), 'target uninstaller copy failed')
+  let install_mode = target_require(Files.make_executable(Files.join(root, 'install.sh')), 'target installer mode failed')
+  let uninstall_mode = target_require(Files.make_executable(Files.join(root, 'uninstall.sh')), 'target uninstaller mode failed')
+  return true
+end
+
+private fn target_checksum_relative(root, path)
+  let suffix = Text.slice(path, len(root), len(path) - len(root))
+  if Text.starts_with?(suffix, '/')
+    return '.' + suffix
+  end
+  return './' + suffix
+end
+
+private fn target_checksums(root)
+  let lines = ''
+  for path in Files.files(root, '')
+    let relative = target_checksum_relative(root, path)
+    if relative != './SHA256SUMS' and relative != './.hey-install-bin-dir' and relative != './.hey-install-prefix'
+      let digest = target_require(Crypto.sha256_file(path), 'target payload checksum failed: ' + relative)
+      set lines = lines + digest + '  ' + relative + "\n"
+    end
+  end
+  let written = target_require(Files.write_atomic(Files.join(root, 'SHA256SUMS'), lines), 'target payload checksum publication failed')
+  return true
+end
+
+private fn target_pack_command(stage_parent, root_name, output)
+  let script = <<~'SCRIPT'
+    stage=$HEY_TARGET_STAGE
+    root_name=$HEY_TARGET_ROOT_NAME
+    out=$HEY_TARGET_OUTPUT
+    if command -v gtar >/dev/null 2>&1; then
+      gtar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$out" -C "$stage" "$root_name"
+    elif tar --version 2>/dev/null | grep GNU >/dev/null 2>&1; then
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$out" -C "$stage" "$root_name"
+    else
+      COPYFILE_DISABLE=1 tar -czf "$out" -C "$stage" "$root_name"
+    fi
+  SCRIPT
+  return target_process(Process.run_env_argv({
+    'HEY_TARGET_STAGE': stage_parent,
+    'HEY_TARGET_ROOT_NAME': root_name,
+    'HEY_TARGET_OUTPUT': output,
+  }, ['sh', '-eu', '-c', script]), 'target archive packing failed')
+end
+
+private fn target_archive_root_name(target)
+  return 'hey-' + Version.current() + '-' + target
+end
+
+private fn target_stage_sdk(sdk, target, stage_parent)
+  let valid = target_validate_sdk(sdk, target)
+  let root_name = target_archive_root_name(target)
+  let root = Files.join(stage_parent, root_name)
+  let cleaned = target_require(Files.remove_tree(stage_parent), 'target archive stage cleanup failed')
+  let ready = target_require(Files.ensure_dir(stage_parent), 'target archive stage creation failed')
+  let copied = target_require(Files.copy_sdk_tree(sdk, root), 'target SDK staging failed')
+  let metadata = target_write_metadata(root, target)
+  let checksums = target_checksums(root)
+  return root
+end
+
+private fn target_pack_staged(stage_parent, target, output)
+  let root_name = target_archive_root_name(target)
+  let root = Files.join(stage_parent, root_name)
+  if !Files.directory?(root)
+    fail 'target archive staged root is missing: ' + root
+  end
+  let output_parent = Files.dirname(output)
+  let output_ready = target_require(Files.ensure_dir(output_parent), 'target archive output directory failed')
+  let removed = target_require(Files.remove_tree(output), 'old target archive removal failed')
+  let packed = target_pack_command(stage_parent, root_name, output)
+  let digest = target_require(Crypto.sha256_file(output), 'target archive digest failed')
+  let sidecar = output + '.sha256'
+  let sidecar_written = target_require(Files.write_atomic(sidecar, digest + '  ' + Files.basename(output) + "\n"), 'target archive checksum sidecar failed')
+  print <<~RECEIPT
+    target archive pack ok version=#{Version.current()} target=#{target} out=#{output}
+    recipient_compiler_required=false installer=install.sh uninstaller=uninstall.sh
+    publication_inventory=present publication_ready=false licenses_complete=false sbom_complete=false
+    archive_sha256=#{digest}
+  RECEIPT
+  return root
+end
+
+private fn target_pack_paths(sdk, target, output)
+  let work_root = Files.join('build', 'target-archive-work')
+  let work_ready = target_require(Files.ensure_dir(work_root), 'target archive work directory failed')
+  let stage_parent = target_require(Files.temp_dir(work_root, 'stage'), 'target archive unique stage failed')
+  let staged = target_stage_sdk(sdk, target, stage_parent)
+  let packed = target_pack_staged(stage_parent, target, output)
+  let cleaned = target_require(Files.remove_tree(stage_parent), 'target archive stage cleanup failed')
+  return packed
+end
+
+private fn target_verify_checksums(root)
+  let script = <<~'SCRIPT'
+    cd "$HEY_TARGET_ROOT"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c SHA256SUMS
+    elif command -v shasum >/dev/null 2>&1; then
+      shasum -a 256 -c SHA256SUMS
+    else
+      echo 'SHA-256 tool unavailable: install sha256sum or use macOS shasum' >&2
+      exit 69
+    fi
+  SCRIPT
+  return target_process(Process.run_env_argv({'HEY_TARGET_ROOT': root}, ['sh', '-eu', '-c', script]), 'target archive checksum verification failed')
+end
+
+private fn target_smoke_source_text()
+  return <<~'HEY'
+    import 'stdlib:Reflection'
+
+    fn greet(name)
+      return 'Hello, ' + name
+    end
+
+    program
+      says greet.function()
+      says greet.arity()
+      says greet.source_location().path
+    end
+  HEY
+end
+
+private fn target_verify_compiler_smoke(root, temporary)
+  let work = Files.join(temporary, 'compiler-smoke')
+  let _ready = target_require(Files.ensure_dir(work), 'target archive compiler-smoke directory failed')
+  let source = Files.join(work, 'reflection_smoke.hey')
+  let app = Files.join(work, 'reflection-smoke')
+  let _written = target_require(Files.write_atomic(source, target_smoke_source_text()), 'target archive compiler-smoke source write failed')
+  let cache = Files.join(work, 'compiler-cache')
+  let home = Files.join(work, 'home')
+  let _cache_ready = target_require(Files.ensure_dir(cache), 'target archive compiler-smoke cache directory failed')
+  let _home_ready = target_require(Files.ensure_dir(home), 'target archive compiler-smoke home directory failed')
+  let _compiled = target_process(Process.run_argv(['env', '-i', 'HEY_ROOT=' + root, 'HEY_COMPILER_BUILD_DIR=' + cache, 'PATH=/nonexistent', 'HOME=' + home, Files.join(root, 'bin/heyon-selfc'), source, '-o', app]), 'target archive compiler-smoke compilation failed')
+  if !Files.file?(app)
+    fail 'target archive compiler smoke did not emit an executable'
+  end
+  let _side_removed = Files.remove_tree(app + '.reflection.json')
+  let ran = target_process(Process.run_argv(['env', '-i', 'HEY_ROOT=' + root, 'PATH=/nonexistent', 'HOME=' + home, app]), 'target archive compiler-smoke execution failed')
+  let output_lines = Text.lines(ran.stdout)
+  if len(output_lines) < 3 or output_lines[0] != 'greet' or output_lines[1] != '1' or !Text.contains?(output_lines[2], 'reflection_smoke.hey')
+    fail 'target archive compiler smoke returned incomplete reflection output: ' + ran.stdout
+  end
+  return true
+end
+
+private fn target_verify_metadata_files(root, target)
+  for relative in [...target_required_sdk_paths(), 'VERSION.txt', 'TARGET.txt', 'PUBLIC-COMMANDS.txt', 'manifest.json', 'RELEASE-PROVENANCE.json', 'THIRD-PARTY-INVENTORY.json', 'SHA256SUMS', 'install.sh', 'uninstall.sh']
+    if !Files.exists?(Files.join(root, relative))
+      fail 'target archive verification missing ' + relative
+    end
+  end
+  let _checksummed = target_verify_checksums(root)
+  let provenance = Files.read_text(Files.join(root, 'RELEASE-PROVENANCE.json'))
+  let third_party = Files.read_text(Files.join(root, 'THIRD-PARTY-INVENTORY.json'))
+  if !Text.contains?(provenance, '"target":"' + target + '"') or !Text.contains?(provenance, '"publication_ready":false')
+    fail 'target archive release provenance does not preserve target/publication truth'
+  end
+  if !Text.contains?(third_party, '"complete":false') or !Text.contains?(third_party, '"publication_ready":false')
+    fail 'target archive third-party inventory must remain incomplete until publication evidence is attached'
+  end
+  return true
+end
+
+private fn target_verify_paths(archive, target, extract_to, compiler_smoke)
+  let _supported = target_require_supported(target)
+  if !Files.file?(archive)
+    fail 'target archive does not exist: ' + archive
+  end
+  let temporary = extract_to
+  if len(extract_to) == 0
+    set temporary = target_require(Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-target-verify'), 'target archive verification tempdir failed')
+  else
+    let _removed = target_require(Files.remove_tree(extract_to), 'target archive extraction destination cleanup failed')
+    let _ready = target_require(Files.ensure_dir(extract_to), 'target archive extraction destination creation failed')
+  end
+  let root = Files.join(temporary, 'hey-' + Version.current() + '-' + target)
+  let _extracted = target_process(Process.run_argv(['tar', '-xzf', archive, '-C', temporary]), 'target archive extraction failed')
+  let _meta_ok = target_verify_metadata_files(root, target)
+  let native_execution = 'skipped-host-mismatch'
+  let compiler_smoke_status = 'not-requested'
+  if target_host() == target
+    let ran = target_process(Process.run_env_argv({'HEY_ROOT': root}, [Files.join(root, 'bin/heyon'), '--version']), 'target archive hey --version failed')
+    if Text.chomp(ran.stdout) != Version.current()
+      fail 'target archive hey version mismatch: ' + Text.chomp(ran.stdout)
+    end
+    set native_execution = 'passed'
+    if compiler_smoke
+      let _compiler_verified = target_verify_compiler_smoke(root, temporary)
+      set compiler_smoke_status = 'passed'
+    end
+  end
+  if len(extract_to) == 0
+    let _cleaned = target_require(Files.remove_tree(temporary), 'target archive verification cleanup failed')
+  end
+  says 'target archive verify ok version=' + Version.current() + ' target=' + target + ' checksums=true provenance=true publication_ready=false relocated=true native_execution=' + native_execution
+  if compiler_smoke
+    says 'target archive compiler smoke target=' + target + ' status=' + compiler_smoke_status + ' reflection_embedded=true unrelated_source=true'
+  end
+  if len(extract_to) > 0
+    says 'verified_payload=' + root
+  end
+  return root
+end
+
+private fn target_doctor_script()
+  let script = <<~'SCRIPT'
+    target=$HEY_TARGET
+    host=$HEY_HOST
+    printf 'target doctor target=%s host=%s\n' "$target" "$host"
+    ready=true
+    show_tool() {
+      label=$1; shift; found=''
+      for candidate in "$@"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then found=$candidate; break; fi
+      done
+      if [ -n "$found" ]; then printf '%s=ready path=%s\n' "$label" "$found"; else printf '%s=missing\n' "$label"; ready=false; fi
+    }
+    if [ "$target" = darwin-arm64 ]; then
+      llvm_prefix=${HEY_DARWIN_LLVM_PREFIX:-}
+      if [ -z "$llvm_prefix" ] && command -v brew >/dev/null 2>&1; then llvm_prefix=$(brew --prefix llvm 2>/dev/null || true); fi
+      clang_candidate=${HEY_DARWIN_CLANG:-}
+      if [ -z "$clang_candidate" ] && [ -n "$llvm_prefix" ]; then clang_candidate=$llvm_prefix/bin/clang; fi
+      if [ -z "$clang_candidate" ]; then clang_candidate=$(command -v clang 2>/dev/null || true); fi
+      lld_candidate=${HEY_DARWIN_LLD:-}
+      if [ -z "$lld_candidate" ] && [ -n "$llvm_prefix" ] && [ -x "$llvm_prefix/bin/ld64.lld" ]; then lld_candidate=$llvm_prefix/bin/ld64.lld; fi
+      if [ -z "$lld_candidate" ] && command -v brew >/dev/null 2>&1; then lld_prefix=$(brew --prefix lld 2>/dev/null || true); [ -z "$lld_prefix" ] || lld_candidate=$lld_prefix/bin/ld64.lld; fi
+      if [ -z "$lld_candidate" ]; then lld_candidate=$(command -v ld64.lld 2>/dev/null || true); fi
+      show_tool clang "$clang_candidate"; show_tool ld64_lld "$lld_candidate"
+      sdk_candidate=${HEY_DARWIN_SYSROOT:-}
+      if [ -z "$sdk_candidate" ] && command -v xcrun >/dev/null 2>&1; then sdk_candidate=$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true); fi
+      if [ -n "$sdk_candidate" ] && [ -d "$sdk_candidate" ]; then printf 'macos_sdk=ready path=%s\n' "$sdk_candidate"; else printf 'macos_sdk=missing\n'; ready=false; fi
+      openssl_candidate=${HEY_OPENSSL_PREFIX:-}
+      if [ -z "$openssl_candidate" ] && command -v brew >/dev/null 2>&1; then openssl_candidate=$(brew --prefix openssl@3 2>/dev/null || true); fi
+      if [ -n "$openssl_candidate" ] && [ -f "$openssl_candidate/lib/libssl.3.dylib" ] && [ -f "$openssl_candidate/lib/libcrypto.3.dylib" ]; then printf 'openssl=ready path=%s\n' "$openssl_candidate"; else printf 'openssl=missing\n'; ready=false; fi
+      if [ "$ready" = false ]; then
+        printf 'install_hint=brew install llvm lld openssl@3\n'
+        printf 'retry_hint=HEY_DARWIN_LLD="$(brew --prefix lld)/bin/ld64.lld" HEY_OPENSSL_PREFIX="$(brew --prefix openssl@3)" ./bin/heyon tools/hey_target_archive.hey release --target darwin-arm64 --out FILE.tar.gz\n'
+      fi
+    elif [ "$target" = linux-x64 ]; then
+      show_tool clang "${HEY_LLVM_CC:-}" "$(command -v clang 2>/dev/null || true)"
+      show_tool ld_lld "${HEY_LINUX_LLD:-}" "$(command -v ld.lld 2>/dev/null || true)"
+      if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists openssl 2>/dev/null; then printf 'openssl=ready source=pkg-config\n'; else printf 'openssl=unknown-or-missing\n'; ready=false; fi
+    fi
+    printf 'release_ready=%s\n' "$ready"
+  SCRIPT
+  return script
+end
+
+private fn target_doctor_for(target)
+  if target == 'windows-x64'
+    return <<~DOCTOR
+      target doctor target=windows-x64 host=#{target_host()}
+      product_release=not-implemented
+      runtime_test_bundle=./bin/heyon windows runtime-test-bundle --out FILE.zip
+      runtime_test_bundle_equivalent_to_product_release=false
+      next_product_work=prebuilt hey.exe plus contained linker/runtime/import-library closure
+    DOCTOR
+  end
+  let _supported = target_require_supported(target)
+  let checked = target_process(Process.run_env_argv({'HEY_TARGET': target, 'HEY_HOST': target_host()}, ['sh', '-c', target_doctor_script()]), 'target doctor failed')
+  return checked.stdout
+end
+
+private fn target_doctor(args)
+  if Cli.missing_value?(args, 'target')
+    fail '--target requires a value'
+  end
+  let target = Cli.flag(args, 'target', target_host())
+  return target_doctor_for(target)
+end
+
+private fn target_matrix_gate(name, command, verify)
+  if !verify
+    return {name: name, command: command, status: 'not-run'}
+  end
+  let ran = Process.run_argv([command])
+  let status = 'passed'
+  if !ran.ok
+    set status = 'failed'
+  else
+    if Text.contains?(ran.stdout, 'skipped')
+      set status = 'skipped'
+    end
+  end
+  return {
+    name: name,
+    command: command,
+    status: status,
+    exit: ran.exit,
+    stdout: Text.chomp(ran.stdout),
+    stderr: Text.chomp(ran.stderr),
+  }
+end
+
+private fn target_matrix_target(name, product_release, doctor, gates, native_receipt, next_action)
+  return {
+    target: name,
+    product_release: product_release,
+    doctor: doctor,
+    structural_gates: gates,
+    native_receipt: native_receipt,
+    publication_ready: false,
+    next_action: next_action,
+  }
+end
+
+private fn target_matrix_failed?(targets)
+  for target in targets
+    for gate in target.structural_gates
+      if gate.status == 'failed'
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn target_matrix(args)
+  let verify = Cli.flag?(args, 'verify')
+  let json_output = Cli.flag?(args, 'json')
+  let linux_gates = [
+    target_matrix_gate('contained-sdk-closure', 'test/regression_linux_sdk_target_closure.sh', verify),
+  ]
+  let darwin_gates = [
+    target_matrix_gate('lld-runtime-closure', 'test/regression_darwin_lld_runtime_closure.sh', verify),
+  ]
+  let windows_gates = [
+    target_matrix_gate('contained-cross-sdk', 'test/regression_windows_sdk_package.sh', verify),
+    target_matrix_gate('relocated-host-toolchain', 'test/regression_windows_sdk_host_toolchain_closure.sh', verify),
+    target_matrix_gate('click-to-run-bundle', 'test/regression_windows_click_to_run.sh', verify),
+  ]
+  let targets = [
+    target_matrix_target('linux-x64', true, target_doctor_for('linux-x64'), linux_gates, 'native-host-required', './bin/heyon tools/hey_target_archive.hey release prepare --target linux-x64'),
+    target_matrix_target('darwin-arm64', true, target_doctor_for('darwin-arm64'), darwin_gates, 'native-host-required', './bin/heyon tools/hey_target_archive.hey release prepare --target darwin-arm64'),
+    target_matrix_target('windows-x64', false, target_doctor_for('windows-x64'), windows_gates, 'runtime-policy-receipt-required', './bin/heyon windows runtime-test-bundle --out FILE.zip'),
+  ]
+  let report = {
+    matrix_version: 1,
+    hey_version: Version.current(),
+    host: target_host(),
+    structural_verification_requested: verify,
+    evidence_rule: 'structural compilation is not a native receipt; a native receipt is not publication signing',
+    targets: targets,
+    ok: !target_matrix_failed?(targets),
+  }
+  if json_output
+    print Json.encode_canonical_line(report)
+  else
+    says 'target matrix version=' + Version.current() + ' host=' + report.host + ' verify=' + verify
+    for row in targets
+      says 'target=' + row.target + ' product_release=' + row.product_release + ' native_receipt=' + row.native_receipt + ' publication_ready=false'
+      for gate in row.structural_gates
+        says '  gate=' + gate.name + ' status=' + gate.status + ' command=' + gate.command
+      end
+      says '  next_action=' + row.next_action
+    end
+    says 'target_matrix_ok=' + report.ok
+  end
+  if !report.ok
+    fail 'target matrix structural verification failed'
+  end
+end
+
+private fn target_pack(args)
+  let sdk = target_flag(args, 'sdk')
+  let target = target_flag(args, 'target')
+  let output = target_flag(args, 'out')
+  let packed = target_pack_paths(sdk, target, output)
+end
+
+private fn target_verify(args)
+  let archive = target_flag(args, 'archive')
+  let target = target_flag(args, 'target')
+  if Cli.missing_value?(args, 'extract-to')
+    fail '--extract-to requires a value'
+  end
+  let extract_to = Cli.flag(args, 'extract-to', '')
+  let verified = target_verify_paths(archive, target, extract_to, Cli.flag?(args, 'compiler-smoke'))
+end
+
+private fn target_release_work_dir(args, target)
+  if Cli.missing_value?(args, 'work-dir')
+    fail '--work-dir requires a value'
+  end
+  let configured = Cli.flag(args, 'work-dir', '')
+  if configured != ''
+    return configured
+  end
+  return Files.join(Files.join('build', 'target-release'), Version.current() + '-' + target)
+end
+
+private fn target_release_source_identity(work)
+  let identity_archive = Files.join(work, 'source-identity.zip')
+  let removed = target_require(Files.remove_tree(identity_archive), 'target release source identity cleanup failed')
+  let zipped = target_process(Process.run_argv(['./libexec/hey-zip-source', '--out', identity_archive]), 'target release source identity archive failed')
+  let digest = target_require(Crypto.sha256_file(identity_archive), 'target release source identity digest failed')
+  let cleaned = target_require(Files.remove_tree(identity_archive), 'target release source identity archive cleanup failed')
+  return digest
+end
+
+private fn target_release_receipt_path(work)
+  return Files.join(work, 'PREPARED-RELEASE.json')
+end
+
+private fn target_release_read_prepared(work, target, source_identity)
+  let receipt_path = target_release_receipt_path(work)
+  let sdk = Files.join(work, 'contained-sdk')
+  if !Files.file?(receipt_path) or !Files.directory?(sdk)
+    return nil
+  end
+  let receipt = Json.decode(Files.read_text(receipt_path))
+  if receipt.hey_version != Version.current() or receipt.target != target or receipt.host != target_host() or receipt.source_sha256 != source_identity
+    fail 'target release work directory identity does not match the current source/target; rerun prepare with --fresh: ' + work
+  end
+  let valid = target_validate_sdk(sdk, target)
+  return receipt
+end
+
+private fn target_run_sdk_closure_gate(target, work, sdk)
+  let gate = 'test/regression_darwin_sdk_target_closure.sh'
+  let env_vars = {'HEY_TARGET_RECEIPT_MODE': 'required', 'HEY_DARWIN_SDK_EXPORT': sdk}
+  if target == 'linux-x64'
+    set gate = 'test/regression_linux_sdk_target_closure.sh'
+    set env_vars = {'HEY_TARGET_RECEIPT_MODE': 'required', 'HEY_LINUX_SDK_EXPORT': sdk}
+  end
+  says 'target release stage=closure status=running target=' + target + ' work_dir=' + work
+  let closed = Process.run_env_argv(env_vars, [gate])
+  let closure_log = 'stdout:\n' + closed.stdout + '\nstderr:\n' + closed.stderr
+  let _logged = target_require(Files.write_atomic(Files.join(work, 'closure.log'), closure_log), 'target release closure log write failed')
+  let _checked = target_process(closed, 'target release SDK closure failed')
+  return target_validate_sdk(sdk, target)
+end
+
+private fn target_release_prepare(args, target, work)
+  if Cli.flag?(args, 'fresh')
+    let _cleaned = target_require(Files.remove_tree(work), 'target release fresh work-directory cleanup failed')
+  end
+  let _ready = target_require(Files.ensure_dir(work), 'target release work-directory creation failed')
+  says 'target release stage=source-identity status=running work_dir=' + work
+  let source_identity = target_release_source_identity(work)
+  let prepared = target_release_read_prepared(work, target, source_identity)
+  if prepared != nil
+    says 'target release stage=prepare status=reused target=' + target + ' source_sha256=' + source_identity + ' work_dir=' + work
+    return Files.join(work, 'contained-sdk')
+  end
+  if Files.exists?(target_release_receipt_path(work)) or Files.exists?(Files.join(work, 'contained-sdk'))
+    fail 'target release work directory contains an incomplete or stale preparation; rerun with --fresh: ' + work
+  end
+  let sdk = Files.join(work, 'contained-sdk')
+  let _valid = target_run_sdk_closure_gate(target, work, sdk)
+  let receipt = {
+    receipt_version: 1, hey_version: Version.current(), target: target, host: target_host(),
+    source_sha256: source_identity, sdk: 'contained-sdk', closure_log: 'closure.log',
+    self_contained_sdk: true, native_closure: true,
+  }
+  let _receipt_written = target_require(Files.write_atomic(target_release_receipt_path(work), Json.encode_canonical_line(receipt)), 'target release prepared receipt write failed')
+  says 'target release stage=prepare status=passed target=' + target + ' source_sha256=' + source_identity + ' work_dir=' + work
+  return sdk
+end
+
+private fn target_release_stage_receipt_path(work)
+  return Files.join(work, 'STAGED-ARCHIVE.json')
+end
+
+private fn target_release_stage_archive(work, sdk, target, source_identity)
+  let stage_parent = Files.join(work, 'archive-stage')
+  let root = Files.join(stage_parent, target_archive_root_name(target))
+  let receipt_path = target_release_stage_receipt_path(work)
+  if Files.file?(receipt_path) and Files.directory?(root)
+    let receipt = Json.decode(Files.read_text(receipt_path))
+    if receipt.hey_version != Version.current() or receipt.target != target or receipt.source_sha256 != source_identity
+      fail 'target release archive stage identity does not match current source/target; remove the work directory or rerun prepare with --fresh: ' + work
+    end
+    says 'target release stage=archive-staging status=reused target=' + target + ' work_dir=' + work
+    return stage_parent
+  end
+  if Files.exists?(receipt_path) or Files.exists?(stage_parent)
+    let cleaned = target_require(Files.remove_tree(stage_parent), 'target release incomplete archive-stage cleanup failed')
+    let receipt_removed = target_require(Files.remove_tree(receipt_path), 'target release incomplete stage-receipt cleanup failed')
+  end
+  says 'target release stage=archive-staging status=running target=' + target + ' work_dir=' + work
+  let staged = target_stage_sdk(sdk, target, stage_parent)
+  let receipt = {
+    receipt_version: 1,
+    hey_version: Version.current(),
+    target: target,
+    source_sha256: source_identity,
+    root: target_archive_root_name(target),
+    checksums_complete: true,
+  }
+  let written = target_require(Files.write_atomic(receipt_path, Json.encode_canonical_line(receipt)), 'target release archive-stage receipt write failed')
+  says 'target release stage=archive-staging status=passed target=' + target + ' work_dir=' + work
+  return stage_parent
+end
+
+private fn target_release_finish(args, target, output, work)
+  says 'target release stage=source-identity status=running work_dir=' + work
+  let source_identity = target_release_source_identity(work)
+  let prepared = target_release_read_prepared(work, target, source_identity)
+  if prepared == nil
+    fail 'target release finish requires a completed matching prepare phase: ' + work
+  end
+  let sdk = Files.join(work, 'contained-sdk')
+  let stage_parent = target_release_stage_archive(work, sdk, target, source_identity)
+  says 'target release stage=pack status=running target=' + target + ' work_dir=' + work
+  let packed = target_pack_staged(stage_parent, target, output)
+  says 'target release stage=verify status=running target=' + target
+  let verified = target_verify_paths(output, target, '', true)
+  let digest = target_require(Crypto.sha256_file(output), 'target release archive digest failed')
+  let release_receipt = {
+    receipt_version: 1,
+    kind: 'hey_native_target_release',
+    hey_version: Version.current(),
+    target: target,
+    source_sha256: source_identity,
+    archive: Files.basename(output),
+    archive_sha256: digest,
+    native_closure: true,
+    native_execution: 'passed',
+    compiler_smoke: 'passed',
+    reflection_embedded: true,
+    one_download: true,
+    recipient_compiler_required: false,
+    publication_signing: 'pending',
+    publication_ready: false,
+  }
+  let release_receipt_path = output + '.release.json'
+  let release_receipt_written = target_require(Files.write_atomic(release_receipt_path, Json.encode_canonical_line(release_receipt)), 'target release native receipt write failed')
+  print <<~RECEIPT
+    target release ok version=#{Version.current()} target=#{target} archive=#{output}
+    archive_sha256=#{digest}
+    native_closure=true compiler_smoke=passed reflection_embedded=true one_download=true recipient_compiler=false publication_signing=pending
+    source_sha256=#{source_identity} prepared_work_dir=#{work}
+    native_release_receipt=#{release_receipt_path}
+  RECEIPT
+end
+
+private fn target_release(args, positionals)
+  let target = target_flag(args, 'target')
+  if target == 'windows-x64'
+    fail 'windows-x64 product target release is not implemented; `hey windows runtime-test-bundle` is a temporary runtime promotion harness, not an equivalent compiler distribution'
+  end
+  let supported = target_require_supported(target)
+  let host = target_host()
+  if host != target
+    fail 'target release requires a matching native host: requested ' + target + ', current ' + host
+  end
+  let phase = 'all'
+  if len(positionals) > 1
+    set phase = positionals[1]
+  end
+  if phase != 'all' and phase != 'prepare' and phase != 'finish'
+    fail 'target release phase must be prepare or finish'
+  end
+  let work = target_release_work_dir(args, target)
+  if phase == 'prepare'
+    let sdk = target_release_prepare(args, target, work)
+    return
+  end
+  let output = target_flag(args, 'out')
+  if phase == 'all'
+    let sdk = target_release_prepare(args, target, work)
+  end
+  target_release_finish(args, target, output, work)
+end
+
+program
+  let args = Cli.args()
+  let positionals = Cli.positionals(args)
+  if len(positionals) == 0 or positionals[0] == 'help'
+    print target_help()
+    return
+  end
+  if positionals[0] == 'doctor' or positionals[0] == 'prerequisites'
+    print target_doctor(args)
+    return
+  end
+  if positionals[0] == 'matrix'
+    let matrix = target_matrix(args)
+    return
+  end
+  if positionals[0] == 'pack'
+    let packed = target_pack(args)
+    return
+  end
+  if positionals[0] == 'verify'
+    let verified = target_verify(args)
+    return
+  end
+  if positionals[0] == 'release'
+    let released = target_release(args, positionals)
+    return
+  end
+  fail 'target archive: expected doctor, matrix, pack, verify, release, or help'
+end

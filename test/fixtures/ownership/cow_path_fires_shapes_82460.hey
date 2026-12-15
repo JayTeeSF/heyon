@@ -1,0 +1,219 @@
+# OBSERVED 2026-09-01 at c969d631, Darwin arm64, run 82460. bin/heyc lane, HEY_RC_COW unset,
+# n=200 (inplace / copy):
+#   A array fn  no read 0/200    B array fn  READ 0/200
+#   C array meth no read 0/200   D array meth READ 0/200
+#   E push fn           200/0    F push meth       0/200
+#   G object fn no read 0/200    H object fn  READ 0/200
+#   I object meth no read 0/200  J object meth READ 0/200
+#   K aliased control     0/1    semantic.alias_saw_write 0
+#
+# TWO THINGS THIS SHOWS.
+# (1) THE READ IS NOT THE VARIABLE. A vs B, C vs D, G vs J: removing the receiver read
+#     from the argument list changes NOTHING. In this lane the read-borrow hypothesis is
+#     falsified as the operative cause. (It IS the cause in the build/heyon lane -- see
+#     cow_benchmark_shapes_82460.hey, where fannkuch splits 2500/2500 on exactly that.)
+# (2) EVERY CASE REACHES THE UNIQUENESS TEST AND FAILS IT ON refs. Under
+#     HEY_VIOLATE_COW_UNIQUENESS=1 all ten flip to 200/0 and semantic.alias_saw_write
+#     flips 0 -> 1. So refs != 1 is the sole obstruction, and the thing that made refs 2
+#     is the shim's own hey_value_clone -- see cow_owned_shim_discriminator_82460.hey.
+#
+# KNOWN BLIND SPOT, found here and not yet diagnosed: in the build/heyon lane, cases A and B
+# record 0/0 -- and STILL record 0/0 with HEY_VIOLATE_COW_UNIQUENESS=1 forcing the
+# predicate. A site that will not move even when the predicate is forced is a site the
+# decision counters never reach. Other array puts in that lane record normally, so this is
+# bounded, but its extent is unestablished. It needs its own task.
+#
+# STEP 2/3 PROBE: does the optimized COW path FIRE, per call shape?
+#
+# Every case is BRACKETED between reset_allocations() and allocations(), so the pair
+# printed belongs to that case and to no surrounding work. The counters are the ones
+# hey_rc_write_decision bumps: json_write_inplace when a mutating store REUSED its
+# backing, json_write_cow_copy when it COPIED. They are the direct instrument for
+# "did the path fire", and they replace August's maxRSS-equality witness.
+#
+# The variable under test is the CALL SHAPE, because the named hypothesis is about a
+# read borrow inside the argument list defeating uniqueness. Each family is run twice:
+# once with no read of the receiver in the argument list, once with the read that the
+# benchmark shapes actually contain (w5_histogram:13 `put(counts, k, counts[k] + 1)`,
+# w6_fannkuch:35 `put(perm, lo, perm[hi])`, w9_dict:12 `put(m, k, prev + 1)`).
+program
+  let n = 200
+
+  # ================= ARRAY, FUNCTION FORM, NO READ IN ARGS =================
+  let a1 = []
+  let z = 0
+  while z < 256
+    set a1 = push(a1, 0)
+    set z = z + 1
+  end
+  let r1 = reset_allocations()
+  let i1 = 0
+  while i1 < n
+    set a1 = put(a1, 7, i1)
+    set i1 = i1 + 1
+  end
+  let s1 = allocations()
+
+  # ============ ARRAY, FUNCTION FORM, READ IN ARGS (w5_histogram:13) ============
+  let a2 = []
+  set z = 0
+  while z < 256
+    set a2 = push(a2, 0)
+    set z = z + 1
+  end
+  let r2 = reset_allocations()
+  let i2 = 0
+  while i2 < n
+    set a2 = put(a2, 7, a2[7] + 1)
+    set i2 = i2 + 1
+  end
+  let s2 = allocations()
+
+  # ================= ARRAY, METHOD FORM, NO READ IN ARGS =================
+  let a3 = []
+  set z = 0
+  while z < 256
+    set a3 = push(a3, 0)
+    set z = z + 1
+  end
+  let r3 = reset_allocations()
+  let i3 = 0
+  while i3 < n
+    set a3 = a3.put(7, i3)
+    set i3 = i3 + 1
+  end
+  let s3 = allocations()
+
+  # ================= ARRAY, METHOD FORM, READ IN ARGS =================
+  let a4 = []
+  set z = 0
+  while z < 256
+    set a4 = push(a4, 0)
+    set z = z + 1
+  end
+  let r4 = reset_allocations()
+  let i4 = 0
+  while i4 < n
+    set a4 = a4.put(7, a4[7] + 1)
+    set i4 = i4 + 1
+  end
+  let s4 = allocations()
+
+  # ================= ARRAY PUSH, FUNCTION FORM =================
+  let a5 = []
+  let r5 = reset_allocations()
+  let i5 = 0
+  while i5 < n
+    set a5 = push(a5, i5)
+    set i5 = i5 + 1
+  end
+  let s5 = allocations()
+
+  # ================= ARRAY PUSH, METHOD FORM =================
+  let a6 = []
+  let r6 = reset_allocations()
+  let i6 = 0
+  while i6 < n
+    set a6 = a6.push(i6)
+    set i6 = i6 + 1
+  end
+  let s6 = allocations()
+
+  # ================= OBJECT, FUNCTION FORM, NO READ IN ARGS =================
+  let m1 = {seed: 0}
+  let r7 = reset_allocations()
+  let i7 = 0
+  while i7 < n
+    set m1 = put(m1, 'k', i7)
+    set i7 = i7 + 1
+  end
+  let s7 = allocations()
+
+  # ============ OBJECT, FUNCTION FORM, READ IN ARGS (w9_dict:12) ============
+  let m2 = {k: 0}
+  let r8 = reset_allocations()
+  let i8 = 0
+  while i8 < n
+    set m2 = put(m2, 'k', get(m2, 'k') + 1)
+    set i8 = i8 + 1
+  end
+  let s8 = allocations()
+
+  # ================= OBJECT, METHOD FORM, NO READ IN ARGS =================
+  let m3 = {seed: 0}
+  let r9 = reset_allocations()
+  let i9 = 0
+  while i9 < n
+    set m3 = m3.put('k', i9)
+    set i9 = i9 + 1
+  end
+  let s9 = allocations()
+
+  # ================= OBJECT, METHOD FORM, READ IN ARGS =================
+  let m4 = {k: 0}
+  let r10 = reset_allocations()
+  let i10 = 0
+  while i10 < n
+    set m4 = m4.put('k', get(m4, 'k') + 1)
+    set i10 = i10 + 1
+  end
+  let s10 = allocations()
+
+  # ====== CONTROL: a genuine alias spans the store, so it MUST copy ======
+  let c1 = {k: 0}
+  let c1alias = c1
+  let r11 = reset_allocations()
+  let c1new = put(c1, 'k', 1)
+  let s11 = allocations()
+
+  says 'n_iterations'
+  says n
+  says 'A_array_fn_noread.inplace'
+  says s1.json_write_inplace
+  says 'A_array_fn_noread.copy'
+  says s1.json_write_cow_copy
+  says 'B_array_fn_READ.inplace'
+  says s2.json_write_inplace
+  says 'B_array_fn_READ.copy'
+  says s2.json_write_cow_copy
+  says 'C_array_method_noread.inplace'
+  says s3.json_write_inplace
+  says 'C_array_method_noread.copy'
+  says s3.json_write_cow_copy
+  says 'D_array_method_READ.inplace'
+  says s4.json_write_inplace
+  says 'D_array_method_READ.copy'
+  says s4.json_write_cow_copy
+  says 'E_push_fn.inplace'
+  says s5.json_write_inplace
+  says 'E_push_fn.copy'
+  says s5.json_write_cow_copy
+  says 'F_push_method.inplace'
+  says s6.json_write_inplace
+  says 'F_push_method.copy'
+  says s6.json_write_cow_copy
+  says 'G_object_fn_noread.inplace'
+  says s7.json_write_inplace
+  says 'G_object_fn_noread.copy'
+  says s7.json_write_cow_copy
+  says 'H_object_fn_READ.inplace'
+  says s8.json_write_inplace
+  says 'H_object_fn_READ.copy'
+  says s8.json_write_cow_copy
+  says 'I_object_method_noread.inplace'
+  says s9.json_write_inplace
+  says 'I_object_method_noread.copy'
+  says s9.json_write_cow_copy
+  says 'J_object_method_READ.inplace'
+  says s10.json_write_inplace
+  says 'J_object_method_READ.copy'
+  says s10.json_write_cow_copy
+  says 'K_control_aliased.inplace'
+  says s11.json_write_inplace
+  says 'K_control_aliased.copy'
+  says s11.json_write_cow_copy
+  says 'semantic.alias_saw_write'
+  says c1alias.k
+  says 'semantic.values'
+  says a1[7] + a2[7] + a3[7] + a4[7] + len(a5) + len(a6) + m1.k + m2.k + m3.k + m4.k + c1new.k
+end

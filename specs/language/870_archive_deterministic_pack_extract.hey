@@ -1,0 +1,36 @@
+spec 'archive deterministic pack and safe extraction'
+  expect stdout "true\ntrue\nalpha\nbeta\narchive_unsafe_entry\n"
+end
+
+import '../../stdlib/Archive.hey'
+import '../../stdlib/Crypto.hey'
+import '../../stdlib/Files.hey'
+import '../../stdlib/Result.hey'
+
+program
+  let written_a = Files.write_text('build/archive-contract-src/a.txt', 'alpha')
+  let written_b = Files.write_text('build/archive-contract-src/nested/b.txt', 'beta')
+
+  let first = Archive.pack(
+    'build/archive-contract-src',
+    ['nested/b.txt', 'a.txt'],
+    'build/archive-contract-a.zip',
+  )
+  let second = Archive.pack(
+    'build/archive-contract-src',
+    ['a.txt', 'nested/b.txt'],
+    'build/archive-contract-b.zip',
+  )
+  says Result.ok?(first)
+  says Result.value(Crypto.sha256_file('build/archive-contract-a.zip')) == Result.value(Crypto.sha256_file('build/archive-contract-b.zip'))
+
+  let extracted = Archive.extract('build/archive-contract-a.zip', 'build/archive-contract-out')
+  if Result.error?(extracted)
+    fail Result.message(extracted)
+  end
+  says Files.read_text('build/archive-contract-out/a.txt')
+  says Files.read_text('build/archive-contract-out/nested/b.txt')
+
+  let unsafe = Archive.pack('build/archive-contract-src', ['../escape'], 'build/archive-contract-unsafe.zip')
+  says Result.code(unsafe)
+end

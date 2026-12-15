@@ -6,8 +6,8 @@ OUT=build/regression-live-network-io
 rm -rf "$OUT"
 mkdir -p "$OUT"
 for host in native-c llvm; do
-  ./bin/subcmds/jayotee-selfc \
-    specs/language/931_live_tcp_udp_select_handles.jyt \
+  ./bin/subcmds/heyon-selfc \
+    specs/language/931_live_tcp_udp_select_handles.hey \
     -o "$OUT/$host-app" >"$OUT/$host-build.log"
   timeout 30 "$OUT/$host-app" >"$OUT/$host.out"
 done

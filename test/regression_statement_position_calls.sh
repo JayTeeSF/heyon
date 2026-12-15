@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
-# Statement-position calls: every shape must assert BOTH the full stdout AND the caller's own return value -- stdout alone misses a corrupted return -- and must run through BOTH `hey build` and `build/jayotee` compile-and-run.
+# Statement-position calls: every shape must assert BOTH the full stdout AND the caller's own return value -- stdout alone misses a corrupted return -- and must run through BOTH `hey build` and `build/heyon` compile-and-run.
 # The native lane is the product (`hey build`); stage0 (`runtime/heyc.c`) and the C AST interpreter (`runtime/hey_repl.c`)
 # are both retired and deleted; every behavioural transcript stays.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -11,9 +11,9 @@ OUT=build/regression-statement-position-calls
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-HEY=./bin/jayotee
+HEY=./bin/heyon
 FIX=test/fixtures/compiler
-[ -x build/jyt-selfc ] || { echo 'regression_statement_position_calls: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
+[ -x build/hey-selfc ] || { echo 'regression_statement_position_calls: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
 
 # The block-truncation guard's diagnostic: if it appears for a shape the classifier owns, classifier and guard have drifted.
 TRUNC_MSG='internal error: block truncated after a statement-position expression'
@@ -66,7 +66,7 @@ echo "legacy runtime/hey_repl.c absent; behavioural transcripts follow"
 
 echo "== step 2: MID-BLOCK statement-position call -- full output AND the caller's own return value =="
 # The caller must answer 400, not the helper's 5.
-both_lanes midblock "$FIX/stmtpos_midblock.jyt"
+both_lanes midblock "$FIX/stmtpos_midblock.hey"
 cat > "$OUT/midblock.expected" <<'EOF'
 stmtpos-mid: before the call
 stmtpos-mid: helper ran
@@ -85,7 +85,7 @@ echo "mid-block: 6/6 lines, caller returned 400 (not 5), both lanes"
 
 echo "== step 3: the LET-BOUND twin is untouched, down to the emitted bytes =="
 # Positive control: `let r = Mod.helper(n)` hits the `let` branch and was never truncated; only stdout is asserted here, not IR.
-both_lanes midblock_bound "$FIX/stmtpos_midblock_bound.jyt"
+both_lanes midblock_bound "$FIX/stmtpos_midblock_bound.hey"
 cat > "$OUT/midblock_bound.expected" <<'EOF'
 stmtpos-mid-bound: before the call
 stmtpos-mid-bound: helper ran
@@ -99,7 +99,7 @@ echo "let-bound twin: 6/6 lines, 400, both lanes"
 
 echo "== step 4: IMPLICIT RETURN PRESERVED -- a TRAILING bare call still returns its value =="
 # Semantics guard-rail: a TRAILING bare call must still return its value (5, never 0 and never 400), or the fix has eaten the language's implicit return.
-both_lanes last "$FIX/stmtpos_last.jyt"
+both_lanes last "$FIX/stmtpos_last.hey"
 cat > "$OUT/last.expected" <<'EOF'
 stmtpos-last: before the call
 stmtpos-last: helper ran
@@ -114,7 +114,7 @@ echo "trailing bare call: implicit return intact, returns 5, both lanes"
 
 echo "== step 5: NESTED -- if arm, while body, and if-inside-while =="
 # if/while bodies use the SAME recursive block walker as a fn body, so the classifier must stay shared rather than special-cased.
-both_lanes nested_if "$FIX/stmtpos_nested_if.jyt"
+both_lanes nested_if "$FIX/stmtpos_nested_if.hey"
 cat > "$OUT/nested_if.expected" <<'EOF'
 stmtpos-if: before the if
 stmtpos-if: arm before the call
@@ -127,7 +127,7 @@ stmtpos-if: program tail
 EOF
 expect_exact nested_if "$OUT/nested_if.expected"
 
-both_lanes nested_while "$FIX/stmtpos_nested_while.jyt"
+both_lanes nested_while "$FIX/stmtpos_nested_while.hey"
 cat > "$OUT/nested_while.expected" <<'EOF'
 stmtpos-while: before the loop
 stmtpos-while: body before the call
@@ -146,7 +146,7 @@ expect_exact nested_while "$OUT/nested_while.expected"
 [ "$(grep -c 'stmtpos-while: body after the call' "$OUT/nested_while.out")" = "2" ] \
   || fail_step "step 5 (the while body did not run twice -- the loop's trailing statements are being dropped)"
 
-both_lanes if_in_while "$FIX/stmtpos_if_in_while.jyt"
+both_lanes if_in_while "$FIX/stmtpos_if_in_while.hey"
 cat > "$OUT/if_in_while.expected" <<'EOF'
 stmtpos-if-in-while: before the loop
 stmtpos-if-in-while: arm before the call
@@ -166,7 +166,7 @@ echo "== step 6: UNKNOWN CALLEE in statement position FAILS LOUDLY, on both lane
 # An unlowerable statement must be a LOUD failure, never a truncation and never a silently-emitted artifact.
 rm -f "$OUT/unknown.bin"
 set +e
-$HEY build "$FIX/stmtpos_unknown_callee.jyt" -o "$OUT/unknown.bin" > "$OUT/unknown.log" 2>&1
+$HEY build "$FIX/stmtpos_unknown_callee.hey" -o "$OUT/unknown.bin" > "$OUT/unknown.log" 2>&1
 unknown_status=$?
 set -e
 [ "$unknown_status" != "0" ] \
@@ -178,7 +178,7 @@ grep -q 'StmtPosUnknownModule.missing' "$OUT/unknown.log" \
 [ ! -e "$OUT/unknown.bin" ] \
   || fail_step "step 6 (build aborted but left an artifact behind)"
 set +e
-$HEY_RUN "$FIX/stmtpos_unknown_callee.jyt" > "$OUT/unknown.interp.out" 2> "$OUT/unknown.interp.err"
+$HEY_RUN "$FIX/stmtpos_unknown_callee.hey" > "$OUT/unknown.interp.out" 2> "$OUT/unknown.interp.err"
 unknown_interp_status=$?
 set -e
 [ "$unknown_interp_status" != "0" ] \
@@ -187,12 +187,12 @@ grep -q 'unknown function.*StmtPosUnknownModule\.missing' "$OUT/unknown.interp.e
   || { cat "$OUT/unknown.interp.err" >&2; fail_step "step 6 (the compile-and-run lane did not name the unknown function)"; }
 echo "unknown callee: the product refuses it by name and leaves no artifact; compile-and-run refuses and exits $unknown_interp_status"
 
-# Steps 7 and 8 went with stage 0: step 7 grepped the IR heyc emitted for tools/jyt_run.jyt (heyc's truncation
+# Steps 7 and 8 went with stage 0: step 7 grepped the IR heyc emitted for tools/hey_run.hey (heyc's truncation
 # guard and hey_run_index_lookup's call count), step 8 was an informational stage0-build run.
 
 echo "== step 9: BLOCK TAIL -- the call is the LAST statement of a NESTED block =="
 # Block tail: both consumers agreed with each other while both were wrong here, so lane agreement alone proves nothing -- and i64/str/boxed enclosing fns take three different implicit-return sites, so all three are needed.
-both_lanes blocktail_i64 "$FIX/stmtpos_blocktail_i64.jyt"
+both_lanes blocktail_i64 "$FIX/stmtpos_blocktail_i64.hey"
 cat > "$OUT/blocktail_i64.expected" <<'EOF'
 blocktail-i64: from_if
 blocktail-i64: before the if
@@ -228,7 +228,7 @@ grep -qx '1200' "$OUT/blocktail_i64.out" \
 [ "$(grep -c 'blocktail-i64: helper ran' "$OUT/blocktail_i64.out")" = "6" ] \
   || fail_step "step 9 (helper ran the wrong number of times -- a loop returned early)"
 
-both_lanes blocktail_str "$FIX/stmtpos_blocktail_str.jyt"
+both_lanes blocktail_str "$FIX/stmtpos_blocktail_str.hey"
 cat > "$OUT/blocktail_str.expected" <<'EOF'
 blocktail-str: from_if
 blocktail-str: before the if
@@ -252,7 +252,7 @@ blocktail-str: program tail
 EOF
 expect_exact blocktail_str "$OUT/blocktail_str.expected"
 
-both_lanes blocktail_boxed "$FIX/stmtpos_blocktail_boxed.jyt"
+both_lanes blocktail_boxed "$FIX/stmtpos_blocktail_boxed.hey"
 cat > "$OUT/blocktail_boxed.expected" <<'EOF'
 blocktail-boxed: mid_body
 blocktail-boxed: before the call
@@ -287,7 +287,7 @@ echo "block tail i64/str/boxed x if-arm/while-body/if-in-while: full transcripts
 
 echo "== step 9b: POSITION MATRIX -- first / middle / nested-tail x callee x enclosing type =="
 # The FIRST-line cells matter as much as the nested-tail ones: the boxed-candidate branch runs BEFORE the classifier and wrote `ret ptr` at any position, in flat bodies too, while the side effect still happened -- so nothing downstream could see it.
-both_lanes position_matrix "$FIX/stmtpos_position_matrix.jyt"
+both_lanes position_matrix "$FIX/stmtpos_position_matrix.hey"
 cat > "$OUT/position_matrix.expected" <<'EOF'
 M: u_i64 ran
 i64_first_user: after
@@ -348,7 +348,7 @@ echo "position matrix: 13/13 cells complete, own return values, both lanes byte-
 
 echo "== step 10: PRESERVED -- when the nested block IS the fn's last statement =="
 # Over-correction guard-rail for step 9: when the enclosing chain has NO statements left, the arm's trailing bare call really is the fn's implicit return and must still return its value.
-both_lanes blocklast "$FIX/stmtpos_blocklast.jyt"
+both_lanes blocklast "$FIX/stmtpos_blocklast.hey"
 cat > "$OUT/blocklast.expected" <<'EOF'
 blocklast: if_is_last
 blocklast: before the if
@@ -369,7 +369,7 @@ echo "block-is-last: implicit return intact for i64 and boxed, both lanes"
 
 echo "== step 11: DISCARDED CALLS ARE TYPED -- call site matches the callee's define =="
 # A discarded call must be typed to match the callee's define (historically heyc_llvm_emit_call's contract was an i64 register, benign on ARM64 and wrong IR everywhere).
-both_lanes typed_discard "$FIX/stmtpos_typed_discard.jyt"
+both_lanes typed_discard "$FIX/stmtpos_typed_discard.hey"
 cat > "$OUT/typed_discard.expected" <<'EOF'
 typed-discard: result
 typed-discard: str callee ran

@@ -7,19 +7,19 @@ OUT=build/regression-naive-recursive-llvm
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-./bin/jayotee build --receipt --keep-ir \
-  test/fixtures/compiler/naive_recursive_llvm.jyt \
+./bin/heyon build --receipt --keep-ir \
+  test/fixtures/compiler/naive_recursive_llvm.hey \
   -o "$OUT/app" >"$OUT/build.out" 2>"$OUT/build.err"
 "$OUT/app" 35 >"$OUT/stdout" 2>"$OUT/stderr"
 printf '9227465\n' >"$OUT/expected"
 cmp "$OUT/expected" "$OUT/stdout"
 test ! -s "$OUT/stderr"
 
-./build/jyt-selfc \
-  test/fixtures/compiler/naive_recursive_llvm.jyt \
+./build/hey-selfc \
+  test/fixtures/compiler/naive_recursive_llvm.hey \
   --emit-hir -o "$OUT/program.hir" >/dev/null
-./build/jyt-selfc \
-  test/fixtures/compiler/naive_recursive_llvm.jyt \
+./build/hey-selfc \
+  test/fixtures/compiler/naive_recursive_llvm.hey \
   --emit-mir -o "$OUT/program.mir" >/dev/null
 
 FIB_CALL_PAT="$(ruby -rjson -e '

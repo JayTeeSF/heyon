@@ -1,11 +1,11 @@
 #!/bin/sh
-# Ratios, never absolute counters, are what separate linear from quadratic; JYT_ALLOC_STATS=1 must stay exported or `clones` reads 0 and the explicit zero check fires.
+# Ratios, never absolute counters, are what separate linear from quadratic; HEY_ALLOC_STATS=1 must stay exported or `clones` reads 0 and the explicit zero check fires.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 . ./libexec/htgz-env.sh
-export JYT_ALLOC_STATS=1
+export HEY_ALLOC_STATS=1
 
 run_timeout=180
 # Measured worst ratio 2.29; 2.60 is headroom for corpus drift while still failing on a return to quadratic.
@@ -29,15 +29,15 @@ field() { sed -n "s/^$2=//p" "$1" | head -1; }
 sizes="2 4 8 16 32"
 : > "$work/tokenizer.tsv"
 for n in $sizes; do
-  src="$work/corpus-$n.jyt"
+  src="$work/corpus-$n.hey"
   test/fixtures/workloads/generate_corpus.sh "$n" "$src" > /dev/null
-  timeout "$run_timeout" ./build/jayotee test/fixtures/workloads/value_clone/tokenize_receipt.jyt \
+  timeout "$run_timeout" ./build/heyon test/fixtures/workloads/value_clone/tokenize_receipt.hey \
     "$src" > "$work/receipt-$n.txt" 2>/dev/null \
     || fail "tokenizer receipt did not complete at n=$n"
   clones=$(field "$work/receipt-$n.txt" clones)
   bytes=$(field "$work/receipt-$n.txt" copied_bytes)
   [ -n "$clones" ] && [ "$clones" -gt 0 ] \
-    || fail "clones=$clones at n=$n; is JYT_ALLOC_STATS reaching the runtime?"
+    || fail "clones=$clones at n=$n; is HEY_ALLOC_STATS reaching the runtime?"
   printf '%s\t%s\t%s\n' "$n" "$clones" "$bytes" >> "$work/tokenizer.tsv"
 done
 
@@ -59,7 +59,7 @@ awk -F '\t' -v max_ratio="$tokenizer_max_ratio" '
     printf "A: worst tokenizer clone doubling ratio %.3f (n=%d -> n=%d) threshold %.2f\n",
            worst, worst_from, worst_to, max_ratio
     if (worst > max_ratio) {
-      printf "regression_value_clone_thresholds.sh: FAIL -- tokenizer clone doubling ratio %.3f exceeds %.2f; the accumulator is being copied again (see stdlib/JytTokens.jyt read_source_file_into_tokens)\n",
+      printf "regression_value_clone_thresholds.sh: FAIL -- tokenizer clone doubling ratio %.3f exceeds %.2f; the accumulator is being copied again (see stdlib/HeyTokens.hey read_source_file_into_tokens)\n",
              worst, max_ratio > "/dev/stderr"
       exit 1
     }
@@ -69,17 +69,17 @@ awk -F '\t' -v max_ratio="$tokenizer_max_ratio" '
 # --- B and C: accumulator idioms ------------------------------------------
 growth_ratio() { # $1=mode $2=clones|copied_bytes [$3=force_shared]
   if [ "${3:-}" = "force_shared" ]; then
-    small=$(JYT_RC_COW_FORCE_SHARED=1 timeout "$run_timeout" ./build/jayotee test/fixtures/workloads/value_clone/accumulator_growth.jyt \
+    small=$(HEY_RC_COW_FORCE_SHARED=1 timeout "$run_timeout" ./build/heyon test/fixtures/workloads/value_clone/accumulator_growth.hey \
       200 "$1" 2>/dev/null | sed -n "s/^$2=//p")
-    large=$(JYT_RC_COW_FORCE_SHARED=1 timeout "$run_timeout" ./build/jayotee test/fixtures/workloads/value_clone/accumulator_growth.jyt \
+    large=$(HEY_RC_COW_FORCE_SHARED=1 timeout "$run_timeout" ./build/heyon test/fixtures/workloads/value_clone/accumulator_growth.hey \
       400 "$1" 2>/dev/null | sed -n "s/^$2=//p")
   else
-    small=$(timeout "$run_timeout" ./build/jayotee test/fixtures/workloads/value_clone/accumulator_growth.jyt \
+    small=$(timeout "$run_timeout" ./build/heyon test/fixtures/workloads/value_clone/accumulator_growth.hey \
       200 "$1" 2>/dev/null | sed -n "s/^$2=//p")
-    large=$(timeout "$run_timeout" ./build/jayotee test/fixtures/workloads/value_clone/accumulator_growth.jyt \
+    large=$(timeout "$run_timeout" ./build/heyon test/fixtures/workloads/value_clone/accumulator_growth.hey \
       400 "$1" 2>/dev/null | sed -n "s/^$2=//p")
   fi
-  [ -n "$small" ] && [ "$small" -gt 0 ] || fail "$2=0 for mode=$1; is JYT_ALLOC_STATS reaching the runtime?"
+  [ -n "$small" ] && [ "$small" -gt 0 ] || fail "$2=0 for mode=$1; is HEY_ALLOC_STATS reaching the runtime?"
   awk -v a="$small" -v b="$large" 'BEGIN{printf "%.3f", b/a}'
 }
 
@@ -101,11 +101,11 @@ awk -v r="$spread_default_ratio" -v m="$linear_max_ratio" 'BEGIN{exit !(r>m)}' \
 awk -v r="$spread_ratio" -v m="$spread_min_ratio" 'BEGIN{exit !(r<m)}' \
   && fail "the forced-shared spread control is no longer quadratic (ratio $spread_ratio) -- this gate has stopped comparing anything; re-derive it before deleting it"
 awk -v r="$map_byte_ratio" -v m="$linear_max_ratio" 'BEGIN{exit !(r>m)}' \
-  && fail "Collections.map copies a superlinear number of BYTES again (ratio $map_byte_ratio) -- see the header of stdlib/Collections.jyt"
+  && fail "Collections.map copies a superlinear number of BYTES again (ratio $map_byte_ratio) -- see the header of stdlib/Collections.hey"
 awk -v r="$map_count_ratio" -v m="$map_count_max_ratio" 'BEGIN{exit !(r>m)}' \
   && fail "Collections.map clone count got worse than the recorded ratchet (ratio $map_count_ratio)"
 
-for program in test/fixtures/workloads/value_clone/tokenize_receipt.jyt test/fixtures/workloads/value_clone/accumulator_growth.jyt; do
+for program in test/fixtures/workloads/value_clone/tokenize_receipt.hey test/fixtures/workloads/value_clone/accumulator_growth.hey; do
   :
 done
 printf 'regression_value_clone_thresholds.sh: PASS\n'

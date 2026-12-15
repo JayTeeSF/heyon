@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-#ifndef JYT_DRIVER_COMMON_H
-#define JYT_DRIVER_COMMON_H
+#ifndef HEY_DRIVER_COMMON_H
+#define HEY_DRIVER_COMMON_H
 
-#include "jyt_driver_platform.h"
-#include "jyt_cli_driver.h"
-#include "jyt_sha256.h"
+#include "hey_driver_platform.h"
+#include "hey_cli_driver.h"
+#include "hey_sha256.h"
 
 #if defined(__GNUC__) || defined(__clang__)
-#define JYT_DRIVER_COMMON_FN static inline __attribute__((unused))
+#define HEY_DRIVER_COMMON_FN static inline __attribute__((unused))
 #else
-#define JYT_DRIVER_COMMON_FN static inline
+#define HEY_DRIVER_COMMON_FN static inline
 #endif
 
-#endif /* JYT_DRIVER_COMMON_H */
+#endif /* HEY_DRIVER_COMMON_H */

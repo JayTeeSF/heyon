@@ -1,0 +1,110 @@
+# Build the small native Windows promotion-test ZIP.
+
+import 'stdlib:Archive'
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn require_ok(outcome, action)
+  if Result.error?(outcome)
+    fail action + ': ' + Result.code(outcome) + ': ' + Result.message(outcome)
+  end
+  return Result.value(outcome)
+end
+
+private fn copy(source, destination)
+  return require_ok(Files.copy_tree(source, destination), 'copy failed for ' + source)
+end
+
+private fn relative_entries(root)
+  let entries = []
+  let prefix = root + '/'
+  for path in Files.files(root, '')
+    if Text.starts_with?(path, prefix)
+      set entries = push(entries, Text.slice(path, len(prefix), len(path) - len(prefix)))
+    end
+  end
+  return entries
+end
+
+private fn windows_bundle_write_docs(stage)
+  let _vw = require_ok(Files.write_atomic(Files.join(stage, 'VERSION.txt'), Version.current() + "\n"), 'version receipt write failed')
+  let first = <<~'README'
+    HEY WINDOWS NATIVE TEST
+
+    1. Extract this ZIP into any folder. The ZIP and folder may have any name.
+    2. Double-click START-HERE.cmd. Do not type PowerShell commands.
+    3. Administrator rights are not required for the test itself. Windows may request UAC only if Microsoft C++ Build Tools are missing.
+    4. Watch each stage print live. The window pauses if anything fails.
+    5. When the test ends, send back the one generated file named hey-windows-results.zip. It contains windows-test.log, windows-native-component-evidence.txt, windows-endpoint-policy-evidence.txt, and either windows-native-promotion-receipt.txt or windows-native-execution-blocked.txt.
+    6. Do not disable endpoint security. Administrator mode does not bypass CrowdStrike. Use the clean Azure host or approved Authenticode policy if policy blocks the test.
+
+    See WINDOWS-TESTING.md for the local-machine and temporary Azure VM guides.
+  README
+  let _fw = require_ok(Files.write_atomic(Files.join(stage, 'README-FIRST.txt'), first), 'readme write failed')
+  let manifest = {
+    kind: 'hey-windows-native-test-bundle-v2', hey_version: Version.current(), target: 'windows-x64',
+    entrypoint: 'START-HERE.cmd', internal_entrypoint: 'RUN-WINDOWS-TEST.cmd',
+    archive_filename_independent: true, extracted_folder_name_independent: true,
+    manual_powershell_required: false, administrator_required_for_test: false,
+    administrator_may_be_required_for_prerequisite_install: true, installs_prerequisites: true,
+    native_execution_required: true, live_stage_output: true, persistent_log: 'windows-test.log',
+    automatic_support_archive: 'hey-windows-results.zip',
+    execution_root: '%LOCALAPPDATA%/Programs/Hey/PromotionTest/VERSION',
+    endpoint_security_disable_required: false,
+    blocked_execution_evidence: 'windows-native-execution-blocked.txt',
+    component_execution_evidence: 'windows-native-component-evidence.txt',
+    generated_process_child: 'test/fixtures/process/exit_zero_child.c',
+    endpoint_policy_evidence: 'windows-endpoint-policy-evidence.txt',
+    continue_after_policy_block: true,
+    component_order: ['control', 'platform', 'process', 'iocp', 'http', 'managed'],
+    aggregate_excludes_unused_managed_object: true, winhttp_loaded_dynamically: true,
+    authenticode_signing_supported: true, azure_vm_helper: './bin/heyon windows azure-create'
+  }
+  return require_ok(Files.write_atomic(Files.join(stage, 'manifest.json'), Json.encode(manifest) + "\n"), 'manifest write failed')
+end
+
+program
+  let args = Cli.args()
+  if Cli.missing_value?(args, 'out')
+    fail '--out requires a value'
+  end
+  let output = Cli.flag(args, 'out', '')
+  if output == ''
+    fail 'usage: ./bin/heyon windows runtime-test-bundle --out OUTPUT.zip'
+  end
+  let _bdir = require_ok(Files.ensure_dir('build'), 'build directory creation failed')
+  let stage = require_ok(Files.temp_dir('build', 'windows-native-test-bundle-'), 'bundle staging directory failed')
+  for dir_rel in ['', 'bin', 'runtime', 'test/fixtures/process']
+    let target_dir = stage
+    if dir_rel != ''
+      set target_dir = Files.join(stage, dir_rel)
+    end
+    let _ready = require_ok(Files.ensure_dir(target_dir), 'bundle directory creation failed')
+  end
+  let _start_here = copy('tools/windows/hey-windows-start-here.cmd', Files.join(stage, 'START-HERE.cmd'))
+  let _root_launcher = copy('tools/windows/hey-windows-test.cmd', Files.join(stage, 'RUN-WINDOWS-TEST.cmd'))
+  let _installer = copy('tools/windows/hey-windows-install-and-test.ps1', Files.join(stage, 'bin/hey-windows-install-and-test.ps1'))
+  let _verifier = copy('tools/windows/hey-windows-native-verify.ps1', Files.join(stage, 'bin/hey-windows-native-verify.ps1'))
+  let _signer = copy('tools/windows/hey-windows-authenticode-sign.ps1', Files.join(stage, 'bin/hey-windows-authenticode-sign.ps1'))
+  let _guide = copy('docs/developers/windows-installation.md', Files.join(stage, 'WINDOWS-TESTING.md'))
+  for src in [
+    'runtime/hey_windows_platform.h', 'runtime/hey_windows_platform.c',
+    'runtime/hey_windows_process.h', 'runtime/hey_windows_process.c',
+    'runtime/hey_windows_iocp.h', 'runtime/hey_windows_iocp.c',
+    'runtime/hey_windows_http.h', 'runtime/hey_windows_http.c',
+    'runtime/hey_windows_managed.h', 'runtime/hey_windows_managed.c',
+    'runtime/hey_windows_launch_probe.c', 'runtime/hey_windows_component_receipt.c',
+    'runtime/hey_windows_native_receipt.c', 'test/fixtures/process/exit_zero_child.c'
+  ]
+    let _copied = copy(src, Files.join(stage, src))
+  end
+  let _docs = windows_bundle_write_docs(stage)
+  let packed_out = require_ok(Archive.pack(stage, relative_entries(stage), output), 'Windows test bundle packing failed')
+  let _cleaned = Files.remove_tree(stage)
+  says 'windows native test bundle ok version=' + Version.current() + ' target=windows-x64 out=' + packed_out
+  says 'windows entrypoint=START-HERE.cmd rename_required=false powershell_manual=false administrator_test=false prerequisites=automatic support_archive=hey-windows-results.zip log=windows-test.log'
+end

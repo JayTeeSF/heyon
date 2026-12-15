@@ -1,8 +1,8 @@
 # Web stdlib (`stdlib:Web`)
 
-`stdlib:Web` is JAyoTee's official web surface. Use it for normal application code:
+`stdlib:Web` is Heyon's official web surface. Use it for normal application code:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 ```
 
@@ -10,7 +10,7 @@ It sits above the lower-level `stdlib:Http` parser/serializer and `stdlib:Net` l
 
 ## Why dispatch works without opening a socket
 
-`Web.dispatch(routes, request)` takes ordinary JAyoTee values and returns an ordinary response value. That lets controller and routing specs run quickly and deterministically with no port conflicts, no sleeps, and no network flakiness.
+`Web.dispatch(routes, request)` takes ordinary Heyon values and returns an ordinary response value. That lets controller and routing specs run quickly and deterministically with no port conflicts, no sleeps, and no network flakiness.
 
 A real service still uses sockets at the boundary. Build the executable descriptor with `Web.service(routes, options)` and consume it with `Web.start(service)`; `Web.serve(routes, options)` is the convenience composition of those two operations. Most app behavior should be tested below that boundary; a smaller number of integration specs can exercise `Web.serve`/listener plumbing.
 
@@ -19,7 +19,7 @@ A real service still uses sockets at the boundary. Build the executable descript
 
 `Web.service` is not decorative metadata. `Web.start` validates and executes it:
 
-```jayotee
+```heyon
 let service = Web.service(routes, {
   host: '127.0.0.1',
   port: 3072,
@@ -31,7 +31,7 @@ Web.start(service)
 
 For the common case, use the equivalent convenience call:
 
-```jayotee
+```heyon
 Web.serve(routes, {host: '127.0.0.1', port: 3072, workers: 8})
 ```
 
@@ -40,7 +40,7 @@ Web.serve(routes, {host: '127.0.0.1', port: 3072, workers: 8})
 Set `worker_resource` to reuse a database reader, prepared statements, or another
 application-owned resource across requests on the same serving worker.
 
-```jayotee
+```heyon
 Web.serve(routes, {
   host: '127.0.0.1',
   port: 3072,
@@ -73,12 +73,12 @@ By default (`backend: 'auto'`), `Web.serve` runs thread-per-core shared-nothing
 event loops (`readiness-event-loop`) using `io_uring` on Linux 6.0+ (falling back
 automatically to `epoll` when blocked by container seccomp or older kernels),
 `kqueue` on macOS and supported BSDs, and `poll` on other platforms. Set
-`backend: 'poll'` (or `JYT_WEB_BACKEND=poll`) for the portable thread-per-connection
+`backend: 'poll'` (or `HEY_WEB_BACKEND=poll`) for the portable thread-per-connection
 pool (`poll-worker-pool`). An explicit `io_uring`, `epoll`, or `kqueue` request
 returns an error if unavailable. `worker_resource` and `handler_workers` run
 directly on the same thread-per-core `readiness-event-loop` shards.
 
-```jayotee
+```heyon
 Web.serve(routes, {
   backend: 'auto',
   max_connections: 256,
@@ -98,7 +98,7 @@ shard cleanup.
 
 ## A tiny route
 
-```jayotee
+```heyon
 spec 'web health route'
   expect stdout "200\n{\"ok\":true,\"service\":\"sample_service\"}\n"
 end
@@ -139,7 +139,7 @@ Expected output:
 
 A request is an immutable object:
 
-```jayotee
+```heyon
 {
   method: 'POST',
   path: '/sessions/session_abc/responses',
@@ -158,7 +158,7 @@ per-connection `getpeername`), and absent for an in-memory `Web.dispatch`.
 
 Common helpers:
 
-```jayotee
+```heyon
 Web.method(request)
 Web.path(request)
 Web.params(request)
@@ -176,13 +176,13 @@ Web.user(request)
 
 A response is an immutable object:
 
-```jayotee
+```heyon
 {status: 200, headers: {'content-type': 'application/json'}, body: '{"ok":true}'}
 ```
 
 Use helpers instead of hand-building responses:
 
-```jayotee
+```heyon
 Web.text('hello')
 Web.html('<h1>Hello</h1>')
 Web.json({ok: true})
@@ -200,13 +200,13 @@ Web.redirect('/next')
 
 Render a response as HTTP text when you need to inspect or hand it to lower-level HTTP tooling:
 
-```jayotee
+```heyon
 let response_text = Web.response_text(Web.text('ok'))
 ```
 
 ## Route params and JSON bodies
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 module SessionsController
@@ -236,7 +236,7 @@ A route miss returns `404`. A path match with the wrong method returns `405`.
 
 For tutorials and small apps, route to files through `Web.file(root, request_path)`. The helper delegates path safety to `stdlib:StaticFiles`, rejecting traversal/dotfile/encoded unsafe paths before reading.
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 module PublicFiles
@@ -254,7 +254,7 @@ end
 
 ## Middleware
 
-```jayotee
+```heyon
 module AppMiddleware
   fn add_app_header(request)
     return {...request, headers: {...request.headers, 'x-hey-app': 'recall'}}
@@ -273,7 +273,7 @@ let app = Web.stack([
 
 The stack is the value you dispatch or serve; it is not decorative configuration. This keeps the same middleware behavior in unit tests and on the live socket boundary:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 module HealthController
@@ -334,7 +334,7 @@ Values the stopped handler had built are not released (a small leak per failed r
 
 While `Web.serve` runs, a watchdog logs a handler that is still running after one second:
 `hey: web watchdog: handler on GET /path busy for more than 1 s (thread 12345)`, again at each
-doubling, and `... finished after 3.2 s` when it ends. It only reports. `JYT_WEB_WATCHDOG_MS` sets the
+doubling, and `... finished after 3.2 s` when it ends. It only reports. `HEY_WEB_WATCHDOG_MS` sets the
 threshold in milliseconds; `0` turns it off.
 
 ### `Web.log_requests()` — the access log
@@ -358,12 +358,12 @@ unmatched-route `404`, a `405`, an over-`max_body` `413` and a `require_json`
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `JYT_WEB_ACCESS_LOG` | on | `0`/`false`/`off`/`no` silences the log. A disabled log costs one property read per request and parses nothing. |
-| `JYT_WEB_LOG_HEADERS` | *(empty)* | Comma-separated **allowlist** of extra request headers to capture into `headers`. |
-| `JYT_WEB_TRUSTED_PROXIES` | `1` | How many hops in front of this process are trusted to have appended a truthful `X-Forwarded-For` entry. |
+| `HEY_WEB_ACCESS_LOG` | on | `0`/`false`/`off`/`no` silences the log. A disabled log costs one property read per request and parses nothing. |
+| `HEY_WEB_LOG_HEADERS` | *(empty)* | Comma-separated **allowlist** of extra request headers to capture into `headers`. |
+| `HEY_WEB_TRUSTED_PROXIES` | `1` | How many hops in front of this process are trusted to have appended a truthful `X-Forwarded-For` entry. |
 
 **`authorization`, `cookie` and `set-cookie` can never be logged**, however
-they are spelled and whatever `JYT_WEB_LOG_HEADERS` says. The refusal is
+they are spelled and whatever `HEY_WEB_LOG_HEADERS` says. The refusal is
 checked when the list is parsed and again when a line is emitted. Capture is
 an allowlist rather than a blocklist because the overwhelmingly common case is
 a bearer token or a session cookie, and a blocklist fails open on the next
@@ -372,10 +372,10 @@ logged at all** — the only thing derived from a body is the response's byte
 length in `content_length`.
 
 `remote_ip` walks `X-Forwarded-For` **from the right**, taking the entry
-`JYT_WEB_TRUSTED_PROXIES` positions in from the end. A proxy *appends* the
+`HEY_WEB_TRUSTED_PROXIES` positions in from the end. A proxy *appends* the
 address of whoever connected to it, so the leftmost entry is whatever the
 client sent; trusting it lets any caller forge an address. When the header is
-absent, or when `JYT_WEB_TRUSTED_PROXIES` is `0` and the header is therefore
+absent, or when `HEY_WEB_TRUSTED_PROXIES` is `0` and the header is therefore
 entirely the client's invention, `remote_ip` is the **real socket peer
 address** — also available to application code as `remote_addr` on the request
 value for services that run this middleware. `direct` appears only where there
@@ -391,7 +391,7 @@ own `hey:` diagnostics.
 
 Use port `3072` in examples and tutorials:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 program
@@ -413,7 +413,7 @@ end
 
 Keep web requests small. Enqueue expensive work into a named worker-backed Job and return `202 Accepted`:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 worker EvaluateSession(message)
@@ -447,7 +447,7 @@ The Job owns the hidden bounded queue and worker pool. It can apply bounded dela
 
 This route table stores handler references as values:
 
-```jayotee
+```heyon
 let routes = Web.routes([
   Web.get('/health', HealthController.show)
 ])
@@ -467,7 +467,7 @@ That is why controller specs can call `Web.dispatch(...)` without sockets. It is
 
 Use `Web.serve(routes, options)` as the service boundary:
 
-```jayotee
+```heyon
 Web.serve(routes, {
   host: '127.0.0.1',
   port: 3072,
@@ -493,14 +493,14 @@ The intended concurrency model is:
 
 This example shows the pieces you use for a small interactive app: EHY views, a form, dynamic time, and a shared room API that can later be backed by an actor. The dispatch version is socket-free so it is easy to test. The same routes are the ones you pass to `Web.serve(...)`.
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 import 'stdlib:Ehy'
 import 'stdlib:Time'
 
 module Views
   fn layout(title, body)
-    return Ehy.render_file_with('examples/templates/layout.ejyt', {title: title, body: body})
+    return Ehy.render_file_with('examples/templates/layout.ehey', {title: title, body: body})
   end
 
   fn form()
@@ -569,7 +569,7 @@ program
 end
 ```
 
-`examples/templates/layout.ejyt`:
+`examples/templates/layout.ehey`:
 
 ```html
 <!doctype html>
@@ -586,7 +586,7 @@ For a real multi-tab chat, make `Room` an actor with one mailbox-owned message l
 
 Run a small app with `Web.serve` and hit it with curl:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 module Health
@@ -607,15 +607,15 @@ curl http://127.0.0.1:3072/health
 
 For integration specs, use `max_requests` so the server exits:
 
-```jayotee
+```heyon
 let listener = Net.listen_loopback().value
 Web.serve(routes, {listener: listener, max_requests: 1, workers: 2})
 ```
 
 `workers` controls the accept/request worker pool. When omitted, the runtime uses the online CPU count (capped internally) rather than pinning all I/O to a single worker.
 
-## Request execution budgets and `.jytx` views
+## Request execution budgets and `.heyx` views
 
-- **30-second default request budget:** Every `Web.serve` request runs under a 30-second execution budget by default (`JYT_WEB_REQUEST_BUDGET_DEFAULT_MS = 30000`). A runaway pure-JAyoTee handler unwinds cleanly at its next safepoint and returns an error response instead of wedging the server.
+- **30-second default request budget:** Every `Web.serve` request runs under a 30-second execution budget by default (`HEY_WEB_REQUEST_BUDGET_DEFAULT_MS = 30000`). A runaway pure-Heyon handler unwinds cleanly at its next safepoint and returns an error response instead of wedging the server.
 - **No blocking native calls in handlers:** The MIR verifier checks at compile time (`L-ACT-37`) that blocking native extensions aren't called straight inside a Web route handler; hand heavy or blocking work to a bounded `Jobs` pool instead.
-- **First-class `.jytx` views:** Alongside `stdlib:Ehy` templates, you can write `.jytx` files directly and import them into controllers. The frontend compiles `.jytx` with 1:1 original source spans and content-addressed caching.
+- **First-class `.heyx` views:** Alongside `stdlib:Ehy` templates, you can write `.heyx` files directly and import them into controllers. The frontend compiles `.heyx` with 1:1 original source spans and content-addressed caching.

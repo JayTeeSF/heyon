@@ -4,15 +4,15 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cache="$work/cache"
-source="$work/cached-llvm.jyt"
-cp "$ROOT/test/fixtures/compiler/shebang_cached_llvm.jyt" "$source"
+source="$work/cached-llvm.hey"
+cp "$ROOT/test/fixtures/compiler/shebang_cached_llvm.hey" "$source"
 chmod +x "$source"
 
 run_source() {
   PATH="$ROOT/bin:$PATH" \
-  JYT_ROOT="$ROOT" \
-  JYT_RUN_CACHE_DIR="$cache" \
-  JYT_RUN_TRACE=1 \
+  HEY_ROOT="$ROOT" \
+  HEY_RUN_CACHE_DIR="$cache" \
+  HEY_RUN_TRACE=1 \
     "$source"
 }
 
@@ -48,7 +48,7 @@ then
   exit 1
 fi
 
-invalid="$work/invalid.jyt"
+invalid="$work/invalid.hey"
 cat > "$invalid" <<'HEY'
 #!/usr/bin/env hey
 program
@@ -56,7 +56,7 @@ program
 end
 HEY
 chmod +x "$invalid"
-if PATH="$ROOT/bin:$PATH" JYT_ROOT="$ROOT" JYT_RUN_CACHE_DIR="$cache" "$invalid" > "$work/invalid.out" 2> "$work/invalid.err"
+if PATH="$ROOT/bin:$PATH" HEY_ROOT="$ROOT" HEY_RUN_CACHE_DIR="$cache" "$invalid" > "$work/invalid.out" 2> "$work/invalid.err"
 then
   echo 'invalid source unexpectedly compiled' >&2
   exit 1
@@ -68,19 +68,19 @@ then
 fi
 test "$(find "$cache" -mindepth 2 -maxdepth 2 -type f -name backend.txt -print | wc -l | tr -d ' ')" = '1'
 
-unrelated_source="$work/shebang-unrelated-cwd.jyt"
+unrelated_source="$work/shebang-unrelated-cwd.hey"
 unrelated_cache="$work/unrelated-cache"
 unrelated_cwd="$work/unrelated-cwd"
-cp "$ROOT/test/fixtures/compiler/shebang_unrelated_cwd.jyt" "$unrelated_source"
+cp "$ROOT/test/fixtures/compiler/shebang_unrelated_cwd.hey" "$unrelated_source"
 chmod +x "$unrelated_source"
 mkdir -p "$unrelated_cwd"
 (
   cd "$unrelated_cwd"
   PATH="$ROOT/bin:$PATH" \
-  JYT_ROOT="$ROOT" \
-  JYT_STDLIB_PATH="$ROOT/stdlib" \
-  JYT_RUN_CACHE_DIR="$unrelated_cache" \
-  JYT_RUN_TRACE=1 \
+  HEY_ROOT="$ROOT" \
+  HEY_STDLIB_PATH="$ROOT/stdlib" \
+  HEY_RUN_CACHE_DIR="$unrelated_cache" \
+  HEY_RUN_TRACE=1 \
     "$unrelated_source" > "$work/unrelated.out" 2> "$work/unrelated.err"
 )
 printf '42\n' > "$work/unrelated.expected"

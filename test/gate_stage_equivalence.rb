@@ -6,8 +6,8 @@ out=File.expand_path(ENV.fetch('OUT') { Dir.mktmpdir('stage-equivalence-') })
 tools={
  # 'heyc' is the harness's name for the native toolchain role (`toolchain`, `toolchain --target-profile`,
  # HEY_SELFC_SEED_COMPILER): the product toolchain owner. Stage 0 (build/heyc) is deleted and is never read.
- 'heyc'=>root+'/build/jyt-toolchain',
- 'pipeline'=>ENV.fetch('PIPELINE',root+'/build/jyt-selfc-pipeline-product'),
+ 'heyc'=>root+'/build/hey-toolchain',
+ 'pipeline'=>ENV.fetch('PIPELINE',root+'/build/hey-selfc-pipeline-product'),
  'probe'=>ENV.fetch('STAGE_PROBE',root+'/build/hey-stage-oracles-product'),
  'llvm_count'=>ENV.fetch('LLVM_INSTRUCTION_COUNT',root+'/build/llvm-stage-instruction-count')
 }.transform_values { |path| File.expand_path(path) }

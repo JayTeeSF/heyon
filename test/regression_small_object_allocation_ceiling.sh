@@ -1,5 +1,5 @@
 #!/bin/sh
-# Not a language spec: JYT_ALLOC_STATS counters read 0 when unset, so a default-corpus spec would compare 0 against 0 and pass forever -- this runs the probe with the flag EXPLICITLY ON and separately asserts the off-state still reads zero.
+# Not a language spec: HEY_ALLOC_STATS counters read 0 when unset, so a default-corpus spec would compare 0 against 0 and pass forever -- this runs the probe with the flag EXPLICITLY ON and separately asserts the off-state still reads zero.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,33 +9,33 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # Caches must be private per run: the run cache keys on FIXTURE SOURCE, so a shared one can certify a binary built against a different runtime object.
-JYT_RUN_CACHE_DIR="$WORK/run"
-JYT_PARSER_CACHE_DIR="$WORK/parser"
-JYT_SOURCE_INDEX_CACHE_DIR="$WORK/source-index"
-JYT_RUNTIME_OBJECT_CACHE_DIR="$WORK/runtime-objects"
-export JYT_RUN_CACHE_DIR JYT_PARSER_CACHE_DIR JYT_SOURCE_INDEX_CACHE_DIR JYT_RUNTIME_OBJECT_CACHE_DIR
-mkdir -p "$JYT_RUN_CACHE_DIR" "$JYT_PARSER_CACHE_DIR" "$JYT_SOURCE_INDEX_CACHE_DIR" "$JYT_RUNTIME_OBJECT_CACHE_DIR"
+HEY_RUN_CACHE_DIR="$WORK/run"
+HEY_PARSER_CACHE_DIR="$WORK/parser"
+HEY_SOURCE_INDEX_CACHE_DIR="$WORK/source-index"
+HEY_RUNTIME_OBJECT_CACHE_DIR="$WORK/runtime-objects"
+export HEY_RUN_CACHE_DIR HEY_PARSER_CACHE_DIR HEY_SOURCE_INDEX_CACHE_DIR HEY_RUNTIME_OBJECT_CACHE_DIR
+mkdir -p "$HEY_RUN_CACHE_DIR" "$HEY_PARSER_CACHE_DIR" "$HEY_SOURCE_INDEX_CACHE_DIR" "$HEY_RUNTIME_OBJECT_CACHE_DIR"
 
 fail() { printf 'regression_small_object_allocation_ceiling: %s\n' "$1" >&2; exit 1; }
 step() { printf '== %s\n' "$1"; }
 
-PROBE=test/fixtures/compiler/small_object_allocation_probe.jyt
+PROBE=test/fixtures/compiler/small_object_allocation_probe.hey
 [ -f "$PROBE" ] || fail "probe fixture missing: $PROBE"
 
 step "1/4 build the probe"
-[ -x build/jyt-selfc ] || fail 'build/jyt-selfc is missing (run make build/jyt-selfc)'
-./bin/jayotee build "$PROBE" -o "$WORK/probe" > "$WORK/build.log" 2>&1 ||
+[ -x build/hey-selfc ] || fail 'build/hey-selfc is missing (run make build/hey-selfc)'
+./bin/heyon build "$PROBE" -o "$WORK/probe" > "$WORK/build.log" 2>&1 ||
   { cat "$WORK/build.log" >&2; fail "probe build failed"; }
 
 step "2/4 off-state reads zero (the flag itself still works)"
-env -u JYT_ALLOC_STATS "$WORK/probe" > "$WORK/off.txt" 2>/dev/null ||
+env -u HEY_ALLOC_STATS "$WORK/probe" > "$WORK/off.txt" 2>/dev/null ||
   fail "probe failed with the counters off"
 OFF_SMALL="$(sed -n '1p' "$WORK/off.txt")"
 [ "$OFF_SMALL" = "0" ] ||
-  fail "expected 0 xmalloc_calls with JYT_ALLOC_STATS unset, got '$OFF_SMALL' (the gate below would be measuring nothing)"
+  fail "expected 0 xmalloc_calls with HEY_ALLOC_STATS unset, got '$OFF_SMALL' (the gate below would be measuring nothing)"
 
 step "3/4 measure with the counters on"
-JYT_ALLOC_STATS=1 "$WORK/probe" > "$WORK/on.txt" 2>/dev/null ||
+HEY_ALLOC_STATS=1 "$WORK/probe" > "$WORK/on.txt" 2>/dev/null ||
   fail "probe failed with the counters on"
 cat "$WORK/on.txt"
 
@@ -53,8 +53,8 @@ done
 step "4/4 assert the ceilings"
 
 # (a) Counters must be live; a zero here makes every assertion below vacuous.
-[ "$SMALL_XMALLOC" -gt 0 ] || fail "counters read zero with JYT_ALLOC_STATS=1; gate is vacuous"
-[ "$SMALL_COPIES" -gt 0 ] || fail "strdup counter read zero with JYT_ALLOC_STATS=1; gate is vacuous"
+[ "$SMALL_XMALLOC" -gt 0 ] || fail "counters read zero with HEY_ALLOC_STATS=1; gate is vacuous"
+[ "$SMALL_COPIES" -gt 0 ] || fail "strdup counter read zero with HEY_ALLOC_STATS=1; gate is vacuous"
 
 # Keep this an `if`, not `[ ... ] && x=y`: under `set -e` the AND-OR list exits non-zero when the test is false.
 if [ "$WIDE_XMALLOC" -ge "$SMALL_XMALLOC" ]; then

@@ -3,9 +3,9 @@
 # Fast regression test for the parameterized brand-sync & repeatable rebrand engine.
 # Verifies:
 #   1. brand-sync --check --render-docs on the repository
-#   2. stdlib:Brand + Brand.i18n_catalog() spec (specs/language/996_brand_surface.jyt)
-#   3. jayotee rebrand --dry-run (zero mutations)
-#   4. Double-hop rebrand (jayotee -> zorblax -> quxlang) on a fixture with symlinks,
+#   2. stdlib:Brand + Brand.i18n_catalog() spec (specs/language/996_brand_surface.hey)
+#   3. heyon rebrand --dry-run (zero mutations)
+#   4. Double-hop rebrand (heyon -> zorblax -> quxlang) on a fixture with symlinks,
 #      manifests, docs-src templates, and protected app-store version lines
 #   5. gate_zero_brand.sh --forbid returns PASS (0/0/0/0) after each hop
 set -eu
@@ -13,15 +13,15 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-JAYOTEE="$ROOT/bin/jayotee"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/jyt-rebrand-test.XXXXXX")"
+HEYON="$ROOT/bin/heyon"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-rebrand-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 printf '[1/5] brand-sync --check --render-docs\n'
-"$JAYOTEE" brand-sync --check --render-docs
+"$HEYON" brand-sync --check --render-docs
 
 printf '[2/5] stdlib:Brand spec\n'
-"$JAYOTEE" test "$ROOT/specs/language/996_brand_surface.jyt"
+"$HEYON" test "$ROOT/specs/language/996_brand_surface.hey"
 
 # Prepare Zorblax and Quxlang brand manifests
 cat > "$WORK/zorblax.json" <<'JSON'
@@ -92,67 +92,67 @@ JSON
 
 # Build mini fixture simulating a full core+app repo
 FIX="$WORK/fixture"
-mkdir -p "$FIX/stdlib" "$FIX/runtime" "$FIX/bin" "$FIX/libexec/jyt" "$FIX/docs-src" "$FIX/app"
+mkdir -p "$FIX/stdlib" "$FIX/runtime" "$FIX/bin" "$FIX/libexec/hey" "$FIX/docs-src" "$FIX/app"
 cp "$ROOT/brand.json" "$FIX/brand.json"
-cat > "$FIX/stdlib/JytSample.jyt" <<'EOF'
-import 'pkg:jyt_i18n'
-module JytSample
+cat > "$FIX/stdlib/HeySample.hey" <<'EOF'
+import 'pkg:hey_i18n'
+module HeySample
   fn banner()
-    return 'Jayotee runs with JAYOTEE_ROOT and JYT_LLVM_CC'
+    return 'Heyon runs with HEYON_ROOT and HEY_LLVM_CC'
   end
 end
 EOF
-cat > "$FIX/runtime/jyt_sample.h" <<'EOF'
-#include "jyt_brand.h"
-#define JYT_SAMPLE_OK 1
-void jyt_sample_init(void);
+cat > "$FIX/runtime/hey_sample.h" <<'EOF'
+#include "hey_brand.h"
+#define HEY_SAMPLE_OK 1
+void hey_sample_init(void);
 EOF
-cat > "$FIX/bin/jayotee" <<'EOF'
+cat > "$FIX/bin/heyon" <<'EOF'
 #!/usr/bin/env sh
-echo jayotee
+echo heyon
 EOF
-chmod +x "$FIX/bin/jayotee"
-ln -s jayotee "$FIX/bin/jt"
-cat > "$FIX/libexec/jyt/jyt-helper" <<'EOF'
+chmod +x "$FIX/bin/heyon"
+ln -s heyon "$FIX/bin/hey"
+cat > "$FIX/libexec/hey/hey-helper" <<'EOF'
 #!/usr/bin/env sh
-echo jyt-helper
+echo hey-helper
 EOF
-cat > "$FIX/jyt-package.json" <<'EOF'
-{"name": "jyt_demo", "entry": "stdlib/JytSample.jyt"}
+cat > "$FIX/hey-package.json" <<'EOF'
+{"name": "hey_demo", "entry": "stdlib/HeySample.hey"}
 EOF
-cat > "$FIX/jyt.lock.json" <<'EOF'
-{"registry": "https://jayotee.org/packages/registry-v1.json"}
+cat > "$FIX/hey.lock.json" <<'EOF'
+{"registry": "https://www.heyon.dev/packages/registry-v1.json"}
 EOF
-cat > "$FIX/jyt.native.json" <<'EOF'
-{"abi": "jyt_native_v2"}
+cat > "$FIX/hey.native.json" <<'EOF'
+{"abi": "hey_native_v2"}
 EOF
-cat > "$FIX/.jyt-package-install.json" <<'EOF'
-{"cli": "jayotee"}
+cat > "$FIX/.hey-package-install.json" <<'EOF'
+{"cli": "heyon"}
 EOF
-cat > "$FIX/docs-src/guide.md.ejyt" <<'EOF'
+cat > "$FIX/docs-src/guide.md.ehey" <<'EOF'
 # <%= lang_name %> Guide
 Run `<%= lang_cli %>` on `*<%= lang_ext %>` files.
 EOF
 cat > "$FIX/app/Info.plist" <<'EOF'
-<key>CFBundleShortVersionString</key><string>1.2.3-jayotee-tag</string>
-<key>CFBundleVersion</key><string>42-jyt</string>
-<key>ToolName</key><string>jayotee</string>
+<key>CFBundleShortVersionString</key><string>1.2.3-heyon-tag</string>
+<key>CFBundleVersion</key><string>42-hey</string>
+<key>ToolName</key><string>heyon</string>
 EOF
 cat > "$FIX/app/build.gradle" <<'EOF'
-versionName "2.3.4-jayotee"
+versionName "2.3.4-heyon"
 versionCode 99
-ext.lang = "jayotee"
+ext.lang = "heyon"
 EOF
 
-printf '[3/5] jayotee rebrand --dry-run makes zero mutations\n'
-"$JAYOTEE" rebrand --from "$ROOT/brand.json" --to "$WORK/zorblax.json" --mode core --target "$FIX" --dry-run --report "$WORK/dry.json"
-test -f "$FIX/stdlib/JytSample.jyt"
-test -f "$FIX/jyt-package.json"
-test -L "$FIX/bin/jt"
+printf '[3/5] heyon rebrand --dry-run makes zero mutations\n'
+"$HEYON" rebrand --from "$ROOT/brand.json" --to "$WORK/zorblax.json" --mode core --target "$FIX" --dry-run --report "$WORK/dry.json"
+test -f "$FIX/stdlib/HeySample.hey"
+test -f "$FIX/hey-package.json"
+test -L "$FIX/bin/hey"
 test -f "$WORK/dry.json"
 
-printf '[4/5] Hop 1: jayotee -> zorblax (--apply + gate_zero_brand)\n'
-"$JAYOTEE" rebrand --from "$ROOT/brand.json" --to "$WORK/zorblax.json" --mode core --target "$FIX" --apply --report "$WORK/hop1.json"
+printf '[4/5] Hop 1: heyon -> zorblax (--apply + gate_zero_brand)\n'
+"$HEYON" rebrand --from "$ROOT/brand.json" --to "$WORK/zorblax.json" --mode core --target "$FIX" --apply --report "$WORK/hop1.json"
 sh "$ROOT/test/gate_zero_brand.sh" --forbid "$ROOT/brand.json" --target "$FIX"
 test -f "$FIX/stdlib/Brand.zbx"
 test -f "$FIX/stdlib/ZbxSample.zbx"
@@ -173,14 +173,14 @@ grep -Fq 'ZORBLAX_ROOT' "$FIX/stdlib/ZbxSample.zbx"
 grep -Fq 'ZBX_LLVM_CC' "$FIX/stdlib/ZbxSample.zbx"
 grep -Fq 'void zbx_sample_init(void);' "$FIX/runtime/zbx_sample.h"
 # App-store version lines must stay immutable!
-grep -Fq '<key>CFBundleShortVersionString</key><string>1.2.3-jayotee-tag</string>' "$FIX/app/Info.plist"
-grep -Fq '<key>CFBundleVersion</key><string>42-jyt</string>' "$FIX/app/Info.plist"
+grep -Fq '<key>CFBundleShortVersionString</key><string>1.2.3-heyon-tag</string>' "$FIX/app/Info.plist"
+grep -Fq '<key>CFBundleVersion</key><string>42-hey</string>' "$FIX/app/Info.plist"
 grep -Fq '<key>ToolName</key><string>zorblax</string>' "$FIX/app/Info.plist"
-grep -Fq 'versionName "2.3.4-jayotee"' "$FIX/app/build.gradle"
+grep -Fq 'versionName "2.3.4-heyon"' "$FIX/app/build.gradle"
 grep -Fq 'ext.lang = "zorblax"' "$FIX/app/build.gradle"
 
 printf '[5/5] Hop 2: zorblax -> quxlang (--apply + double gate_zero_brand)\n'
-"$JAYOTEE" rebrand --from "$WORK/zorblax.json" --to "$WORK/quxlang.json" --mode core --target "$FIX" --apply --report "$WORK/hop2.json"
+"$HEYON" rebrand --from "$WORK/zorblax.json" --to "$WORK/quxlang.json" --mode core --target "$FIX" --apply --report "$WORK/hop2.json"
 sh "$ROOT/test/gate_zero_brand.sh" --forbid "$ROOT/brand.json" --target "$FIX"
 sh "$ROOT/test/gate_zero_brand.sh" --forbid "$WORK/zorblax.json" --target "$FIX"
 test -f "$FIX/stdlib/Brand.qux"
@@ -201,8 +201,8 @@ grep -Fq 'QUXLANG_ROOT' "$FIX/stdlib/QuxSample.qux"
 grep -Fq 'QUX_LLVM_CC' "$FIX/stdlib/QuxSample.qux"
 grep -Fq 'void qux_sample_init(void);' "$FIX/runtime/qux_sample.h"
 # App-store version lines still immutable after two hops!
-grep -Fq '<key>CFBundleShortVersionString</key><string>1.2.3-jayotee-tag</string>' "$FIX/app/Info.plist"
-grep -Fq 'versionName "2.3.4-jayotee"' "$FIX/app/build.gradle"
+grep -Fq '<key>CFBundleShortVersionString</key><string>1.2.3-heyon-tag</string>' "$FIX/app/Info.plist"
+grep -Fq 'versionName "2.3.4-heyon"' "$FIX/app/build.gradle"
 grep -Fq 'ext.lang = "quxlang"' "$FIX/app/build.gradle"
 
-printf 'regression_rebrand_engine: PASS (brand-sync + stdlib:Brand + dry-run + double-hop jayotee->zorblax->quxlang)\n'
+printf 'regression_rebrand_engine: PASS (brand-sync + stdlib:Brand + dry-run + double-hop heyon->zorblax->quxlang)\n'

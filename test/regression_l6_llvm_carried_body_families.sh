@@ -11,25 +11,25 @@ VERBOSE=0
 if [ "${1:-}" = '--verbose' ]; then VERBOSE=1; fi
 
 FIXROOT='test/fixtures/restructure/llvm_carried_body'
-WORK="${JYT_COMPILER_BUILD_DIR:-build}/l6-carried-body-families"
+WORK="${HEY_COMPILER_BUILD_DIR:-build}/l6-carried-body-families"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
 # ROW TABLE `family|fixture|grep -F diagnostic substring|interpreter stdout`, where stdout spells newline `@` and empty `@EMPTY@`, and a diagnostic of exactly `CONTROL` INVERTS the row (that fixture lowers today and must keep lowering).
 ROWS_FILE="$WORK/rows.psv"
 cat > "$ROWS_FILE" <<'PSV'
-f1_imported_module_facade|facade_call_str.jyt|unsupported string expression for the Hey LLVM emitter slice: local b1 r:str = Text.trim("  a  ")|a
-f1_imported_module_facade|control_inline_module.jyt|CONTROL|2
-f2_builtin_rung_table|to_json_binding.jyt|unsupported string expression for the Hey LLVM emitter slice: local b2 r:str = to_json(d)|{"a":1}
-f3_non_atomic_operand|concat_call_term.jyt|unsupported string expression for the Hey LLVM emitter slice: local b1 r:str = to_s(1) + "x"|1x
-f4_statement_payload_walker|say_bool_local.jyt|unsupported boolean payload for the Hey LLVM emitter slice: say bool r|true
-f5_return_expression|ret_bool_compare.jyt|unsupported return expression for the Hey LLVM emitter slice: ret bool v % 2 == 0|true
-f6_loop_element_binding|bfor_spread_store.jyt|unsupported boxed expression for the Hey LLVM emitter slice: store a:boxed = [...a, v]|2
-f6_loop_element_binding|bfor_boxed_slice.jyt|unsupported boxed payload for the Hey LLVM emitter slice: say boxed slice(v, 0, 1)|a@c
-f7_for_target_vocabulary|for_literal_with_comma.jyt|unsupported for record for the Hey LLVM emitter slice: control boxed for b1 m in ["a,b", "c"]|a,b@c
-f8_actor_receive_body|actor_say_builtin.jyt|unsupported actor operation for the Hey LLVM emitter slice: say boxed get(event, 0)|visit
-f9_missing_mir_verb|range_for.jyt|unsupported MIR operation for the Hey LLVM emitter slice: control range i64 for b1 value in 0..<10|0@1@2@3@4@5@6@7@8@9
-u1_unclassified|library_unit.jyt|unsupported MIR unit for the Hey LLVM emitter: unit library|@EMPTY@
+f1_imported_module_facade|facade_call_str.hey|unsupported string expression for the Hey LLVM emitter slice: local b1 r:str = Text.trim("  a  ")|a
+f1_imported_module_facade|control_inline_module.hey|CONTROL|2
+f2_builtin_rung_table|to_json_binding.hey|unsupported string expression for the Hey LLVM emitter slice: local b2 r:str = to_json(d)|{"a":1}
+f3_non_atomic_operand|concat_call_term.hey|unsupported string expression for the Hey LLVM emitter slice: local b1 r:str = to_s(1) + "x"|1x
+f4_statement_payload_walker|say_bool_local.hey|unsupported boolean payload for the Hey LLVM emitter slice: say bool r|true
+f5_return_expression|ret_bool_compare.hey|unsupported return expression for the Hey LLVM emitter slice: ret bool v % 2 == 0|true
+f6_loop_element_binding|bfor_spread_store.hey|unsupported boxed expression for the Hey LLVM emitter slice: store a:boxed = [...a, v]|2
+f6_loop_element_binding|bfor_boxed_slice.hey|unsupported boxed payload for the Hey LLVM emitter slice: say boxed slice(v, 0, 1)|a@c
+f7_for_target_vocabulary|for_literal_with_comma.hey|unsupported for record for the Hey LLVM emitter slice: control boxed for b1 m in ["a,b", "c"]|a,b@c
+f8_actor_receive_body|actor_say_builtin.hey|unsupported actor operation for the Hey LLVM emitter slice: say boxed get(event, 0)|visit
+f9_missing_mir_verb|range_for.hey|unsupported MIR operation for the Hey LLVM emitter slice: control range i64 for b1 value in 0..<10|0@1@2@3@4@5@6@7@8@9
+u1_unclassified|library_unit.hey|unsupported MIR unit for the Hey LLVM emitter: unit library|@EMPTY@
 PSV
 
 fail_count=0
@@ -66,7 +66,7 @@ while IFS= read -r row <&3; do
   mkdir -p "$w"
 
   # 1. ORACLE -- the fixture must be real, runnable Hey.
-  if ! ./build/jayotee "$src" > "$w/oracle.out" 2> "$w/oracle.err"; then
+  if ! ./build/heyon "$src" > "$w/oracle.out" 2> "$w/oracle.err"; then
     report "ORACLEFAILED    $family/$fixture -- the interpreter cannot run this fixture"
     if [ "$VERBOSE" -eq 1 ]; then sed -n '1,3p' "$w/oracle.err"; fi
     fail_count=$((fail_count + 1))
@@ -85,13 +85,13 @@ while IFS= read -r row <&3; do
   fi
 
   # 2/3. The Hey-owned emitter, fail-closed, no self-host build involved.
-  if ! ./build/jayotee tools/jyt_selfc_pipeline.jyt \
+  if ! ./build/heyon tools/hey_selfc_pipeline.hey \
        emit-hir "$src" "$w/a.hir" >"$w/hir.out" 2>"$w/hir.err"; then
     report "HIRBLOCKED      $family/$fixture -- $(head -1 "$w/hir.err")"
     fail_count=$((fail_count + 1))
     continue
   fi
-  if ! ./build/jayotee tools/jyt_selfc_pipeline.jyt \
+  if ! ./build/heyon tools/hey_selfc_pipeline.hey \
        lower-mir "$w/a.hir" "$w/a.mir" >"$w/mir.out" 2>"$w/mir.err"; then
     report "MIRBLOCKED      $family/$fixture -- $(head -1 "$w/mir.err")"
     fail_count=$((fail_count + 1))
@@ -99,7 +99,7 @@ while IFS= read -r row <&3; do
   fi
 
   set +e
-  ./build/jayotee tools/jyt_selfc_pipeline.jyt \
+  ./build/heyon tools/hey_selfc_pipeline.hey \
     emit-llvm "$w/a.mir" "$w/a.ll" >"$w/ll.out" 2>"$w/ll.err"
   status=$?
   set -e

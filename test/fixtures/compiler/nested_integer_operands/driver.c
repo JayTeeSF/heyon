@@ -1,12 +1,12 @@
-#include "jyt_runtime.h"
+#include "hey_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-extern int64_t nested_integer_operands(int64_t, int64_t, JytValue *);
+extern int64_t nested_integer_operands(int64_t, int64_t, HeyValue *);
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
-  jyt_runtime_init();
-  JytValue *item = hey_llvm_json_parse_cstr(HEY_SDS_ARG("{\"value\":17}"));
+  hey_runtime_init();
+  HeyValue *item = hey_llvm_json_parse_cstr(HEY_SDS_ARG("{\"value\":17}"));
   int count = 0;
   for (int64_t row = -4; row <= 8; ++row) {
     for (int64_t column = -3; column <= 6; ++column) {
@@ -27,8 +27,8 @@ int main(int argc, char **argv) {
       ++count;
     }
   }
-  jyt_llvm_release_value_ptr(item);
-  jyt_runtime_shutdown();
+  hey_llvm_release_value_ptr(item);
+  hey_runtime_shutdown();
   printf("%s native=PASS cases=%d\n", argv[1], count);
   return 0;
 }

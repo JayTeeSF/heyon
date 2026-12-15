@@ -8,9 +8,9 @@ WORK=build/regression-web-connection-pool
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-FIXTURE=test/fixtures/web_conn_pool/serve_pool.jyt
+FIXTURE=test/fixtures/web_conn_pool/serve_pool.hey
 # Servers are built by the product (`hey build`; formerly build/heyc build, stage 0 deleted).
-HEY=./bin/jayotee
+HEY=./bin/heyon
 SERVER="$WORK/serve_pool"
 
 STEP="startup"
@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-[ -x build/jyt-selfc ] || fail "missing build/jyt-selfc (run make build/jyt-selfc)"
+[ -x build/hey-selfc ] || fail "missing build/hey-selfc (run make build/hey-selfc)"
 [ -f "$FIXTURE" ] || fail "missing fixture $FIXTURE"
 command -v lsof >/dev/null 2>&1 || fail "lsof is required: this regression proves the fix at the KERNEL, not by timing"
 command -v ruby >/dev/null 2>&1 || fail "ruby is required for the concurrent client"
@@ -177,8 +177,8 @@ start_server() {   # start_server [EXTRA_ENV=value ...]   (honours $POOL_NOFILE)
   sleep 1
   # `env` rather than a VAR=v prefix, because prefix assignments cannot come from an expansion and "$@" there would be run as a COMMAND; POOL_NOFILE lowers RLIMIT_NOFILE for the server only, which is how the relative-derivation step moves the governing limit.
   ( if [ -n "${POOL_NOFILE:-}" ]; then ulimit -n "$POOL_NOFILE" || exit 1; fi
-    env JYT_WEB_BACKEND=poll HEY_PROBE_PORT="$PORT" HEY_PROBE_WORKERS="$WORKERS" HEY_PROBE_SLOW_MS=1500 \
-        JYT_WEB_CONN_IDLE_MS="${POOL_IDLE_MS:-60000}" "$@" "$SERVER" >"$WORK/server.log" 2>&1 & echo $! > "$WORK/pid" )
+    env HEY_WEB_BACKEND=poll HEY_PROBE_PORT="$PORT" HEY_PROBE_WORKERS="$WORKERS" HEY_PROBE_SLOW_MS=1500 \
+        HEY_WEB_CONN_IDLE_MS="${POOL_IDLE_MS:-60000}" "$@" "$SERVER" >"$WORK/server.log" 2>&1 & echo $! > "$WORK/pid" )
   SRV_PID=$(cat "$WORK/pid")
   # Readiness is a real TCP connect, not a log line: `says` output is block buffered into a file, so waiting on it would be waiting on libc.
   i=0
@@ -250,7 +250,7 @@ printf '  %s\n' "$BURST"
 
 # ============================================================ the cap is loud ==
 step "cap-is-loud"
-start_server JYT_WEB_MAX_CONNECTIONS="$CAP_SMALL"
+start_server HEY_WEB_MAX_CONNECTIONS="$CAP_SMALL"
 assert_owns_listener
 OVER=$(ruby "$WORK/burst.rb" "$PORT" "$CAP_OFFERED" /slow 25)
 printf '  over-cap outcomes: %s\n' "$OVER"
@@ -310,7 +310,7 @@ step "saturation"
 SAT_CAP=16
 SAT_OFFERED=96          # 6x the bound
 SAT_WAVES=4
-start_server JYT_WEB_MAX_CONNECTIONS="$SAT_CAP" JYT_WEB_SELFLOG_MS=500
+start_server HEY_WEB_MAX_CONNECTIONS="$SAT_CAP" HEY_WEB_SELFLOG_MS=500
 assert_owns_listener
 SAT_PID_BEFORE="$SRV_PID"
 w=1
@@ -335,7 +335,7 @@ assert_owns_listener
 SURV=$(ruby "$WORK/cold.rb" "$PORT" 20)
 printf '  post-saturation probe: %s\n' "$SURV"
 echo "$SURV" | grep -q 'cold_status=200' || fail "the server survived as a process but no longer serves after saturation: $SURV"
-# The bound held: the server's own high-water mark of serving threads, reported every JYT_WEB_SELFLOG_MS, never exceeded the bound.
+# The bound held: the server's own high-water mark of serving threads, reported every HEY_WEB_SELFLOG_MS, never exceeded the bound.
 PEAK=$(sed -n 's/.*conn_peak=\([0-9]*\).*/\1/p' "$WORK/server.log" | sort -n | tail -1)
 printf '  server-reported peak serving threads = %s (bound %s)\n' "${PEAK:-<none>}" "$SAT_CAP"
 [ -n "$PEAK" ] || { cat "$WORK/server.log" >&2; fail "the server never reported conn_peak, so the bound holding is unwitnessed"; }
@@ -352,7 +352,7 @@ printf '  server-reported refusals = %s\n' "${REJ:-<none>}"
 step "threads-retire"
 # Pool threads retire on an idle timeout so a spike's cost is TEMPORARY, reported as live serving-thread COUNTS before and after because a thread count is what this slice actually controls.
 POOL_IDLE_MS=2000
-start_server JYT_WEB_SELFLOG_MS=500
+start_server HEY_WEB_SELFLOG_MS=500
 POOL_IDLE_MS=""
 assert_owns_listener
 SPIKE=48
@@ -387,7 +387,7 @@ step "explicit-thread-stack"
 PER_CONN_KB=0
 measure_vsz_per_conn() {   # measure_vsz_per_conn <stack_kb> <conns> -> PER_CONN_KB
   kb="$1"; n="$2"
-  start_server JYT_WEB_CONN_STACK_KB="$kb"
+  start_server HEY_WEB_CONN_STACK_KB="$kb"
   assert_owns_listener
   v0=$(ps -o vsz= -p "$SRV_PID" 2>/dev/null | tr -dc '0-9')
   [ -n "$v0" ] || fail "could not read baseline VSZ for pid $SRV_PID (stack=${kb}KB)"
@@ -414,7 +414,7 @@ DELTA=$(( PER_LARGE - PER_SMALL ))
 EXPECT=$(( LARGE_KB - SMALL_KB ))
 LO=$(( EXPECT - EXPECT / 4 ))
 [ "$DELTA" -ge "$LO" ] \
-  || fail "raising JYT_WEB_CONN_STACK_KB from $SMALL_KB to $LARGE_KB moved reserved space per connection by only ${DELTA}KB (expected ~${EXPECT}KB) -- pthread_attr_setstacksize is NOT being applied, so the cap does not bound memory"
+  || fail "raising HEY_WEB_CONN_STACK_KB from $SMALL_KB to $LARGE_KB moved reserved space per connection by only ${DELTA}KB (expected ~${EXPECT}KB) -- pthread_attr_setstacksize is NOT being applied, so the cap does not bound memory"
 # Negative control: the small setting must NOT already be the large one.
 [ "$PER_SMALL" -lt "$LARGE_KB" ] \
   || fail "at stack=${SMALL_KB}KB the per-connection reservation is already ${PER_SMALL}KB -- the stack size is being ignored"

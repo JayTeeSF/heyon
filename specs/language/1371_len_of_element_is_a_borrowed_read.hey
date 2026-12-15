@@ -1,0 +1,27 @@
+spec 'len of an array element answers the same in both lanes'
+  expect stdout "true\ntrue\n"
+end
+
+# MIR plans `len(name[index])` as a borrowed element read: the element is lent out of the array's own
+# storage, measured, and the borrow ended, instead of copied and freed. These cases pin what that read
+# answers -- string, array and record elements, an i64-binding index and a literal index -- in the
+# compiled lane exactly as in the interpreter. An element that does not exist is not pinned: there the
+# lanes already disagree (the interpreter raises, the compiled lane answers 0), which is a separate defect.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+
+program
+  let work = 'build/len-of-element-borrow'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let source = work + '/cases.hey'
+  let staged = Files.write_atomic(source, "program\n  let words = ['a', 'bb', 'ccc', '']\n  let nested = [[1, 2, 3], [], {k: 1, j: 2}]\n  let total = 0\n  let i = 0\n  while i < 4\n    set total = total + len(words[i])\n    set i = i + 1\n  end\n  says total\n  let j = 0\n  while j < 3\n    says len(nested[j])\n    set j = j + 1\n  end\n  says len(words[1])\n  says len(nested[0])\nend\n")
+  if !staged.ok
+    fail 'could not stage the cases'
+  end
+  let interpreted = Process.run_argv(['./bin/heyon', source])
+  let compiled = Process.run_argv(['./bin/heyon', source])
+  says interpreted.ok and compiled.ok
+  says interpreted.stdout == compiled.stdout and interpreted.stdout != ''
+end

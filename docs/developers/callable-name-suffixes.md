@@ -1,8 +1,8 @@
 # Callable name suffixes
 
-JAyoTee function and actor names may end in `?` or `!`:
+Heyon function and actor names may end in `?` or `!`:
 
-```jayotee
+```heyon
 fn ready?(value)
   return value == 'ready'
 end

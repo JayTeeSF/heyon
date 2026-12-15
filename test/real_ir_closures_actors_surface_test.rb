@@ -2,7 +2,7 @@
 # End-to-end 7-stage native verification suite for Closures/Callables, Actors/Workers/Jobs,
 # Failure Isolation, Borrowed-View Escape Promotion, Surface Constructs & Region Fixtures:
 #   resolve-source -> emit-hir -> lower-mir -> plan-mir -> own-mir -> verify-mir -> emit-llvm
-#   -> clang -x ir -Werror -> native arm64 Mach-O execution with JYT_RC_ASSERT=1.
+#   -> clang -x ir -Werror -> native arm64 Mach-O execution with HEY_RC_ASSERT=1.
 
 require 'json'
 require 'open3'
@@ -13,8 +13,8 @@ require_relative 'support/llvm_intrinsic_abi'
 ROOT = File.expand_path('..', __dir__)
 ENV['XDG_CACHE_HOME'] ||= File.join(ROOT, 'build', 'cache')
 ENV['TMPDIR'] = '/private/tmp'
-ENV['JYT_ROOT'] = ROOT
-ENV['JYT_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
+ENV['HEY_ROOT'] = ROOT
+ENV['HEY_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
 Process.setrlimit(Process::RLIMIT_STACK, [65520 * 1024, Process.getrlimit(Process::RLIMIT_STACK)[1]].min)
@@ -42,15 +42,15 @@ end
 need(File.executable?(DRIVER), "missing native pipeline binary at #{DRIVER}")
 
 COMMON_ENV = ENV.keys.grep(/^(HEY_|HTGZ_)/).to_h { |k| [k, nil] }.merge(
-  'JYT_ROOT' => ROOT,
-  'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-  'JYT_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
+  'HEY_ROOT' => ROOT,
+  'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+  'HEY_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
   'XDG_CACHE_HOME' => ENV['XDG_CACHE_HOME'],
   'TMPDIR' => '/private/tmp'
 ).freeze
 
-OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} cflags`.strip.split
-OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} libs`.strip.split
+OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} cflags`.strip.split
+OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} libs`.strip.split
 
 DEFAULT_RUNTIME_OBJ = File.exist?(File.join(ROOT, 'build', 'hey_runtime.o')) ? File.join(ROOT, 'build', 'hey_runtime.o') : File.join(ROOT, 'build', 'evidence-out', 'hey_runtime.o')
 RUNTIME_OBJ = File.expand_path(ENV.fetch('RUNTIME_OBJ', DEFAULT_RUNTIME_OBJ))
@@ -59,10 +59,10 @@ unless File.exist?(RUNTIME_OBJ)
   cmd = [
     'clang', '-std=c11', '-O2', '-g', '-fno-common', '-ffunction-sections', '-fdata-sections',
     '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{File.join(ROOT, 'runtime')}", *OPENSSL_CFLAGS,
-    '-c', File.join(ROOT, 'runtime/jyt_runtime_bundle.c'), '-o', RUNTIME_OBJ
+    '-c', File.join(ROOT, 'runtime/hey_runtime_bundle.c'), '-o', RUNTIME_OBJ
   ]
   out_c, err_c, st_c = Open3.capture3(*cmd)
-  raise "failed to compile jyt_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
+  raise "failed to compile hey_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
 end
 
 EXTRA_RUNTIME_OBJS = []
@@ -128,7 +128,7 @@ def compile_8_stages_to_macho(name, hey_path)
 end
 
 def run_native(bin, *args, extra_env: {})
-  env = COMMON_ENV.merge('JYT_RC_ASSERT' => '1').merge(extra_env)
+  env = COMMON_ENV.merge('HEY_RC_ASSERT' => '1').merge(extra_env)
   Open3.capture3(env, bin, *args, chdir: ROOT)
 end
 
@@ -157,7 +157,7 @@ end
 record_case(rows, 'closures_callables_reflection_and_escape') do |row|
   mod_dir = File.join(OUT, 'closures_src')
   FileUtils.mkdir_p(mod_dir)
-  File.write(File.join(mod_dir, 'closure_mod.jyt'), <<~'HEY')
+  File.write(File.join(mod_dir, 'closure_mod.hey'), <<~'HEY')
     module ClosureMod
       fn scale_add(factor, base, x)
         return factor * x + base
@@ -166,10 +166,10 @@ record_case(rows, 'closures_callables_reflection_and_escape') do |row|
     end
   HEY
 
-  main_hey = File.join(mod_dir, 'main.jyt')
+  main_hey = File.join(mod_dir, 'main.hey')
   File.write(main_hey, <<~'HEY')
     import 'stdlib:Reflection'
-    import './closure_mod.jyt'
+    import './closure_mod.hey'
 
     private fn secret_offset(bias, x)
       return x + bias
@@ -228,7 +228,7 @@ record_case(rows, 'closures_callables_reflection_and_escape') do |row|
       let w_local = TripleWorker
       says w_local(14)
 
-      # Borrowed-view escape safety (JYT_STR_BORROWED > 12 bytes & borrowed Object field)
+      # Borrowed-view escape safety (HEY_STR_BORROWED > 12 bytes & borrowed Object field)
       let esc1 = make_escaped_slice_closure(77)
       let esc2 = make_escaped_field_closure(88)
       says esc1('tail')
@@ -261,11 +261,11 @@ record_case(rows, 'closures_callables_reflection_and_escape') do |row|
 end
 
 record_case(rows, 'closures_fixtures_record_and_alias') do |_row|
-  b1 = compile_8_stages_to_macho('record_holds_function', File.join(ROOT, 'test/fixtures/fnref_field/record_holds_function.jyt'))
+  b1 = compile_8_stages_to_macho('record_holds_function', File.join(ROOT, 'test/fixtures/fnref_field/record_holds_function.hey'))
   o1, e1, s1 = run_native(b1[:bin])
   need(s1.success? && o1 == "1\n", "record_holds_function failed: #{o1} #{e1}")
 
-  b2 = compile_8_stages_to_macho('callable_alias', File.join(ROOT, 'test/fixtures/statement_effects/callable_alias.jyt'))
+  b2 = compile_8_stages_to_macho('callable_alias', File.join(ROOT, 'test/fixtures/statement_effects/callable_alias.hey'))
   o2, e2, s2 = run_native(b2[:bin])
   exp2 = File.read(File.join(ROOT, 'test/fixtures/statement_effects/callable_alias.expected'))
   need(s2.success? && o2 == exp2, "callable_alias mismatch: got #{o2.inspect}, expected #{exp2.inspect} (#{e2})")
@@ -280,7 +280,7 @@ record_case(rows, 'specs_950_955_callable_product_lanes_and_negative_bounds') do
     '955_callable_jobs_payload'       => "42\n"
   }
   positive_specs.each do |stem, exp_out|
-    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.jyt"))
+    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.hey"))
     o, e, s = run_native(b[:bin])
     need(s.success? && o == exp_out, "#{stem} mismatch (exit=#{s.exitstatus}): got #{o.inspect}, expected #{exp_out.inspect} (#{e})")
   end
@@ -290,7 +290,7 @@ record_case(rows, 'specs_950_955_callable_product_lanes_and_negative_bounds') do
     '954_callable_bind_negative'  => 'cannot bind an argument to a zero-arity callable'
   }
   negative_specs.each do |stem, exp_err|
-    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.jyt"))
+    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.hey"))
     o, e, s = run_native(b[:bin])
     need([1, 70].include?(s.exitstatus), "#{stem} expected exit 1, got #{s.exitstatus} (out=#{o.inspect}, err=#{e.inspect})")
     need(e.include?(exp_err), "#{stem} expected stderr #{exp_err.inspect}, got #{e.inspect}")
@@ -304,7 +304,7 @@ record_case(rows, 'specs_956_958_async_readiness_reactor_cancel_timeout') do |_r
     '958_async_readiness_timeout'      => "timeout\n0\ntrue\n"
   }
   reactor_specs.each do |stem, exp_out|
-    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.jyt"))
+    b = compile_8_stages_to_macho("spec_#{stem}", File.join(ROOT, 'specs/language', "#{stem}.hey"))
     o, e, s = run_native(b[:bin])
     need(s.success? && o == exp_out, "#{stem} mismatch (exit=#{s.exitstatus}): got #{o.inspect}, expected #{exp_out.inspect} (#{e})")
   end
@@ -327,7 +327,7 @@ ACTOR_CONTAINMENT_FIXTURES = %w[
 
 ACTOR_CONTAINMENT_FIXTURES.each do |fname|
   record_case(rows, "actor_containment_#{fname}") do |_row|
-    hey_path = File.join(ROOT, 'test/fixtures/actors/containment', "#{fname}.jyt")
+    hey_path = File.join(ROOT, 'test/fixtures/actors/containment', "#{fname}.hey")
     exp_path = File.join(ROOT, 'test/fixtures/actors/containment', "#{fname}.expected")
     built = compile_8_stages_to_macho("containment_#{fname}", hey_path)
     out, err, st = run_native(built[:bin])
@@ -343,52 +343,52 @@ end
 
 record_case(rows, 'actor_fixtures_churn_boxleak_call_await_isolation') do |_row|
   # supervisor_metadata
-  b_sup = compile_8_stages_to_macho('supervisor_metadata', File.join(ROOT, 'test/fixtures/statement_effects/supervisor_metadata.jyt'))
+  b_sup = compile_8_stages_to_macho('supervisor_metadata', File.join(ROOT, 'test/fixtures/statement_effects/supervisor_metadata.hey'))
   o_sup, e_sup, s_sup = run_native(b_sup[:bin])
   exp_sup = File.read(File.join(ROOT, 'test/fixtures/statement_effects/supervisor_metadata.expected'))
   need(s_sup.success? && o_sup == exp_sup, "supervisor_metadata failed: #{o_sup.inspect} vs #{exp_sup.inspect} (#{e_sup})")
 
   # actor_local_call (Actor.call & Actor.reply)
-  b_call = compile_8_stages_to_macho('actor_local_call', File.join(ROOT, 'test/fixtures/compiler/actor_local_call.jyt'))
+  b_call = compile_8_stages_to_macho('actor_local_call', File.join(ROOT, 'test/fixtures/compiler/actor_local_call.hey'))
   o_call, e_call, s_call = run_native(b_call[:bin])
   need(s_call.success? && o_call.lines.map(&:chomp) == %w[2 5 actor_call_from_actor actor_unavailable],
        "actor_local_call failed: #{o_call.inspect} (#{e_call})")
 
   # await timeout + actor_await_state (await flushes state & ends turn; io_completion resumes)
-  b_to = compile_8_stages_to_macho('await_timeout', File.join(ROOT, 'test/fixtures/compiler/admitted_hir_boundary/await/timeout.jyt'))
+  b_to = compile_8_stages_to_macho('await_timeout', File.join(ROOT, 'test/fixtures/compiler/admitted_hir_boundary/await/timeout.hey'))
   o_to, e_to, s_to = run_native(b_to[:bin])
   need(s_to.success? && o_to == "tick\n", "await_timeout failed: #{o_to.inspect} (#{e_to})")
 
-  b_aw = compile_8_stages_to_macho('actor_await_state', File.join(ROOT, 'test/fixtures/compiler/actor_await_state.jyt'))
+  b_aw = compile_8_stages_to_macho('actor_await_state', File.join(ROOT, 'test/fixtures/compiler/actor_await_state.hey'))
   o_aw, e_aw, s_aw = run_native(b_aw[:bin])
   need(s_aw.success? && o_aw == "tick1 after 1\ntick2 after 2\n",
        "actor_await_state failed: #{o_aw.inspect} (#{e_aw})")
 
   # io/await_actor (pipe readiness reactor completion)
-  b_io = compile_8_stages_to_macho('io_await_actor', File.join(ROOT, 'test/fixtures/io/await_actor.jyt'))
+  b_io = compile_8_stages_to_macho('io_await_actor', File.join(ROOT, 'test/fixtures/io/await_actor.hey'))
   o_io, e_io, s_io = run_native(b_io[:bin])
   need(s_io.success? && o_io == "true\ntrue\ntrue\n",
        "io/await_actor failed: #{o_io.inspect} (#{e_io})")
 
-  # actor_churn & actor_box_leak with JYT_RC_ASSERT=1
-  b_ch = compile_8_stages_to_macho('actor_churn', File.join(ROOT, 'test/fixtures/actors/actor_churn.jyt'))
+  # actor_churn & actor_box_leak with HEY_RC_ASSERT=1
+  b_ch = compile_8_stages_to_macho('actor_churn', File.join(ROOT, 'test/fixtures/actors/actor_churn.hey'))
   o_ch, e_ch, s_ch = run_native(b_ch[:bin], '200')
   ch_lines = o_ch.lines.map(&:chomp)
   need(s_ch.success? && ch_lines[0] == 'spawned=200' && ch_lines[1] =~ /\Aseen=\d+\z/, "actor_churn failed: #{o_ch.inspect} (#{e_ch})")
 
-  b_bl = compile_8_stages_to_macho('actor_box_leak', File.join(ROOT, 'test/fixtures/actor_box_leak/actor_box_leak.jyt'))
+  b_bl = compile_8_stages_to_macho('actor_box_leak', File.join(ROOT, 'test/fixtures/actor_box_leak/actor_box_leak.hey'))
   o_bl, e_bl, s_bl = run_native(b_bl[:bin], '40')
   need(s_bl.success? && o_bl == "collected 160\ndone\n", "actor_box_leak failed: #{o_bl.inspect} (#{e_bl})")
 
   # value_semantics_guard_boundaries
-  b_vs = compile_8_stages_to_macho('value_semantics_guard', File.join(ROOT, 'test/fixtures/compiler/value_semantics_guard_boundaries.jyt'))
+  b_vs = compile_8_stages_to_macho('value_semantics_guard', File.join(ROOT, 'test/fixtures/compiler/value_semantics_guard_boundaries.hey'))
   o_vs, e_vs, s_vs = run_native(b_vs[:bin])
   need(s_vs.success? && !o_vs.lines.any? { |l| l.chomp == 'false' },
        "value_semantics_guard_boundaries failed:\n#{o_vs}\n#{e_vs}")
 end
 
 record_case(rows, 'actors_surface_first_class_named_and_borrowed_views') do |_row|
-  act_hey = File.join(OUT, 'actors_surface.jyt')
+  act_hey = File.join(OUT, 'actors_surface.hey')
   File.write(act_hey, <<~'HEY')
     import 'stdlib:Actor'
     import 'stdlib:Text'
@@ -573,22 +573,22 @@ end
 # 3. Workers, Jobs, Failure Isolation & Root `let` Global Slots
 # =============================================================================
 record_case(rows, 'workers_jobs_fixtures_retries_and_remote_contract') do |_row|
-  b1 = compile_8_stages_to_macho('job_attempt_retries', File.join(ROOT, 'test/fixtures/actors/containment/job_attempt_retries.jyt'))
+  b1 = compile_8_stages_to_macho('job_attempt_retries', File.join(ROOT, 'test/fixtures/actors/containment/job_attempt_retries.hey'))
   o1, e1, s1 = run_native(b1[:bin])
   exp1 = File.read(File.join(ROOT, 'test/fixtures/actors/containment/job_attempt_retries.expected'))
   need(s1.success? && o1 == exp1, "job_attempt_retries failed: #{o1.inspect} vs #{exp1.inspect} (#{e1})")
 
-  b2 = compile_8_stages_to_macho('distributed_jobs_contract', File.join(ROOT, 'test/fixtures/distributed_jobs/contract.jyt'))
+  b2 = compile_8_stages_to_macho('distributed_jobs_contract', File.join(ROOT, 'test/fixtures/distributed_jobs/contract.hey'))
   o2, e2, s2 = run_native(b2[:bin])
-  need(s2.success?, "distributed_jobs/contract.jyt failed (#{s2.exitstatus}):\n#{o2}\n#{e2}")
+  need(s2.success?, "distributed_jobs/contract.hey failed (#{s2.exitstatus}):\n#{o2}\n#{e2}")
 
-  b3 = compile_8_stages_to_macho('job_decl_fixture', File.join(ROOT, 'test/fixtures/compiler/runtime_constructor_calls/job_decl.jyt'))
+  b3 = compile_8_stages_to_macho('job_decl_fixture', File.join(ROOT, 'test/fixtures/compiler/runtime_constructor_calls/job_decl.hey'))
   o3, e3, s3 = run_native(b3[:bin])
-  need(s3.success? && o3 == "0\n", "job_decl.jyt failed: #{o3.inspect} (#{e3})")
+  need(s3.success? && o3 == "0\n", "job_decl.hey failed: #{o3.inspect} (#{e3})")
 end
 
 record_case(rows, 'workers_jobs_globals_partitions_and_borrowed_views') do |_row|
-  wj_hey = File.join(OUT, 'workers_jobs_globals.jyt')
+  wj_hey = File.join(OUT, 'workers_jobs_globals.hey')
   File.write(wj_hey, <<~'HEY')
     import 'stdlib:Actor'
     import 'stdlib:Jobs'
@@ -721,13 +721,13 @@ end
 # 4. Surface Constructs & Region Fixtures
 # =============================================================================
 record_case(rows, 'surface_interpolation_compound_until_discard_io_implicit_ret') do |_row|
-  b_imp = compile_8_stages_to_macho('implicit_function_return', File.join(ROOT, 'test/fixtures/compiler/implicit_function_return.jyt'))
+  b_imp = compile_8_stages_to_macho('implicit_function_return', File.join(ROOT, 'test/fixtures/compiler/implicit_function_return.hey'))
   o_imp, e_imp, s_imp = run_native(b_imp[:bin])
   need(s_imp.success? && o_imp == "nil\n", "implicit_function_return failed: #{o_imp.inspect} (#{e_imp})")
 
   log_path = File.join(OUT, 'surface_log_out.txt')
   write_path = File.join(OUT, 'surface_write_out.txt')
-  surf_hey = File.join(OUT, 'surface_constructs.jyt')
+  surf_hey = File.join(OUT, 'surface_constructs.hey')
   File.write(surf_hey, <<~HEY)
     import 'stdlib:Files'
 
@@ -754,7 +754,7 @@ record_case(rows, 'surface_interpolation_compound_until_discard_io_implicit_ret'
     end
 
     program
-      # String interpolation & to_s alias safety with JYT_RC_ASSERT=1
+      # String interpolation & to_s alias safety with HEY_RC_ASSERT=1
       let owned_name = 'antigravity-long-dynamic-string'
       let long_src = '0123456789-interpolated-borrowed-slice-end'
       let arr = [1, 2]
@@ -797,8 +797,8 @@ record_case(rows, 'surface_interpolation_compound_until_discard_io_implicit_ret'
 
   built = compile_8_stages_to_macho('surface_constructs', surf_hey)
   surf_mod = LlvmIntrinsicAbi.probe_module(built[:ll])
-  need(surf_mod.calls?('jyt_region_push') && surf_mod.calls?('jyt_region_pop'),
-       'expected bounded loop in surface_constructs to emit @jyt_region_push/@jyt_region_pop in LLVM IR')
+  need(surf_mod.calls?('hey_region_push') && surf_mod.calls?('hey_region_pop'),
+       'expected bounded loop in surface_constructs to emit @hey_region_push/@hey_region_pop in LLVM IR')
   out, err, st = run_native(built[:bin])
   need(st.success?, "surface_constructs failed (#{st.exitstatus}):\n#{out}\n#{err}")
   expected_lines = [
@@ -827,7 +827,7 @@ region_built = {}
 region_mu = Mutex.new
 REGION_FIXTURES.map do |rname, _expect_candidates|
   Thread.new do
-    hey_path = File.join(ROOT, 'test/fixtures/regions', "#{rname}.jyt")
+    hey_path = File.join(ROOT, 'test/fixtures/regions', "#{rname}.hey")
     b = compile_8_stages_to_macho("region_#{rname}", hey_path)
     region_mu.synchronize { region_built[rname] = b }
   end
@@ -838,14 +838,14 @@ REGION_FIXTURES.each do |rname, expect_candidates|
     exp_path = File.join(ROOT, 'test/fixtures/regions', "#{rname}.expected")
     built = region_built.fetch(rname)
     reg_mod = LlvmIntrinsicAbi.probe_module(built[:ll])
-    has_region = reg_mod.calls?('jyt_region_push') && reg_mod.calls?('jyt_region_pop')
+    has_region = reg_mod.calls?('hey_region_push') && reg_mod.calls?('hey_region_pop')
     facts_doc = JSON.parse(File.read(built[:facts_path]))
     fn_facts = (facts_doc.dig('facts', 'functions') || facts_doc['functions'] || [])
     cand_count = fn_facts.sum { |f| (f['region_candidates'] || []).size }
     if expect_candidates
       need(cand_count > 0, "expected #{rname} to produce loop region_candidates in facts.json")
     else
-      need(!has_region, "escaping fixture #{rname} must NOT emit @jyt_region_push/@jyt_region_pop")
+      need(!has_region, "escaping fixture #{rname} must NOT emit @hey_region_push/@hey_region_pop")
     end
     out, err, st = run_native(built[:bin])
     expected = File.read(exp_path)
@@ -866,7 +866,7 @@ record_case(rows, 'await_emit_hir_refusal_boundaries') do |_row|
   }.each do |bad, expected_msg|
     adm = File.join(OUT, "await_#{bad}.adm.json")
     hir = File.join(OUT, "await_#{bad}.hir.json")
-    _, err_r, st_r = run_phase('resolve-source', File.join(await_dir, "#{bad}.jyt"), adm)
+    _, err_r, st_r = run_phase('resolve-source', File.join(await_dir, "#{bad}.hey"), adm)
     need(st_r.success?, "resolve-source unexpectedly failed for #{bad}: #{err_r}")
     out_h, err_h, st_h = run_phase('emit-hir', adm, hir)
     need(!st_h.success?, "expected emit-hir to refuse invalid await case #{bad}")

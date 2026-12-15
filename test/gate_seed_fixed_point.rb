@@ -12,24 +12,24 @@
 # pipeline's (REFERENCE_PIPELINE, the compiler that wrote the committed seed), and the program it builds must
 # print what the reference build prints. Every stage's wall time and peak memory is recorded.
 #
-#   SEED=<seed dir> OUT=<fresh dir> HEYC=<build/jyt-toolchain> [REFERENCE_PIPELINE=<pipeline>] ruby test/gate_seed_fixed_point.rb
+#   SEED=<seed dir> OUT=<fresh dir> HEYC=<build/hey-toolchain> [REFERENCE_PIPELINE=<pipeline>] ruby test/gate_seed_fixed_point.rb
 require 'json'
 require 'open3'
 require 'fileutils'
 
 root = File.expand_path('..', __dir__)
 boot_c = [root + '/build/bootstrap', root + '/bootstrap'].find { |p| File.executable?(p) } || abort('seed fixed point: missing build/bootstrap')
-hey_boot = root + '/build/jyt-bootstrap'
-abort 'seed fixed point: missing build/jyt-bootstrap' unless File.executable?(hey_boot)
+hey_boot = root + '/build/hey-bootstrap'
+abort 'seed fixed point: missing build/hey-bootstrap' unless File.executable?(hey_boot)
 seed = File.expand_path(ENV.fetch('SEED', root + '/seed'))
-heyc = File.expand_path(ENV.fetch('HEYC', root + '/build/jyt-toolchain'))
+heyc = File.expand_path(ENV.fetch('HEYC', root + '/build/hey-toolchain'))
 reference = ENV['REFERENCE_PIPELINE'] && File.expand_path(ENV['REFERENCE_PIPELINE'])
 out = File.expand_path(ENV.fetch('OUT') { abort 'seed fixed point: OUT is required' })
 abort 'seed fixed point: OUT must be fresh' if File.exist?(out)
 abort "seed fixed point: #{seed} holds no manifest" unless File.file?(seed + '/manifest.json')
 FileUtils.mkdir_p(out)
 clean = ENV.to_h.select { |key, _| key.start_with?('HEY_', 'HTGZ_') }.transform_values { nil }
-env = clean.merge('JYT_ROOT' => root, 'JYT_STDLIB_PATH' => root + '/stdlib')
+env = clean.merge('HEY_ROOT' => root, 'HEY_STDLIB_PATH' => root + '/stdlib')
 failures = []
 stages = []
 
@@ -57,7 +57,7 @@ seed_env = { 'PATH' => sandbox, 'HOME' => ENV.fetch('HOME'), 'TMPDIR' => out }
 
 units = ->(dir) { JSON.parse(File.read(dir + '/manifest.json')).fetch('units') }
 sources = units.call(seed).map { |row| "#{row['name']}=#{File.expand_path(row['source'], root)}" }
-abort 'seed fixed point: the seed holds no jyt_selfc_pipeline unit' unless units.call(seed).any? { |row| row['name'] == 'jyt_selfc_pipeline' }
+abort 'seed fixed point: the seed holds no hey_selfc_pipeline unit' unless units.call(seed).any? { |row| row['name'] == 'hey_selfc_pipeline' }
 
 build = lambda do |stage, dir|
   FileUtils.mkdir_p("#{out}/#{stage}")
@@ -82,9 +82,9 @@ compare = lambda do |left, right|
 end
 
 p1 = build.call('P1', seed)
-seed1 = recompile.call('P1', p1.fetch('jyt_selfc_pipeline'))
+seed1 = recompile.call('P1', p1.fetch('hey_selfc_pipeline'))
 p2 = build.call('P2', seed1)
-seed2 = recompile.call('P2', p2.fetch('jyt_selfc_pipeline'))
+seed2 = recompile.call('P2', p2.fetch('hey_selfc_pipeline'))
 # Every byte of two seed directories: the empty string when they are the same.
 whole = lambda do |left, right|
   Open3.capture2e('diff', '-r', left, right).first.lines.first(8).join.strip
@@ -103,7 +103,7 @@ else
   moved = compare.call(seed1, seed2)
   puts "seed fixed point: P2's C differs from P1's for #{moved.join(', ')} (P1 is the older compiler)" unless moved.empty?
   p3 = build.call('P3', seed2)
-  seed3 = recompile.call('P3', p3.fetch('jyt_selfc_pipeline'))
+  seed3 = recompile.call('P3', p3.fetch('hey_selfc_pipeline'))
   differing = whole.call(seed2, seed3)
   failures << "seed 3 is not seed 2:\n#{differing}" unless differing.empty?
   fixed = seed2
@@ -113,10 +113,10 @@ end
 first = pair.keys.first
 
 # The fixed-point compilers reproduce the LLVM route on ordinary programs.
-programs = %w[test/fixtures/c_backend/vertical_slice.jyt test/fixtures/differential/a1.jyt test/fixtures/differential/actor_state_map_update.jyt]
+programs = %w[test/fixtures/c_backend/vertical_slice.hey test/fixtures/differential/a1.hey test/fixtures/differential/actor_state_map_update.hey]
 host = out + '/host-profile.json'
 File.write(host, Open3.capture2(clean, heyc, 'toolchain', '--target-profile', '--compiler', 'clang').first)
-lanes = pair.transform_values { |built| built.fetch('jyt_selfc_pipeline') }
+lanes = pair.transform_values { |built| built.fetch('hey_selfc_pipeline') }
 lanes['reference'] = reference if reference
 programs.each do |relative|
   name = File.basename(relative, File.extname(relative))
@@ -134,9 +134,9 @@ programs.each do |relative|
   differing = texts.keys.reject { |lane| texts[lane] == texts[first] }
   failures << "#{name}: the LLVM text of #{differing.join(', ')} differs from #{first}'s" unless differing.empty?
   binary = "#{out}/programs/#{first}/#{name}.bin"
-  _, stderr, status = Open3.capture3(clean.merge('JYT_COMPILER_BUILD_DIR' => File.dirname(heyc)), heyc, 'link-ll', "#{out}/programs/#{first}/#{name}.ll", '-o', binary)
+  _, stderr, status = Open3.capture3(clean.merge('HEY_COMPILER_BUILD_DIR' => File.dirname(heyc)), heyc, 'link-ll', "#{out}/programs/#{first}/#{name}.ll", '-o', binary)
   abort "seed fixed point: link #{name} failed: #{stderr}" unless status.success?
-  stdout, _, status = Open3.capture3(clean.merge('JYT_WORKERS' => '1'), binary)
+  stdout, _, status = Open3.capture3(clean.merge('HEY_WORKERS' => '1'), binary)
   puts format('seed fixed point: %-24s LLVM text identical across %s; exit %d, %d bytes of output', name, texts.keys.join(', '), status.exitstatus, stdout.bytesize)
 end
 

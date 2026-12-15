@@ -61,7 +61,7 @@ binary, transcript = ARGV
 trap('INT') { raise Interrupt }
 trap('TERM') { raise Interrupt }
 server = Process.spawn(
-  {'HEY_WEB_READINESS_MODE' => 'reconnect', 'JYT_WEB_KEEPALIVE' => '1'},
+  {'HEY_WEB_READINESS_MODE' => 'reconnect', 'HEY_WEB_KEEPALIVE' => '1'},
   binary, out: "#{transcript}.out", err: "#{transcript}.err"
 )
 begin

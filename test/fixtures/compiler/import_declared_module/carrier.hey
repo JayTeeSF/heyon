@@ -1,0 +1,24 @@
+import 'stdlib:HeyNames'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:Files'
+import 'stdlib:Cli'
+
+program
+  let source = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(Files.read_text('test/fixtures/compiler/import_declared_module/main.hey')))
+  let provider = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(Files.read_text('test/fixtures/compiler/import_declared_module/ProviderFile.hey')))
+  let trees = [source, provider]
+  let mode = Cli.args()[0]
+  let edges = []
+  if mode == 'valid'
+    set edges = [{source_unit: 0, import_path: './ProviderFile.hey', target_unit: 1}]
+  end
+  if mode == 'wrong-source'
+    set edges = [{source_unit: 1, import_path: './ProviderFile.hey', target_unit: 1}]
+  end
+  if mode == 'invalid-target'
+    set edges = [{source_unit: 0, import_path: './ProviderFile.hey', target_unit: 99}]
+  end
+  let result = HeyNames.collect_program_resolved(trees, edges)
+  says len(result.resolved_calls)
+end

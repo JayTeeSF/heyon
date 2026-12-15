@@ -7,7 +7,7 @@ product-named artifacts. An explicit bootstrap-native override remains component
 evidence, not product qualification. `make stage-equivalence-harness-test` tests
 orchestration invalidation and refusal behavior without compiling the compiler.
 
-The toolchain role (named `heyc` in the receipt) is always `build/jyt-toolchain`; stage 0
+The toolchain role (named `heyc` in the receipt) is always `build/hey-toolchain`; stage 0
 (build/heyc) is deleted and never read. Required overrides for an explicit component run are
 `PIPELINE`, `STAGE_PROBE`, `LLVM_INSTRUCTION_COUNT`, and `PRODUCER_RECEIPT`.
 `OUT` retains all artifacts. `GROUP` selects one group. `JOBS=2` requires an
@@ -23,7 +23,7 @@ component receipt only after proving it is absent from the unchanged compiler
 producer dependency closure; preserve the earlier receipt rather than rewriting
 it. No admitted snapshot identity check is bypassed.
 
-`tools/hey_stage_oracles.jyt` retains genuine syntax parse/AST print/source
+`tools/hey_stage_oracles.hey` retains genuine syntax parse/AST print/source
 reparse and independent LLVM-text checks. HIR/MIR validation uses the existing
 pipeline commands directly. The pipeline publishes original admission with HIR;
 ordered lowering and physical annotation consume one explicit constructor target

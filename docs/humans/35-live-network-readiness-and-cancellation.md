@@ -5,7 +5,7 @@ child-process pipes. These are executable opaque handles, not JSON descriptors.
 
 ## TCP
 
-```jayotee
+```heyon
 import 'stdlib:Files'
 import 'stdlib:Net'
 
@@ -30,7 +30,7 @@ pipes. TCP-specific controls are `Net.shutdown`, `Net.address`, and
 
 ## UDP
 
-```jayotee
+```heyon
 let bound = Net.bind_udp('127.0.0.1', 0)
 let socket = bound.value.socket
 let port = bound.value.local_address.port
@@ -44,7 +44,7 @@ stream read/write contract.
 
 ## Readiness and cancellation
 
-```jayotee
+```heyon
 import 'stdlib:Io'
 
 let token = Io.cancel_token().value
@@ -56,7 +56,7 @@ Blocking `Io.select` remains available. The shared runtime reactor uses kqueue o
 
 Inside an actor, source-level await is now implemented:
 
-```jayotee
+```heyon
 actor reader(connection)
   receive message
     if message.kind == 'begin'

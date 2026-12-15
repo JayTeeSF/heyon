@@ -1,0 +1,75 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: deterministic compiler-wide identifier interner mapping strings to dense integer SymIds (L-ARC-50)
+
+# L-ARC-50: Interned SymIds are dense integer identities (>= 0) assigned deterministically
+# in encounter order. They represent identity only, never a back door for spelling-keyed facts.
+
+private fn sym_intern_value(table, text)
+  let key = text + ''
+  if has?(table.by_text, key)
+    return {table: table, id: table.by_text[key]}
+  end
+  let id = table.count
+  let by_text = table.by_text
+  let texts = table.texts
+  let clean = {...table, by_text: {}, texts: []}
+  let next_by_text = put(by_text, key, id)
+  let next_texts = push(texts, key)
+  return {table: {...clean, by_text: next_by_text, texts: next_texts, count: id + 1}, id: id}
+end
+
+private fn sym_merge_value(dst_table, src_table)
+  let cur = dst_table
+  let remap = []
+  let src_texts = src_table.texts
+  let idx = 0
+  let total = len(src_texts)
+  while idx < total
+    let res = sym_intern_value(cur, src_texts[idx])
+    set cur = res.table
+    set remap = push(remap, res.id)
+    set idx = idx + 1
+  end
+  return {table: cur, remap: remap}
+end
+
+module HeySymbolInterner
+  fn NO_SYM()
+    return -1
+  end
+
+  fn empty()
+    return {by_text: {}, texts: [], count: 0}
+  end
+
+  fn intern(table, text)
+    return sym_intern_value(table, text)
+  end
+
+  fn lookup(table, text)
+    let key = text + ''
+    if has?(table.by_text, key)
+      return table.by_text[key]
+    end
+    return -1
+  end
+
+  fn text(table, sym_id)
+    if type(sym_id) != 'integer' or sym_id < 0 or sym_id >= table.count
+      fail 'HeySymbolInterner: invalid symbol id ' + to_s(sym_id)
+    end
+    return table.texts[sym_id]
+  end
+
+  fn same?(left_id, right_id)
+    return left_id >= 0 and left_id == right_id
+  end
+
+  fn size(table)
+    return table.count
+  end
+
+  fn merge(dst_table, src_table)
+    return sym_merge_value(dst_table, src_table)
+  end
+end

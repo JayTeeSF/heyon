@@ -1,0 +1,99 @@
+# Deterministic source archive builder used by bin/hey-zip-source.
+
+import 'stdlib:Archive'
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+
+# THE SELECTION CRITERION, STATED ONCE: both the walk and the admission predicate derive from these two lists so they cannot drift apart.
+private fn source_archive_root_files()
+  return ['.dockerignore', '.gitignore', 'Makefile', 'README.md', 'install.sh', 'VERIFY-HEY-RELEASE.sh', 'bootstrap.c']
+end
+
+private fn source_archive_roots()
+  return ['bin', 'challenges', 'compiler', 'docker', 'docs', 'ecosystem', 'examples', 'learning', 'libexec', 'runtime', 'seed', 'specs', 'stdlib', 'test', 'tools']
+end
+
+private fn source_archive_allowed?(path)
+  for root_file in source_archive_root_files()
+    if path == root_file
+      return true
+    end
+  end
+  for root in source_archive_roots()
+    if path == root or Text.starts_with?(path, root + '/')
+      return true
+    end
+  end
+  return false
+end
+
+private fn source_archive_skip?(path)
+  if path == '.ignore' or Text.starts_with?(path, '.ignore/')
+    return true
+  end
+  if path == '.git' or Text.starts_with?(path, '.git/')
+    return true
+  end
+  if path == 'build' or Text.starts_with?(path, 'build/')
+    return true
+  end
+  if path == 'dist' or Text.starts_with?(path, 'dist/')
+    return true
+  end
+  if path == 'tmp' or Text.starts_with?(path, 'tmp/')
+    return true
+  end
+  if path == '.hey' or Text.starts_with?(path, '.hey/') or path == '.hey' or Text.starts_with?(path, '.hey/')
+    return true
+  end
+  if path == 'jobs_tut_correct.hey'
+    return true
+  end
+  if Text.contains?(path, '.dSYM/') or Text.ends_with?(path, '.dSYM')
+    return true
+  end
+  if path == 'bootstrap' or path == 'bin/heyon' or path == 'bin/hey' or path == 'bin/heyon' or path == 'bin/heyon-compile' or path == 'bin/heyon-package' or path == 'bin/heyon-packager' or path == 'bin/heyon-install' or path == 'bin/heyon-compile' or path == 'bin/heyon-package' or path == 'bin/heyon-packager' or path == 'bin/heyon-install' or path == 'bin/heyon-lsp' or path == 'bin/heyon-fix' or path == 'bin/heyon-rebrand' or path == 'bin/heyon-audit' or path == 'bin/heyon-explain' or path == 'libexec/heyon-command'
+    return true
+  end
+  if path == 'bin/subcmds/heyon-compile' or path == 'bin/subcmds/heyon-phase' or path == 'bin/subcmds/heyon-selfc' or path == 'bin/subcmds/heyon-native' or path == 'bin/subcmds/heyon-openssl-flags' or path == 'bin/subcmds/heyon-toolchain' or path == 'bin/subcmds/heyon-help'
+    return true
+  end
+  return false
+end
+
+program
+  let args = Cli.args()
+  if len(args) != 1
+    fail 'usage: hey_source_archive OUTPUT.zip'
+  end
+  # BOUND THE WALK, do not filter afterwards -- enumerating the whole repository was a 106x amplification that never finished on a box with stale worktrees; walking the allowlisted roots is contents-identical because the walk roots ARE the allowlist, and `sort` restores the single global bytewise ordering that keeps the archive byte-stable. spec 892 pins the negative space, so keep the retired spelling out of this file entirely.
+  let entries = []
+  for root_file in source_archive_root_files()
+    if Files.exists?(root_file)
+      if !source_archive_skip?(root_file) and source_archive_allowed?(root_file)
+        set entries = push(entries, root_file)
+      end
+    end
+  end
+  for root in source_archive_roots()
+    if Files.exists?(root)
+      for raw in Files.files(root, '')
+        let path = raw
+        if Text.starts_with?(path, './')
+          set path = Text.slice(path, 2, len(path) - 2)
+        end
+        if !source_archive_skip?(path) and source_archive_allowed?(path)
+          set entries = push(entries, path)
+        end
+      end
+    end
+  end
+  let packed = Archive.pack('.', sort(entries), args[0])
+  if Result.error?(packed)
+    fail Result.code(packed) + ': ' + Result.message(packed)
+  end
+  says Result.value(packed)
+end

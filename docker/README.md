@@ -47,8 +47,8 @@ hey build /opt/hey/examples/hello.hey -o /tmp/hello
 `docker/linux/toolchain/Dockerfile` provides the canonical `/src` Alpine/musl fleet toolchain layout (`WORKDIR /src` with `clang`, `llvm`, `lld`, `musl-dev`, `openssl-dev`, `openssl-libs-static`, `ruby`, `make`, `xz`, and `tar`) used by downstream production application multi-stage `Dockerfile` builds:
 
 ```sh
-docker build -f docker/linux/toolchain/Dockerfile -t jyt-toolchain:0.1.3 .
-docker run --rm jyt-toolchain:0.1.3 jayotee --version
+docker build -f docker/linux/toolchain/Dockerfile -t hey-toolchain:0.1.3 .
+docker run --rm hey-toolchain:0.1.3 heyon --version
 ```
 
 Pass `--build-arg JOBS=8` to override the automatic CPU-count parallelism during `./bootstrap --jobs ... release` and `make all`.
@@ -103,9 +103,9 @@ Inside the container:
 
 ```sh
 make release-build
-bin/subcmds/jayotee-workload-benchmarks --ring-nodes 10 --ring-hops 1000 --c10k-clients 500 --1brc-rows 2000
-bin/subcmds/jayotee-optimized-suite --hot-steps 1000 --ring-nodes 10 --ring-hops 1000 --c10k-clients 500 --1brc-rows 2000
-bin/subcmds/jayotee-profile-native test/fixtures/workloads/c10k_actor_ping.hey --out build/profile-c10k
+bin/subcmds/heyon-workload-benchmarks --ring-nodes 10 --ring-hops 1000 --c10k-clients 500 --1brc-rows 2000
+bin/subcmds/heyon-optimized-suite --hot-steps 1000 --ring-nodes 10 --ring-hops 1000 --c10k-clients 500 --1brc-rows 2000
+bin/subcmds/heyon-profile-native test/fixtures/workloads/c10k_actor_ping.hey --out build/profile-c10k
 ```
 
 The image includes `clang`, `llvm`, `valgrind`, `gdb`, `strace`, `hyperfine`, Ruby, and build tools. Linux `perf` may or may not be available depending on the Docker VM/kernel; use callgrind first.

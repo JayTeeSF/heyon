@@ -1,8 +1,8 @@
 # A2a — reading the symbol a Hey function is DEFINED AT, from the compilation's own link plan.
 #
 # WHY EVERY GATE THAT GREPS THE EMITTED IR NEEDS THIS. An ordinary Hey function is no longer defined at
-# `jyt_fn_` + its mangled source name: it is defined at the symbol its resolver identity is entitled to,
-# published as a `link <unit> <function> <symbol> <display>` row. Hard-coding `@jyt_fn_<name>` in an
+# `hey_fn_` + its mangled source name: it is defined at the symbol its resolver identity is entitled to,
+# published as a `link <unit> <function> <symbol> <display>` row. Hard-coding `@hey_fn_<name>` in an
 # assertion re-introduces exactly the spelling-as-identity assumption the campaign removed -- and it would
 # go quietly green again on a compiler that had regressed to name-keyed symbols. So a gate asks the PLAN.
 #
@@ -16,18 +16,18 @@ a2a_sidecar_dir() {
 }
 
 # a2a_symbol_for <resolution-file> <source-name>
-# Prints the native symbol, or the transitional `jyt_fn_<name>` when the plan carries no row for it (an
+# Prints the native symbol, or the transitional `hey_fn_<name>` when the plan carries no row for it (an
 # untargeted definition). Prints nothing and returns 1 when the name matches MORE THAN ONE row -- a spelling
 # that names two functions selects neither, and a gate must say so rather than pick.
 a2a_symbol_for() {
   _res="$1"; _name="$2"
-  if [ ! -f "$_res" ]; then printf 'jyt_fn_%s\n' "$_name"; return 0; fi
+  if [ ! -f "$_res" ]; then printf 'hey_fn_%s\n' "$_name"; return 0; fi
   _n=$(awk -F'\t' -v n="$_name" '$1=="link" && $5==n' "$_res" | wc -l | tr -d ' ')
   if [ "$_n" -gt 1 ]; then
     printf 'a2a_symbol_for: `%s` names %s link rows; a spelling cannot choose between identities\n' "$_name" "$_n" >&2
     return 1
   fi
-  if [ "$_n" = '0' ]; then printf 'jyt_fn_%s\n' "$_name"; return 0; fi
+  if [ "$_n" = '0' ]; then printf 'hey_fn_%s\n' "$_name"; return 0; fi
   awk -F'\t' -v n="$_name" '$1=="link" && $5==n{print $4}' "$_res" | head -1
 }
 
@@ -63,7 +63,7 @@ a2a_symbol_from_mir() {
       STDERR.puts "a2a_symbol_from_mir: `#{name}` names #{matches.length} link rows; a spelling cannot choose between identities"
       exit 1
     end
-    puts(matches.first || "jyt_fn_#{name}")
+    puts(matches.first || "hey_fn_#{name}")
   ' "$_mir" "$_name"
 }
 

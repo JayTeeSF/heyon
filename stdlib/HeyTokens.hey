@@ -1,0 +1,1442 @@
+# Entry point read_source_text_into_tokens(source_text): owns character classes, reserved words, number/string/comment/heredoc/interpolation and longest-match symbol boundaries, emits one MINUS token for `-` without deciding unary versus binary, and emits no precedence, type, binding, or resolved-name facts.
+
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: restructured frontend tokenizer; no facades[]/json_facades[]/direct-facade entry exists for it
+
+import 'stdlib:Collections'
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+import 'HeySource.hey'
+import 'HeyTokenBuffer.hey'
+import 'HeyLiteralData.hey'
+import 'HeySymbolInterner.hey'
+import '../compiler/generated/HeyOperatorTokens.hey'
+
+module HeyTokens
+  fn TOK_BYTES()
+    return 1
+  end
+
+  fn TOK_COLON()
+    return 2
+  end
+
+  fn TOK_COMMA()
+    return 3
+  end
+
+  fn TOK_DECIMAL()
+    return 4
+  end
+
+  fn TOK_DOT()
+    return 5
+  end
+
+  fn TOK_EOF()
+    return 6
+  end
+
+  fn TOK_EQUAL()
+    return 7
+  end
+
+  fn TOK_HEREDOC_END()
+    return 8
+  end
+
+  fn TOK_HEREDOC_START()
+    return 9
+  end
+
+  fn TOK_HEREDOC_TEXT()
+    return 10
+  end
+
+  fn TOK_IDENTIFIER()
+    return 11
+  end
+
+  fn TOK_INTEGER()
+    return 12
+  end
+
+  fn TOK_INTERPOLATION_END()
+    return 13
+  end
+
+  fn TOK_INTERPOLATION_START()
+    return 14
+  end
+
+  fn TOK_INVALID_LITERAL()
+    return 15
+  end
+
+  fn TOK_INVALID_NUMBER()
+    return 16
+  end
+
+  fn TOK_KEYWORD()
+    return 17
+  end
+
+  fn TOK_LEFT_BRACE()
+    return 18
+  end
+
+  fn TOK_LEFT_BRACKET()
+    return 19
+  end
+
+  fn TOK_LEFT_PAREN()
+    return 20
+  end
+
+  fn TOK_MINUS()
+    return 21
+  end
+
+  fn TOK_NEWLINE()
+    return 22
+  end
+
+  fn TOK_OPERATOR()
+    return 23
+  end
+
+  fn TOK_RIGHT_BRACE()
+    return 24
+  end
+
+  fn TOK_RIGHT_BRACKET()
+    return 25
+  end
+
+  fn TOK_RIGHT_PAREN()
+    return 26
+  end
+
+  fn TOK_ROOT_WITHOUT_MEMBER()
+    return 27
+  end
+
+  fn TOK_STRING()
+    return 28
+  end
+
+  fn TOK_STRING_END()
+    return 29
+  end
+
+  fn TOK_STRING_START()
+    return 30
+  end
+
+  fn TOK_STRING_TEXT()
+    return 31
+  end
+
+  fn TOK_TEMPLATE_OUTPUT_CLOSE()
+    return 32
+  end
+
+  fn TOK_TEMPLATE_OUTPUT_OPEN()
+    return 33
+  end
+
+  fn TOK_TEMPLATE_TEXT()
+    return 34
+  end
+
+  fn TOK_UNKNOWN()
+    return 35
+  end
+
+  fn TOK_UNTERMINATED_HEREDOC()
+    return 36
+  end
+
+  fn TOK_UNTERMINATED_INTERPOLATION()
+    return 37
+  end
+
+  fn TOK_UNTERMINATED_STRING()
+    return 38
+  end
+
+  fn TOK_AT()
+    return 39
+  end
+
+  fn token_sym_id(token)
+    if type(token) == 'object' and has?(token, 'sym_id')
+      return token.sym_id
+    end
+    return HeySymbolInterner.NO_SYM()
+  end
+end
+
+private fn make_token_direct(req_id, token_kind, token_text, source_file_id, start_line, start_column, end_line, end_column)
+  if req_id == HeyTokens.TOK_INTEGER() or req_id == HeyTokens.TOK_DECIMAL()
+    let decoded = decode_numeric_literal_data(req_id, token_text)
+    let admitted_kind = token_kind
+    let admitted_id = req_id
+    if decoded.error != ''
+      set admitted_kind = 'INVALID_NUMBER'
+      set admitted_id = HeyTokens.TOK_INVALID_NUMBER()
+    end
+    return {
+      kind: admitted_kind,
+      kind_id: admitted_id,
+      text: token_text,
+      joint_to_previous: false,
+      decoded_value: decoded.value,
+      literal_flavor: decoded.flavor,
+      literal_error: decoded.error,
+      span: make_source_span(source_file_id, start_line, start_column, end_line, end_column)
+    }
+  end
+  if req_id == HeyTokens.TOK_KEYWORD() and (token_text == 'true' or token_text == 'false' or token_text == 'nil')
+    let flavor = 'boolean'
+    let value = '0'
+    if token_text == 'true'
+      set value = '1'
+    elsif token_text == 'nil'
+      set flavor = 'null'
+      set value = ''
+    end
+    return {kind: token_kind, kind_id: req_id, text: token_text, joint_to_previous: false, decoded_value: value, literal_flavor: flavor, span: make_source_span(source_file_id, start_line, start_column, end_line, end_column)}
+  end
+  return {
+    kind: token_kind,
+    kind_id: req_id,
+    text: token_text,
+    joint_to_previous: false,
+    span: make_source_span(source_file_id, start_line, start_column, end_line, end_column)
+  }
+end
+
+fn make_token_with_source_span(req_id, token_kind, token_text, source_file_id, start_line, start_column, end_line, end_column)
+  return make_token_direct(req_id, token_kind, token_text, source_file_id, start_line, start_column, end_line, end_column)
+end
+
+private fn advance_source_position(source_text, start_offset, end_offset, start_line, start_column)
+  let span_length = end_offset - start_offset
+  let span_text = slice(source_text, start_offset, span_length)
+  if find(span_text, "\n") < 0
+    return {line: start_line, column: start_column + span_length}
+  end
+  let span_bytes = Bytes.from_text(span_text, 'utf8')
+  let line = start_line
+  let column = start_column
+  let i = 0
+  while i < span_length
+    if byte_at(span_bytes, i) == 10
+      set line = line + 1
+      set column = 1
+    else
+      set column = column + 1
+    end
+    set i = i + 1
+  end
+  return {line: line, column: column}
+end
+
+private fn make_token_for_range_id(req_id, token_kind, source_text, source_file_id, start_offset, end_offset, start_line, start_column)
+  let end_pos = advance_source_position(source_text, start_offset, end_offset, start_line, start_column)
+  return make_token_direct(req_id, token_kind, slice(source_text, start_offset, end_offset - start_offset), source_file_id, start_line, start_column, end_pos.line, end_pos.column)
+end
+
+private fn is_source_byte_a_digit?(code)
+  return code >= 48 and code <= 57
+end
+
+private fn is_source_byte_a_letter?(code)
+  return (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+end
+
+private fn can_source_byte_start_identifier?(code)
+  return code == 95 or is_source_byte_a_letter?(code)
+end
+
+private fn can_source_byte_continue_identifier?(code)
+  return is_source_byte_a_letter?(code) or is_source_byte_a_digit?(code) or code == 95 or code == 63 or code == 33
+end
+
+private fn is_source_byte_a_heredoc_tag_byte?(code)
+  return is_source_byte_a_letter?(code) or is_source_byte_a_digit?(code) or code == 95
+end
+
+private fn reserved_len2_or_3?(w, n)
+  if n == 2
+    return w == 'fn' or w == 'if' or w == 'in' or w == 'or'
+  end
+  return w == 'and' or w == 'end' or w == 'for' or w == 'job' or w == 'let' or w == 'log' or w == 'nil' or w == 'not' or w == 'set'
+end
+
+private fn reserved_len4?(w)
+  return w == 'else' or w == 'exit' or w == 'fail' or w == 'join' or w == 'says' or w == 'send' or w == 'spec' or w == 'stop' or w == 'true' or w == 'warn'
+end
+
+private fn reserved_len5?(w)
+  return w == 'actor' or w == 'await' or w == 'error' or w == 'false' or w == 'print' or w == 'sleep' or w == 'spawn' or w == 'state' or w == 'until' or w == 'while' or w == 'write'
+end
+
+private fn reserved_len6_to_9?(w, n)
+  if n == 6
+    return w == 'expect' or w == 'import' or w == 'module' or w == 'return' or w == 'stderr' or w == 'stdout' or w == 'unless' or w == 'worker'
+  end
+  if n == 7
+    return w == 'private' or w == 'program' or w == 'receive'
+  end
+  return n == 9 and w == 'supervise'
+end
+
+private fn is_identifier_text_a_reserved_word?(w)
+  let n = len(w)
+  if n < 2 or n > 9 or n == 8
+    return false
+  end
+  if n <= 3
+    return reserved_len2_or_3?(w, n)
+  end
+  if n == 4
+    return reserved_len4?(w)
+  end
+  if n == 5
+    return reserved_len5?(w)
+  end
+  return reserved_len6_to_9?(w, n)
+end
+
+private fn find_end_of_identifier_in_source_text(source_text, source_bytes, source_offset)
+  let stop = len(source_text)
+  let i = source_offset
+  while i < stop and can_source_byte_continue_identifier?(byte_at(source_bytes, i))
+    set i = i + 1
+  end
+  return i
+end
+
+private fn find_end_of_heredoc_tag_in_source_text(source_text, source_bytes, source_offset)
+  let stop = len(source_text)
+  let i = source_offset
+  while i < stop and is_source_byte_a_heredoc_tag_byte?(byte_at(source_bytes, i))
+    set i = i + 1
+  end
+  return i
+end
+
+private fn hey_number_radix_for_prefix_byte(code)
+  if code == 120 or code == 88
+    return 16
+  end
+  if code == 111 or code == 79
+    return 8
+  end
+  if code == 98 or code == 66
+    return 2
+  end
+  return 0
+end
+
+private fn can_source_byte_continue_radix_numeral?(code)
+  return is_source_byte_a_letter?(code) or is_source_byte_a_digit?(code) or code == 95
+end
+
+private fn scan_exponent_tail(source_bytes, stop, i)
+  let exp_start = i + 1
+  if exp_start < stop and (byte_at(source_bytes, exp_start) == 43 or byte_at(source_bytes, exp_start) == 45)
+    set exp_start = exp_start + 1
+  end
+  if exp_start < stop and is_source_byte_a_digit?(byte_at(source_bytes, exp_start))
+    let cur = exp_start + 1
+    while cur < stop and (is_source_byte_a_digit?(byte_at(source_bytes, cur)) or byte_at(source_bytes, cur) == 95)
+      set cur = cur + 1
+    end
+    return cur
+  end
+  return i
+end
+
+private fn find_end_of_number_in_source_text(source_text, source_bytes, source_offset, found_decimal_point)
+  let stop = len(source_text)
+  let i = source_offset
+  let fdp = found_decimal_point
+  if !fdp and i < stop and byte_at(source_bytes, i - 1) == 48 and hey_number_radix_for_prefix_byte(byte_at(source_bytes, i)) > 0
+    set i = i + 1
+    while i < stop and can_source_byte_continue_radix_numeral?(byte_at(source_bytes, i))
+      set i = i + 1
+    end
+    return i
+  end
+  while i < stop
+    let code = byte_at(source_bytes, i)
+    if is_source_byte_a_digit?(code) or code == 95
+      set i = i + 1
+    elsif code == 46 and !fdp and (i + 1 >= stop or (byte_at(source_bytes, i + 1) != 46 and byte_at(source_bytes, i + 1) != 95 and !is_source_byte_a_letter?(byte_at(source_bytes, i + 1))))
+      set fdp = true
+      set i = i + 1
+    else
+      if code == 101 or code == 69
+        return scan_exponent_tail(source_bytes, stop, i)
+      end
+      return i
+    end
+  end
+  return i
+end
+
+private fn number_is_decimal?(number_text)
+  if len(number_text) > 1 and Text.byte_at(number_text, 0) == 48 and hey_number_radix_for_prefix_byte(Text.byte_at(number_text, 1)) > 0
+    return false
+  end
+  return find(number_text, '.') >= 0 or find(number_text, 'e') >= 0 or find(number_text, 'E') >= 0
+end
+
+private fn literal_hex_digit(code)
+  if code >= 48 and code <= 57
+    return code - 48
+  end
+  if code >= 65 and code <= 70
+    return code - 55
+  end
+  if code >= 97 and code <= 102
+    return code - 87
+  end
+  return -1
+end
+
+private fn decode_radix_integer_literal_data(source_bytes, radix)
+  let input_length = len(source_bytes)
+  let base_name = 'hexadecimal'
+  if radix == 8
+    set base_name = 'octal'
+  elsif radix == 2
+    set base_name = 'binary'
+  end
+  let value = 0
+  let digits = 0
+  let index = 2
+  while index < input_length
+    let code = byte_at(source_bytes, index)
+    if code == 95
+      if digits == 0 or index + 1 == input_length or byte_at(source_bytes, index + 1) == 95
+        return {value: nil, flavor: nil, error: 'numeric separator must lie between digits'}
+      end
+    else
+      let digit = literal_hex_digit(code)
+      if digit < 0 or digit >= radix
+        return {value: nil, flavor: nil, error: base_name + ' literals have only the digits of base ' + to_s(radix)}
+      end
+      set value = value * radix + digit
+      set digits = digits + 1
+    end
+    set index = index + 1
+  end
+  if digits == 0
+    return {value: nil, flavor: nil, error: base_name + ' literals need digits after their prefix'}
+  end
+  return {value: value, flavor: 'integer', error: ''}
+end
+
+private fn decode_integer_magnitude_data(clean)
+  let value = 0
+  let index = 0
+  while index < len(clean)
+    let digit = Text.byte_at(clean, index) - 48
+    if digit < 0 or digit > 9
+      return {value: nil, flavor: nil, error: 'invalid decimal integer data'}
+    end
+    set value = value * 10 + digit
+    set index = index + 1
+  end
+  if index == 0
+    return {value: nil, flavor: nil, error: 'integer token requires digits'}
+  end
+  return {value: value, flavor: 'integer', error: ''}
+end
+
+private fn hey_literal_hex_word_value(value)
+  let digits = []
+  let remaining = value
+  let index = 0
+  while index < 8
+    set digits = push(digits, slice('0123456789abcdef', remaining % 16, 1))
+    set remaining = to_i(remaining / 16)
+    set index = index + 1
+  end
+  return Text.join(Collections.reverse(digits), '')
+end
+
+private fn decode_positive_decimal_literal_bits(decimal_text)
+  let value = to_f(decimal_text)
+  if value < 0.0
+    fail 'decimal token data must be unsigned'
+  end
+  if value == 0.0
+    return '0000000000000000'
+  end
+  if value / 2.0 == value
+    return '7ff0000000000000'
+  end
+  let normalized = value
+  let exponent = 0
+  while normalized >= 2.0
+    set normalized = normalized / 2.0
+    set exponent = exponent + 1
+  end
+  while normalized < 1.0
+    set normalized = normalized * 2.0
+    set exponent = exponent - 1
+  end
+  let biased_exponent = exponent + 1023
+  let fraction = 0
+  if exponent < -1022
+    let shifts = exponent + 1074
+    while shifts > 0
+      set normalized = normalized * 2.0
+      set shifts = shifts - 1
+    end
+    set fraction = to_i(normalized)
+    set biased_exponent = 0
+  else
+    set fraction = to_i((normalized - 1.0) * 4503599627370496.0)
+  end
+  let upper = biased_exponent * 1048576 + to_i(fraction / 4294967296)
+  let lower = fraction % 4294967296
+  return hey_literal_hex_word_value(upper) + hey_literal_hex_word_value(lower)
+end
+
+private fn validate_numeric_bytes(source_bytes, is_decimal)
+  let input_length = len(source_bytes)
+  let clean_bytes = []
+  let index = 0
+  let saw_dot = false
+  let saw_exp = false
+  let mantissa = 0
+  let exp_digits = 0
+  while index < input_length
+    let code = byte_at(source_bytes, index)
+    if is_source_byte_a_digit?(code)
+      if saw_exp
+        set exp_digits = exp_digits + 1
+      else
+        set mantissa = mantissa + 1
+      end
+    elsif code == 95
+      if index == 0 or index + 1 == input_length or !is_source_byte_a_digit?(byte_at(source_bytes, index - 1)) or !is_source_byte_a_digit?(byte_at(source_bytes, index + 1))
+        return {ok: false, clean: '', error: 'numeric separator must lie between digits'}
+      end
+    elsif code == 46 and is_decimal and !saw_dot and !saw_exp
+      set saw_dot = true
+    elsif (code == 101 or code == 69) and is_decimal and !saw_exp and mantissa > 0
+      set saw_exp = true
+    elsif !((code == 43 or code == 45) and index > 0 and (byte_at(source_bytes, index - 1) == 101 or byte_at(source_bytes, index - 1) == 69))
+      return {ok: false, clean: '', error: 'invalid numeric token data'}
+    end
+    if code != 95
+      set clean_bytes = push(clean_bytes, code)
+    end
+    set index = index + 1
+  end
+  if mantissa == 0 or (is_decimal and !saw_dot and !saw_exp) or (saw_exp and exp_digits == 0)
+    return {ok: false, clean: '', error: 'numeric token requires digits'}
+  end
+  return {ok: true, clean: text(clean_bytes, 'utf8'), error: ''}
+end
+
+private fn decode_numeric_literal_data(token_kind_id, token_text)
+  let source_bytes = Bytes.from_text(token_text, 'utf8')
+  let input_length = len(source_bytes)
+  if token_kind_id == HeyTokens.TOK_INTEGER() and input_length > 1 and byte_at(source_bytes, 0) == 48 and hey_number_radix_for_prefix_byte(byte_at(source_bytes, 1)) > 0
+    return decode_radix_integer_literal_data(source_bytes, hey_number_radix_for_prefix_byte(byte_at(source_bytes, 1)))
+  end
+  let checked = validate_numeric_bytes(source_bytes, token_kind_id == HeyTokens.TOK_DECIMAL())
+  if !checked.ok
+    return {value: nil, flavor: nil, error: checked.error}
+  end
+  if token_kind_id == HeyTokens.TOK_DECIMAL()
+    return {value: decode_positive_decimal_literal_bits(checked.clean), flavor: 'binary64', error: ''}
+  end
+  return decode_integer_magnitude_data(checked.clean)
+end
+
+private fn literal_codepoint_bytes(code)
+  if code < 128
+    return [code]
+  end
+  if code < 2048
+    return [192 + to_i(code / 64), 128 + code % 64]
+  end
+  if code < 65536
+    return [224 + to_i(code / 4096), 128 + to_i(code / 64) % 64, 128 + code % 64]
+  end
+  return [240 + to_i(code / 262144), 128 + to_i(code / 4096) % 64, 128 + to_i(code / 64) % 64, 128 + code % 64]
+end
+
+private fn literal_hex_value(source_bytes, index, count)
+  if index + count > len(source_bytes)
+    return {ok: false, value: 0}
+  end
+  let value = 0
+  let digit = 0
+  while digit < count
+    let decoded = literal_hex_digit(byte_at(source_bytes, index + digit))
+    if decoded < 0
+      return {ok: false, value: 0}
+    end
+    set value = value * 16 + decoded
+    set digit = digit + 1
+  end
+  return {ok: true, value: value}
+end
+
+private fn literal_decode_simple_cooked_escape(next)
+  if next == 110
+    return 10
+  elsif next == 116
+    return 9
+  elsif next == 114
+    return 13
+  end
+  return next
+end
+
+private fn literal_decode_unicode_escape(input, index, input_length)
+  let decoded = literal_hex_value(input, index + 2, 4)
+  if !decoded.ok
+    return {ok: false, bytes: [], next_index: index, error: 'Unicode escape requires four hexadecimal digits'}
+  end
+  let scalar = decoded.value
+  let next_idx = index + 6
+  if scalar >= 55296 and scalar <= 56319
+    if next_idx + 6 > input_length or byte_at(input, next_idx) != 92 or byte_at(input, next_idx + 1) != 117
+      return {ok: false, bytes: [], next_index: next_idx, error: 'Unicode high surrogate requires a low surrogate'}
+    end
+    let low = literal_hex_value(input, next_idx + 2, 4)
+    if !low.ok or low.value < 56320 or low.value > 57343
+      return {ok: false, bytes: [], next_index: next_idx, error: 'invalid Unicode low surrogate'}
+    end
+    set scalar = 65536 + (scalar - 55296) * 1024 + low.value - 56320
+    set next_idx = next_idx + 6
+  elsif scalar >= 56320 and scalar <= 57343
+    return {ok: false, bytes: [], next_index: next_idx, error: 'unpaired Unicode low surrogate'}
+  end
+  return {ok: true, bytes: literal_codepoint_bytes(scalar), next_index: next_idx, error: ''}
+end
+
+private fn literal_decode_cooked_escape(input, index, input_length, byte_literal)
+  let next = byte_at(input, index + 1)
+  if next == 110 or next == 116 or next == 114 or next == 34 or next == 92 or (next == 35 and !byte_literal)
+    return {ok: true, bytes: [literal_decode_simple_cooked_escape(next)], next_index: index + 2, error: ''}
+  end
+  if next == 120 and byte_literal
+    let decoded = literal_hex_value(input, index + 2, 2)
+    if !decoded.ok
+      return {ok: false, bytes: [], next_index: index, error: 'byte escape requires two hexadecimal digits'}
+    end
+    return {ok: true, bytes: [decoded.value], next_index: index + 4, error: ''}
+  end
+  if next == 117 and !byte_literal
+    return literal_decode_unicode_escape(input, index, input_length)
+  end
+  return {ok: false, bytes: [], next_index: index, error: 'unsupported literal escape'}
+end
+
+private fn literal_encode_hex_bytes(output)
+  let digits = []
+  for byte in output
+    set digits = push(digits, slice('0123456789abcdef', to_i(byte / 16), 1))
+    set digits = push(digits, slice('0123456789abcdef', byte % 16, 1))
+  end
+  return Text.join(digits, '')
+end
+
+private fn literal_multiline_line_data(body)
+  if find(body, "\r") < 0
+    return body
+  end
+  let input = Bytes.from_text(body, 'utf8')
+  let stop = len(input)
+  let output = []
+  let cursor = 0
+  while cursor < stop
+    let code = byte_at(input, cursor)
+    if code != 13 or cursor + 1 == stop or byte_at(input, cursor + 1) != 10
+      set output = push(output, code)
+    end
+    set cursor = cursor + 1
+  end
+  return text(output, 'utf8')
+end
+
+private fn decode_literal_segment_data(body, flavor, open_code, close_code)
+  if flavor == 'raw_string'
+    return HeyLiteralData.raw_single(body)
+  end
+  let byte_literal = flavor == 'raw_bytes' or flavor == 'cooked_bytes'
+  if flavor == 'raw_triple' or flavor == 'cooked_triple' or flavor == 'raw_heredoc' or flavor == 'cooked_heredoc'
+    return {value: literal_multiline_line_data(body), error: ''}
+  end
+  if !byte_literal and find(body, '\\') < 0
+    return {value: body, error: ''}
+  end
+  let input = Bytes.from_text(body, 'utf8')
+  let input_length = len(input)
+  let output = []
+  let index = 0
+  let raw_single = flavor == 'raw_bytes'
+  let raw_percent = flavor == 'raw_percent'
+  let cooked = flavor == 'cooked_string' or flavor == 'cooked_percent' or flavor == 'cooked_bytes'
+  while index < input_length
+    let code = byte_at(input, index)
+    if code == 92 and index + 1 < input_length
+      let next = byte_at(input, index + 1)
+      if (raw_single and (next == 39 or next == 92)) or ((raw_percent or flavor == 'cooked_percent') and (next == open_code or next == close_code))
+        set output = push(output, next)
+        set index = index + 2
+      elsif cooked
+        let esc = literal_decode_cooked_escape(input, index, input_length, byte_literal)
+        if !esc.ok
+          return {value: nil, error: esc.error}
+        end
+        for eb in esc.bytes
+          set output = push(output, eb)
+        end
+        set index = esc.next_index
+      else
+        set output = push(output, code)
+        set index = index + 1
+      end
+    elsif code == 92 and cooked
+      return {value: nil, error: 'unfinished literal escape'}
+    else
+      set output = push(output, code)
+      set index = index + 1
+    end
+  end
+  if byte_literal
+    return {value: literal_encode_hex_bytes(output), error: ''}
+  end
+  return {value: text(output, 'utf8'), error: ''}
+end
+
+private fn literal_boundary(source_text, source_bytes, content_start, config)
+  let index = content_start
+  let depth = 1
+  let has_interpolation = false
+  let stop = len(source_bytes)
+  let close_code = config.close_code
+  let close_marker = config.close
+  let close_length = len(close_marker)
+  while index < stop
+    let code = byte_at(source_bytes, index)
+    if code == 10 and !config.multiline
+      return {terminated: false, content_end: index, end_offset: index, interpolation: has_interpolation}
+    end
+    if config.interpolate and code == 35 and index + 1 < stop and byte_at(source_bytes, index + 1) == 123
+      let boundary = find_interpolation_end_boundary(source_text, source_bytes, index + 2, stop)
+      if !boundary.terminated
+        return {terminated: false, content_end: stop, end_offset: stop, interpolation: true}
+      end
+      set has_interpolation = true
+      set index = boundary.end_offset + 1
+    elsif code == close_code and slice(source_text, index, close_length) == close_marker
+      set depth = depth - 1
+      if depth == 0
+        return {terminated: true, content_end: index, end_offset: index + close_length, interpolation: has_interpolation}
+      end
+      set index = index + 1
+    elsif code == 92 and !config.preserve_escapes
+      set index = index + 2
+    else
+      if config.paired and code == config.open_code
+        set depth = depth + 1
+      end
+      set index = index + 1
+    end
+  end
+  return {terminated: false, content_end: stop, end_offset: stop, interpolation: has_interpolation}
+end
+
+private fn literal_text_token(token, flavor, open_code, close_code)
+  let decoded = decode_literal_segment_data(token.text, flavor, open_code, close_code)
+  if decoded.error != ''
+    return {...token, kind: 'INVALID_LITERAL', kind_id: HeyTokens.TOK_INVALID_LITERAL(), literal_error: decoded.error}
+  end
+  return {...token, decoded_value: decoded.value}
+end
+
+private fn literal_trim_multiline_bounds(source_bytes, content_start, content_end)
+  let body_start = content_start
+  let body_end = content_end
+  if body_start + 1 < body_end and byte_at(source_bytes, body_start) == 13 and byte_at(source_bytes, body_start + 1) == 10
+    set body_start = body_start + 2
+  elsif body_start < body_end and byte_at(source_bytes, body_start) == 10
+    set body_start = body_start + 1
+  end
+  if body_end > body_start and byte_at(source_bytes, body_end - 1) == 10
+    set body_end = body_end - 1
+    if body_end > body_start and byte_at(source_bytes, body_end - 1) == 13
+      set body_end = body_end - 1
+    end
+  end
+  return {start: body_start, finish: body_end}
+end
+
+private fn literal_interpolated_tokens(source_text, source_bytes, buffer, config, content_start, body_start, body_end)
+  let opener = make_token_for_range_id(HeyTokens.TOK_STRING_START(), 'STRING_START', source_text, buffer.source_file_id, buffer.cursor_offset, content_start, buffer.line, buffer.column)
+  let start = {...opener, literal_flavor: config.flavor, raw: config.raw, dedent: 0}
+  let body_pos = advance_source_position(source_text, buffer.cursor_offset, body_start, buffer.line, buffer.column)
+  let parts = read_interpolated_source_range_tokens_mode(source_text, source_bytes, buffer.source_file_id, body_start, body_end, body_pos.line, body_pos.column, HeyTokens.TOK_STRING_TEXT(), 'STRING_TEXT', config.preserve_escapes)
+  let tokens = [start]
+  for part in parts.tokens
+    if part.kind_id == HeyTokens.TOK_STRING_TEXT()
+      set tokens = push(tokens, literal_text_token(part, config.flavor, config.open_code, config.close_code))
+    else
+      set tokens = push(tokens, part)
+    end
+  end
+  return tokens
+end
+
+private fn read_delimited_literal_tokens(source_text, source_bytes, buffer, config)
+  let content_start = buffer.cursor_offset + config.opener_length
+  let boundary = literal_boundary(source_text, source_bytes, content_start, config)
+  let end_pos = advance_source_position(source_text, buffer.cursor_offset, boundary.end_offset, buffer.line, buffer.column)
+  if !boundary.terminated
+    if boundary.interpolation
+      let unterm_tokens = literal_interpolated_tokens(source_text, source_bytes, buffer, config, content_start, content_start, boundary.content_end)
+      return {tokens: unterm_tokens, next_offset: boundary.end_offset, next_line: end_pos.line, next_column: end_pos.column}
+    end
+    let err_tok = make_token_for_range_id(HeyTokens.TOK_UNTERMINATED_STRING(), 'UNTERMINATED_STRING', source_text, buffer.source_file_id, buffer.cursor_offset, boundary.end_offset, buffer.line, buffer.column)
+    return {tokens: [err_tok], next_offset: boundary.end_offset, next_line: end_pos.line, next_column: end_pos.column}
+  end
+  let body_start = content_start
+  let body_end = boundary.content_end
+  if config.multiline
+    let trimmed = literal_trim_multiline_bounds(source_bytes, content_start, boundary.content_end)
+    set body_start = trimmed.start
+    set body_end = trimmed.finish
+  end
+  if !boundary.interpolation
+    let source_tok = make_token_for_range_id(HeyTokens.TOK_STRING(), 'STRING', source_text, buffer.source_file_id, buffer.cursor_offset, boundary.end_offset, buffer.line, buffer.column)
+    let decoded = decode_literal_segment_data(slice(source_text, body_start, body_end - body_start), config.flavor, config.open_code, config.close_code)
+    let kind = 'STRING'
+    let kind_id = HeyTokens.TOK_STRING()
+    if config.byte_literal
+      set kind = 'BYTES'
+      set kind_id = HeyTokens.TOK_BYTES()
+    end
+    if decoded.error != ''
+      set kind = 'INVALID_LITERAL'
+      set kind_id = HeyTokens.TOK_INVALID_LITERAL()
+    end
+    let tok = {...source_tok, kind: kind, kind_id: kind_id, decoded_value: decoded.value, literal_flavor: config.flavor, raw: config.raw, dedent: 0, literal_error: decoded.error}
+    return {tokens: [tok], next_offset: boundary.end_offset, next_line: end_pos.line, next_column: end_pos.column}
+  end
+  let tokens = literal_interpolated_tokens(source_text, source_bytes, buffer, config, content_start, body_start, body_end)
+  let finish = make_token_for_range_id(HeyTokens.TOK_STRING_END(), 'STRING_END', source_text, buffer.source_file_id, boundary.content_end, boundary.end_offset, end_pos.line, end_pos.column - len(config.close))
+  return {tokens: push(tokens, finish), next_offset: boundary.end_offset, next_line: end_pos.line, next_column: end_pos.column}
+end
+
+private fn quoted_literal_config(source_text, source_bytes, offset, byte_literal)
+  let prefix = 0
+  if byte_literal
+    set prefix = 1
+  end
+  let qcode = byte_at(source_bytes, offset + prefix)
+  let quote = slice(source_text, offset + prefix, 1)
+  let triple = !byte_literal and offset + 2 < len(source_bytes) and byte_at(source_bytes, offset + 1) == qcode and byte_at(source_bytes, offset + 2) == qcode
+  let raw = qcode == 39
+  let flavor = 'cooked_string'
+  if raw
+    set flavor = 'raw_string'
+  end
+  if triple
+    set flavor = 'cooked_triple'
+    if raw
+      set flavor = 'raw_triple'
+    end
+  end
+  if byte_literal
+    set flavor = 'cooked_bytes'
+    if raw
+      set flavor = 'raw_bytes'
+    end
+  end
+  let closer = quote
+  if triple
+    set closer = quote + quote + quote
+  end
+  return {opener_length: prefix + len(closer), close: closer, open_code: 0, close_code: qcode, paired: false, raw: raw, flavor: flavor, multiline: triple, preserve_escapes: triple, interpolate: !raw and !byte_literal, byte_literal: byte_literal}
+end
+
+private fn percent_close_delim(open)
+  if open == 40
+    return 41
+  end
+  if open == 91
+    return 93
+  end
+  if open == 123
+    return 125
+  end
+  if open == 60
+    return 62
+  end
+  return open
+end
+
+private fn percent_literal_config(source_text, source_bytes, offset)
+  let marker_length = 2
+  let raw = byte_at(source_bytes, offset + 1) == 113
+  if offset + 2 < len(source_bytes) and byte_at(source_bytes, offset + 1) == 113 and byte_at(source_bytes, offset + 2) == 113
+    set marker_length = 3
+    set raw = false
+  end
+  if offset + marker_length >= len(source_bytes)
+    return nil
+  end
+  let open = byte_at(source_bytes, offset + marker_length)
+  if open == nil or is_source_byte_a_letter?(open) or is_source_byte_a_digit?(open) or open == 95 or open <= 32
+    return nil
+  end
+  let close = percent_close_delim(open)
+  let flavor = 'cooked_percent'
+  if raw
+    set flavor = 'raw_percent'
+  end
+  return {opener_length: marker_length + 1, close: text([close], 'utf8'), open_code: open, close_code: close, paired: close != open, raw: raw, flavor: flavor, multiline: false, preserve_escapes: false, interpolate: !raw, byte_literal: false}
+end
+
+private fn interp_nested_literal_config(source_text, source_bytes, cursor, source_end_offset)
+  let code = byte_at(source_bytes, cursor)
+  if code == 34 or code == 39
+    return quoted_literal_config(source_text, source_bytes, cursor, false)
+  end
+  if code == 98 and cursor + 1 < source_end_offset and (byte_at(source_bytes, cursor + 1) == 34 or byte_at(source_bytes, cursor + 1) == 39)
+    return quoted_literal_config(source_text, source_bytes, cursor, true)
+  end
+  if code == 37 and cursor + 1 < source_end_offset and (byte_at(source_bytes, cursor + 1) == 113 or byte_at(source_bytes, cursor + 1) == 81)
+    return percent_literal_config(source_text, source_bytes, cursor)
+  end
+  return nil
+end
+
+private fn find_interpolation_end_boundary(source_text, source_bytes, source_offset, source_end_offset)
+  let cursor = source_offset
+  let depth = 0
+  while cursor < source_end_offset
+    let code = byte_at(source_bytes, cursor)
+    let config = interp_nested_literal_config(source_text, source_bytes, cursor, source_end_offset)
+    if config != nil
+      let boundary = literal_boundary(source_text, source_bytes, cursor + config.opener_length, config)
+      if !boundary.terminated or boundary.end_offset > source_end_offset
+        return {end_offset: source_end_offset, terminated: false}
+      end
+      set cursor = boundary.end_offset
+    elsif code == 35
+      set cursor = find_end_of_source_line(source_text, source_bytes, cursor + 1)
+    elsif code == 60 and cursor + 1 < source_end_offset and byte_at(source_bytes, cursor + 1) == 60 and read_heredoc_opener_boundary(source_text, source_bytes, cursor).ok
+      let hd = read_heredoc_opener_boundary(source_text, source_bytes, cursor)
+      let term = find_heredoc_terminator_boundary(source_text, source_bytes, hd.line_end_offset + 1, hd.tag, hd.dedent)
+      if !term.found or term.terminator_end_offset > source_end_offset
+        return {end_offset: source_end_offset, terminated: false}
+      end
+      set cursor = term.terminator_end_offset
+    else
+      if code == 125 and depth == 0
+        return {end_offset: cursor, terminated: true}
+      end
+      if code == 123
+        set depth = depth + 1
+      elsif code == 125
+        set depth = depth - 1
+      end
+      set cursor = cursor + 1
+    end
+  end
+  return {end_offset: source_end_offset, terminated: false}
+end
+
+private fn relocate_interpolation_token(token, source_file_id, base_line, base_column)
+  let start_line = base_line + token.span.line - 1
+  let end_line = base_line + token.span.end_line - 1
+  let start_col = token.span.column
+  let end_col = token.span.end_column
+  if token.span.line == 1
+    set start_col = base_column + token.span.column - 1
+    if token.span.end_line == 1
+      set end_col = base_column + token.span.end_column - 1
+    end
+  end
+  return {...token, span: make_source_span(source_file_id, start_line, start_col, end_line, end_col)}
+end
+
+private fn read_interpolation_expression_tokens(source_text, source_file_id, start_offset, end_offset, start_line, start_column)
+  let expr_tokens = read_source_text_into_tokens(slice(source_text, start_offset, end_offset - start_offset))
+  let out = []
+  for tok in expr_tokens
+    if tok.kind_id != HeyTokens.TOK_EOF()
+      set out = push(out, relocate_interpolation_token(tok, source_file_id, start_line, start_column))
+    end
+  end
+  return out
+end
+
+private fn emit_interpolated_expr_segment(tokens_in, source_text, source_bytes, source_file_id, cursor, end_offset, line, col)
+  let tokens = push(tokens_in, make_token_for_range_id(HeyTokens.TOK_INTERPOLATION_START(), 'INTERPOLATION_START', source_text, source_file_id, cursor, cursor + 2, line, col))
+  let expr_pos = advance_source_position(source_text, cursor, cursor + 2, line, col)
+  let boundary = find_interpolation_end_boundary(source_text, source_bytes, cursor + 2, end_offset)
+  if !boundary.terminated
+    set tokens = push(tokens, make_token_for_range_id(HeyTokens.TOK_UNTERMINATED_INTERPOLATION(), 'UNTERMINATED_INTERPOLATION', source_text, source_file_id, cursor + 2, end_offset, expr_pos.line, expr_pos.column))
+    let fail_pos = advance_source_position(source_text, cursor + 2, end_offset, expr_pos.line, expr_pos.column)
+    return {tokens: tokens, next_cursor: end_offset, line: fail_pos.line, column: fail_pos.column, ok: false}
+  end
+  for etok in read_interpolation_expression_tokens(source_text, source_file_id, cursor + 2, boundary.end_offset, expr_pos.line, expr_pos.column)
+    set tokens = push(tokens, etok)
+  end
+  let end_pos = advance_source_position(source_text, cursor + 2, boundary.end_offset, expr_pos.line, expr_pos.column)
+  set tokens = push(tokens, make_token_for_range_id(HeyTokens.TOK_INTERPOLATION_END(), 'INTERPOLATION_END', source_text, source_file_id, boundary.end_offset, boundary.end_offset + 1, end_pos.line, end_pos.column))
+  let after_pos = advance_source_position(source_text, boundary.end_offset, boundary.end_offset + 1, end_pos.line, end_pos.column)
+  return {tokens: tokens, next_cursor: boundary.end_offset + 1, line: after_pos.line, column: after_pos.column, ok: true}
+end
+
+private fn read_interpolated_source_range_tokens_mode(source_text, source_bytes, source_file_id, start_offset, end_offset, start_line, start_column, text_kind_id, text_kind, preserve_escapes)
+  let tokens = []
+  let cursor = start_offset
+  let seg_start = start_offset
+  let seg_line = start_line
+  let seg_col = start_column
+  let line = start_line
+  let col = start_column
+  let prev_escape = false
+  while cursor < end_offset
+    let code = byte_at(source_bytes, cursor)
+    if !prev_escape and code == 35 and cursor + 1 < len(source_text) and byte_at(source_bytes, cursor + 1) == 123
+      if cursor > seg_start
+        set tokens = push(tokens, make_token_for_range_id(text_kind_id, text_kind, source_text, source_file_id, seg_start, cursor, seg_line, seg_col))
+      end
+      let seg = emit_interpolated_expr_segment(tokens, source_text, source_bytes, source_file_id, cursor, end_offset, line, col)
+      if !seg.ok
+        return {tokens: seg.tokens, line: seg.line, column: seg.column, ok: false}
+      end
+      set tokens = seg.tokens
+      set cursor = seg.next_cursor
+      set seg_start = cursor
+      set seg_line = seg.line
+      set seg_col = seg.column
+      set line = seg.line
+      set col = seg.column
+      set prev_escape = false
+    else
+      set prev_escape = !prev_escape and code == 92 and !preserve_escapes
+      if code == 10
+        set line = line + 1
+        set col = 1
+      else
+        set col = col + 1
+      end
+      set cursor = cursor + 1
+    end
+  end
+  if end_offset > seg_start
+    set tokens = push(tokens, make_token_for_range_id(text_kind_id, text_kind, source_text, source_file_id, seg_start, end_offset, seg_line, seg_col))
+  end
+  return {tokens: tokens, line: line, column: col, ok: true}
+end
+
+private fn find_end_of_source_line(source_text, source_bytes, source_offset)
+  let stop = len(source_text)
+  let i = source_offset
+  while i < stop and byte_at(source_bytes, i) != 10
+    set i = i + 1
+  end
+  return i
+end
+
+private fn read_heredoc_tag_after_prefix(source_text, source_bytes, after_prefix, dedent)
+  if after_prefix >= len(source_bytes)
+    return {ok: false}
+  end
+  let qcode = byte_at(source_bytes, after_prefix)
+  if qcode == 39 or qcode == 34
+    let tag_start = after_prefix + 1
+    let tag_end = find_end_of_heredoc_tag_in_source_text(source_text, source_bytes, tag_start)
+    if tag_end == tag_start or tag_end >= len(source_bytes) or byte_at(source_bytes, tag_end) != qcode
+      return {ok: false}
+    end
+    let opener_end = tag_end + 1
+    let line_end = find_end_of_source_line(source_text, source_bytes, opener_end)
+    let rest = trim(slice(source_text, opener_end, line_end - opener_end))
+    if rest != '' and !starts_with?(rest, '#')
+      return {ok: false}
+    end
+    return {ok: true, end_offset: opener_end, line_end_offset: line_end, tag: slice(source_text, tag_start, tag_end - tag_start), raw: qcode == 39, dedent: dedent}
+  end
+  let tag_end = find_end_of_heredoc_tag_in_source_text(source_text, source_bytes, after_prefix)
+  if tag_end == after_prefix
+    return {ok: false}
+  end
+  let line_end = find_end_of_source_line(source_text, source_bytes, tag_end)
+  let rest = trim(slice(source_text, tag_end, line_end - tag_end))
+  if rest != '' and !starts_with?(rest, '#')
+    return {ok: false}
+  end
+  return {ok: true, end_offset: tag_end, line_end_offset: line_end, tag: slice(source_text, after_prefix, tag_end - after_prefix), raw: false, dedent: dedent}
+end
+
+private fn read_heredoc_opener_boundary(source_text, source_bytes, source_offset)
+  if source_offset + 2 > len(source_bytes) or byte_at(source_bytes, source_offset) != 60 or byte_at(source_bytes, source_offset + 1) != 60
+    return {ok: false}
+  end
+  let after_angles = source_offset + 2
+  if after_angles < len(source_bytes) and byte_at(source_bytes, after_angles) == 126
+    return read_heredoc_tag_after_prefix(source_text, source_bytes, after_angles + 1, true)
+  end
+  return read_heredoc_tag_after_prefix(source_text, source_bytes, after_angles, false)
+end
+
+private fn count_leading_whitespace(source_bytes, start_offset, end_offset)
+  let i = start_offset
+  while i < end_offset and (byte_at(source_bytes, i) == 32 or byte_at(source_bytes, i) == 9)
+    set i = i + 1
+  end
+  return i - start_offset
+end
+
+private fn find_heredoc_terminator_boundary(source_text, source_bytes, body_start_offset, tag, dedent)
+  let total = len(source_text)
+  let cursor = body_start_offset
+  while cursor <= total
+    let line_end = find_end_of_source_line(source_text, source_bytes, cursor)
+    let content_end = line_end
+    if content_end > cursor and byte_at(source_bytes, content_end - 1) == 13
+      set content_end = content_end - 1
+    end
+    let leading = 0
+    if dedent
+      set leading = count_leading_whitespace(source_bytes, cursor, content_end)
+    end
+    if content_end - (cursor + leading) == len(tag) and slice(source_text, cursor + leading, len(tag)) == tag
+      return {
+        found: true,
+        body_end_offset: cursor,
+        terminator_start_offset: cursor + leading,
+        terminator_end_offset: cursor + leading + len(tag)
+      }
+    end
+    if line_end < total and byte_at(source_bytes, line_end) == 10
+      set cursor = line_end + 1
+    else
+      set cursor = total + 1
+    end
+  end
+  return {found: false, body_end_offset: total, terminator_start_offset: total, terminator_end_offset: total}
+end
+
+private fn heredoc_common_indent(source_text, source_bytes, start, stop)
+  let minimum = -1
+  let cursor = start
+  while cursor < stop
+    let line_end = find_end_of_source_line(source_text, source_bytes, cursor)
+    let content_end = line_end
+    if content_end > cursor and byte_at(source_bytes, content_end - 1) == 13
+      set content_end = content_end - 1
+    end
+    let leading = count_leading_whitespace(source_bytes, cursor, content_end)
+    if cursor + leading < content_end and (minimum < 0 or leading < minimum)
+      set minimum = leading
+    end
+    set cursor = line_end + 1
+  end
+  if minimum < 0
+    return 0
+  end
+  return minimum
+end
+
+private fn dedented_heredoc_segment(segment, at_line_start, indentation)
+  let normalized = literal_multiline_line_data(segment)
+  if indentation == 0
+    return normalized
+  end
+  let input = Bytes.from_text(normalized, 'utf8')
+  let stop = len(input)
+  let output = []
+  let cursor = 0
+  let line_start = at_line_start
+  while cursor < stop
+    if line_start
+      let skipped = 0
+      while cursor < stop and skipped < indentation and (byte_at(input, cursor) == 32 or byte_at(input, cursor) == 9)
+        set cursor = cursor + 1
+        set skipped = skipped + 1
+      end
+    end
+    if cursor < stop
+      let code = byte_at(input, cursor)
+      set output = push(output, code)
+      set line_start = code == 10
+      set cursor = cursor + 1
+    end
+  end
+  return text(output, 'utf8')
+end
+
+private fn read_heredoc_tokens(source_text, source_bytes, source_file_id, source_offset, start_line, start_column, opener)
+  let body_start = opener.line_end_offset
+  if body_start < len(source_bytes) and byte_at(source_bytes, body_start) == 10
+    set body_start = body_start + 1
+  end
+  let body_pos = advance_source_position(source_text, source_offset, body_start, start_line, start_column)
+  let term = find_heredoc_terminator_boundary(source_text, source_bytes, body_start, opener.tag, opener.dedent)
+  let indentation = 0
+  if opener.dedent
+    set indentation = heredoc_common_indent(source_text, source_bytes, body_start, term.body_end_offset)
+  end
+  let flavor = 'cooked_heredoc'
+  if opener.raw
+    set flavor = 'raw_heredoc'
+  end
+  let start = make_token_for_range_id(HeyTokens.TOK_HEREDOC_START(), 'HEREDOC_START', source_text, source_file_id, source_offset, opener.end_offset, start_line, start_column)
+  let tokens = [{...start, literal_flavor: flavor, raw: opener.raw, dedent: indentation}]
+  let parts = []
+  if opener.raw
+    if body_start < term.body_end_offset
+      set parts = [make_token_for_range_id(HeyTokens.TOK_HEREDOC_TEXT(), 'HEREDOC_TEXT', source_text, source_file_id, body_start, term.body_end_offset, body_pos.line, body_pos.column)]
+    end
+  else
+    set parts = read_interpolated_source_range_tokens_mode(source_text, source_bytes, source_file_id, body_start, term.body_end_offset, body_pos.line, body_pos.column, HeyTokens.TOK_HEREDOC_TEXT(), 'HEREDOC_TEXT', true).tokens
+  end
+  let line_start = true
+  let n_parts = len(parts)
+  let p_idx = 0
+  while p_idx < n_parts
+    let part = parts[p_idx]
+    set parts = put(parts, p_idx, nil)
+    if part.kind_id == HeyTokens.TOK_HEREDOC_TEXT()
+      let ptext = part.text
+      set tokens = push(tokens, {...part, decoded_value: dedented_heredoc_segment(ptext, line_start, indentation)})
+      set line_start = ends_with?(ptext, "\n")
+    else
+      set tokens = push(tokens, part)
+      set line_start = false
+    end
+    set p_idx = p_idx + 1
+  end
+  let end_pos = advance_source_position(source_text, source_offset, term.terminator_end_offset, start_line, start_column)
+  if !term.found
+    let err = make_token_direct(HeyTokens.TOK_UNTERMINATED_HEREDOC(), 'UNTERMINATED_HEREDOC', opener.tag, source_file_id, end_pos.line, end_pos.column, end_pos.line, end_pos.column)
+    return {tokens: push(tokens, err), next_offset: len(source_text), next_line: end_pos.line, next_column: end_pos.column}
+  end
+  let finish = make_token_for_range_id(HeyTokens.TOK_HEREDOC_END(), 'HEREDOC_END', source_text, source_file_id, term.terminator_start_offset, term.terminator_end_offset, end_pos.line, end_pos.column - len(opener.tag))
+  return {tokens: push(tokens, finish), next_offset: term.terminator_end_offset, next_line: end_pos.line, next_column: end_pos.column}
+end
+
+private fn punct_token_spec(code)
+  if code == 40
+    return {id: HeyTokens.TOK_LEFT_PAREN(), kind: 'LEFT_PAREN', text: '('}
+  end
+  if code == 41
+    return {id: HeyTokens.TOK_RIGHT_PAREN(), kind: 'RIGHT_PAREN', text: ')'}
+  end
+  if code == 91
+    return {id: HeyTokens.TOK_LEFT_BRACKET(), kind: 'LEFT_BRACKET', text: '['}
+  end
+  if code == 93
+    return {id: HeyTokens.TOK_RIGHT_BRACKET(), kind: 'RIGHT_BRACKET', text: ']'}
+  end
+  if code == 123
+    return {id: HeyTokens.TOK_LEFT_BRACE(), kind: 'LEFT_BRACE', text: '{'}
+  end
+  if code == 125
+    return {id: HeyTokens.TOK_RIGHT_BRACE(), kind: 'RIGHT_BRACE', text: '}'}
+  end
+  if code == 44
+    return {id: HeyTokens.TOK_COMMA(), kind: 'COMMA', text: ','}
+  end
+  if code == 58
+    return {id: HeyTokens.TOK_COLON(), kind: 'COLON', text: ':'}
+  end
+  if code == 64
+    return {id: HeyTokens.TOK_AT(), kind: 'AT', text: '@'}
+  end
+  return nil
+end
+
+private fn operator_kind_id_and_name(op_text)
+  if op_text == '-'
+    return {id: HeyTokens.TOK_MINUS(), kind: 'MINUS'}
+  end
+  if op_text == '='
+    return {id: HeyTokens.TOK_EQUAL(), kind: 'EQUAL'}
+  end
+  if op_text == '.'
+    return {id: HeyTokens.TOK_DOT(), kind: 'DOT'}
+  end
+  return {id: HeyTokens.TOK_OPERATOR(), kind: 'OPERATOR'}
+end
+
+private fn lex_trivia_step(source_text, source_bytes, buffer, code)
+  let source_offset = buffer.cursor_offset
+  if code == 32 or code == 9 or code == 13
+    let stop = len(source_bytes)
+    let next_off = source_offset + 1
+    while next_off < stop and (byte_at(source_bytes, next_off) == 32 or byte_at(source_bytes, next_off) == 9 or byte_at(source_bytes, next_off) == 13)
+      set next_off = next_off + 1
+    end
+    return HeyTokenBuffer.advance(buffer, next_off, buffer.line, buffer.column + (next_off - source_offset))
+  end
+  if code == 10
+    let nl = make_token_direct(HeyTokens.TOK_NEWLINE(), 'NEWLINE', "\n", buffer.source_file_id, buffer.line, buffer.column, buffer.line + 1, 1)
+    return HeyTokenBuffer.append(buffer, nl, source_offset + 1, buffer.line + 1, 1)
+  end
+  if code == 35
+    let next_off = find_end_of_source_line(source_text, source_bytes, source_offset + 1)
+    return HeyTokenBuffer.advance(buffer, next_off, buffer.line, buffer.column + (next_off - source_offset))
+  end
+  return nil
+end
+
+private fn lex_literal_or_heredoc_step(source_text, source_bytes, buffer, code)
+  let off = buffer.cursor_offset
+  let stop = len(source_bytes)
+  if code == 98 and off + 1 < stop and (byte_at(source_bytes, off + 1) == 39 or byte_at(source_bytes, off + 1) == 34)
+    let lit = read_delimited_literal_tokens(source_text, source_bytes, buffer, quoted_literal_config(source_text, source_bytes, off, true))
+    return HeyTokenBuffer.append_many(buffer, lit.tokens, lit.next_offset, lit.next_line, lit.next_column)
+  end
+  if code == 37 and off + 1 < stop and (byte_at(source_bytes, off + 1) == 113 or byte_at(source_bytes, off + 1) == 81)
+    let cfg = percent_literal_config(source_text, source_bytes, off)
+    if cfg != nil
+      let lit = read_delimited_literal_tokens(source_text, source_bytes, buffer, cfg)
+      return HeyTokenBuffer.append_many(buffer, lit.tokens, lit.next_offset, lit.next_line, lit.next_column)
+    end
+  end
+  if code == 60 and off + 1 < stop and byte_at(source_bytes, off + 1) == 60
+    let opener = read_heredoc_opener_boundary(source_text, source_bytes, off)
+    if opener.ok
+      let hd = read_heredoc_tokens(source_text, source_bytes, buffer.source_file_id, off, buffer.line, buffer.column, opener)
+      return HeyTokenBuffer.append_many(buffer, hd.tokens, hd.next_offset, hd.next_line, hd.next_column)
+    end
+  end
+  if code == 39 or code == 34
+    let lit = read_delimited_literal_tokens(source_text, source_bytes, buffer, quoted_literal_config(source_text, source_bytes, off, false))
+    return HeyTokenBuffer.append_many(buffer, lit.tokens, lit.next_offset, lit.next_line, lit.next_column)
+  end
+  return nil
+end
+
+private fn lex_word_or_number_step(source_text, source_bytes, buffer, code)
+  let off = buffer.cursor_offset
+  if can_source_byte_start_identifier?(code)
+    let next_off = find_end_of_identifier_in_source_text(source_text, source_bytes, off + 1)
+    let text_val = slice(source_text, off, next_off - off)
+    let kid = HeyTokens.TOK_IDENTIFIER()
+    let kname = 'IDENTIFIER'
+    if is_identifier_text_a_reserved_word?(text_val)
+      set kid = HeyTokens.TOK_KEYWORD()
+      set kname = 'KEYWORD'
+    end
+    let end_col = buffer.column + (next_off - off)
+    let tok = make_token_direct(kid, kname, text_val, buffer.source_file_id, buffer.line, buffer.column, buffer.line, end_col)
+    return HeyTokenBuffer.append(buffer, tok, next_off, buffer.line, end_col)
+  end
+  let leading_dot = code == 46 and off + 1 < len(source_bytes) and is_source_byte_a_digit?(byte_at(source_bytes, off + 1))
+  if is_source_byte_a_digit?(code) or leading_dot
+    let next_off = find_end_of_number_in_source_text(source_text, source_bytes, off + 1, leading_dot)
+    let num_text = slice(source_text, off, next_off - off)
+    let kid = HeyTokens.TOK_INTEGER()
+    let kname = 'INTEGER'
+    if number_is_decimal?(num_text)
+      set kid = HeyTokens.TOK_DECIMAL()
+      set kname = 'DECIMAL'
+    end
+    let end_col = buffer.column + (next_off - off)
+    let tok = make_token_direct(kid, kname, num_text, buffer.source_file_id, buffer.line, buffer.column, buffer.line, end_col)
+    return HeyTokenBuffer.append(buffer, tok, next_off, buffer.line, end_col)
+  end
+  return nil
+end
+
+private fn tokenizer_step_at_cursor(source_text, source_bytes, buffer)
+  let off = buffer.cursor_offset
+  let code = byte_at(source_bytes, off)
+  let trivia = lex_trivia_step(source_text, source_bytes, buffer, code)
+  if trivia != nil
+    return trivia
+  end
+  let lit_step = lex_literal_or_heredoc_step(source_text, source_bytes, buffer, code)
+  if lit_step != nil
+    return lit_step
+  end
+  let word_step = lex_word_or_number_step(source_text, source_bytes, buffer, code)
+  if word_step != nil
+    return word_step
+  end
+  let punct = punct_token_spec(code)
+  if punct != nil
+    let ptok = make_token_direct(punct.id, punct.kind, punct.text, buffer.source_file_id, buffer.line, buffer.column, buffer.line, buffer.column + 1)
+    return HeyTokenBuffer.append(buffer, ptok, off + 1, buffer.line, buffer.column + 1)
+  end
+  let op_text = HeyOperatorTokens.read_longest_operator_spelling(source_text, off)
+  if op_text != ''
+    let w = len(op_text)
+    let okind = operator_kind_id_and_name(op_text)
+    let otok = make_token_direct(okind.id, okind.kind, op_text, buffer.source_file_id, buffer.line, buffer.column, buffer.line, buffer.column + w)
+    return HeyTokenBuffer.append(buffer, otok, off + w, buffer.line, buffer.column + w)
+  end
+  let unk = make_token_direct(HeyTokens.TOK_UNKNOWN(), 'UNKNOWN', slice(source_text, off, 1), buffer.source_file_id, buffer.line, buffer.column, buffer.line, buffer.column + 1)
+  return HeyTokenBuffer.append(buffer, unk, off + 1, buffer.line, buffer.column + 1)
+end
+
+private fn read_source_file_into_admission(source_file)
+  let source_text = source_file.text
+  let source_length = len(source_text)
+  let source_bytes = Bytes.from_text(source_text, 'utf8')
+  let cursor = HeyTokenBuffer.start(source_file.file_id)
+  let tokens = []
+  let symbols = HeySymbolInterner.empty()
+  let ident_kid = HeyTokens.TOK_IDENTIFIER()
+  let scanning = true
+  while scanning
+    if cursor.cursor_offset >= source_length
+      set scanning = false
+    else
+      let prev_off = cursor.cursor_offset
+      let step = tokenizer_step_at_cursor(source_text, source_bytes, cursor)
+      for step_tok in step.tokens
+        if step_tok.kind_id == ident_kid
+          let interned = HeySymbolInterner.intern(symbols, step_tok.text)
+          let sym_id = interned.id
+          set symbols = interned.table
+          set interned = nil
+          set tokens = push(tokens, {...step_tok, sym_id: sym_id})
+        else
+          set tokens = push(tokens, step_tok)
+        end
+      end
+      set cursor = HeyTokenBuffer.clear_tokens(step)
+      if cursor.cursor_offset <= prev_off
+        set scanning = false
+      end
+    end
+  end
+  set tokens = push(tokens, make_token_direct(HeyTokens.TOK_EOF(), 'EOF', '', cursor.source_file_id, cursor.line, cursor.column, cursor.line, cursor.column))
+  return {version: 1, source_text: source_text, tokens: tokens, symbols: symbols}
+end
+
+fn read_source_file_into_tokens(source_file)
+  return read_source_file_into_admission(source_file).tokens
+end
+
+fn read_source_text_into_tokens(source_text)
+  return read_source_file_into_admission(make_synthetic_source_text_file(source_text)).tokens
+end
+
+fn read_source_text_into_lexical_admission(source_text)
+  return read_source_file_into_admission(make_synthetic_source_text_file(source_text))
+end

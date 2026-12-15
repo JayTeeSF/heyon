@@ -15,10 +15,10 @@ module NativeRuntimeObjects
     compiler_path = File.realpath(compiler_path)
     compiler_hash = Digest::SHA256.file(compiler_path).hexdigest
     version = run.call('runtime-compiler-version', [compiler, '--version'])
-    cflags = Shellwords.split(run.call('runtime-tls-cflags', [root+'/bin/subcmds/jayotee-openssl-flags', 'cflags']))
-    jyt_version = run.call('runtime-version', [root+'/bin/subcmds/jayotee-version', 'current']).strip
-    sources = ['runtime/jyt_runtime_bundle.c']
-    flags = [*target_flags(profile), '-O0', '-g', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', '-DHEY_RUNTIME_TEST_HOOKS=1', '-DHEY_VERSION="'+jyt_version+'"', '-I'+root+'/runtime', *cflags]
+    cflags = Shellwords.split(run.call('runtime-tls-cflags', [root+'/bin/subcmds/heyon-openssl-flags', 'cflags']))
+    hey_version = run.call('runtime-version', [root+'/bin/subcmds/heyon-version', 'current']).strip
+    sources = ['runtime/hey_runtime_bundle.c']
+    flags = [*target_flags(profile), '-O0', '-g', '-Wall', '-Wextra', '-Werror', '-std=c11', '-pthread', '-DHEY_RUNTIME_TEST_HOOKS=1', '-DHEY_VERSION="'+hey_version+'"', '-I'+root+'/runtime', *cflags]
     rows = sources.map do |source|
       object = out+'/'+File.basename(source, '.c')+'.o'
       dependencies = object+'.d'

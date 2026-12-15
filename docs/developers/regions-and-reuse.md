@@ -1,10 +1,10 @@
-# Regions and reuse: how JAyoTee avoids per-value allocation, and why it is correct
+# Regions and reuse: how Heyon avoids per-value allocation, and why it is correct
 
-Status: shipped and active in `v0.1.7` across `stdlib/JytMirFacts.jyt`, `stdlib/JytMirLiveness.jyt`, `stdlib/JytMirOwnership.jyt`, `stdlib/JytMirVerify.jyt`, and the `REGIONS` slab arena in the C OS `PAL` (`jyt_region_push` / `jyt_region_pop`). Run `jayotee explain --ownership --regions FILE.jyt` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Escape, borrow, Perceus reuse, and region facts are computed over structured `JytIr.jyt` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `JytMirVerify.jyt` before LLVM emission. The design notes below explain why each invariant holds.
+Status: shipped and active in `v0.1.7` across `stdlib/HeyMirFacts.hey`, `stdlib/HeyMirLiveness.hey`, `stdlib/HeyMirOwnership.hey`, `stdlib/HeyMirVerify.hey`, and the `REGIONS` slab arena in the C OS `PAL` (`hey_region_push` / `hey_region_pop`). Run `heyon explain --ownership --regions FILE.hey` on any program to inspect which bindings stay in a region, get scalar-replaced, or reuse memory in place. Escape, borrow, Perceus reuse, and region facts are computed over structured `HeyIr.hey` SSA-MIR graphs from numeric `(unit_id, node_id)` call identities — never from operation spellings or raw MIR text — and independently verified by `HeyMirVerify.hey` before LLVM emission. The design notes below explain why each invariant holds.
 
 ## The problem
 
-JAyoTee values are immutable. A program that builds a record, reads it and drops it pays for one allocation per
+Heyon values are immutable. A program that builds a record, reads it and drops it pays for one allocation per
 record, one reference-count update per share, and one free per record, walked one value at a time. Programs
 that build trees (a parsed document, a JSON response, a syntax tree, a binary tree) or rebuild a record per
 loop iteration spend most of their time in `malloc`, `free` and the release walk, not in their own logic.
@@ -18,7 +18,7 @@ Two well-studied techniques remove that cost without changing what a program mea
   Lean 4's reset/reuse). When a value is uniquely owned and dead after an operation, the operation writes its
   result into the dead value's memory instead of allocating.
 
-JAyoTee uses both. Which one applies at a site is decided from the same facts (below); neither is ever chosen by
+Heyon uses both. Which one applies at a site is decided from the same facts (below); neither is ever chosen by
 recognising a program, a function name or a benchmark.
 
 ## Rule zero: no special cases
@@ -85,13 +85,13 @@ a unique, dead-after record of the same shape writes into the old record's memor
 
 F2 and F4 are dataflow facts over the same control flow, solved by one worklist solver over bit sets (forward
 for "definitely consumed", backward for liveness and last use), as in any compiler textbook (see also
-static analysis research on uninitialized locals). JAyoTee's immutability
+static analysis research on uninitialized locals). Heyon's immutability
 keeps every transfer function simple: only local bindings change, there is no aliasing through mutation, and
 a `let` that is never `set` is assigned exactly once.
 
 ## Lowering
 
-- **Region scope entry**: `jyt_region_push` makes a new region the thread's active region.
+- **Region scope entry**: `hey_region_push` makes a new region the thread's active region.
 - **Allocation**: while a region is active, record and array headers with their entry storage, and inline
   string backings, are carved from the region's blocks (a pointer bump) and carry a region flag in their
   header. Everything else (keys, hash indexes, adopted string buffers, I/O handles) is allocated as usual.
@@ -99,7 +99,7 @@ a `let` that is never `set` is assigned exactly once.
   before, so copy-on-write's uniqueness test stays valid. The only difference is the last step: when a
   region object's count reaches zero, it tells its region (one atomic decrement of the region's live-object
   count) instead of calling `free`.
-- **Region scope exit**: `jyt_region_pop` marks the region closed. If its live-object count is zero, its
+- **Region scope exit**: `hey_region_pop` marks the region closed. If its live-object count is zero, its
   blocks go back to a per-thread pool at once; otherwise the region stays alive and is returned when its last
   object dies.
 - **Failure**: a runtime error that unwinds through a region scope pops the region (the recovery record holds
@@ -112,7 +112,7 @@ The count is incremented for every object carved from the region and decremented
 runtime would have called `free` on that object, which reference counting already guarantees happens only after
 the last reference is gone. So no reference into region memory can exist when the memory is reused. This holds
 whatever MIR concluded; MIR's facts only decide where regions are opened, which affects how soon memory comes
-back and how much allocation work is saved. A checked mode (`JYT_RC_ASSERT=1`) also verifies reference-count and region-storage invariants during testing.
+back and how much allocation work is saved. A checked mode (`HEY_RC_ASSERT=1`) also verifies reference-count and region-storage invariants during testing.
 
 ## Choosing between a region and reuse
 

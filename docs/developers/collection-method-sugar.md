@@ -2,7 +2,7 @@
 
 Receiver syntax is an import form, not prototype mutation. Select the collection functions and permit dotted form explicitly:
 
-```jayotee
+```heyon
 import 'stdlib:Collections' \
   exposing: [uniq, includes?, empty?, take, sort] \
   forms: [:dotted]
@@ -15,21 +15,21 @@ says names.empty?
 
 The resolver lowers:
 
-```jayotee
+```heyon
 names.uniq
 names.includes?('Lin')
 ```
 
 into ordinary calls:
 
-```jayotee
+```heyon
 uniq(names)
 includes?(names, 'Lin')
 ```
 
 The receiver is argument one. Direct qualified calls remain direct:
 
-```jayotee
+```heyon
 import 'stdlib:Collections'
 
 says Collections.uniq(names).to_json
@@ -39,7 +39,7 @@ says Collections.uniq(names).to_json
 
 A receiver chain may begin with a variable, literal, index, call result, or previous receiver call:
 
-```jayotee
+```heyon
 import 'stdlib:Collections' \
   exposing: [sort, take, first] \
   forms: [:dotted]
@@ -56,7 +56,7 @@ Each segment resolves separately and becomes a nested ordinary call.
 
 Ordinary collection transforms are synchronous and eager. Parallel work is explicit through workers, Jobs, or Streams:
 
-```jayotee
+```heyon
 import 'stdlib:Streams' exposing: [map, collect] forms: [:dotted]
 
 let transformed = values
@@ -64,4 +64,4 @@ let transformed = values
   .collect()
 ```
 
-Imports control the receiver vocabulary in each file. JAyoTee does not patch a global method table.
+Imports control the receiver vocabulary in each file. Heyon does not patch a global method table.

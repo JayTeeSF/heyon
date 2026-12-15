@@ -1,4 +1,4 @@
-# JAyoTee-lang Architecture Standard
+# Heyon-lang Architecture Standard
 
 This document describes the design boundary used when deciding whether a capability belongs in the language, runtime, standard library, or a third-party package.
 
@@ -63,7 +63,7 @@ The language owns the small semantic distinction between stateful actors, statel
 
 ## Data model rule
 
-JAyoTee-lang owns core values. JSON is a codec.
+Heyon-lang owns core values. JSON is a codec.
 
 The current runtime still uses legacy `HeyJsonObject` names internally, but the language direction is:
 
@@ -101,7 +101,7 @@ Core values are immutable from user code. Runtime implementations may use privat
 
 Shapes must preserve this rule. A shape is immutable metadata about a value's structure, not a mutable hidden class that can change an existing value in place.
 
-```jayotee
+```heyon
 let user = {name: 'Ada', visits: 1}
 let original = shape_id(user)
 let next = {...user, city: 'SF'}

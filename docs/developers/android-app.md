@@ -1,25 +1,25 @@
-# Build and launch a native JAyoTee Android application
+# Build and launch a native Heyon Android application
 
-The Android application command compiles ordinary annotation-free JAyoTee through
+The Android application command compiles ordinary annotation-free Heyon through
 semantic HIR, ABI MIR, and direct LLVM into real Android ELF objects. It then
 generates an Android Studio/Gradle project whose JNI library links those objects
-with the JAyoTee runtime and calls the JAyoTee manifest and action functions. The build
+with the Heyon runtime and calls the Heyon manifest and action functions. The build
 publishes `src/app.exports`, one row per function the host calls
 (`export <name> <symbol> <result> <params>`); the JNI glue calls those symbols
-with boxed JAyoTee values and never builds a symbol from a function name.
+with boxed Heyon values and never builds a symbol from a function name.
 
 The project targets the 64-bit ABIs (`arm64-v8a`, `x86_64`) at Android API 29
 or later, and needs the Android NDK (`ANDROID_NDK_HOME`, or an NDK under
 `~/Library/Android/sdk/ndk`).
 
 The Java Activity is a platform host. Application policy and observable action
-behavior remain ordinary JAyoTee source.
+behavior remain ordinary Heyon source.
 
 ## Application source
 
-```jayotee
+```heyon
 fn android_app_manifest()
-  return %q({"title":"JAyoTee Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native JAyoTee"})
+  return %q({"title":"Heyon Native Android","body":"Compiled through HIR, MIR, and direct LLVM","button":"Call native Heyon"})
 end
 
 fn android_action_code(action_id)
@@ -30,7 +30,7 @@ fn android_action_code(action_id)
 end
 ```
 
-The maintained example is `examples/mobile/native_android_app.jyt`.
+The maintained example is `examples/mobile/native_android_app.hey`.
 
 ## Generate the project
 
@@ -38,8 +38,8 @@ The maintained example is `examples/mobile/native_android_app.jyt`.
 cd "$HOME/dev/hey-lang"
 rm -rf "$HOME/dev/hey-android-app"
 
-./bin/jayotee mobile android app \
-  --source examples/mobile/native_android_app.jyt \
+./bin/heyon mobile android app \
+  --source examples/mobile/native_android_app.hey \
   --out "$HOME/dev/hey-android-app" \
   --plan-only
 ```
@@ -47,7 +47,7 @@ rm -rf "$HOME/dev/hey-android-app"
 The portable plan emits and verifies:
 
 ```text
-src/app.jyt
+src/app.hey
 src/app.ll
 src/app-android.ll
 src/app.exports
@@ -91,7 +91,7 @@ The maintained host renders a package-shaped screen descriptor with:
 - accessibility content descriptions derived from stable element IDs.
 
 This vocabulary is executable target evidence, not language syntax or a stable
-stdlib API. It is an input to future `jyt_mobile`/`jyt_android` package design.
+stdlib API. It is an input to future `hey_mobile`/`hey_android` package design.
 
 ## Build and launch
 
@@ -101,8 +101,8 @@ A configured host needs Gradle, an Android SDK, an Android NDK, and adb:
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/NDK_VERSION"
 
-./bin/jayotee mobile android app \
-  --source examples/mobile/native_android_app.jyt \
+./bin/heyon mobile android app \
+  --source examples/mobile/native_android_app.hey \
   --out "$HOME/dev/hey-android-app" \
   --build \
   --launch
@@ -113,7 +113,7 @@ Target a specific device or emulator:
 ```sh
 adb devices
 
-./bin/jayotee mobile android app \
+./bin/heyon mobile android app \
   --out "$HOME/dev/hey-android-app" \
   --build \
   --launch \
@@ -122,7 +122,7 @@ adb devices
 
 ## Evidence boundary
 
-Project generation proves the ordinary-JAyoTee compiler path, native ELF objects,
+Project generation proves the ordinary-Heyon compiler path, native ELF objects,
 JNI callbacks, and native Android view host. `--build` proves a debug APK on a
 configured Android toolchain. `--launch` proves installation and Activity
 execution on a target device or emulator.
@@ -130,4 +130,4 @@ execution on a target device or emulator.
 These are not Play release receipts. Production lifecycle adapters, Keystore,
 BiometricPrompt, WorkManager, notifications, signing, AAB generation, and Play
 publication remain package/application work. Reusable UI and lifecycle behavior
-belongs in `jyt_mobile` and `jyt_android` package candidates, not new syntax.
+belongs in `hey_mobile` and `hey_android` package candidates, not new syntax.

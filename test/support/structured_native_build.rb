@@ -8,9 +8,9 @@
 #                                   runtime object link-ll compiles once, so a gate building several programs passes one WORK.
 #   OUTPUT.actor_operations.json    one row per actor operation: kind, runtime symbol, whether it supervises
 #
-#   [PIPELINE=build/jyt-selfc-pipeline-product] [TOOLCHAIN=build/jyt-toolchain] ruby test/support/structured_native_build.rb SOURCE OUTPUT
+#   [PIPELINE=build/hey-selfc-pipeline-product] [TOOLCHAIN=build/hey-toolchain] ruby test/support/structured_native_build.rb SOURCE OUTPUT
 #
-# PIPELINE is a declared prerequisite of every gate that uses this (make build/jyt-selfc-pipeline-product; the
+# PIPELINE is a declared prerequisite of every gate that uses this (make build/hey-selfc-pipeline-product; the
 # restructure ratchet builds it first). A refusal at any phase fails the build with that phase named; nothing falls back.
 require 'json'; require 'open3'; require 'fileutils'
 
@@ -18,11 +18,11 @@ module StructuredNativeBuild
   ROOT = File.expand_path('../..', __dir__)
 
   # Returns [ok, failed_phase_or_nil, physical_path_or_message]; on success OUTPUT is the program.
-  def self.build(source, output, work: nil, pipeline: ENV.fetch('PIPELINE', ROOT + '/build/jyt-selfc-pipeline-product'))
+  def self.build(source, output, work: nil, pipeline: ENV.fetch('PIPELINE', ROOT + '/build/hey-selfc-pipeline-product'))
     source = File.expand_path(source); output = File.expand_path(output)
-    return [false, 'pipeline', "no pipeline at #{pipeline}; it is a declared prerequisite: make build/jyt-selfc-pipeline-product"] unless File.executable?(pipeline)
+    return [false, 'pipeline', "no pipeline at #{pipeline}; it is a declared prerequisite: make build/hey-selfc-pipeline-product"] unless File.executable?(pipeline)
     work = File.expand_path(work || output + '.work'); FileUtils.mkdir_p(work)
-    prefix = work + '/' + File.basename(source, '.jyt')
+    prefix = work + '/' + File.basename(source, '.hey')
     env = { 'PIPELINE' => File.expand_path(pipeline) }
     stdout, _, status = Open3.capture3(env, 'sh', ROOT + '/test/lib/structured_build.sh', ROOT, source, prefix, chdir: ROOT)
     unless status.success?
@@ -45,11 +45,11 @@ module StructuredNativeBuild
           operations << { 'kind' => operation['kind'], 'symbol' => node.dig('abi', 'symbol'), 'supervises' => operation.key?('restart_limit'),
                           'actor' => operation['actor_label'], 'line' => operation.dig('origin', 'span', 'line') }
         elsif node['op'] == 32
-          sym = node.dig('attributes', 'actor_target') ? 'jyt_llvm_actor_spawn_record_values' : 'jyt_llvm_actor_spawn_definition_values'
+          sym = node.dig('attributes', 'actor_target') ? 'hey_llvm_actor_spawn_record_values' : 'hey_llvm_actor_spawn_definition_values'
           operations << { 'kind' => 'actor_spawn', 'symbol' => sym, 'supervises' => false,
                           'actor' => node.dig('attributes', 'actor_name'), 'line' => node.dig('origin', 'span', 'line') }
         elsif node['op'] == 33
-          sym = node.dig('attributes', 'actor_target') ? 'jyt_llvm_actor_supervise_record' : 'jyt_llvm_actor_supervise_definition_values'
+          sym = node.dig('attributes', 'actor_target') ? 'hey_llvm_actor_supervise_record' : 'hey_llvm_actor_supervise_definition_values'
           operations << { 'kind' => 'actor_supervise', 'symbol' => sym, 'supervises' => true,
                           'actor' => node.dig('attributes', 'actor_name'), 'line' => node.dig('origin', 'span', 'line') }
         end

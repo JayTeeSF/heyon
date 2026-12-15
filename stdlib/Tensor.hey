@@ -1,0 +1,818 @@
+# Immutable contiguous N-D numeric tensors backed by Apple Accelerate AMX, Metal 4 Unified Memory, and lazy dlopen CUDA/OpenBLAS.
+
+import 'stdlib:Json'
+import 'stdlib:Result'
+
+private extern fn tensor_devices_ext() = hey_llvm_tensor_devices_value() -> boxed
+private extern fn tensor_device_info_ext() = hey_llvm_tensor_device_info_value() -> boxed
+private extern fn tensor_last_backend_ext() = hey_llvm_tensor_last_backend_value() -> boxed
+
+private extern fn tensor_zeros_ext(shape, dtype, device) = hey_llvm_tensor_zeros_value(boxed, boxed, boxed) -> boxed
+private extern fn tensor_full_ext(shape, fill_val, dtype, device) = hey_llvm_tensor_full_value(boxed, f64, boxed, boxed) -> boxed
+private extern fn tensor_from_array_ext(data, shape, dtype, device) = hey_llvm_tensor_from_array_value(boxed, boxed, boxed, boxed) -> boxed
+private extern fn tensor_from_bytes_ext(bytes, shape, dtype, device) = hey_llvm_tensor_from_bytes_value(boxed, boxed, boxed, boxed) -> boxed
+private extern fn tensor_to_bytes_ext(t) = hey_llvm_tensor_to_bytes_value(boxed) -> boxed
+private extern fn tensor_to_array_ext(t) = hey_llvm_tensor_to_array_value(boxed) -> boxed
+private extern fn tensor_to_flat_array_ext(t) = hey_llvm_tensor_to_flat_array_value(boxed) -> boxed
+private extern fn tensor_at_ext(t, indices) = hey_llvm_tensor_at_value(boxed, boxed) -> boxed
+private extern fn tensor_set_at_ext(t, indices, value) = hey_llvm_tensor_set_at_value(boxed, boxed, f64) -> boxed
+
+private extern fn tensor_shape_ext(t) = hey_llvm_tensor_shape_value(boxed) -> boxed
+private extern fn tensor_strides_ext(t) = hey_llvm_tensor_strides_value(boxed) -> boxed
+private extern fn tensor_dtype_ext(t) = hey_llvm_tensor_dtype_value(boxed) -> boxed
+private extern fn tensor_device_ext(t) = hey_llvm_tensor_device_value(boxed) -> boxed
+private extern fn tensor_numel_ext(t) = hey_llvm_tensor_numel_i64(boxed) -> i64
+private extern fn tensor_ndim_ext(t) = hey_llvm_tensor_ndim_i64(boxed) -> i64
+private extern fn tensor_nbytes_ext(t) = hey_llvm_tensor_nbytes_i64(boxed) -> i64
+private extern fn tensor_to_device_ext(t, device) = hey_llvm_tensor_to_device_value(boxed, boxed) -> boxed
+private extern fn tensor_to_dtype_ext(t, dtype) = hey_llvm_tensor_to_dtype_value(boxed, boxed) -> boxed
+private extern fn tensor_reshape_ext(t, shape) = hey_llvm_tensor_reshape_value(boxed, boxed) -> boxed
+private extern fn tensor_transpose_ext(t, dim0, dim1) = hey_llvm_tensor_transpose_value(boxed, i64, i64) -> boxed
+private extern fn tensor_contiguous_ext(t) = hey_llvm_tensor_contiguous_value(boxed) -> boxed
+
+private extern fn tensor_matmul_ext(a, b) = hey_llvm_tensor_matmul_value(boxed, boxed) -> boxed
+private extern fn tensor_matmul_pipelined_ext(a, b, repeats) = hey_llvm_tensor_matmul_pipelined_value(boxed, boxed, i64) -> boxed
+private extern fn tensor_add_ext(a, b) = hey_llvm_tensor_add_value(boxed, boxed) -> boxed
+private extern fn tensor_sub_ext(a, b) = hey_llvm_tensor_sub_value(boxed, boxed) -> boxed
+private extern fn tensor_mul_ext(a, b) = hey_llvm_tensor_mul_value(boxed, boxed) -> boxed
+private extern fn tensor_scale_ext(a, scalar) = hey_llvm_tensor_scale_value(boxed, f64) -> boxed
+private extern fn tensor_sum_ext(a) = hey_llvm_tensor_sum_f64(boxed) -> f64
+private extern fn tensor_mean_ext(a) = hey_llvm_tensor_mean_f64(boxed) -> f64
+private extern fn tensor_sum_axis_ext(a, axis) = hey_llvm_tensor_sum_axis_value(boxed, i64) -> boxed
+private extern fn tensor_argmax_rows_ext(a) = hey_llvm_tensor_argmax_rows_value(boxed) -> boxed
+private extern fn tensor_top_k_rows_ext(a, k) = hey_llvm_tensor_top_k_rows_value(boxed, i64) -> boxed
+private extern fn tensor_max_abs_diff_ext(a, b) = hey_llvm_tensor_max_abs_diff_f64(boxed, boxed) -> f64
+
+private extern fn tensor_relu_ext(a) = hey_llvm_tensor_relu_value(boxed) -> boxed
+private extern fn tensor_relu_backward_ext(grad_out, x) = hey_llvm_tensor_relu_backward_value(boxed, boxed) -> boxed
+private extern fn tensor_gelu_ext(a) = hey_llvm_tensor_gelu_value(boxed) -> boxed
+private extern fn tensor_gelu_backward_ext(grad_out, x) = hey_llvm_tensor_gelu_backward_value(boxed, boxed) -> boxed
+private extern fn tensor_softmax_ext(a) = hey_llvm_tensor_softmax_value(boxed) -> boxed
+private extern fn tensor_softmax_backward_ext(grad_out, probs) = hey_llvm_tensor_softmax_backward_value(boxed, boxed) -> boxed
+private extern fn tensor_layer_norm_ext(a, eps) = hey_llvm_tensor_layer_norm_value(boxed, f64) -> boxed
+private extern fn tensor_layer_norm_backward_ext(grad_out, x, eps) = hey_llvm_tensor_layer_norm_backward_value(boxed, boxed, f64) -> boxed
+private extern fn tensor_batched_attention_ext(q, k, v, causal) = hey_llvm_tensor_batched_attention_value(boxed, boxed, boxed, i64) -> boxed
+private extern fn tensor_batched_attention_backward_ext(grad_out, q, k, v, weights) = hey_llvm_tensor_batched_attention_backward_value(boxed, boxed, boxed, boxed, boxed) -> boxed
+private extern fn tensor_mse_loss_ext(pred, target) = hey_llvm_tensor_mse_loss_f64(boxed, boxed) -> f64
+private extern fn tensor_mse_backward_ext(pred, target) = hey_llvm_tensor_mse_backward_value(boxed, boxed) -> boxed
+private extern fn tensor_sgd_step_ext(param, grad, lr) = hey_llvm_tensor_sgd_step_value(boxed, boxed, f64) -> boxed
+
+private extern fn tensor_flash_attention_ext(q, k, v, causal) = hey_llvm_tensor_flash_attention_value(boxed, boxed, boxed, i64) -> boxed
+private extern fn tensor_rms_norm_ext(x, weight, eps) = hey_llvm_tensor_rms_norm_value(boxed, boxed, f64) -> boxed
+private extern fn tensor_layer_norm_residual_ext(x, residual, gamma, beta, eps) = hey_llvm_tensor_layer_norm_residual_value(boxed, boxed, boxed, boxed, f64) -> boxed
+private extern fn tensor_silu_ext(a) = hey_llvm_tensor_silu_value(boxed) -> boxed
+private extern fn tensor_swiglu_ext(gate, up) = hey_llvm_tensor_swiglu_value(boxed, boxed) -> boxed
+private extern fn tensor_adamw_step_ext(param, grad, m, v, lr, beta1, beta2, eps, weight_decay, step) = hey_llvm_tensor_adamw_step_value(boxed, boxed, boxed, boxed, f64, f64, f64, f64, f64, i64) -> boxed
+private extern fn tensor_quantize_int8_ext(t, group_size) = hey_llvm_tensor_quantize_int8_value(boxed, i64) -> boxed
+private extern fn tensor_quantize_int4_ext(t, group_size) = hey_llvm_tensor_quantize_int4_value(boxed, i64) -> boxed
+private extern fn tensor_dequantize_ext(q) = hey_llvm_tensor_dequantize_value(boxed) -> boxed
+private extern fn tensor_matmul_quantized_ext(x, q_weight) = hey_llvm_tensor_matmul_quantized_value(boxed, boxed) -> boxed
+private extern fn tensor_graph_eval_ext(ops, a_ids, b_ids, scalars, inputs, out_ids, dev) = hey_llvm_tensor_graph_eval_value(boxed, boxed, boxed, boxed, boxed, boxed, boxed) -> boxed
+
+private fn tensor_json_resolve_dtype(dtype)
+  if dtype == nil
+    return Result.ok('f64')
+  end
+  if type(dtype) != 'string'
+    return Result.error_with('tensor_invalid_dtype', "tensor: dtype must be a String ('f64', 'f32', 'i64', 'f16', or 'bf16')")
+  end
+  if dtype == 'f64' or dtype == 'f32' or dtype == 'i64' or dtype == 'f16' or dtype == 'bf16'
+    return Result.ok(dtype)
+  end
+  return Result.error_with('tensor_invalid_dtype', "tensor: unsupported dense dtype (expected 'f64', 'f32', 'i64', 'f16', or 'bf16')")
+end
+
+private fn tensor_json_resolve_device(device)
+  if device == nil
+    return Result.ok('auto')
+  end
+  if type(device) != 'string'
+    return Result.error_with('tensor_invalid_device', "tensor: device must be a String ('auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')")
+  end
+  if device == 'auto' or device == 'cpu' or device == 'scalar'
+    return Result.ok(device)
+  end
+  if device == 'gpu' or device == 'metal' or device == 'cuda'
+    let info = tensor_device_info_ext()
+    if device == 'metal' and !info.metal_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.metal() requested but Metal GPU backend is unavailable on this host')
+    end
+    if device == 'cuda' and !info.cuda_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.cuda() requested but CUDA GPU backend is unavailable on this host')
+    end
+    if !info.gpu_available
+      return Result.error_with('tensor_device_unavailable', 'tensor: Device.gpu() requested but no GPU backend (Metal/CUDA) is available on this host')
+    end
+    return Result.ok(device)
+  end
+  return Result.error_with('tensor_invalid_device', "tensor: unknown device (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')")
+end
+
+private fn tensor_json_validate_shape(shape)
+  if type(shape) != 'array'
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape must be an Array of non-negative integers')
+  end
+  let ndim = len(shape)
+  if ndim > 32
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape rank exceeds maximum (32)')
+  end
+  let numel = 1
+  let i = 0
+  while i < ndim
+    let d = shape[i]
+    if type(d) != 'integer'
+      return Result.error_with('tensor_invalid_shape', 'tensor: shape elements must be integers')
+    end
+    if d < 0
+      return Result.error_with('tensor_invalid_shape', 'tensor: shape dimensions must be non-negative')
+    end
+    if d == 0
+      set numel = 0
+    elsif numel > 0
+      if d > 9223372036854775807 / numel
+        return Result.error_with('tensor_invalid_shape', 'tensor: shape element count overflows size_t')
+      end
+      set numel = numel * d
+    end
+    set i = i + 1
+  end
+  return Result.ok(numel)
+end
+
+private fn tensor_json_check_leaf(v, dtype)
+  let t = type(v)
+  if dtype == 'i64'
+    if t != 'integer'
+      return Result.error_with('tensor_invalid_json', 'tensor.from_json: i64 tensor requires integer JSON elements')
+    end
+    if v < -9223372036854775808 or v > 9223372036854775807
+      return Result.error_with('tensor_invalid_json', 'tensor.from_json: integer element out of i64 range')
+    end
+    return nil
+  end
+  if t != 'float' and t != 'integer'
+    return Result.error_with('tensor_invalid_json', 'tensor.from_json: expected numeric JSON element')
+  end
+  if t == 'integer' and (v < -9223372036854775808 or v > 9223372036854775807) and len(to_s(v)) > 309
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: JSON float out of range')
+  end
+  if dtype == 'f64'
+    return nil
+  end
+  let av = to_f(v)
+  if av < 0.0
+    set av = 0.0 - av
+  end
+  if dtype == 'f32' and av > 3.4028234663852886e38
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows f32 range')
+  end
+  if dtype == 'f16' and av > 65504.0
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows f16 range')
+  end
+  if dtype == 'bf16' and av > 3.3895313892515355e38
+    return Result.error_with('tensor_non_finite', 'tensor.from_json: float value overflows bf16 range')
+  end
+  return nil
+end
+
+private fn tensor_json_walk_known(node, dtype, count_in, cap)
+  if type(node) != 'array'
+    if count_in >= cap
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: JSON contains more elements than shape capacity')
+    end
+    let err = tensor_json_check_leaf(node, dtype)
+    if err != nil
+      return err
+    end
+    return Result.ok(count_in + 1)
+  end
+  let n = len(node)
+  let cnt = count_in
+  let i = 0
+  while i < n
+    let el = node[i]
+    if type(el) == 'array'
+      let sub = tensor_json_walk_known(el, dtype, cnt, cap)
+      if !sub.ok
+        return sub
+      end
+      set cnt = sub.value
+    else
+      if cnt >= cap
+        return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: JSON contains more elements than shape capacity')
+      end
+      let err = tensor_json_check_leaf(el, dtype)
+      if err != nil
+        return err
+      end
+      set cnt = cnt + 1
+    end
+    set i = i + 1
+  end
+  return Result.ok(cnt)
+end
+
+private fn tensor_json_check_leaf_row(row, dtype, depth, dims, leaf_depth)
+  let ld = leaf_depth
+  if ld < 0
+    set ld = depth + 1
+  elsif ld != depth + 1
+    return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+  end
+  let n = len(row)
+  let i = 0
+  while i < n
+    let el = row[i]
+    if type(el) == 'array'
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    let err = tensor_json_check_leaf(el, dtype)
+    if err != nil
+      return err
+    end
+    set i = i + 1
+  end
+  return Result.ok({dims: dims, leaf_depth: ld})
+end
+
+private fn tensor_json_walk_infer(node, depth, dtype, dims_in, leaf_depth_in)
+  if type(node) != 'array'
+    let err = tensor_json_check_leaf(node, dtype)
+    if err != nil
+      return err
+    end
+    if leaf_depth_in >= 0 and leaf_depth_in != depth
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    return Result.ok({dims: dims_in, leaf_depth: depth})
+  end
+  if depth >= 32
+    return Result.error_with('tensor_invalid_shape', 'tensor: shape rank exceeds maximum (32)')
+  end
+  let n = len(node)
+  let dims = dims_in
+  if depth == len(dims)
+    set dims = push(dims, n)
+  elsif dims[depth] != n
+    return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+  end
+  if n == 0
+    return Result.ok({dims: dims, leaf_depth: leaf_depth_in})
+  end
+  if type(node[0]) != 'array'
+    return tensor_json_check_leaf_row(node, dtype, depth, dims, leaf_depth_in)
+  end
+  let ld = leaf_depth_in
+  let i = 0
+  while i < n
+    let el = node[i]
+    if type(el) != 'array'
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: ragged nested JSON array')
+    end
+    let sub = tensor_json_walk_infer(el, depth + 1, dtype, dims, ld)
+    if !sub.ok
+      return sub
+    end
+    let sv = sub.value
+    set dims = sv.dims
+    set ld = sv.leaf_depth
+    set i = i + 1
+  end
+  return Result.ok({dims: dims, leaf_depth: ld})
+end
+
+private fn tensor_from_json_pure(text, shape, dtype, device)
+  if type(text) != 'string'
+    return Result.error_with('tensor_invalid_json', 'tensor.from_json: expected JSON String')
+  end
+  let r_dt = tensor_json_resolve_dtype(dtype)
+  if !r_dt.ok
+    return r_dt
+  end
+  let r_dev = tensor_json_resolve_device(device)
+  if !r_dev.ok
+    return r_dev
+  end
+  let resolved_dt = r_dt.value
+  let resolved_dev = r_dev.value
+  let expected_numel = -1
+  if shape != nil
+    let r_sh = tensor_json_validate_shape(shape)
+    if !r_sh.ok
+      return r_sh
+    end
+    set expected_numel = r_sh.value
+  end
+  let decoded = Json.decode_result(text)
+  if !decoded.ok
+    return Result.error_with('tensor_invalid_json', decoded.error)
+  end
+  let data = decoded.value
+  let final_shape = shape
+  if shape != nil
+    let walked = tensor_json_walk_known(data, resolved_dt, 0, expected_numel)
+    if !walked.ok
+      return walked
+    end
+    if walked.value != expected_numel
+      return Result.error_with('tensor_shape_mismatch', 'tensor.from_json: expected ' + to_s(expected_numel) + ' numeric elements for shape, got ' + to_s(walked.value))
+    end
+  else
+    let inferred = tensor_json_walk_infer(data, 0, resolved_dt, [], -1)
+    if !inferred.ok
+      return inferred
+    end
+    set final_shape = inferred.value.dims
+    let r_sh2 = tensor_json_validate_shape(final_shape)
+    if !r_sh2.ok
+      return r_sh2
+    end
+  end
+  return Result.ok(tensor_from_array_ext(data, final_shape, resolved_dt, resolved_dev))
+end
+
+module Device
+  exposes auto, cpu, gpu, metal, cuda, scalar, info, devices forms: [:qualified, :dotted]
+
+  fn auto()
+    return 'auto'
+  end
+
+  fn cpu()
+    return 'cpu'
+  end
+
+  fn gpu()
+    return 'gpu'
+  end
+
+  fn metal()
+    return 'metal'
+  end
+
+  fn cuda()
+    return 'cuda'
+  end
+
+  fn scalar()
+    return 'scalar'
+  end
+
+  fn info()
+    return tensor_device_info_ext()
+  end
+
+  fn devices()
+    return tensor_devices_ext()
+  end
+end
+
+module Tensor
+  exposes zeros, zeros_with, ones, ones_with, full, full_with, from_array, from_array_with, from_bytes, from_bytes_with, to_bytes, from_json, from_json_with, to_array, to_flat_array, at, set_at, shape, strides, ndim, numel, nbytes, dtype, device, devices, device_info, last_backend, last_fallback_reason, last_dispatch, to_device, to_dtype, contiguous, tensor?, matmul, matmul_pipelined, add, sub, mul, scale, transpose, transpose_dims, reshape, sum, mean, sum_axis, argmax_rows, top_k_rows, max_abs_diff, relu, relu_backward, gelu, gelu_backward, silu, swiglu, softmax, softmax_backward, layer_norm, layer_norm_with, layer_norm_backward, rms_norm, layer_norm_residual, batched_attention, attention_backward, flash_attention, mse_loss, mse_backward, sgd_step, adamw_step, quantize_int8, quantize_int4, dequantize, matmul_quantized, graph_new, graph_new_with, graph_input, graph_matmul, graph_add, graph_sub, graph_mul, graph_scale, graph_relu, graph_gelu, graph_silu, graph_swiglu, graph_rms_norm, graph_layer_norm, graph_softmax, graph_eval, graph_eval_all, matmul_backward, linear_backward, backward forms: [:qualified, :dotted]
+
+  fn zeros(shape)
+    return tensor_zeros_ext(shape, 'f64', 'auto')
+  end
+
+  fn zeros_with(shape, dtype, device)
+    return tensor_zeros_ext(shape, dtype, device)
+  end
+
+  fn ones(shape)
+    return tensor_full_ext(shape, 1.0, 'f64', 'auto')
+  end
+
+  fn ones_with(shape, dtype, device)
+    return tensor_full_ext(shape, 1.0, dtype, device)
+  end
+
+  fn full(shape, value)
+    return tensor_full_ext(shape, value * 1.0, 'f64', 'auto')
+  end
+
+  fn full_with(shape, value, dtype, device)
+    return tensor_full_ext(shape, value * 1.0, dtype, device)
+  end
+
+  fn from_array(data)
+    return tensor_from_array_ext(data, nil, 'f64', 'auto')
+  end
+
+  fn from_array_with(data, shape, dtype, device)
+    return tensor_from_array_ext(data, shape, dtype, device)
+  end
+
+  fn from_bytes(bytes, shape)
+    return tensor_from_bytes_ext(bytes, shape, 'f64', 'auto')
+  end
+
+  fn from_bytes_with(bytes, shape, dtype, device)
+    return tensor_from_bytes_ext(bytes, shape, dtype, device)
+  end
+
+  fn to_bytes(t)
+    return tensor_to_bytes_ext(t)
+  end
+
+  fn from_json(text, shape = nil)
+    return tensor_from_json_pure(text, shape, 'f64', 'auto')
+  end
+
+  fn from_json_with(text, shape, dtype, device)
+    return tensor_from_json_pure(text, shape, dtype, device)
+  end
+
+  fn to_array(t)
+    return tensor_to_array_ext(t)
+  end
+
+  fn to_flat_array(t)
+    return tensor_to_flat_array_ext(t)
+  end
+
+  fn at(t, indices)
+    return tensor_at_ext(t, indices)
+  end
+
+  fn set_at(t, indices, value)
+    return tensor_set_at_ext(t, indices, value * 1.0)
+  end
+
+  fn shape(t)
+    return tensor_shape_ext(t)
+  end
+
+  fn strides(t)
+    return tensor_strides_ext(t)
+  end
+
+  fn ndim(t)
+    return tensor_ndim_ext(t)
+  end
+
+  fn numel(t)
+    return tensor_numel_ext(t)
+  end
+
+  fn nbytes(t)
+    return tensor_nbytes_ext(t)
+  end
+
+  fn dtype(t)
+    return tensor_dtype_ext(t)
+  end
+
+  fn device(t)
+    return tensor_device_ext(t)
+  end
+
+  fn devices()
+    return tensor_devices_ext()
+  end
+
+  fn device_info()
+    return tensor_device_info_ext()
+  end
+
+  fn last_backend()
+    return tensor_last_backend_ext()
+  end
+
+  fn last_fallback_reason()
+    let info = tensor_device_info_ext()
+    return info.last_fallback_reason
+  end
+
+  fn last_dispatch()
+    let info = tensor_device_info_ext()
+    return {
+      backend: info.last_backend,
+      fallback_reason: info.last_fallback_reason,
+      policy_reason: info.last_policy_reason,
+      dtype: info.last_dtype,
+      device_requested: info.last_device_requested,
+      setup_us: info.last_setup_us,
+      convert_us: info.last_convert_us,
+      sync_us: info.last_sync_us
+    }
+  end
+
+  fn to_device(t, device)
+    return tensor_to_device_ext(t, device)
+  end
+
+  fn to_dtype(t, dtype)
+    return tensor_to_dtype_ext(t, dtype)
+  end
+
+  fn contiguous(t)
+    return tensor_contiguous_ext(t)
+  end
+
+  fn tensor?(value)
+    return type(value) == 'tensor'
+  end
+
+  fn matmul(a, b)
+    return tensor_matmul_ext(a, b)
+  end
+
+  fn matmul_pipelined(a, b, repeats)
+    return tensor_matmul_pipelined_ext(a, b, repeats)
+  end
+
+  fn add(a, b)
+    return tensor_add_ext(a, b)
+  end
+
+  fn sub(a, b)
+    return tensor_sub_ext(a, b)
+  end
+
+  fn mul(a, b)
+    return tensor_mul_ext(a, b)
+  end
+
+  fn scale(a, scalar)
+    return tensor_scale_ext(a, scalar * 1.0)
+  end
+
+  fn transpose(t)
+    return tensor_transpose_ext(t, -2, -1)
+  end
+
+  fn transpose_dims(t, dim0, dim1)
+    return tensor_transpose_ext(t, dim0, dim1)
+  end
+
+  fn reshape(t, shape)
+    return tensor_reshape_ext(t, shape)
+  end
+
+  fn sum(t)
+    return tensor_sum_ext(t)
+  end
+
+  fn mean(t)
+    return tensor_mean_ext(t)
+  end
+
+  fn sum_axis(t, axis)
+    return tensor_sum_axis_ext(t, axis)
+  end
+
+  fn argmax_rows(t)
+    return tensor_argmax_rows_ext(t)
+  end
+
+  fn top_k_rows(t, k)
+    return tensor_top_k_rows_ext(t, k)
+  end
+
+  fn max_abs_diff(a, b)
+    return tensor_max_abs_diff_ext(a, b)
+  end
+
+  fn relu(t)
+    return tensor_relu_ext(t)
+  end
+
+  fn relu_backward(grad_out, x)
+    return tensor_relu_backward_ext(grad_out, x)
+  end
+
+  fn gelu(t)
+    return tensor_gelu_ext(t)
+  end
+
+  fn gelu_backward(grad_out, x)
+    return tensor_gelu_backward_ext(grad_out, x)
+  end
+
+  fn softmax(t)
+    return tensor_softmax_ext(t)
+  end
+
+  fn softmax_backward(grad_out, probs)
+    return tensor_softmax_backward_ext(grad_out, probs)
+  end
+
+  fn layer_norm(t)
+    return tensor_layer_norm_ext(t, 0.00001)
+  end
+
+  fn layer_norm_with(t, eps)
+    return tensor_layer_norm_ext(t, eps * 1.0)
+  end
+
+  fn layer_norm_backward(grad_out, x, eps)
+    return tensor_layer_norm_backward_ext(grad_out, x, eps * 1.0)
+  end
+
+  fn batched_attention(q, k, v, causal)
+    let flag = 0
+    if causal
+      set flag = 1
+    end
+    return tensor_batched_attention_ext(q, k, v, flag)
+  end
+
+  fn attention_backward(grad_out, q, k, v, weights)
+    return tensor_batched_attention_backward_ext(grad_out, q, k, v, weights)
+  end
+
+  fn mse_loss(pred, target)
+    return tensor_mse_loss_ext(pred, target)
+  end
+
+  fn mse_backward(pred, target)
+    return tensor_mse_backward_ext(pred, target)
+  end
+
+  fn sgd_step(param, grad, lr)
+    return tensor_sgd_step_ext(param, grad, lr * 1.0)
+  end
+
+  fn silu(t)
+    return tensor_silu_ext(t)
+  end
+
+  fn swiglu(gate, up)
+    return tensor_swiglu_ext(gate, up)
+  end
+
+  fn rms_norm(x, weight, eps)
+    return tensor_rms_norm_ext(x, weight, eps * 1.0)
+  end
+
+  fn layer_norm_residual(x, residual, gamma, beta, eps)
+    return tensor_layer_norm_residual_ext(x, residual, gamma, beta, eps * 1.0)
+  end
+
+  fn flash_attention(q, k, v, causal)
+    let flag = 0
+    if causal
+      set flag = 1
+    end
+    return tensor_flash_attention_ext(q, k, v, flag)
+  end
+
+  fn adamw_step(param, grad, m, v, lr, beta1, beta2, eps, weight_decay, step)
+    return tensor_adamw_step_ext(param, grad, m, v, lr * 1.0, beta1 * 1.0, beta2 * 1.0, eps * 1.0, weight_decay * 1.0, step)
+  end
+
+  fn quantize_int8(t, group_size)
+    return tensor_quantize_int8_ext(t, group_size)
+  end
+
+  fn quantize_int4(t, group_size)
+    return tensor_quantize_int4_ext(t, group_size)
+  end
+
+  fn dequantize(q)
+    return tensor_dequantize_ext(q)
+  end
+
+  fn matmul_quantized(x, q_weight)
+    return tensor_matmul_quantized_ext(x, q_weight)
+  end
+
+  private fn graph_append_node(g, op_code, a_id, b_id, scalar_val, inputs_arr)
+    let id = len(g.ops)
+    let dev = g.device
+    let ops = g.ops
+    let a_ids = g.a_ids
+    let b_ids = g.b_ids
+    let scalars = g.scalars
+    let next_g = {
+      kind: 'tensor_graph',
+      device: dev,
+      ops: push(ops, op_code),
+      a_ids: push(a_ids, a_id),
+      b_ids: push(b_ids, b_id),
+      scalars: push(scalars, scalar_val * 1.0),
+      inputs: inputs_arr
+    }
+    return {graph: next_g, id: id}
+  end
+
+  fn graph_new()
+    return {kind: 'tensor_graph', device: 'auto', ops: [], a_ids: [], b_ids: [], scalars: [], inputs: []}
+  end
+
+  fn graph_new_with(dev)
+    return {kind: 'tensor_graph', device: dev, ops: [], a_ids: [], b_ids: [], scalars: [], inputs: []}
+  end
+
+  fn graph_input(g, tensor)
+    let idx = len(g.inputs)
+    let inputs = g.inputs
+    let g_det = {...g, inputs: []}
+    return graph_append_node(g_det, 0, idx, -1, 0.0, push(inputs, tensor))
+  end
+
+  fn graph_matmul(g, a_id, b_id)
+    return graph_append_node(g, 1, a_id, b_id, 0.0, g.inputs)
+  end
+
+  fn graph_add(g, a_id, b_id)
+    return graph_append_node(g, 2, a_id, b_id, 0.0, g.inputs)
+  end
+
+  fn graph_sub(g, a_id, b_id)
+    return graph_append_node(g, 3, a_id, b_id, 0.0, g.inputs)
+  end
+
+  fn graph_mul(g, a_id, b_id)
+    return graph_append_node(g, 4, a_id, b_id, 0.0, g.inputs)
+  end
+
+  fn graph_scale(g, x_id, scalar)
+    return graph_append_node(g, 5, x_id, -1, scalar * 1.0, g.inputs)
+  end
+
+  fn graph_relu(g, x_id)
+    return graph_append_node(g, 6, x_id, -1, 0.0, g.inputs)
+  end
+
+  fn graph_gelu(g, x_id)
+    return graph_append_node(g, 7, x_id, -1, 0.0, g.inputs)
+  end
+
+  fn graph_silu(g, x_id)
+    return graph_append_node(g, 8, x_id, -1, 0.0, g.inputs)
+  end
+
+  fn graph_swiglu(g, gate_id, up_id)
+    return graph_append_node(g, 9, gate_id, up_id, 0.0, g.inputs)
+  end
+
+  fn graph_rms_norm(g, x_id, weight_id, eps)
+    let wid = -1
+    if weight_id != nil
+      set wid = weight_id
+    end
+    return graph_append_node(g, 10, x_id, wid, eps * 1.0, g.inputs)
+  end
+
+  fn graph_layer_norm(g, x_id, eps)
+    return graph_append_node(g, 11, x_id, -1, eps * 1.0, g.inputs)
+  end
+
+  fn graph_softmax(g, x_id)
+    return graph_append_node(g, 12, x_id, -1, 0.0, g.inputs)
+  end
+
+  fn graph_eval_all(g, out_ids)
+    return tensor_graph_eval_ext(g.ops, g.a_ids, g.b_ids, g.scalars, g.inputs, out_ids, g.device)
+  end
+
+  fn graph_eval(g, out_id)
+    let outs = tensor_graph_eval_ext(g.ops, g.a_ids, g.b_ids, g.scalars, g.inputs, [out_id], g.device)
+    return outs[0]
+  end
+
+  fn matmul_backward(grad_out, a, b)
+    let da = Tensor.matmul(grad_out, Tensor.transpose(b))
+    let db = Tensor.matmul(Tensor.transpose(a), grad_out)
+    return {da: da, db: db}
+  end
+
+  fn linear_backward(grad_out, x, weight)
+    let dx = Tensor.matmul(grad_out, Tensor.transpose(weight))
+    let dweight = Tensor.matmul(Tensor.transpose(x), grad_out)
+    let dbias = Tensor.sum_axis(grad_out, 0)
+    return {dx: dx, dweight: dweight, dbias: dbias}
+  end
+
+  fn backward(op_name, grad_out, ctx)
+    if op_name == 'matmul'
+      return Tensor.matmul_backward(grad_out, ctx.a, ctx.b)
+    elsif op_name == 'linear'
+      return Tensor.linear_backward(grad_out, ctx.x, ctx.weight)
+    elsif op_name == 'relu'
+      return {dx: Tensor.relu_backward(grad_out, ctx.x)}
+    elsif op_name == 'gelu'
+      return {dx: Tensor.gelu_backward(grad_out, ctx.x)}
+    elsif op_name == 'softmax'
+      return {dx: Tensor.softmax_backward(grad_out, ctx.probs)}
+    elsif op_name == 'layer_norm'
+      let eps = 0.00001
+      if has?(ctx, 'eps')
+        set eps = ctx.eps
+      end
+      return {dx: Tensor.layer_norm_backward(grad_out, ctx.x, eps)}
+    elsif op_name == 'attention'
+      return Tensor.attention_backward(grad_out, ctx.q, ctx.k, ctx.v, ctx.weights)
+    elsif op_name == 'mse'
+      return {dx: Tensor.mse_backward(ctx.pred, ctx.target)}
+    elsif op_name == 'add'
+      return {da: grad_out, db: grad_out}
+    elsif op_name == 'mul'
+      return {da: Tensor.mul(grad_out, ctx.b), db: Tensor.mul(grad_out, ctx.a)}
+    elsif op_name == 'scale'
+      return {dx: Tensor.scale(grad_out, ctx.scalar)}
+    end
+    fail 'Tensor.backward: unsupported op ' + op_name
+  end
+end

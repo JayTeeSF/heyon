@@ -59,30 +59,30 @@ check() {
 }
 
 note '== CLI =='
-check cli-hello-run       examples/hello.jyt         n n n n
-check cli-spec-selftest   examples/tour_08_web.jyt   n y n y
+check cli-hello-run       examples/hello.hey         n n n n
+check cli-spec-selftest   examples/tour_08_web.hey   n y n y
 
 note '== Web =='
-check web-browser-runtime-parity examples/tour_01_values.jyt n y y n
-check web-dispatch-routes       examples/tour_08_web.jyt    n y n y
-check web-learning-portal-build tools/jyt_learning_portal.jyt n y y y
+check web-browser-runtime-parity examples/tour_01_values.hey n y y n
+check web-dispatch-routes       examples/tour_08_web.hey    n y n y
+check web-learning-portal-build tools/hey_learning_portal.hey n y y y
 
-note '== iOS / Android native-build source (both stage on examples/hello.jyt) =='
-check ios-native-app-simulator     examples/hello.jyt n n n n
-check android-native-project       examples/hello.jyt n n n n
-check ios-structural-sdk           tools/jyt_ios_sdk_stage.jyt     n y y y
-check android-structural-sdk       tools/jyt_android_sdk_stage.jyt n y y y
+note '== iOS / Android native-build source (both stage on examples/hello.hey) =='
+check ios-native-app-simulator     examples/hello.hey n n n n
+check android-native-project       examples/hello.hey n n n n
+check ios-structural-sdk           tools/hey_ios_sdk_stage.hey     n y y y
+check android-structural-sdk       tools/hey_android_sdk_stage.hey n y y y
 
 # Registration is not measurement: these checks assert the SOURCES the actor rows name really carry actor messaging, since a row pointing at an actor-free source would close the gap on paper only.
 note '== Actor-messaging rows added 2026-08-07 (sources must really use actors) =='
-check cli-actor-messaging           examples/tour_03_actors.jyt                 y n n n
-check ios-actor-native-app          examples/mobile/native_ios_actor_app.jyt     y y n y
-check android-actor-native-project  examples/mobile/native_android_actor_app.jyt y y n y
+check cli-actor-messaging           examples/tour_03_actors.hey                 y n n n
+check ios-actor-native-app          examples/mobile/native_ios_actor_app.hey     y y n y
+check android-actor-native-project  examples/mobile/native_android_actor_app.hey y y n y
 # The AppleTV actor row reuses the iOS actor source through the locked hey_ios_tv package, so it is checked by the line immediately above.
 
 note '== Web: the only registered actor-messaging proof =='
-if ! grep -q 'actor Counter' examples/tour_03_actors.jyt 2>/dev/null; then
-  fail "examples/tour_03_actors.jyt no longer defines an actor -- web-browser-runtime-parity's actor claim is unbacked"
+if ! grep -q 'actor Counter' examples/tour_03_actors.hey 2>/dev/null; then
+  fail "examples/tour_03_actors.hey no longer defines an actor -- web-browser-runtime-parity's actor claim is unbacked"
 fi
 if ! grep -q 'actors=true' test/browser_learning_runtime_test.js 2>/dev/null; then
   fail "test/browser_learning_runtime_test.js no longer asserts actors=true"
@@ -100,8 +100,8 @@ note '== CLI: the three ORIGINAL cli rows still carry no actor messaging (their 
 for id in cli-hello-run cli-repl-eval cli-spec-selftest; do
   src=''
   case "$id" in
-    cli-hello-run) src=examples/hello.jyt ;;
-    cli-spec-selftest) src=examples/tour_08_web.jyt ;;
+    cli-hello-run) src=examples/hello.hey ;;
+    cli-spec-selftest) src=examples/tour_08_web.hey ;;
   esac
   if [ -n "$src" ] && has_actor "$src"; then
     fail "$id: $src now contains actor markers -- CLI actor-messaging gap may be closed; update the audit"
@@ -109,7 +109,7 @@ for id in cli-hello-run cli-repl-eval cli-spec-selftest; do
 done
 
 note '== iOS/Android: native-build source is still the trivial hello-world (expected gap) =='
-for src in examples/hello.jyt; do
+for src in examples/hello.hey; do
   if has_actor "$src" || has_json "$src" || has_module "$src"; then
     fail "$src grew actor/json/module content -- the mobile native-build capability gap may be closed; update the audit"
   fi
@@ -118,9 +118,9 @@ done
 # These two were GAP checks and are now COVERAGE checks with the polarity REVERSED: they fail if the registry reference is ever removed again.
 note '== Compiler-defect coverage: web_llvm_serve_record unknown-field-ID =='
 if grep -q 'llvm_web_serve_record' "$REGISTRY" 2>/dev/null; then
-  note "covered: a registry row exercises test/fixtures/compiler/llvm_web_serve_record.hey. web-dispatch-routes and cli-spec-selftest still use the DIFFERENT, unaffected examples/tour_08_web.jyt fixture, which is why a dedicated row was needed."
+  note "covered: a registry row exercises test/fixtures/compiler/llvm_web_serve_record.hey. web-dispatch-routes and cli-spec-selftest still use the DIFFERENT, unaffected examples/tour_08_web.hey fixture, which is why a dedicated row was needed."
 else
-  fail "no registry row exercises test/fixtures/compiler/llvm_web_serve_record.jyt any more -- the authoritative-HIR read of the web serve-record fixture is unwatched by the product matrix again."
+  fail "no registry row exercises test/fixtures/compiler/llvm_web_serve_record.hey any more -- the authoritative-HIR read of the web serve-record fixture is unwatched by the product matrix again."
 fi
 
 note '== Compiler-defect coverage: LLVM-direct typed-JSON boolean array round-trip =='

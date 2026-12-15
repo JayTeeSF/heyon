@@ -5,15 +5,15 @@
 # 1. Retired Stage-0, C-bridge, C-route wrapper, benchmark trees, dead generator scripts, and overlay relics remain absent.
 # 2. Zero .tsv files exist anywhere under compiler/, stdlib/, or tools/ (except tools/product_matrix/registry.tsv).
 # 3. Zero STRING_TABLE or space-padded ' key=val ' lookup blobs exist in compiler/ or stdlib/.
-# 4. Zero 'jyt_llvm_' / 'hey_str_' / 'hey_sds_' / 'hey_frame_' / 'hey_region_' runtime symbol literals appear in
-#    JytHir*, JytMirFacts, JytMirLiveness, JytMirPhysical, JytMirOwnership, or JytMirVerify.
+# 4. Zero 'hey_llvm_' / 'hey_str_' / 'hey_sds_' / 'hey_frame_' / 'hey_region_' runtime symbol literals appear in
+#    HeyHir*, HeyMirFacts, HeyMirLiveness, HeyMirPhysical, HeyMirOwnership, or HeyMirVerify.
 # 5. Zero negative runtime_target_id (-90xx) or 7+ digit magic FNV target IDs appear in stdlib/Hey*.hey.
-# 6. Zero __hey_mir_fast_ / __hey_mir_check_ / __hey_mir_global_ inline textual IR helpers appear in JytMirLlvm or JytMirC.
+# 6. Zero __hey_mir_fast_ / __hey_mir_check_ / __hey_mir_global_ inline textual IR helpers appear in HeyMirLlvm or HeyMirC.
 # 7. Zero retired budget/compatibility/cruft tokens appear in Makefile, stdlib/, runtime/, compiler/, bin/, libexec/, or docker/.
-# 8. Makefile references zero missing test/* or tools/* scripts; tools/jyt_run.jyt uses AST admission; zero unreferenced
-#    private fns exist in stdlib/Hey*.jyt or tools/hey_*.hey.
+# 8. Makefile references zero missing test/* or tools/* scripts; tools/hey_run.hey uses AST admission; zero unreferenced
+#    private fns exist in stdlib/Hey*.hey or tools/hey_*.hey.
 # 9. Zero non-extern annotations, zero *_choose ternary helpers, and zero fn/worker/actor/program blocks > 50 lines.
-# 10. Runtime boundary (docs/humans/runtime-boundary.md lines 38-42): zero C stdlib codec files (jyt_rt_{json,yaml,markdown,base64,url,hex}*.c) or jyt_llvm_json_decode* C symbols.
+# 10. Runtime boundary (docs/humans/runtime-boundary.md lines 38-42): zero C stdlib codec files (hey_rt_{json,yaml,markdown,base64,url,hex}*.c) or hey_llvm_json_decode* C symbols.
 
 ROOT = File.expand_path('..', __dir__)
 failures = []
@@ -42,9 +42,9 @@ RETIRED_PATHS = %w[
   bin/subcmds/hey-expressions
   bin/subcmds/hey-learn
   bin/subcmds/hey-rebuild
-  bin/subcmds/jayotee-doc-publish
+  bin/subcmds/heyon-doc-publish
   bin/subcmds/hey-rubyquiz-archive
-  tools/hey_rubyquiz_archive.jyt
+  tools/hey_rubyquiz_archive.hey
   bin/subcmds/hey-browser-js
   bin/subcmds/hey-ehy
   bin/subcmds/hey-llvm-gap-report
@@ -55,8 +55,8 @@ RETIRED_PATHS = %w[
   bin/subcmds/hey-target-archive
   bin/subcmds/hey-verify-current
   bin/subcmds/hey-verify-plan
-  compiler/fixtures/checked_numeric_call_arguments.jyt
-  compiler/fixtures/checked_numeric_direct_refused.jyt
+  compiler/fixtures/checked_numeric_call_arguments.hey
+  compiler/fixtures/checked_numeric_direct_refused.hey
   compiler/schema/box_return_abi.tsv
   compiler/schema/boxed_call_results.tsv
   compiler/schema/candidate_names_diagnostics.tsv
@@ -107,14 +107,14 @@ RETIRED_PATHS = %w[
   runtime/hey_typed_intrinsics.inc
   runtime/interpreter_admission.h
   runtime/source_origin.h
-  compiler/generated/HeyLogicalOperations.jyt
-  compiler/generated/HeyModuleExposures.jyt
-  compiler/generated/HeyNativeValueAbis.jyt
-  compiler/generated/HeyPropertyProtocols.jyt
-  compiler/generated/HeyReceiverProtocols.jyt
-  compiler/generated/HeyRuntimeCallables.jyt
+  compiler/generated/HeyLogicalOperations.hey
+  compiler/generated/HeyModuleExposures.hey
+  compiler/generated/HeyNativeValueAbis.hey
+  compiler/generated/HeyPropertyProtocols.hey
+  compiler/generated/HeyReceiverProtocols.hey
+  compiler/generated/HeyRuntimeCallables.hey
   compiler/generated/HeyStdlibArchiveMaterialization.tsv
-  compiler/generated/HeyTypedIntrinsics.jyt
+  compiler/generated/HeyTypedIntrinsics.hey
   compiler/generated/hey_node_compatibility.c
   compiler/generated/hey_node_compatibility.h
   compiler/generated/property_protocols.json
@@ -128,16 +128,16 @@ RETIRED_PATHS = %w[
   compiler/schema/receiver_protocols.tsv
   compiler/typed_intrinsic_registry.json
   stdlib/module_exposure_catalog.json
-  stdlib/HeyAst.jyt
-  stdlib/HeyC.jyt
-  stdlib/HeyCEncoder.jyt
-  stdlib/HeyExtern.jyt
-  stdlib/JytLlvm.jyt
-  stdlib/HeyParser.jyt
-  stdlib/HeyResolutionProtocols.jyt
-  stdlib/HeyRuntimeDescriptors.jyt
-  stdlib/HeySyntax.jyt
-  stdlib/runtime_bindings/HeyCompilerIntrinsics.jyt
+  stdlib/HeyAst.hey
+  stdlib/HeyC.hey
+  stdlib/HeyCEncoder.hey
+  stdlib/HeyExtern.hey
+  stdlib/HeyLlvm.hey
+  stdlib/HeyParser.hey
+  stdlib/HeyResolutionProtocols.hey
+  stdlib/HeyRuntimeDescriptors.hey
+  stdlib/HeySyntax.hey
+  stdlib/runtime_bindings/HeyCompilerIntrinsics.hey
   docs/developers/runtime-descriptor.md
   tools/actor_bench
   tools/actor_bench/efficiency_scorecard.rb
@@ -152,9 +152,9 @@ RETIRED_PATHS = %w[
   tools/census_stdlib_direct_facade.rb
   tools/gen_module_closure_manifest.rb
   tools/gen_stdlib_facade_tables.rb
-  tools/hey_ehy.jyt
-  tools/hey_ehy_render_main.jyt
-  tools/jyt_packager/metadata.jyt
+  tools/hey_ehy.hey
+  tools/hey_ehy_render_main.hey
+  tools/hey_packager/metadata.hey
   tools/runtime_abi_id.rb
   tools/time_rss.rb
   tools/update_seed.rb
@@ -162,18 +162,18 @@ RETIRED_PATHS = %w[
   tools/build_stdlib_final_archive.sh
   tools/build_typed_archive.rb
   tools/bump_alpha_version.rb
-  tools/check_hir_mir_goldens.jyt
+  tools/check_hir_mir_goldens.hey
   tools/check_ll_link_compiler.rb
-  tools/check_llvm_first_native_boundary.jyt
+  tools/check_llvm_first_native_boundary.hey
   tools/diagnose_selfc_build.sh
-  tools/doc_examples_check.jyt
+  tools/doc_examples_check.hey
   tools/footprint.rb
   tools/gen_module_exposure_projection.rb
   tools/gen_prelude_builtins.rb
   tools/gen_property_protocols.rb
   tools/gen_receiver_protocols.rb
   tools/gen_runtime_callables.rb
-  tools/gen_stdlib_archive.jyt
+  tools/gen_stdlib_archive.hey
   tools/gen_typed_intrinsic_registry.rb
   tools/generate_facade_delegations.rb
   tools/derive_facade_delegations.rb
@@ -184,14 +184,14 @@ RETIRED_PATHS = %w[
   tools/generate_restructure_operators.rb
   tools/generate_restructure_operators.sh
   tools/hey_browser_js_cli.js
-  tools/hey_front_end_facts.jyt
-  tools/hey_llvm_gap_report.jyt
-  tools/hey_module_exposure_facts.jyt
-  tools/hey_prelude_facts.jyt
-  tools/hey_selfc.jyt
-  tools/hey_selfhost_benchmark.jyt
-  tools/hey_selfhost_coverage.jyt
-  tools/hey_stage_oracles.jyt
+  tools/hey_front_end_facts.hey
+  tools/hey_llvm_gap_report.hey
+  tools/hey_module_exposure_facts.hey
+  tools/hey_prelude_facts.hey
+  tools/hey_selfc.hey
+  tools/hey_selfhost_benchmark.hey
+  tools/hey_selfhost_coverage.hey
+  tools/hey_stage_oracles.hey
   tools/llvm_archive_abi.rb
   tools/llvm_stage_instruction_count.cpp
   tools/perf_scaling_probe.rb
@@ -205,7 +205,7 @@ RETIRED_PATHS = %w[
   tools/restructure_legacy_set_census.rb
   tools/restructure_legacy_set_census.sh
   tools/route_census.rb
-  tools/self_host_tiny_probe.jyt
+  tools/self_host_tiny_probe.hey
   tools/stdlib_archive_units.rb
   tools/stdlib_target_archive.rb
   specs/hir
@@ -224,12 +224,12 @@ RETIRED_PATHS = %w[
   test/gate_runtime_build_lock.rb
   test/known_red/i64arr_parameter_abi_contract.sh
   test/known_red/interpreted_emit_hir_segfault_contract.sh
-  test/fixtures/compiler/interpreted_emit_hir_segfault_input.jyt
+  test/fixtures/compiler/interpreted_emit_hir_segfault_input.hey
   tools/namespace_rename_rows.tsv
-  tools/check_fixed_field_ergonomics.jyt
+  tools/check_fixed_field_ergonomics.hey
   tools/stdlib_lane_census.rb
   test/fixtures/stdlib_lanes/census_ceiling.txt
-  specs/compiler/1019_fixed_fields_and_generated_heredocs_contract.jyt
+  specs/compiler/1019_fixed_fields_and_generated_heredocs_contract.hey
   test/unwired_gates.tsv
   test/gate_unwired_gates.sh
   test/generated_code_text_scan_allowlist.tsv
@@ -263,7 +263,7 @@ end
 
 # Finding 52.2: Zero STRING_TABLE or space-padded ' key=val ' lookup blobs in compiler/ or stdlib/
 STRING_TABLE_BLOB_REGEX = /\bSTRING_TABLE\b|'(?: [A-Za-z0-9_.?:-]+=[A-Za-z0-9_.?,:|-]*)+ '|"(?: [A-Za-z0-9_.?:-]+=[A-Za-z0-9_.?,:|-]*)+ "/
-Dir.glob(File.join(ROOT, '{compiler,stdlib}/**/*.{jyt,hey}')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{compiler,stdlib}/**/*.hey')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
   next unless content.match?(STRING_TABLE_BLOB_REGEX)
@@ -278,13 +278,13 @@ end
 # Finding 52.3: Zero runtime C symbol literals in HIR or middle-end MIR passes
 RUNTIME_SYM_LITERAL_REGEX = /['"]hey_(?:llvm|str|sds|frame|region)_/
 middle_end_files = (
-  Dir.glob(File.join(ROOT, 'stdlib/JytHir*.jyt')) +
+  Dir.glob(File.join(ROOT, 'stdlib/HeyHir*.hey')) +
   %w[
-    stdlib/JytMirFacts.jyt
-    stdlib/JytMirLiveness.jyt
-    stdlib/JytMirPhysical.jyt
-    stdlib/JytMirOwnership.jyt
-    stdlib/JytMirVerify.jyt
+    stdlib/HeyMirFacts.hey
+    stdlib/HeyMirLiveness.hey
+    stdlib/HeyMirPhysical.hey
+    stdlib/HeyMirOwnership.hey
+    stdlib/HeyMirVerify.hey
   ].map { |rel| File.join(ROOT, rel) }
 ).uniq.sort
 
@@ -301,9 +301,9 @@ middle_end_files.each do |path|
   end
 end
 
-# Finding 52.4: Zero negative runtime_target_id (-90xx) or 7+ digit magic FNV target IDs in stdlib/Hey*.jyt
+# Finding 52.4: Zero negative runtime_target_id (-90xx) or 7+ digit magic FNV target IDs in stdlib/Hey*.hey
 MAGIC_TARGET_ID_REGEX = /runtime_target_id:\s*-\d+|target\s*==\s*-90\d\d|\b(?:runtime_target_id|target_id|sem_tid|rtid|target)\s*(?:==|!=|:|=)\s*-?\d{7,}\b/
-Dir.glob(File.join(ROOT, 'stdlib/Jyt*.jyt')).sort.each do |path|
+Dir.glob(File.join(ROOT, 'stdlib/Hey*.hey')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
   next unless content.match?(MAGIC_TARGET_ID_REGEX)
@@ -315,9 +315,9 @@ Dir.glob(File.join(ROOT, 'stdlib/Jyt*.jyt')).sort.each do |path|
   end
 end
 
-# Finding 52.5: Zero __hey_mir_fast_ / __hey_mir_check_ / __hey_mir_global_ inline textual IR helpers in JytMirLlvm or JytMirC
+# Finding 52.5: Zero __hey_mir_fast_ / __hey_mir_check_ / __hey_mir_global_ inline textual IR helpers in HeyMirLlvm or HeyMirC
 INLINE_MIR_HELPER_REGEX = /__hey_mir_(?:fast|check|global)_/
-%w[stdlib/JytMirLlvm.jyt stdlib/JytMirC.jyt].each do |rel|
+%w[stdlib/HeyMirLlvm.hey stdlib/HeyMirC.hey].each do |rel|
   path = File.join(ROOT, rel)
   next unless File.file?(path)
   content = File.read(path, mode: 'rb').force_encoding('UTF-8')
@@ -359,7 +359,7 @@ BANNED_TOKENS = %w[
   HeyTypedIntrinsics
   HeyRuntimeDescriptors
   HeyRuntimeCallables
-  jyt_llvm_json_decode
+  hey_llvm_json_decode
 ].freeze
 BANNED_REGEX = Regexp.union(BANNED_TOKENS)
 
@@ -386,26 +386,26 @@ scan_files.each do |path|
   end
 end
 
-# jyt_run AST admission invariant
-hey_run_path = File.join(ROOT, 'tools/jyt_run.jyt')
-jyt_run = File.read(hey_run_path, mode: 'rb').force_encoding('UTF-8')
-unless jyt_run.include?("import 'stdlib:JytProgramResolution'") &&
-       jyt_run.include?('JytFinalSyntaxNodes.jyt')
-  failures << 'tools/jyt_run.jyt must import stdlib:JytProgramResolution and JytFinalSyntaxNodes'
+# hey_run AST admission invariant
+hey_run_path = File.join(ROOT, 'tools/hey_run.hey')
+hey_run = File.read(hey_run_path, mode: 'rb').force_encoding('UTF-8')
+unless hey_run.include?("import 'stdlib:HeyProgramResolution'") &&
+       hey_run.include?('HeyFinalSyntaxNodes.hey')
+  failures << 'tools/hey_run.hey must import stdlib:HeyProgramResolution and HeyFinalSyntaxNodes'
 end
-unless jyt_run.include?('JytProgramResolution.collect(') &&
-       jyt_run.include?('JytProgramResolution.collect_inline_eval(') &&
-       jyt_run.include?('JytProgramResolution.write_admitted_snapshot(')
-  failures << 'tools/jyt_run.jyt must admit file and -e units once through JytProgramResolution and stage admitted snapshots'
+unless hey_run.include?('HeyProgramResolution.collect(') &&
+       hey_run.include?('HeyProgramResolution.collect_inline_eval(') &&
+       hey_run.include?('HeyProgramResolution.write_admitted_snapshot(')
+  failures << 'tools/hey_run.hey must admit file and -e units once through HeyProgramResolution and stage admitted snapshots'
 end
 %w[heyc_parse_spec hey_run_eval_scan_line hey_run_eval_code_head hey_run_spec_strip_comment hey_run_wrap_eval_source hey_run_spec_blocks].each do |retired_ident|
-  if jyt_run.include?(retired_ident)
-    failures << "tools/jyt_run.jyt still contains retired scanner or source-rewriting marker #{retired_ident}"
+  if hey_run.include?(retired_ident)
+    failures << "tools/hey_run.hey still contains retired scanner or source-rewriting marker #{retired_ident}"
   end
 end
 
-# Finding 52.7: Zero unreferenced private fns in stdlib/Jyt*.jyt or tools/jyt_*.jyt
-Dir.glob(File.join(ROOT, '{stdlib/Jyt*.jyt,tools/jyt_*.jyt}')).sort.each do |path|
+# Finding 52.7: Zero unreferenced private fns in stdlib/Hey*.hey or tools/hey_*.hey
+Dir.glob(File.join(ROOT, '{stdlib/Hey*.hey,tools/hey_*.hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -419,7 +419,7 @@ end
 # Finding 52.8: Zero non-extern surface or internal carrier type annotations in stdlib/, compiler/, or tools/
 NON_EXTERN_DECL_REGEX = /^\s*(?:private\s+|implicit\s+)?(?:fn|worker|actor)\s+[A-Za-z_]/
 NON_EXTERN_ANNOT_REGEX = /:\s*[A-Za-z_][A-Za-z0-9_]*|\)\s*->\s*[A-Za-z_][A-Za-z0-9_]*/
-Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.hey')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -432,7 +432,7 @@ Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do
 end
 
 # Finding 52.9: Zero eager 3-arg ternary *_choose(cond, a, b) anti-pattern helpers in stdlib/ or tools/
-Dir.glob(File.join(ROOT, '{stdlib,tools}/**/*.{jyt,hey}')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,tools}/**/*.hey')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   src.each_line.with_index(1) do |line, lineno|
@@ -441,7 +441,7 @@ Dir.glob(File.join(ROOT, '{stdlib,tools}/**/*.{jyt,hey}')).sort.each do |path|
   end
 end
 
-# Finding 52.10: Zero functions (fn/worker/actor) or program blocks > 50 lines across {stdlib,compiler,tools}/**/*.jyt
+# Finding 52.10: Zero functions (fn/worker/actor) or program blocks > 50 lines across {stdlib,compiler,tools}/**/*.hey
 HEY_BLOCK_OPENERS = %w[fn worker actor program module spec if unless while until for supervise job case].freeze
 HEY_HEREDOC_PREV = ['=', '(', ',', 'return', 'says', 'print', 'warn', 'fail', 'let', 'set', '+', ':', '[', '{'].freeze
 
@@ -594,7 +594,7 @@ def strip_hey_comments_and_heredocs_for_gate(src)
   out
 end
 
-Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.hey')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   src = File.read(path, mode: 'rb').force_encoding('UTF-8')
   hey_unit_sources[rel] = src
@@ -613,7 +613,7 @@ Dir.glob(File.join(ROOT, '{stdlib,compiler,tools}/**/*.{jyt,hey}')).sort.each do
   end
 end
 
-# Finding 52.11: Zero self-recursive, shadowed duplicate, or unreferenced private fns across ALL {stdlib,compiler,tools}/**/*.jyt
+# Finding 52.11: Zero self-recursive, shadowed duplicate, or unreferenced private fns across ALL {stdlib,compiler,tools}/**/*.hey
 hey_unit_blocks.each do |rel, blks|
   lines = hey_code_lines[rel]
   seen_priv = {}
@@ -638,12 +638,12 @@ hey_code_lines.each_value do |lines|
     l.scan(/['"]([a-z_][a-z0-9_?!-]*)['"]/) { |m| reads_global[m[0]] += 1 }
   end
 end
-(Dir.glob('{runtime,test,specs,tools}/**/*.{c,h,inc,rb,sh,jyt,hey}', base: ROOT) + ['bootstrap.c', 'Makefile']).uniq.each do |rel|
+(Dir.glob('{runtime,test,specs,tools}/**/*.{c,h,inc,rb,sh,hey}', base: ROOT) + ['bootstrap.c', 'Makefile']).uniq.each do |rel|
   next if hey_code_lines.key?(rel)
   full = File.join(ROOT, rel)
   next unless File.file?(full)
   txt = File.read(full, mode: 'rb').force_encoding('UTF-8')
-  if rel.end_with?('.jyt', '.jyt')
+  if rel.end_with?('.hey')
     strip_hey_comments_and_heredocs_for_gate(txt).each do |l|
       l.scan(/(?<!\.)\.([a-z_][a-z0-9_?!]*)(?!\s*\()/) { |m| reads_global[m[0]] += 1 }
       l.scan(/['"]([a-z_][a-z0-9_?!-]*)['"]/) { |m| reads_global[m[0]] += 1 }
@@ -655,24 +655,24 @@ end
 end
 
 MANIFEST_SCHEMA_TOOLS = %w[
-  tools/jyt_windows_http_plan.jyt tools/jyt_windows_iocp_plan.jyt
-  tools/jyt_windows_platform_plan.jyt tools/jyt_windows_process_plan.jyt
-  tools/jyt_windows_sdk_stage.jyt tools/jyt_windows_test_bundle.jyt
-  tools/jyt_android_sdk_stage.jyt tools/jyt_ios_sdk_stage.jyt
-  tools/jyt_target_archive.jyt
-  tools/jyt_abi_id.jyt tools/jyt_compile_request.jyt
-  tools/jyt_bootstrap.jyt tools/jyt_bootstrap_cache.jyt tools/jyt_bootstrap_seed.jyt
-  tools/jyt_module_closure.jyt tools/jyt_native_generate.jyt
-  tools/jyt_package.jyt tools/jyt_packager.jyt tools/jyt_toolchain_core.jyt
-  tools/jyt_challenges.jyt tools/jyt_run.jyt tools/jyt_repl.jyt tools/jyt_script_audit.jyt
-  tools/jyt_codegen_sdk.jyt tools/jyt_codegen_stubs.jyt
+  tools/hey_windows_http_plan.hey tools/hey_windows_iocp_plan.hey
+  tools/hey_windows_platform_plan.hey tools/hey_windows_process_plan.hey
+  tools/hey_windows_sdk_stage.hey tools/hey_windows_test_bundle.hey
+  tools/hey_android_sdk_stage.hey tools/hey_ios_sdk_stage.hey
+  tools/hey_target_archive.hey
+  tools/hey_abi_id.hey tools/hey_compile_request.hey
+  tools/hey_bootstrap.hey tools/hey_bootstrap_cache.hey tools/hey_bootstrap_seed.hey
+  tools/hey_module_closure.hey tools/hey_native_generate.hey
+  tools/hey_package.hey tools/hey_packager.hey tools/hey_toolchain_core.hey
+  tools/hey_challenges.hey tools/hey_run.hey tools/hey_repl.hey tools/hey_script_audit.hey
+  tools/hey_codegen_sdk.hey tools/hey_codegen_stubs.hey
 ].freeze
 
 hey_code_lines.each do |rel, lines|
   next if MANIFEST_SCHEMA_TOOLS.include?(rel) || rel.start_with?('stdlib/runtime_bindings/')
-  next unless rel.start_with?('stdlib/Jyt', 'compiler/', 'tools/') || %w[stdlib/Http.jyt stdlib/Tar.jyt].include?(rel)
+  next unless rel.start_with?('stdlib/Hey', 'compiler/', 'tools/') || %w[stdlib/Http.hey stdlib/Tar.hey].include?(rel)
   lines.each_with_index do |line, idx|
-    next if rel == 'stdlib/Http.jyt' && idx + 1 >= 1840 # public transport_capabilities record
+    next if rel == 'stdlib/Http.hey' && idx + 1 >= 1840 # public transport_capabilities record
     clean = line.gsub(/'(?:\\.|[^'\\])*'(?!\s*:)/, "''").gsub(/"(?:\\.|[^"\\])*"(?!\s*:)/, '""')
     clean.scan(/(?:\{\s*|,\s*|\A\s*)([a-z_][a-z0-9_]*)\s*:(?!:)/) do |m|
       k = m[0]
@@ -682,11 +682,11 @@ hey_code_lines.each do |rel, lines|
 end
 
 # Finding 52.13: Zero closed IR string-tag comparisons, 'DUPLICATE' sentinels, or magic kind_id literals
-ir_files = hey_code_lines.keys.select { |r| r == 'stdlib/JytIr.jyt' || r.start_with?('stdlib/JytHir', 'stdlib/JytMir') || r == 'tools/jyt_selfc_pipeline.jyt' }
+ir_files = hey_code_lines.keys.select { |r| r == 'stdlib/HeyIr.hey' || r.start_with?('stdlib/HeyHir', 'stdlib/HeyMir') || r == 'tools/hey_selfc_pipeline.hey' }
 ir_files.each do |rel|
   hey_code_lines[rel].each_with_index do |line, idx|
     if line =~ /\.(kind|form|effect|piece_form)\s*(?:==|!=)\s*['"]([a-zA-Z0-9_]+)['"]/
-      next if rel == 'tools/jyt_selfc_pipeline.jyt' && Regexp.last_match(1) == 'kind' && Regexp.last_match(2) == 'hey'
+      next if rel == 'tools/hey_selfc_pipeline.hey' && Regexp.last_match(1) == 'kind' && Regexp.last_match(2) == 'hey'
       failures << "IR string-tag comparison `.#{Regexp.last_match(1)}` == '#{Regexp.last_match(2)}' in #{rel}:#{idx + 1}"
     end
     failures << "IR string sentinel 'DUPLICATE' in #{rel}:#{idx + 1}" if line =~ /==\s*['"]DUPLICATE['"]/
@@ -701,7 +701,7 @@ hey_code_lines.each do |rel, lines|
   int_maps = {}
   lines.each_with_index do |line, idx|
     if line =~ /\blet\s+([a-z_][a-z0-9_]*)\s*=\s*\{\s*\}/
-      next if rel == 'stdlib/Collections.jyt' && lines[[idx - 2, 0].max..idx].join("\n").include?('fn index_by(')
+      next if rel == 'stdlib/Collections.hey' && lines[[idx - 2, 0].max..idx].join("\n").include?('fn index_by(')
       int_maps[Regexp.last_match(1)] = idx + 1
     end
     int_maps.each_key do |mvar|
@@ -710,7 +710,7 @@ hey_code_lines.each do |rel, lines|
       end
     end
     if line =~ /\b(?:put|has\?)\s*\([^,]+,\s*[a-z_][a-z0-9_.]*\s*\+\s*['"][:|\/]['"]\s*\+/
-      next if rel == 'stdlib/ScriptAudit.jyt'
+      next if rel == 'stdlib/ScriptAudit.hey'
       failures << "composite string lookup key in #{rel}:#{idx + 1}"
     end
   end
@@ -725,7 +725,7 @@ NULLABLE_DOMAIN_FIELDS = %w[
 GATE_CONTAINER_MUT_RX = /\b(?:push|put|del|delete|Dictionary\.put|Dictionary\.delete|Set\.add|Set\.delete|Deque\.push_front|Deque\.push_back|Deque\.pop_front|Deque\.pop_back|Heap\.push|Heap\.pop|[a-z_]*push_all)\s*\(/
 
 hey_unit_blocks.each do |rel, blks|
-  next if rel == 'stdlib/Backtracking.jyt'
+  next if rel == 'stdlib/Backtracking.hey'
   lines = hey_code_lines[rel]
   blks.each do |kind, s_ln, e_ln, _head|
     next unless %w[fn worker actor program].include?(kind)
@@ -792,7 +792,7 @@ hey_unit_blocks.each do |rel, blks|
   end
 end
 
-# Finding 52.16: Zero retired CLI subcommand citations across .jyt and runtime/*.{c,h,inc}
+# Finding 52.16: Zero retired CLI subcommand citations across .hey and runtime/*.{c,h,inc}
 VALID_CLI_SUBCMDS = %w[
   help commands version hay expressions repl build check compile build-self
   phase phases selfc native toolchain link-ll test fmt doc docs describe
@@ -833,7 +833,7 @@ reg_runner_sources = [File.join(ROOT, 'Makefile')] +
   Dir.glob('test/{run_*,gate_*}.{sh,rb}', base: ROOT)
      .map { |rel| File.join(ROOT, rel) }
      .select { |p| File.file?(p) }
-reg_spec_exec = Dir.glob('specs/**/*.jyt', base: ROOT).map do |rel|
+reg_spec_exec = Dir.glob('specs/**/*.hey', base: ROOT).map do |rel|
   File.read(File.join(ROOT, rel), mode: 'rb').force_encoding('UTF-8')
       .lines.select { |l| !l.lstrip.start_with?('#') && l.include?('regression_') && !l.include?('Files.read_text') && !l.lstrip.start_with?('fail ') }
       .join
@@ -853,21 +853,21 @@ end
   txt.each_line.with_index(1) do |l, ln|
     next unless l =~ /(?:`|\b\.\/bin\/)hey\s+([a-z][a-z0-9_-]*)(?=[\s`'")]|$)/
     sub = Regexp.last_match(1)
-    next if VALID_CLI_SUBCMDS.include?(sub) || sub.end_with?('.jyt', '.jyt') || %w[error warning lang runtime].include?(sub)
+    next if VALID_CLI_SUBCMDS.include?(sub) || sub.end_with?('.hey') || %w[error warning lang runtime].include?(sub)
     failures << "retired CLI subcommand citation `hey #{sub}` in #{rel}:#{ln}"
   end
 end
 
 # Invariant 18 (docs/humans/runtime-boundary.md lines 38-42):
-# Pure-JAyoTee stdlib owns JSON, YAML, Markdown, Base64, URL, and Hex codecs — never C runtime files,
+# Pure-Heyon stdlib owns JSON, YAML, Markdown, Base64, URL, and Hex codecs — never C runtime files,
 # hidden C JSON parsers/encoders, or compiler stdlib-unit hijacks.
 FORBIDDEN_RUNTIME_CODEC_GLOBS = %w[
-  runtime/jyt_rt_json*.c
-  runtime/jyt_rt_yaml*.c
-  runtime/jyt_rt_markdown*.c
-  runtime/jyt_rt_base64*.c
-  runtime/jyt_rt_url*.c
-  runtime/jyt_rt_hex*.c
+  runtime/hey_rt_json*.c
+  runtime/hey_rt_yaml*.c
+  runtime/hey_rt_markdown*.c
+  runtime/hey_rt_base64*.c
+  runtime/hey_rt_url*.c
+  runtime/hey_rt_hex*.c
 ].freeze
 FORBIDDEN_RUNTIME_CODEC_GLOBS.each do |pattern|
   Dir.glob(File.join(ROOT, pattern)).sort.each do |path|
@@ -876,13 +876,13 @@ FORBIDDEN_RUNTIME_CODEC_GLOBS.each do |pattern|
   end
 end
 FORBIDDEN_RUNTIME_CODEC_TOKENS = %w[
-  jyt_llvm_json_decode
-  jyt_tjson_
-  jyt_llvm_tensor_from_json
-  jyt_llvm_json_try_encode_
-  jyt_json_append_record_array_mode
+  hey_llvm_json_decode
+  hey_tjson_
+  hey_llvm_tensor_from_json
+  hey_llvm_json_try_encode_
+  hey_json_append_record_array_mode
 ].freeze
-Dir.glob(File.join(ROOT, '{runtime,stdlib,tools}/**/*.{c,h,inc,jyt}')).sort.each do |path|
+Dir.glob(File.join(ROOT, '{runtime,stdlib,tools}/**/*.{c,h,inc,hey}')).sort.each do |path|
   rel = path.delete_prefix("#{ROOT}/")
   content = File.read(path, mode: 'rb')
   next unless FORBIDDEN_RUNTIME_CODEC_TOKENS.any? { |tok| content.include?(tok) }
@@ -897,13 +897,13 @@ FORBIDDEN_LLVM_STDLIB_HIJACK_TOKENS = %w[
   json_unit_id
   llvm_is_json_encode_impl
 ].freeze
-llvm_emitter_path = File.join(ROOT, 'stdlib/JytMirLlvm.jyt')
+llvm_emitter_path = File.join(ROOT, 'stdlib/HeyMirLlvm.hey')
 if File.file?(llvm_emitter_path)
   content = File.read(llvm_emitter_path, mode: 'rb')
   content.each_line.with_index(1) do |line, lineno|
     FORBIDDEN_LLVM_STDLIB_HIJACK_TOKENS.each do |tok|
       next unless line.include?(tok)
-      failures << "runtime-boundary violation (Invariant 18): forbidden compiler stdlib hijack `#{tok}` in stdlib/JytMirLlvm.jyt:#{lineno}: #{line.strip[0, 120]}"
+      failures << "runtime-boundary violation (Invariant 18): forbidden compiler stdlib hijack `#{tok}` in stdlib/HeyMirLlvm.hey:#{lineno}: #{line.strip[0, 120]}"
     end
   end
 end

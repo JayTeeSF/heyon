@@ -12,19 +12,19 @@ fail() { echo "gate_package_publish_exposes: FAIL $*" >&2; failed=1; }
 
 make_package() { # dir main_source
   mkdir -p "$1/src"
-  cat > "$1/jyt-package.json" <<'JSON'
+  cat > "$1/hey-package.json" <<'JSON'
 {
   "manifest_version": 1,
   "name": "surface_demo",
   "version": "1.0.0",
   "description": "Published surface regression",
-  "modules": {"main": "src/main.jyt", "extra": "src/extra.jyt"},
-  "files": ["src/main.jyt", "src/extra.jyt"],
+  "modules": {"main": "src/main.hey", "extra": "src/extra.hey"},
+  "files": ["src/main.hey", "src/extra.hey"],
   "dependencies": {}
 }
 JSON
-  printf '%s' "$2" > "$1/src/main.jyt"
-  cat > "$1/src/extra.jyt" <<'HEY'
+  printf '%s' "$2" > "$1/src/main.hey"
+  cat > "$1/src/extra.hey" <<'HEY'
 module SurfaceExtra
   exposes twice
   fn twice(n)
@@ -42,9 +42,9 @@ module SurfaceDemo
   end
 end
 "
-if "$ROOT/bin/jayotee" package pack "$TMP/bare" --out "$TMP/bare/dist" > "$TMP/bare.out" 2> "$TMP/bare.err"; then
+if "$ROOT/bin/heyon" package pack "$TMP/bare" --out "$TMP/bare/dist" > "$TMP/bare.out" 2> "$TMP/bare.err"; then
   fail "a module without an exposes line was packed"
-elif ! grep -q "package_surface_undeclared" "$TMP/bare.err" || ! grep -q "src/main.jyt" "$TMP/bare.err" \
+elif ! grep -q "package_surface_undeclared" "$TMP/bare.err" || ! grep -q "src/main.hey" "$TMP/bare.err" \
     || ! grep -q "module SurfaceDemo has no \`exposes\` line" "$TMP/bare.err"; then
   fail "refusal message: $(cat "$TMP/bare.err")"
 else
@@ -66,7 +66,7 @@ module SurfaceHidden
   end
 end
 "
-if "$ROOT/bin/jayotee" package pack "$TMP/mixed" --out "$TMP/mixed/dist" > /dev/null 2> "$TMP/mixed.err"; then
+if "$ROOT/bin/heyon" package pack "$TMP/mixed" --out "$TMP/mixed/dist" > /dev/null 2> "$TMP/mixed.err"; then
   fail "a file with one bare module was packed"
 elif ! grep -q "module SurfaceHidden has no" "$TMP/mixed.err" || grep -q "module SurfaceDemo has no" "$TMP/mixed.err"; then
   fail "mixed refusal names the wrong module: $(cat "$TMP/mixed.err")"
@@ -82,7 +82,7 @@ make_package "$TMP/good" "module SurfaceDemo
   end
 end
 "
-if "$ROOT/bin/jayotee" package pack "$TMP/good" --out "$TMP/good/dist" > "$TMP/good.out" 2> "$TMP/good.err" \
+if "$ROOT/bin/heyon" package pack "$TMP/good" --out "$TMP/good/dist" > "$TMP/good.out" 2> "$TMP/good.err" \
     && [ -f "$TMP/good/dist/surface_demo-1.0.0.zip" ]; then
   echo "ok   declared surface packs"
 else
@@ -90,7 +90,7 @@ else
 fi
 
 # 4. Scripts and apps are unchanged: a program with no exposes line still runs.
-cat > "$TMP/app.jyt" <<'HEY'
+cat > "$TMP/app.hey" <<'HEY'
 module Local
   fn value()
     return 'app runs'
@@ -100,15 +100,15 @@ program
   says Local.value()
 end
 HEY
-if [ "$("$ROOT/bin/jayotee" "$TMP/app.jyt" 2>&1)" = "app runs" ]; then
+if [ "$("$ROOT/bin/heyon" "$TMP/app.hey" 2>&1)" = "app runs" ]; then
   echo "ok   an app without exposes runs"
 else
   fail "app without exposes no longer runs"
 fi
 
 # 5. A new package from `hey package init` packs as generated.
-if "$ROOT/bin/jayotee" package init init_demo --path "$TMP/init_demo" > /dev/null 2> "$TMP/init.err" \
-    && "$ROOT/bin/jayotee" package pack "$TMP/init_demo" --out "$TMP/init_demo/dist" > /dev/null 2> "$TMP/init_pack.err"; then
+if "$ROOT/bin/heyon" package init init_demo --path "$TMP/init_demo" > /dev/null 2> "$TMP/init.err" \
+    && "$ROOT/bin/heyon" package pack "$TMP/init_demo" --out "$TMP/init_demo/dist" > /dev/null 2> "$TMP/init_pack.err"; then
   echo "ok   hey package init output packs"
 else
   fail "init output does not pack: $(cat "$TMP/init.err" "$TMP/init_pack.err" 2>/dev/null)"

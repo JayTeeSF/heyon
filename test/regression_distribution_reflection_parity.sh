@@ -9,27 +9,27 @@ APP="$OUT/app"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-[ -x build/jyt-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
-./bin/jayotee tools/jyt_dist_stage.jyt \
+[ -x build/hey-package-llvm ] || make --no-print-directory package-tool >/dev/null 2>&1
+./bin/heyon tools/hey_dist_stage.hey \
   --kind sdk \
   --dest "$SDK" \
-  --bootstrap build/jyt-toolchain \
-  --hey build/jayotee \
-  --jyt-full build/jyt-full \
-  --repl build/jyt-repl \
-  --selfc build/jyt-selfc \
-  --pipeline build/jyt-selfc-pipeline-product \
-  --resolver build/jyt-resolve \
-  --package build/jyt-package-llvm \
-  --runtime-object build/jyt_runtime.o \
+  --bootstrap build/hey-toolchain \
+  --hey build/heyon \
+  --hey-full build/hey-full \
+  --repl build/hey-repl \
+  --selfc build/hey-selfc \
+  --pipeline build/hey-selfc-pipeline-product \
+  --resolver build/hey-resolve \
+  --package build/hey-package-llvm \
+  --runtime-object build/hey_runtime.o \
   --target linux-x64 >"$OUT/stage.out"
 
 (
   cd /tmp
-  JYT_ROOT="$ROOT/$SDK" \
-  JYT_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
-    "$ROOT/$SDK/bin/jayotee-selfc" --receipt \
-      "$ROOT/test/fixtures/compiler/reflection_app.jyt" \
+  HEY_ROOT="$ROOT/$SDK" \
+  HEY_COMPILER_BUILD_DIR="$ROOT/$OUT/compiler-cache" \
+    "$ROOT/$SDK/bin/heyon-selfc" --receipt \
+      "$ROOT/test/fixtures/compiler/reflection_app.hey" \
       -o "$ROOT/$APP"
 ) >"$OUT/build.out"
 

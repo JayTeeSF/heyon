@@ -1,4 +1,4 @@
-# Typed MIR item rows for a source program, read from JytMir.parse_text_typed (never the MIR text). One row per
+# Typed MIR item rows for a source program, read from HeyMir.parse_text_typed (never the MIR text). One row per
 # function item: [target, parameter kinds, result kind, parameter semantic types, local name:representation].
 # MirItemRows.new(label, tmp_prefix).items(source, name); #route(name) is its HIR route; #fail(message) aborts
 # with the label and evidence dir.
@@ -14,33 +14,33 @@ class MirItemRows
     @routes = {}
     root = File.expand_path("../..", __dir__)
     # The phases run on the interpreter (HEY_RUN); a caller's HEYC is never read (stage 0 is deleted).
-    heyc = ENV.fetch('HEY_RUN', root + '/build/jayotee')
+    heyc = ENV.fetch('HEY_RUN', root + '/build/heyon')
     out = ENV.fetch('OUT') { Dir.mktmpdir(tmp_prefix) }
     @out = out
     FileUtils.mkdir_p(out)
     env = ENV.to_h.select { |key, _| key.start_with?('HEY_') }.transform_values { nil }
-    env.merge!('JYT_ROOT' => root, 'JYT_STDLIB_PATH' => root + '/stdlib',
-               'JYT_CACHE_HOME' => out + '/cache', 'JYT_COMPILER_BUILD_DIR' => out + '/compiler-cache')
-    probe = out + '/probe.jyt'
+    env.merge!('HEY_ROOT' => root, 'HEY_STDLIB_PATH' => root + '/stdlib',
+               'HEY_CACHE_HOME' => out + '/cache', 'HEY_COMPILER_BUILD_DIR' => out + '/compiler-cache')
+    probe = out + '/probe.hey'
     File.write(probe, <<~'HEY')
       import 'stdlib:Cli'
-      import 'stdlib:JytProgramResolution'
-      import 'stdlib:JytHir'
-      import 'stdlib:JytMir'
+      import 'stdlib:HeyProgramResolution'
+      import 'stdlib:HeyHir'
+      import 'stdlib:HeyMir'
       import 'stdlib:Files'
       import 'stdlib:Text'
 
       program
         let args = Cli.args()
         if args[0] == 'resolve'
-          JytProgramResolution.run_admitted(args[1], args[2], args[2] + '.admitted.json')
+          HeyProgramResolution.run_admitted(args[1], args[2], args[2] + '.admitted.json')
         elsif args[0] == 'hir'
-          JytHir.emit_file_to_path(args[1], args[2], args[3])
+          HeyHir.emit_file_to_path(args[1], args[2], args[3])
         elsif args[0] == 'mir'
-          JytMir.lower_file_to_path(args[1], args[2])
+          HeyMir.lower_file_to_path(args[1], args[2])
         else
           # One row per function item: definition target, parameter kinds, result kind, boxed binding count.
-          let parsed = JytMir.parse_text_typed(Files.read_text(args[1]))
+          let parsed = HeyMir.parse_text_typed(Files.read_text(args[1]))
           if !parsed.ok
             says 'PARSE-FAILED ' + parsed.error
           else

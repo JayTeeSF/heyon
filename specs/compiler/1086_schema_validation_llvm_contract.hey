@@ -1,0 +1,28 @@
+spec 'schema descriptors retain boxed values and structured paths through direct LLVM'
+  expect stdout "PASS: schema validation has native-C and direct-LLVM parity\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let source = Files.read_text('stdlib/Schema.hey')
+  for marker in ['schema_validate_context', "code: 'required'", "code: 'one_of'", "code: 'extra_field'"]
+    if !Text.contains?(source, marker)
+      fail 'schema implementation omitted ' + marker
+    end
+  end
+
+  let regression = Process.run_argv(['test/regression_schema_validation_llvm.sh'])
+  if !regression.ok
+    fail 'schema LLVM regression failed: ' + regression.stdout + regression.stderr
+  end
+  for marker in ['structured_paths=true', 'object_array_map=true', 'alternatives=true', 'lanes=2']
+    if !Text.contains?(regression.stdout, marker)
+      fail 'schema LLVM receipt omitted ' + marker
+    end
+  end
+
+  says 'PASS: schema validation has native-C and direct-LLVM parity'
+end

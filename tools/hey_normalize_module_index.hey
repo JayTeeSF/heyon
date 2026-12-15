@@ -1,0 +1,137 @@
+# Pure-Hey canonical module Git index normalizer (replaces libexec/hey-normalize-canonical-module-index).
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn nmi_is_upper?(ch)
+  return ch >= 'A' and ch <= 'Z'
+end
+
+private fn nmi_is_lower_or_digit?(ch)
+  return (ch >= 'a' and ch <= 'z') or (ch >= '0' and ch <= '9')
+end
+
+private fn nmi_to_snake(name)
+  let out = ''
+  let n = len(name)
+  let i = 0
+  while i < n
+    let ch = Text.slice(name, i, 1)
+    if i > 0 and nmi_is_upper?(ch)
+      let prev = Text.slice(name, i - 1, 1)
+      let next_lower = i + 1 < n and Text.slice(name, i + 1, 1) >= 'a' and Text.slice(name, i + 1, 1) <= 'z'
+      if nmi_is_lower_or_digit?(prev) or (nmi_is_upper?(prev) and next_lower)
+        set out = out + '_'
+      end
+    end
+    set out = out + Text.lower(ch)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn nmi_exact_file_exists?(dir, wanted_name)
+  for entry in Files.entries(dir)
+    if Files.file?(entry) and Files.basename(entry) == wanted_name
+      return true
+    end
+  end
+  return false
+end
+
+private fn nmi_normalize_pair(repo, old_rel, new_rel)
+  let dir = Files.dirname(new_rel)
+  let new_name = Files.basename(new_rel)
+  if !nmi_exact_file_exists?(Files.join(repo, dir), new_name)
+    warn 'hey-normalize-canonical-module-index: exact-case file is missing: ' + new_rel
+    Process.exit(70)
+  end
+  let _rm = Process.run_argv(['git', '-C', repo, 'update-index', '--force-remove', '--', old_rel, new_rel])
+  let add_r = Process.run_argv(['git', '-C', repo, '-c', 'core.ignorecase=false', 'add', '--', new_rel])
+  if !add_r.ok
+    if len(add_r.stderr) > 0
+      warn add_r.stderr
+    end
+    Process.exit(70)
+  end
+end
+
+private fn nmi_list_modules(stdlib_dir)
+  let mods = []
+  for entry in Files.entries(stdlib_dir)
+    if Files.file?(entry)
+      let base = Files.basename(entry)
+      if len(base) > 4 and Text.ends_with?(base, '.hey') and nmi_is_upper?(Text.slice(base, 0, 1))
+        set mods = push(mods, Text.slice(base, 0, len(base) - 4))
+      end
+    end
+  end
+  return mods
+end
+
+private fn nmi_verify_index(repo, mods)
+  let ls = Process.run_argv(['git', '-C', repo, 'ls-files'])
+  if !ls.ok
+    Process.exit(70)
+  end
+  let indexed = {}
+  for line in Text.lines(ls.stdout)
+    let p = Text.trim(line)
+    if len(p) > 0
+      set indexed = put(indexed, p, true)
+    end
+  end
+  for m in mods
+    let old_m = nmi_to_snake(m)
+    let old_flat = Text.lower(m)
+    let req = 'stdlib/' + m + '.hey'
+    if !has?(indexed, req)
+      warn 'hey-normalize-canonical-module-index: canonical index path missing: ' + req
+      Process.exit(70)
+    end
+    for forb in ['stdlib/' + old_m + '.hey', 'stdlib/' + old_flat + '.hey']
+      if forb != req and has?(indexed, forb)
+        warn 'hey-normalize-canonical-module-index: lowercase index path survived: ' + forb
+        Process.exit(70)
+      end
+    end
+  end
+end
+
+program
+  let args = Cli.args()
+  let repo = '.'
+  if len(args) > 0 and len(args[0]) > 0
+    set repo = args[0]
+  end
+  let rp = Files.realpath(repo)
+  if type(rp) == 'object' and has?(rp, 'ok') and rp.ok
+    set repo = rp.value
+  elsif type(rp) == 'string' and len(rp) > 0
+    set repo = rp
+  end
+  let wt = Process.run_argv(['git', '-C', repo, 'rev-parse', '--is-inside-work-tree'])
+  if !wt.ok
+    warn 'hey-normalize-canonical-module-index: not a Git worktree: ' + repo
+    Process.exit(2)
+  end
+  let stdlib_dir = Files.join(repo, 'stdlib')
+  if !Files.directory?(stdlib_dir)
+    warn 'hey-normalize-canonical-module-index: missing stdlib directory: ' + stdlib_dir
+    Process.exit(2)
+  end
+  let mods = nmi_list_modules(stdlib_dir)
+  for m in mods
+    let old_m = nmi_to_snake(m)
+    let old_flat = Text.lower(m)
+    let new_rel = 'stdlib/' + m + '.hey'
+    nmi_normalize_pair(repo, 'stdlib/' + old_m + '.hey', new_rel)
+    if old_flat != old_m
+      let _rf = Process.run_argv(['git', '-C', repo, 'update-index', '--force-remove', '--', 'stdlib/' + old_flat + '.hey'])
+    end
+  end
+  nmi_verify_index(repo, mods)
+  says 'canonical module Git index normalization ok modules=' + to_s(len(mods)) + ' core_ignorecase_safe=true'
+end

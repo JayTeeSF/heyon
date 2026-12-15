@@ -2,10 +2,10 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
-source=tools/jyt_zip_source.jyt
+source=tools/hey_zip_source.hey
 workflow=docs/humans/language-developer-workflow.md
 
-grep -F "if sh -eu <<'JYT_SOURCE_APPLY'" "$source" >/dev/null
+grep -F "if sh -eu <<'HEY_SOURCE_APPLY'" "$source" >/dev/null
 if grep -F "says 'set -eu'" "$source" >/dev/null; then
   echo 'source ZIP helper still emits unscoped set -eu' >&2
   exit 1

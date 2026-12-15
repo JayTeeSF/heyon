@@ -13,8 +13,8 @@ EXPECTED="$OUT/expected.txt"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-[ -x build/jyt-selfc ] || { echo 'sort_ergonomics_llvm: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-./bin/jayotee build test/fixtures/compiler/sort_ergonomics_llvm.jyt -o "$APP" > "$OUT/build.stdout" 2> "$OUT/build.stderr"
+[ -x build/hey-selfc ] || { echo 'sort_ergonomics_llvm: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+./bin/heyon build test/fixtures/compiler/sort_ergonomics_llvm.hey -o "$APP" > "$OUT/build.stdout" 2> "$OUT/build.stderr"
 "$APP" > "$STDOUT" 2> "$STDERR"
 
 cat > "$EXPECTED" <<'EXPECTED'

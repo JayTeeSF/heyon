@@ -7,7 +7,7 @@
 # STRING local (heyc_llvm_is_string_expr claims booleans), so the map literal stored the field with
 # json_put_key_cstr_owned -- the string "true" -- and value_to_i64("true") coerced to 0 when the
 # field was passed as a bool arg. The read-win then wrongly accepted a string-array call site and
-# build/jyt-selfc mis-typed a boxed element Int. Fix: `let x = <bool>` must be a bool local, not a
+# build/hey-selfc mis-typed a boxed element Int. Fix: `let x = <bool>` must be a bool local, not a
 # string local (then in the stage-0 runtime/heyc.c, the `is_string_expr && !is_bool_expr` guards; stage 0 is deleted).
 # RED: the pinned answer `true`; a missing product compiler fails, never skips.
 set -eu
@@ -19,7 +19,7 @@ work="build/bool-param-let-map-field-arg-gate"
 rm -rf "$work"
 mkdir -p "$work"
 
-fix="$work/boolmap.jyt"
+fix="$work/boolmap.hey"
 cat > "$fix" <<'HEY'
 fn vc(seen, ok)
   let cur_seen = seen
@@ -37,8 +37,8 @@ end
 HEY
 
 log="$work/build.log"
-[ -x "$ROOT/build/jyt-selfc" ] || { echo "bool-param-let-map gate: build/jyt-selfc is missing; run make build/jyt-selfc" >&2; exit 1; }
-if ! ./bin/jayotee build --keep-ir "$fix" -o "$work/boolmap" > "$log" 2>&1; then
+[ -x "$ROOT/build/hey-selfc" ] || { echo "bool-param-let-map gate: build/hey-selfc is missing; run make build/hey-selfc" >&2; exit 1; }
+if ! ./bin/heyon build --keep-ir "$fix" -o "$work/boolmap" > "$log" 2>&1; then
   echo "bool-param-let-map gate: build FAILED (exit $?)" >&2
   tail -8 "$log" >&2
   exit 1

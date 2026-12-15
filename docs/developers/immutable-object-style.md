@@ -1,10 +1,10 @@
 # Immutable record style
 
-JAyoTee records hold data. Modules hold behavior. Receiver syntax makes statically selected module functions readable without introducing classes or mutable instances.
+Heyon records hold data. Modules hold behavior. Receiver syntax makes statically selected module functions readable without introducing classes or mutable instances.
 
 ## Data stays data
 
-```jayotee
+```heyon
 let account = {
   owner: 'Ada',
   balance: 100,
@@ -13,7 +13,7 @@ let account = {
 
 Create a changed record with spread syntax:
 
-```jayotee
+```heyon
 let deposited = {...account, balance: account.balance + 25}
 ```
 
@@ -21,7 +21,7 @@ The original `account` remains unchanged.
 
 ## Behavior lives in a module
 
-```jayotee
+```heyon
 module BankAccount
   fn deposit(account, amount)
     return {...account, balance: account.balance + amount}
@@ -45,16 +45,16 @@ end
 
 Qualified style:
 
-```jayotee
-import './bank_account.jyt'
+```heyon
+import './bank_account.hey'
 
 let next = BankAccount.deposit(account, 25)
 ```
 
 Receiver style:
 
-```jayotee
-import './bank_account.jyt' \
+```heyon
+import './bank_account.hey' \
   exposing: [deposit, withdraw, current_balance] \
   forms: [:dotted]
 

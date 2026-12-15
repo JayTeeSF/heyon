@@ -26,10 +26,10 @@ RUBY
 chmod +x "$TMP/ruby"
 
 # Match a version SHAPE, never a pinned version: the subject is Ruby-independence, and a literal version makes this unsatisfiable within a few releases.
-hey_version_out="$(PATH="$TMP:$PATH" "$ROOT/bin/jayotee" --version)"
+hey_version_out="$(PATH="$TMP:$PATH" "$ROOT/bin/heyon" --version)"
 case "$hey_version_out" in
   *[0-9].[0-9]*.[0-9]*) : ;;
-  *) printf 'bootstrap retirement: bin/jayotee --version printed no version-shaped string (got: %s)\n' "$hey_version_out" >&2; exit 1 ;;
+  *) printf 'bootstrap retirement: bin/heyon --version printed no version-shaped string (got: %s)\n' "$hey_version_out" >&2; exit 1 ;;
 esac
-PATH="$TMP:$PATH" "$ROOT/bin/jayotee" test "$ROOT/specs/language/001_hello.jyt" >/dev/null
-PATH="$TMP:$PATH" "$ROOT/bin/jayotee" "$ROOT/tools/check_markdown_links.jyt" | grep 'docs ok' >/dev/null
+PATH="$TMP:$PATH" "$ROOT/bin/heyon" test "$ROOT/specs/language/001_hello.hey" >/dev/null
+PATH="$TMP:$PATH" "$ROOT/bin/heyon" "$ROOT/tools/check_markdown_links.hey" | grep 'docs ok' >/dev/null

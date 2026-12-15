@@ -1,0 +1,26 @@
+# THE ALIASED CASE. Tests COW uniqueness protection against mutating a still-shared map:
+#
+# `alias` holds the map ACROSS the second merge, so that merge MUST NOT write through: `alias` has
+# to keep its one key. Correct output is `1` then `2`. Under HEY_VIOLATE_COW_UNIQUENESS=1 -- which
+# forces the uniqueness predicate to answer "unique" and is exactly what a mis-licensed transfer
+# would do -- `alias` sees the second key and the first line reads `2`. That is the observable this
+# fixture exists to produce. The source intentionally uses the default-outer
+# dotted operation with no Map import: import state may not select a different
+# ownership or lowering path.
+
+fn merge_rec(stats, station, incoming)
+  if !stats.has?(station)
+    return stats.put(station, incoming)
+  end
+  let current = stats[station]
+  return stats.put(station, {v: current.v + incoming.v})
+end
+
+program
+  let a = {}
+  set a = merge_rec(a, 'x', {v: 1})
+  let alias = a
+  let c = merge_rec(a, 'y', {v: 2})
+  says alias.keys.length
+  says c.keys.length
+end

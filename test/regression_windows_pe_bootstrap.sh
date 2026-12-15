@@ -2,15 +2,15 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-clang=${JYT_WINDOWS_CLANG:-clang}
-requested_linker=${JYT_WINDOWS_LINKER:-}
+clang=${HEY_WINDOWS_CLANG:-clang}
+requested_linker=${HEY_WINDOWS_LINKER:-}
 command -v "$clang" >/dev/null 2>&1 || { echo 'windows PE bootstrap requires clang for the COFF-object gate' >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 # The Hey-owned writer is the dependency-free bootstrap: it must work without Homebrew LLVM/lld-link.
-./bin/jayotee tools/jyt_pe_bootstrap.jyt "$tmp/bootstrap.exe" >/dev/null
+./bin/heyon tools/hey_pe_bootstrap.hey "$tmp/bootstrap.exe" >/dev/null
 magic=$(od -An -tx1 -N2 "$tmp/bootstrap.exe" | tr -d ' \n')
 [ "$magic" = 4d5a ] || { echo "windows PE bootstrap has wrong DOS magic: $magic" >&2; exit 1; }
 pe_magic=$(od -An -tx1 -j120 -N4 "$tmp/bootstrap.exe" | tr -d ' \n')

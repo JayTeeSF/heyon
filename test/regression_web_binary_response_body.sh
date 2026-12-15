@@ -27,7 +27,7 @@ File.binwrite(ARGV.fetch(0), bytes.pack('C*'))
 RUBY
 [ "$(fsize "$work/payload.bin")" = "4096" ] || fail "payload generation produced the wrong size"
 
-cat > "$work/fixture.jyt" <<'HEY'
+cat > "$work/fixture.hey" <<'HEY'
 import 'stdlib:Web'
 import 'stdlib:Files'
 import 'stdlib:Io'
@@ -89,8 +89,8 @@ clen() { curl -s -D - -o /dev/null "http://127.0.0.1:$PORT/$1" \
 cell '1-4: the shipping runtime serves bytes verbatim'
 # Built by the product (`hey build --keep-ir`, which leaves green.ll for the red arm; formerly heyc build, stage 0
 # deleted).
-[ -x build/jyt-selfc ] && [ -x build/jyt-toolchain ] || fail 'build/jyt-selfc and build/jyt-toolchain are required (run make)'
-./bin/jayotee build --keep-ir "$work/fixture.jyt" -o "$work/green" > "$work/green.build" 2>&1 \
+[ -x build/hey-selfc ] && [ -x build/hey-toolchain ] || fail 'build/hey-selfc and build/hey-toolchain are required (run make)'
+./bin/heyon build --keep-ir "$work/fixture.hey" -o "$work/green" > "$work/green.build" 2>&1 \
   || fail "fixture failed to build: $(tail -5 "$work/green.build")"
 start_server "$work/green" green
 
@@ -112,25 +112,25 @@ cell '4: negative controls hold (string body, missing body)'
 stop_server
 
 # RED ARM: the product toolchain compiles the runtime that sits beside its executable (tc_runtime_dir), so a copy of
-# build/jyt-toolchain in the scratch lab relinks the SAME program IR against the patched runtime COPY; the tracked
+# build/hey-toolchain in the scratch lab relinks the SAME program IR against the patched runtime COPY; the tracked
 # tree is never modified. (Formerly heyc preferred ./runtime in its cwd.)
 cell '5: falsification -- body_len reverted to strlen must break both bodies'
 mkdir -p "$work/lab"
 cp -R runtime "$work/lab/runtime"
 mkdir -p "$work/lab/build"
-cp build/jyt-toolchain "$work/lab/build/jyt-toolchain"
-chmod +x "$work/lab/build/jyt-toolchain"
+cp build/hey-toolchain "$work/lab/build/hey-toolchain"
+chmod +x "$work/lab/build/hey-toolchain"
 ruby - "$work/lab/runtime/pal_web.c" <<'RUBY'
 p = ARGV.fetch(0)
 s = File.read(ARGV.fetch(0)).gsub(/\r\n?/, "\n")
-old = '    body_len = jyt_bytes_value_length(body_v);'
+old = '    body_len = hey_bytes_value_length(body_v);'
 count = s.scan(Regexp.new(Regexp.escape(old))).length
 abort "falsification anchor is stale: found #{count} occurrences of the bytes-length assignment" unless count == 1
 File.write(p, s.sub(old, '    body_len = strlen(body);'))
 RUBY
 
-JYT_COMPILER_BUILD_DIR="$root/build" JYT_RUNTIME_OBJECT_CACHE_DIR="$work/lab/runtime-objects" \
-  "$work/lab/build/jyt-toolchain" link-ll "$work/green.ll" -o "$work/red" > "$work/red.build" 2>&1 \
+HEY_COMPILER_BUILD_DIR="$root/build" HEY_RUNTIME_OBJECT_CACHE_DIR="$work/lab/runtime-objects" \
+  "$work/lab/build/hey-toolchain" link-ll "$work/green.ll" -o "$work/red" > "$work/red.build" 2>&1 \
   || fail "the mutated runtime failed to build, so the arm cannot be observed: $(tail -5 "$work/red.build")"
 start_server "$work/red" red
 

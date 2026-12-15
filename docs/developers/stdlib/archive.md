@@ -2,15 +2,15 @@
 
 `stdlib:Archive` owns deterministic ZIP packing and safe extraction. Package and source-release tools use the same implementation.
 
-```jayotee
+```heyon
 import 'stdlib:Archive'
 import 'stdlib:Result'
 ```
 
 ## Validate untrusted entry paths
 
-```jayotee
-if Archive.safe_entry_path('src/main.jyt')
+```heyon
+if Archive.safe_entry_path('src/main.hey')
   says 'safe'
 end
 
@@ -21,10 +21,10 @@ Unsafe entries include empty names, absolute paths, `.` or `..` segments, duplic
 
 ## Create a deterministic ZIP
 
-```jayotee
+```heyon
 let packed = Archive.pack(
   'package-root',
-  ['README.md', 'src/main.jyt'],
+  ['README.md', 'src/main.hey'],
   'dist/package.zip',
 )
 
@@ -37,18 +37,18 @@ Entries are sorted before writing. ZIP timestamps, modes, ownership-facing metad
 
 ## Extract safely
 
-```jayotee
+```heyon
 let extracted = Archive.extract('dist/package.zip', 'build/unpacked')
 if Result.error?(extracted)
   fail Result.code(extracted) + ': ' + Result.message(extracted)
 end
 ```
 
-Extraction validates the central directory before publication. It rejects traversal, duplicate names, symlink entries, encrypted entries, unsupported compression methods, malformed bounds, and oversized entries. Callers should still extract into a staging directory and atomically publish only after manifest/content verification; `jayotee package install` performs that complete sequence.
+Extraction validates the central directory before publication. It rejects traversal, duplicate names, symlink entries, encrypted entries, unsupported compression methods, malformed bounds, and oversized entries. Callers should still extract into a staging directory and atomically publish only after manifest/content verification; `heyon package install` performs that complete sequence.
 
 
 ## Executable modes
 
 Deterministic ZIP entries preserve the one portable permission distinction needed by source and distribution handoffs: regular files are normalized to `0644`, while executable regular files are normalized to `0755`. Extraction restores that distinction. Symlinks and non-regular source entries are rejected.
 
-This means a freshly extracted JAyoTee source archive can run `bin/jayotee`, subcommands, and executable regression scripts without a repair-time `chmod` sweep.
+This means a freshly extracted Heyon source archive can run `bin/heyon`, subcommands, and executable regression scripts without a repair-time `chmod` sweep.

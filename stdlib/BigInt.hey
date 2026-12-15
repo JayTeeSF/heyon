@@ -1,0 +1,420 @@
+# Pure-Hey arbitrary-precision integer algorithms built directly over Hey's unified exact Int representation.
+# Built-in Int operators (+ - * / % ** << >> & | ^) remain in libhey_rt.a (hey_rt_bigint.c) so every program
+# gets transparent i64->BigInt overflow without importing a module; pure-algorithm radix, byte-codec, and
+# number-theoretic routines live here in pure Hey with zero C shims and zero dual-path toggles.
+
+import 'stdlib:Bytes'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+private fn bi_digit_val(byte)
+  if byte >= 48 and byte <= 57
+    return byte - 48
+  end
+  if byte >= 97 and byte <= 122
+    return byte - 97 + 10
+  end
+  if byte >= 65 and byte <= 90
+    return byte - 65 + 10
+  end
+  return 99
+end
+
+private fn bi_radix_chunk_spec(base)
+  # Largest chunk size k such that base^k <= 2^52 (fits cleanly in positive signed i64 with room to spare).
+  let limit = 4503599627370496 / base
+  let scale = 1
+  let per = 0
+  while scale <= limit
+    set scale = scale * base
+    set per = per + 1
+  end
+  if per < 1
+    set per = 1
+    set scale = base
+  end
+  return {per: per, scale: scale}
+end
+
+private fn bi_parse_prefix_base(text, idx, total, base_in)
+  let base = base_in
+  let i = idx
+  if i + 1 < total and Text.byte_at(text, i) == 48
+    let c1 = Text.byte_at(text, i + 1)
+    let pref = 0
+    if c1 == 98 or c1 == 66
+      set pref = 2
+    elsif c1 == 111 or c1 == 79
+      set pref = 8
+    elsif c1 == 100 or c1 == 68
+      set pref = 10
+    elsif c1 == 120 or c1 == 88
+      set pref = 16
+    end
+    if pref > 0 and (base == 0 or base == pref)
+      set base = pref
+      set i = i + 2
+    elsif base == 0
+      set base = 8
+    end
+  end
+  if base == 0
+    set base = 10
+  end
+  return {base: base, idx: i}
+end
+
+private fn bi_try_parse_impl(text, base_in)
+  if type(text) != 'string'
+    return Result.error_with('bigint_parse_error', 'BigInt.parse expects a String')
+  end
+  if type(base_in) != 'integer' or (base_in != 0 and (base_in < 2 or base_in > 36))
+    return Result.error_with('bigint_parse_error', 'BigInt.parse base must be 0 or 2..36')
+  end
+  let total = len(text)
+  let i = 0
+  let neg = false
+  if i < total
+    let b0 = Text.byte_at(text, i)
+    if b0 == 45
+      set neg = true
+      set i = i + 1
+    elsif b0 == 43
+      set i = i + 1
+    end
+  end
+  let pb = bi_parse_prefix_base(text, i, total, base_in)
+  let base = pb.base
+  set i = pb.idx
+  if i >= total
+    return Result.error_with('bigint_parse_error', 'BigInt.parse: missing digits')
+  end
+  let k = i
+  while k < total
+    if bi_digit_val(Text.byte_at(text, k)) >= base
+      return Result.error_with('bigint_parse_error', 'BigInt.parse: invalid digit for base ' + to_s(base))
+    end
+    set k = k + 1
+  end
+  let spec = bi_radix_chunk_spec(base)
+  let per = spec.per
+  let acc = 0
+  while i < total
+    let rem = total - i
+    let take = per
+    if rem < take
+      set take = rem
+    end
+    let chunk = 0
+    let scale = 1
+    let j = 0
+    while j < take
+      set chunk = chunk * base + bi_digit_val(Text.byte_at(text, i + j))
+      set scale = scale * base
+      set j = j + 1
+    end
+    set acc = acc * scale + chunk
+    set i = i + take
+  end
+  if neg
+    set acc = 0 - acc
+  end
+  return Result.ok(acc)
+end
+
+private fn bi_format_chunk(chunk_in, base, width, pad)
+  let digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+  let chars = []
+  let c = chunk_in
+  let count = 0
+  while c > 0 or (pad and count < width)
+    let d = c % base
+    set chars = push(chars, slice(digits, d, 1))
+    set c = c / base
+    set count = count + 1
+  end
+  let rev = []
+  let i = len(chars) - 1
+  while i >= 0
+    set rev = push(rev, chars[i])
+    set i = i - 1
+  end
+  return Text.join(rev, '')
+end
+
+private fn bi_abs_val(n)
+  if n < 0
+    return 0 - n
+  end
+  return n
+end
+
+private fn bi_bit_length_pos(x_in)
+  let x = x_in
+  let bits = 0
+  while x >= 4294967296
+    set x = x >> 32
+    set bits = bits + 32
+  end
+  while x > 0
+    set x = x >> 1
+    set bits = bits + 1
+  end
+  return bits
+end
+
+private fn bi_shift_left(val, bits)
+  let out = val
+  let rem = bits
+  while rem >= 60
+    set out = out << 60
+    set rem = rem - 60
+  end
+  if rem > 0
+    set out = out << rem
+  end
+  return out
+end
+
+module BigInt
+  exposes try_parse, parse, to_radix, abs, sign, divmod, bit_length, gcd, lcm, mod_pow, mod_inv, isqrt, factorial, to_bytes_be, from_bytes_be forms: [:qualified, :dotted]
+
+  fn try_parse(text, base = 10)
+    return bi_try_parse_impl(text, base)
+  end
+
+  fn parse(text, base = 10)
+    let res = bi_try_parse_impl(text, base)
+    if Result.error?(res)
+      fail Result.message(res)
+    end
+    return Result.value(res)
+  end
+
+  fn to_radix(value, base = 10)
+    if type(value) != 'integer'
+      fail 'BigInt.to_radix expects an Int'
+    end
+    if type(base) != 'integer' or base < 2 or base > 36
+      fail 'BigInt.to_radix base must be 2..36'
+    end
+    if value == 0
+      return '0'
+    end
+    if base == 10
+      return to_s(value)
+    end
+    let neg = value < 0
+    let mag = bi_abs_val(value)
+    let spec = bi_radix_chunk_spec(base)
+    let chunks = []
+    while mag > 0
+      let rem = mag % spec.scale
+      set mag = mag / spec.scale
+      let pad = mag > 0
+      set chunks = push(chunks, bi_format_chunk(rem, base, spec.per, pad))
+    end
+    let out = []
+    if neg
+      set out = push(out, '-')
+    end
+    let i = len(chunks) - 1
+    while i >= 0
+      set out = push(out, chunks[i])
+      set i = i - 1
+    end
+    return Text.join(out, '')
+  end
+
+  fn abs(n)
+    if type(n) != 'integer'
+      fail 'BigInt.abs expects an Int'
+    end
+    return bi_abs_val(n)
+  end
+
+  fn sign(n)
+    if type(n) != 'integer'
+      fail 'BigInt.sign expects an Int'
+    end
+    if n < 0
+      return -1
+    end
+    if n > 0
+      return 1
+    end
+    return 0
+  end
+
+  fn divmod(a, b)
+    if type(a) != 'integer' or type(b) != 'integer'
+      fail 'BigInt.divmod expects two Ints'
+    end
+    if b == 0
+      fail 'BigInt.divmod: division by zero'
+    end
+    return {q: a / b, r: a % b}
+  end
+
+  fn bit_length(n)
+    if type(n) != 'integer'
+      fail 'BigInt.bit_length expects an Int'
+    end
+    let mag = bi_abs_val(n)
+    if mag == 0
+      return 0
+    end
+    return bi_bit_length_pos(mag)
+  end
+
+  fn gcd(a, b)
+    if type(a) != 'integer' or type(b) != 'integer'
+      fail 'BigInt.gcd expects two Ints'
+    end
+    let x = bi_abs_val(a)
+    let y = bi_abs_val(b)
+    while y != 0
+      let r = x % y
+      set x = y
+      set y = r
+    end
+    return x
+  end
+
+  fn lcm(a, b)
+    if type(a) != 'integer' or type(b) != 'integer'
+      fail 'BigInt.lcm expects two Ints'
+    end
+    if a == 0 or b == 0
+      return 0
+    end
+    let g = BigInt.gcd(a, b)
+    return (bi_abs_val(a) / g) * bi_abs_val(b)
+  end
+
+  fn mod_pow(base, exp, modulus)
+    if type(base) != 'integer' or type(exp) != 'integer' or type(modulus) != 'integer'
+      fail 'BigInt.mod_pow expects three Ints'
+    end
+    if exp < 0
+      fail 'BigInt.mod_pow requires a non-negative exponent'
+    end
+    if modulus <= 0
+      fail 'BigInt.mod_pow requires a positive modulus'
+    end
+    if modulus == 1
+      return 0
+    end
+    let b = base % modulus
+    if b < 0
+      set b = b + modulus
+    end
+    let e = exp
+    let res = 1
+    while e > 0
+      if (e & 1) == 1
+        set res = (res * b) % modulus
+      end
+      set b = (b * b) % modulus
+      set e = e >> 1
+    end
+    return res
+  end
+
+  fn mod_inv(a, modulus)
+    if type(a) != 'integer' or type(modulus) != 'integer' or modulus <= 0
+      return Result.error_with('bigint_no_inverse', 'BigInt.mod_inv expects an Int and positive modulus')
+    end
+    let t = 0
+    let new_t = 1
+    let r = modulus
+    let new_r = a % modulus
+    if new_r < 0
+      set new_r = new_r + modulus
+    end
+    while new_r != 0
+      let q = r / new_r
+      let next_t = t - q * new_t
+      set t = new_t
+      set new_t = next_t
+      let next_r = r - q * new_r
+      set r = new_r
+      set new_r = next_r
+    end
+    if r != 1
+      return Result.error_with('bigint_no_inverse', 'BigInt.mod_inv: value is not invertible modulo ' + to_s(modulus))
+    end
+    if t < 0
+      set t = t + modulus
+    end
+    return Result.ok(t)
+  end
+
+  fn isqrt(n)
+    if type(n) != 'integer' or n < 0
+      fail 'BigInt.isqrt expects a non-negative Int'
+    end
+    if n < 2
+      return n
+    end
+    let shift = (BigInt.bit_length(n) + 1) / 2
+    let x = bi_shift_left(1, shift)
+    while true
+      let y = (x + n / x) >> 1
+      if y >= x
+        return x
+      end
+      set x = y
+    end
+    return x
+  end
+
+  fn factorial(n)
+    if type(n) != 'integer' or n < 0
+      fail 'BigInt.factorial expects a non-negative Int'
+    end
+    let acc = 1
+    let i = 2
+    while i <= n
+      set acc = acc * i
+      set i = i + 1
+    end
+    return acc
+  end
+
+  fn to_bytes_be(n)
+    if type(n) != 'integer' or n < 0
+      fail 'BigInt.to_bytes_be expects a non-negative Int'
+    end
+    if n == 0
+      return Bytes.from_ints([])
+    end
+    let rev = []
+    let cur = n
+    while cur > 0
+      set rev = push(rev, cur & 255)
+      set cur = cur >> 8
+    end
+    let out = []
+    let i = len(rev) - 1
+    while i >= 0
+      set out = push(out, rev[i])
+      set i = i - 1
+    end
+    return Bytes.from_ints(out)
+  end
+
+  fn from_bytes_be(raw)
+    if type(raw) != 'bytes'
+      fail 'BigInt.from_bytes_be expects Bytes'
+    end
+    let n = len(raw)
+    let acc = 0
+    let i = 0
+    while i < n
+      set acc = (acc << 8) | Bytes.at(raw, i)
+      set i = i + 1
+    end
+    return acc
+  end
+end

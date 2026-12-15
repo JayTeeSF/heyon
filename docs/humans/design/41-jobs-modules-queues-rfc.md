@@ -2,7 +2,7 @@
 
 ## Decision
 
-JAyoTee's public concurrency model is:
+Heyon's public concurrency model is:
 
 ```text
 immutable values
@@ -18,7 +18,7 @@ General-purpose channels are not part of the user-facing language. Runtime queue
 
 A worker declaration describes one stateless handler:
 
-```jayotee
+```heyon
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -26,7 +26,7 @@ end
 
 Workers accept exactly one immutable message and retain no mutable state between messages. A fixed-size pool drains one bounded shared work mailbox:
 
-```jayotee
+```heyon
 let parsers = workers(ParseLine, count: 8, capacity: 1024)
 parsers.enqueue(line)
 ```
@@ -37,7 +37,7 @@ This low-level API is appropriate for simple in-process parallel work.
 
 Jobs are approved language declarations because they name a durable operational contract, not merely a convenience wrapper around a function call:
 
-```jayotee
+```heyon
 job ParseLines
   worker ParseLine
 
@@ -54,7 +54,7 @@ end
 
 Callers use the named Job rather than constructing mailboxes or instances:
 
-```jayotee
+```heyon
 ParseLines.enqueue(line)
 ```
 
@@ -72,7 +72,7 @@ Queue wait latency is the primary scaling signal. Queue depth, worker saturation
 
 Parallel stream operations are Jobs pipelines with familiar syntax:
 
-```jayotee
+```heyon
 Files.lines(path)
   .map(parse_line, workers: 8)
   .filter(valid?, workers: 4)
@@ -87,4 +87,4 @@ Use sequence tagging and `.resequence` when only result order matters. Use `part
 
 ## Runtime boundary
 
-The runtime may use queue nodes, work stealing, condition variables, atomics, or platform completion APIs internally. None of those mechanisms may expose shared mutable state or channel ownership to JAyoTee programs.
+The runtime may use queue nodes, work stealing, condition variables, atomics, or platform completion APIs internally. None of those mechanisms may expose shared mutable state or channel ownership to Heyon programs.

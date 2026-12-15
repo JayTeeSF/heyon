@@ -1,17 +1,17 @@
 # Schema validation (`stdlib:Schema`)
 
-`stdlib:Schema` validates ordinary immutable JAyoTee values with data-first
+`stdlib:Schema` validates ordinary immutable Heyon values with data-first
 descriptors. Descriptors are JSON-shaped values, not callbacks or a second
 language, so they can be stored, inspected, combined, and compiled through the
 normal HIR/MIR/direct-LLVM pipeline.
 
-```jayotee
+```heyon
 import 'stdlib:Schema'
 ```
 
 ## Build a descriptor
 
-```jayotee
+```heyon
 let user_schema = Schema.object({
   name: Schema.string(),
   age: Schema.integer(),
@@ -40,7 +40,7 @@ Available constructors:
 
 ## Validate values
 
-```jayotee
+```heyon
 let result = Schema.validate({
   name: 'Ada',
   age: 37,
@@ -76,7 +76,7 @@ multiple independent object/array/map errors instead of stopping at the first.
 
 ## Convenience helpers
 
-```jayotee
+```heyon
 Schema.valid?(value, descriptor)
 Schema.errors(value, descriptor)
 ```

@@ -8,7 +8,7 @@ port_file = File.join(work, "framing-#{backend}.port")
 File.delete(port_file) if File.exist?(port_file)
 log = File.join(work, "framing-#{backend}.server.log")
 pid = Process.spawn({ 'HEY_WEB_FRAMING_PORT_FILE' => port_file, 'HEY_WEB_FRAMING_BACKEND' => backend,
-                      'JYT_WEB_WATCHDOG_MS' => '0' }, server, out: log, err: log)
+                      'HEY_WEB_WATCHDOG_MS' => '0' }, server, out: log, err: log)
 at_exit do
   begin
     Process.kill('TERM', pid)

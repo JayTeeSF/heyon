@@ -1,8 +1,8 @@
 # Quick start
 
-You want to run your first JAyoTee program and see native compilation in action right away. Within two minutes you'll build JAyoTee, run a script, compile a standalone binary, and test an embedded spec.
+You want to run your first Heyon program and see native compilation in action right away. Within two minutes you'll build Heyon, run a script, compile a standalone binary, and test an embedded spec.
 
-## Build JAyoTee
+## Build Heyon
 
 From a source checkout:
 
@@ -10,24 +10,24 @@ From a source checkout:
 make -j8
 ```
 
-Run a source file directly (JAyoTee caches the compiled native binary so repeat runs take 2–3 ms):
+Run a source file directly (Heyon caches the compiled native binary so repeat runs take 2–3 ms):
 
 ```sh
-./bin/jayotee hello.jyt
+./bin/heyon hello.hey
 ```
 
 Build a standalone native executable — or add `--dev --tier0` during local iteration for fast dev builds:
 
 ```sh
-./bin/jayotee build hello.jyt -o build/hello
+./bin/heyon build hello.hey -o build/hello
 ./build/hello
 ```
 
 ## Your first program
 
-Create `hello.jyt`:
+Create `hello.hey`:
 
-```jayotee
+```heyon
 program
   let user = {name: 'Ada', visits: 1}
   let next = {...user, visits: user.visits + 1}
@@ -46,7 +46,7 @@ Ada: 2
 
 ## Functions and receiver calls
 
-```jayotee
+```heyon
 fn greet(user, punctuation = '!')
   return 'Hello, ' + user.name + punctuation
 end
@@ -59,7 +59,7 @@ end
 
 A function exposed for dotted use can also be written with receiver syntax:
 
-```jayotee
+```heyon
 user.greet('!')
 ```
 
@@ -69,7 +69,7 @@ The resolver turns that into `greet(user, '!')` at compile time. There's no runt
 
 Every module declares its public surface explicitly:
 
-```jayotee
+```heyon
 module Greetings
   fn greet(user)
     return 'Hello, ' + user.name
@@ -85,8 +85,8 @@ end
 
 A bare import adds the qualified module name only — standard library modules follow the same rule (for example, `import 'stdlib:Time'` then `Time.now_ns()`):
 
-```jayotee
-import './greetings.jyt'
+```heyon
+import './greetings.hey'
 
 program
   says Greetings.greet({name: 'Ada'})
@@ -95,8 +95,8 @@ end
 
 To adopt selected names into your file, list them with `exposing:`:
 
-```jayotee
-import './greetings.jyt' exposing: [greet]
+```heyon
+import './greetings.hey' exposing: [greet]
 
 program
   says greet({name: 'Ada'})
@@ -107,7 +107,7 @@ See [Modules and imports](modules-and-packages.md) for the complete contract.
 
 ## Arrays, objects, and destructuring
 
-```jayotee
+```heyon
 program
   let names = ['Ada', 'Grace']
   let expanded = [...names, 'Katherine']
@@ -121,7 +121,7 @@ end
 
 Use dot access for a known field and brackets for a dynamic key:
 
-```jayotee
+```heyon
 let field = 'Grace'
 says indexed[field]
 ```
@@ -130,7 +130,7 @@ Watch out: out-of-bounds indexing fails fast at run time instead of quietly retu
 
 ## Operators
 
-```jayotee
+```heyon
 program
   says 2 + 3 * 4
   says 1 << 4
@@ -145,9 +145,9 @@ Operator shape is fixed by the language registry. Imports can supply or override
 
 ## Embedded specs and everyday tools
 
-Every JAyoTee file can carry its own executable specs right next to the code:
+Every Heyon file can carry its own executable specs right next to the code:
 
-```jayotee
+```heyon
 spec 'answer'
   expect stdout "42\n"
 end
@@ -157,15 +157,15 @@ program
 end
 ```
 
-Run the spec, auto-fix warnings, or inspect how JAyoTee compiled your hot loops:
+Run the spec, auto-fix warnings, or inspect how Heyon compiled your hot loops:
 
 ```sh
-./bin/jayotee test answer.jyt
-./bin/jayotee fix --check answer.jyt
-./bin/jayotee explain --ownership --regions answer.jyt
+./bin/heyon test answer.hey
+./bin/heyon fix --check answer.hey
+./bin/heyon explain --ownership --regions answer.hey
 ```
 
-For editor hover, completions, and live diagnostics, point your editor at `./bin/jayotee lsp`.
+For editor hover, completions, and live diagnostics, point your editor at `./bin/heyon lsp`.
 
 ## Next
 

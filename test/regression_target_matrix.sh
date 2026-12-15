@@ -7,7 +7,7 @@ tmp="$(mktemp -d)"
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT HUP INT TERM
 
-if ! ./bin/jayotee target matrix --verify >"$tmp/matrix.out" 2>"$tmp/matrix.err"
+if ! ./bin/heyon target matrix --verify >"$tmp/matrix.out" 2>"$tmp/matrix.err"
 then
   echo 'target matrix command failed' >&2
   test ! -s "$tmp/matrix.out" || { echo '--- stdout ---' >&2; cat "$tmp/matrix.out" >&2; }
@@ -53,7 +53,7 @@ if printf '%s\n' "$text_out" | grep '^nil$' >/dev/null; then
   exit 1
 fi
 
-if ! ./bin/jayotee target matrix --json >"$tmp/matrix.json" 2>"$tmp/matrix-json.err"
+if ! ./bin/heyon target matrix --json >"$tmp/matrix.json" 2>"$tmp/matrix-json.err"
 then
   echo 'target matrix JSON command failed' >&2
   cat "$tmp/matrix-json.err" >&2

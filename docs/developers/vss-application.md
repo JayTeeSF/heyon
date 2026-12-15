@@ -1,6 +1,6 @@
 # VSS encrypted vault application
 
-VSS is maintained as an independent JAyoTee application repository, not as a language subsystem or an `applications/`/`ecosystem/` directory inside JAyoTee.
+VSS is maintained as an independent Heyon application repository, not as a language subsystem or an `applications/`/`ecosystem/` directory inside Heyon.
 
 ## Repository directory
 
@@ -21,7 +21,7 @@ cd "$HOME/dev"
 unzip "$HOME/Downloads/vss-v0.6.0.zip"
 mv vss-v0.6.0 vss
 cd "$HOME/dev/vss"
-JYT_ROOT="$HOME/dev/jayotee" ./bin/verify
+HEY_ROOT="$HOME/dev/heyon" ./bin/verify
 ```
 
 The full-history Git bundle can instead recreate every release commit and tag:
@@ -44,9 +44,9 @@ Because clocks, revision IDs, ancestry, and tombstone state remain visible, the 
 - `v0.1.0`: encrypted local vault core, client-side scrypt/AES-GCM envelopes, append-only ciphertext storage, CLI, docs, and verification.
 - `v0.2.0`: blind ciphertext-only HTTP synchronization service, protocol routes, deterministic metadata merge, conflict preservation, and server contracts.
 - `v0.3.0`: installable offline-capable PWA shell, landing page, service worker, phone guidance, ciphertext-only health receipt, and an explicit HTTPS reverse-proxy boundary.
-- `v0.4.0`: direct JAyoTee-to-iOS Mach-O application object and a native UIKit process calling exported JAyoTee functions.
-- `v0.5.0`: native UIKit navigation, vault/item lists, forms, secure text fields, and conflict-review screens driven by the JAyoTee manifest.
-- `v0.6.0`: JAyoTee-directed opaque device-only Keychain, complete-protection storage, HTTPS blind-sync health, and Apple privacy-manifest capabilities.
+- `v0.4.0`: direct Heyon-to-iOS Mach-O application object and a native UIKit process calling exported Heyon functions.
+- `v0.5.0`: native UIKit navigation, vault/item lists, forms, secure text fields, and conflict-review screens driven by the Heyon manifest.
+- `v0.6.0`: Heyon-directed opaque device-only Keychain, complete-protection storage, HTTPS blind-sync health, and Apple privacy-manifest capabilities.
 
 Each version is a real commit and annotated tag in the VSS repository and is packaged from that exact tag rather than copied from the current working tree.
 
@@ -54,7 +54,7 @@ Each version is a real commit and annotated tag in the VSS repository and is pac
 
 ```sh
 cd "$HOME/dev/vss"
-export JYT_ROOT="$HOME/dev/jayotee"
+export HEY_ROOT="$HOME/dev/heyon"
 
 ./bin/vss demo
 ./bin/vss vault init "$HOME/.vss" personal
@@ -68,16 +68,16 @@ For local loopback development:
 
 ```sh
 cd "$HOME/dev/vss"
-JYT_ROOT="$HOME/dev/jayotee" ./bin/vss serve   --host 127.0.0.1   --port 7443   --data "$HOME/.vss-server"   --public-origin http://127.0.0.1:7443
+HEY_ROOT="$HOME/dev/heyon" ./bin/vss serve   --host 127.0.0.1   --port 7443   --data "$HOME/.vss-server"   --public-origin http://127.0.0.1:7443
 ```
 
-Open `http://127.0.0.1:7443` for the compatibility status page. Public server deployment requires `--public-origin https://...` and maintained TLS termination in front of the local JAyoTee listener. The status page is not the mobile application architecture.
+Open `http://127.0.0.1:7443` for the compatibility status page. Public server deployment requires `--public-origin https://...` and maintained TLS termination in front of the local Heyon listener. The status page is not the mobile application architecture.
 
 ## Build the native iOS client
 
 ```sh
 cd "$HOME/dev/vss"
-export JYT_ROOT="$HOME/dev/jayotee"
+export HEY_ROOT="$HOME/dev/heyon"
 
 ./bin/vss ios plan
 ./bin/vss ios launch
@@ -85,13 +85,13 @@ export JYT_ROOT="$HOME/dev/jayotee"
 
 `ios plan` is portable and proves direct LLVM/Mach-O generation. `ios launch`
 requires a Mac with Xcode and produces the target-host simulator receipt.
-The generated app uses UIKit and calls native JAyoTee functions directly.
+The generated app uses UIKit and calls native Heyon functions directly.
 
 ## Verify and package
 
 ```sh
 cd "$HOME/dev/vss"
-JYT_ROOT="$HOME/dev/jayotee" ./bin/verify
+HEY_ROOT="$HOME/dev/heyon" ./bin/verify
 ./bin/package v0.1.0 "$HOME/Desktop/vss-v0.1.0.zip"
 ./bin/package v0.2.0 "$HOME/Desktop/vss-v0.2.0.zip"
 ./bin/package v0.3.0 "$HOME/Desktop/vss-v0.3.0.zip"

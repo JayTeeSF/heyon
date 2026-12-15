@@ -1,0 +1,59 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:Json'
+import 'stdlib:Ranges'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn semantic_syntax(value)
+  if HeyFinalSyntaxNodes.node?(value)
+    let slots = []
+    for index in Ranges.until(0, len(value.slots))
+      if value.kind_id == 1 and index == 2
+        set slots = push(slots, 0)
+      else
+        set slots = push(slots, semantic_syntax(value.slots[index]))
+      end
+    end
+    return {kind_id: value.kind_id, slots: slots}
+  end
+  if type(value) == 'array'
+    let items = []
+    for item in value
+      set items = push(items, semantic_syntax(item))
+    end
+    return items
+  end
+  return value
+end
+
+program
+  let suite = Minispec.suite('unless canonical syntax admission')
+  let tokens = read_source_text_into_tokens("program\n unless left == 1 and right == 2\n says 22\n else\n says 11\n end\nend\n")
+  set suite = Minispec.to_equal(suite, 'unless is a lexer-owned reserved word', tokens[2].kind, 'KEYWORD')
+  let tree = HeySyntaxTree.parse_tokens(tokens)
+  set suite = Minispec.to_equal(suite, 'unless parses without recovery', len(HeyFinalSyntaxNodes.diagnostics(tree)), 0)
+  if len(HeyFinalSyntaxNodes.diagnostics(tree)) == 0
+    let branch = HeyFinalSyntaxNodes.body(HeyFinalSyntaxNodes.forms(tree)[0])[0]
+    set suite = Minispec.to_equal(suite, 'unless normalizes at canonical syntax owner', HeyFinalSyntaxNodes.kind(branch), 'if_stmt')
+    let condition = HeyFinalSyntaxNodes.condition(branch)
+    set suite = Minispec.to_equal(suite, 'whole condition has one negation', [HeyFinalSyntaxNodes.kind(condition), HeyFinalSyntaxNodes.operator(condition)], ['prefix_expr', '!'])
+    if HeyFinalSyntaxNodes.kind(condition) == 'prefix_expr'
+      let grouped = HeyFinalSyntaxNodes.operand(condition)
+      set suite = Minispec.to_equal(suite, 'whole authored precedence is grouped', HeyFinalSyntaxNodes.kind(grouped), 'group_expr')
+      if HeyFinalSyntaxNodes.kind(grouped) == 'group_expr'
+        set suite = Minispec.to_equal(suite, 'conjunction remains inside negation', HeyFinalSyntaxNodes.operator(HeyFinalSyntaxNodes.expression(grouped)), 'and')
+      end
+    end
+    set suite = Minispec.to_equal(suite, 'body order is preserved', [HeyFinalSyntaxNodes.literal_text(HeyFinalSyntaxNodes.value(HeyFinalSyntaxNodes.then_body(branch)[0])), HeyFinalSyntaxNodes.literal_text(HeyFinalSyntaxNodes.value(HeyFinalSyntaxNodes.else_body(branch)[0]))], ['22', '11'])
+    let printed = HeySyntaxTree.print_source(tree)
+    set suite = Minispec.to_be_true(suite, 'normalized syntax prints and reparses', printed.ok)
+    let explicit = HeySyntaxTree.parse_tokens(read_source_text_into_tokens("program\n if !(left == 1 and right == 2)\n says 22\n else\n says 11\n end\nend\n"))
+    set suite = Minispec.to_equal(suite, 'every semantic grammar slot matches explicit whole-condition if-not', Json.encode_canonical_line(semantic_syntax(tree)), Json.encode_canonical_line(semantic_syntax(explicit)))
+  end
+  for source in ["program\n unless\n says 1\n end\nend\n", "program\n unless true\n else\n else\n end\nend\n", "program\n unless true\n elsif false\n says 1\n end\nend\n", "program\n else\nend\n", "program\n unless true\n says 1\nend\n"]
+    let malformed = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source))
+    set suite = Minispec.to_be_true(suite, 'malformed unless/control syntax refuses', len(HeyFinalSyntaxNodes.diagnostics(malformed)) > 0)
+  end
+  Minispec.finish(suite)
+end

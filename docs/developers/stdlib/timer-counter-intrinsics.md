@@ -2,7 +2,7 @@
 
 Status: roadmap/design note. This is not implemented yet.
 
-JAyoTee should avoid introducing numeric subtypes just to make common runtime values safer or faster. `Timer` and counter-style modules can be standard-library porcelain with compiler-recognized intrinsic contracts underneath.
+Heyon should avoid introducing numeric subtypes just to make common runtime values safer or faster. `Timer` and counter-style modules can be standard-library porcelain with compiler-recognized intrinsic contracts underneath.
 
 The pattern is:
 
@@ -18,7 +18,7 @@ This keeps the language small while still giving the compiler enough facts to op
 
 A `Timer` module should expose monotonic time and elapsed-duration helpers:
 
-```jayotee
+```heyon
 let timer = Timer.start()
 # work
 let elapsed = timer.elapsed_ns()
@@ -84,9 +84,9 @@ ReductionCounter may be privatized per worker and merged at the join point.
 
 The biggest optimization is not choosing unsigned integers. It is recognizing reduction semantics. A hot parallel loop should not need every worker to perform expensive atomic increments when the work can be represented as worker-local counts plus a final sum.
 
-Possible JAyoTee shape:
+Possible Heyon shape:
 
-```jayotee
+```heyon
 let c = Counter.new()
 c.increment()
 c.increment_by(5)
@@ -95,7 +95,7 @@ let n = c.value()
 
 Current worker-backed reduction shape:
 
-```jayotee
+```heyon
 worker CountValid(item)
   if item.valid?()
     return 1

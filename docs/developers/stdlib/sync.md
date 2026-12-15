@@ -7,10 +7,10 @@ must merge independent fields without decrypting data on the server.
 ## Clocks
 
 A persisted wall-clock millisecond is not unique. Two edits can happen during
-the same millisecond, and device clocks can move backward. JAyoTee therefore uses a
+the same millisecond, and device clocks can move backward. Heyon therefore uses a
 hybrid logical clock with three ordered parts:
 
-```jayotee
+```heyon
 let clock = Sync.clock(Time.unix_ms(), 0, device_id)
 let next = Sync.tick_for(clock, Time.unix_ms(), device_id)
 ```
@@ -23,7 +23,7 @@ authorization identity.
 
 Create and update each logical field independently:
 
-```jayotee
+```heyon
 import 'stdlib:Sync'
 import 'stdlib:Time'
 
@@ -44,7 +44,7 @@ let renamed = Sync.edit(
 
 A deletion is a tombstone revision, not an immediate physical removal:
 
-```jayotee
+```heyon
 let removed = Sync.delete(previous, clock, revision_id)
 ```
 
@@ -54,7 +54,7 @@ This prevents an offline device from resurrecting an older value accidentally.
 
 Applications merge each field separately:
 
-```jayotee
+```heyon
 let username = Sync.merge_field(local.username, remote.username)
 let password = Sync.merge_field(local.password, remote.password)
 let note = Sync.merge_field(local.note, remote.note)
@@ -64,7 +64,7 @@ A descendant revision wins without conflict. Concurrent revisions are retained
 as `winner` and `alternate`; the deterministic winner keeps every replica
 convergent while `conflict: true` tells the UI to request human confirmation.
 
-```jayotee
+```heyon
 if note.conflict
   show_merge_review(note.winner, note.alternate)
 end
@@ -72,7 +72,7 @@ end
 
 After a user resolves the conflict, create a revision that records both parents:
 
-```jayotee
+```heyon
 let resolved = Sync.resolve(
   note.winner,
   note.alternate,

@@ -1,0 +1,535 @@
+# SPDX-License-Identifier: MPL-2.0
+# Native Heyon Source & Checkout Installer.
+# Installs directly from any cloned Heyon repository into ~/.heyon with zero hardcoded tarballs.
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn hi_usage()
+  return """Heyon source installer
+
+Usage:
+  ./install.sh [OPTIONS]
+  ./bin/heyon install [OPTIONS]
+
+Options:
+  --user                 Install self-contained slim SDK under ~/.heyon (default).
+  --system               Install command links in /usr/local/bin.
+  --prefix DIR           Override the user install prefix (default: ~/.heyon).
+  --bin-dir DIR          Override the command-link directory (default: <prefix>/bin).
+  --slim                 Force self-contained slim SDK copy into <prefix>.
+  --links                Force checkout symlinks instead of copying the slim SDK.
+  --cache-home DIR       Override the centralized Heyon cache directory.
+  --jobs N               Parallel build jobs (default: detected CPU count).
+  --yes                  Install missing OS packages without prompting.
+  --no-packages          Never invoke an OS package manager.
+  --no-build             Do not rebuild Heyon before installing commands.
+  --no-links             Use the checkout build/bin directories directly; create no command links.
+  --no-profile           Do not update the user's shell profile.
+  --profile FILE         Source Heyon's generated environment from FILE.
+  --dry-run              Print install actions without changing files.
+  -h, --help             Show this help.
+"""
+end
+
+private fn hi_fail(msg, code)
+  warn 'heyon-install: ' + msg
+  Process.exit(code)
+end
+
+private fn hi_follow_symlinks(loc)
+  let cur = loc
+  let step = 0
+  while step < 16
+    let info = Files.metadata(cur)
+    if !info.exists or !info.symlink or info.link_target == nil
+      return cur
+    end
+    if Text.starts_with?(info.link_target, '/')
+      set cur = info.link_target
+    else
+      set cur = Files.join(Files.dirname(cur), info.link_target)
+    end
+    set step = step + 1
+  end
+  return cur
+end
+
+private fn hi_source_root()
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let real_exe = hi_follow_symlinks(exe)
+    return Files.dirname(Files.dirname(real_exe))
+  end
+  return Env.cwd()
+end
+
+private fn hi_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+private fn hi_default_cache_home()
+  let explicit = hi_env_first(['HEYON_CACHE_HOME', 'HEY_CACHE_HOME', 'HEYON_CACHE_DIR', 'HEY_CACHE_DIR'])
+  if len(explicit) > 0
+    return explicit
+  end
+  let home = Env.default('HOME', '.')
+  if Env.os() == 'Darwin'
+    return Files.join(home, 'Library/Caches/Heyon')
+  end
+  let xdg = Env.default('XDG_CACHE_HOME', '')
+  if len(xdg) > 0
+    return Files.join(xdg, 'heyon')
+  end
+  return Files.join(home, '.cache/heyon')
+end
+
+private fn hi_which?(tool)
+  for seg in Text.split(Env.default('PATH', ''), ':')
+    if len(seg) > 0
+      let cand = Files.join(seg, tool)
+      if Files.file?(cand) and Files.metadata(cand).executable
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn hi_positive_int?(txt)
+  if len(txt) == 0
+    return false
+  end
+  let i = 0
+  while i < len(txt)
+    if Text.find('0123456789', Text.slice(txt, i, 1)) < 0
+      return false
+    end
+    set i = i + 1
+  end
+  return Text.parse_int(txt) >= 1
+end
+
+private fn hi_detect_jobs()
+  let r1 = Process.run_argv(['getconf', '_NPROCESSORS_ONLN'])
+  if r1.ok and hi_positive_int?(Text.trim(r1.stdout))
+    return Text.trim(r1.stdout)
+  end
+  let r2 = Process.run_argv(['sysctl', '-n', 'hw.logicalcpu'])
+  if r2.ok and hi_positive_int?(Text.trim(r2.stdout))
+    return Text.trim(r2.stdout)
+  end
+  return '4'
+end
+
+private fn hi_default_profile(host_os)
+  let sh = Env.default('SHELL', '')
+  let home = Env.default('HOME', '.')
+  if Text.ends_with?(sh, '/zsh')
+    return Files.join(home, '.zshrc')
+  end
+  if Text.ends_with?(sh, '/bash')
+    if host_os == 'Darwin'
+      return Files.join(home, '.bash_profile')
+    end
+    return Files.join(home, '.bashrc')
+  end
+  return Files.join(home, '.profile')
+end
+
+private fn hi_parse_step(opts, argv, i)
+  let a = argv[i]
+  if a == '--user'
+    return {opts: {...opts, mode: 'user'}, next: i + 1}
+  end
+  if a == '--system'
+    return {opts: {...opts, mode: 'system'}, next: i + 1}
+  end
+  if a == '--prefix'
+    if i + 1 >= len(argv)
+      hi_fail('--prefix requires a directory', 64)
+    end
+    return {opts: {...opts, prefix: argv[i + 1]}, next: i + 2}
+  end
+  if a == '--bin-dir'
+    if i + 1 >= len(argv)
+      hi_fail('--bin-dir requires a directory', 64)
+    end
+    return {opts: {...opts, bin_dir: argv[i + 1]}, next: i + 2}
+  end
+  if a == '--cache-home'
+    if i + 1 >= len(argv)
+      hi_fail('--cache-home requires a directory', 64)
+    end
+    return {opts: {...opts, cache_home: argv[i + 1]}, next: i + 2}
+  end
+  if a == '--jobs'
+    if i + 1 >= len(argv) or !hi_positive_int?(argv[i + 1])
+      hi_fail('--jobs requires a positive integer', 64)
+    end
+    return {opts: {...opts, jobs: argv[i + 1]}, next: i + 2}
+  end
+  if a == '--profile'
+    if i + 1 >= len(argv)
+      hi_fail('--profile requires a file', 64)
+    end
+    return {opts: {...opts, profile: argv[i + 1]}, next: i + 2}
+  end
+  return hi_parse_boolean_flag(opts, a, i)
+end
+
+private fn hi_parse_boolean_flag(opts, a, i)
+  if a == '--yes' or a == '-y' or a == '--no-packages'
+    return {opts: opts, next: i + 1}
+  end
+  if a == '--no-build'
+    return {opts: {...opts, build: false}, next: i + 1}
+  end
+  if a == '--no-links'
+    return {opts: {...opts, links: false}, next: i + 1}
+  end
+  if a == '--slim'
+    return {opts: {...opts, slim_mode: 'slim'}, next: i + 1}
+  end
+  if a == '--links'
+    return {opts: {...opts, slim_mode: 'links'}, next: i + 1}
+  end
+  if a == '--no-profile'
+    return {opts: {...opts, update_profile: false}, next: i + 1}
+  end
+  if a == '--dry-run'
+    return {opts: {...opts, dry: true}, next: i + 1}
+  end
+  if a == '-h' or a == '--help' or a == 'help'
+    says hi_usage()
+    Process.exit(0)
+  end
+  warn 'heyon-install: unknown option: ' + a
+  warn hi_usage()
+  Process.exit(64)
+  return {opts: opts, next: i + 1}
+end
+
+private fn hi_parse_args(argv)
+  let opts = {mode: 'user', prefix: '', bin_dir: '', cache_home: '', jobs: '', build: true, links: true, slim_mode: 'auto', update_profile: true, profile: '', dry: false}
+  let i = 0
+  while i < len(argv)
+    let step = hi_parse_step(opts, argv, i)
+    set opts = step.opts
+    set i = step.next
+  end
+  return opts
+end
+
+private fn hi_replace_symlink(target, link_loc, dry)
+  if dry
+    says '+ ln -sfn ' + target + ' ' + link_loc
+    return
+  end
+  if Files.metadata(link_loc).exists or Files.metadata(link_loc).symlink
+    let _ = Files.unlink(link_loc)
+  end
+  let lk = Files.symlink(target, link_loc)
+  if !lk.ok
+    hi_fail('failed creating symlink ' + link_loc + ' -> ' + target, 70)
+  end
+end
+
+private fn hi_render_env_file(cache_home, cmd_dir)
+  let lines = [
+    "# Generated by Heyon's source installer. Re-run ./install.sh after moving the checkout.",
+    "export HEYON_CACHE_HOME='" + cache_home + "'",
+    "export HEY_CACHE_HOME='" + cache_home + "'",
+    "export HEY_PARSER_CACHE_DIR='" + cache_home + "/parser'",
+    "export HEY_RUN_CACHE_DIR='" + cache_home + "/run'",
+    "export HEY_SOURCE_INDEX_CACHE_DIR='" + cache_home + "/source-index'",
+    "export HEY_RUNTIME_OBJECT_CACHE_DIR='" + cache_home + "/runtime-objects'",
+    "case \":${PATH}:\" in",
+    "  *':" + cmd_dir + ":'*) ;;",
+    "  *) export PATH='" + cmd_dir + "':\"${PATH}\" ;;",
+    "esac"
+  ]
+  return Text.join(lines, "\n") + "\n"
+end
+
+private fn hi_run_build(src_root, jobs, dry)
+  says '== Build Heyon =='
+  if dry
+    says '+ cc -O2 -std=c11 bootstrap.c -o build/bootstrap && ./build/bootstrap --jobs ' + jobs
+    return
+  end
+  let bbin = Files.join(src_root, 'build/bootstrap')
+  if !Files.file?(bbin)
+    let _ = Files.ensure_dir(Files.join(src_root, 'build'))
+    let cc = Env.default('CC', 'cc')
+    let c1 = Process.run_argv([cc, '-O2', '-std=c11', Files.join(src_root, 'bootstrap.c'), '-o', bbin])
+    if !c1.ok
+      hi_fail('failed compiling bootstrap.c: ' + c1.stderr, 70)
+    end
+  end
+  let b1 = Process.run_argv([bbin, '--jobs', jobs])
+  if !b1.ok
+    warn b1.stderr
+    hi_fail('bootstrap build failed', 70)
+  end
+end
+
+private fn hi_resolve_prefix(opts, home)
+  if len(opts.prefix) > 0
+    return opts.prefix
+  end
+  if opts.mode == 'system'
+    return '/usr/local'
+  end
+  return Files.join(home, '.heyon')
+end
+
+private fn hi_resolve_bin_dir(opts, prefix)
+  if len(opts.bin_dir) > 0
+    return opts.bin_dir
+  end
+  if opts.mode == 'system'
+    return '/usr/local/bin'
+  end
+  return Files.join(prefix, 'bin')
+end
+
+private fn hi_maybe_build(opts, src_root, jobs)
+  if !opts.build
+    says 'prerequisites=present'
+    return
+  end
+  let missing = []
+  if !hi_which?('cc') and !hi_which?('clang')
+    set missing = push(missing, 'cc')
+  end
+  let ossl_tool = Files.join(src_root, 'bin/subcmds/heyon-openssl-flags')
+  if Env.os() != 'Darwin' and Files.file?(ossl_tool)
+    let orchk = Process.run_argv([ossl_tool, 'libs'])
+    if !orchk.ok
+      set missing = push(missing, 'openssl-development')
+    end
+  end
+  if len(missing) > 0
+    says 'missing_prerequisites=' + Text.join(missing, ' ')
+    hi_fail('required build prerequisites are missing: ' + Text.join(missing, ' '), 69)
+  end
+  says 'prerequisites=present'
+  hi_run_build(src_root, jobs, opts.dry)
+end
+
+private fn hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
+  let cfg_root = Env.default('XDG_CONFIG_HOME', Files.join(home, '.config'))
+  let cfg_dir = Files.join(cfg_root, 'heyon')
+  let env_loc = Files.join(cfg_dir, 'env.sh')
+  if opts.mode != 'user'
+    return env_loc
+  end
+  let env_body = hi_render_env_file(cache_home, cmd_dir)
+  if !opts.dry
+    let _d1 = Files.ensure_dir(cfg_dir)
+    let _d3 = Files.ensure_dir(cache_home)
+    let _w1 = Files.write_atomic(env_loc, env_body)
+  else
+    says '+ write ' + env_loc
+  end
+  says 'environment_file=' + env_loc
+  if opts.update_profile
+    let src_line = '[ -f "' + env_loc + '" ] && . "' + env_loc + '"'
+    if opts.dry
+      says '+ ensure profile sources ' + env_loc + ' in ' + prof
+    else
+      let _pf0 = Files.ensure_dir(Files.dirname(prof))
+      let cur_p = ''
+      if Files.file?(prof)
+        set cur_p = Files.read_text(prof)
+      else
+        let _pf1 = Files.write_text(prof, '')
+      end
+      if !Text.contains?(cur_p, env_loc)
+        let _pf2 = Files.append_text(prof, "\n# Heyon language environment\n" + src_line + "\n")
+      end
+    end
+    says 'shell_profile=' + prof
+  end
+  return env_loc
+end
+
+private fn hi_verify_installed(verify_bin, cache_home, cmd_dir, is_slim, dry)
+  says '== Verify installation =='
+  if dry
+    return
+  end
+  let venv = {
+    PATH: cmd_dir + ':' + Env.default('PATH', ''),
+    HEYON_CACHE_HOME: cache_home,
+    HEY_CACHE_HOME: cache_home,
+    HEY_PARSER_CACHE_DIR: cache_home + '/parser',
+    HEY_RUN_CACHE_DIR: cache_home + '/run',
+    HEY_SOURCE_INDEX_CACHE_DIR: cache_home + '/source-index',
+    HEY_RUNTIME_OBJECT_CACHE_DIR: cache_home + '/runtime-objects'
+  }
+  let v1 = Process.run_env_argv(venv, [verify_bin, '--version'])
+  if !v1.ok
+    hi_fail('verification --version failed: ' + v1.stderr, 70)
+  end
+  let v2 = nil
+  if is_slim
+    set v2 = Process.run_env_argv(venv, [verify_bin, 'doctor'])
+    if !v2.ok
+      hi_fail('verification doctor failed: ' + v2.stderr, 70)
+    end
+  else
+    set v2 = Process.run_env_argv(venv, [verify_bin, 'cache', 'path'])
+    if !v2.ok
+      hi_fail('verification cache path failed: ' + v2.stderr, 70)
+    end
+  end
+  if len(v2.stdout) > 0
+    print v2.stdout
+  end
+end
+
+private fn hi_maybe_link(src_loc, dst_loc, dry)
+  if Files.exists?(src_loc)
+    hi_replace_symlink(src_loc, dst_loc, dry)
+  end
+end
+
+private fn hi_install_links(opts, src_root, bin_dir)
+  for req in ['bin/heyon', 'build/heyon', 'build/hey-full', 'build/hey-repl']
+    let rloc = Files.join(src_root, req)
+    if !Files.exists?(rloc)
+      hi_fail('required build artifact is missing: ' + rloc, 70)
+    end
+  end
+  says '== Install commands =='
+  if opts.links
+    if !opts.dry
+      let _ensured = Files.ensure_dir(bin_dir)
+    end
+    let primary_bin = Files.join(src_root, 'build/heyon')
+    let installer_bin = Files.join(src_root, 'bin/heyon-install')
+    hi_replace_symlink(primary_bin, Files.join(bin_dir, 'heyon'), opts.dry)
+    hi_replace_symlink(primary_bin, Files.join(bin_dir, 'hey'), opts.dry)
+    hi_replace_symlink(installer_bin, Files.join(bin_dir, 'heyon-install'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-compile'), Files.join(bin_dir, 'heyon-compile'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-lsp'), Files.join(bin_dir, 'heyon-lsp'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-package'), Files.join(bin_dir, 'heyon-package'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-packager'), Files.join(bin_dir, 'heyon-packager'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-fix'), Files.join(bin_dir, 'heyon-fix'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-rebrand'), Files.join(bin_dir, 'heyon-rebrand'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-audit'), Files.join(bin_dir, 'heyon-audit'), opts.dry)
+    hi_maybe_link(Files.join(src_root, 'build/hey-explain'), Files.join(bin_dir, 'heyon-explain'), opts.dry)
+    return bin_dir
+  end
+  says 'command_links=disabled'
+  return src_root + '/build:' + src_root + '/bin'
+end
+
+private fn hi_host_target()
+  let os = Env.os()
+  let arch = Env.arch()
+  if os == 'Darwin'
+    if arch == 'arm64' or arch == 'aarch64'
+      return 'darwin-arm64'
+    end
+    return 'darwin-x64'
+  end
+  if arch == 'arm64' or arch == 'aarch64'
+    return 'linux-arm64'
+  end
+  return 'linux-x64'
+end
+
+private fn hi_use_slim_sdk?(opts)
+  if opts.slim_mode == 'slim'
+    return true
+  end
+  if opts.slim_mode == 'links'
+    return false
+  end
+  return opts.mode == 'user' and opts.links and opts.build and len(opts.bin_dir) == 0
+end
+
+private fn hi_install_slim_sdk(opts, src_root, prefix)
+  let target = hi_host_target()
+  says '== Stage self-contained slim SDK (' + target + ') =='
+  if opts.dry
+    says '+ stage slim SDK into ' + prefix
+    return Files.join(prefix, 'bin')
+  end
+  let mk = Process.run_argv(['make', '-C', src_root, '--no-print-directory', 'build/hey-toolchain', 'build/hey-resolve', 'build/hey-lsp', 'build/hey-fix', 'build/hey-explain', 'build/hey-audit', 'build/hey-native-gen', 'build/libhey_rt_release.a', 'build/libhey_rt_thinlto.a', 'build/libhey_rt_thinlto.a.meta'])
+  if !mk.ok
+    warn mk.stderr
+    hi_fail('slim SDK prerequisite build failed', 70)
+  end
+  let sdk_env = {HEY_ROOT: src_root, HEY_STDLIB_PATH: Files.join(src_root, 'stdlib')}
+  let stage = Process.run_env_argv(sdk_env, [Files.join(src_root, 'build/heyon'), Files.join(src_root, 'tools/hey_codegen_sdk.hey'), '--target', target, '--dest', prefix, '--runtime-archive', Files.join(src_root, 'build/libhey_rt_release.a'), '--thinlto-archive', Files.join(src_root, 'build/libhey_rt_thinlto.a')])
+  if !stage.ok
+    warn stage.stderr
+    hi_fail('slim SDK staging failed', 70)
+  end
+  return Files.join(prefix, 'bin')
+end
+
+private fn hi_install_payload(opts, src_root, prefix, bin_dir)
+  if hi_use_slim_sdk?(opts)
+    return hi_install_slim_sdk(opts, src_root, prefix)
+  end
+  return hi_install_links(opts, src_root, bin_dir)
+end
+
+program
+  let opts = hi_parse_args(Cli.args())
+  let src_root = hi_source_root()
+  let host_os = Env.os()
+  let jobs = opts.jobs
+  if len(jobs) == 0
+    set jobs = hi_detect_jobs()
+  end
+  let home = Env.default('HOME', '.')
+  let prefix = hi_resolve_prefix(opts, home)
+  let bin_dir = hi_resolve_bin_dir(opts, prefix)
+  let cache_home = opts.cache_home
+  if len(cache_home) == 0
+    set cache_home = hi_default_cache_home()
+  end
+  let prof = opts.profile
+  if len(prof) == 0 and opts.update_profile
+    set prof = hi_default_profile(host_os)
+  end
+  print <<~BANNER
+    Heyon source installer
+    source_root=#{src_root}
+    host_os=#{host_os}
+    host_arch=#{Env.arch()}
+    prefix=#{prefix}
+    bin_dir=#{bin_dir}
+    cache_home=#{cache_home}
+    build_jobs=#{jobs}
+  BANNER
+  hi_maybe_build(opts, src_root, jobs)
+  let cmd_dir = hi_install_payload(opts, src_root, prefix, bin_dir)
+  let env_loc = hi_configure_user_env(opts, home, cache_home, cmd_dir, prof)
+  let is_slim = hi_use_slim_sdk?(opts)
+  let verify_bin = Files.join(src_root, 'build/heyon')
+  if is_slim
+    set verify_bin = Files.join(cmd_dir, 'heyon')
+  end
+  hi_verify_installed(verify_bin, cache_home, cmd_dir, is_slim, opts.dry)
+  print <<~DONE
+    Heyon installation complete.
+    Activate now with: . '#{env_loc}'
+    Then verify with: heyon --version
+  DONE
+end

@@ -5,12 +5,12 @@
  *   At the language level value semantics HIDES aliasing: every Hey
  *   binding is a copy, so no two names can be made to name one backing
  *   block, and any surviving copy MASKS a write-through. That is how
- *   ledger f433948c happened -- an implementer made jyt_json_put_key
+ *   ledger f433948c happened -- an implementer made hey_json_put_key
  *   write through into its receiver and every spec in the tree stayed
  *   green.
  *
  *   This driver is the layer the language cannot reach. It calls the
- *   runtime ABI directly, constructs a GENUINE alias (two JytValues
+ *   runtime ABI directly, constructs a GENUINE alias (two HeyValues
  *   naming ONE backing block, with pointer equality asserted as a
  *   PRECONDITION), and then asserts the observable.
  *
@@ -26,17 +26,17 @@
  *   very slice it is supposed to gate, which is how gates rot.
  *
  * WHICH CALL SITES
- *   Each case calls the boxed `JytValue *` wrapper that the LLVM lane
+ *   Each case calls the boxed `HeyValue *` wrapper that the LLVM lane
  *   actually emits for that operation, because the wrapper's
- *   `jyt_value_clone(*slot)` IS the ownership boundary -- the single
+ *   `hey_value_clone(*slot)` IS the ownership boundary -- the single
  *   clone that I5's zero-copy consumer removes. Testing the
  *   value-level builtin instead would test the wrong side of the
  *   boundary: the wrapper's clone masks it, which is exactly why
  *   f433948c was invisible to 645 specs.
  *
- *   A "binding" here is a HEAP BOX (JytValue *), because that is what
+ *   A "binding" here is a HEAP BOX (HeyValue *), because that is what
  *   the emitter's binding is: `%x.obj` is an alloca holding a POINTER
- *   to a heap JytValue, and `f(x)` lowers to `load ptr, ptr %x.obj`
+ *   to a heap HeyValue, and `f(x)` lowers to `load ptr, ptr %x.obj`
  *   followed by passing that pointer. The callee's parameter therefore
  *   IS the caller's box -- no clone in between.
  *
@@ -50,7 +50,7 @@
  *                      not on the expected-red list fails.
  *   --require-red      invert: EVERY case must fail. Used by the
  *                      falsification harness under
- *                      JYT_VIOLATE_VALUE_SEMANTICS=1.
+ *                      HEY_VIOLATE_VALUE_SEMANTICS=1.
  *   --self-test-must-fail
  *                      run one case with a deliberately wrong
  *                      expectation. MUST exit nonzero. This is the
@@ -61,16 +61,16 @@
  *                      been observed to fail.
  * ===================================================================== */
 
-#include "jyt_runtime.h"
+#include "hey_runtime.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* Runtime ABI symbols the LLVM emitter declares in the IR it generates (see
- * the `declare` block in stdlib/JytLlvm.jyt) but which runtime/jyt_runtime.h
+ * the `declare` block in stdlib/HeyLlvm.hey) but which runtime/hey_runtime.h
  * does not re-declare for C consumers. Mirrored here rather than added to the
- * public header: jyt_stdlib_archive_abi_id hashes the referenced runtime
+ * public header: hey_stdlib_archive_abi_id hashes the referenced runtime
  * signature list, so widening the header would move the ABI id for a
  * test-only need. */
 
@@ -91,27 +91,27 @@ static void fail(const char *what, const char *before, const char *after) {
 /* THE OBSERVABLE. hey_llvm_json_stringify_cstr is the same runtime call the
  * compiled lane makes for `to_json(x)`; it clones internally, so reading the
  * observable cannot perturb the value being observed. Caller frees. */
-static char *observe_json(JytValue *slot) {
-  JytValue str_val = jyt_json_stringify(slot ? jyt_value_clone(*slot) : jyt_nil());
+static char *observe_json(HeyValue *slot) {
+  HeyValue str_val = hey_json_stringify(slot ? hey_value_clone(*slot) : hey_nil());
   size_t len = 0;
-  const char *bytes = jyt_host_string_view(&str_val, &len);
+  const char *bytes = hey_host_string_view(&str_val, &len);
   char *out = (char *)malloc(len + 1);
   if (len) memcpy(out, bytes, len);
   out[len] = '\0';
-  jyt_value_release(str_val);
+  hey_value_release(str_val);
   return out;
 }
 
-/* The backing block a JytValue names. Used ONLY for the alias PRECONDITION --
+/* The backing block a HeyValue names. Used ONLY for the alias PRECONDITION --
  * never for an assertion about the operation under test. */
-static const void *backing_of(JytValue value) {
+static const void *backing_of(HeyValue value) {
   switch (value.kind) {
-  case JYT_JSON: return (const void *)value.as.json_value;
-  case JYT_ARRAY: return (const void *)value.as.array_value;
-  case JYT_STRING: {
-    JytStrClass cls = jyt_str_class(&value.as.str);
-    return (cls == JYT_STR_OWNED || cls == JYT_STR_STATIC)
-               ? (const void *)jyt_sds_header(jyt_str_data(&value.as.str))
+  case HEY_JSON: return (const void *)value.as.json_value;
+  case HEY_ARRAY: return (const void *)value.as.array_value;
+  case HEY_STRING: {
+    HeyStrClass cls = hey_str_class(&value.as.str);
+    return (cls == HEY_STR_OWNED || cls == HEY_STR_STATIC)
+               ? (const void *)hey_sds_header(hey_str_data(&value.as.str))
                : NULL;
   }
   default: return NULL;
@@ -119,8 +119,8 @@ static const void *backing_of(JytValue value) {
 }
 
 /* Releases a heap box (a binding, or a wrapper's returned value). */
-static void box_release(JytValue *box) {
-  jyt_llvm_release_value_ptr(box);
+static void box_release(HeyValue *box) {
+  hey_llvm_release_value_ptr(box);
 }
 
 /* ---------------------------------------------------------------------
@@ -132,7 +132,7 @@ static void box_release(JytValue *box) {
  *   1. build X into a heap box -- the ABI stand-in for a NON-FRESH
  *      binding that another name still holds. Never an inline literal
  *      handed straight to the operation.
- *   2. take a WITNESS: a BITWISE copy of the box's JytValue, not a
+ *   2. take a WITNESS: a BITWISE copy of the box's HeyValue, not a
  *      clone. It names the SAME backing block. This is the aliasing
  *      the language cannot construct and that I5 makes ordinary.
  *      OWNERSHIP: the witness is a BORROW; it is never released. The
@@ -147,16 +147,16 @@ static void box_release(JytValue *box) {
  *      binding, and again through the witness.
  * --------------------------------------------------------------------- */
 
-typedef char *(*ObserveFn)(JytValue *);
+typedef char *(*ObserveFn)(HeyValue *);
 
 typedef struct {
-  JytValue *box;
-  JytValue witness;
+  HeyValue *box;
+  HeyValue witness;
   char *before;
   ObserveFn observe;
 } Alias;
 
-static Alias alias_open(const char *family, const char *route, JytValue *box, ObserveFn observe) {
+static Alias alias_open(const char *family, const char *route, HeyValue *box, ObserveFn observe) {
   Alias a;
   g_case_family = family;
   g_case_route = route;
@@ -200,19 +200,19 @@ static void alias_close(Alias *a) {
 /* NON-FRESH sources. Built through literal seed + i64_owned builders, which
  * are NOT falsification hook sites -- so constructing a case can never itself
  * be the thing the forced-violation run detects. */
-static JytValue *object_source(void) {
-  JytValue *obj = jyt_llvm_json_object_literal_seed_value(3);
-  jyt_llvm_json_put_key_i64_owned(obj, "a", 1);
-  jyt_llvm_json_put_key_i64_owned(obj, "b", 2);
-  jyt_llvm_json_put_key_i64_owned(obj, "c", 3);
+static HeyValue *object_source(void) {
+  HeyValue *obj = hey_llvm_json_object_literal_seed_value(3);
+  hey_llvm_json_put_key_i64_owned(obj, "a", 1);
+  hey_llvm_json_put_key_i64_owned(obj, "b", 2);
+  hey_llvm_json_put_key_i64_owned(obj, "c", 3);
   return obj;
 }
 
-static JytValue *array_source(void) {
-  JytValue *arr = jyt_llvm_json_array_literal_seed_value(3);
-  jyt_llvm_json_push_i64_owned(arr, 10);
-  jyt_llvm_json_push_i64_owned(arr, 20);
-  jyt_llvm_json_push_i64_owned(arr, 30);
+static HeyValue *array_source(void) {
+  HeyValue *arr = hey_llvm_json_array_literal_seed_value(3);
+  hey_llvm_json_push_i64_owned(arr, 10);
+  hey_llvm_json_push_i64_owned(arr, 20);
+  hey_llvm_json_push_i64_owned(arr, 30);
   return arr;
 }
 
@@ -220,80 +220,80 @@ static JytValue *array_source(void) {
  * The families.
  * ===================================================================== */
 
-static JytValue *put_key_borrowed(JytValue *box, const char *key, JytValue *value) {
-  JytValue *kbox = jyt_llvm_string_range_value(key, strlen(key));
-  JytValue *out = jyt_llvm_json_put_value(box, kbox, value);
+static HeyValue *put_key_borrowed(HeyValue *box, const char *key, HeyValue *value) {
+  HeyValue *kbox = hey_llvm_string_range_value(key, strlen(key));
+  HeyValue *out = hey_llvm_json_put_value(box, kbox, value);
   box_release(kbox);
   return out;
 }
 
 static void case_put_key(void) {
-  Alias a = alias_open("put_key", "abi:jyt_llvm_json_put_value", object_source(), observe_json);
-  JytValue *inserted = jyt_llvm_int_value(99);
+  Alias a = alias_open("put_key", "abi:hey_llvm_json_put_value", object_source(), observe_json);
+  HeyValue *inserted = hey_llvm_int_value(99);
   box_release(put_key_borrowed(a.box, "z", inserted));
   box_release(inserted);
   alias_close(&a);
 }
 
 static void case_put_index(void) {
-  Alias a = alias_open("put_index", "abi:jyt_llvm_json_put_value", array_source(), observe_json);
-  JytValue *idx = jyt_llvm_int_value(1);
-  JytValue *inserted = jyt_llvm_int_value(99);
-  box_release(jyt_llvm_json_put_value(a.box, idx, inserted));
+  Alias a = alias_open("put_index", "abi:hey_llvm_json_put_value", array_source(), observe_json);
+  HeyValue *idx = hey_llvm_int_value(1);
+  HeyValue *inserted = hey_llvm_int_value(99);
+  box_release(hey_llvm_json_put_value(a.box, idx, inserted));
   box_release(inserted);
   box_release(idx);
   alias_close(&a);
 }
 
 static void case_push(void) {
-  Alias a = alias_open("push", "abi:jyt_llvm_json_push_value", array_source(), observe_json);
-  JytValue *appended = jyt_llvm_int_value(40);
-  box_release(jyt_llvm_json_push_value(a.box, appended));
+  Alias a = alias_open("push", "abi:hey_llvm_json_push_value", array_source(), observe_json);
+  HeyValue *appended = hey_llvm_int_value(40);
+  box_release(hey_llvm_json_push_value(a.box, appended));
   box_release(appended);
   alias_close(&a);
 }
 
 static void case_merge(void) {
   Alias a = alias_open("merge", "abi:clone_ptr + spread_value_owned_take", object_source(), observe_json);
-  JytValue *right = jyt_llvm_json_object_literal_seed_value(2);
-  jyt_llvm_json_put_key_i64_owned(right, "a", 111);
-  jyt_llvm_json_put_key_i64_owned(right, "d", 4);
-  JytValue *acc = jyt_llvm_value_clone_ptr(a.box);
-  box_release(jyt_llvm_json_spread_value_owned_take(acc, right));
+  HeyValue *right = hey_llvm_json_object_literal_seed_value(2);
+  hey_llvm_json_put_key_i64_owned(right, "a", 111);
+  hey_llvm_json_put_key_i64_owned(right, "d", 4);
+  HeyValue *acc = hey_llvm_value_clone_ptr(a.box);
+  box_release(hey_llvm_json_spread_value_owned_take(acc, right));
   box_release(right);
   alias_close(&a);
 }
 
 static void case_delete_key(void) {
-  Alias a = alias_open("delete", "abi:jyt_llvm_json_delete_value(key)", object_source(), observe_json);
-  JytValue *key = jyt_llvm_string_range_value("b", 1);
-  box_release(jyt_llvm_json_delete_value(a.box, key));
+  Alias a = alias_open("delete", "abi:hey_llvm_json_delete_value(key)", object_source(), observe_json);
+  HeyValue *key = hey_llvm_string_range_value("b", 1);
+  box_release(hey_llvm_json_delete_value(a.box, key));
   box_release(key);
   alias_close(&a);
 }
 
 static void case_delete_index(void) {
-  Alias a = alias_open("delete", "abi:jyt_llvm_json_delete_value(index)", array_source(), observe_json);
-  JytValue *idx = jyt_llvm_int_value(1);
-  box_release(jyt_llvm_json_delete_value(a.box, idx));
+  Alias a = alias_open("delete", "abi:hey_llvm_json_delete_value(index)", array_source(), observe_json);
+  HeyValue *idx = hey_llvm_int_value(1);
+  box_release(hey_llvm_json_delete_value(a.box, idx));
   box_release(idx);
   alias_close(&a);
 }
 
 static void case_spread_object(void) {
   Alias a = alias_open("spread-object", "abi:clone_ptr + put_key_owned chain", object_source(), observe_json);
-  JytValue *accumulator = jyt_llvm_value_clone_ptr(a.box);
-  jyt_llvm_json_put_key_i64_owned(accumulator, "z", 99);
-  jyt_llvm_json_put_key_i64_owned(accumulator, "a", -1);
+  HeyValue *accumulator = hey_llvm_value_clone_ptr(a.box);
+  hey_llvm_json_put_key_i64_owned(accumulator, "z", 99);
+  hey_llvm_json_put_key_i64_owned(accumulator, "a", -1);
   box_release(accumulator);
   alias_close(&a);
 }
 
 static void case_spread_array(void) {
   Alias a = alias_open("spread-array", "abi:clone_ptr + push_owned chain", array_source(), observe_json);
-  JytValue *accumulator = jyt_llvm_value_clone_ptr(a.box);
-  jyt_llvm_json_push_i64_owned(accumulator, 40);
-  jyt_llvm_json_push_i64_owned(accumulator, 50);
+  HeyValue *accumulator = hey_llvm_value_clone_ptr(a.box);
+  hey_llvm_json_push_i64_owned(accumulator, 40);
+  hey_llvm_json_push_i64_owned(accumulator, 50);
   box_release(accumulator);
   alias_close(&a);
 }
@@ -301,17 +301,17 @@ static void case_spread_array(void) {
 static void case_set_reassign(void) {
   g_case_family = "set-reassign";
   g_case_route = "abi:derive + store back into the same slot";
-  JytValue *box = object_source();
-  JytValue held = *box;
+  HeyValue *box = object_source();
+  HeyValue held = *box;
   g_checks++;
   if (backing_of(held) == NULL || backing_of(held) != backing_of(*box)) {
     fail("PRECONDITION: the second binding does not share the slot's backing block", NULL, NULL);
   }
   char *before = observe_json(&held);
-  JytValue *inserted = jyt_llvm_int_value(99);
-  JytValue *derived = put_key_borrowed(box, "z", inserted);
+  HeyValue *inserted = hey_llvm_int_value(99);
+  HeyValue *derived = put_key_borrowed(box, "z", inserted);
   box_release(inserted);
-  *box = jyt_value_clone(*derived);
+  *box = hey_value_clone(*derived);
   box_release(derived);
   char *after = observe_json(&held);
   g_checks++;
@@ -322,21 +322,21 @@ static void case_set_reassign(void) {
   }
   free(before);
   free(after);
-  jyt_value_release(held);
+  hey_value_release(held);
   box_release(box);
 }
 
-static long sink_actor(JytValue *message) {
+static long sink_actor(HeyValue *message) {
   box_release(message);
   return 0;
 }
 
 static void case_actor_send(void) {
-  Alias a = alias_open("actor-send", "abi:jyt_llvm_actor_send_value_ptr", object_source(), observe_json);
-  JytValue *actor = jyt_llvm_actor_spawn_record_values("value_guard_sink", sink_actor, 0, 0, NULL);
-  jyt_llvm_actor_send_value_ptr(actor, a.box);
-  jyt_llvm_actor_stop_value_ptr(actor);
-  jyt_llvm_actor_join_value_ptr(actor);
+  Alias a = alias_open("actor-send", "abi:hey_llvm_actor_send_value_ptr", object_source(), observe_json);
+  HeyValue *actor = hey_llvm_actor_spawn_record_values("value_guard_sink", sink_actor, 0, 0, NULL);
+  hey_llvm_actor_send_value_ptr(actor, a.box);
+  hey_llvm_actor_stop_value_ptr(actor);
+  hey_llvm_actor_join_value_ptr(actor);
   box_release(actor);
   alias_close(&a);
 }
@@ -345,17 +345,17 @@ static char *g_actor_state_before = NULL;
 static char *g_actor_state_after = NULL;
 static int g_actor_state_ran = 0;
 
-static long state_actor(JytValue *message) {
-  if (jyt_llvm_actor_value_is_stop(message)) {
+static long state_actor(HeyValue *message) {
+  if (hey_llvm_actor_value_is_stop(message)) {
     box_release(message);
     return 0;
   }
   box_release(message);
-  JytValue *held = jyt_llvm_actor_slot_value(0);
-  JytValue *inserted = jyt_llvm_int_value(99);
-  JytValue *derived = put_key_borrowed(held, "z", inserted);
+  HeyValue *held = hey_llvm_actor_slot_value(0);
+  HeyValue *inserted = hey_llvm_int_value(99);
+  HeyValue *derived = put_key_borrowed(held, "z", inserted);
   g_actor_state_before = observe_json(derived);
-  jyt_llvm_actor_slot_store(0, derived);
+  hey_llvm_actor_slot_store(0, derived);
   g_actor_state_after = observe_json(derived);
   g_actor_state_ran = 1;
   box_release(inserted);
@@ -365,13 +365,13 @@ static long state_actor(JytValue *message) {
 }
 
 static void case_actor_state(void) {
-  Alias a = alias_open("actor-state", "abi:spawn arg + jyt_llvm_actor_slot_store", object_source(), observe_json);
-  JytValue *spawn_args[1] = { a.box };
-  JytValue *actor = jyt_llvm_actor_spawn_record_values("value_guard_state", state_actor, 1, 1, spawn_args);
-  JytValue *ping = jyt_llvm_nil_value();
-  jyt_llvm_actor_send_value_ptr(actor, ping);
+  Alias a = alias_open("actor-state", "abi:spawn arg + hey_llvm_actor_slot_store", object_source(), observe_json);
+  HeyValue *spawn_args[1] = { a.box };
+  HeyValue *actor = hey_llvm_actor_spawn_record_values("value_guard_state", state_actor, 1, 1, spawn_args);
+  HeyValue *ping = hey_llvm_nil_value();
+  hey_llvm_actor_send_value_ptr(actor, ping);
   box_release(ping);
-  jyt_llvm_actor_join_value_ptr(actor);
+  hey_llvm_actor_join_value_ptr(actor);
   box_release(actor);
   g_checks++;
   if (!g_actor_state_ran) {
@@ -394,17 +394,17 @@ static void case_actor_state(void) {
   alias_close(&a);
 }
 
-static JytValue *value_guard_job_worker(JytValue *message) {
-  JytValue *inserted = jyt_llvm_int_value(99);
-  JytValue *derived = put_key_borrowed(message, "z", inserted);
+static HeyValue *value_guard_job_worker(HeyValue *message) {
+  HeyValue *inserted = hey_llvm_int_value(99);
+  HeyValue *derived = put_key_borrowed(message, "z", inserted);
   box_release(inserted);
   return derived;
 }
 
 static void case_jobs_payload(void) {
-  Alias a = alias_open("jobs-payload", "abi:jyt_llvm_workers_enqueue_value", object_source(), observe_json);
-  JytValue *journal = NULL;
-  JytValue *job = jyt_llvm_jobs_define_worker_value(
+  Alias a = alias_open("jobs-payload", "abi:hey_llvm_workers_enqueue_value", object_source(), observe_json);
+  HeyValue *journal = NULL;
+  HeyValue *job = hey_llvm_jobs_define_worker_value(
       "value_guard_job", "value_guard_job_worker", value_guard_job_worker,
       /* count */ 1, /* min_workers */ 0, /* max_workers */ 0,
       /* latency_target_ns */ 0, /* capacity */ 8, /* retries */ 0,
@@ -413,9 +413,9 @@ static void case_jobs_payload(void) {
       journal, /* journal_compact_after */ 0,
       /* partition_name */ NULL, /* partition_fn */ NULL, /* partition_count */ 0,
       /* attempt_timeout_ns */ 0);
-  JytValue *receipt = jyt_llvm_workers_enqueue_value(job, a.box);
-  JytValue *timeout = jyt_llvm_int_value(5000);
-  JytValue *result = jyt_llvm_jobs_pal_wait_result_value(job, receipt, timeout);
+  HeyValue *receipt = hey_llvm_workers_enqueue_value(job, a.box);
+  HeyValue *timeout = hey_llvm_int_value(5000);
+  HeyValue *result = hey_llvm_jobs_pal_wait_result_value(job, receipt, timeout);
   g_checks++;
   {
     char *result_text = observe_json(result);
@@ -428,7 +428,7 @@ static void case_jobs_payload(void) {
   box_release(result);
   box_release(timeout);
   box_release(receipt);
-  jyt_value_release(jyt_jobs_named_stop_builtin(jyt_value_clone(*job)));
+  hey_value_release(hey_jobs_named_stop_builtin(hey_value_clone(*job)));
   box_release(job);
   alias_close(&a);
 }
@@ -471,17 +471,17 @@ static void case_self_embed_put_key(void) {
   int entry_failures = g_failures;
   g_case_family = "acyclicity";
   g_case_route = "abi:put_key_value with receiver AS the inserted value";
-  JytValue *box = object_source();
+  HeyValue *box = object_source();
   char *source_before = observe_json(box);
   /* SAME BOX in both positions: receiver and child. */
-  JytValue *result = put_key_borrowed(box, "self", box);
+  HeyValue *result = put_key_borrowed(box, "self", box);
   g_checks++;
   if (backing_of(*result) == backing_of(*box)) {
     fail("the result shares the receiver's backing: put_key returned its receiver "
          "rather than a new container", source_before, NULL);
   }
   /* (a) the stored child must not be the container itself */
-  JytValue *child = jyt_llvm_json_get_key_value(result, JYT_SDS("self"));
+  HeyValue *child = hey_llvm_json_get_key_value(result, HEY_SDS("self"));
   g_checks++;
   if (backing_of(*child) == backing_of(*result)) {
     fail("SELF-REFERENCE: the stored child IS the container. The value graph is "
@@ -518,19 +518,19 @@ static void case_self_embed_transient_accumulator(void) {
   int entry_failures = g_failures;
   g_case_family = "acyclicity";
   g_case_route = "abi:put_key_value_owned with the accumulator AS the inserted value";
-  JytValue *box = object_source();
+  HeyValue *box = object_source();
   char *source_before = observe_json(box);
   /* The literal-construction path: a transient accumulator that IS mutated in
    * place, handed itself as the value to store. */
-  JytValue *accumulator = jyt_llvm_value_clone_ptr(box);
-  JytValue *same = jyt_llvm_json_put_key_value_owned(accumulator, "self", accumulator);
+  HeyValue *accumulator = hey_llvm_value_clone_ptr(box);
+  HeyValue *same = hey_llvm_json_put_key_value_owned(accumulator, "self", accumulator);
   g_checks++;
   if (same != accumulator) {
     fail("the transient shim no longer returns its own accumulator box: the "
          "ownership argument for the `_owned` chain has changed and this case "
          "no longer tests what it claims", source_before, NULL);
   }
-  JytValue *child = jyt_llvm_json_get_key_value(accumulator, JYT_SDS("self"));
+  HeyValue *child = hey_llvm_json_get_key_value(accumulator, HEY_SDS("self"));
   g_checks++;
   if (backing_of(*child) == backing_of(*accumulator)) {
     fail("SELF-REFERENCE through the transient accumulator: the in-place shim "
@@ -562,9 +562,9 @@ static void case_self_embed_push(void) {
   int entry_failures = g_failures;
   g_case_family = "acyclicity";
   g_case_route = "abi:push_value with the array AS the pushed value";
-  JytValue *box = array_source();
+  HeyValue *box = array_source();
   char *source_before = observe_json(box);
-  JytValue *result = jyt_llvm_json_push_value(box, box);
+  HeyValue *result = hey_llvm_json_push_value(box, box);
   g_checks++;
   if (backing_of(*result) == backing_of(*box)) {
     fail("push returned an array sharing its receiver's backing", source_before, NULL);
@@ -625,7 +625,7 @@ static const size_t g_case_count = sizeof(g_cases) / sizeof(g_cases[0]);
 static void self_test_must_fail(void) {
   g_case_family = "self-test";
   g_case_route = "deliberately-wrong expectation";
-  JytValue *box = object_source();
+  HeyValue *box = object_source();
   char *actual = observe_json(box);
   char wrong[256];
   snprintf(wrong, sizeof(wrong), "%s-DELIBERATELY-WRONG", actual);
@@ -648,7 +648,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  jyt_runtime_init();
+  hey_runtime_init();
 
   if (self_test) {
     self_test_must_fail();
@@ -656,11 +656,11 @@ int main(int argc, char **argv) {
     if (g_failures == 0) {
       printf("SELF-TEST BROKEN: a deliberately wrong expectation did not fail. "
              "Every green from this driver is untrustworthy.\n");
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 1;
     }
     printf("self-test ok: the detector rejects a wrong expectation (exiting nonzero on purpose)\n");
-    jyt_runtime_shutdown();
+    hey_runtime_shutdown();
     return 3;   /* distinct from 1 so the harness can tell "detector works" from "a real failure" */
   }
 
@@ -703,23 +703,23 @@ int main(int argc, char **argv) {
          expected_red_failures, unexpected_failures, g_reds);
 
   if (g_require_red) {
-    /* FALSIFICATION MODE. With JYT_VIOLATE_VALUE_SEMANTICS set, EVERY case
+    /* FALSIFICATION MODE. With HEY_VIOLATE_VALUE_SEMANTICS set, EVERY case
      * must fail. A case that stays green under a forced violation is a BLIND
      * SPOT in the guard -- fix the guard, never the count. */
     printf("mode=require-red: every one of the %zu cases must fail\n", g_case_count);
     if (green_cases > 0) {
       printf("FALSIFICATION FAILED: %d case(s) stayed green under a forced "
              "violation. The guard is blind at those sites.\n", green_cases);
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 1;
     }
     printf("falsification ok: all %zu cases went red under the forced violation "
            "(%d failing assertions)\n", g_case_count, g_failures);
-    jyt_runtime_shutdown();
+    hey_runtime_shutdown();
     return 0;
   }
 
-  jyt_runtime_shutdown();
+  hey_runtime_shutdown();
   if (unexpected_failures > 0) {
     printf("value semantics ownership driver FAILED (%d unexpected failing assertions)\n", unexpected_failures);
     return 1;

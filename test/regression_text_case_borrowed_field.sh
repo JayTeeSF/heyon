@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 # Regression test: Text.lower / Text.upper (no-op fast path) and Streams.fold_lines
-# must never call jyt_llvm_box_retain on a borrowed interior container slot or
-# read-only immortal sentinel. Verified under MallocScribble=1 and JYT_RC_ASSERT=1
-# in jayotee run, jayotee build (default ThinLTO), and JYT_THINLTO=0 jayotee build.
+# must never call hey_llvm_box_retain on a borrowed interior container slot or
+# read-only immortal sentinel. Verified under MallocScribble=1 and HEY_RC_ASSERT=1
+# in heyon run, heyon build (default ThinLTO), and HEY_THINLTO=0 heyon build.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 WORK="${TEXT_CASE_BORROW_WORK:-$ROOT/build/regression-text-case-borrowed-field}"
@@ -10,7 +10,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 fail() { echo "regression_text_case_borrowed_field: RED: $*" >&2; exit 1; }
 
-cat >"$WORK/repro.jyt" <<'JYT'
+cat >"$WORK/repro.hey" <<'HEY'
 import 'stdlib:Text'
 import 'stdlib:Streams'
 import 'stdlib:Files'
@@ -122,7 +122,7 @@ program
   says f_direct.value.value
   says f_missing_direct.value.value
 end
-JYT
+HEY
 
 EXPECTED="www.youtube.com
 ABC
@@ -145,23 +145,23 @@ check_output() {
   fi
 }
 
-# 1. jayotee run under MallocScribble=1 and JYT_RC_ASSERT=1
+# 1. heyon run under MallocScribble=1 and HEY_RC_ASSERT=1
 rc=0
-(cd "$WORK" && MallocScribble=1 JYT_RC_ASSERT=1 "$ROOT/bin/jayotee" run "$WORK/repro.jyt") >"$WORK/run.out" 2>"$WORK/run.err" || rc=$?
-check_output "jayotee run (MallocScribble+RC_ASSERT)" "$rc" "$WORK/run.out" "$WORK/run.err"
+(cd "$WORK" && MallocScribble=1 HEY_RC_ASSERT=1 "$ROOT/bin/heyon" run "$WORK/repro.hey") >"$WORK/run.out" 2>"$WORK/run.err" || rc=$?
+check_output "heyon run (MallocScribble+RC_ASSERT)" "$rc" "$WORK/run.out" "$WORK/run.err"
 
-# 2. jayotee build (default ThinLTO ON on Darwin)
-"$ROOT/bin/jayotee" build "$WORK/repro.jyt" -o "$WORK/repro_lto" >"$WORK/build_lto.log" 2>&1 \
-  || { cat "$WORK/build_lto.log" >&2; fail "jayotee build (default ThinLTO) failed"; }
+# 2. heyon build (default ThinLTO ON on Darwin)
+"$ROOT/bin/heyon" build "$WORK/repro.hey" -o "$WORK/repro_lto" >"$WORK/build_lto.log" 2>&1 \
+  || { cat "$WORK/build_lto.log" >&2; fail "heyon build (default ThinLTO) failed"; }
 rc=0
-(cd "$WORK" && MallocScribble=1 JYT_RC_ASSERT=1 "$WORK/repro_lto") >"$WORK/lto.out" 2>"$WORK/lto.err" || rc=$?
-check_output "jayotee build ThinLTO (MallocScribble+RC_ASSERT)" "$rc" "$WORK/lto.out" "$WORK/lto.err"
+(cd "$WORK" && MallocScribble=1 HEY_RC_ASSERT=1 "$WORK/repro_lto") >"$WORK/lto.out" 2>"$WORK/lto.err" || rc=$?
+check_output "heyon build ThinLTO (MallocScribble+RC_ASSERT)" "$rc" "$WORK/lto.out" "$WORK/lto.err"
 
-# 3. jayotee build with JYT_THINLTO=0
-JYT_THINLTO=0 "$ROOT/bin/jayotee" build "$WORK/repro.jyt" -o "$WORK/repro_nolto" >"$WORK/build_nolto.log" 2>&1 \
-  || { cat "$WORK/build_nolto.log" >&2; fail "jayotee build (JYT_THINLTO=0) failed"; }
+# 3. heyon build with HEY_THINLTO=0
+HEY_THINLTO=0 "$ROOT/bin/heyon" build "$WORK/repro.hey" -o "$WORK/repro_nolto" >"$WORK/build_nolto.log" 2>&1 \
+  || { cat "$WORK/build_nolto.log" >&2; fail "heyon build (HEY_THINLTO=0) failed"; }
 rc=0
-(cd "$WORK" && MallocScribble=1 JYT_RC_ASSERT=1 "$WORK/repro_nolto") >"$WORK/nolto.out" 2>"$WORK/nolto.err" || rc=$?
-check_output "jayotee build no-ThinLTO (MallocScribble+RC_ASSERT)" "$rc" "$WORK/nolto.out" "$WORK/nolto.err"
+(cd "$WORK" && MallocScribble=1 HEY_RC_ASSERT=1 "$WORK/repro_nolto") >"$WORK/nolto.out" 2>"$WORK/nolto.err" || rc=$?
+check_output "heyon build no-ThinLTO (MallocScribble+RC_ASSERT)" "$rc" "$WORK/nolto.out" "$WORK/nolto.err"
 
-echo "regression_text_case_borrowed_field: PASS (run + ThinLTO + no-ThinLTO under MallocScribble=1 JYT_RC_ASSERT=1)"
+echo "regression_text_case_borrowed_field: PASS (run + ThinLTO + no-ThinLTO under MallocScribble=1 HEY_RC_ASSERT=1)"

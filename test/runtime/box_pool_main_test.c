@@ -11,7 +11,7 @@ static void *counting_getspecific(pthread_key_t key) {
   return pthread_getspecific(key);
 }
 #define pthread_getspecific counting_getspecific
-#include "../../runtime/jyt_runtime_bundle.c"
+#include "../../runtime/hey_runtime_bundle.c"
 #undef pthread_getspecific
 
 #include <stdio.h>
@@ -21,28 +21,28 @@ static int failures = 0;
 
 static void box_and_drop(int count) {
   for (int i = 0; i < count; i++) {
-    JytValue value;
-    value.kind = JYT_INT;
+    HeyValue value;
+    value.kind = HEY_INT;
     value.as.int_value = i;
-    jyt_llvm_release_value_ptr(jyt_llvm_box_value(value));
+    hey_llvm_release_value_ptr(hey_llvm_box_value(value));
   }
 }
 
 static void *other_thread(void *arg) {
   (void)arg;
   box_and_drop(16);
-  JytBoxPool *pool = jyt_box_pool_current(0);
-  CHECK(pool != NULL && pool != &jyt_box_pool_main, "case=thread pool=%p main=%p", (void *)pool, (void *)&jyt_box_pool_main);
-  CHECK(pool == pthread_getspecific(jyt_box_pool_key), "case=thread pool differs from its key");
+  HeyBoxPool *pool = hey_box_pool_current(0);
+  CHECK(pool != NULL && pool != &hey_box_pool_main, "case=thread pool=%p main=%p", (void *)pool, (void *)&hey_box_pool_main);
+  CHECK(pool == pthread_getspecific(hey_box_pool_key), "case=thread pool differs from its key");
   return NULL;
 }
 
 int main(void) {
-  jyt_runtime_init();
-  if (!jyt_box_pool_current(1)) { puts("box_pool_main=SKIP reason=box-reuse-off"); return 0; }
-  box_key_watched = &jyt_box_pool_key;
+  hey_runtime_init();
+  if (!hey_box_pool_current(1)) { puts("box_pool_main=SKIP reason=box-reuse-off"); return 0; }
+  box_key_watched = &hey_box_pool_key;
   box_and_drop(16);
-  CHECK(jyt_box_pool_current(0) == pthread_getspecific(jyt_box_pool_key), "case=agree main answer differs from its key");
+  CHECK(hey_box_pool_current(0) == pthread_getspecific(hey_box_pool_key), "case=agree main answer differs from its key");
   int cases = 2;
 #if defined(__APPLE__)
   box_key_lookups = 0;
@@ -53,8 +53,8 @@ int main(void) {
   pthread_t thread;
   pthread_create(&thread, NULL, other_thread, NULL);
   pthread_join(thread, NULL);
-  CHECK(jyt_box_pool_current(0) == &jyt_box_pool_main, "case=agree main lost its list");
-  jyt_runtime_shutdown();
+  CHECK(hey_box_pool_current(0) == &hey_box_pool_main, "case=agree main lost its list");
+  hey_runtime_shutdown();
   if (failures) return 1;
   printf("box_pool_main=PASS cases=%d\n", cases);
   return 0;

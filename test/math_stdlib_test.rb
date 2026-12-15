@@ -2,23 +2,23 @@ require 'minitest/autorun'
 require 'open3'
 require 'tmpdir'
 require 'json'
-HEY_RUN_BIN = ENV.fetch('HEY_RUN', File.expand_path('../build/jayotee', __dir__))
+HEY_RUN_BIN = ENV.fetch('HEY_RUN', File.expand_path('../build/heyon', __dir__))
 
-# Run directly: ruby test/math_stdlib_test.rb (needs an existing build/jyt-selfc; no compiler build is performed).
-# Lanes: the interpreter and the product build (`bin/jayotee build`). stage0 lane retired: stage 0 deleted (the source-c
+# Run directly: ruby test/math_stdlib_test.rb (needs an existing build/hey-selfc; no compiler build is performed).
+# Lanes: the interpreter and the product build (`bin/heyon build`). stage0 lane retired: stage 0 deleted (the source-c
 # lane was heyc stage0-build; the old llvm lane was heyc build and is now the product lane).
 class MathStdlibTest < Minitest::Test
   ROOT = File.expand_path('..', __dir__)
-  FIXTURE = File.join(ROOT, 'test/fixtures/math_stdlib/probe.jyt')
-  HEY = File.join(ROOT, 'bin/jayotee')
+  FIXTURE = File.join(ROOT, 'test/fixtures/math_stdlib/probe.hey')
+  HEY = File.join(ROOT, 'bin/heyon')
   BUILD = ENV.fetch('MATH_STDLIB_RUNTIME_BUILD', File.join(ROOT, 'build'))
   LANES = ENV.fetch('MATH_STDLIB_LANES', 'interpreter,product').split(',').freeze
   METRICS = Hash.new { |h, k| h[k] = { count: 0, maximum_ulps: 0, maximum_relative: 0.0, maximum_absolute: 0.0, seconds: 0.0 } }
 
   def self.environment
     ENV.keys.grep(/^HEY_/).to_h { |key| [key, nil] }.merge(
-      'JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-      'JYT_COMPILER_BUILD_DIR' => BUILD)
+      'HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+      'HEY_COMPILER_BUILD_DIR' => BUILD)
   end
 
   def self.command(lane)
@@ -26,13 +26,13 @@ class MathStdlibTest < Minitest::Test
     @commands ||= {}
     @commands[lane] ||= begin
       raise "unknown lane #{lane}" unless lane == 'product'
-      raise 'missing build/jyt-selfc; run make build/jyt-selfc' unless File.executable?(File.join(ROOT, 'build/jyt-selfc'))
+      raise 'missing build/hey-selfc; run make build/hey-selfc' unless File.executable?(File.join(ROOT, 'build/hey-selfc'))
       @work ||= Dir.mktmpdir('hey-math-tests-')
       binary = File.join(@work, lane)
       output, status = Open3.capture2e(environment, HEY, 'build', FIXTURE, '-o', binary, chdir: ROOT)
       File.write(File.join(@work, "#{lane}-build.log"), output)
       raise "#{lane} fixture compilation failed (#{status.exitstatus}): #{output}" unless status.success?
-      warn "math_fixture lane=#{lane} binary=#{binary} built_by=bin/jayotee build"
+      warn "math_fixture lane=#{lane} binary=#{binary} built_by=bin/heyon build"
       [binary]
     end
   end

@@ -2,7 +2,7 @@
 
 `stdlib:Io` is the common operation surface for opaque byte-oriented handles. Construct resources with `stdlib:Files`, `stdlib:Process`, `stdlib:Pipes`, or `stdlib:Net`, then use receiver methods where the handle advertises the required capability.
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 import 'stdlib:Files'
 import 'stdlib:Io'
@@ -30,7 +30,7 @@ Available operations:
 
 `Io.terminal?` answers a Bool: true only when that standard stream is attached to an interactive terminal. A redirected stream or a pipe answers false, and so does a target with no console (a browser profile, or an app with no attached terminal). Any other argument is a runtime error.
 
-```jayotee
+```heyon
 if Io.terminal?(stdin())
   says 'Continue? [y/N]'
 end
@@ -46,4 +46,4 @@ The reactor keeps one persistent `kqueue` registration set on Darwin/BSD, one pe
 
 See [Stateful files and mappings](../tutorials/stateful-io-handles.md) and [Processes and networking](../tutorials/processes-pipes-and-networking.md).
 
-Set `JYT_REACTOR_STATS=1` to emit shutdown accounting. A healthy completed process reports `active_registrations: 0` and matching `register_calls`/`unregister_calls`.
+Set `HEY_REACTOR_STATS=1` to emit shutdown accounting. A healthy completed process reports `active_registrations: 0` and matching `register_calls`/`unregister_calls`.

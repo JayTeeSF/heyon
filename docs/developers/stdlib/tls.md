@@ -2,7 +2,7 @@
 
 `stdlib:Tls` opens certificate-validating client streams. A successful connection is an opaque `io_handle`, sharing `read`, `write_all`, timeout, readiness, and close operations with files, pipes, and TCP connections.
 
-```jayotee
+```heyon
 import 'stdlib:Files'
 import 'stdlib:Result'
 import 'stdlib:Tls'
@@ -33,13 +33,13 @@ Without a custom anchor, the platform TLS provider uses the system trust store.
 
 ## Native TLS on every OS
 
-```jayotee
+```heyon
 says Tls.available?()
 says Tls.provider()         # platform provider name
 says Tls.provider_version() # exact runtime provider version
 ```
 
-JAyoTee uses each operating system's native TLS stack so recipients never need OpenSSL development headers installed just to build or run HTTPS apps:
+Heyon uses each operating system's native TLS stack so recipients never need OpenSSL development headers installed just to build or run HTTPS apps:
 
 - **macOS (and Apple platforms):** Uses Apple's native `Network.framework` and `Security.framework` (auto-linked into compiled binaries with zero extra linker flags).
 - **Linux:** Dynamically loads the system's OpenSSL 3 runtime (`libssl.so.3` and `libcrypto.so.3`) on demand via `dlopen` — no build-time `-dev` headers required.

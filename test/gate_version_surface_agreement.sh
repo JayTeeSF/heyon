@@ -1,24 +1,24 @@
 #!/usr/bin/env sh
 # THE TWO REQUIRED VERSION SURFACES MUST AGREE, AND THE AGREEMENT MUST BE CHECKED WITHOUT A BUILD.
 #
-# CONTRACT: `specs/language/980_boxed_version_surface.jyt` pins, as literal text, the exact five
-# lines `stdlib/Version.jyt` makes the compiler print -- current, current_tag, next, next_tag,
+# CONTRACT: `specs/language/980_boxed_version_surface.hey` pins, as literal text, the exact five
+# lines `stdlib/Version.hey` makes the compiler print -- current, current_tag, next, next_tag,
 # c_define. Those two files are the REQUIRED version surfaces, and
 # a bump that lands one without the other stamps two compilers with the same version.
 #
 # WHY IT IS CHECKED HERE AND NOT BY SPEC 980 ITSELF. Spec 980 is a language spec; `make test` does
 # not run `language-specs`, so a 563a-vs-571a disagreement survived EIGHT consecutive bumps
 # (23 commits) without one red anywhere. The version bumps for those eight rewrote only
-# stdlib/Version.jyt, because the bump tool was being worked around by hand rather than run.
+# stdlib/Version.hey, because the bump tool was being worked around by hand rather than run.
 #
 # WHY THE EXISTING VERSION CHECKS CANNOT CATCH IT. `make version-smoke` compares everything against
-# $(VERSION), and $(VERSION) is itself `./bin/subcmds/jayotee-version current` -- read out of
-# stdlib/Version.jyt. `hey_version_check` compares the Hey tool's answer to a shell parse of that
+# $(VERSION), and $(VERSION) is itself `./bin/subcmds/heyon-version current` -- read out of
+# stdlib/Version.hey. `hey_version_check` compares the Hey tool's answer to a shell parse of that
 # same file. Both are self-referential: they prove the compiler agrees with the file it was built
 # from, which is true no matter how far spec 980 has drifted.
 #
 # This gate therefore reads the FILE, never the built compiler -- the compiler is downstream of the
-# thing under test -- and it reuses bin/lib/jyt-version-lib's parser rather than adding a second
+# thing under test -- and it reuses bin/lib/hey-version-lib's parser rather than adding a second
 # one, because a shell twin of the version parser is the drift this repo has already paid for once.
 #
 # The commit-distance receipt below is deliberately NON-FAILING. No gate can know when a "set of
@@ -29,17 +29,17 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION_FILE="stdlib/Version.jyt"
-SPEC_FILE="specs/language/980_boxed_version_surface.jyt"
+VERSION_FILE="stdlib/Version.hey"
+SPEC_FILE="specs/language/980_boxed_version_surface.hey"
 
-for f in "$VERSION_FILE" "$SPEC_FILE" bin/lib/jyt-version-lib; do
+for f in "$VERSION_FILE" "$SPEC_FILE" bin/lib/hey-version-lib; do
   if [ ! -f "$f" ]; then
     printf 'gate_version_surface_agreement: FAIL - %s is missing\n' "$f" >&2
     exit 1
   fi
 done
 
-. "$ROOT/bin/lib/jyt-version-lib"
+. "$ROOT/bin/lib/hey-version-lib"
 
 current="$(hey_version_current_fallback "$ROOT")" || {
   printf 'gate_version_surface_agreement: FAIL - could not parse a version out of %s\n' "$VERSION_FILE" >&2
@@ -48,7 +48,7 @@ current="$(hey_version_current_fallback "$ROOT")" || {
 next="$(hey_version_next_fallback "$current")"
 
 # Literal backslash-n and backslash-quote: the spec pins the compiler's stdout as SOURCE TEXT.
-expected="$(printf 'expect stdout "%s\\nv%s\\n%s\\nv%s\\n-DJYT_VERSION=\\"%s\\"\\n"' \
+expected="$(printf 'expect stdout "%s\\nv%s\\n%s\\nv%s\\n-DHEY_VERSION=\\"%s\\"\\n"' \
   "$current" "$current" "$next" "$next" "$current")"
 
 if ! grep -Fq -- "$expected" "$SPEC_FILE"; then
@@ -58,7 +58,7 @@ if ! grep -Fq -- "$expected" "$SPEC_FILE"; then
     printf '  %s pins:\n' "$SPEC_FILE"
     grep -n 'expect stdout' "$SPEC_FILE" | sed 's/^/    /'
     printf '\n  expected that pin to be:\n    %s\n\n' "$expected"
-    printf '  Update both stdlib/Version.jyt and specs/language/980_boxed_version_surface.jyt together.\n'
+    printf '  Update both stdlib/Version.hey and specs/language/980_boxed_version_surface.hey together.\n'
   } >&2
   exit 1
 fi

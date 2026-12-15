@@ -1,0 +1,30 @@
+spec "stdlib modules are libraries and executable commands live in tools"
+  expect stdout "PASS: stdlib commands live in tools\n"
+end
+
+import 'stdlib:Files'
+
+fn require(value, message)
+  if !value
+    fail message
+  end
+  return true
+end
+
+program
+  let docs_source = Files.read_text('stdlib/Docs.hey')
+  let vendor_source = Files.read_text('stdlib/Vendor.hey')
+  let docs_tool = Files.read_text('tools/hey_doc_site.hey')
+  let vendor_tool = Files.read_text('tools/hey_vendor.hey')
+  let docs_launcher = Files.read_text('bin/subcmds/heyon-doc-site')
+  let vendor_launcher = Files.read_text('bin/subcmds/heyon-vendor')
+  let checked = true
+
+  set checked = require(find(docs_source, '\nprogram\n') == -1, 'stdlib:Docs contains a command program')
+  set checked = require(find(vendor_source, '\nprogram\n') == -1, 'stdlib:Vendor contains a command program')
+  set checked = require(find(docs_tool, 'Docs.generate(Cli.args())') >= 0, 'docs command body is not in tools')
+  set checked = require(find(vendor_tool, 'Vendor.run(Cli.args())') >= 0, 'vendor command body is not in tools')
+  set checked = require(find(docs_launcher, 'tools/hey_doc_site.hey') >= 0, 'docs launcher lost Hey tool')
+  set checked = require(find(vendor_launcher, 'tools/hey_vendor.hey') >= 0, 'vendor launcher lost Hey tool')
+  says 'PASS: stdlib commands live in tools'
+end

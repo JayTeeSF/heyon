@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * In-process LLVM ORC LLJIT PAL shim for the Hey REPL session host (`build/jyt-repl`).
+ * In-process LLVM ORC LLJIT PAL shim for the Hey REPL session host (`build/hey-repl`).
  *
- * Linked ONLY into `build/jyt-repl` when host LLVM C-API / libLLVM is available.
+ * Linked ONLY into `build/hey-repl` when host LLVM C-API / libLLVM is available.
  * Never linked into ordinary Hey user binaries.
  *
- * Compiles JytMirLlvm session-entry LLVM IR text directly in memory at -O0
+ * Compiles HeyMirLlvm session-entry LLVM IR text directly in memory at -O0
  * (LLVMCodeGenLevelNone) into an isolated per-entry JITDylib, resolves runtime
  * symbols directly against the host process via DynamicLibrarySearchGeneratorForProcess,
- * and returns the materialized JytNativeExtensionV1 descriptor pointer.
+ * and returns the materialized HeyNativeExtensionV1 descriptor pointer.
  */
 
 #include <pthread.h>
@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "jyt_runtime.h"
+#include "hey_runtime.h"
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm-c/Core.h>
@@ -170,7 +170,7 @@ static void pal_jit_lookup_callback(
   pthread_mutex_unlock(&st->mu);
 }
 
-static const void *jyt_pal_jit_compile_ir(
+static const void *hey_pal_jit_compile_ir(
   const char *ir_text,
   size_t ir_len,
   const char *descriptor_symbol,
@@ -192,8 +192,8 @@ static const void *jyt_pal_jit_compile_ir(
   uint64_t seq = ++g_pal_jit_module_seq;
   char mod_name[64];
   char jd_name[64];
-  snprintf(mod_name, sizeof(mod_name), "jyt_repl_entry_%llu.ll", (unsigned long long)seq);
-  snprintf(jd_name, sizeof(jd_name), "jyt_repl_jd_%llu", (unsigned long long)seq);
+  snprintf(mod_name, sizeof(mod_name), "hey_repl_entry_%llu.ll", (unsigned long long)seq);
+  snprintf(jd_name, sizeof(jd_name), "hey_repl_jd_%llu", (unsigned long long)seq);
 
   /* Parse textual LLVM IR directly in memory into a ThreadSafeContext/Module. */
 #if defined(LLVM_VERSION_MAJOR) && LLVM_VERSION_MAJOR < 19
@@ -340,6 +340,6 @@ static const void *jyt_pal_jit_compile_ir(
 }
 
 __attribute__((constructor))
-static void jyt_pal_jit_auto_register(void) {
-  jyt_native_register_jit_compiler(jyt_pal_jit_compile_ir);
+static void hey_pal_jit_auto_register(void) {
+  hey_native_register_jit_compiler(hey_pal_jit_compile_ir);
 }

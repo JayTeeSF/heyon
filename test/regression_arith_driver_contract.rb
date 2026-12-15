@@ -13,8 +13,8 @@ Dir.mktmpdir('hey-arith-driver-') do |temporary|
   ledger = File.join(temporary, 'test/fixtures/conformance/arithmetic_ledger.tsv')
   rows = (1..60).map { |index| "WORKS\tdriver_case_#{index}\tnone\t42\t42\t42\t42\n" }
   File.write(ledger, rows.join)
-  # The lanes the driver measures: bin/jayotee build (compiled) and bin/jayotee FILE (reference).
-  compiler = File.join(temporary, 'bin/jayotee')
+  # The lanes the driver measures: bin/heyon build (compiled) and bin/heyon FILE (reference).
+  compiler = File.join(temporary, 'bin/heyon')
   File.write(compiler, <<~'SH')
     #!/usr/bin/env sh
     set -eu

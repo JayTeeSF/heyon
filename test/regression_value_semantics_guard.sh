@@ -9,8 +9,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 DRIVER_SRC=test/fixtures/native/value_semantics_ownership_driver.c
-CC="${JYT_LLVM_CC:-${CLANG:-cc}}"
-TLS_LIBS="$(./bin/subcmds/jayotee-openssl-flags libs 2>/dev/null || true)"
+CC="${HEY_LLVM_CC:-${CLANG:-cc}}"
+TLS_LIBS="$(./bin/subcmds/heyon-openssl-flags libs 2>/dev/null || true)"
 case "$(uname -s)" in
   Linux) LOADER_LIBS="-ldl -lm" ;;
   *)     LOADER_LIBS="" ;;
@@ -34,7 +34,7 @@ transcript_rows() {
 
 echo "== step 0a: the C driver's detector REJECTS a deliberately wrong expectation =="
 $CC -O2 -g -Wall -Wextra -Werror -std=c11 -pthread -Iruntime \
-  "$DRIVER_SRC" build/jyt_runtime.o $TLS_LIBS $LOADER_LIBS -o "$OUT/driver" \
+  "$DRIVER_SRC" build/hey_runtime.o $TLS_LIBS $LOADER_LIBS -o "$OUT/driver" \
   > "$OUT/driver-build.log" 2>&1 || { cat "$OUT/driver-build.log" >&2; fail_step "step 0a (driver build)"; }
 if "$OUT/driver" --self-test-must-fail > "$OUT/driver-selftest.log" 2>&1; then
   cat "$OUT/driver-selftest.log" >&2
@@ -70,8 +70,8 @@ fi
 
 echo "== step 2: LAYER 2 under ASAN (corroboration: ownership bookkeeping) =="
 $CC -O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c11 -pthread -Iruntime \
-  $(./bin/subcmds/jayotee-openssl-flags cflags 2>/dev/null || true) \
-  -DHEY_VERSION='"asan"' "$DRIVER_SRC" runtime/jyt_runtime_bundle.c $TLS_LIBS $LOADER_LIBS \
+  $(./bin/subcmds/heyon-openssl-flags cflags 2>/dev/null || true) \
+  -DHEY_VERSION='"asan"' "$DRIVER_SRC" runtime/hey_runtime_bundle.c $TLS_LIBS $LOADER_LIBS \
   -o "$OUT/driver-asan" > "$OUT/driver-asan-build.log" 2>&1 \
   || { tail -40 "$OUT/driver-asan-build.log" >&2; fail_step "step 2 (ASAN driver build)"; }
 # detect_leaks=0 is deliberate and narrow -- actor and named-job-pool scheduler state is intentionally never freed before exit -- but every memory ERROR class (use-after-free, double free, invalid free, buffer overflow) stays enabled.
@@ -89,12 +89,12 @@ echo "ASAN: clean, same verdicts as the plain build"
 
 echo "== step 3: LAYER 1 -- core families, isolation boundaries, acyclicity, both lanes =="
 for fixture in core boundaries acyclicity; do
-  src="test/fixtures/compiler/value_semantics_guard_$fixture.jyt"
-  ./bin/subcmds/jayotee-selfc "$src" -o "$OUT/$fixture" > "$OUT/$fixture-build.log" 2>&1 \
+  src="test/fixtures/compiler/value_semantics_guard_$fixture.hey"
+  ./bin/subcmds/heyon-selfc "$src" -o "$OUT/$fixture" > "$OUT/$fixture-build.log" 2>&1 \
     || { tail -20 "$OUT/$fixture-build.log" >&2; fail_step "step 3 ($fixture: compile)"; }
   "$OUT/$fixture" > "$OUT/$fixture-compiled.txt" 2>&1 \
     || fail_step "step 3 ($fixture: the COMPILED binary exited nonzero)"
-  ./bin/jayotee "$src" > "$OUT/$fixture-interpreted.txt" 2>&1 \
+  ./bin/heyon "$src" > "$OUT/$fixture-interpreted.txt" 2>&1 \
     || fail_step "step 3 ($fixture: the INTERPRETED run exited nonzero)"
   # Dual-lane parity: the interpreter is the reference and the compiled program must agree byte for byte, so a divergence is a finding even when both lanes are internally green.
   cmp "$OUT/$fixture-compiled.txt" "$OUT/$fixture-interpreted.txt" \
@@ -108,7 +108,7 @@ for fixture in core boundaries acyclicity; do
   transcript_rows "$OUT/$fixture-compiled.txt" > "$OUT/$fixture-rows.txt"
   [ -s "$OUT/$fixture-rows.txt" ] || fail_step "step 4 ($fixture: transcript has no cases -- the fixture printed nothing parseable)"
   # Every case the fixture DECLARES must appear in the transcript, or a run that compiled, exited 0 and stopped printing halfway would pass with a silently smaller battery.
-  declared_cases="$(grep -c "^ *says 'case " "test/fixtures/compiler/value_semantics_guard_$fixture.jyt" || true)"
+  declared_cases="$(grep -c "^ *says 'case " "test/fixtures/compiler/value_semantics_guard_$fixture.hey" || true)"
   reported_cases="$(wc -l < "$OUT/$fixture-rows.txt" | tr -d ' ')"
   [ "$declared_cases" -eq "$reported_cases" ] \
     || fail_step "step 4 ($fixture: the fixture declares $declared_cases cases but the run reported $reported_cases -- the transcript is truncated or a case stopped printing)"
@@ -140,22 +140,22 @@ for fixture in core boundaries acyclicity; do
 done
 [ "$verdict_failures" -eq 0 ] || fail_step "step 4 ($verdict_failures case verdict(s) wrong)"
 
-# Step 5 (the set-on-parameter-slot route) is gone because trunk fdf31642 fixed it; the case moved into value_semantics_guard_core.jyt with its phrasing UNCHANGED and step 4 now walks it as an ordinary must-pass case on both lanes.
+# Step 5 (the set-on-parameter-slot route) is gone because trunk fdf31642 fixed it; the case moved into value_semantics_guard_core.hey with its phrasing UNCHANGED and step 4 now walks it as an ordinary must-pass case on both lanes.
 
 echo "== step 6: the falsification hook's site count matches the source =="
 # The declared constant and the labelled sites are counted independently and compared, so a refactor that drops a hook site is a loud count mismatch rather than a silently unfalsifiable family.
-declared="$(awk '/^#define JYT_VALUE_SEMANTICS_VIOLATION_SITES /{print $3}' runtime/jyt_rt_internal.h runtime/jyt_rt_alloc.c 2>/dev/null | head -n 1)"
-[ -n "$declared" ] || fail_step "step 6 (JYT_VALUE_SEMANTICS_VIOLATION_SITES is no longer declared in runtime/jyt_rt_internal.h)"
-counted="$(cat runtime/hey_rt_*.c runtime/pal_*.c runtime/jyt_rt_internal.h | grep -c 'falsification-site ' || true)"
+declared="$(awk '/^#define HEY_VALUE_SEMANTICS_VIOLATION_SITES /{print $3}' runtime/hey_rt_internal.h runtime/hey_rt_alloc.c 2>/dev/null | head -n 1)"
+[ -n "$declared" ] || fail_step "step 6 (HEY_VALUE_SEMANTICS_VIOLATION_SITES is no longer declared in runtime/hey_rt_internal.h)"
+counted="$(cat runtime/hey_rt_*.c runtime/pal_*.c runtime/hey_rt_internal.h | grep -c 'falsification-site ' || true)"
 echo "  declared=$declared labelled_sites=$counted"
 [ "$declared" -eq "$counted" ] \
   || fail_step "step 6 (hook site count mismatch: declared $declared, found $counted -- a site was added or dropped; fix the guard, never the count)"
 
 echo "== step 7: the hook is compiled into the shipped runtime, and is OFF by default =="
 # The falsification hook is compiled in unconditionally on purpose because a build-mode or patch-script falsification rots silently: proven present in the linked binary and proven inert while the variable is unset.
-grep -q 'JYT_VIOLATE_VALUE_SEMANTICS' "$OUT/driver" \
+grep -q 'HEY_VIOLATE_VALUE_SEMANTICS' "$OUT/driver" \
   || fail_step "step 7 (the linked driver does not contain the hook's env-var name: the binary under test predates the hook)"
-grep -q 'JYT_VIOLATE_VALUE_SEMANTICS' "$OUT/core" \
+grep -q 'HEY_VIOLATE_VALUE_SEMANTICS' "$OUT/core" \
   || fail_step "step 7 (the linked layer-1 binary does not contain the hook's env-var name)"
 echo "  present in both linked binaries; default-off contract exercised by steps 1-4"
 

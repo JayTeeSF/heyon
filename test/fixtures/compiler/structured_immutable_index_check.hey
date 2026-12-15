@@ -1,0 +1,60 @@
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:HeyHir'
+fn refuse(module, body, label)
+  let entry = module.items[0]
+  if HeyHir.validate_module({...module,items:put(module.items,0,{...entry,body:body})}).ok
+    fail 'immutable index checker admitted ' + label
+  end
+end
+program
+  let args = Cli.args()
+  let module = json(Files.read_text(args[0]))
+  if !HeyHir.validate_module(module).ok
+    fail 'immutable index positive failed'
+  end
+  let entry = module.items[0]
+  let rows = entry.body
+  let values = rows[0]
+  let first = rows[1]
+  let generic = rows[3]
+  let dynamic = rows[5]
+  let wrong_alias = {...generic,semantic_type:'Int',value:{...generic.value,semantic_type:'Int'}}
+  refuse(module,put(rows,3,wrong_alias),'unproved alias refinement')
+  let wrong_mixed = {...dynamic,semantic_type:'Int',value:{...dynamic.value,semantic_type:'Int'}}
+  refuse(module,put(rows,5,wrong_mixed),'mixed element refinement')
+  let wrong_result = {...first,semantic_type:'String',value:{...first.value,semantic_type:'String'}}
+  let say = rows[len(rows)-1]
+  let wrong_say = {...say,semantic_type:'String',value:{...say.value,semantic_type:'String'}}
+  refuse(module,put(put(rows,1,wrong_result),len(rows)-1,wrong_say),'wrong scalar element type')
+  let fake_fact = {...values,value:{...values.value,element_type:'String'}}
+  refuse(module,put(put(put(rows,0,fake_fact),1,wrong_result),len(rows)-1,wrong_say),'untrusted element fact field')
+  let literal = rows[6].then_body[0].value.elements[0]
+  let strings = {...values.value,elements:[literal]}
+  let store = {kind:'store',binding:values.binding,semantic_type:'Value',value:strings,origin:values.origin}
+  let inserted = [values,store]
+  let inserted_index = 1
+  while inserted_index < len(rows)
+    set inserted = push(inserted,rows[inserted_index])
+    set inserted_index = inserted_index + 1
+  end
+  refuse(module,inserted,'changed list before scalar read')
+  let branch = {...rows[6],then_body:[store],else_body:[]}
+  let nested = [values,branch]
+  let nested_index = 1
+  while nested_index < len(rows)
+    set nested = push(nested,rows[nested_index])
+    set nested_index = nested_index + 1
+  end
+  refuse(module,nested,'nested changed list before scalar read')
+  let cosmetic = {...first,value:{...first.value,receiver:{...first.value.receiver,name:'diagnostic name changes no binding'}}}
+  if !HeyHir.validate_module({...module,items:put(module.items,0,{...entry,body:put(rows,1,cosmetic)})}).ok
+    fail 'immutable index used display name as binding identity'
+  end
+  let broad = {...first,semantic_type:'Value',value:{...first.value,semantic_type:'Value'}}
+  let broad_say = {...say,semantic_type:'Value',value:{...say.value,semantic_type:'Value'}}
+  if !HeyHir.validate_module({...module,items:put(module.items,0,{...entry,body:put(put(rows,1,broad),len(rows)-1,broad_say)})}).ok
+    fail 'conservative Value index result was refused'
+  end
+  says 'immutable index checks: PASS positives=3 refusals=6'
+end

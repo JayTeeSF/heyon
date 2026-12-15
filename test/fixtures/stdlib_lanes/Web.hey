@@ -1,0 +1,193 @@
+# Every public member of stdlib Web, printed identically on the three lanes: the request accessors, response
+# constructors, files under argv[0], routing and middleware in-process via Web.dispatch, the service descriptor and
+# a dry start (max_requests 0), and the live boundary through Http.get against Web.server.hey on argv[1]
+# (exactly 11 connections; GET /quit is the last).
+import 'stdlib:Web'
+import 'stdlib:Http'
+import 'stdlib:Result'
+import 'stdlib:Json'
+import 'stdlib:Files'
+
+module Handlers
+  fn hello(request)
+    return Web.text('Hello, ' + Web.param(request, 'name'))
+  end
+
+  fn whoami(request)
+    return Web.json({app: request.app_name, user: Web.user(request), q: Web.query_param(request, 'q', 'none')})
+  end
+
+  fn create(request)
+    return Web.created(Web.json_body(request))
+  end
+
+  fn echo(request)
+    return Web.text(Web.method(request) + ' ' + Web.path(request) + ' ' + Web.body(request))
+  end
+end
+
+module AppMiddleware
+  fn add_context(request)
+    return {...request, app_name: 'lanes', user: {id: 9}}
+  end
+end
+
+program
+  let args = argv()
+  let root = args[0]
+  let base = 'http://127.0.0.1:' + args[1]
+
+  # request accessors on a hand-built record and on an empty one
+  let request = {method: 'POST', path: '/items/3', params: {id: '3'}, query: {q: 'x'}, headers: {'content-type': 'application/json'}, body: '{"card":"c1"}', user: {name: 'ada'}}
+  says Web.method(request)
+  says Web.path(request)
+  says Json.encode(Web.params(request))
+  says Web.param(request, 'id')
+  says Json.encode(Web.param(request, 'missing'))
+  says Json.encode(Web.query(request))
+  says Web.query_param(request, 'q', 'none')
+  says Web.query_param(request, 'page', 'none')
+  says Json.encode(Web.headers(request))
+  says Web.header(request, 'Content-Type')
+  says Json.encode(Web.header(request, 'Accept'))
+  says Web.body(request)
+  says Json.encode(Web.json_body(request))
+  says Json.encode(Web.user(request))
+  let bare = {method: 'GET', path: '/'}
+  says Json.encode(Web.params(bare))
+  says Json.encode(Web.query(bare))
+  says Json.encode(Web.headers(bare))
+  says Json.encode(Web.body(bare))
+  says Json.encode(Web.user(bare))
+
+  # responses
+  says Json.encode(Web.response(204, {'x-a': 'b'}, ''))
+  says Json.encode(Web.text('plain'))
+  says Json.encode(Web.html('<b>hi</b>'))
+  says Json.encode(Web.json({a: [1, 2]}))
+  says Json.encode(Web.created({id: 1}))
+  says Json.encode(Web.accepted({queued: true}))
+  says Json.encode(Web.bad_request({error: 'bad'}))
+  says Json.encode(Web.unauthorized({error: 'who'}))
+  says Json.encode(Web.forbidden({error: 'no'}))
+  says Json.encode(Web.not_found({error: 'gone'}))
+  says Json.encode(Web.method_not_allowed({error: 'method'}))
+  says Json.encode(Web.conflict({error: 'clash'}))
+  says Json.encode(Web.payload_too_large({error: 'big'}))
+  says Json.encode(Web.unprocessable({error: 'entity'}))
+  says Json.encode(Web.server_error({error: 'boom'}))
+  says Json.encode(Web.redirect('/elsewhere'))
+
+  # files under argv[0]
+  says Web.content_type('a.html')
+  says Web.content_type('a.css')
+  says Web.content_type('a.js')
+  says Web.content_type('a.json')
+  says Web.content_type('a.txt')
+  says Web.content_type('a.bin')
+  let wrote = Files.write_text(Files.join(root, 'page.html'), '<h1>page</h1>')
+  says Json.encode(Web.file(root, '/page.html'))
+  says Json.encode(Web.file(root, '../page.html'))
+  says Json.encode(Web.file(root, '/missing.html'))
+  says Json.encode(Web.file_from({method: 'GET', path: '/page.html'}, root))
+  says Json.encode(Web.request_from_http("GET /health?x=1&y=two HTTP/1.1\r\nhost: example.test\r\nX-Hey: yes\r\n\r\n"))
+  let posted = Web.request_from_http("POST /items HTTP/1.1\r\ncontent-type: application/json\r\ncontent-length: 7\r\n\r\n{\"a\":1}")
+  says Web.method(posted)
+  says Web.body(posted)
+  says Json.encode(Web.response_text(Web.text('ok')))
+
+  # routing and middleware in-process
+  let route = Web.route('GET', '/r/:x', Handlers.hello)
+  says route.kind
+  says route.method
+  says route.path
+  says Json.encode({...Web.get('/g', Handlers.hello), handler: 'fn'})
+  says Web.post('/p', Handlers.create).method
+  says Web.put('/u', Handlers.echo).method
+  says Web.patch('/a', Handlers.echo).method
+  says Web.delete('/d', Handlers.echo).method
+  let routes = Web.routes([
+    Web.get('/hello/:name', Handlers.hello),
+    Web.get('/whoami', Handlers.whoami),
+    Web.post('/items', Handlers.create),
+    Web.put('/echo', Handlers.echo),
+    Web.patch('/echo', Handlers.echo),
+    Web.delete('/echo', Handlers.echo),
+  ])
+  says len(routes)
+  says Json.encode(Web.dispatch(routes, {method: 'GET', path: '/hello/Ada', headers: {}, body: ''}))
+  says Json.encode(Web.dispatch(routes, {method: 'POST', path: '/items', headers: {'content-type': 'application/json'}, body: '{"card":"c1"}'}))
+  says Json.encode(Web.dispatch(routes, {method: 'PUT', path: '/echo', headers: {}, body: 'payload'}))
+  says Json.encode(Web.dispatch(routes, {method: 'PATCH', path: '/echo', headers: {}, body: 'p'}))
+  says Json.encode(Web.dispatch(routes, {method: 'DELETE', path: '/echo', headers: {}, body: ''}))
+  says Json.encode(Web.dispatch(routes, {method: 'GET', path: '/nope', headers: {}, body: ''}))
+  says Json.encode(Web.dispatch(routes, {method: 'POST', path: '/hello/Ada', headers: {}, body: ''}))
+  let middleware = Web.middleware('app_context', AppMiddleware.add_context)
+  says middleware.kind
+  says middleware.name
+  says Json.encode(middleware.options)
+  let app = Web.stack([middleware], routes)
+  says app.kind
+  says len(app.middlewares)
+  says len(app.routes)
+  says Json.encode(Web.dispatch(app, {method: 'GET', path: '/whoami', query: {q: 'stacked'}, headers: {}, body: ''}))
+  let used = Web.use(routes, middleware)
+  says used.kind
+  says len(used.middlewares)
+  says Json.encode(Web.dispatch(used, {method: 'GET', path: '/whoami', headers: {}, body: ''}))
+  says Json.encode(Web.request_id())
+  says Json.encode(Web.log_requests())
+  says Json.encode(Web.recover_errors())
+  says Json.encode(Web.secure_headers())
+  says Json.encode(Web.max_body(1024))
+  says Json.encode(Web.rate_limit({limit: 10, window_ms: 1000}))
+  says Json.encode(Web.cors({origins: ['https://a.example']}))
+  says Json.encode(Web.require_json())
+  let builtins = Web.stack([Web.request_id(), Web.log_requests(), Web.recover_errors(), Web.secure_headers(), Web.max_body(1024), Web.require_json()], routes)
+  says Json.encode(Web.dispatch(builtins, {method: 'GET', path: '/hello/Bo', headers: {}, body: ''}).status)
+
+  # service descriptors and the dry start
+  says Json.encode(Web.listener('127.0.0.1', 4000, {backlog: 8}))
+  let service = Web.service(routes, {host: '127.0.0.1', port: 4000, workers: 2})
+  says service.kind
+  says service.host
+  says service.port
+  says service.workers
+  says service.worker_pool.count
+  says service.started
+  says service.scheduler
+  says len(service.routes)
+  says Web.service(routes, {}).port
+  let dry = Web.start(Web.service(routes, {port: 4000, workers: 1, max_requests: 0}))
+  says dry.ok
+  says dry.value.kind
+  says dry.value.started
+  says dry.value.boundary
+  says dry.value.accepted
+  let dry_serve = Web.serve(routes, {port: 4000, workers: 1, max_requests: 0})
+  says dry_serve.ok
+  says dry_serve.value.workers
+
+  # the live boundary: 11 connections to Web.server.hey
+  let hello = Http.get(base + '/hello/Ada', {})
+  says Result.value(hello).status
+  says Result.value(hello).body
+  says Result.value(hello).headers['content-type']
+  let info = Http.get(base + '/info', {query: {q: 'x', page: 2}, accept: 'application/json'})
+  says Result.value(info).body
+  let created = Http.post(base + '/items', {json: {card: 'c1'}})
+  says Result.value(created).status
+  says Result.value(created).body
+  says Result.value(Http.put(base + '/echo', {body: 'put-body'})).body
+  says Result.value(Http.patch(base + '/echo', {body: 'patch-body'})).body
+  says Result.value(Http.delete(base + '/echo', {})).body
+  let redirected = Http.get(base + '/redirect', {})
+  says Result.value(redirected).status
+  says Result.value(redirected).body
+  let boom = Http.get(base + '/boom', {})
+  says Result.value(boom).status
+  says Result.value(boom).body
+  let missing = Http.get(base + '/missing', {})
+  says Result.value(missing).status
+  says Result.value(Http.get(base + '/quit', {})).body
+end

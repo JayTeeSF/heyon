@@ -10,7 +10,7 @@ the `dot_property` runtime-call rung, whose emitted bytes are pinned unchanged.
 A `str` result in an i64 position still refuses; withdrawing the `@t` carrier
 or naming an identity the plan does not carry refuses.
 
-program.jyt is the real hey_durable_log shape: a boxed option read nested as
+program.hey is the real hey_durable_log shape: a boxed option read nested as
 the argument of a parameter whose kind HIR inferred as i64. It must build with
 and print what the interpreter prints.
 

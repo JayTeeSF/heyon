@@ -2,7 +2,7 @@
 #
 # emit-hir resolves the program and writes <hir>.resolution beside the HIR; lower-mir writes ordered
 # typed MIR, annotate-mir the physical MIR with its selected links, emit-llvm the module, and
-# `hey link-ll` (the native toolchain owner, build/jyt-toolchain) links it against build/jyt_runtime.o and build/hey_compiler_nodes.o. Every phase runs
+# `hey link-ll` (the native toolchain owner, build/hey-toolchain) links it against build/hey_runtime.o and build/hey_compiler_nodes.o. Every phase runs
 # the pipeline INTERPRETED out of <root>/stdlib, so a withdrawal lab (a copy of stdlib/ or compiler/
 # beside symlinks to the rest of the checkout) is measured without a compiler rebuild. PIPELINE, when
 # set, is a compiled pipeline used for the checkout itself; a lab always runs interpreted.
@@ -12,9 +12,9 @@
 sr_env() { # sr_env <root> <command...>: run with only the selected root's HEY_* selectors
   sr_root="$1"; shift
   env -u HTGZ_ROOT $(env | sed -n 's/^\(HEY_[A-Z0-9_]*\)=.*/-u \1/p') \
-    JYT_ROOT="$sr_root" JYT_STDLIB_PATH="$sr_root/stdlib" \
-    JYT_COMPILER_BUILD_DIR="$ROOT/build" HEY_SELFC_SEED_COMPILER="$ROOT/build/jyt-toolchain" \
-    JYT_CACHE_HOME="$OUT/cache/$(printf %s "$sr_root" | cksum | cut -d' ' -f1)" "$@"
+    HEY_ROOT="$sr_root" HEY_STDLIB_PATH="$sr_root/stdlib" \
+    HEY_COMPILER_BUILD_DIR="$ROOT/build" HEY_SELFC_SEED_COMPILER="$ROOT/build/hey-toolchain" \
+    HEY_CACHE_HOME="$OUT/cache/$(printf %s "$sr_root" | cksum | cut -d' ' -f1)" "$@"
 }
 
 sr_pipe() { # sr_pipe <root> <pipeline arguments...>
@@ -22,12 +22,12 @@ sr_pipe() { # sr_pipe <root> <pipeline arguments...>
   if [ -n "${PIPELINE:-}" ] && [ "$sp_root" = "$ROOT" ]; then
     sr_env "$sp_root" "$PIPELINE" "$@"
   else
-    sr_env "$sp_root" "$ROOT/build/jayotee" "$sp_root/tools/jyt_selfc_pipeline.jyt" "$@"
+    sr_env "$sp_root" "$ROOT/build/heyon" "$sp_root/tools/hey_selfc_pipeline.hey" "$@"
   fi
 }
 
 sr_profile() { # writes $OUT/profile.json once
-  [ -f "$OUT/profile.json" ] || sr_env "$ROOT" "$ROOT/bin/jayotee" toolchain --target-profile --compiler "${JYT_LLVM_CC:-clang}" > "$OUT/profile.json"
+  [ -f "$OUT/profile.json" ] || sr_env "$ROOT" "$ROOT/bin/heyon" toolchain --target-profile --compiler "${HEY_LLVM_CC:-clang}" > "$OUT/profile.json"
 }
 
 # sr_phase <root> <phase> <source> <prefix>: one phase; its log is <prefix>.<phase>.log
@@ -45,7 +45,7 @@ sr_phase() {
       sr_pipe "$ph_root" own-mir "$ph_p.planned.json" "$ph_p.owned.json" &&
       sr_pipe "$ph_root" verify-mir "$ph_p.owned.json" "$ph_p.physical.json" ;;
     llvm) sr_pipe "$ph_root" emit-llvm "$ph_p.physical.json" "$ph_p.ll" ;;
-    link) sr_env "$ROOT" "$ROOT/bin/jayotee" link-ll "$ph_p.ll" -o "$ph_p.native" ;;
+    link) sr_env "$ROOT" "$ROOT/bin/heyon" link-ll "$ph_p.ll" -o "$ph_p.native" ;;
   esac > "$ph_p.$ph.log" 2>&1
 }
 

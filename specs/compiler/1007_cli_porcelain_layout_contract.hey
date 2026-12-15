@@ -1,0 +1,26 @@
+spec 'Command layout is verified as a public contract'
+  expect stdout "PASS: CLI porcelain layout is checked against docs and source archive paths\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let regression = Files.read_text('test/regression_cli_porcelain_layout.sh')
+  let archive = Files.read_text('tools/source_archive_required_paths.txt')
+  let manifest = Files.read_text('tools/verification_required_paths.txt')
+  for marker in ['top_level=5', 'bin/subcmds/heyon-help', 'tools/windows/hey-windows-native-verify.ps1']
+    if !Text.contains?(regression, marker)
+      fail 'CLI layout regression marker missing: ' + marker
+    end
+  end
+  for marker in ['bin/subcmds/heyon-doc-site', 'bin/lib/hey-version-lib', 'tools/windows/hey-windows-native-verify.ps1']
+    if !Text.contains?(archive, marker)
+      fail 'source archive path marker missing: ' + marker
+    end
+  end
+  if !Text.contains?(manifest, 'tools/hey_target_archive.hey')
+    fail 'verification manifest lost target archive implementation path'
+  end
+  says 'PASS: CLI porcelain layout is checked against docs and source archive paths'
+end

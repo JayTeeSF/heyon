@@ -1,0 +1,1220 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: closed-MIR unboxed multi-return Result ABI analysis and call-site planning
+import 'HeyIr.hey'
+import 'HeyHirTypes.hey'
+import 'HeyMirBackendPrep.hey'
+
+private fn mret_ret_ty(ok_kind)
+  if ok_kind == 'i64' or ok_kind == 'bool'
+    return '{ i1, i64 }'
+  elsif ok_kind == 'f64'
+    return '{ i1, double }'
+  elsif ok_kind == 'mi' or ok_kind == 'box'
+    return '{ i1, ptr }'
+  elsif ok_kind == 'str16'
+    return '{ i1, [2 x i64] }'
+  end
+  return ''
+end
+
+private fn mret_allowed_key?(k)
+  return k == 'kind' or k == 'ok' or k == 'value' or k == 'error' or k == 'code'
+end
+
+private fn mret_kind_for_rep(rep)
+  if rep == HeyIr.REP_I64()
+    return 'i64'
+  elsif rep == HeyIr.REP_F64()
+    return 'f64'
+  elsif rep == HeyIr.REP_BOOL()
+    return 'bool'
+  elsif rep == HeyIr.REP_MANAGED_INT()
+    return 'mi'
+  elsif rep == HeyIr.REP_STRING16()
+    return 'str16'
+  elsif HeyIr.rep_box?(rep)
+    return 'box'
+  end
+  return ''
+end
+
+private fn mret_unify_kind(cur, nxt)
+  if cur == ''
+    return nxt
+  elsif cur == nxt
+    return cur
+  elsif (cur == 'i64' and nxt == 'mi') or (cur == 'mi' and nxt == 'i64')
+    return 'mi'
+  end
+  return 'conflict'
+end
+
+private fn mret_fill(n, val)
+  let out = []
+  for _ in 0..<n
+    set out = push(out, val)
+  end
+  return out
+end
+
+private fn mret_core_operands(op, fn_ir)
+  let n = len(op.operands)
+  if n > 0 and fn_ir.values[op.operands[n - 1]].representation == HeyIr.REP_REGION_TOKEN()
+    return HeyIr.array_pop(op.operands)
+  end
+  return op.operands
+end
+
+private fn mret_u32_le(abytes, off)
+  return abytes[off] + abytes[off + 1] * 256 + abytes[off + 2] * 65536 + abytes[off + 3] * 16777216
+end
+
+private fn mret_i64_le(abytes, off)
+  let top = abytes[off + 7]
+  let acc = top
+  if top >= 128
+    set acc = top - 256
+  end
+  let i = 6
+  while i >= 0
+    set acc = acc * 256 + abytes[off + i]
+    set i = i - 1
+  end
+  return acc
+end
+
+private fn mret_hex_digit(n)
+  let digs = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+  return digs[n & 15]
+end
+
+private fn mret_f64_hex(abytes, off)
+  let parts = ['0x']
+  for i in 0..<8
+    let b = abytes[off + i]
+    set parts = push(parts, mret_hex_digit(b >> 4))
+    set parts = push(parts, mret_hex_digit(b & 15))
+  end
+  return join(parts, '')
+end
+
+private fn mret_match_key_bytes(abytes, off, klen)
+  if klen == 2 and abytes[off] == 111 and abytes[off + 1] == 107
+    return 'ok'
+  elsif klen == 4 and abytes[off] == 107 and abytes[off + 1] == 105 and abytes[off + 2] == 110 and abytes[off + 3] == 100
+    return 'kind'
+  elsif klen == 4 and abytes[off] == 99 and abytes[off + 1] == 111 and abytes[off + 2] == 100 and abytes[off + 3] == 101
+    return 'code'
+  elsif klen == 5 and abytes[off] == 118 and abytes[off + 1] == 97 and abytes[off + 2] == 108 and abytes[off + 3] == 117 and abytes[off + 4] == 101
+    return 'value'
+  elsif klen == 5 and abytes[off] == 101 and abytes[off + 1] == 114 and abytes[off + 2] == 114 and abytes[off + 3] == 111 and abytes[off + 4] == 114
+    return 'error'
+  end
+  return ''
+end
+
+private fn mret_slice_bytes(abytes, off, slen)
+  let out = []
+  for i in 0..<slen
+    set out = push(out, abytes[off + i])
+  end
+  return out
+end
+
+private fn mret_skip_cagg_agg(abytes, off, tag)
+  if tag == 6
+    if off + 6 > len(abytes)
+      return -1
+    end
+    let cnt = mret_u32_le(abytes, off + 2)
+    let cur = off + 6
+    for _ in 0..<cnt
+      set cur = mret_skip_cagg_val(abytes, cur)
+      if cur < 0
+        return -1
+      end
+    end
+    return cur
+  end
+  if off + 5 > len(abytes)
+    return -1
+  end
+  let cnt = mret_u32_le(abytes, off + 1)
+  let cur = off + 5
+  for _ in 0..<cnt
+    if cur + 4 > len(abytes)
+      return -1
+    end
+    let kl = mret_u32_le(abytes, cur)
+    set cur = mret_skip_cagg_val(abytes, cur + 4 + kl)
+    if cur < 0
+      return -1
+    end
+  end
+  return cur
+end
+
+private fn mret_skip_cagg_val(abytes, off)
+  if off >= len(abytes)
+    return -1
+  end
+  let tag = abytes[off]
+  if tag == 0 or tag == 1 or tag == 2
+    return off + 1
+  elsif tag == 3 or tag == 4
+    if off + 9 > len(abytes)
+      return -1
+    end
+    return off + 9
+  elsif tag == 5
+    if off + 5 > len(abytes)
+      return -1
+    end
+    let slen = mret_u32_le(abytes, off + 1)
+    if off + 5 + slen > len(abytes)
+      return -1
+    end
+    return off + 5 + slen
+  elsif tag == 6 or tag == 7
+    return mret_skip_cagg_agg(abytes, off, tag)
+  end
+  return -1
+end
+
+private fn mret_decode_cagg_val(abytes, off)
+  if off >= len(abytes)
+    return {ok: false}
+  end
+  let tag = abytes[off]
+  if tag == 0
+    return {ok: true, tag: 'nil', val: nil, hex: '', bytes: [], next_off: off + 1}
+  elsif tag == 1
+    return {ok: true, tag: 'bool', val: false, hex: '', bytes: [], next_off: off + 1}
+  elsif tag == 2
+    return {ok: true, tag: 'bool', val: true, hex: '', bytes: [], next_off: off + 1}
+  elsif tag == 3 and off + 9 <= len(abytes)
+    return {ok: true, tag: 'i64', val: mret_i64_le(abytes, off + 1), hex: '', bytes: [], next_off: off + 9}
+  elsif tag == 4 and off + 9 <= len(abytes)
+    return {ok: true, tag: 'f64', val: nil, hex: mret_f64_hex(abytes, off + 1), bytes: [], next_off: off + 9}
+  elsif tag == 5 and off + 5 <= len(abytes)
+    let slen = mret_u32_le(abytes, off + 1)
+    if off + 5 + slen <= len(abytes)
+      return {ok: true, tag: 'str', val: nil, hex: '', bytes: mret_slice_bytes(abytes, off + 5, slen), next_off: off + 5 + slen}
+    end
+    return {ok: false}
+  end
+  let nxt = mret_skip_cagg_val(abytes, off)
+  if nxt < 0
+    return {ok: false}
+  end
+  return {ok: true, tag: 'other', val: nil, hex: '', bytes: [], next_off: nxt}
+end
+
+private fn mret_build_cagg_ok_site(val_entry, def_bid, def_pos)
+  if val_entry == nil
+    return {ok: false}
+  end
+  let t = val_entry.tag
+  if t == 'i64' or t == 'bool' or t == 'f64' or t == 'str'
+    let kind = t
+    if t == 'str'
+      set kind = 'str16'
+    end
+    return {ok: true, mode: 'ok_const', ok_kind: kind, const_val: val_entry.val, const_f64_hex: val_entry.hex, const_str_bytes: val_entry.bytes, skip_ops: [{bid: def_bid, pos: def_pos}]}
+  end
+  return {ok: false}
+end
+
+private fn mret_decode_cagg_record(abytes, def_bid, def_pos, ret_vid)
+  if len(abytes) < 5 or abytes[0] != 7
+    return {ok: false}
+  end
+  let cnt = mret_u32_le(abytes, 1)
+  let off = 5
+  let has_ok = false
+  let ok_val = false
+  let val_entry = nil
+  for _ in 0..<cnt
+    if off + 4 > len(abytes)
+      return {ok: false}
+    end
+    let klen = mret_u32_le(abytes, off)
+    if off + 4 + klen > len(abytes)
+      return {ok: false}
+    end
+    let kname = mret_match_key_bytes(abytes, off + 4, klen)
+    if kname == ''
+      return {ok: false}
+    end
+    let dv = mret_decode_cagg_val(abytes, off + 4 + klen)
+    if !dv.ok
+      return {ok: false}
+    end
+    if kname == 'ok'
+      if dv.tag != 'bool'
+        return {ok: false}
+      end
+      set has_ok = true
+      set ok_val = dv.val
+    elsif kname == 'value'
+      set val_entry = dv
+    end
+    set off = dv.next_off
+  end
+  if !has_ok
+    return {ok: false}
+  end
+  if !ok_val
+    return {ok: true, mode: 'err_ptr', err_vid: ret_vid, immortal_err: true, skip_ops: []}
+  end
+  return mret_build_cagg_ok_site(val_entry, def_bid, def_pos)
+end
+
+private fn mret_collect_trace_skips(fn_ir, bid, vid_in)
+  let out = []
+  let cur = vid_in
+  let guard = 0
+  while guard < 16
+    let defn = fn_ir.definitions[cur]
+    if defn == nil or defn.position < 0
+      return out
+    end
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if (op.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(op)) and len(op.operands) == 1
+      if defn.block == bid
+        set out = push(out, {bid: bid, pos: defn.position})
+      end
+      set cur = op.operands[0]
+      set guard = guard + 1
+    else
+      return out
+    end
+  end
+  return out
+end
+
+private fn mret_trace_vid(fn_ir, vid_in)
+  let cur = vid_in
+  let guard = 0
+  while guard < 16
+    let defn = fn_ir.definitions[cur]
+    if defn == nil or defn.position < 0
+      return cur
+    end
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if (op.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(op)) and len(op.operands) == 1
+      set cur = op.operands[0]
+      set guard = guard + 1
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn mret_const_bool(fn_ir, vid)
+  let rv = mret_trace_vid(fn_ir, vid)
+  let defn = fn_ir.definitions[rv]
+  if defn == nil or defn.position < 0
+    return {ok: false, val: false}
+  end
+  let op = fn_ir.blocks[defn.block].operations[defn.position]
+  if op.op == HeyIr.OP_CONSTANT() and has?(op.attributes, 'value') and type(op.attributes.value) == 'boolean'
+    return {ok: true, val: op.attributes.value}
+  end
+  return {ok: false, val: false}
+end
+
+private fn mret_collect_ok_bool_flags(fn_ir, r_root, copy_roots)
+  let nvals = len(fn_ir.values)
+  let flags = mret_fill(nvals, false)
+  for v in 0..<nvals
+    if copy_roots[v] == r_root
+      for u in fn_ir.uses[v]
+        if u.edge == nil and u.position >= 0 and u.position < len(fn_ir.blocks[u.block].operations)
+          let uop = fn_ir.blocks[u.block].operations[u.position]
+          if uop.op == HeyIr.OP_PROPERTY_READ() and u.operand == 0 and uop.result != nil and has?(uop.attributes, 'key') and uop.attributes.key == 'ok' and fn_ir.values[uop.result].representation == HeyIr.REP_BOOL()
+            set flags = put(flags, copy_roots[uop.result], true)
+          elsif uop.op == HeyIr.OP_BORROW_FIELD() and u.operand == 0 and uop.result != nil and has?(uop.attributes, 'key') and uop.attributes.key == 'ok'
+            for bu in fn_ir.uses[uop.result]
+              if bu.edge == nil and bu.position >= 0 and bu.position < len(fn_ir.blocks[bu.block].operations)
+                let bop = fn_ir.blocks[bu.block].operations[bu.position]
+                if bop.result != nil and ((bop.op == HeyIr.OP_CONVERT() and fn_ir.values[bop.result].representation == HeyIr.REP_BOOL()) or bop.op == HeyIr.OP_TRUTHY())
+                  set flags = put(flags, copy_roots[bop.result], true)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return flags
+end
+
+private fn mret_cond_ok_sense(fn_ir, cond_vid, copy_roots, bflags)
+  let cr = copy_roots[cond_vid]
+  if bflags[cr]
+    return 1
+  end
+  let defn = fn_ir.definitions[cr]
+  if defn != nil and defn.position >= 0
+    let dop = fn_ir.blocks[defn.block].operations[defn.position]
+    if dop.op == HeyIr.OP_UNARY() and len(dop.operands) == 1 and has?(dop.attributes, 'operator') and dop.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT()
+      if bflags[copy_roots[dop.operands[0]]]
+        return -1
+      end
+    end
+  end
+  return 0
+end
+
+private fn mret_collect_ok_seed_masks(fn_ir, copy_roots, bflags)
+  let nblks = len(fn_ir.blocks)
+  let t_mask = mret_fill(nblks, 0)
+  let f_mask = mret_fill(nblks, 0)
+  for blk in fn_ir.blocks
+    let term = blk.terminator
+    if term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1 and len(term.edges) == 2
+      let sense = mret_cond_ok_sense(fn_ir, term.operands[0], copy_roots, bflags)
+      if sense == 1
+        set t_mask = put(t_mask, blk.id, 1)
+        set f_mask = put(f_mask, blk.id, 2)
+      elsif sense == -1
+        set f_mask = put(f_mask, blk.id, 1)
+        set t_mask = put(t_mask, blk.id, 2)
+      end
+    end
+  end
+  return {true_mask: t_mask, false_mask: f_mask}
+end
+
+private fn mret_edge_in_mask?(seed_mask, pred_blk, edge_idx)
+  let bit = 1
+  if edge_idx == 1
+    set bit = 2
+  elsif edge_idx > 1
+    return false
+  end
+  return (seed_mask[pred_blk] & bit) != 0
+end
+
+private fn mret_propagate_guarded(fn_ir, seed_mask)
+  let nblks = len(fn_ir.blocks)
+  let guarded = mret_fill(nblks, false)
+  let changed = true
+  while changed
+    set changed = false
+    for bid in 0..<nblks
+      if !guarded[bid] and bid != fn_ir.entry
+        let preds = fn_ir.predecessors[bid]
+        if len(preds) > 0
+          let all_ok = true
+          for pr in preds
+            if !guarded[pr.block] and !mret_edge_in_mask?(seed_mask, pr.block, pr.edge)
+              set all_ok = false
+            end
+          end
+          if all_ok
+            set guarded = put(guarded, bid, true)
+            set changed = true
+          end
+        end
+      end
+    end
+  end
+  return guarded
+end
+
+private fn mret_compute_ok_guards(fn_ir, r_root, copy_roots)
+  let bflags = mret_collect_ok_bool_flags(fn_ir, r_root, copy_roots)
+  let masks = mret_collect_ok_seed_masks(fn_ir, copy_roots, bflags)
+  return {
+    true_blocks: mret_propagate_guarded(fn_ir, masks.true_mask),
+    false_blocks: mret_propagate_guarded(fn_ir, masks.false_mask)
+  }
+end
+
+private fn mret_find_drops_in_block(fn_ir, bid, after_pos, target_vid)
+  let ops = fn_ir.blocks[bid].operations
+  let out = []
+  let tr = mret_trace_vid(fn_ir, target_vid)
+  for pos in (after_pos + 1)..<len(ops)
+    let op = ops[pos]
+    if op.op == HeyIr.OP_DROP() and len(op.operands) == 1 and mret_trace_vid(fn_ir, op.operands[0]) == tr
+      set out = push(out, {bid: bid, pos: pos})
+    end
+  end
+  return out
+end
+
+private fn mret_same_block_exclusive_and_drops(fn_ir, bid, root_vid, allowed_pos)
+  let nops = len(fn_ir.blocks[bid].operations)
+  let work = [root_vid]
+  let wcur = 0
+  let skips = []
+  while wcur < len(work)
+    let vid = work[wcur]
+    set wcur = wcur + 1
+    for u in fn_ir.uses[vid]
+      if u.edge != nil or u.block != bid or u.position < 0 or u.position >= nops
+        return {ok: false, skips: []}
+      end
+      let uop = fn_ir.blocks[bid].operations[u.position]
+      if allowed_pos[u.position]
+        # used by the skipped record chain or consumer
+      elsif uop.op == HeyIr.OP_DROP()
+        set skips = push(skips, {bid: bid, pos: u.position})
+      elsif (uop.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(uop)) and uop.result != nil
+        set skips = push(skips, {bid: bid, pos: u.position})
+        set work = push(work, uop.result)
+      else
+        return {ok: false, skips: []}
+      end
+    end
+  end
+  return {ok: true, skips: skips}
+end
+
+private fn mret_check_non_val_field(fn_ir, bid, fvid, chain_pos)
+  let rvid = mret_trace_vid(fn_ir, fvid)
+  let rep = fn_ir.values[rvid].representation
+  if rep == HeyIr.REP_I64() or rep == HeyIr.REP_F64() or rep == HeyIr.REP_BOOL() or rep == HeyIr.REP_NIL()
+    return {ok: true, skip_ops: []}
+  end
+  let defn = fn_ir.definitions[rvid]
+  if defn == nil or defn.position < 0
+    return {ok: false, skip_ops: []}
+  end
+  let dop = fn_ir.blocks[defn.block].operations[defn.position]
+  if dop.op != HeyIr.OP_CONSTANT() or rep != HeyIr.REP_STRING16()
+    return {ok: false, skip_ops: []}
+  end
+  if defn.block == bid
+    let excl = mret_same_block_exclusive_and_drops(fn_ir, bid, rvid, chain_pos)
+    if excl.ok
+      let sk = mret_push_all([{bid: bid, pos: defn.position}], excl.skips)
+      return {ok: true, skip_ops: sk}
+    end
+  end
+  if has?(dop.attributes, 'physical') and has?(dop.attributes.physical, 'literal') and dop.attributes.physical.literal.byte_length <= 12
+    return {ok: true, skip_ops: []}
+  end
+  return {ok: false, skip_ops: []}
+end
+
+private fn mret_unwrappable_conv?(fn_ir, conv_op)
+  if conv_op.op != HeyIr.OP_CONVERT() or len(conv_op.operands) != 1 or conv_op.result == nil
+    return false
+  end
+  let dst = fn_ir.values[conv_op.result].representation
+  let src = fn_ir.values[conv_op.operands[0]].representation
+  if dst != HeyIr.REP_DYNAMIC()
+    return false
+  end
+  return mret_kind_for_rep(src) != ''
+end
+
+private fn mret_op_consumes_operand?(op, op_idx)
+  if op.op == HeyIr.OP_REUSE() and has?(op.attributes, 'physical') and HeyIr.opt_bool(op.attributes.physical, 'is_cow2', false) and op_idx == 1
+    return true
+  end
+  if has?(op.attributes, 'physical') and has?(op.attributes.physical, 'ownership')
+    let owns = op.attributes.physical.ownership.operands
+    if op_idx < len(owns) and HeyIr.own_id(owns[op_idx]) == HeyIr.OWN_CONSUME()
+      return true
+    end
+  end
+  return false
+end
+
+private fn mret_payload_ownership(fn_ir, bid, consumer_op, consumer_pos, op_idx, payload_vid, base_skips)
+  let rep = fn_ir.values[payload_vid].representation
+  if rep == HeyIr.REP_I64() or rep == HeyIr.REP_F64() or rep == HeyIr.REP_BOOL() or rep == HeyIr.REP_NIL()
+    return {needs_retain: false, skip_ops: base_skips}
+  end
+  if mret_op_consumes_operand?(consumer_op, op_idx)
+    return {needs_retain: false, skip_ops: base_skips}
+  end
+  let drops = mret_find_drops_in_block(fn_ir, bid, consumer_pos, payload_vid)
+  if len(drops) == 1
+    return {needs_retain: false, skip_ops: push(base_skips, drops[0])}
+  end
+  return {needs_retain: true, skip_ops: base_skips}
+end
+
+private fn mret_unwrap_value_payload(fn_ir, bid, put_op, put_pos, put_val_vid, val_op_idx)
+  let rvid = mret_trace_vid(fn_ir, put_val_vid)
+  let defn = fn_ir.definitions[rvid]
+  let nops = len(fn_ir.blocks[bid].operations)
+  let allowed = put(mret_fill(nops, false), put_pos, true)
+  if defn != nil and defn.block == bid and defn.position >= 0
+    let dop = fn_ir.blocks[bid].operations[defn.position]
+    if mret_unwrappable_conv?(fn_ir, dop)
+      let excl = mret_same_block_exclusive_and_drops(fn_ir, bid, rvid, allowed)
+      if excl.ok
+        let pvid = mret_trace_vid(fn_ir, dop.operands[0])
+        let sk = mret_push_all([{bid: bid, pos: defn.position}], excl.skips)
+        let own = mret_payload_ownership(fn_ir, bid, dop, defn.position, 0, pvid, sk)
+        return {payload_vid: pvid, payload_rep: fn_ir.values[pvid].representation, needs_retain: own.needs_retain, skip_ops: own.skip_ops}
+      end
+    end
+  end
+  let own2 = mret_payload_ownership(fn_ir, bid, put_op, put_pos, val_op_idx, rvid, [])
+  return {payload_vid: rvid, payload_rep: fn_ir.values[rvid].representation, needs_retain: own2.needs_retain, skip_ops: own2.skip_ops}
+end
+
+private fn mret_push_all(dst_in, items)
+  let out = dst_in
+  for it in items
+    set out = push(out, it)
+  end
+  return out
+end
+
+private fn mret_record_literal_fields(fn_ir, op, pos, fields_in)
+  let core = mret_core_operands(op, fn_ir)
+  let ks = HeyIr.opt_array(op.attributes, 'keys')
+  if len(core) == 0
+    return {ok: true, fields: fields_in}
+  elsif len(ks) != len(core)
+    return {ok: false, fields: fields_in}
+  end
+  let fields = fields_in
+  for i in 0..<len(ks)
+    let kn = ks[i]
+    if !mret_allowed_key?(kn) or has?(fields, kn)
+      return {ok: false, fields: fields}
+    end
+    set fields = put(fields, kn, {vid: core[i], op: op, pos: pos, op_idx: i})
+  end
+  return {ok: true, fields: fields}
+end
+
+private fn mret_collect_record_chain(fn_ir, bid, ret_vid)
+  let cur = ret_vid
+  let fields = {}
+  let chain_pos = mret_fill(len(fn_ir.blocks[bid].operations), false)
+  let chain_ops = []
+  let guard = 0
+  while guard < 32
+    let defn = fn_ir.definitions[cur]
+    if defn == nil or defn.block != bid or defn.position < 0
+      return {ok: false}
+    end
+    let op = fn_ir.blocks[bid].operations[defn.position]
+    if cur != ret_vid and len(fn_ir.uses[cur]) != 1
+      return {ok: false}
+    end
+    set chain_pos = put(chain_pos, defn.position, true)
+    set chain_ops = push(chain_ops, {bid: bid, pos: defn.position})
+    if op.op == HeyIr.OP_MOVE() and len(op.operands) == 1
+      set cur = op.operands[0]
+    elsif op.op == HeyIr.OP_OBJECT_SEED()
+      return {ok: true, fields: fields, chain_pos: chain_pos, chain_ops: chain_ops}
+    elsif op.op == HeyIr.OP_RECORD()
+      let rl = mret_record_literal_fields(fn_ir, op, defn.position, fields)
+      if !rl.ok
+        return {ok: false}
+      end
+      return {ok: true, fields: rl.fields, chain_pos: chain_pos, chain_ops: chain_ops}
+    elsif (op.op == HeyIr.OP_CONTAINER_PUT() or (op.op == HeyIr.OP_REUSE() and has?(op.attributes, 'physical') and HeyIr.opt_bool(op.attributes.physical, 'is_cow2', false))) and has?(op.attributes, 'key')
+      let kn = op.attributes.key
+      let core = mret_core_operands(op, fn_ir)
+      if len(core) != 2 or !mret_allowed_key?(kn) or has?(fields, kn)
+        return {ok: false}
+      end
+      set fields = put(fields, kn, {vid: core[1], op: op, pos: defn.position, op_idx: 1})
+      set cur = core[0]
+    else
+      return {ok: false}
+    end
+    set guard = guard + 1
+  end
+  return {ok: false}
+end
+
+private fn mret_match_record_return(fn_ir, bid, ret_vid)
+  let rvid = mret_trace_vid(fn_ir, ret_vid)
+  if len(fn_ir.uses[rvid]) != 1
+    return {ok: false}
+  end
+  let ch = mret_collect_record_chain(fn_ir, bid, rvid)
+  if !ch.ok or !has?(ch.fields, 'ok')
+    return {ok: false}
+  end
+  let ok_c = mret_const_bool(fn_ir, ch.fields['ok'].vid)
+  if !ok_c.ok
+    return {ok: false}
+  end
+  if !ok_c.val
+    return {ok: true, mode: 'err_ptr', err_vid: ret_vid, immortal_err: false, skip_ops: []}
+  end
+  if !has?(ch.fields, 'value')
+    return {ok: false}
+  end
+  let skips = ch.chain_ops
+  for fk in keys(ch.fields)
+    if fk != 'value'
+      let chk = mret_check_non_val_field(fn_ir, bid, ch.fields[fk].vid, ch.chain_pos)
+      if !chk.ok
+        return {ok: false}
+      end
+      set skips = mret_push_all(skips, chk.skip_ops)
+    end
+  end
+  let vf = ch.fields['value']
+  let uw = mret_unwrap_value_payload(fn_ir, bid, vf.op, vf.pos, vf.vid, vf.op_idx)
+  let ok_kind = mret_kind_for_rep(uw.payload_rep)
+  if ok_kind == ''
+    return {ok: false}
+  end
+  set skips = mret_push_all(skips, uw.skip_ops)
+  set skips = mret_push_all(skips, mret_collect_trace_skips(fn_ir, bid, ret_vid))
+  return {ok: true, mode: 'ok_val', ok_kind: ok_kind, payload_vid: uw.payload_vid, payload_rep: uw.payload_rep, needs_retain: uw.needs_retain, skip_ops: skips}
+end
+
+private fn mret_match_return_site(fn_ir, bid, ret_vid, target_grid, copy_roots, prev_specs)
+  let rvid = mret_trace_vid(fn_ir, ret_vid)
+  let defn = fn_ir.definitions[rvid]
+  if defn != nil and defn.position >= 0
+    let dop = fn_ir.blocks[defn.block].operations[defn.position]
+    if dop.op == HeyIr.OP_CONSTANT() and has?(dop.attributes, 'physical') and has?(dop.attributes.physical, 'literal') and has?(dop.attributes.physical.literal, 'agg_bytes')
+      let c_res = mret_decode_cagg_record(dop.attributes.physical.literal.agg_bytes, defn.block, defn.position, ret_vid)
+      if c_res.ok and (c_res.mode == 'err_ptr' or (defn.block == bid and len(fn_ir.uses[rvid]) == 1))
+        if c_res.mode == 'ok_const'
+          let csk = mret_push_all(c_res.skip_ops, mret_collect_trace_skips(fn_ir, bid, ret_vid))
+          return {...c_res, skip_ops: csk}
+        end
+        return c_res
+      end
+    end
+    let rec_res = mret_match_record_return(fn_ir, bid, ret_vid)
+    if rec_res.ok
+      return rec_res
+    end
+    if dop.op == HeyIr.OP_CALL()
+      let r_root = copy_roots[rvid]
+      let guards = mret_compute_ok_guards(fn_ir, r_root, copy_roots)
+      if guards.false_blocks[bid]
+        return {ok: true, mode: 'err_ptr', err_vid: ret_vid, immortal_err: false, skip_ops: []}
+      end
+      let cinfo = HeyIr.target_get(target_grid, dop.attributes.target)
+      if cinfo != nil and cinfo.defined and has?(prev_specs, cinfo.symbol) and len(fn_ir.uses[rvid]) == 1
+        let cs = prev_specs[cinfo.symbol]
+        return {ok: true, mode: 'forward_call', ok_kind: cs.ok_kind, callee_sym: cinfo.symbol, call_root: r_root, skip_ops: []}
+      end
+    end
+  end
+  return {ok: false}
+end
+
+private fn mret_build_skip_matrix(fn_ir, all_skips)
+  let nblks = len(fn_ir.blocks)
+  let mat = mret_fill(nblks, nil)
+  for sk in all_skips
+    let row = mat[sk.bid]
+    set mat = put(mat, sk.bid, nil)
+    if row == nil
+      set row = mret_fill(len(fn_ir.blocks[sk.bid].operations), false)
+    end
+    set mat = put(mat, sk.bid, put(row, sk.pos, true))
+  end
+  return mat
+end
+
+private fn mret_finalize_fn_spec(fsym, fn_ir, sites_by_blk, unified_kind, all_skips)
+  let nblks = len(fn_ir.blocks)
+  let final_sites = mret_fill(nblks, nil)
+  let all_err_imm = true
+  for bid in 0..<nblks
+    let st = sites_by_blk[bid]
+    if st != nil
+      if st.mode == 'forward_call'
+        if st.ok_kind != unified_kind
+          return nil
+        end
+        set all_err_imm = false
+      elsif st.mode == 'err_ptr' and !HeyIr.opt_bool(st, 'immortal_err', false)
+        set all_err_imm = false
+      end
+      let need_i2m = st.mode == 'ok_val' and unified_kind == 'mi' and st.payload_rep == HeyIr.REP_I64()
+      set final_sites = put(final_sites, bid, {...st, needs_i64_to_mi: need_i2m})
+    end
+  end
+  let is_scalar = unified_kind == 'i64' or unified_kind == 'f64' or unified_kind == 'bool'
+  return {symbol: fsym, ok_kind: unified_kind, ret_ty: mret_ret_ty(unified_kind), zero_rc_safe: is_scalar and all_err_imm, sites: final_sites, skip_matrix: mret_build_skip_matrix(fn_ir, all_skips)}
+end
+
+private fn mret_analyze_callee(fsym, fn_ir, target_grid, prev_specs)
+  let ret_rep = fn_ir.signature.result.representation
+  if ret_rep != HeyIr.REP_OBJECT() and ret_rep != HeyIr.REP_DYNAMIC()
+    return nil
+  end
+  let bprep = HeyMirBackendPrep.prepare_function_values(fn_ir, true)
+  let copy_roots = bprep.copy_roots
+  let sites = mret_fill(len(fn_ir.blocks), nil)
+  let all_skips = []
+  let unified = ''
+  let ret_count = 0
+  for blk in fn_ir.blocks
+    if blk.terminator.op == HeyIr.TERM_RETURN()
+      if len(blk.terminator.operands) != 1
+        return nil
+      end
+      set ret_count = ret_count + 1
+      let matched = mret_match_return_site(fn_ir, blk.id, blk.terminator.operands[0], target_grid, copy_roots, prev_specs)
+      if !matched.ok
+        return nil
+      end
+      set sites = put(sites, blk.id, matched)
+      set all_skips = mret_push_all(all_skips, matched.skip_ops)
+      if matched.mode != 'err_ptr'
+        set unified = mret_unify_kind(unified, matched.ok_kind)
+        if unified == 'conflict'
+          return nil
+        end
+      end
+    end
+  end
+  if ret_count == 0 or unified == ''
+    return nil
+  end
+  return mret_finalize_fn_spec(fsym, fn_ir, sites, unified, all_skips)
+end
+
+private fn mret_bf_ok_uses_valid?(fn_ir, bf_vid, copy_roots)
+  let root = copy_roots[bf_vid]
+  let nvals = len(fn_ir.values)
+  for v in 0..<nvals
+    if copy_roots[v] == root
+      for u in fn_ir.uses[v]
+        if u.edge != nil or u.position < 0 or u.position >= len(fn_ir.blocks[u.block].operations)
+          return false
+        end
+        let uop = fn_ir.blocks[u.block].operations[u.position]
+        if uop.op == HeyIr.OP_END_BORROW() or uop.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(uop)
+          # alias or end_borrow
+        elsif uop.op == HeyIr.OP_TRUTHY() or (uop.op == HeyIr.OP_CONVERT() and uop.result != nil and fn_ir.values[uop.result].representation == HeyIr.REP_BOOL())
+          # direct bool extract
+        else
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn mret_val_bf_use_kind(fn_ir, uop, ok_kind)
+  if uop.op == HeyIr.OP_END_BORROW() or uop.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(uop)
+    return 'direct'
+  end
+  if ok_kind == 'box'
+    return 'direct'
+  elsif ok_kind == 'i64'
+    if uop.op == HeyIr.OP_CONVERT() and uop.result != nil
+      let r = fn_ir.values[uop.result].representation
+      if r == HeyIr.REP_I64() or r == HeyIr.REP_MANAGED_INT() or r == HeyIr.REP_F64()
+        return 'direct'
+      end
+    end
+    return 'tmp'
+  elsif ok_kind == 'f64'
+    if uop.op == HeyIr.OP_CONVERT() and uop.result != nil and fn_ir.values[uop.result].representation == HeyIr.REP_F64()
+      return 'direct'
+    end
+    return 'tmp'
+  elsif ok_kind == 'bool'
+    if uop.op == HeyIr.OP_TRUTHY() or (uop.op == HeyIr.OP_CONVERT() and uop.result != nil and fn_ir.values[uop.result].representation == HeyIr.REP_BOOL())
+      return 'direct'
+    end
+    return 'tmp'
+  elsif ok_kind == 'mi'
+    if uop.op == HeyIr.OP_CONVERT() and uop.result != nil
+      let r = fn_ir.values[uop.result].representation
+      if r == HeyIr.REP_MANAGED_INT() or r == HeyIr.REP_I64() or r == HeyIr.REP_F64() or r == HeyIr.REP_DYNAMIC()
+        return 'direct'
+      end
+    end
+    return 'bad'
+  elsif ok_kind == 'str16'
+    if uop.op == HeyIr.OP_CONVERT() and uop.result != nil and fn_ir.values[uop.result].representation == HeyIr.REP_STRING16()
+      return 'direct'
+    end
+    return 'bad'
+  end
+  return 'bad'
+end
+
+private fn mret_check_val_bf_uses(fn_ir, bf_vid, copy_roots, ok_kind)
+  let root = copy_roots[bf_vid]
+  let need_tmp = false
+  let nvals = len(fn_ir.values)
+  for v in 0..<nvals
+    if copy_roots[v] == root
+      for u in fn_ir.uses[v]
+        if u.edge != nil or u.position < 0 or u.position >= len(fn_ir.blocks[u.block].operations)
+          return {ok: false, need_tmp: false}
+        end
+        let k = mret_val_bf_use_kind(fn_ir, fn_ir.blocks[u.block].operations[u.position], ok_kind)
+        if k == 'bad'
+          return {ok: false, need_tmp: false}
+        elsif k == 'tmp'
+          set need_tmp = true
+        end
+      end
+    end
+  end
+  return {ok: true, need_tmp: need_tmp}
+end
+
+private fn mret_prop_read_ok?(ok_kind, kname, res_rep)
+  if kname == 'ok'
+    return res_rep == HeyIr.REP_BOOL()
+  elsif kname != 'value'
+    return false
+  end
+  if ok_kind == 'i64'
+    return res_rep == HeyIr.REP_I64() or res_rep == HeyIr.REP_MANAGED_INT() or res_rep == HeyIr.REP_DYNAMIC()
+  elsif ok_kind == 'f64'
+    return res_rep == HeyIr.REP_F64() or res_rep == HeyIr.REP_DYNAMIC()
+  elsif ok_kind == 'bool'
+    return res_rep == HeyIr.REP_BOOL() or res_rep == HeyIr.REP_DYNAMIC()
+  elsif ok_kind == 'mi'
+    return res_rep == HeyIr.REP_MANAGED_INT() or res_rep == HeyIr.REP_I64() or res_rep == HeyIr.REP_DYNAMIC()
+  elsif ok_kind == 'box'
+    return HeyIr.rep_box?(res_rep)
+  elsif ok_kind == 'str16'
+    return res_rep == HeyIr.REP_STRING16()
+  end
+  return false
+end
+
+private fn mret_acc_push_ok_bf(acc, bf_root)
+  let arr = acc.ok_bfs
+  let det = {...acc, ok_bfs: []}
+  return {...det, ok_bfs: push(arr, bf_root)}
+end
+
+private fn mret_acc_push_val_bf(acc, bf_root, need_tmp)
+  let v_arr = acc.val_bfs
+  let t_arr = acc.val_tmps
+  let det = {...acc, val_bfs: [], val_tmps: []}
+  if need_tmp
+    set t_arr = push(t_arr, bf_root)
+  end
+  return {...det, val_bfs: push(v_arr, bf_root), val_tmps: t_arr}
+end
+
+private fn mret_check_call_use(fn_ir, u, copy_roots, cspec, guards, self_spec, acc)
+  if u.edge != nil
+    return {ok: false, acc: acc}
+  end
+  let blk = fn_ir.blocks[u.block]
+  if u.position == len(blk.operations)
+    if blk.terminator.op != HeyIr.TERM_RETURN()
+      return {ok: false, acc: acc}
+    end
+    if guards.false_blocks[u.block]
+      return {ok: true, acc: acc}
+    end
+    if self_spec != nil and self_spec.sites[u.block] != nil and self_spec.sites[u.block].mode == 'forward_call' and self_spec.ok_kind == cspec.ok_kind
+      return {ok: true, acc: acc}
+    end
+    return {ok: false, acc: acc}
+  end
+  let op = blk.operations[u.position]
+  if op.op == HeyIr.OP_MOVE() or HeyMirBackendPrep.pure_alias_convert?(op) or op.op == HeyIr.OP_END_BORROW() or op.op == HeyIr.OP_DROP()
+    return {ok: true, acc: acc}
+  elsif guards.false_blocks[u.block]
+    return {ok: true, acc: acc}
+  elsif op.op == HeyIr.OP_BORROW_FIELD() and u.operand == 0 and op.result != nil and has?(op.attributes, 'key')
+    let k = op.attributes.key
+    if k == 'ok' and mret_bf_ok_uses_valid?(fn_ir, op.result, copy_roots)
+      return {ok: true, acc: mret_acc_push_ok_bf(acc, copy_roots[op.result])}
+    elsif k == 'value' and guards.true_blocks[u.block]
+      let vc = mret_check_val_bf_uses(fn_ir, op.result, copy_roots, cspec.ok_kind)
+      if vc.ok
+        return {ok: true, acc: mret_acc_push_val_bf(acc, copy_roots[op.result], vc.need_tmp)}
+      end
+    end
+    return {ok: false, acc: acc}
+  elsif op.op == HeyIr.OP_PROPERTY_READ() and u.operand == 0 and op.result != nil and has?(op.attributes, 'key')
+    let k = op.attributes.key
+    let rrep = fn_ir.values[op.result].representation
+    if (k == 'ok' or (k == 'value' and guards.true_blocks[u.block])) and mret_prop_read_ok?(cspec.ok_kind, k, rrep)
+      return {ok: true, acc: acc}
+    end
+    return {ok: false, acc: acc}
+  end
+  return {ok: false, acc: acc}
+end
+
+private fn mret_validate_call_site(fn_ir, r_root, copy_roots, cspec, self_spec, lazy_mi_cf)
+  if cspec.ok_kind == 'str16' and lazy_mi_cf
+    return nil
+  end
+  if HeyIr.opt_int(fn_ir.values[r_root], 'zero_rc_tok', -1) >= 0 and !cspec.zero_rc_safe
+    return nil
+  end
+  let guards = mret_compute_ok_guards(fn_ir, r_root, copy_roots)
+  let acc = {ok_bfs: [], val_bfs: [], val_tmps: []}
+  let nvals = len(fn_ir.values)
+  for v in 0..<nvals
+    if copy_roots[v] == r_root
+      for u in fn_ir.uses[v]
+        let chk = mret_check_call_use(fn_ir, u, copy_roots, cspec, guards, self_spec, acc)
+        if !chk.ok
+          return nil
+        end
+        set acc = chk.acc
+      end
+    end
+  end
+  return {callee_sym: cspec.symbol, ok_kind: cspec.ok_kind, ret_ty: cspec.ret_ty, guards: guards, ok_bfs: acc.ok_bfs, val_bfs: acc.val_bfs, val_tmps: acc.val_tmps}
+end
+
+private fn mret_empty_call_plan()
+  return {has_any: false, calls: [], call_roots: [], ok_bfs: [], val_bfs: [], val_bf_tmp: [], str_roots: [], str_cslot_count: 0, dead_reg_toks: []}
+end
+
+private fn mret_tok_dead_check?(fn_ir, tok, copy_roots, calls)
+  let any_mret = false
+  for v in 0..<len(fn_ir.values)
+    if HeyIr.opt_int(fn_ir.values[v], 'zero_rc_tok', -1) == tok
+      if calls[copy_roots[v]] == nil
+        return false
+      end
+      set any_mret = true
+    end
+  end
+  if !any_mret
+    return false
+  end
+  for u in fn_ir.uses[tok]
+    if u.edge != nil or u.position < 0 or u.position >= len(fn_ir.blocks[u.block].operations)
+      return false
+    end
+    let uop = fn_ir.blocks[u.block].operations[u.position]
+    if uop.op != HeyIr.OP_REGION_EXIT() and uop.op != HeyIr.OP_REGION_RESET_MARK()
+      return false
+    end
+  end
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      if has?(op.attributes, 'region_poly_tok') and op.attributes.region_poly_tok == tok
+        if op.result == nil or calls[copy_roots[op.result]] == nil
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn mret_find_dead_reg_toks(fn_ir, copy_roots, calls, has_any)
+  let nvals = len(fn_ir.values)
+  let dead = mret_fill(nvals, false)
+  if !has_any
+    return dead
+  end
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      if op.op == HeyIr.OP_REGION_ENTER() and op.result != nil and HeyIr.opt_bool(op.attributes, 'zero_rc', false)
+        if mret_tok_dead_check?(fn_ir, op.result, copy_roots, calls)
+          set dead = put(dead, op.result, true)
+        end
+      end
+    end
+  end
+  return dead
+end
+
+private fn mret_block_tail_no_fail?(blk, after_pos, self_spec)
+  let nops = len(blk.operations)
+  let row = nil
+  if blk.id < len(self_spec.skip_matrix)
+    set row = self_spec.skip_matrix[blk.id]
+  end
+  for p in (after_pos + 1)..<nops
+    if !(row != nil and p < len(row) and row[p])
+      let op = blk.operations[p]
+      if has?(op.attributes, 'physical') and HeyIr.opt_bool(op.attributes.physical.effects, 'may_fail', true)
+        return false
+      end
+    end
+  end
+  return true
+end
+
+private fn mret_can_elide_cf_impl?(fn_ir, self_spec)
+  for i in 0..<len(fn_ir.parameters)
+    if HeyIr.own_id(fn_ir.signature.parameters[i].ownership) == HeyIr.OWN_CONSUME() and HeyMirBackendPrep.value_cleanup_slot(fn_ir, fn_ir.parameters[i]) >= 0
+      return false
+    end
+  end
+  for blk in fn_ir.blocks
+    for pid in blk.parameters
+      if HeyMirBackendPrep.value_cleanup_slot(fn_ir, pid) >= 0
+        return false
+      end
+    end
+    let row = nil
+    if blk.id < len(self_spec.skip_matrix)
+      set row = self_spec.skip_matrix[blk.id]
+    end
+    let nops = len(blk.operations)
+    for pos in 0..<nops
+      if !(row != nil and pos < len(row) and row[pos])
+        let op = blk.operations[pos]
+        if op.result != nil and HeyMirBackendPrep.value_cleanup_slot(fn_ir, op.result) >= 0
+          if blk.terminator.op != HeyIr.TERM_RETURN() or len(blk.terminator.operands) != 1 or mret_trace_vid(fn_ir, blk.terminator.operands[0]) != op.result or !mret_block_tail_no_fail?(blk, pos, self_spec)
+            return false
+          end
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn mret_mark_bf_list(arr_in, items, val)
+  let out = arr_in
+  for it in items
+    set out = put(out, it, val)
+  end
+  return out
+end
+
+private fn mret_plan_fn_calls_impl(fn_ir, target_grid, copy_roots, mret_specs, self_spec, has_cf, lazy_mi_cf)
+  let nvals = len(fn_ir.values)
+  let calls = mret_fill(nvals, nil)
+  let call_roots = []
+  let ok_bfs = mret_fill(nvals, -1)
+  let val_bfs = mret_fill(nvals, -1)
+  let val_tmps = mret_fill(nvals, false)
+  let str_roots = []
+  let str_cslots = 0
+  let base_slots = 0
+  if has_cf and has?(fn_ir, 'cleanup_frame') and fn_ir.cleanup_frame != nil
+    set base_slots = len(fn_ir.cleanup_frame.slots)
+  end
+  for blk in fn_ir.blocks
+    for op in blk.operations
+      if op.op == HeyIr.OP_CALL() and op.result != nil
+        let cinfo = HeyIr.target_get(target_grid, op.attributes.target)
+        if cinfo != nil and cinfo.defined and has?(mret_specs, cinfo.symbol)
+          let r_root = copy_roots[op.result]
+          if r_root == op.result and calls[r_root] == nil
+            let vres = mret_validate_call_site(fn_ir, r_root, copy_roots, mret_specs[cinfo.symbol], self_spec, lazy_mi_cf)
+            if vres != nil
+              let s_idx = -1
+              if vres.ok_kind == 'str16'
+                set str_roots = push(str_roots, r_root)
+                if has_cf and HeyMirBackendPrep.value_cleanup_slot(fn_ir, op.result) >= 0
+                  set s_idx = base_slots + str_cslots
+                  set str_cslots = str_cslots + 1
+                end
+              end
+              set calls = put(calls, r_root, {callee_sym: vres.callee_sym, ok_kind: vres.ok_kind, ret_ty: vres.ret_ty, guards: vres.guards, str_cslot_idx: s_idx})
+              set call_roots = push(call_roots, r_root)
+              set ok_bfs = mret_mark_bf_list(ok_bfs, vres.ok_bfs, r_root)
+              set val_bfs = mret_mark_bf_list(val_bfs, vres.val_bfs, r_root)
+              set val_tmps = mret_mark_bf_list(val_tmps, vres.val_tmps, true)
+            end
+          end
+        end
+      end
+    end
+  end
+  let has_any = len(call_roots) > 0
+  let dead_toks = mret_find_dead_reg_toks(fn_ir, copy_roots, calls, has_any)
+  return {has_any: has_any, calls: calls, call_roots: call_roots, ok_bfs: ok_bfs, val_bfs: val_bfs, val_bf_tmp: val_tmps, str_roots: str_roots, str_cslot_count: str_cslots, dead_reg_toks: dead_toks}
+end
+
+private fn mret_collect_used_syms_pass(fn_by_sym, target_grid, mret_specs, used_in)
+  let used = used_in
+  for fsym in sort(keys(fn_by_sym))
+    let fn_ir = fn_by_sym[fsym]
+    let bprep = HeyMirBackendPrep.prepare_function_values(fn_ir, true)
+    let has_cf = HeyMirBackendPrep.has_cleanup_frame?(fn_ir)
+    let lazy_mi = HeyMirBackendPrep.lazy_mi_cleanup_frame?(fn_ir)
+    let p_norm = mret_plan_fn_calls_impl(fn_ir, target_grid, bprep.copy_roots, mret_specs, nil, has_cf, lazy_mi)
+    for rr in p_norm.call_roots
+      set used = put(used, p_norm.calls[rr].callee_sym, true)
+    end
+    if has?(used, fsym) and has?(mret_specs, fsym)
+      let p_mret = mret_plan_fn_calls_impl(fn_ir, target_grid, bprep.copy_roots, mret_specs, mret_specs[fsym], has_cf, lazy_mi)
+      for rr in p_mret.call_roots
+        set used = put(used, p_mret.calls[rr].callee_sym, true)
+      end
+    end
+  end
+  return used
+end
+
+module HeyMirResultAbi
+  fn collect_specs(fn_by_sym, target_grid)
+    let specs = {}
+    for _round in 0..<4
+      let next_specs = {}
+      let changed = false
+      for fsym in sort(keys(fn_by_sym))
+        let fn_ir = fn_by_sym[fsym]
+        if fsym != 'main' and fsym != '__hey_program_main'
+          let sp = mret_analyze_callee(fsym, fn_ir, target_grid, specs)
+          if sp != nil
+            set next_specs = put(next_specs, fsym, sp)
+            if !has?(specs, fsym) or specs[fsym].ok_kind != sp.ok_kind
+              set changed = true
+            end
+          end
+        end
+      end
+      set specs = next_specs
+      if !changed
+        break
+      end
+    end
+    let used = {}
+    for _r2 in 0..<4
+      let prev_cnt = len(keys(used))
+      set used = mret_collect_used_syms_pass(fn_by_sym, target_grid, specs, used)
+      if len(keys(used)) == prev_cnt
+        break
+      end
+    end
+    return {specs: specs, used_syms: used}
+  end
+
+  fn plan_fn_calls(fn_ir, target_grid, copy_roots, mret_specs, self_spec, has_cf, lazy_mi_cf)
+    if len(keys(mret_specs)) == 0
+      return mret_empty_call_plan()
+    end
+    return mret_plan_fn_calls_impl(fn_ir, target_grid, copy_roots, mret_specs, self_spec, has_cf, lazy_mi_cf)
+  end
+
+  fn empty_call_plan()
+    return mret_empty_call_plan()
+  end
+
+  fn skip_op?(self_spec, bid, pos)
+    if self_spec == nil or bid >= len(self_spec.skip_matrix)
+      return false
+    end
+    let row = self_spec.skip_matrix[bid]
+    return row != nil and pos < len(row) and row[pos]
+  end
+
+  fn can_elide_cf?(fn_ir, self_spec)
+    if self_spec == nil
+      return false
+    end
+    return mret_can_elide_cf_impl?(fn_ir, self_spec)
+  end
+
+  fn ret_ty(ok_kind)
+    return mret_ret_ty(ok_kind)
+  end
+end

@@ -2,8 +2,8 @@
 
 # Shared driver for the runtime-descriptor family tests (docs/developers/runtime-descriptor.md). Each family
 # test compiles a fixture through the public phase driver, mutates single contract fields to prove
-# JytMirVerify refuses them before either backend emits code, and runs the fixture natively through LLVM
-# and through the C bootstrap route under JYT_RC_ASSERT=1. It needs a built native phase driver and
+# HeyMirVerify refuses them before either backend emits code, and runs the fixture natively through LLVM
+# and through the C bootstrap route under HEY_RC_ASSERT=1. It needs a built native phase driver and
 # product and refuses clearly when either is absent rather than interpreting the pipeline.
 require 'json'
 require 'open3'
@@ -14,7 +14,7 @@ module RuntimeDescriptorHarness
   ROOT = File.expand_path('../..', __dir__)
   DRIVER = File.expand_path(ENV.fetch('VERIFY_PIPELINE', File.join(ROOT, 'build', 'hey-selfc-pipeline')))
   HEY = File.expand_path(ENV.fetch('HEY_PRODUCT', File.join(ROOT, 'build', 'hey')))
-  MIR_FILES = %w[JytMirPhysical JytMirFacts JytMirOwnership JytMirVerify JytMirLlvm JytMirC].map { |m| File.join(ROOT, 'stdlib', "#{m}.jyt") }
+  MIR_FILES = %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify HeyMirLlvm HeyMirC].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
 
   module_function
 
@@ -36,11 +36,11 @@ module RuntimeDescriptorHarness
       rt_cache = File.join(ROOT, 'build', 'cache', 'runtime-objects')
       FileUtils.mkdir_p(rt_cache)
       @env = ENV.keys.grep(/^HEY_/).to_h { |k| [k, nil] }.merge(
-        'JYT_ROOT' => ROOT,
-        'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-        'JYT_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
-        'JYT_CACHE_HOME' => File.join(@out, 'cache'),
-        'JYT_RUNTIME_OBJECT_CACHE_DIR' => rt_cache
+        'HEY_ROOT' => ROOT,
+        'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+        'HEY_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
+        'HEY_CACHE_HOME' => File.join(@out, 'cache'),
+        'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache
       )
       @failures = []
       @checks = 0
@@ -112,14 +112,14 @@ module RuntimeDescriptorHarness
       _o, e, st = run(HEY, 'build', fixture, '-o', bin)
       check(st.success?, "hey build (LLVM) compiles the fixture#{st.success? ? '' : ": #{e[0, 300]}"}")
       if st.success?
-        o, e, st = run(bin, env: { 'JYT_RC_ASSERT' => '1' })
-        check(st.success? && o == expected, "LLVM product output under JYT_RC_ASSERT=1 (got #{o.inspect} #{e[0, 200]})")
+        o, e, st = run(bin, env: { 'HEY_RC_ASSERT' => '1' })
+        check(st.success? && o == expected, "LLVM product output under HEY_RC_ASSERT=1 (got #{o.inspect} #{e[0, 200]})")
       end
       c_path = File.join(@out, 'product.c')
       ok, log = phase('compile-c', fixture, c_path)
       check(ok, "compile-c emits the fixture#{ok ? '' : ": #{log[0, 300]}"}")
       return '' unless ok
-      flags = ->(kind) { `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} #{kind}`.split }
+      flags = ->(kind) { `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} #{kind}`.split }
       prebuilt_rt = File.join(ROOT, 'build', 'hey_runtime.o')
       if File.file?(prebuilt_rt)
         runtime_obj = prebuilt_rt
@@ -127,7 +127,7 @@ module RuntimeDescriptorHarness
       else
         runtime_obj = File.join(@out, 'hey_runtime.o')
         _o, e, st = run('clang', '-std=c11', '-O1', '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{ROOT}/runtime", *flags.call('cflags'),
-                        '-c', File.join(ROOT, 'runtime/jyt_runtime_bundle.c'), '-o', runtime_obj)
+                        '-c', File.join(ROOT, 'runtime/hey_runtime_bundle.c'), '-o', runtime_obj)
         check(st.success?, "runtime bundle compiles#{st.success? ? '' : ": #{e[0, 300]}"}")
       end
       c_obj = File.join(@out, 'product.o')
@@ -137,15 +137,15 @@ module RuntimeDescriptorHarness
       _o, e, st = run('clang', c_obj, runtime_obj, *flags.call('libs'), '-lm', '-lpthread', '-o', c_bin)
       check(st.success?, "bootstrap C links#{st.success? ? '' : ": #{e[0, 300]}"}")
       if st.success?
-        o, e, st = run(c_bin, env: { 'JYT_RC_ASSERT' => '1' })
-        check(st.success? && o == expected, "C bootstrap product output under JYT_RC_ASSERT=1 (got #{o.inspect} #{e[0, 200]})")
+        o, e, st = run(c_bin, env: { 'HEY_RC_ASSERT' => '1' })
+        check(st.success? && o == expected, "C bootstrap product output under HEY_RC_ASSERT=1 (got #{o.inspect} #{e[0, 200]})")
       end
       File.read(c_path)
     end
 
     # No non-backend MIR phase names the family by C symbol, number or name.
     def single_authority(pattern, label)
-      %w[JytMirPhysical JytMirFacts JytMirOwnership JytMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.jyt") }.each do |path|
+      %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }.each do |path|
         hits = File.read(path).scan(pattern)
         check(hits.empty?, "#{File.basename(path)} matches no #{label} symbol, number or name (#{hits.size} found)")
       end

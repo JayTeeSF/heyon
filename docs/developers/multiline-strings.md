@@ -1,13 +1,13 @@
 # String literals and multiline text
 
-JAyoTee provides concise raw and interpolating forms for both short and long text.
+Heyon provides concise raw and interpolating forms for both short and long text.
 
 ## Ordinary strings
 
 Single quotes are raw: `#{...}` and backslashes stay literal except for `\'`
 and `\\`. Double quotes support escapes and interpolation.
 
-```jayotee
+```heyon
 let name = 'Ada'
 says 'raw #{name} and "quotes"'
 says "Hello #{name}\n"
@@ -18,23 +18,23 @@ says "Hello #{name}\n"
 Use `%q` when a raw one-line string contains both quote styles. Use `%qq` or
 `%Q` when interpolation is wanted. Paired delimiters nest.
 
-```jayotee
+```heyon
 let name = 'Ada'
 says %q(raw 'single' and "double" quotes; #{name} stays text)
 says %qq(Hello #{name}; both 'single' and "double" quotes are easy)
 says %Q[paired delimiters [may nest] for #{name}]
 ```
 
-`%qq` is JAyoTee's explicit interpolating partner to `%q`; `%Q` is accepted for
+`%qq` is Heyon's explicit interpolating partner to `%q`; `%Q` is accepted for
 Ruby familiarity. Any non-alphanumeric punctuation delimiter may be used.
 
 ## Interpolation expressions
 
 Interpolation accepts ordinary expressions, including indexed values, function
 calls, and nested object literals. Quote normalization inside `#{...}` follows
-the same rules as surrounding JAyoTee source.
+the same rules as surrounding Heyon source.
 
-```jayotee
+```heyon
 import 'stdlib:Text'
 
 let profile = {name: 'Ada'}
@@ -48,7 +48,7 @@ Use `<<TAG` for indentation-preserving interpolated text and `<<~TAG` for a
 squiggly heredoc that removes common leading indentation. Quote the tag with
 single quotes to keep `#{...}` raw; a double-quoted tag remains interpolating.
 
-```jayotee
+```heyon
 let name = 'Ada'
 print <<~HTML
   <h1>Hello #{name}</h1>
@@ -79,10 +79,10 @@ heredoc when the multi-line content is the text itself.
 Triple double quotes remain useful for compact inline multiline values with
 interpolation. Triple single quotes are raw.
 
-```jayotee
+```heyon
 let name = 'Ada'
 let page = """<h1>Hello #{name}</h1>
-<p>Welcome to JAyoTee.</p>
+<p>Welcome to Heyon.</p>
 """
 
 let template = '''Hello #{name}
@@ -99,4 +99,4 @@ Use one heredoc-backed `print` for a block of literal output instead of swapping
 between several one-line `says` calls. Keep separate `says` calls when each line
 is a distinct computed value or when a spec is explicitly teaching output
 semantics. Maintained source is checked for repeated literal-output blocks and
-escaped `\n\nUsage:` help blobs by `tools/check_source_ergonomics.jyt`.
+escaped `\n\nUsage:` help blobs by `tools/check_source_ergonomics.hey`.

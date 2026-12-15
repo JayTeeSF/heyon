@@ -1,7 +1,7 @@
 # Neural networks and Transformer reference implementations
 
-JAyoTee's initial machine-learning modules are executable, immutable reference
-implementations. They prove that ordinary JAyoTee can express forward passes,
+Heyon's initial machine-learning modules are executable, immutable reference
+implementations. They prove that ordinary Heyon can express forward passes,
 backpropagation, self-attention, residual connections, normalization, and
 feed-forward layers without classes or hidden mutable tensors.
 
@@ -26,7 +26,7 @@ time.
 
 ### Construct deterministic parameters
 
-```jayotee
+```heyon
 import 'stdlib:NeuralNetwork'
 
 let network = NeuralNetwork.new(
@@ -40,7 +40,7 @@ let network = NeuralNetwork.new(
 `new` intentionally uses deterministic small weights so examples and specs are
 reproducible. Applications may supply explicit parameters:
 
-```jayotee
+```heyon
 let network = NeuralNetwork.from_parameters(
   [[1.0]], # hidden weights
   [0.0],   # hidden biases
@@ -51,7 +51,7 @@ let network = NeuralNetwork.from_parameters(
 
 ### Forward pass
 
-```jayotee
+```heyon
 let pass = NeuralNetwork.forward(network, [2.0])
 
 says pass.hidden_z.to_json
@@ -63,7 +63,7 @@ says pass.output.to_json
 
 ### Mean-squared error
 
-```jayotee
+```heyon
 let loss = NeuralNetwork.mean_squared_error(
   NeuralNetwork.predict(network, [2.0]),
   [0.0]
@@ -75,7 +75,7 @@ For output vector `y` and target `t`, the loss is the average of
 
 ### Backpropagation
 
-```jayotee
+```heyon
 let step = NeuralNetwork.backpropagate(
   network,
   [2.0], # input
@@ -103,7 +103,7 @@ layer, ReLU derivative, and hidden dense layer.
 
 ### Training loop
 
-```jayotee
+```heyon
 let trained = NeuralNetwork.train(network, [
   {input: [1.0], target: [2.0]},
   {input: [2.0], target: [4.0]}
@@ -136,7 +136,7 @@ input tokens
 
 Rows are token vectors and columns are model dimensions:
 
-```jayotee
+```heyon
 import 'stdlib:Matrix'
 import 'stdlib:Transformer'
 
@@ -149,7 +149,7 @@ let tokens = Matrix.from_rows([
 
 ### Deterministic block parameters
 
-```jayotee
+```heyon
 let block = Transformer.new(
   2,    # model dimension
   3,    # feed-forward hidden dimension
@@ -162,18 +162,18 @@ feed-forward-in, and feed-forward-out matrices plus biases.
 
 ### Causal attention
 
-```jayotee
+```heyon
 let weights = Transformer.attention_weights(tokens, block, true)
 let attended = Transformer.self_attention(tokens, block, true)
 ```
 
 With `causal: true`, token row `i` cannot attend to a later row `j > i`.
-The implementation subtracts the row maximum before its ordinary-JAyoTee exponential
+The implementation subtracts the row maximum before its ordinary-Heyon exponential
 series, then normalizes unmasked weights.
 
 ### Complete block
 
-```jayotee
+```heyon
 let output = Transformer.block(tokens, block, true)
 
 says Matrix.shape(output).to_json
@@ -185,7 +185,7 @@ The output shape matches the token matrix shape.
 
 Position information remains explicit:
 
-```jayotee
+```heyon
 let positioned = Transformer.add_position_embeddings(tokens, positions)
 ```
 
@@ -196,7 +196,7 @@ is universally authoritative.
 ## Numerical scope
 
 The Transformer reference module implements square root and exponential
-approximations in ordinary JAyoTee so the architecture is executable before a
+approximations in ordinary Heyon so the architecture is executable before a
 specialized math/tensor runtime exists.
 
 That choice is appropriate for small deterministic examples. Production work
@@ -217,23 +217,23 @@ These are explicit future layers, not hidden claims of the current module.
 
 ## Complete examples
 
-- `examples/neural_network_backpropagation.jyt`
-- `examples/transformer_attention_block.jyt`
+- `examples/neural_network_backpropagation.hey`
+- `examples/transformer_attention_block.hey`
 
 Matching integrated language specs:
 
-- `specs/language/1342_neural_network_backpropagation.jyt`
-- `specs/language/1343_transformer_attention_block.jyt`
+- `specs/language/1342_neural_network_backpropagation.hey`
+- `specs/language/1343_transformer_attention_block.hey`
 
 The neural-network spec proves a backpropagation step lowers loss and that a
 short training run records decreasing loss. The Transformer spec proves causal
-masking and output shape under `jayotee test`.
+masking and output shape under `heyon test`.
 
 ## Verification
 
 ```sh
-./bin/jayotee test specs/language/1342_neural_network_backpropagation.jyt
-./bin/jayotee test specs/language/1343_transformer_attention_block.jyt
+./bin/heyon test specs/language/1342_neural_network_backpropagation.hey
+./bin/heyon test specs/language/1343_transformer_attention_block.hey
 ```
 
 Both specs compile and run natively through the single `MIR-SSA -> LLVM` pipeline.

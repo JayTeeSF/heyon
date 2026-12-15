@@ -4,27 +4,27 @@
 #
 #   [SMALL=20000] [LARGE=400000] sh test/gate_actor_record_reclaimed.sh
 #
-# The compiled route is the product (bin/jayotee build). stage0 lane retired: stage 0 deleted (cell 1 was the Stage-0 C
+# The compiled route is the product (bin/heyon build). stage0 lane retired: stage 0 deleted (cell 1 was the Stage-0 C
 # backend; the product route carries the same flat-memory and stale-handle assertions).
 #
 # Watched red (November 5, 2026): the tree before the counted handle grows about 150 bytes per spawn on both routes.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT/tools/time_rss.sh"
 cd "$ROOT"
-unset JYT_SELFC_DRIVER HEY_STDLIB_HEYC HEY_SELFC_SEED_COMPILER 2>/dev/null || true
+unset HEY_SELFC_DRIVER HEY_STDLIB_HEYC HEY_SELFC_SEED_COMPILER 2>/dev/null || true
 
 OUT="${TMPDIR:-/tmp}/hey-actor-record-reclaimed.$$"
 mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT INT TERM
 
-HEY="$ROOT/bin/jayotee"
+HEY="$ROOT/bin/heyon"
 # A missing product compiler is a failure, never a skip.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo "gate_actor_record_reclaimed: FAILED build/jyt-selfc is missing (run make build/jyt-selfc)" >&2; exit 1; }
+[ -x "$ROOT/build/hey-selfc" ] || { echo "gate_actor_record_reclaimed: FAILED build/hey-selfc is missing (run make build/hey-selfc)" >&2; exit 1; }
 SMALL="${SMALL:-20000}"
 LARGE="${LARGE:-400000}"
-CHURN=test/fixtures/actors/actor_churn.jyt
+CHURN=test/fixtures/actors/actor_churn.hey
 # Bytes of peak memory per extra spawn. A kept record costs about 100-150; a freed one costs nothing.
 SLOPE_CEILING=16
 
@@ -56,7 +56,7 @@ check_route() { # check_route <name> <command prefix...>
     || fail_cell "$name ($slope B per spawn: exited actors' records are being kept)"
 }
 
-echo "== cell 1: compiled (product, bin/jayotee build) churn keeps memory flat =="
+echo "== cell 1: compiled (product, bin/heyon build) churn keeps memory flat =="
 "$HEY" build "$CHURN" -o "$OUT/churn" > "$OUT/build.txt" 2>&1 || { cat "$OUT/build.txt" >&2; fail_cell "cell 1 (build)"; }
 check_route compiled "$OUT/churn"
 
@@ -64,7 +64,7 @@ echo "== cell 2: interpreted churn keeps memory flat =="
 check_route interpreted "$HEY_RUN" "$CHURN"
 
 echo "== cell 3: a second handle to a joined actor (join sets its own operand to nil) still answers cleanly =="
-cat > "$OUT/stale.jyt" <<'EOF'
+cat > "$OUT/stale.hey" <<'EOF'
 actor once
   receive msg
   exit
@@ -92,8 +92,8 @@ program
   says 'main continues'
 end
 EOF
-"$HEY_RUN" "$OUT/stale.jyt" > "$OUT/stale.out" 2>&1 || { cat "$OUT/stale.out" >&2; fail_cell "cell 3 (interpreted run failed)"; }
-"$HEY" build "$OUT/stale.jyt" -o "$OUT/stale" > "$OUT/stale-build.txt" 2>&1 || { cat "$OUT/stale-build.txt" >&2; fail_cell "cell 3 (build)"; }
+"$HEY_RUN" "$OUT/stale.hey" > "$OUT/stale.out" 2>&1 || { cat "$OUT/stale.out" >&2; fail_cell "cell 3 (interpreted run failed)"; }
+"$HEY" build "$OUT/stale.hey" -o "$OUT/stale" > "$OUT/stale-build.txt" 2>&1 || { cat "$OUT/stale-build.txt" >&2; fail_cell "cell 3 (build)"; }
 "$OUT/stale" > "$OUT/stale-native.out" 2>&1 || { cat "$OUT/stale-native.out" >&2; fail_cell "cell 3 (compiled run failed)"; }
 printf 'joined\nsent to a finished actor\njoined\nmain continues\n' > "$OUT/stale.expected"
 cmp -s "$OUT/stale.out" "$OUT/stale.expected" || { diff "$OUT/stale.expected" "$OUT/stale.out" >&2; fail_cell "cell 3 (interpreted)"; }

@@ -8,13 +8,13 @@ OUT=build/regression-abi-id-link-gate
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-CC="${JYT_LLVM_CC:-${CLANG:-cc}}"
-HEADER=runtime/jyt_abi_id.h
+CC="${HEY_LLVM_CC:-${CLANG:-cc}}"
+HEADER=runtime/hey_abi_id.h
 CONSUMER=test/fixtures/compiler/abi_id_link_consumer.c
 MAIN=test/fixtures/compiler/abi_id_link_main.c
 ANCHOR=test/fixtures/compiler/abi_id_link_anchor.c
-PROBE=test/fixtures/compiler/abi_id_link_probe.jyt
-# Production runtime-object flags, verbatim from tc_runtime_unit_args in tools/jyt_toolchain_core.jyt (formerly heyc_runtime_object_identity in the deleted runtime/heyc.c); an -O0 fixture would prove nothing, since dead-code elimination happens before the object is emitted.
+PROBE=test/fixtures/compiler/abi_id_link_probe.hey
+# Production runtime-object flags, verbatim from tc_runtime_unit_args in tools/hey_toolchain_core.hey (formerly heyc_runtime_object_identity in the deleted runtime/heyc.c); an -O0 fixture would prove nothing, since dead-code elimination happens before the object is emitted.
 PROD_CFLAGS="-O3 -DNDEBUG -std=c11"
 
 fail_step() {
@@ -23,9 +23,9 @@ fail_step() {
 }
 
 echo "== step 1: abi_id is generation-verified (drift fails here, not at link) =="
-./bin/jayotee tools/jyt_abi_id.jyt --verify > "$OUT/verify.out" 2>&1 || {
+./bin/heyon tools/hey_abi_id.hey --verify > "$OUT/verify.out" 2>&1 || {
   cat "$OUT/verify.out" >&2
-  fail_step "step 1 (jyt_abi_id.jyt --verify)"
+  fail_step "step 1 (hey_abi_id.hey --verify)"
 }
 cat "$OUT/verify.out"
 grep -q 'abi_id_ok=true' "$OUT/verify.out" || fail_step "step 1 (no abi_id_ok=true receipt)"
@@ -45,24 +45,24 @@ case "$first" in
 esac
 BAD_ID="${flipped}$(printf '%s' "$ABI_ID" | cut -c2-)"
 [ "$ABI_ID" != "$BAD_ID" ] || fail_step "step 2 (hex flip produced the same id)"
-GOOD_SYM="jyt_abi_id_$ABI_ID"
-BAD_SYM="jyt_abi_id_$BAD_ID"
+GOOD_SYM="hey_abi_id_$ABI_ID"
+BAD_SYM="hey_abi_id_$BAD_ID"
 echo "abi_id      = $ABI_ID"
 echo "good symbol = $GOOD_SYM"
 echo "bad symbol  = $BAD_SYM  (derived at test time -- never hardcoded)"
 
-echo "== step 3: the isolated anchor fixture has not drifted from runtime/jyt_rt_errors.c =="
-grep -qF 'JYT_ABI_ID_DEFINE_ANCHOR(JYT_ABI_ID_SYMBOL)' runtime/jyt_rt_errors.c \
-  || fail_step "step 3 (runtime/jyt_rt_errors.c no longer defines the abi_id anchor)"
-grep -qF 'JYT_ABI_ID_KEEP const char jyt_stdlib_archive_abi_id[] = JYT_STDLIB_ARCHIVE_ABI_ID;' runtime/jyt_rt_errors.c \
-  || fail_step "step 3 (runtime/jyt_rt_errors.c no longer exports jyt_stdlib_archive_abi_id)"
-grep -qF 'JYT_ABI_ID_DEFINE_ANCHOR(JYT_ABI_ID_SYMBOL)' "$ANCHOR" \
+echo "== step 3: the isolated anchor fixture has not drifted from runtime/hey_rt_errors.c =="
+grep -qF 'HEY_ABI_ID_DEFINE_ANCHOR(HEY_ABI_ID_SYMBOL)' runtime/hey_rt_errors.c \
+  || fail_step "step 3 (runtime/hey_rt_errors.c no longer defines the abi_id anchor)"
+grep -qF 'HEY_ABI_ID_KEEP const char hey_stdlib_archive_abi_id[] = HEY_STDLIB_ARCHIVE_ABI_ID;' runtime/hey_rt_errors.c \
+  || fail_step "step 3 (runtime/hey_rt_errors.c no longer exports hey_stdlib_archive_abi_id)"
+grep -qF 'HEY_ABI_ID_DEFINE_ANCHOR(HEY_ABI_ID_SYMBOL)' "$ANCHOR" \
   || fail_step "step 3 ($ANCHOR does not mirror the runtime anchor definition)"
-# The `^[^*/]*` prefix is required: without it, jyt_abi_assert.h's own block comment about forbidding a constructor matches this prohibition.
-if grep -nE '^[^*/]*__attribute__\(\( *constructor' runtime/jyt_abi_assert.h "$ANCHOR" "$CONSUMER" >/dev/null 2>&1; then
+# The `^[^*/]*` prefix is required: without it, hey_abi_assert.h's own block comment about forbidding a constructor matches this prohibition.
+if grep -nE '^[^*/]*__attribute__\(\( *constructor' runtime/hey_abi_assert.h "$ANCHOR" "$CONSUMER" >/dev/null 2>&1; then
   fail_step "step 3 (a constructor/startup abi check is FORBIDDEN: INV-1 requires a LINK failure)"
 fi
-echo "anchor definition mirrors runtime/jyt_rt_errors.c; no constructor check present"
+echo "anchor definition mirrors runtime/hey_rt_errors.c; no constructor check present"
 
 echo "== step 4: shape (i) objects, compiled at the production flags ($PROD_CFLAGS) =="
 $CC $PROD_CFLAGS -Iruntime -c "$ANCHOR" -o "$OUT/anchor.o" || fail_step "step 4 (anchor.o)"
@@ -133,12 +133,12 @@ grep -q "$BAD_SYM" "$OUT/shape1_neg_ds.log" \
 echo "shape (i) negative under $DEAD_STRIP: still FAILS AT LINK naming $BAD_SYM"
 
 echo "== step 8: the REAL production runtime object exports the anchor =="
-# The probe IR comes from the structured route (HIR -> MIR -> JytLlvm) of the product pipeline; `hey link-ll` (the
-# product toolchain, tools/jyt_toolchain_core.jyt) then links the production runtime object. No caller env picks the
+# The probe IR comes from the structured route (HIR -> MIR -> HeyLlvm) of the product pipeline; `hey link-ll` (the
+# product toolchain, tools/hey_toolchain_core.hey) then links the production runtime object. No caller env picks the
 # pipeline: stage 0 is deleted.
-PIPELINE="$ROOT/build/jyt-selfc-pipeline-product"
-[ -x "$PIPELINE" ] || fail_step "step 8 (build/jyt-selfc-pipeline-product is missing; run make build/jyt-selfc-pipeline-product)"
-[ -x "$ROOT/build/jyt-toolchain" ] || fail_step "step 8 (build/jyt-toolchain is missing; run make build/jyt-toolchain)"
+PIPELINE="$ROOT/build/hey-selfc-pipeline-product"
+[ -x "$PIPELINE" ] || fail_step "step 8 (build/hey-selfc-pipeline-product is missing; run make build/hey-selfc-pipeline-product)"
+[ -x "$ROOT/build/hey-toolchain" ] || fail_step "step 8 (build/hey-toolchain is missing; run make build/hey-toolchain)"
 { "$PIPELINE" resolve-source "$PROBE" "$OUT/probe.admitted.json" &&
   "$PIPELINE" emit-hir "$OUT/probe.admitted.json" "$OUT/probe.hir" &&
   "$PIPELINE" lower-mir "$OUT/probe.hir" "$OUT/probe.ordered" &&
@@ -147,16 +147,16 @@ PIPELINE="$ROOT/build/jyt-selfc-pipeline-product"
   "$PIPELINE" verify-mir "$OUT/probe.owned" "$OUT/probe.physical" &&
   "$PIPELINE" emit-llvm "$OUT/probe.physical" "$OUT/probe.ll"; } > "$OUT/emit.log" 2>&1 \
   || { cat "$OUT/emit.log" >&2; fail_step "step 8 (emitting probe IR)"; }
-./bin/jayotee link-ll "$OUT/probe.ll" -o "$OUT/probe.app" > "$OUT/probe_link.log" 2>&1 \
+./bin/heyon link-ll "$OUT/probe.ll" -o "$OUT/probe.app" > "$OUT/probe_link.log" 2>&1 \
   || { cat "$OUT/probe_link.log" >&2; fail_step "step 8 (baseline hey link-ll of unmodified Hey IR)"; }
 grep -q 'runtime_object=linked' "$OUT/probe_link.log" \
   || fail_step "step 8 (hey link-ll elided the runtime object)"
 nm "$OUT/probe.app" > "$OUT/probe.nm" 2>&1 || true
 grep -q "$GOOD_SYM" "$OUT/probe.nm" \
   || fail_step "step 8 (the production runtime object does not export $GOOD_SYM)"
-grep -q 'jyt_stdlib_archive_abi_id' "$OUT/probe.nm" \
-  || fail_step "step 8 (the production runtime object does not export jyt_stdlib_archive_abi_id)"
-echo "production runtime object exports $GOOD_SYM and jyt_stdlib_archive_abi_id"
+grep -q 'hey_stdlib_archive_abi_id' "$OUT/probe.nm" \
+  || fail_step "step 8 (the production runtime object does not export hey_stdlib_archive_abi_id)"
+echo "production runtime object exports $GOOD_SYM and hey_stdlib_archive_abi_id"
 
 # Appends an archive-member-style anchor reference; the @llvm.used entry is what keeps it alive through -O2 codegen and marks it no_dead_strip for the linker.
 append_anchor_ref() {
@@ -177,7 +177,7 @@ fi
 
 echo "== step 9: shape (ii) POSITIVE CONTROL -- hey link-ll, MUST link =="
 append_anchor_ref "$OUT/probe.ll" "$OUT/shape2_pos.ll" "$GOOD_SYM"
-if ! ./bin/jayotee link-ll "$OUT/shape2_pos.ll" -o "$OUT/shape2_pos.app" \
+if ! ./bin/heyon link-ll "$OUT/shape2_pos.ll" -o "$OUT/shape2_pos.app" \
      > "$OUT/shape2_pos.log" 2>&1; then
   cat "$OUT/shape2_pos.log" >&2
   fail_step "step 9 (positive control failed to link on the hey link-ll path)"
@@ -189,7 +189,7 @@ echo "shape (ii) positive control: LINKED CLEAN, anchor present in the image"
 
 echo "== step 10: shape (ii) NEGATIVE -- same recipe, flipped id, MUST fail naming the symbol =="
 append_anchor_ref "$OUT/probe.ll" "$OUT/shape2_neg.ll" "$BAD_SYM"
-if ./bin/jayotee link-ll "$OUT/shape2_neg.ll" -o "$OUT/shape2_neg.app" \
+if ./bin/heyon link-ll "$OUT/shape2_neg.ll" -o "$OUT/shape2_neg.app" \
      > "$OUT/shape2_neg.log" 2>&1; then
   fail_step "step 10 (a mismatched abi_id LINKED through hey link-ll -- the gate does not hold on the consumer path)"
 fi

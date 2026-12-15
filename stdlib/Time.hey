@@ -1,0 +1,95 @@
+# Time porcelain over the monotonic `now_ns_ext()` and wall-clock `unix_ms_ext()` OS primitives.
+# UTC ISO-8601 formatting uses Howard Hinnant's civil-from-days calendar math in pure Hey.
+
+private fn time_digit_pairs()
+  return '00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899'
+end
+
+private fn time_civil_from_days(days)
+  let z = days + 719468
+  let era = 0
+  if z >= 0
+    set era = z / 146097
+  else
+    set era = (z - 146096) / 146097
+  end
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = mp + 3
+  if mp >= 10
+    set month = mp - 9
+  end
+  let year = y
+  if month <= 2
+    set year = year + 1
+  end
+  if year < 0 or year > 9999
+    fail 'Time.utc_iso8601_at could not format the UTC timestamp'
+  end
+  return {year: year, month: month, day: day}
+end
+
+
+private extern fn now_ns_ext() = hey_llvm_now_ns_i64() -> i64
+private extern fn unix_ms_ext() = hey_llvm_unix_ms_i64() -> i64
+
+module Time
+  exposes now_ns, unix_ms, utc_iso8601 forms: [:qualified]
+  exposes utc_iso8601_at, elapsed_ns, ns_to_ms forms: [:qualified, :dotted]
+  fn now_ns()
+    return now_ns_ext()
+  end
+
+  # Unix epoch milliseconds for persisted and cross-device revision clocks; use monotonic now_ns for elapsed durations.
+  fn unix_ms()
+    return unix_ms_ext()
+  end
+
+  # Current UTC time in whole-second ISO-8601, matching Ruby Time.now.utc.iso8601 and `date -u +%Y-%m-%dT%H:%M:%SZ`.
+  fn utc_iso8601()
+    return Time.utc_iso8601_at(Time.unix_ms())
+  end
+
+  # Format Unix epoch milliseconds as whole-second UTC ISO-8601; milliseconds floor to the containing UTC second.
+  fn utc_iso8601_at(unix_ms)
+    if type(unix_ms) != 'integer'
+      fail 'Time.utc_iso8601_at expects Unix epoch milliseconds'
+    end
+    let seconds = unix_ms / 1000
+    if unix_ms < 0 and unix_ms % 1000 != 0
+      set seconds = seconds - 1
+    end
+    let days = seconds / 86400
+    let rem = seconds % 86400
+    if rem < 0
+      set days = days - 1
+      set rem = rem + 86400
+    end
+    let hour = rem / 3600
+    let rem_min = rem % 3600
+    let minute = rem_min / 60
+    let second = rem_min % 60
+    let civil = time_civil_from_days(days)
+    let pairs = time_digit_pairs()
+    let yh = slice(pairs, (civil.year / 100) * 2, 2)
+    let yl = slice(pairs, (civil.year % 100) * 2, 2)
+    let mm = slice(pairs, civil.month * 2, 2)
+    let dd = slice(pairs, civil.day * 2, 2)
+    let hh = slice(pairs, hour * 2, 2)
+    let mi = slice(pairs, minute * 2, 2)
+    let ss = slice(pairs, second * 2, 2)
+    return yh + yl + '-' + mm + '-' + dd + 'T' + hh + ':' + mi + ':' + ss + 'Z'
+  end
+
+  fn elapsed_ns(start_ns)
+    return now_ns_ext() - start_ns
+  end
+
+  fn ns_to_ms(ns)
+    return div(ns, 1000000)
+  end
+end

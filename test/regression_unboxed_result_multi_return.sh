@@ -4,18 +4,18 @@ set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-JAYOTEE="${JAYOTEE_BIN:-$ROOT/build/jayotee}"
-if [ ! -x "$JAYOTEE" ]; then
-  JAYOTEE="$ROOT/bin/jayotee"
+HEYON="${HEYON_BIN:-$ROOT/build/heyon}"
+if [ ! -x "$HEYON" ]; then
+  HEYON="$ROOT/bin/heyon"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/jyt-unboxed-result.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-unboxed-result.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------------------
 # 1. Zero-allocation 1,000,000-iteration loop + LLVM IR proof
 # ---------------------------------------------------------------------------
-cat > "$WORK/zero_alloc.jyt" <<'EOF'
+cat > "$WORK/zero_alloc.hey" <<'EOF'
 import 'stdlib:Result'
 
 private fn step_i64(x)
@@ -90,12 +90,12 @@ program
 end
 EOF
 
-"$JAYOTEE" build --keep-ir "$WORK/zero_alloc.jyt" -o "$WORK/zero_alloc"
-OUT_ZA="$(JYT_ALLOC_STATS=1 JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/zero_alloc" 2>&1)"
+"$HEYON" build --keep-ir "$WORK/zero_alloc.hey" -o "$WORK/zero_alloc"
+OUT_ZA="$(HEY_ALLOC_STATS=1 HEY_RC_ASSERT=1 MallocScribble=1 "$WORK/zero_alloc" 2>&1)"
 printf '%s\n' "$OUT_ZA" | grep -q '500000500000 500000000000.0 500000 500001500000 500002500000'
-STATS_ZA="$(printf '%s\n' "$OUT_ZA" | grep 'JYT_ALLOC_STATS' | tail -n 1)"
+STATS_ZA="$(printf '%s\n' "$OUT_ZA" | grep 'HEY_ALLOC_STATS' | tail -n 1)"
 if [ -z "$STATS_ZA" ]; then
-  echo "FAIL: missing JYT_ALLOC_STATS output" >&2
+  echo "FAIL: missing HEY_ALLOC_STATS output" >&2
   exit 1
 fi
 XMALLOC_ZA="$(printf '%s\n' "$STATS_ZA" | sed -n 's/.*"xmalloc_calls":\([0-9]*\).*/\1/p')"
@@ -123,7 +123,7 @@ echo "PASS zero_alloc (xmalloc_calls=$XMALLOC_ZA boxes_made=$BOXES_ZA boxes_live
 # ---------------------------------------------------------------------------
 # 2. Managed payloads, dynamic errors, cross-type propagation, escaping, borrows
 # ---------------------------------------------------------------------------
-cat > "$WORK/soundness.jyt" <<'EOF'
+cat > "$WORK/soundness.hey" <<'EOF'
 import 'stdlib:Result'
 
 private fn make_dyn_i64(x)
@@ -296,10 +296,10 @@ program
 end
 EOF
 
-"$JAYOTEE" build --keep-ir "$WORK/soundness.jyt" -o "$WORK/soundness"
-OUT_SN="$(JYT_ALLOC_STATS=1 JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/soundness" 2>&1)"
+"$HEYON" build --keep-ir "$WORK/soundness.hey" -o "$WORK/soundness"
+OUT_SN="$(HEY_ALLOC_STATS=1 HEY_RC_ASSERT=1 MallocScribble=1 "$WORK/soundness" 2>&1)"
 printf '%s\n' "$OUT_SN" | grep -q '22.5 5 347 33 129 6 dyn_code_-5:-99|ok:15'
-STATS_SN="$(printf '%s\n' "$OUT_SN" | grep 'JYT_ALLOC_STATS' | tail -n 1)"
+STATS_SN="$(printf '%s\n' "$OUT_SN" | grep 'HEY_ALLOC_STATS' | tail -n 1)"
 LIVE_B_SN="$(printf '%s\n' "$STATS_SN" | sed -E -n 's/.*"boxes_live":(-?[0-9]+).*/\1/p')"
 LIVE_S_SN="$(printf '%s\n' "$STATS_SN" | sed -E -n 's/.*"string_backings_live":(-?[0-9]+).*/\1/p')"
 if [ "${LIVE_B_SN:-1}" != "0" ] || [ "${LIVE_S_SN:-1}" != "0" ]; then
@@ -310,9 +310,9 @@ grep -q 'define private { i1, \[2 x i64\] } @.*__mret(' "$WORK/soundness.ll"
 echo "PASS soundness (managed payloads, dynamic errors, borrows, escaping, BigInt, boxes_live=0 string_backings_live=0)"
 
 # ---------------------------------------------------------------------------
-# 3. Unwind / fail cleanup under JYT_RC_ASSERT=1 MallocScribble=1
+# 3. Unwind / fail cleanup under HEY_RC_ASSERT=1 MallocScribble=1
 # ---------------------------------------------------------------------------
-cat > "$WORK/unwind.jyt" <<'EOF'
+cat > "$WORK/unwind.hey" <<'EOF'
 import 'stdlib:Result'
 
 private fn dyn_err(x)
@@ -348,9 +348,9 @@ program
 end
 EOF
 
-"$JAYOTEE" build "$WORK/unwind.jyt" -o "$WORK/unwind"
+"$HEYON" build "$WORK/unwind.hey" -o "$WORK/unwind"
 set +e
-OUT_UW="$(JYT_ALLOC_STATS=1 JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/unwind" 2>&1)"
+OUT_UW="$(HEY_ALLOC_STATS=1 HEY_RC_ASSERT=1 MallocScribble=1 "$WORK/unwind" 2>&1)"
 RC_UW=$?
 set -e
 if [ "$RC_UW" -eq 0 ]; then
@@ -358,12 +358,12 @@ if [ "$RC_UW" -eq 0 ]; then
   exit 1
 fi
 printf '%s\n' "$OUT_UW" | grep -q 'intentional_mret_unwind'
-STATS_UW="$(printf '%s\n' "$OUT_UW" | grep 'JYT_ALLOC_STATS' | tail -n 1)"
+STATS_UW="$(printf '%s\n' "$OUT_UW" | grep 'HEY_ALLOC_STATS' | tail -n 1)"
 LIVE_B_UW="$(printf '%s\n' "$STATS_UW" | sed -E -n 's/.*"boxes_live":(-?[0-9]+).*/\1/p')"
 LIVE_S_UW="$(printf '%s\n' "$STATS_UW" | sed -E -n 's/.*"string_backings_live":(-?[0-9]+).*/\1/p')"
 if [ "${LIVE_B_UW:-1}" != "0" ] || [ "${LIVE_S_UW:-1}" != "0" ]; then
   echo "FAIL: leaks detected on unwind: boxes_live=$LIVE_B_UW string_backings_live=$LIVE_S_UW ($STATS_UW)" >&2
   exit 1
 fi
-echo "PASS unwind (boxes_live=0 string_backings_live=0 under JYT_RC_ASSERT=1 MallocScribble=1)"
+echo "PASS unwind (boxes_live=0 string_backings_live=0 under HEY_RC_ASSERT=1 MallocScribble=1)"
 echo "regression_unboxed_result_multi_return=PASS"

@@ -1,6 +1,6 @@
 # REPL Recipes
 
-All examples in this file can be pasted into `./bin/jayotee` (or `./bin/jayotee -i`).
+All examples in this file can be pasted into `./bin/heyon` (or `./bin/heyon -i`).
 
 In an interactive terminal, use Up arrow to repeat earlier top-level commands
 and Down arrow to move forward through history. The prompt starts in insert
@@ -9,15 +9,15 @@ mode; press Esc for Vim normal mode (`h`/`l`, `0`, `^`, `$`, `w`, `b`, `x`, `D`,
 
 ## Hello
 
-```jayotee
+```heyon
 says 'Hello from the REPL'
 quit
 ```
 
 ## Values and comparisons
 
-```jayotee
-let name = 'JAyoTee person'
+```heyon
+let name = 'Heyon person'
 let answer = 40 + 2
 says 'Hello, ' + name
 says 'Count: ' + answer
@@ -29,8 +29,8 @@ quit
 
 ## JSON/hash object
 
-```jayotee
-let doc = {'name':'JAyoTee','visits':2,'ok':true}
+```heyon
+let doc = {'name':'Heyon','visits':2,'ok':true}
 doc.name
 doc = {...doc, visits: doc.visits + 1}
 doc.to_json
@@ -40,9 +40,9 @@ quit
 
 ## JSON arrays
 
-```jayotee
+```heyon
 let xs = [1, 2]
-xs = [...xs, {name:'JAyoTee'}]
+xs = [...xs, {name:'Heyon'}]
 xs[2]
 xs.to_json
 quit
@@ -50,7 +50,7 @@ quit
 
 ## Modules around JSON values
 
-```jayotee
+```heyon
 module Users
   fn name(user)
     return user.name
@@ -70,7 +70,7 @@ quit
 
 ## Control flow
 
-```jayotee
+```heyon
 let count = 5
 if count > 3
   says 'big'
@@ -82,7 +82,7 @@ quit
 
 ## Echo actor
 
-```jayotee
+```heyon
 actor echo
   receive msg
   says msg
@@ -96,7 +96,7 @@ quit
 
 ## Counter actor with state
 
-```jayotee
+```heyon
 actor counter(label)
   state count = 0
   receive msg
@@ -121,7 +121,7 @@ quit
 
 ## Paste a whole file
 
-```jayotee
+```heyon
 spec 'actor echo'
   expect stdout "ping\n"
 end
@@ -142,7 +142,7 @@ quit
 
 ## Message chain
 
-```jayotee
+```heyon
 actor sink
   receive msg
   says msg
@@ -167,9 +167,9 @@ stop sink_actor
 quit
 ```
 
-## Real JAyoTee process ring
+## Real Heyon process ring
 
-```jayotee
+```heyon
 actor ring_node(id)
   state next = nil
   receive msg
@@ -213,14 +213,14 @@ quit
 
 This still exists as a quick runtime stress smoke:
 
-```jayotee
+```heyon
 ring 5 12
 quit
 ```
 
 ## Runtime error example
 
-```jayotee
+```heyon
 says 'oops' - 1
 fail 'boom'
 quit
@@ -229,7 +229,7 @@ quit
 
 ## Functions
 
-```jayotee
+```heyon
 fn greet(name)
   return 'Hello, ' + name
 end
@@ -238,7 +238,7 @@ fn add(a, b)
   a + b
 end
 
-says greet('JAyoTee person')
+says greet('Heyon person')
 says add(40, 2)
 functions
 quit

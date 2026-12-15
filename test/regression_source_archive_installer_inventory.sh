@@ -6,7 +6,7 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/hey-source-installer-inventory.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 OUT="$TMP/source.zip"
 
-JYT_ROOT="$ROOT" "$ROOT/libexec/jyt-zip-source" --out "$OUT" >"$TMP/output.txt"
+HEY_ROOT="$ROOT" "$ROOT/libexec/hey-zip-source" --out "$OUT" >"$TMP/output.txt"
 
 test -s "$OUT"
 unzip -tq "$OUT" >/dev/null

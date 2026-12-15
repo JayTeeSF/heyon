@@ -2,7 +2,7 @@
 
 `stdlib:Files` is the single public filesystem module. It owns path helpers, file contents, traversal, metadata, staging/publication primitives, stateful file handles, and read-only mappings.
 
-```jayotee
+```heyon
 import 'stdlib:Files'
 
 let path = Files.join('build', 'message.txt')
@@ -14,17 +14,17 @@ says Files.dirname(path)
 
 ## Discovery and traversal
 
-```jayotee
+```heyon
 let markdown = Files.files('docs', '.md')
 let entries = Files.entries('docs')
 let sources = Files.hey_files('.')
 ```
 
-`Files.files` uses the runtime recursive walker and returns a sorted array. `Files.files_slow` is the readable JAyoTee parity/debugging implementation.
+`Files.files` uses the runtime recursive walker and returns a sorted array. `Files.files_slow` is the readable Heyon parity/debugging implementation.
 
 ## No-follow metadata
 
-```jayotee
+```heyon
 let info = Files.metadata('build/message.txt')
 
 says info.exists
@@ -41,7 +41,7 @@ The type is `file`, `directory`, `symlink`, `other`, or `missing`.
 
 A stat fact that has a defined answer for a missing path is a bare value: `Files.exists?`, `Files.file?`, `Files.directory?`, and `Files.metadata` (type `missing`). Anything that reads the file, or can fail for I/O reasons, returns a Result: `Files.size`, `Files.open`, `Files.map_readonly`, `Files.open_mapping`, and `Crypto.sha256_file`.
 
-```jayotee
+```heyon
 let size = Files.size('build/message.txt')
 if size.ok
   says size.value
@@ -60,7 +60,7 @@ Use `Files.read_result(path)` or `Files.lines_result(path)` when a missing path 
 
 Import `stdlib:Io` to use the common receiver surface.
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 import 'stdlib:Io' \
   exposing: [write_all, seek, read_exact, sync, close] \
@@ -83,7 +83,7 @@ File handles support sequential and positioned reads/writes, seek/tell, truncate
 
 Automatic-lifetime mapping:
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 
 let mapped = Files.map_readonly('measurements.txt')
@@ -97,7 +97,7 @@ end
 
 Explicit lifecycle:
 
-```jayotee
+```heyon
 import 'stdlib:Io' exposing: [mapping_slice, close] forms: [:dotted]
 
 let mapping = Files.open_mapping('measurements.txt').value
@@ -112,7 +112,7 @@ Closed mapping handles cannot create new views. Physical unmapping waits until e
 
 ## Staging and durable publication
 
-```jayotee
+```heyon
 let stage = Files.temp_dir('build', 'package-stage')
 Files.copy_tree('source', stage.value)
 Files.make_executable(stage.value + '/bin/tool')

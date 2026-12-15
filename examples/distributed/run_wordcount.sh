@@ -11,11 +11,11 @@ HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$HERE/../.." && pwd)"
 cd "$ROOT"
 
-HEY="${HEY:-$ROOT/bin/jayotee}"
-EX="$HERE/06_wordcount.jyt"
+HEY="${HEY:-$ROOT/bin/heyon}"
+EX="$HERE/06_wordcount.hey"
 BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hey-dist.XXXXXX")"
 trap 'rm -rf "$BIN_DIR"' EXIT
-BIN="$BIN_DIR/$(basename "$EX" .jyt)"
+BIN="$BIN_DIR/$(basename "$EX" .hey)"
 "$HEY" build "$EX" -o "$BIN" >/dev/null || { echo "== build failed: $(basename "$EX") =="; exit 1; }
 MODE="tcp"
 K="${K:-4}"

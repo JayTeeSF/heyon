@@ -5,8 +5,8 @@ cd "$ROOT"
 OUT=build/regression-stream-resequencing-stress
 mkdir -p "$OUT"
 # Built by the product (`hey build`; formerly heyc build, stage 0 deleted).
-[ -x build/jyt-selfc ] || { echo 'stream_resequencing_stress: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-./bin/jayotee build test/fixtures/compiler/stream_resequencing_app.jyt -o "$OUT/resequence" >/dev/null
+[ -x build/hey-selfc ] || { echo 'stream_resequencing_stress: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+./bin/heyon build test/fixtures/compiler/stream_resequencing_app.hey -o "$OUT/resequence" >/dev/null
 printf '4,3,2,1\n1,2,3,4\n' > "$OUT/expected"
 i=1
 while [ "$i" -le 20 ]; do

@@ -1,4 +1,4 @@
-# JAyoTee language reference
+# Heyon language reference
 
 This page is the compact source-language reference. It describes the settled contract consumed by the restructured frontend.
 
@@ -35,7 +35,7 @@ _private_helper
 
 ## Literals
 
-```jayotee
+```heyon
 nil
 true
 false
@@ -51,7 +51,7 @@ Binary/hexadecimal literal support and exact numeric spellings are defined by th
 
 ## Bindings, destructuring, and state
 
-```jayotee
+```heyon
 let name = expression
 let [first, second] = pair
 let {id, title} = record
@@ -59,7 +59,7 @@ let {id, title} = record
 
 A `let` binding never changes, and both `let` and `for` accept array and record destructuring patterns. `set` is a statement for actor/monitor/supervisor state slots (and local loop accumulators):
 
-```jayotee
+```heyon
 set count = expression
 set count += expression
 set count -= expression
@@ -70,15 +70,15 @@ set count %= expression
 
 There is no assignment expression.
 
-## Source files and `.jytx`
+## Source files and `.heyx`
 
-Ordinary programs use `.jyt`. Files ending in `.jytx` are first-class template/component files lowered directly by the frontend with 1:1 original source spans and content-addressed caching. You can import or run a `.jytx` file anywhere you use a `.jyt` file.
+Ordinary programs use `.hey`. Files ending in `.heyx` are first-class template/component files lowered directly by the frontend with 1:1 original source spans and content-addressed caching. You can import or run a `.heyx` file anywhere you use a `.hey` file.
 
-JAyoTee keeps its global prelude deliberately slim: file, time, crypto, environment, and process helpers live in explicit standard library modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). Legacy bare globals are retired; `jayotee fix PATH` rewrites older scripts automatically.
+Heyon keeps its global prelude deliberately slim: file, time, crypto, environment, and process helpers live in explicit standard library modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). Legacy bare globals are retired; `heyon fix PATH` rewrites older scripts automatically.
 
 ## Functions
 
-```jayotee
+```heyon
 fn name(required, optional = value, ...rest, named:, named_optional: value, ...named_rest)
   body
 end
@@ -88,13 +88,13 @@ Defaults evaluate left to right. Functions are callable values and may be stored
 
 A bound callable captures leading arguments in an owned environment:
 
-```jayotee
+```heyon
 let add_ten = bind(add, 10)
 ```
 
 ## Modules
 
-```jayotee
+```heyon
 module Name
   declarations
   exposes public_name forms: [:qualified, :unqualified, :dotted]
@@ -105,24 +105,24 @@ A module's `exposes` declarations are its complete public surface. Omitted decla
 
 An exposed named function may declare an operator form:
 
-```jayotee
+```heyon
 exposes pow infix: '**'
 ```
 
 ## Imports
 
-```jayotee
+```heyon
 import 'stdlib:Module'
-import './relative.jyt'
-import '../relative.jyt'
+import './relative.hey'
+import '../relative.hey'
 import 'pkg:example/main'
 
-import './module.jyt' as Alias
-import './module.jyt' exposing: [name]
-import './module.jyt' exposing: [old_name as new_name]
-import './module.jyt' exposing: *
-import './module.jyt' exposing: [name] forms: [:dotted]
-import './module.jyt' exposing: * conceals: [name]
+import './module.hey' as Alias
+import './module.hey' exposing: [name]
+import './module.hey' exposing: [old_name as new_name]
+import './module.hey' exposing: *
+import './module.hey' exposing: [name] forms: [:dotted]
+import './module.hey' exposing: * conceals: [name]
 ```
 
 - Bare import creates qualified access.
@@ -138,7 +138,7 @@ Selector lists are compile-time literals. Reusable surfaces use facade modules; 
 
 ## Field, index, call, and receiver forms
 
-```jayotee
+```heyon
 value.field
 value[key]
 call(arg, named: value)
@@ -147,7 +147,7 @@ receiver.call(arg)
 
 A receiver call resolves statically to a selected function with the receiver as the first argument. A field access is not a method lookup. In a chain, each segment resolves independently.
 
-```jayotee
+```heyon
 let obj = {name: 'Ada'}
 let cards = [obj, {name: 'Grace'}]
 says obj.name
@@ -160,7 +160,7 @@ See [Object field access](object-field-access.md) for field precedence and acces
 
 Create updated values rather than mutating:
 
-```jayotee
+```heyon
 [...items, next]
 {...record, status: 'ready'}
 ```
@@ -169,7 +169,7 @@ Use collection functions such as `put`, `remove`, `push`, and `merge` when their
 
 ## Control flow
 
-```jayotee
+```heyon
 if condition
   body
 elsif other_condition
@@ -211,7 +211,7 @@ program uses.
 
 These are refused at their line: an `elsif` outside an `if`, a `when` outside a `case`, a statement between
 `case` and its first `when`, a `case` with no `when`, and an Int or String literal listed in two arms of
-one `case`. `elif` and `else if` are not JAyoTee spellings.
+one `case`. `elif` and `else if` are not Heyon spellings.
 
 Actors add `receive`, `send`, lifecycle, link, monitor, and supervision forms. Workers/Jobs are documented separately.
 
@@ -236,7 +236,7 @@ The tokenizer emits `-` without deciding whether it is prefix or infix. Parser c
 
 Important settled groupings:
 
-```jayotee
+```heyon
 !a == b       # (!a) == b
 not a == b    # not (a == b)
 a && b || c   # (a && b) || c
@@ -247,7 +247,7 @@ a and b or c  # (a and b) or c
 
 ### Casts convey type, annotations do not
 
-JAyoTee is fully typed and the compiler fully recognizes and enforces every type.
+Heyon is fully typed and the compiler fully recognizes and enforces every type.
 What changes is only *how a type is indicated in user-facing source*: instead of a
 written `-> type` annotation (no `-> bool`/`-> i64` in user code), a value is
 **cast**, and the compiler reads the exact same type off the cast. This is a
@@ -261,9 +261,9 @@ real as if it had been written out.
 | `x.to_s` | `Str` | |
 | `x.to_f` | `Float` | |
 
-The callable scalar constructors are aliases for JAyoTee's strict conversions:
+The callable scalar constructors are aliases for Heyon's strict conversions:
 `Int(value)` uses `to_i`, `Float(value)` uses `to_f`, and `String(value)` uses
-`to_s`. `Bool(value)` applies JAyoTee truthiness: only `false` and `nil` become
+`to_s`. `Bool(value)` applies Heyon truthiness: only `false` and `nil` become
 false; `0`, `''`, and empty collections are true. On text, `to_i`, `Int`, `to_f`,
 and `Float` parse strictly: the whole string must be a valid number or conversion
 fails at run time. Use `Int.parse(text)` / `Float.parse(text)` (or `Text.parse_int`)
@@ -309,7 +309,7 @@ annotation, the *compiler* still knows the type.
 
 ## Ranges
 
-```jayotee
+```heyon
 1 ..< 5  # excludes 5
 1 .. 5   # includes 5
 ```
@@ -322,7 +322,7 @@ The parser continues a statement while `(`, `[`, or `{` remains open. There is n
 
 ## Specs
 
-```jayotee
+```heyon
 spec 'description'
   expect stdout "expected\n"
   expect stderr 'message'
@@ -333,13 +333,13 @@ end
 Run embedded specs with:
 
 ```sh
-./bin/jayotee test file.jyt
+./bin/heyon test file.hey
 ```
 
 ## Compiler contract
 
 ```text
-source -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> JytMirVerify -> LLVM SSA + ThinLTO OS PAL
+source -> tokens -> Core AST -> resolved names -> Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + ThinLTO OS PAL
 ```
 
 No stage after name resolution may reinterpret raw source to rediscover syntax or binding decisions.

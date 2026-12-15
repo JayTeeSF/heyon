@@ -1,0 +1,53 @@
+# Platform libraries a direct native link of the Hey runtime needs (-ldl -lm on Linux, nothing elsewhere),
+# read through tools/native_link_libs.sh from the Makefile's HEY_NATIVE_LOADER_LIBS.
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn native_link_libs_script()
+  let script_dir = Env.script_dir()
+  if script_dir != ''
+    let cand = Files.join(script_dir, 'native_link_libs.sh')
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  let root = Env.default('HEY_ROOT', Env.cwd())
+  return Files.join(root, 'tools/native_link_libs.sh')
+end
+
+private fn native_link_libs_args()
+  let script = native_link_libs_script()
+  let res = Process.run_argv(['sh', script])
+  if !res.ok
+    warn 'native_link_libs.sh failed: ' + Text.trim(res.stderr)
+    Process.exit(1)
+  end
+  let trimmed = Text.trim(res.stdout)
+  if trimmed == ''
+    return []
+  end
+  return Text.words(trimmed)
+end
+
+module NativeLinkLibs
+  exposes args forms: [:qualified, :dotted]
+
+  fn args()
+    return native_link_libs_args()
+  end
+end
+
+program
+  let argv = Cli.args()
+  let libs = native_link_libs_args()
+  if len(argv) > 0 and argv[0] == '--json'
+    says Json.encode(libs)
+  else
+    says Text.join(libs, ' ')
+  end
+end

@@ -2,7 +2,7 @@
 
 ## Decision
 
-JAyoTee core is registry-neutral but owns the complete consumer trust boundary.
+Heyon core is registry-neutral but owns the complete consumer trust boundary.
 Applications should not reimplement dependency graphs, locks, checksums, or
 installation under project-local wrapper scripts.
 
@@ -10,27 +10,27 @@ installation under project-local wrapper scripts.
 
 ```sh
 # Resolve the complete declared graph and publish a new lock atomically.
-./bin/jayotee package ensure --project . --update-lock
+./bin/heyon package ensure --project . --update-lock
 
 # Restore exactly from the existing lock. Do not consult registry metadata or
 # change lock bytes.
-./bin/jayotee package ensure --project . --locked
+./bin/heyon package ensure --project . --locked
 
 # Offline: verify project identity, graph closure, installation shape, metadata,
 # and every installed file byte.
-./bin/jayotee package verify --project .
+./bin/heyon package verify --project .
 
 # Online/local source audit: verify the installed tree, then recheck registry,
 # release metadata, archive, manifest, content, and same-version immutability.
-./bin/jayotee package audit --project .
+./bin/heyon package audit --project .
 ```
 
 Package-provided commands are also lock-bound:
 
 ```sh
-./bin/jayotee package commands --project .
-./bin/jayotee package command-path COMMAND --project .
-./bin/jayotee COMMAND [args...]
+./bin/heyon package commands --project .
+./bin/heyon package command-path COMMAND --project .
+./bin/heyon COMMAND [args...]
 ```
 
 Top-level dispatch searches from the current directory to the project root,
@@ -42,22 +42,22 @@ manifest.
 
 | Responsibility | Owner |
 |---|---|
-| Read dependency declarations | JAyoTee core |
-| Resolve complete transitive graph | JAyoTee core |
-| Consume machine-readable registry index | JAyoTee core |
-| Download release metadata/archive | JAyoTee core |
-| Verify release/archive/manifest/content/file hashes | JAyoTee core |
-| Reject same-version content replacement | JAyoTee core |
-| Safe atomic whole-graph installation | JAyoTee core |
-| Generate/update `jyt.lock.json` | JAyoTee core |
-| Restore exactly from lock | JAyoTee core |
-| Verify complete installed tree | JAyoTee core and `heyc` import boundary |
-| Audit registry/release/archive identity | JAyoTee core |
-| Register collision-checked package CLI extensions | JAyoTee core |
-| Safe filesystem/archive and structured process APIs | JAyoTee core/stdlib |
+| Read dependency declarations | Heyon core |
+| Resolve complete transitive graph | Heyon core |
+| Consume machine-readable registry index | Heyon core |
+| Download release metadata/archive | Heyon core |
+| Verify release/archive/manifest/content/file hashes | Heyon core |
+| Reject same-version content replacement | Heyon core |
+| Safe atomic whole-graph installation | Heyon core |
+| Generate/update `hey.lock.json` | Heyon core |
+| Restore exactly from lock | Heyon core |
+| Verify complete installed tree | Heyon core and `heyc` import boundary |
+| Audit registry/release/archive identity | Heyon core |
+| Register collision-checked package CLI extensions | Heyon core |
+| Safe filesystem/archive and structured process APIs | Heyon core/stdlib |
 | Generic text/EHY templates | stdlib |
 | Generic JSON/schema validation | `stdlib:Schema` |
-| Compiler target/capability discovery | JAyoTee CLI/compiler |
+| Compiler target/capability discovery | Heyon CLI/compiler |
 | Build package ZIP/release JSON | `hey_packager` |
 | Enforce package documentation policy | `hey_packager` |
 | Publish website/Git release | `hey_packager` |
@@ -68,18 +68,18 @@ manifests, modules, declared files, immutable release payloads, and imports.
 
 ## Registry index v1
 
-A project may declare a registry source in `jyt-package.json` or pass
+A project may declare a registry source in `hey-package.json` or pass
 `--registry INDEX`. The index is data, not executable policy:
 
 ```json
 {
   "registry_version": 1,
   "packages": {
-    "jyt_example": {
+    "hey_example": {
       "1.2.3": {
-        "release": "jyt_example/1.2.3/jyt_example-1.2.3.release.json",
+        "release": "hey_example/1.2.3/hey_example-1.2.3.release.json",
         "release_sha256": "...",
-        "archive": "jyt_example/1.2.3/jyt_example-1.2.3.zip",
+        "archive": "hey_example/1.2.3/hey_example-1.2.3.zip",
         "archive_sha256": "...",
         "manifest_sha256": "...",
         "content_sha256": "..."
@@ -98,7 +98,7 @@ partial package tree.
 
 ## Lock v2
 
-`jyt.lock.json` binds:
+`hey.lock.json` binds:
 
 - project name/version identity;
 - exact root dependency declarations;
@@ -151,7 +151,7 @@ matrix JSON remain general facilities with independent contracts.
 
 ## Authoring and publication boundary
 
-`jayotee package init` may create a generic package repository. The independently
+`heyon package init` may create a generic package repository. The independently
 versioned `hey_packager` owns required public documentation, source handoffs,
 release ZIP/JSON generation, website layout, Git commit/tag behavior, credentials,
 and publication. The language repository must not encode a particular hosting

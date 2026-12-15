@@ -1,14 +1,14 @@
 # Chapter 3 — A Tour of the Language
 
-This chapter teaches enough JAyoTee to read every example in the rest of
-the book. JAyoTee's surface syntax is deliberately small and line-oriented:
+This chapter teaches enough Heyon to read every example in the rest of
+the book. Heyon's surface syntax is deliberately small and line-oriented:
 one statement per line, blocks closed with `end`, no semicolons. The
 single exception is bracket continuation: a statement keeps going
 across lines while a `(`, `[`, or `{` it opened is still unclosed, so
 a call with a long argument list or a literal can be laid out
 vertically:
 
-```jayotee
+```heyon
 Web.serve(routes, {
   host: "0.0.0.0",
   port: 8080
@@ -21,7 +21,7 @@ exactly as it always did, and forgetting a closer is a precise error
 
 ## Programs, bindings, and functions
 
-```jayotee
+```heyon
 fn double(n)
   return n + n
 end
@@ -34,7 +34,7 @@ end
 
 - `program ... end` is the entry point.
 - `let` introduces a **binding** — a name for a value. Bindings are
-  how JAyoTee talks about "variables," but remember from Chapter 1 that
+  how Heyon talks about "variables," but remember from Chapter 1 that
   values themselves are **immutable** (never modified in place).
 - `set x = ...` rebinds an existing name to a *new* value. `let`
   creates; `set` replaces. The old value is not altered — the name
@@ -51,7 +51,7 @@ end
 
 ## Strings
 
-JAyoTee has two string literal forms with different superpowers:
+Heyon has two string literal forms with different superpowers:
 
 - **Single-quoted** strings are *raw*: backslashes and `#{...}` are
   literal text. Only two escapes are recognized — `\'` for a quote and
@@ -63,7 +63,7 @@ JAyoTee has two string literal forms with different superpowers:
   `#{expression}` evaluates the expression and splices its text into
   the string.
 
-```jayotee
+```heyon
 program
   let name = 'world'
   says "hello, #{name}!\n(second line)"
@@ -78,7 +78,7 @@ use the Ruby-style conversions `value.to_i` (to integer) and
 
 ## Control flow
 
-```jayotee
+```heyon
 program
   let n = 7
   if n > 5
@@ -104,7 +104,7 @@ When there are more than two possibilities, `elsif` adds another
 condition to the same `if`, and the whole chain still closes with one
 `end`:
 
-```jayotee
+```heyon
 if score >= 90
   says 'A'
 elsif score >= 80
@@ -116,17 +116,17 @@ else
 end
 ```
 
-JAyoTee tries the conditions from top to bottom and runs only the first
+Heyon tries the conditions from top to bottom and runs only the first
 one that holds; the `else` part runs when none does, and it can be
 left out. Writing `elsif c` means exactly the same as writing `else`
 followed by a nested `if c`; the compiler turns it into that nested
 form before anything else looks at it. (It is spelled `elsif`, as in
-Ruby; `elif` and `else if` are not JAyoTee.)
+Ruby; `elif` and `else if` are not Heyon.)
 
 When every test compares one value against fixed choices, `case` says
 so directly:
 
-```jayotee
+```heyon
 case status
 when 'ok', 'done'
   says 'finished'
@@ -151,7 +151,7 @@ holds the value.
 `for` loops iterate over the elements of a collection (collections are
 defined in the next chapter):
 
-```jayotee
+```heyon
 for item in items
   says item
 end
@@ -162,7 +162,7 @@ end
 Code is organized into **modules** — named source files whose
 functions are used with a qualified name:
 
-```jayotee
+```heyon
 import 'stdlib:Text'
 
 program
@@ -178,7 +178,7 @@ compile-time casing error even on a filesystem that would tolerate
 it. By
 convention, functions returning true/false end with `?`. The
 **standard library** (`stdlib/`) ships modules for text, files,
-processes, networking, JSON, and more — and, because JAyoTee is
+processes, networking, JSON, and more — and, because Heyon is
 self-hosted, the compiler's own stages (`HeyParser`, `HeyLlvm`, …) are
 simply more stdlib modules.
 
@@ -194,7 +194,7 @@ whose `ok` field is true or false — records are defined in Chapter 4).
 
 ## Discussion questions
 
-1. JAyoTee separates `let` (create) from `set` (rebind). What class of
+1. Heyon separates `let` (create) from `set` (rebind). What class of
    bug does this distinction catch that a single `=` cannot?
 2. Raw single-quoted strings keep backslashes literal. When is that a
    feature? (Hint: Chapter 9 embeds one language inside another, and

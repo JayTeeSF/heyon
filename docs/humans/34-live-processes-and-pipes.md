@@ -4,7 +4,7 @@ v0.99.226a extends the opaque `io_handle` introduced for files to live child
 processes and byte pipes. `Process.spawn` never invokes a shell and returns a
 Result containing four live handles:
 
-```jayotee
+```heyon
 let started = Process.spawn(['/usr/bin/sed', 's/Ada/Grace/'], {})
 let child = started.value.child
 let input = started.value.stdin

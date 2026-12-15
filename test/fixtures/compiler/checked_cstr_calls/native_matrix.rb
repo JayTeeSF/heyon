@@ -8,7 +8,7 @@ ENVIRONMENT = ENV.to_h.reject { |key, _| key.start_with?('HEY_') }
 DIAGNOSTIC = "hey error: raw String ABI: embedded NUL cannot cross a C-string boundary\n"
 RECEIPTS = []
 def observe(binary, arguments)
-  env = ENVIRONMENT.merge('JYT_RC_ASSERT' => '1', 'JYT_ALLOC_STATS' => '1')
+  env = ENVIRONMENT.merge('HEY_RC_ASSERT' => '1', 'HEY_ALLOC_STATS' => '1')
   stdout, stderr, status = Timeout.timeout(15) { Open3.capture3(env, File.join(OUT, binary), *arguments, unsetenv_others: true) }
   ledger = stdout.lines.find { |line| line.start_with?('LEDGER ') }
   stats = ledger ? JSON.parse(ledger.delete_prefix('LEDGER ')) : {}
@@ -19,7 +19,7 @@ end
 def check(row, effects, summary, error)
   stdout = row.fetch(:stdout)
   stop = stdout.index(/RESULT |ERROR |BORROW PASS/)
-  row[:okay] = row[:status] == 0 && stdout[0...stop] == effects && stdout.include?(summary) && row[:stderr].split('JYT_ALLOC_STATS ').first.to_s == (error ? DIAGNOSTIC : '') && row[:stats]['boxes_live'] == 0
+  row[:okay] = row[:status] == 0 && stdout[0...stop] == effects && stdout.include?(summary) && row[:stderr].split('HEY_ALLOC_STATS ').first.to_s == (error ? DIAGNOSTIC : '') && row[:stats]['boxes_live'] == 0
 end
 def finish(name, start)
   rows = RECEIPTS[start..]
@@ -121,5 +121,5 @@ end
 finish('owned-invocation', start)
 start = RECEIPTS.length
 row = observe('owned-invocation-withdrawn-probe.bin', %w[subject nul probe])
-row[:okay] = row[:status] == 0 && row[:stdout].start_with?("CALLEE\n") && row[:stdout].include?("INVOCATIONS 1\n") && row[:stderr].split('JYT_ALLOC_STATS ').first.to_s == DIAGNOSTIC && row[:stats]['boxes_live'] == 0
+row[:okay] = row[:status] == 0 && row[:stdout].start_with?("CALLEE\n") && row[:stdout].include?("INVOCATIONS 1\n") && row[:stderr].split('HEY_ALLOC_STATS ').first.to_s == DIAGNOSTIC && row[:stats]['boxes_live'] == 0
 finish('owned-invocation-guard-withdrawal', start)

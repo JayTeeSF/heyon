@@ -7,7 +7,7 @@ class StageEquivalenceHarnessTest < Minitest::Test
     row={'kind'=>'temp','binding'=>'b1','representation'=>'i64','value'=>{'kind'=>'literal','value'=>1}}
     error = assert_raises(StageEquivalence::Failure) { StageEquivalence.require_equal('mir', [row], [row,row.merge('binding'=>'b2')], 'equivalent MIR') }
     assert_equal 'mir',error.stage
-    assert_equal 'JytMir',error.owner
+    assert_equal 'HeyMir',error.owner
   end
   def test_output_and_counter_fail_closed
     assert_raises(StageEquivalence::Failure) { StageEquivalence.require_equal('native',"11\n22\n","11\n11\n",'output') }
@@ -19,9 +19,9 @@ class StageEquivalenceHarnessTest < Minitest::Test
     refute StageEquivalence.within_budget(100,106)
   end
   def test_boxes_live_and_missing_stats_fail
-    assert_equal 0,StageEquivalence.allocation_stats("JYT_ALLOC_STATS {\"boxes_live\":0,\"boxes_made\":4,\"boxes_retired\":4}\n")['boxes_live']
-    assert_raises(StageEquivalence::Failure) { StageEquivalence.allocation_stats("JYT_ALLOC_STATS {\"boxes_live\":0,\"boxes_made\":4,\"boxes_retired\":3}\n") }
-    assert_raises(StageEquivalence::Failure) { StageEquivalence.allocation_stats("JYT_ALLOC_STATS {\"boxes_live\":1}\n") }
+    assert_equal 0,StageEquivalence.allocation_stats("HEY_ALLOC_STATS {\"boxes_live\":0,\"boxes_made\":4,\"boxes_retired\":4}\n")['boxes_live']
+    assert_raises(StageEquivalence::Failure) { StageEquivalence.allocation_stats("HEY_ALLOC_STATS {\"boxes_live\":0,\"boxes_made\":4,\"boxes_retired\":3}\n") }
+    assert_raises(StageEquivalence::Failure) { StageEquivalence.allocation_stats("HEY_ALLOC_STATS {\"boxes_live\":1}\n") }
     assert_raises(StageEquivalence::Failure) { StageEquivalence.allocation_stats('') }
   end
   def test_record_inspection_keeps_semantics_identity_provenance_and_nested_statements
@@ -213,14 +213,14 @@ class StageEquivalenceHarnessTest < Minitest::Test
   end
   def test_build_receipt_source_and_binary_changes_are_rejected_before_work
     Dir.mktmpdir('stage-producer-guard') do |root|
-      FileUtils.mkdir_p(root+'/stdlib');File.write(root+'/stdlib/source.jyt','source')
+      FileUtils.mkdir_p(root+'/stdlib');File.write(root+'/stdlib/source.hey','source')
       binary=File.realpath('/usr/bin/true')
       tools=%w[heyc resolver pipeline probe llvm_count].to_h { |name| [name,binary] }
-      receipt={'scope'=>'test guard only','sources'=>{'stdlib/source.jyt'=>'wrong'},'tools'=>tools.to_h { |name,path| [name,{'path'=>path,'sha256'=>StageEquivalence.sha(path)}] }}
+      receipt={'scope'=>'test guard only','sources'=>{'stdlib/source.hey'=>'wrong'},'tools'=>tools.to_h { |name,path| [name,{'path'=>path,'sha256'=>StageEquivalence.sha(path)}] }}
       path=root+'/producer.json';File.write(path,JSON.generate(receipt))
       error=assert_raises(StageEquivalence::Failure) { StageEquivalence::Harness.new(root:root,out:root+'/out',tools:tools,producer_receipt:path) }
       assert_match 'source changed',error.message
-      receipt['sources']['stdlib/source.jyt']=StageEquivalence.sha(root+'/stdlib/source.jyt')
+      receipt['sources']['stdlib/source.hey']=StageEquivalence.sha(root+'/stdlib/source.hey')
       receipt['tools']['pipeline']['sha256']='wrong';File.write(path,JSON.generate(receipt))
       error=assert_raises(StageEquivalence::Failure) { StageEquivalence::Harness.new(root:root,out:root+'/out',tools:tools,producer_receipt:path) }
       assert_match 'component differs',error.message

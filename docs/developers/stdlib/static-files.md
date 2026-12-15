@@ -4,11 +4,11 @@
 
 ## Goal
 
-A JAyoTee app should be able to expose a configured public directory without accidentally serving `../` paths, hidden files, Windows-style backslash traversal, encoded traversal, or arbitrary absolute filesystem paths. HTTP middleware can later put this facade behind actor-supervised listeners, caching, content types, range requests, compression, and sendfile-style runtime primitives.
+A Heyon app should be able to expose a configured public directory without accidentally serving `../` paths, hidden files, Windows-style backslash traversal, encoded traversal, or arbitrary absolute filesystem paths. HTTP middleware can later put this facade behind actor-supervised listeners, caching, content types, range requests, compression, and sendfile-style runtime primitives.
 
 ## Current API
 
-```jayotee
+```heyon
 import 'stdlib:StaticFiles'
 
 program
@@ -28,7 +28,7 @@ end
 
 `StaticFiles.resolve(root, request_path)` returns one of:
 
-```jayotee
+```heyon
 {ok: true, status: 200, path: 'public/app.css', leaf: 'app.css'}
 {ok: false, status: 403, reason: 'unsafe_segment'}
 {ok: false, status: 403, reason: 'forbidden_char'}

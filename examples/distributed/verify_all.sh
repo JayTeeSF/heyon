@@ -5,7 +5,7 @@
 # for the TLS/two-node seams.
 #
 # run_demo.sh builds each example once with `hey` (HEY, default this checkout's
-# bin/jayotee) and runs the binary in both roles. Ports are overridable via $BASE_PORT.
+# bin/heyon) and runs the binary in both roles. Ports are overridable via $BASE_PORT.
 set -u
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
 BASE_PORT="${BASE_PORT:-9201}"
@@ -26,9 +26,9 @@ check() { # label file port needle
   echo
 }
 
-check "01 ping/pong (Remote.call request/reply)" 01_ping_pong.jyt   "$BASE_PORT"       "A got reply=pong"
-check "02 remote actor (Remote.send to mailbox)" 02_remote_actor.jyt "$((BASE_PORT+1))" "B inbox received event=user_joined"
-check "03 remote monitor (NODE_DOWN/DOWN)"       03_remote_monitor.jyt "$((BASE_PORT+2))" "A watcher NODE_DOWN node=B"
+check "01 ping/pong (Remote.call request/reply)" 01_ping_pong.hey   "$BASE_PORT"       "A got reply=pong"
+check "02 remote actor (Remote.send to mailbox)" 02_remote_actor.hey "$((BASE_PORT+1))" "B inbox received event=user_joined"
+check "03 remote monitor (NODE_DOWN/DOWN)"       03_remote_monitor.hey "$((BASE_PORT+2))" "A watcher NODE_DOWN node=B"
 
 if [ "$fail" = 0 ]; then
   echo "ALL DISTRIBUTED DEMOS PASSED (same-host TCP dev milestone)"

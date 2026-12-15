@@ -2,10 +2,10 @@
 # frozen_string_literal: true
 
 # Verification suite for compiler-architecture-correction (Subagent 7):
-#   1. Retirement of legacy stdlib/HeyVerify.jyt, bin/subcmds/heyc-test, tools/check_llvm_verify.jyt,
+#   1. Retirement of legacy stdlib/HeyVerify.hey, bin/subcmds/heyc-test, tools/check_llvm_verify.hey,
 #      and projection/closure/cruft-ratchet hygiene.
-#   2. Single 8-stage native compiler pipeline (hey-selfc-pipeline) driven by bin/subcmds/jayotee-compile,
-#      bin/subcmds/jayotee-phase, and bin/subcmds/jayotee-selfc with ZERO hey_compiler_nodes_bundle.c link
+#   2. Single 8-stage native compiler pipeline (hey-selfc-pipeline) driven by bin/subcmds/heyon-compile,
+#      bin/subcmds/heyon-phase, and bin/subcmds/heyon-selfc with ZERO hey_compiler_nodes_bundle.c link
 #      dependency and ZERO C-emitter / heyc fallback.
 #   3. Maintainer Ruling B3 exit codes (0, 1, 2, 70).
 #   4. Clean post-stage3 SDK simulation with runtime/hey_compiler_nodes_bundle.c,
@@ -24,11 +24,11 @@ FileUtils.mkdir_p(TMP_BASE)
 ENV['TMPDIR'] = TMP_BASE
 
 PIPELINE_CANDIDATES = [
-  ENV['JYT_PIPELINE_BIN'],
-  File.join(ROOT, 'build/jyt-selfc-pipeline'),
-  File.join(ROOT, 'build/jyt-selfc-pipeline-product'),
+  ENV['HEY_PIPELINE_BIN'],
+  File.join(ROOT, 'build/hey-selfc-pipeline'),
+  File.join(ROOT, 'build/hey-selfc-pipeline-product'),
   File.join(ROOT, 'libexec/hey/hey-selfc-pipeline'),
-  File.join(ROOT, 'build/jyt-selfc-pipeline-stage1')
+  File.join(ROOT, 'build/hey-selfc-pipeline-stage1')
 ].compact
 
 PIPELINE_BIN = PIPELINE_CANDIDATES.find { |p| File.executable?(p) }
@@ -37,11 +37,11 @@ unless PIPELINE_BIN
   exit 1
 end
 
-INTERP_BIN = File.join(ROOT, 'build/jayotee')
-JYT_BIN = File.join(ROOT, 'bin/jayotee')
-HEY_COMPILE = File.join(ROOT, 'bin/subcmds/jayotee-compile')
-HEY_PHASE = File.join(ROOT, 'bin/subcmds/jayotee-phase')
-HEY_SELFC = File.join(ROOT, 'bin/subcmds/jayotee-selfc')
+INTERP_BIN = File.join(ROOT, 'build/heyon')
+HEY_BIN = File.join(ROOT, 'bin/heyon')
+HEY_COMPILE = File.join(ROOT, 'bin/subcmds/heyon-compile')
+HEY_PHASE = File.join(ROOT, 'bin/subcmds/heyon-phase')
+HEY_SELFC = File.join(ROOT, 'bin/subcmds/heyon-selfc')
 
 $checks = 0
 $failures = []
@@ -65,11 +65,11 @@ def base_env(extra = {})
     'PATH' => "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:#{ENV.fetch('PATH', '')}",
     'TMPDIR' => TMP_BASE,
     'XDG_CACHE_HOME' => File.join(ROOT, 'build/cache'),
-    'JYT_CACHE_HOME' => File.join(ROOT, 'build/cache/driver-cutover'),
-    'JYT_RUNTIME_OBJECT_CACHE_DIR' => rt_cache,
-    'JYT_ROOT' => ROOT,
-    'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-    'JYT_PIPELINE_BIN' => PIPELINE_BIN
+    'HEY_CACHE_HOME' => File.join(ROOT, 'build/cache/driver-cutover'),
+    'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache,
+    'HEY_ROOT' => ROOT,
+    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'HEY_PIPELINE_BIN' => PIPELINE_BIN
   ).merge(extra)
 end
 
@@ -86,18 +86,18 @@ begin
   # 1. Legacy HeyVerify / heyc-test Retirement & Projection Hygiene
   # ============================================================================
   retired_paths = %w[
-    stdlib/HeyVerify.jyt
-    stdlib/JytMirIntrinsics.jyt
-    stdlib/runtime_bindings/HeyRuntimeBindings.jyt
-    stdlib/runtime_bindings/HeyReceivers.jyt
-    tools/check_llvm_verify.jyt
-    test/fixtures/compiler/stage_oracle_contract.jyt
+    stdlib/HeyVerify.hey
+    stdlib/HeyMirIntrinsics.hey
+    stdlib/runtime_bindings/HeyRuntimeBindings.hey
+    stdlib/runtime_bindings/HeyReceivers.hey
+    tools/check_llvm_verify.hey
+    test/fixtures/compiler/stage_oracle_contract.hey
     bin/subcmds/heyc-test
     compiler/generated/selfhost_seed
     compiler/generated/runtime_callables.json
-    compiler/generated/HeyRuntimeCallables.jyt
+    compiler/generated/HeyRuntimeCallables.hey
     tools/gen_runtime_callables.rb
-    tools/hey_module_exposure_facts.jyt
+    tools/hey_module_exposure_facts.hey
   ]
   retired_paths.each do |rel|
     check("retired path absent: #{rel}", !File.exist?(File.join(ROOT, rel)), rel)
@@ -105,7 +105,7 @@ begin
 
   projection_files = %w[
     compiler/generated/module_closure_manifest.json
-    stdlib/runtime_bindings/JytPrelude.jyt
+    stdlib/runtime_bindings/HeyPrelude.hey
   ]
   projection_files.each do |rel|
     text = File.read(File.join(ROOT, rel))
@@ -113,13 +113,13 @@ begin
   end
 
   manifest_text = File.read(File.join(ROOT, 'compiler/generated/module_closure_manifest.json'))
-  check('JytMirVerify present in module_closure_manifest.json', manifest_text.include?('JytMirVerify'))
-  check('JytMirLlvm present in module_closure_manifest.json', manifest_text.include?('JytMirLlvm'))
+  check('HeyMirVerify present in module_closure_manifest.json', manifest_text.include?('HeyMirVerify'))
+  check('HeyMirLlvm present in module_closure_manifest.json', manifest_text.include?('HeyMirLlvm'))
   check('HeyRuntimeCallables absent from module_closure_manifest.json', !manifest_text.include?('HeyRuntimeCallables'))
 
   [
-    ['module_closure_manifest --verify', [File.join(ROOT, 'build/jyt-bootstrap'), 'module-closure', '--verify']],
-    ['jyt_abi_id --verify', [INTERP_BIN, 'tools/jyt_abi_id.jyt', '--verify']],
+    ['module_closure_manifest --verify', [File.join(ROOT, 'build/hey-bootstrap'), 'module-closure', '--verify']],
+    ['hey_abi_id --verify', [INTERP_BIN, 'tools/hey_abi_id.hey', '--verify']],
     ['gate_selfhost_seed_pipeline_no_sidecar', ['sh', 'test/gate_selfhost_seed_pipeline_no_sidecar.sh']],
     ['gate_make_no_stage0', ['sh', 'test/gate_make_no_stage0.sh']],
     ['gate_cruft_classification', [RbConfig.ruby, 'test/gate_cruft_classification.rb']],
@@ -129,9 +129,9 @@ begin
     check(label, st.success?, "exit=#{st.exitstatus} out=#{out.strip} err=#{err.strip}")
   end
 
-  retired_import_src = File.join(work, 'import_hey_verify.jyt')
+  retired_import_src = File.join(work, 'import_hey_verify.hey')
   File.write(retired_import_src, "import 'stdlib:HeyVerify'\nprogram\n  says 1\nend\n")
-  _o, chk_err, chk_st = run_cmd(JYT_BIN, 'check', retired_import_src)
+  _o, chk_err, chk_st = run_cmd(HEY_BIN, 'check', retired_import_src)
   check('hey check rejects import stdlib:HeyVerify with exit 2', chk_st.exitstatus == 2, "exit=#{chk_st.exitstatus} err=#{chk_err}")
   if File.executable?(INTERP_BIN)
     _o, imp_err, imp_st = run_cmd(INTERP_BIN, retired_import_src)
@@ -142,7 +142,7 @@ begin
   # 2. Single 8-Stage Native Pipeline Verification & Zero Compiler-Nodes Link
   # ============================================================================
   compile_driver_bytes = File.binread(HEY_COMPILE)
-  c_driver_path = File.join(ROOT, 'runtime/jyt_cli_driver.c')
+  c_driver_path = File.join(ROOT, 'runtime/hey_cli_driver.c')
   c_driver_src = File.file?(c_driver_path) ? File.read(c_driver_path) : ''
   check(
     'hey-compile link commands contain zero hey_compiler_nodes references',
@@ -176,7 +176,7 @@ begin
   SH
   File.chmod(0o755, broken_stage_wrapper)
 
-  valid_src = File.join(work, 'valid_app.jyt')
+  valid_src = File.join(work, 'valid_app.hey')
   File.write(valid_src, <<~HEY)
     fn add_pair(a, b)
       return a + b
@@ -191,7 +191,7 @@ begin
   HEY
 
   FileUtils.rm_f(stage_log)
-  out, err, st = run_cmd(JYT_BIN, 'check', valid_src, env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline })
+  out, err, st = run_cmd(HEY_BIN, 'check', valid_src, env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline })
   check('hey check valid source exits 0', st.exitstatus == 0, "exit=#{st.exitstatus} out=#{out} err=#{err}")
   recorded_check_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
   check(
@@ -203,8 +203,8 @@ begin
   FileUtils.rm_f(stage_log)
   built_app = File.join(work, 'valid_app_bin')
   out, err, st = run_cmd(
-    JYT_BIN, 'build', '--receipt', '--keep-ir', valid_src, '-o', built_app,
-    env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline }
+    HEY_BIN, 'build', '--receipt', '--keep-ir', valid_src, '-o', built_app,
+    env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline }
   )
   check('hey build --receipt --keep-ir exits 0', st.exitstatus == 0, "exit=#{st.exitstatus} err=#{err}")
   recorded_build_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
@@ -216,15 +216,15 @@ begin
 
   # Verify fail-closed exit 70 when check-source / compile-llvm are unsupported (legacy 8-process fallback retired!)
   _brk_chk_o, _brk_chk_e, brk_chk_st = run_cmd(
-    JYT_BIN, 'check', valid_src,
-    env: { 'JYT_PIPELINE_BIN' => broken_stage_wrapper }
+    HEY_BIN, 'check', valid_src,
+    env: { 'HEY_PIPELINE_BIN' => broken_stage_wrapper }
   )
   check('hey check fails closed with exit 70 on broken pipeline lacking check-source', brk_chk_st.exitstatus == 70, "exit=#{brk_chk_st.exitstatus}")
 
   broken_app = File.join(work, 'broken_app_bin')
   _brk_b_o, _brk_b_e, brk_b_st = run_cmd(
-    JYT_BIN, 'build', '--keep-ir', valid_src, '-o', broken_app,
-    env: { 'JYT_PIPELINE_BIN' => broken_stage_wrapper }
+    HEY_BIN, 'build', '--keep-ir', valid_src, '-o', broken_app,
+    env: { 'HEY_PIPELINE_BIN' => broken_stage_wrapper }
   )
   check('hey build fails closed with exit 70 on broken pipeline lacking compile-llvm', brk_b_st.exitstatus == 70 && !File.exist?(broken_app), "exit=#{brk_b_st.exitstatus}")
   check('hey build --receipt emits selfhost_emitter_backend=llvm', out.include?("selfhost_emitter_backend=llvm\n"), out)
@@ -280,14 +280,14 @@ begin
   ph_bin   = File.join(phase_dir, 'phase_app')
 
   [
-    ['hey phase admit', [JYT_BIN, 'phase', 'admit', valid_src, '-o', adm_path], adm_path, ['resolve-source']],
-    ['hey phase hir',   [JYT_BIN, 'phase', 'hir', adm_path, '-o', hir_path], hir_path, ['emit-hir']],
-    ['hey phase mir',   [JYT_BIN, 'phase', 'mir', hir_path, '-o', mir_path], mir_path, ['compile-mir']],
-    ['hey phase llvm',  [JYT_BIN, 'phase', 'llvm', mir_path, '-o', ll_path], ll_path, ['emit-llvm']],
-    ['hey phase build', [JYT_BIN, 'phase', 'build', mir_path, '-o', ph_bin], ph_bin, ['emit-llvm']]
+    ['hey phase admit', [HEY_BIN, 'phase', 'admit', valid_src, '-o', adm_path], adm_path, ['resolve-source']],
+    ['hey phase hir',   [HEY_BIN, 'phase', 'hir', adm_path, '-o', hir_path], hir_path, ['emit-hir']],
+    ['hey phase mir',   [HEY_BIN, 'phase', 'mir', hir_path, '-o', mir_path], mir_path, ['compile-mir']],
+    ['hey phase llvm',  [HEY_BIN, 'phase', 'llvm', mir_path, '-o', ll_path], ll_path, ['emit-llvm']],
+    ['hey phase build', [HEY_BIN, 'phase', 'build', mir_path, '-o', ph_bin], ph_bin, ['emit-llvm']]
   ].each do |label, argv, artifact, expected_stages|
     FileUtils.rm_f(stage_log)
-    _o, e, s = run_cmd(*argv, env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline })
+    _o, e, s = run_cmd(*argv, env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline })
     got_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
     check("#{label} exits 0, writes artifact, and runs 1 stage (#{expected_stages.join})",
           s.exitstatus == 0 && File.file?(artifact) && got_stages == expected_stages,
@@ -298,16 +298,16 @@ begin
   mir_copy = File.join(phase_dir, 'standalone.mir')
   FileUtils.cp(mir_path, mir_copy)
   FileUtils.rm_f(stage_log)
-  ph_run_out, ph_run_err, ph_run_st = run_cmd(JYT_BIN, 'phase', 'run', mir_copy, env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline })
+  ph_run_out, ph_run_err, ph_run_st = run_cmd(HEY_BIN, 'phase', 'run', mir_copy, env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline })
   ph_run_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
   check('hey phase run executes MIR cleanly in 1 emit-llvm stage (exit 0)',
         ph_run_st.exitstatus == 0 && ph_run_err.empty? && ph_run_stages == ['emit-llvm'],
         "exit=#{ph_run_st.exitstatus} stages=#{ph_run_stages.inspect} out=#{ph_run_out.inspect} err=#{ph_run_err}")
 
   # Retired phase surfaces fail closed with exit 2
-  _o, _e, syn_st = run_cmd(JYT_BIN, 'phase', 'syntax', valid_src, '-o', File.join(phase_dir, 'x.syntax'))
+  _o, _e, syn_st = run_cmd(HEY_BIN, 'phase', 'syntax', valid_src, '-o', File.join(phase_dir, 'x.syntax'))
   check('hey phase syntax retired with exit 2', syn_st.exitstatus == 2)
-  _o, _e, nc_st = run_cmd(JYT_BIN, 'phase', 'build', mir_path, '-o', File.join(phase_dir, 'nc'), '--backend', 'native-c')
+  _o, _e, nc_st = run_cmd(HEY_BIN, 'phase', 'build', mir_path, '-o', File.join(phase_dir, 'nc'), '--backend', 'native-c')
   check('hey phase build --backend native-c rejected with exit 2', nc_st.exitstatus == 2)
 
   # `hey-selfc` compatibility shim verification
@@ -319,13 +319,13 @@ begin
   _o, e1, s1 = run_cmd(HEY_SELFC, '--check', valid_src)
   check('hey-selfc --check delegates cleanly (exit 0)', s1.exitstatus == 0, e1)
   FileUtils.rm_f(stage_log)
-  _o, eh, sh = run_cmd(HEY_SELFC, '--emit-hir', valid_src, '-o', shim_hir, env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline })
+  _o, eh, sh = run_cmd(HEY_SELFC, '--emit-hir', valid_src, '-o', shim_hir, env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline })
   got_hir_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
   check('hey-selfc --emit-hir runs single-process compile-hir (exit 0)',
         sh.exitstatus == 0 && File.file?(shim_hir) && got_hir_stages == ['compile-hir'],
         "exit=#{sh.exitstatus} stages=#{got_hir_stages.inspect} err=#{eh}")
   FileUtils.rm_f(stage_log)
-  _o, e2, s2 = run_cmd(HEY_SELFC, '--emit-mir', valid_src, '-o', shim_mir, env: { 'JYT_PIPELINE_BIN' => wrapper_pipeline })
+  _o, e2, s2 = run_cmd(HEY_SELFC, '--emit-mir', valid_src, '-o', shim_mir, env: { 'HEY_PIPELINE_BIN' => wrapper_pipeline })
   got_mir_stages = File.exist?(stage_log) ? File.readlines(stage_log, chomp: true) : []
   check('hey-selfc --emit-mir runs single-process compile-source-mir (exit 0)',
         s2.exitstatus == 0 && File.file?(shim_mir) && got_mir_stages == ['compile-source-mir'],
@@ -340,7 +340,7 @@ begin
   # ============================================================================
   # 3. Maintainer Ruling B3 Exit Codes (0, 1, 2, 70)
   # ============================================================================
-  fail_src = File.join(work, 'runtime_fail.jyt')
+  fail_src = File.join(work, 'runtime_fail.hey')
   File.write(fail_src, <<~HEY)
     fn zero_for(x)
       return x - x
@@ -351,51 +351,51 @@ begin
     end
   HEY
   fail_bin = File.join(work, 'runtime_fail_bin')
-  _o, build_fail_err, build_fail_st = run_cmd(JYT_BIN, 'build', fail_src, '-o', fail_bin)
+  _o, build_fail_err, build_fail_st = run_cmd(HEY_BIN, 'build', fail_src, '-o', fail_bin)
   check('hey build runtime-failing program exits 0', build_fail_st.exitstatus == 0, build_fail_err)
   _o, run_fail_err, run_fail_st = run_cmd(fail_bin)
   check('compiled runtime failure exits 1 (B3)', run_fail_st.exitstatus == 1 && run_fail_err.include?('hey error:'), "exit=#{run_fail_st.exitstatus} err=#{run_fail_err}")
 
   fail_mir = File.join(work, 'runtime_fail.mir')
   # Each phase consumes the previous phase's artifact: admit -> hir -> mir.
-  _o, _e, fa_st = run_cmd(JYT_BIN, 'phase', 'admit', fail_src, '-o', fail_mir + '.admitted')
-  _o, _e, fh_st = run_cmd(JYT_BIN, 'phase', 'hir', fail_mir + '.admitted', '-o', fail_mir + '.hir')
-  _o, _e, fm_st = run_cmd(JYT_BIN, 'phase', 'mir', fail_mir + '.hir', '-o', fail_mir)
+  _o, _e, fa_st = run_cmd(HEY_BIN, 'phase', 'admit', fail_src, '-o', fail_mir + '.admitted')
+  _o, _e, fh_st = run_cmd(HEY_BIN, 'phase', 'hir', fail_mir + '.admitted', '-o', fail_mir + '.hir')
+  _o, _e, fm_st = run_cmd(HEY_BIN, 'phase', 'mir', fail_mir + '.hir', '-o', fail_mir)
   check('hey phase mir on runtime-failing source exits 0', fa_st.exitstatus == 0 && fh_st.exitstatus == 0 && fm_st.exitstatus == 0)
-  _o, pr_fail_err, pr_fail_st = run_cmd(JYT_BIN, 'phase', 'run', fail_mir)
+  _o, pr_fail_err, pr_fail_st = run_cmd(HEY_BIN, 'phase', 'run', fail_mir)
   check('hey phase run uncaught runtime failure exits 1 (B3)', pr_fail_st.exitstatus == 1 && pr_fail_err.include?('hey error:'), "exit=#{pr_fail_st.exitstatus} err=#{pr_fail_err}")
 
-  bad_syntax_src = File.join(work, 'bad_syntax.jyt')
+  bad_syntax_src = File.join(work, 'bad_syntax.hey')
   File.write(bad_syntax_src, "program\n  let x =\nend\n")
   bad_syntax_out = File.join(work, 'bad_syntax_bin')
-  _o, _e, syn_chk_st = run_cmd(JYT_BIN, 'check', bad_syntax_src)
+  _o, _e, syn_chk_st = run_cmd(HEY_BIN, 'check', bad_syntax_src)
   check('hey check syntax error exits 2 (B3)', syn_chk_st.exitstatus == 2)
-  _o, _e, syn_bld_st = run_cmd(JYT_BIN, 'build', bad_syntax_src, '-o', bad_syntax_out)
+  _o, _e, syn_bld_st = run_cmd(HEY_BIN, 'build', bad_syntax_src, '-o', bad_syntax_out)
   check('hey build syntax error exits 2 and writes nothing (B3)', syn_bld_st.exitstatus == 2 && !File.exist?(bad_syntax_out))
 
-  undef_src = File.join(work, 'undef_var.jyt')
+  undef_src = File.join(work, 'undef_var.hey')
   File.write(undef_src, "program\n  says definitely_undefined_identifier_xyz\nend\n")
-  _o, _e, undef_st = run_cmd(JYT_BIN, 'check', undef_src)
+  _o, _e, undef_st = run_cmd(HEY_BIN, 'check', undef_src)
   check('hey check undefined identifier exits 2 (B3)', undef_st.exitstatus == 2)
 
-  _o, _e, missing_st = run_cmd(JYT_BIN, 'build', File.join(work, 'nonexistent.jyt'), '-o', File.join(work, 'out'))
+  _o, _e, missing_st = run_cmd(HEY_BIN, 'build', File.join(work, 'nonexistent.hey'), '-o', File.join(work, 'out'))
   check('hey build missing source exits 2 (B3)', missing_st.exitstatus == 2)
 
-  _o, _e, bad_flag_st = run_cmd(JYT_BIN, 'build', '--backend', 'native-c', valid_src, '-o', File.join(work, 'out'))
+  _o, _e, bad_flag_st = run_cmd(HEY_BIN, 'build', '--backend', 'native-c', valid_src, '-o', File.join(work, 'out'))
   check('hey build --backend native-c exits 2 (B3)', bad_flag_st.exitstatus == 2)
 
   _o, _e, missing_pipe_st = run_cmd(
-    JYT_BIN, 'check', valid_src,
-    env: { 'JYT_PIPELINE_BIN' => File.join(work, 'missing-pipeline-binary') }
+    HEY_BIN, 'check', valid_src,
+    env: { 'HEY_PIPELINE_BIN' => File.join(work, 'missing-pipeline-binary') }
   )
-  check('missing JYT_PIPELINE_BIN exits 70 (B3)', missing_pipe_st.exitstatus == 70, "exit=#{missing_pipe_st.exitstatus}")
+  check('missing HEY_PIPELINE_BIN exits 70 (B3)', missing_pipe_st.exitstatus == 70, "exit=#{missing_pipe_st.exitstatus}")
 
   crash_pipe = File.join(work, 'crash-pipeline.sh')
   File.write(crash_pipe, "#!/bin/sh\necho 'internal compiler invariant bug' >&2\nexit 1\n")
   File.chmod(0o755, crash_pipe)
   _o, _e, bug_st = run_cmd(
-    JYT_BIN, 'build', valid_src, '-o', File.join(work, 'bug_out'),
-    env: { 'JYT_PIPELINE_BIN' => crash_pipe }
+    HEY_BIN, 'build', valid_src, '-o', File.join(work, 'bug_out'),
+    env: { 'HEY_PIPELINE_BIN' => crash_pipe }
   )
   check('internal compiler invariant failure exits 70 (B3)', bug_st.exitstatus == 70, "exit=#{bug_st.exitstatus}")
 
@@ -405,27 +405,27 @@ begin
   sdk = File.join(work, 'post-stage3-sdk')
   %w[bin/subcmds bin/lib libexec/hey runtime stdlib].each { |d| FileUtils.mkdir_p(File.join(sdk, d)) }
 
-  FileUtils.cp(File.join(ROOT, 'bin/lib/jyt-version-lib'), File.join(sdk, 'bin/lib/jyt-version-lib'))
-  %w[hey-compile hey-phase hey-selfc hey-version jayotee-openssl-flags].each do |sub|
+  FileUtils.cp(File.join(ROOT, 'bin/lib/hey-version-lib'), File.join(sdk, 'bin/lib/hey-version-lib'))
+  %w[hey-compile hey-phase hey-selfc hey-version heyon-openssl-flags].each do |sub|
     src = File.join(ROOT, 'bin/subcmds', sub)
     dst = File.join(sdk, 'bin/subcmds', sub)
     FileUtils.cp(src, dst)
     File.chmod(0o755, dst)
   end
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-compile'), File.join(sdk, 'bin/jayotee-compile'))
-  File.chmod(0o755, File.join(sdk, 'bin/jayotee-compile'))
-  FileUtils.cp(File.join(ROOT, 'libexec/jayotee-command'), File.join(sdk, 'libexec/jayotee-command'))
-  File.chmod(0o755, File.join(sdk, 'libexec/jayotee-command'))
-  FileUtils.cp(File.join(ROOT, 'libexec/jyt-target-runtime'), File.join(sdk, 'libexec/jyt-target-runtime'))
-  File.chmod(0o755, File.join(sdk, 'libexec/jyt-target-runtime'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/heyon-compile'), File.join(sdk, 'bin/heyon-compile'))
+  File.chmod(0o755, File.join(sdk, 'bin/heyon-compile'))
+  FileUtils.cp(File.join(ROOT, 'libexec/heyon-command'), File.join(sdk, 'libexec/heyon-command'))
+  File.chmod(0o755, File.join(sdk, 'libexec/heyon-command'))
+  FileUtils.cp(File.join(ROOT, 'libexec/hey-target-runtime'), File.join(sdk, 'libexec/hey-target-runtime'))
+  File.chmod(0o755, File.join(sdk, 'libexec/hey-target-runtime'))
   FileUtils.cp(PIPELINE_BIN, File.join(sdk, 'libexec/hey/hey-selfc-pipeline'))
   File.chmod(0o755, File.join(sdk, 'libexec/hey/hey-selfc-pipeline'))
-  FileUtils.cp(File.join(ROOT, 'build/jyt-driver'), File.join(sdk, 'libexec/hey/hey-driver'))
+  FileUtils.cp(File.join(ROOT, 'build/hey-driver'), File.join(sdk, 'libexec/hey/hey-driver'))
   File.chmod(0o755, File.join(sdk, 'libexec/hey/hey-driver'))
 
-  # Zero-shell native post-stage3 bin/jayotee binary
-  sdk_hey = File.join(sdk, 'bin/jayotee')
-  FileUtils.cp(JYT_BIN, sdk_hey)
+  # Zero-shell native post-stage3 bin/heyon binary
+  sdk_hey = File.join(sdk, 'bin/heyon')
+  FileUtils.cp(HEY_BIN, sdk_hey)
   File.chmod(0o755, sdk_hey)
 
   # Copy stdlib/ and ONLY pure runtime files (excluding ALL legacy compiler_nodes, node_builder, heyc.c)
@@ -460,7 +460,7 @@ begin
     compiler/generated/hey_node_compatibility.h
     compiler/generated/HeyStdlibArchiveMaterialization.tsv
     compiler/generated/selfhost_seed
-    stdlib/HeyVerify.jyt
+    stdlib/HeyVerify.hey
     bin/heyc
     bin/subcmds/hey-target-archive
     tools/build_stdlib_final_archive.rb
@@ -481,7 +481,7 @@ begin
     compiler/generated/hey_node_compatibility.c
     compiler/generated/hey_node_compatibility.h
     compiler/generated/selfhost_seed
-    stdlib/HeyVerify.jyt
+    stdlib/HeyVerify.hey
     bin/heyc
     libexec/hey/hey-toolchain
     seed
@@ -490,14 +490,14 @@ begin
   end
 
   sdk_env = {
-    'JYT_ROOT' => sdk,
-    'JYT_STDLIB_PATH' => File.join(sdk, 'stdlib'),
-    'JYT_PIPELINE_BIN' => nil,
+    'HEY_ROOT' => sdk,
+    'HEY_STDLIB_PATH' => File.join(sdk, 'stdlib'),
+    'HEY_PIPELINE_BIN' => nil,
     'XDG_CACHE_HOME' => File.join(sdk, 'cache')
   }
 
   ver_out, ver_err, ver_st = run_cmd(sdk_hey, '--version', env: sdk_env, chdir: sdk)
-  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.jyt'))[/return '([^']+)'/, 1]
+  expected_ver = File.read(File.join(ROOT, 'stdlib/Version.hey'))[/return '([^']+)'/, 1]
   check('post-stage3 SDK: hey --version exits 0', ver_st.exitstatus == 0 && ver_out.strip == expected_ver, "ver=#{ver_out.inspect} err=#{ver_err}")
 
   sdk_chk_out, sdk_chk_err, sdk_chk_st = run_cmd(sdk_hey, 'check', valid_src, env: sdk_env, chdir: sdk)
@@ -520,17 +520,17 @@ begin
   sdk_pr_out, sdk_pr_err, sdk_pr_st = run_cmd(sdk_hey, 'phase', 'run', sdk_mir, env: sdk_env, chdir: sdk)
   check('post-stage3 SDK: hey phase run succeeds', sdk_pr_st.exitstatus == 0 && sdk_pr_err.empty?, "out=#{sdk_pr_out.inspect} err=#{sdk_pr_err}")
 
-  # Verify libexec/jyt-target-runtime builds pure runtime object when hey_compiler_nodes_bundle.c is absent
+  # Verify libexec/hey-target-runtime builds pure runtime object when hey_compiler_nodes_bundle.c is absent
   tr_out_dir = File.join(work, 'post-stage3-target-rt')
   tr_stdout, tr_stderr, tr_st = run_cmd(
-    File.join(sdk, 'libexec/jyt-target-runtime'),
+    File.join(sdk, 'libexec/hey-target-runtime'),
     tr_out_dir,
     'clang',
     env: sdk_env,
     chdir: sdk
   )
   check(
-    'post-stage3 SDK: libexec/jyt-target-runtime builds hey_runtime.o without hey_compiler_nodes_bundle.c',
+    'post-stage3 SDK: libexec/hey-target-runtime builds hey_runtime.o without hey_compiler_nodes_bundle.c',
     tr_st.exitstatus == 0 && File.file?(File.join(tr_out_dir, 'hey_runtime.o')) && !File.exist?(File.join(tr_out_dir, 'hey_compiler_nodes.o')),
     "exit=#{tr_st.exitstatus} out=#{tr_stdout} err=#{tr_stderr}"
   )

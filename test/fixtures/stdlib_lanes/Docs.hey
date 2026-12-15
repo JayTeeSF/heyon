@@ -1,0 +1,163 @@
+# Every public member of stdlib Docs over a tiny docs tree created under argv[0].
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+fn seed_docs_tree(root)
+  let readme = Files.write_text(Files.join(root, 'README.md'), "# Fixture\n\nTop-level readme with a [link](docs/README.md).\n")
+  let docs = Files.ensure_dir(Files.join(root, 'docs/developers'))
+  let humans = Files.ensure_dir(Files.join(root, 'docs/humans'))
+  let agents = Files.ensure_dir(Files.join(root, 'docs/agents'))
+  let notes = Files.ensure_dir(Files.join(root, 'notes'))
+  let a = Files.write_text(Files.join(root, 'docs/README.md'), "# Docs index\n\n- one\n- two\n")
+  let b = Files.write_text(Files.join(root, 'docs/developers/00-quick-start.md'), "# Quick start\n\nSome **bold** text with `code`.\n")
+  let c = Files.write_text(Files.join(root, 'docs/developers/guide.md'), "# Guide\n\n```hey\nsays 1\n```\n")
+  let d = Files.write_text(Files.join(root, 'docs/humans/notes.md'), "# Maintainer notes\n")
+  let e = Files.write_text(Files.join(root, 'docs/agents/handoff.md'), "# Agent handoff\n")
+  let f = Files.write_text(Files.join(root, 'notes/other.md'), "# Other\n")
+  let portal = Files.ensure_dir(Files.join(root, 'learning/portal'))
+  let index = Files.write_text(Files.join(root, 'learning/portal/index.html'), "<!doctype html><title>fixture portal</title>\n")
+  let examples = Files.ensure_dir(Files.join(root, 'examples'))
+  for name in ['tour_01_values', 'tour_02_functions', 'tour_03_actors', 'tour_04_workers', 'tour_05_jobs', 'tour_06_streams', 'tour_07_io_and_results', 'tour_08_web']
+    let written = Files.write_text(Files.join(root, 'examples/' + name + '.hey'), "program\n  says '" + name + "'\nend\n")
+  end
+  for slug in ['run-length', 'balanced-delimiters', 'word-frequency', 'ordered-parallel-map']
+    let made = Files.ensure_dir(Files.join(root, 'challenges/' + slug))
+    let written = Files.write_text(Files.join(root, 'challenges/' + slug + '/starter.hey'), "program\n  says 'todo'\nend\n")
+  end
+  return root
+end
+
+program
+  let args = argv()
+  let dir = args[0]
+  let root = seed_docs_tree(dir)
+  let usage = Docs.usage()
+  says Text.lines(usage)[0]
+  says len(Text.lines(usage))
+  says Json.encode(Docs.default_exclusions())
+  says Json.encode(Docs.kinds())
+  says Docs.classify('README.md')
+  says Docs.classify('docs/README.md')
+  says Docs.classify('docs/developers/guide.md')
+  says Docs.classify('docs/humans/notes.md')
+  says Docs.classify('docs/agents/handoff.md')
+  says Docs.classify('notes/other.md')
+  says Json.encode(Docs.catalog(root))
+  says Json.encode(Docs.pages(root))
+  says Json.encode(Docs.pages_for(root, 'all'))
+  says Json.encode(Docs.pages_for(root, 'user'))
+  says Json.encode(Docs.pages_for(root, 'developers'))
+  says Json.encode(Docs.pages_for(root, 'humans'))
+  says Json.encode(Docs.pages_for(root, 'agents'))
+  says Json.encode(Docs.pages_for(root, 'public'))
+  says Docs.slug('docs/developers/01-language-guide.md')
+  says Docs.slug('README.md')
+  says Docs.slug('docs/README.md')
+  print Docs.render_markdown("# Title\n\nSome **bold** text with `code`.\n\n- one\n- two\n\n```hey\nsays 1\n```\n\n> quoted\n")
+  let site_out = Files.join(dir, 'site')
+  let site_args = ['--source', root, '--out', site_out, '--jobs', '1', '--kind', 'all', '--title', 'Fixture docs', '--theme', 'plain']
+  let planned = Docs.plan(site_args)
+  says Result.ok?(planned)
+  let plan = Result.value(planned)
+  says plan.kind
+  says plan.source == root
+  says plan.out == site_out
+  says plan.title
+  says plan.theme
+  says plan.layout
+  says plan.doc_kind
+  says plan.cdn
+  says plan.jobs
+  let defaults = Result.value(Docs.plan(['--out', 'build/site', '--no-cdn', '--jobs', '0']))
+  says defaults.source
+  says defaults.theme
+  says defaults.layout
+  says defaults.doc_kind
+  says defaults.cdn
+  says defaults.jobs
+  says Result.value(Docs.plan(['--help'])).action
+  says Result.value(Docs.plan(['--help'])).messages[0] == usage
+  says Result.value(Docs.plan(['--version'])).action
+  says Result.code(Docs.plan([]))
+  says Result.code(Docs.plan(['--out']))
+  says Result.code(Docs.plan(['--out', 'x', '--theme', 'neon']))
+  says Result.code(Docs.plan(['--out', 'x', '--layout', 'grid']))
+  says Result.code(Docs.plan(['--out', 'x', '--kind', 'robots']))
+  let pages = Docs.pages_for(root, 'all')
+  let kind_by_path = {}
+  for rel in pages
+    set kind_by_path = put(kind_by_path, rel, Docs.classify(rel))
+  end
+  says Json.encode(kind_by_path)
+  let nav = '<ul><li>fixture nav</li></ul>'
+  let written = Docs.write_page({plan: plan, pages: pages, rel: 'README.md', nav: nav, kind_by_path: kind_by_path})
+  says written.kind
+  says written.rel
+  says written.path == Files.join(site_out, Docs.slug('README.md'))
+  says Files.file?(written.path)
+  let html = Files.read_text(written.path)
+  says Text.contains?(html, '<title>Fixture docs - README.md</title>')
+  says Text.contains?(html, 'fixture nav')
+  says Text.contains?(html, 'data-doc-kind="user"')
+  let many = Docs.write_pages({plan: plan, pages: pages, rels: ['docs/README.md', 'docs/humans/notes.md'], nav: nav, kind_by_path: kind_by_path})
+  says many.kind
+  says len(many.paths)
+  says many.paths[1] == Files.join(site_out, Docs.slug('docs/humans/notes.md'))
+  says Files.file?(many.paths[0])
+  says Files.file?(many.paths[1])
+  let generated = Docs.generate(site_args)
+  says Result.ok?(generated)
+  let site = Result.value(generated)
+  says site.kind
+  says site.doc_kind
+  says site.out == site_out
+  says Json.encode(site.pages)
+  says len(site.written)
+  says site.jobs
+  says site.chunks
+  says site.learning.kind
+  says site.learning.examples
+  says site.learning.challenges
+  says site.messages[0]
+  says site.messages[1]
+  says site.messages[3]
+  says site.messages[4]
+  says site.messages[5]
+  says site.messages[6]
+  says Files.file?(Files.join(site_out, 'index.html'))
+  says Files.file?(Files.join(site_out, 'learn/index.html'))
+  says Files.file?(Files.join(site_out, 'learn/catalog.json'))
+  says Files.file?(Files.join(site_out, Docs.slug('notes/other.md')))
+  says Text.contains?(Files.read_text(Files.join(site_out, 'index.html')), '<h1>Fixture docs</h1>')
+  says Result.value(Docs.generate(['--help'])).action
+  says Result.value(Docs.generate(['--version'])).action
+  says Result.code(Docs.generate([]))
+  let host_arg = Docs.arg('host', 'string', "'127.0.0.1'", 'bind host')
+  says Json.encode(host_arg)
+  let kind_field = Docs.field('kind', 'string', 'always net_listener')
+  says Json.encode(kind_field)
+  let listener = Docs.returns('listener descriptor', 'object', [kind_field, Docs.field('port', 'int', '')], 'immutable')
+  says Json.encode(listener)
+  let signature = Docs.signature('Demo.listen', 'Listen on a host.', [host_arg, Docs.arg('port', 'int', '', ''), Docs.arg('opts', 'object', '{}', '')], listener)
+  says Json.encode(signature)
+  print Docs.format(signature)
+  print Docs.format(Docs.signature('Demo.noop', 'Does nothing.', [], Docs.returns('nil', 'nil', [], '')))
+  says Json.encode(Docs.ok({answer: 42}))
+  says Json.encode(Docs.missing('Nope.missing'))
+  says Docs.has?('Net.listener')
+  says Docs.has?('Docs.generate')
+  says Docs.has?('Nope.missing')
+  let symbols = Docs.symbols()
+  says len(symbols)
+  says Json.encode(symbols)
+  for symbol in symbols
+    let found = Docs.lookup(symbol)
+    says symbol + ' ' + Json.encode(Result.ok?(found)) + ' ' + Result.value(found).symbol
+  end
+  print Docs.format(Result.value(Docs.lookup('Net.listener')))
+  print Docs.format(Result.value(Docs.lookup('Vendor.plan')))
+  says Json.encode(Docs.lookup('Nope.missing'))
+end

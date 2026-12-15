@@ -1,0 +1,53 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+# Hand-built syntax passes the same occurrence admission as parsed syntax.
+fn admitted_syntax_tree(tree, unit_id)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  if !sealed.ok
+    fail 'hand-built syntax was not admitted: ' + sealed.code
+  end
+  return sealed.node
+end
+
+# Hand-built syntax drives the actual program resolver, without source parsing.
+fn binding_index_span(line)
+  return {file_id: 0, line: line, column: 1, end_line: line, end_column: 20}
+end
+fn binding_index_tree(n)
+  let statements = []
+  let i = 0
+  while i < n
+    let span = binding_index_span(i + 2)
+    let literal = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
+    set statements = push(statements, HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(span, 'value_' + i, literal), HeyFinalSyntaxNodes.make_binding_decl(span, 'value_' + i, nil)))
+    set i = i + 1
+  end
+  set i = 0
+  while i < n
+    let span = binding_index_span(n + i + 2)
+    let name = HeyFinalSyntaxNodes.make_name_expr(span, 'value_' + i)
+    set statements = push(statements, HeyFinalSyntaxNodes.make_expression_stmt(span, name))
+    set i = i + 1
+  end
+  let program_node = HeyFinalSyntaxNodes.make_program_decl(binding_index_span(1), statements)
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(binding_index_span(1), [program_node], [], n * 12), 0)
+end
+
+program
+  let s = Minispec.suite('indexed lookup preserves names, binding order and roles')
+  let result = HeyNames.collect_program([binding_index_tree(32)])
+  let targets = result.units[0].reference_targets
+  set s = Minispec.to_equal(s, 'every reference is present', len(targets), 32)
+  set s = Minispec.to_equal(s, 'complete traversal', result.complete, true)
+  let i = 0
+  while i < len(targets)
+    let target = targets[i]
+    set s = Minispec.to_equal(s, 'reference name ' + i, target.name, 'value_' + i)
+    set s = Minispec.to_equal(s, 'bound status ' + i, target.status, 'bound')
+    set s = Minispec.to_equal(s, 'declaration order ' + i, target.binding_order, i + 1)
+    set i = i + 1
+  end
+  Minispec.finish(s)
+end

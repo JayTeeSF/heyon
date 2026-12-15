@@ -16,7 +16,7 @@ UDP sockets preserve datagram boundaries.
 
 ## Live child processes
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 import 'stdlib:Io'
 import 'stdlib:Process'
@@ -29,7 +29,7 @@ if spawned.ok
   let output = spawned.value.stdout
   let errors = spawned.value.stderr
 
-  input.write_all("Hello from JAyoTee\n")
+  input.write_all("Hello from Heyon\n")
   input.close()
 
   let response = output.read_exact(15)
@@ -49,7 +49,7 @@ end
 
 Process controls are:
 
-```jayotee
+```heyon
 Process.poll(child)
 Process.wait(child, 5000)
 Process.terminate(child)
@@ -61,7 +61,7 @@ Process.pid(child)
 
 Use `Process.run_argv_timeout` when a convenience capture-and-wait call needs a hard deadline.
 
-```jayotee
+```heyon
 let result = Process.run_argv_timeout([
   '/usr/bin/printf', 'hello'
 ], 5000)
@@ -71,7 +71,7 @@ Timed and untimed argv execution drain stdout and stderr concurrently. This avoi
 
 ## Independent bounded pipes
 
-```jayotee
+```heyon
 import 'stdlib:Pipes'
 
 let pipe = Pipes.create(1.mebibyte).value
@@ -93,7 +93,7 @@ Closing every writer delivers EOF to readers. Bounded buffering provides backpre
 
 ## TCP listener and client
 
-```jayotee
+```heyon
 import 'stdlib:Net'
 
 actor echo_server(listener)
@@ -135,7 +135,7 @@ A listen port of `0` asks the operating system to select an available port.
 
 ## UDP datagrams
 
-```jayotee
+```heyon
 let bound = Net.bind_udp('127.0.0.1', 0)
 let socket = bound.value.socket
 let port = bound.value.local_address.port
@@ -156,7 +156,7 @@ UDP preserves message boundaries and therefore does not pretend to be a sequenti
 
 ## Blocking readiness selection
 
-```jayotee
+```heyon
 let selected = Io.select([listener, connection], 5000)
 
 if selected.ok
@@ -176,7 +176,7 @@ Each ready record includes the input index, retained handle, and readable/writab
 
 ## Cancellation wake-up handles
 
-```jayotee
+```heyon
 let token = Io.cancel_token().value
 Io.cancel(token)
 
@@ -193,7 +193,7 @@ A token can wake a thread blocked in `Io.select` without continuously polling ap
 
 `Io.select_async` registers one or more handles with a single multiplexing runtime reactor and returns immediately:
 
-```jayotee
+```heyon
 actor readiness_sink
   receive message
   if message.result.ok
@@ -222,7 +222,7 @@ The runtime duplicates registered descriptors and installs each duplicate once i
 The implemented architecture is:
 
 ```text
-JAyoTee actor
+Heyon actor
     |
     | await handles, timeout_ms, tag
     v
@@ -242,7 +242,7 @@ deliver tagged io_completion Result to the actor mailbox
 
 Inside an actor, `await` registers a readiness operation and ends the current mailbox turn without blocking a scheduler worker:
 
-```jayotee
+```heyon
 actor reader(connection)
   receive message
     if message.kind == 'begin'

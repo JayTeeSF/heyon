@@ -4,8 +4,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-./bin/jayotee mobile ios native-app \
-  --source examples/mobile/native_ios_app.jyt \
+./bin/heyon mobile ios native-app \
+  --source examples/mobile/native_ios_app.hey \
   --out "$tmp/app" \
   --plan-only > "$tmp/out"
 grep -F 'native_hey_codegen=true' "$tmp/out" >/dev/null
@@ -22,7 +22,7 @@ test -n "$manifest_symbol"
 test -n "$action_symbol"
 grep -F "define ptr @$manifest_symbol()" "$tmp/app/src/app.ll" >/dev/null
 grep -F "define ptr @$action_symbol(ptr " "$tmp/app/src/app.ll" >/dev/null
-grep -F "extern JytValue *$manifest_symbol(void);" "$tmp/app/src/main.m" >/dev/null
+grep -F "extern HeyValue *$manifest_symbol(void);" "$tmp/app/src/main.m" >/dev/null
 grep -F 'UINavigationController' "$tmp/app/src/main.m" >/dev/null
 grep -F '"native_hey_codegen":true' "$tmp/app/receipt.json" >/dev/null
 grep -F '"app_store_architecture":"native"' "$tmp/app/receipt.json" >/dev/null

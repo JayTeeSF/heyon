@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT HUP INT TERM
 # (`hey build`) are each compared with the pinned expected output. A missing product tool fails, never skips.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'receiver chains: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'receiver chains: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
 
 cat > "$tmp/expected" <<'OUT'
 [{"id":1,"name":"one"},{"id":2,"name":"two"}]
@@ -14,10 +14,10 @@ cat > "$tmp/expected" <<'OUT'
 letters: 3
 OUT
 
-./bin/jayotee test/fixtures/compiler/call_result_receiver_chains.jyt > "$tmp/interpreter"
+./bin/heyon test/fixtures/compiler/call_result_receiver_chains.hey > "$tmp/interpreter"
 cmp "$tmp/expected" "$tmp/interpreter"
 
-./bin/jayotee build test/fixtures/compiler/call_result_receiver_chains.jyt -o "$tmp/llvm" >/dev/null
+./bin/heyon build test/fixtures/compiler/call_result_receiver_chains.hey -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected" "$tmp/llvm.out"
 

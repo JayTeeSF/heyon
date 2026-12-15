@@ -1,0 +1,159 @@
+import 'stdlib:Text'
+import 'stdlib:HeyMir'
+# Frozen098303f4f seed implementation.
+fn frozen_str_acc_seed_plan(lines, a, b, site, name)
+  let absent = {ok: false, conversion: '', source_ownership: '', result_ownership: ''}
+  let node = hey_mir_structured_statement(hey_mir_trim(lines[site]), site)
+  if node.kind != 'local' or !node.valid or node.representation != 'str' or node.name != name
+    return absent
+  end
+  let seed = node.initializer_expression
+  if len(seed) >= 2
+    let quote = slice(seed, 0, 1)
+    if quote == '"' or quote == "'"
+      let i = 1
+      while i < len(seed)
+        let ch = slice(seed, i, 1)
+        if ch == quote
+          if i == len(seed) - 1
+            return {ok: true, conversion: 'copy-literal-string', source_ownership: 'borrowed', result_ownership: 'owned'}
+          end
+          return absent
+        end
+        if ch == "\\"
+          set i = i + 1
+        end
+        set i = i + 1
+      end
+      return absent
+    end
+  end
+  if !hey_mir_own_identifier?(seed) or seed == name
+    return absent
+  end
+  let definitions = 0
+  let valid = false
+  let i = a
+  while i <= b
+    let raw = hey_mir_trim(lines[i])
+    if find(raw, seed + ':') >= 0 and (hey_mir_starts_with?(raw, 'local ') or hey_mir_starts_with?(raw, 'binding '))
+      let definition = hey_mir_structured_statement(raw, i)
+      if definition.valid and definition.name == seed
+        set definitions = definitions + 1
+        set valid = i < site and definition.representation == 'str'
+      end
+    end
+    set i = i + 1
+  end
+  if definitions != 1 or !valid
+    return absent
+  end
+  return {ok: true, conversion: 'copy-borrowed-string', source_ownership: 'borrowed', result_ownership: 'owned'}
+end
+
+fn seed_lines(value, declarations)
+  return ['fn build() -> str @t0.1', ...declarations, '  local b2 out:str = ' + value, '  store out:str = out + "x"', '  ret str out', 'end']
+end
+fn seed_case(lines, conversion)
+  let site = len(lines) - 4
+  let plan = HeyMir.str_acc_seed_plan(lines, 1, len(lines) - 1, site, 'out')
+  let reference = frozen_str_acc_seed_plan(lines, 1, len(lines) - 1, site, 'out')
+  if plan != reference
+    fail 'decoded seed differs from supported frozen copy contract: actual=' + plan.ok + '/' + plan.conversion + ' reference=' + reference.ok + '/' + reference.conversion + ' operand=' + lines[site]
+  end
+  if plan.ok != (conversion != '') or plan.conversion != conversion
+    fail 'seed conversion or refusal changed'
+  end
+  if plan.ok and (plan.source_ownership != 'borrowed' or plan.result_ownership != 'owned')
+    fail 'seed read transferred input storage instead of copying'
+  end
+  let ix = hey_mir_str_acc_index_range(lines, 1, len(lines) - 1)
+  let statements = []
+  for statement in ix.view.statements
+    set statements = push(statements, {...statement, raw: 'opaque transport', core: 'opaque transport', initializer_expression: 'call @t0.9 effectful()'})
+  end
+  let poisoned_view = {...ix.view, statements: statements}
+  let poisoned = hey_mir_own_body_index_from_view(poisoned_view, ix.a, ix.b)
+  if hey_mir_str_acc_seed_at(poisoned, site, 'out') != plan
+    fail 'seed policy recovered facts from poisoned transport text'
+  end
+  return plan
+end
+fn no_physical_builder(lines, reason)
+  let plans = HeyMir.string_accumulator_plans(lines, 1, len(lines) - 1)
+  if has?(plans.names, 'out')
+    fail 'physical String builder authorized ' + reason
+  end
+end
+program
+  let ambiguous = ['fn build(source:str) -> str @t0.0', '  binding b1 param source:str', '  local b1 other:boxed = {}', '  local b2 out:str = source', '  store out:str = out + "x"', '  ret str out', 'end']
+  let early_duplicate = no_physical_builder(ambiguous, 'a duplicate physical source identity')
+  if HeyMir.str_acc_seed_plan(ambiguous, 1, len(ambiguous) - 1, 3, 'out').ok
+    fail 'seed copy authorized a duplicate physical source BindingId'
+  end
+  let plans = HeyMir.string_accumulator_plans(ambiguous, 1, len(ambiguous) - 1)
+  if has?(plans.names, 'out')
+    fail 'physical String builder authorized an ambiguous source BindingId'
+  end
+  let ignored_call = no_physical_builder(seed_lines('call @t0.8 effectful()', []), 'an effectful seed producer')
+  let ignored_duplicate = no_physical_builder(ambiguous, 'a duplicate physical source identity')
+  let borrowed = ['  binding b1 param seed:str']
+  for literal in ["\"\"", "\"prefix\"", "'single quoted'", "\"A\\u0000B\"", "\"escaped \\\" quote\""]
+    let copied = seed_case(seed_lines(literal, borrowed), 'copy-literal-string')
+  end
+  let copied_parameter = seed_case(seed_lines('seed', borrowed), 'copy-borrowed-string')
+  let copied_owned = seed_case(seed_lines('seed', ['  local b1 seed:str = "owned"']), 'copy-borrowed-string')
+  let copied_borrow = seed_case(seed_lines('seed', ['  binding b9 param original:str', '  local b1 seed:str borrow = original']), 'copy-borrowed-string')
+  let copied_alias = seed_case(seed_lines('seed', ['  binding b9 param original:str', '  local b1 seed:str = original']), 'copy-borrowed-string')
+  for expression in ['unknown', 'out', 'call @t0.8 effectful()', '"prefix" + "tail"']
+    let refused = seed_case(seed_lines(expression, borrowed), '')
+  end
+  let boxed = seed_case(seed_lines('seed', ['  binding b1 param seed:boxed']), '')
+  let shadow = seed_case(seed_lines('seed', ['  binding b1 param seed:str', '  local b3 seed:str = "shadow"']), '')
+  let source = seed_lines('seed', ['  binding b1 param seed:str', '  local b3 other:boxed = {}'])
+  let site = len(source) - 4
+  let ix = hey_mir_str_acc_index_range(source, 1, len(source) - 1)
+  let statement = ix.view.statements[site - ix.a]
+  let changed = {...statement, uses: [{...statement.uses[0], binding: 'b3'}]}
+  let changed_view = {...ix.view, statements: put(ix.view.statements, site - ix.a, changed)}
+  let changed_ix = hey_mir_own_body_index_from_view(changed_view, ix.a, ix.b)
+  if hey_mir_str_acc_seed_at(changed_ix, site, 'out').ok
+    fail 'seed representation inferred from spelling instead of resolved source BindingId'
+  end
+  let unknown = {...changed, uses: [{...statement.uses[0], binding: 'b999'}]}
+  let unknown_ix = hey_mir_own_body_index_from_view({...ix.view, statements: put(ix.view.statements, site - ix.a, unknown)}, ix.a, ix.b)
+  if hey_mir_str_acc_seed_at(unknown_ix, site, 'out').ok
+    fail 'unknown physical source supplied a copied seed proof'
+  end
+  if hey_mir_str_acc_seed_from_index(ix, site, 'b999').ok
+    fail 'wrong selected target identity supplied a seed proof'
+  end
+  let opaque = seed_lines('seed', ['  binding b1 param seed:str', '  this is opaque seed'])
+  if HeyMir.str_acc_seed_plan(opaque, 1, len(opaque) - 1, len(opaque) - 4, 'out').ok
+    fail 'opaque decoded body supplied seed proof'
+  end
+  let alias_builder = ['fn alias(seed:str) -> str @t0.2', '  binding b1 param seed:str', '  local b2 out:str = seed', '  local b3 saved:str = out', '  store out:str = out + "x"', '  ret str out', 'end']
+  let ignored_alias = no_physical_builder(alias_builder, 'a live builder alias')
+  let target_borrow = Text.split(Text.replace(Text.join(seed_lines('seed', borrowed), "\n"), 'local b2 out:str =', 'local b2 out:str borrow ='), "\n")
+  if !frozen_str_acc_seed_plan(target_borrow, 1, len(target_borrow) - 1, len(target_borrow) - 4, 'out').ok
+    fail 'legacy borrowed-target mismatch is not demonstrated'
+  end
+  let ignored_borrow_target = no_physical_builder(target_borrow, 'a borrowed target without owned accumulator storage')
+  if HeyMir.str_acc_seed_plan(target_borrow, 1, len(target_borrow) - 1, len(target_borrow) - 4, 'out').ok
+    fail 'borrowed target received an owned seed contract'
+  end
+  let nul_wire = seed_lines('"A\\u0000B"', borrowed)
+  let nul_ix = hey_mir_str_acc_index_range(nul_wire, 1, len(nul_wire) - 1)
+  let nul_node = hey_mir_own_view_value_node(nul_ix.view.statements[len(nul_wire) - 4 - nul_ix.a])
+  if nul_node.kind != 'literal' or nul_node.byte_count != 3 or nul_node.value[1] != 0
+    fail 'NUL literal control did not retain its actual decoded byte payload'
+  end
+  let unresolved_call = ['fn unresolved(seed:str) -> str @t0.4', '  binding b1 param seed:str', '  local b2 out:str = seed', '  store out:str = out + "x"', '  local b3 result:boxed = call sink(out)', '  ret str out', 'end']
+  let ignored_unresolved = no_physical_builder(unresolved_call, 'an unresolved static call body')
+  let invalid_wire = seed_lines("\"A\\0B\"", borrowed)
+  if !frozen_str_acc_seed_plan(invalid_wire, 1, len(invalid_wire) - 1, len(invalid_wire) - 4, 'out').ok or HeyMir.str_acc_seed_plan(invalid_wire, 1, len(invalid_wire) - 1, len(invalid_wire) - 4, 'out').ok
+    fail 'unsupported escape did not distinguish the old quote scan from the canonical reader'
+  end
+  let ignored_invalid_wire = no_physical_builder(invalid_wire, 'a noncanonical literal escape')
+  says 'mir_string_seed=PASS identity=physical duplicate=refused copy-contract=preserved transport=ignored producer=refused'
+end

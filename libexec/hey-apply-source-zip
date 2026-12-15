@@ -1,0 +1,247 @@
+#!/usr/bin/env sh
+set -eu
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: hey-apply-source-zip ARCHIVE.zip [--repo DIR] [--recover]
+
+Structurally validates and fully stages a Hey source archive before changing the checkout. No cryptographic checksum is required for source-development handoffs.
+Upgrade mode removes tracked paths absent from the validated archive. Recovery
+mode overlays the complete archive without deleting anything.
+USAGE
+}
+
+if [ "$#" -lt 1 ]; then
+  usage
+  exit 64
+fi
+
+archive=$1
+shift
+repo=.
+mode=upgrade
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo)
+      [ "$#" -ge 2 ] || { usage; exit 64; }
+      repo=$2
+      shift 2
+      ;;
+    --recover)
+      mode=recover
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "hey-apply-source-zip: unknown option: $1" >&2
+      usage
+      exit 64
+      ;;
+  esac
+done
+
+case "$archive" in
+  /*) ;;
+  *) archive="$(CDPATH= cd -- "$(dirname -- "$archive")" && pwd)/$(basename -- "$archive")" ;;
+esac
+case "$repo" in
+  /*) ;;
+  *) repo="$(CDPATH= cd -- "$repo" && pwd)" ;;
+esac
+
+test -f "$archive" || { echo "hey-apply-source-zip: archive not found: $archive" >&2; exit 66; }
+unzip -tq "$archive" >/dev/null || { echo "hey-apply-source-zip: ZIP readability check failed" >&2; exit 65; }
+test -d "$repo" || { echo "hey-apply-source-zip: repository directory not found: $repo" >&2; exit 66; }
+if [ "$mode" = upgrade ]; then
+  git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "hey-apply-source-zip: upgrade mode requires a Git checkout" >&2; exit 65; }
+fi
+
+stage=$(mktemp -d "${TMPDIR:-/tmp}/hey-source-stage.XXXXXX")
+tracked_before=$(mktemp "${TMPDIR:-/tmp}/hey-source-tracked.XXXXXX")
+archive_entries=$(mktemp "${TMPDIR:-/tmp}/hey-source-entries.XXXXXX")
+archive_files=$(mktemp "${TMPDIR:-/tmp}/hey-source-files.XXXXXX")
+canonical_modules=$(mktemp "${TMPDIR:-/tmp}/hey-source-canonical-modules.XXXXXX")
+staged_files=$(mktemp "${TMPDIR:-/tmp}/hey-source-staged-files.XXXXXX")
+removed_files=$(mktemp "${TMPDIR:-/tmp}/hey-source-removed.XXXXXX")
+post_stdlib_entries=$(mktemp "${TMPDIR:-/tmp}/hey-source-post-stdlib.XXXXXX")
+cleanup() {
+  rm -rf "$stage"
+  rm -f "$tracked_before" "$archive_entries" "$archive_files" "$canonical_modules" "$staged_files" "$removed_files" "$post_stdlib_entries"
+}
+trap cleanup EXIT HUP INT TERM
+
+unzip -Z1 "$archive" | LC_ALL=C sort > "$archive_entries" || {
+  echo "hey-apply-source-zip: could not read ZIP central-directory inventory" >&2
+  exit 65
+}
+test -s "$archive_entries" || { echo "hey-apply-source-zip: archive central-directory inventory is empty" >&2; exit 65; }
+sed '/\/$/d' "$archive_entries" > "$archive_files"
+test -s "$archive_files" || { echo "hey-apply-source-zip: archive file inventory is empty" >&2; exit 65; }
+
+collision=$(LC_ALL=C awk '
+  {
+    folded = tolower($0)
+    if (seen[folded] != "" && seen[folded] != $0) {
+      print seen[folded] " <> " $0
+      exit
+    }
+    seen[folded] = $0
+  }
+' "$archive_entries")
+if [ -n "$collision" ]; then
+  echo "hey-apply-source-zip: archive contains case-colliding entries: $collision" >&2
+  exit 65
+fi
+
+for required in \
+  Makefile \
+  .gitignore \
+  libexec/hey-apply-source-zip \
+  bin/subcmds/heyon-version \
+  stdlib/HeySyntaxTree.hey \
+  tools/hey_selfc_pipeline.hey \
+  tools/hey_repl.hey \
+  runtime/hey_runtime_bundle.c \
+  docs/humans/verification.md \
+  stdlib/Collections.hey \
+  stdlib/Version.hey \
+  tools/hey_source_archive.hey \
+  tools/hey_zip_source.hey
+do
+  grep -Fqx "$required" "$archive_files" || {
+    echo "hey-apply-source-zip: archive is missing exact-case entry $required" >&2
+    exit 65
+  }
+done
+
+# Derive expected canonical PascalCase stdlib/*.hey modules from core required modules plus any stdlib/*.hey entries in the archive.
+{
+  for core_mod in Bytes Cli Collections Docs Env Files Http Io Iteration Json Map Markdown Math Native Net Packages Path Pipes Process Ranges Reflection Result Schema Streams Tar Text Time Tls Vendor Version Web Xz Zlib Zstd; do
+    printf 'stdlib/%s.hey\n' "$core_mod"
+  done
+  LC_ALL=C awk '
+    /^stdlib\/[^\/]+\.(hey|hey)$/ {
+      name = substr($0, 8, length($0) - 11)
+      if (name ~ /^[A-Z][A-Za-z0-9_]*$/) {
+        print "stdlib/" name ".hey"
+      } else {
+        n = split(name, parts, "_")
+        camel = ""
+        for (i = 1; i <= n; i++) {
+          if (length(parts[i]) > 0) {
+            camel = camel toupper(substr(parts[i], 1, 1)) substr(parts[i], 2)
+          }
+        }
+        print "stdlib/" camel ".hey"
+      }
+    }
+  ' "$archive_files"
+} | LC_ALL=C sort -u > "$canonical_modules"
+
+canonical_count=$(wc -l < "$canonical_modules" | tr -d ' ')
+test "$canonical_count" -ge 50 || {
+  echo "hey-apply-source-zip: canonical stdlib inventory is suspiciously small ($canonical_count modules)" >&2
+  exit 65
+}
+while IFS= read -r required
+do
+  grep -Fqx "$required" "$archive_files" || {
+    echo "hey-apply-source-zip: archive is missing exact-case canonical module $required" >&2
+    exit 65
+  }
+done < "$canonical_modules"
+
+unzip -q "$archive" -d "$stage"
+
+for required in \
+  Makefile \
+  .gitignore \
+  libexec/hey-apply-source-zip \
+  bin/subcmds/heyon-version \
+  stdlib/HeySyntaxTree.hey \
+  tools/hey_selfc_pipeline.hey \
+  tools/hey_repl.hey \
+  runtime/hey_runtime_bundle.c \
+  stdlib/Collections.hey \
+  stdlib/Version.hey \
+  tools/hey_source_archive.hey \
+  tools/hey_zip_source.hey
+do
+  test -f "$stage/$required" || {
+    echo "hey-apply-source-zip: staged archive is missing $required" >&2
+    exit 65
+  }
+done
+
+test -x "$stage/libexec/hey-apply-source-zip" || { echo "hey-apply-source-zip: installer mode was not preserved" >&2; exit 65; }
+
+for root in bin challenges compiler docker docs ecosystem examples learning libexec runtime specs stdlib test tools
+do
+  test -d "$stage/$root" || {
+    echo "hey-apply-source-zip: staged archive is missing source root $root/" >&2
+    exit 65
+  }
+done
+
+file_count=$(wc -l < "$archive_files" | tr -d ' ')
+test "$file_count" -ge 1000 || {
+  echo "hey-apply-source-zip: suspiciously small source archive ($file_count files)" >&2
+  exit 65
+}
+
+(
+  cd "$stage"
+  find . -type f -print | sed 's#^./##' | LC_ALL=C sort
+) > "$staged_files"
+test -s "$staged_files" || { echo "hey-apply-source-zip: staged file inventory is empty" >&2; exit 65; }
+cmp -s "$archive_files" "$staged_files" || {
+  echo "hey-apply-source-zip: staged file inventory differs from ZIP inventory" >&2
+  exit 65
+}
+
+removed=0
+if [ "$mode" = upgrade ]; then
+  (
+    cd "$repo"
+    git ls-files | LC_ALL=C sort
+  ) > "$tracked_before"
+  LC_ALL=C comm -23 "$tracked_before" "$archive_files" > "$removed_files"
+  while IFS= read -r path
+  do
+    case "$path" in
+      .dockerignore|.gitignore|Makefile|README.md|bin/*|challenges/*|compiler/*|docker/*|docs/*|ecosystem/*|examples/*|learning/*|libexec/*|runtime/*|specs/*|stdlib/*|test/*|tools/*)
+        rm -f -- "$repo/$path"
+        removed=$((removed + 1))
+        ;;
+    esac
+  done < "$removed_files"
+fi
+
+unzip -oq "$archive" -d "$repo"
+
+for required in Makefile tools/hey_repl.hey stdlib/HeySyntaxTree.hey tools/hey_selfc_pipeline.hey runtime/hey_runtime_bundle.c stdlib/Collections.hey stdlib/Version.hey
+do
+  test -f "$repo/$required" || {
+    echo "hey-apply-source-zip: post-apply sentinel missing: $required" >&2
+    exit 70
+  }
+done
+
+find "$repo/stdlib" -maxdepth 1 -type f -print \
+  | sed 's#^.*/##' \
+  | LC_ALL=C sort > "$post_stdlib_entries"
+while IFS= read -r required
+do
+  module_name=$(basename -- "$required")
+  grep -Fqx "$module_name" "$post_stdlib_entries" || {
+    echo "hey-apply-source-zip: post-apply exact-case module missing: $required" >&2
+    exit 70
+  }
+done < "$canonical_modules"
+
+printf 'hey source apply ok mode=%s files=%s removed=%s\n' "$mode" "$file_count" "$removed"
+cleanup
+trap - EXIT HUP INT TERM

@@ -1,6 +1,6 @@
 # Chapter 8 — MIR: The ABI Boundary
 
-MIR is the middle of the pipeline and the hinge of JAyoTee's whole
+MIR is the middle of the pipeline and the hinge of Heyon's whole
 architecture. It is short — this chapter mostly reads one real file —
 but the *idea* it embodies (a stable, typed, textual contract in the
 middle of a compiler) is the single most transferable lesson in this
@@ -9,7 +9,7 @@ book.
 ## From HIR to MIR
 
 **Lowering** (Chapter 2) translates HIR's language-level view into
-machine-level commitments. Concretely, JAyoTee's lowering maps every
+machine-level commitments. Concretely, Heyon's lowering maps every
 language type onto its **ABI type** — the representation the runtime
 and back end agree on:
 
@@ -33,7 +33,7 @@ The complete checked-in MIR for hello-world, golden file
 hey-mir 0.1
 language 0.99.382a
 unit application
-source specs/conformance/core/001_hello.jyt
+source specs/conformance/core/001_hello.hey
 source-sha256 925644ace5d10a9c040b72db5a5f89f251b724eafdff3d094887f27aabd64231
 hir-sha256 8af71759fd3149a2d1145112886d45a0faa596c22788bed362c98bde938a660d
 abi hey-runtime-abi-v1
@@ -84,15 +84,15 @@ event, not a refactor. The gains:
   to *inspect* each translation step; textual MIR makes the middle of
   the compiler a document, not a memory dump.
 - **Independence.** The back end (next chapter) needs no knowledge of
-  JAyoTee syntax at all — its entire input world is this small format.
+  Heyon syntax at all — its entire input world is this small format.
 
-## Where it lives: `stdlib/JytMir.jyt`
+## Where it lives: `stdlib/HeyMir.hey`
 
 At ~650 lines, lowering is the smallest stage — by design: most
 intelligence sits in HIR typing before it and LLVM emission after it.
 
-```jayotee
-module JytMir
+```heyon
+module HeyMir
   fn lower_module_configured(hir_module: boxed, configuration: boxed) -> boxed  # typed HIR -> typed MIR
   fn lower_physical_module(module_value: boxed) -> boxed                        # typed MIR -> physical MIR
   fn verify_physical_module(module_value: boxed) -> boxed
@@ -107,7 +107,7 @@ end
 | `hey_mir_abi_type(value: str) -> str` (l. 21) | the type table above |
 | `hey_mir_operation_valid?(line: str) -> bool` (l. 451) | per-record validation |
 
-Note that `validate_text` exists here (and in `JytHir`): each stage
+Note that `validate_text` exists here (and in `HeyHir`): each stage
 can *check* its own format independently of producing it. The pipeline
 driver validates at every hand-off, so a malformed intermediate fails
 loudly at the boundary it crossed, not three stages later.
@@ -120,5 +120,5 @@ loudly at the boundary it crossed, not three stages later.
 2. MIR chains hashes: `source-sha256` and `hir-sha256`. Design the
    staleness check for a three-stage build cache using these fields —
    what exactly do you compare, and when can you skip work?
-3. Suppose JAyoTee wanted to add a `Float` scalar. List every place this
+3. Suppose Heyon wanted to add a `Float` scalar. List every place this
    chapter and Chapter 7 tell you must change, in order.

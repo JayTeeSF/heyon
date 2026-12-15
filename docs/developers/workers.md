@@ -1,6 +1,6 @@
 # Stateless workers
 
-Workers are JAyoTee's low-level parallel-work primitive. A worker handles one immutable message, retains no persistent state, and runs as a lightweight turn on the runtime-managed bounded OS-thread scheduler.
+Workers are Heyon's low-level parallel-work primitive. A worker handles one immutable message, retains no persistent state, and runs as a lightweight turn on the runtime-managed bounded OS-thread scheduler.
 
 Use an actor for identity and persistent state. Use a Job when the runtime should own receipts, results, retries, cancellation, idempotency, durability, metrics, and lifecycle.
 
@@ -10,7 +10,7 @@ For the higher-level lifecycle and reliability model, read [Concurrency and Jobs
 
 No import is required for:
 
-```jayotee
+```heyon
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -36,7 +36,7 @@ A worker:
 
 ## Pool construction
 
-```jayotee
+```heyon
 let parsers = workers(ParseLine, count: 8, capacity: 1024)
 ```
 
@@ -48,7 +48,7 @@ The instances share the runtime's managed thread pool. `count: 8` does not creat
 
 ## Enqueue and backpressure
 
-```jayotee
+```heyon
 if parsers.enqueue(line) == false
   warn 'parse queue is full'
 end
@@ -60,7 +60,7 @@ Bare pools discard ordinary return values. Send a reply message when the caller 
 
 ## Status fields
 
-```jayotee
+```heyon
 let status = parsers.status()
 ```
 
@@ -79,7 +79,7 @@ let status = parsers.status()
 
 ## Shutdown
 
-```jayotee
+```heyon
 parsers.stop()
 ```
 

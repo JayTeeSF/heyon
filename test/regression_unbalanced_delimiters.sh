@@ -11,23 +11,23 @@ OUT=build/regression-unbalanced-delimiters
 rm -rf "$OUT"
 mkdir -p "$OUT"
 fail() { echo "unbalanced delimiters: $*" >&2; exit 1; }
-for tool in build/jyt-selfc; do
+for tool in build/hey-selfc; do
   [ -x "$tool" ] || fail "$tool is missing (run make $tool)"
 done
 
 refused() { # name line:col
-  expected="$1.jyt:$2: parse error"
-  if ./bin/jayotee "$FIX/$1.jyt" >"$OUT/$1.check" 2>&1; then fail "$1: the interpreter accepted it"; fi
+  expected="$1.hey:$2: parse error"
+  if ./bin/heyon "$FIX/$1.hey" >"$OUT/$1.check" 2>&1; then fail "$1: the interpreter accepted it"; fi
   grep -F "$expected" "$OUT/$1.check" >/dev/null || fail "$1: the interpreter said $(head -1 "$OUT/$1.check")"
-  if ./bin/jayotee build "$FIX/$1.jyt" -o "$OUT/$1" >"$OUT/$1.build" 2>&1; then fail "$1: the product build accepted it"; fi
+  if ./bin/heyon build "$FIX/$1.hey" -o "$OUT/$1" >"$OUT/$1.build" 2>&1; then fail "$1: the product build accepted it"; fi
   grep -F "$expected" "$OUT/$1.build" >/dev/null || fail "$1: the product build said $(grep -i error "$OUT/$1.build" | head -1)"
 }
 
 refused extra_close "6:23"
 refused wrong_kind "2:11"
 
-./bin/jayotee "$FIX/balanced.jyt" >"$OUT/balanced.interp.out" 2>&1 || fail 'balanced: the interpreter refused it'
-./bin/jayotee build "$FIX/balanced.jyt" -o "$OUT/balanced" >"$OUT/balanced.build" 2>&1 || fail 'balanced: the product build refused it'
+./bin/heyon "$FIX/balanced.hey" >"$OUT/balanced.interp.out" 2>&1 || fail 'balanced: the interpreter refused it'
+./bin/heyon build "$FIX/balanced.hey" -o "$OUT/balanced" >"$OUT/balanced.build" 2>&1 || fail 'balanced: the product build refused it'
 printf '{"a":1,"b":[2,3]}\n)\n(\n' > "$OUT/balanced.expected"
 "$OUT/balanced" > "$OUT/balanced.out"
 cmp "$OUT/balanced.expected" "$OUT/balanced.out" || fail 'balanced: wrong output'

@@ -1,0 +1,563 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: cluster seed join, rolling-upgrade compatibility, SWIM-lite membership gossip, and node-down subscribers
+
+import 'stdlib:Codec'
+import 'stdlib:Crypto'
+import 'stdlib:DistPeer'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private extern fn cluster_state_get_ext(slot) = hey_llvm_dist_state_get_value(i64) -> boxed
+private extern fn cluster_state_set_ext(slot, val) = hey_llvm_dist_state_set_i64(i64, boxed) -> bool
+private extern fn cluster_state_step_ext(slot, step_fn, arg) = hey_llvm_dist_state_step_value(i64, boxed, boxed) -> boxed
+
+private fn cluster_cfg_or(cfg, key, fallback)
+  if type(cfg) == 'object' and has?(cfg, key) and cfg[key] != nil
+    return cfg[key]
+  end
+  return fallback
+end
+
+private fn cluster_fresh_incarnation()
+  let r = Crypto.random_bytes(12)
+  if r.ok
+    return 'inc-' + hex(r.value)
+  end
+  return 'inc-' + to_s(Time.now_ns())
+end
+
+private fn cluster_parse_seed(seed)
+  if type(seed) == 'object' and has?(seed, 'host') and has?(seed, 'port')
+    return {host: seed.host, port: seed.port}
+  end
+  if type(seed) == 'string'
+    let parts = Text.split(Text.trim(seed), ':')
+    if len(parts) == 2
+      let p = to_i(parts[1])
+      if p > 0
+        return {host: parts[0], port: p}
+      end
+    end
+  end
+  return nil
+end
+
+private fn cluster_resolve_bind(cfg)
+  let host = cluster_cfg_or(cfg, 'host', '127.0.0.1')
+  let port = cluster_cfg_or(cfg, 'port', cluster_cfg_or(cfg, 'listen_port', 0))
+  if type(cfg) == 'object' and has?(cfg, 'bind') and type(cfg.bind) == 'string'
+    let parsed = cluster_parse_seed(cfg.bind)
+    if parsed != nil
+      set host = parsed.host
+      set port = parsed.port
+    end
+  end
+  return {host: host, port: port}
+end
+
+private fn cluster_resolve_tls(cfg)
+  let tls_opts = cluster_cfg_or(cfg, 'tls_options', cluster_cfg_or(cfg, 'tls', {}))
+  let def_mode = 'tcp'
+  if type(tls_opts) == 'object' and len(keys(tls_opts)) > 0
+    set def_mode = 'tls'
+  end
+  if type(cfg) == 'object' and !has?(cfg, 'mode') and !has?(cfg, 'tls') and !has?(cfg, 'tls_options')
+    set def_mode = 'tls'
+  end
+  return {mode: cluster_cfg_or(cfg, 'mode', def_mode), tls_options: tls_opts}
+end
+
+private fn cluster_inc_key(node_name, inc)
+  if len(inc) == 0
+    return node_name
+  end
+  let sep = '#'
+  return node_name + sep + inc
+end
+
+private fn cluster_decode_hello_meta(hello_bytes)
+  if type(hello_bytes) != 'bytes' or len(hello_bytes) == 0
+    return {compat: {app: 'hey-dist', protocol: 2, min_schema: 1, schema: 1}, capabilities: {job_handlers: [], actor_defs: []}, state: 'alive'}
+  end
+  let dec = Codec.decode(hello_bytes, Codec.default_limits())
+  if Result.error?(dec) or type(Result.value(dec)) != 'object'
+    return {compat: {app: 'hey-dist', protocol: 2, min_schema: 1, schema: 1}, capabilities: {job_handlers: [], actor_defs: []}, state: 'alive'}
+  end
+  let h = Result.value(dec)
+  let compat = cluster_cfg_or(h, 'compat', {app: cluster_cfg_or(h, 'app', 'hey-dist'), protocol: 2, min_schema: 1, schema: 1})
+  let caps = cluster_cfg_or(h, 'capabilities', {job_handlers: [], actor_defs: []})
+  return {compat: compat, capabilities: caps, state: cluster_cfg_or(h, 'state', 'alive')}
+end
+
+private fn cluster_merge_peer_rec(existing, incoming)
+  if existing == nil
+    return incoming
+  end
+  if existing.incarnation != '' and incoming.incarnation != '' and existing.incarnation != incoming.incarnation
+    if incoming.state == 'dead'
+      return existing
+    end
+    return incoming
+  end
+  let out = {...existing, host: incoming.host, port: incoming.port}
+  if incoming.incarnation != ''
+    set out = put(out, 'incarnation', incoming.incarnation)
+  end
+  if has?(incoming, 'compat')
+    set out = put(out, 'compat', incoming.compat)
+  end
+  if has?(incoming, 'capabilities')
+    set out = put(out, 'capabilities', incoming.capabilities)
+  end
+  if has?(incoming, 'load')
+    set out = put(out, 'load', incoming.load)
+  end
+  if incoming.link_id > 0
+    set out = put(out, 'link_id', incoming.link_id)
+  end
+  if incoming.rtt_ns > 0
+    set out = put(out, 'rtt_ns', incoming.rtt_ns)
+  end
+  if existing.state == 'dead' and incoming.state != 'alive'
+    return out
+  end
+  return put(out, 'state', incoming.state)
+end
+
+private fn cluster_step_upsert_peer(st, rec)
+  if type(st) != 'object' or !st.active or rec.name == '' or rec.name == st.self_node.name
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let peers = cur.peers
+  set cur = put(cur, 'peers', {})
+  let prev = nil
+  if has?(peers, rec.name)
+    set prev = peers[rec.name]
+  end
+  let merged = cluster_merge_peer_rec(prev, rec)
+  set peers = put(peers, rec.name, merged)
+  set cur = put(cur, 'peers', peers)
+  return {state: cur, out: true, notify: true}
+end
+
+private fn cluster_step_mark_peer_state(st, arg)
+  if type(st) != 'object' or !st.active or arg.name == ''
+    return {state: st, out: {fire: false, callbacks: [], node: nil}, notify: false}
+  end
+  let cur = st
+  let peers = cur.peers
+  set cur = put(cur, 'peers', {})
+  if !has?(peers, arg.name)
+    return {state: put(cur, 'peers', peers), out: {fire: false, callbacks: [], node: nil}, notify: false}
+  end
+  let rec = peers[arg.name]
+  if arg.incarnation != '' and rec.incarnation != '' and rec.incarnation != arg.incarnation
+    return {state: put(cur, 'peers', peers), out: {fire: false, callbacks: [], node: nil}, notify: false}
+  end
+  set rec = put(rec, 'state', arg.next_state)
+  if arg.next_state == 'dead'
+    set rec = put(rec, 'link_id', 0)
+  end
+  set peers = put(peers, arg.name, rec)
+  set cur = put(cur, 'peers', peers)
+  if arg.next_state != 'dead'
+    return {state: cur, out: {fire: false, callbacks: [], node: rec}, notify: true}
+  end
+  let ikey = cluster_inc_key(rec.name, rec.incarnation)
+  let fired = cur.down_fired
+  set cur = put(cur, 'down_fired', {})
+  if has?(fired, ikey)
+    return {state: put(cur, 'down_fired', fired), out: {fire: false, callbacks: [], node: rec}, notify: true}
+  end
+  set fired = put(fired, ikey, true)
+  set cur = put(cur, 'down_fired', fired)
+  return {state: cur, out: {fire: true, callbacks: cur.down_callbacks, node: rec}, notify: true}
+end
+
+private fn cluster_step_add_down_cb(st, cb)
+  if type(st) != 'object'
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let cbs = cur.down_callbacks
+  set cur = put(cur, 'down_callbacks', [])
+  set cbs = push(cbs, cb)
+  return {state: put(cur, 'down_callbacks', cbs), out: true, notify: false}
+end
+
+private fn cluster_step_update_self(st, patch)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: nil, notify: false}
+  end
+  let cur = st
+  let sn = cur.self_node
+  set cur = put(cur, 'self_node', {})
+  if has?(patch, 'state')
+    set sn = put(sn, 'state', patch.state)
+  end
+  if has?(patch, 'capabilities')
+    set sn = put(sn, 'capabilities', patch.capabilities)
+  end
+  if has?(patch, 'load')
+    set sn = put(sn, 'load', patch.load)
+  end
+  set cur = put(cur, 'self_node', sn)
+  return {state: cur, out: sn, notify: true}
+end
+
+private fn cluster_build_hello(self_node, cookie)
+  return {
+    v: 2,
+    app: self_node.compat.app,
+    build: to_s(self_node.compat.schema),
+    cookie: cookie,
+    node_name: self_node.name,
+    node_host: self_node.host,
+    node_port: self_node.port,
+    incarnation: self_node.incarnation,
+    node_id: {
+      kind: 'node_id',
+      name: self_node.name,
+      host: self_node.host,
+      port: self_node.port,
+      incarnation: self_node.incarnation,
+    },
+    compat: self_node.compat,
+    capabilities: self_node.capabilities,
+    state: self_node.state,
+  }
+end
+
+private fn cluster_publish_gossip()
+  let st = cluster_state_get_ext(0)
+  if type(st) != 'object' or !st.active
+    return false
+  end
+  let peers_arr = []
+  for k in keys(st.peers)
+    let p = st.peers[k]
+    set peers_arr = push(peers_arr, {
+      name: p.name, host: p.host, port: p.port, incarnation: p.incarnation,
+      state: p.state, compat: p.compat, capabilities: p.capabilities, load: p.load,
+    })
+  end
+  let msg = {kind: 'gossip_v2', sender: st.self_node, peers: peers_arr}
+  return DistPeer.set_gossip(msg)
+end
+
+private fn cluster_dial_peer(st, host, port)
+  if host == st.self_node.host and port == st.self_node.port
+    return Result.error_with('self_dial', 'skipping self')
+  end
+  let hello = cluster_build_hello(st.self_node, st.cookie)
+  let lcfg = {
+    mode: st.mode,
+    host: host,
+    port: port,
+    tls_options: st.tls_options,
+    hello: hello,
+    app: st.self_node.compat.app,
+    min_schema: st.self_node.compat.min_schema,
+    schema: st.self_node.compat.schema,
+    cookie: st.cookie,
+    heartbeat_ms: st.heartbeat_ms,
+    suspect_ticks: st.suspect_ticks,
+    dead_ticks: st.dead_ticks,
+    auto_reconnect: st.auto_reconnect,
+    backoff_ms: 40,
+    max_backoff_ms: 800,
+  }
+  let opened = DistPeer.open(lcfg)
+  if Result.error?(opened)
+    return opened
+  end
+  let link = Result.value(opened)
+  let meta = cluster_decode_hello_meta(link.peer_hello)
+  let rec = {
+    name: link.peer_name,
+    host: link.peer_host,
+    port: link.peer_port,
+    incarnation: link.peer_incarnation,
+    state: meta.state,
+    compat: meta.compat,
+    capabilities: meta.capabilities,
+    load: {inflight_jobs: 0, actor_count: 0},
+    link_id: link.link_id,
+    rtt_ns: link.rtt_ns,
+  }
+  let _ = cluster_state_step_ext(0, cluster_step_upsert_peer, rec)
+  let _ = cluster_publish_gossip()
+  return Result.ok(link)
+end
+
+private fn cluster_ingest_member(m, link_id, rtt_ns)
+  if type(m) != 'object' or !has?(m, 'name') or m.name == ''
+    return false
+  end
+  let rec = {
+    name: m.name,
+    host: cluster_cfg_or(m, 'host', '127.0.0.1'),
+    port: cluster_cfg_or(m, 'port', 0),
+    incarnation: cluster_cfg_or(m, 'incarnation', ''),
+    state: cluster_cfg_or(m, 'state', 'alive'),
+    compat: cluster_cfg_or(m, 'compat', {app: 'hey-dist', protocol: 2, min_schema: 1, schema: 1}),
+    capabilities: cluster_cfg_or(m, 'capabilities', {job_handlers: [], actor_defs: []}),
+    load: cluster_cfg_or(m, 'load', {inflight_jobs: 0, actor_count: 0}),
+    link_id: link_id,
+    rtt_ns: rtt_ns,
+  }
+  return cluster_state_step_ext(0, cluster_step_upsert_peer, rec)
+end
+
+private fn cluster_join_seeds(st, self_rec, seeds)
+  for s in seeds
+    let sp = cluster_parse_seed(s)
+    if sp != nil
+      let dialed = cluster_dial_peer(st, sp.host, sp.port)
+      if Result.ok?(dialed)
+        let sync = DistPeer.rpc_value(Result.value(dialed), DistTransport.chan_control(), {op: 'cluster_sync', sender: self_rec}, 3000)
+        if Result.ok?(sync) and type(Result.value(sync)) == 'object' and has?(Result.value(sync), 'members')
+          for m in Result.value(sync).members
+            let _ = cluster_ingest_member(m, 0, 0)
+          end
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn cluster_handle_gossip_payload(payload_bytes, link_id, rtt_ns)
+  let dec = Codec.decode(payload_bytes, Codec.default_limits())
+  if Result.ok?(dec) and type(Result.value(dec)) == 'object'
+    let g = Result.value(dec)
+    if has?(g, 'sender')
+      let _ = cluster_ingest_member(g.sender, link_id, rtt_ns)
+    end
+    if has?(g, 'member')
+      let _ = cluster_ingest_member(g.member, link_id, rtt_ns)
+    end
+    if has?(g, 'peers') and type(g.peers) == 'array'
+      for pm in g.peers
+        let _ = cluster_ingest_member(pm, 0, 0)
+      end
+    end
+  end
+  return true
+end
+
+module Cluster
+  exposes init_state, stop_state, active?, self_node, nodes, node_by_name, link_for, rpc_node, send_node, on_node_down, handle_link_event, handle_control_rpc, update_capabilities, set_draining, broadcast_control forms: [:qualified, :dotted]
+
+  fn active?()
+    let st = cluster_state_get_ext(0)
+    return type(st) == 'object' and has?(st, 'active') and st.active
+  end
+
+  fn self_node()
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active
+      return nil
+    end
+    return st.self_node
+  end
+
+  fn init_state(cfg, job_handlers, actor_defs, inbound_dispatcher)
+    let bnd = cluster_resolve_bind(cfg)
+    let tinfo = cluster_resolve_tls(cfg)
+    let mode = tinfo.mode
+    let host = bnd.host
+    let port_req = bnd.port
+    let tls_opts = tinfo.tls_options
+    let cookie = cluster_cfg_or(cfg, 'cookie', '')
+    let compat_in = cluster_cfg_or(cfg, 'compat', {})
+    let app = cluster_cfg_or(compat_in, 'app', cluster_cfg_or(cfg, 'app', 'hey-dist'))
+    let compat = {app: app, protocol: 2, min_schema: cluster_cfg_or(compat_in, 'min_schema', 1), schema: cluster_cfg_or(compat_in, 'schema', 1)}
+    let hb_ms = cluster_cfg_or(cfg, 'heartbeat_ms', 150)
+    let sus = cluster_cfg_or(cfg, 'suspect_ticks', 3)
+    let dead_t = cluster_cfg_or(cfg, 'dead_ticks', 6)
+    let inc = cluster_cfg_or(cfg, 'incarnation', cluster_fresh_incarnation())
+    let name = cluster_cfg_or(cfg, 'name', cluster_cfg_or(cfg, 'node_id', 'node-' + slice(inc, 4, 6)))
+    let _ = DistPeer.register_inbound(inbound_dispatcher)
+    let provisional = {name: name, host: host, port: port_req, incarnation: inc, state: 'alive', compat: compat, capabilities: {job_handlers: job_handlers, actor_defs: actor_defs}, load: {inflight_jobs: 0, actor_count: 0}}
+    let lres = DistPeer.start_listener({mode: mode, host: host, port: port_req, tls_options: tls_opts, hello: cluster_build_hello(provisional, cookie), app: app, min_schema: compat.min_schema, schema: compat.schema, cookie: cookie, heartbeat_ms: hb_ms, suspect_ticks: sus, dead_ticks: dead_t})
+    if Result.error?(lres)
+      return lres
+    end
+    let lv = Result.value(lres)
+    let self_rec = {...provisional, host: cluster_cfg_or(cfg, 'advertised_host', host), port: lv.port}
+    let auto_rec = 1
+    if has?(cfg, 'auto_reconnect') and !cfg.auto_reconnect
+      set auto_rec = 0
+    end
+    let st = {active: true, mode: mode, tls_options: tls_opts, cookie: cookie, heartbeat_ms: hb_ms, suspect_ticks: sus, dead_ticks: dead_t, auto_reconnect: auto_rec, listener_id: lv.listener_id, self_node: self_rec, peers: {}, down_callbacks: [], down_fired: {}}
+    let _ = cluster_state_set_ext(0, st)
+    let _ = cluster_publish_gossip()
+    let _ = cluster_join_seeds(st, self_rec, cluster_cfg_or(cfg, 'seeds', []))
+    return Result.ok(self_rec)
+  end
+
+  fn stop_state(send_bye = true)
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active
+      return false
+    end
+    let _ = DistPeer.stop_listener(st.listener_id)
+    for l in DistPeer.all_links()
+      let _ = DistPeer.close(l.link_id, send_bye)
+    end
+    let _ = cluster_state_set_ext(0, {active: false})
+    return true
+  end
+
+  fn nodes()
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active
+      return []
+    end
+    let self_entry = {...st.self_node, link_id: 0, rtt_ns: 0}
+    let out = [self_entry]
+    for name in keys(st.peers)
+      set out = push(out, st.peers[name])
+    end
+    return out
+  end
+
+  fn node_by_name(name)
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active
+      return nil
+    end
+    if st.self_node.name == name
+      return st.self_node
+    end
+    if has?(st.peers, name)
+      return st.peers[name]
+    end
+    return nil
+  end
+
+  fn link_for(node_name)
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active or !has?(st.peers, node_name)
+      return Result.error_with('noconnection', 'unknown peer ' + node_name)
+    end
+    let p = st.peers[node_name]
+    if p.state == 'dead'
+      return Result.error_with('noconnection', 'peer is dead: ' + node_name)
+    end
+    if p.link_id > 0
+      let ls = DistPeer.status(p.link_id)
+      if ls != nil and (ls.state == 'alive' or ls.state == 'suspect')
+        return Result.ok(ls)
+      end
+    end
+    if p.port > 0
+      return cluster_dial_peer(st, p.host, p.port)
+    end
+    return Result.error_with('noconnection', 'no active link to ' + node_name)
+  end
+
+  fn rpc_node(node_name, channel, req, timeout_ms)
+    let lk = Cluster.link_for(node_name)
+    if Result.error?(lk)
+      return lk
+    end
+    return DistPeer.rpc_value(Result.value(lk), channel, req, timeout_ms)
+  end
+
+  fn send_node(node_name, ftype, channel, payload_val)
+    let lk = Cluster.link_for(node_name)
+    if Result.error?(lk)
+      return lk
+    end
+    return DistPeer.send_value(Result.value(lk), ftype, channel, 0, payload_val)
+  end
+
+  fn broadcast_control(payload_val)
+    let st = cluster_state_get_ext(0)
+    if type(st) != 'object' or !st.active
+      return 0
+    end
+    let sent = 0
+    for k in keys(st.peers)
+      let p = st.peers[k]
+      if p.state != 'dead'
+        let r = Cluster.send_node(k, DistTransport.ft_gossip(), DistTransport.chan_control(), payload_val)
+        if Result.ok?(r)
+          set sent = sent + 1
+        end
+      end
+    end
+    return sent
+  end
+
+  fn on_node_down(cb)
+    return cluster_state_step_ext(0, cluster_step_add_down_cb, cb)
+  end
+
+  fn update_capabilities(job_handlers, actor_defs, load)
+    let patch = {capabilities: {job_handlers: job_handlers, actor_defs: actor_defs}, load: load}
+    let _ = cluster_state_step_ext(0, cluster_step_update_self, patch)
+    return cluster_publish_gossip()
+  end
+
+  fn set_draining(is_draining)
+    let next_s = 'alive'
+    if is_draining
+      set next_s = 'draining'
+    end
+    let _ = cluster_state_step_ext(0, cluster_step_update_self, {state: next_s})
+    let _ = cluster_publish_gossip()
+    let sn = Cluster.self_node()
+    if sn != nil
+      let _ = Cluster.broadcast_control({op: 'member_state', member: sn})
+    end
+    return true
+  end
+
+  fn handle_link_event(ev, on_dead_hook)
+    if ev.kind == 'peer_up' and ev.peer_name != ''
+      let meta = cluster_decode_hello_meta(ev.peer_hello)
+      let _ = cluster_ingest_member({name: ev.peer_name, host: ev.peer_host, port: ev.peer_port, incarnation: ev.peer_incarnation, state: meta.state, compat: meta.compat, capabilities: meta.capabilities}, ev.link_id, ev.rtt_ns)
+      let _ = cluster_publish_gossip()
+      return true
+    end
+    if (ev.kind == 'gossip' or (ev.kind == 'frame' and ev.ftype == DistTransport.ft_gossip())) and len(ev.payload) > 0
+      return cluster_handle_gossip_payload(ev.payload, ev.link_id, ev.rtt_ns)
+    end
+    if ev.kind == 'peer_suspect' and ev.peer_name != ''
+      let _ = cluster_state_step_ext(0, cluster_step_mark_peer_state, {name: ev.peer_name, incarnation: ev.peer_incarnation, next_state: 'suspect'})
+      return true
+    end
+    if ev.kind == 'peer_down' and ev.peer_name != ''
+      let res = cluster_state_step_ext(0, cluster_step_mark_peer_state, {name: ev.peer_name, incarnation: ev.peer_incarnation, next_state: 'dead'})
+      if res.fire and res.node != nil
+        let reason = 'noconnection'
+        if has?(ev, 'reason') and type(ev.reason) == 'string' and ev.reason != ''
+          set reason = ev.reason
+        end
+        on_dead_hook(res.node, reason)
+        for cb in res.callbacks
+          cb({name: res.node.name, host: res.node.host, port: res.node.port, incarnation: res.node.incarnation, reason: reason})
+        end
+      end
+      let _ = cluster_publish_gossip()
+      return true
+    end
+    return false
+  end
+
+  fn handle_control_rpc(req)
+    if type(req) == 'object' and has?(req, 'op') and req.op == 'cluster_sync'
+      if has?(req, 'sender')
+        let _ = cluster_ingest_member(req.sender, 0, 0)
+      end
+      return Result.ok({members: Cluster.nodes()})
+    end
+    return Result.error_with('unknown_control_op', 'unhandled control op')
+  end
+end

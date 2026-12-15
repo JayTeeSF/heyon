@@ -1,0 +1,49 @@
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:HeyHir'
+fn refused(module, label)
+  if HeyHir.validate_module(module).ok
+    fail 'semantic instance checker admitted ' + label
+  end
+end
+program
+  let args = Cli.args()
+  let module = json(Files.read_text(args[0]))
+  if !HeyHir.validate_module(module).ok
+    fail 'semantic instance positive failed'
+  end
+  let checked = 0
+  let position = 0
+  for declaration in module.declarations
+    if declaration.target.kind == 'definition' and declaration.target.unit_id != module.metadata.root_unit_id
+      let index = declaration.semantic_instances
+      for instance in index
+        let same = {...instance,definition_ref:{...instance.definition_ref,function_id:instance.definition_ref.function_id+1}}
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[same]})},'wrong body identity')
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[{...instance,semantic_result:'Bool'}]})},'wrong result')
+        let param = instance.parameters[0]
+        let bad_param = {...param,binding:{...param.binding,node_id:param.binding.node_id+100}}
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[{...instance,parameters:put(instance.parameters,0,bad_param)}]})},'wrong parameter binding')
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[instance,instance]})},'duplicate index')
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[]})},'missing selected body index')
+        refused({...module,declarations:put(module.declarations,position,{...declaration,semantic_instances:[{...instance,body:[]}]})},'duplicate body authority')
+        let retained = []
+        for item in module.items
+          if item.kind != 'function' or to_json(item.target) != to_json(instance.definition_ref)
+            set retained = push(retained,item)
+          end
+        end
+        refused({...module,items:retained},'absent authoritative body')
+        if instance.semantic_result != 'String' or instance.parameters[0].semantic_type != 'String'
+          fail 'concrete foreign semantic signature was retagged'
+        end
+        set checked = checked + 1
+      end
+    end
+    set position = position + 1
+  end
+  if checked != 1
+    fail 'foreign semantic instance corpus changed'
+  end
+  says 'semantic instance checks: PASS foreign=1 refusals=7'
+end

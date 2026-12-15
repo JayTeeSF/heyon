@@ -14,8 +14,8 @@ trap 'rm -rf "$OUT"' EXIT
 DL=''
 [ "$(uname -s)" != Linux ] || DL='-ldl'
 ${CC:-cc} -O0 -g -Wall -Wextra -Werror -std=c11 -pthread -Iruntime -DHEY_VERSION='"gate"' -DHEY_RUNTIME_TEST_HOOKS=1 \
-  $(bin/subcmds/jayotee-openssl-flags cflags) test/fixtures/native/jobs_scale_policy_driver.c \
-  $(bin/subcmds/jayotee-openssl-flags libs) $DL -lm -o "$OUT/probe"
+  $(bin/subcmds/heyon-openssl-flags cflags) test/fixtures/native/jobs_scale_policy_driver.c \
+  $(bin/subcmds/heyon-openssl-flags libs) $DL -lm -o "$OUT/probe"
 
 "$OUT/probe" policy
 "$OUT/probe" climb

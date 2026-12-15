@@ -1,0 +1,50 @@
+# Canonical Hey version API and the single source of active version truth; no second Hey version module may exist.
+
+import 'Text.hey'
+
+fn version_without_alpha_value(value)
+  if Text.ends_with?(value, 'a')
+    return Text.slice(value, 0, len(value) - 1)
+  end
+  return value
+end
+
+fn version_next_semver_value(value)
+  let had_alpha = Text.ends_with?(value, 'a')
+  let clean = version_without_alpha_value(value)
+  let parts = Text.split(clean, '.')
+  if len(parts) != 3
+    return value
+  end
+  let major = parts[0]
+  let minor = parts[1]
+  let patch = Text.parse_int(parts[2])
+  let bumped = major + '.' + minor + '.' + (patch + 1)
+  if had_alpha
+    return bumped + 'a'
+  end
+  return bumped
+end
+
+module Version
+  exposes current, current_tag, next, next_tag, c_define forms: [:qualified]
+  fn current()
+    return '0.1.7'
+  end
+
+  fn current_tag()
+    return 'v' + Version.current()
+  end
+
+  fn next()
+    return version_next_semver_value(Version.current())
+  end
+
+  fn next_tag()
+    return 'v' + Version.next()
+  end
+
+  fn c_define()
+    return '-DHEY_VERSION="' + Version.current() + '"'
+  end
+end

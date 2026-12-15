@@ -95,9 +95,9 @@ class AccumulatorSnapshotLifetimeTest < Minitest::Test
         %t1 = load ptr, ptr %b3.obj
         %t2 = call ptr @hey_llvm_string_acc_cstr(ptr %t1)
         call i32 (ptr, ...) @printf(ptr @.fmt_str, ptr %t2)
-        call void @jyt_llvm_release_string_ptr(ptr %t2)
+        call void @hey_llvm_release_string_ptr(ptr %t2)
         %t3 = load ptr, ptr %b3.obj
-        call void @jyt_llvm_release_value_ptr(ptr %t3)
+        call void @hey_llvm_release_value_ptr(ptr %t3)
         ret i64 1
       }
     LLVM
@@ -116,7 +116,7 @@ class AccumulatorSnapshotLifetimeTest < Minitest::Test
   end
 
   def test_missing_early_duplicate_or_wrong_value_retirement_refuses
-    release = "  call void @jyt_llvm_release_string_ptr(ptr %t2)\n"
+    release = "  call void @hey_llvm_release_string_ptr(ptr %t2)\n"
     variants = [llvm.sub(release, ''), llvm.sub(release, '').sub('  call i32', release + '  call i32'),
       llvm.sub(release, release * 2), llvm.sub('release_string_ptr(ptr %t2)', 'release_string_ptr(ptr %t9)')]
     variants.each { |text| assert_raises(AccumulatorSnapshotLifetime::Error) { AccumulatorSnapshotLifetime.inspect_print(text, plan) } }
@@ -130,10 +130,10 @@ class AccumulatorSnapshotLifetimeTest < Minitest::Test
 
   def test_mutant_removes_exactly_the_selected_owned_retirement
     mutant, evidence = AccumulatorSnapshotLifetime.remove_retirement(llvm, plan)
-    assert_equal "  call void @jyt_llvm_release_string_ptr(ptr %t2)\n", evidence.fetch(:removed_line)
+    assert_equal "  call void @hey_llvm_release_string_ptr(ptr %t2)\n", evidence.fetch(:removed_line)
     assert_equal llvm.lines.size - 1, mutant.lines.size
     assert_includes mutant, '@printf(ptr @.fmt_str, ptr %t2)'
-    assert_includes mutant, '@jyt_llvm_release_value_ptr(ptr %t3)'
+    assert_includes mutant, '@hey_llvm_release_value_ptr(ptr %t3)'
     assert_raises(AccumulatorSnapshotLifetime::Error) { AccumulatorSnapshotLifetime.inspect_print(mutant, plan) }
     assert_raises(AccumulatorSnapshotLifetime::Error) { AccumulatorSnapshotLifetime.remove_retirement(mutant, plan) }
   end

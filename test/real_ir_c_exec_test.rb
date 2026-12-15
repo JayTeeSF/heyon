@@ -3,8 +3,8 @@ require 'json'
 require 'open3'
 require 'digest'
 require 'fileutils'
-# The pipeline under test is the native product: C_PIPELINE, else PIPELINE, else build/jyt-selfc-pipeline-product.
-# Without it the test stops naming the missing executable; it never interprets tools/jyt_selfc_pipeline.jyt.
+# The pipeline under test is the native product: C_PIPELINE, else PIPELINE, else build/hey-selfc-pipeline-product.
+# Without it the test stops naming the missing executable; it never interprets tools/hey_selfc_pipeline.hey.
 ENV['PIPELINE'] = ENV['C_PIPELINE'] if ENV.key?('C_PIPELINE')
 require_relative 'support/native_hey_driver'
 require_relative 'support/real_ir_graph_fixture'
@@ -23,14 +23,14 @@ OUT = if ENV.key?('OUT')
 FileUtils.mkdir_p(OUT)
 
 ENV['XDG_CACHE_HOME'] = File.join(OUT, 'xdg-cache')
-ENV['JYT_CACHE_HOME'] = File.join(OUT, 'hey-cache')
-ENV['JYT_RUN_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'run')
-ENV['JYT_SOURCE_INDEX_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'source-index')
-ENV['JYT_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
-ENV['JYT_RUNTIME_OBJECT_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'runtime-objects')
+ENV['HEY_CACHE_HOME'] = File.join(OUT, 'hey-cache')
+ENV['HEY_RUN_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'run')
+ENV['HEY_SOURCE_INDEX_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'source-index')
+ENV['HEY_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
+ENV['HEY_RUNTIME_OBJECT_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'runtime-objects')
 ENV['TMPDIR'] ||= Dir.tmpdir
-ENV['JYT_ROOT'] = ROOT
-ENV['JYT_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
+ENV['HEY_ROOT'] = ROOT
+ENV['HEY_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
 def need(ok, message)
@@ -39,20 +39,20 @@ end
 
 NATIVE_DRIVER = NativeHeyDriver.pipeline
 
-OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} cflags`.strip.split
-OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags')} libs`.strip.split
+OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} cflags`.strip.split
+OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} libs`.strip.split
 
-# Link ONLY against jyt_runtime_bundle.c — NEVER hey_compiler_nodes_bundle.c!
+# Link ONLY against hey_runtime_bundle.c — NEVER hey_compiler_nodes_bundle.c!
 RUNTIME_OBJ = File.expand_path(ENV.fetch('RUNTIME_OBJ', File.join(OUT, 'hey_runtime.o')))
 unless File.exist?(RUNTIME_OBJ)
   FileUtils.mkdir_p(File.dirname(RUNTIME_OBJ))
   cmd = [
     'clang', '-std=c11', '-O2', '-g', '-fno-common', '-ffunction-sections', '-fdata-sections',
     '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{File.join(ROOT, 'runtime')}", *OPENSSL_CFLAGS,
-    '-c', File.join(ROOT, 'runtime/jyt_runtime_bundle.c'), '-o', RUNTIME_OBJ
+    '-c', File.join(ROOT, 'runtime/hey_runtime_bundle.c'), '-o', RUNTIME_OBJ
   ]
   out_c, err_c, st_c = Open3.capture3(*cmd)
-  raise "failed to compile jyt_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
+  raise "failed to compile hey_runtime_bundle.c: #{out_c}\n#{err_c}" unless st_c.success?
 end
 
 DEAD_STRIP_FLAG = RUBY_PLATFORM.include?('darwin') ? '-Wl,-dead_strip' : '-Wl,--gc-sections'
@@ -62,7 +62,7 @@ def run_pipeline_cli(*args)
 end
 
 MIR_ENVELOPE = begin
-  probe_hey = File.join(OUT, 'envelope_probe.jyt')
+  probe_hey = File.join(OUT, 'envelope_probe.hey')
   probe_adm = File.join(OUT, 'envelope_probe.adm.json')
   probe_hir = File.join(OUT, 'envelope_probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
@@ -139,13 +139,13 @@ def build_c_harness_bin(name, obj_paths, c_source)
 end
 
 def run_native(bin, *args, extra_env: {})
-  env = { 'JYT_RC_ASSERT' => '1', 'JYT_ALLOC_STATS' => '1' }.merge(extra_env)
+  env = { 'HEY_RC_ASSERT' => '1', 'HEY_ALLOC_STATS' => '1' }.merge(extra_env)
   Open3.capture3(env, bin, *args)
 end
 
 def parse_alloc_stats(stderr_text)
-  line = stderr_text.lines.reverse.find { |l| l.start_with?('JYT_ALLOC_STATS ') }
-  need(!line.nil?, "missing JYT_ALLOC_STATS line in stderr:\n#{stderr_text}")
+  line = stderr_text.lines.reverse.find { |l| l.start_with?('HEY_ALLOC_STATS ') }
+  need(!line.nil?, "missing HEY_ALLOC_STATS line in stderr:\n#{stderr_text}")
   JSON.parse(line.sub(/\AHEY_ALLOC_STATS\s+/, ''))
 end
 
@@ -187,9 +187,9 @@ end
 
 def abi_for(rep)
   id = mir_rep_id(rep)
-  return 'JytValue*' if mir_box_rep?(id)
+  return 'HeyValue*' if mir_box_rep?(id)
   case id
-  when mir_rep_id('string16') then 'JytStr'
+  when mir_rep_id('string16') then 'HeyStr'
   when mir_rep_id('range_i64') then '{int64_t, int64_t}'
   when mir_rep_id('region_token') then 'void*'
   when mir_rep_id('f64') then 'double'
@@ -285,11 +285,11 @@ def ret_term(operands, sig)
 end
 
 # ------------------------------------------------------------------------------
-# Prepare all .jyt and synthetic verified-MIR inputs up front for fast batch emission
+# Prepare all .hey and synthetic verified-MIR inputs up front for fast batch emission
 # ------------------------------------------------------------------------------
 
 # 1. Multi-function + CFG parallel-phi loop + mutual recursion + f64 + ranges + BigInt promotion
-hey_multifn = File.join(OUT, 'multifn_cfg.jyt')
+hey_multifn = File.join(OUT, 'multifn_cfg.hey')
 File.write(hey_multifn, <<~HEY)
   fn fib(n)
     if n <= 1
@@ -364,11 +364,11 @@ File.write(hey_multifn, <<~HEY)
   end
 HEY
 
-# 2. JytStr 16-byte ABI + embedded NUL + borrow_slice + to_owned + Json sds_bridge MIR + .jyt program
-hey_strings = File.join(OUT, 'strings_json.jyt')
+# 2. HeyStr 16-byte ABI + embedded NUL + borrow_slice + to_owned + Json sds_bridge MIR + .hey program
+hey_strings = File.join(OUT, 'strings_json.hey')
 File.write(hey_strings, <<~HEY)
-  import '#{File.join(ROOT, 'stdlib', 'Json.jyt')}'
-  import '#{File.join(ROOT, 'stdlib', 'Text.jyt')}'
+  import '#{File.join(ROOT, 'stdlib', 'Json.hey')}'
+  import '#{File.join(ROOT, 'stdlib', 'Text.hey')}'
 
   fn build_greeting(who)
     let acc = 'hello-verified-mir-c-'
@@ -388,7 +388,7 @@ File.write(hey_strings, <<~HEY)
   end
 HEY
 
-# Synthetic MIR for JytStr 16-byte ABI with embedded NUL bytes, JYT_STR_STATIC, borrow_slice & to_owned
+# Synthetic MIR for HeyStr 16-byte ABI with embedded NUL bytes, HEY_STR_STATIC, borrow_slice & to_owned
 f0_str_sig = make_sig([], slot('String', 'string16', 'owned'))
 f0_str_vals = [
   val_rec(0, 'String', 'string16'),
@@ -622,7 +622,7 @@ reuse_mir_json = File.join(OUT, 'reuse_mir.json')
 File.write(reuse_mir_json, JSON.generate(reuse_mir))
 
 # 4. First-class callables (`function_ref` + `call_indirect`) + Actors (`actor`, `spawn`, `send`, `join`)
-hey_closures_actors = File.join(OUT, 'closures_actors.jyt')
+hey_closures_actors = File.join(OUT, 'closures_actors.hey')
 File.write(hey_closures_actors, <<~HEY)
   fn add_scaled(a, b)
     return a * 10 + b
@@ -664,7 +664,7 @@ File.write(hey_closures_actors, <<~HEY)
   end
 HEY
 
-# 5. musttail 100,000-frame tail recursion + JytFrameCleanup (`S` + `v` shadow slots) longjmp unwind + standalone Ruling B3 fail
+# 5. musttail 100,000-frame tail recursion + HeyFrameCleanup (`S` + `v` shadow slots) longjmp unwind + standalone Ruling B3 fail
 worker_sig = make_sig([slot('Int', 'i64', 'none'), slot('Int', 'i64', 'none')], slot('Int', 'i64', 'none'), may_fail: false, allocates: false)
 w_vals = [
   val_rec(0, 'Int', 'i64'),
@@ -784,7 +784,7 @@ musttail_cf_mir = MIR_ENVELOPE.merge(
 musttail_cf_json = File.join(OUT, 'musttail_cf.json')
 File.write(musttail_cf_json, JSON.generate(musttail_cf_mir))
 
-hey_fail_unwind = File.join(OUT, 'fail_unwind.jyt')
+hey_fail_unwind = File.join(OUT, 'fail_unwind.hey')
 File.write(hey_fail_unwind, <<~HEY)
   fn inner_boom(tag)
     let heap_str = 'owned-heap-string-inside-inner-frame-' + tag
@@ -869,10 +869,10 @@ record_case.call('cat1_multifn_cfg_phi_recursion_f64_ranges_and_exact_arith', 'c
 end
 
 # ==============================================================================
-# CASE 2: JytStr 16B ABI, embedded NUL, borrow_slice, sds_bridge, Perceus reuse & determinism
+# CASE 2: HeyStr 16B ABI, embedded NUL, borrow_slice, sds_bridge, Perceus reuse & determinism
 # ==============================================================================
 record_case.call('cat2_heystr_16b_abi_sds_bridge_perceus_reuse_and_determinism', 'cat2_heystr_and_perceus') do |row|
-  # 2A: Standalone .jyt string16 + slice + Text.byte_at + Json sds_bridge
+  # 2A: Standalone .hey string16 + slice + Text.byte_at + Json sds_bridge
   str_bin = build_standalone_bin('strings_json', c_strings)
   out_s, err_s, st_s = run_native(str_bin)
   need(st_s.success?, "strings_json failed (exit #{st_s.exitstatus}):\n#{out_s}\n#{err_s}")
@@ -887,61 +887,61 @@ record_case.call('cat2_heystr_16b_abi_sds_bridge_perceus_reuse_and_determinism',
   need(sha_a == sha_b, "C11 emission must be deterministic under function/target permutation (#{sha_a} != #{sha_b})")
   need(File.read(c_heystr_a).include?('/* hey-mir-c: unit_kind=library */'), 'library MIR must declare unit_kind=library')
 
-  # 2C: Native C ABI interop with 16-byte JytStr by value + Perceus cell reuse + LIFO regions
+  # 2C: Native C ABI interop with 16-byte HeyStr by value + Perceus cell reuse + LIFO regions
   obj_h = clang_c_to_obj(c_heystr_a, File.join(OUT, 'heystr_mir_a.o'))
   obj_r = clang_c_to_obj(c_reuse, File.join(OUT, 'reuse_mir.o'))
   c_harness = <<~C
     #include <stdint.h>
     #include <stdbool.h>
     #include <string.h>
-    #include "jyt_runtime.h"
-    JytStr hey_str_escape_slice(void);
-    int64_t hey_str_nul_and_static_probe(JytStr arg);
-    JytValue *hey_perceus_reuse_obj(JytValue *obj, _Bool branch);
+    #include "hey_runtime.h"
+    HeyStr hey_str_escape_slice(void);
+    int64_t hey_str_nul_and_static_probe(HeyStr arg);
+    HeyValue *hey_perceus_reuse_obj(HeyValue *obj, _Bool branch);
     int64_t hey_region_and_append_reuse(void);
     int main(void) {
-      jyt_runtime_init();
-      jyt_allocations_reset();
+      hey_runtime_init();
+      hey_allocations_reset();
 
-      JytStr short12 = jyt_str_from_bytes("abcdefghijkl", 12);
-      if (jyt_str_class(&short12) != JYT_STR_SHORT) return 41;
+      HeyStr short12 = hey_str_from_bytes("abcdefghijkl", 12);
+      if (hey_str_class(&short12) != HEY_STR_SHORT) return 41;
       int64_t probe = hey_str_nul_and_static_probe(short12);
       if (probe != 116) return 42;
 
-      JytValue *a1 = jyt_llvm_allocations_value();
-      int64_t live_after_static = jyt_llvm_json_get_key_i64(a1, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(a1);
+      HeyValue *a1 = hey_llvm_allocations_value();
+      int64_t live_after_static = hey_llvm_json_get_key_i64(a1, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(a1);
       if (live_after_static != 0) return 43;
 
-      JytStr escaped = hey_str_escape_slice();
-      if (jyt_str_length(&escaped) != 13 || jyt_str_class(&escaped) != JYT_STR_OWNED) return 44;
-      if (memcmp(jyt_str_data(&escaped), "23456789abcde", 13) != 0) return 45;
-      jyt_llvm_string_release(&escaped);
+      HeyStr escaped = hey_str_escape_slice();
+      if (hey_str_length(&escaped) != 13 || hey_str_class(&escaped) != HEY_STR_OWNED) return 44;
+      if (memcmp(hey_str_data(&escaped), "23456789abcde", 13) != 0) return 45;
+      hey_llvm_string_release(&escaped);
 
-      JytValue *seed = jyt_llvm_json_object_literal_seed_value(1);
-      seed = jyt_llvm_json_put_key_i64_owned(seed, JYT_SDS("x"), 32);
-      JytValue *orig_cell = seed;
-      JytValue *reused = hey_perceus_reuse_obj(seed, true);
+      HeyValue *seed = hey_llvm_json_object_literal_seed_value(1);
+      seed = hey_llvm_json_put_key_i64_owned(seed, HEY_SDS("x"), 32);
+      HeyValue *orig_cell = seed;
+      HeyValue *reused = hey_perceus_reuse_obj(seed, true);
       if (reused != orig_cell) return 51;
-      if (jyt_llvm_json_get_key_i64(reused, JYT_SDS("x")) != 42) return 52;
-      jyt_llvm_release_value_ptr(reused);
+      if (hey_llvm_json_get_key_i64(reused, HEY_SDS("x")) != 42) return 52;
+      hey_llvm_release_value_ptr(reused);
 
-      jyt_allocations_reset();
+      hey_allocations_reset();
       int64_t rsum = hey_region_and_append_reuse();
       if (rsum != 21) return 53;
-      JytValue *a2 = jyt_llvm_allocations_value();
-      int64_t live_boxes = jyt_llvm_json_get_key_i64(a2, JYT_SDS("boxes_live"));
-      int64_t live_str = jyt_llvm_json_get_key_i64(a2, JYT_SDS("string_backings_live"));
-      jyt_llvm_release_value_ptr(a2);
+      HeyValue *a2 = hey_llvm_allocations_value();
+      int64_t live_boxes = hey_llvm_json_get_key_i64(a2, HEY_SDS("boxes_live"));
+      int64_t live_str = hey_llvm_json_get_key_i64(a2, HEY_SDS("string_backings_live"));
+      hey_llvm_release_value_ptr(a2);
       if (live_boxes != 0) return 54;
       if (live_str != 0) return 55;
 
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 0;
     }
   C
   h_bin = build_c_harness_bin('heystr_and_reuse', [obj_h, obj_r], c_harness)
-  out_h, err_h, st_h = run_native(h_bin, extra_env: { 'JYT_REGION_STATS' => '1' })
+  out_h, err_h, st_h = run_native(h_bin, extra_env: { 'HEY_REGION_STATS' => '1' })
   need(st_h.success?, "heystr_and_reuse failed (exit #{st_h.exitstatus}):\n#{out_h}\n#{err_h}")
   row[:c_sha256] = sha_a
   row[:in_place_cell_reused] = true
@@ -967,39 +967,39 @@ record_case.call('cat3_closures_function_ref_call_indirect_and_actors', 'cat3_cl
 end
 
 # ==============================================================================
-# CASE 4: Clang musttail 100k tail-calls, JytFrameCleanup longjmp unwind & Ruling B3 exit 1
+# CASE 4: Clang musttail 100k tail-calls, HeyFrameCleanup longjmp unwind & Ruling B3 exit 1
 # ==============================================================================
 record_case.call('cat4_musttail_100k_and_exception_cleanup_frame_unwind', 'cat4_musttail_and_exceptions') do |row|
   c_mt_text = File.read(c_musttail_cf)
-  need(c_mt_text.include?('JYT_MIR_WEAK int64_t hey_tail_sum('), 'linkonce_odr must emit JYT_MIR_WEAK in C11')
-  need(c_mt_text.include?('JYT_MIR_MUSTTAIL_RET(hey_tail_sum('), 'musttail call must emit JYT_MIR_MUSTTAIL_RET')
+  need(c_mt_text.include?('HEY_MIR_WEAK int64_t hey_tail_sum('), 'linkonce_odr must emit HEY_MIR_WEAK in C11')
+  need(c_mt_text.include?('HEY_MIR_MUSTTAIL_RET(hey_tail_sum('), 'musttail call must emit HEY_MIR_MUSTTAIL_RET')
 
   obj_mt = clang_c_to_obj(c_musttail_cf, File.join(OUT, 'musttail_cf.o'))
   c_mt_harness = <<~C
     #include <stdint.h>
     #include <stdbool.h>
-    #include "jyt_runtime.h"
+    #include "hey_runtime.h"
     int64_t hey_tail_sum_run(int64_t n);
     int64_t hey_cf_unwind(_Bool ok);
     static int64_t run_fail_path(void) {
       return hey_cf_unwind(false);
     }
     int main(void) {
-      jyt_runtime_init();
+      hey_runtime_init();
       int64_t sum = hey_tail_sum_run(100000);
       if (sum != 5000050000LL) return 31;
       if (hey_cf_unwind(true) != 77) return 32;
-      jyt_runtime_error_silence_push();
-      int64_t fail_status = jyt_runtime_run_entry(run_fail_path);
-      jyt_runtime_error_silence_pop();
+      hey_runtime_error_silence_push();
+      int64_t fail_status = hey_runtime_run_entry(run_fail_path);
+      hey_runtime_error_silence_pop();
       if (fail_status != 70) return 33;
-      JytValue *allocs = jyt_llvm_allocations_value();
-      int64_t live_str = jyt_llvm_json_get_key_i64(allocs, JYT_SDS("string_backings_live"));
-      int64_t live_boxes = jyt_llvm_json_get_key_i64(allocs, JYT_SDS("boxes_live"));
-      jyt_llvm_release_value_ptr(allocs);
+      HeyValue *allocs = hey_llvm_allocations_value();
+      int64_t live_str = hey_llvm_json_get_key_i64(allocs, HEY_SDS("string_backings_live"));
+      int64_t live_boxes = hey_llvm_json_get_key_i64(allocs, HEY_SDS("boxes_live"));
+      hey_llvm_release_value_ptr(allocs);
       if (live_str != 0) return 34;
       if (live_boxes != 0) return 35;
-      jyt_runtime_shutdown();
+      hey_runtime_shutdown();
       return 0;
     }
   C
@@ -1007,7 +1007,7 @@ record_case.call('cat4_musttail_100k_and_exception_cleanup_frame_unwind', 'cat4_
   out_mt, err_mt, st_mt = run_native(mt_bin)
   need(st_mt.success?, "musttail_cf failed (exit #{st_mt.exitstatus}):\n#{out_mt}\n#{err_mt}")
 
-  # Standalone .jyt nested frame unwind on `fail` -> Ruling B3 exit status 1 and 0 leaked strings!
+  # Standalone .hey nested frame unwind on `fail` -> Ruling B3 exit status 1 and 0 leaked strings!
   fail_bin = build_standalone_bin('fail_unwind', c_fail_unwind)
   _, err_f, st_f = run_native(fail_bin)
   need(st_f.exitstatus == 1, "expected Ruling B3 exit status 1 on unhandled fail, got #{st_f.exitstatus}:\n#{err_f}")
@@ -1030,11 +1030,11 @@ record_case.call('cat5_unverified_mir_gate_and_zero_bridge_seed_build', 'cat5_se
   bad_c_path   = File.join(OUT, 'tampered_unverified.c')
   File.write(bad_mir_path, JSON.generate(bad_mir))
   _, err_bad, st_bad = run_pipeline_cli('emit-c', bad_mir_path, bad_c_path)
-  need(!st_bad.success?, 'JytMirC / emit-c must reject tampered unverified MIR')
-  need(!File.exist?(bad_c_path), 'emit-c must not write output file when JytMirVerify fails')
+  need(!st_bad.success?, 'HeyMirC / emit-c must reject tampered unverified MIR')
+  need(!File.exist?(bad_c_path), 'emit-c must not write output file when HeyMirVerify fails')
 
   # 5B: End-to-end tools/update_seed.rb --lower + tools/build_from_seed.sh without hey_compiler_nodes_bundle.c
-  seed_fixture = File.join(OUT, 'seed_micro_app.jyt')
+  seed_fixture = File.join(OUT, 'seed_micro_app.hey')
   File.write(seed_fixture, <<~HEY)
     fn compute_seed_magic(n)
       let acc = 0
@@ -1063,7 +1063,7 @@ record_case.call('cat5_unverified_mir_gate_and_zero_bridge_seed_build', 'cat5_se
 
   seed_dir = File.join(OUT, 'generated_seed')
   work_dir = File.join(OUT, 'seed_lower_work')
-  hey_boot = File.join(ROOT, 'build/jyt-bootstrap')
+  hey_boot = File.join(ROOT, 'build/hey-bootstrap')
   boot_c = [File.join(ROOT, 'build/bootstrap'), File.join(ROOT, 'bootstrap')].find { |p| File.executable?(p) }
   out_u, err_u, st_u = Open3.capture3(
     hey_boot, 'update-seed',
@@ -1087,7 +1087,7 @@ record_case.call('cat5_unverified_mir_gate_and_zero_bridge_seed_build', 'cat5_se
   need(!receipt_raw.include?('compiler_nodes'), "seed receipt must NOT reference hey_compiler_nodes_bundle.c: #{receipt_raw}")
   need(receipt['execution_inputs']['inputs'].length == 4, "expected 4 seed inputs (manifest, sums, unit tar.xz, hey_runtime.o): #{receipt.inspect}")
 
-  out_run, err_run, st_run = Open3.capture3({ 'JYT_RC_ASSERT' => '1' }, seeded_bin)
+  out_run, err_run, st_run = Open3.capture3({ 'HEY_RC_ASSERT' => '1' }, seeded_bin)
   need(st_run.success?, "seeded binary failed:\n#{out_run}\n#{err_run}")
   need(out_run.strip == 'seed_magic=91', "unexpected seeded binary output: #{out_run.inspect}")
   row[:seed_file_sha256] = manifest['units'][0]['file_sha256']

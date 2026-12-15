@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
-# tools/check_citations.jyt --relocate, proven on fixtures the tree cannot change (test/fixtures/citations/relocate/).
+# tools/check_citations.hey --relocate, proven on fixtures the tree cannot change (test/fixtures/citations/relocate/).
 # A scratch Git root holds a cited file committed in its old form and then replaced by its moved form; the docs
 # cite the old line numbers and quote the line. Required:
 #   moved_unique  every quote occurs exactly once in the moved file: the numbers are rewritten in place;
@@ -15,8 +15,8 @@ require 'open3'
 require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
-hey_bin = File.executable?(File.join(root, 'build/jayotee')) ? File.join(root, 'build/jayotee') : File.join(root, 'bin/jayotee')
-tool = File.join(root, 'tools/check_citations.jyt')
+hey_bin = File.executable?(File.join(root, 'build/heyon')) ? File.join(root, 'build/heyon') : File.join(root, 'bin/heyon')
+tool = File.join(root, 'tools/check_citations.hey')
 fixtures = File.join(root, 'test/fixtures/citations/relocate')
 docs = %w[moved_unique ambiguous gone unchanged range]
 fail_check = ->(message) { abort "citation_relocate=FAIL #{message}" }

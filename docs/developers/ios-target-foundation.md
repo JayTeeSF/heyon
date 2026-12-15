@@ -1,14 +1,14 @@
 # iOS and iPadOS target foundation
 
-JAyoTee has one maintained native iOS direction plus a structural object-emission surface:
+Heyon has one maintained native iOS direction plus a structural object-emission surface:
 
-- [`jayotee mobile ios native-app`](ios-native-app.md) lowers ordinary JAyoTee through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
-- `jayotee mobile ios sdk` emits structural device/simulator probe objects;
+- [`heyon mobile ios native-app`](ios-native-app.md) lowers ordinary Heyon through HIR/MIR/direct LLVM into an iOS Mach-O object and links a UIKit application;
+- `heyon mobile ios sdk` emits structural device/simulator probe objects;
 
 ## Check the native prerequisites
 
 ```sh
-./bin/jayotee mobile ios doctor
+./bin/heyon mobile ios doctor
 ```
 
 On macOS with Xcode installed, the doctor reports:
@@ -24,7 +24,7 @@ emission, but Apple SDK linking and signing remain unavailable.
 ## Emit the structural SDK candidate
 
 ```sh
-./bin/jayotee mobile ios sdk --out build/hey-ios-sdk
+./bin/heyon mobile ios sdk --out build/hey-ios-sdk
 ```
 
 The command emits:
@@ -52,14 +52,14 @@ The structural bundle currently proves:
 
 The structural SDK alone does not prove:
 
-- application behavior from ordinary JAyoTee;
+- application behavior from ordinary Heyon;
 - simulator launch;
 - real-device launch;
 - code signing or provisioning profiles;
 - signed IPA production;
 - App Store submission.
 
-The direct-native application command now closes UIKit linking and direct JAyoTee function invocation. Device signing, provisioning, archive/IPA generation, and App Store validation remain separate evidence levels.
+The direct-native application command now closes UIKit linking and direct Heyon function invocation. Device signing, provisioning, archive/IPA generation, and App Store validation remain separate evidence levels.
 
 ## Canonical `$HOME/dev` commands
 

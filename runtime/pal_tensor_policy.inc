@@ -11,7 +11,7 @@
  * Properties:
  *   - Hardware profile calibrated once at backend init (Accelerate AMX /
  *     OpenBLAS / scalar CPU vs Metal / CUDA).
- *   - JYT_TENSOR_DEVICE environment override cached once at backend init
+ *   - HEY_TENSOR_DEVICE environment override cached once at backend init
  *     (zero getenv() calls on hot op paths) and applied uniformly.
  *   - 100% deterministic: zero mutable call counters or cold/warm flips.
  *   - Explicit Device.gpu() fails loudly on unsupported dtype/params/backend
@@ -19,17 +19,17 @@
  * ============================================================================ */
 
 typedef enum {
-  JYT_TOP_MATMUL       = 0,
-  JYT_TOP_GRAPH        = 1,
-  JYT_TOP_ARGMAX_ROWS  = 2,
-  JYT_TOP_TOP_K_ROWS   = 3,
-  JYT_TOP_FLASH_ATTN   = 4,
-  JYT_TOP_MATMUL_QUANT = 5,
-  JYT_TOP_ELEMENTWISE  = 6
-} JytTensorOpKind;
+  HEY_TOP_MATMUL       = 0,
+  HEY_TOP_GRAPH        = 1,
+  HEY_TOP_ARGMAX_ROWS  = 2,
+  HEY_TOP_TOP_K_ROWS   = 3,
+  HEY_TOP_FLASH_ATTN   = 4,
+  HEY_TOP_MATMUL_QUANT = 5,
+  HEY_TOP_ELEMENTWISE  = 6
+} HeyTensorOpKind;
 
-typedef struct JytTensorOpWork {
-  JytTensorOpKind kind;
+typedef struct HeyTensorOpWork {
+  HeyTensorOpKind kind;
   const char *op_name;
   uint8_t dtype;
   int gpu_dtype_ok;
@@ -48,20 +48,20 @@ typedef struct JytTensorOpWork {
   int is_skinny;
   int all_resident;
   int has_f16;
-} JytTensorOpWork;
+} HeyTensorOpWork;
 
-typedef struct JytTensorPolicyDecision {
+typedef struct HeyTensorPolicyDecision {
   uint8_t effective_dev;
   int env_forced;
   int want_gpu;
   int ok;
   const char *reason;
   char error_msg[256];
-} JytTensorPolicyDecision;
+} HeyTensorPolicyDecision;
 
-static void jyt_tensor_hw_profile_init_cpu(JytTensorHwProfile *prof) {
-  prof->has_accelerate = jyt_tb.accelerate_available ? 1 : 0;
-  prof->has_openblas = jyt_tb.openblas_available ? 1 : 0;
+static void hey_tensor_hw_profile_init_cpu(HeyTensorHwProfile *prof) {
+  prof->has_accelerate = hey_tb.accelerate_available ? 1 : 0;
+  prof->has_openblas = hey_tb.openblas_available ? 1 : 0;
 
   if (prof->has_accelerate) {
     prof->cpu_dispatch_us = 15.0;
@@ -87,9 +87,9 @@ static void jyt_tensor_hw_profile_init_cpu(JytTensorHwProfile *prof) {
   }
 }
 
-static void jyt_tensor_hw_profile_init_gpu(JytTensorHwProfile *prof) {
-  prof->is_metal = jyt_tb.metal_available ? 1 : 0;
-  prof->is_cuda = jyt_tb.cuda_available ? 1 : 0;
+static void hey_tensor_hw_profile_init_gpu(HeyTensorHwProfile *prof) {
+  prof->is_metal = hey_tb.metal_available ? 1 : 0;
+  prof->is_cuda = hey_tb.cuda_available ? 1 : 0;
   prof->has_gpu = (prof->is_metal || prof->is_cuda) ? 1 : 0;
 
   if (prof->is_metal) {
@@ -103,11 +103,11 @@ static void jyt_tensor_hw_profile_init_gpu(JytTensorHwProfile *prof) {
     prof->gpu_bytes_per_us = 2.5e5;
     prof->gpu_stage_bytes_per_us = 3.0e4;
 #if defined(__APPLE__)
-    prof->max_gpu_buf_bytes = (double)jyt_tb.mtl_max_buffer_length;
+    prof->max_gpu_buf_bytes = (double)hey_tb.mtl_max_buffer_length;
 #else
     prof->max_gpu_buf_bytes = 0.0;
 #endif
-    prof->gpu_mem_limit_bytes = (double)jyt_tb.gpu_memory_bytes * 0.75;
+    prof->gpu_mem_limit_bytes = (double)hey_tb.gpu_memory_bytes * 0.75;
   } else if (prof->is_cuda) {
     prof->gpu_dispatch_us = 350.0;
     prof->gpu_graph_dispatch_us = 420.0;
@@ -122,62 +122,62 @@ static void jyt_tensor_hw_profile_init_gpu(JytTensorHwProfile *prof) {
     prof->gpu_mem_limit_bytes = 0.0;
   }
 
-  /* Cache JYT_TENSOR_DEVICE once at backend init. */
+  /* Cache HEY_TENSOR_DEVICE once at backend init. */
   prof->env_override_valid = 1;
   prof->env_override_active = 0;
-  prof->env_override_dev = JYT_TENSOR_DEV_AUTO;
+  prof->env_override_dev = HEY_TENSOR_DEV_AUTO;
   prof->env_override_err[0] = '\0';
-  const char *env = getenv("JYT_TENSOR_DEVICE");
+  const char *env = getenv("HEY_TENSOR_DEVICE");
   if (!env || !env[0] || strcmp(env, "auto") == 0) return;
   if (strcmp(env, "cpu") == 0) {
     prof->env_override_active = 1;
-    prof->env_override_dev = JYT_TENSOR_DEV_CPU;
+    prof->env_override_dev = HEY_TENSOR_DEV_CPU;
   } else if (strcmp(env, "scalar") == 0) {
     prof->env_override_active = 1;
-    prof->env_override_dev = JYT_TENSOR_DEV_SCALAR;
+    prof->env_override_dev = HEY_TENSOR_DEV_SCALAR;
   } else if (strcmp(env, "gpu") == 0 || strcmp(env, "metal") == 0 || strcmp(env, "cuda") == 0) {
     if (strcmp(env, "metal") == 0 && !prof->is_metal) {
       prof->env_override_valid = 0;
       snprintf(prof->env_override_err, sizeof(prof->env_override_err), "%s",
-               "tensor: JYT_TENSOR_DEVICE=metal requested but Metal GPU backend is unavailable on this host");
+               "tensor: HEY_TENSOR_DEVICE=metal requested but Metal GPU backend is unavailable on this host");
     } else if (strcmp(env, "cuda") == 0 && !prof->is_cuda) {
       prof->env_override_valid = 0;
       snprintf(prof->env_override_err, sizeof(prof->env_override_err), "%s",
-               "tensor: JYT_TENSOR_DEVICE=cuda requested but CUDA GPU backend is unavailable on this host");
+               "tensor: HEY_TENSOR_DEVICE=cuda requested but CUDA GPU backend is unavailable on this host");
     } else if (!prof->has_gpu) {
       prof->env_override_valid = 0;
       snprintf(prof->env_override_err, sizeof(prof->env_override_err), "%s",
-               "tensor: JYT_TENSOR_DEVICE=gpu requested but no GPU backend (Metal/CUDA) is available on this host");
+               "tensor: HEY_TENSOR_DEVICE=gpu requested but no GPU backend (Metal/CUDA) is available on this host");
     } else {
       prof->env_override_active = 1;
-      prof->env_override_dev = JYT_TENSOR_DEV_GPU;
+      prof->env_override_dev = HEY_TENSOR_DEV_GPU;
     }
   } else {
     prof->env_override_valid = 0;
     snprintf(prof->env_override_err, sizeof(prof->env_override_err), "%s",
-             "tensor: invalid JYT_TENSOR_DEVICE (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')");
+             "tensor: invalid HEY_TENSOR_DEVICE (expected 'auto', 'cpu', 'gpu', 'metal', 'cuda', or 'scalar')");
   }
 }
 
-static inline void jyt_tensor_record_dispatch(uint8_t dtype, uint8_t dev_req, const char *backend,
+static inline void hey_tensor_record_dispatch(uint8_t dtype, uint8_t dev_req, const char *backend,
                                               const char *policy_reason, const char *fallback_reason) {
-  jyt_tensor_last_dtype = jyt_tensor_dtype_name(dtype);
-  jyt_tensor_last_device_req = jyt_tensor_device_name(dev_req);
-  jyt_tensor_last_backend = backend ? backend : "none";
-  jyt_tensor_last_policy_reason = policy_reason ? policy_reason : "";
-  jyt_tensor_last_fallback_reason = fallback_reason ? fallback_reason : "";
+  hey_tensor_last_dtype = hey_tensor_dtype_name(dtype);
+  hey_tensor_last_device_req = hey_tensor_device_name(dev_req);
+  hey_tensor_last_backend = backend ? backend : "none";
+  hey_tensor_last_policy_reason = policy_reason ? policy_reason : "";
+  hey_tensor_last_fallback_reason = fallback_reason ? fallback_reason : "";
 }
 
-static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile *prof,
-                                                        const JytTensorOpWork *w,
+static HeyTensorPolicyDecision hey_tensor_policy_choose(const HeyTensorHwProfile *prof,
+                                                        const HeyTensorOpWork *w,
                                                         uint8_t req_dev) {
-  JytTensorPolicyDecision d;
+  HeyTensorPolicyDecision d;
   memset(&d, 0, sizeof(d));
   d.effective_dev = req_dev;
   d.ok = 1;
   d.reason = "";
 
-  if (d.effective_dev == JYT_TENSOR_DEV_AUTO) {
+  if (d.effective_dev == HEY_TENSOR_DEV_AUTO) {
     if (!prof->env_override_valid) {
       d.ok = 0;
       snprintf(d.error_msg, sizeof(d.error_msg), "%s", prof->env_override_err);
@@ -189,17 +189,17 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     }
   }
 
-  if (d.effective_dev == JYT_TENSOR_DEV_CPU) {
+  if (d.effective_dev == HEY_TENSOR_DEV_CPU) {
     d.want_gpu = 0;
     d.reason = d.env_forced ? "env_forced_cpu" : "forced_cpu";
     return d;
   }
-  if (d.effective_dev == JYT_TENSOR_DEV_SCALAR) {
+  if (d.effective_dev == HEY_TENSOR_DEV_SCALAR) {
     d.want_gpu = 0;
     d.reason = d.env_forced ? "env_forced_scalar" : "forced_scalar";
     return d;
   }
-  if (d.effective_dev == JYT_TENSOR_DEV_GPU) {
+  if (d.effective_dev == HEY_TENSOR_DEV_GPU) {
     const char *op = w->op_name ? w->op_name : "tensor";
     if (!prof->has_gpu) {
       d.ok = 0;
@@ -211,7 +211,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
       d.ok = 0;
       snprintf(d.error_msg, sizeof(d.error_msg),
                "%s: explicit Device.gpu() does not support dtype '%s' on %s backend",
-               op, jyt_tensor_dtype_name(w->dtype), prof->is_metal ? "Metal" : "CUDA");
+               op, hey_tensor_dtype_name(w->dtype), prof->is_metal ? "Metal" : "CUDA");
       return d;
     }
     if (!w->gpu_param_ok) {
@@ -235,7 +235,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     d.want_gpu = 0;
     if (w->gpu_unsupported_reason && w->gpu_unsupported_reason[0]) {
       d.reason = w->gpu_unsupported_reason;
-    } else if (w->dtype == JYT_TENSOR_F64 && prof->is_metal) {
+    } else if (w->dtype == HEY_TENSOR_F64 && prof->is_metal) {
       d.reason = "unsupported_dtype_f64_on_metal";
     } else {
       d.reason = "unsupported_dtype_on_gpu";
@@ -260,17 +260,17 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_MATMUL) {
+  if (w->kind == HEY_TOP_MATMUL) {
     double intensity = (w->io_bytes > 0.0) ? (w->flops / w->io_bytes) : 0.0;
-    if (w->dtype == JYT_TENSOR_F32 && (w->is_skinny || intensity < 16.0)) {
+    if (w->dtype == HEY_TENSOR_F32 && (w->is_skinny || intensity < 16.0)) {
       d.want_gpu = 0;
       d.reason = "auto_cpu_low_intensity";
       return d;
     }
     double cpu_us = prof->cpu_dispatch_us;
-    if (w->dtype == JYT_TENSOR_F16 || w->dtype == JYT_TENSOR_BF16) {
+    if (w->dtype == HEY_TENSOR_F16 || w->dtype == HEY_TENSOR_BF16) {
       cpu_us += (w->io_bytes / prof->cpu_f16_conv_bytes_per_us) + (w->flops / prof->cpu_flops_per_us_f32);
-    } else if (w->dtype == JYT_TENSOR_F64) {
+    } else if (w->dtype == HEY_TENSOR_F64) {
       cpu_us += (w->flops / prof->cpu_flops_per_us_f64) + (w->io_bytes / prof->cpu_bytes_per_us);
     } else {
       cpu_us += (w->flops / prof->cpu_flops_per_us_f32) + (w->io_bytes / prof->cpu_bytes_per_us);
@@ -278,12 +278,12 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
 
     double stage_us = w->non_resident_bytes / prof->gpu_stage_bytes_per_us;
     double gpu_compute_us = 0.0;
-    if (w->dtype == JYT_TENSOR_F16) {
+    if (w->dtype == HEY_TENSOR_F16) {
       gpu_compute_us = (w->flops / prof->gpu_flops_per_us_f16) + (w->io_bytes / prof->gpu_bytes_per_us);
-    } else if (w->dtype == JYT_TENSOR_BF16) {
+    } else if (w->dtype == HEY_TENSOR_BF16) {
       gpu_compute_us = (prof->is_metal ? 150.0 : 0.0) + (w->flops / prof->gpu_flops_per_us_bf16) +
                        (w->io_bytes / (prof->is_metal ? 1.0e5 : prof->gpu_bytes_per_us));
-    } else if (w->dtype == JYT_TENSOR_F64) {
+    } else if (w->dtype == HEY_TENSOR_F64) {
       gpu_compute_us = (w->flops / prof->gpu_flops_per_us_f64) + (w->io_bytes / prof->gpu_bytes_per_us);
     } else {
       gpu_compute_us = (w->flops / prof->gpu_flops_per_us_f32) + (w->io_bytes / prof->gpu_bytes_per_us);
@@ -304,7 +304,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     }
     d.want_gpu = 1;
     if (prof->is_metal) {
-      if (w->dtype == JYT_TENSOR_F16 || w->dtype == JYT_TENSOR_BF16) {
+      if (w->dtype == HEY_TENSOR_F16 || w->dtype == HEY_TENSOR_BF16) {
         d.reason = "auto_metal_f16_threshold";
       } else if (w->all_resident) {
         d.reason = "auto_metal_device_resident";
@@ -317,7 +317,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_GRAPH) {
+  if (w->kind == HEY_TOP_GRAPH) {
     if (w->compute_ops == 0u) {
       d.want_gpu = 0;
       d.reason = "auto_cpu_graph_small_work";
@@ -359,8 +359,8 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_ARGMAX_ROWS) {
-    size_t thresh = (w->dtype == JYT_TENSOR_F16) ? 262144u : (w->all_resident ? 1048576u : 2097152u);
+  if (w->kind == HEY_TOP_ARGMAX_ROWS) {
+    size_t thresh = (w->dtype == HEY_TENSOR_F16) ? 262144u : (w->all_resident ? 1048576u : 2097152u);
     if (w->rows >= 64u && w->numel >= thresh) {
       d.want_gpu = 1;
       d.reason = prof->is_metal
@@ -373,8 +373,8 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_TOP_K_ROWS) {
-    size_t thresh = (w->dtype == JYT_TENSOR_F16) ? 131072u : (w->all_resident ? 524288u : 1048576u);
+  if (w->kind == HEY_TOP_TOP_K_ROWS) {
+    size_t thresh = (w->dtype == HEY_TENSOR_F16) ? 131072u : (w->all_resident ? 524288u : 1048576u);
     if (w->rows >= 64u && w->numel >= thresh) {
       d.want_gpu = 1;
       d.reason = prof->is_metal
@@ -387,7 +387,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_FLASH_ATTN) {
+  if (w->kind == HEY_TOP_FLASH_ATTN) {
     double cpu_us = prof->cpu_dispatch_us + (w->flops / (prof->cpu_flops_per_us_f32 * 0.20));
     double gpu_us = prof->gpu_dispatch_us + (w->flops / prof->gpu_flops_per_us_f32) +
                     (w->non_resident_bytes / prof->gpu_stage_bytes_per_us);
@@ -401,7 +401,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  if (w->kind == JYT_TOP_MATMUL_QUANT) {
+  if (w->kind == HEY_TOP_MATMUL_QUANT) {
     double cpu_us = prof->cpu_dispatch_us + (w->flops / (prof->cpu_flops_per_us_f32 * 0.15));
     double gpu_us = prof->gpu_dispatch_us + (w->flops / prof->gpu_flops_per_us_f32) +
                     (w->non_resident_bytes / prof->gpu_stage_bytes_per_us);
@@ -415,7 +415,7 @@ static JytTensorPolicyDecision jyt_tensor_policy_choose(const JytTensorHwProfile
     return d;
   }
 
-  /* JYT_TOP_ELEMENTWISE (norms, activations, adamw, dequant, softmax). */
+  /* HEY_TOP_ELEMENTWISE (norms, activations, adamw, dequant, softmax). */
   double cpu_elem_us = prof->cpu_dispatch_us + (w->io_bytes / prof->cpu_elem_bytes_per_us);
   double gpu_elem_us = prof->gpu_dispatch_us + (w->io_bytes / prof->gpu_bytes_per_us) +
                        (w->non_resident_bytes / prof->gpu_stage_bytes_per_us);

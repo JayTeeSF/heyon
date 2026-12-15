@@ -1,10 +1,10 @@
 # Fields, callable fields, and receiver calls
 
-JAyoTee uses dot syntax for fixed fields and for statically resolved receiver calls. The parser records the shape; the resolver selects the binding.
+Heyon uses dot syntax for fixed fields and for statically resolved receiver calls. The parser records the shape; the resolver selects the binding.
 
 ## Fixed fields
 
-```jayotee
+```heyon
 let user = {
   name: 'Ada',
   profile: {city: 'San Francisco'},
@@ -18,7 +18,7 @@ says user.friends[0].name
 
 For an identifier-like key, `value.name` reads that fixed field. Brackets are the general form for a computed or punctuated key:
 
-```jayotee
+```heyon
 let field = 'name'
 says user[field]
 
@@ -39,7 +39,7 @@ the named function directly.
 
 Field access does not make records mutable:
 
-```jayotee
+```heyon
 let user = {name: 'Ada', visits: 2}
 let next = {...user, visits: user.visits + 1}
 ```
@@ -50,7 +50,7 @@ Assignments such as `user.visits = 3` and `user['visits'] = 3` are not mutation 
 
 A field may contain a callable:
 
-```jayotee
+```heyon
 let action = {run: process}
 action.run(payload)
 ```
@@ -61,8 +61,8 @@ That invokes the callable stored in `run` with the explicit arguments shown. It 
 
 A function exposed for dotted use inserts the receiver as argument one:
 
-```jayotee
-import './accounts.jyt' exposing: [deposit] forms: [:dotted]
+```heyon
+import './accounts.hey' exposing: [deposit] forms: [:dotted]
 
 let updated = account.deposit(25)
 # deposit(account, 25)
@@ -76,7 +76,7 @@ When `value.name(...)` could mean either a callable field or an imported receive
 
 Make the intent explicit by using one of these forms:
 
-```jayotee
+```heyon
 value['name'](argument)       # callable field
 Module.name(value, argument)  # qualified module function
 renamed(value, argument)      # aliased unqualified import

@@ -1,9 +1,9 @@
 #!/bin/sh
 # A production distribution of a Hey program is its native binary and nothing that can compile Hey:
-#   1. `make dist-app RUN_APP=<built program>` stages the run bundle (tools/jyt_dist_stage.jyt --kind run);
+#   1. `make dist-app RUN_APP=<built program>` stages the run bundle (tools/hey_dist_stage.hey --kind run);
 #   2. the bundle holds bin/<app> and its status record only: no driver, pipeline, resolver, toolchain tool,
 #      stdlib source or archive, runtime object or seed, and no developer interpreter (hey, SDK-only);
-#   3. the program runs from a directory outside any checkout with an empty environment (no JYT_ROOT, no SDK);
+#   3. the program runs from a directory outside any checkout with an empty environment (no HEY_ROOT, no SDK);
 #   4. the dynamic libraries it loads at startup are listed, and none lies in the checkout or an SDK.
 # RED controls: a bundle with the toolchain tool, or with the interpreter front hey, is refused by check 2.
 set -eu
@@ -13,10 +13,10 @@ trap 'rm -rf "$WORK"' EXIT
 for v in $(env | sed -n 's/^\(HEY_[A-Z0-9_]*\)=.*/\1/p; s/^\(HTGZ_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 fail() { echo "run bundle: FAIL: $*" >&2; exit 1; }
 
-printf 'program\n  says "bundled app"\nend\n' > "$WORK/app.jyt"
-env JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
-  HEY_SELFC_SEED_COMPILER="$ROOT/build/jyt-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/jyt-resolve" \
-  "$ROOT/build/jyt-selfc" "$WORK/app.jyt" -o "$WORK/app" > "$WORK/build.log" 2>&1 \
+printf 'program\n  says "bundled app"\nend\n' > "$WORK/app.hey"
+env HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
+  HEY_SELFC_SEED_COMPILER="$ROOT/build/hey-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/hey-resolve" \
+  "$ROOT/build/hey-selfc" "$WORK/app.hey" -o "$WORK/app" > "$WORK/build.log" 2>&1 \
   || { cat "$WORK/build.log" >&2; fail 'the program did not build'; }
 make -C "$ROOT" --no-print-directory dist-app RUN_APP="$WORK/app" RUN_APP_NAME=app RUN_BUNDLE_DIR="$WORK/bundle" > "$WORK/dist.log" 2>&1 \
   || { cat "$WORK/dist.log" >&2; fail 'make dist-app failed'; }
@@ -37,10 +37,10 @@ grep -q '^recipient_compile=false$' "$WORK/bundle/lib/hey/toolchain/STATUS.md" |
 
 # RED control: a compiler executable in the bundle is refused.
 cp -R "$WORK/bundle" "$WORK/red"
-cp "$ROOT/build/jyt-toolchain" "$WORK/red/bin/hey-toolchain"
+cp "$ROOT/build/hey-toolchain" "$WORK/red/bin/hey-toolchain"
 if compiler_free "$WORK/red" > /dev/null; then fail 'RED control: a bundle with the toolchain tool was accepted'; fi
 rm -rf "$WORK/red"; cp -R "$WORK/bundle" "$WORK/red"
-printf '#!/bin/sh\n' > "$WORK/red/bin/jayotee"; chmod +x "$WORK/red/bin/jayotee"
+printf '#!/bin/sh\n' > "$WORK/red/bin/heyon"; chmod +x "$WORK/red/bin/heyon"
 if compiler_free "$WORK/red" > /dev/null; then fail 'RED control: a bundle with the interpreter front hey was accepted'; fi
 
 mkdir "$WORK/elsewhere"

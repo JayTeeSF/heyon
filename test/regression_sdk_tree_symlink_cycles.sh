@@ -14,7 +14,7 @@ ln -s . "$source/System/Library/Frameworks/Ruby.framework/Versions/2.6/Headers/r
 ln -s 2.6 "$source/System/Library/Frameworks/Ruby.framework/Versions/Current"
 ln -s Versions/Current/Headers "$source/System/Library/Frameworks/Ruby.framework/Headers"
 
-./bin/subcmds/jayotee-copy-tree-preserving-links "$source" "$destination"
+./bin/subcmds/heyon-copy-tree-preserving-links "$source" "$destination"
 
 ruby_cycle="$destination/System/Library/Frameworks/Ruby.framework/Versions/2.6/Headers/ruby/ruby"
 current="$destination/System/Library/Frameworks/Ruby.framework/Versions/Current"

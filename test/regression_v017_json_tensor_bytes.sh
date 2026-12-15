@@ -1,19 +1,19 @@
 #!/usr/bin/env sh
 # Regression test for v0.1.7 Track C:
-#   - Pillar 1: Pure-JAyoTee Json.decode / Json.decode_result (RFC 8259 + error parity + RC/scribble safety),
-#               jyt_llvm_json_put_value_* array fast path + COW, jyt_float_parse_text exactness
+#   - Pillar 1: Pure-Heyon Json.decode / Json.decode_result (RFC 8259 + error parity + RC/scribble safety),
+#               hey_llvm_json_put_value_* array fast path + COW, hey_float_parse_text exactness
 #   - Pillar 2: Tensor.from_bytes_with, Tensor.to_bytes, Tensor.from_json_with (f64/f32/i64 bit-exactness + Result errors + lazy GPU probe)
 #   - Pillar 3: Bytes.find_byte (SWAR+memchr), Bytes.hash_slice, Bytes.equals_slice,
 #               Binary.read_* native loads, Bits.ctz64/clz64/popcount64/bswap64, multi-actor Streams.fold_lines
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-JYT="${JYT_BIN:-$ROOT/build/jayotee}"
+HEY="${HEY_BIN:-$ROOT/build/heyon}"
 WORK="${V017_TRACK_C_WORK:-$ROOT/build/regression-v017-json-tensor-bytes}"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-cat >"$WORK/test_v017_track_c.jyt" <<'JYT'
+cat >"$WORK/test_v017_track_c.hey" <<'HEY'
 import 'stdlib:Binary'
 import 'stdlib:Bits'
 import 'stdlib:Bytes'
@@ -294,30 +294,30 @@ program
   test_pillar3_bytes_swar_and_streams(cli_args[0])
   says 'PASS: regression_v017_json_tensor_bytes'
 end
-JYT
+HEY
 
-# 1. Debug build (--keep-ir) + JYT_RC_ASSERT=1 MallocScribble=1 + direct LLVM intrinsic check
-"$JYT" build --keep-ir "$WORK/test_v017_track_c.jyt" -o "$WORK/test_debug"
-OUT_DBG="$(JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/test_debug" "$WORK/lines.txt")"
+# 1. Debug build (--keep-ir) + HEY_RC_ASSERT=1 MallocScribble=1 + direct LLVM intrinsic check
+"$HEY" build --keep-ir "$WORK/test_v017_track_c.hey" -o "$WORK/test_debug"
+OUT_DBG="$(HEY_RC_ASSERT=1 MallocScribble=1 "$WORK/test_debug" "$WORK/lines.txt")"
 [ "$OUT_DBG" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "debug FAIL: $OUT_DBG" >&2; exit 1; }
 if [ -f "$WORK/test_debug.ll" ]; then
   grep -q '@llvm.cttz.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.cttz.i64" >&2; exit 1; }
   grep -q '@llvm.ctlz.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.ctlz.i64" >&2; exit 1; }
   grep -q '@llvm.ctpop.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.ctpop.i64" >&2; exit 1; }
   grep -q '@llvm.bswap.i64' "$WORK/test_debug.ll" || { echo "IR FAIL: missing @llvm.bswap.i64" >&2; exit 1; }
-  if grep -qE 'jyt_llvm_bits_|jyt_llvm_bytes_hash_slice_|jyt_llvm_tensor_from_json' "$WORK/test_debug.ll"; then
+  if grep -qE 'hey_llvm_bits_|hey_llvm_bytes_hash_slice_|hey_llvm_tensor_from_json' "$WORK/test_debug.ll"; then
     echo "IR FAIL: unexpected removed C helper symbol in IR" >&2
     exit 1
   fi
 fi
 
-# 2. Release (ThinLTO) build + JYT_RC_ASSERT=1 MallocScribble=1
-"$JYT" build --release "$WORK/test_v017_track_c.jyt" -o "$WORK/test_release"
-OUT_REL="$(JYT_RC_ASSERT=1 MallocScribble=1 "$WORK/test_release" "$WORK/lines.txt")"
+# 2. Release (ThinLTO) build + HEY_RC_ASSERT=1 MallocScribble=1
+"$HEY" build --release "$WORK/test_v017_track_c.hey" -o "$WORK/test_release"
+OUT_REL="$(HEY_RC_ASSERT=1 MallocScribble=1 "$WORK/test_release" "$WORK/lines.txt")"
 [ "$OUT_REL" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "release FAIL: $OUT_REL" >&2; exit 1; }
 
-# 3. Direct script execution parity (`jayotee <script>`)
-OUT_RUN="$(JYT_RC_ASSERT=1 MallocScribble=1 "$JYT" "$WORK/test_v017_track_c.jyt" "$WORK/lines.txt")"
+# 3. Direct script execution parity (`heyon <script>`)
+OUT_RUN="$(HEY_RC_ASSERT=1 MallocScribble=1 "$HEY" "$WORK/test_v017_track_c.hey" "$WORK/lines.txt")"
 [ "$OUT_RUN" = 'PASS: regression_v017_json_tensor_bytes' ] || { echo "run FAIL: $OUT_RUN" >&2; exit 1; }
 
-echo 'PASS: regression_v017_json_tensor_bytes (debug + release + run + LLVM Bits intrinsics + JYT_RC_ASSERT=1 MallocScribble=1)'
+echo 'PASS: regression_v017_json_tensor_bytes (debug + release + run + LLVM Bits intrinsics + HEY_RC_ASSERT=1 MallocScribble=1)'

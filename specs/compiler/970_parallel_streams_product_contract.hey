@@ -1,0 +1,51 @@
+spec 'parallel streams remain ordinary Hey over bounded Jobs in both compiler hosts'
+  expect stdout "PASS: parallel streams product contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let lanes = Process.run_argv(['test/regression_parallel_streams_product_lanes.sh'])
+  if !lanes.ok
+    fail 'parallel streams compiler-host equivalence failed: ' + lanes.stdout + lanes.stderr
+  end
+
+  let stress = Process.run_argv(['test/regression_parallel_streams_stress.sh'])
+  if !stress.ok
+    fail 'parallel streams stress failed: ' + stress.stdout + stress.stderr
+  end
+
+  let source = Files.read_text('stdlib/Streams.hey')
+  for symbol in [
+    'streams_stage_parallel_ext',
+    'streams_run_job_stage',
+    'status.result_capacity',
+    'streams_job_enqueue_wait_ext',
+    "fn map(value, callable, workers",
+    "fn filter(value, callable, workers",
+    "fn through(value, job)",
+    "fn collect(value)",
+    "fn each(value, callable, workers"
+  ]
+    if !Text.contains?(source, symbol)
+      fail 'missing parallel stream implementation contract: ' + symbol
+    end
+  end
+
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  if !Text.contains?(runtime, '"result_capacity"')
+    fail 'Job status does not expose the capacity required for stream backpressure'
+  end
+
+  let docs = Files.read_text('docs/developers/stdlib/streams.md')
+  if !Text.contains?(docs, '.map(parse_line, workers: 8)')
+    fail 'stream guide does not teach worker-backed map chains'
+  end
+  if !Text.contains?(docs, '.through(ParseLines)')
+    fail 'stream guide does not teach existing Job stages'
+  end
+
+  says 'PASS: parallel streams product contract'
+end

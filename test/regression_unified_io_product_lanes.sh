@@ -5,9 +5,9 @@ cd "$ROOT"
 OUT=build/regression-unified-io-product-lanes
 rm -rf "$OUT"
 mkdir -p "$OUT"
-./bin/jayotee specs/language/933_unified_io_handle_model.jyt >"$OUT/source.out"
-./bin/subcmds/jayotee-selfc \
-  specs/language/933_unified_io_handle_model.jyt \
+./bin/heyon specs/language/933_unified_io_handle_model.hey >"$OUT/source.out"
+./bin/subcmds/heyon-selfc \
+  specs/language/933_unified_io_handle_model.hey \
   -o "$OUT/llvm-app" >"$OUT/llvm-build.log" 2>&1
 "$OUT/llvm-app" >"$OUT/llvm.out"
 cmp "$OUT/source.out" "$OUT/llvm.out"

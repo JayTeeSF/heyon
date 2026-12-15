@@ -1,0 +1,1341 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: read-only MIR warning and boxed/managed_int fallback diagnostics pass
+import 'HeyHirTypes.hey'
+import 'HeyIr.hey'
+import 'HeyDiagnostics.hey'
+
+private fn warn_target_sig(signatures, target)
+  return HeyIr.target_get(signatures, target)
+end
+
+private fn warn_locked_package_dir?(dir_str)
+  if find(dir_str, '/.hey/packages/') >= 0 or find(dir_str, '\\.hey\\packages\\') >= 0
+    return true
+  end
+  if len(dir_str) >= 14 and (slice(dir_str, 0, 14) == '.hey/packages/' or slice(dir_str, 0, 14) == '.hey\\packages\\')
+    return true
+  end
+  return false
+end
+
+private fn warn_origin_loc(origin_locations, origin)
+  if origin_locations == nil or type(origin) != 'object' or !has?(origin, 'unit_id') or !has?(origin, 'node_id')
+    return nil
+  end
+  let loc = HeyIr.grid_get(origin_locations, origin.unit_id, origin.node_id)
+  if loc == nil or loc.is_stdlib or len(loc.path) == 0 or loc.line <= 0
+    return nil
+  end
+  if origin.unit_id != 0 and warn_locked_package_dir?(loc.path)
+    return nil
+  end
+  return {...loc, unit_id: origin.unit_id}
+end
+
+private fn warn_op_symbol(op_id)
+  if op_id == HeyHirTypes.OP_ADD()
+    return '+'
+  elsif op_id == HeyHirTypes.OP_SUBTRACT() or op_id == HeyHirTypes.OP_NEGATE()
+    return '-'
+  elsif op_id == HeyHirTypes.OP_MULTIPLY()
+    return '*'
+  elsif op_id == HeyHirTypes.OP_DIVIDE()
+    return '/'
+  elsif op_id == HeyHirTypes.OP_MODULO()
+    return '%'
+  elsif op_id == HeyHirTypes.OP_LESS()
+    return '<'
+  elsif op_id == HeyHirTypes.OP_LESS_EQUAL()
+    return '<='
+  elsif op_id == HeyHirTypes.OP_GREATER()
+    return '>'
+  elsif op_id == HeyHirTypes.OP_GREATER_EQUAL()
+    return '>='
+  elsif op_id == HeyHirTypes.OP_EQUAL()
+    return '=='
+  elsif op_id == HeyHirTypes.OP_NOT_EQUAL()
+    return '!='
+  end
+  return warn_bit_op_symbol(op_id)
+end
+
+private fn warn_bit_op_symbol(op_id)
+  if op_id == HeyHirTypes.OP_BIT_AND()
+    return '&'
+  elsif op_id == HeyHirTypes.OP_BIT_OR()
+    return '|'
+  elsif op_id == HeyHirTypes.OP_BIT_XOR()
+    return '^'
+  elsif op_id == HeyHirTypes.OP_SHIFT_LEFT()
+    return '<<'
+  elsif op_id == HeyHirTypes.OP_SHIFT_RIGHT()
+    return '>>'
+  end
+  return '?'
+end
+
+private fn warn_ssa_phi_root(fn_ir, defn, vid, depth)
+  let blk = fn_ir.blocks[defn.block]
+  let p_pos = 0
+  while p_pos < len(blk.parameters) and blk.parameters[p_pos] != vid
+    set p_pos = p_pos + 1
+  end
+  if p_pos < len(blk.parameters)
+    for pred in fn_ir.predecessors[defn.block]
+      let edge = fn_ir.blocks[pred.block].terminator.edges[pred.edge]
+      let in_vid = edge.arguments[p_pos]
+      if in_vid != vid and pred.block < defn.block
+        return warn_ssa_root(fn_ir, in_vid, depth + 1)
+      end
+    end
+  end
+  return vid
+end
+
+private fn warn_pos_phi()
+  return -1
+end
+
+private fn warn_pos_param()
+  return -2
+end
+
+private fn warn_call_none()
+  return 0
+end
+
+private fn warn_call_iter_cur()
+  return 1
+end
+
+private fn warn_call_put()
+  return 2
+end
+
+private fn warn_call_push()
+  return 3
+end
+
+private fn warn_call_has()
+  return 4
+end
+
+private fn warn_call_slice()
+  return 5
+end
+
+private fn warn_call_get()
+  return 6
+end
+
+private fn warn_call_map_inc()
+  return 7
+end
+
+private fn warn_ssa_root(fn_ir, vid, depth)
+  if depth > 6
+    return vid
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn == nil
+    return vid
+  end
+  if defn.position >= 0
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    let passthrough = op.op == HeyIr.OP_CONVERT() or op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN() or op.op == HeyIr.OP_TO_OWNED()
+    if passthrough and len(op.operands) == 1
+      return warn_ssa_root(fn_ir, op.operands[0], depth + 1)
+    end
+  elsif defn.position == warn_pos_phi()
+    return warn_ssa_phi_root(fn_ir, defn, vid, depth)
+  end
+  return vid
+end
+
+private fn warn_val_type(fn_ir, sig, vid, param_idx_by_vid)
+  if sig != nil and vid >= 0 and vid < len(param_idx_by_vid)
+    let p_i = param_idx_by_vid[vid]
+    if p_i >= 0
+      return sig.parameters[p_i].type
+    end
+  end
+  return fn_ir.values[vid].type
+end
+
+private fn warn_is_nil_operand?(fn_ir, sig, vid, param_idx_by_vid)
+  if warn_val_type(fn_ir, sig, vid, param_idx_by_vid) == HeyHirTypes.TY_NIL()
+    return true
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn != nil and defn.position >= 0
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_CONSTANT() and (!has?(op.attributes, 'value') or op.attributes.value == nil)
+      return true
+    end
+  end
+  return false
+end
+
+private fn warn_build_extern_grid(active_module)
+  let grid = HeyIr.grid_empty()
+  if !has?(active_module, 'targets') or type(active_module.targets) != 'array'
+    return grid
+  end
+  for link in active_module.targets
+    if has?(link, 'target') and type(link.target) == 'object' and has?(link, 'extern_abi') and link.extern_abi != nil and HeyIr.opt_int(link.extern_abi, 'warn_kind', 0) > 0
+      set grid = HeyIr.grid_put(grid, link.target.unit, link.target.id, HeyIr.opt_int(link.extern_abi, 'warn_kind', 0) + 1)
+    end
+  end
+  return grid
+end
+
+private fn warn_op_call_tag(op, ext_grid)
+  if op.op == HeyIr.OP_ITER_CURRENT()
+    return warn_call_iter_cur()
+  elsif op.op == HeyIr.OP_CONTAINER_PUT()
+    return warn_call_put()
+  elsif op.op == HeyIr.OP_CONTAINER_PUSH()
+    return warn_call_push()
+  elsif op.op == HeyIr.OP_CONTAINER_HAS()
+    return warn_call_has()
+  elsif op.op == HeyIr.OP_SLICE()
+    return warn_call_slice()
+  end
+  if type(op.attributes) != 'object'
+    return warn_call_none()
+  end
+  if (op.op == HeyIr.OP_CALL() or op.op == HeyIr.OP_RUNTIME_CALL()) and has?(op.attributes, 'target') and type(op.attributes.target) == 'object'
+    let wk = HeyIr.grid_get(ext_grid, op.attributes.target.unit, op.attributes.target.id)
+    if wk != nil
+      return wk
+    end
+  end
+  return warn_call_none()
+end
+
+private fn warn_origin_binfo(val, origin_binding_labels)
+  if origin_binding_labels != nil and type(val.origin) == 'object' and has?(val.origin, 'unit_id') and has?(val.origin, 'node_id')
+    return HeyIr.grid_get(origin_binding_labels, val.origin.unit_id, val.origin.node_id)
+  end
+  return nil
+end
+
+private fn warn_desc_other()
+  return 0
+end
+
+private fn warn_desc_param()
+  return 1
+end
+
+private fn warn_desc_lookup()
+  return 2
+end
+
+private fn warn_describe_index(fn_ir, op, labels, depth)
+  let r_desc = warn_describe_value(fn_ir, op.operands[0], labels, depth + 1)
+  let kdef = fn_ir.definitions[op.operands[1]]
+  if kdef.position >= 0
+    let kop = fn_ir.blocks[kdef.block].operations[kdef.position]
+    if kop.op == HeyIr.OP_CONSTANT() and has?(kop.attributes, 'value') and type(kop.attributes.value) == 'string'
+      let kstr = kop.attributes.value
+      let lexpr = r_desc.expr + '["' + kstr + '"]'
+      return {subject: "lookup '" + lexpr + "'", name: kstr, expr: lexpr, kind: warn_desc_lookup()}
+    end
+  end
+  let iexpr = r_desc.expr + '[i]'
+  return {subject: "indexed read '" + iexpr + "'", name: 'item', expr: iexpr, kind: warn_desc_lookup()}
+end
+
+private fn warn_describe_op(fn_ir, op, oinfo, labels, depth)
+  if op.op == HeyIr.OP_INDEX() and len(op.operands) == 2
+    return warn_describe_index(fn_ir, op, labels, depth)
+  elsif op.op == HeyIr.OP_PROPERTY_READ() and len(op.operands) == 1 and has?(op.attributes, 'key') and type(op.attributes.key) == 'string'
+    let r_desc = warn_describe_value(fn_ir, op.operands[0], labels, depth + 1)
+    let kstr = op.attributes.key
+    let pexpr = r_desc.expr + '.' + kstr
+    return {subject: "property '" + pexpr + "'", name: kstr, expr: pexpr, kind: warn_desc_lookup()}
+  end
+  let tag = warn_op_call_tag(op, labels.ext_grid)
+  if tag == warn_call_iter_cur()
+    if oinfo != nil
+      return {subject: "loop element '" + oinfo.name + "'", name: oinfo.name, expr: oinfo.name, kind: warn_desc_other()}
+    end
+    return {subject: 'loop element', name: 'item', expr: 'item', kind: warn_desc_other()}
+  elsif tag == warn_call_get() and len(op.operands) == 2
+    let r_desc = warn_describe_value(fn_ir, op.operands[0], labels, depth + 1)
+    return {subject: "lookup on '" + r_desc.expr + "'", name: 'val', expr: 'get(' + r_desc.expr + ', ...)', kind: warn_desc_lookup()}
+  end
+  return nil
+end
+
+private fn warn_describe_param_or_phi(defn_pos, oinfo)
+  if defn_pos == warn_pos_param()
+    if oinfo != nil
+      return {subject: "parameter '" + oinfo.name + "'", name: oinfo.name, expr: oinfo.name, kind: warn_desc_param()}
+    end
+    return {subject: 'unannotated parameter', name: 'n', expr: 'n', kind: warn_desc_param()}
+  end
+  if oinfo != nil
+    return {subject: "loop variable '" + oinfo.name + "'", name: oinfo.name, expr: oinfo.name, kind: warn_desc_other()}
+  end
+  return {subject: 'loop accumulator', name: 'acc', expr: 'acc', kind: warn_desc_other()}
+end
+
+private fn warn_describe_binfo(info, local_prefix)
+  if info.is_parameter
+    return {subject: "parameter '" + info.name + "'", name: info.name, expr: info.name, kind: warn_desc_param()}
+  end
+  return {subject: local_prefix + info.name + "'", name: info.name, expr: info.name, kind: warn_desc_other()}
+end
+
+private fn warn_describe_value(fn_ir, vid, labels, depth)
+  let val = fn_ir.values[vid]
+  if has?(val, 'binding') and type(val.binding) == 'object' and labels.binding_labels != nil
+    let binfo = HeyIr.grid_get(labels.binding_labels, val.binding.unit_id, val.binding.declaration_id)
+    if binfo != nil
+      return warn_describe_binfo(binfo, "loop variable '")
+    end
+  end
+  let oinfo = warn_origin_binfo(val, labels.origin_binding_labels)
+  let defn = fn_ir.definitions[vid]
+  if defn.position == warn_pos_param() or defn.position == warn_pos_phi()
+    return warn_describe_param_or_phi(defn.position, oinfo)
+  end
+  if depth < 2 and defn.position >= 0
+    let op_desc = warn_describe_op(fn_ir, fn_ir.blocks[defn.block].operations[defn.position], oinfo, labels, depth)
+    if op_desc != nil
+      return op_desc
+    end
+  end
+  if oinfo != nil
+    return warn_describe_binfo(oinfo, "variable '")
+  end
+  return {subject: 'dynamic value', name: 'val', expr: 'val', kind: warn_desc_other()}
+end
+
+private fn warn_tarjan_pop_scc(cur, u, self_loop)
+  let members = []
+  let stk = cur.stack
+  let ostk = cur.on_stack
+  let in_lp = cur.in_loop
+  let cur1 = {...cur, stack: [], on_stack: [], in_loop: []}
+  let done = false
+  while !done
+    let top = stk[len(stk) - 1]
+    set stk = HeyIr.array_pop(stk)
+    set ostk = put(ostk, top, false)
+    set members = push(members, top)
+    if top == u
+      set done = true
+    end
+  end
+  if len(members) > 1 or self_loop
+    for m in members
+      set in_lp = put(in_lp, m, true)
+    end
+  end
+  return {...cur1, stack: stk, on_stack: ostk, in_loop: in_lp}
+end
+
+private fn warn_set_lowlink(cur, u, val)
+  let lls = cur.lowlink
+  let cur1 = {...cur, lowlink: []}
+  return {...cur1, lowlink: put(lls, u, val)}
+end
+
+private fn warn_tarjan_visit(u, fn_ir, st)
+  let idx = st.next_idx
+  let inds = st.indices
+  let lls = st.lowlink
+  let ostk = st.on_stack
+  let stk = st.stack
+  let st1 = {...st, next_idx: idx + 1, indices: [], lowlink: [], on_stack: [], stack: []}
+  let cur = {
+    ...st1,
+    indices: put(inds, u, idx),
+    lowlink: put(lls, u, idx),
+    on_stack: put(ostk, u, true),
+    stack: push(stk, u)
+  }
+  let self_loop = false
+  for edge in fn_ir.blocks[u].terminator.edges
+    let w = edge.target
+    if w == u
+      set self_loop = true
+    end
+    if cur.indices[w] < 0
+      set cur = warn_tarjan_visit(w, fn_ir, cur)
+      if cur.lowlink[w] < cur.lowlink[u]
+        set cur = warn_set_lowlink(cur, u, cur.lowlink[w])
+      end
+    elsif cur.on_stack[w] and cur.indices[w] < cur.lowlink[u]
+      set cur = warn_set_lowlink(cur, u, cur.indices[w])
+    end
+  end
+  if cur.lowlink[u] == cur.indices[u]
+    return warn_tarjan_pop_scc(cur, u, self_loop)
+  end
+  return cur
+end
+
+private fn warn_is_loop_header?(fn_ir, in_loop, b)
+  if !in_loop[b]
+    return false
+  end
+  let has_entry_edge = b == fn_ir.entry
+  let has_back_edge = false
+  for pred in fn_ir.predecessors[b]
+    if !in_loop[pred.block]
+      set has_entry_edge = true
+    else
+      set has_back_edge = true
+    end
+  end
+  return has_entry_edge and has_back_edge
+end
+
+private fn warn_loop_blocks(fn_ir)
+  let bcount = len(fn_ir.blocks)
+  let indices = []
+  let lowlink = []
+  let on_stack = []
+  let in_loop = []
+  for _ in 0..<bcount
+    set indices = push(indices, -1)
+    set lowlink = push(lowlink, -1)
+    set on_stack = push(on_stack, false)
+    set in_loop = push(in_loop, false)
+  end
+  let st = {next_idx: 0, indices: indices, lowlink: lowlink, on_stack: on_stack, stack: [], in_loop: in_loop}
+  for b in 0..<bcount
+    if st.indices[b] < 0
+      set st = warn_tarjan_visit(b, fn_ir, st)
+    end
+  end
+  let is_header = []
+  for b in 0..<bcount
+    set is_header = push(is_header, warn_is_loop_header?(fn_ir, st.in_loop, b))
+  end
+  return {in_loop: st.in_loop, is_header: is_header}
+end
+
+private fn warn_narrowing_prop_key?(key)
+  return key == 'to_i' or key == 'to_f' or key == 'to_s' or key == 'type' or key == 'len' or key == 'length'
+end
+
+private fn warn_narrowing_op?(op_id)
+  return op_id == HeyIr.OP_CONVERT() or op_id == HeyIr.OP_RUNTIME_CALL() or op_id == HeyIr.OP_CALL() or op_id == HeyIr.OP_VALUE_TO_I64() or op_id == HeyIr.OP_PROPERTY_READ() or op_id == HeyIr.OP_VALUE_TYPE() or op_id == HeyIr.OP_LENGTH() or op_id == HeyIr.OP_STRINGIFY() or op_id == HeyIr.OP_CONTAINER_HAS()
+end
+
+private fn warn_site_narrows?(fn_ir, fctx, site, depth)
+  let blk = fn_ir.blocks[site.block]
+  if site.position >= len(blk.operations)
+    return false
+  end
+  let uop = blk.operations[site.position]
+  let typed_res = uop.result != nil and warn_val_type(fn_ir, fctx.sig, uop.result, fctx.param_idx) != HeyHirTypes.TY_VALUE()
+  if warn_narrowing_op?(uop.op) and typed_res
+    return true
+  end
+  if uop.op == HeyIr.OP_PROPERTY_READ() and has?(uop.attributes, 'key') and warn_narrowing_prop_key?(uop.attributes.key)
+    return true
+  end
+  if (uop.op == HeyIr.OP_INDEX() or uop.op == HeyIr.OP_PROPERTY_READ()) and site.operand == 0 and uop.result != nil
+    return warn_is_narrowing_use?(fn_ir, fctx, uop.result, depth + 1)
+  end
+  return false
+end
+
+private fn warn_is_narrowing_use?(fn_ir, fctx, vid, depth)
+  if depth > 2
+    return false
+  end
+  let uses = fn_ir.uses[vid]
+  if len(uses) == 0
+    return true
+  end
+  for site in uses
+    if !warn_site_narrows?(fn_ir, fctx, site, depth)
+      return false
+    end
+  end
+  return true
+end
+
+private fn warn_line_seen?(wstate, loc, bit)
+  let m = HeyIr.grid_get(wstate.seen_lines, loc.unit_id, loc.line)
+  return m != nil and (m & bit) != 0
+end
+
+private fn warn_emit_line(wstate, loc, bit, code, msg)
+  let prev = HeyIr.grid_get(wstate.seen_lines, loc.unit_id, loc.line)
+  let mask = bit
+  if prev != nil
+    if (prev & bit) != 0
+      return wstate
+    end
+    set mask = prev | bit
+  end
+  let sl = wstate.seen_lines
+  let out = wstate.out
+  let ws1 = {...wstate, seen_lines: {}, out: []}
+  return {
+    ...ws1,
+    seen_lines: HeyIr.grid_put(sl, loc.unit_id, loc.line, mask),
+    out: push(out, HeyDiagnostics.make(code, loc.path, loc.line, loc.column, msg))
+  }
+end
+
+private fn warn_emit_dropped_once(wstate, loc, msg)
+  let cols0 = HeyIr.grid_get(wstate.seen_dropped, loc.unit_id, loc.line)
+  if cols0 != nil
+    for c in cols0
+      if c == loc.column
+        return wstate
+      end
+    end
+  end
+  let sd = wstate.seen_dropped
+  let out = wstate.out
+  let ws1 = {...wstate, seen_dropped: {}, out: []}
+  let cols = HeyIr.grid_get(sd, loc.unit_id, loc.line)
+  if cols != nil
+    set sd = HeyIr.grid_put(sd, loc.unit_id, loc.line, [])
+  else
+    set cols = []
+  end
+  return {
+    ...ws1,
+    seen_dropped: HeyIr.grid_put(sd, loc.unit_id, loc.line, push(cols, loc.column)),
+    out: push(out, HeyDiagnostics.make('dropped_result', loc.path, loc.line, loc.column, msg))
+  }
+end
+
+private fn warn_stmt_result_type(fn_ir, op)
+  let res_tp = HeyHirTypes.TY_VALUE()
+  if has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object' and has?(op.attributes.physical, 'result_type')
+    set res_tp = op.attributes.physical.result_type
+  elsif op.result != nil
+    set res_tp = fn_ir.values[op.result].type
+  end
+  if res_tp == HeyHirTypes.TY_VALUE() and has?(op.attributes, 'stmt_result_type')
+    set res_tp = op.attributes.stmt_result_type
+  end
+  return res_tp
+end
+
+private fn warn_dropped_scalar_type?(tp)
+  return tp == HeyHirTypes.TY_INT() or tp == HeyHirTypes.TY_FLOAT() or tp == HeyHirTypes.TY_BOOL() or tp == HeyHirTypes.TY_STRING() or tp == HeyHirTypes.TY_BYTES()
+end
+
+private fn warn_check_dropped_op(wstate, fn_ir, op)
+  if type(op.attributes) != 'object' or !has?(op.attributes, 'undiscarded_stmt') or op.attributes.undiscarded_stmt != true
+    return wstate
+  end
+  let s_orig = HeyIr.opt_prop(op.attributes, 'stmt_origin', op.origin)
+  let loc = warn_origin_loc(wstate.origin_locations, s_orig)
+  if loc == nil
+    return wstate
+  end
+  let res_tp = warn_stmt_result_type(fn_ir, op)
+  if warn_dropped_scalar_type?(res_tp)
+    let msg = 'the result of ' + op.attributes.callee_label + ' is dropped; write `_ = ` before the call to discard it'
+    return warn_emit_dropped_once(wstate, loc, msg)
+  end
+  return wstate
+end
+
+private fn warn_collect_dropped_results(wstate, lowered_functions)
+  let cur = wstate
+  for fn_ir in lowered_functions
+    let is_worker = has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+    if !is_worker
+      for blk in fn_ir.blocks
+        for op in blk.operations
+          set cur = warn_check_dropped_op(cur, fn_ir, op)
+        end
+      end
+    end
+  end
+  return cur
+end
+
+private fn warn_propagate_loop_calls(indexed_fns, initial_grid)
+  let grid = initial_grid
+  for _hop in 0..<4
+    for fn_ir in indexed_fns
+      if HeyIr.grid_has?(grid, fn_ir.target.unit, fn_ir.target.id)
+        for blk in fn_ir.blocks
+          for op in blk.operations
+            if op.op == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+              set grid = HeyIr.grid_put(grid, op.attributes.target.unit, op.attributes.target.id, true)
+            end
+          end
+        end
+      end
+    end
+  end
+  return grid
+end
+
+private fn warn_index_module_loops(active_module)
+  let indexed_fns = []
+  let fn_loops_list = []
+  let loops_by_target = HeyIr.grid_empty()
+  let target_grid = HeyIr.grid_empty()
+  for f in 0..<len(active_module.functions)
+    let indexed_res = HeyIr.ensure_indexed(active_module.functions[f])
+    if indexed_res.ok
+      let fn_ir = indexed_res.value
+      let loops = warn_loop_blocks(fn_ir)
+      set indexed_fns = push(indexed_fns, fn_ir)
+      set fn_loops_list = push(fn_loops_list, loops)
+      set loops_by_target = HeyIr.target_put(loops_by_target, fn_ir.target, loops)
+      for b in 0..<len(fn_ir.blocks)
+        if loops.in_loop[b]
+          for op in fn_ir.blocks[b].operations
+            if op.op == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+              set target_grid = HeyIr.grid_put(target_grid, op.attributes.target.unit, op.attributes.target.id, true)
+            end
+          end
+        end
+      end
+    end
+  end
+  return {
+    indexed_fns: indexed_fns,
+    fn_loops_list: fn_loops_list,
+    loops_by_target: loops_by_target,
+    target_grid: warn_propagate_loop_calls(indexed_fns, target_grid)
+  }
+end
+
+private fn warn_bit_op?(op_id)
+  return op_id >= HeyHirTypes.OP_BIT_AND() and op_id <= HeyHirTypes.OP_SHIFT_RIGHT()
+end
+
+private fn warn_arith_op?(op_id)
+  return (op_id >= HeyHirTypes.OP_ADD() and op_id <= HeyHirTypes.OP_MODULO()) or op_id == HeyHirTypes.OP_NEGATE()
+end
+
+private fn warn_ord_op?(op_id)
+  return op_id >= HeyHirTypes.OP_LESS() and op_id <= HeyHirTypes.OP_GREATER_EQUAL()
+end
+
+private fn warn_classify_bin_unary(fn_ir, fctx, op, in_hot_loop)
+  if (op.op != HeyIr.OP_BINARY() and op.op != HeyIr.OP_UNARY()) or type(op.attributes) != 'object' or !has?(op.attributes, 'operator')
+    return nil
+  end
+  let op_id = op.attributes.operator
+  let is_bit = warn_bit_op?(op_id)
+  let is_arith = warn_arith_op?(op_id) or is_bit
+  let is_ord = warn_ord_op?(op_id)
+  let is_eq = (op_id == HeyHirTypes.OP_EQUAL() or op_id == HeyHirTypes.OP_NOT_EQUAL()) and len(op.operands) == 2 and !warn_is_nil_operand?(fn_ir, fctx.sig, op.operands[0], fctx.param_idx) and !warn_is_nil_operand?(fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+  let is_cmp = is_ord or is_eq
+  if !((in_hot_loop and (is_arith or is_cmp)) or is_bit)
+    return nil
+  end
+  if op_id == HeyHirTypes.OP_ADD() and len(op.operands) == 2 and (warn_val_type(fn_ir, fctx.sig, op.operands[0], fctx.param_idx) == HeyHirTypes.TY_STRING() or warn_val_type(fn_ir, fctx.sig, op.operands[1], fctx.param_idx) == HeyHirTypes.TY_STRING())
+    return nil
+  end
+  return {op_id: op_id, is_bit: is_bit, is_cmp: is_cmp}
+end
+
+private fn warn_first_dyn_operand(fn_ir, fctx, operands)
+  let dyn_oid = -1
+  let dyn_is_phi = false
+  for oid in operands
+    if warn_val_type(fn_ir, fctx.sig, oid, fctx.param_idx) == HeyHirTypes.TY_VALUE()
+      let odef = fn_ir.definitions[oid]
+      let is_phi = odef != nil and odef.position == warn_pos_phi()
+      if dyn_oid < 0 or (dyn_is_phi and !is_phi)
+        set dyn_oid = oid
+        set dyn_is_phi = is_phi
+      end
+    end
+  end
+  return dyn_oid
+end
+
+private fn warn_arith_tip(desc)
+  if desc.kind == warn_desc_param()
+    return "tip: narrow once before the loop with 'let " + desc.name + " = to_i(" + desc.name + ")' (or 'to_f(" + desc.name + ")' / 'if is_int?(" + desc.name + ")', or '.to_i' on a String) so Hey can compile unboxed register operations"
+  elsif desc.kind == warn_desc_lookup()
+    return "tip: convert at the boundary with 'let " + desc.name + " = to_f(" + desc.expr + ")' or 'to_i(" + desc.expr + ")' (or '.to_f' / '.to_i' on a String) so Hey can compile unboxed register operations"
+  end
+  return "tip: narrow '" + desc.expr + "' with 'to_i(...)', 'Int(...)', 'to_f(...)', or 'Float(...)' (or '.to_i' / '.to_f' on a String) before hot loop operations"
+end
+
+private fn warn_arith_family_and_bit(cls)
+  if cls.is_cmp
+    return {family: 'comparison', bit: 1}
+  elsif cls.is_bit
+    return {family: 'bitwise operation', bit: 2}
+  end
+  return {family: 'arithmetic', bit: 2}
+end
+
+private fn warn_check_hot_arith_op(wstate, fctx, op, in_hot_loop, line_arith)
+  let cls = warn_classify_bin_unary(fctx.fn_ir, fctx, op, in_hot_loop)
+  if cls == nil
+    return {wstate: wstate, line_arith: line_arith}
+  end
+  let dyn_oid = warn_first_dyn_operand(fctx.fn_ir, fctx, op.operands)
+  let loc = nil
+  if dyn_oid >= 0
+    set loc = warn_origin_loc(wstate.origin_locations, op.origin)
+  end
+  if loc == nil
+    return {wstate: wstate, line_arith: line_arith}
+  end
+  let fb = warn_arith_family_and_bit(cls)
+  let next_la = HeyIr.grid_put(line_arith, loc.unit_id, loc.line, true)
+  if warn_line_seen?(wstate, loc, fb.bit)
+    return {wstate: wstate, line_arith: next_la}
+  end
+  let desc = warn_describe_value(fctx.fn_ir, dyn_oid, wstate.labels, 0)
+  let scope_prefix = ''
+  if in_hot_loop
+    set scope_prefix = 'loop '
+  end
+  let msg = scope_prefix + fb.family + " '" + warn_op_symbol(cls.op_id) + "' fell back to boxed HeyValue dispatch because " + desc.subject + ' has an unknown dynamic type; ' + warn_arith_tip(desc)
+  return {wstate: warn_emit_line(wstate, loc, fb.bit, 'boxed_fallback', msg), line_arith: next_la}
+end
+
+private fn warn_collect_fn_hot_arith(wstate, fctx)
+  let cur = wstate
+  let line_arith = HeyIr.grid_empty()
+  for b in 0..<len(fctx.fn_ir.blocks)
+    let in_hot_loop = fctx.loops.in_loop[b]
+    for op in fctx.fn_ir.blocks[b].operations
+      let step = warn_check_hot_arith_op(cur, fctx, op, in_hot_loop, line_arith)
+      set cur = step.wstate
+      set line_arith = step.line_arith
+    end
+  end
+  return {wstate: cur, line_arith: line_arith}
+end
+
+private fn warn_phi_loc(wstate, fn_ir, blk, pid)
+  let ploc = warn_origin_loc(wstate.origin_locations, fn_ir.values[pid].origin)
+  if ploc == nil
+    return warn_origin_loc(wstate.origin_locations, blk.terminator.origin)
+  end
+  return ploc
+end
+
+private fn warn_entry_flat_array_type(fn_ir, fctx, b, p_pos)
+  let init_flat = ''
+  for pred in fn_ir.predecessors[b]
+    if !fctx.loops.in_loop[pred.block]
+      let edge = fn_ir.blocks[pred.block].terminator.edges[pred.edge]
+      let in_tp = warn_val_type(fn_ir, fctx.sig, edge.arguments[p_pos], fctx.param_idx)
+      if in_tp == HeyHirTypes.TY_INT_ARRAY() or in_tp == HeyHirTypes.TY_FLOAT_ARRAY()
+        set init_flat = HeyHirTypes.type_name(in_tp)
+      end
+    end
+  end
+  return init_flat
+end
+
+private fn warn_check_header_phi(wstate, fctx, blk, b, p_pos)
+  let pid = blk.parameters[p_pos]
+  let phi_tp = warn_val_type(fctx.fn_ir, fctx.sig, pid, fctx.param_idx)
+  if phi_tp == HeyHirTypes.TY_VALUE() and !warn_is_narrowing_use?(fctx.fn_ir, fctx, pid, 0)
+    let ploc = warn_phi_loc(wstate, fctx.fn_ir, blk, pid)
+    if ploc != nil
+      let pdesc = warn_describe_value(fctx.fn_ir, pid, wstate.labels, 0)
+      let pmsg = "loop accumulator '" + pdesc.name + "' fell back to a boxed HeyValue carrier across iterations because its value has an unknown dynamic type; tip: initialize and update '" + pdesc.name + "' with narrowed values using '.to_i', 'Int(...)', '.to_f', or 'Float(...)'"
+      return warn_emit_line(wstate, ploc, 4, 'boxed_fallback', pmsg)
+    end
+  elsif phi_tp == HeyHirTypes.TY_ARRAY()
+    let init_flat = warn_entry_flat_array_type(fctx.fn_ir, fctx, b, p_pos)
+    if len(init_flat) > 0
+      let ploc = warn_phi_loc(wstate, fctx.fn_ir, blk, pid)
+      if ploc != nil
+        let pdesc = warn_describe_value(fctx.fn_ir, pid, wstate.labels, 0)
+        let pmsg = "loop array '" + pdesc.name + "' fell back from flat unboxed " + init_flat + " storage to boxed HeyValue elements across iterations; tip: narrow inserted elements with '.to_i' or '.to_f' so '" + pdesc.name + "' stays unboxed"
+        return warn_emit_line(wstate, ploc, 8, 'boxed_fallback', pmsg)
+      end
+    end
+  end
+  return wstate
+end
+
+private fn warn_check_loop_index_read(wstate, fctx, op, line_arith)
+  let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+  if loc == nil or HeyIr.grid_has?(line_arith, loc.unit_id, loc.line) or warn_line_seen?(wstate, loc, 16)
+    return wstate
+  end
+  let recv_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+  let idx_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+  let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
+  if idx_tp == HeyHirTypes.TY_VALUE() and recv_tp != HeyHirTypes.TY_OBJECT()
+    let idesc = warn_describe_value(fctx.fn_ir, op.operands[1], wstate.labels, 0)
+    let imsg = 'loop indexed read fell back to boxed HeyValue dispatch because ' + idesc.subject + " has an unknown dynamic type; tip: narrow the index with 'let " + idesc.name + ' = ' + idesc.expr + ".to_i' before indexing"
+    return warn_emit_line(wstate, loc, 16, 'boxed_fallback', imsg)
+  elsif res_tp == HeyHirTypes.TY_VALUE() and !warn_is_narrowing_use?(fctx.fn_ir, fctx, op.result, 0)
+    let rdesc = warn_describe_value(fctx.fn_ir, op.result, wstate.labels, 0)
+    let imsg = 'loop ' + rdesc.subject + " produces a boxed HeyValue with an unknown dynamic type; tip: convert at the boundary with '" + rdesc.expr + ".to_i', '" + rdesc.expr + ".to_f', or '" + rdesc.expr + ".to_s'"
+    return warn_emit_line(wstate, loc, 16, 'boxed_fallback', imsg)
+  end
+  return wstate
+end
+
+private fn warn_find_dyn_int_arg(fn_ir, fctx, op, tag)
+  if tag == warn_call_map_inc()
+    if len(op.operands) == 3 and warn_val_type(fn_ir, fctx.sig, op.operands[2], fctx.param_idx) == HeyHirTypes.TY_VALUE()
+      return op.operands[2]
+    end
+    return -1
+  end
+  for a_i in 1..<len(op.operands)
+    if warn_val_type(fn_ir, fctx.sig, op.operands[a_i], fctx.param_idx) == HeyHirTypes.TY_VALUE()
+      return op.operands[a_i]
+    end
+  end
+  return -1
+end
+
+private fn warn_check_loop_call_op(wstate, fctx, op, line_arith)
+  let tag = warn_op_call_tag(op, wstate.labels.ext_grid)
+  if tag == warn_call_put() and len(op.operands) == 3
+    let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+    if loc != nil and !HeyIr.grid_has?(line_arith, loc.unit_id, loc.line)
+      let c_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+      let k_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+      if c_tp == HeyHirTypes.TY_VALUE() or (c_tp != HeyHirTypes.TY_OBJECT() and k_tp == HeyHirTypes.TY_VALUE())
+        let wmsg = "loop indexed write 'put' fell back to boxed HeyValue dispatch because container or index has an unknown dynamic type; tip: construct a homogeneous array '[...]' or record '{...}' before the loop and narrow indices with '.to_i'"
+        return warn_emit_line(wstate, loc, 16, 'boxed_fallback', wmsg)
+      end
+    end
+  elsif (tag == warn_call_slice() or tag == warn_call_map_inc()) and len(op.operands) >= 2
+    let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+    if loc != nil and !HeyIr.grid_has?(line_arith, loc.unit_id, loc.line)
+      let dyn_oid = warn_find_dyn_int_arg(fctx.fn_ir, fctx, op, tag)
+      if dyn_oid >= 0
+        let adesc = warn_describe_value(fctx.fn_ir, dyn_oid, wstate.labels, 0)
+        let amsg = 'loop integer argument fell back to boxed HeyValue unboxing because ' + adesc.subject + " has an unknown dynamic type; tip: narrow '" + adesc.expr + "' with '.to_i' or 'Int(...)' before passing it in hot loops"
+        return warn_emit_line(wstate, loc, 32, 'boxed_fallback', amsg)
+      end
+    end
+  end
+  return wstate
+end
+
+private fn warn_check_loop_indirect_call(wstate, op)
+  let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+  if loc == nil
+    return wstate
+  end
+  let cname = 'callable value'
+  if type(op.attributes) == 'object' and has?(op.attributes, 'name') and type(op.attributes.name) == 'string' and len(op.attributes.name) > 0
+    set cname = "'" + op.attributes.name + "'"
+  end
+  let msg = 'loop indirect call through ' + cname + ' boxes arguments and result as HeyValue; tip: call a named function directly in hot loops to keep unboxed scalars'
+  return warn_emit_line(wstate, loc, 4096, 'boxed_fallback', msg)
+end
+
+private fn warn_collect_fn_loop_phis_and_indices(wstate, fctx, line_arith)
+  let cur = wstate
+  for b in 0..<len(fctx.fn_ir.blocks)
+    if fctx.loops.in_loop[b]
+      let blk = fctx.fn_ir.blocks[b]
+      if fctx.loops.is_header[b]
+        for p_pos in 0..<len(blk.parameters)
+          set cur = warn_check_header_phi(cur, fctx, blk, b, p_pos)
+        end
+      end
+      for op in blk.operations
+        if op.op == HeyIr.OP_INDEX() and len(op.operands) == 2
+          set cur = warn_check_loop_index_read(cur, fctx, op, line_arith)
+        elsif op.op == HeyIr.OP_CALL_INDIRECT()
+          set cur = warn_check_loop_indirect_call(cur, op)
+        else
+          set cur = warn_check_loop_call_op(cur, fctx, op, line_arith)
+        end
+      end
+    end
+  end
+  return cur
+end
+
+private fn warn_has_numeric_elem?(fn_ir, fctx, operands)
+  for oid in operands
+    let et = warn_val_type(fn_ir, fctx.sig, oid, fctx.param_idx)
+    if et == HeyHirTypes.TY_INT() or et == HeyHirTypes.TY_FLOAT() or et == HeyHirTypes.TY_INT_ARRAY() or et == HeyHirTypes.TY_FLOAT_ARRAY()
+      return true
+    end
+  end
+  return false
+end
+
+private fn warn_check_array_lit(wstate, fctx, op)
+  if warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx) != HeyHirTypes.TY_ARRAY() or !warn_has_numeric_elem?(fctx.fn_ir, fctx, op.operands)
+    return wstate
+  end
+  let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+  if loc == nil
+    return wstate
+  end
+  let amsg = "array literal fell back from flat unboxed IntArray/FloatArray storage to boxed HeyValue elements because element types are mixed or dynamic; tip: keep numeric arrays homogeneous and convert elements with '.to_i' or '.to_f' before insertion"
+  return warn_emit_line(wstate, loc, 64, 'boxed_fallback', amsg)
+end
+
+private fn warn_flat_array_type?(tp)
+  return tp == HeyHirTypes.TY_INT_ARRAY() or tp == HeyHirTypes.TY_FLOAT_ARRAY()
+end
+
+private fn warn_check_array_mut_call(wstate, fctx, op, in_loop)
+  let tag = warn_op_call_tag(op, wstate.labels.ext_grid)
+  if tag == warn_call_push() and len(op.operands) == 2
+    let arr_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+    let elem_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+    let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
+    let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+    if warn_flat_array_type?(arr_tp) and res_tp == HeyHirTypes.TY_ARRAY() and loc != nil
+      let pmsg = "array 'push' fell back from flat unboxed " + HeyHirTypes.type_name(arr_tp) + " storage to boxed HeyValue elements; tip: convert pushed elements with '.to_i' or '.to_f' so the array stays unboxed"
+      return warn_emit_line(wstate, loc, 128, 'boxed_fallback', pmsg)
+    elsif in_loop and res_tp == HeyHirTypes.TY_ARRAY() and elem_tp == HeyHirTypes.TY_VALUE() and loc != nil
+      let edesc = warn_describe_value(fctx.fn_ir, op.operands[1], wstate.labels, 0)
+      let pmsg = "loop array 'push' stores boxed HeyValue elements because " + edesc.subject + " has an unknown dynamic type; tip: narrow '" + edesc.expr + "' with '.to_i' or '.to_f' so Hey can maintain a flat IntArray or FloatArray"
+      return warn_emit_line(wstate, loc, 256, 'boxed_fallback', pmsg)
+    end
+  elsif tag == warn_call_put() and len(op.operands) == 3
+    let arr_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+    let res_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.result, fctx.param_idx)
+    let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+    if warn_flat_array_type?(arr_tp) and res_tp == HeyHirTypes.TY_ARRAY() and loc != nil
+      let pmsg = "array 'put' fell back from flat unboxed " + HeyHirTypes.type_name(arr_tp) + " storage to boxed HeyValue elements; tip: convert stored values with '.to_i' or '.to_f' so the array stays unboxed"
+      return warn_emit_line(wstate, loc, 128, 'boxed_fallback', pmsg)
+    end
+  end
+  return wstate
+end
+
+private fn warn_collect_fn_array_demotions(wstate, fctx)
+  let cur = wstate
+  for b in 0..<len(fctx.fn_ir.blocks)
+    let in_loop = fctx.loops.in_loop[b]
+    for op in fctx.fn_ir.blocks[b].operations
+      if op.op == HeyIr.OP_ARRAY() and op.result != nil and len(op.operands) >= 2
+        set cur = warn_check_array_lit(cur, fctx, op)
+      elsif op.result != nil
+        set cur = warn_check_array_mut_call(cur, fctx, op, in_loop)
+      end
+    end
+  end
+  return cur
+end
+
+private fn warn_record_map_probe(probed, fctx, op, ext_grid)
+  if len(op.operands) != 2
+    return probed
+  end
+  let is_probe = false
+  if op.op == HeyIr.OP_INDEX()
+    set is_probe = true
+  else
+    let tag = warn_op_call_tag(op, ext_grid)
+    set is_probe = tag == warn_call_has() or tag == warn_call_get()
+  end
+  if !is_probe
+    return probed
+  end
+  let c_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+  let k_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+  if c_tp == HeyHirTypes.TY_OBJECT() or k_tp == HeyHirTypes.TY_STRING() or k_tp == HeyHirTypes.TY_BYTES()
+    let mr = warn_ssa_root(fctx.fn_ir, op.operands[0], 0)
+    let kr = warn_ssa_root(fctx.fn_ir, op.operands[1], 0)
+    return HeyIr.grid_put(probed, mr, kr, true)
+  end
+  return probed
+end
+
+private fn warn_collect_probed_map_keys(fctx, ext_grid)
+  let probed = HeyIr.grid_empty()
+  for b in 0..<len(fctx.fn_ir.blocks)
+    if fctx.loops.in_loop[b] or fctx.called_in_loop
+      for op in fctx.fn_ir.blocks[b].operations
+        set probed = warn_record_map_probe(probed, fctx, op, ext_grid)
+      end
+    end
+  end
+  return probed
+end
+
+private fn warn_mp_seen?(seen_mp, orig_t, mname, kexpr)
+  let bucket = HeyIr.target_get(seen_mp, orig_t)
+  if bucket != nil
+    for item in bucket
+      if item.mname == mname and item.kexpr == kexpr
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn warn_record_mp_seen(seen_mp, orig_t, mname, kexpr)
+  let smp = seen_mp
+  let bucket = HeyIr.target_get(smp, orig_t)
+  if bucket != nil
+    set smp = HeyIr.target_put(smp, orig_t, [])
+  else
+    set bucket = []
+  end
+  return HeyIr.target_put(smp, orig_t, push(bucket, {mname: mname, kexpr: kexpr}))
+end
+
+private fn warn_emit_map_write_diag(wstate, fctx, op, loc, probed, in_loop, line_arith)
+  let mr = warn_ssa_root(fctx.fn_ir, op.operands[0], 0)
+  let kr = warn_ssa_root(fctx.fn_ir, op.operands[1], 0)
+  let mdesc = warn_describe_value(fctx.fn_ir, op.operands[0], wstate.labels, 0)
+  let kdesc = warn_describe_value(fctx.fn_ir, op.operands[1], wstate.labels, 0)
+  let mp_already = warn_mp_seen?(wstate.seen_mp, fctx.orig_target, mdesc.name, kdesc.expr)
+  if HeyIr.grid_has?(probed, mr, kr) and !mp_already and !warn_line_seen?(wstate, loc, 512)
+    let mp_msg = "loop map update on '" + mdesc.name + "' performs multiple hash probes ('has?'/'get' + 'put') for key '" + kdesc.expr + "'; tip: fuse into single-probe 'Map.increment(" + mdesc.name + ', ' + kdesc.expr + ", 1)' for counters or 'Map.update(" + mdesc.name + ', ' + kdesc.expr + ", default_val, updater_fn)' for in-place Perceus updates"
+    let ws2 = warn_emit_line(wstate, loc, 512, 'boxed_fallback', mp_msg)
+    let smp = ws2.seen_mp
+    let ws3 = {...ws2, seen_mp: {}}
+    return {...ws3, seen_mp: warn_record_mp_seen(smp, fctx.orig_target, mdesc.name, kdesc.expr)}
+  end
+  let c_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+  let v_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[2], fctx.param_idx)
+  if in_loop and c_tp == HeyHirTypes.TY_OBJECT() and v_tp == HeyHirTypes.TY_VALUE() and !HeyIr.grid_has?(line_arith, loc.unit_id, loc.line) and !mp_already
+    let vdesc = warn_describe_value(fctx.fn_ir, op.operands[2], wstate.labels, 0)
+    let mv_msg = "loop map 'put' on '" + mdesc.name + "' stores a boxed HeyValue entry because " + vdesc.subject + " has an unknown dynamic type; tip: narrow '" + vdesc.expr + "' with '.to_i', '.to_f', or '.to_s', or use 'Map.increment(" + mdesc.name + ', ' + kdesc.expr + ", delta)'"
+    return warn_emit_line(wstate, loc, 1024, 'boxed_fallback', mv_msg)
+  end
+  return wstate
+end
+
+private fn warn_check_map_put_op(wstate, fctx, op, probed, in_loop, line_arith)
+  if len(op.operands) != 3
+    return wstate
+  end
+  if warn_op_call_tag(op, wstate.labels.ext_grid) != warn_call_put()
+    return wstate
+  end
+  let c_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[0], fctx.param_idx)
+  let k_tp = warn_val_type(fctx.fn_ir, fctx.sig, op.operands[1], fctx.param_idx)
+  if c_tp == HeyHirTypes.TY_OBJECT() or (c_tp == HeyHirTypes.TY_VALUE() and (k_tp == HeyHirTypes.TY_STRING() or k_tp == HeyHirTypes.TY_BYTES()))
+    let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+    if loc != nil
+      return warn_emit_map_write_diag(wstate, fctx, op, loc, probed, in_loop, line_arith)
+    end
+  end
+  return wstate
+end
+
+private fn warn_collect_fn_map_probes(wstate, fctx, line_arith)
+  let probed = warn_collect_probed_map_keys(fctx, wstate.labels.ext_grid)
+  let cur = wstate
+  for b in 0..<len(fctx.fn_ir.blocks)
+    if fctx.loops.in_loop[b] or fctx.called_in_loop
+      let in_loop = fctx.loops.in_loop[b]
+      for op in fctx.fn_ir.blocks[b].operations
+        set cur = warn_check_map_put_op(cur, fctx, op, probed, in_loop, line_arith)
+      end
+    end
+  end
+  return cur
+end
+
+private fn warn_build_fn_ctx(fn_ir, loops, target_grid, signatures)
+  let orig_t = fn_ir.target
+  if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+    set orig_t = fn_ir.worker_of
+  end
+  let param_idx = []
+  for _ in 0..<len(fn_ir.values)
+    set param_idx = push(param_idx, -1)
+  end
+  for p_i in 0..<len(fn_ir.parameters)
+    set param_idx = put(param_idx, fn_ir.parameters[p_i], p_i)
+  end
+  return {
+    fn_ir: fn_ir,
+    loops: loops,
+    called_in_loop: HeyIr.grid_has?(target_grid, fn_ir.target.unit, fn_ir.target.id),
+    orig_target: orig_t,
+    sig: warn_target_sig(signatures, fn_ir.target),
+    param_idx: param_idx
+  }
+end
+
+private fn warn_collect_boxed_fallbacks(wstate, loop_info, signatures)
+  let cur = wstate
+  for fi in 0..<len(loop_info.indexed_fns)
+    let fctx = warn_build_fn_ctx(loop_info.indexed_fns[fi], loop_info.fn_loops_list[fi], loop_info.target_grid, signatures)
+    let arith_res = warn_collect_fn_hot_arith(cur, fctx)
+    set cur = warn_collect_fn_loop_phis_and_indices(arith_res.wstate, fctx, arith_res.line_arith)
+    set cur = warn_collect_fn_array_demotions(cur, fctx)
+    set cur = warn_collect_fn_map_probes(cur, fctx, arith_res.line_arith)
+  end
+  return cur
+end
+
+private fn warn_all_int_operands?(fn_ir, operands)
+  for oid in operands
+    if fn_ir.values[oid].type != HeyHirTypes.TY_INT()
+      return false
+    end
+  end
+  return true
+end
+
+private fn warn_managed_int_msg(fn_ir, op, op_id, sym)
+  if (op_id == HeyHirTypes.OP_SHIFT_LEFT() or op_id == HeyHirTypes.OP_SHIFT_RIGHT()) and len(op.operands) == 2
+    let rhs_r = fn_ir.values[op.operands[1]].range
+    let shift_cnt_ok = rhs_r != nil and !rhs_r.empty and rhs_r.min != nil and rhs_r.min >= 0 and rhs_r.max != nil and rhs_r.max <= 62
+    if !shift_cnt_ok
+      return "shift operation '" + sym + "' fell back to heap-boxed managed_int because the shift count is not proven in 0..62; tip: mask or guard the shift count (for example 'k & 31' or 'if k >= 0 and k <= 62') so Hey can emit a single register shift"
+    end
+    return "left shift '" + sym + "' fell back to heap-boxed managed_int because the shifted result can exceed signed 64-bit bounds; tip: mask the value before shifting (for example '(x & 0xffffffff) << 8') or use 'Bits.u64_mul' for wrapping 64-bit arithmetic"
+  end
+  return "integer operation '" + sym + "' fell back to heap-boxed managed_int because its operand or result range is not proven within 64-bit bounds; tip: clamp or mask operands (for example 'x & 0x7fffffff_ffffffff' or 'if x >= 0 and x <= limit') so Hey can emit native register instructions"
+end
+
+private fn warn_check_managed_int_op(wstate, fn_ir, op, in_loop_blk)
+  if (op.op != HeyIr.OP_BINARY() and op.op != HeyIr.OP_UNARY()) or op.result == nil or type(op.attributes) != 'object' or !has?(op.attributes, 'operator')
+    return wstate
+  end
+  let res_v = fn_ir.values[op.result]
+  if res_v.type != HeyHirTypes.TY_INT() or res_v.representation != HeyIr.REP_MANAGED_INT()
+    return wstate
+  end
+  let op_id = op.attributes.operator
+  let is_bit = warn_bit_op?(op_id)
+  let is_arith = warn_arith_op?(op_id)
+  if !(is_bit or (in_loop_blk and is_arith)) or !warn_all_int_operands?(fn_ir, op.operands)
+    return wstate
+  end
+  let loc = warn_origin_loc(wstate.origin_locations, op.origin)
+  if loc == nil
+    return wstate
+  end
+  let mmsg = warn_managed_int_msg(fn_ir, op, op_id, warn_op_symbol(op_id))
+  return warn_emit_line(wstate, loc, 2048, 'managed_int_fallback', mmsg)
+end
+
+private fn warn_collect_managed_int_fallbacks(wstate, lowered_functions, loops_by_target)
+  let cur = wstate
+  for fn_ir in lowered_functions
+    let is_worker = has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+    if !is_worker
+      let fn_loops = HeyIr.target_get(loops_by_target, fn_ir.target)
+      for b in 0..<len(fn_ir.blocks)
+        let in_loop_blk = fn_loops != nil and fn_loops.in_loop[b]
+        for op in fn_ir.blocks[b].operations
+          set cur = warn_check_managed_int_op(cur, fn_ir, op, in_loop_blk)
+        end
+      end
+    end
+  end
+  return cur
+end
+
+private fn warn_secret_seed_targets(active_module)
+  let grid = HeyIr.grid_empty()
+  if !has?(active_module, 'targets') or type(active_module.targets) != 'array'
+    return grid
+  end
+  for link in active_module.targets
+    if has?(link, 'target') and type(link.target) == 'object' and has?(link, 'extern_abi') and link.extern_abi != nil
+      if has?(link.extern_abi, 'c_symbol') and link.extern_abi.c_symbol == 'hey_llvm_secret_new_value'
+        set grid = HeyIr.grid_put(grid, link.target.unit, link.target.id, true)
+      end
+    end
+  end
+  return grid
+end
+
+private fn warn_secret_init_vals(fn_ir, secret_params_row)
+  let vals = []
+  let n = len(fn_ir.values)
+  for _i in 0..<n
+    set vals = push(vals, false)
+  end
+  if secret_params_row != nil and len(fn_ir.blocks) > 0
+    let entry_params = fn_ir.blocks[0].parameters
+    let plen = len(entry_params)
+    for pi in 0..<plen
+      if pi < len(secret_params_row) and secret_params_row[pi]
+        let vid = entry_params[pi]
+        if vid >= 0 and vid < n
+          set vals = put(vals, vid, true)
+        end
+      end
+    end
+  end
+  return vals
+end
+
+private fn warn_secret_op_propagates?(op_code)
+  return op_code == HeyIr.OP_CONVERT() or op_code == HeyIr.OP_MOVE() or op_code == HeyIr.OP_TO_OWNED() or op_code == HeyIr.OP_OBSERVE()
+end
+
+private fn warn_secret_propagate_fn(fn_ir, secret_targets, secret_params_row)
+  let vals = warn_secret_init_vals(fn_ir, secret_params_row)
+  let vlen = len(vals)
+  let pass = 0
+  let changed = true
+  while pass < 4 and changed
+    set changed = false
+    for blk in fn_ir.blocks
+      for op in blk.operations
+        if op.result != nil and op.result >= 0 and op.result < vlen and !vals[op.result]
+          let mark = false
+          if (op.op == HeyIr.OP_CALL() or op.op == HeyIr.OP_RUNTIME_CALL()) and type(op.attributes) == 'object' and has?(op.attributes, 'target') and type(op.attributes.target) == 'object'
+            if HeyIr.grid_has?(secret_targets, op.attributes.target.unit, op.attributes.target.id)
+              set mark = true
+            end
+          elsif warn_secret_op_propagates?(op.op) and len(op.operands) >= 1
+            let src = op.operands[0]
+            if src >= 0 and src < vlen and vals[src]
+              set mark = true
+            end
+          end
+          if mark
+            set vals = put(vals, op.result, true)
+            set changed = true
+          end
+        end
+      end
+      if has?(blk.terminator, 'edges') and type(blk.terminator.edges) == 'array'
+        for edge in blk.terminator.edges
+          let tparams = fn_ir.blocks[edge.target].parameters
+          let argc = len(edge.arguments)
+          for pi in 0..<argc
+            if pi < len(tparams)
+              let av = edge.arguments[pi]
+              let pv = tparams[pi]
+              if av >= 0 and av < vlen and pv >= 0 and pv < vlen and vals[av] and !vals[pv]
+                set vals = put(vals, pv, true)
+                set changed = true
+              end
+            end
+          end
+        end
+      end
+    end
+    set pass = pass + 1
+  end
+  return vals
+end
+
+private fn warn_secret_mark_param(secret_params, target, param_idx)
+  let row = HeyIr.grid_get(secret_params, target.unit, target.id)
+  if row == nil
+    set row = []
+  end
+  while len(row) <= param_idx
+    set row = push(row, false)
+  end
+  if row[param_idx]
+    return {grid: secret_params, changed: false}
+  end
+  let next_row = put(row, param_idx, true)
+  return {grid: HeyIr.grid_put(secret_params, target.unit, target.id, next_row), changed: true}
+end
+
+private fn warn_collect_secret_equalities(wstate, active_module, lowered_functions)
+  let secret_targets = warn_secret_seed_targets(active_module)
+  let secret_params = HeyIr.grid_empty()
+  let iter = 0
+  let progress = true
+  while iter < 4 and progress
+    set progress = false
+    for fn_ir in lowered_functions
+      let prow = HeyIr.grid_get(secret_params, fn_ir.target.unit, fn_ir.target.id)
+      let vals = warn_secret_propagate_fn(fn_ir, secret_targets, prow)
+      let vlen = len(vals)
+      for blk in fn_ir.blocks
+        if blk.terminator.op == HeyIr.TERM_RETURN() and len(blk.terminator.operands) == 1
+          let rv = blk.terminator.operands[0]
+          if rv >= 0 and rv < vlen and vals[rv] and !HeyIr.grid_has?(secret_targets, fn_ir.target.unit, fn_ir.target.id)
+            set secret_targets = HeyIr.grid_put(secret_targets, fn_ir.target.unit, fn_ir.target.id, true)
+            set progress = true
+          end
+        end
+        for op in blk.operations
+          if op.op == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target') and type(op.attributes.target) == 'object'
+            let argc = len(op.operands)
+            for ai in 0..<argc
+              let av = op.operands[ai]
+              if av >= 0 and av < vlen and vals[av]
+                let upd = warn_secret_mark_param(secret_params, op.attributes.target, ai)
+                set secret_params = upd.grid
+                if upd.changed
+                  set progress = true
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    set iter = iter + 1
+  end
+
+  let cur = wstate
+  for fn_ir in lowered_functions
+    let prow = HeyIr.grid_get(secret_params, fn_ir.target.unit, fn_ir.target.id)
+    let vals = warn_secret_propagate_fn(fn_ir, secret_targets, prow)
+    let vlen = len(vals)
+    for blk in fn_ir.blocks
+      for op in blk.operations
+        if op.op == HeyIr.OP_BINARY() and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and len(op.operands) == 2
+          let op_id = op.attributes.operator
+          if op_id == HeyHirTypes.OP_EQUAL() or op_id == HeyHirTypes.OP_NOT_EQUAL()
+            let lv = op.operands[0]
+            let rv = op.operands[1]
+            let l_sec = lv >= 0 and lv < vlen and vals[lv]
+            let r_sec = rv >= 0 and rv < vlen and vals[rv]
+            if l_sec or r_sec
+              let loc = warn_origin_loc(cur.origin_locations, op.origin)
+              if loc != nil
+                let sym = warn_op_symbol(op_id)
+                let msg = 'avoid `' + sym + '` on Secret values; use Secret.equal?(a, b) for explicit constant-time comparison'
+                set cur = warn_emit_line(cur, loc, 8192, 'secret_equality', msg)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return cur
+end
+
+module HeyMirWarnings
+  fn collect(active_module, lowered_functions, signatures)
+    let out = []
+    if has?(active_module, 'resolution_warnings') and type(active_module.resolution_warnings) == 'array'
+      set out = [...active_module.resolution_warnings]
+    end
+    if !has?(active_module, 'origin_locations') or type(active_module.origin_locations) != 'object'
+      return out
+    end
+    let wstate = {
+      out: out,
+      seen_lines: HeyIr.grid_empty(),
+      seen_dropped: HeyIr.grid_empty(),
+      seen_mp: HeyIr.grid_empty(),
+      origin_locations: active_module.origin_locations,
+      labels: {
+        binding_labels: HeyIr.opt_obj(active_module, 'binding_labels'),
+        origin_binding_labels: HeyIr.opt_obj(active_module, 'origin_binding_labels'),
+        ext_grid: warn_build_extern_grid(active_module)
+      }
+    }
+    let loop_info = warn_index_module_loops(active_module)
+    set wstate = warn_collect_dropped_results(wstate, lowered_functions)
+    set wstate = warn_collect_boxed_fallbacks(wstate, loop_info, signatures)
+    set wstate = warn_collect_managed_int_fallbacks(wstate, lowered_functions, loop_info.loops_by_target)
+    set wstate = warn_collect_secret_equalities(wstate, active_module, lowered_functions)
+    return wstate.out
+  end
+end

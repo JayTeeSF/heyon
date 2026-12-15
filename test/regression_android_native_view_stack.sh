@@ -6,13 +6,13 @@ cd "$ROOT"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
-test -f tools/android/jyt_native_ui_runtime.java
-test -f tools/android/jyt_native_bridge.c
-grep -F '"screens"' examples/mobile/native_android_app.jyt >/dev/null
-grep -F '"kind":"secure"' examples/mobile/native_android_app.jyt >/dev/null
+test -f tools/android/hey_native_ui_runtime.java
+test -f tools/android/hey_native_bridge.c
+grep -F '"screens"' examples/mobile/native_android_app.hey >/dev/null
+grep -F '"kind":"secure"' examples/mobile/native_android_app.hey >/dev/null
 
 set +e
-./bin/jayotee mobile android app --out "$tmp/app" --plan-only > "$tmp/out" 2> "$tmp/err"
+./bin/heyon mobile android app --out "$tmp/app" --plan-only > "$tmp/out" 2> "$tmp/err"
 rc=$?
 set -e
 if [ "$rc" -eq 69 ] && grep -F 'the Android NDK clang is required' "$tmp/err" >/dev/null; then
@@ -26,7 +26,7 @@ if [ "$rc" -eq 69 ] && grep -F 'the Android NDK clang is required' "$tmp/err" >/
     'setContentDescription' \
     'nativeAction(actionId)'
   do
-    grep -F "$marker" tools/android/jyt_native_ui_runtime.java >/dev/null
+    grep -F "$marker" tools/android/hey_native_ui_runtime.java >/dev/null
   done
   printf 'Android native view stack regression skipped host=%s:%s structural_half=passed android_ndk_clang=missing certifying_venue=ndk_host\n' "$(uname -s)" "$(uname -m)"
   exit 0
@@ -61,10 +61,10 @@ do
   grep -F "$marker" "$receipt" >/dev/null
 done
 
-grep -F '"screens"' "$tmp/app/src/app.jyt" >/dev/null
-grep -F '"kind":"secure"' "$tmp/app/src/app.jyt" >/dev/null
+grep -F '"screens"' "$tmp/app/src/app.hey" >/dev/null
+grep -F '"kind":"secure"' "$tmp/app/src/app.hey" >/dev/null
 
-test -f tools/android/jyt_native_ui_runtime.java
-test -f tools/android/jyt_native_bridge.c
+test -f tools/android/hey_native_ui_runtime.java
+test -f tools/android/hey_native_bridge.c
 
 printf '%s\n' 'Android native view stack regression ok navigation=true list=true form=true secure_field=true accessibility=true callback=true package_shaped=true'

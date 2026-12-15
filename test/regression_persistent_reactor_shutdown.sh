@@ -62,22 +62,22 @@ printf 'soft_fd_limit=%s stress_total=%s shutdown_total=%s\n' \
   "$soft_limit" "$stress_total" "$shutdown_total" >"$OUT/limits.txt"
 
 sed "s/let total = 1200/let total = $stress_total/" \
-  test/fixtures/compiler/reactor_thousand_waits_app.jyt >"$OUT/reactor_thousand_waits_app.jyt"
+  test/fixtures/compiler/reactor_thousand_waits_app.hey >"$OUT/reactor_thousand_waits_app.hey"
 sed "s/let total = 80/let total = $shutdown_total/" \
-  test/fixtures/compiler/reactor_shutdown_app.jyt >"$OUT/reactor_shutdown_app.jyt"
-./bin/jayotee build "$OUT/reactor_thousand_waits_app.jyt" -o "$OUT/thousand" >/dev/null
-./bin/jayotee build "$OUT/reactor_shutdown_app.jyt" -o "$OUT/shutdown" >/dev/null
+  test/fixtures/compiler/reactor_shutdown_app.hey >"$OUT/reactor_shutdown_app.hey"
+./bin/heyon build "$OUT/reactor_thousand_waits_app.hey" -o "$OUT/thousand" >/dev/null
+./bin/heyon build "$OUT/reactor_shutdown_app.hey" -o "$OUT/shutdown" >/dev/null
 
-JYT_REACTOR_STATS=1 "$OUT/thousand" >"$OUT/thousand.out" 2>"$OUT/thousand.err"
+HEY_REACTOR_STATS=1 "$OUT/thousand" >"$OUT/thousand.out" 2>"$OUT/thousand.err"
 each=$(( stress_total / 3 ))
 printf '%s\n%s\n%s\n' "$each" "$each" "$each" >"$OUT/thousand.expected"
 cmp "$OUT/thousand.expected" "$OUT/thousand.out"
 
-JYT_REACTOR_STATS=1 "$OUT/shutdown" >"$OUT/shutdown.out" 2>"$OUT/shutdown.err"
+HEY_REACTOR_STATS=1 "$OUT/shutdown" >"$OUT/shutdown.out" 2>"$OUT/shutdown.err"
 printf '%s\n' "$shutdown_total" >"$OUT/shutdown.expected"
 cmp "$OUT/shutdown.expected" "$OUT/shutdown.out"
 
-./bin/jayotee tools/check_reactor_stats.jyt \
+./bin/heyon tools/check_reactor_stats.hey \
   "$OUT/thousand.err" "$stress_total" "$OUT/shutdown.err" "$shutdown_total"
 printf 'persistent reactor registration and shutdown regression ok waits=%s soft_fd_limit=%s\n' \
   "$(( stress_total + shutdown_total ))" "$soft_limit"

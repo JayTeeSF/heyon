@@ -20,7 +20,7 @@ Implemented constructors and resource kinds:
 The common operations live in `stdlib:Io` and are also available as receiver
 methods on compatible handles:
 
-```jayotee
+```heyon
 import 'stdlib:Files'
 import 'stdlib:Io'
 
@@ -40,7 +40,7 @@ valid data, not an error sentinel.
 
 ## Explicit mapping lifetime
 
-```jayotee
+```heyon
 let opened = Files.open_mapping(path)
 let mapping = opened.value
 let shard = mapping.mapping_slice(start, finish).value
@@ -88,7 +88,7 @@ rather than pretending to be a sequential stream.
 
 Source methods lower to ordinary module calls and then to a small compiler-owned runtime
 ABI. The compiler does not recognize applications or protocols. LLVM cannot
-optimize a kernel syscall, but it can optimize the surrounding JAyoTee control flow
+optimize a kernel syscall, but it can optimize the surrounding Heyon control flow
 when handles, byte views, offsets, lengths, ownership, and Result tags remain
 explicit.
 

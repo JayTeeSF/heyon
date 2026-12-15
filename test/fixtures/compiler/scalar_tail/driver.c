@@ -2,18 +2,18 @@
  * public release entry is interposed: disabling it is the lifetime falsifier,
  * never a production compiler option. The ordinary-control MIR falsifies the
  * bounded-stack requirement independently. */
-#include "jyt_runtime.h"
+#include "hey_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/resource.h>
 
-extern int64_t scalar_tail_sum(JytValue *, int64_t, int64_t);
-extern int64_t scalar_tail_bool(JytValue *, int64_t);
-extern void hey_test_real_release_value_ptr(JytValue *);
+extern int64_t scalar_tail_sum(HeyValue *, int64_t, int64_t);
+extern int64_t scalar_tail_bool(HeyValue *, int64_t);
+extern void hey_test_real_release_value_ptr(HeyValue *);
 static unsigned long long discharged;
 static int drop_release;
-void jyt_llvm_release_value_ptr(JytValue *value) {
+void hey_llvm_release_value_ptr(HeyValue *value) {
   if (drop_release) return;
   if (value) discharged++;
   hey_test_real_release_value_ptr(value);
@@ -24,8 +24,8 @@ int main(void) {
   if (stack.rlim_cur > 512 * 1024) stack.rlim_cur = 512 * 1024;
   if (setrlimit(RLIMIT_STACK, &stack)) return 21;
   drop_release = getenv("HEY_TEST_DROP_RELEASE") != NULL;
-  jyt_runtime_init();
-  JytValue *input = hey_llvm_json_parse_cstr(HEY_SDS_ARG("[7]"));
+  hey_runtime_init();
+  HeyValue *input = hey_llvm_json_parse_cstr(HEY_SDS_ARG("[7]"));
   const int64_t depth = 100000;
   int64_t total = scalar_tail_sum(input, depth, 0);
   if (total != 7 * depth) { fprintf(stderr, "wrong-scalar-result\n"); return 11; }
@@ -37,7 +37,7 @@ int main(void) {
     return 14;
   }
   hey_test_real_release_value_ptr(input);
-  jyt_runtime_shutdown();
+  hey_runtime_shutdown();
   printf("scalar-tail-runtime=PASS depth=%lld discharged=%llu\n", (long long)depth, discharged);
   return 0;
 }

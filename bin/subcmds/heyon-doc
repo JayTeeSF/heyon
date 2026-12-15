@@ -1,0 +1,34 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+case "${1:-}" in
+  --help|-h|help)
+    cat <<'HELP'
+Hey API docs
+
+Usage:
+  ./bin/heyon doc
+  ./bin/heyon doc net.listener
+  ./bin/heyon doc --reserved [--format tsv|json]
+  ./bin/heyon doc jobs.result
+
+Prints source-visible API reference metadata from stdlib:Docs. This is the
+current describe surface used by the CLI and generated API documentation.
+
+--reserved lists the reserved built-in names: the functions the Hey prelude
+provides to every file. Defining, binding or concealing one of these names
+compiles with a warning.
+HELP
+    exit 0
+    ;;
+  --reserved)
+    shift
+    exec "$ROOT/bin/heyon" "$ROOT/tools/hey_doc_reserved.hey" "$ROOT/stdlib/runtime_bindings/HeyPrelude.hey" "$@"
+    ;;
+esac
+exec "$ROOT/bin/heyon" "$ROOT/tools/hey_docs.hey" "$@"

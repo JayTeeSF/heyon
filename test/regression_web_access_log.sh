@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
-# Runs against the COMPILED lane with the server started DELIBERATELY MISCONFIGURED (JYT_WEB_LOG_HEADERS naming authorization and cookie): the credentials must never reach the log, the benign header must.
+# Runs against the COMPILED lane with the server started DELIBERATELY MISCONFIGURED (HEY_WEB_LOG_HEADERS naming authorization and cookie): the credentials must never reach the log, the benign header must.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -9,9 +9,9 @@ WORK=build/regression-web-access-log
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-FIXTURE=test/fixtures/web_access_log/serve_access_log.jyt
+FIXTURE=test/fixtures/web_access_log/serve_access_log.hey
 # Servers are built by the product (`hey build`; formerly build/heyc build, stage 0 deleted).
-HEY=./bin/jayotee
+HEY=./bin/heyon
 SERVER="$WORK/serve_access_log"
 FIXED_PORT="${HEY_WEB_ACCESS_LOG_TEST_PORT:-}"
 PORT="$FIXED_PORT"
@@ -43,7 +43,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-[ -x build/jyt-selfc ] || fail "missing build/jyt-selfc (run make build/jyt-selfc)"
+[ -x build/hey-selfc ] || fail "missing build/hey-selfc (run make build/hey-selfc)"
 [ -f "$FIXTURE" ] || fail "missing fixture $FIXTURE"
 command -v ruby >/dev/null 2>&1 || fail "ruby is required (raw sockets: a bare-LF header value cannot be sent with curl)"
 
@@ -213,7 +213,7 @@ drive() {
 # RUN 1 — deliberately misconfigured header allowlist, default 1 trusted proxy.
 step "run1-start"
 start_server run1 \
-  JYT_WEB_LOG_HEADERS='authorization,cookie,x-app-version'
+  HEY_WEB_LOG_HEADERS='authorization,cookie,x-app-version'
 
 step "run1-drive"
 # (a) plain request, no forwarded header: remote_ip must be the REAL PEER.
@@ -262,7 +262,7 @@ for f in "$OUT" "$ERR"; do
 done
 grep -q '"x-app-version":"9.9.9"' "$ERR" \
   || fail "the explicitly allowlisted benign header did NOT reach the log — the gate would be blind to a leak if capture were simply broken"
-pass g14/allowlist "authorization and cookie never appear although JYT_WEB_LOG_HEADERS named them; the benign x-app-version does"
+pass g14/allowlist "authorization and cookie never appear although HEY_WEB_LOG_HEADERS named them; the benign x-app-version does"
 
 # --------------------------------------------------------------- 2. bodies --
 step "assert-no-bodies"
@@ -370,51 +370,51 @@ pass g14/dispatcher-lines "404s and 413s produced inside the dispatcher are logg
 
 # RUN 2 — zero trusted proxies: the forwarded header must not be believed even partially; the peer wins.
 step "run2-zero-trusted-proxies"
-start_server run2 JYT_WEB_TRUSTED_PROXIES=0
+start_server run2 HEY_WEB_TRUSTED_PROXIES=0
 drive GET /health '' 'x-forwarded-for: 9.9.9.9' 'user-agent: probe-untrusted'
 sleep 0.5
 cleanup
 grep -q '"remote_ip":"127.0.0.1"' "$WORK/run2.err" \
-  || { cat "$WORK/run2.err" >&2; fail "with JYT_WEB_TRUSTED_PROXIES=0 remote_ip was not the socket peer"; }
+  || { cat "$WORK/run2.err" >&2; fail "with HEY_WEB_TRUSTED_PROXIES=0 remote_ip was not the socket peer"; }
 if grep -q '9\.9\.9\.9' "$WORK/run2.err"; then
   cat "$WORK/run2.err" >&2
-  fail "with JYT_WEB_TRUSTED_PROXIES=0 the client's own X-Forwarded-For was trusted anyway"
+  fail "with HEY_WEB_TRUSTED_PROXIES=0 the client's own X-Forwarded-For was trusted anyway"
 fi
 pass g14/untrusted-chain "with no trusted proxy the forwarded header is not believed at all; the socket peer is used"
 
 # RUN 3 — disabled: nothing at all, even with a header list configured.
 step "run3-disabled"
-start_server run3 JYT_WEB_ACCESS_LOG=0 JYT_WEB_LOG_HEADERS='x-app-version'
+start_server run3 HEY_WEB_ACCESS_LOG=0 HEY_WEB_LOG_HEADERS='x-app-version'
 drive GET /health '' 'x-app-version: 9.9.9' 'user-agent: probe-disabled'
 sleep 0.5
 cleanup
 if grep -q '"timestamp"' "$WORK/run3.err" "$WORK/run3.out"; then
-  fail "JYT_WEB_ACCESS_LOG=0 still emitted access-log lines"
+  fail "HEY_WEB_ACCESS_LOG=0 still emitted access-log lines"
 fi
 grep -q '^HTTP/1.1 200' "$WORK/run3.responses" \
   || { cat "$WORK/run3.responses" >&2; fail "the disabled run served nothing — 'no log lines' would then prove nothing"; }
-pass g14/disabled "JYT_WEB_ACCESS_LOG=0 emits nothing, on a server that demonstrably served a 200"
+pass g14/disabled "HEY_WEB_ACCESS_LOG=0 emits nothing, on a server that demonstrably served a 200"
 
-# Structural, not a timing measurement: the env flag must be evaluated BEFORE the middleware scan in the single pure-Hey dispatcher, and a disabled log must skip parsing JYT_WEB_LOG_HEADERS.
+# Structural, not a timing measurement: the env flag must be evaluated BEFORE the middleware scan in the single pure-Hey dispatcher, and a disabled log must skip parsing HEY_WEB_LOG_HEADERS.
 step "assert-disabled-path-shape"
-grep -q "let log_on = web_access_log_env_enabled() and web_has_middleware(mws, 'log_requests')" stdlib/Web.jyt \
-  || fail "stdlib/Web.jyt no longer short-circuits the middleware scan behind the env flag"
-grep -A2 'if log_on' stdlib/Web.jyt | grep -q 'web_alog_config()' \
-  || fail "a disabled access log no longer skips parsing JYT_WEB_LOG_HEADERS"
+grep -q "let log_on = web_access_log_env_enabled() and web_has_middleware(mws, 'log_requests')" stdlib/Web.hey \
+  || fail "stdlib/Web.hey no longer short-circuits the middleware scan behind the env flag"
+grep -A2 'if log_on' stdlib/Web.hey | grep -q 'web_alog_config()' \
+  || fail "a disabled access log no longer skips parsing HEY_WEB_LOG_HEADERS"
 pass g14/disabled-cost-shape "pure-Hey dispatcher short-circuits on the env flag before scanning middlewares; a disabled log parses no header list"
 
 # TWO-LANE AGREEMENT: byte-for-byte across both dispatchers with ONLY timestamp and request_id masked -- duration_ms stays unmasked so a lane that stops reporting 0 is a finding, not noise.
 step "two-lane-agreement"
-DISPATCH_FIXTURE=test/fixtures/web_access_log/dispatch_access_log.jyt
+DISPATCH_FIXTURE=test/fixtures/web_access_log/dispatch_access_log.hey
 [ -f "$DISPATCH_FIXTURE" ] || fail "missing fixture $DISPATCH_FIXTURE"
 
-JYT_WEB_LOG_HEADERS='authorization,cookie,x-app-version' \
+HEY_WEB_LOG_HEADERS='authorization,cookie,x-app-version' \
   "$HEY_RUN" "$DISPATCH_FIXTURE" >"$WORK/lane_interp.out" 2>"$WORK/lane_interp.err" \
   || { cat "$WORK/lane_interp.err" >&2; fail "the compile-and-run lane did not run the dispatch fixture"; }
 
 "$HEY" build "$DISPATCH_FIXTURE" -o "$WORK/dispatch_access_log" >"$WORK/build_dispatch.log" 2>&1 \
   || { cat "$WORK/build_dispatch.log" >&2; fail "the dispatch fixture did not build"; }
-JYT_WEB_LOG_HEADERS='authorization,cookie,x-app-version' \
+HEY_WEB_LOG_HEADERS='authorization,cookie,x-app-version' \
   "$WORK/dispatch_access_log" >"$WORK/lane_native.out" 2>"$WORK/lane_native.err" \
   || { cat "$WORK/lane_native.err" >&2; fail "the compiled lane did not run the dispatch fixture"; }
 

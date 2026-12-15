@@ -1,10 +1,10 @@
-# Build an application with JAyoTee
+# Build an application with Heyon
 
-This task-oriented tutorial grows a small application from values and functions into isolated state, bounded background work, and a web endpoint. For a concept-by-concept introduction whose programs can all be executed directly, begin with the [Tour of JAyoTee](02-tour-of-jayotee.md).
+This task-oriented tutorial grows a small application from values and functions into isolated state, bounded background work, and a web endpoint. For a concept-by-concept introduction whose programs can all be executed directly, begin with the [Tour of Heyon](02-tour-of-heyon.md).
 
-JAyoTee is an alpha compiled language for small, readable programs that still want native builds, actor-style concurrency, immutable data, built-in specs, and a path toward self-hosted tooling.
+Heyon is an alpha compiled language for small, readable programs that still want native builds, actor-style concurrency, immutable data, built-in specs, and a path toward self-hosted tooling.
 
-JAyoTee's quickest story is web-shaped: describe a route, handle a request with normal functions, return immutable response values, and move expensive work to Jobs when needed. The official web path is [`stdlib:Web`](stdlib/web.md).
+Heyon's quickest story is web-shaped: describe a route, handle a request with normal functions, return immutable response values, and move expensive work to Jobs when needed. The official web path is [`stdlib:Web`](stdlib/web.md).
 
 This tutorial teaches the application-facing surface. Lower-level runtime, backend, and release-tracking details belong in the human maintainer records.
 
@@ -18,51 +18,51 @@ Each larger example starts with a small contract block before the code:
 - **Important calls** lists the main stdlib calls and what shape they return.
 - **Expected output** shows what you should see.
 
-Inspect signatures for cataloged symbols from the terminal with `./bin/jayotee doc SYMBOL`.
+Inspect signatures for cataloged symbols from the terminal with `./bin/heyon doc SYMBOL`.
 
-Before choosing names, read [JAyoTee reserved words and backend-safe names](reserved-words.md). JAyoTee syntax words and backend-only C11 keywords are deliberately different categories.
+Before choosing names, read [Heyon reserved words and backend-safe names](reserved-words.md). Heyon syntax words and backend-only C11 keywords are deliberately different categories.
 
 ## Hello
 
 **What it does:** prints one line and also acts as its own test.
 
-Create `hello.jyt`:
+Create `hello.hey`:
 
-```jayotee
+```heyon
 spec 'hello'
-  expect stdout "Hello, JAyoTee!\n"
+  expect stdout "Hello, Heyon!\n"
 end
 
 program
-  says 'Hello, JAyoTee!'
+  says 'Hello, Heyon!'
 end
 ```
 
 Run it:
 
 ```sh
-./bin/jayotee hello.jyt
-./bin/jayotee test hello.jyt
+./bin/heyon hello.hey
+./bin/heyon test hello.hey
 ```
 
 Expected output:
 
 ```text
-Hello, JAyoTee!
+Hello, Heyon!
 ```
 
 `program` is the entry point. `spec` is an executable contract for the file.
 
 ## A tiny web app over a real socket
 
-Create `hello_web.jyt`:
+Create `hello_web.hey`:
 
-```jayotee
+```heyon
 import 'stdlib:Web'
 
 module GreetingController
   fn show(request)
-    return Web.json({message: 'Hello from JAyoTee!', path: request.path})
+    return Web.json({message: 'Hello from Heyon!', path: request.path})
   end
 end
 
@@ -82,7 +82,7 @@ end
 Start it in one terminal:
 
 ```sh
-./bin/jayotee hello_web.jyt
+./bin/heyon hello_web.hey
 ```
 
 Call the live TCP server from another terminal:
@@ -94,20 +94,20 @@ curl http://127.0.0.1:3072/
 Expected response:
 
 ```json
-{"message":"Hello from JAyoTee!","path":"/"}
+{"message":"Hello from Heyon!","path":"/"}
 ```
 
 The `Web.serve(...)` call spans several lines because a statement continues while a `(`, `[`, or `{` opened in it is still unclosed. No continuation characters are needed; forgetting the closer is a precise error such as `unterminated '(' opened on line N`.
 
 `workers: 0` asks the runtime to use its online-CPU default. Keep socket workers focused on request parsing and responses; enqueue slow or retryable work through Jobs. `Web.service(routes, options)` returns a composable service descriptor. Pure `Web.dispatch(...)` remains useful for fast controller specs, but both are test/composition boundaries—not substitutes for the live `Web.serve(...)` server demonstrated above.
 
-See the [web stdlib guide](stdlib/web.md) for the maintained foundation. Higher-level server/client packages document their own APIs and compatibility outside the JAyoTee repository.
+See the [web stdlib guide](stdlib/web.md) for the maintained foundation. Higher-level server/client packages document their own APIs and compatibility outside the Heyon repository.
 
 ## Strings
 
 Use single quotes for ordinary strings. Use double quotes when you need interpolation or escape sequences.
 
-```jayotee
+```heyon
 program
   let name = 'Ada'
   says 'plain text'
@@ -134,7 +134,7 @@ hello Ada
 | `value.to_s` (or `to_s(value)`) | converts to a string |
 | `string * count` | repeats a string: `'ab' * 3` is `'ababab'` |
 
-```jayotee
+```heyon
 program
   let port = '8080'.to_i
   says port + 1
@@ -151,7 +151,7 @@ Expected output:
 ababab
 ```
 
-Conversions are how JAyoTee code controls a value's type: there are no type annotations in user code. When a value could be either text or a number and the difference matters, write `value.to_i` or `value.to_s` at the point of use.
+Conversions are how Heyon code controls a value's type: there are no type annotations in user code. When a value could be either text or a number and the difference matters, write `value.to_i` or `value.to_s` at the point of use.
 
 ## Values, bindings, and interpolation
 
@@ -165,7 +165,7 @@ Conversions are how JAyoTee code controls a value's type: there are no type anno
 | `nil` | empty/no-value sentinel |
 | `==` | equality comparison |
 
-```jayotee
+```heyon
 program
   let name = 'Ada'
   let answer = 40 + 2
@@ -186,7 +186,7 @@ true
 nil
 ```
 
-JAyoTee source currently avoids visible type ceremony. The compiler and runtime still collect type and shape facts for optimization and backend lowering.
+Heyon source currently avoids visible type ceremony. The compiler and runtime still collect type and shape facts for optimization and backend lowering.
 
 There is no dedicated `const` form yet. Treat `let` bindings as normal scoped bindings today; any future `const` syntax must include parser, REPL, HIR/MIR/LLVM, and diagnostic contracts.
 
@@ -194,7 +194,7 @@ There is no dedicated `const` form yet. Treat `let` bindings as normal scoped bi
 
 For the complete lookup and collision rules, see [Object field access](object-field-access.md).
 
-JAyoTee arrays and maps are immutable values. Updating a collection returns a new value.
+Heyon arrays and maps are immutable values. Updating a collection returns a new value.
 
 **Important calls and operators:**
 
@@ -204,9 +204,9 @@ JAyoTee arrays and maps are immutable values. Updating a collection returns a ne
 | `{...obj, key: value}` | returns a new map with updated fields |
 | `xs[index]` | reads an array item |
 | `obj.field` | reads a field from a map |
-| `value.to_json` | renders a JAyoTee value as JSON text |
+| `value.to_json` | renders a Heyon value as JSON text |
 
-```jayotee
+```heyon
 program
   let names = ['Ada', 'Grace']
   let more = [...names, 'Katherine']
@@ -237,17 +237,17 @@ For higher-level collection algorithms, import `stdlib:Collections`. Receiver-or
 
 ## JSON is a boundary
 
-JAyoTee object and array literals are core values. JSON is a codec over those values.
+Heyon object and array literals are core values. JSON is a codec over those values.
 
 **Important calls:**
 
 | Call | Arguments | Returns |
 |---|---|---|
-| `Json.decode(text)` | JSON text | JAyoTee object/array/string/number/bool/nil value |
-| `Json.encode(value)` | JAyoTee value | JSON text |
+| `Json.decode(text)` | JSON text | Heyon object/array/string/number/bool/nil value |
+| `Json.encode(value)` | Heyon value | JSON text |
 | `keys(map)` | map | array of string keys |
 
-```jayotee
+```heyon
 import 'stdlib:Json'
 
 program
@@ -282,7 +282,7 @@ deserve attention. These are naming conventions, not hidden behavior; see
 | `return value` | returns immediately |
 | final expression | can be the function result in the supported subset |
 
-```jayotee
+```heyon
 fn greet(name)
   return "Hello, #{name}!"
 end
@@ -320,9 +320,9 @@ Current scope rules are intentionally conservative:
 - There is no user-facing global variable scope today. Top-level source should contain imports, modules, actors, functions, specs, and one `program` entry point, not mutable global state.
 - There is no implicit main/root namespace automatically injected into every module. Shared state should be passed as values or returned from functions.
 
-`lib/greeter.jyt`:
+`lib/greeter.hey`:
 
-```jayotee
+```heyon
 module Greeter
   fn hello(user)
     return 'Hello, ' + user.name
@@ -330,10 +330,10 @@ module Greeter
 end
 ```
 
-`main.jyt`:
+`main.hey`:
 
-```jayotee
-import 'lib/greeter.jyt'
+```heyon
+import 'lib/greeter.hey'
 
 program
   let user = {name: 'Ada'}
@@ -347,7 +347,7 @@ Expected output:
 Hello, Ada
 ```
 
-Modules plus immutable maps are the current organization path. JAyoTee does not need classes to start building useful programs.
+Modules plus immutable maps are the current organization path. Heyon does not need classes to start building useful programs.
 
 Application and package namespaces should normally use `UpperCamelCase`, while ordinary values remain lowercase. This is a readability convention; lexical values still win semantically. For example, a parameter named `result` makes `Result.ok` a field access even when `stdlib:Result` is imported elsewhere in the file.
 
@@ -368,7 +368,7 @@ Use `let` for a new binding and `set` to rebind a local name. `if`/`else`, `whil
 | `fail message` | stop with a runtime error |
 | `return value` | exit the current function/program |
 
-```jayotee
+```heyon
 program
   let total = 0
 
@@ -407,7 +407,7 @@ For hot loops, keep counters and strings in simple locals. That gives HIR/MIR an
 The complete guides cover [the common I/O model](io.md), [stateful files and mappings](tutorials/stateful-io-handles.md), and [processes, pipes, TCP, UDP, readiness, and cancellation](tutorials/processes-pipes-and-networking.md).
 
 
-JAyoTee has small public I/O statements today.
+Heyon has small public I/O statements today.
 
 **Important calls/statements:**
 
@@ -421,7 +421,7 @@ JAyoTee has small public I/O statements today.
 | `log path, text` | appends text to a log file |
 | `read(path)` | reads a file as text |
 
-```jayotee
+```heyon
 program
   says 'line'
   print 'partial'
@@ -459,7 +459,7 @@ Actors own state and communicate with messages.
 | `join pid` | waits for actor termination |
 | `exit` | exits the current actor |
 
-```jayotee
+```heyon
 actor counter(label)
   state count = 0
   receive msg
@@ -498,7 +498,7 @@ Actors can be spawned directly or selected through first-class actor-definition 
 
 Use a worker when messages are independent and no persistent state is needed:
 
-```jayotee
+```heyon
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -519,7 +519,7 @@ Use a supervisor when one stateful actor needs lifecycle ownership. Use a bare w
 
 ### Supervision
 
-```jayotee
+```heyon
 actor Once
   receive message
   says 'handled ' + message
@@ -535,7 +535,7 @@ end
 
 ### Worker-backed Jobs
 
-```jayotee
+```heyon
 worker ImportUser(message)
   return {message: message.name + ' imported'}
 end
@@ -575,7 +575,7 @@ Use `fail` for bugs and actor crashes. Use Result values for expected failures.
 | `Result.value_or(value, default)` | unwraps success or returns default |
 | `Result.message(value)` | error message |
 
-```jayotee
+```heyon
 import 'stdlib:Result'
 
 program
@@ -608,7 +608,7 @@ missing config
 
 For scripts, use `stdlib:Cli` instead of hand-parsing flags.
 
-```jayotee
+```heyon
 import 'stdlib:Cli'
 
 program
@@ -635,7 +635,7 @@ false
 
 When executing tools with user-provided values, prefer argv-shaped process execution over shell-shaped strings.
 
-```jayotee
+```heyon
 import 'stdlib:Process'
 import 'stdlib:Text'
 
@@ -657,7 +657,7 @@ hello world
 
 The stdlib contains small batteries for common scripting work. Prefer these helpers over hand-rolled loops in user-facing examples.
 
-```jayotee
+```heyon
 import 'stdlib:Collections'
 import 'stdlib:Text'
 import 'stdlib:Debug'
@@ -672,7 +672,7 @@ program
   says names.first(nil)
   says names.includes?('Grace')
   says records.group_by_key('team').to_json
-  says Text.replace('hello world', 'world', 'JAyoTee')
+  says Text.replace('hello world', 'world', 'Heyon')
   says Text.strip_suffix('Archive.zip', '.zip')
   says Re.matches?('^h.llo$', 'hello')
   says Debug.label('names', names.uniq)
@@ -687,7 +687,7 @@ Expected output:
 Ada
 true
 {"compiler":[{"name":"Ada","team":"compiler"},{"name":"Grace","team":"compiler"}]}
-hello JAyoTee
+hello Heyon
 archive
 true
 names=["Ada","Grace"]
@@ -720,7 +720,7 @@ This section demonstrates stdlib porcelain: readable APIs that create structured
 | `Net.http_service(listener, routes)` | listener descriptor, array of routes | service descriptor |
 | `Net.service_summary(service)` | service descriptor | object with summary fields such as `routes` |
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 import 'stdlib:Debug'
 import 'stdlib:Errors'
@@ -749,13 +749,13 @@ program
 end
 ```
 
-Read this as a contract for application ergonomics. The package, validation, debug, and service values are ordinary JAyoTee objects. The friendly API is the porcelain; lower-level details such as lockfile cache layout, diagnostic sinks, socket accept loops, TLS policy, and supervised listener workers are plumbing.
+Read this as a contract for application ergonomics. The package, validation, debug, and service values are ordinary Heyon objects. The friendly API is the porcelain; lower-level details such as lockfile cache layout, diagnostic sinks, socket accept loops, TLS policy, and supervised listener workers are plumbing.
 
 This example matters for LLVM because it forces the backend to support realistic language shapes: imports, module-qualified calls, nested calls, arrays, object literals, string fields, boxed values, indexing, and structured return values.
 
 Production networking needs one additional step beyond descriptors. A clearer future shape would separate description from execution:
 
-```jayotee
+```heyon
 let service = Net.http_service(listener, routes)
 let server = Net.serve(service)
 ```
@@ -766,7 +766,7 @@ Today, treat `Net.http_service(...)` as “describe this service,” not “star
 
 The static-files layer is path-policy porcelain, not a complete HTTP server.
 
-```jayotee
+```heyon
 import 'stdlib:StaticFiles'
 
 program
@@ -795,7 +795,7 @@ The current default rejects `..`, dotfiles, backslashes, colons, and percent-enc
 
 ## EHY templates
 
-`stdlib:Ehy` is JAyoTee's ERB-style template layer. Templates are plain text plus three tags:
+`stdlib:Ehy` is Heyon's ERB-style template layer. Templates are plain text plus three tags:
 
 | Tag | Meaning |
 |---|---|
@@ -804,7 +804,7 @@ The current default rejects `..`, dotfiles, backslashes, colons, and percent-enc
 | `<%# comment %>` | comment, dropped entirely |
 | `-%>` | trim the newline after the tag |
 
-```jayotee
+```heyon
 import 'stdlib:Ehy'
 
 program
@@ -821,13 +821,13 @@ n=1
 n=2
 ```
 
-`Ehy.result_with(template, bindings)` turns each binding into a `let`, compiles the template to a standalone JAyoTee program, runs it, and returns stdout.
+`Ehy.result_with(template, bindings)` turns each binding into a `let`, compiles the template to a standalone Heyon program, runs it, and returns stdout.
 
 ## Lower-level HTTP requests, responses, and routes
 
 `stdlib:Http` owns the reusable HTTP protocol and client foundation: request/response values, parser, serializer, URL parsing, bounded HTTP/HTTPS text requests, redirects, and tiny route matching. Plain HTTP uses `stdlib:Net`; HTTPS uses certificate-validating `stdlib:Tls`.
 
-```jayotee
+```heyon
 import 'stdlib:Http'
 
 program
@@ -862,7 +862,7 @@ Requests are immutable objects with fields such as `method`, `target`, `path`, `
 
 Client example:
 
-```jayotee
+```heyon
 let fetched = Http.get('https://example.com/health', {timeout_ms: 2000, max_response_bytes: 65536, max_redirects: 3})
 if fetched.ok
   says fetched.value.body
@@ -875,7 +875,7 @@ end
 
 Reflection and evaluation make the REPL useful for experiments without creating a second language path:
 
-```jayotee
+```heyon
 import 'std:Reflection'
 import 'std:Eval'
 
@@ -897,18 +897,18 @@ Expected values include `hello, Jay`, `greet`, `<eval>`, and `42`. Evaluated dec
 Start the REPL:
 
 ```sh
-./bin/jayotee
-./bin/jayotee -i example.jyt
+./bin/heyon
+./bin/heyon -i example.hey
 ```
 
 Example transcript:
 
 ```text
-jayotee> let xs = .Ada
-jayotee> let next = [...xs, 'next']
-jayotee> says next.to_json
+heyon> let xs = .Ada
+heyon> let next = [...xs, 'next']
+heyon> says next.to_json
 ["Ada","next"]
-jayotee> quit
+heyon> quit
 ```
 
 The REPL is native, not a Ruby shim. REPL examples should be pasteable. When a tutorial block imports stdlib code, it should be covered by a REPL spec.
@@ -920,7 +920,7 @@ The REPL is native, not a Ruby shim. REPL examples should be pasteable. When a t
 - [Quick start](00-quick-start.md)
 - [Language reference](13-language-reference.md)
 - [Jobs stdlib](stdlib/jobs.md)
-- [Building and checking programs](jayoteec.md)
+- [Building and checking programs](heyonc.md)
 - [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md)
 - [Compiler pipeline](../humans/compiler-pipeline.md)
 
@@ -941,7 +941,7 @@ When adding or changing a REPL-pasteable block, add or update a REPL spec. Produ
 Use `%q` for raw quote-heavy text, `%qq`/`%Q` for interpolated quote-heavy text,
 and `<<~TAG` heredocs for readable command/help/HTML blocks:
 
-```jayotee
+```heyon
 let name = 'Ada'
 says %q(both 'single' and "double" quotes)
 print <<~HTML

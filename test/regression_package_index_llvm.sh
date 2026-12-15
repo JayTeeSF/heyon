@@ -11,8 +11,8 @@ mkdir -p \
 printf 'android docs\n' > "$project/packages/hey_android/0.1.0/docs/README.md"
 printf 'human docs\n' > "$project/packages/hey_android/0.1.0/docs/humans/a.md"
 printf 'web docs\n' > "$project/packages/hey_web/0.1.2/docs/index.html"
-cp "$ROOT/test/fixtures/compiler/package_index_llvm.jyt" "$project/generate-index.jyt"
-chmod +x "$project/generate-index.jyt"
+cp "$ROOT/test/fixtures/compiler/package_index_llvm.hey" "$project/generate-index.hey"
+chmod +x "$project/generate-index.hey"
 
 cat > "$work/expected" <<'OUT'
 Generated ./packages/index.html
@@ -27,11 +27,11 @@ run_index() {
   (
     cd "$project"
     PATH="$ROOT/bin:$PATH" \
-    JYT_ROOT="$ROOT" \
-    JYT_STDLIB_PATH="$ROOT/stdlib" \
-    JYT_RUN_CACHE_DIR="$cache" \
-    JYT_RUN_TRACE=1 \
-      ./generate-index.jyt
+    HEY_ROOT="$ROOT" \
+    HEY_STDLIB_PATH="$ROOT/stdlib" \
+    HEY_RUN_CACHE_DIR="$cache" \
+    HEY_RUN_TRACE=1 \
+      ./generate-index.hey
   )
 }
 

@@ -123,9 +123,9 @@ module LlvmFacts
     decl_names = mod.decls.map(&:name)
     provider_syms = decl_names.select { |n| n.match?(PROVIDER_PREFIX) }
     runtime_syms = ((decl_names - provider_syms).select { |n| n.start_with?('hey_') } +
-                    mod.globals.select { |g| g.start_with?('jyt_abi_id_') }).uniq
+                    mod.globals.select { |g| g.start_with?('hey_abi_id_') }).uniq
     abi_guard = mod.symbol_names.find { |s| s.match?(ABI_GUARD_PATTERN) } || ''
-    bridge_fn = mod.defs.find { |f| f.calls?('jyt_runtime_run_entry') || f.calls?('hey.structured.entry') }
+    bridge_fn = mod.defs.find { |f| f.calls?('hey_runtime_run_entry') || f.calls?('hey.structured.entry') }
     {
       'target' => { 'triple' => mod.target_triple, 'datalayout' => mod.data_layout },
       'functions' => function_rows,

@@ -1,0 +1,33 @@
+spec 'candidate source indexing and token scans use bounded-stack state'
+  expect stdout "PASS: restructured source/token bounded-stack contract\n"
+end
+
+import 'stdlib:HeySource'
+import 'stdlib:HeyTokens'
+import 'stdlib:Text'
+
+program
+  let long_identifier = Text.repeat('a', 20000)
+  let source_file = make_source_text_file(7, 'large.hey', long_identifier)
+  if source_file.line_starts != [0]
+    fail 'large one-line source produced incorrect line starts'
+  end
+
+  let final_position = find_line_and_column_for_source_offset(source_file, len(long_identifier) - 1)
+  if final_position.line != 1 or final_position.column != 20000
+    fail 'large-source offset lookup was incorrect'
+  end
+
+  let tokens = read_source_file_into_tokens(source_file)
+  if len(tokens) != 2
+    fail 'large identifier should produce IDENTIFIER plus EOF'
+  end
+  if tokens[0].kind != 'IDENTIFIER' or len(tokens[0].text) != 20000
+    fail 'large identifier boundary was incorrect'
+  end
+  if tokens[1].kind != 'EOF' or tokens[1].span.column != 20001
+    fail 'large identifier EOF span was incorrect'
+  end
+
+  says 'PASS: restructured source/token bounded-stack contract'
+end

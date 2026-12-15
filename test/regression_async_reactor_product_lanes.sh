@@ -3,26 +3,26 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=build/regression-async-reactor-product-lanes
-CACHE="${JYT_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
+CACHE="${HEY_COMPILER_BUILD_DIR:-$ROOT/build/selfhost-compiler-cache}"
 rm -rf "$OUT"
 mkdir -p "$OUT" "$CACHE"
 # A missing product compiler is a failure, never a skip.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'async reactor: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'async reactor: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
 
 for source in \
-  specs/language/956_async_readiness_reactor.jyt \
-  specs/language/957_async_readiness_cancellation.jyt \
-  specs/language/958_async_readiness_timeout.jyt
+  specs/language/956_async_readiness_reactor.hey \
+  specs/language/957_async_readiness_cancellation.hey \
+  specs/language/958_async_readiness_timeout.hey
 do
-  base=$(basename "$source" .jyt)
+  base=$(basename "$source" .hey)
   for host in native-c llvm; do
-    JYT_COMPILER_BUILD_DIR="$CACHE" \
-    ./bin/subcmds/jayotee-selfc \
+    HEY_COMPILER_BUILD_DIR="$CACHE" \
+    ./bin/subcmds/heyon-selfc \
       --emit-mir "$source" \
       -o "$OUT/$base-$host.mir" >/dev/null
   done
   cmp "$OUT/$base-native-c.mir" "$OUT/$base-llvm.mir"
-  ./bin/jayotee build "$source" -o "$OUT/$base" >/dev/null
+  ./bin/heyon build "$source" -o "$OUT/$base" >/dev/null
   "$OUT/$base" > "$OUT/$base.out" 2> "$OUT/$base.err"
 done
 

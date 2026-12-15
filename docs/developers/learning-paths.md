@@ -1,15 +1,15 @@
-# JAyoTee learning paths and documentation map
+# Heyon learning paths and documentation map
 
 This is the authoritative map for maintained application-developer documentation. The documentation smoke gate checks that every Markdown page under `docs/developers` appears here, preventing useful guides from becoming undiscoverable.
 
 ## Choose a path
 
-### New to JAyoTee or to concurrent programming
+### New to Heyon or to concurrent programming
 
-1. [Why JAyoTee?](why-jayotee.md)
+1. [Why Heyon?](why-heyon.md)
 2. [Quick start](00-quick-start.md)
-3. [Tour of JAyoTee](02-tour-of-jayotee.md)
-4. [JAyoTee challenge catalog](03-challenges.md)
+3. [Tour of Heyon](02-tour-of-heyon.md)
+4. [Heyon challenge catalog](03-challenges.md)
 5. [Browser playground and learning portal](04-browser-playground.md)
 6. [Application tutorial](tutorial.md)
 7. [Language guide](01-language-guide.md)
@@ -17,7 +17,7 @@ This is the authoritative map for maintained application-developer documentation
 
 ### Experienced application programmers
 
-1. [Tour of JAyoTee](02-tour-of-jayotee.md)
+1. [Tour of Heyon](02-tour-of-heyon.md)
 2. [Functions and callable values](functions-and-callables.md)
 3. [Modules and packages](modules-and-packages.md)
 4. [Visibility and private imports](visibility-and-private-imports.md)
@@ -47,8 +47,8 @@ This is the authoritative map for maintained application-developer documentation
 ## Tutorials — learn by completing a sequence
 
 - [Application tutorial](tutorial.md)
-- [Tour of JAyoTee](02-tour-of-jayotee.md)
-- [JAyoTee challenge catalog](03-challenges.md)
+- [Tour of Heyon](02-tour-of-heyon.md)
+- [Heyon challenge catalog](03-challenges.md)
 - [Browser playground and learning portal](04-browser-playground.md)
 - [VSS encrypted vault application](vss-application.md)
 - [iOS and iPadOS target foundation](ios-target-foundation.md)
@@ -66,7 +66,7 @@ This is the authoritative map for maintained application-developer documentation
 - [REPL recipes](10-repl-recipes.md)
 - [REPL guide](11-repl-guide.md)
 - [Complete command-line guide](command-line.md)
-- [Building and checking programs](jayoteec.md)
+- [Building and checking programs](heyonc.md)
 - [Idiomatic speed and `--warn-boxed`](idiomatic-speed-and-warn-boxed.md)
 - [Input and output](io.md)
 - [Modules and packages](modules-and-packages.md)
@@ -78,7 +78,7 @@ This is the authoritative map for maintained application-developer documentation
 
 ## Explanations — understand the model and design choices
 
-- [Why JAyoTee?](why-jayotee.md)
+- [Why Heyon?](why-heyon.md)
 - [Actors and mailboxes](12-actors-and-mailboxes.md)
 - [Actor scalability](actor-scalability.md)
 - [Callable name suffixes](callable-name-suffixes.md)
@@ -141,7 +141,7 @@ This is the authoritative map for maintained application-developer documentation
 - [Complete command-line guide](command-line.md)
 - [Compiler phase artifacts and replay](compiler-phases.md)
 - [Distributions and target support](distributions.md)
-- [Install and verify JAyoTee on Windows x64](windows-installation.md)
+- [Install and verify Heyon on Windows x64](windows-installation.md)
 - [Package authoring](stdlib/package-authoring.md)
 - [Package management](stdlib/packages.md)
 - [Repeatable brand architecture and rebranding playbook](rebranding-guide.md)
@@ -157,7 +157,7 @@ This is the authoritative map for maintained application-developer documentation
 
 - [Fast imported-source fingerprints](import-graph-fingerprints.md)
 
-- [Native iOS applications](ios-native-app.md): compile ordinary JAyoTee directly into a UIKit Mach-O application.
+- [Native iOS applications](ios-native-app.md): compile ordinary Heyon directly into a UIKit Mach-O application.
 
 ## Television and party packages
 

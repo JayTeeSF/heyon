@@ -1,18 +1,18 @@
 # Mobile and television target roadmap
 
-JAyoTee's target north star is one ordinary language and compiler pipeline across
+Heyon's target north star is one ordinary language and compiler pipeline across
 servers, desktops, phones, tablets, and television devices:
 
 ```text
-JAyoTee source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
+Heyon source -> semantic HIR -> ABI MIR -> direct LLVM -> target-native application
 ```
 
 The compiler, value semantics, actors, workers, Jobs, packages, and capability
 rules remain shared. Platform UI and operating-system services are narrow native
-hosts around code generated from ordinary JAyoTee. The ownership decision is defined
+hosts around code generated from ordinary Heyon. The ownership decision is defined
 in [`native-mobile-plumbing-porcelain.md`](native-mobile-plumbing-porcelain.md):
 core syntax stays scarce, target/ABI machinery is plumbing, build/install flows
-are JAyoTee CLI porcelain, and reusable UI/platform behavior begins in packages.
+are Heyon CLI porcelain, and reusable UI/platform behavior begins in packages.
 
 ## Target order
 
@@ -34,19 +34,19 @@ are JAyoTee CLI porcelain, and reusable UI/platform behavior begins in packages.
 The maintained iOS path is executable:
 
 ```sh
-./bin/jayotee mobile ios native-app \
-  --source examples/mobile/native_ios_app.jyt \
+./bin/heyon mobile ios native-app \
+  --source examples/mobile/native_ios_app.hey \
   --out "$HOME/dev/hey-ios-native-app" \
   --launch
 ```
 
-Ordinary JAyoTee is lowered through semantic HIR, ABI MIR, and direct LLVM into an
-iOS Mach-O object. UIKit calls the exported JAyoTee manifest and action functions
+Ordinary Heyon is lowered through semantic HIR, ABI MIR, and direct LLVM into an
+iOS Mach-O object. UIKit calls the exported Heyon manifest and action functions
 directly. The generated host includes native navigation/list/form/secure-field
 views, device-only Keychain, complete-protection storage, HTTPS health checking,
 and a privacy manifest. These host facilities are evidence for future
-`jyt_mobile`/`jyt_ios` packages, not reasons to add language syntax.
-Physical-device signing is available through `jayotee mobile ios device-app`;
+`hey_mobile`/`hey_ios` packages, not reasons to add language syntax.
+Physical-device signing is available through `heyon mobile ios device-app`;
 archive/IPA generation and App Store validation remain application release
 responsibilities.
 
@@ -69,7 +69,7 @@ native iOS, Android, tvOS, or Google TV promotion.
 Native mobile work proceeds in parallel with desktop publication because VSS
 exposes concrete compiler and capability requirements. Store publication still
 depends on reusable signing, provenance, and release-index contracts. Android
-now links ordinary-JAyoTee direct-LLVM ELF objects through JNI; do
+now links ordinary-Heyon direct-LLVM ELF objects through JNI; do
 not describe the current structural project as parity with native iOS. After
 iOS and Android prove common lifecycle and view contracts, extract package
 candidates before considering any standard-library promotion.

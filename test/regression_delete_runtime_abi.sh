@@ -6,11 +6,11 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 OUT="${BUILD_DIR:-$ROOT/build/regression-delete-runtime-abi}"
 rm -rf "$OUT"; mkdir -p "$OUT"
-# Built with the product compiler and pipeline (stage 0, build/heyc and build/jyt-selfc-pipeline-stage0, is deleted).
-for tool in build/jyt-selfc build/jyt-selfc-pipeline-product; do
+# Built with the product compiler and pipeline (stage 0, build/heyc and build/hey-selfc-pipeline-stage0, is deleted).
+for tool in build/hey-selfc build/hey-selfc-pipeline-product; do
   [ -x "$ROOT/$tool" ] || { echo "delete_runtime_abi: $tool is missing; run make $tool" >&2; exit 1; }
 done
-cat > "$OUT/main.jyt" <<'HEY'
+cat > "$OUT/main.hey" <<'HEY'
 program
   let original = {keep: 7, drop: 9}
   let key = "drop"
@@ -24,9 +24,9 @@ program
   says array[1]
 end
 HEY
-JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
-  JYT_SELFC_BOOTSTRAP_PIPELINE="$ROOT/build/jyt-selfc-pipeline-product" \
-  "$ROOT/bin/jayotee" build "$OUT/main.jyt" -o "$OUT/main" >"$OUT/build.log" 2>&1 || {
+HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
+  HEY_SELFC_BOOTSTRAP_PIPELINE="$ROOT/build/hey-selfc-pipeline-product" \
+  "$ROOT/bin/heyon" build "$OUT/main.hey" -o "$OUT/main" >"$OUT/build.log" 2>&1 || {
     cat "$OUT/build.log" >&2; exit 1;
   }
 "$OUT/main" >"$OUT/out" 2>"$OUT/err"

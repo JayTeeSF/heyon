@@ -3,11 +3,11 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 version=$(cat "$root/VERSION.txt")
-[ -f "$root/.jyt-install-bin-dir" ] || {
+[ -f "$root/.hey-install-bin-dir" ] || {
   echo 'uninstall.sh: this archive copy was not installed by install.sh' >&2
   exit 65
 }
-bin_dir=$(cat "$root/.jyt-install-bin-dir")
+bin_dir=$(cat "$root/.hey-install-bin-dir")
 
 while IFS= read -r command_name; do
   [ -n "$command_name" ] || continue

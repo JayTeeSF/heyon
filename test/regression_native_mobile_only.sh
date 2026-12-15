@@ -13,19 +13,19 @@ bridge_slug='ios'"_"'hey_source_bridge'
 
 legacy_paths="
 bin/subcmds/hey-$sim_slug
-tools/hey_mobile_${react_id}_demo.jyt
-examples/mobile/${react_id}_demo.jyt
+tools/hey_mobile_${react_id}_demo.hey
+examples/mobile/${react_id}_demo.hey
 docs/developers/mobile-${react_slug}-demo.md
 docs/developers/$sim_slug.md
 test/regression_mobile_${react_id}_demo.sh
 test/regression_${sim_slug}.sh
 test/regression_${bridge_slug}.sh
-specs/language/1072_mobile_${react_id}_demo.jyt
-specs/compiler/1039_mobile_${react_id}_demo_contract.jyt
-specs/language/1077_${sim_slug}.jyt
-specs/compiler/1044_${sim_slug}_contract.jyt
-specs/language/1078_${bridge_slug}.jyt
-specs/compiler/1045_${bridge_slug}_contract.jyt
+specs/language/1072_mobile_${react_id}_demo.hey
+specs/compiler/1039_mobile_${react_id}_demo_contract.hey
+specs/language/1077_${sim_slug}.hey
+specs/compiler/1044_${sim_slug}_contract.hey
+specs/language/1078_${bridge_slug}.hey
+specs/compiler/1045_${bridge_slug}_contract.hey
 "
 printf '%s\n' "$legacy_paths" | while IFS= read -r path; do
   [ -z "$path" ] && continue
@@ -35,11 +35,11 @@ printf '%s\n' "$legacy_paths" | while IFS= read -r path; do
   fi
 done
 
-if ./bin/jayotee mobile "$react_slug-demo" >"$tmp/legacy-mobile.out" 2>"$tmp/legacy-mobile.err"; then
+if ./bin/heyon mobile "$react_slug-demo" >"$tmp/legacy-mobile.out" 2>"$tmp/legacy-mobile.err"; then
   echo 'retired non-native mobile command still succeeds' >&2
   exit 1
 fi
-if ./bin/jayotee mobile ios "${sim_slug#ios-}" >"$tmp/legacy-ios.out" 2>"$tmp/legacy-ios.err"; then
+if ./bin/heyon mobile ios "${sim_slug#ios-}" >"$tmp/legacy-ios.out" 2>"$tmp/legacy-ios.err"; then
   echo 'obsolete iOS bridge command still succeeds' >&2
   exit 1
 fi
@@ -70,14 +70,14 @@ if grep -RIlE "(^|[^[:alnum:]_])${term_expo}([^[:alnum:]_]|$)" bin docs examples
   exit 1
 fi
 
-./bin/jayotee mobile ios --help >"$tmp/ios-help"
+./bin/heyon mobile ios --help >"$tmp/ios-help"
 grep -F 'native-app' "$tmp/ios-help" >/dev/null
 grep -F 'device-app' "$tmp/ios-help" >/dev/null
-./bin/jayotee mobile android --help >"$tmp/android-help"
+./bin/heyon mobile android --help >"$tmp/android-help"
 grep -F 'Android' "$tmp/android-help" >/dev/null
 
-./bin/jayotee mobile ios native-app \
-  --source examples/mobile/native_ios_app.jyt \
+./bin/heyon mobile ios native-app \
+  --source examples/mobile/native_ios_app.hey \
   --out "$tmp/native-ios" \
   --plan-only >"$tmp/native.out"
 grep -F 'native_hey_codegen=true' "$tmp/native.out" >/dev/null

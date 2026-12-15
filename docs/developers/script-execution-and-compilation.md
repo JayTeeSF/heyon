@@ -1,21 +1,21 @@
 # Running cached scripts and precompiled applications
 
-JAyoTee provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> JytMirVerify -> LLVM SSA + cached ThinLTO OS PAL (libjyt_rt_thinlto.a)` pipeline. Choose the path according to who owns compilation and deployment.
+Heyon provides two native execution paths. Both compile through the same eight-stage `Typed HIR -> MIR-SSA -> HeyMirVerify -> LLVM SSA + cached ThinLTO OS PAL (libhey_rt_thinlto.a)` pipeline. Choose the path according to who owns compilation and deployment.
 
 ## Run source and reuse the native cache
 
 For development tools, personal scripts, and installed command-line utilities,
-run the `.jyt` source directly:
+run the `.hey` source directly:
 
 ```sh
-./bin/jayotee path/to/report.jyt
+./bin/heyon path/to/report.hey
 # or, for an executable script:
-./path/to/report.jyt
+./path/to/report.hey
 ```
 
 The first invocation validates imports, compiles the complete source graph, and
 publishes a content-addressed native executable. The second through Nth
-invocations use the small native `jayotee` dispatcher to validate compact source
+invocations use the small native `heyon` dispatcher to validate compact source
 metadata and `exec` that cached executable directly. They do not boot the full
 compiler unless the entry file, an imported file, compiler inputs, or target
 identity changed.
@@ -23,7 +23,7 @@ identity changed.
 Inspect a cache decision while diagnosing startup:
 
 ```sh
-JYT_RUN_TRACE=1 ./bin/jayotee path/to/report.jyt
+HEY_RUN_TRACE=1 ./bin/heyon path/to/report.hey
 ```
 
 The cache is correctness machinery, not a stale-output shortcut: changing any
@@ -37,11 +37,11 @@ anything started by a process supervisor, build once and deploy the resulting
 native executable:
 
 ```sh
-./bin/jayotee build app.jyt -o build/app
+./bin/heyon build app.hey -o build/app
 ./build/app
 ```
 
-The output is a standalone native executable that needs no source dispatcher or JAyoTee installation on startup. Package the executable with any native extension libraries your project links (`jyt_native_abi.h`).
+The output is a standalone native executable that needs no source dispatcher or Heyon installation on startup. Package the executable with any native extension libraries your project links (`hey_native_abi.h`).
 
 Use explicit precompilation when:
 
@@ -73,7 +73,7 @@ For a representative application:
 
 ```sh
 ./libexec/perf script-startup \
-  --source examples/hello.jyt \
+  --source examples/hello.hey \
   --iterations 50 \
   --out build/hello-startup
 ```
@@ -86,12 +86,12 @@ metadata-validation and dispatch cost.
 The source-index record includes canonical `request_identity` and
 `request_mode`. On a valid warm hit, the thin dispatcher validates source and
 compiler stamps plus the `backend=llvm` receipt, then directly executes the
-cached program. It does not start `jyt-full` or a compiler.
+cached program. It does not start `hey-full` or a compiler.
 
 ```sh
 ./libexec/perf script-startup --iterations 25
 ```
 
-This benchmark uses JAyoTee's monotonic `Time.now_ns` clock. It deliberately points
-`JYT_RUN_FULL` at a forbidden path during warm iterations; any fallback therefore
+This benchmark uses Heyon's monotonic `Time.now_ns` clock. It deliberately points
+`HEY_RUN_FULL` at a forbidden path during warm iterations; any fallback therefore
 fails the benchmark rather than being misreported as a cache hit.

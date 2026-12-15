@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 # stage0 lane retired: stage 0 deleted (with it the stage-0 typed-IR dump check). The interpreter (proved by its lane
 # receipt) and the product compiler (`hey build`) are each compared with the pinned expected output.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'ergonomic strings: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'ergonomic strings: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
 cat > "$tmp/expected.out" <<'OUT'
 raw 'single' "double" #{name}
 hello Ada "quoted"
@@ -21,10 +21,10 @@ false
 true
 OUT
 
-./bin/jayotee test/fixtures/compiler/ergonomic_strings_and_negation.jyt > "$tmp/interpreter.out"
+./bin/heyon test/fixtures/compiler/ergonomic_strings_and_negation.hey > "$tmp/interpreter.out"
 cmp "$tmp/expected.out" "$tmp/interpreter.out"
 
-./bin/jayotee build test/fixtures/compiler/ergonomic_strings_and_negation.jyt -o "$tmp/llvm" >/dev/null
+./bin/heyon build test/fixtures/compiler/ergonomic_strings_and_negation.hey -o "$tmp/llvm" >/dev/null
 "$tmp/llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected.out" "$tmp/llvm.out"
 

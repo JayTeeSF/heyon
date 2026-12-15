@@ -1,0 +1,305 @@
+# Pure-Hey resource-bounded selfhost command runner & process-tree watchdog
+# (replaces tools/bounded_selfhost_probe.sh).
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private fn bp_parse_int(s, fallback)
+  let r = Text.parse_int_result(s, 'invalid integer')
+  if r.ok
+    return r.value
+  end
+  return fallback
+end
+
+private fn bp_apply_opt(st, a, raw, i)
+  let has_next = i + 1 < len(raw)
+  if a == '--rss-gb' and has_next
+    return {st: {...st, rss_gb: bp_parse_int(raw[i + 1], 8)}, next: i + 2, done: false}
+  elsif a == '--timeout' and has_next
+    return {st: {...st, timeout_s: bp_parse_int(raw[i + 1], 300)}, next: i + 2, done: false}
+  elsif a == '--interval' and has_next
+    return {st: {...st, interval_s: bp_parse_int(raw[i + 1], 2)}, next: i + 2, done: false}
+  elsif a == '--label' and has_next
+    return {st: {...st, label: raw[i + 1]}, next: i + 2, done: false}
+  elsif a == '--outdir' and has_next
+    return {st: {...st, outdir: raw[i + 1]}, next: i + 2, done: false}
+  elsif a == '--log' and has_next
+    return {st: {...st, child_log: raw[i + 1]}, next: i + 2, done: false}
+  elsif a == '--watch-pid' and has_next
+    return {st: {...st, watch_pid: bp_parse_int(raw[i + 1], 0), use_lock: false}, next: i + 2, done: false}
+  elsif a == '--no-lock'
+    return {st: {...st, use_lock: false}, next: i + 1, done: false}
+  elsif a == '--min-free-pct' and has_next
+    return {st: st, next: i + 2, done: false}
+  elsif a == '--'
+    return {st: st, next: i + 1, done: true}
+  end
+  warn 'bounded_selfhost_probe: unknown option: ' + a
+  Process.exit(2)
+  return {st: st, next: i + 1, done: true}
+end
+
+private fn bp_parse_args(raw)
+  let st = {rss_gb: 8, timeout_s: 300, interval_s: 2, label: 'probe', outdir: 'scratchpad/probe', child_log: '', watch_pid: 0, use_lock: true}
+  let i = 0
+  let done = false
+  while i < len(raw) and !done
+    let r = bp_apply_opt(st, raw[i], raw, i)
+    set st = r.st
+    set i = r.next
+    set done = r.done
+  end
+  let cmd = []
+  while i < len(raw)
+    set cmd = push(cmd, raw[i])
+    set i = i + 1
+  end
+  return {...st, cmd: cmd}
+end
+
+private fn bp_tree_pids(root_pid)
+  let r = Process.run_argv(['ps', '-Ao', 'pid=,ppid='])
+  if !r.ok
+    return [root_pid]
+  end
+  let edges = []
+  for line in Text.lines(r.stdout)
+    let words = []
+    for tok in Text.split(Text.trim(line), ' ')
+      if len(tok) > 0
+        set words = push(words, tok)
+      end
+    end
+    if len(words) >= 2
+      let p = bp_parse_int(words[0], 0)
+      let pp = bp_parse_int(words[1], 0)
+      if p > 0
+        set edges = push(edges, {p: p, pp: pp})
+      end
+    end
+  end
+  let acc = [root_pid]
+  let frontier = [root_pid]
+  while len(frontier) > 0
+    let next_f = []
+    for e in edges
+      let matched = false
+      for f in frontier
+        if e.pp == f
+          set matched = true
+        end
+      end
+      if matched
+        let already = false
+        for a in acc
+          if a == e.p
+            set already = true
+          end
+        end
+        if !already
+          set acc = push(acc, e.p)
+          set next_f = push(next_f, e.p)
+        end
+      end
+    end
+    set frontier = next_f
+  end
+  return acc
+end
+
+private fn bp_sample_tree(pids)
+  let p_strs = []
+  for p in pids
+    set p_strs = push(p_strs, to_s(p))
+  end
+  let r = Process.run_argv(['ps', '-o', 'rss=,vsz=,comm=', '-p', Text.join(p_strs, ',')])
+  let rss_kb = 0
+  let vsz_kb = 0
+  let top_rss = -1
+  let top_proc = '?'
+  let seen = 0
+  if r.ok
+    for line in Text.lines(r.stdout)
+      let t = Text.trim(line)
+      if len(t) > 0
+        let words = []
+        for tok in Text.split(t, ' ')
+          if len(tok) > 0
+            set words = push(words, tok)
+          end
+        end
+        if len(words) >= 3
+          let rk = bp_parse_int(words[0], 0)
+          let vk = bp_parse_int(words[1], 0)
+          set rss_kb = rss_kb + rk
+          set vsz_kb = vsz_kb + vk
+          set seen = seen + 1
+          if rk > top_rss
+            set top_rss = rk
+            set top_proc = words[2]
+          end
+        end
+      end
+    end
+  end
+  return {rss_kb: rss_kb, vsz_kb: vsz_kb, top_proc: top_proc, seen: seen}
+end
+
+private fn bp_kill_tree(root_pid)
+  let pids = bp_tree_pids(root_pid)
+  for p in pids
+    let _s1 = Process.signal_pid(p, 'TERM')
+  end
+  sleep 500
+  for p in pids
+    let _s2 = Process.signal_pid(p, 'KILL')
+  end
+end
+
+private fn bp_abort_probe(root_pid, mode, log_file, sum_file, kind, detail)
+  bp_kill_tree(root_pid)
+  if mode == 'run'
+    let _al = Files.append_text(log_file, 'GATE-ABORTED-RESOURCE-BOUND ' + kind + ' ' + detail + "\n")
+  end
+  let _as = Files.append_text(sum_file, 'abort_reason: ' + kind + ' ' + detail + "\n")
+end
+
+private fn bp_target_alive?(tgt)
+  if tgt.child != nil
+    let p = Process.poll(tgt.child)
+    return p.ok and p.value.running
+  end
+  return Process.alive?(tgt.root_pid)
+end
+
+private fn bp_monitor_loop(opts, tgt, csv_file, sum_file, log_file)
+  let rss_kb_ceil = opts.rss_gb * 1048576
+  let start_ms = Time.unix_ms()
+  let peak_kb = 0
+  let peak_at = 0
+  let peak_proc = '?'
+  let verdict = ''
+  let elapsed = 0
+  let aborted = false
+  while !aborted and bp_target_alive?(tgt)
+    set elapsed = (Time.unix_ms() - start_ms) / 1000
+    let pids = bp_tree_pids(tgt.root_pid)
+    let samp = bp_sample_tree(pids)
+    let _a = Files.append_text(csv_file, to_s(elapsed) + ',' + to_s(samp.rss_kb) + ',0,' + to_s(samp.rss_kb) + ',0,' + to_s(samp.vsz_kb) + ',0,' + to_s(len(pids)) + ',100,' + samp.top_proc + "\n")
+    if samp.rss_kb > peak_kb
+      set peak_kb = samp.rss_kb
+      set peak_at = elapsed
+      set peak_proc = samp.top_proc
+    end
+    if samp.rss_kb >= rss_kb_ceil
+      set verdict = 'ABORTED_RSS_CEILING'
+      warn 'bounded_selfhost_probe: FOOTPRINT CEILING HIT at ' + to_s(elapsed) + 's. Killing tree.'
+      bp_abort_probe(tgt.root_pid, tgt.mode, log_file, sum_file, 'rss_ceiling', to_s(opts.rss_gb) + 'GB')
+      set aborted = true
+    elsif elapsed >= opts.timeout_s
+      set verdict = 'ABORTED_TIMEOUT'
+      warn 'bounded_selfhost_probe: TIMEOUT -- ' + to_s(elapsed) + 's >= ' + to_s(opts.timeout_s) + 's. Killing tree.'
+      bp_abort_probe(tgt.root_pid, tgt.mode, log_file, sum_file, 'wall_timeout', to_s(opts.timeout_s) + 's')
+      set aborted = true
+    else
+      let slept_ms = 0
+      while slept_ms < opts.interval_s * 1000 and bp_target_alive?(tgt)
+        sleep 200
+        set slept_ms = slept_ms + 200
+      end
+    end
+  end
+  return {verdict: verdict, elapsed: elapsed, peak_kb: peak_kb, peak_at: peak_at, peak_proc: peak_proc}
+end
+
+private fn bp_start_target(opts, lock_dir)
+  if opts.watch_pid > 0
+    return {ok: true, mode: 'watch', root_pid: opts.watch_pid, child: nil}
+  end
+  let sp = Process.spawn(opts.cmd, {detached: true, stdin: 'null', stdout: 'inherit', stderr: 'inherit'})
+  if !sp.ok
+    if opts.use_lock
+      let _rl = Files.remove_tree(lock_dir)
+    end
+    warn 'bounded_selfhost_probe: failed spawning command'
+    return {ok: false, mode: 'run', root_pid: 0, child: nil}
+  end
+  return {ok: true, mode: 'run', root_pid: sp.value.pid, child: sp.value.child}
+end
+
+private fn bp_finish_verdict(opts, sum_file, lock_dir, mon, rc)
+  let verdict = mon.verdict
+  if len(verdict) == 0
+    if rc == 0
+      set verdict = 'COMPLETED_OK'
+    else
+      set verdict = 'COMPLETED_RC=' + to_s(rc)
+    end
+  end
+  let _as2 = Files.append_text(sum_file, 'verdict: ' + verdict + "\nexit_rc: " + to_s(rc) + "\nelapsed_s: " + to_s(mon.elapsed) + "\npeak_rss_kb: " + to_s(mon.peak_kb) + "\npeak_at_s: " + to_s(mon.peak_at) + "\npeak_top_proc: " + mon.peak_proc + "\n")
+  if opts.use_lock
+    let _rl2 = Files.remove_tree(lock_dir)
+  end
+  if verdict == 'COMPLETED_OK'
+    return 0
+  elsif Text.starts_with?(verdict, 'ABORTED_')
+    return 4
+  end
+  return rc
+end
+
+private fn bp_run(opts)
+  if opts.watch_pid > 0 and len(opts.cmd) > 0
+    warn 'bounded_selfhost_probe: --watch-pid takes no command'
+    return 2
+  end
+  if opts.watch_pid == 0 and len(opts.cmd) == 0
+    warn 'bounded_selfhost_probe: no command given (use -- <command>)'
+    return 2
+  end
+  let _mk = Files.ensure_dir(opts.outdir)
+  let csv_file = Files.join(opts.outdir, opts.label + '.samples.csv')
+  let sum_file = Files.join(opts.outdir, opts.label + '.summary.txt')
+  let log_file = opts.child_log
+  if len(log_file) == 0
+    set log_file = Files.join(opts.outdir, opts.label + '.log')
+  end
+  let _mkl = Files.ensure_dir(Files.dirname(log_file))
+  let lock_dir = Env.default('HEY_PROBE_LOCK', Files.join(Env.default('TMPDIR', '/tmp'), 'hey-bounded-selfhost-probe.lock'))
+  if opts.use_lock and Files.exists?(lock_dir)
+    warn 'bounded_selfhost_probe: REFUSING -- another probe holds ' + lock_dir
+    return 3
+  end
+  if opts.use_lock
+    let _ml = Files.ensure_dir(lock_dir)
+    let _wl = Files.write_text(Files.join(lock_dir, 'pid'), to_s(Env.pid()) + "\n")
+  end
+  let tgt = bp_start_target(opts, lock_dir)
+  if !tgt.ok
+    return 70
+  end
+  let _ws = Files.write_text(sum_file, 'mode: ' + tgt.mode + "\nroot_pid: " + to_s(tgt.root_pid) + "\nceiling: " + to_s(opts.rss_gb) + ' GB  timeout: ' + to_s(opts.timeout_s) + 's  interval: ' + to_s(opts.interval_s) + "s\n")
+  let _wc = Files.write_text(csv_file, "elapsed_s,tree_rss_kb,tree_rss_gb,tree_footprint_kb,tree_footprint_gb,tree_vsz_kb,cpu_pct,nprocs,sys_free_pct,top_proc\n")
+  let mon = bp_monitor_loop(opts, tgt, csv_file, sum_file, log_file)
+  let rc = 0
+  if tgt.mode == 'run' and tgt.child != nil
+    let w = Process.wait(tgt.child, 5000)
+    if w.ok
+      set rc = w.value.exit
+    end
+  end
+  return bp_finish_verdict(opts, sum_file, lock_dir, mon, rc)
+end
+
+program
+  let opts = bp_parse_args(Cli.args())
+  let rc = bp_run(opts)
+  if rc != 0
+    Process.exit(rc)
+  end
+end

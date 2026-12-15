@@ -2,7 +2,7 @@
 
 Use `stdlib:Crypto` for SHA-256 checksums used by packages and distributions:
 
-```jayotee
+```heyon
 import 'stdlib:Crypto'
 
 let digest = Crypto.sha256_text('hello')
@@ -11,7 +11,7 @@ says digest
 
 Hash file bytes when verifying a downloaded archive or installed module:
 
-```jayotee
+```heyon
 let digest = Crypto.sha256_file('dist/example.zip')
 says digest
 ```
@@ -21,17 +21,17 @@ A digest proves byte identity, not publisher identity. Package verification comb
 
 ## Large files
 
-`Crypto.sha256_file(path)` reads through a fixed 1 MiB buffer and delegates SHA-256 compression to OpenSSL EVP. Memory use is independent of file size, and the returned digest is identical to `sha256sum`/`shasum -a 256`. Text hashing retains JAyoTee's portable deterministic implementation.
+`Crypto.sha256_file(path)` reads through a fixed 1 MiB buffer and delegates SHA-256 compression to OpenSSL EVP. Memory use is independent of file size, and the returned digest is identical to `sha256sum`/`shasum -a 256`. Text hashing retains Heyon's portable deterministic implementation.
 
-```jayotee
-let digest = Result.value(Crypto.sha256_file('dist/jayotee-linux-x64.tar.gz'))
+```heyon
+let digest = Result.value(Crypto.sha256_file('dist/heyon-linux-x64.tar.gz'))
 says digest
 ```
 
 
 ## Secure random bytes, password-derived keys, and authenticated encryption
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 import 'stdlib:Crypto'
 
@@ -62,7 +62,7 @@ accidentally encrypt an implicit platform representation.
 
 Wrap API keys, session tokens, and passwords in `stdlib:Secret` so they never leak into `to_s`, logs, or `Json.encode` output:
 
-```jayotee
+```heyon
 import 'stdlib:Secret'
 
 let expected = Secret.new('token-from-vault')
@@ -77,5 +77,5 @@ end
 Always compare wrapped secrets with `Secret.equal?(a, b)`, which runs in constant time and avoids timing leaks. Comparing a `Secret` with `==` or `!=` triggers the compiler's `[secret_equality]` warning. To audit an entire directory or CI build for unsafe secret comparisons, run:
 
 ```sh
-./bin/jayotee tools/jyt_secret_lint.jyt src/
+./bin/heyon tools/hey_secret_lint.hey src/
 ```

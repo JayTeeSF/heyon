@@ -8,12 +8,12 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 # stage0 lane retired: stage 0 deleted. Its native C MIR consumer (`build-mir --backend llvm`) and the
 # the Hey emitter linked by `hey link-ll`, and the product compiler (`hey build`); every lane's stdout must equal the
 # interpreter's. A missing product tool is a failure, never a skip.
-for tool in build/jyt-selfc build/jyt-toolchain; do
+for tool in build/hey-selfc build/hey-toolchain; do
   [ -x "$ROOT/$tool" ] || { echo "frontend comment strip: $tool is missing; run make $tool" >&2; exit 1; }
 done
 
 pipeline() {
-  ./bin/jayotee tools/jyt_selfc_pipeline.jyt "$@"
+  ./bin/heyon tools/hey_selfc_pipeline.hey "$@"
 }
 # The resolved route (test/lib/resolved_route.sh): HIR and linked MIR from the driver's own resolution.
 . ./test/lib/resolved_route.sh
@@ -29,7 +29,7 @@ same_ir() {
   label="$1"; bare="$2"; deco="$3"
   for v in bare deco; do
     src=$bare; [ "$v" = deco ] && src=$deco
-    ./bin/jayotee "$src" > "$work/$label.$v.interp" 2>"$work/$label.$v.interp.err" || {
+    ./bin/heyon "$src" > "$work/$label.$v.interp" 2>"$work/$label.$v.interp.err" || {
       echo "interpreter refused $label/$v" >&2; cat "$work/$label.$v.interp.err" >&2; exit 1
     }
     resolved_ir "$src" "$work/$label.$v" || {
@@ -39,9 +39,9 @@ same_ir() {
       echo "THE MIRROR REFUSED $label/$v; a decorated line must lower, not fail closed" >&2
       cat "$work/$label.$v.ll.log" >&2; exit 1
     }
-    ./bin/jayotee link-ll "$work/$label.$v.hey.ll" -o "$work/$label.$v.mirbin" >/dev/null 2>&1
+    ./bin/heyon link-ll "$work/$label.$v.hey.ll" -o "$work/$label.$v.mirbin" >/dev/null 2>&1
     "$work/$label.$v.mirbin" > "$work/$label.$v.mir.out" 2>&1
-    ./bin/jayotee build "$src" -o "$work/$label.$v.dflt" >"$work/$label.$v.dflt.log" 2>&1 || {
+    ./bin/heyon build "$src" -o "$work/$label.$v.dflt" >"$work/$label.$v.dflt.log" 2>&1 || {
       echo "the product compiler (hey build) refused $label/$v" >&2; cat "$work/$label.$v.dflt.log" >&2; exit 1
     }
     "$work/$label.$v.dflt" > "$work/$label.$v.dflt.out" 2>&1
@@ -75,7 +75,7 @@ same_ir() {
 }
 
 # (1) Every statement kind; the two programs below must differ ONLY in trailing comments.
-cat > "$work/kinds_bare.jyt" <<'HEY'
+cat > "$work/kinds_bare.hey" <<'HEY'
 fn spread(a, b)
   return a - b * 10
 end
@@ -99,7 +99,7 @@ program
   says i
 end
 HEY
-cat > "$work/kinds_deco.jyt" <<'HEY'
+cat > "$work/kinds_deco.hey" <<'HEY'
 fn spread(a, b) # a decorated fn header
   return a - b * 10 # a decorated return
 end
@@ -123,7 +123,7 @@ program
   says i # done
 end
 HEY
-same_ir kinds "$work/kinds_bare.jyt" "$work/kinds_deco.jyt"
+same_ir kinds "$work/kinds_bare.hey" "$work/kinds_deco.hey"
 
 # `kinds_deco` holds no string literal containing a `#`, so a single `#` anywhere in its IR is a leak.
 for f in "$work/kinds.deco.hir" "$work/kinds.deco.mir"; do
@@ -149,7 +149,7 @@ grep -q '^  ret i64 a - b \* 10$' "$work/kinds.deco.mir" || {
 }
 
 # (2) Leading-dot chain continuations: comments on the head, on the continuations, and on BOTH must each produce the bare IR (a head comment used to silently drop the continuation lines).
-cat > "$work/chain_bare.jyt" <<'HEY'
+cat > "$work/chain_bare.hey" <<'HEY'
 import 'stdlib:Streams'
 
 fn dbl(v)
@@ -164,20 +164,20 @@ program
 end
 HEY
 sed -e 's/^  let vals = \[1, 2, 3, 4\]$/  let vals = [1, 2, 3, 4] # m/' \
-    "$work/chain_bare.jyt" > "$work/chain_head.jyt"
+    "$work/chain_bare.hey" > "$work/chain_head.hey"
 sed -e 's/^    \.map(dbl, workers: 2)$/    .map(dbl, workers: 2) # m/' \
     -e 's/^    \.collect()$/    .collect() # m/' \
-    "$work/chain_bare.jyt" > "$work/chain_cont.jyt"
+    "$work/chain_bare.hey" > "$work/chain_cont.hey"
 sed -e 's/^  let vals = \[1, 2, 3, 4\]$/  let vals = [1, 2, 3, 4] # m/' \
     -e 's/^    \.map(dbl, workers: 2)$/    .map(dbl, workers: 2) # m/' \
     -e 's/^    \.collect()$/    .collect() # m/' \
-    "$work/chain_bare.jyt" > "$work/chain_both.jyt"
+    "$work/chain_bare.hey" > "$work/chain_both.hey"
 for variant in head cont both; do
-  same_ir "chain_$variant" "$work/chain_bare.jyt" "$work/chain_$variant.jyt"
+  same_ir "chain_$variant" "$work/chain_bare.hey" "$work/chain_$variant.hey"
 done
 
 # (3) A `#` inside any string form is CONTENT and must survive, while a trailing comment after such a string must still be removed; the interpreter is the oracle.
-cat > "$work/content.jyt" <<'HEY'
+cat > "$work/content.hey" <<'HEY'
 program
   says 'a#b'
   says "c#d"
@@ -196,8 +196,8 @@ g # h
   says "a" + "#" + "b" # concatenated hashes
 end
 HEY
-./bin/jayotee "$work/content.jyt" > "$work/content.interp" 2>&1
-./bin/jayotee build "$work/content.jyt" -o "$work/content.bin" >"$work/content.build.log" 2>&1 || {
+./bin/heyon "$work/content.hey" > "$work/content.interp" 2>&1
+./bin/heyon build "$work/content.hey" -o "$work/content.bin" >"$work/content.build.log" 2>&1 || {
   echo 'the product compiler (hey build) refused the string-content program' >&2
   cat "$work/content.build.log" >&2; exit 1
 }
@@ -213,7 +213,7 @@ grep -q 'a#b' "$work/content.interp" || {
 }
 
 # (4) The golden anchor must still CARRY decoration while its goldens carry none -- the golden set was otherwise blind to this class.
-anchor=test/fixtures/compiler/trailing_comment_decorated.jyt
+anchor=test/fixtures/compiler/trailing_comment_decorated.hey
 grep -q '^  says a - b \* 10 # ' "$anchor" || {
   echo "the golden anchor $anchor no longer carries a decorated says" >&2; exit 1
 }
@@ -227,7 +227,7 @@ if grep -v 'a#b\|hash # inside\|keep this hash' specs/hir/240_trailing_comment_d
 fi
 
 # (5) Whole-line comments are unaffected: a `#` in column one is skipped as before.
-cat > "$work/wholeline.jyt" <<'HEY'
+cat > "$work/wholeline.hey" <<'HEY'
 # a leading comment
 program
   # an indented comment
@@ -236,8 +236,8 @@ program
   says 2
 end
 HEY
-./bin/jayotee "$work/wholeline.jyt" > "$work/wholeline.interp" 2>&1
-resolved_ir "$work/wholeline.jyt" "$work/wholeline" >/dev/null 2>&1
+./bin/heyon "$work/wholeline.hey" > "$work/wholeline.interp" 2>&1
+resolved_ir "$work/wholeline.hey" "$work/wholeline" >/dev/null 2>&1
 grep -q '#' "$work/wholeline.hir" && {
   echo 'a whole-line comment leaked into HIR' >&2; exit 1
 }

@@ -2,7 +2,7 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/build/regression-pooled-message-slab"
-SRC="$OUT/pooled_message_slab.jyt"
+SRC="$OUT/pooled_message_slab.hey"
 APP="$OUT/pooled-message-slab"
 mkdir -p "$OUT"
 cat > "$SRC" <<'HEY'
@@ -65,7 +65,7 @@ program
 end
 HEY
 # The product always pools actors (formerly `heyc stage0-build --pool-actors`; stage 0 deleted).
-"$ROOT/bin/jayotee" build "$SRC" -o "$APP" >/dev/null
+"$ROOT/bin/heyon" build "$SRC" -o "$APP" >/dev/null
 # NEVER `wc -l | grep '^N$'`: BSD wc PADS its count, so the anchored pattern can never match on macOS.
 test "$("$APP" | grep -x 'true' | wc -l | tr -d ' ')" = 3
 echo 'pooled_actor_message_slab_ok=true'

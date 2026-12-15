@@ -8,8 +8,8 @@ require 'fileutils'
 ROOT = File.expand_path('..', __dir__)
 ENV['XDG_CACHE_HOME'] ||= File.join(ROOT, 'build', 'cache')
 ENV['TMPDIR'] ||= '/private/tmp'
-ENV['JYT_ROOT'] ||= ROOT
-ENV['JYT_STDLIB_PATH'] ||= File.join(ROOT, 'stdlib')
+ENV['HEY_ROOT'] ||= ROOT
+ENV['HEY_STDLIB_PATH'] ||= File.join(ROOT, 'stdlib')
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
 require_relative 'support/real_ir_graph_fixture'
@@ -41,7 +41,7 @@ def run_phase(phase, input_path, output_path)
 end
 
 MIR_ENVELOPE = begin
-  probe_hey = File.join(OUT, 'envelope_probe.jyt')
+  probe_hey = File.join(OUT, 'envelope_probe.hey')
   probe_adm = File.join(OUT, 'envelope_probe.adm.json')
   probe_hir = File.join(OUT, 'envelope_probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
@@ -109,9 +109,9 @@ end
 
 def abi_for(rep)
   id = mir_rep_id(rep)
-  return 'JytValue*' if mir_box_rep?(id)
+  return 'HeyValue*' if mir_box_rep?(id)
   case id
-  when mir_rep_id('string16') then 'JytStr'
+  when mir_rep_id('string16') then 'HeyStr'
   when mir_rep_id('range_i64') then '{int64_t, int64_t}'
   when mir_rep_id('region_token') then 'void*'
   when mir_rep_id('f64') then 'double'
@@ -553,7 +553,7 @@ SOURCE_FIXTURES = %w[
 
 SOURCE_FIXTURES.each do |fname|
   record_case.call("source_fixture_#{fname}", 'positive_source') do |row|
-    src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.jyt")
+    src = File.join(ROOT, 'test/fixtures/compiler/real_ir_correction', "#{fname}.hey")
     adm = File.join(OUT, "src_#{fname}.admitted.json")
     hir = File.join(OUT, "src_#{fname}.hir.json")
     mir = File.join(OUT, "src_#{fname}.mir.json")
@@ -594,12 +594,12 @@ record_case.call("verifier_rejection_names_function_and_source_line", "location"
   need(!st.success? && parse_error_code(err) == "verify_unproved_i64_arithmetic", "forged i64_add proof must be refused: #{err}")
   need(message.include?(symbol), "rejection must name function #{symbol}: #{message.inspect}")
   need(message.include?("binary"), "rejection must name the rejected operation: #{message.inspect}")
-  need(message.include?("arithmetic.jyt:2"), "rejection must name the source line arithmetic.jyt:2: #{message.inspect}") # NOT-A-CITATION: expected verifier diagnostic substring
+  need(message.include?("arithmetic.hey:2"), "rejection must name the source line arithmetic.hey:2: #{message.inspect}") # NOT-A-CITATION: expected verifier diagnostic substring
 end
 
 # --- Counted-loop array element bound read through a checked dynamic->Int conversion ---
 record_case.call("counted_loop_array_element_bound_recomputed", "positive_source") do |row|
-  src = File.join(ROOT, "test/fixtures/compiler/counted_loop_array_tally.jyt")
+  src = File.join(ROOT, "test/fixtures/compiler/counted_loop_array_tally.hey")
   paths = %w[adm hir mir phys own ver].to_h { |k| [k, File.join(OUT, "tally.#{k}.json")] }
   [
     ["resolve-source", src, paths["adm"]], ["emit-hir", paths["adm"], paths["hir"]], ["lower-mir", paths["hir"], paths["mir"]],
@@ -713,7 +713,7 @@ record_case.call('reject_unlowered_semantic_mir_in_verify_and_emit_llvm', 'bound
   need([1, 70].include?(st_l.exitstatus) && !File.exist?(ll_out), "emit-llvm must exit non-zero with no output on semantic MIR: #{err_l}")
   row[:verify_code] = parse_error_code(err_v)
   row[:emit_code] = parse_error_code(err_l)
-  need(!row[:emit_code].nil?, 'emit-llvm must report structured JytMirVerify error code')
+  need(!row[:emit_code].nil?, 'emit-llvm must report structured HeyMirVerify error code')
 end
 
 # --- Cleanup-Slot & borrow_owner_phi Flavor Soundness Refusals ---
@@ -1329,7 +1329,7 @@ negative_mutations.each do |name, expected_code, builder|
 
     _, stderr_l, st_l = run_phase('emit-llvm', in_path, ll_out)
     need([1, 70].include?(st_l.exitstatus) && !File.exist?(ll_out), "emit-llvm must also reject #{name} with zero output")
-    need(parse_error_code(stderr_l) == expected_code, "emit-llvm must propagate JytMirVerify diagnostic code #{expected_code}")
+    need(parse_error_code(stderr_l) == expected_code, "emit-llvm must propagate HeyMirVerify diagnostic code #{expected_code}")
 
 if name == "neg2_unproved_i64_add"
   message = parse_error_message(stderr_v).to_s

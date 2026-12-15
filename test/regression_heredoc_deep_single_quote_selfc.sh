@@ -9,7 +9,7 @@ cd "$ROOT"
 ulimit -s 8192 2>/dev/null || true
 STACK_KB="$(ulimit -s 2>/dev/null || echo unknown)"
 
-SPEC="specs/language/1239_heredoc_deep_single_quote.jyt"
+SPEC="specs/language/1239_heredoc_deep_single_quote.hey"
 BUILD_DIR="build/regression-heredoc-deep-single-quote"
 
 test -f "$SPEC" || { echo "fixture missing: $SPEC" >&2; exit 1; }
@@ -29,15 +29,15 @@ END { if (deep < 1) {
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 # A missing product compiler is a failure, never a skip.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'heredoc deep single quote: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'heredoc deep single quote: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
 
 # Interpreter lane (was always green; pins the expected lengths).
-./bin/jayotee test "$SPEC" > "$BUILD_DIR/spec.out" 2>&1
+./bin/heyon test "$SPEC" > "$BUILD_DIR/spec.out" 2>&1
 grep -q '^PASS: ' "$BUILD_DIR/spec.out" || {
   echo 'compile-and-run lane did not pass' >&2; cat "$BUILD_DIR/spec.out" >&2; exit 1; }
 
 # THE LANE UNDER TEST: selfhost/LLVM build. This is the one that exited 70.
-./bin/jayotee build "$SPEC" -o "$BUILD_DIR/deep" > "$BUILD_DIR/build.log" 2>&1 || {
+./bin/heyon build "$SPEC" -o "$BUILD_DIR/deep" > "$BUILD_DIR/build.log" 2>&1 || {
   echo 'selfc build lane rejected the deep-quote heredoc' >&2
   tail -5 "$BUILD_DIR/build.log" >&2
   exit 1

@@ -10,7 +10,7 @@ mkdir -p "$ROOT/build"
 rm -f "$archive"
 (
   cd "$ROOT"
-  ./bin/jayotee tools/jyt_source_archive.jyt "$archive" >/dev/null
+  ./bin/heyon tools/hey_source_archive.hey "$archive" >/dev/null
 )
 
 compressed_bytes="$(wc -c <"$archive" | tr -d ' ')"

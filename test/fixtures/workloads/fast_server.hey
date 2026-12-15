@@ -1,0 +1,99 @@
+# Historical benchmark fixture from v0.99.478a. The stdlib-sidecar-loop path described below has been removed.
+# A fast Hey web server. This is the whole thing.
+#
+# MEASURED on Linux x86_64 (i7-1165G7, 4 physical + SMT, governor powersave)
+# at v0.99.478a, workers=4, wrk -t4 -c64 -d6s, bodies asserted byte-for-byte:
+#
+#     endpoint   Hey        Go net/http   Ruby 4.0.6 + Puma 8
+#     /plain     346,341    252,175       89,599
+#     /json      309,826    244,170       84,741
+#     /params    287,962    238,882       81,478
+#
+# Absolute rps does not travel between machines or operating systems. The LANE
+# RATIOS are the claim: on this box Hey is 1.2-1.4x Go across all three.
+#
+# ---------------------------------------------------------------------------
+# THE POINT OF THIS FILE: there is no trick in it.
+#
+# It is the obvious, idiomatic program -- Web.routes, Web.get, Web.serve, and
+# the documented response helpers Web.text / Web.json. Nothing is hand-rolled,
+# nothing is inlined to dodge the stdlib, and no environment variable is tuned.
+#
+# That was NOT true before v0.99.478a. Until then the identical program ran at
+# ~24,000 rps, because Web.text and Web.json were not in
+# hey_direct_facade_table, and a call that is not in that table is DELEGATED:
+# its arguments are JSON-encoded, written down a pipe to one long-lived
+# `heyc stdlib-sidecar-loop` child, and the write+read pair is serialized on a
+# SINGLE GLOBAL MUTEX. Once per HTTP request, that is an order of magnitude:
+#
+#     one delegated call per request    22,573 rps   p50 2.77 ms    368,359 instr/req
+#     none                             294,163 rps   p50 0.130 ms    60,818 instr/req
+#
+# 478a made all 16 Web.* response helpers native, and the wall went away.
+#
+# ---------------------------------------------------------------------------
+# HOW TO KEEP IT FAST WHEN YOU ADD YOUR OWN HANDLERS
+#
+# The failure mode is not a gentle slope. Add ONE delegated stdlib call to a
+# handler and throughput goes flat AND STOPS RESPONDING TO `workers` entirely,
+# because every request queues on that one mutex. A server that ignores its
+# worker count is the signature -- suspect delegation first.
+#
+# Two checks, in increasing order of trustworthiness:
+#
+#   1. Is the call native? Anything absent is delegated. THERE ARE TWO TABLES
+#      -- hey_direct_facade_table and hey_web_facade_table -- and reading only
+#      the first reports Web.text/Web.json as delegated, which is backwards:
+#        { awk '/HeyDirectFacadeEntry hey_direct_facade_table\[\]/,/^};/' "$HEY_ROOT/runtime/hey_runtime.c"
+#          awk '/HeyDirectFacadeEntry hey_web_facade_table\[\]/,/^};/'   "$HEY_ROOT/runtime/hey_runtime.c"
+#        } | grep -oE '^[[:space:]]+\{"[A-Za-z]+\.[A-Za-z_?!0-9]+"' | grep -oE '"[^"]+"' | tr -d '"' | sort -u
+#
+#   2. Better -- ask the running server. Watch the sidecar's CPU under load;
+#      0 ticks means NOTHING delegates per request. This one cannot be fooled
+#      by a near-miss symbol name, which is how check 1 misled me once:
+#        SC=$(pgrep -f 'stdlib-sidecar-loop' | head -1)
+#        t0=$(awk '{print $14+$15}' /proc/$SC/stat)   # macOS: ps -o cputime= -p $SC
+#        wrk -t4 -c64 -d10s http://127.0.0.1:3072/plain
+#        t1=$(awk '{print $14+$15}' /proc/$SC/stat)
+#        echo "sidecar ticks under load: $((t1-t0))"
+#
+# Known-delegated calls to keep OFF a request path at 478a: Files.read_text,
+# Collections.includes?, Env.int_default, Ehy.render_file, Ehy.src,
+# Http.response_text. Reading a template per render, or calling
+# Collections.includes? inside a loop, is the same wall in a different costume.
+#
+# ---------------------------------------------------------------------------
+# RUN IT
+#     hey benchmarks/web/fast_server.hey
+#     wrk -t4 -c64 -d8s http://127.0.0.1:3072/plain
+#
+# Or run the full three-lane comparison (Hey vs Go vs Ruby/Puma, Linux or
+# Darwin):  benchmarks/web/harness/webbench.sh
+#
+# NOTE: port and workers are literals on purpose. int()/str() do not lower in
+# the compiled LLVM lane ("llvm backend supported subset cannot lower"), so
+# reading them from argv would silently drop this program into the interpreter
+# -- and then the number would be about the wrong lane entirely.
+
+import 'stdlib:Web'
+
+fn plain_ep(request)
+  return Web.text('Hello, World!')
+end
+
+fn json_ep(request)
+  return Web.json({message: 'Hello, World!'})
+end
+
+fn params_ep(request)
+  return Web.json({query: request.query_string, path: request.path, method: request.method})
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/plain', plain_ep),
+    Web.get('/json', json_ep),
+    Web.get('/params', params_ep)
+  ])
+  Web.serve(routes, {host: '127.0.0.1', port: 3072, workers: 4})
+end

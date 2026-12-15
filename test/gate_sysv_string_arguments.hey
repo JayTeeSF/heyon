@@ -1,0 +1,191 @@
+# Product source/native regression and independent physical-MIR mutation controls.
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeyMir'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn spill_run(out, label, args)
+  let result = Process.run_argv(args)
+  _ = Files.write_text(out + '/' + label + '.log', result.stdout + result.stderr)
+  if !result.ok
+    fail label + ': ' + result.stderr
+  end
+  return result.stdout
+end
+
+fn spill_sidecar(text)
+  for line in Text.lines(text)
+    if Text.starts_with?(line, 'selfhost_sidecar_dir=')
+      return slice(line, 21, len(line) - 21)
+    end
+  end
+  fail 'product build did not publish its sidecar path'
+end
+
+fn spill_count(value)
+  let count = 0
+  if type(value) == 'array'
+    for child in value
+      set count = count + spill_count(child)
+    end
+  elsif type(value) == 'object'
+    if value.kind == 'machine_argument_address'
+      set count = count + 1
+    end
+    for key in keys(value)
+      set count = count + spill_count(value[key])
+    end
+  end
+  return count
+end
+
+fn spill_address_matches(rows, operand, source, parameter_index)
+  for row in rows
+    if type(row) == 'object' and row.kind == 'temp' and row.binding == operand.binding and type(row.value) == 'object'
+      let node = row.value
+      return node.kind == 'machine_argument_address' and node.source.binding == source.binding and node.parameter_index == parameter_index
+    end
+  end
+  return false
+end
+
+fn spill_consuming_count(value)
+  let count = 0
+  if type(value) == 'array'
+    for child in value
+      if type(child) == 'object' and type(child.value) == 'object' and child.value.kind == 'call' and type(child.value.machine_signature) == 'object'
+        let call = child.value
+        let index = 0
+        let cursor = 0
+        for parameter in call.machine_signature.parameters
+          let mode = call.signature.parameter_modes[index]
+          let argument = call.arguments[index]
+          if parameter.indirect and argument.representation == 'str' and (mode == 'consume' or mode == 'update') and spill_address_matches(value, call.machine_arguments[cursor], argument, index)
+            set count = count + 1
+          end
+          set cursor = cursor + len(parameter.fragments)
+          set index = index + 1
+        end
+      end
+      set count = count + spill_consuming_count(child)
+    end
+  elsif type(value) == 'object'
+    for key in keys(value)
+      set count = count + spill_consuming_count(value[key])
+    end
+  end
+  return count
+end
+
+fn spill_other_argument(rows, begin, source)
+  let at = begin
+  while at < len(rows)
+    let row = rows[at]
+    if type(row) == 'object' and type(row.value) == 'object' and row.value.kind == 'call'
+      for argument in row.value.arguments
+        if argument.representation == 'str' and argument.binding != source.binding
+          return argument
+        end
+      end
+      return nil
+    end
+    set at = at + 1
+  end
+  return nil
+end
+
+fn spill_mutate(value, fault)
+  if type(value) == 'array'
+    let result = []
+    let at = 0
+    for child in value
+      set result = push(result, spill_mutate(child, fault))
+      if type(child) == 'object' and child.kind == 'temp' and child.value.kind == 'machine_argument_address'
+        let node = child.value
+        if fault == 'cleared-snapshot'
+          set result = push(result, {kind: 'machine_clear', address: node.storage, storage_type: node.storage_type, alignment: 8})
+        elsif fault == 'overwritten-snapshot'
+          let replacement = spill_other_argument(value, at + 1, node.source)
+          if replacement != nil
+            set result = push(result, {kind: 'machine_store', address: node.storage, storage_type: node.storage_type, alignment: 8, value: replacement})
+          end
+        end
+      end
+      set at = at + 1
+    end
+    return result
+  end
+  if type(value) != 'object'
+    return value
+  end
+  if value.kind == 'temp' and value.value.kind == 'machine_argument_address'
+    let node = value.value
+    if fault == 'source'
+      return {...value, value: {...node, source: {...node.source, binding: 999999999}}}
+    elsif fault == 'storage'
+      return {...value, value: {...node, storage: node.source}}
+    elsif fault == 'alignment'
+      return {...value, value: {...node, alignment: 1}}
+    elsif fault == 'parameter'
+      return {...value, value: {...node, parameter_index: 999999999}}
+    elsif fault == 'fragment'
+      return {...value, value: {...node, fragment_index: 1}}
+    elsif fault == 'width'
+      return {...value, machine_type: {kind: 'integer', bits: 64}}
+    elsif fault == 'owner'
+      return {...value, ownership: 'owned'}
+    elsif fault == 'pack'
+      return {...value, value: {...node, kind: 'machine_argument_pack'}}
+    end
+  end
+  if fault == 'byval' and value.kind == 'byval'
+    return {kind: 'alignment', bytes: 8}
+  end
+  let result = {}
+  for key in keys(value)
+    set result = put(result, key, spill_mutate(value[key], fault))
+  end
+  return result
+end
+
+program
+  let args = Cli.args()
+  let out = 'build/gate-sysv-string-arguments'
+  if len(args) > 0
+    set out = args[0]
+  end
+  _ = Files.ensure_dir(out)
+  let source = Files.join(Env.cwd(), 'test/fixtures/compiler/sysv_string_stack_arguments.hey')
+  let built = spill_run(out, 'build', ['./bin/heyon', 'build', '--receipt', '--keep-ir', source, '-o', out + '/app'])
+  let actual = spill_run(out, 'native', [out + '/app'])
+  if actual != Files.read_text('test/fixtures/compiler/sysv_string_stack_arguments.expected')
+    fail 'SysV String stack argument native output differs'
+  end
+  let profile = spill_run(out, 'profile', ['./bin/heyon', 'toolchain', '--target-profile', '--compiler', 'clang'])
+  if Json.decode(profile).family != 'sysv-x86_64'
+    fail 'SysV String gate requires a configured x86_64 SysV host'
+  end
+  _ = Files.write_text(out + '/profile.json', profile)
+  let sidecar = spill_sidecar(built)
+  _ = spill_run(out, 'physical', ['build/hey-selfc-pipeline-product', 'annotate-mir', source, sidecar + '/program.mir', out + '/physical.mir', sidecar + '/program.mir.resolution', '--target-profile', out + '/profile.json'])
+  let physical = Json.decode(Files.read_text(out + '/physical.mir'))
+  let control = HeyMir.verify_physical_module(physical)
+  if !control.ok or spill_count(physical) == 0 or spill_consuming_count(physical) == 0
+    fail 'control lacks independently verified String address transport'
+  end
+  for fault in ['source', 'storage', 'alignment', 'parameter', 'fragment', 'width', 'owner', 'pack', 'byval', 'cleared-snapshot', 'overwritten-snapshot']
+    let mutant = spill_mutate(physical, fault)
+    if Json.encode(mutant) == Json.encode(physical)
+      fail 'String address mutant did not change its control: ' + fault
+    end
+    _ = Files.write_text(out + '/mutant-' + fault + '.json', Json.encode(mutant))
+    let checked = HeyMir.verify_physical_module(mutant)
+    if checked.ok
+      fail 'independent verifier accepted String address mutant ' + fault
+    end
+  end
+  says 'sysv_string_arguments=PASS native inline/heap/consumed/shared/empty/scalar-exhaustion cases and eleven physical MIR refusals'
+end

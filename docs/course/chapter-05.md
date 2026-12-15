@@ -7,7 +7,7 @@ languages hide their sharpest knives: two activities touching the same
 memory at the same time (a **data race**) produce bugs that appear and
 vanish with timing.
 
-JAyoTee's answer is architectural, not advisory: *make data races
+Heyon's answer is architectural, not advisory: *make data races
 inexpressible.* The model rests on the immutability you met in
 Chapter 1 plus four building blocks.
 
@@ -37,10 +37,10 @@ means the actor's state never faces two writers at once — the data
 race is gone by construction, not by programmer discipline.
 
 Here is the complete actor example from the repository's `examples/`
-directory (`examples/actor_echo.jyt` — the `spec` block at the top is
+directory (`examples/actor_echo.hey` — the `spec` block at the top is
 its built-in test, a form Chapter 11 explains):
 
-```jayotee
+```heyon
 spec 'actor echo'
   expect stdout "ping\n"
 end
@@ -69,7 +69,7 @@ Richer actors take parameters and carry private state bindings that
 their receive body may `set` — the counter pattern (accumulate on each
 message, report on request) is a stateful actor whose messages are
 objects like `{kind: 'add', amount: 2}`, inspected as `msg.kind`.
-Because messages are ordinary JAyoTee values — and all values are
+Because messages are ordinary Heyon values — and all values are
 immutable — sending can never create a shared mutable path between
 sender and receiver, whatever the actor's internal state does.
 
@@ -79,12 +79,12 @@ An **actor** is for *state*; a **worker** is for *work*. Workers are
 stateless functions the runtime may run in parallel on many processor
 cores. Because they hold no state between invocations and receive only
 immutable inputs, any number can run simultaneously with no
-coordination at all. Workers are how a JAyoTee program saturates a
+coordination at all. Workers are how a Heyon program saturates a
 multi-core machine on data-parallel jobs.
 
 ## Jobs and the scheduler
 
-You do not create operating-system threads in JAyoTee. The runtime
+You do not create operating-system threads in Heyon. The runtime
 (Chapter 10) maintains a **worker pool** — a set of OS threads, sized
 to the machine — and schedules **jobs** (runnable pieces: an actor
 with a non-empty mailbox, a worker invocation) onto that pool. Idle
@@ -101,9 +101,9 @@ values, worker-backed stages transform them (`map`, `filter`), and the
 results are collected — in arrival order or original order, your
 choice. Streams give the everyday "process this collection in
 parallel" pattern a name, so programs do not hand-build actor networks
-for it. From `examples/tour_06_streams.jyt`:
+for it. From `examples/tour_06_streams.hey`:
 
-```jayotee
+```heyon
 let values = [1, 2, 3, 4]
   .map(double, workers: 2)
   .filter(greater_than_four, workers: 2)
@@ -116,7 +116,7 @@ syntax these are ordinary worker pools fed in sequence.
 
 ## What is deliberately missing
 
-JAyoTee has **no shared mutable memory** and **no general-purpose
+Heyon has **no shared mutable memory** and **no general-purpose
 channels** (the free-floating pipes some languages provide, which
 reintroduce shared-state reasoning through the back door: who reads?
 who closes it? in what order?). Every concurrency need routes through

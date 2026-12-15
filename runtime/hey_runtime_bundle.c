@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+/* Modular Hey C11 Runtime & Platform Abstraction Layer (PAL) unity bundle. */
+#define HEY_RT_BUNDLE_TU 1
+#include "hey_rt_internal.h"
+#include "hey_str.c"
+#include "hey_rt_alloc.c"
+#include "hey_rt_errors.c"
+#include "hey_rt_strings.c"
+#include "hey_rt_bigint.c"
+#include "hey_rt_containers.c"
+#include "hey_rt_bytes.c"
+#include "hey_rt_callable.c"
+#include "pal_process_env.c"
+#include "pal_fs_io.c"
+#include "pal_crypto.c"
+#include "pal_net_tls.c"
+#include "pal_web.c"
+#include "pal_ffi.c"
+#include "hey_rt_actors.c"
+#include "hey_rt_workers_jobs.c"
+#include "pal_tensor.c"
+#include "pal_gpu_kernel.c"

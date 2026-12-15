@@ -2,7 +2,7 @@
 
 Reflection reports compiler-owned callable and module metadata without changing lexical scope or exposing backend addresses.
 
-```jayotee
+```heyon
 import 'stdlib:Reflection'
 
 fn greet(name)
@@ -28,7 +28,7 @@ This prints `greet`, `fn`, `1`, the three lines of `greet` from `fn greet(name)`
 
 The other callable calls read one field of the same record:
 
-```jayotee
+```heyon
 Reflection.arity(greet)
 Reflection.source(greet)
 Reflection.source_location(greet)
@@ -39,7 +39,7 @@ Reflection.function_name(greet)
 
 `Reflection.function(callable)` returns one record:
 
-```jayotee
+```heyon
 {
   function: 'greet',
   name: 'greet',
@@ -47,7 +47,7 @@ Reflection.function_name(greet)
   arity: 1,
   module: nil,
   source: "fn greet(name)\n  return \"Hello, #{name}\"\nend\n",
-  source_location: {path: 'app.jyt', line: 3}
+  source_location: {path: 'app.hey', line: 3}
 }
 ```
 
@@ -59,7 +59,7 @@ Reflection is observational. It cannot mutate code, bypass module visibility, or
 
 The resolver and Reflection consume projections of the same module exposure facts. For each public binding, Reflection reports:
 
-```jayotee
+```heyon
 {
   name: 'map',
   public_name: 'map',
@@ -67,13 +67,13 @@ The resolver and Reflection consume projections of the same module exposure fact
   kind: 'fn',
   arity: 2,
   forms: ['qualified', 'dotted'],
-  source_location: {path: 'stdlib/List.jyt', line: 161}
+  source_location: {path: 'stdlib/List.hey', line: 161}
 }
 ```
 
 `symbol` is the qualified name a caller writes. Private helpers are absent. Re-exported bindings retain their original identity and the facade exposure that made them public.
 
-```jayotee
+```heyon
 let list_info = Reflection.module('stdlib:List')
 says list_info.exposures
 ```

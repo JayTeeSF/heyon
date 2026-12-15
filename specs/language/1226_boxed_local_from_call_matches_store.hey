@@ -1,0 +1,59 @@
+spec 'a boxed local declared from a call lowers wherever the same call already lowered as a reassignment'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# `let x = <boxed call>` must lower wherever `set x = <the same call>` already did, and both spellings must observe the same value; every lane here is the product build (`bin/heyon build`).
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn must(label, ok)
+  if !ok
+    fail 'FAILED: ' + label
+  end
+  says true
+  return true
+end
+
+fn write_case(path, body)
+  let written = Files.write_atomic(path, "program\n" + body + "end\n")
+  if !written.ok
+    fail 'could not stage case: ' + path
+  end
+  return true
+end
+
+program
+  let work = 'build/boxed-local-from-call'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let r0 = must('work directory prepared', ready.ok)
+
+  # 1. DECLARING and REASSIGNING spellings of one call agree.
+  let declaring = work + '/declaring.hey'
+  let reassigning = work + '/reassigning.hey'
+  let s1 = write_case(declaring, "  let formatted = format_fixed(123, 1)\n  says formatted\n")
+  let s2 = write_case(reassigning, "  let formatted = json('{}')\n  set formatted = format_fixed(123, 1)\n  says formatted\n")
+
+  let bd = Process.run_argv(['./bin/heyon', 'build', '--keep-ir', declaring, '-o', work + '/declaring.bin'])
+  let br = Process.run_argv(['./bin/heyon', 'build', '--keep-ir', reassigning, '-o', work + '/reassigning.bin'])
+  let r1 = must('the declaring spelling now builds', bd.ok)
+  let r2 = must('the reassigning spelling still builds', br.ok)
+
+  let rd = Process.run_argv([work + '/declaring.bin'])
+  let rr = Process.run_argv([work + '/reassigning.bin'])
+  let r3 = must('the declaring spelling prints the formatted value', rd.ok and Text.contains?(rd.stdout, '12.3'))
+  let r4 = must('both spellings observe the same value', rd.stdout == rr.stdout)
+
+  # 2. scheduler() had no LLVM lowering in either lane until the boxed ABI wrapper hey_llvm_scheduler_info_value existed.
+  let sched = work + '/scheduler.hey'
+  let s3 = write_case(sched, "  let info = scheduler()\n  says has?(info, 'queue_model')\n")
+  let bs = Process.run_argv(['./bin/heyon', 'build', '--keep-ir', sched, '-o', work + '/scheduler.bin'])
+  let r5 = must('a boxed local bound to scheduler() builds', bs.ok)
+
+  let rs = Process.run_argv([work + '/scheduler.bin'])
+  let r6 = must('the scheduler record is a real introspection record', rs.ok and rs.stdout == "true\n")
+  # The former cell 3 read the LLVM text of stage 0's `build-mir` (its MIR-to-LLVM emitter) for the wrapper call;
+  # deleted with stage 0. The product lane above builds and runs scheduler() and answers the record.
+end

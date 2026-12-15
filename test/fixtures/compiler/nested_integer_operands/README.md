@@ -1,7 +1,7 @@
 # Nested integer operand regression
 
 Run `sh test/gate_nested_integer_operands.sh` from the checkout. It interprets
-HeyLlvm with the checkout's hermetic runner and existing `build/jayotee`, assembles
+HeyLlvm with the checkout's hermetic runner and existing `build/heyon`, assembles
 small emitted LLVM objects with clang, and links the supplied runtime objects.
 It does not build a compiler seed or invoke a fallback emitter.
 

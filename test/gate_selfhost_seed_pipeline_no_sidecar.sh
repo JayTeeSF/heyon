@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Bootstrap boundary: the product compiler build receives ONE explicit bootstrap pipeline executable -- the stage-1
-# pipeline built from the committed seed (bootstrap.c -> tools/jyt_bootstrap.jyt) -- and never enables the runtime stdlib sidecar.
+# pipeline built from the committed seed (bootstrap.c -> tools/hey_bootstrap.hey) -- and never enables the runtime stdlib sidecar.
 # RED control: a scratch Makefile that grants HEY_LLVM_SIDECAR_PIPELINE=1 must be refused by the same check.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -22,20 +22,20 @@ select_writable_tmpdir() {
   return 1
 }
 
-# The single driver (`build/jyt-driver`, invoked via `bin/subcmds/jayotee-compile`) accepts one explicit bootstrap
+# The single driver (`build/hey-driver`, invoked via `bin/subcmds/heyon-compile`) accepts one explicit bootstrap
 # pipeline executable instead of rebuilding through any runtime stdlib sidecar delegation permission.
-DRIVER_BIN="build/jyt-driver"
-[ -f "$DRIVER_BIN" ] || DRIVER_BIN="bin/subcmds/jayotee-compile"
-grep -Fq "JYT_SELFC_BOOTSTRAP_PIPELINE" "$DRIVER_BIN" \
+DRIVER_BIN="build/hey-driver"
+[ -f "$DRIVER_BIN" ] || DRIVER_BIN="bin/subcmds/heyon-compile"
+grep -Fq "HEY_SELFC_BOOTSTRAP_PIPELINE" "$DRIVER_BIN" \
   || fail 'hey-compile has no explicit bootstrap-pipeline boundary'
 
 # Native Hey bootstrap driver feeds the product driver the seed-built stage-1 pipeline, by name.
-grep -Fq "'JYT_SELFC_BOOTSTRAP_PIPELINE=' + p_s1" tools/jyt_bootstrap.jyt \
+grep -Fq "'HEY_SELFC_BOOTSTRAP_PIPELINE=' + p_s1" tools/hey_bootstrap.hey \
   || fail 'product compiler does not receive the seed-built stage-1 pipeline'
 
 # The old blanket permission is the defect: neither the compile driver nor Make may grant it.
 make_grants_sidecar() { grep -E '^[^#].*HEY_LLVM_SIDECAR_PIPELINE=1' "$1" >/dev/null; }
-if grep -Fq "HEY_LLVM_SIDECAR_PIPELINE" bin/subcmds/jayotee-compile || grep -Fq "HEY_LLVM_SIDECAR_PIPELINE" "$DRIVER_BIN"; then
+if grep -Fq "HEY_LLVM_SIDECAR_PIPELINE" bin/subcmds/heyon-compile || grep -Fq "HEY_LLVM_SIDECAR_PIPELINE" "$DRIVER_BIN"; then
   fail 'hey-compile grants the native LLVM emitter stdlib-sidecar permission'
 fi
 if make_grants_sidecar "$MAKEFILE"; then

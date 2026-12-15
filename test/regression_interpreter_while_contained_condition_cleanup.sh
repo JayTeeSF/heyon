@@ -2,18 +2,18 @@
 # Repeated interpreted Web failures in a while condition must unwind the condition's owned copy
 # and leave the process available for a later request.
 set -euo pipefail
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="${HEY_REPO_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 cd "$ROOT"
-FIXTURE=test/fixtures/interpreter/while_contained_condition_error.jyt
+FIXTURE=test/fixtures/interpreter/while_contained_condition_error.hey
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hey-while-condition-cleanup.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 fail() { printf 'interpreter-condition-cleanup: FAIL %s\n' "$1" >&2; exit 1; }
-[ -x "$ROOT/build/jayotee" ] || fail "missing interpreter build/jayotee (run make build/jayotee)"
+[ -x "$ROOT/build/heyon" ] || fail "missing interpreter build/heyon (run make build/heyon)"
 
 status=0
-JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" timeout 10 "$HEY_RUN" "$FIXTURE" \
+HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" timeout 10 "$HEY_RUN" "$FIXTURE" \
   >"$WORK/stdout" 2>"$WORK/stderr" || status=$?
 [ "$status" = 0 ] || fail "interpreter exited $status"
 printf '200\nhealthy\n' >"$WORK/expected"

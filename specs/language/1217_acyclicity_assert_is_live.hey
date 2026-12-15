@@ -1,0 +1,56 @@
+spec 'every in-place store carries the O(1) acyclicity assert, live and watched firing'
+  expect stdout "PASS: the acyclicity invariant is enforceable at both in-place store sites, not a TODO\n"
+end
+
+# O(1) pointer-identity assert only -- the transitive-containment check is stage (b)'s and is NOT claimed here -- gated on HEY_RC_ASSERT so it cannot tax the corpus timing gates, and watched firing by test/regression_rc_field_assert.sh.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  let gate = Files.read_text('test/regression_rc_field_assert.sh')
+
+  # ---- the assert exists, and is O(1) ----
+  if !Text.contains?(runtime, 'HEY_RT_INTERNAL void hey_rc_assert_acyclic(')
+    fail 'the O(1) acyclicity assert is gone from the runtime'
+  end
+  if !Text.contains?(runtime, 'child backing != parent backing (self-embedding store)')
+    fail 'the acyclicity assert no longer reports what it checked'
+  end
+
+  # ---- BOTH in-place store sites carry it: every JSON object/array mutation lands here ----
+  for site in ['hey_json_object_set_take', 'hey_json_array_append_take']
+    if !Text.contains?(runtime, 'hey_rc_assert_acyclic(' )
+      fail 'no acyclicity assert call remains in the runtime'
+    end
+    if !Text.contains?(runtime, '"' + site + '");')
+      fail 'the in-place store site ' + site + ' no longer carries the acyclicity assert'
+    end
+  end
+
+  # ---- flag-gated, with the reason recorded ----
+  if !Text.contains?(runtime, 'if (!hey_rc_assert_enabled || !parent_header) return;')
+    fail 'the acyclicity assert is no longer gated on HEY_RC_ASSERT'
+  end
+
+  # ---- watched firing ----
+  if !Text.contains?(gate, 'acyclic_self_store')
+    fail 'the acyclicity assert is no longer watched firing: an untaken branch is an untested branch'
+  end
+  if !Text.contains?(gate, 'presents the receiver as its own child')
+    fail 'the acyclicity watched-red no longer describes the condition it injects'
+  end
+
+  # ---- this checks direct pointer identity; transitive containment is a separate invariant ----
+  if !Text.contains?(runtime, 'child_header && child_header == parent_header')
+    fail 'the direct self-store assertion no longer compares child and parent backing'
+  end
+
+  # ---- AND THE COVERAGE HAS NO CARVE-OUTS LEFT: an exemption outliving what it exempted is an unwatched hole ----
+  if Text.contains?(runtime, 'IS NOT COVERED AND DOES NOT NEED TO BE')
+    fail 'a kind is exempted from the acyclicity assert. The only exemption ever granted was for the mutable byte-buffer kind, which no longer exists -- justify any new one here or remove it.'
+  end
+
+  says 'PASS: the acyclicity invariant is enforceable at both in-place store sites, not a TODO'
+end

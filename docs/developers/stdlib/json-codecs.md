@@ -1,8 +1,8 @@
 # JSON Codecs
 
-JSON is standard-library porcelain over JAyoTee-lang core values.
+JSON is standard-library porcelain over Heyon-lang core values.
 
-JAyoTee-lang owns immutable core values:
+Heyon-lang owns immutable core values:
 
 ```text
 map/record
@@ -16,14 +16,14 @@ nil
 
 Object and array literals are core map/array values:
 
-```jayotee
+```heyon
 let user = {name: 'Ada', visits: 1}
 let tags = ['json', 'codec']
 ```
 
 JSON encoding and decoding belongs to the standard library:
 
-```jayotee
+```heyon
 import 'stdlib:Json'
 
 let user = Json.decode("{\"name\":\"Ada\"}")
@@ -35,7 +35,7 @@ let text = Json.encode(user)
 
 Canonical encoding belongs to this same module; there is no second JSON module to learn. Use it when encoded bytes are hashed, signed, compared, or committed to a lockfile:
 
-```jayotee
+```heyon
 import 'stdlib:Json'
 
 let metadata = {version: '0.1.0', name: 'example_web'}
@@ -51,7 +51,7 @@ Ordinary application responses should continue using `Json.encode`; canonical or
 
 The starter facade currently delegates to compatibility runtime helpers:
 
-```jayotee
+```heyon
 module Json
   fn decode(text)
     return json(text)
@@ -63,7 +63,7 @@ module Json
 end
 ```
 
-Public JAyoTee code should use `stdlib:Json` at codec boundaries, bracket/property syntax for structured values, and `value.to_json` when JSON text is needed.
+Public Heyon code should use `stdlib:Json` at codec boundaries, bracket/property syntax for structured values, and `value.to_json` when JSON text is needed.
 
 ## Immutability rule
 
@@ -73,7 +73,7 @@ JSON codecs must not introduce mutable shared objects. Decoding creates core imm
 
 Newline-delimited records use the separate `stdlib:Jsonl` facade:
 
-```jayotee
+```heyon
 import 'stdlib:Jsonl'
 
 let records = Jsonl.read('events.jsonl')
@@ -86,7 +86,7 @@ Jsonl.write_atomic('events.sorted.jsonl', records)
 
 The compiler preserves parse and stringify intent through semantic HIR and ABI MIR. This matters for scalar dynamic values as well as records:
 
-```jayotee
+```heyon
 let value = Json.decode('0.1')
 says value.to_json  # 0.1
 ```
@@ -102,10 +102,10 @@ Backends consume the MIR type rather than re-inferring whether `json(value)` mea
 ## Floating-point text
 
 Finite floats use the shortest decimal representation that parses back to the
-same IEEE-754 value. JAyoTee also preserves the distinction between a float and an
+same IEEE-754 value. Heyon also preserves the distinction between a float and an
 integer at its own JSON boundary:
 
-```jayotee
+```heyon
 let values = [0.1, 1.0, -0.0, 100000.0, 0.0000001]
 says values.to_json
 # [0.1,1.0,-0.0,1e5,1e-7]

@@ -1,0 +1,108 @@
+# Cross-stage the first structural Android object bundle.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn android_require(outcome, action)
+  if !outcome.ok
+    fail action + ': ' + outcome.error
+  end
+  return outcome.value
+end
+
+private fn android_compile(clang, source, include_dir, abi, triple, output)
+  let run = Process.run_argv([
+    clang,
+    '--target=' + triple,
+    '-ffreestanding',
+    '-fno-builtin',
+    '-fvisibility=hidden',
+    '-I' + include_dir,
+    '-c',
+    source,
+    '-o',
+    output
+  ])
+  if !run.ok
+    fail 'Android object compilation failed target=' + triple + ': ' + run.stderr
+  end
+  let inspected = Process.run_argv(['file', output])
+  if !inspected.ok or !Text.contains?(inspected.stdout, 'ELF') or !Text.contains?(inspected.stdout, 'relocatable')
+    fail 'Android object is not ELF target=' + triple + ': ' + inspected.stdout + inspected.stderr
+  end
+  return {
+    abi: abi,
+    triple: triple,
+    path: output,
+    file: Text.trim(inspected.stdout),
+    sha256: android_require(Crypto.sha256_file(output), 'Android object hash failed')
+  }
+end
+
+private fn android_write_metadata(output, targets)
+  let manifest = {
+    kind: 'hey-android-structural-sdk-v1', minimum_api: 21, targets: targets,
+    object_emission: 'passed', native_shared_library: 'pending',
+    emulator_execution: 'pending', device_execution: 'pending',
+    signed_apk: false, play_store_ready: false
+  }
+  let _mw = android_require(Files.write_atomic(Files.join(output, 'manifest.json'), Json.encode(manifest) + "\n"), 'Android manifest write failed')
+  let status = <<~STATUS
+    # Hey Android structural SDK
+
+    Real Android ELF objects emitted:
+
+    - arm64-v8a phone, tablet, Android TV, and Google TV devices
+    - x86_64 Android emulator
+    - armeabi-v7a compatibility devices
+
+    This artifact does not yet link a JNI shared library, build an APK/AAB, run
+    an emulator or device, sign an application, or satisfy Play publication.
+  STATUS
+  return android_require(Files.write_atomic(Files.join(output, 'STATUS.md'), status), 'Android status write failed')
+end
+
+program
+  let args = Cli.args()
+  if Cli.missing_value?(args, 'out')
+    fail '--out requires a directory'
+  end
+  let output = Cli.flag(args, 'out', '')
+  if output == ''
+    fail 'usage: ./bin/heyon mobile android sdk --out DIRECTORY'
+  end
+  if Cli.missing_value?(args, 'clang')
+    fail '--clang requires a compiler path'
+  end
+  let clang = Cli.flag(args, 'clang', '')
+  if clang == ''
+    fail '--clang is required by the Android SDK staging tool'
+  end
+  let _removed = android_require(Files.remove_tree(output), 'Android SDK cleanup failed')
+  let include_dir = Files.join(output, 'include')
+  let object_dir = Files.join(output, 'objects')
+  let _inc_ready = android_require(Files.ensure_dir(include_dir), 'Android include directory creation failed')
+  let _obj_ready = android_require(Files.ensure_dir(object_dir), 'Android object directory creation failed')
+  let _header = android_require(Files.copy_tree('runtime/hey_android_probe.h', Files.join(include_dir, 'hey_android_probe.h')), 'Android header copy failed')
+  let staged_source = Files.join(output, 'hey_android_probe.c')
+  let _source = android_require(Files.copy_tree('runtime/hey_android_probe.c', staged_source), 'Android source copy failed')
+  let arm64 = android_compile(clang, staged_source, include_dir, 'arm64-v8a', 'aarch64-linux-android21', Files.join(object_dir, 'hey-android-arm64-v8a.o'))
+  let emulator_x64 = android_compile(clang, staged_source, include_dir, 'x86_64', 'x86_64-linux-android21', Files.join(object_dir, 'hey-android-x86_64.o'))
+  let armv7 = android_compile(clang, staged_source, include_dir, 'armeabi-v7a', 'armv7a-linux-androideabi21', Files.join(object_dir, 'hey-android-armeabi-v7a.o'))
+  let _meta = android_write_metadata(output, [arm64, emulator_x64, armv7])
+  print <<~RECEIPT
+    Android structural SDK ok
+    output=#{output}
+    objects=3
+    arm64_v8a=true
+    emulator_x86_64=true
+    armeabi_v7a=true
+    elf=true
+    native_shared_library=false
+    signed_apk=false
+  RECEIPT
+end

@@ -1,0 +1,57 @@
+spec 'named Jobs bind worker identity to bounded pools with receipts and results'
+  expect stdout "PASS: named Jobs worker product contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let lanes = Process.run_argv(['test/regression_named_jobs_worker_product_lanes.sh'])
+  if !lanes.ok
+    fail 'named Jobs compiler-host MIR equivalence failed: ' + lanes.stdout + lanes.stderr
+  end
+
+  let built = Process.run_argv([
+    './bin/heyon', 'build',
+    'test/fixtures/compiler/named_job_worker_pool.hey',
+    '-o', 'build/named-jobs-worker-product-contract'
+  ])
+  if !built.ok
+    fail 'named Jobs fixture did not build: ' + built.stdout + built.stderr
+  end
+
+  let ran = Process.run_argv(['build/named-jobs-worker-product-contract'])
+  if !ran.ok or ran.stdout != "true\ncompleted\n42\n20\n2\n2\n2\n8\ntrue\n"
+    fail 'named Jobs behavior changed: ' + ran.stdout + ran.stderr
+  end
+
+  let hir_out = 'build/named-jobs-worker-product-contract.hir'
+  let mir_out = 'build/named-jobs-worker-product-contract.mir'
+  let hir_emit = Process.run_argv(['./bin/subcmds/heyon-selfc', '--emit-hir', 'test/fixtures/compiler/named_job_worker_pool.hey', '-o', hir_out])
+  let mir_emit = Process.run_argv(['./bin/subcmds/heyon-selfc', '--emit-mir', 'test/fixtures/compiler/named_job_worker_pool.hey', '-o', mir_out])
+  if !hir_emit.ok or !mir_emit.ok
+    fail 'named Jobs HIR/MIR sidecars were not produced: ' + hir_emit.stderr + mir_emit.stderr
+  end
+  let hir = Files.read_text(hir_out)
+  let mir = Files.read_text(mir_out)
+  if Json.decode(hir).format != 'hey-hir-artifact' or !Text.contains?(hir, '"Doubles"') or !Text.contains?(hir, '"Double"')
+    fail 'named Job definition was not preserved in semantic HIR'
+  end
+  if Json.decode(mir).format != 'hey-mir-artifact' or !Text.contains?(mir, '"Doubles"') or !Text.contains?(mir, '"Double"')
+    fail 'named Job definition was not preserved in ABI MIR'
+  end
+  if !Text.contains?(mir, '1000')
+    fail 'named Job result wait was not preserved in ABI MIR'
+  end
+
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  if !Text.contains?(runtime, 'hey_jobs_named_enqueue_builtin') or !Text.contains?(runtime, 'hey_jobs_named_result_builtin')
+    fail 'named Jobs runtime receipt/result operations are missing'
+  end
+  if !Text.contains?(runtime, 'hey_named_job_cancel')
+    fail 'queued Job cancellation cleanup is missing'
+  end
+  says 'PASS: named Jobs worker product contract'
+end

@@ -1,14 +1,14 @@
 #!/usr/bin/env ruby
 # A hey mode goes BEFORE FILE (L-CLI-21: every argument after FILE belongs to the program). A caller that spells
-# `<runner> FILE.jyt --test` hands the flag to the program: the spec block never runs, and the call still exits 0.
+# `<runner> FILE.hey --test` hands the flag to the program: the spec block never runs, and the call still exits 0.
 # This census refuses that spelling in every script, gate, tool and spec.
 #   ruby test/gate_interpreter_mode_before_file.rb [ROOT]
 # RED control: a scratch file with the old spelling is refused.
 require 'tmpdir'
 root = File.expand_path(ARGV[0] || File.join(__dir__, '..'))
-# A .jyt path (or a variable naming one) followed by --test as the next argument.
+# A .hey path (or a variable naming one) followed by --test as the next argument.
 PATTERN = Regexp.union(
-  /\.hey["')]*\s*,?\s*["']?--test\b/,                                       # FILE.jyt --test
+  /\.hey["')]*\s*,?\s*["']?--test\b/,                                       # FILE.hey --test
   /(?<![\w.'"])(?:fixture|source|spec|path|probe|src|tool|program|unknown)\s*,\s*["']--test["']/, # Ruby [.., source, '--test']
   /"?\$\{?(?:fixture|source|spec|src|SRC|path|probe|program|tool)\}?"?\s+--test\b/,  # shell "$src" --test
   /--test["']?\s*,?\s*["']?--["']?(\s|,|$)/,                                     # FILE --test -- ARGS
@@ -16,7 +16,7 @@ PATTERN = Regexp.union(
 )
 ALLOWED = [
   'test/gate_user_cli_contract.sh',           # proves `hey FILE --test` hands --test to the program
-  'test/cli_eval_and_flags_test.rb',          # tests `hey -- -dash.jyt` (-- before dash-prefixed FILE)
+  'test/cli_eval_and_flags_test.rb',          # tests `hey -- -dash.hey` (-- before dash-prefixed FILE)
   'test/gate_interpreter_mode_before_file.rb' # this census
 ].freeze
 def offenders(root, files)
@@ -36,8 +36,8 @@ listed = Dir.chdir(root) do
     .select { |f| File.file?(f) && f !~ /\.(md|tsv|txt|json|mir|ll|c|h|inc)\z/ && f !~ %r{\Atest/fixtures/} }
 end
 Dir.mktmpdir do |dir|
-  File.write(File.join(dir, 'red.sh'), %(#!/bin/sh\nbin/hey test/minispec/x_spec.jyt --test -- a b\n))
-  abort 'mode before FILE: FAIL: RED control `hey FILE.jyt --test` was not refused' if offenders(dir, ['red.sh']).empty?
+  File.write(File.join(dir, 'red.sh'), %(#!/bin/sh\nbin/hey test/minispec/x_spec.hey --test -- a b\n))
+  abort 'mode before FILE: FAIL: RED control `hey FILE.hey --test` was not refused' if offenders(dir, ['red.sh']).empty?
 end
 bad = offenders(root, listed - ALLOWED)
 unless bad.empty?

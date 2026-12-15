@@ -1,0 +1,19 @@
+spec 'source archive uses canonical repository roots'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let source = Files.read_text('tools/hey_source_archive.hey')
+  says Text.contains?(source, "'runtime'")
+  says Text.contains?(source, "'stdlib'")
+  says Text.contains?(source, "'compiler'")
+  says !Text.contains?(source, "'src'")
+  says Text.contains?(source, "source_archive_allowed?(path)")
+  # A whole-repo walk enumerated 284,760 paths to select 2,684 and hung the installer-inventory gate; the contents stayed correct, so only this shape assertion can catch its return.
+  says !Text.contains?(source, "Files.files('.', '')")
+  # The walk must stay driven by the shared root list, so predicate and enumeration cannot drift.
+  says Text.contains?(source, "for root in source_archive_roots()")
+end

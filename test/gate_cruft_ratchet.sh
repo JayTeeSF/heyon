@@ -35,7 +35,7 @@
 # USAGE
 #   test/gate_cruft_ratchet.sh            report + enforce (exit 1 on any violation)
 #   test/gate_cruft_ratchet.sh --report   report only, always exit 0
-#   JYT_CRUFT_BUILD_DIR=<dir>             where the prebuilt toolchain lives (default: $ROOT/build).
+#   HEY_CRUFT_BUILD_DIR=<dir>             where the prebuilt toolchain lives (default: $ROOT/build).
 # =====================================================================================================
 set -uo pipefail
 
@@ -54,16 +54,16 @@ fi
 trap 'rm -rf "$WORK"' EXIT
 
 # The files that DECIDE how a program is lowered. Only these can permit a degraded lowering.
-DRIVER_FILES="tools/jyt_selfc_pipeline.jyt tools/jyt_resolve_program.jyt stdlib/JytHir.jyt stdlib/JytMir.jyt stdlib/JytMirLowering.jyt stdlib/JytMirPhysical.jyt stdlib/JytMirOwnership.jyt stdlib/JytMirVerify.jyt stdlib/JytMirLlvm.jyt stdlib/JytMirC.jyt"
+DRIVER_FILES="tools/hey_selfc_pipeline.hey tools/hey_resolve_program.hey stdlib/HeyHir.hey stdlib/HeyMir.hey stdlib/HeyMirLowering.hey stdlib/HeyMirPhysical.hey stdlib/HeyMirOwnership.hey stdlib/HeyMirVerify.hey stdlib/HeyMirLlvm.hey stdlib/HeyMirC.hey"
 # Entry points a USER build goes through (minimal C11 launcher + pure-Hey compiler driver).
-if [ -f runtime/jyt_cli_driver.c ]; then
-  ENTRY_FILES="runtime/jyt_cli_driver.c runtime/jyt_run_fast.c runtime/driver_common.c tools/jyt_driver.jyt tools/jyt_driver_cli.jyt tools/jyt_driver_pipeline.jyt tools/jyt_driver_runtime_cache.jyt tools/jyt_driver_targets.jyt"
+if [ -f runtime/hey_cli_driver.c ]; then
+  ENTRY_FILES="runtime/hey_cli_driver.c runtime/hey_run_fast.c runtime/driver_common.c tools/hey_driver.hey tools/hey_driver_cli.hey tools/hey_driver_pipeline.hey tools/hey_driver_runtime_cache.hey tools/hey_driver_targets.hey"
 else
-  ENTRY_FILES="bin/subcmds/jayotee-compile bin/subcmds/jayotee-phase bin/subcmds/jayotee-selfc"
+  ENTRY_FILES="bin/subcmds/heyon-compile bin/subcmds/heyon-phase bin/subcmds/heyon-selfc"
 fi
-# Class 2's screen runs over every production .jyt source, because an optional-artifact hatch can be
+# Class 2's screen runs over every production .hey source, because an optional-artifact hatch can be
 # introduced in any module the drivers call into.
-ARTIFACT_FILES="$(ls tools/*.jyt stdlib/*.jyt 2>/dev/null)"
+ARTIFACT_FILES="$(ls tools/*.hey stdlib/*.hey 2>/dev/null)"
 
 # Strip Hey/shell/C comments, preserving `#{...}` string interpolation.
 strip_comments() {
@@ -81,24 +81,24 @@ strip_comments() {
 exclude_env() {
   case "$1" in
     # --- pure location/cache/toolchain binary configuration: they say WHERE, never WHETHER. ---
-    JYT_ROOT|JYT_HOME|JYT_STDLIB_PATH|JYT_COMPILER_BUILD_DIR|JYT_PROJECT_ROOT|JYT_PACKAGE_PATH|JYT_LOCKFILE|\
-    JYT_CACHE_HOME|JYT_PARSER_CACHE_DIR|JYT_RUNTIME_OBJECT_CACHE_DIR|JYT_SDK_COMPILER_BUILD_DIR|\
-    JYT_RUN_CACHE_DIR|JYT_SOURCE_INDEX_CACHE_DIR|JYT_RUN_FULL|JYT_RUN_MODE|JYT_RUN_TRACE|\
-    JYT_PIPELINE_BIN|JYT_SELFC_BOOTSTRAP_PIPELINE|JYT_SELFC_DRIVER|JYT_SELFC_RESOLVER) return 0 ;;
+    HEY_ROOT|HEY_HOME|HEY_STDLIB_PATH|HEY_COMPILER_BUILD_DIR|HEY_PROJECT_ROOT|HEY_PACKAGE_PATH|HEY_LOCKFILE|\
+    HEY_CACHE_HOME|HEY_PARSER_CACHE_DIR|HEY_RUNTIME_OBJECT_CACHE_DIR|HEY_SDK_COMPILER_BUILD_DIR|\
+    HEY_RUN_CACHE_DIR|HEY_SOURCE_INDEX_CACHE_DIR|HEY_RUN_FULL|HEY_RUN_MODE|HEY_RUN_TRACE|\
+    HEY_PIPELINE_BIN|HEY_SELFC_BOOTSTRAP_PIPELINE|HEY_SELFC_DRIVER|HEY_SELFC_RESOLVER) return 0 ;;
     # --- diagnostics/telemetry only: they change what is PRINTED, not what is EMITTED. ---
-    JYT_SELFC_PROGRESS|JYT_SELFC_PROGRESS_LOG|JYT_SELFC_PROFILE_JSON|\
-    JYT_SELFC_HEARTBEAT_SECONDS|JYT_PHASE_PROFILE) return 0 ;;
+    HEY_SELFC_PROGRESS|HEY_SELFC_PROGRESS_LOG|HEY_SELFC_PROFILE_JSON|\
+    HEY_SELFC_HEARTBEAT_SECONDS|HEY_PHASE_PROFILE) return 0 ;;
     # --- host/cross C/LLVM toolchain & SDK paths inside the ONE canonical LLVM->native link path. ---
-    JYT_OPTIMIZATION|JYT_TARGET|JYT_LLVM_CC|JYT_RELEASE_RUNTIME|JYT_OPENSSL_PREFIX|\
-    JYT_TARGET_CC|JYT_TARGET_DIRECT_LINKER|JYT_TARGET_LINKER|JYT_TARGET_LLC|\
-    JYT_TARGET_OPENSSL_PREFIX|JYT_TARGET_RUNTIME_OBJECT|JYT_TARGET_RUNTIME_ARCHIVE|JYT_CODEGEN_STUBS_DIR|JYT_TARGET_SDK_DIR|JYT_TARGET_SYSROOT|\
-    JYT_WINDOWS_LINK_LIBS|JYT_WINDOWS_SDK_DIR|JYT_ZIG|\
-    JYT_THINLTO|JYT_EMIT_BC|JYT_DISABLE_LLD|JYT_DISABLE_FAST_LLC|\
-    JYT_HOST_LLD|JYT_HOST_LLC|JYT_HOST_LLVM_AS) return 0 ;;
-    # --- user-requested warning/export/entry flags forwarded from jyt-selfc to jyt-compile/hey-phase. ---
-    JYT_WARNINGS_DENY|JYT_WARNINGS_ALLOW|JYT_BUILD_EXPORTS|JYT_HOST_CONTRACTS|JYT_ENTRY_SYMBOL) return 0 ;;
-    # --- version REPORTING only; cannot change what is emitted (bin/lib/jyt-version-lib). ---
-    JYT_VERSION_MODE|JYT_VERSION_BOOTSTRAP_FALLBACK) return 0 ;;
+    HEY_OPTIMIZATION|HEY_TARGET|HEY_LLVM_CC|HEY_RELEASE_RUNTIME|HEY_OPENSSL_PREFIX|\
+    HEY_TARGET_CC|HEY_TARGET_DIRECT_LINKER|HEY_TARGET_LINKER|HEY_TARGET_LLC|\
+    HEY_TARGET_OPENSSL_PREFIX|HEY_TARGET_RUNTIME_OBJECT|HEY_TARGET_RUNTIME_ARCHIVE|HEY_CODEGEN_STUBS_DIR|HEY_TARGET_SDK_DIR|HEY_TARGET_SYSROOT|\
+    HEY_WINDOWS_LINK_LIBS|HEY_WINDOWS_SDK_DIR|HEY_ZIG|\
+    HEY_THINLTO|HEY_EMIT_BC|HEY_DISABLE_LLD|HEY_DISABLE_FAST_LLC|\
+    HEY_HOST_LLD|HEY_HOST_LLC|HEY_HOST_LLVM_AS) return 0 ;;
+    # --- user-requested warning/export/entry flags forwarded from hey-selfc to hey-compile/hey-phase. ---
+    HEY_WARNINGS_DENY|HEY_WARNINGS_ALLOW|HEY_BUILD_EXPORTS|HEY_HOST_CONTRACTS|HEY_ENTRY_SYMBOL) return 0 ;;
+    # --- version REPORTING only; cannot change what is emitted (bin/lib/hey-version-lib). ---
+    HEY_VERSION_MODE|HEY_VERSION_BOOTSTRAP_FALLBACK) return 0 ;;
   esac
   return 1
 }
@@ -106,15 +106,15 @@ exclude_env() {
 # Class 2: `<ident> == ''` sites that are not "proceed without a required artifact".
 exclude_artifact() {
   case "$1" in
-    # Fails CLOSED on empty -- the opposite of a hatch (tools/check_source_archive.jyt -- `fail 'source archive version is empty'`).
-    "tools/check_source_archive.jyt	archive_version") return 0 ;;
+    # Fails CLOSED on empty -- the opposite of a hatch (tools/check_source_archive.hey -- `fail 'source archive version is empty'`).
+    "tools/check_source_archive.hey	archive_version") return 0 ;;
     # Filesystem predicates (tc_accessible_file? / tc_readable? return false), PATH env splitting (tc_executable_path),
     # and SDK-vs-checkout layout inspection (tc_link_inputs returns exit 70 when runtime inputs are incomplete).
-    "tools/jyt_toolchain_core.jyt	path") return 0 ;;
+    "tools/hey_toolchain_core.hey	path") return 0 ;;
     # A string-derivation helper (namespace from a path); no artifact is read (hey_names_namespace_from_path_value).
-    "stdlib/JytNames.jyt	import_path") return 0 ;;
-    # Refuses on empty: compiler execution input without a path and digest (JytCompilerExecution).
-    "tools/jyt_compiler_execution.jyt	path") return 0 ;;
+    "stdlib/HeyNames.hey	import_path") return 0 ;;
+    # Refuses on empty: compiler execution input without a path and digest (HeyCompilerExecution).
+    "tools/hey_compiler_execution.hey	path") return 0 ;;
   esac
   return 1
 }
@@ -130,8 +130,8 @@ count_env_switch() {
   for f in $DRIVER_FILES $ENTRY_FILES; do
     [ -f "$f" ] || continue
     strip_comments "$f" \
-      | grep -oE "Env\.default\('JYT_[A-Z0-9_]+'|getenv\(\"JYT_[A-Z0-9_]+\"|\\\$\{JYT_[A-Z0-9_]+:-" \
-      | grep -oE "JYT_[A-Z0-9_]+" \
+      | grep -oE "Env\.default\('HEY_[A-Z0-9_]+'|getenv\(\"HEY_[A-Z0-9_]+\"|\\\$\{HEY_[A-Z0-9_]+:-" \
+      | grep -oE "HEY_[A-Z0-9_]+" \
       | sort -u \
       | while read -r v; do
           exclude_env "$v" "$f" && continue
@@ -183,25 +183,25 @@ count_legacy_consumer() {
 }
 
 # --- Class 4: MEASURED, not grepped. -------------------------------------------------------------
-# Rebuilds jyt-selfc-pipeline, jyt-full (jyt_run.jyt), and jyt-package fail-closed through jyt-compile.
+# Rebuilds hey-selfc-pipeline, hey-full (hey_run.hey), and hey-package fail-closed through hey-compile.
 CLASS4_MEASURED=0
 count_unlowered_target() {
-  BD="${JYT_CRUFT_BUILD_DIR:-$ROOT/build}"
-  for need in jyt-selfc-pipeline-product jyt-resolve; do
+  BD="${HEY_CRUFT_BUILD_DIR:-$ROOT/build}"
+  for need in hey-selfc-pipeline-product hey-resolve; do
     [ -x "$BD/$need" ] || { CLASS4_MEASURED=0; return 0; }
   done
   CLASS4_MEASURED=1
   out="$WORK/c4"; mkdir -p "$out"
   ( ulimit -s 65520 2>/dev/null || true
-    unset JYT_ROOT JYT_STDLIB_PATH JYT_COMPILER_BUILD_DIR
-    export JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$out/bd"
-    export JYT_PIPELINE_BIN="$BD/jyt-selfc-pipeline-product"
+    unset HEY_ROOT HEY_STDLIB_PATH HEY_COMPILER_BUILD_DIR
+    export HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$out/bd"
+    export HEY_PIPELINE_BIN="$BD/hey-selfc-pipeline-product"
 
     if ! ruby -rjson -rdigest -e '
       bd, root = ARGV
-      prod = File.join(bd, "jyt-selfc-pipeline-product")
+      prod = File.join(bd, "hey-selfc-pipeline-product")
       rec_path = "#{prod}.build-cache.json"
-      src_path = File.join(root, "tools/jyt_selfc_pipeline.jyt")
+      src_path = File.join(root, "tools/hey_selfc_pipeline.hey")
       exit 1 unless File.file?(prod) && File.file?(rec_path) && File.file?(src_path)
       rec = JSON.parse(File.read(rec_path))
       exit 1 unless rec["fixpoint"] == "verified" && !rec["first_ll_sha256"].to_s.empty? && rec["first_ll_sha256"] == rec["second_ll_sha256"]
@@ -210,15 +210,15 @@ count_unlowered_target() {
       entry = inputs.find { |i| i.is_a?(Hash) && File.expand_path(i["path"].to_s) == File.expand_path(src_path) }
       exit 1 unless entry && entry["sha256"] == Digest::SHA256.file(src_path).hexdigest
     ' "$BD" "$ROOT" 2>/dev/null; then
-      "$ROOT/bin/subcmds/jayotee-compile" build --keep-ir tools/jyt_selfc_pipeline.jyt -o "$out/jyt-selfc-pipeline" >"$out/jyt-selfc-pipeline.log" 2>&1 \
-        || printf 'jyt-selfc-pipeline\ttools/jyt_selfc_pipeline.jyt\n'
+      "$ROOT/bin/subcmds/heyon-compile" build --keep-ir tools/hey_selfc_pipeline.hey -o "$out/hey-selfc-pipeline" >"$out/hey-selfc-pipeline.log" 2>&1 \
+        || printf 'hey-selfc-pipeline\ttools/hey_selfc_pipeline.hey\n'
     fi
 
-    "$ROOT/bin/subcmds/jayotee-compile" build --keep-ir tools/jyt_run.jyt -o "$out/jyt-full" >"$out/jyt-full.log" 2>&1 \
-      || printf 'jyt-full\ttools/jyt_run.jyt\n'
+    "$ROOT/bin/subcmds/heyon-compile" build --keep-ir tools/hey_run.hey -o "$out/hey-full" >"$out/hey-full.log" 2>&1 \
+      || printf 'hey-full\ttools/hey_run.hey\n'
 
-    "$ROOT/bin/subcmds/jayotee-compile" build --keep-ir tools/jyt_package.jyt -o "$out/jyt-package" >"$out/jyt-package.log" 2>&1 \
-      || printf 'jyt-package\ttools/jyt_package.jyt\n'
+    "$ROOT/bin/subcmds/heyon-compile" build --keep-ir tools/hey_package.hey -o "$out/hey-package" >"$out/hey-package.log" 2>&1 \
+      || printf 'hey-package\ttools/hey_package.hey\n'
   )
 }
 
@@ -248,8 +248,8 @@ for class in env-switch optional-artifact legacy-consumer unlowered-target; do
   n=$(( ${n:-0} + 0 ))
 
   if [ "$class" = unlowered-target ] && [ "$CLASS4_MEASURED" -eq 0 ]; then
-    printf '  %-18s UNMEASURED  budget=%s  (prebuilt toolchain not found under %s -- set JYT_CRUFT_BUILD_DIR)\n' \
-      "$class" "$budget" "${JYT_CRUFT_BUILD_DIR:-$ROOT/build}"
+    printf '  %-18s UNMEASURED  budget=%s  (prebuilt toolchain not found under %s -- set HEY_CRUFT_BUILD_DIR)\n' \
+      "$class" "$budget" "${HEY_CRUFT_BUILD_DIR:-$ROOT/build}"
     total_count=$((total_count + budget))
     total_budget=$((total_budget + budget))
     continue

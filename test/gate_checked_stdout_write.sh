@@ -13,11 +13,11 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/gate-checked-stdout.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 fail() { echo "gate_checked_stdout_write: FAIL: $*" >&2; exit 1; }
 build() { # build SOURCE OUTPUT LOG
-  (cd "$WORK" && env JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib" JYT_COMPILER_BUILD_DIR="$ROOT/build" \
-    HEY_SELFC_SEED_COMPILER="$ROOT/build/jyt-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/jyt-resolve" JYT_CACHE_HOME="$WORK/cache" \
-    "$ROOT/build/jyt-selfc" "$1" -o "$2") > "$3" 2>&1
+  (cd "$WORK" && env HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib" HEY_COMPILER_BUILD_DIR="$ROOT/build" \
+    HEY_SELFC_SEED_COMPILER="$ROOT/build/hey-toolchain" HEY_SELFC_RESOLVER="$ROOT/build/hey-resolve" HEY_CACHE_HOME="$WORK/cache" \
+    "$ROOT/build/hey-selfc" "$1" -o "$2") > "$3" 2>&1
 }
-cat > "$WORK/checked.jyt" <<'HEY'
+cat > "$WORK/checked.hey" <<'HEY'
 import 'stdlib:Io'
 import 'stdlib:Result'
 
@@ -28,13 +28,13 @@ program
   end
 end
 HEY
-cat > "$WORK/unchecked.jyt" <<'HEY'
+cat > "$WORK/unchecked.hey" <<'HEY'
 program
   says 'unchecked line'
 end
 HEY
-build checked.jyt "$WORK/checked" "$WORK/checked.log" || { cat "$WORK/checked.log" >&2; fail 'checked.jyt did not build'; }
-build unchecked.jyt "$WORK/unchecked" "$WORK/unchecked.log" || { cat "$WORK/unchecked.log" >&2; fail 'unchecked.jyt did not build'; }
+build checked.hey "$WORK/checked" "$WORK/checked.log" || { cat "$WORK/checked.log" >&2; fail 'checked.hey did not build'; }
+build unchecked.hey "$WORK/unchecked" "$WORK/unchecked.log" || { cat "$WORK/unchecked.log" >&2; fail 'unchecked.hey did not build'; }
 
 set +e
 "$WORK/checked" > "$WORK/open.out" 2> "$WORK/open.err"; open_status=$?

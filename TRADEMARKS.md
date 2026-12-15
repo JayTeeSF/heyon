@@ -1,8 +1,8 @@
-# JAyoTee Trademark and Release Authority Policy
+# Heyon Trademark and Release Authority Policy
 
 ## 1. Purpose
 
-The JAyoTee Programming Language repository is made available under
+The Heyon Programming Language repository is made available under
 open-source software licenses (`MPL-2.0` for the compiler and developer tooling;
 `Apache-2.0` for the runtime, public standard library, examples, and language
 conformance specifications) and a Creative Commons license (`CC-BY-4.0`) for
@@ -10,27 +10,27 @@ documentation prose.
 
 Those licenses grant rights to use, modify, and redistribute code and
 documentation. They do **not** grant any trademark rights or permission to use
-the JAyoTee name, logos, or release branding beyond what is described
+the Heyon name, logos, or release branding beyond what is described
 in this policy.
 
 ## 2. Covered Marks
 
 This policy governs use of the following marks (collectively, the "Marks")
-maintained by The JAyoTee Project Authors:
+maintained by The Heyon Project Authors:
 
-- The name "JAyoTee" when used in connection with programming
+- The name "Heyon" when used in connection with programming
   languages, compilers, runtimes, package ecosystems, developer tools, or
   educational materials;
 - Associated wordmarks, logos, icons, and visual brand assets; and
-- Official project domain and organization identifiers (`jayotee.org`,
-  `JayTeeSF`, and `JayTeeSF/jayotee`).
+- Official project domain and organization identifiers (`heyon.dev`,
+  `JayTeeSF`, and `JayTeeSF/heyon`).
 
 ## 3. Official Release Authority
 
 Only unmodified source distributions, SDK archives, installers, and binaries
-published through official JAyoTee Project channels
-(`https://jayotee.org` and `JayTeeSF/jayotee`) may be described or
-distributed as official "JAyoTee" releases.
+published through official Heyon Project channels
+(`https://heyon.dev` and `JayTeeSF/heyon`) may be described or
+distributed as official "Heyon" releases.
 
 ## 4. Permitted Community and Nominative Uses
 
@@ -38,27 +38,27 @@ You do **not** need prior written permission for truthful, non-misleading
 community and nominative uses, including:
 
 - Stating accurately that your application, library, or package is "Built with
-  JAyoTee", "Written in JAyoTee", or "Compatible with
-  JAyoTee";
-- Distributing unmodified copies of official JAyoTee source code or
-  official binaries while accurately identifying them as JAyoTee;
+  Heyon", "Written in Heyon", or "Compatible with
+  Heyon";
+- Distributing unmodified copies of official Heyon source code or
+  official binaries while accurately identifying them as Heyon;
 - Naming open-source libraries, editor plugins, books, blog posts, tutorials, or
   community meetups in ways that clearly describe their relationship to
-  JAyoTee without implying official endorsement (for example,
-  "Acme HTTP Client for JAyoTee" or "Austin JAyoTee Users
+  Heyon without implying official endorsement (for example,
+  "Acme HTTP Client for Heyon" or "Austin Heyon Users
   Group"); and
 - Compiling and shipping your own commercial or open-source software built using
-  the `jayotee` toolchain.
+  the `heyon` toolchain.
 
 ## 5. Uses Requiring Prior Written Permission
 
-Without prior written permission from The JAyoTee Project Authors, you
+Without prior written permission from The Heyon Project Authors, you
 may **not**:
 
 - Distribute a modified compiler, runtime, standard library, or toolchain fork
-  under the "JAyoTee" name or present it as an official
-  JAyoTee release (instead, choose your own distinct name and, if
-  helpful, state truthfully that it is "based on JAyoTee");
+  under the "Heyon" name or present it as an official
+  Heyon release (instead, choose your own distinct name and, if
+  helpful, state truthfully that it is "based on Heyon");
 - Use any Mark in a product name, hosted service name, company name, or domain
   name in a way that suggests official sponsorship, partnership, or endorsement;
 - Alter official logos or wordmarks or combine them with other branding in a
@@ -68,7 +68,7 @@ may **not**:
 
 ## 6. Out-of-Scope and Separate Offerings
 
-This repository covers only the JAyoTee compiler, runtime, standard
+This repository covers only the Heyon compiler, runtime, standard
 library, specifications, examples, and documentation contained herein.
 
 Separate products, coaching and advisory tools (including `hey-coach`), model
@@ -79,7 +79,7 @@ separate proprietary or individual terms.
 
 ## 7. Stewardship
 
-This trademark policy is maintained by The JAyoTee Project Authors
-(`https://jayotee.org`). Questions regarding trademark permissions or
+This trademark policy is maintained by The Heyon Project Authors
+(`https://heyon.dev`). Questions regarding trademark permissions or
 brand usage may be directed through the official project channels listed at
-`https://jayotee.org`.
+`https://heyon.dev`.

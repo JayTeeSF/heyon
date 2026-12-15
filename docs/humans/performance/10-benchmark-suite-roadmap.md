@@ -1,6 +1,6 @@
 # Benchmark suite roadmap
 
-JAyoTee should not claim to be fast from one hand-picked benchmark. The maintained
+Heyon should not claim to be fast from one hand-picked benchmark. The maintained
 benchmark suite should grow in layers, each with smoke-scale local runs before
 full-scale comparisons.
 
@@ -14,14 +14,14 @@ full-scale comparisons.
    for dispatch, object/data-model behavior, collections, call overhead, and
    dynamic-language implementation pressure.
 3. **Web/framework benchmarks**: TechEmpower-style plaintext, JSON, routing,
-   database-query, update, and fortune-rendering shapes once JAyoTee has enough
+   database-query, update, and fortune-rendering shapes once Heyon has enough
    HTTP/database framework surface.
 4. **File/string parsing macrobenchmarks**: 1BRC, log parsing, CSV/JSONL
    ingestion, UTF-8 validation, codec transforms, and streaming reducers.
 5. **Actor/concurrency benchmarks**: ring, ping-pong, fan-out/fan-in, supervised
    worker pools, queue throughput, mailbox pressure, C10K, and scheduler-stress
    workloads.
-6. **JAyoTee application macrobenchmarks**: compiler self-hosting passes, parser
+6. **Heyon application macrobenchmarks**: compiler self-hosting passes, parser
    manifests, docs tooling, markdown/link checks, package/build graph work, and
    long-running REPL/server loops.
 7. **System/compiler benchmark references**: SPEC-style CPU suites are useful
@@ -41,7 +41,7 @@ full-scale comparisons.
 ## Near-term slices
 
 - Replace the global actor-ready queue with per-worker queues and work stealing, then rerun capacity and fan-out with the same source and memory ceilings.
-- Run the target-Mac one-billion-row 1BRC C/Python/JAyoTee suite with precompiled binaries and phase timings.
+- Run the target-Mac one-billion-row 1BRC C/Python/Heyon suite with precompiled binaries and phase timings.
 - Add same-machine tiny-launch baselines so process/runtime/harness floors remain separate from language operation cost.
 - Keep actor capacity, actor fan-out, ring latency, and real evented-I/O stress as distinct benchmark families.
 - Add a shared TSV schema and machine metadata to every maintained benchmark family before publishing cross-language claims.

@@ -1,12 +1,12 @@
 # Package-level C FFI and native extension roadmap
 
-JAyoTee needs a complete native-extension boundary, but it must not own the optional libraries that consume it. The language supplies plumbing: typed ABI generation, opaque handles, loading, lifecycle enforcement, target metadata, package locks, and bounded blocking-call admission. Independently versioned packages supply domain behavior and porcelain.
+Heyon needs a complete native-extension boundary, but it must not own the optional libraries that consume it. The language supplies plumbing: typed ABI generation, opaque handles, loading, lifecycle enforcement, target metadata, package locks, and bounded blocking-call admission. Independently versioned packages supply domain behavior and porcelain.
 
 ## Ownership boundary
 
-JAyoTee owns:
+Heyon owns:
 
-- `runtime/jyt_native_abi.h`, `stdlib/Native.jyt`, `bin/subcmds/jayotee-native`, and deterministic wrapper/lock generation;
+- `runtime/hey_native_abi.h`, `stdlib/Native.hey`, `bin/subcmds/heyon-native`, and deterministic wrapper/lock generation;
 - fixed-width scalars, booleans, floats, UTF-8, byte spans, nullable values, opaque handles, and explicit ownership tags;
 - ABI/target/capability validation before extension initialization;
 - active-call-aware close, unload, and runtime shutdown;
@@ -23,7 +23,7 @@ Packages own:
 
 ## Generated package-native shim
 
-An external package may contain `jyt-package.json`, `jayotee.native.json`, JAyoTee modules, and package-owned C headers/sources. `jayotee native` generates a versioned C shim and lock record.
+An external package may contain `hey-package.json`, `heyon.native.json`, Heyon modules, and package-owned C headers/sources. `heyon native` generates a versioned C shim and lock record.
 
 The boundary supports fixed-width values, UTF-8, bytes, nullable values, opaque handles, machine-readable ABI tags, explicit ownership, blocking metadata, and deterministic generation without package-facing raw pointers or `HeyValue`.
 
@@ -36,7 +36,7 @@ Callbacks, cross-thread callbacks, static registration, and native Windows loadi
 - **v0.99.268a-v0.99.269a:** prototype consumers exposed generic needs: typed handle tags, canonical nested boxed calls, boxed boolean results, and target/Stage-0-aware compiler caches.
 - **v0.99.270a:** optional-library implementations, examples, dependency discovery, live-service gates, and domain product contracts leave the language repository. Developer documentation now teaches only the generic foundation and responsibility boundary.
 
-## Remaining generic JAyoTee work
+## Remaining generic Heyon work
 
 1. Add declarative native-build orchestration so packages do not duplicate opaque shell compilation logic.
 2. Bind package and manifest hashes, target triple, compiler/linker identity, headers, sources, flags, libraries/frameworks, licenses, resolved or vendored dependency hashes, and output hashes.
@@ -45,4 +45,4 @@ Callbacks, cross-thread callbacks, static registration, and native Windows loadi
 5. Define callback ownership, thread-affinity, re-entry, cancellation, and shutdown semantics before admitting callbacks.
 6. Keep browser/Wasm profiles unable to load unrestricted native extensions.
 
-Domain correctness, server/service compatibility, and live integration success belong to package release evidence, not JAyoTee release evidence.
+Domain correctness, server/service compatibility, and live integration success belong to package release evidence, not Heyon release evidence.

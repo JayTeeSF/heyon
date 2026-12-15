@@ -14,8 +14,8 @@ Dir.mktmpdir('header-abi-', File.join(root, 'build')) do |work|
   # Linux Clang 22's group leaves this residual after the existing policy keys
   # are removed. CPU tuning and noundef must not alter physical ABI facts.
   [
-    ["declare void @jyt_runtime_init() #0\nattributes #0 = { \"tune-cpu\"=\"generic\" }\n",
-     "declare void @jyt_runtime_init()\n"],
+    ["declare void @hey_runtime_init() #0\nattributes #0 = { \"tune-cpu\"=\"generic\" }\n",
+     "declare void @hey_runtime_init()\n"],
     ["declare i32 @puts(ptr noundef) #0\nattributes #0 = { \"tune-cpu\"=\"generic\" }\n",
      "declare i32 @puts(ptr)\n"]
   ].each do |tuned_ir, plain_ir|
@@ -51,9 +51,9 @@ Dir.mktmpdir('header-abi-', File.join(root, 'build')) do |work|
 
   module_text = <<~LLVM
     declare i32 @puts(ptr)
-    declare void @jyt_runtime_init()
+    declare void @hey_runtime_init()
     define i32 @main() {
-      call void @jyt_runtime_init()
+      call void @hey_runtime_init()
       %r = call i32 @puts(ptr null)
       ret i32 0
     }
@@ -63,11 +63,11 @@ Dir.mktmpdir('header-abi-', File.join(root, 'build')) do |work|
   puts 'PASS actual C headers agree with used runtime ABI'
 
   helper_text = <<~LLVM
-    declare ptr @jyt_llvm_json_record_seed_value(ptr, i64)
-    declare ptr @jyt_llvm_json_get_index_borrowed_value(ptr, i64)
+    declare ptr @hey_llvm_json_record_seed_value(ptr, i64)
+    declare ptr @hey_llvm_json_get_index_borrowed_value(ptr, i64)
     define ptr @helper_probe(ptr %collection, ptr %keys) {
-      %record = call ptr @jyt_llvm_json_record_seed_value(ptr %keys, i64 1)
-      %element = call ptr @jyt_llvm_json_get_index_borrowed_value(ptr %collection, i64 0)
+      %record = call ptr @hey_llvm_json_record_seed_value(ptr %keys, i64 1)
+      %element = call ptr @hey_llvm_json_get_index_borrowed_value(ptr %collection, i64 0)
       ret ptr %element
     }
   LLVM
@@ -75,7 +75,7 @@ Dir.mktmpdir('header-abi-', File.join(root, 'build')) do |work|
   puts 'PASS actual runtime C headers witness published helper ABI'
 
   [helper_text.sub('seed_value(ptr, i64)', 'seed_value(ptr, i32)'),
-   helper_text.sub('declare ptr @jyt_llvm_json_get_index_borrowed_value', 'declare i64 @jyt_llvm_json_get_index_borrowed_value'),
+   helper_text.sub('declare ptr @hey_llvm_json_get_index_borrowed_value', 'declare i64 @hey_llvm_json_get_index_borrowed_value'),
    helper_text.sub('seed_value(ptr, i64)', 'seed_value(ptr byval(i64), i64)')].each do |wrong|
     begin
       probe.verify(wrong)

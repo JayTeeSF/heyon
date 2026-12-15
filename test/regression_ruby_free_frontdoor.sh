@@ -2,7 +2,7 @@
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
-if [ ! -x build/jayotee ] || [ ! -x build/jyt-full ]; then
+if [ ! -x build/heyon ] || [ ! -x build/hey-full ]; then
   [ -x build/bootstrap ] || { mkdir -p build && "${CC:-cc}" -O2 -std=c11 bootstrap.c -o build/bootstrap; }
   ./build/bootstrap >/dev/null
 fi
@@ -18,12 +18,12 @@ EOF_SHIM
   chmod +x "$TMP/$command_name"
 done
 
-PATH="$ROOT/$TMP:$PATH" ./bin/jayotee --version | grep "^$(./bin/subcmds/jayotee-version current)$" >/dev/null
-PATH="$ROOT/$TMP:$PATH" ./bin/jayotee examples/hello.jyt | grep 'Hello, world' >/dev/null
-PATH="$ROOT/$TMP:$PATH" ./bin/jayotee test examples/hello.jyt | grep 'PASS: hello world' >/dev/null
+PATH="$ROOT/$TMP:$PATH" ./bin/heyon --version | grep "^$(./bin/subcmds/heyon-version current)$" >/dev/null
+PATH="$ROOT/$TMP:$PATH" ./bin/heyon examples/hello.hey | grep 'Hello, world' >/dev/null
+PATH="$ROOT/$TMP:$PATH" ./bin/heyon test examples/hello.hey | grep 'PASS: hello world' >/dev/null
 
 # Maintainer generators may use Ruby; an ordinary compiler build plan must not invoke Ruby or Python.
-make -B -n build/jyt-selfc >"$TMP/build-plan.txt"
+make -B -n build/hey-selfc >"$TMP/build-plan.txt"
 if grep -E '(^|[[:space:]/])(ruby|python3?)([[:space:]]|$)' "$TMP/build-plan.txt" >/dev/null; then
   echo 'ordinary compiler build plan invokes a host scripting language' >&2
   cat "$TMP/build-plan.txt" >&2

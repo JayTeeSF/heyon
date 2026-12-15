@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Region allocation is general, not a benchmark special case (docs/developers/regions-and-reuse.md).
-# Every fixture in test/fixtures/regions/ has a twin named *_escapes.jyt whose graphs outlive their scope.
+# Every fixture in test/fixtures/regions/ has a twin named *_escapes.hey whose graphs outlive their scope.
 #   - output is identical to the expected output (computed without regions);
 #   - absence of allocation-region optimization is an explicit performance observation, not a correctness failure;
 #   - its escaping twin gets no region plan and opens no region for the escaping graphs;
@@ -60,16 +60,16 @@ if [[ "${1:-}" == --policy-self-test ]]; then
 fi
 rm -rf "$OUT"; mkdir -p "$OUT"
 
-for src in "$FIX"/*.jyt; do
-  name=$(basename "$src" .jyt)
+for src in "$FIX"/*.hey; do
+  name=$(basename "$src" .hey)
   dir="$OUT/$name"
   resolved_build "$src" "$dir" > /dev/null 2>&1 || { red "$name: build refused: $(grep -o 'error: .*' "$dir/build.log" | head -1)"; continue; }
-  JYT_REGION_STATS=1 "$dir/app" > "$dir/out" 2> "$dir/err" || { red "$name: exit status $?"; continue; }
+  HEY_REGION_STATS=1 "$dir/app" > "$dir/out" 2> "$dir/err" || { red "$name: exit status $?"; continue; }
   cmp -s "$FIX/$name.expected" "$dir/out" || { red "$name: output differs"; diff "$FIX/$name.expected" "$dir/out" | head -4; continue; }
   read -r plans promotes < <(ruby -e '
     ll = File.read(ARGV[0])
     u0 = ll.scan(/define [^\n]*@hey_(?:fn|entry)_u0_[^\n]*\{\n(.*?)\n\}/m).map(&:first).join("\n")
-    puts "#{u0.scan(/call ptr @jyt_region_push/).size} #{u0.scan(/call ptr @jyt_llvm_region_promote_value/).size}"
+    puts "#{u0.scan(/call ptr @hey_region_push/).size} #{u0.scan(/call ptr @hey_llvm_region_promote_value/).size}"
   ' "$dir/program.ll")
   opened=$(sed -n 's/^hey-region-stats opened=\([0-9]*\) .*/\1/p' "$dir/err")
   outlived=$(sed -n 's/^hey-region-stats .*outlived=\([0-9]*\).*/\1/p' "$dir/err")

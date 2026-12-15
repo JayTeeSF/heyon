@@ -1,12 +1,12 @@
 # Jobs
 
-Jobs are JAyoTee's normal interface for managed background and parallel work. A Job owns a bounded pool of one stateless worker declaration and adds receipts, result records, acknowledgements, retries, cancellation, dead letters, idempotency, optional durable replay, metrics, and lifecycle.
+Jobs are Heyon's normal interface for managed background and parallel work. A Job owns a bounded pool of one stateless worker declaration and adds receipts, result records, acknowledgements, retries, cancellation, dead letters, idempotency, optional durable replay, metrics, and lifecycle.
 
 Start with [Workers and Jobs, step by step](../tutorials/workers-and-jobs.md) for complete annotated programs.
 
 ## `Jobs.define`
 
-```jayotee
+```heyon
 let ImportUsers = Jobs.define(
   'ImportUsers',
   ImportUser,
@@ -52,7 +52,7 @@ Without `journal_path`, the Job is process-local. With it, accepted work and ter
 
 `job Name ... end` is syntax only. It lowers before semantic HIR to the same `Jobs.define(...)` call documented above:
 
-```jayotee
+```heyon
 worker ImportUser(message)
   return import_user(message)
 end
@@ -77,7 +77,7 @@ The declaration must appear before `program`, contains exactly one `worker Worke
 
 Use `partition_by:` when messages for one business key must not execute concurrently:
 
-```jayotee
+```heyon
 fn ByAccount(message)
   return message.account_id
 end
@@ -106,7 +106,7 @@ Partitioning works with fixed `count:` pools and with adaptive `min_workers`/`ma
 
 ## Enqueue receipts
 
-```jayotee
+```heyon
 let receipt = ImportUsers.enqueue({user_id: 42})
 ```
 
@@ -126,7 +126,7 @@ Always check `accepted` when overload must be handled immediately.
 
 Returning an ordinary value acknowledges success:
 
-```jayotee
+```heyon
 worker ResizeImage(image)
   return resize(image)
 end
@@ -134,7 +134,7 @@ end
 
 `Result.ok(value)` acknowledges success explicitly. `Result.error(message)` reports a retryable failure:
 
-```jayotee
+```heyon
 import 'std:Result'
 
 worker ResizeImage(image)
@@ -150,7 +150,7 @@ After retries are exhausted, the receipt becomes failed and its original payload
 
 ## `Jobs.result`
 
-```jayotee
+```heyon
 let outcome = Jobs.result(ImportUsers, receipt, 5000)
 ```
 
@@ -172,15 +172,15 @@ Delayed attempts live in one runtime timer queue; they do not occupy worker inst
 
 ## Cancellation
 
-```jayotee
+```heyon
 let cancellation = Jobs.cancel(ImportUsers, receipt)
 ```
 
-The returned object contains `cancelled` and `status`. Queued and delayed work is cancelled immediately before execution. An already-running attempt gets a graceful drain window (5 seconds by default, configurable via `HEY_JOBS_CANCEL_GRACE_MS`) before the runtime interrupts a pure-JAyoTee loop at its next safepoint. Blocking native C calls finish before observing cancellation.
+The returned object contains `cancelled` and `status`. Queued and delayed work is cancelled immediately before execution. An already-running attempt gets a graceful drain window (5 seconds by default, configurable via `HEY_JOBS_CANCEL_GRACE_MS`) before the runtime interrupts a pure-Heyon loop at its next safepoint. Blocking native C calls finish before observing cancellation.
 
 ## Dead letters
 
-```jayotee
+```heyon
 for letter in Jobs.dead_letters(ImportUsers)
   warn letter.id
   warn letter.attempts
@@ -193,7 +193,7 @@ The collection is bounded by `dead_letter_capacity`.
 
 ## Idempotency
 
-```jayotee
+```heyon
 let receipt = ImportUsers.enqueue({
   idempotency_key: 'user-42',
   user_id: 42
@@ -217,7 +217,7 @@ The fourth rule is at-least-once delivery. A crash may happen after a side effec
 
 ## Deterministic reliability tests
 
-```jayotee
+```heyon
 Jobs.test_clock_set(0)
 Jobs.test_clock_advance(100)
 ```
@@ -226,7 +226,7 @@ These test helpers control Jobs retry deadlines and adaptive scaling decisions. 
 
 ## Status
 
-```jayotee
+```heyon
 let status = ImportUsers.status()
 ```
 
@@ -244,7 +244,7 @@ Adaptive pool status includes `adaptive`, `current_workers`, `desired_workers`, 
 
 ## Stop
 
-```jayotee
+```heyon
 ImportUsers.stop()
 ```
 

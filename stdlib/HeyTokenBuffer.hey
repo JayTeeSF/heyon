@@ -1,0 +1,67 @@
+# `tokens` is a per-step slot, never the whole sequence, and appends use `push` not `[...tokens, token]`.
+
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: restructured frontend tokenizer storage, reached only from HeyTokens
+
+module HeyTokenBuffer
+  fn start(source_file_id)
+    return {
+      source_file_id: source_file_id,
+      cursor_offset: 0,
+      previous_token_end_offset: -1,
+      line: 1,
+      column: 1,
+      tokens: []
+    }
+  end
+
+  fn advance(buffer, next_offset, next_line, next_column)
+    return {
+      ...buffer,
+      cursor_offset: next_offset,
+      line: next_line,
+      column: next_column
+    }
+  end
+
+  fn append(buffer, token, next_offset, next_line, next_column)
+    let lexical_token = {...token, joint_to_previous: buffer.cursor_offset == buffer.previous_token_end_offset}
+    let toks = buffer.tokens
+    let clean = {...buffer, tokens: []}
+    return {
+      ...clean,
+      cursor_offset: next_offset,
+      previous_token_end_offset: next_offset,
+      line: next_line,
+      column: next_column,
+      tokens: push(toks, lexical_token)
+    }
+  end
+
+  fn append_many(buffer, tokens, next_offset, next_line, next_column)
+    if len(tokens) == 0
+      return HeyTokenBuffer.advance(buffer, next_offset, next_line, next_column)
+    end
+    let joined = buffer.cursor_offset == buffer.previous_token_end_offset
+    let toks = buffer.tokens
+    let clean = {...buffer, tokens: []}
+    let out = push(toks, {...tokens[0], joint_to_previous: joined})
+    let idx = 1
+    while idx < len(tokens)
+      set out = push(out, tokens[idx])
+      set idx = idx + 1
+    end
+    return {
+      ...clean,
+      cursor_offset: next_offset,
+      previous_token_end_offset: next_offset,
+      line: next_line,
+      column: next_column,
+      tokens: out
+    }
+  end
+
+  fn clear_tokens(buffer)
+    return {...buffer, tokens: []}
+  end
+end

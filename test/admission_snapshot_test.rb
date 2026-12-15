@@ -6,13 +6,13 @@
 # Every source unit of a program is read once and parsed once per compilation, whichever workflow asks for it:
 # Ehy template discovery rounds, REPL session settling, the `hey FILE` and `hey -e` launcher and its
 # test expectations, and the public `hey phase` interface. Reads and parses are counted from the native phase
-# profile (JYT_PHASE_PROFILE) of the native products, never inferred from source text.
+# profile (HEY_PHASE_PROFILE) of the native products, never inferred from source text.
 #
 # The public phase interface consumes the previous phase's versioned artifact: `hey phase hir` an admitted
 # program, `hey phase mir` a HIR artifact. An artifact whose format, version, producer or source identity does
 # not hold is refused before any phase runs, and the file name plays no part in the decision.
 #
-# Usage: ruby test/admission_snapshot_test.rb   (needs `make all`; uses bin/jayotee and build/ native products)
+# Usage: ruby test/admission_snapshot_test.rb   (needs `make all`; uses bin/heyon and build/ native products)
 
 require 'digest'
 require 'fileutils'
@@ -21,9 +21,9 @@ require 'open3'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-HEY = File.join(ROOT, 'bin/jayotee')
-PIPELINE = File.join(ROOT, 'build/jyt-selfc-pipeline')
-RESOLVER = File.join(ROOT, 'build/jyt-resolve')
+HEY = File.join(ROOT, 'bin/heyon')
+PIPELINE = File.join(ROOT, 'build/hey-selfc-pipeline')
+RESOLVER = File.join(ROOT, 'build/hey-resolve')
 
 $checks = 0
 $failures = []
@@ -48,8 +48,8 @@ at_exit { FileUtils.rm_rf(WORK) if $failures.empty? }
 
 def base_env(extra = {})
   env = ENV.to_h.select { |key, _| key.start_with?('HEY_') }.transform_values { nil }
-  env.merge('JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-            'JYT_CACHE_HOME' => File.join(WORK, 'cache'), 'TMPDIR' => File.join(WORK, 'tmp')).merge(extra)
+  env.merge('HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+            'HEY_CACHE_HOME' => File.join(WORK, 'cache'), 'TMPDIR' => File.join(WORK, 'tmp')).merge(extra)
 end
 FileUtils.mkdir_p(File.join(WORK, 'tmp'))
 
@@ -64,7 +64,7 @@ def run(argv, chdir:, profile: nil, env: {}, timeout: 600)
   extra = env.dup
   if profile
     FileUtils.rm_f(profile)
-    extra['JYT_PHASE_PROFILE'] = profile
+    extra['HEY_PHASE_PROFILE'] = profile
   end
   out_r, out_w = IO.pipe
   err_r, err_w = IO.pipe
@@ -119,34 +119,34 @@ end
 # ---- 1. Ehy discovery rounds share one parsed-unit snapshot (finding 18) ----------------------------------------
 puts '== Ehy template discovery reads and parses each unit once'
 ehy = project('ehy', {
-  'main.jyt' => "import 'stdlib:Ehy'\nimport './Helper.jyt'\nprogram\n  print Ehy.render_file_with('views/page.ejyt', {name: Helper.name()})\nend\n",
-  'Helper.jyt' => "module Helper\n  fn name()\n    return 'Ada'\n  end\nend\n",
-  'views/page.ejyt' => "<p><%= name %></p>\n"
+  'main.hey' => "import 'stdlib:Ehy'\nimport './Helper.hey'\nprogram\n  print Ehy.render_file_with('views/page.ehey', {name: Helper.name()})\nend\n",
+  'Helper.hey' => "module Helper\n  fn name()\n    return 'Ada'\n  end\nend\n",
+  'views/page.ehey' => "<p><%= name %></p>\n"
 })
 profile = File.join(WORK, 'ehy.profile')
-_o, e, st = run([PIPELINE, 'resolve-source', File.join(ehy, 'main.jyt'), File.join(WORK, 'ehy.snapshot')], chdir: ehy, profile: profile)
+_o, e, st = run([PIPELINE, 'resolve-source', File.join(ehy, 'main.hey'), File.join(WORK, 'ehy.snapshot')], chdir: ehy, profile: profile)
 check('Ehy program admits', st.success?, e)
 lexed = counts(profile, 'resolver_unit_lex', ehy)
 parsed = counts(profile, 'resolver_unit_parse', ehy)
 reads = counts(profile, 'resolver_unit_read', ehy)
-%w[main.jyt Helper.jyt].each do |rel|
+%w[main.hey Helper.hey].each do |rel|
   path = File.join(ehy, rel)
   check("Ehy rounds lex #{rel} once (lexed #{lexed[File.realpath(path)]})", once?(lexed, path))
   check("Ehy rounds parse #{rel} once (parsed #{parsed[File.realpath(path)]})", once?(parsed, path))
   check("Ehy rounds read #{rel} once (read #{reads[File.realpath(path)]})", once?(reads, path))
 end
-template = File.join(ehy, 'views/page.ejyt')
+template = File.join(ehy, 'views/page.ehey')
 check("Ehy rounds read the template once (read #{reads[File.realpath(template)]})", once?(reads, template))
 check("Ehy rounds parse the template once (parsed #{parsed[File.realpath(template)]})", once?(parsed, template))
 
 # ---- 2. REPL settling shares the graph it settled (finding 18, resolve_admit_session_unit) ----------------------
 puts '== REPL session settling reads the entry and its imports once'
 repl = project('repl', {
-  'entry.jyt' => "import './Lib.jyt'\nsays Lib.twice(x)\n",
-  'Lib.jyt' => "module Lib\n  fn twice(v)\n    return v * 2\n  end\nend\n"
+  'entry.hey' => "import './Lib.hey'\nsays Lib.twice(x)\n",
+  'Lib.hey' => "module Lib\n  fn twice(v)\n    return v * 2\n  end\nend\n"
 })
 File.write(File.join(repl, 'session.json'), JSON.generate(
-  format: 'jyt-repl-session',
+  format: 'hey-repl-session',
   version: 2,
   session_id: 'snapshot',
   generation: 2,
@@ -157,26 +157,26 @@ File.write(File.join(repl, 'session.json'), JSON.generate(
   origins: []
 ))
 profile = File.join(WORK, 'repl.profile')
-_o, e, st = run([RESOLVER, '--session', File.join(repl, 'session.json'), File.join(repl, 'entry.jyt'), File.join(WORK, 'repl.snapshot')], chdir: repl, profile: profile)
+_o, e, st = run([RESOLVER, '--session', File.join(repl, 'session.json'), File.join(repl, 'entry.hey'), File.join(WORK, 'repl.snapshot')], chdir: repl, profile: profile)
 check('session entry admits', st.success?, e)
 reads = counts(profile, 'resolver_unit_read', repl)
 lexed = counts(profile, 'resolver_unit_lex', repl)
 parsed = counts(profile, 'resolver_unit_parse', repl)
-check("settling reads the entry once (read #{reads[File.realpath(File.join(repl, 'entry.jyt'))]})", once?(reads, File.join(repl, 'entry.jyt')))
-check("settling lexes the entry once (lexed #{lexed[File.realpath(File.join(repl, 'entry.jyt'))]})", once?(lexed, File.join(repl, 'entry.jyt')))
-check("settling parses the entry once (parsed #{parsed[File.realpath(File.join(repl, 'entry.jyt'))]})", once?(parsed, File.join(repl, 'entry.jyt')))
-check("settling reads the import once (read #{reads[File.realpath(File.join(repl, 'Lib.jyt'))]})", once?(reads, File.join(repl, 'Lib.jyt')))
-check("settling lexes the import once (lexed #{lexed[File.realpath(File.join(repl, 'Lib.jyt'))]})", once?(lexed, File.join(repl, 'Lib.jyt')))
-check("settling parses the import once (parsed #{parsed[File.realpath(File.join(repl, 'Lib.jyt'))]})", once?(parsed, File.join(repl, 'Lib.jyt')))
+check("settling reads the entry once (read #{reads[File.realpath(File.join(repl, 'entry.hey'))]})", once?(reads, File.join(repl, 'entry.hey')))
+check("settling lexes the entry once (lexed #{lexed[File.realpath(File.join(repl, 'entry.hey'))]})", once?(lexed, File.join(repl, 'entry.hey')))
+check("settling parses the entry once (parsed #{parsed[File.realpath(File.join(repl, 'entry.hey'))]})", once?(parsed, File.join(repl, 'entry.hey')))
+check("settling reads the import once (read #{reads[File.realpath(File.join(repl, 'Lib.hey'))]})", once?(reads, File.join(repl, 'Lib.hey')))
+check("settling lexes the import once (lexed #{lexed[File.realpath(File.join(repl, 'Lib.hey'))]})", once?(lexed, File.join(repl, 'Lib.hey')))
+check("settling parses the import once (parsed #{parsed[File.realpath(File.join(repl, 'Lib.hey'))]})", once?(parsed, File.join(repl, 'Lib.hey')))
 
 # ---- 3. The launcher compiles the graph it keyed, and its expectations (findings 23, 26) ------------------------
 puts '== hey FILE compiles the admitted snapshot it keyed the cache with'
 launch = project('launch', {
-  'main.jyt' => "spec 'first'\n  expect stdout \"first\\n\"\nend\nimport './Lib.jyt'\nprogram\n  says Lib.word()\nend\n",
-  'Lib.jyt' => "module Lib\n  fn word()\n    return 'first'\n  end\nend\n"
+  'main.hey' => "spec 'first'\n  expect stdout \"first\\n\"\nend\nimport './Lib.hey'\nprogram\n  says Lib.word()\nend\n",
+  'Lib.hey' => "module Lib\n  fn word()\n    return 'first'\n  end\nend\n"
 })
-main = File.join(launch, 'main.jyt')
-lib = File.join(launch, 'Lib.jyt')
+main = File.join(launch, 'main.hey')
+lib = File.join(launch, 'Lib.hey')
 profile = File.join(WORK, 'launch.profile')
 out, e, st = run([HEY, main], chdir: launch, profile: profile)
 check('cold run prints the program output', st.success? && out == "first\n", "#{out}#{e}")
@@ -195,23 +195,23 @@ check('hey --test reads no source for its expectations', counts(profile, 'resolv
 
 # An edit that lands after the launcher admitted the graph (here: while the compiler starts) must not leak into the
 # executable published under the earlier key. The pipeline wrapper edits both files, then runs the real pipeline.
-edited_main = "spec 'second'\n  expect stdout \"second\\n\"\nend\nimport './Lib.jyt'\nprogram\n  says Lib.word()\nend\n"
+edited_main = "spec 'second'\n  expect stdout \"second\\n\"\nend\nimport './Lib.hey'\nprogram\n  says Lib.word()\nend\n"
 edited_lib = "module Lib\n  fn word()\n    return 'second'\n  end\nend\n"
 File.write(main, File.read(main).sub("'first'", "'first-b'"))
 wrapper = File.join(WORK, 'editing-pipeline')
-File.write(File.join(WORK, 'edited_main.jyt'), edited_main)
-File.write(File.join(WORK, 'edited_lib.jyt'), edited_lib)
+File.write(File.join(WORK, 'edited_main.hey'), edited_main)
+File.write(File.join(WORK, 'edited_lib.hey'), edited_lib)
 File.write(wrapper, <<~SH)
   #!/bin/sh
   if [ ! -f "#{WORK}/edited.done" ]; then
     : > "#{WORK}/edited.done"
-    cp "#{WORK}/edited_main.jyt" "#{main}"
-    cp "#{WORK}/edited_lib.jyt" "#{lib}"
+    cp "#{WORK}/edited_main.hey" "#{main}"
+    cp "#{WORK}/edited_lib.hey" "#{lib}"
   fi
   exec "#{PIPELINE}" "$@"
 SH
 FileUtils.chmod(0o755, wrapper)
-out, e, st = run([HEY, 'test', main], chdir: launch, env: { 'JYT_PIPELINE_BIN' => wrapper })
+out, e, st = run([HEY, 'test', main], chdir: launch, env: { 'HEY_PIPELINE_BIN' => wrapper })
 check('an edit after admission does not reach the executable or its expectations', st.success? && out.include?('PASS: first-b') && !out.include?('second'), "#{out}#{e}")
 out, e, st = run([HEY, main], chdir: launch, profile: profile)
 check('the next run sees the edit (cache invalidated by the snapshot digests)', st.success? && out == "second\n", "#{out}#{e}")
@@ -220,10 +220,10 @@ check("the invalidated run lexes the edited unit once (lexed #{counts(profile, '
 # ---- 5. The public phase interface consumes artifacts (finding 25; pipeline phase inputs) -----------------------
 puts '== hey phase consumes the previous phase artifact and validates it'
 phase = project('phase', {
-  'main.jyt' => "import './Lib.jyt'\nprogram\n  says Lib.word()\nend\n",
-  'Lib.jyt' => "module Lib\n  fn word()\n    return 'phase'\n  end\nend\n"
+  'main.hey' => "import './Lib.hey'\nprogram\n  says Lib.word()\nend\n",
+  'Lib.hey' => "module Lib\n  fn word()\n    return 'phase'\n  end\nend\n"
 })
-pmain = File.join(phase, 'main.jyt')
+pmain = File.join(phase, 'main.hey')
 original_digest = Digest::SHA256.hexdigest(File.read(pmain))
 admitted = File.join(WORK, 'program.snapshot')
 _o, e, st = run([HEY, 'phase', 'admit', pmain, '-o', admitted], chdir: phase)

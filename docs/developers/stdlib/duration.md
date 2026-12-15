@@ -3,7 +3,7 @@
 `stdlib:Duration` provides immutable, explicit time spans rather than passing
 plain integers whose unit is unclear.
 
-```jayotee
+```heyon
 import 'stdlib:Duration'
 
 let timeout = 5.minutes
@@ -15,7 +15,7 @@ says Duration.to_milliseconds(retry_delay) # 2500
 
 The numeric receiver forms are syntax sugar for constructors:
 
-```jayotee
+```heyon
 5.minutes == Duration.minutes(5)
 2.days == Duration.days(2)
 ```

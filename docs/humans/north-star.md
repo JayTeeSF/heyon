@@ -1,6 +1,6 @@
-# JAyoTee north star
+# Heyon north star
 
-JAyoTee should make fast native applications readable, immutable by default, concurrency-safe, and operationally honest.
+Heyon should make fast native applications readable, immutable by default, concurrency-safe, and operationally honest.
 
 ## Language
 
@@ -48,7 +48,7 @@ A performance claim requires:
 - a failing threshold;
 - product behavior unchanged.
 
-Exit evidence includes the native web-server target, fannkuch, native-JAyoTee 1BRC, compiler scaling, and real CLI/web/mobile/TV application builds.
+Exit evidence includes the native web-server target, fannkuch, native-Heyon 1BRC, compiler scaling, and real CLI/web/mobile/TV application builds.
 
 ## Distribution
 

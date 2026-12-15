@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stale-incarnation falsification + reconnect-after-restart, end-to-end over the
-# real transport. Runs 04_stale_incarnation.jyt TWICE on the same port: each run
+# real transport. Runs 04_stale_incarnation.hey TWICE on the same port: each run
 # starts a FRESH node B (a new random incarnation = a "restart"). Asserts:
 #   (1) in each run, the stale RemotePid (prior incarnation) is REJECTED server-
 #       side (B serve event=stale_incarnation) and NOT routed, while the current-
@@ -13,7 +13,7 @@ set -u
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
 MODE="${1:-tcp}"      # tcp | tls
 PORT="${2:-9620}"
-EXAMPLE="$HERE/04_stale_incarnation.jyt"
+EXAMPLE="$HERE/04_stale_incarnation.hey"
 fail=0
 
 run_once() { timeout 30 "$HERE/run_demo.sh" "$EXAMPLE" "$PORT" "$MODE" 2>&1; }

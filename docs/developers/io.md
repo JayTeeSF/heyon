@@ -1,12 +1,12 @@
-# Input and output in JAyoTee
+# Input and output in Heyon
 
-JAyoTee moves bytes through opaque handles and layers protocols on top. Live files, mappings, child streams, pipes, TCP connections, UDP sockets, and cancellation tokens are runtime resources—not JSON descriptors.
+Heyon moves bytes through opaque handles and layers protocols on top. Live files, mappings, child streams, pipes, TCP connections, UDP sockets, and cancellation tokens are runtime resources—not JSON descriptors.
 
 ## Common stream operations
 
 Construct a resource with its domain module, then import `stdlib:Io` and use receiver methods:
 
-```jayotee
+```heyon
 import 'stdlib:Bytes'
 import 'stdlib:Files'
 import 'stdlib:Io'

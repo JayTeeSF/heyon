@@ -1,0 +1,26 @@
+spec 'secure random scrypt and AES GCM are general cryptographic primitives'
+  expect stdout "PASS: authenticated encryption primitives\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+import 'stdlib:Crypto'
+
+program
+  let module = Files.read_text('stdlib/Crypto.hey')
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  let salt = Crypto.random_bytes(16)
+  if !salt.ok or len(salt.value) != 16
+    fail 'secure random API missing'
+  end
+  if !Crypto.scrypt('pw', salt.value).ok
+    fail 'scrypt API missing'
+  end
+  if !Text.contains?(module, 'fn encrypt(key, plaintext, aad)') or !Text.contains?(module, 'fn decrypt(key, nonce, ciphertext, tag, aad)')
+    fail 'authenticated encryption API missing'
+  end
+  if !Text.contains?(runtime, 'EVP_aes_256_gcm') or !Text.contains?(runtime, 'EVP_PBE_scrypt') or !Text.contains?(runtime, 'RAND_bytes')
+    fail 'OpenSSL EVP cryptographic implementation incomplete'
+  end
+  says 'PASS: authenticated encryption primitives'
+end

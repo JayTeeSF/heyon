@@ -10,16 +10,16 @@ WORK="$ROOT/build/typed-boolean-serialization"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-CONTRACT=test/fixtures/compiler/typed_boolean_serialization_contract.jyt
+CONTRACT=test/fixtures/compiler/typed_boolean_serialization_contract.hey
 
 failed=0
 fail() { printf 'FAIL: %s\n' "$1" >&2; failed=1; }
 
-for tool in "$ROOT/build/jayotee" "$ROOT/build/jyt-selfc"; do
+for tool in "$ROOT/build/heyon" "$ROOT/build/hey-selfc"; do
   [ -x "$tool" ] || { printf '%s\n' "missing $tool; run make first" >&2; exit 1; }
 done
 
-"$ROOT/build/jayotee" "$CONTRACT" > "$WORK/interpreter.txt" 2>&1 ||
+"$ROOT/build/heyon" "$CONTRACT" > "$WORK/interpreter.txt" 2>&1 ||
   fail 'compile-and-run lane did not run the contract'
 
 oracle() {
@@ -39,7 +39,7 @@ oracle 'done'
 # stage0 lane retired: stage 0 deleted. The former Stage-0 lane and the `heyc build --backend llvm-direct` lane (heyc's
 # own LLVM emitter, whose IR the routing greps read) are this one product lane; the pinned oracle rows above carry the
 # JSON quoting that distinguishes a boolean from the string spelling it.
-if "$ROOT/bin/jayotee" build "$CONTRACT" -o "$WORK/app_product" > "$WORK/product.build" 2>&1; then
+if "$ROOT/bin/heyon" build "$CONTRACT" -o "$WORK/app_product" > "$WORK/product.build" 2>&1; then
   "$WORK/app_product" > "$WORK/product.txt" 2>&1 || fail 'product app exited non-zero'
   diff -u "$WORK/interpreter.txt" "$WORK/product.txt" > "$WORK/product.diff" 2>&1 ||
     { fail 'the product diverges from the interpreter oracle'; cat "$WORK/product.diff" >&2; }

@@ -1,5 +1,5 @@
 # The compiler's Ruby test drivers run the compiled pipeline product. Withholding it must stop each driver with a
-# message naming the missing executable, never fall back to interpreting tools/jyt_selfc_pipeline.jyt.
+# message naming the missing executable, never fall back to interpreting tools/hey_selfc_pipeline.hey.
 # In addition, the retired `hey-interp` alias and `--interpret` CLI flag must remain absent/rejected.
 #   ruby test/native_compiler_test_drivers_test.rb
 require 'open3'
@@ -12,7 +12,7 @@ clean_env = ENV.keys.grep(/\A(HEY_|HTGZ_)/).to_h { |k| [k, nil] }
 Dir.mktmpdir('native-test-drivers') do |tmp|
   withheld = File.join(tmp, 'withheld', 'hey-selfc-pipeline-product')
   env = clean_env.merge('PIPELINE' => withheld, 'C_PIPELINE' => withheld)
-  %w[test/jyt_ir_rewrites_test.rb test/real_ir_c_exec_test.rb].each do |driver|
+  %w[test/hey_ir_rewrites_test.rb test/real_ir_c_exec_test.rb].each do |driver|
     out = File.join(tmp, File.basename(driver, '.rb'))
     stdout, stderr, status = Open3.capture3(env.merge('OUT' => out), RbConfig.ruby, driver, chdir: ROOT)
     text = stdout + stderr
@@ -27,15 +27,15 @@ Dir.mktmpdir('native-test-drivers') do |tmp|
   end
 
   # Negative controls for retired hey-interp and --interpret mode:
-  %w[bin/jayotee build/jayotee build/jyt-full].each do |rel|
+  %w[bin/heyon build/heyon build/hey-full].each do |rel|
     exe = File.join(ROOT, rel)
     unless File.executable?(exe)
       failures << "#{rel}: expected compiled launcher executable to exist"
       next
     end
     stdout, stderr, status = Open3.capture3(
-      clean_env.merge('JYT_ROOT' => ROOT, 'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'), 'JYT_CACHE_HOME' => File.join(tmp, 'cache')),
-      exe, '--interpret', 'examples/hello.jyt',
+      clean_env.merge('HEY_ROOT' => ROOT, 'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'), 'HEY_CACHE_HOME' => File.join(tmp, 'cache')),
+      exe, '--interpret', 'examples/hello.hey',
       chdir: ROOT
     )
     text = stdout + stderr

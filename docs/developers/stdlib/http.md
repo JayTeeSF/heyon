@@ -4,14 +4,14 @@ Use `stdlib:Http` for HTTP request/response values, parsing, wire serialization,
 URL handling, and bounded client requests. Use `stdlib:Web` to serve an
 application over a live socket.
 
-```jayotee
+```heyon
 import 'stdlib:Http'
 import 'stdlib:Result'
 ```
 
 ## Parse and serialize protocol values
 
-```jayotee
+```heyon
 let raw = "GET /status HTTP/1.1\r\nhost: example.test\r\n\r\n"
 let request = Http.parse_request(raw)
 says request.method
@@ -31,7 +31,7 @@ it is absent.
 
 ## Build a client request
 
-```jayotee
+```heyon
 let wire = Result.value(Http.request_text(
   'POST',
   'http://example.test:8080/cards',
@@ -47,7 +47,7 @@ needed.
 
 ## Make a bounded HTTP request
 
-```jayotee
+```heyon
 let response = Http.get(
   'http://127.0.0.1:3072/health',
   {
@@ -77,11 +77,11 @@ oversize bodies, redirect limits) are `Result.error`.
 
 There is one request function, `Http.request(method, url, options)`, and one
 verb helper per method: `Http.get`, `post`, `put`, `patch`, `delete`, `head`.
-JAyoTee has no anonymous closures (it has `bind`) and no mutable request objects, so what Ruby spells as
+Heyon has no anonymous closures (it has `bind`) and no mutable request objects, so what Ruby spells as
 `Net::HTTP.start { |http| ... }`, `req.basic_auth`, `req.set_form_data` and
 `req.body = JSON.generate(...)` is one options record:
 
-```jayotee
+```heyon
 let created = Http.post('http://127.0.0.1:3072/v1/items', {
   json: {url: 'https://example.com', title: 'An item'},   # body + content-type + accept
   auth: {user: 'jt', password: 'secret'},                  # Authorization: Basic ...
@@ -93,7 +93,7 @@ if Http.success?(created)
 end
 
 let search = Http.get('http://127.0.0.1:3072/v1/search', {
-  query: {q: 'jayotee lang', page: 2},   # -> /v1/search?q=jayotee+lang&page=2
+  query: {q: 'heyon lang', page: 2},   # -> /v1/search?q=heyon+lang&page=2
   accept: 'application/json',
 })
 
@@ -102,7 +102,7 @@ let probe = Http.head('http://127.0.0.1:3072/v1/health', {})
 says Result.value(probe).headers['content-length']
 ```
 
-| Ruby Net::HTTP | JAyoTee |
+| Ruby Net::HTTP | Heyon |
 |---|---|
 | `Net::HTTP.get_response(uri)` | `Http.get(url, {})` |
 | `Net::HTTP.post(uri, body, headers)` | `Http.post(url, {body: body, headers: headers})` |
@@ -120,9 +120,9 @@ says Result.value(probe).headers['content-length']
 A redirected `POST` follows `301`/`302`/`303` as a `GET` without its body, as
 Ruby, curl and browsers do; `307`/`308` keep the method and body.
 
-## Where Ruby reaches for a block, JAyoTee passes a value
+## Where Ruby reaches for a block, Heyon passes a value
 
-JAyoTee has no anonymous closures. It has first-class named functions, `bind` for
+Heyon has no anonymous closures. It has first-class named functions, `bind` for
 partial application, actors for identity with serialized state, workers for
 stateless replicated work, and Jobs for receipts, retries and cancellation.
 Every place Net::HTTP takes a block maps to one of those, with the state made
@@ -135,7 +135,7 @@ the last section says on which compiler lane each shape is proven today.
 `step(state, segment)` as it arrives (chunked bodies are de-framed first) and
 returns the final state in place of the body.
 
-```jayotee
+```heyon
 import 'stdlib:Http'
 import 'stdlib:Result'
 
@@ -166,7 +166,7 @@ When the consumer has identity, a persistent connection, a progress bar, an
 index being built, the step hands each segment to it and returns the pid it
 was given:
 
-```jayotee
+```heyon
 import 'stdlib:Actor'
 
 actor Indexer
@@ -195,7 +195,7 @@ The actor owns the mutable state; the reducer only routes. Use `send` instead of
 
 ### Parallel requests: Jobs, not threads
 
-```jayotee
+```heyon
 import 'stdlib:Http'
 import 'stdlib:Result'
 import 'stdlib:Jobs'
@@ -218,10 +218,10 @@ loop: the runtime owns the pool, and a slow endpoint cannot exhaust the process.
 ### A session with identity: an actor that owns the socket
 
 Net::HTTP's `start(host, port) { |http| ... }` keeps one connection for several
-requests. In JAyoTee that is an actor, because a socket is process state and an actor
+requests. In Heyon that is an actor, because a socket is process state and an actor
 serializes access to it:
 
-```jayotee
+```heyon
 actor ApiSession(base, auth)
   state served = 0
   receive request
@@ -248,7 +248,7 @@ code will not change.
 Middleware is an array of functions applied in order; configuration is bound
 ahead of time:
 
-```jayotee
+```heyon
 fn with_header(name, value, options)
   return {...options, headers: {...http_option_value(options, 'headers', {}), name: value}}
 end
@@ -266,13 +266,13 @@ let response = Http.get(url, apply_all({}, stages))
 
 ### Native compilation and RFC 9112 parsing
 
-`stdlib:Http` is written in pure JAyoTee — including its RFC 9112 HTTP/1.1 parser helpers — and compiles directly through `MIR-SSA -> LLVM SSA` alongside your program over the cached ThinLTO OS `PAL` (`stdlib:Net` sockets and native OS `stdlib:Tls`: Apple `Network.framework` on macOS, runtime `dlopen` OpenSSL 3 on Linux, and native Schannel on Windows). Stand-alone binaries built with `jayotee build` carry only the reachable HTTP client code and need no JAyoTee toolchain or OpenSSL `-dev` headers installed on the target host.
+`stdlib:Http` is written in pure Heyon — including its RFC 9112 HTTP/1.1 parser helpers — and compiles directly through `MIR-SSA -> LLVM SSA` alongside your program over the cached ThinLTO OS `PAL` (`stdlib:Net` sockets and native OS `stdlib:Tls`: Apple `Network.framework` on macOS, runtime `dlopen` OpenSSL 3 on Linux, and native Schannel on Windows). Stand-alone binaries built with `heyon build` carry only the reachable HTTP client code and need no Heyon toolchain or OpenSSL `-dev` headers installed on the target host.
 
 ## HTTPS and binary downloads
 
 `Http.request` and `Http.get` use `stdlib:Tls` for validated `https://` text responses. For large or binary artifacts, use `Http.download`:
 
-```jayotee
+```heyon
 let downloaded = Http.download(
   'https://example.com/Archive.zip',
   'downloads/Archive.zip',
@@ -292,7 +292,7 @@ end
 
 The downloader preserves arbitrary bytes, follows bounded redirects, decodes chunked transfer framing, enforces byte limits, hashes while streaming, syncs a staging file, and atomically renames it into place. Failed or checksum-mismatched downloads never publish the destination.
 
-```jayotee
+```heyon
 let capabilities = Http.transport_capabilities()
 says capabilities.https
 says capabilities.binary_bytes

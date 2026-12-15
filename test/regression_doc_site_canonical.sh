@@ -3,8 +3,8 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
-ORIGIN="${JYT_DOCS_ORIGIN:-https://hey-lang.org}"
-BASE_PATH="${JYT_DOCS_BASE_PATH:-/docs}"
+ORIGIN="${HEY_DOCS_ORIGIN:-https://hey-lang.org}"
+BASE_PATH="${HEY_DOCS_BASE_PATH:-/docs}"
 BASE="${ORIGIN%/}${BASE_PATH}"
 
 out="build/regression-doc-site-canonical"
@@ -12,7 +12,7 @@ site="$out/site"
 rm -rf "$out"
 mkdir -p "$out"
 
-./bin/jayotee doc-site --source . --out "$site" --kind developers --theme water --layout sidebar --jobs 2 >"$out/docs.out"
+./bin/heyon doc-site --source . --out "$site" --kind developers --theme water --layout sidebar --jobs 2 >"$out/docs.out"
 
 pages=0
 fail=0
@@ -50,16 +50,16 @@ if grep -rho '<link rel="canonical"[^>]*>' "$site" | grep -v "href=\"$ORIGIN/" >
 fi
 
 # --- A2. the origin is configurable in the generator and defaults to https://hey-lang.org
-if ! grep -q 'https://hey-lang\.org' stdlib/Docs.jyt; then
-  echo 'FAIL stdlib/Docs.jyt no longer defaults to https://hey-lang.org' >&2
+if ! grep -q 'https://hey-lang\.org' stdlib/Docs.hey; then
+  echo 'FAIL stdlib/Docs.hey no longer defaults to https://hey-lang.org' >&2
   fail=1
 fi
-if ! grep -q "Env\.default('JYT_DOCS_ORIGIN'" stdlib/Docs.jyt; then
-  echo 'FAIL stdlib/Docs.jyt docs_canonical_origin() no longer reads JYT_DOCS_ORIGIN' >&2
+if ! grep -q "Env\.default('HEY_DOCS_ORIGIN'" stdlib/Docs.hey; then
+  echo 'FAIL stdlib/Docs.hey docs_canonical_origin() no longer reads HEY_DOCS_ORIGIN' >&2
   fail=1
 fi
-if ! grep -q 'MUST be built from' stdlib/Docs.jyt; then
-  echo 'FAIL stdlib/Docs.jyt lost the canonical-domain rule comment' >&2
+if ! grep -q 'MUST be built from' stdlib/Docs.hey; then
+  echo 'FAIL stdlib/Docs.hey lost the canonical-domain rule comment' >&2
   fail=1
 fi
 

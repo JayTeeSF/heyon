@@ -1,30 +1,30 @@
-# Under the Hood: Every Compiler & Runtime Concept Behind JAyoTee
+# Under the Hood: Every Compiler & Runtime Concept Behind Heyon
 
-> **Who this guide is for:** Curious developers who have never written a compiler (or haven't touched one since college) and want to actually *understand* why JAyoTee feels like Ruby to write, compiles to tiny standalone native binaries, runs without garbage-collection pauses, and pushes math onto Apple Silicon AMX, Metal, and CUDA.
+> **Who this guide is for:** Curious developers who have never written a compiler (or haven't touched one since college) and want to actually *understand* why Heyon feels like Ruby to write, compiles to tiny standalone native binaries, runs without garbage-collection pauses, and pushes math onto Apple Silicon AMX, Metal, and CUDA.
 >
 > **How to read it:** Every concept below follows the same four-part recipe:
 > 1. **Plain-English picture** — what problem it solves and how it works in real life.
-> 2. **Tiny concrete example** — a few lines of JAyoTee or a quick visual diagram.
-> 3. **Where it lives in JAyoTee** — exact files in `stdlib/` and `runtime/` (verified against **`v0.1.7`** — with any future **`v0.1.8+`** items clearly labeled so you always know what is live today versus on deck).
+> 2. **Tiny concrete example** — a few lines of Heyon or a quick visual diagram.
+> 3. **Where it lives in Heyon** — exact files in `stdlib/` and `runtime/` (verified against **`v0.1.7`** — with any future **`v0.1.8+`** items clearly labeled so you always know what is live today versus on deck).
 > 4. **Go deeper** — the original papers, specs, and textbooks we built on.
 
 ---
 
-## The 30-Second Map: One Line of JAyoTee to Machine Code
+## The 30-Second Map: One Line of Heyon to Machine Code
 
-When you run `jayotee build app.jyt -o app`, your readable source code travels through a clean assembly line. Each station has **one job** and hands a simpler, stricter structure to the next station:
+When you run `heyon build app.hey -o app`, your readable source code travels through a clean assembly line. Each station has **one job** and hands a simpler, stricter structure to the next station:
 
 ```mermaid
 flowchart TD
-    SRC["1. Source Code (.jyt / .jytx)"] --> TOK["2. Tokenizer & Parser (JytTokens -> JytSyntaxTree)"]
-    TOK --> AST["3. 67-Kind Core AST & Numeric Resolution (JytProgramResolution)"]
-    AST --> HIR["4. Typed Tree HIR & Koka-Style Desugaring (JytHir + JytHirInference)"]
-    HIR --> MIR["5. Sealed-Block MIR-SSA (JytMirSsa -> Facts -> Physical -> Liveness -> Ownership)"]
-    MIR --> VER["6. Independent MIR Verifier (JytMirVerify)"]
-    VER --> LLVM["7a. LLVM IR + opt -O3 + ThinLTO OS PAL (JytMirLlvm)"]
-    VER --> TIER0["7b. Fast Dev Codegen (JytMirTier0 --dev --tier0)"]
-    VER --> GPU["7c. GPU Kernel Codegen (JytGpuCodegen: Metal MSL / NVPTX / SPIR-V)"]
-    VER --> MIRC["7d. Cold-Bootstrap C11 Seed Only (JytMirC -> seed/)"]
+    SRC["1. Source Code (.hey / .heyx)"] --> TOK["2. Tokenizer & Parser (HeyTokens -> HeySyntaxTree)"]
+    TOK --> AST["3. 67-Kind Core AST & Numeric Resolution (HeyProgramResolution)"]
+    AST --> HIR["4. Typed Tree HIR & Koka-Style Desugaring (HeyHir + HeyHirInference)"]
+    HIR --> MIR["5. Sealed-Block MIR-SSA (HeyMirSsa -> Facts -> Physical -> Liveness -> Ownership)"]
+    MIR --> VER["6. Independent MIR Verifier (HeyMirVerify)"]
+    VER --> LLVM["7a. LLVM IR + opt -O3 + ThinLTO OS PAL (HeyMirLlvm)"]
+    VER --> TIER0["7b. Fast Dev Codegen (HeyMirTier0 --dev --tier0)"]
+    VER --> GPU["7c. GPU Kernel Codegen (HeyGpuCodegen: Metal MSL / NVPTX / SPIR-V)"]
+    VER --> MIRC["7d. Cold-Bootstrap C11 Seed Only (HeyMirC -> seed/)"]
     LLVM --> BIN["Native ARM64 / x86_64 Machine Code + Runtime PAL"]
     TIER0 --> BIN
     GPU --> ACCEL["Apple Metal / NVIDIA CUDA GPU Execution"]
@@ -33,11 +33,11 @@ flowchart TD
 You can actually watch your own code move through every single stop on that assembly line:
 
 ```sh
-jayotee phase admit app.jyt -o build/app.admitted.json
-jayotee phase hir   build/app.admitted.json -o build/app.hir
-jayotee phase mir   build/app.hir -o build/app.mir
-jayotee phase llvm  build/app.mir -o build/app.ll
-jayotee explain --ownership --regions --warn-boxed app.jyt
+heyon phase admit app.hey -o build/app.admitted.json
+heyon phase hir   build/app.admitted.json -o build/app.hir
+heyon phase mir   build/app.hir -o build/app.mir
+heyon phase llvm  build/app.mir -o build/app.ll
+heyon explain --ownership --regions --warn-boxed app.hey
 ```
 
 Now let's pop the hood on all **18 core concepts** powering that pipeline and runtime.
@@ -52,11 +52,11 @@ Now let's pop the hood on all **18 core concepts** powering that pipeline and ru
 Computers don't read source code like sentences — to a CPU, `let total = price * count + tax` is just a flat row of 31 bytes. Turning text into meaning happens in two separate steps:
 
 1. **Lexing (Tokenizing)** groups raw characters into labeled LEGO bricks: `LET`, `IDENT("total")`, `EQ`, `IDENT("price")`, `STAR`, `IDENT("count")`, `PLUS`, `IDENT("tax")`. Notice what the lexer *refuses* to do: it never guesses whether `-` means "subtract" or "negative number." It just hands over a `MINUS` brick with exact byte offsets.
-2. **Parsing** snaps those LEGO bricks into a tree — an **Abstract Syntax Tree (AST)** — using operator precedence rules so `*` binds tighter than `+`. Instead of recursing wildly on every expression (which can blow the call stack on huge generated files), JAyoTee's parser uses iterative frames and only recurses on explicit nesting delimiters like `()`, `[]`, `{}`, or string interpolation.
+2. **Parsing** snaps those LEGO bricks into a tree — an **Abstract Syntax Tree (AST)** — using operator precedence rules so `*` binds tighter than `+`. Instead of recursing wildly on every expression (which can blow the call stack on huge generated files), Heyon's parser uses iterative frames and only recurses on explicit nesting delimiters like `()`, `[]`, `{}`, or string interpolation.
 
 ### Tiny example
 
-```jayotee
+```heyon
 let total = price * count + tax
 ```
 
@@ -69,10 +69,10 @@ flowchart TD
     MUL --> COUNT["Ident (count)"]
 ```
 
-### Where it lives in JAyoTee
-- `stdlib/JytXFrontend.jyt` — lowers `.jytx` templates while preserving 1:1 source byte spans.
-- `stdlib/JytTokens.jyt` & `stdlib/JytTokenBuffer.jyt` — character classes, keywords, heredocs, string interpolation, longest-match operators.
-- `stdlib/JytSyntaxTree.jyt` & `stdlib/JytSyntaxBuffer.jyt` — parses immutable tokens into the **67-kind Core AST** (`compiler/generated/final_syntax/`), driven by the single operator table in `compiler/generated/JytOperatorTokens.jyt`.
+### Where it lives in Heyon
+- `stdlib/HeyXFrontend.hey` — lowers `.heyx` templates while preserving 1:1 source byte spans.
+- `stdlib/HeyTokens.hey` & `stdlib/HeyTokenBuffer.hey` — character classes, keywords, heredocs, string interpolation, longest-match operators.
+- `stdlib/HeySyntaxTree.hey` & `stdlib/HeySyntaxBuffer.hey` — parses immutable tokens into the **67-kind Core AST** (`compiler/generated/final_syntax/`), driven by the single operator table in `compiler/generated/HeyOperatorTokens.hey`.
 
 ### Go deeper
 - Bob Nystrom, [*Crafting Interpreters*](https://craftinginterpreters.com/) (Chapters 4–6: Scanning, Representing Code, Parsing Expressions) — the clearest visual introduction to lexers and parsers ever written.
@@ -81,7 +81,7 @@ flowchart TD
 
 ---
 
-## 2. Program Resolution & Module Closure (`JytProgramResolution`)
+## 2. Program Resolution & Module Closure (`HeyProgramResolution`)
 
 **Status:** Live in `v0.1.7`
 
@@ -92,9 +92,9 @@ From that moment forward, no downstream compiler pass ever guesses what a name m
 
 ### Tiny example
 
-```jayotee
+```heyon
 import 'stdlib:Text'
-import './billing.jyt'
+import './billing.hey'
 
 program
   # Resolved to two distinct numeric (unit_id, node_id) targets — never string-matched later:
@@ -104,10 +104,10 @@ program
 end
 ```
 
-### Where it lives in JAyoTee
-- `stdlib/JytProgramResolution.jyt` — source admission, transitive import closure, `jyt.lock.json` / `jyt.native.json` resolution, and friendly entry-block diagnostics.
-- `stdlib/JytNames.jyt` & `stdlib/JytResolutionAttachment.jyt` — lexical scoping, visibility checks, receiver/operator binding, and warning attachment.
-- `stdlib/JytModuleCache.jyt` — stdlib-isolated `.jytmod` content-addressed module caches so two checkouts never step on each other.
+### Where it lives in Heyon
+- `stdlib/HeyProgramResolution.hey` — source admission, transitive import closure, `hey.lock.json` / `hey.native.json` resolution, and friendly entry-block diagnostics.
+- `stdlib/HeyNames.hey` & `stdlib/HeyResolutionAttachment.hey` — lexical scoping, visibility checks, receiver/operator binding, and warning attachment.
+- `stdlib/HeyModuleCache.hey` — stdlib-isolated `.heymod` content-addressed module caches so two checkouts never step on each other.
 
 ### Go deeper
 - Luca Cardelli, [*Program Fragments, Linking, and Modularization*](https://dl.acm.org/doi/10.1145/263699.263735) (POPL 1997) — foundational theory of separate compilation and module linking.
@@ -122,13 +122,13 @@ end
 ### Plain-English picture
 Humans love expressive syntax: `for` loops, `elsif` chains, `"Hello, #{name}!"` string interpolation, receiver-style calls like `items.map(...)`, `worker` / `actor` / `job` blocks, and `Result` error propagation. Optimizers *hate* having 40 different syntactic ways to say the same thing — every extra construct multiplies edge cases across every optimization pass.
 
-**Desugaring** (a signature technique of Daan Leijen's **Koka** compiler) translates all that friendly surface sugar into a tiny, clean, explicitly typed **High-Level Intermediate Representation (HIR)** before the heavy optimizer ever wakes up. While building HIR, JAyoTee also runs **monotone worklist type inference** and **call-instance specialization** (`#TypeTuple` — knowing that `add(1, 2)` is `i64 -> i64 -> i64` while `add(1.5, 2.5)` is `f64 -> f64 -> f64`) without forcing you to write type annotations on every line.
+**Desugaring** (a signature technique of Daan Leijen's **Koka** compiler) translates all that friendly surface sugar into a tiny, clean, explicitly typed **High-Level Intermediate Representation (HIR)** before the heavy optimizer ever wakes up. While building HIR, Heyon also runs **monotone worklist type inference** and **call-instance specialization** (`#TypeTuple` — knowing that `add(1, 2)` is `i64 -> i64 -> i64` while `add(1.5, 2.5)` is `f64 -> f64 -> f64`) without forcing you to write type annotations on every line.
 
 ### Tiny example
 
 What you write:
 
-```jayotee
+```heyon
 let greeting = "Hello, #{name}!"
 for item in items
   says item
@@ -150,10 +150,10 @@ end
 
 One tiny core loop construct means bounds-check elimination, range proofs, and SIMD reductions work automatically for *every* loop style!
 
-### Where it lives in JAyoTee
-- `stdlib/JytHir.jyt`, `stdlib/JytHirExpressions.jyt`, `stdlib/JytHirStatements.jyt`, `stdlib/JytHirModules.jyt` — single-pass AST-to-HIR desugaring over dense integer indices.
-- `stdlib/JytHirGraph.jyt` — structured typed HIR node graph.
-- `stdlib/JytHirInference.jyt` & `stdlib/JytHirTypes.jyt` — monotone worklist type inference, `#TypeTuple` call-instance typing, and `Result<T>` payload tracking.
+### Where it lives in Heyon
+- `stdlib/HeyHir.hey`, `stdlib/HeyHirExpressions.hey`, `stdlib/HeyHirStatements.hey`, `stdlib/HeyHirModules.hey` — single-pass AST-to-HIR desugaring over dense integer indices.
+- `stdlib/HeyHirGraph.hey` — structured typed HIR node graph.
+- `stdlib/HeyHirInference.hey` & `stdlib/HeyHirTypes.hey` — monotone worklist type inference, `#TypeTuple` call-instance typing, and `Result<T>` payload tracking.
 
 ### Go deeper
 - Daan Leijen, [*Koka: Programming with Row Polymorphic Effect Types*](https://arxiv.org/abs/1406.2061) (MSFP 2014) and [*Type Directed Compilation of Row-Typed Algebraic Effects*](https://www.microsoft.com/en-us/research/publication/type-directed-compilation-of-row-typed-algebraic-effects/) (POPL 2017).
@@ -170,15 +170,15 @@ Suppose a variable `x` gets reassigned three times inside a function. To prove w
 
 **SSA (Static Single Assignment)** enforces one golden rule: **every variable is assigned exactly once.** If your code updates `x`, the compiler gives each version a fresh name (`x0`, `x1`, `x2`). Where two `if/else` roads merge back together, the compiler drops in a **φ (`phi`) node** — a tiny traffic sign saying: *"If we arrived from the left road, `x2 = x0`; if we arrived from the right road, `x2 = x1`."*
 
-Instead of computing slow dominance frontiers up front, JAyoTee uses **Braun-style single-pass sealed-block SSA** over closed integer opcodes (`JytIr` `OP_*` / `TERM_*` — zero string matching). On top of SSA, JAyoTee computes:
-- **Integer interval facts (`JytMirFacts`, `JytIntRanges`)**: proves `[lo..hi]` ranges so integers stay in 63-bit unboxed `InlineInt` registers and loop bounds checks disappear.
-- **Backward liveness (`JytMirLiveness`)**: pinpoints the exact instruction where every value is last read.
-- **Physical ABI lowering (`JytMirPhysical`)**: selects raw machine layouts (`i64`, `f64`, 16-byte `JytStr`, flat arrays, scalar replacement / SROA, fused single-probe `Map` upserts).
-- **Independent verification (`JytMirVerify`)**: re-checks every SSA, borrow, reference-count, region, and non-blocking actor (`L-ACT-37`) invariant before any backend is allowed to emit machine code.
+Instead of computing slow dominance frontiers up front, Heyon uses **Braun-style single-pass sealed-block SSA** over closed integer opcodes (`HeyIr` `OP_*` / `TERM_*` — zero string matching). On top of SSA, Heyon computes:
+- **Integer interval facts (`HeyMirFacts`, `HeyIntRanges`)**: proves `[lo..hi]` ranges so integers stay in 63-bit unboxed `InlineInt` registers and loop bounds checks disappear.
+- **Backward liveness (`HeyMirLiveness`)**: pinpoints the exact instruction where every value is last read.
+- **Physical ABI lowering (`HeyMirPhysical`)**: selects raw machine layouts (`i64`, `f64`, 16-byte `HeyStr`, flat arrays, scalar replacement / SROA, fused single-probe `Map` upserts).
+- **Independent verification (`HeyMirVerify`)**: re-checks every SSA, borrow, reference-count, region, and non-blocking actor (`L-ACT-37`) invariant before any backend is allowed to emit machine code.
 
 ### Tiny example
 
-```jayotee
+```heyon
 let x = 10
 if fast_path
   set x = x + 5
@@ -193,17 +193,17 @@ flowchart TD
     B1 --> B2
 ```
 
-### Where it lives in JAyoTee
-- `stdlib/JytIr.jyt` — closed integer opcodes (`OP_*`, `TERM_*`) and def/use graph primitives.
-- `stdlib/JytMirLowering.jyt` & `stdlib/JytMirSsa.jyt` — Braun-style single-pass sealed-block SSA construction.
-- `stdlib/JytMirFacts.jyt` & `stdlib/JytIntRanges.jyt` — interval proofs, escape summaries, Perceus uniqueness facts, region scopes.
-- `stdlib/JytMirLiveness.jyt` — backward SSA liveness and owner-outlives-view propagation.
-- `stdlib/JytMirPhysical.jyt` — physical carrier lowering, worker deduplication, SROA, fused `Map` upserts.
-- `stdlib/JytMirVerify.jyt` & `stdlib/JytMirWarnings.jyt` — independent MIR verifier, `--warn-boxed`, and `[secret_equality]` lints.
+### Where it lives in Heyon
+- `stdlib/HeyIr.hey` — closed integer opcodes (`OP_*`, `TERM_*`) and def/use graph primitives.
+- `stdlib/HeyMirLowering.hey` & `stdlib/HeyMirSsa.hey` — Braun-style single-pass sealed-block SSA construction.
+- `stdlib/HeyMirFacts.hey` & `stdlib/HeyIntRanges.hey` — interval proofs, escape summaries, Perceus uniqueness facts, region scopes.
+- `stdlib/HeyMirLiveness.hey` — backward SSA liveness and owner-outlives-view propagation.
+- `stdlib/HeyMirPhysical.hey` — physical carrier lowering, worker deduplication, SROA, fused `Map` upserts.
+- `stdlib/HeyMirVerify.hey` & `stdlib/HeyMirWarnings.hey` — independent MIR verifier, `--warn-boxed`, and `[secret_equality]` lints.
 
 ### Go deeper
 - Ron Cytron, Jeanne Ferrante, Barry K. Rosen, Mark N. Wegman, and F. Kenneth Zadeck, [*Efficiently Computing Static Single Assignment Form and the Control Dependence Graph*](https://dl.acm.org/doi/10.1145/115372.115320) (ACM TOPLAS 1991) — the foundational SSA paper.
-- Matthias Braun, Sebastian Buchwald, Sebastian Hack, Roland Leißa, Christoph Mallon, and Andreas Zwinkau, [*Simple and Efficient Construction of Static Single Assignment Form*](https://link.springer.com/chapter/10.1007/978-3-642-37051-9_6) (CC 2013) — the exact algorithm behind `JytMirSsa.jyt`.
+- Matthias Braun, Sebastian Buchwald, Sebastian Hack, Roland Leißa, Christoph Mallon, and Andreas Zwinkau, [*Simple and Efficient Construction of Static Single Assignment Form*](https://link.springer.com/chapter/10.1007/978-3-642-37051-9_6) (CC 2013) — the exact algorithm behind `HeyMirSsa.hey`.
 - Keith D. Cooper, Timothy J. Harvey, and Ken Kennedy, [*A Simple, Fast Dominance Algorithm*](https://www.cs.rice.edu/~keith/EMBED/dom.pdf) (2001).
 
 ---
@@ -213,19 +213,19 @@ flowchart TD
 **Status:** Live in `v0.1.7` (including sound linear scoped-undo specialization!)
 
 ### Plain-English picture
-JAyoTee values are **immutable**: updating a record or array conceptually produces a brand-new value, so you never suffer spooky action-at-a-distance bugs. Naively, immutability sounds slow — copying a 10,000-element array just to change one slot would be awful!
+Heyon values are **immutable**: updating a record or array conceptually produces a brand-new value, so you never suffer spooky action-at-a-distance bugs. Naively, immutability sounds slow — copying a 10,000-element array just to change one slot would be awful!
 
-JAyoTee combines four interlocking ideas to give you **immutable safety at mutable C/Rust speed** — with **zero stop-the-world garbage collector pauses**:
+Heyon combines four interlocking ideas to give you **immutable safety at mutable C/Rust speed** — with **zero stop-the-world garbage collector pauses**:
 
 1. **Copy-on-Write (COW):** Every heap container carries a reference count (`refs`). Before updating it, the runtime checks one integer: *"Am I the only owner (`refs == 1`)?"* If **yes**, mutate it in place! Nobody else can tell. If **no** (`refs > 1`), clone first so other owners never see the change.
 2. **Perceus Precise Reference Counting:** Instead of waiting for a scope to exit, the compiler inserts drops at the **exact last use** of a variable. That makes `refs` drop to `1` right *before* the next update, unlocking in-place updates automatically!
 3. **Reuse Analysis & FBIP (*Functional But In-Place*):** When a uniquely owned value dies right before a new value of the same size/shape is built, the compiler hands the dead memory slot directly to the constructor — zero `free`, zero `malloc`.
-4. **Scoped-Undo Linear Specialization (`v0.1.6`):** In recursive algorithms (like backtracking / N-Queens), a caller keeps an array alive across multiple recursive calls, so plain COW would clone on every branch. When `JytMirLlvm` proves a recursive function only writes a single slot of a uniquely-owned flat array and never lets it escape, it mutates that slot in place, records `(dirty, saved_idx, saved_val)` on the stack, and restores the original value on return! Pure immutable semantics outside; zero-allocation in-place mutation inside.
+4. **Scoped-Undo Linear Specialization (`v0.1.6`):** In recursive algorithms (like backtracking / N-Queens), a caller keeps an array alive across multiple recursive calls, so plain COW would clone on every branch. When `HeyMirLlvm` proves a recursive function only writes a single slot of a uniquely-owned flat array and never lets it escape, it mutates that slot in place, records `(dirty, saved_idx, saved_val)` on the stack, and restores the original value on return! Pure immutable semantics outside; zero-allocation in-place mutation inside.
 5. **TSAN-Hardened Cross-Thread Sharing (`v0.1.6`):** Single-thread values use fast non-atomic reference counts; the moment a value crosses to another actor or thread, a sticky shared-atomic bit flips via acquire/release atomics so thread-local paths stay blazing fast while shared paths remain 100% data-race-free.
 
 ### Tiny example
 
-```jayotee
+```heyon
 # Looks 100% immutable — compiles to in-place array updates with zero cloning:
 let a = [0, 0, 0, 0]
 for i in 0..<4
@@ -233,10 +233,10 @@ for i in 0..<4
 end
 ```
 
-### Where it lives in JAyoTee
-- `stdlib/JytMirOwnership.jyt` & `stdlib/JytMirFacts.jyt` — borrow selection, last-use drops, Perceus reuse plans.
-- `stdlib/JytMirLlvm.jyt` & `runtime/jyt_rt_containers.c` — COW paths + `v0.1.6` linear scoped-undo helpers (`jyt_mir_rt_inplace_set_{i64,f64,bool}`, `jyt_mir_rt_inplace_restore_{i64,f64,bool}`).
-- `runtime/jyt_rt_alloc.c` — thread-local vs atomic shared RC transitions (`jyt_value_prepare_global_share`, `JYT_RC_ASSERT=1`).
+### Where it lives in Heyon
+- `stdlib/HeyMirOwnership.hey` & `stdlib/HeyMirFacts.hey` — borrow selection, last-use drops, Perceus reuse plans.
+- `stdlib/HeyMirLlvm.hey` & `runtime/hey_rt_containers.c` — COW paths + `v0.1.6` linear scoped-undo helpers (`hey_mir_rt_inplace_set_{i64,f64,bool}`, `hey_mir_rt_inplace_restore_{i64,f64,bool}`).
+- `runtime/hey_rt_alloc.c` — thread-local vs atomic shared RC transitions (`hey_value_prepare_global_share`, `HEY_RC_ASSERT=1`).
 
 ### Go deeper
 - Alex Reinking, Ningning Xie, Leonardo de Moura, and Daan Leijen, [*Perceus: Garbage Free Reference Counting with Reuse*](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/) (PLDI 2021).
@@ -252,24 +252,24 @@ end
 ### Plain-English picture
 Imagine a restaurant serving a table of six. You could hire a busser to track every single crumb, napkin, and olive pit individually — or you can spread a **paper tablecloth** (`a region`) over the table, let everyone drop plates onto it with a single pointer-bump, and roll up the entire tablecloth in one instant when the table stands up.
 
-When JAyoTee's escape analysis (`JytMirFacts` + `JytMirOwnership`) proves that a whole temporary graph (like a parsed JSON document, an HTTP response, or a tree built inside one loop iteration) never escapes its lexical scope, it wraps that scope in `jyt_region_push()` / `jyt_region_pop()`:
-- Allocations inside the scope become a **2-instruction bump-pointer** inside a thread-local `JytArenaSlab`.
+When Heyon's escape analysis (`HeyMirFacts` + `HeyMirOwnership`) proves that a whole temporary graph (like a parsed JSON document, an HTTP response, or a tree built inside one loop iteration) never escapes its lexical scope, it wraps that scope in `hey_region_push()` / `hey_region_pop()`:
+- Allocations inside the scope become a **2-instruction bump-pointer** inside a thread-local `HeyArenaSlab`.
 - Even if a value *were* mistakenly kept alive longer, each slab tracks a `live` object count — so a slab is **never** recycled until the region is closed *and* every object inside it has dropped to zero references. A conservative or missed fact can only cost speed, never cause a use-after-free!
-- Outside regions, small heap objects come from a **27-class thread-local slab allocator** (`runtime/jyt_rt_alloc.c`) with zero global lock contention, and actor fibers automatically save/restore their active region across suspensions (`jyt_region_fiber_save` / `jyt_region_fiber_restore`).
+- Outside regions, small heap objects come from a **27-class thread-local slab allocator** (`runtime/hey_rt_alloc.c`) with zero global lock contention, and actor fibers automatically save/restore their active region across suspensions (`hey_region_fiber_save` / `hey_region_fiber_restore`).
 
 ### Tiny example
 
 ```text
-Scope opens:   jyt_region_push()             --> activates thread-local JytArenaSlab
+Scope opens:   hey_region_push()             --> activates thread-local HeyArenaSlab
 Allocations:   ptr = slab.used; slab.used += N  --> O(1) bump pointer (no malloc!)
-Scope closes:  jyt_region_pop()              --> live == 0? recycle entire slab at once!
+Scope closes:  hey_region_pop()              --> live == 0? recycle entire slab at once!
 ```
 
-Run `jayotee explain --ownership --regions app.jyt` on any program to see which bindings stay in a region, get scalar-replaced, or reuse memory in place.
+Run `heyon explain --ownership --regions app.hey` on any program to see which bindings stay in a region, get scalar-replaced, or reuse memory in place.
 
-### Where it lives in JAyoTee
-- `runtime/jyt_rt_alloc.c` & `runtime/jyt_runtime.h` — `JytArenaSlab`, `jyt_region_push`, `jyt_region_pop`, `jyt_region_mark_zero_rc`, `jyt_region_fiber_save`/`restore`, and the 27-class small-object slab allocator.
-- `stdlib/JytMirFacts.jyt` & `stdlib/JytMirOwnership.jyt` — F1–F4 freshness, escape, region-scope, and uniqueness dataflow facts (informed by Goose ownership placement and Tofte–Talpin regions).
+### Where it lives in Heyon
+- `runtime/hey_rt_alloc.c` & `runtime/hey_runtime.h` — `HeyArenaSlab`, `hey_region_push`, `hey_region_pop`, `hey_region_mark_zero_rc`, `hey_region_fiber_save`/`restore`, and the 27-class small-object slab allocator.
+- `stdlib/HeyMirFacts.hey` & `stdlib/HeyMirOwnership.hey` — F1–F4 freshness, escape, region-scope, and uniqueness dataflow facts (informed by Goose ownership placement and Tofte–Talpin regions).
 - See also [Regions and Perceus reuse](developers/regions-and-reuse.md) for the complete soundness proof.
 
 ### Go deeper
@@ -292,7 +292,7 @@ Most strings in real programs — JSON keys like `"id"`, `"name"`, `"status"`, I
 - **Short string (`length <= 12`):** Store the length plus all 12 bytes *directly inside the 16-byte value* (zero-padded). Zero heap allocation! Checking if two short strings are equal is just comparing two 64-bit registers!
 - **Long string (`length > 12`):** Store the length, a **4-byte inline prefix** (the first 4 characters of the string!), and an 8-byte pointer to the full bytes. Why copy the first 4 bytes into the header? Because 99% of string inequalities fail in the first 4 bytes — the CPU compares `[length | first 4 bytes]` in **one 64-bit integer instruction** and says *"Nope, not equal!"* without ever touching RAM at the pointer target!
 
-### Bit-level layout in JAyoTee (`JytStr` — exactly 16 bytes)
+### Bit-level layout in Heyon (`HeyStr` — exactly 16 bytes)
 
 ```text
 Short string (length <= 12):  ZERO heap allocation
@@ -308,10 +308,10 @@ Long string (length > 12):    4-byte inline prefix + tagged 8-byte pointer
                                               (above 52-bit addresses, below Android Arm TBI/MTE top byte!)
 ```
 
-### Where it lives in JAyoTee
-- `runtime/jyt_str.h` & `runtime/jyt_str.c` — exact 16-byte `JytStr` representation (`JYT_STR_INLINE_MAX = 12`), 32-byte refcounted `JytStrSdsHeader`, immortal string literals, and zero-copy `BORROWED` slices.
-- `runtime/jyt_rt_strings.c` — string runtime helpers.
-- `stdlib/JytMirPhysical.jyt` — lowers `String` values to unboxed `String16` register carriers.
+### Where it lives in Heyon
+- `runtime/hey_str.h` & `runtime/hey_str.c` — exact 16-byte `HeyStr` representation (`HEY_STR_INLINE_MAX = 12`), 32-byte refcounted `HeyStrSdsHeader`, immortal string literals, and zero-copy `BORROWED` slices.
+- `runtime/hey_rt_strings.c` — string runtime helpers.
+- `stdlib/HeyMirPhysical.hey` — lowers `String` values to unboxed `String16` register carriers.
 
 ### Go deeper
 - Thomas Neumann and Michael Freitag, [*Umbra: A Disk-Based System with In-Memory Performance*](https://db.in.tum.de/~freitag/papers/p29-neumann-cidr20.pdf) (CIDR 2020) — introduced German Strings.
@@ -326,7 +326,7 @@ Long string (length > 12):    4-byte inline prefix + tagged 8-byte pointer
 ### Plain-English picture
 In a dynamic hash-map object, writing `user.email` hashes the string `"email"`, probes a hash table, checks for collisions, and pulls out the value — every single time the line runs.
 
-Instead, JAyoTee notices that almost all records created at the same spot have the exact same keys in the exact same order (for example `{id, name, email}`). Those records share a single **Shape** (also called a **Hidden Class** or **Map** in Self/V8): a compact blueprint saying *"shape #42 always puts `id` in slot 0, `name` in slot 1, and `email` in slot 2."* Each record then stores just a flat C array of values plus its integer `shape_id`.
+Instead, Heyon notices that almost all records created at the same spot have the exact same keys in the exact same order (for example `{id, name, email}`). Those records share a single **Shape** (also called a **Hidden Class** or **Map** in Self/V8): a compact blueprint saying *"shape #42 always puts `id` in slot 0, `name` in slot 1, and `email` in slot 2."* Each record then stores just a flat C array of values plus its integer `shape_id`.
 
 Now add an **Inline Cache (IC)**: right next to the `user.email` call site, the compiler reserves one 64-bit atomic sticky note storing `(last_seen_shape_id, slot_index)`. Next time that line runs:
 1. Load the sticky note (`atomic_load_relaxed`).
@@ -336,7 +336,7 @@ Now add an **Inline Cache (IC)**: right next to the `user.email` call site, the 
 
 ### Tiny example
 
-```jayotee
+```heyon
 # Every User record shares one shape_id (say, #42):
 #   slot 0 -> name, slot 1 -> score
 fn top_score(users)
@@ -350,9 +350,9 @@ fn top_score(users)
 end
 ```
 
-### Where it lives in JAyoTee
-- `runtime/jyt_rt_containers.c` — shaped record layout (`JytJsonObject`, `shape_id`, `jyt_json_shaped_values`), the C fast-path borrow IC (`jyt_llvm_field_borrow_flat_ic_into` + `noinline` slow path `jyt_llvm_field_borrow_flat_ic_slow`), and the `v0.1.7` zero-boxing record-array field ICs (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`; see [Concept 16](#16-flat-unboxed-record-arrays-jyt_array_repr_record-aos-value-types)).
-- `stdlib/JytMirLlvm.jyt` — emits per-site atomic IC globals and calls the fast path so LLVM ThinLTO inlines those 5 instructions directly into the compiled loop.
+### Where it lives in Heyon
+- `runtime/hey_rt_containers.c` — shaped record layout (`HeyJsonObject`, `shape_id`, `hey_json_shaped_values`), the C fast-path borrow IC (`hey_llvm_field_borrow_flat_ic_into` + `noinline` slow path `hey_llvm_field_borrow_flat_ic_slow`), and the `v0.1.7` zero-boxing record-array field ICs (`hey_llvm_array_borrow_record_field_ic_into`, `hey_llvm_array_get_record_field_i64_ic`; see [Concept 16](#16-flat-unboxed-record-arrays-hey_array_repr_record-aos-value-types)).
+- `stdlib/HeyMirLlvm.hey` — emits per-site atomic IC globals and calls the fast path so LLVM ThinLTO inlines those 5 instructions directly into the compiled loop.
 
 ### Go deeper
 - Craig Chambers, David Ungar, and Elgin Lee, [*An Efficient Implementation of SELF, a Dynamically-Typed Object-Oriented Language Based on Prototypes*](https://dl.acm.org/doi/10.1145/74877.74884) (OOPSLA 1989) — invented hidden classes ("maps").
@@ -366,25 +366,25 @@ end
 **Status:** Live in `v0.1.7`
 
 ### Plain-English picture
-Writing a world-class machine-code generator for ARM64, x86_64, macOS, Linux, Windows, iOS, and Android from scratch takes decades. Instead, once JAyoTee's own MIR verifier finishes checking safety, ownership, and types, `JytMirLlvm` emits **LLVM IR** (`.ll`) — a clean, typed, portable assembly language annotated with `!alias.scope` / `!noalias` (memory aliasing), `!prof` (branch weights), `!llvm.loop` (loop optimization hints), `alwaysinline`, and `musttail`.
+Writing a world-class machine-code generator for ARM64, x86_64, macOS, Linux, Windows, iOS, and Android from scratch takes decades. Instead, once Heyon's own MIR verifier finishes checking safety, ownership, and types, `HeyMirLlvm` emits **LLVM IR** (`.ll`) — a clean, typed, portable assembly language annotated with `!alias.scope` / `!noalias` (memory aliasing), `!prof` (branch weights), `!llvm.loop` (loop optimization hints), `alwaysinline`, and `musttail`.
 
 Then **LLVM** takes over:
 1. **`opt -O3`** runs decades of battle-tested optimizations: inlining, loop vectorization (NEON / AVX), constant folding, dead-code elimination, and tail-call elimination (`musttail`).
 2. **`llc`** lowers the optimized IR into native ARM64 or x86_64 machine code.
 3. **`lld`** links your executable hermetically (bundled inside the slim SDK — no system `clang` required!).
 
-**So what is ThinLTO, and why is it a superpower for JAyoTee?**
-Normally, a compiler optimizes your `.jyt` code in Room A and compiles the C runtime (`runtime/jyt_rt_containers.c`, etc.) separately in Room B. Because Room A can't see inside Room B, every call to a tiny runtime helper (like our 5-instruction shaped-record IC!) pays a full function-call boundary. Full Link-Time Optimization (LTO) fixes this by merging *everything* into one giant room, which eats RAM and slows builds to a crawl.
+**So what is ThinLTO, and why is it a superpower for Heyon?**
+Normally, a compiler optimizes your `.hey` code in Room A and compiles the C runtime (`runtime/hey_rt_containers.c`, etc.) separately in Room B. Because Room A can't see inside Room B, every call to a tiny runtime helper (like our 5-instruction shaped-record IC!) pays a full function-call boundary. Full Link-Time Optimization (LTO) fixes this by merging *everything* into one giant room, which eats RAM and slows builds to a crawl.
 
-**ThinLTO** gives you the best of both worlds: JAyoTee pre-compiles its C runtime members with `-flto=thin` into a cached bitcode archive (`libjyt_rt_thinlto.a`) containing tiny cross-module summaries. At link time, `lld` imports *only* the hot C helper bodies (like `jyt_llvm_field_borrow_flat_ic_into`) straight into your compiled JAyoTee loops in parallel — unlocking full cross-language inlining in milliseconds!
+**ThinLTO** gives you the best of both worlds: Heyon pre-compiles its C runtime members with `-flto=thin` into a cached bitcode archive (`libhey_rt_thinlto.a`) containing tiny cross-module summaries. At link time, `lld` imports *only* the hot C helper bodies (like `hey_llvm_field_borrow_flat_ic_into`) straight into your compiled Heyon loops in parallel — unlocking full cross-language inlining in milliseconds!
 
-And when you just want an instant edit-compile-run loop during development, `jayotee build --dev --tier0` skips LLVM `-O3` altogether and emits native Mach-O/ELF code straight from pure JAyoTee (`JytMirTier0.jyt`).
+And when you just want an instant edit-compile-run loop during development, `heyon build --dev --tier0` skips LLVM `-O3` altogether and emits native Mach-O/ELF code straight from pure Heyon (`HeyMirTier0.hey`).
 
-### Where it lives in JAyoTee
-- `stdlib/JytMirLlvm.jyt` — deterministic LLVM IR encoder (`!alias.scope`/`!noalias`, `!prof`, `!llvm.loop`, `alwaysinline`, `musttail`).
-- `stdlib/JytMirTier0.jyt` — pure-JAyoTee Tier-0 native dev backend.
-- `Makefile` & `runtime/jyt_rt_member_*.c` — builds `libjyt_rt_thinlto.a` with `-flto=thin`.
-- `tools/jyt_codegen_sdk.jyt` — packages hermetic `opt`, `llc`, and `lld` into the zero-dependency slim SDK.
+### Where it lives in Heyon
+- `stdlib/HeyMirLlvm.hey` — deterministic LLVM IR encoder (`!alias.scope`/`!noalias`, `!prof`, `!llvm.loop`, `alwaysinline`, `musttail`).
+- `stdlib/HeyMirTier0.hey` — pure-Heyon Tier-0 native dev backend.
+- `Makefile` & `runtime/hey_rt_member_*.c` — builds `libhey_rt_thinlto.a` with `-flto=thin`.
+- `tools/hey_codegen_sdk.hey` — packages hermetic `opt`, `llc`, and `lld` into the zero-dependency slim SDK.
 
 ### Go deeper
 - Chris Lattner and Vikram Adve, [*LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation*](https://llvm.org/pubs/2004-01-30-CGO-LLVM.html) (CGO 2004).
@@ -398,31 +398,31 @@ And when you just want an instant edit-compile-run loop during development, `jay
 **Status:** Live in `v0.1.7`
 
 ### Plain-English picture
-JAyoTee's compiler is written in **JAyoTee itself** (`stdlib/Jyt*.jyt` + `tools/jyt_selfc_pipeline.jyt`). Wait — if the compiler is written in JAyoTee, how do you compile it on a brand-new computer that doesn't already have JAyoTee installed? That's the classic **chicken-and-egg bootstrap problem**!
+Heyon's compiler is written in **Heyon itself** (`stdlib/Hey*.hey` + `tools/hey_selfc_pipeline.hey`). Wait — if the compiler is written in Heyon, how do you compile it on a brand-new computer that doesn't already have Heyon installed? That's the classic **chicken-and-egg bootstrap problem**!
 
 And there's a second, deeper problem Ken Thompson famously warned about in *Reflections on Trusting Trust* (1984): how do you prove a pre-built compiler binary hasn't drifted from its source code (or hidden a secret backdoor)?
 
-JAyoTee solves both cleanly with a **3-Stage Cold Bootstrap & Fixpoint Proof**:
+Heyon solves both cleanly with a **3-Stage Cold Bootstrap & Fixpoint Proof**:
 
 ```mermaid
 flowchart LR
     SEED["Stage 0: Portable C11 Seed (seed/*.c.tar.xz + bootstrap.c)"] -->|C11 compiler| S1["Stage 1 Compiler"]
-    S1 -->|"compiles stdlib/Jyt*.jyt via LLVM"| S2["Stage 2 Compiler"]
+    S1 -->|"compiles stdlib/Hey*.hey via LLVM"| S2["Stage 2 Compiler"]
     S2 -->|"compiles exact same source again"| S3["Stage 3 Compiler"]
     S2 -.->|"SHA-256 byte-for-byte equal!"| CHECK["Fixpoint Verified: Stage 2 == Stage 3"]
     S3 -.-> CHECK
 ```
 
-1. **Stage 0 → Stage 1:** An ordinary system C11 compiler decompresses and compiles our committed portable C11 seed (`bootstrap.c` + `seed/jyt_selfc_pipeline.c.tar.xz` + `seed/jyt_resolve.c.tar.xz`, emitted by `stdlib/JytMirC.jyt` and verified by `seed/SHA256SUMS`). That gives you a working **Stage 1** compiler from cold metal with zero pre-installed JAyoTee binary.
-2. **Stage 1 → Stage 2:** Stage 1 compiles the pure-JAyoTee compiler source through LLVM to produce **Stage 2**.
+1. **Stage 0 → Stage 1:** An ordinary system C11 compiler decompresses and compiles our committed portable C11 seed (`bootstrap.c` + `seed/hey_selfc_pipeline.c.tar.xz` + `seed/hey_resolve.c.tar.xz`, emitted by `stdlib/HeyMirC.hey` and verified by `seed/SHA256SUMS`). That gives you a working **Stage 1** compiler from cold metal with zero pre-installed Heyon binary.
+2. **Stage 1 → Stage 2:** Stage 1 compiles the pure-Heyon compiler source through LLVM to produce **Stage 2**.
 3. **Stage 2 → Stage 3:** Stage 2 compiles the *exact same* compiler source again to produce **Stage 3**.
 4. **Fixpoint Proof:** If **Stage 2 and Stage 3 are byte-for-byte identical**, you have mathematical proof that the compiler is deterministic, self-consistent, and independent of the C seed that woke it up!
 
-### Where it lives in JAyoTee
-- `bootstrap.c` & `runtime/jyt_xz_boot.h` — minimal C11 cold-bootstrap driver.
-- `stdlib/JytMirC.jyt` — deterministic C11 encoder used exclusively to refresh `seed/`.
-- `seed/manifest.json`, `seed/SHA256SUMS`, `seed/jyt_selfc_pipeline.c.tar.xz`, `seed/jyt_resolve.c.tar.xz`.
-- `tools/jyt_selfc_pipeline.jyt` & `Makefile` — full Stage 1 / Stage 2 / Stage 3 fixpoint build targets.
+### Where it lives in Heyon
+- `bootstrap.c` & `runtime/hey_xz_boot.h` — minimal C11 cold-bootstrap driver.
+- `stdlib/HeyMirC.hey` — deterministic C11 encoder used exclusively to refresh `seed/`.
+- `seed/manifest.json`, `seed/SHA256SUMS`, `seed/hey_selfc_pipeline.c.tar.xz`, `seed/hey_resolve.c.tar.xz`.
+- `tools/hey_selfc_pipeline.hey` & `Makefile` — full Stage 1 / Stage 2 / Stage 3 fixpoint build targets.
 
 ### Go deeper
 - Ken Thompson, [*Reflections on Trusting Trust*](https://www.cs.cmu.edu/~rdriley/487/papers/Thompson_1984_ReflectionsonTrustingTrust.pdf) (ACM Turing Award Lecture, 1984).
@@ -431,40 +431,40 @@ flowchart LR
 
 ---
 
-## 11. Actor Model, Isolated Mailboxes, Single-Writer SQLite & Synchronous Group Commit (`JytRailsWriter`)
+## 11. Actor Model, Isolated Mailboxes, Single-Writer SQLite & Synchronous Group Commit (`HeyRailsWriter`)
 
-**Status:** Core Actors/Workers/Jobs live in `v0.1.7`; `JytRailsWriter` pattern live in ecosystem package `pkg:jyt_rails` (over `pkg:jyt_sqlite3`)
+**Status:** Core Actors/Workers/Jobs live in `v0.1.7`; `HeyRailsWriter` pattern live in ecosystem package `pkg:hey_rails` (over `pkg:hey_sqlite3`)
 
 ### Plain-English picture
 Sharing mutable memory across threads with mutex locks is like putting 20 chefs in one tiny kitchen with a single knife — you spend half your life deadlocked or hunting heisenbugs.
 
 **The Actor Model** (Carl Hewitt, 1973; battle-tested for decades in Erlang/OTP) flips the script:
 - Every **actor** is an isolated specialist with its own private state and a **bounded mailbox** (an inbox queue).
-- Actors communicate *only* by sending immutable messages (which JAyoTee moves with **zero-copy last-use transfer** when the sender no longer needs the value!).
+- Actors communicate *only* by sending immutable messages (which Heyon moves with **zero-copy last-use transfer** when the sender no longer needs the value!).
 - Each actor processes **one message turn at a time** on a demand-paged 512 KB virtual fiber stack with a hardware guard page. If an actor crashes, links, monitors, and supervisors catch it cleanly instead of corrupting another actor's state.
-- For stateless parallel fan-out, JAyoTee adds **stateless `workers`** and runtime-managed **`Jobs`** (bounded queues, retries, cancellation, receipts, CoDel adaptive scaling, and durable WAL/quorum replay in `JobsCluster`).
+- For stateless parallel fan-out, Heyon adds **stateless `workers`** and runtime-managed **`Jobs`** (bounded queues, retries, cancellation, receipts, CoDel adaptive scaling, and durable WAL/quorum replay in `JobsCluster`).
 
-**How this unlocks blazing-fast SQLite (`JytRailsWriter`):**
+**How this unlocks blazing-fast SQLite (`HeyRailsWriter`):**
 SQLite in **WAL (Write-Ahead Log)** mode allows unlimited concurrent readers, but only **one writer at a time**. In traditional multithreaded web apps, 20 simultaneous HTTP writes slam into `SQLITE_BUSY` errors or pay 20 separate disk `fsync` stalls.
 
-Using JAyoTee's Actor Model + Native ABI v2, the ecosystem package `pkg:jyt_rails` (`JytRailsWriter`, layered on `pkg:jyt_sqlite3`) puts **one dedicated Writer Actor** in charge of the SQLite write connection:
+Using Heyon's Actor Model + Native ABI v2, the ecosystem package `pkg:hey_rails` (`HeyRailsWriter`, layered on `pkg:hey_sqlite3`) puts **one dedicated Writer Actor** in charge of the SQLite write connection:
 
 ```mermaid
 flowchart LR
     R1["Web Request 1"] --> MB["Writer Actor Mailbox"]
     R2["Web Request 2"] --> MB
     R3["Web Request 3"] --> MB
-    MB -->|"drains batch into ONE transaction"| W["JytRailsWriter Actor"]
+    MB -->|"drains batch into ONE transaction"| W["HeyRailsWriter Actor"]
     W -->|"single fsync (Group Commit)"| WAL["SQLite WAL File"]
     W -->|"replies to all 3 callers"| R1
     CP["Checkpointer Actor"] -.->|"passive checkpoint"| WAL
 ```
 
-When 20 web requests send write messages during the same millisecond, `JytRailsWriter` sweeps all waiting writes from its mailbox into **one single `BEGIN ... COMMIT` transaction** (**Synchronous Group Commit**) — paying **one disk `fsync` for 20 callers**, eliminating `SQLITE_BUSY` contention, and letting a separate checkpointer actor run non-blocking passive WAL checkpoints on the side!
+When 20 web requests send write messages during the same millisecond, `HeyRailsWriter` sweeps all waiting writes from its mailbox into **one single `BEGIN ... COMMIT` transaction** (**Synchronous Group Commit**) — paying **one disk `fsync` for 20 callers**, eliminating `SQLITE_BUSY` contention, and letting a separate checkpointer actor run non-blocking passive WAL checkpoints on the side!
 
-### Where it lives in JAyoTee
-- **Core (`v0.1.7`):** `stdlib/Actor.jyt`, `stdlib/Jobs.jyt`, `stdlib/JobsCluster.jyt`, `runtime/jyt_rt_actors.c`, `runtime/jyt_rt_workers_jobs.c`, `runtime/jyt_native_abi.h`, `runtime/pal_ffi.c`.
-- **Ecosystem (`pkg:jyt_rails` + `pkg:jyt_sqlite3`):** `JytRailsWriter` (`writer.jyt` / `database.jyt`), built strictly over core Actors and Native ABI v2 (see [Database integration foundations](developers/databases.md)).
+### Where it lives in Heyon
+- **Core (`v0.1.7`):** `stdlib/Actor.hey`, `stdlib/Jobs.hey`, `stdlib/JobsCluster.hey`, `runtime/hey_rt_actors.c`, `runtime/hey_rt_workers_jobs.c`, `runtime/hey_native_abi.h`, `runtime/pal_ffi.c`.
+- **Ecosystem (`pkg:hey_rails` + `pkg:hey_sqlite3`):** `HeyRailsWriter` (`writer.hey` / `database.hey`), built strictly over core Actors and Native ABI v2 (see [Database integration foundations](developers/databases.md)).
 
 ### Go deeper
 - Carl Hewitt, Peter Bishop, and Richard Steiger, [*A Universal Modular ACTOR Formalism for Artificial Intelligence*](https://ijcai.org/Proceedings/73/Papers/027B.pdf) (IJCAI 1973).
@@ -483,7 +483,7 @@ If a web server spawns one OS thread per open TCP connection, 50,000 idle browse
 
 **Evented non-blocking I/O** assigns one lean event loop per CPU core (**thread-per-core, shared-nothing**). Instead of blocking a thread while waiting for network bytes, the OS kernel hands the loop a live notification list of *only* the sockets that actually have data ready — and our shared actor netpoller parks waiting actor fibers cleanly so worker threads stay 100% busy doing useful work:
 
-| Platform | Kernel Mechanism in JAyoTee | How It Works |
+| Platform | Kernel Mechanism in Heyon | How It Works |
 |---|---|---|
 | **macOS / BSD** | `kqueue` (`EVFILT_READ` / `EV_ONESHOT`) | Batched changelists register & harvest hundreds of socket events in one syscall. |
 | **Linux (classic)** | `epoll` (`epoll_wait` + `eventfd`) | `O(1)` readiness queue per core with zero linear `fd_set` scanning. |
@@ -491,14 +491,14 @@ If a web server spawns one OS thread per open TCP connection, 50,000 idle browse
 | **Windows** | `IOCP` (`GetQueuedCompletionStatus`) | Proactor completion ports delivering finished overlapped I/O directly to worker threads. |
 
 **And why `AF_UNIX` local sockets?**
-When a reverse proxy (like Nginx/Caddy) talks to a JAyoTee web server on the *same machine*, sending packets over `127.0.0.1` still drags every byte through the full TCP/IP checksum, routing, and port-table stack. An **`AF_UNIX`** domain socket (`unix:///tmp/app.sock`) is a direct in-kernel byte pipe — skipping TCP/IP completely and unlocking multi-million-request-per-second local throughput (paired with zero-`memmove` HTTP/1.1 pipeline draining and 16 KiB coalesced writes).
+When a reverse proxy (like Nginx/Caddy) talks to a Heyon web server on the *same machine*, sending packets over `127.0.0.1` still drags every byte through the full TCP/IP checksum, routing, and port-table stack. An **`AF_UNIX`** domain socket (`unix:///tmp/app.sock`) is a direct in-kernel byte pipe — skipping TCP/IP completely and unlocking multi-million-request-per-second local throughput (paired with zero-`memmove` HTTP/1.1 pipeline draining and 16 KiB coalesced writes).
 
-### Where it lives in JAyoTee
-- `runtime/jyt_rt_actors.c` — global shared actor netpoller (`kqueue` / `epoll` / Windows `WSAPoll`+IOCP).
-- `runtime/pal_web.c` & `runtime/jyt_runtime_web_shard_loop.inc` — thread-per-core shared-nothing `kqueue`/`epoll` HTTP/1.1 shards + first-class `AF_UNIX` (`unix://`) listeners.
-- `runtime/jyt_runtime_web_uring.inc` — Linux `io_uring` batched submission/completion ring engine.
-- `runtime/jyt_windows_iocp.c` — Windows IOCP completion loop.
-- `stdlib/Web.jyt` — pure-JAyoTee HTTP routing and single-pass `:param` matching on top of the OS PAL.
+### Where it lives in Heyon
+- `runtime/hey_rt_actors.c` — global shared actor netpoller (`kqueue` / `epoll` / Windows `WSAPoll`+IOCP).
+- `runtime/pal_web.c` & `runtime/hey_runtime_web_shard_loop.inc` — thread-per-core shared-nothing `kqueue`/`epoll` HTTP/1.1 shards + first-class `AF_UNIX` (`unix://`) listeners.
+- `runtime/hey_runtime_web_uring.inc` — Linux `io_uring` batched submission/completion ring engine.
+- `runtime/hey_windows_iocp.c` — Windows IOCP completion loop.
+- `stdlib/Web.hey` — pure-Heyon HTTP routing and single-pass `:param` matching on top of the OS PAL.
 
 ### Go deeper
 - Dan Kegel, [*The C10K Problem*](http://www.kegel.com/c10k.html) (1999) — the essay that launched modern evented servers.
@@ -508,40 +508,40 @@ When a reverse proxy (like Nginx/Caddy) talks to a JAyoTee web server on the *sa
 
 ---
 
-## 13. Heterogeneous Compute (AMX / Accelerate / OpenBLAS, Metal MPS, CUDA / cuBLAS) & How JAyoTee Relates to Mojo & MLIR
+## 13. Heterogeneous Compute (AMX / Accelerate / OpenBLAS, Metal MPS, CUDA / cuBLAS) & How Heyon Relates to Mojo & MLIR
 
 **Status:** Live in `v0.1.7` (with lazy CPU-only GPU probe deferral!)
 
 ### Plain-English picture
 Launching work on a GPU isn't free — encoding a Metal or CUDA command buffer costs microseconds of overhead, and even *initializing* Metal or CUDA at process startup wastes milliseconds if your program only runs CPU math. Multiplying two tiny `16×16` matrices on a GPU is actually *slower* than running them on Apple Silicon's built-in **AMX** matrix coprocessor (via Accelerate) or CPU **OpenBLAS**. Conversely, multiplying two `2048×2048` matrices on a GPU is orders of magnitude faster!
 
-JAyoTee (`v0.1.7`) ships **one unified, deterministic, roofline-calibrated device policy** (`jyt_tensor_policy_choose` in `runtime/pal_tensor_policy.inc`) with **lazy CPU/GPU backend initialization** (`jyt_tensor_cpu_backends_ensure` / `jyt_tensor_backends_ensure_for_dev` in `runtime/pal_tensor.c`):
+Heyon (`v0.1.7`) ships **one unified, deterministic, roofline-calibrated device policy** (`hey_tensor_policy_choose` in `runtime/pal_tensor_policy.inc`) with **lazy CPU/GPU backend initialization** (`hey_tensor_cpu_backends_ensure` / `hey_tensor_backends_ensure_for_dev` in `runtime/pal_tensor.c`):
 - **Calibrated lazily and deterministically:** CPU-only workloads initialize only CPU/BLAS capabilities and never probe Metal or CUDA; GPU discovery runs once on demand for GPU-eligible shapes/devices.
 - **100% deterministic:** zero flaky warm-up counters or hidden flips. Small/memory-bound ops stay on CPU; large compute-bound ops dispatch automatically to Metal or CUDA.
 - **Fail-loud explicit control:** asking explicitly for `Device.gpu()` with an unsupported dtype (like `f64` on Metal) fails loudly instead of silently downcasting your precision behind your back.
-- **Compiler-native `@gpu kernel fn`:** `stdlib/JytGpuCodegen.jyt` verifies GPU legality at compile time and compiles annotated JAyoTee kernels directly into **Metal Shading Language (MSL)**, **NVPTX** (NVIDIA), **AMDGCN**, and **SPIR-V**.
+- **Compiler-native `@gpu kernel fn`:** `stdlib/HeyGpuCodegen.hey` verifies GPU legality at compile time and compiles annotated Heyon kernels directly into **Metal Shading Language (MSL)**, **NVPTX** (NVIDIA), **AMDGCN**, and **SPIR-V**.
 
-### Honest Comparison: What are Mojo & MLIR, and How Does JAyoTee Relate?
+### Honest Comparison: What are Mojo & MLIR, and How Does Heyon Relate?
 
-Developers often ask: *"Does JAyoTee use MLIR like Mojo?"* Here is the straight, honest answer:
+Developers often ask: *"Does Heyon use MLIR like Mojo?"* Here is the straight, honest answer:
 
 - **What MLIR is** (Chris Lattner et al., CGO 2021): **Multi-Level Intermediate Representation** is an LLVM umbrella framework that lets compiler authors define stacks of composable "dialects" (`linalg` → `affine` → `scf` → `gpu` → `llvm`) so high-level math lowers gradually all the way to silicon.
 - **What Mojo is** (Modular): a Python-family systems/AI language built directly *on top of* MLIR and LLVM, bringing value semantics, ownership/borrowing, and compile-time metaprogramming to CPUs and GPUs.
 
-| Idea | Mojo + MLIR | JAyoTee (`v0.1.7`) |
+| Idea | Mojo + MLIR | Heyon (`v0.1.7`) |
 |---|---|---|
 | **Progressive multi-level lowering** | Extensible C++ MLIR dialects → LLVM | Clean, self-hosted 4-level stack: **Core AST → Typed HIR → SSA MIR → LLVM IR / GPU targets** |
 | **Memory model** | Value semantics + ownership/borrowing (no GC) | Immutable values + Perceus RC/reuse + regions + borrowing (no GC) |
 | **Heterogeneous CPU/GPU compute** | MLIR GPU dialects + MAX runtime | Roofline `auto` dispatch (Accelerate AMX / OpenBLAS / Metal MPS / CUDA cuBLAS) + compiler-native `@gpu kernel fn` |
-| **Compiler footprint & self-hosting** | Depends on full C++ MLIR + LLVM stack | **100% self-hosted in JAyoTee**; targets standard LLVM IR (`opt`/`llc`/`lld`) + GPU targets directly — **zero MLIR C++ dependency**, keeping the compiler small, auditable, and shippable in a tiny slim SDK! |
+| **Compiler footprint & self-hosting** | Depends on full C++ MLIR + LLVM stack | **100% self-hosted in Heyon**; targets standard LLVM IR (`opt`/`llc`/`lld`) + GPU targets directly — **zero MLIR C++ dependency**, keeping the compiler small, auditable, and shippable in a tiny slim SDK! |
 
-In short: JAyoTee borrows the **architectural wisdom** of multi-level IRs and Mojo-style ownership + heterogeneous compute, while intentionally skipping MLIR's multi-million-line C++ complexity so the entire compiler stays self-hosted and crystal clear.
+In short: Heyon borrows the **architectural wisdom** of multi-level IRs and Mojo-style ownership + heterogeneous compute, while intentionally skipping MLIR's multi-million-line C++ complexity so the entire compiler stays self-hosted and crystal clear.
 
-### Where it lives in JAyoTee
-- `runtime/pal_tensor_policy.inc` — single capability-calibrated deterministic roofline policy (`jyt_tensor_policy_choose`).
+### Where it lives in Heyon
+- `runtime/pal_tensor_policy.inc` — single capability-calibrated deterministic roofline policy (`hey_tensor_policy_choose`).
 - `runtime/pal_tensor.c`, `runtime/pal_tensor_api.inc`, `runtime/pal_tensor_matmul.inc`, `runtime/pal_tensor_ops.inc`, `runtime/pal_tensor_graph.inc`, `runtime/pal_tensor_metal_cuda.inc` — Accelerate AMX, OpenBLAS, Metal MPS, fused Metal/CUDA graphs, and row-wise reductions (`argmax_rows`, `top_k_rows`).
-- `stdlib/JytGpuCodegen.jyt`, `stdlib/Gpu.jyt`, `runtime/pal_gpu_kernel.c` — compile-time GPU legality verifier and MSL / NVPTX / AMDGCN / SPIR-V emitter.
-- `stdlib/Tensor.jyt` & `stdlib/Matrix.jyt` — user-facing APIs.
+- `stdlib/HeyGpuCodegen.hey`, `stdlib/Gpu.hey`, `runtime/pal_gpu_kernel.c` — compile-time GPU legality verifier and MSL / NVPTX / AMDGCN / SPIR-V emitter.
+- `stdlib/Tensor.hey` & `stdlib/Matrix.hey` — user-facing APIs.
 
 ### Go deeper
 - Chris Lattner, Mehdi Amini, Uday Bondhugula, Albert Cohen, Andy Davis, Jacques Pienaar, River Riddle, Tatiana Shpeisman, Nicolas Vasilache, and Oleksandr Zinenko, [*MLIR: Scaling Compiler Infrastructure for Domain Specific Computation*](https://arxiv.org/abs/2002.11054) (CGO 2021).
@@ -567,9 +567,9 @@ NIST standardized two lattice-based replacements in August 2024:
 
 ### What is live in `v0.1.7` vs on deck
 - **Live in `v0.1.7`:**
-  - `stdlib:Crypto` (`stdlib/Crypto.jyt`, `runtime/pal_crypto.c`) provides **AES-256-GCM AEAD** (`Crypto.encrypt` / `Crypto.decrypt`), **SHA-256**, **Argon2id** (via OpenSSL 3.2+ dynamic `dlopen`), **scrypt**, **PBKDF2**, **CSPRNG** (`Crypto.random_bytes`), and constant-time comparison (`Crypto.constant_time_equal?`).
+  - `stdlib:Crypto` (`stdlib/Crypto.hey`, `runtime/pal_crypto.c`) provides **AES-256-GCM AEAD** (`Crypto.encrypt` / `Crypto.decrypt`), **SHA-256**, **Argon2id** (via OpenSSL 3.2+ dynamic `dlopen`), **scrypt**, **PBKDF2**, **CSPRNG** (`Crypto.random_bytes`), and constant-time comparison (`Crypto.constant_time_equal?`).
   - `stdlib:Secret` redacts sensitive values automatically in logs/JSON and triggers the compiler's `[secret_equality]` warning if you ever accidentally compare secrets with `==`.
-  - `stdlib:Tls` (`runtime/pal_net_tls.c`, `runtime/jyt_openssl_abi.h`) delegates dynamically to the host TLS stack (OpenSSL 3 via zero-header `dlopen`, Apple `Network.framework`, or Windows Schannel) — so on systems running OpenSSL 3.5+ or modern OS TLS stacks, TLS 1.3 automatically negotiates hybrid **`X25519MLKEM768`** key exchange with zero recompilation.
+  - `stdlib:Tls` (`runtime/pal_net_tls.c`, `runtime/hey_openssl_abi.h`) delegates dynamically to the host TLS stack (OpenSSL 3 via zero-header `dlopen`, Apple `Network.framework`, or Windows Schannel) — so on systems running OpenSSL 3.5+ or modern OS TLS stacks, TLS 1.3 automatically negotiates hybrid **`X25519MLKEM768`** key exchange with zero recompilation.
 - **Planned for `v0.1.8+`:** Direct `stdlib:Crypto` / EVP APIs for **`ML-KEM` (FIPS 203)** encapsulation and **`ML-DSA` (FIPS 204)** signing/verification so packages and apps can sign artifacts and seal envelopes natively with post-quantum primitives.
 
 ### Go deeper
@@ -586,16 +586,16 @@ NIST standardized two lattice-based replacements in August 2024:
 **Status:** **LIVE in `v0.1.7`!**
 
 ### Plain-English picture
-Clean error handling in JAyoTee uses `Result` values (`{ok: true, value: ...}` or `{ok: false, error: ...}`) instead of hidden exceptions. That makes control flow honest and easy to read — until a parser, decoder, or tight math helper returns a `Result` ten million times per second. Previously, every single `Result.ok(x)` had to build a boxed shaped record in memory (even inside a region) just so the caller could immediately read `.ok` and `.value` and throw the wrapper away!
+Clean error handling in Heyon uses `Result` values (`{ok: true, value: ...}` or `{ok: false, error: ...}`) instead of hidden exceptions. That makes control flow honest and easy to read — until a parser, decoder, or tight math helper returns a `Result` ten million times per second. Previously, every single `Result.ok(x)` had to build a boxed shaped record in memory (even inside a region) just so the caller could immediately read `.ok` and `.value` and throw the wrapper away!
 
-In **`v0.1.7`**, `stdlib/JytMirResultAbi.jyt` runs a **closed-MIR interprocedural analysis** across your program's internal call graph:
-1. **Callee discovery:** It inspects every return site of an internal function over closed `JytIr` MIR opcodes. When every return path constructs a `Result` record (`ok`, `value`, `error`, `kind`, `code`) with a consistent ok-payload representation, the function qualifies for an **unboxed multi-return `__mret` sibling**.
+In **`v0.1.7`**, `stdlib/HeyMirResultAbi.hey` runs a **closed-MIR interprocedural analysis** across your program's internal call graph:
+1. **Callee discovery:** It inspects every return site of an internal function over closed `HeyIr` MIR opcodes. When every return path constructs a `Result` record (`ok`, `value`, `error`, `kind`, `code`) with a consistent ok-payload representation, the function qualifies for an **unboxed multi-return `__mret` sibling**.
 2. **Predecessor-closure CFG dominance:** At every call site, `mret_compute_ok_guards` / `mret_propagate_guarded` computes predecessor-closure dominance across the caller's control-flow graph to prove that every `.value` read is strictly dominated by an `ok == true` branch and every `.error` read is strictly dominated by an `ok == false` branch (with zero escaping references to the wrapper object).
-3. **ARM64 & x86_64 CPU-register multi-return:** `JytMirLlvm` emits an internal `__mret` sibling returning a first-class LLVM register aggregate — `{ i1, i64 }` (for `i64` / `bool`), `{ i1, double }` (for `f64`), `{ i1, ptr }` (for managed/boxed payloads), or `{ i1, [2 x i64] }` (for 16-byte German `JytStr`!). On both ARM64 (AAPCS64) and x86_64 (System V AMD64), those pairs travel straight back in CPU registers with **zero heap or region allocations** in hot loops — while the original boxed entrypoint stays available for dynamic or escaping callers!
+3. **ARM64 & x86_64 CPU-register multi-return:** `HeyMirLlvm` emits an internal `__mret` sibling returning a first-class LLVM register aggregate — `{ i1, i64 }` (for `i64` / `bool`), `{ i1, double }` (for `f64`), `{ i1, ptr }` (for managed/boxed payloads), or `{ i1, [2 x i64] }` (for 16-byte German `HeyStr`!). On both ARM64 (AAPCS64) and x86_64 (System V AMD64), those pairs travel straight back in CPU registers with **zero heap or region allocations** in hot loops — while the original boxed entrypoint stays available for dynamic or escaping callers!
 
 ### Tiny example & verified `v0.1.7` speedups
 
-```jayotee
+```heyon
 fn parse_port(n)
   if n < 1 or n > 65535
     return Result.error('port out of range')
@@ -622,11 +622,11 @@ flowchart LR
 - **`bool` `Result` hot loop:** **27.2× faster**
 - **`f64` `Result` hot loop:** **6.5× faster**
 - **3-deep `Result` propagation chain:** **4.8× faster**
-- **Self-hosted compiler itself:** **348 internal `__mret` functions** automatically lowered, accelerating the JAyoTee compiler itself by **14%**!
+- **Self-hosted compiler itself:** **348 internal `__mret` functions** automatically lowered, accelerating the Heyon compiler itself by **14%**!
 
-### Where it lives in JAyoTee
-- `stdlib/JytMirResultAbi.jyt` — closed-MIR interprocedural `Result` ABI analysis, return-site matching, predecessor-closure CFG dominance (`mret_propagate_guarded`), and call-site planning.
-- `stdlib/JytMirLlvm.jyt` — emits `__mret` register-returning siblings (`{ i1, i64 }`, `{ i1, double }`, `{ i1, ptr }`, `{ i1, [2 x i64] }`) and rewrites dominated call sites.
+### Where it lives in Heyon
+- `stdlib/HeyMirResultAbi.hey` — closed-MIR interprocedural `Result` ABI analysis, return-site matching, predecessor-closure CFG dominance (`mret_propagate_guarded`), and call-site planning.
+- `stdlib/HeyMirLlvm.hey` — emits `__mret` register-returning siblings (`{ i1, i64 }`, `{ i1, double }`, `{ i1, ptr }`, `{ i1, [2 x i64] }`) and rewrites dominated call sites.
 - `test/regression_unboxed_result_multi_return.sh` — end-to-end regression suite verifying register multi-return lowering and parity.
 
 ### Go deeper
@@ -636,17 +636,17 @@ flowchart LR
 
 ---
 
-## 16. Flat Unboxed Record Arrays (`JYT_ARRAY_REPR_RECORD` AoS Value Types)
+## 16. Flat Unboxed Record Arrays (`HEY_ARRAY_REPR_RECORD` AoS Value Types)
 
 **Status:** **LIVE in `v0.1.7`!** *(Contiguous AoS value layout live today; optional SoA columnar specialization on deck for `v0.1.8+`)*
 
 ### Plain-English picture
-Homogeneous arrays of numbers (`IntArray`, `FloatArray`, `BoolArray`) have long been stored as tight flat bytes in JAyoTee. But an array of a million records — like `[{id: 1, x: 1.5, y: 2.5}, ...]` — used to allocate a million separate shaped record objects scattered across memory and store an array of pointers to them. Every loop iteration chased a pointer to a cold cache line just to read one field!
+Homogeneous arrays of numbers (`IntArray`, `FloatArray`, `BoolArray`) have long been stored as tight flat bytes in Heyon. But an array of a million records — like `[{id: 1, x: 1.5, y: 2.5}, ...]` — used to allocate a million separate shaped record objects scattered across memory and store an array of pointers to them. Every loop iteration chased a pointer to a cold cache line just to read one field!
 
-In **`v0.1.7`**, JAyoTee introduces **`JYT_ARRAY_REPR_RECORD`** — a **contiguous Array-of-Structs (AoS)** backing buffer (`JytRecordArrayBuf`) inside `JytJsonArray`:
-1. **Zero-intermediate `push` fusion:** When `JytMirLlvm` sees straight-line `push(arr, {a: ..., b: ...})` of a flat record literal, it fuses the literal straight into the next contiguous slot of `JytRecordArrayBuf` — never allocating a temporary `JytJsonObject` on the heap!
-2. **Zero-boxing `arr[i].field` direct IC reads:** Scanning `arr[i].field` hits ThinLTO-inlined record-array inline caches (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`) that check the cached shape/slot and load directly from `buf + i * stride + field_offset` — **0 heap allocations during scans** and full hardware L1/L2 prefetching!
-3. **100% transparent value semantics (COW, widening, region & shared-freeze safety):** If you share the array across bindings or actors (`refs > 1` or frozen-shared), updates trigger copy-on-write automatically; if you push a record with a different shape or a non-record element, the array transparently widens to boxed storage — and when an array lives inside a lexical memory region, materialized objects allocate cleanly inside the owning array's region via `owner_array` (`jyt_json_shaped_new_uninit_for_array` / `jyt_region_carve_aux_for`) so region lifetimes stay 100% sound!
+In **`v0.1.7`**, Heyon introduces **`HEY_ARRAY_REPR_RECORD`** — a **contiguous Array-of-Structs (AoS)** backing buffer (`HeyRecordArrayBuf`) inside `HeyJsonArray`:
+1. **Zero-intermediate `push` fusion:** When `HeyMirLlvm` sees straight-line `push(arr, {a: ..., b: ...})` of a flat record literal, it fuses the literal straight into the next contiguous slot of `HeyRecordArrayBuf` — never allocating a temporary `HeyJsonObject` on the heap!
+2. **Zero-boxing `arr[i].field` direct IC reads:** Scanning `arr[i].field` hits ThinLTO-inlined record-array inline caches (`hey_llvm_array_borrow_record_field_ic_into`, `hey_llvm_array_get_record_field_i64_ic`) that check the cached shape/slot and load directly from `buf + i * stride + field_offset` — **0 heap allocations during scans** and full hardware L1/L2 prefetching!
+3. **100% transparent value semantics (COW, widening, region & shared-freeze safety):** If you share the array across bindings or actors (`refs > 1` or frozen-shared), updates trigger copy-on-write automatically; if you push a record with a different shape or a non-record element, the array transparently widens to boxed storage — and when an array lives inside a lexical memory region, materialized objects allocate cleanly inside the owning array's region via `owner_array` (`hey_json_shaped_new_uninit_for_array` / `hey_region_carve_aux_for`) so region lifetimes stay 100% sound!
 
 ### Layout comparison & verified `v0.1.7` speedups
 
@@ -654,7 +654,7 @@ In **`v0.1.7`**, JAyoTee introduces **`JYT_ARRAY_REPR_RECORD`** — a **contiguo
 Pointer-chasing array of records (pre-v0.1.7):
   [ ptr0 | ptr1 | ptr2 ]  --->  scattered heap objects (pointer chases + headers!)
 
-Flat unboxed AoS — JYT_ARRAY_REPR_RECORD (LIVE in v0.1.7):
+Flat unboxed AoS — HEY_ARRAY_REPR_RECORD (LIVE in v0.1.7):
   [ id0, x0, y0 | id1, x1, y1 | id2, x2, y2 ]  --> 1 contiguous block, 0 per-element headers!
 
 Future optional SoA layout (on deck for v0.1.8+):
@@ -668,9 +668,9 @@ Future optional SoA layout (on deck for v0.1.8+):
 - **−56.2% peak RSS** (more than half the memory footprint eliminated!)
 - **0 heap allocations** during `arr[i].field` scans
 
-### Where it lives in JAyoTee
-- `runtime/jyt_rt_internal.h` & `runtime/jyt_rt_containers.c` — `JYT_ARRAY_REPR_RECORD`, `JytRecordArrayBuf`, transparent COW/shared-freeze/widening, region-safe `owner_array` materialization (`jyt_json_shaped_new_uninit_for_array`), and zero-boxing field-scan ICs (`jyt_llvm_array_borrow_record_field_ic_into`, `jyt_llvm_array_get_record_field_i64_ic`).
-- `stdlib/JytMirLlvm.jyt` — straight-line `push(arr, {flat...})` fusion and `arr[i].field` direct IC lowering.
+### Where it lives in Heyon
+- `runtime/hey_rt_internal.h` & `runtime/hey_rt_containers.c` — `HEY_ARRAY_REPR_RECORD`, `HeyRecordArrayBuf`, transparent COW/shared-freeze/widening, region-safe `owner_array` materialization (`hey_json_shaped_new_uninit_for_array`), and zero-boxing field-scan ICs (`hey_llvm_array_borrow_record_field_ic_into`, `hey_llvm_array_get_record_field_i64_ic`).
+- `stdlib/HeyMirLlvm.hey` — straight-line `push(arr, {flat...})` fusion and `arr[i].field` direct IC lowering.
 - `test/regression_flat_record_arrays.sh` & `test/fixtures/native/flat_record_array_repr.c` — comprehensive COW, widening, region, and shared-freeze regression tests.
 
 ### Go deeper
@@ -681,44 +681,44 @@ Future optional SoA layout (on deck for v0.1.8+):
 
 ---
 
-## 17. Runtime-Boundary Discipline (Invariant 18: Pure-JAyoTee Stdlib vs. Thin Hardware/Buffer PAL)
+## 17. Runtime-Boundary Discipline (Invariant 18: Pure-Heyon Stdlib vs. Thin Hardware/Buffer PAL)
 
 **Status:** **LIVE in `v0.1.7`!**
 
 ### Plain-English picture
-When a standard library module feels slow, the tempting shortcut in any compiled language is: *"Just rewrite the whole JSON parser in C and call it from the runtime!"* That shortcut is a trap. Every parser or codec you drop into C becomes an opaque black box that LLVM can't specialize across callers, doubles the surface area for memory bugs, and steals motivation from making the compiler itself fast enough for *everyone's* JAyoTee code!
+When a standard library module feels slow, the tempting shortcut in any compiled language is: *"Just rewrite the whole JSON parser in C and call it from the runtime!"* That shortcut is a trap. Every parser or codec you drop into C becomes an opaque black box that LLVM can't specialize across callers, doubles the surface area for memory bugs, and steals motivation from making the compiler itself fast enough for *everyone's* Heyon code!
 
-In **`v0.1.7`**, JAyoTee draws — and **mechanically enforces via Invariant 18** (`test/gate_zero_cruft_architecture.rb`) — a razor-sharp architectural boundary:
-- **Codecs, formats, and high-level logic stay 100% pure JAyoTee** (`stdlib/`). Zero C JSON, YAML, Markdown, Base64, URL, or Hex parsers are permitted in `runtime/`, and the compiler is forbidden from secretly hijacking stdlib units into hidden C routines.
-- **The C OS/Hardware PAL (`runtime/`) stays razor-thin** — strictly narrow hardware primitives, OS syscalls, raw dense buffer transfers, and exact IEEE-754 bit-level math that cannot be expressed directly in portable JAyoTee yet.
+In **`v0.1.7`**, Heyon draws — and **mechanically enforces via Invariant 18** (`test/gate_zero_cruft_architecture.rb`) — a razor-sharp architectural boundary:
+- **Codecs, formats, and high-level logic stay 100% pure Heyon** (`stdlib/`). Zero C JSON, YAML, Markdown, Base64, URL, or Hex parsers are permitted in `runtime/`, and the compiler is forbidden from secretly hijacking stdlib units into hidden C routines.
+- **The C OS/Hardware PAL (`runtime/`) stays razor-thin** — strictly narrow hardware primitives, OS syscalls, raw dense buffer transfers, and exact IEEE-754 bit-level math that cannot be expressed directly in portable Heyon yet.
 
 ```mermaid
 flowchart TD
-    APP["Your App + Pure-JAyoTee stdlib/"] --> PURE["100% Pure JAyoTee (Compiled via MIR-SSA + LLVM -O3)"]
-    PURE --> J["Json.decode (~118 MB/s, 16x faster in pure JAyoTee!)"]
+    APP["Your App + Pure-Heyon stdlib/"] --> PURE["100% Pure Heyon (Compiled via MIR-SSA + LLVM -O3)"]
+    PURE --> J["Json.decode (~118 MB/s, 16x faster in pure Heyon!)"]
     PURE --> TJ["Tensor.from_json / from_json_with"]
     PURE --> BH["Bytes.hash_slice (64-bit word mixing)"]
     PURE -->|"narrow ThinLTO boundary (Invariant 18 enforced)"| PAL["Thin Hardware / Buffer / OS PAL (runtime/)"]
     PAL --> TB["Tensor.from_bytes_with / to_bytes + lazy CPU GPU probe"]
     PAL --> BF["Bytes.find_byte (64-bit SWAR + SIMD memchr)"]
-    PAL --> FP["jyt_float_parse_text (Clinger + Eisel-Lemire + strtod)"]
+    PAL --> FP["hey_float_parse_text (Clinger + Eisel-Lemire + strtod)"]
     PAL --> SF["Streams.fold_lines (per-handle lock-free shared_cross_thread)"]
 ```
 
 Look how well that discipline pays off in **`v0.1.7`**:
-- **Pure-JAyoTee `Json.decode`:** Rewriting the decoder cleanly in idiomatic pure JAyoTee (powered by unboxed `Result`, flat arrays, and `Bytes.find_byte` / `jyt_float_parse_text`) made `Json.decode` **16× faster — reaching ~118 MB/s in 100% pure JAyoTee** with zero C JSON parser!
-- **Pure-JAyoTee `Tensor.from_json*` & `Bytes.hash_slice`:** All JSON tensor decoding and 64-bit byte-slice hashing live in readable, auditable `stdlib/Tensor.jyt` and `stdlib/Bytes.jyt`.
+- **Pure-Heyon `Json.decode`:** Rewriting the decoder cleanly in idiomatic pure Heyon (powered by unboxed `Result`, flat arrays, and `Bytes.find_byte` / `hey_float_parse_text`) made `Json.decode` **16× faster — reaching ~118 MB/s in 100% pure Heyon** with zero C JSON parser!
+- **Pure-Heyon `Tensor.from_json*` & `Bytes.hash_slice`:** All JSON tensor decoding and 64-bit byte-slice hashing live in readable, auditable `stdlib/Tensor.hey` and `stdlib/Bytes.hey`.
 - **Thin PAL primitives that earn their keep in `runtime/`:**
-  - **`Tensor.from_bytes_with` / `Tensor.to_bytes`** (`runtime/pal_tensor_api.inc`): direct bulk byte-buffer loads/dumps for dense `f64`/`f32`/`i64` tensors, paired with a **lazy CPU-only GPU probe** (`jyt_tensor_cpu_backends_ensure` in `runtime/pal_tensor.c`) so CPU workloads pay zero Metal/CUDA init cost.
-  - **SWAR + SIMD `memchr` `Bytes.find_byte`** (`jyt_llvm_bytes_find_byte_i64` in `runtime/jyt_rt_bytes.c`): uses a 64-bit SWAR fast prefix for short spans (like newlines/delimiters) and falls straight into SIMD `memchr` for long spans.
-  - **Clinger + Eisel-Lemire exact float parsing** (`jyt_float_parse_text` in `runtime/jyt_rt_bigint.c`): bit-exact IEEE-754 decimal-to-`double` conversion on the fast path with `strtod` fallback for extreme edge cases.
+  - **`Tensor.from_bytes_with` / `Tensor.to_bytes`** (`runtime/pal_tensor_api.inc`): direct bulk byte-buffer loads/dumps for dense `f64`/`f32`/`i64` tensors, paired with a **lazy CPU-only GPU probe** (`hey_tensor_cpu_backends_ensure` in `runtime/pal_tensor.c`) so CPU workloads pay zero Metal/CUDA init cost.
+  - **SWAR + SIMD `memchr` `Bytes.find_byte`** (`hey_llvm_bytes_find_byte_i64` in `runtime/hey_rt_bytes.c`): uses a 64-bit SWAR fast prefix for short spans (like newlines/delimiters) and falls straight into SIMD `memchr` for long spans.
+  - **Clinger + Eisel-Lemire exact float parsing** (`hey_float_parse_text` in `runtime/hey_rt_bigint.c`): bit-exact IEEE-754 decimal-to-`double` conversion on the fast path with `strtod` fallback for extreme edge cases.
   - **Per-handle lock-free `Streams.fold_lines`** (`shared_cross_thread` atomic flag in `runtime/pal_fs_io.c`): unshared file handles stream line-by-line without touching a mutex, while any handle sent across an actor boundary atomically promotes to mutex-protected reads.
 
-### Where it lives in JAyoTee
+### Where it lives in Heyon
 - `test/gate_zero_cruft_architecture.rb` — enforces **Invariant 18** (forbids C JSON/YAML/Markdown/Base64/URL/Hex files, symbols, and compiler stdlib hijacks).
 - `docs/humans/runtime-boundary.md` — normative maintainer contract for what belongs in `stdlib/` vs. `runtime/`.
-- `stdlib/Json.jyt`, `stdlib/Tensor.jyt`, `stdlib/Bytes.jyt` — pure-JAyoTee codecs and hashing.
-- `runtime/pal_tensor_api.inc`, `runtime/pal_tensor.c`, `runtime/jyt_rt_bytes.c`, `runtime/jyt_rt_bigint.c`, `runtime/pal_fs_io.c` — narrow hardware/buffer/OS PAL helpers.
+- `stdlib/Json.hey`, `stdlib/Tensor.hey`, `stdlib/Bytes.hey` — pure-Heyon codecs and hashing.
+- `runtime/pal_tensor_api.inc`, `runtime/pal_tensor.c`, `runtime/hey_rt_bytes.c`, `runtime/hey_rt_bigint.c`, `runtime/pal_fs_io.c` — narrow hardware/buffer/OS PAL helpers.
 
 ### Go deeper
 - Daniel Lemire, [*Number Parsing at a Gigabyte per Second*](https://arxiv.org/abs/2101.11408) (Software: Practice and Experience, 2021) — the Eisel-Lemire exact float-parsing algorithm.
@@ -734,14 +734,14 @@ Look how well that discipline pays off in **`v0.1.7`**:
 ### Plain-English picture
 Every modern ARM64 and x86_64 processor ships dedicated 1-cycle silicon instructions for fundamental 64-bit bit twiddling: counting trailing zeros (`ctz`), counting leading zeros (`clz`), counting set bits (`popcount`), and flipping byte endianness (`bswap`).
 
-Writing a C wrapper function for a single-cycle CPU instruction is the worst of both worlds: you pay C runtime maintenance overhead for something the CPU already knows how to do in one opcode! In **`v0.1.7`**, JAyoTee skips C entirely:
-- `stdlib/Bits.jyt` declares four internal compiler-intrinsic externs (`jyt_intr_bits_ctz64`, `jyt_intr_bits_clz64`, `jyt_intr_bits_popcount64`, `jyt_intr_bits_bswap64`).
-- `stdlib/JytMirLlvm.jyt` recognizes those four intrinsic names and emits LLVM's native hardware intrinsics directly into the IR stream — **`@llvm.cttz.i64`**, **`@llvm.ctlz.i64`**, **`@llvm.ctpop.i64`**, and **`@llvm.bswap.i64`** — with **0 lines of C**!
+Writing a C wrapper function for a single-cycle CPU instruction is the worst of both worlds: you pay C runtime maintenance overhead for something the CPU already knows how to do in one opcode! In **`v0.1.7`**, Heyon skips C entirely:
+- `stdlib/Bits.hey` declares four internal compiler-intrinsic externs (`hey_intr_bits_ctz64`, `hey_intr_bits_clz64`, `hey_intr_bits_popcount64`, `hey_intr_bits_bswap64`).
+- `stdlib/HeyMirLlvm.hey` recognizes those four intrinsic names and emits LLVM's native hardware intrinsics directly into the IR stream — **`@llvm.cttz.i64`**, **`@llvm.ctlz.i64`**, **`@llvm.ctpop.i64`**, and **`@llvm.bswap.i64`** — with **0 lines of C**!
 - LLVM lowers them straight to native machine instructions (`rbit`+`clz` / `clz` / `cnt` / `rev` on ARM64; `tzcnt` / `lzcnt` / `popcnt` / `bswap` on x86_64) right inside your caller's loop registers.
 
 ### Tiny example
 
-```jayotee
+```heyon
 import 'stdlib:Bits'
 
 let mask = 0x0000_0000_0000_0100
@@ -751,9 +751,9 @@ let ones = Bits.popcount64(mask)  # -> @llvm.ctpop.i64(i64 %mask)           => 1
 let rev  = Bits.bswap64(mask)     # -> @llvm.bswap.i64(i64 %mask)
 ```
 
-### Where it lives in JAyoTee
-- `stdlib/Bits.jyt` — public `Bits.ctz64`, `Bits.clz64`, `Bits.popcount64`, and `Bits.bswap64` APIs backed by `jyt_intr_bits_*` extern declarations.
-- `stdlib/JytMirLlvm.jyt` — lowers `jyt_intr_bits_{ctz64,clz64,popcount64,bswap64}` directly to `@llvm.{cttz,ctlz,ctpop,bswap}.i64` (0 lines of C in `runtime/`).
+### Where it lives in Heyon
+- `stdlib/Bits.hey` — public `Bits.ctz64`, `Bits.clz64`, `Bits.popcount64`, and `Bits.bswap64` APIs backed by `hey_intr_bits_*` extern declarations.
+- `stdlib/HeyMirLlvm.hey` — lowers `hey_intr_bits_{ctz64,clz64,popcount64,bswap64}` directly to `@llvm.{cttz,ctlz,ctpop,bswap}.i64` (0 lines of C in `runtime/`).
 
 ### Go deeper
 - [*LLVM Language Reference Manual — Bit Manipulation Intrinsics*](https://llvm.org/docs/LangRef.html#bit-manipulation-intrinsics) (`llvm.cttz`, `llvm.ctlz`, `llvm.ctpop`, `llvm.bswap`).
@@ -765,24 +765,24 @@ let rev  = Bits.bswap64(mask)     # -> @llvm.bswap.i64(i64 %mask)
 
 | # | Concept | Status | Where It Lives | Try It Yourself |
 |---|---|---|---|---|
-| 1 | Lexing, Parsing & Core AST | Live `v0.1.7` | `stdlib/JytTokens.jyt`, `JytSyntaxTree.jyt`, `compiler/generated/` | `jayotee phase admit app.jyt -o out.json` |
-| 2 | Resolution & Module Closure | Live `v0.1.7` | `stdlib/JytProgramResolution.jyt`, `JytNames.jyt`, `JytModuleCache.jyt` | `jayotee check app.jyt` |
-| 3 | HIR & Koka-Style Desugaring | Live `v0.1.7` | `stdlib/JytHir*.jyt` | `jayotee phase hir out.json -o out.hir` |
-| 4 | MIR-SSA, Facts, Liveness, Verify | Live `v0.1.7` | `stdlib/JytIr.jyt`, `JytMirSsa.jyt`, `Facts`, `Physical`, `Liveness`, `Verify` | `jayotee phase mir out.hir -o out.mir` |
-| 5 | Perceus RC, Reuse, FBIP, COW, Scoped Undo | Live `v0.1.7` | `stdlib/JytMirOwnership.jyt`, `JytMirLlvm.jyt`, `runtime/jyt_rt_containers.c` | `jayotee explain --ownership app.jyt` |
-| 6 | Memory Regions & Slabs | Live `v0.1.7` | `runtime/jyt_rt_alloc.c`, `stdlib/JytMirOwnership.jyt` | `jayotee explain --regions app.jyt` |
-| 7 | German Strings (`JytStr` 16B) | Live `v0.1.7` | `runtime/jyt_str.h`, `runtime/jyt_str.c`, `runtime/jyt_rt_strings.c` | `jayotee explain --warn-boxed app.jyt` |
-| 8 | Shaped Records & Inline Caches | Live `v0.1.7` | `runtime/jyt_rt_containers.c`, `stdlib/JytMirLlvm.jyt` | `jayotee build --release app.jyt` |
-| 9 | LLVM IR, `-O3`, ThinLTO & Tier-0 | Live `v0.1.7` | `stdlib/JytMirLlvm.jyt`, `JytMirTier0.jyt`, `libjyt_rt_thinlto.a` | `jayotee phase llvm out.mir -o out.ll` |
-| 10 | Cold Bootstrap & Stage-2 == Stage-3 | Live `v0.1.7` | `bootstrap.c`, `stdlib/JytMirC.jyt`, `seed/` | `make check-seed` / `./build/bootstrap fixpoint` |
-| 11 | Actors, Mailboxes & `JytRailsWriter` | Core `v0.1.7` + `pkg:jyt_rails` | `runtime/jyt_rt_actors.c`, `stdlib/Actor.jyt`, `pkg:jyt_rails` | See [Actors and mailboxes](developers/12-actors-and-mailboxes.md) |
-| 12 | `kqueue` / `epoll` / `io_uring` / `IOCP` & `AF_UNIX` | Live `v0.1.7` | `runtime/pal_web.c`, `jyt_runtime_web_*.inc`, `jyt_windows_iocp.c` | See [`stdlib:Web`](developers/stdlib/web.md) |
-| 13 | AMX / Metal / CUDA & Mojo/MLIR | Live `v0.1.7` | `runtime/pal_tensor*.inc`, `stdlib/JytGpuCodegen.jyt`, `pal_gpu_kernel.c` | See [Machine learning](developers/stdlib/machine-learning.md) |
-| 14 | AES-256-GCM, `Secret`, PQ (`ML-KEM`/`ML-DSA`) | AEAD+TLS `v0.1.7`; PQ APIs `v0.1.8+` | `stdlib/Crypto.jyt`, `stdlib/Secret.jyt`, `runtime/pal_crypto.c`, `pal_net_tls.c` | See [`stdlib:Crypto`](developers/stdlib/crypto.md) |
-| 15 | Unboxed Multi-Return `Result` (`__mret`) | Live `v0.1.7` | `stdlib/JytMirResultAbi.jyt`, `stdlib/JytMirLlvm.jyt` | `jayotee phase llvm out.mir -o out.ll` |
-| 16 | Flat Unboxed Record Arrays (AoS; SoA `v0.1.8+`) | Live `v0.1.7` | `runtime/jyt_rt_containers.c`, `stdlib/JytMirLlvm.jyt` | See `test/regression_flat_record_arrays.sh` |
-| 17 | Runtime-Boundary Discipline (Invariant 18) | Live `v0.1.7` | `test/gate_zero_cruft_architecture.rb`, `stdlib/Json.jyt`, `runtime/pal_*.c` | See [Runtime boundary](humans/runtime-boundary.md) |
-| 18 | Direct LLVM Hardware Intrinsics (`Bits.*64`) | Live `v0.1.7` | `stdlib/Bits.jyt`, `stdlib/JytMirLlvm.jyt` | `jayotee phase llvm out.mir -o out.ll` |
+| 1 | Lexing, Parsing & Core AST | Live `v0.1.7` | `stdlib/HeyTokens.hey`, `HeySyntaxTree.hey`, `compiler/generated/` | `heyon phase admit app.hey -o out.json` |
+| 2 | Resolution & Module Closure | Live `v0.1.7` | `stdlib/HeyProgramResolution.hey`, `HeyNames.hey`, `HeyModuleCache.hey` | `heyon check app.hey` |
+| 3 | HIR & Koka-Style Desugaring | Live `v0.1.7` | `stdlib/HeyHir*.hey` | `heyon phase hir out.json -o out.hir` |
+| 4 | MIR-SSA, Facts, Liveness, Verify | Live `v0.1.7` | `stdlib/HeyIr.hey`, `HeyMirSsa.hey`, `Facts`, `Physical`, `Liveness`, `Verify` | `heyon phase mir out.hir -o out.mir` |
+| 5 | Perceus RC, Reuse, FBIP, COW, Scoped Undo | Live `v0.1.7` | `stdlib/HeyMirOwnership.hey`, `HeyMirLlvm.hey`, `runtime/hey_rt_containers.c` | `heyon explain --ownership app.hey` |
+| 6 | Memory Regions & Slabs | Live `v0.1.7` | `runtime/hey_rt_alloc.c`, `stdlib/HeyMirOwnership.hey` | `heyon explain --regions app.hey` |
+| 7 | German Strings (`HeyStr` 16B) | Live `v0.1.7` | `runtime/hey_str.h`, `runtime/hey_str.c`, `runtime/hey_rt_strings.c` | `heyon explain --warn-boxed app.hey` |
+| 8 | Shaped Records & Inline Caches | Live `v0.1.7` | `runtime/hey_rt_containers.c`, `stdlib/HeyMirLlvm.hey` | `heyon build --release app.hey` |
+| 9 | LLVM IR, `-O3`, ThinLTO & Tier-0 | Live `v0.1.7` | `stdlib/HeyMirLlvm.hey`, `HeyMirTier0.hey`, `libhey_rt_thinlto.a` | `heyon phase llvm out.mir -o out.ll` |
+| 10 | Cold Bootstrap & Stage-2 == Stage-3 | Live `v0.1.7` | `bootstrap.c`, `stdlib/HeyMirC.hey`, `seed/` | `make check-seed` / `./build/bootstrap fixpoint` |
+| 11 | Actors, Mailboxes & `HeyRailsWriter` | Core `v0.1.7` + `pkg:hey_rails` | `runtime/hey_rt_actors.c`, `stdlib/Actor.hey`, `pkg:hey_rails` | See [Actors and mailboxes](developers/12-actors-and-mailboxes.md) |
+| 12 | `kqueue` / `epoll` / `io_uring` / `IOCP` & `AF_UNIX` | Live `v0.1.7` | `runtime/pal_web.c`, `hey_runtime_web_*.inc`, `hey_windows_iocp.c` | See [`stdlib:Web`](developers/stdlib/web.md) |
+| 13 | AMX / Metal / CUDA & Mojo/MLIR | Live `v0.1.7` | `runtime/pal_tensor*.inc`, `stdlib/HeyGpuCodegen.hey`, `pal_gpu_kernel.c` | See [Machine learning](developers/stdlib/machine-learning.md) |
+| 14 | AES-256-GCM, `Secret`, PQ (`ML-KEM`/`ML-DSA`) | AEAD+TLS `v0.1.7`; PQ APIs `v0.1.8+` | `stdlib/Crypto.hey`, `stdlib/Secret.hey`, `runtime/pal_crypto.c`, `pal_net_tls.c` | See [`stdlib:Crypto`](developers/stdlib/crypto.md) |
+| 15 | Unboxed Multi-Return `Result` (`__mret`) | Live `v0.1.7` | `stdlib/HeyMirResultAbi.hey`, `stdlib/HeyMirLlvm.hey` | `heyon phase llvm out.mir -o out.ll` |
+| 16 | Flat Unboxed Record Arrays (AoS; SoA `v0.1.8+`) | Live `v0.1.7` | `runtime/hey_rt_containers.c`, `stdlib/HeyMirLlvm.hey` | See `test/regression_flat_record_arrays.sh` |
+| 17 | Runtime-Boundary Discipline (Invariant 18) | Live `v0.1.7` | `test/gate_zero_cruft_architecture.rb`, `stdlib/Json.hey`, `runtime/pal_*.c` | See [Runtime boundary](humans/runtime-boundary.md) |
+| 18 | Direct LLVM Hardware Intrinsics (`Bits.*64`) | Live `v0.1.7` | `stdlib/Bits.hey`, `stdlib/HeyMirLlvm.hey` | `heyon phase llvm out.mir -o out.ll` |
 
 ---
 
@@ -790,4 +790,4 @@ let rev  = Bits.bswap64(mask)     # -> @llvm.bswap.i64(i64 %mask)
 - [Compiler pipeline (maintainer contract)](humans/compiler-pipeline.md) — exact stage invariants and forbidden duplication rules.
 - [Compiler phases (CLI inspection guide)](developers/compiler-phases.md) — how to dump artifacts and profile phases.
 - [Regions and Perceus reuse](developers/regions-and-reuse.md) — formal soundness proof of regions and reuse.
-- [Idiomatic speed and `--warn-boxed`](developers/idiomatic-speed-and-warn-boxed.md) — how to write fast, allocation-free JAyoTee in practice.
+- [Idiomatic speed and `--warn-boxed`](developers/idiomatic-speed-and-warn-boxed.md) — how to write fast, allocation-free Heyon in practice.

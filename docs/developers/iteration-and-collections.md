@@ -1,9 +1,9 @@
 # Iteration and higher-order collections
 
-JAyoTee keeps common synchronous iteration concise while making parallel work an
+Heyon keeps common synchronous iteration concise while making parallel work an
 explicit choice.
 
-```jayotee
+```heyon
 import 'stdlib:Collections'
 import 'stdlib:Iteration'
 
@@ -53,7 +53,7 @@ the accumulated value. None mutates its receiver.
 Bare `.map`, `.filter`, and `.each` are synchronous. Parallel streams require an
 explicit worker count and a terminal collection operation:
 
-```jayotee
+```heyon
 import 'stdlib:Streams' exposing: [map, collect] forms: [:dotted]
 
 let pending = values.map(double, workers: 4)
@@ -67,7 +67,7 @@ large enough to justify scheduling overhead.
 
 The receiver forms lower to ordinary imported functions:
 
-```jayotee
+```heyon
 3.times(show_index)                    # Iteration.times(3, show_index)
 values.each(show_value)                # Collections.each(values, show_value)
 values.each_with_index(show_pair)      # Collections.each_with_index(...)

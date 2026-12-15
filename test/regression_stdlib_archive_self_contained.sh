@@ -9,7 +9,7 @@ cd "$ROOT"
 
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/hey-stdlib-self-contained.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT INT TERM
-cat > "$OUT/canary.jyt" <<'HEY'
+cat > "$OUT/canary.hey" <<'HEY'
 import 'stdlib:Text'
 program
   says 'CANARY:' + Text.pad_left('7', 3, '0')
@@ -17,8 +17,8 @@ end
 HEY
 
 # Built by the product (`hey build`; formerly heyc build, stage 0 deleted). RED: an output other than CANARY:007.
-[ -x build/jyt-selfc ] || { echo 'stdlib_archive_self_contained: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-./bin/jayotee build "$OUT/canary.jyt" -o "$OUT/canary" >"$OUT/build.log" 2>&1 || {
+[ -x build/hey-selfc ] || { echo 'stdlib_archive_self_contained: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+./bin/heyon build "$OUT/canary.hey" -o "$OUT/canary" >"$OUT/build.log" 2>&1 || {
   cat "$OUT/build.log" >&2
   echo 'stdlib archive canary did not compile through the Hey LLVM pipeline' >&2
   exit 1

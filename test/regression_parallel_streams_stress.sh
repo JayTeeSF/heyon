@@ -5,7 +5,7 @@ cd "$ROOT"
 OUT=build/regression-parallel-streams-stress
 rm -rf "$OUT"
 mkdir -p "$OUT"
-./bin/jayotee build test/fixtures/compiler/parallel_streams_app.jyt -o "$OUT/streams" >/dev/null
+./bin/heyon build test/fixtures/compiler/parallel_streams_app.hey -o "$OUT/streams" >/dev/null
 printf '7,9,11,13\n4\n2\ntrue\n' > "$OUT/expected"
 i=0
 while [ "$i" -lt 20 ]; do

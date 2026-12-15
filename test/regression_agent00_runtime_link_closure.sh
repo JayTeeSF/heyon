@@ -6,7 +6,7 @@ cd "$REPO_ROOT"
 . "$REPO_ROOT/libexec/htgz-env.sh"
 
 mkdir -p "$BUILD_DIR"
-make -s build/jyt_runtime.o
+make -s build/hey_runtime.o
 
 ruby test/lib/restructure_c_contract.rb \
   --root "$REPO_ROOT" \
@@ -15,7 +15,7 @@ ruby test/lib/restructure_c_contract.rb \
   --include runtime \
   --source test/fixtures/restructure/agent00_runtime_link_contract.c \
   --source test/fixtures/restructure/agent00_optional_compiler_node_bridge_stub.c \
-  --object build/jyt_runtime.o \
+  --object build/hey_runtime.o \
   >/dev/null
 
 "$BUILD_DIR/contract"

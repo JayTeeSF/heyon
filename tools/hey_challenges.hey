@@ -1,0 +1,163 @@
+# Maintained Hey-native challenge catalog.
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn challenge_entry(id, slug, title, difficulty, concepts, mem_mib)
+  let base = 'challenges/' + slug + '/'
+  return {
+    id: id, slug: slug, title: title, difficulty: difficulty, concepts: concepts,
+    statement: base + 'README.md', starter: base + 'starter.hey',
+    tests: base + 'tests.hey', solution: base + 'solution.hey',
+    timeout_ms: 30000, memory_limit_mib: mem_mib
+  }
+end
+
+private fn challenge_catalog()
+  return [
+    challenge_entry('001', 'run-length', 'Run-length encoding', 'beginner', 'strings,loops,immutable-values', 64),
+    challenge_entry('002', 'balanced-delimiters', 'Balanced delimiters', 'beginner-intermediate', 'scanning,state,early-return', 64),
+    challenge_entry('003', 'word-frequency', 'Word frequency', 'intermediate', 'text,objects,dynamic-keys', 64),
+    challenge_entry('004', 'ordered-parallel-map', 'Ordered parallel map', 'intermediate', 'callables,workers,streams,ordering', 96)
+  ]
+end
+
+private fn challenge_find(catalog, selector)
+  for challenge in catalog
+    if challenge.id == selector or challenge.slug == selector
+      return challenge
+    end
+  end
+  return nil
+end
+
+private fn challenge_selected(catalog, selector)
+  if selector == '' or selector == 'all'
+    return catalog
+  end
+  let challenge = challenge_find(catalog, selector)
+  if challenge == nil
+    fail 'challenge: unknown challenge ' + selector
+  end
+  return [challenge]
+end
+
+private fn challenge_help()
+  return <<~'HELP'
+    Hey challenge catalog
+
+    Usage:
+      ./bin/heyon challenge list
+      ./bin/heyon challenge show ID|SLUG
+      ./bin/heyon challenge verify [ID|SLUG]
+      ./bin/heyon challenge check ID|SLUG CANDIDATE.hey
+
+    `verify` proves the maintained editorial fixtures. `check` runs the same correctness fixture against a learner candidate. Every maintained challenge has a statement, starter, bounded verification deadline, advisory memory budget, and editorial solution.
+  HELP
+end
+
+private fn challenge_emit(outcome)
+  if outcome.stdout != ''
+    print outcome.stdout
+  end
+  if outcome.stderr != ''
+    warn outcome.stderr
+  end
+end
+
+private fn challenge_verify_one(challenge)
+  says '== ' + challenge.id + ' ' + challenge.title + ' =='
+  let outcome = Process.run_argv_timeout(['./bin/heyon', 'test', challenge.tests], challenge.timeout_ms)
+  let emitted = challenge_emit(outcome)
+  if outcome.timed_out
+    fail 'challenge: verification timed out for ' + challenge.slug
+  end
+  if !outcome.ok
+    fail 'challenge: verification failed for ' + challenge.slug
+  end
+  return true
+end
+
+private fn challenge_check_one(challenge, candidate_path)
+  if !Files.exists?(candidate_path)
+    fail 'challenge: candidate does not exist: ' + candidate_path
+  end
+  let fixture = Files.read_text(challenge.tests)
+  set fixture = Text.replace(fixture, "import 'solution.hey'", '')
+  let generated_dir = 'build/challenge-check'
+  let ready = Files.ensure_dir(generated_dir)
+  let generated_path = Files.join(generated_dir, challenge.slug + '.hey')
+  let generated = Files.read_text(candidate_path) + "\n\n" + fixture
+  let written = Files.write_atomic(generated_path, generated)
+  if !written.ok
+    fail 'challenge: could not stage candidate: ' + written.error
+  end
+
+  says '== ' + challenge.id + ' ' + challenge.title + ' candidate =='
+  let outcome = Process.run_argv_timeout(['./bin/heyon', 'test', generated_path], challenge.timeout_ms)
+  let emitted = challenge_emit(outcome)
+  if outcome.timed_out
+    fail 'challenge: candidate timed out for ' + challenge.slug
+  end
+  if !outcome.ok
+    fail 'challenge: candidate failed for ' + challenge.slug
+  end
+  says 'challenge check ok slug=' + challenge.slug + ' candidate=' + candidate_path
+  return true
+end
+
+private fn challenge_require(catalog, selector)
+  let challenge = challenge_find(catalog, selector)
+  if challenge == nil
+    fail 'challenge: unknown challenge ' + selector
+  end
+  return challenge
+end
+
+program
+  let args = Cli.positionals(Cli.args())
+  let command = 'list'
+  let selector = ''
+  if len(args) > 0
+    set command = args[0]
+  end
+  if len(args) > 1
+    set selector = args[1]
+  end
+  let catalog = challenge_catalog()
+  if command == 'help'
+    print challenge_help()
+    return
+  end
+  if command == 'list'
+    says 'Hey challenges: ' + len(catalog) + ' maintained exercises'
+    for challenge in catalog
+      says challenge.id + '  ' + challenge.slug + '  ' + challenge.difficulty + '  ' + challenge.title + '  ' + challenge.concepts
+    end
+    return
+  end
+  if command == 'show'
+    if selector == ''
+      fail 'challenge: show requires ID or SLUG'
+    end
+    print Files.read_text(challenge_require(catalog, selector).statement)
+    return
+  end
+  if command == 'check'
+    if selector == '' or len(args) < 3
+      fail 'challenge: check requires ID or SLUG and CANDIDATE.hey'
+    end
+    let _checked = challenge_check_one(challenge_require(catalog, selector), args[2])
+    return
+  end
+  if command != 'verify'
+    fail 'challenge: expected list, show, verify, check, or help'
+  end
+  let selected = challenge_selected(catalog, selector)
+  for challenge in selected
+    let _verified = challenge_verify_one(challenge)
+  end
+  says 'challenge verify ok challenges=' + len(selected)
+end

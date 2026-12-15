@@ -1,6 +1,6 @@
 # Concurrency and Jobs
 
-JAyoTee separates four concerns:
+Heyon separates four concerns:
 
 - functions transform immutable values;
 - actors own persistent private state;
@@ -11,7 +11,7 @@ General-purpose public channels are not the application model.
 
 ## Stateless workers
 
-```jayotee
+```heyon
 worker ParseLine(line)
   return parse_line(line)
 end
@@ -30,7 +30,7 @@ A worker handles one immutable message at a time and retains no state between me
 
 A statically named Job may declare its worker and bounded policy:
 
-```jayotee
+```heyon
 job ParseLines
   worker ParseLine
   count: 8
@@ -40,7 +40,7 @@ end
 
 Conditional or function-local construction uses the ordinary library form:
 
-```jayotee
+```heyon
 import 'stdlib:Jobs'
 
 let ParseLines = Jobs.define(
@@ -55,7 +55,7 @@ Both forms describe the same runtime contract.
 
 ## Receipts and results
 
-```jayotee
+```heyon
 import 'stdlib:Jobs'
 
 let receipt = ParseLines.enqueue('Ada;21.5')
@@ -79,7 +79,7 @@ Jobs let you declare bounded versions of:
 - enqueue capacity and backpressure;
 - retained results;
 - retries and capped exponential backoff (`backoff_ms` and `max_backoff_ms`);
-- per-attempt timeouts (`attempt_timeout_ns`) and graceful-then-interrupt cancellation (`JYT_JOBS_CANCEL_GRACE_MS`, 5 seconds by default before interrupting runaway JAyoTee loops at a safepoint);
+- per-attempt timeouts (`attempt_timeout_ns`) and graceful-then-interrupt cancellation (`HEY_JOBS_CANCEL_GRACE_MS`, 5 seconds by default before interrupting runaway Heyon loops at a safepoint);
 - dead letters;
 - idempotency keys (`idempotency_capacity`);
 - durable journals and replay (`journal_path`);
@@ -100,7 +100,7 @@ When work needs to span multiple processes or survive a coordinator restart, `st
 
 Streams provide explicit bounded transforms over worker/Job execution:
 
-```jayotee
+```heyon
 import 'stdlib:Files'
 import 'stdlib:Streams' exposing: [map, filter, collect, unordered, resequence] forms: [:dotted]
 

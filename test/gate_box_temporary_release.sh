@@ -20,8 +20,8 @@ bounded() {
 failures=0
 red() { printf 'RED: %s\n' "$*"; failures=$((failures + 1)); }
 
-for src in "$FIX"/*.jyt; do
-  name=$(basename "$src" .jyt)
+for src in "$FIX"/*.hey; do
+  name=$(basename "$src" .hey)
   dir="$OUT/$name"
   if ! resolved_build "$src" "$dir"; then
     red "$name: build refused: $(grep -v '^selfhost_' "$dir/build.log" | head -1)"

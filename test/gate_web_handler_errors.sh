@@ -19,24 +19,24 @@
 #     values that fit in 64 bits: an overflow is `invalid_int` in the Result form and a runtime
 #     error in parse_int, never a clamped value.
 #   - A watchdog logs "handler on <route> busy for more than N s" with the thread, for a served
-#     handler that runs longer than N (JYT_WEB_WATCHDOG_MS; 1 s by default).
+#     handler that runs longer than N (HEY_WEB_WATCHDOG_MS; 1 s by default).
 #
 # Every cell BUILDS AND RUNS, in the compile-and-run lane (`hey FILE`) and the compiled LLVM lane
 # (hey-selfc, structured pipeline). Served cells use a real loopback server and curl.
 #
 # Usage: test/gate_web_handler_errors.sh
-# JYT_SELFC_BOOTSTRAP_PIPELINE may name a development pipeline; the default is the product one.
+# HEY_SELFC_BOOTSTRAP_PIPELINE may name a development pipeline; the default is the product one.
 set -euo pipefail
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="${HEY_REPO_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
 cd "$ROOT"
-export JYT_ROOT="$ROOT" JYT_STDLIB_PATH="$ROOT/stdlib"
-unset JYT_WEB_WATCHDOG_MS
+export HEY_ROOT="$ROOT" HEY_STDLIB_PATH="$ROOT/stdlib"
+unset HEY_WEB_WATCHDOG_MS
 work="${HEY_WEB_HANDLER_ERRORS_WORK:-build/web-handler-errors-gate}"
 fixtures=test/fixtures/web_handler_errors
 rm -rf "$work"
 mkdir -p "$work"
-REPL_BIN="${HEY_REPL:-build/jyt-repl}"
+REPL_BIN="${HEY_REPL:-build/hey-repl}"
 PORT_BASE="${HEY_WEB_HANDLER_ERRORS_PORT_BASE:-35060}"
 
 fail() { echo "web-handler-errors gate: $*" >&2; exit 1; }
@@ -53,21 +53,21 @@ stop_server() {
 trap stop_server EXIT INT TERM
 
 [ -x "$HEY_RUN" ] || fail "missing $HEY_RUN (run make)"
-[ -x "$REPL_BIN" ] || fail "missing $REPL_BIN (run make build/jyt-repl)"
+[ -x "$REPL_BIN" ] || fail "missing $REPL_BIN (run make build/hey-repl)"
 command -v curl >/dev/null || fail 'curl is required'
 
 build_llvm() { # $1=label $2=source
-  ./bin/jayotee build "$2" -o "$work/$1" > "$work/$1.build.log" 2>&1 \
+  ./bin/heyon build "$2" -o "$work/$1" > "$work/$1.build.log" 2>&1 \
     || { tail -5 "$work/$1.build.log" >&2; fail "build refused $2"; }
 }
-for f in dispatch recover_silence serve main_error parse_int parse_int_refuse; do build_llvm "$f" "$fixtures/$f.jyt"; done
-bound_fixture=test/fixtures/web_conn_pool/bound_refuses_loudly.jyt
+for f in dispatch recover_silence serve main_error parse_int parse_int_refuse; do build_llvm "$f" "$fixtures/$f.hey"; done
+bound_fixture=test/fixtures/web_conn_pool/bound_refuses_loudly.hey
 build_llvm bound_refuses_loudly "$bound_fixture"
 
 # run LANE LABEL FIXTURE: run one fixture in one lane; stdout, stderr and the exit status land in $work.
 run() {
   local lane="$1" label="$2" fixture="$3" status=0
-  local source="${4:-$fixtures/$fixture.jyt}"
+  local source="${4:-$fixtures/$fixture.hey}"
   if [ "$lane" = interpreter ]; then
     "$HEY_RUN" "$source" > "$work/$label-$lane.out" 2> "$work/$label-$lane.err" || status=$?
   else
@@ -121,7 +121,7 @@ done
 # Isolate that diagnostic in each child while keeping the exact connection checks in both lanes.
 printf 'true\ntrue\ntrue\ntrue\n1\ntrue\n' > "$work/bound-refusal.expected"
 for lane in interpreter llvm; do
-  JYT_WEB_WATCHDOG_MS=0 run "$lane" bound-refusal bound_refuses_loudly "$bound_fixture"
+  HEY_WEB_WATCHDOG_MS=0 run "$lane" bound-refusal bound_refuses_loudly "$bound_fixture"
   [ "$(status_of_run bound-refusal "$lane")" = 0 ] || fail "bound-refusal[$lane]: failed program"
   diff -u "$work/bound-refusal.expected" "$work/bound-refusal-$lane.out" || fail "bound-refusal[$lane]: connection transcript"
   [ ! -s "$work/bound-refusal-$lane.err" ] || { cat "$work/bound-refusal-$lane.err" >&2; fail "bound-refusal[$lane]: unexpected stderr"; }
@@ -281,30 +281,30 @@ check_serve() { # $1=lane $2=port
   echo "serve[$lane]=PASS two workers: failing requests answer 500, concurrent good ones 200, the server keeps serving"
 }
 
-check_watchdog() { # $1=lane $2=port; server started with JYT_WEB_WATCHDOG_MS=150
+check_watchdog() { # $1=lane $2=port; server started with HEY_WEB_WATCHDOG_MS=150
   local lane="$1" port="$2"
   expect_get "$lane" "$port" '/slow' '200 slow' 'cell 6'
   expect_get "$lane" "$port" '/ok' '200 ok' 'cell 6'
   grep -Eq '^hey: web watchdog: handler on GET /slow busy for more than 0\.15 s \(thread [0-9]+\)$' "$work/serve-$lane.err" \
     || { grep watchdog "$work/serve-$lane.err" >&2 || true; fail "serve[$lane] cell 6: no watchdog line for the slow handler"; }
   if grep -q 'handler on GET /ok busy' "$work/serve-$lane.err"; then fail "serve[$lane] cell 6: the watchdog reported a fast handler"; fi
-  echo "watchdog[$lane]=PASS a handler busy past JYT_WEB_WATCHDOG_MS is logged with its route and thread"
+  echo "watchdog[$lane]=PASS a handler busy past HEY_WEB_WATCHDOG_MS is logged with its route and thread"
 }
 
-start_server interpreter "$PORT_BASE" "$HEY_RUN" "$fixtures/serve.jyt"
+start_server interpreter "$PORT_BASE" "$HEY_RUN" "$fixtures/serve.hey"
 check_serve interpreter "$PORT_BASE"
 stop_server
 start_server llvm "$((PORT_BASE + 1))" "$work/serve"
 check_serve llvm "$((PORT_BASE + 1))"
 stop_server
 
-export JYT_WEB_WATCHDOG_MS=150
-start_server interpreter-watchdog "$((PORT_BASE + 2))" "$HEY_RUN" "$fixtures/serve.jyt"
+export HEY_WEB_WATCHDOG_MS=150
+start_server interpreter-watchdog "$((PORT_BASE + 2))" "$HEY_RUN" "$fixtures/serve.hey"
 check_watchdog interpreter-watchdog "$((PORT_BASE + 2))"
 stop_server
 start_server llvm-watchdog "$((PORT_BASE + 3))" "$work/serve"
 check_watchdog llvm-watchdog "$((PORT_BASE + 3))"
 stop_server
-unset JYT_WEB_WATCHDOG_MS
+unset HEY_WEB_WATCHDOG_MS
 
 echo 'PASS: a runtime error in a web handler fails only its request with 500, in Web.dispatch and Web.serve, in the interpreter and the compiled LLVM lane; the main program and the REPL keep their behaviour; parse_int agrees with Text.int_token?; the watchdog names busy handlers'

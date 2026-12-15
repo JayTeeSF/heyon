@@ -1,25 +1,25 @@
-# Authoring a third-party JAyoTee package
+# Authoring a third-party Heyon package
 
-This page shows the current package shape for a small third-party package. It is intentionally file-first and cache-first: package metadata is ordinary JAyoTee data, modules are copied into a local cache, and trust is enforced with SHA-256 checksums before install.
+This page shows the current package shape for a small third-party package. It is intentionally file-first and cache-first: package metadata is ordinary Heyon data, modules are copied into a local cache, and trust is enforced with SHA-256 checksums before install.
 
 ## Suggested layout
 
 ```text
 flashcards_tools/
   src/
-    flashcards/main.jyt
-    flashcards/format.jyt
+    flashcards/main.hey
+    flashcards/format.hey
   docs/
     README.md
   tests/
-    format_spec.jyt
+    format_spec.hey
 ```
 
-The package source path points at the directory containing the module files named in the manifest. Nested module names map to nested `.jyt` files.
+The package source path points at the directory containing the module files named in the manifest. Nested module names map to nested `.hey` files.
 
 ## Manifest, lock, and verified local install
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 import 'stdlib:Result'
 
@@ -41,7 +41,7 @@ Use `Packages.install_verified_local` for local development whenever you want th
 
 For package archives or registry responses, fetch the bytes first, verify SHA-256, then install the unpacked source directory.
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 import 'stdlib:Crypto'
 import 'stdlib:Result'
@@ -64,7 +64,7 @@ end
 
 Modules remain namespaces. Package isolation is a tooling/manifest contract layered on top of modules rather than a new object system. Use top-level imports for app-owned modules; use package manifests, locks, cache paths, and scoped namespaces for third-party code. A locked dependency resolves inside its own versioned namespace, so the app and two packages can depend on different versions without stomping each other.
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 
 program
@@ -85,7 +85,7 @@ This is the current answer to “imports inside a module/package”: they are pr
 
 Aliases are metadata today, pinned so tooling can generate readable imports later without inventing a new shape.
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 
 program
@@ -98,7 +98,7 @@ end
 
 Use semver records for tooling decisions instead of comparing version strings by hand. `Packages.caret_range(...)` and `Packages.range_requirement(...)` let a registry choose the newest compatible package, while `Packages.docs_markdown(...)` gives package authors a generated README starting point.
 
-```jayotee
+```heyon
 import 'stdlib:Packages'
 import 'stdlib:Result'
 
@@ -120,11 +120,11 @@ end
 ## Project scaffolding versus publication policy
 
 `stdlib:Packages` describes package identity, locks, integrity, installation,
-and the generic authoring scaffold. `jayotee package init` is CLI porcelain that
+and the generic authoring scaffold. `heyon package init` is CLI porcelain that
 writes a complete repository from that contract.
 
 ```sh
-jayotee package init flashcards_tools --path "$HOME/dev/flashcards_tools"
+heyon package init flashcards_tools --path "$HOME/dev/flashcards_tools"
 ```
 
 The generator does not embed a website or registry. Its release wrappers call

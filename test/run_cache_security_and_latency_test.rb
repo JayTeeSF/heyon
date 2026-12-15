@@ -5,9 +5,9 @@
 # 1. Zero cache-poisoning / symlink / TOCTOU security (0700/0600 modes, O_NOFOLLOW, program_stamp).
 # 2. Complete cache invalidation (entry source, imported module, link env vars, runtime/compiler inputs)
 #    without spawning `--link-inputs` on warm runs.
-# 3. Demand-driven OpenSSL linking (zero libssl/libcrypto entries on build/jayotee and non-TLS user binaries;
-#    TLS/Crypto binaries execute cleanly under JYT_RC_ASSERT=1).
-# 4. Warm `hey hello.jyt` wall-clock latency <= 3.0 ms (median of 20 runs).
+# 3. Demand-driven OpenSSL linking (zero libssl/libcrypto entries on build/heyon and non-TLS user binaries;
+#    TLS/Crypto binaries execute cleanly under HEY_RC_ASSERT=1).
+# 4. Warm `hey hello.hey` wall-clock latency <= 3.0 ms (median of 20 runs).
 
 require 'digest'
 require 'fileutils'
@@ -16,13 +16,13 @@ require 'open3'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-FAST_HEY = File.join(ROOT, 'build/jayotee')
-FULL_HEY = File.join(ROOT, 'build/jyt-full')
-BIN_HEY = File.join(ROOT, 'bin/jayotee')
-PIPELINE_BIN = File.join(ROOT, 'build/jyt-selfc-pipeline-product')
+FAST_HEY = File.join(ROOT, 'build/heyon')
+FULL_HEY = File.join(ROOT, 'build/hey-full')
+BIN_HEY = File.join(ROOT, 'bin/heyon')
+PIPELINE_BIN = File.join(ROOT, 'build/hey-selfc-pipeline-product')
 
-abort "missing #{FAST_HEY} (run make build/jayotee)" unless File.executable?(FAST_HEY)
-abort "missing #{FULL_HEY} (run make build/jyt-full)" unless File.executable?(FULL_HEY)
+abort "missing #{FAST_HEY} (run make build/heyon)" unless File.executable?(FAST_HEY)
+abort "missing #{FULL_HEY} (run make build/hey-full)" unless File.executable?(FULL_HEY)
 abort "missing #{PIPELINE_BIN} (run make)" unless File.executable?(PIPELINE_BIN)
 
 $failures = []
@@ -43,11 +43,11 @@ def base_env(cache_home, tmp_dir)
   purged.merge(
     'PATH' => ENV.fetch('PATH', '/usr/bin:/bin'),
     'TMPDIR' => tmp_dir,
-    'JYT_ROOT' => ROOT,
-    'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-    'JYT_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
-    'JYT_PIPELINE_BIN' => PIPELINE_BIN,
-    'JYT_CACHE_HOME' => cache_home
+    'HEY_ROOT' => ROOT,
+    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'HEY_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
+    'HEY_PIPELINE_BIN' => PIPELINE_BIN,
+    'HEY_CACHE_HOME' => cache_home
   )
 end
 
@@ -92,8 +92,8 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   work = File.join(tmp, 'work')
   FileUtils.mkdir_p(work)
 
-  hello_src = File.join(work, 'hello.jyt')
-  dep_src = File.join(work, 'greeting.jyt')
+  hello_src = File.join(work, 'hello.hey')
+  dep_src = File.join(work, 'greeting.hey')
   File.write(dep_src, <<~HEY)
     module Greeting
       fn text()
@@ -102,7 +102,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
     end
   HEY
   File.write(hello_src, <<~HEY)
-    import './greeting.jyt'
+    import './greeting.hey'
     program
       says Greeting.text()
     end
@@ -114,7 +114,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   # ---------------------------------------------------------------------------
   # 1. Cold compile & 0700/0600 permissions + hey-run-source-index-v9 schema
   # ---------------------------------------------------------------------------
-  out, err, code = run_cmd(env.merge('JYT_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
+  out, err, code = run_cmd(env.merge('HEY_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
   check('cold run exits 0', code == 0, "code=#{code} err=#{err}")
   check('cold run stdout', out == "Hello, world!\n", "out=#{out.inspect}")
   check('cold run published llvm cache', err.include?('cache=published backend=llvm'), "err=#{err}")
@@ -154,28 +154,28 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
         pstamp.key?('changed_sec') && pstamp.key?('changed_sub_ns'))
 
   # Warm hit bypasses hey-full completely
-  no_full_env = env.merge('JYT_RUN_FULL' => File.join(tmp, 'forbidden-hey-full'), 'JYT_RUN_TRACE' => '1')
+  no_full_env = env.merge('HEY_RUN_FULL' => File.join(tmp, 'forbidden-hey-full'), 'HEY_RUN_TRACE' => '1')
   out, err, code = run_cmd(no_full_env, FAST_HEY, hello_src, chdir: work)
   check('warm hit exits 0 without hey-full', code == 0, "code=#{code} err=#{err}")
   check('warm hit stdout', out == "Hello, world!\n", "out=#{out.inspect}")
   check('warm hit trace', err.include?('hey-run: cache=hit backend=llvm'), "err=#{err}")
 
   # ---------------------------------------------------------------------------
-  # 2. Demand-driven OpenSSL linking (zero OpenSSL dylibs on build/jayotee & hello)
+  # 2. Demand-driven OpenSSL linking (zero OpenSSL dylibs on build/heyon & hello)
   # ---------------------------------------------------------------------------
   fast_libs = dynamic_libs_output(FAST_HEY)
   if fast_libs
     # Match dynamic load entries excluding the binary path header line on otool -L
     load_lines = fast_libs.lines.drop(1).join
-    check('build/jayotee links zero OpenSSL dynamic libraries', !load_lines.match?(/lib(ssl|crypto)/i), load_lines)
+    check('build/heyon links zero OpenSSL dynamic libraries', !load_lines.match?(/lib(ssl|crypto)/i), load_lines)
   end
   app_libs = dynamic_libs_output(prog_bin)
   if app_libs
     load_lines = app_libs.lines.drop(1).join
-    check('non-TLS hello.jyt binary links zero OpenSSL dynamic libraries', !load_lines.match?(/lib(ssl|crypto)/i), load_lines)
+    check('non-TLS hello.hey binary links zero OpenSSL dynamic libraries', !load_lines.match?(/lib(ssl|crypto)/i), load_lines)
   end
 
-  tls_crypto_src = File.join(work, 'tls_crypto_smoke.jyt')
+  tls_crypto_src = File.join(work, 'tls_crypto_smoke.hey')
   File.write(tls_crypto_src, <<~HEY)
     import 'stdlib:Bytes'
     import 'stdlib:Crypto'
@@ -190,18 +190,18 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
       says to_s(len(rnd.value)) + ':' + Bytes.decode(opened.value, 'utf8') + ':' + to_s(Tls.provider())
     end
   HEY
-  out, err, code = run_cmd(env.merge('JYT_RC_ASSERT' => '1'), FAST_HEY, tls_crypto_src, chdir: work)
-  check('OpenSSL-backed Crypto + Tls runs cleanly under JYT_RC_ASSERT=1', code == 0 && out == "16:secret-payload:openssl\n",
+  out, err, code = run_cmd(env.merge('HEY_RC_ASSERT' => '1'), FAST_HEY, tls_crypto_src, chdir: work)
+  check('OpenSSL-backed Crypto + Tls runs cleanly under HEY_RC_ASSERT=1', code == 0 && out == "16:secret-payload:openssl\n",
         "code=#{code} out=#{out.inspect} err=#{err}")
 
   # ---------------------------------------------------------------------------
-  # 3. Warm `hey hello.jyt` Latency Benchmark (median of 20 runs <= 3.0 ms,
+  # 3. Warm `hey hello.hey` Latency Benchmark (median of 20 runs <= 3.0 ms,
   #    or <= 2x direct kernel execve baseline + 0.75 ms under sandbox-exec)
   # ---------------------------------------------------------------------------
   # Ensure source/receipt ctime is outside the 2s coarse-FS racy window so steady-state warm hits are measured
   sleep 2.1
   3.times do
-    _o, _e, c = run_cmd(env.merge('JYT_RUN_FULL' => File.join(tmp, 'forbidden-hey-full')), FAST_HEY, hello_src, chdir: work)
+    _o, _e, c = run_cmd(env.merge('HEY_RUN_FULL' => File.join(tmp, 'forbidden-hey-full')), FAST_HEY, hello_src, chdir: work)
     check('warmup run succeeds', c == 0)
   end
 
@@ -215,7 +215,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
 
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     pid = Process.spawn(
-      env.merge('JYT_RUN_FULL' => File.join(tmp, 'forbidden-hey-full')),
+      env.merge('HEY_RUN_FULL' => File.join(tmp, 'forbidden-hey-full')),
       FAST_HEY, hello_src,
       chdir: work,
       out: File::NULL,
@@ -239,7 +239,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   puts format('warm_hey_latency_ms min=%.3f p25=%.3f median=%.3f p95=%.3f direct_median=%.3f limit=%.3f',
               min_ms, p25_ms, median_ms, p95_ms, direct_median_ms, latency_limit_ms)
   unless ENV['HEY_SKIP_LATENCY_GATE'] == '1' || ENV['ASAN_OPTIONS'] || ENV['TSAN_OPTIONS']
-    check('warm hey hello.jyt latency within budget',
+    check('warm hey hello.hey latency within budget',
           median_ms <= latency_limit_ms || p25_ms <= p25_limit_ms,
           format('p25=%.3f ms median=%.3f ms limit=%.3f ms direct=%.3f ms', p25_ms, median_ms, latency_limit_ms, direct_median_ms))
   end
@@ -253,7 +253,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   out, _err, code = run_cmd(no_full_env, FAST_HEY, hello_src, chdir: work)
   check('fast path refuses replaced cached program binary', code == 70 && !out.include?('PWNED'), "code=#{code} out=#{out.inspect}")
 
-  out, err, code = run_cmd(env.merge('JYT_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
+  out, err, code = run_cmd(env.merge('HEY_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
   check('full path refuses replaced binary and recompiles cleanly',
         code == 0 && out == "Hello, world!\n" && !out.include?('PWNED') && err.include?('cache=published'),
         "code=#{code} out=#{out.inspect} err=#{err}")
@@ -278,7 +278,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   _out, _err, code = run_cmd(no_full_env, FAST_HEY, hello_src, chdir: work)
   check('fast path refuses same-size + restored-mtime tampered program via ctime/sha256', code == 70, "code=#{code}")
 
-  out, err, code = run_cmd(env.merge('JYT_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
+  out, err, code = run_cmd(env.merge('HEY_RUN_TRACE' => '1'), FAST_HEY, hello_src, chdir: work)
   check('full path detects tampered program_stamp, deletes tampered binary, and recompiles',
         code == 0 && out == "Hello, world!\n" && err.include?('index_reason=program_stamp') && err.include?('cache=published'),
         "code=#{code} out=#{out.inspect} err=#{err}")
@@ -313,13 +313,13 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   File.unlink(unit_dir)
   FileUtils.mv(saved_unit, unit_dir)
 
-  # (b3) Symlinked JYT_CACHE_HOME on cold run
+  # (b3) Symlinked HEY_CACHE_HOME on cold run
   real_target_cache = File.join(tmp, 'real-target-cache')
   Dir.mkdir(real_target_cache, 0o700)
   symlink_cache = File.join(tmp, 'symlink-cache-home')
   File.symlink(real_target_cache, symlink_cache)
   out, err, code = run_cmd(base_env(symlink_cache, tmp), FAST_HEY, hello_src, chdir: work)
-  check('symlinked JYT_CACHE_HOME refused on cold run with exit 70', code == 70 && out.empty?, "code=#{code} err=#{err}")
+  check('symlinked HEY_CACHE_HOME refused on cold run with exit 70', code == 70 && out.empty?, "code=#{code} err=#{err}")
 
   # ---------------------------------------------------------------------------
   # 6. Security Gate (c): 0777 / 0775 Group/World-Writable Cache Dirs -> Refused
@@ -336,12 +336,12 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   check('0775 group-writable source-index directory refused with exit 70', code == 70 && out.empty?, "code=#{code} err=#{err}")
   File.chmod(0o700, index_dir)
 
-  # (c3) 0777 JYT_CACHE_HOME on cold run (never compiles into world-writable dir)
+  # (c3) 0777 HEY_CACHE_HOME on cold run (never compiles into world-writable dir)
   perm_cold = File.join(tmp, 'world-writable-cold')
   Dir.mkdir(perm_cold, 0o700)
   File.chmod(0o777, perm_cold)
   out, err, code = run_cmd(base_env(perm_cold, tmp), FAST_HEY, hello_src, chdir: work)
-  check('0777 JYT_CACHE_HOME refused on cold run without compiling',
+  check('0777 HEY_CACHE_HOME refused on cold run without compiling',
         code == 70 && out.empty? && Dir.glob(File.join(perm_cold, '**/*')).empty?,
         "code=#{code} err=#{err}")
   File.chmod(0o700, perm_cold)
@@ -370,7 +370,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
 
   # (d2) Entry source edit
   File.write(hello_src, <<~HEY)
-    import './greeting.jyt'
+    import './greeting.hey'
     program
       says Greeting.text() + '!'
     end
@@ -381,8 +381,8 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   check('entry source edit recompiles cleanly', code == 0 && out == "Howdy, world!!\n", "out=#{out.inspect}")
 
   # (d3) HEY_* / CC link environment variable change invalidates warm fast path
-  _out, _err, code = run_cmd(no_full_env.merge('JYT_OPENSSL_PREFIX' => '/nonexistent/openssl-prefix'), FAST_HEY, hello_src, chdir: work)
-  check('changing JYT_OPENSSL_PREFIX invalidates warm fast path', code == 70)
+  _out, _err, code = run_cmd(no_full_env.merge('HEY_OPENSSL_PREFIX' => '/nonexistent/openssl-prefix'), FAST_HEY, hello_src, chdir: work)
+  check('changing HEY_OPENSSL_PREFIX invalidates warm fast path', code == 70)
   _out, _err, code = run_cmd(no_full_env.merge('CC' => '/usr/bin/false'), FAST_HEY, hello_src, chdir: work)
   check('changing CC invalidates warm fast path', code == 70)
 
@@ -391,35 +391,35 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   FileUtils.mkdir_p([File.join(iso_sdk, 'bin/subcmds'), File.join(iso_sdk, 'build'), File.join(iso_sdk, 'libexec')])
   raise 'clone runtime failed' unless system('cp', '-R', File.join(ROOT, 'runtime'), File.join(iso_sdk, 'runtime'))
   %w[stdlib compiler tools].each { |d| File.symlink(File.join(ROOT, d), File.join(iso_sdk, d)) }
-  FileUtils.cp(FAST_HEY, File.join(iso_sdk, 'build/jayotee'))
-  FileUtils.cp(File.join(ROOT, 'build/jyt-driver'), File.join(iso_sdk, 'build/jyt-driver'))
-  FileUtils.cp(FULL_HEY, File.join(iso_sdk, 'build/jyt-full'))
-  FileUtils.cp(File.join(ROOT, 'bin/jayotee'), File.join(iso_sdk, 'bin/jayotee'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-compile'), File.join(iso_sdk, 'bin/subcmds/jayotee-compile'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-openssl-flags'), File.join(iso_sdk, 'bin/subcmds/jayotee-openssl-flags'))
-  FileUtils.cp(File.join(ROOT, 'bin/subcmds/jayotee-version'), File.join(iso_sdk, 'bin/subcmds/jayotee-version'))
+  FileUtils.cp(FAST_HEY, File.join(iso_sdk, 'build/heyon'))
+  FileUtils.cp(File.join(ROOT, 'build/hey-driver'), File.join(iso_sdk, 'build/hey-driver'))
+  FileUtils.cp(FULL_HEY, File.join(iso_sdk, 'build/hey-full'))
+  FileUtils.cp(File.join(ROOT, 'bin/heyon'), File.join(iso_sdk, 'bin/heyon'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/heyon-compile'), File.join(iso_sdk, 'bin/subcmds/heyon-compile'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/heyon-openssl-flags'), File.join(iso_sdk, 'bin/subcmds/heyon-openssl-flags'))
+  FileUtils.cp(File.join(ROOT, 'bin/subcmds/heyon-version'), File.join(iso_sdk, 'bin/subcmds/heyon-version'))
   FileUtils.mkdir_p(File.join(iso_sdk, 'bin/lib'))
-  FileUtils.cp(File.join(ROOT, 'bin/lib/jyt-version-lib'), File.join(iso_sdk, 'bin/lib/jyt-version-lib'))
-  FileUtils.cp(File.join(ROOT, 'libexec/jayotee-command'), File.join(iso_sdk, 'libexec/jayotee-command'))
+  FileUtils.cp(File.join(ROOT, 'bin/lib/hey-version-lib'), File.join(iso_sdk, 'bin/lib/hey-version-lib'))
+  FileUtils.cp(File.join(ROOT, 'libexec/heyon-command'), File.join(iso_sdk, 'libexec/heyon-command'))
   if File.file?(FULL_HEY + '.build-cache.json')
-    FileUtils.cp(FULL_HEY + '.build-cache.json', File.join(iso_sdk, 'build/jyt-full.build-cache.json'))
+    FileUtils.cp(FULL_HEY + '.build-cache.json', File.join(iso_sdk, 'build/hey-full.build-cache.json'))
   end
 
   iso_cache = File.join(tmp, 'iso-cache')
   iso_env = base_env(iso_cache, tmp).merge(
-    'JYT_ROOT' => iso_sdk,
-    'JYT_STDLIB_PATH' => File.join(iso_sdk, 'stdlib'),
-    'JYT_COMPILER_BUILD_DIR' => File.join(iso_sdk, 'build')
+    'HEY_ROOT' => iso_sdk,
+    'HEY_STDLIB_PATH' => File.join(iso_sdk, 'stdlib'),
+    'HEY_COMPILER_BUILD_DIR' => File.join(iso_sdk, 'build')
   )
-  iso_fast = File.join(iso_sdk, 'build/jayotee')
-  iso_no_full = iso_env.merge('JYT_RUN_FULL' => File.join(tmp, 'forbidden-iso-full'))
+  iso_fast = File.join(iso_sdk, 'build/heyon')
+  iso_no_full = iso_env.merge('HEY_RUN_FULL' => File.join(tmp, 'forbidden-iso-full'))
 
   out, err, code = run_cmd(iso_env, iso_fast, hello_src, chdir: work)
   check('isolated SDK cold run succeeds', code == 0 && out == "Howdy, world!!\n", "code=#{code} err=#{err}")
   out, _err, code = run_cmd(iso_no_full, iso_fast, hello_src, chdir: work)
   check('isolated SDK warm fast run hits', code == 0 && out == "Howdy, world!!\n")
 
-  rt_hdr = File.join(iso_sdk, 'runtime/jyt_runtime_internal.h')
+  rt_hdr = File.join(iso_sdk, 'runtime/hey_runtime_internal.h')
   hdr_stat = File.lstat(rt_hdr)
   File.write(rt_hdr, File.read(rt_hdr).sub('Private runtime', 'PRIVATE runtime'))
   File.utime(hdr_stat.atime, hdr_stat.mtime, rt_hdr)
@@ -429,7 +429,7 @@ Dir.mktmpdir('hey-run-sec-lat-', select_tmp_parent) do |raw_tmp|
   out, _err, code = run_cmd(iso_env, iso_fast, hello_src, chdir: work)
   check('runtime header edit recompiles cleanly', code == 0 && out == "Howdy, world!!\n")
 
-  iso_compile = File.join(iso_sdk, 'bin/subcmds/jayotee-compile')
+  iso_compile = File.join(iso_sdk, 'bin/subcmds/heyon-compile')
   File.write(iso_compile, File.read(iso_compile) + "\n# compiler driver edit\n")
   _out, _err, code = run_cmd(iso_no_full, iso_fast, hello_src, chdir: work)
   check('compiler driver edit invalidates warm fast path', code == 70)

@@ -1,6 +1,6 @@
-# JAyoTee reserved words and target-safe names
+# Heyon reserved words and target-safe names
 
-JAyoTee reserves words that own source structure or expression meaning. Names used only by LLVM, C, a linker, or one operating system are not automatically reserved; generated symbols are private compiler details.
+Heyon reserves words that own source structure or expression meaning. Names used only by LLVM, C, a linker, or one operating system are not automatically reserved; generated symbols are private compiler details.
 
 ## Structural words
 
@@ -25,11 +25,11 @@ true  false  nil  and  or  not
 
 These have fixed expression meanings. `and` and `or` are the loosest boolean operators; `not` is the loose prefix negation. The symbolic forms `&&`, `||`, and `!` are separate operators with tighter precedence.
 
-## Target/toolchain words remain legal JAyoTee names
+## Target/toolchain words remain legal Heyon names
 
-A target implementation may reserve words such as `double`, `switch`, or `static`. They remain legal JAyoTee names:
+A target implementation may reserve words such as `double`, `switch`, or `static`. They remain legal Heyon names:
 
-```jayotee
+```heyon
 fn combine(double, switch)
   let static = double + switch
   return static
@@ -40,7 +40,7 @@ program
 end
 ```
 
-The compiler preserves the JAyoTee-level names and privately canonicalizes generated symbols. Application code never refers to the generated spelling.
+The compiler preserves the Heyon-level names and privately canonicalizes generated symbols. Application code never refers to the generated spelling.
 
 ## Built-ins and imported names
 
@@ -50,7 +50,7 @@ Built-ins and module exports are lexical bindings, not another keyword list. A l
 
 Object keys are data and may use syntax words, built-ins, or target-toolchain words. Prefer dot access for ordinary identifier-like fields and brackets for dynamic or colliding keys:
 
-```jayotee
+```heyon
 let response = {'display-name': 'Ada', length: 42, 'not': false}
 says response['display-name']
 says response['length']

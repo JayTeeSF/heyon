@@ -8,5 +8,5 @@ to occurrence counts. Ignore the punctuation covered by the fixture and do not
 create an empty-string key.
 
 ```sh
-./bin/jayotee challenge verify word-frequency
+./bin/heyon challenge verify word-frequency
 ```

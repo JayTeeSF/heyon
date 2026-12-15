@@ -1,15 +1,15 @@
 #!/usr/bin/env sh
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"; cd "$ROOT"
-if [ -x build/jyt-repl ]; then HEY_REPL="./build/jyt-repl"; else HEY_REPL="./bin/jayotee"; fi
+if [ -x build/hey-repl ]; then HEY_REPL="./build/hey-repl"; else HEY_REPL="./bin/heyon"; fi
 out_dir="build/repl-selfhost-import-smoke"; rm -rf "$out_dir"; mkdir -p "$out_dir"
 cat > "$out_dir/input.in" <<'HEY'
-import "stdlib/JytSource.jyt"
-import "stdlib/JytTokens.jyt"
-import "stdlib/JytSyntaxTree.jyt"
+import "stdlib/HeySource.hey"
+import "stdlib/HeyTokens.hey"
+import "stdlib/HeySyntaxTree.hey"
 let src = make_synthetic_source_text_file(0, "<inline>", "program\n  says \"ok\"\nend\n")
 let tokens = read_source_file_into_tokens(src)
-let tree = JytSyntaxTree.parse_unit_tokens(tokens, 0)
+let tree = HeySyntaxTree.parse_unit_tokens(tokens, 0)
 says len(tokens) > 0
 says tree != nil
 quit

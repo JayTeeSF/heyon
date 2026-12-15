@@ -2,19 +2,19 @@
 
 # Canonical MIR schemas B (Findings 28, 29, 30, 34):
 #   - Finding 28: one canonical property key attribute (op.attributes.key); reject field/member/property/selector
-#     and conflicting physical.key across JytMirPhysical, JytMirVerify, JytMirLlvm, and JytMirC.
+#     and conflicting physical.key across HeyMirPhysical, HeyMirVerify, HeyMirLlvm, and HeyMirC.
 #   - Finding 29: one canonical spread_indices + compact string keys schema; retire spread_prefix, spreads,
 #     entries, and nil-key fallbacks, and reject duplicate/unsorted/out-of-bounds spread indices.
 #   - Finding 30: require explicit valid op.attributes.mode on OP_OBSERVE matching the physical helper; never
 #     default to 'says' or guess from op.attributes.name.
-#   - Finding 34: collision-free host export symbols (ready? vs ready_), strict JYT_HOST_CONTRACTS validation,
-#     and full host_exports verification in JytMirVerify before LLVM or C emission.
+#   - Finding 34: collision-free host export symbols (ready? vs ready_), strict HEY_HOST_CONTRACTS validation,
+#     and full host_exports verification in HeyMirVerify before LLVM or C emission.
 require_relative 'support/runtime_descriptor_harness'
 require_relative 'support/real_ir_graph_fixture'
 
 H = RuntimeDescriptorHarness
-FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_schemas_b.jyt')
-EXPORT_FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_host_exports_b.jyt')
+FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_schemas_b.hey')
+EXPORT_FIXTURE = File.join(H::ROOT, 'test', 'fixtures', 'compiler', 'mir_host_exports_b.hey')
 EXPECTED = "p:borrowed:5:5:7\n"
 
 t = H::Run.new('mir_schemas_b')
@@ -144,14 +144,14 @@ verify_mutants = {
   ],
   'verify_observe_contradictory_mode' => [
     t.mutate(owned, ->(op) { op['op'] == MIR_OP['observe'] && op['attributes']['mode'] == mir_obs_id('print') }) do |_, op|
-      op['attributes']['mode'] = mir_obs_id('warn') # runtime is jyt_llvm_print_value!
+      op['attributes']['mode'] = mir_obs_id('warn') # runtime is hey_llvm_print_value!
     end,
     any_err
   ]
 }
 t.refuse_all(verify_mutants)
 
-# Finding 34: Host export symbol collision ('ready?' vs 'ready_'), strict JYT_HOST_CONTRACTS, and JytMirVerify host_exports
+# Finding 34: Host export symbol collision ('ready?' vs 'ready_'), strict HEY_HOST_CONTRACTS, and HeyMirVerify host_exports
 exp_adm = File.join(t.out, 'exp.admitted.json')
 exp_hir = File.join(t.out, 'exp.hir.json')
 ok_ea, log_ea = t.phase('resolve-source', EXPORT_FIXTURE, exp_adm)
@@ -163,7 +163,7 @@ exp_phys = File.join(t.out, 'exp.phys.json')
 exp_own = File.join(t.out, 'exp.own.json')
 exp_ver = File.join(t.out, 'exp.ver.json')
 
-out_lm, err_lm, st_lm = t.run(H::DRIVER, 'lower-mir', exp_hir, exp_mir, env: { 'JYT_BUILD_EXPORTS' => 'ready?,ready_,add_ten' })
+out_lm, err_lm, st_lm = t.run(H::DRIVER, 'lower-mir', exp_hir, exp_mir, env: { 'HEY_BUILD_EXPORTS' => 'ready?,ready_,add_ten' })
 t.check(st_lm.success?, "lower-mir plans host exports ready?, ready_, add_ten#{st_lm.success? ? '' : ": #{err_lm[0, 200]}"}")
 
 if st_lm.success?
@@ -197,35 +197,35 @@ if st_lm.success?
 
     host_main_c = File.join(t.out, 'host_caller.c')
     File.write(host_main_c, <<~C)
-      #include "jyt_runtime.h"
+      #include "hey_runtime.h"
       #include <stdio.h>
       #include <string.h>
-      extern JytValue *#{sym_q}(void);
-      extern JytValue *#{sym_u}(void);
-      extern JytValue *#{sym_a}(JytValue *);
+      extern HeyValue *#{sym_q}(void);
+      extern HeyValue *#{sym_u}(void);
+      extern HeyValue *#{sym_a}(HeyValue *);
       int main(void) {
-        jyt_runtime_init();
-        JytValue *vq = #{sym_q}();
-        JytValue *vu = #{sym_u}();
-        JytValue *arg = jyt_llvm_int_value(32);
-        JytValue *va = #{sym_a}(arg);
+        hey_runtime_init();
+        HeyValue *vq = #{sym_q}();
+        HeyValue *vu = #{sym_u}();
+        HeyValue *arg = hey_llvm_int_value(32);
+        HeyValue *va = #{sym_a}(arg);
         size_t lq = 0, lu = 0;
-        const char *sq = jyt_host_string_view(vq, &lq);
-        const char *su = jyt_host_string_view(vu, &lu);
-        long ia = jyt_llvm_value_to_i64(va);
+        const char *sq = hey_host_string_view(vq, &lq);
+        const char *su = hey_host_string_view(vu, &lu);
+        long ia = hey_llvm_value_to_i64(va);
         printf("%.*s:%.*s:%ld\\n", (int)lq, sq, (int)lu, su, ia);
-        jyt_llvm_release_value_ptr(arg);
-        jyt_llvm_release_value_ptr(va);
-        jyt_llvm_release_value_ptr(vu);
-        jyt_llvm_release_value_ptr(vq);
-        jyt_runtime_shutdown();
+        hey_llvm_release_value_ptr(arg);
+        hey_llvm_release_value_ptr(va);
+        hey_llvm_release_value_ptr(vu);
+        hey_llvm_release_value_ptr(vq);
+        hey_runtime_shutdown();
         return 0;
       }
     C
-    flags = ->(kind) { `#{File.join(H::ROOT, 'bin/subcmds/jayotee-openssl-flags')} #{kind}`.split }
+    flags = ->(kind) { `#{File.join(H::ROOT, 'bin/subcmds/heyon-openssl-flags')} #{kind}`.split }
     rt_obj = File.join(t.out, 'host_rt.o')
     _, e_rt, st_rt = t.run('clang', '-std=c11', '-O1', '-DHEY_RUNTIME_TEST_HOOKS=1', "-I#{H::ROOT}/runtime", *flags.call('cflags'),
-                           '-c', File.join(H::ROOT, 'runtime/jyt_runtime_bundle.c'), '-o', rt_obj)
+                           '-c', File.join(H::ROOT, 'runtime/hey_runtime_bundle.c'), '-o', rt_obj)
     t.check(st_rt.success?, "host runtime bundle compiles#{st_rt.success? ? '' : ": #{e_rt[0, 200]}"}")
     [['llvm', exp_ll], ['c', exp_c]].each do |tag, mod_src|
       bin = File.join(t.out, "host_#{tag}_bin")
@@ -233,7 +233,7 @@ if st_lm.success?
                            *flags.call('libs'), '-lm', '-lpthread', '-o', bin)
       t.check(st_b.success?, "host #{tag} binary links distinct ready? and ready_ exports#{st_b.success? ? '' : ": #{e_b[0, 250]}"}")
       if st_b.success?
-        o_r, e_r, st_r = t.run(bin, env: { 'JYT_RC_ASSERT' => '1' })
+        o_r, e_r, st_r = t.run(bin, env: { 'HEY_RC_ASSERT' => '1' })
         t.check(st_r.success? && o_r == "yes:underscore:42\n", "host #{tag} calls ready? and ready_ distinctly (got #{o_r.inspect} #{e_r[0, 150]})")
       end
     end
@@ -270,7 +270,7 @@ if st_lm.success?
   t.refuse_all(host_mutants)
 end
 
-# Strict JYT_HOST_CONTRACTS validation in JytMirLinkPlan
+# Strict HEY_HOST_CONTRACTS validation in HeyMirLinkPlan
 bad_contracts = {
   'contracts_non_array_object' => '{}',
   'contracts_scalar_entry' => '[123]',
@@ -287,12 +287,12 @@ bad_contracts = {
 bad_contracts.each do |label, payload|
   cf = File.join(t.out, "#{label}.contracts.json")
   File.write(cf, payload)
-  _o, err, st = t.run(H::DRIVER, 'lower-mir', exp_hir, File.join(t.out, "#{label}.mir.json"), env: { 'JYT_HOST_CONTRACTS' => cf })
-  t.check(!st.success?, "lower-mir refuses malformed JYT_HOST_CONTRACTS #{label}#{st.success? ? ' (accepted)' : " (got: #{err.strip[0, 140]})"}")
+  _o, err, st = t.run(H::DRIVER, 'lower-mir', exp_hir, File.join(t.out, "#{label}.mir.json"), env: { 'HEY_HOST_CONTRACTS' => cf })
+  t.check(!st.success?, "lower-mir refuses malformed HEY_HOST_CONTRACTS #{label}#{st.success? ? ' (accepted)' : " (got: #{err.strip[0, 140]})"}")
 end
 
 # Non-fixed-positional function (default parameter) refused on host_exports
-def_exp_src = File.join(t.out, 'default_export.jyt')
+def_exp_src = File.join(t.out, 'default_export.hey')
 File.write(def_exp_src, "fn add_opt(x, y = 10)\n  return x + y\nend\n\nprogram\n  says add_opt(5)\nend\n")
 def_adm = File.join(t.out, 'default_export.adm.json')
 def_hir = File.join(t.out, 'default_export.hir.json')
@@ -300,7 +300,7 @@ ok_da, = t.phase('resolve-source', def_exp_src, def_adm)
 ok_dh, = t.phase('emit-hir', def_adm, def_hir)
 if ok_da && ok_dh
   _od, err_def, st_def = t.run(H::DRIVER, 'lower-mir', def_hir, File.join(t.out, 'default_export.mir.json'),
-                               env: { 'JYT_BUILD_EXPORTS' => 'add_opt' })
+                               env: { 'HEY_BUILD_EXPORTS' => 'add_opt' })
   t.check(!st_def.success?, "lower-mir refuses non-fixed-positional host_export add_opt#{st_def.success? ? ' (accepted)' : " (got: #{err_def.strip[0, 140]})"}")
 end
 

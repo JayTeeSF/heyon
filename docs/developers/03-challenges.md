@@ -1,19 +1,19 @@
-# JAyoTee challenge catalog
+# Heyon challenge catalog
 
 The challenge catalog follows the executable Tour. It is for practice, comparison,
 and experimentation rather than another language tutorial.
 
 ```sh
-./bin/jayotee challenge list
-./bin/jayotee challenge show run-length
-./bin/jayotee challenge verify run-length
-./bin/jayotee challenge check run-length path/to/my_solution.jyt
-./bin/jayotee challenge verify
+./bin/heyon challenge list
+./bin/heyon challenge show run-length
+./bin/heyon challenge verify run-length
+./bin/heyon challenge check run-length path/to/my_solution.hey
+./bin/heyon challenge verify
 ```
 
 Each maintained challenge has:
 
-- an original JAyoTee-owned statement;
+- an original Heyon-owned statement;
 - a starter file;
 - a separate correctness fixture;
 - an enforced wall-clock verification deadline and an advisory memory budget for later sandbox enforcement;
@@ -31,20 +31,20 @@ Challenge source lives under `challenges/<slug>/`. `verify` executes the editori
 ## RubyQuiz provenance boundary
 
 RubyQuiz inspired the social, project-driven shape of this catalog, but RubyQuiz
-statements and solutions are not copied into maintained JAyoTee documentation.
+statements and solutions are not copied into maintained Heyon documentation.
 
 RubyQuiz currently serves its historical index and quiz pages over legacy HTTP. The archiver records that reachable origin without treating transport as a publication license.
 
 The separate archival command is:
 
 ```sh
-./bin/jayotee rubyquiz archive --out rubyquiz-archive
+./bin/heyon rubyquiz archive --out rubyquiz-archive
 ```
 
 For a deterministic local or rights-review workflow:
 
 ```sh
-./bin/jayotee rubyquiz archive \
+./bin/heyon rubyquiz archive \
   --index-file path/to/index.rss \
   --page-dir path/to/pages \
   --out rubyquiz-archive

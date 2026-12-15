@@ -1,10 +1,10 @@
-# JAyoTee language guide
+# Heyon language guide
 
 This guide describes the settled source language owned by the frontend.
 
 ## Programs and specs
 
-```jayotee
+```heyon
 spec 'answer'
   expect stdout "42\n"
 end
@@ -18,7 +18,7 @@ A source file may contain declarations, specs, imports, modules, and one executa
 
 ## Bindings are immutable
 
-```jayotee
+```heyon
 let user = {name: 'Ada', visits: 1}
 let next = {...user, visits: user.visits + 1}
 says user.to_json
@@ -28,7 +28,7 @@ says user.to_json
 
 `set` updates only state slots owned by an actor, monitor, or supervisor:
 
-```jayotee
+```heyon
 actor Counter
   state count = 0
 
@@ -40,7 +40,7 @@ end
 
 ## Values
 
-JAyoTee's core values include:
+Heyon's core values include:
 
 - `nil`;
 - booleans;
@@ -57,13 +57,13 @@ JSON is a codec over ordinary values, not the language's object model. Functions
 
 Single-quoted strings are raw except for `\'` and `\\`:
 
-```jayotee
+```heyon
 let path = 'tmp/#{literal}/file'
 ```
 
 Double-quoted strings support escapes and interpolation:
 
-```jayotee
+```heyon
 let name = 'Ada'
 says "Hello, #{name}\n"
 ```
@@ -72,7 +72,7 @@ Use heredocs for long text. See [Multiline strings](multiline-strings.md).
 
 ## Arrays, objects, and destructuring
 
-```jayotee
+```heyon
 let values = [1, 2, 3]
 let more = [...values, 4]
 
@@ -82,7 +82,7 @@ let visited = {...user, visits: user.visits + 1}
 
 You can unpack arrays and records directly in `let` bindings and `for` loops:
 
-```jayotee
+```heyon
 let [first, second] = [10, 20]
 let {name, visits} = visited
 
@@ -93,7 +93,7 @@ end
 
 Known fields use dot access; dynamic keys use brackets:
 
-```jayotee
+```heyon
 says user.name
 let key = 'name'
 says user[key]
@@ -107,15 +107,15 @@ See [Object field access](object-field-access.md) for fixed fields, callable fie
 
 `Int(value)` and `Float(value)` parse text strictly and fail on malformed input. When you're parsing untrusted input that might not be a valid number, use `Int.parse(text)` or `Float.parse(text)` (or `Text.parse_int(text)`), and use `BigInt.parse(text, radix)` for arbitrary-precision integers.
 
-JAyoTee keeps its global prelude deliberately small: file, time, environment, process, and crypto operations live in explicit modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). If you're migrating older scripts that called retired bare globals, run `jayotee fix PATH` to rewrite them automatically.
+Heyon keeps its global prelude deliberately small: file, time, environment, process, and crypto operations live in explicit modules (`Files.read_text`, `Time.now_ns`, `Env.fetch`, `Crypto.sha256_text`, `Secret.equal?`). If you're migrating older scripts that called retired bare globals, run `heyon fix PATH` to rewrite them automatically.
 
-## First-class `.jytx` templates
+## First-class `.heyx` templates
 
-Need to build HTML views or UI components without juggling string concatenation? Write a `.jytx` file and import or run it directly with `jayotee`, `jayotee build`, `jayotee check`, or `jayotee test`. The compiler lowers `.jytx` inside the frontend with 1:1 original source spans — so diagnostics point right to your `.jytx` file, line, and column — and caches lowered units by content hash.
+Need to build HTML views or UI components without juggling string concatenation? Write a `.heyx` file and import or run it directly with `heyon`, `heyon build`, `heyon check`, or `heyon test`. The compiler lowers `.heyx` inside the frontend with 1:1 original source spans — so diagnostics point right to your `.heyx` file, line, and column — and caches lowered units by content hash.
 
 ## Functions
 
-```jayotee
+```heyon
 fn greet(name, punctuation = '!', ...rest, loud:, prefix: 'Hello', ...options)
   let message = prefix + ', ' + name + punctuation
   if loud
@@ -138,7 +138,7 @@ Defaults are evaluated left to right and may refer only to parameters already bo
 
 Functions are ordinary values:
 
-```jayotee
+```heyon
 let handlers = {save: save_document, quit: quit_app}
 handlers.save(document)
 ```
@@ -147,14 +147,14 @@ handlers.save(document)
 
 A dotted call is lexical sugar for an ordinary function call when the selected import/module exposure permits dotted form:
 
-```jayotee
+```heyon
 account.deposit(25)
 # deposit(account, 25)
 ```
 
 Each chain segment resolves independently:
 
-```jayotee
+```heyon
 account.deposit(25).withdraw(10).balance()
 ```
 
@@ -162,7 +162,7 @@ No runtime method table is consulted.
 
 ## Modules and imports
 
-```jayotee
+```heyon
 module Accounts
   fn deposit(account, amount)
     return {...account, balance: account.balance + amount}
@@ -172,18 +172,18 @@ module Accounts
 end
 ```
 
-```jayotee
-import './accounts.jyt'
-import './accounts.jyt' as Bank
-import './accounts.jyt' exposing: [deposit]
-import './accounts.jyt' exposing: [deposit] forms: [:dotted]
+```heyon
+import './accounts.hey'
+import './accounts.hey' as Bank
+import './accounts.hey' exposing: [deposit]
+import './accounts.hey' exposing: [deposit] forms: [:dotted]
 ```
 
 A module surface is explicit. Imports are lexical. Re-export is explicit. See [Modules and imports](modules-and-packages.md).
 
 ## Control flow
 
-```jayotee
+```heyon
 if ready
   start()
 else
@@ -203,7 +203,7 @@ Boolean operators short-circuit. `false` and `nil` are falsey; every other value
 
 ## Operators
 
-```jayotee
+```heyon
 2 + 3 * 4
 2 ** 8
 mask & allowed
@@ -220,7 +220,7 @@ One registry defines every operator. Parser context decides prefix/infix form; i
 
 Actors own private mutable state and process one message at a time:
 
-```jayotee
+```heyon
 actor Counter(reply_to)
   state count = 0
 

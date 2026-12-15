@@ -29,7 +29,7 @@ ln -s "../../llvm/bin/clang" "$shim/clang"
 ln -s "../../lld/bin/lld-link" "$shim/lld-link"
 printf 'resource\n' > "$resource/stddef.h"
 
-output=$(./bin/subcmds/jayotee-stage-host-llvm-toolchain \
+output=$(./bin/subcmds/heyon-stage-host-llvm-toolchain \
   --clang "$shim/clang" \
   --linker "$shim/lld-link" \
   --resource-dir "$resource" \
@@ -47,13 +47,13 @@ test -f "$stage/lib/liblldCOFF-fixture.dylib"
 test -f "$stage/lib/liblldELF-fixture.dylib"
 test -f "$stage/lib/clang/fixture/include/stddef.h"
 
-wrapper=bin/subcmds/jayotee-windows-sdk
-stage_tool=tools/jyt_windows_sdk_stage.jyt
-grep -F 'jayotee-stage-host-llvm-toolchain' "$wrapper" >/dev/null
+wrapper=bin/subcmds/heyon-windows-sdk
+stage_tool=tools/hey_windows_sdk_stage.hey
+grep -F 'heyon-stage-host-llvm-toolchain' "$wrapper" >/dev/null
 grep -F -- '--toolchain-lib-root "$tmp/toolchain/lib"' "$wrapper" >/dev/null
 grep -F 'codesign --force --sign - "$compiler"' "$wrapper" >/dev/null
 grep -F 'env PATH=/nonexistent "$compiler" --version' "$wrapper" >/dev/null
-grep -F "host_runtime_closure: 'libexec/jyt/toolchain/lib'" "$stage_tool" >/dev/null
+grep -F "host_runtime_closure: 'libexec/hey/toolchain/lib'" "$stage_tool" >/dev/null
 grep -F 'relocated_tool_execution_verified: true' "$stage_tool" >/dev/null
 
 printf 'windows SDK host toolchain closure regression ok darwin_libs=merged symlink_prefixes=resolved lld_elf=present signing=ad-hoc relocated_execution=required\n'

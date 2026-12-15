@@ -1,0 +1,31 @@
+# Lifecycle helpers only; `worker` declarations and `workers(...)` are language primitives, so importing this module is optional.
+
+private extern fn workers_map_parallel_ext(items, fn_ref, concurrency) = hey_llvm_workers_map_parallel_value(boxed, boxed, i64) -> boxed
+
+module Workers
+  exposes await_idle, map_parallel forms: [:qualified, :dotted]
+  fn await_idle(pool, timeout_ms)
+    let elapsed_ms = 0
+    while elapsed_ms <= timeout_ms
+      let status = pool.status()
+      if status.queued == 0 and status.active == 0
+        return status
+      end
+      sleep 1
+      set elapsed_ms = elapsed_ms + 1
+    end
+    return pool.status()
+  end
+
+  fn map_parallel(items, fn_ref, options = {})
+    let conc = 0
+    if options != nil and type(options) == 'object'
+      if has?(options, 'concurrency')
+        set conc = options.concurrency
+      elsif has?(options, 'workers')
+        set conc = options.workers
+      end
+    end
+    return workers_map_parallel_ext(items, fn_ref, conc)
+  end
+end

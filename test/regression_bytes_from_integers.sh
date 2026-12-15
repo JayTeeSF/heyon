@@ -3,7 +3,7 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-OUT="${JYT_COMPILER_BUILD_DIR:-$ROOT/build}/regression-bytes-from-integers"
+OUT="${HEY_COMPILER_BUILD_DIR:-$ROOT/build}/regression-bytes-from-integers"
 rm -rf "$OUT"; mkdir -p "$OUT"
 FAIL=0
 note() { echo "$*"; }
@@ -11,7 +11,7 @@ note() { echo "$*"; }
 bad() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
 
 # The acceptance programs: each prints a fixed transcript all three lanes must match byte for byte.
-cat > "$OUT/report_probe.jyt" <<'HEY'
+cat > "$OUT/report_probe.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 program
@@ -31,7 +31,7 @@ cat > "$OUT/report_probe.expected" <<'TXT'
 true
 TXT
 
-cat > "$OUT/ownership.jyt" <<'HEY'
+cat > "$OUT/ownership.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 program
@@ -52,7 +52,7 @@ cat > "$OUT/ownership.expected" <<'TXT'
 true
 TXT
 
-cat > "$OUT/roundtrip.jyt" <<'HEY'
+cat > "$OUT/roundtrip.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 fn rebuild(value)
@@ -87,7 +87,7 @@ true
 hi
 TXT
 
-cat > "$OUT/percent.jyt" <<'HEY'
+cat > "$OUT/percent.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 fn hex_digit_value(byte_value)
@@ -140,7 +140,7 @@ a b+c
 TXT
 
 # Existing-surface CONTROL, also the negative control for the red arm; two pre-existing classifier gaps shape it: NESTED calls in a `says` argument cannot lower (so every receiver is bound to a local first) and `text(<string>)` cannot lower in any spelling (so it is asserted oracle-only below).
-cat > "$OUT/control.jyt" <<'HEY'
+cat > "$OUT/control.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 program
@@ -162,7 +162,7 @@ caf
 hi
 TXT
 
-cat > "$OUT/control_string.jyt" <<'HEY'
+cat > "$OUT/control_string.hey" <<'HEY'
 import 'stdlib:Bytes'
 
 program
@@ -183,18 +183,18 @@ PROGRAMS="report_probe ownership roundtrip percent control"
 # GREEN ARM: all three lanes agree with the expected transcript, rc=0.
 note "---- green arm: three lanes on every acceptance program ----"
 for p in $PROGRAMS; do
-  src="$OUT/$p.jyt"
+  src="$OUT/$p.hey"
   before=$FAIL
 
-  ./bin/jayotee "$src" > "$OUT/$p.interp.out" 2> "$OUT/$p.interp.err"; rc=$?
+  ./bin/heyon "$src" > "$OUT/$p.interp.out" 2> "$OUT/$p.interp.err"; rc=$?
   [ "$rc" -eq 0 ] || bad "$p interpreter rc=$rc (see $OUT/$p.interp.err)"
   cmp -s "$OUT/$p.interp.out" "$OUT/$p.expected" || bad "$p interpreter stdout differs from expected"
 
-  ./bin/jayotee "$src" > "$OUT/$p.oracle.out" 2> "$OUT/$p.oracle.err"; rc=$?
+  ./bin/heyon "$src" > "$OUT/$p.oracle.out" 2> "$OUT/$p.oracle.err"; rc=$?
   [ "$rc" -eq 0 ] || bad "$p oracle rc=$rc (see $OUT/$p.oracle.err)"
   cmp -s "$OUT/$p.oracle.out" "$OUT/$p.expected" || bad "$p oracle stdout differs from expected"
 
-  ./bin/jayotee build "$src" -o "$OUT/$p.bin" > "$OUT/$p.build.log" 2>&1; rc=$?
+  ./bin/heyon build "$src" -o "$OUT/$p.bin" > "$OUT/$p.build.log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then
     bad "$p compiled build rc=$rc (see $OUT/$p.build.log)"
   else
@@ -208,7 +208,7 @@ for p in $PROGRAMS; do
 done
 
 # ORACLE-ONLY on purpose: the identity direction text(<string>) cannot be built by the other two lanes, which predates this slice.
-./bin/jayotee "$OUT/control_string.jyt" > "$OUT/control_string.oracle.out" 2> "$OUT/control_string.oracle.err"; rc=$?
+./bin/heyon "$OUT/control_string.hey" > "$OUT/control_string.oracle.out" 2> "$OUT/control_string.oracle.err"; rc=$?
 [ "$rc" -eq 0 ] || bad "control_string oracle rc=$rc (see $OUT/control_string.oracle.err)"
 cmp -s "$OUT/control_string.oracle.out" "$OUT/control_string.expected" \
   || bad "text(<string>) moved: the widened boundary must not touch the identity direction"
@@ -218,12 +218,12 @@ note "  control_string: text(<string>) unchanged on the oracle"
 note "---- fail-closed arm: refusals agree across lanes, and with the bytes path ----"
 # Never call this helper inside `$(...)`: a command substitution is a SUBSHELL and its FAIL increments are discarded, so it writes the diagnostic to a file instead.
 refusal() { # $1=lane $2=fixture-basename -> $OUT/$2.$1.{out,err,diag}
-  _f="test/fixtures/compiler/$2.jyt"
+  _f="test/fixtures/compiler/$2.hey"
   : > "$OUT/$2.$1.diag"
   case "$1" in
-    interp)   ./bin/jayotee "$_f" > "$OUT/$2.$1.out" 2> "$OUT/$2.$1.err"; _rc=$? ;;
-    oracle)   ./bin/jayotee "$_f" > "$OUT/$2.$1.out" 2> "$OUT/$2.$1.err"; _rc=$? ;;
-    compiled) ./bin/jayotee build "$_f" -o "$OUT/$2.bin" > "$OUT/$2.build.log" 2>&1; _brc=$?
+    interp)   ./bin/heyon "$_f" > "$OUT/$2.$1.out" 2> "$OUT/$2.$1.err"; _rc=$? ;;
+    oracle)   ./bin/heyon "$_f" > "$OUT/$2.$1.out" 2> "$OUT/$2.$1.err"; _rc=$? ;;
+    compiled) ./bin/heyon build "$_f" -o "$OUT/$2.bin" > "$OUT/$2.build.log" 2>&1; _brc=$?
               if [ "$_brc" -ne 0 ]; then bad "$2 compiled build rc=$_brc (see $OUT/$2.build.log)"; return; fi
               "$OUT/$2.bin" > "$OUT/$2.$1.out" 2> "$OUT/$2.$1.err"; _rc=$? ;;
   esac
@@ -268,15 +268,15 @@ grep -qx 'hey error: text ascii decoding expects ASCII bytes' "$OUT/bytes_from_i
 note "  one-decoder parity holds for both utf-8 and ascii"
 
 # RED ARM: everything above must INVERT under the falsification hook, on this same binary.
-note "---- red arm: JYT_FALSIFY_BYTES_FROM_INTS=1 must break every positive ----"
+note "---- red arm: HEY_FALSIFY_BYTES_FROM_INTS=1 must break every positive ----"
 for p in report_probe ownership roundtrip percent; do
   before=$FAIL
-  JYT_FALSIFY_BYTES_FROM_INTS=1 ./bin/jayotee "$OUT/$p.jyt" > "$OUT/$p.red.interp.out" 2> "$OUT/$p.red.interp.err"; rc=$?
+  HEY_FALSIFY_BYTES_FROM_INTS=1 ./bin/heyon "$OUT/$p.hey" > "$OUT/$p.red.interp.out" 2> "$OUT/$p.red.interp.err"; rc=$?
   [ "$rc" -eq 0 ] && bad "RED ARM: $p still succeeded interpreted under falsification"
-  JYT_FALSIFY_BYTES_FROM_INTS=1 ./bin/jayotee "$OUT/$p.jyt" > "$OUT/$p.red.oracle.out" 2> "$OUT/$p.red.oracle.err"; rc=$?
+  HEY_FALSIFY_BYTES_FROM_INTS=1 ./bin/heyon "$OUT/$p.hey" > "$OUT/$p.red.oracle.out" 2> "$OUT/$p.red.oracle.err"; rc=$?
   [ "$rc" -eq 0 ] && bad "RED ARM: $p still succeeded on the oracle under falsification"
   if [ -x "$OUT/$p.bin" ]; then
-    JYT_FALSIFY_BYTES_FROM_INTS=1 "$OUT/$p.bin" > "$OUT/$p.red.compiled.out" 2> "$OUT/$p.red.compiled.err"; rc=$?
+    HEY_FALSIFY_BYTES_FROM_INTS=1 "$OUT/$p.bin" > "$OUT/$p.red.compiled.out" 2> "$OUT/$p.red.compiled.err"; rc=$?
     [ "$rc" -eq 0 ] && bad "RED ARM: $p still succeeded compiled under falsification"
   else
     bad "RED ARM: $p has no compiled binary to falsify; the compiled lane was not exercised"
@@ -287,7 +287,7 @@ for p in report_probe ownership roundtrip percent; do
 done
 
 # The CONTROL must NOT invert: if it does, the hook is too broad and the red arm proves nothing about arrays specifically.
-JYT_FALSIFY_BYTES_FROM_INTS=1 ./bin/jayotee "$OUT/control.jyt" > "$OUT/control.red.out" 2> "$OUT/control.red.err"; rc=$?
+HEY_FALSIFY_BYTES_FROM_INTS=1 ./bin/heyon "$OUT/control.hey" > "$OUT/control.red.out" 2> "$OUT/control.red.err"; rc=$?
 [ "$rc" -eq 0 ] || bad "RED ARM: the falsification hook also broke text(<string>)/text(<bytes>) (rc=$rc)"
 cmp -s "$OUT/control.red.out" "$OUT/control.expected" || bad "RED ARM: existing surface moved under falsification; the hook is too broad"
 note "  control unaffected by the hook (it is array-shape-only)"

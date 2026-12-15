@@ -1,0 +1,31 @@
+spec 'http request response'
+  expect stdout "GET\n/posts/42\ndraft=1&tag=hey\nhey\n1\nexample.test\nHTTP/1.1\nignored-body\ntrue\n42\nfalse\ntrue\nNot Found\nOK\n"
+end
+
+import '../../stdlib/Http.hey'
+
+program
+  let raw = 'GET /posts/42?draft=1&tag=hey HTTP/1.1' + "\r\n" + 'Host: example.test' + "\r\n" + 'X-Token: abc' + "\r\n" + "\r\n" + 'ignored-body'
+  let req = Http.parse_request(raw)
+  says get(req, 'method')
+  says get(req, 'path')
+  says get(req, 'query')
+  says get(get(req, 'params'), 'tag')
+  says get(get(req, 'params'), 'draft')
+  says Http.header(req, 'HOST')
+  says get(req, 'version')
+  says get(req, 'body')
+
+  let hit = Http.route_match('/posts/:id', get(req, 'path'))
+  says get(hit, 'ok')
+  says get(get(hit, 'params'), 'id')
+  says get(Http.route_match('/users/:id', get(req, 'path')), 'ok')
+
+  let resp = Http.response(200, {'content-type': 'text/plain'}, 'hello')
+  let crlf = "\r\n"
+  let expected = 'HTTP/1.1 200 OK' + crlf + 'content-type: text/plain' + crlf + 'content-length: 5' + crlf + crlf + 'hello'
+  says Http.response_text(resp) == expected
+
+  says Http.status_text(404)
+  says Http.status_text(200)
+end

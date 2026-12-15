@@ -1,7 +1,7 @@
 # Chapter 4 — Values and Types
 
 A **type** classifies values and determines what operations make sense
-on them. JAyoTee's type story has two layers: a small set of *scalar*
+on them. Heyon's type story has two layers: a small set of *scalar*
 types that map directly onto machine representations, and a universal
 *boxed* layer for everything structured or dynamic. Understanding this
 split explains half of the compiler's back end.
@@ -9,7 +9,7 @@ split explains half of the compiler's back end.
 ## Scalars
 
 A **scalar** is a value the machine can hold in a single register — no
-internal structure to point into. JAyoTee's scalars:
+internal structure to point into. Heyon's scalars:
 
 | Type | Values | Machine shape |
 |---|---|---|
@@ -23,7 +23,7 @@ though the text itself lives in memory.)
 
 ### Sidebar: why you will rarely see a `Float`
 
-JAyoTee has `Float`, yet idiomatic JAyoTee code — including the compiler
+Heyon has `Float`, yet idiomatic Heyon code — including the compiler
 itself and the flagship data-crunching examples — is overwhelmingly
 integer-typed. That is a deliberate consequence of Chapter 1's
 philosophy. **Floating-point** numbers approximate fractions in a
@@ -34,7 +34,7 @@ culture is "compare every output byte-for-byte" (Chapter 11) and
 whose bootstrap proof is "byte-identical, bit-for-bit" (Chapter 12)
 prizes arithmetic that is *exact*.
 
-So for decimal-looking data, idiomatic JAyoTee uses **fixed-point
+So for decimal-looking data, idiomatic Heyon uses **fixed-point
 arithmetic**: parse `"1.5"` with the builtin `parse_fixed`, which
 returns the *scaled integer* 15 ("how many tenths?") of type `Int`;
 compute everything in exact integer math; scale back only when
@@ -53,7 +53,7 @@ kind of value it is; the program passes around a pointer to the box.
 Boxing is what lets one variable hold *any* shape of data, at the cost
 of a pointer indirection.
 
-JAyoTee's boxed data comes in two literal shapes:
+Heyon's boxed data comes in two literal shapes:
 
 - **Arrays** — ordered collections: `[1, 2, 3]`, indexed as `arr[0]`,
   measured with `len(arr)`, extended with `push(arr, x)` (which, per
@@ -69,12 +69,12 @@ value).
 
 ## Type inference and conversions
 
-JAyoTee is **statically typed**: the compiler determines a type for every
+Heyon is **statically typed**: the compiler determines a type for every
 binding *before the program runs*, and rejects programs that misuse
 types. But you never write types, because of **type inference** — the
 compiler deduces types from evidence:
 
-```jayotee
+```heyon
 let n = '8080'.to_i         # n is Int: to_i always returns Int
 let s = 'port: ' + n        # s is Str: + with a string makes a string
 let cfg = {port: n}         # cfg is boxed: object literals are boxed
@@ -89,7 +89,7 @@ Usage is evidence too. A function parameter infers `Int` when it is
 used with a **number-proof** operator — `%`, `/`, or binary/unary
 `-` — because those operations only make sense on numbers:
 
-```jayotee
+```heyon
 fn even?(n)
   return n % 2 == 0    # n infers Int: % is number-proof
 end
@@ -106,7 +106,7 @@ When *you* want to control a type, you don't declare it — you
 as `to_i(value)` / `to_s(value)` and as the scalar constructors
 `Int(value)` / `String(value)`:
 
-```jayotee
+```heyon
 fn repeat_banner(width)
   return '=' * width.to_i
 end
@@ -115,13 +115,13 @@ let port = '8080'.to_i
 ```
 
 `Int(value)` aliases `to_i(value)`: integers stay exact, floats truncate toward zero (producing an arbitrary-precision `Int` when needed), booleans convert to `1` / `0`, and strings parse strictly—the entire string must be a valid integer or conversion raises a runtime error (use `Int.parse(text)` or `Text.parse_int(text)` when untrusted text may return `nil`).
-`Float(value)` aliases `to_f(value)`. `Bool(value)` uses JAyoTee truthiness: only
+`Float(value)` aliases `to_f(value)`. `Bool(value)` uses Heyon truthiness: only
 `false` and `nil` are false, so zero, the empty string, and an empty array are
 true.
 
 String-to-integer conversion accepts an optional radix, defaulting to decimal:
 
-```jayotee
+```heyon
 let decimal = Int('42')
 let hexadecimal = Int('ff', 16)
 let binary = '101'.to_i(2)
@@ -145,13 +145,13 @@ possible future formatting).
 
 You may notice type names like `i64` in the compiler's internal
 representations in Chapters 7–10. Type *annotations* exist only as
-compiler-internal machinery; they are not part of user-facing JAyoTee,
+compiler-internal machinery; they are not part of user-facing Heyon,
 and application code should never contain them. If a piece of code
 needs a specific type, reach for a conversion.
 
 ## Why the scalar/boxed split matters
 
-The split is invisible in day-to-day JAyoTee code but decisive inside the
+The split is invisible in day-to-day Heyon code but decisive inside the
 compiler:
 
 - Scalars compile to *direct machine arithmetic* — an `Int` add is one
@@ -173,11 +173,11 @@ operators: `+` and `*` on a boxed value dispatch on its runtime kind
 convenient, but each such site pays the boxed toll, which is exactly
 where conversions earn their keep: one `value.to_i` turns a
 runtime-dispatch site into static scalar code. The read-only
-`jayotee advise` tool reports sites where a value stays boxed and
+`heyon advise` tool reports sites where a value stays boxed and
 flows into runtime dispatch (its coverage is growing; today it
 reports boxed `*` sites), with the exact conversion that would
 make it static — and the opt-in strict mode
-(`JYT_STRICT_DISPATCH=1`) turns those sites into diagnostics that
+(`HEY_STRICT_DISPATCH=1`) turns those sites into diagnostics that
 offer the same options (`x.to_i * 4` for arithmetic, `x.to_s * 4`
 for repetition) instead of dispatching at runtime.
 
@@ -186,7 +186,7 @@ for repetition) instead of dispatching at runtime.
 1. Dynamically typed languages (Python, JavaScript) effectively box
    *everything*. What do they gain? Measure the cost: how many machine
    steps might `a + b` take if both operands must be unboxed first?
-2. JAyoTee infers `let n = s.to_i` as `Int` because the builtin's
+2. Heyon infers `let n = s.to_i` as `Int` because the builtin's
    signature is known. What could the compiler do if `to_i` might
    fail on bad input? (Look back at "Errors and results" in
    Chapter 3.)

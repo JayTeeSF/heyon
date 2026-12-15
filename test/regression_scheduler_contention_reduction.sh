@@ -7,13 +7,13 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # The profiles are built by the product (`hey build`; formerly heyc build, stage 0 deleted). RED: the thresholds in
-# tools/check_scheduler_contention_reduction.jyt.
-[ -x build/jyt-selfc ] || { echo 'scheduler_contention_reduction: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-echo 'built_by=bin/jayotee build'
-./bin/jayotee build test/fixtures/workloads/scheduler_actor_profile.jyt -o "$OUT/actor" >/dev/null
-./bin/jayotee build test/fixtures/workloads/scheduler_worker_profile.jyt -o "$OUT/worker" >/dev/null
+# tools/check_scheduler_contention_reduction.hey.
+[ -x build/hey-selfc ] || { echo 'scheduler_contention_reduction: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+echo 'built_by=bin/heyon build'
+./bin/heyon build test/fixtures/workloads/scheduler_actor_profile.hey -o "$OUT/actor" >/dev/null
+./bin/heyon build test/fixtures/workloads/scheduler_worker_profile.hey -o "$OUT/worker" >/dev/null
 
-./bin/subcmds/jayotee-scheduler-profile \
+./bin/subcmds/heyon-scheduler-profile \
   --skip-build \
   --workloads actor,worker \
   --out "$OUT" \
@@ -23,4 +23,4 @@ echo 'built_by=bin/jayotee build'
   --worker-items 1000 \
   --rounds 5 >/dev/null
 
-./bin/jayotee tools/check_scheduler_contention_reduction.jyt "$OUT/matrix.tsv"
+./bin/heyon tools/check_scheduler_contention_reduction.hey "$OUT/matrix.tsv"

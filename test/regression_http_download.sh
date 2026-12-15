@@ -9,9 +9,9 @@ CLIENT="build/http-download-client"
 rm -f "$DEST" "$SERVER" "$SERVER.c" "$CLIENT" "$CLIENT.ll"
 # Server and client are built with the product compiler (`hey build`); stage 0 is deleted. A missing product
 # compiler is a failure, never a skip.
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'http download: build/jyt-selfc is missing; run make build/jyt-selfc' >&2; exit 1; }
-./bin/jayotee build test/fixtures/http/download_server.jyt -o "$SERVER" >/dev/null
-./bin/jayotee build test/fixtures/http/download_client.jyt -o "$CLIENT" >/dev/null
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'http download: build/hey-selfc is missing; run make build/hey-selfc' >&2; exit 1; }
+./bin/heyon build test/fixtures/http/download_server.hey -o "$SERVER" >/dev/null
+./bin/heyon build test/fixtures/http/download_client.hey -o "$CLIENT" >/dev/null
 "$SERVER" "$PORT" >build/http-download-server.log 2>&1 &
 SERVER_PID=$!
 cleanup() {

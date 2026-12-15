@@ -26,7 +26,7 @@ def interval(a, b = a); { 'empty' => false, 'min' => a, 'max' => b }; end
 def top; interval(nil, nil); end
 
 MIR_ENVELOPE = begin
-  probe_hey = File.join(OUT, 'envelope_probe.jyt')
+  probe_hey = File.join(OUT, 'envelope_probe.hey')
   probe_hir = File.join(OUT, 'envelope_probe.hir.json')
   File.write(probe_hey, "program\n  says 0\nend\n")
   _, e1, s1 = Open3.capture3(NativeHeyDriver.clean_env(OUT, DRIVER), DRIVER, 'compile-hir', probe_hey, probe_hir, chdir: ROOT)

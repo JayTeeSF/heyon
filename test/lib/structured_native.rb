@@ -2,7 +2,7 @@
 # resolve-source + emit-hir resolve the program and write typed HIR (JSON); lower-mir writes ordered
 # typed MIR; annotate-mir runs plan-mir + own-mir + verify-mir; emit-llvm writes the LLVM module and
 # the toolchain's `link-ll` links it. PIPELINE selects the compiled pipeline (default
-# build/jyt-selfc-pipeline-product). A gate reads behaviour, refusal diagnostics and decoded typed HIR,
+# build/hey-selfc-pipeline-product). A gate reads behaviour, refusal diagnostics and decoded typed HIR,
 # never MIR or LLVM text.
 require 'fileutils'
 require 'json'
@@ -17,13 +17,13 @@ class StructuredNative
     @root = File.expand_path('../..', __dir__)
     @out = File.expand_path(ENV.fetch('OUT') { Dir.mktmpdir(label + '-') })
     FileUtils.mkdir_p(@out)
-    # TOOLCHAIN (default build/jyt-toolchain) links; a caller's HEYC is never read (stage 0, build/heyc, is deleted).
-    @toolchain = File.expand_path(ENV.fetch('TOOLCHAIN', @root + '/build/jyt-toolchain'))
+    # TOOLCHAIN (default build/hey-toolchain) links; a caller's HEYC is never read (stage 0, build/heyc, is deleted).
+    @toolchain = File.expand_path(ENV.fetch('TOOLCHAIN', @root + '/build/hey-toolchain'))
     @link_toolchain = File.expand_path(ENV.fetch('LINK_TOOLCHAIN', @toolchain))
-    @pipeline = File.expand_path(ENV.fetch('PIPELINE', @root + '/build/jyt-selfc-pipeline-product'))
+    @pipeline = File.expand_path(ENV.fetch('PIPELINE', @root + '/build/hey-selfc-pipeline-product'))
     @clean = ENV.keys.grep(/\A(HEY|HTGZ)_/).to_h { |key| [key, nil] }
-    @env = @clean.merge('JYT_ROOT' => @root, 'JYT_STDLIB_PATH' => @root + '/stdlib',
-                        'JYT_COMPILER_BUILD_DIR' => @root + '/build', 'JYT_CACHE_HOME' => @out + '/cache')
+    @env = @clean.merge('HEY_ROOT' => @root, 'HEY_STDLIB_PATH' => @root + '/stdlib',
+                        'HEY_COMPILER_BUILD_DIR' => @root + '/build', 'HEY_CACHE_HOME' => @out + '/cache')
     @profile = @out + '/profile.json'
   end
 
@@ -34,7 +34,7 @@ class StructuredNative
 
   def profile
     return @profile if File.exist?(@profile)
-    stdout, stderr, status = capture([@root + '/libexec/jyt-target-profile', '--compiler', 'clang'])
+    stdout, stderr, status = capture([@root + '/libexec/hey-target-profile', '--compiler', 'clang'])
     raise "target profile failed: #{stderr}" unless status.success?
     File.write(@profile, stdout)
     @profile
@@ -97,7 +97,7 @@ class StructuredNative
   def run(name, source, env = {})
     built = build(name, source)
     raise "#{name}: #{built[:phase]} refused: #{built[:log]}" unless built[:ok]
-    stdout, stderr, status = capture([built[:app]], @clean.merge('JYT_ALLOC_STATS' => '1').merge(env))
+    stdout, stderr, status = capture([built[:app]], @clean.merge('HEY_ALLOC_STATS' => '1').merge(env))
     File.write(built[:dir] + '/run.log', stdout + stderr)
     [stdout, stderr, status]
   end

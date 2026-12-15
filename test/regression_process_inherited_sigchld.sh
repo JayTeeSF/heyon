@@ -5,7 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 out_dir="build/regression-process-inherited-sigchld"
-fixture="test/fixtures/compiler/process_inherited_sigchld.jyt"
+fixture="test/fixtures/compiler/process_inherited_sigchld.hey"
 launcher_source="test/fixtures/process/ignore_sigchld_exec.c"
 child_source="test/fixtures/process/exit_zero_child.c"
 launcher="$out_dir/ignore-sigchld-exec"
@@ -28,12 +28,12 @@ EXPECTED
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$launcher_source" -o "$launcher"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$child_source" -o "$child"
 # The native-C lane is gone (stage0 lane retired: stage 0 deleted); the interpreter runs the fixture under the
-./bin/jayotee build "$fixture" -o "$llvm_app" >/dev/null
+./bin/heyon build "$fixture" -o "$llvm_app" >/dev/null
 
 for lane in interpreter llvm
 do
   case "$lane" in
-    interpreter) set -- "$ROOT/build/jayotee" "$fixture" "$child" ;;
+    interpreter) set -- "$ROOT/build/heyon" "$fixture" "$child" ;;
     llvm) set -- "$llvm_app" "$child" ;;
   esac
   "$launcher" "$@" > "$out_dir/$lane.out" 2> "$out_dir/$lane.err"
@@ -51,7 +51,7 @@ do
   }
 done
 
-"$launcher" "$ROOT/build/jayotee" test specs/language/746_process_run_argv_safe_execution.jyt \
+"$launcher" "$ROOT/build/heyon" test specs/language/746_process_run_argv_safe_execution.hey \
   > "$out_dir/heyc-test.out" 2> "$out_dir/heyc-test.err"
 test ! -s "$out_dir/heyc-test.err" || {
   cat "$out_dir/heyc-test.err" >&2

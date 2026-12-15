@@ -2,9 +2,9 @@
 
 ## Single source of active version truth
 
-`stdlib/Version.jyt` is the only active JAyoTee version source.
+`stdlib/Version.hey` is the only active Heyon version source.
 
-```jayotee
+```heyon
 import 'stdlib:Version'
 
 says Version.current()
@@ -14,17 +14,17 @@ says Version.next_tag()
 says Version.c_define()
 ```
 
-The root `Version.jyt` wrapper and `stdlib/hey_versions.jyt` were removed during the alpha cleanup. Do not recreate them.
+The root `Version.hey` wrapper and `stdlib/hey_versions.hey` were removed during the alpha cleanup. Do not recreate them.
 
 ## Bootstrap consumers
 
-Normal command surfaces delegate to `tools/jyt_version_cli.jyt`, which imports `stdlib:Version`. Before `build/heyc` exists, `bin/lib/jyt-version-lib` performs a deliberately tiny POSIX read of the same file. That fallback is not a second version source.
+Normal command surfaces delegate to `tools/hey_version_cli.hey`, which imports `stdlib:Version`. Before `build/heyc` exists, `bin/lib/hey-version-lib` performs a deliberately tiny POSIX read of the same file. That fallback is not a second version source.
 
-The Makefile obtains `VERSION` through `bin/subcmds/jayotee-version current`, and compiled binaries receive the corresponding `HEY_VERSION` define. Build dependencies include `stdlib/Version.jyt`, so changing the source invalidates stale host/release binaries.
+The Makefile obtains `VERSION` through `bin/subcmds/heyon-version current`, and compiled binaries receive the corresponding `HEY_VERSION` define. Build dependencies include `stdlib/Version.hey`, so changing the source invalidates stale host/release binaries.
 
 ## Version-slice checklist
 
-1. Change `Version.current()` once in `stdlib/Version.jyt`.
+1. Change `Version.current()` once in `stdlib/Version.hey`.
 2. Let `Version.next()` compute the next alpha patch.
 3. Update release notes, current handoff, todo/version plan, and the `hey-zip-source` continuation status.
 4. Keep specs relationship-based where the literal version is not the behavior under test.

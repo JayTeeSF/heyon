@@ -17,23 +17,23 @@ LIST
 cmp "$tmp/expected" "$tmp/actual"
 
 for path in \
-  bin/subcmds/jayotee-help \
-  bin/subcmds/jayotee-doc-site \
-  bin/subcmds/jayotee-native \
-  bin/subcmds/jayotee-tour \
-  bin/subcmds/jayotee-vendor \
-  bin/subcmds/jayotee-windows \
-  bin/lib/jyt-version-lib \
-  tools/jyt_target_archive.jyt \
-  tools/windows/jyt-windows-test.cmd \
-  tools/windows/jyt-windows-install-and-test.ps1 \
-  tools/windows/jyt-windows-native-verify.ps1 \
-  tools/windows/jyt-windows-authenticode-sign.ps1
+  bin/subcmds/heyon-help \
+  bin/subcmds/heyon-doc-site \
+  bin/subcmds/heyon-native \
+  bin/subcmds/heyon-tour \
+  bin/subcmds/heyon-vendor \
+  bin/subcmds/heyon-windows \
+  bin/lib/hey-version-lib \
+  tools/hey_target_archive.hey \
+  tools/windows/hey-windows-test.cmd \
+  tools/windows/hey-windows-install-and-test.ps1 \
+  tools/windows/hey-windows-native-verify.ps1 \
+  tools/windows/hey-windows-authenticode-sign.ps1
 do
   test -f "$path"
 done
 
-./bin/jayotee help all >"$tmp/help"
+./bin/heyon help all >"$tmp/help"
 for marker in \
   'Everyday use' \
   'Learning and documentation' \
@@ -49,12 +49,12 @@ if grep -E '\./bin/hey-(doc-site|native|tour|vendor|windows|target-archive)' "$t
   exit 1
 fi
 
-./bin/jayotee help windows >"$tmp/windows"
+./bin/heyon help windows >"$tmp/windows"
 grep -F 'runtime-test-bundle' "$tmp/windows" >/dev/null
 grep -F 'There is no windows-x64 target release yet.' "$tmp/windows" >/dev/null
-./bin/jayotee native --help | grep -F 'Hey native extension generator' >/dev/null
-./bin/jayotee tour --help | grep -F 'Usage:' >/dev/null
-./bin/jayotee challenge --help | grep -F 'Usage:' >/dev/null
+./bin/heyon native --help | grep -F 'Hey native extension generator' >/dev/null
+./bin/heyon tour --help | grep -F 'Usage:' >/dev/null
+./bin/heyon challenge --help | grep -F 'Usage:' >/dev/null
 ./libexec/perf --help | grep -F './libexec/perf scheduler' >/dev/null
 ./libexec/test --help | grep -F './libexec/test --compiler-contract' >/dev/null
 

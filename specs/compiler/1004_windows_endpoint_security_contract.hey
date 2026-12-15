@@ -1,0 +1,35 @@
+spec 'Windows native promotion has a launch-policy probe before runtime promotion'
+  expect stdout "PASS: Windows target-host promotion separates launch policy from runtime behavior\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let verifier = Files.read_text('tools/windows/hey-windows-native-verify.ps1')
+  let bundle = Files.read_text('tools/hey_windows_test_bundle.hey')
+  let signer = Files.read_text('tools/windows/hey-windows-authenticode-sign.ps1')
+  let launch_at = Text.find(verifier, 'execute-launch-probe')
+  let control_at = Text.find(verifier, 'Name = "control"')
+  let platform_at = Text.find(verifier, 'Name = "platform"')
+  let process_at = Text.find(verifier, 'Name = "process"')
+  let iocp_at = Text.find(verifier, 'Name = "iocp"')
+  let http_at = Text.find(verifier, 'Name = "http"')
+  let managed_at = Text.find(verifier, 'Name = "managed"')
+  let aggregate_at = Text.find(verifier, '$aggregatePassed = Invoke-HeyLoggedNative -Stage "execute-native-receipt"')
+  let ordered = launch_at >= 0 and launch_at < control_at and control_at < platform_at and platform_at < process_at and process_at < iocp_at and iocp_at < http_at and http_at < managed_at and managed_at < aggregate_at
+  if !ordered
+    fail 'launch probe, control, component matrix, and aggregate receipt are not ordered least-to-most'
+  end
+  for marker in ['hey_windows_launch_probe.c', 'endpoint_security_disable_required: false', 'authenticode_signing_supported: true']
+    if !Text.contains?(bundle, marker)
+      fail 'Windows bundle policy marker missing: ' + marker
+    end
+  end
+  for marker in ['/fd SHA256', '/tr $TimestampUrl', '/td SHA256', 'verify /pa']
+    if !Text.contains?(signer, marker)
+      fail 'Windows Authenticode contract missing: ' + marker
+    end
+  end
+  says 'PASS: Windows target-host promotion separates launch policy from runtime behavior'
+end

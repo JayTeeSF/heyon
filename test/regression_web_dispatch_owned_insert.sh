@@ -13,10 +13,10 @@ fail() { printf 'regression_web_dispatch_owned_insert FAILED at [%s]: %s\n' "$ST
 value_of() { awk -v k="$1" 'p==1 {print; exit} $0==k {p=1}' "$2"; }
 
 # Every driver is built by the product (`hey build`; formerly heyc build --backend llvm, stage 0 deleted).
-[ -x build/jyt-selfc ] || fail 'build/jyt-selfc is missing (run make build/jyt-selfc)'
+[ -x build/hey-selfc ] || fail 'build/hey-selfc is missing (run make build/hey-selfc)'
 
 step "1/7 build the live-dispatch driver"
-cat > "$WORK/dispatch.jyt" <<'HEY'
+cat > "$WORK/dispatch.hey" <<'HEY'
 import 'stdlib:Web'
 import 'stdlib:Net'
 
@@ -116,11 +116,11 @@ program
   says data_secure
 end
 HEY
-./bin/jayotee build "$WORK/dispatch.jyt" -o "$WORK/dispatch" > "$WORK/build.log" 2>&1 ||
+./bin/heyon build "$WORK/dispatch.hey" -o "$WORK/dispatch" > "$WORK/build.log" 2>&1 ||
   { cat "$WORK/build.log" >&2; fail "driver build failed"; }
 
 step "2/7 run one dispatch per shape and collect allocation receipts"
-JYT_ALLOC_STATS=1 "$WORK/dispatch" > "$WORK/stdout.txt" 2> "$WORK/stderr.txt" ||
+HEY_ALLOC_STATS=1 "$WORK/dispatch" > "$WORK/stdout.txt" 2> "$WORK/stderr.txt" ||
   { cat "$WORK/stderr.txt" >&2; fail "driver run failed"; }
 
 CLONES_FIRST="$(value_of clones_route1_of_8 "$WORK/stdout.txt")"
@@ -157,9 +157,9 @@ sed -n '/^raw_first$/,$p' "$WORK/stdout.txt" > "$WORK/raw.txt"
 } > "$WORK/raw.expected"
 cmp "$WORK/raw.expected" "$WORK/raw.txt" || fail "served response bytes changed"
 
-step "6/7 JYT_ALLOC_STATS gate: off-state semantics and opt-in restore"
-# Off-state contract: with JYT_ALLOC_STATS unset the six allocation-path counters read ZERO (never a stale snapshot) while every OTHER counter keeps working, which specs 250/270/365/645 depend on.
-cat > "$WORK/gate.jyt" <<'HEY'
+step "6/7 HEY_ALLOC_STATS gate: off-state semantics and opt-in restore"
+# Off-state contract: with HEY_ALLOC_STATS unset the six allocation-path counters read ZERO (never a stale snapshot) while every OTHER counter keeps working, which specs 250/270/365/645 depend on.
+cat > "$WORK/gate.hey" <<'HEY'
 program
   let ignored = reset_allocations()
   let doc = {name: 'Ada'}
@@ -176,24 +176,24 @@ program
   says stats['json_gets'] + stats['json_get_key_fast'] >= 1
 end
 HEY
-./bin/jayotee build "$WORK/gate.jyt" -o "$WORK/gate" > "$WORK/gate-build.log" 2>&1 ||
+./bin/heyon build "$WORK/gate.hey" -o "$WORK/gate" > "$WORK/gate-build.log" 2>&1 ||
   { cat "$WORK/gate-build.log" >&2; fail "gate driver build failed"; }
 
-env -u JYT_ALLOC_STATS "$WORK/gate" > "$WORK/gate-off.txt" 2>/dev/null || fail "gate driver failed with the flag off"
+env -u HEY_ALLOC_STATS "$WORK/gate" > "$WORK/gate-off.txt" 2>/dev/null || fail "gate driver failed with the flag off"
 printf '0\n0\n0\n0\ntrue\ntrue\n' > "$WORK/gate-off.expected"
 cmp "$WORK/gate-off.expected" "$WORK/gate-off.txt" || fail "off-state allocation-counter semantics changed"
 
-JYT_ALLOC_STATS=1 "$WORK/gate" > "$WORK/gate-on.txt" 2>/dev/null || fail "gate driver failed with the flag on"
+HEY_ALLOC_STATS=1 "$WORK/gate" > "$WORK/gate-on.txt" 2>/dev/null || fail "gate driver failed with the flag on"
 GATE_ON_CLONES="$(sed -n '1p' "$WORK/gate-on.txt")"
 GATE_ON_XMALLOC="$(sed -n '2p' "$WORK/gate-on.txt")"
-[ "$GATE_ON_CLONES" -gt 0 ] || fail "JYT_ALLOC_STATS=1 did not re-enable the clone counter"
-[ "$GATE_ON_XMALLOC" -gt 0 ] || fail "JYT_ALLOC_STATS=1 did not re-enable the xmalloc counter"
+[ "$GATE_ON_CLONES" -gt 0 ] || fail "HEY_ALLOC_STATS=1 did not re-enable the clone counter"
+[ "$GATE_ON_XMALLOC" -gt 0 ] || fail "HEY_ALLOC_STATS=1 did not re-enable the xmalloc counter"
 printf 'receipt: gate off -> clones=0 xmalloc_calls=0; gate on -> clones=%s xmalloc_calls=%s\n' \
   "$GATE_ON_CLONES" "$GATE_ON_XMALLOC"
 
 step "7/7 explicit put / indexed store route through the owned in-place inserts"
 # Steps 2-4 cannot see the ABI put routings (the served path builds its response in C), so this is their only gate; at n=8 the object put-chain measures 36 clones / 28 xmalloc (was 64/43) and the indexed store 72 / 18 (was 136/26), and the bounds below sit ~20% over.
-cat > "$WORK/abi.jyt" <<'HEY'
+cat > "$WORK/abi.hey" <<'HEY'
 program
   let ig1 = reset_allocations()
   let o = {}
@@ -241,9 +241,9 @@ program
   says sa['json_puts']
 end
 HEY
-./bin/jayotee build "$WORK/abi.jyt" -o "$WORK/abi" > "$WORK/abi-build.log" 2>&1 ||
+./bin/heyon build "$WORK/abi.hey" -o "$WORK/abi" > "$WORK/abi-build.log" 2>&1 ||
   { cat "$WORK/abi-build.log" >&2; fail "abi driver build failed"; }
-JYT_ALLOC_STATS=1 "$WORK/abi" > "$WORK/abi.txt" 2>/dev/null || fail "abi driver run failed"
+HEY_ALLOC_STATS=1 "$WORK/abi" > "$WORK/abi.txt" 2>/dev/null || fail "abi driver run failed"
 
 OBJ_KEYS="$(value_of obj_keys "$WORK/abi.txt")"
 OBJ_LAST="$(value_of obj_last "$WORK/abi.txt")"
@@ -269,9 +269,9 @@ printf 'receipt: put-chain clones=%s xmalloc=%s put_key_fast=%s; indexed clones=
 [ "$ARR_JSON_PUTS" = "8" ] || fail "json_puts parity broken: $ARR_JSON_PUTS (expected 8)"
 
 # ALLOCATION BUDGET: the hidden second deep copy must stay gone.
-[ "$OBJ_CLONES" -le 45 ] || fail "put-chain clones regressed: $OBJ_CLONES > 45 (hidden jyt_json_object_clone back in jyt_llvm_json_put_key_*?)"
+[ "$OBJ_CLONES" -le 45 ] || fail "put-chain clones regressed: $OBJ_CLONES > 45 (hidden hey_json_object_clone back in hey_llvm_json_put_key_*?)"
 [ "$OBJ_XMALLOC" -le 34 ] || fail "put-chain xmalloc regressed: $OBJ_XMALLOC > 34"
-[ "$ARR_CLONES" -le 88 ] || fail "indexed-store clones regressed: $ARR_CLONES > 88 (hidden jyt_json_array_clone back in hey_llvm_json_put_index_*?)"
+[ "$ARR_CLONES" -le 88 ] || fail "indexed-store clones regressed: $ARR_CLONES > 88 (hidden hey_json_array_clone back in hey_llvm_json_put_index_*?)"
 [ "$ARR_XMALLOC" -le 21 ] || fail "indexed-store xmalloc regressed: $ARR_XMALLOC > 21"
 
 echo 'web dispatch owned-insert + borrowed route scan regression ok'

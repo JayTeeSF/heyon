@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# A supervisor is a pooled actor (JYT_ACTOR_MODEL_POOLED_SUPERVISOR) and so is its child, so a supervision tree has no
+# A supervisor is a pooled actor (HEY_ACTOR_MODEL_POOLED_SUPERVISOR) and so is its child, so a supervision tree has no
 # thread ceiling; and pooling does not move the meaning of `stop sup`: it returns only after the child has exited.
 # It replaces the known-red row supervised_actor_thread_bound. The structured LLVM route runs the stop-ordering
 # program in test/gate_actor_differential_route.rb (actor_supervise_stop_waits_for_child).
@@ -9,11 +9,11 @@
 # Negative controls, run when this gate was written (November 5, 2026): the tree before the change fails cell 1 with
 # the thread-ceiling diagnostic (the supervisor itself is the thread that is refused); a runtime whose supervisor
 # ends on `stop` without waiting for its child prints "stop returned" before "child finished work" and fails cell 3.
-# The compiled lane is the product (bin/jayotee build), which always pools actors. stage0 lane retired: stage 0 deleted.
+# The compiled lane is the product (bin/heyon build), which always pools actors. stage0 lane retired: stage 0 deleted.
 # The stage-0 cells went with it: the generated-C grep in cell 1 and cell 2, the dedicated-thread (--thread-actors)
 # build that met the thread ceiling -- that runtime model existed only in stage 0.
 set -eu
-HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/jayotee}"
+HEY_RUN="${HEY_RUN:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/build/heyon}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -21,13 +21,13 @@ OUT="${TMPDIR:-/tmp}/hey-supervised-actor-pooled.$$"
 mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT INT TERM
 
-HEY="$ROOT/bin/jayotee"
-[ -x "$ROOT/build/jyt-selfc" ] || { echo 'gate_supervised_actor_pooled: FAILED build/jyt-selfc is missing (run make)' >&2; exit 1; }
+HEY="$ROOT/bin/heyon"
+[ -x "$ROOT/build/hey-selfc" ] || { echo 'gate_supervised_actor_pooled: FAILED build/hey-selfc is missing (run make)' >&2; exit 1; }
 SUPERVISED="${SUPERVISED:-100000}"
-RUNTIME=runtime/jyt_rt_actors.c
-CAPACITY=test/fixtures/compiler/supervised_actor_capacity.jyt
-STOP_WAITS=test/fixtures/differential/actor_supervise_stop_waits_for_child.jyt
-RESTARTS=test/fixtures/actors/containment/supervisor_restarts.jyt
+RUNTIME=runtime/hey_rt_actors.c
+CAPACITY=test/fixtures/compiler/supervised_actor_capacity.hey
+STOP_WAITS=test/fixtures/differential/actor_supervise_stop_waits_for_child.hey
+RESTARTS=test/fixtures/actors/containment/supervisor_restarts.hey
 
 fail_cell() {
   echo "gate_supervised_actor_pooled: FAILED at $1" >&2
@@ -37,20 +37,20 @@ fail_cell() {
 echo "== cell 0: no supervisor constructor starts a thread of its own =="
 ! grep -q 'hey_actor_spawn("supervisor"' "$RUNTIME" \
   || fail_cell "cell 0 (a supervisor constructor in $RUNTIME spawns a dedicated thread)"
-grep -q 'JYT_ACTOR_MODEL_POOLED_SUPERVISOR = 5' "$RUNTIME" \
+grep -q 'HEY_ACTOR_MODEL_POOLED_SUPERVISOR = 5' "$RUNTIME" \
   || fail_cell "cell 0 (the pooled supervisor model is gone from $RUNTIME)"
-echo "  supervisors are JYT_ACTOR_MODEL_POOLED_SUPERVISOR"
+echo "  supervisors are HEY_ACTOR_MODEL_POOLED_SUPERVISOR"
 
 # The capacity program asks for 100,000 supervisions; the count is passed by rewriting its one `requested` line.
-sed "s/let requested = 100000/let requested = $SUPERVISED/" "$CAPACITY" > "$OUT/capacity.jyt"
+sed "s/let requested = 100000/let requested = $SUPERVISED/" "$CAPACITY" > "$OUT/capacity.hey"
 
 echo "== cell 1: $SUPERVISED supervised actors, compiled (product) and interpreted =="
-"$HEY" build "$OUT/capacity.jyt" -o "$OUT/capacity" > "$OUT/capacity-build.txt" 2>&1 \
+"$HEY" build "$OUT/capacity.hey" -o "$OUT/capacity" > "$OUT/capacity-build.txt" 2>&1 \
   || { cat "$OUT/capacity-build.txt" >&2; fail_cell "cell 1 (the capacity program did not build)"; }
 set +e
 "$OUT/capacity" > "$OUT/capacity-compiled.txt" 2>&1
 compiled_rc=$?
-"$HEY_RUN" "$OUT/capacity.jyt" > "$OUT/capacity-interpreted.txt" 2>&1
+"$HEY_RUN" "$OUT/capacity.hey" > "$OUT/capacity-interpreted.txt" 2>&1
 interpreted_rc=$?
 set -e
 for lane in compiled interpreted; do

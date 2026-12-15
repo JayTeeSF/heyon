@@ -1,0 +1,78 @@
+spec "HEY_TENSOR_DEVICE=cpu is honored uniformly across all 13 tensor ops"
+  expect stdout "all_13_ops_env_cpu=true\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn child_source()
+  return "import 'stdlib:Tensor'\n" +
+    "import 'stdlib:Text'\n" +
+    "fn check_cpu(op_name)\n" +
+    "  let d = Tensor.last_dispatch()\n" +
+    "  if Text.starts_with?(d.backend, 'metal') or Text.starts_with?(d.backend, 'cuda') or d.policy_reason != 'env_forced_cpu'\n" +
+    "    fail op_name + ': expected env_forced_cpu, got backend=' + d.backend + ' reason=' + d.policy_reason\n" +
+    "  end\n" +
+    "end\n" +
+    "program\n" +
+    "  let a = Tensor.full_with([512, 512], 0.25, 'f16', 'auto')\n" +
+    "  let b = Tensor.full_with([512, 512], 0.5, 'f16', 'auto')\n" +
+    "  let _mm = Tensor.matmul(a, b)\n" +
+    "  check_cpu('matmul')\n" +
+    "  let g0 = Tensor.graph_new_with('auto')\n" +
+    "  let na = Tensor.graph_input(g0, a)\n" +
+    "  let nb = Tensor.graph_input(na.graph, b)\n" +
+    "  let nc = Tensor.graph_matmul(nb.graph, na.id, nb.id)\n" +
+    "  let _ge = Tensor.graph_eval(nc.graph, nc.id)\n" +
+    "  check_cpu('graph_eval')\n" +
+    "  let big = Tensor.full_with([512, 320], 0.5, 'f32', 'auto')\n" +
+    "  let big2 = Tensor.full_with([512, 320], 0.25, 'f32', 'auto')\n" +
+    "  let w = Tensor.full_with([320], 1.0, 'f32', 'auto')\n" +
+    "  let _am = Tensor.argmax_rows(big)\n" +
+    "  check_cpu('argmax_rows')\n" +
+    "  let _tk = Tensor.top_k_rows(big, 4)\n" +
+    "  check_cpu('top_k_rows')\n" +
+    "  let q = Tensor.full_with([64, 64], 0.1, 'f32', 'auto')\n" +
+    "  let _fa = Tensor.flash_attention(q, q, q, false)\n" +
+    "  check_cpu('flash_attention')\n" +
+    "  let _rn = Tensor.rms_norm(big, w, 0.00001)\n" +
+    "  check_cpu('rms_norm')\n" +
+    "  let _lnr = Tensor.layer_norm_residual(big, big2, w, w, 0.00001)\n" +
+    "  check_cpu('layer_norm_residual')\n" +
+    "  let _si = Tensor.silu(big)\n" +
+    "  check_cpu('silu')\n" +
+    "  let _sw = Tensor.swiglu(big, big2)\n" +
+    "  check_cpu('swiglu')\n" +
+    "  let z = Tensor.full_with([512, 320], 0.0, 'f32', 'auto')\n" +
+    "  let _aw = Tensor.adamw_step(big, big2, z, z, 0.001, 0.9, 0.999, 0.00000001, 0.01, 1)\n" +
+    "  check_cpu('adamw_step')\n" +
+    "  let qw = Tensor.quantize_int8(Tensor.full_with([256, 256], 0.5, 'f32', 'auto'), 32)\n" +
+    "  let _dq = Tensor.dequantize(qw)\n" +
+    "  check_cpu('dequantize')\n" +
+    "  let xq = Tensor.full_with([128, 256], 0.25, 'f32', 'auto')\n" +
+    "  let _mq = Tensor.matmul_quantized(xq, qw)\n" +
+    "  check_cpu('matmul_quantized')\n" +
+    "  let _sm = Tensor.softmax(big)\n" +
+    "  check_cpu('softmax')\n" +
+    "  says 'OK_ALL_13'\n" +
+    "end\n"
+end
+
+program
+  let dir = 'build/spec-1536-tensor-env-cpu'
+  let _mk = Process.run_argv(['mkdir', '-p', dir])
+  let src = Files.join(dir, 'check_env_cpu.hey')
+  let bin = Files.join(dir, 'check_env_cpu')
+  let _w = Files.write_text(src, child_source())
+  let built = Process.run_argv(['./bin/heyon', 'build', src, '-o', bin])
+  if !built.ok
+    fail 'build failed: ' + built.stderr
+  end
+  let ran = Process.run_env_argv({'HEY_TENSOR_DEVICE': 'cpu'}, [bin])
+  if !ran.ok
+    fail 'child failed: ' + ran.stderr
+  end
+  let ok = Text.trim(ran.stdout) == 'OK_ALL_13'
+  says 'all_13_ops_env_cpu=' + to_s(ok)
+end

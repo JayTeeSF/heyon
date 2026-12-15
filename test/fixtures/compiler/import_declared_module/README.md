@@ -4,7 +4,7 @@ interpreter binary, without rebuilding the compiler:
     ruby test/gate_import_declared_module.rb /absolute/path/to/heyc /absolute/output/dir
 
 The import loader supplies canonical source-unit/import-path/target-unit edges.
-JytNames joins each scoped import occurrence to its provider's declared module
+HeyNames joins each scoped import occurrence to its provider's declared module
 interface. Qualified calls use the same lexical visibility and winning-binding
 score as ordinary names, and look up signatures only in that winning provider.
 An otherwise-unbound qualified reference whose exact module/member signature is

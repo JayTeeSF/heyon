@@ -9,9 +9,9 @@
 - Markdown/EHY rendering;
 - static-site planning and generation.
 
-`tools/jyt_docs.jyt` is the JAyoTee implementation command layered on `stdlib:Docs`. It is not a second stdlib. The generated directory commonly named `${HEY_DOCS_OUT:-$HOME/hey_docs}` is only website output.
+`tools/hey_docs.hey` is the Heyon implementation command layered on `stdlib:Docs`. It is not a second stdlib. The generated directory commonly named `${HEY_DOCS_OUT:-$HOME/hey_docs}` is only website output.
 
-The former `stdlib/hey_docs.jyt` catalog was merged into `stdlib/Docs.jyt` and deleted.
+The former `stdlib/hey_docs.hey` catalog was merged into `stdlib/Docs.hey` and deleted.
 
 
 ## Documentation kinds
@@ -19,10 +19,10 @@ The former `stdlib/hey_docs.jyt` catalog was merged into `stdlib/Docs.jyt` and d
 The same `stdlib:Docs` catalog classifies Markdown as `user`, `developer`, or `agent` documentation. `all` renders every class together. The CLI also accepts the explicit aliases `user-docs`, `developer-docs`, `agent-docs`, and `all-docs`.
 
 ```sh
-./bin/jayotee doc-site --source . --out build/user-docs --kind user
-./bin/jayotee doc-site --source . --out build/developer-docs --kind developer-docs
-./bin/jayotee doc-site --source . --out build/agent-docs --kind agent-docs
-./bin/jayotee doc-site --source . --out build/all-docs --kind all
+./bin/heyon doc-site --source . --out build/user-docs --kind user
+./bin/heyon doc-site --source . --out build/developer-docs --kind developer-docs
+./bin/heyon doc-site --source . --out build/agent-docs --kind agent-docs
+./bin/heyon doc-site --source . --out build/all-docs --kind all
 ```
 
 This is classification and rendering within one public module—not a return of `stdlib:hey_docs`.
@@ -30,16 +30,16 @@ This is classification and rendering within one public module—not a return of 
 ## User-facing surfaces
 
 ```sh
-./bin/jayotee doc Net.listen_loopback
+./bin/heyon doc Net.listen_loopback
 ./bin/heyc --describe Packages.manifest
-./bin/jayotee doc-site --source . --out build/site --jobs 8
+./bin/heyon doc-site --source . --out build/site --jobs 8
 ```
 
 All surfaces should consume the same metadata. Adding a symbol to a private formatter table instead of `stdlib:Docs` recreates the split and is not acceptable.
 
 ## Current metadata strategy
 
-Until parser-level doc annotations are mature, explicit JAyoTee values in `stdlib/Docs.jyt` provide signatures, arguments, return shapes, and fields. Future source-near annotations should compile into this same catalog contract rather than introduce another public documentation subsystem.
+Until parser-level doc annotations are mature, explicit Heyon values in `stdlib/Docs.hey` provide signatures, arguments, return shapes, and fields. Future source-near annotations should compile into this same catalog contract rather than introduce another public documentation subsystem.
 
 ## Next steps
 

@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-./build/jyt-bootstrap module-closure --verify
+./build/hey-bootstrap module-closure --verify
 
 # A projection that regenerates cleanly but is never read is the same defect wearing a receipt.
 if [ -f runtime/heyc.c ]; then
@@ -11,8 +11,8 @@ if [ -f runtime/heyc.c ]; then
 fi
 
 # Retired parser/verifier modules must never reappear in the compiled-in closure.
-test ! -e stdlib/HeyParser.jyt
-test ! -e stdlib/HeyVerify.jyt
+test ! -e stdlib/HeyParser.hey
+test ! -e stdlib/HeyVerify.hey
 
 # Every declared module must name a real source, and must declare a reason.
 missing=0
@@ -20,7 +20,7 @@ ruby - <<'RUBY' || missing=1
 require 'json'
 manifest = JSON.parse(File.read('compiler/generated/module_closure_manifest.json'))
 bad = false
-required = %w[JytProgramResolution JytSyntaxTree JytNames JytTokens JytMirVerify JytMirLlvm]
+required = %w[HeyProgramResolution HeySyntaxTree HeyNames HeyTokens HeyMirVerify HeyMirLlvm]
 retired = %w[HeyParser HeySymbols HeySyntax HeyVerify]
 present = manifest.fetch('compiled_in').map { |row| row.fetch('module') }
 missing_required = (required - present).sort

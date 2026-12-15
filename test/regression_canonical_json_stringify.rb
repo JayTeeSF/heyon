@@ -15,12 +15,12 @@ at_exit { FileUtils.rm_rf(out_dir) unless keep_out }
 ENV['OUT'] = out_dir
 
 route = StructuredNative.new('canonical-json-stringify')
-hey_bin = File.join(route.root, 'bin/jayotee')
+hey_bin = File.join(route.root, 'bin/heyon')
 abort "missing #{hey_bin} (run make)" unless File.executable?(hey_bin)
 
 cases = [
-  ['scalars', 'json_scalar_stringify.jyt', "42\n0.1\ntrue\n\"hello\"\n{\"name\":\"Ada\"}\n", nil, true],
-  ['nonfinite', 'json_nonfinite_rejected.jyt', '', /JSON cannot encode a non-finite float|JSON float out of range|infinity or NaN; Hey Floats are always finite/, false]
+  ['scalars', 'json_scalar_stringify.hey', "42\n0.1\ntrue\n\"hello\"\n{\"name\":\"Ada\"}\n", nil, true],
+  ['nonfinite', 'json_nonfinite_rejected.hey', '', /JSON cannot encode a non-finite float|JSON float out of range|infinity or NaN; Hey Floats are always finite/, false]
 ]
 
 cases.each do |name, fixture, expected_out, expected_err, should_succeed|
@@ -31,7 +31,7 @@ cases.each do |name, fixture, expected_out, expected_err, should_succeed|
   b_out, b_err, b_st = route.capture([hey_bin, 'build', source, '-o', ordinary_bin])
   abort "#{name}-ordinary-build failed: #{b_out}#{b_err}" unless b_st.success?
 
-  r_out, r_err, r_st = route.capture([ordinary_bin], route.clean.merge('JYT_RC_ASSERT' => '1'))
+  r_out, r_err, r_st = route.capture([ordinary_bin], route.clean.merge('HEY_RC_ASSERT' => '1'))
   if should_succeed
     abort "#{name}-ordinary-native failed (#{r_st.exitstatus}): #{r_err}" unless r_st.success?
     abort "#{name}-ordinary-native stdout mismatch: #{r_out.inspect}" unless r_out == expected_out
@@ -48,7 +48,7 @@ cases.each do |name, fixture, expected_out, expected_err, should_succeed|
   mod_facts = LlvmIntrinsicAbi.probe_module(ir_file)
   abort "#{name}-pipeline missing main entry in LLVM module" unless mod_facts.fn('main')
 
-  p_out, p_err, p_st = route.capture([built[:app]], route.clean.merge('JYT_RC_ASSERT' => '1'))
+  p_out, p_err, p_st = route.capture([built[:app]], route.clean.merge('HEY_RC_ASSERT' => '1'))
   if should_succeed
     abort "#{name}-pipeline-native failed (#{p_st.exitstatus}): #{p_err}" unless p_st.success?
     abort "#{name}-pipeline-native stdout mismatch: #{p_out.inspect}" unless p_out == expected_out

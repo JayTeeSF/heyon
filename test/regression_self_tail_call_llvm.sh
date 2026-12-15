@@ -8,17 +8,17 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 # Built by the product (`hey build`; formerly heyc build, stage 0 deleted); --receipt names the sidecar directory
 # the link plan is read from and --keep-ir leaves app.ll. RED: an answer other than 500000500000.
-[ -x build/jyt-selfc ] || { echo 'self_tail_call_llvm: build/jyt-selfc is missing (run make build/jyt-selfc)' >&2; exit 1; }
-./bin/jayotee build --receipt --keep-ir test/fixtures/compiler/self_tail_call_llvm.jyt -o "$OUT/app" >"$OUT/build.out" 2>"$OUT/build.err"
+[ -x build/hey-selfc ] || { echo 'self_tail_call_llvm: build/hey-selfc is missing (run make build/hey-selfc)' >&2; exit 1; }
+./bin/heyon build --receipt --keep-ir test/fixtures/compiler/self_tail_call_llvm.hey -o "$OUT/app" >"$OUT/build.out" 2>"$OUT/build.err"
 "$OUT/app" >"$OUT/stdout" 2>"$OUT/stderr"
 printf '500000500000\n' >"$OUT/expected"
 cmp "$OUT/expected" "$OUT/stdout"
 test ! -s "$OUT/stderr"
-# A2a: `sum_down` is defined at the symbol its IDENTITY names, not at `jyt_fn_` + its spelling. The self-tail
+# A2a: `sum_down` is defined at the symbol its IDENTITY names, not at `hey_fn_` + its spelling. The self-tail
 # assertion is about the CALL SHAPE (musttail), so it resolves the symbol from the compilation's own link plan
 # rather than assuming one -- hard-coding the old spelling here would go green again on a name-keyed regression.
-./build/jyt-selfc test/fixtures/compiler/self_tail_call_llvm.jyt --emit-hir -o "$OUT/program.hir" >/dev/null
-./build/jyt-selfc test/fixtures/compiler/self_tail_call_llvm.jyt --emit-mir -o "$OUT/program.mir" >/dev/null
+./build/hey-selfc test/fixtures/compiler/self_tail_call_llvm.hey --emit-hir -o "$OUT/program.hir" >/dev/null
+./build/hey-selfc test/fixtures/compiler/self_tail_call_llvm.hey --emit-mir -o "$OUT/program.mir" >/dev/null
 SUM_DOWN_PAT="$(ruby -rjson -e '
   hir = JSON.parse(File.read(ARGV[0]))
   doc = JSON.parse(File.read(ARGV[1]))

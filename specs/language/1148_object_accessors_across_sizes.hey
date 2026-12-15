@@ -1,0 +1,125 @@
+spec 'get, put, delete and iteration agree at 0, 1, 2, many and >32 entries'
+  expect stdout "2\n0\n{}\n[]\n[]\n[]\nfalse\n{}\n{\"a\":1}\n1\n1\ntrue\nfalse\n[[\"a\",1]]\n{}\n0\n{\"a\":1}\n2\n[[\"a\",1],[\"b\",2]]\n{\"b\":2}\n{\"a\":1}\n{\"a\":1,\"b\":2}\n{\"a\":1,\"b\":2}\n7\n[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\"]\n[1,2,3,4,5,6,7]\n28\n46\n46\n46\n46\n0\ntrue\n46\n1035\n[\"k01\",\"k02\",\"k03\",\"k04\",\"k05\",\"k06\",\"k07\",\"k08\",\"k09\",\"k10\",\"k11\",\"k12\",\"k13\",\"k14\",\"k15\",\"k16\",\"k17\",\"k18\",\"k19\",\"k20\",\"k21\",\"k22\",\"k23\",\"k24\",\"k25\",\"k26\",\"k27\",\"k28\",\"k29\",\"k30\",\"k31\",\"k32\",\"k33\",\"k34\",\"k35\",\"k36\",\"k37\",\"k38\",\"k39\",\"k40\",\"k41\",\"k42\",\"k43\",\"k44\",\"k45\"]\n45\n45\n45\nfalse\ntrue\ntrue\n45\n46\nfalse\nnull\n46\ntrue\n"
+end
+
+# Every accessor is cross-checked at 0, 1, 2, many and >32 entries because the object representation allocates nothing, then a small bucket, then doubles -- a reserve/append bug shows up as a missing or duplicated entry exactly at one of those boundaries.
+
+import '../../stdlib/Json.hey'
+
+program
+  # ---- positive control ----
+  says len(keys({a: 1, b: 2}))
+
+  # ---- 0 entries ----
+  let e = {}
+  says len(e)
+  says to_json(e)
+  says to_json(keys(e))
+  says to_json(values(e))
+  says to_json(entries(e))
+  says has?(e, 'nope')
+  says to_json(del(e, 'nope'))
+  says to_json(put(e, 'a', 1))
+
+  # ---- 1 entry ----
+  let one = {a: 1}
+  says len(one)
+  says get(one, 'a')
+  says has?(one, 'a')
+  says has?(one, 'b')
+  says to_json(entries(one))
+  says to_json(del(one, 'a'))
+  says len(del(one, 'a'))
+  says to_json(del(one, 'missing'))
+
+  # ---- 2 entries ----
+  let two = {a: 1, b: 2}
+  says len(two)
+  says to_json(entries(two))
+  says to_json(del(two, 'a'))
+  says to_json(del(two, 'b'))
+  says to_json(merge(two, {}))
+  says to_json(merge({}, two))
+
+  # ---- many (7) ----
+  let many = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7}
+  says len(many)
+  says to_json(keys(many))
+  says to_json(values(many))
+  let many_sum = 0
+  for k in keys(many)
+    set many_sum = many_sum + get(many, k)
+  end
+  says many_sum
+
+  # ---- >32 entries: build, then cross-check every accessor ----
+  let wide_keys = [
+    'k00', 'k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07',
+    'k08', 'k09', 'k10', 'k11', 'k12', 'k13', 'k14', 'k15',
+    'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23',
+    'k24', 'k25', 'k26', 'k27', 'k28', 'k29', 'k30', 'k31',
+    'k32', 'k33', 'k34', 'k35', 'k36', 'k37', 'k38', 'k39',
+    'k40', 'k41', 'k42', 'k43', 'k44', 'k45'
+  ]
+  let wide = {}
+  for k in wide_keys
+    set wide = put(wide, k, len(wide))
+  end
+  says len(wide)
+  says len(keys(wide))
+  says len(values(wide))
+  says len(entries(wide))
+
+  # every key reads back the value it was inserted with, and is present
+  let mismatches = 0
+  let expected = 0
+  for k in wide_keys
+    if get(wide, k) != expected
+      set mismatches = mismatches + 1
+    end
+    if !has?(wide, k)
+      set mismatches = mismatches + 1
+    end
+    set expected = expected + 1
+  end
+  says mismatches
+
+  # iteration order equals insertion order
+  let order_ok = true
+  let idx = 0
+  for k in keys(wide)
+    if k != wide_keys[idx]
+      set order_ok = false
+    end
+    set idx = idx + 1
+  end
+  says order_ok
+  says idx
+
+  # values() agrees with the inserted sequence
+  let vsum = 0
+  for v in values(wide)
+    set vsum = vsum + v
+  end
+  says vsum
+
+  # deleting one key drops exactly one entry: at the front, past the 32-entry mark, and at the very end
+  says to_json(keys(del(wide, 'k00')))
+  says len(del(wide, 'k00'))
+  says len(del(wide, 'k33'))
+  says len(del(wide, 'k45'))
+  says has?(del(wide, 'k33'), 'k33')
+  says has?(del(wide, 'k33'), 'k32')
+  says has?(del(wide, 'k33'), 'k34')
+  says get(del(wide, 'k33'), 'k45')
+
+  # a miss never changes the length, and never invents a key
+  says len(del(wide, 'absent'))
+  says has?(wide, 'absent')
+  says to_json(get(wide, 'absent'))
+
+  # round trip through the codec preserves length and order
+  let decoded = Json.decode(to_json(wide))
+  says len(decoded)
+  says to_json(keys(decoded)) == to_json(keys(wide))
+end

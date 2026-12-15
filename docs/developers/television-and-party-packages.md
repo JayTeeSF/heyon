@@ -1,15 +1,15 @@
 # Television and party applications belong in packages
 
-JAyoTee keeps a strict plumbing/porcelain boundary for television applications.
+Heyon keeps a strict plumbing/porcelain boundary for television applications.
 
 ```text
-JAyoTee language/core
+Heyon language/core
   ordinary functions, immutable values, actors, workers, Jobs, packages
 
-JAyoTee compiler/runtime plumbing
+Heyon compiler/runtime plumbing
   HIR/MIR, direct LLVM, generic native ABI/callbacks, object emission
 
-JAyoTee stdlib
+Heyon stdlib
   Web, Http, Crypto, Json, Time, Process, Jobs, package locking
 
 Third-party packages
@@ -19,27 +19,27 @@ Application repository
   branding, prompts, credentials, persistence, deployment, store metadata
 ```
 
-The core repository does not register `jayotee party`, `jayotee television`,
-`jayotee ios-tv-app`, or `jayotee android-tv-app` as built-in commands. Locked packages
+The core repository does not register `heyon party`, `heyon television`,
+`heyon ios-tv-app`, or `heyon android-tv-app` as built-in commands. Locked packages
 may register those commands for a project.
 
 The initial package split is:
 
-- `jyt_tv`: target-neutral public-display, QR-payload, and remote-action values;
-- `jyt_ios_tv`: Apple TV/tvOS UIKit focus, remote, simulator, and receipt adapter;
-- `jyt_android_tv`: Android/Google TV LEANBACK, D-pad, Gradle, and device adapter;
-- `jyt_party`: room transport, lobby, mobile controllers, deterministic game
+- `hey_tv`: target-neutral public-display, QR-payload, and remote-action values;
+- `hey_ios_tv`: Apple TV/tvOS UIKit focus, remote, simulator, and receipt adapter;
+- `hey_android_tv`: Android/Google TV LEANBACK, D-pad, Gradle, and device adapter;
+- `hey_party`: room transport, lobby, mobile controllers, deterministic game
   reducers, and application scaffolding.
 
 A project uses package-owned porcelain through the ordinary lock-bound command
 registry:
 
 ```sh
-jayotee package ensure --project . --update-lock
-jayotee package commands --project .
-jayotee ios-tv-app --out build/tvos --plan-only
-jayotee android-tv-app --out build/android-tv --plan-only
-jayotee party init --out "$HOME/dev/party_app" --name party_app
+heyon package ensure --project . --update-lock
+heyon package commands --project .
+heyon ios-tv-app --out build/tvos --plan-only
+heyon android-tv-app --out build/android-tv --plan-only
+heyon party init --out "$HOME/dev/party_app" --name party_app
 ```
 
 Unknown top-level commands are dispatched only after complete-tree package
@@ -47,9 +47,9 @@ verification. Built-in commands cannot be shadowed. The platform packages call
 public compiler/mobile porcelain and do not depend on private product code in
 `bin/subcmds` or `tools`.
 
-## What remains in JAyoTee
+## What remains in Heyon
 
-JAyoTee may retain only irreducible application-neutral plumbing:
+Heyon may retain only irreducible application-neutral plumbing:
 
 - portable LLVM IR and native object generation;
 - target triples, ABI, pointer width, calling conventions, and object formats;

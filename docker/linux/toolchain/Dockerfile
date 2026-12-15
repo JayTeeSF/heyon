@@ -40,10 +40,10 @@ FROM base AS toolchain
 COPY . .
 
 ENV CC=clang \
-    JYT_LLVM_CC=clang \
-    JYT_ROOT=/src \
-    JYT_STDLIB_PATH=/src/stdlib \
-    JYT_COMPILER_BUILD_DIR=/src/build \
+    HEY_LLVM_CC=clang \
+    HEY_ROOT=/src \
+    HEY_STDLIB_PATH=/src/stdlib \
+    HEY_COMPILER_BUILD_DIR=/src/build \
     QEMU_STACK_SIZE=536870912 \
     PATH="/src/bin:${PATH}"
 
@@ -55,15 +55,19 @@ RUN rm -rf build dist .hey bootstrap \
  && ./bootstrap --jobs "$jobs" release \
  && make -j"$jobs" all \
  && mkdir -p /src/include \
- && ln -sf /src/runtime/jyt_native_abi.h /src/include/jyt_native_abi.h \
- && ln -sf /src/bin/jayotee /usr/local/bin/jayotee \
- && ln -sf /src/bin/jayotee-selfc /usr/local/bin/jayotee-selfc \
- && ln -sf /src/bin/jayotee-compile /usr/local/bin/jayotee-compile \
- && ln -sf /src/bin/jayotee-package /usr/local/bin/jayotee-package \
- && expected_version="$(if [ -f VERSION ]; then tr -d '[:space:]' < VERSION; else ./bin/subcmds/jayotee-version current; fi)" \
+ && cp -f /src/runtime/hey_native_abi.h /src/include/hey_native_abi.h \
+ && cp -f /src/runtime/hey_brand.h /src/include/hey_brand.h \
+ && ln -sf /src/bin/heyon /usr/local/bin/heyon \
+ && ln -sf /src/bin/heyon-selfc /usr/local/bin/heyon-selfc \
+ && ln -sf /src/bin/heyon-compile /usr/local/bin/heyon-compile \
+ && ln -sf /src/bin/heyon-package /usr/local/bin/heyon-package \
+ && expected_version="$(if [ -f VERSION ]; then tr -d '[:space:]' < VERSION; else ./bin/subcmds/heyon-version current; fi)" \
  && test -n "$expected_version" \
- && test "$(jayotee --version)" = "$expected_version" \
- && test -f /src/include/jyt_native_abi.h \
+ && test "$(heyon --version)" = "$expected_version" \
+ && test -f /src/include/hey_native_abi.h \
+ && test ! -L /src/include/hey_native_abi.h \
+ && test -f /src/include/hey_brand.h \
+ && test ! -L /src/include/hey_brand.h \
  && test -f /usr/include/sqlite3.h \
  && command -v readelf >/dev/null
 

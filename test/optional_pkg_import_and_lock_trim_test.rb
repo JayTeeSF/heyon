@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 # Regression suite for [000.96] Optional @<ver> on pkg: imports + structured AST
-# import_decl + single-parse `hey -e`, [000.97] trimmed jyt.lock.json, and
+# import_decl + single-parse `hey -e`, [000.97] trimmed hey.lock.json, and
 # [000.98] cross-platform Env.pid / Files.mkdir_mode / Files.chmod primitives.
 
 require 'digest'
@@ -12,7 +12,7 @@ require 'open3'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-JYT_BIN = File.join(ROOT, 'bin', 'hey')
+HEY_BIN = File.join(ROOT, 'bin', 'hey')
 HEY_RUN = File.join(ROOT, 'bin', 'hey')
 
 failures = []
@@ -32,9 +32,9 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   cache_home = File.join(tmp, 'cache')
   FileUtils.mkdir_p(cache_home)
   base_env = {
-    'JYT_ROOT' => ROOT,
-    'JYT_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-    'JYT_CACHE_HOME' => cache_home
+    'HEY_ROOT' => ROOT,
+    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'HEY_CACHE_HOME' => cache_home
   }
 
   # ==========================================================================
@@ -47,19 +47,19 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   project_dir = File.join(tmp, 'project')
   FileUtils.mkdir_p([File.join(pkg_alias, 'src', 'sub'), File.join(pkg_aardvark, 'src'), File.join(project_dir, 'config'), releases_dir])
 
-  File.write(File.join(pkg_alias, 'jyt-package.json'), JSON.pretty_generate({
+  File.write(File.join(pkg_alias, 'hey-package.json'), JSON.pretty_generate({
     'manifest_version' => 1,
     'name' => 'alias_demo',
     'version' => '1.0.0',
     'description' => 'Versionless pkg: import and alias test',
     'modules' => {
-      'main' => 'src/main.jyt',
-      'helper' => 'src/sub/helper.jyt'
+      'main' => 'src/main.hey',
+      'helper' => 'src/sub/helper.hey'
     },
-    'files' => ['src/main.jyt', 'src/sub/helper.jyt'],
+    'files' => ['src/main.hey', 'src/sub/helper.hey'],
     'dependencies' => {}
   }))
-  File.write(File.join(pkg_alias, 'src', 'main.jyt'), <<~HEY)
+  File.write(File.join(pkg_alias, 'src', 'main.hey'), <<~HEY)
     module AliasDemo
       exposes greet
       fn greet()
@@ -67,7 +67,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
       end
     end
   HEY
-  File.write(File.join(pkg_alias, 'src', 'sub', 'helper.jyt'), <<~HEY)
+  File.write(File.join(pkg_alias, 'src', 'sub', 'helper.hey'), <<~HEY)
     module AliasHelper
       exposes tag
       fn tag()
@@ -76,16 +76,16 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     end
   HEY
 
-  File.write(File.join(pkg_aardvark, 'jyt-package.json'), JSON.pretty_generate({
+  File.write(File.join(pkg_aardvark, 'hey-package.json'), JSON.pretty_generate({
     'manifest_version' => 1,
     'name' => 'aardvark_dep',
     'version' => '2.0.0',
     'description' => 'Sorts before alias_demo and names alias_demo in dependencies',
-    'modules' => { 'main' => 'src/main.jyt' },
-    'files' => ['src/main.jyt'],
+    'modules' => { 'main' => 'src/main.hey' },
+    'files' => ['src/main.hey'],
     'dependencies' => { 'alias_demo' => '1.0.0' }
   }))
-  File.write(File.join(pkg_aardvark, 'src', 'main.jyt'), <<~HEY)
+  File.write(File.join(pkg_aardvark, 'src', 'main.hey'), <<~HEY)
     import 'pkg:alias_demo/main'
     module AardvarkDep
       exposes combined
@@ -96,7 +96,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   HEY
 
   [pkg_alias, pkg_aardvark].each do |pdir|
-    _o, err, st = Open3.capture3(base_env, JYT_BIN, 'package', 'pack', pdir, '--out', releases_dir, chdir: ROOT)
+    _o, err, st = Open3.capture3(base_env, HEY_BIN, 'package', 'pack', pdir, '--out', releases_dir, chdir: ROOT)
     check("pack #{File.basename(pdir)}", st.success?, err)
   end
 
@@ -118,7 +118,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   end
   reg_path = File.join(project_dir, 'config', 'packages-registry.json')
   File.write(reg_path, JSON.pretty_generate(registry))
-  File.write(File.join(project_dir, 'jyt-package.json'), JSON.pretty_generate({
+  File.write(File.join(project_dir, 'hey-package.json'), JSON.pretty_generate({
     'manifest_version' => 1,
     'name' => 'consumer_app',
     'version' => '0.1.0',
@@ -130,34 +130,34 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     }
   }))
 
-  _o, ens_err, ens_st = Open3.capture3(base_env, JYT_BIN, 'package', 'ensure', '--project', project_dir, '--update-lock', '--registry', reg_path, chdir: ROOT)
+  _o, ens_err, ens_st = Open3.capture3(base_env, HEY_BIN, 'package', 'ensure', '--project', project_dir, '--update-lock', '--registry', reg_path, chdir: ROOT)
   check('hey package ensure --update-lock succeeds', ens_st.success?, ens_err)
 
   # ==========================================================================
-  # 2. [000.97] Verify jyt.lock.json omits file_sha256 while receipt keeps it
+  # 2. [000.97] Verify hey.lock.json omits file_sha256 while receipt keeps it
   # ==========================================================================
-  lock_path = File.join(project_dir, 'jyt.lock.json')
+  lock_path = File.join(project_dir, 'hey.lock.json')
   lock_json = JSON.parse(File.read(lock_path))
-  check('jyt.lock.json is lock_version 2', lock_json['lock_version'] == 2)
+  check('hey.lock.json is lock_version 2', lock_json['lock_version'] == 2)
   %w[aardvark_dep alias_demo].each do |pkg_name|
     entry = lock_json.fetch('packages').fetch(pkg_name)
-    check("jyt.lock.json #{pkg_name} omits file_sha256 bloat", !entry.key?('file_sha256'), entry.keys.inspect)
-    check("jyt.lock.json #{pkg_name} retains version, content_sha256, archive_sha256, modules",
+    check("hey.lock.json #{pkg_name} omits file_sha256 bloat", !entry.key?('file_sha256'), entry.keys.inspect)
+    check("hey.lock.json #{pkg_name} retains version, content_sha256, archive_sha256, modules",
           entry['version'].is_a?(String) && entry['content_sha256'].to_s.length == 64 && entry['archive_sha256'].to_s.length == 64 && entry['modules'].is_a?(Hash))
   end
 
-  receipt_path = File.join(project_dir, '.jyt/packages/alias_demo/1.0.0/.jyt-package-install.json')
+  receipt_path = File.join(project_dir, '.hey/packages/alias_demo/1.0.0/.hey-package-install.json')
   receipt_json = JSON.parse(File.read(receipt_path))
-  check('.jyt-package-install.json retains local file_sha256 map', receipt_json['file_sha256'].is_a?(Hash) && receipt_json['file_sha256'].key?('src/main.jyt'))
+  check('.hey-package-install.json retains local file_sha256 map', receipt_json['file_sha256'].is_a?(Hash) && receipt_json['file_sha256'].key?('src/main.hey'))
 
-  _o, ver_err, ver_st = Open3.capture3(base_env, JYT_BIN, 'package', 'verify', '--project', project_dir, chdir: ROOT)
-  check('hey package verify accepts trimmed jyt.lock.json', ver_st.success?, ver_err)
+  _o, ver_err, ver_st = Open3.capture3(base_env, HEY_BIN, 'package', 'verify', '--project', project_dir, chdir: ROOT)
+  check('hey package verify accepts trimmed hey.lock.json', ver_st.success?, ver_err)
 
   # Backward compatibility: lockfile carrying legacy file_sha256 still verifies
   legacy_lock = Marshal.load(Marshal.dump(lock_json))
   legacy_lock['packages']['alias_demo']['file_sha256'] = receipt_json['file_sha256']
   File.write(lock_path, JSON.pretty_generate(legacy_lock))
-  _o, leg_err, leg_st = Open3.capture3(base_env, JYT_BIN, 'package', 'verify', '--project', project_dir, chdir: ROOT)
+  _o, leg_err, leg_st = Open3.capture3(base_env, HEY_BIN, 'package', 'verify', '--project', project_dir, chdir: ROOT)
   check('hey package verify remains backward-compatible with legacy file_sha256 in lock', leg_st.success?, leg_err)
   File.write(lock_path, JSON.pretty_generate(lock_json))
 
@@ -166,7 +166,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   #    `pkg:alias_demo/helper`, transitive `pkg:aardvark_dep/main`) in BOTH
   #    compiled (`hey check`, `hey build`, `hey`) AND interpreted (`hey`) lanes!
   # ==========================================================================
-  app_src = File.join(project_dir, 'app.jyt')
+  app_src = File.join(project_dir, 'app.hey')
   File.write(app_src, <<~HEY)
     import 'pkg:alias_demo/main'
     import 'pkg:alias_demo/helper'
@@ -183,30 +183,30 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   check('hey resolves versionless pkg: imports + aliases (from project cwd)', interp_st.success? && interp_out == expected_line, "out=#{interp_out.inspect} err=#{interp_err}")
 
   interp_ext_out, interp_ext_err, interp_ext_st = Open3.capture3(base_env, HEY_RUN, app_src, chdir: ROOT)
-  check('hey resolves versionless pkg: imports via ancestor jyt.lock.json discovery', interp_ext_st.success? && interp_ext_out == expected_line, "out=#{interp_ext_out.inspect} err=#{interp_ext_err}")
+  check('hey resolves versionless pkg: imports via ancestor hey.lock.json discovery', interp_ext_st.success? && interp_ext_out == expected_line, "out=#{interp_ext_out.inspect} err=#{interp_ext_err}")
 
-  _o, chk_err, chk_st = Open3.capture3(base_env, JYT_BIN, 'check', app_src, chdir: ROOT)
+  _o, chk_err, chk_st = Open3.capture3(base_env, HEY_BIN, 'check', app_src, chdir: ROOT)
   check('hey check resolves versionless pkg: imports + aliases', chk_st.success?, chk_err)
 
   app_bin = File.join(tmp, 'consumer_app_bin')
-  _o, bld_err, bld_st = Open3.capture3(base_env, JYT_BIN, 'build', app_src, '-o', app_bin, chdir: ROOT)
+  _o, bld_err, bld_st = Open3.capture3(base_env, HEY_BIN, 'build', app_src, '-o', app_bin, chdir: ROOT)
   check('hey build compiles versionless pkg: imports + aliases', bld_st.success? && File.executable?(app_bin), bld_err)
   bin_out, bin_err, bin_st = Open3.capture3(app_bin)
   check('compiled binary outputs expected result', bin_st.success? && bin_out == expected_line, "out=#{bin_out.inspect} err=#{bin_err}")
 
-  run_out, run_err, run_st = Open3.capture3(base_env, JYT_BIN, app_src, chdir: project_dir)
-  check('hey <file.jyt> launcher runs versionless pkg: imports', run_st.success? && run_out == expected_line, "out=#{run_out.inspect} err=#{run_err}")
+  run_out, run_err, run_st = Open3.capture3(base_env, HEY_BIN, app_src, chdir: project_dir)
+  check('hey <file.hey> launcher runs versionless pkg: imports', run_st.success? && run_out == expected_line, "out=#{run_out.inspect} err=#{run_err}")
 
-  # Structured AST import_decl verification (decoded once in JytSyntaxTree)
+  # Structured AST import_decl verification (decoded once in HeySyntaxTree)
   admitted_out = File.join(tmp, 'app.admitted.json')
-  hey_resolve_bin = File.join(ROOT, 'build/jyt-resolve')
+  hey_resolve_bin = File.join(ROOT, 'build/hey-resolve')
   _o, adm_err, adm_st = Open3.capture3(base_env, hey_resolve_bin, app_src, admitted_out, chdir: project_dir)
   check('hey-resolve succeeds on versionless pkg: imports', adm_st.success? && File.file?(admitted_out), adm_err)
   adm_json = JSON.parse(File.read(admitted_out), max_nesting: false)
   unit0_forms = adm_json.dig('snapshot', 'parse_artifact', 'units', 0, 'tree', 'slots', 0).to_a
   pkg_imports = unit0_forms.select { |f| f.is_a?(Hash) && (f['kind_id'] == 4 || f['kind'] == 'import_decl') }
   check(
-    'JytSyntaxTree populates structured import_kind/package_name/package_version/import_target on import_decl',
+    'HeySyntaxTree populates structured import_kind/package_name/package_version/import_target on import_decl',
     pkg_imports.length == 3 &&
       pkg_imports[0]['slots'][10, 4] == ['pkg', 'alias_demo', '', 'main'] &&
       pkg_imports[1]['slots'][10, 4] == ['pkg', 'alias_demo', '', 'helper'] &&
@@ -215,33 +215,33 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   )
 
   # Unpinned versionless pkg: import must fail closed in both lanes
-  bad_unpinned = File.join(project_dir, 'unpinned.jyt')
+  bad_unpinned = File.join(project_dir, 'unpinned.hey')
   File.write(bad_unpinned, "import 'pkg:not_in_lock/main'\nprogram\n  says 1\nend\n")
-  _o, unp_chk_err, unp_chk_st = Open3.capture3(base_env, JYT_BIN, 'check', bad_unpinned, chdir: project_dir)
+  _o, unp_chk_err, unp_chk_st = Open3.capture3(base_env, HEY_BIN, 'check', bad_unpinned, chdir: project_dir)
   check('unpinned versionless pkg: import fails hey check with exit 2', unp_chk_st.exitstatus == 2 && unp_chk_err.include?('not_in_lock'), unp_chk_err)
   _o, unp_int_err, unp_int_st = Open3.capture3(base_env, HEY_RUN, bad_unpinned, chdir: project_dir)
   check('unpinned versionless pkg: import fails hey', !unp_int_st.success? && unp_int_err.include?('not_in_lock'), unp_int_err)
 
   # Tamper detection on versionless pkg: import in both lanes
-  installed_main = File.join(project_dir, '.jyt/packages/alias_demo/1.0.0/src/main.jyt')
+  installed_main = File.join(project_dir, '.hey/packages/alias_demo/1.0.0/src/main.hey')
   orig_main = File.read(installed_main)
   File.write(installed_main, orig_main + "\n# tampered\n")
-  _o, tamp_chk_err, tamp_chk_st = Open3.capture3(base_env, JYT_BIN, 'check', app_src, chdir: project_dir)
+  _o, tamp_chk_err, tamp_chk_st = Open3.capture3(base_env, HEY_BIN, 'check', app_src, chdir: project_dir)
   check('tampered package module fails hey check with checksum mismatch', tamp_chk_st.exitstatus == 2 && tamp_chk_err.include?('checksum mismatch'), tamp_chk_err)
   _o, tamp_int_err, tamp_int_st = Open3.capture3(base_env, HEY_RUN, app_src, chdir: project_dir)
   check('tampered package module fails hey with checksum mismatch', !tamp_int_st.success? && tamp_int_err.include?('checksum mismatch'), tamp_int_err)
   File.write(installed_main, orig_main)
 
   # Single-parse `hey -e` with relative import
-  local_mod = File.join(project_dir, 'local_eval_mod.jyt')
+  local_mod = File.join(project_dir, 'local_eval_mod.hey')
   File.write(local_mod, "module LocalEval\n  fn num()\n    return 99\n  end\nend\n")
-  eval_out, eval_err, eval_st = Open3.capture3(base_env, JYT_BIN, '-e', "import './local_eval_mod.jyt'\nsays LocalEval.num()", chdir: project_dir)
+  eval_out, eval_err, eval_st = Open3.capture3(base_env, HEY_BIN, '-e', "import './local_eval_mod.hey'\nsays LocalEval.num()", chdir: project_dir)
   check('hey -e with relative import executes cleanly via single-parse wrapper', eval_st.success? && eval_out == "99\n", "out=#{eval_out.inspect} err=#{eval_err}")
 
   # ==========================================================================
   # 4. [000.98] Cross-platform Env.pid(), Files.mkdir_mode, Files.chmod
   # ==========================================================================
-  prim_src = File.join(tmp, 'prim_test.jyt')
+  prim_src = File.join(tmp, 'prim_test.hey')
   sub_dir = File.join(tmp, 'mode_dir_700')
   sub_file = File.join(sub_dir, 'secret.txt')
   File.write(prim_src, <<~HEY)
@@ -270,7 +270,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
 
   FileUtils.rm_rf(sub_dir)
   prim_bin = File.join(tmp, 'prim_bin')
-  _o, prim_bld_err, prim_bld_st = Open3.capture3(base_env, JYT_BIN, 'build', prim_src, '-o', prim_bin, chdir: ROOT)
+  _o, prim_bld_err, prim_bld_st = Open3.capture3(base_env, HEY_BIN, 'build', prim_src, '-o', prim_bin, chdir: ROOT)
   check('hey build compiles Env.pid / Files.mkdir_mode / Files.chmod cleanly', prim_bld_st.success? && File.executable?(prim_bin), prim_bld_err)
   prim_nat_out, prim_nat_err, prim_nat_st = Open3.capture3(prim_bin)
   check('native compiled Env.pid / Files.mkdir_mode / Files.chmod matches exact modes', prim_nat_st.success? && prim_nat_out == "[true,448,384]\n", "out=#{prim_nat_out.inspect} err=#{prim_nat_err}")
@@ -278,7 +278,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   # ==========================================================================
   # 5. [000.99b] Web.request_from_http(raw_bytes) lossless binary Bytes + NUL
   # ==========================================================================
-  web_bin_src = File.join(tmp, 'web_binary_request.jyt')
+  web_bin_src = File.join(tmp, 'web_binary_request.hey')
   # Raw HTTP frame:
   #   "POST /upload?tag=bin HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 7\r\n\r\n"
   # followed by 7 raw non-UTF-8 + NUL bytes: ff 00 fe 80 41 00 42
@@ -300,29 +300,29 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
   check('hey Web.request_from_http(Bytes) preserves non-UTF-8 and NUL body bytes', wb_int_st.success? && wb_int_out == expected_web_out, "out=#{wb_int_out.inspect} err=#{wb_int_err}")
 
   wb_bin = File.join(tmp, 'web_binary_request_bin')
-  _o, wb_bld_err, wb_bld_st = Open3.capture3(base_env, JYT_BIN, 'build', web_bin_src, '-o', wb_bin, chdir: ROOT)
+  _o, wb_bld_err, wb_bld_st = Open3.capture3(base_env, HEY_BIN, 'build', web_bin_src, '-o', wb_bin, chdir: ROOT)
   check('hey build compiles Web.request_from_http(Bytes) cleanly', wb_bld_st.success? && File.executable?(wb_bin), wb_bld_err)
   wb_nat_out, wb_nat_err, wb_nat_st = Open3.capture3(wb_bin)
   check('native Web.request_from_http(Bytes) preserves non-UTF-8 and NUL body bytes', wb_nat_st.success? && wb_nat_out == expected_web_out, "out=#{wb_nat_out.inspect} err=#{wb_nat_err}")
 
   # ==========================================================================
-  # 6. Cap non-error lints on non-entry locked `.jyt/packages/` units
+  # 6. Cap non-error lints on non-entry locked `.hey/packages/` units
   # ==========================================================================
   demo_src = File.join(tmp, 'demo_src')
   lint_proj = File.join(tmp, 'lint_cap_proj')
   FileUtils.mkdir_p([demo_src, File.join(lint_proj, 'config')])
 
-  File.write(File.join(demo_src, 'jyt-package.json'), JSON.pretty_generate(
+  File.write(File.join(demo_src, 'hey-package.json'), JSON.pretty_generate(
     'manifest_version' => 1,
     'name' => 'demo',
     'version' => '0.1.0',
     'description' => 'Non-entry package lint cap test',
-    'modules' => { 'lib' => 'lib.jyt', 'bad' => 'bad.jyt' },
-    'files' => ['lib.jyt', 'bad.jyt', 'check_entry.jyt'],
+    'modules' => { 'lib' => 'lib.hey', 'bad' => 'bad.hey' },
+    'files' => ['lib.hey', 'bad.hey', 'check_entry.hey'],
     'dependencies' => {}
   ))
 
-  File.write(File.join(demo_src, 'lib.jyt'), <<~HEY)
+  File.write(File.join(demo_src, 'lib.hey'), <<~HEY)
     import 'stdlib:Json'
     import 'stdlib:Text'
 
@@ -339,7 +339,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     end
   HEY
 
-  File.write(File.join(demo_src, 'check_entry.jyt'), <<~HEY)
+  File.write(File.join(demo_src, 'check_entry.hey'), <<~HEY)
     import 'stdlib:Json'
     import 'stdlib:Text'
 
@@ -353,7 +353,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     end
   HEY
 
-  File.write(File.join(demo_src, 'bad.jyt'), <<~HEY)
+  File.write(File.join(demo_src, 'bad.hey'), <<~HEY)
     module DemoBad
       exposes broken
       fn broken()
@@ -362,7 +362,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     end
   HEY
 
-  _po, dp_err, dp_st = Open3.capture3(base_env, JYT_BIN, 'package', 'pack', demo_src, '--out', releases_dir, chdir: ROOT)
+  _po, dp_err, dp_st = Open3.capture3(base_env, HEY_BIN, 'package', 'pack', demo_src, '--out', releases_dir, chdir: ROOT)
   check('pack demo@0.1.0', dp_st.success?, dp_err)
 
   demo_rel = File.join(releases_dir, 'demo-0.1.0.release.json')
@@ -384,7 +384,7 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
       }
     }
   ))
-  File.write(File.join(lint_proj, 'jyt-package.json'), JSON.pretty_generate(
+  File.write(File.join(lint_proj, 'hey-package.json'), JSON.pretty_generate(
     'manifest_version' => 1,
     'name' => 'lint_cap_consumer',
     'version' => '0.1.0',
@@ -392,14 +392,14 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
     'files' => [],
     'dependencies' => { 'demo' => '0.1.0' }
   ))
-  _eo, de_err, de_st = Open3.capture3(base_env, JYT_BIN, 'package', 'ensure', '--project', lint_proj, '--update-lock', '--registry', lint_reg_path, chdir: ROOT)
+  _eo, de_err, de_st = Open3.capture3(base_env, HEY_BIN, 'package', 'ensure', '--project', lint_proj, '--update-lock', '--registry', lint_reg_path, chdir: ROOT)
   check('hey package ensure demo@0.1.0', de_st.success?, de_err)
 
-  lint_pkg_dir = File.join(lint_proj, '.jyt', 'packages', 'demo', '0.1.0')
-  lint_check_entry = File.join(lint_pkg_dir, 'check_entry.jyt')
+  lint_pkg_dir = File.join(lint_proj, '.hey', 'packages', 'demo', '0.1.0')
+  lint_check_entry = File.join(lint_pkg_dir, 'check_entry.hey')
 
-  # (a) Clean app importing `.jyt/packages/demo/0.1.0/lib.jyt` emits 0 warnings
-  clean_app_path = File.join(lint_proj, 'app_clean.jyt')
+  # (a) Clean app importing `.hey/packages/demo/0.1.0/lib.hey` emits 0 warnings
+  clean_app_path = File.join(lint_proj, 'app_clean.hey')
   File.write(clean_app_path, <<~HEY)
     import 'pkg:demo/lib'
 
@@ -407,13 +407,13 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
       says DemoPkg.run_quiet(21)
     end
   HEY
-  ca_out, ca_err, ca_st = Open3.capture3(base_env, JYT_BIN, clean_app_path, chdir: lint_proj)
-  check('(a) non-entry .jyt/packages unit emits 0 warnings when running app.jyt',
+  ca_out, ca_err, ca_st = Open3.capture3(base_env, HEY_BIN, clean_app_path, chdir: lint_proj)
+  check('(a) non-entry .hey/packages unit emits 0 warnings when running app.hey',
         ca_st.success? && ca_out == "42\n" && ca_err.empty?,
         "out=#{ca_out.inspect} err=#{ca_err.inspect}")
 
-  # (b) Entry app.jyt (unit_index == 0) still emits warnings normally (and zero from lib.jyt)
-  noisy_app_path = File.join(lint_proj, 'app_noisy.jyt')
+  # (b) Entry app.hey (unit_index == 0) still emits warnings normally (and zero from lib.hey)
+  noisy_app_path = File.join(lint_proj, 'app_noisy.hey')
   noisy_app_bin = File.join(lint_proj, 'app_noisy_bin')
   File.write(noisy_app_path, <<~HEY)
     import 'pkg:demo/lib'
@@ -424,20 +424,20 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
       says DemoPkg.run_quiet(5)
     end
   HEY
-  _no, na_err, na_st = Open3.capture3(base_env, JYT_BIN, 'build', noisy_app_path, '-o', noisy_app_bin, chdir: lint_proj)
-  check('(b) entry app.jyt (unit_index == 0) still emits unused_import and dropped_result warnings',
-        na_st.success? && na_err.include?('unused_import') && na_err.include?('dropped_result') && !na_err.include?('lib.jyt'),
+  _no, na_err, na_st = Open3.capture3(base_env, HEY_BIN, 'build', noisy_app_path, '-o', noisy_app_bin, chdir: lint_proj)
+  check('(b) entry app.hey (unit_index == 0) still emits unused_import and dropped_result warnings',
+        na_st.success? && na_err.include?('unused_import') && na_err.include?('dropped_result') && !na_err.include?('lib.hey'),
         "err=#{na_err.inspect}")
 
-  # (c) Building `.jyt/packages/demo/0.1.0/check_entry.jyt` directly (unit_index == 0) still emits warnings
+  # (c) Building `.hey/packages/demo/0.1.0/check_entry.hey` directly (unit_index == 0) still emits warnings
   direct_entry_bin = File.join(lint_proj, 'direct_entry_bin')
-  _lo, dl_err, dl_st = Open3.capture3(base_env, JYT_BIN, 'build', lint_check_entry, '-o', direct_entry_bin, chdir: lint_proj)
-  check('(c) direct build on .jyt/packages/.../check_entry.jyt (unit_index == 0) still emits warnings',
+  _lo, dl_err, dl_st = Open3.capture3(base_env, HEY_BIN, 'build', lint_check_entry, '-o', direct_entry_bin, chdir: lint_proj)
+  check('(c) direct build on .hey/packages/.../check_entry.hey (unit_index == 0) still emits warnings',
         dl_st.success? && dl_err.include?('unused_import') && dl_err.include?('dropped_result'),
         "err=#{dl_err.inspect}")
 
-  # (d) Hard errors inside `.jyt/packages/` still fail closed
-  bad_app_path = File.join(lint_proj, 'app_bad.jyt')
+  # (d) Hard errors inside `.hey/packages/` still fail closed
+  bad_app_path = File.join(lint_proj, 'app_bad.hey')
   File.write(bad_app_path, <<~HEY)
     import 'pkg:demo/bad'
 
@@ -445,8 +445,8 @@ Dir.mktmpdir('hey-pkg-lock-prim-') do |tmp|
       says DemoBad.broken()
     end
   HEY
-  _bo, ba_err, ba_st = Open3.capture3(base_env, JYT_BIN, 'check', bad_app_path, chdir: lint_proj)
-  check('(d) hard errors inside .jyt/packages unit still fail closed',
+  _bo, ba_err, ba_st = Open3.capture3(base_env, HEY_BIN, 'check', bad_app_path, chdir: lint_proj)
+  check('(d) hard errors inside .hey/packages unit still fail closed',
         !ba_st.success? && ba_err.include?('nonexistent_hard_error_fn'),
         "exit=#{ba_st.exitstatus} err=#{ba_err.inspect}")
 end

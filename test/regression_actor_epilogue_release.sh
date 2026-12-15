@@ -10,7 +10,7 @@ mkdir -p build
 fail() { printf 'actor epilogue release regression FAILED: %s\n' "$1" >&2; exit 1; }
 
 # -- 1. pooled/step path: param + state + conditionally-declared body local ----
-./bin/jayotee build --keep-ir test/fixtures/compiler/actor_epilogue_release.jyt -o "$OUT-step" >/dev/null
+./bin/heyon build --keep-ir test/fixtures/compiler/actor_epilogue_release.hey -o "$OUT-step" >/dev/null
 step_out="$("$OUT-step")"
 test -n "$step_out" || fail 'step fixture produced no output'
 expected_step='add 2
@@ -22,8 +22,8 @@ L 5'
 test "$step_out" = "$expected_step" || fail "step fixture output wrong: $step_out"
 
 # In Pure-IR SSA-MIR, every boxed SSA register tracked in the frame cleanup record (%cslot_K = alloca ptr)
-# is initialized to null before jyt_frame_cleanup_push, never aliases the incoming %arg0 message (which the
-# step wrapper @__hey_actor_step_* owns and releases once), and nulls its %cslot_K before jyt_llvm_release_value_ptr
+# is initialized to null before hey_frame_cleanup_push, never aliases the incoming %arg0 message (which the
+# step wrapper @__hey_actor_step_* owns and releases once), and nulls its %cslot_K before hey_llvm_release_value_ptr
 # so neither unwinding nor subsequent actor messages can double-free a released pointer.
 cslot_reset_audit() {
   awk -v fn="$1" '
@@ -48,7 +48,7 @@ cslot_reset_audit() {
       reset++
       next
     }
-    inf && /call void @jyt_llvm_release_value_ptr\(ptr %/ {
+    inf && /call void @hey_llvm_release_value_ptr\(ptr %/ {
       tmp = $0; sub(/.*\(ptr /, "", tmp); sub(/\).*/, "", tmp)
       if (tmp == "%arg0") bad++
       if ((tmp in held) && cleared[tmp] != 1) bad++
@@ -69,7 +69,7 @@ cslot_reset_audit '@hey_fn_u0_a0' "$OUT-step.ll" \
   || fail 'step function releases a body slot without clearing its cleanup slot or releases %arg0'
 
 # -- 2. supervised path: the multi-message null-reset witness -----------------
-./bin/jayotee build --keep-ir test/fixtures/compiler/actor_epilogue_release_loop.jyt -o "$OUT-loop" >/dev/null
+./bin/heyon build --keep-ir test/fixtures/compiler/actor_epilogue_release_loop.hey -o "$OUT-loop" >/dev/null
 loop_out="$("$OUT-loop")"
 test -n "$loop_out" || fail 'loop fixture produced no output'
 expected_loop='loaded 2
@@ -84,7 +84,7 @@ cslot_reset_audit '@hey_fn_u0_a0' "$OUT-loop.ll" \
   || fail 'supervised actor releases a body slot without clearing its cleanup slot or releases %arg0'
 
 # -- 3. bare `exit`: both supervised and pooled actors release before ret 0 ---
-./bin/jayotee build --keep-ir test/fixtures/compiler/actor_epilogue_release_exit.jyt -o "$OUT-exit" >/dev/null
+./bin/heyon build --keep-ir test/fixtures/compiler/actor_epilogue_release_exit.hey -o "$OUT-exit" >/dev/null
 exit_out="$("$OUT-exit")"
 test -n "$exit_out" || fail 'exit fixture produced no output'
 expected_exit='once a
@@ -99,8 +99,8 @@ for actor_fn in '@hey_fn_u0_a0' '@hey_fn_u0_a3'; do
     index($0, "define i64 " fn "(ptr %arg0)") == 1 { inf = 1; next }
     inf && /^}/ { inf = 0 }
     inf && /^[A-Za-z_.0-9]+:$/ { rel = 0; popped = 0 }
-    inf && /call void @jyt_llvm_release_value_ptr\(ptr %v/ { rel++ }
-    inf && /call void @jyt_frame_cleanup_pop/ { if (rel > 0) popped = 1 }
+    inf && /call void @hey_llvm_release_value_ptr\(ptr %v/ { rel++ }
+    inf && /call void @hey_frame_cleanup_pop/ { if (rel > 0) popped = 1 }
     inf && /^  ret i64 0$/ && popped == 1 { ok = 1 }
     END { exit !(ok == 1) }
   ' "$OUT-exit.ll" || fail "bare exit path in $actor_fn did not release body locals before ret i64 0"

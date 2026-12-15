@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-#ifndef JYT_DRIVER_COMMON_C_INCLUDED
-#define JYT_DRIVER_COMMON_C_INCLUDED
+#ifndef HEY_DRIVER_COMMON_C_INCLUDED
+#define HEY_DRIVER_COMMON_C_INCLUDED
 
 #include "driver_common.h"
 
-JYT_DRIVER_COMMON_FN char *jyt_driver_strdup(const char *value) { return jyt_os_strdup(value); }
-JYT_DRIVER_COMMON_FN char *jyt_driver_join(const char *left, const char *right) { return jyt_os_join(left, right); }
+HEY_DRIVER_COMMON_FN char *hey_driver_strdup(const char *value) { return hey_os_strdup(value); }
+HEY_DRIVER_COMMON_FN char *hey_driver_join(const char *left, const char *right) { return hey_os_join(left, right); }
 
-JYT_DRIVER_COMMON_FN bool jyt_sha256_fd_hex(int fd, char output[65]) {
-  JytSha256State state;
-  jyt_sha256_state_init(&state);
+HEY_DRIVER_COMMON_FN bool hey_sha256_fd_hex(int fd, char output[65]) {
+  HeySha256State state;
+  hey_sha256_state_init(&state);
   unsigned char buffer[1U << 16];
 #ifdef _WIN32
   if (_lseek(fd, 0, SEEK_SET) < 0) return false;
@@ -17,7 +17,7 @@ JYT_DRIVER_COMMON_FN bool jyt_sha256_fd_hex(int fd, char output[65]) {
     int got = _read(fd, buffer, (unsigned int)sizeof(buffer));
     if (got == 0) break;
     if (got < 0) { if (errno == EINTR) continue; return false; }
-    jyt_sha256_state_update(&state, buffer, (size_t)got);
+    hey_sha256_state_update(&state, buffer, (size_t)got);
   }
 #else
   off_t offset = 0;
@@ -26,34 +26,34 @@ JYT_DRIVER_COMMON_FN bool jyt_sha256_fd_hex(int fd, char output[65]) {
     if (got == 0) break;
     if (got < 0) { if (errno == EINTR) continue; return false; }
     offset += (off_t)got;
-    jyt_sha256_state_update(&state, buffer, (size_t)got);
+    hey_sha256_state_update(&state, buffer, (size_t)got);
   }
 #endif
   unsigned char digest[32];
-  jyt_sha256_state_final(&state, digest);
-  jyt_sha256_digest_to_hex(digest, output);
+  hey_sha256_state_final(&state, digest);
+  hey_sha256_digest_to_hex(digest, output);
   return true;
 }
 
-JYT_DRIVER_COMMON_FN void jyt_sha256_text_hex(const char *text, char hex[65]) {
-  jyt_sha256_data_hex(text != NULL ? text : "", text != NULL ? strlen(text) : 0U, hex);
+HEY_DRIVER_COMMON_FN void hey_sha256_text_hex(const char *text, char hex[65]) {
+  hey_sha256_data_hex(text != NULL ? text : "", text != NULL ? strlen(text) : 0U, hex);
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_sha256_file_hex(const char *path, char output[65]) {
+HEY_DRIVER_COMMON_FN bool hey_sha256_file_hex(const char *path, char output[65]) {
   size_t len = 0;
-  char *data = jyt_os_read_file(path, &len);
+  char *data = hey_os_read_file(path, &len);
   if (data == NULL) return false;
-  jyt_sha256_data_hex(data, len, output);
+  hey_sha256_data_hex(data, len, output);
   free(data);
   return true;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_skip_space(const char *cursor, const char *end) {
+HEY_DRIVER_COMMON_FN const char *hey_driver_skip_space(const char *cursor, const char *end) {
   while (cursor < end && (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n')) cursor++;
   return cursor;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_find_token(const char *start, const char *end, const char *token) {
+HEY_DRIVER_COMMON_FN const char *hey_driver_find_token(const char *start, const char *end, const char *token) {
   size_t token_size = strlen(token);
   if ((size_t)(end - start) < token_size) return NULL;
   size_t objects = 0, arrays = 0;
@@ -78,7 +78,7 @@ JYT_DRIVER_COMMON_FN const char *jyt_driver_find_token(const char *start, const 
   return NULL;
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_driver_append_utf8(char **output, size_t *length, size_t *capacity, unsigned int cp) {
+HEY_DRIVER_COMMON_FN bool hey_driver_append_utf8(char **output, size_t *length, size_t *capacity, unsigned int cp) {
   unsigned char bytes[4];
   size_t count = 0;
   if (cp <= 0x7fU) { bytes[count++] = (unsigned char)cp; }
@@ -99,7 +99,7 @@ JYT_DRIVER_COMMON_FN bool jyt_driver_append_utf8(char **output, size_t *length, 
   return true;
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_driver_hex_quad(const char *cursor, const char *end, unsigned int *value_out) {
+HEY_DRIVER_COMMON_FN bool hey_driver_hex_quad(const char *cursor, const char *end, unsigned int *value_out) {
   if ((size_t)(end - cursor) < 4U) return false;
   unsigned int value = 0;
   for (int i = 0; i < 4; i++) {
@@ -113,8 +113,8 @@ JYT_DRIVER_COMMON_FN bool jyt_driver_hex_quad(const char *cursor, const char *en
   return true;
 }
 
-JYT_DRIVER_COMMON_FN char *jyt_driver_parse_json_string(const char *cursor, const char *end, const char **after_out) {
-  cursor = jyt_driver_skip_space(cursor, end);
+HEY_DRIVER_COMMON_FN char *hey_driver_parse_json_string(const char *cursor, const char *end, const char **after_out) {
+  cursor = hey_driver_skip_space(cursor, end);
   if (cursor >= end || *cursor != '"') return NULL;
   cursor++;
   char *output = malloc(64U);
@@ -125,7 +125,7 @@ JYT_DRIVER_COMMON_FN char *jyt_driver_parse_json_string(const char *cursor, cons
     unsigned char ch = (unsigned char)*cursor++;
     if (ch == '"') { if (after_out != NULL) *after_out = cursor; return output; }
     if (ch != '\\') {
-      if (!jyt_driver_append_utf8(&output, &length, &capacity, ch)) { free(output); return NULL; }
+      if (!hey_driver_append_utf8(&output, &length, &capacity, ch)) { free(output); return NULL; }
       continue;
     }
     if (cursor >= end) { free(output); return NULL; }
@@ -136,12 +136,12 @@ JYT_DRIVER_COMMON_FN char *jyt_driver_parse_json_string(const char *cursor, cons
       case 'b': cp = '\b'; break; case 'f': cp = '\f'; break; case 'n': cp = '\n'; break;
       case 'r': cp = '\r'; break; case 't': cp = '\t'; break;
       case 'u':
-        if (!jyt_driver_hex_quad(cursor, end, &cp)) { free(output); return NULL; }
+        if (!hey_driver_hex_quad(cursor, end, &cp)) { free(output); return NULL; }
         cursor += 4;
         if (cp >= 0xd800U && cp <= 0xdbffU) {
           unsigned int low = 0;
           if ((size_t)(end - cursor) < 6U || cursor[0] != '\\' || cursor[1] != 'u' ||
-              !jyt_driver_hex_quad(cursor + 2, end, &low) || low < 0xdc00U || low > 0xdfffU) {
+              !hey_driver_hex_quad(cursor + 2, end, &low) || low < 0xdc00U || low > 0xdfffU) {
             free(output); return NULL;
           }
           cursor += 6;
@@ -150,35 +150,35 @@ JYT_DRIVER_COMMON_FN char *jyt_driver_parse_json_string(const char *cursor, cons
         break;
       default: free(output); return NULL;
     }
-    if (!jyt_driver_append_utf8(&output, &length, &capacity, cp)) { free(output); return NULL; }
+    if (!hey_driver_append_utf8(&output, &length, &capacity, cp)) { free(output); return NULL; }
   }
   free(output);
   return NULL;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_json_field_val(const char *start, const char *end, const char *name) {
+HEY_DRIVER_COMMON_FN const char *hey_driver_json_field_val(const char *start, const char *end, const char *name) {
   char token[128];
   int n = snprintf(token, sizeof(token), "\"%s\":", name);
   if (n < 0 || (size_t)n >= sizeof(token)) return NULL;
-  const char *c = jyt_driver_find_token(start, end, token);
-  return c != NULL ? jyt_driver_skip_space(c, end) : NULL;
+  const char *c = hey_driver_find_token(start, end, token);
+  return c != NULL ? hey_driver_skip_space(c, end) : NULL;
 }
 
-JYT_DRIVER_COMMON_FN char *jyt_driver_json_string_field(const char *start, const char *end, const char *name) {
-  const char *c = jyt_driver_json_field_val(start, end, name);
-  return c != NULL ? jyt_driver_parse_json_string(c, end, NULL) : NULL;
+HEY_DRIVER_COMMON_FN char *hey_driver_json_string_field(const char *start, const char *end, const char *name) {
+  const char *c = hey_driver_json_field_val(start, end, name);
+  return c != NULL ? hey_driver_parse_json_string(c, end, NULL) : NULL;
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_driver_json_boolean_field(const char *start, const char *end, const char *name, bool *value_out) {
-  const char *c = jyt_driver_json_field_val(start, end, name);
+HEY_DRIVER_COMMON_FN bool hey_driver_json_boolean_field(const char *start, const char *end, const char *name, bool *value_out) {
+  const char *c = hey_driver_json_field_val(start, end, name);
   if (c == NULL) return false;
   if ((size_t)(end - c) >= 4U && memcmp(c, "true", 4U) == 0) { *value_out = true; return true; }
   if ((size_t)(end - c) >= 5U && memcmp(c, "false", 5U) == 0) { *value_out = false; return true; }
   return false;
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_driver_json_integer_field(const char *start, const char *end, const char *name, long long *value_out) {
-  const char *c = jyt_driver_json_field_val(start, end, name);
+HEY_DRIVER_COMMON_FN bool hey_driver_json_integer_field(const char *start, const char *end, const char *name, long long *value_out) {
+  const char *c = hey_driver_json_field_val(start, end, name);
   if (c == NULL || c >= end) return false;
   char buf[64];
   size_t len = 0;
@@ -197,7 +197,7 @@ JYT_DRIVER_COMMON_FN bool jyt_driver_json_integer_field(const char *start, const
   return true;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_json_scan_balanced(const char *start, const char *end, char open_ch, char close_ch) {
+HEY_DRIVER_COMMON_FN const char *hey_driver_json_scan_balanced(const char *start, const char *end, char open_ch, char close_ch) {
   if (start >= end || *start != open_ch) return NULL;
   int depth = 1;
   bool in_str = false, esc = false;
@@ -211,30 +211,30 @@ JYT_DRIVER_COMMON_FN const char *jyt_driver_json_scan_balanced(const char *start
   return NULL;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_json_array(const char *start, const char *end, const char *name, const char **array_end) {
-  const char *c = jyt_driver_json_field_val(start, end, name);
+HEY_DRIVER_COMMON_FN const char *hey_driver_json_array(const char *start, const char *end, const char *name, const char **array_end) {
+  const char *c = hey_driver_json_field_val(start, end, name);
   if (c == NULL || c >= end || *c != '[') return NULL;
-  const char *cl = jyt_driver_json_scan_balanced(c, end, '[', ']');
+  const char *cl = hey_driver_json_scan_balanced(c, end, '[', ']');
   if (cl == NULL) return NULL;
   *array_end = cl;
   return c + 1;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_json_object_end(const char *start, const char *end) {
-  const char *cl = jyt_driver_json_scan_balanced(start, end, '{', '}');
+HEY_DRIVER_COMMON_FN const char *hey_driver_json_object_end(const char *start, const char *end) {
+  const char *cl = hey_driver_json_scan_balanced(start, end, '{', '}');
   return cl != NULL ? cl + 1 : NULL;
 }
 
-JYT_DRIVER_COMMON_FN const char *jyt_driver_json_object_field(const char *start, const char *end, const char *name, const char **object_end) {
-  const char *c = jyt_driver_json_field_val(start, end, name);
+HEY_DRIVER_COMMON_FN const char *hey_driver_json_object_field(const char *start, const char *end, const char *name, const char **object_end) {
+  const char *c = hey_driver_json_field_val(start, end, name);
   if (c == NULL) return NULL;
-  *object_end = jyt_driver_json_object_end(c, end);
+  *object_end = hey_driver_json_object_end(c, end);
   return *object_end ? c : NULL;
 }
 
-JYT_DRIVER_COMMON_FN bool jyt_driver_json_has_object(const char *json, const char *end, const char *name) {
-  const char *c = jyt_driver_json_field_val(json, end, name);
+HEY_DRIVER_COMMON_FN bool hey_driver_json_has_object(const char *json, const char *end, const char *name) {
+  const char *c = hey_driver_json_field_val(json, end, name);
   return c != NULL && c < end && *c == '{';
 }
 
-#endif /* JYT_DRIVER_COMMON_C_INCLUDED */
+#endif /* HEY_DRIVER_COMMON_C_INCLUDED */

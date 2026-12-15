@@ -6,16 +6,16 @@
 static int poison_next_sds_header;
 static void *hey_test_malloc(size_t size);
 #define malloc hey_test_malloc
-#include "../../runtime/jyt_runtime_bundle.c"
+#include "../../runtime/hey_runtime_bundle.c"
 #undef malloc
 
 #include <assert.h>
 
 static void *hey_test_malloc(size_t size) {
   void *memory = malloc(size);
-  if (poison_next_sds_header && size == sizeof(JytStringBacking) + 128) {
-    JytStringBacking *backing = (JytStringBacking *)memory;
-    backing->cap_origin = JYT_STRING_REGION_MASK;
+  if (poison_next_sds_header && size == sizeof(HeyStringBacking) + 128) {
+    HeyStringBacking *backing = (HeyStringBacking *)memory;
+    backing->cap_origin = HEY_STRING_REGION_MASK;
     poison_next_sds_header = 0;
   }
   return memory;
@@ -23,33 +23,33 @@ static void *hey_test_malloc(size_t size) {
 
 int main(void) {
   static const char text[] = "canonical cache JSON survives aliases";
-  jyt_runtime_init();
+  hey_runtime_init();
 
   for (int i = 0; i < 128; ++i) {
-    JytBuffer buffer;
+    HeyBuffer buffer;
     poison_next_sds_header = 1;
-    jyt_buffer_init_sds(&buffer);
+    hey_buffer_init_sds(&buffer);
     assert(poison_next_sds_header == 0);
     memcpy(buffer.data, text, sizeof(text) - 1);
     buffer.length = sizeof(text) - 1;
 
-    char *sds = jyt_buffer_finish_sds(&buffer);
-    JytStringBacking *backing = jyt_sds_header(sds);
+    char *sds = hey_buffer_finish_sds(&buffer);
+    HeyStringBacking *backing = hey_sds_header(sds);
     assert(backing->base == sds);
     assert(backing->length == sizeof(text) - 1);
-    assert(jyt_string_backing_capacity(backing) == 127);
-    assert(!jyt_string_backing_in_region(backing));
+    assert(hey_string_backing_capacity(backing) == 127);
+    assert(!hey_string_backing_in_region(backing));
 
-    JytValue first = jyt_sds_value(sds);
-    JytValue alias = jyt_value_clone(first);
+    HeyValue first = hey_sds_value(sds);
+    HeyValue alias = hey_value_clone(first);
     assert(atomic_load(&backing->refs) == 3);
-    jyt_value_release(first);
-    assert(jyt_string_value_compare_cstr(&alias, text) == 0);
-    jyt_value_release(alias);
-    jyt_sds_release(sds);
+    hey_value_release(first);
+    assert(hey_string_value_compare_cstr(&alias, text) == 0);
+    hey_value_release(alias);
+    hey_sds_release(sds);
   }
 
-  jyt_runtime_shutdown();
+  hey_runtime_shutdown();
   puts("sds_buffer_heap_origin=PASS iterations=128 poisoned-header=cleared aliases=released");
   return 0;
 }

@@ -7,8 +7,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 out="$tmp/generated"
 
-./bin/jayotee native \
-  --manifest test/fixtures/native/math/jyt.native.json \
+./bin/heyon native \
+  --manifest test/fixtures/native/math/hey.native.json \
   --out "$out" \
   --target host > "$tmp/generate.out"
 
@@ -33,14 +33,14 @@ case "$(uname -s)" in
     ;;
 esac
 
-cat > "$tmp/native_loader.jyt" <<HEY
+cat > "$tmp/native_loader.hey" <<HEY
 import 'stdlib:Native'
 
 program
   let missing = Native.open('$library', 'missing_descriptor')
   says missing.code
 
-  let opened = Native.open('$library', 'jyt_native_native_math_extension_v1')
+  let opened = Native.open('$library', 'hey_native_native_math_extension_v1')
   says opened.ok
   says opened.value.package
   says opened.value.abi_version
@@ -76,7 +76,7 @@ true
 native_handle_closed
 OUT
 
-./bin/jayotee "$tmp/native_loader.jyt" > "$tmp/interpreter.out"
+./bin/heyon "$tmp/native_loader.hey" > "$tmp/interpreter.out"
 cmp "$tmp/expected.out" "$tmp/interpreter.out"
 
 # The native-C lane is gone: stage0 lane retired: stage 0 deleted.
@@ -84,7 +84,7 @@ cmp "$tmp/expected.out" "$tmp/interpreter.out"
 # FAIL CLOSED: the Hey LLVM path must lower every Native.* call itself. With the legacy fallback
 # allowed this line passed while Native.call/Native.call_blocking still reached the runtime through a
 # stdlib sidecar in another process ("native extension handle is not open" in real binaries).
-./bin/jayotee build "$tmp/native_loader.jyt" -o "$tmp/native-loader-llvm" > "$tmp/llvm-build.out"
+./bin/heyon build "$tmp/native_loader.hey" -o "$tmp/native-loader-llvm" > "$tmp/llvm-build.out"
 "$tmp/native-loader-llvm" > "$tmp/llvm.out"
 cmp "$tmp/expected.out" "$tmp/llvm.out"
 

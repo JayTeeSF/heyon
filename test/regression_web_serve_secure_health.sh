@@ -26,17 +26,17 @@ fi
 # deleted -- the former stage0-build oracle lane is gone and HEY_WEB_HEALTH_LANE=stage0 is refused. A lane that
 # refuses to build is a FAIL, not a fallback. RED: a non-200 status, a wrong body, any missing security header.
 lane="${HEY_WEB_HEALTH_LANE:-build}"
-[ -x build/jyt-selfc ] || fail "build/jyt-selfc is missing (run make build/jyt-selfc)"
+[ -x build/hey-selfc ] || fail "build/hey-selfc is missing (run make build/hey-selfc)"
 # The fixture is checked in on port 3072 (held by another live server on some hosts): HEY_WEB_HEALTH_PORT re-pins
 # a work copy so the fixture under test and the port curled are always the same one.
-fixture="test/fixtures/compiler/web_secure_health_server.jyt"
+fixture="test/fixtures/compiler/web_secure_health_server.hey"
 if [ "$port" != 3072 ]; then
-  sed "s/port: 3072/port: $port/" "$fixture" >"$work/web_secure_health_server.jyt"
-  fixture="$work/web_secure_health_server.jyt"
+  sed "s/port: 3072/port: $port/" "$fixture" >"$work/web_secure_health_server.hey"
+  fixture="$work/web_secure_health_server.hey"
 fi
 serve_lane() {
   local how="$1"
-  ./bin/jayotee build "$fixture" -o "$work/server-$how" >"$work/build-$how.log" 2>&1 \
+  ./bin/heyon build "$fixture" -o "$work/server-$how" >"$work/build-$how.log" 2>&1 \
     || fail "fixture failed to build on the $how lane: $(tail -20 "$work/build-$how.log")"
   "$work/server-$how" >"$work/server.log" 2>&1 &
   srv=$!

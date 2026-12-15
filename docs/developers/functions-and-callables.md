@@ -4,7 +4,7 @@ Functions are first-class immutable values. A declaration creates both a lexical
 
 ## Declare and call
 
-```jayotee
+```heyon
 fn greet(name, punctuation = '!')
   return 'Hello, ' + name + punctuation
 end
@@ -18,7 +18,7 @@ Defaults evaluate left to right. Required positional parameters precede optional
 
 ## Pass without calling
 
-```jayotee
+```heyon
 fn double(value)
   return value * 2
 end
@@ -36,7 +36,7 @@ end
 
 ## Store callables in ordinary values
 
-```jayotee
+```heyon
 let handlers = {
   save: save_document,
   quit: quit_application,
@@ -49,7 +49,7 @@ Callable fields use their explicit arguments. Imported receiver forms are a sepa
 
 ## Immutable callable pipelines
 
-```jayotee
+```heyon
 fn apply_pipeline(value, callables, index = 0)
   if index == callables.length
     return value
@@ -69,7 +69,7 @@ No local rebinding is needed.
 
 `bind` captures leading arguments in an owned immutable environment:
 
-```jayotee
+```heyon
 fn add(left, right)
   return left + right
 end
@@ -82,7 +82,7 @@ Bound and unbound callables may be stored in arrays/records and transported in a
 
 ## Module functions
 
-```jayotee
+```heyon
 import 'stdlib:Text'
 
 let formatter = Text.trim
@@ -95,7 +95,7 @@ A module remains a namespace; an exposed function is an ordinary callable value.
 
 Actor declarations are spawnable values:
 
-```jayotee
+```heyon
 actor Printer(prefix)
   receive value
     says prefix + value

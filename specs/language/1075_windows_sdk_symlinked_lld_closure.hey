@@ -1,0 +1,21 @@
+spec 'Windows cross SDK resolves Homebrew tool symlinks before staging LLD libraries'
+  expect stdout "PASS: Windows SDK resolves symlinked LLD closure\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let stage = Files.read_text('bin/subcmds/heyon-stage-host-llvm-toolchain')
+  if !Text.contains?(stage, 'resolve_tool_path')
+    fail 'tool symlink resolver missing'
+  end
+  if !Text.contains?(stage, 'liblld*.dylib')
+    fail 'LLD runtime dependency verification missing'
+  end
+  let regression = Files.read_text('test/regression_windows_sdk_host_toolchain_closure.sh')
+  if !Text.contains?(regression, 'liblldELF-fixture.dylib')
+    fail 'separate LLD ELF fixture missing'
+  end
+  says 'PASS: Windows SDK resolves symlinked LLD closure'
+end

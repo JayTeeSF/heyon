@@ -2,28 +2,28 @@
 
 ## Persistent REPL history
 
-The JAyoTee REPL stores commands across sessions. History selection follows this order:
+The Heyon REPL stores commands across sessions. History selection follows this order:
 
-1. `JYT_REPL_HISTORY`, when explicitly set;
+1. `HEY_REPL_HISTORY`, when explicitly set;
 2. `.ihyc` in the current directory, when present;
 3. `$HOME/.ihyc`.
 
 ```sh
-./bin/jayotee
+./bin/heyon
 ```
 
 Create project-local history with:
 
 ```sh
 touch .ihyc
-./bin/jayotee
+./bin/heyon
 ```
 
 The REPL removes inline `#` comments before evaluation and history persistence while preserving `#` inside quoted strings.
 
 ```text
-jayotee> let answer = 42 # kept as code, comment omitted
-jayotee> says answer
+heyon> let answer = 42 # kept as code, comment omitted
+heyon> says answer
 42
 ```
 
@@ -31,7 +31,7 @@ jayotee> says answer
 
 Writing a function name without parentheses produces a callable value. Calling it directly still lets the compiler use the most efficient proven call path.
 
-```jayotee
+```heyon
 fn double(value)
   return value * 2
 end
@@ -54,7 +54,7 @@ Expected output:
 
 Imported module functions are also values:
 
-```jayotee
+```heyon
 import 'stdlib:Text'
 
 program
@@ -65,7 +65,7 @@ end
 
 Callables can be stored in arrays and objects:
 
-```jayotee
+```heyon
 let operations = [increment, double]
 says operations[0](10)
 says operations[1](10)
@@ -79,7 +79,7 @@ says pipeline.transform(21)
 
 Callable identity is a real ref-counted runtime value. It is not converted to a function-name string when copied into an object, sent in an actor message, or carried in a Jobs payload.
 
-```jayotee
+```heyon
 actor worker
   receive message
   let callable = message.callable
@@ -95,7 +95,7 @@ The callable's captured environment remains owned while the value is reachable.
 
 Writing an actor definition name without `spawn` produces an actor-definition value:
 
-```jayotee
+```heyon
 actor printer
   receive message
   says message
@@ -114,9 +114,9 @@ Dynamic actor spawning validates that the value is an actor definition and repor
 
 ## Captured closures
 
-JAyoTee's current explicit closure constructor is `bind`. Each call binds one leading argument and returns another callable with an owned environment:
+Heyon's current explicit closure constructor is `bind`. Each call binds one leading argument and returns another callable with an owned environment:
 
-```jayotee
+```heyon
 fn multiply(factor, value)
   return factor * value
 end
@@ -155,7 +155,7 @@ ABI MIR callable / actor_definition
       +---- dynamic call -----------> generated program dispatcher
 ```
 
-The dispatcher is generated from reachable JAyoTee functions and actors. Application functions are not embedded in the C runtime (`runtime/jyt_runtime_bundle.c`). Invalid arity and invalid callable operations produce bounded diagnostics.
+The dispatcher is generated from reachable Heyon functions and actors. Application functions are not embedded in the C runtime (`runtime/hey_runtime_bundle.c`). Invalid arity and invalid callable operations produce bounded diagnostics.
 
 The maintained product gate covers bare and module-qualified function values, callable parameters, arrays, objects, actor messages, Jobs payloads, actor-definition values, dynamic spawn, captured environments, and negative arity/binding cases through semantic HIR, ABI MIR, and direct LLVM.
 

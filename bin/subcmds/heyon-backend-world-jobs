@@ -1,0 +1,87 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"; else ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"; fi
+. "$ROOT/bin/lib/hey-version-lib"
+VERSION="$(hey_version_current "$ROOT")"
+JOBS_LIST="8 10 12"
+MAX=24
+PATHS="examples specs/language tools stdlib"
+BACKENDS="interpreter self-hosted llvm"
+OUT="$ROOT/build/backend-world-jobs"
+RUN_TIMEOUT_SECONDS=10
+BUILD_TIMEOUT_SECONDS=0
+usage() {
+  cat <<'HELP'
+Hey backend-world job-count tuner
+
+Runs the same bounded backend-world sample with several --jobs settings and
+prints wall time plus correctness/unsupported summaries. Use it to choose an
+M3/Mac-local value before running the full promotion report.
+
+Usage:
+  ./libexec/perf backend-world-jobs [options]
+  ./bin/subcmds/heyon-backend-world-jobs [options]
+
+Options:
+  --jobs "8 10 12"       job counts to try; default 8 10 12
+  --max N                cap discovered files; default 24 for a useful bounded repo sample
+  --paths "..."          backend-world paths; default examples/specs/tools/stdlib/benchmarks
+  --backends "..."       private diagnostic lanes; default interpreter self-hosted llvm
+  --out DIR              output directory; default build/backend-world-jobs
+  --run-timeout-seconds N
+  --build-timeout-seconds N
+  --version
+
+Guidance:
+  On an 8-core M3, 8 is the safe default and 12 was a tiny win on the first
+  two-file micro-sample. Use the default 24-file sample before promoting 10 or
+  12 to the final promotion-report. Very high values can add filesystem/cache/
+  compiler-process overhead.
+HELP
+}
+case "${1:-}" in --help|-h|help) usage; exit 0 ;; --version) printf '%s\n' "$VERSION"; exit 0 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jobs) shift; JOBS_LIST="${1:?missing jobs list}" ;;
+    --max) shift; MAX="${1:?missing max}" ;;
+    --paths) shift; PATHS="${1:?missing paths}" ;;
+    --backends) shift; BACKENDS="${1:?missing backends}" ;;
+    --out) shift; OUT="${1:?missing out}" ;;
+    --run-timeout-seconds|--timeout-seconds) shift; RUN_TIMEOUT_SECONDS="${1:?missing run timeout}" ;;
+    --build-timeout-seconds) shift; BUILD_TIMEOUT_SECONDS="${1:?missing build timeout}" ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$MAX" in ''|*[!0-9]*) echo "--max must be a non-negative integer" >&2; exit 2 ;; esac
+mkdir -p "$OUT"
+printf 'backend_world_jobs_tuner version=%s max=%s paths=%s backends=%s\n' "$VERSION" "$MAX" "$PATHS" "$BACKENDS"
+for jobs in $JOBS_LIST; do
+  case "$jobs" in ''|*[!0-9]*) echo "jobs list contains non-integer: $jobs" >&2; exit 2 ;; esac
+  [ "$jobs" -gt 0 ] || { echo "jobs must be positive: $jobs" >&2; exit 2; }
+  run_out="$OUT/jobs-$jobs"
+  rm -rf "$run_out"
+  mkdir -p "$run_out"
+  time_file="$run_out/time.txt"
+  stdout_file="$run_out/stdout.txt"
+  set +e
+  if [ -x /usr/bin/time ]; then
+    /usr/bin/time -p "$ROOT/bin/subcmds/heyon-backend-world" --jobs "$jobs" --max "$MAX" --paths "$PATHS" --backends "$BACKENDS" --run-timeout-seconds "$RUN_TIMEOUT_SECONDS" --build-timeout-seconds "$BUILD_TIMEOUT_SECONDS" --out "$run_out/world" >"$stdout_file" 2>"$time_file"
+  else
+    "$ROOT/bin/subcmds/heyon-backend-world" --jobs "$jobs" --max "$MAX" --paths "$PATHS" --backends "$BACKENDS" --run-timeout-seconds "$RUN_TIMEOUT_SECONDS" --build-timeout-seconds "$BUILD_TIMEOUT_SECONDS" --out "$run_out/world" >"$stdout_file" 2>"$time_file"
+  fi
+  status=$?
+  set -e
+  real_s=""
+  if [ -s "$time_file" ]; then real_s="$(awk '$1 == "real" {print $2}' "$time_file" | tail -1)"; fi
+  summary="$(grep 'backend_summary=' "$stdout_file" | tr '\n' ';' | sed 's/;$//')"
+  correctness="$(grep 'backend_correctness=' "$stdout_file" | tr '\n' ';' | sed 's/;$//')"
+  printf 'backend_world_jobs_trial jobs=%s status=%s real_s=%s max=%s\n' "$jobs" "$status" "$real_s" "$MAX"
+  [ -n "$summary" ] && printf '  %s\n' "$summary"
+  [ -n "$correctness" ] && printf '  %s\n' "$correctness"
+  if [ "$status" -ne 0 ]; then
+    echo "backend_world_jobs_trial_failed jobs=$jobs; see $run_out" >&2
+    exit "$status"
+  fi
+done

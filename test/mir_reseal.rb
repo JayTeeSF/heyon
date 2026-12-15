@@ -3,7 +3,7 @@
 # A gate that edits a MIR artifact to withdraw or corrupt one fact must give the edited text a fresh
 # ownership integrity digest, or every consumer refuses it for the digest alone and the gate learns
 # nothing about the fact it withdrew. Resealing is not ownership reanalysis: the verifier still
-# recomputes every ownership fact. Same rule as JytMir.reseal_ownership_integrity_text.
+# recomputes every ownership fact. Same rule as HeyMir.reseal_ownership_integrity_text.
 # Usage: ruby test/mir_reseal.rb IN.mir OUT.mir   (or require it and call MirReseal.text)
 require 'digest'
 

@@ -1,0 +1,1330 @@
+# Product `hey` launcher: compiles a script through semantic HIR and ABI MIR, cached by source AND compiler identity, then execs it.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'hey_compile_request.hey'
+import './hey_compiler_execution.hey'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import 'stdlib:HeyDiagnostics'
+import 'stdlib:HeyProgramResolution'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Time'
+import 'stdlib:Version'
+
+private fn hey_run_help()
+  return <<~HELP
+    Hey #{Version.current()}
+
+    Usage:
+      hey
+      hey -i [SCRIPT [ARGS...]]
+      hey [--warn-boxed] [--phase-profile PATH] [--] SCRIPT [ARGS...]
+      hey [--warn-boxed] [--phase-profile PATH] -e CODE [--] [ARGS...]
+      hey selfc [COMPILER ARGS...]
+      hey -v | --version
+
+    Scripts may begin with #!/usr/bin/env hey. They are compiled through the
+    Hey-owned HIR -> MIR -> LLVM pipeline and cached before execution.
+  HELP
+end
+
+private fn hey_run_env_first(keys, fallback)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return fallback
+end
+
+private fn hey_run_root()
+  let explicit = hey_run_env_first(['HEYON_ROOT', 'HEY_ROOT', 'HEYON_HOME', 'HEY_HOME'], '')
+  if len(explicit) > 0
+    return explicit
+  end
+  let cand1 = Files.dirname(Files.dirname(Env.executable_path()))
+  if Files.exists?(Files.join(cand1, 'stdlib')) and (Files.exists?(Files.join(cand1, 'tools')) or Files.exists?(Files.join(cand1, 'libexec/hey')))
+    return cand1
+  end
+  let cand2 = Files.dirname(cand1)
+  if Files.exists?(Files.join(cand2, 'stdlib')) and Files.exists?(Files.join(cand2, 'libexec/hey'))
+    return cand2
+  end
+  return Env.cwd()
+end
+
+private fn hey_run_compiler(root)
+  for rel in ['bin/heyon-compile', 'bin/heyon-compile.exe', 'bin/subcmds/heyon-compile', 'bin/subcmds/heyon-compile.exe', 'build/hey-compile', 'build/hey-compile.exe']
+    let candidate = Files.join(root, rel)
+    if Files.exists?(candidate)
+      return candidate
+    end
+  end
+  warn 'hey: no Hey compiler driver found under ' + root
+  Process.exit(70)
+  return ''
+end
+
+private fn hey_run_absolute(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\") or (len(loc) >= 2 and Text.slice(loc, 1, 1) == ':')
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn hey_run_script_index(args)
+  if len(args) == 0
+    return -1
+  end
+  if args[0] == '--'
+    if len(args) < 2
+      return -1
+    end
+    return 1
+  end
+  if args[0] == '--test'
+    if len(args) < 2
+      return -1
+    end
+    if args[1] == '--'
+      if len(args) < 3
+        return -1
+      end
+      return 2
+    end
+    return 1
+  end
+  return 0
+end
+
+private fn hey_run_eval_cache_dir()
+  return Files.join(hey_run_cache_home(), 'eval')
+end
+
+private fn hey_run_admit_inline_eval(source, eval_cwd, warning_flags)
+  let parsed_flags = HeyDiagnostics.flags(warning_flags)
+  if !parsed_flags.ok
+    warn parsed_flags.error
+    Process.exit(2)
+  end
+  let collected = HeyProgramResolution.collect_inline_eval(source, eval_cwd)
+  if !collected.ok
+    if type(collected.value) == 'array'
+      for line in HeyDiagnostics.report(collected.value, parsed_flags.policy).lines
+        warn line
+      end
+      Process.exit(2)
+    end
+    warn 'hey: ' + collected.error
+    Process.exit(2)
+  end
+  return collected
+end
+
+private fn hey_run_app_args(args, script_index)
+  let out = []
+  let i = script_index + 1
+  while i < len(args)
+    set out = push(out, args[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn hey_run_cache_home()
+  let explicit = hey_run_env_first(['HEYON_CACHE_HOME', 'HEY_CACHE_HOME', 'HEYON_CACHE_DIR', 'HEY_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'], '')
+  if len(explicit) > 0
+    return explicit
+  end
+  let home = Env.default('HOME', Env.cwd())
+  if Env.os() == 'Darwin'
+    return Files.join(Files.join(home, 'Library/Caches'), 'Hey')
+  end
+  let xdg = Env.default('XDG_CACHE_HOME', '')
+  if len(xdg) > 0
+    return Files.join(xdg, 'hey')
+  end
+  return Files.join(Files.join(home, '.cache'), 'hey')
+end
+
+private fn hey_run_parser_cache_dir()
+  return hey_run_env_first(['HEYON_PARSER_CACHE_DIR', 'HEY_PARSER_CACHE_DIR', 'HEY_PARSER_CACHE_DIR'], Files.join(hey_run_cache_home(), 'parser'))
+end
+
+private fn hey_run_cache_dir()
+  return hey_run_env_first(['HEYON_RUN_CACHE_DIR', 'HEY_RUN_CACHE_DIR', 'HEY_RUN_CACHE_DIR'], Files.join(hey_run_cache_home(), 'run'))
+end
+
+private fn hey_run_source_index_dir()
+  return hey_run_env_first(['HEYON_SOURCE_INDEX_CACHE_DIR', 'HEY_SOURCE_INDEX_CACHE_DIR', 'HEY_SOURCE_INDEX_CACHE_DIR'], Files.join(hey_run_cache_home(), 'source-index'))
+end
+
+private fn hey_run_compiler_build_dir(root)
+  return hey_run_env_first(['HEYON_COMPILER_BUILD_DIR', 'HEY_COMPILER_BUILD_DIR', 'HEY_COMPILER_BUILD_DIR'], Files.join(root, 'build'))
+end
+
+private fn hey_run_runtime_object_cache_dir()
+  return hey_run_env_first(['HEYON_RUNTIME_OBJECT_CACHE_DIR', 'HEY_RUNTIME_OBJECT_CACHE_DIR', 'HEY_RUNTIME_OBJECT_CACHE_DIR'], Files.join(hey_run_cache_home(), 'runtime-objects'))
+end
+
+private fn hey_run_hash_file(loc)
+  if !Files.exists?(loc)
+    return 'missing:' + loc
+  end
+  let hashed = Crypto.sha256_file(loc)
+  if !hashed.ok
+    fail 'hey: could not fingerprint ' + loc
+  end
+  return hashed.value
+end
+
+private fn hey_run_mode_group_or_world_writable?(mode)
+  return (div(mode, 2) % 2) != 0 or (div(mode, 16) % 2) != 0
+end
+
+private fn hey_run_refuse_unsafe_cache(message)
+  warn 'hey: ' + message
+  Process.exit(70)
+end
+
+private fn hey_run_verify_safe_cache_dir_existing(dir, meta)
+  if meta['symlink'] or meta['type'] != 'directory'
+    hey_run_refuse_unsafe_cache('refusing unsafe cache directory (symlink or non-directory): ' + dir)
+  end
+  if has?(meta, 'uid') and has?(meta, 'effective_uid') and meta['uid'] != meta['effective_uid']
+    hey_run_refuse_unsafe_cache('refusing cache directory not owned by current user: ' + dir)
+  end
+  if hey_run_mode_group_or_world_writable?(meta['mode'] + 0)
+    hey_run_refuse_unsafe_cache('refusing group- or world-writable cache directory: ' + dir)
+  end
+end
+
+private fn hey_run_ensure_safe_cache_dir(dir)
+  let meta = Files.metadata(dir)
+  if meta['exists']
+    hey_run_verify_safe_cache_dir_existing(dir, meta)
+    return
+  end
+  let parent = Files.dirname(dir)
+  if len(parent) > 0 and parent != dir and !Files.metadata(parent)['exists']
+    hey_run_ensure_safe_cache_dir(parent)
+  end
+  let created = Files.mkdir_mode(dir, 448)
+  let after = Files.metadata(dir)
+  if !after['exists']
+    if !created.ok
+      fail 'hey: could not create cache directory ' + dir + ': ' + created.error
+    end
+    fail 'hey: could not create cache directory: ' + dir
+  end
+  hey_run_verify_safe_cache_dir_existing(dir, after)
+end
+
+private fn hey_run_verify_safe_cache_file(loc)
+  let meta = Files.metadata(loc)
+  if !meta['exists']
+    return false
+  end
+  if meta['symlink'] or meta['type'] != 'file'
+    hey_run_refuse_unsafe_cache('refusing unsafe cache file (symlink or non-regular file): ' + loc)
+  end
+  if has?(meta, 'uid') and has?(meta, 'effective_uid') and meta['uid'] != meta['effective_uid']
+    hey_run_refuse_unsafe_cache('refusing cache file not owned by current user: ' + loc)
+  end
+  if hey_run_mode_group_or_world_writable?(meta['mode'] + 0)
+    hey_run_refuse_unsafe_cache('refusing group- or world-writable cache file: ' + loc)
+  end
+  return true
+end
+
+private fn hey_run_verify_absent_or_safe_cache_file(loc)
+  let _checked = hey_run_verify_safe_cache_file(loc)
+end
+
+private fn hey_run_ensure_cache_roots_safe()
+  if len(Env.default('HEY_CACHE_HOME', '')) > 0 or len(Env.default('HEY_SOURCE_INDEX_CACHE_DIR', '')) == 0 or len(Env.default('HEY_RUN_CACHE_DIR', '')) == 0
+    hey_run_ensure_safe_cache_dir(hey_run_cache_home())
+  end
+  hey_run_ensure_safe_cache_dir(hey_run_source_index_dir())
+  hey_run_ensure_safe_cache_dir(hey_run_cache_dir())
+end
+
+private fn hey_run_meta_int(metadata, field)
+  if has?(metadata, field)
+    return metadata[field]
+  end
+  return 0
+end
+
+private fn hey_run_file_stamp(loc, sha256)
+  let m = Files.metadata(loc)
+  return {
+    path: loc, exists: m['exists'], type: m['type'],
+    device: hey_run_meta_int(m, 'device'), inode: hey_run_meta_int(m, 'inode'),
+    size: m['size'], mode: m['mode'],
+    modified_sec: m['modified_sec'], modified_sub_ns: m['modified_sub_ns'],
+    changed_sec: hey_run_meta_int(m, 'changed_sec'), changed_sub_ns: hey_run_meta_int(m, 'changed_sub_ns'),
+    sha256: sha256,
+  }
+end
+
+private fn hey_run_stamp_content_matches(stamp)
+  if !has?(stamp, 'sha256')
+    return false
+  end
+  let hashed = Crypto.sha256_file(stamp['path'])
+  return hashed.ok and hashed.value == stamp['sha256']
+end
+
+private fn hey_run_stamp_matches(stamp)
+  let current = Files.metadata(stamp['path'])
+  if current['exists'] != stamp['exists'] or current['type'] != stamp['type'] or current['size'] != stamp['size'] or current['mode'] != stamp['mode']
+    return false
+  end
+  if current['modified_sec'] != stamp['modified_sec'] or current['modified_sub_ns'] != stamp['modified_sub_ns']
+    return false
+  end
+  if current['exists'] and current['type'] == 'file'
+    return hey_run_stamp_content_matches(stamp)
+  end
+  return true
+end
+
+private fn hey_run_stamps_match(stamps)
+  for stamp in stamps
+    if !hey_run_stamp_matches(stamp)
+      return false
+    end
+  end
+  return true
+end
+
+private fn hey_run_stamps(hashes)
+  let out = []
+  for loc in keys(hashes)
+    set out = push(out, hey_run_file_stamp(loc, hashes[loc]))
+  end
+  return out
+end
+
+private fn hey_run_index_kind()
+  return 'hey-run-source-index-v9'
+end
+
+private fn hey_run_program_key_salt()
+  return 'hey-run-v14'
+end
+
+private fn hey_run_authority_schema()
+  return 'hey-compiler-authority-v6'
+end
+
+private fn hey_run_selection_contains?(selection, name)
+  for item in selection
+    if item.name == name
+      return true
+    end
+  end
+  return false
+end
+
+private fn hey_run_authority_env_names()
+  return [
+    'HEY_ROOT', 'HEY_STDLIB_PATH', 'HEY_PACKAGE_PATH',
+    'HEY_PIPELINE_BIN', 'HEY_SELFC_BOOTSTRAP_PIPELINE',
+    'HEY_LLVM_CC', 'HEY_RELEASE_RUNTIME', 'HEY_RUNTIME_OBJECT_CACHE_DIR',
+    'HEY_TARGET', 'HEY_OPTIMIZATION', 'HEY_OPENSSL_PREFIX',
+    'HEY_TARGET_CC', 'HEY_TARGET_LINKER', 'HEY_TARGET_LLC', 'HEY_TARGET_SYSROOT', 'HEY_TARGET_SDK_DIR',
+    'HEY_TARGET_RUNTIME_OBJECT', 'HEY_TARGET_OPENSSL_PREFIX', 'HEY_TARGET_DIRECT_LINKER',
+    'HEY_WINDOWS_SDK_DIR', 'HEY_WINDOWS_LINK_LIBS', 'HEY_ZIG',
+    'CC', 'CLANG',
+  ]
+end
+
+private fn hey_run_build_authority_files(execution, compiler, outer, toolchain)
+  let files = {}
+  for loc in keys(execution.files)
+    set files = put(files, loc, {type: 'implementation', hash: execution.files[loc]})
+  end
+  set files = put(files, compiler, {type: 'launcher', hash: hey_run_hash_file(compiler)})
+  if has?(execution, 'link_inputs') and type(execution.link_inputs) == 'object' and has?(execution.link_inputs, 'clang')
+    let link_clang = execution.link_inputs.clang + ''
+    if len(link_clang) > 0 and !has?(files, link_clang)
+      set files = put(files, link_clang, {type: 'linker', hash: hey_run_hash_file(link_clang)})
+    end
+  end
+  let outer_files = HeyCompilerExecution.files(outer)
+  for loc in keys(outer_files)
+    set files = put(files, loc, {type: 'implementation', hash: outer_files[loc]})
+  end
+  for loc in toolchain.inputs
+    set files = put(files, loc, {type: 'selector', hash: hey_run_hash_file(loc)})
+  end
+  return files
+end
+
+private fn hey_run_compiler_authority(root, compiler)
+  let outcome = Process.run_env_argv(hey_run_compile_env(root), [compiler, '--compiler-identity'])
+  if !outcome.ok
+    fail 'hey: compiler execution authority refused: ' + outcome.stderr
+  end
+  let execution = json(outcome.stdout)
+  if execution.root != root or type(execution.roles) != 'object' or len(keys(execution.files)) == 0
+    fail 'hey: compiler returned contradictory execution authority'
+  end
+  if execution.requires_live_admission != true and execution.requires_live_admission != false
+    fail 'hey: compiler omitted its owning lane admission policy'
+  end
+  let outer = {launcher: {path: Env.executable_path(), sha256: HeyCompilerExecution.file_digest(Env.executable_path())}, implementation: HeyCompilerExecution.identity('')}
+  let files = hey_run_build_authority_files(execution, compiler, outer, hey_run_toolchain_selection(root))
+  let selection = []
+  for item in execution.selection
+    if !hey_run_selection_contains?(selection, item.name)
+      set selection = push(selection, {name: item.name, value: Env.default(item.name, '')})
+    end
+  end
+  for name in hey_run_authority_env_names()
+    if !hey_run_selection_contains?(selection, name)
+      set selection = push(selection, {name: name, value: Env.default(name, '')})
+    end
+  end
+  return {
+    link_inputs: execution.link_inputs, schema: hey_run_authority_schema(), files: files, root: root, cwd: Env.cwd(),
+    roles: {...execution.roles, outer: outer}, lane: execution.lane,
+    directories: [...execution.directories, ...HeyCompilerExecution.directories(outer)],
+    requires_live_admission: execution.requires_live_admission,
+    selection: selection, actual_selection: execution.selection,
+    scalars: {version: Version.current(), output_backend: 'llvm-mir'},
+    schema_members: {source_index_kind: hey_run_index_kind(), program_key_salt: hey_run_program_key_salt(), authority_schema: hey_run_authority_schema()},
+  }
+end
+
+private fn hey_run_execution_context_matches(record, root)
+  if record.compiler_root != root or record.compiler_cwd != Env.cwd()
+    return false
+  end
+  for item in record.compiler_selection
+    if Env.default(item.name, '') != item.value
+      return false
+    end
+  end
+  for directory in record.compiler_directories
+    if !Files.directory?(directory.path)
+      return false
+    end
+    let names = []
+    for entry in Files.entries(directory.path)
+      set names = push(names, Files.basename(entry))
+    end
+    if Json.encode_canonical(names) != Json.encode_canonical(directory.names)
+      return false
+    end
+  end
+  return true
+end
+
+private fn hey_run_authority_digest(authority)
+  return Crypto.sha256_text(Json.encode_canonical(authority))
+end
+
+private fn hey_run_authority_paths(authority)
+  let files = authority['files']
+  let out = {}
+  for loc in keys(files)
+    set out = put(out, loc, files[loc]['hash'])
+  end
+  return out
+end
+
+private fn hey_run_collect(source, warning_flags, test_mode)
+  let collected = HeyProgramResolution.collect(source)
+  if !collected.ok
+    let err_lines = []
+    if type(collected.value) == 'array'
+      set err_lines = HeyDiagnostics.report(collected.value, HeyDiagnostics.flags(warning_flags).policy).lines
+    else
+      set err_lines = ['hey: source admission failed: ' + collected.error]
+    end
+    if test_mode
+      let parsed_tree = HeyProgramResolution.parse_root_tree(source)
+      if parsed_tree.ok
+        hey_run_check_refused_spec(parsed_tree.value, source, '', Text.join(err_lines, "\n") + "\n", 2)
+      end
+    end
+    for line in err_lines
+      warn line
+    end
+    Process.exit(2)
+  end
+  return collected
+end
+
+private fn hey_run_dependency_hashes(dependencies)
+  let hashes = {}
+  for unit in dependencies.units
+    set hashes = put(hashes, unit.locator, unit.digest)
+  end
+  return hashes
+end
+
+private fn hey_run_effective_stdlib_root(root)
+  let explicit = hey_run_env_first(['HEYON_STDLIB_PATH', 'HEY_STDLIB_PATH', 'HEY_STDLIB_PATH'], '')
+  if len(explicit) > 0
+    return explicit
+  end
+  return Files.join(root, 'stdlib')
+end
+
+private fn hey_run_index_path(source, compiler, stdlib_root)
+  let root = hey_run_source_index_dir()
+  hey_run_ensure_safe_cache_dir(root)
+  let identity = Crypto.sha256_text(source + "\n" + compiler + "\n" + stdlib_root)
+  return Files.join(root, Text.slice(identity, 0, 24) + '.json')
+end
+
+private fn hey_run_index_header_reason(record, source, request_identity, request_mode)
+  if !has?(record, 'kind') or record['kind'] != hey_run_index_kind()
+    return 'kind'
+  elsif !has?(record, 'version') or record['version'] != Version.current()
+    return 'version'
+  elsif !has?(record, 'source') or record['source'] != source
+    return 'source'
+  elsif !has?(record, 'request_identity') or record['request_identity'] != request_identity
+    return 'request'
+  elsif !has?(record, 'request_mode') or record['request_mode'] != request_mode
+    return 'mode'
+  elsif !has?(record, 'key') or !has?(record, 'dependencies') or !has?(record, 'compiler_files') or !has?(record, 'program_stamp') or !has?(record, 'receipt_written_sec')
+    return 'shape'
+  elsif !has?(record, 'compiler_authority') or !has?(record, 'compiler_authority_digest')
+    return 'receipt'
+  end
+  return ''
+end
+
+private fn hey_run_index_verify_unit_files(record, cache_root)
+  let unit_dir = Files.join(cache_root, Text.slice(record['key'], 0, 24))
+  let unit_meta = Files.metadata(unit_dir)
+  if !unit_meta['exists']
+    hey_run_trace('index_reason=program')
+    return false
+  end
+  hey_run_verify_safe_cache_dir_existing(unit_dir, unit_meta)
+  let app = Files.join(unit_dir, 'program')
+  if !hey_run_verify_safe_cache_file(app) or !hey_run_verify_safe_cache_file(Files.join(unit_dir, 'diagnostics.txt')) or !hey_run_verify_safe_cache_file(Files.join(unit_dir, 'expectations.json'))
+    hey_run_trace('index_reason=program')
+    return false
+  end
+  let pstamp = record['program_stamp']
+  if type(pstamp) != 'object' or !has?(pstamp, 'path') or pstamp['path'] != app or !hey_run_stamp_matches(pstamp)
+    hey_run_trace('index_reason=program_stamp')
+    let _removed_tampered = Files.remove_tree(app)
+    return false
+  end
+  return true
+end
+
+private fn hey_run_index_lookup(idx_loc, source, cache_root, request_identity, request_mode, root)
+  if !hey_run_verify_safe_cache_file(idx_loc)
+    hey_run_trace('index_reason=missing_record')
+    return nil
+  end
+  let decoded = Json.decode_result(Files.read_text(idx_loc))
+  if !decoded.ok or type(decoded.value) != 'object'
+    hey_run_trace('index_reason=malformed_json')
+    return nil
+  end
+  let record = decoded.value
+  let bad_hdr = hey_run_index_header_reason(record, source, request_identity, request_mode)
+  if len(bad_hdr) > 0
+    hey_run_trace('index_reason=' + bad_hdr)
+    return nil
+  end
+  if !has?(record, 'compiler_directories') or !has?(record, 'compiler_selection') or !has?(record, 'compiler_root') or !has?(record, 'compiler_cwd') or !has?(record, 'compiler_requires_live_admission') or !hey_run_execution_context_matches(record, root)
+    hey_run_trace('index_reason=execution_context')
+    return nil
+  end
+  if record.compiler_requires_live_admission != true and record.compiler_requires_live_admission != false
+    return nil
+  end
+  if record.compiler_requires_live_admission
+    let current_authority = hey_run_compiler_authority(root, hey_run_compiler(root))
+    if hey_run_authority_digest(current_authority) != record.compiler_authority_digest
+      return nil
+    end
+  end
+  if !hey_run_stamps_match(record['dependencies'])
+    hey_run_trace('index_reason=dependencies')
+    return nil
+  end
+  if !hey_run_stamps_match(record['compiler_files'])
+    hey_run_trace('index_reason=compiler')
+    return nil
+  end
+  if !hey_run_index_verify_unit_files(record, cache_root)
+    return nil
+  end
+  return record
+end
+
+private fn hey_run_index_write(idx_loc, source, key, dependencies, compiler_files, authority, authority_digest, request_identity, request_mode, program_stamp)
+  let record = {
+    kind: hey_run_index_kind(), version: Version.current(), source: source,
+    request_identity: request_identity, request_mode: request_mode, key: key,
+    dependencies: dependencies, compiler_files: compiler_files, program_stamp: program_stamp,
+    receipt_written_sec: div(Time.unix_ms(), 1000),
+    compiler_root: authority.root, compiler_cwd: authority.cwd,
+    compiler_requires_live_admission: authority.requires_live_admission,
+    compiler_selection: authority.selection, compiler_directories: authority.directories,
+    compiler_authority: authority, compiler_authority_digest: authority_digest,
+  }
+  hey_run_verify_absent_or_safe_cache_file(idx_loc)
+  let written = Files.write_atomic(idx_loc, Json.encode_canonical_line(record))
+  if !written.ok
+    fail 'hey: could not publish source index: ' + written.error
+  end
+end
+
+private fn hey_run_authority_document(authority, digest)
+  return Json.encode_canonical_line({digest: digest, schema: authority['schema'], authority: authority})
+end
+
+private fn hey_run_publish_authority_projection(directory, document)
+  let prepared = Files.ensure_dir(directory)
+  if !prepared.ok
+    return
+  end
+  let loc = Files.join(directory, 'compiler-authority.json')
+  let meta = Files.metadata(loc)
+  if meta['exists'] and !meta['symlink'] and meta['type'] == 'file' and !hey_run_mode_group_or_world_writable?(meta['mode'] + 0) and Files.read_text(loc) == document
+    return
+  end
+  let written = Files.write_atomic(loc, document)
+  if !written.ok
+    fail 'hey: could not publish the compiler authority projection into ' + directory + ': ' + written.error
+  end
+end
+
+private fn hey_run_emit_streams(outcome)
+  if has?(outcome, 'stdout') and outcome.stdout != nil and len(outcome.stdout) > 0
+    print outcome.stdout
+  end
+  if has?(outcome, 'stderr') and outcome.stderr != nil and len(outcome.stderr) > 0
+    warn outcome.stderr
+  end
+end
+
+private fn hey_run_trace(message)
+  if len(Env.default('HEY_RUN_TRACE', '')) > 0
+    warn 'hey-run: ' + message
+  end
+end
+
+private fn hey_run_stage_executable(staged_app, dst_app)
+  let constructor = HeyCompilerExecution.native_identity(staged_app)
+  if constructor.builder != 'product'
+    fail 'hey: compiler output lacks the actual structured native constructor'
+  end
+  let chmod_app = Files.chmod(staged_app, 448)
+  if !chmod_app.ok
+    fail 'hey: could not set 0700 permissions on staged application: ' + chmod_app.error
+  end
+  let chmod_receipt = Files.chmod(staged_app + '.build-cache.json', 384)
+  if !chmod_receipt.ok
+    fail 'hey: could not set 0600 permissions on staged receipt: ' + chmod_receipt.error
+  end
+  let published = Files.move(staged_app, dst_app)
+  if !published.ok
+    fail 'hey: could not stage cached application: ' + published.error
+  end
+  let receipt = Files.move(staged_app + '.build-cache.json', dst_app + '.build-cache.json')
+  if !receipt.ok
+    fail 'hey: could not retain the actual native constructor receipt: ' + receipt.error
+  end
+  return constructor.executable.sha256
+end
+
+private fn hey_run_cached_app_stamp_if_authentic(app)
+  if !hey_run_verify_safe_cache_file(app)
+    return nil
+  end
+  let receipt_loc = app + '.build-cache.json'
+  if !hey_run_verify_safe_cache_file(receipt_loc)
+    return nil
+  end
+  let receipt = Json.decode(Files.read_text(receipt_loc))
+  if type(receipt) != 'object' or !has?(receipt, 'schema') or receipt['schema'] != 'hey-native-build-inputs-v1'
+    return nil
+  end
+  if !has?(receipt, 'builder') or receipt['builder'] != 'product' or !has?(receipt, 'product_sha256')
+    return nil
+  end
+  let hashed = Crypto.sha256_file(app)
+  if !hashed.ok or hashed.value != receipt['product_sha256']
+    return nil
+  end
+  let meta = Files.metadata(app)
+  if meta['mode'] != 448
+    let _tightened = Files.chmod(app, 448)
+  end
+  return hey_run_file_stamp(app, hashed.value)
+end
+
+private fn hey_run_test_requested?(args, script_index)
+  return script_index > 0 and args[0] == '--test'
+end
+
+private fn hey_run_spec_line_has_diagnostic?(diagnostics, line)
+  for diag in diagnostics
+    if HeyFinalSyntaxNodes.span(diag).line == line
+      return true
+    end
+  end
+  return false
+end
+
+private fn hey_run_apply_spec_item(st, item, diagnostics, loc)
+  if HeyFinalSyntaxNodes.kind_id(item) != HeyFinalSyntaxNodes.NK_EXPECTATION()
+    return {ok: false, error: 'hey: executable statement inside declarative spec block in ' + loc}
+  end
+  let channel = HeyFinalSyntaxNodes.channel(item) + ''
+  let val_node = HeyFinalSyntaxNodes.value(item)
+  let line_bad = hey_run_spec_line_has_diagnostic?(diagnostics, HeyFinalSyntaxNodes.span(item).line)
+  if channel == 'stdout' or channel == 'stderr' or channel == 'error'
+    if line_bad or val_node == nil or HeyFinalSyntaxNodes.kind_id(val_node) != HeyFinalSyntaxNodes.NK_LITERAL_EXPR() or HeyFinalSyntaxNodes.literal_kind(val_node) != 'STRING'
+      return {ok: false, error: 'hey: bad expect ' + channel + ' in ' + loc}
+    end
+    let decoded = HeyFinalSyntaxNodes.decoded_value(val_node) + ''
+    if channel == 'stdout'
+      return {...st, ok: true, has_stdout: true, expect_stdout: decoded}
+    elsif channel == 'stderr'
+      return {...st, ok: true, has_stderr: true, expect_stderr: decoded}
+    end
+    return {...st, ok: true, has_error: true, expect_error: decoded, has_expect_exit: true, expect_exit: 70}
+  elsif channel == 'exit'
+    if line_bad or val_node == nil or HeyFinalSyntaxNodes.kind_id(val_node) != HeyFinalSyntaxNodes.NK_LITERAL_EXPR() or HeyFinalSyntaxNodes.literal_kind(val_node) != 'INTEGER'
+      return {ok: false, error: 'hey: bad expect exit in ' + loc}
+    end
+    return {...st, ok: true, has_expect_exit: true, has_explicit_expect_exit: true, expect_exit: HeyFinalSyntaxNodes.decoded_value(val_node) + 0}
+  end
+  return {ok: false, error: 'hey: executable statement inside declarative spec block in ' + loc}
+end
+
+private fn hey_run_spec_record(tree, loc)
+  let diagnostics = HeyFinalSyntaxNodes.diagnostics(tree)
+  let specs = []
+  for form in HeyFinalSyntaxNodes.forms(tree)
+    if HeyFinalSyntaxNodes.kind_id(form) == HeyFinalSyntaxNodes.NK_SPEC_DECL()
+      let spec_span = HeyFinalSyntaxNodes.span(form)
+      for diag in diagnostics
+        if HeyFinalSyntaxNodes.code(diag) == 'unterminated_block' and HeyFinalSyntaxNodes.span(diag).line == spec_span.line
+          return {ok: false, error: 'hey: spec missing end in ' + loc, specs: []}
+        end
+      end
+      let title_node = HeyFinalSyntaxNodes.title(form)
+      if title_node == nil or HeyFinalSyntaxNodes.kind_id(title_node) != HeyFinalSyntaxNodes.NK_LITERAL_EXPR() or HeyFinalSyntaxNodes.literal_kind(title_node) != 'STRING' or hey_run_spec_line_has_diagnostic?(diagnostics, spec_span.line)
+        return {ok: false, error: 'hey: bad spec header in ' + loc + ':' + to_s(spec_span.line), specs: []}
+      end
+      let st = {
+        ok: true, error: '', name: HeyFinalSyntaxNodes.decoded_value(title_node) + '',
+        start_line: spec_span.line, end_line: spec_span.end_line,
+        has_stdout: false, expect_stdout: '', has_stderr: false, expect_stderr: '',
+        has_error: false, expect_error: '', expect_exit: 0,
+        has_expect_exit: false, has_explicit_expect_exit: false,
+      }
+      for item in HeyFinalSyntaxNodes.metadata(form)
+        set st = hey_run_apply_spec_item(st, item, diagnostics, loc)
+        if !st.ok
+          return {ok: false, error: st.error, specs: []}
+        end
+      end
+      set specs = push(specs, del(del(st, 'ok'), 'error'))
+    end
+  end
+  return {ok: true, error: '', specs: specs}
+end
+
+private fn hey_run_expectations_format()
+  return 'hey-spec-expectations'
+end
+
+private fn hey_run_expectations_write(loc, key, collection)
+  let root = collection.parse_artifact.units[0]
+  let extracted = hey_run_spec_record(root.tree, root.locator + '')
+  let record = {format: hey_run_expectations_format(), version: 1, key: key, source_sha256: root.digest, ok: extracted.ok, error: extracted.error, specs: extracted.specs}
+  hey_run_verify_absent_or_safe_cache_file(loc)
+  let written = Files.write_atomic(loc, Json.encode_canonical(record) + "\n")
+  if !written.ok
+    fail 'hey: could not publish cached test expectations: ' + written.error
+  end
+end
+
+private fn hey_run_expectations_read(loc, key)
+  if !hey_run_verify_safe_cache_file(loc)
+    fail 'hey: the cached program has no test expectations: ' + loc
+  end
+  let record = Json.decode(Files.read_text(loc))
+  if type(record) != 'object' or record.format != hey_run_expectations_format() or record.version != 1 or record.key != key or type(record.specs) != 'array'
+    fail 'hey: cached test expectations do not belong to this program: ' + loc
+  end
+  if !record.ok
+    fail record.error
+  end
+  return record.specs
+end
+
+private fn hey_run_spec_check(expectation, out, err, status)
+  let ok = true
+  if expectation.has_stdout and out != expectation.expect_stdout + ''
+    warn 'FAIL: ' + expectation.name + "\nexpected stdout: " + expectation.expect_stdout + "\nactual stdout:   " + out
+    set ok = false
+  end
+  if expectation.has_stderr and !Text.contains?(err, expectation.expect_stderr + '')
+    warn 'FAIL: ' + expectation.name + "\nexpected stderr to include: " + expectation.expect_stderr + "\nactual stderr: " + err
+    set ok = false
+  end
+  if expectation.has_error and !Text.contains?(err, expectation.expect_error + '')
+    warn 'FAIL: ' + expectation.name + "\nexpected error to include: " + expectation.expect_error + "\nactual stderr: " + err
+    set ok = false
+  end
+  if !expectation.has_stderr and !expectation.has_error and len(err) > 0
+    warn 'FAIL: ' + expectation.name + "\nunexpected stderr: " + err
+    set ok = false
+  end
+  let expected_exit = 0
+  if expectation.has_expect_exit
+    set expected_exit = expectation.expect_exit
+  end
+  let exit_matches = status == expected_exit
+  if !exit_matches and expectation.has_expect_exit and (!expectation.has_explicit_expect_exit or expected_exit == 70)
+    set exit_matches = status == 1 or status == 2 or status == 70
+  end
+  if !exit_matches
+    warn 'FAIL: ' + expectation.name + "\nexpected exit: " + expected_exit + "\nactual exit:   " + status
+    set ok = false
+  end
+  if ok
+    says 'PASS: ' + expectation.name
+  end
+  return ok
+end
+
+private fn hey_run_check_refused_spec(tree, source, out, err, status)
+  let extracted = hey_run_spec_record(tree, source)
+  if !extracted.ok
+    fail extracted.error
+  end
+  if len(extracted.specs) == 0
+    fail 'hey: test file contains no spec block: ' + source
+  end
+  let failures = 0
+  for expectation in extracted.specs
+    if !hey_run_spec_check(expectation, out, err, status)
+      set failures = failures + 1
+    end
+  end
+  if failures > 0
+    fail 'hey: ' + failures + ' spec failure(s) in ' + source
+  end
+  Process.exit(0)
+end
+
+private fn hey_run_toolchain_selection(root)
+  let installed = Files.join(root, 'libexec/hey/hey-toolchain')
+  if Files.exists?(installed)
+    return {app: installed, inputs: [installed]}
+  end
+  let checkout_build = Files.join(root, 'build/hey-toolchain')
+  if Files.exists?(checkout_build)
+    return {app: checkout_build, inputs: [installed, checkout_build]}
+  end
+  return {app: '', inputs: []}
+end
+
+private fn hey_run_compile_env(root)
+  return {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': hey_run_effective_stdlib_root(root),
+    'HEY_COMPILER_BUILD_DIR': hey_run_compiler_build_dir(root),
+    'HEY_PARSER_CACHE_DIR': hey_run_parser_cache_dir(),
+    'HEY_RUNTIME_OBJECT_CACHE_DIR': hey_run_runtime_object_cache_dir(),
+    'HEY_OPTIMIZATION': hey_run_env_first(['HEYON_OPTIMIZATION', 'HEY_OPTIMIZATION', 'HEY_OPTIMIZATION'], 'debug'),
+  }
+end
+
+private fn hey_run_exec_repl(root, args)
+  let sdk_repl = Files.join(root, 'libexec/hey/hey-repl')
+  let bld_repl = Files.join(root, 'build/hey-repl')
+  let repl_bin = ''
+  if Files.exists?(sdk_repl)
+    set repl_bin = sdk_repl
+  elsif Files.exists?(bld_repl)
+    set repl_bin = bld_repl
+  else
+    fail 'hey: compiled interactive session host is missing; run make build/heyon'
+  end
+  let _replaced = Process.exec_env_argv({'HEY_ROOT': root, 'HEY_STDLIB_PATH': Files.join(root, 'stdlib')}, [repl_bin, ...args])
+  fail 'hey: could not execute interactive session host: ' + repl_bin
+end
+
+private fn hey_run_handle_early_subcommand(args, root)
+  if len(args) == 1 and args[0] == '--link-inputs'
+    let _owner = HeyCompilerExecution.identity('')
+    let inputs = Process.run_env_argv(hey_run_compile_env(root), [hey_run_compiler(root), '--link-inputs'])
+    if !inputs.ok
+      fail 'hey: current link input owner refused: ' + inputs.stderr
+    end
+    print inputs.stdout
+    return true
+  end
+  if len(args) == 0 or args[0] == '-i' or args[0] == '--interactive' or args[0] == '--quiet' or args[0] == '-q' or args[0] == '--session-dir' or Text.starts_with?(args[0], '--session-dir=')
+    hey_run_exec_repl(root, args)
+    return true
+  end
+  if args[0] == '--help' or args[0] == '-h' or args[0] == 'help'
+    print hey_run_help()
+    return true
+  end
+  if args[0] == '--version' or args[0] == 'version' or args[0] == '-v'
+    says Version.current()
+    return true
+  end
+  if args[0] == 'repl'
+    warn "hey: start interactive mode with 'hey' or 'hey -i' (not 'hey repl')"
+    Process.exit(2)
+  end
+  return false
+end
+
+private fn hey_run_forward_tool(args, root, compiler)
+  if args[0] == 'selfc'
+    let forwarded = [compiler]
+    let i = 1
+    while i < len(args)
+      set forwarded = push(forwarded, args[i])
+      set i = i + 1
+    end
+    let result = Process.run_argv(forwarded)
+    hey_run_emit_streams(result)
+    if !result.ok
+      fail 'hey: compiler command failed'
+    end
+    return true
+  end
+  if args[0] == 'toolchain' or args[0] == 'link-ll'
+    let tc_app = hey_run_toolchain_selection(root).app
+    if len(tc_app) == 0
+      fail 'hey: the toolchain tool (build/hey-toolchain) is missing under ' + root + '; run make'
+    end
+    let forwarded = [tc_app]
+    for argument in args
+      set forwarded = push(forwarded, argument)
+    end
+    let result = Process.run_argv(forwarded)
+    hey_run_emit_streams(result)
+    if !result.ok
+      fail 'hey: ' + args[0] + ' failed'
+    end
+    return true
+  end
+  return false
+end
+
+private fn hey_run_extract_driver_options(args)
+  let warning_flags = []
+  let phase_profile = ''
+  let stripped = []
+  let idx = 0
+  let scanning = true
+  while idx < len(args) and scanning
+    let tok = args[idx]
+    if tok == '--warn-boxed'
+      set warning_flags = push(warning_flags, '--warn-boxed')
+      set idx = idx + 1
+    elsif tok == '--phase-profile'
+      if idx + 1 >= len(args) or args[idx + 1] == ''
+        warn 'hey: --phase-profile requires a path argument; run hey help'
+        Process.exit(2)
+      end
+      set phase_profile = args[idx + 1]
+      set idx = idx + 2
+    elsif Text.starts_with?(tok, '--phase-profile=')
+      let pp = Text.slice(tok, 16, len(tok) - 16)
+      if pp == ''
+        warn 'hey: --phase-profile requires a path argument; run hey help'
+        Process.exit(2)
+      end
+      set phase_profile = pp
+      set idx = idx + 1
+    elsif tok == '--deny' or tok == '--allow'
+      if idx + 1 >= len(args)
+        warn 'hey: ' + tok + ' requires a warning code; run hey help'
+        Process.exit(2)
+      end
+      set warning_flags = push(warning_flags, tok + '=' + args[idx + 1])
+      set idx = idx + 2
+    elsif Text.starts_with?(tok, '--deny=') or Text.starts_with?(tok, '--allow=')
+      set warning_flags = push(warning_flags, tok)
+      set idx = idx + 1
+    elsif tok == '--test' and len(stripped) == 0
+      set stripped = push(stripped, tok)
+      set idx = idx + 1
+    else
+      set scanning = false
+    end
+  end
+  while idx < len(args)
+    set stripped = push(stripped, args[idx])
+    set idx = idx + 1
+  end
+  if len(warning_flags) > 0
+    let checked = HeyDiagnostics.flags(warning_flags)
+    if !checked.ok
+      warn checked.error
+      Process.exit(2)
+    end
+  end
+  return {args: stripped, warning_flags: warning_flags, phase_profile: phase_profile}
+end
+
+private fn hey_run_materialize_eval(args, eval_cwd)
+  let fragments = []
+  let idx = 0
+  let scanning = true
+  while idx < len(args) and scanning
+    let tok = args[idx]
+    if Text.starts_with?(tok, '--eval=')
+      set fragments = push(fragments, Text.slice(tok, 7, len(tok) - 7))
+      set idx = idx + 1
+    elsif tok == '-e' or tok == '--eval'
+      if idx + 1 >= len(args)
+        warn 'hey: ' + tok + ' requires a code argument; run hey help'
+        Process.exit(2)
+      end
+      set fragments = push(fragments, args[idx + 1])
+      set idx = idx + 2
+    else
+      set scanning = false
+    end
+  end
+  if idx < len(args) and args[idx] == '--'
+    set idx = idx + 1
+  end
+  let app_args = []
+  while idx < len(args)
+    set app_args = push(app_args, args[idx])
+    set idx = idx + 1
+  end
+  let raw_eval = Text.join(fragments, "\n")
+  hey_run_ensure_safe_cache_dir(hey_run_cache_home())
+  let eval_dir = hey_run_eval_cache_dir()
+  hey_run_ensure_safe_cache_dir(eval_dir)
+  let source = Files.join(eval_dir, Crypto.sha256_text(eval_cwd + "\n" + raw_eval) + '.hey')
+  if !hey_run_verify_safe_cache_file(source)
+    let wrote = Files.write_atomic(source, raw_eval)
+    if !wrote.ok
+      fail 'hey: could not materialize inline eval source: ' + wrote.error
+    end
+  end
+  return {eval_mode: true, source: source, script_index: -1, app_args: app_args}
+end
+
+private fn hey_run_resolve_target_input(args, eval_cwd)
+  if len(args) > 0 and (args[0] == '-e' or args[0] == '--eval' or Text.starts_with?(args[0], '--eval='))
+    return hey_run_materialize_eval(args, eval_cwd)
+  end
+  if len(args) > 0 and args[0] != '--' and args[0] != '--test' and Text.starts_with?(args[0], '-')
+    warn 'hey: unknown option ' + args[0] + '; run hey help'
+    Process.exit(2)
+  end
+  let script_index = hey_run_script_index(args)
+  if script_index < 0
+    warn 'hey: missing script path; run hey help'
+    Process.exit(2)
+  end
+  let source = hey_run_absolute(args[script_index])
+  if !Files.exists?(source)
+    warn 'hey: script file not found: ' + source
+    Process.exit(2)
+  end
+  return {eval_mode: false, source: source, script_index: script_index, app_args: hey_run_app_args(args, script_index)}
+end
+
+private fn hey_run_handle_compile_failure(built, stage_dir, collected, target_in, test_mode)
+  let _cleaned_err = Files.remove_tree(stage_dir)
+  if !target_in.eval_mode and test_mode
+    let refusal_status = 70
+    if built.exit == 1 or built.exit == 2
+      set refusal_status = 2
+    end
+    hey_run_check_refused_spec(collected.value.parse_artifact.units[0].tree, target_in.source, built.stdout + '', built.stderr + '', refusal_status)
+  end
+  hey_run_emit_streams(built)
+  if built.exit == 1 or built.exit == 2
+    Process.exit(2)
+  end
+  warn 'hey: script compilation failed'
+  Process.exit(70)
+end
+
+private fn hey_run_verify_existing_unit_dir(unit_dir)
+  let umeta = Files.metadata(unit_dir)
+  if !umeta['exists']
+    return false
+  end
+  hey_run_verify_safe_cache_dir_existing(unit_dir, umeta)
+  for leaf in ['compiler-authority.json', 'program', 'program.build-cache.json', 'diagnostics.txt', 'expectations.json', 'backend.txt']
+    hey_run_verify_absent_or_safe_cache_file(Files.join(unit_dir, leaf))
+  end
+  return true
+end
+
+private fn hey_run_invoke_compiler(work_dir, collected, root, compiler, warning_flags, target_in, phase_profile)
+  let staged_app = Files.join(work_dir, 'program')
+  let pp_flags = []
+  if len(phase_profile) > 0
+    set pp_flags = ['--phase-profile=' + phase_profile]
+  end
+  let argv = [compiler, 'build', '--build-cache', ...pp_flags, ...warning_flags, target_in.source, '-o', staged_app]
+  if target_in.eval_mode
+    let staged_admission = Files.join(work_dir, 'program.admitted')
+    let held = HeyProgramResolution.write_admitted_snapshot(collected, staged_admission)
+    if !held.ok
+      fail 'hey: could not stage the admitted program: ' + held.error
+    end
+    set argv = [compiler, 'build', ...pp_flags, ...warning_flags, '--admitted', staged_admission, '-o', staged_app]
+  end
+  let env = hey_run_compile_env(root)
+  if len(phase_profile) > 0
+    set env = put(env, 'HEY_PHASE_PROFILE', phase_profile)
+  end
+  return Process.run_env_argv(env, argv)
+end
+
+private fn hey_run_publish_unit_stage(cache_root, stage_dir, unit_dir, app_sha)
+  let app = Files.join(unit_dir, 'program')
+  let direct = Files.move(stage_dir, unit_dir)
+  if direct.ok
+    return hey_run_file_stamp(app, app_sha)
+  end
+  if hey_run_verify_existing_unit_dir(unit_dir)
+    let raced = hey_run_cached_app_stamp_if_authentic(app)
+    if raced != nil and hey_run_verify_safe_cache_file(Files.join(unit_dir, 'diagnostics.txt')) and hey_run_verify_safe_cache_file(Files.join(unit_dir, 'expectations.json'))
+      let _discarded = Files.remove_tree(stage_dir)
+      return raced
+    end
+    let trash_parent = Files.temp_dir(cache_root, 'stale')
+    if trash_parent.ok
+      let _parked = Files.move(unit_dir, Files.join(trash_parent.value, 'old'))
+      let swapped = Files.move(stage_dir, unit_dir)
+      let _cleaned = Files.remove_tree(trash_parent.value)
+      if swapped.ok
+        return hey_run_file_stamp(app, app_sha)
+      end
+    end
+  end
+  let _failed_stage = Files.remove_tree(stage_dir)
+  fail 'hey: could not publish cached unit directory: ' + unit_dir
+end
+
+private fn hey_run_compile_and_stage(cache_root, unit_dir, collected, auth_doc, root, compiler, warning_flags, target_in, test_mode, key, phase_profile)
+  if collected == nil
+    fail 'hey: the cache entry changed while in use; run again: ' + unit_dir
+  end
+  let stage = Files.temp_dir(cache_root, 'unit')
+  if !stage.ok or !Files.chmod(stage.value, 448).ok
+    fail 'hey: could not create compilation stage'
+  end
+  let work = Files.join(stage.value, 'work')
+  if !Files.mkdir_mode(work, 448).ok
+    let _rm_w = Files.remove_tree(stage.value)
+    fail 'hey: could not create compilation work dir'
+  end
+  let built = hey_run_invoke_compiler(work, collected, root, compiler, warning_flags, target_in, phase_profile)
+  if !built.ok
+    hey_run_handle_compile_failure(built, stage.value, collected, target_in, test_mode)
+  end
+  let diagnostics = ''
+  if has?(built, 'stderr') and built.stderr != nil
+    set diagnostics = built.stderr + ''
+  end
+  let app_sha = hey_run_stage_executable(Files.join(work, 'program'), Files.join(stage.value, 'program'))
+  let _rm_work = Files.remove_tree(work)
+  hey_run_publish_authority_projection(stage.value, auth_doc)
+  hey_run_expectations_write(Files.join(stage.value, 'expectations.json'), key, collected.value)
+  if !Files.write_atomic(Files.join(stage.value, 'diagnostics.txt'), diagnostics).ok or !Files.write_atomic(Files.join(stage.value, 'backend.txt'), "llvm\n").ok
+    let _rm_s = Files.remove_tree(stage.value)
+    fail 'hey: could not publish cached metadata'
+  end
+  let pstamp = hey_run_publish_unit_stage(cache_root, stage.value, unit_dir, app_sha)
+  hey_run_trace('cache=published backend=llvm')
+  return pstamp
+end
+
+private fn hey_run_execute_or_test(root, target_in, test_mode, app, diag_loc, exp_loc, key)
+  if !target_in.eval_mode and test_mode
+    let expectations = hey_run_expectations_read(exp_loc, key)
+    if len(expectations) == 0
+      fail 'hey: test file contains no spec block: ' + target_in.source
+    end
+    let captured = Process.run_env_argv({'HEY_ROOT': root, 'HEY_STDLIB_PATH': Files.join(root, 'stdlib'), 'HEY_SCRIPT_PATH': target_in.source}, [app])
+    let failures = 0
+    for expectation in expectations
+      if !hey_run_spec_check(expectation, captured.stdout + '', captured.stderr + '', captured['exit'] + 0)
+        set failures = failures + 1
+      end
+    end
+    if failures > 0
+      fail 'hey: ' + failures + ' spec failure(s) in ' + target_in.source
+    end
+    return
+  end
+  let replayed = Files.read_text(diag_loc)
+  if len(replayed) > 0
+    warn Text.chomp(replayed)
+  end
+  let command = [app]
+  for arg in target_in.app_args
+    set command = push(command, arg)
+  end
+  let script_env = target_in.source
+  if target_in.eval_mode
+    set script_env = ''
+  end
+  let replaced = Process.exec_env_argv({'HEY_ROOT': root, 'HEY_STDLIB_PATH': Files.join(root, 'stdlib'), 'HEY_SCRIPT_PATH': script_env}, command)
+  fail 'hey: could not execute cached script: ' + replaced.error
+end
+
+private fn hey_run_prepare_cache_key(idx_loc, target_in, eval_cwd, warning_flags, test_mode, cache_root, request_identity, request_semantic_identity, request_mode, root, compiler)
+  let indexed = hey_run_index_lookup(idx_loc, target_in.source, cache_root, request_identity, request_mode, root)
+  if indexed != nil
+    hey_run_trace('index=hit key=' + Text.slice(indexed['key'], 0, 24) + ' authority=' + Text.slice(indexed['compiler_authority_digest'], 0, 24))
+    return {indexed: indexed, key: indexed['key'], dependency_stamps: indexed['dependencies'], compiler_stamps: indexed['compiler_files'], program_stamp: indexed['program_stamp'], authority: indexed['compiler_authority'], authority_digest: indexed['compiler_authority_digest'], collected: nil}
+  end
+  hey_run_trace('index=miss source=' + target_in.source)
+  let collected = nil
+  if target_in.eval_mode
+    set collected = hey_run_admit_inline_eval(target_in.source, eval_cwd, warning_flags)
+  else
+    set collected = hey_run_collect(target_in.source, warning_flags, test_mode)
+  end
+  let dependencies = HeyProgramResolution.dependency_units(collected.value)
+  let authority = hey_run_compiler_authority(root, compiler)
+  let authority_digest = hey_run_authority_digest(authority)
+  let compiler_stamps = hey_run_stamps(hey_run_authority_paths(authority))
+  hey_run_trace('authority=' + authority_digest + ' files=' + len(keys(authority['files'])) + ' stamps=' + len(compiler_stamps))
+  let key = Crypto.sha256_text(authority_digest + "\n" + request_semantic_identity + "\n" + dependencies.source_graph_sha256)
+  return {indexed: nil, key: key, dependency_stamps: hey_run_stamps(hey_run_dependency_hashes(dependencies)), compiler_stamps: compiler_stamps, program_stamp: nil, authority: authority, authority_digest: authority_digest, collected: collected}
+end
+
+private fn hey_run_build_request_ids(source, warning_flags, compiler, root)
+  let request_target = hey_run_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET'], 'host')
+  let request_optimization = hey_run_env_first(['HEYON_OPTIMIZATION', 'HEY_OPTIMIZATION', 'HEY_OPTIMIZATION'], 'debug')
+  let request_mode = Env.default('HEY_RUN_MODE', 'script')
+  if request_mode != 'script' and request_mode != 'repl-fragment'
+    fail 'hey: unsupported compile request mode: ' + request_mode
+  end
+  let request_canonical = hey_compile_request_canonical(source, request_mode, request_target, request_optimization, '<cached-script>', false)
+  let request_identity = hey_compile_request_identity(request_canonical)
+  let request_semantic_identity = hey_compile_request_semantic_identity(source, request_mode, request_target, request_optimization, false)
+  let index_source_key = source
+  if len(warning_flags) > 0
+    let wflag_tag = "\nwarning_flags:" + Text.join(warning_flags, ' ')
+    set request_identity = Crypto.sha256_text(request_canonical + wflag_tag)
+    set request_semantic_identity = Crypto.sha256_text(request_semantic_identity + wflag_tag)
+    set index_source_key = source + "\n" + Text.join(warning_flags, "\n")
+  end
+  let stdlib_root = hey_run_effective_stdlib_root(root)
+  return {mode: request_mode, identity: request_identity, semantic: request_semantic_identity, idx_loc: hey_run_index_path(index_source_key, compiler, stdlib_root)}
+end
+
+private fn hey_run_multi_test(warning_flags, target_in)
+  let self_bin = Env.executable_path()
+  let paths = [target_in.source, ...target_in.app_args]
+  let exit_code = 0
+  for raw_path in paths
+    let spec_path = hey_run_absolute(raw_path)
+    if !Files.exists?(spec_path)
+      warn 'hey: script file not found: ' + spec_path
+      if exit_code == 0
+        set exit_code = 2
+      end
+    else
+      let res = Process.run_argv([self_bin, ...warning_flags, '--test', '--', spec_path])
+      if has?(res, 'stdout') and res.stdout != nil and len(res.stdout) > 0
+        print res.stdout
+      end
+      if has?(res, 'stderr') and res.stderr != nil and len(res.stderr) > 0
+        warn Text.chomp(res.stderr)
+      end
+      if !res.ok and exit_code == 0
+        set exit_code = res['exit'] + 0
+        if exit_code <= 0
+          set exit_code = 1
+        end
+      end
+    end
+  end
+  Process.exit(exit_code)
+end
+
+private fn hey_run_single_target(root, compiler, eval_cwd, warning_flags, target_in, test_mode, phase_profile)
+  hey_run_ensure_cache_roots_safe()
+  let cache_root = hey_run_cache_dir()
+  let req = hey_run_build_request_ids(target_in.source, warning_flags, compiler, root)
+  let ck = hey_run_prepare_cache_key(req.idx_loc, target_in, eval_cwd, warning_flags, test_mode, cache_root, req.identity, req.semantic, req.mode, root, compiler)
+  let unit_dir = Files.join(cache_root, Text.slice(ck.key, 0, 24))
+  let unit_exists = hey_run_verify_existing_unit_dir(unit_dir)
+  let auth_doc = hey_run_authority_document(ck.authority, ck.authority_digest)
+  hey_run_publish_authority_projection(hey_run_compiler_build_dir(root), auth_doc)
+  let app = Files.join(unit_dir, 'program')
+  let backend_loc = Files.join(unit_dir, 'backend.txt')
+  let diag_loc = Files.join(unit_dir, 'diagnostics.txt')
+  let exp_loc = Files.join(unit_dir, 'expectations.json')
+  let pstamp = ck.program_stamp
+  if pstamp == nil and unit_exists
+    set pstamp = hey_run_cached_app_stamp_if_authentic(app)
+  end
+  if !unit_exists or pstamp == nil or !hey_run_verify_safe_cache_file(diag_loc) or !hey_run_verify_safe_cache_file(exp_loc)
+    hey_run_trace('cache=miss key=' + Text.slice(ck.key, 0, 24))
+    set pstamp = hey_run_compile_and_stage(cache_root, unit_dir, ck.collected, auth_doc, root, compiler, warning_flags, target_in, test_mode, ck.key, phase_profile)
+  else
+    hey_run_publish_authority_projection(unit_dir, auth_doc)
+    let cached_backend = 'unknown'
+    if hey_run_verify_safe_cache_file(backend_loc)
+      set cached_backend = Text.trim(Files.read_text(backend_loc))
+    end
+    hey_run_trace('cache=hit backend=' + cached_backend + ' key=' + Text.slice(ck.key, 0, 24))
+  end
+  if ck.indexed == nil
+    hey_run_index_write(req.idx_loc, target_in.source, ck.key, ck.dependency_stamps, ck.compiler_stamps, ck.authority, ck.authority_digest, req.identity, req.mode, pstamp)
+  end
+  hey_run_execute_or_test(root, target_in, test_mode, app, diag_loc, exp_loc, ck.key)
+end
+
+private fn hey_run_main(raw_args)
+  let root = hey_run_root()
+  if hey_run_handle_early_subcommand(raw_args, root)
+    return
+  end
+  let compiler = hey_run_compiler(root)
+  if hey_run_forward_tool(raw_args, root, compiler)
+    return
+  end
+  let parsed_opts = hey_run_extract_driver_options(raw_args)
+  let eval_cwd = Env.cwd()
+  let target_in = hey_run_resolve_target_input(parsed_opts.args, eval_cwd)
+  let test_mode = hey_run_test_requested?(parsed_opts.args, target_in.script_index)
+  if test_mode and target_in.script_index == 1 and len(target_in.app_args) > 0
+    hey_run_multi_test(parsed_opts.warning_flags, target_in)
+  end
+  hey_run_single_target(root, compiler, eval_cwd, parsed_opts.warning_flags, target_in, test_mode, parsed_opts.phase_profile)
+end
+
+program
+  hey_run_main(Cli.args())
+end

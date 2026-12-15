@@ -10,9 +10,9 @@
 #define _DEFAULT_SOURCE 1
 #endif
 
-#include "runtime/jyt_driver_platform.h"
-#include "runtime/jyt_sha256.h"
-#include "runtime/jyt_xz_boot.h"
+#include "runtime/hey_driver_platform.h"
+#include "runtime/hey_sha256.h"
+#include "runtime/hey_xz_boot.h"
 
 #if !defined(_WIN32)
 #include <sys/resource.h>
@@ -44,7 +44,7 @@ static void boot_argv_push(BootArgv *a, const char *s) {
     a->items = ni;
     a->cap = ncap;
   }
-  a->items[a->count++] = jyt_os_strdup(s ? s : "");
+  a->items[a->count++] = hey_os_strdup(s ? s : "");
   a->items[a->count] = NULL;
 }
 
@@ -78,25 +78,25 @@ static void boot_raise_stack(void) {
 }
 
 static char *boot_find_root(const char *argv0) {
-  char *self = jyt_os_executable_path(argv0);
-  char *cur = self ? jyt_os_parent(self) : jyt_os_getcwd();
+  char *self = hey_os_executable_path(argv0);
+  char *cur = self ? hey_os_parent(self) : hey_os_getcwd();
   free(self);
   for (int i = 0; i < 4 && cur != NULL; i++) {
-    char *m = jyt_os_join(cur, "seed/manifest.json");
-    char *r = jyt_os_join(cur, "runtime/jyt_runtime_bundle.c");
-    bool ok = m && r && jyt_os_is_file(m) && jyt_os_is_file(r);
+    char *m = hey_os_join(cur, "seed/manifest.json");
+    char *r = hey_os_join(cur, "runtime/hey_runtime_bundle.c");
+    bool ok = m && r && hey_os_is_file(m) && hey_os_is_file(r);
     free(m);
     free(r);
     if (ok) return cur;
-    char *p = jyt_os_parent(cur);
+    char *p = hey_os_parent(cur);
     if (!p || strcmp(p, cur) == 0) { free(p); break; }
     free(cur);
     cur = p;
   }
   free(cur);
-  cur = jyt_os_getcwd();
-  char *m = cur ? jyt_os_join(cur, "seed/manifest.json") : NULL;
-  if (m && jyt_os_is_file(m)) {
+  cur = hey_os_getcwd();
+  char *m = cur ? hey_os_join(cur, "seed/manifest.json") : NULL;
+  if (m && hey_os_is_file(m)) {
     free(m);
     return cur;
   }
@@ -106,7 +106,7 @@ static char *boot_find_root(const char *argv0) {
 }
 
 static bool boot_path_within(const char *p, const char *root) {
-  char *abs = jyt_os_abs_path(p);
+  char *abs = hey_os_abs_path(p);
   if (!abs) return false;
   size_t rlen = strlen(root);
   bool ok = (strcmp(abs, root) == 0) ||
@@ -116,15 +116,15 @@ static bool boot_path_within(const char *p, const char *root) {
 }
 
 static bool boot_setup_checkout_env(const char *root, bool strict_check) {
-  const char *allow = getenv("JYT_ALLOW_FOREIGN_ENV");
+  const char *allow = getenv("HEY_ALLOW_FOREIGN_ENV");
   if (strict_check && (!allow || strcmp(allow, "1") != 0)) {
     static const char *const sens[] = {
-      "JYT_ROOT", "JYT_STDLIB_PATH", "JYT_COMPILER_BUILD_DIR"
+      "HEY_ROOT", "HEY_STDLIB_PATH", "HEY_COMPILER_BUILD_DIR"
     };
     for (size_t i = 0; i < sizeof(sens) / sizeof(sens[0]); i++) {
       const char *v = getenv(sens[i]);
       if (v && v[0] != '\0' && !boot_path_within(v, root)) {
-        fprintf(stderr, "bootstrap: foreign %s=%s points outside %s (unset it or set JYT_ALLOW_FOREIGN_ENV=1)\n", sens[i], v, root);
+        fprintf(stderr, "bootstrap: foreign %s=%s points outside %s (unset it or set HEY_ALLOW_FOREIGN_ENV=1)\n", sens[i], v, root);
         return false;
       }
     }
@@ -137,16 +137,16 @@ static bool boot_setup_checkout_env(const char *root, bool strict_check) {
       const char *eq = strchr(*ep, '=');
       if (!eq) continue;
       size_t kl = (size_t)(eq - *ep);
-      if ((kl > 4 && strncmp(*ep, "JYT_", 4) == 0) || (kl > 5 && strncmp(*ep, "HTGZ_", 5) == 0)) {
+      if ((kl > 4 && strncmp(*ep, "HEY_", 4) == 0) || (kl > 5 && strncmp(*ep, "HTGZ_", 5) == 0)) {
         char key[128];
         if (kl >= sizeof(key)) continue;
         memcpy(key, *ep, kl);
         key[kl] = '\0';
         if (!scrub_all &&
-            (strcmp(key, "JYT_BUILD_CACHE") == 0 || strcmp(key, "JYT_BUILD_SCRATCH") == 0 ||
-             strcmp(key, "JYT_BUILD_VERIFY_FIXPOINT") == 0 || strcmp(key, "JYT_BUILD_JOBS") == 0 ||
-             strcmp(key, "JYT_LLVM_CC") == 0 || strcmp(key, "JYT_OPENSSL_PREFIX") == 0 ||
-             strcmp(key, "JYT_ALLOW_FOREIGN_ENV") == 0)) {
+            (strcmp(key, "HEY_BUILD_CACHE") == 0 || strcmp(key, "HEY_BUILD_SCRATCH") == 0 ||
+             strcmp(key, "HEY_BUILD_VERIFY_FIXPOINT") == 0 || strcmp(key, "HEY_BUILD_JOBS") == 0 ||
+             strcmp(key, "HEY_LLVM_CC") == 0 || strcmp(key, "HEY_OPENSSL_PREFIX") == 0 ||
+             strcmp(key, "HEY_ALLOW_FOREIGN_ENV") == 0)) {
           continue;
         }
         boot_unsetenv_str(key);
@@ -156,54 +156,54 @@ static bool boot_setup_checkout_env(const char *root, bool strict_check) {
     }
   }
 #endif
-  char *stdlib_dir = jyt_os_join(root, "stdlib");
-  char *build_dir = jyt_os_join(root, "build");
-  jyt_os_setenv("JYT_ROOT", root);
-  jyt_os_setenv("JYT_STDLIB_PATH", stdlib_dir);
-  jyt_os_setenv("JYT_COMPILER_BUILD_DIR", build_dir);
+  char *stdlib_dir = hey_os_join(root, "stdlib");
+  char *build_dir = hey_os_join(root, "build");
+  hey_os_setenv("HEY_ROOT", root);
+  hey_os_setenv("HEY_STDLIB_PATH", stdlib_dir);
+  hey_os_setenv("HEY_COMPILER_BUILD_DIR", build_dir);
   free(stdlib_dir);
   free(build_dir);
 
   const char *xdg = getenv("XDG_CACHE_HOME");
   const char *home = getenv("HOME");
-  const char *leaf = jyt_os_basename(root);
+  const char *leaf = hey_os_basename(root);
   if (!leaf || !leaf[0]) leaf = "hey";
   char cache_home[4096];
   if (xdg && xdg[0] != '\0') {
     snprintf(cache_home, sizeof(cache_home), "%s/Hey/%s", xdg, leaf);
-  } else if (jyt_os_host_is_darwin() && home && home[0] != '\0') {
+  } else if (hey_os_host_is_darwin() && home && home[0] != '\0') {
     snprintf(cache_home, sizeof(cache_home), "%s/Library/Caches/Hey/%s", home, leaf);
   } else {
     snprintf(cache_home, sizeof(cache_home), "%s/.cache/hey/%s", (home && home[0]) ? home : "/tmp", leaf);
   }
-  jyt_os_setenv("JYT_CACHE_HOME", cache_home);
+  hey_os_setenv("HEY_CACHE_HOME", cache_home);
   char sub[4200];
-  snprintf(sub, sizeof(sub), "%s/parser", cache_home); jyt_os_setenv("JYT_PARSER_CACHE_DIR", sub);
-  snprintf(sub, sizeof(sub), "%s/run", cache_home); jyt_os_setenv("JYT_RUN_CACHE_DIR", sub);
-  snprintf(sub, sizeof(sub), "%s/source-index", cache_home); jyt_os_setenv("JYT_SOURCE_INDEX_CACHE_DIR", sub);
-  snprintf(sub, sizeof(sub), "%s/runtime-objects", cache_home); jyt_os_setenv("JYT_RUNTIME_OBJECT_CACHE_DIR", sub);
+  snprintf(sub, sizeof(sub), "%s/parser", cache_home); hey_os_setenv("HEY_PARSER_CACHE_DIR", sub);
+  snprintf(sub, sizeof(sub), "%s/run", cache_home); hey_os_setenv("HEY_RUN_CACHE_DIR", sub);
+  snprintf(sub, sizeof(sub), "%s/source-index", cache_home); hey_os_setenv("HEY_SOURCE_INDEX_CACHE_DIR", sub);
+  snprintf(sub, sizeof(sub), "%s/runtime-objects", cache_home); hey_os_setenv("HEY_RUNTIME_OBJECT_CACHE_DIR", sub);
   return true;
 }
 
 static char *boot_select_cc(void) {
   const char *e = getenv("CLANG");
-  if (!e || !e[0]) e = getenv("JYT_LLVM_CC");
+  if (!e || !e[0]) e = getenv("HEY_LLVM_CC");
   if (!e || !e[0]) e = getenv("CC");
   if (e && e[0]) {
-    char *r = jyt_os_resolve_exec_candidate(e);
+    char *r = hey_os_resolve_exec_candidate(e);
     if (r) return r;
-    char *w = jyt_os_which(e);
+    char *w = hey_os_which(e);
     if (w) return w;
   }
-  char *c = jyt_os_which("clang");
+  char *c = hey_os_which("clang");
   if (c) return c;
-  return jyt_os_which("cc");
+  return hey_os_which("cc");
 }
 
 static void boot_openssl_flags(char **out_inc, char **out_lib) {
   *out_inc = NULL;
   *out_lib = NULL;
-  const char *env_p = getenv("JYT_OPENSSL_PREFIX");
+  const char *env_p = getenv("HEY_OPENSSL_PREFIX");
   static const char *const cands[] = {
     "/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3", "/opt/local", "/usr"
   };
@@ -212,13 +212,13 @@ static void boot_openssl_flags(char **out_inc, char **out_lib) {
     if (!pfx || !pfx[0]) continue;
     char hdr[1024], lib[1024];
     snprintf(hdr, sizeof(hdr), "%s/include/openssl/ssl.h", pfx);
-    if (jyt_os_is_file(hdr)) {
+    if (hey_os_is_file(hdr)) {
       if (strcmp(pfx, "/usr") != 0) {
         char inc_f[1024];
         snprintf(inc_f, sizeof(inc_f), "-I%s/include", pfx);
-        *out_inc = jyt_os_strdup(inc_f);
+        *out_inc = hey_os_strdup(inc_f);
         snprintf(lib, sizeof(lib), "%s/lib", pfx);
-        *out_lib = jyt_os_strdup(lib);
+        *out_lib = hey_os_strdup(lib);
       }
       return;
     }
@@ -227,9 +227,9 @@ static void boot_openssl_flags(char **out_inc, char **out_lib) {
 
 static bool boot_sha256_file(const char *path, char hex[65]) {
   size_t len = 0;
-  char *data = jyt_os_read_file(path, &len);
+  char *data = hey_os_read_file(path, &len);
   if (!data) return false;
-  jyt_sha256_data_hex(data, len, hex);
+  hey_sha256_data_hex(data, len, hex);
   free(data);
   return true;
 }
@@ -245,7 +245,7 @@ static bool boot_write_seed_receipt(
   char json[4096];
   int n = snprintf(json, sizeof(json),
     "{\n"
-    "  \"schema\": \"jyt-native-build-inputs-v1\",\n"
+    "  \"schema\": \"hey-native-build-inputs-v1\",\n"
     "  \"execution_kind\": \"self-contained-native\",\n"
     "  \"builder\": \"seed\",\n"
     "  \"name\": \"%s\",\n"
@@ -255,7 +255,7 @@ static bool boot_write_seed_receipt(
     "  \"unit_sha256\": \"%s\",\n"
     "  \"runtime_object_sha256\": \"%s\",\n"
     "  \"execution_inputs\": {\n"
-    "    \"schema\": \"jyt-compiler-execution-inputs-v1\",\n"
+    "    \"schema\": \"hey-compiler-execution-inputs-v1\",\n"
     "    \"kind\": \"seed-native-build\",\n"
     "    \"complete\": true,\n"
     "    \"construction_complete\": true,\n"
@@ -272,7 +272,7 @@ static bool boot_write_seed_receipt(
   if (n <= 0 || (size_t)n >= sizeof(json)) return false;
   char rec_path[4096];
   snprintf(rec_path, sizeof(rec_path), "%s.build-cache.json", bin_path);
-  return jyt_os_write_file_atomic(rec_path, json, (size_t)n, false);
+  return hey_os_write_file_atomic(rec_path, json, (size_t)n, false);
 }
 
 typedef struct {
@@ -285,7 +285,7 @@ typedef struct {
 
 static size_t boot_parse_sha256sums(const char *sums_path, BootSeedUnit *units, size_t max_units) {
   size_t len = 0;
-  char *txt = jyt_os_read_file(sums_path, &len);
+  char *txt = hey_os_read_file(sums_path, &len);
   if (!txt) return 0;
   size_t count = 0;
   char *p = txt;
@@ -313,7 +313,7 @@ static size_t boot_parse_sha256sums(const char *sums_path, BootSeedUnit *units, 
 
 static void boot_push_link_flags(BootArgv *a, const char *root, const char *ossl_lib) {
   boot_argv_push(a, "-pthread");
-  if (jyt_os_host_is_darwin()) {
+  if (hey_os_host_is_darwin()) {
     char oso[4200];
     snprintf(oso, sizeof(oso), "-Wl,-oso_prefix,%s/", root);
     boot_argv_push(a, oso);
@@ -350,16 +350,16 @@ static void boot_push_link_flags(BootArgv *a, const char *root, const char *ossl
   }
 }
 
-static void boot_resolve_source(const char *root, const char *rel_jyt, char *out, size_t cap) {
-  snprintf(out, cap, "%s/%s", root, rel_jyt);
+static void boot_resolve_source(const char *root, const char *rel_hey, char *out, size_t cap) {
+  snprintf(out, cap, "%s/%s", root, rel_hey);
 }
 
 static void boot_read_version(const char *root, char out[64]) {
   snprintf(out, 64, "0.0.0");
   char ver_path[4096];
-  boot_resolve_source(root, "stdlib/Version.jyt", ver_path, sizeof(ver_path));
+  boot_resolve_source(root, "stdlib/Version.hey", ver_path, sizeof(ver_path));
   size_t len = 0;
-  char *txt = jyt_os_read_file(ver_path, &len);
+  char *txt = hey_os_read_file(ver_path, &len);
   if (!txt) return;
   const char *fn_pos = strstr(txt, "fn current()");
   const char *scan = fn_pos ? fn_pos : txt;
@@ -387,13 +387,13 @@ static bool boot_has_runtime_source_ext(const char *name) {
 
 static bool boot_runtime_tree_newer_than(const char *root, const char *target_path) {
   char ver_path[4096], rt_dir[4096];
-  boot_resolve_source(root, "stdlib/Version.jyt", ver_path, sizeof(ver_path));
-  if (jyt_os_is_newer(ver_path, target_path)) return true;
+  boot_resolve_source(root, "stdlib/Version.hey", ver_path, sizeof(ver_path));
+  if (hey_os_is_newer(ver_path, target_path)) return true;
   snprintf(rt_dir, sizeof(rt_dir), "%s/runtime", root);
 #if defined(_WIN32)
   char pat[4112];
   snprintf(pat, sizeof(pat), "%s/*", rt_dir);
-  JYT_WCHAR *wpat = jyt_os_utf8_to_wide(pat);
+  HEY_WCHAR *wpat = hey_os_utf8_to_wide(pat);
   if (!wpat) return true;
   WIN32_FIND_DATAW fd;
   HANDLE h = FindFirstFileW(wpat, &fd);
@@ -401,11 +401,11 @@ static bool boot_runtime_tree_newer_than(const char *root, const char *target_pa
   if (h == INVALID_HANDLE_VALUE) return true;
   bool newer = false;
   do {
-    char *name = jyt_os_wide_to_utf8(fd.cFileName);
+    char *name = hey_os_wide_to_utf8(fd.cFileName);
     if (name && boot_has_runtime_source_ext(name)) {
       char fp[4200];
       snprintf(fp, sizeof(fp), "%s/%s", rt_dir, name);
-      if (jyt_os_is_newer(fp, target_path)) newer = true;
+      if (hey_os_is_newer(fp, target_path)) newer = true;
     }
     free(name);
   } while (!newer && FindNextFileW(h, &fd));
@@ -420,7 +420,7 @@ static bool boot_runtime_tree_newer_than(const char *root, const char *target_pa
     if (!boot_has_runtime_source_ext(ent->d_name)) continue;
     char fp[4200];
     snprintf(fp, sizeof(fp), "%s/%s", rt_dir, ent->d_name);
-    if (jyt_os_is_newer(fp, target_path)) {
+    if (hey_os_is_newer(fp, target_path)) {
       newer = true;
       break;
     }
@@ -435,8 +435,8 @@ static bool boot_compile_runtime_obj(const char *cc, const char *root, const cha
   boot_argv_init(&a);
   char rt_src[4096], inc_rt[4096], pmap[4200], ver[64], ver_def[96];
   boot_read_version(root, ver);
-  snprintf(ver_def, sizeof(ver_def), "-DJYT_VERSION=\"%s\"", ver);
-  snprintf(rt_src, sizeof(rt_src), "%s/runtime/jyt_runtime_bundle.c", root);
+  snprintf(ver_def, sizeof(ver_def), "-DHEY_VERSION=\"%s\"", ver);
+  snprintf(rt_src, sizeof(rt_src), "%s/runtime/hey_runtime_bundle.c", root);
   snprintf(inc_rt, sizeof(inc_rt), "-I%s/runtime", root);
   snprintf(pmap, sizeof(pmap), "-ffile-prefix-map=%s=.", root);
   boot_argv_push(&a, cc);
@@ -448,7 +448,7 @@ static bool boot_compile_runtime_obj(const char *cc, const char *root, const cha
   boot_argv_push(&a, "-pthread");
   boot_argv_push(&a, pmap);
   boot_argv_push(&a, ver_def);
-  if (test_hooks) boot_argv_push(&a, "-DJYT_RUNTIME_TEST_HOOKS=1");
+  if (test_hooks) boot_argv_push(&a, "-DHEY_RUNTIME_TEST_HOOKS=1");
   boot_argv_push(&a, inc_rt);
   if (ossl_inc) boot_argv_push(&a, ossl_inc);
   boot_argv_push(&a, "-c");
@@ -456,7 +456,7 @@ static bool boot_compile_runtime_obj(const char *cc, const char *root, const cha
   boot_argv_push(&a, "-o");
   boot_argv_push(&a, out_obj);
   int rc = 1;
-  bool ok = jyt_os_run_process(cc, a.items, NULL, NULL, false, &rc) && rc == 0;
+  bool ok = hey_os_run_process(cc, a.items, NULL, NULL, false, &rc) && rc == 0;
   boot_argv_free(&a);
   return ok;
 }
@@ -487,8 +487,8 @@ static int boot_cmd_from_seed(const char *root, int argc, char **argv) {
     fprintf(stderr, "bootstrap --from-seed: empty SHA256SUMS in %s\n", seed_dir);
     return 1;
   }
-  char *tmp_base = jyt_os_select_writable_tmpdir(root);
-  char *work = jyt_os_mkdtemp(tmp_base, "jyt-from-seed");
+  char *tmp_base = hey_os_select_writable_tmpdir(root);
+  char *work = hey_os_mkdtemp(tmp_base, "hey-from-seed");
   free(tmp_base);
   if (!work) return 1;
 
@@ -496,7 +496,7 @@ static int boot_cmd_from_seed(const char *root, int argc, char **argv) {
   char *ossl_inc = NULL, *ossl_lib = NULL;
   boot_openssl_flags(&ossl_inc, &ossl_lib);
   char rt_obj[4096], rt_sha[65];
-  snprintf(rt_obj, sizeof(rt_obj), "%s/jyt_runtime.o", work);
+  snprintf(rt_obj, sizeof(rt_obj), "%s/hey_runtime.o", work);
   int rc = 1;
   if (!cc || !boot_compile_runtime_obj(cc, root, ossl_inc, rt_obj, false) || !boot_sha256_file(rt_obj, rt_sha)) {
     fprintf(stderr, "bootstrap --from-seed: failed compiling runtime object\n");
@@ -522,7 +522,7 @@ static int boot_cmd_from_seed(const char *root, int argc, char **argv) {
     char xz_p[4096], err[192], got_xz_sha[65];
     snprintf(xz_p, sizeof(xz_p), "%s/%s", seed_dir, units[i].file);
     snprintf(units[i].c_path, sizeof(units[i].c_path), "%s/%s.c", work, units[i].name);
-    if (!jyt_xz_untar_to_file(xz_p, units[i].c_path, got_xz_sha, units[i].c_sha, NULL, err, sizeof(err))) {
+    if (!hey_xz_untar_to_file(xz_p, units[i].c_path, got_xz_sha, units[i].c_sha, NULL, err, sizeof(err))) {
       fprintf(stderr, "bootstrap --from-seed: %s: %s\n", units[i].file, err);
       boot_argv_free(&link_a);
       goto done;
@@ -544,13 +544,13 @@ static int boot_cmd_from_seed(const char *root, int argc, char **argv) {
   boot_argv_push(&link_a, rt_obj);
   for (int e = idx; e < argc; e++) boot_argv_push(&link_a, argv[e]);
   boot_push_link_flags(&link_a, root, ossl_lib);
-  char *out_parent = jyt_os_parent(out_bin);
-  if (out_parent) { jyt_os_mkdir_p(out_parent); free(out_parent); }
+  char *out_parent = hey_os_parent(out_bin);
+  if (out_parent) { hey_os_mkdir_p(out_parent); free(out_parent); }
   boot_argv_push(&link_a, "-o");
   boot_argv_push(&link_a, out_bin);
 
   int lrc = 1;
-  bool lok = jyt_os_run_process(cc, link_a.items, NULL, NULL, false, &lrc) && lrc == 0;
+  bool lok = hey_os_run_process(cc, link_a.items, NULL, NULL, false, &lrc) && lrc == 0;
   boot_argv_free(&link_a);
   if (!lok) goto done;
   if (matched == 1 && single) {
@@ -561,7 +561,7 @@ static int boot_cmd_from_seed(const char *root, int argc, char **argv) {
   rc = 0;
 
 done:
-  jyt_os_rm_rf(work);
+  hey_os_rm_rf(work);
   free(work);
   free(cc);
   free(ossl_inc);
@@ -610,11 +610,11 @@ static int boot_cmd_rusage(const char *root, int argc, char **argv) {
   if (rec_f) {
     char rj[2048];
     int rn = snprintf(rj, sizeof(rj),
-      "{\"schema\":\"jyt-bootstrap-phase-v1\",\"unit\":\"%s\",\"phase\":\"%s\","
+      "{\"schema\":\"hey-bootstrap-phase-v1\",\"unit\":\"%s\",\"phase\":\"%s\","
       "\"source\":\"%s\",\"source_sha256\":\"%s\",\"pipeline\":\"%s\",\"pipeline_sha256\":\"%s\","
       "\"started_at\":\"%s\",\"state\":\"running\"}\n",
       unit, phase, src, src_sha, pipe_p, pipe_sha, started_iso);
-    if (rn > 0 && (size_t)rn < sizeof(rj)) jyt_os_write_file_atomic(rec_f, rj, (size_t)rn, false);
+    if (rn > 0 && (size_t)rn < sizeof(rj)) hey_os_write_file_atomic(rec_f, rj, (size_t)rn, false);
   }
 
   int fd_out = -1, fd_err = -1;
@@ -709,7 +709,7 @@ static int boot_cmd_rusage(const char *root, int argc, char **argv) {
     }
     int rn = snprintf(rj, sizeof(rj),
       "{\n"
-      "  \"schema\": \"jyt-bootstrap-phase-v1\",\n"
+      "  \"schema\": \"hey-bootstrap-phase-v1\",\n"
       "  \"unit\": \"%s\",\n"
       "  \"phase\": \"%s\",\n"
       "  \"pid\": %d,\n"
@@ -732,7 +732,7 @@ static int boot_cmd_rusage(const char *root, int argc, char **argv) {
       started_iso, finished_iso, elapsed, user_s, sys_s,
       (unsigned long long)rss_bytes, (exit_code == 0 && term_sig == 0) ? "passed" : "failed",
       exit_code, sig_buf, hw_buf);
-    if (rn > 0 && (size_t)rn < sizeof(rj)) jyt_os_write_file_atomic(rec_f, rj, (size_t)rn, false);
+    if (rn > 0 && (size_t)rn < sizeof(rj)) hey_os_write_file_atomic(rec_f, rj, (size_t)rn, false);
   }
   if (print_rss && exit_code == 0 && term_sig == 0) {
     printf("%llu\n", (unsigned long long)rss_bytes);
@@ -746,21 +746,21 @@ static bool boot_compile_driver_binary(const char *cc, const char *root, const c
   boot_argv_init(&a);
   char rf[4096], cd[4096], inc_rt[4096], pmap[4200], ver[64], ver_def[96], tmp_bin[4160];
   boot_read_version(root, ver);
-  snprintf(ver_def, sizeof(ver_def), "-DJYT_VERSION=\"%s\"", ver);
-  snprintf(rf, sizeof(rf), "%s/runtime/jyt_run_fast.c", root);
-  snprintf(cd, sizeof(cd), "%s/runtime/jyt_cli_driver.c", root);
+  snprintf(ver_def, sizeof(ver_def), "-DHEY_VERSION=\"%s\"", ver);
+  snprintf(rf, sizeof(rf), "%s/runtime/hey_run_fast.c", root);
+  snprintf(cd, sizeof(cd), "%s/runtime/hey_cli_driver.c", root);
   snprintf(inc_rt, sizeof(inc_rt), "-I%s/runtime", root);
   snprintf(pmap, sizeof(pmap), "-ffile-prefix-map=%s=.", root);
-  snprintf(tmp_bin, sizeof(tmp_bin), "%s.tmp.%ld", out_bin, jyt_os_pid());
+  snprintf(tmp_bin, sizeof(tmp_bin), "%s.tmp.%ld", out_bin, hey_os_pid());
   boot_argv_push(&a, cc);
   boot_argv_push(&a, "-std=c11");
   boot_argv_push(&a, "-O2");
   boot_argv_push(&a, "-pthread");
   boot_argv_push(&a, pmap);
   boot_argv_push(&a, ver_def);
-  boot_argv_push(&a, "-DJYT_RUNTIME_TEST_HOOKS=1");
+  boot_argv_push(&a, "-DHEY_RUNTIME_TEST_HOOKS=1");
   boot_argv_push(&a, inc_rt);
-  if (jyt_os_host_is_darwin()) {
+  if (hey_os_host_is_darwin()) {
     char oso[4200];
     snprintf(oso, sizeof(oso), "-Wl,-oso_prefix,%s/", root);
     boot_argv_push(&a, oso);
@@ -771,14 +771,14 @@ static bool boot_compile_driver_binary(const char *cc, const char *root, const c
   boot_argv_push(&a, "-o");
   boot_argv_push(&a, tmp_bin);
   int rc = 1;
-  bool ok = jyt_os_run_process(cc, a.items, NULL, NULL, false, &rc) && rc == 0;
+  bool ok = hey_os_run_process(cc, a.items, NULL, NULL, false, &rc) && rc == 0;
   boot_argv_free(&a);
   if (!ok) {
     remove(tmp_bin);
     return false;
   }
-  jyt_os_chmod_exec(tmp_bin);
-  if (!jyt_os_rename_atomic(tmp_bin, out_bin)) {
+  hey_os_chmod_exec(tmp_bin);
+  if (!hey_os_rename_atomic(tmp_bin, out_bin)) {
     remove(tmp_bin);
     return false;
   }
@@ -804,13 +804,13 @@ static int boot_find_subcmd_index(int argc, char **argv) {
 static bool boot_compile_hey_with_seed(
     const char *cc, const char *root, const char *pipe_seed,
     const char *rt_obj, const char *ossl_lib,
-    const char *jyt_src, const char *out_bin) {
+    const char *hey_src, const char *out_bin) {
   char ll_tmp[4160], bin_tmp[4160];
-  snprintf(ll_tmp, sizeof(ll_tmp), "%s.boot.%ld.ll", out_bin, jyt_os_pid());
-  snprintf(bin_tmp, sizeof(bin_tmp), "%s.boot.%ld", out_bin, jyt_os_pid());
-  char *p_argv[] = { (char *)pipe_seed, (char *)"compile-llvm", (char *)jyt_src, ll_tmp, NULL };
+  snprintf(ll_tmp, sizeof(ll_tmp), "%s.boot.%ld.ll", out_bin, hey_os_pid());
+  snprintf(bin_tmp, sizeof(bin_tmp), "%s.boot.%ld", out_bin, hey_os_pid());
+  char *p_argv[] = { (char *)pipe_seed, (char *)"compile-llvm", (char *)hey_src, ll_tmp, NULL };
   int prc = 1;
-  if (!jyt_os_run_process(pipe_seed, p_argv, NULL, NULL, false, &prc) || prc != 0 || !jyt_os_is_file(ll_tmp)) {
+  if (!hey_os_run_process(pipe_seed, p_argv, NULL, NULL, false, &prc) || prc != 0 || !hey_os_is_file(ll_tmp)) {
     remove(ll_tmp);
     return false;
   }
@@ -829,12 +829,12 @@ static bool boot_compile_hey_with_seed(
   boot_argv_push(&ca, "-o");
   boot_argv_push(&ca, bin_tmp);
   int crc = 1;
-  bool ok = jyt_os_run_process(cc, ca.items, NULL, NULL, false, &crc) && crc == 0;
+  bool ok = hey_os_run_process(cc, ca.items, NULL, NULL, false, &crc) && crc == 0;
   boot_argv_free(&ca);
   remove(ll_tmp);
   if (!ok) { remove(bin_tmp); return false; }
-  jyt_os_chmod_exec(bin_tmp);
-  if (!jyt_os_rename_atomic(bin_tmp, out_bin)) { remove(bin_tmp); return false; }
+  hey_os_chmod_exec(bin_tmp);
+  if (!hey_os_rename_atomic(bin_tmp, out_bin)) { remove(bin_tmp); return false; }
   return true;
 }
 
@@ -872,12 +872,12 @@ int main(int argc, char **argv) {
   if (strcmp(sub_cmd, "clean") == 0 || strcmp(sub_cmd, "distclean") == 0) {
     char bdir[4096];
     snprintf(bdir, sizeof(bdir), "%s/build", root);
-    jyt_os_rm_rf(bdir);
+    hey_os_rm_rf(bdir);
     if (strcmp(sub_cmd, "distclean") == 0) {
-      snprintf(bdir, sizeof(bdir), "%s/release", root); jyt_os_rm_rf(bdir);
-      snprintf(bdir, sizeof(bdir), "%s/dist", root); jyt_os_rm_rf(bdir);
-      snprintf(bdir, sizeof(bdir), "%s/.jyt", root); jyt_os_rm_rf(bdir);
-      snprintf(bdir, sizeof(bdir), "%s/.hey", root); jyt_os_rm_rf(bdir);
+      snprintf(bdir, sizeof(bdir), "%s/release", root); hey_os_rm_rf(bdir);
+      snprintf(bdir, sizeof(bdir), "%s/dist", root); hey_os_rm_rf(bdir);
+      snprintf(bdir, sizeof(bdir), "%s/.hey", root); hey_os_rm_rf(bdir);
+      snprintf(bdir, sizeof(bdir), "%s/.hey", root); hey_os_rm_rf(bdir);
     }
     free(root);
     return 0;
@@ -886,20 +886,20 @@ int main(int argc, char **argv) {
     char bdir[4096];
     snprintf(bdir, sizeof(bdir), "%s/build", root);
     fprintf(stderr, "[bootstrap] cleaning build/\n");
-    jyt_os_rm_rf(bdir);
+    hey_os_rm_rf(bdir);
   }
 
   if (!boot_setup_checkout_env(root, true)) {
     free(root);
     return 1;
   }
-  jyt_os_setenv("ZERO_AR_DATE", "1");
+  hey_os_setenv("ZERO_AR_DATE", "1");
 
   char seed_work[4096], sums_path[4096], man_path[4096], sums_sha[65], man_sha[65];
   snprintf(seed_work, sizeof(seed_work), "%s/build/seed", root);
   snprintf(sums_path, sizeof(sums_path), "%s/seed/SHA256SUMS", root);
   snprintf(man_path, sizeof(man_path), "%s/seed/manifest.json", root);
-  jyt_os_mkdir_p(seed_work);
+  hey_os_mkdir_p(seed_work);
   if (!boot_sha256_file(sums_path, sums_sha) || !boot_sha256_file(man_path, man_sha)) {
     fprintf(stderr, "bootstrap: missing seed/SHA256SUMS or seed/manifest.json\n");
     free(root);
@@ -909,7 +909,7 @@ int main(int argc, char **argv) {
   BootSeedUnit units[8];
   size_t n_units = boot_parse_sha256sums(sums_path, units, 8);
   if (n_units < 2) {
-    fprintf(stderr, "bootstrap: expected jyt_selfc_pipeline and jyt_resolve in seed/SHA256SUMS\n");
+    fprintf(stderr, "bootstrap: expected hey_selfc_pipeline and hey_resolve in seed/SHA256SUMS\n");
     free(root);
     return 1;
   }
@@ -923,21 +923,21 @@ int main(int argc, char **argv) {
   char *ossl_inc = NULL, *ossl_lib = NULL;
   boot_openssl_flags(&ossl_inc, &ossl_lib);
 
-  char rt_obj[4096], rt_sha[65], jyt_compile_bin[4096];
-  snprintf(rt_obj, sizeof(rt_obj), "%s/build/jyt_runtime.o", root);
-  snprintf(jyt_compile_bin, sizeof(jyt_compile_bin), "%s/build/jyt-compile", root);
+  char rt_obj[4096], rt_sha[65], hey_compile_bin[4096];
+  snprintf(rt_obj, sizeof(rt_obj), "%s/build/hey_runtime.o", root);
+  snprintf(hey_compile_bin, sizeof(hey_compile_bin), "%s/build/hey-compile", root);
 
-  if (!jyt_os_is_file(rt_obj) || boot_runtime_tree_newer_than(root, rt_obj) || !boot_sha256_file(rt_obj, rt_sha)) {
-    fprintf(stderr, "[bootstrap] compiling runtime/jyt_runtime_bundle.c -> build/jyt_runtime.o\n");
+  if (!hey_os_is_file(rt_obj) || boot_runtime_tree_newer_than(root, rt_obj) || !boot_sha256_file(rt_obj, rt_sha)) {
+    fprintf(stderr, "[bootstrap] compiling runtime/hey_runtime_bundle.c -> build/hey_runtime.o\n");
     if (!boot_compile_runtime_obj(cc, root, ossl_inc, rt_obj, true) || !boot_sha256_file(rt_obj, rt_sha)) {
-      fprintf(stderr, "bootstrap: failed compiling runtime/jyt_runtime_bundle.c\n");
+      fprintf(stderr, "bootstrap: failed compiling runtime/hey_runtime_bundle.c\n");
       return 1;
     }
   }
-  if (!jyt_os_is_executable(jyt_compile_bin) || boot_runtime_tree_newer_than(root, jyt_compile_bin)) {
-    fprintf(stderr, "[bootstrap] compiling native C driver -> build/jyt-compile\n");
-    if (!boot_compile_driver_binary(cc, root, jyt_compile_bin)) {
-      fprintf(stderr, "bootstrap: failed compiling build/jyt-compile\n");
+  if (!hey_os_is_executable(hey_compile_bin) || boot_runtime_tree_newer_than(root, hey_compile_bin)) {
+    fprintf(stderr, "[bootstrap] compiling native C driver -> build/hey-compile\n");
+    if (!boot_compile_driver_binary(cc, root, hey_compile_bin)) {
+      fprintf(stderr, "bootstrap: failed compiling build/hey-compile\n");
       return 1;
     }
   }
@@ -948,14 +948,14 @@ int main(int argc, char **argv) {
   pid_t pids[8];
 #endif
   for (size_t i = 0; i < n_units; i++) {
-    const char *bin_leaf = (strcmp(units[i].name, "jyt_selfc_pipeline") == 0) ? "jyt-selfc-pipeline-seed"
-                         : (strcmp(units[i].name, "jyt_resolve") == 0) ? "jyt-resolve-seed" : units[i].name;
+    const char *bin_leaf = (strcmp(units[i].name, "hey_selfc_pipeline") == 0) ? "hey-selfc-pipeline-seed"
+                         : (strcmp(units[i].name, "hey_resolve") == 0) ? "hey-resolve-seed" : units[i].name;
     snprintf(out_bins[i], sizeof(out_bins[i]), "%s/build/%s", root, bin_leaf);
     char rec_p[4200];
     snprintf(rec_p, sizeof(rec_p), "%s.build-cache.json", out_bins[i]);
-    if (jyt_os_is_executable(out_bins[i]) && jyt_os_is_file(rec_p)) {
+    if (hey_os_is_executable(out_bins[i]) && hey_os_is_file(rec_p)) {
       size_t rl = 0;
-      char *rt = jyt_os_read_file(rec_p, &rl);
+      char *rt = hey_os_read_file(rec_p, &rl);
       bool hit = rt && strstr(rt, sums_sha) != NULL && strstr(rt, rt_sha) != NULL;
       free(rt);
       if (hit) continue;
@@ -965,7 +965,7 @@ int main(int argc, char **argv) {
     snprintf(xz_p, sizeof(xz_p), "%s/seed/%s", root, units[i].file);
     snprintf(units[i].c_path, sizeof(units[i].c_path), "%s/%s.c", seed_work, units[i].name);
     fprintf(stderr, "[bootstrap] decompressing seed/%s -> build/seed/%s.c\n", units[i].file, units[i].name);
-    if (!jyt_xz_untar_to_file(xz_p, units[i].c_path, got_xz_sha, units[i].c_sha, NULL, err, sizeof(err))) {
+    if (!hey_xz_untar_to_file(xz_p, units[i].c_path, got_xz_sha, units[i].c_sha, NULL, err, sizeof(err))) {
       fprintf(stderr, "bootstrap: failed decompressing %s: %s\n", xz_p, err);
       return 1;
     }
@@ -1003,7 +1003,7 @@ int main(int argc, char **argv) {
     need_build[i] = true;
 #else
     int crc = 1;
-    if (!jyt_os_run_process(cc, ca.items, NULL, NULL, false, &crc) || crc != 0) return 1;
+    if (!hey_os_run_process(cc, ca.items, NULL, NULL, false, &crc) || crc != 0) return 1;
     need_build[i] = true;
 #endif
     boot_argv_free(&ca);
@@ -1029,42 +1029,42 @@ int main(int argc, char **argv) {
 
   char drv_hey_src[4096], drv_hey_bin[4096], drv_cli[4096], drv_pipe[4096], drv_rt[4096], drv_tgt[4096];
   char boot_hey_src[4096], boot_hey_bin[4096], pipe_seed[4096], s2[4096], s3[4096];
-  boot_resolve_source(root, "tools/jyt_driver.jyt", drv_hey_src, sizeof(drv_hey_src));
-  snprintf(drv_hey_bin, sizeof(drv_hey_bin), "%s/build/jyt-driver", root);
-  boot_resolve_source(root, "tools/jyt_driver_cli.jyt", drv_cli, sizeof(drv_cli));
-  boot_resolve_source(root, "tools/jyt_driver_pipeline.jyt", drv_pipe, sizeof(drv_pipe));
-  boot_resolve_source(root, "tools/jyt_driver_runtime_cache.jyt", drv_rt, sizeof(drv_rt));
-  boot_resolve_source(root, "tools/jyt_driver_targets.jyt", drv_tgt, sizeof(drv_tgt));
-  boot_resolve_source(root, "tools/jyt_bootstrap.jyt", boot_hey_src, sizeof(boot_hey_src));
-  snprintf(boot_hey_bin, sizeof(boot_hey_bin), "%s/build/jyt-bootstrap", root);
-  snprintf(pipe_seed, sizeof(pipe_seed), "%s/build/jyt-selfc-pipeline-seed", root);
-  boot_resolve_source(root, "tools/jyt_bootstrap_seed.jyt", s2, sizeof(s2));
-  boot_resolve_source(root, "tools/jyt_bootstrap_cache.jyt", s3, sizeof(s3));
+  boot_resolve_source(root, "tools/hey_driver.hey", drv_hey_src, sizeof(drv_hey_src));
+  snprintf(drv_hey_bin, sizeof(drv_hey_bin), "%s/build/hey-driver", root);
+  boot_resolve_source(root, "tools/hey_driver_cli.hey", drv_cli, sizeof(drv_cli));
+  boot_resolve_source(root, "tools/hey_driver_pipeline.hey", drv_pipe, sizeof(drv_pipe));
+  boot_resolve_source(root, "tools/hey_driver_runtime_cache.hey", drv_rt, sizeof(drv_rt));
+  boot_resolve_source(root, "tools/hey_driver_targets.hey", drv_tgt, sizeof(drv_tgt));
+  boot_resolve_source(root, "tools/hey_bootstrap.hey", boot_hey_src, sizeof(boot_hey_src));
+  snprintf(boot_hey_bin, sizeof(boot_hey_bin), "%s/build/hey-bootstrap", root);
+  snprintf(pipe_seed, sizeof(pipe_seed), "%s/build/hey-selfc-pipeline-seed", root);
+  boot_resolve_source(root, "tools/hey_bootstrap_seed.hey", s2, sizeof(s2));
+  boot_resolve_source(root, "tools/hey_bootstrap_cache.hey", s3, sizeof(s3));
 
-  bool drv_stale = !jyt_os_is_executable(drv_hey_bin) ||
-                   jyt_os_is_newer(drv_hey_src, drv_hey_bin) ||
-                   jyt_os_is_newer(drv_cli, drv_hey_bin) ||
-                   jyt_os_is_newer(drv_pipe, drv_hey_bin) ||
-                   jyt_os_is_newer(drv_rt, drv_hey_bin) ||
-                   jyt_os_is_newer(drv_tgt, drv_hey_bin) ||
-                   jyt_os_is_newer(pipe_seed, drv_hey_bin);
+  bool drv_stale = !hey_os_is_executable(drv_hey_bin) ||
+                   hey_os_is_newer(drv_hey_src, drv_hey_bin) ||
+                   hey_os_is_newer(drv_cli, drv_hey_bin) ||
+                   hey_os_is_newer(drv_pipe, drv_hey_bin) ||
+                   hey_os_is_newer(drv_rt, drv_hey_bin) ||
+                   hey_os_is_newer(drv_tgt, drv_hey_bin) ||
+                   hey_os_is_newer(pipe_seed, drv_hey_bin);
   if (drv_stale) {
-    fprintf(stderr, "[bootstrap] compiling tools/jyt_driver.jyt -> build/jyt-driver\n");
+    fprintf(stderr, "[bootstrap] compiling tools/hey_driver.hey -> build/hey-driver\n");
     if (!boot_compile_hey_with_seed(cc, root, pipe_seed, rt_obj, ossl_lib, drv_hey_src, drv_hey_bin)) {
-      fprintf(stderr, "bootstrap: failed compiling tools/jyt_driver.jyt\n");
+      fprintf(stderr, "bootstrap: failed compiling tools/hey_driver.hey\n");
       return 1;
     }
   }
 
-  bool boot_stale = !jyt_os_is_executable(boot_hey_bin) ||
-                    jyt_os_is_newer(boot_hey_src, boot_hey_bin) ||
-                    jyt_os_is_newer(s2, boot_hey_bin) ||
-                    jyt_os_is_newer(s3, boot_hey_bin) ||
-                    jyt_os_is_newer(pipe_seed, boot_hey_bin);
+  bool boot_stale = !hey_os_is_executable(boot_hey_bin) ||
+                    hey_os_is_newer(boot_hey_src, boot_hey_bin) ||
+                    hey_os_is_newer(s2, boot_hey_bin) ||
+                    hey_os_is_newer(s3, boot_hey_bin) ||
+                    hey_os_is_newer(pipe_seed, boot_hey_bin);
   if (boot_stale) {
-    fprintf(stderr, "[bootstrap] compiling tools/jyt_bootstrap.jyt -> build/jyt-bootstrap\n");
+    fprintf(stderr, "[bootstrap] compiling tools/hey_bootstrap.hey -> build/hey-bootstrap\n");
     if (!boot_compile_hey_with_seed(cc, root, pipe_seed, rt_obj, ossl_lib, boot_hey_src, boot_hey_bin)) {
-      fprintf(stderr, "bootstrap: failed compiling tools/jyt_bootstrap.jyt\n");
+      fprintf(stderr, "bootstrap: failed compiling tools/hey_bootstrap.hey\n");
       return 1;
     }
   }
@@ -1083,7 +1083,7 @@ int main(int argc, char **argv) {
   for (int a = 1; a < argc; a++) {
     boot_argv_push(&fwd, (is_rebuild && a == sub_idx) ? "all" : argv[a]);
   }
-  (void)jyt_os_exec_replace(boot_hey_bin, fwd.items);
+  (void)hey_os_exec_replace(boot_hey_bin, fwd.items);
   fprintf(stderr, "bootstrap: failed to exec %s\n", boot_hey_bin);
   return 70;
 }

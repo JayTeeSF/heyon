@@ -1,6 +1,6 @@
 # Profile the managed scheduler
 
-JAyoTee's actors, stateless workers, Jobs, and parallel streams share one bounded managed scheduler. Performance work must begin with repeated measurements of the same ordinary JAyoTee workloads rather than with workload-specific runtime shortcuts.
+Heyon's actors, stateless workers, Jobs, and parallel streams share one bounded managed scheduler. Performance work must begin with repeated measurements of the same ordinary Heyon workloads rather than with workload-specific runtime shortcuts.
 
 ## One command
 
@@ -11,7 +11,7 @@ JAyoTee's actors, stateless workers, Jobs, and parallel streams share one bounde
   --out build/scheduler-profile
 ```
 
-The command compiles four ordinary JAyoTee workloads once and runs each across `1..max-workers`:
+The command compiles four ordinary Heyon workloads once and runs each across `1..max-workers`:
 
 - actor fan-out;
 - stateless worker fan-out;
@@ -29,7 +29,7 @@ build/scheduler-profile/summary.tsv
 
 ## What is measured
 
-Set `JYT_SCHEDULER_PROFILE=1` to emit one `JYT_SCHEDULER_PROFILE` JSON record at process shutdown. The record separates:
+Set `HEY_SCHEDULER_PROFILE=1` to emit one `HEY_SCHEDULER_PROFILE` JSON record at process shutdown. The record separates:
 
 - actor-registry lock wait, acquisitions, and scanned nodes;
 - mailbox lock wait, enqueues, and dequeues;
@@ -83,13 +83,13 @@ Only promote a scheduler change when:
 Long pasted command blocks can interleave with a still-running build in an interactive terminal. Run the maintained sequence as one guarded command instead:
 
 ```sh
-./bin/jayotee verify --full
+./bin/heyon verify --full
 ```
 
 For a shorter build/profile/docs/archive check:
 
 ```sh
-./bin/jayotee verify --focused
+./bin/heyon verify --focused
 ```
 
 Each phase runs synchronously and the script stops on the first failing command.
@@ -116,7 +116,7 @@ park_events
 yield_events
 ```
 
-`JYT_SCHEDULER_STEAL_PROBES` can temporarily lower the internal probe count for diagnostics. It is not a public language or deployment contract.
+`HEY_SCHEDULER_STEAL_PROBES` can temporarily lower the internal probe count for diagnostics. It is not a public language or deployment contract.
 
 ### Retained alternating evidence
 
@@ -155,6 +155,6 @@ injection_drains
 state_transitions
 ```
 
-The state counts are observational metrics, not a user-facing scheduling API. `JYT_SCHEDULER_PROFILE` remains opt-in.
+The state counts are observational metrics, not a user-facing scheduling API. `HEY_SCHEDULER_PROFILE` remains opt-in.
 
 Alternating seven-run medians on the current Linux host showed approximately flat one-worker actor time, a 1.5 percent one-worker worker regression, a 1.7 percent four-worker actor improvement, and a 1.3 percent four-worker worker improvement versus v0.99.255a. These are local measurements, not broad platform claims.
