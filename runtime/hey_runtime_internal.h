@@ -70,6 +70,10 @@ struct HeyJsonObject {
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct HeyJsonObject) == 40, "HeyJsonObject must stay 40 bytes");
+_Static_assert(offsetof(struct HeyJsonObject, capacity) == 8, "HeyJsonObject.capacity offset");
+_Static_assert(offsetof(struct HeyJsonObject, shape_id) == 12, "HeyJsonObject.shape_id offset");
+_Static_assert(offsetof(struct HeyJsonObject, entries) == 16, "HeyJsonObject.entries offset");
+_Static_assert(offsetof(struct HeyJsonObject, index) == 24, "HeyJsonObject.index offset");
 #endif
 
 /* Sticky shared-atomic RC flag bit inside HeyJsonObject::refs (strictly below HEY_IMMORTAL_REFS32 = 1u << 30). */
