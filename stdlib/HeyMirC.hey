@@ -1212,13 +1212,33 @@ private fn c_emit_borrow_view_op(emitter, lines, op, contract, fn_ir, prep)
   if op.op == HeyIr.OP_BORROW_FIELD()
     let fglob = c_add_cstr_global(cur, op.attributes.key)
     let fic = c_add_ic_global(fglob.emitter)
-    set cur = c_declare(fic.emitter, 'hey_llvm_field_borrow_ic', 'void *', ['const void *', 'const void *', 'size_t', '_Atomic uint64_t *'])
-    return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = hey_llvm_field_borrow_ic(' + prep.expr_map[op.operands[0]] + ', ' + fglob.info.symbol + ', ' + to_s(fglob.info.length) + 'ULL, ' + fic.symbol + ');')}
+    set cur = c_declare(fic.emitter, 'hey_llvm_field_borrow_ic_into', 'void *', ['const void *', 'const void *', 'size_t', '_Atomic uint64_t *', 'void *'])
+    return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = hey_llvm_field_borrow_ic_into(' + prep.expr_map[op.operands[0]] + ', ' + fglob.info.symbol + ', ' + to_s(fglob.info.length) + 'ULL, ' + fic.symbol + ', (void *)&bf_tmp_' + to_s(op.result) + ');')}
   elsif op.op == HeyIr.OP_BORROW_INDEX()
     let bi_sym = HeyMirBackendPrep.resolve_runtime_symbol(op, contract, fn_ir)
     if fn_ir.values[op.operands[1]].representation == HeyIr.REP_STRING16()
+      let bi_str_into = bi_sym
+      if bi_sym == 'hey_llvm_json_get_str_borrowed_value'
+        set bi_str_into = 'hey_llvm_json_get_str_borrowed_into'
+      elsif bi_sym == 'hey_llvm_index_read_str_borrowed_value'
+        set bi_str_into = 'hey_llvm_index_read_str_borrowed_into'
+      end
+      if bi_str_into != bi_sym
+        set cur = c_declare(cur, bi_str_into, 'void *', ['const void *', 'const void *', 'void *'])
+        return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = ' + bi_str_into + '(' + prep.expr_map[op.operands[0]] + ', ' + prep.pin_map[op.operands[1]] + ', (void *)&bf_tmp_' + to_s(op.result) + ');')}
+      end
       set cur = c_declare(cur, bi_sym, 'void *', ['const void *', 'const void *'])
       return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = ' + bi_sym + '(' + prep.expr_map[op.operands[0]] + ', ' + prep.pin_map[op.operands[1]] + ');')}
+    end
+    let bi_idx_into = bi_sym
+    if bi_sym == 'hey_llvm_json_get_index_borrowed_value'
+      set bi_idx_into = 'hey_llvm_json_get_index_borrowed_into'
+    elsif bi_sym == 'hey_llvm_index_read_index_borrowed_value'
+      set bi_idx_into = 'hey_llvm_index_read_index_borrowed_into'
+    end
+    if bi_idx_into != bi_sym
+      set cur = c_declare(cur, bi_idx_into, 'void *', ['const void *', 'long', 'void *'])
+      return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = ' + bi_idx_into + '(' + prep.expr_map[op.operands[0]] + ', ' + prep.expr_map[op.operands[1]] + ', (void *)&bf_tmp_' + to_s(op.result) + ');')}
     end
     set cur = c_declare(cur, bi_sym, 'void *', ['const void *', 'long'])
     return {emitter: cur, lines: push(lines, '  v_' + to_s(op.result) + ' = ' + bi_sym + '(' + prep.expr_map[op.operands[0]] + ', ' + prep.expr_map[op.operands[1]] + ');')}
@@ -1562,15 +1582,24 @@ end
 private fn c_emit_fn_locals_and_cf(emitter, lines_in, fn_ir, prep, has_cf, lazy_mi_cf)
   let lines = lines_in
   let max_argv = 0
+  let bf_seen = {}
+  let bf_vids = []
   for scan_b in fn_ir.blocks
     for scan_op in scan_b.operations
       if (scan_op.op == HeyIr.OP_CALL_INDIRECT() or scan_op.op == HeyIr.OP_ACTOR_SPAWN() or scan_op.op == HeyIr.OP_ACTOR_SUPERVISE()) and len(scan_op.operands) > max_argv
         set max_argv = len(scan_op.operands)
       end
+      if scan_op.result != nil and (scan_op.op == HeyIr.OP_BORROW_FIELD() or scan_op.op == HeyIr.OP_BORROW_INDEX()) and !has?(bf_seen, to_s(scan_op.result))
+        set bf_seen = put(bf_seen, to_s(scan_op.result), true)
+        set bf_vids = push(bf_vids, scan_op.result)
+      end
     end
   end
   if max_argv > 0
     set lines = push(push(lines, '  HeyValue *__argv_buf[' + to_s(max_argv) + '];'), '  (void)__argv_buf;')
+  end
+  for bf_v in bf_vids
+    set lines = push(push(lines, '  HeyMirValSlot bf_tmp_' + to_s(bf_v) + ';'), '  (void)bf_tmp_' + to_s(bf_v) + ';')
   end
   for v in 0..<len(fn_ir.values)
     if prep.needs_var[v] and prep.copy_roots[v] == v
@@ -1908,6 +1937,7 @@ private fn c_prologue_types_and_inlines()
   return [
     '',
     'typedef struct HeyValue HeyValue;',
+    'typedef struct { uint64_t words[4]; } HeyMirValSlot;',
     'typedef struct HeyStr {',
     '  _Alignas(8) uint32_t length;',
     '  unsigned char bytes[12];',

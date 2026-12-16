@@ -6,7 +6,7 @@
 
 set -eu
 
-HEYON_DEFAULT_VERSION="0.1.7"
+HEYON_DEFAULT_VERSION="0.1.8"
 HEYON_DEFAULT_BASE_URL="https://github.com/JayTeeSF/heyon/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Heyon version to install (default: 0.1.7)
+  --version VER       Heyon version to install (default: 0.1.8)
   --prefix DIR        Installation root (default: ~/.heyon)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL

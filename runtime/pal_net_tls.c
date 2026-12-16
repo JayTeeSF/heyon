@@ -2828,10 +2828,12 @@ HeyValue hey_net_write_stream_builtin(HeyValue connection, HeyValue stream, HeyV
   size_t sent = 0;
   long chunk_count = 0;
   for (size_t i = 0; i < chunks.as.array_value->count; i++) {
-    HeyValue chunk = hey_json_array_get_elem(chunks.as.array_value, i);
+    int chunk_rel = 0;
+    HeyValue chunk = hey_json_array_borrow_elem(chunks.as.array_value, i, &chunk_rel);
     char *owned = NULL;
     size_t data_len = 0;
     const char *data = hey_chunk_data_bytes(chunk, &owned, &data_len);
+    if (chunk_rel) hey_value_release(chunk);
     char header[64];
     int header_len = snprintf(header, sizeof(header), "%zx\r\n", data_len);
     size_t part_sent = 0;

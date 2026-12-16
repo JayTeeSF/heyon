@@ -1001,8 +1001,10 @@ HEY_RT_INTERNAL void hey_unit_deadline_resume(void *handle) {
 
 HEY_RT_INTERNAL int hey_ascii_strncasecmp(const char *a, const char *b, size_t n) {
   for (size_t i = 0; i < n; i++) {
-    unsigned char ca = (unsigned char)tolower((unsigned char)(a ? a[i] : 0));
-    unsigned char cb = (unsigned char)tolower((unsigned char)(b ? b[i] : 0));
+    unsigned char ca = (unsigned char)(a ? a[i] : 0);
+    unsigned char cb = (unsigned char)(b ? b[i] : 0);
+    if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca | 32u);
+    if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb | 32u);
     if (ca != cb) return (int)ca - (int)cb;
     if (ca == 0) return 0;
   }

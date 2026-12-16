@@ -4,6 +4,10 @@
 import 'stdlib:Text'
 import 'stdlib:Bytes'
 
+private extern fn json_obj_next_slot_ext(obj, from_slot: Int) = hey_llvm_json_next_slot_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_key_ext(obj, slot: Int) = hey_llvm_json_slot_key_str(boxed, int64) -> heystr
+private extern fn json_obj_slot_val_ext(obj, slot: Int) = hey_llvm_json_slot_value_value(boxed, int64) -> boxed :fresh :borrow_obs
+
 private fn json_ws?(b)
   return b <= 32 and (b == 32 or b == 10 or b == 13 or b == 9 or b == 11 or b == 12)
 end
@@ -332,78 +336,39 @@ private fn json_parse_int_fast(src, buf, start, end_p)
   return Text.parse_int(slice(src, start, end_p - start))
 end
 
-private fn json_push_escaped_body(chunks, s, first, n)
+private fn json_escape_body(s, first, n)
   let hex = '0123456789abcdef'
+  let out = ''
   if first > 0
-    set chunks = push(chunks, slice(s, 0, first))
+    set out = out + slice(s, 0, first)
   end
   let run_start = first
   let i = first
-  while i < n
-    let c = Text.byte_at(s, i)
-    if c < 32 or c == 34 or c == 92
-      if i > run_start
-        set chunks = push(chunks, slice(s, run_start, i - run_start))
-      end
-      if c == 34
-        set chunks = push(chunks, "\\\"")
-      elsif c == 92
-        set chunks = push(chunks, "\\\\")
-      elsif c == 10
-        set chunks = push(chunks, "\\n")
-      elsif c == 13
-        set chunks = push(chunks, "\\r")
-      elsif c == 9
-        set chunks = push(chunks, "\\t")
-      else
-        set chunks = push(chunks, "\\u00" + slice(hex, (c >> 4) & 15, 1) + slice(hex, c & 15, 1))
-      end
-      set run_start = i + 1
+  while i >= 0
+    if i > run_start
+      set out = out + slice(s, run_start, i - run_start)
     end
-    set i = i + 1
+    let c = Text.byte_at(s, i)
+    if c == 34
+      set out = out + "\\\""
+    elsif c == 92
+      set out = out + "\\\\"
+    elsif c == 10
+      set out = out + "\\n"
+    elsif c == 13
+      set out = out + "\\r"
+    elsif c == 9
+      set out = out + "\\t"
+    else
+      set out = out + "\\u00" + slice(hex, (c >> 4) & 15, 1) + slice(hex, c & 15, 1)
+    end
+    set run_start = i + 1
+    set i = Text.find_byte_below_or2(s, run_start, 32, 34, 92)
   end
   if n > run_start
-    set chunks = push(chunks, slice(s, run_start, n - run_start))
+    set out = out + slice(s, run_start, n - run_start)
   end
-  return chunks
-end
-
-private fn json_push_quoted(chunks, s)
-  let n = len(s)
-  let first = 0
-  while first < n
-    let b = Text.byte_at(s, first)
-    if b < 32 or b == 34 or b == 92
-      set chunks = push(chunks, '"')
-      set chunks = json_push_escaped_body(chunks, s, first, n)
-      return push(chunks, '"')
-    end
-    set first = first + 1
-  end
-  set chunks = push(chunks, '"')
-  set chunks = push(chunks, s)
-  return push(chunks, '"')
-end
-
-private fn json_push_key(chunks, open_quote, k)
-  let ks = k
-  if type(k) != 'string'
-    set ks = to_s(k)
-  end
-  let n = len(ks)
-  let first = 0
-  while first < n
-    let b = Text.byte_at(ks, first)
-    if b < 32 or b == 34 or b == 92
-      set chunks = push(chunks, open_quote)
-      set chunks = json_push_escaped_body(chunks, ks, first, n)
-      return push(chunks, '":')
-    end
-    set first = first + 1
-  end
-  set chunks = push(chunks, open_quote)
-  set chunks = push(chunks, ks)
-  return push(chunks, '":')
+  return out
 end
 
 private fn json_zeros(count)
@@ -599,36 +564,7 @@ private fn json_stack_put_or_push(arr, depth, item)
   return push(arr, item)
 end
 
-private fn json_push_leaf(chunks, cur, t)
-  if t == 'string'
-    return json_push_quoted(chunks, cur)
-  end
-  if t == 'integer'
-    return push(chunks, to_s(cur))
-  end
-  if t == 'boolean'
-    if cur
-      return push(chunks, 'true')
-    end
-    return push(chunks, 'false')
-  end
-  if t == 'nil'
-    return push(chunks, 'null')
-  end
-  if t == 'float'
-    return push(chunks, json_format_float(cur))
-  end
-  if t == 'bytes'
-    set chunks = push(chunks, '{"$bytes":"')
-    set chunks = push(chunks, Bytes.hex(cur))
-    return push(chunks, '"}')
-  end
-  if t == 'array'
-    return push(chunks, '[]')
-  end
-  if t == 'object'
-    return push(chunks, '{}')
-  end
+private fn json_fail_unencodable(t)
   if t == 'secret'
     fail 'Json.encode refuses a Secret; reveal it explicitly if it must be encoded'
   end
@@ -638,96 +574,240 @@ private fn json_push_leaf(chunks, cur, t)
   fail 'Json.encode refuses ' + t + '; it is a runtime resource, not data'
 end
 
-private fn json_maybe_object_keys(obj, is_obj, canonical)
-  if !is_obj
-    return nil
-  end
-  let ks = keys(obj)
-  if canonical and len(ks) > 1
-    return json_sort_keys_range(ks, 0, len(ks))
-  end
-  return ks
-end
-
-private fn json_init_meta(is_obj)
-  if is_obj
-    return 3
-  end
-  return 2
-end
-
-private fn json_close_bracket(is_obj)
-  if is_obj
-    return '}'
-  end
-  return ']'
-end
-
-private fn json_push_open(chunks, is_obj, ks)
-  if is_obj
-    return json_push_key(chunks, '{"', ks[0])
-  end
-  return push(chunks, '[')
-end
-
-private fn json_push_sep(chunks, is_obj, ks, idx)
-  if is_obj
-    return json_push_key(chunks, ',"', ks[idx])
-  end
-  return push(chunks, ',')
-end
-
-private fn json_step_child(top, is_obj, ks, idx)
-  if is_obj
-    return get(top, ks[idx])
-  end
-  return top[idx]
-end
-
 private fn json_encode_impl(root, canonical)
-  let chunks = []
-  let s_vals = []
-  let s_keys = []
-  let s_meta = []
+  let out = ''
+  let s_vals = nil
+  let s_keys = nil
+  let s_meta = nil
   let depth = -1
   let cur = root
   let have = true
   while have or depth >= 0
     if have
       let t = type(cur)
-      let is_obj = t == 'object'
-      let ks = json_maybe_object_keys(cur, is_obj, canonical)
-      if (t == 'array' and len(cur) > 0) or (is_obj and len(ks) > 0)
-        set depth = depth + 1
-        set s_vals = json_stack_put_or_push(s_vals, depth, cur)
-        set s_keys = json_stack_put_or_push(s_keys, depth, ks)
-        set s_meta = json_stack_put_or_push(s_meta, depth, json_init_meta(is_obj))
-        set chunks = json_push_open(chunks, is_obj, ks)
-        set cur = json_step_child(cur, is_obj, ks, 0)
-      else
-        set chunks = json_push_leaf(chunks, cur, t)
+      if t == 'string'
+        let sv = to_s(cur)
+        let esc = Text.find_byte_below_or2(sv, 0, 32, 34, 92)
+        if esc < 0
+          set out = out + '"' + sv + '"'
+        else
+          set out = out + '"' + json_escape_body(sv, esc, len(sv)) + '"'
+        end
         set have = false
+      elsif t == 'integer'
+        set out = out + to_s(cur)
+        set have = false
+      elsif t == 'boolean'
+        if cur
+          set out = out + 'true'
+        else
+          set out = out + 'false'
+        end
+        set have = false
+      elsif t == 'nil'
+        set out = out + 'null'
+        set have = false
+      elsif t == 'object'
+        if !canonical
+          let slot = json_obj_next_slot_ext(cur, 0)
+          if slot < 0
+            set out = out + '{}'
+            set have = false
+          else
+            let first_entry = true
+            let descended = false
+            while slot >= 0
+              let k = json_obj_slot_key_ext(cur, slot)
+              let oq = ',"'
+              if first_entry
+                set oq = '{"'
+                set first_entry = false
+              end
+              let kesc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
+              if kesc < 0
+                set out = out + oq + k + '":'
+              else
+                set out = out + oq + json_escape_body(k, kesc, len(k)) + '":'
+              end
+              let v = json_obj_slot_val_ext(cur, slot)
+              let vt = type(v)
+              if vt == 'string'
+                let sv2 = to_s(v)
+                let vesc = Text.find_byte_below_or2(sv2, 0, 32, 34, 92)
+                if vesc < 0
+                  set out = out + '"' + sv2 + '"'
+                else
+                  set out = out + '"' + json_escape_body(sv2, vesc, len(sv2)) + '"'
+                end
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'integer'
+                set out = out + to_s(v)
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'boolean'
+                if v
+                  set out = out + 'true'
+                else
+                  set out = out + 'false'
+                end
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'nil'
+                set out = out + 'null'
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'float'
+                set out = out + json_format_float(v)
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'bytes'
+                set out = out + '{"$bytes":"' + Bytes.hex(v) + '"}'
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'array' and len(v) == 0
+                set out = out + '[]'
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'object' and json_obj_next_slot_ext(v, 0) < 0
+                set out = out + '{}'
+                set slot = json_obj_next_slot_ext(cur, slot + 1)
+              elsif vt == 'array' or vt == 'object'
+                let next_slot = json_obj_next_slot_ext(cur, slot + 1)
+                if s_vals == nil
+                  set s_vals = []
+                  set s_keys = []
+                  set s_meta = []
+                end
+                set depth = depth + 1
+                set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+                set s_keys = json_stack_put_or_push(s_keys, depth, nil)
+                let pmeta = 1
+                if next_slot >= 0
+                  set pmeta = (next_slot << 2) | 3
+                end
+                set s_meta = json_stack_put_or_push(s_meta, depth, pmeta)
+                set cur = v
+                set descended = true
+                set slot = -1
+              else
+                json_fail_unencodable(vt)
+              end
+            end
+            if !descended
+              set out = out + '}'
+              set have = false
+            end
+          end
+        else
+          let ks = keys(cur)
+          if len(ks) == 0
+            set out = out + '{}'
+            set have = false
+          else
+            if len(ks) > 1
+              set ks = json_sort_keys_range(ks, 0, len(ks))
+            end
+            if s_vals == nil
+              set s_vals = []
+              set s_keys = []
+              set s_meta = []
+            end
+            set depth = depth + 1
+            set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+            set s_keys = json_stack_put_or_push(s_keys, depth, ks)
+            set s_meta = json_stack_put_or_push(s_meta, depth, (1 << 2) | 2)
+            let k0 = to_s(ks[0])
+            let k0e = Text.find_byte_below_or2(k0, 0, 32, 34, 92)
+            if k0e < 0
+              set out = out + '{"' + k0 + '":'
+            else
+              set out = out + '{"' + json_escape_body(k0, k0e, len(k0)) + '":'
+            end
+            set cur = get(cur, ks[0])
+          end
+        end
+      elsif t == 'array'
+        let an = len(cur)
+        if an == 0
+          set out = out + '[]'
+          set have = false
+        else
+          set out = out + '['
+          if s_vals == nil
+            set s_vals = []
+            set s_keys = []
+            set s_meta = []
+          end
+          set depth = depth + 1
+          set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+          set s_keys = json_stack_put_or_push(s_keys, depth, nil)
+          set s_meta = json_stack_put_or_push(s_meta, depth, 1 << 2)
+          set cur = cur[0]
+        end
+      elsif t == 'float'
+        set out = out + json_format_float(cur)
+        set have = false
+      elsif t == 'bytes'
+        set out = out + '{"$bytes":"' + Bytes.hex(cur) + '"}'
+        set have = false
+      else
+        json_fail_unencodable(t)
       end
     else
       let meta = s_meta[depth]
-      let idx = meta >> 1
+      let kind = meta & 3
       let top = s_vals[depth]
-      let is_obj = (meta & 1) == 1
-      let ks = s_keys[depth]
-      if (!is_obj and idx < len(top)) or (is_obj and idx < len(ks))
-        set s_meta = put(s_meta, depth, meta + 2)
-        set chunks = json_push_sep(chunks, is_obj, ks, idx)
-        set cur = json_step_child(top, is_obj, ks, idx)
+      if kind == 0
+        let idx = meta >> 2
+        if idx < len(top)
+          set s_meta = put(s_meta, depth, (idx + 1) << 2)
+          set out = out + ','
+          set cur = top[idx]
+          set have = true
+        else
+          set out = out + ']'
+          set s_vals = put(s_vals, depth, nil)
+          set depth = depth - 1
+        end
+      elsif kind == 1
+        set out = out + '}'
+        set s_vals = put(s_vals, depth, nil)
+        set depth = depth - 1
+      elsif kind == 3
+        let rslot = meta >> 2
+        let rnext = json_obj_next_slot_ext(top, rslot + 1)
+        let rmeta = 1
+        if rnext >= 0
+          set rmeta = (rnext << 2) | 3
+        end
+        set s_meta = put(s_meta, depth, rmeta)
+        let rk = json_obj_slot_key_ext(top, rslot)
+        let rke = Text.find_byte_below_or2(rk, 0, 32, 34, 92)
+        if rke < 0
+          set out = out + ',"' + rk + '":'
+        else
+          set out = out + ',"' + json_escape_body(rk, rke, len(rk)) + '":'
+        end
+        set cur = json_obj_slot_val_ext(top, rslot)
         set have = true
       else
-        set chunks = push(chunks, json_close_bracket(is_obj))
-        set s_vals = put(s_vals, depth, nil)
-        set s_keys = put(s_keys, depth, nil)
-        set depth = depth - 1
+        let cidx = meta >> 2
+        let cks = s_keys[depth]
+        if cidx < len(cks)
+          set s_meta = put(s_meta, depth, ((cidx + 1) << 2) | 2)
+          let ck = to_s(cks[cidx])
+          let cke = Text.find_byte_below_or2(ck, 0, 32, 34, 92)
+          if cke < 0
+            set out = out + ',"' + ck + '":'
+          else
+            set out = out + ',"' + json_escape_body(ck, cke, len(ck)) + '":'
+          end
+          set cur = get(top, cks[cidx])
+          set have = true
+        else
+          set out = out + '}'
+          set s_vals = put(s_vals, depth, nil)
+          set s_keys = put(s_keys, depth, nil)
+          set depth = depth - 1
+        end
       end
     end
   end
-  return Text.join(chunks, '')
+  return out
 end
 
 private fn json_skip_ws(buf, pos, n)

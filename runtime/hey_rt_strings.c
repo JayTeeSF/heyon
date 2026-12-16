@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "hey_rt_internal.h"
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #if HEY_RT_IN_CORE
 int hey_string_value_compare_cstr(const HeyValue *value, const char *literal) {
@@ -715,8 +718,111 @@ long hey_llvm_text_byte_at_boxed_i64(HeyValue *text, HeyValue *index) {
   return hey_text_byte_at_raw(text ? *text : hey_nil(), index ? *index : hey_nil());
 }
 
+int64_t hey_llvm_text_byte_at_str_i64(const HeyStr *text, int64_t index) {
+  const char *data = text ? hey_str_data(text) : "";
+  size_t length = text ? hey_str_length(text) : 0u;
+  if (__builtin_expect(index >= 0 && (size_t)index < length, 1)) {
+    return (int64_t)(unsigned char)data[(size_t)index];
+  }
+  const char *diagnostic = NULL;
+  long byte = hey_text_byte_at_check(data, length, (long)index, &diagnostic);
+  return (int64_t)hey_text_check_raise(byte, diagnostic);
+}
+
+int64_t hey_llvm_text_byte_at_value_i64(HeyValue *text, int64_t index) {
+  if (__builtin_expect(text != NULL && text->kind == HEY_STRING, 1)) {
+    size_t length = hey_string_length(text);
+    if (__builtin_expect(index >= 0 && (size_t)index < length, 1)) {
+      return (int64_t)(unsigned char)hey_string_value_data(text)[(size_t)index];
+    }
+  }
+  const char *diagnostic = NULL;
+  size_t length = 0;
+  const char *t = hey_text_operand(text, &length, "Text.byte_at expects a string", &diagnostic);
+  if (!t) return (int64_t)hey_text_check_raise(0, diagnostic);
+  long byte = hey_text_byte_at_check(t, length, (long)index, &diagnostic);
+  return (int64_t)hey_text_check_raise(byte, diagnostic);
+}
+
 long hey_llvm_text_starts_with_at_boxed_i64(HeyValue *text, HeyValue *prefix, HeyValue *index) {
   return hey_text_starts_with_at_raw(text ? *text : hey_nil(), prefix ? *prefix : hey_nil(), index ? *index : hey_nil());
+}
+
+int64_t hey_llvm_text_starts_with_at_str_i64(const HeyStr *text, const HeyStr *prefix, int64_t index) {
+  const char *t = text ? hey_str_data(text) : "";
+  size_t tlen = text ? hey_str_length(text) : 0u;
+  const char *p = prefix ? hey_str_data(prefix) : "";
+  size_t plen = prefix ? hey_str_length(prefix) : 0u;
+  const char *diagnostic = NULL;
+  long ok = hey_text_starts_with_at_check(t, tlen, p, plen, (long)index, &diagnostic);
+  return (int64_t)hey_text_check_raise(ok, diagnostic);
+}
+
+int64_t hey_llvm_text_find_byte_below_or2_str_i64(const HeyStr *text, int64_t start, int64_t below, int64_t b1, int64_t b2) {
+  if (!text) return -1;
+  size_t len = hey_str_length(text);
+  if (start < 0) start = 0;
+  size_t i = (size_t)start;
+  if (i >= len) return -1;
+  const unsigned char *p = (const unsigned char *)hey_str_data(text);
+  unsigned char lim = (below <= 0) ? 0u : (below > 255 ? 255u : (unsigned char)below);
+  int has_lim = (below > 0);
+  unsigned char c1 = (b1 >= 0 && b1 <= 255) ? (unsigned char)b1 : 0u;
+  int has_b1 = (b1 >= 0 && b1 <= 255);
+  unsigned char c2 = (b2 >= 0 && b2 <= 255) ? (unsigned char)b2 : 0u;
+  int has_b2 = (b2 >= 0 && b2 <= 255);
+#if defined(__ARM_NEON) && defined(__aarch64__)
+  if (has_lim && has_b1 && has_b2 && below <= 255) {
+    uint8x16_t vlim = vdupq_n_u8(lim);
+    uint8x16_t vc1 = vdupq_n_u8(c1);
+    uint8x16_t vc2 = vdupq_n_u8(c2);
+    while (i + 16u <= len) {
+      uint8x16_t v = vld1q_u8(p + i);
+      uint8x16_t m = vorrq_u8(vcltq_u8(v, vlim), vorrq_u8(vceqq_u8(v, vc1), vceqq_u8(v, vc2)));
+      if (vmaxvq_u8(m) != 0) {
+        for (size_t k = 0; k < 16u; k++) {
+          unsigned char ch = p[i + k];
+          if (ch < lim || ch == c1 || ch == c2) return (int64_t)(i + k);
+        }
+      }
+      i += 16u;
+    }
+  }
+#endif
+  if (has_lim && has_b1 && has_b2 && below <= 255) {
+    for (; i < len; i++) {
+      unsigned char ch = p[i];
+      if (ch < lim || ch == c1 || ch == c2) return (int64_t)i;
+    }
+    return -1;
+  }
+  for (; i < len; i++) {
+    unsigned char ch = p[i];
+    if ((has_lim && (int64_t)ch < below) || (has_b1 && ch == c1) || (has_b2 && ch == c2)) return (int64_t)i;
+  }
+  return -1;
+}
+
+int64_t hey_llvm_text_find_byte_in_set_str_i64(const HeyStr *text, int64_t start, const HeyStr *set) {
+  if (!text || !set) return -1;
+  size_t len = hey_str_length(text);
+  size_t slen = hey_str_length(set);
+  if (slen == 0u) return -1;
+  if (start < 0) start = 0;
+  size_t i = (size_t)start;
+  if (i >= len) return -1;
+  uint64_t mask[4] = {0u, 0u, 0u, 0u};
+  const unsigned char *sp = (const unsigned char *)hey_str_data(set);
+  for (size_t k = 0; k < slen; k++) {
+    unsigned char b = sp[k];
+    mask[b >> 6] |= (1ULL << (b & 63u));
+  }
+  const unsigned char *p = (const unsigned char *)hey_str_data(text);
+  for (; i < len; i++) {
+    unsigned char ch = p[i];
+    if ((mask[ch >> 6] >> (ch & 63u)) & 1ULL) return (int64_t)i;
+  }
+  return -1;
 }
 
 

@@ -2918,6 +2918,15 @@ private fn llvm_emit_borrow_or_mem_op(emitter, lines, op, contract, fn_ir, prep,
       set cur = llvm_declare(cur, bi_sym, 'ptr', ['ptr', 'ptr'])
       return {emitter: cur, lines: push(out, '  ' + bi_lhs + ' = call ptr ' + llvm_at_sym(bi_sym) + '(ptr ' + prep.expr_map[op.operands[0]] + ', ptr ' + prep.pin_map[op.operands[1]] + ')')}
     end
+    let bi_idx_into = bi_sym
+    if bi_sym == 'hey_llvm_json_get_index_borrowed_value'
+      set bi_idx_into = 'hey_llvm_json_get_index_borrowed_into'
+    elsif bi_sym == 'hey_llvm_index_read_index_borrowed_value'
+      set bi_idx_into = 'hey_llvm_index_read_index_borrowed_into'
+    end
+    if bi_idx_into != bi_sym
+      return llvm_emit_c_call(cur, out, 'bi_' + op_tag, bi_lhs, 'ptr', bi_idx_into, ['ptr', 'c_long', 'ptr'], [prep.expr_map[op.operands[0]], prep.expr_map[op.operands[1]], '%bf_tmp_' + to_s(op.result)])
+    end
     return llvm_emit_c_call(cur, out, 'bi_' + op_tag, bi_lhs, 'ptr', bi_sym, ['ptr', 'c_long'], [prep.expr_map[op.operands[0]], prep.expr_map[op.operands[1]]])
   elsif op.op == HeyIr.OP_BORROW_SLICE()
     return llvm_emit_c_heystr_call(cur, out, '%sret_heystr', llvm_lhs_var(prep, op.result), 'hey_str_slice', ['ptr', 'i64', 'i64'], [prep.pin_map[op.operands[0]], prep.expr_map[op.operands[1]], prep.expr_map[op.operands[2]]])
@@ -3869,7 +3878,7 @@ private fn llvm_scan_fn_traits(fn_ir)
         set has_flat_rec = true
       end
       if scan_op.result != nil and !has?(bf_seen, to_s(scan_op.result))
-        if scan_op.op == HeyIr.OP_BORROW_FIELD() or (scan_op.op == HeyIr.OP_BORROW_INDEX() and len(scan_op.operands) > 1 and fn_ir.values[scan_op.operands[1]].representation == s16) or (scan_op.op == HeyIr.OP_PROPERTY_READ() and has?(scan_op.attributes, 'key') and has?(scan_op.attributes, 'physical') and HeyIr.opt_bool(scan_op.attributes.physical, 'use_ic', false) and scan_op.attributes.physical.result_representation == HeyIr.REP_DYNAMIC())
+        if scan_op.op == HeyIr.OP_BORROW_FIELD() or scan_op.op == HeyIr.OP_BORROW_INDEX() or (scan_op.op == HeyIr.OP_PROPERTY_READ() and has?(scan_op.attributes, 'key') and has?(scan_op.attributes, 'physical') and HeyIr.opt_bool(scan_op.attributes.physical, 'use_ic', false) and scan_op.attributes.physical.result_representation == HeyIr.REP_DYNAMIC())
           set bf_seen = put(bf_seen, to_s(scan_op.result), true)
           set bf_vids = push(bf_vids, scan_op.result)
         end

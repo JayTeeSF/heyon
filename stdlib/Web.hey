@@ -1302,15 +1302,26 @@ private fn web_dispatch_finalize(armed, req, method, path, flags, log_on, log_st
     let idx = -1
     let has_colon = false
     let pre_params = nil
-    if method == 'GET' and has?(armed.exact_get, path)
-      set idx = armed.exact_get[path]
-    elsif method != 'GET' and has?(armed.exact_other, method + ' ' + path)
-      set idx = armed.exact_other[method + ' ' + path]
-    elsif armed.has_params
-      let pm = web_fast_match_param(armed, method, path)
-      set idx = pm.idx
-      set pre_params = pm.params
-      set has_colon = idx >= 0
+    if method == 'GET'
+      let ghit = get(armed.exact_get, path)
+      if ghit != nil
+        set idx = ghit
+      elsif armed.has_params
+        let pm = web_fast_match_param(armed, method, path)
+        set idx = pm.idx
+        set pre_params = pm.params
+        set has_colon = idx >= 0
+      end
+    else
+      let ohit = get(armed.exact_other, method + ' ' + path)
+      if ohit != nil
+        set idx = ohit
+      elsif armed.has_params
+        let pm = web_fast_match_param(armed, method, path)
+        set idx = pm.idx
+        set pre_params = pm.params
+        set has_colon = idx >= 0
+      end
     end
     if idx >= 0
       let resp = web_invoke_route_idx(armed, req, path, idx, has_colon, pre_params, raw_validated, (flags / 8) % 2 == 1)

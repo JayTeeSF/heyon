@@ -12,11 +12,11 @@
 .EXAMPLE
   irm https://heyon.dev/install.ps1 | iex
 .EXAMPLE
-  .\install.ps1 -Version 0.1.7 -Prefix "$env:LOCALAPPDATA\Heyon" -Targets "linux-x64,darwin-arm64"
+  .\install.ps1 -Version 0.1.8 -Prefix "$env:LOCALAPPDATA\Heyon" -Targets "linux-x64,darwin-arm64"
 #>
 [CmdletBinding()]
 param(
-  [string]$Version = "0.1.7",
+  [string]$Version = "0.1.8",
   [string]$Prefix = "",
   [string]$FromDir = "",
   [string]$BaseUrl = "https://github.com/JayTeeSF/heyon/releases/download",

@@ -3593,7 +3593,16 @@ static inline HeyValue *hey_borrowed_small_int_ptr(int64_t v) {
   return &hey_borrowed_small_int_table[v - HEY_BORROWED_SMALL_INT_MIN];
 }
 
-HeyValue *hey_llvm_json_get_index_borrowed_value(HeyValue *collection, long index) {
+static inline HeyValue *hey_borrowed_scalar_into(HeyValue v, HeyValue *tmp) {
+  if (tmp != NULL) {
+    v.box_refs = HEY_IMMORTAL_REFS32;
+    *tmp = v;
+    return tmp;
+  }
+  return hey_borrowed_scalar_ptr(v);
+}
+
+HeyValue *hey_llvm_json_get_index_borrowed_into(HeyValue *collection, long index, HeyValue *tmp) {
   long range_start = 0, range_stop = 0;
   if (collection && hey_range_bounds(collection, &range_start, &range_stop)) {
     long length = range_stop > range_start ? range_stop - range_start : 0;
@@ -3601,7 +3610,7 @@ HeyValue *hey_llvm_json_get_index_borrowed_value(HeyValue *collection, long inde
     if (norm < 0 || norm >= length) return (HeyValue *)&hey_borrowed_index_nil;
     HeyValue *small_rng = hey_borrowed_small_int_ptr((int64_t)(range_start + norm));
     if (small_rng) return small_rng;
-    return hey_borrowed_scalar_ptr(hey_int(range_start + norm));
+    return hey_borrowed_scalar_into(hey_int(range_start + norm), tmp);
   }
   if (collection && (collection->kind == HEY_ARRAY || collection->kind == HEY_BYTES)) {
     if (!hey_index_position_in_range(collection, index)) return (HeyValue *)&hey_borrowed_index_nil;
@@ -3615,10 +3624,10 @@ HeyValue *hey_llvm_json_get_index_borrowed_value(HeyValue *collection, long inde
     int64_t iv = array->storage.i64_items[index];
     HeyValue *small_ptr = hey_borrowed_small_int_ptr(iv);
     if (small_ptr) return small_ptr;
-    return hey_borrowed_scalar_ptr(hey_i64_to_value(iv));
+    return hey_borrowed_scalar_into(hey_i64_to_value(iv), tmp);
   }
   if (repr == HEY_ARRAY_REPR_F64) {
-    return hey_borrowed_scalar_ptr(hey_f64_to_value_unchecked(array->storage.f64_items[index]));
+    return hey_borrowed_scalar_into(hey_f64_to_value_unchecked(array->storage.f64_items[index]), tmp);
   }
   if (repr == HEY_ARRAY_REPR_BOOL) {
     return (HeyValue *)(array->storage.bool_items[index] ? &hey_borrowed_index_true : &hey_borrowed_index_false);
@@ -3629,9 +3638,17 @@ HeyValue *hey_llvm_json_get_index_borrowed_value(HeyValue *collection, long inde
   return &array->storage.items[index];
 }
 
-HeyValue *hey_llvm_index_read_index_borrowed_value(HeyValue *collection, long index) {
+HeyValue *hey_llvm_json_get_index_borrowed_value(HeyValue *collection, long index) {
+  return hey_llvm_json_get_index_borrowed_into(collection, index, NULL);
+}
+
+HeyValue *hey_llvm_index_read_index_borrowed_into(HeyValue *collection, long index, HeyValue *tmp) {
   if (!hey_index_position_in_range(collection, index)) return (HeyValue *)&hey_borrowed_index_nil;
-  return hey_llvm_json_get_index_borrowed_value(collection, index);
+  return hey_llvm_json_get_index_borrowed_into(collection, index, tmp);
+}
+
+HeyValue *hey_llvm_index_read_index_borrowed_value(HeyValue *collection, long index) {
+  return hey_llvm_index_read_index_borrowed_into(collection, index, NULL);
 }
 
 /* MIR's string-concat-i64 plan: prefix + the decimal digits of value + suffix, returned as a fresh owned box --
@@ -3679,6 +3696,58 @@ HeyValue *hey_llvm_json_values_value(HeyValue *collection) {
 HeyValue *hey_llvm_json_entries_value(HeyValue *collection) {
   if (!collection) return hey_llvm_box_value(hey_json_empty_array());
   return hey_llvm_box_value(hey_json_entries_borrowed(collection));
+}
+
+int64_t hey_llvm_json_next_slot_i64(HeyValue *collection, int64_t from_slot) {
+  if (!collection || collection->kind != HEY_JSON || !collection->as.json_value || from_slot < 0) return -1;
+  HeyJsonObject *obj = collection->as.json_value;
+  uint32_t end = (uint32_t)hey_json_object_count(obj);
+  if ((uint64_t)from_slot >= (uint64_t)end) return -1;
+  uint32_t live = hey_json_live_index_from(obj, (uint32_t)from_slot, end);
+  return (live < end) ? (int64_t)live : -1;
+}
+
+HeyStr hey_llvm_json_slot_key_str(HeyValue *collection, int64_t slot) {
+  if (!collection || collection->kind != HEY_JSON || !collection->as.json_value || slot < 0) {
+    hey_runtime_error("object slot key expects a JSON object and valid slot");
+    return hey_str_empty();
+  }
+  HeyJsonObject *obj = collection->as.json_value;
+  uint32_t end = (uint32_t)hey_json_object_count(obj);
+  if ((uint64_t)slot >= (uint64_t)end) {
+    hey_runtime_error("object slot key index out of range");
+    return hey_str_empty();
+  }
+  const char *key = hey_json_key_at(obj, (uint32_t)slot);
+  if (!key) {
+    hey_runtime_error("object slot key refers to an empty slot");
+    return hey_str_empty();
+  }
+  size_t klen = hey_json_key_length_at(obj, (uint32_t)slot);
+  if (klen <= HEY_STR_INLINE_MAX) {
+    return hey_str_from_bytes(key, klen);
+  }
+  if (!obj->keys_borrowed && !hey_json_object_is_shaped(obj) && !hey_json_object_is_flat(obj)) {
+    hey_sds_retain((char *)(uintptr_t)key);
+    return hey_str_adopt_sds((char *)(uintptr_t)key);
+  }
+  return hey_str_from_bytes(key, klen);
+}
+
+HeyValue *hey_llvm_json_slot_value_value(HeyValue *collection, int64_t slot) {
+  if (!collection || collection->kind != HEY_JSON || !collection->as.json_value || slot < 0) {
+    hey_runtime_error("object slot value expects a JSON object and valid slot");
+    return hey_llvm_box_value(hey_nil());
+  }
+  HeyJsonObject *obj = collection->as.json_value;
+  uint32_t end = (uint32_t)hey_json_object_count(obj);
+  if ((uint64_t)slot >= (uint64_t)end) {
+    hey_runtime_error("object slot value index out of range");
+    return hey_llvm_box_value(hey_nil());
+  }
+  HeyValue tmp;
+  HeyValue *vp = hey_json_value_at_into(obj, (uint32_t)slot, &tmp);
+  return hey_llvm_box_value(vp ? hey_value_clone(*vp) : hey_nil());
 }
 
 /* The compiled lane's window on hey_json_dot_property -- SAME own-key rule and SAME fallback table, so
@@ -6103,10 +6172,31 @@ HeyValue *hey_llvm_to_s_borrowed_value(HeyValue *value) {
 }
 
 HeyStr hey_llvm_to_s_value_string(HeyValue *value) {
+  if (!value) return hey_str_from_bytes("nil", 3u);
+  if (value->kind == HEY_STRING) {
+    return hey_value_to_heystr_owned(value);
+  }
+  if (value->kind == HEY_INT) {
+    char buf[32];
+    long v = value->as.int_value;
+    char *p = buf + sizeof(buf);
+    uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1u : (uint64_t)v;
+    do {
+      *--p = (char)('0' + (uv % 10u));
+      uv /= 10u;
+    } while (uv != 0u);
+    if (v < 0) *--p = '-';
+    return hey_str_from_bytes(p, (size_t)((buf + sizeof(buf)) - p));
+  }
+  if (value->kind == HEY_BOOL) {
+    return value->as.bool_value ? hey_str_from_bytes("true", 4u) : hey_str_from_bytes("false", 5u);
+  }
+  if (value->kind == HEY_NIL) {
+    return hey_str_from_bytes("nil", 3u);
+  }
   /* The semantic conversion consumes its input and returns an owning String.
-   * Clone the borrowed payload, then move that result credit into the value ABI.
-   * In particular, a String keeps its counted bytes and an independent retain. */
-  HeyValue converted = hey_to_s_builtin(value ? hey_value_clone(*value) : hey_nil());
+   * Clone the borrowed payload, then move that result credit into the value ABI. */
+  HeyValue converted = hey_to_s_builtin(hey_value_clone(*value));
   HeyStr out = hey_value_to_heystr_owned(&converted);
   hey_value_release(converted);
   return out;
@@ -6980,9 +7070,10 @@ __attribute__((noinline)) static HeyValue *hey_llvm_array_borrow_record_field_ic
       return tmp;
     }
   }
+  HeyValue elem_tmp;
   HeyValue *elem = check_bounds
-                     ? hey_llvm_index_read_index_borrowed_value(collection, (long)index)
-                     : hey_llvm_json_get_index_borrowed_value(collection, (long)index);
+                     ? hey_llvm_index_read_index_borrowed_into(collection, (long)index, &elem_tmp)
+                     : hey_llvm_json_get_index_borrowed_into(collection, (long)index, &elem_tmp);
   return hey_llvm_field_borrow_flat_ic_into(elem, key, key_len, ic, NULL, tmp);
 }
 

@@ -101,11 +101,16 @@ private fn text_find_from(value, needle, start_byte)
 end
 
 
+private extern fn text_byte_at_ext(arg1: String, arg2: Int) = hey_llvm_text_byte_at_str_i64(heystr, int64) -> int64 range(0, 255)
+private extern fn text_byte_at_ext(arg1, arg2: Int) = hey_llvm_text_byte_at_value_i64(boxed, int64) -> int64 range(0, 255)
 private extern fn text_byte_at_ext(arg1, arg2) = hey_llvm_text_byte_at_boxed_i64(boxed, boxed) -> i64 range(0, 255)
+private extern fn text_starts_with_at_q_ext(arg1: String, arg2: String, arg3: Int) = hey_llvm_text_starts_with_at_str_i64(heystr, heystr, int64) -> bool
 private extern fn text_starts_with_at_q_ext(arg1, arg2, arg3) = hey_llvm_text_starts_with_at_boxed_i64(boxed, boxed, boxed) -> bool
+private extern fn text_find_byte_below_or2_ext(value: String, start: Int, below: Int, b1: Int, b2: Int) = hey_llvm_text_find_byte_below_or2_str_i64(heystr, int64, int64, int64, int64) -> int64
+private extern fn text_find_byte_in_set_ext(value: String, start: Int, set: String) = hey_llvm_text_find_byte_in_set_str_i64(heystr, int64, heystr) -> int64
 
 module Text
-  exposes split, split_once, find, find_from, index_of, index_of_from, starts_with?, ends_with?, byte_at, starts_with_at?, trim, trim_left, trim_right, char_count, parse_fixed, join, replace, lower, upper, escape_html, repeat, pad_left, pad_right, contains?, blank?, chomp, truncate forms: [:qualified, :unqualified, :dotted]
+  exposes split, split_once, find, find_from, index_of, index_of_from, starts_with?, ends_with?, byte_at, starts_with_at?, find_byte_below_or2, find_byte_in_set, trim, trim_left, trim_right, char_count, parse_fixed, join, replace, lower, upper, escape_html, repeat, pad_left, pad_right, contains?, blank?, chomp, truncate forms: [:qualified, :unqualified, :dotted]
   exposes slice forms: [:qualified, :dotted]
   fn split(value, separator)
     return split(value, separator)
@@ -148,15 +153,20 @@ module Text
   # The byte at offset index, as an Int from 0 to 255. Offsets are byte offsets, as for slice and len: a
   # non-ASCII character is encoded in UTF-8, so it answers one of its encoding bytes (128-255), never a code
   # point. No String is made. An index outside 0 <= index < len(value) is a runtime error.
-  fn byte_at(value, index)
-    return text_byte_at_ext(value, index)
-  end
+  extern fn byte_at(value: String, index: Int) = hey_llvm_text_byte_at_str_i64(heystr, int64) -> int64 range(0, 255)
+  extern fn byte_at(value, index: Int) = hey_llvm_text_byte_at_value_i64(boxed, int64) -> int64 range(0, 255)
+  extern fn byte_at(value, index) = hey_llvm_text_byte_at_boxed_i64(boxed, boxed) -> i64 range(0, 255)
 
   # Whether prefix occurs in value at byte offset index, without making a String. A prefix that runs past the
   # end answers false; an index outside 0 <= index <= len(value) is a runtime error.
-  fn starts_with_at?(value, prefix, index)
-    return text_starts_with_at_q_ext(value, prefix, index)
-  end
+  extern fn starts_with_at?(value: String, prefix: String, index: Int) = hey_llvm_text_starts_with_at_str_i64(heystr, heystr, int64) -> bool
+  extern fn starts_with_at?(value, prefix, index) = hey_llvm_text_starts_with_at_boxed_i64(boxed, boxed, boxed) -> bool
+
+  # First byte offset >= start where byte < below or byte == b1 or byte == b2, or -1 if none.
+  extern fn find_byte_below_or2(value: String, start: Int, below: Int, b1: Int, b2: Int) = hey_llvm_text_find_byte_below_or2_str_i64(heystr, int64, int64, int64, int64) -> int64
+
+  # First byte offset >= start whose byte appears in set, or -1 if none.
+  extern fn find_byte_in_set(value: String, start: Int, set: String) = hey_llvm_text_find_byte_in_set_str_i64(heystr, int64, heystr) -> int64
 
   fn trim(value)
     return trim(value)
@@ -204,52 +214,39 @@ module Text
     if type(value) != 'string'
       fail 'Text.escape_html expects a string'
     end
-    let n = len(value)
-    let first = -1
-    let i = 0
-    while i < n
-      let b = text_byte_at_ext(value, i)
-      if b <= 62 and (b == 38 or b == 60 or b == 62 or b == 34 or b == 39)
-        set first = i
-        set i = n
-      else
-        set i = i + 1
-      end
-    end
+    let s = to_s(value)
+    let html_set = "&<>\"'"
+    let first = text_find_byte_in_set_ext(s, 0, html_set)
     if first < 0
-      return value
+      return s
     end
-    let parts = []
-    if first > 0
-      set parts = push(parts, slice(value, 0, first))
-    end
-    let run_start = first
-    set i = first
-    while i < n
-      let c = text_byte_at_ext(value, i)
-      if c <= 62 and (c == 38 or c == 60 or c == 62 or c == 34 or c == 39)
-        if i > run_start
-          set parts = push(parts, slice(value, run_start, i - run_start))
-        end
-        if c == 38
-          set parts = push(parts, '&amp;')
-        elsif c == 60
-          set parts = push(parts, '&lt;')
-        elsif c == 62
-          set parts = push(parts, '&gt;')
-        elsif c == 34
-          set parts = push(parts, '&quot;')
-        else
-          set parts = push(parts, '&#39;')
-        end
-        set run_start = i + 1
+    let n = len(s)
+    let out = ''
+    let run_start = 0
+    let i = first
+    while i >= 0
+      if i > run_start
+        set out = out + slice(s, run_start, i - run_start)
       end
-      set i = i + 1
+      let c = text_byte_at_ext(s, i)
+      if c == 38
+        set out = out + '&amp;'
+      elsif c == 60
+        set out = out + '&lt;'
+      elsif c == 62
+        set out = out + '&gt;'
+      elsif c == 34
+        set out = out + '&quot;'
+      else
+        set out = out + '&#39;'
+      end
+      set run_start = i + 1
+      set i = text_find_byte_in_set_ext(s, run_start, html_set)
     end
     if n > run_start
-      set parts = push(parts, slice(value, run_start, n - run_start))
+      set out = out + slice(s, run_start, n - run_start)
     end
-    return join(parts, '')
+    return out
   end
 
   fn repeat(value, count)

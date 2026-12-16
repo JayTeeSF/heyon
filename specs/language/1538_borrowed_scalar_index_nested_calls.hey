@@ -1,0 +1,45 @@
+spec 'borrowed scalar array index survives >8 live nested borrow-only calls'
+  expect stdout "i64=10000000055\nf64=10057.5\nxxh64_32=db325b45ab5d5d4e\n"
+end
+
+import 'stdlib:Checksums'
+import 'stdlib:Bytes'
+
+private fn inner_i64_churn(x, y)
+  let a = [100001, 200002, 300003, 400004]
+  let b = [500005, 600006, 700007, 800008]
+  let c = [900009, 1000010, 1100011, 1200012]
+  let s = a[0] + a[1] + a[2] + a[3] + b[0] + b[1] + b[2] + b[3] + c[0] + c[1] + c[2] + c[3]
+  return x + y + (s - s)
+end
+
+private fn outer_i64_live_borrows(a0, a1, a2, a3, b0, b1, b2, b3, c0, c1)
+  let ch = inner_i64_churn(c0, c1)
+  return a0 + a1 + a2 + a3 + b0 + b1 + b2 + b3 + ch
+end
+
+private fn inner_f64_churn(x, y)
+  let a = [10.25, 20.5, 30.75, 40.25]
+  let b = [50.5, 60.75, 70.25, 80.5]
+  let c = [90.75, 100.25, 110.5, 120.75]
+  let s = a[0] + a[1] + a[2] + a[3] + b[0] + b[1] + b[2] + b[3] + c[0] + c[1] + c[2] + c[3]
+  return x + y + (s - s)
+end
+
+private fn outer_f64_live_borrows(a0, a1, a2, a3, b0, b1, b2, b3, c0, c1)
+  let ch = inner_f64_churn(c0, c1)
+  return a0 + a1 + a2 + a3 + b0 + b1 + b2 + b3 + ch
+end
+
+program
+  let ints = [1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008, 1000000009, 1000000010]
+  let isum = outer_i64_live_borrows(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7], ints[8], ints[9])
+  says 'i64=' + to_s(isum)
+
+  let floats = [1001.25, 1002.25, 1003.25, 1004.25, 1005.25, 1006.25, 1007.25, 1008.25, 1009.25, 1010.25]
+  let fsum = outer_f64_live_borrows(floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6], floats[7], floats[8], floats[9])
+  says 'f64=' + to_s(fsum)
+
+  let sample32 = Bytes.from_text("fn alpha(x)\n  return (x << 3) ^ ", 'utf-8')
+  says 'xxh64_32=' + Checksums.xxh64_hex(sample32, 0)
+end
