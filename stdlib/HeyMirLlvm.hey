@@ -3864,8 +3864,10 @@ private fn llvm_scan_fn_traits(fn_ir)
   let has_map_update = false
   let has_flat_rec = false
   let bf_vids = []
-  let bf_seen = {}
-  let s16 = HeyIr.REP_STRING16()
+  let bf_seen = []
+  for _ in 0..<len(fn_ir.values)
+    set bf_seen = push(bf_seen, false)
+  end
   for scan_b in fn_ir.blocks
     for scan_op in scan_b.operations
       if scan_op.op == HeyIr.OP_CALL() or scan_op.op == HeyIr.OP_CALL_INDIRECT()
@@ -3877,9 +3879,9 @@ private fn llvm_scan_fn_traits(fn_ir)
       if (scan_op.op == HeyIr.OP_OBJECT_SEED() or scan_op.op == HeyIr.OP_RECORD()) and has?(scan_op.attributes, 'keys')
         set has_flat_rec = true
       end
-      if scan_op.result != nil and !has?(bf_seen, to_s(scan_op.result))
+      if scan_op.result != nil and !bf_seen[scan_op.result]
         if scan_op.op == HeyIr.OP_BORROW_FIELD() or scan_op.op == HeyIr.OP_BORROW_INDEX() or (scan_op.op == HeyIr.OP_PROPERTY_READ() and has?(scan_op.attributes, 'key') and has?(scan_op.attributes, 'physical') and HeyIr.opt_bool(scan_op.attributes.physical, 'use_ic', false) and scan_op.attributes.physical.result_representation == HeyIr.REP_DYNAMIC())
-          set bf_seen = put(bf_seen, to_s(scan_op.result), true)
+          set bf_seen = put(bf_seen, scan_op.result, true)
           set bf_vids = push(bf_vids, scan_op.result)
         end
       end

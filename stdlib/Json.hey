@@ -574,240 +574,237 @@ private fn json_fail_unencodable(t)
   fail 'Json.encode refuses ' + t + '; it is a runtime resource, not data'
 end
 
-private fn json_encode_impl(root, canonical)
+private fn json_quote_str(s)
+  let esc = Text.find_byte_below_or2(s, 0, 32, 34, 92)
+  if esc < 0
+    return '"' + s + '"'
+  end
+  return '"' + json_escape_body(s, esc, len(s)) + '"'
+end
+
+private fn json_key_prefix(oq, k)
+  let esc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
+  if esc < 0
+    return oq + k + '":'
+  end
+  return oq + json_escape_body(k, esc, len(k)) + '":'
+end
+
+private fn json_encode_scalar(v, t)
+  if t == 'string'
+    return json_quote_str(to_s(v))
+  end
+  if t == 'integer'
+    return to_s(v)
+  end
+  if t == 'boolean'
+    if v
+      return 'true'
+    end
+    return 'false'
+  end
+  if t == 'nil'
+    return 'null'
+  end
+  if t == 'float'
+    return json_format_float(v)
+  end
+  if t == 'bytes'
+    return '{"$bytes":"' + Bytes.hex(v) + '"}'
+  end
+  json_fail_unencodable(t)
+  return ''
+end
+
+private fn json_flat_container_or_nil(v, vt)
+  if vt == 'array'
+    if len(v) > 0
+      return nil
+    end
+    return '[]'
+  end
+  if json_obj_next_slot_ext(v, 0) >= 0
+    return nil
+  end
+  return '{}'
+end
+
+private fn json_encode_flat_object_or_nil(cur, t, canonical)
+  if canonical or t != 'object'
+    return nil
+  end
+  let slot = json_obj_next_slot_ext(cur, 0)
+  if slot < 0
+    return '{}'
+  end
   let out = ''
-  let s_vals = nil
-  let s_keys = nil
-  let s_meta = nil
+  let first = true
+  while slot >= 0
+    let k = json_obj_slot_key_ext(cur, slot)
+    let oq = ',"'
+    if first
+      set oq = '{"'
+      set first = false
+    end
+    let kesc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
+    let ktxt = k
+    if kesc >= 0
+      set ktxt = json_escape_body(k, kesc, len(k))
+    end
+    set out = out + oq + ktxt + '":'
+    let v = json_obj_slot_val_ext(cur, slot)
+    let vt = type(v)
+    if vt == 'string'
+      let sv = to_s(v)
+      let vesc = Text.find_byte_below_or2(sv, 0, 32, 34, 92)
+      let stxt = sv
+      if vesc >= 0
+        set stxt = json_escape_body(sv, vesc, len(sv))
+      end
+      set out = out + '"' + stxt + '"'
+    elsif vt == 'integer'
+      set out = out + to_s(v)
+    elsif vt == 'array' or vt == 'object'
+      let empty = json_flat_container_or_nil(v, vt)
+      if empty == nil
+        return nil
+      end
+      set out = out + empty
+    else
+      set out = out + json_encode_scalar(v, vt)
+    end
+    set slot = json_obj_next_slot_ext(cur, slot + 1)
+  end
+  return out + '}'
+end
+
+private fn json_enter_nested(cur, t, canonical)
+  if t == 'array'
+    if len(cur) == 0
+      return {leaf: true, text: '[]'}
+    end
+    return {leaf: false, text: '[', keys: nil, meta: 1 << 2, child: cur[0]}
+  end
+  return json_enter_object(cur, canonical)
+end
+
+private fn json_enter_object(cur, canonical)
+  if !canonical
+    let s0 = json_obj_next_slot_ext(cur, 0)
+    if s0 < 0
+      return {leaf: true, text: '{}'}
+    end
+    let s1 = json_obj_next_slot_ext(cur, s0 + 1)
+    let meta = 1
+    if s1 >= 0
+      set meta = (s1 << 2) | 3
+    end
+    let k0 = json_obj_slot_key_ext(cur, s0)
+    return {leaf: false, text: json_key_prefix('{"', k0), keys: nil, meta: meta, child: json_obj_slot_val_ext(cur, s0)}
+  end
+  let ks = keys(cur)
+  if len(ks) == 0
+    return {leaf: true, text: '{}'}
+  end
+  if len(ks) > 1
+    set ks = json_sort_keys_range(ks, 0, len(ks))
+  end
+  return {leaf: false, text: json_key_prefix('{"', to_s(ks[0])), keys: ks, meta: (1 << 2) | 2, child: get(cur, ks[0])}
+end
+
+private fn json_pop_frame_slow(top, ks, meta)
+  let kind = meta & 3
+  if kind == 0
+    return {done: true, text: ']'}
+  end
+  if kind == 1
+    return {done: true, text: '}'}
+  end
+  if kind == 3
+    let rslot = meta >> 2
+    let rnext = json_obj_next_slot_ext(top, rslot + 1)
+    let rmeta = 1
+    if rnext >= 0
+      set rmeta = (rnext << 2) | 3
+    end
+    return {done: false, text: json_key_prefix(',"', json_obj_slot_key_ext(top, rslot)), meta: rmeta, child: json_obj_slot_val_ext(top, rslot)}
+  end
+  let cidx = meta >> 2
+  if cidx < len(ks)
+    return {done: false, text: json_key_prefix(',"', to_s(ks[cidx])), meta: ((cidx + 1) << 2) | 2, child: get(top, ks[cidx])}
+  end
+  return {done: true, text: '}'}
+end
+
+private fn json_encode_leaf_or_enter(cur, canonical)
+  let t = type(cur)
+  let flat = json_encode_flat_object_or_nil(cur, t, canonical)
+  if flat != nil
+    return {leaf: true, text: flat}
+  end
+  if t == 'object' or t == 'array'
+    return json_enter_nested(cur, t, canonical)
+  end
+  return {leaf: true, text: json_encode_scalar(cur, t)}
+end
+
+private fn json_encode_nested(root, canonical)
+  let out = ''
+  let s_vals = []
+  let s_keys = []
+  let s_meta = []
   let depth = -1
   let cur = root
   let have = true
   while have or depth >= 0
     if have
-      let t = type(cur)
-      if t == 'string'
-        let sv = to_s(cur)
-        let esc = Text.find_byte_below_or2(sv, 0, 32, 34, 92)
-        if esc < 0
-          set out = out + '"' + sv + '"'
-        else
-          set out = out + '"' + json_escape_body(sv, esc, len(sv)) + '"'
-        end
-        set have = false
-      elsif t == 'integer'
-        set out = out + to_s(cur)
-        set have = false
-      elsif t == 'boolean'
-        if cur
-          set out = out + 'true'
-        else
-          set out = out + 'false'
-        end
-        set have = false
-      elsif t == 'nil'
-        set out = out + 'null'
-        set have = false
-      elsif t == 'object'
-        if !canonical
-          let slot = json_obj_next_slot_ext(cur, 0)
-          if slot < 0
-            set out = out + '{}'
-            set have = false
-          else
-            let first_entry = true
-            let descended = false
-            while slot >= 0
-              let k = json_obj_slot_key_ext(cur, slot)
-              let oq = ',"'
-              if first_entry
-                set oq = '{"'
-                set first_entry = false
-              end
-              let kesc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
-              if kesc < 0
-                set out = out + oq + k + '":'
-              else
-                set out = out + oq + json_escape_body(k, kesc, len(k)) + '":'
-              end
-              let v = json_obj_slot_val_ext(cur, slot)
-              let vt = type(v)
-              if vt == 'string'
-                let sv2 = to_s(v)
-                let vesc = Text.find_byte_below_or2(sv2, 0, 32, 34, 92)
-                if vesc < 0
-                  set out = out + '"' + sv2 + '"'
-                else
-                  set out = out + '"' + json_escape_body(sv2, vesc, len(sv2)) + '"'
-                end
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'integer'
-                set out = out + to_s(v)
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'boolean'
-                if v
-                  set out = out + 'true'
-                else
-                  set out = out + 'false'
-                end
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'nil'
-                set out = out + 'null'
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'float'
-                set out = out + json_format_float(v)
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'bytes'
-                set out = out + '{"$bytes":"' + Bytes.hex(v) + '"}'
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'array' and len(v) == 0
-                set out = out + '[]'
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'object' and json_obj_next_slot_ext(v, 0) < 0
-                set out = out + '{}'
-                set slot = json_obj_next_slot_ext(cur, slot + 1)
-              elsif vt == 'array' or vt == 'object'
-                let next_slot = json_obj_next_slot_ext(cur, slot + 1)
-                if s_vals == nil
-                  set s_vals = []
-                  set s_keys = []
-                  set s_meta = []
-                end
-                set depth = depth + 1
-                set s_vals = json_stack_put_or_push(s_vals, depth, cur)
-                set s_keys = json_stack_put_or_push(s_keys, depth, nil)
-                let pmeta = 1
-                if next_slot >= 0
-                  set pmeta = (next_slot << 2) | 3
-                end
-                set s_meta = json_stack_put_or_push(s_meta, depth, pmeta)
-                set cur = v
-                set descended = true
-                set slot = -1
-              else
-                json_fail_unencodable(vt)
-              end
-            end
-            if !descended
-              set out = out + '}'
-              set have = false
-            end
-          end
-        else
-          let ks = keys(cur)
-          if len(ks) == 0
-            set out = out + '{}'
-            set have = false
-          else
-            if len(ks) > 1
-              set ks = json_sort_keys_range(ks, 0, len(ks))
-            end
-            if s_vals == nil
-              set s_vals = []
-              set s_keys = []
-              set s_meta = []
-            end
-            set depth = depth + 1
-            set s_vals = json_stack_put_or_push(s_vals, depth, cur)
-            set s_keys = json_stack_put_or_push(s_keys, depth, ks)
-            set s_meta = json_stack_put_or_push(s_meta, depth, (1 << 2) | 2)
-            let k0 = to_s(ks[0])
-            let k0e = Text.find_byte_below_or2(k0, 0, 32, 34, 92)
-            if k0e < 0
-              set out = out + '{"' + k0 + '":'
-            else
-              set out = out + '{"' + json_escape_body(k0, k0e, len(k0)) + '":'
-            end
-            set cur = get(cur, ks[0])
-          end
-        end
-      elsif t == 'array'
-        let an = len(cur)
-        if an == 0
-          set out = out + '[]'
-          set have = false
-        else
-          set out = out + '['
-          if s_vals == nil
-            set s_vals = []
-            set s_keys = []
-            set s_meta = []
-          end
-          set depth = depth + 1
-          set s_vals = json_stack_put_or_push(s_vals, depth, cur)
-          set s_keys = json_stack_put_or_push(s_keys, depth, nil)
-          set s_meta = json_stack_put_or_push(s_meta, depth, 1 << 2)
-          set cur = cur[0]
-        end
-      elsif t == 'float'
-        set out = out + json_format_float(cur)
-        set have = false
-      elsif t == 'bytes'
-        set out = out + '{"$bytes":"' + Bytes.hex(cur) + '"}'
+      let flat = json_encode_flat_object_or_nil(cur, type(cur), canonical)
+      if flat != nil
+        set out = out + flat
         set have = false
       else
-        json_fail_unencodable(t)
+        let ent = json_encode_leaf_or_enter(cur, canonical)
+        set out = out + ent.text
+        set have = !ent.leaf
+        if have
+          set depth = depth + 1
+          set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+          set s_keys = json_stack_put_or_push(s_keys, depth, ent.keys)
+          set s_meta = json_stack_put_or_push(s_meta, depth, ent.meta)
+          set cur = ent.child
+        end
       end
     else
       let meta = s_meta[depth]
-      let kind = meta & 3
-      let top = s_vals[depth]
-      if kind == 0
-        let idx = meta >> 2
-        if idx < len(top)
-          set s_meta = put(s_meta, depth, (idx + 1) << 2)
-          set out = out + ','
-          set cur = top[idx]
-          set have = true
-        else
-          set out = out + ']'
-          set s_vals = put(s_vals, depth, nil)
-          set depth = depth - 1
-        end
-      elsif kind == 1
-        set out = out + '}'
-        set s_vals = put(s_vals, depth, nil)
-        set depth = depth - 1
-      elsif kind == 3
-        let rslot = meta >> 2
-        let rnext = json_obj_next_slot_ext(top, rslot + 1)
-        let rmeta = 1
-        if rnext >= 0
-          set rmeta = (rnext << 2) | 3
-        end
-        set s_meta = put(s_meta, depth, rmeta)
-        let rk = json_obj_slot_key_ext(top, rslot)
-        let rke = Text.find_byte_below_or2(rk, 0, 32, 34, 92)
-        if rke < 0
-          set out = out + ',"' + rk + '":'
-        else
-          set out = out + ',"' + json_escape_body(rk, rke, len(rk)) + '":'
-        end
-        set cur = json_obj_slot_val_ext(top, rslot)
+      if (meta & 3) == 0 and (meta >> 2) < len(s_vals[depth])
+        set s_meta = put(s_meta, depth, ((meta >> 2) + 1) << 2)
+        set out = out + ','
+        set cur = s_vals[depth][meta >> 2]
         set have = true
       else
-        let cidx = meta >> 2
-        let cks = s_keys[depth]
-        if cidx < len(cks)
-          set s_meta = put(s_meta, depth, ((cidx + 1) << 2) | 2)
-          let ck = to_s(cks[cidx])
-          let cke = Text.find_byte_below_or2(ck, 0, 32, 34, 92)
-          if cke < 0
-            set out = out + ',"' + ck + '":'
-          else
-            set out = out + ',"' + json_escape_body(ck, cke, len(ck)) + '":'
-          end
-          set cur = get(top, cks[cidx])
-          set have = true
-        else
-          set out = out + '}'
+        let step = json_pop_frame_slow(s_vals[depth], s_keys[depth], meta)
+        set out = out + step.text
+        set have = !step.done
+        if step.done
           set s_vals = put(s_vals, depth, nil)
           set s_keys = put(s_keys, depth, nil)
           set depth = depth - 1
+        else
+          set s_meta = put(s_meta, depth, step.meta)
+          set cur = step.child
         end
       end
     end
   end
   return out
+end
+
+private fn json_encode_impl(root, canonical)
+  let flat_root = json_encode_flat_object_or_nil(root, type(root), canonical)
+  if flat_root != nil
+    return flat_root
+  end
+  return json_encode_nested(root, canonical)
 end
 
 private fn json_skip_ws(buf, pos, n)

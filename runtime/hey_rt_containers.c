@@ -3745,6 +3745,10 @@ HeyValue *hey_llvm_json_slot_value_value(HeyValue *collection, int64_t slot) {
     hey_runtime_error("object slot value index out of range");
     return hey_llvm_box_value(hey_nil());
   }
+  if (!hey_json_key_at(obj, (uint32_t)slot)) {
+    hey_runtime_error("object slot value refers to an empty slot");
+    return hey_llvm_box_value(hey_nil());
+  }
   HeyValue tmp;
   HeyValue *vp = hey_json_value_at_into(obj, (uint32_t)slot, &tmp);
   return hey_llvm_box_value(vp ? hey_value_clone(*vp) : hey_nil());
@@ -7163,9 +7167,10 @@ __attribute__((noinline)) static int64_t hey_llvm_array_get_record_field_i64_ic_
     hey_frame_cleanup_pop(&mframe);
     return out;
   }
+  HeyValue elem_tmp;
   HeyValue *elem = check_bounds
-                     ? hey_llvm_index_read_index_borrowed_value(collection, (long)index)
-                     : hey_llvm_json_get_index_borrowed_value(collection, (long)index);
+                     ? hey_llvm_index_read_index_borrowed_into(collection, (long)index, &elem_tmp)
+                     : hey_llvm_json_get_index_borrowed_into(collection, (long)index, &elem_tmp);
   return hey_llvm_field_dot_i64_flat_ic(elem, key, key_len, ic, NULL);
 }
 
@@ -7232,9 +7237,10 @@ __attribute__((noinline)) static HeyValue *hey_llvm_array_get_record_field_val_i
     hey_frame_cleanup_pop(&mframe);
     return out;
   }
+  HeyValue elem_tmp;
   HeyValue *elem = check_bounds
-                     ? hey_llvm_index_read_index_borrowed_value(collection, (long)index)
-                     : hey_llvm_json_get_index_borrowed_value(collection, (long)index);
+                     ? hey_llvm_index_read_index_borrowed_into(collection, (long)index, &elem_tmp)
+                     : hey_llvm_json_get_index_borrowed_into(collection, (long)index, &elem_tmp);
   return hey_llvm_field_get_flat_ic(elem, key, key_len, ic, NULL);
 }
 

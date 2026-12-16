@@ -1582,15 +1582,18 @@ end
 private fn c_emit_fn_locals_and_cf(emitter, lines_in, fn_ir, prep, has_cf, lazy_mi_cf)
   let lines = lines_in
   let max_argv = 0
-  let bf_seen = {}
+  let bf_seen = []
+  for _ in 0..<len(fn_ir.values)
+    set bf_seen = push(bf_seen, false)
+  end
   let bf_vids = []
   for scan_b in fn_ir.blocks
     for scan_op in scan_b.operations
       if (scan_op.op == HeyIr.OP_CALL_INDIRECT() or scan_op.op == HeyIr.OP_ACTOR_SPAWN() or scan_op.op == HeyIr.OP_ACTOR_SUPERVISE()) and len(scan_op.operands) > max_argv
         set max_argv = len(scan_op.operands)
       end
-      if scan_op.result != nil and (scan_op.op == HeyIr.OP_BORROW_FIELD() or scan_op.op == HeyIr.OP_BORROW_INDEX()) and !has?(bf_seen, to_s(scan_op.result))
-        set bf_seen = put(bf_seen, to_s(scan_op.result), true)
+      if scan_op.result != nil and (scan_op.op == HeyIr.OP_BORROW_FIELD() or scan_op.op == HeyIr.OP_BORROW_INDEX()) and !bf_seen[scan_op.result]
+        set bf_seen = put(bf_seen, scan_op.result, true)
         set bf_vids = push(bf_vids, scan_op.result)
       end
     end
