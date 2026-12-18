@@ -1,0 +1,50 @@
+spec 'GAP-W3 & ADV-V019-02: Ehy.render_page_with streaming parity and pre-split set/return guard'
+  expect stdout "streamable=OK\ncond=OK\nlet=OK\nset_file=[DEF]MID[DEF]\nset_page=[DEF]MID[DEF]\nret_early=OK\nret_normal=OK\n"
+end
+
+import 'stdlib:Ehy'
+
+program
+  let b = {title: 'Hi', name: 'World', footer: 'Bye'}
+  let c1 = Ehy.render_file_with('specs/language/support/ehy_1543/view.ehey', b)
+  let p1 = Ehy.render_page_with('specs/language/support/ehy_1543/view.ehey', 'specs/language/support/ehy_1543/layout.ehey', b)
+  let e1 = Ehy.render_file_with('specs/language/support/ehy_1543/layout.ehey', {...b, content: c1})
+  if p1 != e1
+    fail 'mismatch streamable: ' + p1 + ' vs ' + e1
+  end
+  says 'streamable=OK'
+
+  let p2 = Ehy.render_page_with('specs/language/support/ehy_1543/view.ehey', 'specs/language/support/ehy_1543/layout_cond.ehey', b)
+  let e2 = Ehy.render_file_with('specs/language/support/ehy_1543/layout_cond.ehey', {...b, content: c1})
+  if p2 != e2
+    fail 'mismatch cond: ' + p2 + ' vs ' + e2
+  end
+  says 'cond=OK'
+
+  let p3 = Ehy.render_page_with('specs/language/support/ehy_1543/view.ehey', 'specs/language/support/ehy_1543/layout_let.ehey', b)
+  let e3 = Ehy.render_file_with('specs/language/support/ehy_1543/layout_let.ehey', {...b, content: c1})
+  if p3 != e3
+    fail 'mismatch let: ' + p3 + ' vs ' + e3
+  end
+  says 'let=OK'
+
+  let sb = {title: ''}
+  let sf = Ehy.render_file_with('specs/language/support/ehy_1543/layout_set.ehey', {...sb, content: 'MID'})
+  let sp = Ehy.render_page_with('specs/language/support/ehy_1543/mid.ehey', 'specs/language/support/ehy_1543/layout_set.ehey', sb)
+  says 'set_file=' + sf
+  says 'set_page=' + sp
+
+  let re_f = Ehy.render_file_with('specs/language/support/ehy_1543/layout_return.ehey', {early: true, content: 'MID'})
+  let re_p = Ehy.render_page_with('specs/language/support/ehy_1543/mid.ehey', 'specs/language/support/ehy_1543/layout_return.ehey', {early: true})
+  if re_f != re_p
+    fail 'mismatch return early: ' + re_f + ' vs ' + re_p
+  end
+  says 'ret_early=OK'
+
+  let rn_f = Ehy.render_file_with('specs/language/support/ehy_1543/layout_return.ehey', {early: false, content: 'MID'})
+  let rn_p = Ehy.render_page_with('specs/language/support/ehy_1543/mid.ehey', 'specs/language/support/ehy_1543/layout_return.ehey', {early: false})
+  if rn_f != rn_p
+    fail 'mismatch return normal: ' + rn_f + ' vs ' + rn_p
+  end
+  says 'ret_normal=OK'
+end
