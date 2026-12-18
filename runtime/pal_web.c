@@ -2869,10 +2869,11 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
   if (workers <= 0) workers = (long)hey_default_worker_count();
   if (workers < 1) workers = 1;
   if (workers > 64) workers = 64;
-  long handler_workers = hey_web_int_key_or(options, "handler_workers", workers);
+  long raw_handler_workers = hey_web_int_key_or(options, "handler_workers", workers);
+  long handler_workers = raw_handler_workers;
   if (handler_workers < 1) handler_workers = 1;
   if (handler_workers > 64) handler_workers = 64;
-  if (use_readiness && has_handler_workers_opt) workers = handler_workers;
+  if (use_readiness && has_handler_workers_opt && raw_handler_workers > 0) workers = handler_workers;
   long max_requests = -1;
   HeyValue max_value = hey_json_get_key_borrowed(&options, "max_requests");
   if (max_value.kind == HEY_INT) max_requests = max_value.as.int_value;

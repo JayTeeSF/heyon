@@ -4981,6 +4981,7 @@ static void hey_worker_pool_start(void) {
   hey_worker_pool.starts = (HeyWorkerStart *)starts;
   size_t runq_bytes = sizeof(HeyRunQueue) * count;
   void *runqs = (runq_bytes >= 16384u) ? calloc(1, runq_bytes) : NULL;
+  if (runqs && ((uintptr_t)runqs & (HEY_RUNQ_LINE - 1u)) != 0) { free(runqs); runqs = NULL; }
   if (!runqs) {
     if (posix_memalign(&runqs, HEY_RUNQ_LINE, runq_bytes) != 0 || !runqs) { fprintf(stderr, "hey: out of memory for worker run queues\n"); abort(); }
     memset(runqs, 0, runq_bytes);
