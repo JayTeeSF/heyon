@@ -1935,6 +1935,17 @@ private fn sml_lower_function_carrier(function, base_state, bindings_2d, escaped
   end
   let target = sml_target(function.target)
   let fn_record = {scope: function.scope, target: target, parameters: parameter_refs, result_type: sml_mir_type(function.result_type), signature: nil, values: finished.value.values, blocks: blocks, entry: entry_blk}
+  if has?(function, 'consume_first_param') and function.consume_first_param == true and len(parameter_refs) > 0
+    let pmodes = []
+    for pi in 0..<len(parameter_refs)
+      if pi == 0
+        set pmodes = push(pmodes, HeyIr.OWN_CONSUME())
+      else
+        set pmodes = push(pmodes, HeyIr.OWN_BORROW())
+      end
+    end
+    set fn_record = put(fn_record, 'parameter_modes', pmodes)
+  end
   if has?(function, 'private') and function.private == true and sml_get_2d(escaped, function.target.unit_id, function.target.function_id) != true
     set fn_record = put(fn_record, 'private', true)
   end

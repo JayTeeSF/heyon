@@ -274,6 +274,48 @@ private fn ehy_registry_entries_of_kind_value(entries, kind)
   return out
 end
 
+private fn ehy_registry_let_value(name, value)
+  let span = ehy_registry_span_value()
+  return HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(span, name, value), HeyFinalSyntaxNodes.make_binding_decl(span, name, nil))
+end
+
+private fn ehy_registry_dispatch_file_into(entries)
+  let acc = []
+  let span = ehy_registry_span_value()
+  for entry in entries
+    let test = HeyFinalSyntaxNodes.make_infix_expr(span, '==', ehy_registry_name_value('key'), ehy_registry_string_value(entry.key))
+    let call = ehy_registry_call_value(entry.module, 'render_into', [ehy_registry_name_value('out'), ehy_registry_name_value('locals')])
+    set acc = push(acc, HeyFinalSyntaxNodes.make_if_stmt(span, test, [ehy_registry_return_value(call)], []))
+  end
+  return push(acc, ehy_registry_refusal_value('file', 'key'))
+end
+
+private fn ehy_registry_page_body(file_entries, file_keys)
+  let span = ehy_registry_span_value()
+  let vk_call = ehy_registry_call_value('EhyKeys', 'file_key', [ehy_registry_name_value('view_path'), ehy_registry_list_value(file_keys)])
+  let lk_call = ehy_registry_call_value('EhyKeys', 'file_key', [ehy_registry_name_value('layout_path'), ehy_registry_list_value(file_keys)])
+  let body = [ehy_registry_let_value('view_key', vk_call)]
+  let vk_empty = HeyFinalSyntaxNodes.make_infix_expr(span, '==', ehy_registry_name_value('view_key'), ehy_registry_string_value(''))
+  set body = push(body, HeyFinalSyntaxNodes.make_if_stmt(span, vk_empty, [ehy_registry_refusal_value('file', 'view_path')], []))
+  set body = push(body, ehy_registry_let_value('layout_key', lk_call))
+  for entry in file_entries
+    let test = HeyFinalSyntaxNodes.make_infix_expr(span, '==', ehy_registry_name_value('layout_key'), ehy_registry_string_value(entry.key))
+    let branch = []
+    if has?(entry, 'streamable') and entry.streamable == true
+      let o0 = ehy_registry_let_value('out0', ehy_registry_call_value(entry.module, 'render_prefix_into', [ehy_registry_string_value(''), ehy_registry_name_value('locals')]))
+      let o1 = ehy_registry_let_value('out1', ehy_registry_call_value('EhyProgram', 'render_file_into', [ehy_registry_name_value('out0'), ehy_registry_name_value('view_key'), ehy_registry_name_value('locals')]))
+      let o2 = ehy_registry_return_value(ehy_registry_call_value(entry.module, 'render_suffix_into', [ehy_registry_name_value('out1'), ehy_registry_name_value('locals')]))
+      set branch = [o0, o1, o2]
+    else
+      let rv = ehy_registry_let_value('rendered_view', ehy_registry_call_value('EhyProgram', 'render_file_into', [ehy_registry_string_value(''), ehy_registry_name_value('view_key'), ehy_registry_name_value('locals')]))
+      let merged = HeyFinalSyntaxNodes.make_call_expr(span, ehy_registry_name_value('put'), [ehy_registry_name_value('locals'), ehy_registry_string_value('content'), ehy_registry_name_value('rendered_view')])
+      set branch = [rv, ehy_registry_return_value(ehy_registry_call_value(entry.module, 'render', [merged]))]
+    end
+    set body = push(body, HeyFinalSyntaxNodes.make_if_stmt(span, test, branch, []))
+  end
+  return push(body, ehy_registry_refusal_value('file', 'layout_path'))
+end
+
 private fn ehy_registry_tree_value(entries)
   let span = ehy_registry_span_value()
   let forms = []
@@ -281,22 +323,34 @@ private fn ehy_registry_tree_value(entries)
     set forms = push(forms, ehy_registry_import_value(entry.import_path))
   end
   set forms = push(forms, ehy_registry_import_value('stdlib:EhyKeys'))
+  let file_entries = ehy_registry_entries_of_kind_value(entries, 'file')
+  let file_keys = ehy_registry_keys_of_kind_value(entries, 'file')
   let template_fn = ehy_registry_function_value('template', ['template'], [ehy_registry_return_value(ehy_registry_call_value('EhyKeys', 'require', [ehy_registry_name_value('template'), ehy_registry_list_value(ehy_registry_keys_of_kind_value(entries, 'text'))]))])
   let text_body = push(ehy_registry_dispatch_into([], 'template', ehy_registry_entries_of_kind_value(entries, 'text')), ehy_registry_refusal_value('text', 'template'))
   let text_fn = ehy_registry_function_value('render_text', ['template', 'locals'], text_body)
-  let key_value = ehy_registry_call_value('EhyKeys', 'file_key', [ehy_registry_name_value('path'), ehy_registry_list_value(ehy_registry_keys_of_kind_value(entries, 'file'))])
-  let key_let = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(span, 'key', key_value), HeyFinalSyntaxNodes.make_binding_decl(span, 'key', nil))
-  let file_body = push(ehy_registry_dispatch_into([key_let], 'key', ehy_registry_entries_of_kind_value(entries, 'file')), ehy_registry_refusal_value('file', 'path'))
+  let key_value = ehy_registry_call_value('EhyKeys', 'file_key', [ehy_registry_name_value('path'), ehy_registry_list_value(file_keys)])
+  let key_let = ehy_registry_let_value('key', key_value)
+  let file_body = push(ehy_registry_dispatch_into([key_let], 'key', file_entries), ehy_registry_refusal_value('file', 'path'))
   let file_fn = ehy_registry_function_value('render_file', ['path', 'locals'], file_body)
-  let program = HeyFinalSyntaxNodes.with_module_path(HeyFinalSyntaxNodes.make_module_decl(span, 'EhyProgram', [template_fn, text_fn, file_fn]), ['EhyProgram'])
+  let file_into_fn = HeyFinalSyntaxNodes.with_role(ehy_registry_function_value('render_file_into', ['out', 'key', 'locals'], ehy_registry_dispatch_file_into(file_entries)), 'ehy_consume_first')
+  let page_fn = ehy_registry_function_value('render_page', ['view_path', 'layout_path', 'locals'], ehy_registry_page_body(file_entries, file_keys))
+  let program = HeyFinalSyntaxNodes.with_module_path(HeyFinalSyntaxNodes.make_module_decl(span, 'EhyProgram', [template_fn, text_fn, file_fn, file_into_fn, page_fn]), ['EhyProgram'])
   set forms = push(forms, program)
   return ehy_registry_place_value(HeyFinalSyntaxNodes.make_syntax_tree(span, forms, [], 0), 1).value
 end
 
 private fn ehy_registry_record_text_value(entries)
-  let lines = ['ehy:program v1']
+  let lines = ['ehy:program v2']
   for entry in entries
-    set lines = push(lines, entry.kind + ' ' + Crypto.sha256_text(entry.key) + ' ' + entry.module)
+    let tag = ''
+    if entry.kind == 'file'
+      if has?(entry, 'streamable') and entry.streamable == true
+        set tag = ' stream'
+      else
+        set tag = ' plain'
+      end
+    end
+    set lines = push(lines, entry.kind + ' ' + Crypto.sha256_text(entry.key) + ' ' + entry.module + tag)
   end
   return join(lines, "\n") + "\n"
 end
@@ -613,7 +667,7 @@ private fn ehy_discover_seeds_value(index, registry_index, registry_tree)
       end
     end
   end
-  if len(fn_ids) < 3
+  if len(fn_ids) < 5
     fail 'HeyEheyTemplate: the registry unit lost its template functions'
   end
   let fn_count = len(index.fn_nodes)
@@ -622,6 +676,8 @@ private fn ehy_discover_seeds_value(index, registry_index, registry_tree)
   set roles = put(roles, fn_ids[0], ['text'])
   set roles = put(roles, fn_ids[1], ['text', nil])
   set roles = put(roles, fn_ids[2], ['file', nil])
+  set roles = put(roles, fn_ids[3], [nil, nil, nil])
+  set roles = put(roles, fn_ids[4], ['file', 'file', nil])
   set returning = put(returning, fn_ids[0], 0)
   return {roles: roles, returning: returning}
 end

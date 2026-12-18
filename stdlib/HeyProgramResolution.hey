@@ -441,11 +441,12 @@ private fn resolve_admit_ehy_value(acc, path, key)
     let parse_started = HeyPhaseProfile.span_begin('resolver_unit_parse', path)
     let forms = HeySyntaxTree.parse_template_forms(front.value.admission)
     let parse_done = HeyPhaseProfile.span_end('resolver_unit_parse', path, parse_started)
-    set store = resolve_store_put_parsed(store, path, {forms: forms, admission: front.value.admission, wrapper: front.value.wrapper})
+    let is_streamable = kind == 'file' and HeySyntaxTree.template_streamable?(forms)
+    set store = resolve_store_put_parsed(store, path, {forms: forms, admission: front.value.admission, wrapper: front.value.wrapper, streamable: is_streamable})
   end
   let held = store.parsed[path]
   let admitted = HeySyntaxTree.wrap_template_unit(held.forms, held.admission, len(acc.units), {...held.wrapper, locals: locals})
-  return {ok: true, source_text: text, admitted: admitted, template: {kind: kind, key: template_key}, store: store}
+  return {ok: true, source_text: text, admitted: admitted, template: {kind: kind, key: template_key, streamable: held.streamable}, store: store}
 end
 
 private fn resolve_ehy_unit_path?(path)
@@ -2079,13 +2080,20 @@ private fn resolve_ehy_next_state(ehy, found, unit_state, prog)
       set listed = true
     end
   end
+  let stream_by_key = {}
+  for u in unit_state.units
+    if has?(u, 'template') and u.template != nil and u.template.kind == 'file' and has?(u.template, 'streamable') and u.template.streamable == true
+      set stream_by_key = put(stream_by_key, u.template.key, true)
+    end
+  end
   let entries = []
   for key in sort(keys(files))
-    set entries = push(entries, {key: key, kind: 'file', module: HeyEheyTemplate.module_name('file', key), import_path: key})
+    let is_stream = has?(stream_by_key, key) and stream_by_key[key] == true
+    set entries = push(entries, {key: key, kind: 'file', module: HeyEheyTemplate.module_name('file', key), import_path: key, streamable: is_stream})
   end
   let inline = {}
   for import_path in sort(keys(texts))
-    set entries = push(entries, {key: texts[import_path], kind: 'text', module: HeyEheyTemplate.module_name('text', texts[import_path]), import_path: import_path})
+    set entries = push(entries, {key: texts[import_path], kind: 'text', module: HeyEheyTemplate.module_name('text', texts[import_path]), import_path: import_path, streamable: false})
     set inline = put(inline, import_path, texts[import_path])
   end
   return {entries: entries, inline: inline, locals: resolve_ehy_collect_locals(ehy, unit_state, prog), listed: listed}
@@ -2112,7 +2120,9 @@ private fn resolve_ehy_same_state?(a, b)
   for i in 0..<len(a.entries)
     let ea = a.entries[i]
     let eb = b.entries[i]
-    if ea.key != eb.key or ea.kind != eb.kind or ea.module != eb.module or ea.import_path != eb.import_path
+    let sa = has?(ea, 'streamable') and ea.streamable == true
+    let sb = has?(eb, 'streamable') and eb.streamable == true
+    if ea.key != eb.key or ea.kind != eb.kind or ea.module != eb.module or ea.import_path != eb.import_path or sa != sb
       return false
     end
   end

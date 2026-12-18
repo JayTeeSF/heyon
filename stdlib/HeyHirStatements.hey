@@ -1019,21 +1019,29 @@ private fn hhs_append_nil_return(all_nodes, all_constants, all_roots, body_refs,
   }
 end
 
-private fn hhs_wrap_template_body(function, parameters, template_builder, tlocal_specs, terminated, all_nodes, all_constants, all_selectors, body_refs, unit)
+private fn hhs_wrap_template_body(function, parameters, template_builder, tlocal_specs, is_into, terminated, all_nodes, all_constants, all_selectors, body_refs, unit)
   let nodes = all_nodes
   let consts = all_constants
   let sels = all_selectors
   let prologue = []
-  let empty_cid = {kind_id: HeyHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(consts)}
-  set consts = push(consts, {kind_id: HeyHirGraph.NK_CONSTANT_DEFINITION(), id: empty_cid, payload: {kind_id: HeyHirGraph.NK_CONST_UTF8(), value: ''}})
-  let empty_nid = len(nodes)
-  set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_CONST(), header: hhs_header(unit, empty_nid, function, HeyHirTypes.TY_STRING()), value: empty_cid})
+  let init_nid = len(nodes)
+  if is_into
+    set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, init_nid, function, HeyHirTypes.TY_STRING()), binding: parameters[0]})
+  else
+    let empty_cid = {kind_id: HeyHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(consts)}
+    set consts = push(consts, {kind_id: HeyHirGraph.NK_CONSTANT_DEFINITION(), id: empty_cid, payload: {kind_id: HeyHirGraph.NK_CONST_UTF8(), value: ''}})
+    set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_CONST(), header: hhs_header(unit, init_nid, function, HeyHirTypes.TY_STRING()), value: empty_cid})
+  end
   let b_nid = len(nodes)
-  set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_BIND(), header: hhs_header(unit, b_nid, function, HeyHirTypes.TY_STRING()), binding: template_builder, value: {kind_id: HeyHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: empty_nid}})
+  set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_BIND(), header: hhs_header(unit, b_nid, function, HeyHirTypes.TY_STRING()), binding: template_builder, value: {kind_id: HeyHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: init_nid}})
   set prologue = push(prologue, {kind_id: HeyHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: b_nid})
+  let locals_param = parameters[0]
+  if is_into
+    set locals_param = parameters[1]
+  end
   for tls in tlocal_specs
     let loc_nid = len(nodes)
-    set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, loc_nid, tls.node, HeyHirTypes.TY_VALUE()), binding: parameters[0]})
+    set nodes = push(nodes, {kind_id: HeyHirGraph.NK_HIR_BINDING_READ(), header: hhs_header(unit, loc_nid, tls.node, HeyHirTypes.TY_VALUE()), binding: locals_param})
     let key_cid = {kind_id: HeyHirGraph.NK_CONSTANT_REF(), unit_id: unit, constant_id: len(consts)}
     set consts = push(consts, {kind_id: HeyHirGraph.NK_CONSTANT_DEFINITION(), id: key_cid, payload: {kind_id: HeyHirGraph.NK_CONST_UTF8(), value: tls.name}})
     let sel_ref = {kind_id: HeyHirGraph.NK_SELECTOR_REF(), unit_id: unit, selector_id: len(sels)}
@@ -1053,6 +1061,18 @@ private fn hhs_wrap_template_body(function, parameters, template_builder, tlocal
     set full_body = push(full_body, {kind_id: HeyHirGraph.NK_HIR_REF(), unit_id: unit, hir_id: ret_nid})
   end
   return {nodes: nodes, constants: consts, selectors: sels, body: full_body, roots: hhs_collect_roots(nodes, full_body)}
+end
+
+private fn hhs_attach_projected_flags(projected, function)
+  let out = projected
+  let role = HeyFinalSyntaxNodes.role(function) + ''
+  if role == 'ehy_template_into' or role == 'ehy_consume_first'
+    set out = {...out, consume_first_param: true}
+  end
+  if HeyFinalSyntaxNodes.visibility(function) == 'private'
+    set out = {...out, private: true}
+  end
+  return out
 end
 
 private fn hhs_prepare_actor_states(anode, body_scope, visible, enriched_ctx)
@@ -1117,11 +1137,17 @@ private fn hhs_check_fn_header(function, signature, context, enriched_ctx)
 end
 
 private fn hhs_setup_template_locals(function, parameters, init_vis_in, context, enriched_ctx)
-  if HeyFinalSyntaxNodes.role(function) + '' != 'ehy_template'
-    return Result.ok({is_template: false, builder: nil, specs: [], init_vis: init_vis_in, ctx: enriched_ctx})
+  let frole = HeyFinalSyntaxNodes.role(function) + ''
+  if frole != 'ehy_template' and frole != 'ehy_template_into'
+    return Result.ok({is_template: false, is_into: false, builder: nil, specs: [], init_vis: init_vis_in, ctx: enriched_ctx})
   end
-  if len(parameters) != 1
-    return Result.error_with('hir_template_parameters', 'a template function takes exactly its locals parameter')
+  let is_into = frole == 'ehy_template_into'
+  let want_params = 1
+  if is_into
+    set want_params = 2
+  end
+  if len(parameters) != want_params
+    return Result.error_with('hir_template_parameters', 'a template function takes its expected parameters')
   end
   let fn_nid = HeyFinalSyntaxNodes.node_id(function)
   if !has?(context, 'template_builders') or fn_nid >= len(context.template_builders) or context.template_builders[fn_nid] == nil
@@ -1141,7 +1167,7 @@ private fn hhs_setup_template_locals(function, parameters, init_vis_in, context,
     set init_vis = hhs_vis_add(init_vis, tl_bind.value)
     set tlocal_specs = push(tlocal_specs, {node: tl, binding: tl_bind.value, name: HeyFinalSyntaxNodes.name(tl) + ''})
   end
-  return Result.ok({is_template: true, builder: builder, specs: tlocal_specs, init_vis: init_vis, ctx: {...enriched_ctx, template_builder: builder}})
+  return Result.ok({is_template: true, is_into: is_into, builder: builder, specs: tlocal_specs, init_vis: init_vis, ctx: {...enriched_ctx, template_builder: builder}})
 end
 
 private fn hhs_promote_tail_return(nodes_in, body_refs)
@@ -1166,7 +1192,7 @@ end
 
 private fn hhs_finalize_fn_body(function, parameters, tpl, terminated, all_nodes_in, all_constants_in, final_roots_in, body_refs_in, selectors, unit)
   if tpl.is_template
-    return hhs_wrap_template_body(function, parameters, tpl.builder, tpl.specs, terminated, all_nodes_in, all_constants_in, selectors, body_refs_in, unit)
+    return hhs_wrap_template_body(function, parameters, tpl.builder, tpl.specs, tpl.is_into, terminated, all_nodes_in, all_constants_in, selectors, body_refs_in, unit)
   end
   let all_nodes = all_nodes_in
   let all_constants = all_constants_in
@@ -1396,9 +1422,7 @@ module HeyHirStatements
     let f_roots = hhs_push_all(fin.roots, dsplit.default_roots)
     let fin1 = {...fin, roots: []}
     let projected = {kind_id: HeyHirGraph.NK_HIR_FUNCTION(), target: signature.target, scope: context.function_scope, parameters: parameters, parameter_forms: signature.parameter_forms, defaults: dsplit.parameter_defaults, result_type: HeyHirTypes.TY_UNKNOWN(), body: fin1.body}
-    if HeyFinalSyntaxNodes.visibility(function) == 'private'
-      set projected = {...projected, private: true}
-    end
+    set projected = hhs_attach_projected_flags(projected, function)
     return Result.ok({...data, unit_id: unit, constants: fin1.constants, selectors: fin1.selectors, nodes: fin1.nodes, roots: f_roots, semantic_types: hhs_root_semantics(fin1.nodes, f_roots), function: projected})
   end
 

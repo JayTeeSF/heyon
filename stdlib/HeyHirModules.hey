@@ -1052,6 +1052,17 @@ private fn hmo_verify_fn_defaults(arena, function, metadata, offset, wstate_in)
   return Result.ok(defaults)
 end
 
+private fn hmo_attach_fn_flags(fn_record, function)
+  let out = fn_record
+  if has?(function, 'consume_first_param') and function.consume_first_param == true
+    set out = {...out, consume_first_param: true}
+  end
+  if has?(function, 'private') and function.private == true
+    set out = {...out, private: true}
+  end
+  return out
+end
+
 private fn hmo_function(arena, metadata, offset)
   let function = arena.function
   let target = hmo_target(metadata, function.target)
@@ -1095,10 +1106,7 @@ private fn hmo_function(arena, metadata, offset)
     return defs_res
   end
   let fn_record = {kind_id: HeyHirGraph.NK_HIR_FUNCTION(), target: function.target, scope: function.scope, parameters: function.parameters, parameter_forms: function.parameter_forms, defaults: defs_res.value, result_type: function.result_type, body: body.value}
-  if has?(function, 'private') and function.private == true
-    set fn_record = {...fn_record, private: true}
-  end
-  return Result.ok(fn_record)
+  return Result.ok(hmo_attach_fn_flags(fn_record, function))
 end
 
 private fn hmo_worker(arena, metadata, offset)

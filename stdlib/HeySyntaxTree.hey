@@ -4474,6 +4474,140 @@ private fn hey_syntax_tree_session_entry_body_value(statements, wrapper, eval_re
   return push(body, HeyFinalSyntaxNodes.make_return_stmt(span, HeyFinalSyntaxNodes.make_object_expr(span, outcome)))
 end
 
+private fn hst_tpl_node_has_content?(value)
+  if type(value) == 'array'
+    for item in value
+      if hst_tpl_node_has_content?(item)
+        return true
+      end
+    end
+    return false
+  end
+  if !HeyFinalSyntaxNodes.node?(value)
+    return false
+  end
+  let kid = HeyFinalSyntaxNodes.kind_id(value)
+  if (kid == HeyFinalSyntaxNodes.NK_NAME_EXPR() or kid == HeyFinalSyntaxNodes.NK_BINDING_DECL()) and HeyFinalSyntaxNodes.name(value) + '' == 'content'
+    return true
+  end
+  return hst_tpl_node_has_content?(value.slots)
+end
+
+private fn hst_tpl_node_has_binding?(value)
+  if type(value) == 'array'
+    for item in value
+      if hst_tpl_node_has_binding?(item)
+        return true
+      end
+    end
+    return false
+  end
+  if !HeyFinalSyntaxNodes.node?(value)
+    return false
+  end
+  let kid = HeyFinalSyntaxNodes.kind_id(value)
+  if kid == HeyFinalSyntaxNodes.NK_LET_STMT() or kid == HeyFinalSyntaxNodes.NK_JOB_DECL() or kid == HeyFinalSyntaxNodes.NK_FUNCTION_DECL()
+    return true
+  end
+  return hst_tpl_node_has_binding?(value.slots)
+end
+
+private fn hst_tpl_is_content_output?(stmt)
+  if !HeyFinalSyntaxNodes.node?(stmt) or HeyFinalSyntaxNodes.kind_id(stmt) != 67
+    return false
+  end
+  let expr = HeyFinalSyntaxNodes.expression(stmt)
+  return HeyFinalSyntaxNodes.node?(expr) and HeyFinalSyntaxNodes.kind_id(expr) == HeyFinalSyntaxNodes.NK_NAME_EXPR() and HeyFinalSyntaxNodes.name(expr) + '' == 'content'
+end
+
+private fn hst_tpl_split_index(forms)
+  let hit = -1
+  let i = 0
+  while i < len(forms)
+    if hst_tpl_is_content_output?(forms[i])
+      if hit >= 0
+        return -1
+      end
+      set hit = i
+    elsif hst_tpl_node_has_content?(forms[i])
+      return -1
+    elsif hit < 0 and hst_tpl_node_has_binding?(forms[i])
+      return -1
+    end
+    set i = i + 1
+  end
+  return hit
+end
+
+private fn hst_tpl_empty_str(span)
+  let n = HeyFinalSyntaxNodes.make_literal_expr(span, 'STRING', '')
+  return HeyFinalSyntaxNodes.with_raw(HeyFinalSyntaxNodes.with_literal_flavor(HeyFinalSyntaxNodes.with_decoded_value(n, ''), 'raw_string'), true)
+end
+
+private fn hst_tpl_make_fn(span, name, param_names, body, role, local_names)
+  let params = []
+  for pn in param_names
+    set params = push(params, HeyFinalSyntaxNodes.make_parameter(span, pn, ''))
+  end
+  let f = HeyFinalSyntaxNodes.make_function_decl(span, name, params, body, '')
+  set f = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.with_visibility(f, 'public'), HeyFinalSyntaxNodes.make_binding_decl(span, name, nil))
+  if len(local_names) > 0
+    let decls = []
+    for ln in local_names
+      set decls = push(decls, HeyFinalSyntaxNodes.make_binding_decl(span, ln, nil))
+    end
+    set f = HeyFinalSyntaxNodes.with_template_locals(f, decls)
+  end
+  if len(role) > 0
+    set f = HeyFinalSyntaxNodes.with_role(f, role)
+  end
+  return f
+end
+
+private fn hst_tpl_call_self(span, mod_name, fn_name, args)
+  return HeyFinalSyntaxNodes.make_receiver_call_expr(span, HeyFinalSyntaxNodes.make_name_expr(span, mod_name), fn_name, args)
+end
+
+private fn hst_tpl_let_stmt(span, name, val)
+  return HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(span, name, val), HeyFinalSyntaxNodes.make_binding_decl(span, name, nil))
+end
+
+private fn hst_tpl_slice_forms(forms, start_i, end_i)
+  let out = []
+  let i = start_i
+  while i < end_i
+    set out = push(out, forms[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn hst_tpl_build_members(span, mod_name, forms, wrapper)
+  let p_loc = wrapper.parameter_name
+  let p_out = '__ehy_out'
+  let render_call = hst_tpl_call_self(span, mod_name, 'render_into', [hst_tpl_empty_str(span), HeyFinalSyntaxNodes.make_name_expr(span, p_loc)])
+  let render_fn = hst_tpl_make_fn(span, wrapper.function_name, [p_loc], [HeyFinalSyntaxNodes.make_return_stmt(span, render_call)], '', [])
+  let k = hst_tpl_split_index(forms)
+  if k < 0
+    let into_fn = hst_tpl_make_fn(span, 'render_into', [p_out, p_loc], forms, 'ehy_template_into', wrapper.locals)
+    return [into_fn, render_fn]
+  end
+  let outer_locals = []
+  for ln in wrapper.locals
+    if ln != 'content'
+      set outer_locals = push(outer_locals, ln)
+    end
+  end
+  let pfx_fn = hst_tpl_make_fn(span, 'render_prefix_into', [p_out, p_loc], hst_tpl_slice_forms(forms, 0, k), 'ehy_template_into', outer_locals)
+  let mid_fn = hst_tpl_make_fn(span, 'render_mid_into', [p_out, p_loc], [forms[k]], 'ehy_template_into', ['content'])
+  let sfx_fn = hst_tpl_make_fn(span, 'render_suffix_into', [p_out, p_loc], hst_tpl_slice_forms(forms, k + 1, len(forms)), 'ehy_template_into', outer_locals)
+  let lp = hst_tpl_let_stmt(span, '__ehy_p', hst_tpl_call_self(span, mod_name, 'render_prefix_into', [HeyFinalSyntaxNodes.make_name_expr(span, p_out), HeyFinalSyntaxNodes.make_name_expr(span, p_loc)]))
+  let lm = hst_tpl_let_stmt(span, '__ehy_m', hst_tpl_call_self(span, mod_name, 'render_mid_into', [HeyFinalSyntaxNodes.make_name_expr(span, '__ehy_p'), HeyFinalSyntaxNodes.make_name_expr(span, p_loc)]))
+  let rs = HeyFinalSyntaxNodes.make_return_stmt(span, hst_tpl_call_self(span, mod_name, 'render_suffix_into', [HeyFinalSyntaxNodes.make_name_expr(span, '__ehy_m'), HeyFinalSyntaxNodes.make_name_expr(span, p_loc)]))
+  let into_fn = hst_tpl_make_fn(span, 'render_into', [p_out, p_loc], [lp, lm, rs], 'ehy_consume_first', [])
+  return [pfx_fn, mid_fn, sfx_fn, into_fn, render_fn]
+end
+
 module HeySyntaxTree
   fn print_source(tree)
     return hey_syntax_tree_print_source_value(tree)
@@ -4515,17 +4649,15 @@ module HeySyntaxTree
     return hey_syntax_tree_parse_tokens_mode_value(admission.tokens, {...admission, template: true})
   end
 
+  fn template_streamable?(parsed)
+    return hst_tpl_split_index(HeyFinalSyntaxNodes.forms(parsed)) >= 0
+  end
+
   fn wrap_template_unit(parsed, admission, unit_id, wrapper)
     let span = wrapper.span
-    let locals = []
-    for name in wrapper.locals
-      set locals = push(locals, HeyFinalSyntaxNodes.make_binding_decl(span, name, nil))
-    end
-    let parameter = HeyFinalSyntaxNodes.make_parameter(span, wrapper.parameter_name, '')
-    let wrapper_fn = HeyFinalSyntaxNodes.make_function_decl(span, wrapper.function_name, [parameter], HeyFinalSyntaxNodes.forms(parsed), '')
-    set wrapper_fn = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.with_visibility(wrapper_fn, 'public'), HeyFinalSyntaxNodes.make_binding_decl(span, wrapper.function_name, nil))
-    set wrapper_fn = HeyFinalSyntaxNodes.with_role(HeyFinalSyntaxNodes.with_template_locals(wrapper_fn, locals), 'ehy_template')
-    let wrapper_module = HeyFinalSyntaxNodes.with_module_path(HeyFinalSyntaxNodes.make_module_decl(span, wrapper.module_name, [wrapper_fn]), [wrapper.module_name])
+    let forms = HeyFinalSyntaxNodes.forms(parsed)
+    let members = hst_tpl_build_members(span, wrapper.module_name, forms, wrapper)
+    let wrapper_module = HeyFinalSyntaxNodes.with_module_path(HeyFinalSyntaxNodes.make_module_decl(span, wrapper.module_name, members), [wrapper.module_name])
     let tree = HeyFinalSyntaxNodes.make_syntax_tree(span, [wrapper_module], HeyFinalSyntaxNodes.diagnostics(parsed), len(admission.tokens))
     return hey_syntax_tree_admit_built_value(tree, admission.source_text, unit_id)
   end

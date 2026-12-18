@@ -1510,9 +1510,15 @@ private fn facts_init_escape_tables(functions, offsets, heap_flags)
     let modes = []
     let escapes = []
     let p_pubs = []
-    for pid in function.parameters
+    let has_preset = has?(function, 'parameter_modes') and type(function.parameter_modes) == 'array'
+    for pk in 0..<len(function.parameters)
+      let pid = function.parameters[pk]
       if heap_flags[offset + pid]
-        set modes = push(modes, HeyIr.OWN_BORROW())
+        let pmode = HeyIr.OWN_BORROW()
+        if has_preset and pk < len(function.parameter_modes)
+          set pmode = HeyIr.own_id(function.parameter_modes[pk])
+        end
+        set modes = push(modes, pmode)
       else
         set modes = push(modes, HeyIr.OWN_NONE())
       end

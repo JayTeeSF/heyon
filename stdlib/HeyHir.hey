@@ -563,7 +563,11 @@ private fn hctx_classify_let_row(row, kid, parent_k, is_binder, prepared, scopes
     return {ok: true, sem: HeyHirTypes.TY_VALUE(), shared: true, force_mut: false, job: false, provider: {kind_id: HeyHirGraph.NK_BINDING_REF(), unit_id: row.target_unit_id, declaration_id: row.target_declaration_id}}
   elsif kid == HeyFinalSyntaxNodes.NK_BINDING_DECL() and parent_k == HeyFinalSyntaxNodes.NK_FUNCTION_DECL() and !is_binder
     let pid = prepared.parent_ids[row.node_id]
-    if pid >= 0 and HeyFinalSyntaxNodes.role(prepared.nodes[pid]) + '' == 'ehy_template' and scopes[row.scope_id].kind == HeyFinalSyntaxNames.SCOPE_FUNCTION()
+    let prole = ''
+    if pid >= 0
+      set prole = HeyFinalSyntaxNodes.role(prepared.nodes[pid]) + ''
+    end
+    if pid >= 0 and (prole == 'ehy_template' or prole == 'ehy_template_into') and scopes[row.scope_id].kind == HeyFinalSyntaxNames.SCOPE_FUNCTION()
       return {ok: true, sem: HeyHirTypes.TY_VALUE(), shared: false, force_mut: false, job: false, provider: nil}
     end
   end
@@ -597,8 +601,17 @@ private fn hctx_classify_binding_row(row, prepared, scopes)
   elsif row.role == HeyFinalSyntaxNames.ROLE_PARAMETER() and kid == HeyFinalSyntaxNodes.NK_PARAMETER() and (parent_k == HeyFinalSyntaxNodes.NK_FUNCTION_DECL() or parent_k == HeyFinalSyntaxNodes.NK_WORKER_DECL() or parent_k == HeyFinalSyntaxNodes.NK_ACTOR_DECL())
     let psem = HeyHirTypes.TY_VALUE()
     let pid = prepared.parent_ids[row.node_id]
-    if pid >= 0 and parent_k == HeyFinalSyntaxNodes.NK_FUNCTION_DECL() and HeyFinalSyntaxNodes.linkage(prepared.nodes[pid]) == 'extern'
-      set psem = hctx_extern_type(node)
+    if pid >= 0 and parent_k == HeyFinalSyntaxNodes.NK_FUNCTION_DECL()
+      let pfn = prepared.nodes[pid]
+      let pfn_role = HeyFinalSyntaxNodes.role(pfn) + ''
+      if HeyFinalSyntaxNodes.linkage(pfn) == 'extern'
+        set psem = hctx_extern_type(node)
+      elsif pfn_role == 'ehy_template_into' or pfn_role == 'ehy_consume_first'
+        let fparams = HeyFinalSyntaxNodes.parameters(pfn)
+        if len(fparams) > 0 and HeyFinalSyntaxNodes.node_id(fparams[0]) == row.node_id
+          set psem = HeyHirTypes.TY_STRING()
+        end
+      end
     end
     return {ok: true, sem: psem, shared: false, force_mut: false, job: false, provider: nil}
   elsif row.role == HeyFinalSyntaxNames.ROLE_STATE() and bd and parent_k == HeyFinalSyntaxNodes.NK_STATE_STMT()
@@ -637,7 +650,9 @@ private fn hctx_alloc_template_builders(unit_id, prepared, bindings_in, start_de
   let template_builders = hctx_empty(len(prepared.nodes), nil)
   let next_decl_id = start_decl_id
   for pnode in prepared.nodes
-    if pnode != nil and HeyFinalSyntaxNodes.kind_id(pnode) == HeyFinalSyntaxNodes.NK_FUNCTION_DECL() and HeyFinalSyntaxNodes.role(pnode) + '' == 'ehy_template'
+    if pnode != nil and HeyFinalSyntaxNodes.kind_id(pnode) == HeyFinalSyntaxNodes.NK_FUNCTION_DECL()
+      let pn_role = HeyFinalSyntaxNodes.role(pnode) + ''
+      if pn_role == 'ehy_template' or pn_role == 'ehy_template_into'
       let fn_nid = HeyFinalSyntaxNodes.node_id(pnode)
       let fn_scope = prepared.function_scopes[fn_nid]
       if fn_scope != nil
@@ -645,6 +660,7 @@ private fn hctx_alloc_template_builders(unit_id, prepared, bindings_in, start_de
         set next_decl_id = next_decl_id + 1
         set bindings = push(bindings, {kind_id: HeyHirGraph.NK_HIR_BINDING(), id: b_id, scope: fn_scope, origin: hctx_origin(pnode), semantic_type: HeyHirTypes.TY_STRING(), mutable: true, label: '__template_output'})
         set template_builders = put(template_builders, fn_nid, b_id)
+      end
       end
     end
   end
