@@ -1000,6 +1000,7 @@ HeyValue *hey_llvm_json_get_index_borrowed_into(HeyValue *collection, long index
 void hey_llvm_fail_float_not_finite(void);
 void hey_llvm_fail_float_zero_divisor(void);
 HeyValue *hey_llvm_fail_arithmetic_value(HeyValue *message);
+double hey_llvm_sqrt_f64(double x);
 void hey_llvm_safepoint_check(uint32_t site);
 void hey_mir_rt_loop_safepoint(uint32_t site);
 HeyValue *hey_llvm_index_read_value(HeyValue *collection, HeyValue *key);

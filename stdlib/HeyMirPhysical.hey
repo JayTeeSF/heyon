@@ -1599,6 +1599,20 @@ private fn physical_container_push(state, operation)
   return physical_emit(conv.state, pop_op, conv.operands, {...physical_cow_op_contract([recv_rep, HeyIr.REP_DYNAMIC()], recv_rep, out_tp, [1]), fkind: HeyIr.FK_PUSH()})
 end
 
+private fn physical_array_put_out_type(recv_tp, wanted_tp, val_tp)
+  if physical_array_type?(wanted_tp) and wanted_tp != HeyHirTypes.TY_ARRAY()
+    return wanted_tp
+  end
+  if recv_tp == HeyHirTypes.TY_INT_ARRAY() and val_tp == HeyHirTypes.TY_INT()
+    return recv_tp
+  elsif recv_tp == HeyHirTypes.TY_FLOAT_ARRAY() and val_tp == HeyHirTypes.TY_FLOAT()
+    return recv_tp
+  elsif recv_tp == HeyHirTypes.TY_BOOL_ARRAY() and val_tp == HeyHirTypes.TY_BOOL()
+    return recv_tp
+  end
+  return HeyHirTypes.TY_ARRAY()
+end
+
 private fn physical_container_put_array(state, operation, recv_tp, out_tp)
   let key_v = state.values[operation.operands[1]]
   let val_v = state.values[operation.operands[2]]
@@ -1610,20 +1624,20 @@ private fn physical_container_put_array(state, operation, recv_tp, out_tp)
   if key_v.type == int_t and HeyIntRanges.fits_i64?(key_v.range)
     if val_v.type == int_t and (val_v.representation == i64 or HeyIntRanges.fits_i64?(val_v.range))
       let conv = physical_operands(state, operation, [physical_slot(recv_tp, arr, false), physical_slot(int_t, i64, false), physical_slot(int_t, i64, false)])
-      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, i64], arr, out_tp, [2]), fkind: HeyIr.FK_PUT()})
+      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, i64], arr, out_tp, [2]), has_unique_fast: true, fkind: HeyIr.FK_PUT()})
     elsif val_v.type == int_t
       let conv = physical_operands(state, operation, [physical_slot(recv_tp, arr, false), physical_slot(int_t, i64, false), physical_slot(int_t, mi, false)])
-      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, mi], arr, out_tp, [2]), fkind: HeyIr.FK_PUT()})
+      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, mi], arr, out_tp, [2]), has_unique_fast: true, fkind: HeyIr.FK_PUT()})
     elsif val_v.type == HeyHirTypes.TY_FLOAT()
       let conv = physical_operands(state, operation, [physical_slot(recv_tp, arr, false), physical_slot(int_t, i64, false), physical_slot(HeyHirTypes.TY_FLOAT(), HeyIr.REP_F64(), false)])
-      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, HeyIr.REP_F64()], arr, out_tp, [2]), fkind: HeyIr.FK_PUT()})
+      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, HeyIr.REP_F64()], arr, out_tp, [2]), has_unique_fast: true, fkind: HeyIr.FK_PUT()})
     elsif val_v.type == HeyHirTypes.TY_BOOL()
       let conv = physical_operands(state, operation, [physical_slot(recv_tp, arr, false), physical_slot(int_t, i64, false), physical_slot(HeyHirTypes.TY_BOOL(), HeyIr.REP_BOOL(), false)])
-      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, HeyIr.REP_BOOL()], arr, out_tp, [2]), fkind: HeyIr.FK_PUT()})
+      return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, i64, HeyIr.REP_BOOL()], arr, out_tp, [2]), has_unique_fast: true, fkind: HeyIr.FK_PUT()})
     end
   elsif key_v.type == int_t and val_v.type == int_t
     let conv = physical_operands(state, operation, [physical_slot(recv_tp, arr, false), physical_slot(int_t, mi, false), physical_slot(int_t, mi, false)])
-    return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, mi, mi], arr, out_tp, [2]), fkind: HeyIr.FK_PUT()})
+    return physical_emit(conv.state, put_op, conv.operands, {...physical_cow_op_contract([arr, mi, mi], arr, out_tp, [2]), has_unique_fast: true, fkind: HeyIr.FK_PUT()})
   end
   return nil
 end
@@ -1673,10 +1687,7 @@ private fn physical_container_put(state, operation)
   elsif physical_array_type?(recv.type)
     set recv_rep = HeyIr.REP_ARRAY()
     set recv_tp = recv.type
-    set out_tp = HeyHirTypes.TY_ARRAY()
-    if physical_array_type?(wanted.type)
-      set out_tp = wanted.type
-    end
+    set out_tp = physical_array_put_out_type(recv_tp, wanted.type, state.values[operation.operands[2]].type)
     let arr_res = physical_container_put_array(state, operation, recv_tp, out_tp)
     if arr_res != nil
       return arr_res
@@ -1795,6 +1806,12 @@ private fn physical_specialize_extern_intrinsic(state, operation, intr_op)
       let f_conv = physical_convert(state, operation.operands[0], physical_slot(HeyHirTypes.TY_FLOAT(), HeyIr.REP_F64(), false), nil, operation.origin)
       return physical_convert(f_conv.state, f_conv.value, physical_slot(wanted_v.type, wanted_v.representation, true), operation.result, operation.origin).state
     end
+  elsif intr_op == HeyIr.INTR_SQRT_F64() and arity == 1
+    let f64 = HeyIr.REP_F64()
+    let flt_t = HeyHirTypes.TY_FLOAT()
+    let conv = physical_operands(state, operation, [physical_slot(flt_t, f64, false)])
+    let contract = {...physical_op_contract([f64], f64, false, false, false), result_type: flt_t}
+    return physical_emit(conv.state, {...operation, op: HeyIr.OP_UNARY(), attributes: {...operation.attributes, operator: HeyHirTypes.OP_SQRT_F64()}}, conv.operands, contract)
   end
   return nil
 end

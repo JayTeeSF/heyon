@@ -714,13 +714,97 @@ private fn llvm_dense_body_set_mi()
   ], "\n")
 end
 
+private fn llvm_dense_body_get_f64()
+  return join([
+    'define private double @.hey.dget.f64(ptr %c, ptr %items, i64 %cnt, i64 %idx) alwaysinline {',
+    'entry:',
+    '  %ok = icmp ult i64 %idx, %cnt',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:',
+    '  %gp = getelementptr inbounds double, ptr %items, i64 %idx',
+    '  %v = load double, ptr %gp, align 8',
+    '  ret double %v',
+    'slow:',
+    '  %sv = tail call double @hey_llvm_array_get_f64(ptr %c, i64 %idx)',
+    '  ret double %sv',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_dense_body_get_bool()
+  return join([
+    'define private i1 @.hey.dget.bool(ptr %c, ptr %items, i64 %cnt, i64 %idx) alwaysinline {',
+    'entry:',
+    '  %ok = icmp ult i64 %idx, %cnt',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:',
+    '  %gp = getelementptr inbounds i8, ptr %items, i64 %idx',
+    '  %b = load i8, ptr %gp, align 1',
+    '  %v = icmp ne i8 %b, 0',
+    '  ret i1 %v',
+    'slow:',
+    '  %sv = tail call i64 @hey_llvm_array_get_bool(ptr %c, i64 %idx)',
+    '  %sb = icmp ne i64 %sv, 0',
+    '  ret i1 %sb',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_dense_body_set_f64()
+  return join([
+    'define private ptr @.hey.dset.f64(ptr %c, ptr %items, i64 %cnt, i64 %idx, double %val) alwaysinline {',
+    'entry:',
+    '  %inb = icmp ult i64 %idx, %cnt',
+    '  %bits = bitcast double %val to i64',
+    '  %exp = and i64 %bits, 9218868437227405312',
+    '  %fin = icmp ne i64 %exp, 9218868437227405312',
+    '  %ok = and i1 %inb, %fin',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:',
+    '  %gp = getelementptr inbounds double, ptr %items, i64 %idx',
+    '  store double %val, ptr %gp, align 8',
+    '  ret ptr %c',
+    'slow:',
+    '  %sv = tail call ptr @hey_llvm_array_set_f64_take_receiver(ptr %c, i64 %idx, double %val)',
+    '  ret ptr %sv',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_dense_body_set_bool()
+  return join([
+    'define private ptr @.hey.dset.bool(ptr %c, ptr %items, i64 %cnt, i64 %idx, i1 %val) alwaysinline {',
+    'entry:',
+    '  %ok = icmp ult i64 %idx, %cnt',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:',
+    '  %b = zext i1 %val to i8',
+    '  %gp = getelementptr inbounds i8, ptr %items, i64 %idx',
+    '  store i8 %b, ptr %gp, align 1',
+    '  ret ptr %c',
+    'slow:',
+    '  %zv = zext i1 %val to i64',
+    '  %sv = tail call ptr @hey_llvm_array_set_bool_take_receiver(ptr %c, i64 %idx, i64 %zv)',
+    '  ret ptr %sv',
+    '}'
+  ], "\n")
+end
+
 private fn llvm_dense_sym(mode)
   if mode == 1
     return '.hey.dget.i64'
+  elsif mode == 2
+    return '.hey.dget.f64'
+  elsif mode == 3
+    return '.hey.dget.bool'
   elsif mode == 4
     return '.hey.dget.mi'
   elsif mode == 5
     return '.hey.dset.i64'
+  elsif mode == 6
+    return '.hey.dset.f64'
+  elsif mode == 7
+    return '.hey.dset.bool'
   elsif mode == 11
     return '.hey.dset.mi'
   end
@@ -737,6 +821,12 @@ private fn llvm_ensure_dense_inline_helper(emitter, mode)
   if mode == 1
     set cur = llvm_declare(cur, 'hey_llvm_array_get_i64', 'i64', ['ptr', 'i64'])
     set body = llvm_dense_body_get_i64()
+  elsif mode == 2
+    set cur = llvm_declare(cur, 'hey_llvm_array_get_f64', 'double', ['ptr', 'i64'])
+    set body = llvm_dense_body_get_f64()
+  elsif mode == 3
+    set cur = llvm_declare(cur, 'hey_llvm_array_get_bool', 'i64', ['ptr', 'i64'])
+    set body = llvm_dense_body_get_bool()
   elsif mode == 4
     set cur = llvm_declare(cur, 'hey_llvm_i64_to_mi', 'ptr', ['i64'])
     set cur = llvm_declare(cur, 'hey_llvm_array_get_mi', 'ptr', ['ptr', 'i64'])
@@ -744,6 +834,12 @@ private fn llvm_ensure_dense_inline_helper(emitter, mode)
   elsif mode == 5
     set cur = llvm_declare(cur, 'hey_llvm_array_set_i64_take_receiver', 'ptr', ['ptr', 'i64', 'i64'])
     set body = llvm_dense_body_set_i64()
+  elsif mode == 6
+    set cur = llvm_declare(cur, 'hey_llvm_array_set_f64_take_receiver', 'ptr', ['ptr', 'i64', 'double'])
+    set body = llvm_dense_body_set_f64()
+  elsif mode == 7
+    set cur = llvm_declare(cur, 'hey_llvm_array_set_bool_take_receiver', 'ptr', ['ptr', 'i64', 'i64'])
+    set body = llvm_dense_body_set_bool()
   else
     set cur = llvm_declare(cur, 'hey_llvm_array_set_mi_take_receiver', 'ptr', ['ptr', 'i64', 'ptr'])
     set body = llvm_dense_body_set_mi()
@@ -1981,9 +2077,12 @@ private fn llvm_cond_edge_needs_trampoline?(fn_ir, pred_block_id, pred_edge_id, 
   return llvm_edge_has_cslot_transfer?(fn_ir, term.edges[pred_edge_id], has_cf)
 end
 
-private fn llvm_pred_label(fn_ir, pred_block_id, pred_edge_id, has_cf)
+private fn llvm_pred_label(fn_ir, pred_block_id, pred_edge_id, has_cf, prep)
   if llvm_cond_edge_needs_trampoline?(fn_ir, pred_block_id, pred_edge_id, has_cf)
     return '%bb_' + to_s(pred_block_id) + '_edge' + to_s(pred_edge_id)
+  end
+  if has?(prep, 'block_tail_labels') and pred_block_id < len(prep.block_tail_labels)
+    return prep.block_tail_labels[pred_block_id]
   end
   return '%bb_' + to_s(pred_block_id)
 end
@@ -2331,9 +2430,17 @@ private fn llvm_try_dense_arr_call(emitter, out, op, runtime, prep, core_operand
     let cur = llvm_declare(emitter, spec.d_sym, 'i64', ['ptr', 'ptr', 'i64', 'i64'])
     return {emitter: cur, lines: push(out2, lhs + 'call i64 @' + spec.d_sym + base_args + ')')}
   elsif k == 2
+    if inline_dense_ok
+      let h = llvm_ensure_dense_inline_helper(emitter, 2)
+      return {emitter: h.emitter, lines: push(out2, lhs + 'call double @' + h.sym + base_args + ')' + amd)}
+    end
     let cur = llvm_declare(emitter, spec.d_sym, 'double', ['ptr', 'ptr', 'i64', 'i64'])
     return {emitter: cur, lines: push(out2, lhs + 'call double @' + spec.d_sym + base_args + ')')}
   elsif k == 3
+    if inline_dense_ok
+      let h = llvm_ensure_dense_inline_helper(emitter, 3)
+      return {emitter: h.emitter, lines: push(out2, lhs + 'call i1 @' + h.sym + base_args + ')' + amd)}
+    end
     let cur = llvm_declare(emitter, spec.d_sym, 'i64', ['ptr', 'ptr', 'i64', 'i64'])
     let rtmp = '%db_' + op_tag
     return {emitter: cur, lines: push(push(out2, '  ' + rtmp + ' = call i64 @' + spec.d_sym + base_args + ')'), lhs + 'icmp ne i64 ' + rtmp + ', 0')}
@@ -2352,8 +2459,16 @@ private fn llvm_try_dense_arr_call(emitter, out, op, runtime, prep, core_operand
     let cur = llvm_declare(emitter, spec.d_sym, 'ptr', ['ptr', 'ptr', 'i64', 'i64', 'i64'])
     return {emitter: cur, lines: push(out2, lhs + 'call ptr @' + spec.d_sym + base_args + ', i64 ' + prep.expr_map[core_operands[2]] + ')')}
   elsif k == 6
+    if inline_dense_ok
+      let h = llvm_ensure_dense_inline_helper(emitter, 6)
+      return {emitter: h.emitter, lines: push(out2, lhs + 'call ptr @' + h.sym + base_args + ', double ' + prep.expr_map[core_operands[2]] + ')' + amd)}
+    end
     let cur = llvm_declare(emitter, spec.d_sym, 'ptr', ['ptr', 'ptr', 'i64', 'i64', 'double'])
     return {emitter: cur, lines: push(out2, lhs + 'call ptr @' + spec.d_sym + base_args + ', double ' + prep.expr_map[core_operands[2]] + ')')}
+  end
+  if inline_dense_ok
+    let h = llvm_ensure_dense_inline_helper(emitter, 7)
+    return {emitter: h.emitter, lines: push(out2, lhs + 'call ptr @' + h.sym + base_args + ', i1 ' + prep.expr_map[core_operands[2]] + ')' + amd)}
   end
   let cur = llvm_declare(emitter, spec.d_sym, 'ptr', ['ptr', 'ptr', 'i64', 'i64', 'i64'])
   let ztmp = '%zdb_' + op_tag
@@ -2500,8 +2615,8 @@ private fn llvm_try_special_runtime_call(emitter, out, op, contract, runtime, fn
     let call_rt = runtime
     if r1 == HeyIr.REP_STRING16()
       set k_expr = prep.pin_map[core_operands[1]]
-    elsif has?(prep, 'split_once_fields') and has?(prep.split_once_fields, to_s(prep.copy_roots[core_operands[1]]))
-      let sp_f = prep.split_once_fields[to_s(prep.copy_roots[core_operands[1]])]
+    elsif llvm_get_split_once_field(prep, prep.copy_roots[core_operands[1]]) != nil
+      let sp_f = llvm_get_split_once_field(prep, prep.copy_roots[core_operands[1]])
       set k_expr = sp_f.ptr_expr
       let take0 = len(contract.ownership.operands) > 0 and HeyIr.own_id(contract.ownership.operands[0]) == HeyIr.OWN_CONSUME()
       let sfx = ''
@@ -2678,6 +2793,9 @@ private fn llvm_emit_f64_closed_opcode(cur_emitter, lines, prep, op, contract, o
   if op.op == HeyIr.OP_UNARY() and len(op.operands) == 1
     if op.attributes.operator == HeyHirTypes.OP_NEGATE() and res_rep == HeyIr.REP_F64()
       return {handled: true, emitter: cur_emitter, lines: push(lines, '  ' + lhs + ' = fneg double ' + prep.expr_map[op.operands[0]])}
+    elsif op.attributes.operator == HeyHirTypes.OP_SQRT_F64() and res_rep == HeyIr.REP_F64()
+      let cur2 = llvm_declare(cur_emitter, 'llvm.sqrt.f64', 'double', ['double'])
+      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call double @llvm.sqrt.f64(double ' + prep.expr_map[op.operands[0]] + ')')}
     elsif op.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT() and res_rep == HeyIr.REP_BOOL()
       return {handled: true, emitter: cur_emitter, lines: push(lines, '  ' + lhs + ' = xor i1 ' + prep.expr_map[op.operands[0]] + ', true')}
     end
@@ -2792,7 +2910,7 @@ private fn llvm_emit_drop_op(cur_in, out_in, op, fn_ir, prep, op_tag)
     set cur = llvm_declare(cur, 'hey_llvm_string_release', 'void', ['ptr'])
     return {emitter: cur, lines: push(out, '  call void @hey_llvm_string_release(ptr ' + prep.pin_map[op.operands[0]] + ')')}
   end
-  if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(droot))
+  if llvm_is_split_once_vid?(prep, droot)
     return {emitter: cur, lines: out}
   end
   if has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[droot]
@@ -2872,7 +2990,7 @@ private fn llvm_emit_borrow_or_mem_op(emitter, lines, op, contract, fn_ir, prep,
         return {emitter: mbf.emitter, lines: mbf.lines}
       end
     end
-    if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(bf_obj))
+    if llvm_is_split_once_vid?(prep, bf_obj)
       if op.attributes.key == 'left'
         return {emitter: cur, lines: push(out, '  %v' + to_s(op.result) + ' = getelementptr i8, ptr %spl_l_' + to_s(bf_obj) + ', i64 0')}
       elsif op.attributes.key == 'right'
@@ -3601,7 +3719,7 @@ private fn llvm_emit_non_inline_op(emitter, lines, op, contract, fn_ir, target_g
         return {emitter: emitter, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = icmp eq i1 true, true')}
       end
     end
-    if rt_sym == 'hey_llvm_text_split_once_str_value' and op.result != nil and has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(prep.copy_roots[op.result]))
+    if rt_sym == 'hey_llvm_text_split_once_str_value' and op.result != nil and llvm_is_split_once_vid?(prep, prep.copy_roots[op.result])
       let sp_r = prep.copy_roots[op.result]
       let cur2 = llvm_declare(emitter, 'hey_str_split_once_raw', 'i64', ['ptr', 'ptr', 'ptr', 'ptr'])
       return {emitter: cur2, lines: push(lines, '  %spl_idx_' + to_s(sp_r) + ' = call i64 @hey_str_split_once_raw(ptr ' + prep.pin_map[op.operands[0]] + ', ptr ' + prep.pin_map[op.operands[1]] + ', ptr %spl_l_' + to_s(sp_r) + ', ptr %spl_r_' + to_s(sp_r) + ')')}
@@ -3609,23 +3727,23 @@ private fn llvm_emit_non_inline_op(emitter, lines, op, contract, fn_ir, target_g
       let sp_r = -1
       for ov in op.operands
         let cr = prep.copy_roots[ov]
-        if has?(prep.split_once_vids, to_s(cr))
+        if llvm_is_split_once_vid?(prep, cr)
           set sp_r = cr
         end
       end
       if sp_r >= 0
         return {emitter: emitter, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = icmp slt i64 %spl_idx_' + to_s(sp_r) + ', 0')}
       end
-    elsif rt_sym == 'hey_llvm_parse_fixed_value_i64' and len(op.operands) == 2 and has?(prep, 'split_once_fields') and has?(prep.split_once_fields, to_s(prep.copy_roots[op.operands[0]]))
-      let sp_f = prep.split_once_fields[to_s(prep.copy_roots[op.operands[0]])]
+    elsif rt_sym == 'hey_llvm_parse_fixed_value_i64' and len(op.operands) == 2 and llvm_get_split_once_field(prep, prep.copy_roots[op.operands[0]]) != nil
+      let sp_f = llvm_get_split_once_field(prep, prep.copy_roots[op.operands[0]])
       let cur2 = llvm_declare(emitter, 'hey_llvm_parse_fixed_str_i64', 'i64', ['ptr', 'i64'])
       return {emitter: cur2, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = call i64 @hey_llvm_parse_fixed_str_i64(ptr ' + sp_f.ptr_expr + ', i64 ' + prep.expr_map[op.operands[1]] + ')')}
-    elsif rt_sym == 'hey_llvm_parse_fixed_boxed_i64' and len(op.operands) == 2 and has?(prep, 'split_once_fields') and has?(prep.split_once_fields, to_s(prep.copy_roots[op.operands[0]]))
-      let sp_f = prep.split_once_fields[to_s(prep.copy_roots[op.operands[0]])]
+    elsif rt_sym == 'hey_llvm_parse_fixed_boxed_i64' and len(op.operands) == 2 and llvm_get_split_once_field(prep, prep.copy_roots[op.operands[0]]) != nil
+      let sp_f = llvm_get_split_once_field(prep, prep.copy_roots[op.operands[0]])
       let cur2 = llvm_declare(emitter, 'hey_llvm_parse_fixed_str_boxed_i64', 'i64', ['ptr', 'ptr'])
       return {emitter: cur2, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = call i64 @hey_llvm_parse_fixed_str_boxed_i64(ptr ' + sp_f.ptr_expr + ', ptr ' + prep.expr_map[op.operands[1]] + ')')}
-    elsif (rt_sym == 'hey_llvm_map_update_value_take_receiver' or rt_sym == 'hey_llvm_map_update_value') and len(op.operands) == 4 and has?(prep, 'split_once_fields') and has?(prep.split_once_fields, to_s(prep.copy_roots[op.operands[1]]))
-      let sp_f = prep.split_once_fields[to_s(prep.copy_roots[op.operands[1]])]
+    elsif (rt_sym == 'hey_llvm_map_update_value_take_receiver' or rt_sym == 'hey_llvm_map_update_value') and len(op.operands) == 4 and llvm_get_split_once_field(prep, prep.copy_roots[op.operands[1]]) != nil
+      let sp_f = llvm_get_split_once_field(prep, prep.copy_roots[op.operands[1]])
       let str_sym = 'hey_llvm_map_update_str_value'
       if rt_sym == 'hey_llvm_map_update_value_take_receiver'
         set str_sym = 'hey_llvm_map_update_str_value_take_receiver'
@@ -3950,7 +4068,7 @@ private fn llvm_closed_scalar_or_range_op?(op, contract)
   let rng = HeyIr.REP_RANGE_I64()
   if op.op == HeyIr.OP_UNARY() and len(op_reps) == 1
     let uop = op.attributes.operator
-    return (uop == HeyHirTypes.OP_NEGATE() and ((op_reps == [i64] and res_rep == i64) or (op_reps == [f64] and res_rep == f64))) or (uop == HeyHirTypes.OP_LOGICAL_NOT() and op_reps == [bl] and res_rep == bl)
+    return (uop == HeyHirTypes.OP_NEGATE() and ((op_reps == [i64] and res_rep == i64) or (op_reps == [f64] and res_rep == f64))) or (uop == HeyHirTypes.OP_SQRT_F64() and op_reps == [f64] and res_rep == f64) or (uop == HeyHirTypes.OP_LOGICAL_NOT() and op_reps == [bl] and res_rep == bl)
   elsif op.op == HeyIr.OP_CONVERT()
     return op_reps == [i64] and res_rep == f64
   elsif op.op == HeyIr.OP_BINARY() and len(op_reps) == 2
@@ -3968,7 +4086,7 @@ private fn llvm_vid_no_cleanup?(prep, vid)
     return false
   end
   let r = prep.copy_roots[vid]
-  return (has?(prep, 'immortal_const') and prep.immortal_const[r]) or (has?(prep, 'empty_str') and prep.empty_str[r]) or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(r))) or (has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[r])
+  return (has?(prep, 'immortal_const') and prep.immortal_const[r]) or (has?(prep, 'empty_str') and prep.empty_str[r]) or llvm_is_split_once_vid?(prep, r) or (has?(prep, 'inplace_self') and prep.inplace_self != nil and prep.inplace_self.arr_vids[r])
 end
 
 private fn llvm_emit_post_op_cslot(lines_in, op, contract, fn_ir, prep, cf_ctx, clear_before)
@@ -5152,7 +5270,7 @@ private fn llvm_f64_op_traces_to_phi?(fn_ir, body, fast_prep, vid, pid, depth)
   end
   if llvm_f64_pure_arith_op?(def_op)
     return llvm_f64_op_traces_to_phi?(fn_ir, body, fast_prep, def_op.operands[0], pid, depth - 1) or llvm_f64_op_traces_to_phi?(fn_ir, body, fast_prep, def_op.operands[1], pid, depth - 1)
-  elsif def_op.op == HeyIr.OP_UNARY() and len(def_op.operands) == 1 and has?(def_op.attributes, 'operator') and def_op.attributes.operator == HeyHirTypes.OP_NEGATE() and fn_ir.values[r].representation == HeyIr.REP_F64()
+  elsif def_op.op == HeyIr.OP_UNARY() and len(def_op.operands) == 1 and has?(def_op.attributes, 'operator') and (def_op.attributes.operator == HeyHirTypes.OP_NEGATE() or def_op.attributes.operator == HeyHirTypes.OP_SQRT_F64()) and fn_ir.values[r].representation == HeyIr.REP_F64()
     return llvm_f64_op_traces_to_phi?(fn_ir, body, fast_prep, def_op.operands[0], pid, depth - 1)
   end
   return false
@@ -6323,7 +6441,7 @@ private fn llvm_match_field_add_const_i64(fn_ir, blk, pos, prep)
   end
   let f_root = prep.copy_roots[op0.result]
   let obj_root = prep.copy_roots[op0.operands[0]]
-  if f_root != op0.result or prep.use_counts[f_root] != 2 or has?(fn_ir.values[obj_root], 'stack_alloca_keys') or (has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(obj_root))) or (has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.calls[obj_root] != nil)
+  if f_root != op0.result or prep.use_counts[f_root] != 2 or has?(fn_ir.values[obj_root], 'stack_alloca_keys') or llvm_is_split_once_vid?(prep, obj_root) or (has?(prep, 'mret_calls') and prep.mret_calls.has_any and prep.mret_calls.calls[obj_root] != nil)
     return nil
   end
   let nops = len(blk.operations)
@@ -7964,17 +8082,36 @@ private fn llvm_try_emit_fold_lines_direct(emitter, lines, op, rt_sym, fn_ir, ta
   return {emitter: cur, lines: out}
 end
 
-private fn llvm_find_stack_split_once(fn_ir, prep)
-  let param_set = {}
+private fn llvm_fill_array(n, val)
+  let out = []
+  for _ in 0..<n
+    set out = push(out, val)
+  end
+  return out
+end
+
+private fn llvm_is_split_once_vid?(prep, r)
+  return has?(prep, 'split_once_vids') and r >= 0 and r < len(prep.split_once_vids) and prep.split_once_vids[r]
+end
+
+private fn llvm_get_split_once_field(prep, r)
+  if has?(prep, 'split_once_fields') and r >= 0 and r < len(prep.split_once_fields)
+    return prep.split_once_fields[r]
+  end
+  return nil
+end
+
+private fn llvm_spl_collect_cands(fn_ir, prep, nvals)
+  let param_set = llvm_fill_array(nvals, false)
   for pid in fn_ir.parameters
-    set param_set = put(param_set, to_s(prep.copy_roots[pid]), true)
+    set param_set = put(param_set, prep.copy_roots[pid], true)
   end
   let cand_list = []
   for blk in fn_ir.blocks
     for op in blk.operations
       if op.result != nil and !HeyMirBackendPrep.is_inline_or_alias_op?(op) and has?(op.attributes, 'physical') and len(op.operands) == 2
         let rts = HeyMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir)
-        if rts == 'hey_llvm_text_split_once_str_value' and has?(param_set, to_s(prep.copy_roots[op.operands[0]]))
+        if rts == 'hey_llvm_text_split_once_str_value' and param_set[prep.copy_roots[op.operands[0]]]
           let r = prep.copy_roots[op.result]
           if r == op.result
             set cand_list = push(cand_list, r)
@@ -7983,98 +8120,128 @@ private fn llvm_find_stack_split_once(fn_ir, prep)
       end
     end
   end
+  return cand_list
+end
+
+private fn llvm_spl_term_uses_vid?(blk, prep, cv)
+  for tv in blk.terminator.operands
+    if prep.copy_roots[tv] == cv
+      return true
+    end
+  end
+  for ed in blk.terminator.edges
+    for av in ed.arguments
+      if prep.copy_roots[av] == cv
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn llvm_spl_scan_cv_uses(fn_ir, prep, cv)
+  let field_vids = []
+  let field_which = []
+  for blk in fn_ir.blocks
+    if llvm_spl_term_uses_vid?(blk, prep, cv)
+      return nil
+    end
+    for op in blk.operations
+      if !HeyMirBackendPrep.is_inline_or_alias_op?(op)
+        let uses_cv = false
+        for ov in op.operands
+          if prep.copy_roots[ov] == cv
+            set uses_cv = true
+          end
+        end
+        if uses_cv
+          if op.op == HeyIr.OP_BORROW_FIELD() and op.result != nil and (op.attributes.key == 'left' or op.attributes.key == 'right')
+            set field_vids = push(field_vids, prep.copy_roots[op.result])
+            set field_which = push(field_which, op.attributes.key)
+          elsif !(op.op == HeyIr.OP_DROP() and len(op.operands) == 1) and !(has?(op.attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir) == 'hey_llvm_value_is_nil_i64' and (len(op.operands) == 1 or len(op.operands) == 2))
+            return nil
+          end
+        end
+      end
+    end
+  end
+  return {vids: field_vids, which: field_which}
+end
+
+private fn llvm_spl_term_uses_set?(blk, prep, fset)
+  for tv in blk.terminator.operands
+    if fset[prep.copy_roots[tv]]
+      return true
+    end
+  end
+  for ed in blk.terminator.edges
+    for av in ed.arguments
+      if fset[prep.copy_roots[av]]
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn llvm_spl_field_op_ok?(fn_ir, prep, op, fset)
+  let rts = ''
+  if has?(op.attributes, 'physical')
+    set rts = HeyMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir)
+  end
+  let ok_pf = (rts == 'hey_llvm_parse_fixed_value_i64' or rts == 'hey_llvm_parse_fixed_boxed_i64') and len(op.operands) == 2 and fset[prep.copy_roots[op.operands[0]]] and !fset[prep.copy_roots[op.operands[1]]]
+  let ok_mu = (rts == 'hey_llvm_map_update_value_take_receiver' or rts == 'hey_llvm_map_update_value' or op.op == HeyIr.OP_MAP_UPSERT()) and len(op.operands) == 4 and fset[prep.copy_roots[op.operands[1]]] and !fset[prep.copy_roots[op.operands[0]]] and !fset[prep.copy_roots[op.operands[2]]] and !fset[prep.copy_roots[op.operands[3]]]
+  return ok_pf or ok_mu
+end
+
+private fn llvm_spl_field_uses_ok?(fn_ir, prep, fset)
+  for blk in fn_ir.blocks
+    if llvm_spl_term_uses_set?(blk, prep, fset)
+      return false
+    end
+    for op in blk.operations
+      if !HeyMirBackendPrep.is_inline_or_alias_op?(op)
+        let uses_f = false
+        for ov in op.operands
+          if fset[prep.copy_roots[ov]]
+            set uses_f = true
+          end
+        end
+        if uses_f and !llvm_spl_field_op_ok?(fn_ir, prep, op, fset)
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+private fn llvm_find_stack_split_once(fn_ir, prep)
+  let nvals = len(fn_ir.values)
+  let cand_list = llvm_spl_collect_cands(fn_ir, prep, nvals)
   if len(cand_list) == 0
-    return {list: [], vids: {}, fields: {}}
+    return {list: [], vids: [], fields: []}
   end
   let ok_list = []
-  let ok_vids = {}
-  let ok_fields = {}
+  let ok_vids = llvm_fill_array(nvals, false)
+  let ok_fields = llvm_fill_array(nvals, nil)
   for cv in cand_list
-    let valid = true
-    let field_vids = []
-    let field_which = []
-    for blk in fn_ir.blocks
-      for tv in blk.terminator.operands
-        if prep.copy_roots[tv] == cv
-          set valid = false
-        end
+    let scanned = llvm_spl_scan_cv_uses(fn_ir, prep, cv)
+    if scanned != nil
+      let fset = llvm_fill_array(nvals, false)
+      for fv in scanned.vids
+        set fset = put(fset, fv, true)
       end
-      for ed in blk.terminator.edges
-        for av in ed.arguments
-          if prep.copy_roots[av] == cv
-            set valid = false
+      if llvm_spl_field_uses_ok?(fn_ir, prep, fset)
+        set ok_list = push(ok_list, cv)
+        set ok_vids = put(ok_vids, cv, true)
+        for fi in 0..<len(scanned.vids)
+          let pe = '%spl_l_' + to_s(cv)
+          if scanned.which[fi] == 'right'
+            set pe = '%spl_r_' + to_s(cv)
           end
+          set ok_fields = put(ok_fields, scanned.vids[fi], {parent: cv, ptr_expr: pe})
         end
-      end
-      for op in blk.operations
-        if !HeyMirBackendPrep.is_inline_or_alias_op?(op)
-          let uses_cv = false
-          for ov in op.operands
-            if prep.copy_roots[ov] == cv
-              set uses_cv = true
-            end
-          end
-          if uses_cv
-            if op.op == HeyIr.OP_BORROW_FIELD() and op.result != nil and (op.attributes.key == 'left' or op.attributes.key == 'right')
-              set field_vids = push(field_vids, prep.copy_roots[op.result])
-              set field_which = push(field_which, op.attributes.key)
-            elsif !(op.op == HeyIr.OP_DROP() and len(op.operands) == 1) and !(has?(op.attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir) == 'hey_llvm_value_is_nil_i64' and (len(op.operands) == 1 or len(op.operands) == 2))
-              set valid = false
-            end
-          end
-        end
-      end
-    end
-    if valid
-      let fset = {}
-      for fv in field_vids
-        set fset = put(fset, to_s(fv), true)
-      end
-      for blk in fn_ir.blocks
-        for tv in blk.terminator.operands
-          if has?(fset, to_s(prep.copy_roots[tv]))
-            set valid = false
-          end
-        end
-        for ed in blk.terminator.edges
-          for av in ed.arguments
-            if has?(fset, to_s(prep.copy_roots[av]))
-              set valid = false
-            end
-          end
-        end
-        for op in blk.operations
-          if !HeyMirBackendPrep.is_inline_or_alias_op?(op)
-            let uses_f = false
-            for ov in op.operands
-              if has?(fset, to_s(prep.copy_roots[ov]))
-                set uses_f = true
-              end
-            end
-            if uses_f
-              let rts = ''
-              if has?(op.attributes, 'physical')
-                set rts = HeyMirBackendPrep.resolve_runtime_symbol(op, op.attributes.physical, fn_ir)
-              end
-              let ok_pf = (rts == 'hey_llvm_parse_fixed_value_i64' or rts == 'hey_llvm_parse_fixed_boxed_i64') and len(op.operands) == 2 and has?(fset, to_s(prep.copy_roots[op.operands[0]])) and !has?(fset, to_s(prep.copy_roots[op.operands[1]]))
-              let ok_mu = (rts == 'hey_llvm_map_update_value_take_receiver' or rts == 'hey_llvm_map_update_value' or op.op == HeyIr.OP_MAP_UPSERT()) and len(op.operands) == 4 and has?(fset, to_s(prep.copy_roots[op.operands[1]])) and !has?(fset, to_s(prep.copy_roots[op.operands[0]])) and !has?(fset, to_s(prep.copy_roots[op.operands[2]])) and !has?(fset, to_s(prep.copy_roots[op.operands[3]]))
-              if !ok_pf and !ok_mu
-                set valid = false
-              end
-            end
-          end
-        end
-      end
-    end
-    if valid
-      set ok_list = push(ok_list, cv)
-      set ok_vids = put(ok_vids, to_s(cv), true)
-      for fi in 0..<len(field_vids)
-        let pe = '%spl_l_' + to_s(cv)
-        if field_which[fi] == 'right'
-          set pe = '%spl_r_' + to_s(cv)
-        end
-        set ok_fields = put(ok_fields, to_s(field_vids[fi]), {parent: cv, ptr_expr: pe})
       end
     end
   end
@@ -8171,56 +8338,190 @@ private fn llvm_try_fuse_int_box_binop(cur_in, lines_in, fn_ir, blk, pos, target
   return {emitter: cur, lines: lines, next_pos: drop_p + 1}
 end
 
-private fn llvm_try_fuse_map_update_devirt(cur_in, lines_in, fn_ir, blk, pos, target_grid, prep, has_cf, cf_ctx, bid, max_argv)
+private fn llvm_mu_skip_aliases(blk, p_in, nops)
+  let p = p_in
+  while p < nops and HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p])
+    set p = p + 1
+  end
+  return p
+end
+
+private fn llvm_mu_match_sunk_rec(fn_ir, blk, pos, nops, prep)
+  let op0 = blk.operations[pos]
+  let is_rec = (op0.op == HeyIr.OP_OBJECT_SEED() or op0.op == HeyIr.OP_RECORD()) and op0.result != nil and has?(op0.attributes, 'keys') and len(op0.attributes.keys) > 0 and !has?(fn_ir.values[op0.result], 'stack_alloca_keys')
+  if !is_rec or prep.use_counts[prep.copy_roots[op0.result]] != 1
+    return nil
+  end
+  let cur_obj = prep.copy_roots[op0.result]
+  let q = pos + 1
+  let kcount = len(op0.attributes.keys)
+  for ki in 0..<kcount
+    set q = llvm_mu_skip_aliases(blk, q, nops)
+    if q >= nops
+      return nil
+    end
+    let pop = blk.operations[q]
+    if pop.op != HeyIr.OP_CONTAINER_PUT() or pop.result == nil or len(pop.operands) < 2 or prep.copy_roots[pop.operands[0]] != cur_obj
+      return nil
+    end
+    let pres = prep.copy_roots[pop.result]
+    if ki < kcount - 1 and prep.use_counts[pres] != 1
+      return nil
+    end
+    set cur_obj = pres
+    set q = q + 1
+  end
+  if prep.use_counts[cur_obj] != 2
+    return nil
+  end
+  return {start: pos, finish: q, root: cur_obj, next_p: llvm_mu_skip_aliases(blk, q, nops)}
+end
+
+private fn llvm_mu_absorb_bind_drops(blk, p_in, nops, prep, fref_root, cap_box_root)
+  let p = p_in
+  let saw_fref = false
+  let saw_cap = cap_box_root < 0
+  let scanning = true
+  while p < nops and scanning
+    if HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p])
+      set p = p + 1
+    elsif blk.operations[p].op == HeyIr.OP_DROP() and len(blk.operations[p].operands) == 1
+      let dr = prep.copy_roots[blk.operations[p].operands[0]]
+      if dr == fref_root and !saw_fref
+        set saw_fref = true
+        set p = p + 1
+      elsif dr == cap_box_root and !saw_cap
+        set saw_cap = true
+        set p = p + 1
+      else
+        set scanning = false
+      end
+    else
+      set scanning = false
+    end
+  end
+  if !saw_fref or !saw_cap
+    return -1
+  end
+  return p
+end
+
+private fn llvm_mu_match_bind(fn_ir, blk, p, nops, prep, fref_root, cinfo)
+  let cand = blk.operations[p]
+  let csym = ''
+  if cand.result != nil and has?(cand.attributes, 'physical')
+    set csym = HeyMirBackendPrep.resolve_runtime_symbol(cand, cand.attributes.physical, fn_ir)
+  end
+  if csym == 'hey_llvm_int_value' and len(cand.operands) == 1
+    let b_root = prep.copy_roots[cand.result]
+    let p2 = llvm_mu_skip_aliases(blk, p + 1, nops)
+    if p2 < nops and blk.operations[p2].result != nil and len(blk.operations[p2].operands) == 2 and has?(blk.operations[p2].attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(blk.operations[p2], blk.operations[p2].attributes.physical, fn_ir) == 'hey_llvm_callable_bind_value'
+      let bop = blk.operations[p2]
+      if prep.copy_roots[bop.operands[0]] == fref_root and prep.copy_roots[bop.operands[1]] == b_root and prep.use_counts[fref_root] == 2 and prep.use_counts[b_root] == 2 and len(cinfo.signature.parameters) == 2 and cinfo.signature.parameters[0].representation == HeyIr.REP_I64() and HeyIr.rep_box?(cinfo.signature.parameters[1].representation)
+        let np = llvm_mu_absorb_bind_drops(blk, p2 + 1, nops, prep, fref_root, b_root)
+        if np >= 0
+          return {has_cap: true, cap_expr: prep.expr_map[cand.operands[0]], cap_ty: 'i64', upd_root: prep.copy_roots[bop.result], p: np}
+        end
+        return nil
+      end
+    end
+  elsif csym == 'hey_llvm_callable_bind_value' and len(cand.operands) == 2 and prep.copy_roots[cand.operands[0]] == fref_root and prep.use_counts[fref_root] == 2
+    if len(cinfo.signature.parameters) == 2 and HeyIr.rep_box?(cinfo.signature.parameters[0].representation) and HeyIr.rep_box?(cinfo.signature.parameters[1].representation) and HeyIr.own_id(cinfo.signature.parameters[0].ownership) != HeyIr.OWN_CONSUME()
+      let np = llvm_mu_absorb_bind_drops(blk, p + 1, nops, prep, fref_root, -1)
+      if np >= 0
+        return {has_cap: true, cap_expr: prep.expr_map[cand.operands[1]], cap_ty: 'ptr', upd_root: prep.copy_roots[cand.result], p: np}
+      end
+      return nil
+    end
+  end
+  if len(cinfo.signature.parameters) != 1 or !HeyIr.rep_box?(cinfo.signature.parameters[0].representation)
+    return nil
+  end
+  return {has_cap: false, cap_expr: '', cap_ty: '', upd_root: fref_root, p: p}
+end
+
+private fn llvm_mu_rt_kind(mu_rt)
+  if mu_rt == 'hey_llvm_map_update_str_value_take_receiver'
+    return {str: true, take: true}
+  elsif mu_rt == 'hey_llvm_map_update_str_value'
+    return {str: true, take: false}
+  elsif mu_rt == 'hey_llvm_map_update_value_take_receiver'
+    return {str: false, take: true}
+  elsif mu_rt == 'hey_llvm_map_update_value'
+    return {str: false, take: false}
+  end
+  return nil
+end
+
+private fn llvm_mu_check_cslots(fn_ir, mu_op, sunk_def_root, upd_root, has_cap, cinfo, has_cf)
+  if !has_cf
+    return {res: -1, def: -1, upd: -1}
+  end
+  let res_c = HeyMirBackendPrep.value_cleanup_slot(fn_ir, mu_op.result)
+  let def_c = -1
+  if sunk_def_root >= 0
+    set def_c = HeyMirBackendPrep.value_cleanup_slot(fn_ir, sunk_def_root)
+    if def_c >= 0 and def_c == res_c
+      return nil
+    end
+  end
+  let upd_c = HeyMirBackendPrep.value_cleanup_slot(fn_ir, upd_root)
+  let p_idx = 0
+  if has_cap
+    set p_idx = 1
+  end
+  if HeyIr.own_id(cinfo.signature.parameters[p_idx].ownership) != HeyIr.OWN_CONSUME() and (upd_c < 0 or upd_c == res_c)
+    return nil
+  end
+  return {res: res_c, def: def_c, upd: upd_c}
+end
+
+private fn llvm_mu_match_tail_drops(blk, p, nops, prep, upd_root, sunk_def_root)
+  let q_end = p + 1
+  let saw_upd = false
+  let saw_def = sunk_def_root < 0
+  let kept = []
+  let scanning = true
+  while q_end < nops and scanning and (!saw_upd or !saw_def)
+    let dop = blk.operations[q_end]
+    if HeyMirBackendPrep.is_inline_or_alias_op?(dop)
+      set q_end = q_end + 1
+    elsif dop.op == HeyIr.OP_DROP() and len(dop.operands) == 1
+      let dr = prep.copy_roots[dop.operands[0]]
+      if dr == upd_root and !saw_upd
+        set saw_upd = true
+      elsif dr == sunk_def_root and !saw_def
+        set saw_def = true
+      else
+        set kept = push(kept, q_end)
+      end
+      set q_end = q_end + 1
+    else
+      set scanning = false
+    end
+  end
+  if !saw_upd or !saw_def
+    return nil
+  end
+  return {q_end: q_end, kept: kept}
+end
+
+private fn llvm_match_map_update_devirt(fn_ir, blk, pos, target_grid, prep, has_cf)
   let nops = len(blk.operations)
+  let sunk = llvm_mu_match_sunk_rec(fn_ir, blk, pos, nops, prep)
   let p = pos
   let sunk_start = -1
   let sunk_end = -1
   let sunk_def_root = -1
-  # Optional contiguous default record literal (OP_OBJECT_SEED + OP_CONTAINER_PUTs)
-  let op0 = blk.operations[p]
-  if (op0.op == HeyIr.OP_OBJECT_SEED() or op0.op == HeyIr.OP_RECORD()) and op0.result != nil and has?(op0.attributes, 'keys') and len(op0.attributes.keys) > 0 and !has?(fn_ir.values[op0.result], 'stack_alloca_keys')
-    let cur_obj = prep.copy_roots[op0.result]
-    if prep.use_counts[cur_obj] == 1
-      let q = p + 1
-      let ok_rec = true
-      let kcount = len(op0.attributes.keys)
-      for ki in 0..<kcount
-        while q < nops and HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[q])
-          set q = q + 1
-        end
-        if q >= nops
-          set ok_rec = false
-        else
-          let pop = blk.operations[q]
-          let is_put = pop.op == HeyIr.OP_CONTAINER_PUT() and pop.result != nil and len(pop.operands) >= 2 and prep.copy_roots[pop.operands[0]] == cur_obj
-          if !is_put
-            set ok_rec = false
-          else
-            let pres = prep.copy_roots[pop.result]
-            if ki < kcount - 1 and prep.use_counts[pres] != 1
-              set ok_rec = false
-            end
-            set cur_obj = pres
-            set q = q + 1
-          end
-        end
-      end
-      if ok_rec and prep.use_counts[cur_obj] == 2
-        set sunk_start = p
-        set sunk_end = q
-        set sunk_def_root = cur_obj
-        set p = q
-        while p < nops and HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p])
-          set p = p + 1
-        end
-      end
-    end
+  if sunk != nil
+    set sunk_start = sunk.start
+    set sunk_end = sunk.finish
+    set sunk_def_root = sunk.root
+    set p = sunk.next_p
   end
   if p >= nops
     return nil
   end
-  # Must see OP_FUNCTION_REF next
   let fref_op = blk.operations[p]
   if fref_op.op != HeyIr.OP_FUNCTION_REF() or fref_op.result == nil
     return nil
@@ -8229,213 +8530,79 @@ private fn llvm_try_fuse_map_update_devirt(cur_in, lines_in, fn_ir, blk, pos, ta
   if cinfo == nil or !cinfo.defined or !HeyIr.rep_box?(cinfo.signature.result.representation)
     return nil
   end
-  let fref_root = prep.copy_roots[fref_op.result]
-  set p = p + 1
-  while p < nops and HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p])
-    set p = p + 1
-  end
+  set p = llvm_mu_skip_aliases(blk, p + 1, nops)
   if p >= nops
     return nil
   end
-  let has_cap = false
-  let cap_expr = ''
-  let cap_ty = ''
-  let cap_box_root = -1
-  let upd_root = fref_root
-  let cand_op = blk.operations[p]
-  # Optional OP_CONVERT (box) + hey_llvm_callable_bind_value
-  let is_bind_path = false
-  if cand_op.result != nil and len(cand_op.operands) == 1 and has?(cand_op.attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(cand_op, cand_op.attributes.physical, fn_ir) == 'hey_llvm_int_value'
-    let b_root = prep.copy_roots[cand_op.result]
-    let p2 = p + 1
-    while p2 < nops and HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p2])
-      set p2 = p2 + 1
-    end
-    if p2 < nops and blk.operations[p2].result != nil and len(blk.operations[p2].operands) == 2 and has?(blk.operations[p2].attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(blk.operations[p2], blk.operations[p2].attributes.physical, fn_ir) == 'hey_llvm_callable_bind_value'
-      let bop = blk.operations[p2]
-      if prep.copy_roots[bop.operands[0]] == fref_root and prep.copy_roots[bop.operands[1]] == b_root and prep.use_counts[fref_root] == 2 and prep.use_counts[b_root] == 2
-        if len(cinfo.signature.parameters) == 2 and cinfo.signature.parameters[0].representation == HeyIr.REP_I64() and HeyIr.rep_box?(cinfo.signature.parameters[1].representation)
-          set has_cap = true
-          set cap_expr = prep.expr_map[cand_op.operands[0]]
-          set cap_ty = 'i64'
-          set cap_box_root = b_root
-          set upd_root = prep.copy_roots[bop.result]
-          set p = p2 + 1
-          set is_bind_path = true
-        end
-      end
-    end
-  elsif cand_op.result != nil and len(cand_op.operands) == 2 and has?(cand_op.attributes, 'physical') and HeyMirBackendPrep.resolve_runtime_symbol(cand_op, cand_op.attributes.physical, fn_ir) == 'hey_llvm_callable_bind_value'
-    if prep.copy_roots[cand_op.operands[0]] == fref_root and prep.use_counts[fref_root] == 2
-      if len(cinfo.signature.parameters) == 2 and HeyIr.rep_box?(cinfo.signature.parameters[0].representation) and HeyIr.rep_box?(cinfo.signature.parameters[1].representation) and HeyIr.own_id(cinfo.signature.parameters[0].ownership) != HeyIr.OWN_CONSUME()
-        set has_cap = true
-        set cap_expr = prep.expr_map[cand_op.operands[1]]
-        set cap_ty = 'ptr'
-        set upd_root = prep.copy_roots[cand_op.result]
-        set p = p + 1
-        set is_bind_path = true
-      end
-    end
+  let binfo = llvm_mu_match_bind(fn_ir, blk, p, nops, prep, prep.copy_roots[fref_op.result], cinfo)
+  if binfo == nil or binfo.p >= nops or prep.use_counts[binfo.upd_root] != 2
+    return nil
   end
-  if is_bind_path
-    # Absorb drops of fref_root and optional cap_box_root right after bind
-    let saw_fref_drop = false
-    let saw_cap_drop = cap_box_root < 0
-    let scan_bind_drops = true
-    while p < nops and scan_bind_drops
-      if HeyMirBackendPrep.is_inline_or_alias_op?(blk.operations[p])
-        set p = p + 1
-      elsif blk.operations[p].op == HeyIr.OP_DROP() and len(blk.operations[p].operands) == 1
-        let dr = prep.copy_roots[blk.operations[p].operands[0]]
-        if dr == fref_root and !saw_fref_drop
-          set saw_fref_drop = true
-          set p = p + 1
-        elsif dr == cap_box_root and !saw_cap_drop
-          set saw_cap_drop = true
-          set p = p + 1
+  let mu_op = blk.operations[binfo.p]
+  if mu_op.result == nil or len(mu_op.operands) != 4 or !has?(mu_op.attributes, 'physical') or prep.copy_roots[mu_op.operands[3]] != binfo.upd_root
+    return nil
+  end
+  let rtk = llvm_mu_rt_kind(HeyMirBackendPrep.resolve_runtime_symbol(mu_op, mu_op.attributes.physical, fn_ir))
+  if rtk == nil or (sunk_def_root >= 0 and prep.copy_roots[mu_op.operands[2]] != sunk_def_root)
+    return nil
+  end
+  let cs = llvm_mu_check_cslots(fn_ir, mu_op, sunk_def_root, binfo.upd_root, binfo.has_cap, cinfo, has_cf)
+  let td = llvm_mu_match_tail_drops(blk, binfo.p, nops, prep, binfo.upd_root, sunk_def_root)
+  if cs == nil or td == nil
+    return nil
+  end
+  return {p: binfo.p, q_end: td.q_end, kept: td.kept, mu_op: mu_op, cinfo: cinfo, is_str_key: rtk.str, is_take_recv: rtk.take, has_cap: binfo.has_cap, cap_expr: binfo.cap_expr, cap_ty: binfo.cap_ty, sunk_start: sunk_start, sunk_end: sunk_end, sunk_def_root: sunk_def_root, res_cslot: cs.res, def_cslot: cs.def, upd_cslot: cs.upd}
+end
+
+private fn llvm_compute_mu_block_plans(fn_ir, target_grid, prep, has_cf)
+  let nb = len(fn_ir.blocks)
+  let tails = []
+  let plans = []
+  for bid in 0..<nb
+    let blk = fn_ir.blocks[bid]
+    let nops = len(blk.operations)
+    let tail = '%bb_' + to_s(bid)
+    let bplan = nil
+    let pos = 0
+    while pos < nops
+      if has?(prep, 'mret_self') and HeyMirResultAbi.skip_op?(prep.mret_self, bid, pos)
+        set pos = pos + 1
+      else
+        let m = llvm_match_map_update_devirt(fn_ir, blk, pos, target_grid, prep, has_cf)
+        if m != nil
+          if bplan == nil
+            set bplan = llvm_fill_array(nops, nil)
+          end
+          set bplan = put(bplan, pos, m)
+          set tail = '%mu_done_' + to_s(bid) + '_' + to_s(m.p)
+          set pos = m.q_end
         else
-          set scan_bind_drops = false
+          set pos = pos + 1
         end
-      else
-        set scan_bind_drops = false
       end
     end
-    if !saw_fref_drop or !saw_cap_drop
-      return nil
-    end
-  else
-    if len(cinfo.signature.parameters) != 1 or !HeyIr.rep_box?(cinfo.signature.parameters[0].representation)
-      return nil
-    end
+    set tails = push(tails, tail)
+    set plans = push(plans, bplan)
   end
-  if p >= nops or prep.use_counts[upd_root] != 2
-    return nil
+  return {tail_labels: tails, plans: plans}
+end
+
+private fn llvm_block_mu_match(prep, bid, pos)
+  if has?(prep, 'mu_plans') and bid < len(prep.mu_plans) and prep.mu_plans[bid] != nil
+    return prep.mu_plans[bid][pos]
   end
-  let mu_op = blk.operations[p]
-  if mu_op.result == nil or len(mu_op.operands) != 4 or !has?(mu_op.attributes, 'physical')
-    return nil
-  end
-  if prep.copy_roots[mu_op.operands[3]] != upd_root
-    return nil
-  end
-  let mu_rt = HeyMirBackendPrep.resolve_runtime_symbol(mu_op, mu_op.attributes.physical, fn_ir)
-  let is_str_key = false
-  let is_take_recv = false
-  if mu_rt == 'hey_llvm_map_update_str_value_take_receiver'
-    set is_str_key = true
-    set is_take_recv = true
-  elsif mu_rt == 'hey_llvm_map_update_str_value'
-    set is_str_key = true
-    set is_take_recv = false
-  elsif mu_rt == 'hey_llvm_map_update_value_take_receiver'
-    set is_str_key = false
-    set is_take_recv = true
-  elsif mu_rt == 'hey_llvm_map_update_value'
-    set is_str_key = false
-    set is_take_recv = false
-  else
-    return nil
-  end
-  # Check if sunk default matches operand 2; if we matched a sunk default that doesn't match, bail cleanly
-  if sunk_def_root >= 0 and prep.copy_roots[mu_op.operands[2]] != sunk_def_root
-    return nil
-  end
-  let res_cslot = -1
-  let def_cslot = -1
-  let upd_cslot = -1
-  if has_cf
-    set res_cslot = HeyMirBackendPrep.value_cleanup_slot(fn_ir, mu_op.result)
-    if sunk_def_root >= 0
-      set def_cslot = HeyMirBackendPrep.value_cleanup_slot(fn_ir, sunk_def_root)
-      if def_cslot >= 0 and def_cslot == res_cslot
-        return nil
-      end
-    end
-    set upd_cslot = HeyMirBackendPrep.value_cleanup_slot(fn_ir, upd_root)
-    let p_idx_chk = 0
-    if has_cap
-      set p_idx_chk = 1
-    end
-    let p_cons_chk = HeyIr.own_id(cinfo.signature.parameters[p_idx_chk].ownership) == HeyIr.OWN_CONSUME()
-    if !p_cons_chk and (upd_cslot < 0 or upd_cslot == res_cslot)
-      return nil
-    end
-  end
-  # Scan trailing OP_DROP ops to absorb upd_root drop and optional sunk_def_root drop
-  let q_end = p + 1
-  let saw_upd_drop = false
-  let saw_def_drop = sunk_def_root < 0
-  let kept_drop_positions = []
-  let scan_tail_drops = true
-  while q_end < nops and scan_tail_drops and (!saw_upd_drop or !saw_def_drop)
-    let dop = blk.operations[q_end]
-    if HeyMirBackendPrep.is_inline_or_alias_op?(dop)
-      set q_end = q_end + 1
-    elsif dop.op == HeyIr.OP_DROP() and len(dop.operands) == 1
-      let dr = prep.copy_roots[dop.operands[0]]
-      if dr == upd_root and !saw_upd_drop
-        set saw_upd_drop = true
-      elsif dr == sunk_def_root and !saw_def_drop
-        set saw_def_drop = true
-      else
-        set kept_drop_positions = push(kept_drop_positions, q_end)
-      end
-      set q_end = q_end + 1
-    else
-      set scan_tail_drops = false
-    end
-  end
-  if !saw_upd_drop or !saw_def_drop
-    return nil
-  end
-  # Emit devirtualized probe + cold insert + hot update!
+  return nil
+end
+
+private fn llvm_emit_mu_ins_branch(cur_in, lines_in, fn_ir, blk, m, tag, map_v, slot_v, def_vid, target_grid, prep, has_cf, cf_ctx, bid, max_argv)
   let cur = cur_in
-  let lines = lines_in
-  let tag = to_s(bid) + '_' + to_s(p)
-  let map_vid = mu_op.operands[0]
-  let key_vid = mu_op.operands[1]
-  let def_vid = mu_op.operands[2]
-  let map_expr = prep.expr_map[map_vid]
-  if is_take_recv
-    if has_cf and !llvm_vid_no_cleanup?(prep, map_vid)
-      set lines = llvm_emit_cslot_clear(lines, fn_ir, HeyMirBackendPrep.value_cleanup_slot(fn_ir, map_vid), cf_ctx)
-    end
-  else
-    set cur = llvm_declare(cur, 'hey_llvm_box_retain', 'ptr', ['ptr'])
-    let mret = '%mu_mret_' + tag
-    set lines = push(lines, '  ' + mret + ' = call ptr @hey_llvm_box_retain(ptr ' + map_expr + ')')
-    set map_expr = mret
-  end
-  let probe_sym = 'hey_map_update_probe_value_take_receiver'
-  let key_expr = prep.expr_map[key_vid]
-  if is_str_key
-    set probe_sym = 'hey_map_update_probe_take_receiver'
-    set key_expr = prep.pin_map[key_vid]
-  elsif has?(prep, 'split_once_fields') and has?(prep.split_once_fields, to_s(prep.copy_roots[key_vid]))
-    set probe_sym = 'hey_map_update_probe_take_receiver'
-    set key_expr = prep.split_once_fields[to_s(prep.copy_roots[key_vid])].ptr_expr
-  end
-  set cur = llvm_declare(cur, probe_sym, 'ptr', ['ptr', 'ptr', 'ptr', 'ptr'])
-  let prev_v = '%mu_prev_' + tag
-  let map_v = '%mu_map_' + tag
-  let slot_v = '%mu_slot_' + tag
-  let is_ins_v = '%mu_ins_q_' + tag
-  set lines = push(lines, '  ' + prev_v + ' = call ptr @' + probe_sym + '(ptr ' + map_expr + ', ptr ' + key_expr + ', ptr %mu_slot_alloca, ptr %mu_map_alloca)')
-  set lines = push(lines, '  ' + map_v + ' = load ptr, ptr %mu_map_alloca, align 8')
-  set lines = push(lines, '  ' + slot_v + ' = load ptr, ptr %mu_slot_alloca, align 8')
-  if has_cf and res_cslot >= 0
-    set lines = llvm_emit_cslot_store(lines, fn_ir, res_cslot, map_v, cf_ctx)
-  end
-  set lines = push(lines, '  ' + is_ins_v + ' = icmp eq ptr ' + prev_v + ', null')
-  set lines = push(lines, '  br i1 ' + is_ins_v + ', label %mu_ins_' + tag + ', label %mu_upd_' + tag + ', !prof !1')
-  # Cold insert branch
-  set lines = push(lines, 'mu_ins_' + tag + ':')
-  if sunk_def_root >= 0
-    let sp_i = sunk_start
-    while sp_i < sunk_end
-      let sfused = llvm_try_fuse_flat_record_bounded(cur, lines, fn_ir, blk, sp_i, sunk_end, prep, has_cf, cf_ctx, bid)
+  let lines = push(lines_in, 'mu_ins_' + tag + ':')
+  if m.sunk_def_root >= 0
+    let sp_i = m.sunk_start
+    while sp_i < m.sunk_end
+      let sfused = llvm_try_fuse_flat_record_bounded(cur, lines, fn_ir, blk, sp_i, m.sunk_end, prep, has_cf, cf_ctx, bid)
       if sfused == nil
-        set sfused = llvm_try_fuse_shaped_record_bounded(cur, lines, fn_ir, blk, sp_i, sunk_end, prep, has_cf, cf_ctx, bid)
+        set sfused = llvm_try_fuse_shaped_record_bounded(cur, lines, fn_ir, blk, sp_i, m.sunk_end, prep, has_cf, cf_ctx, bid)
       end
       if sfused != nil
         set cur = sfused.emitter
@@ -8448,8 +8615,8 @@ private fn llvm_try_fuse_map_update_devirt(cur_in, lines_in, fn_ir, blk, pos, ta
         set sp_i = sp_i + 1
       end
     end
-    if has_cf and def_cslot >= 0
-      set lines = llvm_emit_cslot_clear(lines, fn_ir, def_cslot, cf_ctx)
+    if has_cf and m.def_cslot >= 0
+      set lines = llvm_emit_cslot_clear(lines, fn_ir, m.def_cslot, cf_ctx)
     end
     set cur = llvm_declare(cur, 'hey_map_update_commit_slot_take', 'void', ['ptr', 'ptr', 'ptr'])
     set lines = push(lines, '  call void @hey_map_update_commit_slot_take(ptr ' + map_v + ', ptr ' + slot_v + ', ptr ' + prep.expr_map[def_vid] + ')')
@@ -8457,43 +8624,88 @@ private fn llvm_try_fuse_map_update_devirt(cur_in, lines_in, fn_ir, blk, pos, ta
     set cur = llvm_declare(cur, 'hey_map_update_commit_slot_clone', 'void', ['ptr', 'ptr', 'ptr'])
     set lines = push(lines, '  call void @hey_map_update_commit_slot_clone(ptr ' + map_v + ', ptr ' + slot_v + ', ptr ' + prep.expr_map[def_vid] + ')')
   end
-  set lines = push(lines, '  br label %mu_done_' + tag)
-  # Hot update branch
-  set lines = push(lines, 'mu_upd_' + tag + ':')
-  let prev_param_idx = 0
-  if has_cap
-    set prev_param_idx = 1
+  return {emitter: cur, lines: push(lines, '  br label %mu_done_' + tag)}
+end
+
+private fn llvm_emit_mu_upd_branch(cur_in, lines_in, fn_ir, m, tag, map_v, slot_v, prev_v, has_cf, cf_ctx)
+  let cur = cur_in
+  let lines = push(lines_in, 'mu_upd_' + tag + ':')
+  let p_idx = 0
+  if m.has_cap
+    set p_idx = 1
   end
-  let prev_cons = HeyIr.own_id(cinfo.signature.parameters[prev_param_idx].ownership) == HeyIr.OWN_CONSUME()
-  let guard_prev_cslot = has_cf and !prev_cons and upd_cslot >= 0 and upd_cslot != res_cslot
-  if guard_prev_cslot
-    set lines = llvm_emit_cslot_store(lines, fn_ir, upd_cslot, prev_v, cf_ctx)
+  let prev_cons = HeyIr.own_id(m.cinfo.signature.parameters[p_idx].ownership) == HeyIr.OWN_CONSUME()
+  let guard_prev = has_cf and !prev_cons and m.upd_cslot >= 0 and m.upd_cslot != m.res_cslot
+  if guard_prev
+    set lines = llvm_emit_cslot_store(lines, fn_ir, m.upd_cslot, prev_v, cf_ctx)
   end
   let new_v = '%mu_new_' + tag
-  if has_cap
-    set lines = push(lines, '  ' + new_v + ' = call ptr ' + llvm_at_sym(cinfo.symbol) + '(' + cap_ty + ' ' + cap_expr + ', ptr ' + prev_v + ')')
+  if m.has_cap
+    set lines = push(lines, '  ' + new_v + ' = call ptr ' + llvm_at_sym(m.cinfo.symbol) + '(' + m.cap_ty + ' ' + m.cap_expr + ', ptr ' + prev_v + ')')
   else
-    set lines = push(lines, '  ' + new_v + ' = call ptr ' + llvm_at_sym(cinfo.symbol) + '(ptr ' + prev_v + ')')
+    set lines = push(lines, '  ' + new_v + ' = call ptr ' + llvm_at_sym(m.cinfo.symbol) + '(ptr ' + prev_v + ')')
   end
   if !prev_cons
-    if guard_prev_cslot
-      set lines = llvm_emit_cslot_clear(lines, fn_ir, upd_cslot, cf_ctx)
+    if guard_prev
+      set lines = llvm_emit_cslot_clear(lines, fn_ir, m.upd_cslot, cf_ctx)
     end
     set cur = llvm_declare(cur, 'hey_llvm_release_value_ptr', 'void', ['ptr'])
     set lines = push(lines, '  call void @hey_llvm_release_value_ptr(ptr ' + prev_v + ')')
   end
   set cur = llvm_declare(cur, 'hey_map_update_commit_slot_take', 'void', ['ptr', 'ptr', 'ptr'])
   set lines = push(lines, '  call void @hey_map_update_commit_slot_take(ptr ' + map_v + ', ptr ' + slot_v + ', ptr ' + new_v + ')')
-  set lines = push(lines, '  br label %mu_done_' + tag)
-  # Merge
-  set lines = push(lines, 'mu_done_' + tag + ':')
-  set lines = push(lines, '  ' + llvm_lhs_var(prep, mu_op.result) + ' = getelementptr i8, ptr ' + map_v + ', i64 0')
-  for kd_pos in kept_drop_positions
+  return {emitter: cur, lines: push(lines, '  br label %mu_done_' + tag)}
+end
+
+private fn llvm_emit_map_update_devirt(cur_in, lines_in, fn_ir, blk, m, target_grid, prep, has_cf, cf_ctx, bid, max_argv)
+  let cur = cur_in
+  let lines = lines_in
+  let tag = to_s(bid) + '_' + to_s(m.p)
+  let map_vid = m.mu_op.operands[0]
+  let key_vid = m.mu_op.operands[1]
+  let map_expr = prep.expr_map[map_vid]
+  if m.is_take_recv
+    if has_cf and !llvm_vid_no_cleanup?(prep, map_vid)
+      set lines = llvm_emit_cslot_clear(lines, fn_ir, HeyMirBackendPrep.value_cleanup_slot(fn_ir, map_vid), cf_ctx)
+    end
+  else
+    set cur = llvm_declare(cur, 'hey_llvm_box_retain', 'ptr', ['ptr'])
+    set map_expr = '%mu_mret_' + tag
+    set lines = push(lines, '  ' + map_expr + ' = call ptr @hey_llvm_box_retain(ptr ' + prep.expr_map[map_vid] + ')')
+  end
+  let probe_sym = 'hey_map_update_probe_value_take_receiver'
+  let key_expr = prep.expr_map[key_vid]
+  let sp_f = llvm_get_split_once_field(prep, prep.copy_roots[key_vid])
+  if m.is_str_key
+    set probe_sym = 'hey_map_update_probe_take_receiver'
+    set key_expr = prep.pin_map[key_vid]
+  elsif sp_f != nil
+    set probe_sym = 'hey_map_update_probe_take_receiver'
+    set key_expr = sp_f.ptr_expr
+  end
+  set cur = llvm_declare(cur, probe_sym, 'ptr', ['ptr', 'ptr', 'ptr', 'ptr'])
+  let prev_v = '%mu_prev_' + tag
+  let map_v = '%mu_map_' + tag
+  let slot_v = '%mu_slot_' + tag
+  set lines = push(lines, '  ' + prev_v + ' = call ptr @' + probe_sym + '(ptr ' + map_expr + ', ptr ' + key_expr + ', ptr %mu_slot_alloca, ptr %mu_map_alloca)')
+  set lines = push(lines, '  ' + map_v + ' = load ptr, ptr %mu_map_alloca, align 8')
+  set lines = push(lines, '  ' + slot_v + ' = load ptr, ptr %mu_slot_alloca, align 8')
+  if has_cf and m.res_cslot >= 0
+    set lines = llvm_emit_cslot_store(lines, fn_ir, m.res_cslot, map_v, cf_ctx)
+  end
+  set lines = push(lines, '  %mu_ins_q_' + tag + ' = icmp eq ptr ' + prev_v + ', null')
+  set lines = push(lines, '  br i1 %mu_ins_q_' + tag + ', label %mu_ins_' + tag + ', label %mu_upd_' + tag + ', !prof !1')
+  let ins_em = llvm_emit_mu_ins_branch(cur, lines, fn_ir, blk, m, tag, map_v, slot_v, m.mu_op.operands[2], target_grid, prep, has_cf, cf_ctx, bid, max_argv)
+  let upd_em = llvm_emit_mu_upd_branch(ins_em.emitter, ins_em.lines, fn_ir, m, tag, map_v, slot_v, prev_v, has_cf, cf_ctx)
+  set cur = upd_em.emitter
+  set lines = push(upd_em.lines, 'mu_done_' + tag + ':')
+  set lines = push(lines, '  ' + llvm_lhs_var(prep, m.mu_op.result) + ' = getelementptr i8, ptr ' + map_v + ', i64 0')
+  for kd_pos in m.kept
     let dstp = llvm_emit_block_op_step(cur, lines, blk.operations[kd_pos], fn_ir, bid, kd_pos, target_grid, prep, has_cf, cf_ctx, max_argv)
     set cur = dstp.emitter
     set lines = dstp.lines
   end
-  return {emitter: cur, lines: lines, next_pos: q_end}
+  return {emitter: cur, lines: lines, next_pos: m.q_end}
 end
 
 private fn llvm_try_fuse_obj_spread_reuse(cur_in, lines_in, fn_ir, blk, pos, prep, has_cf, cf_ctx, bid)
@@ -8564,7 +8776,7 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
     let incoming = []
     for pred in fn_ir.predecessors[bid]
       let pedge = fn_ir.blocks[pred.block].terminator.edges[pred.edge]
-      set incoming = push(incoming, '[ ' + prep.expr_map[pedge.arguments[p_idx]] + ', ' + llvm_pred_label(fn_ir, pred.block, pred.edge, has_cf) + ' ]')
+      set incoming = push(incoming, '[ ' + prep.expr_map[pedge.arguments[p_idx]] + ', ' + llvm_pred_label(fn_ir, pred.block, pred.edge, has_cf, prep) + ' ]')
     end
     set lines = push(lines, '  %v' + to_s(pid) + ' = phi ' + pty + ' ' + join(incoming, ', '))
   end
@@ -8599,7 +8811,11 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
     if has?(cur_prep, 'mret_self') and HeyMirResultAbi.skip_op?(cur_prep.mret_self, bid, pos)
       set pos = pos + 1
     else
-    let fused = llvm_try_fuse_map_update_devirt(cur, lines, fn_ir, blk, pos, target_grid, cur_prep, has_cf, cf_ctx, bid, traits.max_argv)
+    let fused = nil
+    let mu_m = llvm_block_mu_match(cur_prep, bid, pos)
+    if mu_m != nil
+      set fused = llvm_emit_map_update_devirt(cur, lines, fn_ir, blk, mu_m, target_grid, cur_prep, has_cf, cf_ctx, bid, traits.max_argv)
+    end
     if fused == nil
       set fused = llvm_try_fuse_int_box_binop(cur, lines, fn_ir, blk, pos, target_grid, cur_prep, has_cf, cf_ctx, bid, traits.max_argv)
     end
@@ -9995,7 +10211,7 @@ private fn llvm_nh_op_safe?(fn_ir, op, prep)
     if has?(fn_ir.values[r], 'stack_alloca_part') or has?(fn_ir.values[r], 'stack_alloca_keys') or has?(fn_ir.values[r], 'stack_arr_reps')
       return false
     end
-    if has?(prep, 'split_once_vids') and has?(prep.split_once_vids, to_s(r))
+    if llvm_is_split_once_vid?(prep, r)
       return false
     end
     if has?(prep, 'mret_calls') and prep.mret_calls.has_any and (prep.mret_calls.calls[r] != nil or prep.mret_calls.ok_bfs[r] >= 0 or prep.mret_calls.val_bfs[r] >= 0)
@@ -10464,7 +10680,9 @@ private fn llvm_emit_function_impl(emitter, fn_ir, target_grid, reg_poly_syms, i
   if !is_reg_clone and (clone_kind == '' or clone_kind == 'mret')
     set mret_calls = HeyMirResultAbi.plan_fn_calls(fn_ir, target_grid, init_st.prep.copy_roots, mret_specs, mret_self, has_cf, lazy_mi_cf)
   end
-  let prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr, dense_ro_map: ip_specs.dense_ro_map, inplace_map: ip_specs.inplace_map, dense_ro_self: dro_self, inplace_self: ip_self, mret_self: mret_self, mret_calls: mret_calls}
+  let base_fn_prep = {...init_st.prep, reg_poly_syms: reg_poly_syms, reg_arena_expr: reg_arena_expr, dense_ro_map: ip_specs.dense_ro_map, inplace_map: ip_specs.inplace_map, dense_ro_self: dro_self, inplace_self: ip_self, mret_self: mret_self, mret_calls: mret_calls}
+  let mu_info = llvm_compute_mu_block_plans(fn_ir, target_grid, base_fn_prep, has_cf)
+  let prep = {...base_fn_prep, block_tail_labels: mu_info.tail_labels, mu_plans: mu_info.plans}
   if has_cf and cf_ctx != nil
     set cf_ctx = llvm_attach_phi_cslot_plan(fn_ir, cf_ctx, prep.copy_roots)
   end

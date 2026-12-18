@@ -1522,6 +1522,10 @@ HEY_RT_COLD_NOINLINE HeyValue *hey_llvm_fail_arithmetic_value(HeyValue *message)
   return hey_llvm_box_value(hey_nil());
 }
 
+double hey_llvm_sqrt_f64(double x) {
+  return sqrt(x);
+}
+
 /* The message is copied before either the input owner or its frame can go
  * away. Keep the counted String length, including bytes after an embedded NUL.
  * Only an explicitly consumed raw operand is released by this operation. */

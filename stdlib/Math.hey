@@ -4,6 +4,7 @@
 # correctly rounded libm results. No compiler or native-extension builtin is used.
 
 private extern fn math_fail_arithmetic(message) = hey_llvm_fail_arithmetic_value(boxed) -> boxed
+private extern fn math_sqrt_f64_raw(x: Float) -> Float = hey_llvm_sqrt_f64(f64) -> f64 intrinsic(sqrt_f64)
 
 private fn math_fail(msg)
   let _ = math_fail_arithmetic(msg)
@@ -253,23 +254,7 @@ module Math
     if number == 0.0
       return number
     end
-    let mantissa = number
-    let scale = 1.0
-    while mantissa >= 4.0
-      set mantissa = mantissa * 0.25
-      set scale = scale * 2.0
-    end
-    while mantissa < 1.0
-      set mantissa = mantissa * 4.0
-      set scale = scale * 0.5
-    end
-    let root = (mantissa + 1.0) * 0.5
-    let iteration = 0
-    while iteration < 8
-      set root = (root + mantissa / root) * 0.5
-      set iteration = iteration + 1
-    end
-    return root * scale
+    return math_sqrt_f64_raw(number)
   end
 
   fn exp(value)
