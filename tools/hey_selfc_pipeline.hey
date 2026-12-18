@@ -308,6 +308,7 @@ end
 private fn pipeline_parse_cli_args(raw_args)
   let rest_args = []
   let target_spec = ''
+  let target_cpu = ''
   let session_file = ''
   let facts_file = ''
   let value_layout = 'default'
@@ -364,7 +365,13 @@ private fn pipeline_parse_cli_args(raw_args)
   if target_spec == ''
     set target_spec = Env.default('HEY_TARGET', '')
   end
-  return {rest_args: rest_args, target_spec: target_spec, session_file: session_file, facts_file: facts_file, value_layout: value_layout}
+  if target_cpu == ''
+    set target_cpu = Env.default('HEYON_TARGET_CPU', '')
+  end
+  if target_cpu == ''
+    set target_cpu = Env.default('HEY_TARGET_CPU', '')
+  end
+  return {rest_args: rest_args, target_spec: target_spec, target_cpu: target_cpu, session_file: session_file, facts_file: facts_file, value_layout: value_layout}
 end
 
 private fn pipeline_run_update_report(args)
@@ -436,7 +443,7 @@ private fn pipeline_require_entry_if_requested(verified, in_loc)
   return nil
 end
 
-private fn pipeline_run_compile_llvm(is_admitted, in_loc, out_loc, target_spec, value_layout, cli_policy)
+private fn pipeline_run_compile_llvm(is_admitted, in_loc, out_loc, target_spec, value_layout, target_cpu, cli_policy)
   let snap = nil
   if is_admitted
     set snap = pipeline_read_admitted('compile-llvm-admitted', in_loc)
@@ -460,7 +467,7 @@ private fn pipeline_run_compile_llvm(is_admitted, in_loc, out_loc, target_spec, 
   let verified = pipeline_verify_mir(owned, cli_policy)
   set owned = nil
   let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
-  let emitted = HeyMirLlvm.emit_module_for_target_layout(verified, target_spec, value_layout)
+  let emitted = HeyMirLlvm.emit_module_for_target_layout_cpu(verified, target_spec, value_layout, target_cpu)
   set verified = nil
   if !emitted.ok
     pipeline_fail_internal(to_json(Result.summary(emitted)))
@@ -531,7 +538,7 @@ private fn pipeline_run_compile_tier0(is_admitted, in_loc, out_loc, target_spec,
   return nil
 end
 
-private fn pipeline_run_mir_stage(cmd, in_loc, out_loc, target_spec, value_layout, cli_policy)
+private fn pipeline_run_mir_stage(cmd, in_loc, out_loc, target_spec, value_layout, target_cpu, cli_policy)
   let mir_in = pipeline_read_mir(cmd, in_loc)
   if cmd == 'plan-mir'
     let planned = HeyMirPhysical.lower_module(mir_in)
@@ -550,7 +557,7 @@ private fn pipeline_run_mir_stage(cmd, in_loc, out_loc, target_spec, value_layou
   elsif cmd == 'emit-llvm'
     let verified = pipeline_verify_mir(mir_in, cli_policy)
     let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
-    let emitted = HeyMirLlvm.emit_module_for_target_layout(verified, target_spec, value_layout)
+    let emitted = HeyMirLlvm.emit_module_for_target_layout_cpu(verified, target_spec, value_layout, target_cpu)
     if !emitted.ok
       pipeline_fail_internal(to_json(Result.summary(emitted)))
     end
@@ -598,7 +605,7 @@ private fn pipeline_dispatch_command(args, opts, cli_policy)
     let _ = pipeline_verify_mir(pipeline_inmem_own(in_loc, cli_policy), cli_policy)
     return pipeline_write_checked(out_loc, to_json({ok: true}) + "\n", 'could not write check-source status receipt')
   elsif cmd == 'compile-llvm' or cmd == 'compile-llvm-admitted'
-    return pipeline_run_compile_llvm(cmd == 'compile-llvm-admitted', in_loc, out_loc, opts.target_spec, opts.value_layout, cli_policy)
+    return pipeline_run_compile_llvm(cmd == 'compile-llvm-admitted', in_loc, out_loc, opts.target_spec, opts.value_layout, opts.target_cpu, cli_policy)
   elsif cmd == 'compile-session-llvm'
     return pipeline_run_compile_session_llvm(in_loc, out_loc, opts.target_spec, opts.session_file, opts.facts_file, cli_policy)
   elsif cmd == 'compile-c' or cmd == 'compile-c-admitted'
@@ -621,7 +628,7 @@ private fn pipeline_dispatch_command(args, opts, cli_policy)
     end
     return pipeline_write_checked(out_loc, to_json(pipeline_mir_artifact(lowered.value)), 'could not write MIR artifact')
   elsif cmd == 'plan-mir' or cmd == 'own-mir' or cmd == 'verify-mir' or cmd == 'emit-llvm' or cmd == 'emit-c' or cmd == 'emit-tier0'
-    return pipeline_run_mir_stage(cmd, in_loc, out_loc, opts.target_spec, opts.value_layout, cli_policy)
+    return pipeline_run_mir_stage(cmd, in_loc, out_loc, opts.target_spec, opts.value_layout, opts.target_cpu, cli_policy)
   end
   pipeline_fail_internal('unsupported compiler phase')
 end

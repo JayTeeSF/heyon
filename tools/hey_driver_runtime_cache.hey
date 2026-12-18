@@ -322,8 +322,8 @@ private fn drc_build_single_runtime_obj(root, version, rt_cmd, thinlto, enable_h
   return cached
 end
 
-private fn drc_ensure_runtime_object(root, version, rt_cmd, thinlto, vlayout)
-  if vlayout == 'default' and !thinlto
+private fn drc_ensure_runtime_object(root, version, rt_cmd, thinlto, vlayout, cpu_is_default)
+  if vlayout == 'default' and !thinlto and cpu_is_default
     let host_name = HeyDriverTargets.host_target_name()
     for rel in ['lib/hey/runtime/libhey_rt.a', 'lib/hey/runtime/libhey_runtime.a', 'lib/hey/runtime/hey_runtime.o', 'lib/hey/targets/' + host_name + '/libhey_rt.a', 'lib/hey/targets/' + host_name + '/libhey_runtime.a']
       let p = Files.join(root, rel)
@@ -399,7 +399,7 @@ private fn drc_select_cross_cc_mode(root, tspec)
   return {mode: '', driver: '', sysroot: ''}
 end
 
-private fn drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlayout, rt_src, tmp_obj)
+private fn drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlayout, cpu_info, rt_src, tmp_obj)
   let cmd = [sel.driver]
   if sel.mode == 'zig'
     set cmd = [...cmd, 'cc', '-target', tspec.zig_target]
@@ -408,7 +408,7 @@ private fn drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlay
   else
     set cmd = [...cmd, '-target', tspec.triple, '--sysroot=' + sel.sysroot]
   end
-  set cmd = [...cmd, '-O2', '-std=c11', '-ffunction-sections', '-fdata-sections', '-ffile-prefix-map=' + root + '=.']
+  set cmd = [...cmd, ...cpu_info.cc_flags, '-O2', '-std=c11', '-ffunction-sections', '-fdata-sections', '-ffile-prefix-map=' + root + '=.']
   if enable_hooks
     set cmd = push(cmd, '-DHEY_RUNTIME_TEST_HOOKS=1')
   end
@@ -418,8 +418,8 @@ private fn drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlay
   return [...cmd, '-DHEY_VERSION="' + version + '"', '-I' + Files.join(root, 'runtime'), '-c', rt_src, '-o', tmp_obj]
 end
 
-private fn drc_ensure_cross_runtime_object(root, version, tspec, vlayout)
-  if vlayout == 'default'
+private fn drc_ensure_cross_runtime_object(root, version, tspec, vlayout, cpu_info)
+  if vlayout == 'default' and cpu_info.is_default
     let prebuilt = HeyDriverTargets.discover_prebuilt_cross_rt(root, tspec)
     if len(prebuilt) > 0
       return prebuilt
@@ -436,7 +436,7 @@ private fn drc_ensure_cross_runtime_object(root, version, tspec, vlayout)
   if enable_hooks
     set hooks_str = '-DHEY_RUNTIME_TEST_HOOKS=1'
   end
-  let prefix = 'cross_target=' + tspec.name + '|triple=' + tspec.triple + '|mode=' + sel.mode + '|driver=' + sel.driver + '|sysroot=' + sel.sysroot + '|ver=' + version + '|hooks=' + hooks_str + '|vlayout=' + vlayout
+  let prefix = 'cross_target=' + tspec.name + '|triple=' + tspec.triple + '|mode=' + sel.mode + '|driver=' + sel.driver + '|sysroot=' + sel.sysroot + '|ver=' + version + '|hooks=' + hooks_str + '|vlayout=' + vlayout + '|cpu=' + cpu_info.name
   let rt_key = drc_hash_runtime_deps(root, prefix)
   let cache_dir = drc_runtime_cache_root(root)
   let _mk = Files.ensure_dir(cache_dir)
@@ -445,7 +445,7 @@ private fn drc_ensure_cross_runtime_object(root, version, tspec, vlayout)
     return cached
   end
   let tmp_obj = Files.join(cache_dir, '.hey_runtime_' + tspec.name + '_' + rt_key + '.tmp.' + to_s(Env.pid()) + tspec.obj_suffix)
-  let res = Process.run_argv(drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlayout, rt_src, tmp_obj))
+  let res = Process.run_argv(drc_build_cross_rt_argv(root, version, tspec, sel, enable_hooks, vlayout, cpu_info, rt_src, tmp_obj))
   if !res.ok
     if len(res.stderr) > 0
       warn res.stderr
@@ -463,7 +463,7 @@ private fn drc_ensure_cross_runtime_object(root, version, tspec, vlayout)
   return cached
 end
 
-private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
+private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag, cpu_info)
   let llc_bin = HeyDriverTargets.locate_cross_tool(root, tspec, Env.default('HEY_TARGET_LLC', ''), 'llc')
   if len(llc_bin) > 0
     let llc_in = ll_input
@@ -471,7 +471,7 @@ private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
       let opt_bin = HeyDriverTargets.locate_cross_tool(root, tspec, '', 'opt')
       if len(opt_bin) > 0
         let opt_bc = module_obj + '.opt.bc'
-        let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, opt_flag, ll_input, '-o', opt_bc])
+        let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, ...cpu_info.llc_flags, opt_flag, ll_input, '-o', opt_bc])
         if opt_res.ok and Files.file?(opt_bc)
           set llc_in = opt_bc
         else
@@ -483,9 +483,9 @@ private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
         end
       end
     end
-    let argv = [llc_bin, '-mtriple=' + tspec.triple, opt_flag, '-filetype=obj', llc_in, '-o', module_obj]
+    let argv = [llc_bin, '-mtriple=' + tspec.triple, ...cpu_info.llc_flags, opt_flag, '-filetype=obj', llc_in, '-o', module_obj]
     if tspec.format != 'coff'
-      set argv = [llc_bin, '-mtriple=' + tspec.triple, '-relocation-model=pic', opt_flag, '-filetype=obj', llc_in, '-o', module_obj]
+      set argv = [llc_bin, '-mtriple=' + tspec.triple, ...cpu_info.llc_flags, '-relocation-model=pic', opt_flag, '-filetype=obj', llc_in, '-o', module_obj]
     end
     let r = Process.run_argv(argv)
     if llc_in != ll_input
@@ -506,7 +506,7 @@ private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
   end
   let cc_bin = HeyDriverTargets.locate_cross_tool(root, tspec, ir_ov, 'clang')
   if len(cc_bin) > 0
-    let r = Process.run_argv([cc_bin, '-target', tspec.triple, '-x', 'ir', opt_flag, '-Wno-override-module', '-c', ll_input, '-o', module_obj])
+    let r = Process.run_argv([cc_bin, '-target', tspec.triple, ...cpu_info.cc_flags, '-x', 'ir', opt_flag, '-Wno-override-module', '-c', ll_input, '-o', module_obj])
     if !r.ok
       if len(r.stderr) > 0
         warn r.stderr
@@ -518,7 +518,7 @@ private fn drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
   end
   let zig_bin = HeyDriverTargets.locate_cross_tool(root, tspec, Env.default('HEY_ZIG', ''), 'zig')
   if len(zig_bin) > 0
-    let r = Process.run_argv([zig_bin, 'cc', '-target', tspec.zig_target, '-x', 'ir', opt_flag, '-Wno-override-module', '-c', ll_input, '-o', module_obj])
+    let r = Process.run_argv([zig_bin, 'cc', '-target', tspec.zig_target, ...cpu_info.cc_flags, '-x', 'ir', opt_flag, '-Wno-override-module', '-c', ll_input, '-o', module_obj])
     if !r.ok
       if len(r.stderr) > 0
         warn r.stderr
@@ -684,10 +684,10 @@ private fn drc_macho_cross_link_cmd(tspec, module_obj, runtime_obj, staged_bin, 
   return []
 end
 
-private fn drc_compile_and_link_cross_ll(root, version, tspec, ll_input, out_bin, work_dir, opt_flag, vlayout)
-  let runtime_obj = drc_ensure_cross_runtime_object(root, version, tspec, vlayout)
+private fn drc_compile_and_link_cross_ll(root, version, tspec, ll_input, out_bin, work_dir, opt_flag, vlayout, cpu_info)
+  let runtime_obj = drc_ensure_cross_runtime_object(root, version, tspec, vlayout, cpu_info)
   let module_obj = Files.join(work_dir, 'module' + tspec.obj_suffix)
-  let _ir = drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag)
+  let _ir = drc_compile_ir_cross(root, tspec, ll_input, module_obj, opt_flag, cpu_info)
   let out_dir = Files.dirname(out_bin)
   let _mk = Files.ensure_dir(out_dir)
   let staged_bin = Files.join(out_dir, '.' + Files.basename(out_bin) + '.tmp.' + to_s(Env.pid()))
@@ -742,7 +742,7 @@ private fn drc_select_opt_flag(opt_override)
   return {flag: '-O2', allow_thinlto: true, is_dev: false}
 end
 
-private fn drc_ensure_thinlto_fn_attrs(rt_cc, runtime_obj)
+private fn drc_ensure_thinlto_fn_attrs(rt_cc, cc_flags, runtime_obj)
   let attrs_file = runtime_obj + '.attrs'
   if Files.file?(attrs_file)
     let rd = Files.read_result(attrs_file)
@@ -755,7 +755,7 @@ private fn drc_ensure_thinlto_fn_attrs(rt_cc, runtime_obj)
   let probe_c = Files.join(cache_dir, '.hey_lto_probe.' + pid_s + '.c')
   let probe_ll = Files.join(cache_dir, '.hey_lto_probe.' + pid_s + '.ll')
   let _w = Files.write_text(probe_c, "void _hey_lto_probe(void) {}\n")
-  let r = Process.run_argv([rt_cc, '-O2', '-S', '-emit-llvm', probe_c, '-o', probe_ll])
+  let r = Process.run_argv([rt_cc, ...cc_flags, '-O2', '-S', '-emit-llvm', probe_c, '-o', probe_ll])
   let _rc = Files.remove_tree(probe_c)
   let extracted = ''
   if r.ok and Files.file?(probe_ll)
@@ -790,9 +790,11 @@ private fn drc_stamp_thinlto_ll(ll_input, work_dir, fn_attrs)
   let out_lines = []
   for line in Text.lines(rd.value)
     let trimmed = Text.trim(line)
-    if len(trimmed) > 8 and Text.starts_with?(trimmed, 'define ') and Text.ends_with?(trimmed, '{') and !Text.contains?(trimmed, ' #')
+    if len(trimmed) > 8 and Text.starts_with?(trimmed, 'define ') and Text.ends_with?(trimmed, ' #0 {')
+      set out_lines = push(out_lines, Text.slice(trimmed, 0, len(trimmed) - 5) + ' #999 {')
+    elsif len(trimmed) > 8 and Text.starts_with?(trimmed, 'define ') and Text.ends_with?(trimmed, '{') and !Text.contains?(trimmed, ' #')
       set out_lines = push(out_lines, Text.slice(trimmed, 0, len(trimmed) - 1) + '#999 {')
-    else
+    elsif !Text.starts_with?(trimmed, 'attributes #0 = {')
       set out_lines = push(out_lines, line)
     end
   end
@@ -1087,11 +1089,11 @@ private fn drc_direct_emit_thinlto_bc(hinfo, opt_bin, opt_flag, thinlto_arc, ll_
   return {input: module_bc, rt: thinlto_arc, lto_opt: lto_lvl}
 end
 
-private fn drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_flag, rt_archive, ll_input, work_dir)
+private fn drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_flag, rt_archive, ll_input, work_dir, cpu_info)
   let llc_in = ll_input
   if opt_flag != '-O0' and len(opt_bin) > 0
     let opt_bc = Files.join(work_dir, 'module.opt.bc')
-    let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, opt_flag, ll_input, '-o', opt_bc])
+    let opt_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [opt_bin, ...cpu_info.llc_flags, opt_flag, ll_input, '-o', opt_bc])
     if !opt_res.ok or !Files.file?(opt_bc)
       if len(opt_res.stderr) > 0
         warn opt_res.stderr
@@ -1102,7 +1104,7 @@ private fn drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_flag, rt_arch
     set llc_in = opt_bc
   end
   let module_obj = Files.join(work_dir, 'module.o')
-  let llc_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [llc_bin, '-mtriple=' + hinfo.triple, '-relocation-model=pic', opt_flag, '-filetype=obj', llc_in, '-o', module_obj])
+  let llc_res = Process.run_env_argv({ZERO_AR_DATE: '1'}, [llc_bin, '-mtriple=' + hinfo.triple, ...cpu_info.llc_flags, '-relocation-model=pic', opt_flag, '-filetype=obj', llc_in, '-o', module_obj])
   if !llc_res.ok or !Files.file?(module_obj)
     if len(llc_res.stderr) > 0
       warn llc_res.stderr
@@ -1113,7 +1115,7 @@ private fn drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_flag, rt_arch
   return {input: module_obj, rt: rt_archive, lto_opt: ''}
 end
 
-private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, opt_override)
+private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, opt_override, cpu_info)
   let hinfo = drc_direct_host_info()
   let llc_bin = drc_select_direct_tool(root, 'HEY_TARGET_LLC', 'llc')
   if len(llc_bin) == 0
@@ -1142,14 +1144,14 @@ private fn drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, op
   let opt_info = drc_select_opt_flag(opt_override)
   let opt_bin = drc_select_direct_tool(root, '', 'opt')
   let thinlto_arc = ''
-  if opt_info.allow_thinlto
+  if opt_info.allow_thinlto and cpu_info.is_default
     set thinlto_arc = drc_select_direct_thinlto_archive(rt_archive)
   end
   let prepared = {}
   if len(thinlto_arc) > 0 and len(opt_bin) > 0
     set prepared = drc_direct_emit_thinlto_bc(hinfo, opt_bin, opt_info.flag, thinlto_arc, ll_input, work_dir)
   else
-    set prepared = drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_info.flag, rt_archive, ll_input, work_dir)
+    set prepared = drc_direct_emit_native_obj(hinfo, opt_bin, llc_bin, opt_info.flag, rt_archive, ll_input, work_dir, cpu_info)
   end
   let native_links = drc_collect_native_links(ll_input)
   let out_dir = Files.dirname(out_bin)
@@ -1254,24 +1256,30 @@ private fn drc_compile_and_link_ll(root, version, tspec, ll_input, out_bin, work
   if has?(build_opts, 'value_layout') and type(build_opts.value_layout) == 'string' and len(build_opts.value_layout) > 0
     set vlayout = build_opts.value_layout
   end
+  let cpu_raw = ''
+  if has?(build_opts, 'cpu') and type(build_opts.cpu) == 'string'
+    set cpu_raw = build_opts.cpu
+  end
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(cpu_raw, tspec)
   let opt_info = drc_select_opt_flag(build_opts.opt_override)
   if tspec.is_cross
-    return drc_compile_and_link_cross_ll(root, version, tspec, ll_input, out_bin, work_dir, opt_info.flag, vlayout)
+    return drc_compile_and_link_cross_ll(root, version, tspec, ll_input, out_bin, work_dir, opt_info.flag, vlayout, cpu_info)
   end
   let slim = HeyDriverTargets.detect_slim_codegen_sdk(root)
   let use_direct = vlayout == 'default' and (slim.active or (has?(build_opts, 'direct_linker') and build_opts.direct_linker) or Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1')
   if use_direct
-    return drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, build_opts.opt_override)
+    return drc_compile_and_link_direct_lld(root, ll_input, out_bin, work_dir, build_opts.opt_override, cpu_info)
   end
-  let clang_cmd = HeyDriverTargets.select_clang_cmd(root)
+  let base_clang = HeyDriverTargets.select_clang_cmd(root)
+  let clang_cmd = {...base_clang, extra_flags: [...base_clang.extra_flags, ...cpu_info.cc_flags]}
   let rt_cmd = clang_cmd
   let lto_info = HeyDriverTargets.can_use_host_thinlto(root, clang_cmd, rt_cmd)
   let use_thinlto = opt_info.allow_thinlto and lto_info.enabled
   let host_lld = drc_select_host_lld(root, rt_cmd.bin, use_thinlto)
-  let runtime_obj = drc_ensure_runtime_object(root, version, rt_cmd, use_thinlto, vlayout)
+  let runtime_obj = drc_ensure_runtime_object(root, version, rt_cmd, use_thinlto, vlayout, cpu_info.is_default)
   let ir_source = ll_input
-  if use_thinlto
-    let fn_attrs = drc_ensure_thinlto_fn_attrs(rt_cmd.bin, runtime_obj)
+  if use_thinlto or !cpu_info.is_default
+    let fn_attrs = drc_ensure_thinlto_fn_attrs(rt_cmd.bin, rt_cmd.extra_flags, runtime_obj)
     let stamped = drc_stamp_thinlto_ll(ll_input, work_dir, fn_attrs)
     if len(stamped) > 0
       set ir_source = stamped

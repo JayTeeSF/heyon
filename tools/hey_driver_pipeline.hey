@@ -216,6 +216,7 @@ private fn dp_identity_selection_list()
   let names = [
     'HEY_PIPELINE_BIN', 'HEY_SELFC_BOOTSTRAP_PIPELINE', 'HEY_LLVM_CC',
     'HEY_RELEASE_RUNTIME', 'HEY_RUNTIME_OBJECT_CACHE_DIR', 'HEY_TARGET',
+    'HEYON_TARGET_CPU', 'HEY_TARGET_CPU',
     'HEY_OPTIMIZATION', 'HEY_OPENSSL_PREFIX', 'HEY_TARGET_CC',
     'HEY_TARGET_LINKER', 'HEY_TARGET_LLC', 'HEY_TARGET_SYSROOT',
     'HEY_TARGET_SDK_DIR', 'HEY_TARGET_RUNTIME_OBJECT', 'HEY_TARGET_OPENSSL_PREFIX',
@@ -269,6 +270,7 @@ private fn dp_link_ir_cmd(root, args)
   let ll_arg = ''
   let out_arg = ''
   let target_opt = dp_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET'])
+  let cpu_opt = dp_env_first(['HEYON_TARGET_CPU', 'HEY_TARGET_CPU'])
   let vlayout = 'default'
   let i = 1
   while i < len(args)
@@ -308,6 +310,16 @@ private fn dp_link_ir_cmd(root, args)
         return 2
       end
       set i = i + 1
+    elsif arg == '--cpu'
+      if i + 1 >= len(args) or len(args[i + 1]) == 0
+        warn 'hey-compile: --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        return 2
+      end
+      set cpu_opt = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--cpu=')
+      set cpu_opt = Text.slice(arg, 6, len(arg) - 6)
+      set i = i + 1
     elsif Text.starts_with?(arg, '-')
       warn 'hey-compile: unknown --link-ir option: ' + arg
       return 2
@@ -319,10 +331,10 @@ private fn dp_link_ir_cmd(root, args)
       return 2
     end
   end
-  return dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout)
+  return dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout, cpu_opt)
 end
 
-private fn dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout)
+private fn dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout, cpu_opt)
   if len(ll_arg) == 0 or len(out_arg) == 0
     warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
     return 2
@@ -336,14 +348,15 @@ private fn dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout)
     set tspec = HeyDriverTargets.resolve_target_spec(target_opt)
   end
   let wk = dp_make_work_dir(root, 'hey-compile', 'hey-link-ir')
-  let _rt = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, ll_arg, out_arg, wk.dir, {opt_override: '', emit_bc: false, value_layout: vlayout})
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(cpu_opt, tspec)
+  let _rt = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, ll_arg, out_arg, wk.dir, {opt_override: '', emit_bc: false, value_layout: vlayout, cpu: cpu_info.name})
   let _rm = Files.remove_tree(wk.dir)
   return 0
 end
 
 private fn dp_compile_usage(is_build)
   if is_build
-    return 'usage: heyon build [--dev|--release] [--tier0] [--emit-bc] [--emit-gpu-ir=msl|nvptx64|amdgcn|spirv64] [--value-layout default|compact16] [--target <target>] [--receipt] [--keep-ir] [--export NAME]... [--warn-boxed] [--phase-profile <path>] [--deny CODE|--allow CODE]... (<entry.hey> | --admitted <admitted-program>) -o <out>'
+    return 'usage: heyon build [--dev|--release] [--tier0] [--emit-bc] [--emit-gpu-ir=msl|nvptx64|amdgcn|spirv64] [--value-layout default|compact16] [--target <target>] [--cpu <generic|x86-64-v2|x86-64-v3|native>] [--receipt] [--keep-ir] [--export NAME]... [--warn-boxed] [--phase-profile <path>] [--deny CODE|--allow CODE]... (<entry.hey> | --admitted <admitted-program>) -o <out>'
   end
   return 'usage: heyon check [--target <target>] [--warn-boxed] [--phase-profile <path>] [--deny CODE|--allow CODE]... <entry.hey>'
 end
@@ -392,7 +405,8 @@ private fn dp_compile_opt_init()
     profile_dev: false, profile_release: false, profile_tier0: false,
     build_cache: false, from_admitted: false,
     phase_profile: '', value_layout: '',
-    target_opt: dp_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET']), entry: '', out: '',
+    target_opt: dp_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET']),
+    cpu_opt: dp_env_first(['HEYON_TARGET_CPU', 'HEY_TARGET_CPU']), entry: '', out: '',
     deny_list: [], allow_list: [], exports: [], wflags: []
   }
 end
@@ -588,6 +602,21 @@ private fn dp_parse_compile_args(mode, is_build, args)
       end
       set st = {...st, value_layout: vl}
       set i = i + 1
+    elsif arg == '--cpu'
+      if !has_next or len(next_arg) == 0
+        warn 'hey ' + mode + ': --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        Process.exit(2)
+      end
+      set st = {...st, cpu_opt: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--cpu=')
+      let cv = Text.slice(arg, 6, len(arg) - 6)
+      if len(cv) == 0
+        warn 'hey ' + mode + ': --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        Process.exit(2)
+      end
+      set st = {...st, cpu_opt: cv}
+      set i = i + 1
     elsif arg == '--phase-profile'
       if !has_next or len(next_arg) == 0
         warn 'hey ' + mode + ': --phase-profile needs a path'
@@ -635,6 +664,11 @@ private fn dp_build_compile_extra_env(parsed, tspec)
   end
   if tspec.configured and len(tspec.triple) > 0
     set extra = put(extra, 'HEY_TARGET', tspec.triple)
+  end
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(parsed.cpu_opt, tspec)
+  if len(cpu_info.name) > 0
+    set extra = put(extra, 'HEY_TARGET_CPU', cpu_info.name)
+    set extra = put(extra, 'HEYON_TARGET_CPU', cpu_info.name)
   end
   if len(parsed.deny_list) > 0
     set extra = put(extra, 'HEY_WARNINGS_DENY', Text.join(parsed.deny_list, ','))
@@ -794,7 +828,8 @@ private fn dp_run_build(root, parsed, tspec, extra_env)
   if len(parsed.exports) == 0 and len(Env.default('HEY_BUILD_EXPORTS', '')) == 0 and !has?(build_env, 'HEY_ENTRY_SYMBOL')
     set build_env = put(build_env, 'HEY_ENTRY_SYMBOL', 'main')
   end
-  if parsed.profile_tier0 and !parsed.keep_ir and !parsed.emit_bc and vlayout == 'default'
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(parsed.cpu_opt, tspec)
+  if parsed.profile_tier0 and !parsed.keep_ir and !parsed.emit_bc and vlayout == 'default' and cpu_info.is_default
     let t0 = dp_try_tier0_build(root, parsed, tspec, build_env, pipeline_bin, entry_abs, out_abs, wk)
     if t0.done
       return t0.rc
@@ -816,7 +851,7 @@ private fn dp_run_build(root, parsed, tspec, extra_env)
   elsif parsed.profile_release
     set opt_ov = 'release'
   end
-  let linked_rt_obj = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, s8, out_abs, wk.dir, {opt_override: opt_ov, emit_bc: parsed.emit_bc, direct_linker: parsed.direct_linker, value_layout: vlayout})
+  let linked_rt_obj = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, s8, out_abs, wk.dir, {opt_override: opt_ov, emit_bc: parsed.emit_bc, direct_linker: parsed.direct_linker, value_layout: vlayout, cpu: cpu_info.name})
   if !Files.file?(out_abs) or (!tspec.is_cross and len(HeyDriverTargets.resolve_exec(out_abs)) == 0)
     let _rm = Files.remove_tree(wk.dir)
     warn 'hey build: the compiler reported success without an executable: ' + parsed.out

@@ -11164,10 +11164,38 @@ private fn llvm_emit_module_with_session(module, session_opts)
     set emitter = llvm_emit_host_exports(emitter, m.host_exports, target_grid)
   end
   let ll_text = llvm_assemble_sections(emitter, meta)
+  if has?(m, 'target_cpu') and type(m.target_cpu) == 'string' and len(m.target_cpu) > 0
+    set ll_text = llvm_stamp_target_cpu_ir(ll_text, m.target_cpu)
+  end
   if session_opts != nil
     return Result.ok({ll: ll_text, facts: {schema: 'hey-llvm-emission-facts-v2', entry_symbol: '', hey_library: {descriptor: session_opts.descriptor, functions: [{name: 'run', symbol: session_run_sym}]}}})
   end
   return Result.ok(ll_text)
+end
+
+private fn llvm_target_cpu_attr_line(target_cpu)
+  if target_cpu == 'x86-64-v2'
+    return 'attributes #0 = { "target-cpu"="x86-64-v2" "target-features"="+cmov,+crc32,+cx16,+cx8,+fxsr,+mmx,+popcnt,+sahf,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+x87" }'
+  elsif target_cpu == 'x86-64-v3'
+    return 'attributes #0 = { "target-cpu"="x86-64-v3" "target-features"="+avx,+avx2,+bmi,+bmi2,+cmov,+crc32,+cx16,+cx8,+f16c,+fma,+fxsr,+lzcnt,+mmx,+movbe,+popcnt,+sahf,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+x87,+xsave" }'
+  end
+  return ''
+end
+
+private fn llvm_stamp_target_cpu_ir(ll_text, target_cpu)
+  let attr_line = llvm_target_cpu_attr_line(target_cpu)
+  if len(attr_line) == 0
+    return ll_text
+  end
+  let out = []
+  for line in Text.lines(ll_text)
+    if len(line) > 8 and Text.starts_with?(line, 'define ') and Text.ends_with?(line, ' {') and !Text.contains?(line, ' #')
+      set out = push(out, Text.slice(line, 0, len(line) - 1) + '#0 {')
+    else
+      set out = push(out, line)
+    end
+  end
+  return join(push(out, attr_line), "\n") + "\n"
 end
 
 module HeyMirLlvm
@@ -11176,18 +11204,26 @@ module HeyMirLlvm
   end
 
   fn emit_module_for_target_layout(module, target_spec, value_layout)
+    return HeyMirLlvm.emit_module_for_target_layout_cpu(module, target_spec, value_layout, '')
+  end
+
+  fn emit_module_for_target_layout_cpu(module, target_spec, value_layout, target_cpu)
     let vl = value_layout
     if vl == nil or len(vl) == 0
       set vl = 'default'
     end
+    let tcpu = ''
+    if target_cpu != nil and type(target_cpu) == 'string'
+      set tcpu = target_cpu
+    end
     if target_spec == nil or len(target_spec) == 0
-      return llvm_emit_module_with_session({...module, value_layout: vl}, nil)
+      return llvm_emit_module_with_session({...module, value_layout: vl, target_cpu: tcpu}, nil)
     end
     let prof_res = HeyTargetProfile.resolve(target_spec)
     if !prof_res.ok
       return prof_res
     end
-    return llvm_emit_module_with_session({...module, target_profile: prof_res.value, value_layout: vl}, nil)
+    return llvm_emit_module_with_session({...module, target_profile: prof_res.value, value_layout: vl, target_cpu: tcpu}, nil)
   end
 
   fn emit_session_module_for_target(module, target_spec, session_opts)

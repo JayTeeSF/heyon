@@ -449,6 +449,34 @@ private fn dt_resolve_target_spec(spec)
   return dt_host_target_spec()
 end
 
+private fn dt_normalize_cpu_spec(raw, tspec)
+  let cpu = Text.trim(raw)
+  if len(cpu) == 0 or cpu == 'generic'
+    return {name: '', cc_flags: [], llc_flags: [], is_default: true}
+  end
+  if cpu != 'x86-64-v2' and cpu != 'x86-64-v3' and cpu != 'native'
+    warn "hey-compile: unsupported --cpu '" + cpu + "' (supported: generic, x86-64-v2, x86-64-v3, native)"
+    Process.exit(2)
+  end
+  if cpu == 'native' and tspec.is_cross
+    warn 'hey-compile: --cpu native cannot be used when cross-compiling to ' + tspec.name
+    Process.exit(2)
+  end
+  let is_arm64 = tspec.family == 'aarch64' or (!tspec.configured and Text.ends_with?(dt_host_target_name(), 'arm64'))
+  if is_arm64 and (cpu == 'x86-64-v2' or cpu == 'x86-64-v3')
+    warn "hey-compile: --cpu '" + cpu + "' is only valid for x86_64 targets"
+    Process.exit(2)
+  end
+  if cpu == 'native'
+    let cc_flag = '-march=native'
+    if is_arm64
+      set cc_flag = '-mcpu=native'
+    end
+    return {name: 'native', cc_flags: [cc_flag], llc_flags: ['-mcpu=native'], is_default: false}
+  end
+  return {name: cpu, cc_flags: ['-march=' + cpu], llc_flags: ['-mcpu=' + cpu], is_default: false}
+end
+
 private fn dt_select_bundled_tool(root, leaf)
   for rel in ['libexec/hey/toolchain/bin/' + leaf, 'lib/hey/toolchain/bin/' + leaf]
     let hit = dt_resolve_exec(Files.join(root, rel))
@@ -881,7 +909,7 @@ private fn dt_query_host_triple(rt_cc)
 end
 
 module HeyDriverTargets
-  exposes host_is_darwin?, host_is_linux?, host_is_windows?, host_target_name, split_words, abs_path, resolve_exec, which, realpath_or_copy, openssl_cflags, openssl_libs, openssl_flags_main, host_target_spec, resolve_target_spec, select_bundled_tool, detect_contained_sdk, detect_slim_codegen_sdk, discover_codegen_stubs, select_clang_cmd, cc_first_version_line, select_host_tool, can_use_host_thinlto, locate_cross_tool, discover_cross_sysroot, discover_prebuilt_cross_rt, query_host_triple forms: [:qualified, :dotted]
+  exposes host_is_darwin?, host_is_linux?, host_is_windows?, host_target_name, split_words, abs_path, resolve_exec, which, realpath_or_copy, openssl_cflags, openssl_libs, openssl_flags_main, host_target_spec, resolve_target_spec, normalize_cpu_spec, select_bundled_tool, detect_contained_sdk, detect_slim_codegen_sdk, discover_codegen_stubs, select_clang_cmd, cc_first_version_line, select_host_tool, can_use_host_thinlto, locate_cross_tool, discover_cross_sysroot, discover_prebuilt_cross_rt, query_host_triple forms: [:qualified, :dotted]
 
   fn host_is_darwin?()
     return dt_host_is_darwin?()
@@ -941,6 +969,10 @@ module HeyDriverTargets
 
   fn resolve_target_spec(spec)
     return dt_resolve_target_spec(spec)
+  end
+
+  fn normalize_cpu_spec(raw, tspec)
+    return dt_normalize_cpu_spec(raw, tspec)
   end
 
   fn select_bundled_tool(root, leaf)
