@@ -2199,6 +2199,7 @@ typedef struct {
   HeyRunQueue *runqs;
   HeyWorkerQueue injection;
   size_t thread_count;
+  size_t spawned_slots;           /* slots backed by a live/parked OS thread (guarded by mutex) */
   int started;
   atomic_int shutting_down;
   atomic_size_t next_queue;

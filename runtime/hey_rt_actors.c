@@ -1687,34 +1687,92 @@ static void hey_worker_set_state(HeyWorkerStart *start, int next) {
 }
 
 static void hey_netpoller_wake(void);
+static int hey_worker_has_spawn_work(void);
+static HeyWorkerThread *hey_worker_thread_new_locked(void);
+static void *hey_worker_thread_main(void *arg);
+
+/* Spawn an OS thread for the next unthreaded logical slot on demand. Caller holds hey_worker_pool.mutex and has already claimed nspinning (0 -> 1). Returns 1 if a thread was spawned/assigned, 0 if none was needed or available. */
+static int hey_worker_try_spawn_slot_locked(void) {
+  if (!hey_worker_pool.started ||
+      atomic_load_explicit(&hey_worker_pool.shutting_down, memory_order_acquire) ||
+      hey_worker_pool.spawned_slots >= hey_worker_pool.thread_count) {
+    return 0;
+  }
+  if (!hey_worker_has_spawn_work()) return 0;
+  size_t i = hey_worker_pool.spawned_slots++;
+  HeyWorkerStart *w = &hey_worker_pool.starts[i];
+  w->spinning = 1;
+  w->woken_spinning = 0;
+  hey_worker_set_state(w, HEY_WORKER_SPINNING);
+  atomic_fetch_sub_explicit(&hey_worker_pool.npidle, 1, memory_order_seq_cst);
+  HeyWorkerThread *t = hey_worker_pool.spare_threads;
+  int fresh = 0;
+  if (t) {
+    hey_worker_pool.spare_threads = t->next_spare;
+    t->next_spare = NULL;
+    hey_worker_pool.spare_count--;
+  } else {
+    t = hey_worker_thread_new_locked();
+    fresh = 1;
+  }
+  pthread_mutex_lock(&t->mutex);
+  t->assigned = i;
+  t->has_assignment = 1;
+  pthread_mutex_unlock(&t->mutex);
+  if (fresh) {
+    if (pthread_create(&t->thread, hey_default_worker_thread_attr(0), hey_worker_thread_main, t) != 0) {
+      fprintf(stderr, "hey: failed to start worker thread\n");
+      abort();
+    }
+  } else {
+    pthread_mutex_lock(&t->mutex);
+    pthread_cond_signal(&t->cond);
+    pthread_mutex_unlock(&t->mutex);
+  }
+  return 1;
+}
 
 /* Wake one parked worker as a spinner, but only if nobody is spinning already: a spinner will find the work, and waking more would only burn CPU. Callers publish their work with a seq_cst store or exchange (run queue tail, runnext, injection depth) before calling, and a parking worker increments npidle (seq_cst) before its final hey_worker_any_work check, so either this load sees the parked worker or that check sees the work. No standalone fence: ThreadSanitizer does not model fences (spec 1221). */
 static void hey_worker_wakep(void) {
-  if (atomic_load_explicit(&hey_worker_pool.npidle, memory_order_seq_cst) == 0) return;
-  size_t expected = 0;
-  if (atomic_load_explicit(&hey_worker_pool.nspinning, memory_order_seq_cst) != 0) return;
-  if (!atomic_compare_exchange_strong_explicit(&hey_worker_pool.nspinning, &expected, 1, memory_order_seq_cst, memory_order_relaxed)) return;
-  pthread_mutex_lock(&hey_worker_pool.mutex);
-  HeyWorkerStart *w = hey_worker_pool.idle_list;
-  if (w) {
-    hey_worker_pool.idle_list = w->next_idle;
-    w->next_idle = NULL;
-    w->idle_listed = 0;
-    w->woken_spinning = 1;
-    atomic_fetch_sub_explicit(&hey_worker_pool.npidle, 1, memory_order_seq_cst);
-  }
-  pthread_mutex_unlock(&hey_worker_pool.mutex);
-  if (!w) {
-    atomic_fetch_sub_explicit(&hey_worker_pool.nspinning, 1, memory_order_seq_cst);
+  for (;;) {
+    if (atomic_load_explicit(&hey_worker_pool.npidle, memory_order_seq_cst) == 0) return;
+    size_t expected = 0;
+    if (atomic_load_explicit(&hey_worker_pool.nspinning, memory_order_seq_cst) != 0) return;
+    if (!atomic_compare_exchange_strong_explicit(&hey_worker_pool.nspinning, &expected, 1, memory_order_seq_cst, memory_order_relaxed)) return;
+    pthread_mutex_lock(&hey_worker_pool.mutex);
+    HeyWorkerStart *w = hey_worker_pool.idle_list;
+    int spawned = 0;
+    int can_spawn = 0;
+    if (w) {
+      hey_worker_pool.idle_list = w->next_idle;
+      w->next_idle = NULL;
+      w->idle_listed = 0;
+      w->woken_spinning = 1;
+      atomic_fetch_sub_explicit(&hey_worker_pool.npidle, 1, memory_order_seq_cst);
+    } else {
+      can_spawn = hey_worker_pool.started && hey_worker_pool.spawned_slots < hey_worker_pool.thread_count;
+      spawned = can_spawn ? hey_worker_try_spawn_slot_locked() : 0;
+    }
+    pthread_mutex_unlock(&hey_worker_pool.mutex);
+    if (spawned) return;
+    if (!w) {
+      atomic_fetch_sub_explicit(&hey_worker_pool.nspinning, 1, memory_order_seq_cst);
+      if (can_spawn && hey_worker_has_spawn_work() &&
+          atomic_load_explicit(&hey_worker_pool.npidle, memory_order_seq_cst) > 0 &&
+          !atomic_load_explicit(&hey_worker_pool.shutting_down, memory_order_acquire)) {
+        continue;
+      }
+      return;
+    }
+    if (hey_worker_pool.stats_enabled) atomic_fetch_add_explicit(&hey_worker_pool.wake_signals, 1, memory_order_relaxed);
+    pthread_mutex_lock(&w->park_mutex);
+    w->notified = 1;
+    pthread_cond_signal(&w->park_cond);
+    int wake_poller = (w->park_poll_fd >= 0);
+    pthread_mutex_unlock(&w->park_mutex);
+    if (wake_poller) hey_netpoller_wake();
     return;
   }
-  if (hey_worker_pool.stats_enabled) atomic_fetch_add_explicit(&hey_worker_pool.wake_signals, 1, memory_order_relaxed);
-  pthread_mutex_lock(&w->park_mutex);
-  w->notified = 1;
-  pthread_cond_signal(&w->park_cond);
-  int wake_poller = (w->park_poll_fd >= 0);
-  pthread_mutex_unlock(&w->park_mutex);
-  if (wake_poller) hey_netpoller_wake();
 }
 
 /* Sends made by the current turn since it put an actor in this worker's runnext; 0 means runnext holds nothing this turn put there. */
@@ -3343,6 +3401,14 @@ static int hey_worker_any_due_stealable_timer(size_t exclude_index) {
   return 0;
 }
 
+static int hey_worker_has_spawn_work(void) {
+  return hey_worker_any_work() ||
+         atomic_load_explicit(&hey_netpoller.ready_count, memory_order_seq_cst) != 0 ||
+         (atomic_load_explicit(&hey_netpoller.wait_count, memory_order_seq_cst) != 0 &&
+          atomic_load_explicit(&hey_netpoller.polling, memory_order_seq_cst) == 0) ||
+         hey_worker_any_due_stealable_timer(SIZE_MAX);
+}
+
 static int hey_worker_steal_due_timer(HeyWorkerStart *w) {
   size_t count = hey_worker_pool.thread_count;
   if (count <= 1 || !hey_fibers.ready) return 0;
@@ -4911,21 +4977,24 @@ static void hey_worker_pool_start(void) {
   }
   void *starts = NULL;
   if (posix_memalign(&starts, HEY_RUNQ_LINE, sizeof(HeyWorkerStart) * count) != 0 || !starts) { fprintf(stderr, "hey: out of memory for worker slots\n"); abort(); }
+  memset(starts, 0, sizeof(HeyWorkerStart) * count);
   hey_worker_pool.starts = (HeyWorkerStart *)starts;
   size_t runq_bytes = sizeof(HeyRunQueue) * count;
-  void *runqs = NULL;
-  if (posix_memalign(&runqs, HEY_RUNQ_LINE, runq_bytes) != 0 || !runqs) { fprintf(stderr, "hey: out of memory for worker run queues\n"); abort(); }
-  memset(runqs, 0, runq_bytes);
+  void *runqs = (runq_bytes >= 16384u) ? calloc(1, runq_bytes) : NULL;
+  if (!runqs) {
+    if (posix_memalign(&runqs, HEY_RUNQ_LINE, runq_bytes) != 0 || !runqs) { fprintf(stderr, "hey: out of memory for worker run queues\n"); abort(); }
+    memset(runqs, 0, runq_bytes);
+  }
   hey_worker_pool.runqs = (HeyRunQueue *)runqs;
   atomic_store_explicit(&hey_worker_pool.shutting_down, 0, memory_order_relaxed);
   atomic_store_explicit(&hey_worker_pool.next_queue, 0, memory_order_relaxed);
   hey_worker_pool.idle_list = NULL;
-  atomic_store_explicit(&hey_worker_pool.npidle, 0, memory_order_relaxed);
+  atomic_store_explicit(&hey_worker_pool.npidle, count, memory_order_relaxed);
   atomic_store_explicit(&hey_worker_pool.nspinning, 0, memory_order_relaxed);
   hey_worker_pool.max_spinning_workers = count <= 1 ? 0 : (count / 2 > 0 ? count / 2 : 1);
-  atomic_store_explicit(&hey_worker_pool.running_workers, count, memory_order_relaxed);
+  atomic_store_explicit(&hey_worker_pool.running_workers, 0, memory_order_relaxed);
   atomic_store_explicit(&hey_worker_pool.spinning_workers, 0, memory_order_relaxed);
-  atomic_store_explicit(&hey_worker_pool.parked_workers, 0, memory_order_relaxed);
+  atomic_store_explicit(&hey_worker_pool.parked_workers, count, memory_order_relaxed);
   pthread_mutex_init(&hey_worker_pool.injection.mutex, NULL);
   hey_worker_pool.injection.items = NULL;
   hey_worker_pool.injection.capacity = 0;
@@ -4946,7 +5015,7 @@ static void hey_worker_pool_start(void) {
     w->tick = 0;
     w->runnext_streak = 0;
     w->steal_probe_limit = hey_worker_steal_probe_limit(count);
-    atomic_init(&w->state, HEY_WORKER_RUNNING);
+    atomic_init(&w->state, HEY_WORKER_PARKED);
     atomic_init(&w->processed, 0);
     atomic_init(&w->enqueued, 0);
     atomic_init(&w->dequeued, 0);
@@ -4971,15 +5040,9 @@ static void hey_worker_pool_start(void) {
   (void)hey_fibers_enabled(); /* settle the fiber switch before any worker thread reads it */
   /* Publish the count only once every queue exists: enqueuers read it without the pool mutex. */
   hey_worker_pool.thread_count = count;
+  hey_worker_pool.spawned_slots = 0;
   hey_worker_pool.started = 1;
   atomic_store_explicit(&hey_concurrent_user_threads, 1, memory_order_release);
-  for (size_t i = 0; i < count; i++) {
-    HeyWorkerThread *t = hey_worker_thread_new_locked();
-    t->assigned = i;
-    t->has_assignment = 1;
-    int error = pthread_create(&t->thread, hey_default_worker_thread_attr(0), hey_worker_thread_main, t);
-    if (error != 0) { fprintf(stderr, "hey: failed to start worker thread\n"); abort(); }
-  }
   pthread_mutex_init(&hey_worker_pool.monitor_mutex, NULL);
   pthread_cond_init(&hey_worker_pool.monitor_cond, NULL);
   atomic_store_explicit(&hey_worker_pool.monitor_rescues, 0, memory_order_relaxed);
@@ -5048,6 +5111,7 @@ HEY_RT_INTERNAL void hey_worker_pool_shutdown(void) {
   hey_worker_pool.starts = NULL;
   hey_worker_pool.runqs = NULL;
   hey_worker_pool.thread_count = 0;
+  hey_worker_pool.spawned_slots = 0;
   hey_worker_pool.started = 0;
   atomic_store_explicit(&hey_worker_pool.shutting_down, 0, memory_order_relaxed);
   hey_worker_pool.idle_list = NULL;
