@@ -3734,6 +3734,52 @@ HeyStr hey_llvm_json_slot_key_str(HeyValue *collection, int64_t slot) {
   return hey_str_from_bytes(key, klen);
 }
 
+static inline HeyValue *hey_json_checked_slot_into(HeyValue *collection, int64_t slot, HeyValue *tmp, const char *what) {
+  if (!collection || collection->kind != HEY_JSON || !collection->as.json_value || slot < 0) {
+    hey_runtime_error(what);
+    return NULL;
+  }
+  HeyJsonObject *obj = collection->as.json_value;
+  uint32_t end = (uint32_t)hey_json_object_count(obj);
+  if ((uint64_t)slot >= (uint64_t)end || !hey_json_key_at(obj, (uint32_t)slot)) {
+    hey_runtime_error(what);
+    return NULL;
+  }
+  return hey_json_value_at_into(obj, (uint32_t)slot, tmp);
+}
+
+int64_t hey_llvm_json_slot_tag_i64(HeyValue *collection, int64_t slot) {
+  HeyValue tmp;
+  HeyValue *vp = hey_json_checked_slot_into(collection, slot, &tmp, "object slot tag expects a valid JSON object slot");
+  if (!vp || vp->kind == HEY_NIL) return 0;
+  switch (vp->kind) {
+    case HEY_BOOL: return vp->as.bool_value ? 2 : 1;
+    case HEY_INT: return 3;
+    case HEY_STRING: return 4;
+    case HEY_ARRAY: return (!vp->as.array_value || vp->as.array_value->count == 0u) ? 5 : 6;
+    case HEY_JSON: {
+      HeyJsonObject *sub = vp->as.json_value;
+      if (!sub) return 7;
+      uint32_t end = (uint32_t)hey_json_object_count(sub);
+      return (end == 0u || hey_json_live_index_from(sub, 0u, end) >= end) ? 7 : 8;
+    }
+    default: return 9;
+  }
+}
+
+int64_t hey_llvm_json_slot_int_i64(HeyValue *collection, int64_t slot) {
+  HeyValue tmp;
+  HeyValue *vp = hey_json_checked_slot_into(collection, slot, &tmp, "object slot int expects a valid JSON object slot");
+  return (vp && vp->kind == HEY_INT) ? (int64_t)vp->as.int_value : 0;
+}
+
+HeyStr hey_llvm_json_slot_str(HeyValue *collection, int64_t slot) {
+  HeyValue tmp;
+  HeyValue *vp = hey_json_checked_slot_into(collection, slot, &tmp, "object slot str expects a valid JSON object slot");
+  if (!vp || vp->kind != HEY_STRING) return hey_str_empty();
+  return hey_value_to_heystr_owned(vp);
+}
+
 HeyValue *hey_llvm_json_slot_value_value(HeyValue *collection, int64_t slot) {
   if (!collection || collection->kind != HEY_JSON || !collection->as.json_value || slot < 0) {
     hey_runtime_error("object slot value expects a JSON object and valid slot");

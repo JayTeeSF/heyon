@@ -6,7 +6,7 @@
 
 set -eu
 
-HEYON_DEFAULT_VERSION="0.1.9"
+HEYON_DEFAULT_VERSION="0.1.10"
 HEYON_DEFAULT_BASE_URL="https://github.com/JayTeeSF/heyon/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Heyon version to install (default: 0.1.9)
+  --version VER       Heyon version to install (default: 0.1.10)
   --prefix DIR        Installation root (default: ~/.heyon)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
@@ -663,7 +663,14 @@ atomic_symlink() {
   tmp_link="${link_path}.tmp.$$"
   rm -f "$tmp_link"
   ln -s "$target_path" "$tmp_link"
-  mv -f "$tmp_link" "$link_path"
+  if mv -fh "$tmp_link" "$link_path" 2>/dev/null; then
+    return 0
+  fi
+  if mv -fT "$tmp_link" "$link_path" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp_link" "$link_path"
+  ln -s "$target_path" "$link_path"
 }
 
 existing_non_heyon_hey() {

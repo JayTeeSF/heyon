@@ -1091,6 +1091,7 @@ WIRED_REGRESSION_SCRIPTS := \
 	test/regression_callable_product_lanes.sh \
 	test/regression_tls_product_lanes.sh \
 	test/regression_web_sigpipe_and_eagain.sh \
+	test/regression_v0110_web_slab_and_tls_sigpipe.sh \
 	test/regression_web_binary_response_body.sh \
 	test/regression_jsonl_comparator_sort.sh \
 	test/regression_predicate_query_surface.sh \

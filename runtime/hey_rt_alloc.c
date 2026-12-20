@@ -132,14 +132,14 @@ static HeyValue *hey_box_isolation_violation_box = NULL;
 #define HEY_SMALL_POISON(at, bytes) ((void)(at), (void)(bytes))
 #define HEY_SMALL_UNPOISON(at, bytes) ((void)(at), (void)(bytes))
 #endif
-#define HEY_SMALL_PAGE_SHIFT 16u
+#define HEY_SMALL_PAGE_SHIFT 14u
 #define HEY_SMALL_PAGE_BYTES ((size_t)1 << HEY_SMALL_PAGE_SHIFT)
 /* Empty pages kept for reuse instead of being returned to the system, across all threads. */
-#define HEY_SMALL_POOL_PAGES 16u
+#define HEY_SMALL_POOL_PAGES 8u
 /* Fresh pages are cut from segments of this many pages, mapped at once. */
 #define HEY_SMALL_SEGMENT_PAGES 64u
 /* HEY_REGION_CHUNK_SHIFT and HEY_REGION_CHUNK_BYTES are defined in hey_rt_internal.h. */
-#define HEY_REGION_POOL_CHUNKS 2u
+#define HEY_REGION_POOL_CHUNKS 1u
 #define HEY_REGION_FREE_FRAME_CAP 64u
 #define HEY_SLAB_OWNED_BIAS (UINT64_C(1) << 62)
 
@@ -443,11 +443,14 @@ struct HeySmallHeap {
 /* The current page of a class with nothing in it, so the fast path needs no NULL test. */
 static HeySmallPage hey_small_empty_page;
 
-/* Which 64 KiB granules are small pages: a two-level bitmap over a 48-bit address space. A first-level slot
- * covers 4 GiB and is published once; bits are set before a page is first used and cleared before it is
- * unmapped, and no live block can be in a page then. */
-#define HEY_SMALL_MAP_SLOTS ((size_t)1 << 16)
-static _Atomic(_Atomic(atomic_uchar *) *) hey_small_map = NULL;
+/* Which 16 KiB granules are small pages: a three-level radix bitmap over a 48-bit address space
+ * (14-bit page offset + 12-bit L2 bitmap [512 B per 64 MiB] + 11-bit L1 table [16 KiB per 128 GiB]
+ * + 11-bit static L0 root [2048 slots in .bss]). Bits are set before a page is first used and cleared
+ * before it is unmapped, touching ~32.5 KiB instead of a flat 512 KiB root calloc. */
+#define HEY_SMALL_MAP_L0_SLOTS ((size_t)1 << 11)
+#define HEY_SMALL_MAP_L1_SLOTS ((size_t)1 << 11)
+#define HEY_SMALL_MAP_L2_BYTES ((size_t)1 << 9)
+static _Atomic(_Atomic(atomic_uchar *) *) hey_small_map_l0[HEY_SMALL_MAP_L0_SLOTS];
 static pthread_mutex_t hey_small_lock = PTHREAD_MUTEX_INITIALIZER;
 static HeySmallPage *hey_small_pool;                       /* empty pages, under hey_small_lock */
 static size_t hey_small_pool_count;
@@ -482,11 +485,11 @@ static inline void hey_small_set_link(void *block, void *next) {
 static inline HeySmallPage *hey_small_page_of(const void *block) {
   uintptr_t address = (uintptr_t)block;
   if (address >> 48) return NULL;
-  _Atomic(atomic_uchar *) *table = atomic_load_explicit(&hey_small_map, memory_order_acquire);
-  if (!table) return NULL;
-  atomic_uchar *bits = atomic_load_explicit(&table[address >> 32], memory_order_acquire);
+  _Atomic(atomic_uchar *) *l1 = atomic_load_explicit(&hey_small_map_l0[(address >> 37) & 0x7ffu], memory_order_acquire);
+  if (!l1) return NULL;
+  atomic_uchar *bits = atomic_load_explicit(&l1[(address >> 26) & 0x7ffu], memory_order_acquire);
   if (!bits) return NULL;
-  uintptr_t granule = (address >> HEY_SMALL_PAGE_SHIFT) & 0xffffu;
+  uintptr_t granule = (address >> HEY_SMALL_PAGE_SHIFT) & 0xfffu;
   if (!((atomic_load_explicit(&bits[granule >> 3], memory_order_relaxed) >> (granule & 7u)) & 1u)) return NULL;
   return (HeySmallPage *)(address & ~(uintptr_t)(HEY_SMALL_PAGE_BYTES - 1));
 }
@@ -494,24 +497,25 @@ static inline HeySmallPage *hey_small_page_of(const void *block) {
 static int hey_small_map_mark(HeySmallPage *page, int on) {
   uintptr_t address = (uintptr_t)page;
   if (address >> 48) return 0;
-  _Atomic(atomic_uchar *) *table = atomic_load_explicit(&hey_small_map, memory_order_acquire);
-  if (!table) {
-    _Atomic(atomic_uchar *) *fresh_table = (_Atomic(atomic_uchar *) *)calloc(HEY_SMALL_MAP_SLOTS, sizeof(_Atomic(atomic_uchar *)));
-    if (!fresh_table) return 0;
-    _Atomic(atomic_uchar *) *expected_table = NULL;
-    if (atomic_compare_exchange_strong_explicit(&hey_small_map, &expected_table, fresh_table, memory_order_acq_rel, memory_order_acquire)) table = fresh_table;
-    else { free(fresh_table); table = expected_table; }
+  _Atomic(_Atomic(atomic_uchar *) *) *l0_slot = &hey_small_map_l0[(address >> 37) & 0x7ffu];
+  _Atomic(atomic_uchar *) *l1 = atomic_load_explicit(l0_slot, memory_order_acquire);
+  if (!l1) {
+    _Atomic(atomic_uchar *) *fresh_l1 = (_Atomic(atomic_uchar *) *)calloc(HEY_SMALL_MAP_L1_SLOTS, sizeof(_Atomic(atomic_uchar *)));
+    if (!fresh_l1) return 0;
+    _Atomic(atomic_uchar *) *expected_l1 = NULL;
+    if (atomic_compare_exchange_strong_explicit(l0_slot, &expected_l1, fresh_l1, memory_order_acq_rel, memory_order_acquire)) l1 = fresh_l1;
+    else { free(fresh_l1); l1 = expected_l1; }
   }
-  _Atomic(atomic_uchar *) *slot = &table[address >> 32];
-  atomic_uchar *bits = atomic_load_explicit(slot, memory_order_acquire);
+  _Atomic(atomic_uchar *) *l1_slot = &l1[(address >> 26) & 0x7ffu];
+  atomic_uchar *bits = atomic_load_explicit(l1_slot, memory_order_acquire);
   if (!bits) {
-    atomic_uchar *fresh = (atomic_uchar *)calloc((size_t)1 << 13, 1);
+    atomic_uchar *fresh = (atomic_uchar *)calloc(HEY_SMALL_MAP_L2_BYTES, 1);
     if (!fresh) return 0;
     atomic_uchar *expected = NULL;
-    if (atomic_compare_exchange_strong_explicit(slot, &expected, fresh, memory_order_acq_rel, memory_order_acquire)) bits = fresh;
+    if (atomic_compare_exchange_strong_explicit(l1_slot, &expected, fresh, memory_order_acq_rel, memory_order_acquire)) bits = fresh;
     else { free(fresh); bits = expected; }
   }
-  uintptr_t granule = (address >> HEY_SMALL_PAGE_SHIFT) & 0xffffu;
+  uintptr_t granule = (address >> HEY_SMALL_PAGE_SHIFT) & 0xfffu;
   unsigned char bit = (unsigned char)(1u << (granule & 7u));
   if (on) atomic_fetch_or_explicit(&bits[granule >> 3], bit, memory_order_release);
   else atomic_fetch_and_explicit(&bits[granule >> 3], (unsigned char)~bit, memory_order_release);

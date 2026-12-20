@@ -1413,6 +1413,10 @@ const char *hey_host_string_view(HeyValue *value, size_t *length) {
   return hey_string_value_data(viewed);
 }
 
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+
 static pthread_once_t hey_default_thread_attr_once = PTHREAD_ONCE_INIT;
 static pthread_attr_t hey_worker_attr_val;
 static pthread_attr_t hey_actor_attr_val;
@@ -1435,11 +1439,17 @@ static void hey_init_default_thread_attrs(void) {
   if (pthread_attr_init(&hey_worker_attr_val) == 0) {
     size_t bytes = worker_kb * 1024u;
     if (bytes < (size_t)PTHREAD_STACK_MIN) bytes = (size_t)PTHREAD_STACK_MIN;
+#if defined(__APPLE__)
+    (void)pthread_attr_set_qos_class_np(&hey_worker_attr_val, QOS_CLASS_USER_INITIATED, 0);
+#endif
     if (pthread_attr_setstacksize(&hey_worker_attr_val, bytes) == 0) hey_worker_attr_ok = 1;
   }
   if (pthread_attr_init(&hey_actor_attr_val) == 0) {
     size_t bytes = actor_kb * 1024u;
     if (bytes < (size_t)PTHREAD_STACK_MIN) bytes = (size_t)PTHREAD_STACK_MIN;
+#if defined(__APPLE__)
+    (void)pthread_attr_set_qos_class_np(&hey_actor_attr_val, QOS_CLASS_USER_INITIATED, 0);
+#endif
     if (pthread_attr_setstacksize(&hey_actor_attr_val, bytes) == 0) hey_actor_attr_ok = 1;
   }
 }

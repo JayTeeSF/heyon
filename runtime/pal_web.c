@@ -427,7 +427,6 @@ static HeyValue hey_web_call_route_direct(HeyValue *callable_ptr, HeyValue *requ
   int before_errors = hey_runtime_error_count();
   if (recover_on) hey_runtime_error_silence_push();
   unsigned long long now_ns = hey_web_batch_now_ns;
-  hey_web_batch_now_ns = 0;
   unsigned long long budget_ns = hey_web_resolve_request_budget_ns();
   int need_watch = (route.kind != HEY_NIL) &&
                    (atomic_load_explicit(&hey_web_watch_threshold_ns, memory_order_relaxed) != 0);
@@ -844,58 +843,114 @@ static void hey_web_intern_init(void) {
   }
 }
 
-static inline char *hey_web_match_common_hdr(const unsigned char *p, size_t len) {
+static inline int hey_web_match_common_hdr_idx(const unsigned char *p, size_t len) {
   const char *s = (const char *)p;
   switch (len) {
     case 2:
-      if (hey_ascii_strncasecmp(s, "te", 2) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_TE];
+      if (hey_ascii_strncasecmp(s, "te", 2) == 0) return HEY_WEB_HDR_TE;
       break;
     case 4:
-      if (hey_ascii_strncasecmp(s, "host", 4) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_HOST];
+      if (hey_ascii_strncasecmp(s, "host", 4) == 0) return HEY_WEB_HDR_HOST;
       break;
     case 5:
-      if (hey_ascii_strncasecmp(s, "range", 5) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_RANGE];
+      if (hey_ascii_strncasecmp(s, "range", 5) == 0) return HEY_WEB_HDR_RANGE;
       break;
     case 6:
-      if (hey_ascii_strncasecmp(s, "accept", 6) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_ACCEPT];
-      if (hey_ascii_strncasecmp(s, "cookie", 6) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_COOKIE];
-      if (hey_ascii_strncasecmp(s, "origin", 6) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_ORIGIN];
-      if (hey_ascii_strncasecmp(s, "expect", 6) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_EXPECT];
-      if (hey_ascii_strncasecmp(s, "pragma", 6) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_PRAGMA];
+      if (hey_ascii_strncasecmp(s, "accept", 6) == 0) return HEY_WEB_HDR_ACCEPT;
+      if (hey_ascii_strncasecmp(s, "cookie", 6) == 0) return HEY_WEB_HDR_COOKIE;
+      if (hey_ascii_strncasecmp(s, "origin", 6) == 0) return HEY_WEB_HDR_ORIGIN;
+      if (hey_ascii_strncasecmp(s, "expect", 6) == 0) return HEY_WEB_HDR_EXPECT;
+      if (hey_ascii_strncasecmp(s, "pragma", 6) == 0) return HEY_WEB_HDR_PRAGMA;
       break;
     case 7:
-      if (hey_ascii_strncasecmp(s, "referer", 7) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_REFERER];
-      if (hey_ascii_strncasecmp(s, "upgrade", 7) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_UPGRADE];
+      if (hey_ascii_strncasecmp(s, "referer", 7) == 0) return HEY_WEB_HDR_REFERER;
+      if (hey_ascii_strncasecmp(s, "upgrade", 7) == 0) return HEY_WEB_HDR_UPGRADE;
       break;
     case 10:
-      if (hey_ascii_strncasecmp(s, "connection", 10) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_CONNECTION];
-      if (hey_ascii_strncasecmp(s, "user-agent", 10) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_USER_AGENT];
+      if (hey_ascii_strncasecmp(s, "connection", 10) == 0) return HEY_WEB_HDR_CONNECTION;
+      if (hey_ascii_strncasecmp(s, "user-agent", 10) == 0) return HEY_WEB_HDR_USER_AGENT;
       break;
     case 12:
-      if (hey_ascii_strncasecmp(s, "content-type", 12) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_CONTENT_TYPE];
-      if (hey_ascii_strncasecmp(s, "x-request-id", 12) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_X_REQUEST_ID];
+      if (hey_ascii_strncasecmp(s, "content-type", 12) == 0) return HEY_WEB_HDR_CONTENT_TYPE;
+      if (hey_ascii_strncasecmp(s, "x-request-id", 12) == 0) return HEY_WEB_HDR_X_REQUEST_ID;
       break;
     case 13:
-      if (hey_ascii_strncasecmp(s, "authorization", 13) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_AUTHORIZATION];
-      if (hey_ascii_strncasecmp(s, "cache-control", 13) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_CACHE_CONTROL];
-      if (hey_ascii_strncasecmp(s, "if-none-match", 13) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_IF_NONE_MATCH];
+      if (hey_ascii_strncasecmp(s, "authorization", 13) == 0) return HEY_WEB_HDR_AUTHORIZATION;
+      if (hey_ascii_strncasecmp(s, "cache-control", 13) == 0) return HEY_WEB_HDR_CACHE_CONTROL;
+      if (hey_ascii_strncasecmp(s, "if-none-match", 13) == 0) return HEY_WEB_HDR_IF_NONE_MATCH;
       break;
     case 14:
-      if (hey_ascii_strncasecmp(s, "content-length", 14) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_CONTENT_LENGTH];
+      if (hey_ascii_strncasecmp(s, "content-length", 14) == 0) return HEY_WEB_HDR_CONTENT_LENGTH;
       break;
     case 15:
-      if (hey_ascii_strncasecmp(s, "accept-encoding", 15) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_ACCEPT_ENCODING];
-      if (hey_ascii_strncasecmp(s, "accept-language", 15) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_ACCEPT_LANGUAGE];
-      if (hey_ascii_strncasecmp(s, "x-forwarded-for", 15) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_X_FORWARDED_FOR];
+      if (hey_ascii_strncasecmp(s, "accept-encoding", 15) == 0) return HEY_WEB_HDR_ACCEPT_ENCODING;
+      if (hey_ascii_strncasecmp(s, "accept-language", 15) == 0) return HEY_WEB_HDR_ACCEPT_LANGUAGE;
+      if (hey_ascii_strncasecmp(s, "x-forwarded-for", 15) == 0) return HEY_WEB_HDR_X_FORWARDED_FOR;
       break;
     case 17:
-      if (hey_ascii_strncasecmp(s, "transfer-encoding", 17) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_TRANSFER_ENCODING];
-      if (hey_ascii_strncasecmp(s, "x-forwarded-proto", 17) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_X_FORWARDED_PROTO];
-      if (hey_ascii_strncasecmp(s, "if-modified-since", 17) == 0) return hey_web_hdr_sds[HEY_WEB_HDR_IF_MODIFIED_SINCE];
+      if (hey_ascii_strncasecmp(s, "transfer-encoding", 17) == 0) return HEY_WEB_HDR_TRANSFER_ENCODING;
+      if (hey_ascii_strncasecmp(s, "x-forwarded-proto", 17) == 0) return HEY_WEB_HDR_X_FORWARDED_PROTO;
+      if (hey_ascii_strncasecmp(s, "if-modified-since", 17) == 0) return HEY_WEB_HDR_IF_MODIFIED_SINCE;
       break;
     default:
       break;
   }
+  return -1;
+}
+
+static inline char *hey_web_match_common_hdr(const unsigned char *p, size_t len) {
+  int idx = hey_web_match_common_hdr_idx(p, len);
+  return idx >= 0 ? hey_web_hdr_sds[idx] : NULL;
+}
+
+#define HEY_WEB_HDR_SHAPE_MAX_KEYS 8u
+#define HEY_WEB_HDR_SHAPE_CACHE_CAP 256u
+
+typedef struct {
+  _Atomic uint64_t sig;
+  _Atomic(const char *const *) keys;
+} HeyWebHdrShapeSlot;
+
+static HeyWebHdrShapeSlot hey_web_hdr_shape_cache[HEY_WEB_HDR_SHAPE_CACHE_CAP];
+
+static const char *const *hey_web_intern_hdr_shape_keys(uint64_t sig, const uint8_t *hdr_ids, uint32_t count) {
+  uint32_t mask = HEY_WEB_HDR_SHAPE_CACHE_CAP - 1u;
+  uint32_t start = (uint32_t)((sig * 0x9e3779b97f4a7c15ULL) >> 56) & mask;
+  for (uint32_t probe = 0; probe < 8u; probe++) {
+    HeyWebHdrShapeSlot *slot = &hey_web_hdr_shape_cache[(start + probe) & mask];
+    uint64_t cur = atomic_load_explicit(&slot->sig, memory_order_acquire);
+    if (cur == sig) {
+      return atomic_load_explicit(&slot->keys, memory_order_acquire);
+    }
+    if (cur == 0) break;
+  }
+  const char **arr = (const char **)malloc((size_t)count * sizeof(const char *));
+  if (!arr) return NULL;
+  for (uint32_t i = 0; i < count; i++) {
+    arr[i] = hey_web_common_hdr_names[hdr_ids[i]];
+  }
+  for (uint32_t probe = 0; probe < 8u; probe++) {
+    HeyWebHdrShapeSlot *slot = &hey_web_hdr_shape_cache[(start + probe) & mask];
+    uint64_t cur = atomic_load_explicit(&slot->sig, memory_order_acquire);
+    if (cur == sig) {
+      free((void *)arr);
+      return atomic_load_explicit(&slot->keys, memory_order_acquire);
+    }
+    if (cur == 0) {
+      const char *const *null_keys = NULL;
+      if (atomic_compare_exchange_strong_explicit(&slot->keys, &null_keys, (const char *const *)arr,
+                                                  memory_order_release, memory_order_acquire)) {
+        atomic_store_explicit(&slot->sig, sig, memory_order_release);
+        return (const char *const *)arr;
+      }
+      uint64_t after = atomic_load_explicit(&slot->sig, memory_order_acquire);
+      if (after == sig) {
+        free((void *)arr);
+        return atomic_load_explicit(&slot->keys, memory_order_acquire);
+      }
+    }
+  }
+  free((void *)arr);
   return NULL;
 }
 
@@ -961,21 +1016,28 @@ static HeyValue hey_web_parse_raw_buf(const unsigned char *p, size_t n,
     return hey_nil();
   }
 
-  HeyJsonObject *headers = hey_json_object_new();
+  HeyJsonObject *headers = NULL;
   int is_chunked = 0;
   size_t pos = (line_len < head_len) ? (line_len + 2u) : head_len;
+  uint8_t fast_hdr_ids[HEY_WEB_HDR_SHAPE_MAX_KEYS];
+  const unsigned char *fast_val_p[HEY_WEB_HDR_SHAPE_MAX_KEYS];
+  size_t fast_val_len[HEY_WEB_HDR_SHAPE_MAX_KEYS];
+  uint32_t fast_seen_mask = 0u;
+  uint32_t fast_count = 0u;
+  int fast_shaped = 1;
+
   while (pos < head_len) {
     size_t end_pos = hey_web_find_crlf_range(p, pos, head_len);
     const unsigned char *colon = (const unsigned char *)memchr(p + pos, ':', end_pos - pos);
     if (!colon) {
-      hey_json_object_release(headers);
+      if (headers) hey_json_object_release(headers);
       if (err_out) *err_out = "HTTP header is missing a colon";
       return hey_nil();
     }
     size_t colon_off = (size_t)(colon - p);
     int nscan = hey_web_scan_hdr_name(p, pos, colon_off);
     if (nscan < 0) {
-      hey_json_object_release(headers);
+      if (headers) hey_json_object_release(headers);
       if (err_out) *err_out = hey_web_hdr_name_err(nscan);
       return hey_nil();
     }
@@ -983,21 +1045,39 @@ static HeyValue hey_web_parse_raw_buf(const unsigned char *p, size_t n,
     size_t ve = end_pos;
     const char *verr = hey_web_hdr_val_err(p, vs, ve);
     if (verr) {
-      hey_json_object_release(headers);
+      if (headers) hey_json_object_release(headers);
       if (err_out) *err_out = verr;
       return hey_nil();
     }
     while (vs < ve && hey_web_is_space_byte(p[vs])) vs++;
     while (ve > vs && hey_web_is_space_byte(p[ve - 1u])) ve--;
     size_t hlen = colon_off - pos;
-    char *common_sds = hey_web_match_common_hdr(p + pos, hlen);
-    if (common_sds == hey_web_hdr_sds[HEY_WEB_HDR_TRANSFER_ENCODING] &&
+    int hidx = hey_web_match_common_hdr_idx(p + pos, hlen);
+    if (hidx == HEY_WEB_HDR_TRANSFER_ENCODING &&
         (ve - vs) == 7u && hey_ascii_strncasecmp((const char *)(p + vs), "chunked", 7) == 0) {
       is_chunked = 1;
     }
+    if (fast_shaped && hidx >= 0 && fast_count < HEY_WEB_HDR_SHAPE_MAX_KEYS &&
+        (fast_seen_mask & (1u << (unsigned)hidx)) == 0u) {
+      fast_hdr_ids[fast_count] = (uint8_t)hidx;
+      fast_val_p[fast_count] = p + vs;
+      fast_val_len[fast_count] = ve - vs;
+      fast_seen_mask |= (1u << (unsigned)hidx);
+      fast_count++;
+      pos = (end_pos < head_len) ? (end_pos + 2u) : head_len;
+      continue;
+    }
+    if (fast_shaped) {
+      fast_shaped = 0;
+      headers = hey_json_object_new();
+      for (uint32_t j = 0; j < fast_count; j++) {
+        hey_json_object_set_take_sds(headers, hey_web_hdr_sds[fast_hdr_ids[j]],
+                                     hey_web_str_from_slice(fast_val_p[j], fast_val_len[j]));
+      }
+    }
     HeyValue hval = hey_web_str_from_slice(p + vs, ve - vs);
-    if (common_sds) {
-      hey_json_object_set_take_sds(headers, common_sds, hval);
+    if (hidx >= 0) {
+      hey_json_object_set_take_sds(headers, hey_web_hdr_sds[hidx], hval);
     } else if (nscan == 1) {
       char lbuf[256];
       char *dst = (hlen <= sizeof(lbuf)) ? lbuf : (char *)hey_xmalloc(hlen);
@@ -1011,6 +1091,31 @@ static HeyValue hey_web_parse_raw_buf(const unsigned char *p, size_t n,
       hey_json_object_set_take_range(headers, (const char *)(p + pos), hlen, hval);
     }
     pos = (end_pos < head_len) ? (end_pos + 2u) : head_len;
+  }
+
+  if (fast_shaped) {
+    if (fast_count == 0u) {
+      headers = &hey_web_empty_object;
+    } else {
+      uint64_t sig = 0;
+      for (uint32_t j = 0; j < fast_count; j++) {
+        sig |= ((uint64_t)(fast_hdr_ids[j] + 1u)) << (j * 8u);
+      }
+      const char *const *skeys = hey_web_intern_hdr_shape_keys(sig, fast_hdr_ids, fast_count);
+      if (skeys) {
+        headers = hey_json_shaped_new_uninit(skeys, fast_count);
+        HeyValue *hv = hey_json_shaped_values(headers);
+        for (uint32_t j = 0; j < fast_count; j++) {
+          hv[j] = hey_web_str_from_slice(fast_val_p[j], fast_val_len[j]);
+        }
+      } else {
+        headers = hey_json_object_new();
+        for (uint32_t j = 0; j < fast_count; j++) {
+          hey_json_object_set_take_sds(headers, hey_web_hdr_sds[fast_hdr_ids[j]],
+                                       hey_web_str_from_slice(fast_val_p[j], fast_val_len[j]));
+        }
+      }
+    }
   }
 
   HeyJsonObject *query_obj = &hey_web_empty_object;
@@ -1843,6 +1948,14 @@ static const uint8_t hey_web_tchar_table[256] = {
   ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
 };
 
+static inline int hey_web_header_name_valid(const char *name, size_t length) {
+  if (!name || length == 0u) return 0;
+  for (size_t i = 0; i < length; i++) {
+    if (!hey_web_tchar_table[(unsigned char)name[i]]) return 0;
+  }
+  return 1;
+}
+
 static int hey_web_header_name_require(const char *name, size_t length) {
   if (!hey_cstr_range_require(name, length, "HTTP header name")) return 0;
   if (!length) { hey_runtime_error("HTTP header name must be a nonempty token"); return 0; }
@@ -1928,6 +2041,139 @@ static inline int hey_web_header_value_check(const char *value, size_t length) {
     if (__builtin_expect(ch == 0u, 0)) return 1;
     if (__builtin_expect((ch < 32u && ch != '\t') || ch == 127u, 0)) return 2;
   }
+  return 0;
+}
+
+static int hey_web_format_response_headers_nothrow(HeyValue response, int keep_alive, int emit_date,
+                                                   HeyWebHdrScratch *hdr,
+                                                   const char **body_out, size_t *body_len_out) {
+  hdr->data = hdr->inline_buf;
+  hdr->length = 0;
+  hdr->capacity = sizeof(hdr->inline_buf);
+  hdr->inline_buf[0] = '\0';
+  *body_out = NULL;
+  *body_len_out = 0;
+  HeyValue status_v = hey_web_borrow_key(response, "status");
+  long status = status_v.kind == HEY_INT ? status_v.as.int_value : 200;
+  const HeyValue *body_v = hey_web_borrow_key_ref(response, "body");
+  const char *body = "";
+  size_t body_len = 0;
+  if (body_v && body_v->kind == HEY_BYTES && hey_bytes_value_data(body_v)) {
+    body = (const char *)hey_bytes_value_data(body_v);
+    body_len = hey_bytes_value_length(body_v);
+  } else if (body_v && body_v->kind == HEY_STRING && hey_string_value_data(body_v)) {
+    body = hey_string_value_data(body_v);
+    body_len = hey_string_value_length(body_v);
+  }
+  HeyValue headers = hey_web_borrow_key(response, "headers");
+
+  /* Fast-path the common 200 OK single content-type response without scratch reserves or text-view allocs. */
+  if (status == 200 && !emit_date && headers.kind == HEY_JSON && headers.as.json_value) {
+    HeyJsonObject *hobj = headers.as.json_value;
+    uint32_t end = (uint32_t)hey_json_object_count(hobj);
+    uint32_t slot = end > 0u ? hey_json_live_index_from(hobj, 0u, end) : end;
+    if (slot < end && hey_json_live_index_from(hobj, slot + 1u, end) == end &&
+        hey_json_key_length_at(hobj, slot) == 12u) {
+      const char *k = hey_json_key_at(hobj, slot);
+      if (k && memcmp(k, "content-type", 12) == 0) {
+        HeyValue vtmp;
+        HeyValue *vp = hey_json_value_at_into(hobj, slot, &vtmp);
+        if (vp && vp->kind == HEY_STRING) {
+          const char *ct = hey_string_value_data(vp);
+          size_t ct_len = hey_string_value_length(vp);
+          if (ct && ct_len <= 128u && hey_web_header_value_check(ct, ct_len) == 0) {
+            char *p = hdr->inline_buf;
+            memcpy(p, "HTTP/1.1 200 OK\r\ncontent-type: ", 31); p += 31;
+            if (ct_len > 0u) { memcpy(p, ct, ct_len); p += ct_len; }
+            memcpy(p, "\r\ncontent-length: ", 18); p += 18;
+            p += hey_i64_to_decimal(p, (int64_t)body_len);
+            if (keep_alive) {
+              memcpy(p, "\r\nconnection: keep-alive\r\n\r\n", 28); p += 28;
+            } else {
+              memcpy(p, "\r\nconnection: close\r\n\r\n", 23); p += 23;
+            }
+            *p = '\0';
+            hdr->length = (size_t)(p - hdr->inline_buf);
+            *body_out = body;
+            *body_len_out = body_len;
+            return 1;
+          }
+        }
+      }
+    }
+  }
+
+  switch (status) {
+    case 200: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 200 OK\r\n", 17); break;
+    case 201: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 201 Created\r\n", 22); break;
+    case 204: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 204 No Content\r\n", 25); break;
+    case 400: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 400 Bad Request\r\n", 26); break;
+    case 404: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 404 Not Found\r\n", 24); break;
+    case 500: hey_web_hdr_scratch_append(hdr, "HTTP/1.1 500 Internal Server Error\r\n", 36); break;
+    default: {
+      char num[24];
+      int nlen = hey_i64_to_decimal(num, (int64_t)status);
+      const char *stext = hey_web_status_text(status);
+      size_t slen = strlen(stext);
+      hey_web_hdr_scratch_reserve(hdr, 12u + (size_t)nlen + slen);
+      char *p = hdr->data + hdr->length;
+      memcpy(p, "HTTP/1.1 ", 9); p += 9;
+      memcpy(p, num, (size_t)nlen); p += (size_t)nlen;
+      *p++ = ' ';
+      memcpy(p, stext, slen); p += slen;
+      *p++ = '\r'; *p++ = '\n'; *p = '\0';
+      hdr->length = (size_t)(p - hdr->data);
+      break;
+    }
+  }
+  int has_content_length = 0;
+  int has_date = 0;
+  if (headers.kind == HEY_JSON && headers.as.json_value) {
+    HEY_JSON_FOREACH_KV(entry_key, entry_value, headers.as.json_value) {
+      size_t key_length = hey_json_key_length_at(headers.as.json_value, entry_key__i);
+      if (!hey_web_header_name_valid(entry_key, key_length)) goto refused;
+      HeyTextView value = hey_text_view(entry_value);
+      int vcheck = hey_web_header_value_check(value.data, value.length);
+      if (__builtin_expect(vcheck != 0, 0)) {
+        free(value.owned);
+        goto refused;
+      }
+      if (key_length == 14 && hey_ascii_strncasecmp(entry_key, "content-length", 14) == 0) has_content_length = 1;
+      else if (emit_date && key_length == 4 && hey_ascii_strncasecmp(entry_key, "date", 4) == 0) has_date = 1;
+      hey_web_hdr_scratch_reserve(hdr, key_length + value.length + 4u);
+      char *p = hdr->data + hdr->length;
+      memcpy(p, entry_key, key_length); p += key_length;
+      *p++ = ':'; *p++ = ' ';
+      if (value.length > 0) { memcpy(p, value.data, value.length); p += value.length; }
+      *p++ = '\r'; *p++ = '\n'; *p = '\0';
+      hdr->length = (size_t)(p - hdr->data);
+      free(value.owned);
+    }
+  }
+  if (emit_date && !has_date) {
+    char dline[38];
+    hey_web_get_date_header_line(dline);
+    hey_web_hdr_scratch_append(hdr, dline, 37u);
+  }
+  if (!has_content_length) {
+    char num[24];
+    int nlen = hey_i64_to_decimal(num, (int64_t)body_len);
+    hey_web_hdr_scratch_reserve(hdr, 18u + (size_t)nlen);
+    char *p = hdr->data + hdr->length;
+    memcpy(p, "content-length: ", 16); p += 16;
+    memcpy(p, num, (size_t)nlen); p += (size_t)nlen;
+    *p++ = '\r'; *p++ = '\n'; *p = '\0';
+    hdr->length = (size_t)(p - hdr->data);
+  }
+  if (keep_alive) hey_web_hdr_scratch_append(hdr, "connection: keep-alive\r\n\r\n", 26);
+  else hey_web_hdr_scratch_append(hdr, "connection: close\r\n\r\n", 21);
+  *body_out = body;
+  *body_len_out = body_len;
+  return 1;
+refused:
+  if (hdr->data != hdr->inline_buf) free(hdr->data);
+  hdr->data = hdr->inline_buf;
+  hdr->length = 0;
   return 0;
 }
 

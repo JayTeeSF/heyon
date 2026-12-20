@@ -1,0 +1,60 @@
+spec 'v0.1.10 unboxed flat JSON slot encoding, Web.serve >1 KiB spill, and plain Tls SIGPIPE safety'
+  expect stdout "flat_all={\"ok\":true,\"no\":false,\"n\":42,\"s\":\"heyon_waypost\",\"e_arr\":[],\"e_obj\":{},\"nl\":null,\"f\":1.5}\nnested_fb={\"ok\":true,\"items\":[1,2],\"meta\":{\"k\":\"v\"}}\nhealth_ok=true\necho_ok=true\ntls_refused=false\n"
+end
+
+import 'stdlib:Json'
+import 'stdlib:Net'
+import 'stdlib:Text'
+import 'stdlib:Tls'
+import 'stdlib:Web'
+
+private fn handle_health(_req)
+  return Web.json({ok: true, stack: 'heyon_waypost'})
+end
+
+private fn handle_echo(req)
+  return Web.json({ok: true, len: len(Web.body(req))})
+end
+
+actor v0110_web_server(listener)
+  receive routes
+    let _served = Web.serve(routes, {listener: listener, max_requests: 2, workers: 1, read_timeout_ms: 1000})
+    exit
+end
+
+program
+  let flat = {ok: true, no: false, n: 42, s: 'heyon_waypost', e_arr: [], e_obj: {}, nl: nil, f: 1.5}
+  says 'flat_all=' + to_json(flat)
+
+  let nested = {ok: true, items: [1, 2], meta: {k: 'v'}}
+  says 'nested_fb=' + to_json(nested)
+
+  let routes = Web.routes([
+    Web.get('/health', handle_health),
+    Web.post('/echo', handle_echo)
+  ])
+  let listener = Net.listen_loopback()['value']
+  let server = spawn v0110_web_server(listener)
+  send server, routes
+  sleep 20
+
+  let c1 = Net.connect_loopback(listener)['value']
+  let _w1 = Net.write_all(c1, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+  let r1 = Net.read_some_timeout(c1, 4096, 2000)['value']['data']
+  let _cl1 = Net.close_fd(c1)
+  says 'health_ok=' + to_s(Text.contains?(r1, '{"ok":true,"stack":"heyon_waypost"}'))
+
+  let big_body = Text.repeat('x', 1600)
+  let c2 = Net.connect_loopback(listener)['value']
+  let req2 = "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 1600\r\nConnection: close\r\n\r\n" + big_body
+  let _w2 = Net.write_all(c2, req2)
+  let r2 = Net.read_some_timeout(c2, 4096, 2000)['value']['data']
+  let _cl2 = Net.close_fd(c2)
+  says 'echo_ok=' + to_s(Text.contains?(r2, '{"ok":true,"len":1600}'))
+
+  join server
+  let _closed_l = Net.close_fd(listener)
+
+  let tres = Tls.connect('127.0.0.1', 1, {})
+  says 'tls_refused=' + to_s(tres.ok)
+end

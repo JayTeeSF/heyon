@@ -32,7 +32,7 @@ enum {
   HEY_SHARD_SLOT_BITS = 17,
   HEY_SHARD_EVENT_BATCH = 128,
   HEY_SHARD_KQ_CHANGES = 64,
-  HEY_SHARD_INLINE_IN = 4096,
+  HEY_SHARD_INLINE_IN = 1024,
   HEY_SHARD_READ_HINT_MAX = 65536,
   HEY_SHARD_RING_CAP = 4096,
   HEY_SHARD_RING_MASK = HEY_SHARD_RING_CAP - 1,
@@ -609,22 +609,11 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
     return hey_web_shard_send_static(s, c, hey_web_reply_bad_request, sizeof(hey_web_reply_bad_request) - 1);
   }
 
-  /* Format headers under HeyRuntimeRecovery so wire validation errors stay contained. */
+  /* Format headers without per-response setjmp overhead; invalid header names or CTL/NUL bytes refuse cleanly. */
   HeyWebHdrScratch hdr;
   const char *body = NULL;
   size_t body_len = 0;
-  int fmt_ok = 0;
-  {
-    HeyRuntimeRecovery recovery;
-    hey_runtime_recovery_push(&recovery);
-    if (HEY_RUNTIME_RECOVERY_MARK(&recovery) == 0) {
-      fmt_ok = hey_web_format_response_headers_opts(response, keep, serve->date_header, &hdr, &body, &body_len);
-      hey_runtime_recovery_pop(&recovery, 0);
-    } else {
-      hey_runtime_recovery_pop(&recovery, 1);
-      fmt_ok = 0;
-    }
-  }
+  int fmt_ok = hey_web_format_response_headers_nothrow(response, keep, serve->date_header, &hdr, &body, &body_len);
   if (!fmt_ok) {
     hey_value_release(response);
     hey_region_pop_turn(req_region);
@@ -810,7 +799,7 @@ static void hey_web_shard_read(HeyWebShard *s, HeyWebShardConn *c, int force_dra
 
 static int hey_web_shard_ensure_slot(HeyWebShard *s) {
   if (s->free_slot != SIZE_MAX) return 1;
-  size_t next = s->capacity ? s->capacity * 2u : 128u;
+  size_t next = s->capacity ? s->capacity * 2u : 16u;
   size_t max_slots = (size_t)s->serve->conn_cap;
   if (max_slots < 16u) max_slots = 16u;
   if (next > max_slots) next = max_slots;
@@ -926,12 +915,12 @@ static void hey_web_shard_accept_direct(HeyWebShard *s, intptr_t budget) {
         atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
         continue;
       }
-      hey_web_socket_suppress_sigpipe(fd);
-      if (!serve->is_unix) {
-        int nodelay = 1;
-        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-      }
     }
+    if (!serve->is_unix) {
+      int nodelay = 1;
+      (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    }
+    hey_web_socket_suppress_sigpipe(fd);
     if (atomic_load_explicit(&hey_web_shed_active, memory_order_relaxed)) {
       hey_web_refuse_connection(fd);
       atomic_fetch_add_explicit(&serve->shed_rejected, 1, memory_order_relaxed);
@@ -1026,6 +1015,7 @@ static void *hey_web_shard_main(void *arg) {
     }
 
     int timeout_ms = hey_web_shard_wait_ms(s);
+    hey_web_batch_now_ns = 0;
 #if defined(HEY_WEB_SHARD_KQUEUE)
     struct kevent events[HEY_SHARD_EVENT_BATCH];
     struct timespec ts;
@@ -1163,6 +1153,9 @@ static void *hey_web_shard_main(void *arg) {
 }
 
 static void hey_web_acceptor_run(HeyWebAcceptorArg *acc) {
+#if defined(__APPLE__)
+  (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
   HeyWebServeState *serve = acc->serve;
   long rr = 0;
   for (;;) {
@@ -1191,12 +1184,12 @@ static void hey_web_acceptor_run(HeyWebAcceptorArg *acc) {
           atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
           continue;
         }
-        hey_web_socket_suppress_sigpipe(fd);
-        if (!serve->is_unix) {
-          int nodelay = 1;
-          (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-        }
       }
+      if (!serve->is_unix) {
+        int nodelay = 1;
+        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+      }
+      hey_web_socket_suppress_sigpipe(fd);
       if (atomic_load_explicit(&hey_web_shed_active, memory_order_relaxed)) {
         hey_web_refuse_connection(fd);
         atomic_fetch_add_explicit(&serve->shed_rejected, 1, memory_order_relaxed);

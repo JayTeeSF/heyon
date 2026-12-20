@@ -760,18 +760,7 @@ static void hey_ur_process_input(HeyWebUringShard *s, uint32_t slot) {
       HeyWebHdrScratch hdr;
       const char *body = NULL;
       size_t body_len = 0;
-      int fmt_ok = 0;
-      {
-        HeyRuntimeRecovery recovery;
-        hey_runtime_recovery_push(&recovery);
-        if (HEY_RUNTIME_RECOVERY_MARK(&recovery) == 0) {
-          fmt_ok = hey_web_format_response_headers_opts(response, keep, serve->date_header, &hdr, &body, &body_len);
-          hey_runtime_recovery_pop(&recovery, 0);
-        } else {
-          hey_runtime_recovery_pop(&recovery, 1);
-          fmt_ok = 0;
-        }
-      }
+      int fmt_ok = hey_web_format_response_headers_nothrow(response, keep, serve->date_header, &hdr, &body, &body_len);
       if (!fmt_ok) {
         hey_value_release(response);
         hey_region_pop_turn(req_region);

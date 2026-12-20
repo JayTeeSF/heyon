@@ -6,6 +6,9 @@ import 'stdlib:Bytes'
 
 private extern fn json_obj_next_slot_ext(obj, from_slot: Int) = hey_llvm_json_next_slot_i64(boxed, int64) -> int64
 private extern fn json_obj_slot_key_ext(obj, slot: Int) = hey_llvm_json_slot_key_str(boxed, int64) -> heystr
+private extern fn json_obj_slot_tag_ext(obj, slot: Int) = hey_llvm_json_slot_tag_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_int_ext(obj, slot: Int) = hey_llvm_json_slot_int_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_str_ext(obj, slot: Int) = hey_llvm_json_slot_str(boxed, int64) -> heystr
 private extern fn json_obj_slot_val_ext(obj, slot: Int) = hey_llvm_json_slot_value_value(boxed, int64) -> boxed :fresh :borrow_obs
 
 private fn json_ws?(b)
@@ -629,6 +632,35 @@ private fn json_flat_container_or_nil(v, vt)
   return '{}'
 end
 
+private fn json_slot_flat_value_or_nil(cur, slot, tag)
+  if tag == 4
+    return json_quote_str(json_obj_slot_str_ext(cur, slot))
+  end
+  if tag == 3
+    return to_s(json_obj_slot_int_ext(cur, slot))
+  end
+  if tag == 2
+    return 'true'
+  end
+  if tag == 1
+    return 'false'
+  end
+  if tag == 0
+    return 'null'
+  end
+  if tag == 5
+    return '[]'
+  end
+  if tag == 7
+    return '{}'
+  end
+  if tag == 6 or tag == 8
+    return nil
+  end
+  let v = json_obj_slot_val_ext(cur, slot)
+  return json_encode_scalar(v, type(v))
+end
+
 private fn json_encode_flat_object_or_nil(cur, t, canonical)
   if canonical or t != 'object'
     return nil
@@ -640,39 +672,16 @@ private fn json_encode_flat_object_or_nil(cur, t, canonical)
   let out = ''
   let first = true
   while slot >= 0
-    let k = json_obj_slot_key_ext(cur, slot)
     let oq = ',"'
     if first
       set oq = '{"'
       set first = false
     end
-    let kesc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
-    let ktxt = k
-    if kesc >= 0
-      set ktxt = json_escape_body(k, kesc, len(k))
+    let vtxt = json_slot_flat_value_or_nil(cur, slot, json_obj_slot_tag_ext(cur, slot))
+    if vtxt == nil
+      return nil
     end
-    set out = out + oq + ktxt + '":'
-    let v = json_obj_slot_val_ext(cur, slot)
-    let vt = type(v)
-    if vt == 'string'
-      let sv = to_s(v)
-      let vesc = Text.find_byte_below_or2(sv, 0, 32, 34, 92)
-      let stxt = sv
-      if vesc >= 0
-        set stxt = json_escape_body(sv, vesc, len(sv))
-      end
-      set out = out + '"' + stxt + '"'
-    elsif vt == 'integer'
-      set out = out + to_s(v)
-    elsif vt == 'array' or vt == 'object'
-      let empty = json_flat_container_or_nil(v, vt)
-      if empty == nil
-        return nil
-      end
-      set out = out + empty
-    else
-      set out = out + json_encode_scalar(v, vt)
-    end
+    set out = out + json_key_prefix(oq, json_obj_slot_key_ext(cur, slot)) + vtxt
     set slot = json_obj_next_slot_ext(cur, slot + 1)
   end
   return out + '}'

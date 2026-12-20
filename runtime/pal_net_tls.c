@@ -484,6 +484,12 @@ static HeyIoHandle *hey_tls_openssl_connect_handle_ex_cstr(const char *host, lon
     hey_tls_state_release(state);
     return NULL;
   }
+#if defined(SO_NOSIGPIPE)
+  { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)); }
+#endif
+#if defined(F_SETNOSIGPIPE)
+  (void)fcntl(fd, F_SETNOSIGPIPE, 1);
+#endif
   int verified = 0;
   int hs_ok = 0;
   {
@@ -1147,6 +1153,28 @@ static HeyIoHandle *hey_tls_platform_connect_handle_ex_cstr(const char *host, lo
 }
 #endif /* !HEY_RUNTIME_NO_TLS_CLIENT && HEY_RUNTIME_PLATFORM_TLS */
 
+static void hey_tls_suppress_sigpipe(int fd) {
+#if defined(SIGPIPE)
+  struct sigaction pipe_old;
+  if (sigaction(SIGPIPE, NULL, &pipe_old) == 0 && pipe_old.sa_handler == SIG_DFL) {
+    struct sigaction pipe_sa;
+    memset(&pipe_sa, 0, sizeof(pipe_sa));
+    pipe_sa.sa_handler = SIG_IGN;
+    sigemptyset(&pipe_sa.sa_mask);
+    (void)sigaction(SIGPIPE, &pipe_sa, NULL);
+  }
+#endif
+  if (fd >= 0) {
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+#if defined(F_SETNOSIGPIPE)
+    (void)fcntl(fd, F_SETNOSIGPIPE, 1);
+#endif
+  }
+}
+
 #if !defined(HEY_RUNTIME_NO_TLS_CLIENT) && \
     (!defined(HEY_RUNTIME_NO_OPENSSL) || defined(HEY_RUNTIME_APPLE_NW_TLS) || defined(HEY_RUNTIME_PLATFORM_TLS))
 
@@ -1157,6 +1185,7 @@ static HeyIoHandle *hey_tls_connect_handle_ex_cstr(const char *host, long port, 
                                                    const HeyTlsPolicyOptions *policy,
                                                    char *error_code, size_t error_code_len,
                                                    char *error, size_t error_len) {
+  hey_tls_suppress_sigpipe(-1);
 #if defined(HEY_RUNTIME_APPLE_NW_TLS) && !defined(HEY_RUNTIME_NO_OPENSSL)
   int has_client_cert = (cert_file && *cert_file) || (key_file && *key_file) ||
                         (cert_pem && *cert_pem) || (key_pem && *key_pem);
@@ -1184,6 +1213,7 @@ static HeyIoHandle *hey_tls_connect_handle_ex_cstr(const char *host, long port, 
 }
 
 HeyValue hey_tls_connect_builtin(HeyValue host_value, HeyValue port_value, HeyValue options_value) {
+  hey_tls_suppress_sigpipe(-1);
   /* Owned C entry arguments stay visible to ordinary recovery until moved or retired. */
   void *owned_slots[] = {&host_value, &port_value, &options_value};
   HeyFrameCleanup owned_frame;
@@ -1348,6 +1378,7 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
 
   int fd = hey_socket_cloexec(address.ss_family, SOCK_STREAM, 0);
   if (fd < 0) { SSL_CTX_free(ctx); if (host_leased) hey_cstr_lease_close(&host_lease); hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil(); { HeyValue returned = hey_io_error("tls_listen_socket_failed", strerror(errno)); hey_frame_cleanup_pop(&owned_frame); return returned; } }
+  hey_tls_suppress_sigpipe(fd);
   int yes = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
   if (bind(fd, (struct sockaddr *)&address, address_length) != 0 || listen(fd, HEY_LISTEN_BACKLOG) != 0) {
     int saved = errno; close(fd); SSL_CTX_free(ctx); if (host_leased) hey_cstr_lease_close(&host_lease); hey_value_release(host_value); host_value = hey_nil(); hey_value_release(port_value); port_value = hey_nil(); hey_value_release(options_value); options_value = hey_nil(); { HeyValue returned = hey_io_error("tls_listen_failed", strerror(saved)); hey_frame_cleanup_pop(&owned_frame); return returned; }
@@ -1370,6 +1401,7 @@ HeyValue hey_tls_listen_builtin(HeyValue host_value, HeyValue port_value, HeyVal
 }
 
 HeyValue hey_tls_accept_builtin(HeyValue listener_value, HeyValue options_value) {
+  hey_tls_suppress_sigpipe(-1);
   hey_turn_flush_sends();
   HeyIoHandle *listener = hey_io_kind_handle(listener_value, HEY_IO_LISTENER, "Tls.accept");
   long timeout = hey_object_field_int(options_value, "timeout_ms", -1);
@@ -1386,6 +1418,7 @@ HeyValue hey_tls_accept_builtin(HeyValue listener_value, HeyValue options_value)
   struct sockaddr_storage peer; socklen_t peer_length = sizeof(peer);
   int fd; do { fd = hey_accept_cloexec(listener->fd, (struct sockaddr *)&peer, &peer_length); } while (fd < 0 && errno == EINTR);
   if (fd < 0) { hey_value_release(listener_value); hey_value_release(options_value); return hey_io_error("tls_accept_failed", strerror(errno)); }
+  hey_tls_suppress_sigpipe(fd);
 
   /* D1: Bound SSL_accept handshake with SO_RCVTIMEO/SO_SNDTIMEO so half-open TCP clients never wedge accept. */
   long hs_timeout = hey_object_field_int(options_value, "handshake_timeout_ms", timeout > 0 ? timeout : 5000);
