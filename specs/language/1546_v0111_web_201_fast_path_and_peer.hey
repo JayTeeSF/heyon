@@ -1,0 +1,94 @@
+spec 'web serve answers 201 Created and 404 Not Found with exact status lines on fast and multi-header paths, and capture_peer gates remote_addr'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+  expect stderr "\"remote_ip\":\"127.0.0.1\""
+end
+
+# v0.1.11 generalized the single-content-type header fast path across common status codes
+# (200/201/204/400/404/500) and cached peer_len at accept time. Verify 201 Created (fast path
+# and multi-header fallback with Location), 404 Not Found, remote_addr when log_requests() is
+# enabled, and absence of remote_addr when capture_peer is disabled.
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module Created201
+  fn make(request)
+    let peer = ''
+    if has?(request, 'remote_addr') and request.remote_addr != nil
+      set peer = '' + request.remote_addr
+    end
+    return Web.created({id: 7, peer_seen: peer == '127.0.0.1'})
+  end
+
+  fn make_with_loc(_request)
+    return Web.response(201, {'content-type': 'application/json', location: '/items/7'}, '{"id":7}')
+  end
+
+  fn missing(_request)
+    return Web.not_found({error: 'gone'})
+  end
+
+  fn check_no_peer(request)
+    let absent = !has?(request, 'remote_addr') or request.remote_addr == nil or request.remote_addr == ''
+    return Web.created({peer_absent: absent})
+  end
+end
+
+actor srv_logged(listener)
+  receive routes
+    let _served = Web.serve(routes, {listener: listener, max_requests: 3, workers: 1, read_timeout_ms: 3000})
+    exit
+end
+
+actor srv_plain(listener)
+  receive routes
+    let _served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 1, read_timeout_ms: 3000})
+    exit
+end
+
+private fn send_once(listener, payload)
+  let conn = Net.connect_loopback(listener)['value']
+  let _w = Net.write_all(conn, payload)
+  let raw = Net.read_some_timeout(conn, 65536, 8000)['value']['data']
+  let _cl = Net.close_fd(conn)
+  return raw
+end
+
+program
+  let routes = Web.use(Web.routes([
+    Web.post('/items', Created201.make),
+    Web.post('/with-loc', Created201.make_with_loc),
+    Web.get('/missing', Created201.missing)
+  ]), Web.log_requests())
+  let l1 = Net.listen_loopback()['value']
+  let s1 = spawn srv_logged(l1)
+  send s1, routes
+  sleep 20
+
+  let r1 = send_once(l1, "POST /items HTTP/1.1\r\nhost: hey.test\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+  let r2 = send_once(l1, "POST /with-loc HTTP/1.1\r\nhost: hey.test\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+  let r3 = send_once(l1, "GET /missing HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+  join s1
+  let _cl1 = Net.close_fd(l1)
+
+  let body1 = '{"id":7,"peer_seen":true}'
+  says find(r1, "HTTP/1.1 201 Created\r\n") == 0
+  says find(r1, '200 OK') < 0
+  says find(r1, 'content-type: application/json') >= 0
+  says find(r1, 'content-length: ' + to_s(len(body1))) >= 0
+  says find(r1, "\r\n\r\n" + body1) >= 0
+
+  says find(r2, "HTTP/1.1 201 Created\r\n") == 0 and find(r2, 'location: /items/7') >= 0
+  says find(r3, "HTTP/1.1 404 Not Found\r\n") == 0 and find(r3, '{"error":"gone"}') >= 0
+
+  let l2 = Net.listen_loopback()['value']
+  let s2 = spawn srv_plain(l2)
+  send s2, Web.routes([Web.post('/no-peer', Created201.check_no_peer)])
+  sleep 20
+  let r4 = send_once(l2, "POST /no-peer HTTP/1.1\r\nhost: hey.test\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}")
+  join s2
+  let _cl2 = Net.close_fd(l2)
+
+  says find(r4, "HTTP/1.1 201 Created\r\n") == 0
+  says find(r4, '{"peer_absent":true}') >= 0
+end

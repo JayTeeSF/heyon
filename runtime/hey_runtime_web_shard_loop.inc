@@ -59,10 +59,12 @@ typedef struct {
   uint8_t write_armed;
   uint8_t keep_alive;
   uint8_t read_closed;
+  uint8_t peer_len;
   uint16_t count_completed;
   char peer[128];
   char inline_in[HEY_SHARD_INLINE_IN + 1];
 } HeyWebShardConn;
+_Static_assert(sizeof(((HeyWebShardConn *)0)->peer) <= 256u, "peer_len uint8_t must hold strlen(peer)");
 
 typedef struct HeyWebShard {
   HeyWebServeState *serve;
@@ -99,6 +101,7 @@ typedef struct HeyWebShard {
   _Atomic int stop_requested;
   int *ring_fds;
   pthread_t thread;
+  char batch_out[16384];
 } HeyWebShard;
 
 typedef struct {
@@ -511,6 +514,7 @@ static void hey_web_shard_flush_out(HeyWebShard *s, HeyWebShardConn *c) {
 }
 
 #define HEY_SHARD_BATCH_OUT 16384u
+_Static_assert(sizeof(((HeyWebShard *)0)->batch_out) >= HEY_SHARD_BATCH_OUT, "shard batch_out must hold HEY_SHARD_BATCH_OUT bytes");
 
 static int hey_web_shard_flush_batch(HeyWebShard *s, HeyWebShardConn *c,
                                      char *batch_out, size_t *batch_len, size_t *batch_reqs,
@@ -566,7 +570,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
       serve->dispatch_fn.kind == HEY_CALLABLE && serve->dispatch_fn.as.callable_value &&
       serve->dispatch_fn.as.callable_value->entry) {
     const HeyValue *worker_res = s->resource_opened ? hey_web_borrow_key_ref(s->armed, "worker_resource") : NULL;
-    size_t peer_len = c->peer[0] ? strlen(c->peer) : 0u;
+    size_t peer_len = (size_t)c->peer_len;
     HeyValue parsed_req = hey_web_parse_raw_buf((const unsigned char *)req_ptr, req_len,
                                                 peer_len ? c->peer : NULL, peer_len, worker_res, NULL);
     c->off += req_len;
@@ -580,7 +584,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
     }
   } else {
     HeyValue raw = hey_string_from_range(req_ptr, req_len);
-    HeyValue peer = c->peer[0] ? hey_string(c->peer) : hey_nil();
+    HeyValue peer = c->peer_len ? hey_string_from_range(c->peer, (size_t)c->peer_len) : hey_nil();
     c->off += req_len;
     if (serve->invoker == hey_web_compiled_serve_invoker && s->armed_box &&
         serve->dispatch_fn.kind == HEY_CALLABLE && serve->dispatch_fn.as.callable_value &&
@@ -720,7 +724,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
 
 static int hey_web_shard_process_buffered(HeyWebShard *s, HeyWebShardConn *c) {
   size_t max_req = HEY_WEB_SERVE_MAX_REQUEST_BYTES(s->serve);
-  char batch_out[HEY_SHARD_BATCH_OUT];
+  char *batch_out = s->batch_out;
   size_t batch_len = 0u;
   size_t batch_reqs = 0u;
   for (;;) {
@@ -855,7 +859,11 @@ static void hey_web_shard_attach_fd(HeyWebShard *s, int fd) {
   c->read_closed = 0;
   c->count_completed = 0;
   c->peer[0] = '\0';
-  if (s->serve->capture_peer) (void)hey_web_peer_address(fd, c->peer, sizeof(c->peer));
+  c->peer_len = 0;
+  if (s->serve->capture_peer) {
+    (void)hey_web_peer_address(fd, c->peer, sizeof(c->peer));
+    c->peer_len = (uint8_t)strlen(c->peer);
+  }
   s->active++;
   s->last_active_ns = s->batch_now_ns;
   s->idle_collected = 0;

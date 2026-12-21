@@ -3513,22 +3513,20 @@ private fn hi_numeric_const?(constants, nodes, ref)
   return pay != nil and (HeyHirGraph.kind_id(pay) == HeyHirGraph.NK_CONST_INT() or HeyHirGraph.kind_id(pay) == HeyHirGraph.NK_CONST_FLOAT())
 end
 
-private fn hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c_in, obj_probe_in)
-  let cur_c = cur_c_in
-  let obj_probe = obj_probe_in
+private fn hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c)
   let tag = HeyHirGraph.kind_id(expr)
   if tag == HeyHirGraph.NK_HIR_UNARY() and expr.operation == HeyHirTypes.OP_NEGATE() and hi_reads_binding?(c.nodes, expr.operand, p0)
-    return {cur_c: HeyHirTypes.TY_INT(), obj_probe: obj_probe}
+    return HeyHirTypes.TY_INT()
   end
   if tag == HeyHirGraph.NK_HIR_BINARY()
     let op = expr.operation
     let r_l = hi_reads_binding?(c.nodes, expr.left, p0)
     let r_r = hi_reads_binding?(c.nodes, expr.right, p0)
     if (op == HeyHirTypes.OP_SUBTRACT() or op == HeyHirTypes.OP_MULTIPLY() or op == HeyHirTypes.OP_DIVIDE() or op == HeyHirTypes.OP_MODULO() or op == HeyHirTypes.OP_POWER()) and (r_l or r_r)
-      return {cur_c: HeyHirTypes.TY_INT(), obj_probe: obj_probe}
+      return HeyHirTypes.TY_INT()
     end
     if (op == HeyHirTypes.OP_LESS() or op == HeyHirTypes.OP_LESS_EQUAL() or op == HeyHirTypes.OP_GREATER() or op == HeyHirTypes.OP_GREATER_EQUAL()) and ((r_l and hi_numeric_const?(c.constants, c.nodes, expr.right)) or (r_r and hi_numeric_const?(c.constants, c.nodes, expr.left)))
-      return {cur_c: HeyHirTypes.TY_INT(), obj_probe: obj_probe}
+      return HeyHirTypes.TY_INT()
     end
   elsif tag == HeyHirGraph.NK_HIR_IF() and len(expr.then_body) > 0
     let cond = c.nodes[hi_id(expr.condition)]
@@ -3539,25 +3537,109 @@ private fn hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c_in, obj_p
       if gb == p0 and pay != nil and HeyHirGraph.kind_id(pay) == HeyHirGraph.NK_CONST_UTF8()
         let qt = HeyHirTypes.runtime_type_query_target(pay.value)
         if qt > 0
-          return {cur_c: qt, obj_probe: obj_probe}
+          return qt
         end
       end
     end
   elsif tag == HeyHirGraph.NK_HIR_FOR() and cur_c == HeyHirTypes.TY_VALUE() and hi_reads_binding?(c.nodes, expr.iterable, p0)
-    set cur_c = HeyHirTypes.TY_ARRAY()
-  elsif tag == HeyHirGraph.NK_HIR_DIRECT_CALL() and len(expr.arguments) >= 1 and hi_reads_binding?(c.nodes, expr.arguments[0], p0)
-    let abi = hi_extern_abi(extern_abis, expr)
-    if abi != nil and abi.intrinsic_op == HeyIr.OP_CONTAINER_HAS()
-      set obj_probe = true
+    return HeyHirTypes.TY_ARRAY()
+  elsif tag == HeyHirGraph.NK_HIR_DIRECT_CALL() and cur_c == HeyHirTypes.TY_VALUE() and len(expr.arguments) >= 1 and hi_reads_binding?(c.nodes, expr.arguments[0], p0)
+    let cal_c = hi_get_2d(p0_grid, expr.target.unit_id, expr.target.function_id)
+    if !hi_unconstrained_p0?(cal_c)
+      return cal_c
     end
-    if cur_c == HeyHirTypes.TY_VALUE()
-      let cal_c = hi_get_2d(p0_grid, expr.target.unit_id, expr.target.function_id)
-      if !hi_unconstrained_p0?(cal_c)
-        set cur_c = cal_c
+  end
+  return cur_c
+end
+
+private fn hi_p0_stmt_roots(node, tag)
+  if tag == HeyHirGraph.NK_HIR_IF() or tag == HeyHirGraph.NK_HIR_WHILE()
+    return [node.condition]
+  elsif tag == HeyHirGraph.NK_HIR_FOR()
+    return [node.iterable]
+  elsif tag == HeyHirGraph.NK_HIR_WRITE() or tag == HeyHirGraph.NK_HIR_AWAIT() or tag == HeyHirGraph.NK_HIR_LOG()
+    return node.arguments
+  elsif tag == HeyHirGraph.NK_HIR_SEND()
+    return [node.target, node.value]
+  elsif tag == HeyHirGraph.NK_HIR_STOP() or tag == HeyHirGraph.NK_HIR_JOIN()
+    return [node.target]
+  elsif tag == HeyHirGraph.NK_HIR_SLEEP() or tag == HeyHirGraph.NK_HIR_BIND() or tag == HeyHirGraph.NK_HIR_REBIND() or tag == HeyHirGraph.NK_HIR_RETURN() or tag == HeyHirGraph.NK_HIR_FAIL() or tag == HeyHirGraph.NK_HIR_OBSERVE() or tag == HeyHirGraph.NK_HIR_EXPR_EFFECT()
+    if node.value != nil
+      return [node.value]
+    end
+  end
+  return []
+end
+
+private fn hi_scan_fn_p0_expr(c, p0, roots, extern_abis, p0_grid, cur_c_in)
+  let cur_c = cur_c_in
+  let pending = roots
+  let cursor = 0
+  while cursor < len(pending)
+    let expr = c.nodes[hi_id(pending[cursor])]
+    set cursor = cursor + 1
+    set cur_c = hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c)
+    let tag = HeyHirGraph.kind_id(expr)
+    if tag == HeyHirGraph.NK_HIR_BINARY() and (expr.operation == HeyHirTypes.OP_LOGICAL_AND() or expr.operation == HeyHirTypes.OP_LOGICAL_OR())
+      set pending = push(pending, expr.left)
+    else
+      for opnd in HeyHirGraph.expression_operands(expr)
+        set pending = push(pending, opnd)
       end
     end
   end
-  return {cur_c: cur_c, obj_probe: obj_probe}
+  return cur_c
+end
+
+private fn hi_fn_has_p0_obj_probe?(c, p0, extern_abis)
+  for expr in c.nodes
+    if HeyHirGraph.kind_id(expr) == HeyHirGraph.NK_HIR_DIRECT_CALL() and len(expr.arguments) >= 1 and hi_reads_binding?(c.nodes, expr.arguments[0], p0)
+      let abi = hi_extern_abi(extern_abis, expr)
+      if abi != nil and abi.intrinsic_op == HeyIr.OP_CONTAINER_HAS()
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn hi_stmt_exits_or_rebinds_p0?(nodes, root_stmt, p0)
+  let pending = [root_stmt]
+  let cursor = 0
+  while cursor < len(pending)
+    let stmt = pending[cursor]
+    set cursor = cursor + 1
+    let tag = HeyHirGraph.kind_id(stmt)
+    if tag == HeyHirGraph.NK_HIR_RETURN() or (tag == HeyHirGraph.NK_HIR_REBIND() and stmt.binding == p0)
+      return true
+    elsif tag == HeyHirGraph.NK_HIR_IF()
+      for sref in stmt.then_body
+        set pending = push(pending, nodes[hi_id(sref)])
+      end
+      for sref in stmt.else_body
+        set pending = push(pending, nodes[hi_id(sref)])
+      end
+    elsif tag == HeyHirGraph.NK_HIR_WHILE() or tag == HeyHirGraph.NK_HIR_FOR()
+      for sref in stmt.body
+        set pending = push(pending, nodes[hi_id(sref)])
+      end
+    end
+  end
+  return false
+end
+
+private fn hi_scan_fn_p0_body(c, f, p0, extern_abis, p0_grid)
+  let cur_c = HeyHirTypes.TY_VALUE()
+  for stmt_ref in f.body
+    let stmt = c.nodes[hi_id(stmt_ref)]
+    let tag = HeyHirGraph.kind_id(stmt)
+    set cur_c = hi_scan_fn_p0_node(c, p0, stmt, extern_abis, p0_grid, cur_c)
+    set cur_c = hi_scan_fn_p0_expr(c, p0, hi_p0_stmt_roots(stmt, tag), extern_abis, p0_grid, cur_c)
+    if tag == HeyHirGraph.NK_HIR_FAIL() or hi_stmt_exits_or_rebinds_p0?(c.nodes, stmt, p0)
+      return cur_c
+    end
+  end
+  return cur_c
 end
 
 private fn hi_infer_param0_constraints(sccs, lowered_functions, targets, extern_abis)
@@ -3578,15 +3660,9 @@ private fn hi_infer_param0_constraints(sccs, lowered_functions, targets, extern_
       let f = c.function
       if len(f.parameters) >= 1
         let p0 = f.parameters[0]
-        let cur_c = HeyHirTypes.TY_VALUE()
-        let obj_probe = false
-        for expr in c.nodes
-          let r = hi_scan_fn_p0_node(c, p0, expr, extern_abis, p0_grid, cur_c, obj_probe)
-          set cur_c = r.cur_c
-          set obj_probe = r.obj_probe
-        end
+        let cur_c = hi_scan_fn_p0_body(c, f, p0, extern_abis, p0_grid)
         set p0_grid = hi_put_2d(p0_grid, f.target.unit_id, f.target.function_id, cur_c)
-        if obj_probe
+        if hi_fn_has_p0_obj_probe?(c, p0, extern_abis)
           set obj_props = hi_put_2d(obj_props, f.target.unit_id, f.target.function_id, true)
         end
       end

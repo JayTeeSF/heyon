@@ -6,7 +6,7 @@
 
 set -eu
 
-HEYON_DEFAULT_VERSION="0.1.10"
+HEYON_DEFAULT_VERSION="0.1.11"
 HEYON_DEFAULT_BASE_URL="https://github.com/JayTeeSF/heyon/releases/download"
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Heyon version to install (default: 0.1.10)
+  --version VER       Heyon version to install (default: 0.1.11)
   --prefix DIR        Installation root (default: ~/.heyon)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
@@ -1006,7 +1006,50 @@ main() {
     printf 'full-sdk\n' > "$install_dir/INSTALL_MODE.txt"
   fi
 
+  # Clean up legacy pre-toolchains flat ~/.heyon directories (identified by
+  # top-level runtime/hey_runtime.h or non-symlink stdlib/Version.hey). Only a
+  # dedicated Heyon prefix (basename .heyon or heyon) that is NOT a git checkout
+  # is touched: a shared prefix such as /usr/local owns include/, lib/ and docs/
+  # for other software, and a git repo root owns its source tree.
+  dedicated_prefix=0
+  prefix_base="$(basename "${prefix:-/}")"
+  case "$prefix_base" in
+    .heyon|heyon) dedicated_prefix=1 ;;
+  esac
+  if [ "$dedicated_prefix" -eq 1 ] && [ ! -e "$prefix/.git" ] && { \
+       { [ -d "$prefix/runtime" ] && [ ! -L "$prefix/runtime" ] && [ -f "$prefix/runtime/hey_runtime.h" ]; } || \
+       { [ -d "$prefix/stdlib" ] && [ ! -L "$prefix/stdlib" ] && [ -f "$prefix/stdlib/Version.hey" ]; }; \
+     }; then
+    for stale_entry in runtime stdlib tools specs examples docs build compiler include README.md; do
+      if [ -e "$prefix/$stale_entry" ] && [ ! -L "$prefix/$stale_entry" ]; then
+        rm -rf "$prefix/$stale_entry"
+      fi
+    done
+    if [ -d "$prefix/lib" ] && [ ! -L "$prefix/lib" ] && [ -d "$prefix/lib/hey" ]; then
+      rm -rf "$prefix/lib/hey"
+      rmdir "$prefix/lib" 2>/dev/null || true
+    fi
+    if [ -d "$prefix/libexec" ] && [ ! -L "$prefix/libexec" ] && [ -d "$prefix/libexec/hey" ]; then
+      rm -rf "$prefix/libexec/hey" "$prefix/libexec/hey-target-profile" \
+        "$prefix/libexec/hey-target-profile.build-cache.json" "$prefix/libexec/heyon-command"
+      rmdir "$prefix/libexec" 2>/dev/null || true
+    fi
+  fi
+
   atomic_symlink "toolchains/$version" "$prefix/current"
+  for top_link in stdlib include compiler tools lib libexec runtime; do
+    [ "$dedicated_prefix" -eq 1 ] || break
+    [ ! -e "$prefix/.git" ] || break
+    if [ -d "$install_dir/$top_link" ]; then
+      if [ -L "$prefix/$top_link" ] || [ ! -e "$prefix/$top_link" ]; then
+        atomic_symlink "current/$top_link" "$prefix/$top_link"
+      fi
+    else
+      if [ -L "$prefix/$top_link" ]; then
+        rm -f "$prefix/$top_link"
+      fi
+    fi
+  done
   if [ "$runtime_only" -eq 1 ]; then
     rm -f \
       "$prefix/bin/heyon-compile" "$prefix/bin/heyon-package" "$prefix/bin/heyon-packager" "$prefix/bin/heyon-install" \

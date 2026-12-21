@@ -1184,10 +1184,10 @@ static HeyValue hey_web_parse_raw_buf(const unsigned char *p, size_t n,
   rf[6] = body_val;
   rf[7] = hey_json_value_take(&hey_web_empty_object);
   if (has_peer && has_res) {
-    rf[8] = hey_string_from_range(peer_str, peer_len);
+    rf[8] = hey_web_str_from_slice((const unsigned char *)peer_str, peer_len);
     rf[9] = hey_value_for_storage(hey_value_clone(*worker_resource));
   } else if (has_peer) {
-    rf[8] = hey_string_from_range(peer_str, peer_len);
+    rf[8] = hey_web_str_from_slice((const unsigned char *)peer_str, peer_len);
   } else if (has_res) {
     rf[8] = hey_value_for_storage(hey_value_clone(*worker_resource));
   }
@@ -2067,8 +2067,21 @@ static int hey_web_format_response_headers_nothrow(HeyValue response, int keep_a
   }
   HeyValue headers = hey_web_borrow_key(response, "headers");
 
-  /* Fast-path the common 200 OK single content-type response without scratch reserves or text-view allocs. */
-  if (status == 200 && !emit_date && headers.kind == HEY_JSON && headers.as.json_value) {
+  /* Fast-path common single content-type responses without scratch reserves or text-view allocs. */
+  const char *fast_prefix = NULL;
+  size_t fast_prefix_len = 0u;
+  if (!emit_date && headers.kind == HEY_JSON && headers.as.json_value) {
+    switch (status) {
+      case 200: fast_prefix = "HTTP/1.1 200 OK\r\ncontent-type: "; fast_prefix_len = 31u; break;
+      case 201: fast_prefix = "HTTP/1.1 201 Created\r\ncontent-type: "; fast_prefix_len = 36u; break;
+      case 204: fast_prefix = "HTTP/1.1 204 No Content\r\ncontent-type: "; fast_prefix_len = 39u; break;
+      case 400: fast_prefix = "HTTP/1.1 400 Bad Request\r\ncontent-type: "; fast_prefix_len = 40u; break;
+      case 404: fast_prefix = "HTTP/1.1 404 Not Found\r\ncontent-type: "; fast_prefix_len = 38u; break;
+      case 500: fast_prefix = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: "; fast_prefix_len = 50u; break;
+      default: break;
+    }
+  }
+  if (fast_prefix) {
     HeyJsonObject *hobj = headers.as.json_value;
     uint32_t end = (uint32_t)hey_json_object_count(hobj);
     uint32_t slot = end > 0u ? hey_json_live_index_from(hobj, 0u, end) : end;
@@ -2083,7 +2096,7 @@ static int hey_web_format_response_headers_nothrow(HeyValue response, int keep_a
           size_t ct_len = hey_string_value_length(vp);
           if (ct && ct_len <= 128u && hey_web_header_value_check(ct, ct_len) == 0) {
             char *p = hdr->inline_buf;
-            memcpy(p, "HTTP/1.1 200 OK\r\ncontent-type: ", 31); p += 31;
+            memcpy(p, fast_prefix, fast_prefix_len); p += fast_prefix_len;
             if (ct_len > 0u) { memcpy(p, ct, ct_len); p += ct_len; }
             memcpy(p, "\r\ncontent-length: ", 18); p += 18;
             p += hey_i64_to_decimal(p, (int64_t)body_len);
