@@ -1488,19 +1488,25 @@ static void hey_web_shared_kq_sweep_timeouts(HeyWebSharedKq *skq, unsigned long 
   }
 }
 
+static inline int hey_web_shared_kq_still_owned(HeyWebShardConn *c, uint64_t want_gen) {
+  uint64_t st = atomic_load_explicit(&c->slot_state, memory_order_acquire);
+  return HEY_SKQ_GEN(st) == want_gen && HEY_SKQ_ST(st) >= 2u;
+}
+
 static void hey_web_shared_kq_process_conn(HeyWebShard *s, HeyWebShardConn *c, uintptr_t tok) {
   uint64_t want_gen = (uint64_t)(tok >> HEY_SHARD_SLOT_BITS);
   for (;;) {
     uint64_t cur = atomic_load_explicit(&c->slot_state, memory_order_acquire);
     uint8_t ev = 0;
     for (;;) {
+      if (HEY_SKQ_GEN(cur) != want_gen || HEY_SKQ_ST(cur) == 0u) return;
       ev = HEY_SKQ_EV(cur);
       uint64_t next = HEY_SKQ_PACK(want_gen, 0u, 2u);
       if (atomic_compare_exchange_weak_explicit(&c->slot_state, &cur, next, memory_order_acq_rel, memory_order_acquire))
         break;
     }
     if (c->fd < 0) {
-      /* Should not happen while RUNNING, but avoid leaving slot stuck. */
+      hey_web_shared_kq_drop_conn(s->shared_kq, c);
       return;
     }
     if (ev & 8u) {
@@ -1510,7 +1516,7 @@ static void hey_web_shared_kq_process_conn(HeyWebShard *s, HeyWebShardConn *c, u
     }
     if ((ev & 4u) && (c->out || c->static_out)) {
       hey_web_shard_flush_out(s, c);
-      if (c->fd < 0) return;
+      if (!hey_web_shared_kq_still_owned(c, want_gen)) return;
     }
     if (ev & 3u) {
       if (c->out || c->static_out) {
@@ -1519,17 +1525,22 @@ static void hey_web_shared_kq_process_conn(HeyWebShard *s, HeyWebShardConn *c, u
         uint8_t rp = (uint8_t)(c->read_pending | (ev & 3u));
         c->read_pending = 0;
         hey_web_shard_read(s, c, (rp & 2u) != 0, 0u);
-        if (c->fd < 0) return;
+        if (!hey_web_shared_kq_still_owned(c, want_gen)) return;
       }
     } else if (c->read_pending && !(c->out || c->static_out)) {
       uint8_t rp = c->read_pending;
       c->read_pending = 0;
       hey_web_shard_read(s, c, (rp & 2u) != 0, 0u);
-      if (c->fd < 0) return;
+      if (!hey_web_shared_kq_still_owned(c, want_gen)) return;
     }
     if (s->changes_len > 0) {
       hey_web_shard_kq_flush_changes(s, c);
-      if (c->fd < 0) return;
+      if (!hey_web_shared_kq_still_owned(c, want_gen)) return;
+    }
+    if (atomic_load_explicit(&s->shared_kq->stop_requested, memory_order_acquire) &&
+        !(c->out || c->static_out)) {
+      hey_web_shard_drop(s, c);
+      return;
     }
     uint64_t expected = HEY_SKQ_PACK(want_gen, 0u, 2u);
     if (atomic_compare_exchange_strong_explicit(&c->slot_state, &expected, HEY_SKQ_PACK(want_gen, 0u, 1u),
@@ -1589,7 +1600,7 @@ static void *hey_web_shared_kq_worker_main(void *arg) {
           local_batch[local_n++] = skq->ready_q[skq->ready_head & HEY_SHARD_READY_MASK];
           skq->ready_head++;
         }
-        if (skq->ready_tail != skq->ready_head && skq->waiters > 0) {
+        if ((skq->ready_tail != skq->ready_head || !skq->poller_active) && skq->waiters > 0) {
           pthread_cond_signal(&skq->work_cv);
         }
         break;
@@ -1674,7 +1685,8 @@ static void *hey_web_shared_kq_worker_main(void *arg) {
         }
       }
       if (pushed > 0 && skq->waiters > 0) {
-        pthread_cond_signal(&skq->work_cv);
+        if (skq->waiters >= 2) pthread_cond_broadcast(&skq->work_cv);
+        else pthread_cond_signal(&skq->work_cv);
       } else if (local_n > 0 && skq->waiters > 0 && atomic_load_explicit(&serve->conns_live, memory_order_relaxed) > local_n) {
         /* Hand poller baton to one waiting worker while we execute our batch. */
         pthread_cond_signal(&skq->work_cv);
@@ -1901,6 +1913,17 @@ static int hey_web_shared_kq_serve(HeyWebServeState *serve, int listen_fd, long 
   atomic_store_explicit(&skq.stop_requested, 1, memory_order_release);
   struct kevent trig;
   EV_SET(&trig, HEY_SHARD_WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+  (void)kevent(skq.kq, &trig, 1, NULL, 0, NULL);
+  pthread_mutex_lock(&skq.work_mu);
+  pthread_cond_broadcast(&skq.work_cv);
+  pthread_mutex_unlock(&skq.work_mu);
+  /* Close idle keep-alive connections so workers can drain and exit without hanging. */
+  for (int drain_iter = 0; drain_iter < 200; drain_iter++) {
+    hey_web_shared_kq_sweep_timeouts(&skq, ULLONG_MAX);
+    if (atomic_load_explicit(&serve->conns_live, memory_order_acquire) == 0) break;
+    struct timespec ts = {0, 10000000L};
+    nanosleep(&ts, NULL);
+  }
   (void)kevent(skq.kq, &trig, 1, NULL, 0, NULL);
   pthread_mutex_lock(&skq.work_mu);
   pthread_cond_broadcast(&skq.work_cv);
