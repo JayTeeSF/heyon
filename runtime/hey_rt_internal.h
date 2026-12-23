@@ -2563,6 +2563,7 @@ HEY_RT_INTERNAL void hey_json_object_unshape(HeyJsonObject *object);
 HEY_RT_INTERNAL HeyJsonPair *hey_json_object_grow_entries(HeyJsonObject *object, size_t capacity);
 HEY_RT_INTERNAL void hey_json_object_reserve(HeyJsonObject *object, size_t needed);
 HEY_RT_INTERNAL void hey_json_index_copy_into(HeyJsonObject *copy, const HeyJsonHashIndex *source_index);
+HEY_RT_INTERNAL void hey_value_share_immortal(HeyValue *value);
 HEY_RT_INTERNAL HeyValue hey_value_isolate_owned(HeyValue value);
 HEY_RT_INTERNAL void hey_runtime_error_take_range(HeyFailureKind kind, char *message, size_t length);
 HEY_RT_INTERNAL char *hey_runtime_failure_reason(void);

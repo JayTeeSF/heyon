@@ -580,56 +580,6 @@ private fn llvm_ensure_flat_borrow_obj_helper(emitter)
   return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, llvm_join_line_parts(head, llvm_flat_borrow_tail()))}
 end
 
-private fn llvm_ensure_mi_cslot_helpers(emitter)
-  let cur = emitter
-  if !has?(cur.fn_bodies_by_sym, '.hey.cslot.store.mi')
-    let sbody = join([
-      'define private void @.hey.cslot.store.mi(ptr %v, ptr %slot, ptr %dirty) alwaysinline {',
-      'entry:',
-      '  %pi = ptrtoint ptr %v to i64',
-      '  %bit = and i64 %pi, 1',
-      '  %is_smi = icmp ne i64 %bit, 0',
-      '  br i1 %is_smi, label %chk_dirty, label %do_store, !prof !0',
-      'chk_dirty:',
-      '  %d = load i8, ptr %dirty, align 1',
-      '  %is_dirty = icmp ne i8 %d, 0',
-      '  br i1 %is_dirty, label %do_clear, label %done, !prof !1',
-      'do_clear:',
-      '  store ptr null, ptr %slot, align 8',
-      '  ret void',
-      'do_store:',
-      '  store i8 1, ptr %dirty, align 1',
-      '  store ptr %v, ptr %slot, align 8',
-      '  ret void',
-      'done:',
-      '  ret void',
-      '}'
-    ], "\n")
-    let bodies = cur.fn_bodies_by_sym
-    let cur_det = {...cur, fn_bodies_by_sym: {}}
-    set cur = {...cur_det, fn_bodies_by_sym: put(bodies, '.hey.cslot.store.mi', sbody)}
-  end
-  if !has?(cur.fn_bodies_by_sym, '.hey.cslot.clear.mi')
-    let cbody = join([
-      'define private void @.hey.cslot.clear.mi(ptr %slot, ptr %dirty) alwaysinline {',
-      'entry:',
-      '  %d = load i8, ptr %dirty, align 1',
-      '  %is_dirty = icmp ne i8 %d, 0',
-      '  br i1 %is_dirty, label %do_clear, label %done, !prof !1',
-      'do_clear:',
-      '  store ptr null, ptr %slot, align 8',
-      '  ret void',
-      'done:',
-      '  ret void',
-      '}'
-    ], "\n")
-    let bodies = cur.fn_bodies_by_sym
-    let cur_det = {...cur, fn_bodies_by_sym: {}}
-    set cur = {...cur_det, fn_bodies_by_sym: put(bodies, '.hey.cslot.clear.mi', cbody)}
-  end
-  return cur
-end
-
 private fn llvm_dense_body_get_i64()
   return join([
     'define private i64 @.hey.dget.i64(ptr %c, ptr %items, i64 %cnt, i64 %idx) alwaysinline {',
@@ -998,6 +948,136 @@ private fn llvm_ensure_i64_to_mi_helper(emitter)
   return {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}
 end
 
+private fn llvm_put_helper_body(cur, hsym, body)
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {emitter: {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}, sym: hsym}
+end
+
+private fn llvm_ensure_mi_to_i64_helper(emitter)
+  let hsym = '.hey.mi.to.i64'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let cur = llvm_declare(emitter, 'hey_llvm_mi_to_i64', 'i64', ['ptr'])
+  let body = join([
+    'define private i64 @.hey.mi.to.i64(ptr %p) alwaysinline {',
+    'entry:', '  %pi = ptrtoint ptr %p to i64', '  %bit = and i64 %pi, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  br i1 %is_smi, label %fast, label %slow, !prof !0',
+    'fast:', '  %v = ashr i64 %pi, 1', '  ret i64 %v',
+    'slow:', '  %r = tail call i64 @hey_llvm_mi_to_i64(ptr %p)', '  ret i64 %r', '}'
+  ], "\n")
+  return llvm_put_helper_body(cur, hsym, body)
+end
+
+private fn llvm_mi_arith_smi_lines(rt, intr)
+  if rt == 'hey_llvm_mi_sub'
+    return ['  %be = and i64 %bi, -2', '  %ovp = call { i64, i1 } @' + intr + '(i64 %ai, i64 %be)', '  %ov = extractvalue { i64, i1 } %ovp, 1', '  %ok = xor i1 %ov, true', '  br i1 %ok, label %fast, label %slow, !prof !0', 'fast:', '  %diff = extractvalue { i64, i1 } %ovp, 0', '  %res = inttoptr i64 %diff to ptr', '  ret ptr %res']
+  elsif rt == 'hey_llvm_mi_mul'
+    return ['  %sa = ashr i64 %ai, 1', '  %be = and i64 %bi, -2', '  %ovp = call { i64, i1 } @' + intr + '(i64 %sa, i64 %be)', '  %ov = extractvalue { i64, i1 } %ovp, 1', '  %ok = xor i1 %ov, true', '  br i1 %ok, label %fast, label %slow, !prof !0', 'fast:', '  %prod = extractvalue { i64, i1 } %ovp, 0', '  %tag = or i64 %prod, 1', '  %res = inttoptr i64 %tag to ptr', '  ret ptr %res']
+  end
+  return ['  %ae = and i64 %ai, -2', '  %ovp = call { i64, i1 } @' + intr + '(i64 %ae, i64 %bi)', '  %ov = extractvalue { i64, i1 } %ovp, 1', '  %ok = xor i1 %ov, true', '  br i1 %ok, label %fast, label %slow, !prof !0', 'fast:', '  %sum = extractvalue { i64, i1 } %ovp, 0', '  %res = inttoptr i64 %sum to ptr', '  ret ptr %res']
+end
+
+private fn llvm_ensure_mi_arith_helper(emitter, rt, hsym, intr)
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let cur = llvm_declare(llvm_declare(emitter, rt, 'ptr', ['ptr', 'ptr']), intr, '{ i64, i1 }', ['i64', 'i64'])
+  let body = join([
+    'define private ptr @' + hsym + '(ptr %a, ptr %b) alwaysinline {',
+    'entry:', '  %ai = ptrtoint ptr %a to i64', '  %bi = ptrtoint ptr %b to i64',
+    '  %both = and i64 %ai, %bi', '  %bit = and i64 %both, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  br i1 %is_smi, label %smi, label %slow, !prof !0',
+    'smi:', join(llvm_mi_arith_smi_lines(rt, intr), "\n"),
+    'slow:', '  %r = tail call ptr @' + rt + '(ptr %a, ptr %b)', '  ret ptr %r', '}'
+  ], "\n")
+  return llvm_put_helper_body(cur, hsym, body)
+end
+
+private fn llvm_ensure_mi_mod_helper(emitter)
+  let hsym = '.hey.mi.mod'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let cur = llvm_declare(emitter, 'hey_llvm_mi_mod', 'ptr', ['ptr', 'ptr'])
+  let body = join([
+    'define private ptr @.hey.mi.mod(ptr %a, ptr %b) alwaysinline {',
+    'entry:', '  %ai = ptrtoint ptr %a to i64', '  %bi = ptrtoint ptr %b to i64',
+    '  %both = and i64 %ai, %bi', '  %bit = and i64 %both, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  %nz = icmp ne i64 %bi, 1', '  %ok = and i1 %is_smi, %nz',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:', '  %ae = and i64 %ai, -2', '  %be = and i64 %bi, -2', '  %rem = srem i64 %ae, %be',
+    '  %tag = or i64 %rem, 1', '  %res = inttoptr i64 %tag to ptr', '  ret ptr %res',
+    'slow:', '  %r = tail call ptr @hey_llvm_mi_mod(ptr %a, ptr %b)', '  ret ptr %r', '}'
+  ], "\n")
+  return llvm_put_helper_body(cur, hsym, body)
+end
+
+private fn llvm_ensure_mi_neg_helper(emitter)
+  let hsym = '.hey.mi.neg'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let cur = llvm_declare(emitter, 'hey_llvm_mi_neg', 'ptr', ['ptr'])
+  let body = join([
+    'define private ptr @.hey.mi.neg(ptr %a) alwaysinline {',
+    'entry:', '  %ai = ptrtoint ptr %a to i64', '  %bit = and i64 %ai, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  %not_min = icmp ne i64 %ai, -9223372036854775807', '  %ok = and i1 %is_smi, %not_min',
+    '  br i1 %ok, label %fast, label %slow, !prof !0',
+    'fast:', '  %nv = sub i64 2, %ai', '  %res = inttoptr i64 %nv to ptr', '  ret ptr %res',
+    'slow:', '  %r = tail call ptr @hey_llvm_mi_neg(ptr %a)', '  ret ptr %r', '}'
+  ], "\n")
+  return llvm_put_helper_body(cur, hsym, body)
+end
+
+private fn llvm_ensure_mi_cmp_helper(emitter, rt, hsym, pred)
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let cur = llvm_declare(emitter, rt, 'i64', ['ptr', 'ptr'])
+  let body = join([
+    'define private i64 @' + hsym + '(ptr %a, ptr %b) alwaysinline {',
+    'entry:', '  %ai = ptrtoint ptr %a to i64', '  %bi = ptrtoint ptr %b to i64',
+    '  %both = and i64 %ai, %bi', '  %bit = and i64 %both, 1', '  %is_smi = icmp ne i64 %bit, 0',
+    '  br i1 %is_smi, label %fast, label %slow, !prof !0',
+    'fast:', '  %c = icmp ' + pred + ' i64 %ai, %bi', '  %rv = zext i1 %c to i64', '  ret i64 %rv',
+    'slow:', '  %r = tail call i64 @' + rt + '(ptr %a, ptr %b)', '  ret i64 %r', '}'
+  ], "\n")
+  return llvm_put_helper_body(cur, hsym, body)
+end
+
+private fn llvm_ensure_mi_inline_helper(emitter, rt)
+  if rt == 'hey_llvm_i64_to_mi'
+    return {emitter: llvm_ensure_i64_to_mi_helper(emitter), sym: '.hey.i64.to.mi'}
+  elsif rt == 'hey_llvm_mi_to_i64'
+    return llvm_ensure_mi_to_i64_helper(emitter)
+  elsif rt == 'hey_llvm_mi_add'
+    return llvm_ensure_mi_arith_helper(emitter, rt, '.hey.mi.add', 'llvm.sadd.with.overflow.i64')
+  elsif rt == 'hey_llvm_mi_sub'
+    return llvm_ensure_mi_arith_helper(emitter, rt, '.hey.mi.sub', 'llvm.ssub.with.overflow.i64')
+  elsif rt == 'hey_llvm_mi_mul'
+    return llvm_ensure_mi_arith_helper(emitter, rt, '.hey.mi.mul', 'llvm.smul.with.overflow.i64')
+  elsif rt == 'hey_llvm_mi_mod'
+    return llvm_ensure_mi_mod_helper(emitter)
+  elsif rt == 'hey_llvm_mi_neg'
+    return llvm_ensure_mi_neg_helper(emitter)
+  elsif rt == 'hey_llvm_mi_equal'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.eq', 'eq')
+  elsif rt == 'hey_llvm_mi_not_equal'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.ne', 'ne')
+  elsif rt == 'hey_llvm_mi_less'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.lt', 'slt')
+  elsif rt == 'hey_llvm_mi_less_equal'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.le', 'sle')
+  elsif rt == 'hey_llvm_mi_greater'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.gt', 'sgt')
+  elsif rt == 'hey_llvm_mi_greater_equal'
+    return llvm_ensure_mi_cmp_helper(emitter, rt, '.hey.mi.ge', 'sge')
+  end
+  return nil
+end
+
 private fn llvm_emit_mret_call(emitter, lines_in, op, mc, call_args, prep)
   let r = op.result
   let rs = to_s(r)
@@ -1116,8 +1196,8 @@ private fn llvm_emit_mret_val_conv(cur, lines, lhs, res_rep, rr, mc)
       let cur2 = llvm_ensure_mi_retain_helper(cur)
       return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call ptr @.hey.retain.mi(ptr %v' + rs + ')')}
     elsif res_rep == HeyIr.REP_I64()
-      let cur2 = llvm_declare(cur, 'hey_llvm_mi_to_i64', 'i64', ['ptr'])
-      return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call i64 @hey_llvm_mi_to_i64(ptr %v' + rs + ')')}
+      let mh = llvm_ensure_mi_inline_helper(cur, 'hey_llvm_mi_to_i64')
+      return {handled: true, emitter: mh.emitter, lines: push(lines, '  ' + lhs + ' = call i64 @' + mh.sym + '(ptr %v' + rs + ')')}
     elsif res_rep == HeyIr.REP_F64()
       let cur2 = llvm_declare(cur, 'hey_llvm_mi_to_f64', 'double', ['ptr'])
       return {handled: true, emitter: cur2, lines: push(lines, '  ' + lhs + ' = call double @hey_llvm_mi_to_f64(ptr %v' + rs + ')')}
@@ -1961,9 +2041,6 @@ private fn llvm_emit_cslot_clear(lines, fn_ir, slot_id, cf_ctx)
   if cf_ctx != nil and cf_ctx.lazy_mi
     return push(lines, '  call void @hey_mir_rt_lazy_mi_cslot_clear_idx(i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed)')
   end
-  if cf_ctx != nil and HeyIr.opt_bool(cf_ctx, 'has_mi_dirty', false) and slot_id < len(cf_ctx.mi_only_slots) and cf_ctx.mi_only_slots[slot_id]
-    return push(lines, '  call void @.hey.cslot.clear.mi(ptr %cslot_' + to_s(slot_id) + ', ptr %mi_cslot_dirty)')
-  end
   let slot = fn_ir.cleanup_frame.slots[slot_id]
   return push(lines, '  store ' + llvm_slot_zero_val(slot.tag) + ', ptr %cslot_' + to_s(slot_id) + ', align 8')
 end
@@ -1974,9 +2051,6 @@ private fn llvm_emit_cslot_store(lines, fn_ir, slot_id, val_expr, cf_ctx)
   end
   if cf_ctx != nil and cf_ctx.lazy_mi
     return push(lines, '  call void @hey_mir_rt_lazy_mi_cslot_store_idx(ptr ' + val_expr + ', i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed, ptr %cleanup_frame, ptr %cleanup_slots, ptr ' + cf_ctx.kinds_sym + ', i64 ' + to_s(cf_ctx.scount) + ')')
-  end
-  if cf_ctx != nil and HeyIr.opt_bool(cf_ctx, 'has_mi_dirty', false) and slot_id < len(cf_ctx.mi_only_slots) and cf_ctx.mi_only_slots[slot_id]
-    return push(lines, '  call void @.hey.cslot.store.mi(ptr ' + val_expr + ', ptr %cslot_' + to_s(slot_id) + ', ptr %mi_cslot_dirty)')
   end
   let slot = fn_ir.cleanup_frame.slots[slot_id]
   return push(lines, '  store ' + llvm_slot_store_prefix(slot.tag) + val_expr + ', ptr %cslot_' + to_s(slot_id) + ', align 8')
@@ -2227,6 +2301,23 @@ end
 
 private fn llvm_finish_rt_call(emitter, lines, op, contract, res_rep, call_runtime, decl_arg_tys, arg_vals, sds_temporaries, adopt_sds_result, is_pure_read, lhs_var, op_tag)
   let res_clong = HeyMirBackendPrep.c_long_result?(contract)
+  if !adopt_sds_result and len(sds_temporaries) == 0 and !res_clong
+    let mh = llvm_ensure_mi_inline_helper(emitter, call_runtime)
+    if mh != nil
+      let margs = []
+      for mi_i in 0..<len(decl_arg_tys)
+        set margs = push(margs, decl_arg_tys[mi_i] + ' ' + arg_vals[mi_i])
+      end
+      if res_rep == HeyIr.REP_BOOL()
+        let raw_tmp = '%raw_bool_' + op_tag
+        let l1 = push(lines, '  ' + raw_tmp + ' = call i64 @' + mh.sym + '(' + join(margs, ', ') + ')')
+        return {emitter: mh.emitter, lines: push(l1, '  ' + lhs_var + ' = icmp ne i64 ' + raw_tmp + ', 0')}
+      else
+        let rty = llvm_type(res_rep)
+        return {emitter: mh.emitter, lines: push(lines, '  ' + lhs_var + ' = call ' + rty + ' @' + mh.sym + '(' + join(margs, ', ') + ')')}
+      end
+    end
+  end
   if adopt_sds_result
     let raw_sds = '%raw_sds_' + op_tag
     let sds_call = llvm_emit_c_call_attrs(emitter, lines, 'sds_' + op_tag, raw_sds, 'ptr', call_runtime, decl_arg_tys, arg_vals, is_pure_read)
@@ -3761,7 +3852,7 @@ private fn llvm_emit_non_inline_op(emitter, lines, op, contract, fn_ir, target_g
   fail 'unsupported verified MIR op in HeyMirLlvm: kind=' + HeyIr.op_name(op.op)
 end
 
-private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf, extra_str_slots, has_mi_dirty)
+private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf, extra_str_slots)
   let cur = emitter
   let scount = len(cf.slots)
   let total_slots = scount + extra_str_slots
@@ -3769,9 +3860,6 @@ private fn llvm_emit_entry_cf_allocas(emitter, lines_in, cf, lazy_mi_cf, extra_s
   if lazy_mi_cf
     set lines = push(push(push(lines, '  %cslot_buf = alloca [' + to_s(scount) + ' x ptr], align 8'), '  %cf_pushed = alloca i8, align 1'), '  store i8 0, ptr %cf_pushed, align 1')
     return {emitter: cur, lines: lines}
-  end
-  if has_mi_dirty
-    set lines = push(push(lines, '  %mi_cslot_dirty = alloca i8, align 1'), '  store i8 0, ptr %mi_cslot_dirty, align 1')
   end
   for s in 0..<scount
     let tag = cf.slots[s].tag
@@ -3872,7 +3960,7 @@ private fn llvm_emit_entry_allocas(emitter, lines_in, fn_ir, prep, has_cf, lazy_
     if has?(prep, 'mret_calls') and !lazy_mi_cf
       set extra_sc = prep.mret_calls.str_cslot_count
     end
-    let cfa = llvm_emit_entry_cf_allocas(cur, lines, fn_ir.cleanup_frame, lazy_mi_cf, extra_sc, cf_ctx != nil and HeyIr.opt_bool(cf_ctx, 'has_mi_dirty', false))
+    let cfa = llvm_emit_entry_cf_allocas(cur, lines, fn_ir.cleanup_frame, lazy_mi_cf, extra_sc)
     set cur = cfa.emitter
     set lines = cfa.lines
   end
@@ -8875,29 +8963,6 @@ private fn llvm_emit_block(emitter, lines_in, fn_ir, bid, target_grid, prep, has
   return {emitter: term_em.emitter, lines: term_em.lines, bf_cse: cur_prep.bf_cse}
 end
 
-private fn llvm_compute_mi_only_slots(fn_ir)
-  let cf = fn_ir.cleanup_frame
-  let sc = len(cf.slots)
-  let mi_only = []
-  for s in 0..<sc
-    set mi_only = push(mi_only, cf.slots[s].tag == 'v')
-  end
-  let rep_mi = HeyIr.REP_MANAGED_INT()
-  for v in 0..<len(fn_ir.values)
-    let sid = HeyMirBackendPrep.value_cleanup_slot(fn_ir, v)
-    if sid >= 0 and sid < sc and fn_ir.values[v].representation != rep_mi
-      set mi_only = put(mi_only, sid, false)
-    end
-  end
-  let has_any = false
-  for s in 0..<sc
-    if mi_only[s]
-      set has_any = true
-    end
-  end
-  return {any: has_any, slots: mi_only}
-end
-
 private fn llvm_init_fn_cf_and_prep(emitter, fn_ir)
   let base_prep = HeyMirBackendPrep.prepare_function_values(fn_ir, true)
   let uf = llvm_compute_fn_use_and_f64(fn_ir, base_prep)
@@ -8913,13 +8978,7 @@ private fn llvm_init_fn_cf_and_prep(emitter, fn_ir)
       set cur = llvm_declare_lazy_mi_cf(kglob.emitter)
       set cf_ctx = {lazy_mi: true, scount: len(fn_ir.cleanup_frame.slots), kinds_sym: kglob.info.symbol}
     else
-      let mi_info = llvm_compute_mi_only_slots(fn_ir)
-      if mi_info.any
-        set cur = llvm_ensure_mi_cslot_helpers(cur)
-        set cf_ctx = {lazy_mi: false, has_mi_dirty: true, mi_only_slots: mi_info.slots}
-      else
-        set cf_ctx = {lazy_mi: false}
-      end
+      set cf_ctx = {lazy_mi: false}
     end
   end
   return {emitter: cur, prep: prep, has_cf: has_cf, lazy_mi_cf: lazy_mi_cf, cf_ctx: cf_ctx}

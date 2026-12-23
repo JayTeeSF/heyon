@@ -1374,7 +1374,10 @@ HeyValue hey_value_clone(HeyValue value) {
     return value;
   case HEY_CALLABLE:
   case HEY_ACTOR_DEFINITION:
-    if (value.as.callable_value) atomic_fetch_add_explicit(&value.as.callable_value->refs, 1, memory_order_relaxed);
+    if (value.as.callable_value &&
+        atomic_load_explicit(&value.as.callable_value->refs, memory_order_relaxed) < HEY_IMMORTAL_REFS_SZ) {
+      atomic_fetch_add_explicit(&value.as.callable_value->refs, 1, memory_order_relaxed);
+    }
     return value;
   case HEY_INT:
     return hey_int(value.as.int_value);

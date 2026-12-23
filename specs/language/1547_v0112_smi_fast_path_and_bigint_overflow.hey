@@ -1,0 +1,44 @@
+spec 'v0.1.12 inline SMI fast paths preserve 63-bit BigInt overflow, negative modulo, and unwind cleanup semantics'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+  expect stderr "planned_v0112_unwind"
+end
+
+fn smi_boundary_check(step)
+  let big = 4611686018427387903
+  let over = big + step
+  let neg_min = -4611686018427387904
+  let neg_over = -neg_min
+  let prod = 3037000500 * 3037000500
+  let rem_neg = (-17) % 5
+  let rem_pos = 17 % (-5)
+  let ok1 = to_s(over) == '4611686018427387904'
+  let ok2 = to_s(neg_over) == '4611686018427387904'
+  let ok3 = to_s(prod) == '9223372037000250000'
+  let ok4 = rem_neg == -2 and rem_pos == 2
+  let ok5 = (over > big) and (big < over) and (over >= big) and (big <= over) and (over != big)
+  let ok6 = (over - step) == big
+  return [ok1, ok2, ok3, ok4, ok5, ok6]
+end
+
+actor unwind_worker()
+  receive seed
+    let smi = seed + 1
+    let big = 4611686018427387903 + smi
+    let arr = [1, 2, 3]
+    if big > 0
+      fail 'planned_v0112_unwind'
+    end
+    says arr[0]
+    exit
+end
+
+program
+  let res = smi_boundary_check(1)
+  for v in res
+    says v
+  end
+  let w = spawn unwind_worker()
+  send w, 5
+  join w
+  says true
+end

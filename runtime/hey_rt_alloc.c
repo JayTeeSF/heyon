@@ -75,7 +75,7 @@ static HeyValue *hey_box_isolation_violation_box = NULL;
  * self-compile); the pthread key exists on both for its exit destructor. It is off until hey_runtime_init has
  * made its key, and off under the memory debuggers -- Guard Malloc, malloc scribbling, ASan -- and the
  * HEY_VIOLATE_* modes, because a reused cell would hide exactly the use-after-free those exist to catch. */
-#define HEY_BOX_POOL_CAP 4096u
+#define HEY_BOX_POOL_CAP 256u
 /* Under AddressSanitizer box cells are not reused (a reused cell would hide a use-after-free), while the pool
  * itself stays on because it carries the thread's small block heap, which ASan checks through poisoning. */
 #if defined(__has_feature)
@@ -143,11 +143,14 @@ static HeyValue *hey_box_isolation_violation_box = NULL;
 #define HEY_REGION_FREE_FRAME_CAP 64u
 #define HEY_SLAB_OWNED_BIAS (UINT64_C(1) << 62)
 
+#define HEY_REGION_TAIL_KEEP_BYTES (64u * 1024u)
+
 typedef struct HeyArenaSlab {
   uintptr_t owner_id;
   struct HeyArenaSlab *next;
   size_t size;
   size_t used;
+  size_t tail_high;
   size_t zero_rc_watermark;
   size_t local_live;
   _Atomic uint64_t pin_state;
@@ -454,7 +457,7 @@ static _Atomic(_Atomic(atomic_uchar *) *) hey_small_map_l0[HEY_SMALL_MAP_L0_SLOT
 static pthread_mutex_t hey_small_lock = PTHREAD_MUTEX_INITIALIZER;
 static HeySmallPage *hey_small_pool;                       /* empty pages, under hey_small_lock */
 static size_t hey_small_pool_count;
-#define HEY_SMALL_RETURN_BATCH 16u
+#define HEY_SMALL_RETURN_BATCH 4u
 static HeySmallPage *hey_small_returning[HEY_SMALL_RETURN_BATCH];
 static size_t hey_small_returning_count;
 static HeySmallPage *hey_small_abandoned[HEY_SMALL_CLASSES]; /* under hey_small_lock */
@@ -1546,11 +1549,36 @@ static void hey_arena_slab_init_owned(HeyArenaSlab *slab, HeyTlsArena *arena, si
   slab->next = NULL;
   slab->size = size;
   slab->used = HEY_REGION_CHUNK_HEADER;
+  slab->tail_high = HEY_REGION_CHUNK_HEADER;
   slab->zero_rc_watermark = watermark;
   slab->local_live = 0;
   atomic_init(&slab->pin_state, HEY_SLAB_OWNED_BIAS);
   slab->open_scopes = 0;
   slab->has_outlived = 0;
+}
+
+__attribute__((noinline)) static void hey_arena_slab_trim_tail(HeyArenaSlab *slab) {
+  size_t keep = HEY_REGION_TAIL_KEEP_BYTES;
+  if (!slab || slab->size <= keep || slab->tail_high <= keep) return;
+  size_t page = HEY_SMALL_PAGE_BYTES;
+  size_t end = (slab->tail_high + page - 1u) & ~(page - 1u);
+  if (end > slab->size) end = slab->size;
+  if (end > keep) {
+    unsigned char *base = (unsigned char *)slab + keep;
+    size_t len = end - keep;
+#if defined(__APPLE__)
+    (void)mmap(base, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    HEY_REGION_POISON(base, len);
+    atomic_fetch_add_explicit(&hey_arena_return_calls, 1, memory_order_relaxed);
+#elif !defined(_WIN32)
+    (void)madvise(base, len, MADV_DONTNEED);
+    HEY_REGION_POISON(base, len);
+    atomic_fetch_add_explicit(&hey_arena_return_calls, 1, memory_order_relaxed);
+#else
+    HEY_REGION_POISON(base, len);
+#endif
+  }
+  slab->tail_high = keep;
 }
 
 static void hey_arena_slab_release_mapped(HeyArenaSlab *slab) {
@@ -1826,10 +1854,15 @@ static void hey_region_pop_impl(void *opaque, int count_stats) {
     size_t cur_live = saved->local_live > rem_now ? saved->local_live - (size_t)rem_now : 0;
     int no_frame_survivors = (frame->frame_live == 0) && (pin_now == frame->saved_pin_state || cur_live == 0);
     if (__builtin_expect(no_frame_survivors && !saved->has_outlived, 1)) {
+      if (saved->used > saved->tail_high) saved->tail_high = saved->used;
       if (saved->used > frame->saved_used) {
         HEY_REGION_POISON((unsigned char *)saved + frame->saved_used, saved->used - frame->saved_used);
       }
       saved->used = frame->saved_used;
+      if (saved->open_scopes == 0 && cur_live == 0 &&
+          __builtin_expect(saved->tail_high > HEY_REGION_TAIL_KEEP_BYTES, 0)) {
+        hey_arena_slab_trim_tail(saved);
+      }
     } else {
       if (!no_frame_survivors) {
         outlived_any = 1;
@@ -1844,6 +1877,7 @@ static void hey_region_pop_impl(void *opaque, int count_stats) {
       }
       if (saved->open_scopes == 0) {
         if (cur_live == 0) {
+          if (saved->used > saved->tail_high) saved->tail_high = saved->used;
           if (saved->used > HEY_REGION_CHUNK_HEADER) {
             HEY_REGION_POISON((unsigned char *)saved + HEY_REGION_CHUNK_HEADER, saved->used - HEY_REGION_CHUNK_HEADER);
           }
@@ -1851,6 +1885,9 @@ static void hey_region_pop_impl(void *opaque, int count_stats) {
           saved->local_live = 0;
           atomic_store_explicit(&saved->pin_state, HEY_SLAB_OWNED_BIAS, memory_order_relaxed);
           saved->has_outlived = 0;
+          if (__builtin_expect(saved->tail_high > HEY_REGION_TAIL_KEEP_BYTES, 0)) {
+            hey_arena_slab_trim_tail(saved);
+          }
         } else {
           arena->head_slab = saved->next;
           saved->next = NULL;
@@ -1937,6 +1974,7 @@ __attribute__((noinline)) static void hey_region_reset_mark_slow(HeyTlsArena *ar
     int no_frame_survivors = (frame->frame_live == 0) && (pin_now == frame->saved_pin_state || cur_live == 0);
     if (no_frame_survivors && !saved->has_outlived) {
       if (saved->used > frame->saved_used) {
+        if (saved->used > saved->tail_high) saved->tail_high = saved->used;
         HEY_REGION_POISON((unsigned char *)saved + frame->saved_used, saved->used - frame->saved_used);
         saved->used = frame->saved_used;
       }
@@ -1962,6 +2000,7 @@ void hey_region_reset_mark(void *opaque) {
                        !saved->has_outlived &&
                        atomic_load_explicit(&saved->pin_state, memory_order_relaxed) == frame->saved_pin_state, 1)) {
     if (saved->used > frame->saved_used) {
+      if (saved->used > saved->tail_high) saved->tail_high = saved->used;
       HEY_REGION_POISON((unsigned char *)saved + frame->saved_used, saved->used - frame->saved_used);
       saved->used = frame->saved_used;
     }
@@ -2408,7 +2447,9 @@ __attribute__((noinline)) static void hey_value_release_rare(HeyValue value) {
   }
   else if (value.kind == HEY_CALLABLE || value.kind == HEY_ACTOR_DEFINITION) {
     HeyCallable *callable = value.as.callable_value;
-    if (callable && atomic_fetch_sub_explicit(&callable->refs, 1, memory_order_acq_rel) == 1) {
+    if (callable &&
+        atomic_load_explicit(&callable->refs, memory_order_relaxed) < HEY_IMMORTAL_REFS_SZ &&
+        atomic_fetch_sub_explicit(&callable->refs, 1, memory_order_acq_rel) == 1) {
       hey_value_release(callable->environment);
       free(callable->name);
       free(callable->source);

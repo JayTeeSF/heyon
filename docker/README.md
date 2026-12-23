@@ -19,8 +19,8 @@ make docker-linux-test
 Run:
 
 ```sh
-docker run --rm hey:0.1.11 --version
-docker run --rm hey:0.1.11 --help
+docker run --rm hey:0.1.12 --version
+docker run --rm hey:0.1.12 --help
 ```
 
 Because the runtime image has `ENTRYPOINT ["hey"]`, arguments are passed directly to `hey`.
@@ -36,7 +36,7 @@ make docker-linux-dev
 Use it when you want `clang`, `lld`, `make`, `hey test`, and native LLVM builds inside the container:
 
 ```sh
-docker run --rm -it hey-dev:0.1.11
+docker run --rm -it hey-dev:0.1.12
 hey test /opt/hey/examples/hello.hey
 hey build /opt/hey/examples/hello.hey -o /tmp/hello
 /tmp/hello
@@ -47,8 +47,8 @@ hey build /opt/hey/examples/hello.hey -o /tmp/hello
 `docker/linux/toolchain/Dockerfile` provides the canonical `/src` Alpine/musl fleet toolchain layout (`WORKDIR /src` with `clang`, `llvm`, `lld`, `musl-dev`, `openssl-dev`, `openssl-libs-static`, `ruby`, `make`, `xz`, and `tar`) used by downstream production application multi-stage `Dockerfile` builds:
 
 ```sh
-docker build -f docker/linux/toolchain/Dockerfile -t hey-toolchain:0.1.11 .
-docker run --rm hey-toolchain:0.1.11 heyon --version
+docker build -f docker/linux/toolchain/Dockerfile -t hey-toolchain:0.1.12 .
+docker run --rm hey-toolchain:0.1.12 heyon --version
 ```
 
 Pass `--build-arg JOBS=8` to override the automatic CPU-count parallelism during `./bootstrap --jobs ... release` and `make all`.
@@ -58,12 +58,12 @@ Pass `--build-arg JOBS=8` to override the automatic CPU-count parallelism during
 `YOUR_ORG` is intentionally a documentation placeholder. Replace it with your own registry owner when publishing:
 
 ```sh
-DOCKER_IMAGE=ghcr.io/YOUR_ORG/hey:0.1.11 \
-DOCKER_DEV_IMAGE=ghcr.io/YOUR_ORG/hey-dev:0.1.11 \
+DOCKER_IMAGE=ghcr.io/YOUR_ORG/hey:0.1.12 \
+DOCKER_DEV_IMAGE=ghcr.io/YOUR_ORG/hey-dev:0.1.12 \
 make docker-linux
 
-docker push ghcr.io/YOUR_ORG/hey:0.1.11
-docker push ghcr.io/YOUR_ORG/hey-dev:0.1.11
+docker push ghcr.io/YOUR_ORG/hey:0.1.12
+docker push ghcr.io/YOUR_ORG/hey-dev:0.1.12
 ```
 
 For another developer, replace `YOUR_ORG` with their own registry owner.
@@ -75,7 +75,7 @@ docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f docker/linux/alpine/Dockerfile \
   --target runtime \
-  -t ghcr.io/YOUR_ORG/hey:0.1.11 \
+  -t ghcr.io/YOUR_ORG/hey:0.1.12 \
   --push .
 ```
 
@@ -96,7 +96,7 @@ make docker-devtools-arm64
 Run it against your checkout:
 
 ```sh
-docker run --rm -it -v "$PWD:/src" -w /src hey-devtools:0.1.11-arm64
+docker run --rm -it -v "$PWD:/src" -w /src hey-devtools:0.1.12-arm64
 ```
 
 Inside the container:

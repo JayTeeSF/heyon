@@ -7886,6 +7886,15 @@ static size_t hey_cagg_slots_cap = 0;
 
 static void hey_cagg_set_immortal_recursive(HeyValue *val, int immortal) {
   if (!val) return;
+  if (immortal && val->kind == HEY_STRING) {
+    if (hey_value_str_is_owned_sds(val)) {
+      HeyStringBacking *b = hey_sds_header(hey_string_value_data(val));
+      if (!hey_string_backing_is_permanent(b)) {
+        atomic_fetch_or_explicit(&b->refs, HEY_STR_IMMORTAL_REFS, memory_order_release);
+      }
+    }
+    return;
+  }
   if (val->kind == HEY_JSON && val->as.json_value) {
     HeyJsonObject *obj = val->as.json_value;
     if (hey_json_object_is_flat(obj)) {
@@ -7900,6 +7909,12 @@ static void hey_cagg_set_immortal_recursive(HeyValue *val, int immortal) {
       }
     } else if (!hey_json_object_is_shaped(obj)) {
       for (uint32_t i = 0; i < obj->count; i++) {
+        if (immortal && !obj->keys_borrowed && obj->entries[i].key) {
+          HeyStringBacking *kb = hey_sds_header(obj->entries[i].key);
+          if (!hey_string_backing_is_permanent(kb)) {
+            atomic_fetch_or_explicit(&kb->refs, HEY_STR_IMMORTAL_REFS, memory_order_release);
+          }
+        }
         hey_cagg_set_immortal_recursive(&obj->entries[i].value, immortal);
       }
     } else {
@@ -7940,7 +7955,16 @@ static void hey_cagg_set_immortal_recursive(HeyValue *val, int immortal) {
       }
     }
     __atomic_store_n(&arr->refs, immortal ? HEY_IMMORTAL_REFS_SZ : (size_t)1u, __ATOMIC_RELAXED);
+  } else if (immortal && (val->kind == HEY_CALLABLE || val->kind == HEY_ACTOR_DEFINITION) && val->as.callable_value) {
+    atomic_fetch_or_explicit(&val->as.callable_value->refs, HEY_IMMORTAL_REFS_SZ, memory_order_release);
+    hey_cagg_set_immortal_recursive(&val->as.callable_value->environment, 1);
   }
+}
+
+HEY_RT_INTERNAL void hey_value_share_immortal(HeyValue *value) {
+  if (!value) return;
+  hey_value_prepare_global_share(value);
+  hey_cagg_set_immortal_recursive(value, 1);
 }
 
 static uint32_t hey_cagg_read_u32(const uint8_t *p, size_t *pos, size_t len, int *ok) {

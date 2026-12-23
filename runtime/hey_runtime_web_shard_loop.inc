@@ -34,12 +34,26 @@ enum {
   HEY_SHARD_KQ_CHANGES = 64,
   HEY_SHARD_INLINE_IN = 1024,
   HEY_SHARD_READ_HINT_MAX = 65536,
-  HEY_SHARD_RING_CAP = 4096,
-  HEY_SHARD_RING_MASK = HEY_SHARD_RING_CAP - 1,
+  HEY_SHARD_RING_CAP_MAX = 4096,
+  HEY_SHARD_RING_CAP_MIN = 128,
   HEY_SHARD_WAKE_IDENT = 0x57414b45u,
-  HEY_SHARD_IDLE_COLLECT_MS = 50
+  HEY_SHARD_IDLE_COLLECT_MS = 50,
+  HEY_SHARD_COUNT_FLUSH_BATCH = 64,
+  HEY_SHARD_SHARED_KQ_BATCH = 64,
+  HEY_SHARD_SHARED_CHUNK_BITS = 6,
+  HEY_SHARD_SHARED_CHUNK_SIZE = 1 << HEY_SHARD_SHARED_CHUNK_BITS,
+  HEY_SHARD_SHARED_MAX_CHUNKS = 2047,
+  HEY_SHARD_READY_CAP = 4096,
+  HEY_SHARD_READY_MASK = HEY_SHARD_READY_CAP - 1
 };
+_Static_assert((size_t)HEY_SHARD_SHARED_MAX_CHUNKS * HEY_SHARD_SHARED_CHUNK_SIZE + 2u <= ((size_t)1u << HEY_SHARD_SLOT_BITS),
+               "shared_kq slots must fit HEY_SHARD_SLOT_BITS");
 #define HEY_SHARD_SLOT_MASK ((((uintptr_t)1) << HEY_SHARD_SLOT_BITS) - 1)
+#define HEY_SHARD_GEN_MASK (UINT64_MAX >> HEY_SHARD_SLOT_BITS)
+#define HEY_SKQ_PACK(gen, ev, st) ((((uint64_t)(gen)) << 6) | ((((uint64_t)(ev)) & 0xFu) << 2) | (((uint64_t)(st)) & 3u))
+#define HEY_SKQ_GEN(w) ((uint64_t)((w) >> 6))
+#define HEY_SKQ_EV(w) ((uint8_t)(((w) >> 2) & 0xFu))
+#define HEY_SKQ_ST(w) ((uint8_t)((w) & 3u))
 
 typedef struct {
   char *buf;               /* points to inline_in or heap allocation */
@@ -54,7 +68,10 @@ typedef struct {
   size_t next_free;
   size_t timer_index;
   unsigned long long deadline;
+  _Atomic unsigned long long shared_deadline_ns;
+  _Atomic uint64_t slot_state; /* shared_kq: bits[6..52]=gen, bits[2..5]=ev, bits[0..1]=0:free/1:idle/2:run/3:rearm */
   int fd;
+  uint8_t read_pending;    /* EV_CLEAR read/eof bits deferred while out/static_out drains */
   uint8_t buf_is_heap;
   uint8_t write_armed;
   uint8_t keep_alive;
@@ -66,10 +83,17 @@ typedef struct {
 } HeyWebShardConn;
 _Static_assert(sizeof(((HeyWebShardConn *)0)->peer) <= 256u, "peer_len uint8_t must hold strlen(peer)");
 
+struct HeyWebSharedKq;
+
 typedef struct HeyWebShard {
   HeyWebServeState *serve;
+  struct HeyWebSharedKq *shared_kq;
   HeyValue armed;
+  HeyValue shared_armed;   /* optional process-lifetime immortal armed routes for max_requests < 0 */
+  HeyValue worker_resource;/* per-shard resource when dispatch_takes_parsed avoids mutating armed */
   HeyValue *armed_box;     /* pre-boxed isolated armed routes for O(1) retain per request */
+  int armed_is_shared_immortal;
+  int worker_resource_on_shard;
   HeyWebWorkerHooks hooks;
   int resource_opened;
   int queue;
@@ -99,9 +123,9 @@ typedef struct HeyWebShard {
   _Atomic uint32_t ring_tail;
   _Atomic int wake_armed;
   _Atomic int stop_requested;
+  uint32_t ring_mask;
   int *ring_fds;
   pthread_t thread;
-  char batch_out[16384];
 } HeyWebShard;
 
 typedef struct {
@@ -162,6 +186,13 @@ static inline void hey_web_shard_flush_counts(HeyWebShard *s) {
   }
 }
 
+static inline void hey_web_shard_flush_counts_batched(HeyWebShard *s, int force) {
+  if (force || s->serve->max_requests >= 0 || s->pending_failed > 0 ||
+      s->pending_completed >= HEY_SHARD_COUNT_FLUSH_BATCH) {
+    hey_web_shard_flush_counts(s);
+  }
+}
+
 static void hey_web_shard_wake(HeyWebShard *s) {
   if (atomic_exchange_explicit(&s->wake_armed, 1, memory_order_acq_rel) != 0) return;
 #if defined(HEY_WEB_SHARD_KQUEUE)
@@ -179,7 +210,7 @@ static void hey_web_shard_wake(HeyWebShard *s) {
 
 static int hey_web_shard_ring_push(HeyWebShard *s, int fd) {
   uint32_t tail = atomic_load_explicit(&s->ring_tail, memory_order_relaxed);
-  uint32_t next = (tail + 1u) & HEY_SHARD_RING_MASK;
+  uint32_t next = (tail + 1u) & s->ring_mask;
   uint32_t head = atomic_load_explicit(&s->ring_head, memory_order_acquire);
   if (next == head) return 0;
   s->ring_fds[tail] = fd;
@@ -193,7 +224,7 @@ static int hey_web_shard_ring_pop(HeyWebShard *s, int *fd_out) {
   uint32_t tail = atomic_load_explicit(&s->ring_tail, memory_order_acquire);
   if (head == tail) return 0;
   *fd_out = s->ring_fds[head];
-  atomic_store_explicit(&s->ring_head, (head + 1u) & HEY_SHARD_RING_MASK, memory_order_release);
+  atomic_store_explicit(&s->ring_head, (head + 1u) & s->ring_mask, memory_order_release);
   return 1;
 }
 
@@ -239,6 +270,10 @@ static void hey_web_shard_timer_arm(HeyWebShard *s, HeyWebShardConn *c, long tim
   unsigned long long now = s->batch_now_ns;
   unsigned long long ms = timeout_ms > 0 ? (unsigned long long)timeout_ms : 5000;
   unsigned long long next_deadline = ms <= (ULLONG_MAX - now) / 1000000ULL ? now + ms * 1000000ULL : ULLONG_MAX;
+  if (s->shared_kq) {
+    atomic_store_explicit(&c->shared_deadline_ns, next_deadline, memory_order_release);
+    return;
+  }
   if (c->timer_index != SIZE_MAX && next_deadline >= c->deadline) {
     unsigned long long slack = (ms * 1000000ULL) / 8ULL;
     if (next_deadline - c->deadline < slack) return;
@@ -253,10 +288,87 @@ static void hey_web_shard_timer_arm(HeyWebShard *s, HeyWebShardConn *c, long tim
 
 /* ---- kqueue batched changelist / epoll ctl ---- */
 
+static void hey_web_shard_conn_reset_out(HeyWebShardConn *c);
 static void hey_web_shard_drop(HeyWebShard *s, HeyWebShardConn *c);
 
 #if defined(HEY_WEB_SHARD_KQUEUE)
-static void hey_web_shard_kq_flush_changes(HeyWebShard *s) {
+typedef struct {
+  HeyWebShardConn *conn;
+  uintptr_t tok;
+} HeyWebReadyItem;
+
+typedef struct HeyWebSharedKq {
+  HeyWebServeState *serve;
+  int kq;
+  pthread_mutex_t slot_mu;
+  HeyWebShardConn *chunks[HEY_SHARD_SHARED_MAX_CHUNKS];
+  _Atomic size_t chunk_count;
+  size_t free_slot;
+  pthread_mutex_t work_mu;
+  pthread_cond_t work_cv;
+  HeyWebReadyItem ready_q[HEY_SHARD_READY_CAP];
+  uint32_t ready_head;
+  uint32_t ready_tail;
+  int poller_active;
+  int waiters;
+  _Atomic int stop_requested;
+} HeyWebSharedKq;
+
+static inline HeyWebShardConn *hey_web_shared_kq_slot(HeyWebSharedKq *skq, size_t slot) {
+  size_t ci = slot >> HEY_SHARD_SHARED_CHUNK_BITS;
+  size_t count = atomic_load_explicit(&skq->chunk_count, memory_order_acquire);
+  if (ci >= count) return NULL;
+  return &skq->chunks[ci][slot & (HEY_SHARD_SHARED_CHUNK_SIZE - 1u)];
+}
+
+static inline int hey_web_shared_kq_try_claim(HeyWebShardConn *c, uintptr_t tok, uint8_t ev_bits) {
+  uint64_t want_gen = (uint64_t)(tok >> HEY_SHARD_SLOT_BITS);
+  uint64_t cur = atomic_load_explicit(&c->slot_state, memory_order_acquire);
+  for (;;) {
+    uint8_t st = HEY_SKQ_ST(cur);
+    if (HEY_SKQ_GEN(cur) != want_gen || st == 0u) return 0;
+    uint8_t merged = (uint8_t)(HEY_SKQ_EV(cur) | (ev_bits & 0xFu));
+    if (st == 1u) {
+      uint64_t next = HEY_SKQ_PACK(want_gen, merged, 2u);
+      if (atomic_compare_exchange_weak_explicit(&c->slot_state, &cur, next, memory_order_acq_rel, memory_order_acquire))
+        return 1;
+    } else {
+      uint64_t next = HEY_SKQ_PACK(want_gen, merged, 3u);
+      if (atomic_compare_exchange_weak_explicit(&c->slot_state, &cur, next, memory_order_acq_rel, memory_order_acquire))
+        return 0;
+    }
+  }
+}
+
+static void hey_web_shared_kq_drop_conn(HeyWebSharedKq *skq, HeyWebShardConn *c) {
+  if (c->fd < 0) return;
+  int fd = c->fd;
+  close(fd);
+  if (c->buf_is_heap && c->buf) free(c->buf);
+  c->buf = NULL;
+  c->buf_is_heap = 0;
+  c->off = 0;
+  c->len = 0;
+  c->cap = 0;
+  hey_web_shard_conn_reset_out(c);
+  c->write_armed = 0;
+  c->read_pending = 0;
+  c->fd = -1;
+  atomic_store_explicit(&c->shared_deadline_ns, ULLONG_MAX, memory_order_relaxed);
+  uint64_t cur = atomic_load_explicit(&c->slot_state, memory_order_relaxed);
+  uint64_t next_gen = (HEY_SKQ_GEN(cur) + 1u) & HEY_SHARD_GEN_MASK;
+  if (next_gen == 0u) next_gen = 1u;
+  /* Publish FREE with incremented generation before returning to free list. */
+  atomic_store_explicit(&c->slot_state, HEY_SKQ_PACK(next_gen, 0u, 0u), memory_order_release);
+  pthread_mutex_lock(&skq->slot_mu);
+  size_t slot = (size_t)c->timer_index; /* stores global slot index in shared_kq mode */
+  c->next_free = skq->free_slot;
+  skq->free_slot = slot;
+  pthread_mutex_unlock(&skq->slot_mu);
+  hey_web_shard_release_admit(skq->serve);
+}
+
+static void hey_web_shard_kq_flush_changes(HeyWebShard *s, HeyWebShardConn *owned_c) {
   int n = s->changes_len;
   if (n == 0) return;
   struct kevent receipts[HEY_SHARD_KQ_CHANGES];
@@ -269,7 +381,17 @@ static void hey_web_shard_kq_flush_changes(HeyWebShard *s) {
     if ((receipts[i].flags & EV_ERROR) && receipts[i].data != 0) {
       uintptr_t tok = (uintptr_t)receipts[i].udata;
       size_t slot = (size_t)(tok & HEY_SHARD_SLOT_MASK) - 2;
-      if (tok >= 2 && slot < s->capacity && s->conns[slot].fd >= 0 && s->conns[slot].token == tok) {
+      if (s->shared_kq) {
+        if (tok >= 2) {
+          HeyWebShardConn *c = hey_web_shared_kq_slot(s->shared_kq, slot);
+          if (!c) continue;
+          if (c == owned_c && c->fd >= 0 && c->token == tok) {
+            hey_web_shared_kq_drop_conn(s->shared_kq, c);
+          } else if (hey_web_shared_kq_try_claim(c, tok, 8u)) {
+            hey_web_shared_kq_drop_conn(s->shared_kq, c);
+          }
+        }
+      } else if (tok >= 2 && slot < s->capacity && s->conns[slot].fd >= 0 && s->conns[slot].token == tok) {
         hey_web_shard_drop(s, &s->conns[slot]);
       }
     }
@@ -277,7 +399,7 @@ static void hey_web_shard_kq_flush_changes(HeyWebShard *s) {
 }
 
 static void hey_web_shard_kq_change(HeyWebShard *s, int fd, int16_t filter, uint16_t flags, uintptr_t token) {
-  if (s->changes_len == HEY_SHARD_KQ_CHANGES) hey_web_shard_kq_flush_changes(s);
+  if (s->changes_len == HEY_SHARD_KQ_CHANGES) hey_web_shard_kq_flush_changes(s, NULL);
   __typeof__(s->changes[0].udata) udata = (__typeof__(s->changes[0].udata))token;
   EV_SET(&s->changes[s->changes_len], (uintptr_t)fd, filter, flags, 0, 0, udata);
   s->changes_len++;
@@ -333,10 +455,14 @@ static void hey_web_shard_conn_reset_out(HeyWebShardConn *c) {
 static void hey_web_shard_drop(HeyWebShard *s, HeyWebShardConn *c) {
   if (c->fd < 0) return;
   int fd = c->fd;
-  hey_web_shard_timer_remove(s, c);
 #if defined(HEY_WEB_SHARD_KQUEUE)
   hey_web_shard_kq_forget(s, fd);
+  if (s->shared_kq) {
+    hey_web_shared_kq_drop_conn(s->shared_kq, c);
+    return;
+  }
 #endif
+  hey_web_shard_timer_remove(s, c);
   close(fd);
   c->fd = -1;
   if (c->buf_is_heap && c->buf) free(c->buf);
@@ -513,8 +639,7 @@ static void hey_web_shard_flush_out(HeyWebShard *s, HeyWebShardConn *c) {
   }
 }
 
-#define HEY_SHARD_BATCH_OUT 16384u
-_Static_assert(sizeof(((HeyWebShard *)0)->batch_out) >= HEY_SHARD_BATCH_OUT, "shard batch_out must hold HEY_SHARD_BATCH_OUT bytes");
+#define HEY_SHARD_BATCH_OUT 4096u
 
 static int hey_web_shard_flush_batch(HeyWebShard *s, HeyWebShardConn *c,
                                      char *batch_out, size_t *batch_len, size_t *batch_reqs,
@@ -551,15 +676,29 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
                                       char *batch_out, size_t *batch_len, size_t *batch_reqs) {
   HeyWebServeState *serve = s->serve;
   if (serve->resource_open && !s->resource_opened) {
-    if (!hey_web_worker_resource_open(serve, &s->hooks, &s->armed)) {
-      if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) return 0;
-      c->off += req_len;
-      hey_web_shard_conn_compact(c);
-      return hey_web_shard_send_static(s, c, hey_web_connection_busy, sizeof(hey_web_connection_busy) - 1);
+    if (s->worker_resource_on_shard) {
+      HeyValue resource = hey_nil();
+      if (!hey_web_call_resource_hook(s->hooks.open, NULL, &resource)) {
+        fprintf(stderr, "hey: Web.serve worker resource open failed; answering 503\n");
+        atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+        if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) return 0;
+        c->off += req_len;
+        hey_web_shard_conn_compact(c);
+        return hey_web_shard_send_static(s, c, hey_web_connection_busy, sizeof(hey_web_connection_busy) - 1);
+      }
+      s->worker_resource = resource;
+      s->resource_opened = 1;
+    } else {
+      if (!hey_web_worker_resource_open(serve, &s->hooks, &s->armed)) {
+        if (!hey_web_shard_flush_batch(s, c, batch_out, batch_len, batch_reqs, 1)) return 0;
+        c->off += req_len;
+        hey_web_shard_conn_compact(c);
+        return hey_web_shard_send_static(s, c, hey_web_connection_busy, sizeof(hey_web_connection_busy) - 1);
+      }
+      s->resource_opened = 1;
+      if (s->armed_box) hey_llvm_release_value_ptr(s->armed_box);
+      s->armed_box = hey_llvm_box_value(hey_value_clone(s->armed));
     }
-    s->resource_opened = 1;
-    if (s->armed_box) hey_llvm_release_value_ptr(s->armed_box);
-    s->armed_box = hey_llvm_box_value(hey_value_clone(s->armed));
   }
   int keep = serve->max_requests < 0 && serve->keepalive_enabled && client_keepalive;
 
@@ -569,7 +708,9 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
   if (serve->dispatch_takes_parsed && serve->invoker == hey_web_compiled_serve_invoker && s->armed_box &&
       serve->dispatch_fn.kind == HEY_CALLABLE && serve->dispatch_fn.as.callable_value &&
       serve->dispatch_fn.as.callable_value->entry) {
-    const HeyValue *worker_res = s->resource_opened ? hey_web_borrow_key_ref(s->armed, "worker_resource") : NULL;
+    const HeyValue *worker_res = s->resource_opened
+        ? (s->worker_resource_on_shard ? &s->worker_resource : hey_web_borrow_key_ref(s->armed, "worker_resource"))
+        : NULL;
     size_t peer_len = (size_t)c->peer_len;
     HeyValue parsed_req = hey_web_parse_raw_buf((const unsigned char *)req_ptr, req_len,
                                                 peer_len ? c->peer : NULL, peer_len, worker_res, NULL);
@@ -724,7 +865,7 @@ static int hey_web_shard_dispatch_one(HeyWebShard *s, HeyWebShardConn *c,
 
 static int hey_web_shard_process_buffered(HeyWebShard *s, HeyWebShardConn *c) {
   size_t max_req = HEY_WEB_SERVE_MAX_REQUEST_BYTES(s->serve);
-  char *batch_out = s->batch_out;
+  char batch_out[HEY_SHARD_BATCH_OUT];
   size_t batch_len = 0u;
   size_t batch_reqs = 0u;
   for (;;) {
@@ -999,10 +1140,30 @@ static void *hey_web_shard_main(void *arg) {
   hey_alloc_shard_bind_thread();
   HeyWebShard *s = (HeyWebShard *)arg;
   HeyWebServeState *serve = s->serve;
-  s->armed = hey_value_copy_isolated(serve->armed);
+  s->worker_resource = hey_nil();
+  s->worker_resource_on_shard = (serve->resource_open != NULL) && serve->dispatch_takes_parsed &&
+                                (serve->invoker == hey_web_compiled_serve_invoker) &&
+                                serve->dispatch_fn.kind == HEY_CALLABLE &&
+                                serve->dispatch_fn.as.callable_value &&
+                                serve->dispatch_fn.as.callable_value->entry != NULL;
+  if (s->armed_is_shared_immortal) {
+    if (serve->resource_open && !s->worker_resource_on_shard &&
+        s->shared_armed.kind == HEY_JSON && s->shared_armed.as.json_value) {
+      /* Shallow top-level object clone only when non-parsed dispatch needs worker_resource inside armed. */
+      s->armed = hey_json_value_take(hey_json_object_clone(s->shared_armed.as.json_value));
+    } else {
+      s->armed = s->shared_armed;
+    }
+  } else {
+    s->armed = hey_value_copy_isolated(serve->armed);
+  }
   s->hooks = hey_web_worker_hooks_take(serve);
   s->resource_opened = 0;
-  s->armed_box = serve->resource_open ? NULL : hey_llvm_box_value(hey_value_clone(s->armed));
+  int keep_armed_unmutated = (!serve->resource_open) || s->worker_resource_on_shard;
+  s->armed_box = keep_armed_unmutated ? hey_llvm_box_value(hey_value_clone(s->armed)) : NULL;
+  if (s->armed_box && s->armed_is_shared_immortal && keep_armed_unmutated) {
+    __atomic_store_n(&s->armed_box->box_refs, HEY_IMMORTAL_REFS32, __ATOMIC_RELAXED);
+  }
   long prev_budget_ms = hey_web_current_request_budget_ms;
   hey_web_current_request_budget_ms = serve->request_timeout_ms;
   atomic_fetch_add_explicit(&serve->workers_live, 1, memory_order_relaxed);
@@ -1135,7 +1296,7 @@ static void *hey_web_shard_main(void *arg) {
       }
     }
     hey_web_shard_expire_timers(s);
-    hey_web_shard_flush_counts(s);
+    hey_web_shard_flush_counts_batched(s, ready == 0);
     if (!s->idle_collected && s->active == 0 &&
         s->batch_now_ns - s->last_active_ns >= (unsigned long long)HEY_SHARD_IDLE_COLLECT_MS * 1000000ULL) {
       s->idle_collected = 1;
@@ -1151,10 +1312,21 @@ static void *hey_web_shard_main(void *arg) {
   hey_web_current_request_budget_ms = prev_budget_ms;
   if (s->armed_box) { hey_llvm_release_value_ptr(s->armed_box); s->armed_box = NULL; }
   if (s->resource_opened) {
-    hey_web_worker_resource_close(serve, &s->hooks, s->armed);
+    if (s->worker_resource_on_shard) {
+      if (!hey_web_call_resource_hook(s->hooks.close, &s->worker_resource, NULL)) {
+        fprintf(stderr, "hey: Web.serve worker resource close failed\n");
+        atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+      }
+      hey_value_release(s->worker_resource);
+      s->worker_resource = hey_nil();
+    } else {
+      hey_web_worker_resource_close(serve, &s->hooks, s->armed);
+    }
     s->resource_opened = 0;
   }
-  hey_value_release(s->armed);
+  if (!s->armed_is_shared_immortal || (serve->resource_open && !s->worker_resource_on_shard)) {
+    hey_value_release(s->armed);
+  }
   hey_web_worker_hooks_release(&s->hooks);
   atomic_fetch_sub_explicit(&serve->workers_live, 1, memory_order_relaxed);
   return NULL;
@@ -1238,6 +1410,518 @@ done:
   }
 }
 
+#if defined(HEY_WEB_SHARD_KQUEUE)
+static HeyWebShardConn *hey_web_shared_kq_alloc_conn(HeyWebSharedKq *skq) {
+  pthread_mutex_lock(&skq->slot_mu);
+  if (skq->free_slot == SIZE_MAX) {
+    size_t cc = atomic_load_explicit(&skq->chunk_count, memory_order_relaxed);
+    if (cc >= HEY_SHARD_SHARED_MAX_CHUNKS) {
+      pthread_mutex_unlock(&skq->slot_mu);
+      return NULL;
+    }
+    HeyWebShardConn *chunk = (HeyWebShardConn *)calloc(HEY_SHARD_SHARED_CHUNK_SIZE, sizeof(*chunk));
+    if (!chunk) {
+      pthread_mutex_unlock(&skq->slot_mu);
+      return NULL;
+    }
+    size_t base = cc * HEY_SHARD_SHARED_CHUNK_SIZE;
+    for (size_t i = 0; i < HEY_SHARD_SHARED_CHUNK_SIZE; i++) {
+      chunk[i].fd = -1;
+      chunk[i].timer_index = base + i;
+      chunk[i].next_free = (i + 1u < HEY_SHARD_SHARED_CHUNK_SIZE) ? (base + i + 1u) : SIZE_MAX;
+      atomic_init(&chunk[i].slot_state, HEY_SKQ_PACK(1u, 0u, 0u));
+      atomic_init(&chunk[i].shared_deadline_ns, ULLONG_MAX);
+    }
+    skq->chunks[cc] = chunk;
+    atomic_store_explicit(&skq->chunk_count, cc + 1u, memory_order_release);
+    skq->free_slot = base;
+  }
+  size_t slot = skq->free_slot;
+  HeyWebShardConn *c = hey_web_shared_kq_slot(skq, slot);
+  skq->free_slot = c->next_free;
+  uint64_t gen = HEY_SKQ_GEN(atomic_load_explicit(&c->slot_state, memory_order_relaxed));
+  if (gen == 0u) gen = 1u;
+  c->token = ((uintptr_t)gen << HEY_SHARD_SLOT_BITS) | (slot + 2);
+  pthread_mutex_unlock(&skq->slot_mu);
+  return c;
+}
+
+static void hey_web_shared_kq_sweep_timeouts(HeyWebSharedKq *skq, unsigned long long now) {
+  size_t chunks = atomic_load_explicit(&skq->chunk_count, memory_order_acquire);
+  for (size_t ci = 0; ci < chunks; ci++) {
+    HeyWebShardConn *chunk = skq->chunks[ci];
+    for (size_t i = 0; i < HEY_SHARD_SHARED_CHUNK_SIZE; i++) {
+      HeyWebShardConn *c = &chunk[i];
+      uint64_t cur = atomic_load_explicit(&c->slot_state, memory_order_acquire);
+      if (HEY_SKQ_ST(cur) != 1u || HEY_SKQ_EV(cur) != 0u) continue;
+      unsigned long long dl = atomic_load_explicit(&c->shared_deadline_ns, memory_order_acquire);
+      if (dl > now) continue;
+      uint64_t gen = HEY_SKQ_GEN(cur);
+      if (!atomic_compare_exchange_strong_explicit(&c->slot_state, &cur, HEY_SKQ_PACK(gen, 0u, 2u),
+                                                   memory_order_acq_rel, memory_order_relaxed)) continue;
+      dl = atomic_load_explicit(&c->shared_deadline_ns, memory_order_acquire);
+      if (c->fd >= 0 && dl <= now) {
+        if (c->out || c->static_out) atomic_fetch_add_explicit(&skq->serve->failed, 1, memory_order_relaxed);
+        hey_web_shared_kq_drop_conn(skq, c);
+      } else {
+        uint64_t expected = HEY_SKQ_PACK(gen, 0u, 2u);
+        if (!atomic_compare_exchange_strong_explicit(&c->slot_state, &expected, HEY_SKQ_PACK(gen, 0u, 1u),
+                                                     memory_order_acq_rel, memory_order_acquire)) {
+          /* An event arrived during our check; hand ownership to a worker via ready_q. */
+          int enqueued = 0;
+          pthread_mutex_lock(&skq->work_mu);
+          if ((skq->ready_tail - skq->ready_head) < HEY_SHARD_READY_CAP) {
+            skq->ready_q[skq->ready_tail & HEY_SHARD_READY_MASK].conn = c;
+            skq->ready_q[skq->ready_tail & HEY_SHARD_READY_MASK].tok = c->token;
+            skq->ready_tail++;
+            enqueued = 1;
+            if (skq->waiters > 0) pthread_cond_signal(&skq->work_cv);
+          }
+          pthread_mutex_unlock(&skq->work_mu);
+          if (!enqueued) {
+            if (c->out || c->static_out) atomic_fetch_add_explicit(&skq->serve->failed, 1, memory_order_relaxed);
+            hey_web_shared_kq_drop_conn(skq, c);
+          }
+        }
+      }
+    }
+  }
+}
+
+static void hey_web_shared_kq_process_conn(HeyWebShard *s, HeyWebShardConn *c, uintptr_t tok) {
+  uint64_t want_gen = (uint64_t)(tok >> HEY_SHARD_SLOT_BITS);
+  for (;;) {
+    uint64_t cur = atomic_load_explicit(&c->slot_state, memory_order_acquire);
+    uint8_t ev = 0;
+    for (;;) {
+      ev = HEY_SKQ_EV(cur);
+      uint64_t next = HEY_SKQ_PACK(want_gen, 0u, 2u);
+      if (atomic_compare_exchange_weak_explicit(&c->slot_state, &cur, next, memory_order_acq_rel, memory_order_acquire))
+        break;
+    }
+    if (c->fd < 0) {
+      /* Should not happen while RUNNING, but avoid leaving slot stuck. */
+      return;
+    }
+    if (ev & 8u) {
+      if (c->out || c->static_out) s->pending_failed += 1;
+      hey_web_shard_drop(s, c);
+      return;
+    }
+    if ((ev & 4u) && (c->out || c->static_out)) {
+      hey_web_shard_flush_out(s, c);
+      if (c->fd < 0) return;
+    }
+    if (ev & 3u) {
+      if (c->out || c->static_out) {
+        c->read_pending |= (uint8_t)(ev & 3u);
+      } else {
+        uint8_t rp = (uint8_t)(c->read_pending | (ev & 3u));
+        c->read_pending = 0;
+        hey_web_shard_read(s, c, (rp & 2u) != 0, 0u);
+        if (c->fd < 0) return;
+      }
+    } else if (c->read_pending && !(c->out || c->static_out)) {
+      uint8_t rp = c->read_pending;
+      c->read_pending = 0;
+      hey_web_shard_read(s, c, (rp & 2u) != 0, 0u);
+      if (c->fd < 0) return;
+    }
+    if (s->changes_len > 0) {
+      hey_web_shard_kq_flush_changes(s, c);
+      if (c->fd < 0) return;
+    }
+    uint64_t expected = HEY_SKQ_PACK(want_gen, 0u, 2u);
+    if (atomic_compare_exchange_strong_explicit(&c->slot_state, &expected, HEY_SKQ_PACK(want_gen, 0u, 1u),
+                                                memory_order_acq_rel, memory_order_acquire)) {
+      return;
+    }
+    /* Another event arrived while we ran (REARM_PENDING / new ev_bits): loop immediately. */
+  }
+}
+
+static void *hey_web_shared_kq_worker_main(void *arg) {
+  hey_safepoint_thread_start();
+  hey_alloc_shard_bind_thread();
+  HeyWebShard *s = (HeyWebShard *)arg;
+  HeyWebSharedKq *skq = s->shared_kq;
+  HeyWebServeState *serve = s->serve;
+  s->worker_resource = hey_nil();
+  s->worker_resource_on_shard = (serve->resource_open != NULL) && serve->dispatch_takes_parsed &&
+                                (serve->invoker == hey_web_compiled_serve_invoker) &&
+                                serve->dispatch_fn.kind == HEY_CALLABLE &&
+                                serve->dispatch_fn.as.callable_value &&
+                                serve->dispatch_fn.as.callable_value->entry != NULL;
+  if (serve->resource_open && !s->worker_resource_on_shard &&
+      s->shared_armed.kind == HEY_JSON && s->shared_armed.as.json_value) {
+    s->armed = hey_json_value_take(hey_json_object_clone(s->shared_armed.as.json_value));
+  } else {
+    s->armed = s->shared_armed;
+  }
+  s->hooks = hey_web_worker_hooks_take(serve);
+  s->resource_opened = 0;
+  int keep_armed_unmutated = (!serve->resource_open) || s->worker_resource_on_shard;
+  s->armed_box = keep_armed_unmutated ? hey_llvm_box_value(hey_value_clone(s->armed)) : NULL;
+  if (s->armed_box && keep_armed_unmutated) {
+    __atomic_store_n(&s->armed_box->box_refs, HEY_IMMORTAL_REFS32, __ATOMIC_RELAXED);
+  }
+  long prev_budget_ms = hey_web_current_request_budget_ms;
+  hey_web_current_request_budget_ms = serve->request_timeout_ms;
+  atomic_fetch_add_explicit(&serve->workers_live, 1, memory_order_relaxed);
+
+  s->batch_now_ns = hey_now_ns();
+  hey_web_batch_now_ns = s->batch_now_ns;
+  s->last_active_ns = s->batch_now_ns;
+  s->idle_collected = 1;
+
+  HeyWebReadyItem local_batch[HEY_SHARD_SHARED_KQ_BATCH];
+  for (;;) {
+    int local_n = 0;
+    int am_poller = 0;
+    pthread_mutex_lock(&skq->work_mu);
+    for (;;) {
+      uint32_t avail = skq->ready_tail - skq->ready_head;
+      if (avail > 0) {
+        uint32_t take = avail <= 8u ? avail : 8u;
+        if (take > 4u && skq->waiters > 0) take = (avail + 1u) / 2u;
+        if (take > 8u) take = 8u;
+        for (uint32_t k = 0; k < take; k++) {
+          local_batch[local_n++] = skq->ready_q[skq->ready_head & HEY_SHARD_READY_MASK];
+          skq->ready_head++;
+        }
+        if (skq->ready_tail != skq->ready_head && skq->waiters > 0) {
+          pthread_cond_signal(&skq->work_cv);
+        }
+        break;
+      }
+      if (atomic_load_explicit(&skq->stop_requested, memory_order_acquire) &&
+          atomic_load_explicit(&serve->conns_live, memory_order_acquire) == 0) {
+        pthread_cond_broadcast(&skq->work_cv);
+        pthread_mutex_unlock(&skq->work_mu);
+        goto worker_done;
+      }
+      if (!skq->poller_active) {
+        skq->poller_active = 1;
+        am_poller = 1;
+        break;
+      }
+      skq->waiters++;
+      pthread_cond_wait(&skq->work_cv, &skq->work_mu);
+      skq->waiters--;
+    }
+    pthread_mutex_unlock(&skq->work_mu);
+
+    if (am_poller) {
+      hey_web_batch_now_ns = 0;
+      struct kevent events[HEY_SHARD_SHARED_KQ_BATCH];
+      struct timespec idle_ts = {0, (long)HEY_SHARD_IDLE_COLLECT_MS * 1000000L};
+      struct timespec *ts_ptr = (!s->idle_collected) ? &idle_ts : NULL;
+      int ready = kevent(skq->kq, NULL, 0, events, HEY_SHARD_SHARED_KQ_BATCH, ts_ptr);
+      if (ready < 0) {
+        pthread_mutex_lock(&skq->work_mu);
+        skq->poller_active = 0;
+        if (skq->waiters > 0) pthread_cond_signal(&skq->work_cv);
+        pthread_mutex_unlock(&skq->work_mu);
+        if (errno == EINTR) continue;
+        break;
+      }
+      s->batch_now_ns = hey_now_ns();
+      hey_web_batch_now_ns = s->batch_now_ns;
+      if (ready > 0) {
+        s->last_active_ns = s->batch_now_ns;
+        s->idle_collected = 0;
+      }
+      HeyWebReadyItem claimed[HEY_SHARD_SHARED_KQ_BATCH];
+      int claimed_n = 0;
+      for (int i = 0; i < ready; i++) {
+        if (events[i].filter == EVFILT_USER) continue;
+        uintptr_t tok = (uintptr_t)events[i].udata;
+        if (tok < 2) continue;
+        size_t slot = (size_t)(tok & HEY_SHARD_SLOT_MASK) - 2;
+        HeyWebShardConn *c = hey_web_shared_kq_slot(skq, slot);
+        if (!c) continue;
+        uint8_t bits = 0;
+        if (events[i].flags & EV_ERROR) bits = 8u;
+        else if (events[i].filter == EVFILT_WRITE) {
+          bits = ((events[i].flags & EV_EOF) && events[i].fflags != 0) ? 8u : 4u;
+        } else if (events[i].filter == EVFILT_READ) {
+          int eof = (events[i].flags & EV_EOF) != 0;
+          if (eof && events[i].fflags != 0) bits = 8u;
+          else bits = eof ? 3u : 1u;
+        }
+        if (bits && hey_web_shared_kq_try_claim(c, tok, bits)) {
+          claimed[claimed_n].conn = c;
+          claimed[claimed_n].tok = tok;
+          claimed_n++;
+        }
+      }
+      int self_n = claimed_n;
+      if (claimed_n > 4) {
+        self_n = (claimed_n + 1) / 2;
+        if (self_n > 8) self_n = 8;
+      }
+      for (int k = 0; k < self_n; k++) local_batch[local_n++] = claimed[k];
+      pthread_mutex_lock(&skq->work_mu);
+      skq->poller_active = 0;
+      int pushed = 0;
+      for (int k = self_n; k < claimed_n; k++) {
+        if ((skq->ready_tail - skq->ready_head) < HEY_SHARD_READY_CAP) {
+          skq->ready_q[skq->ready_tail & HEY_SHARD_READY_MASK] = claimed[k];
+          skq->ready_tail++;
+          pushed++;
+        } else {
+          local_batch[local_n++] = claimed[k];
+        }
+      }
+      if (pushed > 0 && skq->waiters > 0) {
+        pthread_cond_signal(&skq->work_cv);
+      } else if (local_n > 0 && skq->waiters > 0 && atomic_load_explicit(&serve->conns_live, memory_order_relaxed) > local_n) {
+        /* Hand poller baton to one waiting worker while we execute our batch. */
+        pthread_cond_signal(&skq->work_cv);
+      }
+      pthread_mutex_unlock(&skq->work_mu);
+      if (ready == 0) {
+        hey_web_shard_flush_counts_batched(s, 1);
+        if (!s->idle_collected &&
+            s->batch_now_ns - s->last_active_ns >= (unsigned long long)HEY_SHARD_IDLE_COLLECT_MS * 1000000ULL) {
+          s->idle_collected = 1;
+          hey_thread_idle_collect();
+        }
+        continue;
+      }
+    } else {
+      s->batch_now_ns = hey_now_ns();
+      hey_web_batch_now_ns = s->batch_now_ns;
+      s->last_active_ns = s->batch_now_ns;
+      s->idle_collected = 0;
+    }
+
+    for (int i = 0; i < local_n; i++) {
+      hey_web_shared_kq_process_conn(s, local_batch[i].conn, local_batch[i].tok);
+    }
+    hey_web_shard_flush_counts_batched(s, 0);
+  }
+
+worker_done:
+  hey_web_shard_kq_flush_changes(s, NULL);
+  hey_web_shard_flush_counts(s);
+  hey_web_batch_now_ns = 0;
+  hey_web_current_request_budget_ms = prev_budget_ms;
+  if (s->armed_box) { hey_llvm_release_value_ptr(s->armed_box); s->armed_box = NULL; }
+  if (s->resource_opened) {
+    if (s->worker_resource_on_shard) {
+      if (!hey_web_call_resource_hook(s->hooks.close, &s->worker_resource, NULL)) {
+        fprintf(stderr, "hey: Web.serve worker resource close failed\n");
+        atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+      }
+      hey_value_release(s->worker_resource);
+      s->worker_resource = hey_nil();
+    } else {
+      hey_web_worker_resource_close(serve, &s->hooks, s->armed);
+    }
+    s->resource_opened = 0;
+  }
+  if (serve->resource_open && !s->worker_resource_on_shard) {
+    hey_value_release(s->armed);
+  }
+  hey_web_worker_hooks_release(&s->hooks);
+  atomic_fetch_sub_explicit(&serve->workers_live, 1, memory_order_relaxed);
+  return NULL;
+}
+
+static int hey_web_shared_kq_serve(HeyWebServeState *serve, int listen_fd, long shard_count, HeyValue shared_armed) {
+  HeyWebSharedKq skq;
+  memset(&skq, 0, sizeof(skq));
+  skq.serve = serve;
+  skq.kq = hey_ready_open();
+  if (skq.kq < 0) return 0;
+  if (pthread_mutex_init(&skq.slot_mu, NULL) != 0) { close(skq.kq); return 0; }
+  if (pthread_mutex_init(&skq.work_mu, NULL) != 0) { pthread_mutex_destroy(&skq.slot_mu); close(skq.kq); return 0; }
+  if (pthread_cond_init(&skq.work_cv, NULL) != 0) { pthread_mutex_destroy(&skq.work_mu); pthread_mutex_destroy(&skq.slot_mu); close(skq.kq); return 0; }
+  skq.free_slot = SIZE_MAX;
+  atomic_init(&skq.chunk_count, 0);
+  atomic_init(&skq.stop_requested, 0);
+
+  struct kevent wake_ev;
+  EV_SET(&wake_ev, HEY_SHARD_WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, (void *)(uintptr_t)0);
+  if (kevent(skq.kq, &wake_ev, 1, NULL, 0, NULL) != 0) {
+    pthread_cond_destroy(&skq.work_cv);
+    pthread_mutex_destroy(&skq.work_mu);
+    pthread_mutex_destroy(&skq.slot_mu);
+    close(skq.kq);
+    return 0;
+  }
+
+  HeyWebShard *shards = (HeyWebShard *)calloc((size_t)shard_count, sizeof(*shards));
+  if (!shards) {
+    pthread_cond_destroy(&skq.work_cv);
+    pthread_mutex_destroy(&skq.work_mu);
+    pthread_mutex_destroy(&skq.slot_mu);
+    close(skq.kq);
+    return 0;
+  }
+  for (long i = 0; i < shard_count; i++) {
+    shards[i].serve = serve;
+    shards[i].shared_kq = &skq;
+    shards[i].shared_armed = shared_armed;
+    shards[i].armed_is_shared_immortal = 1;
+    shards[i].queue = skq.kq;
+    shards[i].wake_fd = -1;
+    shards[i].listen_fd = -1;
+    shards[i].free_slot = SIZE_MAX;
+  }
+
+  serve->workers_total = shard_count;
+  atomic_store_explicit(&hey_concurrent_user_threads, 1, memory_order_release);
+  long started = 0;
+  int ok = 1;
+  for (long i = 0; i < shard_count; i++) {
+    if (pthread_create(&shards[i].thread, hey_default_worker_thread_attr(0), hey_web_shared_kq_worker_main, &shards[i]) == 0) {
+      started++;
+    } else {
+      ok = 0;
+      break;
+    }
+  }
+
+  if (ok) {
+#if defined(__APPLE__)
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
+    hey_web_shard_prepare_listener(listen_fd, serve->is_unix);
+    int inherit_checked = 0, set_per_socket = 0;
+    long sweep_ms = serve->read_timeout_ms > 0 ? serve->read_timeout_ms / 2 : 50;
+    if (sweep_ms < 10) sweep_ms = 10;
+    if (sweep_ms > 50) sweep_ms = 50;
+    unsigned long long last_sweep = hey_now_ns();
+    for (;;) {
+      struct pollfd pfd = { listen_fd, POLLIN, 0 };
+      int ready;
+      do { ready = poll(&pfd, 1, (int)sweep_ms); } while (ready < 0 && errno == EINTR);
+      if (ready < 0 || (ready > 0 && (pfd.revents & POLLNVAL))) break;
+      unsigned long long now = hey_now_ns();
+      if (ready > 0) {
+        struct kevent reg[HEY_SHARD_EVENT_BATCH];
+        int reg_n = 0;
+        for (int batch = 0; batch < HEY_SHARD_EVENT_BATCH; batch++) {
+          int fd;
+          do { fd = hey_accept_cloexec(listen_fd, NULL, NULL); } while (fd < 0 && errno == EINTR);
+          if (fd < 0) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK)
+              atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+            break;
+          }
+          if (!inherit_checked) {
+            inherit_checked = 1;
+            int fl = fcntl(fd, F_GETFL, 0);
+            if (fl < 0 || !(fl & O_NONBLOCK)) set_per_socket = 1;
+          }
+          if (set_per_socket && !hey_web_shard_set_nonblocking(fd)) {
+            close(fd);
+            atomic_fetch_add_explicit(&serve->failed, 1, memory_order_relaxed);
+            continue;
+          }
+          if (!serve->is_unix) {
+            int nodelay = 1;
+            (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+          }
+          hey_web_socket_suppress_sigpipe(fd);
+          if (atomic_load_explicit(&hey_web_shed_active, memory_order_relaxed)) {
+            hey_web_refuse_connection(fd);
+            atomic_fetch_add_explicit(&serve->shed_rejected, 1, memory_order_relaxed);
+            continue;
+          }
+          atomic_fetch_add_explicit(&serve->accepted, 1, memory_order_relaxed);
+          if (!hey_web_shard_try_admit(serve)) {
+            hey_web_refuse_connection(fd);
+            atomic_fetch_add_explicit(&serve->conn_rejected, 1, memory_order_relaxed);
+            continue;
+          }
+          HeyWebShardConn *c = hey_web_shared_kq_alloc_conn(&skq);
+          if (!c) {
+            hey_web_refuse_connection(fd);
+            hey_web_shard_release_admit(serve);
+            atomic_fetch_add_explicit(&serve->conn_rejected, 1, memory_order_relaxed);
+            continue;
+          }
+          c->fd = fd;
+          c->buf = c->inline_in;
+          c->buf_is_heap = 0;
+          c->off = 0;
+          c->len = 0;
+          c->cap = HEY_SHARD_INLINE_IN;
+          c->inline_in[0] = '\0';
+          c->out = NULL;
+          c->static_out = NULL;
+          c->out_len = 0;
+          c->out_off = 0;
+          c->write_armed = 0;
+          c->read_pending = 0;
+          c->keep_alive = 0;
+          c->read_closed = 0;
+          c->count_completed = 0;
+          c->peer[0] = '\0';
+          c->peer_len = 0;
+          if (serve->capture_peer) {
+            (void)hey_web_peer_address(fd, c->peer, sizeof(c->peer));
+            c->peer_len = (uint8_t)strlen(c->peer);
+          }
+          unsigned long long ms = serve->keepalive_idle_ms > 0 ? (unsigned long long)serve->keepalive_idle_ms : 5000ULL;
+          atomic_store_explicit(&c->shared_deadline_ns, now + ms * 1000000ULL, memory_order_release);
+          uint64_t gen = (uint64_t)(c->token >> HEY_SHARD_SLOT_BITS);
+          /* Publish initialized slot as IDLE before kqueue registration. */
+          atomic_store_explicit(&c->slot_state, HEY_SKQ_PACK(gen, 0u, 1u), memory_order_release);
+          EV_SET(&reg[reg_n++], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, (void *)c->token);
+        }
+        if (reg_n > 0) {
+          struct kevent receipts[HEY_SHARD_EVENT_BATCH];
+          for (int i = 0; i < reg_n; i++) reg[i].flags |= EV_RECEIPT;
+          struct timespec zero = {0, 0};
+          int got;
+          do { got = kevent(skq.kq, reg, reg_n, receipts, reg_n, &zero); } while (got < 0 && errno == EINTR);
+          for (int i = 0; i < got; i++) {
+            if ((receipts[i].flags & EV_ERROR) && receipts[i].data != 0) {
+              uintptr_t tok = (uintptr_t)receipts[i].udata;
+              size_t slot = (size_t)(tok & HEY_SHARD_SLOT_MASK) - 2;
+              HeyWebShardConn *c = hey_web_shared_kq_slot(&skq, slot);
+              if (c && hey_web_shared_kq_try_claim(c, tok, 8u)) {
+                hey_web_shared_kq_drop_conn(&skq, c);
+              }
+            }
+          }
+        }
+      }
+      if (now - last_sweep >= (unsigned long long)sweep_ms * 1000000ULL) {
+        last_sweep = now;
+        hey_web_shared_kq_sweep_timeouts(&skq, now);
+      }
+    }
+  }
+
+  atomic_store_explicit(&skq.stop_requested, 1, memory_order_release);
+  struct kevent trig;
+  EV_SET(&trig, HEY_SHARD_WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+  (void)kevent(skq.kq, &trig, 1, NULL, 0, NULL);
+  pthread_mutex_lock(&skq.work_mu);
+  pthread_cond_broadcast(&skq.work_cv);
+  pthread_mutex_unlock(&skq.work_mu);
+  for (long i = 0; i < started; i++) pthread_join(shards[i].thread, NULL);
+  size_t final_chunks = atomic_load_explicit(&skq.chunk_count, memory_order_acquire);
+  for (size_t ci = 0; ci < final_chunks; ci++) {
+    for (size_t i = 0; i < HEY_SHARD_SHARED_CHUNK_SIZE; i++) {
+      if (skq.chunks[ci][i].fd >= 0) hey_web_shared_kq_drop_conn(&skq, &skq.chunks[ci][i]);
+    }
+    free(skq.chunks[ci]);
+  }
+  free(shards);
+  pthread_cond_destroy(&skq.work_cv);
+  pthread_mutex_destroy(&skq.work_mu);
+  pthread_mutex_destroy(&skq.slot_mu);
+  close(skq.kq);
+  return ok;
+}
+#endif
+
 static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long workers, int per_worker_listeners) {
   /* Use per-shard direct accept when Linux SO_REUSEPORT gives each shard its own
    * listener on an infinite server. Otherwise run a dedicated lightweight acceptor
@@ -1245,6 +1929,27 @@ static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long wo
    * wait behind a slow handler. */
   long shard_count = workers > 0 ? workers : 1;
   int direct_accept = (serve->max_requests < 0) && per_worker_listeners && shard_count > 1;
+  int share_immortal_armed = (serve->max_requests < 0) && shard_count > 1;
+  HeyValue shared_armed = hey_nil();
+  if (share_immortal_armed) {
+    HeyRegionSuspend saved_region = hey_region_suspend_begin();
+    shared_armed = hey_value_copy_isolated(serve->armed);
+    hey_value_share_immortal(&shared_armed);
+    hey_region_suspend_end(saved_region);
+  }
+#if defined(HEY_WEB_SHARD_KQUEUE)
+  if (!direct_accept && !serve->is_unix && shard_count > 1 && serve->max_requests < 0) {
+    return hey_web_shared_kq_serve(serve, worker_fds[0], shard_count, shared_armed);
+  }
+#endif
+
+  uint32_t ring_cap = HEY_SHARD_RING_CAP_MIN;
+  if (!direct_accept) {
+    size_t target_ring = ((size_t)serve->conn_cap / (size_t)shard_count) * 4u;
+    if (target_ring < HEY_SHARD_RING_CAP_MIN) target_ring = HEY_SHARD_RING_CAP_MIN;
+    if (target_ring > HEY_SHARD_RING_CAP_MAX) target_ring = HEY_SHARD_RING_CAP_MAX;
+    while (ring_cap < target_ring && ring_cap < HEY_SHARD_RING_CAP_MAX) ring_cap <<= 1u;
+  }
 
   HeyWebShard *shards = (HeyWebShard *)calloc((size_t)shard_count, sizeof(*shards));
   if (!shards) return 0;
@@ -1254,6 +1959,8 @@ static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long wo
   for (long i = 0; i < shard_count; i++) {
     HeyWebShard *s = &shards[i];
     s->serve = serve;
+    s->shared_armed = shared_armed;
+    s->armed_is_shared_immortal = share_immortal_armed;
     s->queue = hey_ready_open();
     s->wake_fd = -1;
     s->listen_fd = direct_accept ? worker_fds[i] : -1;
@@ -1274,7 +1981,8 @@ static int hey_web_shard_serve(HeyWebServeState *serve, int *worker_fds, long wo
       if (epoll_ctl(s->queue, EPOLL_CTL_ADD, s->listen_fd, &ev) != 0) { ok = 0; close(s->queue); s->queue = -1; break; }
 #endif
     } else {
-      s->ring_fds = (int *)malloc(HEY_SHARD_RING_CAP * sizeof(int));
+      s->ring_mask = ring_cap - 1u;
+      s->ring_fds = (int *)malloc((size_t)ring_cap * sizeof(int));
       if (!s->ring_fds) { ok = 0; close(s->queue); s->queue = -1; break; }
       atomic_store_explicit(&s->ring_head, 0, memory_order_relaxed);
       atomic_store_explicit(&s->ring_tail, 0, memory_order_relaxed);
