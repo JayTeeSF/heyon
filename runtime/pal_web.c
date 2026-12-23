@@ -1580,7 +1580,7 @@ HEY_RT_INTERNAL void *hey_web_monitor_main(void *arg) {
 
     }  /* end m->thresholds_armed */
 
-    if (elapsed_ms - last_log_ms >= m->interval_ms) {
+    if (m->interval_ms > 0 && elapsed_ms - last_log_ms >= m->interval_ms) {
       last_log_ms = elapsed_ms;
       HeyAllocSelflog alog;
       hey_alloc_selflog_snapshot(&alog);
@@ -3420,7 +3420,14 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
     monitor.state = &state;
     monitor.interval_ms = 30000;
     { const char *e = getenv("HEY_WEB_SELFLOG_MS");
-      if (e && e[0]) { long v = strtol(e, NULL, 10); if (v >= 100) monitor.interval_ms = v; } }
+      if (e && e[0]) {
+        char *endp = NULL;
+        long v = strtol(e, &endp, 10);
+        if (endp != e && *endp == '\0') {
+          if (v == 0) monitor.interval_ms = 0;
+          else if (v >= 100) monitor.interval_ms = v;
+        }
+      } }
     /* Thresholds are FRACTIONS of hey_memory_governing_limit_bytes, never absolute MB: cgroup 60/45/80%, machine-total 30/22/40%; absolute env knobs win. */
     int limit_dedicated = 0;
     unsigned long long gov_limit = hey_memory_governing_limit_bytes(&limit_dedicated);
