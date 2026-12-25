@@ -1598,9 +1598,14 @@ static void *hey_web_shared_kq_worker_main(void *arg) {
     for (;;) {
       uint32_t avail = skq->ready_tail - skq->ready_head;
       if (avail > 0) {
-        uint32_t take = avail <= 8u ? avail : 8u;
-        if (take > 4u && skq->waiters > 0) take = (avail + 1u) / 2u;
-        if (take > 8u) take = 8u;
+        uint32_t take = 1u;
+        if (skq->waiters == 0) {
+          take = avail <= 4u ? avail : 4u;
+        } else if (avail > (uint32_t)skq->waiters + 1u) {
+          take = avail / ((uint32_t)skq->waiters + 1u);
+          if (take < 1u) take = 1u;
+          if (take > 4u) take = 4u;
+        }
         for (uint32_t k = 0; k < take; k++) {
           local_batch[local_n++] = skq->ready_q[skq->ready_head & HEY_SHARD_READY_MASK];
           skq->ready_head++;
@@ -1700,14 +1705,19 @@ static void *hey_web_shared_kq_worker_main(void *arg) {
           claimed_n++;
         }
       }
+      pthread_mutex_lock(&skq->work_mu);
+      skq->poller_active = 0;
       int self_n = claimed_n;
-      if (claimed_n > 2) {
-        self_n = (claimed_n + 1) / 2;
+      if (claimed_n > 1) {
+        if (skq->waiters > 0) {
+          int share = claimed_n / (skq->waiters + 1);
+          self_n = share > 1 ? share : 1;
+        } else if (claimed_n > 2) {
+          self_n = (claimed_n + 1) / 2;
+        }
         if (self_n > 4) self_n = 4;
       }
       for (int k = 0; k < self_n; k++) local_batch[local_n++] = claimed[k];
-      pthread_mutex_lock(&skq->work_mu);
-      skq->poller_active = 0;
       int pushed = 0;
       for (int k = self_n; k < claimed_n; k++) {
         if ((skq->ready_tail - skq->ready_head) < HEY_SHARD_READY_CAP) {
