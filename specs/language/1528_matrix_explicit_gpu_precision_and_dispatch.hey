@@ -1,0 +1,124 @@
+spec "Matrix explicit f32 GPU construction preserves precision and exposes dispatch telemetry"
+  expect stdout "int_ok=true\nf64_exact=true\nticket_f32_ok=true\ncpu_reason=forced_cpu\nsmall_gpu_ok=true\nsynthetic_ok=true\n"
+end
+
+import 'stdlib:Matrix'
+import 'stdlib:Tensor'
+
+fn make_synth_a(n)
+  let rows = []
+  let i = 0
+  while i < n
+    let row = []
+    let k = 0
+    while k < n
+      set row = push(row, (i + 2 * k + 1) % 7)
+      set k = k + 1
+    end
+    set rows = push(rows, row)
+    set i = i + 1
+  end
+  return rows
+end
+
+fn make_synth_b(n)
+  let rows = []
+  let k = 0
+  while k < n
+    let row = []
+    let j = 0
+    while j < n
+      set row = push(row, (3 * k + j + 2) % 5)
+      set j = j + 1
+    end
+    set rows = push(rows, row)
+    set k = k + 1
+  end
+  return rows
+end
+
+fn check_ticket_int(orders_rows, prices_rows)
+  let orders = Matrix.from_rows(orders_rows)
+  let prices = Matrix.from_rows(prices_rows)
+  let totals = Matrix.multiply(orders, prices)
+  let d = Matrix.last_dispatch()
+  let expected = '[[85,105,127],[30,37,44],[40,48,60]]'
+  let rows_ok = totals.rows.to_json == expected
+  let meta_ok = Matrix.dtype(orders) == 'i64' and d.backend == 'cpu_i64' and d.fallback_reason != ''
+  return rows_ok and meta_ok
+end
+
+fn check_f64_precision()
+  let a = Matrix.from_rows([[1000000000.0, 0.125]])
+  let b = Matrix.from_rows([[1.0], [1.0]])
+  let out = Matrix.multiply(a, b)
+  let d = Matrix.last_dispatch()
+  let info = Device.info()
+  let exact_ok = Matrix.at(out, 0, 0, 0.0) == 1000000000.125
+  if info.metal_available and !info.cuda_available
+    return exact_ok and d.fallback_reason == 'unsupported_dtype_f64_on_metal'
+  end
+  return exact_ok
+end
+
+fn check_ticket_f32(orders_rows, prices_rows)
+  let orders = Matrix.f32(orders_rows)
+  let prices = Matrix.f32(prices_rows)
+  let totals = Matrix.multiply(orders, prices)
+  let totals_cpu = Matrix.multiply_cpu(orders, prices)
+  let d_cpu = Matrix.last_dispatch()
+  let t_out = Tensor.matmul(Matrix.to_tensor(orders), Matrix.to_tensor(prices))
+  let diff_cpu = Matrix.max_abs_diff(totals, totals_cpu)
+  let diff_t = Tensor.max_abs_diff(Matrix.to_tensor(totals), t_out)
+  let first_ok = Matrix.at(totals, 0, 0, 0.0) == 85.0 and Matrix.at(totals, 2, 2, 0.0) == 60.0
+  return {
+    ok: first_ok and diff_cpu == 0.0 and diff_t == 0.0 and Matrix.dtype(totals) == 'f32',
+    cpu_reason: d_cpu.fallback_reason
+  }
+end
+
+fn check_small_gpu(orders_rows, prices_rows)
+  let info = Device.info()
+  if !info.gpu_available
+    return true
+  end
+  let orders = Matrix.from_rows_with(orders_rows, 'f32', 'gpu')
+  let prices = Matrix.from_rows_with(prices_rows, 'f32', 'gpu')
+  let totals = Matrix.multiply(orders, prices)
+  let d = Matrix.last_dispatch()
+  let totals_cpu = Matrix.multiply_cpu(orders, prices)
+  let diff = Matrix.max_abs_diff(totals, totals_cpu)
+  let gpu_ok = d.fallback_reason == '' and (d.backend == 'metal_mps' or d.backend == 'cuda_cublas')
+  return gpu_ok and diff == 0.0 and Matrix.at(totals, 0, 0, 0.0) == 85.0
+end
+
+fn check_synthetic_small()
+  let a_rows = make_synth_a(16)
+  let b_rows = make_synth_b(16)
+  let a_m = Matrix.f32(a_rows)
+  let b_m = Matrix.f32(b_rows)
+  let c_m = Matrix.multiply(a_m, b_m)
+  let c_cpu = Matrix.multiply_cpu(a_m, b_m)
+  let c_t = Tensor.matmul(Tensor.from_array_with(a_rows, [16, 16], 'f32', 'auto'), Tensor.from_array_with(b_rows, [16, 16], 'f32', 'auto'))
+  let c_ref = Matrix.multiply(Matrix.from_rows(a_rows), Matrix.from_rows(b_rows))
+  let ok = Matrix.max_abs_diff(c_m, c_cpu) == 0.0 and Tensor.max_abs_diff(Matrix.to_tensor(c_m), c_t) == 0.0 and Matrix.max_abs_diff(c_m, c_ref) == 0.0
+  let info = Device.info()
+  if info.gpu_available
+    let c_gpu = Matrix.multiply(Matrix.to_device(a_m, 'gpu'), Matrix.to_device(b_m, 'gpu'))
+    let dg = Matrix.last_dispatch()
+    return ok and dg.fallback_reason == '' and Matrix.max_abs_diff(c_gpu, c_ref) == 0.0
+  end
+  return ok
+end
+
+program
+  let orders_rows = [[3, 2, 1], [1, 0, 2], [0, 4, 0]]
+  let prices_rows = [[20, 25, 30], [10, 12, 15], [5, 6, 7]]
+  says 'int_ok=' + to_s(check_ticket_int(orders_rows, prices_rows))
+  says 'f64_exact=' + to_s(check_f64_precision())
+  let tf = check_ticket_f32(orders_rows, prices_rows)
+  says 'ticket_f32_ok=' + to_s(tf.ok)
+  says 'cpu_reason=' + tf.cpu_reason
+  says 'small_gpu_ok=' + to_s(check_small_gpu(orders_rows, prices_rows))
+  says 'synthetic_ok=' + to_s(check_synthetic_small())
+end

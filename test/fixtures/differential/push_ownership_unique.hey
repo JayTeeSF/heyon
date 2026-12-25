@@ -1,0 +1,14 @@
+# UNIQUE: the collection is a sole accumulator, so MIR carries `; own bN ; reuse bN` on the push, and the
+# pushed value is a FRESH box (a concat result). Both lanes must append IN PLACE and CONSUME the fresh box:
+# json_push_value_owned_take.
+#
+# This is the shape that regressed: the `; reuse`-authorized in-place arm evaluated its value with a weaker
+# RHS evaluator than the generic push arm, so a local+local concat fell through to the CLONING shim -- which
+# clones the collection per push AND leaks the fresh value box, since that path emits no release for it.
+program
+  let s = 'hi'
+  let t = 'yo'
+  let acc = []
+  set acc = push(acc, s + t)
+  says acc
+end

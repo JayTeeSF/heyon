@@ -1,0 +1,32 @@
+spec 'LLVM links the runtime into every program and selects portable pointer modes'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Emit LLVM IR for one program through the structured route (HIR -> MIR -> HeyLlvm); returns the IR text, or '' on refusal.
+fn emit_ir(source, stem)
+  let pipeline = 'build/hey-selfc-pipeline-product'
+  let ran = Process.run_argv([pipeline, 'compile-llvm', source, stem + '.ll'])
+  if !ran.ok
+    return ''
+  end
+  return Files.read_text(stem + '.ll')
+end
+
+program
+  let work = 'build/llvm-runtime-elision'
+  let prepared = Files.ensure_dir(work)
+  let pure_text = emit_ir('examples/llvm_hot_loop_smoke.hey', work + '/pure')
+  let runtime_text = emit_ir('examples/llvm_integer_hot_loop_timed.hey', work + '/runtime')
+  # The product link owner (hey-toolchain link-ll) selects the pointer mode; runtime/heyc.c's copy went with stage 0.
+  let toolchain = Files.read_text('tools/hey_toolchain_core.hey')
+  says prepared.ok and pure_text != '' and runtime_text != ''
+  says Text.contains?(pure_text, 'call void @hey_runtime_init()') and Text.contains?(pure_text, 'call void @hey_runtime_shutdown()')
+  says !Text.contains?(pure_text, '@hey_program_web_handler')
+  says Text.contains?(runtime_text, 'call void @hey_runtime_init()') and Text.contains?(runtime_text, 'call void @hey_runtime_shutdown()')
+  says Text.contains?(toolchain, 'if tc_needs_legacy_pointers?(clang)') and Text.contains?(toolchain, "'-mllvm'") and Text.contains?(toolchain, "'-opaque-pointers'")
+  says !Text.contains?(toolchain, 'HEY_LLVM_POINTER_MODE')
+end

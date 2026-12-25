@@ -1,0 +1,45 @@
+# Every public member of stdlib Archive, printed identically on the three lanes. Every file lives under argv[0].
+import 'stdlib:Archive'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Json'
+
+program
+  let args = argv()
+  let dir = args[0]
+  let src = Files.join(dir, 'src')
+  let made = Files.ensure_dir(Files.join(src, 'nested'))
+  let a = Files.write_text(Files.join(src, 'a.txt'), 'alpha')
+  let b = Files.write_text(Files.join(src, 'nested/b.txt'), 'beta')
+  let first_zip = Files.join(dir, 'first.zip')
+  let second_zip = Files.join(dir, 'second.zip')
+  let first = Archive.pack(src, ['nested/b.txt', 'a.txt'], first_zip)
+  let second = Archive.pack(src, ['a.txt', 'nested/b.txt'], second_zip)
+  says Result.ok?(first)
+  says Result.value(first) == first_zip
+  says Result.ok?(second)
+  says Result.value(Files.size(first_zip)) > 0
+  says Result.value(Crypto.sha256_file(first_zip)) == Result.value(Crypto.sha256_file(second_zip))
+  let out = Files.join(dir, 'out')
+  let extracted = Archive.extract(first_zip, out)
+  says Result.ok?(extracted)
+  says Result.value(extracted) == out
+  says Files.read_text(Files.join(out, 'a.txt'))
+  says Files.read_text(Files.join(out, 'nested/b.txt'))
+  says Result.code(Archive.pack(src, ['../escape'], Files.join(dir, 'unsafe.zip')))
+  says Result.code(Archive.pack(src, ['absent.txt'], Files.join(dir, 'absent-entry.zip')))
+  says Result.code(Archive.extract(Files.join(dir, 'absent.zip'), Files.join(dir, 'absent')))
+  says Archive.safe_entry_path?('a.txt')
+  says Archive.safe_entry_path?('nested/b.txt')
+  says Archive.safe_entry_path?('')
+  says Archive.safe_entry_path?('/etc/passwd')
+  says Archive.safe_entry_path?('a\\b')
+  says Archive.safe_entry_path?('C:win')
+  says Archive.safe_entry_path?('../escape')
+  says Archive.safe_entry_path?('./here')
+  says Archive.safe_entry_path?('double//slash')
+  says Archive.safe_entry_path?('trailing/')
+  says Archive.require_safe_entry_path('docs/guide.md')
+  says Archive.require_safe_entry_path('a.txt')
+end

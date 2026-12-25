@@ -1,0 +1,723 @@
+# CLI flag, positional, and schema-validation helpers over explicit argv arrays or `Cli.args()`.
+
+import 'stdlib:Result'
+
+fn cli_long_flag_value(name)
+  return '--' + name
+end
+
+fn cli_flag_prefix_value(name)
+  return cli_long_flag_value(name) + '='
+end
+
+
+fn cli_lower_char_value(ch)
+  let up = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  let low = 'abcdefghijklmnopqrstuvwxyz'
+  let at = find(up, ch)
+  if at < 0
+    return ch
+  end
+  return slice(low, at, 1)
+end
+
+fn cli_lower_value(value)
+  let out = ''
+  let i = 0
+  while i < len(value)
+    set out = out + cli_lower_char_value(slice(value, i, 1))
+    set i = i + 1
+  end
+  return out
+end
+
+fn cli_value_token?(value)
+  if !starts_with?(value, '-')
+    return true
+  end
+  if len(value) > 1
+    let ch = slice(value, 1, 1)
+    if ch >= '0'
+      if ch <= '9'
+        return true
+      end
+    end
+  end
+  return false
+end
+
+fn cli_bool_token?(value, fallback)
+  let token = cli_lower_value(value)
+  if token == 'true'
+    return true
+  end
+  if token == '1'
+    return true
+  end
+  if token == 'yes'
+    return true
+  end
+  if token == 'on'
+    return true
+  end
+  if token == 'false'
+    return false
+  end
+  if token == '0'
+    return false
+  end
+  if token == 'no'
+    return false
+  end
+  if token == 'off'
+    return false
+  end
+  return fallback
+end
+
+fn cli_positionals_value(args)
+  let out = []
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    if starts_with?(arg, '--')
+      if find(arg, '=') < 0
+        if i + 1 < len(args)
+          if cli_value_token?(args[i + 1])
+            set i = i + 1
+          end
+        end
+      end
+    else
+      if !starts_with?(arg, '-')
+        set out = push(out, arg)
+      end
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+module Cli
+  exposes flag, flag?, missing_value?, positionals, flag_int, flag_bool, command forms: [:qualified, :dotted]
+  fn flag(args, name, fallback)
+    let long_name = cli_long_flag_value(name)
+    let prefix = cli_flag_prefix_value(name)
+    let i = 0
+    while i < len(args)
+      let arg = args[i]
+      if arg == long_name
+        if i + 1 < len(args)
+          if cli_value_token?(args[i + 1])
+            return args[i + 1]
+          end
+        end
+        return fallback
+      end
+      if starts_with?(arg, prefix)
+        return slice(arg, len(prefix), len(arg) - len(prefix))
+      end
+      set i = i + 1
+    end
+    return fallback
+  end
+
+  fn flag?(args, name)
+    let long_name = cli_long_flag_value(name)
+    let prefix = cli_flag_prefix_value(name)
+    let i = 0
+    while i < len(args)
+      let arg = args[i]
+      if arg == long_name
+        return true
+      end
+      if starts_with?(arg, prefix)
+        return true
+      end
+      set i = i + 1
+    end
+    return false
+  end
+
+  fn missing_value?(args, name)
+    let long_name = cli_long_flag_value(name)
+    let prefix = cli_flag_prefix_value(name)
+    let i = 0
+    while i < len(args)
+      let arg = args[i]
+      if arg == long_name
+        if i + 1 >= len(args)
+          return true
+        end
+        return !cli_value_token?(args[i + 1])
+      end
+      if starts_with?(arg, prefix)
+        return len(slice(arg, len(prefix), len(arg) - len(prefix))) == 0
+      end
+      set i = i + 1
+    end
+    return false
+  end
+
+  fn positionals(args)
+    return cli_positionals_value(args)
+  end
+
+  fn flag_int(args, name, fallback)
+    let raw = Cli.flag(args, name, '')
+    if raw == ''
+      return fallback
+    end
+    return parse_int(raw)
+  end
+
+  fn flag_bool(args, name, fallback)
+    if Cli.flag?(args, 'no-' + name)
+      return false
+    end
+    let raw = Cli.flag(args, name, '')
+    if raw == ''
+      if Cli.flag?(args, name)
+        return true
+      end
+      return fallback
+    end
+    return cli_bool_token?(raw, fallback)
+  end
+
+  fn command(args, fallback)
+    let i = 0
+    while i < len(args)
+      let arg = args[i]
+      if !starts_with?(arg, '-')
+        return arg
+      end
+      set i = i + 1
+    end
+    return fallback
+  end
+end
+
+private fn cli_parse_untyped_long(args, i, flags, body)
+  if starts_with?(body, 'no-')
+    return {flags: put(flags, slice(body, 3, len(body) - 3), false), next_i: i}
+  end
+  if i + 1 < len(args) and starts_with?(args[i + 1], '-') and cli_value_token?(args[i + 1])
+    return {flags: put(flags, body, args[i + 1]), next_i: i + 1}
+  end
+  return {flags: put(flags, body, true), next_i: i}
+end
+
+fn cli_parse_value(args)
+  let flags = {}
+  let positionals = []
+  let command = ''
+  let rest = false
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    if rest
+      set positionals = push(positionals, arg)
+      if command == ''
+        set command = arg
+      end
+    elsif arg == '--'
+      set rest = true
+    elsif starts_with?(arg, '--')
+      let body = slice(arg, 2, len(arg) - 2)
+      let at = find(body, '=')
+      if at >= 0
+        set flags = put(flags, slice(body, 0, at), slice(body, at + 1, len(body) - at - 1))
+      else
+        let step = cli_parse_untyped_long(args, i, flags, body)
+        set flags = step.flags
+        set i = step.next_i
+      end
+    elsif starts_with?(arg, '-')
+      set flags = put(flags, slice(arg, 1, len(arg) - 1), true)
+    else
+      set positionals = push(positionals, arg)
+      if command == ''
+        set command = arg
+      end
+    end
+    set i = i + 1
+  end
+  return {kind: 'cli_args', command: command, flags: flags, positionals: positionals, argv: args}
+end
+
+fn cli_parsed_flag_value(parsed, name, fallback)
+  let flags = parsed.flags
+  if has?(flags, name)
+    return flags[name]
+  end
+  return fallback
+end
+
+fn cli_normalize_short_value(short_name)
+  if short_name == nil
+    return ''
+  end
+  let text = '' + short_name
+  if starts_with?(text, '-')
+    return slice(text, 1, len(text) - 1)
+  end
+  return text
+end
+
+fn cli_find_long_option_value(options, name)
+  for option in options
+    if option.name == name
+      return option
+    end
+  end
+  return nil
+end
+
+fn cli_resolve_short_option_value(options, short_key)
+  if short_key == ''
+    return {status: 'none', option: nil}
+  end
+  for option in options
+    if has?(option, 'short')
+      if option.short == short_key
+        return {status: 'found', option: option}
+      end
+    end
+  end
+  if len(short_key) == 1
+    let matched = nil
+    let count = 0
+    for option in options
+      if len(option.name) > 0
+        if slice(option.name, 0, 1) == short_key
+          set matched = option
+          set count = count + 1
+        end
+      end
+    end
+    if count == 1
+      return {status: 'found', option: matched}
+    end
+    if count > 1
+      return {status: 'ambiguous', option: nil}
+    end
+  end
+  return {status: 'none', option: nil}
+end
+
+fn cli_missing_next_option_value?(args, next_index)
+  if next_index >= len(args)
+    return true
+  end
+  let next_arg = args[next_index]
+  if starts_with?(next_arg, '--')
+    return true
+  end
+  if starts_with?(next_arg, '-')
+    if len(next_arg) > 1
+      return !cli_value_token?(next_arg)
+    end
+  end
+  return false
+end
+
+private fn cli_parse_schema_long(args, i, options, flags, body)
+  let at = find(body, '=')
+  if at >= 0
+    let key = slice(body, 0, at)
+    let value = slice(body, at + 1, len(body) - at - 1)
+    let eq_opt = cli_find_long_option_value(options, key)
+    if eq_opt != nil and eq_opt['type'] != 'bool' and eq_opt.required and value == ''
+      return {ok: false, error: cli_result_error_value('missing_option', '--' + eq_opt.name + ' is required'), flags: flags, next_i: i}
+    end
+    return {ok: true, error: nil, flags: put(flags, key, value), next_i: i}
+  end
+  let direct_opt = cli_find_long_option_value(options, body)
+  if direct_opt != nil
+    if direct_opt['type'] == 'bool'
+      return {ok: true, error: nil, flags: put(flags, direct_opt.name, true), next_i: i}
+    end
+    if cli_missing_next_option_value?(args, i + 1)
+      return {ok: false, error: cli_result_error_value('missing_option', '--' + direct_opt.name + ' requires a value'), flags: flags, next_i: i}
+    end
+    return {ok: true, error: nil, flags: put(flags, direct_opt.name, args[i + 1]), next_i: i + 1}
+  end
+  let step = cli_parse_untyped_long(args, i, flags, body)
+  return {ok: true, error: nil, flags: step.flags, next_i: step.next_i}
+end
+
+private fn cli_parse_schema_short(args, i, options, flags, short_body)
+  let eq_at = find(short_body, '=')
+  if eq_at >= 0
+    let short_key = slice(short_body, 0, eq_at)
+    let short_val = slice(short_body, eq_at + 1, len(short_body) - eq_at - 1)
+    let eq_lookup = cli_resolve_short_option_value(options, short_key)
+    if eq_lookup.status == 'ambiguous'
+      return {ok: false, error: cli_result_error_value('invalid_option', '-' + short_key + ' is ambiguous'), flags: flags, next_i: i}
+    end
+    if eq_lookup.status == 'found'
+      let short_opt = eq_lookup.option
+      if short_opt['type'] != 'bool' and short_opt.required and short_val == ''
+        return {ok: false, error: cli_result_error_value('missing_option', '--' + short_opt.name + ' is required'), flags: flags, next_i: i}
+      end
+      return {ok: true, error: nil, flags: put(flags, short_opt.name, short_val), next_i: i}
+    end
+    return {ok: true, error: nil, flags: put(flags, short_key, short_val), next_i: i}
+  end
+  let short_lookup = cli_resolve_short_option_value(options, short_body)
+  if short_lookup.status == 'ambiguous'
+    return {ok: false, error: cli_result_error_value('invalid_option', '-' + short_body + ' is ambiguous'), flags: flags, next_i: i}
+  end
+  if short_lookup.status == 'found'
+    let short_opt = short_lookup.option
+    if short_opt['type'] == 'bool'
+      return {ok: true, error: nil, flags: put(flags, short_opt.name, true), next_i: i}
+    end
+    if cli_missing_next_option_value?(args, i + 1)
+      return {ok: false, error: cli_result_error_value('missing_option', '--' + short_opt.name + ' requires a value'), flags: flags, next_i: i}
+    end
+    return {ok: true, error: nil, flags: put(flags, short_opt.name, args[i + 1]), next_i: i + 1}
+  end
+  return {ok: true, error: nil, flags: put(flags, short_body, true), next_i: i}
+end
+
+fn cli_parse_with_schema_result_value(args, schema)
+  let options = schema.options
+  let flags = {}
+  let positionals = []
+  let command = ''
+  let rest = false
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    if rest
+      set positionals = push(positionals, arg)
+      if command == ''
+        set command = arg
+      end
+    elsif arg == '--'
+      set rest = true
+    elsif starts_with?(arg, '--')
+      let step = cli_parse_schema_long(args, i, options, flags, slice(arg, 2, len(arg) - 2))
+      if !step.ok
+        return step.error
+      end
+      set flags = step.flags
+      set i = step.next_i
+    elsif starts_with?(arg, '-')
+      let step = cli_parse_schema_short(args, i, options, flags, slice(arg, 1, len(arg) - 1))
+      if !step.ok
+        return step.error
+      end
+      set flags = step.flags
+      set i = step.next_i
+    else
+      set positionals = push(positionals, arg)
+      if command == ''
+        set command = arg
+      end
+    end
+    set i = i + 1
+  end
+  return cli_result_ok_value({kind: 'cli_args', command: command, flags: flags, positionals: positionals, argv: args})
+end
+
+module Cli
+  exposes parse, parse_with, parsed_flag, parsed_bool, parsed_int forms: [:qualified, :dotted]
+  fn parse(args)
+    return cli_parse_value(args)
+  end
+
+  fn parse_with(args, schema)
+    let outcome = cli_parse_with_schema_result_value(args, schema)
+    if outcome.ok
+      return outcome.value
+    end
+    return {...cli_parse_value(args), parse_error: outcome}
+  end
+
+  fn parsed_flag(parsed, name, fallback)
+    return cli_parsed_flag_value(parsed, name, fallback)
+  end
+
+  fn parsed_bool(parsed, name, fallback)
+    return cli_bool_token?('' + cli_parsed_flag_value(parsed, name, fallback), fallback)
+  end
+
+  fn parsed_int(parsed, name, fallback)
+    let raw = cli_parsed_flag_value(parsed, name, '')
+    if raw == ''
+      return fallback
+    end
+    return parse_int('' + raw)
+  end
+end
+
+
+module Cli
+  exposes parsed_has?, parsed_positionals forms: [:qualified, :dotted]
+  fn parsed_has?(parsed, name)
+    return has?(parsed.flags, name)
+  end
+
+  fn parsed_positionals(parsed)
+    return parsed.positionals
+  end
+end
+
+module Cli
+  exposes args, current forms: [:qualified]
+  exposes current_with forms: [:qualified, :dotted]
+  fn args()
+    return argv()
+  end
+
+  fn current()
+    return Cli.parse(Cli.args())
+  end
+
+  fn current_with(schema)
+    return Cli.parse_with(Cli.args(), schema)
+  end
+end
+
+fn cli_result_ok_value(value)
+  return Result.ok(value)
+end
+
+fn cli_result_error_value(code, message)
+  return Result.error_with(code, message)
+end
+
+fn cli_int_token?(value)
+  if value == ''
+    return false
+  end
+  let i = 0
+  if slice(value, 0, 1) == '-'
+    set i = 1
+  end
+  if i >= len(value)
+    return false
+  end
+  while i < len(value)
+    let ch = slice(value, i, 1)
+    if ch < '0'
+      return false
+    end
+    if ch > '9'
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+fn cli_bool_text?(value)
+  let token = cli_lower_value('' + value)
+  if token == 'true'
+    return true
+  end
+  if token == 'false'
+    return true
+  end
+  if token == '1'
+    return true
+  end
+  if token == '0'
+    return true
+  end
+  if token == 'yes'
+    return true
+  end
+  if token == 'no'
+    return true
+  end
+  if token == 'on'
+    return true
+  end
+  if token == 'off'
+    return true
+  end
+  return false
+end
+
+fn cli_format_default_value(value)
+  if value == nil
+    return ''
+  end
+  return ' default=' + value
+end
+
+fn cli_option_help_value(option)
+  let value_hint = ''
+  if option['type'] != 'bool'
+    set value_hint = ' <' + option['type'] + '>'
+  end
+  let required = ''
+  if option.required
+    set required = ' required'
+  end
+  let short_prefix = ''
+  if has?(option, 'short')
+    if option.short != ''
+      set short_prefix = '-' + option.short + ', '
+    end
+  end
+  return '  ' + short_prefix + '--' + option.name + value_hint + '  ' + option.description + required + cli_format_default_value(option.default)
+end
+
+fn cli_validate_option_value(parsed, option)
+  let name = option.name
+  let has_value = Cli.parsed_has?(parsed, name)
+  if !has_value
+    if option.required
+      return cli_result_error_value('missing_option', '--' + name + ' is required')
+    end
+    return cli_result_ok_value(option.default)
+  end
+  let raw = Cli.parsed_flag(parsed, name, option.default)
+  if option['type'] == 'int'
+    if !cli_int_token?('' + raw)
+      return cli_result_error_value('invalid_option', '--' + name + ' expects int')
+    end
+    return cli_result_ok_value(parse_int('' + raw))
+  end
+  if option['type'] == 'bool'
+    if type(raw) == 'boolean'
+      return cli_result_ok_value(raw)
+    end
+    if !cli_bool_text?(raw)
+      return cli_result_error_value('invalid_option', '--' + name + ' expects bool')
+    end
+    return cli_result_ok_value(cli_bool_token?('' + raw, false))
+  end
+  return cli_result_ok_value(raw)
+end
+
+module Cli
+  exposes option, option_with_short, option_short, required_option, required_option_with_short, schema, help, validate_option, validate, parse_schema, current_schema, validated_positionals, typed_flag forms: [:qualified, :dotted]
+  fn option(name, value_type, fallback, description)
+    return {kind: 'cli_option', name: name, short: '', type: value_type, default: fallback, description: description, required: false}
+  end
+
+  fn option_with_short(name, short_name, value_type, fallback, description)
+    return {kind: 'cli_option', name: name, short: cli_normalize_short_value(short_name), type: value_type, default: fallback, description: description, required: false}
+  end
+
+  fn option_short(name, short_name, value_type, fallback, description)
+    return Cli.option_with_short(name, short_name, value_type, fallback, description)
+  end
+
+  fn required_option(name, value_type, description)
+    return {kind: 'cli_option', name: name, short: '', type: value_type, default: nil, description: description, required: true}
+  end
+
+  fn required_option_with_short(name, short_name, value_type, description)
+    return {kind: 'cli_option', name: name, short: cli_normalize_short_value(short_name), type: value_type, default: nil, description: description, required: true}
+  end
+
+  fn schema(command, description, options)
+    return {kind: 'cli_schema', command: command, description: description, options: options}
+  end
+
+  fn help(schema)
+    let out = 'Usage: ' + schema.command + " [options]\n" + schema.description + "\nOptions:"
+    for option in schema.options
+      set out = out + "\n" + cli_option_help_value(option)
+    end
+    return out
+  end
+
+  fn validate_option(parsed, option)
+    return cli_validate_option_value(parsed, option)
+  end
+
+  fn validate(parsed, schema)
+    let target = parsed
+    if has?(parsed, 'argv')
+      let reparsed = cli_parse_with_schema_result_value(parsed.argv, schema)
+      if !reparsed.ok
+        return reparsed
+      end
+      set target = reparsed.value
+    else
+      if has?(parsed, 'parse_error')
+        return parsed.parse_error
+      end
+    end
+    let values = {}
+    for option in schema.options
+      let checked = Cli.validate_option(target, option)
+      if !checked.ok
+        return checked
+      end
+      set values = put(values, option.name, checked.value)
+    end
+    return cli_result_ok_value({...target, typed: values})
+  end
+
+  fn parse_schema(args, schema)
+    return Cli.validate(Cli.parse_with(args, schema), schema)
+  end
+
+  fn current_schema(schema)
+    return Cli.parse_schema(Cli.args(), schema)
+  end
+
+  fn validated_positionals(validated)
+    if !validated.ok
+      return []
+    end
+    return validated.value.positionals
+  end
+
+  fn typed_flag(validated, name, fallback)
+    if !validated.ok
+      return fallback
+    end
+    let typed = validated.value.typed
+    if has?(typed, name)
+      return typed[name]
+    end
+    return fallback
+  end
+end
+
+module Cli
+  exposes ok_exit, error_exit, exit_status, usage_error, command_summary forms: [:qualified, :dotted]
+  fn ok_exit(value)
+    return {kind: 'cli_exit', ok: true, status: 0, value: value, error: '', code: 'ok'}
+  end
+
+  fn error_exit(code, message, status)
+    return {kind: 'cli_exit', ok: false, status: status, value: nil, error: message, code: code}
+  end
+
+  fn exit_status(result_value)
+    if result_value.ok
+      return 0
+    end
+    if has?(result_value, 'status')
+      return result_value.status
+    end
+    if has?(result_value, 'code')
+      if result_value.code == 'missing_option'
+        return 64
+      end
+      if result_value.code == 'invalid_option'
+        return 64
+      end
+    end
+    return 1
+  end
+
+  fn usage_error(schema, result_value)
+    return {kind: 'cli_usage_error', command: schema.command, status: Cli.exit_status(result_value), message: result_value.error, usage: Cli.help(schema)}
+  end
+
+  fn command_summary(parsed)
+    return {kind: 'cli_command_summary', command: parsed.command, flags: len(entries(parsed.flags)), positionals: len(parsed.positionals)}
+  end
+end

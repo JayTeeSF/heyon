@@ -1,0 +1,15 @@
+# A line-protocol worker: each request line on stdin is answered at once, while the client keeps stdin open.
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Io'
+
+program
+  let input = Files.open('/dev/stdin', 'read').value
+  let output = Files.open('/dev/stdout', 'write').value
+  let line = Io.read_line(input, 4096)
+  while line.ok and len(line.value.data) > 0
+    let wrote = Io.write_all(output, 'echo ' + Bytes.decode(line.value.data, 'utf-8'))
+    let flushed = Io.flush(output)
+    set line = Io.read_line(input, 4096)
+  end
+end

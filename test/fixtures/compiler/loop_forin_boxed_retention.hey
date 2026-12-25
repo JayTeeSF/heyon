@@ -1,0 +1,55 @@
+# The for-in loop variable's `.obj` slot owns a freshly boxed clone each iteration and needs its own unconditional release; only the slope line falsifies its absence.
+
+program
+  let items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  let total = 0
+
+  let warm = 0
+  while warm < 500
+    for w in items
+      let wrapped = {v: w}
+      set total = total + wrapped.v
+    end
+    set warm = warm + 1
+  end
+
+  let pre_a = Memory.rss_bytes()
+  let outer_a = 0
+  while outer_a < 20000
+    for a in items
+      let boxed_a = {v: a}
+      set total = total + boxed_a.v
+    end
+    set outer_a = outer_a + 1
+  end
+  let post_a = Memory.rss_bytes()
+
+  let pre_b = Memory.rss_bytes()
+  let outer_b = 0
+  while outer_b < 40000
+    for b in items
+      let boxed_b = {v: b}
+      set total = total + boxed_b.v
+    end
+    set outer_b = outer_b + 1
+  end
+  let post_b = Memory.rss_bytes()
+
+  let d_a = post_a - pre_a
+  let d_b = post_b - pre_b
+
+  # (1) SLOPE TO FLOOR across the 200K extra for-in iterations.
+  says (d_b - d_a) < 1600000
+  # (2) ABSOLUTE FLOOR on the 400K-iteration window.
+  says d_b < 4000000
+
+  # (3) VALUES. 500*55 warm + 20000*55 + 40000*55 = 3327500.
+  says total
+
+  # (4) The source collection is only BORROWED, so re-read it after every loop above.
+  let after = 0
+  for c in items
+    set after = after + c
+  end
+  says after
+end

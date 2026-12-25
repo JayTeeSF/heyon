@@ -1,0 +1,68 @@
+# A `for` VARIABLE IS A BOXED VALUE IN A `.obj` SLOT. Reduced from the real-app blocker
+# `if candidate != "" and Files.exists?(candidate)`: the `and`, the facade and the argument were all red
+# herrings -- the identical line lowers when `candidate` is a plain local, and refuses when it is a loop
+# variable, because the loop lowering records kind `bfor` and the COMPARISON gateways tested for `boxed`
+# by spelling. Rows appear over a loop variable and, where the shape allows, over a plain boxed local too,
+# so the invariant is PARITY between the two kinds rather than mere acceptance.
+#
+# Scope note: this fixture exercises ONE gateway -- hey_llvm_boxed_value_operand_value, the boxed compare
+# OPERAND. Other positions that also test the kind by spelling still refuse, deliberately: a
+# `store <boxed local> = <loop var>`, and `<loop var>.length`, which is reached through
+# hey_llvm_boxed_path_value. Wiring that second gateway was tried and REVERTED: it made `.length` lower,
+# but not the way native lowers it (native reads dot_property off the box and coerces; the widened path
+# coerced first and read the property off an int), so it widened emitted bytes past the arms this
+# reduction implicates. Fail-closed is the honest state for it until it can be lowered to native's shape.
+import 'stdlib:Files'
+
+program
+  let items = ['/tmp', '', 'x']
+  let plain = 'x'
+
+  # (1) the blocker shape itself: a literal comparison AND a facade call over the same loop variable
+  let hits = 0
+  for c in items
+    if c != '' and Files.exists?(c)
+      set hits = hits + 1
+    end
+  end
+  says 'hits=' + hits
+
+  # (2) equality and inequality against a literal, over a loop variable
+  let empties = 0
+  let not_x = 0
+  for c in items
+    if c == ''
+      set empties = empties + 1
+    end
+    if c != 'x'
+      set not_x = not_x + 1
+    end
+  end
+  says 'empties=' + empties
+  says 'not_x=' + not_x
+
+  # (3) the same comparison over a plain boxed local -- the control kind, which always lowered
+  if plain == 'x'
+    says 'plain-eq'
+  else
+    says 'plain-ne'
+  end
+
+  # (4) a nil comparison over a loop variable
+  let nonnil = 0
+  for c in items
+    if c != nil
+      set nonnil = nonnil + 1
+    end
+  end
+  says 'nonnil=' + nonnil
+
+  # (5) NEGATIVE CONTROL: the loop variable must still read as its VALUE, not merely as a truth test --
+  # without this, a lowering that compared the wrong slot could satisfy every count above. Printed rather
+  # than concatenated on purpose: `<str local> + <loop var>` has a byte divergence from native that
+  # predates this change (verified identical between this branch and trunk), and folding it in here would
+  # make the byte-identity cell measure someone else's defect.
+  for c in items
+    says c
+  end
+end

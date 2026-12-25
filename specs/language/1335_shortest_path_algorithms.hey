@@ -1,0 +1,56 @@
+spec "Dijkstra Bellman-Ford A-star greedy best-first and Floyd-Warshall agree"
+  expect stdout "4\n[\"A\",\"B\",\"C\",\"D\"]\n4\nfalse\ntrue\n[\"A\",\"B\",\"C\",\"D\"]\ntrue\n[\"A\",\"C\",\"D\"]\n5\n"
+end
+
+import 'stdlib:AdjacencyList'
+import 'stdlib:AdjacencyMatrix'
+import 'stdlib:GraphAlgorithms'
+import 'stdlib:Matrix'
+
+fn heuristic(vertex, goal)
+  if vertex == goal
+    return 0
+  end
+  if vertex == 'A'
+    return 3
+  end
+  if vertex == 'B'
+    return 2
+  end
+  if vertex == 'C'
+    return 1
+  end
+  return 0
+end
+
+program
+  let graph0 = AdjacencyList.empty(true)
+  let graph1 = AdjacencyList.add_edge(graph0, 'A', 'B', 1)
+  let graph2 = AdjacencyList.add_edge(graph1, 'A', 'C', 4)
+  let graph3 = AdjacencyList.add_edge(graph2, 'B', 'C', 2)
+  let graph4 = AdjacencyList.add_edge(graph3, 'B', 'D', 5)
+  let graph5 = AdjacencyList.add_edge(graph4, 'C', 'D', 1)
+
+  let dijkstra = GraphAlgorithms.dijkstra(graph5, 'A')
+  says GraphAlgorithms.distance(dijkstra, 'D', -1)
+  says GraphAlgorithms.path_to(dijkstra, 'D').to_json
+
+  let bellman = GraphAlgorithms.bellman_ford(graph5, 'A')
+  says GraphAlgorithms.distance(bellman, 'D', -1)
+  says bellman.negative_cycle
+
+  let a_star = GraphAlgorithms.a_star(graph5, 'A', 'D', heuristic)
+  says a_star.found
+  says GraphAlgorithms.path_to(a_star, 'D').to_json
+
+  let greedy = GraphAlgorithms.greedy_best_first(graph5, 'A', 'D', heuristic)
+  says greedy.found
+  says GraphAlgorithms.path_to(greedy, 'D').to_json
+
+  let matrix0 = AdjacencyMatrix.empty(['A', 'B', 'C'], true)
+  let matrix1 = AdjacencyMatrix.add_edge(matrix0, 'A', 'B', 3)
+  let matrix2 = AdjacencyMatrix.add_edge(matrix1, 'B', 'C', 2)
+  let matrix3 = AdjacencyMatrix.add_edge(matrix2, 'A', 'C', 10)
+  let all_pairs = GraphAlgorithms.floyd_warshall(matrix3)
+  says Matrix.at(all_pairs.distances, 0, 2, -1)
+end

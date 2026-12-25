@@ -1,0 +1,69 @@
+import 'stdlib:Result'
+
+private fn observed(label, value)
+  says label
+  return value
+end
+
+program
+  let literal = Result.error_with("c\u0000ode", "m\u0000essage")
+  if hex(bytes(Result.code(literal), 'utf-8')) != '63006f6465'
+    fail 'Result literal code lost bytes'
+  end
+  if hex(bytes(Result.message(literal), 'utf-8')) != '6d00657373616765'
+    fail 'Result literal message lost bytes'
+  end
+  says 'PASS literal-full-bytes'
+
+  let code_alias = "c\u0000ode"
+  let message_alias = "m\u0000essage"
+  let dynamic = Result.error_with(observed('CODE', code_alias), observed('MESSAGE', message_alias))
+  if hex(bytes(Result.code(dynamic), 'utf-8')) != '63006f6465'
+    fail 'Result generic code lost bytes'
+  end
+  if hex(bytes(Result.message(dynamic), 'utf-8')) != '6d00657373616765'
+    fail 'Result generic message lost bytes'
+  end
+  if hex(bytes(code_alias, 'utf-8')) != '63006f6465'
+    fail 'Result consumed caller code alias'
+  end
+  if hex(bytes(message_alias, 'utf-8')) != '6d00657373616765'
+    fail 'Result consumed caller message alias'
+  end
+  says 'PASS generic-order-and-aliases'
+
+  let tags = Result.error_with(17, true)
+  if to_json([Result.code(tags), Result.message(tags)]) != '[17,true]'
+    fail 'Result Int or Bool tag changed'
+  end
+  let nil_message = Result.error_with(false, nil)
+  if to_json([Result.code(nil_message), Result.message(nil_message)]) != '[false,null]'
+    fail 'Result Bool or nil tag changed'
+  end
+  let nil_code = Result.error_with(nil, 23)
+  if to_json([Result.code(nil_code), Result.message(nil_code)]) != '[null,23]'
+    fail 'Result nil or Int tag changed'
+  end
+  if tags.ok or tags.value != nil
+    fail 'Result error record semantics changed'
+  end
+  says 'PASS original-tags'
+
+  let code_items = [17, true, nil]
+  let message_items = ['kept', false]
+  let collection = Result.error_with(code_items, message_items)
+  let extracted_code = Result.code(collection)
+  let extracted_message = Result.message(collection)
+  set extracted_code = push(extracted_code, 99)
+  set extracted_message = push(extracted_message, 'new')
+  if to_json(code_items) != '[17,true,null]' or to_json(Result.code(collection)) != '[17,true,null]'
+    fail 'Result code alias value changed'
+  end
+  if to_json(message_items) != '["kept",false]' or to_json(Result.message(collection)) != '["kept",false]'
+    fail 'Result message alias value changed'
+  end
+  if to_json(extracted_code) != '[17,true,null,99]' or to_json(extracted_message) != '["kept",false,"new"]'
+    fail 'Result extracted values did not update independently'
+  end
+  says 'PASS collection-aliases'
+end

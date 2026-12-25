@@ -1,0 +1,46 @@
+import '../../../../stdlib/Files.hey'
+import '../../../../stdlib/Json.hey'
+import '../../../../stdlib/HeyMirFacts.hey'
+import '../../../../stdlib/HeyIr.hey'
+import '../../../../stdlib/HeyMirPhysical.hey'
+
+fn dependency_cycles(cases)
+  let results = []
+  for graph in cases
+    let users = []
+    for id in 0..<len(graph.inputs)
+      set users = push(users, [])
+    end
+    for id in 0..<len(graph.inputs)
+      for input in graph.inputs[id]
+        set users = put(users, input, push(users[input], id))
+      end
+    end
+    set results = push(results, {name: graph.name, cyclic: HeyIr.cyclic_dependencies(graph.inputs, users)})
+  end
+  return results
+end
+
+program
+  let args = argv()
+  if len(args) != 3
+    fail 'usage: mir-facts-driver (cyclic-dependencies|plan-mir) <input> <output>'
+  end
+  let input = Json.decode(Files.read_text(args[1]))
+  let facts = nil
+  if args[0] == 'cyclic-dependencies'
+    set facts = dependency_cycles(input)
+  elsif args[0] == 'plan-mir'
+    let planned = HeyMirPhysical.lower_module(input)
+    if !planned.ok
+      fail to_json(planned.error)
+    end
+    set facts = planned.value
+  else
+    fail 'unknown MIR test driver command'
+  end
+  let written = Files.write_atomic(args[2], to_json(facts))
+  if !written.ok
+    fail written.error
+  end
+end

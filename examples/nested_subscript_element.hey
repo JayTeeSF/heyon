@@ -1,0 +1,57 @@
+spec 'an element fetched through a nested subscript renders by its own type'
+  expect stdout "c0\nAc1\nB12\nCc1\nDc1\nv0\nEc0\nFc1\nGv\n"
+end
+
+# CORPUS ANCHOR for a nested subscript (`cards[pick[i]]`), spec 1276.
+#
+# This example exists so the full-corpus two-lane byte-identity survey can SEE
+# the shape at all. Before it was added not one of the 104 corpus members
+# carried a subscript inside a subscript -- and the survey was green and blind
+# while the shipping lane printed `0` where `c0` belonged, and then (after
+# 460a made the key dispatch honest) aborted on the same line. A shape no
+# corpus member holds is a shape no survey can defend; that is the same
+# lesson the mixed-precedence anchor (spec 1270) and the unary-minus anchor
+# (spec 1273) were added for.
+#
+# `cards[pick[i]]` is not exotic. It is the ordinary spelling of "the item
+# this index points at" -- the external reporter's app indexes a card list by
+# a decoded position on every request.
+#
+# Keep this file to shapes both emitters LOWER, not merely agree to refuse:
+# the survey's bar is byte-identical IR and a fail-closed example counts
+# against it. So the rows here stay inside the accepted set of the runtime-key
+# arm -- an int literal or another accepted path inside the bracket. An i64
+# LOCAL inside the nested bracket is deliberately NOT here: it still refuses,
+# loudly, and specs/language/1276 pins that refusal.
+
+program
+  let d = {'pick': [0, 1, 2], 'cards': ['c0', 'c1', 'c2'], 'nums': [10, 11, 12], 'deep': {'j': 1}, 'objs': [{'k': 'v0'}], 'obj': {'k': 'v'}, 'name': 'k'}
+  let n = 1
+
+  # A nested subscript in every payload position the emitters lower
+  # separately: a bare says, a prefixed concat, and an int element that must
+  # still render as its digits.
+  says d.cards[d.pick[0]]
+  says 'A' + d.cards[d.pick[1]]
+  says 'B' + d.nums[d.pick[2]]
+
+  # A runtime key nested inside a runtime key, and the one-level form beside
+  # it for contrast.
+  says 'C' + d.cards[d.pick[d.deep.j]]
+  says 'D' + d.cards[d.deep.j]
+
+  # An OBJECT element out of the same nested read, then a field off it.
+  says d.objs[d.pick[0]].k
+
+  # The statically-known routes, unchanged: a literal index and an i64-local
+  # index.
+  says 'E' + d.cards[0]
+  says 'F' + d.cards[n]
+
+  # A boxed STRING key on an object -- a different arm again, kept on its own
+  # line. These rows stay as separate `says` payloads ON PURPOSE: each one is a
+  # distinct lowering shape the two-lane survey compares, and folding them into
+  # one heredoc-backed print would route the whole group through the interpolation
+  # path instead and stop exercising the say-payload arm at all.
+  says 'G' + d.obj[d.name]
+end

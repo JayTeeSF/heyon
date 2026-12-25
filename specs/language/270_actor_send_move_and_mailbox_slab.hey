@@ -1,0 +1,23 @@
+spec 'actor send move and mailbox slab'
+  expect stdout "done\ndone\ntrue\ntrue\ntrue\n"
+end
+
+actor sink
+  receive msg
+  says 'done'
+  exit
+end
+
+program
+  let ignored = reset_allocations()
+  let a = spawn sink
+  let b = spawn sink
+  send a, {kind: 'first'}
+  send b, {kind: 'second'}
+  join a
+  join b
+  let stats = allocations()
+  says stats['send_moves'] >= 2
+  says stats['message_allocs'] >= 1
+  says stats['message_returns'] >= 2
+end

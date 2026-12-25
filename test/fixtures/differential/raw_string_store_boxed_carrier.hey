@@ -1,0 +1,31 @@
+# A String local replaced by one checked call, where the callee's checked
+# result makes the String carrier keep the local boxed: the replacement must
+# keep the boxed path and still retire every String it makes.
+fn key_of(unit, function)
+  return (unit + '') + '.' + (function + '')
+end
+
+fn carrier(present, unit, function)
+  let target = ''
+  if present
+    set target = key_of(unit, function)
+  end
+  return {ok: true, target: target}
+end
+
+program
+  let count = 1
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let total = 0
+  let i = 0
+  while i < count
+    let found = carrier(true, 1, 23)
+    let missing = carrier(false, 4, 56)
+    set total = total + len(found.target) + len(missing.target)
+    set i = i + 1
+  end
+  says total
+end

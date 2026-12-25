@@ -1,0 +1,25 @@
+spec 'tour jobs add receipts and results'
+  expect stdout "thumbs/cover.jpg\ncompleted=1\n"
+end
+
+import 'stdlib:Jobs'
+worker Thumbnail(image)
+  return {path: 'thumbs/' + image.id + '.jpg'}
+end
+
+program
+  let Thumbnails = Jobs.define('TourThumbnails', Thumbnail, count: 2, capacity: 8)
+  let receipt = Thumbnails.enqueue({id: 'cover'})
+  if !receipt.accepted
+    fail 'tour job queue is full'
+  end
+
+  let result = Jobs.result(Thumbnails, receipt, 5000)
+  if !result.ok
+    fail result.error
+  end
+
+  says result.value.path
+  says 'completed=' + Thumbnails.status().completed
+  let stopped = Thumbnails.stop()
+end

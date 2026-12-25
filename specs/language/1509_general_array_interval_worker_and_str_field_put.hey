@@ -1,0 +1,185 @@
+# Symmetric IntArray/FloatArray/BoolArray empty-seed HIR inference, bitwise
+# interval LFP, entry-guard recursive worker specialization, and unboxed
+# Int/Float/Bool/String record & map puts.
+
+spec 'symmetric typed array workers and unboxed scalar/String container puts preserve COW semantics'
+  expect stdout "PASS: symmetric typed array workers and unboxed scalar/String container puts\n"
+end
+
+import 'stdlib:Text'
+
+fn append_pair(items, x)
+  let out = push(items, x)
+  return push(out, x + 1)
+end
+
+fn run_empty_seed_chain(limit)
+  let seed = []
+  let acc = append_pair(seed, 2)
+  let i = 0
+  while i < limit
+    set acc = push(acc, (i * 7 + 3) % 1024)
+    set i = i + 1
+  end
+  let lo = 0
+  let hi = len(acc) - 1
+  while lo < hi
+    let tmp = acc[lo]
+    set acc = put(acc, lo, acc[hi] & 511)
+    set acc = put(acc, hi, tmp & 511)
+    set lo = lo + 1
+    set hi = hi - 1
+  end
+  let total = 0
+  let j = 0
+  while j < len(acc)
+    set total = total + acc[j]
+    set j = j + 1
+  end
+  return total
+end
+
+fn slot_free?(placed, depth, cand)
+  let idx = 0
+  while idx < depth
+    let prev = placed[idx]
+    if prev == cand or (prev - idx) == (cand - depth) or (prev + idx) == (cand + depth)
+      return 0
+    end
+    set idx = idx + 1
+  end
+  return 1
+end
+
+fn count_arrangements(placed, depth)
+  if depth == 6
+    return 1
+  end
+  let ways = 0
+  let cand = 0
+  while cand < 6
+    if slot_free?(placed, depth, cand) == 1
+      set placed = put(placed, depth, cand)
+      set ways = ways + count_arrangements(placed, depth + 1)
+    end
+    set cand = cand + 1
+  end
+  return ways
+end
+
+fn append_float_pair(items, x)
+  let out = push(items, x)
+  return push(out, x + 1.0)
+end
+
+fn scale_float_prefix(vals, idx)
+  if idx == 8
+    return push(vals, 2.5)
+  end
+  let next = put(vals, idx, vals[idx] * 0.5 + 1.0)
+  return scale_float_prefix(next, idx + 1)
+end
+
+fn check_float_array_worker()
+  let vals = []
+  let i = 0
+  while i < 6
+    set vals = push(vals, to_f(i))
+    set i = i + 1
+  end
+  set vals = append_float_pair(vals, 6.0)
+  let scaled = scale_float_prefix(vals, 0)
+  if len(vals) != 8 or vals[0] != 0.0 or len(scaled) != 9
+    fail 'FloatArray worker violated COW or length'
+  end
+  let sum = 0.0
+  let j = 0
+  while j < len(scaled)
+    set sum = sum + scaled[j]
+    set j = j + 1
+  end
+  if sum != 24.5
+    fail 'unexpected FloatArray worker sum: ' + to_s(sum)
+  end
+end
+
+fn append_bool_pair(items, flag)
+  let out = push(items, flag)
+  return push(out, !flag)
+end
+
+fn flip_bool_prefix(flags, idx)
+  if idx == 8
+    return push(flags, true)
+  end
+  let next = put(flags, idx, !flags[idx])
+  return flip_bool_prefix(next, idx + 1)
+end
+
+fn check_bool_array_worker()
+  let flags = []
+  let i = 0
+  while i < 6
+    set flags = push(flags, (i % 2) == 0)
+    set i = i + 1
+  end
+  set flags = append_bool_pair(flags, true)
+  let flipped = flip_bool_prefix(flags, 0)
+  if len(flags) != 8 or !flags[0] or len(flipped) != 9 or flipped[0] or !flipped[1]
+    fail 'BoolArray worker violated COW or values'
+  end
+  let trues = 0
+  let j = 0
+  while j < len(flipped)
+    if flipped[j]
+      set trues = trues + 1
+    end
+    set j = j + 1
+  end
+  if trues != 5
+    fail 'unexpected BoolArray true count: ' + to_s(trues)
+  end
+end
+
+fn check_typed_puts_cow()
+  let prefix = 'hdr'
+  let val_a = prefix + '-alpha'
+  let val_b = prefix + '-beta'
+  let rec1 = {kind: val_a, count: 10, ratio: 1.25, active: true}
+  let rec2 = {...rec1, kind: val_b, count: 20, ratio: 3.5, active: false}
+  if rec1.kind != 'hdr-alpha' or rec1.count != 10 or rec1.ratio != 1.25 or !rec1.active
+    fail 'record typed field put mutated shared base'
+  end
+  if rec2.kind != 'hdr-beta' or rec2.count != 20 or rec2.ratio != 3.5 or rec2.active
+    fail 'record typed field put produced wrong values'
+  end
+  let k_str = Text.lower('X-Trace-Id')
+  let k_flt = Text.lower('X-Weight')
+  let k_bol = Text.lower('X-Cached')
+  let m1 = put({}, k_str, val_a)
+  let m2 = put(m1, k_flt, 6.25)
+  let m3 = put(m2, k_bol, true)
+  let m4 = put(put(put(m3, k_str, 'override'), k_flt, 8.5), k_bol, false)
+  if m1[k_str] != 'hdr-alpha' or has?(m1, k_flt) or m2[k_flt] != 6.25 or has?(m2, k_bol) or !m3[k_bol]
+    fail 'map typed String-key put mutated shared receiver'
+  end
+  if m4[k_str] != 'override' or m4[k_flt] != 8.5 or m4[k_bol]
+    fail 'map typed String-key overwrite mismatch'
+  end
+end
+
+program
+  let sum_val = run_empty_seed_chain(32)
+  if sum_val == 0
+    fail 'unexpected zero array interval sum'
+  end
+  let board = [0, 0, 0, 0, 0, 0]
+  let ways = count_arrangements(board, 0)
+  if ways != 4 or board[0] != 0
+    fail 'unexpected arrangement count or mutated caller array: ' + to_s(ways)
+  end
+  check_float_array_worker()
+  check_bool_array_worker()
+  check_typed_puts_cow()
+  says 'PASS: symmetric typed array workers and unboxed scalar/String container puts'
+end

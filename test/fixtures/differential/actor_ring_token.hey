@@ -1,0 +1,50 @@
+# A ring of 200 actors passes one token 20,000 hops, then a stop token
+# goes once around the ring and every node exits.
+actor ring_node
+  state next = nil
+  state seen = 0
+  receive msg
+  if next == nil
+    set next = msg
+  else
+    set seen = seen + 1
+    if msg == -1
+      send next, -1
+      exit
+    else
+      if msg > 0
+        send next, msg - 1
+      else
+        says 'token finished'
+        send next, -1
+        exit
+      end
+    end
+  end
+end
+
+program
+  let n = 200
+  let nodes = []
+  let i = 0
+  while i < n
+    let node = spawn ring_node
+    set nodes = push(nodes, node)
+    set i = i + 1
+  end
+  set i = 0
+  while i < n
+    let target = nodes[i]
+    let following = nodes[(i + 1) % n]
+    send target, following
+    set i = i + 1
+  end
+  let first = nodes[0]
+  send first, 20000
+  set i = 0
+  while i < n
+    join nodes[i]
+    set i = i + 1
+  end
+  says 'joined ' + n
+end

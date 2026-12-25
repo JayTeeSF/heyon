@@ -1,0 +1,39 @@
+spec 'llvm errors result Jobs packages facade backend'
+  expect stdout "api.hey:3:2: missing name\nvalidation_failed\nemail: invalid\n2\ntrue\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\ncards\ncompleted\nAda\n"
+end
+
+import 'stdlib:Jobs'
+import '../../stdlib/Errors.hey'
+import '../../stdlib/Result.hey'
+import '../../stdlib/Re.hey'
+import '../../stdlib/Process.hey'
+import '../../stdlib/Crypto.hey'
+import '../../stdlib/Packages.hey'
+
+worker EchoWorker(message)
+  return message
+end
+
+program
+  let sha_file = file('build/sha809.txt', 'w')
+  write sha_file, 'abc'
+  let err = Errors.source('api.hey', 3, 2, 'missing name')
+  says Errors.format(err)
+  let bad = Errors.validation_result([Errors.validation('email', 'invalid')])
+  says Result.code(bad)
+  says Result.message(bad)
+  let match = Re.find('xxabc', 'a.c')
+  says match.index
+  says Process.ok?(['/bin/echo', 'ok'])
+  says Result.value(Crypto.sha256_file('build/sha809.txt'))
+  let manifest = Packages.manifest('cards', '1.2.3', ['cards'])
+  let registry = Packages.registry([manifest])
+  let found = Packages.lookup(registry, 'cards', '1.2.3')
+  says Result.value(found).name
+  let Echoes = Jobs.define('Echoes', EchoWorker, count: 1, capacity: 4)
+  let receipt = Echoes.enqueue({name: 'Ada'})
+  let outcome = Jobs.result(Echoes, receipt, 1000)
+  says outcome['status']
+  says outcome['value']['name']
+  let stopped = Echoes.stop()
+end

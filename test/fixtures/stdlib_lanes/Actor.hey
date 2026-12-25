@@ -1,0 +1,47 @@
+# Every public member of stdlib Actor (local request/reply ingress), printed identically on the three lanes.
+import 'stdlib:Actor'
+import 'stdlib:Json'
+
+actor counter()
+  state total = 0
+  receive request
+  if request.body == 'nested'
+    let nested = Actor.call(0, nil, 50)
+    let replied = Actor.reply(request.reply_id, nested.code)
+  else
+    if request.body == 'twice'
+      let first = Actor.reply(request.reply_id, 'first')
+      let second = Actor.reply(request.reply_id, 'second')
+      let ignored = Actor.reply(request.reply_id, second)
+    else
+      if request.body == 'silent'
+        set total = total + 0
+      else
+        set total = total + request.body
+        let replied = Actor.reply(request.reply_id, {total: total, kind: request.kind})
+      end
+    end
+  end
+end
+
+program
+  let owner = spawn counter
+  let first = Actor.call(owner, 2, 1000)
+  says Json.encode(first)
+  let second = Actor.call(owner, 3, 1000)
+  says second.ok
+  says Json.encode(second.value)
+  let nested = Actor.call(owner, 'nested', 1000)
+  says nested.value
+  let twice = Actor.call(owner, 'twice', 1000)
+  says twice.value
+  let silent = Actor.call(owner, 'silent', 100)
+  says silent.ok
+  says silent.code
+  let invalid = Actor.call(0, nil, 1000)
+  says invalid.ok
+  says invalid.code
+  says Actor.reply(-1, 'nobody')
+  says Actor.reply(999999, 'late')
+  stop owner
+end

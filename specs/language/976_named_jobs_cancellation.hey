@@ -1,0 +1,23 @@
+spec 'worker-backed Jobs support cancellation requests without reply actors'
+  expect stdout "cancel_requested\ncancelled\nfirst\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+worker SlowWorker(message)
+  sleep message.delay
+  return message.value
+end
+
+program
+  let Slow = Jobs.define('Slow', SlowWorker, count: 1, capacity: 4)
+  let first = Slow.enqueue({delay: 100, value: 'first'})
+  let second = Slow.enqueue({delay: 1, value: 'second'})
+  let cancellation = Jobs.cancel(Slow, second)
+  let second_result = Jobs.result(Slow, second, 1000)
+  let first_result = Jobs.result(Slow, first, 1000)
+
+  says cancellation.status
+  says second_result.status
+  says first_result.value
+  says Slow.stop()
+end

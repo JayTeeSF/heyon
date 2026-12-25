@@ -1,0 +1,56 @@
+spec 'object key order is insertion order and survives round-trip, clone and reinsert'
+  expect stdout "{\"a\":1}\n{\"zebra\":1,\"apple\":2,\"middle\":3}\n[\"zebra\",\"apple\",\"middle\"]\n[\"zebra\",\"apple\",\"middle\"]\n{\"zebra\":1,\"apple\":2,\"middle\":3,\"omega\":4}\n{\"zebra\":99,\"apple\":2,\"middle\":3}\n{\"zebra\":1,\"apple\":88,\"middle\":3,\"extra\":5}\n{\"zebra\":1,\"middle\":3}\n{\"apple\":2,\"middle\":3,\"zebra\":7}\n46\n[\"k00\",\"k01\",\"k02\",\"k03\",\"k04\",\"k05\",\"k06\",\"k07\",\"k08\",\"k09\",\"k10\",\"k11\",\"k12\",\"k13\",\"k14\",\"k15\",\"k16\",\"k17\",\"k18\",\"k19\",\"k20\",\"k21\",\"k22\",\"k23\",\"k24\",\"k25\",\"k26\",\"k27\",\"k28\",\"k29\",\"k30\",\"k31\",\"k32\",\"k33\",\"k34\",\"k35\",\"k36\",\"k37\",\"k38\",\"k39\",\"k40\",\"k41\",\"k42\",\"k43\",\"k44\",\"k45\"]\n[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45]\n[\"k00\",\"k01\",\"k02\",\"k03\",\"k04\",\"k05\",\"k06\",\"k07\",\"k08\",\"k09\",\"k10\",\"k11\",\"k12\",\"k13\",\"k14\",\"k15\",\"k16\",\"k17\",\"k18\",\"k19\",\"k20\",\"k21\",\"k22\",\"k23\",\"k24\",\"k25\",\"k26\",\"k27\",\"k28\",\"k29\",\"k30\",\"k31\",\"k32\",\"k33\",\"k34\",\"k35\",\"k36\",\"k37\",\"k38\",\"k39\",\"k40\",\"k41\",\"k42\",\"k43\",\"k44\",\"k45\"]\n999\n{\"a\":0,\"b\":1,\"c\":2,\"d\":3,\"e\":4,\"f\":5,\"g\":6,\"h\":7,\"i\":8}\n"
+end
+
+# Object key order is insertion order and observable on to_json/keys/values/entries; overwriting an existing key keeps its ORIGINAL position, while delete-then-reinsert moves it to the end.
+
+import '../../stdlib/Json.hey'
+
+program
+  # ---- positive control: this spec can print, and to_json is faithful ----
+  says to_json({a: 1})
+
+  # ---- insertion order is NOT sorted order ----
+  let unsorted = {zebra: 1, apple: 2, middle: 3}
+  says to_json(unsorted)
+  says to_json(keys(unsorted))
+
+  # ---- order survives an encode/decode round trip ----
+  says to_json(keys(Json.decode(to_json(unsorted))))
+
+  # ---- order survives a clone (put builds a derived copy) ----
+  says to_json(put(unsorted, 'omega', 4))
+
+  # ---- DUPLICATE-KEY OVERWRITE KEEPS THE ORIGINAL POSITION: 'zebra' stays first ----
+  says to_json(put(unsorted, 'zebra', 99))
+  says to_json(merge(unsorted, {apple: 88, extra: 5}))
+
+  # ---- delete preserves the relative order of the survivors ----
+  says to_json(del(unsorted, 'apple'))
+
+  # ---- delete-then-reinsert moves the key to the END (it is a new insert) ----
+  says to_json(put(del(unsorted, 'zebra'), 'zebra', 7))
+
+  # ---- order holds past the initial capacity bucket and past 32 entries ----
+  let wide = {k00: 0, k01: 1, k02: 2, k03: 3, k04: 4, k05: 5, k06: 6, k07: 7,
+              k08: 8, k09: 9, k10: 10, k11: 11, k12: 12, k13: 13, k14: 14,
+              k15: 15, k16: 16, k17: 17, k18: 18, k19: 19, k20: 20, k21: 21,
+              k22: 22, k23: 23, k24: 24, k25: 25, k26: 26, k27: 27, k28: 28,
+              k29: 29, k30: 30, k31: 31, k32: 32, k33: 33, k34: 34, k35: 35,
+              k36: 36, k37: 37, k38: 38, k39: 39, k40: 40, k41: 41, k42: 42,
+              k43: 43, k44: 44, k45: 45}
+  says len(wide)
+  says to_json(keys(wide))
+  says to_json(values(wide))
+
+  # a mid-array overwrite in a >32 entry object still holds its position
+  says to_json(keys(put(wide, 'k23', 999)))
+  says get(put(wide, 'k23', 999), 'k23')
+
+  # ---- order survives a put chain that crosses every growth boundary ----
+  let grown = {}
+  for k in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']
+    set grown = put(grown, k, len(grown))
+  end
+  says to_json(grown)
+end

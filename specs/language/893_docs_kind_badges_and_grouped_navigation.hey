@@ -1,0 +1,30 @@
+spec 'all docs visibly distinguish user developer and agent audiences'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Result'
+
+program
+  let src = 'build/docs-kind-badges-src'
+  let user = Files.write_text(src + '/docs/README.md', '# User page')
+  let developer = Files.write_text(src + '/docs/humans/design/runtime.md', '# Developer page')
+  let agent = Files.write_text(src + '/docs/agents/in-progress.md', '# Agent page')
+  let generated = Docs.generate(['--source', src, '--out', 'build/docs-kind-badges-site', '--kind', 'all', '--theme', 'plain', '--no-cdn', '--jobs', '2'])
+  if Result.error?(generated)
+    fail Result.message(generated)
+  end
+
+  let index = Files.read_text('build/docs-kind-badges-site/index.html')
+  let user_html = Files.read_text('build/docs-kind-badges-site/docs__index_doc.html')
+  let developer_html = Files.read_text('build/docs-kind-badges-site/docs__humans__design__runtime.html')
+  let agent_html = Files.read_text('build/docs-kind-badges-site/docs__agents__in-progress.html')
+
+  says find(index, 'Hey developer documentation') >= 0
+  says find(index, 'Human maintainer documentation') >= 0
+  says find(index, 'Agent handoff documentation') >= 0
+  says find(user_html, 'data-doc-kind="user"') >= 0
+  says find(developer_html, 'data-doc-kind="developer"') >= 0
+  says find(agent_html, 'data-doc-kind="agent"') >= 0
+end

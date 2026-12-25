@@ -1,0 +1,24 @@
+spec 'source ZIP application validates exact inventory before pruning a checkout'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let regression_script = Files.read_text('test/regression_source_zip_fail_fast.sh')
+  let verifier = Files.read_text('test/run_current_version_verify.sh')
+  let regression_gate = Text.index_of(verifier, "run 'source ZIP fail-fast regression'")
+  let current_slice_exit = Text.index_of(verifier, "if [ \"$scope\" = '--current-slice' ]")
+  says Text.contains?(regression_script, 'zip -q -g') and Text.contains?(regression_script, 'malformed_zip_fixture_strategy=central_directory') and regression_gate >= 0 and current_slice_exit > regression_gate
+
+  let installer = Files.read_text('libexec/hey-apply-source-zip')
+  let inventory = Text.index_of(installer, 'unzip -Z1 "$archive"')
+  let extraction = Text.index_of(installer, 'unzip -q "$archive" -d "$stage"')
+  let pruning = Text.index_of(installer, 'comm -23 "$tracked_before" "$archive_files"')
+  says inventory >= 0 and extraction > inventory and pruning > extraction
+  says Text.contains?(installer, 'suspiciously small source archive') and Text.contains?(installer, 'archive file inventory is empty') and Text.contains?(installer, 'case-colliding entries') and Text.contains?(installer, 'archive is missing exact-case canonical module')
+
+  let emitter = Files.read_text('tools/hey_zip_source.hey')
+  says Text.contains?(emitter, 'unzip -p "$archive" libexec/hey-apply-source-zip') and Text.contains?(emitter, '"$installer" "$archive" --repo "$PWD"')
+end

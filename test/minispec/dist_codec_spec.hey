@@ -1,0 +1,52 @@
+# Round-trip + bounds coverage for the distributed transport's real codec seam
+# (module `Codec`, stdlib/Codec.hey). Formerly exercised the local DistCodec shim;
+# now adapted to Codec's contract API: with_limit(limits, key, value) is 3-arg over
+# an explicit immutable limits record, and the element-count bound is max_collection.
+spec 'distributed codec'
+  expect stdout "codec round-trip: 7 passed, 0 failed\ncodec bounds: 4 passed, 0 failed\n"
+end
+
+import 'stdlib:Minispec'
+import 'stdlib:Codec'
+import 'stdlib:Result'
+import 'stdlib:Net'
+import 'stdlib:Io'
+
+# Encode then decode; returns the decoded value (fails loudly on codec error).
+fn rt(v)
+  let e = Codec.encode(v)
+  let d = Codec.decode(Result.value(e), Codec.default_limits())
+  return Result.value(d)
+end
+
+program
+  let s1 = Minispec.suite('codec round-trip')
+  set s1 = Minispec.to_equal(s1, 'nil', rt(nil), nil)
+  set s1 = Minispec.to_equal(s1, 'bool', rt(true), true)
+  set s1 = Minispec.to_equal(s1, 'negative int', rt(-98765), -98765)
+  set s1 = Minispec.to_equal(s1, 'string', rt('héllo'), 'héllo')
+  set s1 = Minispec.to_equal(s1, 'array', rt([1, 'a', true, nil]), [1, 'a', true, nil])
+  set s1 = Minispec.to_equal(s1, 'object', rt({a: 1, b: 'x'}), {a: 1, b: 'x'})
+  set s1 = Minispec.to_equal(s1, 'nested', rt({req: 5, to: {n: 'B', a: 9}, body: [1, [2, 3]]}), {req: 5, to: {n: 'B', a: 9}, body: [1, [2, 3]]})
+  Minispec.report(s1)
+
+  let s2 = Minispec.suite('codec bounds')
+  # depth limit rejects an over-deep structure. Codec limits are an immutable
+  # record; override exactly one field off default_limits() via with_limit.
+  let deep = {a: {b: {c: {d: {e: 1}}}}}
+  let tight = Codec.with_limit(Codec.default_limits(), 'max_depth', 2)
+  let e = Codec.encode(deep)
+  set s2 = Minispec.to_be_error(s2, 'depth limit enforced', Codec.decode(Result.value(e), tight))
+  # element limit rejects an over-wide array (Codec's element bound is max_collection).
+  let wide = Codec.encode([1, 2, 3, 4, 5])
+  let few = Codec.with_limit(Codec.default_limits(), 'max_collection', 2)
+  set s2 = Minispec.to_be_error(s2, 'element limit enforced', Codec.decode(Result.value(wide), few))
+  # non-serializable value -> Err(not_serializable) (io handle nested in a struct).
+  let ls = Net.listen('127.0.0.1', 0, {})
+  let handle = ls['value']['listener']
+  set s2 = Minispec.to_equal(s2, 'not_serializable code', Result.code(Codec.encode({sock: handle})), 'not_serializable')
+  Io.close(handle)
+  # with_limit overrides exactly one field (3-arg contract form).
+  set s2 = Minispec.to_equal(s2, 'with_limit overrides one field', Codec.with_limit(Codec.default_limits(), 'max_depth', 3).max_depth, 3)
+  Minispec.report(s2)
+end

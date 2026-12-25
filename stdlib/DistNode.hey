@@ -1,0 +1,333 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: node lifecycle and actor routing are Hey implementations, with no native facade
+
+# DistNode — node identity (with incarnation), lifecycle, the inbound serve
+# loop, and remote-monitor delivery for the distributed substrate (v0).
+#
+# NodeId is IMMUTABLE and carries an INCARNATION: a fresh cryptographic id per
+# process start, so a restarted machine/process is NOT the same logical runtime
+# (a stale RemotePid whose node_incarnation differs is detectably stale). There
+# is NO magical singleton — Node.start(config) returns an explicit node value;
+# the caller owns its listener/peer sockets (an io-handle cannot cross the actor
+# boundary, so socket IO stays in the owning context — see DistTransport).
+#
+# SCOPE (v0): the "registry" here is the LOCAL actor registry (actor_id ->
+# mailbox) used for ROUTING ONLY. Cluster-global registry / whereis / spaces /
+# distributed jobs are a LATER acceptance boundary and are intentionally absent.
+#
+# MONITOR SEMANTICS: DOWN / NODE_DOWN mean the runtime OBSERVED loss of the peer
+# connection (EOF / reset / truncation). Partition and death are observationally
+# indistinguishable — this reports suspicion of loss, and never claims perfect
+# failure detection. Monitors only (no remote links in v0).
+
+import 'stdlib:DistTransport'
+import 'stdlib:Codec'
+import 'stdlib:DistRemote'
+import 'stdlib:Crypto'
+import 'stdlib:Result'
+import 'stdlib:Time'
+import 'stdlib:Actor'
+
+private fn node_new_incarnation()
+  let r = Crypto.random_bytes(16)
+  if r['ok']
+    return 'inc-' + hex(r['value'])
+  end
+  return 'inc-' + Time.now_ns()
+end
+
+private fn node_cfg(config, key, fallback)
+  if has?(config, key)
+    return config[key]
+  end
+  return fallback
+end
+
+module Node
+  exposes start, id, name, incarnation, alive?, stop, identity, out_cap_of, heartbeat_ms_of, stats forms: [:qualified, :dotted]
+  # config (immutable data — no hidden singleton):
+  #   {name, host, listen_port, advertised_host, advertised_port,
+  #    seeds, heartbeat_ms, out_cap, app, build}
+  fn start(config)
+    let host = node_cfg(config, 'host', '127.0.0.1')
+    let adv_host = node_cfg(config, 'advertised_host', host)
+    let adv_port = node_cfg(config, 'advertised_port', node_cfg(config, 'listen_port', 0))
+    let id = {
+      kind: 'node_id',
+      name: node_cfg(config, 'name', 'node'),
+      host: adv_host,
+      port: adv_port,
+      incarnation: node_new_incarnation()
+    }
+    return {
+      kind: 'node',
+      id: id,
+      config: config,
+      app: node_cfg(config, 'app', 'hey-dist'),
+      build: node_cfg(config, 'build', 'v0'),
+      heartbeat_ms: node_cfg(config, 'heartbeat_ms', 1000),
+      out_cap: node_cfg(config, 'out_cap', 1024),
+      alive: true
+    }
+  end
+
+  fn id(node)
+    return node.id
+  end
+
+  fn name(node)
+    return node.id.name
+  end
+
+  fn incarnation(node)
+    return node.id.incarnation
+  end
+
+  fn alive?(node)
+    return node.alive
+  end
+
+  fn stop(node)
+    return put(node, 'alive', false)
+  end
+
+  # App/build identity a peer must match at handshake (D9).
+  fn identity(node)
+    return {app: node.app, build: node.build}
+  end
+
+  fn out_cap_of(node)
+    return node.out_cap
+  end
+
+  fn heartbeat_ms_of(node)
+    return node.heartbeat_ms
+  end
+
+  # Per-connection observability counters (D20). In v0 stats live on each peer;
+  # an aggregate is the sum across a node's peers.
+  fn stats(peer)
+    return peer.stats
+  end
+end
+
+# --- dispatch table for the serve loop -------------------------------------
+# dispatch = {handlers: {name: fn(request_body)->reply_body},   # for Remote.call
+#             actors:   {name: local_pid_int}}                  # send and call
+module Node
+  exposes dispatch, dispatch_actor_timeout, route_call, answer_call, dispatch_incarnation, route_send forms: [:qualified, :dotted]
+  fn dispatch(handlers, actors)
+    return {kind: 'dist_dispatch', handlers: handlers, actors: actors, node_incarnation: nil, actor_call_timeout_ms: 1000}
+  end
+
+  # The ordinary socket-owning serve context waits, never the actor handler.
+  # A timeout does not cancel the actor's work; the outcome remains unknown.
+  fn dispatch_actor_timeout(dispatch, timeout_ms)
+    return put(dispatch, 'actor_call_timeout_ms', timeout_ms)
+  end
+
+  fn route_call(dispatch, to, body)
+    # Named function handlers retain precedence. Registered actors receive the
+    # same local Actor.call envelope as ordinary callers, owning their state.
+    if has?(dispatch.handlers, to)
+      let handler = dispatch.handlers[to]
+      return Result.ok(handler(body))
+    end
+    if has?(dispatch.actors, to)
+      return Actor.call(dispatch.actors[to], body, dispatch.actor_call_timeout_ms)
+    end
+    return Result.error_with('no_handler', 'remote call target is not registered')
+  end
+
+  # Correlation stays on the connection; Actor.call's local reply id never
+  # crosses the wire. A handler's returned Result is ordinary reply data.
+  fn answer_call(peer, request_id, outcome)
+    let envelope = Remote.envelope_reply(request_id, outcome.value)
+    if Result.error?(outcome)
+      set envelope = Remote.envelope_error(request_id, Result.code(outcome), Result.message(outcome))
+    end
+    let encoded = Codec.encode(envelope)
+    if Result.error?(encoded)
+      return encoded
+    end
+    let sent = DistTransport.send_frame(peer, DistTransport.frame(DistTransport.ft_data(), 0, Result.value(encoded)))
+    if Result.error?(sent)
+      return sent
+    end
+    let event = 'answered'
+    if Result.error?(outcome)
+      if Result.code(outcome) == 'stale_incarnation'
+        set event = 'stale_incarnation'
+      else
+        set event = 'call_error'
+      end
+    end
+    return Result.ok({peer: Result.value(sent), event: event, done: false})
+  end
+
+  # Bind the LOCAL node's incarnation so serve_once REJECTS a frame addressed to a
+  # DIFFERENT incarnation. A restarted node is a NEW logical runtime, so a stale
+  # RemotePid(B#1) reused against B#2 must NOT deliver. nil (the default) disables
+  # the check (e.g. hand-crafted frames / unaddressed envelopes).
+  fn dispatch_incarnation(dispatch, node_incarnation)
+    return put(dispatch, 'node_incarnation', node_incarnation)
+  end
+
+  # Resolve a 'send' target (name or int pid) to a local pid and deliver the
+  # body to its mailbox. Returns the routed pid, or -1 if unresolved.
+  fn route_send(dispatch, to, body)
+    let target = -1
+    if type(to) == 'integer'
+      set target = to
+    else
+      if has?(dispatch.actors, to)
+        set target = dispatch.actors[to]
+      end
+    end
+    if target >= 0
+      send_pid(target, body)
+    end
+    return target
+  end
+end
+
+private fn node_serve_envelope(cur, dispatch, env)
+  if type(env) != 'object' or !has?(env, 'm')
+    return Result.ok({peer: cur, event: 'invalid_envelope', done: false})
+  end
+  if (env.m == 'call' or env.m == 'send') and (!has?(env, 'to') or !has?(env, 'body'))
+    return Result.ok({peer: cur, event: 'invalid_envelope', done: false})
+  end
+  if env.m == 'call' and (!has?(env, 'request_id') or type(env.request_id) != 'string' or env.request_id == '')
+    return Result.ok({peer: cur, event: 'invalid_envelope', done: false})
+  end
+  # Stale-incarnation rejection: a frame addressed to a DIFFERENT node
+  # incarnation than ours is a stale RemotePid from a prior process start of a
+  # peer that has since restarted. Do NOT route it to a local actor/handler — a
+  # restarted node is a new logical runtime, so the old pid must not resurrect.
+  let want_inc = dispatch.node_incarnation
+  if want_inc != nil and has?(env, 'to_incarnation') and env.to_incarnation != nil and env.to_incarnation != want_inc
+    if env.m == 'call'
+      return Node.answer_call(cur, env.request_id, Result.error_with('stale_incarnation', 'remote call targets a different node incarnation'))
+    end
+    return Result.ok({peer: cur, event: 'stale_incarnation', target: -1, done: false})
+  end
+  if env.m == 'send'
+    let routed = Node.route_send(dispatch, env.to, env.body)
+    return Result.ok({peer: cur, event: 'delivered', target: routed, done: false})
+  end
+  if env.m == 'call'
+    return Node.answer_call(cur, env.request_id, Node.route_call(dispatch, env.to, env.body))
+  end
+  # A stray 'reply' arriving server-side has no synchronous waiter in v0.
+  return Result.ok({peer: cur, event: 'unrouted', done: false})
+end
+
+module Node
+  exposes serve_once, run_server forms: [:qualified, :dotted]
+  # Handle exactly one inbound frame on a server peer.
+  # Returns Result<{peer, event, done}>. `done` is true on BYE/close.
+  # A recv error surfaces as Result.error (the driver treats it as node-down).
+  fn serve_once(peer, dispatch)
+    let got = DistTransport.recv_frame(peer)
+    if Result.error?(got)
+      return got
+    end
+    let gv = Result.value(got)
+    let cur = gv.peer
+    let f = gv.frame
+
+    if f.ftype == DistTransport.ft_bye()
+      return Result.ok({peer: DistTransport.close(cur), event: 'bye', done: true})
+    end
+    if f.ftype == DistTransport.ft_heartbeat()
+      return Result.ok({peer: cur, event: 'heartbeat', done: false})
+    end
+    if f.ftype != DistTransport.ft_data()
+      return Result.ok({peer: cur, event: 'ignored', done: false})
+    end
+
+    let dec = Codec.decode(f.payload, Codec.default_limits())
+    if Result.error?(dec)
+      return Result.ok({peer: DistTransport.record_decode_failure(cur), event: 'decode_failed', done: false})
+    end
+    return node_serve_envelope(cur, dispatch, Result.value(dec))
+  end
+
+  # Serve inbound frames until BYE/close or `max_frames` handled. On a transport
+  # error (EOF/reset/truncation) returns Result.error with the peer attached in
+  # the value so the driver can fire node-down monitors.
+  fn run_server(peer, dispatch, max_frames)
+    let cur = peer
+    let n = 0
+    while n < max_frames
+      let step = Node.serve_once(cur, dispatch)
+      if Result.error?(step)
+        return Result.error_value(Result.code(step), Result.message(step), cur)
+      end
+      let sv = Result.value(step)
+      set cur = sv.peer
+      if sv.done
+        return Result.ok(cur)
+      end
+      set n = n + 1
+    end
+    return Result.ok(cur)
+  end
+end
+
+# --- remote monitor delivery (D6) ------------------------------------------
+module Node
+  exposes down_message, node_down_message, notify_node_down forms: [:qualified, :dotted]
+  fn down_message(remote_pid, reason)
+    return {kind: 'DOWN', remote_pid: remote_pid, reason: reason}
+  end
+
+  fn node_down_message(node_id, reason)
+    return {kind: 'NODE_DOWN', node_id: node_id, reason: reason}
+  end
+
+  # Deliver NODE_DOWN (and a DOWN per monitored remote_pid) to each local watcher
+  # actor pid. This REUSES ordinary local actor messaging (send_pid) — the same
+  # machinery as local monitors; it reports OBSERVED loss, not a death proof.
+  fn notify_node_down(watcher_pids, node_id, monitored_remote_pids, reason)
+    let ndown = Node.node_down_message(node_id, reason)
+    for w in watcher_pids
+      send_pid(w, ndown)
+      for rp in monitored_remote_pids
+        send_pid(w, Node.down_message(rp, reason))
+      end
+    end
+    return true
+  end
+end
+
+# --- Distributed.monitor (D6): monitors BEFORE links (no remote links in v0) --
+module Distributed
+  exposes monitor, fire forms: [:qualified, :dotted]
+  # Register a local watcher actor's interest in a remote pid / its node.
+  # Returns an immutable monitor record. Delivery happens when the owning driver
+  # OBSERVES connection loss and calls Node.notify_node_down (or the convenience
+  # Distributed.fire below). Death vs. partition are indistinguishable — this is
+  # loss/suspicion, never a perfect failure detector.
+  fn monitor(watcher_pid, remote_pid)
+    return {
+      kind: 'remote_monitor',
+      watcher_pid: watcher_pid,
+      remote_pid: remote_pid,
+      node_id: {name: remote_pid.node_name, host: remote_pid.node_host, port: remote_pid.node_port, incarnation: remote_pid.node_incarnation}
+    }
+  end
+
+  # Fire every monitor in `monitors` that watches the lost node, delivering
+  # NODE_DOWN + a DOWN(remote_pid) to each watcher. `reason` is a suspicion code
+  # (e.g. 'connection_closed', 'reset', 'truncated_frame').
+  fn fire(monitors, node_name, reason)
+    for m in monitors
+      if m.node_id.name == node_name
+        Node.notify_node_down([m.watcher_pid], m.node_id, [m.remote_pid], reason)
+      end
+    end
+    return true
+  end
+end

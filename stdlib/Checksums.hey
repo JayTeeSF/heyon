@@ -1,0 +1,646 @@
+# Pure-Hey checksum, hash, endian, and binary buffer primitives for compression and archive formats.
+
+import 'stdlib:Bytes'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+private fn chk_hex_digit(n)
+  return Text.slice('0123456789abcdef', n & 15, 1)
+end
+
+private fn chk_hex_byte(b)
+  let v = b & 255
+  return Text.slice('0123456789abcdef', v >> 4, 1) + Text.slice('0123456789abcdef', v & 15, 1)
+end
+
+private fn chk_build_hex_table()
+  let tbl = []
+  let i = 0
+  while i < 256
+    set tbl = push(tbl, chk_hex_digit(i >> 4) + chk_hex_digit(i & 15))
+    set i = i + 1
+  end
+  return tbl
+end
+
+private fn chk_build_crc32_table()
+  let tbl = []
+  let i = 0
+  while i < 256
+    let c = i
+    let k = 0
+    while k < 8
+      if (c & 1) != 0
+        set c = (c >> 1) ^ 3988292384
+      else
+        set c = c >> 1
+      end
+      set k = k + 1
+    end
+    set tbl = push(tbl, c)
+    set i = i + 1
+  end
+  return tbl
+end
+
+private fn chk_build_crc64_tables()
+  let tbl_lo = []
+  let tbl_hi = []
+  let i = 0
+  while i < 256
+    let lo = i
+    let hi = 0
+    let k = 0
+    while k < 8
+      let bit = lo & 1
+      set lo = (lo >> 1) | ((hi & 1) << 31)
+      set hi = hi >> 1
+      if bit != 0
+        set lo = lo ^ 3615952706
+        set hi = hi ^ 3379320725
+      end
+      set k = k + 1
+    end
+    set tbl_lo = push(tbl_lo, lo)
+    set tbl_hi = push(tbl_hi, hi)
+    set i = i + 1
+  end
+  return {lo: tbl_lo, hi: tbl_hi}
+end
+
+private fn chk_u64_add(a_lo, a_hi, b_lo, b_hi)
+  let s_lo = a_lo + b_lo
+  let carry = s_lo >> 32
+  let r_lo = s_lo & 4294967295
+  let r_hi = (a_hi + b_hi + carry) & 4294967295
+  return [r_lo, r_hi]
+end
+
+private fn chk_u64_sub(a_lo, a_hi, b_lo, b_hi)
+  let inv_lo = b_lo ^ 4294967295
+  let inv_hi = b_hi ^ 4294967295
+  let s1 = chk_u64_add(a_lo, a_hi, inv_lo, inv_hi)
+  return chk_u64_add(s1[0], s1[1], 1, 0)
+end
+
+private fn chk_u64_mul(a_lo, a_hi, b_lo, b_hi)
+  let a0 = a_lo & 65535
+  let a1 = (a_lo >> 16) & 65535
+  let a2 = a_hi & 65535
+  let a3 = (a_hi >> 16) & 65535
+  let b0 = b_lo & 65535
+  let b1 = (b_lo >> 16) & 65535
+  let b2 = b_hi & 65535
+  let b3 = (b_hi >> 16) & 65535
+
+  let c0 = a0 * b0
+  let r0 = c0 & 65535
+  let c1 = (c0 >> 16) + a0 * b1 + a1 * b0
+  let r1 = c1 & 65535
+  let c2 = (c1 >> 16) + a0 * b2 + a1 * b1 + a2 * b0
+  let r2 = c2 & 65535
+  let c3 = (c2 >> 16) + a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+  let r3 = c3 & 65535
+  return [r0 | (r1 << 16), r2 | (r3 << 16)]
+end
+
+private fn chk_u64_rotl(lo, hi, r)
+  let n_lo = ((lo << r) & 4294967295) | (hi >> (32 - r))
+  let n_hi = ((hi << r) & 4294967295) | (lo >> (32 - r))
+  return [n_lo, n_hi]
+end
+
+private fn chk_xxh64_round(acc_lo, acc_hi, inp_lo, inp_hi)
+  # P2 = 0xC2B2AE3D27D4EB4F, P1 = 0x9E3779B185EBCA87
+  let m = chk_u64_mul(inp_lo, inp_hi, 668265295, 3266489917)
+  let s = chk_u64_add(acc_lo, acc_hi, m[0], m[1])
+  let rt = chk_u64_rotl(s[0], s[1], 31)
+  return chk_u64_mul(rt[0], rt[1], 2246822535, 2654435761)
+end
+
+private fn chk_xxh64_merge_round(acc_lo, acc_hi, val_lo, val_hi)
+  let r = chk_xxh64_round(0, 0, val_lo, val_hi)
+  let x_lo = acc_lo ^ r[0]
+  let x_hi = acc_hi ^ r[1]
+  let m = chk_u64_mul(x_lo, x_hi, 2246822535, 2654435761)
+  # P4 = 0x85EBCA77C2B2AE63
+  return chk_u64_add(m[0], m[1], 3266489955, 2246822519)
+end
+
+private fn chk_pair_to_signed_i64(lo, hi)
+  let pos_hi = hi & 2147483647
+  let val = pos_hi * 4294967296 + lo
+  if (hi & 2147483648) != 0
+    return val + (0 - 9223372036854775807 - 1)
+  end
+  return val
+end
+
+private fn chk_pair_to_hex(lo, hi)
+  let tbl = chk_build_hex_table()
+  let hi_hex = tbl[(hi >> 24) & 255] + tbl[(hi >> 16) & 255] + tbl[(hi >> 8) & 255] + tbl[hi & 255]
+  let lo_hex = tbl[(lo >> 24) & 255] + tbl[(lo >> 16) & 255] + tbl[(lo >> 8) & 255] + tbl[lo & 255]
+  return hi_hex + lo_hex
+end
+
+private fn chk_has_nul?(s)
+  return Bytes.find_byte(bytes(s), 0, 0) >= 0
+end
+
+private fn chk_read_le32(arr, pos)
+  return arr[pos] | (arr[pos + 1] << 8) | (arr[pos + 2] << 16) | (arr[pos + 3] << 24)
+end
+
+private fn chk_xxh64_stripes(arr, start, count, seed_lo, seed_hi)
+  let s_p1 = chk_u64_add(seed_lo, seed_hi, 2246822535, 2654435761)
+  let v1_init = chk_u64_add(s_p1[0], s_p1[1], 668265295, 3266489917)
+  let v2_init = chk_u64_add(seed_lo, seed_hi, 668265295, 3266489917)
+  let v4_init = chk_u64_sub(seed_lo, seed_hi, 2246822535, 2654435761)
+  let v1_lo = v1_init[0]
+  let v1_hi = v1_init[1]
+  let v2_lo = v2_init[0]
+  let v2_hi = v2_init[1]
+  let v3_lo = seed_lo
+  let v3_hi = seed_hi
+  let v4_lo = v4_init[0]
+  let v4_hi = v4_init[1]
+  let off = 0
+  while off + 32 <= count
+    let p = start + off
+    let r1 = chk_xxh64_round(v1_lo, v1_hi, chk_read_le32(arr, p), chk_read_le32(arr, p + 4))
+    set v1_lo = r1[0]
+    set v1_hi = r1[1]
+    let r2 = chk_xxh64_round(v2_lo, v2_hi, chk_read_le32(arr, p + 8), chk_read_le32(arr, p + 12))
+    set v2_lo = r2[0]
+    set v2_hi = r2[1]
+    let r3 = chk_xxh64_round(v3_lo, v3_hi, chk_read_le32(arr, p + 16), chk_read_le32(arr, p + 20))
+    set v3_lo = r3[0]
+    set v3_hi = r3[1]
+    let r4 = chk_xxh64_round(v4_lo, v4_hi, chk_read_le32(arr, p + 24), chk_read_le32(arr, p + 28))
+    set v4_lo = r4[0]
+    set v4_hi = r4[1]
+    set off = off + 32
+  end
+  let rt1 = chk_u64_rotl(v1_lo, v1_hi, 1)
+  let rt2 = chk_u64_rotl(v2_lo, v2_hi, 7)
+  let rt3 = chk_u64_rotl(v3_lo, v3_hi, 12)
+  let rt4 = chk_u64_rotl(v4_lo, v4_hi, 18)
+  let s12 = chk_u64_add(rt1[0], rt1[1], rt2[0], rt2[1])
+  let s34 = chk_u64_add(rt3[0], rt3[1], rt4[0], rt4[1])
+  let stot = chk_u64_add(s12[0], s12[1], s34[0], s34[1])
+  let m1 = chk_xxh64_merge_round(stot[0], stot[1], v1_lo, v1_hi)
+  let m2 = chk_xxh64_merge_round(m1[0], m1[1], v2_lo, v2_hi)
+  let m3 = chk_xxh64_merge_round(m2[0], m2[1], v3_lo, v3_hi)
+  let m4 = chk_xxh64_merge_round(m3[0], m3[1], v4_lo, v4_hi)
+  return [m4[0], m4[1], off]
+end
+
+private fn chk_xxh64_tail(arr, start, count, off, h_lo, h_hi)
+  while count - off >= 8
+    let p = start + off
+    let k1 = chk_xxh64_round(0, 0, chk_read_le32(arr, p), chk_read_le32(arr, p + 4))
+    set off = off + 8
+    let rt = chk_u64_rotl(h_lo ^ k1[0], h_hi ^ k1[1], 27)
+    let ml = chk_u64_mul(rt[0], rt[1], 2246822535, 2654435761)
+    let ad = chk_u64_add(ml[0], ml[1], 3266489955, 2246822519)
+    set h_lo = ad[0]
+    set h_hi = ad[1]
+  end
+  if count - off >= 4
+    let w32 = chk_read_le32(arr, start + off)
+    set off = off + 4
+    let kp = chk_u64_mul(w32, 0, 2246822535, 2654435761)
+    let rt = chk_u64_rotl(h_lo ^ kp[0], h_hi ^ kp[1], 23)
+    let ml = chk_u64_mul(rt[0], rt[1], 668265295, 3266489917)
+    let ad = chk_u64_add(ml[0], ml[1], 2654435833, 374761393)
+    set h_lo = ad[0]
+    set h_hi = ad[1]
+  end
+  while off < count
+    let bp = chk_u64_mul(arr[start + off], 0, 374761413, 668265263)
+    set off = off + 1
+    let rt = chk_u64_rotl(h_lo ^ bp[0], h_hi ^ bp[1], 11)
+    let ml = chk_u64_mul(rt[0], rt[1], 2246822535, 2654435761)
+    set h_lo = ml[0]
+    set h_hi = ml[1]
+  end
+  return [h_lo, h_hi]
+end
+
+private fn chk_xxh64_avalanche(h_lo, h_hi)
+  # Avalanche: h ^= h >> 33; h *= P2; h ^= h >> 29; h *= P3; h ^= h >> 32
+  let av1 = chk_u64_mul(h_lo ^ (h_hi >> 1), h_hi, 668265295, 3266489917)
+  let a_lo = av1[0]
+  let a_hi = av1[1]
+  let shr29_lo = (a_lo >> 29) | ((a_hi & 536870911) << 3)
+  let shr29_hi = a_hi >> 29
+  let av2 = chk_u64_mul(a_lo ^ shr29_lo, a_hi ^ shr29_hi, 2654435833, 374761393)
+  return [av2[0] ^ av2[1], av2[1]]
+end
+
+module Checksums
+  exposes default_max_output, high_bit32, fill_ints, input_to_ints, bytes_to_ints, ints_to_bytes, read_le16, read_le24, read_le32, read_be16, read_be32, push_le16, push_le24, push_le32, push_be32, crc32_table, crc32_ints_with_table, crc32_ints, crc32, adler32_ints, adler32, crc64_xz_le8_ints, crc64_xz_hex, crc64_xz, xxh64_pair_ints, xxh64_low32_ints, xxh64_hex, xxh64, sha256_bytes, has_nul_path?, read_file_bytes_limit, write_file_bytes_mode forms: [:qualified]
+
+  fn default_max_output()
+    return 536870912
+  end
+
+  fn high_bit32(v)
+    let r = 0
+    let cur = v >> 1
+    while cur > 0
+      set r = r + 1
+      set cur = cur >> 1
+    end
+    return r
+  end
+
+  fn fill_ints(count, val)
+    let out = []
+    let i = 0
+    while i < count
+      set out = push(out, val)
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn bytes_to_ints(b)
+    let n = len(b)
+    let out = []
+    let i = 0
+    while i < n
+      set out = push(out, Bytes.at(b, i))
+      set i = i + 1
+    end
+    return out
+  end
+
+  fn input_to_ints(data)
+    let kind = type(data)
+    if kind == 'bytes'
+      return {ok: true, value: Checksums.bytes_to_ints(data)}
+    end
+    if kind == 'string'
+      let n = len(data)
+      let out = []
+      let i = 0
+      while i < n
+        set out = push(out, Text.byte_at(data, i))
+        set i = i + 1
+      end
+      return {ok: true, value: out}
+    end
+    return {ok: false, value: []}
+  end
+
+  fn ints_to_bytes(arr, start, count)
+    if count <= 0
+      return from_hex('')
+    end
+    let chunks = []
+    let pos = 0
+    while pos < count
+      let sub_len = count - pos
+      if sub_len > 2048
+        set sub_len = 2048
+      end
+      let acc = ''
+      let j = 0
+      while j < sub_len
+        set acc = acc + chk_hex_byte(arr[start + pos + j])
+        set j = j + 1
+      end
+      set chunks = push(chunks, acc)
+      set pos = pos + sub_len
+    end
+    return from_hex(Text.join(chunks, ''))
+  end
+
+  fn read_le16(arr, pos)
+    return arr[pos] | (arr[pos + 1] << 8)
+  end
+
+  fn read_le24(arr, pos)
+    return arr[pos] | (arr[pos + 1] << 8) | (arr[pos + 2] << 16)
+  end
+
+  fn read_le32(arr, pos)
+    return arr[pos] | (arr[pos + 1] << 8) | (arr[pos + 2] << 16) | (arr[pos + 3] << 24)
+  end
+
+  fn read_be16(arr, pos)
+    return (arr[pos] << 8) | arr[pos + 1]
+  end
+
+  fn read_be32(arr, pos)
+    return (arr[pos] << 24) | (arr[pos + 1] << 16) | (arr[pos + 2] << 8) | arr[pos + 3]
+  end
+
+  fn push_le16(arr, v)
+    let out = push(arr, v & 255)
+    return push(out, (v >> 8) & 255)
+  end
+
+  fn push_le24(arr, v)
+    let out = push(arr, v & 255)
+    set out = push(out, (v >> 8) & 255)
+    return push(out, (v >> 16) & 255)
+  end
+
+  fn push_le32(arr, v)
+    let out = push(arr, v & 255)
+    set out = push(out, (v >> 8) & 255)
+    set out = push(out, (v >> 16) & 255)
+    return push(out, (v >> 24) & 255)
+  end
+
+  fn push_be32(arr, v)
+    let out = push(arr, (v >> 24) & 255)
+    set out = push(out, (v >> 16) & 255)
+    set out = push(out, (v >> 8) & 255)
+    return push(out, v & 255)
+  end
+
+  fn crc32_table()
+    return chk_build_crc32_table()
+  end
+
+  fn crc32_ints_with_table(tbl, arr, start, count)
+    if count <= 0
+      return 0
+    end
+    let c = 4294967295
+    let i = 0
+    while i < count
+      set c = tbl[(c ^ arr[start + i]) & 255] ^ (c >> 8)
+      set i = i + 1
+    end
+    return c ^ 4294967295
+  end
+
+  fn crc32_ints(arr, start, count)
+    if count <= 0
+      return 0
+    end
+    let tbl = chk_build_crc32_table()
+    return Checksums.crc32_ints_with_table(tbl, arr, start, count)
+  end
+
+  fn crc32(data)
+    let kind = type(data)
+    if kind == 'array'
+      return Checksums.crc32_ints(data, 0, len(data))
+    end
+    let tbl = chk_build_crc32_table()
+    if kind == 'bytes'
+      let n = len(data)
+      if n == 0
+        return 0
+      end
+      let c = 4294967295
+      let i = 0
+      while i < n
+        set c = tbl[(c ^ Bytes.at(data, i)) & 255] ^ (c >> 8)
+        set i = i + 1
+      end
+      return c ^ 4294967295
+    end
+    if kind == 'string'
+      let n = len(data)
+      if n == 0
+        return 0
+      end
+      let c = 4294967295
+      let i = 0
+      while i < n
+        set c = tbl[(c ^ Text.byte_at(data, i)) & 255] ^ (c >> 8)
+        set i = i + 1
+      end
+      return c ^ 4294967295
+    end
+    fail 'Checksums.crc32 expects Bytes, String, or byte Array'
+  end
+
+  fn adler32_ints(arr, start, count)
+    let s1 = 1
+    let s2 = 0
+    let pos = 0
+    while pos < count
+      let chunk = count - pos
+      if chunk > 5552
+        set chunk = 5552
+      end
+      let i = 0
+      while i < chunk
+        set s1 = s1 + arr[start + pos + i]
+        set s2 = s2 + s1
+        set i = i + 1
+      end
+      set s1 = s1 % 65521
+      set s2 = s2 % 65521
+      set pos = pos + chunk
+    end
+    return (s2 << 16) | s1
+  end
+
+  fn adler32(data)
+    let kind = type(data)
+    if kind == 'array'
+      return Checksums.adler32_ints(data, 0, len(data))
+    end
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      fail 'Checksums.adler32 expects Bytes, String, or byte Array'
+    end
+    return Checksums.adler32_ints(conv.value, 0, len(conv.value))
+  end
+
+  fn crc64_xz_le8_ints(arr, start, count)
+    if count <= 0
+      return [0, 0, 0, 0, 0, 0, 0, 0]
+    end
+    let tbls = chk_build_crc64_tables()
+    let tbl_lo = tbls.lo
+    let tbl_hi = tbls.hi
+    let lo = 4294967295
+    let hi = 4294967295
+    let i = 0
+    while i < count
+      let idx = (lo ^ arr[start + i]) & 255
+      set lo = ((lo >> 8) | ((hi & 255) << 24)) ^ tbl_lo[idx]
+      set hi = (hi >> 8) ^ tbl_hi[idx]
+      set i = i + 1
+    end
+    set lo = lo ^ 4294967295
+    set hi = hi ^ 4294967295
+    return [
+      lo & 255, (lo >> 8) & 255, (lo >> 16) & 255, (lo >> 24) & 255,
+      hi & 255, (hi >> 8) & 255, (hi >> 16) & 255, (hi >> 24) & 255
+    ]
+  end
+
+  fn crc64_xz_hex(data)
+    let arr = data
+    if type(data) != 'array'
+      let conv = Checksums.input_to_ints(data)
+      if !conv.ok
+        fail 'Checksums.crc64_xz_hex expects Bytes, String, or byte Array'
+      end
+      set arr = conv.value
+    end
+    let le8 = Checksums.crc64_xz_le8_ints(arr, 0, len(arr))
+    let lo = Checksums.read_le32(le8, 0)
+    let hi = Checksums.read_le32(le8, 4)
+    return chk_pair_to_hex(lo, hi)
+  end
+
+  fn crc64_xz(data)
+    let arr = data
+    if type(data) != 'array'
+      let conv = Checksums.input_to_ints(data)
+      if !conv.ok
+        fail 'Checksums.crc64_xz expects Bytes, String, or byte Array'
+      end
+      set arr = conv.value
+    end
+    let le8 = Checksums.crc64_xz_le8_ints(arr, 0, len(arr))
+    let lo = Checksums.read_le32(le8, 0)
+    let hi = Checksums.read_le32(le8, 4)
+    return chk_pair_to_signed_i64(lo, hi)
+  end
+
+  fn xxh64_pair_ints(arr, start, count, seed_lo, seed_hi)
+    # P1=(2246822535, 2654435761), P2=(668265295, 3266489917), P3=(2654435833, 374761393)
+    # P4=(3266489955, 2246822519), P5=(374761413, 668265263)
+    let h_lo = 0
+    let h_hi = 0
+    let off = 0
+    if count >= 32
+      let striped = chk_xxh64_stripes(arr, start, count, seed_lo, seed_hi)
+      set h_lo = striped[0]
+      set h_hi = striped[1]
+      set off = striped[2]
+    else
+      let sp5 = chk_u64_add(seed_lo, seed_hi, 374761413, 668265263)
+      set h_lo = sp5[0]
+      set h_hi = sp5[1]
+    end
+    let add_len = chk_u64_add(h_lo, h_hi, count & 4294967295, (count >> 32) & 4294967295)
+    let tailed = chk_xxh64_tail(arr, start, count, off, add_len[0], add_len[1])
+    return chk_xxh64_avalanche(tailed[0], tailed[1])
+  end
+
+  fn xxh64_low32_ints(arr, start, count)
+    let p = Checksums.xxh64_pair_ints(arr, start, count, 0, 0)
+    return p[0]
+  end
+
+  fn xxh64_hex(data, seed)
+    let arr = data
+    if type(data) != 'array'
+      let conv = Checksums.input_to_ints(data)
+      if !conv.ok
+        fail 'Checksums.xxh64_hex expects Bytes, String, or byte Array'
+      end
+      set arr = conv.value
+    end
+    let s_lo = seed & 4294967295
+    let s_hi = (seed >> 32) & 4294967295
+    let p = Checksums.xxh64_pair_ints(arr, 0, len(arr), s_lo, s_hi)
+    return chk_pair_to_hex(p[0], p[1])
+  end
+
+  fn xxh64(data, seed)
+    let arr = data
+    if type(data) != 'array'
+      let conv = Checksums.input_to_ints(data)
+      if !conv.ok
+        fail 'Checksums.xxh64 expects Bytes, String, or byte Array'
+      end
+      set arr = conv.value
+    end
+    let s_lo = seed & 4294967295
+    let s_hi = (seed >> 32) & 4294967295
+    let p = Checksums.xxh64_pair_ints(arr, 0, len(arr), s_lo, s_hi)
+    return chk_pair_to_signed_i64(p[0], p[1])
+  end
+
+  fn sha256_bytes(data)
+    let kind = type(data)
+    if kind == 'bytes' or kind == 'string'
+      return from_hex(Crypto.sha256_text(data))
+    end
+    if kind == 'array'
+      return from_hex(Crypto.sha256_text(Checksums.ints_to_bytes(data, 0, len(data))))
+    end
+    fail 'Checksums.sha256_bytes expects Bytes, String, or byte Array'
+  end
+
+  fn has_nul_path?(path)
+    if type(path) != 'string'
+      return true
+    end
+    return chk_has_nul?(path)
+  end
+
+  fn read_file_bytes_limit(path, max_len)
+    if type(path) != 'string' or len(path) == 0 or chk_has_nul?(path)
+      return Result.error_with('file_invalid_path', 'file: invalid or empty path')
+    end
+    let meta = Files.metadata(path)
+    if !meta.exists
+      return Result.error_with('file_read_failed', 'file: failed to open input file')
+    end
+    let file_size = meta.size
+    if meta.symlink
+      if len(meta.real_path) == 0
+        return Result.error_with('file_read_failed', 'file: failed to open input file')
+      end
+      let rmeta = Files.metadata(meta.real_path)
+      if !rmeta.exists or rmeta.type != 'file'
+        return Result.error_with('file_read_failed', 'file: failed to open input file')
+      end
+      set file_size = rmeta.size
+    else
+      if meta.type != 'file'
+        return Result.error_with('file_read_failed', 'file: failed to open input file')
+      end
+    end
+    if file_size > max_len
+      return Result.error_with('file_too_large', 'file: input exceeds size limit')
+    end
+    return Result.ok(Files.read_bytes(path))
+  end
+
+  fn write_file_bytes_mode(path, data_bytes, mode)
+    if type(path) != 'string' or len(path) == 0 or chk_has_nul?(path)
+      return Result.error_with('file_invalid_path', 'file: invalid or empty output path')
+    end
+    let parent = Files.dirname(path)
+    if parent != '' and parent != '.' and parent != '/'
+      let mk = Files.ensure_dir(parent)
+      if !mk.ok
+        return Result.error_with('file_mkdir_failed', 'file: failed to create parent directories')
+      end
+    end
+    let opened = Files.open(path, 'write')
+    if !opened.ok
+      return Result.error_with('file_write_failed', 'file: failed to open output file for writing')
+    end
+    let h = opened.value
+    let wr = Files.write_all(h, data_bytes)
+    let fl = Files.flush(h)
+    let sy = Files.sync(h)
+    let cl = Files.close(h)
+    if !wr.ok or !fl.ok or !cl.ok
+      return Result.error_with('file_write_failed', 'file: failed writing output bytes')
+    end
+    if mode > 0
+      let ch = Files.chmod(path, mode & 4095)
+    end
+    return Result.ok(path)
+  end
+end

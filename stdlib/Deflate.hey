@@ -1,0 +1,1339 @@
+# Pure-Hey Raw DEFLATE compression and decompression (RFC 1951).
+
+import 'stdlib:Checksums'
+import 'stdlib:Result'
+
+private fn def_len_base_table()
+  return [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+  ]
+end
+
+private fn def_len_extra_table()
+  return [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+  ]
+end
+
+private fn def_dist_base_table()
+  return [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577
+  ]
+end
+
+private fn def_dist_extra_table()
+  return [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+  ]
+end
+
+private fn def_cl_order_table()
+  return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+end
+
+private fn def_make_tables()
+  return {
+    len_base: def_len_base_table(),
+    len_extra: def_len_extra_table(),
+    dist_base: def_dist_base_table(),
+    dist_extra: def_dist_extra_table(),
+    cl_order: def_cl_order_table()
+  }
+end
+
+private fn def_check_kraft?(count, max_allowed_bits, active, max_b, single_sym)
+  let left = 1
+  let b = 1
+  while b <= max_allowed_bits
+    set left = (left << 1) - count[b]
+    if left < 0
+      return false
+    end
+    set b = b + 1
+  end
+  if left > 0 and !(active == 1 and max_b == 1 and single_sym >= 0)
+    return false
+  end
+  return true
+end
+
+private fn def_build_huff_syms(lengths, start_off, num_syms, count, active)
+  let offs = Checksums.fill_ints(16, 0)
+  let b = 1
+  while b < 15
+    set offs = put(offs, b + 1, offs[b] + count[b])
+    set b = b + 1
+  end
+  let syms = Checksums.fill_ints(active, 0)
+  let i = 0
+  while i < num_syms
+    let ln = lengths[start_off + i]
+    if ln > 0
+      let dst = offs[ln]
+      set syms = put(syms, dst, i)
+      set offs = put(offs, ln, dst + 1)
+    end
+    set i = i + 1
+  end
+  return syms
+end
+
+private fn def_build_huff(lengths, start_off, num_syms, max_allowed_bits, allow_empty)
+  let count = Checksums.fill_ints(16, 0)
+  let active = 0
+  let max_b = 0
+  let single_sym = -1
+  let i = 0
+  while i < num_syms
+    let ln = lengths[start_off + i]
+    if ln > max_allowed_bits
+      return {ok: false, bl_cnt: count, syms: [], max_bits: 0, is_empty: true}
+    end
+    if ln > 0
+      set count = put(count, ln, count[ln] + 1)
+      set active = active + 1
+      set single_sym = i
+      if ln > max_b
+        set max_b = ln
+      end
+    end
+    set i = i + 1
+  end
+  if active == 0
+    return {ok: allow_empty, bl_cnt: count, syms: [], max_bits: 0, is_empty: true}
+  end
+  if !def_check_kraft?(count, max_allowed_bits, active, max_b, single_sym)
+    return {ok: false, bl_cnt: count, syms: [], max_bits: 0, is_empty: true}
+  end
+  let syms = def_build_huff_syms(lengths, start_off, num_syms, count, active)
+  return {ok: true, bl_cnt: count, syms: syms, max_bits: max_b, is_empty: false}
+end
+
+private fn def_fixed_lit_lens()
+  let out = Checksums.fill_ints(288, 8)
+  let i = 144
+  while i <= 255
+    set out = put(out, i, 9)
+    set i = i + 1
+  end
+  set i = 256
+  while i <= 279
+    set out = put(out, i, 7)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn def_bit_reverse16(v, nbits)
+  let r = 0
+  let cur = v
+  let i = 0
+  while i < nbits
+    set r = (r << 1) | (cur & 1)
+    set cur = cur >> 1
+    set i = i + 1
+  end
+  return r
+end
+
+private fn def_build_canonical_rev_codes(lens, num_syms)
+  let bl_count = Checksums.fill_ints(16, 0)
+  let i = 0
+  while i < num_syms
+    let ln = lens[i]
+    if ln > 0
+      set bl_count = put(bl_count, ln, bl_count[ln] + 1)
+    end
+    set i = i + 1
+  end
+  let next_code = Checksums.fill_ints(16, 0)
+  let code = 0
+  let bits = 1
+  while bits <= 15
+    set code = (code + bl_count[bits - 1]) << 1
+    set next_code = put(next_code, bits, code)
+    set bits = bits + 1
+  end
+  let rev_codes = Checksums.fill_ints(num_syms, 0)
+  set i = 0
+  while i < num_syms
+    let ln = lens[i]
+    if ln > 0
+      let nc = next_code[ln]
+      set next_code = put(next_code, ln, nc + 1)
+      set rev_codes = put(rev_codes, i, def_bit_reverse16(nc, ln))
+    end
+    set i = i + 1
+  end
+  return rev_codes
+end
+
+private fn def_heap_sift_down(heap_in, heap_n, start_cur)
+  let heap = heap_in
+  let cur = start_cur
+  let keep = true
+  while keep
+    let smallest = cur
+    let l = cur * 2 + 1
+    let r = cur * 2 + 2
+    if l < heap_n and heap[l] < heap[smallest]
+      set smallest = l
+    end
+    if r < heap_n and heap[r] < heap[smallest]
+      set smallest = r
+    end
+    if smallest == cur
+      set keep = false
+    else
+      let tmp = heap[cur]
+      set heap = put(heap, cur, heap[smallest])
+      set heap = put(heap, smallest, tmp)
+      set cur = smallest
+    end
+  end
+  return heap
+end
+
+private fn def_heap_sift_up(heap_in, start_pi)
+  let heap = heap_in
+  let pi = start_pi
+  let up = true
+  while pi > 0 and up
+    let p = (pi - 1) >> 1
+    if heap[p] < heap[pi]
+      set up = false
+    else
+      let tmp = heap[p]
+      set heap = put(heap, p, heap[pi])
+      set heap = put(heap, pi, tmp)
+      set pi = p
+    end
+  end
+  return heap
+end
+
+private fn def_build_huff_parents(freqs, active_syms, active)
+  let parent = Checksums.fill_ints(active * 2, -1)
+  let heap = []
+  let i = 0
+  while i < active
+    set heap = push(heap, (freqs[active_syms[i]] << 12) | i)
+    set i = i + 1
+  end
+  let heap_n = active
+  let hi = (heap_n >> 1) - 1
+  while hi >= 0
+    set heap = def_heap_sift_down(heap, heap_n, hi)
+    set hi = hi - 1
+  end
+  let next_node = active
+  while heap_n > 1
+    let a = heap[0]
+    set heap_n = heap_n - 1
+    if heap_n > 0
+      set heap = put(heap, 0, heap[heap_n])
+      set heap = def_heap_sift_down(heap, heap_n, 0)
+    end
+    let b = heap[0]
+    set heap_n = heap_n - 1
+    if heap_n > 0
+      set heap = put(heap, 0, heap[heap_n])
+      set heap = def_heap_sift_down(heap, heap_n, 0)
+    end
+    set parent = put(parent, a & 4095, next_node)
+    set parent = put(parent, b & 4095, next_node)
+    let m_entry = (((a >> 12) + (b >> 12)) << 12) | next_node
+    set next_node = next_node + 1
+    set heap = put(heap, heap_n, m_entry)
+    set heap = def_heap_sift_up(heap, heap_n)
+    set heap_n = heap_n + 1
+  end
+  return parent
+end
+
+private fn def_sort_active_order(order_in, freqs, active_syms, active)
+  let order = order_in
+  let i = 1
+  while i < active
+    let key = order[i]
+    let kf = freqs[active_syms[key]]
+    let ks = active_syms[key]
+    let j = i - 1
+    let shift = true
+    while j >= 0 and shift
+      let jf = freqs[active_syms[order[j]]]
+      let js = active_syms[order[j]]
+      if jf < kf or (jf == kf and js > ks)
+        set shift = false
+      else
+        set order = put(order, j + 1, order[j])
+        set j = j - 1
+      end
+    end
+    set order = put(order, j + 1, key)
+    set i = i + 1
+  end
+  return order
+end
+
+private fn def_rebalance_kraft_depths(depths_in, order, active, max_bits)
+  let depths = depths_in
+  let target = 1 << max_bits
+  let kraft = 0
+  let i = 0
+  while i < active
+    let idx = order[i]
+    if depths[idx] > max_bits
+      set depths = put(depths, idx, max_bits)
+    end
+    set kraft = kraft + (1 << (max_bits - depths[idx]))
+    set i = i + 1
+  end
+  while kraft > target
+    let si = 0
+    let bumped = false
+    while si < active and !bumped
+      let idx = order[si]
+      if depths[idx] < max_bits
+        let nd = depths[idx] + 1
+        set depths = put(depths, idx, nd)
+        set kraft = kraft - (1 << (max_bits - nd))
+        set bumped = true
+      end
+      set si = si + 1
+    end
+  end
+  let deficit = target - kraft
+  while deficit > 0
+    let si = active - 1
+    while si >= 0 and deficit > 0
+      let idx = order[si]
+      if depths[idx] > 1
+        let delta = 1 << (max_bits - depths[idx])
+        if delta <= deficit
+          set depths = put(depths, idx, depths[idx] - 1)
+          set deficit = deficit - delta
+        end
+      end
+      set si = si - 1
+    end
+  end
+  return depths
+end
+
+private fn def_compute_tree_depths(parent, freqs, active_syms, active, max_bits)
+  let order = []
+  let depths = []
+  let overflow = false
+  let i = 0
+  while i < active
+    set order = push(order, i)
+    let d = 0
+    let cur = i
+    while parent[cur] != -1
+      set d = d + 1
+      set cur = parent[cur]
+    end
+    set depths = push(depths, d)
+    if d > max_bits
+      set overflow = true
+    end
+    set i = i + 1
+  end
+  if overflow
+    set order = def_sort_active_order(order, freqs, active_syms, active)
+    set depths = def_rebalance_kraft_depths(depths, order, active, max_bits)
+  end
+  return depths
+end
+
+private fn def_build_limited_lengths(freqs, num_syms, max_bits)
+  let out_lens = Checksums.fill_ints(num_syms, 0)
+  let active_syms = []
+  let i = 0
+  while i < num_syms
+    if freqs[i] > 0
+      set active_syms = push(active_syms, i)
+    end
+    set i = i + 1
+  end
+  let active = len(active_syms)
+  if active == 0
+    return out_lens
+  end
+  if active == 1
+    let s0 = active_syms[0]
+    let s1 = 0
+    if s0 == 0
+      set s1 = 1
+    end
+    set out_lens = put(out_lens, s0, 1)
+    return put(out_lens, s1, 1)
+  end
+  let parent = def_build_huff_parents(freqs, active_syms, active)
+  let depths = def_compute_tree_depths(parent, freqs, active_syms, active, max_bits)
+  set i = 0
+  while i < active
+    set out_lens = put(out_lens, active_syms[i], depths[i])
+    set i = i + 1
+  end
+  return out_lens
+end
+
+private fn def_len_code_index(mlen, len_base)
+  let i = 28
+  while i >= 0
+    if mlen >= len_base[i]
+      return i
+    end
+    set i = i - 1
+  end
+  return 0
+end
+
+private fn def_dist_code_index(dist, dist_base)
+  let lo = 0
+  let hi = 29
+  while lo < hi
+    let mid = (lo + hi + 1) >> 1
+    if dist >= dist_base[mid]
+      set lo = mid
+    else
+      set hi = mid - 1
+    end
+  end
+  return lo
+end
+
+private fn def_rle_emit_zeros(items_in, run)
+  let items = items_in
+  let rem = run
+  while rem >= 11
+    let chunk = rem
+    if chunk > 138
+      set chunk = 138
+    end
+    set items = push(items, 18 | ((chunk - 11) << 8) | (7 << 16))
+    set rem = rem - chunk
+  end
+  if rem >= 3
+    set items = push(items, 17 | ((rem - 3) << 8) | (3 << 16))
+    set rem = 0
+  end
+  while rem > 0
+    set items = push(items, 0)
+    set rem = rem - 1
+  end
+  return items
+end
+
+private fn def_rle_emit_nonzeros(items_in, cur, run)
+  let items = push(items_in, cur)
+  let rem = run - 1
+  while rem >= 3
+    let chunk = rem
+    if chunk > 6
+      set chunk = 6
+    end
+    set items = push(items, 16 | ((chunk - 3) << 8) | (2 << 16))
+    set rem = rem - chunk
+  end
+  while rem > 0
+    set items = push(items, cur)
+    set rem = rem - 1
+  end
+  return items
+end
+
+private fn def_encode_cl_rle(lens, count)
+  let items = []
+  let i = 0
+  while i < count
+    let cur = lens[i]
+    let run = 1
+    while i + run < count and lens[i + run] == cur
+      set run = run + 1
+    end
+    if cur == 0
+      set items = def_rle_emit_zeros(items, run)
+    else
+      set items = def_rle_emit_nonzeros(items, cur, run)
+    end
+    set i = i + run
+  end
+  let cl_freqs = Checksums.fill_ints(19, 0)
+  let n = len(items)
+  let k = 0
+  while k < n
+    let sym = items[k] & 255
+    set cl_freqs = put(cl_freqs, sym, cl_freqs[sym] + 1)
+    set k = k + 1
+  end
+  return {items: items, cl_freqs: cl_freqs}
+end
+
+private fn def_tally_block_freqs(tok_dist, tok_litlen, token_count, tbls)
+  let len_base = tbls.len_base
+  let len_extra = tbls.len_extra
+  let dist_base = tbls.dist_base
+  let dist_extra = tbls.dist_extra
+  let lit_freqs = Checksums.fill_ints(286, 0)
+  let dist_freqs = Checksums.fill_ints(30, 0)
+  let extra_bits_sum = 0
+  let i = 0
+  while i < token_count
+    let d = tok_dist[i]
+    let ll = tok_litlen[i]
+    if d == 0
+      set lit_freqs = put(lit_freqs, ll, lit_freqs[ll] + 1)
+    else
+      let li = def_len_code_index(ll, len_base)
+      let di = def_dist_code_index(d, dist_base)
+      let lc = 257 + li
+      set lit_freqs = put(lit_freqs, lc, lit_freqs[lc] + 1)
+      set dist_freqs = put(dist_freqs, di, dist_freqs[di] + 1)
+      set extra_bits_sum = extra_bits_sum + len_extra[li] + dist_extra[di]
+    end
+    set i = i + 1
+  end
+  set lit_freqs = put(lit_freqs, 256, 1)
+  return {lit_freqs: lit_freqs, dist_freqs: dist_freqs, extra_bits: extra_bits_sum}
+end
+
+private fn def_fixed_block_cost(lit_freqs, dist_freqs, extra_bits_sum)
+  let fixed_bits = 3 + extra_bits_sum
+  let s = 0
+  while s < 286
+    let fq = lit_freqs[s]
+    if fq > 0
+      let bl = 8
+      if s >= 144 and s <= 255
+        set bl = 9
+      elsif s >= 256 and s <= 279
+        set bl = 7
+      end
+      set fixed_bits = fixed_bits + fq * bl
+    end
+    set s = s + 1
+  end
+  let dc = 0
+  while dc < 30
+    set fixed_bits = fixed_bits + dist_freqs[dc] * 5
+    set dc = dc + 1
+  end
+  return fixed_bits
+end
+
+private fn def_plan_dynamic_block(lit_freqs, dist_freqs, extra_bits_sum, cl_order)
+  let dyn_lit_lens = def_build_limited_lengths(lit_freqs, 286, 15)
+  let dyn_dist_lens = def_build_limited_lengths(dist_freqs, 30, 15)
+  let hlit = 286
+  while hlit > 257 and dyn_lit_lens[hlit - 1] == 0
+    set hlit = hlit - 1
+  end
+  let hdist = 30
+  while hdist > 1 and dyn_dist_lens[hdist - 1] == 0
+    set hdist = hdist - 1
+  end
+  if hdist == 1 and dyn_dist_lens[0] == 0
+    set dyn_dist_lens = put(dyn_dist_lens, 0, 1)
+  end
+  let combined_lens = []
+  let i = 0
+  while i < hlit
+    set combined_lens = push(combined_lens, dyn_lit_lens[i])
+    set i = i + 1
+  end
+  set i = 0
+  while i < hdist
+    set combined_lens = push(combined_lens, dyn_dist_lens[i])
+    set i = i + 1
+  end
+  let rle = def_encode_cl_rle(combined_lens, hlit + hdist)
+  let cl_lens = def_build_limited_lengths(rle.cl_freqs, 19, 7)
+  let hclen = 19
+  while hclen > 4 and cl_lens[cl_order[hclen - 1]] == 0
+    set hclen = hclen - 1
+  end
+  let dyn_bits = def_calc_dyn_bits(hclen, extra_bits_sum, rle.items, cl_lens, lit_freqs, dyn_lit_lens, dist_freqs, dyn_dist_lens)
+  return {dyn_bits: dyn_bits, lit_lens: dyn_lit_lens, dist_lens: dyn_dist_lens, hlit: hlit, hdist: hdist, hclen: hclen, cl_lens: cl_lens, rle_items: rle.items}
+end
+
+private fn def_calc_dyn_bits(hclen, extra_bits_sum, rle_items, cl_lens, lit_freqs, dyn_lit_lens, dist_freqs, dyn_dist_lens)
+  let dyn_bits = 17 + hclen * 3 + extra_bits_sum
+  let cl_item_count = len(rle_items)
+  let i = 0
+  while i < cl_item_count
+    let it = rle_items[i]
+    set dyn_bits = dyn_bits + cl_lens[it & 255] + ((it >> 16) & 255)
+    set i = i + 1
+  end
+  let s = 0
+  while s < 286
+    set dyn_bits = dyn_bits + lit_freqs[s] * dyn_lit_lens[s]
+    set s = s + 1
+  end
+  let dc = 0
+  while dc < 30
+    set dyn_bits = dyn_bits + dist_freqs[dc] * dyn_dist_lens[dc]
+    set dc = dc + 1
+  end
+  return dyn_bits
+end
+
+private fn def_emit_stored_subblocks(out_in, bitbuf_in, bitcnt_in, in_ints, block_start, raw_len, num_stored_blocks, bfinal)
+  let out = out_in
+  let bitbuf = bitbuf_in
+  let bitcnt = bitcnt_in
+  let off = 0
+  let bi = 0
+  while bi < num_stored_blocks
+    let chunk = raw_len - off
+    if chunk > 65535
+      set chunk = 65535
+    end
+    let sub_final = 0
+    if bfinal and bi + 1 == num_stored_blocks
+      set sub_final = 1
+    end
+    set bitbuf = bitbuf | (sub_final << bitcnt)
+    set bitcnt = bitcnt + 3
+    while bitcnt >= 8
+      set out = push(out, bitbuf & 255)
+      set bitbuf = bitbuf >> 8
+      set bitcnt = bitcnt - 8
+    end
+    if bitcnt > 0
+      set out = push(out, bitbuf & 255)
+      set bitbuf = 0
+      set bitcnt = 0
+    end
+    set out = Checksums.push_le16(out, chunk)
+    set out = Checksums.push_le16(out, chunk ^ 65535)
+    let ci = 0
+    while ci < chunk
+      set out = push(out, in_ints[block_start + off + ci])
+      set ci = ci + 1
+    end
+    set off = off + chunk
+    set bi = bi + 1
+  end
+  return {out: out, bitbuf: bitbuf, bitcnt: bitcnt}
+end
+
+private fn def_emit_dynamic_header(out_in, bitbuf_in, bitcnt_in, bf_bit, plan, cl_order)
+  let out = out_in
+  let bitbuf = bitbuf_in
+  let bitcnt = bitcnt_in
+  let hclen = plan.hclen
+  let cl_lens = plan.cl_lens
+  let rle_items = plan.rle_items
+  let hdr_bits = bf_bit | (2 << 1) | ((plan.hlit - 257) << 3) | ((plan.hdist - 1) << 8) | ((hclen - 4) << 13)
+  set bitbuf = bitbuf | (hdr_bits << bitcnt)
+  set bitcnt = bitcnt + 17
+  while bitcnt >= 8
+    set out = push(out, bitbuf & 255)
+    set bitbuf = bitbuf >> 8
+    set bitcnt = bitcnt - 8
+  end
+  let i = 0
+  while i < hclen
+    set bitbuf = bitbuf | (cl_lens[cl_order[i]] << bitcnt)
+    set bitcnt = bitcnt + 3
+    if bitcnt >= 8
+      set out = push(out, bitbuf & 255)
+      set bitbuf = bitbuf >> 8
+      set bitcnt = bitcnt - 8
+    end
+    set i = i + 1
+  end
+  let cl_codes = def_build_canonical_rev_codes(cl_lens, 19)
+  let item_n = len(rle_items)
+  set i = 0
+  while i < item_n
+    let it = rle_items[i]
+    let sym = it & 255
+    set bitbuf = bitbuf | (cl_codes[sym] << bitcnt)
+    set bitcnt = bitcnt + cl_lens[sym]
+    set bitbuf = bitbuf | (((it >> 8) & 255) << bitcnt)
+    set bitcnt = bitcnt + ((it >> 16) & 255)
+    while bitcnt >= 8
+      set out = push(out, bitbuf & 255)
+      set bitbuf = bitbuf >> 8
+      set bitcnt = bitcnt - 8
+    end
+    set i = i + 1
+  end
+  return {out: out, bitbuf: bitbuf, bitcnt: bitcnt}
+end
+
+private fn def_emit_tokens(out_in, bitbuf_in, bitcnt_in, tok_dist, tok_litlen, token_count, use_lit_lens, lit_codes, use_dist_lens, dist_codes, tbls)
+  let out = out_in
+  let bitbuf = bitbuf_in
+  let bitcnt = bitcnt_in
+  let len_base = tbls.len_base
+  let len_extra = tbls.len_extra
+  let dist_base = tbls.dist_base
+  let dist_extra = tbls.dist_extra
+  let i = 0
+  while i < token_count
+    let d = tok_dist[i]
+    let ll = tok_litlen[i]
+    if d == 0
+      set bitbuf = bitbuf | (lit_codes[ll] << bitcnt)
+      set bitcnt = bitcnt + use_lit_lens[ll]
+    else
+      let li = def_len_code_index(ll, len_base)
+      let lc = 257 + li
+      let di = def_dist_code_index(d, dist_base)
+      set bitbuf = bitbuf | (lit_codes[lc] << bitcnt)
+      set bitcnt = bitcnt + use_lit_lens[lc]
+      set bitbuf = bitbuf | ((ll - len_base[li]) << bitcnt)
+      set bitcnt = bitcnt + len_extra[li]
+      while bitcnt >= 8
+        set out = push(out, bitbuf & 255)
+        set bitbuf = bitbuf >> 8
+        set bitcnt = bitcnt - 8
+      end
+      set bitbuf = bitbuf | (dist_codes[di] << bitcnt)
+      set bitcnt = bitcnt + use_dist_lens[di]
+      set bitbuf = bitbuf | ((d - dist_base[di]) << bitcnt)
+      set bitcnt = bitcnt + dist_extra[di]
+    end
+    while bitcnt >= 8
+      set out = push(out, bitbuf & 255)
+      set bitbuf = bitbuf >> 8
+      set bitcnt = bitcnt - 8
+    end
+    set i = i + 1
+  end
+  set bitbuf = bitbuf | (lit_codes[256] << bitcnt)
+  set bitcnt = bitcnt + use_lit_lens[256]
+  while bitcnt >= 8
+    set out = push(out, bitbuf & 255)
+    set bitbuf = bitbuf >> 8
+    set bitcnt = bitcnt - 8
+  end
+  return {out: out, bitbuf: bitbuf, bitcnt: bitcnt}
+end
+
+private fn def_emit_block(out_arr, bitbuf_in, bitcnt_in, in_ints, block_start, raw_len, tok_dist, tok_litlen, token_count, bfinal, tbls)
+  let out = out_arr
+  let bitbuf = bitbuf_in
+  let bitcnt = bitcnt_in
+  let tally = def_tally_block_freqs(tok_dist, tok_litlen, token_count, tbls)
+  let fixed_bits = def_fixed_block_cost(tally.lit_freqs, tally.dist_freqs, tally.extra_bits)
+  let plan = def_plan_dynamic_block(tally.lit_freqs, tally.dist_freqs, tally.extra_bits, tbls.cl_order)
+  let num_stored_blocks = 1
+  if raw_len > 0
+    set num_stored_blocks = (raw_len + 65534) / 65535
+  end
+  let stored_bits = ((8 - ((bitcnt + 3) & 7)) & 7) + num_stored_blocks * 35 + raw_len * 8
+  if stored_bits <= fixed_bits and stored_bits <= plan.dyn_bits
+    return def_emit_stored_subblocks(out, bitbuf, bitcnt, in_ints, block_start, raw_len, num_stored_blocks, bfinal)
+  end
+  let bf_bit = 0
+  if bfinal
+    set bf_bit = 1
+  end
+  if fixed_bits <= plan.dyn_bits
+    set bitbuf = bitbuf | ((bf_bit | 2) << bitcnt)
+    set bitcnt = bitcnt + 3
+    while bitcnt >= 8
+      set out = push(out, bitbuf & 255)
+      set bitbuf = bitbuf >> 8
+      set bitcnt = bitcnt - 8
+    end
+    let fl_lens = def_fixed_lit_lens()
+    let fd_lens = Checksums.fill_ints(32, 5)
+    return def_emit_tokens(out, bitbuf, bitcnt, tok_dist, tok_litlen, token_count, fl_lens, def_build_canonical_rev_codes(fl_lens, 288), fd_lens, def_build_canonical_rev_codes(fd_lens, 32), tbls)
+  end
+  let dh = def_emit_dynamic_header(out, bitbuf, bitcnt, bf_bit, plan, tbls.cl_order)
+  let bitbuf2 = dh.bitbuf
+  let bitcnt2 = dh.bitcnt
+  set out = dh.out
+  return def_emit_tokens(out, bitbuf2, bitcnt2, tok_dist, tok_litlen, token_count, plan.lit_lens, def_build_canonical_rev_codes(plan.lit_lens, 286), plan.dist_lens, def_build_canonical_rev_codes(plan.dist_lens, 30), tbls)
+end
+
+private fn def_hash3(in_ints, pos)
+  let v = (in_ints[pos] << 16) | (in_ints[pos + 1] << 8) | in_ints[pos + 2]
+  return (((v * 2654435761) & 4294967295) >> 17) & 32767
+end
+
+private fn def_chain_search(in_ints, pos, cur_in, min_pos, max_chain, max_len, nice_len, best_len_in, prev)
+  let cur = cur_in
+  let best_len = best_len_in
+  let best_dist = 0
+  let chain = 0
+  let b0 = in_ints[pos]
+  let b1 = in_ints[pos + 1]
+  while cur >= 0 and cur >= min_pos and chain < max_chain
+    set chain = chain + 1
+    if in_ints[cur + best_len] == in_ints[pos + best_len] and in_ints[cur] == b0 and in_ints[cur + 1] == b1
+      let l = 2
+      while l < max_len and in_ints[cur + l] == in_ints[pos + l]
+        set l = l + 1
+      end
+      if l > best_len
+        set best_len = l
+        set best_dist = pos - cur
+        if best_len >= nice_len or best_len == max_len
+          return (best_len << 16) | best_dist
+        end
+      end
+    end
+    let next_cur = prev[cur & 32767]
+    if next_cur >= cur
+      set cur = -1
+    else
+      set cur = next_cur
+    end
+  end
+  if best_dist > 0 and best_len >= 3
+    return (best_len << 16) | best_dist
+  end
+  return 0
+end
+
+private fn def_find_match(in_ints, in_len, pos, head, prev, max_chain, nice_len, prev_len)
+  if pos + 3 > in_len
+    return 0
+  end
+  let max_len = in_len - pos
+  if max_len > 258
+    set max_len = 258
+  end
+  let best_len = 2
+  if prev_len > 2
+    set best_len = prev_len
+  end
+  if best_len >= max_len
+    return 0
+  end
+  let min_pos = 0
+  if pos > 32768
+    set min_pos = pos - 32768
+  end
+  let cur = head[def_hash3(in_ints, pos)]
+  return def_chain_search(in_ints, pos, cur, min_pos, max_chain, max_len, nice_len, best_len, prev)
+end
+
+private fn def_br_read_bits(br_in, in_ints, in_len, nbits)
+  let br = br_in
+  let pos = br[0]
+  let bitbuf = br[1]
+  let bitcnt = br[2]
+  while bitcnt < nbits
+    if pos >= in_len
+      return put(br, 3, -1)
+    end
+    set bitbuf = bitbuf | (in_ints[pos] << bitcnt)
+    set pos = pos + 1
+    set bitcnt = bitcnt + 8
+  end
+  let val = bitbuf & ((1 << nbits) - 1)
+  set br = put(br, 0, pos)
+  set br = put(br, 1, bitbuf >> nbits)
+  set br = put(br, 2, bitcnt - nbits)
+  return put(br, 3, val)
+end
+
+private fn def_huff_decode_sym(br_in, in_ints, in_len, bl_cnt, syms, max_bits)
+  let br = br_in
+  let pos = br[0]
+  let bitbuf = br[1]
+  let bitcnt = br[2]
+  let code = 0
+  let first = 0
+  let s_index = 0
+  let bl = 1
+  while bl <= max_bits
+    if bitcnt < 1
+      if pos >= in_len
+        return put(br, 3, -1)
+      end
+      set bitbuf = bitbuf | (in_ints[pos] << bitcnt)
+      set pos = pos + 1
+      set bitcnt = bitcnt + 8
+    end
+    set code = code | (bitbuf & 1)
+    set bitbuf = bitbuf >> 1
+    set bitcnt = bitcnt - 1
+    let cnt = bl_cnt[bl]
+    if code - cnt < first
+      set br = put(br, 0, pos)
+      set br = put(br, 1, bitbuf)
+      set br = put(br, 2, bitcnt)
+      return put(br, 3, syms[s_index + (code - first)])
+    end
+    set s_index = s_index + cnt
+    set first = (first + cnt) << 1
+    set code = code << 1
+    set bl = bl + 1
+  end
+  return put(br, 3, -1)
+end
+
+private fn def_inflate_stored_block(br_in, out_in, in_ints, in_len, max_output)
+  let br = br_in
+  let out = out_in
+  let pos = br[0]
+  let bitcnt = br[2]
+  let rem = bitcnt & 7
+  if rem > 0
+    set bitcnt = bitcnt - rem
+  end
+  set pos = pos - (bitcnt >> 3)
+  if in_len - pos < 4
+    return {ok: false, br: br, out: [], error: 'deflate: truncated stored block lengths'}
+  end
+  let slen = Checksums.read_le16(in_ints, pos)
+  let snlen = Checksums.read_le16(in_ints, pos + 2)
+  set pos = pos + 4
+  if (slen ^ 65535) != snlen
+    return {ok: false, br: br, out: [], error: 'deflate: stored block NLEN mismatch'}
+  end
+  if in_len - pos < slen
+    return {ok: false, br: br, out: [], error: 'deflate: truncated stored block payload'}
+  end
+  if len(out) + slen > max_output
+    return {ok: false, br: br, out: [], error: 'deflate: output exceeds max_output limit'}
+  end
+  let k = 0
+  while k < slen
+    set out = push(out, in_ints[pos + k])
+    set k = k + 1
+  end
+  set br = put(br, 0, pos + slen)
+  set br = put(br, 1, 0)
+  set br = put(br, 2, 0)
+  return {ok: true, br: br, out: out, error: ''}
+end
+
+private fn def_apply_cl_sym(br_in, lens_in, idx, total, sym, in_ints, in_len)
+  let br = br_in
+  let lens = lens_in
+  if sym < 16
+    set lens = put(lens, idx, sym)
+    return {ok: true, br: br, lens: lens, idx: idx + 1, error: ''}
+  elsif sym == 16
+    if idx == 0
+      return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: invalid repeat-previous code 16'}
+    end
+    set br = def_br_read_bits(br, in_ints, in_len, 2)
+    if br[3] < 0
+      return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: invalid repeat-previous code 16'}
+    end
+    let rep = 3 + br[3]
+    if idx + rep > total
+      return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: code-length repeat overflow'}
+    end
+    let prev_v = lens[idx - 1]
+    let r = 0
+    while r < rep
+      set lens = put(lens, idx + r, prev_v)
+      set r = r + 1
+    end
+    return {ok: true, br: br, lens: lens, idx: idx + rep, error: ''}
+  elsif sym == 17
+    set br = def_br_read_bits(br, in_ints, in_len, 3)
+    if br[3] < 0
+      return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: truncated repeat-zero code 17'}
+    end
+    let rep = 3 + br[3]
+    if idx + rep > total
+      return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: code-length zero repeat overflow'}
+    end
+    return {ok: true, br: br, lens: lens, idx: idx + rep, error: ''}
+  end
+  set br = def_br_read_bits(br, in_ints, in_len, 7)
+  if br[3] < 0
+    return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: truncated repeat-zero code 18'}
+  end
+  let rep = 11 + br[3]
+  if idx + rep > total
+    return {ok: false, br: br, lens: lens, idx: idx, error: 'deflate: code-length zero repeat 18 overflow'}
+  end
+  return {ok: true, br: br, lens: lens, idx: idx + rep, error: ''}
+end
+
+private fn def_read_dynamic_trees(br_in, in_ints, in_len, cl_order)
+  let br = def_br_read_bits(br_in, in_ints, in_len, 14)
+  if br[3] < 0
+    return {ok: false, br: br, tree: nil, error: 'deflate: truncated dynamic header'}
+  end
+  let hdr = br[3]
+  let hlit = (hdr & 31) + 257
+  let hdist = ((hdr >> 5) & 31) + 1
+  let hclen = ((hdr >> 10) & 15) + 4
+  if hlit > 286 or hdist > 32
+    return {ok: false, br: br, tree: nil, error: 'deflate: invalid HLIT/HDIST count'}
+  end
+  let cl_lens = Checksums.fill_ints(19, 0)
+  let ci = 0
+  while ci < hclen
+    set br = def_br_read_bits(br, in_ints, in_len, 3)
+    if br[3] < 0
+      return {ok: false, br: br, tree: nil, error: 'deflate: truncated code-length table'}
+    end
+    set cl_lens = put(cl_lens, cl_order[ci], br[3])
+    set ci = ci + 1
+  end
+  let cl_huff = def_build_huff(cl_lens, 0, 19, 7, false)
+  if !cl_huff.ok
+    return {ok: false, br: br, tree: nil, error: 'deflate: invalid code-length Huffman tree'}
+  end
+  return def_decode_dyn_lens_and_trees(br, in_ints, in_len, hlit, hdist, cl_huff)
+end
+
+private fn def_decode_dyn_lens_and_trees(br_in, in_ints, in_len, hlit, hdist, cl_huff)
+  let br = br_in
+  let total = hlit + hdist
+  let lens = Checksums.fill_ints(total, 0)
+  let idx = 0
+  while idx < total
+    set br = def_huff_decode_sym(br, in_ints, in_len, cl_huff.bl_cnt, cl_huff.syms, cl_huff.max_bits)
+    let sym = br[3]
+    if sym < 0
+      return {ok: false, br: br, tree: nil, error: 'deflate: invalid code-length symbol'}
+    end
+    let step = def_apply_cl_sym(br, lens, idx, total, sym, in_ints, in_len)
+    if !step.ok
+      return {ok: false, br: step.br, tree: nil, error: step.error}
+    end
+    set idx = step.idx
+    set br = step.br
+    set lens = step.lens
+  end
+  if lens[256] == 0
+    return {ok: false, br: br, tree: nil, error: 'deflate: missing end-of-block symbol 256'}
+  end
+  let dl = def_build_huff(lens, 0, hlit, 15, false)
+  let dd = def_build_huff(lens, hlit, hdist, 15, true)
+  if !dl.ok or !dd.ok
+    return {ok: false, br: br, tree: nil, error: 'deflate: invalid dynamic Huffman tree'}
+  end
+  let tree = {lit_cnt: dl.bl_cnt, lit_syms: dl.syms, lit_max: dl.max_bits, dist_cnt: dd.bl_cnt, dist_syms: dd.syms, dist_max: dd.max_bits, dist_empty: dd.is_empty}
+  return {ok: true, br: br, tree: tree, error: ''}
+end
+
+private fn def_decode_match_params(br_in, in_ints, in_len, lidx, tree, tbls)
+  let br = br_in
+  let lextra = tbls.len_extra[lidx]
+  let lval = 0
+  if lextra > 0
+    set br = def_br_read_bits(br, in_ints, in_len, lextra)
+    if br[3] < 0
+      return put(br, 3, -1)
+    end
+    set lval = br[3]
+  end
+  let match_len = tbls.len_base[lidx] + lval
+  if tree.dist_empty
+    return put(br, 3, -2)
+  end
+  set br = def_huff_decode_sym(br, in_ints, in_len, tree.dist_cnt, tree.dist_syms, tree.dist_max)
+  let dsym = br[3]
+  if dsym < 0 or dsym >= 30
+    return put(br, 3, -2)
+  end
+  let dextra = tbls.dist_extra[dsym]
+  let dval = 0
+  if dextra > 0
+    set br = def_br_read_bits(br, in_ints, in_len, dextra)
+    if br[3] < 0
+      return put(br, 3, -3)
+    end
+    set dval = br[3]
+  end
+  set br = put(br, 4, tbls.dist_base[dsym] + dval)
+  return put(br, 3, match_len)
+end
+
+private fn def_match_param_err(code)
+  if code == -1
+    return 'deflate: truncated length extra bits'
+  elsif code == -2
+    return 'deflate: invalid distance symbol'
+  end
+  return 'deflate: truncated distance extra bits'
+end
+
+private fn def_inflate_huff_block(br_in, out_in, in_ints, in_len, max_output, tree, tbls)
+  let br = br_in
+  let out = out_in
+  let lit_cnt = tree.lit_cnt
+  let lit_syms = tree.lit_syms
+  let lit_max = tree.lit_max
+  while true
+    set br = def_huff_decode_sym(br, in_ints, in_len, lit_cnt, lit_syms, lit_max)
+    let sym = br[3]
+    if sym < 0
+      return {ok: false, br: br, out: [], error: 'deflate: invalid literal/length symbol'}
+    end
+    if sym < 256
+      if len(out) >= max_output
+        return {ok: false, br: br, out: [], error: 'deflate: output exceeds max_output limit'}
+      end
+      set out = push(out, sym)
+    elsif sym == 256
+      return {ok: true, br: br, out: out, error: ''}
+    elsif sym <= 285
+      set br = def_decode_match_params(br, in_ints, in_len, sym - 257, tree, tbls)
+      let match_len = br[3]
+      if match_len < 0
+        return {ok: false, br: br, out: [], error: def_match_param_err(match_len)}
+      end
+      let match_dist = br[4]
+      let cur_out_len = len(out)
+      if match_dist > cur_out_len
+        return {ok: false, br: br, out: [], error: 'deflate: distance exceeds output history'}
+      end
+      if cur_out_len + match_len > max_output
+        return {ok: false, br: br, out: [], error: 'deflate: output exceeds max_output limit'}
+      end
+      let copy_src = cur_out_len - match_dist
+      let mi = 0
+      while mi < match_len
+        set out = push(out, out[copy_src + mi])
+        set mi = mi + 1
+      end
+    else
+      return {ok: false, br: br, out: [], error: 'deflate: reserved literal/length symbol 286/287'}
+    end
+  end
+  return {ok: true, br: br, out: out, error: ''}
+end
+
+private fn def_build_fixed_tree()
+  let fl = def_build_huff(def_fixed_lit_lens(), 0, 288, 15, false)
+  let fd = def_build_huff(Checksums.fill_ints(32, 5), 0, 32, 15, false)
+  return {lit_cnt: fl.bl_cnt, lit_syms: fl.syms, lit_max: fl.max_bits, dist_cnt: fd.bl_cnt, dist_syms: fd.syms, dist_max: fd.max_bits, dist_empty: false}
+end
+
+private fn def_compress_level0(in_ints, in_len)
+  let out = []
+  let num_blocks = 1
+  if in_len > 0
+    set num_blocks = (in_len + 65534) / 65535
+  end
+  let off = 0
+  let bi = 0
+  while bi < num_blocks
+    let chunk = in_len - off
+    if chunk > 65535
+      set chunk = 65535
+    end
+    let hdr_byte = 0
+    if bi + 1 == num_blocks
+      set hdr_byte = 1
+    end
+    set out = push(out, hdr_byte)
+    set out = Checksums.push_le16(out, chunk)
+    set out = Checksums.push_le16(out, chunk ^ 65535)
+    let ci = 0
+    while ci < chunk
+      set out = push(out, in_ints[off + ci])
+      set ci = ci + 1
+    end
+    set off = off + chunk
+    set bi = bi + 1
+  end
+  return {ok: true, out: out, error: ''}
+end
+
+private fn def_lz77_collect_block(in_ints, in_len, pos_in, head_in, prev_in, max_chain, nice_len, max_lazy)
+  let head = head_in
+  let prev = prev_in
+  let pos = pos_in
+  let tok_dist = []
+  let tok_litlen = []
+  let tok_n = 0
+  while pos < in_len and tok_n < 32768
+    let m1 = def_find_match(in_ints, in_len, pos, head, prev, max_chain, nice_len, 2)
+    let mlen = m1 >> 16
+    let dist = m1 & 65535
+    if pos + 3 <= in_len
+      let h = def_hash3(in_ints, pos)
+      set prev = put(prev, pos & 32767, head[h])
+      set head = put(head, h, pos)
+    end
+    if mlen >= 3 and max_lazy > 0 and mlen < max_lazy and pos + 1 < in_len
+      if (def_find_match(in_ints, in_len, pos + 1, head, prev, (max_chain >> 1) + 1, nice_len, mlen) >> 16) > mlen + 1
+        set mlen = 0
+      end
+    end
+    if mlen >= 3
+      set tok_dist = push(tok_dist, dist)
+      set tok_litlen = push(tok_litlen, mlen)
+      set tok_n = tok_n + 1
+      let k = 1
+      while k < mlen
+        let p2 = pos + k
+        if p2 + 3 <= in_len
+          let h2 = def_hash3(in_ints, p2)
+          set prev = put(prev, p2 & 32767, head[h2])
+          set head = put(head, h2, p2)
+        end
+        set k = k + 1
+      end
+      set pos = pos + mlen
+    else
+      set tok_dist = push(tok_dist, 0)
+      set tok_litlen = push(tok_litlen, in_ints[pos])
+      set tok_n = tok_n + 1
+      set pos = pos + 1
+    end
+  end
+  return {pos: pos, tok_n: tok_n, tok_dist: tok_dist, tok_litlen: tok_litlen, head: head, prev: prev}
+end
+
+private fn def_compress_lz77_loop(in_ints, in_len, head_in, prev_in, max_chain, nice_len, max_lazy, tbls)
+  let head = head_in
+  let prev = prev_in
+  let pos = 0
+  let out = []
+  let bitbuf = 0
+  let bitcnt = 0
+  while pos < in_len
+    let seg = def_lz77_collect_block(in_ints, in_len, pos, head, prev, max_chain, nice_len, max_lazy)
+    let next_pos = seg.pos
+    let tok_n = seg.tok_n
+    let tok_dist = seg.tok_dist
+    let tok_litlen = seg.tok_litlen
+    set head = seg.head
+    set prev = seg.prev
+    let blk = def_emit_block(out, bitbuf, bitcnt, in_ints, pos, next_pos - pos, tok_dist, tok_litlen, tok_n, next_pos >= in_len, tbls)
+    set bitbuf = blk.bitbuf
+    set bitcnt = blk.bitcnt
+    set out = blk.out
+    set pos = next_pos
+  end
+  if bitcnt > 0
+    set out = push(out, bitbuf & 255)
+  end
+  return {ok: true, out: out, error: ''}
+end
+
+module Deflate
+  exposes compress, compress_level, decompress, compress_ints, inflate_stream_ints forms: [:qualified]
+
+  fn inflate_stream_ints(in_ints, in_len, start_pos, max_output, init_out)
+    let tbls = def_make_tables()
+    let out = init_out
+    let br = [start_pos, 0, 0, 0, 0]
+    let fixed_tree = nil
+    let bfinal = false
+    while !bfinal
+      set br = def_br_read_bits(br, in_ints, in_len, 3)
+      if br[3] < 0
+        return {ok: false, out: [], end_pos: 0, error: 'deflate: truncated block header'}
+      end
+      let hdr = br[3]
+      set bfinal = (hdr & 1) != 0
+      let btype = (hdr >> 1) & 3
+      if btype == 0
+        let sb = def_inflate_stored_block(br, out, in_ints, in_len, max_output)
+        if !sb.ok
+          return {ok: false, out: [], end_pos: 0, error: sb.error}
+        end
+        set br = sb.br
+        set out = sb.out
+      elsif btype == 1 or btype == 2
+        let tree = nil
+        if btype == 1
+          if fixed_tree == nil
+            set fixed_tree = def_build_fixed_tree()
+          end
+          set tree = fixed_tree
+        else
+          let dyn = def_read_dynamic_trees(br, in_ints, in_len, tbls.cl_order)
+          if !dyn.ok
+            return {ok: false, out: [], end_pos: 0, error: dyn.error}
+          end
+          set tree = dyn.tree
+          set br = dyn.br
+        end
+        let hb = def_inflate_huff_block(br, out, in_ints, in_len, max_output, tree, tbls)
+        if !hb.ok
+          return {ok: false, out: [], end_pos: 0, error: hb.error}
+        end
+        set br = hb.br
+        set out = hb.out
+      else
+        return {ok: false, out: [], end_pos: 0, error: 'deflate: reserved block type 3'}
+      end
+    end
+    return {ok: true, out: out, end_pos: br[0] - (br[2] >> 3), error: ''}
+  end
+
+  fn compress_ints(in_ints, level)
+    let eff_level = level
+    if eff_level == -1 or eff_level == nil
+      set eff_level = 6
+    end
+    if type(eff_level) != 'integer'
+      return {ok: false, out: [], error: 'deflate: compression level must be an Int'}
+    end
+    if eff_level < 0 or eff_level > 9
+      return {ok: false, out: [], error: 'deflate: compression level must be 0..9'}
+    end
+    let in_len = len(in_ints)
+    if eff_level == 0
+      return def_compress_level0(in_ints, in_len)
+    end
+    if in_len == 0
+      return {ok: true, out: [3, 0], error: ''}
+    end
+    let max_chains = [0, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+    let nice_lens = [0, 16, 24, 32, 64, 96, 128, 192, 258, 258]
+    let max_lazys = [0, 0, 0, 0, 16, 24, 32, 64, 128, 258]
+    let head = Checksums.fill_ints(32768, -1)
+    let prev = Checksums.fill_ints(32768, -1)
+    return def_compress_lz77_loop(in_ints, in_len, head, prev, max_chains[eff_level], nice_lens[eff_level], max_lazys[eff_level], def_make_tables())
+  end
+
+  fn compress_level(data, level)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('compress_invalid_input', 'compression input must be Bytes or String')
+    end
+    if level != nil and type(level) != 'integer'
+      return Result.error_with('compress_invalid_level', 'compression level must be an Int')
+    end
+    let res = Deflate.compress_ints(conv.value, level)
+    if !res.ok
+      return Result.error_with('compress_failed', res.error)
+    end
+    return Result.ok(Checksums.ints_to_bytes(res.out, 0, len(res.out)))
+  end
+
+  fn compress(data)
+    return Deflate.compress_level(data, -1)
+  end
+
+  fn decompress(data)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+    end
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    if in_len == 0
+      return Result.error_with('decompress_failed', 'deflate: empty input')
+    end
+    let inf = Deflate.inflate_stream_ints(in_ints, in_len, 0, Checksums.default_max_output(), [])
+    if !inf.ok
+      return Result.error_with('decompress_failed', inf.error)
+    end
+    if inf.end_pos != in_len
+      return Result.error_with('decompress_failed', 'deflate: trailing garbage after final block')
+    end
+    return Result.ok(Checksums.ints_to_bytes(inf.out, 0, len(inf.out)))
+  end
+end

@@ -1,0 +1,137 @@
+# Persistent backtracking examples: N-Queens and a 9x9 Sudoku solver.
+
+private fn backtracking_absolute(value)
+  if value < 0
+    return -value
+  end
+  return value
+end
+
+private fn backtracking_queen_safe?(columns, row, column, previous_row)
+  if previous_row >= row
+    return true
+  end
+  let previous_column = columns[previous_row]
+  if previous_column == column
+    return false
+  end
+  let row_distance = row - previous_row
+  let column_distance = backtracking_absolute(column - previous_column)
+  if row_distance == column_distance
+    return false
+  end
+  return backtracking_queen_safe?(columns, row, column, previous_row + 1)
+end
+
+private fn backtracking_n_queens_column(size, row, column, columns)
+  if column >= size
+    return {found: false, columns: []}
+  end
+  if backtracking_queen_safe?(columns, row, column, 0)
+    let result = backtracking_n_queens_row(size, row + 1, [...columns, column])
+    if result.found
+      return result
+    end
+  end
+  return backtracking_n_queens_column(size, row, column + 1, columns)
+end
+
+private fn backtracking_n_queens_row(size, row, columns)
+  if row >= size
+    return {found: true, columns: columns}
+  end
+  return backtracking_n_queens_column(size, row, 0, columns)
+end
+
+private fn backtracking_sudoku_find_empty(board, row, column)
+  if row >= 9
+    return {found: false, row: -1, column: -1}
+  end
+  if column >= 9
+    return backtracking_sudoku_find_empty(board, row + 1, 0)
+  end
+  if board[row][column] == 0
+    return {found: true, row: row, column: column}
+  end
+  return backtracking_sudoku_find_empty(board, row, column + 1)
+end
+
+private fn backtracking_sudoku_row_valid?(board, row, value, column)
+  if column >= 9
+    return true
+  end
+  if board[row][column] == value
+    return false
+  end
+  return backtracking_sudoku_row_valid?(board, row, value, column + 1)
+end
+
+private fn backtracking_sudoku_column_valid?(board, column, value, row)
+  if row >= 9
+    return true
+  end
+  if board[row][column] == value
+    return false
+  end
+  return backtracking_sudoku_column_valid?(board, column, value, row + 1)
+end
+
+private fn backtracking_sudoku_box_valid?(board, start_row, start_column, value, offset)
+  if offset >= 9
+    return true
+  end
+  let row = start_row + offset / 3
+  let column = start_column + offset % 3
+  if board[row][column] == value
+    return false
+  end
+  return backtracking_sudoku_box_valid?(
+    board,
+    start_row,
+    start_column,
+    value,
+    offset + 1
+  )
+end
+
+private fn backtracking_sudoku_valid?(board, row, column, value)
+  return backtracking_sudoku_row_valid?(board, row, value, 0) and backtracking_sudoku_column_valid?(board, column, value, 0) and backtracking_sudoku_box_valid?(board, (row / 3) * 3, (column / 3) * 3, value, 0)
+end
+
+private fn backtracking_sudoku_put(board, row, column, value)
+  return put(board, row, put(board[row], column, value))
+end
+
+private fn backtracking_sudoku_try(board, row, column, value)
+  if value > 9
+    return {solved: false, board: board}
+  end
+  if backtracking_sudoku_valid?(board, row, column, value)
+    let result = backtracking_sudoku_solve(
+      backtracking_sudoku_put(board, row, column, value)
+    )
+    if result.solved
+      return result
+    end
+  end
+  return backtracking_sudoku_try(board, row, column, value + 1)
+end
+
+private fn backtracking_sudoku_solve(board)
+  let empty = backtracking_sudoku_find_empty(board, 0, 0)
+  if !empty.found
+    return {solved: true, board: board}
+  end
+  return backtracking_sudoku_try(board, empty.row, empty.column, 1)
+end
+
+module Backtracking
+  exposes n_queens, sudoku forms: [:qualified, :dotted]
+  fn n_queens(size)
+    return backtracking_n_queens_row(size, 0, [])
+  end
+
+  fn sudoku(board)
+    return backtracking_sudoku_solve(board)
+  end
+end

@@ -1,0 +1,70 @@
+spec 'pure-Hey Bytes base64url/to_hex/to_base64 codecs and Text char_count/utf8?/trim_left/trim_right helpers'
+  expect stdout "bytes_codecs_ok\ntext_helpers_ok\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+
+fn assert_eq(label, actual, expected)
+  if actual != expected
+    fail label + ': expected ' + to_s(expected) + ', got ' + to_s(actual)
+  end
+end
+
+fn test_bytes_codecs()
+  let raw = b"\x00\xfb\xff\xfeA"
+  assert_eq('to_hex matches hex', Bytes.to_hex(raw), '00fbfffe41')
+  assert_eq('dotted to_hex', raw.to_hex(), '00fbfffe41')
+  assert_eq('from_hex roundtrip', Bytes.from_hex(Bytes.to_hex(raw)) == raw, true)
+
+  assert_eq('to_base64 standard', Bytes.to_base64(raw), 'APv//kE=')
+  assert_eq('dotted to_base64', raw.to_base64(), 'APv//kE=')
+  assert_eq('base64url url-safe unpadded', Bytes.base64url(raw), 'APv__kE')
+  assert_eq('to_base64url alias', Bytes.to_base64url(raw), 'APv__kE')
+  assert_eq('dotted base64url', raw.base64url(), 'APv__kE')
+  assert_eq('from_base64url unpadded', Bytes.from_base64url('APv__kE') == raw, true)
+  assert_eq('from_base64url padded', Bytes.from_base64url('APv__kE=') == raw, true)
+  assert_eq('from_base64url whitespace', Bytes.from_base64url(" APv_ \n _kE= ") == raw, true)
+
+  let b62 = b"\xfb\xef\xbf"
+  assert_eq('base64url dash/underscore', Bytes.base64url(b62), '---_')
+  assert_eq('from_base64url dash/underscore', Bytes.from_base64url('---_') == b62, true)
+
+  # RFC 4648 vectors (0, 1, 2, 3 remainders)
+  assert_eq('b64url empty', Bytes.base64url(b""), '')
+  assert_eq('from_b64url empty', Bytes.from_base64url('') == b"", true)
+  assert_eq('b64url f', Bytes.base64url(Bytes.from_text('f', 'ascii')), 'Zg')
+  assert_eq('b64url fo', Bytes.base64url(Bytes.from_text('fo', 'ascii')), 'Zm8')
+  assert_eq('b64url foo', Bytes.base64url(Bytes.from_text('foo', 'ascii')), 'Zm9v')
+  assert_eq('b64url foob', Bytes.base64url(Bytes.from_text('foob', 'ascii')), 'Zm9vYg')
+  assert_eq('b64url fooba', Bytes.base64url(Bytes.from_text('fooba', 'ascii')), 'Zm9vYmE')
+  assert_eq('b64url foobar', Bytes.base64url(Bytes.from_text('foobar', 'ascii')), 'Zm9vYmFy')
+  assert_eq('from_b64url f unpadded', Bytes.decode(Bytes.from_base64url('Zg'), 'ascii'), 'f')
+  assert_eq('from_b64url f padded', Bytes.decode(Bytes.from_base64url('Zg=='), 'ascii'), 'f')
+  assert_eq('from_b64url fo unpadded', Bytes.decode(Bytes.from_base64url('Zm8'), 'ascii'), 'fo')
+  assert_eq('from_b64url fo padded', Bytes.decode(Bytes.from_base64url('Zm8='), 'ascii'), 'fo')
+  assert_eq('from_b64url foobar', Bytes.decode(Bytes.from_base64url('Zm9vYmFy'), 'ascii'), 'foobar')
+  says 'bytes_codecs_ok'
+end
+
+fn test_text_helpers()
+  assert_eq('char_count empty', Text.char_count(''), 0)
+  assert_eq('char_count ascii', Text.char_count('hello'), 5)
+  assert_eq('char_count utf8', Text.char_count('hé🚀日本'), 5)
+  assert_eq('bare text_char_count', text_char_count('aé🚀'), 3)
+  assert_eq('utf8? valid str', Text.utf8?('hé🚀') and utf8?('ascii'), true)
+  assert_eq('utf8? valid bytes', Text.utf8?(b"\xf0\x9f\x9a\x80"), true)
+  assert_eq('utf8? invalid bytes', Text.utf8?(b"\xff\xfe") or utf8?(b"\xed\xa0\x80"), false)
+  assert_eq('trim_left spaces', Text.trim_left(" \t\r\nhello  "), 'hello  ')
+  assert_eq('trim_right spaces', Text.trim_right("  hello \t\r\n"), '  hello')
+  assert_eq('trim_left clean', Text.trim_left('clean'), 'clean')
+  assert_eq('trim_right clean', Text.trim_right('clean'), 'clean')
+  assert_eq('trim_left all ws', Text.trim_left(" \t\n "), '')
+  assert_eq('trim_right all ws', Text.trim_right(" \t\n "), '')
+  says 'text_helpers_ok'
+end
+
+program
+  test_bytes_codecs()
+  test_text_helpers()
+end

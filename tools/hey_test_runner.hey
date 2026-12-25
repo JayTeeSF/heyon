@@ -1,0 +1,220 @@
+# Pure-Hey unified test surface runner (replaces libexec/test).
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn tr_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(Files.join(explicit, 'stdlib'))
+    return explicit
+  end
+  let cwd = Env.cwd()
+  if Files.directory?(Files.join(cwd, 'stdlib'))
+    return cwd
+  end
+  return Files.dirname(Files.dirname(Env.executable_path()))
+end
+
+private fn tr_usage()
+  return <<~HELP
+    Hey unified test surface
+
+    Usage:
+      ./libexec/test                 # fast persistent smoke suite
+      ./libexec/test --full          # full native language + REPL + examples suite
+      ./libexec/test --native        # alias for --full
+      ./libexec/test --repl          # native REPL transcript specs
+      ./libexec/test --repl-backend  # REPL transcript plus REPL diagnostic matrix
+      ./libexec/test --conformance     # backend-opaque language conformance manifest across built-in adapters
+      ./libexec/test --compiler-contract # repository-specific Hey HIR/MIR producer/consumer contract
+      ./libexec/test --sdk-original-target-profiles # actual configured SDK profiles
+      ./libexec/test --typed-host-exports # admitted host ABI and native ownership
+      ./libexec/test --host-export-parameter-adaptation # required public parameter conversion
+      ./libexec/test --backend-world  # product backends against the interpreter reference (diagnostic)
+      ./libexec/test --backend-world-full # expensive all-repository backend coverage gate
+      ./libexec/test --backend-world-hang-probe # bounded row-by-row backend-world stall detector
+      ./libexec/test --promotion-report # north-star full suite + HIR/MIR + two-host LLVM world
+      ./libexec/test --dist-gates    # product distribution and two-host compiler smoke gates
+      ./libexec/test --scheduler-profile # opt-in actor/worker/Job/stream scheduler matrix
+      ./libexec/test --benchmarks    # benchmark/workload smoke checks
+      ./libexec/test --docs          # documentation smoke checks
+      ./libexec/test --zip           # source zip hygiene smoke
+      ./libexec/test --release       # release-oriented verification bundle
+      ./libexec/test --release-a     # release block A: source-tree verification script
+      ./libexec/test --release-b     # release block B: packaged dist verification script
+      ./libexec/test --release-c     # release block C: latest feature/backend mini-spec script
+      ./libexec/test --version
+  HELP
+end
+
+private fn tr_run_inherit(cwd, argv)
+  let sp = Process.spawn(argv, {cwd: cwd, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'})
+  if !sp.ok
+    warn 'test: failed to execute ' + argv[0]
+    return 70
+  end
+  let w = Process.wait(sp.value.child, -1)
+  if !w.ok
+    return 70
+  end
+  return w.value.exit
+end
+
+private fn tr_record_receipt(root, step, receipt_rel)
+  let _mk = Files.ensure_dir(Files.join(root, 'build'))
+  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'sidecar', Files.join(root, receipt_rel)])
+  if sc_rc != 0
+    return 9
+  end
+  let zip_r = Process.run_argv([Files.join(root, 'libexec/hey-zip-source'), '--out', Files.join(root, 'build/verification-source.zip')])
+  if !zip_r.ok
+    return zip_r.exit
+  end
+  let rec_r = Process.run_argv([Files.join(root, 'bin/heyon'), Files.join(root, 'tools/hey_test_receipt.hey'), 'record', step, Files.join(root, 'build/verification-source.zip'), Files.join(root, receipt_rel)])
+  return rec_r.exit
+end
+
+private fn tr_run_full(root)
+  let a_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'assert'])
+  if a_rc != 0
+    return 9
+  end
+  let _mk = Files.ensure_dir(Files.join(root, 'build'))
+  let zip_r = Process.run_argv([Files.join(root, 'libexec/hey-zip-source'), '--out', Files.join(root, 'build/full-suite-source.zip')])
+  if !zip_r.ok
+    return zip_r.exit
+  end
+  let t_rc = tr_run_inherit(root, [Files.join(root, 'bin/heyon'), 'test', '--all'])
+  if t_rc != 0
+    return t_rc
+  end
+  let sc_rc = tr_run_inherit(root, [Files.join(root, 'libexec/hey-toolchain-receipt'), 'sidecar', Files.join(root, 'build/full-suite-receipt.json')])
+  if sc_rc != 0
+    return 1
+  end
+  let rec_r = Process.run_argv([Files.join(root, 'bin/heyon'), Files.join(root, 'tools/hey_test_receipt.hey'), 'record', 'full_suite', Files.join(root, 'build/full-suite-source.zip'), Files.join(root, 'build/full-suite-receipt.json')])
+  return rec_r.exit
+end
+
+private fn tr_run_repl(root)
+  let runner = Files.join(root, 'test/run_repl_spec.sh')
+  if !Files.file?(runner)
+    return tr_run_inherit(root, ['make', 'repl-specs'])
+  end
+  for entry in Files.entries(Files.join(root, 'specs/repl'))
+    if Text.ends_with?(entry, '.in')
+      let rc = tr_run_inherit(root, [runner, entry])
+      if rc != 0
+        return rc
+      end
+    end
+  end
+  return 0
+end
+
+private fn tr_dispatch_suite(root, cmd, rest)
+  if cmd == '--quick' or cmd == 'quick'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-test')])
+  elsif cmd == '--full' or cmd == '--native' or cmd == 'full' or cmd == 'native'
+    return tr_run_full(root)
+  elsif cmd == '--repl' or cmd == 'repl'
+    return tr_run_repl(root)
+  elsif cmd == '--repl-backend' or cmd == 'repl-backend' or cmd == '--repl-matrix' or cmd == 'repl-matrix'
+    return tr_run_inherit(root, [Files.join(root, 'test/run_repl_backend_matrix.sh')])
+  elsif cmd == '--conformance' or cmd == 'conformance'
+    let rc = tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-conformance'), ...rest])
+    if rc == 0 and len(rest) == 0
+      return tr_record_receipt(root, 'conformance', 'build/conformance-receipt.json')
+    end
+    return rc
+  elsif cmd == '--compiler-contract' or cmd == 'compiler-contract' or cmd == '--ir-contract' or cmd == 'ir-contract'
+    let rc = tr_run_inherit(root, [Files.join(root, 'test/run_compiler_contract_verify.sh')])
+    if rc == 0
+      return tr_record_receipt(root, 'compiler_contract', 'build/compiler-contract-receipt.json')
+    end
+    return rc
+  elsif cmd == '--sdk-original-target-profiles'
+    return tr_run_inherit(root, ['ruby', 'test/gate_sdk_original_target_profiles.rb'])
+  elsif cmd == '--typed-host-exports'
+    return tr_run_inherit(root, ['ruby', 'test/gate_typed_host_exports.rb'])
+  elsif cmd == '--host-export-parameter-adaptation'
+    return tr_run_inherit(root, ['ruby', 'test/gate_host_export_parameter_adaptation.rb'])
+  end
+  return -1
+end
+
+private fn tr_dispatch_extra(root, cmd, rest)
+  if cmd == '--backend-world' or cmd == 'backend-world' or cmd == '--world' or cmd == 'world'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-backend-world'), '--paths', 'examples/actor_echo.hey examples/actor_counter.hey examples/allocation_stats.hey examples/bytes_strings.hey examples/llvm_scalar_smoke.hey', '--out', Files.join(root, 'build/backend-world-smoke')])
+  elsif cmd == '--backend-world-full' or cmd == 'backend-world-full' or cmd == '--world-full' or cmd == 'world-full'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-backend-world'), '--jobs', Env.default('HEY_BACKEND_WORLD_JOBS', '8'), '--build-timeout-seconds', Env.default('HEY_BACKEND_WORLD_BUILD_TIMEOUT_SECONDS', '0'), '--run-timeout-seconds', Env.default('HEY_BACKEND_WORLD_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-full')])
+  elsif cmd == '--backend-world-hang-probe' or cmd == 'backend-world-hang-probe' or cmd == '--world-hang-probe' or cmd == 'world-hang-probe'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-backend-world-hang-probe'), '--paths', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_PATHS', 'examples specs/language tools stdlib'), '--backends', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_BACKENDS', 'llvm'), '--max', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_MAX', '0'), '--per-row-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_TIMEOUT_SECONDS', '60'), '--build-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_BUILD_TIMEOUT_SECONDS', '20'), '--run-timeout-seconds', Env.default('HEY_BACKEND_WORLD_HANG_PROBE_RUN_TIMEOUT_SECONDS', '10'), '--out', Files.join(root, 'build/backend-world-hang-probe')])
+  elsif cmd == '--promotion-report' or cmd == 'promotion-report' or cmd == '--selfhost-promotion-report' or cmd == 'selfhost-promotion-report'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-promotion-report')])
+  elsif cmd == '--dist-gates' or cmd == 'dist-gates' or cmd == '--dist' or cmd == 'dist'
+    return tr_run_inherit(root, ['make', 'dist-product-run-smoke'])
+  elsif cmd == '--scheduler-profile' or cmd == 'scheduler-profile'
+    return tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-scheduler-profile'), ...rest])
+  elsif cmd == '--benchmarks' or cmd == 'benchmarks'
+    return tr_run_inherit(root, ['make', 'benchmark-smoke', 'concurrency-smoke', 'actor-throughput-smoke', 'workload-smoke', 'c10k-proof-smoke'])
+  elsif cmd == '--docs' or cmd == 'docs'
+    return tr_run_inherit(root, ['make', 'docs-smoke'])
+  elsif cmd == '--zip' or cmd == 'zip'
+    return tr_run_inherit(root, ['make', 'source-zip-smoke'])
+  elsif cmd == '--release-a' or cmd == 'release-a' or cmd == '--release-source' or cmd == 'release-source'
+    return tr_run_inherit(root, [Files.join(root, 'test/run_release_a_source_verify.sh')])
+  elsif cmd == '--release-b' or cmd == 'release-b' or cmd == '--release-dist' or cmd == 'release-dist'
+    return tr_run_inherit(root, [Files.join(root, 'test/run_release_b_dist_verify.sh')])
+  elsif cmd == '--release-c' or cmd == 'release-c' or cmd == '--release-latest' or cmd == 'release-latest'
+    return tr_run_inherit(root, [Files.join(root, 'test/run_release_c_latest_feature.sh')])
+  elsif cmd == '--release' or cmd == 'release'
+    for script in ['test/run_release_a_source_verify.sh', 'test/run_release_b_dist_verify.sh', 'test/run_release_c_latest_feature.sh']
+      let rc = tr_run_inherit(root, [Files.join(root, script)])
+      if rc != 0
+        return rc
+      end
+    end
+    return 0
+  end
+  return -1
+end
+
+program
+  let args = Cli.args()
+  let root = tr_root()
+  if len(args) == 0
+    Process.exit(tr_run_inherit(root, [Files.join(root, 'bin/subcmds/heyon-test')]))
+  end
+  let cmd = args[0]
+  if cmd == '--help' or cmd == '-h' or cmd == 'help'
+    print tr_usage()
+    return
+  end
+  if cmd == '--version'
+    says Version.current()
+    return
+  end
+  let rest = []
+  let i = 1
+  while i < len(args)
+    set rest = push(rest, args[i])
+    set i = i + 1
+  end
+  let rc = tr_dispatch_suite(root, cmd, rest)
+  if rc < 0
+    set rc = tr_dispatch_extra(root, cmd, rest)
+  end
+  if rc < 0
+    warn 'unknown test command: ' + cmd
+    warn tr_usage()
+    Process.exit(2)
+  end
+  if rc != 0
+    Process.exit(rc)
+  end
+end

@@ -1,0 +1,77 @@
+spec 'core smoke'
+  expect stdout "Hello, Hey person\n42\nvisits: 1\nvisits: 2\nnode 1 hop 3\nnode 2 hop 2\nnode 3 hop 1\nnode 1 done\n"
+end
+
+fn greet(name)
+  return 'Hello, ' + name
+end
+
+fn add(a, b)
+  a + b
+end
+
+fn label_count(label, count)
+  label + ': ' + count
+end
+
+actor counter(label)
+  state count = 0
+  receive msg
+
+  if msg == 'inc'
+    set count = count + 1
+    says label_count(label, count)
+  else
+    if msg == 'stop'
+      exit
+    end
+  end
+end
+
+actor ring_node(id)
+  state next = nil
+  receive msg
+
+  if next == nil
+    set next = msg
+  else
+    if msg == -1
+      send next, -1
+      exit
+    else
+      if msg > 0
+        says 'node ' + id + ' hop ' + msg
+        send next, msg - 1
+      else
+        says 'node ' + id + ' done'
+        send next, -1
+        exit
+      end
+    end
+  end
+end
+
+program
+  says greet('Hey person')
+  says add(40, 2)
+
+  let visits = spawn counter('visits')
+  send visits, 'inc'
+  send visits, 'inc'
+  send visits, 'stop'
+  join visits
+
+  let n1 = spawn ring_node(1)
+  let n2 = spawn ring_node(2)
+  let n3 = spawn ring_node(3)
+
+  send n1, n2
+  send n2, n3
+  send n3, n1
+
+  send n1, 3
+
+  join n1
+  join n2
+  join n3
+end

@@ -1,0 +1,35 @@
+spec 'docs kinds render together and separately'
+  expect stdout "user\nagent\ndeveloper\ntrue\ntrue\ntrue\ntrue\ntrue\ndeveloper\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Result'
+
+program
+  let src = 'build/docs-kinds-src'
+  let user_written = Files.write_text(src + '/docs/README.md', '# User docs')
+  let agent_written = Files.write_text(src + '/docs/agents/in-progress.md', '# Agent handoff')
+  let developer_written = Files.write_text(src + '/docs/humans/design/compiler.md', '# Developer compiler docs')
+
+  says Docs.classify('docs/README.md')
+  says Docs.classify('docs/agents/in-progress.md')
+  says Docs.classify('docs/humans/design/compiler.md')
+
+  let all_site = Docs.generate(['--source', src, '--out', 'build/docs-kinds-all', '--kind', 'all', '--theme', 'plain', '--no-cdn', '--jobs', '2'])
+  if Result.error?(all_site)
+    fail Result.message(all_site)
+  end
+  says Files.exists?('build/docs-kinds-all/docs__index_doc.html')
+  says Files.exists?('build/docs-kinds-all/docs__agents__in-progress.html')
+  says Files.exists?('build/docs-kinds-all/docs__humans__design__compiler.html')
+
+  let agent_site = Docs.generate(['--source', src, '--out', 'build/docs-kinds-agent', '--kind', 'agent', '--theme', 'plain', '--no-cdn', '--jobs', '1'])
+  if Result.error?(agent_site)
+    fail Result.message(agent_site)
+  end
+  says Files.exists?('build/docs-kinds-agent/docs__agents__in-progress.html') and !Files.exists?('build/docs-kinds-agent/docs__index_doc.html')
+  says Docs.pages_for(src, 'agents') == Docs.pages_for(src, 'agent')
+  let alias_plan = Docs.plan(['--out', 'build/docs-kinds-developer', '--kind', 'humans'])
+  says alias_plan['value']['doc_kind']
+end

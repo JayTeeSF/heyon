@@ -1,0 +1,336 @@
+# Persistent red-black tree ordered by a caller-supplied comparator returning a negative integer, zero, or a positive integer.
+
+private fn tree_red?(tree)
+  if tree == nil
+    return false
+  end
+  return tree.color == 'red'
+end
+
+private fn tree_node(color, left, key, value, right)
+  return {
+    kind: 'tree_node',
+    color: color,
+    left: left,
+    key: key,
+    value: value,
+    right: right
+  }
+end
+
+private fn tree_blacken(tree)
+  if tree == nil
+    return nil
+  end
+  return {...tree, color: 'black'}
+end
+
+private fn tree_balance_left(left, key, value, right)
+  if tree_red?(left.left)
+    let outer = left.left
+    return tree_node(
+      'red',
+      tree_node('black', outer.left, outer.key, outer.value, outer.right),
+      left.key,
+      left.value,
+      tree_node('black', left.right, key, value, right)
+    )
+  end
+  if tree_red?(left.right)
+    let pivot = left.right
+    return tree_node(
+      'red',
+      tree_node('black', left.left, left.key, left.value, pivot.left),
+      pivot.key,
+      pivot.value,
+      tree_node('black', pivot.right, key, value, right)
+    )
+  end
+  return nil
+end
+
+private fn tree_balance_right(left, key, value, right)
+  if tree_red?(right.left)
+    let pivot = right.left
+    return tree_node(
+      'red',
+      tree_node('black', left, key, value, pivot.left),
+      pivot.key,
+      pivot.value,
+      tree_node('black', pivot.right, right.key, right.value, right.right)
+    )
+  end
+  if tree_red?(right.right)
+    let outer = right.right
+    return tree_node(
+      'red',
+      tree_node('black', left, key, value, right.left),
+      right.key,
+      right.value,
+      tree_node('black', outer.left, outer.key, outer.value, outer.right)
+    )
+  end
+  return nil
+end
+
+# Okasaki's four insertion balancing cases.
+private fn tree_balance(color, left, key, value, right)
+  if color == 'black'
+    if tree_red?(left)
+      let balanced = tree_balance_left(left, key, value, right)
+      if balanced != nil
+        return balanced
+      end
+    end
+    if tree_red?(right)
+      let balanced = tree_balance_right(left, key, value, right)
+      if balanced != nil
+        return balanced
+      end
+    end
+  end
+  return tree_node(color, left, key, value, right)
+end
+
+private fn tree_insert_node(tree, key, value, compare)
+  if tree == nil
+    return tree_node('red', nil, key, value, nil)
+  end
+
+  let ordering = compare(key, tree.key)
+  if ordering < 0
+    let left = tree.left
+    let right = tree.right
+    let color = tree.color
+    let tkey = tree.key
+    let tval = tree.value
+    let _clean = {...tree, left: nil, right: nil}
+    return tree_balance(color, tree_insert_node(left, key, value, compare), tkey, tval, right)
+  end
+
+  if ordering > 0
+    let left = tree.left
+    let right = tree.right
+    let color = tree.color
+    let tkey = tree.key
+    let tval = tree.value
+    let _clean = {...tree, left: nil, right: nil}
+    return tree_balance(color, left, tkey, tval, tree_insert_node(right, key, value, compare))
+  end
+
+  return {...tree, key: key, value: value}
+end
+
+private fn tree_put_entries(tree, entries, compare)
+  let cur = tree
+  let i = 0
+  let n = len(entries)
+  while i < n
+    let entry = entries[i]
+    set cur = Tree.put(cur, entry.key, entry.value, compare)
+    set i = i + 1
+  end
+  return cur
+end
+
+private fn tree_entries_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = tree_entries_into(tree.left, acc)
+  set out = push(out, {key: tree.key, value: tree.value})
+  return tree_entries_into(tree.right, out)
+end
+
+private fn tree_keys_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = tree_keys_into(tree.left, acc)
+  set out = push(out, tree.key)
+  return tree_keys_into(tree.right, out)
+end
+
+private fn tree_values_into(tree, acc)
+  if tree == nil
+    return acc
+  end
+  let out = tree_values_into(tree.left, acc)
+  set out = push(out, tree.value)
+  return tree_values_into(tree.right, out)
+end
+
+private fn tree_without_key(entries, key, compare)
+  let out = []
+  let i = 0
+  let n = len(entries)
+  while i < n
+    let entry = entries[i]
+    if compare(entry.key, key) != 0
+      set out = push(out, entry)
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn tree_map_values_node(tree, transform)
+  if tree == nil
+    return nil
+  end
+  return tree_node(
+    tree.color,
+    tree_map_values_node(tree.left, transform),
+    tree.key,
+    transform(tree.value, tree.key),
+    tree_map_values_node(tree.right, transform)
+  )
+end
+
+private fn tree_reduce_node(tree, accumulator, reducer)
+  if tree == nil
+    return accumulator
+  end
+  let after_left = tree_reduce_node(tree.left, accumulator, reducer)
+  let after_node = reducer(after_left, tree.value, tree.key)
+  return tree_reduce_node(tree.right, after_node, reducer)
+end
+
+private fn tree_each_node(tree, callable)
+  if tree == nil
+    return nil
+  end
+  let ignored_left = tree_each_node(tree.left, callable)
+  let ignored_value = callable(tree.value, tree.key)
+  return tree_each_node(tree.right, callable)
+end
+
+private fn tree_validate_order(entries, compare, index)
+  if index + 1 >= len(entries)
+    return true
+  end
+  if compare(entries[index].key, entries[index + 1].key) >= 0
+    return false
+  end
+  return tree_validate_order(entries, compare, index + 1)
+end
+
+private fn tree_validate_colors(tree)
+  if tree == nil
+    return {ok: true, black_height: 1}
+  end
+
+  let left = tree_validate_colors(tree.left)
+  if !left.ok
+    return left
+  end
+  let right = tree_validate_colors(tree.right)
+  if !right.ok
+    return right
+  end
+  if left.black_height != right.black_height
+    return {ok: false, black_height: 0}
+  end
+
+  if tree_red?(tree)
+    if tree_red?(tree.left) or tree_red?(tree.right)
+      return {ok: false, black_height: 0}
+    end
+    return {ok: true, black_height: left.black_height}
+  end
+
+  return {ok: true, black_height: left.black_height + 1}
+end
+
+module Tree
+  exposes empty forms: [:qualified]
+  exposes empty?, put, put_all, includes?, get, delete, entries, keys, values, map_values, reduce, each, validation forms: [:qualified, :dotted]
+  fn empty()
+    return nil
+  end
+
+  fn empty?(tree)
+    return tree == nil
+  end
+
+  fn put(tree, key, value, compare)
+    return tree_blacken(tree_insert_node(tree, key, value, compare))
+  end
+
+  fn put_all(tree, entries, compare)
+    return tree_put_entries(tree, entries, compare)
+  end
+
+  fn includes?(tree, key, compare)
+    if tree == nil
+      return false
+    end
+    let ordering = compare(key, tree.key)
+    if ordering < 0
+      return Tree.includes?(tree.left, key, compare)
+    end
+    if ordering > 0
+      return Tree.includes?(tree.right, key, compare)
+    end
+    return true
+  end
+
+  fn get(tree, key, fallback, compare)
+    if tree == nil
+      return fallback
+    end
+    let ordering = compare(key, tree.key)
+    if ordering < 0
+      return Tree.get(tree.left, key, fallback, compare)
+    end
+    if ordering > 0
+      return Tree.get(tree.right, key, fallback, compare)
+    end
+    return tree.value
+  end
+
+  # Deletion rebuilds from ordered entries; a dedicated red-black deletion path can replace it without changing the API.
+  fn delete(tree, key, compare)
+    let remaining = tree_without_key(Tree.entries(tree), key, compare)
+    return Tree.put_all(Tree.empty(), remaining, compare)
+  end
+
+  fn entries(tree)
+    return tree_entries_into(tree, [])
+  end
+
+  fn keys(tree)
+    return tree_keys_into(tree, [])
+  end
+
+  fn values(tree)
+    return tree_values_into(tree, [])
+  end
+
+  fn map_values(tree, transform)
+    return tree_map_values_node(tree, transform)
+  end
+
+  fn reduce(tree, initial, reducer)
+    return tree_reduce_node(tree, initial, reducer)
+  end
+
+  fn each(tree, callable)
+    let ignored = tree_each_node(tree, callable)
+    return tree
+  end
+
+  fn validation(tree, compare)
+    if tree == nil
+      return {ok: true, black_height: 1}
+    end
+    if tree.color != 'black'
+      return {ok: false, black_height: 0}
+    end
+    let ordered = Tree.entries(tree)
+    if !tree_validate_order(ordered, compare, 0)
+      return {ok: false, black_height: 0}
+    end
+    return tree_validate_colors(tree)
+  end
+end

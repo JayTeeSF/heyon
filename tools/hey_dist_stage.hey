@@ -1,0 +1,277 @@
+# kind=sdk stages the compiler SDK (precompiled target runtime object, optional compiler/sysroot/native trees); kind=run stages one already-compiled application.
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Version'
+
+private fn dist_require(outcome, action)
+  if !outcome.ok
+    fail action + ': ' + outcome.code + ': ' + outcome.error
+  end
+  return outcome.value
+end
+
+private fn dist_copy(source, destination)
+  return dist_require(Files.copy_tree(source, destination), 'distribution copy failed for ' + source)
+end
+
+private fn dist_copy_receipt_if_present(source, destination)
+  let src_receipt = source + '.build-cache.json'
+  if Files.file?(src_receipt)
+    let _copied_receipt = dist_copy(src_receipt, destination + '.build-cache.json')
+  end
+  return true
+end
+
+private fn dist_copy_sdk(source, destination)
+  return dist_require(Files.copy_sdk_tree(source, destination), 'SDK tree copy failed for ' + source)
+end
+
+private fn dist_executable(path)
+  return dist_require(Files.make_executable(path), 'distribution executable mode failed for ' + path)
+end
+
+private fn require_flag(args, name)
+  if Cli.missing_value?(args, name)
+    fail '--' + name + ' requires a value'
+  end
+  let value = Cli.flag(args, name, '')
+  if value == ''
+    fail '--' + name + ' is required'
+  end
+  return value
+end
+
+private fn stage_run_bundle(args, destination, target)
+  let app = require_flag(args, 'app')
+  let app_name = Cli.flag(args, 'name', Files.basename(app))
+  let native_root = Cli.flag(args, 'native-root', '')
+  let copied_app = dist_copy(app, Files.join(destination, 'bin/' + app_name))
+  let executable = dist_executable(Files.join(destination, 'bin/' + app_name))
+
+  let bundled_native = 'false'
+  if native_root != ''
+    if !Files.directory?(native_root)
+      fail 'run bundle native root is not a directory: ' + native_root
+    end
+    let copied_native = dist_copy_sdk(native_root, Files.join(destination, 'lib/hey/native'))
+    set bundled_native = 'true'
+  end
+
+  let status = <<~STATUS
+    Hey v#{Version.current()} precompiled application bundle
+    Target: #{target}
+    Bundle kind: run
+    Application: bin/#{app_name}
+    Compiler included: false
+    Bundled native libraries: #{bundled_native}.
+    Shell/Python/Ruby/Node launchers: not shipped.
+    recipient_run_precompiled=true
+    recipient_compile=false
+    bundled_native_libraries=#{bundled_native}
+  STATUS
+  let written = dist_require(Files.write_atomic(Files.join(destination, 'lib/hey/toolchain/STATUS.md'), status), 'run-bundle status publication failed')
+  print <<~RECEIPT
+    built #{destination}
+    distribution_kind=run
+    distribution_target=#{target}
+    application=#{app_name}
+    bundled_native_libraries=#{bundled_native}
+  RECEIPT
+end
+
+private fn stage_optional_exec(src, dst, copy_receipt)
+  if len(src) > 0 and Files.file?(src)
+    let _c = dist_copy(src, dst)
+    if copy_receipt
+      let _r = dist_copy_receipt_if_present(src, dst)
+    end
+    let _e = dist_executable(dst)
+  end
+end
+
+private fn stage_sdk_binaries_and_trees(args, destination, bootstrap, hey, hey_full, selfc, resolver, package, runtime_object)
+  let _copied_hey = dist_copy(hey, Files.join(destination, 'bin/heyon'))
+  let driver_src = Cli.flag(args, 'driver', '')
+  if len(driver_src) == 0 and Files.exists?('build/hey-driver')
+    set driver_src = 'build/hey-driver'
+  end
+  stage_optional_exec(driver_src, Files.join(destination, 'libexec/hey/hey-driver'), true)
+  let _copied_hey_full = dist_copy(hey_full, Files.join(destination, 'libexec/hey/hey-full'))
+  let _copied_hey_full_receipt = dist_copy_receipt_if_present(hey_full, Files.join(destination, 'libexec/hey/hey-full'))
+  stage_optional_exec(Cli.flag(args, 'repl', ''), Files.join(destination, 'libexec/hey/hey-repl'), false)
+  let _copied_selfc = dist_copy(selfc, Files.join(destination, 'bin/heyon-selfc'))
+  let _copied_compile = dist_copy(selfc, Files.join(destination, 'bin/heyon-compile'))
+  let _copied_resolver = dist_copy(resolver, Files.join(destination, 'libexec/hey/hey-resolve'))
+  let _copied_resolver_receipt = dist_copy_receipt_if_present(resolver, Files.join(destination, 'libexec/hey/hey-resolve'))
+  let _copied_package = dist_copy(package, Files.join(destination, 'bin/heyon-package'))
+  let _copied_package_receipt = dist_copy_receipt_if_present(package, Files.join(destination, 'bin/heyon-package'))
+  let _copied_bootstrap = dist_copy(bootstrap, Files.join(destination, 'libexec/hey/hey-toolchain'))
+  let _copied_bootstrap_receipt = dist_copy_receipt_if_present(bootstrap, Files.join(destination, 'libexec/hey/hey-toolchain'))
+  stage_optional_exec(Cli.flag(args, 'pipeline', ''), Files.join(destination, 'libexec/hey/hey-selfc-pipeline'), true)
+  let _copied_target_profile = dist_copy(bootstrap, Files.join(destination, 'libexec/hey-target-profile'))
+  let _copied_target_profile_receipt = dist_copy_receipt_if_present(bootstrap, Files.join(destination, 'libexec/hey-target-profile'))
+  let _copied_subcmds = dist_copy('bin/subcmds', Files.join(destination, 'bin/subcmds'))
+  let _copied_hey_command = dist_copy(selfc, Files.join(destination, 'libexec/heyon-command'))
+  for mc_subcmd in ['hey-compile', 'hey-phase', 'hey-selfc', 'hey-native', 'hey-openssl-flags', 'hey-toolchain', 'hey-help']
+    let mc_dst = Files.join(destination, 'bin/subcmds/' + mc_subcmd)
+    let _copied_mc = dist_copy(selfc, mc_dst)
+    let _exec_mc = dist_executable(mc_dst)
+  end
+  if Files.directory?('bin/lib')
+    let _copied_bin_lib = dist_copy('bin/lib', Files.join(destination, 'bin/lib'))
+  end
+  let _copied_runtime_object = dist_copy(runtime_object, Files.join(destination, 'lib/hey/runtime/hey_runtime.o'))
+  let _readme = dist_copy('README.md', Files.join(destination, 'README.md'))
+  for directory in ['docs', 'examples', 'stdlib', 'specs', 'tools', 'runtime']
+    let _copied = dist_copy(directory, Files.join(destination, directory))
+  end
+  for rel_exec in ['bin/heyon', 'libexec/heyon-command', 'bin/heyon-selfc', 'bin/heyon-compile', 'bin/heyon-package', 'libexec/hey/hey-toolchain', 'libexec/hey/hey-full', 'libexec/hey/hey-resolve', 'libexec/hey-target-profile']
+    let _executable = dist_executable(Files.join(destination, rel_exec))
+  end
+  return true
+end
+
+private fn stage_sdk_ensure_ld_alias(dst_toolchain)
+  let lld_bin = Files.join(dst_toolchain, 'bin/ld.lld')
+  let ld_bin = Files.join(dst_toolchain, 'bin/ld')
+  let ld_meta = Files.metadata(ld_bin)
+  if Files.file?(lld_bin) and !ld_meta['exists'] and !ld_meta['symlink']
+    let _linked = dist_require(Files.symlink('ld.lld', ld_bin), 'SDK toolchain ld symlink failed')
+  end
+  return true
+end
+
+private fn stage_sdk_optional_roots(args, destination, target)
+  let toolchain_root = Cli.flag(args, 'toolchain-root', '')
+  let sysroot_root = Cli.flag(args, 'sysroot-root', '')
+  let native_root = Cli.flag(args, 'native-root', '')
+  let bundled_toolchain = false
+  if len(toolchain_root) > 0
+    if !Files.file?(Files.join(toolchain_root, 'bin/clang'))
+      fail 'SDK toolchain root is missing bin/clang'
+    end
+    if target == 'darwin-arm64'
+      if !Files.file?(Files.join(toolchain_root, 'bin/ld64.lld'))
+        fail 'Darwin SDK toolchain root is missing bin/ld64.lld'
+      end
+    elsif !Files.file?(Files.join(toolchain_root, 'bin/ld.lld')) and !Files.file?(Files.join(toolchain_root, 'bin/ld64.lld'))
+      fail 'SDK toolchain root is missing bin/ld.lld or bin/ld64.lld'
+    end
+    if !Files.directory?(Files.join(toolchain_root, 'lib/clang'))
+      fail 'SDK toolchain root is missing lib/clang resource files'
+    end
+    let dst_toolchain = Files.join(destination, 'libexec/hey/toolchain')
+    let _copied = dist_copy_sdk(toolchain_root, dst_toolchain)
+    let _aliased = stage_sdk_ensure_ld_alias(dst_toolchain)
+    set bundled_toolchain = true
+  end
+  let bundled_sysroot = false
+  if len(sysroot_root) > 0
+    if !Files.directory?(sysroot_root)
+      fail 'SDK sysroot root is not a directory: ' + sysroot_root
+    end
+    let _copied = dist_copy_sdk(sysroot_root, Files.join(destination, 'libexec/hey/sysroot'))
+    set bundled_sysroot = true
+  end
+  let bundled_native = false
+  if len(native_root) > 0
+    if !Files.directory?(native_root)
+      fail 'SDK native root is not a directory: ' + native_root
+    end
+    let _copied = dist_copy_sdk(native_root, Files.join(destination, 'lib/hey/native'))
+    set bundled_native = true
+  end
+  return {toolchain: bundled_toolchain, sysroot: bundled_sysroot, native: bundled_native}
+end
+
+private fn dist_bool_text(flag)
+  if flag
+    return 'true'
+  end
+  return 'false'
+end
+
+private fn stage_sdk_write_status(destination, target, compiler_contained, sysroot_contained, native_contained, sdk_contained)
+  let status = <<~STATUS
+    Hey v#{Version.current()} compiler SDK
+    Target: #{target}
+    Bundle kind: sdk
+    Public compiler/package binaries: compiled from .hey sources.
+    bin/heyon: minimal native cache dispatcher; full miss handling remains Hey-authored.
+    North star: selfhost-llvm -> semantic HIR -> ABI MIR -> LLVM.
+    Native toolchain tool (link, target profile): libexec/hey/hey-toolchain.
+    Self-hosted program resolver: libexec/hey/hey-resolve.
+    Precompiled target runtime object: lib/hey/runtime/hey_runtime.o.
+    Bundled LLVM toolchain: #{compiler_contained}.
+    Bundled LLVM resource directory: #{compiler_contained}.
+    Compiler toolchain contained: #{compiler_contained}.
+    Target sysroot contained: #{sysroot_contained}.
+    Native libraries contained: #{native_contained}.
+    Self-contained SDK: #{sdk_contained}.
+    Shell/Python/Ruby/Node launchers: not shipped.
+    recipient_run_precompiled=true
+    recipient_compile_without_installed_clang=#{compiler_contained}
+    compiler_toolchain_contained=#{compiler_contained}
+    self_contained_target_sysroot=#{sysroot_contained}
+    native_libraries_contained=#{native_contained}
+    self_contained_sdk=#{sdk_contained}
+    windows_supported=false
+  STATUS
+  let status_loc = Files.join(destination, 'lib/hey/toolchain/STATUS.md')
+  return dist_require(Files.write_atomic(status_loc, status), 'distribution status publication failed')
+end
+
+private fn stage_sdk_bundle(args, destination, target)
+  let bootstrap = require_flag(args, 'bootstrap')
+  let hey = require_flag(args, 'hey')
+  let hey_full = require_flag(args, 'hey-full')
+  let selfc = require_flag(args, 'selfc')
+  let resolver = require_flag(args, 'resolver')
+  let package = require_flag(args, 'package')
+  let runtime_object = require_flag(args, 'runtime-object')
+  let _staged = stage_sdk_binaries_and_trees(args, destination, bootstrap, hey, hey_full, selfc, resolver, package, runtime_object)
+  let bundled = stage_sdk_optional_roots(args, destination, target)
+  let compiler_contained = dist_bool_text(bundled.toolchain)
+  let sysroot_contained = dist_bool_text(bundled.sysroot)
+  let native_contained = dist_bool_text(bundled.native)
+  let sdk_contained = dist_bool_text(bundled.toolchain and bundled.sysroot and bundled.native)
+  let _written = stage_sdk_write_status(destination, target, compiler_contained, sysroot_contained, native_contained, sdk_contained)
+  print <<~RECEIPT
+    built #{destination}
+    distribution_kind=sdk
+    distribution_target=#{target}
+    distribution_stage_language=hey
+    public_compiler_binaries_from_hey=true
+    native_cache_dispatcher=true
+    hey_full_launcher_language=hey
+    public_binary_count=3
+    precompiled_runtime_object=true
+    bundled_llvm_toolchain=#{compiler_contained}
+    bundled_llvm_resources=#{compiler_contained}
+    compiler_toolchain_contained=#{compiler_contained}
+    self_contained_target_sysroot=#{sysroot_contained}
+    native_libraries_contained=#{native_contained}
+    self_contained_sdk=#{sdk_contained}
+  RECEIPT
+end
+
+program
+  let args = Cli.args()
+  let destination = require_flag(args, 'dest')
+  let target = require_flag(args, 'target')
+  let kind = Cli.flag(args, 'kind', 'sdk')
+
+  let removed = dist_require(Files.remove_tree(destination), 'distribution cleanup failed')
+  let ready = dist_require(Files.ensure_dir(destination), 'distribution root creation failed')
+
+  if kind == 'run'
+    stage_run_bundle(args, destination, target)
+  else
+    if kind == 'sdk'
+      stage_sdk_bundle(args, destination, target)
+    else
+      fail '--kind must be sdk or run'
+    end
+  end
+end

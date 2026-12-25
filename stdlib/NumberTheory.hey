@@ -1,0 +1,104 @@
+# Integer number-theory and sequence algorithms.
+
+private fn number_theory_true_flags(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, true)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn number_theory_sieve_scan(initial_flags, limit)
+  let flags = initial_flags
+  let candidate = 2
+  while candidate * candidate <= limit
+    if flags[candidate]
+      let multiple = candidate * candidate
+      while multiple <= limit
+        set flags = put(flags, multiple, false)
+        set multiple = multiple + candidate
+      end
+    end
+    set candidate = candidate + 1
+  end
+  return flags
+end
+
+private fn number_theory_collect_primes(flags)
+  let out = []
+  let i = 2
+  let n = len(flags)
+  while i < n
+    if flags[i]
+      set out = push(out, i)
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn number_theory_absolute(value)
+  if value < 0
+    return -value
+  end
+  return value
+end
+
+private fn number_theory_gcd_positive(left, right)
+  let a = left
+  let b = right
+  while b != 0
+    let r = a % b
+    set a = b
+    set b = r
+  end
+  return a
+end
+
+module NumberTheory
+  exposes sieve, fibonacci, gcd, lcm forms: [:qualified, :dotted]
+  fn sieve(limit)
+    if limit < 2
+      return []
+    end
+    let initial_flags = number_theory_true_flags(limit + 1)
+    let flags = put(put(initial_flags, 0, false), 1, false)
+    return number_theory_collect_primes(number_theory_sieve_scan(flags, limit))
+  end
+
+  fn fibonacci(index)
+    if index < 0
+      return nil
+    end
+    let remaining = index
+    let current = 0
+    let next = 1
+    while remaining > 0
+      let sum = current + next
+      set current = next
+      set next = sum
+      set remaining = remaining - 1
+    end
+    return current
+  end
+
+  fn gcd(left, right)
+    return number_theory_gcd_positive(
+      number_theory_absolute(left),
+      number_theory_absolute(right)
+    )
+  end
+
+  fn lcm(left, right)
+    if left == 0 or right == 0
+      return 0
+    end
+    let value = (left / NumberTheory.gcd(left, right)) * right
+    if value < 0
+      return -value
+    end
+    return value
+  end
+end

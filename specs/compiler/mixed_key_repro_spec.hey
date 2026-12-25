@@ -1,0 +1,124 @@
+spec 'polymorphic parameter preserves string type across numeric guard'
+  expect stdout "ok: false\nok: false\nok: false\nok: false\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+import 'stdlib:Result'
+
+private fn synth_refusal()
+  return Result.error_with('synth_parameters_invalid', 'synthetic value parameters invalid')
+end
+
+private fn synth_ascii(value, alphabet)
+  if type(value) != 'string' or len(value) == 0
+    return false
+  end
+  let source = '' + value
+  let i = 0
+  while i < len(source)
+    let character = Text.slice(source, i, 1)
+    let position = Text.find(alphabet, character)
+    if position < 0
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn synth_key(value)
+  if type(value) == 'integer'
+    if value < 0
+      return synth_refusal()
+    end
+    return Result.ok('' + value)
+  end
+  if synth_ascii(value, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-') == false
+    return synth_refusal()
+  end
+  return Result.ok(value)
+end
+
+module Synth
+  fn version()
+    return '0.1.1'
+  end
+
+  fn email_plan(namespace, domain)
+    let chars = 'abcdefghijklmnopqrstuvwxyz0123456789-'
+    if synth_ascii(namespace, chars + '_') == false or len(namespace) > 40 or type(domain) != 'string' or len(domain) > 253
+      return synth_refusal()
+    end
+    let labels = Text.split(domain, '.')
+    if len(labels) < 2
+      return synth_refusal()
+    end
+    for label in labels
+      if synth_ascii(label, chars) == false or len(label) > 63 or Text.starts_with?(label, '-') or Text.ends_with?(label, '-')
+        return synth_refusal()
+      end
+    end
+    let prefix = namespace + '-'
+    let suffix = '@' + domain
+    let budget = 64 - len(prefix)
+    if 254 - len(prefix) - len(suffix) < budget
+      set budget = 254 - len(prefix) - len(suffix)
+    end
+    if budget < 1
+      return synth_refusal()
+    end
+    return Result.ok({kind: 'email', prefix: prefix, suffix: suffix, key_max_bytes: budget})
+  end
+
+  fn name_plan(namespace)
+    if type(namespace) != 'string'
+      return synth_refusal()
+    end
+    let data = Bytes.from_text(namespace, 'utf-8')
+    if len(data) < 1 or len(data) > 100 or is_utf8(data) == false
+      return synth_refusal()
+    end
+    for i in 0 ..< len(data)
+      if Bytes.at(data, i) < 32 or Bytes.at(data, i) == 127
+        return synth_refusal()
+      end
+    end
+    return Result.ok({kind: 'name', prefix: namespace + ' ', suffix: '', key_max_bytes: 127 - len(data)})
+  end
+
+  fn render(plan, key)
+    let normalized = synth_key(key)
+    if normalized.ok == false
+      return normalized
+    end
+    if len(normalized.value) > plan.key_max_bytes
+      return synth_refusal()
+    end
+    return Result.ok(plan.prefix + normalized.value + plan.suffix)
+  end
+
+  fn email(namespace, key, domain)
+    let plan = Synth.email_plan(namespace, domain)
+    if plan.ok == false
+      return plan
+    end
+    return Synth.render(plan.value, key)
+  end
+
+  fn name(namespace, key)
+    let plan = Synth.name_plan(namespace)
+    if plan.ok == false
+      return plan
+    end
+    return Synth.render(plan.value, key)
+  end
+end
+
+program
+  let plan = Synth.email_plan('demo', 'users.example.invalid')
+  for key in [-1, 'bad@key', 'bad key', '']
+    let res = Synth.render(plan.value, key)
+    says 'ok: ' + res.ok
+  end
+end

@@ -1,0 +1,152 @@
+spec 'package lock file_sha256 diagnostics, target triple classification, arm64 vendor loader, and fleet toolchain Dockerfile'
+  expect stdout "PASS: 1498 package lock, target triples, vendor loader, and toolchain docker contract\n"
+end
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Packages'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Vendor'
+import 'stdlib:Version'
+
+private fn assert_true(cond, msg)
+  if !cond
+    fail 'spec 1498 failed: ' + msg
+  end
+end
+
+private fn make_fixture_pkg(work, name, version, mod_name)
+  let pkg_dir = Files.join(work, name)
+  let src_dir = Files.join(pkg_dir, 'src')
+  let _d = Files.ensure_dir(src_dir)
+  let manifest = {
+    manifest_version: 1,
+    name: name,
+    version: version,
+    modules: {main: 'src/main.hey'},
+    files: ['src/main.hey'],
+    dependencies: {}
+  }
+  let _w1 = Files.write_atomic(Files.join(pkg_dir, 'hey-package.json'), Json.encode(manifest) + "\n")
+  let code = "module " + mod_name + "\n  exposes tag\n  fn tag()\n    return '" + name + "'\n  end\nend\n"
+  let _w2 = Files.write_atomic(Files.join(src_dir, 'main.hey'), code)
+  let releases = Files.join(work, 'releases')
+  let packed = Packages.command(['pack', pkg_dir, '--out', releases])
+  assert_true(packed.ok, 'pack ' + name + ': ' + packed.error)
+end
+
+private fn verify_package_lock_diagnostics(root, work)
+  make_fixture_pkg(work, 'alpha_pkg', '1.0.0', 'AlphaPkg')
+  make_fixture_pkg(work, 'zeta_pkg', '1.0.0', 'ZetaPkg')
+
+  let proj = Files.join(work, 'consumer')
+  let _dp = Files.ensure_dir(proj)
+  let base_manifest = {
+    manifest_version: 1,
+    name: 'consumer_app',
+    version: '0.1.0',
+    modules: {},
+    files: [],
+    dependencies: {
+      alpha_pkg: '../releases/alpha_pkg-1.0.0.release.json',
+      zeta_pkg: '../releases/zeta_pkg-1.0.0.release.json'
+    }
+  }
+  let manifest_path = Files.join(proj, 'hey-package.json')
+  let lock_path = Files.join(proj, 'hey.lock.json')
+  let _wm = Files.write_atomic(manifest_path, Json.encode(base_manifest) + "\n")
+  let upd = Packages.command(['ensure', '--project', proj, '--update-lock'])
+  assert_true(upd.ok, 'initial ensure --update-lock: ' + upd.error)
+
+  let base_lock = Json.decode(Files.read_text(lock_path))
+  let receipt_path = Files.join(proj, '.hey/packages/alpha_pkg/1.0.0/.hey-package-install.json')
+  let receipt = Json.decode(Files.read_text(receipt_path))
+
+  let lock_with_sha = Json.decode(Json.encode(base_lock))
+  let alpha_with_sha = put(lock_with_sha.packages.alpha_pkg, 'file_sha256', receipt.file_sha256)
+  let pkgs_with_sha = put(lock_with_sha.packages, 'alpha_pkg', alpha_with_sha)
+  set lock_with_sha = put(lock_with_sha, 'packages', pkgs_with_sha)
+  let _wl = Files.write_atomic(lock_path, Json.encode(lock_with_sha) + "\n")
+
+  let hey_pkg_bin = Files.join(root, 'bin/heyon')
+
+  # 1. Project identity changed must NOT be masked by file_sha256
+  let _wid = Files.write_atomic(manifest_path, Json.encode({...base_manifest, version: '0.2.0'}) + "\n")
+  let r_id = Process.run_argv([hey_pkg_bin, 'package', 'ensure', '--project', proj, '--locked'])
+  assert_true(!r_id.ok and Text.contains?(r_id.stderr, 'project identity changed') and !Text.contains?(r_id.stderr, 'file_sha256'), 'project identity mismatch masked: ' + r_id.stderr)
+
+  # 2. Root dependency declarations changed must NOT be masked by file_sha256
+  let alt_deps = {alpha_pkg: '../releases/alpha_pkg-1.0.0.release.json'}
+  let _wdep = Files.write_atomic(manifest_path, Json.encode({...base_manifest, dependencies: alt_deps}) + "\n")
+  let r_dep = Process.run_argv([hey_pkg_bin, 'package', 'ensure', '--project', proj, '--locked'])
+  assert_true(!r_dep.ok and Text.contains?(r_dep.stderr, 'root dependency declarations changed') and !Text.contains?(r_dep.stderr, 'file_sha256'), 'root dependency mismatch masked: ' + r_dep.stderr)
+
+  # 3. Unreachable package(s) must NOT be masked by file_sha256
+  let unreach_lock = put(lock_with_sha, 'root_dependencies', alt_deps)
+  let _wun = Files.write_atomic(lock_path, Json.encode(unreach_lock) + "\n")
+  let r_un = Process.run_argv([hey_pkg_bin, 'package', 'ensure', '--project', proj, '--locked'])
+  assert_true(!r_un.ok and Text.contains?(r_un.stderr, 'unreachable package(s)') and !Text.contains?(r_un.stderr, 'file_sha256'), 'unreachable package mismatch masked: ' + r_un.stderr)
+
+  # 4. Extraneous legacy file_sha256 on non-archive package is reported directly by Packages.command naming exact package(s)
+  let _wm2 = Files.write_atomic(manifest_path, Json.encode(base_manifest) + "\n")
+  let _wl2 = Files.write_atomic(lock_path, Json.encode(lock_with_sha) + "\n")
+  let direct_leg = Packages.command(['ensure', '--project', proj, '--locked'])
+  assert_true(!direct_leg.ok and direct_leg.code == 'package_lock_mismatch', 'Packages.command code mismatch')
+  assert_true(Text.contains?(direct_leg.error, 'extraneous legacy file_sha256 keys for alpha_pkg') and !Text.contains?(direct_leg.error, 'zeta_pkg'), 'Packages.command legacy error mismatch: ' + direct_leg.error)
+  let cli_leg = Process.run_argv([hey_pkg_bin, 'package', 'ensure', '--project', proj, '--locked'])
+  assert_true(!cli_leg.ok and Text.contains?(cli_leg.stderr, 'extraneous legacy file_sha256 keys for alpha_pkg') and !Text.contains?(cli_leg.stderr, 'zeta_pkg'), 'CLI legacy error mismatch: ' + cli_leg.stderr)
+end
+
+private fn verify_dist_stage_and_vendor_and_docker(root, work)
+  let hey_bin = Files.join(root, 'bin/heyon')
+  for tool_rel in ['tools/hey_dist_stage.hey', 'tools/hey_package.hey']
+    let chk = Process.run_argv([hey_bin, 'check', '--deny', 'unused_import', Files.join(root, tool_rel)])
+    assert_true(chk.ok and !Text.contains?(chk.stderr, 'unused_import'), tool_rel + ' emitted unused_import: ' + chk.stderr)
+  end
+
+  let x64_cmd = Vendor.container_command({target: 'linux-x64', version: Version.current(), jobs: 'auto'})
+  let arm64_cmd = Vendor.container_command({target: 'linux-arm64', version: Version.current(), jobs: 'auto'})
+  assert_true(Text.contains?(x64_cmd, '/lib64/ld-linux-x86-64.so.2') and !Text.contains?(x64_cmd, 'ld-linux-aarch64.so.1'), 'linux-x64 vendor loader path wrong')
+  assert_true(Text.contains?(arm64_cmd, '/lib/ld-linux-aarch64.so.1') and !Text.contains?(arm64_cmd, 'ld-linux-x86-64.so.2'), 'linux-arm64 vendor loader path wrong')
+
+  let df_path = Files.join(root, 'docker/linux/toolchain/Dockerfile')
+  assert_true(Files.file?(df_path), 'missing docker/linux/toolchain/Dockerfile')
+  let df = Files.read_text(df_path)
+  for token in ['WORKDIR /src', 'openssl-libs-static', './bootstrap --jobs', 'make -j"$jobs" all', 'heyon --version']
+    assert_true(Text.contains?(df, token), 'toolchain Dockerfile missing: ' + token)
+  end
+  assert_true(!Text.contains?(df, '0.99.608a'), 'toolchain Dockerfile hardcodes 0.99.608a')
+
+  let readme = Files.read_text(Files.join(root, 'docker/README.md'))
+  assert_true(Text.contains?(readme, 'docker/linux/toolchain/Dockerfile') and Text.contains?(readme, Version.current()), 'docker/README.md missing toolchain Dockerfile or current version')
+  assert_true(!Text.contains?(readme, '0.99.610a') and !Text.contains?(readme, '0.49.0'), 'docker/README.md contains stale version strings')
+
+  let stub_pipe = Files.join(work, 'stub_pipe.sh')
+  let _ws = Files.write_atomic(stub_pipe, "#!/bin/sh\ncp \"$2\" \"$3\" 2>/dev/null || printf '{}' > \"$3\"\nexit 0\n")
+  let _xm = Files.make_executable(stub_pipe)
+  let entry_hey = Files.join(work, 'mini.hey')
+  let _we = Files.write_atomic(entry_hey, "program\nend\n")
+  let hc = Files.join(root, 'bin/subcmds/heyon-compile')
+  let cenv = {PATH: '/nonexistent', HEY_PIPELINE_BIN: stub_pipe}
+  for row in [
+    ['aarch64-unknown-linux-musl', "cross target 'linux-musl-arm64' (aarch64-unknown-linux-musl)"],
+    ['arm64-apple-ios17.0', "cross target 'ios-arm64' (arm64-apple-ios17.0)"],
+    ['arm64-apple-tvos17.0', "cross target 'tvos-arm64' (arm64-apple-tvos17.0)"]
+  ]
+    let out = Process.run_env_argv(cenv, [hc, 'build', '--target', row[0], entry_hey, '-o', Files.join(work, 'out_bin')])
+    assert_true(!out.ok and Text.contains?(out.stderr, row[1]), 'target classification mismatch for ' + row[0] + ': ' + out.stderr)
+  end
+end
+
+program
+  let root = Env.default('HEY_ROOT', '.')
+  let td = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'hey-spec-1498-')
+  assert_true(td.ok, 'temp_dir failed')
+  let work = td.value
+  verify_package_lock_diagnostics(root, work)
+  verify_dist_stage_and_vendor_and_docker(root, work)
+  let _rm = Files.remove_tree(work)
+  says 'PASS: 1498 package lock, target triples, vendor loader, and toolchain docker contract'
+end

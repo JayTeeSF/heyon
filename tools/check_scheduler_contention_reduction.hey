@@ -1,0 +1,69 @@
+# Validate one measured scheduler matrix for the v0.99.255a contention policy.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+private fn required_int(fields, index, name)
+  if index >= len(fields)
+    fail 'scheduler contention matrix omitted ' + name
+  end
+  let value = Text.parse_int(fields[index])
+  if value < 0
+    fail 'scheduler contention matrix has invalid ' + name
+  end
+  return value
+end
+
+private fn validate_contention_row(fields, workload)
+  let attempts = required_int(fields, 21, 'steal_attempts')
+  let lock_attempts = required_int(fields, 22, 'steal_lock_attempts')
+  let empty_skips = required_int(fields, 23, 'steal_empty_skips')
+  let probe_rounds = required_int(fields, 25, 'steal_probe_rounds')
+  let yield_events = required_int(fields, 28, 'yield_events')
+  if attempts <= 0 or empty_skips <= 0 or probe_rounds <= 0
+    fail 'scheduler contention run did not exercise bounded stealing for ' + workload
+  end
+  if lock_attempts >= attempts
+    fail 'empty victim queues still required locks for ' + workload
+  end
+  # Generation 3 steals with a compare-and-swap on the victim run queue, never a lock, and a worker that finds nothing parks instead of yielding in a loop.
+  if lock_attempts != 0
+    fail 'stealing took a run-queue lock for ' + workload
+  end
+  if yield_events != 0
+    fail 'an idle worker busy-yielded instead of parking for ' + workload
+  end
+end
+
+program
+  let args = argv()
+  if len(args) < 1
+    fail 'usage: check_scheduler_contention_reduction MATRIX_TSV'
+  end
+  let lines = Text.split(Files.read_text(args[0]), "\n")
+  let actor_checked = false
+  let worker_checked = false
+  for line in lines
+    if line != ''
+      let fields = Text.split(line, "\t")
+      let workload = fields[0]
+      if workload != 'workload'
+        let workers = Text.parse_int(fields[1])
+        if workers == 4
+          if workload == 'actor'
+            let checked = validate_contention_row(fields, workload)
+            set actor_checked = true
+          end
+          if workload == 'worker'
+            let checked = validate_contention_row(fields, workload)
+            set worker_checked = true
+          end
+        end
+      end
+    end
+  end
+  if !actor_checked or !worker_checked
+    fail 'scheduler contention matrix did not contain actor and worker four-worker rows'
+  end
+  says 'scheduler contention reduction evidence ok workloads=2'
+end

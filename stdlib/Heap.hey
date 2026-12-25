@@ -1,0 +1,164 @@
+# Persistent binary min-heap; the comparator returns negative when its first value should appear before its second.
+
+private fn heap_swap(items, left, right)
+  let left_value = items[left]
+  let right_value = items[right]
+  return put(put(items, left, right_value), right, left_value)
+end
+
+private fn heap_sift_up(items, start_index, compare)
+  let cur = items
+  let index = start_index
+  while index > 0
+    let parent = (index - 1) / 2
+    if compare(cur[index], cur[parent]) >= 0
+      return cur
+    end
+    set cur = heap_swap(cur, index, parent)
+    set index = parent
+  end
+  return cur
+end
+
+private fn heap_smallest_child(items, index, size_value, compare)
+  let left = index * 2 + 1
+  let right = left + 1
+  if left >= size_value
+    return -1
+  end
+  if right >= size_value
+    return left
+  end
+  if compare(items[right], items[left]) < 0
+    return right
+  end
+  return left
+end
+
+private fn heap_sift_down(items, start_index, size_value, compare)
+  let cur = items
+  let index = start_index
+  while true
+    let child = heap_smallest_child(cur, index, size_value, compare)
+    if child < 0
+      return cur
+    end
+    if compare(cur[index], cur[child]) <= 0
+      return cur
+    end
+    set cur = heap_swap(cur, index, child)
+    set index = child
+  end
+  return cur
+end
+
+private fn heap_shrink_items(items, count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, items[i])
+    set i = i + 1
+  end
+  return out
+end
+
+module Heap
+  exposes empty, from_array, empty?, length, peek, push, pop, valid?, to_array forms: [:qualified, :dotted]
+  fn empty(compare)
+    return {kind: 'heap', items: [], size_value: 0, compare: compare}
+  end
+
+  fn from_array(values, compare)
+    let h = Heap.empty(compare)
+    let i = 0
+    let n = len(values)
+    while i < n
+      set h = Heap.push(h, values[i])
+      set i = i + 1
+    end
+    return h
+  end
+
+  fn empty?(heap)
+    return heap.size_value == 0
+  end
+
+  fn length(heap)
+    return heap.size_value
+  end
+
+  fn peek(heap, fallback)
+    if heap.size_value == 0
+      return fallback
+    end
+    return heap.items[0]
+  end
+
+  fn push(heap, value)
+    let compare = heap.compare
+    let n = heap.size_value
+    let items = heap.items
+    let clean = {...heap, items: []}
+    if n < len(items)
+      set items = put(items, n, value)
+    else
+      set items = push(items, value)
+    end
+    return {
+      ...clean,
+      items: heap_sift_up(items, n, compare),
+      size_value: n + 1
+    }
+  end
+
+  fn pop(heap, fallback)
+    let n = heap.size_value
+    if n == 0
+      return {value: fallback, heap: heap, found: false}
+    end
+    let first = heap.items[0]
+    if n == 1
+      return {value: first, heap: {...heap, items: [], size_value: 0}, found: true}
+    end
+    let compare = heap.compare
+    let next_size = n - 1
+    let items = heap.items
+    let clean = {...heap, items: []}
+    let last = items[next_size]
+    set items = put(put(items, next_size, nil), 0, last)
+    if len(items) > 16 and next_size * 4 < len(items)
+      set items = heap_shrink_items(items, next_size)
+    end
+    return {
+      value: first,
+      heap: {...clean, items: heap_sift_down(items, 0, next_size, compare), size_value: next_size},
+      found: true
+    }
+  end
+
+  fn valid?(heap)
+    let compare = heap.compare
+    let items = heap.items
+    let n = heap.size_value
+    let i = 0
+    while i < n
+      let left = i * 2 + 1
+      let right = left + 1
+      if left < n and compare(items[i], items[left]) > 0
+        return false
+      end
+      if right < n and compare(items[i], items[right]) > 0
+        return false
+      end
+      set i = i + 1
+    end
+    return true
+  end
+
+  fn to_array(heap)
+    if heap.size_value == len(heap.items)
+      return heap.items
+    end
+    return heap_shrink_items(heap.items, heap.size_value)
+  end
+end

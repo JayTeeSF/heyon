@@ -1,0 +1,42 @@
+# Static candidate only: not compiled or executed in this read-only diagnosis.
+fn result_kind(value)
+  if len(value) > 0
+    return 'Int'
+  end
+  return ''
+end
+
+fn enabled(value)
+  return len(value) > 0
+end
+
+fn compare_borrowed(value)
+  let alias = value
+  return alias == result_kind('Int')
+end
+
+fn compare_borrowed_reverse(value)
+  let alias = value
+  return result_kind('Int') == alias
+end
+
+fn compare_embedded_nul()
+  return "a\u0000b" == "a\u0000b"
+end
+
+fn scan(values, index)
+  if index >= len(values)
+    return false
+  end
+  let selected = enabled(values[index]) and result_kind(values[index]) == 'Int'
+  if selected
+    return true
+  end
+  return scan(values, index + 1)
+end
+
+program
+  says scan(['', '[1]'], 0)
+  says compare_borrowed(result_kind('[1]'))
+  says compare_borrowed_reverse(result_kind('[1]'))
+end

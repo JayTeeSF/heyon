@@ -1,0 +1,59 @@
+# Ownership fixture for the non-retaining read-only map borrow exemption (has?/get/keys), twin of the
+# len/join exemptions. Each function builds a map in place with a self-consuming `put` and then either
+# BORROWS it read-only (must stay blessed -> reuse) or genuinely PUBLISHES it (must escape -> no fact).
+# Distinct accumulator names (mq/ms/ma) keep the three `put` lines textually distinct so the spec can
+# assert the fact suffix per function without pinning b-numbers.
+
+# BLESSED: has?/get/keys read the map without retaining its backing buffer, so the loop's put keeps
+# unique ownership. This is the mbuild shape (build, then `len(keys(m))`).
+fn borrow_query(n)
+  let mq = {}
+  let i = 0
+  while i < n
+    set mq = put(mq, 'k' + i, i)
+    set i = i + 1
+  end
+  let present = has?(mq, 'k0')
+  let picked = get(mq, 'k1')
+  return len(keys(mq)) + to_i(present) + to_i(picked)
+end
+
+# DANGER (left-boundary guard): a user function whose name merely ENDS in `keys` is NOT the builtin
+# borrow -- it could retain -- so `mykeys(ms)` before a later put must escape the accumulator, keeping
+# the clone. (After the last put nothing is updated in place, so any read there is harmless.)
+fn mykeys(x)
+  return keys(x)
+end
+
+fn borrow_spell(n)
+  let ms = {}
+  let i = 0
+  while i < n
+    set ms = put(ms, 'k' + i, i)
+    set i = i + 1
+  end
+  let seen = len(mykeys(ms))
+  set ms = put(ms, 'late', 0)
+  return seen + len(ms)
+end
+
+# DANGER (live alias): a second binding aliases the map and the map is then put to again while the
+# alias is live. This is not a last-use move, so the accumulator must escape and keep the clone.
+# Proves the exemption is borrow-only.
+fn borrow_alias(n)
+  let ma = {}
+  let i = 0
+  while i < n
+    set ma = put(ma, 'k' + i, i)
+    set i = i + 1
+  end
+  let other = ma
+  set ma = put(ma, 'late', 0)
+  return len(keys(other)) + len(keys(ma))
+end
+
+program
+  says to_s(borrow_query(3))
+  says to_s(borrow_spell(2))
+  says to_s(borrow_alias(2))
+end

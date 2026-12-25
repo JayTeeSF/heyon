@@ -1,0 +1,60 @@
+spec 'web serve delivers a response larger than the socket send buffer in full'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+# hey_web_writev_all must handle EAGAIN, not just EINTR: accepted connections inherit O_NONBLOCK from the listener on Darwin, and a 2 MiB body (large enough to need a second write-loop iteration, unlike every other web spec) was truncated at 327123 of 2097152 bytes behind a 200.
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module LargeResponse
+  # 2 MiB by seven 8-way concatenations: NOT Text.repeat (quadratic: 16KB=0.07s, 256KB=4.10s) and not a 22-step doubling chain (the LLVM emitter miscompiles it).
+  fn big(request)
+    let one = 'x'
+    let eight = one + one + one + one + one + one + one + one
+    let sixty4 = eight + eight + eight + eight + eight + eight + eight + eight
+    let half_kb = sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4 + sixty4
+    let four_kb = half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb + half_kb
+    let thirty2_kb = four_kb + four_kb + four_kb + four_kb + four_kb + four_kb + four_kb + four_kb
+    let quarter_mb = thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb + thirty2_kb
+    let two_mb = quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb + quarter_mb
+    return Web.text(two_mb)
+  end
+end
+
+actor big_server(listener)
+  receive routes
+    let served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 1, read_timeout_ms: 3000})
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/big', LargeResponse.big)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  let server = spawn big_server(listener)
+  send server, routes
+  sleep 20
+
+  let connected = Net.connect_loopback(listener)
+  let conn = connected['value']
+  let wrote = Net.write_all(conn, "GET /big HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+
+  # First chunk: the whole header block plus whatever body bytes rode along.
+  let first = Net.read_some_timeout(conn, 65536, 8000)
+  let head = first['value']['data']
+  let header_end = find(head, "\r\n\r\n")
+  let body_seen = len(head) - header_end - 4
+
+  # Exactly the rest of the announced body: read_exact_timeout returns ok=false with net_eof if the server closes first, which is what truncation looks like client-side.
+  let rest = Net.read_exact_timeout(conn, 2097152 - body_seen, 15000)
+  let closed = Net.close_fd(conn)
+  join server
+
+  says find(head, 'HTTP/1.1 200 OK') >= 0
+  says find(head, 'content-length: 2097152') >= 0
+  # The response did not stop early.
+  says rest['ok']
+  # And every byte the server promised is a byte the client holds.
+  says body_seen + rest['value']['bytes'] == 2097152
+end

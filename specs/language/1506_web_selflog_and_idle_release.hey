@@ -1,0 +1,134 @@
+# Web.serve web-selflog small-heap counters (TODO 2A) and worker-park idle page release (TODO 2B).
+
+spec "web-selflog emits small-heap counters and idle workers return burst pages to OS"
+  expect stdout "alive_before=true:true\nburst_ok=4\nalive_after=false:false\nselflog_fields=true:true:true\nidle_returned=true:true\n"
+end
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Http'
+import 'stdlib:Net'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Web'
+
+module SelflogBurstRoutes
+  fn burst(req)
+    let hold = []
+    let i = 0
+    while i < 12000
+      let item = 'burst-item-payload-' + i + '-' + Web.path(req)
+      set hold = push(hold, {k: item, v: i})
+      set i = i + 1
+    end
+    return Web.text('burst:' + len(hold))
+  end
+end
+
+private fn run_server_child_mode()
+  let port_file = Env.get('HEY_1506_PORT_FILE')
+  let listener = Result.value(Net.listen_loopback())
+  let _w = Files.write_atomic(port_file, '' + listener.port)
+  let routes = Web.routes([Web.get('/burst', SelflogBurstRoutes.burst)])
+  let _s = Web.serve(routes, {listener: listener, workers: 2, read_timeout_ms: 2000})
+end
+
+private fn wait_for_port_file(port_file)
+  let tries = 0
+  while tries < 200
+    if Files.exists?(port_file)
+      let txt = Text.trim(Files.read(port_file))
+      if len(txt) > 0
+        return txt.to_i
+      end
+    end
+    sleep 10
+    set tries = tries + 1
+  end
+  fail 'timed out waiting for server port file'
+end
+
+private fn extract_kv_int(line, key_eq)
+  let pos = Text.find(line, key_eq)
+  if pos < 0
+    return -1
+  end
+  let start = pos + len(key_eq)
+  let i = start
+  let n = len(line)
+  while i < n
+    let b = Text.byte_at(line, i)
+    if b < 48 or b > 57
+      return Text.slice(line, start, i - start).to_i
+    end
+    set i = i + 1
+  end
+  return Text.slice(line, start, n - start).to_i
+end
+
+private fn last_selflog_line(log_text)
+  let last = ''
+  for line in Text.lines(log_text)
+    if Text.contains?(line, 'hey: web-selflog ')
+      set last = line
+    end
+  end
+  return last
+end
+
+private fn wait_for_returned_selflog(log_file)
+  let tries = 0
+  let line = ''
+  while tries < 40
+    if Files.exists?(log_file)
+      set line = last_selflog_line(Files.read(log_file))
+      if len(line) > 0 and extract_kv_int(line, 'small_return_calls=') > 0 and extract_kv_int(line, 'completed=') >= 4
+        return line
+      end
+    end
+    sleep 50
+    set tries = tries + 1
+  end
+  return line
+end
+
+private fn run_parent_verification()
+  let tmp = Result.value(Files.temp_dir('/tmp', 'spec1506'))
+  let port_file = Files.join(tmp, 'server.port')
+  let log_file = Files.join(tmp, 'server.log')
+  let child_env = {HEY_1506_SERVER: '1', HEY_1506_PORT_FILE: port_file, HEY_WEB_SELFLOG_MS: '100'}
+  let log_handle = Result.value(Files.open(log_file, 'write'))
+  let spawned = Result.value(Process.spawn([Env.executable_path()], {env: child_env, stderr: log_handle}))
+  let _closed_log = Files.close(log_handle)
+  let port = wait_for_port_file(port_file)
+  says "alive_before=#{Process.alive?(spawned.pid)}:#{Process.alive?(spawned.child)}"
+  let url = 'http://127.0.0.1:' + port + '/burst'
+  let results = Http.batch([url, url, url, url], {timeout_ms: 5000})
+  let ok_count = 0
+  for r in results
+    if Result.ok?(r) and Text.starts_with?(Result.value(r).body, 'burst:')
+      set ok_count = ok_count + 1
+    end
+  end
+  says "burst_ok=#{ok_count}"
+  let last_line = wait_for_returned_selflog(log_file)
+  let _sig = Process.signal_pid(spawned.pid, 'TERM')
+  let _waited = Process.wait(spawned.child, 5000)
+  says "alive_after=#{Process.alive?(spawned.pid)}:#{Process.alive?(spawned.child)}"
+  let mapped = extract_kv_int(last_line, 'small_pages_mapped=')
+  let pool_pages = extract_kv_int(last_line, 'small_pool_pages=')
+  let ret_calls = extract_kv_int(last_line, 'small_return_calls=')
+  let _rm = Files.remove_tree(tmp)
+  let in_use = mapped - pool_pages
+  says "selflog_fields=#{mapped >= 0}:#{pool_pages >= 0}:#{ret_calls >= 0}"
+  says "idle_returned=#{ret_calls > 0}:#{in_use >= 0 and in_use <= 24 and pool_pages <= 32}"
+end
+
+program
+  if Env.get('HEY_1506_SERVER') == '1'
+    run_server_child_mode()
+  else
+    run_parent_verification()
+  end
+end

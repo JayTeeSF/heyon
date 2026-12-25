@@ -1,0 +1,64 @@
+# An actor's state map is updated by a helper whose accumulator starts as a copy of the state
+# (`let merged = stats`) and is then rebuilt key by key (`set merged = add(merged, key)`). The copy holds its
+# own reference, so MIR moves it into the consuming `add`: the first write copies the shared map once and
+# every later write updates the accumulator in place. The state itself must not change until the turn
+# stores the result, which the actor checks on every message. Each message adds 3 to the total, so the leak
+# check's factor is 3; the default run grows the map to 500 keys.
+fn add(stats, key)
+  if !stats.has?(key)
+    return stats.put(key, 1)
+  end
+  return stats.put(key, stats[key] + 1)
+end
+
+fn fold(stats, base, n)
+  let merged = stats
+  let i = 0
+  while i < n
+    set merged = add(merged, 'k' + ((base + i) % 500))
+    set i = i + 1
+  end
+  return {stats: merged, added: n}
+end
+
+fn total(stats)
+  let sum = 0
+  for key in stats.keys
+    set sum = sum + stats[key]
+  end
+  return sum
+end
+
+actor tally
+  state stats = {}
+  state sum = 0
+  receive msg
+  if msg.kind == 'fold'
+    let folded = fold(stats, msg.base, 3)
+    if total(stats) != sum
+      says 'the state changed before the turn stored it'
+    end
+    set stats = folded.stats
+    set sum = sum + folded.added
+  end
+  if msg.kind == 'done'
+    says total(stats)
+    exit
+  end
+end
+
+program
+  let count = 2000
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let t = spawn tally
+  let i = 0
+  while i < count
+    send t, {kind: 'fold', base: i * 3}
+    set i = i + 1
+  end
+  send t, {kind: 'done'}
+  join t
+end

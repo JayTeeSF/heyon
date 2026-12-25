@@ -1,0 +1,45 @@
+# Test instrumentation only: compare two LLVM IR modules via LLVM-C module parsing,
+# verification, and unused-declaration pruning.
+#
+# Usage:
+#   ./build/heyon tools/check_llvm_parity.hey <hey.ll> <native.ll>
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import './llvm_intrinsic_abi.hey'
+
+private fn clp_main(argv)
+  if len(argv) != 2
+    warn 'usage: ./build/heyon tools/check_llvm_parity.hey <hey.ll> <native.ll>'
+    return 1
+  end
+  let tmp = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'llvm-parity-check-')
+  if !tmp.ok
+    warn 'LLVM emitter parity check failed: unable to create temp dir'
+    return 1
+  end
+  let work = tmp.value
+  let left = LlvmIntrinsicAbi.referenced_ir_file(work, argv[0])
+  if !left.ok
+    let _rm1 = Files.remove_tree(work)
+    warn 'LLVM emitter parity check failed: ' + left.error
+    return 1
+  end
+  let right = LlvmIntrinsicAbi.referenced_ir_file(work, argv[1])
+  let _rm2 = Files.remove_tree(work)
+  if !right.ok
+    warn 'LLVM emitter parity check failed: ' + right.error
+    return 1
+  end
+  if left.ir != right.ir
+    warn 'LLVM emitter parity mismatch (body or referenced declaration): ' + argv[0] + ' vs ' + argv[1]
+    return 1
+  end
+  return 0
+end
+
+program
+  Process.exit(clp_main(Cli.args()))
+end

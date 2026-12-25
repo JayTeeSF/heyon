@@ -1,0 +1,31 @@
+# A parameter the function only reads is borrowed. Spreading it into a new
+# record whose other fields read it again, next to a call that can fail,
+# must leave the parameter borrowed: the caller's record is unchanged and
+# the new record is a copy.
+
+fn grow(items, extra)
+  if extra == ''
+    fail 'empty extra'
+  end
+  return [...items, extra]
+end
+
+fn note(state, message)
+  return {...state, note: message}
+end
+
+fn bump(state, extra)
+  if extra == nil
+    return note(state, "no extra")
+  end
+  return {...state, seq: state.seq + 1, items: grow(state.items, extra)}
+end
+
+program
+  let first = {seq: 1, items: ['a']}
+  let second = bump(first, 'b')
+  let third = bump(second, 'c')
+  says first
+  says second
+  says third
+end

@@ -1,0 +1,57 @@
+spec 'a field read lent to a borrow-only parameter reads the same value as an owned copy'
+  expect stdout "63\n2\n0\n3\n"
+end
+
+# When MIR proves the callee only reads its parameter, a field read passed straight to it
+# is lowered as a pointer into the record's own storage instead of a copy. Every answer must match
+# what an owned copy would give, including a key the record does not have.
+fn make_tree(d)
+  if d == 0
+    return {left: nil, right: nil}
+  end
+  return {left: make_tree(d - 1), right: make_tree(d - 1)}
+end
+
+# Recursive and borrow-only: both reads are lent.
+fn check_tree(n)
+  if n.left == nil
+    return 1
+  end
+  return 1 + check_tree(n.left) + check_tree(n.right)
+end
+
+fn present(n)
+  if n == nil
+    return 0
+  end
+  return 1
+end
+
+# Two borrow-only slots, each fed a read of the same receiver.
+fn pair(a, b)
+  return present(a) + present(b)
+end
+
+fn both_children(n)
+  return pair(n.left, n.right)
+end
+
+# A key the record does not have reads as nil, through the lent pointer too.
+fn missing_child(n)
+  return present(n.middle)
+end
+
+fn label_size(n)
+  return len(n.label)
+end
+
+fn named(n)
+  return label_size(n)
+end
+
+program
+  says check_tree(make_tree(5))
+  says both_children(make_tree(2))
+  says missing_child(make_tree(1))
+  says named({label: 'abc'})
+end

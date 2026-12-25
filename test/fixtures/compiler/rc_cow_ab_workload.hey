@@ -1,0 +1,88 @@
+# Copy-on-write workload: every section derives a value then re-prints the SOURCE binding. Value semantics only -- no clone counts, no refs==1, no pointer identity, since stage (b) changes the mechanism on purpose.
+
+program
+  # ---- put on an object: two derivations off one source ----
+  let base = {'k': 1, 'z': 26}
+  let derived_a = put(base, 'k', 2)
+  let derived_b = put(base, 'j', 3)
+  print to_json(base)
+  print to_json(derived_a)
+  print to_json(derived_b)
+
+  # ---- put_key through a longer chain: the accumulator must not leak back ----
+  let chain0 = {'a': 1}
+  let chain1 = put(chain0, 'b', 2)
+  let chain2 = put(chain1, 'c', 3)
+  let chain3 = put(chain2, 'd', 4)
+  print to_json(chain0)
+  print to_json(chain1)
+  print to_json(chain2)
+  print to_json(chain3)
+
+  # ---- push: the one family that already mutated in place ----
+  let xs = [1, 2, 3]
+  let ys = push(xs, 4)
+  let zs = push(xs, 5)
+  print to_json(xs)
+  print to_json(ys)
+  print to_json(zs)
+
+  # ---- indexed array store ----
+  let idx_src = [10, 20, 30]
+  let idx_a = put(idx_src, 0, 99)
+  let idx_b = put(idx_src, 2, 77)
+  print to_json(idx_src)
+  print to_json(idx_a)
+  print to_json(idx_b)
+
+  # ---- delete on both kinds ----
+  let del_obj = {'p': 1, 'q': 2}
+  let del_obj2 = delete(del_obj, 'p')
+  print to_json(del_obj)
+  print to_json(del_obj2)
+  let del_arr = [1, 2, 3]
+  let del_arr2 = delete(del_arr, 1)
+  print to_json(del_arr)
+  print to_json(del_arr2)
+
+  # ---- sort, which clones a spine internally ----
+  let unsorted = [3, 1, 2]
+  print to_json(sort(unsorted))
+  print to_json(unsorted)
+
+  # ---- NESTED: a shallow copy shares children, so the child must copy too ----
+  let outer = {'inner': {'v': 1}, 'tag': 'o'}
+  let outer2 = put(outer, 'inner', put(outer['inner'], 'v', 2))
+  print to_json(outer)
+  print to_json(outer2)
+  print to_json(outer['inner'])
+  let deep = {'l1': {'l2': {'l3': [1, 2]}}}
+  let deep2 = put(deep, 'l1', put(deep['l1'], 'l2', put(deep['l1']['l2'], 'l3', [9])))
+  print to_json(deep)
+  print to_json(deep2)
+
+  # ---- an array of objects: element sharing under a spine copy ----
+  let rows = [{'id': 1}, {'id': 2}]
+  let rows2 = push(rows, {'id': 3})
+  let rows3 = put(rows, 0, {'id': 0})
+  print to_json(rows)
+  print to_json(rows2)
+  print to_json(rows3)
+
+  # Callee parameter rebind: the compiled lane hands the callee the caller's own box here.
+  let payload = {'n': 1, 'items': [1, 2]}
+  let echoed = callee_rebind_roundtrip(payload)
+  print to_json(payload)
+  print to_json(echoed)
+end
+
+fn callee_rebind_roundtrip(message)
+  # Deliberately rebinds its own parameter: a callee-side write must never be visible through the caller's binding.
+  set message = put(message, 'n', 2)
+  set message = push_items(message)
+  return message
+end
+
+fn push_items(m)
+  return put(m, 'items', push(m['items'], 3))
+end

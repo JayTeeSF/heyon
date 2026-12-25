@@ -1,0 +1,36 @@
+spec 'a web handler still gets tail-call elimination, so the repair is not the optimisation switched off'
+  expect stdout "depth=20000\nstatus=200\n"
+end
+
+# THE DISCRIMINATOR FOR THE 1356 REPAIR. 1356 goes green two ways: by routing the web
+# handler through the interpreter's one calling convention (which consumes the parked tail
+# call in the handler's OWN frame), or by turning the tail-call optimisation off for web
+# handlers (HEY_VIOLATE_TAIL_CALLS=1 makes 1356 pass on the BROKEN runtime). Only the first
+# is the repair. A handler whose body is a tail-recursive chain 20000 deep has no C stack to
+# stand on, so this cell can only be green if the trampoline is still running inside the
+# handler frame.
+
+import 'stdlib:Json'
+import 'stdlib:Web'
+
+module Deep
+  fn down(n)
+    if n <= 0
+      return 20000
+    end
+    return Deep.down(n - 1)
+  end
+end
+
+module Api
+  fn show(request)
+    says 'depth=' + Json.encode(Deep.down(20000))
+    return Web.json({ok: true})
+  end
+end
+
+program
+  let stack = Web.stack([Web.secure_headers()], [Web.get('/deep', Api.show)])
+  let response = Web.dispatch(stack, {method: 'GET', path: '/deep', headers: {}, body: ''})
+  says 'status=' + Json.encode(response['status'])
+end

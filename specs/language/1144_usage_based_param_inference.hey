@@ -1,0 +1,35 @@
+spec 'unannotated FourthSundays builds via hey-selfc; number-proof inference with +/% pins'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Text'
+import 'stdlib:HeyHirTypes'
+
+fn has_value_param_binding?(hir_doc)
+  for b in hir_doc.bindings
+    if b.semantic_type == HeyHirTypes.TY_VALUE()
+      return true
+    end
+  end
+  return false
+end
+
+program
+  let built = Process.run_argv(['./bin/subcmds/heyon-selfc', '--receipt', 'test/fixtures/compiler/fourth_sundays_unannotated.hey', '-o', 'build/fourth-sundays-unannotated'])
+  says built.ok
+  says Text.contains?(built.stdout, 'selfhost_consumer=hey-llvm-text')
+  let ran = Process.run_argv(['build/fourth-sundays-unannotated'])
+  says ran.stdout == "4\n26\n2026-07-26\n2026-07-26\n2026-08-23\n2026-09-27\n"
+
+  let pipeline = 'build/hey-selfc-pipeline-product'
+  let adm = Process.run_argv([pipeline, 'resolve-source', 'test/fixtures/compiler/param_plus_only_boxed.hey', 'build/param_plus_only.admitted.json'])
+  let plus = Process.run_argv([pipeline, 'emit-hir', 'build/param_plus_only.admitted.json', 'build/param_plus_only.hir'])
+  says adm.ok and plus.ok and has_value_param_binding?(Json.decode(Files.read_text('build/param_plus_only.hir')))
+
+  let modulo = Process.run_argv(['./bin/heyon', 'check', 'test/fixtures/compiler/string_modulo_error.hey'])
+  says !modulo.ok
+  says Text.contains?(modulo.stderr, '`%` expects two numbers: left is String, right is Int')
+end

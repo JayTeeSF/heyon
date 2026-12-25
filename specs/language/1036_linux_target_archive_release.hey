@@ -1,0 +1,23 @@
+spec 'Real contained Linux SDK is promoted through the target archive lifecycle'
+  expect stdout "PASS: Linux target archive binds the contained SDK release graph\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let closure = Files.read_text('test/regression_linux_sdk_target_closure.sh')
+  let release = Files.read_text('test/regression_linux_target_archive_release.sh')
+
+  for marker in ['HEY_LINUX_SDK_EXPORT', 'mv "$tmp/sdk-no-longer-at-linked-path"', 'cp -a', 'sdk-no-longer-at-linked-path']
+    if !Text.contains?(closure, marker)
+      fail 'Linux contained SDK export hook omitted: ' + marker
+    end
+  end
+  for marker in ['regression_linux_sdk_target_closure.sh', 'target pack', 'target verify', 'install.sh', 'PATH=/nonexistent', 'LD_LIBRARY_PATH=/nonexistent', 'archive-app', 'recipient_compiler=false']
+    if !Text.contains?(release, marker)
+      fail 'Linux release archive proof omitted: ' + marker
+    end
+  end
+  says 'PASS: Linux target archive binds the contained SDK release graph'
+end

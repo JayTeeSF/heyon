@@ -1,0 +1,95 @@
+spec 'ordering comparisons dispatch on value type, never on decimal spelling'
+  expect stdout "int lt\nint le\nequal le\nequal ge\nfloat gt\nfloat ge\nword lt\nnine received=9\nten received=10\n"
+end
+
+# Relational operators compare VALUES -- numerically for numbers, lexically for strings -- never decimal spellings: the stringify+strcmp lowering made `9 < 10` false and stopped a ten-worker collector on its second partial.
+actor tally(label, expected)
+  state received = 0
+  receive msg
+  if msg.kind == 'partial'
+    set received = received + 1
+    if received >= expected
+      says label + ' received=' + received
+      exit
+    end
+  end
+end
+
+fn fan_out(label, count)
+  let collector = spawn tally(label, count)
+  let sent = 0
+  while sent < count
+    send collector, {kind: 'partial'}
+    set sent = sent + 1
+  end
+  join collector
+  return count
+end
+
+program
+  # One decimal digit against two: the pair the spelling comparison got wrong.
+  let ints = {lo: 9, hi: 10}
+  let int_lo = ints.lo
+  let int_hi = ints.hi
+  if int_lo < int_hi
+    says 'int lt'
+  end
+  if int_lo <= int_hi
+    says 'int le'
+  end
+  if int_lo > int_hi
+    says 'int gt'
+  end
+  if int_lo >= int_hi
+    says 'int ge'
+  end
+
+  # Equal operands: exactly the two non-strict operators hold.
+  let equals = {lo: 10, hi: 10}
+  let equal_lo = equals.lo
+  let equal_hi = equals.hi
+  if equal_lo < equal_hi
+    says 'equal lt'
+  end
+  if equal_lo <= equal_hi
+    says 'equal le'
+  end
+  if equal_lo > equal_hi
+    says 'equal gt'
+  end
+  if equal_lo >= equal_hi
+    says 'equal ge'
+  end
+
+  # Floats compare as numbers: both operands sit between 9 and 10, so an int coercion would call them equal.
+  let floats = {lo: 9.75, hi: 9.5}
+  let float_lo = floats.lo
+  let float_hi = floats.hi
+  if float_lo < float_hi
+    says 'float lt'
+  end
+  if float_lo > float_hi
+    says 'float gt'
+  end
+  if float_lo <= float_hi
+    says 'float le'
+  end
+  if float_lo >= float_hi
+    says 'float ge'
+  end
+
+  # Strings still compare lexically through the same operators.
+  let words = {lo: 'apple', hi: 'banana'}
+  let word_lo = words.lo
+  let word_hi = words.hi
+  if word_lo < word_hi
+    says 'word lt'
+  end
+  if word_lo > word_hi
+    says 'word gt'
+  end
+
+  # Under an actor stop guard: nine was the largest fan-out the spelling comparison got right.
+  let nine = fan_out('nine', 9)
+  let ten = fan_out('ten', 10)
+end

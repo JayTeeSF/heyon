@@ -1,0 +1,28 @@
+spec "llvm actor dynamic key json bridge backend"
+  expect stdout "array_actor\nobject_actor\npid_actor\ntrue\ntrue\n2\n\"Ada\"\n"
+end
+
+actor sink
+  receive msg
+    says msg['text']
+end
+
+program
+  let w = spawn sink
+  let bundle = {workers: [w], primary: w}
+  send bundle['workers'][0], {text: 'array_actor'}
+  send bundle['primary'], {text: 'object_actor'}
+  sleep 6
+  let ref = {pid: pid(w)}
+  let ok = send_pid(ref['pid'], {text: 'pid_actor'})
+  sleep 6
+  says ok
+  let again = actor_by_pid(ref['pid'])
+  says type(again) == 'actor'
+  let counts = {}
+  set counts = put(counts, 'fn:helper', 2)
+  let names = {pick: 'helper'}
+  says counts['fn:' + names['pick']]
+  says to_json('Ada')
+  stop w
+end

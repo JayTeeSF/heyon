@@ -1,0 +1,45 @@
+spec 'A Job attempt that runs past attempt_timeout_ns fails alone; other Jobs and main continue'
+  expect stdout "spin failed timeout\nnap failed timeout\nquick completed 8\nmain continues\n"
+  expect stderr "hey error: budget: timeout (safepoint site 2)\nhey error: budget: timeout (safepoint site 2)\n"
+end
+
+# The watchdog flags an attempt whose deadline passed; its next safepoint (here a loop back-edge) fails
+# that attempt with reason `timeout`. Nap passes its deadline while its turn is parked in `sleep`, and
+# fails at its first back-edge after it wakes. Quick shares the runtime and is never touched.
+import 'stdlib:Jobs'
+fn grind(n)
+  let total = 0
+  while total >= 0
+    set total = total + n
+  end
+  return total
+end
+
+worker Spin(n)
+  return grind(n)
+end
+
+worker Nap(n)
+  sleep 200
+  return grind(n)
+end
+
+worker Quick(n)
+  return n + 1
+end
+
+program
+  let spin = Jobs.define('Spin', Spin, count: 1, attempt_timeout_ns: 50000000)
+  let nap = Jobs.define('Nap', Nap, count: 1, attempt_timeout_ns: 50000000)
+  let quick = Jobs.define('Quick', Quick, count: 1, attempt_timeout_ns: 5000000000)
+  let spun = Jobs.result(spin, spin.enqueue(1), 5000)
+  says 'spin ' + spun.status + ' ' + spun.error
+  let napped = Jobs.result(nap, nap.enqueue(1), 5000)
+  says 'nap ' + napped.status + ' ' + napped.error
+  let quickly = Jobs.result(quick, quick.enqueue(7), 5000)
+  says 'quick ' + quickly.status + ' ' + quickly.value
+  spin.stop()
+  nap.stop()
+  quick.stop()
+  says 'main continues'
+end

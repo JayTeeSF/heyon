@@ -1,0 +1,56 @@
+# Pushes onto flat i64 arrays (HeyI64Arr, chosen by MIR) across several growth points.
+#
+# A push writes inline while the buffer has room and calls hey_i64arr_push only when it is full.
+# The first array is pushed well past several of hey_i64arr_push's growth points (see its body in
+# runtime/hey_runtime.c), and the reads below sit on both sides of them. The second array starts
+# empty inside nested loops. The first array is pushed again after a put, so the push fast path
+# must keep the put's element.
+program
+  let a = []
+  let i = 0
+  while i < 37
+    set a = push(a, i * i - 100)
+    set i = i + 1
+  end
+  says a[0]
+  says a[3]
+  says a[4]
+  says a[7]
+  says a[8]
+  says a[15]
+  says a[16]
+  says a[31]
+  says a[32]
+  says a[36]
+  let s = 0
+  set i = 0
+  while i < 37
+    set s = s + a[i]
+    set i = i + 1
+  end
+  says s
+  set a = put(a, 4, 7)
+  set a = push(a, 1000000000000)
+  set a = push(a, 0 - 1000000000000)
+  says a[4]
+  says a[37]
+  says a[38]
+  let b = []
+  let r = 0
+  while r < 3
+    let c = 0
+    while c < 5
+      set b = push(b, r * 10 + c)
+      set c = c + 1
+    end
+    set r = r + 1
+  end
+  let t = 0
+  let k = 0
+  while k < 15
+    set t = t + b[k] * (k + 1)
+    set k = k + 1
+  end
+  says t
+  says b[14]
+end

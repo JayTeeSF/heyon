@@ -1,0 +1,71 @@
+import 'stdlib:Minispec'
+
+fn snapshots(a)
+  set a = put(a, 0, 11)
+  let saved = a
+  let i = 0
+  while i < 16
+    set a = put(a, 0, i)
+    set i = i + 1
+  end
+  return [a[0], saved[0]]
+end
+
+fn child(a, depth)
+  if depth == 0
+    return a[0]
+  end
+  set a = put(a, 0, depth)
+  let next = child(a, depth - 1)
+  let own = a[0]
+  return next + own
+end
+
+fn dotted(a)
+  let i = 0
+  while i < 16
+    set a = a.put(0, i)
+    set i = i + 1
+  end
+  return a[0]
+end
+
+fn identity(a)
+  return a
+end
+
+fn rebind(a, other, through_call)
+  if through_call
+    set a = identity(other)
+  else
+    set a = other
+  end
+  let saved = a
+  set a = put(a, 0, 42)
+  let now = a[0]
+  let before = saved[0]
+  return now + before
+end
+
+program
+  let s = Minispec.suite('parameter self-store isolation')
+  let original = [10, 20]
+  let result = snapshots(original)
+  set s = Minispec.to_equal(s, 'rebound result', result[0], 15)
+  set s = Minispec.to_equal(s, 'retained local snapshot', result[1], 11)
+  set s = Minispec.to_equal(s, 'borrowed caller snapshot', original[0], 10)
+  let recursive = child(original, 3)
+  set s = Minispec.to_equal(s, 'recursive caller survives child update', recursive, 7)
+  set s = Minispec.to_equal(s, 'recursive root snapshot', original[0], 10)
+  let dotted_result = dotted(original)
+  set s = Minispec.to_equal(s, 'dotted operation converges', dotted_result, 15)
+  set s = Minispec.to_equal(s, 'dotted caller snapshot', original[0], 10)
+  let other = [7, 8]
+  let local_result = rebind(original, other, false)
+  set s = Minispec.to_equal(s, 'local rebind then self-store', local_result, 49)
+  let call_result = rebind(original, other, true)
+  set s = Minispec.to_equal(s, 'call rebind then self-store', call_result, 49)
+  set s = Minispec.to_equal(s, 'rebind input snapshot', other[0], 7)
+  set s = Minispec.to_equal(s, 'original after rebind', original[0], 10)
+  let verdict = Minispec.finish(s)
+end

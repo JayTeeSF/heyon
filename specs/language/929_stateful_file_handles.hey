@@ -1,0 +1,29 @@
+spec 'stateful file handles support sequential and positioned IO'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Streams'
+
+program
+  let opened = Files.open('build/stateful-file-handle.txt', 'create_read_write')
+  let file = opened.value
+  says type(file) == 'io_handle'
+  let wrote = Files.write_all(file, 'abcdef')
+  let sought = Files.seek(file, 0, 'start')
+  let first = Streams.read(file, 3).value
+  says Bytes.decode(first.data, 'utf-8') == 'abc'
+  says Files.tell(file).value == 3
+  says !Files.eof?(file)
+  let second = Streams.read_exact(file, 3).value
+  says Bytes.decode(second.data, 'utf-8') == 'def'
+  let final = Streams.read(file, 1).value
+  says final.eof
+  let positioned_write = Files.write_at(file, 0, 'XYZ')
+  let positioned = Files.read_at(file, 0, 3).value
+  says Bytes.decode(positioned.data, 'utf-8') == 'XYZ'
+  let synced = Files.sync(file)
+  let closed = Files.close(file)
+  says Files.closed?(file)
+end

@@ -1,0 +1,999 @@
+# Linear-time O(N * M) Thompson NFA / PikeVM regular expression engine in pure Hey.
+# Supports ^, $, UTF-8 wildcard ., escapes (\d/\D/\w/\W/\s/\S/\t/\n/\r and escaped metachars),
+# UTF-8 bracket classes [...] / [^...], groups (...) / (?:...) with nested |, and *, +, ?, {m,n}.
+
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+private fn re_decode_utf8_3(text, pos, b0)
+  let b1 = Text.byte_at(text, pos + 1)
+  let b2 = Text.byte_at(text, pos + 2)
+  if b1 >= 128 and b1 <= 191 and b2 >= 128 and b2 <= 191
+    let cp = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128)
+    if cp >= 2048
+      return cp * 8 + 3
+    end
+  end
+  return b0 * 8 + 1
+end
+
+private fn re_decode_utf8_4(text, pos, b0)
+  let b1 = Text.byte_at(text, pos + 1)
+  let b2 = Text.byte_at(text, pos + 2)
+  let b3 = Text.byte_at(text, pos + 3)
+  if b1 >= 128 and b1 <= 191 and b2 >= 128 and b2 <= 191 and b3 >= 128 and b3 <= 191
+    let cp = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128)
+    if cp >= 65536 and cp <= 1114111
+      return cp * 8 + 4
+    end
+  end
+  return b0 * 8 + 1
+end
+
+private fn re_decode_utf8(text, pos, n)
+  let b0 = Text.byte_at(text, pos)
+  if b0 < 128
+    return b0 * 8 + 1
+  end
+  if b0 >= 194 and b0 <= 223 and pos + 1 < n
+    let b1 = Text.byte_at(text, pos + 1)
+    if b1 >= 128 and b1 <= 191
+      return ((b0 - 192) * 64 + (b1 - 128)) * 8 + 2
+    end
+  end
+  if b0 >= 224 and b0 <= 239 and pos + 2 < n
+    return re_decode_utf8_3(text, pos, b0)
+  end
+  if b0 >= 240 and b0 <= 244 and pos + 3 < n
+    return re_decode_utf8_4(text, pos, b0)
+  end
+  return b0 * 8 + 1
+end
+
+private fn re_is_word_cp?(cp)
+  return (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122) or (cp >= 48 and cp <= 57) or cp == 95
+end
+
+private fn re_is_space_cp?(cp)
+  return cp == 32 or (cp >= 9 and cp <= 13)
+end
+
+private fn re_builtin_class_matches?(flag, cp)
+  if flag == 1
+    return cp >= 48 and cp <= 57
+  end
+  if flag == 2
+    return cp < 48 or cp > 57
+  end
+  if flag == 4
+    return re_is_word_cp?(cp)
+  end
+  if flag == 8
+    return !re_is_word_cp?(cp)
+  end
+  if flag == 16
+    return re_is_space_cp?(cp)
+  end
+  if flag == 32
+    return !re_is_space_cp?(cp)
+  end
+  return false
+end
+
+private fn re_flags_match?(flags, cp)
+  if flags == 0
+    return false
+  end
+  let bit = 1
+  while bit <= 32
+    if (flags / bit) % 2 == 1 and re_builtin_class_matches?(bit, cp)
+      return true
+    end
+    set bit = bit * 2
+  end
+  return false
+end
+
+private fn re_bracket_matches?(cls, cp)
+  let hit = re_flags_match?(cls.flags, cp)
+  if !hit
+    let ranges = cls.ranges
+    let n = len(ranges)
+    let i = 0
+    while i < n
+      if cp >= ranges[i] and cp <= ranges[i + 1]
+        set hit = true
+        set i = n
+      else
+        set i = i + 2
+      end
+    end
+  end
+  if cls.negate
+    return !hit
+  end
+  return hit
+end
+
+private fn re_escape_class_flag(cp)
+  if cp == 100
+    return 1
+  end
+  if cp == 68
+    return 2
+  end
+  if cp == 119
+    return 4
+  end
+  if cp == 87
+    return 8
+  end
+  if cp == 115
+    return 16
+  end
+  if cp == 83
+    return 32
+  end
+  return 0
+end
+
+private fn re_parse_escape(pattern, pos, n)
+  if pos + 1 >= n
+    return {is_class: false, val: 92, next: n}
+  end
+  let packed = re_decode_utf8(pattern, pos + 1, n)
+  let cp = packed / 8
+  let next_pos = pos + 1 + (packed % 8)
+  let flag = re_escape_class_flag(cp)
+  if flag > 0
+    return {is_class: true, val: flag, next: next_pos}
+  end
+  if cp == 116
+    return {is_class: false, val: 9, next: next_pos}
+  end
+  if cp == 110
+    return {is_class: false, val: 10, next: next_pos}
+  end
+  if cp == 114
+    return {is_class: false, val: 13, next: next_pos}
+  end
+  return {is_class: false, val: cp, next: next_pos}
+end
+
+private fn re_bracket_item(pattern, pos, n)
+  if Text.byte_at(pattern, pos) == 92
+    return re_parse_escape(pattern, pos, n)
+  end
+  let packed = re_decode_utf8(pattern, pos, n)
+  return {is_class: false, val: packed / 8, next: pos + (packed % 8)}
+end
+
+private fn re_parse_bracket(pattern, start_pos, n)
+  let pos = start_pos + 1
+  let negate = false
+  if pos < n and Text.byte_at(pattern, pos) == 94
+    set negate = true
+    set pos = pos + 1
+  end
+  let first_item = true
+  let flags = 0
+  let ranges = []
+  while pos < n
+    if Text.byte_at(pattern, pos) == 93 and !first_item
+      return {found: true, cls: {negate: negate, flags: flags, ranges: ranges}, next: pos + 1}
+    end
+    set first_item = false
+    let item1 = re_bracket_item(pattern, pos, n)
+    set pos = item1.next
+    if item1.is_class
+      if (flags / item1.val) % 2 == 0
+        set flags = flags + item1.val
+      end
+    elsif pos + 1 < n and Text.byte_at(pattern, pos) == 45 and Text.byte_at(pattern, pos + 1) != 93
+      let item2 = re_bracket_item(pattern, pos + 1, n)
+      if !item2.is_class
+        set ranges = push(push(ranges, item1.val), item2.val)
+        set pos = item2.next
+      else
+        set ranges = push(push(ranges, item1.val), item1.val)
+      end
+    else
+      set ranges = push(push(ranges, item1.val), item1.val)
+    end
+  end
+  return {found: false, cls: {negate: false, flags: 0, ranges: []}, next: start_pos + 1}
+end
+
+private fn re_scan_uint(pattern, pos, n)
+  let p = pos
+  let val = 0
+  let digits = 0
+  while p < n and Text.byte_at(pattern, p) >= 48 and Text.byte_at(pattern, p) <= 57
+    set val = val * 10 + (Text.byte_at(pattern, p) - 48)
+    set digits = digits + 1
+    set p = p + 1
+  end
+  return {val: val, digits: digits, next: p}
+end
+
+private fn re_parse_braces(pattern, start_pos, n)
+  let r1 = re_scan_uint(pattern, start_pos + 1, n)
+  if r1.digits == 0 or r1.next >= n
+    return {ok: false, min_c: 0, max_c: 0, next: start_pos}
+  end
+  let p = r1.next
+  if Text.byte_at(pattern, p) == 125
+    return {ok: true, min_c: r1.val, max_c: r1.val, next: p + 1}
+  end
+  if Text.byte_at(pattern, p) != 44
+    return {ok: false, min_c: 0, max_c: 0, next: start_pos}
+  end
+  set p = p + 1
+  if p < n and Text.byte_at(pattern, p) == 125
+    return {ok: true, min_c: r1.val, max_c: 0 - 1, next: p + 1}
+  end
+  let r2 = re_scan_uint(pattern, p, n)
+  if r2.digits == 0 or r2.next >= n or Text.byte_at(pattern, r2.next) != 125 or r2.val < r1.val
+    return {ok: false, min_c: 0, max_c: 0, next: start_pos}
+  end
+  return {ok: true, min_c: r1.val, max_c: r2.val, next: r2.next + 1}
+end
+
+private fn re_seq_to_ast(seq)
+  if len(seq) == 0
+    return {tag: 0}
+  end
+  if len(seq) == 1
+    return seq[0]
+  end
+  return {tag: 7, items: seq}
+end
+
+private fn re_alts_to_ast(alts_in, last_seq)
+  let node = re_seq_to_ast(last_seq)
+  if len(alts_in) == 0
+    return node
+  end
+  return {tag: 8, items: push(alts_in, node)}
+end
+
+private fn re_push_atom(st_in, node, next_pos)
+  let st = st_in
+  let seq = st.seq
+  set st = put(st, 'seq', [])
+  set seq = push(seq, node)
+  return {...st, pos: next_pos, seq: seq}
+end
+
+private fn re_apply_quant(st_in, min_c, max_c, next_pos)
+  let st = st_in
+  let n_seq = len(st.seq)
+  if n_seq == 0
+    return {applied: false, st: st}
+  end
+  let last_idx = n_seq - 1
+  let target = st.seq[last_idx]
+  if target.tag == 1 or target.tag == 2
+    return {applied: false, st: st}
+  end
+  let seq = st.seq
+  set st = put(st, 'seq', [])
+  set seq = put(seq, last_idx, {})
+  let qnode = {tag: 9, sub: target, min_c: min_c, max_c: max_c}
+  set seq = put(seq, last_idx, qnode)
+  return {applied: true, st: {...st, pos: next_pos, seq: seq}}
+end
+
+private fn re_pop_last(items)
+  let out = []
+  let limit = len(items) - 1
+  let i = 0
+  while i < limit
+    set out = push(out, items[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn re_open_group(st_in, next_pos)
+  let st = st_in
+  let alts = st.alts
+  let seq = st.seq
+  let stack = st.stack
+  set st = {...st, alts: [], seq: [], stack: []}
+  set stack = push(stack, {alts: alts, seq: seq})
+  return {...st, pos: next_pos, stack: stack}
+end
+
+private fn re_close_group(st_in, next_pos, allow_unmatched_literal)
+  let st = st_in
+  if len(st.stack) == 0
+    if allow_unmatched_literal
+      return re_push_atom(st, {tag: 3, arg: 41}, next_pos)
+    end
+    return st
+  end
+  let alts = st.alts
+  let seq = st.seq
+  let stack = st.stack
+  set st = {...st, alts: [], seq: [], stack: []}
+  let group_node = re_alts_to_ast(alts, seq)
+  let frame = stack[len(stack) - 1]
+  set stack = re_pop_last(stack)
+  let outer_alts = frame.alts
+  let outer_seq = frame.seq
+  set frame = {...frame, alts: [], seq: []}
+  set outer_seq = push(outer_seq, group_node)
+  return {...st, pos: next_pos, alts: outer_alts, seq: outer_seq, stack: stack}
+end
+
+private fn re_split_alt(st_in, next_pos)
+  let st = st_in
+  let alts = st.alts
+  let seq = st.seq
+  set st = {...st, alts: [], seq: []}
+  set alts = push(alts, re_seq_to_ast(seq))
+  return {...st, pos: next_pos, alts: alts}
+end
+
+private fn re_step_postfix_op(st, b)
+  let min_c = 0
+  let max_c = 0 - 1
+  if b == 43
+    set min_c = 1
+  elsif b == 63
+    set max_c = 1
+  end
+  let res = re_apply_quant(st, min_c, max_c, st.pos + 1)
+  if res.applied
+    return res.st
+  end
+  return re_push_atom(res.st, {tag: 3, arg: b}, st.pos + 1)
+end
+
+private fn re_step_bracket(pattern, n, st_in)
+  let st = st_in
+  let parsed = re_parse_bracket(pattern, st.pos, n)
+  if !parsed.found
+    return re_push_atom(st, {tag: 3, arg: 91}, parsed.next)
+  end
+  let classes = st.classes
+  set st = put(st, 'classes', [])
+  let cls_idx = len(classes)
+  set classes = push(classes, parsed.cls)
+  set st = put(st, 'classes', classes)
+  return re_push_atom(st, {tag: 6, arg: cls_idx}, parsed.next)
+end
+
+private fn re_step_braces(pattern, n, st, p)
+  let br = re_parse_braces(pattern, p, n)
+  if br.ok
+    let qres = re_apply_quant(st, br.min_c, br.max_c, br.next)
+    if qres.applied
+      return qres.st
+    end
+    return re_push_atom(qres.st, {tag: 3, arg: 123}, p + 1)
+  end
+  return re_push_atom(st, {tag: 3, arg: 123}, p + 1)
+end
+
+private fn re_parse_step(pattern, n, st)
+  let p = st.pos
+  let b = Text.byte_at(pattern, p)
+  if b == 94
+    return re_push_atom(st, {tag: 1}, p + 1)
+  end
+  if b == 36
+    return re_push_atom(st, {tag: 2}, p + 1)
+  end
+  if b == 46
+    return re_push_atom(st, {tag: 4}, p + 1)
+  end
+  if b == 124
+    return re_split_alt(st, p + 1)
+  end
+  if b == 40
+    if Text.starts_with_at?(pattern, '?:', p + 1)
+      return re_open_group(st, p + 3)
+    end
+    return re_open_group(st, p + 1)
+  end
+  if b == 41
+    return re_close_group(st, p + 1, true)
+  end
+  if b == 42 or b == 43 or b == 63
+    return re_step_postfix_op(st, b)
+  end
+  if b == 123
+    return re_step_braces(pattern, n, st, p)
+  end
+  if b == 91
+    return re_step_bracket(pattern, n, st)
+  end
+  if b == 92
+    let esc = re_parse_escape(pattern, p, n)
+    if esc.is_class
+      return re_push_atom(st, {tag: 5, arg: esc.val}, esc.next)
+    end
+    return re_push_atom(st, {tag: 3, arg: esc.val}, esc.next)
+  end
+  let packed = re_decode_utf8(pattern, p, n)
+  return re_push_atom(st, {tag: 3, arg: packed / 8}, p + (packed % 8))
+end
+
+private fn re_parse_pattern(pattern)
+  let n = len(pattern)
+  let st = {pos: 0, classes: [], alts: [], seq: [], stack: []}
+  while st.pos < n
+    set st = re_parse_step(pattern, n, st)
+  end
+  while len(st.stack) > 0
+    set st = re_close_group(st, st.pos, false)
+  end
+  let alts = st.alts
+  let seq = st.seq
+  let classes = st.classes
+  set st = {...st, alts: [], seq: [], classes: []}
+  return {ast: re_alts_to_ast(alts, seq), classes: classes}
+end
+
+private fn re_ast_anchored?(node)
+  let t = node.tag
+  if t == 1
+    return true
+  end
+  if t == 7
+    return len(node.items) > 0 and re_ast_anchored?(node.items[0])
+  end
+  if t == 8
+    let items = node.items
+    let count = len(items)
+    if count == 0
+      return false
+    end
+    let i = 0
+    while i < count
+      if !re_ast_anchored?(items[i])
+        return false
+      end
+      set i = i + 1
+    end
+    return true
+  end
+  if t == 9
+    return node.min_c >= 1 and re_ast_anchored?(node.sub)
+  end
+  return false
+end
+
+private fn re_nfa_emit(b_in, op, arg, o1, o2)
+  let b = b_in
+  let ops = b.ops
+  let args = b.args
+  let out1 = b.out1
+  let out2 = b.out2
+  set b = {...b, ops: [], args: [], out1: [], out2: []}
+  let idx = len(ops)
+  set ops = push(ops, op)
+  set args = push(args, arg)
+  set out1 = push(out1, o1)
+  set out2 = push(out2, o2)
+  return {b: {...b, ops: ops, args: args, out1: out1, out2: out2}, pc: idx}
+end
+
+private fn re_nfa_patch_out1(b_in, pc, target)
+  let b = b_in
+  let out1 = b.out1
+  set b = put(b, 'out1', [])
+  set out1 = put(out1, pc, target)
+  return put(b, 'out1', out1)
+end
+
+private fn re_compile_quant_unbounded(b_in, sub, min_c, next_pc)
+  let sp = re_nfa_emit(b_in, 2, 0, 0 - 1, next_pc)
+  let b = sp.b
+  let split_pc = sp.pc
+  let sub_res = re_compile_node(b, sub, split_pc)
+  set b = sub_res.b
+  let cur_pc = next_pc
+  if sub_res.pc != split_pc
+    set b = re_nfa_patch_out1(b, split_pc, sub_res.pc)
+    if min_c == 0
+      set cur_pc = split_pc
+    else
+      set cur_pc = sub_res.pc
+    end
+  end
+  let rem = min_c - 1
+  while rem > 0
+    let req = re_compile_node(b, sub, cur_pc)
+    set b = req.b
+    set cur_pc = req.pc
+    set rem = rem - 1
+  end
+  return {b: b, pc: cur_pc}
+end
+
+private fn re_compile_quant_bounded(b_in, sub, min_c, max_c, next_pc)
+  let b = b_in
+  let cur_pc = next_pc
+  let opt = max_c - min_c
+  while opt > 0
+    let step = re_compile_node(b, sub, cur_pc)
+    set b = step.b
+    let sp = re_nfa_emit(b, 2, 0, step.pc, next_pc)
+    set b = sp.b
+    set cur_pc = sp.pc
+    set opt = opt - 1
+  end
+  let req = min_c
+  while req > 0
+    let step = re_compile_node(b, sub, cur_pc)
+    set b = step.b
+    set cur_pc = step.pc
+    set req = req - 1
+  end
+  return {b: b, pc: cur_pc}
+end
+
+private fn re_compile_seq(b_in, items, next_pc)
+  let b = b_in
+  let cur = next_pc
+  let i = len(items) - 1
+  while i >= 0
+    let step = re_compile_node(b, items[i], cur)
+    set b = step.b
+    set cur = step.pc
+    set i = i - 1
+  end
+  return {b: b, pc: cur}
+end
+
+private fn re_compile_alt(b_in, items, next_pc)
+  let last = re_compile_node(b_in, items[len(items) - 1], next_pc)
+  let b = last.b
+  let right_pc = last.pc
+  let i = len(items) - 2
+  while i >= 0
+    let left = re_compile_node(b, items[i], next_pc)
+    set b = left.b
+    let sp = re_nfa_emit(b, 2, 0, left.pc, right_pc)
+    set b = sp.b
+    set right_pc = sp.pc
+    set i = i - 1
+  end
+  return {b: b, pc: right_pc}
+end
+
+private fn re_compile_node(b_in, node, next_pc)
+  let t = node.tag
+  if t == 0
+    return {b: b_in, pc: next_pc}
+  end
+  if t == 1
+    return re_nfa_emit(b_in, 3, 0, next_pc, 0 - 1)
+  end
+  if t == 2
+    return re_nfa_emit(b_in, 4, 0, next_pc, 0 - 1)
+  end
+  if t == 3
+    return re_nfa_emit(b_in, 5, node.arg, next_pc, 0 - 1)
+  end
+  if t == 4
+    return re_nfa_emit(b_in, 6, 0, next_pc, 0 - 1)
+  end
+  if t == 5
+    return re_nfa_emit(b_in, 7, node.arg, next_pc, 0 - 1)
+  end
+  if t == 6
+    return re_nfa_emit(b_in, 8, node.arg, next_pc, 0 - 1)
+  end
+  if t == 7
+    return re_compile_seq(b_in, node.items, next_pc)
+  end
+  if t == 8
+    return re_compile_alt(b_in, node.items, next_pc)
+  end
+  if node.max_c < 0
+    return re_compile_quant_unbounded(b_in, node.sub, node.min_c, next_pc)
+  end
+  return re_compile_quant_bounded(b_in, node.sub, node.min_c, node.max_c, next_pc)
+end
+
+private fn re_compile(pattern)
+  let parsed = re_parse_pattern(pattern)
+  let anchored = re_ast_anchored?(parsed.ast)
+  let b0 = {ops: [], args: [], out1: [], out2: []}
+  let m = re_nfa_emit(b0, 0, 0, 0 - 1, 0 - 1)
+  let built = re_compile_node(m.b, parsed.ast, m.pc)
+  let b = built.b
+  return {
+    ops: b.ops,
+    args: b.args,
+    out1: b.out1,
+    out2: b.out2,
+    classes: parsed.classes,
+    start: built.pc,
+    anchored: anchored,
+  }
+end
+
+private fn re_zero_ints(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn re_stack_push(stack, sp, val)
+  if sp < len(stack)
+    return put(stack, sp, val)
+  end
+  return push(stack, val)
+end
+
+private fn re_add_thread(nfa, list_in, visited_in, step_id, stride, root_pc, start_idx, pos, text_len)
+  let list = list_in
+  let visited = visited_in
+  let stack = [root_pc]
+  let sp = 1
+  while sp > 0
+    set sp = sp - 1
+    let pc = stack[sp]
+    if pc >= 0 and visited[pc] != step_id
+      set visited = put(visited, pc, step_id)
+      let op = nfa.ops[pc]
+      if op == 1
+        set stack = re_stack_push(stack, sp, nfa.out1[pc])
+        set sp = sp + 1
+      elsif op == 2
+        set stack = re_stack_push(stack, sp, nfa.out2[pc])
+        set sp = sp + 1
+        set stack = re_stack_push(stack, sp, nfa.out1[pc])
+        set sp = sp + 1
+      elsif op == 3
+        if pos == 0
+          set stack = re_stack_push(stack, sp, nfa.out1[pc])
+          set sp = sp + 1
+        end
+      elsif op == 4
+        if pos == text_len
+          set stack = re_stack_push(stack, sp, nfa.out1[pc])
+          set sp = sp + 1
+        end
+      else
+        set list = push(list, start_idx * stride + pc)
+      end
+    end
+  end
+  return {list: list, visited: visited}
+end
+
+private fn re_state_consumes_cp?(nfa, pc, cp)
+  let op = nfa.ops[pc]
+  if op == 5
+    return cp == nfa.args[pc]
+  end
+  if op == 6
+    return cp != 10
+  end
+  if op == 7
+    return re_builtin_class_matches?(nfa.args[pc], cp)
+  end
+  if op == 8
+    return re_bracket_matches?(nfa.classes[nfa.args[pc]], cp)
+  end
+  return false
+end
+
+private fn re_step_threads(nfa, clist, visited_in, next_step_id, stride, cp, pos, width, text_len)
+  let visited = visited_in
+  let nlist = []
+  let count = len(clist)
+  let next_pos = pos + width
+  let i = 0
+  while i < count
+    let packed = clist[i]
+    let pc = packed % stride
+    let start_idx = packed / stride
+    if nfa.ops[pc] == 0
+      return {visited: visited, nlist: nlist, matched: true, match_start: start_idx, match_end: pos}
+    end
+    if cp >= 0 and re_state_consumes_cp?(nfa, pc, cp)
+      let added = re_add_thread(nfa, nlist, visited, next_step_id, stride, nfa.out1[pc], start_idx, next_pos, text_len)
+      set nlist = added.list
+      set visited = added.visited
+    end
+    set i = i + 1
+  end
+  return {visited: visited, nlist: nlist, matched: false, match_start: 0 - 1, match_end: 0 - 1}
+end
+
+private fn re_exec(nfa, value, search_start, bool_only)
+  let n = len(value)
+  if nfa.anchored and search_start > 0
+    return {matched: false, index: 0 - 1, end: 0 - 1}
+  end
+  let stride = len(nfa.ops) + 1
+  let visited = re_zero_ints(len(nfa.ops))
+  let step_id = 1
+  let clist = []
+  let best_start = 0 - 1
+  let best_end = 0 - 1
+  let pos = search_start
+  while pos <= n
+    if best_start < 0 and (!nfa.anchored or pos == 0)
+      let added = re_add_thread(nfa, clist, visited, step_id, stride, nfa.start, pos, pos, n)
+      set clist = added.list
+      set visited = added.visited
+    end
+    if len(clist) == 0
+      return {matched: best_start >= 0, index: best_start, end: best_end}
+    end
+    let width = 1
+    let cp = 0 - 1
+    if pos < n
+      let packed = re_decode_utf8(value, pos, n)
+      set cp = packed / 8
+      set width = packed % 8
+    end
+    set step_id = step_id + 1
+    let step_res = re_step_threads(nfa, clist, visited, step_id, stride, cp, pos, width, n)
+    set visited = step_res.visited
+    set clist = step_res.nlist
+    if step_res.matched
+      set best_start = step_res.match_start
+      set best_end = step_res.match_end
+      if bool_only
+        return {matched: true, index: best_start, end: best_end}
+      end
+    end
+    set pos = pos + width
+  end
+  return {matched: best_start >= 0, index: best_start, end: best_end}
+end
+
+private fn re_exec_span_from(nfa, value, search_start, pattern)
+  let m = re_exec(nfa, value, search_start, false)
+  if !m.matched
+    return {kind: 'regex_span', matched: false, index: 0 - 1, end: 0 - 1, text: '', pattern: pattern}
+  end
+  return {
+    kind: 'regex_span',
+    matched: true,
+    index: m.index,
+    end: m.end,
+    text: slice(value, m.index, m.end - m.index),
+    pattern: pattern,
+  }
+end
+
+private fn re_matches_nfa?(nfa, value)
+  let m = re_exec(nfa, value, 0, true)
+  return m.matched
+end
+
+private fn re_replace_value(value, pattern, replacement)
+  let n = len(value)
+  if n == 0
+    return ''
+  end
+  let nfa = re_compile(pattern)
+  let parts = []
+  let pos = 0
+  let last_emit = 0
+  while pos < n
+    let m = re_exec(nfa, value, pos, false)
+    if !m.matched
+      if last_emit == 0
+        return value
+      end
+      set parts = push(parts, slice(value, last_emit, n - last_emit))
+      return join(parts, '')
+    end
+    let at = m.index
+    let end_at = m.end
+    if at > last_emit
+      set parts = push(parts, slice(value, last_emit, at - last_emit))
+    end
+    set parts = push(parts, replacement)
+    if end_at <= at
+      if at < n
+        let step = re_decode_utf8(value, at, n) % 8
+        set parts = push(parts, slice(value, at, step))
+        set last_emit = at + step
+        set pos = at + step
+      else
+        set last_emit = n
+        set pos = n
+      end
+    else
+      set last_emit = end_at
+      set pos = end_at
+    end
+  end
+  if last_emit < n
+    set parts = push(parts, slice(value, last_emit, n - last_emit))
+  end
+  return join(parts, '')
+end
+
+private fn re_scan_value(value, pattern)
+  let n = len(value)
+  if n == 0
+    return []
+  end
+  let nfa = re_compile(pattern)
+  let out = []
+  let pos = 0
+  while pos < n
+    let span = re_exec_span_from(nfa, value, pos, pattern)
+    if !span.matched
+      return out
+    end
+    set out = push(out, span)
+    if span.end <= span.index
+      if span.index >= n
+        return out
+      end
+      let step = re_decode_utf8(value, span.index, n) % 8
+      if span.index + step >= n
+        return out
+      end
+      set pos = span.index + step
+    else
+      set pos = span.end
+    end
+  end
+  return out
+end
+
+private fn re_split_value(value, pattern)
+  let n = len(value)
+  if n == 0
+    return []
+  end
+  let nfa = re_compile(pattern)
+  let out = []
+  let pos = 0
+  while pos < n
+    let m = re_exec(nfa, value, pos, false)
+    if !m.matched
+      return push(out, slice(value, pos, n - pos))
+    end
+    let at = m.index
+    let stop_at = m.end
+    set out = push(out, slice(value, pos, at - pos))
+    if stop_at <= at
+      if at < n
+        let step = re_decode_utf8(value, at, n) % 8
+        set pos = at + step
+      else
+        return out
+      end
+    else
+      if stop_at >= n
+        return push(out, '')
+      end
+      set pos = stop_at
+    end
+  end
+  return out
+end
+
+module Re
+  exposes matches?, contains?, index, find forms: [:qualified, :dotted]
+  fn matches?(pattern, value)
+    if pattern == ''
+      return true
+    end
+    return re_matches_nfa?(re_compile(pattern), value)
+  end
+
+  fn contains?(value, pattern)
+    return Re.matches?(pattern, value)
+  end
+
+  fn index(value, pattern)
+    if pattern == ''
+      return 0
+    end
+    let m = re_exec(re_compile(pattern), value, 0, false)
+    return m.index
+  end
+
+  fn find(value, pattern)
+    let at = Re.index(value, pattern)
+    return {kind: 'regex_match', matched: at >= 0, index: at, pattern: pattern}
+  end
+end
+
+module Re
+  exposes anchored, not_matches?, require_match forms: [:qualified, :dotted]
+  fn anchored(pattern)
+    return '^' + pattern + '$'
+  end
+
+  fn not_matches?(pattern, value)
+    return !Re.matches?(pattern, value)
+  end
+
+  fn require_match(pattern, value, message)
+    if Re.matches?(pattern, value)
+      return Result.ok(value)
+    end
+    return Result.error(message)
+  end
+end
+
+module Re
+  exposes span, replace forms: [:qualified, :dotted]
+  fn span(value, pattern)
+    return re_exec_span_from(re_compile(pattern), value, 0, pattern)
+  end
+
+  fn replace(value, pattern, replacement)
+    return re_replace_value(value, pattern, replacement)
+  end
+end
+
+module Re
+  exposes scan forms: [:qualified, :dotted]
+  fn scan(value, pattern)
+    return re_scan_value(value, pattern)
+  end
+end
+
+module Re
+  exposes any?, first forms: [:qualified, :dotted]
+  fn any?(value, patterns)
+    for pattern in patterns
+      if Re.contains?(value, pattern)
+        return true
+      end
+    end
+    return false
+  end
+
+  fn first(value, patterns)
+    for pattern in patterns
+      let span = Re.span(value, pattern)
+      if span.matched
+        return span
+      end
+    end
+    return {kind: 'regex_span', matched: false, index: 0 - 1, end: 0 - 1, text: '', pattern: ''}
+  end
+end
+
+module Re
+  exposes grep, reject, split forms: [:qualified, :dotted]
+  fn grep(items, pattern)
+    let nfa = re_compile(pattern)
+    let out = []
+    for item in items
+      if re_matches_nfa?(nfa, item)
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+
+  fn reject(items, pattern)
+    let nfa = re_compile(pattern)
+    let out = []
+    for item in items
+      if !re_matches_nfa?(nfa, item)
+        set out = push(out, item)
+      end
+    end
+    return out
+  end
+
+  fn split(value, pattern)
+    return re_split_value(value, pattern)
+  end
+end

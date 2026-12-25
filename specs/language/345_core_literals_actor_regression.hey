@@ -1,0 +1,25 @@
+spec 'core literals carry actor values regression'
+  expect stdout "true\nfalse\nfalse\ntrue\ntrue\narray_actor\nobject_actor\n"
+end
+
+actor worker
+  receive msg
+  says msg['text']
+end
+
+program
+  let w = spawn worker
+  let bundle = {workers: [w], primary: w, missing: nil}
+
+  says type(bundle['workers'][0]) == 'actor'
+  says type(bundle['workers'][0]) == 'object'
+  says send_pid(999999, {text: 'must_not_send'})
+  says type(bundle) == 'object'
+  says len(bundle['workers']) == 1
+
+  send bundle['workers'][0], {text: 'array_actor'}
+  send bundle['primary'], {text: 'object_actor'}
+  sleep 6
+
+  stop w
+end

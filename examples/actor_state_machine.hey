@@ -1,0 +1,83 @@
+spec 'actor state machine'
+  expect stdout "denied\nunlocked\nalready unlocked\npass\norder-7: ignored before submit\norder-7: awaiting payment\norder-7: still awaiting payment\norder-7: shipped\norder-7: already shipped\n"
+end
+
+# A Hey actor handles one message and returns -- it never blocks waiting for the
+# next one. So "waiting for something" is not a pause in the middle of a
+# function; it is a STATE the actor remembers until the next message arrives.
+# This is the same discipline Akka uses: there, a handler ends by naming the
+# behaviour that should handle the next message (context.become / returning the
+# next Behavior). Hey spells that as actor state you assign before returning --
+# the dispatch is on data instead of a function reference, but the shape is the
+# same, and for the same reason: a run-to-completion handler cannot block.
+
+# A turnstile: the canonical state machine. Events that make no sense in the
+# current state are ignored rather than queued -- that is the whole point of
+# dispatching on state first.
+actor turnstile
+  state mode = 'locked'
+  receive event
+
+  if mode == 'locked'
+    if event == 'coin'
+      set mode = 'unlocked'
+      says 'unlocked'
+    else
+      says 'denied'
+    end
+  else
+    if event == 'push'
+      set mode = 'locked'
+      says 'pass'
+    else
+      says 'already unlocked'
+    end
+  end
+end
+
+# The lesson the turnstile does not show: a multi-step protocol. In a language
+# with blocking actors you would write "submit, then WAIT for payment, then
+# ship" as three sequential lines. Here the wait is a state -- 'awaiting_payment'
+# -- and the handler returns between each step. Nothing is lost; the actor stays
+# a few dozen bytes and the worker thread stays free for other actors.
+actor order(id)
+  state phase = 'new'
+  receive event
+
+  if phase == 'new'
+    if event == 'submit'
+      set phase = 'awaiting_payment'
+      says id + ': awaiting payment'
+    else
+      says id + ': ignored before submit'
+    end
+  else
+    if phase == 'awaiting_payment'
+      if event == 'paid'
+        set phase = 'shipped'
+        says id + ': shipped'
+      else
+        says id + ': still awaiting payment'
+      end
+    else
+      says id + ': already shipped'
+    end
+  end
+end
+
+program
+  let gate = spawn turnstile
+  send gate, 'push'
+  send gate, 'coin'
+  send gate, 'coin'
+  send gate, 'push'
+  stop gate
+
+  let o = spawn order('order-7')
+  send o, 'paid'
+  send o, 'submit'
+  send o, 'nudge'
+  send o, 'paid'
+  send o, 'paid'
+  stop o
+end

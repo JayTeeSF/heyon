@@ -1,0 +1,30 @@
+# P0 receipt — the interprocedural map-ownership cliff is REMOVED (0.99.552-era).
+# N=200000 `set stats = merge(stats, key, 1)` updates cycling through K distinct keys.
+# `merge` is the 1BRC shape (has?-guarded, two-return, put-rebuilding). Since P0 (generalized
+# consume-transfer + in-place put_value_owned), each update is O(1) so time is FLAT across K:
+#   measured best-of-3: K=100 0.06s, K=1000 0.06s, K=2000 0.06s.
+# Pre-P0 (0.99.549a, Linux): O(map)/update -> 0.82s@K=100, 14.2s@K=2000 (~17x growth; ~237x slower
+# than now at K=2000). 1BRC honest impl was ~8564ms/100k rows (~4300x C). Usage: `<bin> <K>`.
+import 'stdlib:Cli'
+fn merge(m, k, v)
+  if m.has?(k)
+    return put(m, k, m.get(k) + v)
+  end
+  return put(m, k, v)
+end
+program
+  let args = Cli.args()
+  let kcount = 100
+  if args.length > 0
+    set kcount = parse_int(args[0])
+  end
+  let n = 200000
+  let stats = {}
+  let i = 0
+  while i < n
+    let key = 'k' + (i % kcount)
+    set stats = merge(stats, key, 1)
+    set i = i + 1
+  end
+  says 'keys=' + len(stats)
+end

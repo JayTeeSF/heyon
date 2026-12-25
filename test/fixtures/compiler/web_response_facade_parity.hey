@@ -1,0 +1,156 @@
+#!/usr/bin/env hey
+# Direct-facade parity: print the FULL to_json of each response, never a summary, and bind every call result to a `let` before concatenating it (the LLVM string-expression subset requires that).
+
+import 'stdlib:Web'
+
+program
+  # ---- Web.response/3: the primitive every other helper composes ----------
+  let r_resp = Web.response(200, {'content-type': 'text/plain'}, 'body-text')
+  says 'Web.response:' + to_json(r_resp)
+  let r_resp_status_t = type(r_resp.status)
+  says 'Web.response.status.type:' + r_resp_status_t
+  let r_resp_body_t = type(r_resp.body)
+  says 'Web.response.body.type:' + r_resp_body_t
+  let r_resp_headers_t = type(r_resp.headers)
+  says 'Web.response.headers.type:' + r_resp_headers_t
+
+  let r_resp_empty = Web.response(204, {}, '')
+  says 'Web.response.empty:' + to_json(r_resp_empty)
+
+  let r_resp_multi = Web.response(207, {'content-type': 'application/json', 'x-trace': 'abc'}, '{}')
+  says 'Web.response.multiheader:' + to_json(r_resp_multi)
+
+  # ---- the two text/* helpers -------------------------------------------
+  let r_text = Web.text('hello')
+  says 'Web.text:' + to_json(r_text)
+  let r_text_status_t = type(r_text.status)
+  says 'Web.text.status.type:' + r_text_status_t
+  let r_text_body_t = type(r_text.body)
+  says 'Web.text.body.type:' + r_text_body_t
+
+  let r_text_empty = Web.text('')
+  says 'Web.text.empty:' + to_json(r_text_empty)
+
+  let r_text_quotes = Web.text('he said "hi"\ttab\nnewline\\slash')
+  says 'Web.text.escapes:' + to_json(r_text_quotes)
+
+  let r_text_utf8 = Web.text('héllo — ünïcode ✓')
+  says 'Web.text.utf8:' + to_json(r_text_utf8)
+
+  let r_html = Web.html('<h1>hi</h1>')
+  says 'Web.html:' + to_json(r_html)
+  let r_html_body_t = type(r_html.body)
+  says 'Web.html.body.type:' + r_html_body_t
+
+  # Json.encode is itself a direct facade entry, so these prove the composition removed the delegation rather than moving it.
+  let r_json = Web.json({ok: true, n: 3})
+  says 'Web.json:' + to_json(r_json)
+  let r_json_body_t = type(r_json.body)
+  says 'Web.json.body.type:' + r_json_body_t
+
+  let r_json_scalar = Web.json('plain-string')
+  says 'Web.json.scalar:' + to_json(r_json_scalar)
+
+  let r_json_arr = Web.json([1, 2, 3])
+  says 'Web.json.array:' + to_json(r_json_arr)
+
+  let r_json_nested = Web.json({a: {b: [1, {c: 'd'}]}, e: nil})
+  says 'Web.json.nested:' + to_json(r_json_nested)
+
+  let r_created = Web.created({id: 7})
+  says 'Web.created:' + to_json(r_created)
+
+  let r_accepted = Web.accepted({queued: true})
+  says 'Web.accepted:' + to_json(r_accepted)
+
+  let r_bad = Web.bad_request({error: 'bad'})
+  says 'Web.bad_request:' + to_json(r_bad)
+
+  let r_unauth = Web.unauthorized({error: 'unauthorized'})
+  says 'Web.unauthorized:' + to_json(r_unauth)
+
+  let r_forbid = Web.forbidden({error: 'forbidden'})
+  says 'Web.forbidden:' + to_json(r_forbid)
+
+  let r_nf = Web.not_found({error: 'not_found'})
+  says 'Web.not_found:' + to_json(r_nf)
+
+  let r_mna = Web.method_not_allowed({error: 'method_not_allowed'})
+  says 'Web.method_not_allowed:' + to_json(r_mna)
+
+  let r_conflict = Web.conflict({error: 'conflict'})
+  says 'Web.conflict:' + to_json(r_conflict)
+
+  let r_ptl = Web.payload_too_large({error: 'payload_too_large'})
+  says 'Web.payload_too_large:' + to_json(r_ptl)
+
+  let r_unproc = Web.unprocessable({error: 'unprocessable'})
+  says 'Web.unprocessable:' + to_json(r_unproc)
+
+  let r_500 = Web.server_error({error: 'server_error'})
+  says 'Web.server_error:' + to_json(r_500)
+
+  # ---- redirect: the one helper whose header key is not content-type -----
+  let r_redirect = Web.redirect('/elsewhere')
+  says 'Web.redirect:' + to_json(r_redirect)
+  let r_redirect_body_t = type(r_redirect.body)
+  says 'Web.redirect.body.type:' + r_redirect_body_t
+
+  # Non-string argument shapes: catches a native constructor coercing a value the delegated path stores verbatim.
+  let r_text_int = Web.text(42)
+  says 'Web.text.int:' + to_json(r_text_int)
+  let r_text_int_t = type(r_text_int.body)
+  says 'Web.text.int.body.type:' + r_text_int_t
+
+  let r_text_bool = Web.text(true)
+  says 'Web.text.bool:' + to_json(r_text_bool)
+  let r_text_bool_t = type(r_text_bool.body)
+  says 'Web.text.bool.body.type:' + r_text_bool_t
+
+  let r_text_nil = Web.text(nil)
+  says 'Web.text.nil:' + to_json(r_text_nil)
+  let r_text_nil_t = type(r_text_nil.body)
+  says 'Web.text.nil.body.type:' + r_text_nil_t
+
+  let r_text_float = Web.text(1.5)
+  says 'Web.text.float:' + to_json(r_text_float)
+  let r_text_float_t = type(r_text_float.body)
+  says 'Web.text.float.body.type:' + r_text_float_t
+
+  let r_text_whole_float = Web.text(2.0)
+  says 'Web.text.whole_float:' + to_json(r_text_whole_float)
+  let r_text_whole_float_t = type(r_text_whole_float.body)
+  says 'Web.text.whole_float.body.type:' + r_text_whole_float_t
+
+  let r_text_obj = Web.text({a: 1})
+  says 'Web.text.object:' + to_json(r_text_obj)
+  let r_text_obj_t = type(r_text_obj.body)
+  says 'Web.text.object.body.type:' + r_text_obj_t
+
+  let r_text_arr = Web.text([1, 'two'])
+  says 'Web.text.array:' + to_json(r_text_arr)
+  let r_text_arr_t = type(r_text_arr.body)
+  says 'Web.text.array.body.type:' + r_text_arr_t
+
+  let r_resp_dyn_status = Web.response(418, {'x-a': 'b'}, 99)
+  says 'Web.response.int_body:' + to_json(r_resp_dyn_status)
+  let r_resp_dyn_t = type(r_resp_dyn_status.body)
+  says 'Web.response.int_body.type:' + r_resp_dyn_t
+
+  let r_resp_nil_headers = Web.response(500, nil, 'x')
+  says 'Web.response.nil_headers:' + to_json(r_resp_nil_headers)
+  let r_resp_nil_headers_t = type(r_resp_nil_headers.headers)
+  says 'Web.response.nil_headers.type:' + r_resp_nil_headers_t
+
+  let r_redirect_nonstring = Web.redirect(7)
+  says 'Web.redirect.int:' + to_json(r_redirect_nonstring)
+  let r_redirect_nonstring_t = type(r_redirect_nonstring.headers.location)
+  says 'Web.redirect.int.location.type:' + r_redirect_nonstring_t
+
+  let r_json_float = Web.json({x: 1.5, y: 2.0})
+  says 'Web.json.float:' + to_json(r_json_float)
+
+  # CANARY: Web.content_type is deliberately NOT tabled -- it stays delegated and must still answer correctly in every lane.
+  let canary = Web.content_type('a/b/index.html')
+  says 'CANARY Web.content_type:' + canary
+end

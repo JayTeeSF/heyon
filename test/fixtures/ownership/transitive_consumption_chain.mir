@@ -1,0 +1,98 @@
+hey-mir 0.1
+language 0.99.570a
+unit application
+source test/fixtures/ownership/transitive_consumption_chain.hey
+source-sha256 2efef5b04318dcaeb205498e49391a381b76963421068ed4caf202ddcf57af05
+source-graph-sha256 24af866f6848782d11238012aa36027cda62673ec68616cb0a95a22f0b8ff5a7
+hir-sha256 9e32b61c4a0fb4f0d8c66aa5fcee0ecd4a246bb89d7d7cbce2ad8365e6d15733
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+ownership-sha256 16c6bdf9cb575b22a122d28ad0ef4a6d35596a24b817d292ba0581ee03327cda
+targetsig 0 0 boxed|bbb
+targetsig 0 1 boxed|bbb
+targetsig 0 2 boxed|bbb
+targetsig 0 3 boxed|bbbb
+targetsig 0 4 boxed|bbbb
+targetsig 0 5 i64|
+targetsig 0 6 boxed|bbb
+targetsig 0 7 boxed|bbb
+targetsig 0 8 boxed|bbb
+fn inner_put(m:boxed, k:boxed, v:boxed) -> boxed @t0.0 ; consume b1
+  block entry
+  binding b1 param m:boxed
+  binding b2 param k:boxed
+  binding b3 param v:boxed
+  ret boxed call @r1769118190 @o1 put(m, k, v)
+  end
+fn mid_forward(m:boxed, k:boxed, v:boxed) -> boxed @t0.1 ; consume b4
+  block entry
+  binding b4 param m:boxed
+  binding b5 param k:boxed
+  binding b6 param v:boxed
+  ret boxed call @t0.0 inner_put(m, k, v)
+  end
+fn top_forward(m:boxed, k:boxed, v:boxed) -> boxed @t0.2 ; consume b7
+  block entry
+  binding b7 param m:boxed
+  binding b8 param k:boxed
+  binding b9 param v:boxed
+  ret boxed call @t0.1 mid_forward(m, k, v)
+  end
+fn inner_put_second(tag:boxed, m:boxed, k:boxed, v:boxed) -> boxed @t0.3 ; consume b11
+  block entry
+  binding b10 param tag:boxed
+  binding b11 param m:boxed
+  binding b12 param k:boxed
+  binding b13 param v:boxed
+  ret boxed call @r1769118190 @o1 put(m, k, v)
+  end
+fn mid_forward_second(tag:boxed, m:boxed, k:boxed, v:boxed) -> boxed @t0.4 ; consume b15
+  block entry
+  binding b14 param tag:boxed
+  binding b15 param m:boxed
+  binding b16 param k:boxed
+  binding b17 param v:boxed
+  ret boxed call @t0.3 inner_put_second(tag, m, k, v)
+  end
+fn ordinary_second_keeps_input() -> i64 @t0.5
+  block entry
+  local b18 original:boxed = {}
+  local b19 successor:boxed = call @t0.3 inner_put_second("tag", original, "x", 1)
+  ret i64 call @r912972556 len(original) * 10 + call @r912972556 len(successor)
+  end
+fn ping_cycle(m:boxed, k:boxed, v:boxed) -> boxed @t0.6
+  block entry
+  binding b20 param m:boxed
+  binding b21 param k:boxed
+  binding b22 param v:boxed
+  ret boxed call @t0.7 pong_cycle(m, k, v)
+  end
+fn pong_cycle(m:boxed, k:boxed, v:boxed) -> boxed @t0.7
+  block entry
+  binding b23 param m:boxed
+  binding b24 param k:boxed
+  binding b25 param v:boxed
+  ret boxed call @t0.6 ping_cycle(m, k, v)
+  end
+fn alias_leak(m:boxed, k:boxed, v:boxed) -> boxed @t0.8
+  block entry
+  binding b26 param m:boxed
+  binding b27 param k:boxed
+  binding b28 param v:boxed
+  local b29 alias:boxed = m
+  ret boxed call @r1769118190 @o1 put(m, k, alias)
+  end
+entry main() -> i32
+  block entry
+  local b30 m:boxed = {}
+  local b31 i:i64 = 0
+  while bool @cmp:i64:i64 i < 50
+  store m:boxed = call @t0.2 top_forward(m, "k" + (i % 5), i) ; move b30
+  store m:boxed = call @t0.4 mid_forward_second("tag", m, "s" + (i % 5), i) ; move b30
+  store i:i64 = i + 1
+  end
+  say str "keys=" + call @r912972556 len(m)
+  say str "second-borrow=" + call @t0.5 ordinary_second_keeps_input()
+  end

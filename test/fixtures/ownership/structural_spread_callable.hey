@@ -1,0 +1,125 @@
+import 'stdlib:Collections'
+
+fn spread_step(acc, value)
+  return {...acc, rows: [...acc.rows, value]}
+end
+
+fn bound_seed_step(seed, accumulator, value)
+  return {...seed, rows: [...seed.rows, accumulator, value]}
+end
+
+fn aliasing_step(acc, value)
+  let alias = acc
+  return {...acc, rows: [...acc.rows, alias, value]}
+end
+
+fn merging_step(acc, value)
+  return {...acc, ...value}
+end
+
+fn unchanged_step(acc, value)
+  return {...acc}
+end
+
+fn replace_step(acc, value)
+  return {last: value}
+end
+
+fn spread_forward(acc, value)
+  return spread_step(acc, value)
+end
+
+fn conditional_only_consume(acc, value, enabled)
+  if enabled
+    return {...acc, rows: [...acc.rows, value]}
+  end
+end
+
+fn rebound_param_consume(acc, value)
+  set acc = {rows: []}
+  return {...acc, rows: [...acc.rows, value]}
+end
+
+fn unary_web_candidate(acc)
+  return {...acc, touched: true}
+end
+
+fn object_late_seed_borrow(acc, value)
+  return {...acc, first: value, seen: acc.first}
+end
+
+fn list_late_seed_borrow(acc, value)
+  return [...acc, value, len(acc)]
+end
+
+fn escaped_key_late_seed_borrow(acc, value)
+  return {...acc, "fi\\u0072st": value, seen: acc.first}
+end
+
+fn tail_exit_drops_seed(acc, value, retry)
+  if retry
+    return tail_exit_drops_seed({rows: []}, value, false)
+  end
+  return {...acc, rows: [...acc.rows, value]}
+end
+
+fn fold(items, initial, reducer: callable)
+  let accumulator = initial
+  let index = 0
+  while index < len(items)
+    set accumulator = reducer(accumulator, items[index])
+    set index = index + 1
+  end
+  return accumulator
+end
+
+fn unary_dynamic_stays_borrowed(initial, reducer: callable)
+  let accumulator = initial
+  set accumulator = reducer(accumulator)
+  return accumulator
+end
+
+fn ternary_dynamic_stays_borrowed(initial, value, reducer: callable)
+  let accumulator = initial
+  set accumulator = reducer(accumulator, value, value)
+  return accumulator
+end
+
+fn ordinary_indirect_keeps_input(reducer: callable, value)
+  let original = {rows: []}
+  let successor = reducer(original, value)
+  return len(original.rows) * 10 + len(successor.rows)
+end
+
+fn ordinary_direct_keeps_input(value)
+  let original = {rows: []}
+  let successor = spread_step(original, value)
+  return len(original.rows) * 10 + len(successor.rows)
+end
+
+fn direct_accepts_fresh(value)
+  let successor = spread_step({rows: []}, value)
+  return len(successor.rows)
+end
+
+fn direct_same_binding_arg1()
+  let accumulator = {rows: []}
+  set accumulator = spread_step(accumulator, accumulator)
+  return len(accumulator.rows) * 10 + len(accumulator.rows[0].rows)
+end
+
+program
+  let out = fold([1, 2, 3, 4], {rows: []}, spread_step)
+  says len(out.rows)
+  says ordinary_indirect_keeps_input(spread_step, 9)
+  says ordinary_direct_keeps_input(10)
+  says direct_accepts_fresh(11)
+  let replaced = fold([1, 2], {last: 0}, replace_step)
+  says replaced.last
+  let forwarded = fold([1, 2, 3], {rows: []}, spread_forward)
+  says len(forwarded.rows)
+  says direct_same_binding_arg1()
+  let bound_step = bind(bound_seed_step, {rows: []})
+  let bound_result = Collections.reduce([1, 2], 0, bound_step)
+  says len(bound_result.rows)
+end

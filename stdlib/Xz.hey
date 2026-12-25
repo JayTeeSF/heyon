@@ -1,0 +1,1780 @@
+# Pure-Hey XZ / LZMA2 stream compression and decompression (.xz Stream Format v1.2.0).
+
+import 'stdlib:Bytes'
+import 'stdlib:Checksums'
+import 'stdlib:Result'
+
+private fn xz_read_vli(in_ints, limit, pos_in)
+  if pos_in >= limit
+    return {ok: false, val: 0, pos: pos_in}
+  end
+  let pos = pos_in
+  let b = in_ints[pos]
+  set pos = pos + 1
+  let v = b & 127
+  let i = 0
+  while (b & 128) != 0
+    set i = i + 1
+    if i >= 9 or pos >= limit
+      return {ok: false, val: 0, pos: pos}
+    end
+    set b = in_ints[pos]
+    set pos = pos + 1
+    if b == 0 or (i == 8 and (b & 128) != 0)
+      return {ok: false, val: 0, pos: pos}
+    end
+    set v = v | ((b & 127) << (i * 7))
+  end
+  return {ok: true, val: v, pos: pos}
+end
+
+private fn xz_push_vli(arr_in, val_in)
+  let out = arr_in
+  let v = val_in
+  while v >= 128
+    set out = push(out, (v & 127) | 128)
+    set v = v >> 7
+  end
+  return push(out, v)
+end
+
+private fn xz_bcj_x86_calc_dest(src_in, start_offset, pos, prev_mask, mask_to_bit_num)
+  let src = src_in
+  let dest = 0
+  let looping = true
+  while looping
+    let sub = (start_offset + pos + 5) & 4294967295
+    set dest = (src - sub) & 4294967295
+    if prev_mask == 0
+      set looping = false
+    else
+      let idx = mask_to_bit_num[prev_mask] * 8
+      let chk = (dest >> (24 - idx)) & 255
+      if chk != 0 and chk != 255
+        set looping = false
+      else
+        set src = (dest ^ ((1 << (32 - idx)) - 1)) & 4294967295
+      end
+    end
+  end
+  set dest = dest & 33554431
+  if (dest & 16777216) != 0
+    set dest = dest | 4278190080
+  end
+  return dest
+end
+
+private fn xz_bcj_step_mask(buf, p, d, prev_mask_in, mask_to_allowed, mask_to_bit_num)
+  if d > 3
+    return 0
+  end
+  let pm = (prev_mask_in << (d - 1)) & 7
+  if pm != 0
+    let b = buf[p + 4 - mask_to_bit_num[pm]]
+    if mask_to_allowed[pm] == 0 or b == 0 or b == 255
+      return -1 - (((pm << 1) & 7) | 1)
+    end
+  end
+  return pm
+end
+
+private fn xz_bcj_x86_decode(buf_in, base_off, size, start_offset)
+  if size < 5
+    return buf_in
+  end
+  let buf = buf_in
+  let limit = size - 4
+  let prev_mask = 0
+  let prev_pos = -1
+  let mask_to_allowed = [1, 1, 1, 0, 1, 0, 0, 0]
+  let mask_to_bit_num = [0, 1, 2, 2, 3, 3, 3, 3]
+  let pos = 0
+  while pos < limit
+    let p = base_off + pos
+    if (buf[p] & 254) != 232
+      set pos = pos + 1
+    else
+      let d = 5
+      if prev_pos >= 0
+        set d = pos - prev_pos
+      end
+      set prev_pos = pos
+      let mr = xz_bcj_step_mask(buf, p, d, prev_mask, mask_to_allowed, mask_to_bit_num)
+      if mr < 0
+        set prev_mask = -1 - mr
+        set pos = pos + 1
+      else
+        set prev_mask = mr
+        let b4 = buf[p + 4]
+        if b4 == 0 or b4 == 255
+          let src = buf[p + 1] | (buf[p + 2] << 8) | (buf[p + 3] << 16) | (b4 << 24)
+          let dest = xz_bcj_x86_calc_dest(src, start_offset, pos, prev_mask, mask_to_bit_num)
+          set buf = put(buf, p + 1, dest & 255)
+          set buf = put(buf, p + 2, (dest >> 8) & 255)
+          set buf = put(buf, p + 3, (dest >> 16) & 255)
+          set buf = put(buf, p + 4, (dest >> 24) & 255)
+          set pos = pos + 5
+        else
+          set pos = pos + 1
+          set prev_mask = ((prev_mask << 1) & 7) | 1
+        end
+      end
+    end
+  end
+  return buf
+end
+
+private fn xz_reset_probs(probs_in, lc, lp)
+  let needed = 1847 + (768 << (lc + lp))
+  let total_cap = 14176
+  let probs = probs_in
+  let cur_len = len(probs)
+  if cur_len < total_cap
+    let i = 0
+    while i < cur_len
+      set probs = put(probs, i, 1024)
+      set i = i + 1
+    end
+    while cur_len < total_cap
+      set probs = push(probs, 1024)
+      set cur_len = cur_len + 1
+    end
+    return probs
+  end
+  let i = 0
+  while i < needed
+    set probs = put(probs, i, 1024)
+    set i = i + 1
+  end
+  return probs
+end
+
+# Decoder scratch slots in probs[14136..14146]:
+# 14136=rc_range, 14137=rc_code, 14138=rc_pos, 14139=rc_corrupted, 14140=res_val,
+# 14141=lz_state, 14142=rep0, 14143=rep1, 14144=rep2, 14145=rep3, 14146=err_code
+
+private fn xz_rc_dec_bit(probs_in, in_ints, rc_end, pidx)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  if rc_range < 16777216
+    if rc_pos >= rc_end
+      set probs = put(probs, 14139, 1)
+    else
+      set rc_range = rc_range << 8
+      set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+      set probs = put(probs, 14138, rc_pos + 1)
+    end
+  end
+  let pv = probs[pidx]
+  let bnd = (rc_range >> 11) * pv
+  if rc_code < bnd
+    set probs = put(probs, pidx, pv + ((2048 - pv) >> 5))
+    set probs = put(probs, 14136, bnd)
+    set probs = put(probs, 14137, rc_code)
+    return put(probs, 14140, 0)
+  end
+  set probs = put(probs, pidx, pv - (pv >> 5))
+  set probs = put(probs, 14136, rc_range - bnd)
+  set probs = put(probs, 14137, rc_code - bnd)
+  return put(probs, 14140, 1)
+end
+
+private fn xz_rc_dec_bittree(probs_in, in_ints, rc_end, base_idx, num_bits)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  let m = 1
+  let bi = 0
+  while bi < num_bits
+    if rc_range < 16777216
+      if rc_pos >= rc_end
+        set probs = put(probs, 14139, 1)
+      else
+        set rc_range = rc_range << 8
+        set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+        set rc_pos = rc_pos + 1
+      end
+    end
+    let pidx = base_idx + m
+    let pv = probs[pidx]
+    let bnd = (rc_range >> 11) * pv
+    if rc_code < bnd
+      set rc_range = bnd
+      set probs = put(probs, pidx, pv + ((2048 - pv) >> 5))
+      set m = m << 1
+    else
+      set rc_range = rc_range - bnd
+      set rc_code = rc_code - bnd
+      set probs = put(probs, pidx, pv - (pv >> 5))
+      set m = (m << 1) | 1
+    end
+    set bi = bi + 1
+  end
+  set probs = put(probs, 14136, rc_range)
+  set probs = put(probs, 14137, rc_code)
+  set probs = put(probs, 14138, rc_pos)
+  return put(probs, 14140, m - (1 << num_bits))
+end
+
+private fn xz_rc_dec_rev_bittree(probs_in, in_ints, rc_end, base_idx, idx_bias, num_bits)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  let rm = 1
+  let rsym = 0
+  let rbi = 0
+  while rbi < num_bits
+    if rc_range < 16777216
+      if rc_pos >= rc_end
+        set probs = put(probs, 14139, 1)
+      else
+        set rc_range = rc_range << 8
+        set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+        set rc_pos = rc_pos + 1
+      end
+    end
+    let pidx = base_idx + rm + idx_bias
+    let pv = probs[pidx]
+    let bnd = (rc_range >> 11) * pv
+    if rc_code < bnd
+      set rc_range = bnd
+      set probs = put(probs, pidx, pv + ((2048 - pv) >> 5))
+      set rm = rm << 1
+    else
+      set rc_range = rc_range - bnd
+      set rc_code = rc_code - bnd
+      set probs = put(probs, pidx, pv - (pv >> 5))
+      set rm = (rm << 1) | 1
+      set rsym = rsym | (1 << rbi)
+    end
+    set rbi = rbi + 1
+  end
+  set probs = put(probs, 14136, rc_range)
+  set probs = put(probs, 14137, rc_code)
+  set probs = put(probs, 14138, rc_pos)
+  return put(probs, 14140, rsym)
+end
+
+private fn xz_rc_dec_direct(probs_in, in_ints, rc_end, d_bits)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  let d_res = 0
+  let dbi = 0
+  while dbi < d_bits
+    if rc_range < 16777216
+      if rc_pos >= rc_end
+        set probs = put(probs, 14139, 1)
+      else
+        set rc_range = rc_range << 8
+        set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+        set rc_pos = rc_pos + 1
+      end
+    end
+    set rc_range = rc_range >> 1
+    if rc_code >= rc_range
+      set rc_code = rc_code - rc_range
+      set d_res = (d_res << 1) | 1
+    else
+      set d_res = d_res << 1
+    end
+    set dbi = dbi + 1
+  end
+  set probs = put(probs, 14136, rc_range)
+  set probs = put(probs, 14137, rc_code)
+  set probs = put(probs, 14138, rc_pos)
+  return put(probs, 14140, d_res)
+end
+
+private fn xz_rc_dec_matched_lit(probs_in, in_ints, rc_end, sub_base, match_byte_in)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  let match_byte = match_byte_in
+  let matched = true
+  let sym = 1
+  while sym < 256
+    if rc_range < 16777216
+      if rc_pos >= rc_end
+        set probs = put(probs, 14139, 1)
+      else
+        set rc_range = rc_range << 8
+        set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+        set rc_pos = rc_pos + 1
+      end
+    end
+    let pidx = sub_base + sym
+    let match_bit = 0
+    if matched
+      set match_bit = (match_byte >> 7) & 1
+      set match_byte = (match_byte << 1) & 255
+      set pidx = sub_base + ((1 + match_bit) << 8) + sym
+    end
+    let pv = probs[pidx]
+    let bnd = (rc_range >> 11) * pv
+    let bit = 0
+    if rc_code < bnd
+      set rc_range = bnd
+      set probs = put(probs, pidx, pv + ((2048 - pv) >> 5))
+    else
+      set rc_range = rc_range - bnd
+      set rc_code = rc_code - bnd
+      set probs = put(probs, pidx, pv - (pv >> 5))
+      set bit = 1
+    end
+    set sym = (sym << 1) | bit
+    if matched and bit != match_bit
+      set matched = false
+    end
+  end
+  set probs = put(probs, 14136, rc_range)
+  set probs = put(probs, 14137, rc_code)
+  set probs = put(probs, 14138, rc_pos)
+  return put(probs, 14140, sym & 255)
+end
+
+private fn xz_dec_literal_sym(probs_in, out, cur_out_len, dict_avail, dict_size, lc, lp_mask, in_ints, rc_end)
+  let probs = probs_in
+  let prev_byte = 0
+  if dict_avail > 0
+    set prev_byte = out[cur_out_len - 1]
+  end
+  let lit_state = ((dict_avail & lp_mask) << lc) | (prev_byte >> (8 - lc))
+  let sub_base = 1847 + 768 * lit_state
+  let lz_state = probs[14141]
+  if lz_state >= 7
+    let mdist = probs[14142] + 1
+    if mdist > dict_avail or mdist > dict_size
+      return put(probs, 14146, 1)
+    end
+    set probs = xz_rc_dec_matched_lit(probs, in_ints, rc_end, sub_base, out[cur_out_len - mdist])
+  else
+    set probs = xz_rc_dec_bittree(probs, in_ints, rc_end, sub_base, 8)
+  end
+  if probs[14139] != 0
+    return put(probs, 14146, 2)
+  end
+  let next_st = 0
+  if lz_state >= 4 and lz_state < 10
+    set next_st = lz_state - 3
+  elsif lz_state >= 10
+    set next_st = lz_state - 6
+  end
+  return put(probs, 14141, next_st)
+end
+
+private fn xz_dec_len(probs_in, in_ints, rc_end, lbase, pos_state)
+  let probs = xz_rc_dec_bit(probs_in, in_ints, rc_end, lbase)
+  if probs[14140] == 0
+    set probs = xz_rc_dec_bittree(probs, in_ints, rc_end, lbase + 2 + pos_state * 8, 3)
+    return put(probs, 14140, 2 + probs[14140])
+  end
+  set probs = xz_rc_dec_bit(probs, in_ints, rc_end, lbase + 1)
+  if probs[14140] == 0
+    set probs = xz_rc_dec_bittree(probs, in_ints, rc_end, lbase + 130 + pos_state * 8, 3)
+    return put(probs, 14140, 10 + probs[14140])
+  end
+  set probs = xz_rc_dec_bittree(probs, in_ints, rc_end, lbase + 258, 8)
+  return put(probs, 14140, 18 + probs[14140])
+end
+
+private fn xz_dec_normal_match(probs_in, in_ints, rc_end, pos_state)
+  let probs = probs_in
+  set probs = put(probs, 14145, probs[14144])
+  set probs = put(probs, 14144, probs[14143])
+  set probs = put(probs, 14143, probs[14142])
+  set probs = xz_dec_len(probs, in_ints, rc_end, 819, pos_state)
+  let mlen = probs[14140]
+  if probs[14141] < 7
+    set probs = put(probs, 14141, 7)
+  else
+    set probs = put(probs, 14141, 10)
+  end
+  let l2p = mlen - 2
+  if l2p >= 4
+    set l2p = 3
+  end
+  set probs = xz_rc_dec_bittree(probs, in_ints, rc_end, 432 + l2p * 64, 6)
+  let pslot = probs[14140]
+  if pslot < 4
+    set probs = put(probs, 14142, pslot)
+    return put(probs, 14140, mlen)
+  end
+  let num_direct = (pslot >> 1) - 1
+  let dist = (2 | (pslot & 1)) << num_direct
+  if pslot < 14
+    set probs = xz_rc_dec_rev_bittree(probs, in_ints, rc_end, 688 + (dist - pslot), -1, num_direct)
+    set dist = dist + probs[14140]
+  else
+    set probs = xz_rc_dec_direct(probs, in_ints, rc_end, num_direct - 4)
+    set dist = dist + (probs[14140] << 4)
+    set probs = xz_rc_dec_rev_bittree(probs, in_ints, rc_end, 803, 0, 4)
+    set dist = dist + probs[14140]
+    if dist == 4294967295
+      return put(probs, 14146, 3)
+    end
+  end
+  set probs = put(probs, 14142, dist)
+  return put(probs, 14140, mlen)
+end
+
+private fn xz_dec_rep_match(probs_in, in_ints, rc_end, pos_state)
+  let probs = probs_in
+  let lz_state = probs[14141]
+  set probs = xz_rc_dec_bit(probs, in_ints, rc_end, 204 + lz_state)
+  if probs[14140] == 0
+    set probs = xz_rc_dec_bit(probs, in_ints, rc_end, 240 + lz_state * 16 + pos_state)
+    if probs[14140] == 0
+      if lz_state < 7
+        set probs = put(probs, 14141, 9)
+      else
+        set probs = put(probs, 14141, 11)
+      end
+      return put(probs, 14140, 1)
+    end
+  else
+    let rep0 = probs[14142]
+    let rep1 = probs[14143]
+    let rep2 = probs[14144]
+    let rep3 = probs[14145]
+    let rdist = rep1
+    set probs = xz_rc_dec_bit(probs, in_ints, rc_end, 216 + lz_state)
+    if probs[14140] != 0
+      set probs = xz_rc_dec_bit(probs, in_ints, rc_end, 228 + lz_state)
+      if probs[14140] == 0
+        set rdist = rep2
+      else
+        set rdist = rep3
+        set probs = put(probs, 14145, rep2)
+      end
+      set probs = put(probs, 14144, rep1)
+    end
+    set probs = put(probs, 14143, rep0)
+    set probs = put(probs, 14142, rdist)
+  end
+  set probs = xz_dec_len(probs, in_ints, rc_end, 1333, pos_state)
+  if lz_state < 7
+    return put(probs, 14141, 8)
+  end
+  return put(probs, 14141, 11)
+end
+
+private fn xz_dec_err_msg(code)
+  if code == 1
+    return 'xz: literal match_byte distance out of bounds'
+  elsif code == 2
+    return 'xz: truncated LZMA literal stream'
+  elsif code == 3
+    return 'xz: unexpected LZMA1 end marker inside LZMA2'
+  end
+  return 'xz: truncated LZMA match stream'
+end
+
+private fn xz_lzma_decode_loop(probs_in, out_in, in_ints, rc_end, chunk_uncomp_len, dict_size, dict_reset_offset, lc, lp_mask, pb_mask)
+  let probs = probs_in
+  let out = out_in
+  let produced = 0
+  while produced < chunk_uncomp_len
+    let cur_out_len = len(out)
+    let dict_avail = cur_out_len - dict_reset_offset
+    let pos_state = dict_avail & pb_mask
+    set probs = xz_rc_dec_bit(probs, in_ints, rc_end, probs[14141] * 16 + pos_state)
+    if probs[14140] == 0
+      set probs = xz_dec_literal_sym(probs, out, cur_out_len, dict_avail, dict_size, lc, lp_mask, in_ints, rc_end)
+      if probs[14146] != 0
+        return {ok: false, probs: probs, out: [], error: xz_dec_err_msg(probs[14146])}
+      end
+      set out = push(out, probs[14140])
+      set produced = produced + 1
+    else
+      set probs = xz_rc_dec_bit(probs, in_ints, rc_end, 192 + probs[14141])
+      if probs[14140] == 0
+        set probs = xz_dec_normal_match(probs, in_ints, rc_end, pos_state)
+      else
+        set probs = xz_dec_rep_match(probs, in_ints, rc_end, pos_state)
+      end
+      if probs[14146] != 0 or probs[14139] != 0
+        let ec = probs[14146]
+        if ec == 0
+          set ec = 4
+        end
+        return {ok: false, probs: probs, out: [], error: xz_dec_err_msg(ec)}
+      end
+      let mlen = probs[14140]
+      let actual_dist = probs[14142] + 1
+      if actual_dist > dict_avail or actual_dist > dict_size
+        return {ok: false, probs: probs, out: [], error: 'xz: match distance exceeds dictionary'}
+      end
+      if produced + mlen > chunk_uncomp_len
+        return {ok: false, probs: probs, out: [], error: 'xz: match length overflows LZMA2 chunk'}
+      end
+      let src_pos = cur_out_len - actual_dist
+      let mi = 0
+      while mi < mlen
+        set out = push(out, out[src_pos + mi])
+        set mi = mi + 1
+      end
+      set produced = produced + mlen
+    end
+  end
+  return {ok: true, probs: probs, out: out, error: ''}
+end
+
+private fn xz_lzma_decode_chunk(probs_in, st_arr_in, in_ints, comp_start, comp_len, chunk_uncomp_len, dict_size, dict_reset_offset, out_in, max_output)
+  if comp_len < 5 or in_ints[comp_start] != 0
+    return {ok: false, probs: probs_in, st_arr: st_arr_in, out: [], error: 'xz: invalid LZMA range coder header'}
+  end
+  if len(out_in) + chunk_uncomp_len > max_output
+    return {ok: false, probs: probs_in, st_arr: st_arr_in, out: [], error: 'xz: output exceeds max_output limit'}
+  end
+  let probs = probs_in
+  let out = out_in
+  let lc = st_arr_in[0]
+  let lp = st_arr_in[1]
+  let pb = st_arr_in[2]
+  let rc_end = comp_start + comp_len
+  set probs = put(probs, 14136, 4294967295)
+  set probs = put(probs, 14137, Checksums.read_be32(in_ints, comp_start + 1))
+  set probs = put(probs, 14138, comp_start + 5)
+  set probs = put(probs, 14139, 0)
+  set probs = put(probs, 14141, st_arr_in[3])
+  set probs = put(probs, 14142, st_arr_in[4])
+  set probs = put(probs, 14143, st_arr_in[5])
+  set probs = put(probs, 14144, st_arr_in[6])
+  set probs = put(probs, 14145, st_arr_in[7])
+  set probs = put(probs, 14146, 0)
+  let lp_res = xz_lzma_decode_loop(probs, out, in_ints, rc_end, chunk_uncomp_len, dict_size, dict_reset_offset, lc, (1 << lp) - 1, (1 << pb) - 1)
+  if !lp_res.ok
+    return {ok: false, probs: lp_res.probs, st_arr: st_arr_in, out: [], error: lp_res.error}
+  end
+  set probs = lp_res.probs
+  set out = lp_res.out
+  return xz_lzma_finish_chunk_rc(probs, out, lc, lp, pb, st_arr_in, in_ints, rc_end)
+end
+
+private fn xz_lzma_finish_chunk_rc(probs_in, out_in, lc, lp, pb, st_arr_in, in_ints, rc_end)
+  let probs = probs_in
+  let rc_range = probs[14136]
+  let rc_code = probs[14137]
+  let rc_pos = probs[14138]
+  let rc_corrupted = probs[14139] != 0
+  if rc_range < 16777216
+    if rc_pos >= rc_end
+      set rc_corrupted = true
+    else
+      set rc_code = ((rc_code << 8) & 4294967295) | in_ints[rc_pos]
+      set rc_pos = rc_pos + 1
+    end
+  end
+  if rc_corrupted or rc_pos != rc_end or rc_code != 0
+    return {ok: false, probs: probs, st_arr: st_arr_in, out: [], error: 'xz: LZMA range coder state invalid at chunk end'}
+  end
+  let new_st = [lc, lp, pb, probs[14141], probs[14142], probs[14143], probs[14144], probs[14145]]
+  return {ok: true, probs: probs, st_arr: new_st, out: out_in, error: ''}
+end
+
+private fn xz_lzma2_uncomp_chunk(in_ints, in_len, pos_in, ctrl, flags, out_in, max_output)
+  let out = out_in
+  if ctrl == 2 and flags.need_dict_reset
+    return {ok: false, out: [], pos: pos_in, flags: flags, error: 'xz: LZMA2 chunk 0x02 before dictionary reset'}
+  end
+  if in_len - pos_in < 2
+    return {ok: false, out: [], pos: pos_in, flags: flags, error: 'xz: truncated LZMA2 uncompressed header'}
+  end
+  let u_len = Checksums.read_be16(in_ints, pos_in) + 1
+  let pos = pos_in + 2
+  if in_len - pos < u_len
+    return {ok: false, out: [], pos: pos, flags: flags, error: 'xz: truncated LZMA2 uncompressed payload'}
+  end
+  if len(out) + u_len > max_output
+    return {ok: false, out: [], pos: pos, flags: flags, error: 'xz: output exceeds max_output limit'}
+  end
+  let next_flags = flags
+  if ctrl == 1
+    set next_flags = {dict_reset_offset: len(out), need_dict_reset: false, need_props: true}
+  end
+  let k = 0
+  while k < u_len
+    set out = push(out, in_ints[pos + k])
+    set k = k + 1
+  end
+  return {ok: true, out: out, pos: pos + u_len, flags: next_flags, error: ''}
+end
+
+private fn xz_lzma2_parse_props(in_ints, in_len, pos, st_arr_in)
+  if pos >= in_len
+    return {ok: false, st_arr: st_arr_in, pos: pos, error: 'xz: truncated LZMA2 properties byte'}
+  end
+  let prop = in_ints[pos]
+  if prop >= 225
+    return {ok: false, st_arr: st_arr_in, pos: pos + 1, error: 'xz: invalid LZMA properties byte'}
+  end
+  let lc = prop % 9
+  let q = prop / 9
+  let lp = q % 5
+  let pb = q / 5
+  if lc + lp > 4
+    return {ok: false, st_arr: st_arr_in, pos: pos + 1, error: 'xz: LZMA2 lc + lp > 4 is invalid'}
+  end
+  let st = put(st_arr_in, 0, lc)
+  set st = put(st, 1, lp)
+  set st = put(st, 2, pb)
+  return {ok: true, st_arr: st, pos: pos + 1, error: ''}
+end
+
+private fn xz_lzma2_comp_chunk(in_ints, in_len, pos_in, ctrl, probs_in, st_arr_in, flags_in, dict_size, out_in, max_output)
+  let probs = probs_in
+  let st_arr = st_arr_in
+  let out = out_in
+  let flags = flags_in
+  let reset_mode = (ctrl >> 5) & 3
+  if flags.need_dict_reset and reset_mode != 3
+    return {ok: false, probs: probs, st_arr: st_arr, flags: flags, out: [], pos: pos_in, error: 'xz: first LZMA2 chunk missing dictionary reset'}
+  end
+  if flags.need_props and reset_mode < 2
+    return {ok: false, probs: probs, st_arr: st_arr, flags: flags, out: [], pos: pos_in, error: 'xz: LZMA2 chunk missing properties'}
+  end
+  if in_len - pos_in < 4
+    return {ok: false, probs: probs, st_arr: st_arr, flags: flags, out: [], pos: pos_in, error: 'xz: truncated LZMA2 compressed header'}
+  end
+  let u_len = (((ctrl & 31) << 16) | (in_ints[pos_in] << 8) | in_ints[pos_in + 1]) + 1
+  let c_len = ((in_ints[pos_in + 2] << 8) | in_ints[pos_in + 3]) + 1
+  let pos = pos_in + 4
+  if reset_mode >= 2
+    let pr = xz_lzma2_parse_props(in_ints, in_len, pos, st_arr)
+    if !pr.ok
+      return {ok: false, probs: probs, st_arr: st_arr, flags: flags, out: [], pos: pos, error: pr.error}
+    end
+    set pos = pr.pos
+    set st_arr = pr.st_arr
+    set flags = {...flags, need_props: false}
+  end
+  if reset_mode == 3
+    set flags = {...flags, dict_reset_offset: len(out), need_dict_reset: false}
+  end
+  if reset_mode >= 1
+    set st_arr = [st_arr[0], st_arr[1], st_arr[2], 0, 0, 0, 0, 0]
+    set probs = xz_reset_probs(probs, st_arr[0], st_arr[1])
+  end
+  if in_len - pos < c_len
+    return {ok: false, probs: probs, st_arr: st_arr, flags: flags, out: [], pos: pos, error: 'xz: truncated LZMA2 compressed chunk data'}
+  end
+  let dec = xz_lzma_decode_chunk(probs, st_arr, in_ints, pos, c_len, u_len, dict_size, flags.dict_reset_offset, out, max_output)
+  if !dec.ok
+    return {ok: false, probs: dec.probs, st_arr: st_arr, flags: flags, out: [], pos: pos, error: dec.error}
+  end
+  return {ok: true, probs: dec.probs, st_arr: dec.st_arr, flags: flags, out: dec.out, pos: pos + c_len, error: ''}
+end
+
+private fn xz_lzma2_decode_stream(in_ints, in_len, start_pos, dict_size, out_in, max_output)
+  let probs = []
+  let st_arr = [0, 0, 0, 0, 0, 0, 0, 0]
+  let out = out_in
+  let flags = {dict_reset_offset: len(out), need_dict_reset: true, need_props: true}
+  let pos = start_pos
+  while true
+    if pos >= in_len
+      return {ok: false, out: [], end_pos: 0, error: 'xz: truncated LZMA2 control byte'}
+    end
+    let ctrl = in_ints[pos]
+    set pos = pos + 1
+    if ctrl == 0
+      return {ok: true, out: out, end_pos: pos, error: ''}
+    elsif ctrl == 1 or ctrl == 2
+      let uc = xz_lzma2_uncomp_chunk(in_ints, in_len, pos, ctrl, flags, out, max_output)
+      if !uc.ok
+        return {ok: false, out: [], end_pos: 0, error: uc.error}
+      end
+      set pos = uc.pos
+      set flags = uc.flags
+      set out = uc.out
+    elsif ctrl >= 128
+      let cc = xz_lzma2_comp_chunk(in_ints, in_len, pos, ctrl, probs, st_arr, flags, dict_size, out, max_output)
+      if !cc.ok
+        return {ok: false, out: [], end_pos: 0, error: cc.error}
+      end
+      set pos = cc.pos
+      set flags = cc.flags
+      set st_arr = cc.st_arr
+      set probs = cc.probs
+      set out = cc.out
+    else
+      return {ok: false, out: [], end_pos: 0, error: 'xz: invalid reserved LZMA2 control byte'}
+    end
+  end
+  return {ok: true, out: out, end_pos: pos, error: ''}
+end
+
+private fn xz_hash4(in_ints, pos)
+  let w_lo = in_ints[pos] | (in_ints[pos + 1] << 8)
+  let w_hi = in_ints[pos + 2] | (in_ints[pos + 3] << 8)
+  return (((w_lo * 2654435761) + ((w_hi * 31153) << 16)) >> 16) & 65535
+end
+
+# Encoder scratch slots:
+# rc array: rc[0]=rc_low, rc[1]=rc_range, rc[2]=rc_cache_size, rc[3]=rc_cache, rc[4..]=encoded bytes
+# probs[14136]=lz_state, 14137=rep0, 14138=rep1, 14139=rep2, 14140=rep3, 14141=q_len, 14142..14174=queued (pv | (bit << 12))
+
+private fn xz_rc_shift_buf(rc_in, low_in)
+  let rc = rc_in
+  let low32 = low_in & 4294967295
+  let carry = low_in >> 32
+  let cache_size = rc[2]
+  let cache = rc[3]
+  if low32 < 4278190080 or carry != 0
+    let temp = cache
+    let flushing = true
+    while flushing
+      set rc = push(rc, (temp + carry) & 255)
+      set temp = 255
+      set cache_size = cache_size - 1
+      if cache_size == 0
+        set flushing = false
+      end
+    end
+    set cache = (low32 >> 24) & 255
+  end
+  set rc = put(rc, 0, (low32 << 8) & 4294967295)
+  set rc = put(rc, 2, cache_size + 1)
+  return put(rc, 3, cache)
+end
+
+private fn xz_rc_flush_q(rc_in, probs)
+  let rc = rc_in
+  let rc_low = rc[0]
+  let rc_range = rc[1]
+  let n = probs[14141]
+  let i = 0
+  while i < n
+    let pk = probs[14142 + i]
+    let pv = pk & 4095
+    let bit = pk >> 12
+    let bnd = (rc_range >> 11) * pv
+    if bit == 0
+      set rc_range = bnd
+    else
+      set rc_low = rc_low + bnd
+      set rc_range = rc_range - bnd
+    end
+    if rc_range < 16777216
+      set rc_range = rc_range << 8
+      set rc = xz_rc_shift_buf(rc, rc_low)
+      set rc_low = rc[0]
+    end
+    set i = i + 1
+  end
+  set rc = put(rc, 0, rc_low)
+  return put(rc, 1, rc_range)
+end
+
+private fn xz_rc_enc_direct(rc_in, d_val, num_bits)
+  let rc = rc_in
+  let rc_low = rc[0]
+  let rc_range = rc[1]
+  let dbi = num_bits - 1
+  while dbi >= 0
+    set rc_range = rc_range >> 1
+    if ((d_val >> dbi) & 1) != 0
+      set rc_low = rc_low + rc_range
+    end
+    if rc_range < 16777216
+      set rc_range = rc_range << 8
+      set rc = xz_rc_shift_buf(rc, rc_low)
+      set rc_low = rc[0]
+    end
+    set dbi = dbi - 1
+  end
+  set rc = put(rc, 0, rc_low)
+  return put(rc, 1, rc_range)
+end
+
+private fn xz_q_bit(probs_in, pidx, bit)
+  let probs = probs_in
+  let pv = probs[pidx]
+  if bit == 0
+    set probs = put(probs, pidx, pv + ((2048 - pv) >> 5))
+  else
+    set probs = put(probs, pidx, pv - (pv >> 5))
+  end
+  let q = probs[14141]
+  set probs = put(probs, 14142 + q, pv | (bit << 12))
+  return put(probs, 14141, q + 1)
+end
+
+private fn xz_q_bittree(probs_in, base_idx, num_bits, val)
+  let probs = probs_in
+  let m = 1
+  let bi = num_bits - 1
+  while bi >= 0
+    let bit = (val >> bi) & 1
+    set probs = xz_q_bit(probs, base_idx + m, bit)
+    set m = (m << 1) | bit
+    set bi = bi - 1
+  end
+  return probs
+end
+
+private fn xz_q_rev_bittree(probs_in, base_idx, idx_bias, num_bits, val)
+  let probs = probs_in
+  let rm = 1
+  let rbi = 0
+  while rbi < num_bits
+    let bit = (val >> rbi) & 1
+    set probs = xz_q_bit(probs, base_idx + rm + idx_bias, bit)
+    set rm = (rm << 1) | bit
+    set rbi = rbi + 1
+  end
+  return probs
+end
+
+private fn xz_q_len(probs_in, lbase, pos_state, mlen)
+  let probs = probs_in
+  let lv = mlen - 2
+  if lv < 8
+    set probs = xz_q_bit(probs, lbase, 0)
+    return xz_q_bittree(probs, lbase + 2 + pos_state * 8, 3, lv)
+  end
+  set probs = xz_q_bit(probs, lbase, 1)
+  if lv < 16
+    set probs = xz_q_bit(probs, lbase + 1, 0)
+    return xz_q_bittree(probs, lbase + 130 + pos_state * 8, 3, lv - 8)
+  end
+  set probs = xz_q_bit(probs, lbase + 1, 1)
+  return xz_q_bittree(probs, lbase + 258, 8, lv - 16)
+end
+
+private fn xz_find_best_rep(in_ints, pos, max_m, dict_size, probs)
+  let best_rep_idx = -1
+  let best_rep_len = 0
+  let r = 0
+  while r < 4
+    let d = probs[14137 + r] + 1
+    if d <= pos and d <= dict_size
+      let cpos = pos - d
+      if r == 0 and in_ints[cpos] == in_ints[pos] and max_m >= 1
+        let l = 1
+        while l < max_m and in_ints[cpos + l] == in_ints[pos + l]
+          set l = l + 1
+        end
+        if (l == 1 and best_rep_len == 0) or (l >= 2 and l > best_rep_len)
+          set best_rep_idx = 0
+          set best_rep_len = l
+        end
+      elsif max_m >= 2 and in_ints[cpos] == in_ints[pos] and in_ints[cpos + 1] == in_ints[pos + 1]
+        let l = 2
+        while l < max_m and in_ints[cpos + l] == in_ints[pos + l]
+          set l = l + 1
+        end
+        if l > best_rep_len
+          set best_rep_idx = r
+          set best_rep_len = l
+        end
+      end
+    end
+    set r = r + 1
+  end
+  if best_rep_idx < 0
+    return 0
+  end
+  return (best_rep_len << 4) | (best_rep_idx + 1)
+end
+
+private fn xz_find_normal_match(in_ints, pos, end_pos, max_m, dict_size, head, prev, prev_mask, max_chain, nice_len, best_rep_len)
+  let best_len = 2
+  if best_rep_len >= 2
+    set best_len = best_rep_len
+  end
+  if best_len >= max_m or best_rep_len >= nice_len or pos + 4 > end_pos
+    return 0
+  end
+  let cur = head[xz_hash4(in_ints, pos)]
+  let chain = 0
+  let min_p = 0
+  if pos > dict_size
+    set min_p = pos - dict_size
+  end
+  let b0 = in_ints[pos]
+  let margin = 0
+  if best_rep_len >= 2
+    set margin = 1
+  end
+  let best_dist0 = 0
+  let found = false
+  while cur >= 0 and cur >= min_p and chain < max_chain
+    set chain = chain + 1
+    if in_ints[cur + best_len] == in_ints[pos + best_len] and in_ints[cur] == b0
+      let l = 1
+      while l < max_m and in_ints[cur + l] == in_ints[pos + l]
+        set l = l + 1
+      end
+      if l >= 3 and l > best_len + margin
+        set best_len = l
+        set best_dist0 = pos - cur - 1
+        set found = true
+        if best_len >= nice_len or best_len == max_m
+          return (best_len << 32) | (best_dist0 + 1)
+        end
+      end
+    end
+    let next_c = prev[cur & prev_mask]
+    if next_c >= cur
+      set cur = -1
+    else
+      set cur = next_c
+    end
+  end
+  if found
+    return (best_len << 32) | (best_dist0 + 1)
+  end
+  return 0
+end
+
+private fn xz_q_rep_symbol(probs_in, pos_state, best_rep_idx, best_rep_len)
+  let probs = put(probs_in, 14141, 0)
+  let lz_state = probs[14136]
+  set probs = xz_q_bit(probs, lz_state * 16 + pos_state, 1)
+  set probs = xz_q_bit(probs, 192 + lz_state, 1)
+  if best_rep_idx == 0
+    set probs = xz_q_bit(probs, 204 + lz_state, 0)
+    if best_rep_len == 1
+      set probs = xz_q_bit(probs, 240 + lz_state * 16 + pos_state, 0)
+      if lz_state < 7
+        return put(probs, 14136, 9)
+      end
+      return put(probs, 14136, 11)
+    end
+    set probs = xz_q_bit(probs, 240 + lz_state * 16 + pos_state, 1)
+  else
+    let dval = probs[14137 + best_rep_idx]
+    let rep0 = probs[14137]
+    let rep1 = probs[14138]
+    let rep2 = probs[14139]
+    set probs = xz_q_bit(probs, 204 + lz_state, 1)
+    if best_rep_idx == 1
+      set probs = xz_q_bit(probs, 216 + lz_state, 0)
+    else
+      set probs = xz_q_bit(probs, 216 + lz_state, 1)
+      if best_rep_idx == 2
+        set probs = xz_q_bit(probs, 228 + lz_state, 0)
+      else
+        set probs = xz_q_bit(probs, 228 + lz_state, 1)
+        set probs = put(probs, 14140, rep2)
+      end
+      set probs = put(probs, 14139, rep1)
+    end
+    set probs = put(probs, 14138, rep0)
+    set probs = put(probs, 14137, dval)
+  end
+  set probs = xz_q_len(probs, 1333, pos_state, best_rep_len)
+  if lz_state < 7
+    return put(probs, 14136, 8)
+  end
+  return put(probs, 14136, 11)
+end
+
+private fn xz_q_norm_match_head(probs_in, pos_state, best_len, best_dist0, pslot, num_direct)
+  let probs = put(probs_in, 14141, 0)
+  let lz_state = probs[14136]
+  set probs = xz_q_bit(probs, lz_state * 16 + pos_state, 1)
+  set probs = xz_q_bit(probs, 192 + lz_state, 0)
+  set probs = xz_q_len(probs, 819, pos_state, best_len)
+  set probs = put(probs, 14140, probs[14139])
+  set probs = put(probs, 14139, probs[14138])
+  set probs = put(probs, 14138, probs[14137])
+  set probs = put(probs, 14137, best_dist0)
+  if lz_state < 7
+    set probs = put(probs, 14136, 7)
+  else
+    set probs = put(probs, 14136, 10)
+  end
+  let l2p = best_len - 2
+  if l2p >= 4
+    set l2p = 3
+  end
+  set probs = xz_q_bittree(probs, 432 + l2p * 64, 6, pslot)
+  if pslot >= 4 and pslot < 14
+    let base = (2 | (pslot & 1)) << num_direct
+    set probs = xz_q_rev_bittree(probs, 688 + (base - pslot), -1, num_direct, best_dist0 - base)
+  end
+  return probs
+end
+
+private fn xz_q_literal_symbol(probs_in, in_ints, pos, pos_state)
+  let probs = put(probs_in, 14141, 0)
+  let lz_state = probs[14136]
+  set probs = xz_q_bit(probs, lz_state * 16 + pos_state, 0)
+  let prev_byte = 0
+  if pos > 0
+    set prev_byte = in_ints[pos - 1]
+  end
+  let sub_base = 1847 + 768 * (prev_byte >> 5)
+  let cur_byte = in_ints[pos]
+  if lz_state >= 7
+    let d = probs[14137] + 1
+    let match_byte = 0
+    if d <= pos
+      set match_byte = in_ints[pos - d]
+    end
+    let matched = true
+    let sym = 1
+    let bit_i = 7
+    while bit_i >= 0
+      let bit = (cur_byte >> bit_i) & 1
+      let lpidx = sub_base + sym
+      if matched
+        let match_bit = (match_byte >> 7) & 1
+        set match_byte = (match_byte << 1) & 255
+        set lpidx = sub_base + ((1 + match_bit) << 8) + sym
+        if bit != match_bit
+          set matched = false
+        end
+      end
+      set probs = xz_q_bit(probs, lpidx, bit)
+      set sym = (sym << 1) | bit
+      set bit_i = bit_i - 1
+    end
+  else
+    set probs = xz_q_bittree(probs, sub_base, 8, cur_byte)
+  end
+  let next_st = 0
+  if lz_state >= 4 and lz_state < 10
+    set next_st = lz_state - 3
+  elsif lz_state >= 10
+    set next_st = lz_state - 6
+  end
+  return put(probs, 14136, next_st)
+end
+
+private fn xz_enc_norm_tail(probs_in, rc_in, best_dist0, pslot, num_direct)
+  let probs = probs_in
+  let rc = xz_rc_flush_q(rc_in, probs)
+  if pslot >= 14
+    let base = (2 | (pslot & 1)) << num_direct
+    let low_part = best_dist0 - base
+    set rc = xz_rc_enc_direct(rc, low_part >> 4, num_direct - 4)
+    set probs = put(probs, 14141, 0)
+    set probs = xz_q_rev_bittree(probs, 803, 0, 4, low_part & 15)
+    set rc = xz_rc_flush_q(rc, probs)
+  end
+  return {probs: probs, rc: rc}
+end
+
+private fn xz_lzma_encode_step(probs_in, rc_in, in_ints, pos, pos_state, rp, nm)
+  let probs = probs_in
+  let rc = rc_in
+  let best_rep_idx = (rp & 15) - 1
+  let best_rep_len = rp >> 4
+  if rp > 0 and nm == 0 and (best_rep_len >= 2 or best_rep_idx == 0)
+    set probs = xz_q_rep_symbol(probs, pos_state, best_rep_idx, best_rep_len)
+    set rc = xz_rc_flush_q(rc, probs)
+    return {probs: probs, rc: rc, step: best_rep_len}
+  elsif nm > 0
+    let best_len = nm >> 32
+    let best_dist0 = (nm & 4294967295) - 1
+    let pslot = best_dist0
+    let num_direct = 0
+    if best_dist0 >= 4
+      let hb = Checksums.high_bit32(best_dist0)
+      set num_direct = hb - 1
+      set pslot = (hb << 1) | ((best_dist0 >> num_direct) & 1)
+    end
+    set probs = xz_q_norm_match_head(probs, pos_state, best_len, best_dist0, pslot, num_direct)
+    let nt = xz_enc_norm_tail(probs, rc, best_dist0, pslot, num_direct)
+    return {probs: nt.probs, rc: nt.rc, step: best_len}
+  end
+  set probs = xz_q_literal_symbol(probs, in_ints, pos, pos_state)
+  set rc = xz_rc_flush_q(rc, probs)
+  return {probs: probs, rc: rc, step: 1}
+end
+
+private fn xz_lzma_encode_chunk(probs_in, in_ints, chunk_start, chunk_len, dict_size, head_in, prev_in, prev_mask, max_chain, nice_len)
+  let probs = xz_reset_probs(probs_in, 3, 0)
+  set probs = put(probs, 14136, 0)
+  set probs = put(probs, 14137, 0)
+  set probs = put(probs, 14138, 0)
+  set probs = put(probs, 14139, 0)
+  set probs = put(probs, 14140, 0)
+  let head = head_in
+  let prev = prev_in
+  let rc = [0, 4294967295, 1, 0]
+  let end_pos = chunk_start + chunk_len
+  let pos = chunk_start
+  while pos < end_pos
+    let max_m = end_pos - pos
+    if max_m > 273
+      set max_m = 273
+    end
+    let rp = xz_find_best_rep(in_ints, pos, max_m, dict_size, probs)
+    let nm = xz_find_normal_match(in_ints, pos, end_pos, max_m, dict_size, head, prev, prev_mask, max_chain, nice_len, rp >> 4)
+    if pos + 4 <= end_pos
+      let h = xz_hash4(in_ints, pos)
+      set prev = put(prev, pos & prev_mask, head[h])
+      set head = put(head, h, pos)
+    end
+    let stp = xz_lzma_encode_step(probs, rc, in_ints, pos, pos & 3, rp, nm)
+    let step_len = stp.step
+    set probs = stp.probs
+    set rc = stp.rc
+    let k = 1
+    while k < step_len
+      let p2 = pos + k
+      if p2 + 4 <= end_pos
+        let h2 = xz_hash4(in_ints, p2)
+        set prev = put(prev, p2 & prev_mask, head[h2])
+        set head = put(head, h2, p2)
+      end
+      set k = k + 1
+    end
+    set pos = pos + step_len
+  end
+  let fi = 0
+  while fi < 5
+    set rc = xz_rc_shift_buf(rc, rc[0])
+    set fi = fi + 1
+  end
+  return {probs: probs, head: head, prev: prev, rc: rc}
+end
+
+private fn xz_emit_level0_chunks(out_in, in_ints, in_len)
+  let out = out_in
+  let off = 0
+  while off < in_len
+    let chunk = in_len - off
+    if chunk > 65536
+      set chunk = 65536
+    end
+    let ctrl = 2
+    if off == 0
+      set ctrl = 1
+    end
+    set out = push(out, ctrl)
+    set out = push(out, ((chunk - 1) >> 8) & 255)
+    set out = push(out, (chunk - 1) & 255)
+    let ci = 0
+    while ci < chunk
+      set out = push(out, in_ints[off + ci])
+      set ci = ci + 1
+    end
+    set off = off + chunk
+  end
+  return out
+end
+
+private fn xz_append_lzma2_chunk(out_in, rc, in_ints, off, chunk, need_dict_reset, need_props)
+  let out = out_in
+  let clen = len(rc) - 4
+  if clen + 6 < chunk and clen <= 65536
+    let mode_bits = 160
+    if need_dict_reset
+      set mode_bits = 224
+    elsif need_props
+      set mode_bits = 192
+    end
+    let u_m1 = chunk - 1
+    let c_m1 = clen - 1
+    set out = push(out, mode_bits | ((u_m1 >> 16) & 31))
+    set out = push(out, (u_m1 >> 8) & 255)
+    set out = push(out, u_m1 & 255)
+    set out = push(out, (c_m1 >> 8) & 255)
+    set out = push(out, c_m1 & 255)
+    if need_dict_reset or need_props
+      set out = push(out, 93)
+    end
+    let ci = 0
+    while ci < clen
+      set out = push(out, rc[4 + ci])
+      set ci = ci + 1
+    end
+    return {out: out, need_dict_reset: false, need_props: false}
+  end
+  let uctrl = 2
+  let next_props = need_props
+  if need_dict_reset
+    set uctrl = 1
+    set next_props = true
+  end
+  set out = push(out, uctrl)
+  set out = push(out, ((chunk - 1) >> 8) & 255)
+  set out = push(out, (chunk - 1) & 255)
+  let ci = 0
+  while ci < chunk
+    set out = push(out, in_ints[off + ci])
+    set ci = ci + 1
+  end
+  return {out: out, need_dict_reset: false, need_props: next_props}
+end
+
+private fn xz_emit_lzma2_chunks(out_in, in_ints, in_len, eff_level, dict_size)
+  let out = out_in
+  let chains = [0, 8, 16, 32, 64, 96, 128, 256, 512, 1024]
+  let nices = [0, 24, 32, 48, 64, 96, 128, 192, 273, 273]
+  let prev_cap = dict_size
+  if prev_cap > 262144
+    set prev_cap = 262144
+  end
+  let probs = []
+  let head = Checksums.fill_ints(65536, -1)
+  let prev = Checksums.fill_ints(prev_cap, -1)
+  let need_dict_reset = true
+  let need_props = true
+  let off = 0
+  while off < in_len
+    let chunk = in_len - off
+    if chunk > 49152
+      set chunk = 49152
+    end
+    let enc = xz_lzma_encode_chunk(probs, in_ints, off, chunk, dict_size, head, prev, prev_cap - 1, chains[eff_level], nices[eff_level])
+    let rc = enc.rc
+    set probs = enc.probs
+    set head = enc.head
+    set prev = enc.prev
+    let ap = xz_append_lzma2_chunk(out, rc, in_ints, off, chunk, need_dict_reset, need_props)
+    set need_dict_reset = ap.need_dict_reset
+    set need_props = ap.need_props
+    set out = ap.out
+    set off = off + chunk
+  end
+  return out
+end
+
+private fn xz_encode_block_into(out_in, in_ints, eff_level, crc_tbl)
+  let out = out_in
+  let in_len = len(in_ints)
+  let dict_prop = 0
+  if eff_level > 0
+    if eff_level <= 3
+      set dict_prop = 16
+    elsif eff_level <= 6
+      set dict_prop = 20
+    else
+      set dict_prop = 22
+    end
+  end
+  let dict_size = (2 | (dict_prop & 1)) << ((dict_prop >> 1) + 11)
+  let bhdr = [2, 0, 33, 1, dict_prop, 0, 0, 0]
+  set bhdr = Checksums.push_le32(bhdr, Checksums.crc32_ints_with_table(crc_tbl, bhdr, 0, 8))
+  let bhi = 0
+  while bhi < 12
+    set out = push(out, bhdr[bhi])
+    set bhi = bhi + 1
+  end
+  let comp_start = len(out)
+  if eff_level == 0
+    set out = xz_emit_level0_chunks(out, in_ints, in_len)
+  else
+    set out = xz_emit_lzma2_chunks(out, in_ints, in_len, eff_level, dict_size)
+  end
+  set out = push(out, 0)
+  let comp_len = len(out) - comp_start
+  let pad = (4 - (comp_len & 3)) & 3
+  let pi = 0
+  while pi < pad
+    set out = push(out, 0)
+    set pi = pi + 1
+  end
+  let le8 = Checksums.crc64_xz_le8_ints(in_ints, 0, in_len)
+  let ci = 0
+  while ci < 8
+    set out = push(out, le8[ci])
+    set ci = ci + 1
+  end
+  return {out: out, unpadded: 12 + comp_len + 8, uncomp: in_len}
+end
+
+private fn xz_encode_block_slice(slice_bytes, eff_level, crc_tbl)
+  let in_ints = Checksums.bytes_to_ints(slice_bytes)
+  let blk = xz_encode_block_into([], in_ints, eff_level, crc_tbl)
+  return {bytes: Checksums.ints_to_bytes(blk.out, 0, len(blk.out)), unpadded: blk.unpadded, uncomp: blk.uncomp}
+end
+
+private fn xz_append_index_and_footer(out_in, rec_unpadded, rec_uncomp, crc_tbl)
+  let out = out_in
+  let idx_start = len(out)
+  let n_recs = len(rec_unpadded)
+  set out = push(out, 0)
+  set out = xz_push_vli(out, n_recs)
+  let ri = 0
+  while ri < n_recs
+    set out = xz_push_vli(out, rec_unpadded[ri])
+    set out = xz_push_vli(out, rec_uncomp[ri])
+    set ri = ri + 1
+  end
+  let idx_pad = (4 - ((len(out) - idx_start) & 3)) & 3
+  let ipi = 0
+  while ipi < idx_pad
+    set out = push(out, 0)
+    set ipi = ipi + 1
+  end
+  set out = Checksums.push_le32(out, Checksums.crc32_ints_with_table(crc_tbl, out, idx_start, len(out) - idx_start))
+  let idx_total_size = len(out) - idx_start
+  let ftr_mid = Checksums.push_le32([], (idx_total_size >> 2) - 1)
+  set ftr_mid = push(ftr_mid, 0)
+  set ftr_mid = push(ftr_mid, 4)
+  set out = Checksums.push_le32(out, Checksums.crc32_ints_with_table(crc_tbl, ftr_mid, 0, 6))
+  let fmi = 0
+  while fmi < 6
+    set out = push(out, ftr_mid[fmi])
+    set fmi = fmi + 1
+  end
+  set out = push(out, 89)
+  return push(out, 90)
+end
+
+private fn xz_join_bytes_tree(parts, lo, hi)
+  let span = hi - lo
+  if span <= 0
+    return b""
+  end
+  if span == 1
+    return parts[lo]
+  end
+  let mid = lo + span / 2
+  return xz_join_bytes_tree(parts, lo, mid) + xz_join_bytes_tree(parts, mid, hi)
+end
+
+private fn xz_compress_multi_block_bytes(data_bytes, eff_level)
+  let total_len = len(data_bytes)
+  let crc_tbl = Checksums.crc32_table()
+  let shdr = [253, 55, 122, 88, 90, 0, 0, 4]
+  set shdr = Checksums.push_le32(shdr, Checksums.crc32_ints_with_table(crc_tbl, shdr, 6, 2))
+  let parts = [Checksums.ints_to_bytes(shdr, 0, len(shdr))]
+  let rec_unpadded = []
+  let rec_uncomp = []
+  let off = 0
+  while off < total_len
+    let blk_len = total_len - off
+    if blk_len > 1048576
+      set blk_len = 1048576
+    end
+    let blk = xz_encode_block_slice(Bytes.slice(data_bytes, off, blk_len), eff_level, crc_tbl)
+    set parts = push(parts, blk.bytes)
+    set rec_unpadded = push(rec_unpadded, blk.unpadded)
+    set rec_uncomp = push(rec_uncomp, blk.uncomp)
+    set off = off + blk_len
+  end
+  let tail = xz_append_index_and_footer([], rec_unpadded, rec_uncomp, crc_tbl)
+  set parts = push(parts, Checksums.ints_to_bytes(tail, 0, len(tail)))
+  return Result.ok(xz_join_bytes_tree(parts, 0, len(parts)))
+end
+
+private fn xz_skip_stream_padding(in_ints, in_len, pos_in)
+  let pos = pos_in
+  while pos < in_len and in_ints[pos] == 0
+    if in_len - pos < 4 or in_ints[pos + 1] != 0 or in_ints[pos + 2] != 0 or in_ints[pos + 3] != 0
+      return -1
+    end
+    set pos = pos + 4
+  end
+  return pos
+end
+
+private fn xz_parse_stream_header(in_ints, in_len, pos, crc_tbl)
+  if in_len - pos < 24 or in_ints[pos] != 253 or in_ints[pos + 1] != 55 or in_ints[pos + 2] != 122 or in_ints[pos + 3] != 88 or in_ints[pos + 4] != 90 or in_ints[pos + 5] != 0
+    return {ok: false, sf0: 0, sf1: 0, check_id: 0, check_size: 0, pos: pos, error: 'xz: invalid stream header magic'}
+  end
+  let sf0 = in_ints[pos + 6]
+  let sf1 = in_ints[pos + 7]
+  if Checksums.crc32_ints_with_table(crc_tbl, in_ints, pos + 6, 2) != Checksums.read_le32(in_ints, pos + 8)
+    return {ok: false, sf0: 0, sf1: 0, check_id: 0, check_size: 0, pos: pos, error: 'xz: stream header CRC32 mismatch'}
+  end
+  if sf0 != 0 or (sf1 & 240) != 0
+    return {ok: false, sf0: 0, sf1: 0, check_id: 0, check_size: 0, pos: pos, error: 'xz: unsupported reserved stream flags'}
+  end
+  let check_id = sf1 & 15
+  let check_size = -1
+  if check_id == 0
+    set check_size = 0
+  elsif check_id == 1
+    set check_size = 4
+  elsif check_id == 4
+    set check_size = 8
+  elsif check_id == 10
+    set check_size = 32
+  end
+  if check_size < 0
+    return {ok: false, sf0: 0, sf1: 0, check_id: 0, check_size: 0, pos: pos, error: 'xz: unsupported integrity check ID'}
+  end
+  return {ok: true, sf0: sf0, sf1: sf1, check_id: check_id, check_size: check_size, pos: pos + 12, error: ''}
+end
+
+private fn xz_parse_block_filters(in_ints, bhdr_limit, bpos_in, num_filters)
+  let bpos = bpos_in
+  let has_x86_bcj = false
+  let x86_start_off = 0
+  let dict_size = 0
+  let fi = 0
+  while fi < num_filters
+    let vr1 = xz_read_vli(in_ints, bhdr_limit, bpos)
+    if !vr1.ok
+      return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: invalid filter flags in block header'}
+    end
+    let vr2 = xz_read_vli(in_ints, bhdr_limit, vr1.pos)
+    if !vr2.ok or bhdr_limit - vr2.pos < vr2.val
+      return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: invalid filter flags in block header'}
+    end
+    let fid = vr1.val
+    let fprops_len = vr2.val
+    set bpos = vr2.pos
+    if fi == num_filters - 1
+      if fid != 33 or fprops_len != 1
+        return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: last filter must be LZMA2 (0x21)'}
+      end
+      let dp = in_ints[bpos]
+      set bpos = bpos + 1
+      if dp > 40
+        return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: invalid LZMA2 dictionary size property'}
+      end
+      if dp == 40
+        set dict_size = 4294967295
+      else
+        set dict_size = (2 | (dp & 1)) << ((dp >> 1) + 11)
+      end
+    elsif fid == 4 and num_filters == 2 and (fprops_len == 0 or fprops_len == 4)
+      set has_x86_bcj = true
+      if fprops_len == 4
+        set x86_start_off = Checksums.read_le32(in_ints, bpos)
+      end
+      set bpos = bpos + fprops_len
+    else
+      return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: unsupported non-LZMA2 filter in block'}
+    end
+    set fi = fi + 1
+  end
+  return xz_verify_zero_padding(in_ints, bpos, bhdr_limit, dict_size, has_x86_bcj, x86_start_off)
+end
+
+private fn xz_verify_zero_padding(in_ints, bpos_in, bhdr_limit, dict_size, has_x86, x86_off)
+  let bpos = bpos_in
+  while bpos < bhdr_limit
+    if in_ints[bpos] != 0
+      return {ok: false, dict_size: 0, has_x86: false, x86_off: 0, error: 'xz: non-zero block header padding'}
+    end
+    set bpos = bpos + 1
+  end
+  return {ok: true, dict_size: dict_size, has_x86: has_x86, x86_off: x86_off, error: ''}
+end
+
+private fn xz_parse_block_header(in_ints, in_len, pos, crc_tbl)
+  let bhdr_size = (in_ints[pos] + 1) * 4
+  if in_len - pos < bhdr_size
+    return {ok: false, bhdr: nil, error: 'xz: truncated block header'}
+  end
+  if Checksums.crc32_ints_with_table(crc_tbl, in_ints, pos, bhdr_size - 4) != Checksums.read_le32(in_ints, pos + bhdr_size - 4)
+    return {ok: false, bhdr: nil, error: 'xz: block header CRC32 mismatch'}
+  end
+  let bhdr_limit = pos + bhdr_size - 4
+  let bflags = in_ints[pos + 1]
+  let bpos = pos + 2
+  if (bflags & 60) != 0
+    return {ok: false, bhdr: nil, error: 'xz: reserved block header flags set'}
+  end
+  let has_comp = (bflags & 64) != 0
+  let has_uncomp = (bflags & 128) != 0
+  let hdr_comp = 0
+  let hdr_uncomp = 0
+  if has_comp
+    let vr = xz_read_vli(in_ints, bhdr_limit, bpos)
+    if !vr.ok or vr.val == 0
+      return {ok: false, bhdr: nil, error: 'xz: invalid compressed size in block header'}
+    end
+    set hdr_comp = vr.val
+    set bpos = vr.pos
+  end
+  if has_uncomp
+    let vr = xz_read_vli(in_ints, bhdr_limit, bpos)
+    if !vr.ok
+      return {ok: false, bhdr: nil, error: 'xz: invalid uncompressed size in block header'}
+    end
+    set hdr_uncomp = vr.val
+    set bpos = vr.pos
+  end
+  let flt = xz_parse_block_filters(in_ints, bhdr_limit, bpos, (bflags & 3) + 1)
+  if !flt.ok
+    return {ok: false, bhdr: nil, error: flt.error}
+  end
+  let bhdr = {size: bhdr_size, has_comp: has_comp, hdr_comp: hdr_comp, has_uncomp: has_uncomp, hdr_uncomp: hdr_uncomp, dict_size: flt.dict_size, has_x86: flt.has_x86, x86_off: flt.x86_off}
+  return {ok: true, bhdr: bhdr, error: ''}
+end
+
+private fn xz_verify_block_check(in_ints, pos, check_id, crc_tbl, out, block_out_start, uncomp_len)
+  if check_id == 1
+    if Checksums.read_le32(in_ints, pos) != Checksums.crc32_ints_with_table(crc_tbl, out, block_out_start, uncomp_len)
+      return 'xz: block CRC32 check mismatch'
+    end
+  elsif check_id == 4
+    let le8 = Checksums.crc64_xz_le8_ints(out, block_out_start, uncomp_len)
+    let ci = 0
+    while ci < 8
+      if in_ints[pos + ci] != le8[ci]
+        return 'xz: block CRC64 check mismatch'
+      end
+      set ci = ci + 1
+    end
+  elsif check_id == 10
+    let digest = Checksums.sha256_bytes(Checksums.ints_to_bytes(out, block_out_start, uncomp_len))
+    let ci = 0
+    while ci < 32
+      if in_ints[pos + ci] != Bytes.at(digest, ci)
+        return 'xz: block SHA-256 check mismatch'
+      end
+      set ci = ci + 1
+    end
+  end
+  return ''
+end
+
+private fn xz_decode_one_block(in_ints, in_len, pos_in, check_id, check_size, crc_tbl, out_in, max_output)
+  let out = out_in
+  let ph = xz_parse_block_header(in_ints, in_len, pos_in, crc_tbl)
+  if !ph.ok
+    return {ok: false, out: [], pos: pos_in, unpadded: 0, uncomp: 0, error: ph.error}
+  end
+  let bhdr = ph.bhdr
+  let pos = pos_in + bhdr.size
+  let block_out_start = len(out)
+  let l2 = xz_lzma2_decode_stream(in_ints, in_len, pos, bhdr.dict_size, out, max_output)
+  if !l2.ok
+    return {ok: false, out: [], pos: pos, unpadded: 0, uncomp: 0, error: l2.error}
+  end
+  let lzma2_end = l2.end_pos
+  set out = l2.out
+  let comp_len = lzma2_end - pos
+  let uncomp_len = len(out) - block_out_start
+  if bhdr.has_x86 and uncomp_len > 0
+    set out = xz_bcj_x86_decode(out, block_out_start, uncomp_len, bhdr.x86_off)
+  end
+  if bhdr.has_comp and comp_len != bhdr.hdr_comp
+    return {ok: false, out: [], pos: pos, unpadded: 0, uncomp: 0, error: 'xz: block compressed size mismatch'}
+  end
+  if bhdr.has_uncomp and uncomp_len != bhdr.hdr_uncomp
+    return {ok: false, out: [], pos: pos, unpadded: 0, uncomp: 0, error: 'xz: block uncompressed size mismatch'}
+  end
+  let pad = (4 - (comp_len & 3)) & 3
+  if in_len - lzma2_end < pad + check_size
+    return {ok: false, out: [], pos: lzma2_end, unpadded: 0, uncomp: 0, error: 'xz: truncated block padding or check'}
+  end
+  let pi = 0
+  while pi < pad
+    if in_ints[lzma2_end + pi] != 0
+      return {ok: false, out: [], pos: lzma2_end, unpadded: 0, uncomp: 0, error: 'xz: non-zero block padding'}
+    end
+    set pi = pi + 1
+  end
+  let chk_pos = lzma2_end + pad
+  let cerr = xz_verify_block_check(in_ints, chk_pos, check_id, crc_tbl, out, block_out_start, uncomp_len)
+  if cerr != ''
+    return {ok: false, out: [], pos: chk_pos, unpadded: 0, uncomp: 0, error: cerr}
+  end
+  return {ok: true, out: out, pos: chk_pos + check_size, unpadded: bhdr.size + comp_len + check_size, uncomp: uncomp_len, error: ''}
+end
+
+private fn xz_verify_index(in_ints, in_len, pos_in, rec_unpadded, rec_uncomp, crc_tbl)
+  if pos_in >= in_len or in_ints[pos_in] != 0
+    return {ok: false, pos: pos_in, idx_size: 0, error: 'xz: missing index indicator'}
+  end
+  let index_start = pos_in
+  let rec_count = len(rec_unpadded)
+  let nvr = xz_read_vli(in_ints, in_len, pos_in + 1)
+  if !nvr.ok or nvr.val != rec_count
+    return {ok: false, pos: pos_in, idx_size: 0, error: 'xz: index record count mismatch'}
+  end
+  let pos = nvr.pos
+  let ri = 0
+  while ri < rec_count
+    let up_vr = xz_read_vli(in_ints, in_len, pos)
+    if !up_vr.ok
+      return {ok: false, pos: pos, idx_size: 0, error: 'xz: index record size mismatch'}
+    end
+    let uc_vr = xz_read_vli(in_ints, in_len, up_vr.pos)
+    if !uc_vr.ok or up_vr.val != rec_unpadded[ri] or uc_vr.val != rec_uncomp[ri]
+      return {ok: false, pos: pos, idx_size: 0, error: 'xz: index record size mismatch'}
+    end
+    set pos = uc_vr.pos
+    set ri = ri + 1
+  end
+  let idx_pad = (4 - ((pos - index_start) & 3)) & 3
+  if in_len - pos < idx_pad + 16
+    return {ok: false, pos: pos, idx_size: 0, error: 'xz: truncated index or stream footer'}
+  end
+  let ipi = 0
+  while ipi < idx_pad
+    if in_ints[pos + ipi] != 0
+      return {ok: false, pos: pos, idx_size: 0, error: 'xz: non-zero index padding'}
+    end
+    set ipi = ipi + 1
+  end
+  set pos = pos + idx_pad
+  if Checksums.crc32_ints_with_table(crc_tbl, in_ints, index_start, pos - index_start) != Checksums.read_le32(in_ints, pos)
+    return {ok: false, pos: pos, idx_size: 0, error: 'xz: index CRC32 mismatch'}
+  end
+  return {ok: true, pos: pos + 4, idx_size: (pos + 4) - index_start, error: ''}
+end
+
+private fn xz_verify_stream_footer(in_ints, pos, sf0, sf1, index_total_size, crc_tbl)
+  let ftr_crc = Checksums.read_le32(in_ints, pos)
+  let backward_field = Checksums.read_le32(in_ints, pos + 4)
+  if in_ints[pos + 10] != 89 or in_ints[pos + 11] != 90
+    return 'xz: invalid stream footer magic'
+  end
+  if Checksums.crc32_ints_with_table(crc_tbl, in_ints, pos + 4, 6) != ftr_crc
+    return 'xz: stream footer CRC32 mismatch'
+  end
+  if in_ints[pos + 8] != sf0 or in_ints[pos + 9] != sf1
+    return 'xz: stream footer flags mismatch'
+  end
+  if (backward_field + 1) * 4 != index_total_size
+    return 'xz: backward size mismatch'
+  end
+  return ''
+end
+
+private fn xz_decode_one_stream(in_ints, in_len, pos_in, crc_tbl, max_output, out_in)
+  let out = out_in
+  let sh = xz_parse_stream_header(in_ints, in_len, pos_in, crc_tbl)
+  if !sh.ok
+    return {ok: false, out: [], pos: pos_in, error: sh.error}
+  end
+  let pos = sh.pos
+  let rec_unpadded = []
+  let rec_uncomp = []
+  while pos < in_len and in_ints[pos] != 0
+    let blk = xz_decode_one_block(in_ints, in_len, pos, sh.check_id, sh.check_size, crc_tbl, out, max_output)
+    if !blk.ok
+      return {ok: false, out: [], pos: pos, error: blk.error}
+    end
+    set pos = blk.pos
+    set rec_unpadded = push(rec_unpadded, blk.unpadded)
+    set rec_uncomp = push(rec_uncomp, blk.uncomp)
+    set out = blk.out
+  end
+  let ix = xz_verify_index(in_ints, in_len, pos, rec_unpadded, rec_uncomp, crc_tbl)
+  if !ix.ok
+    return {ok: false, out: [], pos: pos, error: ix.error}
+  end
+  let ferr = xz_verify_stream_footer(in_ints, ix.pos, sh.sf0, sh.sf1, ix.idx_size, crc_tbl)
+  if ferr != ''
+    return {ok: false, out: [], pos: ix.pos, error: ferr}
+  end
+  return {ok: true, out: out, pos: ix.pos + 12, error: ''}
+end
+
+module Xz
+  exposes compress, compress_level, decompress, compress_file, decompress_file forms: [:qualified]
+
+  fn decompress(data)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+    end
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    if in_len < 24
+      return Result.error_with('decompress_failed', 'xz: input too short')
+    end
+    let crc_tbl = Checksums.crc32_table()
+    let max_output = Checksums.default_max_output()
+    let out = []
+    let pos = 0
+    let decoded_any = false
+    while pos < in_len
+      if decoded_any and in_ints[pos] == 0
+        set pos = xz_skip_stream_padding(in_ints, in_len, pos)
+        if pos < 0
+          return Result.error_with('decompress_failed', 'xz: stream padding is not a multiple of 4 zero bytes')
+        end
+      end
+      if pos < in_len
+        let st = xz_decode_one_stream(in_ints, in_len, pos, crc_tbl, max_output, out)
+        if !st.ok
+          return Result.error_with('decompress_failed', st.error)
+        end
+        set pos = st.pos
+        set out = st.out
+        set decoded_any = true
+      end
+    end
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress_level(data, level)
+    let eff_level = level
+    if eff_level == nil or eff_level == -1
+      set eff_level = 6
+    end
+    if type(eff_level) != 'integer'
+      return Result.error_with('compress_invalid_level', 'compression level must be an Int')
+    end
+    if eff_level < 0 or eff_level > 9
+      return Result.error_with('compress_failed', 'xz: compression level must be 0..9')
+    end
+    if type(data) == 'bytes' and len(data) > 1048576
+      return xz_compress_multi_block_bytes(data, eff_level)
+    end
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('compress_invalid_input', 'compression input must be Bytes or String')
+    end
+    let in_ints = conv.value
+    let crc_tbl = Checksums.crc32_table()
+    let out = [253, 55, 122, 88, 90, 0, 0, 4]
+    set out = Checksums.push_le32(out, Checksums.crc32_ints_with_table(crc_tbl, out, 6, 2))
+    let rec_unpadded = []
+    let rec_uncomp = []
+    if len(in_ints) > 0
+      let blk = xz_encode_block_into(out, in_ints, eff_level, crc_tbl)
+      set rec_unpadded = push(rec_unpadded, blk.unpadded)
+      set rec_uncomp = push(rec_uncomp, blk.uncomp)
+      set out = blk.out
+    end
+    set out = xz_append_index_and_footer(out, rec_unpadded, rec_uncomp, crc_tbl)
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress(data)
+    return Xz.compress_level(data, -1)
+  end
+
+  fn compress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('compress_invalid_args', 'compress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('compress_file_failed', rd.error)
+    end
+    let comp = Xz.compress(rd.value)
+    if !comp.ok
+      return Result.error_with('compress_file_failed', comp.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, comp.value, 420)
+    if !wr.ok
+      return Result.error_with('compress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+
+  fn decompress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('decompress_invalid_args', 'decompress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('decompress_file_failed', rd.error)
+    end
+    let dec = Xz.decompress(rd.value)
+    if !dec.ok
+      return Result.error_with('decompress_file_failed', dec.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, dec.value, 420)
+    if !wr.ok
+      return Result.error_with('decompress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+end

@@ -1,0 +1,99 @@
+import 'stdlib:Bytes'
+import 'stdlib:Crypto'
+import 'stdlib:Json'
+import 'stdlib:Sync'
+import 'stdlib:Text'
+
+fn seal_revision(key, vault_id, item_id, revision)
+  let aad = vault_id + ':' + item_id + ':' + revision.field + ':' + revision.revision_id
+  let sealed = Crypto.encrypt(
+    key,
+    Bytes.from_text(revision.value, 'utf8'),
+    Bytes.from_text(aad, 'utf8')
+  )
+  if !sealed.ok
+    fail sealed.error
+  end
+  return {
+    field: revision.field,
+    value: {
+      nonce: hex(sealed.value.nonce),
+      ciphertext: hex(sealed.value.ciphertext),
+      tag: hex(sealed.value.tag),
+    },
+    clock: revision.clock,
+    revision_id: revision.revision_id,
+    ancestors: revision.ancestors,
+    deleted: revision.deleted,
+  }
+end
+
+fn open_revision(key, vault_id, item_id, revision)
+  let aad = vault_id + ':' + item_id + ':' + revision.field + ':' + revision.revision_id
+  let encrypted = revision.value
+  let opened = Crypto.decrypt(
+    key,
+    from_hex(encrypted.nonce),
+    from_hex(encrypted.ciphertext),
+    from_hex(encrypted.tag),
+    Bytes.from_text(aad, 'utf8')
+  )
+  if !opened.ok
+    fail opened.error
+  end
+  return Bytes.decode(opened.value, 'utf8')
+end
+
+fn blind_merge(left, right)
+  return Sync.merge_field(left, right)
+end
+
+program
+  let key_result = Crypto.random_bytes(32)
+  if !key_result.ok
+    fail key_result.error
+  end
+  let key = key_result.value
+  let base = Sync.first_revision(
+    'password',
+    'base-secret',
+    Sync.clock(1700000000000, 0, 'device-a'),
+    'base'
+  )
+  let local = Sync.edit(
+    base,
+    'local-secret',
+    Sync.clock(1700000000100, 0, 'device-a'),
+    'local'
+  )
+  let remote = Sync.edit(
+    base,
+    'remote-secret',
+    Sync.clock(1700000000100, 0, 'device-b'),
+    'remote'
+  )
+
+  let local_wire = seal_revision(key, 'vault-a', 'item-a', local)
+  let remote_wire = seal_revision(key, 'vault-a', 'item-a', remote)
+  let stored = Json.encode_canonical([local_wire, remote_wire])
+  if Text.contains?(stored, 'base-secret') or Text.contains?(stored, 'local-secret') or Text.contains?(stored, 'remote-secret')
+    fail 'blind sync storage exposed plaintext'
+  end
+  if Text.contains?(stored, '"key"') or Text.contains?(stored, 'passphrase')
+    fail 'blind sync storage exposed key material'
+  end
+
+  let merged = blind_merge(local_wire, remote_wire)
+  if !merged.conflict or merged.reason != 'concurrent'
+    fail 'blind sync did not preserve concurrent alternatives'
+  end
+  if merged.winner.revision_id != 'remote' or merged.alternate.revision_id != 'local'
+    fail 'blind sync metadata did not converge deterministically'
+  end
+  let plaintext = open_revision(key, 'vault-a', 'item-a', merged.winner)
+  if plaintext != 'remote-secret'
+    fail 'client could not decrypt the selected ciphertext revision'
+  end
+
+  says 'vss_blind_sync=true'
+end

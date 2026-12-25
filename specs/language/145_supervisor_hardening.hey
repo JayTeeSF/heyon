@@ -1,0 +1,31 @@
+spec 'supervisor hardening'
+  expect stdout "started\nchild_started\ntrue\nhandled one\nhandled two\nstarted\nchild_restarted\n2\n"
+end
+
+actor once
+  receive msg
+  says 'handled ' + msg
+  exit
+end
+
+program
+  let sup = supervise once max 3
+  sleep 6
+  let before = actor_info(sup)
+  says get(before, 'last_event')
+  says get(before, 'last_reason')
+  says get(before, 'child_pid') > 0
+
+  send sup, 'one'
+  sleep 6
+
+  send sup, 'two'
+  sleep 6
+
+  let after = actor_info(sup)
+  says get(after, 'last_event')
+  says get(after, 'last_reason')
+  says get(after, 'restarts')
+
+  stop sup
+end

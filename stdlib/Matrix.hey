@@ -1,0 +1,540 @@
+# Immutable dense matrix values re-backed on stdlib:Tensor (Accelerate AMX / Metal / CUDA) with full Matrix compatibility.
+
+import 'stdlib:Tensor'
+
+private extern fn matrix_multiply_rows_ext(left_rows, right_rows) = hey_llvm_tensor_matrix_multiply_rows_value(boxed, boxed) -> boxed
+private extern fn matrix_binop_rows_ext(left_rows, right_rows, op_code) = hey_llvm_tensor_matrix_binop_rows_value(boxed, boxed, i64) -> boxed
+private extern fn matrix_scale_rows_ext(rows, scalar) = hey_llvm_tensor_matrix_scale_rows_value(boxed, boxed) -> boxed
+private extern fn matrix_transpose_rows_ext(rows) = hey_llvm_tensor_matrix_transpose_rows_value(boxed) -> boxed
+private extern fn matrix_dot_ext(left_vec, right_vec) = hey_llvm_tensor_matrix_dot_value(boxed, boxed) -> boxed
+
+private fn matrix_row_filled(columns, value)
+  let out = []
+  let c = 0
+  while c < columns
+    set out = push(out, value)
+    set c = c + 1
+  end
+  return out
+end
+
+private fn matrix_rows_filled(rows, columns, value)
+  let out = []
+  let r = 0
+  while r < rows
+    set out = push(out, matrix_row_filled(columns, value))
+    set r = r + 1
+  end
+  return out
+end
+
+private fn matrix_rectangular?(rows, columns)
+  let i = 0
+  let n = len(rows)
+  while i < n
+    if len(rows[i]) != columns
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn matrix_identity_rows(size)
+  let out = []
+  let r = 0
+  while r < size
+    let row_vals = []
+    let c = 0
+    while c < size
+      if r == c
+        set row_vals = push(row_vals, 1)
+      else
+        set row_vals = push(row_vals, 0)
+      end
+      set c = c + 1
+    end
+    set out = push(out, row_vals)
+    set r = r + 1
+  end
+  return out
+end
+
+private fn matrix_column_values(rows, column)
+  let out = []
+  let i = 0
+  let n = len(rows)
+  while i < n
+    set out = push(out, rows[i][column])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn matrix_map_rows(rows, row_count, transform)
+  let out = []
+  let r = 0
+  while r < row_count
+    let src_row = rows[r]
+    let mapped_row = []
+    let c = 0
+    let cols = len(src_row)
+    while c < cols
+      set mapped_row = push(mapped_row, transform(src_row[c], r, c))
+      set c = c + 1
+    end
+    set out = push(out, mapped_row)
+    set r = r + 1
+  end
+  return out
+end
+
+private fn matrix_flatten_rows(rows)
+  let out = []
+  let r = 0
+  let rn = len(rows)
+  while r < rn
+    let src = rows[r]
+    let c = 0
+    let cn = len(src)
+    while c < cn
+      set out = push(out, src[c])
+      set c = c + 1
+    end
+    set r = r + 1
+  end
+  return out
+end
+
+private fn matrix_is_tensor_backed?(matrix)
+  return has?(matrix, 'tensor') and matrix.tensor != nil
+end
+
+private fn matrix_rows_all_int?(rows)
+  let r = 0
+  let rn = len(rows)
+  while r < rn
+    let row_vals = rows[r]
+    let c = 0
+    let cn = len(row_vals)
+    while c < cn
+      if type(row_vals[c]) != 'integer'
+        return false
+      end
+      set c = c + 1
+    end
+    set r = r + 1
+  end
+  return true
+end
+
+private fn matrix_reject_metal_downcast(dtype, device)
+  if (dtype == 'f64' or dtype == 'i64') and (device == 'gpu' or device == 'metal')
+    let info = Device.info()
+    if info.metal_available and !info.cuda_available
+      fail 'Matrix: Metal does not natively support ' + dtype + ' without losing precision; construct explicitly with f32/f16 for Metal GPU or use auto/cpu'
+    end
+  end
+  return nil
+end
+
+private fn matrix_wrap_tensor(tensor)
+  let sh = Tensor.shape(tensor)
+  if len(sh) != 2
+    fail 'Matrix: expected a 2D tensor'
+  end
+  return {
+    kind: 'matrix',
+    tensor: tensor,
+    dtype: Tensor.dtype(tensor),
+    device: Tensor.device(tensor),
+    row_count: sh[0],
+    columns: sh[1]
+  }
+end
+
+private fn matrix_ensure_tensor(matrix)
+  if matrix_is_tensor_backed?(matrix)
+    return matrix.tensor
+  end
+  if matrix.row_count == 0
+    return Tensor.zeros([0, 0])
+  end
+  let dt = 'f64'
+  if matrix_rows_all_int?(matrix.rows)
+    set dt = 'i64'
+  end
+  return Tensor.from_array_with(matrix.rows, [matrix.row_count, matrix.columns], dt, 'auto')
+end
+
+private fn matrix_tensor_row(tensor, index, columns)
+  let out = []
+  let c = 0
+  while c < columns
+    set out = push(out, Tensor.at(tensor, [index, c]))
+    set c = c + 1
+  end
+  return out
+end
+
+private fn matrix_tensor_column(tensor, index, row_count)
+  let out = []
+  let r = 0
+  while r < row_count
+    set out = push(out, Tensor.at(tensor, [r, index]))
+    set r = r + 1
+  end
+  return out
+end
+
+private fn matrix_multiply_tensors(left, right, force_cpu)
+  let lt = matrix_ensure_tensor(left)
+  let rt = matrix_ensure_tensor(right)
+  let ldt = Tensor.dtype(lt)
+  let rdt = Tensor.dtype(rt)
+  if ldt != rdt
+    fail 'Matrix.multiply: dtype mismatch (' + ldt + ' vs ' + rdt + '); convert explicitly with Matrix.to_dtype'
+  end
+  if force_cpu
+    if Tensor.device(lt) != 'cpu'
+      set lt = Tensor.to_device(lt, 'cpu')
+    end
+    if Tensor.device(rt) != 'cpu'
+      set rt = Tensor.to_device(rt, 'cpu')
+    end
+  end
+  return matrix_wrap_tensor(Tensor.matmul(lt, rt))
+end
+
+private fn matrix_binop_tensors(left, right, op_code)
+  let lt = matrix_ensure_tensor(left)
+  let rt = matrix_ensure_tensor(right)
+  if op_code == 0
+    return matrix_wrap_tensor(Tensor.add(lt, rt))
+  elsif op_code == 1
+    return matrix_wrap_tensor(Tensor.sub(lt, rt))
+  end
+  return matrix_wrap_tensor(Tensor.mul(lt, rt))
+end
+
+module Matrix
+  exposes from_rows, from_rows_with, f32, f16, f64, filled, zeros, identity, valid?, shape, dtype, device, at, row, column, put, transpose, map, add, subtract, hadamard, scale, dot, multiply, multiply_cpu, argmax_rows, top_k_rows, flatten, to_rows, to_dtype, as_f32, to_device, to_tensor, from_tensor, from_tensor_backed, max_abs_diff, last_backend, last_fallback_reason, last_dispatch forms: [:qualified, :dotted]
+
+  fn from_rows(rows)
+    if len(rows) == 0
+      return {
+        kind: 'matrix',
+        rows: rows,
+        row_count: 0,
+        columns: 0
+      }
+    end
+    return {
+      kind: 'matrix',
+      rows: rows,
+      row_count: len(rows),
+      columns: len(rows[0])
+    }
+  end
+
+  fn from_rows_with(rows, dtype, device)
+    let _checked = matrix_reject_metal_downcast(dtype, device)
+    if len(rows) == 0
+      return matrix_wrap_tensor(Tensor.zeros_with([0, 0], dtype, device))
+    end
+    let cols = len(rows[0])
+    if !matrix_rectangular?(rows, cols)
+      fail 'Matrix: non-rectangular rows'
+    end
+    return matrix_wrap_tensor(Tensor.from_array_with(rows, [len(rows), cols], dtype, device))
+  end
+
+  fn f32(rows)
+    return Matrix.from_rows_with(rows, 'f32', 'auto')
+  end
+
+  fn f16(rows)
+    return Matrix.from_rows_with(rows, 'f16', 'auto')
+  end
+
+  fn f64(rows)
+    return Matrix.from_rows_with(rows, 'f64', 'auto')
+  end
+
+  fn filled(rows, columns, value)
+    return Matrix.from_rows(matrix_rows_filled(rows, columns, value))
+  end
+
+  fn zeros(rows, columns)
+    return Matrix.filled(rows, columns, 0)
+  end
+
+  fn identity(size)
+    return Matrix.from_rows(matrix_identity_rows(size))
+  end
+
+  fn valid?(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return true
+    end
+    return matrix_rectangular?(matrix.rows, matrix.columns)
+  end
+
+  fn shape(matrix)
+    return {rows: matrix.row_count, columns: matrix.columns}
+  end
+
+  fn dtype(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return matrix.dtype
+    end
+    if matrix_rows_all_int?(matrix.rows)
+      return 'i64'
+    end
+    return 'f64'
+  end
+
+  fn device(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return matrix.device
+    end
+    return 'auto'
+  end
+
+  fn at(matrix, row, column, fallback)
+    if row < 0 or row >= matrix.row_count
+      return fallback
+    end
+    if column < 0 or column >= matrix.columns
+      return fallback
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return Tensor.at(matrix.tensor, [row, column])
+    end
+    return matrix.rows[row][column]
+  end
+
+  fn row(matrix, index, fallback)
+    if index < 0 or index >= matrix.row_count
+      return fallback
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return matrix_tensor_row(matrix.tensor, index, matrix.columns)
+    end
+    return matrix.rows[index]
+  end
+
+  fn column(matrix, index, fallback)
+    if index < 0 or index >= matrix.columns
+      return fallback
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return matrix_tensor_column(matrix.tensor, index, matrix.row_count)
+    end
+    return matrix_column_values(matrix.rows, index)
+  end
+
+  fn put(matrix, row, column, value)
+    if row < 0 or row >= matrix.row_count
+      return matrix
+    end
+    if column < 0 or column >= matrix.columns
+      return matrix
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return matrix_wrap_tensor(Tensor.set_at(matrix.tensor, [row, column], value))
+    end
+    let rows = matrix.rows
+    let clean = {...matrix, rows: []}
+    let target_row = rows[row]
+    set rows = put(rows, row, [])
+    let updated_row = put(target_row, column, value)
+    return {...clean, rows: put(rows, row, updated_row)}
+  end
+
+  fn transpose(matrix)
+    if matrix.row_count == 0 or matrix.columns == 0
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return matrix_wrap_tensor(Tensor.transpose(matrix.tensor))
+    end
+    return Matrix.from_rows(matrix_transpose_rows_ext(matrix.rows))
+  end
+
+  fn map(matrix, transform)
+    return Matrix.from_rows(matrix_map_rows(Matrix.to_rows(matrix), matrix.row_count, transform))
+  end
+
+  fn add(left, right)
+    if left.row_count == 0
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(left) or matrix_is_tensor_backed?(right)
+      return matrix_binop_tensors(left, right, 0)
+    end
+    return Matrix.from_rows(matrix_binop_rows_ext(left.rows, right.rows, 0))
+  end
+
+  fn subtract(left, right)
+    if left.row_count == 0
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(left) or matrix_is_tensor_backed?(right)
+      return matrix_binop_tensors(left, right, 1)
+    end
+    return Matrix.from_rows(matrix_binop_rows_ext(left.rows, right.rows, 1))
+  end
+
+  fn hadamard(left, right)
+    if left.row_count == 0
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(left) or matrix_is_tensor_backed?(right)
+      return matrix_binop_tensors(left, right, 2)
+    end
+    return Matrix.from_rows(matrix_binop_rows_ext(left.rows, right.rows, 2))
+  end
+
+  fn scale(matrix, scalar)
+    if matrix.row_count == 0
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(matrix)
+      return matrix_wrap_tensor(Tensor.scale(matrix.tensor, scalar))
+    end
+    return Matrix.from_rows(matrix_scale_rows_ext(matrix.rows, scalar))
+  end
+
+  fn dot(left, right)
+    return matrix_dot_ext(left, right)
+  end
+
+  fn multiply(left, right)
+    if left.row_count == 0 or right.row_count == 0 or right.columns == 0
+      if matrix_is_tensor_backed?(left)
+        return matrix_wrap_tensor(Tensor.zeros_with([0, 0], left.dtype, left.device))
+      end
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(left) or matrix_is_tensor_backed?(right)
+      return matrix_multiply_tensors(left, right, false)
+    end
+    return Matrix.from_rows(matrix_multiply_rows_ext(left.rows, right.rows))
+  end
+
+  fn multiply_cpu(left, right)
+    if left.row_count == 0 or right.row_count == 0 or right.columns == 0
+      if matrix_is_tensor_backed?(left)
+        return matrix_wrap_tensor(Tensor.zeros_with([0, 0], left.dtype, 'cpu'))
+      end
+      return Matrix.from_rows([])
+    end
+    if matrix_is_tensor_backed?(left) or matrix_is_tensor_backed?(right)
+      return matrix_multiply_tensors(left, right, true)
+    end
+    let dt = 'f64'
+    if matrix_rows_all_int?(left.rows) and matrix_rows_all_int?(right.rows)
+      set dt = 'i64'
+    end
+    let lt = Tensor.from_array_with(left.rows, [left.row_count, left.columns], dt, 'cpu')
+    let rt = Tensor.from_array_with(right.rows, [right.row_count, right.columns], dt, 'cpu')
+    return Matrix.from_rows(Tensor.to_array(Tensor.matmul(lt, rt)))
+  end
+
+  fn flatten(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return Tensor.to_flat_array(matrix.tensor)
+    end
+    return matrix_flatten_rows(matrix.rows)
+  end
+
+  fn to_rows(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return Tensor.to_array(matrix.tensor)
+    end
+    return matrix.rows
+  end
+
+  fn to_dtype(matrix, dtype)
+    if matrix_is_tensor_backed?(matrix)
+      let _checked = matrix_reject_metal_downcast(dtype, matrix.device)
+      return matrix_wrap_tensor(Tensor.to_dtype(matrix.tensor, dtype))
+    end
+    return Matrix.from_rows_with(matrix.rows, dtype, 'auto')
+  end
+
+  fn as_f32(matrix)
+    return Matrix.to_dtype(matrix, 'f32')
+  end
+
+  fn to_device(matrix, device)
+    if matrix_is_tensor_backed?(matrix)
+      let _checked = matrix_reject_metal_downcast(matrix.dtype, device)
+      return matrix_wrap_tensor(Tensor.to_device(matrix.tensor, device))
+    end
+    let dt = Matrix.dtype(matrix)
+    return Matrix.from_rows_with(matrix.rows, dt, device)
+  end
+
+  fn to_tensor(matrix)
+    if matrix_is_tensor_backed?(matrix)
+      return matrix.tensor
+    end
+    if matrix.row_count == 0
+      return Tensor.zeros([0, 0])
+    end
+    return Tensor.from_array_with(matrix.rows, [matrix.row_count, matrix.columns], 'f64', 'auto')
+  end
+
+  fn from_tensor(tensor)
+    let sh = Tensor.shape(tensor)
+    if len(sh) != 2 or sh[0] == 0
+      return Matrix.from_rows([])
+    end
+    return {
+      kind: 'matrix',
+      rows: Tensor.to_array(tensor),
+      tensor: tensor,
+      dtype: Tensor.dtype(tensor),
+      device: Tensor.device(tensor),
+      row_count: sh[0],
+      columns: sh[1]
+    }
+  end
+
+  fn from_tensor_backed(tensor)
+    return matrix_wrap_tensor(tensor)
+  end
+
+  fn max_abs_diff(left, right)
+    return Tensor.max_abs_diff(matrix_ensure_tensor(left), matrix_ensure_tensor(right))
+  end
+
+  fn argmax_rows(matrix)
+    if matrix.row_count == 0
+      return []
+    end
+    return Tensor.to_flat_array(Tensor.argmax_rows(matrix_ensure_tensor(matrix)))
+  end
+
+  fn top_k_rows(matrix, k)
+    if matrix.row_count == 0
+      return {indices: [], values: []}
+    end
+    let res = Tensor.top_k_rows(matrix_ensure_tensor(matrix), k)
+    return {indices: Tensor.to_array(res.indices), values: Tensor.to_array(res.values)}
+  end
+
+  fn last_backend()
+    return Tensor.last_backend()
+  end
+
+  fn last_fallback_reason()
+    return Tensor.last_fallback_reason()
+  end
+
+  fn last_dispatch()
+    return Tensor.last_dispatch()
+  end
+end

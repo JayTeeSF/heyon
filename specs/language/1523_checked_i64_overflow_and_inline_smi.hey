@@ -1,0 +1,57 @@
+# Checked i64 overflow intrinsics and inline 63-bit SMI fast-path with BigInt promotion
+
+spec 'checked i64 overflow intrinsics and inline 63-bit SMI preserve exact BigInt promotion'
+  expect stdout "PASS: checked i64 overflow and inline SMI\n"
+end
+
+fn smi_loop_mix(n)
+  let lim = to_i(n)
+  let acc = 0
+  let prod = 1
+  let i = 1
+  while i <= lim
+    let step = (i * 7 - 3) % 19
+    if step >= 6 and step != 18
+      set acc = acc + step
+      set prod = (prod * 3 + 1) % 100003
+    elsif step <= 5
+      set acc = acc - (-step)
+    end
+    set i = i + 1
+  end
+  if acc == 0
+    return 0
+  end
+  return acc + prod
+end
+
+fn promote_and_compare(seed)
+  let one = to_i(seed)
+  let smi_max = 4611686018427387903
+  let smi_min = -4611686018427387904
+  let i64_max = 9223372036854775807
+  let p1 = smi_max + one
+  let p2 = smi_min - one
+  let p3 = -smi_min
+  let p4 = i64_max + one
+  let p5 = -i64_max - one - one
+  let big_prod = (4000000000 * one) * 4000000000 * 1000
+  let back_to_smi = ((p4 + 9) - i64_max) % 17
+  let xs = [10, 20, 30]
+  let idx_pick = xs[back_to_smi % 3]
+  let cmp_ok = p1 > smi_max and p2 < smi_min and p4 >= p1 and p2 <= smi_min and back_to_smi == 10 and p3 == p1 and p1 != p4
+  return [to_s(p1), to_s(p2), to_s(p3), to_s(p4), to_s(p5), to_s(big_prod), to_s(idx_pick), to_s(cmp_ok)]
+end
+
+program
+  let mix = smi_loop_mix(500)
+  let res = promote_and_compare(1)
+  if mix != 29509
+    fail 'unexpected smi_loop_mix: ' + to_s(mix)
+  end
+  let ok_vals = res[0] == '4611686018427387904' and res[1] == '-4611686018427387905' and res[2] == '4611686018427387904' and res[3] == '9223372036854775808' and res[4] == '-9223372036854775809' and res[5] == '16000000000000000000000' and res[6] == '20' and res[7] == 'true'
+  if !ok_vals
+    fail 'unexpected B2 promotion: ' + to_json(res)
+  end
+  says 'PASS: checked i64 overflow and inline SMI'
+end

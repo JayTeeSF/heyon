@@ -1,0 +1,68 @@
+hey-mir 0.1
+language 0.99.388a
+unit application
+source tools/hey_selfc.hey
+source-sha256 dc00065076d34f89eba93574e74719d231b39035e285615cd8cf5f5b3d40cd6c
+hir-sha256 d293b0868e5fb809b920122128143e7aa9c17f16036af6d560e3b9dcb3cec404
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+fn compile_request_require_text(name:str, value:str) -> str
+  block entry
+  binding b1 param name:str
+  binding b2 param value:str
+  if bool value == ""
+  fail str "HeyCompileRequest: " + name + " must not be empty"
+  end
+  ret str value
+  end
+fn compile_request_require_mode(mode:str) -> str
+  block entry
+  binding b3 param mode:str
+  if bool mode == "build" or mode == "run" or mode == "test" or mode == "script" or mode == "package" or mode == "repl-fragment"
+  ret str mode
+  end
+  fail str "HeyCompileRequest: unsupported mode " + mode
+  end
+fn hey_compile_request_canonical(source:str, mode:str, target:str, optimization:str, output:str, executable_specs:bool) -> str
+  block entry
+  binding b4 param source:str
+  binding b5 param mode:str
+  binding b6 param target:str
+  binding b7 param optimization:str
+  binding b8 param output:str
+  binding b9 param executable_specs:bool
+  local b10 checked_source:str = call compile_request_require_text("source", source)
+  local b11 checked_mode:str = call compile_request_require_mode(mode)
+  local b12 checked_target:str = call compile_request_require_text("target", target)
+  local b13 checked_optimization:str = call compile_request_require_text("optimization", optimization)
+  local b14 checked_output:str = call compile_request_require_text("output", output)
+  ret str Json.encode_canonical({ kind: "hey-compile-request-v1", source: checked_source, mode: checked_mode, target: checked_target, optimization: checked_optimization, output: checked_output, executable_specs: executable_specs, frontend: "hey", hir: "hey-hir-0.1", mir: "hey-mir-0.1", consumer: "llvm", })
+  end
+fn hey_compile_request_identity(canonical_request:str) -> str
+  block entry
+  binding b15 param canonical_request:str
+  ret boxed Crypto.sha256_text(canonical_request)
+  end
+fn hey_compile_request_semantic_identity(source:str, mode:str, target:str, optimization:str, executable_specs:bool) -> str
+  block entry
+  binding b16 param source:str
+  binding b17 param mode:str
+  binding b18 param target:str
+  binding b19 param optimization:str
+  binding b20 param executable_specs:bool
+  ret boxed Crypto.sha256_text(hey_compile_request_canonical(source, mode, target, optimization, "<semantic-output>", executable_specs))
+  end
+fn hey_compile_request_artifact_identity(request_identity:str, kind:str, content:str) -> str
+  block entry
+  binding b21 param request_identity:str
+  binding b22 param kind:str
+  binding b23 param content:str
+  ret boxed Crypto.sha256_text("hey-compile-artifact-v1:" + request_identity + ":" + kind + ":" + content)
+  end
+entry main() -> i32
+  block entry
+  local b200 sid:str = call hey_compile_request_semantic_identity("s", "build", "t", "o", false)
+  say str sid
+  end

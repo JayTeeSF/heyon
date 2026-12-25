@@ -1,0 +1,64 @@
+# Intended differences from the old route: the admitted HIR is the reference. Each golden is the ADMITTED output.
+# actor_for_in_receive, actor_self_send_order_across_turns, actor_sleep_then_send, actor_sleeping_turns_park,
+# actor_state_map_update: a slot assigned a Value is declared Value, the join of its assignments (ruling
+# 2026-10-28; no checked narrowing). sleep_boxed_operand, actor_state_map_update: call-site specialisation.
+# gate_differential_corpus.sh checks each program prints the same output as before.
+# 060_callable_suffixes, user_to_f_return_kind_distinct: unannotated parameters with no body constraint are
+# Value under the 2026-10-28 inference rule (the old route took Int from call-site arguments); call-site
+# specialisation in MIR restores the Int instances.
+# range_bound_checked: Value range bounds go through the checked runtime range (the old route reached the counted
+# loop only through its call-site copy count_between_hey_copy); specialisation restores the Int instance.
+# inference: mutual recursion even?/odd? settles on Bool by the call-graph fixpoint (the old route gave Value);
+# `loose(value)` has no body constraint, so it is Value (the old route took Int from its call site).
+# j1 (differential): `half(x)` divides by 2.0; the old route typed x Float from that operator, the 2026-10-28 rule
+# takes no constraint from an overloaded operator, so x is Value (the result is still Float).
+# Call-site specialisation (2026-10-28): every program here whose functions take generic parameters now has
+# typed instances (`@t0.0#Int`) where the old route had Value or a call-site copy. 060_callable_suffixes,
+# user_to_f_return_kind_distinct, inference (loose), range_bound_checked (an Int,Int instance with the counted
+# loop and a String,Int instance with the checked range), boxed_concat_soundness, llvm_bool_call_or_prefix,
+# llvm_multiline_parenthesised_concat, nested_boxed_return_argument and string_relational_llvm.
+specs/conformance/core/060_callable_suffixes.hey	060_callable_suffixes.admitted.hir
+test/fixtures/compiler/user_to_f_return_kind_distinct.hey	user_to_f_return_kind_distinct.admitted.hir
+test/fixtures/compiler/admitted_hir_boundary/inference.hey	inference.admitted.hir
+test/fixtures/differential/j1.hey	j1.admitted.hir
+test/fixtures/differential/range_bound_checked.hey	range_bound_checked.admitted.hir
+test/fixtures/compiler/boxed_concat_soundness.hey	boxed_concat_soundness.admitted.hir
+test/fixtures/compiler/llvm_bool_call_or_prefix.hey	llvm_bool_call_or_prefix.admitted.hir
+test/fixtures/compiler/llvm_multiline_parenthesised_concat.hey	llvm_multiline_parenthesised_concat.admitted.hir
+test/fixtures/compiler/nested_boxed_return_argument.hey	nested_boxed_return_argument.admitted.hir
+test/fixtures/compiler/string_relational_llvm.hey	string_relational_llvm.admitted.hir
+test/fixtures/differential/actor_for_in_receive.hey	actor_for_in_receive.admitted.hir
+test/fixtures/differential/actor_self_send_order_across_turns.hey	actor_self_send_order_across_turns.admitted.hir
+test/fixtures/differential/actor_sleep_then_send.hey	actor_sleep_then_send.admitted.hir
+test/fixtures/differential/actor_sleeping_turns_park.hey	actor_sleeping_turns_park.admitted.hir
+test/fixtures/differential/actor_state_map_update.hey	actor_state_map_update.admitted.hir
+test/fixtures/differential/sleep_boxed_operand.hey	sleep_boxed_operand.admitted.hir
+# procedures: the old route could not take it (LLVM refused positive_or_nothing, typed Int, as not terminating);
+# a function that can end without a return now has a Value result.
+test/fixtures/compiler/admitted_hir_boundary/procedures.hey	procedures.admitted.hir
+# records: the old route copied {name, age} into HIR and LLVM refused it; shorthand is now name: name.
+test/fixtures/compiler/admitted_hir_boundary/records.hey	records.admitted.hir
+# recv_receiver_is_first_arg: account.label(...) naming a declared function is that function applied to the
+# receiver first; the admitted reader refused it (call fact form receiver) and the compile failed.
+test/language_decisions/recv_receiver_is_first_arg.hey	recv_receiver_is_first_arg.admitted.hir
+# updates: the old parser rejected `total %= 4` and the old route copied `x += v` into HIR, which MIR refused;
+# an update of an actor state slot is now `store slot = slot op v`, the operation read from the operation table.
+test/fixtures/compiler/admitted_hir_boundary/updates.hey	updates.admitted.hir
+# function_values: a function named as a value is a reference to its definition; a local or parameter holding
+# one is applied through the value (the old route took it; the admitted reader reported it unported).
+test/fixtures/compiler/admitted_hir_boundary/function_values.hey	function_values.admitted.hir
+# instance_arguments: a call to a specialised instance whose key has several types, written as an argument of
+# another; the old route wrote no instances.
+test/fixtures/compiler/admitted_hir_boundary/instance_arguments.hey	instance_arguments.admitted.hir
+# exposes: a module's named exposes list is its surface, owned by resolution (ruling C15-a); HIR writes nothing for
+# it. The old parser rejected the program.
+test/fixtures/compiler/admitted_hir_boundary/exposes.hey	exposes.admitted.hir
+# for_loops: a closed range between Ints is a counted i64 loop (8f1047a2c), so `for j in 1..limit` is `j:Int in 1..<(limit) + 1`, not the old route boxed Ranges.until loop.
+test/fixtures/compiler/admitted_hir_boundary/for_loops.hey	for_loops.hir
+# Refreshed after run p 2c1e1134a (A4 triage, 2026-10-30). actor_ring_token, actor_send_to_exiting_actor,
+# actor_sleep_then_send, actor_sleeping_turns_park: a read from a list of spawned actors is typed Actor, the learned
+# element type, where it was Value. actor_state_map_update: `stats.has?(key)` resolves to the member the source names
+# (has?), not its `has` twin. procedures: the call statements whose results are dropped carry their `dropped`
+# records (c72b6d2ee).
+test/fixtures/differential/actor_ring_token.hey	actor_ring_token.admitted.hir
+test/fixtures/differential/actor_send_to_exiting_actor.hey	actor_send_to_exiting_actor.admitted.hir

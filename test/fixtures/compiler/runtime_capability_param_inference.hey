@@ -1,0 +1,49 @@
+import 'stdlib:Bytes'
+import 'stdlib:Crypto'
+import 'stdlib:Sync'
+
+fn seal(key, plaintext, aad)
+  return Crypto.encrypt(
+    key,
+    Bytes.from_text(plaintext, 'utf8'),
+    Bytes.from_text(aad, 'utf8')
+  )
+end
+
+fn open(key, sealed, aad)
+  return Crypto.decrypt(
+    key,
+    sealed.nonce,
+    sealed.ciphertext,
+    sealed.tag,
+    Bytes.from_text(aad, 'utf8')
+  )
+end
+
+fn resolve(left, right, clock, revision_id)
+  return Sync.resolve(left, right, nil, clock, revision_id)
+end
+
+program
+  let random = Crypto.random_bytes(32)
+  if !random.ok
+    fail random.error
+  end
+  let sealed = seal(random.value, 'vault-secret', 'vault-a:item-a:password')
+  if !sealed.ok
+    fail sealed.error
+  end
+  let opened = open(random.value, sealed.value, 'vault-a:item-a:password')
+  if !opened.ok or Bytes.decode(opened.value, 'utf8') != 'vault-secret'
+    fail 'runtime capability wrapper lost value/string parameter shapes'
+  end
+
+  let base = Sync.first_revision('password', nil, Sync.clock(1700000000000, 0, 'device-a'), 'base')
+  let left = Sync.edit(base, nil, Sync.clock(1700000000100, 0, 'device-a'), 'left')
+  let right = Sync.edit(base, nil, Sync.clock(1700000000100, 0, 'device-b'), 'right')
+  let merged = resolve(left, right, Sync.clock(1700000000200, 0, 'device-a'), 'resolved-string-id')
+  if merged.revision_id != 'resolved-string-id'
+    fail 'runtime capability wrapper lost string revision id'
+  end
+  says 'runtime_capability_param_inference=true'
+end

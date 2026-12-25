@@ -1,0 +1,46 @@
+# Validate persistent-reactor accounting emitted at runtime shutdown.
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+private fn stats_from(path)
+  let lines = Text.split(Files.read_text(path), "\n")
+  for line in lines
+    if Text.starts_with?(line, 'HEY_REACTOR_STATS ')
+      let pfx = len('HEY_REACTOR_STATS ')
+      return Json.decode(Text.slice(line, pfx, len(line) - pfx))
+    end
+  end
+  fail 'missing HEY_REACTOR_STATS line in ' + path
+end
+
+private fn require_zero_leaks(stats, expected_completions, label)
+  if stats.active_registrations != 0
+    fail label + ' left active reactor registrations'
+  end
+  if stats.register_calls <= 0 or stats.register_calls != stats.unregister_calls
+    fail label + ' reactor register/unregister accounting was unbalanced'
+  end
+  if stats.peak_registrations <= 0 or stats.wait_calls <= 0
+    fail label + ' did not exercise the persistent native wait queue'
+  end
+  if stats.completions != expected_completions
+    fail label + ' completed ' + stats.completions + ' requests instead of ' + expected_completions
+  end
+  if stats.backend != 'epoll' and stats.backend != 'kqueue' and stats.backend != 'poll'
+    fail label + ' reported an unknown readiness backend'
+  end
+end
+
+program
+  let args = argv()
+  if len(args) != 4
+    fail 'usage: check_reactor_stats STRESS_ERR STRESS_COMPLETIONS SHUTDOWN_ERR SHUTDOWN_COMPLETIONS'
+  end
+  let stress = stats_from(args[0])
+  let shutdown = stats_from(args[2])
+  let checked_stress = require_zero_leaks(stress, Text.parse_int(args[1]), 'stress')
+  let checked_shutdown = require_zero_leaks(shutdown, Text.parse_int(args[3]), 'shutdown')
+  says 'persistent reactor accounting ok backends=' + stress.backend + ',' + shutdown.backend
+end

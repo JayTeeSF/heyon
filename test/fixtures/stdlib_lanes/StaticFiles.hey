@@ -1,0 +1,60 @@
+# Every public member of stdlib StaticFiles, printed identically on the three lanes. The public root is argv[0];
+# result paths are absolute, so only derived booleans about them are printed.
+import 'stdlib:StaticFiles'
+import 'stdlib:Files'
+import 'stdlib:Json'
+
+program
+  let args = argv()
+  let root = args[0]
+  let nested = Files.join(root, 'assets')
+  let made = Files.ensure_dir(nested)
+  let wrote_top = Files.write_text(Files.join(root, 'public-ok.txt'), 'ok')
+  let wrote_nested = Files.write_text(Files.join(nested, 'app.js'), 'console.log(1)')
+
+  let good = StaticFiles.resolve(root, '/public-ok.txt?cache=1')
+  says good.ok
+  says good.status
+  says good.leaf
+  says good.path == Files.join(root, 'public-ok.txt')
+
+  let deep = StaticFiles.resolve(root, '///assets/app.js')
+  says deep.ok
+  says deep.leaf
+
+  let parent = StaticFiles.resolve(root, '../secret.txt')
+  says Json.encode(parent)
+  let dot = StaticFiles.resolve(root, './public-ok.txt')
+  says Json.encode(dot)
+  let hidden = StaticFiles.resolve(root, '/.env')
+  says Json.encode(hidden)
+  let backslash = StaticFiles.resolve(root, 'dir\\secret.txt')
+  says Json.encode(backslash)
+  let encoded = StaticFiles.resolve(root, '%2e%2e/secret.txt')
+  says Json.encode(encoded)
+  let colon = StaticFiles.resolve(root, 'c:/secret.txt')
+  says Json.encode(colon)
+  let empty = StaticFiles.resolve(root, '')
+  says Json.encode(empty)
+  let slashes = StaticFiles.resolve(root, '///')
+  says Json.encode(slashes)
+  let missing = StaticFiles.resolve(root, 'missing.txt')
+  says missing.ok
+  says missing.status
+  says missing.reason
+  says missing.path == Files.join(root, 'missing.txt')
+  let directory = StaticFiles.resolve(root, 'assets')
+  says directory.status
+
+  let loaded = StaticFiles.read(root, '/public-ok.txt?cache=1')
+  says loaded.ok
+  says loaded.status
+  says loaded.leaf
+  says loaded.body
+  let loaded_nested = StaticFiles.read(root, 'assets/app.js')
+  says loaded_nested.body
+  says Json.encode(StaticFiles.read(root, '/.hidden'))
+  let unread = StaticFiles.read(root, 'missing.txt')
+  says unread.status
+  says unread.reason
+end

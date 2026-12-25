@@ -1,0 +1,23 @@
+import 'stdlib:Jobs'
+worker DurableDouble(message)
+  return message.value * 2
+end
+
+program
+  let Durable = Jobs.define(
+    'DurableCompilerLane',
+    DurableDouble,
+    count: 1,
+    capacity: 8,
+    result_capacity: 8,
+    idempotency_capacity: 8,
+    journal_path: 'build/regression-durable-jobs-product-lanes/durable.jsonl',
+    journal_compact_after: 4
+  )
+  let receipt = Durable.enqueue({idempotency_key: 'double-21', value: 21})
+  let outcome = Jobs.result(Durable, receipt, 1000)
+  says receipt.duplicate
+  says outcome.value
+  says Durable.status().replayed
+  Durable.stop()
+end

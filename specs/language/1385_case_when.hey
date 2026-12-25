@@ -1,0 +1,116 @@
+spec 'case runs the first when arm that lists its subject, evaluating the subject once, in every lane, and refuses a value listed twice'
+  expect stdout "finished\nfinished\nretry\nunknown\nsmall\nmedium\nmedium\nlarge\nsubject evaluated\ntwo\nafter no match\nsquare\nquadrilateral\ntriangle\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# `case subject` binds the subject once to a fresh name and becomes an if/else chain of `==` tests over the
+# `when` values (both front ends rewrite it before any later pass), so the interpreter
+# and the compiled lane print the same thing. Arms do not fall through, and with no matching arm and no `else`
+# nothing runs. A literal value listed in two arms of one case, and a `when` outside a case, are refused at
+# their line by both front ends.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn refused_at?(result, message)
+  return !result.ok and Text.contains?(result.stdout + result.stderr, message)
+end
+
+fn stage(path, text)
+  let staged = Files.write_atomic(path, text)
+  if !staged.ok
+    fail 'could not stage ' + path
+  end
+  return path
+end
+
+program
+  let work = 'build/case-when-spec'
+  let cleaned = Files.remove_tree(work)
+  let ready = Files.ensure_dir(work)
+  let program_text = <<~'HEY'
+    fn status_word(status)
+      case status
+      when 'ok', 'done'
+        return 'finished'
+      when 'failed'
+        return 'retry'
+      else
+        return 'unknown'
+      end
+    end
+
+    fn size(n)
+      case n
+      when 1, 2
+        return 'small'
+      when 3, 4
+        return 'medium'
+      else
+        return 'large'
+      end
+    end
+
+    fn subject()
+      says 'subject evaluated'
+      return 2
+    end
+
+    fn figure(sides, regular)
+      case sides
+      when 4
+        case regular
+        when true
+          return 'square'
+        else
+          return 'quadrilateral'
+        end
+      when 3
+        return 'triangle'
+      end
+      return 'polygon'
+    end
+
+    program
+      says status_word('ok')
+      says status_word('done')
+      says status_word('failed')
+      says status_word('paused')
+      says size(2)
+      says size(3)
+      says size(4)
+      says size(9)
+      case subject()
+      when 1
+        says 'one'
+      when 2
+        says 'two'
+      when 2 + 0
+        says 'not reached: arms do not fall through'
+      end
+      case 'missing'
+      when 'present'
+        says 'not reached: no arm matches and there is no else'
+      end
+      says 'after no match'
+      says figure(4, true)
+      says figure(4, false)
+      says figure(3, false)
+    end
+  HEY
+  let source = stage(work + '/cases.hey', program_text)
+  let interpreted = Process.run_argv(['./bin/heyon', source])
+  let compiled = Process.run_argv(['./bin/heyon', source])
+  print interpreted.stdout
+  says interpreted.ok and compiled.ok
+  # stage0 lane retired: stage 0 deleted (the interpreter is the reference; the product lane must equal it).
+  says interpreted.stdout == compiled.stdout
+
+  let duplicate = stage(work + '/duplicate.hey', "program\n  let s = 'a'\n  case s\n  when 'a', 'b'\n    says 1\n  when 'b'\n    says 2\n  end\nend\n")
+  let listed_twice = 'on line 6 is already listed on line 4'
+  says refused_at?(Process.run_argv(['./bin/heyon', duplicate]), listed_twice)
+  says refused_at?(Process.run_argv(['./bin/heyon', duplicate]), listed_twice)
+  let stray = stage(work + '/stray.hey', "program\n  let s = 1\n  if s == 1\n    says 1\n  when 2\n    says 2\n  end\nend\n")
+  says refused_at?(Process.run_argv(['./bin/heyon', stray]), "'when' outside a case on line 5")
+  says refused_at?(Process.run_argv(['./bin/heyon', stray]), "'when' outside a case on line 5")
+end

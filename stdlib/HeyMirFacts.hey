@@ -1,0 +1,4187 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: indexed SSA integer facts, incremental worker facts, escape/borrow summaries, region scopes, and Perceus uniqueness facts
+import 'HeyHirTypes.hey'
+import 'HeyIr.hey'
+import 'HeyIntRanges.hey'
+
+private fn facts_NODE_UNKNOWN()
+  return -1
+end
+
+private fn facts_NODE_SEED_RANGE()
+  return -2
+end
+
+private fn facts_NODE_JOIN()
+  return -3
+end
+
+private fn facts_NODE_COPY()
+  return -4
+end
+
+private fn facts_NODE_CMP_CLAMP()
+  return -5
+end
+
+private fn facts_NODE_FIXED_SUMMARY()
+  return -6
+end
+
+private fn facts_RAW_PARAM()
+  return -1
+end
+
+private fn facts_RAW_PHI()
+  return -2
+end
+
+private fn facts_RAW_RETURN()
+  return -3
+end
+
+private fn facts_checked(result)
+  if !result.ok
+    fail result.error
+  end
+  return result.value
+end
+
+private fn facts_target_insert(targets, target, summary)
+  if target.unit < 0 or target.id < 0
+    fail 'MIR function target requires nonnegative identities'
+  end
+  if HeyIr.target_has?(targets, target)
+    fail 'MIR target has multiple definitions'
+  end
+  return HeyIr.target_put(targets, target, summary)
+end
+
+private fn facts_target(targets, target)
+  return HeyIr.target_get(targets, target)
+end
+
+private fn facts_valid_scope_ref?(scope_ref)
+  if scope_ref == nil or type(scope_ref) != 'object'
+    return false
+  end
+  return has?(scope_ref, 'unit_id') and has?(scope_ref, 'scope_id')
+end
+
+private fn facts_scope_get(scope_table, scope_ref)
+  if !facts_valid_scope_ref?(scope_ref)
+    return nil
+  end
+  return HeyIr.grid_get(scope_table.grid, scope_ref.unit_id, scope_ref.scope_id)
+end
+
+private fn facts_scope_table(module_ir)
+  let grid = HeyIr.grid_empty()
+  if !has?(module_ir, 'scopes') or type(module_ir.scopes) != 'array'
+    return {grid: grid, count: 0}
+  end
+  let count = 0
+  for scope in module_ir.scopes
+    if type(scope) == 'object' and has?(scope, 'id') and facts_valid_scope_ref?(scope.id)
+      let sid = scope.id
+      if !HeyIr.grid_has?(grid, sid.unit_id, sid.scope_id)
+        set count = count + 1
+      end
+      set grid = HeyIr.grid_put(grid, sid.unit_id, sid.scope_id, scope)
+    end
+  end
+  return {grid: grid, count: count}
+end
+
+private fn facts_scope_ancestors(scope_table, scope_ref)
+  let first = facts_scope_get(scope_table, scope_ref)
+  if first == nil
+    if scope_ref != nil
+      return [scope_ref]
+    end
+    return []
+  end
+  let reversed = []
+  let current = scope_ref
+  let steps = 0
+  let limit = scope_table.count + 1
+  while current != nil and steps < limit
+    set reversed = push(reversed, current)
+    let entry = facts_scope_get(scope_table, current)
+    if entry != nil
+      set current = entry.parent
+    else
+      set current = nil
+    end
+    set steps = steps + 1
+  end
+  let ordered = []
+  let idx = len(reversed)
+  while idx > 0
+    set idx = idx - 1
+    set ordered = push(ordered, reversed[idx])
+  end
+  return ordered
+end
+
+private fn facts_scope_lca(scope_table, left_ref, right_ref)
+  if left_ref == nil
+    return right_ref
+  end
+  if right_ref == nil or left_ref == right_ref
+    return left_ref
+  end
+  let left_chain = facts_scope_ancestors(scope_table, left_ref)
+  let right_chain = facts_scope_ancestors(scope_table, right_ref)
+  let limit = len(left_chain)
+  if len(right_chain) < limit
+    set limit = len(right_chain)
+  end
+  let common = nil
+  let i = 0
+  while i < limit and left_chain[i] == right_chain[i]
+    set common = left_chain[i]
+    set i = i + 1
+  end
+  return common
+end
+
+private fn facts_scope_strictly_inside?(scope_table, inner_ref, outer_ref)
+  if inner_ref == nil or outer_ref == nil or inner_ref == outer_ref
+    return false
+  end
+  for ancestor in facts_scope_ancestors(scope_table, inner_ref)
+    if ancestor == outer_ref
+      return true
+    end
+  end
+  return false
+end
+
+private fn facts_phys_obj(attributes)
+  if type(attributes) == 'object' and has?(attributes, 'physical') and type(attributes.physical) == 'object'
+    return attributes.physical
+  end
+  return nil
+end
+
+private fn facts_closed_inplace_left_reuse?(op)
+  return op.op == HeyIr.OP_REUSE() and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_ADD()
+end
+
+private fn facts_ext_link_for_attrs(ext_links, attributes)
+  if ext_links == nil or type(attributes) != 'object' or !has?(attributes, 'target')
+    return nil
+  end
+  return facts_target(ext_links, attributes.target)
+end
+
+private fn facts_op_kind(op_id, attributes, ext_links)
+  let phys = facts_phys_obj(attributes)
+  if phys != nil
+    if (has?(phys, 'publishes') and phys.publishes == true) or (has?(phys, 'effects') and HeyIr.opt_bool(phys.effects, 'publishes', false))
+      return HeyIr.FK_PUBLISH()
+    end
+    let pfk = HeyIr.opt_int(phys, 'fkind', 0)
+    if pfk > 0
+      return pfk
+    end
+  end
+  if op_id == HeyIr.OP_LENGTH()
+    return HeyIr.FK_LENGTH()
+  elsif op_id == HeyIr.OP_CONTAINER_PUSH()
+    return HeyIr.FK_PUSH()
+  elsif op_id == HeyIr.OP_CONTAINER_PUT()
+    return HeyIr.FK_PUT()
+  elsif op_id == HeyIr.OP_ARRAY_SEED() or op_id == HeyIr.OP_OBJECT_SEED()
+    return HeyIr.FK_SEED()
+  elsif op_id == HeyIr.OP_ITER_BEGIN() or op_id == HeyIr.OP_ITER_CURRENT() or op_id == HeyIr.OP_INDEX() or op_id == HeyIr.OP_PROPERTY_READ() or op_id == HeyIr.OP_CONTAINER_DELETE()
+    return HeyIr.FK_PROJECTION()
+  elsif op_id == HeyIr.OP_SLICE()
+    return HeyIr.FK_SLICE()
+  elsif op_id == HeyIr.OP_VALUE_TYPE() or op_id == HeyIr.OP_CONTAINER_KEYS()
+    return HeyIr.FK_FRESH()
+  elsif op_id == HeyIr.OP_CONTAINER_HAS() or op_id == HeyIr.OP_ITER_ADVANCE() or op_id == HeyIr.OP_VALUE_TO_I64() or op_id == HeyIr.OP_TRUTHY()
+    return HeyIr.FK_BORROW_OBS()
+  end
+  if phys != nil and has?(phys, 'effects') and HeyIr.opt_bool(phys.effects, 'fresh', false)
+    return HeyIr.FK_FRESH()
+  end
+  let ext_link = facts_ext_link_for_attrs(ext_links, attributes)
+  if ext_link != nil and has?(ext_link, 'extern_abi') and ext_link.extern_abi != nil
+    return HeyIr.opt_int(ext_link.extern_abi, 'fkind', 0)
+  end
+  return HeyIr.FK_NONE()
+end
+
+private fn facts_node_op_kind(node)
+  let k = facts_op_kind(node.op, node.attributes, nil)
+  if k != HeyIr.FK_NONE()
+    return k
+  end
+  if has?(node, 'ext_link') and node.ext_link != nil and has?(node.ext_link, 'extern_abi') and node.ext_link.extern_abi != nil
+    return HeyIr.opt_int(node.ext_link.extern_abi, 'fkind', 0)
+  end
+  return HeyIr.FK_NONE()
+end
+
+private fn facts_is_identity_stringify?(op, values, ext_links)
+  if len(op.operands) != 1
+    return false
+  end
+  let phys = facts_phys_obj(op.attributes)
+  if phys != nil and (op.op == HeyIr.OP_CONVERT() or op.op == HeyIr.OP_STRINGIFY()) and !phys.effects.may_fail and !phys.effects.allocates and phys.operand_representations[0] == phys.result_representation
+    return true
+  end
+  if op.op == HeyIr.OP_STRINGIFY()
+    return values[op.operands[0]].type == HeyHirTypes.TY_STRING()
+  end
+  let ext_link = facts_ext_link_for_attrs(ext_links, op.attributes)
+  if ext_link != nil and has?(ext_link, 'extern_abi') and ext_link.extern_abi != nil and ext_link.extern_abi.intrinsic_op == HeyIr.OP_STRINGIFY()
+    return values[op.operands[0]].type == HeyHirTypes.TY_STRING()
+  end
+  return false
+end
+
+private fn facts_modulo_range(left, right)
+  return HeyIntRanges.modulo(left, right)
+end
+
+private fn facts_int_or_dyn_rep?(rep)
+  return rep == HeyIr.REP_I64() or rep == HeyIr.REP_MANAGED_INT() or rep == HeyIr.REP_DYNAMIC()
+end
+
+private fn facts_unwrap_convert_ok?(function, cur, op)
+  let same_int = function.values[cur].type != HeyHirTypes.TY_INT() or function.values[op.operands[0]].type == HeyHirTypes.TY_INT()
+  if !same_int
+    return false
+  end
+  let phys = facts_phys_obj(op.attributes)
+  if phys == nil
+    return true
+  end
+  let from_r = phys.operand_representations[0]
+  let to_r = phys.result_representation
+  if from_r == to_r and !phys.effects.may_fail and !phys.effects.allocates
+    return true
+  end
+  if facts_int_or_dyn_rep?(from_r) and facts_int_or_dyn_rep?(to_r)
+    return !(from_r == HeyIr.REP_DYNAMIC() and to_r == HeyIr.REP_I64() and HeyIr.opt_bool(phys, 'range_bound', false))
+  end
+  return false
+end
+
+private fn facts_unwrap_value(function, vid)
+  let cur = vid
+  let steps = 0
+  while steps < 8
+    let defn = function.definitions[cur]
+    if defn.position < 0
+      return cur
+    end
+    let op = function.blocks[defn.block].operations[defn.position]
+    if (op.op == HeyIr.OP_TRUTHY() or op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN()) and len(op.operands) >= 1
+      set cur = op.operands[0]
+      set steps = steps + 1
+    elsif op.op == HeyIr.OP_CONVERT() and len(op.operands) == 1 and facts_unwrap_convert_ok?(function, cur, op)
+      set cur = op.operands[0]
+      set steps = steps + 1
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn facts_negate_rel(rel)
+  if rel == HeyHirTypes.OP_LESS()
+    return HeyHirTypes.OP_GREATER_EQUAL()
+  elsif rel == HeyHirTypes.OP_LESS_EQUAL()
+    return HeyHirTypes.OP_GREATER()
+  elsif rel == HeyHirTypes.OP_GREATER()
+    return HeyHirTypes.OP_LESS_EQUAL()
+  elsif rel == HeyHirTypes.OP_GREATER_EQUAL()
+    return HeyHirTypes.OP_LESS()
+  elsif rel == HeyHirTypes.OP_EQUAL()
+    return HeyHirTypes.OP_NOT_EQUAL()
+  elsif rel == HeyHirTypes.OP_NOT_EQUAL()
+    return HeyHirTypes.OP_EQUAL()
+  end
+  return 0
+end
+
+private fn facts_flip_rel(rel)
+  if rel == HeyHirTypes.OP_LESS()
+    return HeyHirTypes.OP_GREATER()
+  elsif rel == HeyHirTypes.OP_LESS_EQUAL()
+    return HeyHirTypes.OP_GREATER_EQUAL()
+  elsif rel == HeyHirTypes.OP_GREATER()
+    return HeyHirTypes.OP_LESS()
+  elsif rel == HeyHirTypes.OP_GREATER_EQUAL()
+    return HeyHirTypes.OP_LESS_EQUAL()
+  elsif rel == HeyHirTypes.OP_EQUAL() or rel == HeyHirTypes.OP_NOT_EQUAL()
+    return rel
+  end
+  return 0
+end
+
+private fn facts_ord_rel?(op_id)
+  return (op_id >= HeyHirTypes.OP_LESS() and op_id <= HeyHirTypes.OP_GREATER_EQUAL()) or op_id == HeyHirTypes.OP_EQUAL() or op_id == HeyHirTypes.OP_NOT_EQUAL()
+end
+
+private fn facts_extract_int_cmp(function, raw_cond, want_true)
+  let cond_v = facts_unwrap_value(function, raw_cond)
+  let neg = !want_true
+  let nsteps = 0
+  while nsteps < 4
+    let ndef = function.definitions[cond_v]
+    if ndef.position >= 0
+      let nop = function.blocks[ndef.block].operations[ndef.position]
+      if nop.op == HeyIr.OP_UNARY() and len(nop.operands) == 1 and type(nop.attributes) == 'object' and has?(nop.attributes, 'operator') and nop.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT()
+        set cond_v = facts_unwrap_value(function, nop.operands[0])
+        set neg = !neg
+        set nsteps = nsteps + 1
+      else
+        set nsteps = 4
+      end
+    else
+      set nsteps = 4
+    end
+  end
+  let cdef = function.definitions[cond_v]
+  if cdef.position >= 0
+    let cop = function.blocks[cdef.block].operations[cdef.position]
+    if cop.op == HeyIr.OP_BINARY() and len(cop.operands) == 2 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator')
+      let op_id = cop.attributes.operator
+      if facts_ord_rel?(op_id)
+        let v0 = facts_unwrap_value(function, cop.operands[0])
+        let v1 = facts_unwrap_value(function, cop.operands[1])
+        if function.values[v0].type == HeyHirTypes.TY_INT() and function.values[v1].type == HeyHirTypes.TY_INT()
+          let eff_rel = op_id
+          if neg
+            set eff_rel = facts_negate_rel(op_id)
+          end
+          return {lhs: v0, rhs: v1, rel: eff_rel}
+        end
+      end
+    end
+  end
+  return nil
+end
+
+private fn facts_find_phi_pos(blk, phi_id)
+  for pi in 0..<len(blk.parameters)
+    if blk.parameters[pi] == phi_id
+      return pi
+    end
+  end
+  return -1
+end
+
+private fn facts_live_join_input(function, cur_join, cur_pidx, want_true)
+  let jpreds = function.predecessors[cur_join]
+  if len(jpreds) != 2
+    return nil
+  end
+  let in0 = jpreds[0]
+  let in1 = jpreds[1]
+  let b0 = function.blocks[in0.block]
+  let b1 = function.blocks[in1.block]
+  let arg0 = b0.terminator.edges[in0.edge].arguments[cur_pidx]
+  let arg1 = b1.terminator.edges[in1.edge].arguments[cur_pidx]
+  let dead0 = b0.terminator.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(b0.terminator.operands) == 1 and facts_unwrap_value(function, arg0) == facts_unwrap_value(function, b0.terminator.operands[0]) and ((want_true and in0.edge == 1) or (!want_true and in0.edge == 0))
+  let dead1 = b1.terminator.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(b1.terminator.operands) == 1 and facts_unwrap_value(function, arg1) == facts_unwrap_value(function, b1.terminator.operands[0]) and ((want_true and in1.edge == 1) or (!want_true and in1.edge == 0))
+  if dead0 and !dead1
+    return {pred: in1, arg: arg1}
+  elsif dead1 and !dead0
+    return {pred: in0, arg: arg0}
+  end
+  return nil
+end
+
+private fn facts_false_flags(count)
+  let out = []
+  for _ in 0..<count
+    set out = push(out, false)
+  end
+  return out
+end
+
+private fn facts_step_short_circuit_join(function, pred_blk_id, param_idx, want_true, cond_depth, init_visited)
+  let visited = init_visited
+  let cur_join = pred_blk_id
+  let cur_pidx = param_idx
+  let join_steps = 0
+  while join_steps < 8 and cond_depth < 8 and !visited[cur_join]
+    set visited = put(visited, cur_join, true)
+    let live = facts_live_join_input(function, cur_join, cur_pidx, want_true)
+    if live == nil
+      return {stepped: false, visited: visited, cmp: nil, next_blk: -1}
+    end
+    let jcmp = facts_extract_int_cmp(function, live.arg, want_true)
+    if jcmp != nil
+      return {stepped: true, visited: visited, cmp: jcmp, next_blk: live.pred.block}
+    end
+    let arg_u = facts_unwrap_value(function, live.arg)
+    let adef = function.definitions[arg_u]
+    let next_blk = function.blocks[live.pred.block]
+    if adef.block == live.pred.block and adef.position == -1 and next_blk.terminator.op == HeyIr.TERM_BRANCH() and len(function.predecessors[live.pred.block]) == 2
+      let next_pidx = facts_find_phi_pos(next_blk, arg_u)
+      if next_pidx < 0
+        return {stepped: false, visited: visited, cmp: nil, next_blk: -1}
+      end
+      set cur_join = live.pred.block
+      set cur_pidx = next_pidx
+      set join_steps = join_steps + 1
+    else
+      return {stepped: true, visited: visited, cmp: nil, next_blk: live.pred.block}
+    end
+  end
+  return {stepped: false, visited: visited, cmp: nil, next_blk: -1}
+end
+
+private fn facts_step_dominating_cond_cmp(function, pblk, pred, term, cond_depth, visited)
+  let want_true = pred.edge == 0
+  let direct = facts_extract_int_cmp(function, term.operands[0], want_true)
+  if direct != nil
+    return {stepped: true, cmp: direct, next_blk: pred.block, visited: visited}
+  end
+  let cond_phi = facts_unwrap_value(function, term.operands[0])
+  let cdef = function.definitions[cond_phi]
+  if cdef.block != pred.block or cdef.position != -1 or len(function.predecessors[pred.block]) != 2
+    return {stepped: false, cmp: nil, next_blk: -1, visited: visited}
+  end
+  let param_idx = facts_find_phi_pos(pblk, cond_phi)
+  if param_idx < 0
+    return {stepped: false, cmp: nil, next_blk: -1, visited: visited}
+  end
+  return facts_step_short_circuit_join(function, pred.block, param_idx, want_true, cond_depth, visited)
+end
+
+private fn facts_dominating_int_cmps(function, block_id)
+  let out = []
+  let cur = block_id
+  let steps = 0
+  let cond_depth = 0
+  let limit = len(function.blocks)
+  let visited = facts_false_flags(limit)
+  while steps < limit and cond_depth < 8 and !visited[cur]
+    set visited = put(visited, cur, true)
+    if len(function.predecessors[cur]) != 1
+      return out
+    end
+    let pred = function.predecessors[cur][0]
+    let pblk = function.blocks[pred.block]
+    let term = pblk.terminator
+    if term.op == HeyIr.TERM_BRANCH() and len(term.edges) == 1
+      set cur = pred.block
+      set steps = steps + 1
+    elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1
+      let sj = facts_step_dominating_cond_cmp(function, pblk, pred, term, cond_depth, visited)
+      set visited = sj.visited
+      if !sj.stepped
+        return out
+      end
+      if sj.cmp != nil
+        set out = push(out, sj.cmp)
+        set cond_depth = cond_depth + 1
+      end
+      set cur = sj.next_blk
+      set steps = steps + 1
+    else
+      return out
+    end
+  end
+  return out
+end
+
+private fn facts_clamp_cmp_eq_ne(low, high, rel, bound_range)
+  if rel == HeyHirTypes.OP_EQUAL()
+    if bound_range.min != nil and (low == nil or bound_range.min > low)
+      set low = bound_range.min
+    end
+    if bound_range.max != nil and (high == nil or bound_range.max < high)
+      set high = bound_range.max
+    end
+  elsif rel == HeyHirTypes.OP_NOT_EQUAL() and bound_range.min != nil and bound_range.max != nil and bound_range.min == bound_range.max
+    let c_val = bound_range.min
+    if low != nil and low == c_val
+      set low = c_val + 1
+    end
+    if high != nil and high == c_val
+      set high = c_val - 1
+    end
+  end
+  return {low: low, high: high}
+end
+
+private fn facts_clamp_cmp_range_mode(src_range, rel, bound_range, allow_dead_witness)
+  if src_range == nil or bound_range == nil
+    return nil
+  elsif HeyIntRanges.empty?(src_range) or HeyIntRanges.empty?(bound_range)
+    return HeyIntRanges.empty()
+  end
+  let low = src_range.min
+  let high = src_range.max
+  if rel == HeyHirTypes.OP_LESS() and bound_range.max != nil
+    let cap = bound_range.max - 1
+    if high == nil or cap < high
+      set high = cap
+    end
+  elsif rel == HeyHirTypes.OP_LESS_EQUAL() and bound_range.max != nil
+    let cap = bound_range.max
+    if high == nil or cap < high
+      set high = cap
+    end
+  elsif rel == HeyHirTypes.OP_GREATER() and bound_range.min != nil
+    let flr = bound_range.min + 1
+    if low == nil or flr > low
+      set low = flr
+    end
+  elsif rel == HeyHirTypes.OP_GREATER_EQUAL() and bound_range.min != nil
+    let flr = bound_range.min
+    if low == nil or flr > low
+      set low = flr
+    end
+  else
+    let eq_ne = facts_clamp_cmp_eq_ne(low, high, rel, bound_range)
+    set low = eq_ne.low
+    set high = eq_ne.high
+  end
+  if low != nil and high != nil and low > high
+    if allow_dead_witness
+      return HeyIntRanges.make(low, low)
+    end
+    return HeyIntRanges.empty()
+  end
+  return HeyIntRanges.make(low, high)
+end
+
+private fn facts_select_ext_overload(ext_link, operation, function)
+  if !has?(ext_link, 'extern_abi') or ext_link.extern_abi == nil
+    return ext_link
+  end
+  let overloads = HeyIr.opt_array(ext_link.extern_abi, 'overloads')
+  let argc = len(operation.operands)
+  for ov in overloads
+    if len(ov.param_types) == argc
+      let matched = true
+      for i in 0..<argc
+        let pt = ov.param_types[i]
+        let at = function.values[operation.operands[i]].type
+        if pt != HeyHirTypes.TY_VALUE() and pt != at
+          set matched = false
+        end
+      end
+      if matched
+        return {...ext_link, extern_abi: ov}
+      end
+    end
+  end
+  return ext_link
+end
+
+private fn facts_build_call_node(operation, function, offset, targets, ext_links, clean_facts, include_ranges)
+  let res_t = function.values[operation.result].type
+  let summary = facts_target(targets, operation.attributes.target)
+  if summary != nil
+    return {node: {op: facts_NODE_COPY(), raw_op: operation.op, type: res_t, attributes: operation.attributes, position: 0}, deps: [summary]}
+  end
+  let clean_fn = facts_target(clean_facts, operation.attributes.target)
+  if clean_fn != nil
+    if include_ranges
+      return {node: {op: facts_NODE_FIXED_SUMMARY(), raw_op: operation.op, type: res_t, attributes: operation.attributes, position: 0, fixed_range: clean_fn.result_range, fixed_rbounds: clean_fn.result_range_bounds}, deps: []}
+    end
+    return {node: {op: facts_NODE_FIXED_SUMMARY(), raw_op: operation.op, type: res_t, attributes: operation.attributes, position: 0}, deps: []}
+  end
+  let raw_ext = facts_target(ext_links, operation.attributes.target)
+  if raw_ext != nil
+    let ext_link = facts_select_ext_overload(raw_ext, operation, function)
+    let node = {op: operation.op, raw_op: operation.op, type: res_t, attributes: operation.attributes, position: 0, ext_link: ext_link}
+    if has?(ext_link, 'extern_abi') and ext_link.extern_abi != nil and ext_link.extern_abi.fkind == HeyIr.FK_LENGTH() and len(operation.operands) >= 1
+      set node = {...node, recv_type: function.values[operation.operands[0]].type}
+    end
+    let deps = []
+    for operand in operation.operands
+      set deps = push(deps, offset + operand)
+    end
+    return {node: node, deps: deps}
+  end
+  return {node: {op: facts_NODE_UNKNOWN(), raw_op: operation.op, type: res_t, attributes: operation.attributes, position: 0}, deps: []}
+end
+
+private fn facts_build_int_convert_node(function, offset, block, base_node, src_vid)
+  let src_root = facts_unwrap_value(function, src_vid)
+  let dom_cmps = facts_dominating_int_cmps(function, block.id)
+  let clamp_rels = []
+  let clamp_deps = [offset + src_vid]
+  for dc in dom_cmps
+    if src_root == dc.lhs
+      set clamp_rels = push(clamp_rels, dc.rel)
+      set clamp_deps = push(clamp_deps, offset + dc.rhs)
+    elsif src_root == dc.rhs
+      set clamp_rels = push(clamp_rels, facts_flip_rel(dc.rel))
+      set clamp_deps = push(clamp_deps, offset + dc.lhs)
+    end
+  end
+  if len(clamp_rels) > 0
+    return {node: {...base_node, op: facts_NODE_CMP_CLAMP(), clamp_rels: clamp_rels}, deps: clamp_deps}
+  end
+  return {node: {...base_node, op: facts_NODE_COPY()}, deps: [offset + src_vid]}
+end
+
+private fn facts_int_or_box_array?(ty)
+  return ty == HeyHirTypes.TY_INT_ARRAY() or ty == HeyHirTypes.TY_ARRAY()
+end
+
+private fn facts_build_op_node(function, offset, value, definition, block, targets, ext_links, clean_facts, include_ranges)
+  let operation = block.operations[definition.position]
+  let base_node = {op: operation.op, raw_op: operation.op, type: value.type, attributes: operation.attributes, position: definition.position}
+  if operation.op == HeyIr.OP_CALL()
+    let built = facts_build_call_node(operation, function, offset, targets, ext_links, clean_facts, include_ranges)
+    return {node: {...built.node, position: definition.position}, deps: built.deps}
+  end
+  let int_ty = HeyHirTypes.TY_INT()
+  if include_ranges and operation.op == HeyIr.OP_CONVERT() and len(operation.operands) == 1 and value.type == int_ty and function.values[operation.operands[0]].type == int_ty
+    return facts_build_int_convert_node(function, offset, block, base_node, operation.operands[0])
+  end
+  if (operation.op == HeyIr.OP_MOVE() or operation.op == HeyIr.OP_RETAIN()) and len(operation.operands) >= 1 and value.type == int_ty
+    return {node: {...base_node, op: facts_NODE_COPY()}, deps: [offset + operation.operands[0]]}
+  elsif (operation.op == HeyIr.OP_CONVERT() or operation.op == HeyIr.OP_MOVE() or operation.op == HeyIr.OP_RETAIN()) and len(operation.operands) >= 1 and facts_int_or_box_array?(value.type) and facts_int_or_box_array?(function.values[operation.operands[0]].type)
+    return {node: {...base_node, op: facts_NODE_COPY()}, deps: [offset + operation.operands[0]]}
+  end
+  let deps = []
+  for operand in operation.operands
+    set deps = push(deps, offset + operand)
+  end
+  let ext_link = facts_ext_link_for_attrs(ext_links, operation.attributes)
+  if (operation.op == HeyIr.OP_INDEX() or facts_op_kind(operation.op, operation.attributes, ext_links) == HeyIr.FK_LENGTH()) and len(operation.operands) >= 1
+    return {node: {...base_node, recv_type: function.values[operation.operands[0]].type, ext_link: ext_link}, deps: deps}
+  end
+  if ext_link != nil
+    return {node: {...base_node, ext_link: ext_link}, deps: deps}
+  end
+  return {node: base_node, deps: deps}
+end
+
+private fn facts_build_fn_nodes(function, offset, targets, ext_links, clean_facts, include_ranges, init_nodes, init_inputs)
+  let nodes = init_nodes
+  let inputs = init_inputs
+  for value in function.values
+    let definition = function.definitions[value.id]
+    let block = function.blocks[definition.block]
+    if definition.position == -2
+      let node = {op: facts_NODE_UNKNOWN(), raw_op: facts_RAW_PARAM(), type: value.type, attributes: {}, position: -2}
+      if has?(value, 'seed_range') and value.seed_range != nil
+        set node = {...node, op: facts_NODE_SEED_RANGE(), seed_range: value.seed_range}
+      end
+      set nodes = push(nodes, node)
+      set inputs = push(inputs, [])
+    elsif definition.position == -1
+      let p_pos = facts_find_phi_pos(block, value.id)
+      let deps = []
+      for predecessor in function.predecessors[block.id]
+        let edge = function.blocks[predecessor.block].terminator.edges[predecessor.edge]
+        set deps = push(deps, offset + edge.arguments[p_pos])
+      end
+      set nodes = push(nodes, {op: facts_NODE_JOIN(), raw_op: facts_RAW_PHI(), type: value.type, attributes: {}, position: -1})
+      set inputs = push(inputs, deps)
+    else
+      let built = facts_build_op_node(function, offset, value, definition, block, targets, ext_links, clean_facts, include_ranges)
+      set nodes = push(nodes, built.node)
+      set inputs = push(inputs, built.deps)
+    end
+  end
+  let returns = []
+  for block in function.blocks
+    if block.terminator.op == HeyIr.TERM_RETURN()
+      for operand in block.terminator.operands
+        set returns = push(returns, offset + operand)
+      end
+    end
+  end
+  set nodes = push(nodes, {op: facts_NODE_JOIN(), raw_op: facts_RAW_RETURN(), type: function.result_type, attributes: {}, position: -3})
+  set inputs = push(inputs, returns)
+  return {nodes: nodes, inputs: inputs}
+end
+
+private fn facts_index_ext_targets(module_ir, fn_by_target, clean_facts)
+  let ext_signatures = HeyIr.grid_empty()
+  let ext_links = HeyIr.grid_empty()
+  if has?(module_ir, 'targets') and type(module_ir.targets) == 'array'
+    for link in module_ir.targets
+      if type(link) == 'object' and has?(link, 'target') and facts_target(fn_by_target, link.target) == nil and facts_target(clean_facts, link.target) == nil
+        set ext_links = facts_target_insert(ext_links, link.target, link)
+        if has?(link, 'signature') and link.signature != nil
+          set ext_signatures = facts_target_insert(ext_signatures, link.target, link.signature)
+        end
+      end
+    end
+  end
+  return {ext_links: ext_links, ext_signatures: ext_signatures}
+end
+
+private fn facts_build_users(inputs, count)
+  let users = []
+  for _id in 0..<count
+    set users = push(users, [])
+  end
+  for id in 0..<count
+    for input in inputs[id]
+      let prev_users = users[input]
+      set users = put(users, input, [])
+      set users = put(users, input, push(prev_users, id))
+    end
+  end
+  return users
+end
+
+private fn facts_graph(module_ir, clean_facts, include_ranges)
+  let functions = []
+  let offsets = []
+  let summaries = []
+  let targets = HeyIr.grid_empty()
+  let fn_by_target = HeyIr.grid_empty()
+  let count = 0
+  for f in 0..<len(module_ir.functions)
+    let function = module_ir.functions[f]
+    let indexed = facts_checked(HeyIr.ensure_indexed(function))
+    set functions = push(functions, indexed)
+    set offsets = push(offsets, count)
+    set count = count + len(function.values)
+    set summaries = push(summaries, count)
+    set targets = facts_target_insert(targets, function.target, count)
+    set fn_by_target = facts_target_insert(fn_by_target, function.target, f)
+    set count = count + 1
+  end
+  let exts = facts_index_ext_targets(module_ir, fn_by_target, clean_facts)
+  let nodes = []
+  let inputs = []
+  for f in 0..<len(functions)
+    let built = facts_build_fn_nodes(functions[f], offsets[f], targets, exts.ext_links, clean_facts, include_ranges, nodes, inputs)
+    set nodes = built.nodes
+    set inputs = built.inputs
+  end
+  let users = facts_build_users(inputs, count)
+  return {functions: functions, offsets: offsets, summaries: summaries, targets: targets, fn_by_target: fn_by_target, ext_signatures: exts.ext_signatures, ext_links: exts.ext_links, clean_facts: clean_facts, nodes: nodes, inputs: inputs, users: users}
+end
+
+private fn facts_runtime_int_range(node)
+  let phys = facts_phys_obj(node.attributes)
+  if phys != nil
+    if HeyIr.opt_bool(phys, 'has_range', false)
+      return HeyIntRanges.make(phys.range_min, phys.range_max)
+    elsif phys.result_representation == HeyIr.REP_I64()
+      return HeyIntRanges.make(-9223372036854775808, 9223372036854775807)
+    end
+  end
+  if has?(node, 'ext_link') and node.ext_link != nil and has?(node.ext_link, 'extern_abi') and node.ext_link.extern_abi != nil
+    let abi = node.ext_link.extern_abi
+    if abi.has_range
+      return HeyIntRanges.make(abi.range_min, abi.range_max)
+    elsif abi.result_rep == HeyIr.REP_I64()
+      return HeyIntRanges.make(-9223372036854775808, 9223372036854775807)
+    end
+  end
+  return HeyIntRanges.unbounded()
+end
+
+private fn facts_transfer_int_array(nkind, node, inputs, ranges)
+  if node.op == facts_NODE_SEED_RANGE()
+    return node.seed_range
+  elsif node.op == facts_NODE_FIXED_SUMMARY()
+    return node.fixed_range
+  elsif node.op == facts_NODE_COPY()
+    return ranges[inputs[0]]
+  elsif node.op == facts_NODE_JOIN()
+    let range = nil
+    for input in inputs
+      set range = HeyIntRanges.join(range, ranges[input])
+    end
+    return range
+  elsif nkind == HeyIr.FK_SEED() or (node.op == HeyIr.OP_ARRAY() and len(inputs) == 0)
+    return HeyIntRanges.empty()
+  elsif node.op == HeyIr.OP_CONSTANT() and has?(node.attributes, 'elem_range') and node.attributes.elem_range != nil
+    return node.attributes.elem_range
+  elsif node.op == HeyIr.OP_ARRAY() or node.op == HeyIr.OP_ARRAY_SPREAD() or (node.op == HeyIr.OP_BINARY() and has?(node.attributes, 'operator') and node.attributes.operator == HeyHirTypes.OP_ADD())
+    let range = HeyIntRanges.empty()
+    for input in inputs
+      if ranges[input] == nil
+        return nil
+      end
+      set range = HeyIntRanges.join(range, ranges[input])
+    end
+    return range
+  elsif nkind == HeyIr.FK_PUSH() and len(inputs) >= 2
+    if ranges[inputs[0]] == nil or ranges[inputs[1]] == nil
+      return nil
+    end
+    return HeyIntRanges.join(ranges[inputs[0]], ranges[inputs[1]])
+  elsif nkind == HeyIr.FK_PUT() and len(inputs) >= 3
+    if ranges[inputs[0]] == nil or ranges[inputs[2]] == nil
+      return nil
+    end
+    return HeyIntRanges.join(ranges[inputs[0]], ranges[inputs[2]])
+  elsif nkind == HeyIr.FK_SLICE() and len(inputs) >= 1
+    return ranges[inputs[0]]
+  end
+  return HeyIntRanges.unbounded()
+end
+
+private fn facts_transfer_cmp_clamp(node, inputs, ranges, allow_dead_witness)
+  let cur_r = ranges[inputs[0]]
+  if cur_r == nil
+    return nil
+  elsif HeyIntRanges.empty?(cur_r)
+    return HeyIntRanges.empty()
+  end
+  for ci in 0..<len(node.clamp_rels)
+    let br = ranges[inputs[1 + ci]]
+    if br == nil
+      return nil
+    end
+    let clamped = facts_clamp_cmp_range_mode(cur_r, node.clamp_rels[ci], br, allow_dead_witness)
+    if allow_dead_witness
+      set cur_r = HeyIntRanges.intersect(cur_r, clamped)
+    else
+      set cur_r = HeyIntRanges.intersect_strict(cur_r, clamped)
+    end
+  end
+  return cur_r
+end
+
+private fn facts_transfer_int_op_node(nkind, node, inputs, ranges)
+  if node.op == HeyIr.OP_INDEX() and len(inputs) >= 1
+    if has?(node, 'recv_type') and node.recv_type == HeyHirTypes.TY_BYTES()
+      return HeyIntRanges.make(0, 255)
+    elsif has?(node, 'recv_type') and node.recv_type == HeyHirTypes.TY_INT_ARRAY()
+      return ranges[inputs[0]]
+    end
+    return HeyIntRanges.unbounded()
+  elsif node.op == HeyIr.OP_UNARY() and node.attributes.operator == HeyHirTypes.OP_NEGATE()
+    return HeyIntRanges.negate(ranges[inputs[0]])
+  elsif node.op == HeyIr.OP_BINARY()
+    if node.attributes.operator == HeyHirTypes.OP_MODULO()
+      return facts_modulo_range(ranges[inputs[0]], ranges[inputs[1]])
+    end
+    return HeyIntRanges.binary(node.attributes.operator, ranges[inputs[0]], ranges[inputs[1]])
+  elsif nkind == HeyIr.FK_LENGTH()
+    if has?(node, 'recv_type') and HeyIntRanges.has_narrow_length?(node.recv_type)
+      return HeyIntRanges.make(0, 4294967296)
+    end
+    return HeyIntRanges.make(0, 9223372036854775807)
+  elsif node.op == HeyIr.OP_WORKER_INT_OPTION()
+    return HeyIntRanges.make(0, 9223372036854775807)
+  elsif node.op == HeyIr.OP_VALUE_TO_I64() or (node.op == HeyIr.OP_PROPERTY_READ() and facts_phys_obj(node.attributes) != nil and facts_phys_obj(node.attributes).result_representation == HeyIr.REP_I64())
+    return HeyIntRanges.make(-9223372036854775808, 9223372036854775807)
+  elsif node.op == HeyIr.OP_RUNTIME_CALL() or node.op == HeyIr.OP_CALL()
+    return facts_runtime_int_range(node)
+  end
+  return HeyIntRanges.unbounded()
+end
+
+private fn facts_transfer_mode(node, inputs, ranges, allow_dead_witness)
+  let nkind = facts_node_op_kind(node)
+  if node.type == HeyHirTypes.TY_ARRAY()
+    if nkind == HeyIr.FK_SEED() or (node.op == HeyIr.OP_ARRAY() and len(inputs) == 0)
+      return HeyIntRanges.empty()
+    elsif node.op == HeyIr.OP_CONSTANT() and has?(node.attributes, 'elem_range') and node.attributes.elem_range != nil
+      return node.attributes.elem_range
+    elsif node.op == facts_NODE_COPY()
+      return ranges[inputs[0]]
+    elsif node.op == facts_NODE_FIXED_SUMMARY()
+      return node.fixed_range
+    end
+    return HeyIntRanges.unbounded()
+  elsif node.type == HeyHirTypes.TY_INT_ARRAY()
+    return facts_transfer_int_array(nkind, node, inputs, ranges)
+  elsif node.type != HeyHirTypes.TY_INT()
+    return HeyIntRanges.unbounded()
+  end
+  if node.op == facts_NODE_SEED_RANGE()
+    return node.seed_range
+  elsif node.op == facts_NODE_FIXED_SUMMARY()
+    return node.fixed_range
+  elsif node.op == HeyIr.OP_CONSTANT()
+    return HeyIntRanges.constant(node.attributes.value)
+  elsif node.op == facts_NODE_COPY()
+    return ranges[inputs[0]]
+  elsif node.op == facts_NODE_CMP_CLAMP()
+    return facts_transfer_cmp_clamp(node, inputs, ranges, allow_dead_witness)
+  elsif node.op == facts_NODE_JOIN()
+    let range = nil
+    for input in inputs
+      set range = HeyIntRanges.join(range, ranges[input])
+    end
+    return range
+  end
+  return facts_transfer_int_op_node(nkind, node, inputs, ranges)
+end
+
+private fn facts_transfer(node, inputs, ranges)
+  return facts_transfer_mode(node, inputs, ranges, true)
+end
+
+private fn facts_representation(ty_id, range)
+  if ty_id == HeyHirTypes.TY_INT()
+    if HeyIntRanges.fits_i64?(range)
+      return HeyIr.REP_I64()
+    end
+    return HeyIr.REP_MANAGED_INT()
+  elsif ty_id == HeyHirTypes.TY_BOOL()
+    return HeyIr.REP_BOOL()
+  elsif ty_id == HeyHirTypes.TY_FLOAT()
+    return HeyIr.REP_F64()
+  elsif ty_id == HeyHirTypes.TY_VALUE()
+    return HeyIr.REP_DYNAMIC()
+  end
+  return nil
+end
+
+private fn facts_range_bounds_join(left, right, widen_cycle)
+  if left == nil
+    return right
+  elsif right == nil
+    return left
+  end
+  let start = HeyIntRanges.join(left.start, right.start)
+  let stop_excl = HeyIntRanges.join(left.stop_exclusive, right.stop_exclusive)
+  if widen_cycle
+    set start = HeyIntRanges.widen(left.start, start)
+    set stop_excl = HeyIntRanges.widen(left.stop_exclusive, stop_excl)
+  end
+  let inclusive = left.inclusive or right.inclusive
+  let fits = !inclusive and HeyIntRanges.fits_i64?(start) and HeyIntRanges.fits_i64?(stop_excl)
+  return {start: start, stop_exclusive: stop_excl, inclusive: inclusive, fits_counted_i64: fits}
+end
+
+private fn facts_eval_range_bounds_node(node, deps, ranges, bounds)
+  if node.op == facts_NODE_FIXED_SUMMARY()
+    return node.fixed_rbounds
+  elsif node.op == HeyIr.OP_BINARY() and (node.attributes.operator == HeyHirTypes.OP_RANGE_CLOSED() or node.attributes.operator == HeyHirTypes.OP_RANGE_HALF_OPEN())
+    let start_r = ranges[deps[0]]
+    let stop_r = ranges[deps[1]]
+    let stop_excl = stop_r
+    let incl = false
+    if node.attributes.operator != HeyHirTypes.OP_RANGE_HALF_OPEN()
+      set stop_excl = HeyIntRanges.binary(HeyHirTypes.OP_ADD(), stop_r, HeyIntRanges.constant(1))
+      set incl = true
+    end
+    let fits = !incl and HeyIntRanges.fits_i64?(start_r) and HeyIntRanges.fits_i64?(stop_excl)
+    return {start: start_r, stop_exclusive: stop_excl, inclusive: incl, fits_counted_i64: fits}
+  elsif node.op == facts_NODE_COPY()
+    return bounds[deps[0]]
+  elsif node.op == facts_NODE_JOIN()
+    let next_b = nil
+    for inp in deps
+      set next_b = facts_range_bounds_join(next_b, bounds[inp], false)
+    end
+    return next_b
+  end
+  return {start: HeyIntRanges.unbounded(), stop_exclusive: HeyIntRanges.unbounded(), inclusive: true, fits_counted_i64: false}
+end
+
+private fn facts_finalize_range_bounds(graph, bounds_in, pending_in, queue_in, unb_range)
+  let bounds = bounds_in
+  let pending = pending_in
+  let queue = queue_in
+  for id in 0..<len(bounds)
+    if graph.nodes[id].type == HeyHirTypes.TY_RANGE() and bounds[id] == nil
+      set bounds = put(bounds, id, unb_range)
+      for user in graph.users[id]
+        if !pending[user]
+          set pending = put(pending, user, true)
+          set queue = push(queue, user)
+        end
+      end
+    end
+  end
+  return {bounds: bounds, pending: pending, queue: queue}
+end
+
+private fn facts_solve_range_bounds(graph, ranges, cyclic)
+  let bounds = []
+  let pending = []
+  let queue = []
+  for id in 0..<len(graph.nodes)
+    set bounds = push(bounds, nil)
+    set pending = push(pending, true)
+    set queue = push(queue, id)
+  end
+  let cursor = 0
+  let finalized = false
+  let unb_range = {start: HeyIntRanges.unbounded(), stop_exclusive: HeyIntRanges.unbounded(), inclusive: true, fits_counted_i64: false}
+  while cursor < len(queue) or !finalized
+    if cursor == len(queue)
+      set finalized = true
+      let fin = facts_finalize_range_bounds(graph, bounds, pending, queue, unb_range)
+      set bounds = fin.bounds
+      set pending = fin.pending
+      set queue = fin.queue
+    else
+      let id = queue[cursor]
+      set cursor = cursor + 1
+      set pending = put(pending, id, false)
+      let node = graph.nodes[id]
+      if node.type == HeyHirTypes.TY_RANGE()
+        let next_b = facts_eval_range_bounds_node(node, graph.inputs[id], ranges, bounds)
+        let merged = facts_range_bounds_join(bounds[id], next_b, node.op == facts_NODE_JOIN() and cyclic[id])
+        if merged != bounds[id]
+          set bounds = put(bounds, id, merged)
+          for user in graph.users[id]
+            if !pending[user]
+              set pending = put(pending, user, true)
+              set queue = push(queue, user)
+            end
+          end
+        end
+      end
+    end
+  end
+  return bounds
+end
+
+private fn facts_non_heap_scalar_type?(ty)
+  return ty == HeyHirTypes.TY_BOOL() or ty == HeyHirTypes.TY_FLOAT() or ty == HeyHirTypes.TY_NIL() or ty == HeyHirTypes.TY_VOID() or ty == HeyIr.MTY_REGION_TOKEN()
+end
+
+private fn facts_heap_carrier?(ty_id, range, rbounds, node)
+  if facts_non_heap_scalar_type?(ty_id)
+    return false
+  end
+  if ty_id == HeyHirTypes.TY_INT() and HeyIntRanges.fits_i64?(range)
+    return false
+  end
+  if ty_id == HeyHirTypes.TY_RANGE() and rbounds != nil and rbounds.fits_counted_i64
+    return false
+  end
+  if ty_id == HeyHirTypes.TY_STRING() and node != nil and node.raw_op == HeyIr.OP_CONSTANT()
+    return false
+  end
+  return true
+end
+
+private fn facts_ownership_heap_carrier?(val, node)
+  if val.type == HeyHirTypes.TY_STRING() and node != nil and node.raw_op == HeyIr.OP_CONSTANT()
+    return false
+  end
+  if has?(val, 'representation') and val.representation != nil
+    return HeyIr.rep_managed?(val.representation)
+  end
+  return !facts_non_heap_scalar_type?(val.type)
+end
+
+private fn facts_container_or_runtime_op?(op_id)
+  if op_id == HeyIr.OP_RUNTIME_CALL() or op_id == HeyIr.OP_CONTAINER_PUSH() or op_id == HeyIr.OP_CONTAINER_PUT() or op_id == HeyIr.OP_CONTAINER_DELETE() or op_id == HeyIr.OP_CONTAINER_KEYS()
+    return true
+  end
+  return op_id == HeyIr.OP_CONTAINER_HAS() or op_id == HeyIr.OP_ITER_BEGIN() or op_id == HeyIr.OP_ITER_ADVANCE() or op_id == HeyIr.OP_ITER_CURRENT() or op_id == HeyIr.OP_VALUE_TO_I64() or op_id == HeyIr.OP_VALUE_TYPE()
+end
+
+private fn facts_publishing_op?(op_id, attributes, ext_links)
+  if op_id == HeyIr.OP_ACTOR_SPAWN() or op_id == HeyIr.OP_ACTOR_SUPERVISE() or op_id == HeyIr.OP_CALL_INDIRECT() or op_id == HeyIr.OP_GLOBAL_STORE() or op_id == HeyIr.OP_ACTOR_SLOT_STORE() or op_id == HeyIr.OP_ACTOR_SEND() or op_id == HeyIr.OP_ACTOR_AWAIT()
+    return true
+  end
+  if (op_id == HeyIr.OP_RUNTIME_CALL() or op_id == HeyIr.OP_CALL()) and facts_op_kind(op_id, attributes, ext_links) == HeyIr.FK_PUBLISH()
+    return true
+  end
+  return false
+end
+
+private fn facts_mark_escape_and_consume_all(operands, offset, heap_flags, init_esc, init_cons, mark_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  for operand in operands
+    if heap_flags[offset + operand]
+      if !escapes[operand]
+        set escapes = put(escapes, operand, true)
+        set changed = true
+      end
+      if mark_cons and !consumed[operand]
+        set consumed = put(consumed, operand, true)
+        set changed = true
+      end
+    end
+  end
+  return {escapes: escapes, consumed: consumed, changed: changed}
+end
+
+private fn facts_step_escape_ext_sig(op, ext_sig, offset, heap_flags, init_esc, init_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  let res_escapes = op.result == nil or escapes[op.result]
+  for k in 0..<len(op.operands)
+    let arg = op.operands[k]
+    if k < len(ext_sig.parameters) and heap_flags[offset + arg]
+      if HeyIr.own_id(ext_sig.parameters[k].ownership) == HeyIr.OWN_CONSUME()
+        if !consumed[arg]
+          set consumed = put(consumed, arg, true)
+          set changed = true
+        end
+        if !escapes[arg]
+          set escapes = put(escapes, arg, true)
+          set changed = true
+        end
+      elsif res_escapes and op.result != nil and heap_flags[offset + op.result] and !escapes[arg]
+        set escapes = put(escapes, arg, true)
+        set changed = true
+      end
+    end
+  end
+  return {escapes: escapes, consumed: consumed, changed: changed}
+end
+
+private fn facts_step_escape_ext_call(graph, op, offset, heap_flags, init_esc, init_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  let ext_kind = facts_op_kind(op.op, op.attributes, graph.ext_links)
+  let ext_sig = facts_target(graph.ext_signatures, op.attributes.target)
+  if ext_kind == HeyIr.FK_PUSH() or ext_kind == HeyIr.FK_PUT()
+    if len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !consumed[op.operands[0]]
+      set consumed = put(consumed, op.operands[0], true)
+      set changed = true
+    end
+    if op.result != nil and escapes[op.result]
+      let m = facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+      return {escapes: m.escapes, consumed: m.consumed, changed: changed or m.changed}
+    end
+    return {escapes: escapes, consumed: consumed, changed: changed}
+  elsif ext_kind == HeyIr.FK_PROJECTION() or ext_kind == HeyIr.FK_SLICE()
+    if op.result != nil and heap_flags[offset + op.result] and escapes[op.result] and len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !escapes[op.operands[0]]
+      set escapes = put(escapes, op.operands[0], true)
+      set changed = true
+    end
+    return {escapes: escapes, consumed: consumed, changed: changed}
+  elsif ext_kind == HeyIr.FK_FRESH() or ext_kind == HeyIr.FK_BORROW_OBS() or ext_kind == HeyIr.FK_LENGTH()
+    return {escapes: escapes, consumed: consumed, changed: false}
+  elsif ext_sig != nil
+    return facts_step_escape_ext_sig(op, ext_sig, offset, heap_flags, escapes, consumed)
+  end
+  return facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+end
+
+private fn facts_mark_publishes_all(operands, offset, heap_flags, init_pub)
+  let pubs = init_pub
+  let changed = false
+  for operand in operands
+    if heap_flags[offset + operand] and !pubs[operand]
+      set pubs = put(pubs, operand, true)
+      set changed = true
+    end
+  end
+  return {pubs: pubs, changed: changed}
+end
+
+private fn facts_step_escape_call_known(op, offset, heap_flags, c_modes, c_escapes, c_pubs, init_esc, init_cons, init_pub)
+  let escapes = init_esc
+  let consumed = init_cons
+  let pubs = init_pub
+  let changed = false
+  let res_has_heap = op.result != nil and heap_flags[offset + op.result]
+  let res_escapes = res_has_heap and escapes[op.result]
+  let res_pubs = res_has_heap and pubs[op.result]
+  for k in 0..<len(op.operands)
+    let arg = op.operands[k]
+    if k < len(c_modes) and heap_flags[offset + arg]
+      if HeyIr.own_id(c_modes[k]) == HeyIr.OWN_CONSUME() and !consumed[arg]
+        set consumed = put(consumed, arg, true)
+        set changed = true
+      end
+      let k_pub = k < len(c_pubs) and c_pubs[k]
+      if (k_pub or (c_escapes[k] and res_escapes)) and !escapes[arg]
+        set escapes = put(escapes, arg, true)
+        set changed = true
+      end
+      if (k_pub or (c_escapes[k] and res_pubs)) and !pubs[arg]
+        set pubs = put(pubs, arg, true)
+        set changed = true
+      end
+    end
+  end
+  return {escapes: escapes, consumed: consumed, pubs: pubs, changed: changed}
+end
+
+private fn facts_step_escape_call(graph, op, offset, heap_flags, param_modes, param_escapes, param_pubs, init_esc, init_cons, init_pub)
+  let callee_idx = facts_target(graph.fn_by_target, op.attributes.target)
+  if callee_idx != nil
+    return facts_step_escape_call_known(op, offset, heap_flags, param_modes[callee_idx], param_escapes[callee_idx], param_pubs[callee_idx], init_esc, init_cons, init_pub)
+  end
+  let clean_fn = facts_target(graph.clean_facts, op.attributes.target)
+  if clean_fn != nil
+    let cp = clean_fn.parameter_publishes
+    return facts_step_escape_call_known(op, offset, heap_flags, clean_fn.parameter_modes, clean_fn.parameter_escapes, cp, init_esc, init_cons, init_pub)
+  end
+  let ext = facts_step_escape_ext_call(graph, op, offset, heap_flags, init_esc, init_cons)
+  let ext_kind = facts_op_kind(op.op, op.attributes, graph.ext_links)
+  let pubs = init_pub
+  let pchanged = false
+  if ext_kind == HeyIr.FK_PUBLISH() or ext_kind == HeyIr.FK_NONE()
+    let pm = facts_mark_publishes_all(op.operands, offset, heap_flags, pubs)
+    set pubs = pm.pubs
+    set pchanged = pm.changed
+  elsif op.result != nil and heap_flags[offset + op.result] and pubs[op.result]
+    for opnd in op.operands
+      if heap_flags[offset + opnd] and ext.escapes[opnd] and !pubs[opnd]
+        set pubs = put(pubs, opnd, true)
+        set pchanged = true
+      end
+    end
+  end
+  return {escapes: ext.escapes, consumed: ext.consumed, pubs: pubs, changed: ext.changed or pchanged}
+end
+
+private fn facts_step_escape_reuse(op, offset, heap_flags, init_esc, init_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  if len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !consumed[op.operands[0]]
+    set consumed = put(consumed, op.operands[0], true)
+    set changed = true
+  end
+  let rphys = facts_phys_obj(op.attributes)
+  if rphys != nil and len(rphys.ownership.operands) > 1 and HeyIr.own_id(rphys.ownership.operands[1]) == HeyIr.OWN_CONSUME() and len(op.operands) > 1 and heap_flags[offset + op.operands[1]] and !consumed[op.operands[1]]
+    set consumed = put(consumed, op.operands[1], true)
+    set changed = true
+  end
+  if op.result != nil and escapes[op.result]
+    if facts_closed_inplace_left_reuse?(op)
+      if len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !escapes[op.operands[0]]
+        set escapes = put(escapes, op.operands[0], true)
+        set changed = true
+      end
+    else
+      let m = facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+      return {escapes: m.escapes, consumed: m.consumed, changed: changed or m.changed}
+    end
+  end
+  return {escapes: escapes, consumed: consumed, changed: changed}
+end
+
+private fn facts_step_escape_noncall_op(graph, function, op, offset, heap_flags, init_esc, init_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  let op_id = op.op
+  if facts_publishing_op?(op_id, op.attributes, graph.ext_links)
+    return facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+  elsif facts_is_identity_stringify?(op, function.values, graph.ext_links)
+    if op.result != nil and len(op.operands) > 0
+      let src = op.operands[0]
+      if heap_flags[offset + op.result] and escapes[op.result] and heap_flags[offset + src] and !escapes[src]
+        set escapes = put(escapes, src, true)
+        set changed = true
+      end
+      if consumed[op.result] and heap_flags[offset + src] and !consumed[src]
+        set consumed = put(consumed, src, true)
+        set changed = true
+      end
+    end
+    return {escapes: escapes, consumed: consumed, changed: changed}
+  elsif op_id == HeyIr.OP_REUSE()
+    return facts_step_escape_reuse(op, offset, heap_flags, escapes, consumed)
+  elsif op_id == HeyIr.OP_ARRAY() or op_id == HeyIr.OP_RECORD() or op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()
+    if op.result != nil and escapes[op.result]
+      return facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+    elsif (op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()) and len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !consumed[op.operands[0]]
+      set consumed = put(consumed, op.operands[0], true)
+      set changed = true
+    end
+    return {escapes: escapes, consumed: consumed, changed: changed}
+  end
+  return nil
+end
+
+private fn facts_proj_or_move_op?(op_id)
+  if op_id == HeyIr.OP_INDEX() or op_id == HeyIr.OP_PROPERTY_READ() or op_id == HeyIr.OP_SLICE() or op_id == HeyIr.OP_BORROW_FIELD() or op_id == HeyIr.OP_BORROW_INDEX()
+    return true
+  end
+  return op_id == HeyIr.OP_BORROW_SLICE() or op_id == HeyIr.OP_TO_OWNED() or op_id == HeyIr.OP_CONVERT() or op_id == HeyIr.OP_MOVE() or op_id == HeyIr.OP_RETAIN()
+end
+
+private fn facts_step_escape_misc_op(graph, op, offset, heap_flags, init_esc, init_cons)
+  let escapes = init_esc
+  let consumed = init_cons
+  let changed = false
+  let op_id = op.op
+  if facts_container_or_runtime_op?(op_id)
+    let rkind = facts_op_kind(op_id, op.attributes, graph.ext_links)
+    if rkind == HeyIr.FK_PUSH() or rkind == HeyIr.FK_PUT()
+      if len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !consumed[op.operands[0]]
+        set consumed = put(consumed, op.operands[0], true)
+        set changed = true
+      end
+      if op.result != nil and escapes[op.result]
+        let m = facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, true)
+        return {escapes: m.escapes, consumed: m.consumed, changed: changed or m.changed}
+      end
+    elsif rkind == HeyIr.FK_PROJECTION() or rkind == HeyIr.FK_SLICE()
+      if op.result != nil and heap_flags[offset + op.result] and escapes[op.result] and len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !escapes[op.operands[0]]
+        set escapes = put(escapes, op.operands[0], true)
+        set changed = true
+      end
+    elsif rkind == HeyIr.FK_NONE()
+      return facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, false)
+    end
+    return {escapes: escapes, consumed: consumed, changed: changed}
+  elsif op_id == HeyIr.OP_CALL_INDIRECT() or op_id == HeyIr.OP_WORKERS_CREATE() or op_id == HeyIr.OP_JOBS_DEFINE() or op_id == HeyIr.OP_WORKER_NAME_CHECK()
+    return facts_mark_escape_and_consume_all(op.operands, offset, heap_flags, escapes, consumed, false)
+  elsif facts_proj_or_move_op?(op_id)
+    if op.result != nil and heap_flags[offset + op.result] and escapes[op.result] and len(op.operands) > 0
+      let src = op.operands[0]
+      if heap_flags[offset + src] and !escapes[src]
+        set escapes = put(escapes, src, true)
+        set changed = true
+      end
+      if (op_id == HeyIr.OP_CONVERT() or op_id == HeyIr.OP_MOVE()) and consumed[op.result] and heap_flags[offset + src] and !consumed[src]
+        set consumed = put(consumed, src, true)
+        set changed = true
+      end
+    end
+    if op_id == HeyIr.OP_MOVE() and len(op.operands) > 0 and heap_flags[offset + op.operands[0]] and !consumed[op.operands[0]]
+      set consumed = put(consumed, op.operands[0], true)
+      set changed = true
+    end
+  end
+  return {escapes: escapes, consumed: consumed, changed: changed}
+end
+
+private fn facts_propagate_phi_escape(function, block, offset, heap_flags, escapes_in, consumed_in, pubs_in)
+  let escapes = escapes_in
+  let consumed = consumed_in
+  let pubs = pubs_in
+  let changed = false
+  for p_idx in 0..<len(block.parameters)
+    let phi_id = block.parameters[p_idx]
+    if escapes[phi_id] or consumed[phi_id] or pubs[phi_id]
+      for pred in function.predecessors[block.id]
+        let arg_id = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_idx]
+        if escapes[phi_id] and heap_flags[offset + arg_id] and !escapes[arg_id]
+          set escapes = put(escapes, arg_id, true)
+          set changed = true
+        end
+        if pubs[phi_id] and heap_flags[offset + arg_id] and !pubs[arg_id]
+          set pubs = put(pubs, arg_id, true)
+          set changed = true
+        end
+        if consumed[phi_id] and heap_flags[offset + arg_id] and !consumed[arg_id]
+          set consumed = put(consumed, arg_id, true)
+          set changed = true
+        end
+      end
+    end
+  end
+  return {escapes: escapes, consumed: consumed, pubs: pubs, changed: changed}
+end
+
+private fn facts_propagate_noncall_pubs(graph, op, offset, heap_flags, next_esc, pubs_in)
+  let op_id = op.op
+  if facts_publishing_op?(op_id, op.attributes, graph.ext_links) or op_id == HeyIr.OP_CALL_INDIRECT() or op_id == HeyIr.OP_WORKERS_CREATE() or op_id == HeyIr.OP_JOBS_DEFINE() or op_id == HeyIr.OP_WORKER_NAME_CHECK()
+    return facts_mark_publishes_all(op.operands, offset, heap_flags, pubs_in)
+  elsif facts_container_or_runtime_op?(op_id) and facts_op_kind(op_id, op.attributes, graph.ext_links) == HeyIr.FK_NONE()
+    return facts_mark_publishes_all(op.operands, offset, heap_flags, pubs_in)
+  end
+  if op.result != nil and heap_flags[offset + op.result] and pubs_in[op.result]
+    let pubs = pubs_in
+    let changed = false
+    for opnd in op.operands
+      if heap_flags[offset + opnd] and next_esc[opnd] and !pubs[opnd]
+        set pubs = put(pubs, opnd, true)
+        set changed = true
+      end
+    end
+    return {pubs: pubs, changed: changed}
+  end
+  return {pubs: pubs_in, changed: false}
+end
+
+private fn facts_step_escape_op_any(graph, function, op, offset, heap_flags, param_modes, param_escapes, param_pubs, escapes, consumed, pubs)
+  if op.op == HeyIr.OP_CALL()
+    return facts_step_escape_call(graph, op, offset, heap_flags, param_modes, param_escapes, param_pubs, escapes, consumed, pubs)
+  end
+  let step = facts_step_escape_noncall_op(graph, function, op, offset, heap_flags, escapes, consumed)
+  if step == nil
+    set step = facts_step_escape_misc_op(graph, op, offset, heap_flags, escapes, consumed)
+  end
+  let pstep = facts_propagate_noncall_pubs(graph, op, offset, heap_flags, step.escapes, pubs)
+  return {escapes: step.escapes, consumed: step.consumed, pubs: pstep.pubs, changed: step.changed or pstep.changed}
+end
+
+private fn facts_build_rev_callers(graph)
+  let fcount = len(graph.functions)
+  let rev = []
+  for _ in 0..<fcount
+    set rev = push(rev, [])
+  end
+  for f in 0..<fcount
+    for blk in graph.functions[f].blocks
+      for op in blk.operations
+        if op.op == HeyIr.OP_CALL()
+          let cidx = facts_target(graph.fn_by_target, op.attributes.target)
+          if cidx != nil
+            let prev = rev[cidx]
+            if len(prev) == 0 or prev[len(prev) - 1] != f
+              set rev = put(rev, cidx, [])
+              set rev = put(rev, cidx, push(prev, f))
+            end
+          end
+        end
+      end
+    end
+  end
+  return rev
+end
+
+private fn facts_init_rev_worklist(fcount)
+  let queue = []
+  let in_queue = []
+  let idx = fcount - 1
+  while idx >= 0
+    set queue = push(queue, idx)
+    set in_queue = push(in_queue, true)
+    set idx = idx - 1
+  end
+  return {queue: queue, in_queue: in_queue}
+end
+
+private fn facts_enqueue_callers(queue_in, in_queue_in, callers)
+  let queue = queue_in
+  let in_queue = in_queue_in
+  for caller in callers
+    if !in_queue[caller]
+      set in_queue = put(in_queue, caller, true)
+      set queue = push(queue, caller)
+    end
+  end
+  return {queue: queue, in_queue: in_queue}
+end
+
+private fn facts_solve_fn_escape_local(graph, function, offset, heap_flags, param_modes, param_escapes, param_pubs, init_esc, init_pub)
+  let escapes = init_esc
+  let pubs = init_pub
+  let consumed = []
+  for _v in function.values
+    set consumed = push(consumed, false)
+  end
+  let bcount = len(function.blocks)
+  let local_changed = true
+  while local_changed
+    set local_changed = false
+    let b_idx = bcount - 1
+    while b_idx >= 0
+      let block = function.blocks[b_idx]
+      if block.terminator.op == HeyIr.TERM_RETURN()
+        let rstep = facts_mark_escape_and_consume_all(block.terminator.operands, offset, heap_flags, escapes, consumed, true)
+        set escapes = rstep.escapes
+        set consumed = rstep.consumed
+        set local_changed = local_changed or rstep.changed
+      end
+      let op_idx = len(block.operations) - 1
+      while op_idx >= 0
+        let ostep = facts_step_escape_op_any(graph, function, block.operations[op_idx], offset, heap_flags, param_modes, param_escapes, param_pubs, escapes, consumed, pubs)
+        set escapes = ostep.escapes
+        set consumed = ostep.consumed
+        set pubs = ostep.pubs
+        set local_changed = local_changed or ostep.changed
+        set op_idx = op_idx - 1
+      end
+      let ps = facts_propagate_phi_escape(function, block, offset, heap_flags, escapes, consumed, pubs)
+      set escapes = ps.escapes
+      set consumed = ps.consumed
+      set pubs = ps.pubs
+      set local_changed = local_changed or ps.changed
+      set b_idx = b_idx - 1
+    end
+  end
+  return {escapes: escapes, consumed: consumed, pubs: pubs}
+end
+
+private fn facts_init_escape_tables(functions, offsets, heap_flags)
+  let param_modes = []
+  let param_escapes = []
+  let param_pubs = []
+  let fn_escaping = []
+  let fn_pubs = []
+  for f in 0..<len(functions)
+    let function = functions[f]
+    let offset = offsets[f]
+    let modes = []
+    let escapes = []
+    let p_pubs = []
+    let has_preset = has?(function, 'parameter_modes') and type(function.parameter_modes) == 'array'
+    for pk in 0..<len(function.parameters)
+      let pid = function.parameters[pk]
+      if heap_flags[offset + pid]
+        let pmode = HeyIr.OWN_BORROW()
+        if has_preset and pk < len(function.parameter_modes)
+          set pmode = HeyIr.own_id(function.parameter_modes[pk])
+        end
+        set modes = push(modes, pmode)
+      else
+        set modes = push(modes, HeyIr.OWN_NONE())
+      end
+      set escapes = push(escapes, false)
+      set p_pubs = push(p_pubs, false)
+    end
+    let v_esc = []
+    let v_pub = []
+    for _v in function.values
+      set v_esc = push(v_esc, false)
+      set v_pub = push(v_pub, false)
+    end
+    set param_modes = push(param_modes, modes)
+    set param_escapes = push(param_escapes, escapes)
+    set param_pubs = push(param_pubs, p_pubs)
+    set fn_escaping = push(fn_escaping, v_esc)
+    set fn_pubs = push(fn_pubs, v_pub)
+  end
+  return {modes: param_modes, escapes: param_escapes, pubs: param_pubs, fn_escaping: fn_escaping, fn_pubs: fn_pubs}
+end
+
+private fn facts_update_fn_param_summaries(function, offset, heap_flags, loc, f_modes_in, f_esc_in, f_pubs_in)
+  let f_modes = f_modes_in
+  let f_escapes = f_esc_in
+  let f_pubs = f_pubs_in
+  let changed = false
+  for k in 0..<len(function.parameters)
+    let pid = function.parameters[k]
+    if heap_flags[offset + pid]
+      if loc.escapes[pid] and !f_escapes[k]
+        set f_escapes = put(f_escapes, k, true)
+        set changed = true
+      end
+      if loc.pubs[pid] and !f_pubs[k]
+        set f_pubs = put(f_pubs, k, true)
+        set changed = true
+      end
+      if loc.consumed[pid] and f_modes[k] != HeyIr.OWN_CONSUME()
+        set f_modes = put(f_modes, k, HeyIr.OWN_CONSUME())
+        set changed = true
+      end
+    end
+  end
+  return {modes: f_modes, escapes: f_escapes, pubs: f_pubs, changed: changed}
+end
+
+private fn facts_build_borrow_only(fcount, param_modes, param_escapes)
+  let borrow_only = []
+  for f in 0..<fcount
+    let flags = []
+    let fm = param_modes[f]
+    let fe = param_escapes[f]
+    for k in 0..<len(fm)
+      set flags = push(flags, fm[k] != HeyIr.OWN_CONSUME() and !fe[k])
+    end
+    set borrow_only = push(borrow_only, flags)
+  end
+  return borrow_only
+end
+
+private fn facts_solve_escape_and_modes(graph, heap_flags, rev_callers)
+  let fcount = len(graph.functions)
+  let init = facts_init_escape_tables(graph.functions, graph.offsets, heap_flags)
+  let param_modes = init.modes
+  let param_escapes = init.escapes
+  let param_pubs = init.pubs
+  let fn_escaping = init.fn_escaping
+  let fn_pubs = init.fn_pubs
+  set init = nil
+  let wl = facts_init_rev_worklist(fcount)
+  let queue = wl.queue
+  let in_queue = wl.in_queue
+  set wl = nil
+  let q_head = 0
+  while q_head < len(queue)
+    let f = queue[q_head]
+    set q_head = q_head + 1
+    set in_queue = put(in_queue, f, false)
+    let function = graph.functions[f]
+    let offset = graph.offsets[f]
+    let cur_esc = fn_escaping[f]
+    let cur_pub = fn_pubs[f]
+    set fn_escaping = put(fn_escaping, f, [])
+    set fn_pubs = put(fn_pubs, f, [])
+    let loc = facts_solve_fn_escape_local(graph, function, offset, heap_flags, param_modes, param_escapes, param_pubs, cur_esc, cur_pub)
+    set fn_escaping = put(fn_escaping, f, loc.escapes)
+    set fn_pubs = put(fn_pubs, f, loc.pubs)
+    let f_modes = param_modes[f]
+    let f_esc = param_escapes[f]
+    let f_pub = param_pubs[f]
+    set param_modes = put(param_modes, f, [])
+    set param_escapes = put(param_escapes, f, [])
+    set param_pubs = put(param_pubs, f, [])
+    let upd = facts_update_fn_param_summaries(function, offset, heap_flags, loc, f_modes, f_esc, f_pub)
+    set loc = nil
+    let upd_changed = upd.changed
+    set param_modes = put(param_modes, f, upd.modes)
+    set param_escapes = put(param_escapes, f, upd.escapes)
+    set param_pubs = put(param_pubs, f, upd.pubs)
+    set upd = nil
+    if upd_changed
+      let enq = facts_enqueue_callers(queue, in_queue, rev_callers[f])
+      set queue = enq.queue
+      set in_queue = enq.in_queue
+      set enq = nil
+    end
+  end
+  return {parameter_modes: param_modes, parameter_escapes: param_escapes, parameter_publishes: param_pubs, borrow_only_parameters: facts_build_borrow_only(fcount, param_modes, param_escapes), escaping_values: fn_escaping}
+end
+
+private fn facts_param_consumes?(function, vid)
+  if has?(function, 'signature') and function.signature != nil and type(function.signature.parameters) == 'array'
+    for p_i in 0..<len(function.parameters)
+      if function.parameters[p_i] == vid and p_i < len(function.signature.parameters)
+        return HeyIr.own_id(function.signature.parameters[p_i].ownership) == HeyIr.OWN_CONSUME()
+      end
+    end
+  elsif has?(function, 'parameter_modes') and type(function.parameter_modes) == 'array'
+    for p_i in 0..<len(function.parameters)
+      if function.parameters[p_i] == vid and p_i < len(function.parameter_modes)
+        return HeyIr.own_id(function.parameter_modes[p_i]) == HeyIr.OWN_CONSUME()
+      end
+    end
+  end
+  return false
+end
+
+private fn facts_all_operands_fresh?(operands, offset, heap_flags, fresh)
+  for operand in operands
+    if heap_flags[offset + operand] and !fresh[offset + operand]
+      return false
+    end
+  end
+  return true
+end
+
+private fn facts_rkind_fresh?(rkind, op, offset, heap_flags, fresh)
+  if rkind == HeyIr.FK_SEED() or rkind == HeyIr.FK_FRESH() or rkind == HeyIr.FK_LENGTH() or rkind == HeyIr.FK_BORROW_OBS()
+    return true
+  elsif rkind == HeyIr.FK_PUSH() or rkind == HeyIr.FK_PUT()
+    return facts_all_operands_fresh?(op.operands, offset, heap_flags, fresh)
+  elsif rkind == HeyIr.FK_PROJECTION() or rkind == HeyIr.FK_SLICE()
+    if len(op.operands) > 0
+      return fresh[offset + op.operands[0]]
+    end
+  end
+  return false
+end
+
+private fn facts_always_fresh_op?(op_id)
+  if op_id == HeyIr.OP_CONSTANT() or op_id == HeyIr.OP_FUNCTION_REF() or op_id == HeyIr.OP_ACTOR_DEF_REF() or op_id == HeyIr.OP_WORKERS_CREATE() or op_id == HeyIr.OP_JOBS_DEFINE()
+    return true
+  end
+  if op_id == HeyIr.OP_ACTOR_SPAWN() or op_id == HeyIr.OP_ACTOR_SUPERVISE() or op_id == HeyIr.OP_STRINGIFY() or op_id == HeyIr.OP_VALUE_TYPE() or op_id == HeyIr.OP_TO_OWNED()
+    return true
+  end
+  if op_id == HeyIr.OP_CONTAINER_KEYS() or op_id == HeyIr.OP_ITER_BEGIN()
+    return true
+  end
+  return op_id == HeyIr.OP_ARRAY_SEED() or op_id == HeyIr.OP_OBJECT_SEED() or op_id == HeyIr.OP_BINARY() or op_id == HeyIr.OP_UNARY()
+end
+
+private fn facts_eval_call_fresh?(graph, op, offset, heap_flags, escape_facts, fresh)
+  let callee_idx = facts_target(graph.fn_by_target, op.attributes.target)
+  if callee_idx != nil
+    let ok = fresh[graph.summaries[callee_idx]]
+    let c_esc = escape_facts.parameter_escapes[callee_idx]
+    for k in 0..<len(op.operands)
+      if k < len(c_esc) and c_esc[k] and !fresh[offset + op.operands[k]]
+        set ok = false
+      end
+    end
+    return ok
+  end
+  let clean_fn = facts_target(graph.clean_facts, op.attributes.target)
+  if clean_fn != nil
+    let ok = clean_fn.fresh_result
+    for k in 0..<len(op.operands)
+      if k < len(clean_fn.parameter_escapes) and clean_fn.parameter_escapes[k] and !fresh[offset + op.operands[k]]
+        set ok = false
+      end
+    end
+    return ok
+  end
+  return facts_rkind_fresh?(facts_op_kind(op.op, op.attributes, graph.ext_links), op, offset, heap_flags, fresh)
+end
+
+private fn facts_eval_op_fresh(graph, function, offset, op, heap_flags, escape_facts, fresh)
+  let op_id = op.op
+  if facts_is_identity_stringify?(op, function.values, graph.ext_links)
+    return fresh[offset + op.operands[0]]
+  elsif facts_always_fresh_op?(op_id)
+    return true
+  elsif op_id == HeyIr.OP_REUSE()
+    if facts_closed_inplace_left_reuse?(op)
+      return true
+    end
+    return facts_all_operands_fresh?(op.operands, offset, heap_flags, fresh)
+  elsif op_id == HeyIr.OP_ARRAY() or op_id == HeyIr.OP_RECORD() or op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()
+    return facts_all_operands_fresh?(op.operands, offset, heap_flags, fresh)
+  elsif op_id == HeyIr.OP_CALL()
+    return facts_eval_call_fresh?(graph, op, offset, heap_flags, escape_facts, fresh)
+  elsif facts_container_or_runtime_op?(op_id)
+    return facts_rkind_fresh?(facts_op_kind(op_id, op.attributes, graph.ext_links), op, offset, heap_flags, fresh)
+  elsif facts_proj_or_move_op?(op_id) and op_id != HeyIr.OP_TO_OWNED()
+    if len(op.operands) == 0
+      return true
+    end
+    return !heap_flags[offset + op.operands[0]] or fresh[offset + op.operands[0]]
+  end
+  return false
+end
+
+private fn facts_string_carrier?(val)
+  if has?(val, 'representation') and val.representation != nil
+    return val.representation == HeyIr.REP_STRING16()
+  end
+  return val.type == HeyHirTypes.TY_STRING()
+end
+
+private fn facts_eval_value_fresh?(graph, function, offset, vid, id, heap_flags, escape_facts, fresh)
+  let def = function.definitions[vid]
+  if def.position == -2
+    return facts_param_consumes?(function, vid) and facts_string_carrier?(function.values[vid])
+  elsif def.position == -1
+    let deps = graph.inputs[id]
+    let all_f = len(deps) > 0
+    for dep in deps
+      if !fresh[dep]
+        set all_f = false
+      end
+    end
+    return all_f
+  end
+  return facts_eval_op_fresh(graph, function, offset, function.blocks[def.block].operations[def.position], heap_flags, escape_facts, fresh)
+end
+
+private fn facts_solve_fn_fresh_local(graph, f, heap_flags, escape_facts, fresh_in)
+  let fresh = fresh_in
+  let function = graph.functions[f]
+  let offset = graph.offsets[f]
+  let local_changed = true
+  while local_changed
+    set local_changed = false
+    for value in function.values
+      let id = offset + value.id
+      if fresh[id] and heap_flags[id] and !facts_eval_value_fresh?(graph, function, offset, value.id, id, heap_flags, escape_facts, fresh)
+        set fresh = put(fresh, id, false)
+        set local_changed = true
+      end
+    end
+  end
+  let sum_id = graph.summaries[f]
+  let sum_changed = false
+  if fresh[sum_id]
+    let rdeps = graph.inputs[sum_id]
+    let sum_fresh = !(len(rdeps) == 0 and heap_flags[sum_id])
+    for dep in rdeps
+      if !fresh[dep]
+        set sum_fresh = false
+      end
+    end
+    if !sum_fresh
+      set fresh = put(fresh, sum_id, false)
+      set sum_changed = true
+    end
+  end
+  return {fresh: fresh, sum_changed: sum_changed}
+end
+
+private fn facts_solve_freshness(graph, heap_flags, escape_facts, rev_callers)
+  let fresh = []
+  for id in 0..<len(graph.nodes)
+    let node = graph.nodes[id]
+    set fresh = push(fresh, !(node.raw_op == facts_RAW_PARAM() and heap_flags[id]))
+  end
+  let wl = facts_init_rev_worklist(len(graph.functions))
+  let queue = wl.queue
+  let in_queue = wl.in_queue
+  set wl = nil
+  let q_head = 0
+  while q_head < len(queue)
+    let f = queue[q_head]
+    set q_head = q_head + 1
+    set in_queue = put(in_queue, f, false)
+    let step = facts_solve_fn_fresh_local(graph, f, heap_flags, escape_facts, fresh)
+    let sum_changed = step.sum_changed
+    set fresh = step.fresh
+    set step = nil
+    if sum_changed
+      let enq = facts_enqueue_callers(queue, in_queue, rev_callers[f])
+      set queue = enq.queue
+      set in_queue = enq.in_queue
+      set enq = nil
+    end
+  end
+  return fresh
+end
+
+private fn facts_rkind_non_sharing?(rkind)
+  return rkind == HeyIr.FK_SEED() or rkind == HeyIr.FK_FRESH() or rkind == HeyIr.FK_LENGTH() or rkind == HeyIr.FK_BORROW_OBS()
+end
+
+private fn facts_push_heap_operand_links(res_id, operands, offset, heap_flags, init_u, init_v)
+  let link_u = init_u
+  let link_v = init_v
+  for opnd in operands
+    if heap_flags[offset + opnd]
+      set link_u = push(link_u, res_id)
+      set link_v = push(link_v, opnd)
+    end
+  end
+  return {u: link_u, v: link_v}
+end
+
+private fn facts_sharing_op?(op_id)
+  if op_id == HeyIr.OP_ARRAY() or op_id == HeyIr.OP_RECORD() or op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()
+    return true
+  end
+  return facts_proj_or_move_op?(op_id) or op_id == HeyIr.OP_CALL_INDIRECT() or op_id == HeyIr.OP_WORKER_NAME_CHECK()
+end
+
+private fn facts_outer_fn_value?(function, vid)
+  let defn = function.definitions[vid]
+  if defn.position == -2
+    return true
+  end
+  return has?(function, 'scope') and function.scope != nil and function.blocks[defn.block].scope == function.scope
+end
+
+private fn facts_push_container_elem_links(function, res_id, operands, start_k, offset, heap_flags, init_u, init_v)
+  let link_u = init_u
+  let link_v = init_v
+  for k in 0..<len(operands)
+    let opnd = operands[k]
+    if heap_flags[offset + opnd] and (k < start_k or !facts_outer_fn_value?(function, opnd))
+      set link_u = push(link_u, res_id)
+      set link_v = push(link_v, opnd)
+    end
+  end
+  return {u: link_u, v: link_v}
+end
+
+private fn facts_collect_op_heap_links(graph, function, offset, op, heap_flags, escape_facts, init_u, init_v)
+  let link_u = init_u
+  let link_v = init_v
+  let op_id = op.op
+  if op_id == HeyIr.OP_ARRAY() or op_id == HeyIr.OP_RECORD()
+    return facts_push_container_elem_links(function, op.result, op.operands, 0, offset, heap_flags, link_u, link_v)
+  elsif op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()
+    return facts_push_container_elem_links(function, op.result, op.operands, 1, offset, heap_flags, link_u, link_v)
+  elsif facts_is_identity_stringify?(op, function.values, graph.ext_links) or facts_sharing_op?(op_id)
+    return facts_push_heap_operand_links(op.result, op.operands, offset, heap_flags, link_u, link_v)
+  elsif op_id == HeyIr.OP_REUSE()
+    let left_only = facts_closed_inplace_left_reuse?(op)
+    for k in 0..<len(op.operands)
+      let opnd = op.operands[k]
+      if (!left_only or k == 0) and heap_flags[offset + opnd] and (k == 0 or !facts_outer_fn_value?(function, opnd))
+        set link_u = push(link_u, op.result)
+        set link_v = push(link_v, opnd)
+      end
+    end
+  elsif facts_container_or_runtime_op?(op_id)
+    let rkind = facts_op_kind(op_id, op.attributes, graph.ext_links)
+    if rkind == HeyIr.FK_PUSH() or rkind == HeyIr.FK_PUT()
+      return facts_push_container_elem_links(function, op.result, op.operands, 1, offset, heap_flags, link_u, link_v)
+    elsif !facts_rkind_non_sharing?(rkind)
+      return facts_push_heap_operand_links(op.result, op.operands, offset, heap_flags, link_u, link_v)
+    end
+  elsif op_id == HeyIr.OP_CALL()
+    let callee_idx = facts_target(graph.fn_by_target, op.attributes.target)
+    let c_esc = nil
+    if callee_idx != nil
+      set c_esc = escape_facts.parameter_escapes[callee_idx]
+    else
+      let clean_fn = facts_target(graph.clean_facts, op.attributes.target)
+      if clean_fn != nil
+        set c_esc = clean_fn.parameter_escapes
+      end
+    end
+    if c_esc != nil
+      for k in 0..<len(op.operands)
+        if k < len(c_esc) and c_esc[k] and heap_flags[offset + op.operands[k]]
+          set link_u = push(link_u, op.result)
+          set link_v = push(link_v, op.operands[k])
+        end
+      end
+    elsif !facts_rkind_non_sharing?(facts_op_kind(op.op, op.attributes, graph.ext_links))
+      return facts_push_heap_operand_links(op.result, op.operands, offset, heap_flags, link_u, link_v)
+    end
+  end
+  return {u: link_u, v: link_v}
+end
+
+private fn facts_build_heap_adj(graph, function, offset, heap_flags, escape_facts)
+  let adj = []
+  for _v in function.values
+    set adj = push(adj, [])
+  end
+  let link_u = []
+  let link_v = []
+  for block in function.blocks
+    for p_idx in 0..<len(block.parameters)
+      let phi_id = block.parameters[p_idx]
+      if heap_flags[offset + phi_id]
+        for pred in function.predecessors[block.id]
+          let arg_id = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_idx]
+          if heap_flags[offset + arg_id]
+            set link_u = push(link_u, phi_id)
+            set link_v = push(link_v, arg_id)
+          end
+        end
+      end
+    end
+    for op in block.operations
+      if op.result != nil and heap_flags[offset + op.result]
+        let step = facts_collect_op_heap_links(graph, function, offset, op, heap_flags, escape_facts, link_u, link_v)
+        set link_u = step.u
+        set link_v = step.v
+      end
+    end
+  end
+  for e_i in 0..<len(link_u)
+    let lu = link_u[e_i]
+    let lv = link_v[e_i]
+    if lu != lv
+      let prev_lu = adj[lu]
+      set adj = put(adj, lu, [])
+      set adj = put(adj, lu, push(prev_lu, lv))
+      let prev_lv = adj[lv]
+      set adj = put(adj, lv, [])
+      set adj = put(adj, lv, push(prev_lv, lu))
+    end
+  end
+  return adj
+end
+
+private fn facts_choose_cluster_scope(function, offset, scope_table, cyclic_nodes, queue, escapes)
+  for cur in queue
+    if escapes[cur] or function.definitions[cur].position == -2
+      return nil
+    end
+  end
+  let lca = nil
+  for member in queue
+    let mdef = function.definitions[member]
+    set lca = facts_scope_lca(scope_table, lca, function.blocks[mdef.block].scope)
+    for use in function.uses[member]
+      let use_block = function.blocks[use.block]
+      if use.edge == nil
+        set lca = facts_scope_lca(scope_table, lca, use_block.scope)
+      else
+        let target_block = function.blocks[use_block.terminator.edges[use.edge].target]
+        set lca = facts_scope_lca(scope_table, lca, facts_scope_lca(scope_table, use_block.scope, target_block.scope))
+      end
+    end
+  end
+  if lca == nil or !facts_scope_strictly_inside?(scope_table, lca, function.scope)
+    return nil
+  end
+  for member in queue
+    if cyclic_nodes[offset + member] and function.blocks[function.definitions[member].block].scope == lca
+      return nil
+    end
+  end
+  return lca
+end
+
+private fn facts_record_region_candidate(chosen_scope, init_grid, init_cands)
+  let u = chosen_scope.unit_id
+  let sid = chosen_scope.scope_id
+  if !HeyIr.grid_has?(init_grid, u, sid)
+    return {grid: HeyIr.grid_put(init_grid, u, sid, true), cands: push(init_cands, {scope: chosen_scope})}
+  end
+  return {grid: init_grid, cands: init_cands}
+end
+
+private fn facts_bfs_heap_cluster(vid, cid, adj, comp_id_in)
+  let comp_id_by_v = put(comp_id_in, vid, cid)
+  let queue = [vid]
+  let cursor = 0
+  while cursor < len(queue)
+    let cur = queue[cursor]
+    set cursor = cursor + 1
+    for nxt in adj[cur]
+      if comp_id_by_v[nxt] < 0
+        set comp_id_by_v = put(comp_id_by_v, nxt, cid)
+        set queue = push(queue, nxt)
+      end
+    end
+  end
+  return {comp_id_by_v: comp_id_by_v, queue: queue}
+end
+
+private fn facts_solve_scopes_and_uniqueness(graph, function, offset, scope_table, cyclic_nodes, heap_flags, fresh_nodes, escape_facts, fn_index)
+  let escapes = escape_facts.escaping_values[fn_index]
+  let adj = facts_build_heap_adj(graph, function, offset, heap_flags, escape_facts)
+  let smallest_scopes = []
+  let cand_grid = HeyIr.grid_empty()
+  let region_candidates = []
+  let has_scopes = scope_table.count > 0 and has?(function, 'scope') and function.scope != nil
+  let comp_id_by_v = []
+  if has_scopes
+    for _v in function.values
+      set comp_id_by_v = push(comp_id_by_v, -1)
+    end
+  end
+  let comp_scope_memo = []
+  for value in function.values
+    let vid = value.id
+    let chosen_scope = nil
+    if has_scopes and heap_flags[offset + vid] and (fresh_nodes[offset + vid] or function.definitions[vid].position >= 0) and !escapes[vid]
+      if comp_id_by_v[vid] >= 0
+        set chosen_scope = comp_scope_memo[comp_id_by_v[vid]]
+      else
+        let bfs = facts_bfs_heap_cluster(vid, len(comp_scope_memo), adj, comp_id_by_v)
+        set comp_id_by_v = bfs.comp_id_by_v
+        set chosen_scope = facts_choose_cluster_scope(function, offset, scope_table, cyclic_nodes, bfs.queue, escapes)
+        set comp_scope_memo = push(comp_scope_memo, chosen_scope)
+      end
+      if chosen_scope != nil and facts_valid_scope_ref?(chosen_scope)
+        let rec = facts_record_region_candidate(chosen_scope, cand_grid, region_candidates)
+        set cand_grid = rec.grid
+        set region_candidates = rec.cands
+      end
+    end
+    set smallest_scopes = push(smallest_scopes, chosen_scope)
+  end
+  return {smallest_scopes: smallest_scopes, region_candidates: region_candidates}
+end
+
+private fn facts_always_unique_op?(op_id)
+  if op_id == HeyIr.OP_TO_OWNED() or op_id == HeyIr.OP_RECORD() or op_id == HeyIr.OP_ARRAY() or op_id == HeyIr.OP_ARRAY_SEED() or op_id == HeyIr.OP_OBJECT_SEED() or op_id == HeyIr.OP_ARRAY_SPREAD() or op_id == HeyIr.OP_RECORD_SPREAD()
+    return true
+  end
+  if op_id == HeyIr.OP_REUSE() or op_id == HeyIr.OP_STRINGIFY() or op_id == HeyIr.OP_VALUE_TYPE() or op_id == HeyIr.OP_CONTAINER_DELETE() or op_id == HeyIr.OP_CONTAINER_KEYS() or op_id == HeyIr.OP_ITER_BEGIN()
+    return true
+  end
+  return op_id == HeyIr.OP_FUNCTION_REF() or op_id == HeyIr.OP_ACTOR_DEF_REF() or op_id == HeyIr.OP_WORKERS_CREATE() or op_id == HeyIr.OP_JOBS_DEFINE() or op_id == HeyIr.OP_ACTOR_SPAWN() or op_id == HeyIr.OP_ACTOR_SUPERVISE()
+end
+
+private fn facts_seed_call_uniqueness?(graph, op, fn_ret_unique)
+  let callee_idx = facts_target(graph.fn_by_target, op.attributes.target)
+  if callee_idx != nil
+    return fn_ret_unique[callee_idx]
+  end
+  let clean_fn = facts_target(graph.clean_facts, op.attributes.target)
+  if clean_fn != nil
+    return clean_fn.ret_unique
+  end
+  let rkind = facts_op_kind(op.op, op.attributes, graph.ext_links)
+  return rkind == HeyIr.FK_SEED() or rkind == HeyIr.FK_PUSH() or rkind == HeyIr.FK_PUT() or rkind == HeyIr.FK_FRESH()
+end
+
+private fn facts_seed_op_uniqueness(graph, function, value, op, fn_ret_unique)
+  let op_id = op.op
+  let phys = facts_phys_obj(op.attributes)
+  let has_phys = phys != nil
+  let is_id_conv = (op_id == HeyIr.OP_CONVERT() or op_id == HeyIr.OP_STRINGIFY()) and len(op.operands) == 1 and has_phys and !phys.effects.may_fail and !phys.effects.allocates
+  if op_id == HeyIr.OP_MOVE() and len(op.operands) == 1
+    return {unique: true, pkind: 1}
+  elsif is_id_conv
+    let p_own = phys.ownership
+    if HeyIr.own_id(p_own.result) == HeyIr.OWN_ALIAS() or (HeyIr.own_ops1?(p_own.operands, HeyIr.OWN_CONSUME()) and HeyIr.own_id(p_own.result) == HeyIr.OWN_OWNED())
+      return {unique: true, pkind: 1}
+    end
+    return {unique: false, pkind: 0}
+  elsif facts_is_identity_stringify?(op, function.values, graph.ext_links)
+    return {unique: false, pkind: 0}
+  elsif facts_always_unique_op?(op_id)
+    return {unique: true, pkind: 0}
+  elsif op_id == HeyIr.OP_CALL()
+    return {unique: facts_seed_call_uniqueness?(graph, op, fn_ret_unique), pkind: 0}
+  elsif op_id == HeyIr.OP_CONSTANT() and value.type == HeyHirTypes.TY_STRING()
+    if has_phys
+      return {unique: HeyIr.opt_bool(phys.effects, 'fresh', false), pkind: 0}
+    end
+    return {unique: has?(op.attributes, 'value') and type(op.attributes.value) == 'string' and len(op.attributes.value) <= 12, pkind: 0}
+  elsif (op_id == HeyIr.OP_CONSTANT() and (value.type == HeyHirTypes.TY_BYTES() or value.type == HeyHirTypes.TY_RANGE())) or (op_id == HeyIr.OP_BINARY() and op.attributes.operator == HeyHirTypes.OP_ADD())
+    return {unique: true, pkind: 0}
+  elsif facts_container_or_runtime_op?(op_id)
+    let rkind = facts_op_kind(op_id, op.attributes, graph.ext_links)
+    let u = rkind == HeyIr.FK_SEED() or rkind == HeyIr.FK_PUSH() or rkind == HeyIr.FK_PUT() or rkind == HeyIr.FK_FRESH() or op_id == HeyIr.OP_CONTAINER_KEYS() or op_id == HeyIr.OP_ITER_BEGIN() or (has_phys and HeyIr.opt_bool(phys.effects, 'fresh', false))
+    return {unique: u, pkind: 0}
+  end
+  return {unique: false, pkind: 0}
+end
+
+private fn facts_seed_phi_uniqueness(function, block, vid)
+  let p_pos = facts_find_phi_pos(block, vid)
+  let is_unique = len(function.predecessors[block.id]) > 0
+  for pred in function.predecessors[block.id]
+    let edge = function.blocks[pred.block].terminator.edges[pred.edge]
+    let arg = edge.arguments[p_pos]
+    let dup_count = 0
+    for e_arg in edge.arguments
+      if e_arg == arg
+        set dup_count = dup_count + 1
+      end
+    end
+    if dup_count > 1
+      set is_unique = false
+    end
+  end
+  let pkind = 0
+  if is_unique
+    set pkind = 2
+  end
+  return {unique: is_unique, pkind: pkind, p_pos: p_pos}
+end
+
+private fn facts_propagate_fn_uniqueness(function, init_unique, unique_prop, unique_phi_pos)
+  let unique_values = init_unique
+  let u_changed = true
+  while u_changed
+    set u_changed = false
+    for vid in 0..<len(function.values)
+      if unique_values[vid]
+        let pkind = unique_prop[vid]
+        if pkind == 1
+          let def = function.definitions[vid]
+          let op = function.blocks[def.block].operations[def.position]
+          if !unique_values[op.operands[0]]
+            set unique_values = put(unique_values, vid, false)
+            set u_changed = true
+          end
+        elsif pkind == 2
+          let def = function.definitions[vid]
+          let p_pos = unique_phi_pos[vid]
+          let all_u = true
+          for pred in function.predecessors[def.block]
+            let arg = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_pos]
+            if arg != vid and !unique_values[arg]
+              set all_u = false
+            end
+          end
+          if !all_u
+            set unique_values = put(unique_values, vid, false)
+            set u_changed = true
+          end
+        end
+      end
+    end
+  end
+  return unique_values
+end
+
+private fn facts_solve_function_uniqueness(graph, function, offset, heap_flags, fn_ret_unique)
+  let unique_values = []
+  let unique_prop = []
+  let unique_phi_pos = []
+  for value in function.values
+    let vid = value.id
+    let is_unique = false
+    let pkind = 0
+    let p_pos = -1
+    if heap_flags[offset + vid] or value.type == HeyHirTypes.TY_STRING()
+      let def = function.definitions[vid]
+      if def.position == -2
+        set is_unique = facts_param_consumes?(function, vid) and facts_string_carrier?(value)
+      elsif def.position >= 0
+        let op_seed = facts_seed_op_uniqueness(graph, function, value, function.blocks[def.block].operations[def.position], fn_ret_unique)
+        set is_unique = op_seed.unique
+        set pkind = op_seed.pkind
+      else
+        let phi_seed = facts_seed_phi_uniqueness(function, function.blocks[def.block], vid)
+        set is_unique = phi_seed.unique
+        set pkind = phi_seed.pkind
+        set p_pos = phi_seed.p_pos
+      end
+    end
+    set unique_values = push(unique_values, is_unique)
+    set unique_prop = push(unique_prop, pkind)
+    set unique_phi_pos = push(unique_phi_pos, p_pos)
+  end
+  return facts_propagate_fn_uniqueness(function, unique_values, unique_prop, unique_phi_pos)
+end
+
+private fn facts_solve_top_uniqueness(graph, heap_flags, rev_callers)
+  let fcount = len(graph.functions)
+  let fn_ret_unique = []
+  let fn_unique = []
+  for f in 0..<fcount
+    let fn_ir = graph.functions[f]
+    let saw_ret = false
+    for blk in fn_ir.blocks
+      if blk.terminator.op == HeyIr.TERM_RETURN() and len(blk.terminator.operands) == 1
+        set saw_ret = true
+      end
+    end
+    set fn_ret_unique = push(fn_ret_unique, saw_ret)
+    set fn_unique = push(fn_unique, [])
+  end
+  let wl = facts_init_rev_worklist(fcount)
+  let queue = wl.queue
+  let in_queue = wl.in_queue
+  set wl = nil
+  let q_head = 0
+  while q_head < len(queue)
+    let f = queue[q_head]
+    set q_head = q_head + 1
+    set in_queue = put(in_queue, f, false)
+    let fn_ir = graph.functions[f]
+    let u_vals = facts_solve_function_uniqueness(graph, fn_ir, graph.offsets[f], heap_flags, fn_ret_unique)
+    set fn_unique = put(fn_unique, f, u_vals)
+    if fn_ret_unique[f]
+      let ret_ok = true
+      for blk in fn_ir.blocks
+        if blk.terminator.op == HeyIr.TERM_RETURN() and len(blk.terminator.operands) == 1 and !u_vals[blk.terminator.operands[0]]
+          set ret_ok = false
+        end
+      end
+      if !ret_ok
+        set fn_ret_unique = put(fn_ret_unique, f, false)
+        let enq = facts_enqueue_callers(queue, in_queue, rev_callers[f])
+        set queue = enq.queue
+        set in_queue = enq.in_queue
+        set enq = nil
+      end
+    end
+  end
+  return {values: fn_unique, ret_unique: fn_ret_unique}
+end
+
+private fn facts_lfp_eligible_node?(node, cur_r)
+  if facts_int_or_box_array?(node.type)
+    return true
+  end
+  if node.type != HeyHirTypes.TY_INT()
+    return false
+  end
+  if node.op == facts_NODE_COPY() or node.op == HeyIr.OP_BINARY() or node.op == HeyIr.OP_UNARY() or (node.op == HeyIr.OP_INDEX() and has?(node, 'recv_type') and node.recv_type == HeyHirTypes.TY_INT_ARRAY())
+    return true
+  end
+  if node.op == facts_NODE_JOIN() or node.op == facts_NODE_CMP_CLAMP()
+    return !HeyIntRanges.fits_i64?(cur_r) and !HeyIntRanges.empty?(cur_r)
+  end
+  return false
+end
+
+private fn facts_finalize_array_lfp(graph, eligible, prior_ranges, current_in, pending_in, queue_in)
+  let current = current_in
+  let pending = pending_in
+  let queue = queue_in
+  for id in 0..<len(current)
+    if current[id] == nil
+      let fallback_r = HeyIntRanges.unbounded()
+      if prior_ranges[id] != nil
+        set fallback_r = prior_ranges[id]
+      end
+      set current = put(current, id, fallback_r)
+      for user in graph.users[id]
+        if eligible[user] and !pending[user]
+          set pending = put(pending, user, true)
+          set queue = push(queue, user)
+        end
+      end
+    end
+  end
+  return {current: current, pending: pending, queue: queue}
+end
+
+private fn facts_init_array_lfp(graph, ranges)
+  let current = ranges
+  let updates = []
+  let eligible = []
+  let pending = []
+  let queue = []
+  for id in 0..<len(current)
+    set updates = push(updates, 0)
+    let el = facts_lfp_eligible_node?(graph.nodes[id], ranges[id])
+    if el
+      set current = put(current, id, nil)
+      set queue = push(queue, id)
+    end
+    set eligible = push(eligible, el)
+    set pending = push(pending, el)
+  end
+  return {current: current, updates: updates, eligible: eligible, pending: pending, queue: queue}
+end
+
+private fn facts_recompute_array_lfp(graph, cyclic, ranges)
+  let init = facts_init_array_lfp(graph, ranges)
+  let current = init.current
+  let updates = init.updates
+  let eligible = init.eligible
+  let pending = init.pending
+  let queue = init.queue
+  if len(queue) == 0
+    return {ranges: current, changed: false}
+  end
+  let cursor = 0
+  let finalized = false
+  while cursor < len(queue) or !finalized
+    if cursor == len(queue)
+      set finalized = true
+      let fin = facts_finalize_array_lfp(graph, eligible, ranges, current, pending, queue)
+      set current = fin.current
+      set pending = fin.pending
+      set queue = fin.queue
+    else
+      let id = queue[cursor]
+      set cursor = cursor + 1
+      set pending = put(pending, id, false)
+      let next_r = HeyIntRanges.join(current[id], facts_transfer(graph.nodes[id], graph.inputs[id], current))
+      let widen_lim = 4
+      if graph.nodes[id].type == HeyHirTypes.TY_INT_ARRAY()
+        set widen_lim = len(graph.inputs[id]) + 8
+      end
+      if cyclic[id] and next_r != nil and updates[id] >= widen_lim
+        set next_r = HeyIntRanges.widen(current[id], next_r)
+      end
+      if next_r != nil and ranges[id] != nil and !HeyIntRanges.empty?(ranges[id])
+        set next_r = HeyIntRanges.intersect(next_r, ranges[id])
+      end
+      if next_r != current[id]
+        set current = put(current, id, next_r)
+        if next_r != nil and !HeyIntRanges.empty?(next_r)
+          set updates = put(updates, id, updates[id] + 1)
+        end
+        for user in graph.users[id]
+          if eligible[user] and !pending[user]
+            set pending = put(pending, user, true)
+            set queue = push(queue, user)
+          end
+        end
+      end
+    end
+  end
+  return {ranges: current, changed: current != ranges}
+end
+
+private fn facts_narrow_eligible?(n_node)
+  if n_node.type == HeyHirTypes.TY_INT()
+    return n_node.op == facts_NODE_JOIN() or n_node.op == facts_NODE_CMP_CLAMP() or n_node.op == facts_NODE_COPY() or n_node.op == HeyIr.OP_BINARY() or n_node.op == HeyIr.OP_UNARY() or n_node.op == HeyIr.OP_INDEX()
+  elsif n_node.type == HeyHirTypes.TY_INT_ARRAY()
+    return n_node.op == facts_NODE_JOIN() or n_node.op == facts_NODE_COPY() or n_node.op == HeyIr.OP_ARRAY() or n_node.op == HeyIr.OP_ARRAY_SPREAD() or n_node.op == HeyIr.OP_CONTAINER_PUSH() or n_node.op == HeyIr.OP_CONTAINER_PUT() or n_node.op == HeyIr.OP_RUNTIME_CALL() or n_node.op == HeyIr.OP_CALL() or n_node.op == HeyIr.OP_REUSE() or n_node.op == HeyIr.OP_SLICE()
+  end
+  return false
+end
+
+private fn facts_narrow_copy_pass(graph, ranges)
+  let current = ranges
+  let changed = false
+  for cid in 0..<len(current)
+    let c_node = graph.nodes[cid]
+    if c_node.type == HeyHirTypes.TY_INT() and c_node.op == facts_NODE_COPY()
+      let c_ref = facts_transfer(c_node, graph.inputs[cid], current)
+      if c_ref != nil
+        let next_r = HeyIntRanges.intersect(current[cid], c_ref)
+        if next_r != current[cid]
+          set current = put(current, cid, next_r)
+          set changed = true
+        end
+      end
+    end
+  end
+  return {ranges: current, changed: changed}
+end
+
+private fn facts_narrow_ranges_once(graph, ranges)
+  let cp1 = facts_narrow_copy_pass(graph, ranges)
+  let current = cp1.ranges
+  let changed = cp1.changed
+  if cp1.changed
+    let cp2 = facts_narrow_copy_pass(graph, current)
+    set current = cp2.ranges
+  end
+  for id in 0..<len(current)
+    let n_node = graph.nodes[id]
+    if facts_narrow_eligible?(n_node)
+      let refined = facts_transfer(n_node, graph.inputs[id], current)
+      if refined != nil
+        let next_r = HeyIntRanges.intersect(current[id], refined)
+        if next_r != current[id]
+          set current = put(current, id, next_r)
+          set changed = true
+        end
+      end
+    end
+  end
+  return {ranges: current, changed: changed}
+end
+
+private fn facts_narrow_sweeps(graph, init_ranges, max_passes)
+  let current = init_ranges
+  for _p in 0..<max_passes
+    let step = facts_narrow_ranges_once(graph, current)
+    set current = step.ranges
+    if !step.changed
+      return current
+    end
+  end
+  return current
+end
+
+private fn facts_reaches_without?(function, start_blk, goal_blk, forbidden_blk)
+  if start_blk == forbidden_blk
+    return false
+  end
+  if start_blk == goal_blk
+    return true
+  end
+  let visited = facts_false_flags(len(function.blocks))
+  set visited = put(visited, start_blk, true)
+  if forbidden_blk >= 0 and forbidden_blk < len(visited)
+    set visited = put(visited, forbidden_blk, true)
+  end
+  let queue = [start_blk]
+  let cursor = 0
+  while cursor < len(queue)
+    let cur = queue[cursor]
+    set cursor = cursor + 1
+    let term = function.blocks[cur].terminator
+    if term != nil and has?(term, 'edges')
+      for edge in term.edges
+        let nxt = edge.target
+        if nxt == goal_blk
+          return true
+        end
+        if !visited[nxt]
+          set visited = put(visited, nxt, true)
+          set queue = push(queue, nxt)
+        end
+      end
+    end
+  end
+  return false
+end
+
+private fn facts_acc_delta_phi(function, offset, ranges, hdr_blk, acc_phi, defn, vid, depth)
+  let preds = function.predecessors[defn.block]
+  if len(preds) == 0
+    return nil
+  end
+  for pred in preds
+    if facts_reaches_without?(function, defn.block, pred.block, hdr_blk)
+      return nil
+    end
+  end
+  let p_pos = facts_find_phi_pos(function.blocks[defn.block], vid)
+  let merged = nil
+  for pred in preds
+    let sub_d = facts_acc_delta_range(function, offset, ranges, hdr_blk, acc_phi, function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_pos], depth + 1)
+    if sub_d == nil
+      return nil
+    end
+    set merged = HeyIntRanges.join(merged, sub_d)
+  end
+  return merged
+end
+
+private fn facts_acc_delta_range(function, offset, ranges, hdr_blk, acc_phi, raw_vid, depth)
+  if depth > 6
+    return nil
+  end
+  let vid = facts_unwrap_value(function, raw_vid)
+  if vid == acc_phi
+    return HeyIntRanges.make(0, 0)
+  end
+  let defn = function.definitions[vid]
+  if defn.position >= 0
+    let op = function.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_BINARY() and len(op.operands) == 2 and type(op.attributes) == 'object' and has?(op.attributes, 'operator')
+      let bop = op.attributes.operator
+      if bop == HeyHirTypes.OP_ADD() or bop == HeyHirTypes.OP_SUBTRACT()
+        let base_d = facts_acc_delta_range(function, offset, ranges, hdr_blk, acc_phi, op.operands[0], depth + 1)
+        if base_d != nil and ranges[offset + op.operands[1]] != nil
+          let step_r = ranges[offset + op.operands[1]]
+          if bop == HeyHirTypes.OP_SUBTRACT()
+            set step_r = HeyIntRanges.negate(step_r)
+          end
+          return HeyIntRanges.binary(HeyHirTypes.OP_ADD(), base_d, step_r)
+        end
+      end
+    end
+    return nil
+  elsif defn.position == -1 and defn.block != hdr_blk
+    return facts_acc_delta_phi(function, offset, ranges, hdr_blk, acc_phi, defn, vid, depth)
+  end
+  return nil
+end
+
+private fn facts_array_elem_delta_range(function, offset, ranges, arr_phi, raw_vid, depth)
+  if depth > 4
+    return nil
+  end
+  let vid = facts_unwrap_value(function, raw_vid)
+  let defn = function.definitions[vid]
+  if defn.position < 0
+    return nil
+  end
+  let op = function.blocks[defn.block].operations[defn.position]
+  if op.op == HeyIr.OP_INDEX() and len(op.operands) >= 1 and facts_unwrap_value(function, op.operands[0]) == arr_phi
+    return HeyIntRanges.make(0, 0)
+  end
+  if op.op == HeyIr.OP_BINARY() and len(op.operands) == 2 and type(op.attributes) == 'object' and has?(op.attributes, 'operator')
+    let bop = op.attributes.operator
+    if bop == HeyHirTypes.OP_ADD() or bop == HeyHirTypes.OP_SUBTRACT()
+      let base_d = facts_array_elem_delta_range(function, offset, ranges, arr_phi, op.operands[0], depth + 1)
+      if base_d != nil and ranges[offset + op.operands[1]] != nil
+        let step_r = ranges[offset + op.operands[1]]
+        if bop == HeyHirTypes.OP_SUBTRACT()
+          set step_r = HeyIntRanges.negate(step_r)
+        end
+        return HeyIntRanges.binary(HeyHirTypes.OP_ADD(), base_d, step_r)
+      end
+      if bop == HeyHirTypes.OP_ADD()
+        let base_r = facts_array_elem_delta_range(function, offset, ranges, arr_phi, op.operands[1], depth + 1)
+        if base_r != nil and ranges[offset + op.operands[0]] != nil
+          return HeyIntRanges.binary(HeyHirTypes.OP_ADD(), base_r, ranges[offset + op.operands[0]])
+        end
+      end
+    end
+  end
+  return nil
+end
+
+private fn facts_array_acc_delta_range(function, offset, ranges, hdr_blk, arr_phi, raw_vid, depth, ext_links)
+  if depth > 6
+    return nil
+  end
+  let vid = facts_unwrap_value(function, raw_vid)
+  if vid == arr_phi
+    return HeyIntRanges.make(0, 0)
+  end
+  let defn = function.definitions[vid]
+  if defn.position >= 0
+    let op = function.blocks[defn.block].operations[defn.position]
+    if facts_op_kind(op.op, op.attributes, ext_links) == HeyIr.FK_PUT() and len(op.operands) == 3 and facts_unwrap_value(function, op.operands[0]) == arr_phi
+      return facts_array_elem_delta_range(function, offset, ranges, arr_phi, op.operands[2], 0)
+    end
+    return nil
+  elsif defn.position == -1 and defn.block != hdr_blk
+    let preds = function.predecessors[defn.block]
+    if len(preds) == 0
+      return nil
+    end
+    for pred in preds
+      if facts_reaches_without?(function, defn.block, pred.block, hdr_blk)
+        return nil
+      end
+    end
+    let p_pos = facts_find_phi_pos(function.blocks[defn.block], vid)
+    let merged = nil
+    for pred in preds
+      let sub_d = facts_array_acc_delta_range(function, offset, ranges, hdr_blk, arr_phi, function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_pos], depth + 1, ext_links)
+      if sub_d == nil
+        return nil
+      end
+      set merged = HeyIntRanges.join(merged, sub_d)
+    end
+    return merged
+  end
+  return nil
+end
+
+private fn facts_compute_iv_trip_info(k, iv_init_r, lim_r, step_r, cmp_rel)
+  let cap = lim_r.max
+  if cmp_rel == HeyHirTypes.OP_LESS()
+    set cap = cap - 1
+  end
+  let max_trips = 0
+  if cap >= iv_init_r.min
+    if step_r.min == 1
+      set max_trips = (cap - iv_init_r.min) + 1
+    else
+      set max_trips = div(cap - iv_init_r.min, step_r.min) + 1
+    end
+  end
+  let iv_bound_r = nil
+  if iv_init_r.max != nil and step_r.max != nil
+    let iv_hi = iv_init_r.max
+    if max_trips > 0 and (cap + step_r.max) > iv_hi
+      set iv_hi = cap + step_r.max
+    end
+    set iv_bound_r = HeyIntRanges.make(iv_init_r.min, iv_hi)
+  end
+  return {max_trips: max_trips, iv_idx: k, iv_bound_r: iv_bound_r}
+end
+
+private fn facts_find_counted_iv(function, offset, current, hdr, cop, eff_rel, init_edge, back_edge)
+  let c_lhs = facts_unwrap_value(function, cop.operands[0])
+  let c_rhs = facts_unwrap_value(function, cop.operands[1])
+  for k in 0..<len(hdr.parameters)
+    let cand_iv = hdr.parameters[k]
+    if function.values[cand_iv].type == HeyHirTypes.TY_INT()
+      let bound_vid = -1
+      let cmp_rel = 0
+      if c_lhs == cand_iv and (eff_rel == HeyHirTypes.OP_LESS() or eff_rel == HeyHirTypes.OP_LESS_EQUAL())
+        set bound_vid = cop.operands[1]
+        set cmp_rel = eff_rel
+      elsif c_rhs == cand_iv and (eff_rel == HeyHirTypes.OP_GREATER() or eff_rel == HeyHirTypes.OP_GREATER_EQUAL())
+        set bound_vid = cop.operands[0]
+        set cmp_rel = facts_flip_rel(eff_rel)
+      end
+      if bound_vid >= 0
+        let iv_init_r = current[offset + init_edge.arguments[k]]
+        let lim_r = current[offset + bound_vid]
+        let iv_next = facts_unwrap_value(function, back_edge.arguments[k])
+        let ndef = function.definitions[iv_next]
+        if iv_init_r != nil and !HeyIntRanges.empty?(iv_init_r) and iv_init_r.min != nil and lim_r != nil and !HeyIntRanges.empty?(lim_r) and lim_r.max != nil and ndef.position >= 0
+          let nop = function.blocks[ndef.block].operations[ndef.position]
+          if nop.op == HeyIr.OP_BINARY() and len(nop.operands) == 2 and type(nop.attributes) == 'object' and has?(nop.attributes, 'operator') and nop.attributes.operator == HeyHirTypes.OP_ADD() and facts_unwrap_value(function, nop.operands[0]) == cand_iv
+            let step_r = current[offset + nop.operands[1]]
+            if step_r != nil and !HeyIntRanges.empty?(step_r) and step_r.min != nil and step_r.min >= 1
+              return facts_compute_iv_trip_info(k, iv_init_r, lim_r, step_r, cmp_rel)
+            end
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+private fn facts_tighten_acc_range(existing, acc_init_r, delta_r, max_trips)
+  let new_lo = existing.min
+  let new_hi = existing.max
+  if acc_init_r.min != nil and delta_r.min != nil
+    let neg_step = 0
+    if delta_r.min < 0
+      set neg_step = delta_r.min
+    end
+    let cand_lo = acc_init_r.min + (max_trips * neg_step)
+    if new_lo == nil or cand_lo > new_lo
+      set new_lo = cand_lo
+    end
+  end
+  if acc_init_r.max != nil and delta_r.max != nil
+    let pos_step = 0
+    if delta_r.max > 0
+      set pos_step = delta_r.max
+    end
+    let cand_hi = acc_init_r.max + (max_trips * pos_step)
+    if new_hi == nil or cand_hi < new_hi
+      set new_hi = cand_hi
+    end
+  end
+  if new_lo != nil and new_hi != nil and new_lo > new_hi
+    set new_hi = new_lo
+  end
+  return HeyIntRanges.make(new_lo, new_hi)
+end
+
+private fn facts_apply_counted_acc_bounds(graph, function, offset, hdr, iv_info, init_edge, back_edge, init_ranges)
+  let current = init_ranges
+  let changed = false
+  if iv_info.iv_bound_r != nil
+    let iv_phi = hdr.parameters[iv_info.iv_idx]
+    let next_iv = HeyIntRanges.intersect(current[offset + iv_phi], iv_info.iv_bound_r)
+    if next_iv != current[offset + iv_phi]
+      set current = put(current, offset + iv_phi, next_iv)
+      set changed = true
+    end
+  end
+  for m in 0..<len(hdr.parameters)
+    if m != iv_info.iv_idx
+      let acc_phi = hdr.parameters[m]
+      let acc_type = function.values[acc_phi].type
+      if acc_type == HeyHirTypes.TY_INT() or acc_type == HeyHirTypes.TY_INT_ARRAY()
+        let acc_init_r = current[offset + init_edge.arguments[m]]
+        let delta_r = nil
+        if acc_type == HeyHirTypes.TY_INT()
+          set delta_r = facts_acc_delta_range(function, offset, current, hdr.id, acc_phi, back_edge.arguments[m], 0)
+        else
+          set delta_r = facts_array_acc_delta_range(function, offset, current, hdr.id, acc_phi, back_edge.arguments[m], 0, graph.ext_links)
+        end
+        if acc_init_r != nil and !HeyIntRanges.empty?(acc_init_r) and delta_r != nil and !HeyIntRanges.empty?(delta_r)
+          let tightened = facts_tighten_acc_range(current[offset + acc_phi], acc_init_r, delta_r, iv_info.max_trips)
+          if tightened != current[offset + acc_phi]
+            set current = put(current, offset + acc_phi, tightened)
+            set changed = true
+          end
+        end
+      end
+    end
+  end
+  return {ranges: current, changed: changed}
+end
+
+private fn facts_identify_loop_header_edges(function, hdr)
+  let preds = function.predecessors[hdr.id]
+  if hdr.id == function.entry or len(preds) != 2 or len(hdr.parameters) < 1 or hdr.terminator == nil or hdr.terminator.op != HeyIr.TERM_CONDITIONAL_BRANCH() or len(hdr.terminator.operands) != 1 or len(hdr.terminator.edges) != 2
+    return nil
+  end
+  let p_init = nil
+  let p_back = nil
+  if facts_reaches_without?(function, function.entry, preds[0].block, hdr.id) and !facts_reaches_without?(function, function.entry, preds[1].block, hdr.id)
+    set p_init = preds[0]
+    set p_back = preds[1]
+  elsif facts_reaches_without?(function, function.entry, preds[1].block, hdr.id) and !facts_reaches_without?(function, function.entry, preds[0].block, hdr.id)
+    set p_init = preds[1]
+    set p_back = preds[0]
+  else
+    return nil
+  end
+  let e0_tgt = hdr.terminator.edges[0].target
+  let e1_tgt = hdr.terminator.edges[1].target
+  if !facts_reaches_without?(function, e1_tgt, p_back.block, hdr.id) and facts_reaches_without?(function, e0_tgt, p_back.block, hdr.id)
+    return {p_init: p_init, p_back: p_back, body_edge_idx: 0}
+  elsif !facts_reaches_without?(function, e0_tgt, p_back.block, hdr.id) and facts_reaches_without?(function, e1_tgt, p_back.block, hdr.id)
+    return {p_init: p_init, p_back: p_back, body_edge_idx: 1}
+  end
+  return nil
+end
+
+private fn facts_bidir_peel_chain(graph, nid, phi_nid)
+  let cur = nid
+  let steps = 0
+  let clamps = []
+  while cur != phi_nid and steps < 12
+    let node = graph.nodes[cur]
+    let inps = graph.inputs[cur]
+    if node.op == facts_NODE_COPY() and len(inps) >= 1
+      set cur = inps[0]
+      set steps = steps + 1
+    elsif node.op == facts_NODE_CMP_CLAMP() and len(inps) >= 1 and has?(node, 'clamp_rels')
+      for ci in 0..<len(node.clamp_rels)
+        if ci + 1 < len(inps)
+          set clamps = push(clamps, {rel: node.clamp_rels[ci], bound_id: inps[ci + 1]})
+        end
+      end
+      set cur = inps[0]
+      set steps = steps + 1
+    else
+      return {ok: false, clamps: []}
+    end
+  end
+  if cur != phi_nid
+    return {ok: false, clamps: []}
+  end
+  return {ok: true, clamps: clamps}
+end
+
+private fn facts_bidir_traces_to_val?(function, target_v, vid, seen, depth)
+  if vid == target_v
+    return true
+  end
+  if depth > 12 or vid < 0 or vid >= len(function.definitions)
+    return false
+  end
+  if has?(seen, to_s(vid))
+    return true
+  end
+  let def = function.definitions[vid]
+  if def.position >= 0
+    let op = function.blocks[def.block].operations[def.position]
+    if (op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_CONVERT()) and len(op.operands) >= 1
+      return facts_bidir_traces_to_val?(function, target_v, op.operands[0], seen, depth + 1)
+    end
+    return false
+  end
+  if def.position == -1
+    let blk = function.blocks[def.block]
+    let p_idx = -1
+    for i in 0..<len(blk.parameters)
+      if blk.parameters[i] == vid
+        set p_idx = i
+      end
+    end
+    if p_idx < 0
+      return false
+    end
+    let preds = function.predecessors[def.block]
+    if len(preds) == 0
+      return false
+    end
+    let next_seen = put(seen, to_s(vid), true)
+    for pred in preds
+      let arg_v = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_idx]
+      if !facts_bidir_traces_to_val?(function, target_v, arg_v, next_seen, depth + 1)
+        return false
+      end
+    end
+    return true
+  end
+  return false
+end
+
+private fn facts_bidir_val_loop_invariant?(function, hdr, back_edge, vid, seen, depth)
+  if depth > 12 or vid < 0 or vid >= len(function.definitions)
+    return false
+  end
+  if has?(seen, to_s(vid))
+    return true
+  end
+  let def = function.definitions[vid]
+  if def.block == 0 and def.position < 0
+    return true
+  end
+  if def.position >= 0
+    let op = function.blocks[def.block].operations[def.position]
+    if op.op == HeyIr.OP_CONSTANT()
+      return true
+    end
+    if op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_CONVERT() or op.op == HeyIr.OP_BINARY() or op.op == HeyIr.OP_UNARY()
+      for operand in op.operands
+        if !facts_bidir_val_loop_invariant?(function, hdr, back_edge, operand, seen, depth + 1)
+          return false
+        end
+      end
+      return len(op.operands) > 0
+    end
+    return false
+  end
+  if def.position == -1
+    let blk = function.blocks[def.block]
+    let p_idx = -1
+    for i in 0..<len(blk.parameters)
+      if blk.parameters[i] == vid
+        set p_idx = i
+      end
+    end
+    if p_idx < 0
+      return false
+    end
+    if def.block == hdr.id
+      return facts_bidir_traces_to_val?(function, vid, back_edge.arguments[p_idx], {}, 0)
+    end
+    let preds = function.predecessors[def.block]
+    if len(preds) == 0
+      return false
+    end
+    let next_seen = put(seen, to_s(vid), true)
+    let first_inv_param = -1
+    for pred in preds
+      let arg_v = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_idx]
+      if !facts_bidir_val_loop_invariant?(function, hdr, back_edge, arg_v, next_seen, depth + 1)
+        return false
+      end
+      if !has?(next_seen, to_s(arg_v))
+        if first_inv_param < 0
+          set first_inv_param = arg_v
+        elsif arg_v != first_inv_param and !facts_bidir_traces_to_val?(function, first_inv_param, arg_v, next_seen, depth + 1)
+          return false
+        end
+      end
+    end
+    return first_inv_param >= 0
+  end
+  return false
+end
+
+private fn facts_bidir_upper_from_clamps(function, hdr, back_edge, offset, clamps, ranges, init_max, step_min, step_max)
+  let best_ok = false
+  let best_hi = 0
+  let best_neq = nil
+  let best_neq_bid = -1
+  for cl in clamps
+    let br = ranges[cl.bound_id]
+    if br != nil and !HeyIntRanges.empty?(br) and br.max != nil
+      let cand_ok = false
+      let cand_hi = 0
+      let cand_neq = nil
+      let cand_neq_bid = -1
+      if cl.rel == HeyHirTypes.OP_LESS()
+        set cand_ok = true
+        set cand_hi = br.max - 1 + step_max
+      elsif cl.rel == HeyHirTypes.OP_LESS_EQUAL()
+        set cand_ok = true
+        set cand_hi = br.max + step_max
+      elsif cl.rel == HeyHirTypes.OP_NOT_EQUAL() and br.min != nil and step_min == 1 and step_max == 1 and init_max <= br.min
+        let is_inv = br.min == br.max or facts_bidir_val_loop_invariant?(function, hdr, back_edge, cl.bound_id - offset, {}, 0)
+        if is_inv
+          set cand_ok = true
+          set cand_hi = br.max
+          set cand_neq = br.min
+          set cand_neq_bid = cl.bound_id
+        end
+      end
+      if cand_ok and (!best_ok or (best_neq != nil and cand_neq == nil) or ((best_neq == nil) == (cand_neq == nil) and cand_hi < best_hi))
+        set best_ok = true
+        set best_hi = cand_hi
+        set best_neq = cand_neq
+        set best_neq_bid = cand_neq_bid
+      end
+    end
+  end
+  return {ok: best_ok, hi: best_hi, neq_req: best_neq, neq_bid: best_neq_bid}
+end
+
+private fn facts_walk_bidir_leaf(graph, function, hdr, back_edge, offset, ranges, phi_nid, init_r, lo_guard, nid, depth)
+  if depth > 16
+    return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+  end
+  if nid == phi_nid
+    return {ok: true, lo: lo_guard, hi: init_r.max, non_neq_hi: init_r.max, neq_req: nil, neq_bid: -1}
+  end
+  let cur_r = ranges[nid]
+  if cur_r != nil and !HeyIntRanges.empty?(cur_r) and cur_r.min != nil and cur_r.max != nil
+    return {ok: true, lo: cur_r.min, hi: cur_r.max, non_neq_hi: cur_r.max, neq_req: nil, neq_bid: -1}
+  end
+  let node = graph.nodes[nid]
+  let inps = graph.inputs[nid]
+  if node.op == facts_NODE_COPY() or node.op == facts_NODE_CMP_CLAMP()
+    if len(inps) >= 1
+      return facts_walk_bidir_leaf(graph, function, hdr, back_edge, offset, ranges, phi_nid, init_r, lo_guard, inps[0], depth + 1)
+    end
+    return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+  elsif node.op == facts_NODE_JOIN()
+    if len(inps) == 0
+      return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+    end
+    let has_any = false
+    let acc_lo = 0
+    let acc_hi = 0
+    let acc_non_neq_hi = init_r.max
+    let acc_neq_req = nil
+    let acc_neq_bid = -1
+    for inp in inps
+      let sub = facts_walk_bidir_leaf(graph, function, hdr, back_edge, offset, ranges, phi_nid, init_r, lo_guard, inp, depth + 1)
+      if !sub.ok
+        return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+      end
+      if sub.neq_req != nil
+        if acc_neq_req != nil and acc_neq_bid != sub.neq_bid
+          return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+        end
+        set acc_neq_req = sub.neq_req
+        set acc_neq_bid = sub.neq_bid
+      end
+      if sub.non_neq_hi > acc_non_neq_hi
+        set acc_non_neq_hi = sub.non_neq_hi
+      end
+      if !has_any
+        set acc_lo = sub.lo
+        set acc_hi = sub.hi
+        set has_any = true
+      else
+        if sub.lo < acc_lo
+          set acc_lo = sub.lo
+        end
+        if sub.hi > acc_hi
+          set acc_hi = sub.hi
+        end
+      end
+    end
+    return {ok: has_any, lo: acc_lo, hi: acc_hi, non_neq_hi: acc_non_neq_hi, neq_req: acc_neq_req, neq_bid: acc_neq_bid}
+  elsif node.op == HeyIr.OP_BINARY() and len(inps) == 2 and type(node.attributes) == 'object' and has?(node.attributes, 'operator')
+    let op_id = node.attributes.operator
+    if op_id == HeyHirTypes.OP_SUBTRACT()
+      let peeled = facts_bidir_peel_chain(graph, inps[0], phi_nid)
+      let rr = ranges[inps[1]]
+      if peeled.ok and rr != nil and !HeyIntRanges.empty?(rr) and rr.min != nil and rr.max != nil and rr.min >= 0 and rr.max <= 65536
+        return {ok: true, lo: lo_guard - rr.max, hi: init_r.max, non_neq_hi: init_r.max, neq_req: nil, neq_bid: -1}
+      end
+    elsif op_id == HeyHirTypes.OP_ADD()
+      let lhs_p = facts_bidir_peel_chain(graph, inps[0], phi_nid)
+      let rhs_p = facts_bidir_peel_chain(graph, inps[1], phi_nid)
+      let step_r = nil
+      let clamps = []
+      if lhs_p.ok
+        set step_r = ranges[inps[1]]
+        set clamps = lhs_p.clamps
+      elsif rhs_p.ok
+        set step_r = ranges[inps[0]]
+        set clamps = rhs_p.clamps
+      end
+      if step_r != nil and !HeyIntRanges.empty?(step_r) and step_r.min != nil and step_r.max != nil and step_r.min >= 0 and step_r.max <= 65536
+        let vid = nid - offset
+        let phi_v = phi_nid - offset
+        if vid >= 0 and vid < len(function.definitions) and function.definitions[vid].block >= 0
+          for dc in facts_dominating_int_cmps(function, function.definitions[vid].block)
+            if dc.lhs == phi_v
+              set clamps = push(clamps, {rel: dc.rel, bound_id: offset + dc.rhs})
+            elsif dc.rhs == phi_v
+              set clamps = push(clamps, {rel: facts_flip_rel(dc.rel), bound_id: offset + dc.lhs})
+            end
+          end
+        end
+        let ub = facts_bidir_upper_from_clamps(function, hdr, back_edge, offset, clamps, ranges, init_r.max, step_r.min, step_r.max)
+        if ub.ok
+          let non_neq_hi = ub.hi
+          if ub.neq_req != nil
+            set non_neq_hi = init_r.max
+          end
+          return {ok: true, lo: lo_guard, hi: ub.hi, non_neq_hi: non_neq_hi, neq_req: ub.neq_req, neq_bid: ub.neq_bid}
+        end
+      end
+    end
+  end
+  return {ok: false, lo: 0, hi: 0, non_neq_hi: 0, neq_req: nil, neq_bid: -1}
+end
+
+private fn facts_try_bound_bidirectional_walk(graph, function, offset, hdr, cop, eff_rel, init_edge, back_edge, current)
+  let c_lhs = facts_unwrap_value(function, cop.operands[0])
+  let c_rhs = facts_unwrap_value(function, cop.operands[1])
+  for p_idx in 0..<len(hdr.parameters)
+    let phi_v = hdr.parameters[p_idx]
+    if function.values[phi_v].type == HeyHirTypes.TY_INT()
+      let lo_ok = false
+      let lo_guard = 0
+      if c_lhs == phi_v and (eff_rel == HeyHirTypes.OP_GREATER_EQUAL() or eff_rel == HeyHirTypes.OP_GREATER())
+        let rr = current[offset + c_rhs]
+        if rr != nil and !HeyIntRanges.empty?(rr) and rr.min != nil
+          set lo_ok = true
+          set lo_guard = rr.min
+          if eff_rel == HeyHirTypes.OP_GREATER()
+            set lo_guard = lo_guard + 1
+          end
+        end
+      elsif c_rhs == phi_v and (eff_rel == HeyHirTypes.OP_LESS_EQUAL() or eff_rel == HeyHirTypes.OP_LESS())
+        let lr = current[offset + c_lhs]
+        if lr != nil and !HeyIntRanges.empty?(lr) and lr.min != nil
+          set lo_ok = true
+          set lo_guard = lr.min
+          if eff_rel == HeyHirTypes.OP_LESS()
+            set lo_guard = lo_guard + 1
+          end
+        end
+      end
+      if lo_ok
+        let init_r = current[offset + init_edge.arguments[p_idx]]
+        if init_r != nil and !HeyIntRanges.empty?(init_r) and init_r.min != nil and init_r.max != nil
+          let phi_nid = offset + phi_v
+          let walked = facts_walk_bidir_leaf(graph, function, hdr, back_edge, offset, current, phi_nid, init_r, lo_guard, offset + back_edge.arguments[p_idx], 0)
+          if walked.ok and (walked.neq_req == nil or (init_r.max <= walked.neq_req and walked.non_neq_hi <= walked.neq_req))
+            let lo = init_r.min
+            if walked.lo < lo
+              set lo = walked.lo
+            end
+            let hi = init_r.max
+            if walked.hi > hi
+              set hi = walked.hi
+            end
+            let cand = HeyIntRanges.make(lo, hi)
+            if HeyIntRanges.fits_i64?(cand)
+              let next_r = HeyIntRanges.intersect(current[phi_nid], cand)
+              if next_r != current[phi_nid]
+                return {ranges: put(current, phi_nid, next_r), changed: true}
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return {ranges: current, changed: false}
+end
+
+private fn facts_try_bound_loop_header(graph, function, offset, hdr, current)
+  let le = facts_identify_loop_header_edges(function, hdr)
+  if le == nil
+    return {ranges: current, changed: false}
+  end
+  let cdef = function.definitions[facts_unwrap_value(function, hdr.terminator.operands[0])]
+  if cdef.position < 0
+    return {ranges: current, changed: false}
+  end
+  let cop = function.blocks[cdef.block].operations[cdef.position]
+  if cop.op != HeyIr.OP_BINARY() or len(cop.operands) != 2 or type(cop.attributes) != 'object' or !has?(cop.attributes, 'operator')
+    return {ranges: current, changed: false}
+  end
+  let eff_rel = cop.attributes.operator
+  if le.body_edge_idx == 1
+    set eff_rel = facts_negate_rel(eff_rel)
+  end
+  let init_edge = function.blocks[le.p_init.block].terminator.edges[le.p_init.edge]
+  let back_edge = function.blocks[le.p_back.block].terminator.edges[le.p_back.edge]
+  let iv_info = facts_find_counted_iv(function, offset, current, hdr, cop, eff_rel, init_edge, back_edge)
+  if iv_info == nil
+    return facts_try_bound_bidirectional_walk(graph, function, offset, hdr, cop, eff_rel, init_edge, back_edge, current)
+  end
+  return facts_apply_counted_acc_bounds(graph, function, offset, hdr, iv_info, init_edge, back_edge, current)
+end
+
+private fn facts_bound_counted_loop_accumulators(graph, ranges)
+  let current = ranges
+  let changed = false
+  for f in 0..<len(graph.functions)
+    let function = graph.functions[f]
+    let offset = graph.offsets[f]
+    for hdr in function.blocks
+      let step = facts_try_bound_loop_header(graph, function, offset, hdr, current)
+      set current = step.ranges
+      if step.changed
+        set changed = true
+      end
+    end
+  end
+  return {ranges: current, changed: changed}
+end
+
+private fn facts_finalize_worklist_phase(graph, ranges_in, pending_in, queue_in, finalized_bottom)
+  let ranges = ranges_in
+  let pending = pending_in
+  let queue = queue_in
+  if !finalized_bottom
+    for id in 0..<len(ranges)
+      if ranges[id] == nil
+        set ranges = put(ranges, id, HeyIntRanges.unbounded())
+        for user in graph.users[id]
+          if !pending[user]
+            set pending = put(pending, user, true)
+            set queue = push(queue, user)
+          end
+        end
+      end
+    end
+    return {ranges: ranges, pending: pending, queue: queue, bottom: true, dead: false}
+  end
+  for id in 0..<len(ranges)
+    if graph.nodes[id].type == HeyHirTypes.TY_INT() and graph.nodes[id].op == facts_NODE_CMP_CLAMP() and HeyIntRanges.empty?(ranges[id]) and !pending[id]
+      set pending = put(pending, id, true)
+      set queue = push(queue, id)
+    end
+  end
+  return {ranges: ranges, pending: pending, queue: queue, bottom: true, dead: true}
+end
+
+private fn facts_solve_worklist_ranges(graph, cyclic)
+  let ranges = []
+  let updates = []
+  let pending = []
+  let queue = []
+  for id in 0..<len(graph.nodes)
+    set ranges = push(ranges, nil)
+    set updates = push(updates, 0)
+    set pending = push(pending, true)
+    set queue = push(queue, id)
+  end
+  let cursor = 0
+  let visits = 0
+  let finalized_bottom = false
+  let finalized_dead = false
+  while cursor < len(queue) or !finalized_bottom or !finalized_dead
+    if cursor == len(queue)
+      let fin = facts_finalize_worklist_phase(graph, ranges, pending, queue, finalized_bottom)
+      set ranges = fin.ranges
+      set pending = fin.pending
+      set queue = fin.queue
+      set finalized_bottom = fin.bottom
+      set finalized_dead = fin.dead
+    else
+      let id = queue[cursor]
+      set cursor = cursor + 1
+      set pending = put(pending, id, false)
+      set visits = visits + 1
+      let node = graph.nodes[id]
+      let range = HeyIntRanges.join(ranges[id], facts_transfer_mode(node, graph.inputs[id], ranges, finalized_dead))
+      if node.op == facts_NODE_JOIN() and cyclic[id] and range != nil and updates[id] >= 3
+        set range = HeyIntRanges.widen(ranges[id], range)
+      end
+      if range != ranges[id]
+        set ranges = put(ranges, id, range)
+        if range != nil and !HeyIntRanges.empty?(range)
+          set updates = put(updates, id, updates[id] + 1)
+        end
+        for user in graph.users[id]
+          if !pending[user]
+            set pending = put(pending, user, true)
+            set queue = push(queue, user)
+          end
+        end
+      end
+    end
+  end
+  return {ranges: ranges, visits: visits}
+end
+
+private fn facts_solve_all_ranges(graph, cyclic)
+  let wl = facts_solve_worklist_ranges(graph, cyclic)
+  let ranges = facts_narrow_sweeps(graph, wl.ranges, 2)
+  let lfp = facts_recompute_array_lfp(graph, cyclic, ranges)
+  set ranges = lfp.ranges
+  if lfp.changed
+    set ranges = facts_narrow_sweeps(graph, ranges, 4)
+  end
+  let bnd_any = false
+  for _bp in 0..<2
+    let bnd = facts_bound_counted_loop_accumulators(graph, ranges)
+    set ranges = bnd.ranges
+    if bnd.changed
+      set bnd_any = true
+      set ranges = facts_narrow_sweeps(graph, ranges, 4)
+    end
+  end
+  if bnd_any
+    let lfp2 = facts_recompute_array_lfp(graph, cyclic, ranges)
+    set ranges = lfp2.ranges
+    if lfp2.changed
+      set ranges = facts_narrow_sweeps(graph, ranges, 4)
+    end
+  end
+  for id in 0..<len(ranges)
+    if graph.nodes[id].type == HeyHirTypes.TY_INT() and HeyIntRanges.empty?(ranges[id])
+      set ranges = put(ranges, id, HeyIntRanges.make(0, 0))
+    end
+  end
+  return {ranges: ranges, visits: wl.visits}
+end
+
+private fn facts_pure_arena_val?(val)
+  if has?(val, 'representation') and val.representation != nil
+    let r = val.representation
+    return r != HeyIr.REP_BYTES() and r != HeyIr.REP_CALLABLE() and r != HeyIr.REP_ACTOR() and r != HeyIr.REP_MANAGED_INT()
+  end
+  let t = val.type
+  return t != HeyHirTypes.TY_BYTES() and t != HeyHirTypes.TY_CALLABLE() and t != HeyHirTypes.TY_ACTOR()
+end
+
+private fn facts_scan_arena_op(graph, op, a_in, z_in, cyc_in, callees_in)
+  let a_ok = a_in
+  let z_ok = z_in
+  let cyc = cyc_in
+  let callees = callees_in
+  let oid = op.op
+  let phys = facts_phys_obj(op.attributes)
+  let obs = phys != nil and has?(phys, 'effects') and HeyIr.opt_bool(phys.effects, 'observes_allocations', false)
+  if facts_publishing_op?(oid, op.attributes, graph.ext_links) or oid == HeyIr.OP_CALL_INDIRECT() or oid == HeyIr.OP_WORKERS_CREATE() or oid == HeyIr.OP_JOBS_DEFINE() or oid == HeyIr.OP_SLEEP() or oid == HeyIr.OP_LOG() or obs
+    return {a_ok: false, z_ok: false, cyc: cyc, callees: callees}
+  elsif oid == HeyIr.OP_CALL()
+    let cidx = facts_target(graph.fn_by_target, op.attributes.target)
+    if cidx != nil
+      return {a_ok: a_ok, z_ok: z_ok, cyc: cyc, callees: push(callees, cidx)}
+    end
+    let cfn = facts_target(graph.clean_facts, op.attributes.target)
+    if cfn != nil
+      return {a_ok: a_ok and cfn.arena_safe, z_ok: z_ok and cfn.pure_zero_rc_safe, cyc: cyc or cfn.alloc_heavy, callees: callees}
+    end
+    let ek = facts_op_kind(oid, op.attributes, graph.ext_links)
+    return {a_ok: a_ok and ek != HeyIr.FK_NONE() and ek != HeyIr.FK_PUBLISH(), z_ok: false, cyc: cyc, callees: callees}
+  elsif oid == HeyIr.OP_RUNTIME_CALL()
+    let rk = facts_op_kind(oid, op.attributes, graph.ext_links)
+    if rk == HeyIr.FK_NONE() or rk == HeyIr.FK_PUBLISH()
+      return {a_ok: false, z_ok: false, cyc: cyc, callees: callees}
+    end
+    return {a_ok: a_ok, z_ok: false, cyc: cyc, callees: callees}
+  elsif oid == HeyIr.OP_STRINGIFY() or oid == HeyIr.OP_GLOBAL_LOAD()
+    set z_ok = false
+  end
+  return {a_ok: a_ok, z_ok: z_ok, cyc: cyc, callees: callees}
+end
+
+private fn facts_fn_reaches?(callees_by_f, start, goal)
+  let seen = facts_false_flags(len(callees_by_f))
+  let queue = [start]
+  set seen = put(seen, start, true)
+  let cur = 0
+  while cur < len(queue)
+    let u = queue[cur]
+    set cur = cur + 1
+    if u == goal
+      return true
+    end
+    for nxt in callees_by_f[u]
+      if !seen[nxt]
+        set seen = put(seen, nxt, true)
+        set queue = push(queue, nxt)
+      end
+    end
+  end
+  return false
+end
+
+private fn facts_is_arena_alloc_op?(op, val_type)
+  let oid = op.op
+  if oid == HeyIr.OP_ARRAY() or oid == HeyIr.OP_ARRAY_SEED() or oid == HeyIr.OP_ARRAY_SPREAD() or oid == HeyIr.OP_RECORD() or oid == HeyIr.OP_OBJECT_SEED() or oid == HeyIr.OP_RECORD_SPREAD()
+    return true
+  elsif oid == HeyIr.OP_CONTAINER_PUSH() or oid == HeyIr.OP_CONTAINER_PUT() or oid == HeyIr.OP_CONTAINER_DELETE() or oid == HeyIr.OP_CONTAINER_KEYS() or oid == HeyIr.OP_STRINGIFY()
+    return true
+  end
+  return oid == HeyIr.OP_BINARY() and (val_type == HeyHirTypes.TY_STRING() or val_type == HeyHirTypes.TY_ARRAY())
+end
+
+private fn facts_scan_local_arena_props(graph, function, offset, cyclic, heap_flags)
+  let a_ok = true
+  let z_ok = true
+  let alloc_cnt = 0
+  let cyclic_alloc = false
+  let callees = []
+  for val in function.values
+    if !facts_pure_arena_val?(val)
+      set z_ok = false
+    end
+  end
+  for blk in function.blocks
+    if blk.terminator.op == HeyIr.TERM_FAIL()
+      set z_ok = false
+    end
+    for op in blk.operations
+      let st = facts_scan_arena_op(graph, op, a_ok, z_ok, cyclic_alloc, callees)
+      set a_ok = st.a_ok
+      set z_ok = st.z_ok
+      set cyclic_alloc = st.cyc
+      set callees = st.callees
+      if op.result != nil and heap_flags[offset + op.result] and facts_is_arena_alloc_op?(op, function.values[op.result].type)
+        set alloc_cnt = alloc_cnt + 1
+        set cyclic_alloc = cyclic_alloc or cyclic[offset + op.result]
+      end
+    end
+  end
+  return {a_ok: a_ok, z_ok: z_ok, heavy: cyclic_alloc or alloc_cnt >= 4, has_alloc: alloc_cnt > 0, callees: callees}
+end
+
+private fn facts_solve_arena_summaries(graph, cyclic, heap_flags)
+  let arena_safe = []
+  let zero_rc = []
+  let heavy = []
+  let has_alloc = []
+  let callees_by_f = []
+  for f in 0..<len(graph.functions)
+    let sc = facts_scan_local_arena_props(graph, graph.functions[f], graph.offsets[f], cyclic, heap_flags)
+    set arena_safe = push(arena_safe, sc.a_ok)
+    set zero_rc = push(zero_rc, sc.a_ok and sc.z_ok)
+    set heavy = push(heavy, sc.heavy)
+    set has_alloc = push(has_alloc, sc.has_alloc)
+    set callees_by_f = push(callees_by_f, sc.callees)
+  end
+  let changed = true
+  while changed
+    set changed = false
+    for f in 0..<len(graph.functions)
+      for c in callees_by_f[f]
+        if arena_safe[f] and !arena_safe[c]
+          set arena_safe = put(arena_safe, f, false)
+          set changed = true
+        end
+        if zero_rc[f] and !zero_rc[c]
+          set zero_rc = put(zero_rc, f, false)
+          set changed = true
+        end
+        if !heavy[f] and (heavy[c] or (has_alloc[f] and facts_fn_reaches?(callees_by_f, c, f)))
+          set heavy = put(heavy, f, true)
+          set changed = true
+        end
+      end
+    end
+  end
+  return {arena_safe: arena_safe, zero_rc: zero_rc, heavy: heavy}
+end
+
+private fn facts_nn_type_state(ty_id)
+  if ty_id == HeyHirTypes.TY_NIL()
+    return 3
+  elsif ty_id == HeyHirTypes.TY_VALUE() or ty_id == HeyHirTypes.TY_VOID()
+    return 0
+  end
+  return 2
+end
+
+private fn facts_nn_join(a, b)
+  if a == b
+    return a
+  end
+  if (a == 1 or a == 2) and (b == 1 or b == 2)
+    return 1
+  end
+  return 0
+end
+
+private fn facts_nn_universal_prop?(key)
+  return key == 'len' or key == 'length' or key == 'count' or key == 'size' or key == 'keys' or key == 'values' or key == 'entries' or key == 'items' or key == 'pairs' or key == 'to_json' or key == 'json_canonical_text' or key == 'type' or key == 'to_i' or key == 'to_f' or key == 'to_s'
+end
+
+private fn facts_nn_unwrap(function, vid)
+  let cur = vid
+  let steps = 0
+  while steps < 8
+    let defn = function.definitions[cur]
+    if defn.position < 0
+      return cur
+    end
+    let op = function.blocks[defn.block].operations[defn.position]
+    let is_copy = (op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN() or op.op == HeyIr.OP_TO_OWNED()) and len(op.operands) >= 1
+    let is_id_conv = op.op == HeyIr.OP_CONVERT() and len(op.operands) == 1 and function.values[cur].type == function.values[op.operands[0]].type
+    if is_copy or is_id_conv
+      set cur = op.operands[0]
+      set steps = steps + 1
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn facts_nn_lookup(vid, vstates, cur_map)
+  let gs = vstates[vid]
+  if gs == 2 or gs == 3
+    return gs
+  end
+  let ks = to_s(vid)
+  if has?(cur_map, ks)
+    let ms = cur_map[ks]
+    if ms > gs
+      return ms
+    end
+  end
+  return gs
+end
+
+private fn facts_nn_mark_state(function, vid, st, vstates, cur_map)
+  let out = cur_map
+  if vstates[vid] != 2 and vstates[vid] != 3
+    let k1 = to_s(vid)
+    if !has?(out, k1) or (st == 2 and out[k1] == 1)
+      set out = put(out, k1, st)
+    end
+  end
+  let root = facts_nn_unwrap(function, vid)
+  if root != vid and vstates[root] != 2 and vstates[root] != 3
+    let k2 = to_s(root)
+    if !has?(out, k2) or (st == 2 and out[k2] == 1)
+      set out = put(out, k2, st)
+    end
+  end
+  return out
+end
+
+private fn facts_nn_op_producer(op, val_type, ret_nn, fn_by_target, clean_facts)
+  let ts = facts_nn_type_state(val_type)
+  if ts != 0
+    return ts
+  end
+  let oid = op.op
+  if oid == HeyIr.OP_CONSTANT()
+    if has?(op.attributes, 'value') and op.attributes.value == nil
+      return 3
+    end
+    return 2
+  elsif oid == HeyIr.OP_ARRAY() or oid == HeyIr.OP_ARRAY_SEED() or oid == HeyIr.OP_RECORD() or oid == HeyIr.OP_OBJECT_SEED() or oid == HeyIr.OP_ARRAY_SPREAD() or oid == HeyIr.OP_RECORD_SPREAD()
+    return 2
+  elsif oid == HeyIr.OP_CONTAINER_PUSH() or oid == HeyIr.OP_CONTAINER_PUT() or oid == HeyIr.OP_MAP_UPSERT() or oid == HeyIr.OP_REUSE()
+    return 2
+  elsif oid == HeyIr.OP_LENGTH() or oid == HeyIr.OP_CONTAINER_HAS() or oid == HeyIr.OP_CONTAINER_KEYS() or oid == HeyIr.OP_VALUE_TYPE() or oid == HeyIr.OP_STRINGIFY() or oid == HeyIr.OP_TRUTHY()
+    return 2
+  elsif oid == HeyIr.OP_UNARY() or (oid == HeyIr.OP_BINARY() and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator >= HeyHirTypes.OP_ADD())
+    return 2
+  elsif oid == HeyIr.OP_FUNCTION_REF() or oid == HeyIr.OP_ACTOR_DEF_REF() or oid == HeyIr.OP_ACTOR_SPAWN() or oid == HeyIr.OP_ACTOR_SUPERVISE() or oid == HeyIr.OP_WORKERS_CREATE() or oid == HeyIr.OP_JOBS_DEFINE()
+    return 2
+  elsif oid == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+    let cidx = facts_target(fn_by_target, op.attributes.target)
+    if cidx != nil
+      return ret_nn[cidx]
+    end
+    let cf = facts_target(clean_facts, op.attributes.target)
+    if cf != nil and has?(cf, 'ret_non_nil')
+      return cf.ret_non_nil
+    end
+  end
+  return 0
+end
+
+private fn facts_nn_step_binary_guards(function, op, vstates, cur_map)
+  if len(op.operands) != 2 or type(op.attributes) != 'object' or !has?(op.attributes, 'operator')
+    return cur_map
+  end
+  let bop = op.attributes.operator
+  let a = op.operands[0]
+  let b = op.operands[1]
+  if (bop >= HeyHirTypes.OP_SUBTRACT() and bop <= HeyHirTypes.OP_POWER()) or (bop >= HeyHirTypes.OP_LESS() and bop <= HeyHirTypes.OP_SHIFT_RIGHT())
+    let m1 = facts_nn_mark_state(function, a, 2, vstates, cur_map)
+    return facts_nn_mark_state(function, b, 2, vstates, m1)
+  elsif bop == HeyHirTypes.OP_ADD()
+    let t0 = function.values[a].type
+    let t1 = function.values[b].type
+    let out = cur_map
+    if t0 != HeyHirTypes.TY_UNKNOWN() and t0 != HeyHirTypes.TY_STRING() and t0 != HeyHirTypes.TY_VALUE() and t0 != HeyHirTypes.TY_NIL()
+      set out = facts_nn_mark_state(function, b, 2, vstates, out)
+    end
+    if t1 != HeyHirTypes.TY_UNKNOWN() and t1 != HeyHirTypes.TY_STRING() and t1 != HeyHirTypes.TY_VALUE() and t1 != HeyHirTypes.TY_NIL()
+      set out = facts_nn_mark_state(function, a, 2, vstates, out)
+    end
+    return out
+  end
+  return cur_map
+end
+
+private fn facts_nn_step_op_guards(function, op, vstates, cur_map)
+  let out = cur_map
+  let oid = op.op
+  if op.result != nil and (oid == HeyIr.OP_MOVE() or oid == HeyIr.OP_RETAIN() or oid == HeyIr.OP_TO_OWNED() or oid == HeyIr.OP_CONVERT()) and len(op.operands) >= 1 and vstates[op.result] == 0
+    let src_s = facts_nn_lookup(op.operands[0], vstates, out)
+    if src_s > 0
+      set out = put(out, to_s(op.result), src_s)
+    end
+  end
+  if oid == HeyIr.OP_CONVERT() and len(op.operands) == 1 and op.result != nil and facts_nn_type_state(function.values[op.result].type) == 2
+    return facts_nn_mark_state(function, op.operands[0], 2, vstates, out)
+  elsif (oid == HeyIr.OP_LENGTH() or oid == HeyIr.OP_INDEX() or oid == HeyIr.OP_BORROW_INDEX()) and len(op.operands) >= 1
+    return facts_nn_mark_state(function, op.operands[0], 2, vstates, out)
+  elsif (oid == HeyIr.OP_PROPERTY_READ() or oid == HeyIr.OP_BORROW_FIELD()) and len(op.operands) >= 1 and type(op.attributes) == 'object' and has?(op.attributes, 'key') and !facts_nn_universal_prop?(op.attributes.key)
+    return facts_nn_mark_state(function, op.operands[0], 2, vstates, out)
+  elsif oid == HeyIr.OP_UNARY() and len(op.operands) == 1 and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_NEGATE()
+    return facts_nn_mark_state(function, op.operands[0], 2, vstates, out)
+  elsif oid == HeyIr.OP_BINARY()
+    return facts_nn_step_binary_guards(function, op, vstates, out)
+  end
+  return out
+end
+
+private fn facts_nn_is_nil_val?(function, vid)
+  if function.values[vid].type == HeyHirTypes.TY_NIL()
+    return true
+  end
+  let defn = function.definitions[vid]
+  if defn.position >= 0
+    let op = function.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_CONSTANT() and has?(op.attributes, 'value') and op.attributes.value == nil
+      return true
+    end
+  end
+  return false
+end
+
+private fn facts_nn_peel_nots(function, raw_cond, want_true)
+  let cond_v = facts_unwrap_value(function, raw_cond)
+  let neg = !want_true
+  let nsteps = 0
+  while nsteps < 4
+    let ndef = function.definitions[cond_v]
+    if ndef.position >= 0
+      let nop = function.blocks[ndef.block].operations[ndef.position]
+      if nop.op == HeyIr.OP_UNARY() and len(nop.operands) == 1 and type(nop.attributes) == 'object' and has?(nop.attributes, 'operator') and nop.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT()
+        set cond_v = facts_unwrap_value(function, nop.operands[0])
+        set neg = !neg
+        set nsteps = nsteps + 1
+      else
+        set nsteps = 4
+      end
+    else
+      set nsteps = 4
+    end
+  end
+  return {vid: cond_v, neg: neg}
+end
+
+private fn facts_nn_extract_cond_guard(function, raw_cond, want_true)
+  let peeled = facts_nn_peel_nots(function, raw_cond, want_true)
+  let cond_v = peeled.vid
+  let neg = peeled.neg
+  let cdef = function.definitions[cond_v]
+  if cdef.position >= 0
+    let cop = function.blocks[cdef.block].operations[cdef.position]
+    if cop.op == HeyIr.OP_BINARY() and len(cop.operands) == 2 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator')
+      let op_id = cop.attributes.operator
+      if op_id == HeyHirTypes.OP_EQUAL() or op_id == HeyHirTypes.OP_NOT_EQUAL()
+        let v0 = cop.operands[0]
+        let v1 = cop.operands[1]
+        let n0 = facts_nn_is_nil_val?(function, v0)
+        let n1 = facts_nn_is_nil_val?(function, v1)
+        if n0 != n1
+          let dyn_v = v0
+          if n0
+            set dyn_v = v1
+          end
+          let is_nil_branch = (op_id == HeyHirTypes.OP_EQUAL()) != neg
+          let st = 2
+          if is_nil_branch
+            set st = 3
+          end
+          return {vid: dyn_v, state: st}
+        end
+      end
+    end
+  end
+  if !neg and function.values[cond_v].type == HeyHirTypes.TY_VALUE()
+    return {vid: cond_v, state: 1}
+  end
+  return nil
+end
+
+private fn facts_nn_apply_term_guard(function, blk, raw_cond, want_true, vstates, cur_map)
+  let out = cur_map
+  let direct = facts_nn_extract_cond_guard(function, raw_cond, want_true)
+  if direct != nil
+    return facts_nn_mark_state(function, direct.vid, direct.state, vstates, out)
+  end
+  let cond_phi = facts_unwrap_value(function, raw_cond)
+  let cdef = function.definitions[cond_phi]
+  if cdef.block != blk.id or cdef.position != -1 or len(function.predecessors[blk.id]) != 2
+    return out
+  end
+  let cur_join = blk.id
+  let cur_pidx = facts_find_phi_pos(blk, cond_phi)
+  let steps = 0
+  while cur_pidx >= 0 and steps < 4
+    let live = facts_live_join_input(function, cur_join, cur_pidx, want_true)
+    if live == nil
+      return out
+    end
+    let g = facts_nn_extract_cond_guard(function, live.arg, want_true)
+    if g != nil
+      set out = facts_nn_mark_state(function, g.vid, g.state, vstates, out)
+    end
+    let arg_u = facts_unwrap_value(function, live.arg)
+    let adef = function.definitions[arg_u]
+    let next_blk = function.blocks[live.pred.block]
+    if adef.block == live.pred.block and adef.position == -1 and next_blk.terminator.op == HeyIr.TERM_BRANCH() and len(function.predecessors[live.pred.block]) == 2
+      set cur_join = live.pred.block
+      set cur_pidx = facts_find_phi_pos(next_blk, arg_u)
+      set steps = steps + 1
+    else
+      return out
+    end
+  end
+  return out
+end
+
+private fn facts_nn_intersect_maps(m1, m2)
+  let out = {}
+  for k in keys(m1)
+    if has?(m2, k)
+      let j = facts_nn_join(m1[k], m2[k])
+      if j > 0
+        set out = put(out, k, j)
+      end
+    end
+  end
+  return out
+end
+
+private fn facts_nn_reachable_order(function)
+  let bcount = len(function.blocks)
+  let reach = facts_false_flags(bcount)
+  let order = [function.entry]
+  set reach = put(reach, function.entry, true)
+  let cursor = 0
+  while cursor < len(order)
+    let bid = order[cursor]
+    set cursor = cursor + 1
+    for edge in function.blocks[bid].terminator.edges
+      if !reach[edge.target]
+        set reach = put(reach, edge.target, true)
+        set order = push(order, edge.target)
+      end
+    end
+  end
+  return {reach: reach, order: order}
+end
+
+private fn facts_nn_init_vstates(function, param_nn, ret_nn, fn_by_target, clean_facts)
+  let vstates = []
+  for val in function.values
+    let defn = function.definitions[val.id]
+    if defn.position == -2
+      let ts = facts_nn_type_state(val.type)
+      if ts == 0 and param_nn != nil
+        for pi in 0..<len(function.parameters)
+          if function.parameters[pi] == val.id and param_nn[pi] > ts
+            set ts = param_nn[pi]
+          end
+        end
+      end
+      set vstates = push(vstates, ts)
+    elsif defn.position == -1
+      set vstates = push(vstates, facts_nn_type_state(val.type))
+    else
+      let op = function.blocks[defn.block].operations[defn.position]
+      set vstates = push(vstates, facts_nn_op_producer(op, val.type, ret_nn, fn_by_target, clean_facts))
+    end
+  end
+  return vstates
+end
+
+private fn facts_nn_meet_in_map(function, bid, reach, out_edges)
+  if bid == function.entry
+    return {}
+  end
+  let in_m = nil
+  for pred in function.predecessors[bid]
+    if reach[pred.block]
+      let pe = out_edges[pred.block]
+      if pe != nil and pred.edge < len(pe)
+        let pm = pe[pred.edge]
+        if in_m == nil
+          set in_m = pm
+        else
+          set in_m = facts_nn_intersect_maps(in_m, pm)
+        end
+      end
+    end
+  end
+  if in_m == nil
+    return {}
+  end
+  return in_m
+end
+
+private fn facts_nn_join_block_phis(function, bid, blk, reach, out_edges, base_vstates, vstates_in)
+  let vstates = vstates_in
+  for p_idx in 0..<len(blk.parameters)
+    let pid = blk.parameters[p_idx]
+    if base_vstates[pid] == 0
+      let pj = -1
+      let all_seen = true
+      for pred in function.predecessors[bid]
+        if reach[pred.block]
+          let pe = out_edges[pred.block]
+          if pe == nil or pred.edge >= len(pe)
+            set all_seen = false
+          else
+            let arg = function.blocks[pred.block].terminator.edges[pred.edge].arguments[p_idx]
+            if facts_nn_unwrap(function, arg) != pid
+              let as = facts_nn_lookup(arg, vstates, pe[pred.edge])
+              if pj == -1
+                set pj = as
+              else
+                set pj = facts_nn_join(pj, as)
+              end
+            end
+          end
+        end
+      end
+      if all_seen
+        let next_s = 0
+        if pj > 0
+          set next_s = pj
+        end
+        set vstates = put(vstates, pid, next_s)
+      end
+    end
+  end
+  return vstates
+end
+
+private fn facts_nn_step_block(function, bid, reach, out_edges, base_vstates, vstates_in)
+  let blk = function.blocks[bid]
+  let in_m = facts_nn_meet_in_map(function, bid, reach, out_edges)
+  let vstates = facts_nn_join_block_phis(function, bid, blk, reach, out_edges, base_vstates, vstates_in)
+  let cur_m = in_m
+  for op in blk.operations
+    set cur_m = facts_nn_step_op_guards(function, op, vstates, cur_m)
+    if op.result != nil and base_vstates[op.result] == 0 and len(op.operands) >= 1 and (op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN() or op.op == HeyIr.OP_TO_OWNED() or op.op == HeyIr.OP_CONVERT())
+      let rs = facts_nn_lookup(op.operands[0], vstates, cur_m)
+      set vstates = put(vstates, op.result, rs)
+    end
+  end
+  let term = blk.terminator
+  let emaps = []
+  for ei in 0..<len(term.edges)
+    let em = cur_m
+    if term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1
+      set em = facts_nn_apply_term_guard(function, blk, term.operands[0], ei == 0, vstates, em)
+    end
+    set emaps = push(emaps, em)
+  end
+  return {in_m: in_m, cur_m: cur_m, emaps: emaps, vstates: vstates}
+end
+
+private fn facts_nn_ret_summary(function, order, vstates, end_maps)
+  let ret_s = -1
+  for bid in order
+    let term = function.blocks[bid].terminator
+    if term.op == HeyIr.TERM_RETURN() and len(term.operands) == 1
+      let rs = facts_nn_lookup(term.operands[0], vstates, end_maps[bid])
+      if ret_s == -1
+        set ret_s = rs
+      else
+        set ret_s = facts_nn_join(ret_s, rs)
+      end
+    end
+  end
+  if ret_s < 0
+    return facts_nn_type_state(function.result_type)
+  end
+  return ret_s
+end
+
+private fn facts_nn_solve_fn(function, param_nn, ret_nn, fn_by_target, clean_facts)
+  let base_vstates = facts_nn_init_vstates(function, param_nn, ret_nn, fn_by_target, clean_facts)
+  let vstates = base_vstates
+  let rinfo = facts_nn_reachable_order(function)
+  let reach = rinfo.reach
+  let order = rinfo.order
+  let bcount = len(function.blocks)
+  let in_maps = []
+  let out_edges = []
+  let end_maps = []
+  for _ in 0..<bcount
+    set in_maps = push(in_maps, nil)
+    set out_edges = push(out_edges, nil)
+    set end_maps = push(end_maps, {})
+  end
+  let changed = true
+  let pass = 0
+  while changed and pass < 6
+    set changed = false
+    set pass = pass + 1
+    for bid in order
+      let st = facts_nn_step_block(function, bid, reach, out_edges, base_vstates, vstates)
+      if in_maps[bid] != st.in_m or out_edges[bid] != st.emaps or st.vstates != vstates
+        set changed = true
+      end
+      set in_maps = put(in_maps, bid, st.in_m)
+      set out_edges = put(out_edges, bid, st.emaps)
+      set end_maps = put(end_maps, bid, st.cur_m)
+      set vstates = st.vstates
+    end
+  end
+  let clean_in = []
+  for b in 0..<bcount
+    if in_maps[b] == nil
+      set clean_in = push(clean_in, {})
+    else
+      set clean_in = push(clean_in, in_maps[b])
+    end
+  end
+  return {vstates: vstates, block_maps: clean_in, ret_nn: facts_nn_ret_summary(function, order, vstates, end_maps)}
+end
+
+private fn facts_nn_collect_addr_taken(module_ir, graph)
+  let fcount = len(graph.functions)
+  let taken = facts_false_flags(fcount)
+  if has?(module_ir, 'session_entry') and module_ir.session_entry != nil
+    for f in 0..<fcount
+      set taken = put(taken, f, true)
+    end
+    return taken
+  end
+  if has?(module_ir, 'entry') and module_ir.entry != nil
+    let ei = facts_target(graph.fn_by_target, module_ir.entry)
+    if ei != nil
+      set taken = put(taken, ei, true)
+    end
+  end
+  if has?(module_ir, 'host_exports') and type(module_ir.host_exports) == 'array'
+    for ex in module_ir.host_exports
+      if type(ex) == 'object' and has?(ex, 'target')
+        let xi = facts_target(graph.fn_by_target, ex.target)
+        if xi != nil
+          set taken = put(taken, xi, true)
+        end
+      end
+    end
+  end
+  for f in 0..<fcount
+    for blk in graph.functions[f].blocks
+      for op in blk.operations
+        let oid = op.op
+        if (oid == HeyIr.OP_FUNCTION_REF() or oid == HeyIr.OP_ACTOR_DEF_REF() or oid == HeyIr.OP_ACTOR_SPAWN() or oid == HeyIr.OP_ACTOR_SUPERVISE() or oid == HeyIr.OP_WORKERS_CREATE() or oid == HeyIr.OP_JOBS_DEFINE()) and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+          let ti = facts_target(graph.fn_by_target, op.attributes.target)
+          if ti != nil
+            set taken = put(taken, ti, true)
+          end
+        end
+      end
+    end
+  end
+  return taken
+end
+
+private fn facts_nn_accum_call_params(func, vs, bms, graph, taken, param_nn_in, has_caller_in)
+  let param_nn = param_nn_in
+  let has_caller = has_caller_in
+  for blk in func.blocks
+    let cur_m = bms[blk.id]
+    for op in blk.operations
+      if op.op == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+        let cidx = facts_target(graph.fn_by_target, op.attributes.target)
+        if cidx != nil and !taken[cidx] and len(op.operands) == len(graph.functions[cidx].parameters)
+          set has_caller = put(has_caller, cidx, true)
+          let pcur = param_nn[cidx]
+          for k in 0..<len(op.operands)
+            let as = facts_nn_lookup(op.operands[k], vs, cur_m)
+            if pcur[k] == -1
+              set pcur = put(pcur, k, as)
+            else
+              set pcur = put(pcur, k, facts_nn_join(pcur[k], as))
+            end
+          end
+          set param_nn = put(param_nn, cidx, pcur)
+        end
+      end
+      set cur_m = facts_nn_step_op_guards(func, op, vs, cur_m)
+    end
+  end
+  return {param_nn: param_nn, has_caller: has_caller}
+end
+
+private fn facts_nn_compute_param_nn(graph, taken, fn_res)
+  let fcount = len(graph.functions)
+  let param_nn = []
+  let has_caller = facts_false_flags(fcount)
+  for f in 0..<fcount
+    let p = []
+    for _ in 0..<len(graph.functions[f].parameters)
+      set p = push(p, -1)
+    end
+    set param_nn = push(param_nn, p)
+  end
+  for f in 0..<fcount
+    let acc = facts_nn_accum_call_params(graph.functions[f], fn_res[f].vstates, fn_res[f].block_maps, graph, taken, param_nn, has_caller)
+    set param_nn = acc.param_nn
+    set has_caller = acc.has_caller
+  end
+  for f in 0..<fcount
+    let pcur = param_nn[f]
+    for k in 0..<len(pcur)
+      if taken[f] or !has_caller[f] or pcur[k] < 0
+        set pcur = put(pcur, k, 0)
+      end
+    end
+    set param_nn = put(param_nn, f, pcur)
+  end
+  return param_nn
+end
+
+private fn facts_solve_non_nil(module_ir, graph)
+  let fcount = len(graph.functions)
+  let taken = facts_nn_collect_addr_taken(module_ir, graph)
+  let ret_nn = []
+  let param_nn = []
+  let fn_res = []
+  for f in 0..<fcount
+    set ret_nn = push(ret_nn, facts_nn_type_state(graph.functions[f].result_type))
+    set param_nn = push(param_nn, nil)
+    set fn_res = push(fn_res, nil)
+  end
+  let round = 0
+  let changed = true
+  while changed and round < 4
+    set changed = false
+    set round = round + 1
+    for f in 0..<fcount
+      let res = facts_nn_solve_fn(graph.functions[f], param_nn[f], ret_nn, graph.fn_by_target, graph.clean_facts)
+      if res.ret_nn != ret_nn[f]
+        set ret_nn = put(ret_nn, f, res.ret_nn)
+        set changed = true
+      end
+      set fn_res = put(fn_res, f, res)
+    end
+    let next_p = facts_nn_compute_param_nn(graph, taken, fn_res)
+    if next_p != param_nn
+      set param_nn = next_p
+      set changed = true
+    end
+  end
+  return fn_res
+end
+
+private fn facts_build_fn_full_entry(graph, f, scope_table, cyclic, ranges, rbounds, heap_flags, fresh_nodes, escape_facts, top_u, arena_sum, nn_entry)
+  let function = graph.functions[f]
+  let offset = graph.offsets[f]
+  let values = []
+  let representations = []
+  let fn_rbounds = []
+  for value in function.values
+    let nid = offset + value.id
+    let range = ranges[nid]
+    set values = push(values, range)
+    set representations = push(representations, facts_representation(value.type, range))
+    set fn_rbounds = push(fn_rbounds, rbounds[nid])
+  end
+  let scoped = facts_solve_scopes_and_uniqueness(graph, function, offset, scope_table, cyclic, heap_flags, fresh_nodes, escape_facts, f)
+  let sum_id = graph.summaries[f]
+  return {
+    target: function.target,
+    ranges: values,
+    representations: representations,
+    result_range: ranges[sum_id],
+    range_bounds: fn_rbounds,
+    result_range_bounds: rbounds[sum_id],
+    fresh_result: fresh_nodes[sum_id],
+    parameter_modes: escape_facts.parameter_modes[f],
+    parameter_escapes: escape_facts.parameter_escapes[f],
+    parameter_publishes: escape_facts.parameter_publishes[f],
+    borrow_only_parameters: escape_facts.borrow_only_parameters[f],
+    escaping_values: escape_facts.escaping_values[f],
+    smallest_scopes: scoped.smallest_scopes,
+    region_candidates: scoped.region_candidates,
+    unique_values: top_u.values[f],
+    ret_unique: top_u.ret_unique[f],
+    arena_safe: arena_sum.arena_safe[f],
+    pure_zero_rc_safe: arena_sum.zero_rc[f],
+    alloc_heavy: arena_sum.heavy[f],
+    non_nil_values: nn_entry.vstates,
+    block_nil_facts: nn_entry.block_maps,
+    ret_non_nil: nn_entry.ret_nn
+  }
+end
+
+private fn facts_assemble_full_results(module_ir, graph, cyclic, ranges, rbounds, visits)
+  let heap_flags = []
+  for id in 0..<len(graph.nodes)
+    let node = graph.nodes[id]
+    set heap_flags = push(heap_flags, facts_heap_carrier?(node.type, ranges[id], rbounds[id], node))
+  end
+  let rev_callers = facts_build_rev_callers(graph)
+  let escape_facts = facts_solve_escape_and_modes(graph, heap_flags, rev_callers)
+  let fresh_nodes = facts_solve_freshness(graph, heap_flags, escape_facts, rev_callers)
+  let top_u = facts_solve_top_uniqueness(graph, heap_flags, rev_callers)
+  let arena_sum = facts_solve_arena_summaries(graph, cyclic, heap_flags)
+  let nn_res = facts_solve_non_nil(module_ir, graph)
+  let scope_table = facts_scope_table(module_ir)
+  let functions = []
+  for f in 0..<len(graph.functions)
+    set functions = push(functions, facts_build_fn_full_entry(graph, f, scope_table, cyclic, ranges, rbounds, heap_flags, fresh_nodes, escape_facts, top_u, arena_sum, nn_res[f]))
+  end
+  return {functions: functions, visits: visits}
+end
+
+private fn facts_propagate_dirty_callers(functions, seed_dirty)
+  let fcount = len(functions)
+  let idx_grid = HeyIr.grid_empty()
+  let rev_callers = []
+  let dirty = []
+  let queue = []
+  for f in 0..<fcount
+    set idx_grid = HeyIr.target_put(idx_grid, functions[f].target, f)
+    set rev_callers = push(rev_callers, [])
+    let is_d = seed_dirty[f]
+    set dirty = push(dirty, is_d)
+    if is_d
+      set queue = push(queue, f)
+    end
+  end
+  for f in 0..<fcount
+    for blk in functions[f].blocks
+      for op in blk.operations
+        if op.op == HeyIr.OP_CALL() and type(op.attributes) == 'object' and has?(op.attributes, 'target')
+          let cidx = HeyIr.target_get(idx_grid, op.attributes.target)
+          if cidx != nil and cidx != f
+            let prev = rev_callers[cidx]
+            set rev_callers = put(rev_callers, cidx, [])
+            set rev_callers = put(rev_callers, cidx, push(prev, f))
+          end
+        end
+      end
+    end
+  end
+  let cursor = 0
+  while cursor < len(queue)
+    let cur = queue[cursor]
+    set cursor = cursor + 1
+    for caller_idx in rev_callers[cur]
+      if !dirty[caller_idx]
+        set dirty = put(dirty, caller_idx, true)
+        set queue = push(queue, caller_idx)
+      end
+    end
+  end
+  return dirty
+end
+
+private fn facts_ownership_heap_flags(graph)
+  let heap_flags = []
+  for f in 0..<len(graph.functions)
+    let function = graph.functions[f]
+    let offset = graph.offsets[f]
+    for value in function.values
+      set heap_flags = push(heap_flags, facts_ownership_heap_carrier?(value, graph.nodes[offset + value.id]))
+    end
+    let ret_heap = !facts_non_heap_scalar_type?(function.result_type)
+    if has?(function, 'signature') and function.signature != nil
+      set ret_heap = HeyIr.rep_managed?(function.signature.result.representation)
+    end
+    set heap_flags = push(heap_flags, ret_heap)
+  end
+  return heap_flags
+end
+
+private fn facts_solve_ownership_graph(module_ir, graph)
+  let cyclic = HeyIr.cyclic_dependencies(graph.inputs, graph.users)
+  let heap_flags = facts_ownership_heap_flags(graph)
+  let rev_callers = facts_build_rev_callers(graph)
+  let escape_facts = facts_solve_escape_and_modes(graph, heap_flags, rev_callers)
+  let fresh_nodes = facts_solve_freshness(graph, heap_flags, escape_facts, rev_callers)
+  let top_u = facts_solve_top_uniqueness(graph, heap_flags, rev_callers)
+  let arena_sum = facts_solve_arena_summaries(graph, cyclic, heap_flags)
+  let scope_table = facts_scope_table(module_ir)
+  let functions = []
+  for f in 0..<len(graph.functions)
+    let function = graph.functions[f]
+    let offset = graph.offsets[f]
+    let scoped = facts_solve_scopes_and_uniqueness(graph, function, offset, scope_table, cyclic, heap_flags, fresh_nodes, escape_facts, f)
+    let sum_id = graph.summaries[f]
+    set functions = push(functions, {
+      target: function.target,
+      fresh_result: fresh_nodes[sum_id],
+      parameter_modes: escape_facts.parameter_modes[f],
+      parameter_escapes: escape_facts.parameter_escapes[f],
+      parameter_publishes: escape_facts.parameter_publishes[f],
+      borrow_only_parameters: escape_facts.borrow_only_parameters[f],
+      escaping_values: escape_facts.escaping_values[f],
+      smallest_scopes: scoped.smallest_scopes,
+      region_candidates: scoped.region_candidates,
+      unique_values: top_u.values[f],
+      ret_unique: top_u.ret_unique[f],
+      arena_safe: arena_sum.arena_safe[f],
+      pure_zero_rc_safe: arena_sum.zero_rc[f],
+      alloc_heavy: arena_sum.heavy[f]
+    })
+  end
+  return {functions: functions, visits: 0}
+end
+
+module HeyMirFacts
+  fn analyze(module_ir)
+    let graph = facts_graph(module_ir, HeyIr.grid_empty(), true)
+    let cyclic = HeyIr.cyclic_dependencies(graph.inputs, graph.users)
+    let solved = facts_solve_all_ranges(graph, cyclic)
+    let rbounds = facts_solve_range_bounds(graph, solved.ranges, cyclic)
+    return facts_assemble_full_results(module_ir, graph, cyclic, solved.ranges, rbounds, solved.visits)
+  end
+
+  fn analyze_incremental(module_ir, prev_facts, seed_dirty)
+    let dirty = facts_propagate_dirty_callers(module_ir.functions, seed_dirty)
+    let dirty_fns = []
+    let clean_grid = HeyIr.grid_empty()
+    for f in 0..<len(module_ir.functions)
+      let fn_ir = module_ir.functions[f]
+      if dirty[f]
+        set dirty_fns = push(dirty_fns, fn_ir)
+      else
+        set clean_grid = HeyIr.target_put(clean_grid, fn_ir.target, prev_facts.functions[f])
+      end
+    end
+    if len(dirty_fns) == 0
+      return prev_facts
+    end
+    let sub_mod = {...module_ir, functions: dirty_fns}
+    let graph = facts_graph(sub_mod, clean_grid, true)
+    let cyclic = HeyIr.cyclic_dependencies(graph.inputs, graph.users)
+    let solved = facts_solve_all_ranges(graph, cyclic)
+    let rbounds = facts_solve_range_bounds(graph, solved.ranges, cyclic)
+    let sub_res = facts_assemble_full_results(sub_mod, graph, cyclic, solved.ranges, rbounds, solved.visits)
+    let merged_fns = []
+    let d_cursor = 0
+    for f in 0..<len(module_ir.functions)
+      if dirty[f]
+        set merged_fns = push(merged_fns, sub_res.functions[d_cursor])
+        set d_cursor = d_cursor + 1
+      else
+        set merged_fns = push(merged_fns, prev_facts.functions[f])
+      end
+    end
+    return {functions: merged_fns, visits: prev_facts.visits + sub_res.visits}
+  end
+
+  fn analyze_ownership(module_ir)
+    let graph = facts_graph(module_ir, HeyIr.grid_empty(), false)
+    return facts_solve_ownership_graph(module_ir, graph)
+  end
+
+  fn analyze_ownership_incremental(module_ir, prev_facts, seed_dirty)
+    let dirty = facts_propagate_dirty_callers(module_ir.functions, seed_dirty)
+    let dirty_fns = []
+    let clean_grid = HeyIr.grid_empty()
+    for f in 0..<len(module_ir.functions)
+      let fn_ir = module_ir.functions[f]
+      if dirty[f]
+        set dirty_fns = push(dirty_fns, fn_ir)
+      else
+        set clean_grid = HeyIr.target_put(clean_grid, fn_ir.target, prev_facts.functions[f])
+      end
+    end
+    if len(dirty_fns) == 0
+      return prev_facts
+    end
+    let sub_mod = {...module_ir, functions: dirty_fns}
+    let sub_res = facts_solve_ownership_graph(sub_mod, facts_graph(sub_mod, clean_grid, false))
+    let merged_fns = []
+    let d_cursor = 0
+    for f in 0..<len(module_ir.functions)
+      if dirty[f]
+        set merged_fns = push(merged_fns, sub_res.functions[d_cursor])
+        set d_cursor = d_cursor + 1
+      else
+        set merged_fns = push(merged_fns, prev_facts.functions[f])
+      end
+    end
+    return {functions: merged_fns, visits: prev_facts.visits}
+  end
+end

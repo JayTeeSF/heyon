@@ -1,0 +1,59 @@
+spec 'Gate 1b Text scan, unboxed byte_at, escape_html, and pure-Heyon Json.encode parity'
+  expect stdout "byte_at=72:101:121:true:false\nfind_below2=-1:16:33:48:2\nfind_set=-1:4:0\nescape_html=plain text:&lt;a href=&quot;x&quot;&gt;a &amp; &#39;b&#39;&lt;/a&gt;\njson_flat={\"ok\":true,\"stack\":\"heyon_waypost\"}\njson_tomb={\"a\":1,\"c\":3}\njson_esc={\"k\\\"1\":\"a\\nb\\tc\\\\d\\u0001e\",\"n\":-42,\"z\":0,\"empty_a\":[],\"empty_o\":{},\"b\":false,\"nil\":null}\njson_canon={\"a\":1,\"m\":[{\"x\":1,\"y\":2}],\"z\":3}\njson_deep_len=241\n"
+end
+
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+program
+  let s = 'Heyon'
+  let b0 = Text.byte_at(s, 0)
+  let b1 = Text.byte_at(s, 1)
+  let b2 = Text.byte_at(s, 2)
+  let sw1 = Text.starts_with_at?(s, 'yon', 2)
+  let sw2 = Text.starts_with_at?(s, 'xyz', 2)
+  says 'byte_at=' + to_s(b0) + ':' + to_s(b1) + ':' + to_s(b2) + ':' + to_s(sw1) + ':' + to_s(sw2)
+
+  let clean48 = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL'
+  let f_none = Text.find_byte_below_or2(clean48, 0, 32, 34, 92)
+  let q16 = '0123456789abcdef"tail'
+  let f_q16 = Text.find_byte_below_or2(q16, 0, 32, 34, 92)
+  let bs33 = '0123456789abcdef0123456789abcdef0\\end'
+  let f_bs33 = Text.find_byte_below_or2(bs33, 0, 32, 34, 92)
+  let ctrl48 = clean48 + "\n"
+  let f_ctrl48 = Text.find_byte_below_or2(ctrl48, 0, 32, 34, 92)
+  let f_short = Text.find_byte_below_or2("ab\tc", 0, 32, 34, 92)
+  says 'find_below2=' + to_s(f_none) + ':' + to_s(f_q16) + ':' + to_s(f_bs33) + ':' + to_s(f_ctrl48) + ':' + to_s(f_short)
+
+  let hs1 = Text.find_byte_in_set('plain text', 0, "&<>\"'")
+  let hs2 = Text.find_byte_in_set('abc <def>', 0, "&<>\"'")
+  let hs3 = Text.find_byte_in_set('&start', 0, "&<>\"'")
+  says 'find_set=' + to_s(hs1) + ':' + to_s(hs2) + ':' + to_s(hs3)
+
+  says 'escape_html=' + Text.escape_html('plain text') + ':' + Text.escape_html("<a href=\"x\">a & 'b'</a>")
+
+  says 'json_flat=' + to_json({ok: true, stack: 'heyon_waypost'})
+
+  let tomb = {a: 1, b: 2, c: 3}
+  set tomb = delete(tomb, 'b')
+  says 'json_tomb=' + to_json(tomb)
+
+  let esc_obj = put({}, "k\"1", "a\nb\tc\\d\u0001e")
+  set esc_obj = put(esc_obj, 'n', -42)
+  set esc_obj = put(esc_obj, 'z', 0)
+  set esc_obj = put(esc_obj, 'empty_a', [])
+  set esc_obj = put(esc_obj, 'empty_o', {})
+  set esc_obj = put(esc_obj, 'b', false)
+  set esc_obj = put(esc_obj, 'nil', nil)
+  says 'json_esc=' + to_json(esc_obj)
+
+  says 'json_canon=' + Json.encode_canonical({z: 3, a: 1, m: [{y: 2, x: 1}]})
+
+  let deep = 7
+  let i = 0
+  while i < 120
+    set deep = [deep]
+    set i = i + 1
+  end
+  says 'json_deep_len=' + to_s(len(to_json(deep)))
+end

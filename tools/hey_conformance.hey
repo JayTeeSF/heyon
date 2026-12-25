@@ -1,0 +1,195 @@
+# Backend-opaque conformance runner: fixtures assert only source in and observable behaviour out, and a third-party adapter is invoked as `ADAPTER build SOURCE OUTPUT`.
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn conformance_arg_value(args, name, fallback)
+  let i = 0
+  while i < args.length
+    if args[i] == name and i + 1 < args.length
+      return args[i + 1]
+    end
+    if find(args[i], name + '=') == 0
+      return slice(args[i], len(name) + 1, len(args[i]) - len(name) - 1)
+    end
+    set i = i + 1
+  end
+  return fallback
+end
+
+private fn conformance_implementations(value, adapter)
+  if adapter != ''
+    return ['external']
+  end
+  if value == 'all'
+    return ['selfhost-llvm-hir-mir-llvm']
+  end
+  return [value]
+end
+
+# Only the LLVM product lane and explicit external adapters are supported; retired C lanes are refused.
+private fn conformance_build_argv(root, implementation, adapter, source, output)
+  if implementation == 'native-c' or implementation == 'native-llvm-direct' or implementation == 'selfhost-c-hir-mir-llvm'
+    fail 'conformance implementation ' + implementation + ' is retired; use selfhost-llvm-hir-mir-llvm or --adapter'
+  end
+  if implementation == 'selfhost-llvm-hir-mir-llvm'
+    return [Files.join(root, 'bin/subcmds/heyon-selfc'), source, '-o', output]
+  end
+  if implementation == 'external'
+    return [adapter, 'build', source, output]
+  end
+  fail 'unknown conformance implementation adapter: ' + implementation
+end
+
+
+private fn conformance_build_env(root, out_dir, implementation)
+  if implementation == 'selfhost-llvm-hir-mir-llvm'
+    return {'HEY_ROOT': root, 'HEY_PARSER_CACHE_DIR': Files.join(out_dir, 'parser-cache')}
+  end
+  return {'HEY_ROOT': root}
+end
+
+private fn conformance_compare_run(fixture, implementation, ran)
+  let actual_stdout = ''
+  let actual_stderr = ''
+  let actual_exit = 0
+  if has?(ran, 'stdout')
+    set actual_stdout = ran.stdout
+  end
+  if has?(ran, 'stderr') and ran.stderr != nil
+    set actual_stderr = ran.stderr
+  end
+  if has?(ran, 'exit')
+    set actual_exit = ran.exit
+  end
+  let stdout_ok = actual_stdout == fixture.expected_stdout
+  let stderr_ok = actual_stderr == fixture.expected_stderr
+  let exit_ok = actual_exit == fixture.expected_exit
+  let detail = ''
+  if !stdout_ok
+    set detail = 'stdout mismatch expected=' + fixture.expected_stdout.to_json + ' actual=' + actual_stdout.to_json
+  elsif !stderr_ok
+    set detail = 'stderr mismatch expected=' + fixture.expected_stderr.to_json + ' actual=' + actual_stderr.to_json
+  elsif !exit_ok
+    set detail = 'exit mismatch expected=' + fixture.expected_exit + ' actual=' + actual_exit
+  end
+  return {ok: stdout_ok and stderr_ok and exit_ok, id: fixture.id, implementation: implementation, phase: 'run', detail: detail}
+end
+
+private fn conformance_run_fixture(root, out_dir, implementation, adapter, fixture)
+  if fixture.stdin != ''
+    return {ok: false, id: fixture.id, implementation: implementation, phase: 'setup', detail: 'conformance runner v1 currently supports empty stdin fixtures only'}
+  end
+  let safe = Text.replace(Text.replace(fixture.id, '.', '_'), '/', '_')
+  let impl_dir = Files.join(out_dir, implementation)
+  let ready = Files.ensure_dir(impl_dir)
+  if !ready.ok
+    return {ok: false, id: fixture.id, implementation: implementation, phase: 'setup', detail: ready.error}
+  end
+  let app = Files.join(impl_dir, safe)
+  let source = Files.join(root, fixture.source)
+  let expected_compile_ok = !has?(fixture, 'expected_compile_ok') or fixture.expected_compile_ok
+  let built = Process.run_env_argv(conformance_build_env(root, out_dir, implementation), conformance_build_argv(root, implementation, adapter, source, app))
+  if !built.ok
+    if !expected_compile_ok
+      return {ok: true, id: fixture.id, implementation: implementation, phase: 'build-rejected', detail: ''}
+    end
+    return {ok: false, id: fixture.id, implementation: implementation, phase: 'build', detail: built.stderr}
+  end
+  if !expected_compile_ok
+    return {ok: false, id: fixture.id, implementation: implementation, phase: 'build', detail: 'implementation accepted source that the language contract requires it to reject'}
+  end
+  return conformance_compare_run(fixture, implementation, Process.run_argv([app, ...fixture.args]))
+end
+
+private fn conformance_run_all(root, out_dir, implementations, adapter, fixtures)
+  let fixture_idx = 0
+  let row_count = 0
+  let failures = 0
+  while fixture_idx < fixtures.length
+    let implementation_idx = 0
+    while implementation_idx < implementations.length
+      let row = conformance_run_fixture(root, out_dir, implementations[implementation_idx], adapter, fixtures[fixture_idx])
+      let status = 'fail'
+      if row.ok
+        set status = 'ok'
+      else
+        set failures = failures + 1
+      end
+      says row.id + "\t" + row.implementation + "\t" + row.phase + "\t" + status
+      if !row.ok
+        says row.detail
+      end
+      set row_count = row_count + 1
+      set implementation_idx = implementation_idx + 1
+    end
+    set fixture_idx = fixture_idx + 1
+  end
+  return {row_count: row_count, failures: failures}
+end
+
+
+
+private fn conformance_select_fixtures(args, manifest)
+  let fixtures = manifest.fixtures
+  let fixture_index = Cli.flag_int(args, 'fixture-index', -1)
+  if fixture_index >= 0
+    if fixture_index >= fixtures.length
+      fail 'conformance fixture index is out of range: ' + fixture_index
+    end
+    return [fixtures[fixture_index]]
+  end
+  return fixtures
+end
+
+program
+  let args = Cli.args()
+  let root = Env.default('HEY_ROOT', Env.cwd())
+  let manifest_loc = conformance_arg_value(args, '--manifest', 'specs/conformance/manifest.json')
+  let implementation = conformance_arg_value(args, '--implementation', 'all')
+  let adapter = conformance_arg_value(args, '--adapter', '')
+  let out_dir = conformance_arg_value(args, '--out', 'build/conformance')
+  let child_mode = Cli.flag?(args, 'child')
+  let manifest = Json.decode(Files.read_text(manifest_loc))
+  if manifest.schema != 'hey-language-conformance-v1' or manifest.contract != 'outside-in-observable-behavior'
+    fail 'invalid Hey language conformance manifest: ' + manifest_loc
+  end
+  if Cli.flag?(args, 'fixture-count')
+    says manifest.fixtures.length
+    return
+  end
+  let fixtures = conformance_select_fixtures(args, manifest)
+  if implementation == 'all' and adapter == ''
+    fail 'run all official adapters through ./bin/subcmds/heyon-conformance so each compiler executes in an isolated process'
+  end
+  let _cleaned = Files.remove_tree(out_dir)
+  let ready = Files.ensure_dir(out_dir)
+  if !ready.ok
+    fail 'could not prepare conformance output: ' + ready.error
+  end
+  if !child_mode
+    print <<~HEADER
+      hey_language_conformance=#{manifest.schema}
+      contract=#{manifest.contract}
+      hey_version=#{Version.current()}
+    HEADER
+  end
+  let report = conformance_run_all(root, out_dir, conformance_implementations(implementation, adapter), adapter, fixtures)
+  if !child_mode
+    print <<~SUMMARY
+      conformance_rows=#{report.row_count}
+      conformance_failures=#{report.failures}
+    SUMMARY
+  end
+  if report.failures > 0
+    fail 'Hey language conformance failed'
+  end
+  if !child_mode
+    says 'conformance_ok=true'
+  end
+end

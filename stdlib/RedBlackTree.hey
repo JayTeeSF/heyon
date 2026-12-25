@@ -1,0 +1,74 @@
+import 'stdlib:Tree'
+
+# Persistent ordered map facade over the canonical red-black Tree module, retaining comparator and logical length.
+
+private fn red_black_next_size(size_value, existed)
+  if existed
+    return size_value
+  end
+  return size_value + 1
+end
+
+module RedBlackTree
+  exposes empty, empty?, length, put, get, includes?, delete, entries, keys, values, valid? forms: [:qualified, :dotted]
+  fn empty(compare)
+    return {
+      kind: 'red_black_tree',
+      root: Tree.empty(),
+      compare: compare,
+      size_value: 0
+    }
+  end
+
+  fn empty?(tree)
+    return Tree.empty?(tree.root)
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn put(tree, key, value)
+    let compare = tree.compare
+    let root = tree.root
+    let existed = Tree.includes?(root, key, compare)
+    let next_size = red_black_next_size(tree.size_value, existed)
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: Tree.put(root, key, value, compare)}
+  end
+
+  fn get(tree, key, fallback)
+    return Tree.get(tree.root, key, fallback, tree.compare)
+  end
+
+  fn includes?(tree, key)
+    return Tree.includes?(tree.root, key, tree.compare)
+  end
+
+  fn delete(tree, key)
+    if !RedBlackTree.includes?(tree, key)
+      return tree
+    end
+    let compare = tree.compare
+    let root = tree.root
+    let next_size = tree.size_value - 1
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: Tree.delete(root, key, compare)}
+  end
+
+  fn entries(tree)
+    return Tree.entries(tree.root)
+  end
+
+  fn keys(tree)
+    return Tree.keys(tree.root)
+  end
+
+  fn values(tree)
+    return Tree.values(tree.root)
+  end
+
+  fn valid?(tree)
+    return Tree.validation(tree.root, tree.compare).ok
+  end
+end

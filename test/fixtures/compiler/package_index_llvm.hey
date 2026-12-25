@@ -1,0 +1,75 @@
+#!/usr/bin/env hey
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+module PackageIndex
+  fn relative_path(root, path)
+    let prefix = root + '/'
+    if Text.starts_with?(path, prefix)
+      return Text.slice(path, len(prefix), len(path) - len(prefix))
+    end
+    return path
+  end
+
+  fn collect(root, package_names)
+    let links = []
+    for package_name in package_names
+      let package_root = Files.join(root, package_name)
+      for version_root in Files.entries(package_root)
+        let docs_root = Files.join(version_root, 'docs')
+        if Files.directory?(docs_root)
+          set links = [...links, PackageIndex.relative_path(root, docs_root) + '/']
+          for doc_path in Files.files(docs_root, '')
+            set links = [...links, PackageIndex.relative_path(root, doc_path)]
+          end
+        end
+      end
+    end
+    return links
+  end
+
+  fn generated_at()
+    let result = Process.run_argv(['sh', '-c', 'printf 2026-07-17T00:00:00Z'])
+    if result.ok
+      return Text.trim(result.stdout)
+    end
+    return 'unknown'
+  end
+
+  fn render(links)
+    let rows = ''
+    for path in links
+      set rows = rows + '    <li><a href="' + path + '">' + path + "</a></li>\n"
+    end
+    let header = <<~HTML
+      <!doctype html>
+      <html>
+        <body>
+          <p>Generated 
+    HTML
+    let middle = PackageIndex.generated_at() + "</p>\n    <ul>\n"
+    let footer = <<~HTML
+          </ul>
+        </body>
+      </html>
+    HTML
+    return header + middle + rows + footer
+  end
+end
+
+program
+  let root = './packages'
+  let links = PackageIndex.collect(root, ['hey_android', 'hey_web'])
+  let output = Files.join(root, 'index.html')
+  let written = Files.write_atomic(output, PackageIndex.render(links))
+  if !written.ok
+    fail 'package index publication failed: ' + written.error
+  end
+  says 'Generated ' + output
+  for path in links
+    says path
+  end
+  exit
+end

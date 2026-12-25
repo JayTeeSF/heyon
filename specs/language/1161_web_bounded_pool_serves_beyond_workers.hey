@@ -1,0 +1,67 @@
+spec 'web bounded connection pool serves more connections at once than workers'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+# `workers` must be a parallelism knob, not a cap on simultaneously served connections: the assertion is structural, not a timing threshold -- conn_peak (the high-water mark of serving threads) must exceed workers, and is 0 under the defect.
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module PoolBeyondWorkers
+  fn slow(request)
+    # Occupy the serving thread long enough that every offered connection is in flight at once, so the peak is a real overlap and not fast handoffs counted twice.
+    sleep 400
+    return Web.text('served ' + Web.path(request))
+  end
+end
+
+actor pool_client(listener)
+  receive ignored
+    let connected = Net.connect_loopback(listener)
+    let conn = connected['value']
+    let wrote = Net.write_all(conn, "GET /slow HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+    let read = Net.read_some_timeout(conn, 4096, 8000)
+    let closed = Net.close_fd(conn)
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/slow', PoolBeyondWorkers.slow)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+
+  # All eight connections must exist in the listen backlog before serving begins -- the situation the defect turned into seven invisible connections.
+  let c1 = spawn pool_client(listener)
+  let c2 = spawn pool_client(listener)
+  let c3 = spawn pool_client(listener)
+  let c4 = spawn pool_client(listener)
+  let c5 = spawn pool_client(listener)
+  let c6 = spawn pool_client(listener)
+  let c7 = spawn pool_client(listener)
+  let c8 = spawn pool_client(listener)
+  send c1, 1
+  send c2, 1
+  send c3, 1
+  send c4, 1
+  send c5, 1
+  send c6, 1
+  send c7, 1
+  send c8, 1
+  sleep 200
+
+  let served = Web.serve(routes, {listener: listener, max_requests: 8, workers: 1, read_timeout_ms: 3000})
+  join c1
+  join c2
+  join c3
+  join c4
+  join c5
+  join c6
+  join c7
+  join c8
+
+  let service = served['value']
+  says service['accepted'] == 8
+  says service['conn_peak'] > service['workers']
+  says service['conn_peak'] > 1
+  says service['conn_rejected'] == 0
+end

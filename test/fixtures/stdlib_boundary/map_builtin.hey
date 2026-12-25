@@ -1,0 +1,50 @@
+module LocalMap
+  fn put(map, key, value)
+    return put(map, key, value)
+  end
+end
+
+module LocalCollections
+  fn frequencies(items)
+    let out = {}
+    for item in items
+      if has?(out, item)
+        set out = put(out, item, out[item] + 1)
+      else
+        set out = put(out, item, 1)
+      end
+    end
+    return out
+  end
+
+  fn dig(value, path, fallback)
+    let current = value
+    for key in path
+      if type(current) != 'object'
+        return fallback
+      end
+      if !has?(current, key)
+        return fallback
+      end
+      set current = current[key]
+    end
+    return current
+  end
+end
+
+module Bench
+  fn run(n)
+    let counts = {}
+    let keys = []
+    let i = 0
+    while i < n
+      let key = 'k' + (i % 1000)
+      let seen = LocalCollections.dig(counts, [key], 0)
+      set counts = put(counts, key, seen + 1)
+      set keys = push(keys, key)
+      set i = i + 1
+    end
+    let freq = LocalCollections.frequencies(keys)
+    return len(counts) + len(freq) + len(keys)
+  end
+end

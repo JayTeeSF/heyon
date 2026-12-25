@@ -1,0 +1,30 @@
+spec 'multiline string ergonomics are mechanically enforced across maintained Hey source'
+  expect stdout "PASS: multiline output ergonomics have an executable repository audit\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let checker = Files.read_text('tools/check_source_ergonomics.hey')
+  let regression = Files.read_text('test/regression_source_ergonomics.sh')
+  let archive_tool = Files.read_text('tools/hey_target_archive.hey')
+  let zip_tool = Files.read_text('tools/hey_zip_source.hey')
+  for marker in ['consecutive_says_blocks=0', 'escaped_help_blocks=0', 'heredoc-backed print', 'escaped_help_marker']
+    if !Text.contains?(checker, marker)
+      fail 'multiline ergonomics checker marker missing: ' + marker
+    end
+  end
+  for marker in ['consecutive says fixture was accepted', 'escaped multiline help fixture was accepted', 'multiline_output=true']
+    if !Text.contains?(regression, marker)
+      fail 'multiline ergonomics regression marker missing: ' + marker
+    end
+  end
+  if !Text.contains?(archive_tool, "return <<~'HELP'") or !Text.contains?(archive_tool, "let script = <<~'SCRIPT'")
+    fail 'target archive help and shell scripts are not heredoc-backed'
+  end
+  if !Text.contains?(zip_tool, 'print <<~COMMANDS') or !Text.contains?(zip_tool, 'print <<~INTRO')
+    fail 'source ZIP handoff output is not heredoc-backed'
+  end
+  says 'PASS: multiline output ergonomics have an executable repository audit'
+end

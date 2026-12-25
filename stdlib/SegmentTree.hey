@@ -1,0 +1,136 @@
+# Persistent segment tree over a caller-supplied associative combine; query ranges are half-open [start, finish).
+
+private fn segment_tree_build_node(values, start, finish, combine)
+  if finish - start == 1
+    return {
+      kind: 'segment_tree_node',
+      start: start,
+      finish: finish,
+      value: values[start],
+      left: nil,
+      right: nil
+    }
+  end
+  let middle = (start + finish) / 2
+  let left = segment_tree_build_node(values, start, middle, combine)
+  let right = segment_tree_build_node(values, middle, finish, combine)
+  return {
+    kind: 'segment_tree_node',
+    start: start,
+    finish: finish,
+    value: combine(left.value, right.value),
+    left: left,
+    right: right
+  }
+end
+
+private fn segment_tree_query_node(node, start, finish, combine, identity)
+  if node == nil
+    return identity
+  end
+  if finish <= node.start or start >= node.finish
+    return identity
+  end
+  if start <= node.start and node.finish <= finish
+    return node.value
+  end
+  return combine(
+    segment_tree_query_node(node.left, start, finish, combine, identity),
+    segment_tree_query_node(node.right, start, finish, combine, identity)
+  )
+end
+
+private fn segment_tree_update_node(node, index, value, combine)
+  if node.finish - node.start == 1
+    return {...node, value: value}
+  end
+  if index < node.left.finish
+    let left = node.left
+    let right_val = node.right.value
+    let clean = {...node, left: nil}
+    let next_left = segment_tree_update_node(left, index, value, combine)
+    let combined = combine(next_left.value, right_val)
+    return {...clean, left: next_left, value: combined}
+  end
+  let right = node.right
+  let left_val = node.left.value
+  let clean = {...node, right: nil}
+  let next_right = segment_tree_update_node(right, index, value, combine)
+  let combined = combine(left_val, next_right.value)
+  return {...clean, right: next_right, value: combined}
+end
+
+private fn segment_tree_values_into(node, acc)
+  if node == nil
+    return acc
+  end
+  if node.finish - node.start == 1
+    return push(acc, node.value)
+  end
+  let out = segment_tree_values_into(node.left, acc)
+  return segment_tree_values_into(node.right, out)
+end
+
+module SegmentTree
+  exposes build, empty?, length, query, update, at, values forms: [:qualified, :dotted]
+fn build(values, combine, identity)
+  if len(values) == 0
+    return {
+      kind: 'segment_tree',
+      root: nil,
+      size_value: 0,
+      combine: combine,
+      identity: identity
+    }
+  end
+  return {
+    kind: 'segment_tree',
+    root: segment_tree_build_node(values, 0, len(values), combine),
+    size_value: len(values),
+    combine: combine,
+    identity: identity
+  }
+end
+
+  fn empty?(tree)
+    return tree.size_value == 0
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn query(tree, start, finish)
+    if start < 0 or finish < start or finish > tree.size_value
+      return tree.identity
+    end
+    return segment_tree_query_node(
+      tree.root,
+      start,
+      finish,
+      tree.combine,
+      tree.identity
+    )
+  end
+
+  fn update(tree, index, value)
+    if index < 0 or index >= tree.size_value
+      return tree
+    end
+    let combine = tree.combine
+    let root = tree.root
+    let clean = {...tree, root: nil}
+    return {...clean, root: segment_tree_update_node(root, index, value, combine)}
+  end
+
+  fn at(tree, index, fallback)
+    if index < 0 or index >= tree.size_value
+      return fallback
+    end
+    return SegmentTree.query(tree, index, index + 1)
+  end
+
+  fn values(tree)
+    return segment_tree_values_into(tree.root, [])
+  end
+end

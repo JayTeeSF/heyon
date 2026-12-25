@@ -1,0 +1,37 @@
+import 'stdlib:Jobs'
+worker AdaptiveCompilerDouble(message)
+  sleep 25
+  return message * 2
+end
+
+program
+  let clock = Jobs.test_clock_set(0)
+  let Adaptive = Jobs.define(
+    'AdaptiveCompilerLane',
+    AdaptiveCompilerDouble,
+    min_workers: 1,
+    max_workers: 4,
+    latency_target_ns: 1_000_000,
+    capacity: 16
+  )
+  let one = Adaptive.enqueue(1)
+  let two = Adaptive.enqueue(2)
+  let three = Adaptive.enqueue(3)
+  let first_tick = Jobs.test_clock_advance(5)
+  let first_scale = Adaptive.status()
+  let second_tick = Jobs.test_clock_advance(5)
+  let scaled = Adaptive.status().pool
+  says scaled.adaptive
+  says scaled.current_workers
+  says scaled.peak_workers
+  says Jobs.result(Adaptive, one, 1000).value
+  says Jobs.result(Adaptive, two, 1000).value
+  says Jobs.result(Adaptive, three, 1000).value
+  let idle_tick = Jobs.test_clock_advance(200)
+  let first_retirement = Adaptive.status()
+  let final_tick = Jobs.test_clock_advance(200)
+  let idle = Adaptive.status().pool
+  says idle.current_workers
+  says idle.workers_retired
+  Adaptive.stop()
+end

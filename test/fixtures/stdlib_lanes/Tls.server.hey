@@ -1,0 +1,43 @@
+# TLS echo peer for the Tls lane fixture: binds the repo's localhost test certificate (valid to 2036) on argv[0],
+# answers each 4-byte request ('ping' -> 'pong'), tolerates the fixture's deliberately failed handshakes, and
+# exits on 'quit' (or when nobody connects for 30 seconds).
+import 'stdlib:Bytes'
+import 'stdlib:Io'
+import 'stdlib:Result'
+import 'stdlib:Tls'
+
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let listening = Tls.listen('127.0.0.1', port, {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+  })
+  if Result.error?(listening)
+    fail Result.message(listening)
+  end
+  let listener = Result.value(listening)['listener']
+  let running = true
+  while running
+    let accepted = Tls.accept(listener, {timeout_ms: 30000})
+    if Result.error?(accepted)
+      if Result.code(accepted) == 'timeout' or Result.code(accepted) == 'net_timeout' or Result.code(accepted) == 'tls_accept_timeout'
+        set running = false
+      end
+    else
+      let connection = Result.value(accepted)['connection']
+      let got = Io.read_exact(connection, 4)
+      if Result.ok?(got)
+        let word = Bytes.decode(Result.value(got)['data'], 'utf-8')
+        if word == 'quit'
+          Io.write_all(connection, Bytes.from_text('bye!', 'utf-8'))
+          set running = false
+        else
+          Io.write_all(connection, Bytes.from_text('pong', 'utf-8'))
+        end
+      end
+      Io.close(connection)
+    end
+  end
+  Io.close(listener)
+end

@@ -1,0 +1,85 @@
+spec "Tensor graph auto device selection routes small and skinny graphs to CPU and dense graphs to Metal"
+  expect stdout "small_16x16_ok=true\nskinny_1024x1_ok=true\ndense_1024x1024_ok=true\nforced_cpu_ok=true\nforced_gpu_ok=true\n"
+end
+
+import 'stdlib:Tensor'
+
+fn run_dispatch_graph(routes, scenarios, dev)
+  let arrivals = Tensor.full_with([scenarios, routes], 12.5, 'f32', dev)
+  let shares = Tensor.full_with([routes, routes], 1.0 / routes, 'f32', dev)
+  let limits = Tensor.full_with([routes], 8.0, 'f32', dev)
+  let extra = Tensor.full_with([routes], 4.0, 'f32', dev)
+  let sum = Tensor.full_with([1, scenarios], 1.0, 'f32', dev)
+
+  let a = Tensor.graph_input(Tensor.graph_new_with(dev), arrivals)
+  let b = Tensor.graph_input(a.graph, shares)
+  let c = Tensor.graph_input(b.graph, limits)
+  let d = Tensor.graph_input(c.graph, extra)
+  let e = Tensor.graph_input(d.graph, sum)
+  let load = Tensor.graph_matmul(e.graph, a.id, b.id)
+  let gap = Tensor.graph_sub(load.graph, load.id, c.id)
+  let overflow = Tensor.graph_relu(gap.graph, gap.id)
+  let remainder = Tensor.graph_sub(overflow.graph, overflow.id, d.id)
+  let left = Tensor.graph_relu(remainder.graph, remainder.id)
+  let saved = Tensor.graph_sub(left.graph, overflow.id, left.id)
+  let plan = Tensor.graph_matmul(saved.graph, e.id, saved.id)
+  let out = Tensor.graph_eval(plan.graph, plan.id)
+  let disp = Tensor.last_dispatch()
+  return {out: out, dispatch: disp}
+end
+
+fn check_small_16x16()
+  let r_auto = run_dispatch_graph(16, 16, 'auto')
+  let r_cpu = run_dispatch_graph(16, 16, 'cpu')
+  let diff = Tensor.max_abs_diff(r_auto.out, r_cpu.out)
+  let expected = 4.0 * 16.0
+  let v_ok = Tensor.at(r_auto.out, [0, 0]) == expected and diff == 0.0
+  let bk_ok = r_auto.dispatch.backend == 'cpu_graph_fused'
+  let reason_ok = r_auto.dispatch.policy_reason == 'auto_cpu_graph_small_work' or r_auto.dispatch.policy_reason == 'no_gpu_available'
+  return v_ok and bk_ok and reason_ok
+end
+
+fn check_skinny_1024x1()
+  let r_auto = run_dispatch_graph(1024, 1, 'auto')
+  let r_cpu = run_dispatch_graph(1024, 1, 'cpu')
+  let diff = Tensor.max_abs_diff(r_auto.out, r_cpu.out)
+  let bk_ok = r_auto.dispatch.backend == 'cpu_graph_fused'
+  let reason_ok = r_auto.dispatch.policy_reason == 'auto_cpu_graph_small_work' or r_auto.dispatch.policy_reason == 'no_gpu_available'
+  return diff == 0.0 and bk_ok and reason_ok and Tensor.at(r_auto.out, [0, 0]) == 4.0
+end
+
+fn check_dense_1024x1024()
+  let info = Device.info()
+  let r_auto = run_dispatch_graph(1024, 1024, 'auto')
+  let r_cpu = run_dispatch_graph(1024, 1024, 'cpu')
+  let diff = Tensor.max_abs_diff(r_auto.out, r_cpu.out)
+  let num_ok = diff < 0.05 and Tensor.at(r_auto.out, [0, 0]) > 4095.0 and Tensor.at(r_auto.out, [0, 0]) < 4097.0
+  if info.metal_available
+    return num_ok and r_auto.dispatch.backend == 'metal_graph_fused' and r_auto.dispatch.fallback_reason == '' and r_auto.dispatch.policy_reason != ''
+  end
+  return num_ok and r_auto.dispatch.backend == 'cpu_graph_fused'
+end
+
+fn check_forced_cpu()
+  let r_cpu = run_dispatch_graph(1024, 1024, 'cpu')
+  return r_cpu.dispatch.backend == 'cpu_graph_fused' and r_cpu.dispatch.policy_reason == 'forced_cpu' and r_cpu.dispatch.fallback_reason == 'forced_cpu'
+end
+
+fn check_forced_gpu()
+  let info = Device.info()
+  if !info.metal_available
+    return true
+  end
+  let r_gpu = run_dispatch_graph(16, 16, 'gpu')
+  let r_cpu = run_dispatch_graph(16, 16, 'cpu')
+  let diff = Tensor.max_abs_diff(r_gpu.out, r_cpu.out)
+  return r_gpu.dispatch.backend == 'metal_graph_fused' and r_gpu.dispatch.fallback_reason == '' and r_gpu.dispatch.policy_reason == 'forced_gpu' and diff == 0.0
+end
+
+program
+  says 'small_16x16_ok=' + to_s(check_small_16x16())
+  says 'skinny_1024x1_ok=' + to_s(check_skinny_1024x1())
+  says 'dense_1024x1024_ok=' + to_s(check_dense_1024x1024())
+  says 'forced_cpu_ok=' + to_s(check_forced_cpu())
+  says 'forced_gpu_ok=' + to_s(check_forced_gpu())
+end

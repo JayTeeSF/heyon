@@ -1,0 +1,105 @@
+import 'stdlib:List'
+
+# Persistent double-ended queue: `front` in dequeue order, `back` reversed; rebalances only when one side is empty.
+
+private fn deque_normalize_front(deque)
+  if !List.empty?(deque.front) or List.empty?(deque.back)
+    return deque
+  end
+  return {kind: 'deque', front: List.reverse(deque.back), back: List.empty(), size_value: deque.size_value}
+end
+
+private fn deque_normalize_back(deque)
+  if !List.empty?(deque.back) or List.empty?(deque.front)
+    return deque
+  end
+  return {kind: 'deque', front: List.empty(), back: List.reverse(deque.front), size_value: deque.size_value}
+end
+
+module Deque
+  exposes empty forms: [:qualified]
+  exposes from_array, empty?, length, push_front, push_back, peek_front, peek_back, pop_front, pop_back, to_array forms: [:qualified, :dotted]
+  fn empty()
+    return {kind: 'deque', front: List.empty(), back: List.empty(), size_value: 0}
+  end
+
+  fn from_array(values)
+    return {kind: 'deque', front: List.from_array(values), back: List.empty(), size_value: len(values)}
+  end
+
+  fn empty?(deque)
+    return deque.size_value == 0
+  end
+
+  fn length(deque)
+    return deque.size_value
+  end
+
+  fn push_front(deque, value)
+    let front = deque.front
+    let next_size = deque.size_value + 1
+    let clean = {...deque, front: nil, size_value: next_size}
+    return {...clean, front: List.prepend(front, value)}
+  end
+
+  fn push_back(deque, value)
+    let back = deque.back
+    let next_size = deque.size_value + 1
+    let clean = {...deque, back: nil, size_value: next_size}
+    return {...clean, back: List.prepend(back, value)}
+  end
+
+  fn peek_front(deque, fallback)
+    let normalized = deque_normalize_front(deque)
+    return List.first(normalized.front, fallback)
+  end
+
+  fn peek_back(deque, fallback)
+    let normalized = deque_normalize_back(deque)
+    return List.first(normalized.back, fallback)
+  end
+
+  fn pop_front(deque, fallback)
+    if deque.size_value == 0
+      return {value: fallback, deque: deque, found: false}
+    end
+    let normalized = deque_normalize_front(deque)
+    let front = normalized.front
+    let val = List.first(front, fallback)
+    let rest = List.rest(front)
+    let next_size = normalized.size_value - 1
+    let clean = {...normalized, front: nil, size_value: next_size}
+    return {
+      value: val,
+      deque: {...clean, front: rest},
+      found: true
+    }
+  end
+
+  fn pop_back(deque, fallback)
+    if deque.size_value == 0
+      return {value: fallback, deque: deque, found: false}
+    end
+    let normalized = deque_normalize_back(deque)
+    let back = normalized.back
+    let val = List.first(back, fallback)
+    let rest = List.rest(back)
+    let next_size = normalized.size_value - 1
+    let clean = {...normalized, back: nil, size_value: next_size}
+    return {
+      value: val,
+      deque: {...clean, back: rest},
+      found: true
+    }
+  end
+
+  fn to_array(deque)
+    let out = List.to_array(deque.front)
+    let cur = List.reverse(deque.back)
+    while cur != nil
+      set out = push(out, cur.value)
+      set cur = cur.next
+    end
+    return out
+  end
+end

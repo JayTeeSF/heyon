@@ -1,0 +1,56 @@
+import 'stdlib:Text'
+# A recursive-descent parser builds a syntax tree with string fields from text; the tree is evaluated and dropped.
+fn parse_number(text, at)
+  let value = 0
+  let i = at
+  while i < len(text) and find('0123456789', slice(text, i, 1)) >= 0
+    set value = value * 10 + Text.parse_int(slice(text, i, 1))
+    set i = i + 1
+  end
+  return {node: {kind: 'number', text: slice(text, at, i - at), value: value, left: nil, right: nil}, next: i}
+end
+
+fn parse_term(text, at)
+  let left = parse_number(text, at)
+  let node = left.node
+  let i = left.next
+  while i < len(text) and slice(text, i, 1) == '*'
+    let right = parse_number(text, i + 1)
+    set node = {kind: 'times', text: '*', value: 0, left: node, right: right.node}
+    set i = right.next
+  end
+  return {node: node, next: i}
+end
+
+fn parse_sum(text, at)
+  let left = parse_term(text, at)
+  let node = left.node
+  let i = left.next
+  while i < len(text) and slice(text, i, 1) == '+'
+    let right = parse_term(text, i + 1)
+    set node = {kind: 'plus', text: '+', value: 0, left: node, right: right.node}
+    set i = right.next
+  end
+  return {node: node, next: i}
+end
+
+fn evaluate(node)
+  if node.kind == 'number'
+    return node.value
+  end
+  if node.kind == 'plus'
+    return evaluate(node.left) + evaluate(node.right)
+  end
+  return evaluate(node.left) * evaluate(node.right)
+end
+
+program
+  let total = 0
+  let i = 0
+  while i < 500
+    let source = '' + (i % 9) + '*3+4*' + (i % 5) + '+12*2*' + (i % 3) + '+7'
+    set total = total + evaluate(parse_sum(source, 0).node)
+    set i = i + 1
+  end
+  says total
+end

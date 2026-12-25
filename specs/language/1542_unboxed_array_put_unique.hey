@@ -1,0 +1,84 @@
+spec 'GAP-C2: Symmetric unboxed array put(arr, idx, val) for i64, f64, bool with COW alias isolation'
+  expect stdout "i64=10:22:30:snap=10:20:30\nf64=1.5:9.25:3.5:snap=1.5:2.5:3.5\nbool=true:false:true:snap=true:true:false\nloop_i64=45\nloop_f64=12\nloop_bool=5\n"
+end
+
+fn update_i64_loop(n)
+  let a = []
+  let i = 0
+  while i < n
+    set a = push(a, 0)
+    set i = i + 1
+  end
+  let j = 0
+  while j < n
+    set a = put(a, j, j)
+    set j = j + 1
+  end
+  let sum = 0
+  for x in a
+    set sum = sum + x
+  end
+  return sum
+end
+
+fn update_f64_loop(n)
+  let a = []
+  let i = 0
+  while i < n
+    set a = push(a, 0.0)
+    set i = i + 1
+  end
+  let j = 0
+  while j < n
+    set a = put(a, j, to_f(j) + 0.5)
+    set j = j + 1
+  end
+  let sum = 0.0
+  for x in a
+    set sum = sum + x
+  end
+  return sum
+end
+
+fn update_bool_loop(n)
+  let a = []
+  let i = 0
+  while i < n
+    set a = push(a, false)
+    set i = i + 1
+  end
+  let j = 0
+  while j < n
+    set a = put(a, j, j % 2 == 0)
+    set j = j + 1
+  end
+  let cnt = 0
+  for x in a
+    if x
+      set cnt = cnt + 1
+    end
+  end
+  return cnt
+end
+
+program
+  let ia = [10, 20, 30]
+  let isnap = ia
+  set ia = put(ia, 1, 22)
+  says 'i64=' + to_s(ia[0]) + ':' + to_s(ia[1]) + ':' + to_s(ia[2]) + ':snap=' + to_s(isnap[0]) + ':' + to_s(isnap[1]) + ':' + to_s(isnap[2])
+
+  let fa = [1.5, 2.5, 3.5]
+  let fsnap = fa
+  set fa = put(fa, 1, 9.25)
+  says 'f64=' + to_s(fa[0]) + ':' + to_s(fa[1]) + ':' + to_s(fa[2]) + ':snap=' + to_s(fsnap[0]) + ':' + to_s(fsnap[1]) + ':' + to_s(fsnap[2])
+
+  let ba = [true, true, false]
+  let bsnap = ba
+  set ba = put(ba, 1, false)
+  set ba = put(ba, 2, true)
+  says 'bool=' + to_s(ba[0]) + ':' + to_s(ba[1]) + ':' + to_s(ba[2]) + ':snap=' + to_s(bsnap[0]) + ':' + to_s(bsnap[1]) + ':' + to_s(bsnap[2])
+
+  says 'loop_i64=' + to_s(update_i64_loop(10))
+  says 'loop_f64=' + to_s(to_i(update_f64_loop(5)))
+  says 'loop_bool=' + to_s(update_bool_loop(10))
+end

@@ -1,0 +1,207 @@
+# ARITHMETIC CONFORMANCE LEDGER. Driven by test/regression_arith_conformance.sh.
+# Tab-separated. STATUS<TAB>CASE<TAB>PRELUDE<TAB>EXPR<TAB>INTERP<TAB>COMPILED<TAB>RUBY
+#
+# STATUS is the maintainer-facing fact. The coverage ratchet (2026-08-01) says a
+# KNOWN gap does not block a release; a CHANGE to a recorded row does, because a
+# regression and a silent fix look identical from here and both need a human.
+#
+#   WORKS              both lanes agree and match Ruby
+#   DIFFERS-FROM-RUBY  both lanes agree; Ruby answers differently -- a language
+#                      DECISION Hey has not taken, not a defect. See OPEN-SEMANTICS.md
+#   LANE-DIVERGENCE    the interpreter and `heyc build` disagree. ALWAYS a defect
+#   MISSING            both lanes refuse; Ruby answers. Refusing is honest
+#   UNTESTED           recorded, not yet measured
+#
+# COMPILED means `heyc build` -- stdlib/HeyLlvm.hey, the lane users ship.
+# RUBY column measured on ruby 4.0.6 (arm64-darwin25). `-` = not meaningful.
+# Add a gap: one line. Close a gap: change STATUS and the observed columns.
+# Regenerate observed columns with `sh test/regression_arith_conformance.sh --record`,
+# then READ EVERY CHANGED LINE. --record cannot tell a fix from a regression.
+#
+# ======================== ARITHMETIC REGRESSION CASES =======================
+# Keep the original defect cases after repair. Each row's status and measured
+# results describe the current lanes; a resolved case remains a regression test.
+#
+# -- Float parameters must retain their numeric representation through every
+#    operator. The core fixture's Int parameters provide matching controls.
+WORKS	float_param_add_int	params	add_p(2.5, 2)	4.5	4.5	4.5
+WORKS	float_param_add_rhs	params	add_p(2, 2.5)	4.5	4.5	4.5
+WORKS	float_param_add_float	params	add_p(2.5, 2.5)	5.0	5.0	5.0
+WORKS	float_param_sub	params	sub_p(2.5, 2)	0.5	0.5	0.5
+WORKS	float_param_mul	params	mul_p(2.5, 2)	5.0	5.0	5.0
+WORKS	float_param_mul_rhs	params	mul_p(2, 2.5)	5.0	5.0	5.0
+WORKS	float_param_mul_float	params	mul_p(2.5, 2.0)	5.0	5.0	5.0
+WORKS	float_param_div	params	div_p(2.5, 2)	1.25	1.25	1.25
+WORKS	float_param_div_float	params	div_p(5.0, 2.0)	2.5	2.5	2.5
+WORKS	float_param_precedence	params	add_p(2.5, 2) + 0	4.5	4.5	4.5
+WORKS	float_param_lt	params	lt_p(2.5, 2.6)	true	true	true
+WORKS	float_param_gt	params	gt_p(2.6, 2.5)	true	true	true
+WORKS	float_param_eq_int	params	eq_p(2, 2.0)	true	true	true
+WORKS	float_param_mod_refusal	params	mod_p(7.5, 2)	1.5	1.5	1.5
+#
+# -- Float array elements and map values must retain their representation.
+WORKS	float_array_elem_mul	array	arr[0] * 2	5.0	5.0	5.0
+WORKS	float_array_elem_div	array	arr[0] / 2	1.25	1.25	1.25
+WORKS	float_array_elem_mul_2	array	arr[1] * 2	3.0	3.0	3.0
+WORKS	float_map_value_mul	map	fmap['k'] * 2	5.0	5.0	5.0
+WORKS	float_map_value_div	map	fmap['k'] / 2	1.25	1.25	1.25
+#
+# -- Addition of numeric map values must perform arithmetic in both lanes.
+WORKS	map_value_int_add	map	imap['a'] + 2	9	9	9
+WORKS	map_value_int_add_rev	map	2 + imap['a']	9	9	9
+WORKS	map_value_int_add_both	map	imap['a'] + imap['b']	9	9	9
+WORKS	map_value_int_add_chain	map	imap['a'] + 2 + 1	10	10	10
+WORKS	float_map_value_add	map	fmap['k'] + 0.5	3.0	3.0	3.0
+#
+# -- Redundant parentheses must preserve Float arithmetic and precedence.
+WORKS	float_redundant_paren	none	2.5 + (1.5 * 2.0)	5.5	5.5	5.5
+#
+# -- INTEGER DIVISION AND MODULO BY ZERO. CLOSED 2026-08-01, specs/language/1318.
+#    Was: the interpreter failed closed, and the shipping lane emitted a bare
+#    sdiv/srem -- poison in LLVM IR -- so the compiled program PRINTED A NUMBER
+#    AND EXITED 0. The number was not abstract garbage. Measured against
+#    per-region controls it was a live ADDRESS: a stack address on Linux
+#    (varies per run, constant under `setarch -R`), a dyld-shared-cache address
+#    on Darwin (constant per run because macOS randomises that cache per BOOT,
+#    not per process, while stack/heap/main-image controls all moved). Ordinary
+#    arithmetic on a user-supplied zero was an ASLR-disclosure primitive.
+#    Now: the direct-MIR consumer emits an `icmp eq i64 <divisor>, 0` and a
+#    never-taken branch to a `hey_runtime_error` block ending in `unreachable`,
+#    so both lanes raise the SAME message at the SAME exit status (70). A
+#    provably non-zero LITERAL divisor emits no check at all -- `7 / 2` and
+#    `7 % 3` keep their exact prior bytes, which the four *_pos_control and
+#    int_*_neg_* rows below hold in place.
+#
+#    RUBY IS `-` HERE ON PURPOSE. Ruby 4.0.6 raises ZeroDivisionError, so Hey
+#    and Ruby now agree on the BEHAVIOUR -- both fail closed. What differs is
+#    only the text of the message, and a cross-language comparison of error
+#    strings is not a meaningful test. Note the contrast with float_div_zero
+#    further down, which stays DIFFERS-FROM-RUBY because Ruby genuinely
+#    behaves differently there: it answers Infinity instead of raising.
+WORKS	int_div_zero_literal	none	1 / 0	ERR(arithmetic: / by zero)	ERR(arithmetic: / by zero)	-
+WORKS	int_mod_zero_literal	none	1 % 0	ERR(arithmetic: % by zero)	ERR(arithmetic: % by zero)	-
+WORKS	int_div_zero_param	params	div_p(10, 0)	ERR(arithmetic: / by zero)	ERR(arithmetic: / by zero)	-
+WORKS	int_mod_zero_param	params	mod_p(10, 0)	ERR(arithmetic: % by zero)	ERR(arithmetic: % by zero)	-
+#
+#    The `div()` builtin has its own lowering and diagnostic, so it receives
+#    a separate row. Its message is "div by zero"; `/` uses "/ by zero".
+#    These rows exercise `heyc build` through the Hey-owned MIR/LLVM pipeline.
+WORKS	div_builtin_zero	none	div(10, 0)	ERR(arithmetic: / by zero)	ERR(arithmetic: / by zero)	-
+WORKS	div_builtin_control	none	div(10, 3)	3	3	3
+#
+# -- Signed zero and NaN use numeric equality in both lanes: signed zeros
+#    compare equal, while NaN does not compare equal to itself.
+WORKS	signed_zero_eq	none	0.0 == -0.0	true	true	true
+WORKS	signed_zero_eq_rev	none	-0.0 == 0.0	true	true	true
+DIFFERS-FROM-RUBY	nan_self_eq	json	nan == nan	ERR(JSON float out of range)	ERR(JSON float out of range)	false
+DIFFERS-FROM-RUBY	nan_self_ne	json	nan != nan	ERR(JSON float out of range)	ERR(JSON float out of range)	true
+#
+# -- Signed exponent characters belong to a Float token in both lanes.
+#    Ruby's independently measured display stays visible when it differs.
+WORKS	float_negative_exponent	none	1.0e-308	1.0e-308	1.0e-308	1.0e-308
+WORKS	float_negative_exponent_small	none	1.5e-3	0.0015	0.0015	0.0015
+WORKS	float_positive_exponent_sign	none	1.5e+3 * 2.0	3000.0	3000.0	3000.0
+#
+# -- Indexed Int, Float, and map operands support subtraction in both lanes.
+WORKS	indexed_sub_int	array	iarr[0] - 1	6	6	6
+WORKS	indexed_sub_float	array	arr[0] - 0.5	2.0	2.0	2.0
+WORKS	map_value_sub	map	imap['a'] - 2	5	5	5
+#
+# -- Mixed-return functions preserve each branch's Int or Bool value.
+WORKS	mixed_return_int_renders_bool	mixed	pick(1)	1	1	1
+WORKS	mixed_return_bool_control	mixed	pick(0)	true	true	true
+#
+# ========================= DECIDED-BY-ACCIDENT ==============================
+# Both lanes agree. Ruby does not. These are LANGUAGE DECISIONS Hey has never
+# taken -- they fell out of the implementation -- so they are recorded, not
+# pinned as guarantees. OPEN-SEMANTICS.md is the maintainer's decision list.
+#
+# -- Integer division and modulo TRUNCATE TOWARD ZERO (C/Go). Ruby FLOORS
+#    toward negative infinity. Both lanes agree on every row, including
+#    through parameters, which is the single most valuable measurement in this
+#    battery: the most boring arithmetic there is turned out to be lane-safe.
+DIFFERS-FROM-RUBY	int_mod_neg_lhs	none	(-7) % 3	-1	-1	2
+DIFFERS-FROM-RUBY	int_mod_neg_rhs	none	7 % (-3)	1	1	-2
+DIFFERS-FROM-RUBY	int_div_neg_lhs	none	(-7) / 2	-3	-3	-4
+DIFFERS-FROM-RUBY	int_div_neg_rhs	none	7 / (-2)	-3	-3	-4
+DIFFERS-FROM-RUBY	int_mod_neg_lhs_param	params	mod_p(-7, 3)	-1	-1	2
+DIFFERS-FROM-RUBY	int_mod_neg_rhs_param	params	mod_p(7, -3)	1	1	-2
+DIFFERS-FROM-RUBY	int_div_neg_lhs_param	params	div_p(-7, 2)	-3	-3	-4
+DIFFERS-FROM-RUBY	int_div_neg_rhs_param	params	div_p(7, -2)	-3	-3	-4
+#
+# -- INT64 OVERFLOW WRAPS silently. Ruby promotes to an arbitrary-precision
+#    integer. Consistent across lanes; never decided.
+WORKS	int_overflow_add	none	9223372036854775807 + 1	9223372036854775808	9223372036854775808	9223372036854775808
+WORKS	int_overflow_mul	none	2 * 9223372036854775807	18446744073709551614	18446744073709551614	18446744073709551614
+WORKS	int_underflow_sub	none	-9223372036854775807 - 2	-9223372036854775809	-9223372036854775809	-9223372036854775809
+WORKS	int_overflow_param	params	add_p(9223372036854775807, 1)	9223372036854775808	9223372036854775808	9223372036854775808
+#
+# -- FLOAT RENDERING. Hey prints an exponent form for values Ruby prints in
+#    full. `says 1000.0` is `1e3`. Both lanes agree, so this is a rendering
+#    DECISION, but it is the most user-visible one in the battery: a Ruby
+#    developer's first hour will contain `puts 100.0`.
+WORKS	float_render_ten	none	10.0	10.0	10.0	10.0
+WORKS	float_render_hundred	none	100.0	100.0	100.0	100.0
+WORKS	float_render_thousand	none	1000.0	1000.0	1000.0	1000.0
+WORKS	float_render_mixed_exp	none	1500.0	1500.0	1500.0	1500.0
+WORKS	float_render_computed	none	1.5e3 * 2.0	3000.0	3000.0	3000.0
+WORKS	float_render_million	none	1000000.0	1000000.0	1000000.0	1000000.0
+#
+# -- NON-FINITE CONVERSION. inf.to_i() saturates to INT64_MAX in both lanes.
+#    Ruby raises FloatDomainError. Saturating silently is the more dangerous
+#    of the two and this row exists to make the choice explicit.
+DIFFERS-FROM-RUBY	inf_to_i_saturates	json	pinf.to_i()	ERR(JSON float out of range)	ERR(JSON float out of range)	FloatDomainError
+#
+# -- FLOAT DIVISION BY ZERO fails closed in BOTH lanes. Ruby answers Infinity.
+#    Unlike integer division by zero, Ruby accepts the Float operation and
+#    returns Infinity; Hey preserves its existing fail-closed Float contract.
+DIFFERS-FROM-RUBY	float_div_zero	none	1.0 / 0.0	ERR(arithmetic: / by zero)	ERR(arithmetic: / by zero)	Infinity
+#
+# ================================ MISSING ===================================
+# Both lanes refuse (the compiled lane may refuse at build time, before the program runs). Refusing is
+# HONEST -- far better than answering wrongly -- so these are gaps to fill, not defects to fix.
+WORKS	float_modulo	none	7.5 % 2	1.5	1.5	1.5
+WORKS	float_modulo_both	none	7.5 % 2.5	0.0	0.0	0.0
+# Parameter operands must preserve the same Float-modulo semantics as literals.
+WORKS	float_modulo_param	params	mod_p(7.5, 2.5)	0.0	0.0	0.0
+#
+# -- Receiver-form conversions share the canonical to_f runtime semantics.
+#    Both interpreter and shipping product were measured after protocol repair.
+WORKS	int_to_f	none	3.to_f()	3.0	3.0	3.0
+WORKS	string_to_f	none	'2.5'.to_f()	2.5	2.5	2.5
+#
+# -- Type introspection lowers Int literals and polymorphic call results.
+WORKS	type_of_int_refused	none	type(3)	integer	integer	-
+WORKS	type_of_call_refused	params	type(mul_p(2.5, 2))	float	float	-
+#
+# ============================ WORKING BEHAVIOURS =============================
+# Kept deliberately small: the 107-row byte-identity fixture behind
+# specs/language/1314 is the real WORKS surface. These rows are here because
+# each is the CONTROL for a divergence above -- if a control moves, the
+# divergence above it has changed meaning and the diagnosis is wrong.
+WORKS	int_param_mul_control	params	mul_p(7, 2)	14	14	14
+WORKS	int_param_div_control	params	div_p(7, 2)	3	3	3
+WORKS	int_param_sub_control	params	sub_p(7, 2)	5	5	5
+WORKS	float_local_mul_control	none	2.5 * 2	5.0	5.0	5.0
+WORKS	float_literal_mul_control	none	3.0 * 1.5	4.5	4.5	4.5
+WORKS	float_unparen_precedence_control	none	2.5 + 1.5 * 2.0	5.5	5.5	5.5
+WORKS	int_precedence_control	none	25 - 2 * 10	5	5	5
+WORKS	int_redundant_paren_control	none	25 - (2 * 10)	5	5	5
+WORKS	array_int_add_control	array	iarr[0] + 2	9	9	9
+WORKS	array_float_add_control	array	arr[0] + 0.5	3.0	3.0	3.0
+WORKS	int_mod_pos_control	none	7 % 3	1	1	1
+WORKS	int_div_pos_control	none	7 / 2	3	3	3
+WORKS	float_to_i_control	none	2.9.to_i()	2	2	2
+WORKS	float_to_i_neg_control	none	(-2.9).to_i()	-2	-2	-2
+WORKS	float_to_s_control	none	2.5.to_s()	2.5	2.5	2.5
+WORKS	string_to_i_control	none	'42'.to_i()	42	42	42
+WORKS	float_binary_expansion	none	0.1 + 0.2	0.30000000000000004	0.30000000000000004	0.30000000000000004
+WORKS	float_third	none	1.0 / 3.0	0.3333333333333333	0.3333333333333333	0.3333333333333333
+WORKS	int64_max	none	9223372036854775807	9223372036854775807	9223372036854775807	9223372036854775807
+WORKS	int64_min	none	-9223372036854775808	-9223372036854775808	-9223372036854775808	-9223372036854775808
+WORKS	negative_zero_render	none	-0.0	-0.0	-0.0	-0.0
+DIFFERS-FROM-RUBY	nan_lt	json	nan < 1.0	ERR(JSON float out of range)	ERR(JSON float out of range)	false
+DIFFERS-FROM-RUBY	nan_gt	json	nan > 1.0	ERR(JSON float out of range)	ERR(JSON float out of range)	false
+DIFFERS-FROM-RUBY	inf_render	json	pinf	ERR(JSON float out of range)	ERR(JSON float out of range)	Infinity
+DIFFERS-FROM-RUBY	inf_add	json	pinf + 1.0	ERR(JSON float out of range)	ERR(JSON float out of range)	Infinity
+WORKS	type_of_float	none	type(2.5)	float	float	-

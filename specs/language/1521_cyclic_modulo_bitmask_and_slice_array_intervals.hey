@@ -1,0 +1,41 @@
+# Cyclic modulo/bitmask interval breaking on empty-array SCCs, array spreads,
+# and typed Bytes slice element-interval preservation (`@hey_llvm_array_get_i64`
+# and `@hey_llvm_byte_at_value_i64`).
+
+spec 'cyclic modulo/bitmask array SCCs and typed slices stay unboxed i64'
+  expect stdout "PASS: cyclic modulo/bitmask array SCCs and typed slices\n"
+end
+
+fn run_cyclic_mod_and_mask(limit, raw_bytes)
+  let mod_arr = []
+  let mask_arr = []
+  let i = 0
+  while i < limit
+    let m_val = 1
+    let b_val = 5
+    if i > 0
+      set m_val = (mod_arr[i - 1] * 3 + 7) % 2147483647
+      set b_val = (mask_arr[i - 1] * 5 + 3) & 65535
+    end
+    set mod_arr = push(mod_arr, m_val)
+    set mask_arr = push(mask_arr, b_val)
+    set i = i + 1
+  end
+  let combined = mod_arr + mask_arr
+  let sub_bytes = slice(raw_bytes, 1, 2)
+  let acc = sub_bytes[0] + sub_bytes[1]
+  let j = 0
+  while j < len(combined)
+    set acc = (acc + combined[j]) % 1000000007
+    set j = j + 1
+  end
+  return acc
+end
+
+program
+  let res = run_cyclic_mod_and_mask(16, bytes('ABCD'))
+  if res <= 0
+    fail 'unexpected cyclic mod/mask slice sum: ' + to_s(res)
+  end
+  says 'PASS: cyclic modulo/bitmask array SCCs and typed slices'
+end

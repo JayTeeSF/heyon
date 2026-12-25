@@ -1,0 +1,441 @@
+# Audit actual execution-role receipts and their current file/domain projection.
+# This tool never parses imports or derives language dependency authority.
+
+import 'stdlib:Bytes'
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn arc_digest_of(value)
+  return Crypto.sha256_text(Json.encode_canonical(value))
+end
+
+private fn arc_sha_file(path)
+  if Files.file?(path)
+    let res = Crypto.sha256_file(path)
+    if res.ok
+      return res.value
+    end
+  end
+  return 'missing:' + path
+end
+
+private fn arc_push_u64_be(ints_in, n)
+  let ints = ints_in
+  set ints = push(ints, (n >> 56) & 255)
+  set ints = push(ints, (n >> 48) & 255)
+  set ints = push(ints, (n >> 40) & 255)
+  set ints = push(ints, (n >> 32) & 255)
+  set ints = push(ints, (n >> 24) & 255)
+  set ints = push(ints, (n >> 16) & 255)
+  set ints = push(ints, (n >> 8) & 255)
+  set ints = push(ints, n & 255)
+  return ints
+end
+
+private fn arc_append_field(ints_in, text)
+  let raw = Bytes.from_text(text, 'utf-8')
+  let n = len(raw)
+  let ints = arc_push_u64_be(ints_in, n)
+  let i = 0
+  while i < n
+    set ints = push(ints, Bytes.at(raw, i))
+    set i = i + 1
+  end
+  return ints
+end
+
+private fn arc_dir_child_names(path)
+  let names = []
+  for entry in Files.entries(path)
+    set names = push(names, Files.basename(entry))
+  end
+  return Collections.sort_strings(names)
+end
+
+private fn arc_directory_digest(path)
+  let fields = ['hey-provider-directory-v1']
+  for name in arc_dir_child_names(path)
+    let child = Files.join(path, name)
+    let st = Files.metadata(child)
+    let kind = 'o'
+    if st.symlink
+      set kind = 'l'
+    elsif st.type == 'directory'
+      set kind = 'd'
+    elsif st.type == 'file'
+      set kind = 'f'
+    end
+    set fields = push(fields, name)
+    set fields = push(fields, kind)
+    if kind == 'l' and st.link_target != nil
+      set fields = push(fields, st.link_target)
+    end
+  end
+  let ints = []
+  for field in fields
+    set ints = arc_append_field(ints, field)
+  end
+  return Crypto.sha256_text(Bytes.from_ints(ints))
+end
+
+private fn arc_check(fails, cond, msg)
+  if cond
+    return fails
+  end
+  return push(fails, msg)
+end
+
+private fn arc_obj_has?(obj, k)
+  return obj != nil and type(obj) == 'object' and has?(obj, k)
+end
+
+private fn arc_deep_eq?(a, b)
+  return Json.encode_canonical(a) == Json.encode_canonical(b)
+end
+
+private fn arc_required_keys()
+  return [
+    'kind', 'version', 'compiler_files', 'compiler_authority',
+    'compiler_authority_digest', 'compiler_root', 'compiler_cwd',
+    'compiler_selection', 'compiler_directories',
+    'compiler_requires_live_admission', 'program_stamp', 'receipt_written_sec'
+  ]
+end
+
+private fn arc_missing_required(record)
+  let missing = []
+  for k in arc_required_keys()
+    if !arc_obj_has?(record, k)
+      set missing = push(missing, k)
+    end
+  end
+  return missing
+end
+
+private fn arc_check_program_and_link(record, manifest, files, fails_in)
+  let fails = fails_in
+  let li = nil
+  if arc_obj_has?(manifest, 'link_inputs')
+    set li = manifest['link_inputs']
+  end
+  set fails = arc_check(fails, arc_obj_has?(li, 'complete') and li['complete'] == true, 'link inputs incomplete')
+  if arc_obj_has?(li, 'clang') and type(li['clang']) == 'string' and li['clang'] != ''
+    set fails = arc_check(fails, arc_obj_has?(files, li['clang']), 'link compiler absent from file projection')
+  end
+  let ps = record['program_stamp']
+  let ps_ok = arc_obj_has?(ps, 'exists') and ps['exists'] == true and arc_obj_has?(ps, 'type') and ps['type'] == 'file' and arc_obj_has?(ps, 'sha256') and type(ps['sha256']) == 'string' and len(ps['sha256']) == 64 and arc_obj_has?(ps, 'path') and type(ps['path']) == 'string' and arc_sha_file(ps['path']) == ps['sha256']
+  set fails = arc_check(fails, ps_ok, 'program stamp contradicts cached binary')
+  let rws = record['receipt_written_sec']
+  set fails = arc_check(fails, type(rws) == 'integer' and rws > 0, 'receipt_written_sec invalid')
+  return fails
+end
+
+private fn arc_check_scalars_and_files(record, manifest, files, fails_in)
+  let fails = fails_in
+  let sm = nil
+  if arc_obj_has?(manifest, 'schema_members')
+    set sm = manifest['schema_members']
+  end
+  let sc = nil
+  if arc_obj_has?(manifest, 'scalars')
+    set sc = manifest['scalars']
+  end
+  set fails = arc_check(fails, arc_obj_has?(sm, 'source_index_kind') and sm['source_index_kind'] == record['kind'], 'kind projection differs')
+  set fails = arc_check(fails, arc_obj_has?(sm, 'program_key_salt') and sm['program_key_salt'] == 'hey-run-v14', 'retired program key salt')
+  set fails = arc_check(fails, arc_obj_has?(sc, 'version') and sc['version'] == record['version'], 'version projection differs')
+  set fails = arc_check(fails, arc_obj_has?(sc, 'output_backend') and sc['output_backend'] == 'llvm-mir', 'backend projection differs')
+  let cfiles = record['compiler_files']
+  if type(cfiles) != 'array'
+    return push(fails, 'malformed/missing execution authority: compiler_files not array')
+  end
+  let rec_paths = []
+  for item in cfiles
+    if !arc_obj_has?(item, 'path') or type(item['path']) != 'string'
+      return push(fails, 'malformed/missing execution authority: compiler_files missing path')
+    end
+    set rec_paths = push(rec_paths, item['path'])
+  end
+  set fails = arc_check(fails, arc_deep_eq?(Collections.sort_strings(rec_paths), Collections.sort_strings(keys(files))), 'file projection differs from authority membership')
+  for stamp in cfiles
+    let p = stamp['path']
+    let expected = nil
+    if arc_obj_has?(files, p) and arc_obj_has?(files[p], 'hash')
+      set expected = files[p]['hash']
+    end
+    let got = nil
+    if arc_obj_has?(stamp, 'sha256')
+      set got = stamp['sha256']
+    end
+    set fails = arc_check(fails, got == expected, 'stamped digest differs from authority')
+  end
+  for p in keys(files)
+    let entry = files[p]
+    if !arc_obj_has?(entry, 'hash')
+      return push(fails, 'malformed/missing execution authority: file entry missing hash')
+    end
+    set fails = arc_check(fails, arc_sha_file(p) == entry['hash'], 'current implementation bytes differ: ' + p)
+  end
+  return fails
+end
+
+private fn arc_check_directories(record, manifest, fails_in)
+  let fails = fails_in
+  let adm = record['compiler_requires_live_admission']
+  let m_adm = nil
+  if arc_obj_has?(manifest, 'requires_live_admission')
+    set m_adm = manifest['requires_live_admission']
+  end
+  set fails = arc_check(fails, type(adm) == 'boolean' and adm == m_adm, 'lane admission policy projection differs')
+  let rc_ok = arc_obj_has?(manifest, 'root') and arc_obj_has?(manifest, 'cwd') and record['compiler_root'] == manifest['root'] and record['compiler_cwd'] == manifest['cwd']
+  set fails = arc_check(fails, rc_ok, 'root/cwd projection differs')
+  let sel = record['compiler_selection']
+  let sel_ok = arc_obj_has?(manifest, 'selection') and arc_deep_eq?(sel, manifest['selection']) and type(sel) == 'array' and len(sel) > 0
+  set fails = arc_check(fails, sel_ok, 'selection projection missing/different')
+  let dirs = record['compiler_directories']
+  set fails = arc_check(fails, arc_obj_has?(manifest, 'directories') and arc_deep_eq?(dirs, manifest['directories']), 'directory projection differs')
+  if type(dirs) != 'array'
+    return push(fails, 'malformed/missing execution authority: compiler_directories not array')
+  end
+  for d in dirs
+    if !arc_obj_has?(d, 'path') or !arc_obj_has?(d, 'names') or !arc_obj_has?(d, 'sha256')
+      return push(fails, 'malformed/missing execution authority: directory missing fields')
+    end
+    let dp = d['path']
+    if !Files.directory?(dp)
+      return push(fails, 'malformed/missing execution authority: missing directory ' + dp)
+    end
+    set fails = arc_check(fails, arc_deep_eq?(arc_dir_child_names(dp), d['names']), 'provider names differ')
+    set fails = arc_check(fails, arc_directory_digest(dp) == d['sha256'], 'provider directory content projection differs')
+  end
+  return fails
+end
+
+private fn arc_check_native_receipt(role, impl, exe, files, fails_in)
+  let fails = fails_in
+  if !arc_obj_has?(impl, 'build_receipt') or !arc_obj_has?(impl['build_receipt'], 'path') or !arc_obj_has?(impl['build_receipt'], 'sha256')
+    return push(fails, 'malformed/missing execution authority: ' + role + ' missing build_receipt')
+  end
+  let held = impl['build_receipt']
+  let hp = held['path']
+  let rres = Files.read_result(hp)
+  if !rres.ok
+    return push(fails, 'malformed/missing execution authority: unreadable receipt ' + hp)
+  end
+  let jres = Json.decode_result(rres.value)
+  if !jres.ok or type(jres.value) != 'object'
+    return push(fails, 'malformed/missing execution authority: invalid JSON receipt ' + hp)
+  end
+  let receipt = jres.value
+  let fhash = nil
+  if arc_obj_has?(files, hp) and arc_obj_has?(files[hp], 'hash')
+    set fhash = files[hp]['hash']
+  end
+  set fails = arc_check(fails, fhash == held['sha256'], role + ': constructor receipt absent from projection')
+  let bldr = nil
+  if arc_obj_has?(receipt, 'builder')
+    set bldr = receipt['builder']
+  end
+  let ctor_ok = arc_obj_has?(receipt, 'schema') and receipt['schema'] == 'hey-native-build-inputs-v1' and arc_obj_has?(receipt, 'execution_kind') and receipt['execution_kind'] == 'self-contained-native' and (bldr == 'seed' or bldr == 'product')
+  set fails = arc_check(fails, ctor_ok, role + ': absent/unknown actual constructor')
+  let match_ok = arc_obj_has?(receipt, 'product_sha256') and arc_obj_has?(exe, 'sha256') and receipt['product_sha256'] == exe['sha256'] and arc_obj_has?(impl, 'builder') and bldr == impl['builder']
+  set fails = arc_check(fails, match_ok, role + ': constructor contradicts selected artifact')
+  if !arc_obj_has?(receipt, 'execution_inputs') or !arc_obj_has?(receipt['execution_inputs'], 'inputs')
+    return push(fails, 'malformed/missing execution authority: ' + role + ' missing execution_inputs')
+  end
+  let inputs = receipt['execution_inputs']
+  let in_ok = arc_obj_has?(inputs, 'complete') and inputs['complete'] == true and arc_obj_has?(inputs, 'construction_complete') and inputs['construction_complete'] == true and type(inputs['inputs']) == 'array' and len(inputs['inputs']) > 0
+  set fails = arc_check(fails, in_ok, role + ': incomplete actual constructor inputs')
+  let same_c = arc_obj_has?(impl, 'construction') and arc_deep_eq?(impl['construction'], inputs)
+  return arc_check(fails, same_c, role + ': substituted construction history')
+end
+
+private fn arc_check_roles(manifest, files, fails_in)
+  let fails = fails_in
+  if !arc_obj_has?(manifest, 'roles') or type(manifest['roles']) != 'object'
+    return push(fails, 'malformed/missing execution authority: missing roles')
+  end
+  let roles = manifest['roles']
+  for role in ['driver', 'pipeline', 'resolver', 'outer']
+    if !arc_obj_has?(roles, role)
+      return push(fails, 'malformed/missing execution authority: key not found: "' + role + '"')
+    end
+    let sel = roles[role]
+    if !arc_obj_has?(sel, 'implementation') or !arc_obj_has?(sel, 'launcher')
+      return push(fails, 'malformed/missing execution authority: ' + role + ' missing implementation/launcher')
+    end
+    let impl = sel['implementation']
+    let launcher = sel['launcher']
+    if !arc_obj_has?(impl, 'executable') or !arc_obj_has?(impl, 'kind')
+      return push(fails, 'malformed/missing execution authority: ' + role + ' missing executable/kind')
+    end
+    let exe = impl['executable']
+    for fobj in [launcher, exe]
+      if !arc_obj_has?(fobj, 'path') or !arc_obj_has?(fobj, 'sha256')
+        return push(fails, 'malformed/missing execution authority: ' + role + ' executable missing fields')
+      end
+      let fh = nil
+      if arc_obj_has?(files, fobj['path']) and arc_obj_has?(files[fobj['path']], 'hash')
+        set fh = files[fobj['path']]['hash']
+      end
+      set fails = arc_check(fails, fh == fobj['sha256'], role + ': executable absent from projection')
+    end
+    if impl['kind'] == 'self-contained-native'
+      set fails = arc_check_native_receipt(role, impl, exe, files, fails)
+    else
+      set fails = push(fails, role + ': unknown execution kind')
+    end
+  end
+  return fails
+end
+
+private fn arc_observe_record(record)
+  if type(record) != 'object'
+    return ['malformed/missing execution authority: record is not an object']
+  end
+  let missing = arc_missing_required(record)
+  if len(missing) > 0
+    return ['record missing ' + Text.join(missing, ',')]
+  end
+  let manifest = record['compiler_authority']
+  if !arc_obj_has?(manifest, 'files') or type(manifest['files']) != 'object'
+    return ['malformed/missing execution authority: missing manifest files']
+  end
+  let files = manifest['files']
+  let fails = []
+  set fails = arc_check(fails, record['kind'] == 'hey-run-source-index-v9', 'retired index kind')
+  set fails = arc_check(fails, arc_obj_has?(manifest, 'schema') and manifest['schema'] == 'hey-compiler-authority-v6', 'retired authority schema')
+  set fails = arc_check(fails, arc_digest_of(manifest) == record['compiler_authority_digest'], 'authority digest contradicts its manifest')
+  set fails = arc_check_program_and_link(record, manifest, files, fails)
+  set fails = arc_check_scalars_and_files(record, manifest, files, fails)
+  set fails = arc_check_directories(record, manifest, fails)
+  set fails = arc_check_roles(manifest, files, fails)
+  return fails
+end
+
+private fn arc_drop_key(obj, drop_k)
+  let out = {}
+  for k in keys(obj)
+    if k != drop_k
+      set out = put(out, k, obj[k])
+    end
+  end
+  return out
+end
+
+private fn arc_pop_array(xs)
+  let out = []
+  let n = len(xs) - 1
+  let i = 0
+  while i < n
+    set out = push(out, xs[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn arc_mutate(record, idx)
+  let copy = Json.decode(Json.encode(record))
+  let z64 = Text.repeat('0', 64)
+  if idx == 0
+    return put(copy, 'compiler_authority_digest', z64)
+  elsif idx == 1
+    return put(copy, 'compiler_files', arc_pop_array(copy['compiler_files']))
+  elsif idx == 2
+    return put(copy, 'kind', 'hey-run-source-index-v5')
+  elsif idx == 3
+    let ca = copy['compiler_authority']
+    let sm = put(ca['schema_members'], 'program_key_salt', 'old')
+    let ca2 = put(ca, 'schema_members', sm)
+    return put(put(copy, 'compiler_authority', ca2), 'compiler_authority_digest', arc_digest_of(ca2))
+  elsif idx == 4
+    return arc_drop_key(copy, 'compiler_directories')
+  elsif idx == 5
+    return put(copy, 'compiler_selection', [])
+  elsif idx == 6
+    let ps = put(copy['program_stamp'], 'sha256', z64)
+    return put(copy, 'program_stamp', ps)
+  elsif idx == 7
+    let ca = copy['compiler_authority']
+    let roles2 = arc_drop_key(ca['roles'], 'resolver')
+    let ca2 = put(ca, 'roles', roles2)
+    return put(put(copy, 'compiler_authority', ca2), 'compiler_authority_digest', arc_digest_of(ca2))
+  end
+  let ca = copy['compiler_authority']
+  let drv = ca['roles']['driver']
+  let impl2 = put(drv['implementation'], 'kind', 'unknown')
+  let roles2 = put(ca['roles'], 'driver', put(drv, 'implementation', impl2))
+  let ca2 = put(ca, 'roles', roles2)
+  return put(put(copy, 'compiler_authority', ca2), 'compiler_authority_digest', arc_digest_of(ca2))
+end
+
+private fn arc_run_selftest(record)
+  let escaped = 0
+  let i = 0
+  while i < 9
+    let mutated = arc_mutate(record, i)
+    let fails = arc_observe_record(mutated)
+    if len(fails) == 0
+      set escaped = escaped + 1
+    end
+    set i = i + 1
+  end
+  says 'selftest_mutations=9 escaped=' + escaped
+  if escaped != 0
+    return 2
+  end
+  return 0
+end
+
+private fn arc_find_record_arg(args)
+  let i = 0
+  while i < len(args)
+    if args[i] == '--record' and i + 1 < len(args)
+      return args[i + 1]
+    end
+    set i = i + 1
+  end
+  return ''
+end
+
+private fn arc_main(args)
+  let rec_path = arc_find_record_arg(args)
+  if len(rec_path) == 0
+    warn 'usage: audit_run_cache_identity.hey ROOT --record INDEX.json [--selftest]'
+    return 2
+  end
+  let raw = Files.read_result(rec_path)
+  if !raw.ok
+    warn 'malformed/missing execution authority: unreadable ' + rec_path
+    return 2
+  end
+  let parsed = Json.decode_result(raw.value)
+  if !parsed.ok
+    warn 'malformed/missing execution authority: invalid JSON'
+    return 2
+  end
+  let record = parsed.value
+  let fails = arc_observe_record(record)
+  if len(fails) > 0
+    for f in fails
+      warn f
+    end
+    return 2
+  end
+  says 'recorded_digest=' + record['compiler_authority_digest']
+  says 'digest_recomputation=agrees'
+  says 'execution_roles=driver,pipeline,resolver,outer'
+  says 'manifest_files=' + len(record['compiler_files'])
+  if Collections.includes?(args, '--selftest')
+    return arc_run_selftest(record)
+  end
+  return 0
+end
+
+program
+  Process.exit(arc_main(Cli.args()))
+end

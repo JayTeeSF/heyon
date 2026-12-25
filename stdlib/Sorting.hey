@@ -1,0 +1,307 @@
+# Pure sorting over immutable arrays; comparators return negative, zero, or positive.
+
+private fn sorting_swap(values, left, right)
+  let left_value = values[left]
+  let right_value = values[right]
+  return put(put(values, left, right_value), right, left_value)
+end
+
+private fn sorting_bubble_until(values, compare)
+  let cur = values
+  let remaining = len(cur)
+  while remaining > 1
+    let swapped = false
+    let i = 0
+    while i + 1 < remaining
+      if compare(cur[i], cur[i + 1]) > 0
+        set cur = sorting_swap(cur, i, i + 1)
+        set swapped = true
+      end
+      set i = i + 1
+    end
+    if !swapped
+      return cur
+    end
+    set remaining = remaining - 1
+  end
+  return cur
+end
+
+private fn sorting_append_all(acc, items)
+  let out = acc
+  let i = 0
+  let n = len(items)
+  while i < n
+    set out = push(out, items[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn sorting_quick_into(values, compare, acc)
+  let n = len(values)
+  if n == 0
+    return acc
+  end
+  if n == 1
+    return push(acc, values[0])
+  end
+  let pivot = values[n / 2]
+  let lower = []
+  let equal = []
+  let upper = []
+  let i = 0
+  while i < n
+    let item = values[i]
+    let ordering = compare(item, pivot)
+    if ordering < 0
+      set lower = push(lower, item)
+    elsif ordering > 0
+      set upper = push(upper, item)
+    else
+      set equal = push(equal, item)
+    end
+    set i = i + 1
+  end
+  let out = sorting_quick_into(lower, compare, acc)
+  set out = sorting_append_all(out, equal)
+  return sorting_quick_into(upper, compare, out)
+end
+
+private fn sorting_merge_values(left, right, compare)
+  let out = []
+  let li = 0
+  let ri = 0
+  let ln = len(left)
+  let rn = len(right)
+  while li < ln and ri < rn
+    if compare(left[li], right[ri]) <= 0
+      set out = push(out, left[li])
+      set li = li + 1
+    else
+      set out = push(out, right[ri])
+      set ri = ri + 1
+    end
+  end
+  while li < ln
+    set out = push(out, left[li])
+    set li = li + 1
+  end
+  while ri < rn
+    set out = push(out, right[ri])
+    set ri = ri + 1
+  end
+  return out
+end
+
+private fn sorting_merge_range(values, start, finish, compare)
+  let count = finish - start
+  if count <= 0
+    return []
+  end
+  if count == 1
+    return [values[start]]
+  end
+  let middle = start + count / 2
+  let left = sorting_merge_range(values, start, middle, compare)
+  let right = sorting_merge_range(values, middle, finish, compare)
+  return sorting_merge_values(left, right, compare)
+end
+
+private fn sorting_min_value(values)
+  let best = values[0]
+  let i = 1
+  let n = len(values)
+  while i < n
+    if values[i] < best
+      set best = values[i]
+    end
+    set i = i + 1
+  end
+  return best
+end
+
+private fn sorting_max_value(values)
+  let best = values[0]
+  let i = 1
+  let n = len(values)
+  while i < n
+    if values[i] > best
+      set best = values[i]
+    end
+    set i = i + 1
+  end
+  return best
+end
+
+private fn sorting_zeroes(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn sorting_count_values(values, minimum, span)
+  let counts = sorting_zeroes(span)
+  let i = 0
+  let n = len(values)
+  while i < n
+    let offset = values[i] - minimum
+    set counts = put(counts, offset, counts[offset] + 1)
+    set i = i + 1
+  end
+  return counts
+end
+
+private fn sorting_emit_counts(counts, minimum)
+  let out = []
+  let i = 0
+  let n = len(counts)
+  while i < n
+    let c = counts[i]
+    let val = minimum + i
+    let j = 0
+    while j < c
+      set out = push(out, val)
+      set j = j + 1
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn sorting_empty_buckets(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, [])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn sorting_radix_bucket(values, place)
+  let buckets = sorting_empty_buckets(10)
+  let i = 0
+  let n = len(values)
+  while i < n
+    let item = values[i]
+    let digit = (item / place) % 10
+    let b = buckets[digit]
+    set buckets = put(buckets, digit, [])
+    set buckets = put(buckets, digit, push(b, item))
+    set i = i + 1
+  end
+  return buckets
+end
+
+private fn sorting_flatten_buckets(buckets)
+  let out = []
+  let i = 0
+  let nb = len(buckets)
+  while i < nb
+    let b = buckets[i]
+    let j = 0
+    let m = len(b)
+    while j < m
+      set out = push(out, b[j])
+      set j = j + 1
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn sorting_radix_if_present(values)
+  if len(values) == 0
+    return []
+  end
+  let maximum = sorting_max_value(values)
+  let cur = values
+  let place = 1
+  while maximum / place != 0
+    let buckets = sorting_radix_bucket(cur, place)
+    set cur = sorting_flatten_buckets(buckets)
+    set place = place * 10
+  end
+  return cur
+end
+
+private fn sorting_signed_partition(values)
+  let negatives = []
+  let positives = []
+  let i = 0
+  let n = len(values)
+  while i < n
+    let v = values[i]
+    if v < 0
+      set negatives = push(negatives, -v)
+    else
+      set positives = push(positives, v)
+    end
+    set i = i + 1
+  end
+  return {negatives: negatives, positives: positives}
+end
+
+module Sorting
+  exposes bubble, quick, merge, counting, radix, sorted? forms: [:qualified, :dotted]
+  fn bubble(values, compare)
+    return sorting_bubble_until(values, compare)
+  end
+
+  fn quick(values, compare)
+    if len(values) <= 1
+      return values
+    end
+    return sorting_quick_into(values, compare, [])
+  end
+
+  fn merge(values, compare)
+    if len(values) <= 1
+      return values
+    end
+    return sorting_merge_range(values, 0, len(values), compare)
+  end
+
+  fn counting(values)
+    if len(values) == 0
+      return []
+    end
+    let minimum = sorting_min_value(values)
+    let maximum = sorting_max_value(values)
+    let counts = sorting_count_values(values, minimum, maximum - minimum + 1)
+    return sorting_emit_counts(counts, minimum)
+  end
+
+  fn radix(values)
+    if len(values) == 0
+      return []
+    end
+    let partition = sorting_signed_partition(values)
+    let negative_sorted = sorting_radix_if_present(partition.negatives)
+    let positive_sorted = sorting_radix_if_present(partition.positives)
+    let out = []
+    let i = len(negative_sorted) - 1
+    while i >= 0
+      set out = push(out, -negative_sorted[i])
+      set i = i - 1
+    end
+    return sorting_append_all(out, positive_sorted)
+  end
+
+  fn sorted?(values, compare)
+    let i = 0
+    let n = len(values)
+    while i + 1 < n
+      if compare(values[i], values[i + 1]) > 0
+        return false
+      end
+      set i = i + 1
+    end
+    return true
+  end
+end

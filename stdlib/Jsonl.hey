@@ -1,0 +1,59 @@
+# One JSON value per line; blank lines are ignored when decoding and a non-empty document always ends with one newline so output concatenates safely.
+
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+module Jsonl
+  exposes decode, encode, encode_canonical, read, write, write_atomic, append forms: [:qualified, :dotted]
+  fn decode(source)
+    let records = []
+    for line in Text.lines(source)
+      let clean = Text.trim(line)
+      if clean != ''
+        set records = push(records, Json.decode(clean))
+      end
+    end
+    return records
+  end
+
+  fn encode(records)
+    if len(records) == 0
+      return ''
+    end
+
+    let lines = []
+    for record in records
+      set lines = push(lines, Json.encode(record))
+    end
+    return Text.join(lines, "\n") + "\n"
+  end
+
+  fn encode_canonical(records)
+    if len(records) == 0
+      return ''
+    end
+
+    let lines = []
+    for record in records
+      set lines = push(lines, Json.encode_canonical(record))
+    end
+    return Text.join(lines, "\n") + "\n"
+  end
+
+  fn read(path)
+    return Jsonl.decode(Files.read_text(path))
+  end
+
+  fn write(path, records)
+    return Files.write_text(path, Jsonl.encode(records))
+  end
+
+  fn write_atomic(path, records)
+    return Files.write_atomic(path, Jsonl.encode(records))
+  end
+
+  fn append(path, record)
+    return Files.append_text(path, Json.encode(record) + "\n")
+  end
+end

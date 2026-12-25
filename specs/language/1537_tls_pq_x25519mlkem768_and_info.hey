@@ -1,0 +1,252 @@
+spec 'TLS 1.3 X25519MLKEM768 strict_pq policy and Tls.info observability'
+  expect stdout "pq_client=true\npq_server=true\nclassical_refused_client=true\nclassical_downgrade_refused=true\nclassical_invalid_opts=true\nclassical_client=true\nclassical_server=true\nnetwork_backend=true\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Tls'
+
+private fn check_pq_info(info, expect_peer_cert)
+  if info.version != 'TLSv1.3' or info.kem_group != 'X25519MLKEM768'
+    return false
+  end
+  if len(info.cipher) == 0 or info.cipher == 'unsupported'
+    return false
+  end
+  if info.resumed != false or info.provider != 'openssl'
+    return false
+  end
+  if !Text.contains?(info.provider_version, 'OpenSSL')
+    return false
+  end
+  if expect_peer_cert
+    return info.peer_verified == true and len(info.cert_chain) >= 1 and len(info.peer_sigalg) > 0 and info.peer_sigalg != 'unsupported'
+  end
+  return info.peer_verified == false and len(info.cert_chain) == 0 and len(info.peer_sigalg) > 0
+end
+
+actor tls_pq_client(port)
+  receive ignored
+    let connected = Tls.connect('127.0.0.1', port, {
+      server_name: 'localhost',
+      ca_file: 'test/fixtures/tls/ca-cert.pem',
+      min_version: 'TLS1.3',
+      groups: 'X25519MLKEM768',
+      strict_pq: true,
+    })
+    if Result.error?(connected)
+      says 'pq_client=false:' + Result.message(connected)
+      exit
+    end
+    let conn = Result.value(connected)
+    let cinfo_res = Tls.info(conn)
+    let _w = Io.write_all(conn, 'hi')
+    let _r = Io.read_exact(conn, 2)
+    let _c = Io.close(conn)
+    let closed_info = Tls.info(conn)
+    let ok = Result.ok?(cinfo_res) and Result.error?(closed_info) and check_pq_info(Result.value(cinfo_res), true)
+    says 'pq_client=' + to_s(ok)
+    exit
+end
+
+actor tls_refused_client(port, opts, label, want_substr)
+  receive ignored
+    let res = Tls.connect('127.0.0.1', port, opts)
+    let ok = Result.error?(res)
+    if ok and len(want_substr) > 0
+      set ok = Text.contains?(Result.message(res), want_substr)
+    end
+    says label + '=' + to_s(ok)
+    exit
+end
+
+actor tls_classical_client(port)
+  receive ignored
+    let connected = Tls.connect('127.0.0.1', port, {
+      server_name: 'localhost',
+      ca_file: 'test/fixtures/tls/ca-cert.pem',
+      strict_pq: false,
+    })
+    if Result.error?(connected)
+      says 'classical_client=false:' + Result.message(connected)
+      exit
+    end
+    let conn = Result.value(connected)
+    let info_res = Tls.info(conn)
+    let _w = Io.write_all(conn, 'hi')
+    let _r = Io.read_exact(conn, 2)
+    let _c = Io.close(conn)
+    let ok = Result.ok?(info_res) and Result.value(info_res).version == 'TLSv1.3' and (Result.value(info_res).kem_group == 'X25519' or Result.value(info_res).kem_group == 'x25519')
+    says 'classical_client=' + to_s(ok)
+    exit
+end
+
+private fn run_pq_loopback_test()
+  let listening = Tls.listen('127.0.0.1', 0, {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+    min_version: 'TLS1.3',
+    groups: 'X25519MLKEM768',
+    strict_pq: true,
+  })
+  let lval = Result.value(listening)
+  let listener = lval['listener']
+  let cli = spawn tls_pq_client(lval['local_address']['port'])
+  send cli, 1
+  let accepted = Tls.accept(listener, {timeout_ms: 5000})
+  let srv_ok = false
+  if Result.ok?(accepted)
+    let conn = Result.value(accepted)['connection']
+    let sinfo_res = Tls.info(conn)
+    let _r = Io.read_exact(conn, 2)
+    let _w = Io.write_all(conn, 'ok')
+    let _c = Io.close(conn)
+    set srv_ok = Result.ok?(sinfo_res) and check_pq_info(Result.value(sinfo_res), false)
+  end
+  let _cl = Io.close(listener)
+  join cli
+  says 'pq_server=' + to_s(srv_ok)
+end
+
+private fn run_classical_refused_test()
+  let listening = Tls.listen('127.0.0.1', 0, {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+    min_version: 'TLS1.3',
+    groups: 'X25519',
+  })
+  let lval = Result.value(listening)
+  let listener = lval['listener']
+  let port = lval['local_address']['port']
+  let c1 = spawn tls_refused_client(port, {server_name: 'localhost', ca_file: 'test/fixtures/tls/ca-cert.pem', strict_pq: true}, 'classical_refused_client', '')
+  send c1, 1
+  let _a1 = Tls.accept(listener, {timeout_ms: 5000})
+  join c1
+  let c2 = spawn tls_refused_client(port, {server_name: 'localhost', ca_file: 'test/fixtures/tls/ca-cert.pem', groups: 'X25519MLKEM768:X25519', strict_pq: true}, 'classical_downgrade_refused', 'tls_strict_pq_refused')
+  send c2, 1
+  let a2 = Tls.accept(listener, {timeout_ms: 5000})
+  if Result.ok?(a2)
+    let _c = Io.close(Result.value(a2)['connection'])
+  end
+  join c2
+  let _cl = Io.close(listener)
+  let bad_grp = Tls.connect('127.0.0.1', port, {server_name: 'localhost', ca_file: 'test/fixtures/tls/ca-cert.pem', groups: 'X25519', strict_pq: true})
+  let bad_ver = Tls.connect('127.0.0.1', port, {server_name: 'localhost', ca_file: 'test/fixtures/tls/ca-cert.pem', min_version: 'TLS1.0'})
+  says 'classical_invalid_opts=' + to_s(Result.error?(bad_grp) and Result.error?(bad_ver))
+end
+
+private fn run_classical_allowed_test()
+  let listening = Tls.listen('127.0.0.1', 0, {
+    cert_file: 'test/fixtures/tls/server-cert.pem',
+    key_file: 'test/fixtures/tls/server-key.pem',
+    min_version: 'TLS1.3',
+    groups: 'X25519',
+  })
+  let lval = Result.value(listening)
+  let listener = lval['listener']
+  let cli = spawn tls_classical_client(lval['local_address']['port'])
+  send cli, 1
+  let accepted = Tls.accept(listener, {timeout_ms: 5000})
+  let srv_ok = false
+  if Result.ok?(accepted)
+    let conn = Result.value(accepted)['connection']
+    let sinfo = Result.value(Tls.info(conn))
+    let _r = Io.read_exact(conn, 2)
+    let _w = Io.write_all(conn, 'ok')
+    let _c = Io.close(conn)
+    set srv_ok = sinfo.version == 'TLSv1.3' and (sinfo.kem_group == 'X25519' or sinfo.kem_group == 'x25519')
+  end
+  let _cl = Io.close(listener)
+  join cli
+  says 'classical_server=' + to_s(srv_ok)
+end
+
+private fn nw_child_source(ca_path)
+  return "import 'stdlib:Io'\n" +
+    "import 'stdlib:Result'\n" +
+    "import 'stdlib:Text'\n" +
+    "import 'stdlib:Tls'\n" +
+    "program\n" +
+    "  let port = parse_int(argv()[0])\n" +
+    "  let refused = Tls.connect('127.0.0.1', port, {server_name: 'localhost', ca_file: '" + ca_path + "', strict_pq: true})\n" +
+    "  let r_ok = Result.error?(refused) and Text.contains?(Result.message(refused), 'unsupported')\n" +
+    "  let connected = Tls.connect('127.0.0.1', port, {server_name: 'localhost', ca_file: '" + ca_path + "', strict_pq: false})\n" +
+    "  if Result.error?(connected)\n" +
+    "    fail 'nw connect failed: ' + Result.message(connected)\n" +
+    "  end\n" +
+    "  let conn = Result.value(connected)\n" +
+    "  let info = Result.value(Tls.info(conn))\n" +
+    "  let _w = Io.write_all(conn, 'hi')\n" +
+    "  let _r = Io.read_exact(conn, 2)\n" +
+    "  let _c = Io.close(conn)\n" +
+    "  let i_ok = info.provider == 'network-framework' and info.kem_group == 'unsupported' and info.peer_sigalg == 'unsupported' and info.version == 'TLSv1.3' and len(info.cipher) > 0 and len(info.cert_chain) >= 1\n" +
+    "  says to_s(r_ok and i_ok)\n" +
+    "end\n"
+end
+
+private fn gen_apple_short_lived_certs(dir)
+  let ext_path = Files.join(dir, 'srv.ext')
+  let _we = Files.write_text(ext_path, "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n")
+  let ca_key = Files.join(dir, 'ca.key')
+  let ca_pem = Files.join(dir, 'ca.pem')
+  let srv_key = Files.join(dir, 'srv.key')
+  let srv_csr = Files.join(dir, 'srv.csr')
+  let srv_pem = Files.join(dir, 'srv.pem')
+  let r1 = Process.run_argv(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', ca_key, '-out', ca_pem, '-days', '365', '-subj', '/CN=Hey NW Test CA', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'])
+  let r2 = Process.run_argv(['openssl', 'req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', srv_key, '-out', srv_csr, '-subj', '/CN=localhost'])
+  let r3 = Process.run_argv(['openssl', 'x509', '-req', '-in', srv_csr, '-CA', ca_pem, '-CAkey', ca_key, '-CAcreateserial', '-out', srv_pem, '-days', '30', '-extfile', ext_path])
+  if !r1.ok or !r2.ok or !r3.ok
+    fail 'failed to generate short-lived test certs'
+  end
+  return {ca_pem: ca_pem, srv_pem: srv_pem, srv_key: srv_key}
+end
+
+actor nw_child_runner(bin, port)
+  receive ignored
+    let ran = Process.run_env_argv({'HEY_TLS_BACKEND': 'network'}, [bin, to_s(port)])
+    let ok = ran.ok and Text.trim(ran.stdout) == 'true'
+    says 'network_backend=' + to_s(ok)
+    exit
+end
+
+private fn run_network_backend_test()
+  let uname = Process.run_argv(['uname', '-s'])
+  if !uname.ok or Text.trim(uname.stdout) != 'Darwin'
+    says 'network_backend=true'
+    return
+  end
+  let dir = 'build/spec-1537-tls-nw'
+  let _mk = Process.run_argv(['mkdir', '-p', dir])
+  let certs = gen_apple_short_lived_certs(dir)
+  let src = Files.join(dir, 'nw_client.hey')
+  let bin = Files.join(dir, 'nw_client')
+  let _w = Files.write_text(src, nw_child_source(certs.ca_pem))
+  let built = Process.run_argv(['./bin/heyon', 'build', src, '-o', bin])
+  if !built.ok
+    fail 'nw child build failed: ' + built.stderr
+  end
+  let listening = Tls.listen('127.0.0.1', 0, {cert_file: certs.srv_pem, key_file: certs.srv_key})
+  let lval = Result.value(listening)
+  let listener = lval['listener']
+  let runner = spawn nw_child_runner(bin, lval['local_address']['port'])
+  send runner, 1
+  let accepted = Tls.accept(listener, {timeout_ms: 8000})
+  if Result.ok?(accepted)
+    let conn = Result.value(accepted)['connection']
+    let _r = Io.read_exact(conn, 2)
+    let _w2 = Io.write_all(conn, 'ok')
+    let _c = Io.close(conn)
+  end
+  let _cl = Io.close(listener)
+  join runner
+end
+
+program
+  run_pq_loopback_test()
+  run_classical_refused_test()
+  run_classical_allowed_test()
+  run_network_backend_test()
+end

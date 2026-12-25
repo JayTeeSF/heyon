@@ -1,0 +1,23 @@
+spec 'nested boxed boolean results preserve pointer and boolean ABI in direct LLVM'
+  expect stdout "PASS: direct LLVM preserves nested boxed boolean result ABI\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let run = Process.run_argv(['test/regression_nested_boxed_boolean_result.sh'])
+  if !run.ok
+    fail 'nested boxed boolean result regression failed: ' + run.stdout + run.stderr
+  end
+  for marker in ['nested boxed boolean result regression ok', 'interpreter=true', 'llvm=true', 'stage0=retired']
+    if !Text.contains?(run.stdout, marker)
+      fail 'nested boxed boolean receipt omitted ' + marker
+    end
+  end
+  # stage0 lane retired: stage 0 deleted. A native-C lane in the receipt means the retired stage 0 still ran.
+  if Text.contains?(run.stdout, 'native_c=')
+    fail 'nested boxed boolean receipt still reports the retired native-C lane'
+  end
+  says 'PASS: direct LLVM preserves nested boxed boolean result ABI'
+end

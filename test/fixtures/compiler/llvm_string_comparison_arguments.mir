@@ -1,0 +1,71 @@
+hey-mir 0.1
+language 0.99.606a
+unit application
+source test/fixtures/compiler/llvm_string_comparison_arguments.hey
+source-sha256 c4a035d3206c4b9adfff74ab5126df8982aab1d310cb68985dfdbda4fc7630bf
+source-graph-sha256 1213fdb3b2e26db9a2ba211104dc9eb2bc26cd51cf6aec0c9a4f9845a4fcea15
+hir-sha256 9ddba9545e4fdf8854378efcca67562566950e241b561a509752f1ff6176dd2a
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 0 0 hey_f0_0 result_kind
+link 0 1 hey_f0_1 enabled
+link 0 2 hey_f0_2 scan
+link 0 3 hey_f0_3 compare_borrowed
+link 0 4 hey_f0_4 compare_embedded_nul
+link 0 5 hey_f0_5 compare_borrowed_reverse
+targetsig 0 0 str|b
+targetsig 0 1 bool|b
+targetsig 0 2 bool|bi
+targetsig 0 3 bool|s
+targetsig 0 4 bool|
+targetsig 0 5 bool|s
+fn result_kind(value:boxed) -> str @t0.0
+  block entry
+  binding b1 param value:boxed
+  if bool @cmp:i64:i64 call @r912972556 len(value) > 0
+  ret str "Int"
+  end
+  ret str ""
+  end
+fn enabled(value:boxed) -> bool @t0.1
+  block entry
+  binding b2 param value:boxed
+  ret bool @cmp:i64:i64 call @r912972556 len(value) > 0
+  end
+fn scan(values:boxed, index:i64) -> bool @t0.2
+  block entry
+  binding b3 param values:boxed
+  binding b4 param index:i64
+  if bool @cmp:i64:i64 index >= call @r912972556 len(values)
+  ret bool false
+  end
+  local b5 selected:bool = call @t0.1 enabled(values[index]) and @cmp:str:str call @t0.0 result_kind(values[index]) == "Int"
+  if bool selected
+  ret bool true
+  end
+  tail.self bool call @t0.2 scan(values, index + 1)
+  end
+fn compare_borrowed(value:str) -> bool @t0.3
+  block entry
+  binding b6 param value:str
+  local b7 alias:str = value
+  ret bool @cmp:str:str alias == call @t0.0 result_kind("Int")
+  end
+fn compare_embedded_nul() -> bool @t0.4
+  block entry
+  ret bool @cmp:str:str "a\u0000b" == "a\u0000b"
+  end
+fn compare_borrowed_reverse(value:str) -> bool @t0.5
+  block entry
+  binding b8 param value:str
+  local b9 alias:str = value
+  ret bool @cmp:str:str call @t0.0 result_kind("Int") == alias
+  end
+entry main() -> i32
+  block entry
+  say bool call @t0.2 scan(["", "[1]"], 0)
+  say bool call @t0.3 compare_borrowed(call @t0.0 result_kind("[1]"))
+  say bool call @t0.5 compare_borrowed_reverse(call @t0.0 result_kind("[1]"))
+  end

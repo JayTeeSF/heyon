@@ -1,0 +1,113 @@
+# Resident lightweight actor capacity benchmark.
+# The requested count is capped so this process stays below the configured
+# percentage of total memory and below 80% of currently available memory.
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+actor parked
+  receive msg
+  if msg == 'stop'
+    exit
+  end
+end
+
+fn smaller(left, right)
+  if left < right
+    return left
+  end
+  return right
+end
+
+program
+  let args = Cli.args()
+  let requested = 100000
+  let memory_percent = 80
+  let sample_size = 10000
+  if args.length > 0
+    set requested = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set memory_percent = Text.parse_int(args[1])
+  end
+  if memory_percent < 1 or memory_percent > 80
+    fail 'memory percent must be between 1 and 80'
+  end
+  if requested < 1
+    fail 'actor count must be positive'
+  end
+  if requested < sample_size
+    set sample_size = requested
+  end
+
+  # Start the scheduler before measuring actors so its fixed worker-thread
+  # stacks are not misreported as per-actor memory.
+  let warm_actor = spawn parked
+  send warm_actor, 'stop'
+  join warm_actor
+
+  let total_bytes = Memory.total_bytes()
+  let available_before = Memory.available_bytes()
+  let rss_before = Memory.rss_bytes()
+  let started_ns = Time.now_ns()
+  let created = 0
+  while created < sample_size
+    let actor_handle = spawn parked
+    set created = created + 1
+  end
+
+  let rss_sample = Memory.rss_bytes()
+  let sample_delta = rss_sample - rss_before
+  let bytes_per_actor = 1024
+  if sample_delta > 0
+    set bytes_per_actor = div(sample_delta, sample_size)
+    if bytes_per_actor < 1
+      set bytes_per_actor = 1
+    end
+  end
+
+  let absolute_limit = div(total_bytes * memory_percent, 100)
+  let availability_limit = rss_sample + div(available_before * 80, 100)
+  let rss_limit = smaller(absolute_limit, availability_limit)
+  let safe_target = sample_size
+  if rss_limit > rss_sample
+    set safe_target = sample_size + div(rss_limit - rss_sample, bytes_per_actor)
+  end
+  let target = smaller(requested, safe_target)
+  let stopped_for_memory = false
+
+  while created < target and !stopped_for_memory
+    let actor_handle = spawn parked
+    set created = created + 1
+    if created % 4096 == 0
+      if Memory.rss_bytes() >= rss_limit
+        set stopped_for_memory = true
+      end
+    end
+  end
+
+  let elapsed_ms = div(Time.now_ns() - started_ns, 1000000)
+  let rss_after = Memory.rss_bytes()
+  print <<~RECEIPT
+    status=ok
+    actors=#{created}
+    requested=#{requested}
+    cores=#{cpu_count()}
+    spawn_ms=#{elapsed_ms}
+    rss_before=#{rss_before}
+    rss_after=#{rss_after}
+  RECEIPT
+  let observed_bytes_per_actor = 0
+  if created > 0 and rss_after > rss_before
+    set observed_bytes_per_actor = div(rss_after - rss_before, created)
+  end
+  print <<~MEMORY
+    rss_delta=#{rss_after - rss_before}
+    estimated_bytes_per_actor=#{bytes_per_actor}
+    observed_bytes_per_actor=#{observed_bytes_per_actor}
+    memory_limit_percent=#{memory_percent}
+    memory_limit_bytes=#{rss_limit}
+    stopped_for_memory=#{stopped_for_memory}
+  MEMORY
+end

@@ -1,0 +1,54 @@
+# Four bare integers, no labels: test/regression_small_object_allocation_ceiling.sh parses them by line number.
+
+program
+  let wide_keys = [
+    'k00', 'k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07',
+    'k08', 'k09', 'k10', 'k11', 'k12', 'k13', 'k14', 'k15',
+    'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23',
+    'k24', 'k25', 'k26', 'k27', 'k28', 'k29', 'k30', 'k31',
+    'k32', 'k33', 'k34', 'k35', 'k36', 'k37', 'k38', 'k39',
+    'k40', 'k41', 'k42', 'k43', 'k44', 'k45'
+  ]
+
+  let small = {a: 1, b: 2}
+  let wide = {}
+  for k in wide_keys
+    set wide = put(wide, k, 1)
+  end
+
+  # 1. 100 derived copies of a 2-key object
+  let r0 = reset_allocations()
+  let small_sink = 0
+  for i in 0..<100
+    set small_sink = small_sink + len(put(small, 'a', i))
+  end
+  let s0 = allocations()
+  says get(s0, 'xmalloc_calls')
+
+  # 2. 100 derived copies of a 46-key object
+  let r1 = reset_allocations()
+  let wide_sink = 0
+  for i in 0..<100
+    set wide_sink = wide_sink + len(put(wide, 'k00', i))
+  end
+  let s1 = allocations()
+  says get(s1, 'xmalloc_calls')
+
+  # 3. key copies to build a 2-key object from empty; strdup_calls, because xmalloc_calls cannot see the construction curve once clones allocate one array per object
+  let r2 = reset_allocations()
+  let build_small = {}
+  for k in ['a', 'b']
+    set build_small = put(build_small, k, 1)
+  end
+  let s2 = allocations()
+  says get(s2, 'strdup_calls')
+
+  # 4. key copies to build a 46-key object from empty
+  let r3 = reset_allocations()
+  let build_wide = {}
+  for k in wide_keys
+    set build_wide = put(build_wide, k, 1)
+  end
+  let s3 = allocations()
+  says get(s3, 'strdup_calls')
+end

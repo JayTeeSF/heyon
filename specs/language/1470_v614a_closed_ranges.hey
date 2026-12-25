@@ -1,0 +1,88 @@
+spec 'closed ranges a..b, Ranges.closed, INT64_MAX upper bound, and negative range subscript'
+  expect stdout "PASS: v614a closed ranges R1-R5\n"
+end
+
+import 'stdlib:Ranges'
+
+private fn assert_eq(label, actual, expected)
+  if actual != expected
+    fail label + ': expected ' + to_s(expected) + ', got ' + to_s(actual)
+  end
+end
+
+private fn make_closed_i64(a, b)
+  return a..b
+end
+
+private fn make_closed_dyn(a, b)
+  return a..b
+end
+
+program
+  # R1 & R2: boxed closed ranges from literal, i64 params, and dynamic values
+  let lit_r = 1..3
+  assert_eq('R1 lit len', len(lit_r), 3)
+  assert_eq('R1 lit stop', Ranges.stop(lit_r), 3)
+  assert_eq('R1 lit exclusive', lit_r.exclusive, false)
+  assert_eq('R1 lit to_array', Ranges.to_array(lit_r), [1, 2, 3])
+
+  let i64_r = make_closed_i64(1, 3)
+  assert_eq('R2 i64 Ranges.length', Ranges.length(i64_r), 3)
+  assert_eq('R2 i64 Ranges.to_array', Ranges.to_array(i64_r), [1, 2, 3])
+  let s_i64 = 0
+  for x in i64_r
+    set s_i64 = s_i64 + x
+  end
+  assert_eq('R2 i64 for sum', s_i64, 6)
+
+  let dyn_r = make_closed_dyn({v: 2}.v, {v: 4}.v)
+  assert_eq('R1 dyn length', Ranges.length(dyn_r), 3)
+  assert_eq('R1 dyn to_array', Ranges.to_array(dyn_r), [2, 3, 4])
+
+  # R3: closed range at INT64_MAX must iterate through INT64_MAX without wrapping
+  let hi = 9223372036854775807
+  let lo = hi - 1
+  let seen = []
+  for x in lo..hi
+    set seen = push(seen, x)
+  end
+  assert_eq('R3 inline loop INT64_MAX', seen, [lo, hi])
+
+  let max_r = lo..hi
+  let seen_boxed = []
+  for x in max_r
+    set seen_boxed = push(seen_boxed, x)
+  end
+  assert_eq('R3 boxed loop INT64_MAX', seen_boxed, [lo, hi])
+  assert_eq('R3 Ranges.to_array INT64_MAX', Ranges.to_array(max_r), [lo, hi])
+  assert_eq('R3 Ranges.length INT64_MAX', Ranges.length(max_r), 2)
+  assert_eq('R3 Ranges.includes? INT64_MAX', Ranges.includes?(max_r, hi), true)
+
+  # R4: negative index normalization on REP_RANGE_I64 and boxed ranges
+  let r_half = 10..<15
+  assert_eq('R4 half-open [0]', r_half[0], 10)
+  assert_eq('R4 half-open [4]', r_half[4], 14)
+  assert_eq('R4 half-open [-1]', r_half[-1], 14)
+  assert_eq('R4 half-open [-5]', r_half[-5], 10)
+
+  let r_closed = 10..14
+  assert_eq('R4 closed [0]', r_closed[0], 10)
+  assert_eq('R4 closed [4]', r_closed[4], 14)
+  assert_eq('R4 closed [-1]', r_closed[-1], 14)
+  assert_eq('R4 closed [-5]', r_closed[-5], 10)
+
+  # R5: Ranges.closed, Ranges.length, Ranges.includes?, Ranges.to_array
+  let rc = Ranges.closed(1, 3)
+  assert_eq('R5 closed valid?', Ranges.valid?(rc), true)
+  assert_eq('R5 closed start', Ranges.start(rc), 1)
+  assert_eq('R5 closed stop', Ranges.stop(rc), 3)
+  assert_eq('R5 closed length', Ranges.length(rc), 3)
+  assert_eq('R5 closed includes? 1', Ranges.includes?(rc, 1), true)
+  assert_eq('R5 closed includes? 3', Ranges.includes?(rc, 3), true)
+  assert_eq('R5 closed includes? 4', Ranges.includes?(rc, 4), false)
+  assert_eq('R5 closed to_array', Ranges.to_array(rc), [1, 2, 3])
+  assert_eq('R5 empty closed length', Ranges.length(Ranges.closed(5, 3)), 0)
+  assert_eq('R5 empty closed to_array', Ranges.to_array(Ranges.closed(5, 3)), [])
+
+  says 'PASS: v614a closed ranges R1-R5'
+end

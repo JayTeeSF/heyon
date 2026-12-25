@@ -1,0 +1,40 @@
+spec 'a flood to a slow actor slows the sender and drops nothing'
+  expect stdout "received 200000\nsum 20000100000\n"
+end
+
+# C8: send never fails and never drops. A sender far faster than its receiver
+# is held back by the scheduler (Pony-style), and every message arrives.
+actor slow_counter
+  state count = 0
+  state sum = 0
+  receive msg
+  if msg.kind == 'n'
+    set count = count + 1
+    set sum = sum + msg.value
+    let spin = 0
+    while spin < 50
+      set spin = spin + 1
+    end
+  elsif msg.kind == 'report'
+    send msg.to, {count: count, sum: sum}
+    exit
+  end
+end
+
+actor reporter
+  receive msg
+  says 'received ' + msg.count
+  says 'sum ' + msg.sum
+  exit
+end
+
+program
+  let c = spawn slow_counter
+  let r = spawn reporter
+  for i in 1..200000
+    send c, {kind: 'n', value: i}
+  end
+  send c, {kind: 'report', to: r}
+  join r
+  join c
+end

@@ -1,0 +1,21 @@
+spec 'net loopback socket execution'
+  expect stdout "true\ntrue\nping\ntrue\ntrue\ntrue\n"
+end
+
+import '../../stdlib/Net.hey'
+import '../../stdlib/Result.hey'
+
+program
+  let listener_result = Net.listen_loopback()
+  says Result.ok?(listener_result)
+  let listener = Result.value(listener_result)
+  let client = Result.value(Net.connect_loopback(listener))
+  let server = Result.value(Net.accept_one(listener))
+  let written = Net.write_all(client, 'ping')
+  says Result.ok?(written)
+  let received = Result.value(Net.read_some(server, 4))
+  says received['data']
+  says Result.value(Net.close_fd(client))
+  says Result.value(Net.close_fd(server))
+  says Result.value(Net.close_fd(listener))
+end

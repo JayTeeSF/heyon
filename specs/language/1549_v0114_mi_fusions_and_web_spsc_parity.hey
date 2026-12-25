@@ -1,0 +1,104 @@
+spec 'v0.1.14 dense mi RMW/cmp/mod fusions, BigInt overflow fallback, and web SPSC/fast-get parity'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+  expect stderr "\"remote_ip\":\"127.0.0.1\""
+end
+
+import 'stdlib:Net'
+import 'stdlib:Web'
+
+fn dense_mi_rmw_and_cmp(start_val, steps)
+  let arr = [start_val, 5, 0]
+  let i = 0
+  let gt_hits = 0
+  let even_hits = 0
+  let best = 0
+  while i < steps
+    set arr = put(arr, 0, arr[0] + 1)
+    if arr[0] > 0
+      set gt_hits = gt_hits + 1
+    end
+    set arr = put(arr, 1, arr[1] - 1)
+    if arr[1] > 0
+      set gt_hits = gt_hits + 1
+    end
+    if i % 2 == 0
+      set even_hits = even_hits + 1
+    end
+    if gt_hits > best
+      set best = gt_hits
+    end
+    set i = i + 1
+  end
+  return {a0: arr[0], a1: arr[1], gt_hits: gt_hits, even_hits: even_hits, best: best}
+end
+
+fn neg_and_big_mod(base)
+  let a = base
+  let sum = 0
+  let k = 0
+  while k < 4
+    let r = a % 2
+    if r == 0
+      set sum = sum + 1
+    end
+    set a = a + 1
+    set k = k + 1
+  end
+  return sum
+end
+
+module Peer1549
+  fn fast(_request)
+    return Web.response(200, {'content-type': 'application/json'}, '{"fast":true}')
+  end
+
+  fn echo(request)
+    return Web.response(200, {'content-type': 'application/json'}, '{"peer":"' + get(request, 'remote_addr') + '"}')
+  end
+end
+
+actor srv_peer(listener)
+  receive routes
+    let _served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 1, read_timeout_ms: 3000})
+    exit
+end
+
+private fn send_once(listener, payload)
+  let conn = Net.connect_loopback(listener)['value']
+  let _w = Net.write_all(conn, payload)
+  let raw = Net.read_some_timeout(conn, 65536, 8000)['value']['data']
+  let _cl = Net.close_fd(conn)
+  return raw
+end
+
+program
+  let smi = dense_mi_rmw_and_cmp(10, 6)
+  says smi.a0 == 16 and smi.a1 == -1 and smi.gt_hits == 10 and smi.even_hits == 3 and smi.best == 10
+
+  # Cross both SMI (2^62 - 1) and signed i64 (2^63 - 1) overflow boundaries inside dense RMW + cmp.
+  let big_smi = dense_mi_rmw_and_cmp(4611686018427387901, 6)
+  says big_smi.a0 == 4611686018427387907 and big_smi.gt_hits == 10
+
+  let big_i64 = dense_mi_rmw_and_cmp(9223372036854775805, 6)
+  says big_i64.a0 == 9223372036854775811 and big_i64.gt_hits == 10
+
+  says neg_and_big_mod(-5) == 2 and neg_and_big_mod(9223372036854775806) == 2
+
+  let l0 = Net.listen_loopback()['value']
+  let s0 = spawn srv_peer(l0)
+  send s0, Web.routes([Web.get('/fast', Peer1549.fast)])
+  sleep 20
+  let r0 = send_once(l0, "GET /fast HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n")
+  join s0
+  let _cl0 = Net.close_fd(l0)
+  says find(r0, "HTTP/1.1 200 OK\r\n") == 0 and find(r0, '{"fast":true}') >= 0
+
+  let l1 = Net.listen_loopback()['value']
+  let s1 = spawn srv_peer(l1)
+  send s1, Web.use(Web.routes([Web.get('/peer', Peer1549.echo)]), Web.log_requests())
+  sleep 20
+  let resp = send_once(l1, "GET /peer HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n")
+  join s1
+  let _cl = Net.close_fd(l1)
+  says find(resp, "HTTP/1.1 200 OK\r\n") == 0 and find(resp, '{"peer":"127.0.0.1"}') >= 0
+end

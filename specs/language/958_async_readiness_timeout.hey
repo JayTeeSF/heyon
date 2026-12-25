@@ -1,0 +1,27 @@
+spec 'async readiness deadlines produce timeout completion'
+  expect stdout "timeout\n0\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor timeout_sink
+  receive message
+  says message.tag
+  says message.result.value['count']
+  says message.result.value.timed_out
+  exit
+end
+
+program
+  let created = Pipes.create(1024)
+  let reader = created.value.reader
+  let writer = created.value.writer
+  let sink = spawn timeout_sink
+  let waiting = Io.select_async([reader], 20, sink, 'timeout')
+  join sink
+  let token_closed = Files.close(waiting.value.cancel_token)
+  let reader_closed = Files.close(reader)
+  let writer_closed = Files.close(writer)
+end

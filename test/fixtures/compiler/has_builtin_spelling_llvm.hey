@@ -1,0 +1,86 @@
+# `has` AND `has?` ARE ONE BUILTIN. Every shape appears TWICE, once per spelling, so the invariant this
+# fixture pins is PARITY: whatever one spelling does, the other must do identically. Reduced from the
+# real-app blocker `if has(options, name)` -- the shipped hey_postgres / hey_jose / hey_duckdb adapters all
+# write the bare spelling, and the emitter lowered only the `?` one.
+fn opt_q(options, name)
+  if has?(options, name)
+    return options[name]
+  end
+  return 'missing'
+end
+
+fn opt_p(options, name)
+  if has(options, name)
+    return options[name]
+  end
+  return 'missing'
+end
+
+fn absent_q(options, name)
+  if !has?(options, name)
+    return 'absent'
+  end
+  return 'present'
+end
+
+fn absent_p(options, name)
+  if !has(options, name)
+    return 'absent'
+  end
+  return 'present'
+end
+
+program
+  let o = {a: 'one', b: 'two'}
+  let k = 'a'
+  let missing = 'zz'
+
+  # (1) A bare builtin call in condition position, dynamic key, both spellings.
+  says opt_q(o, k)
+  says opt_p(o, k)
+  says opt_q(o, missing)
+  says opt_p(o, missing)
+
+  # (2) Negated, both spellings.
+  says absent_q(o, k)
+  says absent_p(o, k)
+  says absent_q(o, missing)
+  says absent_p(o, missing)
+
+  # (3) A quoted-literal key, both spellings.
+  if has?(o, 'b')
+    says 'lit-q-yes'
+  else
+    says 'lit-q-no'
+  end
+  if has(o, 'b')
+    says 'lit-p-yes'
+  else
+    says 'lit-p-no'
+  end
+
+  # (4) The RECEIVER form, both spellings.
+  if o.has?(k)
+    says 'recv-q-yes'
+  else
+    says 'recv-q-no'
+  end
+  if o.has(k)
+    says 'recv-p-yes'
+  else
+    says 'recv-p-no'
+  end
+
+  # (5) A key that is absent must answer false in both spellings -- without this the fixture would pass
+  # against a lowering that always answers true.
+  if has(o, missing)
+    says 'absent-p-WRONG'
+  else
+    says 'absent-p-ok'
+  end
+  if has?(o, missing)
+    says 'absent-q-WRONG'
+  else
+    says 'absent-q-ok'
+  end
+end

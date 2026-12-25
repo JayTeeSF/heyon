@@ -1,0 +1,64 @@
+# TSAN/ASAN fixture: keep many connections in flight at once (a single-connection run proves nothing), and keep max_requests finite so the program exits cleanly for the sanitizer to report against.
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module PoolSan
+  fn health(request)
+    return Web.text('ok ' + Web.path(request))
+  end
+end
+
+actor pool_server(listener)
+  receive routes
+    let served = Web.serve(routes, {listener: listener, max_requests: 24, workers: 4, read_timeout_ms: 2000})
+    exit
+end
+
+actor pool_client(listener)
+  receive count
+    let i = 0
+    while i < count
+      let connected = Net.connect_loopback(listener)
+      let conn = connected['value']
+      let wrote = Net.write_all(conn, "GET /health HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+      let read = Net.read_some_timeout(conn, 4096, 3000)
+      let closed = Net.close_fd(conn)
+      set i = i + 1
+    end
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/health', PoolSan.health)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  let server = spawn pool_server(listener)
+  send server, routes
+  sleep 40
+  let c1 = spawn pool_client(listener)
+  let c2 = spawn pool_client(listener)
+  let c3 = spawn pool_client(listener)
+  let c4 = spawn pool_client(listener)
+  let c5 = spawn pool_client(listener)
+  let c6 = spawn pool_client(listener)
+  let c7 = spawn pool_client(listener)
+  let c8 = spawn pool_client(listener)
+  send c1, 3
+  send c2, 3
+  send c3, 3
+  send c4, 3
+  send c5, 3
+  send c6, 3
+  send c7, 3
+  send c8, 3
+  join c1
+  join c2
+  join c3
+  join c4
+  join c5
+  join c6
+  join c7
+  join c8
+  join server
+  says 'pool-sanitizer-done'
+end

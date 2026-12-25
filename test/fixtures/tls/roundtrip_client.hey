@@ -1,0 +1,37 @@
+import 'stdlib:Bytes'
+import 'stdlib:Io'
+import 'stdlib:Result'
+import 'stdlib:Tls'
+
+# Client for the server-side TLS accept self-test. Verifies the server cert via the
+# CA, sends a binary payload (NUL + 0xff) with Io.write_all, reads the binary reply
+# with Io.read_exact, then proves peer verification by rejecting a mismatched host.
+program
+  let args = argv()
+  let port = parse_int(args[0])
+  let payload = from_hex('48690000ff')
+
+  let connected = Tls.connect('127.0.0.1', port, {
+    server_name: 'localhost',
+    ca_file: 'test/fixtures/tls/ca-cert.pem',
+  })
+  says Result.ok?(connected)
+  let connection = Result.value(connected)
+
+  let wrote = Io.write_all(connection, payload)
+  says Result.ok?(wrote)
+
+  let reply = Io.read_exact(connection, 3)
+  says Result.ok?(reply)
+  let data = Result.value(reply)['data']
+  let matched = Bytes.at(data, 0) == 79 and Bytes.at(data, 1) == 75 and Bytes.at(data, 2) == 33
+  says matched
+  Io.close(connection)
+
+  # Peer verification: same server, wrong expected hostname -> rejected client-side.
+  let rejected = Tls.connect('127.0.0.1', port, {
+    server_name: 'wrong.invalid',
+    ca_file: 'test/fixtures/tls/ca-cert.pem',
+  })
+  says Result.error?(rejected)
+end

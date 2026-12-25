@@ -1,0 +1,35 @@
+spec 'A flood past a spawn mailbox_ceiling ends the receiver with budget; the sender and a sibling continue'
+  expect stdout "sent 5000\nsibling 42\nbudget: mailbox_ceiling\nmain continues\n"
+  expect stderr "hey: actor Slow (pid 1) passed its mailbox ceiling of 100\n"
+end
+
+# C8 (design section 3). The receiver checks its backlog when it takes its mail; past its ceiling it ends with
+# reason `budget: mailbox_ceiling` and its queued mail is released with it. Every send still succeeds.
+actor Slow()
+  receive n
+  sleep 1
+end
+
+actor Sibling()
+  receive value
+  says 'sibling ' + value
+  exit
+end
+
+program
+  let slow = spawn Slow(mailbox_ceiling: 100)
+  let watch = monitor(slow)
+  let sent = 0
+  for i in 1..5000
+    send slow, i
+    set sent = sent + 1
+  end
+  says 'sent ' + sent
+  let sibling = spawn Sibling()
+  send sibling, 42
+  join sibling
+  join slow
+  let reason = get(monitor_info(watch), 'reason') + ''
+  says slice(reason, 0, len('budget: mailbox_ceiling'))
+  says 'main continues'
+end

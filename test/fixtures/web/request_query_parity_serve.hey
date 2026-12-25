@@ -1,0 +1,14 @@
+# Drives a REAL HTTP server and reports what a route sees in `request.query`. A dispatch-only probe is
+# exactly what missed this: the served and dispatched paths used to construct the request differently.
+import 'stdlib:Web'
+import 'stdlib:Json'
+import 'stdlib:Env'
+import 'stdlib:Text'
+
+fn probe(request)
+  return Web.response(200, {'content-type': 'application/json'}, Json.encode({query_type: type(Web.query(request)), kind: Web.query_param(request, 'kind', 'MISSING'), ref: Web.query_param(request, 'ref', 'MISSING'), bare: Web.query_param(request, 'bare', 'MISSING'), absent: Web.query_param(request, 'absent', 'FALLBACK'), query_string: request.query_string, path: Web.path(request)}))
+end
+
+program
+  Web.serve(Web.routes([Web.get('/probe', probe)]), {host: '127.0.0.1', port: Text.parse_int(Env.get('HEY_PROBE_PORT'))})
+end

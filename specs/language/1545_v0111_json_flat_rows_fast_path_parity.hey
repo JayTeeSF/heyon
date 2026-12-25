@@ -1,0 +1,52 @@
+spec 'Json.encode general single-buffer streaming matches canonical/nested encoder across shapes, lengths, depth > 64, Bytes, escapes, canonical key sorting, and polymorphic receiver to_json'
+  expect stdout "catalog={\"category\":\"books\",\"count\":2,\"items\":[{\"id\":1,\"name\":\"A \\\"q\\\"\",\"price\":2506,\"ok\":true},{\"id\":2,\"name\":\"tab\\tnl\\n\",\"price\":0,\"ok\":false}]}\ndetail={\"item\":{\"id\":11,\"name\":\"x\"},\"reviews\":[{\"author\":\"a\",\"rating\":5},{\"author\":\"b\\\\c\",\"rating\":-1}]}\nenvelope={\"ok\":true,\"data\":{\"items\":[{\"id\":1},{\"id\":2}],\"total\":2}}\nroot_rows=[{\"a\":1},{},{\"b\":null}]\nscalars=[1,2,3]\nmixed=[{\"a\":1},2]\nempty_rows={\"rows\":[],\"o\":{}}\ndeep={\"a\":{\"b\":{\"c\":1}}}\nrow_nested={\"rows\":[{\"a\":[1]}]}\nbytes_row={\"rows\":[{\"b\":{\"$bytes\":\"6869\"}}]}\nparity64=true\nparity65=true\ndeep70_ok=true\ncanonical={\"a\":{\"b\":2,\"d\":4},\"z\":1}\nfloat={\"f\":1.5,\"rows\":[{\"g\":0.25}]}\nkey_esc={\"k\\\"\":[{\"\\u0001\":\"v\"}]}\ndotted_obj={\"a\":1}\ndotted_arr=[1,2]\ndotted_str=\"hi\"\ndotted_bytes={\"$bytes\":\"6869\"}\ndotted_canon={\"a\":2,\"z\":1}\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Json'
+import 'stdlib:Text'
+
+program
+  says 'catalog=' + Json.encode({category: 'books', count: 2, items: [{id: 1, name: 'A "q"', price: 2506, ok: true}, {id: 2, name: "tab\tnl\n", price: 0, ok: false}]})
+  says 'detail=' + Json.encode({item: {id: 11, name: 'x'}, reviews: [{author: 'a', rating: 5}, {author: 'b\\c', rating: -1}]})
+  says 'envelope=' + Json.encode({ok: true, data: {items: [{id: 1}, {id: 2}], total: 2}})
+  says 'root_rows=' + Json.encode([{a: 1}, {}, {b: nil}])
+  says 'scalars=' + Json.encode([1, 2, 3])
+  says 'mixed=' + Json.encode([{a: 1}, 2])
+  says 'empty_rows=' + Json.encode({rows: [], o: {}})
+  says 'deep=' + Json.encode({a: {b: {c: 1}}})
+  says 'row_nested=' + Json.encode({rows: [{a: [1]}]})
+  says 'bytes_row=' + Json.encode({rows: [{b: Bytes.from_hex('6869')}]})
+
+  let a64 = []
+  for i in 0..<64
+    set a64 = push(a64, {i: i})
+  end
+  says 'parity64=' + to_s(Json.encode({rows: a64}) == Json.encode_canonical({rows: a64}))
+
+  let a65 = push(a64, {i: 64})
+  says 'parity65=' + to_s(Json.encode({rows: a65}) == Json.encode_canonical({rows: a65}))
+
+  let nested70 = [1]
+  for _ in 0..<69
+    set nested70 = [nested70]
+  end
+  let enc70 = Json.encode(nested70)
+  says 'deep70_ok=' + to_s(enc70 == Text.repeat('[', 70) + '1' + Text.repeat(']', 70))
+
+  says 'canonical=' + Json.encode_canonical({z: 1, a: {d: 4, b: 2}})
+  says 'float=' + Json.encode({f: 1.5, rows: [{g: 0.25}]})
+  let k = {}
+  set k = put(k, "k\"", [put({}, "\u0001", 'v')])
+  says 'key_esc=' + Json.encode(k)
+  let dobj = {a: 1}
+  let darr = [1, 2]
+  let dstr = 'hi'
+  let dbytes = Bytes.from_hex('6869')
+  let dcanon = {z: 1, a: 2}
+  says 'dotted_obj=' + dobj.to_json()
+  says 'dotted_arr=' + darr.to_json()
+  says 'dotted_str=' + dstr.to_json()
+  says 'dotted_bytes=' + dbytes.to_json()
+  says 'dotted_canon=' + dcanon.json_canonical_text()
+end

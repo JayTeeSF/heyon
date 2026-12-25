@@ -1,0 +1,2211 @@
+# Compiler AST node constructors, zero-allocation slot accessors, and occurrence sealing.
+
+import 'stdlib:HeySyntaxBuffer'
+
+private fn hfsn_make(kind_id, source_span, slots)
+  return {final_syntax_node: true, kind_id: kind_id, span: source_span, slots: slots, unit_id: -1, node_id: -1, occurrence_version: 0}
+end
+
+private fn hfsn_string_list?(items)
+  if type(items) != 'array'
+    return false
+  end
+  let idx = 0
+  while idx < len(items)
+    if type(items[idx]) != 'string'
+      return false
+    end
+    set idx = idx + 1
+  end
+  return true
+end
+
+private fn hfsn_kind_name_p1(kid)
+  if kid == 1
+    return 'syntax_tree'
+  elsif kid == 2
+    return 'diagnostic'
+  elsif kid == 3
+    return 'module_decl'
+  elsif kid == 4
+    return 'import_decl'
+  elsif kid == 5
+    return 'program_decl'
+  elsif kid == 6
+    return 'function_decl'
+  elsif kid == 7
+    return 'actor_decl'
+  elsif kid == 8
+    return 'worker_decl'
+  elsif kid == 9
+    return 'parameter'
+  elsif kid == 10
+    return 'let_stmt'
+  elsif kid == 11
+    return 'set_stmt'
+  elsif kid == 12
+    return 'state_stmt'
+  elsif kid == 13
+    return 'return_stmt'
+  elsif kid == 14
+    return 'says_stmt'
+  end
+  return ''
+end
+
+private fn hfsn_kind_name_p2(kid)
+  if kid == 15
+    return 'print_stmt'
+  elsif kid == 16
+    return 'warn_stmt'
+  elsif kid == 17
+    return 'fail_stmt'
+  elsif kid == 18
+    return 'sleep_stmt'
+  elsif kid == 19
+    return 'send_stmt'
+  elsif kid == 20
+    return 'receive_stmt'
+  elsif kid == 21
+    return 'join_stmt'
+  elsif kid == 22
+    return 'stop_stmt'
+  elsif kid == 23
+    return 'exit_stmt'
+  elsif kid == 24
+    return 'if_stmt'
+  elsif kid == 25
+    return 'while_stmt'
+  elsif kid == 26
+    return 'until_stmt'
+  elsif kid == 27
+    return 'for_stmt'
+  elsif kid == 28
+    return 'expression_stmt'
+  end
+  return ''
+end
+
+private fn hfsn_kind_name_p3(kid)
+  if kid == 29
+    return 'name_expr'
+  elsif kid == 30
+    return 'literal_expr'
+  elsif kid == 31
+    return 'array_expr'
+  elsif kid == 32
+    return 'object_entry'
+  elsif kid == 33
+    return 'object_expr'
+  elsif kid == 34
+    return 'group_expr'
+  elsif kid == 35
+    return 'call_expr'
+  elsif kid == 36
+    return 'index_expr'
+  elsif kid == 37
+    return 'member_expr'
+  elsif kid == 38
+    return 'receiver_call_expr'
+  elsif kid == 39
+    return 'prefix_expr'
+  elsif kid == 40
+    return 'infix_expr'
+  elsif kid == 41
+    return 'state_update_expr'
+  elsif kid == 42
+    return 'interpolation_segment'
+  end
+  return ''
+end
+
+private fn hfsn_kind_name_p4(kid)
+  if kid == 43
+    return 'interpolation_expr'
+  elsif kid == 44
+    return 'error_expr'
+  elsif kid == 45
+    return 'spread_expr'
+  elsif kid == 46
+    return 'write_stmt'
+  elsif kid == 47
+    return 'named_argument'
+  elsif kid == 48
+    return 'supervise_expr'
+  elsif kid == 49
+    return 'binding_decl'
+  elsif kid == 50
+    return 'type_name'
+  elsif kid == 51
+    return 'import_selector'
+  elsif kid == 52
+    return 'import_alias'
+  elsif kid == 53
+    return 'object_shorthand'
+  elsif kid == 54
+    return 'log_stmt'
+  elsif kid == 55
+    return 'spec_decl'
+  elsif kid == 56
+    return 'expectation'
+  end
+  return ''
+end
+
+private fn hfsn_kind_name_p5(kid)
+  if kid == 57
+    return 'job_decl'
+  elsif kid == 58
+    return 'job_worker'
+  elsif kid == 59
+    return 'job_option'
+  elsif kid == 60
+    return 'literal_sequence'
+  elsif kid == 61
+    return 'exposes_decl'
+  elsif kid == 62
+    return 'export_label'
+  elsif kid == 63
+    return 'await_stmt'
+  elsif kid == 64
+    return 'discard_stmt'
+  elsif kid == 65
+    return 'warnings_decl'
+  elsif kid == 66
+    return 'template_text_stmt'
+  elsif kid == 67
+    return 'template_output_stmt'
+  elsif kid == 68
+    return 'break_stmt'
+  elsif kid == 69
+    return 'next_stmt'
+  elsif kid == 70
+    return 'actor_loop_stmt'
+  end
+  return ''
+end
+
+private fn hfsn_kind_name(kid)
+  if type(kid) != 'integer' or kid < 1 or kid > 70
+    return ''
+  end
+  if kid <= 14
+    return hfsn_kind_name_p1(kid)
+  elsif kid <= 28
+    return hfsn_kind_name_p2(kid)
+  elsif kid <= 42
+    return hfsn_kind_name_p3(kid)
+  elsif kid <= 56
+    return hfsn_kind_name_p4(kid)
+  end
+  return hfsn_kind_name_p5(kid)
+end
+
+private fn hfsn_category_by_id(kid)
+  if type(kid) != 'integer' or kid < 1 or kid > 70
+    return 'unknown'
+  end
+  if kid == 1
+    return 'root'
+  elsif kid == 2
+    return 'diagnostic'
+  elsif (kid >= 3 and kid <= 9) or (kid >= 49 and kid <= 52) or (kid >= 55 and kid <= 59) or kid == 61 or kid == 62 or kid == 65
+    return 'declaration'
+  elsif (kid >= 10 and kid <= 28) or kid == 46 or kid == 54 or kid == 63 or kid == 64 or kid == 66 or kid == 67 or kid == 68 or kid == 69 or kid == 70
+    return 'statement'
+  elsif kid >= 35 and kid <= 38
+    return 'postfix'
+  end
+  return 'expression'
+end
+
+private fn hfsn_slot_schema_p1(kid)
+  if kid == 1
+    return [12, 12, 3]
+  elsif kid == 2
+    return [1, 1, 1, 5]
+  elsif kid == 3
+    return [1, 12, 2, 8]
+  elsif kid == 4
+    return [1, 7, 2, 8, 2, 13, 11, 11, 8, 8, 2, 2, 2, 2]
+  elsif kid == 5 or kid == 31 or kid == 33 or kid == 46 or kid == 54 or kid == 60 or kid == 63 or kid == 70
+    return [12]
+  elsif kid == 6
+    return [1, 12, 12, 2, 2, 11, 11, 2, 2, 2, 2, 6, 2, 13]
+  elsif kid == 7
+    return [1, 12, 12, 2, 11, 11, 2]
+  elsif kid == 8
+    return [1, 12, 12, 2, 11, 2]
+  elsif kid == 9
+    return [1, 2, 11, 11, 2, 2]
+  elsif kid == 10 or kid == 12
+    return [1, 10, 11]
+  end
+  return []
+end
+
+private fn hfsn_slot_schema_p2(kid)
+  if kid == 11 or kid == 19 or kid == 36 or kid == 48
+    return [10, 10]
+  elsif kid == 13
+    return [11]
+  elsif kid == 14 or kid == 15 or kid == 16 or kid == 17 or kid == 18 or kid == 21 or kid == 22 or kid == 28 or kid == 34 or kid == 45 or kid == 58 or kid == 64 or kid == 67
+    return [10]
+  elsif kid == 20
+    return [1, 11, 13]
+  elsif kid == 24
+    return [10, 12, 12]
+  elsif kid == 25 or kid == 26 or kid == 35 or kid == 55
+    return [10, 12]
+  elsif kid == 27 or kid == 57
+    return [1, 10, 12, 11]
+  elsif kid == 29
+    return [1, 8, 6]
+  elsif kid == 30
+    return [1, 1, 9, 2, 6]
+  elsif kid == 32
+    return [10, 10, 6]
+  end
+  return []
+end
+
+private fn hfsn_slot_schema_p3(kid)
+  if kid == 37
+    return [10, 1]
+  elsif kid == 38
+    return [10, 1, 12]
+  elsif kid == 39 or kid == 47 or kid == 53 or kid == 56 or kid == 59
+    return [1, 10]
+  elsif kid == 40 or kid == 41
+    return [1, 10, 10]
+  elsif kid == 42
+    return [2, 11, 9]
+  elsif kid == 43
+    return [1, 12, 2, 6]
+  elsif kid == 44 or kid == 50 or kid == 52 or kid == 66
+    return [1]
+  elsif kid == 49
+    return [1, 11]
+  elsif kid == 51
+    return [1, 2, 11]
+  elsif kid == 61
+    return [3, 12]
+  end
+  return []
+end
+
+private fn hfsn_slot_schema_p4(kid)
+  if kid == 62
+    return [1, 8, 2, 2]
+  elsif kid == 65
+    return [7, 7, 8]
+  end
+  return []
+end
+
+private fn hfsn_slot_schema(kid)
+  if type(kid) != 'integer' or kid < 1 or kid > 70
+    return []
+  end
+  let r1 = hfsn_slot_schema_p1(kid)
+  if len(r1) > 0
+    return r1
+  end
+  let r2 = hfsn_slot_schema_p2(kid)
+  if len(r2) > 0
+    return r2
+  end
+  let r3 = hfsn_slot_schema_p3(kid)
+  if len(r3) > 0
+    return r3
+  end
+  return hfsn_slot_schema_p4(kid)
+end
+
+private fn hfsn_child_spec_p1(kid)
+  if kid == 1
+    return [1, 3]
+  elsif kid == 3 or kid == 43 or kid == 61
+    return [3]
+  elsif kid == 4
+    return [14, 11, 12]
+  elsif kid == 5 or kid == 31 or kid == 33 or kid == 46 or kid == 54 or kid == 60 or kid == 63 or kid == 70
+    return [1]
+  elsif kid == 6
+    return [10, 3, 12, 5, 27]
+  elsif kid == 7
+    return [8, 3, 5, 10]
+  elsif kid == 8
+    return [8, 3, 5]
+  elsif kid == 9
+    return [4, 6]
+  elsif kid == 10 or kid == 12
+    return [4, 2]
+  elsif kid == 11 or kid == 19 or kid == 32 or kid == 36 or kid == 48
+    return [0, 2]
+  end
+  return []
+end
+
+private fn hfsn_child_spec_p2(kid)
+  if kid == 13 or kid == 14 or kid == 15 or kid == 16 or kid == 17 or kid == 18 or kid == 21 or kid == 22 or kid == 28 or kid == 34 or kid == 37 or kid == 45 or kid == 58 or kid == 64 or kid == 67
+    return [0]
+  elsif kid == 20
+    return [2, 5]
+  elsif kid == 24
+    return [0, 3, 5]
+  elsif kid == 25 or kid == 26 or kid == 35 or kid == 55
+    return [0, 3]
+  elsif kid == 27 or kid == 57
+    return [6, 2, 5]
+  elsif kid == 38
+    return [0, 5]
+  elsif kid == 39 or kid == 42 or kid == 47 or kid == 49 or kid == 53 or kid == 56 or kid == 59
+    return [2]
+  elsif kid == 40 or kid == 41
+    return [2, 4]
+  elsif kid == 51
+    return [4]
+  end
+  return []
+end
+
+private fn hfsn_child_spec(kid)
+  if type(kid) != 'integer' or kid < 1 or kid > 70
+    return []
+  end
+  let r1 = hfsn_child_spec_p1(kid)
+  if len(r1) > 0
+    return r1
+  end
+  return hfsn_child_spec_p2(kid)
+end
+
+private fn hfsn_name_slot(kid)
+  if kid == 6 or kid == 7 or kid == 8 or kid == 9 or kid == 10 or kid == 12 or kid == 20 or kid == 29 or kid == 47 or kid == 49 or kid == 50 or kid == 51 or kid == 52 or kid == 57 or kid == 59 or kid == 62
+    return 0
+  end
+  return -1
+end
+
+private fn hfsn_body_slot(kid)
+  if kid == 3 or kid == 25 or kid == 26
+    return 1
+  elsif kid == 5 or kid == 70
+    return 0
+  elsif kid == 6 or kid == 7 or kid == 8 or kid == 20 or kid == 27
+    return 2
+  end
+  return -1
+end
+
+private fn hfsn_value_slot(kid)
+  if kid == 9
+    return 3
+  elsif kid == 10 or kid == 11 or kid == 12 or kid == 19 or kid == 32 or kid == 47 or kid == 48 or kid == 53 or kid == 56 or kid == 59
+    return 1
+  elsif kid == 13 or kid == 14 or kid == 15 or kid == 16 or kid == 17 or kid == 18 or kid == 45 or kid == 58 or kid == 64
+    return 0
+  elsif kid == 41
+    return 2
+  end
+  return -1
+end
+
+private fn hfsn_binder_slot(kid)
+  if kid == 6
+    return 5
+  elsif kid == 7 or kid == 8
+    return 4
+  elsif kid == 10 or kid == 12
+    return 2
+  elsif kid == 20
+    return 1
+  elsif kid == 27 or kid == 57
+    return 3
+  end
+  return -1
+end
+
+private fn hfsn_slot_valid?(val, rule)
+  if val == nil
+    return rule == 2 or rule == 4 or rule == 6 or rule == 8 or rule == 9 or rule == 11 or rule == 13
+  end
+  if rule == 1 or rule == 2
+    return type(val) == 'string'
+  elsif rule == 3 or rule == 4
+    return type(val) == 'integer'
+  elsif rule == 5 or rule == 6
+    return type(val) == 'boolean'
+  elsif rule == 7 or rule == 8
+    return hfsn_string_list?(val)
+  elsif rule == 9
+    return type(val) == 'string' or type(val) == 'integer'
+  elsif rule == 10 or rule == 11
+    return HeyFinalSyntaxNodes.node?(val)
+  end
+  return type(val) == 'array'
+end
+
+private fn hfsn_slot_by_idx(node, idx)
+  if idx < 0
+    return nil
+  end
+  return node.slots[idx]
+end
+
+private fn hfsn_put_slot(node, idx, value)
+  let slots = node.slots
+  let clean = {...node, slots: []}
+  return {...clean, slots: put(slots, idx, value)}
+end
+
+private fn hfsn_with_slot_by_idx(node, idx, val)
+  if idx < 0
+    return nil
+  end
+  return hfsn_put_slot(node, idx, val)
+end
+
+private fn hfsn_children_slice(children, start_idx, count)
+  let out = []
+  let idx = start_idx
+  let stop = start_idx + count
+  while idx < stop
+    set out = push(out, children[idx])
+    set idx = idx + 1
+  end
+  return out
+end
+
+private fn detach_children(node)
+  let specs = hfsn_child_spec(node.kind_id)
+  let slots = node.slots
+  let clean = {...node, final_syntax_node: false, slots: []}
+  let idx = 0
+  while idx < len(specs)
+    let code = specs[idx]
+    let slot_idx = div(code, 2)
+    if slots[slot_idx] != nil
+      if (code % 2) == 1
+        set slots = put(slots, slot_idx, len(slots[slot_idx]))
+      else
+        set slots = put(slots, slot_idx, false)
+      end
+    end
+    set idx = idx + 1
+  end
+  return {...clean, slots: slots}
+end
+
+private fn rebuild_children(node, children)
+  let specs = hfsn_child_spec(node.kind_id)
+  let slots = node.slots
+  let clean = {...node, final_syntax_node: true, slots: []}
+  let cursor = 0
+  let idx = 0
+  while idx < len(specs)
+    let code = specs[idx]
+    let slot_idx = div(code, 2)
+    if slots[slot_idx] != nil
+      if (code % 2) == 1
+        let count = slots[slot_idx]
+        set slots = put(slots, slot_idx, hfsn_children_slice(children, cursor, count))
+        set cursor = cursor + count
+      else
+        set slots = put(slots, slot_idx, children[cursor])
+        set cursor = cursor + 1
+      end
+    end
+    set idx = idx + 1
+  end
+  if cursor != len(children)
+    return nil
+  end
+  return {...clean, slots: slots}
+end
+
+private fn hfsn_push_frame(frames, top, frame)
+  if top == len(frames)
+    return push(frames, frame)
+  end
+  return put(frames, top, frame)
+end
+
+private fn hfsn_seal_step_ascend(frames, top, completed, unit_id)
+  let frame = frames[top - 1]
+  let detached_frames = put(frames, top - 1, {})
+  let prev_rebuilt = frame.rebuilt
+  set frame = put(frame, 'rebuilt', {})
+  let rebuilt = HeySyntaxBuffer.append(prev_rebuilt, completed)
+  if frame.next_child < frame.child_count
+    let prev_children = frame.children
+    let next_idx = frame.next_child
+    set frame = put(frame, 'children', [])
+    let nxt = prev_children[next_idx]
+    let updated = {...frame, rebuilt: rebuilt, children: put(prev_children, next_idx, nil), next_child: next_idx + 1}
+    return {frames: put(detached_frames, top - 1, updated), top: top, current: nxt, completed: nil, descending: true}
+  end
+  let fid = frame.id
+  let layout = frame.layout
+  set frame = put(frame, 'layout', {})
+  let rebuilt_node = rebuild_children(layout, HeySyntaxBuffer.finish(rebuilt))
+  let done_node = {...rebuilt_node, unit_id: unit_id, node_id: fid, occurrence_version: 1}
+  return {frames: detached_frames, top: top - 1, current: nil, completed: done_node, descending: false}
+end
+
+private fn hfsn_seal_occurrence(node, unit_id, next_id)
+  let current = node
+  let frames = []
+  let top = 0
+  let completed = nil
+  let descending = true
+  let cursor = next_id
+  while descending or top > 0
+    if descending
+      if !HeyFinalSyntaxNodes.valid_layout?(current)
+        return {ok: false, code: 'invalid_occurrence_node', node: nil, next_id: cursor}
+      end
+      if current.node_id != -1 or current.unit_id != -1 or current.occurrence_version != 0
+        return {ok: false, code: 'already_sealed_occurrence', node: nil, next_id: cursor}
+      end
+      let id = cursor
+      set cursor = cursor + 1
+      let ch_list = HeyFinalSyntaxNodes.children(current)
+      if len(ch_list) == 0
+        set completed = {...current, unit_id: unit_id, node_id: id, occurrence_version: 1}
+        set descending = false
+      else
+        let ch_count = len(ch_list)
+        let first_ch = ch_list[0]
+        let frame = {layout: detach_children(current), children: put(ch_list, 0, nil), child_count: ch_count, next_child: 1, id: id, rebuilt: HeySyntaxBuffer.start(ch_count)}
+        set frames = hfsn_push_frame(frames, top, frame)
+        set top = top + 1
+        set current = first_ch
+      end
+    else
+      let asc = hfsn_seal_step_ascend(frames, top, completed, unit_id)
+      set frames = asc.frames
+      set top = asc.top
+      set current = asc.current
+      set completed = asc.completed
+      set descending = asc.descending
+    end
+  end
+  return {ok: true, code: '', node: completed, next_id: cursor}
+end
+
+private fn hfsn_inspect_advance(frames, top)
+  let cur_top = top
+  let cur_frames = frames
+  while cur_top > 0
+    let frame = cur_frames[cur_top - 1]
+    set cur_frames = put(cur_frames, cur_top - 1, {})
+    if frame.next_child < len(frame.children)
+      let ch = frame.children
+      set frame = put(frame, 'children', [])
+      let nxt = ch[frame.next_child]
+      let updated = {...frame, children: put(ch, frame.next_child, nil), next_child: frame.next_child + 1}
+      set cur_frames = put(cur_frames, cur_top - 1, updated)
+      return {found: true, current: nxt, frames: cur_frames, top: cur_top}
+    end
+    set cur_top = cur_top - 1
+  end
+  return {found: false, current: nil, frames: cur_frames, top: 0}
+end
+
+module HeyFinalSyntaxNodes
+
+  fn NK_SYNTAX_TREE()
+    return 1
+  end
+
+  fn NK_DIAGNOSTIC()
+    return 2
+  end
+
+  fn NK_MODULE_DECL()
+    return 3
+  end
+
+  fn NK_IMPORT_DECL()
+    return 4
+  end
+
+  fn NK_PROGRAM_DECL()
+    return 5
+  end
+
+  fn NK_FUNCTION_DECL()
+    return 6
+  end
+
+  fn NK_ACTOR_DECL()
+    return 7
+  end
+
+  fn NK_WORKER_DECL()
+    return 8
+  end
+
+  fn NK_PARAMETER()
+    return 9
+  end
+
+  fn NK_LET_STMT()
+    return 10
+  end
+
+  fn NK_SET_STMT()
+    return 11
+  end
+
+  fn NK_STATE_STMT()
+    return 12
+  end
+
+  fn NK_RETURN_STMT()
+    return 13
+  end
+
+  fn NK_SAYS_STMT()
+    return 14
+  end
+
+  fn NK_PRINT_STMT()
+    return 15
+  end
+
+  fn NK_WARN_STMT()
+    return 16
+  end
+
+  fn NK_FAIL_STMT()
+    return 17
+  end
+
+  fn NK_SLEEP_STMT()
+    return 18
+  end
+
+  fn NK_RECEIVE_STMT()
+    return 20
+  end
+
+  fn NK_IF_STMT()
+    return 24
+  end
+
+  fn NK_WHILE_STMT()
+    return 25
+  end
+
+  fn NK_UNTIL_STMT()
+    return 26
+  end
+
+  fn NK_FOR_STMT()
+    return 27
+  end
+
+  fn NK_EXPRESSION_STMT()
+    return 28
+  end
+
+  fn NK_NAME_EXPR()
+    return 29
+  end
+
+  fn NK_LITERAL_EXPR()
+    return 30
+  end
+
+  fn NK_ARRAY_EXPR()
+    return 31
+  end
+
+  fn NK_OBJECT_ENTRY()
+    return 32
+  end
+
+  fn NK_OBJECT_EXPR()
+    return 33
+  end
+
+  fn NK_GROUP_EXPR()
+    return 34
+  end
+
+  fn NK_CALL_EXPR()
+    return 35
+  end
+
+  fn NK_INDEX_EXPR()
+    return 36
+  end
+
+  fn NK_MEMBER_EXPR()
+    return 37
+  end
+
+  fn NK_RECEIVER_CALL_EXPR()
+    return 38
+  end
+
+  fn NK_PREFIX_EXPR()
+    return 39
+  end
+
+  fn NK_INFIX_EXPR()
+    return 40
+  end
+
+  fn NK_STATE_UPDATE_EXPR()
+    return 41
+  end
+
+  fn NK_INTERPOLATION_EXPR()
+    return 43
+  end
+
+  fn NK_ERROR_EXPR()
+    return 44
+  end
+
+  fn NK_SPREAD_EXPR()
+    return 45
+  end
+
+  fn NK_WRITE_STMT()
+    return 46
+  end
+
+  fn NK_NAMED_ARGUMENT()
+    return 47
+  end
+
+  fn NK_SUPERVISE_EXPR()
+    return 48
+  end
+
+  fn NK_BINDING_DECL()
+    return 49
+  end
+
+  fn NK_TYPE_NAME()
+    return 50
+  end
+
+  fn NK_IMPORT_SELECTOR()
+    return 51
+  end
+
+  fn NK_IMPORT_ALIAS()
+    return 52
+  end
+
+  fn NK_OBJECT_SHORTHAND()
+    return 53
+  end
+
+  fn NK_LOG_STMT()
+    return 54
+  end
+
+  fn NK_SPEC_DECL()
+    return 55
+  end
+
+  fn NK_EXPECTATION()
+    return 56
+  end
+
+  fn NK_JOB_DECL()
+    return 57
+  end
+
+  fn NK_JOB_WORKER()
+    return 58
+  end
+
+  fn NK_JOB_OPTION()
+    return 59
+  end
+
+  fn NK_LITERAL_SEQUENCE()
+    return 60
+  end
+
+  fn NK_EXPOSES_DECL()
+    return 61
+  end
+
+  fn NK_EXPORT_LABEL()
+    return 62
+  end
+
+  fn NK_DISCARD_STMT()
+    return 64
+  end
+
+  fn NK_WARNINGS_DECL()
+    return 65
+  end
+
+  fn NK_BREAK_STMT()
+    return 68
+  end
+
+  fn NK_NEXT_STMT()
+    return 69
+  end
+
+  fn NK_ACTOR_LOOP_STMT()
+    return 70
+  end
+
+  fn read_schema_sha256()
+    return '3c1afe77d299b218f770d833f454cd20fa6b60123c1bf408a7843f6b09d6a8d7'
+  end
+
+  fn make_syntax_tree(source_span, forms, diagnostics, token_count)
+    return hfsn_make(1, source_span, [forms, diagnostics, token_count])
+  end
+
+  fn make_diagnostic(source_span, code, message, severity, recovered)
+    return hfsn_make(2, source_span, [code, message, severity, recovered])
+  end
+
+  fn make_module_decl(source_span, module_name, body)
+    return hfsn_make(3, source_span, [module_name, body, '', []])
+  end
+
+  fn make_import_decl(source_span, path, names, alias_name, import_forms)
+    return hfsn_make(4, source_span, [path, names, alias_name, import_forms, 'public', [], nil, nil, [], [], '', '', '', ''])
+  end
+
+  fn make_program_decl(source_span, body)
+    return hfsn_make(5, source_span, [body])
+  end
+
+  fn make_function_decl(source_span, name, parameters, body, type_annotation)
+    return hfsn_make(6, source_span, [name, parameters, body, type_annotation, 'public', nil, nil, 'hey', '', '', '', false, '', []])
+  end
+
+  fn make_actor_decl(source_span, name, parameters, body, visibility)
+    return hfsn_make(7, source_span, [name, parameters, body, visibility, nil, nil, ''])
+  end
+
+  fn make_worker_decl(source_span, name, parameters, body)
+    return hfsn_make(8, source_span, [name, parameters, body, 'public', nil, ''])
+  end
+
+  fn make_parameter(source_span, name, type_annotation)
+    return hfsn_make(9, source_span, [name, type_annotation, nil, nil, 'positional', 'borrow'])
+  end
+
+  fn make_let_stmt(source_span, name, value)
+    return hfsn_make(10, source_span, [name, value, nil])
+  end
+
+  fn make_set_stmt(source_span, target, value)
+    return hfsn_make(11, source_span, [target, value])
+  end
+
+  fn make_state_stmt(source_span, name, value)
+    return hfsn_make(12, source_span, [name, value, nil])
+  end
+
+  fn make_return_stmt(source_span, value)
+    return hfsn_make(13, source_span, [value])
+  end
+
+  fn make_says_stmt(source_span, value)
+    return hfsn_make(14, source_span, [value])
+  end
+
+  fn make_print_stmt(source_span, value)
+    return hfsn_make(15, source_span, [value])
+  end
+
+  fn make_warn_stmt(source_span, value)
+    return hfsn_make(16, source_span, [value])
+  end
+
+  fn make_fail_stmt(source_span, value)
+    return hfsn_make(17, source_span, [value])
+  end
+
+  fn make_sleep_stmt(source_span, value)
+    return hfsn_make(18, source_span, [value])
+  end
+
+  fn make_send_stmt(source_span, target, value)
+    return hfsn_make(19, source_span, [target, value])
+  end
+
+  fn make_receive_stmt(source_span, name)
+    return hfsn_make(20, source_span, [name, nil, []])
+  end
+
+  fn make_join_stmt(source_span, target)
+    return hfsn_make(21, source_span, [target])
+  end
+
+  fn make_stop_stmt(source_span, target)
+    return hfsn_make(22, source_span, [target])
+  end
+
+  fn make_exit_stmt(source_span)
+    return hfsn_make(23, source_span, [])
+  end
+
+  fn make_if_stmt(source_span, condition, then_body, else_body)
+    return hfsn_make(24, source_span, [condition, then_body, else_body])
+  end
+
+  fn make_while_stmt(source_span, condition, body)
+    return hfsn_make(25, source_span, [condition, body])
+  end
+
+  fn make_until_stmt(source_span, condition, body)
+    return hfsn_make(26, source_span, [condition, body])
+  end
+
+  fn make_for_stmt(source_span, binding, iterable, body)
+    return hfsn_make(27, source_span, [binding, iterable, body, nil])
+  end
+
+  fn make_expression_stmt(source_span, expression)
+    return hfsn_make(28, source_span, [expression])
+  end
+
+  fn make_name_expr(source_span, name)
+    return hfsn_make(29, source_span, [name, [], false])
+  end
+
+  fn make_literal_expr(source_span, literal_kind, literal_text)
+    return hfsn_make(30, source_span, [literal_kind, literal_text, nil, nil, false])
+  end
+
+  fn make_array_expr(source_span, elements)
+    return hfsn_make(31, source_span, [elements])
+  end
+
+  fn make_object_entry(source_span, key, value)
+    return hfsn_make(32, source_span, [key, value, false])
+  end
+
+  fn make_object_expr(source_span, entries)
+    return hfsn_make(33, source_span, [entries])
+  end
+
+  fn make_group_expr(source_span, expression)
+    return hfsn_make(34, source_span, [expression])
+  end
+
+  fn make_call_expr(source_span, callee, arguments)
+    return hfsn_make(35, source_span, [callee, arguments])
+  end
+
+  fn make_index_expr(source_span, receiver, index)
+    return hfsn_make(36, source_span, [receiver, index])
+  end
+
+  fn make_member_expr(source_span, receiver, member)
+    return hfsn_make(37, source_span, [receiver, member])
+  end
+
+  fn make_receiver_call_expr(source_span, receiver, member, arguments)
+    return hfsn_make(38, source_span, [receiver, member, arguments])
+  end
+
+  fn make_prefix_expr(source_span, operator, operand)
+    return hfsn_make(39, source_span, [operator, operand])
+  end
+
+  fn make_infix_expr(source_span, operator, left, right)
+    return hfsn_make(40, source_span, [operator, left, right])
+  end
+
+  fn make_state_update_expr(source_span, operator, target, value)
+    return hfsn_make(41, source_span, [operator, target, value])
+  end
+
+  fn make_interpolation_segment(source_span, text, expression)
+    return hfsn_make(42, source_span, [text, expression, nil])
+  end
+
+  fn make_interpolation_expr(source_span, literal_kind, segments)
+    return hfsn_make(43, source_span, [literal_kind, segments, nil, false])
+  end
+
+  fn make_error_expr(source_span, message)
+    return hfsn_make(44, source_span, [message])
+  end
+
+  fn make_spread_expr(source_span, value)
+    return hfsn_make(45, source_span, [value])
+  end
+
+  fn make_write_stmt(source_span, arguments)
+    return hfsn_make(46, source_span, [arguments])
+  end
+
+  fn make_named_argument(source_span, name, value)
+    return hfsn_make(47, source_span, [name, value])
+  end
+
+  fn make_supervise_expr(source_span, operand, value)
+    return hfsn_make(48, source_span, [operand, value])
+  end
+
+  fn make_binding_decl(source_span, name, annotation)
+    return hfsn_make(49, source_span, [name, annotation])
+  end
+
+  fn make_type_name(source_span, name)
+    return hfsn_make(50, source_span, [name])
+  end
+
+  fn make_import_selector(source_span, name)
+    return hfsn_make(51, source_span, [name, nil, nil])
+  end
+
+  fn make_import_alias(source_span, name)
+    return hfsn_make(52, source_span, [name])
+  end
+
+  fn make_object_shorthand(source_span, key_text, value)
+    return hfsn_make(53, source_span, [key_text, value])
+  end
+
+  fn make_log_stmt(source_span, arguments)
+    return hfsn_make(54, source_span, [arguments])
+  end
+
+  fn make_spec_decl(source_span, title, metadata)
+    return hfsn_make(55, source_span, [title, metadata])
+  end
+
+  fn make_expectation(source_span, channel, value)
+    return hfsn_make(56, source_span, [channel, value])
+  end
+
+  fn make_job_decl(source_span, name, worker, options, binder)
+    return hfsn_make(57, source_span, [name, worker, options, binder])
+  end
+
+  fn make_job_worker(source_span, value)
+    return hfsn_make(58, source_span, [value])
+  end
+
+  fn make_job_option(source_span, name, value)
+    return hfsn_make(59, source_span, [name, value])
+  end
+
+  fn make_literal_sequence(source_span, elements)
+    return hfsn_make(60, source_span, [elements])
+  end
+
+  fn make_exposes_decl(source_span, exposure_form, export_labels)
+    return hfsn_make(61, source_span, [exposure_form, export_labels])
+  end
+
+  fn make_export_label(source_span, name)
+    return hfsn_make(62, source_span, [name, [], '', ''])
+  end
+
+  fn make_await_stmt(source_span, arguments)
+    return hfsn_make(63, source_span, [arguments])
+  end
+
+  fn make_discard_stmt(source_span, value)
+    return hfsn_make(64, source_span, [value])
+  end
+
+  fn make_warnings_decl(source_span, denied_codes, allowed_codes)
+    return hfsn_make(65, source_span, [denied_codes, allowed_codes, []])
+  end
+
+  fn make_template_text_stmt(source_span, bytes)
+    return hfsn_make(66, source_span, [bytes])
+  end
+
+  fn make_template_output_stmt(source_span, expression)
+    return hfsn_make(67, source_span, [expression])
+  end
+
+  fn make_break_stmt(source_span)
+    return hfsn_make(68, source_span, [])
+  end
+
+  fn make_next_stmt(source_span)
+    return hfsn_make(69, source_span, [])
+  end
+
+  fn make_actor_loop_stmt(source_span, body)
+    return hfsn_make(70, source_span, [body])
+  end
+
+  fn node?(value)
+    return type(value) == 'object' and has?(value, 'final_syntax_node') and value.final_syntax_node == true
+  end
+
+  fn kind_id(node)
+    return node.kind_id
+  end
+
+  fn kind(node)
+    return hfsn_kind_name(node.kind_id)
+  end
+
+  fn span(node)
+    return node.span
+  end
+
+  fn unit_id(node)
+    return node.unit_id
+  end
+
+  fn node_id(node)
+    return node.node_id
+  end
+
+  fn occurrence_version(node)
+    return node.occurrence_version
+  end
+
+  fn valid_layout?(node)
+    if !HeyFinalSyntaxNodes.node?(node)
+      return false
+    end
+    if type(node.slots) != 'array' or type(node.kind_id) != 'integer' or type(node.unit_id) != 'integer' or type(node.node_id) != 'integer' or type(node.occurrence_version) != 'integer'
+      return false
+    end
+    let kid = node.kind_id
+    if kid < 1 or kid > 70
+      return false
+    end
+    let schema = hfsn_slot_schema(kid)
+    if len(node.slots) != len(schema)
+      return false
+    end
+    let idx = 0
+    while idx < len(schema)
+      if !hfsn_slot_valid?(node.slots[idx], schema[idx])
+        return false
+      end
+      set idx = idx + 1
+    end
+    return true
+  end
+
+  fn category(node)
+    return hfsn_category_by_id(node.kind_id)
+  end
+
+  fn forms(node)
+    if node.kind_id == 1
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn diagnostics(node)
+    if node.kind_id == 1
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn token_count(node)
+    if node.kind_id == 1
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn name(node)
+    return hfsn_slot_by_idx(node, hfsn_name_slot(node.kind_id))
+  end
+
+  fn parameters(node)
+    if node.kind_id == 6 or node.kind_id == 7 or node.kind_id == 8
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn body(node)
+    return hfsn_slot_by_idx(node, hfsn_body_slot(node.kind_id))
+  end
+
+  fn with_body(node, value)
+    return hfsn_with_slot_by_idx(node, hfsn_body_slot(node.kind_id), value)
+  end
+
+  fn condition(node)
+    if node.kind_id == 24 or node.kind_id == 25 or node.kind_id == 26
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn then_body(node)
+    if node.kind_id == 24
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn else_body(node)
+    if node.kind_id == 24
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn iterable(node)
+    if node.kind_id == 27
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn binding(node)
+    if node.kind_id == 27
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn value(node)
+    return hfsn_slot_by_idx(node, hfsn_value_slot(node.kind_id))
+  end
+
+  fn with_value(node, value)
+    return hfsn_with_slot_by_idx(node, hfsn_value_slot(node.kind_id), value)
+  end
+
+  fn target(node)
+    let kid = node.kind_id
+    if kid == 11 or kid == 19 or kid == 21 or kid == 22
+      return node.slots[0]
+    elsif kid == 41
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn arguments(node)
+    let kid = node.kind_id
+    if kid == 35
+      return node.slots[1]
+    elsif kid == 38
+      return node.slots[2]
+    elsif kid == 46 or kid == 54 or kid == 63
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn receiver(node)
+    if node.kind_id == 36 or node.kind_id == 37 or node.kind_id == 38
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn member(node)
+    if node.kind_id == 37 or node.kind_id == 38
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn index(node)
+    if node.kind_id == 36
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn operator(node)
+    if node.kind_id == 39 or node.kind_id == 40 or node.kind_id == 41
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn operand(node)
+    let kid = node.kind_id
+    if kid == 39
+      return node.slots[1]
+    elsif kid == 48
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn left(node)
+    if node.kind_id == 40
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn right(node)
+    if node.kind_id == 40
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn literal_kind(node)
+    if node.kind_id == 30 or node.kind_id == 43
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn literal_text(node)
+    if node.kind_id == 30
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn elements(node)
+    if node.kind_id == 31 or node.kind_id == 60
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn entries(node)
+    if node.kind_id == 33
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn key(node)
+    if node.kind_id == 32
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn expression(node)
+    let kid = node.kind_id
+    if kid == 28 or kid == 34 or kid == 67
+      return node.slots[0]
+    elsif kid == 42
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn segments(node)
+    if node.kind_id == 43
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn text(node)
+    if node.kind_id == 42
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn code(node)
+    if node.kind_id == 2
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn message(node)
+    let kid = node.kind_id
+    if kid == 2
+      return node.slots[1]
+    elsif kid == 44
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn severity(node)
+    if node.kind_id == 2
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn recovered(node)
+    if node.kind_id == 2
+      return node.slots[3]
+    end
+    return nil
+  end
+
+  fn type_annotation(node)
+    let kid = node.kind_id
+    if kid == 6
+      return node.slots[3]
+    elsif kid == 9
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn module_name(node)
+    if node.kind_id == 3
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn alias_name(node)
+    let kid = node.kind_id
+    if kid == 4
+      return node.slots[2]
+    elsif kid == 51
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn with_alias_name(node, value)
+    let kid = node.kind_id
+    if kid == 4
+      return hfsn_put_slot(node, 2, value)
+    elsif kid == 51
+      return hfsn_put_slot(node, 1, value)
+    end
+    return nil
+  end
+
+  fn names(node)
+    if node.kind_id == 4
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn callee(node)
+    if node.kind_id == 35
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn import_forms(node)
+    if node.kind_id == 4
+      return node.slots[3]
+    end
+    return nil
+  end
+
+  fn visibility(node)
+    let kid = node.kind_id
+    if kid == 4 or kid == 6
+      return node.slots[4]
+    elsif kid == 7 or kid == 8
+      return node.slots[3]
+    elsif kid == 10
+      if has?(node, 'visibility') and type(node.visibility) == 'string'
+        return node.visibility
+      end
+      return 'public'
+    end
+    return nil
+  end
+
+  fn with_visibility(node, value)
+    let kid = node.kind_id
+    if kid == 4 or kid == 6
+      return hfsn_put_slot(node, 4, value)
+    elsif kid == 7 or kid == 8
+      return hfsn_put_slot(node, 3, value)
+    elsif kid == 10
+      return {...node, visibility: value}
+    end
+    return nil
+  end
+
+  fn binder(node)
+    return hfsn_slot_by_idx(node, hfsn_binder_slot(node.kind_id))
+  end
+
+  fn with_binder(node, value)
+    return hfsn_with_slot_by_idx(node, hfsn_binder_slot(node.kind_id), value)
+  end
+
+  fn annotation(node)
+    let kid = node.kind_id
+    if kid == 6
+      return node.slots[6]
+    elsif kid == 9
+      return node.slots[2]
+    elsif kid == 49
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn with_annotation(node, value)
+    let kid = node.kind_id
+    if kid == 6
+      return hfsn_put_slot(node, 6, value)
+    elsif kid == 9
+      return hfsn_put_slot(node, 2, value)
+    elsif kid == 49
+      return hfsn_put_slot(node, 1, value)
+    end
+    return nil
+  end
+
+  fn selectors(node)
+    if node.kind_id == 4
+      return node.slots[5]
+    end
+    return nil
+  end
+
+  fn with_selectors(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 5, value)
+    end
+    return nil
+  end
+
+  fn alias_node(node)
+    let kid = node.kind_id
+    if kid == 4
+      return node.slots[6]
+    elsif kid == 51
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_alias_node(node, value)
+    let kid = node.kind_id
+    if kid == 4
+      return hfsn_put_slot(node, 6, value)
+    elsif kid == 51
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn key_text(node)
+    if node.kind_id == 53
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn receive_region(node)
+    if node.kind_id == 7
+      return node.slots[5]
+    end
+    return nil
+  end
+
+  fn with_receive_region(node, value)
+    if node.kind_id == 7
+      return hfsn_put_slot(node, 5, value)
+    end
+    return nil
+  end
+
+  fn title(node)
+    if node.kind_id == 55
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn metadata(node)
+    if node.kind_id == 55
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn channel(node)
+    if node.kind_id == 56
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn worker(node)
+    if node.kind_id == 57
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn options(node)
+    if node.kind_id == 57
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn decoded_value(node)
+    if node.kind_id == 30 or node.kind_id == 42
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_decoded_value(node, value)
+    if node.kind_id == 30 or node.kind_id == 42
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn literal_flavor(node)
+    let kid = node.kind_id
+    if kid == 30
+      return node.slots[3]
+    elsif kid == 43
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_literal_flavor(node, value)
+    let kid = node.kind_id
+    if kid == 30
+      return hfsn_put_slot(node, 3, value)
+    elsif kid == 43
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn raw(node)
+    let kid = node.kind_id
+    if kid == 30
+      return node.slots[4]
+    elsif kid == 43
+      return node.slots[3]
+    end
+    return nil
+  end
+
+  fn with_raw(node, value)
+    let kid = node.kind_id
+    if kid == 30
+      return hfsn_put_slot(node, 4, value)
+    elsif kid == 43
+      return hfsn_put_slot(node, 3, value)
+    end
+    return nil
+  end
+
+  fn dedent(node)
+    if node.kind_id == 30 or node.kind_id == 43
+      return 0
+    end
+    return nil
+  end
+
+  fn with_dedent(node, value)
+    if node.kind_id == 30 or node.kind_id == 43
+      return node
+    end
+    return nil
+  end
+
+  fn path_literal(node)
+    if node.kind_id == 4
+      return node.slots[7]
+    end
+    return nil
+  end
+
+  fn with_path_literal(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 7, value)
+    end
+    return nil
+  end
+
+  fn exposure_form(node)
+    if node.kind_id == 61
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn export_labels(node)
+    if node.kind_id == 61
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn linkage(node)
+    if node.kind_id == 6
+      return node.slots[7]
+    end
+    return nil
+  end
+
+  fn with_linkage(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 7, value)
+    end
+    return nil
+  end
+
+  fn runtime_provider(node)
+    if node.kind_id == 6
+      return node.slots[8]
+    end
+    return nil
+  end
+
+  fn with_runtime_provider(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 8, value)
+    end
+    return nil
+  end
+
+  fn runtime_callee(node)
+    if node.kind_id == 6
+      return node.slots[9]
+    end
+    return nil
+  end
+
+  fn with_runtime_callee(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 9, value)
+    end
+    return nil
+  end
+
+  fn concealed(node)
+    if node.kind_id == 4
+      return node.slots[8]
+    end
+    return nil
+  end
+
+  fn with_concealed(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 8, value)
+    end
+    return nil
+  end
+
+  fn doc(node)
+    let kid = node.kind_id
+    if kid == 3
+      return node.slots[2]
+    elsif kid == 6
+      return node.slots[10]
+    elsif kid == 7
+      return node.slots[6]
+    elsif kid == 8
+      return node.slots[5]
+    end
+    return nil
+  end
+
+  fn with_doc(node, value)
+    let kid = node.kind_id
+    if kid == 3
+      return hfsn_put_slot(node, 2, value)
+    elsif kid == 6
+      return hfsn_put_slot(node, 10, value)
+    elsif kid == 7
+      return hfsn_put_slot(node, 6, value)
+    elsif kid == 8
+      return hfsn_put_slot(node, 5, value)
+    end
+    return nil
+  end
+
+  fn parameter_kind(node)
+    if node.kind_id == 9
+      return node.slots[4]
+    end
+    return nil
+  end
+
+  fn with_parameter_kind(node, value)
+    if node.kind_id == 9
+      return hfsn_put_slot(node, 4, value)
+    end
+    return nil
+  end
+
+  fn convention(node)
+    if node.kind_id == 9
+      return node.slots[5]
+    end
+    return nil
+  end
+
+  fn with_convention(node, value)
+    if node.kind_id == 9
+      return hfsn_put_slot(node, 5, value)
+    end
+    return nil
+  end
+
+  fn implicit(node)
+    if node.kind_id == 6
+      return node.slots[11]
+    end
+    return nil
+  end
+
+  fn with_implicit(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 11, value)
+    end
+    return nil
+  end
+
+  fn role(node)
+    if node.kind_id == 6
+      return node.slots[12]
+    end
+    return nil
+  end
+
+  fn with_role(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 12, value)
+    end
+    return nil
+  end
+
+  fn extern_abi(node)
+    if type(node) == 'object' and node.kind_id == 6 and has?(node, 'extern_abi')
+      return node.extern_abi
+    end
+    return nil
+  end
+
+  fn with_extern_abi(node, value)
+    if type(node) == 'object' and node.kind_id == 6
+      return {...node, extern_abi: value}
+    end
+    return nil
+  end
+
+  fn exposure_forms(node)
+    if node.kind_id == 62
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn with_exposure_forms(node, value)
+    if node.kind_id == 62
+      return hfsn_put_slot(node, 1, value)
+    end
+    return nil
+  end
+
+  fn infix_operator(node)
+    if node.kind_id == 62
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_infix_operator(node, value)
+    if node.kind_id == 62
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn module_path(node)
+    let kid = node.kind_id
+    if kid == 3
+      return node.slots[3]
+    elsif kid == 4
+      return node.slots[9]
+    elsif kid == 29
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn with_module_path(node, value)
+    let kid = node.kind_id
+    if kid == 3
+      return hfsn_put_slot(node, 3, value)
+    elsif kid == 4
+      return hfsn_put_slot(node, 9, value)
+    elsif kid == 29
+      return hfsn_put_slot(node, 1, value)
+    end
+    return nil
+  end
+
+  fn export_within(node)
+    if node.kind_id == 62
+      return node.slots[3]
+    end
+    return nil
+  end
+
+  fn with_export_within(node, value)
+    if node.kind_id == 62
+      return hfsn_put_slot(node, 3, value)
+    end
+    return nil
+  end
+
+  fn export_target_name(node)
+    if type(node) == 'object' and node.kind_id == 62 and has?(node, 'export_target_name') and type(node.export_target_name) == 'string'
+      return node.export_target_name
+    end
+    return ''
+  end
+
+  fn with_export_target_name(node, value)
+    if type(node) == 'object' and node.kind_id == 62
+      return {...node, export_target_name: value}
+    end
+    return nil
+  end
+
+  fn export_deprecated(node)
+    if type(node) == 'object' and node.kind_id == 62 and has?(node, 'export_deprecated') and type(node.export_deprecated) == 'string'
+      return node.export_deprecated
+    end
+    return ''
+  end
+
+  fn with_export_deprecated(node, value)
+    if type(node) == 'object' and node.kind_id == 62
+      return {...node, export_deprecated: value}
+    end
+    return nil
+  end
+
+  fn module_rooted(node)
+    if node.kind_id == 29
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_module_rooted(node, value)
+    if node.kind_id == 29
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn computed_key(node)
+    if node.kind_id == 32
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_computed_key(node, value)
+    if node.kind_id == 32
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn denied_codes(node)
+    if node.kind_id == 65
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn allowed_codes(node)
+    if node.kind_id == 65
+      return node.slots[1]
+    end
+    return nil
+  end
+
+  fn bytes(node)
+    if node.kind_id == 66
+      return node.slots[0]
+    end
+    return nil
+  end
+
+  fn template_locals(node)
+    if node.kind_id == 6
+      return node.slots[13]
+    end
+    return nil
+  end
+
+  fn with_template_locals(node, value)
+    if node.kind_id == 6
+      return hfsn_put_slot(node, 13, value)
+    end
+    return nil
+  end
+
+  fn warned_codes(node)
+    if node.kind_id == 65
+      return node.slots[2]
+    end
+    return nil
+  end
+
+  fn with_warned_codes(node, value)
+    if node.kind_id == 65
+      return hfsn_put_slot(node, 2, value)
+    end
+    return nil
+  end
+
+  fn import_kind(node)
+    if node.kind_id == 4
+      return node.slots[10]
+    end
+    return nil
+  end
+
+  fn with_import_kind(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 10, value)
+    end
+    return nil
+  end
+
+  fn package_name(node)
+    if node.kind_id == 4
+      return node.slots[11]
+    end
+    return nil
+  end
+
+  fn with_package_name(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 11, value)
+    end
+    return nil
+  end
+
+  fn package_version(node)
+    if node.kind_id == 4
+      return node.slots[12]
+    end
+    return nil
+  end
+
+  fn with_package_version(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 12, value)
+    end
+    return nil
+  end
+
+  fn import_target(node)
+    if node.kind_id == 4
+      return node.slots[13]
+    end
+    return nil
+  end
+
+  fn with_import_target(node, value)
+    if node.kind_id == 4
+      return hfsn_put_slot(node, 13, value)
+    end
+    return nil
+  end
+
+  fn children(node)
+    let specs = hfsn_child_spec(node.kind_id)
+    if len(specs) == 0
+      return []
+    end
+    let out = []
+    let idx = 0
+    while idx < len(specs)
+      let code = specs[idx]
+      let val = node.slots[div(code, 2)]
+      if val != nil
+        if (code % 2) == 1
+          let j = 0
+          while j < len(val)
+            set out = push(out, val[j])
+            set j = j + 1
+          end
+        else
+          set out = push(out, val)
+        end
+      end
+      set idx = idx + 1
+    end
+    return out
+  end
+
+  fn seal_occurrences(tree, unit_id)
+    if type(unit_id) != 'integer' or unit_id < 0
+      return {ok: false, code: 'invalid_occurrence_unit', node: nil, node_count: 0}
+    end
+    let sealed = hfsn_seal_occurrence(tree, unit_id, 0)
+    if !sealed.ok
+      return {ok: false, code: sealed.code, node: nil, node_count: 0}
+    end
+    return {ok: true, code: '', node: sealed.node, node_count: sealed.next_id}
+  end
+
+  fn inspect_occurrences(tree, unit_id)
+    if type(unit_id) != 'integer' or unit_id < 0
+      return {ok: false, code: 'invalid_occurrence_unit', kinds: [], node_count: 0}
+    end
+    let current = tree
+    let frames = []
+    let top = 0
+    let cursor = 0
+    let kinds = HeySyntaxBuffer.start(9223372036854775807)
+    let pending = true
+    while pending
+      if !HeyFinalSyntaxNodes.valid_layout?(current)
+        return {ok: false, code: 'invalid_occurrence_node', kinds: [], node_count: 0}
+      end
+      if current.occurrence_version != 1 or current.unit_id != unit_id or current.node_id != cursor
+        return {ok: false, code: 'invalid_occurrence_identity', kinds: [], node_count: 0}
+      end
+      set kinds = HeySyntaxBuffer.append(kinds, current.kind_id)
+      set cursor = cursor + 1
+      let ch_list = HeyFinalSyntaxNodes.children(current)
+      if len(ch_list) > 0
+        let first_ch = ch_list[0]
+        set frames = hfsn_push_frame(frames, top, {children: put(ch_list, 0, nil), next_child: 1})
+        set top = top + 1
+        set current = first_ch
+      else
+        let adv = hfsn_inspect_advance(frames, top)
+        set pending = adv.found
+        set current = adv.current
+        set frames = adv.frames
+        set top = adv.top
+      end
+    end
+    return {ok: true, code: '', kinds: HeySyntaxBuffer.finish(kinds), node_count: cursor}
+  end
+end

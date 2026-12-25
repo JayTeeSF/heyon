@@ -1,0 +1,90 @@
+# Validate one measured generation-2 scheduler matrix.
+
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+private fn required_int(fields, index, name)
+  if index >= len(fields)
+    fail 'generation-2 scheduler matrix omitted ' + name
+  end
+  let value = Text.parse_int(fields[index])
+  if value < 0
+    fail 'generation-2 scheduler matrix has invalid ' + name
+  end
+  return value
+end
+
+private fn validate_row(fields)
+  let workload = fields[0]
+  let workers = required_int(fields, 1, 'workers')
+  let generation = required_int(fields, 35, 'scheduler_generation')
+  let injection_depth = required_int(fields, 36, 'injection_depth')
+  let injection_enqueued = required_int(fields, 37, 'injection_enqueued')
+  let injection_dequeued = required_int(fields, 38, 'injection_dequeued')
+  let running = required_int(fields, 39, 'running_workers')
+  let spinning = required_int(fields, 40, 'spinning_workers')
+  let parked = required_int(fields, 41, 'parked_workers')
+  let max_spinning = required_int(fields, 42, 'max_spinning_workers')
+  let steal_batches = required_int(fields, 43, 'steal_batches')
+  let stolen_actors = required_int(fields, 44, 'stolen_actors')
+  let injection_drains = required_int(fields, 45, 'injection_drains')
+  let state_transitions = required_int(fields, 46, 'state_transitions')
+  if generation != 3
+    fail 'scheduler matrix did not use generation 3 for ' + workload
+  end
+  if workload == 'stream'
+    if injection_depth != 0 or injection_enqueued != injection_dequeued or stolen_actors < steal_batches
+      fail 'global injection queue did not drain cleanly for ' + workload
+    end
+    return workers
+  end
+  if injection_depth != 0 or injection_enqueued <= 0 or injection_enqueued != injection_dequeued or injection_drains <= 0
+    fail 'global injection queue did not drain cleanly for ' + workload
+  end
+  if running + spinning + parked != workers
+    fail 'worker states did not account for every worker in ' + workload
+  end
+  if spinning > max_spinning or state_transitions <= 0
+    fail 'worker spinning was not bounded for ' + workload
+  end
+  if stolen_actors < steal_batches
+    fail 'bounded batch steal accounting was inconsistent for ' + workload
+  end
+  return workers
+end
+
+program
+  let args = argv()
+  if len(args) < 1
+    fail 'usage: check_generation2_scheduler MATRIX_TSV'
+  end
+  let lines = Text.split(Files.read_text(args[0]), "\n")
+  let actor_four = false
+  let worker_four = false
+  let workloads = []
+  for line in lines
+    if line != ''
+      let fields = Text.split(line, "\t")
+      if fields[0] != 'workload'
+        let workers = validate_row(fields)
+        if !Collections.includes?(workloads, fields[0])
+          set workloads = push(workloads, fields[0])
+        end
+        if fields[0] == 'actor' and workers == 4
+          if required_int(fields, 43, 'steal_batches') <= 0 or required_int(fields, 44, 'stolen_actors') <= 0
+            fail 'actor four-worker run did not exercise bounded batch stealing'
+          end
+          set actor_four = true
+        end
+        if fields[0] == 'worker' and workers == 4
+          set worker_four = true
+        end
+      end
+    end
+  end
+  if len(workloads) != 4 or !actor_four or !worker_four
+    fail 'generation-2 matrix did not cover actor worker Job and stream workloads'
+  end
+  says 'generation-2 scheduler evidence ok workloads=4'
+end

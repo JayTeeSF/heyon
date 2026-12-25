@@ -1,0 +1,67 @@
+spec 'llvm user-fn composition concat'
+  expect stdout "r/a#r/b#r/c#\nseed:x#y#\nr#r/a#r/b#\n4aa1121495ec777b\n"
+end
+
+# Shape F: str local from a MULTI-TERM `+` chain of user-fn calls; the branch in each container is what forces native's generic string-expression route.
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+private fn tag_of(path)
+  if path == ''
+    fail 'tag_of: empty path'
+  end
+  return path + '#'
+end
+
+private fn three_calls(root)
+  let head = Files.join(root, 'head')
+  if root == ''
+    set head = 'fallback'
+  end
+  let chain = tag_of(Files.join(root, 'a')) + tag_of(Files.join(root, 'b')) + tag_of(Files.join(root, 'c'))
+  return chain
+end
+
+private fn literal_first(root)
+  let head = Files.join(root, 'head')
+  if root == ''
+    set head = 'fallback'
+  end
+  let chain = 'seed:' + tag_of(Files.join(root, 'x')) + tag_of(Files.join(root, 'y'))
+  return chain
+end
+
+private fn local_first(root)
+  let seed = tag_of(root)
+  if root == ''
+    set seed = 'fallback'
+  end
+  let chain = seed + tag_of(Files.join(root, 'a')) + tag_of(Files.join(root, 'b'))
+  return chain
+end
+
+# Shape H2: branch-bearing container returning `Crypto.sha256_text(<multi-local boxed concat>)`, routed generically by native.
+private fn fingerprint(root)
+  let one = tag_of(Files.join(root, 'a'))
+  if root == ''
+    set one = 'fallback'
+  end
+  let two = tag_of(Files.join(root, 'b'))
+  return Crypto.sha256_text('hey-2bviii' + one + two)
+end
+
+private fn fingerprint_prefix(root)
+  let full = fingerprint(root)
+  if root == ''
+    set full = 'fallback'
+  end
+  return slice(full, 0, 16)
+end
+
+program
+  says three_calls('r')
+  says literal_first('')
+  says local_first('r')
+  says fingerprint_prefix('r')
+end

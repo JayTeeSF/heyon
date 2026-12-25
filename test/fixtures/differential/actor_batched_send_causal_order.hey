@@ -1,0 +1,81 @@
+# A turn sends a run of messages to one receiver, then tells a relay to
+# send that receiver a message of its own. Sends inside a turn may be
+# batched, but everything the turn sent before it messaged the relay must
+# reach the receiver before anything the relay sends.
+actor recorder
+  state seen = 0
+  state late = 0
+  state relayed = 0
+  receive msg
+  if msg == 'relay'
+    if relayed == 0 and seen < 200
+      set late = late + 1
+    end
+    if relayed == 1 and seen != 400
+      set late = late + 1
+    end
+    set relayed = relayed + 1
+    if relayed == 2
+      says 'seen ' + seen + ' relayed ' + relayed + ' late ' + late
+      exit
+    end
+  else
+    set seen = seen + 1
+  end
+end
+
+actor relay
+  state sink = nil
+  state sent = 0
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    send sink, 'relay'
+    set sent = sent + 1
+    if sent == 2
+      exit
+    end
+  end
+end
+
+actor writer
+  state sink = nil
+  state r = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    if r == nil
+      set r = msg
+    else
+      let i = 0
+      while i < 200
+        send sink, i
+        set i = i + 1
+      end
+      send r, 'go'
+      set i = 0
+      while i < 200
+        send sink, i
+        set i = i + 1
+      end
+      send r, 'go'
+      exit
+    end
+  end
+end
+
+program
+  let sink = spawn recorder
+  let r = spawn relay
+  send r, sink
+  let w = spawn writer
+  send w, sink
+  send w, r
+  send w, 'start'
+  join sink
+  join w
+  join r
+  says 'done'
+end

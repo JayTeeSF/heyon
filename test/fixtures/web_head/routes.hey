@@ -1,0 +1,51 @@
+# Shared by test/gate_web_head_method.sh: the dispatch fixture and the served fixture import the
+# same routes, so the in-memory and the socket answers come from one route table.
+import 'stdlib:Web'
+
+module HeadRoutes
+  fn faq(request)
+    return Web.response(200, {'content-type': 'text/html; charset=utf-8', 'x-route': 'faq'}, '<h1>Frequently asked questions</h1>')
+  end
+
+  # The side effect is a line on stderr, so a HEAD that runs the handler twice (or never) is visible.
+  fn counted(request)
+    warn 'side-effect ' + request.method + ' /counted'
+    return Web.text('counted body')
+  end
+
+  fn submit(request)
+    return Web.json({ok: true})
+  end
+
+  fn both_get(request)
+    return Web.response(200, {'content-type': 'text/plain', 'x-route': 'both-get'}, 'body from the GET route')
+  end
+
+  fn both_head(request)
+    return Web.response(200, {'content-type': 'text/plain', 'x-route': 'both-head'}, 'explicit')
+  end
+
+  fn seen(request)
+    return Web.response(200, {'x-method': request.method, 'x-middleware-method': request.middleware_method}, 'seen')
+  end
+
+  fn tag_method(request)
+    return put(request, 'middleware_method', request.method)
+  end
+
+  # The explicit HEAD route sits AFTER the GET route on purpose: it must win regardless of order.
+  fn table()
+    return Web.routes([
+      Web.get('/faq', HeadRoutes.faq),
+      Web.get('/counted', HeadRoutes.counted),
+      Web.post('/submit', HeadRoutes.submit),
+      Web.get('/both', HeadRoutes.both_get),
+      Web.route('HEAD', '/both', HeadRoutes.both_head),
+      Web.get('/seen', HeadRoutes.seen)
+    ])
+  end
+
+  fn stack()
+    return Web.stack([Web.log_requests(), Web.middleware('tag_method', HeadRoutes.tag_method)], HeadRoutes.table())
+  end
+end

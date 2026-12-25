@@ -1,0 +1,43 @@
+spec 'Stack can drive a postfix expression evaluator'
+  expect stdout "14\n[14]\n"
+end
+
+import 'stdlib:Stack'
+
+private fn apply_binary(stack, operation)
+  let right = Stack.pop(stack, nil)
+  let left = Stack.pop(right.stack, nil)
+  if !left.found or !right.found
+    fail 'postfix expression does not have enough operands'
+  end
+  if operation == '+'
+    return Stack.push(left.stack, left.value + right.value)
+  end
+  if operation == '-'
+    return Stack.push(left.stack, left.value - right.value)
+  end
+  if operation == '*'
+    return Stack.push(left.stack, left.value * right.value)
+  end
+  if operation == '/'
+    return Stack.push(left.stack, left.value / right.value)
+  end
+  fail 'unknown postfix operation: ' + operation
+end
+
+private fn evaluate_postfix(tokens, index, stack)
+  if index >= tokens.length
+    return stack
+  end
+  let token = tokens[index]
+  if token == '+' or token == '-' or token == '*' or token == '/'
+    return evaluate_postfix(tokens, index + 1, apply_binary(stack, token))
+  end
+  return evaluate_postfix(tokens, index + 1, Stack.push(stack, token))
+end
+
+program
+  let result = evaluate_postfix([3, 4, '+', 2, '*'], 0, Stack.empty())
+  says Stack.peek(result, nil)
+  says Stack.to_array(result).to_json
+end

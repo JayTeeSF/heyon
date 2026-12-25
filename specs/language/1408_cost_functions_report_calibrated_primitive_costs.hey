@@ -1,0 +1,25 @@
+spec 'Cost functions report the calibrated cost of each primitive, in nanoseconds'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Cost'
+
+# Controls are written as multiples of measured primitive costs, so they stay
+# correct as Hey gets faster and on any machine. Each Cost function returns the
+# calibrated value for this toolchain build and machine, or the built-in
+# median until `hey calibrate` has run.
+program
+  let costs = [Cost.function_call_ns(), Cost.actor_message_ns(), Cost.pool_item_ns(), Cost.job_item_ns(), Cost.stream_element_ns()]
+  let positive = true
+  for cost in costs
+    if cost <= 0
+      set positive = false
+    end
+  end
+  says positive
+  says Cost.function_call_ns() < Cost.actor_message_ns()
+  says Cost.pool_item_ns() < Cost.job_item_ns()
+  let latency_target_ns = 1000 * Cost.job_item_ns()
+  says latency_target_ns > Cost.job_item_ns()
+  says Cost.source() == 'calibrated' or Cost.source() == 'built-in'
+end

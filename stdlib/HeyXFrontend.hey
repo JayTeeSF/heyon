@@ -1,0 +1,1096 @@
+# First-class `.heyx` frontend lowering with 1:1 original `.heyx` source-span preservation
+# and separate content-addressed `.heyx` caching (`HEY_CACHE_HOME/heyx/<sha256>.json`).
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: compiler frontend `.heyx` lowering reached during program resolution
+
+import 'Crypto.hey'
+import 'Env.hey'
+import 'Files.hey'
+import 'Json.hey'
+import 'Text.hey'
+
+private fn heyx_substr(s, start, stop)
+  if stop <= start
+    return ''
+  end
+  return Text.slice(s, start, stop - start)
+end
+
+private fn heyx_find_from(s, needle, start)
+  if start >= len(s)
+    return -1
+  end
+  let tail = Text.slice(s, start, len(s) - start)
+  let idx = Text.find(tail, needle)
+  if idx < 0
+    return -1
+  end
+  return start + idx
+end
+
+private fn heyx_is_ws?(b)
+  return b == 32 or b == 9 or b == 10 or b == 13
+end
+
+private fn heyx_is_upper?(b)
+  return b >= 65 and b <= 90
+end
+
+private fn heyx_is_lower?(b)
+  return b >= 97 and b <= 122
+end
+
+private fn heyx_is_digit?(b)
+  return b >= 48 and b <= 57
+end
+
+private fn heyx_is_ident_start?(b)
+  return heyx_is_upper?(b) or heyx_is_lower?(b) or b == 95
+end
+
+private fn heyx_is_ident?(b)
+  return heyx_is_ident_start?(b) or heyx_is_digit?(b) or b == 63 or b == 33
+end
+
+private fn heyx_is_tag_char?(b)
+  return heyx_is_upper?(b) or heyx_is_lower?(b) or heyx_is_digit?(b) or b == 95 or b == 46
+end
+
+private fn heyx_is_attr_char?(b)
+  return heyx_is_upper?(b) or heyx_is_lower?(b) or heyx_is_digit?(b) or b == 95
+end
+
+private fn heyx_line_starts(src)
+  let starts = [0]
+  let i = 0
+  let n = len(src)
+  while i < n
+    if Text.byte_at(src, i) == 10
+      set starts = push(starts, i + 1)
+    end
+    set i = i + 1
+  end
+  return starts
+end
+
+private fn heyx_offset_to_lc(line_starts, pos)
+  let lo = 0
+  let hi = len(line_starts) - 1
+  while lo < hi
+    let mid = div(lo + hi + 1, 2)
+    if line_starts[mid] <= pos
+      set lo = mid
+    else
+      set hi = mid - 1
+    end
+  end
+  return {line: lo + 1, column: pos - line_starts[lo] + 1}
+end
+
+private fn heyx_make_error(src, pos, message)
+  let starts = heyx_line_starts(src)
+  let lc = heyx_offset_to_lc(starts, pos)
+  return {ok: false, line: lc.line, column: lc.column, error: message}
+end
+
+# ---- Piece builder for 1:1 span tracking ----
+# Each piece is either:
+#   {text: str, orig_start: int, orig_end: int, verbatim: bool}
+
+private fn heyx_piece_verbatim(text, orig_start, orig_end)
+  return {text: text, orig_start: orig_start, orig_end: orig_end, verbatim: true}
+end
+
+private fn heyx_piece_synth(text, orig_start, orig_end)
+  return {text: text, orig_start: orig_start, orig_end: orig_end, verbatim: false}
+end
+
+private fn heyx_push_pieces(dst, items)
+  let out = dst
+  for it in items
+    set out = push(out, it)
+  end
+  return out
+end
+
+private fn heyx_trim_pieces(pieces)
+  let n = len(pieces)
+  if n == 0
+    return pieces
+  end
+  let first = pieces[0]
+  let trim_l = 0
+  while trim_l < len(first.text) and heyx_is_ws?(Text.byte_at(first.text, trim_l))
+    set trim_l = trim_l + 1
+  end
+  let out = pieces
+  if trim_l > 0
+    let nt = heyx_substr(first.text, trim_l, len(first.text))
+    let nos = first.orig_start
+    if first.verbatim
+      set nos = nos + trim_l
+    end
+    set out = put(out, 0, {...first, text: nt, orig_start: nos})
+  end
+  let last = out[len(out) - 1]
+  let trim_r = len(last.text)
+  while trim_r > 0 and heyx_is_ws?(Text.byte_at(last.text, trim_r - 1))
+    set trim_r = trim_r - 1
+  end
+  if trim_r < len(last.text)
+    let nt = heyx_substr(last.text, 0, trim_r)
+    let noe = last.orig_end
+    if last.verbatim
+      set noe = last.orig_start + trim_r
+    end
+    set out = put(out, len(out) - 1, {...last, text: nt, orig_end: noe})
+  end
+  let clean = []
+  for p in out
+    if len(p.text) > 0
+      set clean = push(clean, p)
+    end
+  end
+  return clean
+end
+
+private fn heyx_pieces_nonempty?(pieces)
+  for p in pieces
+    if len(p.text) > 0
+      return true
+    end
+  end
+  return false
+end
+
+private fn heyx_escape_hey_string(s)
+  let parts = ['"']
+  let i = 0
+  let n = len(s)
+  let seg_start = 0
+  while i < n
+    let b = Text.byte_at(s, i)
+    if b == 92 or b == 34 or b == 35 or b == 10 or b == 13 or b == 9
+      if i > seg_start
+        set parts = push(parts, heyx_substr(s, seg_start, i))
+      end
+      if b == 92
+        set parts = push(parts, '\\\\')
+      elsif b == 34
+        set parts = push(parts, '\\"')
+      elsif b == 35
+        set parts = push(parts, '\\#')
+      elsif b == 10
+        set parts = push(parts, '\\n')
+      elsif b == 13
+        set parts = push(parts, '\\r')
+      else
+        set parts = push(parts, '\\t')
+      end
+      set seg_start = i + 1
+    end
+    set i = i + 1
+  end
+  if seg_start < n
+    set parts = push(parts, heyx_substr(s, seg_start, n))
+  end
+  set parts = push(parts, '"')
+  return Text.join(parts, '')
+end
+
+private fn heyx_scan_quoted(src, start, stop)
+  let quote = Text.byte_at(src, start)
+  let i = start + 1
+  while i < stop
+    let b = Text.byte_at(src, i)
+    if b == 92
+      set i = i + 2
+    elsif b == quote
+      return {ok: true, next_pos: i + 1, raw: heyx_substr(src, start, i + 1), inner: heyx_substr(src, start + 1, i)}
+    else
+      set i = i + 1
+    end
+  end
+  return heyx_make_error(src, start, 'unterminated string literal')
+end
+
+private fn heyx_decode_double_quoted_to_hey(inner)
+  let parts = ['"']
+  let i = 0
+  let n = len(inner)
+  while i < n
+    let b = Text.byte_at(inner, i)
+    if b == 92 and i + 1 < n
+      let nb = Text.byte_at(inner, i + 1)
+      if nb == 110 or nb == 116 or nb == 114 or nb == 34 or nb == 92 or nb == 35 or nb == 117
+        set parts = push(parts, heyx_substr(inner, i, i + 2))
+      else
+        set parts = push(parts, '\\\\' + heyx_substr(inner, i + 1, i + 2))
+      end
+      set i = i + 2
+    elsif b == 92
+      set parts = push(parts, '\\\\')
+      set i = i + 1
+    elsif b == 35
+      set parts = push(parts, '\\#')
+      set i = i + 1
+    elsif b == 10
+      set parts = push(parts, '\\n')
+      set i = i + 1
+    elsif b == 13
+      set parts = push(parts, '\\r')
+      set i = i + 1
+    elsif b == 9
+      set parts = push(parts, '\\t')
+      set i = i + 1
+    else
+      set parts = push(parts, heyx_substr(inner, i, i + 1))
+      set i = i + 1
+    end
+  end
+  set parts = push(parts, '"')
+  return Text.join(parts, '')
+end
+
+private fn heyx_collapse_jsx_text(raw, trim_left, trim_right)
+  let parts = []
+  let i = 0
+  let n = len(raw)
+  let in_ws = false
+  while i < n
+    let b = Text.byte_at(raw, i)
+    if heyx_is_ws?(b)
+      if !in_ws
+        set parts = push(parts, ' ')
+        set in_ws = true
+      end
+    else
+      set parts = push(parts, heyx_substr(raw, i, i + 1))
+      set in_ws = false
+    end
+    set i = i + 1
+  end
+  let out = Text.join(parts, '')
+  if trim_left and len(out) > 0 and Text.byte_at(out, 0) == 32
+    set out = heyx_substr(out, 1, len(out))
+  end
+  if trim_right and len(out) > 0 and Text.byte_at(out, len(out) - 1) == 32
+    set out = heyx_substr(out, 0, len(out) - 1)
+  end
+  return out
+end
+
+private fn heyx_skip_ws(src, pos, stop)
+  let i = pos
+  while i < stop and heyx_is_ws?(Text.byte_at(src, i))
+    set i = i + 1
+  end
+  return i
+end
+
+private fn heyx_scan_braced(src, start, stop)
+  let depth = 1
+  let i = start + 1
+  let prev_sig = 0
+  let prev_word = ''
+  while i < stop
+    let b = Text.byte_at(src, i)
+    if b == 39 or b == 34
+      let q = heyx_scan_quoted(src, i, stop)
+      if !q.ok
+        return q
+      end
+      set i = q.next_pos
+      set prev_sig = b
+      set prev_word = ''
+    elsif b == 35
+      while i < stop and Text.byte_at(src, i) != 10
+        set i = i + 1
+      end
+    elsif b == 60 and heyx_can_start_jsx?(prev_sig, prev_word) and heyx_starts_jsx_tag?(src, i, stop)
+      let nested = heyx_parse_jsx_element(src, i, stop)
+      if !nested.ok
+        return nested
+      end
+      set i = nested.next_pos
+      set prev_sig = 41
+      set prev_word = ''
+    elsif b == 123
+      set depth = depth + 1
+      set prev_sig = 123
+      set prev_word = ''
+      set i = i + 1
+    elsif b == 125
+      set depth = depth - 1
+      if depth == 0
+        return {ok: true, inner_start: start + 1, inner_end: i, next_pos: i + 1}
+      end
+      set prev_sig = 125
+      set prev_word = ''
+      set i = i + 1
+    elsif heyx_is_ident_start?(b)
+      let w_start = i
+      while i < stop and heyx_is_ident?(Text.byte_at(src, i))
+        set i = i + 1
+      end
+      set prev_word = heyx_substr(src, w_start, i)
+      set prev_sig = Text.byte_at(src, i - 1)
+    else
+      if b == 10
+        set prev_sig = 10
+        set prev_word = ''
+      elsif !heyx_is_ws?(b)
+        set prev_sig = b
+        set prev_word = ''
+      end
+      set i = i + 1
+    end
+  end
+  return heyx_make_error(src, start, 'unterminated { expression } in JSX')
+end
+
+# ---- Unified 55+ hey_native UI.* tag registry ----
+
+private fn heyx_tag_info(tag)
+  if tag == 'Screen'
+    return {kind: 'container', fn_name: 'UI.screen'}
+  elsif tag == 'Column'
+    return {kind: 'container', fn_name: 'UI.column'}
+  elsif tag == 'Row'
+    return {kind: 'container', fn_name: 'UI.row'}
+  elsif tag == 'Scroll'
+    return {kind: 'container', fn_name: 'UI.scroll'}
+  elsif tag == 'Card'
+    return {kind: 'container', fn_name: 'UI.card'}
+  elsif tag == 'ListGroup'
+    return {kind: 'container', fn_name: 'UI.list_group'}
+  elsif tag == 'Modal'
+    return {kind: 'container', fn_name: 'UI.modal'}
+  elsif tag == 'Shelf'
+    return {kind: 'container', fn_name: 'UI.shelf'}
+  elsif tag == 'ChipBar'
+    return {kind: 'container', fn_name: 'UI.chip_bar'}
+  elsif tag == 'Div'
+    return {kind: 'container', fn_name: 'UI.div'}
+  elsif tag == 'Grid'
+    return {kind: 'container', fn_name: 'UI.grid'}
+  elsif tag == 'UniformList'
+    return {kind: 'container', fn_name: 'UI.uniform_list'}
+  elsif tag == 'SplitPane'
+    return {kind: 'container', fn_name: 'UI.split_pane'}
+  elsif tag == 'Toolbar'
+    return {kind: 'container', fn_name: 'UI.toolbar'}
+  elsif tag == 'StatusBar'
+    return {kind: 'container', fn_name: 'UI.status_bar'}
+  elsif tag == 'Text'
+    return {kind: 'text', fn_name: 'UI.text'}
+  elsif tag == 'Heading'
+    return {kind: 'text', fn_name: 'UI.heading'}
+  elsif tag == 'Title'
+    return {kind: 'text', fn_name: 'UI.title'}
+  elsif tag == 'Body'
+    return {kind: 'text', fn_name: 'UI.body'}
+  elsif tag == 'Caption'
+    return {kind: 'text', fn_name: 'UI.caption'}
+  elsif tag == 'Button'
+    return {kind: 'text', fn_name: 'UI.button'}
+  elsif tag == 'Chip'
+    return {kind: 'text', fn_name: 'UI.chip'}
+  elsif tag == 'Badge'
+    return {kind: 'text', fn_name: 'UI.badge'}
+  elsif tag == 'MoodChip'
+    return {kind: 'text', fn_name: 'UI.mood_chip'}
+  elsif tag == 'Input'
+    return {kind: 'value', fn_name: 'UI.input', prop_keys: ['value'], default_val: "''"}
+  elsif tag == 'Toggle'
+    return {kind: 'value', fn_name: 'UI.toggle', prop_keys: ['value'], default_val: 'false'}
+  elsif tag == 'Image'
+    return {kind: 'value', fn_name: 'UI.image', prop_keys: ['uri', 'src'], default_val: "''"}
+  elsif tag == 'Icon'
+    return {kind: 'value', fn_name: 'UI.icon', prop_keys: ['name'], default_val: "''"}
+  elsif tag == 'IconButton'
+    return {kind: 'value', fn_name: 'UI.icon_button', prop_keys: ['icon', 'name'], default_val: "''"}
+  elsif tag == 'Callout'
+    return {kind: 'callout', fn_name: 'UI.callout'}
+  elsif tag == 'Divider'
+    return {kind: 'named', fn_name: 'UI.divider'}
+  elsif tag == 'SearchBar'
+    return {kind: 'value', fn_name: 'UI.search_bar', prop_keys: ['value'], default_val: "''"}
+  elsif tag == 'Segmented'
+    return {kind: 'value', fn_name: 'UI.segmented', prop_keys: ['items', 'labels'], default_val: '[]'}
+  elsif tag == 'StepSlider'
+    return {kind: 'value', fn_name: 'UI.step_slider', prop_keys: ['stops', 'items'], default_val: '[]'}
+  elsif tag == 'SectionHeader'
+    return {kind: 'value', fn_name: 'UI.section_header', prop_keys: ['title'], default_val: "''"}
+  elsif tag == 'ListRow'
+    return {kind: 'value', fn_name: 'UI.list_row', prop_keys: ['title'], default_val: "''"}
+  elsif tag == 'ActionRow'
+    return {kind: 'value', fn_name: 'UI.action_row', prop_keys: ['title'], default_val: "''"}
+  elsif tag == 'StarRating'
+    return {kind: 'value', fn_name: 'UI.star_rating', prop_keys: ['halves'], default_val: '0'}
+  elsif tag == 'QRCode'
+    return {kind: 'value', fn_name: 'UI.qr_code', prop_keys: ['data', 'value', 'url'], default_val: "''"}
+  elsif tag == 'Chips'
+    return {kind: 'value', fn_name: 'UI.chips', prop_keys: ['items', 'labels'], default_val: '[]'}
+  elsif tag == 'Spacer'
+    return {kind: 'named', fn_name: 'UI.spacer'}
+  elsif tag == 'When'
+    return {kind: 'when', fn_name: 'UI.when'}
+  elsif tag == 'TextArea'
+    return {kind: 'value', fn_name: 'UI.text_area', prop_keys: ['value'], default_val: "''"}
+  elsif tag == 'SecretField'
+    return {kind: 'value', fn_name: 'UI.secret_field', prop_keys: ['value'], default_val: "''"}
+  elsif tag == 'Spinner'
+    return {kind: 'named', fn_name: 'UI.spinner'}
+  elsif tag == 'Checkbox'
+    return {kind: 'value', fn_name: 'UI.checkbox', prop_keys: ['checked', 'value'], default_val: 'false'}
+  elsif tag == 'Select'
+    return {kind: 'value', fn_name: 'UI.select', prop_keys: ['value', 'selected'], default_val: "''"}
+  elsif tag == 'Progress'
+    return {kind: 'value', fn_name: 'UI.progress', prop_keys: ['value'], default_val: '0'}
+  elsif tag == 'Banner'
+    return {kind: 'callout', fn_name: 'UI.banner'}
+  elsif tag == 'EmptyState'
+    return {kind: 'value', fn_name: 'UI.empty_state', prop_keys: ['title'], default_val: "''"}
+  elsif tag == 'Avatar'
+    return {kind: 'value', fn_name: 'UI.avatar', prop_keys: ['label', 'initials'], default_val: "''"}
+  elsif tag == 'TabBar'
+    return {kind: 'value', fn_name: 'UI.tab_bar', prop_keys: ['items', 'tabs'], default_val: '[]'}
+  elsif tag == 'Breadcrumbs'
+    return {kind: 'value', fn_name: 'UI.breadcrumbs', prop_keys: ['items'], default_val: '[]'}
+  elsif tag == 'KeyValue'
+    return {kind: 'pair', fn_name: 'UI.key_value', key_a: ['label', 'name'], def_a: "''", key_b: ['value'], def_b: "''"}
+  elsif tag == 'Canvas'
+    return {kind: 'value', fn_name: 'UI.canvas', prop_keys: ['commands'], default_val: '[]'}
+  elsif tag == 'Svg'
+    return {kind: 'value', fn_name: 'UI.svg', prop_keys: ['paths'], default_val: '[]'}
+  elsif tag == 'CommandPalette'
+    return {kind: 'value', fn_name: 'UI.command_palette', prop_keys: ['visible', 'open'], default_val: 'false'}
+  end
+  return {kind: 'custom', fn_name: tag}
+end
+
+private fn heyx_listed?(arr, needle)
+  for x in arr
+    if x == needle
+      return true
+    end
+  end
+  return false
+end
+
+private fn heyx_extract_attr(attrs, names)
+  let found = nil
+  let rest = []
+  for a in attrs
+    if found == nil and heyx_listed?(names, a.name)
+      set found = a.pieces
+    else
+      set rest = push(rest, a)
+    end
+  end
+  return {found: found, rest: rest}
+end
+
+private fn heyx_append_named_args(out_in, attrs, need_comma_in)
+  let out = out_in
+  let need_comma = need_comma_in
+  for a in attrs
+    if need_comma
+      set out = push(out, heyx_piece_synth(', ', a.start, a.end))
+    end
+    set out = push(out, heyx_piece_synth(a.name + ': ', a.start, a.end))
+    set out = heyx_push_pieces(out, a.pieces)
+    set need_comma = true
+  end
+  return {out: out, has_any: need_comma}
+end
+
+private fn heyx_build_text_pieces(children, tag_start, tag_end)
+  if len(children) == 0
+    return [heyx_piece_synth("''", tag_start, tag_end)]
+  end
+  let expr_lists = []
+  let i = 0
+  let n = len(children)
+  while i < n
+    let ch = children[i]
+    if ch.kind == 'text'
+      let cleaned = heyx_collapse_jsx_text(ch.raw, i == 0, i == n - 1)
+      if len(cleaned) > 0
+        set expr_lists = push(expr_lists, {is_str: true, pieces: [heyx_piece_synth(heyx_escape_hey_string(cleaned), ch.start, ch.end)], start: ch.start, end: ch.end})
+      end
+    else
+      set expr_lists = push(expr_lists, {is_str: false, pieces: ch.pieces, start: ch.start, end: ch.end})
+    end
+    set i = i + 1
+  end
+  if len(expr_lists) == 0
+    return [heyx_piece_synth("''", tag_start, tag_end)]
+  end
+  if len(expr_lists) == 1
+    return expr_lists[0].pieces
+  end
+  let out = []
+  let j = 0
+  while j < len(expr_lists)
+    if j > 0
+      set out = push(out, heyx_piece_synth(' + ', expr_lists[j].start, expr_lists[j].end))
+    end
+    let item = expr_lists[j]
+    if item.is_str
+      set out = heyx_push_pieces(out, item.pieces)
+    else
+      set out = push(out, heyx_piece_synth('(', item.start, item.end))
+      set out = heyx_push_pieces(out, item.pieces)
+      set out = push(out, heyx_piece_synth(')', item.start, item.end))
+    end
+    set j = j + 1
+  end
+  return out
+end
+
+private fn heyx_build_container_children(children)
+  let kids = []
+  for ch in children
+    if ch.kind == 'text'
+      let cleaned = heyx_collapse_jsx_text(ch.raw, true, true)
+      if len(cleaned) > 0
+        set kids = push(kids, {pieces: [heyx_piece_synth('UI.text(' + heyx_escape_hey_string(cleaned) + ')', ch.start, ch.end)], start: ch.start, end: ch.end})
+      end
+    else
+      set kids = push(kids, {pieces: ch.pieces, start: ch.start, end: ch.end})
+    end
+  end
+  return kids
+end
+
+private fn heyx_append_kids_array(out_in, kids, tag_start, tag_end)
+  let out = push(out_in, heyx_piece_synth('[', tag_start, tag_end))
+  let i = 0
+  while i < len(kids)
+    if i > 0
+      set out = push(out, heyx_piece_synth(', ', kids[i].start, kids[i].end))
+    end
+    set out = heyx_push_pieces(out, kids[i].pieces)
+    set i = i + 1
+  end
+  return push(out, heyx_piece_synth(']', tag_start, tag_end))
+end
+
+private fn heyx_emit_element_pieces(tag, attrs, children, tag_start, tag_end)
+  if tag == ''
+    let kids = heyx_build_container_children(children)
+    return heyx_append_kids_array([], kids, tag_start, tag_end)
+  end
+  let info = heyx_tag_info(tag)
+  if info.kind == 'container'
+    let kids = heyx_build_container_children(children)
+    let out = [heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)]
+    set out = heyx_append_kids_array(out, kids, tag_start, tag_end)
+    let na = heyx_append_named_args(out, attrs, true)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'callout'
+    let pulled = heyx_extract_attr(attrs, ['body', 'text'])
+    let text_pieces = pulled.found
+    if text_pieces == nil
+      set text_pieces = heyx_build_text_pieces(children, tag_start, tag_end)
+    end
+    let out = heyx_push_pieces([heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)], text_pieces)
+    let na = heyx_append_named_args(out, pulled.rest, true)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'pair'
+    let pa = heyx_extract_attr(attrs, info.key_a)
+    let pb = heyx_extract_attr(pa.rest, info.key_b)
+    let pieces_a = pa.found
+    if pieces_a == nil
+      set pieces_a = [heyx_piece_synth(info.def_a, tag_start, tag_end)]
+    end
+    let pieces_b = pb.found
+    if pieces_b == nil
+      set pieces_b = [heyx_piece_synth(info.def_b, tag_start, tag_end)]
+    end
+    let out = heyx_push_pieces([heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)], pieces_a)
+    set out = push(out, heyx_piece_synth(', ', tag_start, tag_end))
+    set out = heyx_push_pieces(out, pieces_b)
+    let na = heyx_append_named_args(out, pb.rest, true)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'text'
+    let pulled = heyx_extract_attr(attrs, ['label', 'text'])
+    let text_pieces = pulled.found
+    if text_pieces == nil
+      set text_pieces = heyx_build_text_pieces(children, tag_start, tag_end)
+    end
+    let out = heyx_push_pieces([heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)], text_pieces)
+    let na = heyx_append_named_args(out, pulled.rest, true)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'value'
+    let pulled = heyx_extract_attr(attrs, info.prop_keys)
+    let val_pieces = pulled.found
+    if val_pieces == nil
+      set val_pieces = [heyx_piece_synth(info.default_val, tag_start, tag_end)]
+    end
+    let out = heyx_push_pieces([heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)], val_pieces)
+    let na = heyx_append_named_args(out, pulled.rest, true)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'named'
+    let out = [heyx_piece_synth(info.fn_name + '(', tag_start, tag_end)]
+    let na = heyx_append_named_args(out, attrs, false)
+    return push(na.out, heyx_piece_synth(')', tag_start, tag_end))
+  elsif info.kind == 'when'
+    let pulled = heyx_extract_attr(attrs, ['test', 'cond', 'if'])
+    let cond_pieces = pulled.found
+    if cond_pieces == nil
+      set cond_pieces = [heyx_piece_synth('true', tag_start, tag_end)]
+    end
+    let kids = heyx_build_container_children(children)
+    let out = heyx_push_pieces([heyx_piece_synth('UI.when(', tag_start, tag_end)], cond_pieces)
+    set out = push(out, heyx_piece_synth(', ', tag_start, tag_end))
+    if len(kids) == 0
+      set out = push(out, heyx_piece_synth('nil', tag_start, tag_end))
+    elsif len(kids) == 1
+      set out = heyx_push_pieces(out, kids[0].pieces)
+    else
+      set out = heyx_append_kids_array(out, kids, tag_start, tag_end)
+    end
+    return push(out, heyx_piece_synth(')', tag_start, tag_end))
+  end
+  # Custom component: <MyComp a={1}>...</MyComp> -> MyComp({a: 1, children: [...]})
+  let out = [heyx_piece_synth(info.fn_name + '({', tag_start, tag_end)]
+  let na = heyx_append_named_args(out, attrs, false)
+  set out = na.out
+  let kids = heyx_build_container_children(children)
+  if len(kids) > 0
+    if na.has_any
+      set out = push(out, heyx_piece_synth(', ', tag_start, tag_end))
+    end
+    set out = push(out, heyx_piece_synth('children: ', tag_start, tag_end))
+    set out = heyx_append_kids_array(out, kids, tag_start, tag_end)
+  end
+  return push(out, heyx_piece_synth('})', tag_start, tag_end))
+end
+
+# ---- Recursive JSX parser ----
+
+private fn heyx_parse_jsx_element(src, start, stop)
+  let i = start + 1
+  if i >= stop
+    return heyx_make_error(src, start, 'unexpected end of input after <')
+  end
+  let tag = ''
+  let self_closing = false
+  let attrs = []
+  let jsx_count = 1
+  let tag_name_end = start + 2
+  if Text.byte_at(src, i) == 62
+    set i = i + 1
+  else
+    let name_start = i
+    while i < stop and heyx_is_tag_char?(Text.byte_at(src, i))
+      set i = i + 1
+    end
+    set tag = heyx_substr(src, name_start, i)
+    set tag_name_end = i
+    if len(tag) == 0
+      return heyx_make_error(src, start, 'expected JSX tag name after <')
+    end
+    let done_attrs = false
+    while !done_attrs
+      set i = heyx_skip_ws(src, i, stop)
+      if i >= stop
+        return heyx_make_error(src, start, 'unterminated opening tag <' + tag + '>')
+      end
+      let b = Text.byte_at(src, i)
+      if b == 62
+        set i = i + 1
+        set done_attrs = true
+      elsif b == 47 and i + 1 < stop and Text.byte_at(src, i + 1) == 62
+        set i = i + 2
+        set self_closing = true
+        set done_attrs = true
+      else
+        if !heyx_is_ident_start?(b)
+          return heyx_make_error(src, i, 'expected attribute name or > in <' + tag + '>')
+        end
+        let an_start = i
+        while i < stop and heyx_is_attr_char?(Text.byte_at(src, i))
+          set i = i + 1
+        end
+        let attr_name = heyx_substr(src, an_start, i)
+        let an_end = i
+        set i = heyx_skip_ws(src, i, stop)
+        if i < stop and Text.byte_at(src, i) == 61
+          set i = heyx_skip_ws(src, i + 1, stop)
+          if i >= stop
+            return heyx_make_error(src, i, 'expected value for attribute ' + attr_name)
+          end
+          let vb = Text.byte_at(src, i)
+          if vb == 39 or vb == 34
+            let q = heyx_scan_quoted(src, i, stop)
+            if !q.ok
+              return q
+            end
+            let q_pieces = []
+            if vb == 39
+              set q_pieces = [heyx_piece_verbatim(q.raw, i, q.next_pos)]
+            else
+              set q_pieces = [heyx_piece_synth(heyx_decode_double_quoted_to_hey(q.inner), i, q.next_pos)]
+            end
+            set attrs = push(attrs, {name: attr_name, pieces: q_pieces, start: an_start, end: q.next_pos})
+            set i = q.next_pos
+          elsif vb == 123
+            let br = heyx_scan_braced(src, i, stop)
+            if !br.ok
+              return br
+            end
+            let sub = heyx_transpile_range(src, br.inner_start, br.inner_end)
+            if !sub.ok
+              return sub
+            end
+            set jsx_count = jsx_count + sub.jsx_count
+            set attrs = push(attrs, {name: attr_name, pieces: heyx_trim_pieces(sub.pieces), start: an_start, end: br.next_pos})
+            set i = br.next_pos
+          else
+            return heyx_make_error(src, i, 'attribute ' + attr_name + ' value must be a quoted string or {expr}')
+          end
+        else
+          set attrs = push(attrs, {name: attr_name, pieces: [heyx_piece_synth('true', an_start, an_end)], start: an_start, end: an_end})
+        end
+      end
+    end
+  end
+  let children = []
+  if !self_closing
+    let closed = false
+    while !closed
+      if i >= stop
+        let label = '</>'
+        if len(tag) > 0
+          set label = '</' + tag + '>'
+        end
+        return heyx_make_error(src, start, 'unterminated JSX element, missing ' + label)
+      end
+      let b = Text.byte_at(src, i)
+      if b == 60
+        if i + 1 < stop and Text.byte_at(src, i + 1) == 47
+          let close_start = i + 2
+          let j = close_start
+          while j < stop and heyx_is_tag_char?(Text.byte_at(src, j))
+            set j = j + 1
+          end
+          let close_tag = heyx_substr(src, close_start, j)
+          set j = heyx_skip_ws(src, j, stop)
+          if j >= stop or Text.byte_at(src, j) != 62
+            return heyx_make_error(src, i, 'expected > to close </' + close_tag + '>')
+          end
+          if close_tag != tag
+            return heyx_make_error(src, i, 'mismatched closing tag </' + close_tag + '>, expected </' + tag + '>')
+          end
+          set i = j + 1
+          set closed = true
+        else
+          let child = heyx_parse_jsx_element(src, i, stop)
+          if !child.ok
+            return child
+          end
+          set jsx_count = jsx_count + child.jsx_count
+          set children = push(children, {kind: 'expr', pieces: child.pieces, start: i, end: child.next_pos})
+          set i = child.next_pos
+        end
+      elsif b == 123
+        if i + 2 < stop and Text.byte_at(src, i + 1) == 47 and Text.byte_at(src, i + 2) == 42
+          let end_c = heyx_find_from(src, '*/}', i + 3)
+          if end_c < 0 or end_c + 3 > stop
+            return heyx_make_error(src, i, 'unterminated JSX comment {/* ... */}')
+          end
+          set i = end_c + 3
+        elsif i + 1 < stop and Text.byte_at(src, i + 1) == 35
+          let end_h = heyx_find_from(src, '#}', i + 2)
+          if end_h < 0 or end_h + 2 > stop
+            return heyx_make_error(src, i, 'unterminated JSX comment {# ... #}')
+          end
+          set i = end_h + 2
+        else
+          let br = heyx_scan_braced(src, i, stop)
+          if !br.ok
+            return br
+          end
+          let sub = heyx_transpile_range(src, br.inner_start, br.inner_end)
+          if !sub.ok
+            return sub
+          end
+          set jsx_count = jsx_count + sub.jsx_count
+          let trimmed = heyx_trim_pieces(sub.pieces)
+          if heyx_pieces_nonempty?(trimmed)
+            set children = push(children, {kind: 'expr', pieces: trimmed, start: br.inner_start, end: br.inner_end})
+          end
+          set i = br.next_pos
+        end
+      else
+        let t_start = i
+        while i < stop and Text.byte_at(src, i) != 60 and Text.byte_at(src, i) != 123
+          set i = i + 1
+        end
+        set children = push(children, {kind: 'text', raw: heyx_substr(src, t_start, i), start: t_start, end: i})
+      end
+    end
+  end
+  let emitted = heyx_emit_element_pieces(tag, attrs, children, start, tag_name_end)
+  return {ok: true, pieces: emitted, next_pos: i, jsx_count: jsx_count}
+end
+
+private fn heyx_prefix_keyword?(word)
+  return word == 'return' or word == 'and' or word == 'or' or word == 'not' or word == 'else' or word == 'in' or word == 'let' or word == 'set'
+end
+
+private fn heyx_can_start_jsx?(prev_sig, prev_word)
+  if prev_sig == 0
+    return true
+  end
+  if prev_sig == 40 or prev_sig == 91 or prev_sig == 123 or prev_sig == 44 or prev_sig == 58 or prev_sig == 61 or prev_sig == 43 or prev_sig == 45 or prev_sig == 42 or prev_sig == 47 or prev_sig == 63 or prev_sig == 33 or prev_sig == 10 or prev_sig == 59 or prev_sig == 62
+    return true
+  end
+  return heyx_prefix_keyword?(prev_word)
+end
+
+private fn heyx_starts_jsx_tag?(src, pos, stop)
+  if pos + 1 >= stop
+    return false
+  end
+  let nb = Text.byte_at(src, pos + 1)
+  return nb == 62 or heyx_is_upper?(nb)
+end
+
+private fn heyx_transpile_range(src, start, stop)
+  let pieces = []
+  let seg_start = start
+  let i = start
+  let prev_sig = 0
+  let prev_word = ''
+  let jsx_count = 0
+  while i < stop
+    let b = Text.byte_at(src, i)
+    if b == 39 or b == 34
+      let q = heyx_scan_quoted(src, i, stop)
+      if !q.ok
+        return q
+      end
+      set i = q.next_pos
+      set prev_sig = b
+      set prev_word = ''
+    elsif b == 35
+      while i < stop and Text.byte_at(src, i) != 10
+        set i = i + 1
+      end
+    elsif b == 60 and heyx_can_start_jsx?(prev_sig, prev_word) and heyx_starts_jsx_tag?(src, i, stop)
+      if i > seg_start
+        set pieces = push(pieces, heyx_piece_verbatim(heyx_substr(src, seg_start, i), seg_start, i))
+      end
+      let parsed = heyx_parse_jsx_element(src, i, stop)
+      if !parsed.ok
+        return parsed
+      end
+      set pieces = heyx_push_pieces(pieces, parsed.pieces)
+      set jsx_count = jsx_count + parsed.jsx_count
+      set i = parsed.next_pos
+      set seg_start = i
+      set prev_sig = 41
+      set prev_word = ''
+    elsif heyx_is_ident_start?(b)
+      let w_start = i
+      while i < stop and heyx_is_ident?(Text.byte_at(src, i))
+        set i = i + 1
+      end
+      set prev_word = heyx_substr(src, w_start, i)
+      set prev_sig = Text.byte_at(src, i - 1)
+    else
+      if b == 10
+        set prev_sig = 10
+        set prev_word = ''
+      elsif !heyx_is_ws?(b)
+        set prev_sig = b
+        set prev_word = ''
+      end
+      set i = i + 1
+    end
+  end
+  if seg_start < stop
+    set pieces = push(pieces, heyx_piece_verbatim(heyx_substr(src, seg_start, stop), seg_start, stop))
+  end
+  return {ok: true, pieces: pieces, jsx_count: jsx_count}
+end
+
+private fn heyx_finalize_pieces(pieces)
+  let chunks = []
+  let spans = []
+  let gen_off = 0
+  for p in pieces
+    let plen = len(p.text)
+    if plen > 0
+      set chunks = push(chunks, p.text)
+      set spans = push(spans, [gen_off, gen_off + plen, p.orig_start, p.orig_end, p.verbatim])
+      set gen_off = gen_off + plen
+    end
+  end
+  return {code: Text.join(chunks, ''), spans: spans}
+end
+
+# ---- Separate content-addressed `.heyx` cache ----
+
+private fn heyx_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+private fn heyx_cache_dir()
+  let explicit = heyx_env_first(['HEYON_HEYX_CACHE_DIR', 'HEY_HEYX_CACHE_DIR', 'HEY_HEYX_CACHE_DIR'])
+  if len(explicit) > 0
+    return explicit
+  end
+  let ch = heyx_env_first(['HEYON_CACHE_HOME', 'HEY_CACHE_HOME', 'HEYON_CACHE_DIR', 'HEY_CACHE_DIR', 'HEY_CACHE_HOME', 'HEY_CACHE_DIR'])
+  if len(ch) > 0
+    return Files.join(ch, 'heyx')
+  end
+  let home = Env.default('HOME', '/tmp')
+  return Files.join(Files.join(Files.join(home, '.cache'), 'hey'), 'heyx')
+end
+
+private fn heyx_cache_key(src)
+  return Crypto.sha256_text("heyx-frontend-v2\n" + src)
+end
+
+private fn heyx_try_cache_read(cache_path)
+  if !Files.file?(cache_path)
+    return nil
+  end
+  let raw = Files.read_text(cache_path)
+  if len(raw) == 0
+    return nil
+  end
+  let dec = Json.decode_result(raw)
+  if !dec.ok
+    return nil
+  end
+  let doc = dec.value
+  if type(doc) != 'object' or !has?(doc, 'schema') or doc.schema != 'heyx-lower-v1' or !has?(doc, 'code') or !has?(doc, 'spans')
+    return nil
+  end
+  return {ok: true, code: doc.code + '', spans: doc.spans, cache_hit: true}
+end
+
+private fn heyx_try_cache_write(cache_dir, cache_path, code, spans)
+  let ensured = Files.ensure_dir(cache_dir)
+  if !ensured.ok
+    return false
+  end
+  let payload = Json.encode({schema: 'heyx-lower-v1', code: code, spans: spans})
+  let wrote = Files.write_atomic(cache_path, payload)
+  return wrote.ok
+end
+
+# ---- 1:1 token span remapping ----
+
+private fn heyx_remap_span(span, orig_starts, gen_starts, spans, seg_idx_in)
+  let g_line = span.line
+  let g_col = span.column
+  let g_end_line = span.end_line
+  let g_end_col = span.end_column
+  if g_line < 1 or g_line > len(gen_starts) or len(spans) == 0
+    return {span: span, seg_idx: seg_idx_in}
+  end
+  let gen_b = gen_starts[g_line - 1] + (g_col - 1)
+  let gen_eb = gen_b
+  if g_end_line >= 1 and g_end_line <= len(gen_starts)
+    set gen_eb = gen_starts[g_end_line - 1] + (g_end_col - 1)
+  end
+  let s_idx = seg_idx_in
+  while s_idx + 1 < len(spans) and spans[s_idx][1] <= gen_b
+    set s_idx = s_idx + 1
+  end
+  let seg = spans[s_idx]
+  let orig_b = seg[2]
+  let orig_eb = seg[3]
+  if seg[4] == true
+    let rel_s = gen_b - seg[0]
+    let rel_e = gen_eb - seg[0]
+    if rel_s < 0
+      set rel_s = 0
+    end
+    if rel_e < rel_s
+      set rel_e = rel_s
+    end
+    set orig_b = seg[2] + rel_s
+    set orig_eb = seg[2] + rel_e
+    if orig_b > seg[3]
+      set orig_b = seg[3]
+    end
+    if orig_eb > seg[3]
+      set orig_eb = seg[3]
+    end
+  end
+  let lc_s = heyx_offset_to_lc(orig_starts, orig_b)
+  let lc_e = heyx_offset_to_lc(orig_starts, orig_eb)
+  return {span: {...span, line: lc_s.line, column: lc_s.column, end_line: lc_e.line, end_column: lc_e.column}, seg_idx: s_idx}
+end
+
+module HeyXFrontend
+  exposes file_path?, lower, lower_cached, remap_lexical, cache_dir_path forms: [:qualified]
+
+  fn file_path?(path)
+    let s = path + ''
+    return Text.ends_with?(s, '.heyx')
+  end
+
+  fn cache_dir_path()
+    return heyx_cache_dir()
+  end
+
+  fn lower(src)
+    let res = heyx_transpile_range(src, 0, len(src))
+    if !res.ok
+      return res
+    end
+    let fin = heyx_finalize_pieces(res.pieces)
+    return {ok: true, code: fin.code, spans: fin.spans, jsx_count: res.jsx_count, cache_hit: false}
+  end
+
+  fn lower_cached(src)
+    let cdir = heyx_cache_dir()
+    let cpath = Files.join(cdir, heyx_cache_key(src) + '.json')
+    let hit = heyx_try_cache_read(cpath)
+    if hit != nil
+      return hit
+    end
+    let res = HeyXFrontend.lower(src)
+    if !res.ok
+      return res
+    end
+    let _saved = heyx_try_cache_write(cdir, cpath, res.code, res.spans)
+    return res
+  end
+
+  fn remap_lexical(lexical, orig_src, gen_src, spans)
+    if len(spans) == 0
+      return lexical
+    end
+    let orig_starts = heyx_line_starts(orig_src)
+    let gen_starts = heyx_line_starts(gen_src)
+    let out_toks = []
+    let seg_idx = 0
+    for tok in lexical.tokens
+      if has?(tok, 'span') and tok.span != nil
+        let mapped = heyx_remap_span(tok.span, orig_starts, gen_starts, spans, seg_idx)
+        set seg_idx = mapped.seg_idx
+        set out_toks = push(out_toks, {...tok, span: mapped.span})
+      else
+        set out_toks = push(out_toks, tok)
+      end
+    end
+    return {...lexical, tokens: out_toks}
+  end
+end

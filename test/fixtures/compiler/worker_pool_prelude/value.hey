@@ -1,0 +1,32 @@
+import 'stdlib:Jobs'
+worker Double(message)
+  return message * 2
+end
+program
+  let args = argv()
+  let pool = Jobs.define('pool-prelude', Double, count: 1, capacity: 8, result_capacity: 8)
+  if args[0] == 'closed'
+    let closed = Workers.stop(pool)
+  end
+  let first = pool.enqueue(21)
+  let first_result = Jobs.result(pool, first, 5000)
+  says first.accepted
+  says first_result.status
+  if first_result.ok
+    says first_result.value
+  end
+  let second = Workers.enqueue(pool, 10)
+  let second_result = Jobs.result(pool, second, 5000)
+  says second.accepted
+  says second_result.status
+  if second_result.ok
+    says second_result.value
+  end
+  let receiver_status = pool.status()
+  let canonical_status = Workers.status(pool)
+  says receiver_status.kind
+  says canonical_status.name
+  if args[0] != 'closed'
+    says pool.stop()
+  end
+end

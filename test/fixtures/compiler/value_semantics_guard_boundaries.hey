@@ -1,0 +1,72 @@
+# Value-semantics guard, isolation boundaries: three lines per case (`case <family>|<route>`, guard, vacuity); each boundary needs BOTH cases so a receiver that silently did nothing fails its own case instead of making the sender's pass vacuously. Receiver lines print before sender lines because the program `join`s first.
+
+import 'stdlib:Jobs'
+actor payload_mutator
+  receive message
+  let derived = put(message.payload, 'z', 99)
+  says 'case actor-send|receiver-derives-from-payload'
+  says len(derived) == 4
+  says len(message.payload) == 3
+  exit
+end
+
+# State persistence: derive from the seed, keep it, derive again -- the shape an actor uses to carry state across messages.
+actor stateful_holder
+  receive message
+  let held = put(message.seed, 'z', 99)
+  let held_again = put(held, 'q', 1)
+  says 'case actor-state|actor-derives-then-derives-again'
+  says len(held_again) == 5
+  says len(message.seed) == 3
+  exit
+end
+
+# Keys must avoid every built-in property name: a key spelled `size` is shadowed and `record.size` never reads it (spec 973).
+worker PayloadWorker(message)
+  return {derived_len: len(put(message, 'z', 99)), payload_len: len(message)}
+end
+
+job PayloadJobs
+  worker PayloadWorker
+  count: 1
+  capacity: 8
+  result_capacity: 8
+end
+
+program
+  says 'case control|fixture-runs'
+  says true
+  says true
+
+  # ---- actor.send payload ----
+  let send_src = {a: 1, b: 2, c: 3}
+  let mutator = spawn payload_mutator
+  send mutator, {payload: send_src}
+  join mutator
+  says 'case actor-send|sender-binding-intact'
+  says to_json(send_src) == '{"a":1,"b":2,"c":3}'
+  says len(send_src) == 3
+
+  # ---- actor state ----
+  let state_src = {a: 1, b: 2, c: 3}
+  let holder = spawn stateful_holder
+  send holder, {seed: state_src}
+  join holder
+  says 'case actor-state|seed-binding-intact'
+  says to_json(state_src) == '{"a":1,"b":2,"c":3}'
+  says len(state_src) == 3
+
+  # ---- Jobs.enqueue payload: a named job CAN report back, so non-vacuity comes off the result ----
+  let job_src = {a: 1, b: 2, c: 3}
+  let receipt = PayloadJobs.enqueue(job_src)
+  let outcome = Jobs.result(PayloadJobs, receipt, 5000)
+  says 'case jobs-payload|worker-derives-from-payload'
+  says to_json(job_src) == '{"a":1,"b":2,"c":3}'
+  says get(outcome.value, 'derived_len') == 4
+
+  says 'case jobs-payload|worker-saw-the-unmodified-payload'
+  says get(outcome.value, 'payload_len') == 3
+  says get(outcome.value, 'derived_len') == 4
+
+  let stopped = PayloadJobs.stop()
+end

@@ -1,0 +1,22 @@
+spec 'mapping handles close explicitly while retained views remain valid'
+  expect stdout "build/mapping-handle-lifecycle.txt\ntrue\nmapped\nmapping\ntrue\ntrue\nmapped\nfalse\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Io'
+
+program
+  let path = 'build/mapping-handle-lifecycle.txt'
+  says Files.write_text(path, 'mapped-data')
+  let opened = Files.open_mapping(path)
+  says opened.ok
+  let mapping = opened.value
+  let view = mapping.mapping_slice(0, 6).value
+  says Bytes.decode(view, 'utf8')
+  says mapping.capabilities().value.kind
+  says mapping.close().ok
+  says mapping.closed?
+  says Bytes.decode(view, 'utf8')
+  says mapping.mapping_slice(0, 1).ok
+end

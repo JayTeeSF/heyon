@@ -1,0 +1,148 @@
+# Persistent singly linked lists; the empty list is nil and every update returns a new list retaining the old.
+
+private fn list_reverse_into(list, reversed)
+  let cur = list
+  let acc = reversed
+  while cur != nil
+    set acc = {kind: 'list_node', value: cur.value, next: acc}
+    set cur = cur.next
+  end
+  return acc
+end
+
+private fn list_append_reversed(reversed_left, right)
+  let cur = reversed_left
+  let acc = right
+  while cur != nil
+    set acc = {kind: 'list_node', value: cur.value, next: acc}
+    set cur = cur.next
+  end
+  return acc
+end
+
+module List
+  exposes empty forms: [:qualified]
+  exposes empty?, prepend, first, rest, from_array, to_array, reverse, append, concat, length, each, map, filter, reduce, find forms: [:qualified, :dotted]
+  fn empty()
+    return nil
+  end
+
+  fn empty?(list)
+    return list == nil
+  end
+
+  fn prepend(list, value)
+    return {kind: 'list_node', value: value, next: list}
+  end
+
+  fn first(list, fallback)
+    if list == nil
+      return fallback
+    end
+    return list.value
+  end
+
+  fn rest(list)
+    if list == nil
+      return nil
+    end
+    return list.next
+  end
+
+  fn from_array(values)
+    let acc = nil
+    let i = len(values) - 1
+    while i >= 0
+      set acc = {kind: 'list_node', value: values[i], next: acc}
+      set i = i - 1
+    end
+    return acc
+  end
+
+  fn to_array(list)
+    let out = []
+    let cur = list
+    while cur != nil
+      set out = push(out, cur.value)
+      set cur = cur.next
+    end
+    return out
+  end
+
+  fn reverse(list)
+    return list_reverse_into(list, nil)
+  end
+
+  fn append(list, value)
+    return list_append_reversed(
+      List.reverse(list),
+      {kind: 'list_node', value: value, next: nil}
+    )
+  end
+
+  fn concat(left, right)
+    return list_append_reversed(List.reverse(left), right)
+  end
+
+  fn length(list)
+    let count = 0
+    let cur = list
+    while cur != nil
+      set count = count + 1
+      set cur = cur.next
+    end
+    return count
+  end
+
+  fn each(list, callable)
+    let cur = list
+    while cur != nil
+      let ignored = callable(cur.value)
+      set cur = cur.next
+    end
+    return list
+  end
+
+  fn map(list, transform)
+    let rev = nil
+    let cur = list
+    while cur != nil
+      set rev = {kind: 'list_node', value: transform(cur.value), next: rev}
+      set cur = cur.next
+    end
+    return List.reverse(rev)
+  end
+
+  fn filter(list, predicate)
+    let rev = nil
+    let cur = list
+    while cur != nil
+      if predicate(cur.value)
+        set rev = {kind: 'list_node', value: cur.value, next: rev}
+      end
+      set cur = cur.next
+    end
+    return List.reverse(rev)
+  end
+
+  fn reduce(list, initial, reducer)
+    let acc = initial
+    let cur = list
+    while cur != nil
+      set acc = reducer(acc, cur.value)
+      set cur = cur.next
+    end
+    return acc
+  end
+
+  fn find(list, predicate, fallback)
+    let cur = list
+    while cur != nil
+      if predicate(cur.value)
+        return cur.value
+      end
+      set cur = cur.next
+    end
+    return fallback
+  end
+end

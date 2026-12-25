@@ -1,0 +1,25 @@
+spec 'process argv drains stdout and stderr concurrently'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let pressure = Process.run_argv([
+    '/bin/sh',
+    '-c',
+    'i=0; while [ "$i" -lt 6000 ]; do printf "stdout-%04d-abcdefghijklmnopqrstuvwxyz0123456789\\n" "$i"; printf "stderr-%04d-abcdefghijklmnopqrstuvwxyz0123456789\\n" "$i" >&2; i=$((i + 1)); done; printf "stdout-done\\n"; printf "stderr-done\\n" >&2'
+  ])
+  says pressure.ok
+  says Text.contains?(pressure.stdout, 'stdout-done')
+  says Text.contains?(pressure.stderr, 'stderr-done')
+
+  let with_env = Process.run_env_argv(
+    {HEY_CAPTURE_MARKER: 'captured'},
+    ['/bin/sh', '-c', 'printf "%s\\n" "$HEY_CAPTURE_MARKER"; printf "env-stderr\\n" >&2']
+  )
+  says with_env.ok
+  says Text.contains?(with_env.stdout, 'captured')
+  says Text.contains?(with_env.stderr, 'env-stderr')
+end

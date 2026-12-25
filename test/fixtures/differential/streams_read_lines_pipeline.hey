@@ -1,0 +1,32 @@
+# Lines read with Streams.read_line feed a Streams pipeline, with no import (ruling L-LAN-78), on both routes.
+import 'stdlib:Files'
+import 'stdlib:Streams'
+fn shout(line)
+  return line + '!'
+end
+
+fn long?(line)
+  return line.length > 3
+end
+
+fn read_lines(handle)
+  let lines = []
+  let done = false
+  while !done
+    let step = Streams.read_line(handle, 100)
+    if step.value.data != ''
+      set lines = [...lines, step.value.data]
+    end
+    set done = step.value.eof
+  end
+  return lines
+end
+
+program
+  let w = Files.write_text('build/streams_read_lines_pipeline.txt', "ada\nbo\ngrace\nlinus")
+  let handle = Files.open('build/streams_read_lines_pipeline.txt', 'read').value
+  let lines = read_lines(handle)
+  Files.close(handle)
+  says lines
+  says Streams.collect(Streams.map(Streams.filter(Streams.from(lines), long?, workers: 2), shout, workers: 2))
+end

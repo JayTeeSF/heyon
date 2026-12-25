@@ -1,0 +1,96 @@
+# `identity` fails on demand from a RUNTIME input (HEY_IF_INJECT_FAILURE=1), so the real compiled callee takes
+# its failure path inside `calls` at every optimisation level, inlined or not (source-level fault; no IR or
+# object edit -- coordinator ruling, Nov 6).
+fn identity(value)
+  if env_get('HEY_IF_INJECT_FAILURE') == '1'
+    fail 'if-branch call failure'
+  end
+  return value
+end
+fn early(flag, left, right)
+  if flag
+    return left
+  end
+  return right
+end
+fn live(flag, left, right)
+  let kept = left
+  if flag
+    return kept
+  else
+    return right
+  end
+end
+fn temporary(flag, left, right)
+  if flag
+    let discarded = right
+  else
+    let discarded = "temporary"
+  end
+  return left
+end
+fn nested(flag, inner, left, right)
+  if flag
+    if inner
+      return left
+    else
+      return right
+    end
+  else
+    return left
+  end
+end
+fn nested_early(flag, inner, left, right)
+  if flag
+    if inner
+      return left
+    end
+  end
+  return right
+end
+fn calls(flag, left, right)
+  let kept = left
+  if flag
+    return identity(kept)
+  else
+    return identity(right)
+  end
+end
+fn choose(flag, left, right)
+  if flag
+    return left
+  else
+    return right
+  end
+end
+fn scalar(flag, left, right)
+  if flag
+    return left
+  else
+    return right
+  end
+end
+fn scalar_continuation(flag, left, right)
+  if flag
+    let discarded = left
+  else
+    let discarded = right
+  end
+  return left
+end
+fn scalar_facts(flag)
+  let base = 2
+  if flag
+    return base + 3
+  else
+    return base + 4
+  end
+end
+fn scalar_frame(flag)
+  if flag
+    let discarded = "managed"
+    return 7
+  else
+    return 8
+  end
+end

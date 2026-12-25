@@ -1,0 +1,147 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "$(basename -- "$SCRIPT_DIR")" = "subcmds" ]; then
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+else
+  ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+fi
+. "$ROOT/bin/lib/hey-version-lib"
+VERSION="$(hey_version_current "$ROOT")"
+PATHS="examples specs/language tools stdlib"
+BACKENDS="llvm"
+OUT="$ROOT/build/backend-world-hang-probe"
+PER_ROW_TIMEOUT_SECONDS=60
+BUILD_TIMEOUT_SECONDS=20
+RUN_TIMEOUT_SECONDS=10
+MAX=0
+case "${1:-}" in
+  --help|-h|help)
+    cat <<'HELP'
+Hey backend-world hang probe
+
+Runs backend-world one source row at a time behind an outer wall-clock timeout.
+This is a diagnostic harness for isolating rows that stall before backend-world
+can classify them. It does not replace promotion-report.
+
+Usage:
+  ./bin/subcmds/heyon-backend-world-hang-probe [options]
+
+Options:
+  --paths "examples/foo.hey specs/language"  files/directories to scan
+  --backends "llvm"                          backend list passed to backend-world
+  --per-row-timeout-seconds N                 outer timeout per source row; default 60
+  --build-timeout-seconds N                   backend-world build timeout; default 20
+  --run-timeout-seconds N                     backend-world run timeout; default 10
+  --max N                                     max discovered files; default 0 means all
+  --out DIR                                   output directory
+  --version
+HELP
+    exit 0
+    ;;
+  --version)
+    printf '%s\n' "$VERSION"
+    exit 0
+    ;;
+esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --paths) shift; PATHS="${1:?missing paths}" ;;
+    --backends) shift; BACKENDS="${1:?missing backends}" ;;
+    --backend) shift; BACKENDS="${1:?missing backend}" ;;
+    --per-row-timeout-seconds|--timeout-seconds) shift; PER_ROW_TIMEOUT_SECONDS="${1:?missing timeout}" ;;
+    --build-timeout-seconds) shift; BUILD_TIMEOUT_SECONDS="${1:?missing build timeout}" ;;
+    --run-timeout-seconds) shift; RUN_TIMEOUT_SECONDS="${1:?missing run timeout}" ;;
+    --max) shift; MAX="${1:?missing max}" ;;
+    --out) shift; OUT="${1:?missing out dir}" ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$PER_ROW_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "--per-row-timeout-seconds must be a non-negative integer" >&2; exit 2 ;; esac
+case "$BUILD_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "--build-timeout-seconds must be a non-negative integer" >&2; exit 2 ;; esac
+case "$RUN_TIMEOUT_SECONDS" in ''|*[!0-9]*) echo "--run-timeout-seconds must be a non-negative integer" >&2; exit 2 ;; esac
+case "$MAX" in ''|*[!0-9]*) echo "--max must be a non-negative integer" >&2; exit 2 ;; esac
+cd "$ROOT"
+rm -rf "$OUT"
+mkdir -p "$OUT/rows"
+list_file="$OUT/files.list"
+: >"$list_file"
+for item in $PATHS; do
+  if [ -f "$ROOT/$item" ]; then
+    case "$item" in *.hey) printf '%s\n' "$item" >>"$list_file" ;; esac
+  elif [ -d "$ROOT/$item" ]; then
+    (cd "$ROOT" && find "$item" -type f -name '*.hey' | sort) >>"$list_file"
+  fi
+done
+awk '!seen[$0]++' "$list_file" >"$list_file.tmp" && mv "$list_file.tmp" "$list_file"
+discovered_count="$(wc -l <"$list_file" | tr -d ' ')"
+printf 'hang_probe_scope discovered=%s max=%s backends=%s per_row_timeout_seconds=%s build_timeout_seconds=%s run_timeout_seconds=%s paths=%s\n' "$discovered_count" "$MAX" "$BACKENDS" "$PER_ROW_TIMEOUT_SECONDS" "$BUILD_TIMEOUT_SECONDS" "$RUN_TIMEOUT_SECONDS" "$PATHS"
+if ! command -v timeout >/dev/null 2>&1 && ! command -v setsid >/dev/null 2>&1; then
+  echo 'hang_probe_error=timeout_or_setsid_command_missing' >&2
+  exit 2
+fi
+run_probe_timeout() {
+  seconds="$1"; shift
+  flag="$OUT/.timeout-$$"
+  rm -f "$flag"
+  if command -v setsid >/dev/null 2>&1; then
+    set +e
+    setsid "$@" &
+    pid=$!
+    (
+      sleep "$seconds"
+      if kill -0 "$pid" 2>/dev/null; then
+        : >"$flag"
+        kill -TERM -"$pid" 2>/dev/null || true
+        sleep 2
+        kill -KILL -"$pid" 2>/dev/null || true
+      fi
+    ) &
+    watchdog=$!
+    wait "$pid"
+    st=$?
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    if [ -f "$flag" ]; then rm -f "$flag"; return 124; fi
+    return "$st"
+  fi
+  timeout -k 2 "$seconds" "$@"
+}
+count=0
+timed_out=0
+failed=0
+ok=0
+while IFS= read -r src; do
+  [ -n "$src" ] || continue
+  count=$((count + 1))
+  if [ "$MAX" -gt 0 ] && [ "$count" -gt "$MAX" ]; then break; fi
+  safe="$(printf '%s' "$src" | tr '/.' '__')"
+  if [ "${#safe}" -gt 160 ]; then safe="$(printf '%s' "$safe" | cut -c1-120)_$(printf '%s' "$src" | cksum | tr ' ' '_' | cut -c1-16)"; fi
+  row_dir="$OUT/rows/$safe"
+  mkdir -p "$row_dir"
+  row_out="$row_dir/stdout.log"
+  row_err="$row_dir/stderr.log"
+  set +e
+  run_probe_timeout "$PER_ROW_TIMEOUT_SECONDS" "$ROOT/bin/subcmds/heyon-backend-world" --paths "$src" --backends "$BACKENDS" --jobs 1 --build-timeout-seconds "$BUILD_TIMEOUT_SECONDS" --run-timeout-seconds "$RUN_TIMEOUT_SECONDS" --out "$row_dir/world" >"$row_out" 2>"$row_err"
+  st=$?
+  set -e
+  if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then
+    timed_out=$((timed_out + 1))
+    printf 'hang_probe_row source=%s status=timed_out exit=%s stdout=%s stderr=%s\n' "$src" "$st" "$row_out" "$row_err"
+  elif [ "$st" -ne 0 ]; then
+    failed=$((failed + 1))
+    note="$(awk '/problem_row=|backend_summary=|backend_correctness=|unsupported|error|failed/ {print; exit}' "$row_out" "$row_err" 2>/dev/null | tr '\t' ' ' | cut -c1-160)"
+    [ -n "$note" ] || note="backend-world exited nonzero"
+    printf 'hang_probe_row source=%s status=failed exit=%s note=%s stdout=%s stderr=%s\n' "$src" "$st" "$note" "$row_out" "$row_err"
+  else
+    ok=$((ok + 1))
+    summary="$(awk '/backend_summary=/ {print; exit}' "$row_out" 2>/dev/null | tr '\t' ' ' | cut -c1-160)"
+    [ -n "$summary" ] || summary="ok"
+    printf 'hang_probe_row source=%s status=ok %s\n' "$src" "$summary"
+  fi
+done <"$list_file"
+status=ok
+if [ "$timed_out" -ne 0 ] || [ "$failed" -ne 0 ]; then status=nok; fi
+printf 'hang_probe_summary status=%s checked=%s ok=%s timed_out=%s failed=%s out=%s\n' "$status" "$count" "$ok" "$timed_out" "$failed" "$OUT"
+[ "$status" = ok ]

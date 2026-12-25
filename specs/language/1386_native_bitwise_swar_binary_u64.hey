@@ -1,0 +1,57 @@
+spec 'native i64 bitwise shifts SWAR helpers and 64-bit Binary reads match across lanes'
+  expect stdout "-4\n-5\n255\n-256\n305397760\n-1\n9223372036854775808\n18446744073709551616\n-17.0\n64\n63\n4\n64\n0\n63\n64\n32\n578437695752307201\n1\n-1\n15\n8589934593\n72623859790382856\n578437695752307201\n72623859790382856\n-1\n-1\n18446744073709551615\n18446744073709551615\n"
+end
+
+import 'stdlib:Bits'
+import 'stdlib:Binary'
+
+fn shift_guarded(x, k)
+  let xi = x.to_i
+  let ki = k.to_i
+  if ki >= 0 and ki <= 62
+    return (xi & 0xffff) << ki
+  end
+  return -1
+end
+
+fn float_mix(a, b)
+  let ai = a.to_i
+  let bi = b.to_i
+  return to_f(ai) + bi.to_f / 4.0
+end
+
+program
+  says (-8 >> 1)
+  says (-9 >> 1)
+  says (-1 & 255)
+  says (-1 ^ 255)
+  says shift_guarded(0x1234, 16)
+  says shift_guarded(0x1234, 63)
+  says (1 << 63)
+  says ((1 << 63) << 1)
+  says float_mix(-42, 100)
+  says Bits.ctz64(0)
+  says Bits.ctz64(-9223372036854775808)
+  says Bits.ctz64(48)
+  says Bits.clz64(0)
+  says Bits.clz64(-1)
+  says Bits.clz64(1)
+  says Bits.popcount64(-1)
+  says Bits.popcount64(0x0123456789abcdef)
+  says Bits.bswap64(0x0102030405060708)
+  says Bits.u64_add(-1, 2)
+  says Bits.u64_sub(1, 2)
+  says Bits.u64_shr(-1, 60)
+  says Bits.u64_mul(0x100000001, 0x100000001)
+
+  let b1 = Binary.from_integers([1, 2, 3, 4, 5, 6, 7, 8])
+  says Binary.read_i64_be(b1, 0)
+  says Binary.read_i64_le(b1, 0)
+  says Binary.read_u64_be(b1, 0)
+
+  let b2 = Binary.from_integers([255, 255, 255, 255, 255, 255, 255, 255])
+  says Binary.read_i64_le(b2, 0)
+  says Binary.read_i64_be(b2, 0)
+  says Binary.read_u64_le(b2, 0)
+  says Binary.read_u64_be(b2, 0)
+end

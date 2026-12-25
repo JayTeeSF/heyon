@@ -1,0 +1,74 @@
+# Rebinding a parameter is LOCAL (value semantics); every `says` after a call re-reads the CALLER's binding, which is the half that used to be corrupted, so keep those paired reads and the spread of boxed shapes.
+
+fn obj_put(o)
+  set o = put(o, 'x', 1)
+  return o
+end
+
+fn obj_spread(o)
+  set o = {...o, 'y': 2}
+  return o
+end
+
+fn arr_spread(a)
+  set a = [...a, 9]
+  return a
+end
+
+fn str_concat(s)
+  set s = s + '!'
+  return s
+end
+
+fn branch_rebind(o, flag)
+  if flag
+    set o = put(o, 'hot', 1)
+  end
+  return o
+end
+
+fn self_assign(o)
+  set o = o
+  return o
+end
+
+fn twice(o)
+  set o = put(o, 'first', 1)
+  set o = put(o, 'second', 2)
+  return o
+end
+
+fn read_only(o)
+  return get(o, 'a')
+end
+
+program
+  let doc = {'a': 1}
+  says to_json(obj_put(doc))
+  says to_json(doc)
+  says to_json(obj_spread(doc))
+  says to_json(doc)
+
+  let list = [1, 2]
+  says to_json(arr_spread(list))
+  says to_json(list)
+
+  let word = 'hi'
+  says str_concat(word)
+  says word
+
+  says to_json(branch_rebind(doc, true))
+  says to_json(doc)
+  says to_json(branch_rebind(doc, false))
+  says to_json(doc)
+
+  says to_json(self_assign(doc))
+  says to_json(doc)
+
+  says to_json(twice(doc))
+  says to_json(doc)
+
+  # Negative control: a param that is only READ acquires no owned-shadow slot, so this route's emitted bytes are unchanged.
+  says read_only(doc)
+  says to_json(doc)
+end

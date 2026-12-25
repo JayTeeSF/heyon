@@ -1,0 +1,18 @@
+# max_requests must stay OMITTED (=> -1): an infinite Web.serve is the only shape that arms the stage-(d) longevity monitor in regression_web_kill_pressure_ceiling.sh.
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module KillPressureFixture
+  fn health(request)
+    return Web.text('ok ' + Web.path(request))
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/health', KillPressureFixture.health)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  says 'fixture-armed'
+  let served = Web.serve(routes, {listener: listener, workers: 1, read_timeout_ms: 1000})
+  says 'fixture-returned'
+end

@@ -1,0 +1,25 @@
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Peer()
+  receive rec
+  says 'peer: received record, name=' + rec['name']
+  exit
+end
+
+program
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let info = Result.value(lr)
+  let port = info['local_address']['port']
+  let sock = Result.value(Net.connect('127.0.0.1', port, {}))
+  let rec = {name: 'peer-record', socket: sock}
+  let w = spawn Peer()
+  send w, rec
+  join w
+  says 'main: nested handle was NOT auto-moved (top-level only in v1)'
+  let r = Io.set_timeout(sock, 500)
+  says 'main: source socket is still usable (set_timeout ok) -> not poisoned, not transferred'
+  Io.close(sock)
+  says 'main: closed the still-owned socket'
+end

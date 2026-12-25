@@ -1,0 +1,27 @@
+spec 'Markdown.to_html keeps a backslash-escaped & literal in a link destination, a link title and a code info string'
+  expect stdout "ok text\nok destination and title\nok reference definition\nok image\nok info string\n"
+end
+
+# CommonMark: a backslash before ASCII punctuation makes it a literal character, so \&amp; is the five characters
+# "&amp;", never the entity, and in an attribute that & is written &amp;. Entity references written without the
+# backslash stay entities. Each case is the exact HTML CommonMark gives; a failing case prints the HTML it got.
+
+import 'stdlib:Markdown'
+
+fn check(name, markdown, expected)
+  let html = Markdown.to_html(markdown)
+  if html == expected
+    says 'ok ' + name
+  else
+    says 'FAIL ' + name
+    says html
+  end
+end
+
+program
+  check('text', "\\&amp; and &amp;", "<p>&amp;amp; and &amp;</p>\n")
+  check('destination and title', "[a](\\&amp;x \"t\\&amp;\") [b](&amp;y \"&amp;\")", "<p><a href=\"&amp;amp;x\" title=\"t&amp;amp;\">a</a> <a href=\"&amp;y\" title=\"&amp;\">b</a></p>\n")
+  check('reference definition', "[c][r]\n\n[r]: <\\&amp;z> \"\\&amp;\"", "<p><a href=\"&amp;amp;z\" title=\"&amp;amp;\">c</a></p>\n")
+  check('image', "![i](\\&amp;p.png)", "<p><img src=\"&amp;amp;p.png\" alt=\"i\" /></p>\n")
+  check('info string', "```\\&amp;\nx\n```", "<pre><code class=\"language-&amp;amp;\">x\n</code></pre>\n")
+end

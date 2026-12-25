@@ -1,0 +1,92 @@
+spec 'the candidate tokenizer owns complete interpolation lexical boundaries'
+  expect stdout "PASS: tokenizer interpolation boundaries\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:Text'
+
+fn require_interpolation_token(token, expected_kind, expected_text, start_line, start_column, end_line, end_column)
+  if token.kind != expected_kind
+    fail 'expected ' + expected_kind + ', got ' + token.kind + ' for ' + token.text
+  end
+  if token.text != expected_text
+    fail 'unexpected token text for ' + expected_kind + ': ' + token.text
+  end
+  if token.span.line != start_line or token.span.column != start_column
+    fail 'unexpected start span for ' + expected_kind
+  end
+  if token.span.end_line != end_line or token.span.end_column != end_column
+    fail 'unexpected end span for ' + expected_kind
+  end
+  if has?(token, 'precedence') or has?(token, 'type') or has?(token, 'binding')
+    fail 'interpolation token leaked parser, type, or resolver facts'
+  end
+  return true
+end
+
+program
+  let nested = read_source_text_into_tokens('"outer #{get({name: "Ada"}, "name")}"')
+  require_interpolation_token(nested[0], 'STRING_START', '"', 1, 1, 1, 2)
+  require_interpolation_token(nested[1], 'STRING_TEXT', 'outer ', 1, 2, 1, 8)
+  require_interpolation_token(nested[2], 'INTERPOLATION_START', '#{', 1, 8, 1, 10)
+  require_interpolation_token(nested[3], 'IDENTIFIER', 'get', 1, 10, 1, 13)
+  require_interpolation_token(nested[5], 'LEFT_BRACE', '{', 1, 14, 1, 15)
+  require_interpolation_token(nested[9], 'RIGHT_BRACE', '}', 1, 26, 1, 27)
+  require_interpolation_token(nested[12], 'RIGHT_PAREN', ')', 1, 35, 1, 36)
+  require_interpolation_token(nested[13], 'INTERPOLATION_END', '}', 1, 36, 1, 37)
+  require_interpolation_token(nested[14], 'STRING_END', '"', 1, 37, 1, 38)
+  require_interpolation_token(nested[15], 'EOF', '', 1, 38, 1, 38)
+
+  let multiple = read_source_text_into_tokens('"a #{x} b #{y}"')
+  if multiple[0].kind != 'STRING_START' or multiple[2].kind != 'INTERPOLATION_START' or multiple[4].kind != 'INTERPOLATION_END'
+    fail 'first interpolation boundary is incomplete'
+  end
+  if multiple[6].kind != 'INTERPOLATION_START' or multiple[8].kind != 'INTERPOLATION_END' or multiple[9].kind != 'STRING_END'
+    fail 'second interpolation boundary is incomplete'
+  end
+
+  let escaped_source = '"literal ' + "\\" + '#{name}"'
+  let escaped = read_source_text_into_tokens(escaped_source)
+  if len(escaped) != 2 or escaped[0].kind != 'STRING' or escaped[0].text != escaped_source
+    fail 'escaped interpolation marker must stay inside one ordinary string token'
+  end
+
+  let raw_source = "'" + 'raw #{name}' + "'"
+  let raw = read_source_text_into_tokens(raw_source)
+  if len(raw) != 2 or raw[0].kind != 'STRING' or raw[0].text != raw_source
+    fail 'single-quoted strings must remain raw'
+  end
+
+  let triple_source = '"""Hello #{name}' + "\n" + 'line #{count}"""'
+  let triple = read_source_text_into_tokens(triple_source)
+  require_interpolation_token(triple[0], 'STRING_START', '"""', 1, 1, 1, 4)
+  require_interpolation_token(triple[1], 'STRING_TEXT', 'Hello ', 1, 4, 1, 10)
+  require_interpolation_token(triple[5], 'STRING_TEXT', "\nline ", 1, 17, 2, 6)
+  require_interpolation_token(triple[9], 'STRING_END', '"""', 2, 14, 2, 17)
+  require_interpolation_token(triple[10], 'EOF', '', 2, 17, 2, 17)
+
+  let raw_triple_source = "'''" + 'raw #{name}' + "'''"
+  let raw_triple = read_source_text_into_tokens(raw_triple_source)
+  if len(raw_triple) != 2 or raw_triple[0].kind != 'STRING' or raw_triple[0].text != raw_triple_source
+    fail 'triple single-quoted strings must remain raw'
+  end
+
+  let unterminated = read_source_text_into_tokens('"unterminated #{name"')
+  require_interpolation_token(unterminated[0], 'STRING_START', '"', 1, 1, 1, 2)
+  require_interpolation_token(unterminated[1], 'STRING_TEXT', 'unterminated ', 1, 2, 1, 15)
+  require_interpolation_token(unterminated[2], 'INTERPOLATION_START', '#{', 1, 15, 1, 17)
+  require_interpolation_token(unterminated[3], 'UNTERMINATED_INTERPOLATION', 'name"', 1, 17, 1, 22)
+  require_interpolation_token(unterminated[4], 'EOF', '', 1, 22, 1, 22)
+
+  let long_text = Text.repeat('a', 20000)
+  let long_source = '"' + long_text + ' #{x}"'
+  let long_tokens = read_source_text_into_tokens(long_source)
+  if len(long_tokens) != 7 or long_tokens[1].kind != 'STRING_TEXT' or len(long_tokens[1].text) != 20001
+    fail 'large interpolated string must tokenize with bounded-stack storage'
+  end
+  if long_tokens[2].kind != 'INTERPOLATION_START' or long_tokens[4].kind != 'INTERPOLATION_END'
+    fail 'large interpolated string lost its expression boundaries'
+  end
+
+  says 'PASS: tokenizer interpolation boundaries'
+end

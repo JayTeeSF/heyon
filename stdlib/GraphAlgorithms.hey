@@ -1,0 +1,835 @@
+import 'stdlib:AdjacencyList'
+import 'stdlib:AdjacencyMatrix'
+import 'stdlib:Dictionary'
+import 'stdlib:DSU'
+import 'stdlib:Matrix'
+import 'stdlib:PriorityQueue'
+import 'stdlib:Queue'
+import 'stdlib:Set'
+import 'stdlib:Sorting'
+
+# Traversal, shortest-path, ordering, heuristic-search, all-pairs, and MST algorithms over the adjacency representations.
+
+private fn graph_algorithms_enqueue_neighbors(queue, neighbors, index)
+  if index >= len(neighbors)
+    return queue
+  end
+  return graph_algorithms_enqueue_neighbors(
+    Queue.enqueue(queue, neighbors[index].to),
+    neighbors,
+    index + 1
+  )
+end
+
+private fn graph_algorithms_bfs_loop(graph, queue, visited, order)
+  let removed = Queue.dequeue(queue, nil)
+  if !removed.found
+    return order
+  end
+  let vertex = removed.value
+  if Set.includes?(visited, vertex)
+    return graph_algorithms_bfs_loop(graph, removed.queue, visited, order)
+  end
+  let next_visited = Set.add(visited, vertex)
+  let next_queue = graph_algorithms_enqueue_neighbors(
+    removed.queue,
+    AdjacencyList.neighbors(graph, vertex),
+    0
+  )
+  return graph_algorithms_bfs_loop(
+    graph,
+    next_queue,
+    next_visited,
+    push(order, vertex)
+  )
+end
+
+private fn graph_algorithms_dfs_neighbors(graph, neighbors, index, visited, order)
+  if index >= len(neighbors)
+    return {visited: visited, order: order}
+  end
+  let traversed = graph_algorithms_dfs_visit(graph, neighbors[index].to, visited, order)
+  return graph_algorithms_dfs_neighbors(
+    graph,
+    neighbors,
+    index + 1,
+    traversed.visited,
+    traversed.order
+  )
+end
+
+private fn graph_algorithms_dfs_visit(graph, vertex, visited, order)
+  if Set.includes?(visited, vertex)
+    return {visited: visited, order: order}
+  end
+  let next_visited = Set.add(visited, vertex)
+  let next_order = push(order, vertex)
+  return graph_algorithms_dfs_neighbors(
+    graph,
+    AdjacencyList.neighbors(graph, vertex),
+    0,
+    next_visited,
+    next_order
+  )
+end
+
+private fn graph_algorithms_relax_dijkstra(neighbors, index, current, current_distance, queue, distances, previous, settled)
+  if index >= len(neighbors)
+    return {queue: queue, distances: distances, previous: previous}
+  end
+  let edge = neighbors[index]
+  if Set.includes?(settled, edge.to)
+    return graph_algorithms_relax_dijkstra(
+      neighbors,
+      index + 1,
+      current,
+      current_distance,
+      queue,
+      distances,
+      previous,
+      settled
+    )
+  end
+  let candidate = current_distance + edge.weight
+  let known = Dictionary.get(distances, edge.to, nil)
+  if known == nil or candidate < known
+    return graph_algorithms_relax_dijkstra(
+      neighbors,
+      index + 1,
+      current,
+      current_distance,
+      PriorityQueue.enqueue(queue, edge.to, candidate),
+      Dictionary.put(distances, edge.to, candidate),
+      Dictionary.put(previous, edge.to, current),
+      settled
+    )
+  end
+  return graph_algorithms_relax_dijkstra(
+    neighbors,
+    index + 1,
+    current,
+    current_distance,
+    queue,
+    distances,
+    previous,
+    settled
+  )
+end
+
+private fn graph_algorithms_dijkstra_loop(graph, queue, distances, previous, settled)
+  let removed = PriorityQueue.dequeue(queue, nil)
+  if !removed.found
+    return {distances: distances, previous: previous, settled: settled}
+  end
+  let vertex = removed.value
+  if Set.includes?(settled, vertex)
+    return graph_algorithms_dijkstra_loop(
+      graph,
+      removed.queue,
+      distances,
+      previous,
+      settled
+    )
+  end
+  let known = Dictionary.get(distances, vertex, nil)
+  if known == nil
+    return graph_algorithms_dijkstra_loop(
+      graph,
+      removed.queue,
+      distances,
+      previous,
+      settled
+    )
+  end
+  let next_settled = Set.add(settled, vertex)
+  let relaxed = graph_algorithms_relax_dijkstra(
+    AdjacencyList.neighbors(graph, vertex),
+    0,
+    vertex,
+    known,
+    removed.queue,
+    distances,
+    previous,
+    next_settled
+  )
+  return graph_algorithms_dijkstra_loop(
+    graph,
+    relaxed.queue,
+    relaxed.distances,
+    relaxed.previous,
+    next_settled
+  )
+end
+
+private fn graph_algorithms_path_reverse(previous, start_vertex)
+  let rev = [start_vertex]
+  let parent = Dictionary.get(previous, start_vertex, nil)
+  while parent != nil
+    set rev = push(rev, parent)
+    set parent = Dictionary.get(previous, parent, nil)
+  end
+  let out = []
+  let i = len(rev) - 1
+  while i >= 0
+    set out = push(out, rev[i])
+    set i = i - 1
+  end
+  return out
+end
+
+private fn graph_algorithms_directed_edges(graph, vertices)
+  let out = []
+  let vi = 0
+  let vn = len(vertices)
+  while vi < vn
+    let from = vertices[vi]
+    let neighbors = AdjacencyList.neighbors(graph, from)
+    let ni = 0
+    let nn = len(neighbors)
+    while ni < nn
+      let edge = neighbors[ni]
+      set out = push(out, {from: from, to: edge.to, weight: edge.weight})
+      set ni = ni + 1
+    end
+    set vi = vi + 1
+  end
+  return out
+end
+
+private fn graph_algorithms_bellman_relax_edges(edges, index, distances, previous, changed)
+  if index >= len(edges)
+    return {distances: distances, previous: previous, changed: changed}
+  end
+  let edge = edges[index]
+  let from_distance = Dictionary.get(distances, edge.from, nil)
+  if from_distance == nil
+    return graph_algorithms_bellman_relax_edges(
+      edges,
+      index + 1,
+      distances,
+      previous,
+      changed
+    )
+  end
+  let candidate = from_distance + edge.weight
+  let known = Dictionary.get(distances, edge.to, nil)
+  if known == nil or candidate < known
+    return graph_algorithms_bellman_relax_edges(
+      edges,
+      index + 1,
+      Dictionary.put(distances, edge.to, candidate),
+      Dictionary.put(previous, edge.to, edge.from),
+      true
+    )
+  end
+  return graph_algorithms_bellman_relax_edges(
+    edges,
+    index + 1,
+    distances,
+    previous,
+    changed
+  )
+end
+
+private fn graph_algorithms_bellman_passes(edges, remaining, distances, previous)
+  if remaining <= 0
+    return {distances: distances, previous: previous}
+  end
+  let relaxed = graph_algorithms_bellman_relax_edges(
+    edges,
+    0,
+    distances,
+    previous,
+    false
+  )
+  if !relaxed.changed
+    return {distances: relaxed.distances, previous: relaxed.previous}
+  end
+  return graph_algorithms_bellman_passes(
+    edges,
+    remaining - 1,
+    relaxed.distances,
+    relaxed.previous
+  )
+end
+
+private fn graph_algorithms_floyd_diagonal(matrix, index)
+  if index >= matrix.row_count
+    return matrix
+  end
+  let current = Matrix.at(matrix, index, index, nil)
+  if current == nil or current > 0
+    return graph_algorithms_floyd_diagonal(
+      Matrix.put(matrix, index, index, 0),
+      index + 1
+    )
+  end
+  return graph_algorithms_floyd_diagonal(
+    Matrix.put(matrix, index, index, current),
+    index + 1
+  )
+end
+
+private fn graph_algorithms_floyd_columns(matrix, k, i, j)
+  if j >= matrix.columns
+    return matrix
+  end
+  let through_left = Matrix.at(matrix, i, k, nil)
+  let through_right = Matrix.at(matrix, k, j, nil)
+  if through_left == nil or through_right == nil
+    return graph_algorithms_floyd_columns(matrix, k, i, j + 1)
+  end
+  let candidate = through_left + through_right
+  let current = Matrix.at(matrix, i, j, nil)
+  if current == nil or candidate < current
+    return graph_algorithms_floyd_columns(
+      Matrix.put(matrix, i, j, candidate),
+      k,
+      i,
+      j + 1
+    )
+  end
+  return graph_algorithms_floyd_columns(matrix, k, i, j + 1)
+end
+
+private fn graph_algorithms_floyd_rows(matrix, k, i)
+  if i >= matrix.row_count
+    return matrix
+  end
+  return graph_algorithms_floyd_rows(
+    graph_algorithms_floyd_columns(matrix, k, i, 0),
+    k,
+    i + 1
+  )
+end
+
+private fn graph_algorithms_floyd_layers(matrix, k)
+  if k >= matrix.row_count
+    return matrix
+  end
+  return graph_algorithms_floyd_layers(
+    graph_algorithms_floyd_rows(matrix, k, 0),
+    k + 1
+  )
+end
+
+private fn graph_algorithms_indegrees_vertices(vertices, index, indegrees)
+  if index >= len(vertices)
+    return indegrees
+  end
+  return graph_algorithms_indegrees_vertices(
+    vertices,
+    index + 1,
+    Dictionary.put(indegrees, vertices[index], 0)
+  )
+end
+
+private fn graph_algorithms_indegrees_edges(edges, index, indegrees)
+  if index >= len(edges)
+    return indegrees
+  end
+  let edge = edges[index]
+  return graph_algorithms_indegrees_edges(
+    edges,
+    index + 1,
+    Dictionary.put(
+      indegrees,
+      edge.to,
+      Dictionary.get(indegrees, edge.to, 0) + 1
+    )
+  )
+end
+
+private fn graph_algorithms_enqueue_zero_indegrees(vertices, indegrees, index, queue)
+  if index >= len(vertices)
+    return queue
+  end
+  if Dictionary.get(indegrees, vertices[index], 0) == 0
+    return graph_algorithms_enqueue_zero_indegrees(
+      vertices,
+      indegrees,
+      index + 1,
+      Queue.enqueue(queue, vertices[index])
+    )
+  end
+  return graph_algorithms_enqueue_zero_indegrees(
+    vertices,
+    indegrees,
+    index + 1,
+    queue
+  )
+end
+
+private fn graph_algorithms_topological_neighbors(neighbors, index, indegrees, queue)
+  if index >= len(neighbors)
+    return {indegrees: indegrees, queue: queue}
+  end
+  let vertex = neighbors[index].to
+  let degree = Dictionary.get(indegrees, vertex, 0) - 1
+  let next_indegrees = Dictionary.put(indegrees, vertex, degree)
+  if degree == 0
+    return graph_algorithms_topological_neighbors(
+      neighbors,
+      index + 1,
+      next_indegrees,
+      Queue.enqueue(queue, vertex)
+    )
+  end
+  return graph_algorithms_topological_neighbors(
+    neighbors,
+    index + 1,
+    next_indegrees,
+    queue
+  )
+end
+
+private fn graph_algorithms_topological_loop(graph, queue, indegrees, order)
+  let removed = Queue.dequeue(queue, nil)
+  if !removed.found
+    return order
+  end
+  let next = graph_algorithms_topological_neighbors(
+    AdjacencyList.neighbors(graph, removed.value),
+    0,
+    indegrees,
+    removed.queue
+  )
+  return graph_algorithms_topological_loop(
+    graph,
+    next.queue,
+    next.indegrees,
+    push(order, removed.value)
+  )
+end
+
+private fn graph_algorithms_a_star_relax(graph, neighbors, index, current, goal, heuristic, current_score, queue, scores, previous, closed)
+  if index >= len(neighbors)
+    return {queue: queue, scores: scores, previous: previous}
+  end
+  let edge = neighbors[index]
+  let next_queue = queue
+  let next_scores = scores
+  let next_previous = previous
+  if !Set.includes?(closed, edge.to)
+    let candidate = current_score + edge.weight
+    let known = Dictionary.get(scores, edge.to, nil)
+    if known == nil or candidate < known
+      set next_queue = PriorityQueue.enqueue(queue, edge.to, candidate + heuristic(edge.to, goal))
+      set next_scores = Dictionary.put(scores, edge.to, candidate)
+      set next_previous = Dictionary.put(previous, edge.to, current)
+    end
+  end
+  return graph_algorithms_a_star_relax(graph, neighbors, index + 1, current, goal, heuristic, current_score, next_queue, next_scores, next_previous, closed)
+end
+
+private fn graph_algorithms_a_star_loop(graph, goal, heuristic, queue, scores, previous, closed)
+  let removed = PriorityQueue.dequeue(queue, nil)
+  if !removed.found
+    return {found: false, distances: scores, previous: previous}
+  end
+  let vertex = removed.value
+  if Set.includes?(closed, vertex)
+    return graph_algorithms_a_star_loop(
+      graph,
+      goal,
+      heuristic,
+      removed.queue,
+      scores,
+      previous,
+      closed
+    )
+  end
+  if vertex == goal
+    return {found: true, distances: scores, previous: previous}
+  end
+  let next_closed = Set.add(closed, vertex)
+  let relaxed = graph_algorithms_a_star_relax(
+    graph,
+    AdjacencyList.neighbors(graph, vertex),
+    0,
+    vertex,
+    goal,
+    heuristic,
+    Dictionary.get(scores, vertex, 0),
+    removed.queue,
+    scores,
+    previous,
+    next_closed
+  )
+  return graph_algorithms_a_star_loop(
+    graph,
+    goal,
+    heuristic,
+    relaxed.queue,
+    relaxed.scores,
+    relaxed.previous,
+    next_closed
+  )
+end
+
+private fn graph_algorithms_greedy_enqueue(neighbors, index, goal, heuristic, queue, previous, from, visited)
+  if index >= len(neighbors)
+    return {queue: queue, previous: previous}
+  end
+  let to = neighbors[index].to
+  if Set.includes?(visited, to) or Dictionary.includes?(previous, to)
+    return graph_algorithms_greedy_enqueue(
+      neighbors,
+      index + 1,
+      goal,
+      heuristic,
+      queue,
+      previous,
+      from,
+      visited
+    )
+  end
+  return graph_algorithms_greedy_enqueue(
+    neighbors,
+    index + 1,
+    goal,
+    heuristic,
+    PriorityQueue.enqueue(queue, to, heuristic(to, goal)),
+    Dictionary.put(previous, to, from),
+    from,
+    visited
+  )
+end
+
+private fn graph_algorithms_greedy_loop(graph, goal, heuristic, queue, previous, visited)
+  let removed = PriorityQueue.dequeue(queue, nil)
+  if !removed.found
+    return {found: false, previous: previous}
+  end
+  let vertex = removed.value
+  if Set.includes?(visited, vertex)
+    return graph_algorithms_greedy_loop(
+      graph,
+      goal,
+      heuristic,
+      removed.queue,
+      previous,
+      visited
+    )
+  end
+  if vertex == goal
+    return {found: true, previous: previous}
+  end
+  let next_visited = Set.add(visited, vertex)
+  let next = graph_algorithms_greedy_enqueue(
+    AdjacencyList.neighbors(graph, vertex),
+    0,
+    goal,
+    heuristic,
+    removed.queue,
+    previous,
+    vertex,
+    next_visited
+  )
+  return graph_algorithms_greedy_loop(
+    graph,
+    goal,
+    heuristic,
+    next.queue,
+    next.previous,
+    next_visited
+  )
+end
+
+private fn graph_algorithms_edge_weight_compare(left, right)
+  if left.weight < right.weight
+    return -1
+  end
+  if left.weight > right.weight
+    return 1
+  end
+  return 0
+end
+
+private fn graph_algorithms_vertex_index(vertices, vertex, index)
+  if index >= len(vertices)
+    return -1
+  end
+  if vertices[index] == vertex
+    return index
+  end
+  return graph_algorithms_vertex_index(vertices, vertex, index + 1)
+end
+
+private fn graph_algorithms_kruskal_edges(edges, vertices, index, dsu, selected, total)
+  if index >= len(edges) or len(selected) + 1 >= len(vertices)
+    return {edges: selected, total_weight: total, dsu: dsu}
+  end
+  let edge = edges[index]
+  let left = graph_algorithms_vertex_index(vertices, edge.from, 0)
+  let right = graph_algorithms_vertex_index(vertices, edge.to, 0)
+  if left >= 0 and right >= 0
+    if !DSU.connected?(dsu, left, right)
+      return graph_algorithms_kruskal_edges(
+        edges,
+        vertices,
+        index + 1,
+        DSU.union(dsu, left, right),
+        push(selected, edge),
+        total + edge.weight
+      )
+    end
+  end
+  return graph_algorithms_kruskal_edges(
+    edges,
+    vertices,
+    index + 1,
+    dsu,
+    selected,
+    total
+  )
+end
+
+private fn graph_algorithms_prim_enqueue(from, neighbors, index, queue, visited)
+  if index >= len(neighbors)
+    return queue
+  end
+  let edge = neighbors[index]
+  if !Set.includes?(visited, edge.to)
+    return graph_algorithms_prim_enqueue(
+      from,
+      neighbors,
+      index + 1,
+      PriorityQueue.enqueue(
+        queue,
+        {from: from, to: edge.to, weight: edge.weight},
+        edge.weight
+      ),
+      visited
+    )
+  end
+  return graph_algorithms_prim_enqueue(
+    from,
+    neighbors,
+    index + 1,
+    queue,
+    visited
+  )
+end
+
+private fn graph_algorithms_prim_loop(graph, queue, visited, selected, total)
+  let removed = PriorityQueue.dequeue(queue, nil)
+  if !removed.found
+    return {edges: selected, total_weight: total, visited: visited}
+  end
+  let edge = removed.value
+  if Set.includes?(visited, edge.to)
+    return graph_algorithms_prim_loop(
+      graph,
+      removed.queue,
+      visited,
+      selected,
+      total
+    )
+  end
+  let next_visited = Set.add(visited, edge.to)
+  let next_queue = graph_algorithms_prim_enqueue(
+    edge.to,
+    AdjacencyList.neighbors(graph, edge.to),
+    0,
+    removed.queue,
+    next_visited
+  )
+  return graph_algorithms_prim_loop(
+    graph,
+    next_queue,
+    next_visited,
+    push(selected, edge),
+    total + edge.weight
+  )
+end
+
+module GraphAlgorithms
+  exposes breadth_first, bfs, depth_first, dfs, dijkstra, bellman_ford, distance, path_to, floyd_warshall, topological_sort, a_star, greedy_best_first, kruskal, prim forms: [:qualified, :dotted]
+  fn breadth_first(graph, start)
+    if !AdjacencyList.includes_vertex?(graph, start)
+      return []
+    end
+    return graph_algorithms_bfs_loop(
+      graph,
+      Queue.enqueue(Queue.empty(), start),
+      Set.empty(),
+      []
+    )
+  end
+
+  fn bfs(graph, start)
+    return GraphAlgorithms.breadth_first(graph, start)
+  end
+
+  fn depth_first(graph, start)
+    if !AdjacencyList.includes_vertex?(graph, start)
+      return []
+    end
+    return graph_algorithms_dfs_visit(graph, start, Set.empty(), []).order
+  end
+
+  fn dfs(graph, start)
+    return GraphAlgorithms.depth_first(graph, start)
+  end
+
+  fn dijkstra(graph, start)
+    let queue = PriorityQueue.enqueue(PriorityQueue.empty(), start, 0)
+    let result = graph_algorithms_dijkstra_loop(
+      graph,
+      queue,
+      Dictionary.put(Dictionary.empty(), start, 0),
+      Dictionary.empty(),
+      Set.empty()
+    )
+    return {...result, start: start, algorithm: 'dijkstra'}
+  end
+
+  fn bellman_ford(graph, start)
+    let vertices = AdjacencyList.vertices(graph)
+    let edges = graph_algorithms_directed_edges(graph, vertices)
+    let result = graph_algorithms_bellman_passes(
+      edges,
+      len(vertices) - 1,
+      Dictionary.put(Dictionary.empty(), start, 0),
+      Dictionary.empty()
+    )
+    let probe = graph_algorithms_bellman_relax_edges(
+      edges,
+      0,
+      result.distances,
+      result.previous,
+      false
+    )
+    return {
+      start: start,
+      algorithm: 'bellman_ford',
+      distances: result.distances,
+      previous: result.previous,
+      negative_cycle: probe.changed
+    }
+  end
+
+  fn distance(result, vertex, fallback)
+    return Dictionary.get(result.distances, vertex, fallback)
+  end
+
+  fn path_to(result, vertex)
+    if !Dictionary.includes?(result.distances, vertex)
+      return []
+    end
+    return graph_algorithms_path_reverse(result.previous, vertex)
+  end
+
+  fn floyd_warshall(graph)
+    let initial = graph_algorithms_floyd_diagonal(
+      AdjacencyMatrix.to_matrix(graph),
+      0
+    )
+    return {
+      vertices: AdjacencyMatrix.vertices(graph),
+      distances: graph_algorithms_floyd_layers(initial, 0),
+      algorithm: 'floyd_warshall'
+    }
+  end
+
+  fn topological_sort(graph)
+    let vertices = AdjacencyList.vertices(graph)
+    let edges = graph_algorithms_directed_edges(graph, vertices)
+    let indegrees = graph_algorithms_indegrees_edges(
+      edges,
+      0,
+      graph_algorithms_indegrees_vertices(vertices, 0, Dictionary.empty())
+    )
+    let order = graph_algorithms_topological_loop(
+      graph,
+      graph_algorithms_enqueue_zero_indegrees(
+        vertices,
+        indegrees,
+        0,
+        Queue.empty()
+      ),
+      indegrees,
+      []
+    )
+    return {order: order, acyclic: len(order) == len(vertices)}
+  end
+
+  fn a_star(graph, start, goal, heuristic)
+    let result = graph_algorithms_a_star_loop(
+      graph,
+      goal,
+      heuristic,
+      PriorityQueue.enqueue(PriorityQueue.empty(), start, heuristic(start, goal)),
+      Dictionary.put(Dictionary.empty(), start, 0),
+      Dictionary.empty(),
+      Set.empty()
+    )
+    return {...result, start: start, goal: goal, algorithm: 'a_star'}
+  end
+
+  fn greedy_best_first(graph, start, goal, heuristic)
+    let result = graph_algorithms_greedy_loop(
+      graph,
+      goal,
+      heuristic,
+      PriorityQueue.enqueue(PriorityQueue.empty(), start, heuristic(start, goal)),
+      Dictionary.empty(),
+      Set.empty()
+    )
+    if result.found
+      return {
+        ...result,
+        distances: Dictionary.put(Dictionary.empty(), goal, 0),
+        start: start,
+        goal: goal,
+        algorithm: 'greedy_best_first'
+      }
+    end
+    return {
+      ...result,
+      distances: Dictionary.empty(),
+      start: start,
+      goal: goal,
+      algorithm: 'greedy_best_first'
+    }
+  end
+
+  fn kruskal(graph)
+    let vertices = AdjacencyList.vertices(graph)
+    let edges = Sorting.merge(AdjacencyList.edges(graph), graph_algorithms_edge_weight_compare)
+    let result = graph_algorithms_kruskal_edges(
+      edges,
+      vertices,
+      0,
+      DSU.new(len(vertices)),
+      [],
+      0
+    )
+    return {
+      ...result,
+      connected: len(vertices) == 0 or len(result.edges) == len(vertices) - 1,
+      algorithm: 'kruskal'
+    }
+  end
+
+  fn prim(graph, start)
+    if !AdjacencyList.includes_vertex?(graph, start)
+      return {edges: [], total_weight: 0, connected: false, algorithm: 'prim'}
+    end
+    let visited = Set.add(Set.empty(), start)
+    let queue = graph_algorithms_prim_enqueue(
+      start,
+      AdjacencyList.neighbors(graph, start),
+      0,
+      PriorityQueue.empty(),
+      visited
+    )
+    let result = graph_algorithms_prim_loop(graph, queue, visited, [], 0)
+    return {
+      ...result,
+      connected: Set.length(result.visited) == len(AdjacencyList.vertices(graph)),
+      algorithm: 'prim'
+    }
+  end
+end

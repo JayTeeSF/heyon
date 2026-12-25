@@ -1,0 +1,479 @@
+# Pure-Hey deterministic PKZIP archive writer and safe extractor (Store method=0 and Deflate method=8).
+
+import 'stdlib:Bytes'
+import 'stdlib:Checksums'
+import 'stdlib:Deflate'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+private fn zip_rel_safe?(path)
+  if type(path) != 'string' or len(path) == 0
+    return false
+  end
+  if Checksums.has_nul_path?(path)
+    return false
+  end
+  if Text.starts_with?(path, '/') or Text.contains?(path, '\\')
+    return false
+  end
+  if len(path) >= 2
+    let b0 = Text.byte_at(path, 0)
+    let b1 = Text.byte_at(path, 1)
+    if ((b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122)) and b1 == 58
+      return false
+    end
+  end
+  for part in Text.split(path, '/')
+    if len(part) == 0 or part == '.' or part == '..'
+      return false
+    end
+  end
+  return true
+end
+
+private fn zip_push_str_bytes(arr_in, s)
+  let out = arr_in
+  let n = len(s)
+  let i = 0
+  while i < n
+    set out = push(out, Text.byte_at(s, i))
+    set i = i + 1
+  end
+  return out
+end
+
+private fn zip_ints_slice_utf8(arr, start_pos, nlen)
+  if nlen <= 0
+    return {ok: true, value: ''}
+  end
+  let i = 0
+  while i < nlen
+    if arr[start_pos + i] == 0
+      return {ok: false, value: ''}
+    end
+    set i = i + 1
+  end
+  let b = Checksums.ints_to_bytes(arr, start_pos, nlen)
+  if !Text.utf8?(b)
+    return {ok: false, value: ''}
+  end
+  return {ok: true, value: Bytes.decode(b, 'utf-8')}
+end
+
+private fn zip_prepare_entry(rec, crc_tbl)
+  if type(rec) != 'object'
+    return {ok: false, err: Result.error_with('archive_invalid_args', 'zip entry must be a record'), meta: nil, payload: []}
+  end
+  let name = get(rec, 'name')
+  if !zip_rel_safe?(name)
+    return {ok: false, err: Result.error_with('archive_unsafe_entry', 'archive entry paths must be safe relative paths'), meta: nil, payload: []}
+  end
+  let conv = Checksums.input_to_ints(get(rec, 'data'))
+  if !conv.ok
+    return {ok: false, err: Result.error_with('archive_invalid_args', 'zip entry data must be Bytes or String'), meta: nil, payload: []}
+  end
+  let data_ints = conv.value
+  let usize = len(data_ints)
+  if usize > 4294967295
+    return {ok: false, err: Result.error_with('archive_pack_failed', 'archive_entry_too_large'), meta: nil, payload: []}
+  end
+  let mode_in = get(rec, 'mode')
+  let unix_mode = 33188
+  if type(mode_in) == 'integer' and (mode_in & 73) != 0
+    set unix_mode = 33261
+  end
+  let crc = Checksums.crc32_ints_with_table(crc_tbl, data_ints, 0, usize)
+  let payload = data_ints
+  let method = 0
+  if usize > 0
+    let zlvl = 6
+    if usize > 32768
+      set zlvl = 2
+    end
+    let def = Deflate.compress_ints(data_ints, zlvl)
+    if def.ok and len(def.out) < usize
+      set payload = def.out
+      set method = 8
+    end
+  end
+  let meta = {name: name, crc: crc, csize: len(payload), usize: usize, method: method, mode: unix_mode}
+  return {ok: true, err: nil, meta: meta, payload: payload}
+end
+
+private fn zip_emit_local_entry(out_in, meta, payload)
+  let out = out_in
+  let name = meta.name
+  let csize = meta.csize
+  # Local File Header: 0x04034B50 = 67324752, version=20, flags=0, method, time=0, date=33
+  set out = Checksums.push_le32(out, 67324752)
+  set out = Checksums.push_le16(out, 20)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, meta.method)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 33)
+  set out = Checksums.push_le32(out, meta.crc)
+  set out = Checksums.push_le32(out, csize)
+  set out = Checksums.push_le32(out, meta.usize)
+  set out = Checksums.push_le16(out, len(name))
+  set out = Checksums.push_le16(out, 0)
+  set out = zip_push_str_bytes(out, name)
+  let pi = 0
+  while pi < csize
+    set out = push(out, payload[pi])
+    set pi = pi + 1
+  end
+  return out
+end
+
+private fn zip_emit_central_entry(out_in, meta, local_off)
+  let out = out_in
+  let name = meta.name
+  # Central Directory Header: 0x02014B50 = 33639248, made_by=0x0314 (788), needed=20
+  set out = Checksums.push_le32(out, 33639248)
+  set out = Checksums.push_le16(out, 788)
+  set out = Checksums.push_le16(out, 20)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, meta.method)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 33)
+  set out = Checksums.push_le32(out, meta.crc)
+  set out = Checksums.push_le32(out, meta.csize)
+  set out = Checksums.push_le32(out, meta.usize)
+  set out = Checksums.push_le16(out, len(name))
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le32(out, (meta.mode << 16) & 4294967295)
+  set out = Checksums.push_le32(out, local_off)
+  return zip_push_str_bytes(out, name)
+end
+
+private fn zip_emit_eocd(out_in, count, central_off, end_off)
+  let out = out_in
+  # End of Central Directory: 0x06054B50 = 101010256
+  set out = Checksums.push_le32(out, 101010256)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, 0)
+  set out = Checksums.push_le16(out, count)
+  set out = Checksums.push_le16(out, count)
+  set out = Checksums.push_le32(out, end_off - central_off)
+  set out = Checksums.push_le32(out, central_off)
+  return Checksums.push_le16(out, 0)
+end
+
+private fn zip_read_pack_entries(root, sorted_names)
+  let count = len(sorted_names)
+  let recs = []
+  let i = 0
+  while i < count
+    let rel = sorted_names[i]
+    if i > 0 and sorted_names[i - 1] == rel
+      return {ok: false, err: Result.error_with('archive_pack_failed', 'archive_duplicate_entry: ' + rel), recs: []}
+    end
+    let full = Files.join(root, rel)
+    let meta = Files.metadata(full)
+    if !meta.exists or meta.symlink or meta.type != 'file'
+      return {ok: false, err: Result.error_with('archive_pack_failed', 'archive_source_not_regular: ' + rel), recs: []}
+    end
+    if meta.size > Checksums.default_max_output()
+      return {ok: false, err: Result.error_with('archive_pack_failed', 'archive_read_failed: ' + rel), recs: []}
+    end
+    let fmode = 420
+    if meta.executable
+      set fmode = 493
+    end
+    set recs = push(recs, {name: rel, data: Files.read_bytes(full), mode: fmode})
+    set i = i + 1
+  end
+  return {ok: true, err: nil, recs: recs}
+end
+
+private fn zip_find_eocd(zip, zlen)
+  let min_p = 0
+  if zlen > 65557
+    set min_p = zlen - 65557
+  end
+  let p = zlen - 22
+  while p >= min_p
+    if Checksums.read_le32(zip, p) == 101010256
+      return p
+    end
+    set p = p - 1
+  end
+  return -1
+end
+
+private fn zip_locate_central_dir(zip, zlen)
+  if zlen < 22
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_invalid'), count: 0, off: 0}
+  end
+  let eocd = zip_find_eocd(zip, zlen)
+  if eocd < 0
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_eocd_missing'), count: 0, off: 0}
+  end
+  let count = Checksums.read_le16(zip, eocd + 10)
+  let central_size = Checksums.read_le32(zip, eocd + 12)
+  let central_off = Checksums.read_le32(zip, eocd + 16)
+  if count > 4096 or central_off + central_size > zlen
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_limits_or_directory_invalid'), count: 0, off: 0}
+  end
+  return {ok: true, err: nil, count: count, off: central_off}
+end
+
+private fn zip_parse_central_entry(zip, zlen, pos)
+  if pos + 46 > zlen or Checksums.read_le32(zip, pos) != 33639248
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_central_invalid'), meta: nil}
+  end
+  let flags = Checksums.read_le16(zip, pos + 8)
+  let method = Checksums.read_le16(zip, pos + 10)
+  let crc = Checksums.read_le32(zip, pos + 16)
+  let csize = Checksums.read_le32(zip, pos + 20)
+  let usize = Checksums.read_le32(zip, pos + 24)
+  let nlen = Checksums.read_le16(zip, pos + 28)
+  let xlen = Checksums.read_le16(zip, pos + 30)
+  let clen = Checksums.read_le16(zip, pos + 32)
+  let attrs = Checksums.read_le32(zip, pos + 38)
+  let local_off = Checksums.read_le32(zip, pos + 42)
+  if (flags & 63487) != 0 or (method != 0 and method != 8) or (method == 0 and csize != usize) or usize > 67108864 or csize > 67108864 or pos + 46 + nlen + xlen + clen > zlen
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_entry_unsupported_or_too_large'), meta: nil}
+  end
+  let ns = zip_ints_slice_utf8(zip, pos + 46, nlen)
+  if !ns.ok
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_entry_unsafe'), meta: nil}
+  end
+  let name = ns.value
+  let archived_mode = (attrs >> 16) & 65535
+  let archived_type = archived_mode & 61440
+  if !zip_rel_safe?(name) or archived_type == 40960 or (archived_type != 0 and archived_type != 32768)
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_entry_unsafe: ' + name), meta: nil}
+  end
+  let extracted_mode = 420
+  if (archived_mode & 73) != 0
+    set extracted_mode = 493
+  end
+  let meta = {name: name, mode: extracted_mode, method: method, crc: crc, csize: csize, usize: usize, local_off: local_off, next_pos: pos + 46 + nlen + xlen + clen}
+  return {ok: true, err: nil, meta: meta}
+end
+
+private fn zip_decode_entry_payload(zip, zlen, crc_tbl, meta)
+  let local_off = meta.local_off
+  let method = meta.method
+  let csize = meta.csize
+  let usize = meta.usize
+  let crc = meta.crc
+  let name = meta.name
+  if local_off + 30 > zlen or Checksums.read_le32(zip, local_off) != 67324752 or Checksums.read_le16(zip, local_off + 8) != method
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_local_invalid'), data: b""}
+  end
+  let ln = Checksums.read_le16(zip, local_off + 26)
+  let lx = Checksums.read_le16(zip, local_off + 28)
+  let data_off = local_off + 30 + ln + lx
+  if data_off + csize > zlen
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_crc_or_bounds_invalid: ' + name), data: b""}
+  end
+  if method == 8
+    let inf = Deflate.inflate_stream_ints(zip, data_off + csize, data_off, usize, [])
+    if !inf.ok or inf.end_pos != data_off + csize or len(inf.out) != usize
+      return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_deflate_invalid: ' + name), data: b""}
+    end
+    if Checksums.crc32_ints_with_table(crc_tbl, inf.out, 0, usize) != crc
+      return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_crc_or_bounds_invalid: ' + name), data: b""}
+    end
+    return {ok: true, err: nil, data: Checksums.ints_to_bytes(inf.out, 0, usize)}
+  end
+  if Checksums.crc32_ints_with_table(crc_tbl, zip, data_off, usize) != crc
+    return {ok: false, err: Result.error_with('archive_extract_failed', 'archive_crc_or_bounds_invalid: ' + name), data: b""}
+  end
+  return {ok: true, err: nil, data: Checksums.ints_to_bytes(zip, data_off, usize)}
+end
+
+module Zip
+  exposes safe_entry_path?, pack, extract, pack_bytes, extract_bytes, list forms: [:qualified]
+
+  fn safe_entry_path?(path)
+    return zip_rel_safe?(path)
+  end
+
+  fn pack_bytes(entries)
+    if type(entries) != 'array'
+      return Result.error_with('archive_invalid_args', 'Zip.pack_bytes expects an Array of entry records')
+    end
+    let count = len(entries)
+    if count > 65535
+      return Result.error_with('archive_pack_failed', 'archive_too_many_entries')
+    end
+
+    let crc_tbl = Checksums.crc32_table()
+    let out = []
+    let cd_metas = []
+    let cd_offsets = []
+    let i = 0
+    while i < count
+      let prep = zip_prepare_entry(entries[i], crc_tbl)
+      if !prep.ok
+        return prep.err
+      end
+      set cd_offsets = push(cd_offsets, len(out))
+      set out = zip_emit_local_entry(out, prep.meta, prep.payload)
+      set cd_metas = push(cd_metas, prep.meta)
+      set i = i + 1
+    end
+
+    let central_off = len(out)
+    set i = 0
+    while i < count
+      set out = zip_emit_central_entry(out, cd_metas[i], cd_offsets[i])
+      set i = i + 1
+    end
+    set out = zip_emit_eocd(out, count, central_off, len(out))
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn pack(root, entries, output)
+    if type(root) != 'string' or type(output) != 'string' or type(entries) != 'array'
+      return Result.error_with('archive_invalid_args', 'Archive.pack expects root, entry array, and output path')
+    end
+    if Checksums.has_nul_path?(root) or Checksums.has_nul_path?(output)
+      return Result.error_with('archive_invalid_args', 'Archive.pack path contains embedded NUL')
+    end
+    let raw_count = len(entries)
+    let vi = 0
+    while vi < raw_count
+      let item = entries[vi]
+      if type(item) != 'string' or !zip_rel_safe?(item)
+        return Result.error_with('archive_unsafe_entry', 'archive entry paths must be safe relative paths')
+      end
+      set vi = vi + 1
+    end
+    let sorted_names = sort(entries)
+    if len(sorted_names) > 65535
+      return Result.error_with('archive_pack_failed', 'archive_too_many_entries')
+    end
+    let rd = zip_read_pack_entries(root, sorted_names)
+    if !rd.ok
+      return rd.err
+    end
+    let built = Zip.pack_bytes(rd.recs)
+    if !built.ok
+      return built
+    end
+    if len(output) == 0
+      return Result.error_with('archive_pack_failed', 'archive_open_failed: ')
+    end
+    let wr = Checksums.write_file_bytes_mode(output, built.value, 420)
+    if !wr.ok
+      return Result.error_with('archive_pack_failed', wr.error)
+    end
+    return Result.ok(output)
+  end
+
+  fn extract_bytes(data)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('archive_invalid_args', 'Zip.extract_bytes expects Bytes or String')
+    end
+    let zip = conv.value
+    let zlen = len(zip)
+    let cd = zip_locate_central_dir(zip, zlen)
+    if !cd.ok
+      return cd.err
+    end
+    let count = cd.count
+    let crc_tbl = Checksums.crc32_table()
+    let seen = {}
+    let out_entries = []
+    let pos = cd.off
+    let total = 0
+    let i = 0
+    while i < count
+      let ce = zip_parse_central_entry(zip, zlen, pos)
+      if !ce.ok
+        return ce.err
+      end
+      let meta = ce.meta
+      if has?(seen, meta.name)
+        return Result.error_with('archive_extract_failed', 'archive_duplicate_entry: ' + meta.name)
+      end
+      set seen = put(seen, meta.name, true)
+      set total = total + meta.usize
+      if total > 536870912
+        return Result.error_with('archive_extract_failed', 'archive_total_too_large')
+      end
+      let dec = zip_decode_entry_payload(zip, zlen, crc_tbl, meta)
+      if !dec.ok
+        return dec.err
+      end
+      set out_entries = push(out_entries, {name: meta.name, size: meta.usize, mode: meta.mode, method: meta.method, crc32: meta.crc, data: dec.data})
+      set pos = meta.next_pos
+      set i = i + 1
+    end
+    return Result.ok(out_entries)
+  end
+
+  fn list(path_or_bytes)
+    let raw = path_or_bytes
+    if type(path_or_bytes) == 'string'
+      let rd = Checksums.read_file_bytes_limit(path_or_bytes, Checksums.default_max_output())
+      if !rd.ok
+        return Result.error_with('archive_extract_failed', rd.error)
+      end
+      set raw = rd.value
+    else
+      if type(path_or_bytes) != 'bytes'
+        return Result.error_with('archive_invalid_args', 'Zip.list expects a path String or archive Bytes')
+      end
+    end
+    let parsed = Zip.extract_bytes(raw)
+    if !parsed.ok
+      return parsed
+    end
+    let items = []
+    for e in parsed.value
+      let item = {name: e.name, size: e.size, mode: e.mode, method: e.method, crc32: e.crc32}
+      set items = push(items, item)
+    end
+    return Result.ok(items)
+  end
+
+  fn extract(path, destination)
+    if type(path) != 'string' or type(destination) != 'string'
+      return Result.error_with('archive_invalid_args', 'Archive.extract expects archive and destination paths')
+    end
+    if Checksums.has_nul_path?(path) or Checksums.has_nul_path?(destination)
+      return Result.error_with('archive_invalid_args', 'Archive.extract path contains embedded NUL')
+    end
+    if len(path) == 0 or len(destination) == 0
+      return Result.error_with('archive_extract_failed', 'archive_invalid_path')
+    end
+
+    let rd = Checksums.read_file_bytes_limit(path, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('archive_extract_failed', 'archive_read_failed: ' + path)
+    end
+    let parsed = Zip.extract_bytes(rd.value)
+    if !parsed.ok
+      return parsed
+    end
+
+    let mk = Files.ensure_dir(destination)
+    if !mk.ok
+      return Result.error_with('archive_extract_failed', 'archive_mkdir_failed: ' + destination)
+    end
+
+    let entries = parsed.value
+    let count = len(entries)
+    let i = 0
+    while i < count
+      let e = entries[i]
+      let target = Files.join(destination, e.name)
+      let wr = Checksums.write_file_bytes_mode(target, e.data, e.mode)
+      if !wr.ok
+        return Result.error_with('archive_extract_failed', 'archive_extract_failed: ' + e.name)
+      end
+      set i = i + 1
+    end
+    return Result.ok(destination)
+  end
+end

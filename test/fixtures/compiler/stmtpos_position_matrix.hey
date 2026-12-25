@@ -1,0 +1,129 @@
+import 'stdlib:Json'
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+# Statement-position shape matrix (position x callee x enclosing return type): EVERY cell must run its trailing statements AND return the caller's own value -- a bare boxed-valued line inside a boxed body used to be claimed by the boxed-candidate branch, which ran BEFORE the classifier and wrote `ret ptr` unconditionally, silently dropping everything after the call at ANY position, in flat bodies too.
+module M
+  fn u_i64(n)
+    says 'M: u_i64 ran'
+    return n + 1
+  end
+
+  fn u_boxed(n)
+    says 'M: u_boxed ran'
+    return { helper: n }
+  end
+
+  fn u_str(n)
+    says 'M: u_str ran'
+    return 'us'
+  end
+
+  # ---- i64 enclosing ----
+  fn i64_first_user(n)
+    M.u_i64(n)
+    says 'i64_first_user: after'
+    return n * 100
+  end
+
+  fn i64_first_boxedcallee(n)
+    M.u_boxed(n)
+    says 'i64_first_boxedcallee: after'
+    return n * 100
+  end
+
+  fn i64_first_facade(n)
+    Files.exists?('.')
+    says 'i64_first_facade: after'
+    return n * 100
+  end
+
+  fn i64_middle_boxedcallee(n)
+    says 'i64_middle_boxedcallee: before'
+    M.u_boxed(n)
+    says 'i64_middle_boxedcallee: after'
+    return n * 100
+  end
+
+  fn i64_nested_boxedcallee(n)
+    if n > 0
+      M.u_boxed(n)
+    end
+    says 'i64_nested_boxedcallee: after'
+    return n * 100
+  end
+
+  # ---- boxed enclosing ----
+  fn boxed_first_user(n)
+    M.u_i64(n)
+    says 'boxed_first_user: after'
+    return { own: n }
+  end
+
+  fn boxed_first_boxedcallee(n)
+    M.u_boxed(n)
+    says 'boxed_first_boxedcallee: after'
+    return { own: n }
+  end
+
+  fn boxed_first_facade(n)
+    Files.exists?('.')
+    says 'boxed_first_facade: after'
+    return { own: n }
+  end
+
+  fn boxed_middle_boxedcallee(n)
+    says 'boxed_middle_boxedcallee: before'
+    M.u_boxed(n)
+    says 'boxed_middle_boxedcallee: after'
+    return { own: n }
+  end
+
+  fn boxed_nested_boxedcallee(n)
+    if n > 0
+      M.u_boxed(n)
+    end
+    says 'boxed_nested_boxedcallee: after'
+    return { own: n }
+  end
+
+  fn boxed_nested_facade(n)
+    if n > 0
+      Files.exists?('.')
+    end
+    says 'boxed_nested_facade: after'
+    return { own: n }
+  end
+
+  # ---- str enclosing ----
+  fn str_first_boxedcallee(n)
+    M.u_boxed(n)
+    says 'str_first_boxedcallee: after'
+    return 'str-own'
+  end
+
+  fn str_nested_user(n)
+    if n > 0
+      M.u_i64(n)
+    end
+    says 'str_nested_user: after'
+    return 'str-own'
+  end
+end
+
+program
+  says M.i64_first_user(4)
+  says M.i64_first_boxedcallee(4)
+  says M.i64_first_facade(4)
+  says M.i64_middle_boxedcallee(4)
+  says M.i64_nested_boxedcallee(4)
+  says Json.encode(M.boxed_first_user(4))
+  says Json.encode(M.boxed_first_boxedcallee(4))
+  says Json.encode(M.boxed_first_facade(4))
+  says Json.encode(M.boxed_middle_boxedcallee(4))
+  says Json.encode(M.boxed_nested_boxedcallee(4))
+  says Json.encode(M.boxed_nested_facade(4))
+  says M.str_first_boxedcallee(4)
+  says M.str_nested_user(4)
+  says 'matrix: program tail'
+end

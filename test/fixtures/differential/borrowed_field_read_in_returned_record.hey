@@ -1,0 +1,23 @@
+# A field read that only borrows its value (r.value != nil inside a returned record) must not be released
+# by the return statement: the record still owns it, and its next reader must see the same value.
+# `return f({k: r.value != nil})`: the nil test reads r.value in place (a
+# borrowed pointer into r's record), but the return-statement release scan
+# frees that pointer as if it were a fresh box.
+fn make(n)
+  return {ok: true, value: {n: n}}
+end
+
+fn wrap(v)
+  return {ok: true, value: v}
+end
+
+fn check(r)
+  return wrap({has: r.value != nil})
+end
+
+program
+  let r = make(7)
+  let w = check(r)
+  says w.value.has
+  says r.value.n
+end

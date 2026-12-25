@@ -1,0 +1,121 @@
+import 'stdlib:Set'
+
+# Persistent union-find with union by rank; path compression returns both the root and a new forest, never mutating.
+
+private fn union_find_identity_array(size)
+  let out = []
+  let i = 0
+  while i < size
+    set out = push(out, i)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn union_find_zero_array(size)
+  let out = []
+  let i = 0
+  while i < size
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+module UnionFind
+  exposes new, length, find, find_compressed, union, connected?, component_count forms: [:qualified, :dotted]
+  fn new(size)
+    if size < 0
+      fail 'UnionFind.new size must be non-negative'
+    end
+    return {
+      kind: 'union_find',
+      parents: union_find_identity_array(size),
+      ranks: union_find_zero_array(size)
+    }
+  end
+
+  fn length(forest)
+    return len(forest.parents)
+  end
+
+  fn find(forest, item)
+    let cur = item
+    while forest.parents[cur] != cur
+      set cur = forest.parents[cur]
+    end
+    return cur
+  end
+
+  fn find_compressed(forest, item)
+    let root = UnionFind.find(forest, item)
+    if item == root
+      return {root: root, forest: forest}
+    end
+    let parents = forest.parents
+    let clean = {...forest, parents: []}
+    let cur = item
+    while cur != root
+      let next = parents[cur]
+      set parents = put(parents, cur, root)
+      set cur = next
+    end
+    return {
+      root: root,
+      forest: {...clean, parents: parents}
+    }
+  end
+
+  fn union(forest, left, right)
+    let left_found = UnionFind.find_compressed(forest, left)
+    let left_root = left_found.root
+    let mid_forest = left_found.forest
+    let right_found = UnionFind.find_compressed(mid_forest, right)
+    let right_root = right_found.root
+    let current = right_found.forest
+    if left_root == right_root
+      return current
+    end
+    let left_rank = current.ranks[left_root]
+    let right_rank = current.ranks[right_root]
+    if left_rank < right_rank
+      let parents = current.parents
+      let clean = {...current, parents: []}
+      return {
+        ...clean,
+        parents: put(parents, left_root, right_root)
+      }
+    end
+    if left_rank > right_rank
+      let parents = current.parents
+      let clean = {...current, parents: []}
+      return {
+        ...clean,
+        parents: put(parents, right_root, left_root)
+      }
+    end
+    let parents = current.parents
+    let ranks = current.ranks
+    let clean = {...current, parents: [], ranks: []}
+    return {
+      ...clean,
+      parents: put(parents, right_root, left_root),
+      ranks: put(ranks, left_root, left_rank + 1)
+    }
+  end
+
+  fn connected?(forest, left, right)
+    return UnionFind.find(forest, left) == UnionFind.find(forest, right)
+  end
+
+  fn component_count(forest)
+    let roots = Set.empty()
+    let i = 0
+    let n = len(forest.parents)
+    while i < n
+      set roots = Set.add(roots, UnionFind.find(forest, i))
+      set i = i + 1
+    end
+    return Set.length(roots)
+  end
+end

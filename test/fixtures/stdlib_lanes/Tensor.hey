@@ -1,0 +1,76 @@
+# Public surface of stdlib Tensor & Device, printed identically on interpreter and Hey LLVM lanes.
+import 'stdlib:Tensor'
+import 'stdlib:Json'
+
+fn fixed(value)
+  let scaled = value * 10000.0
+  if scaled < 0.0
+    return format_fixed(to_i(scaled - 0.5), 4)
+  end
+  return format_fixed(to_i(scaled + 0.5), 4)
+end
+
+fn fixed_1d(vals)
+  let out = []
+  let i = 0
+  while i < len(vals)
+    set out = push(out, fixed(vals[i]))
+    set i = i + 1
+  end
+  return out
+end
+
+program
+  says Device.auto()
+  says Device.cpu()
+  says Device.scalar()
+  let info = Device.info()
+  says info.default_device
+  says len(Tensor.devices()) >= 1
+
+  let z = Tensor.zeros([2, 3])
+  says Tensor.tensor?(z)
+  says Json.encode(Tensor.shape(z))
+  says Json.encode(Tensor.strides(z))
+  says Tensor.ndim(z)
+  says Tensor.numel(z)
+  says Tensor.dtype(z)
+  says Tensor.device(z)
+  says fixed(Tensor.sum(z))
+
+  let o = Tensor.ones([2, 3])
+  says fixed(Tensor.sum(o))
+  says fixed(Tensor.mean(o))
+
+  let a = Tensor.from_array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  let b = Tensor.from_array([[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]])
+  let prod = Tensor.matmul(a, b)
+  says Json.encode(Tensor.shape(prod))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(prod)))
+  says fixed(Tensor.at(prod, [1, 1]))
+
+  let a2 = Tensor.set_at(a, [0, 1], 9.0)
+  says fixed(Tensor.at(a, [0, 1]))
+  says fixed(Tensor.at(a2, [0, 1]))
+
+  let tr = Tensor.transpose(a)
+  says Json.encode(Tensor.shape(tr))
+  let rs = Tensor.reshape(Tensor.contiguous(tr), [6])
+  says Json.encode(fixed_1d(Tensor.to_flat_array(rs)))
+
+  let sm = Tensor.softmax(Tensor.from_array([[1.0, 2.0, 3.0]]))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(sm)))
+  let ln = Tensor.layer_norm(Tensor.from_array([[1.0, 2.0, 3.0]]))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(ln)))
+  let rl = Tensor.relu(Tensor.from_array([-2.0, 0.0, 3.5]))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(rl)))
+  let gl = Tensor.gelu(Tensor.from_array([-1.0, 0.0, 1.0]))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(gl)))
+
+  let q = Tensor.from_array([[1.0, 0.0], [0.0, 1.0]])
+  let attn = Tensor.batched_attention(q, q, q, true)
+  says Json.encode(Tensor.shape(attn.output))
+  says Json.encode(fixed_1d(Tensor.to_flat_array(attn.weights)))
+  let bw = Tensor.backward('relu', Tensor.ones([3]), {x: Tensor.from_array([-2.0, 0.0, 3.5])})
+  says Json.encode(fixed_1d(Tensor.to_flat_array(bw.dx)))
+end

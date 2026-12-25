@@ -1,0 +1,71 @@
+# A recorded result may be reused ONLY when the deterministic source ZIP hash and the Hey version both match the receipt.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Version'
+
+private fn test_receipt_fingerprint(path)
+  let hashed = Crypto.sha256_file(path)
+  if Result.error?(hashed)
+    fail Result.code(hashed) + ': ' + Result.message(hashed)
+  end
+  return Result.value(hashed)
+end
+
+private fn test_receipt_current(source_zip, step)
+  return {
+    kind: 'hey_test_receipt',
+    receipt_version: 1,
+    hey_version: Version.current(),
+    step: step,
+    source_sha256: test_receipt_fingerprint(source_zip),
+    source_bytes: Result.value(Files.size(source_zip))
+  }
+end
+
+private fn test_receipt_matches?(receipt, current)
+  if receipt.type != 'object'
+    return false
+  end
+  return receipt.kind == current.kind and receipt.receipt_version == current.receipt_version and receipt.hey_version == current.hey_version and receipt.step == current.step and receipt.source_sha256 == current.source_sha256 and receipt.source_bytes == current.source_bytes
+end
+
+program
+  let args = Cli.args()
+  if args.length != 4
+    fail 'usage: hey_test_receipt check|record STEP SOURCE.zip RECEIPT.json'
+  end
+  let action = args[0]
+  let step = args[1]
+  let source_zip = args[2]
+  let receipt_path = args[3]
+  let current = test_receipt_current(source_zip, step)
+
+  if action == 'record'
+    let written = Files.write_atomic(receipt_path, Json.encode_canonical_line(current))
+    if Result.error?(written)
+      fail Result.code(written) + ': ' + Result.message(written)
+    end
+    says 'recorded'
+    return
+  end
+
+  if action == 'check'
+    if !Files.file?(receipt_path)
+      says 'stale'
+      return
+    end
+    let receipt = Json.decode(Files.read_text(receipt_path))
+    if test_receipt_matches?(receipt, current)
+      says 'fresh'
+    else
+      says 'stale'
+    end
+    return
+  end
+
+  fail 'unknown receipt action: ' + action
+end

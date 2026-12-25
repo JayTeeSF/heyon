@@ -1,0 +1,227 @@
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+
+# Persistent cache-line-blocked Bloom filter backed by packed Bytes (64-byte /
+# 512-bit blocks) with single-pass Kirsch-Mitzenmacher double hashing and O(1)
+# set_bit_count tracking. False positives possible; false negatives impossible.
+
+private fn bloom_zero_block_64()
+  return b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+end
+
+private fn bloom_zero_bytes(byte_count)
+  if byte_count <= 0
+    return b""
+  end
+  let z64 = bloom_zero_block_64()
+  if byte_count <= 64
+    return Bytes.slice(z64, 0, byte_count)
+  end
+  let full_blocks = byte_count >> 6
+  let rem_bytes = byte_count & 63
+  let out = b""
+  let chunk = z64
+  let n = full_blocks
+  while n > 0
+    if (n & 1) == 1
+      set out = out + chunk
+    end
+    set n = n >> 1
+    if n > 0
+      set chunk = chunk + chunk
+    end
+  end
+  if rem_bytes > 0
+    set out = out + Bytes.slice(z64, 0, rem_bytes)
+  end
+  return out
+end
+
+private fn bloom_text_of(value)
+  if type(value) == 'string'
+    return value
+  end
+  return value + ''
+end
+
+# Single-pass UTF-8 byte hash returning packed 61-bit integer `(h1 << 30) | h2`
+# where `h1` is 31 bits and `h2` is 30 bits (all products strictly fit in i64).
+private fn bloom_hash_pair(value)
+  let s = bloom_text_of(value)
+  let h1 = 2166136261 & 2147483647
+  let h2 = 538130293
+  let i = 0
+  let n = len(s)
+  while i < n
+    let b = Text.byte_at(s, i)
+    set h1 = (((h1 ^ b) & 2147483647) * 16777619) & 2147483647
+    set h2 = ((((h2 + b + 1) ^ (h1 >> 11)) & 2147483647) * 668265263) & 2147483647
+    set i = i + 1
+  end
+  set h1 = (((h1 ^ (h1 >> 15)) & 2147483647) * 1597334677) & 2147483647
+  set h1 = (h1 ^ (h1 >> 15)) & 2147483647
+  set h2 = (((h2 ^ (h2 >> 15)) & 2147483647) * 668265263) & 2147483647
+  set h2 = (h2 ^ (h2 >> 15)) & 1073741823
+  return (h1 << 30) | h2
+end
+
+private fn bloom_add_values(filter, values)
+  let cur = filter
+  let i = 0
+  let n = len(values)
+  while i < n
+    set cur = BloomFilter.add(cur, values[i])
+    set i = i + 1
+  end
+  return cur
+end
+
+private fn bloom_block_bit_start(size, h1)
+  if size < 512
+    return 0
+  end
+  let num_blocks = (size + 511) >> 9
+  return ((h1 >> 9) % num_blocks) << 9
+end
+
+private fn bloom_block_bit_len(size, block_bit_start)
+  let m = size - block_bit_start
+  if m > 512
+    return 512
+  end
+  return m
+end
+
+private fn bloom_block_has_all?(data, block_bit_start, m, count, h1, step)
+  let i = 0
+  while i < count
+    let bit_pos = block_bit_start + ((h1 + (i % m) * step) % m)
+    let byte_val = Bytes.at(data, bit_pos >> 3)
+    if ((byte_val >> (bit_pos & 7)) & 1) == 0
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn bloom_splice_block(data, block_byte_start, block_byte_len, updated_block)
+  let total_bytes = len(data)
+  let tail_start = block_byte_start + block_byte_len
+  if block_byte_start > 0 and tail_start < total_bytes
+    return Bytes.slice(data, 0, block_byte_start) + updated_block + Bytes.slice(data, tail_start, total_bytes - tail_start)
+  elsif block_byte_start > 0
+    return Bytes.slice(data, 0, block_byte_start) + updated_block
+  elsif tail_start < total_bytes
+    return updated_block + Bytes.slice(data, tail_start, total_bytes - tail_start)
+  end
+  return updated_block
+end
+
+module BloomFilter
+  exposes empty, from_array, add, add_all, includes?, set_bit_count, saturation, bits forms: [:qualified, :dotted]
+
+  fn empty(size, hash_count)
+    let clean_size = size
+    if clean_size < 0
+      set clean_size = 0
+    end
+    let byte_len = (clean_size + 7) >> 3
+    return {
+      kind: 'bloom_filter',
+      size: clean_size,
+      hash_count: hash_count,
+      set_bits: 0,
+      packed_bits: bloom_zero_bytes(byte_len)
+    }
+  end
+
+  fn from_array(values, size, hash_count)
+    return bloom_add_values(BloomFilter.empty(size, hash_count), values)
+  end
+
+  fn add(filter, value)
+    let size = filter.size
+    let count = filter.hash_count
+    if size <= 0 or count <= 0
+      return filter
+    end
+    let pair = bloom_hash_pair(value)
+    let h1 = pair >> 30
+    let step = ((pair & 1073741823) * 2) + 1
+    let block_bit_start = bloom_block_bit_start(size, h1)
+    let m = bloom_block_bit_len(size, block_bit_start)
+    let data = filter.packed_bits
+    if bloom_block_has_all?(data, block_bit_start, m, count, h1, step)
+      return filter
+    end
+    let block_byte_start = block_bit_start >> 3
+    let block_byte_len = (m + 7) >> 3
+    let block_bytes = []
+    let bi = 0
+    while bi < block_byte_len
+      set block_bytes = push(block_bytes, Bytes.at(data, block_byte_start + bi))
+      set bi = bi + 1
+    end
+    let added = 0
+    let i = 0
+    while i < count
+      let local_bit = (h1 + (i % m) * step) % m
+      let rel_byte = local_bit >> 3
+      let mask = 1 << (local_bit & 7)
+      let cur_b = block_bytes[rel_byte]
+      if (cur_b & mask) == 0
+        set block_bytes = put(block_bytes, rel_byte, cur_b | mask)
+        set added = added + 1
+      end
+      set i = i + 1
+    end
+    let next_data = bloom_splice_block(data, block_byte_start, block_byte_len, Bytes.from_ints(block_bytes))
+    return {kind: 'bloom_filter', size: size, hash_count: count, set_bits: filter.set_bits + added, packed_bits: next_data}
+  end
+
+  fn add_all(filter, values)
+    return bloom_add_values(filter, values)
+  end
+
+  fn includes?(filter, value)
+    let size = filter.size
+    if size <= 0
+      return false
+    end
+    let count = filter.hash_count
+    if count <= 0
+      return true
+    end
+    let pair = bloom_hash_pair(value)
+    let h1 = pair >> 30
+    let step = ((pair & 1073741823) * 2) + 1
+    let block_bit_start = bloom_block_bit_start(size, h1)
+    let m = bloom_block_bit_len(size, block_bit_start)
+    return bloom_block_has_all?(filter.packed_bits, block_bit_start, m, count, h1, step)
+  end
+
+  fn set_bit_count(filter)
+    return filter.set_bits
+  end
+
+  fn saturation(filter)
+    if filter.size <= 0
+      return 0.0
+    end
+    return filter.set_bits / (filter.size * 1.0)
+  end
+
+  fn bits(filter)
+    let size = filter.size
+    let data = filter.packed_bits
+    let out = []
+    let i = 0
+    while i < size
+      let b = Bytes.at(data, i >> 3)
+      set out = push(out, (b >> (i & 7)) & 1)
+      set i = i + 1
+    end
+    return out
+  end
+end

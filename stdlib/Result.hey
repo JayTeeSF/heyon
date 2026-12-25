@@ -1,0 +1,130 @@
+# Result values represent expected failures (invalid input, missing files, timeouts); programmer bugs stay fail-fast.
+
+private fn result_record_value(ok, value, message, code)
+  return {kind: 'result', ok: ok, value: value, error: message, code: code}
+end
+
+module Result
+  exposes ok, error, error_with, error_value, ok?, error?, value, value_or, message, code, from_bool, ensure, ok_or_nil, or_else, summary, with_fields, all, all2, context, replace forms: [:qualified, :dotted]
+  fn ok(value)
+    return result_record_value(true, value, '', 'ok')
+  end
+
+  fn error(message)
+    return result_record_value(false, nil, message, 'error')
+  end
+
+  fn error_with(code, message)
+    return result_record_value(false, nil, message, code)
+  end
+
+  fn error_value(code, message, value)
+    return result_record_value(false, value, message, code)
+  end
+
+  fn ok?(result_value)
+    return result_value.ok
+  end
+
+  fn error?(result_value)
+    return !result_value.ok
+  end
+
+  fn value(result_value)
+    if Result.ok?(result_value)
+      return result_value.value
+    end
+    fail result_value.error
+  end
+
+  fn value_or(result_value, fallback)
+    if Result.ok?(result_value)
+      return result_value.value
+    end
+    return fallback
+  end
+
+  fn message(result_value)
+    return result_value.error
+  end
+
+  fn code(result_value)
+    if has?(result_value, 'code')
+      return result_value.code
+    end
+    if Result.ok?(result_value)
+      return 'ok'
+    end
+    return 'error'
+  end
+
+  fn from_bool(ok, value, message)
+    if ok
+      return Result.ok(value)
+    end
+    return Result.error(message)
+  end
+
+  fn ensure(ok, message)
+    if ok
+      return Result.ok(true)
+    end
+    return Result.error(message)
+  end
+
+  fn ok_or_nil(value, message)
+    if value == nil
+      return Result.error(message)
+    end
+    return Result.ok(value)
+  end
+
+  fn or_else(result_value, fallback_result)
+    if Result.ok?(result_value)
+      return result_value
+    end
+    return fallback_result
+  end
+
+  fn summary(result_value)
+    return {
+      kind: 'result_summary',
+      ok: Result.ok?(result_value),
+      code: Result.code(result_value),
+      message: Result.message(result_value),
+    }
+  end
+
+  fn with_fields(result_value, fields)
+    return {...result_value, ...fields}
+  end
+
+  fn all(items)
+    let values = []
+    for item in items
+      if Result.error?(item)
+        return item
+      end
+      set values = push(values, Result.value(item))
+    end
+    return Result.ok(values)
+  end
+
+  fn all2(a, b)
+    return Result.all([a, b])
+  end
+
+  fn context(result_value, prefix)
+    if Result.ok?(result_value)
+      return result_value
+    end
+    return Result.error_value(Result.code(result_value), prefix + ': ' + Result.message(result_value), result_value.value)
+  end
+
+  fn replace(result_value, value)
+    if Result.ok?(result_value)
+      return Result.ok(value)
+    end
+    return result_value
+  end
+end

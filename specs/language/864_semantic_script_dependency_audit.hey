@@ -1,0 +1,30 @@
+spec 'semantic script dependency audit'
+  expect stdout "4\npython3\nshebang\ncat\ncommand\ngrep\nmigration_required\nclang\nexplicit_boundary\nfalse\nfalse\n"
+end
+
+import 'stdlib:ScriptAudit'
+
+program
+  let sample = """#!/usr/bin/env python3
+# grep python ruby zip in a comment must not count
+cat <<'HELP'
+grep is documentation here
+python is documentation here
+HELP
+grep -F needle file
+if command -v clang >/dev/null; then clang input.c; fi
+"""
+  let records = ScriptAudit.scan_text('sample', sample)
+  says len(records)
+  says records[0]['command']
+  says records[0]['source']
+  says records[1]['command']
+  says records[1]['source']
+  says records[2]['command']
+  says records[2]['classification']
+  says records[3]['command']
+  says records[3]['classification']
+  let summary = ScriptAudit.summarize(records)
+  says has?(summary, 'migration_required:python')
+  says has?(summary, 'migration_required:ruby')
+end

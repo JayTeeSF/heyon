@@ -1,0 +1,39 @@
+spec 'Text.byte_at and Text.starts_with_at? fail at once on an offset outside the text, in every lane'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# byte_at needs 0 <= i < len(text) and starts_with_at? needs 0 <= i <= len(text). An offset outside that is a
+# runtime error with exit status 70, and nothing after it runs -- the same in the interpreter and the
+# compiled (LLVM) lane. A non-String text is refused the same way.
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+fn lanes_fail_fast?(name, body, message)
+  let work = 'build/text-byte-reads-fail'
+  let source = work + '/' + name + '.hey'
+  let staged = Files.write_atomic(source, "import 'stdlib:Text'\n\nfn probe(text, at)\n" + body + "\nend\n\nprogram\n  probe('abc', 0)\nend\n")
+  if !staged.ok
+    return false
+  end
+  let interpreted = Process.run_argv(['./bin/heyon', source])
+  # stage0 lane retired: stage 0 deleted.
+  let compiled_built = Process.run_argv(['./bin/heyon', 'build', source, '-o', work + '/' + name + '-llvm'])
+  let compiled = Process.run_argv([work + '/' + name + '-llvm'])
+  let exits_ok = (interpreted.exit == 70 or interpreted.exit == 1) and (compiled.exit == 70 or compiled.exit == 1)
+  let err_ok = Text.contains?(interpreted.stderr, message) and Text.contains?(compiled.stderr, message)
+  let out_ok = !Text.contains?(interpreted.stdout, 'after') and !Text.contains?(compiled.stdout, 'after')
+  return compiled_built.ok and exits_ok and err_ok and out_ok
+end
+
+program
+  let cleaned = Files.remove_tree('build/text-byte-reads-fail')
+  let prepared = Files.ensure_dir('build/text-byte-reads-fail')
+  says prepared.ok
+  says lanes_fail_fast?('byte_at_end', "  says Text.byte_at(text, at + 3)\n  says 'after'", 'Text.byte_at index out of range')
+  says lanes_fail_fast?('byte_at_negative', "  says Text.byte_at(text, at - 1)\n  says 'after'", 'Text.byte_at index out of range')
+  says lanes_fail_fast?('starts_with_at_past_end', "  says Text.starts_with_at?(text, '', at + 4)\n  says 'after'", 'Text.starts_with_at? index out of range')
+  says lanes_fail_fast?('starts_with_at_negative', "  says Text.starts_with_at?(text, 'a', at - 1)\n  says 'after'", 'Text.starts_with_at? index out of range')
+  says lanes_fail_fast?('byte_at_not_text', "  let n = 5\n  says Text.byte_at(n, at)\n  says 'after'", 'Text.byte_at expects a string')
+end

@@ -1,0 +1,80 @@
+# Every public member of stdlib Schema, printed identically on the three lanes.
+import 'stdlib:Schema'
+import 'stdlib:Json'
+import 'stdlib:Result'
+
+program
+  says Json.encode(Schema.any())
+  says Json.encode(Schema.string())
+  says Json.encode(Schema.integer())
+  says Json.encode(Schema.number())
+  says Json.encode(Schema.boolean())
+  says Json.encode(Schema.nil_value())
+  says Json.encode(Schema.literal('fixed'))
+  says Json.encode(Schema.literal(7))
+  says Json.encode(Schema.enum(['safe', 'fast']))
+  says Json.encode(Schema.array(Schema.integer()))
+  says Json.encode(Schema.array_between(Schema.string(), 1, 2))
+  says Json.encode(Schema.map(Schema.boolean()))
+  says Json.encode(Schema.object({name: Schema.string()}, ['name'], false))
+  says Json.encode(Schema.one_of([Schema.integer(), Schema.nil_value()]))
+
+  says Schema.valid?(1, Schema.any())
+  says Schema.valid?(nil, Schema.any())
+  says Schema.valid?('s', Schema.string())
+  says Schema.valid?(1, Schema.string())
+  says Schema.valid?(1, Schema.integer())
+  says Schema.valid?(1.5, Schema.integer())
+  says Schema.valid?(1, Schema.number())
+  says Schema.valid?(1.5, Schema.number())
+  says Schema.valid?('1', Schema.number())
+  says Schema.valid?(true, Schema.boolean())
+  says Schema.valid?(0, Schema.boolean())
+  says Schema.valid?(nil, Schema.nil_value())
+  says Schema.valid?(false, Schema.nil_value())
+  says Schema.valid?('fixed', Schema.literal('fixed'))
+  says Schema.valid?('other', Schema.literal('fixed'))
+  says Schema.valid?('fast', Schema.enum(['safe', 'fast']))
+  says Schema.valid?('slow', Schema.enum(['safe', 'fast']))
+  says Schema.valid?([1, 2], Schema.array(Schema.integer()))
+  says Schema.valid?([], Schema.array(Schema.integer()))
+  says Schema.valid?([1, 'x'], Schema.array(Schema.integer()))
+  says Schema.valid?(['a'], Schema.array_between(Schema.string(), 1, 2))
+  says Schema.valid?([], Schema.array_between(Schema.string(), 1, 2))
+  says Schema.valid?(['a', 'b', 'c'], Schema.array_between(Schema.string(), 1, 2))
+  says Schema.valid?({a: true}, Schema.map(Schema.boolean()))
+  says Schema.valid?({a: 1}, Schema.map(Schema.boolean()))
+  says Schema.valid?(1, Schema.one_of([Schema.integer(), Schema.nil_value()]))
+  says Schema.valid?('x', Schema.one_of([Schema.integer(), Schema.nil_value()]))
+
+  let descriptor = Schema.object({
+    name: Schema.string(),
+    count: Schema.integer(),
+    tags: Schema.array_between(Schema.string(), 1, 2),
+    metadata: Schema.map(Schema.string()),
+    mode: Schema.enum(['safe', 'fast']),
+    value: Schema.one_of([Schema.integer(), Schema.nil_value()]),
+  }, ['name', 'count', 'tags', 'mode', 'value'], false)
+  let good = {name: 'demo', count: 2, tags: ['alpha'], metadata: {owner: 'hey'}, mode: 'safe', value: nil}
+  let bad = {name: 3, tags: [], metadata: {owner: 4}, mode: 'unknown', value: false, extra: true}
+  says Json.encode(Schema.errors(good, descriptor))
+  says Json.encode(Schema.errors(bad, descriptor))
+  says Json.encode(Schema.errors(1, Schema.string()))
+  says Json.encode(Schema.errors([1, 'x', 2.5], Schema.array(Schema.integer())))
+  says Json.encode(Schema.errors('slow', Schema.enum(['safe', 'fast'])))
+  says Json.encode(Schema.errors('x', Schema.one_of([Schema.integer(), Schema.nil_value()])))
+  says Json.encode(Schema.errors({a: 1, b: 'x'}, Schema.map(Schema.integer())))
+  says Json.encode(Schema.errors({name: 'n', extra: 1}, Schema.object({name: Schema.string()}, ['name'], true)))
+  says Json.encode(Schema.errors({name: 'n', extra: 1}, Schema.object({name: Schema.string()}, ['name'], false)))
+  says Json.encode(Schema.errors('not an object', descriptor))
+  says Schema.valid?(good, descriptor)
+  says Schema.valid?(bad, descriptor)
+  says Json.encode(Schema.validate(good, descriptor))
+  let invalid = Schema.validate(bad, descriptor)
+  says Result.ok?(invalid)
+  says Result.code(invalid)
+  says Result.message(invalid)
+  says len(invalid.value)
+  says Json.encode(Schema.validate(5, Schema.integer()))
+  says Json.encode(Schema.validate('5', Schema.integer()))
+end

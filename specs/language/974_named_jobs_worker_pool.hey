@@ -1,0 +1,28 @@
+spec 'named Jobs own bounded stateless worker pools and return results'
+  expect stdout "true\ncompleted\n42\n20\n2\n2\n2\n8\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+worker Double(message)
+  return message * 2
+end
+
+program
+  let Doubles = Jobs.define('Doubles', Double, count: 2, capacity: 8)
+  let first = Doubles.enqueue(21)
+  let second = Doubles.enqueue(10)
+  let first_result = Jobs.result(Doubles, first, 1000)
+  let second_result = Jobs.result(Doubles, second, 1000)
+
+  says first.accepted
+  says first_result.status
+  says first_result.value
+  says second_result.value
+
+  let status = Doubles.status()
+  says status.enqueued
+  says status.completed
+  says status.pool.workers
+  says status.pool.capacity
+  says Doubles.stop()
+end

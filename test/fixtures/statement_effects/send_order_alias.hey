@@ -1,0 +1,35 @@
+fn destination(message)
+  says 'target'
+  return message.reply_to
+end
+
+fn operand(message, label)
+  says label
+  return message.value
+end
+
+worker Calculate(message)
+  send destination(message), operand(message, 'left') * operand(message, 'right')
+  if message.value != 2.5
+    fail 'send consumed its borrowed caller message'
+  end
+end
+
+actor Sink()
+  receive value
+  says value
+  exit
+end
+
+program
+  let collector = spawn Sink
+  let original = {reply_to: collector, value: 2.5}
+  let pool = workers(Calculate, count: 1, capacity: 4)
+  let accepted = pool.enqueue(original)
+  join collector
+  if original.value != 2.5
+    fail 'send changed the caller alias'
+  end
+  says 'alias kept'
+  let stopped = pool.stop()
+end

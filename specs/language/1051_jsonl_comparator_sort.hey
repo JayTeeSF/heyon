@@ -1,0 +1,39 @@
+spec 'JSON Lines and stable comparator sorting are general standard-library features'
+  expect stdout "PASS: JSON Lines and comparator sorting are stable and record-generic\n"
+end
+
+import 'stdlib:Collections'
+import 'stdlib:Collections' exposing: [sort] forms: [:dotted]
+import 'stdlib:Jsonl'
+
+fn compare_ranked_records(left, right)
+  return Collections.compare_chain([
+    Collections.compare_desc(left.pro, right.pro),
+    Collections.compare_desc(left.duration, right.duration),
+    Collections.compare_desc(left.db_time, right.db_time),
+    Collections.compare_desc(left.allocations, right.allocations)
+  ])
+end
+
+program
+  let rows = Jsonl.decode(<<~'JSONL'
+    {"id":1,"pro":false,"duration":10,"db_time":8,"allocations":5}
+
+    {"id":2,"pro":true,"duration":1,"db_time":1,"allocations":1}
+    {"id":3,"pro":false,"duration":10,"db_time":9,"allocations":2}
+    {"id":4,"pro":false,"duration":10,"db_time":9,"allocations":2}
+  JSONL
+  )
+
+  let ordered = rows.sort(compare_ranked_records)
+  if ordered[0].id != 2 or ordered[1].id != 3 or ordered[2].id != 4 or ordered[3].id != 1
+    fail 'record comparator ordering or stability failed: ' + ordered.to_json
+  end
+  if Collections.compare(false, true) >= 0 or Collections.compare_desc(false, true) <= 0
+    fail 'boolean comparison order failed'
+  end
+  if Jsonl.encode([{id: 7}, {id: 8}]) != "{\"id\":7}\n{\"id\":8}\n"
+    fail 'JSON Lines encoding must emit one value per line with a trailing newline'
+  end
+  says 'PASS: JSON Lines and comparator sorting are stable and record-generic'
+end

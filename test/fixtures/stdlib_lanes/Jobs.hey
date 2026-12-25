@@ -1,0 +1,35 @@
+# Every public member of stdlib Jobs (result, require, await_all), printed identically on the three lanes.
+import 'stdlib:Jobs'
+import 'stdlib:Json'
+
+worker Double(message)
+  return message * 2
+end
+
+program
+  let Doubles = Jobs.define('lanes-doubles', Double, count: 2, capacity: 8)
+  let receipt = Doubles.enqueue(21)
+  says receipt.accepted
+  says receipt.kind
+  let outcome = Jobs.result(Doubles, receipt, 2000)
+  says outcome.kind
+  says outcome.status
+  says outcome.ok
+  says outcome.value
+  says outcome.job
+  says Jobs.require(Doubles, receipt, 2000)
+  let receipts = []
+  for value in [3, 4, 5]
+    set receipts = [...receipts, Doubles.enqueue(value)]
+  end
+  says Json.encode(Jobs.await_all(Doubles, receipts, 2000))
+  says Json.encode(Jobs.await_all(Doubles, [], 2000))
+  let unknown = Jobs.result(Doubles, {kind: 'job_receipt', job: 'lanes-doubles', id: 424242, accepted: true}, 100)
+  says unknown.status
+  says unknown.ok
+  says unknown.error
+  let metrics = Doubles.status()
+  says metrics.enqueued
+  says metrics.completed
+  let stopped = Doubles.stop()
+end

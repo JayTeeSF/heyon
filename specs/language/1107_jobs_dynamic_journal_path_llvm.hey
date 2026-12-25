@@ -1,0 +1,37 @@
+spec 'durable Jobs accept computed journal paths through every compiler lane'
+  expect stdout "42\ntrue\n2\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Files'
+
+worker DoubleJournalValue(message)
+  return message.value * 2
+end
+
+program
+  let root = 'build/jobs-dynamic-journal-path-spec'
+  let journal = root + '/jobs.jsonl'
+  let cleaned = Files.remove_tree(root)
+  let created = Files.ensure_dir(root)
+
+  let Doubles = Jobs.define(
+    'DynamicJournalDoublesSpec',
+    DoubleJournalValue,
+    count: 1,
+    capacity: 8,
+    result_capacity: 16,
+    idempotency_capacity: 16,
+    journal_path: journal,
+    journal_compact_after: 64
+  )
+
+  let receipt = Doubles.enqueue({idempotency_key: 'double-21', value: 21})
+  let outcome = Jobs.result(Doubles, receipt, 1000)
+  let status = Doubles.status()
+
+  says outcome.value
+  says status.durable
+  says status.journal_events
+  says Doubles.stop()
+end

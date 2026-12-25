@@ -1,0 +1,21 @@
+spec 'scheduler profiling exposes independent contention and ownership counters without enabling them by default'
+  expect stdout "false\nlock-free-worker-run-queues-with-runnext-and-global-injection\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+actor SchedulerProfileProbe
+  receive message
+  exit
+end
+
+program
+  let probe = spawn SchedulerProfileProbe
+  send probe, 'run'
+  join probe
+  let info = scheduler()
+  says info.profile_enabled
+  says info.queue_model
+  says has?(info.profile, 'registry_lock_wait_ns')
+  says has?(info.profile, 'mailbox_lock_wait_ns')
+  says has?(info.profile, 'message_pool_lock_wait_ns')
+  says has?(info.profile, 'queue_lock_wait_ns')
+end

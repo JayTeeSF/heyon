@@ -1,0 +1,1378 @@
+# Pure-Hey single-process compiler pipeline driver: hey-compile, hey-phase, hey-selfc,
+# --link-inputs, and --compiler-identity (replaces runtime/driver_pipeline.c).
+
+import './hey_driver_targets.hey'
+import './hey_driver_runtime_cache.hey'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn dp_select_tmpdir(root)
+  for cand in [Env.default('TMPDIR', ''), '/tmp', Files.join(root, 'build/tmp')]
+    if len(cand) > 0
+      let mk = Files.ensure_dir(cand)
+      if mk.ok
+        let probe = Files.join(cand, '.hey-tmp-probe-' + to_s(Env.pid()))
+        let wr = Files.write_atomic(probe, 'ok')
+        if wr.ok
+          let _rm = Files.remove_tree(probe)
+          return cand
+        end
+      end
+    end
+  end
+  return ''
+end
+
+private fn dp_make_work_dir(root, caller, prefix)
+  let base = dp_select_tmpdir(root)
+  if len(base) == 0
+    warn caller + ': no writable temporary directory available'
+    Process.exit(70)
+  end
+  let td = Files.temp_dir(base, prefix)
+  if !td.ok
+    warn caller + ': could not create temporary directory'
+    Process.exit(70)
+  end
+  return {base: base, dir: td.value}
+end
+
+private fn dp_select_pipeline(root, caller)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0
+    let hit = HeyDriverTargets.resolve_exec(explicit)
+    if len(hit) > 0
+      return HeyDriverTargets.abs_path(hit)
+    end
+    warn caller + ': configured HEY_PIPELINE_BIN is missing or not executable: ' + explicit
+    Process.exit(70)
+  end
+  let boot_pipe = Env.default('HEY_SELFC_BOOTSTRAP_PIPELINE', '')
+  if len(boot_pipe) > 0
+    let hit = HeyDriverTargets.resolve_exec(boot_pipe)
+    if len(hit) > 0
+      return HeyDriverTargets.abs_path(hit)
+    end
+    warn caller + ': configured HEY_SELFC_BOOTSTRAP_PIPELINE is missing or not executable: ' + boot_pipe
+    Process.exit(70)
+  end
+  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/heyon-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+    let hit = HeyDriverTargets.resolve_exec(Files.join(root, rel))
+    if len(hit) > 0
+      return hit
+    end
+  end
+  warn caller + ': compiled 8-stage pipeline (hey-selfc-pipeline) is missing; run make build/hey-selfc-pipeline'
+  Process.exit(70)
+  return ''
+end
+
+private fn dp_env_first(keys)
+  for k in keys
+    let v = Env.default(k, '')
+    if len(v) > 0
+      return v
+    end
+  end
+  return ''
+end
+
+private fn dp_pipeline_env(root, extra_env)
+  let env_map = {...extra_env, HEY_ROOT: root}
+  let explicit_stdlib = dp_env_first(['HEYON_STDLIB_PATH', 'HEY_STDLIB_PATH', 'HEY_STDLIB_PATH'])
+  if len(explicit_stdlib) == 0
+    set env_map = put(env_map, 'HEY_STDLIB_PATH', Files.join(root, 'stdlib'))
+  else
+    set env_map = put(env_map, 'HEY_STDLIB_PATH', explicit_stdlib)
+  end
+  return env_map
+end
+
+private fn dp_run_pipeline_stage(root, caller, pipeline_bin, stage_name, stage_in, stage_out, warning_flags, extra_env, work_dir)
+  let _mk = Files.ensure_dir(Files.dirname(stage_out))
+  let env_map = dp_pipeline_env(root, extra_env)
+  let cmd = [pipeline_bin, stage_name, stage_in, stage_out, ...warning_flags]
+  let res = Process.run_env_argv(env_map, cmd)
+  if len(res.stderr) > 0
+    warn Text.trim_right(res.stderr)
+  end
+  if res.ok
+    if !Files.file?(stage_out)
+      let _rm = Files.remove_tree(work_dir)
+      warn caller + ': internal error: stage ' + stage_name + ' exited 0 without writing ' + stage_out
+      Process.exit(70)
+    end
+    return true
+  end
+  let _rm = Files.remove_tree(work_dir)
+  if res.exit == 2
+    Process.exit(2)
+  end
+  Process.exit(70)
+  return false
+end
+
+private fn dp_make_link_inputs_doc(clang_bin, rt_hash)
+  let doc = put({}, 'clang', clang_bin)
+  set doc = put(doc, 'complete', true)
+  set doc = put(doc, 'runtime_sha256', rt_hash)
+  set doc = put(doc, 'schema', 'hey-current-link-inputs-v2')
+  return doc
+end
+
+private fn dp_emit_link_inputs_json(root)
+  let slim = HeyDriverTargets.detect_slim_codegen_sdk(root)
+  let cc_bin = slim.llc
+  let rt_anchor = slim.rt_archive
+  if !slim.active
+    set cc_bin = HeyDriverTargets.select_clang_cmd(root).bin
+    set rt_anchor = HeyDriverRuntimeCache.runtime_source_anchor(root)
+  end
+  let h = Crypto.sha256_file(rt_anchor)
+  if !h.ok
+    Process.exit(70)
+  end
+  says Json.encode(dp_make_link_inputs_doc(cc_bin, h.value))
+  return 0
+end
+
+private fn dp_add_identity_file(files_map, cand)
+  if len(cand) == 0 or has?(files_map, cand)
+    return files_map
+  end
+  if Files.file?(cand)
+    let h = Crypto.sha256_file(cand)
+    if h.ok
+      return put(files_map, cand, h.value)
+    end
+  end
+  return put(files_map, cand, 'missing:' + cand)
+end
+
+private fn dp_add_identity_with_target(files_map, orig)
+  if len(orig) == 0
+    return files_map
+  end
+  let m = dp_add_identity_file(files_map, orig)
+  let real_p = HeyDriverTargets.realpath_or_copy(orig)
+  if len(real_p) > 0 and real_p != orig and Files.file?(real_p)
+    set m = dp_add_identity_file(m, real_p)
+  end
+  return m
+end
+
+private fn dp_collect_identity_files(root, self_loc, pipeline_bin, clang_bin)
+  let files = {}
+  set files = dp_add_identity_with_target(files, self_loc)
+  set files = dp_add_identity_with_target(files, pipeline_bin)
+  set files = dp_add_identity_with_target(files, clang_bin)
+  for rel in ['stdlib/Version.hey', 'stdlib/Version.hey', 'bin/subcmds/heyon-openssl-flags', 'build/hey-driver', 'libexec/hey/hey-driver']
+    let p = Files.join(root, rel)
+    if Files.file?(p)
+      set files = dp_add_identity_file(files, p)
+    end
+  end
+  let sdk_arc = Files.join(root, 'lib/hey/runtime/libhey_rt.a')
+  let sdk_arc2 = Files.join(root, 'lib/hey/runtime/libhey_runtime.a')
+  let host_arc = Files.join(root, 'lib/hey/targets/' + HeyDriverTargets.host_target_name() + '/libhey_rt.a')
+  let host_lto = Files.join(root, 'lib/hey/targets/' + HeyDriverTargets.host_target_name() + '/libhey_rt_thinlto.a')
+  let host_arc2 = Files.join(root, 'lib/hey/targets/' + HeyDriverTargets.host_target_name() + '/libhey_runtime.a')
+  let sdk_obj = Files.join(root, 'lib/hey/runtime/hey_runtime.o')
+  if Files.file?(sdk_arc)
+    set files = dp_add_identity_file(files, sdk_arc)
+  elsif Files.file?(sdk_arc2)
+    set files = dp_add_identity_file(files, sdk_arc2)
+  elsif Files.file?(host_arc)
+    set files = dp_add_identity_file(files, host_arc)
+    if Files.file?(host_lto)
+      set files = dp_add_identity_file(files, host_lto)
+    end
+  elsif Files.file?(host_arc2)
+    set files = dp_add_identity_file(files, host_arc2)
+  else
+    set files = dp_add_identity_file(files, sdk_obj)
+    if !Files.file?(sdk_obj)
+      for rel in HeyDriverRuntimeCache.runtime_dep_rels()
+        let dep = Files.join(root, rel)
+        if Files.file?(dep)
+          set files = dp_add_identity_file(files, dep)
+        end
+      end
+    end
+  end
+  let trt = Env.default('HEY_TARGET_RUNTIME_OBJECT', '')
+  if len(trt) > 0 and Files.file?(trt)
+    set files = dp_add_identity_file(files, HeyDriverTargets.abs_path(trt))
+  end
+  return files
+end
+
+private fn dp_identity_selection_list()
+  let names = [
+    'HEY_PIPELINE_BIN', 'HEY_SELFC_BOOTSTRAP_PIPELINE', 'HEY_LLVM_CC',
+    'HEY_RELEASE_RUNTIME', 'HEY_RUNTIME_OBJECT_CACHE_DIR', 'HEY_TARGET',
+    'HEYON_TARGET_CPU', 'HEY_TARGET_CPU',
+    'HEY_OPTIMIZATION', 'HEY_OPENSSL_PREFIX', 'HEY_TARGET_CC',
+    'HEY_TARGET_LINKER', 'HEY_TARGET_LLC', 'HEY_TARGET_SYSROOT',
+    'HEY_TARGET_SDK_DIR', 'HEY_TARGET_RUNTIME_OBJECT', 'HEY_TARGET_OPENSSL_PREFIX',
+    'HEY_TARGET_DIRECT_LINKER', 'HEY_WINDOWS_SDK_DIR', 'HEY_WINDOWS_LINK_LIBS',
+    'HEY_ZIG', 'CC', 'CLANG'
+  ]
+  let out = []
+  for name in names
+    set out = push(out, {name: name, value: Env.default(name, '')})
+  end
+  return out
+end
+
+private fn dp_emit_compiler_identity_json(root, self_loc)
+  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let slim = HeyDriverTargets.detect_slim_codegen_sdk(root)
+  let cc_bin = slim.llc
+  let rt_anchor = slim.rt_archive
+  if !slim.active
+    set cc_bin = HeyDriverTargets.select_clang_cmd(root).bin
+    set rt_anchor = HeyDriverRuntimeCache.runtime_source_anchor(root)
+  end
+  let h = Crypto.sha256_file(rt_anchor)
+  if !h.ok
+    Process.exit(70)
+  end
+  let files = dp_collect_identity_files(root, self_loc, pipeline_bin, cc_bin)
+  if slim.active
+    set files = dp_add_identity_with_target(files, slim.linker)
+    set files = dp_add_identity_file(files, slim.rt_archive)
+    let sman = Files.join(slim.stubs_dir, 'stubs-manifest.json')
+    if Files.file?(sman)
+      set files = dp_add_identity_file(files, sman)
+    end
+  end
+  let doc = {
+    directories: [],
+    files: files,
+    lane: 'product',
+    link_inputs: dp_make_link_inputs_doc(cc_bin, h.value),
+    requires_live_admission: false,
+    roles: {},
+    root: root,
+    selection: dp_identity_selection_list()
+  }
+  says Json.encode(doc)
+  return 0
+end
+
+private fn dp_link_ir_cmd(root, args)
+  let ll_arg = ''
+  let out_arg = ''
+  let target_opt = dp_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET'])
+  let cpu_opt = dp_env_first(['HEYON_TARGET_CPU', 'HEY_TARGET_CPU'])
+  let vlayout = 'default'
+  let i = 1
+  while i < len(args)
+    let arg = args[i]
+    if arg == '-o' or arg == '--output'
+      if i + 1 >= len(args)
+        warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+        return 2
+      end
+      set out_arg = args[i + 1]
+      set i = i + 2
+    elsif arg == '--target'
+      if i + 1 >= len(args) or len(args[i + 1]) == 0
+        warn 'hey-compile: --target requires a target name or triple'
+        return 2
+      end
+      set target_opt = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--target=')
+      set target_opt = Text.slice(arg, 9, len(arg) - 9)
+      if len(target_opt) == 0
+        warn 'hey-compile: --target requires a target name or triple'
+        return 2
+      end
+      set i = i + 1
+    elsif arg == '--value-layout'
+      if i + 1 >= len(args) or (args[i + 1] != 'default' and args[i + 1] != 'compact16')
+        warn 'hey-compile: --value-layout requires default or compact16'
+        return 2
+      end
+      set vlayout = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--value-layout=')
+      set vlayout = Text.slice(arg, 15, len(arg) - 15)
+      if vlayout != 'default' and vlayout != 'compact16'
+        warn 'hey-compile: --value-layout requires default or compact16'
+        return 2
+      end
+      set i = i + 1
+    elsif arg == '--cpu'
+      if i + 1 >= len(args) or len(args[i + 1]) == 0
+        warn 'hey-compile: --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        return 2
+      end
+      set cpu_opt = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--cpu=')
+      set cpu_opt = Text.slice(arg, 6, len(arg) - 6)
+      set i = i + 1
+    elsif Text.starts_with?(arg, '-')
+      warn 'hey-compile: unknown --link-ir option: ' + arg
+      return 2
+    elsif len(ll_arg) == 0
+      set ll_arg = arg
+      set i = i + 1
+    else
+      warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+      return 2
+    end
+  end
+  return dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout, cpu_opt)
+end
+
+private fn dp_exec_link_ir(root, ll_arg, out_arg, target_opt, vlayout, cpu_opt)
+  if len(ll_arg) == 0 or len(out_arg) == 0
+    warn 'usage: hey-compile --link-ir [--target <target>] [--value-layout default|compact16] <input.ll> -o <out>'
+    return 2
+  end
+  if !Files.file?(ll_arg)
+    warn 'hey-compile: IR file not found: ' + ll_arg
+    return 2
+  end
+  let tspec = HeyDriverTargets.host_target_spec()
+  if len(target_opt) > 0 and target_opt != 'host'
+    set tspec = HeyDriverTargets.resolve_target_spec(target_opt)
+  end
+  let wk = dp_make_work_dir(root, 'hey-compile', 'hey-link-ir')
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(cpu_opt, tspec)
+  let _rt = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, ll_arg, out_arg, wk.dir, {opt_override: '', emit_bc: false, value_layout: vlayout, cpu: cpu_info.name})
+  let _rm = Files.remove_tree(wk.dir)
+  return 0
+end
+
+private fn dp_compile_usage(is_build)
+  if is_build
+    return 'usage: heyon build [--dev|--release] [--tier0] [--emit-bc] [--emit-gpu-ir=msl|nvptx64|amdgcn|spirv64] [--value-layout default|compact16] [--target <target>] [--cpu <generic|x86-64-v2|x86-64-v3|native>] [--receipt] [--keep-ir] [--export NAME]... [--warn-boxed] [--phase-profile <path>] [--deny CODE|--allow CODE]... (<entry.hey> | --admitted <admitted-program>) -o <out>'
+  end
+  return 'usage: heyon check [--target <target>] [--warn-boxed] [--phase-profile <path>] [--deny CODE|--allow CODE]... <entry.hey>'
+end
+
+private fn dp_parse_compile_warn_flag(mode, arg, next_arg, has_next, deny_list, allow_list, wflags)
+  if arg == '--warn-boxed'
+    return {handled: true, step: 1, deny: deny_list, allow: allow_list, wflags: push(wflags, '--warn-boxed')}
+  end
+  if arg == '--deny'
+    if !has_next
+      warn 'hey ' + mode + ': --deny needs a warning code'
+      Process.exit(2)
+    end
+    return {handled: true, step: 2, deny: push(deny_list, next_arg), allow: allow_list, wflags: push(wflags, '--deny=' + next_arg)}
+  end
+  if Text.starts_with?(arg, '--deny=')
+    let code = Text.slice(arg, 7, len(arg) - 7)
+    if len(code) == 0
+      warn 'hey ' + mode + ': --deny needs a warning code'
+      Process.exit(2)
+    end
+    return {handled: true, step: 1, deny: push(deny_list, code), allow: allow_list, wflags: push(wflags, arg)}
+  end
+  if arg == '--allow'
+    if !has_next
+      warn 'hey ' + mode + ': --allow needs a warning code'
+      Process.exit(2)
+    end
+    return {handled: true, step: 2, deny: deny_list, allow: push(allow_list, next_arg), wflags: push(wflags, '--allow=' + next_arg)}
+  end
+  if Text.starts_with?(arg, '--allow=')
+    let code = Text.slice(arg, 8, len(arg) - 8)
+    if len(code) == 0
+      warn 'hey ' + mode + ': --allow needs a warning code'
+      Process.exit(2)
+    end
+    return {handled: true, step: 1, deny: deny_list, allow: push(allow_list, code), wflags: push(wflags, arg)}
+  end
+  return {handled: false, step: 0, deny: deny_list, allow: allow_list, wflags: wflags}
+end
+
+private fn dp_compile_opt_init()
+  return {
+    receipt: false, keep_ir: false, emit_bc: false, emit_gpu_ir: '',
+    direct_linker: false,
+    profile_dev: false, profile_release: false, profile_tier0: false,
+    build_cache: false, from_admitted: false,
+    phase_profile: '', value_layout: '',
+    target_opt: dp_env_first(['HEYON_TARGET', 'HEY_TARGET', 'HEY_TARGET']),
+    cpu_opt: dp_env_first(['HEYON_TARGET_CPU', 'HEY_TARGET_CPU']), entry: '', out: '',
+    deny_list: [], allow_list: [], exports: [], wflags: []
+  }
+end
+
+private fn dp_strip_toml_comment(line)
+  let in_dq = false
+  let in_sq = false
+  for i in 0..<len(line)
+    let ch = Text.slice(line, i, 1)
+    if ch == '"' and !in_sq
+      set in_dq = !in_dq
+    elsif ch == "'" and !in_dq
+      set in_sq = !in_sq
+    elsif ch == '#' and !in_dq and !in_sq
+      return Text.trim(Text.slice(line, 0, i))
+    end
+  end
+  return Text.trim(line)
+end
+
+private fn dp_unquote_toml_value(raw)
+  let s = Text.trim(raw)
+  if len(s) >= 2
+    let first = Text.slice(s, 0, 1)
+    let last = Text.slice(s, len(s) - 1, 1)
+    if (first == '"' and last == '"') or (first == "'" and last == "'")
+      return Text.slice(s, 1, len(s) - 2)
+    end
+  end
+  return s
+end
+
+private fn dp_parse_hey_toml_value_layout(toml_file)
+  let rd = Files.read_result(toml_file)
+  if !rd.ok
+    return ''
+  end
+  let in_build = false
+  for raw_line in Text.lines(rd.value)
+    let line = dp_strip_toml_comment(raw_line)
+    if len(line) > 0
+      if Text.starts_with?(line, '[') and Text.ends_with?(line, ']')
+        let sec = Text.trim(Text.slice(line, 1, len(line) - 2))
+        set in_build = sec == 'build'
+      elsif in_build
+        let eq = Text.find(line, '=')
+        if eq > 0
+          let k = Text.trim(Text.slice(line, 0, eq))
+          if k == 'value_layout'
+            let v = dp_unquote_toml_value(Text.slice(line, eq + 1, len(line) - eq - 1))
+            if v != 'default' and v != 'compact16'
+              warn 'hey build: unsupported [build] value_layout in ' + toml_file + ': ' + v + ' (expected default or compact16)'
+              Process.exit(2)
+            end
+            return v
+          end
+        end
+      end
+    end
+  end
+  return ''
+end
+
+private fn dp_discover_hey_toml_value_layout(entry_abs)
+  let cur_dir = Files.dirname(entry_abs)
+  let steps = 0
+  while len(cur_dir) > 0 and steps < 12
+    let hey_cand = Files.join(cur_dir, 'hey.toml')
+    if Files.file?(hey_cand)
+      return dp_parse_hey_toml_value_layout(hey_cand)
+    end
+    let cand = Files.join(cur_dir, 'hey.toml')
+    if Files.file?(cand)
+      return dp_parse_hey_toml_value_layout(cand)
+    end
+    let parent = Files.dirname(cur_dir)
+    if parent == cur_dir
+      return ''
+    end
+    set cur_dir = parent
+    set steps = steps + 1
+  end
+  return ''
+end
+
+private fn dp_parse_compile_build_flag(st, arg, next_arg, has_next, is_build, usage)
+  if arg == '--export'
+    if !is_build or !has_next or len(next_arg) == 0 or Text.starts_with?(next_arg, '-') or Text.contains?(next_arg, ',')
+      warn 'hey build: --export needs one function name'
+      Process.exit(2)
+    end
+    let exps = st.exports
+    set exps = push(exps, next_arg)
+    return {handled: true, step: 2, st: {...st, exports: exps}}
+  elsif arg == '--admitted'
+    if !is_build or !has_next or len(next_arg) == 0 or len(st.entry) > 0
+      warn usage
+      Process.exit(2)
+    end
+    return {handled: true, step: 2, st: {...st, from_admitted: true, entry: next_arg}}
+  elsif arg == '-o'
+    if !is_build or !has_next or len(st.out) > 0
+      warn usage
+      Process.exit(2)
+    end
+    return {handled: true, step: 2, st: {...st, out: next_arg}}
+  elsif arg == '--receipt' or arg == '--dev' or arg == '--release' or arg == '--tier0' or arg == '--emit-bc' or arg == '--direct-linker' or arg == '--keep-ir' or arg == '--build-cache'
+    if !is_build
+      warn usage
+      Process.exit(2)
+    end
+    if arg == '--receipt'
+      return {handled: true, step: 1, st: {...st, receipt: true}}
+    elsif arg == '--dev'
+      return {handled: true, step: 1, st: {...st, profile_dev: true}}
+    elsif arg == '--release'
+      return {handled: true, step: 1, st: {...st, profile_release: true}}
+    elsif arg == '--tier0'
+      return {handled: true, step: 1, st: {...st, profile_tier0: true}}
+    elsif arg == '--emit-bc'
+      return {handled: true, step: 1, st: {...st, emit_bc: true}}
+    elsif arg == '--direct-linker'
+      return {handled: true, step: 1, st: {...st, direct_linker: true}}
+    elsif arg == '--keep-ir'
+      return {handled: true, step: 1, st: {...st, keep_ir: true}}
+    end
+    return {handled: true, step: 1, st: {...st, build_cache: true}}
+  end
+  return {handled: false, step: 0, st: st}
+end
+
+private fn dp_parse_compile_args(mode, is_build, args)
+  let usage = dp_compile_usage(is_build)
+  let st = dp_compile_opt_init()
+  let i = 1
+  while i < len(args)
+    let arg = args[i]
+    let has_next = i + 1 < len(args)
+    let next_arg = ''
+    if has_next
+      set next_arg = args[i + 1]
+    end
+    let wf = dp_parse_compile_warn_flag(mode, arg, next_arg, has_next, st.deny_list, st.allow_list, st.wflags)
+    let bf = dp_parse_compile_build_flag(st, arg, next_arg, has_next, is_build, usage)
+    if wf.handled
+      set st = {...st, deny_list: wf.deny, allow_list: wf.allow, wflags: wf.wflags}
+      set i = i + wf.step
+    elsif bf.handled
+      set st = bf.st
+      set i = i + bf.step
+    elsif arg == '--target'
+      if !has_next or len(next_arg) == 0
+        warn 'hey ' + mode + ': --target needs a target name or triple'
+        Process.exit(2)
+      end
+      set st = {...st, target_opt: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--target=')
+      let tv = Text.slice(arg, 9, len(arg) - 9)
+      if len(tv) == 0
+        warn 'hey ' + mode + ': --target needs a target name or triple'
+        Process.exit(2)
+      end
+      set st = {...st, target_opt: tv}
+      set i = i + 1
+    elsif arg == '--emit-gpu-ir'
+      if !is_build or !has_next or len(next_arg) == 0
+        warn 'hey ' + mode + ': --emit-gpu-ir requires msl, nvptx64, ptx, amdgcn, or spirv64'
+        Process.exit(2)
+      end
+      set st = {...st, emit_gpu_ir: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--emit-gpu-ir=')
+      let gt = Text.slice(arg, 14, len(arg) - 14)
+      if !is_build or len(gt) == 0
+        warn 'hey ' + mode + ': --emit-gpu-ir requires msl, nvptx64, ptx, amdgcn, or spirv64'
+        Process.exit(2)
+      end
+      set st = {...st, emit_gpu_ir: gt}
+      set i = i + 1
+    elsif arg == '--value-layout'
+      if !is_build or !has_next or (next_arg != 'default' and next_arg != 'compact16')
+        warn 'hey ' + mode + ': --value-layout requires default or compact16'
+        Process.exit(2)
+      end
+      set st = {...st, value_layout: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--value-layout=')
+      let vl = Text.slice(arg, 15, len(arg) - 15)
+      if !is_build or (vl != 'default' and vl != 'compact16')
+        warn 'hey ' + mode + ': --value-layout requires default or compact16'
+        Process.exit(2)
+      end
+      set st = {...st, value_layout: vl}
+      set i = i + 1
+    elsif arg == '--cpu'
+      if !has_next or len(next_arg) == 0
+        warn 'hey ' + mode + ': --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        Process.exit(2)
+      end
+      set st = {...st, cpu_opt: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--cpu=')
+      let cv = Text.slice(arg, 6, len(arg) - 6)
+      if len(cv) == 0
+        warn 'hey ' + mode + ': --cpu requires generic, x86-64-v2, x86-64-v3, or native'
+        Process.exit(2)
+      end
+      set st = {...st, cpu_opt: cv}
+      set i = i + 1
+    elsif arg == '--phase-profile'
+      if !has_next or len(next_arg) == 0
+        warn 'hey ' + mode + ': --phase-profile needs a path'
+        Process.exit(2)
+      end
+      set st = {...st, phase_profile: next_arg}
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--phase-profile=')
+      let pp = Text.slice(arg, 16, len(arg) - 16)
+      if len(pp) == 0
+        warn 'hey ' + mode + ': --phase-profile needs a path'
+        Process.exit(2)
+      end
+      set st = {...st, phase_profile: pp}
+      set i = i + 1
+    elsif Text.starts_with?(arg, '--') or (Text.starts_with?(arg, '-') and len(arg) > 1)
+      warn 'hey ' + mode + ': unknown option ' + arg + "\n" + usage
+      Process.exit(2)
+    elsif len(st.entry) == 0
+      set st = {...st, entry: arg}
+      set i = i + 1
+    else
+      warn usage
+      Process.exit(2)
+    end
+  end
+  return st
+end
+
+private fn dp_build_compile_extra_env(parsed, tspec)
+  let extra = {}
+  if parsed.profile_dev or parsed.profile_tier0
+    set extra = put(extra, 'HEY_OPTIMIZATION', 'dev')
+  elsif parsed.profile_release
+    set extra = put(extra, 'HEY_OPTIMIZATION', 'release')
+  end
+  if parsed.emit_bc
+    set extra = put(extra, 'HEY_EMIT_BC', '1')
+  end
+  if parsed.direct_linker
+    set extra = put(extra, 'HEY_TARGET_DIRECT_LINKER', '1')
+  end
+  if len(parsed.phase_profile) > 0
+    set extra = put(extra, 'HEY_PHASE_PROFILE', parsed.phase_profile)
+  end
+  if tspec.configured and len(tspec.triple) > 0
+    set extra = put(extra, 'HEY_TARGET', tspec.triple)
+  end
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(parsed.cpu_opt, tspec)
+  if len(cpu_info.name) > 0
+    set extra = put(extra, 'HEY_TARGET_CPU', cpu_info.name)
+    set extra = put(extra, 'HEYON_TARGET_CPU', cpu_info.name)
+  end
+  if len(parsed.deny_list) > 0
+    set extra = put(extra, 'HEY_WARNINGS_DENY', Text.join(parsed.deny_list, ','))
+  end
+  if len(parsed.allow_list) > 0
+    set extra = put(extra, 'HEY_WARNINGS_ALLOW', Text.join(parsed.allow_list, ','))
+  end
+  if len(parsed.exports) > 0
+    set extra = put(extra, 'HEY_BUILD_EXPORTS', Text.join(parsed.exports, ','))
+  end
+  return extra
+end
+
+private fn dp_direct_host_triple()
+  let host_name = HeyDriverTargets.host_target_name()
+  if host_name == 'darwin-arm64'
+    return 'arm64-apple-macosx13.0.0'
+  elsif host_name == 'darwin-x64'
+    return 'x86_64-apple-macosx13.0.0'
+  elsif host_name == 'linux-arm64'
+    return 'aarch64-unknown-linux-gnu'
+  elsif host_name == 'linux-x64'
+    return 'x86_64-unknown-linux-gnu'
+  end
+  return 'host-direct-lld'
+end
+
+private fn dp_receipt_target_and_anchor(root, parsed, tspec, linked_rt_obj)
+  if tspec.is_cross
+    let bundle = Files.join(root, 'runtime/hey_runtime_bundle.c')
+    if Files.file?(bundle)
+      return {triple: tspec.triple, anchor: bundle}
+    end
+    return {triple: tspec.triple, anchor: linked_rt_obj}
+  end
+  let slim = HeyDriverTargets.detect_slim_codegen_sdk(root)
+  let is_direct_ld = slim.active or parsed.direct_linker or Env.default('HEY_TARGET_DIRECT_LINKER', '') == '1'
+  let triple = tspec.triple
+  if !tspec.configured or len(triple) == 0
+    if is_direct_ld
+      set triple = dp_direct_host_triple()
+    else
+      set triple = HeyDriverTargets.query_host_triple(HeyDriverTargets.select_clang_cmd(root).bin)
+    end
+  end
+  if slim.active
+    return {triple: triple, anchor: slim.rt_archive}
+  end
+  return {triple: triple, anchor: HeyDriverRuntimeCache.runtime_source_anchor(root)}
+end
+
+private fn dp_write_build_receipt(root, parsed, tspec, entry_abs, out_abs, s8, pipeline_bin, linked_rt_obj)
+  let ta = dp_receipt_target_and_anchor(root, parsed, tspec, linked_rt_obj)
+  let h_prod = Crypto.sha256_file(out_abs)
+  let h_ll = Crypto.sha256_file(s8)
+  let h_pipe = Crypto.sha256_file(pipeline_bin)
+  let h_entry = Crypto.sha256_file(entry_abs)
+  let h_rta = Crypto.sha256_file(ta.anchor)
+  let h_rto = Crypto.sha256_file(linked_rt_obj)
+  if !h_prod.ok or !h_ll.ok or !h_pipe.ok or !h_entry.ok or !h_rta.ok or !h_rto.ok
+    warn 'hey build: failed hashing build receipt inputs'
+    Process.exit(70)
+  end
+  let rec = {
+    builder: 'product',
+    execution_inputs: {
+      complete: true, construction_complete: true,
+      inputs: [{path: entry_abs, sha256: h_entry.value}, {path: pipeline_bin, sha256: h_pipe.value}, {path: ta.anchor, sha256: h_rta.value}],
+      kind: 'canonical-native-build', schema: 'hey-compiler-execution-inputs-v1'
+    },
+    execution_kind: 'self-contained-native', llvm_sha256: h_ll.value, pipeline_sha256: h_pipe.value,
+    product_sha256: h_prod.value, resolver_sha256: h_pipe.value, runtime_object_sha256: h_rto.value,
+    schema: 'hey-native-build-inputs-v1', target_profile_identity: ta.triple
+  }
+  if parsed.keep_ir or parsed.receipt or parsed.build_cache or parsed.from_admitted
+    let wr = Files.write_atomic(out_abs + '.build-cache.json', Json.encode(rec) + "\n")
+    if !wr.ok
+      warn 'hey build: could not write build receipt: ' + out_abs + '.build-cache.json'
+      Process.exit(70)
+    end
+  end
+  if parsed.receipt
+    print "selfhost_frontend=hey\nselfhost_build_outcome=ok\nselfhost_emitter_backend=llvm\nselfhost_output_backend=llvm\nselfhost_consumer=hey-llvm-text\nselfhost_hir=hey-hir-0.1\nselfhost_mir=hey-mir-0.1\nselfhost_pipeline=" + pipeline_bin + "\n"
+  end
+end
+
+private fn dp_try_tier0_build(root, parsed, tspec, extra_env, pipeline_bin, entry_abs, out_abs, wk)
+  let _mk = Files.ensure_dir(Files.dirname(out_abs))
+  let t0_stage = 'compile-tier0'
+  if parsed.from_admitted
+    set t0_stage = 'compile-tier0-admitted'
+  end
+  let env_map = dp_pipeline_env(root, put(extra_env, 'TMPDIR', wk.base))
+  let cmd = [pipeline_bin, t0_stage, entry_abs, out_abs, ...parsed.wflags]
+  let res = Process.run_env_argv(env_map, cmd)
+  if res.ok and Files.file?(out_abs) and (tspec.is_cross or len(HeyDriverTargets.resolve_exec(out_abs)) > 0)
+    if len(res.stderr) > 0
+      warn Text.trim_right(res.stderr)
+    end
+    if parsed.receipt
+      print "selfhost_frontend=hey\nselfhost_build_outcome=ok\nselfhost_emitter_backend=tier0\nselfhost_output_backend=tier0\nselfhost_consumer=hey-tier0-native\nselfhost_hir=hey-hir-0.1\nselfhost_mir=hey-mir-0.1\nselfhost_pipeline=" + pipeline_bin + "\n"
+    end
+    let _rm = Files.remove_tree(wk.dir)
+    return {done: true, rc: 0}
+  end
+  if res.exit != 64
+    if len(res.stderr) > 0
+      warn Text.trim_right(res.stderr)
+    end
+    let _rm = Files.remove_tree(wk.dir)
+    if res.exit == 2
+      return {done: true, rc: 2}
+    end
+    return {done: true, rc: 70}
+  end
+  return {done: false, rc: 0}
+end
+
+private fn dp_run_build(root, parsed, tspec, extra_env)
+  if len(parsed.entry) == 0 or len(parsed.out) == 0
+    warn dp_compile_usage(true)
+    return 2
+  end
+  if !Files.file?(parsed.entry)
+    warn 'hey build: file not found: ' + parsed.entry
+    return 2
+  end
+  let wk = dp_make_work_dir(root, 'hey build', 'hey-build')
+  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let entry_abs = HeyDriverTargets.abs_path(parsed.entry)
+  let out_abs = HeyDriverTargets.abs_path(parsed.out)
+  let vlayout = parsed.value_layout
+  if len(vlayout) == 0
+    set vlayout = dp_discover_hey_toml_value_layout(entry_abs)
+  end
+  if len(vlayout) == 0
+    set vlayout = 'default'
+  end
+  if len(parsed.emit_gpu_ir) > 0
+    let _mk_g = Files.ensure_dir(Files.dirname(out_abs))
+    let g_env = dp_pipeline_env(root, put(extra_env, 'TMPDIR', wk.base))
+    let g_cmd = [pipeline_bin, 'compile-gpu-ir', parsed.emit_gpu_ir, entry_abs, out_abs, ...parsed.wflags]
+    let g_res = Process.run_env_argv(g_env, g_cmd)
+    let _rm_g = Files.remove_tree(wk.dir)
+    if len(g_res.stderr) > 0
+      warn Text.trim_right(g_res.stderr)
+    end
+    if !g_res.ok
+      if g_res.exit == 2
+        return 2
+      end
+      return 70
+    end
+    return 0
+  end
+  let build_env = extra_env
+  if len(parsed.exports) == 0 and len(Env.default('HEY_BUILD_EXPORTS', '')) == 0 and !has?(build_env, 'HEY_ENTRY_SYMBOL')
+    set build_env = put(build_env, 'HEY_ENTRY_SYMBOL', 'main')
+  end
+  let cpu_info = HeyDriverTargets.normalize_cpu_spec(parsed.cpu_opt, tspec)
+  if parsed.profile_tier0 and !parsed.keep_ir and !parsed.emit_bc and vlayout == 'default' and cpu_info.is_default
+    let t0 = dp_try_tier0_build(root, parsed, tspec, build_env, pipeline_bin, entry_abs, out_abs, wk)
+    if t0.done
+      return t0.rc
+    end
+  end
+  let s8 = Files.join(wk.dir, '8.module.ll')
+  let stage_name = 'compile-llvm'
+  if parsed.from_admitted
+    set stage_name = 'compile-llvm-admitted'
+  end
+  let stage_flags = parsed.wflags
+  if vlayout != 'default'
+    set stage_flags = push(stage_flags, '--value-layout=' + vlayout)
+  end
+  let _st = dp_run_pipeline_stage(root, 'hey-compile', pipeline_bin, stage_name, entry_abs, s8, stage_flags, put(build_env, 'TMPDIR', wk.base), wk.dir)
+  let opt_ov = ''
+  if parsed.profile_dev or parsed.profile_tier0
+    set opt_ov = 'dev'
+  elsif parsed.profile_release
+    set opt_ov = 'release'
+  end
+  let linked_rt_obj = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, s8, out_abs, wk.dir, {opt_override: opt_ov, emit_bc: parsed.emit_bc, direct_linker: parsed.direct_linker, value_layout: vlayout, cpu: cpu_info.name})
+  if !Files.file?(out_abs) or (!tspec.is_cross and len(HeyDriverTargets.resolve_exec(out_abs)) == 0)
+    let _rm = Files.remove_tree(wk.dir)
+    warn 'hey build: the compiler reported success without an executable: ' + parsed.out
+    return 70
+  end
+  if parsed.keep_ir
+    let _cp = Files.copy_tree(s8, out_abs + '.ll')
+  end
+  if parsed.emit_bc
+    let bc_src = Files.join(wk.dir, 'module.bc')
+    if Files.file?(bc_src)
+      let _cp2 = Files.copy_tree(bc_src, out_abs + '.bc')
+    end
+  end
+  dp_write_build_receipt(root, parsed, tspec, entry_abs, out_abs, s8, pipeline_bin, linked_rt_obj)
+  let _rm = Files.remove_tree(wk.dir)
+  return 0
+end
+
+private fn dp_run_check(root, parsed, extra_env)
+  if len(parsed.entry) == 0
+    warn dp_compile_usage(false)
+    return 2
+  end
+  if !Files.file?(parsed.entry)
+    warn 'hey check: file not found: ' + parsed.entry
+    return 2
+  end
+  let wk = dp_make_work_dir(root, 'hey check', 'hey-check')
+  let pipeline_bin = dp_select_pipeline(root, 'hey-compile')
+  let entry_abs = HeyDriverTargets.abs_path(parsed.entry)
+  let _st = dp_run_pipeline_stage(root, 'hey-compile', pipeline_bin, 'check-source', entry_abs, Files.join(wk.dir, 'check.ok'), parsed.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let _rm = Files.remove_tree(wk.dir)
+  return 0
+end
+
+private fn dp_compile_main(root, self_loc, args)
+  let mode = ''
+  if len(args) > 0
+    set mode = args[0]
+  end
+  if mode == '--version' or mode == 'version' or mode == '-v'
+    says Version.current()
+    return 0
+  elsif mode == '--link-inputs'
+    return dp_emit_link_inputs_json(root)
+  elsif mode == '--compiler-identity'
+    return dp_emit_compiler_identity_json(root, self_loc)
+  elsif mode == '--targets' or mode == '--cross-targets'
+    says "darwin-arm64\ndarwin-x64\nlinux-x64\nlinux-arm64\nlinux-musl-x64\nwindows-x64\nwindows-gnu-x64\nandroid-arm64-v8a\nandroid-x86_64"
+    return 0
+  elsif mode == '--link-ir'
+    return dp_link_ir_cmd(root, args)
+  elsif mode != 'build' and mode != 'check'
+    warn 'usage: hey-compile (build|check) ...'
+    return 2
+  end
+  let is_build = mode == 'build'
+  let parsed = dp_parse_compile_args(mode, is_build, args)
+  if parsed.profile_dev and parsed.profile_release
+    warn 'hey build: --dev and --release are mutually exclusive'
+    return 2
+  end
+  if parsed.profile_tier0 and parsed.profile_release
+    warn 'hey build: --tier0 is dev-only and cannot be combined with --release'
+    return 2
+  end
+  let tspec = HeyDriverTargets.host_target_spec()
+  if len(parsed.target_opt) > 0 and parsed.target_opt != 'host'
+    set tspec = HeyDriverTargets.resolve_target_spec(parsed.target_opt)
+  end
+  let extra_env = dp_build_compile_extra_env(parsed, tspec)
+  if !is_build
+    return dp_run_check(root, parsed, extra_env)
+  end
+  return dp_run_build(root, parsed, tspec, extra_env)
+end
+
+private fn dp_phase_usage()
+  return <<~USAGE
+    usage:
+      hey phase admit SOURCE.hey -o OUTPUT.admitted.json
+      hey phase hir ADMITTED -o OUTPUT.hir
+      hey phase mir HIR -o OUTPUT.mir
+      hey phase llvm INPUT.mir -o OUTPUT.ll
+      hey phase build INPUT.mir -o APP [--backend llvm]
+      hey phase run INPUT.mir [-- APP_ARGS...]
+
+    Each phase consumes the previous phase's artifact and emits one deterministic artifact.
+    `hir` lowers the admitted program `admit` wrote; `mir` lowers the HIR artifact `hir` wrote to verified MIR.
+    Each artifact's format, version, producer and source identity are checked before the phase runs.
+    `llvm`, `build`, and `run` verify and lower that MIR artifact through HeyMirVerify + HeyMirLlvm.
+    `run` compiles a temporary LLVM executable from MIR without reading source.
+  USAGE
+end
+
+private fn dp_parse_phase_args(args)
+  let input = ''
+  let output = ''
+  let backend = 'llvm'
+  let target = Env.default('HEY_TARGET', '')
+  let i = 1
+  while i < len(args)
+    let arg = args[i]
+    if (arg == '-o' or arg == '--output') and i + 1 < len(args)
+      set output = args[i + 1]
+      set i = i + 2
+    elsif arg == '--backend' and i + 1 < len(args)
+      set backend = args[i + 1]
+      set i = i + 2
+    elsif arg == '--target' and i + 1 < len(args) and len(args[i + 1]) > 0
+      set target = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--target=') and len(arg) > 9
+      set target = Text.slice(arg, 9, len(arg) - 9)
+      set i = i + 1
+    elsif Text.starts_with?(arg, '-') or len(input) > 0
+      warn 'hey phase: unexpected or incomplete argument: ' + arg
+      Process.exit(2)
+    else
+      set input = arg
+      set i = i + 1
+    end
+  end
+  if len(input) == 0
+    warn dp_phase_usage()
+    Process.exit(2)
+  end
+  if len(output) == 0
+    warn 'hey phase: -o OUTPUT is required'
+    Process.exit(2)
+  end
+  return {input: input, output: output, backend: backend, target: target}
+end
+
+private fn dp_phase_run_cmd(root, args)
+  if len(args) < 2 or len(args[1]) == 0
+    warn dp_phase_usage()
+    return 2
+  end
+  let input = args[1]
+  let app_start = 2
+  if app_start < len(args) and args[app_start] == '--'
+    set app_start = app_start + 1
+  end
+  if !Files.file?(input)
+    warn 'hey phase run: file not found: ' + input
+    return 2
+  end
+  let wk = dp_make_work_dir(root, 'hey phase', 'hey-phase-run')
+  let pipeline_bin = dp_select_pipeline(root, 'hey phase')
+  let in_abs = HeyDriverTargets.abs_path(input)
+  let app_ll = Files.join(wk.dir, 'app.ll')
+  let exe_leaf = 'app'
+  if HeyDriverTargets.host_is_windows?()
+    set exe_leaf = 'app.exe'
+  end
+  let app_bin = Files.join(wk.dir, exe_leaf)
+  let _st = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, app_ll, [], {TMPDIR: wk.base, HEY_ENTRY_SYMBOL: 'main'}, wk.dir)
+  let _rt = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), HeyDriverTargets.host_target_spec(), app_ll, app_bin, wk.dir, {opt_override: '', emit_bc: false})
+  let run_argv = [app_bin]
+  let i = app_start
+  while i < len(args)
+    set run_argv = push(run_argv, args[i])
+    set i = i + 1
+  end
+  let sp = Process.spawn(run_argv, {stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'})
+  let rc = 70
+  if sp.ok
+    let w = Process.wait(sp.value.child, -1)
+    if w.ok
+      set rc = w.value.exit
+    end
+  end
+  let _rm = Files.remove_tree(wk.dir)
+  return rc
+end
+
+private fn dp_phase_dispatch_stage(root, cmd, pa)
+  let wk = dp_make_work_dir(root, 'hey phase', 'hey-phase')
+  let pipeline_bin = dp_select_pipeline(root, 'hey phase')
+  let in_abs = HeyDriverTargets.abs_path(pa.input)
+  let out_abs = HeyDriverTargets.abs_path(pa.output)
+  let extra = {TMPDIR: wk.base}
+  if len(pa.target) > 0
+    set extra = put(extra, 'HEY_TARGET', pa.target)
+  end
+  if cmd == 'admit'
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'resolve-source', in_abs, out_abs, [], extra, wk.dir)
+  elsif cmd == 'hir'
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-hir', in_abs, out_abs, [], extra, wk.dir)
+  elsif cmd == 'mir'
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'compile-mir', in_abs, out_abs, [], extra, wk.dir)
+  elsif cmd == 'llvm'
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, out_abs, [], extra, wk.dir)
+  else
+    let ll_out = out_abs + '.ll'
+    let _s = dp_run_pipeline_stage(root, 'hey phase', pipeline_bin, 'emit-llvm', in_abs, ll_out, [], put(extra, 'HEY_ENTRY_SYMBOL', 'main'), wk.dir)
+    let tspec = HeyDriverTargets.host_target_spec()
+    if len(pa.target) > 0 and pa.target != 'host'
+      set tspec = HeyDriverTargets.resolve_target_spec(pa.target)
+    end
+    let _rt = HeyDriverRuntimeCache.compile_and_link_ll(root, Version.current(), tspec, ll_out, out_abs, wk.dir, {opt_override: '', emit_bc: false})
+  end
+  let _rm = Files.remove_tree(wk.dir)
+  return 0
+end
+
+private fn dp_phase_main(root, args)
+  let cmd = ''
+  if len(args) > 0
+    set cmd = args[0]
+  end
+  if len(cmd) == 0 or cmd == '-h' or cmd == '--help' or cmd == 'help'
+    print dp_phase_usage()
+    return 0
+  elsif cmd == 'syntax' or cmd == 'ast' or cmd == 'parse'
+    warn 'hey phase: retired statement-tree artifact entry; use admit SOURCE.hey -o OUTPUT.admitted.json'
+    return 2
+  elsif cmd == 'run'
+    return dp_phase_run_cmd(root, args)
+  elsif cmd != 'admit' and cmd != 'hir' and cmd != 'mir' and cmd != 'llvm' and cmd != 'build'
+    warn 'hey phase: unknown phase: ' + cmd + "\n" + dp_phase_usage()
+    return 2
+  end
+  let pa = dp_parse_phase_args(args)
+  if cmd == 'build' and pa.backend != 'llvm'
+    warn 'hey phase: MIR compilation supports only the maintained llvm backend'
+    return 2
+  end
+  if !Files.file?(pa.input)
+    warn 'hey phase ' + cmd + ': file not found: ' + pa.input
+    return 2
+  end
+  return dp_phase_dispatch_stage(root, cmd, pa)
+end
+
+private fn dp_selfc_emit_llvm_mir(root, args)
+  if len(args) < 3
+    warn 'usage: hey-selfc emit-llvm-mir <input.mir> <output.ll> [options]'
+    return 2
+  end
+  let mir_in = args[1]
+  let ll_out = args[2]
+  let emit_target = ''
+  let i = 3
+  while i < len(args)
+    let arg = args[i]
+    if arg == '--target' or arg == '--target-triple'
+      if i + 1 >= len(args) or len(args[i + 1]) == 0
+        warn 'hey-selfc: ' + arg + ' requires a target triple'
+        return 2
+      end
+      set emit_target = args[i + 1]
+      set i = i + 2
+    elsif Text.starts_with?(arg, '--target=')
+      set emit_target = Text.slice(arg, 9, len(arg) - 9)
+      set i = i + 1
+    elsif Text.starts_with?(arg, '--target-triple=')
+      set emit_target = Text.slice(arg, 16, len(arg) - 16)
+      set i = i + 1
+    else
+      warn 'hey-selfc: unexpected emit-llvm-mir argument: ' + arg
+      return 2
+    end
+  end
+  let p_args = ['llvm', mir_in, '-o', ll_out]
+  if len(emit_target) > 0
+    set p_args = [...p_args, '--target', emit_target]
+  end
+  return dp_phase_main(root, p_args)
+end
+
+private fn dp_selfc_opt_init()
+  return {
+    mode: 'build', out: '', entry: '', keep_ir: false, receipt: false,
+    host_contracts: '', entry_symbol: '', facts_out: '',
+    session_arg: '', target_arg: '', phase_profile: '',
+    exports: [], deny_list: [], allow_list: [], wflags: []
+  }
+end
+
+private fn dp_parse_selfc_flag(st, arg, next_arg, has_next)
+  if (arg == '--target' or arg == '--target-triple') and has_next and len(next_arg) > 0
+    return {handled: true, step: 2, st: {...st, target_arg: next_arg}}
+  elsif Text.starts_with?(arg, '--target=') and len(arg) > 9
+    return {handled: true, step: 1, st: {...st, target_arg: Text.slice(arg, 9, len(arg) - 9)}}
+  elsif Text.starts_with?(arg, '--target-triple=') and len(arg) > 16
+    return {handled: true, step: 1, st: {...st, target_arg: Text.slice(arg, 16, len(arg) - 16)}}
+  elsif arg == '--phase-profile'
+    if !has_next or len(next_arg) == 0
+      warn 'hey-selfc: --phase-profile requires a path'
+      Process.exit(2)
+    end
+    return {handled: true, step: 2, st: {...st, phase_profile: next_arg}}
+  elsif Text.starts_with?(arg, '--phase-profile=')
+    let pp = Text.slice(arg, 16, len(arg) - 16)
+    if len(pp) == 0
+      warn 'hey-selfc: --phase-profile requires a path'
+      Process.exit(2)
+    end
+    return {handled: true, step: 1, st: {...st, phase_profile: pp}}
+  elsif arg == '--host-contracts' and has_next
+    return {handled: true, step: 2, st: {...st, host_contracts: next_arg}}
+  elsif Text.starts_with?(arg, '--host-contracts=')
+    return {handled: true, step: 1, st: {...st, host_contracts: Text.slice(arg, 17, len(arg) - 17)}}
+  elsif arg == '--session' and has_next
+    return {handled: true, step: 2, st: {...st, session_arg: next_arg}}
+  elsif Text.starts_with?(arg, '--session=')
+    return {handled: true, step: 1, st: {...st, session_arg: Text.slice(arg, 10, len(arg) - 10)}}
+  elsif arg == '--entry-symbol' and has_next
+    return {handled: true, step: 2, st: {...st, entry_symbol: next_arg}}
+  elsif arg == '--facts' and has_next
+    return {handled: true, step: 2, st: {...st, facts_out: next_arg}}
+  elsif arg == '--export' and has_next
+    let exps = st.exports
+    set exps = push(exps, next_arg)
+    return {handled: true, step: 2, st: {...st, exports: exps}}
+  elsif (arg == '-o' or arg == '--output') and has_next
+    return {handled: true, step: 2, st: {...st, out: next_arg}}
+  end
+  return {handled: false, step: 0, st: st}
+end
+
+private fn dp_parse_selfc_args(args)
+  let st = dp_selfc_opt_init()
+  let i = 0
+  while i < len(args)
+    let arg = args[i]
+    let has_next = i + 1 < len(args)
+    let next_arg = ''
+    if has_next
+      set next_arg = args[i + 1]
+    end
+    let wf = dp_parse_compile_warn_flag('selfc', arg, next_arg, has_next, st.deny_list, st.allow_list, st.wflags)
+    let sf = dp_parse_selfc_flag(st, arg, next_arg, has_next)
+    if wf.handled
+      set st = {...st, deny_list: wf.deny, allow_list: wf.allow, wflags: wf.wflags}
+      set i = i + wf.step
+    elsif sf.handled
+      set st = sf.st
+      set i = i + sf.step
+    elsif arg == '--check'
+      set st = {...st, mode: 'check'}
+      set i = i + 1
+    elsif arg == '--emit-hir'
+      set st = {...st, mode: 'hir'}
+      set i = i + 1
+    elsif arg == '--emit-mir'
+      set st = {...st, mode: 'mir'}
+      set i = i + 1
+    elsif arg == '--keep-ir'
+      set st = {...st, keep_ir: true}
+      set i = i + 1
+    elsif arg == '--receipt'
+      set st = {...st, receipt: true}
+      set i = i + 1
+    elsif Text.starts_with?(arg, '-') or len(st.entry) > 0
+      warn 'hey-selfc: unknown or unexpected argument: ' + arg
+      Process.exit(2)
+    else
+      set st = {...st, entry: arg}
+      set i = i + 1
+    end
+  end
+  return st
+end
+
+private fn dp_selfc_extra_env(p)
+  let extra = {}
+  if len(p.deny_list) > 0
+    set extra = put(extra, 'HEY_WARNINGS_DENY', Text.join(p.deny_list, ','))
+  end
+  if len(p.allow_list) > 0
+    set extra = put(extra, 'HEY_WARNINGS_ALLOW', Text.join(p.allow_list, ','))
+  end
+  if len(p.exports) > 0
+    set extra = put(extra, 'HEY_BUILD_EXPORTS', Text.join(p.exports, ','))
+  end
+  if len(p.host_contracts) > 0
+    set extra = put(extra, 'HEY_HOST_CONTRACTS', p.host_contracts)
+  end
+  if len(p.entry_symbol) > 0
+    set extra = put(extra, 'HEY_ENTRY_SYMBOL', p.entry_symbol)
+  end
+  if len(p.target_arg) > 0
+    set extra = put(extra, 'HEY_TARGET', p.target_arg)
+  end
+  if len(p.phase_profile) > 0
+    set extra = put(extra, 'HEY_PHASE_PROFILE', p.phase_profile)
+  end
+  return extra
+end
+
+private fn dp_selfc_emit_ll(root, p, extra_env)
+  if len(p.session_arg) > 0
+    let pipeline_bin = dp_select_pipeline(root, 'hey-selfc')
+    let sp_cmd = [pipeline_bin, '--session', p.session_arg]
+    if len(p.facts_out) > 0
+      set sp_cmd = [...sp_cmd, '--facts', p.facts_out]
+    end
+    if len(p.target_arg) > 0
+      set sp_cmd = [...sp_cmd, '--target', p.target_arg]
+    end
+    set sp_cmd = [...sp_cmd, ...p.wflags, 'compile-session-llvm', p.entry, p.out]
+    let res = Process.run_env_argv(dp_pipeline_env(root, extra_env), sp_cmd)
+    if len(res.stdout) > 0
+      print res.stdout
+    end
+    if len(res.stderr) > 0
+      warn Text.trim_right(res.stderr)
+    end
+    return res.exit
+  end
+  if !Files.file?(p.entry)
+    warn 'hey-selfc: file not found: ' + p.entry
+    return 2
+  end
+  let wk = dp_make_work_dir(root, 'hey-selfc', 'hey-selfc-ll')
+  let pipeline_bin = dp_select_pipeline(root, 'hey-selfc')
+  let _st = dp_run_pipeline_stage(root, 'hey-selfc', pipeline_bin, 'compile-llvm', HeyDriverTargets.abs_path(p.entry), HeyDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let _rm = Files.remove_tree(wk.dir)
+  if len(p.facts_out) > 0
+    let sym = 'main'
+    if len(p.entry_symbol) > 0
+      set sym = p.entry_symbol
+    end
+    let _wf = Files.write_atomic(p.facts_out, Json.encode({entry_symbol: sym, schema: 'hey-llvm-emission-facts-v1'}) + "\n")
+  end
+  return 0
+end
+
+private fn dp_selfc_emit_ir_stage(root, p, extra_env)
+  if len(p.out) == 0
+    warn 'hey-selfc: --emit-' + p.mode + ' requires -o <output>'
+    return 2
+  end
+  if !Files.file?(p.entry)
+    warn 'hey-selfc: file not found: ' + p.entry
+    return 2
+  end
+  let wk = dp_make_work_dir(root, 'hey-selfc', 'hey-selfc-emit')
+  let stage = 'compile-source-mir'
+  if p.mode == 'hir'
+    set stage = 'compile-hir'
+  end
+  let _st = dp_run_pipeline_stage(root, 'hey-selfc', dp_select_pipeline(root, 'hey-selfc'), stage, HeyDriverTargets.abs_path(p.entry), HeyDriverTargets.abs_path(p.out), p.wflags, put(extra_env, 'TMPDIR', wk.base), wk.dir)
+  let _rm = Files.remove_tree(wk.dir)
+  return 0
+end
+
+private fn dp_selfc_main(root, self_loc, args)
+  let first = ''
+  if len(args) > 0
+    set first = args[0]
+  end
+  if first == '--version' or first == 'version' or first == '-v' or first == '--link-inputs' or first == '--compiler-identity'
+    return dp_compile_main(root, self_loc, [first])
+  elsif first == 'emit-llvm-mir'
+    return dp_selfc_emit_llvm_mir(root, args)
+  end
+  let p = dp_parse_selfc_args(args)
+  if len(p.entry) == 0
+    warn 'hey-selfc: missing source entry path'
+    return 2
+  end
+  let extra_env = dp_selfc_extra_env(p)
+  if p.mode == 'check'
+    let chk_args = ['check']
+    if len(p.phase_profile) > 0
+      set chk_args = [...chk_args, '--phase-profile', p.phase_profile]
+    end
+    return dp_compile_main(root, self_loc, [...chk_args, ...p.wflags, p.entry])
+  elsif p.mode == 'hir' or p.mode == 'mir'
+    return dp_selfc_emit_ir_stage(root, p, extra_env)
+  elsif len(p.out) == 0
+    warn 'hey-selfc: build requires -o <output>'
+    return 2
+  elsif Text.ends_with?(p.out, '.ll')
+    return dp_selfc_emit_ll(root, p, extra_env)
+  end
+  let c_args = ['build']
+  if len(p.target_arg) > 0
+    set c_args = [...c_args, '--target', p.target_arg]
+  end
+  if len(p.phase_profile) > 0
+    set c_args = [...c_args, '--phase-profile', p.phase_profile]
+  end
+  if p.receipt
+    set c_args = push(c_args, '--receipt')
+  end
+  if p.keep_ir
+    set c_args = push(c_args, '--keep-ir')
+  end
+  return dp_compile_main(root, self_loc, [...c_args, ...p.wflags, p.entry, '-o', p.out])
+end
+
+module HeyDriverPipeline
+  exposes select_pipeline, make_work_dir, run_pipeline_stage, compile_main, phase_main, selfc_main forms: [:qualified, :dotted]
+
+  fn select_pipeline(root, caller)
+    return dp_select_pipeline(root, caller)
+  end
+
+  fn make_work_dir(root, caller, prefix)
+    return dp_make_work_dir(root, caller, prefix)
+  end
+
+  fn run_pipeline_stage(root, caller, pipeline_bin, stage_name, stage_in, stage_out, warning_flags, extra_env, work_dir)
+    return dp_run_pipeline_stage(root, caller, pipeline_bin, stage_name, stage_in, stage_out, warning_flags, extra_env, work_dir)
+  end
+
+  fn compile_main(root, self_loc, args)
+    return dp_compile_main(root, self_loc, args)
+  end
+
+  fn phase_main(root, args)
+    return dp_phase_main(root, args)
+  end
+
+  fn selfc_main(root, self_loc, args)
+    return dp_selfc_main(root, self_loc, args)
+  end
+end

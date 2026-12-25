@@ -1,0 +1,22 @@
+# Keep `supervise` and the alternating load/skip sends: the missed null-reset double-frees on the NEXT message, so a single-message run cannot witness it.
+actor reuser
+  receive msg
+  if msg == 'load'
+    let cache = {slot: msg, size: 2}
+    says 'loaded ' + cache['size']
+  end
+  says 'done ' + msg
+end
+
+program
+  let s = supervise reuser max 3
+  send s, 'load'
+  sleep 20
+  send s, 'skip'
+  sleep 20
+  send s, 'load'
+  sleep 20
+  send s, 'skip'
+  sleep 20
+  stop s
+end

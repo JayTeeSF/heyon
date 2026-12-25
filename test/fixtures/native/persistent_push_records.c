@@ -1,0 +1,124 @@
+#include "persistent_push_records_runtime.c"
+#include "persistent_push_records_symbols.h"
+extern HeyValue *CALL_VALUE(HeyValue*,HeyValue*),*CALL_ONCE(HeyValue*,HeyValue*),*CALL_ACCUMULATE(HeyValue*,HeyValue*,HeyValue*),*CALL_SCALAR(void),*CALL_OWNED(HeyValue*),*CALL_DISCARD(HeyValue*,HeyValue*),*CALL_FAILED(HeyValue*,HeyValue*);
+extern HeyValue *CALL_SNAPSHOT(HeyValue*,HeyValue*), *CALL_SELF(HeyValue*), *CALL_INTERVENING(HeyValue*), *CALL_PUT_LOOP(HeyValue*,HeyValue*,HeyValue*,HeyValue*);
+extern HeyValue *CALL_LIVE_BRANCH(HeyValue*,HeyValue*,HeyValue*);
+extern HeyValue *CALL_LIVE_REBIND(HeyValue*,HeyValue*,HeyValue*),*CALL_LIVE_TERMINATE(HeyValue*,HeyValue*,HeyValue*);
+extern HeyValue *CALL_INDEX_OPERANDS(HeyValue*,HeyValue*),*CALL_INDEX_COMPUTED(HeyValue*,HeyValue*);
+extern HeyValue *CALL_INDEX_BRANCH_LOOP(HeyValue*,HeyValue*,HeyValue*);
+static int failed;
+static void check(int ok,const char *message){if(!ok){fprintf(stderr,"push: %s\n",message);failed=1;}}
+static void drop(HeyValue *v){hey_llvm_release_value_ptr(v);}
+static void equal(HeyValue a,HeyValue b,const char *message){check(hey_value_equal_borrowed(a,b),message);}
+static void fault(HeyValue *collection,HeyValue *value,int operand,const char *message){
+ HeyValue choose=hey_bool(operand!=4);
+ unsigned long long s=push_sds_born-push_sds_dead,b=push_big_born-push_big_dead;HeyFrameCleanup *frames=hey_thread_errors.frames;HeyRuntimeRecovery recovery;volatile int returned=0;
+ hey_runtime_error_silence_push();hey_runtime_recovery_push(&recovery);
+ if(HEY_RUNTIME_RECOVERY_MARK(&recovery)==0){drop(operand==1?CALL_FAILED(collection,value):operand==2?CALL_OWNED(value):operand==3?CALL_LIVE_BRANCH(collection,value,&choose):operand==4?CALL_LIVE_TERMINATE(collection,value,&choose):operand==5?CALL_INDEX_COMPUTED(collection,value):CALL_VALUE(collection,value));returned=1;}
+ hey_runtime_recovery_pop(&recovery,returned?0:1);
+ check(!returned&&hey_thread_errors.count==1,"one first error");check(strcmp(hey_runtime_last_error_message(),message)==0,"exact first error");check(hey_thread_errors.frames==frames,"caller frame restored");hey_runtime_error_silence_pop();hey_runtime_clear_error();
+ check(push_sds_born-push_sds_dead==s,"SDS recovery cleanup");check(push_big_born-push_big_dead==b,"BigInt recovery cleanup");
+}
+/* A transferred shared-shell credit remains in the caller frame until the
+ * fallible borrowed fallback completes. Unwind must retire only that credit. */
+static void shared_fault(HeyValue *shared,HeyValue *key,HeyValue *field,int put){
+ unsigned long long s=push_sds_born-push_sds_dead,b=push_big_born-push_big_dead;
+ HeyFrameCleanup *before=hey_thread_errors.frames;HeyRuntimeRecovery recovery;volatile int returned=0;
+ hey_runtime_error_silence_push();hey_runtime_recovery_push(&recovery);
+ if(HEY_RUNTIME_RECOVERY_MARK(&recovery)==0){HeyValue *credit=hey_llvm_box_retain(shared);void *slots[]={&credit};HeyFrameCleanup frame;hey_frame_cleanup_push(&frame,slots,"v",1);HeyValue *result=put?hey_llvm_json_put_value_take_receiver(credit,key,field):hey_llvm_json_push_value_take_receiver(credit,field);credit=NULL;hey_frame_cleanup_pop(&frame);drop(result);returned=1;}
+ hey_runtime_recovery_pop(&recovery,returned?0:1);check(!returned&&hey_thread_errors.count==1,"fallback one first error");check(strstr(hey_runtime_last_error_message(),"compiler-node borrow cannot be stored")!=NULL,"fallback exact storage rejection");check(hey_thread_errors.frames==before,"fallback caller frame restored");hey_runtime_error_silence_pop();hey_runtime_clear_error();check(shared->box_refs==0&&shared->as.array_value->count==1&&shared->as.array_value->values[0].kind==HEY_INT,"fallback alias credit and value survive failure");check(push_sds_born-push_sds_dead==s&&push_big_born-push_big_dead==b,"fallback backing recovery");
+}
+int main(int argc,char **argv){hey_runtime_init();
+ static const char text_bytes[]="counted\0long UTF8 \xc3\xa9"; HeyValue *text=hey_llvm_box_value(hey_string_from_range(text_bytes,sizeof(text_bytes)-1));
+ HeyValue *list=hey_llvm_box_value(hey_json_from_cstr("[\"old long original element\"]")),*alias=hey_llvm_value_clone_ptr(list);
+ if(argc==2&&strcmp(argv[1],"cow")==0){HeyValue *r=CALL_VALUE(list,text);check(list->as.array_value->count==1&&alias->as.array_value->count==1,"persistent alias survives append");drop(r);drop(alias);drop(list);drop(text);hey_runtime_shutdown();return failed?91:0;}
+ HeyValue *r=CALL_VALUE(list,text);check(list->as.array_value->count==1&&alias->as.array_value->count==1,"persistent alias survives append");check(r&&r->kind==HEY_ARRAY&&r->as.array_value->count==2,"append shape");equal(r->as.array_value->values[1],*text,"stored String");drop(list);drop(alias);equal(r->as.array_value->values[1],*text,"result survives receiver final release");drop(r);
+ uint64_t limbs[]={1,1};HeyValue *big=hey_llvm_box_value(hey_big_make(limbs,2,0));HeyValue *invalid[]={hey_llvm_nil_value(),hey_llvm_bool_value(1),hey_llvm_float_value(2.5),hey_llvm_box_value(hey_secret_new_builtin(hey_string("secret payload"))),hey_llvm_box_value(hey_json_empty_object())};
+ HeyValue *borrow=hey_llvm_box_value(hey_compiler_node_borrow_handle_create(hey_value_clone(*text),text));
+ for(int n=0;n<20;n++){
+  list=hey_llvm_box_value(hey_json_from_cstr("[\"owned old array String\"]"));r=CALL_VALUE(list,big);equal(r->as.array_value->values[1],*big,"unbounded Int field");drop(r);
+  r=CALL_VALUE(list,list);check(r->as.array_value->values[1].kind==HEY_ARRAY&&r->as.array_value->values[1].as.array_value->count==1,"self input captures old immutable array");drop(r);
+  r=CALL_DISCARD(list,text);equal(*r,*list,"receiver discarded append preserves input");check(list->as.array_value->count==1,"receiver discard did not mutate input");drop(r);
+  fault(list,borrow,0,"compiler-node borrow cannot be stored in an array; promote it to owned first");
+  fault(list,borrow,2,"compiler-node borrow cannot be stored in an array; promote it to owned first");
+  fault(list,borrow,3,"compiler-node borrow cannot be stored in an array; promote it to owned first");
+  fault(list,borrow,4,"compiler-node borrow cannot be stored in an array; promote it to owned first");
+  for(int i=0;i<5;i++)fault(invalid[i],text,0,"push expects a JSON array");
+  drop(list);
+ }
+ list=hey_llvm_box_value(hey_json_empty_array());r=CALL_ONCE(list,text);drop(r);fault(list,text,1,"push field first failure");
+ r=CALL_SCALAR();HeyValue expected=hey_nil();check(hey_bigint_parse_decimal("922337203685477580812345",24,&expected),"independent BigInt");check(r&&r->kind==HEY_ARRAY&&r->as.array_value->count==3,"scalar append shape");equal(r->as.array_value->values[0],expected,"literal unbounded integer payload");check(r->as.array_value->values[1].kind==HEY_BOOL&&r->as.array_value->values[1].as.bool_value,"Bool payload");check(hey_string_length(&r->as.array_value->values[2])==3&&!memcmp(hey_string_value_data(&r->as.array_value->values[2]),"A\0B",3),"NUL field payload");hey_value_release(expected);drop(r);
+ for(int n=64;n<=128;n*=2){HeyValue *count=hey_llvm_int_value(n);unsigned long long copies=hey_alloc_shard_total(HEY_SHARD_DEEP_COPIES),bytes=hey_alloc_shard_total(HEY_SHARD_DEEP_COPY_BYTES);r=CALL_ACCUMULATE(list,text,count);copies=hey_alloc_shard_total(HEY_SHARD_DEEP_COPIES)-copies;bytes=hey_alloc_shard_total(HEY_SHARD_DEEP_COPY_BYTES)-bytes;check(r&&r->kind==HEY_ARRAY&&r->as.array_value->count==(size_t)n&&list->as.array_value->count==0,"loop append semantics");fprintf(stderr,"PUSH_SCALE n=%d copies=%llu bytes=%llu\n",n,copies,bytes);drop(r);drop(count);}
+/* One owned credit is not a unique box shell. The native caller retains a
+ * separate alias; the consuming adapter must fall back without mutating it. */
+HeyValue *shared=hey_llvm_box_value(hey_json_from_cstr("[1]"));
+r=hey_llvm_json_push_value_take_receiver(hey_llvm_box_retain(shared),text);
+check(shared->box_refs==0&&shared->as.array_value->count==1,"shared shell keeps its independent credit/value");
+check(r->as.array_value->count==2,"shared shell push result");drop(r);
+HeyValue *zero=hey_llvm_int_value(0);
+r=hey_llvm_json_put_value_take_receiver(hey_llvm_box_retain(shared),zero,text);
+check(shared->box_refs==0&&shared->as.array_value->values[0].kind==HEY_INT,"put shared shell unchanged");equal(r->as.array_value->values[0],*text,"put shared shell result");drop(r);
+r=CALL_SNAPSHOT(shared,text);check(r->as.array_value->values[0].as.array_value->count==1&&r->as.array_value->values[1].as.array_value->count==2,"local snapshot survives consuming successor");drop(r);
+r=CALL_SELF(shared);check(r->as.array_value->count==2&&r->as.array_value->values[1].as.array_value->count==1,"local self-input observes original value");drop(r);
+r=CALL_INTERVENING(shared);check(r->as.array_value->count==2&&r->as.array_value->values[1].as.array_value->count==1,"intervening cell read prevents early take");drop(r);
+for(int take=0;take<2;take++){
+ HeyValue choose=hey_bool(take);
+ r=CALL_LIVE_BRANCH(shared,text,&choose);
+ check(r&&r->kind==HEY_ARRAY&&r->as.array_value->count==2,"branch result shape");
+ HeyValue original=r->as.array_value->values[0],successor=r->as.array_value->values[1];
+ check(shared->as.array_value->count==1&&original.as.array_value->count==1,"original receiver live across either branch");
+ check(successor.kind==HEY_ARRAY&&successor.as.array_value->count==2,"branch successor survives local cell cleanup");
+ equal(successor.as.array_value->values[1],take?*text:*shared,"branch-specific live operand preserved");
+ HeyValue retained=hey_value_clone(successor);drop(r);
+ check(retained.as.array_value->count==2,"branch retained result independent of returned aggregate");
+ hey_value_release(retained);
+ r=CALL_INDEX_BRANCH_LOOP(shared,text,&choose);
+ equal(r->as.array_value->values[0],*shared,"branch loop retains original receiver");
+ HeyValue branch_loop=r->as.array_value->values[1];
+ check(branch_loop.kind==HEY_ARRAY&&branch_loop.as.array_value->count==3,"push/spread loop successor count");
+ if(branch_loop.kind==HEY_ARRAY&&branch_loop.as.array_value->count==3){equal(branch_loop.as.array_value->values[1],*text,"first push/spread field");equal(branch_loop.as.array_value->values[2],*text,"second push/spread field");}
+ drop(r);
+ r=CALL_LIVE_REBIND(shared,text,&choose);
+ equal(r->as.array_value->values[0],*shared,"snapshot survives rebinding and lexical shadow");
+ HeyValue rebound=r->as.array_value->values[1];
+ check(rebound.kind==HEY_ARRAY&&rebound.as.array_value->count==(size_t)take,"branch-local shadow is distinct from outer cell");
+ if(take)equal(rebound.as.array_value->values[0],*text,"shadow retains its own operand");
+ drop(r);
+ r=CALL_LIVE_TERMINATE(shared,text,&choose);
+ HeyValue carried=r->as.array_value->values[0];
+ check(carried.kind==HEY_ARRAY&&carried.as.array_value->count==(size_t)(take?1:3),"return terminates before loop backedge");
+ equal(r->as.array_value->values[1],*shared,"original remains live across loop return");
+ if(!take){equal(carried.as.array_value->values[1],*text,"first loop field");equal(carried.as.array_value->values[2],*text,"second loop field");}
+ drop(r);
+}
+r=CALL_INDEX_OPERANDS(shared,text);
+equal(r->as.array_value->values[0],*shared,"operand analysis preserves original receiver");
+HeyValue indexed=r->as.array_value->values[1];
+check(indexed.kind==HEY_ARRAY&&indexed.as.array_value->count==6,"indexed operand append count");
+if(indexed.kind==HEY_ARRAY&&indexed.as.array_value->count==6){
+ HeyValue *fields=indexed.as.array_value->values;
+ check(hey_string_length(&fields[1])==5&&!memcmp(hey_string_value_data(&fields[1]),"value",5),"literal spelling is data, not a binding use");
+ equal(fields[2],*text,"same-spelled parameter remains its original value");
+ check(fields[3].kind==HEY_INT&&fields[3].as.int_value==2,"scalar read before receiver update");
+ check(fields[4].kind==HEY_BOOL&&fields[4].as.bool_value,"comparison operand preserved");
+ check(fields[5].kind==HEY_INT&&fields[5].as.int_value==5,"borrowed length observes pre-update receiver");
+}
+drop(r);
+r=CALL_INDEX_COMPUTED(shared,text);
+equal(r->as.array_value->values[0],*shared,"computed callee observes retained receiver");
+HeyValue computed=r->as.array_value->values[1];
+check(computed.kind==HEY_ARRAY&&computed.as.array_value->count==2,"computed call append shape");
+if(computed.kind==HEY_ARRAY&&computed.as.array_value->count==2)equal(computed.as.array_value->values[1],*text,"computed callback operand retained");
+drop(r);
+fault(list,text,5,"empty computed receiver");
+for(int n=64;n<=128;n*=2){HeyValue *count=hey_llvm_int_value(n);unsigned long long copies=hey_alloc_shard_total(HEY_SHARD_DEEP_COPIES),bytes=hey_alloc_shard_total(HEY_SHARD_DEEP_COPY_BYTES);r=CALL_PUT_LOOP(shared,zero,text,count);copies=hey_alloc_shard_total(HEY_SHARD_DEEP_COPIES)-copies;bytes=hey_alloc_shard_total(HEY_SHARD_DEEP_COPY_BYTES)-bytes;equal(r->as.array_value->values[0],*text,"put loop field");check(shared->as.array_value->values[0].kind==HEY_INT,"put loop original");fprintf(stderr,"PUT_SCALE n=%d copies=%llu bytes=%llu\n",n,copies,bytes);drop(r);drop(count);}
+ for(int n=0;n<20;n++){shared_fault(shared,zero,borrow,0);shared_fault(shared,zero,borrow,1);}drop(shared);drop(zero);
+/* Put's borrowed receiver/key peeks remain valid under a transferred shell.
+ * The result must own ordinary storage, never the opaque borrowed handle. */
+HeyValue map=hey_json_empty_object(),position=hey_string("counted long opaque key");
+HeyValue *receiver=hey_llvm_box_value(hey_compiler_node_borrow_handle_create(hey_value_clone(map),&map));
+HeyValue *key=hey_llvm_box_value(hey_compiler_node_borrow_handle_create(hey_value_clone(position),&position));
+r=hey_llvm_json_put_value_take_receiver(receiver,key,text);
+check(hey_json_object_count(map.as.json_value)==0,"opaque receiver snapshot");
+HeyValue found=hey_json_get_borrowed(r,&position);equal(found,*text,"opaque key and receiver materialize ordinary result");hey_value_release(found);drop(r);drop(key);hey_value_release(map);hey_value_release(position);
+ drop(list);drop(borrow);drop(big);drop(text);for(int i=0;i<5;i++)drop(invalid[i]);hey_runtime_shutdown();check(push_sds_born==push_sds_dead,"all SDS retired");check(push_big_born==push_big_dead,"all BigInts retired");printf("push %s SDS=%llu/%llu BigInt=%llu/%llu\n",failed?"FAIL":"PASS",push_sds_born,push_sds_dead,push_big_born,push_big_dead);return failed?91:0;}

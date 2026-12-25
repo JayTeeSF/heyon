@@ -1,0 +1,201 @@
+# Process.{alive?,signal_pid}, O(N) Http.stream_sse, non-blocking Http.batch, and persistent Workers.map_parallel (TODO 2C).
+
+spec "Process PID helpers, SSE streaming, multiplexed Http.batch, and persistent Workers.map_parallel"
+  expect stdout "proc=true:false:false:true:true:false:false\nsse=2:delta:hello|world:7:message:tail-only:7:250:1\nbatch=0:true:true:true:false:true:true\nworkers=0:3:true:true:true:true:custom_code:true:true:true:true\n"
+end
+
+import 'stdlib:Env'
+import 'stdlib:Http'
+import 'stdlib:Net'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Time'
+import 'stdlib:Workers'
+
+actor SseChunkServer(listener)
+  receive _go
+    let conn = Result.value(Net.accept_one_timeout(listener, 3000))
+    let _req = Net.read_some_timeout(conn, 4096, 2000)
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    let c1 = ":heartbeat\r\nid: 7\nevent: delta\r"
+    let c2 = "\ndata: hello\ndata: world\r"
+    let c3 = "\n\r\nretry: 250\ndata: tail-only\n\n"
+    let _w0 = Net.write_all_timeout(conn, head, 2000)
+    let _w1 = Net.write_all_timeout(conn, to_hex_chunk(c1), 2000)
+    sleep 10
+    let _w2 = Net.write_all_timeout(conn, to_hex_chunk(c2), 2000)
+    sleep 10
+    let _w3 = Net.write_all_timeout(conn, to_hex_chunk(c3) + "0\r\n\r\n", 2000)
+    let _cl = Net.close_fd(conn)
+    exit
+end
+
+actor DelayedHttpServer(listener, delay_ms, status_line, extra_header, body)
+  receive _go
+    let conn = Result.value(Net.accept_one_timeout(listener, 3000))
+    let req_res = Net.read_some_timeout(conn, 4096, 2000)
+    let req_txt = Result.value(req_res).data
+    sleep delay_ms
+    let out_body = body
+    if Text.starts_with?(req_txt, 'POST ')
+      set out_body = body + ':post'
+    end
+    let hdr = "HTTP/1.1 " + status_line + "\r\nContent-Length: " + len(out_body) + "\r\nConnection: close\r\n" + extra_header + "\r\n"
+    let _w = Net.write_all_timeout(conn, hdr + out_body, 2000)
+    let _c = Net.close_fd(conn)
+    exit
+end
+
+private fn to_hex_chunk(s)
+  let digits = '0123456789abcdef'
+  let n = len(s)
+  let hex = ''
+  if n == 0
+    set hex = '0'
+  else
+    let v = n
+    while v > 0
+      set hex = Text.slice(digits, v % 16, 1) + hex
+      set v = v / 16
+    end
+  end
+  return hex + "\r\n" + s + "\r\n"
+end
+
+private fn check_process_helpers()
+  let self_ok = Process.alive?(Env.pid())
+  let neg_ok = Process.alive?(-1)
+  let bad_ok = Process.alive?('not-a-pid')
+  let bad_sig = Result.error?(Process.signal_pid(0, 'TERM'))
+  let spawned = Result.value(Process.spawn(['/bin/sleep', '30'], {}))
+  let child_live = Process.alive?(spawned.pid) and Process.alive?(spawned.child)
+  let sig_ok = Result.ok?(Process.signal_pid(spawned.pid, 'TERM'))
+  let _w = Process.wait(spawned.child, 5000)
+  let after_pid = Process.alive?(spawned.pid)
+  let after_child = Process.alive?(spawned.child)
+  says "proc=#{self_ok}:#{neg_ok}:#{bad_ok}:#{bad_sig and sig_ok}:#{child_live}:#{after_pid}:#{after_child}"
+end
+
+fn sse_fold(acc, ev)
+  return push(acc, ev)
+end
+
+fn sse_one_arg_default(ev, tag = 'sse')
+  if len(tag) == 0 or len(ev.data) == 0
+    return nil
+  end
+  return nil
+end
+
+private fn check_sse_streaming()
+  let listener = Result.value(Net.listen_loopback())
+  let srv = spawn SseChunkServer(listener)
+  send srv, true
+  let url = 'http://127.0.0.1:' + listener.port + '/events'
+  let res = Result.value(Http.stream_sse(url, {timeout_ms: 3000}, sse_fold, []))
+  let _cl = Net.close_fd(listener)
+  let l2 = Result.value(Net.listen_loopback())
+  let srv2 = spawn DelayedHttpServer(l2, 5, '200 OK', "Content-Type: text/event-stream\r\n", "data: one-arg\n\n")
+  send srv2, true
+  let res_one = Result.value(Http.stream_sse('http://127.0.0.1:' + l2.port + '/ev2', sse_one_arg_default))
+  let _cl2 = Net.close_fd(l2)
+  let evs = res.state
+  let e0 = evs[0]
+  let e1 = evs[1]
+  let d0 = Text.replace(e0.data, "\n", '|')
+  says "sse=#{len(evs)}:#{e0.event}:#{d0}:#{e0.id}:#{e1.event}:#{e1.data}:#{e1.id}:#{e1.retry}:#{res_one.events}"
+end
+
+private fn check_http_batch()
+  let empty_len = len(Http.batch([]))
+  let l1 = Result.value(Net.listen_loopback())
+  let l2 = Result.value(Net.listen_loopback())
+  let l3 = Result.value(Net.listen_loopback())
+  let l4 = Result.value(Net.listen_loopback())
+  let l_closed = Result.value(Net.listen_loopback())
+  let closed_port = l_closed.port
+  let _closed = Net.close_fd(l_closed)
+  let s1 = spawn DelayedHttpServer(l1, 120, '200 OK', '', 'one')
+  let s2 = spawn DelayedHttpServer(l2, 120, '200 OK', '', 'two')
+  let s3 = spawn DelayedHttpServer(l3, 60, '302 Found', 'Location: http://127.0.0.1:' + l4.port + "/done\r\n", '')
+  let s4 = spawn DelayedHttpServer(l4, 60, '200 OK', '', 'four')
+  send s1, true
+  send s2, true
+  send s3, true
+  send s4, true
+  let reqs = [
+    'http://127.0.0.1:' + l1.port + '/a',
+    {method: 'POST', url: 'http://127.0.0.1:' + l2.port + '/b', json: {x: 1}},
+    'http://127.0.0.1:' + closed_port + '/dead',
+    'http://127.0.0.1:' + l3.port + '/redir',
+  ]
+  let t0 = Time.unix_ms()
+  let out = Http.batch(reqs, {timeout_ms: 3000, concurrency: 8})
+  let elapsed = Time.unix_ms() - t0
+  let _c1 = Net.close_fd(l1)
+  let _c2 = Net.close_fd(l2)
+  let _c3 = Net.close_fd(l3)
+  let _c4 = Net.close_fd(l4)
+  let ok0 = Result.ok?(out[0]) and Result.value(out[0]).body == 'one'
+  let ok1 = Result.ok?(out[1]) and Result.value(out[1]).body == 'two:post'
+  let ok2 = Result.ok?(out[2])
+  let ok3 = Result.ok?(out[3]) and Result.value(out[3]).body == 'four'
+  says "batch=#{empty_len}:#{elapsed < 420}:#{ok0}:#{ok1}:#{ok2}:#{ok3}:#{len(out) == 4}"
+end
+
+fn worker_bound_step(ctx, item, idx = 0)
+  if item == -1
+    fail 'boom-item'
+  end
+  if item == -2
+    return Result.error_with('custom_code', 'custom-err')
+  end
+  if item == -3
+    return Result.ok(ctx.prefix + ':passthrough')
+  end
+  return ctx.prefix + ':' + (item * ctx.scale + idx)
+end
+
+fn worker_sleep_step(ms)
+  sleep ms
+  return ms
+end
+
+fn worker_typed_step(x, ok: 1 == 1)
+  if ok
+    return x + 1
+  end
+  return x
+end
+
+fn worker_var_step(...xs)
+  return xs[0] + xs[1]
+end
+
+private fn check_workers_map_parallel()
+  let empty_len = len(Workers.map_parallel([], worker_sleep_step))
+  let bound = bind(worker_bound_step, {prefix: 'k', scale: 10})
+  let res = Workers.map_parallel([3, 4, -1, -2, -3], bound, {concurrency: 3})
+  let ok0 = Result.ok?(res[0]) and Result.value(res[0]) == 'k:30'
+  let ok1 = Result.ok?(res[1]) and Result.value(res[1]) == 'k:41'
+  let err2 = Result.error?(res[2]) and Text.contains?(Result.message(res[2]), 'boom-item')
+  let err3_code = Result.code(res[3])
+  let ok4 = Result.ok?(res[4]) and Result.value(res[4]) == 'k:passthrough'
+  let t_res = Workers.map_parallel([10, 20], worker_typed_step, {concurrency: 2})
+  let typed_ok = Result.value(t_res[0]) == 11 and Result.value(t_res[1]) == 21
+  let v_res = Workers.map_parallel([5, 6], worker_var_step, {concurrency: 2})
+  let var_ok = Result.value(v_res[0]) == 5 and Result.value(v_res[1]) == 7
+  let t0 = Time.unix_ms()
+  let slow = Workers.map_parallel([80, 80, 80, 80], worker_sleep_step, {concurrency: 4})
+  let elapsed = Time.unix_ms() - t0
+  let slow_ok = len(slow) == 4 and Result.value(slow[3]) == 80 and elapsed < 260
+  says "workers=#{empty_len}:#{3}:#{ok0}:#{ok1}:#{err2}:#{Result.error?(res[3])}:#{err3_code}:#{ok4}:#{slow_ok}:#{typed_ok}:#{var_ok}"
+end
+
+program
+  check_process_helpers()
+  check_sse_streaming()
+  check_http_batch()
+  check_workers_map_parallel()
+end

@@ -1,0 +1,26 @@
+# A runtime error ends only the failing actor; a sibling keeps answering and the program exits 0.
+actor faulty
+  receive msg
+  says 'faulty got ' + msg
+  let n = parse_int(msg)
+  says 'unreachable ' + "#{n}"
+end
+
+actor steady
+  receive msg
+  says 'steady ' + msg
+end
+
+program
+  let bad = spawn faulty
+  let good = spawn steady
+  let mon = monitor(bad)
+  send bad, 'ab'
+  sleep 50
+  send good, 'still here'
+  sleep 50
+  let after = monitor_info(mon)
+  says after.event
+  says after.reason
+  stop good
+end

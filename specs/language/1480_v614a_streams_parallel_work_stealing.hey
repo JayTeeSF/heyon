@@ -1,0 +1,145 @@
+spec 'v614a parallel work-stealing Streams, O(1) Jobs index, and fast IEEE-754 Codec'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Binary'
+import 'stdlib:Codec'
+import 'stdlib:Env'
+import 'stdlib:Jobs'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Streams' exposing: [map, filter, collect, unordered, resequence] forms: [:dotted]
+import 'stdlib:Text'
+import 'stdlib:Workers'
+
+fn Square(x)
+  return x * x
+end
+
+fn Cube(x)
+  return x * x * x
+end
+
+fn Even?(x)
+  return x % 2 == 0
+end
+
+fn FailOnSeven(x)
+  if x == 7
+    fail 'boom_seven'
+  end
+  return x + 1
+end
+
+fn build_stream_items(seed)
+  let items = []
+  let i = 0
+  while i < 200
+    set items = push(items, seed + i)
+    set i = i + 1
+  end
+  return items
+end
+
+fn ConcurrentStreamRunner(seed)
+  let items = build_stream_items(seed)
+  let mapped = items.map(Square, workers: 4).filter(Even?, workers: 4).collect()
+  return len(mapped)
+end
+
+worker AddTen(v)
+  if type(v) == 'object'
+    return v.n + 10
+  end
+  return v + 10
+end
+
+fn test_concurrent_streams_no_collision()
+  let b1 = Workers.map_parallel([1, 100, 200, 300], ConcurrentStreamRunner, {workers: 4})
+  return len(b1) == 4 and b1[0].ok and b1[0].value == 100 and b1[1].value == 100 and b1[2].value == 100 and b1[3].value == 100
+end
+
+fn test_32_workers_ordered_and_resequenced()
+  let input = []
+  let i = 1
+  while i <= 500
+    set input = push(input, i)
+    set i = i + 1
+  end
+  let ord = input.map(Cube, workers: 32).collect()
+  let reseq = input.unordered().map(Square, workers: 24).resequence().collect()
+  return len(ord) == 500 and ord[0] == 1 and ord[499] == 125000000 and len(reseq) == 500 and reseq[0] == 1 and reseq[499] == 250000
+end
+
+fn test_parallel_error_propagation()
+  let out = Process.run_argv([Env.executable_path(), 'err-probe'])
+  return !out.ok and Text.contains?(out.stderr, 'boom_seven')
+end
+
+fn test_microbatch_10k_throughput()
+  let items = []
+  let i = 0
+  while i < 10000
+    set items = push(items, i)
+    set i = i + 1
+  end
+  let out = items.map(Square, workers: 8).collect()
+  return len(out) == 10000 and out[0] == 0 and out[9999] == 99980001
+end
+
+fn test_o1_jobs_index_and_idempotency()
+  let j = Jobs.define('FastIdxJob', AddTen, count: 2, capacity: 256, result_capacity: 64, idempotency_capacity: 128)
+  let r_idem1 = Jobs.enqueue(j, {n: 32}, key: 'ord-42')
+  let r_idem2 = Jobs.enqueue(j, {n: 99}, key: 'ord-42')
+  let v_idem = Jobs.require(j, r_idem1, 2000)
+  let i = 0
+  let last_val = 0
+  while i < 1200
+    let rc = j.enqueue(i)
+    set last_val = Jobs.require(j, rc, 2000)
+    set i = i + 1
+  end
+  let st = j.status()
+  let _ = j.stop()
+  return !r_idem1.duplicate and r_idem2.duplicate and r_idem1.id == r_idem2.id and v_idem == 42 and last_val == 1209 and st.pending_results <= 64
+end
+
+fn test_fast_codec_ieee754()
+  let neg_zero = -0.0
+  let payload = {
+    pi: 3.141592653589793,
+    nz: neg_zero,
+    tiny: Binary.float_from_bits(1),
+    nums: [1, -2, 3000000000, -4000000000],
+    floats: [1.5, -2.25, 0.125, 1024.5],
+    raw: Binary.concat([Binary.u8(0), Binary.u8(1), Binary.u8(254), Binary.u8(255)]),
+  }
+  let enc = Codec.encode(payload)
+  if Result.error?(enc)
+    return false
+  end
+  let dec = Codec.decode(Result.value(enc), Codec.default_limits())
+  if Result.error?(dec)
+    return false
+  end
+  let v = Result.value(dec)
+  let nz_bits = Binary.float_to_bits(v.nz)
+  let want_nz_bits = Binary.float_to_bits(neg_zero)
+  return v.pi == 3.141592653589793 and nz_bits == want_nz_bits and Binary.float_to_bits(v.tiny) == 1 and len(v.nums) == 4 and v.floats[3] == 1024.5
+end
+
+program
+  let args = argv()
+  if len(args) > 0 and args[0] == 'err-probe'
+    let _ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(FailOnSeven, workers: 4).collect()
+  else
+    says test_concurrent_streams_no_collision()
+    says test_32_workers_ordered_and_resequenced()
+    says test_parallel_error_propagation()
+    says test_microbatch_10k_throughput()
+    says test_o1_jobs_index_and_idempotency()
+    says test_fast_codec_ieee754()
+    says (Binary.crc32c(bytes('123456789')) == 3808858755)
+    says (Codec.tag_actor_ref() == 9)
+  end
+end

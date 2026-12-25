@@ -1,0 +1,81 @@
+spec 'unary minus is numeric negation on ints and floats in every lane'
+  expect stdout "-3\n-3\n1\n7\n7\n-12\n-10\n-11\n-7\n-45\n-2.5\n2.5\n-3\n-3\n2\n4\n-3\n-5\n5\n-6\n0\n"
+end
+
+# Unary minus binds tighter than any binary operator; keep assertion lines bare -- a trailing comment types the row boxed and greens a broken compiler.
+
+fn negate(a)
+  return -a
+end
+
+fn negate_then_add(a, b)
+  return -a + b
+end
+
+fn subtract_a_negative(a, b)
+  return a - -b
+end
+
+fn negate_then_times(a, b)
+  return -a * b
+end
+
+fn times_a_negative_then_add(a, b, c)
+  return a * -b + c
+end
+
+fn negate_then_precedence(a, b, c)
+  return -a - b * c
+end
+
+fn negate_both(a, b)
+  return -a + -b
+end
+
+fn double_negate(a)
+  return - -a
+end
+
+program
+  let a = 3
+  let b = 4
+  let c = 2
+
+  # Reduced case: `-a` with a = 3 is -3, as a local and through a parameter.
+  let x = -a
+  says x
+  says negate(3)
+
+  says -a + b
+  says a - -b
+  says a - - b
+
+  # Precedence: unary minus binds tighter than `*`, and `*` than `+`/`-`.
+  says -a * b
+  says times_a_negative_then_add(a, b, c)
+  says negate_then_precedence(a, b, c)
+  says negate_both(a, b)
+  says -25 - 2 * 10
+
+  # FLOAT OPERANDS negate as floats, and negating twice returns the value.
+  let f = 2.5
+  says -f
+  says - -f
+
+  # SPACING is not significant: `- a` is the same expression as `-a`.
+  says - a
+  says double_negate(-3)
+
+  # Sign after an operator is part of its operand, not a split point.
+  says a + -1
+  says a - -1
+  says a * -1
+
+  # NEGATIVE LITERALS are untouched by all of this and still fold verbatim.
+  says -5
+  says - -5
+
+  # NEGATION COMPOSES with calls and with itself.
+  says negate(6)
+  says negate(0)
+end

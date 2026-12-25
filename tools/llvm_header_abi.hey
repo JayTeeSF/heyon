@@ -1,0 +1,409 @@
+# Independent gate witness: Clang lowers declarations from actual C headers to
+# LLVM bitcode, and LLVM-C inspects both modules' structured declaration ABIs.
+#
+# Usage:
+#   ./build/heyon tools/llvm_header_abi.hey --decl-abi <ir.ll> [--name <sym>] [--work <dir>]
+#   ./build/heyon tools/llvm_header_abi.hey --verify <ir.ll> --root <dir> --work <dir> [--serial <n>]
+
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import './llvm_intrinsic_abi.hey'
+
+private fn lha_non_abi_group_keys()
+  return [
+    'frame-pointer',
+    'no-trapping-math',
+    'probe-stack',
+    'stack-protector-buffer-size',
+    'target-cpu',
+    'target-features',
+    'tune-cpu'
+  ]
+end
+
+private fn lha_canonical_attr_key(attr)
+  let kind = attr['kind']
+  if kind == 'enum'
+    return ['enum', attr['id'], attr['value']]
+  elsif kind == 'type'
+    return ['type', attr['id'], attr['type']]
+  elsif kind == 'string'
+    return ['string', attr['key'], attr['value']]
+  end
+  return ['other', attr['id']]
+end
+
+private fn lha_cmp_atom(a, b)
+  if type(a) == 'integer' and type(b) == 'integer'
+    if a < b
+      return 0 - 1
+    elsif a > b
+      return 1
+    end
+    return 0
+  end
+  let sa = '' + a
+  let sb = '' + b
+  if sa < sb
+    return 0 - 1
+  elsif sa > sb
+    return 1
+  end
+  return 0
+end
+
+private fn lha_cmp_attr_key(a, b)
+  let la = len(a)
+  let lb = len(b)
+  let lim = la
+  if lb < lim
+    set lim = lb
+  end
+  let i = 0
+  while i < lim
+    let c = lha_cmp_atom(a[i], b[i])
+    if c != 0
+      return c
+    end
+    set i = i + 1
+  end
+  if la < lb
+    return 0 - 1
+  elsif la > lb
+    return 1
+  end
+  return 0
+end
+
+private fn lha_sort_attr_keys(items)
+  let out = []
+  for x in items
+    set out = push(out, x)
+  end
+  let n = len(out)
+  let i = 1
+  while i < n
+    let cur = out[i]
+    let j = i - 1
+    while j >= 0 and lha_cmp_attr_key(out[j], cur) > 0
+      set out = put(out, j + 1, out[j])
+      set j = j - 1
+    end
+    set out = put(out, j + 1, cur)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn lha_normalize_value_attrs(attrs)
+  let out = []
+  for attr in attrs
+    let skip = attr['kind'] == 'enum' and has?(attr, 'noundef') and attr['noundef'] == true
+    if !skip
+      set out = push(out, lha_canonical_attr_key(attr))
+    end
+  end
+  return lha_sort_attr_keys(out)
+end
+
+private fn lha_normalize_fn_attrs(attrs)
+  let skip_keys = lha_non_abi_group_keys()
+  let out = []
+  for attr in attrs
+    let skip = attr['kind'] == 'string' and has?(attr, 'key') and Collections.includes?(skip_keys, attr['key'])
+    if !skip
+      set out = push(out, lha_canonical_attr_key(attr))
+    end
+  end
+  return lha_sort_attr_keys(out)
+end
+
+private fn lha_normalize_decl(decl)
+  let params = []
+  for p in decl['params']
+    set params = push(params, {
+      'type': p['type'],
+      'attributes': lha_normalize_value_attrs(p['attributes'])
+    })
+  end
+  return {
+    'call_conv': decl['call_conv'],
+    'vararg': decl['vararg'],
+    'return_type': decl['return_type'],
+    'return_attributes': lha_normalize_value_attrs(decl['return_attributes']),
+    'params': params,
+    'fn_attributes': lha_normalize_fn_attrs(decl['fn_attributes'])
+  }
+end
+
+private fn lha_is_c_ident?(name)
+  let n = len(name)
+  if n == 0
+    return false
+  end
+  let b0 = Text.byte_at(name, 0)
+  if !((b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122) or b0 == 95)
+    return false
+  end
+  let i = 1
+  while i < n
+    let b = Text.byte_at(name, i)
+    if !((b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95)
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn lha_declaration_abi_from_ir(ir_text, name, work)
+  let res = LlvmIntrinsicAbi.verify_text(work, ir_text)
+  if !res.ok
+    return {ok: false, error: res.error}
+  end
+  let decls = res.witness['declarations']
+  let target = nil
+  if name != ''
+    for d in decls
+      if target == nil and d['name'] == name
+        set target = d
+      end
+    end
+  elsif len(decls) > 0
+    set target = decls[0]
+  end
+  if target == nil
+    let suffix = ''
+    if name != ''
+      set suffix = ' ' + name
+    end
+    return {ok: false, error: 'missing declaration' + suffix + ' in LLVM module'}
+  end
+  return {ok: true, abi: lha_normalize_decl(target), error: ''}
+end
+
+private fn lha_partition_used_decls(mod_witness)
+  let used_decls = []
+  let c_names = []
+  let non_c = []
+  for decl in mod_witness['declarations']
+    if has?(decl, 'used') and decl['used'] == true
+      let nm = decl['name']
+      if nm == ''
+        return {ok: false, error: 'used external has no readable identity'}
+      end
+      if lha_is_c_ident?(nm)
+        set used_decls = push(used_decls, decl)
+        set c_names = push(c_names, nm)
+      else
+        set non_c = push(non_c, nm)
+      end
+    end
+  end
+  let intr_witness = nil
+  if len(non_c) > 0
+    set intr_witness = mod_witness
+    let intrs = mod_witness['intrinsics']
+    let unknown = []
+    for nm in non_c
+      if !has?(intrs, nm)
+        set unknown = push(unknown, nm)
+      end
+    end
+    if len(unknown) > 0
+      return {ok: false, error: 'used external is not a recognized LLVM intrinsic or C identifier: ' + Text.join(unknown, ',')}
+    end
+  end
+  return {ok: true, used_decls: used_decls, names: c_names, intrinsic_witness: intr_witness, error: ''}
+end
+
+private fn lha_write_c_probe(source, names)
+  let lines = [
+    '#include <stdio.h>',
+    '#include <string.h>',
+    '#include <stdlib.h>',
+    '#include "hey_runtime.h"'
+  ]
+  let i = 0
+  while i < len(names)
+    let nm = names[i]
+    set lines = push(lines, '__attribute__((used)) static __typeof__(&' + nm + ') abi_' + i + ' = &' + nm + ';')
+    set i = i + 1
+  end
+  let _w = Files.write_text(source, Text.join(lines, "\n") + "\n")
+end
+
+private fn lha_compare_decls(used_decls, header_facts)
+  let actual = {}
+  for decl in header_facts['declarations']
+    set actual = put(actual, decl['name'], decl)
+  end
+  for decl in used_decls
+    let nm = decl['name']
+    if !has?(actual, nm)
+      return {ok: false, error: 'C header emitted no declaration for ' + nm}
+    end
+    let hey_abi = lha_normalize_decl(decl)
+    let c_abi = lha_normalize_decl(actual[nm])
+    if Json.encode_canonical(hey_abi) != Json.encode_canonical(c_abi)
+      return {ok: false, error: 'used ABI mismatch for ' + nm + ': Hey ' + Json.encode(hey_abi) + ' ; C witness ' + Json.encode(c_abi)}
+    end
+  end
+  return {ok: true, error: ''}
+end
+
+private fn lha_write_receipt(root, receipt_path, header_facts, names_count, intr_witness)
+  let hsha = Crypto.sha256_file(Files.join(root, 'runtime/hey_runtime.h'))
+  let hval = ''
+  if hsha.ok
+    set hval = hsha.value
+  end
+  let clang_res = Process.run_argv(['clang', '--version'])
+  let targets = []
+  if has?(header_facts, 'data_layout') and header_facts['data_layout'] != ''
+    set targets = push(targets, 'target datalayout = "' + header_facts['data_layout'] + '"')
+  end
+  if has?(header_facts, 'target_triple') and header_facts['target_triple'] != ''
+    set targets = push(targets, 'target triple = "' + header_facts['target_triple'] + '"')
+  end
+  let receipt = {
+    'witness': 'actual-C-source-Clang-LLVM-C-bitcode',
+    'headers': {'runtime/hey_runtime.h': hval},
+    'clang': clang_res.stdout,
+    'target': targets,
+    'declarations': names_count,
+    'llvm_intrinsic_witness': intr_witness,
+    'runtime_definition_symbols': [],
+    'runtime_definition_receipt': nil,
+    'normalized_parameter_attributes': ['noundef'],
+    'normalized_function_group_keys': lha_non_abi_group_keys()
+  }
+  let _w = Files.write_text(receipt_path, Json.encode(receipt) + "\n")
+end
+
+private fn lha_verify(root, work, serial, ir_text)
+  let wres = LlvmIntrinsicAbi.verify_text(work, ir_text)
+  if !wres.ok
+    return {ok: false, error: wres.error}
+  end
+  let part = lha_partition_used_decls(wres.witness)
+  if !part.ok
+    return {ok: false, error: part.error}
+  end
+  let _mk = Files.ensure_dir(work)
+  let source = Files.join(work, 'header-abi-' + serial + '.c')
+  let bitcode = Files.join(work, 'header-abi-' + serial + '.bc')
+  let receipt_path = Files.join(work, 'header-abi-' + serial + '.ll.receipt.json')
+  lha_write_c_probe(source, part.names)
+  let cc = Process.run_argv_timeout(['clang', '-emit-llvm', '-c', '-O0', '-Wall', '-Wextra', '-Werror', '-I' + Files.join(root, 'runtime'), source, '-o', bitcode], 30000)
+  if !cc.ok
+    return {ok: false, error: 'C header ABI probe failed; PENDING: ' + cc.stdout + cc.stderr}
+  end
+  let hres = LlvmIntrinsicAbi.inspect_file(work, bitcode)
+  if !hres.ok
+    return {ok: false, error: hres.error}
+  end
+  let cmp = lha_compare_decls(part.used_decls, hres.parsed)
+  if !cmp.ok
+    return cmp
+  end
+  lha_write_receipt(root, receipt_path, hres.parsed, len(part.names), part.intrinsic_witness)
+  return {ok: true, error: ''}
+end
+
+module LlvmHeaderAbi
+  exposes declaration_abi_from_ir, verify forms: [:qualified, :dotted]
+
+  fn declaration_abi_from_ir(ir_text, name, work)
+    return lha_declaration_abi_from_ir(ir_text, name, work)
+  end
+
+  fn verify(root, work, serial, ir_text)
+    return lha_verify(root, work, serial, ir_text)
+  end
+end
+
+private fn lha_parse_cli(argv)
+  let out = {mode: '', target: '', name: '', root: Env.default('HEY_ROOT', Env.cwd()), work: '', serial: 1}
+  let i = 0
+  let n = len(argv)
+  while i < n
+    let a = argv[i]
+    if (a == '--decl-abi' or a == '--verify') and i + 1 < n
+      set out = {...out, mode: a, target: argv[i + 1]}
+      set i = i + 2
+    elsif a == '--name' and i + 1 < n
+      set out = {...out, name: argv[i + 1]}
+      set i = i + 2
+    elsif a == '--root' and i + 1 < n
+      set out = {...out, root: argv[i + 1]}
+      set i = i + 2
+    elsif a == '--work' and i + 1 < n
+      set out = {...out, work: argv[i + 1]}
+      set i = i + 2
+    elsif a == '--serial' and i + 1 < n
+      let pr = Text.parse_int_result(argv[i + 1], 'bad serial')
+      if pr.ok
+        set out = {...out, serial: pr.value}
+      end
+      set i = i + 2
+    else
+      set i = i + 1
+    end
+  end
+  return out
+end
+
+private fn lha_run_cli(argv)
+  let cli = lha_parse_cli(argv)
+  if cli.mode == '' or cli.target == ''
+    warn 'usage: llvm_header_abi.hey (--decl-abi <ir.ll> [--name <sym>] | --verify <ir.ll> --root <dir>) [--work <dir>] [--serial <n>]'
+    return 2
+  end
+  let raw = Files.read_result(cli.target)
+  if !raw.ok
+    warn 'missing LLVM module ' + cli.target
+    return 1
+  end
+  let work = cli.work
+  let own_tmp = false
+  if work == ''
+    let tmp = Files.temp_dir(Env.default('TMPDIR', '/tmp'), 'header-abi-')
+    if !tmp.ok
+      warn 'failed to create temp work dir'
+      return 1
+    end
+    set work = tmp.value
+    set own_tmp = true
+  end
+  let rc = 0
+  if cli.mode == '--decl-abi'
+    let res = lha_declaration_abi_from_ir(raw.value, cli.name, work)
+    if res.ok
+      says Json.encode_canonical(res.abi)
+    else
+      warn res.error
+      set rc = 1
+    end
+  else
+    let res = lha_verify(cli.root, work, cli.serial, raw.value)
+    if !res.ok
+      warn res.error
+      set rc = 1
+    end
+  end
+  if own_tmp and Files.directory?(work)
+    let _rm = Files.remove_tree(work)
+  end
+  return rc
+end
+
+program
+  Process.exit(lha_run_cli(Cli.args()))
+end

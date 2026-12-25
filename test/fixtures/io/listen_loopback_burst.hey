@@ -1,0 +1,33 @@
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Time'
+
+# A loopback listener must hold a burst of completed connections until the program accepts them.
+program
+  let burst = 64
+  let listener = Result.value(Net.listen_loopback())
+  let started = Time.now_ns()
+  let clients = []
+  let i = 0
+  while i < burst
+    set clients = push(clients, Result.value(Net.connect_loopback(listener)))
+    set i = i + 1
+  end
+  if (Time.now_ns() - started) / 1000000 < 500
+    says 'burst connected promptly'
+  end
+  let accepted = 0
+  set i = 0
+  while i < burst
+    let connection = Net.accept_one_timeout(listener, 1000)
+    if Result.ok?(connection)
+      set accepted = accepted + 1
+      let closed = Net.close_fd(Result.value(connection))
+    end
+    set i = i + 1
+  end
+  says 'burst accepted ' + to_s(accepted)
+  for client in clients
+    let closed = Net.close_fd(client)
+  end
+end

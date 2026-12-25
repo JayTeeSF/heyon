@@ -1,0 +1,126 @@
+fn c1()
+  says '1'
+  return 1
+end
+
+fn c2()
+  says '2'
+  return 2
+end
+
+fn c3()
+  says '3'
+  return 1
+end
+
+fn c4()
+  says '4'
+  return 2
+end
+
+fn c5()
+  says '5'
+  return 1
+end
+
+fn c6()
+  says '6'
+  return 2
+end
+
+fn retform()
+  return c5() + c6()
+end
+
+program
+  says 'arith'
+  let v1 = c1() + c2()
+  says 'store'
+  let n = 0
+  set n = n + c3() + c4()
+  says 'return-expr'
+  let v4 = retform()
+  says 'done'
+  boolean_trace()
+end
+
+# BOOLEAN EVALUATION ORDER, added because this gate's own header said to extend it FIRST when the
+# short-circuit slice was attempted. The `boom` family is observable by SIDE EFFECT: a lane that
+# evaluates a right operand it should have skipped prints a line that is not in the expected trace,
+# and a lane that skips one it should have run omits one. Nothing here compares bytes of emitted IR.
+fn btrue()
+  says 'T'
+  return true
+end
+
+fn bfalse()
+  says 'F'
+  return false
+end
+
+fn boom()
+  says 'BOOM'
+  return true
+end
+
+# ALIAS CONVERGENCE, by behaviour: each pair is the same operation written two ways and must produce
+# byte-identical traces. PRECEDENCE: the `or`-then-`and` cases discriminate the real parse from a flat
+# left-to-right split -- `btrue() or bfalse() and boom()` short-circuits BOTH calls away, while
+# `(btrue() or bfalse()) and boom()` would run boom.
+fn boolean_trace()
+  says 'and-skip'
+  if bfalse() and boom()
+    says 'unreachable'
+  end
+  says 'and-skip-sym'
+  if bfalse() && boom()
+    says 'unreachable'
+  end
+  says 'or-skip'
+  if btrue() or boom()
+    says 'taken'
+  end
+  says 'or-skip-sym'
+  if btrue() || boom()
+    says 'taken'
+  end
+  says 'and-run'
+  if btrue() and boom()
+    says 'taken'
+  end
+  says 'and-run-sym'
+  if btrue() && boom()
+    says 'taken'
+  end
+  says 'or-run'
+  if bfalse() or boom()
+    says 'taken'
+  end
+  says 'or-run-sym'
+  if bfalse() || boom()
+    says 'taken'
+  end
+  says 'prec'
+  if btrue() or bfalse() and boom()
+    says 'taken'
+  end
+  says 'prec-sym'
+  if btrue() || bfalse() && boom()
+    says 'taken'
+  end
+  # logical_not through a BOOL LOCAL rather than directly around the call: `not <call>` is a shape the Hey
+  # LLVM emitter slice does not lower at all (measured -- it refuses the condition and drops the whole
+  # program onto the legacy consumer), and that gap is not this slice's to close. A bool local is a shape
+  # all three lanes lower, so the alias comparison here is a real comparison on the real emitter.
+  says 'not-kw'
+  let negated_keyword = bfalse()
+  if not negated_keyword
+    says 'taken'
+  end
+  says 'not-sym'
+  let negated_symbol = bfalse()
+  if !negated_symbol
+    says 'taken'
+  end
+  says 'bool-done'
+end

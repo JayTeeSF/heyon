@@ -1,0 +1,125 @@
+# Regression spec for v0.99.614a region string join O(1) amortized growth,
+# cagg immortal constant COW unsharing across push/put/spread, Json 256-depth
+# cap, and Http gzip Content-Encoding + non-crashing invalid UTF-8 handling.
+
+import 'stdlib:Binary'
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Gzip'
+import 'stdlib:Http'
+import 'stdlib:Io'
+import 'stdlib:Json'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Streams'
+import 'stdlib:Text'
+
+spec 'region string join, cagg COW, Json depth cap, and Http gzip/UTF-8 safety'
+  expect stdout "PASS: region string join, cagg COW, Json depth, and Http gzip/utf8\n"
+end
+
+fn run_region_join(n)
+  let _r = reset_allocations()
+  let arr = []
+  let i = 0
+  while i < n
+    set arr = push(arr, 'row-' + to_s(i) + '-payload-0123456789abcdef0123456789abcdef')
+    set i = i + 1
+  end
+  let joined = Text.join(arr, "\n")
+  let st = allocations()
+  if st['string_backings_made'] > n + 64
+    fail 'quadratic string backings in region join: ' + to_s(st['string_backings_made'])
+  end
+  return len(joined)
+end
+
+fn mutate_cagg_literals(tag)
+  let ints = [10, 20, 30]
+  set ints = push(ints, tag)
+  let floats = [1.5, 2.5]
+  set floats = push(floats, to_f(tag) + 0.5)
+  let bools = [true, false]
+  set bools = push(bools, tag % 2 == 0)
+  let obj = {a: 1, b: 2}
+  let merged = {...obj, c: tag}
+  let spread_arr = [...[7, 8], tag]
+  return ints[0] + ints[3] + to_i(floats[0] * 2.0) + len(bools) + merged.a + merged.c + spread_arr[0] + spread_arr[2]
+end
+
+fn verify_json_depth_cap()
+  let open_br = Text.repeat('[', 260)
+  let close_br = Text.repeat(']', 260)
+  let deep = Json.decode_result(open_br + '1' + close_br)
+  if !Result.error?(deep)
+    fail 'expected Json.decode_result to reject 260-deep nesting'
+  end
+  let ok_open = Text.repeat('[', 64)
+  let ok_close = Text.repeat(']', 64)
+  let shallow = Json.decode_result(ok_open + '42' + ok_close)
+  if Result.error?(shallow)
+    fail 'expected 64-deep JSON to succeed'
+  end
+  return true
+end
+
+actor http_raw_fixture_server(listener)
+  receive payloads
+    let c1 = Result.value(Net.accept(listener, 3000)).connection
+    let _r1 = Streams.read(c1, 4096)
+    let _w1 = Files.write_all(c1, payloads.gz_frame)
+    let _cl1 = Files.close(c1)
+
+    let c2 = Result.value(Net.accept(listener, 3000)).connection
+    let _r2 = Streams.read(c2, 4096)
+    let _w2 = Files.write_all(c2, payloads.bad_frame)
+    let _cl2 = Files.close(c2)
+    let _lcl = Files.close(listener)
+    exit
+end
+
+fn verify_http_gzip_and_utf8()
+  let listening = Result.value(Net.listen('127.0.0.1', 0, {}))
+  let listener = listening.listener
+  let port = listening.local_address.port
+  set listening = nil
+  let gz_body = Result.value(Gzip.compress('hello from gzipped http body!'))
+  let gz_hdr = Bytes.from_text("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " + to_s(len(gz_body)) + "\r\nConnection: close\r\n\r\n", 'utf-8')
+  let bad_body = Binary.from_integers([104, 105, 255, 254])
+  let bad_hdr = Bytes.from_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\n", 'utf-8')
+  let srv = spawn http_raw_fixture_server(Io.into_actor(listener))
+  send srv, {gz_frame: Binary.concat([gz_hdr, gz_body]), bad_frame: Binary.concat([bad_hdr, bad_body])}
+  sleep 20
+  let base = 'http://127.0.0.1:' + to_s(port)
+  let ok_gz = Http.get(base + '/gz', {timeout_ms: 2000})
+  let bad_u8 = Http.get(base + '/bad', {timeout_ms: 2000})
+  join srv
+  if Result.error?(ok_gz) or Result.value(ok_gz).body != 'hello from gzipped http body!'
+    fail 'Http.get gzip decompression failed'
+  end
+  if !Result.error?(bad_u8) or Result.code(bad_u8) != 'http_invalid_utf8'
+    fail 'expected Http.get on invalid UTF-8 body to return http_invalid_utf8 Result'
+  end
+  return true
+end
+
+program
+  let rss0 = Memory.rss_bytes()
+  let jlen = run_region_join(6000)
+  let rss1 = Memory.rss_bytes()
+  if jlen < 250000 or (rss1 > 0 and rss0 > 0 and rss1 - rss0 > 33554432)
+    fail 'region join RSS or length out of bounds: len=' + to_s(jlen)
+  end
+  let c1 = mutate_cagg_literals(5)
+  let c2 = mutate_cagg_literals(9)
+  if c1 != 39 or c2 != 51
+    fail 'cagg literal mutation corrupted shared constant: ' + to_s(c1) + ', ' + to_s(c2)
+  end
+  let _jd = verify_json_depth_cap()
+  let caps = Http.transport_capabilities()
+  let _hg = verify_http_gzip_and_utf8()
+  if Text.contains?(Json.encode(caps.missing), 'gzip')
+    fail 'gzip content-encoding still listed in Http.transport_capabilities().missing'
+  end
+  says 'PASS: region string join, cagg COW, Json depth, and Http gzip/utf8'
+end

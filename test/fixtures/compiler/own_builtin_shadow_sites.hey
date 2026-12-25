@@ -1,0 +1,25 @@
+# Soundness boundary for the non-retaining borrow exemption (spec 1347): a USER function may SHADOW the
+# builtin name `keys` and RETAIN its argument. The resolver spells the shadow `call keys(mh)` -- resolved
+# user identity, distinct from the bare `keys(mh)` builtin intrinsic -- so the accumulator must ESCAPE.
+# The exemption keys on builtin identity (bare intrinsic), never the textual name; without that guard this
+# retaining shadow would be wrongly blessed, an unsound in-place reuse once the later put runs. Its own
+# file because a top-level `fn keys` shadows the builtin for every call in the unit.
+fn keys(x)
+  return x
+end
+
+fn borrow_shadow(n)
+  let mh = {}
+  let i = 0
+  while i < n
+    set mh = put(mh, 'k' + i, i)
+    set i = i + 1
+  end
+  let held = keys(mh)
+  set mh = put(mh, 'late', 0)
+  return len(held) + len(mh)
+end
+
+program
+  says to_s(borrow_shadow(2))
+end

@@ -1,0 +1,26 @@
+spec 'web routes and middleware preserve callable identity'
+  expect stdout "callable\ncallable\n200\nhello /callable\n"
+end
+
+import 'stdlib:Web'
+
+module CallableWeb
+  fn handler(request)
+    return Web.text('hello ' + Web.path(request))
+  end
+
+  fn middleware(request)
+    return {...request, callable_middleware: true}
+  end
+end
+
+program
+  let route = Web.get('/callable', CallableWeb.handler)
+  let middleware = Web.middleware('callable', CallableWeb.middleware)
+  says type(route.handler)
+  says type(middleware.fn)
+  let app = Web.stack([middleware], Web.routes([route]))
+  let response = Web.dispatch(app, {method: 'GET', path: '/callable', headers: {}, body: ''})
+  says response.status
+  says response.body
+end

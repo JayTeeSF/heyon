@@ -1,0 +1,44 @@
+spec "package manager Hey re-home contract is executable"
+  expect stdout "PASS: package manager Hey re-home contract\n"
+end
+
+import 'stdlib:Packages'
+
+fn require(value, message)
+  if !value
+    fail message
+  end
+  return true
+end
+
+program
+  let checked = true
+  let plan = Packages.manager_rehome_plan()
+  set checked = require(plan['kind'] == 'package_manager_rehome_plan', 'wrong package manager plan kind')
+  set checked = require(plan['current_command'] == 'bin/subcmds/heyon-package', 'wrong package command')
+  set checked = require(plan['current_language'] == 'hey', 'package manager is not Hey-owned')
+  set checked = require(plan['python_removed'], 'Python package manager remains')
+  set checked = require(plan['target_language'] == 'hey', 'wrong package target language')
+  set checked = require(plan['missing'] == 0, 'package manager capability closure regressed')
+
+  let capabilities = plan['capabilities']
+  set checked = require(len(capabilities) >= 10, 'capability inventory is incomplete')
+  set checked = require(capabilities[0]['name'] == 'sha256_bytes_and_files', 'SHA capability moved unexpectedly')
+  set checked = require(capabilities[0]['status'] == 'available', 'SHA capability unavailable')
+  set checked = require(capabilities[2]['name'] == 'canonical_json', 'canonical JSON capability moved unexpectedly')
+  set checked = require(capabilities[2]['owner'] == 'stdlib:Json', 'canonical JSON owner changed')
+  set checked = require(capabilities[2]['status'] == 'available', 'canonical JSON unavailable')
+  set checked = require(capabilities[6]['name'] == 'filesystem_metadata_no_follow', 'filesystem capability moved unexpectedly')
+  set checked = require(capabilities[6]['owner'] == 'stdlib:Files', 'filesystem metadata owner changed')
+  set checked = require(capabilities[6]['status'] == 'available', 'filesystem metadata unavailable')
+  set checked = require(capabilities[3]['status'] == 'available', 'archive creation unavailable')
+  set checked = require(capabilities[4]['status'] == 'available', 'archive extraction unavailable')
+  set checked = require(capabilities[7]['status'] == 'available', 'atomic publication unavailable')
+  set checked = require(capabilities[8]['status'] == 'available', 'executable mode support unavailable')
+
+  let missing = Packages.manager_missing_capabilities()
+  set checked = require(len(missing) == plan['missing'], 'missing capability count disagrees')
+  set checked = require(len(missing) == 0, 'completed capability inventory unexpectedly regressed')
+
+  says 'PASS: package manager Hey re-home contract'
+end

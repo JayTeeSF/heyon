@@ -1,0 +1,67 @@
+# Linear and binary searches over immutable arrays.
+
+private fn searching_linear_from(values, target, equal, index)
+  if index >= len(values)
+    return -1
+  end
+  if equal(values[index], target)
+    return index
+  end
+  return searching_linear_from(values, target, equal, index + 1)
+end
+
+private fn searching_binary_between(values, target, compare, lower, upper)
+  if lower >= upper
+    return -1
+  end
+  let middle = lower + (upper - lower) / 2
+  let ordering = compare(values[middle], target)
+  if ordering < 0
+    return searching_binary_between(values, target, compare, middle + 1, upper)
+  end
+  if ordering > 0
+    return searching_binary_between(values, target, compare, lower, middle)
+  end
+  return middle
+end
+
+private fn searching_lower_bound_between(values, target, compare, lower, upper)
+  if lower >= upper
+    return lower
+  end
+  let middle = lower + (upper - lower) / 2
+  if compare(values[middle], target) < 0
+    return searching_lower_bound_between(values, target, compare, middle + 1, upper)
+  end
+  return searching_lower_bound_between(values, target, compare, lower, middle)
+end
+
+private fn searching_upper_bound_between(values, target, compare, lower, upper)
+  if lower >= upper
+    return lower
+  end
+  let middle = lower + (upper - lower) / 2
+  if compare(values[middle], target) <= 0
+    return searching_upper_bound_between(values, target, compare, middle + 1, upper)
+  end
+  return searching_upper_bound_between(values, target, compare, lower, middle)
+end
+
+module Searching
+  exposes linear, binary, lower_bound, upper_bound forms: [:qualified, :dotted]
+  fn linear(values, target, equal)
+    return searching_linear_from(values, target, equal, 0)
+  end
+
+  fn binary(values, target, compare)
+    return searching_binary_between(values, target, compare, 0, len(values))
+  end
+
+  fn lower_bound(values, target, compare)
+    return searching_lower_bound_between(values, target, compare, 0, len(values))
+  end
+
+  fn upper_bound(values, target, compare)
+    return searching_upper_bound_between(values, target, compare, 0, len(values))
+  end
+end

@@ -1,0 +1,36 @@
+# Spec 1259 dynamic-index array stores: the goldened shape set for put(array, i64 index expression, i64 value), byte-identical across both emitters and equal to the interpreter's output.
+program
+  let acc = [0, 0, 0, 0, 0, 0, 0, 0]
+
+  # (1) Literal index: accepted by native before this slice, by the mirror only after it.
+  set acc = put(acc, 0, 10)
+
+  # (2) i64 LOCAL index -- the slot-table shape, refused outright before.
+  let i = 1
+  set acc = put(acc, i, 11)
+
+  # (3) ARITHMETIC index -- the shape that compiled to a string-key put.
+  let j = 1
+  set acc = put(acc, i + j, 12)
+  set acc = put(acc, i * 3, 13)
+
+  # (4) Loop-carried index and value: both must stay dynamic and change every iteration.
+  let k = 4
+  while k < 8
+    set acc = put(acc, k, k * 100)
+    set k = k + 1
+  end
+
+  says acc[0]
+  says acc[1]
+  says acc[2]
+  says acc[3]
+  says acc[4]
+  says acc[7]
+
+  # (5) String-key regression guard: the index classifier rejects anything carrying a quote, so this line must keep taking the put_key route.
+  let d = {'a': 1}
+  set d = put(d, 'b', 2)
+  says d['a']
+  says d['b']
+end

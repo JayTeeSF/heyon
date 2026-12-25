@@ -1,0 +1,26 @@
+spec 'async readiness cancellation wakes the reactor cleanly'
+  expect stdout "cancelled\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor cancellation_sink
+  receive message
+  says message.result.code
+  exit
+end
+
+program
+  let created = Pipes.create(1024)
+  let reader = created.value.reader
+  let writer = created.value.writer
+  let sink = spawn cancellation_sink
+  let waiting = Io.select_async([reader], 5000, sink, 'cancel-me')
+  let cancelled = Io.cancel(waiting.value.cancel_token)
+  join sink
+  let token_closed = Files.close(waiting.value.cancel_token)
+  let reader_closed = Files.close(reader)
+  let writer_closed = Files.close(writer)
+end

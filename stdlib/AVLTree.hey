@@ -1,0 +1,304 @@
+# Persistent AVL ordered map; each node stores its subtree height so rotations remain logarithmic.
+
+private fn avl_height(node)
+  if node == nil
+    return 0
+  end
+  return node.height
+end
+
+private fn avl_max(left, right)
+  if left > right
+    return left
+  end
+  return right
+end
+
+private fn avl_node(key, value, left, right)
+  return {
+    kind: 'avl_node',
+    key: key,
+    value: value,
+    left: left,
+    right: right,
+    height: 1 + avl_max(avl_height(left), avl_height(right))
+  }
+end
+
+private fn avl_balance_factor(node)
+  if node == nil
+    return 0
+  end
+  return avl_height(node.left) - avl_height(node.right)
+end
+
+private fn avl_rotate_right(node)
+  let pivot = node.left
+  let clean_node = {...node, left: nil}
+  let pleft = pivot.left
+  let moved = pivot.right
+  let clean_pivot = {...pivot, left: nil, right: nil}
+  let new_right = {...clean_node, left: moved, height: 1 + avl_max(avl_height(moved), avl_height(clean_node.right))}
+  return {...clean_pivot, left: pleft, right: new_right, height: 1 + avl_max(avl_height(pleft), avl_height(new_right))}
+end
+
+private fn avl_rotate_left(node)
+  let pivot = node.right
+  let clean_node = {...node, right: nil}
+  let moved = pivot.left
+  let pright = pivot.right
+  let clean_pivot = {...pivot, left: nil, right: nil}
+  let new_left = {...clean_node, right: moved, height: 1 + avl_max(avl_height(clean_node.left), avl_height(moved))}
+  return {...clean_pivot, left: new_left, right: pright, height: 1 + avl_max(avl_height(new_left), avl_height(pright))}
+end
+
+private fn avl_rebalance(node)
+  if node == nil
+    return nil
+  end
+  let rebuilt = {...node, height: 1 + avl_max(avl_height(node.left), avl_height(node.right))}
+  let factor = avl_balance_factor(rebuilt)
+  if factor > 1
+    if avl_balance_factor(rebuilt.left) < 0
+      let left = rebuilt.left
+      set rebuilt = {...rebuilt, left: nil}
+      let new_left = avl_rotate_left(left)
+      return avl_rotate_right({...rebuilt, left: new_left, height: 1 + avl_max(avl_height(new_left), avl_height(rebuilt.right))})
+    end
+    return avl_rotate_right(rebuilt)
+  end
+  if factor < -1
+    if avl_balance_factor(rebuilt.right) > 0
+      let right = rebuilt.right
+      set rebuilt = {...rebuilt, right: nil}
+      let new_right = avl_rotate_right(right)
+      return avl_rotate_left({...rebuilt, right: new_right, height: 1 + avl_max(avl_height(rebuilt.left), avl_height(new_right))})
+    end
+    return avl_rotate_left(rebuilt)
+  end
+  return rebuilt
+end
+
+private fn avl_put_node(node, key, value, compare)
+  if node == nil
+    return avl_node(key, value, nil, nil)
+  end
+  let ordering = compare(key, node.key)
+  if ordering < 0
+    let left = node.left
+    let clean = {...node, left: nil}
+    return avl_rebalance({...clean, left: avl_put_node(left, key, value, compare)})
+  end
+  if ordering > 0
+    let right = node.right
+    let clean = {...node, right: nil}
+    return avl_rebalance({...clean, right: avl_put_node(right, key, value, compare)})
+  end
+  return {...node, key: key, value: value}
+end
+
+private fn avl_minimum(node)
+  if node.left == nil
+    return node
+  end
+  return avl_minimum(node.left)
+end
+
+private fn avl_delete_node(node, key, compare)
+  if node == nil
+    return nil
+  end
+  let ordering = compare(key, node.key)
+  if ordering < 0
+    let left = node.left
+    let clean = {...node, left: nil}
+    return avl_rebalance({...clean, left: avl_delete_node(left, key, compare)})
+  end
+  if ordering > 0
+    let right = node.right
+    let clean = {...node, right: nil}
+    return avl_rebalance({...clean, right: avl_delete_node(right, key, compare)})
+  end
+  if node.left == nil
+    return node.right
+  end
+  if node.right == nil
+    return node.left
+  end
+  let left = node.left
+  let right = node.right
+  let clean = {...node, left: nil, right: nil}
+  let successor = avl_minimum(right)
+  let base = {...clean, key: successor.key, value: successor.value, left: left}
+  return avl_rebalance({...base, right: avl_delete_node(right, base.key, compare)})
+end
+
+private fn avl_get_node(node, key, fallback, compare)
+  if node == nil
+    return fallback
+  end
+  let ordering = compare(key, node.key)
+  if ordering < 0
+    return avl_get_node(node.left, key, fallback, compare)
+  end
+  if ordering > 0
+    return avl_get_node(node.right, key, fallback, compare)
+  end
+  return node.value
+end
+
+private fn avl_includes_node?(node, key, compare)
+  if node == nil
+    return false
+  end
+  let ordering = compare(key, node.key)
+  if ordering < 0
+    return avl_includes_node?(node.left, key, compare)
+  end
+  if ordering > 0
+    return avl_includes_node?(node.right, key, compare)
+  end
+  return true
+end
+
+private fn avl_entries_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = avl_entries_into(node.left, acc)
+  set out = push(out, {key: node.key, value: node.value})
+  return avl_entries_into(node.right, out)
+end
+
+private fn avl_keys_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = avl_keys_into(node.left, acc)
+  set out = push(out, node.key)
+  return avl_keys_into(node.right, out)
+end
+
+private fn avl_values_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = avl_values_into(node.left, acc)
+  set out = push(out, node.value)
+  return avl_values_into(node.right, out)
+end
+
+private fn avl_validation_node(node, lower, upper, compare)
+  if node == nil
+    return {ok: true, height: 0, node_total: 0}
+  end
+  if lower != nil
+    if compare(node.key, lower) <= 0
+      return {ok: false, height: 0, node_total: 0}
+    end
+  end
+  if upper != nil
+    if compare(node.key, upper) >= 0
+      return {ok: false, height: 0, node_total: 0}
+    end
+  end
+  let left = avl_validation_node(node.left, lower, node.key, compare)
+  if !left.ok
+    return left
+  end
+  let right = avl_validation_node(node.right, node.key, upper, compare)
+  if !right.ok
+    return right
+  end
+  let difference = left.height - right.height
+  if difference < -1 or difference > 1
+    return {ok: false, height: 0, node_total: 0}
+  end
+  let expected_height = 1 + avl_max(left.height, right.height)
+  if node.height != expected_height
+    return {ok: false, height: expected_height, node_total: 0}
+  end
+  return {
+    ok: true,
+    height: expected_height,
+    node_total: left.node_total + right.node_total + 1
+  }
+end
+
+private fn avl_next_size(size_value, existed)
+  if existed
+    return size_value
+  end
+  return size_value + 1
+end
+
+module AVLTree
+  exposes empty, empty?, length, height, put, get, includes?, delete, entries, keys, values, validation, valid? forms: [:qualified, :dotted]
+  fn empty(compare)
+    return {kind: 'avl_tree', root: nil, compare: compare, size_value: 0}
+  end
+
+  fn empty?(tree)
+    return tree.root == nil
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn height(tree)
+    return avl_height(tree.root)
+  end
+
+  fn put(tree, key, value)
+    let compare = tree.compare
+    let root = tree.root
+    let existed = avl_includes_node?(root, key, compare)
+    let next_size = avl_next_size(tree.size_value, existed)
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: avl_put_node(root, key, value, compare)}
+  end
+
+  fn get(tree, key, fallback)
+    return avl_get_node(tree.root, key, fallback, tree.compare)
+  end
+
+  fn includes?(tree, key)
+    return avl_includes_node?(tree.root, key, tree.compare)
+  end
+
+  fn delete(tree, key)
+    if !AVLTree.includes?(tree, key)
+      return tree
+    end
+    let compare = tree.compare
+    let root = tree.root
+    let next_size = tree.size_value - 1
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: avl_delete_node(root, key, compare)}
+  end
+
+  fn entries(tree)
+    return avl_entries_into(tree.root, [])
+  end
+
+  fn keys(tree)
+    return avl_keys_into(tree.root, [])
+  end
+
+  fn values(tree)
+    return avl_values_into(tree.root, [])
+  end
+
+  fn validation(tree)
+    let result = avl_validation_node(tree.root, nil, nil, tree.compare)
+    if result.ok and result.node_total != tree.size_value
+      return {...result, ok: false}
+    end
+    return result
+  end
+
+  fn valid?(tree)
+    return AVLTree.validation(tree).ok
+  end
+end

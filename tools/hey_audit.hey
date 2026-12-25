@@ -1,0 +1,647 @@
+# hey_audit.hey -- `hey audit [PATH...] [--json] [--strict]`
+# Codebase and dependency auditor using Hey's own parser and name resolver:
+#   1. Re-let shadowing sites (enclosing-scope shadowing and same-scope rebinding)
+#   2. Deprecated symbol/alias calls
+#   3. Capability inventory per file and per dependency (net, fs, process, ffi, gpu, env)
+
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:HeyNames'
+import 'stdlib:HeyProgramResolution'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyXFrontend'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn audit_usage()
+  return <<~'USAGE'
+    Usage:
+      hey audit [PATH...] [--json] [--strict]
+
+    Audits a Hey project and its packages/ and vendor/ dependencies for:
+      - Re-let shadowing (outer-scope shadowing and same-scope rebinding)
+      - Deprecated symbol and alias calls
+      - Capability inventory (net, fs, process, ffi, gpu, env)
+
+    Options:
+      --json     Emit machine-readable JSON (schema: hey-audit-v1)
+      --strict   Exit non-zero (1) if any shadowing or deprecation findings exist
+      -h, --help Show this help message
+  USAGE
+end
+
+private fn audit_parse_args(args)
+  let as_json = false
+  let strict = false
+  let show_help = false
+  let paths = []
+  for a in args
+    if a == '--json'
+      set as_json = true
+    elsif a == '--strict'
+      set strict = true
+    elsif a == '-h' or a == '--help' or a == 'help'
+      set show_help = true
+    elsif Text.starts_with?(a, '-')
+      warn 'hey audit: unknown option ' + a
+      Process.exit(2)
+    else
+      set paths = push(paths, a)
+    end
+  end
+  if len(paths) == 0
+    set paths = ['.']
+  end
+  return {as_json: as_json, strict: strict, show_help: show_help, paths: paths}
+end
+
+# ---- File discovery & dependency owner classification ----
+
+private fn audit_skip_dir?(name)
+  return name == '.git' or name == 'build' or name == 'dist' or name == 'node_modules' or name == 'target' or name == 'seed'
+end
+
+private fn audit_collect_files(start_roots)
+  let files = []
+  let seen = {}
+  let stack = []
+  for p in start_roots
+    if !Files.exists?(p)
+      warn 'hey audit: path not found: ' + p
+      Process.exit(2)
+    end
+    set stack = push(stack, p)
+  end
+  while len(stack) > 0
+    let last_i = len(stack) - 1
+    let cur = stack[last_i]
+    let next_stack = []
+    let k = 0
+    while k < last_i
+      set next_stack = push(next_stack, stack[k])
+      set k = k + 1
+    end
+    set stack = next_stack
+    if Files.file?(cur)
+      if (Text.ends_with?(cur, '.hey') or Text.ends_with?(cur, '.heyx')) and !has?(seen, cur)
+        set seen = put(seen, cur, true)
+        set files = push(files, cur)
+      end
+    elsif Files.directory?(cur)
+      let entries = Files.entries(cur)
+      let i = len(entries)
+      while i > 0
+        set i = i - 1
+        let ent = entries[i]
+        let leaf = Files.basename(ent)
+        if leaf == '.hey'
+          let pkg_dir = Files.join(ent, 'packages')
+          if Files.directory?(pkg_dir)
+            set stack = push(stack, pkg_dir)
+          end
+        elsif !Text.starts_with?(leaf, '.') and !audit_skip_dir?(leaf)
+          set stack = push(stack, ent)
+        end
+      end
+    end
+  end
+  return sort(files)
+end
+
+private fn audit_classify_owner(file_loc)
+  let segs = Text.split(file_loc, '/')
+  let i = 0
+  while i < len(segs)
+    let s = segs[i]
+    if s == '.hey' and i + 3 < len(segs) and segs[i + 1] == 'packages'
+      return {owner: segs[i + 2] + '@' + segs[i + 3], owner_kind: 'dependency'}
+    elsif (s == 'packages' or s == 'vendor') and i + 2 < len(segs)
+      return {owner: s + '/' + segs[i + 1], owner_kind: 'dependency'}
+    end
+    set i = i + 1
+  end
+  return {owner: 'project', owner_kind: 'project'}
+end
+
+# ---- Capability & deprecated alias tables ----
+
+private fn audit_module_capability(mod_name)
+  if mod_name == 'Http' or mod_name == 'Web' or mod_name == 'Net' or mod_name == 'Tls' or mod_name == 'DistNode' or mod_name == 'DistTransport' or mod_name == 'DistCluster' or mod_name == 'DistActor' or mod_name == 'DistPeer' or mod_name == 'DistRemote' or mod_name == 'Distributed' or mod_name == 'JobsRemote' or mod_name == 'JobsCluster'
+    return 'net'
+  elsif mod_name == 'Files' or mod_name == 'StaticFiles' or mod_name == 'Io' or mod_name == 'Archive' or mod_name == 'Tar' or mod_name == 'Zip'
+    return 'fs'
+  elsif mod_name == 'Process' or mod_name == 'Pipes'
+    return 'process'
+  elsif mod_name == 'Native'
+    return 'ffi'
+  elsif mod_name == 'Tensor' or mod_name == 'Device' or mod_name == 'Gpu' or mod_name == 'NeuralNetwork' or mod_name == 'Transformer'
+    return 'gpu'
+  elsif mod_name == 'Env'
+    return 'env'
+  end
+  return ''
+end
+
+private fn audit_bare_capability(fn_name)
+  if fn_name == 'file' or fn_name == 'read' or fn_name == 'read_bytes' or fn_name == 'read_text' or fn_name == 'exists'
+    return 'fs'
+  elsif fn_name == 'pipe' or fn_name == 'command' or fn_name == 'command_argv'
+    return 'process'
+  end
+  return ''
+end
+
+private fn audit_deprecated_bare_hint(fn_name)
+  if fn_name == 'length'
+    return 'use len(...) instead'
+  elsif fn_name == 'parse_int'
+    return 'use to_i(...) or Int.parse(...) instead'
+  elsif fn_name == 'to_string'
+    return 'use to_s(...) instead'
+  elsif fn_name == 'at'
+    return 'use get(...) or indexing instead'
+  elsif fn_name == 'del'
+    return 'use delete(...) instead'
+  elsif fn_name == 'has'
+    return 'use has?(...) instead'
+  elsif fn_name == 'items' or fn_name == 'pairs'
+    return 'use entries(...) instead'
+  elsif fn_name == 'now_ns' or fn_name == 'monotonic_ns'
+    return 'use Time.now_ns() instead'
+  elsif fn_name == 'unix_ms'
+    return 'use Time.unix_ms() instead'
+  elsif fn_name == 'secret_new'
+    return 'use Secret.new(...) instead'
+  elsif fn_name == 'memory_rss_bytes'
+    return 'use Memory.rss_bytes() instead'
+  elsif fn_name == 'crypto_sha256_text'
+    return 'use Crypto.sha256_text(...) instead'
+  elsif fn_name == 'command_argv'
+    return 'use Process.run_argv(...) instead'
+  elsif fn_name == 'command'
+    return 'use Process.shell(...) instead'
+  end
+  return ''
+end
+
+private fn audit_import_namespace(spec)
+  if len(spec) == 0
+    return ''
+  end
+  let p1 = Text.split(spec, '/')
+  let seg = p1[len(p1) - 1]
+  let p2 = Text.split(seg, ':')
+  let tail = p2[len(p2) - 1]
+  if len(tail) > 5 and Text.ends_with?(tail, '.heyx')
+    return Text.slice(tail, 0, len(tail) - 5)
+  end
+  if len(tail) > 4 and Text.ends_with?(tail, '.hey')
+    return Text.slice(tail, 0, len(tail) - 4)
+  end
+  return tail
+end
+
+# ---- AST & resolver analysis for one file ----
+
+private fn audit_parse_standalone(file_loc)
+  let rd = Files.read_result(file_loc)
+  if !rd.ok
+    return nil
+  end
+  let src = rd.value
+  if Text.ends_with?(file_loc, '.heyx')
+    let lowered = HeyXFrontend.lower(src)
+    if !lowered.ok
+      return nil
+    end
+    set src = lowered.code
+  end
+  let lex = read_source_text_into_lexical_admission(src)
+  let parsed = HeySyntaxTree.parse_unit_lexical_tree(lex)
+  if !parsed.ok
+    return nil
+  end
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(parsed.value, 0)
+  if !sealed.ok
+    return nil
+  end
+  let prog = HeyNames.collect_program([sealed.node])
+  return {tree: sealed.node, unit: prog.units[0], deprecated_uses: [], resolved_calls: []}
+end
+
+private fn audit_load_file_analysis(file_loc)
+  let collected = HeyProgramResolution.collect(file_loc)
+  if collected.ok
+    let res = collected.value.resolution
+    let dep_uses = []
+    if has?(res, 'deprecated_uses') and res.deprecated_uses != nil
+      for d in res.deprecated_uses
+        if d.unit_index == 0
+          set dep_uses = push(dep_uses, d)
+        end
+      end
+    end
+    return {
+      tree: collected.value.parse_artifact.units[0].tree,
+      unit: res.units[0],
+      deprecated_uses: dep_uses,
+      resolved_calls: res.units[0].resolved_calls
+    }
+  end
+  return audit_parse_standalone(file_loc)
+end
+
+private fn audit_first_word(msg)
+  let sp = Text.find(msg, ' ')
+  if sp > 0
+    return Text.slice(msg, 0, sp)
+  end
+  return msg
+end
+
+private fn audit_collect_shadowing(file_loc, owner, unit)
+  let out = []
+  for fact in HeyNames.shadow_facts(unit.bindings, unit.scope_table)
+    let code = HeyFinalSyntaxNames.cell(fact, 3) + ''
+    let msg = HeyFinalSyntaxNames.cell(fact, 4) + ''
+    let ln = HeyFinalSyntaxNames.cell(fact, 5)
+    let col = HeyFinalSyntaxNames.cell(fact, 6)
+    let bname = audit_first_word(msg)
+    if bname != '_' and (code == 'name_shadows_outer_binding' or code == 'name_rebound_in_scope')
+      set out = push(out, {
+        path: file_loc, owner: owner, line: ln, column: col,
+        kind: code, name: bname, message: msg
+      })
+    end
+  end
+  return out
+end
+
+private fn audit_add_cap_site(state, cap, sym, ln, col)
+  if len(cap) == 0
+    return state
+  end
+  let key = cap + ':' + sym + ':' + to_s(ln) + ':' + to_s(col)
+  if has?(state.site_seen, key)
+    return state
+  end
+  let site_seen = state.site_seen
+  let cap_seen = state.cap_seen
+  let sites = state.sites
+  let clean = {...state, site_seen: {}, cap_seen: {}, sites: []}
+  return {
+    ...clean,
+    site_seen: put(site_seen, key, true),
+    cap_seen: put(cap_seen, cap, true),
+    sites: push(sites, {capability: cap, symbol: sym, line: ln, column: col})
+  }
+end
+
+private fn audit_add_dep_site(state, file_loc, owner, ln, col, name, msg)
+  let key = name + ':' + to_s(ln) + ':' + to_s(col)
+  if has?(state.dep_seen, key)
+    return state
+  end
+  let dep_seen = state.dep_seen
+  let deps = state.deps
+  let clean = {...state, dep_seen: {}, deps: []}
+  return {
+    ...clean,
+    dep_seen: put(dep_seen, key, true),
+    deps: push(deps, {path: file_loc, owner: owner, line: ln, column: col, name: name, message: msg})
+  }
+end
+
+private fn audit_scan_imports(tree, state_in)
+  let state = state_in
+  let aliases = {}
+  for form in HeyFinalSyntaxNodes.forms(tree)
+    if HeyFinalSyntaxNodes.kind_id(form) == HeyFinalSyntaxNodes.NK_IMPORT_DECL()
+      let plit = HeyFinalSyntaxNodes.path_literal(form)
+      let sp = HeyFinalSyntaxNodes.span(form)
+      if plit != nil
+        let spec = HeyFinalSyntaxNodes.decoded_value(plit) + ''
+        if Text.starts_with?(spec, 'native:')
+          set state = audit_add_cap_site(state, 'ffi', spec, sp.line, sp.column)
+        else
+          let ns = audit_import_namespace(spec)
+          let cap = audit_module_capability(ns)
+          if len(cap) > 0
+            set state = audit_add_cap_site(state, cap, spec, sp.line, sp.column)
+          end
+          let aname = HeyFinalSyntaxNodes.alias_name(form)
+          if aname != nil and len(aname + '') > 0 and len(ns) > 0
+            set aliases = put(aliases, aname + '', ns)
+          end
+        end
+      end
+    end
+  end
+  return {state: state, aliases: aliases}
+end
+
+private fn audit_local_defined_names(unit)
+  let locals = {}
+  for b in unit.bindings
+    if b.role != HeyFinalSyntaxNames.ROLE_IMPORT() and b.role != HeyFinalSyntaxNames.ROLE_IMPORT_ALIAS() and b.role != HeyFinalSyntaxNames.ROLE_IMPORT_NAMESPACE()
+      set locals = put(locals, b.name + '', true)
+    end
+  end
+  return locals
+end
+
+private fn audit_resolve_alias(aliases, base)
+  if has?(aliases, base)
+    return aliases[base]
+  end
+  return base
+end
+
+private fn audit_inspect_node(node, state_in, aliases, locals, file_loc, owner)
+  let state = state_in
+  let kid = HeyFinalSyntaxNodes.kind_id(node)
+  let sp = HeyFinalSyntaxNodes.span(node)
+  if kid == HeyFinalSyntaxNodes.NK_FUNCTION_DECL()
+    if HeyFinalSyntaxNodes.linkage(node) == 'extern'
+      set state = audit_add_cap_site(state, 'ffi', 'extern fn ' + HeyFinalSyntaxNodes.name(node) + '', sp.line, sp.column)
+    end
+  elsif kid == HeyFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    let recv = HeyFinalSyntaxNodes.receiver(node)
+    let mem = HeyFinalSyntaxNodes.member(node) + ''
+    let args = HeyFinalSyntaxNodes.arguments(node)
+    if recv != nil and HeyFinalSyntaxNodes.kind_id(recv) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      let mod_name = audit_resolve_alias(aliases, HeyFinalSyntaxNodes.name(recv) + '')
+      let cap = audit_module_capability(mod_name)
+      if len(cap) > 0
+        set state = audit_add_cap_site(state, cap, mod_name + '.' + mem, sp.line, sp.column)
+      end
+    end
+    if (mem == 'length' or mem == 'size') and (args == nil or len(args) == 0)
+      set state = audit_add_dep_site(state, file_loc, owner, sp.line, sp.column, '.' + mem + '()', 'prefer .len() over .' + mem + '()')
+    end
+  elsif kid == HeyFinalSyntaxNodes.NK_CALL_EXPR()
+    set state = audit_inspect_call_node(node, state, aliases, locals, file_loc, owner, sp)
+  elsif kid == HeyFinalSyntaxNodes.NK_MEMBER_EXPR()
+    let recv = HeyFinalSyntaxNodes.receiver(node)
+    if recv != nil and HeyFinalSyntaxNodes.kind_id(recv) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      let mod_name = audit_resolve_alias(aliases, HeyFinalSyntaxNodes.name(recv) + '')
+      let cap = audit_module_capability(mod_name)
+      if len(cap) > 0
+        set state = audit_add_cap_site(state, cap, mod_name + '.' + HeyFinalSyntaxNodes.member(node) + '', sp.line, sp.column)
+      end
+    end
+  end
+  return state
+end
+
+private fn audit_inspect_call_node(node, state_in, aliases, locals, file_loc, owner, sp)
+  let state = state_in
+  let callee = HeyFinalSyntaxNodes.callee(node)
+  if callee == nil or !HeyFinalSyntaxNodes.node?(callee)
+    return state
+  end
+  let ckid = HeyFinalSyntaxNodes.kind_id(callee)
+  if ckid == HeyFinalSyntaxNodes.NK_MEMBER_EXPR()
+    let recv = HeyFinalSyntaxNodes.receiver(callee)
+    if recv != nil and HeyFinalSyntaxNodes.kind_id(recv) == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+      let mod_name = audit_resolve_alias(aliases, HeyFinalSyntaxNodes.name(recv) + '')
+      let cap = audit_module_capability(mod_name)
+      if len(cap) > 0
+        set state = audit_add_cap_site(state, cap, mod_name + '.' + HeyFinalSyntaxNodes.member(callee) + '', sp.line, sp.column)
+      end
+    end
+  elsif ckid == HeyFinalSyntaxNodes.NK_NAME_EXPR()
+    let cname = HeyFinalSyntaxNodes.name(callee) + ''
+    if !has?(locals, cname)
+      let bcap = audit_bare_capability(cname)
+      if len(bcap) > 0
+        set state = audit_add_cap_site(state, bcap, cname, sp.line, sp.column)
+      end
+      let dhint = audit_deprecated_bare_hint(cname)
+      if len(dhint) > 0
+        set state = audit_add_dep_site(state, file_loc, owner, sp.line, sp.column, cname, dhint)
+      end
+    end
+  end
+  return state
+end
+
+private fn audit_walk_tree(tree, state_in, aliases, locals, file_loc, owner)
+  let state = state_in
+  let stack = [tree]
+  while len(stack) > 0
+    let last_i = len(stack) - 1
+    let node = stack[last_i]
+    let next_stack = []
+    let k = 0
+    while k < last_i
+      set next_stack = push(next_stack, stack[k])
+      set k = k + 1
+    end
+    set stack = next_stack
+    if node != nil and HeyFinalSyntaxNodes.node?(node)
+      set state = audit_inspect_node(node, state, aliases, locals, file_loc, owner)
+      let kids = HeyFinalSyntaxNodes.children(node)
+      let j = len(kids)
+      while j > 0
+        set j = j - 1
+        if kids[j] != nil
+          set stack = push(stack, kids[j])
+        end
+      end
+    end
+  end
+  return state
+end
+
+private fn audit_apply_resolved_facts(analysis, state_in, file_loc, owner)
+  let state = state_in
+  for dep in analysis.deprecated_uses
+    set state = audit_add_dep_site(state, file_loc, owner, dep.line, dep.column, dep.name + '', dep.message + '')
+  end
+  for call in analysis.resolved_calls
+    let pmod = ''
+    if has?(call, 'provider_module') and call.provider_module != nil
+      set pmod = call.provider_module + ''
+    end
+    let cap = audit_module_capability(pmod)
+    if len(cap) > 0
+      set state = audit_add_cap_site(state, cap, pmod + '.' + call.callee + '', call.line, call.column)
+    end
+  end
+  return state
+end
+
+private fn audit_one_file(file_loc)
+  let own = audit_classify_owner(file_loc)
+  let analysis = audit_load_file_analysis(file_loc)
+  if analysis == nil
+    return {
+      path: file_loc, owner: own.owner, owner_kind: own.owner_kind,
+      capabilities: [], capability_sites: [],
+      shadowing: [], deprecated: []
+    }
+  end
+  let shadows = audit_collect_shadowing(file_loc, own.owner, analysis.unit)
+  let locals = audit_local_defined_names(analysis.unit)
+  let init_state = {site_seen: {}, cap_seen: {}, sites: [], dep_seen: {}, deps: []}
+  let imp_res = audit_scan_imports(analysis.tree, init_state)
+  let walked = audit_walk_tree(analysis.tree, imp_res.state, imp_res.aliases, locals, file_loc, own.owner)
+  let final_st = audit_apply_resolved_facts(analysis, walked, file_loc, own.owner)
+  return {
+    path: file_loc, owner: own.owner, owner_kind: own.owner_kind,
+    capabilities: sort(keys(final_st.cap_seen)),
+    capability_sites: final_st.sites,
+    shadowing: shadows,
+    deprecated: final_st.deps
+  }
+end
+
+# ---- Aggregation & Reporting ----
+
+private fn audit_merge_dep(dep_map, rec)
+  let name = rec.owner
+  let d_files = []
+  let d_caps = {}
+  let sh_cnt = 0
+  let dp_cnt = 0
+  if has?(dep_map, name)
+    let cur = dep_map[name]
+    set dep_map = put(dep_map, name, {})
+    set d_files = cur.files
+    set d_caps = cur.cap_map
+    set sh_cnt = cur.shadowing_count
+    set dp_cnt = cur.deprecated_count
+    set cur = nil
+  end
+  set d_files = push(d_files, rec.path)
+  for c in rec.capabilities
+    set d_caps = put(d_caps, c, true)
+  end
+  let updated = {
+    files: d_files,
+    cap_map: d_caps,
+    shadowing_count: sh_cnt + len(rec.shadowing),
+    deprecated_count: dp_cnt + len(rec.deprecated)
+  }
+  return put(dep_map, name, updated)
+end
+
+private fn audit_aggregate(files, strict)
+  let all_shadows = []
+  let all_deps = []
+  let file_rows = []
+  let global_caps = {}
+  let dep_map = {}
+  for f in files
+    let rec = audit_one_file(f)
+    for sh in rec.shadowing
+      set all_shadows = push(all_shadows, sh)
+    end
+    for dp in rec.deprecated
+      set all_deps = push(all_deps, dp)
+    end
+    for c in rec.capabilities
+      set global_caps = put(global_caps, c, true)
+    end
+    if rec.owner_kind == 'dependency'
+      set dep_map = audit_merge_dep(dep_map, rec)
+    end
+    set file_rows = push(file_rows, {
+      path: rec.path, owner: rec.owner, owner_kind: rec.owner_kind,
+      capabilities: rec.capabilities, capability_sites: rec.capability_sites,
+      shadowing_count: len(rec.shadowing), deprecated_count: len(rec.deprecated)
+    })
+  end
+  let dep_rows = []
+  for dname in sort(keys(dep_map))
+    let d = dep_map[dname]
+    set dep_rows = push(dep_rows, {
+      name: dname, owner_kind: 'dependency', files: d.files,
+      capabilities: sort(keys(d.cap_map)),
+      shadowing_count: d.shadowing_count, deprecated_count: d.deprecated_count
+    })
+  end
+  return {
+    schema: 'hey-audit-v1', files_scanned: len(files), strict: strict,
+    finding_count: len(all_shadows) + len(all_deps),
+    shadowing_count: len(all_shadows), deprecated_count: len(all_deps),
+    capabilities: sort(keys(global_caps)),
+    shadowing: all_shadows, deprecated: all_deps,
+    files: file_rows, dependencies: dep_rows
+  }
+end
+
+private fn audit_format_file_sites(sites)
+  if len(sites) == 0
+    return ''
+  end
+  let items = []
+  for st in sites
+    set items = push(items, st.capability + ':' + st.symbol + '@' + to_s(st.line))
+  end
+  return ' (' + Text.join(items, ', ') + ')'
+end
+
+private fn audit_print_text(report)
+  let cap_txt = 'none'
+  if len(report.capabilities) > 0
+    set cap_txt = Text.join(report.capabilities, ', ')
+  end
+  says 'hey audit: ' + to_s(report.files_scanned) + ' file(s) scanned (' + to_s(report.shadowing_count) + ' shadowing, ' + to_s(report.deprecated_count) + ' deprecated, capabilities: ' + cap_txt + ')'
+  if len(report.shadowing) > 0
+    says ''
+    says 'Shadowing:'
+    for sh in report.shadowing
+      says '  ' + sh.path + ':' + to_s(sh.line) + ':' + to_s(sh.column) + ': [' + sh.kind + '] ' + sh.message
+    end
+  end
+  if len(report.deprecated) > 0
+    says ''
+    says 'Deprecated:'
+    for dp in report.deprecated
+      says '  ' + dp.path + ':' + to_s(dp.line) + ':' + to_s(dp.column) + ': [deprecated] ' + dp.name + ': ' + dp.message
+    end
+  end
+  says ''
+  says 'Capabilities by file:'
+  for fr in report.files
+    let fc = 'none'
+    if len(fr.capabilities) > 0
+      set fc = Text.join(fr.capabilities, ', ') + audit_format_file_sites(fr.capability_sites)
+    end
+    says '  ' + fr.path + ' [' + fr.owner + ']: ' + fc
+  end
+  if len(report.dependencies) > 0
+    says ''
+    says 'Capabilities by dependency:'
+    for dr in report.dependencies
+      let dc = 'none'
+      if len(dr.capabilities) > 0
+        set dc = Text.join(dr.capabilities, ', ')
+      end
+      says '  ' + dr.name + ' (' + to_s(len(dr.files)) + ' file(s)): ' + dc
+    end
+  end
+end
+
+program
+  let parsed = audit_parse_args(Cli.args())
+  if parsed.show_help
+    print audit_usage()
+    Process.exit(0)
+  end
+  let files = audit_collect_files(parsed.paths)
+  let report = audit_aggregate(files, parsed.strict)
+  if parsed.as_json
+    says Json.encode_canonical_line(report)
+  else
+    audit_print_text(report)
+  end
+  if parsed.strict and report.finding_count > 0
+    Process.exit(1)
+  end
+end

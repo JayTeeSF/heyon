@@ -1,0 +1,220 @@
+# Persistent unbalanced BST; use AVLTree, RedBlackTree, or SplayTree when balancing or access adaptation is required.
+
+private fn binary_search_tree_node(key, value, left, right)
+  return {
+    kind: 'binary_search_tree_node',
+    key: key,
+    value: value,
+    left: left,
+    right: right
+  }
+end
+
+private fn binary_search_tree_put_node(node, key, value, compare)
+  if node == nil
+    return binary_search_tree_node(key, value, nil, nil)
+  end
+  let order = compare(key, node.key)
+  if order < 0
+    let left = node.left
+    let clean = {...node, left: nil}
+    return {...clean, left: binary_search_tree_put_node(left, key, value, compare)}
+  end
+  if order > 0
+    let right = node.right
+    let clean = {...node, right: nil}
+    return {...clean, right: binary_search_tree_put_node(right, key, value, compare)}
+  end
+  return {...node, value: value}
+end
+
+private fn binary_search_tree_get_node(node, key, fallback, compare)
+  if node == nil
+    return fallback
+  end
+  let order = compare(key, node.key)
+  if order < 0
+    return binary_search_tree_get_node(node.left, key, fallback, compare)
+  end
+  if order > 0
+    return binary_search_tree_get_node(node.right, key, fallback, compare)
+  end
+  return node.value
+end
+
+private fn binary_search_tree_includes_node?(node, key, compare)
+  if node == nil
+    return false
+  end
+  let order = compare(key, node.key)
+  if order < 0
+    return binary_search_tree_includes_node?(node.left, key, compare)
+  end
+  if order > 0
+    return binary_search_tree_includes_node?(node.right, key, compare)
+  end
+  return true
+end
+
+private fn binary_search_tree_minimum_node(node)
+  if node.left == nil
+    return node
+  end
+  return binary_search_tree_minimum_node(node.left)
+end
+
+private fn binary_search_tree_delete_node(node, key, compare)
+  if node == nil
+    return nil
+  end
+  let order = compare(key, node.key)
+  if order < 0
+    let left = node.left
+    let clean = {...node, left: nil}
+    return {...clean, left: binary_search_tree_delete_node(left, key, compare)}
+  end
+  if order > 0
+    let right = node.right
+    let clean = {...node, right: nil}
+    return {...clean, right: binary_search_tree_delete_node(right, key, compare)}
+  end
+  if node.left == nil
+    return node.right
+  end
+  if node.right == nil
+    return node.left
+  end
+  let left = node.left
+  let right = node.right
+  let clean = {...node, left: nil, right: nil}
+  let successor = binary_search_tree_minimum_node(right)
+  let successor_key = successor.key
+  let successor_value = successor.value
+  return {...clean, key: successor_key, value: successor_value, left: left, right: binary_search_tree_delete_node(right, successor_key, compare)}
+end
+
+private fn binary_search_tree_entries_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = binary_search_tree_entries_into(node.left, acc)
+  set out = push(out, {key: node.key, value: node.value})
+  return binary_search_tree_entries_into(node.right, out)
+end
+
+private fn binary_search_tree_keys_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = binary_search_tree_keys_into(node.left, acc)
+  set out = push(out, node.key)
+  return binary_search_tree_keys_into(node.right, out)
+end
+
+private fn binary_search_tree_values_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = binary_search_tree_values_into(node.left, acc)
+  set out = push(out, node.value)
+  return binary_search_tree_values_into(node.right, out)
+end
+
+private fn binary_search_tree_valid_between?(node, lower, upper, compare)
+  if node == nil
+    return true
+  end
+  if lower != nil
+    if compare(node.key, lower) <= 0
+      return false
+    end
+  end
+  if upper != nil
+    if compare(node.key, upper) >= 0
+      return false
+    end
+  end
+  return binary_search_tree_valid_between?(node.left, lower, node.key, compare) and binary_search_tree_valid_between?(node.right, node.key, upper, compare)
+end
+
+private fn binary_search_tree_height_node(node)
+  if node == nil
+    return 0
+  end
+  let left_height = binary_search_tree_height_node(node.left)
+  let right_height = binary_search_tree_height_node(node.right)
+  if left_height > right_height
+    return left_height + 1
+  end
+  return right_height + 1
+end
+
+private fn binary_search_tree_next_size(size_value, existed)
+  if existed
+    return size_value
+  end
+  return size_value + 1
+end
+
+module BinarySearchTree
+  exposes empty, empty?, length, height, put, get, includes?, delete, entries, keys, values, valid? forms: [:qualified, :dotted]
+  fn empty(compare)
+    return {kind: 'binary_search_tree', root: nil, compare: compare, size_value: 0}
+  end
+
+  fn empty?(tree)
+    return tree.root == nil
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn height(tree)
+    return binary_search_tree_height_node(tree.root)
+  end
+
+  fn put(tree, key, value)
+    let compare = tree.compare
+    let root = tree.root
+    let existed = binary_search_tree_includes_node?(root, key, compare)
+    let next_size = binary_search_tree_next_size(tree.size_value, existed)
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: binary_search_tree_put_node(root, key, value, compare)}
+  end
+
+  fn get(tree, key, fallback)
+    return binary_search_tree_get_node(tree.root, key, fallback, tree.compare)
+  end
+
+  fn includes?(tree, key)
+    return binary_search_tree_includes_node?(tree.root, key, tree.compare)
+  end
+
+  fn delete(tree, key)
+    if !BinarySearchTree.includes?(tree, key)
+      return tree
+    end
+    let compare = tree.compare
+    let root = tree.root
+    let next_size = tree.size_value - 1
+    let clean = {...tree, root: nil, size_value: next_size}
+    return {...clean, root: binary_search_tree_delete_node(root, key, compare)}
+  end
+
+  fn entries(tree)
+    return binary_search_tree_entries_into(tree.root, [])
+  end
+
+  fn keys(tree)
+    return binary_search_tree_keys_into(tree.root, [])
+  end
+
+  fn values(tree)
+    return binary_search_tree_values_into(tree.root, [])
+  end
+
+  fn valid?(tree)
+    return binary_search_tree_valid_between?(tree.root, nil, nil, tree.compare)
+  end
+end

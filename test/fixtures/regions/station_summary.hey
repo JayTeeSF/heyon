@@ -1,0 +1,38 @@
+# A map of per-key records is built from a batch of readings, queried and dropped, every batch.
+fn summarise(batch)
+  let stats = {}
+  for reading in batch
+    let key = 's' + (reading % 17)
+    if has?(stats, key)
+      let current = stats[key]
+      set stats = put(stats, key, {count: current.count + 1, sum: current.sum + reading})
+    else
+      set stats = put(stats, key, {count: 1, sum: reading})
+    end
+  end
+  return stats
+end
+
+fn checksum(stats)
+  let total = 0
+  for key in stats.keys
+    set total = total + stats[key].count * 3 + stats[key].sum
+  end
+  return total
+end
+
+program
+  let grand = 0
+  let b = 0
+  while b < 200
+    let batch = []
+    let i = 0
+    while i < 60
+      set batch = push(batch, (b * 7 + i * 13) % 101)
+      set i = i + 1
+    end
+    set grand = grand + checksum(summarise(batch))
+    set b = b + 1
+  end
+  says grand
+end

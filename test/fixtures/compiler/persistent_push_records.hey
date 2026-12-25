@@ -1,0 +1,147 @@
+fn push_value(collection, value)
+  return push(collection, value)
+end
+fn push_effect(collection, value)
+  print 'collection'
+  return collection
+end
+fn push_field(value)
+  print 'value'
+  return value
+end
+fn push_once(collection, value)
+  return push(push_effect(collection, value), push_field(value))
+end
+fn push_accumulate(collection, value, count)
+  let result = collection
+  let index = 0
+  while index < count
+    set result = push(result, value)
+    set index = index + 1
+  end
+  return result
+end
+fn push_scalar()
+  let result = []
+  set result = push(result, 922337203685477580812345)
+  set result = push(result, true)
+  set result = push(result, "A\u0000B")
+  return result
+end
+fn push_discard(collection, value)
+  collection.push(value)
+  return collection
+end
+fn push_bad(value)
+  print 'failure'
+  fail 'push field first failure'
+end
+fn push_failed(collection, value)
+  return push(push_effect(collection, value), push_bad(value))
+end
+fn push_owned(value)
+  let collection = ['caller owned String before failing append: ' + 'tail']
+  return push(collection, value)
+end
+fn push_snapshot(collection, value)
+  let result = collection
+  let saved = result
+  set result = push(result, value)
+  return [saved, result]
+end
+fn push_self(collection)
+  let result = collection
+  set result = push(result, result)
+  return result
+end
+fn push_intervening(collection)
+  let result = collection
+  set result = push(result, push_identity(result))
+  return result
+end
+fn push_identity(value)
+  return value
+end
+fn push_put_loop(collection, key, value, count)
+  let result = collection
+  let index = 0
+  while index < count
+    set result = put(result, key, value)
+    set index = index + 1
+  end
+  return result
+end
+
+fn push_live_branch(collection, value, choose)
+  let result = collection
+  if choose
+    set result = push(result, value)
+  else
+    let observed = result
+    set result = push(result, observed)
+  end
+  return [collection, result]
+end
+
+fn push_live_rebind(collection, value, choose)
+  let result = collection
+  let saved = result
+  if choose
+    let result = [value]
+    return [saved, result]
+  else
+    set result = []
+  end
+  return [saved, result]
+end
+
+fn push_live_terminate(collection, value, choose)
+  let result = collection
+  let index = 0
+  while index < 2
+    if choose
+      return [result, collection]
+    end
+    set result = push(result, value)
+    set index = index + 1
+  end
+  return [result, collection]
+end
+
+fn push_index_operands(collection, value)
+  let result = collection
+  set result = push(result, 'value')
+  set result = push(result, value)
+  set result = push(result, result[0] + 1)
+  set result = push(result, result[0] > 0)
+  set result = push(result, len(result))
+  return [collection, result]
+end
+
+fn push_index_factory(collection)
+  print 'F'
+  if len(collection) == 0
+    fail 'empty computed receiver'
+  end
+  return push_identity
+end
+
+fn push_index_computed(collection, value)
+  let result = collection
+  set result = push(result, push_index_factory(result)(push_field(value)))
+  return [collection, result]
+end
+
+fn push_index_branch_loop(collection, value, choose)
+  let result = collection
+  let index = 0
+  while index < 2
+    if choose
+      set result = push(result, value)
+    else
+      set result = [...result, value]
+    end
+    set index = index + 1
+  end
+  return [collection, result]
+end

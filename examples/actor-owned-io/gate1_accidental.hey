@@ -1,0 +1,21 @@
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Sink()
+  receive message
+  says 'sink should not receive a raw socket'
+  exit
+end
+
+program
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let info = Result.value(lr)
+  let port = info['local_address']['port']
+  let sock = Result.value(Net.connect('127.0.0.1', port, {}))
+  says 'about to accidentally send a raw socket'
+  let w = spawn Sink()
+  send w, sock
+  join w
+  says 'UNREACHABLE: send should have raised'
+end

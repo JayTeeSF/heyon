@@ -1,0 +1,89 @@
+fn chain(seed)
+  let s = seed + 'a'
+  let first = s
+  let second = first
+  set s = s
+  set s = s + 'b'
+  let diamond = first
+  return len(first) + len(second) + len(s) + len(diamond)
+end
+
+fn branch(flag)
+  let s = ''
+  if flag
+    set s = s + 'a'
+  end
+  let old = s
+  return len(old) + len(s)
+end
+
+fn loop_alias(n)
+  let s = ''
+  let total = 0
+  let i = 0
+  while i < n
+    let old = s
+    set s = s + 'x'
+    let chain = old
+    set total = total + len(old) + len(chain) + len(s)
+    set i = i + 1
+  end
+  return total
+end
+
+fn borrowed(seed)
+  let old = seed
+  let other = old
+  return len(old) + len(other)
+end
+
+fn early(flag)
+  let s = ''
+  set s = s + 'a'
+  let old = s
+  if flag
+    return len(old)
+  end
+  set s = s + 'b'
+  return len(old) + len(s)
+end
+
+fn boxed_alias(flag)
+  let s = ''
+  set s = s + 'a'
+  let old = s
+  set s = s + 'b'
+  if flag
+    return old
+  end
+  return s
+end
+
+fn raw_alias(seed)
+  let s = seed + 'a'
+  let old = s
+  set s = s + 'b'
+  return old
+end
+
+program
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  let count = 1
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let total = 0
+  let i = 0
+  while i < count
+    set total = total + chain('') + chain('x')
+    set total = total + branch(false) + branch(true)
+    set total = total + loop_alias(0) + loop_alias(2)
+    set total = total + borrowed('xyz') + early(true) + early(false)
+    set total = total + len(boxed_alias(true)) + len(boxed_alias(false))
+    let raw = raw_alias('')
+    let page = {body: raw}
+    set total = total + len(page.body)
+    set i = i + 1
+  end
+  says total
+end

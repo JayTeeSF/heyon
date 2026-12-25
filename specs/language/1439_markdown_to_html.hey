@@ -1,0 +1,60 @@
+spec 'Markdown.to_html renders the CommonMark subset and GFM pipe tables'
+  expect stdout "ok empty\nok atx headings\nok setext headings\nok paragraphs and line breaks\nok emphasis\nok unmatched delimiters\nok code spans\nok fenced code\nok indented code\nok block quote\nok tight list\nok loose list\nok lazy line and code in an item\nok empty item and thematic break\nok ordered start\nok links and images\nok link text\nok angle destination\nok thematic breaks\nok table\nok table without outer pipes\nok raw html\nok escapes\nok line ends\nok no options\nok link callable\nok heading ids\n"
+end
+
+# Each case is one Markdown text and the exact HTML CommonMark (and, for tables, GFM) gives for it. A failing case
+# prints FAIL and the HTML it got, so the difference is in the spec's output. The last cases are
+# Markdown.to_html_with: its link callable and heading ids.
+
+import 'stdlib:Markdown'
+
+fn report(name, html, expected)
+  if html == expected
+    says 'ok ' + name
+  else
+    says 'FAIL ' + name
+    says html
+  end
+end
+
+fn check(name, markdown, expected)
+  report(name, Markdown.to_html(markdown), expected)
+end
+
+# A link callable: gone.md has no page, so it is written as text; every other destination moves under site/.
+fn site_link(destination)
+  if destination == 'gone.md'
+    return nil
+  end
+  return 'site/' + destination
+end
+
+program
+  check('empty', '', '')
+  check('atx headings', "# One\n## Two ##\n###### Six #\n####### seven\n#hash", "<h1>One</h1>\n<h2>Two</h2>\n<h6>Six</h6>\n<p>####### seven\n#hash</p>\n")
+  check('setext headings', "Title\n=====\n\nSub *title*\n---", "<h1>Title</h1>\n<h2>Sub <em>title</em></h2>\n")
+  check('paragraphs and line breaks', "one\ntwo  \nthree\\\n  four\n\nfive", "<p>one\ntwo<br />\nthree<br />\nfour</p>\n<p>five</p>\n")
+  check('emphasis', "*a* **b** ***c*** _d_ __e__ snake_case_name 2*3*4 **a *b* c**", "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <em>d</em> <strong>e</strong> snake_case_name 2<em>3</em>4 <strong>a <em>b</em> c</strong></p>\n")
+  check('unmatched delimiters', "a * b ** c_ *open", "<p>a * b ** c_ *open</p>\n")
+  check('code spans', "`a<b>&` and `` x ` y `` and `open", "<p><code>a&lt;b&gt;&amp;</code> and <code>x ` y</code> and `open</p>\n")
+  check('fenced code', "```hey title\nsays 1 < 2\n  *not em*\n```\n~~~\n```\n~~~\n```\nopen", "<pre><code class=\"language-hey\">says 1 &lt; 2\n  *not em*\n</code></pre>\n<pre><code>```\n</code></pre>\n<pre><code>open\n</code></pre>\n")
+  check('indented code', "para\n\n    code <1>\n\n      more\n\nafter", "<p>para</p>\n<pre><code>code &lt;1&gt;\n\n  more\n</code></pre>\n<p>after</p>\n")
+  check('block quote', "> # Q\n> one\ntwo\n>\n> > nested\n\nout", "<blockquote>\n<h1>Q</h1>\n<p>one\ntwo</p>\n<blockquote>\n<p>nested</p>\n</blockquote>\n</blockquote>\n<p>out</p>\n")
+  check('tight list', "- a\n- b\n  - c\n  - d\n- e\n\n1. x\n2. y", "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c</li>\n<li>d</li>\n</ul>\n</li>\n<li>e</li>\n</ul>\n<ol>\n<li>x</li>\n<li>y</li>\n</ol>\n")
+  check('loose list', "3. one\n\n   two\n4. three\n\n* x\n\n* y", "<ol start=\"3\">\n<li>\n<p>one</p>\n<p>two</p>\n</li>\n<li>\n<p>three</p>\n</li>\n</ol>\n<ul>\n<li>\n<p>x</p>\n</li>\n<li>\n<p>y</p>\n</li>\n</ul>\n")
+  check('lazy line and code in an item', "- item\ncontinues\n\n  ```\n  code\n  ```\n- next", "<ul>\n<li>\n<p>item\ncontinues</p>\n<pre><code>code\n</code></pre>\n</li>\n<li>\n<p>next</p>\n</li>\n</ul>\n")
+  check('empty item and thematic break', "- a\n-\n- c\n* * *", "<ul>\n<li>a</li>\n<li></li>\n<li>c</li>\n</ul>\n<hr />\n")
+  check('ordered start', "text\n2. no\n\ntext\n1. yes", "<p>text\n2. no</p>\n<p>text</p>\n<ol>\n<li>yes</li>\n</ol>\n")
+  check('links and images', "[a](http://x.y/?q=1&r=2 \"T\") ![alt *text*](img.png) [ref][r] [r] [none] <http://e.f> <me@x.org>\n\n[r]: /dest 'Ref title'", "<p><a href=\"http://x.y/?q=1&amp;r=2\" title=\"T\">a</a> <img src=\"img.png\" alt=\"alt text\" /> <a href=\"/dest\" title=\"Ref title\">ref</a> <a href=\"/dest\" title=\"Ref title\">r</a> [none] <a href=\"http://e.f\">http://e.f</a> <a href=\"mailto:me@x.org\">me@x.org</a></p>\n")
+  check('link text', "[**b** `c`](u) [x [y](v) z](w)", "<p><a href=\"u\"><strong>b</strong> <code>c</code></a> [x <a href=\"v\">y</a> z](w)</p>\n")
+  check('angle destination', "![i](<a b.png> (t))", "<p><img src=\"a%20b.png\" alt=\"i\" title=\"t\" /></p>\n")
+  check('thematic breaks', "a\n\n***\n- - -\n___", "<p>a</p>\n<hr />\n<hr />\n<hr />\n")
+  check('table', "| Left | Mid | Right |\n|:-----|:---:|------:|\n| a \\| b | `c` | **d** |\n| only |\n\nafter", "<table>\n<thead>\n<tr>\n<th align=\"left\">Left</th>\n<th align=\"center\">Mid</th>\n<th align=\"right\">Right</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">a | b</td>\n<td align=\"center\"><code>c</code></td>\n<td align=\"right\"><strong>d</strong></td>\n</tr>\n<tr>\n<td align=\"left\">only</td>\n<td align=\"center\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n<p>after</p>\n")
+  check('table without outer pipes', "intro\na | b\n- | -\n1 | 2", "<p>intro</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n")
+  check('raw html', "<div class=\"x\">\n*raw*\n</div>\n\n<!-- c -->\ntext <span id=\"s\">*in*</span> 1 < 2 & 3 &copy; &#169;\n\n<svg width=\"1\">\n<rect/>\n</svg>", "<div class=\"x\">\n*raw*\n</div>\n<!-- c -->\n<p>text <span id=\"s\"><em>in</em></span> 1 &lt; 2 &amp; 3 &copy; &#169;</p>\n<svg width=\"1\">\n<rect/>\n</svg>\n")
+  check('escapes', "\\*not em\\* \\<b> \\\\ \\a 5 > 3 \"q\"", "<p>*not em* &lt;b&gt; \\ \\a 5 &gt; 3 &quot;q&quot;</p>\n")
+  check('line ends', "a\r\nb\r\n\r\nc\rd", "<p>a\nb</p>\n<p>c\nd</p>\n")
+  report('no options', Markdown.to_html_with("# T\n\n[a](b c)", {}), "<h1>T</h1>\n<p>[a](b c)</p>\n")
+  report('link callable', Markdown.to_html_with("[a](x.md) [**b**](gone.md) [c][r] ![i](p.md) <http://h.i>\n\n[r]: <y z.md>", {link: site_link}), "<p><a href=\"site/x.md\">a</a> <strong>b</strong> <a href=\"site/y%20z.md\">c</a> <img src=\"p.md\" alt=\"i\" /> <a href=\"http://h.i\">http://h.i</a></p>\n")
+  report('heading ids', Markdown.to_html_with("# Hello, World!\n## `to_html` & more ##\nSub\n---", {heading_ids: true}), "<h1 id=\"hello-world\">Hello, World!</h1>\n<h2 id=\"to-html-more\"><code>to_html</code> &amp; more</h2>\n<h2 id=\"sub\">Sub</h2>\n")
+end

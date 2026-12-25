@@ -1,0 +1,23 @@
+import 'stdlib:Minispec'
+import 'stdlib:Files'
+import 'stdlib:Cli'
+program
+  let s = Minispec.suite('stdlib Jobs namespace dependencies')
+  for path in Cli.args()
+    let mir = Files.read_text(path)
+    let calls = 0
+    let unresolved = 0
+    for line in split(mir, "\n")
+      if find(line, 'Jobs.result(') >= 0
+        set calls = calls + 1
+        if find(line, 'call @') < 0
+          set unresolved = unresolved + 1
+        end
+      end
+    end
+    set s = Minispec.to_equal(s, path + ' contains resolved Jobs.result calls', calls > 0, true)
+    set s = Minispec.to_equal(s, path + ' has no unresolved Jobs.result calls', unresolved, 0)
+  end
+  set s = Minispec.to_equal(s, 'both source units checked', len(Cli.args()), 2)
+  Minispec.finish(s)
+end

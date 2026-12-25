@@ -1,0 +1,34 @@
+spec 'named Jobs worker pool'
+  expect stdout "build/thumbs/cover.jpg\ncompleted=1\n"
+end
+
+# Named Jobs are the normal receipt/result layer over stateless workers.
+# The job owns a bounded worker pool, receipts, results, and lifecycle.
+
+import 'stdlib:Jobs'
+worker ResizeImage(image)
+  return {
+    id: image.id,
+    output: 'build/thumbs/' + image.id + '.jpg'
+  }
+end
+
+program
+  let Thumbnails = Jobs.define('Thumbnails', ResizeImage, count: 4, capacity: 256)
+
+  let receipt = Thumbnails.enqueue({id: 'cover'})
+  if !receipt.accepted
+    fail 'thumbnail queue is full'
+  end
+
+  let result = Jobs.result(Thumbnails, receipt, 5000)
+  if result.ok
+    says result.value.output
+  else
+    warn result.error
+  end
+
+  let metrics = Thumbnails.status()
+  says 'completed=' + metrics.completed
+  let stopped = Thumbnails.stop()
+end

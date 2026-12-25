@@ -1,0 +1,21 @@
+spec 'an alias let old = s before set s = s + piece preserves pre-append bytes across all SSA-MIR string accumulator paths'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Process'
+import '../../test/lib/typed_mir_reader.hey'
+
+program
+  let s = ''
+  set s = s + 'AAA'
+  let old = s
+  set s = s + 'BBB'
+  says old == 'AAA'
+  says s == 'AAABBB'
+
+  let artifact = TypedMir.prepare('test/fixtures/compiler/own_str_accumulator_alias.hey', 'build/own-facts-spec-1355')
+  let interp = Process.run_argv(['./bin/heyon', 'test/fixtures/compiler/own_str_accumulator_alias.hey'])
+  says interp.ok
+  let binary = TypedMir.behavior(artifact, interp.stdout)
+  says binary != ''
+end

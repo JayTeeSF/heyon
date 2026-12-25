@@ -1,0 +1,45 @@
+import 'stdlib:Collections'
+
+fn observed_compare(left, right)
+  says 'compare=' + left + ':' + right
+  return Collections.compare(left, right)
+end
+
+fn measured_sort(count)
+  let source = []
+  let index = count
+  while index > 0
+    set source = push(source, index)
+    set index = index - 1
+  end
+  let retained = source
+  let reset = reset_allocations()
+  let sorted = Collections.sort_ascending(source)
+  let stats = allocations()
+  says 'work=' + count + ':' + stats.clones + ':' + stats.xmalloc_bytes
+  set index = 0
+  while index < count
+    if sorted[index] != index + 1
+      fail 'merge changed sorted values'
+    end
+    if source[index] != count - index or retained[index] != count - index
+      fail 'merge changed an input alias'
+    end
+    set index = index + 1
+  end
+  let changed = push(sorted, 0)
+  if len(sorted) != count or len(changed) != count + 1
+    fail 'merge result lost immutable alias behavior'
+  end
+end
+
+program
+  let ordered = Collections.sort([3, 1, 4, 2], observed_compare)
+  if ordered != [1, 2, 3, 4]
+    fail 'comparator result changed'
+  end
+  measured_sort(256)
+  measured_sort(512)
+  measured_sort(1024)
+  says 'merge-values-aliases=PASS'
+end

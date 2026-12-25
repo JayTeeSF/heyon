@@ -1,0 +1,176 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: remote actor envelopes and request matching are Hey implementations used by DistNode
+
+# DistRemote — RemotePid + Remote.send / Remote.call over the framed transport.
+#
+# A RemotePid is an IMMUTABLE VALUE, never a pointer into remote memory:
+#   {kind:'remote_pid', node_name, node_host, node_port, actor_id, node_incarnation}
+# actor_id is either a STRING (a remotely-addressable name) or an INT (a concrete
+# local pid on the owning node, e.g. an ephemeral reply target). The owning node
+# resolves actor_id -> local mailbox; nothing here dereferences remote memory.
+#
+# Application ENVELOPE (opaque to the transport; encoded by Codec into the
+# frame payload — the transport never inspects it):
+#   {m:'send', to, body}
+#   {m:'call', to, request_id, reply_to, body}
+#   {m:'reply', request_id, body}
+#
+# DELIVERY SEMANTICS:
+#   Remote.send is AT-MOST-ONCE. Success == "accepted for transport" (framed and
+#   written to the peer connection), NOT "processed remotely". There are NO
+#   silent retries or dedupe inside Remote.send. Remote.call is request/reply
+#   built ABOVE sends (a fresh request_id, send, await the matching reply, time
+#   out) — ordinary messaging, NOT a special network RPC.
+
+import 'stdlib:DistTransport'
+import 'stdlib:DistPeer'
+import 'stdlib:Codec'
+import 'stdlib:Io'
+import 'stdlib:Result'
+import 'stdlib:Crypto'
+import 'stdlib:Time'
+
+private fn remote_fresh_id()
+  let r = Crypto.random_bytes(8)
+  if r['ok']
+    return hex(r['value'])
+  end
+  return '' + Time.now_ns()
+end
+
+private fn remote_call_multiplexed(link, remote_pid, request, timeout_ms)
+  let request_id = remote_fresh_id()
+  let env = {
+    m: 'call',
+    to: remote_pid.actor_id,
+    to_incarnation: remote_pid.node_incarnation,
+    request_id: request_id,
+    reply_to: nil,
+    body: request,
+  }
+  let res = DistPeer.rpc_value(link, DistTransport.chan_rpc(), env, timeout_ms)
+  if Result.error?(res)
+    return Result.error_value(Result.code(res), Result.message(res), {peer: link})
+  end
+  let rv = Result.value(res)
+  if type(rv) == 'object' and has?(rv, 'm') and rv.m == 'reply_error'
+    return Result.error_value(rv.code, rv.message, {peer: link})
+  end
+  if type(rv) == 'object' and has?(rv, 'm') and rv.m == 'reply'
+    return Result.ok({peer: link, reply: rv.body})
+  end
+  return Result.ok({peer: link, reply: rv})
+end
+
+private fn remote_call_raw_peer(peer, remote_pid, request, timeout_ms)
+  let request_id = remote_fresh_id()
+  let env = Remote.envelope_call(remote_pid.actor_id, remote_pid.node_incarnation, request_id, nil, request)
+  let enc = Codec.encode(env)
+  if Result.error?(enc)
+    return enc
+  end
+  let f = DistTransport.frame(DistTransport.ft_data(), 0, Result.value(enc))
+  let sent = DistTransport.send_frame(peer, f)
+  if Result.error?(sent)
+    return sent
+  end
+  let cur = Result.value(sent)
+  Io.set_timeout(cur.socket, timeout_ms)
+  let deadline = Time.now_ns() + timeout_ms * 1000000
+  while true
+    if Time.now_ns() > deadline
+      return Result.error_with('timeout', 'Remote.call: timed out after ' + timeout_ms + 'ms')
+    end
+    let got = DistTransport.recv_frame(cur)
+    if Result.error?(got)
+      return Result.context(got, 'Remote.call')
+    end
+    let gv = Result.value(got)
+    set cur = gv.peer
+    let fr = gv.frame
+    if fr.ftype != DistTransport.ft_heartbeat() and fr.ftype != DistTransport.ft_ping() and fr.ftype != DistTransport.ft_pong()
+      let dec = Codec.decode(fr.payload, Codec.default_limits())
+      if Result.error?(dec)
+        return Result.error_with('bad_reply', 'Remote.call: undecodable reply payload')
+      end
+      let env2 = Result.value(dec)
+      if env2.m == 'reply_error' and env2.request_id == request_id
+        return Result.error_value(env2.code, env2.message, {peer: cur})
+      end
+      if env2.m == 'reply' and env2.request_id == request_id
+        return Result.ok({peer: cur, reply: env2.body})
+      end
+    end
+  end
+  return Result.error_with('unreachable', 'Remote.call')
+end
+
+module Remote
+  exposes pid, envelope_send, envelope_call, envelope_reply, envelope_error, send, call forms: [:qualified, :dotted]
+  # Construct a RemotePid. `node` is a node identity record {name, host, port,
+  # incarnation}; `actor_ref` is a name (string) or a concrete pid (int).
+  fn pid(node, actor_ref)
+    return {
+      kind: 'remote_pid',
+      node_name: node.name,
+      node_host: node.host,
+      node_port: node.port,
+      actor_id: actor_ref,
+      node_incarnation: node.incarnation
+    }
+  end
+
+  # `to_incarnation` addresses the frame to a SPECIFIC node incarnation. The
+  # receiver rejects it if its own incarnation differs (a restarted node is a
+  # NEW logical runtime), so a stale RemotePid(B#1) cannot silently deliver to
+  # B#2. nil = unaddressed (no incarnation enforcement, e.g. hand-crafted frames).
+  fn envelope_send(to, to_incarnation, body)
+    return {m: 'send', to: to, to_incarnation: to_incarnation, body: body}
+  end
+
+  fn envelope_call(to, to_incarnation, request_id, reply_to, body)
+    return {m: 'call', to: to, to_incarnation: to_incarnation, request_id: request_id, reply_to: reply_to, body: body}
+  end
+
+  fn envelope_reply(request_id, body)
+    return {m: 'reply', request_id: request_id, body: body}
+  end
+
+  fn envelope_error(request_id, code, message)
+    return {m: 'reply_error', request_id: request_id, code: code, message: message}
+  end
+
+  fn send(peer, remote_pid, msg)
+    if DistPeer.link?(peer)
+      let env = Remote.envelope_send(remote_pid.actor_id, remote_pid.node_incarnation, msg)
+      let sent = DistPeer.send_value(peer, DistTransport.ft_data(), DistTransport.chan_actor(), 0, env)
+      if Result.error?(sent)
+        return sent
+      end
+      return Result.ok(peer)
+    end
+    let admit = DistTransport.admit(peer)
+    if Result.error?(admit)
+      return admit
+    end
+    let peer1 = Result.value(admit)
+    let env = Remote.envelope_send(remote_pid.actor_id, remote_pid.node_incarnation, msg)
+    let enc = Codec.encode(env)
+    if Result.error?(enc)
+      return enc
+    end
+    let f = DistTransport.frame(DistTransport.ft_data(), 0, Result.value(enc))
+    let sent = DistTransport.send_frame(peer1, f)
+    if Result.error?(sent)
+      return sent
+    end
+    return Result.ok(DistTransport.release(Result.value(sent)))
+  end
+
+  fn call(peer, remote_pid, request, timeout_ms)
+    if DistPeer.link?(peer)
+      return remote_call_multiplexed(peer, remote_pid, request, timeout_ms)
+    end
+    return remote_call_raw_peer(peer, remote_pid, request, timeout_ms)
+  end
+end

@@ -1,0 +1,29 @@
+import 'stdlib:HeyNames'
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import '../../../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+program
+  let sources = [
+    "fn f(x)\nlet y = x\nif true\nlet x = 'inner'\nsays x\nend\nreturn x\nend\nprogram\nf(1)\nend\n",
+    "program\nsays later\nlet later = 1\nsays later\nlet later = 2\nsays later\nend\n",
+    "fn first(value)\nreturn value\nend\nfn second(value)\nlet same = value\nreturn same\nend\nprogram\nfirst(1)\nsecond(2)\nend\n",
+    "program\nlater(1)\nend\nfn later(value)\nreturn value\nend\n",
+    "program\nlet x = 1\nfor x in [1, 2]\nsays x\nend\nsays x\nend\n",
+    "program\nlet len = 1\nsays len\nsays missing\nend\n"
+  ]
+  let i = 0
+  for source in sources
+    let tree = HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source))
+    if len(HeyFinalSyntaxNodes.diagnostics(tree)) != 0
+      fail 'scope fixture has syntax diagnostics'
+    end
+    let result = HeyNames.collect_program([tree])
+    let targets = result.units[0].reference_targets
+    if !result.complete or len(targets) == 0
+      fail 'scope fixture did not exercise name resolution'
+    end
+    says i + ':' + to_json(targets) + ':' + to_json(result.invalid_calls)
+    set i = i + 1
+  end
+end

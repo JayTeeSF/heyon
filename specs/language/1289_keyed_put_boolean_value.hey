@@ -1,0 +1,28 @@
+spec 'a boolean value put under a key stays a boolean in every lane'
+  expect stdout "{\"a\":1,\"t\":true,\"f\":false,\"v\":true,\"c\":false}\ntrue\nfalse\ntrue\nfalse\n"
+end
+
+# A boolean value in a keyed put must stay a boolean: classify bool BEFORE the string routes, since is_string_expr answers 1 for a bool (correctly -- `says b` renders it) and put therefore stored the STRING "true", a silent divergence only to_json could see. The Hey mirror has no arm here and fails closed to the native fallback.
+program
+  let o = {'a': 1}
+
+  # (1) both boolean literals, directly.
+  set o = put(o, 't', true)
+  set o = put(o, 'f', false)
+
+  # (2) a bool LOCAL -- the spelling that goes through is_bool_expr rather than a strcmp against the literal text.
+  let b = true
+  set o = put(o, 'v', b)
+
+  # (3) a COMPARISON, which is a bool expression without being a bool local.
+  set o = put(o, 'c', 1 > 2)
+
+  # to_json is the only reader that can see the difference: a stringified bool prints with quotes.
+  says to_json(o)
+
+  # The values still read back as booleans through ordinary access.
+  says o['t']
+  says o['f']
+  says o['v']
+  says o['c']
+end

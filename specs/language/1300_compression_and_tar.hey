@@ -1,0 +1,251 @@
+spec 'zero-dependency Deflate, Zlib, Gzip, Xz, Zstd, Compress, Tar, and DEFLATE Archive'
+  expect stdout "deflate_ok\nzlib_ok\ngzip_ok\nxz_ok\nzstd_ok\ncompress_auto_ok\ntar_bytes_ok\ntar_files_ok\narchive_deflate_zip_ok\n"
+end
+
+import 'stdlib:Archive'
+import 'stdlib:Bytes'
+import 'stdlib:Compress'
+import 'stdlib:Deflate'
+import 'stdlib:Files'
+import 'stdlib:Gzip'
+import 'stdlib:Result'
+import 'stdlib:Tar'
+import 'stdlib:Text'
+import 'stdlib:Xz'
+import 'stdlib:Zlib'
+import 'stdlib:Zstd'
+
+private fn repeat_line(s, n)
+  let acc = ''
+  let i = 0
+  while i < n
+    set acc = acc + s
+    set i = i + 1
+  end
+  return acc
+end
+
+program
+  let sample = repeat_line('module Demo\n  fn greet(x)\n    return "hello " + x\n  end\nend\n', 80)
+  let sample_bytes = Bytes.from_text(sample, 'utf-8')
+
+  # 1. Raw DEFLATE (RFC 1951)
+  let d_c6 = Result.value(Deflate.compress(sample))
+  let d_c0 = Result.value(Deflate.compress_level(sample_bytes, 0))
+  let d_c9 = Result.value(Deflate.compress_level(sample, 9))
+  if len(d_c6) >= len(sample_bytes)
+    fail 'Deflate.compress did not shrink repetitive source text'
+  end
+  if Bytes.decode(Result.value(Deflate.decompress(d_c6)), 'utf-8') != sample
+    fail 'Deflate level 6 round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Deflate.decompress(d_c0)), 'utf-8') != sample
+    fail 'Deflate level 0 round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Deflate.decompress(d_c9)), 'utf-8') != sample
+    fail 'Deflate level 9 round-trip mismatch'
+  end
+  if !Result.error?(Deflate.decompress(Bytes.from_text('', 'utf-8')))
+    fail 'Deflate.decompress should reject empty input'
+  end
+  says 'deflate_ok'
+
+  # 2. Zlib (RFC 1950)
+  let z_comp = Result.value(Zlib.compress(sample))
+  let z_comp9 = Result.value(Zlib.compress_level(sample_bytes, 9))
+  if Compress.detect(z_comp) != 'zlib'
+    fail 'Compress.detect expected zlib'
+  end
+  if Bytes.decode(Result.value(Zlib.decompress(z_comp)), 'utf-8') != sample
+    fail 'Zlib round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Zlib.decompress(z_comp9)), 'utf-8') != sample
+    fail 'Zlib level 9 round-trip mismatch'
+  end
+  if !Result.error?(Zlib.decompress(Bytes.from_text('not-zlib-at-all', 'utf-8')))
+    fail 'Zlib.decompress should reject corrupt header'
+  end
+  says 'zlib_ok'
+
+  let work = Result.value(Files.temp_dir('build', 'comp1300-'))
+  let raw_file = Files.join(work, 'sample.txt')
+  Files.write_text(raw_file, sample)
+
+  # 3. Gzip (RFC 1952)
+  let gz_comp = Result.value(Gzip.compress(sample))
+  let gz_comp1 = Result.value(Gzip.compress_level(sample_bytes, 1))
+  if Compress.detect(gz_comp) != 'gzip'
+    fail 'Compress.detect expected gzip'
+  end
+  if Bytes.decode(Result.value(Gzip.decompress(gz_comp)), 'utf-8') != sample
+    fail 'Gzip round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Gzip.decompress(gz_comp1)), 'utf-8') != sample
+    fail 'Gzip level 1 round-trip mismatch'
+  end
+  let gz_path = Files.join(work, 'sample.txt.gz')
+  let gz_out = Files.join(work, 'sample.from_gz.txt')
+  let r_gzf = Gzip.compress_file(raw_file, gz_path)
+  if Result.error?(r_gzf)
+    fail Result.message(r_gzf)
+  end
+  let r_gzd = Gzip.decompress_file(gz_path, gz_out)
+  if Result.error?(r_gzd) or Files.read_text(gz_out) != sample
+    fail 'Gzip file round-trip mismatch'
+  end
+  says 'gzip_ok'
+
+  # 4. XZ / LZMA2 (.xz v1.2.0)
+  let xz_comp = Result.value(Xz.compress(sample))
+  let xz_comp0 = Result.value(Xz.compress_level(sample_bytes, 0))
+  if Compress.detect(xz_comp) != 'xz'
+    fail 'Compress.detect expected xz'
+  end
+  if len(xz_comp) >= len(sample_bytes)
+    fail 'Xz.compress did not shrink repetitive source text'
+  end
+  if Bytes.decode(Result.value(Xz.decompress(xz_comp)), 'utf-8') != sample
+    fail 'Xz round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Xz.decompress(xz_comp0)), 'utf-8') != sample
+    fail 'Xz level 0 round-trip mismatch'
+  end
+  let xz_path = Files.join(work, 'sample.txt.xz')
+  let xz_out = Files.join(work, 'sample.from_xz.txt')
+  let r_xzf = Xz.compress_file(raw_file, xz_path)
+  if Result.error?(r_xzf)
+    fail Result.message(r_xzf)
+  end
+  let r_xzd = Xz.decompress_file(xz_path, xz_out)
+  if Result.error?(r_xzd) or Files.read_text(xz_out) != sample
+    fail 'Xz file round-trip mismatch'
+  end
+  says 'xz_ok'
+
+  # 5. Zstandard (RFC 8878)
+  let zst_comp = Result.value(Zstd.compress(sample))
+  let zst_comp0 = Result.value(Zstd.compress_level(sample_bytes, 0))
+  if Compress.detect(zst_comp) != 'zstd'
+    fail 'Compress.detect expected zstd'
+  end
+  if len(zst_comp) >= len(sample_bytes)
+    fail 'Zstd.compress did not shrink repetitive source text'
+  end
+  if Bytes.decode(Result.value(Zstd.decompress(zst_comp)), 'utf-8') != sample
+    fail 'Zstd round-trip mismatch'
+  end
+  if Bytes.decode(Result.value(Zstd.decompress(zst_comp0)), 'utf-8') != sample
+    fail 'Zstd level 0 round-trip mismatch'
+  end
+  let zst_path = Files.join(work, 'sample.txt.zst')
+  let zst_out = Files.join(work, 'sample.from_zst.txt')
+  let r_zstf = Zstd.compress_file(raw_file, zst_path)
+  if Result.error?(r_zstf)
+    fail Result.message(r_zstf)
+  end
+  let r_zstd = Zstd.decompress_file(zst_path, zst_out)
+  if Result.error?(r_zstd) or Files.read_text(zst_out) != sample
+    fail 'Zstd file round-trip mismatch'
+  end
+  says 'zstd_ok'
+
+  # 6. Unified Compress.detect / Compress.compress / Compress.decompress
+  if Compress.detect(sample_bytes) != 'unknown'
+    fail 'Compress.detect expected unknown on plain source text'
+  end
+  for fmt in ['gzip', 'xz', 'zstd', 'zlib']
+    let c_blob = Result.value(Compress.compress(sample, fmt))
+    if Compress.detect(c_blob) != fmt
+      fail 'Compress.detect mismatch for ' + fmt
+    end
+    let d_blob = Result.value(Compress.decompress(c_blob))
+    if Bytes.decode(d_blob, 'utf-8') != sample
+      fail 'Compress.decompress mismatch for ' + fmt
+    end
+  end
+  says 'compress_auto_ok'
+
+  # 7. In-memory Tar (USTAR + PAX >100-char path)
+  let long_name = 'packages/deeply_nested_component_alpha_bravo_charlie_delta_echo_foxtrot/very_long_module_identifier_name_1234567890.hey'
+  let mem_tar = Result.value(Tar.pack_bytes([
+    {name: 'README.md', data: '# Hello\n', mode: 420},
+    {name: long_name, data: sample_bytes, mode: 493},
+  ]))
+  let listed_mem = Result.value(Tar.list(mem_tar))
+  if len(listed_mem) != 2 or listed_mem[1].name != long_name or listed_mem[1].mode != 493
+    fail 'Tar.list(Bytes) metadata mismatch'
+  end
+  let unpacked_mem = Result.value(Tar.extract_bytes(mem_tar))
+  if len(unpacked_mem) != 2 or Bytes.decode(unpacked_mem[1].data, 'utf-8') != sample
+    fail 'Tar.extract_bytes payload mismatch'
+  end
+  if Tar.safe_entry_path?('../escape') or Tar.safe_entry_path?('/abs') or !Tar.safe_entry_path?(long_name)
+    fail 'Tar.safe_entry_path? contract failed'
+  end
+  says 'tar_bytes_ok'
+
+  # 8. Filesystem Tar (.tar, .tar.gz, .tar.xz, .tar.zst) + mode preservation + unsafe entry rejection
+  let tree_src = Files.join(work, 'tree_src')
+  Files.ensure_dir(Files.join(tree_src, 'bin'))
+  Files.write_text(Files.join(tree_src, 'README.md'), sample)
+  let script_src = Files.join(tree_src, 'bin/run.sh')
+  Files.write_text(script_src, "#!/bin/sh\necho hi\n")
+  Files.make_executable(script_src)
+
+  for ext in ['.tar', '.tar.gz', '.tar.xz', '.tar.zst']
+    let arch = Files.join(work, 'bundle' + ext)
+    let dest = Files.join(work, 'out' + Text.replace(ext, '.', '_'))
+    let pk = Tar.pack(tree_src, ['bin/run.sh', 'README.md'], arch)
+    if Result.error?(pk)
+      fail Result.message(pk)
+    end
+    let ls_res = Result.value(Tar.list(arch))
+    if len(ls_res) != 2 or ls_res[0].name != 'README.md' or ls_res[1].name != 'bin/run.sh'
+      fail 'Tar.list(path) sorted entries mismatch for ' + ext
+    end
+    let ex = Tar.extract(arch, dest)
+    if Result.error?(ex)
+      fail Result.message(ex)
+    end
+    if Files.read_text(Files.join(dest, 'README.md')) != sample
+      fail 'Tar.extract content mismatch for ' + ext
+    end
+    let meta = Files.metadata(Files.join(dest, 'bin/run.sh'))
+    if !meta.executable
+      fail 'Tar.extract did not preserve 0755 executable bit for ' + ext
+    end
+  end
+  if !Result.error?(Tar.pack(tree_src, ['../evil'], Files.join(work, 'bad.tar')))
+    fail 'Tar.pack failed to reject ../evil'
+  end
+  says 'tar_files_ok'
+
+  # 9. Archive.pack / Archive.extract with method=8 (DEFLATE) .zip entries
+  let zip_path = Files.join(work, 'deflated.zip')
+  let zip_dest = Files.join(work, 'zip_out')
+  let zp = Archive.pack(tree_src, ['README.md', 'bin/run.sh'], zip_path)
+  if Result.error?(zp)
+    fail Result.message(zp)
+  end
+  let zip_raw = Files.read_bytes(zip_path)
+  # Local file header compression method at offset 8..9 must be 8 (DEFLATE) for compressible README.md!
+  if Bytes.at(zip_raw, 8) != 8 or Bytes.at(zip_raw, 9) != 0
+    fail 'Archive.pack expected DEFLATE method=8 in local ZIP header'
+  end
+  if len(zip_raw) >= len(sample_bytes)
+    fail 'Archive.pack DEFLATE zip was not smaller than raw input'
+  end
+  let ze = Archive.extract(zip_path, zip_dest)
+  if Result.error?(ze)
+    fail Result.message(ze)
+  end
+  if Files.read_text(Files.join(zip_dest, 'README.md')) != sample
+    fail 'Archive.extract DEFLATE round-trip mismatch'
+  end
+  if !Files.metadata(Files.join(zip_dest, 'bin/run.sh')).executable
+    fail 'Archive.extract did not preserve executable mode'
+  end
+  says 'archive_deflate_zip_ok'
+
+  Files.remove_tree(work)
+end

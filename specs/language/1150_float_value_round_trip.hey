@@ -1,0 +1,22 @@
+## A float must survive a function boundary and a JSON round trip identically on both lanes (the compiled lane answered 2 for half(5.0)); the controls prove an int argument still promotes through a float divisor while int/int division out of decoded JSON stays truncating.
+spec 'floats survive function parameters, returns, and a json round trip'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Process'
+
+program
+  let expected = "2.5\n2.0\n3.0\n2.5\n2\n5.0\n2.25\n{\"rate\":2.5,\"parts\":4}\n"
+
+  let built = Process.run_argv(['./bin/subcmds/heyon-selfc', 'test/fixtures/compiler/float_value_round_trip.hey', '-o', 'build/float-round-trip'])
+  says built.ok
+  let compiled = Process.run_argv(['./build/float-round-trip'])
+  says compiled.ok
+  says compiled.stdout == expected
+
+  let interp = Process.run_argv(['./bin/heyon', 'test/fixtures/compiler/float_value_round_trip.hey'])
+  says interp.ok
+  says interp.stdout == expected
+
+  says compiled.stdout == interp.stdout
+end

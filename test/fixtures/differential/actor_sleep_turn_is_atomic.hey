@@ -1,0 +1,41 @@
+# C7: a turn runs to completion before the actor's next message starts. A
+# handler that reads state, sleeps, and writes it back must not lose updates,
+# and no second handler may run while the first is parked in sleep.
+actor counter
+  state count = 0
+  state busy = false
+  state overlaps = 0
+  state reply_to = nil
+  receive msg
+  if msg.kind == 'inc'
+    if busy
+      set overlaps = overlaps + 1
+    end
+    set busy = true
+    let seen = count
+    sleep 2
+    set count = seen + 1
+    set busy = false
+  elsif msg.kind == 'report'
+    send msg.to, {count: count, overlaps: overlaps}
+    exit
+  end
+end
+
+actor reporter
+  receive msg
+  says 'count ' + msg.count
+  says 'overlaps ' + msg.overlaps
+  exit
+end
+
+program
+  let c = spawn counter
+  let r = spawn reporter
+  for i in 1..20
+    send c, {kind: 'inc'}
+  end
+  send c, {kind: 'report', to: r}
+  join r
+  join c
+end

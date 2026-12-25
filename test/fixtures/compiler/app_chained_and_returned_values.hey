@@ -1,0 +1,260 @@
+# Each mode does the same work 500 times; only where the value lives differs.
+# Run: MODE=<mode> /usr/bin/time -l ./minimal   (macOS)  -- compare max RSS.
+module M
+  fn bigstr()
+    let s = ''
+    let i = 0
+    while i < 1000
+      set s = s + '<div class="item card" data-item="0123456789abcdef">some title text here ' + i + '</div>\n'
+      set i = i + 1
+    end
+    return s
+  end
+
+  fn rows()
+    let rows = []
+    let i = 0
+    while i < 1000
+      set rows = [...rows, {id: i, title: 'title number ' + i}]
+      set i = i + 1
+    end
+    return rows
+  end
+
+  # A: big string built inline, discarded
+  fn inline_str()
+    let s = ''
+    let i = 0
+    while i < 1000
+      set s = s + '<div class="item card" data-item="0123456789abcdef">some title text here ' + i + '</div>\n'
+      set i = i + 1
+    end
+    return len(s)
+  end
+
+  # B: the same string, built in a helper and returned
+  fn returned_str()
+    let s = M.bigstr()
+    return len(s)
+  end
+
+  # C: a returned list of maps, used directly
+  fn returned_rows()
+    let r = M.rows()
+    return len(r)
+  end
+
+  # D: the same list, wrapped in a record (the Result.ok({rows: ...}) shape)
+  fn wrapped_rows()
+    let r = M.rows()
+    let w = {ok: true, value: {rows: r}}
+    return len(w.value.rows)
+  end
+  fn wrapped_noread()
+    let r = M.rows()
+    let w = {rows: r}
+    return len(r)
+  end
+
+  fn wrapped_flat()
+    let r = M.rows()
+    let w = {rows: r}
+    return len(w.rows)
+  end
+
+  fn strs_list()
+    let parts = []
+    let i = 0
+    while i < 1000
+      set parts = [...parts, 'title number ' + i]
+      set i = i + 1
+    end
+    let w = {parts: parts}
+    return len(w.parts)
+  end
+
+  fn bigstr_in_record()
+    let s = M.bigstr()
+    let page = {status: 200, body: s}
+    return len(page.body)
+  end
+
+  fn inline_str_in_record()
+    let s = ''
+    let i = 0
+    while i < 1000
+      set s = s + '<div class="item card" data-item="0123456789abcdef">some title text here ' + i + '</div>\n'
+      set i = i + 1
+    end
+    let page = {status: 200, body: s}
+    return len(page.body)
+  end
+
+  fn piece(i)
+    return '<div class="item card" data-item="0123456789abcdef">some title text here ' + i + '</div>\n'
+  end
+
+  fn many_small_returns()
+    let s = ''
+    let i = 0
+    while i < 1000
+      set s = s + M.piece(i)
+      set i = i + 1
+    end
+    return len(s)
+  end
+  fn nested_noread()
+    let r = M.rows()
+    let w = {ok: true, value: {rows: r}}
+    return len(r)
+  end
+
+  fn nested_twostep()
+    let r = M.rows()
+    let w = {ok: true, value: {rows: r}}
+    let v = w.value
+    return len(v.rows)
+  end
+
+  fn smallstr()
+    let s = ''
+    let i = 0
+    while i < 10
+      set s = s + 'abcdefghij' + i
+      set i = i + 1
+    end
+    return s
+  end
+
+  fn returned_smallstr()
+    let s = M.smallstr()
+    return len(s)
+  end
+  fn index_field()
+    let r = M.rows()
+    let specs = [{title: 'Up next', items: r}]
+    let items = specs[0].items
+    return len(items)
+  end
+
+  fn index_then_field()
+    let r = M.rows()
+    let specs = [{title: 'Up next', items: r}]
+    let first = specs[0]
+    let items = first.items
+    return len(items)
+  end
+
+  fn copy_rows()
+    let r = M.rows()
+    let seen = []
+    let j = 0
+    while j < len(r)
+      let row = r[j]
+      set seen = [...seen, row]
+      set j = j + 1
+    end
+    return len(seen)
+  end
+  fn id_rows()
+    let rows = []
+    let i = 0
+    while i < 1000
+      set rows = [...rows, {id: 'c32b0f5a-9d15-4167-bb3b-' + i, title: 'title number ' + i}]
+      set i = i + 1
+    end
+    return rows
+  end
+
+  # 1000 comparisons of rows[j].id (a string) per iteration
+  fn chained_string_compare()
+    let r = M.id_rows()
+    let hits = 0
+    let j = 0
+    while j < len(r)
+      if r[j].id == 'nope'
+        set hits = hits + 1
+      end
+      set j = j + 1
+    end
+    return hits + 1
+  end
+
+  fn twostep_string_compare()
+    let r = M.id_rows()
+    let hits = 0
+    let j = 0
+    while j < len(r)
+      let row = r[j]
+      if row.id == 'nope'
+        set hits = hits + 1
+      end
+      set j = j + 1
+    end
+    return hits + 1
+  end
+end
+
+program
+  let mode = env_get('MODE')
+  let n = 0
+  let k = 0
+  while k < 500
+    if mode == 'inline_str'
+      set n = n + M.inline_str()
+    end
+    if mode == 'returned_str'
+      set n = n + M.returned_str()
+    end
+    if mode == 'returned_rows'
+      set n = n + M.returned_rows()
+    end
+    if mode == 'wrapped_rows'
+      set n = n + M.wrapped_rows()
+    end
+    if mode == 'wrapped_noread'
+      set n = n + M.wrapped_noread()
+    end
+    if mode == 'wrapped_flat'
+      set n = n + M.wrapped_flat()
+    end
+    if mode == 'strs_list'
+      set n = n + M.strs_list()
+    end
+    if mode == 'bigstr_in_record'
+      set n = n + M.bigstr_in_record()
+    end
+    if mode == 'inline_str_in_record'
+      set n = n + M.inline_str_in_record()
+    end
+    if mode == 'many_small_returns'
+      set n = n + M.many_small_returns()
+    end
+    if mode == 'nested_noread'
+      set n = n + M.nested_noread()
+    end
+    if mode == 'nested_twostep'
+      set n = n + M.nested_twostep()
+    end
+    if mode == 'returned_smallstr'
+      set n = n + M.returned_smallstr()
+    end
+    if mode == 'index_field'
+      set n = n + M.index_field()
+    end
+    if mode == 'index_then_field'
+      set n = n + M.index_then_field()
+    end
+    if mode == 'copy_rows'
+      set n = n + M.copy_rows()
+    end
+    if mode == 'chained_string_compare'
+      set n = n + M.chained_string_compare()
+    end
+    if mode == 'twostep_string_compare'
+      set n = n + M.twostep_string_compare()
+    end
+    set k = k + 1
+  end
+  says mode + ' total=' + n
+end

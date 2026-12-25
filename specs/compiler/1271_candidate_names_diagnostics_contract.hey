@@ -1,0 +1,212 @@
+spec 'Candidate resolver diagnostics are stable, coded, and non-authoritative'
+  expect stdout "PASS: candidate names diagnostics contract\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+
+private fn candidate_diagnostics_require(condition, message)
+  if !condition
+    fail message
+  end
+end
+
+private fn candidate_diagnostics_cell(inventory, fact_index, column)
+  return HeyFinalSyntaxNames.cell(inventory.facts[fact_index], column)
+end
+
+private fn candidate_diagnostics_has?(inventory, diagnostic_code)
+  for fact_index in 0..<inventory.fact_count
+    if HeyFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'diagnostic'
+      if candidate_diagnostics_cell(inventory, fact_index, 3) == diagnostic_code
+        if candidate_diagnostics_cell(inventory, fact_index, 1) == HeyFinalSyntaxNames.diagnostic_id(diagnostic_code)
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+private fn candidate_diagnostics_require_code(inventory, diagnostic_code)
+  candidate_diagnostics_require(
+    candidate_diagnostics_has?(inventory, diagnostic_code),
+    'missing resolver diagnostic ' + diagnostic_code
+  )
+  candidate_diagnostics_require(
+    HeyFinalSyntaxNames.diagnostic_severity(diagnostic_code) != '',
+    'resolver diagnostic ' + diagnostic_code + ' has no declared severity'
+  )
+end
+
+private fn candidate_diagnostics_collect(source_text)
+  return HeyNames.collect(HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source_text)))
+end
+
+private fn candidate_diagnostics_has_exposure?(inventory, exposure_kind_name, name_text)
+  for fact_index in 0..<inventory.fact_count
+    if HeyFinalSyntaxNames.fact_kind_name(candidate_diagnostics_cell(inventory, fact_index, 0)) == 'exposure'
+      if HeyFinalSyntaxNames.exposure_kind_name(candidate_diagnostics_cell(inventory, fact_index, 1)) == exposure_kind_name
+        if candidate_diagnostics_cell(inventory, fact_index, 3) == name_text
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+private fn candidate_diagnostics_span()
+  return {file_id: 1, line: 1, column: 1, end_line: 1, end_column: 1}
+end
+
+program
+  let unknown_name_source = <<~'SOURCE'
+    program
+      let known = 1
+      says known + missing_binding
+    end
+  SOURCE
+  let unknown_name_inventory = candidate_diagnostics_collect(unknown_name_source)
+  candidate_diagnostics_require_code(unknown_name_inventory, 'unknown_name')
+  candidate_diagnostics_require(unknown_name_inventory.unresolved == 1, 'exactly one name should have failed to resolve')
+  candidate_diagnostics_require(
+    HeyFinalSyntaxNames.diagnostic_severity('unknown_name') == 'error',
+    'unknown_name must stay an error severity'
+  )
+  candidate_diagnostics_require(len(unknown_name_inventory.diagnostics) == 0, 'resolution findings must not leak into traversal diagnostics')
+
+  let shadow_source = <<~'SOURCE'
+    program
+      let total = 1
+      for total in [1, 2]
+        says total
+      end
+    end
+  SOURCE
+  let shadow_inventory = candidate_diagnostics_collect(shadow_source)
+  candidate_diagnostics_require_code(shadow_inventory, 'name_shadows_outer_binding')
+  candidate_diagnostics_require(shadow_inventory.shadowed == 1, 'exactly one shadowing binding was expected')
+  candidate_diagnostics_require(
+    HeyFinalSyntaxNames.diagnostic_severity('name_shadows_outer_binding') == 'warning',
+    'shadowing must stay a warning, never an error'
+  )
+
+  let rebind_source = <<~'SOURCE'
+    program
+      let total = 1
+      let total = 2
+      says total
+    end
+  SOURCE
+  let rebind_inventory = candidate_diagnostics_collect(rebind_source)
+  candidate_diagnostics_require_code(rebind_inventory, 'name_rebound_in_scope')
+  candidate_diagnostics_require(rebind_inventory.rebound == 1, 'exactly one same-scope rebinding was expected')
+
+  let state_source = <<~'SOURCE'
+    module Demo
+      fn compute()
+        state count = 1
+        return count
+      end
+    end
+  SOURCE
+  candidate_diagnostics_require_code(candidate_diagnostics_collect(state_source), 'state_outside_actor')
+
+  let set_source = <<~'SOURCE'
+    program
+      set never_bound = 1
+    end
+  SOURCE
+  candidate_diagnostics_require_code(candidate_diagnostics_collect(set_source), 'set_target_unbound')
+
+  let update_source = <<~'SOURCE'
+    program
+      set never_bound += 1
+    end
+  SOURCE
+  candidate_diagnostics_require_code(candidate_diagnostics_collect(update_source), 'state_update_target_unbound')
+
+  let selector_source = <<~'SOURCE'
+    module Math
+      exposes sqrt, pow
+      fn sqrt(x)
+        return x
+      end
+      fn pow(x, y)
+        return x
+      end
+    end
+    module Demo
+      import 'stdlib:Math' exposing: [sqrt, pow]
+      fn compute()
+        return pow
+      end
+    end
+  SOURCE
+  let selector_inventory = candidate_diagnostics_collect(selector_source)
+  candidate_diagnostics_require(selector_inventory.unresolved == 0, 'selector import must bind pow')
+
+  let forbidden_rename_source = <<~'SOURCE'
+    module Demo
+      import 'stdlib:Math' exposing: [pow as power]
+      fn compute()
+        return power
+      end
+    end
+  SOURCE
+  let rename_inventory = candidate_diagnostics_collect(forbidden_rename_source)
+  candidate_diagnostics_require(!rename_inventory.complete and rename_inventory.unresolved == 1, 'selector rename with as must fail closed')
+
+  # `exposes <name>` is now REPRESENTABLE: the parser preserves the exposed name
+  # and the resolver records a module_exposes exposure fact instead of the old
+  # module_exposes_unrepresentable diagnostic.
+  let exposes_source = <<~'SOURCE'
+    module Demo
+      exposes compute
+      fn compute()
+        return 1
+      end
+    end
+  SOURCE
+  let exposes_inventory = candidate_diagnostics_collect(exposes_source)
+  candidate_diagnostics_require(
+    candidate_diagnostics_has_exposure?(exposes_inventory, 'module_exposes', 'compute'),
+    'exposes compute must record a representable module_exposes exposure for compute'
+  )
+  candidate_diagnostics_require(
+    !candidate_diagnostics_has?(exposes_inventory, 'module_exposes_unrepresentable'),
+    'exposes compute must no longer emit the module_exposes_unrepresentable diagnostic'
+  )
+
+  # Operator diagnostics run against generated nodes, so the contract does not depend on the tokenizer ever producing an unspellable operator.
+  let span = candidate_diagnostics_span()
+  let one = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '1')
+  let two = HeyFinalSyntaxNodes.make_literal_expr(span, 'integer', '2')
+  let operator_tree = HeyFinalSyntaxNodes.make_syntax_tree(
+    span,
+    [
+      HeyFinalSyntaxNodes.make_infix_expr(span, '~~', one, two),
+      HeyFinalSyntaxNodes.make_prefix_expr(span, '+', one)
+    ],
+    [],
+    8
+  )
+  let admitted_operator_tree = HeyFinalSyntaxNodes.seal_occurrences(operator_tree, 0)
+  candidate_diagnostics_require(admitted_operator_tree.ok, 'synthetic operator occurrences were not admitted')
+  let operator_inventory = HeyNames.collect(admitted_operator_tree.node)
+  candidate_diagnostics_require_code(operator_inventory, 'unknown_operator')
+  candidate_diagnostics_require_code(operator_inventory, 'operator_form_unavailable')
+  candidate_diagnostics_require(operator_inventory.complete, 'synthetic operator tree traversal did not complete')
+
+  # Non-syntax_tree input stays a stable, coded refusal rather than a crash.
+  let refused = HeyNames.collect(nil)
+  candidate_diagnostics_require(len(refused.diagnostics) == 1, 'non-tree input must produce exactly one refusal diagnostic')
+  candidate_diagnostics_require(refused.diagnostics[0].code == 'expected_syntax_tree', 'non-tree refusal code drifted')
+  candidate_diagnostics_require(refused.fact_count == 0, 'non-tree refusal must not emit facts')
+
+  says 'PASS: candidate names diagnostics contract'
+end

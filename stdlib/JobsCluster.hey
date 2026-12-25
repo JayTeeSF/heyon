@@ -1,0 +1,1536 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: partitioned horizontal distributed Jobs coordinator, numbered attempt leases, and monotonic fencing epochs
+
+import 'stdlib:Binary'
+import 'stdlib:Codec'
+import 'stdlib:DistCluster'
+import 'stdlib:DistTransport'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private extern fn jc_register_hook_ext(hook_fn) = hey_llvm_jobs_cluster_register_i64(boxed) -> bool
+private extern fn jc_local_names_ext() = hey_llvm_jobs_local_names_value() -> boxed
+private extern fn jc_exec_local_ext(job_name, payload) = hey_llvm_jobs_exec_local_value(boxed, boxed) -> boxed
+private extern fn jc_state_get_ext(slot) = hey_llvm_dist_state_get_value(i64) -> boxed
+private extern fn jc_state_set_ext(slot, val) = hey_llvm_dist_state_set_i64(i64, boxed) -> bool
+private extern fn jc_state_step_ext(slot, step_fn, arg) = hey_llvm_dist_state_step_value(i64, boxed, boxed) -> boxed
+private extern fn jc_state_wait_ext(slot, poll_fn, arg, timeout_ms) = hey_llvm_dist_state_wait_value(i64, boxed, boxed, i64) -> boxed
+private extern fn jc_spawn_work_ext(work_fn, arg) = hey_llvm_dist_spawn_work_i64(boxed, boxed) -> bool
+
+private fn jc_now_ms()
+  return Time.now_ns() / 1000000
+end
+
+private fn jc_job_name_of(desc)
+  if type(desc) == 'string'
+    return desc
+  end
+  if type(desc) == 'object' and has?(desc, 'name') and type(desc.name) == 'string'
+    return desc.name
+  end
+  return ''
+end
+
+private fn jc_idem_key_of(payload)
+  if type(payload) != 'object' or !has?(payload, 'idempotency_key')
+    return ''
+  end
+  let k = payload.idempotency_key
+  if type(k) == 'string' and len(k) > 0
+    return 's:' + k
+  end
+  if type(k) == 'integer'
+    return 'i:' + to_s(k)
+  end
+  return ''
+end
+
+private fn jc_idem_slot_key(job_name, idem_key)
+  let sep = '|'
+  return job_name + sep + idem_key
+end
+
+private fn jc_part_slot_key(job_name, part_key)
+  let sep = '|'
+  return job_name + sep + part_key
+end
+
+private fn jc_aux_get()
+  let aux = jc_state_get_ext(5)
+  if type(aux) != 'object'
+    return {partition_fns: {}, quorum_log: nil, wal_path: ''}
+  end
+  return aux
+end
+
+private fn jc_step_aux_put_part_fn(aux, arg)
+  let cur = aux
+  if type(cur) != 'object'
+    set cur = {partition_fns: {}, quorum_log: nil, wal_path: ''}
+  end
+  let pmap = {}
+  if has?(cur, 'partition_fns') and type(cur.partition_fns) == 'object'
+    set pmap = cur.partition_fns
+  end
+  set cur = put(cur, 'partition_fns', {})
+  set pmap = put(pmap, arg.job, arg.fn_val)
+  return {state: put(cur, 'partition_fns', pmap), out: true, notify: false}
+end
+
+private fn jc_partition_key_of(job_name, payload)
+  if type(payload) == 'object' and has?(payload, 'partition_key')
+    let pk = payload.partition_key
+    if type(pk) == 'string' and len(pk) > 0
+      return pk
+    end
+    if type(pk) == 'integer'
+      return to_s(pk)
+    end
+  end
+  let aux = jc_aux_get()
+  if has?(aux, 'partition_fns') and type(aux.partition_fns) == 'object' and has?(aux.partition_fns, job_name)
+    let extractor = aux.partition_fns[job_name]
+    let computed = extractor(payload)
+    if type(computed) == 'string' and len(computed) > 0
+      return computed
+    end
+    if type(computed) == 'integer'
+      return to_s(computed)
+    end
+  end
+  return ''
+end
+
+private fn jc_wal_write_file(path, mode, content)
+  let opened = Files.open(path, mode)
+  if !opened.ok
+    return false
+  end
+  let handle = opened.value
+  let wrote = Files.write_all(handle, content)
+  let flushed = Files.flush(handle)
+  let synced = Files.sync(handle)
+  let closed = Files.close(handle)
+  return wrote.ok and flushed.ok and synced.ok and closed.ok
+end
+
+private fn jc_log_enabled?(aux)
+  if type(aux) != 'object'
+    return false
+  end
+  if has?(aux, 'quorum_log') and type(aux.quorum_log) == 'object' and has?(aux.quorum_log, 'append')
+    return true
+  end
+  return has?(aux, 'wal_path') and type(aux.wal_path) == 'string' and len(aux.wal_path) > 0
+end
+
+private fn jc_log_append(aux, entry)
+  if !jc_log_enabled?(aux)
+    return true
+  end
+  if has?(aux, 'quorum_log') and type(aux.quorum_log) == 'object' and has?(aux.quorum_log, 'append')
+    let qres = aux.quorum_log.append(entry)
+    if type(qres) == 'object' and has?(qres, 'ok')
+      return qres.ok == true
+    end
+    if type(qres) == 'boolean'
+      return qres
+    end
+    return true
+  end
+  let line = Json.encode_canonical(entry) + "\n"
+  return jc_wal_write_file(aux.wal_path, 'append', line)
+end
+
+private fn jc_log_read_entries(aux)
+  if !jc_log_enabled?(aux)
+    return {ok: true, entries: [], errors: 0}
+  end
+  if has?(aux, 'quorum_log') and type(aux.quorum_log) == 'object' and has?(aux.quorum_log, 'replay')
+    let rres = aux.quorum_log.replay()
+    if type(rres) == 'object' and has?(rres, 'ok')
+      if !rres.ok
+        return {ok: false, entries: [], errors: 1}
+      end
+      if type(rres.value) == 'array'
+        return {ok: true, entries: rres.value, errors: 0}
+      end
+      return {ok: true, entries: [], errors: 0}
+    end
+    if type(rres) == 'array'
+      return {ok: true, entries: rres, errors: 0}
+    end
+    return {ok: true, entries: [], errors: 0}
+  end
+  let path = aux.wal_path
+  if !Files.exists?(path) or !Files.file?(path)
+    return {ok: true, entries: [], errors: 0}
+  end
+  let loaded = Files.read_result(path)
+  if !loaded.ok
+    return {ok: false, entries: [], errors: 1}
+  end
+  let entries = []
+  let errs = 0
+  for line in Text.split(loaded.value, "\n")
+    let trimmed = Text.trim(line)
+    if len(trimmed) > 0
+      let dec = Json.decode_result(trimmed)
+      if dec.ok and type(dec.value) == 'object'
+        set entries = push(entries, dec.value)
+      else
+        set errs = errs + 1
+      end
+    end
+  end
+  return {ok: true, entries: entries, errors: errs}
+end
+
+private fn jc_sort_strings(arr)
+  let out = arr
+  let n = len(out)
+  let i = 1
+  while i < n
+    let cur = out[i]
+    let j = i - 1
+    while j >= 0 and out[j] > cur
+      let prev = out[j]
+      set out = put(out, j + 1, prev)
+      set j = j - 1
+    end
+    set out = put(out, j + 1, cur)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn jc_node_advertises_job?(node_rec, job_name)
+  if node_rec.state != 'alive'
+    return false
+  end
+  if !has?(node_rec, 'capabilities') or !has?(node_rec.capabilities, 'job_handlers')
+    return false
+  end
+  for h in node_rec.capabilities.job_handlers
+    if type(h) == 'string' and h == job_name
+      return true
+    end
+    if type(h) == 'object' and has?(h, 'name') and h.name == job_name
+      return true
+    end
+  end
+  return false
+end
+
+private fn jc_eligible_nodes(job_name)
+  let matched = []
+  let alive_all = []
+  for n in Cluster.nodes()
+    if n.state == 'alive'
+      set alive_all = push(alive_all, n.name)
+      if jc_node_advertises_job?(n, job_name)
+        set matched = push(matched, n.name)
+      end
+    end
+  end
+  if len(matched) > 0
+    return jc_sort_strings(matched)
+  end
+  return jc_sort_strings(alive_all)
+end
+
+private fn jc_job_retries_for(job_name)
+  for info in jc_local_names_ext()
+    if info.name == job_name
+      return info.retries
+    end
+  end
+  for n in Cluster.nodes()
+    if has?(n, 'capabilities') and has?(n.capabilities, 'job_handlers')
+      for h in n.capabilities.job_handlers
+        if type(h) == 'object' and has?(h, 'name') and h.name == job_name and has?(h, 'retries')
+          return h.retries
+        end
+      end
+    end
+  end
+  return 0
+end
+
+private fn jc_step_next_rr(st, _arg)
+  if type(st) != 'object'
+    return {state: st, out: 0, notify: false}
+  end
+  let cur = st.rr_seq
+  return {state: put(st, 'rr_seq', cur + 1), out: cur, notify: false}
+end
+
+private fn jc_pick_coordinator(job_name, idem_key, part_key)
+  let sn = Cluster.self_node()
+  if sn == nil
+    return {coord: '', shard: 0}
+  end
+  let route_key = ''
+  if len(part_key) > 0
+    set route_key = jc_part_slot_key(job_name, part_key)
+  elsif len(idem_key) > 0
+    set route_key = idem_key
+  end
+  if len(route_key) > 0
+    let alive_names = []
+    for n in Cluster.nodes()
+      if n.state != 'dead'
+        set alive_names = push(alive_names, n.name)
+      end
+    end
+    let sorted = jc_sort_strings(alive_names)
+    if len(sorted) == 0
+      return {coord: sn.name, shard: 0}
+    end
+    let h = Binary.crc32c(bytes(route_key))
+    return {coord: sorted[h % len(sorted)], shard: h & 63}
+  end
+  let seq = jc_state_step_ext(2, jc_step_next_rr, nil)
+  return {coord: sn.name, shard: seq & 63}
+end
+
+private fn jc_make_receipt(rec, coord_name, is_dup)
+  let st_txt = rec.status
+  if st_txt == 'leased'
+    set st_txt = 'queued'
+  end
+  let out = {
+    kind: 'job_receipt',
+    cluster: true,
+    job: rec.job,
+    id: rec.id,
+    coordinator: coord_name,
+    shard: rec.shard,
+    status: st_txt,
+    accepted: true,
+    duplicate: is_dup,
+    retries: rec.max_retries,
+  }
+  if has?(rec, 'partition_key') and type(rec.partition_key) == 'string' and len(rec.partition_key) > 0
+    set out = put(out, 'partition_key', rec.partition_key)
+  end
+  return out
+end
+
+private fn jc_make_result(job_name, rec, timed_out)
+  if rec == nil
+    return {kind: 'job_result', job: job_name, id: 0, attempts: 0, status: 'unknown', ok: false, error: 'unknown_receipt'}
+  end
+  let base = {
+    kind: 'job_result',
+    job: rec.job,
+    id: rec.id,
+    attempts: rec.attempt,
+    fencing_epoch: rec.fencing_epoch,
+    worker: rec.last_worker,
+  }
+  if rec.status == 'cancelled'
+    return {...base, status: 'cancelled', ok: false, error: 'cancelled'}
+  end
+  if timed_out or (rec.status != 'completed' and rec.status != 'failed')
+    return {...base, status: 'timeout', ok: false, error: 'timeout'}
+  end
+  if rec.status == 'failed'
+    return {...base, status: 'failed', ok: false, error: rec.error}
+  end
+  return {...base, status: 'completed', ok: true, value: rec.value}
+end
+
+private fn jc_find_job_idx(jobs_arr, jid)
+  let i = 0
+  let n = len(jobs_arr)
+  while i < n
+    if jobs_arr[i].id == jid
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+private fn jc_step_coord_enqueue(st, req)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: nil, notify: false}
+  end
+  let cur = st
+  let ikey = req.idem_key
+  let pkey = ''
+  if has?(req, 'partition_key') and type(req.partition_key) == 'string'
+    set pkey = req.partition_key
+  end
+  if len(ikey) > 0
+    let skey = jc_idem_slot_key(req.job, ikey)
+    if has?(cur.idem_index, skey)
+      let exist_id = cur.idem_index[skey]
+      let eidx = jc_find_job_idx(cur.jobs, exist_id)
+      if eidx >= 0
+        let erec = cur.jobs[eidx]
+        set cur = put(cur, 'idempotent_reuses', cur.idempotent_reuses + 1)
+        return {state: cur, out: jc_make_receipt(erec, cur.node_name, true), notify: false}
+      end
+    end
+  end
+  let jid = cur.next_job_id
+  let aux = jc_aux_get()
+  let wal_entry = {
+    v: 1, op: 'enqueue', id: jid, job: req.job, shard: req.shard,
+    partition_key: pkey, payload: req.payload, idempotency_key: ikey,
+    max_retries: req.retries, fencing_seq: cur.fencing_seq,
+  }
+  if !jc_log_append(aux, wal_entry)
+    set cur = put(cur, 'wal_errors', cur.wal_errors + 1)
+    let rej = {
+      kind: 'job_receipt', cluster: true, job: req.job, id: 0,
+      coordinator: cur.node_name, shard: req.shard, status: 'rejected',
+      accepted: false, duplicate: false, error: 'quorum_log_append_failed', retries: req.retries,
+    }
+    return {state: cur, out: rej, notify: false}
+  end
+  if jc_log_enabled?(aux)
+    set cur = put(cur, 'wal_events', cur.wal_events + 1)
+  end
+  set cur = put(cur, 'next_job_id', jid + 1)
+  let rec = {
+    id: jid, job: req.job, shard: req.shard, partition_key: pkey, payload: req.payload, idempotency_key: ikey,
+    status: 'queued', attempt: 0, max_retries: req.retries, fencing_epoch: 0,
+    lease_owner: '', lease_owner_inc: '', lease_deadline_ms: 0, last_worker: '',
+    value: nil, error: '', history: [],
+  }
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  set jobs = push(jobs, rec)
+  set cur = put(cur, 'jobs', jobs)
+  if len(ikey) > 0
+    let skey2 = jc_idem_slot_key(req.job, ikey)
+    let imap = cur.idem_index
+    set cur = put(cur, 'idem_index', {})
+    set imap = put(imap, skey2, jid)
+    set cur = put(cur, 'idem_index', imap)
+  end
+  return {state: cur, out: jc_make_receipt(rec, cur.node_name, false), notify: true}
+end
+
+private fn jc_supported_job?(supported, job_name)
+  for s in supported
+    if s == job_name
+      return true
+    end
+  end
+  return false
+end
+
+private fn jc_step_coord_claim(st, req)
+  if type(st) != 'object' or !st.active or req.max_items <= 0
+    return {state: st, out: [], notify: false}
+  end
+  let cur = st
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  let aux = jc_aux_get()
+  let log_on = jc_log_enabled?(aux)
+  let busy_parts = {}
+  for jr in jobs
+    if jr.status == 'leased' and has?(jr, 'partition_key') and len(jr.partition_key) > 0
+      set busy_parts = put(busy_parts, jc_part_slot_key(jr.job, jr.partition_key), true)
+    end
+  end
+  let epoch_seq = cur.fencing_seq
+  let wal_events = cur.wal_events
+  let wal_errors = cur.wal_errors
+  let claimed = []
+  let now = jc_now_ms()
+  let ttl = cur.lease_ttl_ms
+  let i = 0
+  while i < len(jobs) and len(claimed) < req.max_items
+    let r = jobs[i]
+    if r.status == 'queued'
+      let has_pk = has?(r, 'partition_key') and len(r.partition_key) > 0
+      let pskey = ''
+      let blocked = false
+      if has_pk
+        set pskey = jc_part_slot_key(r.job, r.partition_key)
+        if has?(busy_parts, pskey)
+          set blocked = true
+        end
+      end
+      if !blocked and jc_supported_job?(req.supported, r.job)
+        let next_epoch = epoch_seq + 1
+        let att = r.attempt + 1
+        let dl = now + ttl
+        let claim_ok = true
+        if log_on
+          set claim_ok = jc_log_append(aux, {
+            v: 1, op: 'claim', id: r.id, attempt: att, fencing_epoch: next_epoch,
+            fencing_seq: next_epoch, lease_owner: req.worker, lease_owner_inc: req.incarnation,
+            lease_deadline_ms: dl,
+          })
+          if claim_ok
+            set wal_events = wal_events + 1
+          else
+            set wal_errors = wal_errors + 1
+          end
+        end
+        if claim_ok
+          set epoch_seq = next_epoch
+          let updated = {
+            ...r, status: 'leased', attempt: att, fencing_epoch: epoch_seq,
+            lease_owner: req.worker, lease_owner_inc: req.incarnation, lease_deadline_ms: dl,
+          }
+          set jobs = put(jobs, i, updated)
+          set claimed = push(claimed, {
+            coord_node: cur.node_name, job_id: r.id, job: r.job, payload: r.payload,
+            attempt: att, fencing_epoch: epoch_seq, lease_ttl_ms: ttl,
+          })
+          if has_pk
+            set busy_parts = put(busy_parts, pskey, true)
+          end
+        end
+      elsif has_pk and !blocked
+        set busy_parts = put(busy_parts, pskey, true)
+      end
+    end
+    set i = i + 1
+  end
+  set cur = {...cur, jobs: jobs, fencing_seq: epoch_seq, wal_events: wal_events, wal_errors: wal_errors}
+  return {state: cur, out: claimed, notify: len(claimed) > 0}
+end
+
+private fn jc_step_coord_renew(st, req)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: {ok: false, code: 'inactive'}, notify: false}
+  end
+  let idx = jc_find_job_idx(st.jobs, req.job_id)
+  if idx < 0
+    return {state: st, out: {ok: false, code: 'unknown_job'}, notify: false}
+  end
+  let r = st.jobs[idx]
+  if r.status != 'leased' or r.fencing_epoch != req.fencing_epoch or r.attempt != req.attempt
+    return {state: st, out: {ok: false, code: 'stale_fencing_epoch'}, notify: false}
+  end
+  let cur = st
+  let new_dl = jc_now_ms() + cur.lease_ttl_ms
+  let aux = jc_aux_get()
+  if jc_log_enabled?(aux)
+    if !jc_log_append(aux, {v: 1, op: 'renew', id: r.id, attempt: r.attempt, fencing_epoch: r.fencing_epoch, fencing_seq: cur.fencing_seq, lease_deadline_ms: new_dl})
+      return {state: put(cur, 'wal_errors', cur.wal_errors + 1), out: {ok: false, code: 'quorum_log_append_failed'}, notify: false}
+    end
+    set cur = put(cur, 'wal_events', cur.wal_events + 1)
+  end
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  set r = put(r, 'lease_deadline_ms', new_dl)
+  set jobs = put(jobs, idx, r)
+  return {state: put(cur, 'jobs', jobs), out: {ok: true, fencing_epoch: r.fencing_epoch}, notify: false}
+end
+
+private fn jc_apply_commit_outcome(cur_in, idx, r_in, req)
+  let cur = cur_in
+  let aux = jc_aux_get()
+  let next_status = 'completed'
+  let ferr = ''
+  if !req.ok
+    if req.attempt <= r_in.max_retries
+      set next_status = 'retrying'
+    else
+      set next_status = 'failed'
+      set ferr = req.error
+      if ferr == ''
+        set ferr = 'worker_failed'
+      end
+    end
+  end
+  if jc_log_enabled?(aux)
+    let log_entry = {
+      v: 1, op: 'commit', id: r_in.id, attempt: req.attempt, fencing_epoch: req.fencing_epoch,
+      fencing_seq: cur.fencing_seq, worker: req.worker, ok: req.ok, status: next_status,
+      value: req.value, error: ferr,
+    }
+    if !jc_log_append(aux, log_entry)
+      return {state: put(cur, 'wal_errors', cur.wal_errors + 1), out: {ok: false, code: 'quorum_log_append_failed', message: 'quorum log append failed'}, notify: false}
+    end
+    set cur = put(cur, 'wal_events', cur.wal_events + 1)
+  end
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  let hist = r_in.history
+  let r = put(r_in, 'history', [])
+  set hist = push(hist, {attempt: req.attempt, fencing_epoch: req.fencing_epoch, worker: req.worker, ok: req.ok})
+  if req.ok
+    let done_r = put({...r, status: 'completed', value: req.value, lease_owner: '', last_worker: req.worker, history: hist}, 'payload', {})
+    set jobs = put(jobs, idx, done_r)
+    return {state: put(cur, 'jobs', jobs), out: {ok: true, status: 'completed', fencing_epoch: req.fencing_epoch}, notify: true}
+  end
+  if req.attempt <= r.max_retries
+    let retry_r = {...r, status: 'queued', lease_owner: '', lease_owner_inc: '', last_worker: req.worker, history: hist}
+    set jobs = put(jobs, idx, retry_r)
+    return {state: put(cur, 'jobs', jobs), out: {ok: true, status: 'retrying', fencing_epoch: req.fencing_epoch}, notify: true}
+  end
+  let fail_r = {...r, status: 'failed', error: ferr, lease_owner: '', last_worker: req.worker, history: hist}
+  set jobs = put(jobs, idx, fail_r)
+  let dls = cur.dead_letters
+  set cur = put(cur, 'dead_letters', [])
+  set dls = push(dls, {kind: 'job_dead_letter', job: r.job, id: r.id, attempts: req.attempt, error: ferr, payload: r.payload})
+  set cur = {...cur, jobs: jobs, dead_letters: dls}
+  return {state: cur, out: {ok: true, status: 'failed', fencing_epoch: req.fencing_epoch}, notify: true}
+end
+
+private fn jc_step_coord_commit(st, req)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: {ok: false, code: 'inactive', message: 'cluster inactive'}, notify: false}
+  end
+  let idx = jc_find_job_idx(st.jobs, req.job_id)
+  if idx < 0
+    return {state: st, out: {ok: false, code: 'unknown_job', message: 'unknown job id'}, notify: false}
+  end
+  let r = st.jobs[idx]
+  if r.status != 'leased' or r.fencing_epoch != req.fencing_epoch or r.attempt != req.attempt
+    let cur_rej = put(st, 'fences_rejected', st.fences_rejected + 1)
+    let msg = 'stale fencing_epoch ' + to_s(req.fencing_epoch) + ' (current ' + to_s(r.fencing_epoch) + ')'
+    return {state: cur_rej, out: {ok: false, code: 'stale_fencing_epoch', message: msg, current_epoch: r.fencing_epoch}, notify: false}
+  end
+  return jc_apply_commit_outcome(st, idx, r, req)
+end
+
+private fn jc_step_coord_release(st, req)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: false, notify: false}
+  end
+  let idx = jc_find_job_idx(st.jobs, req.job_id)
+  if idx < 0
+    return {state: st, out: false, notify: false}
+  end
+  let r = st.jobs[idx]
+  if r.status != 'leased' or r.fencing_epoch != req.fencing_epoch
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let next_att = r.attempt - 1
+  if next_att < 0
+    set next_att = 0
+  end
+  let aux = jc_aux_get()
+  if jc_log_enabled?(aux)
+    if jc_log_append(aux, {v: 1, op: 'release', id: r.id, attempt: next_att, fencing_epoch: r.fencing_epoch, fencing_seq: cur.fencing_seq})
+      set cur = put(cur, 'wal_events', cur.wal_events + 1)
+    else
+      set cur = put(cur, 'wal_errors', cur.wal_errors + 1)
+    end
+  end
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  set r = {...r, status: 'queued', attempt: next_att, lease_owner: '', lease_owner_inc: '', lease_deadline_ms: 0}
+  set jobs = put(jobs, idx, r)
+  return {state: put(cur, 'jobs', jobs), out: true, notify: true}
+end
+
+private fn jc_step_reclaim_leases(st, arg)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: 0, notify: false}
+  end
+  let cur = st
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  let aux = jc_aux_get()
+  let log_on = jc_log_enabled?(aux)
+  let wal_events = cur.wal_events
+  let wal_errors = cur.wal_errors
+  let now = jc_now_ms()
+  let reclaimed = 0
+  let i = 0
+  while i < len(jobs)
+    let r = jobs[i]
+    if r.status == 'leased'
+      let dead_match = arg.dead_node != '' and r.lease_owner == arg.dead_node and (arg.dead_inc == '' or r.lease_owner_inc == arg.dead_inc)
+      let expired = r.lease_deadline_ms > 0 and now >= r.lease_deadline_ms
+      if dead_match or expired
+        let max_failovers = r.max_retries + 3
+        let next_status = 'queued'
+        let next_err = ''
+        if r.attempt < max_failovers
+          set jobs = put(jobs, i, {...r, status: 'queued', lease_owner: '', lease_owner_inc: '', lease_deadline_ms: 0})
+        else
+          set next_status = 'failed'
+          set next_err = 'lease_exhausted'
+          set jobs = put(jobs, i, {...r, status: 'failed', error: 'lease_exhausted', lease_owner: ''})
+        end
+        if log_on
+          if jc_log_append(aux, {v: 1, op: 'reclaim', id: r.id, status: next_status, error: next_err, fencing_epoch: r.fencing_epoch, fencing_seq: cur.fencing_seq})
+            set wal_events = wal_events + 1
+          else
+            set wal_errors = wal_errors + 1
+          end
+        end
+        set reclaimed = reclaimed + 1
+      end
+    end
+    set i = i + 1
+  end
+  set cur = {...cur, jobs: jobs, wal_events: wal_events, wal_errors: wal_errors}
+  return {state: cur, out: reclaimed, notify: reclaimed > 0}
+end
+
+private fn jc_step_coord_cancel(st, jid)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: {kind: 'job_cancel', id: jid, cancelled: false, status: 'already_finished'}, notify: false}
+  end
+  let idx = jc_find_job_idx(st.jobs, jid)
+  if idx < 0
+    return {state: st, out: {kind: 'job_cancel', id: jid, cancelled: false, status: 'already_finished'}, notify: false}
+  end
+  let r = st.jobs[idx]
+  if r.status == 'completed' or r.status == 'failed' or r.status == 'cancelled'
+    return {state: st, out: {kind: 'job_cancel', id: jid, cancelled: false, status: 'already_finished'}, notify: false}
+  end
+  let cur = st
+  let aux = jc_aux_get()
+  if jc_log_enabled?(aux)
+    if jc_log_append(aux, {v: 1, op: 'cancel', id: r.id, fencing_seq: cur.fencing_seq})
+      set cur = put(cur, 'wal_events', cur.wal_events + 1)
+    else
+      set cur = put(cur, 'wal_errors', cur.wal_errors + 1)
+    end
+  end
+  let jobs = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  set r = put({...r, status: 'cancelled', lease_owner: ''}, 'payload', {})
+  set jobs = put(jobs, idx, r)
+  return {state: put(cur, 'jobs', jobs), out: {kind: 'job_cancel', id: jid, cancelled: true, status: 'cancel_requested'}, notify: true}
+end
+
+private fn jc_poll_local_result(st, arg)
+  if type(st) != 'object' or !st.active
+    return {done: true, out: jc_make_result(arg.job, nil, false)}
+  end
+  let idx = jc_find_job_idx(st.jobs, arg.id)
+  if idx < 0
+    return {done: true, out: jc_make_result(arg.job, nil, false)}
+  end
+  let r = st.jobs[idx]
+  if r.status == 'completed' or r.status == 'failed' or r.status == 'cancelled'
+    return {done: true, out: jc_make_result(arg.job, r, false)}
+  end
+  return {done: false, out: jc_make_result(arg.job, r, true)}
+end
+
+private fn jc_step_worker_track_add(st, leases)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: [], notify: false}
+  end
+  if st.draining
+    return {state: st, out: leases, notify: false}
+  end
+  let cur = st
+  let act = cur.active_leases
+  set cur = put(cur, 'active_leases', [])
+  let now = jc_now_ms()
+  for l in leases
+    set act = push(act, {...l, phase: 'queued_local', last_renew_ms: now})
+  end
+  return {state: put(cur, 'active_leases', act), out: [], notify: false}
+end
+
+private fn jc_step_worker_phase(st, arg)
+  if type(st) != 'object'
+    return {state: st, out: false, notify: false}
+  end
+  let cur = st
+  let act = cur.active_leases
+  set cur = put(cur, 'active_leases', [])
+  let next_act = []
+  let found = false
+  for l in act
+    if l.coord_node == arg.coord_node and l.job_id == arg.job_id and l.fencing_epoch == arg.fencing_epoch
+      if arg.next_phase == 'done'
+        set found = true
+      elsif !(st.draining and l.phase == 'queued_local')
+        set next_act = push(next_act, put(l, 'phase', arg.next_phase))
+        set found = true
+      end
+    else
+      set next_act = push(next_act, l)
+    end
+  end
+  return {state: put(cur, 'active_leases', next_act), out: found, notify: true}
+end
+
+private fn jc_step_drain_begin(st, _arg)
+  if type(st) != 'object' or !st.active
+    return {state: st, out: [], notify: true}
+  end
+  let cur = put(st, 'draining', true)
+  let act = cur.active_leases
+  set cur = put(cur, 'active_leases', [])
+  let kept = []
+  let to_release = []
+  for l in act
+    if l.phase == 'queued_local'
+      set to_release = push(to_release, l)
+    else
+      set kept = push(kept, l)
+    end
+  end
+  return {state: put(cur, 'active_leases', kept), out: to_release, notify: true}
+end
+
+private fn jc_poll_drained(st, _arg)
+  if type(st) != 'object' or !st.active
+    return {done: true, out: true}
+  end
+  if len(st.active_leases) == 0
+    return {done: true, out: true}
+  end
+  return {done: false, out: false}
+end
+
+private fn jc_send_commit(coord_node, req)
+  let sn = Cluster.self_node()
+  if sn != nil and coord_node == sn.name
+    let res = jc_state_step_ext(2, jc_step_coord_commit, req)
+    if !res.ok
+      return Result.error_with(res.code, res.message)
+    end
+    return Result.ok(res)
+  end
+  return Cluster.rpc_node(coord_node, DistTransport.chan_jobs(), {op: 'job_commit', req: req}, 3000)
+end
+
+private fn jc_run_claimed_lease(lease)
+  let ok_start = jc_state_step_ext(2, jc_step_worker_phase, {coord_node: lease.coord_node, job_id: lease.job_id, fencing_epoch: lease.fencing_epoch, next_phase: 'running'})
+  if !ok_start
+    let _ = JobsCluster.release_lease(lease.coord_node, lease.job_id, lease.fencing_epoch)
+    return false
+  end
+  let sn = Cluster.self_node()
+  let wname = 'local'
+  if sn != nil
+    set wname = sn.name
+  end
+  let exec_out = jc_exec_local_ext(lease.job, lease.payload)
+  let _ = jc_state_step_ext(2, jc_step_worker_phase, {coord_node: lease.coord_node, job_id: lease.job_id, fencing_epoch: lease.fencing_epoch, next_phase: 'done'})
+  let is_ok = Result.ok?(exec_out)
+  let val = nil
+  let err_s = ''
+  if is_ok
+    set val = Result.value(exec_out)
+  else
+    set err_s = Result.message(exec_out)
+  end
+  let creq = {job_id: lease.job_id, attempt: lease.attempt, fencing_epoch: lease.fencing_epoch, worker: wname, ok: is_ok, value: val, error: err_s}
+  let _ = jc_send_commit(lease.coord_node, creq)
+  let _ = JobsCluster.claim_available()
+  return true
+end
+
+private fn jc_step_touch_renew(st, key_rec)
+  if type(st) != 'object'
+    return {state: st, out: true, notify: false}
+  end
+  let cur = st
+  let act = cur.active_leases
+  set cur = put(cur, 'active_leases', [])
+  let i = 0
+  while i < len(act)
+    let l = act[i]
+    if l.coord_node == key_rec.coord_node and l.job_id == key_rec.job_id and l.fencing_epoch == key_rec.fencing_epoch
+      set act = put(act, i, put(l, 'last_renew_ms', key_rec.now_ms))
+    end
+    set i = i + 1
+  end
+  return {state: put(cur, 'active_leases', act), out: true, notify: false}
+end
+
+private fn jc_renew_due_leases()
+  let st = jc_state_get_ext(2)
+  let sn = Cluster.self_node()
+  if type(st) != 'object' or !st.active or sn == nil
+    return 0
+  end
+  let now = jc_now_ms()
+  let count = 0
+  for l in st.active_leases
+    if l.phase == 'running' and (now - l.last_renew_ms) * 3 >= l.lease_ttl_ms
+      let rreq = {job_id: l.job_id, attempt: l.attempt, fencing_epoch: l.fencing_epoch, worker: sn.name}
+      if l.coord_node == sn.name
+        let _ = jc_state_step_ext(2, jc_step_coord_renew, rreq)
+      else
+        let _ = Cluster.rpc_node(l.coord_node, DistTransport.chan_jobs(), {op: 'job_renew', req: rreq}, 1000)
+      end
+      let _ = jc_state_step_ext(2, jc_step_touch_renew, {coord_node: l.coord_node, job_id: l.job_id, fencing_epoch: l.fencing_epoch, now_ms: now})
+      set count = count + 1
+    end
+  end
+  return count
+end
+
+private fn jc_nudge_workers(job_name)
+  let sn = Cluster.self_node()
+  for name in jc_eligible_nodes(job_name)
+    if sn != nil and name == sn.name
+      let _ = JobsCluster.claim_available()
+    else
+      let _ = Cluster.send_node(name, DistTransport.ft_job_notify(), DistTransport.chan_jobs(), {op: 'job_notify', job: job_name})
+    end
+  end
+  return true
+end
+
+private fn jc_has_any_cluster_worker?(job_name)
+  let st = jc_state_get_ext(2)
+  let sn = Cluster.self_node()
+  if type(st) == 'object' and st.active and !st.draining and st.max_concurrency > 0
+    for info in jc_local_names_ext()
+      if info.name == job_name
+        return true
+      end
+    end
+  end
+  for n in Cluster.nodes()
+    if (sn == nil or n.name != sn.name) and jc_node_advertises_job?(n, job_name)
+      return true
+    end
+  end
+  return false
+end
+
+private fn jc_enqueue_routed(job_desc, payload)
+  let jname = jc_job_name_of(job_desc)
+  let sn = Cluster.self_node()
+  if jname == '' or sn == nil
+    return nil
+  end
+  let ikey = jc_idem_key_of(payload)
+  let pkey = jc_partition_key_of(jname, payload)
+  if len(ikey) == 0 and len(pkey) == 0 and type(job_desc) == 'object' and !jc_has_any_cluster_worker?(jname)
+    return nil
+  end
+  let target = jc_pick_coordinator(jname, ikey, pkey)
+  let retries = jc_job_retries_for(jname)
+  let req = {job: jname, shard: target.shard, partition_key: pkey, payload: payload, idem_key: ikey, retries: retries}
+  let rcpt = nil
+  if target.coord == sn.name
+    set rcpt = jc_state_step_ext(2, jc_step_coord_enqueue, req)
+  else
+    let rpc = Cluster.rpc_node(target.coord, DistTransport.chan_jobs(), {op: 'job_enqueue', req: req}, 5000)
+    if Result.error?(rpc)
+      set rcpt = jc_state_step_ext(2, jc_step_coord_enqueue, req)
+    else
+      set rcpt = Result.value(rpc)
+    end
+  end
+  if rcpt != nil and rcpt.accepted and !rcpt.duplicate
+    let _ = jc_nudge_workers(jname)
+  end
+  return rcpt
+end
+
+private fn jc_wait_routed(job_desc, receipt, timeout_ms)
+  if type(receipt) != 'object' or !has?(receipt, 'cluster') or !receipt.cluster
+    return nil
+  end
+  let sn = Cluster.self_node()
+  if sn == nil
+    return nil
+  end
+  let eff_to = 0
+  if type(timeout_ms) == 'integer' and timeout_ms > 0
+    set eff_to = timeout_ms
+  end
+  let jname = receipt.job
+  if jname == ''
+    set jname = jc_job_name_of(job_desc)
+  end
+  if receipt.coordinator == sn.name
+    return jc_state_wait_ext(2, jc_poll_local_result, {job: jname, id: receipt.id}, eff_to)
+  end
+  let deadline = jc_now_ms() + eff_to
+  while true
+    let rem = deadline - jc_now_ms()
+    if rem < 0
+      set rem = 0
+    end
+    let slice_ms = rem
+    if slice_ms > 500
+      set slice_ms = 500
+    end
+    let rpc = Cluster.rpc_node(receipt.coordinator, DistTransport.chan_jobs(), {op: 'job_result', job: jname, id: receipt.id, timeout_ms: slice_ms}, slice_ms + 1500)
+    if Result.ok?(rpc)
+      let rv = Result.value(rpc)
+      if rv.status != 'timeout' or jc_now_ms() >= deadline or eff_to <= 0
+        return rv
+      end
+    elsif jc_now_ms() >= deadline or eff_to <= 0
+      return {kind: 'job_result', job: jname, id: receipt.id, attempts: 0, status: 'failed', ok: false, error: Result.code(rpc)}
+    end
+  end
+  return nil
+end
+
+private fn jc_pal_hook(op, job_desc, arg1, arg2)
+  if !Cluster.active?()
+    return nil
+  end
+  if op == 'enqueue'
+    return jc_enqueue_routed(job_desc, arg1)
+  end
+  if op == 'result'
+    return jc_wait_routed(job_desc, arg1, arg2)
+  end
+  if op == 'cancel' and type(arg1) == 'object' and has?(arg1, 'cluster') and arg1.cluster
+    let sn = Cluster.self_node()
+    if sn != nil and arg1.coordinator == sn.name
+      return jc_state_step_ext(2, jc_step_coord_cancel, arg1.id)
+    end
+    let rpc = Cluster.rpc_node(arg1.coordinator, DistTransport.chan_jobs(), {op: 'job_cancel', id: arg1.id}, 3000)
+    if Result.ok?(rpc)
+      return Result.value(rpc)
+    end
+    return {kind: 'job_cancel', id: arg1.id, cancelled: false, status: 'error'}
+  end
+  if op == 'dead_letters'
+    let jname = jc_job_name_of(job_desc)
+    return JobsCluster.dead_letters_for(jname)
+  end
+  return nil
+end
+
+private fn jc_dispatch_batch(batch)
+  let started = 0
+  for l in batch
+    let rejected = jc_state_step_ext(2, jc_step_worker_track_add, [l])
+    if len(rejected) > 0
+      let _ = JobsCluster.release_lease(l.coord_node, l.job_id, l.fencing_epoch)
+    else
+      let _ = jc_spawn_work_ext(jc_run_claimed_lease, l)
+      set started = started + 1
+    end
+  end
+  return started
+end
+
+private fn jc_replay_opt_str(obj, key, fallback)
+  if type(obj) == 'object' and has?(obj, key) and type(obj[key]) == 'string'
+    return obj[key]
+  end
+  return fallback
+end
+
+private fn jc_replay_opt_int(obj, key, fallback)
+  if type(obj) == 'object' and has?(obj, key) and type(obj[key]) == 'integer'
+    return obj[key]
+  end
+  return fallback
+end
+
+private fn jc_replay_apply_entry(st_in, entry, now_ms)
+  let cur = st_in
+  let op = jc_replay_opt_str(entry, 'op', '')
+  let fseq = jc_replay_opt_int(entry, 'fencing_seq', 0)
+  if fseq > cur.fencing_seq
+    set cur = put(cur, 'fencing_seq', fseq)
+  end
+  let fep = jc_replay_opt_int(entry, 'fencing_epoch', 0)
+  if fep > cur.fencing_seq
+    set cur = put(cur, 'fencing_seq', fep)
+  end
+  let jid = jc_replay_opt_int(entry, 'id', 0)
+  if jid <= 0
+    return cur
+  end
+  if jid >= cur.next_job_id
+    set cur = put(cur, 'next_job_id', jid + 1)
+  end
+  let idx = jc_find_job_idx(cur.jobs, jid)
+  if op == 'enqueue'
+    if idx >= 0
+      return cur
+    end
+    let ikey = jc_replay_opt_str(entry, 'idempotency_key', '')
+    let pkey = jc_replay_opt_str(entry, 'partition_key', '')
+    let payload_v = nil
+    if has?(entry, 'payload')
+      set payload_v = entry.payload
+    end
+    let rec = {
+      id: jid,
+      job: jc_replay_opt_str(entry, 'job', ''),
+      shard: jc_replay_opt_int(entry, 'shard', 0),
+      partition_key: pkey,
+      payload: payload_v,
+      idempotency_key: ikey,
+      status: 'queued',
+      attempt: 0,
+      max_retries: jc_replay_opt_int(entry, 'max_retries', 0),
+      fencing_epoch: 0,
+      lease_owner: '',
+      lease_owner_inc: '',
+      lease_deadline_ms: 0,
+      last_worker: '',
+      value: nil,
+      error: '',
+      history: [],
+    }
+    let jobs = cur.jobs
+    set cur = put(cur, 'jobs', [])
+    set jobs = push(jobs, rec)
+    set cur = put(cur, 'jobs', jobs)
+    if len(ikey) > 0
+      let skey = jc_idem_slot_key(rec.job, ikey)
+      let imap = cur.idem_index
+      set cur = put(cur, 'idem_index', {})
+      set imap = put(imap, skey, jid)
+      set cur = put(cur, 'idem_index', imap)
+    end
+    set cur = put(cur, 'wal_replayed', cur.wal_replayed + 1)
+    return cur
+  end
+  if idx < 0
+    return cur
+  end
+  let jobs2 = cur.jobs
+  set cur = put(cur, 'jobs', [])
+  let r = jobs2[idx]
+  if op == 'claim'
+    let dl = jc_replay_opt_int(entry, 'lease_deadline_ms', now_ms + cur.lease_ttl_ms)
+    if dl > now_ms + cur.lease_ttl_ms
+      set dl = now_ms + cur.lease_ttl_ms
+    end
+    let updated = {
+      ...r,
+      status: 'leased',
+      attempt: jc_replay_opt_int(entry, 'attempt', r.attempt + 1),
+      fencing_epoch: fep,
+      lease_owner: jc_replay_opt_str(entry, 'lease_owner', ''),
+      lease_owner_inc: jc_replay_opt_str(entry, 'lease_owner_inc', ''),
+      lease_deadline_ms: dl,
+    }
+    set jobs2 = put(jobs2, idx, updated)
+    return put(cur, 'jobs', jobs2)
+  end
+  if op == 'renew'
+    let dl2 = jc_replay_opt_int(entry, 'lease_deadline_ms', now_ms + cur.lease_ttl_ms)
+    if dl2 > now_ms + cur.lease_ttl_ms
+      set dl2 = now_ms + cur.lease_ttl_ms
+    end
+    set jobs2 = put(jobs2, idx, put(r, 'lease_deadline_ms', dl2))
+    return put(cur, 'jobs', jobs2)
+  end
+  if op == 'release'
+    let updated_rel = {
+      ...r, status: 'queued', attempt: jc_replay_opt_int(entry, 'attempt', r.attempt),
+      lease_owner: '', lease_owner_inc: '', lease_deadline_ms: 0,
+    }
+    set jobs2 = put(jobs2, idx, updated_rel)
+    return put(cur, 'jobs', jobs2)
+  end
+  if op == 'reclaim'
+    let st_name = jc_replay_opt_str(entry, 'status', 'queued')
+    let err_name = jc_replay_opt_str(entry, 'error', '')
+    let updated_rec = {
+      ...r, status: st_name, error: err_name, lease_owner: '', lease_owner_inc: '', lease_deadline_ms: 0,
+    }
+    set jobs2 = put(jobs2, idx, updated_rec)
+    return put(cur, 'jobs', jobs2)
+  end
+  if op == 'commit'
+    let cstatus = jc_replay_opt_str(entry, 'status', 'completed')
+    let cworker = jc_replay_opt_str(entry, 'worker', '')
+    let catt = jc_replay_opt_int(entry, 'attempt', r.attempt)
+    if cstatus == 'completed'
+      let val_v = nil
+      if has?(entry, 'value')
+        set val_v = entry.value
+      end
+      let done_r = put({...r, status: 'completed', attempt: catt, fencing_epoch: fep, value: val_v, lease_owner: '', last_worker: cworker}, 'payload', {})
+      set jobs2 = put(jobs2, idx, done_r)
+      return put(cur, 'jobs', jobs2)
+    elsif cstatus == 'retrying'
+      let retry_r = {...r, status: 'queued', attempt: catt, fencing_epoch: fep, lease_owner: '', lease_owner_inc: '', last_worker: cworker}
+      set jobs2 = put(jobs2, idx, retry_r)
+      return put(cur, 'jobs', jobs2)
+    else
+      let ferr = jc_replay_opt_str(entry, 'error', 'worker_failed')
+      let fail_r = {...r, status: 'failed', attempt: catt, fencing_epoch: fep, error: ferr, lease_owner: '', last_worker: cworker}
+      set jobs2 = put(jobs2, idx, fail_r)
+      let dls = cur.dead_letters
+      set cur = put(cur, 'dead_letters', [])
+      set dls = push(dls, {kind: 'job_dead_letter', job: r.job, id: r.id, attempts: catt, error: ferr, payload: r.payload})
+      return {...cur, jobs: jobs2, dead_letters: dls}
+    end
+  end
+  if op == 'cancel'
+    let can_r = put({...r, status: 'cancelled', lease_owner: ''}, 'payload', {})
+    set jobs2 = put(jobs2, idx, can_r)
+    return put(cur, 'jobs', jobs2)
+  end
+  return put(cur, 'jobs', jobs2)
+end
+
+private fn jc_replay_durable_log(st_in, aux)
+  let loaded = jc_log_read_entries(aux)
+  let cur = put(st_in, 'wal_errors', st_in.wal_errors + loaded.errors)
+  if !loaded.ok
+    return cur
+  end
+  let now_ms = jc_now_ms()
+  for entry in loaded.entries
+    set cur = jc_replay_apply_entry(cur, entry, now_ms)
+    set cur = put(cur, 'wal_events', cur.wal_events + 1)
+  end
+  return cur
+end
+
+private fn jc_build_compact_entries(st)
+  let out = []
+  for r in st.jobs
+    set out = push(out, {
+      v: 1, op: 'enqueue', id: r.id, job: r.job, shard: r.shard,
+      partition_key: r.partition_key, payload: r.payload,
+      idempotency_key: r.idempotency_key, max_retries: r.max_retries,
+      fencing_seq: st.fencing_seq,
+    })
+    if r.status == 'leased'
+      set out = push(out, {
+        v: 1, op: 'claim', id: r.id, attempt: r.attempt, fencing_epoch: r.fencing_epoch,
+        fencing_seq: st.fencing_seq, lease_owner: r.lease_owner,
+        lease_owner_inc: r.lease_owner_inc, lease_deadline_ms: r.lease_deadline_ms,
+      })
+    elsif r.status == 'completed'
+      set out = push(out, {
+        v: 1, op: 'commit', id: r.id, attempt: r.attempt, fencing_epoch: r.fencing_epoch,
+        fencing_seq: st.fencing_seq, worker: r.last_worker, ok: true, status: 'completed',
+        value: r.value, error: '',
+      })
+    elsif r.status == 'failed'
+      set out = push(out, {
+        v: 1, op: 'commit', id: r.id, attempt: r.attempt, fencing_epoch: r.fencing_epoch,
+        fencing_seq: st.fencing_seq, worker: r.last_worker, ok: false, status: 'failed',
+        value: nil, error: r.error,
+      })
+    elsif r.status == 'cancelled'
+      set out = push(out, {v: 1, op: 'cancel', id: r.id, fencing_seq: st.fencing_seq})
+    end
+  end
+  return out
+end
+
+module JobsCluster
+  exposes local_handlers, init_state, stop_state, register_partition_by, compact_log, claim_available, tick, on_peer_dead, drain, release_lease, commit_fenced, lease_info, dead_letters_for, stats_snapshot, handle_frame, handle_rpc forms: [:qualified, :dotted]
+
+  fn local_handlers()
+    return jc_local_names_ext()
+  end
+
+  fn init_state(self_node, cfg)
+    let ttl = 3000
+    if type(cfg) == 'object' and has?(cfg, 'lease_ttl_ms') and type(cfg.lease_ttl_ms) == 'integer' and cfg.lease_ttl_ms > 20
+      set ttl = cfg.lease_ttl_ms
+    end
+    let conc = 4
+    if type(cfg) == 'object' and has?(cfg, 'worker_concurrency') and type(cfg.worker_concurrency) == 'integer' and cfg.worker_concurrency >= 0
+      set conc = cfg.worker_concurrency
+    end
+    let wal_path = ''
+    if type(cfg) == 'object' and has?(cfg, 'wal_path') and type(cfg.wal_path) == 'string'
+      set wal_path = cfg.wal_path
+    elsif type(cfg) == 'object' and has?(cfg, 'quorum_log_path') and type(cfg.quorum_log_path) == 'string'
+      set wal_path = cfg.quorum_log_path
+    end
+    let qlog = nil
+    if type(cfg) == 'object' and has?(cfg, 'quorum_log') and type(cfg.quorum_log) == 'object'
+      set qlog = cfg.quorum_log
+    end
+    let pfns = {}
+    if type(cfg) == 'object' and has?(cfg, 'partition_by') and type(cfg.partition_by) == 'object'
+      set pfns = cfg.partition_by
+    end
+    let aux = {partition_fns: pfns, quorum_log: qlog, wal_path: wal_path}
+    let _ = jc_state_set_ext(5, aux)
+    let st = {
+      active: true,
+      node_name: self_node.name,
+      draining: false,
+      lease_ttl_ms: ttl,
+      max_concurrency: conc,
+      rr_seq: 0,
+      next_job_id: 1,
+      fencing_seq: 40,
+      fences_rejected: 0,
+      idempotent_reuses: 0,
+      wal_durable: jc_log_enabled?(aux),
+      wal_events: 0,
+      wal_replayed: 0,
+      wal_errors: 0,
+      jobs: [],
+      idem_index: {},
+      dead_letters: [],
+      active_leases: [],
+    }
+    if st.wal_durable
+      set st = jc_replay_durable_log(st, aux)
+    end
+    let _ = jc_state_set_ext(2, st)
+    let _ = jc_register_hook_ext(jc_pal_hook)
+    return true
+  end
+
+  fn stop_state()
+    let _ = jc_register_hook_ext(jc_pal_hook)
+    let _ = jc_state_set_ext(2, {active: false})
+    let _ = jc_state_set_ext(5, {partition_fns: {}, quorum_log: nil, wal_path: ''})
+    return true
+  end
+
+  fn register_partition_by(job_desc, key_fn)
+    let jname = jc_job_name_of(job_desc)
+    if jname == ''
+      return false
+    end
+    return jc_state_step_ext(5, jc_step_aux_put_part_fn, {job: jname, fn_val: key_fn})
+  end
+
+  fn compact_log()
+    let st = jc_state_get_ext(2)
+    let aux = jc_aux_get()
+    if type(st) != 'object' or !st.active or !jc_log_enabled?(aux)
+      return true
+    end
+    let entries = jc_build_compact_entries(st)
+    if has?(aux, 'quorum_log') and type(aux.quorum_log) == 'object' and has?(aux.quorum_log, 'compact')
+      let cres = aux.quorum_log.compact(entries)
+      if type(cres) == 'object' and has?(cres, 'ok')
+        return cres.ok == true
+      end
+      return true
+    end
+    if len(aux.wal_path) == 0
+      return true
+    end
+    let lines = []
+    for e in entries
+      set lines = push(lines, Json.encode_canonical(e) + "\n")
+    end
+    let tmp = aux.wal_path + '.compact.tmp'
+    let ok = jc_wal_write_file(tmp, 'write', Text.join(lines, ''))
+    if ok
+      let mv = Files.move(tmp, aux.wal_path)
+      set ok = mv.ok
+    end
+    if !ok
+      let _ = Files.remove_tree(tmp)
+    end
+    return ok
+  end
+
+  fn release_lease(coord_node, job_id, fencing_epoch)
+    let sn = Cluster.self_node()
+    let req = {job_id: job_id, fencing_epoch: fencing_epoch}
+    if sn != nil and coord_node == sn.name
+      return jc_state_step_ext(2, jc_step_coord_release, req)
+    end
+    let rpc = Cluster.rpc_node(coord_node, DistTransport.chan_jobs(), {op: 'job_release', req: req}, 1500)
+    return Result.ok?(rpc)
+  end
+
+  fn commit_fenced(coord_node, job_id, attempt, fencing_epoch, value, worker: 'zombie')
+    let req = {job_id: job_id, attempt: attempt, fencing_epoch: fencing_epoch, worker: worker, ok: true, value: value, error: ''}
+    return jc_send_commit(coord_node, req)
+  end
+
+  fn lease_info(receipt)
+    if type(receipt) != 'object' or !has?(receipt, 'coordinator')
+      return nil
+    end
+    let sn = Cluster.self_node()
+    if sn != nil and receipt.coordinator == sn.name
+      let st = jc_state_get_ext(2)
+      if type(st) != 'object' or !st.active
+        return nil
+      end
+      let idx = jc_find_job_idx(st.jobs, receipt.id)
+      if idx < 0
+        return nil
+      end
+      return st.jobs[idx]
+    end
+    let rpc = Cluster.rpc_node(receipt.coordinator, DistTransport.chan_jobs(), {op: 'job_inspect', id: receipt.id}, 2000)
+    if Result.ok?(rpc)
+      return Result.value(rpc)
+    end
+    return nil
+  end
+
+  fn dead_letters_for(job_name)
+    let out = []
+    let st = jc_state_get_ext(2)
+    if type(st) == 'object' and st.active
+      for d in st.dead_letters
+        if job_name == '' or d.job == job_name
+          set out = push(out, d)
+        end
+      end
+    end
+    return out
+  end
+
+  fn claim_available()
+    let st = jc_state_get_ext(2)
+    let sn = Cluster.self_node()
+    if type(st) != 'object' or !st.active or st.draining or sn == nil
+      return 0
+    end
+    let free_slots = st.max_concurrency - len(st.active_leases)
+    if free_slots <= 0
+      return 0
+    end
+    let supported = []
+    for h in jc_local_names_ext()
+      set supported = push(supported, h.name)
+    end
+    if len(supported) == 0
+      return 0
+    end
+    let creq = {worker: sn.name, incarnation: sn.incarnation, max_items: 1, supported: supported}
+    let total_claimed = jc_dispatch_batch(jc_state_step_ext(2, jc_step_coord_claim, creq))
+    if total_claimed < free_slots
+      for n in Cluster.nodes()
+        if n.name != sn.name and n.state != 'dead' and total_claimed < free_slots
+          let rpc = Cluster.rpc_node(n.name, DistTransport.chan_jobs(), {op: 'job_claim', req: creq}, 1000)
+          if Result.ok?(rpc) and type(Result.value(rpc)) == 'array'
+            set total_claimed = total_claimed + jc_dispatch_batch(Result.value(rpc))
+          end
+        end
+      end
+    end
+    return total_claimed
+  end
+
+  fn on_peer_dead(dead_node)
+    let reclaimed = jc_state_step_ext(2, jc_step_reclaim_leases, {dead_node: dead_node.name, dead_inc: dead_node.incarnation})
+    if reclaimed > 0
+      let _ = JobsCluster.claim_available()
+    end
+    return reclaimed
+  end
+
+  fn tick()
+    let st = jc_state_get_ext(2)
+    if type(st) != 'object' or !st.active
+      return false
+    end
+    let _ = jc_state_step_ext(2, jc_step_reclaim_leases, {dead_node: '', dead_inc: ''})
+    let _ = jc_renew_due_leases()
+    let _ = JobsCluster.claim_available()
+    return true
+  end
+
+  fn drain(grace_ms)
+    let unstarted = jc_state_step_ext(2, jc_step_drain_begin, nil)
+    for l in unstarted
+      let _ = JobsCluster.release_lease(l.coord_node, l.job_id, l.fencing_epoch)
+    end
+    return jc_state_wait_ext(2, jc_poll_drained, nil, grace_ms)
+  end
+
+  fn stats_snapshot()
+    let st = jc_state_get_ext(2)
+    if type(st) != 'object' or !st.active
+      return {queued: 0, leased: 0, retrying: 0, completed: 0, failed: 0, dead_letters: 0, fences_rejected: 0, active_worker_leases: 0, draining: false, fencing_seq: 40, wal_durable: false, wal_events: 0, wal_replayed: 0, wal_errors: 0}
+    end
+    let q = 0
+    let ls = 0
+    let ret = 0
+    let comp = 0
+    let fl = 0
+    for r in st.jobs
+      if r.status == 'queued'
+        set q = q + 1
+        if r.attempt > 0
+          set ret = ret + 1
+        end
+      elsif r.status == 'leased'
+        set ls = ls + 1
+      elsif r.status == 'completed'
+        set comp = comp + 1
+      elsif r.status == 'failed'
+        set fl = fl + 1
+      end
+    end
+    return {
+      queued: q, leased: ls, retrying: ret, completed: comp, failed: fl,
+      dead_letters: len(st.dead_letters), fences_rejected: st.fences_rejected,
+      active_worker_leases: len(st.active_leases), draining: st.draining,
+      fencing_seq: st.fencing_seq, wal_durable: st.wal_durable,
+      wal_events: st.wal_events, wal_replayed: st.wal_replayed, wal_errors: st.wal_errors,
+    }
+  end
+
+  fn handle_frame(ev)
+    if len(ev.payload) == 0
+      return false
+    end
+    let dec = Codec.decode(ev.payload, Codec.default_limits())
+    if Result.error?(dec) or type(Result.value(dec)) != 'object'
+      return false
+    end
+    let msg = Result.value(dec)
+    if has?(msg, 'op') and msg.op == 'job_notify'
+      let _ = JobsCluster.claim_available()
+      return true
+    end
+    return false
+  end
+
+  fn handle_rpc(req)
+    if type(req) != 'object' or !has?(req, 'op')
+      return Result.error_with('bad_request', 'invalid jobs RPC')
+    end
+    if req.op == 'job_enqueue'
+      return Result.ok(jc_state_step_ext(2, jc_step_coord_enqueue, req.req))
+    end
+    if req.op == 'job_claim'
+      return Result.ok(jc_state_step_ext(2, jc_step_coord_claim, req.req))
+    end
+    if req.op == 'job_renew'
+      let r = jc_state_step_ext(2, jc_step_coord_renew, req.req)
+      if !r.ok
+        return Result.error_with(r.code, r.code)
+      end
+      return Result.ok(r)
+    end
+    if req.op == 'job_commit'
+      let c = jc_state_step_ext(2, jc_step_coord_commit, req.req)
+      if !c.ok
+        return Result.error_with(c.code, c.message)
+      end
+      return Result.ok(c)
+    end
+    if req.op == 'job_release'
+      return Result.ok(jc_state_step_ext(2, jc_step_coord_release, req.req))
+    end
+    if req.op == 'job_result'
+      return Result.ok(jc_state_wait_ext(2, jc_poll_local_result, {job: req.job, id: req.id}, req.timeout_ms))
+    end
+    if req.op == 'job_cancel'
+      return Result.ok(jc_state_step_ext(2, jc_step_coord_cancel, req.id))
+    end
+    if req.op == 'job_inspect'
+      let st = jc_state_get_ext(2)
+      if type(st) == 'object' and st.active
+        let idx = jc_find_job_idx(st.jobs, req.id)
+        if idx >= 0
+          return Result.ok(st.jobs[idx])
+        end
+      end
+      return Result.error_with('unknown_job', 'job not found')
+    end
+    return Result.error_with('unknown_jobs_op', 'unknown jobs op')
+  end
+end

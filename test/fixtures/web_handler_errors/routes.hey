@@ -1,0 +1,71 @@
+# Routes shared by the handler-error fixtures (test/gate_web_handler_errors.sh).
+# Every handler that fails writes a marker to stderr AFTER the failing call; the gate proves the
+# marker never appears, so nothing after the error point runs.
+import 'stdlib:Web'
+
+module ErrRoutes
+  fn boom(request)
+    let n = parse_int(request.query.n)
+    warn 'MARKER after parse_int n=' + n
+    return {status: 200, headers: {'content-type': 'text/plain'}, body: 'n=' + n}
+  end
+
+  fn ok(request)
+    return Web.text('ok')
+  end
+
+  fn failing(request)
+    if request.path == '/fail'
+      fail 'the handler failed on purpose'
+    end
+    warn 'MARKER after fail'
+    return Web.text('unreachable')
+  end
+
+  fn slow(request)
+    sleep 400
+    return Web.text('slow')
+  end
+
+  fn table()
+    return [
+      Web.get('/ok', ErrRoutes.ok),
+      Web.get('/boom', ErrRoutes.boom),
+      Web.get('/fail', ErrRoutes.failing),
+      Web.get('/slow', ErrRoutes.slow),
+      Web.get('/mw-boom', ErrRoutes.ok)
+    ]
+  end
+end
+
+module ErrNested
+  # A dispatch inside a handler is its own request: the inner one fails with 500, the outer one goes on.
+  fn outer(request)
+    let inner = Web.dispatch(Web.routes(ErrRoutes.table()), {method: 'GET', path: '/boom', query: {n: 'ab'}, headers: {}, body: ''})
+    return Web.text('inner=' + inner.status)
+  end
+end
+
+module ErrMiddleware
+  fn explode(request)
+    if request.path == '/mw-boom'
+      let n = parse_int('mw')
+      warn 'MARKER after middleware parse_int n=' + n
+    end
+    return request
+  end
+end
+
+module ErrApp
+  fn plain()
+    return Web.routes([...ErrRoutes.table(), Web.get('/nested', ErrNested.outer)])
+  end
+
+  fn stack()
+    return Web.stack([Web.middleware('explode', ErrMiddleware.explode), Web.secure_headers()], [...ErrRoutes.table(), Web.get('/nested', ErrNested.outer)])
+  end
+
+  fn recovering()
+    return Web.stack([Web.recover_errors(), Web.secure_headers()], ErrRoutes.table())
+  end
+end

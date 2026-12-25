@@ -1,0 +1,105 @@
+spec 'GAP-C4: Map.update devirtualization inside if/elsif/else, nested branches, multi-update blocks, and while latches'
+  expect stdout "branches=11:22:33:44\nnested=5:15:25\nmulti=1:20:30\nloop=5:5\nprehdr=10:15\n"
+end
+
+import 'stdlib:Map'
+
+fn inc1(v)
+  return v + 1
+end
+
+fn add_n(n, v)
+  return v + n
+end
+
+fn update_branches(m, tag, k)
+  let out = m
+  if tag == 1
+    set out = Map.update(out, k, 10, inc1)
+  elsif tag == 2
+    set out = Map.update(out, k, 20, bind(add_n, 2))
+  elsif tag == 3
+    set out = Map.update(out, k, 30, bind(add_n, 3))
+  else
+    set out = Map.update(out, k, 40, bind(add_n, 4))
+  end
+  return out
+end
+
+fn update_nested(m, a, b, k)
+  let out = m
+  if a == 1
+    if b == 1
+      set out = Map.update(out, k, 5, inc1)
+    elsif b == 2
+      set out = Map.update(out, k, 15, inc1)
+    end
+  elsif a == 2
+    set out = Map.update(out, k, 25, inc1)
+  end
+  return out
+end
+
+fn update_multi(m, flag)
+  let out = m
+  if flag == 0
+    set out = Map.update(out, 'x', 10, inc1)
+  elsif flag == 1
+    set out = Map.update(out, 'x', 1, bind(add_n, 9))
+    set out = Map.update(out, 'y', 20, inc1)
+    set out = Map.update(out, 'z', 30, inc1)
+  end
+  return out
+end
+
+fn update_in_loop(n)
+  let m = {}
+  let i = 0
+  while i < n
+    if i % 2 == 0
+      set m = Map.update(m, 'even', 1, inc1)
+    elsif i % 2 == 1
+      set m = Map.update(m, 'odd', 1, inc1)
+    end
+    set i = i + 1
+  end
+  return m
+end
+
+fn update_preheader(n)
+  let m = Map.update({}, 'base', 10, inc1)
+  let i = 0
+  let total = m['base']
+  while i < n
+    set m = Map.update(m, 'k', 1, inc1)
+    set total = total + 1
+    set i = i + 1
+  end
+  return to_s(m['base']) + ':' + to_s(total)
+end
+
+program
+  let b = {}
+  set b = update_branches(b, 1, 'a')
+  set b = update_branches(b, 1, 'a')
+  set b = update_branches(b, 2, 'b')
+  set b = update_branches(b, 2, 'b')
+  set b = update_branches(b, 3, 'c')
+  set b = update_branches(b, 3, 'c')
+  set b = update_branches(b, 9, 'd')
+  set b = update_branches(b, 9, 'd')
+  says 'branches=' + to_s(b['a']) + ':' + to_s(b['b']) + ':' + to_s(b['c']) + ':' + to_s(b['d'])
+
+  let n = {}
+  set n = update_nested(n, 1, 1, 'p')
+  set n = update_nested(n, 1, 2, 'q')
+  set n = update_nested(n, 2, 0, 'r')
+  says 'nested=' + to_s(n['p']) + ':' + to_s(n['q']) + ':' + to_s(n['r'])
+
+  let u = update_multi({}, 1)
+  says 'multi=' + to_s(u['x']) + ':' + to_s(u['y']) + ':' + to_s(u['z'])
+
+  let lp = update_in_loop(10)
+  says 'loop=' + to_s(lp['even']) + ':' + to_s(lp['odd'])
+  says 'prehdr=' + update_preheader(5)
+end

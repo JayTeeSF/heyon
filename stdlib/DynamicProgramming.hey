@@ -1,0 +1,214 @@
+# Dynamic-programming examples: 0-1 knapsack, LCS, longest increasing subsequence, and Fibonacci.
+
+private fn dynamic_zeroes(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn dynamic_knapsack_row(previous, item, capacity)
+  let out = []
+  let i = 0
+  while i <= capacity
+    let best = previous[i]
+    if item.weight <= i
+      let candidate = previous[i - item.weight] + item.value
+      if candidate > best
+        set best = candidate
+      end
+    end
+    set out = push(out, best)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn dynamic_knapsack_rows(items, capacity)
+  let rows = [dynamic_zeroes(capacity + 1)]
+  let i = 0
+  let n = len(items)
+  while i < n
+    let next = dynamic_knapsack_row(rows[len(rows) - 1], items[i], capacity)
+    set rows = push(rows, next)
+    set i = i + 1
+  end
+  return rows
+end
+
+private fn dynamic_knapsack_select(items, rows, total_items, total_capacity)
+  let rev = []
+  let item_index = total_items
+  let cap = total_capacity
+  while item_index > 0 and cap > 0
+    if rows[item_index][cap] != rows[item_index - 1][cap]
+      let item = items[item_index - 1]
+      set rev = push(rev, item)
+      set cap = cap - item.weight
+    end
+    set item_index = item_index - 1
+  end
+  let out = []
+  let i = len(rev) - 1
+  while i >= 0
+    set out = push(out, rev[i])
+    set i = i - 1
+  end
+  return out
+end
+
+private fn dynamic_lcs_rows(left, right)
+  let left_len = len(left)
+  let right_len = len(right)
+  let rows = [dynamic_zeroes(right_len + 1)]
+  let r = 1
+  while r <= left_len
+    let prev = rows[r - 1]
+    let cur = [0]
+    let lch = slice(left, r - 1, 1)
+    let c = 1
+    while c <= right_len
+      if lch == slice(right, c - 1, 1)
+        set cur = push(cur, prev[c - 1] + 1)
+      elsif cur[c - 1] > prev[c]
+        set cur = push(cur, cur[c - 1])
+      else
+        set cur = push(cur, prev[c])
+      end
+      set c = c + 1
+    end
+    set rows = push(rows, cur)
+    set r = r + 1
+  end
+  return rows
+end
+
+private fn dynamic_lcs_reconstruct(left, right, rows)
+  let rev = []
+  let r = len(left)
+  let c = len(right)
+  while r > 0 and c > 0
+    let lch = slice(left, r - 1, 1)
+    if lch == slice(right, c - 1, 1)
+      set rev = push(rev, lch)
+      set r = r - 1
+      set c = c - 1
+    elsif rows[r - 1][c] >= rows[r][c - 1]
+      set r = r - 1
+    else
+      set c = c - 1
+    end
+  end
+  let ordered = []
+  let i = len(rev) - 1
+  while i >= 0
+    set ordered = push(ordered, rev[i])
+    set i = i - 1
+  end
+  return join(ordered, '')
+end
+
+private fn dynamic_lis_tables(values)
+  let lengths = []
+  let previous = []
+  let n = len(values)
+  let i = 0
+  while i < n
+    let best_len = 1
+    let best_prev = -1
+    let cand = 0
+    while cand < i
+      if values[cand] < values[i] and lengths[cand] + 1 > best_len
+        set best_len = lengths[cand] + 1
+        set best_prev = cand
+      end
+      set cand = cand + 1
+    end
+    set lengths = push(lengths, best_len)
+    set previous = push(previous, best_prev)
+    set i = i + 1
+  end
+  return {lengths: lengths, previous: previous}
+end
+
+private fn dynamic_lis_max_index(lengths)
+  let best = 0
+  let i = 1
+  let n = len(lengths)
+  while i < n
+    if lengths[i] > lengths[best]
+      set best = i
+    end
+    set i = i + 1
+  end
+  return best
+end
+
+private fn dynamic_lis_reconstruct(values, previous, best_index)
+  let rev = []
+  let cur = best_index
+  while cur >= 0
+    set rev = push(rev, values[cur])
+    set cur = previous[cur]
+  end
+  let out = []
+  let i = len(rev) - 1
+  while i >= 0
+    set out = push(out, rev[i])
+    set i = i - 1
+  end
+  return out
+end
+
+module DynamicProgramming
+  exposes knapsack_01, knapsack, longest_common_subsequence, longest_increasing_subsequence, fibonacci forms: [:qualified, :dotted]
+  fn knapsack_01(items, capacity)
+    let rows = dynamic_knapsack_rows(items, capacity)
+    return {
+      value: rows[len(rows) - 1][capacity],
+      items: dynamic_knapsack_select(items, rows, len(items), capacity),
+      table: rows
+    }
+  end
+
+  fn knapsack(items, capacity)
+    return DynamicProgramming.knapsack_01(items, capacity)
+  end
+
+  fn longest_common_subsequence(left, right)
+    let rows = dynamic_lcs_rows(left, right)
+    let sequence = dynamic_lcs_reconstruct(left, right, rows)
+    return {sequence_length: len(sequence), sequence: sequence, table: rows}
+  end
+
+  fn longest_increasing_subsequence(values)
+    if len(values) == 0
+      return {sequence_length: 0, sequence: []}
+    end
+    let tables = dynamic_lis_tables(values)
+    let best_index = dynamic_lis_max_index(tables.lengths)
+    return {
+      sequence_length: tables.lengths[best_index],
+      sequence: dynamic_lis_reconstruct(values, tables.previous, best_index)
+    }
+  end
+
+  fn fibonacci(index)
+    if index < 0
+      return nil
+    end
+    let remaining = index
+    let current = 0
+    let next = 1
+    while remaining > 0
+      let sum = current + next
+      set current = next
+      set next = sum
+      set remaining = remaining - 1
+    end
+    return current
+  end
+end

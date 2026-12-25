@@ -1,0 +1,76 @@
+# Every MIR return form leaves through one function exit: scalar, bool, String,
+# nil, boxed local, valueless return and implicit nil fallthrough; i64, f64 and
+# String carriers each release their frame once.
+fn pick(tag, value)
+  let local = [value]
+  if tag == 0
+    return 1
+  end
+  if tag == 1
+    return tag > 0
+  end
+  if tag == 2
+    return 'lit'
+  end
+  if tag == 3
+    return nil
+  end
+  if tag == 4
+    return local
+  end
+  if tag == 5
+    return
+  end
+end
+
+fn count(tag, items)
+  let copy = [items, tag]
+  if tag == 0
+    return len(copy)
+  end
+  if tag == 1
+    return tag + 1
+  end
+  return 0
+end
+
+fn ratio(tag, items)
+  let copy = [items]
+  if tag == 0
+    return 1.5
+  end
+  return 2.5
+end
+
+fn label(tag, items)
+  let copy = [items]
+  if tag == 0
+    return 'zero'
+  end
+  if tag == 1
+    return 'one' + to_s(len(copy))
+  end
+  return 'many'
+end
+
+program
+  let items = ['a']
+  let tag = 0
+  while tag < 7
+    says pick(tag, 'v')
+    says count(tag, items)
+    says ratio(tag, items)
+    says label(tag, items)
+    set tag = tag + 1
+  end
+  says items
+  let sum = 0
+  let round = 0
+  while round < 50000
+    let t = round % 7
+    let picked = pick(t, 'v')
+    set sum = sum + count(t, items) + len(label(t, items))
+    set round = round + 1
+  end
+  says sum
+end

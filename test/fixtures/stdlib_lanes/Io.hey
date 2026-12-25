@@ -1,0 +1,103 @@
+# Every public member of stdlib Io, printed identically on the three lanes.
+# Handles come from Files.open / Files.open_mapping (constructors live in the domain modules); the reactor backend
+# name is host-dependent so it prints as a membership boolean.
+import 'stdlib:Io'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Result'
+import 'stdlib:Bytes'
+
+actor completion_sink
+  receive message
+  says message.kind
+  says message.tag
+  says message.result.value['count']
+  says message.result.value.timed_out
+  exit
+end
+
+fn text_of(read_result)
+  return Bytes.decode(read_result.value.data, 'utf-8')
+end
+
+program
+  let args = argv()
+  let dir = args[0]
+  let path = Files.join(dir, 'io.txt')
+  let handle = Result.value(Files.open(path, 'create_read_write'))
+  says type(handle)
+  says Json.encode(Io.capabilities(handle))
+  says Json.encode(Io.write(handle, 'abc'))
+  says Json.encode(Io.write_all(handle, "defgh\nline two\n"))
+  says Json.encode(Io.flush(handle))
+  says Json.encode(Io.tell(handle))
+  says Json.encode(Io.seek(handle, 0, 'start'))
+  says Json.encode(Io.tell(handle))
+  says text_of(Io.read(handle, 3))
+  says Json.encode(Io.read_exact(handle, 2))
+  says text_of(Io.read_exact(handle, 3))
+  says Json.encode(Io.read_until(handle, 10, 64))
+  says text_of(Io.read_line(handle, 64))
+  says Io.eof?(handle)
+  says Json.encode(Io.read(handle, 8))
+  says Io.eof?(handle)
+  says Json.encode(Io.read_exact(handle, 1))
+  says Json.encode(Io.seek(handle, 0, 'start'))
+  says Json.encode(Io.read_until(handle, 120, 2))
+  says Json.encode(Io.write_at(handle, 1, 'ZZ'))
+  says text_of(Io.read_at(handle, 0, 4))
+  says Json.encode(Io.read_at(handle, 6, 2))
+  says Json.encode(Io.truncate(handle, 4))
+  says Json.encode(Io.sync(handle))
+  says Json.encode(Io.set_timeout(handle, 250))
+  says Json.encode(Io.seek(handle, 0, 'start'))
+  says text_of(Io.read(handle, 100))
+  says Json.encode(Io.seek(handle, 0, 'start'))
+  let io_b = Io.read_bytes(handle, 2)
+  says Result.ok?(io_b)
+  says Bytes.hex(Result.value(io_b))
+  let io_b_all = Io.read_bytes(handle)
+  says Result.ok?(io_b_all)
+  says Bytes.hex(Result.value(io_b_all))
+  says Json.encode(Io.seek(handle, -2, 'end'))
+  says text_of(Io.read(handle, 100))
+  says Io.closed?(handle)
+  says Json.encode(Io.close(handle))
+  says Io.closed?(handle)
+  says Files.read_text(path)
+  let mapping = Result.value(Files.open_mapping(path))
+  says Json.encode(Io.capabilities(mapping))
+  let bytes = Io.mapping_bytes(mapping)
+  says Result.ok?(bytes)
+  says type(Result.value(bytes))
+  says Result.value(bytes).length
+  says Bytes.decode(Result.value(bytes), 'utf-8')
+  let sliced = Io.mapping_slice(mapping, 1, 3)
+  says Result.ok?(sliced)
+  says Bytes.decode(Result.value(sliced), 'utf-8')
+  says Json.encode(Io.mapping_slice(mapping, 0, 0))
+  says Io.closed?(mapping)
+  says Json.encode(Io.close(mapping))
+  says Io.closed?(mapping)
+  let backend = Io.reactor_backend()
+  says backend == 'kqueue' or backend == 'epoll' or backend == 'poll'
+  let token_result = Io.cancel_token()
+  says Result.ok?(token_result)
+  let token = Result.value(token_result)
+  says type(token)
+  says Json.encode(Io.capabilities(token))
+  says Json.encode(Io.select([token], 50))
+  says Json.encode(Io.cancel(token))
+  says Json.encode(Io.select([token], 1000))
+  says Json.encode(Io.select([], 10))
+  says Json.encode(Io.close(token))
+  let async_token = Result.value(Io.cancel_token())
+  let sink = spawn completion_sink
+  let waiting = Io.select_async([async_token], 5000, sink, 'cancelled')
+  says Result.ok?(waiting)
+  says type(Result.value(waiting).cancel_token)
+  says Json.encode(Io.cancel(async_token))
+  join sink
+  says Json.encode(Io.close(Result.value(waiting).cancel_token))
+  says Json.encode(Io.close(async_token))
+end

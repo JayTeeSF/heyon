@@ -1,0 +1,19 @@
+# One send_pid of a 20-element List clones the payload once: 20 array appends (two clones would read 40). send_clones
+# counts the mailbox clone and the stop message, 2 either way, which is why array_appends is the witness.
+actor CloneSink
+  receive message
+  exit
+end
+
+program
+  let payload = ['a',2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]
+  let sink = spawn CloneSink
+  let target = pid(sink)
+  let ignored = reset_allocations()
+  let delivered = send_pid(target, payload)
+  stop sink
+  let stats = allocations()
+  says get(stats, 'array_appends')
+  says get(stats, 'send_clones')
+  says delivered
+end

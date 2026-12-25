@@ -1,0 +1,50 @@
+import 'stdlib:Sync'
+
+program
+  let base_clock = Sync.clock(1000, 0, 'device-a')
+  let base_user = Sync.first_revision('username', 'old-user', base_clock, 'u0')
+  let base_note = Sync.first_revision('note', 'old-note', base_clock, 'n0')
+
+  let local_user = Sync.edit(base_user, 'local-user', Sync.clock(1001, 0, 'device-a'), 'u1')
+  let remote_note = Sync.edit(base_note, 'remote-note', Sync.clock(1001, 0, 'device-b'), 'n1')
+  let merged_user = Sync.merge_field(local_user, base_user)
+  let merged_note = Sync.merge_field(base_note, remote_note)
+  let merged_user_winner = merged_user.winner
+  let merged_user_value = merged_user_winner.value
+  let merged_note_winner = merged_note.winner
+  let merged_note_value = merged_note_winner.value
+  if merged_user.conflict or merged_note.conflict
+    fail 'independent field changes should merge without conflict'
+  end
+  if merged_user_value != 'local-user' or merged_note_value != 'remote-note'
+    fail 'independent fields did not retain both changes'
+  end
+
+  let local_note = Sync.edit(base_note, 'local-note', Sync.clock(2000, 0, 'device-a'), 'n-local')
+  let remote_note_conflict = Sync.edit(base_note, 'remote-note', Sync.clock(2000, 0, 'device-b'), 'n-remote')
+  let conflict = Sync.merge_field(local_note, remote_note_conflict)
+  let conflict_winner = conflict.winner
+  let conflict_alternate = conflict.alternate
+  let winner_value = conflict_winner.value
+  let alternate_value = conflict_alternate.value
+  if !conflict.conflict or conflict.reason != 'concurrent'
+    fail 'divergent edits must preserve a conflict receipt'
+  end
+  if winner_value != 'remote-note' or alternate_value != 'local-note'
+    fail 'deterministic device-id tie break failed'
+  end
+
+  let tombstone = Sync.delete(local_user, Sync.clock(3000, 0, 'device-a'), 'u-delete')
+  let deleted = Sync.merge_field(local_user, tombstone)
+  let deleted_winner = deleted.winner
+  if deleted.conflict or !deleted_winner.deleted
+    fail 'descendant tombstone did not win cleanly'
+  end
+
+  let same_ms = Sync.tick_for(Sync.clock(4000, 2, 'device-a'), 4000, 'device-a')
+  if same_ms.logical != 3
+    fail 'same-millisecond logical counter did not advance'
+  end
+
+  says 'field_sync=true'
+end

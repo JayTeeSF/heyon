@@ -1,0 +1,109 @@
+spec 'a trailing comment is inert: same answer, same types, same lowering path'
+  expect stdout "5\n5\n5\n5\n5\n5\n27\n27\n23\n23\npos\npos\n2\n2\n2,4,6,8\n2,4,6,8\na#b\na#b\nc#d\nit's #1\nhash # inside\ne#f\nbody # keep\n# also keep\n\ng # h\n1\n2\n"
+end
+
+# A `#` outside a string is stripped before typing or lowering and a `#` inside any string form is content, so decoration cannot change an answer, an inferred type, or a lowering path; the strip must run AFTER heredoc/triple-quote collapse and the %q()/'' rewrites.
+
+import 'stdlib:Streams' exposing: [map, filter, each, through, collect, unordered, resequence] forms: [:dotted]
+
+fn spread(a, b)
+  return a - b * 10
+end
+
+fn spread_decorated(a, b) # a decorated fn header
+  return a - b * 10 # a decorated return
+end
+
+fn dbl(v)
+  return v * 2
+end
+
+program
+  # The reduced case, bare and decorated, through a local expression and through a function: 25 - 2 * 10 is 5 in every spelling.
+  let a = 25
+  let b = 2
+  says a - b * 10
+  says a - b * 10 # a trailing comment cannot change this
+
+  says spread(25, 2)
+  says spread_decorated(25, 2)
+
+  # `set` and `let` carry the same guarantee.
+  let c = a - b * 10
+  says c
+  let d = a - b * 10 # decorated
+  says d
+
+  # The boolean-scan leak: a STANDALONE `and`/`or` in comment text retyped the statement to bool, so this printed `true` where the interpreter said 27.
+  says a + b
+  says a + b   # or maybe not
+
+  let e = a - b
+  says e
+  let f = a - b   # and then some
+  says f
+
+  # A decorated condition, `else` and `end` were all hard build failures; bare first, then the same branch decorated on every line.
+  if a - b * 10 > 0
+    says "pos"
+  else
+    says "neg"
+  end
+
+  if a - b * 10 > 0 # a decorated condition
+    says "pos" # then arm
+  else # a decorated else
+    says "neg" # else arm
+  end # a decorated end
+
+  # A DECORATED LOOP.
+  let i = 0
+  while i < 2 # a decorated while
+    set i = i + 1 # a decorated increment
+  end # a decorated loop end
+  says i
+
+  # Decorated continuation lines: the delimiter scanner must not count the comment (was "unterminated '[' opened on line N").
+  let xs = [ # a decorated open
+    1, # one
+    2, # two
+  ] # a decorated close
+  says len(xs)
+
+  # F7: a leading-dot chain decorated on the head AND continuations used to have its continuations dropped, printing 1,2,3,4.
+  let bare_chain = [1, 2, 3, 4]
+    .map(dbl, workers: 2)
+    .collect()
+  says join(bare_chain, ',')
+
+  let deco_chain = [1, 2, 3, 4] # a decorated head
+    .map(dbl, workers: 2) # a decorated continuation
+    .collect() # another
+  says join(deco_chain, ',')
+
+  # A hash inside a string is content in every string form, and a real trailing comment after such a string is still removed.
+  says 'a#b'
+  says 'a#b' # this part is a comment
+  says "c#d"
+  says 'it\'s #1'
+  says "hash # inside" # and this is the comment
+  says %q(e#f)
+
+  # A heredoc body is content, hashes and whole-line hashes alike, and the OPENER may itself carry a comment.
+  let doc = <<~TEXT # a comment on the opener
+    body # keep
+    # also keep
+  TEXT
+  says doc
+
+  let tri = """
+g # h
+"""
+  says tri
+
+  # Whole-line comments are unchanged; the two below are the fixture.
+  # this line is skipped
+  says 1
+  #
+  says 2
+end

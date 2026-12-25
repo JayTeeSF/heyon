@@ -1,0 +1,66 @@
+import 'stdlib:HeyMir'
+import 'stdlib:Minispec'
+
+fn owner_shadow_policy(initializer, body, result, parameters, returned)
+  let header = 'fn candidate(' + parameters + ') -> ' + result + ' @t1.0'
+  let source = "fn allocating(source:str) -> str @t0.0\n  binding b90 param source:str\n  ret str call @r2004679372 Text.trim(source)\n  end\nfn identity(source:str) -> str @t0.1\n  binding b91 param source:str\n  ret str source\n  end\n" + header + "\n  binding b1 param value:str\n"
+  if find(parameters, 'carrier:boxed') >= 0
+    set source = source + "  binding b2 param carrier:boxed\n"
+  end
+  set source = source + '  local b10 text:str = ' + initializer + "\n" + body + "\n  ret " + result + ' ' + returned + "\n  end\n"
+  let plan = HeyMir.owned_string_local_slots(HeyMir.parse_text(source).module)
+  return {plan: plan, header: header}
+end
+
+program
+  let s = Minispec.suite('MIR nullable String owner-shadow policy')
+  let owned_store = '  store text:str = call @t0.0 unrelated(text)'
+  let scalar_return = 'call @r912972556 len(text)'
+  let cases = [
+    {label: 'unchanged raw parameter seed then owned result', seed: 'value', body: owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: true, raw: false},
+    {label: 'static literal seed then owned result', seed: '"literal"', body: owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: true, raw: false},
+    {label: 'owned initializer then external borrowed parameter', seed: 'call @t0.0 unrelated(value)', body: '  store text:str = value', result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: true, raw: false},
+    {label: 'owned initializer then static literal', seed: 'call @t0.0 unrelated(value)', body: '  store text:str = "literal"', result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: true, raw: false},
+    {label: 'always-owned replacements keep existing raw owner plan', seed: 'call @t0.0 unrelated(value)', body: owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: true},
+    {label: 'pure borrowed seed needs no shadow', seed: 'value', body: '', result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'pure static literal needs no shadow', seed: '"literal"', body: '', result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'unknown raw-result seed refuses owner promotion', seed: 'call @t0.1 unrelated(value)', body: owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'unknown alias replacement refuses shadow clearing', seed: 'value', body: owned_store + "\n  store text:str = call @t0.1 unrelated(text)", result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'borrowed local raw alias refuses old-owner retirement', seed: 'value', body: owned_store + "\n  local b11 alias:str = text", result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'shadowed parameter name is not external origin', seed: 'value', body: "  local b11 value:str = \"literal\"\n" + owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'changed parameter name is not external origin', seed: 'value', body: "  store value:str = call @t0.0 unrelated(value)\n" + owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'different name with duplicate BindingId refuses shadow', seed: 'value', body: "  local b10 other:i64 = 0\n" + owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'control record with duplicate BindingId refuses shadow', seed: 'value', body: "  control boxed for b10 other in []\n  end\n" + owned_store, result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'tail frame cannot inherit normal shadow cleanup', seed: 'value', body: owned_store + "\n  tail.self i64 call @t1.0 unrelated(value)", result: 'i64', parameters: 'value:str', returned: scalar_return, shadow: false, raw: false},
+    {label: 'raw returning local ownership escapes', seed: 'value', body: owned_store, result: 'str', parameters: 'value:str', returned: 'text', shadow: false, raw: false},
+    {label: 'boxed return materializes before shadow cleanup', seed: 'value', body: owned_store, result: 'boxed', parameters: 'value:str', returned: 'text', shadow: true, raw: false},
+    {label: 'tagged String return materializes before shadow cleanup', seed: 'value', body: owned_store, result: 'str', parameters: 'value:str, carrier:boxed', returned: 'text', shadow: true, raw: false}
+  ]
+  for cell in cases
+    let value = owner_shadow_policy(cell.seed, cell.body, cell.result, cell.parameters, cell.returned)
+    set s = Minispec.to_be_true(s, cell.label + ' plan admitted without global failure', value.plan.ok)
+    set s = Minispec.to_equal(s, cell.label + ' mixed-state shadow decision', has?(value.plan.shadow_functions[value.header], 'b10'), cell.shadow)
+    set s = Minispec.to_equal(s, cell.label + ' raw owner authority stays separate', has?(value.plan.functions[value.header], 'b10'), cell.raw)
+  end
+
+  let admitted = owner_shadow_policy('value', owned_store + "\n  store text:str = value", 'i64', 'value:str', scalar_return)
+  let slot = admitted.plan.shadow_functions[admitted.header].b10
+  set s = Minispec.to_equal(s, 'nullable owner slot physical storage', slot.storage, 'nullable-owner-shadow')
+  set s = Minispec.to_equal(s, 'raw reads borrow shadow-owned values', slot.read_ownership, 'borrowed')
+  set s = Minispec.to_equal(s, 'owner is frame lived', slot.lifetime, 'frame')
+  set s = Minispec.to_equal(s, 'initializer and every replacement carry exact sites', len(keys(slot.sites)), 3)
+  for key in keys(slot.sites)
+    let row = slot.sites[key]
+    let consumed = HeyMir.string_local_owner_store_plan(slot, parse_int(key), row.expression)
+    set s = Minispec.to_be_true(s, 'exact decoded site consumes its ownership contract ' + key, consumed.ok)
+    set s = Minispec.to_equal(s, 'exact decoded site preserves ownership ' + key, consumed.ownership, row.ownership)
+    set s = Minispec.to_be_false(s, 'changed expression cannot consume another site ' + key, HeyMir.string_local_owner_store_plan(slot, parse_int(key), 'different').ok)
+  end
+  set s = Minispec.to_be_false(s, 'missing site refuses cleanup', HeyMir.string_local_owner_store_plan(slot, 999999, 'value').ok)
+  let unknown = {storage: 'nullable-owner-shadow', sites: {'1': {ok: true, expression: 'value', ownership: 'unknown', conversion: 'external-borrow'}}}
+  set s = Minispec.to_be_false(s, 'unknown matching row ownership cannot silently become null', HeyMir.string_local_owner_store_plan(unknown, 1, 'value').ok)
+  let invalid = {storage: 'nullable-owner-shadow', sites: {'1': {ok: false, expression: 'value', ownership: 'borrowed', conversion: 'external-borrow'}}}
+  set s = Minispec.to_be_false(s, 'invalid matching row cannot authorize cleanup', HeyMir.string_local_owner_store_plan(invalid, 1, 'value').ok)
+  set s = Minispec.to_be_false(s, 'wrong storage refuses cleanup', HeyMir.string_local_owner_store_plan({...slot, storage: 'raw'}, 1, 'value').ok)
+  Minispec.finish(s)
+end

@@ -1,0 +1,30 @@
+import 'stdlib:Jobs'
+import 'stdlib:Minispec'
+import 'stdlib:JobsRemote'
+
+worker RemoteEcho(payload)
+  return payload
+end
+
+program
+  let s = Minispec.suite('distributed Jobs adapter')
+  let job = Jobs.define('remote-contract', RemoteEcho, count: 1, capacity: 4)
+  let context = JobsRemote.context(job, 'echo', 'build-a')
+  let wrong = JobsRemote.serve(context, {version: 1, operation: 'submit', handler: 'other', build: 'build-a', payload: 99})
+  set s = Minispec.to_equal(s, 'wrong handler refused', wrong.code, 'handler_mismatch')
+  let old = JobsRemote.serve(context, {version: 1, operation: 'submit', handler: 'echo', build: 'old', payload: 99})
+  set s = Minispec.to_equal(s, 'wrong build refused', old.code, 'build_mismatch')
+  let before = job.status()
+  set s = Minispec.to_equal(s, 'mismatches enqueue no jobs', before.enqueued, 0)
+  let submitted = JobsRemote.serve(context, {version: 1, operation: 'submit', handler: 'echo', build: 'build-a', payload: false})
+  set s = Minispec.to_be_true(s, 'submission admitted', submitted.ok)
+  if submitted.ok
+    set s = Minispec.to_be_true(s, 'submission carries native receipt', submitted.value.receipt.accepted)
+    set s = Minispec.to_equal(s, 'receipt kind preserved', submitted.value.receipt.kind, 'job_receipt')
+    let result = JobsRemote.serve(context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: submitted.value, timeout_ms: 1000})
+    set s = Minispec.to_equal(s, 'native result status preserved', result.value.status, 'completed')
+    set s = Minispec.to_be_false(s, 'false worker result preserved', result.value.value)
+  end
+  job.stop()
+  Minispec.finish(s)
+end

@@ -1,0 +1,28 @@
+import "std:Jobs"
+
+worker SlowDouble(message)
+  sleep 25
+  return message * 2
+end
+
+program
+  let clock = Jobs.test_clock_set(0)
+  let Adaptive = Jobs.define(
+    'Adaptive',
+    SlowDouble,
+    min_workers: 1,
+    max_workers: 3,
+    latency_target_ns: 1_000_000,
+    capacity: 8
+  )
+  let one = Adaptive.enqueue(1)
+  let two = Adaptive.enqueue(2)
+  let tick = Jobs.test_clock_advance(5)
+  let status = Adaptive.status().pool
+  says status.adaptive
+  says status.current_workers
+  says Jobs.result(Adaptive, one, 1000).value
+  says Jobs.result(Adaptive, two, 1000).value
+  let stopped = Adaptive.stop()
+end
+quit

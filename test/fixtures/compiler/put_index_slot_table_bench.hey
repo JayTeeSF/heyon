@@ -1,0 +1,29 @@
+# Spec 1259 bench, not a gate: the shipping lane refuses now_ns(), so ns/put is timed externally as the ROWS=N minus ROWS=0 wall-clock difference.
+program
+  let slots = 4096
+  let rows = 20000
+
+  let acc = []
+  let s = 0
+  while s < slots
+    set acc = push(acc, 0)
+    set s = s + 1
+  end
+
+  let slot = 0
+  let r = 0
+  while r < rows
+    set acc = put(acc, slot, r)
+    # Strided walk, not `h % slots`: the mirror lowers only `+ - *`; stride 7 is coprime with the power-of-two table so every slot is still visited.
+    set slot = slot + 7
+    if slot >= slots
+      set slot = slot - slots
+    end
+    set r = r + 1
+  end
+
+  # No summing checksum: `total + acc[c]` is refused, so these three probe slots are byte-compared against the interpreter instead.
+  says acc[0]
+  says acc[7]
+  says acc[14]
+end

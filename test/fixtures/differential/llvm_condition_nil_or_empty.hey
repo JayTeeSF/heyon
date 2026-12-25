@@ -1,0 +1,59 @@
+# Only the `str` operand kind of `== nil` is claimed; `<i64 local> == nil` stays refused on purpose (native's value_to_i64 makes nil 0, answering TRUE where the interpreter answers FALSE).
+
+# The `: str` annotation is load-bearing: inference now types a nil-compared parameter boxed, so dropping it moves this off the rung under test.
+fn exposure?(candidate_name)
+  if candidate_name == nil or candidate_name == ''
+    return false
+  end
+  return find('|alpha|beta|', '|' + candidate_name + '|') >= 0
+end
+
+# The `!=` spelling of the same leaf, on its own rather than in a disjunction.
+fn present?(name)
+  if name != nil
+    return true
+  end
+  return false
+end
+
+program
+  # Args must be bound to locals (a literal arg is unsupported by the native whole-source lane); 'gamma' passes both arms yet is false, so a wrong lowering cannot hide behind the table lookup.
+  let empty = ''
+  let filled = 'alpha'
+  let other = 'beta'
+  let absent = 'gamma'
+  says exposure?(filled)
+  says exposure?(other)
+  says exposure?(absent)
+  says exposure?(empty)
+  says present?(filled)
+
+  # -- the leaf in `if` position over str locals ----------------------------
+  if empty == nil
+    says 'empty-is-nil'
+  else
+    says 'empty-not-nil'
+  end
+  if empty != nil
+    says 'empty-ne-nil'
+  else
+    says 'empty-eq-nil'
+  end
+  if filled == nil or filled == ''
+    says 'filled-blank'
+  else
+    says 'filled-present'
+  end
+  if empty == nil or empty == ''
+    says 'empty-blank'
+  else
+    says 'empty-present'
+  end
+
+  # The same leaf in `while` position: the loop caller shares the combinator with the `if` caller.
+  let spins = 0
+  while spins < 2 and filled != nil
+    set spins = spins + 1
+  end
+  says spins
+end

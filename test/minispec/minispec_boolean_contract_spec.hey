@@ -1,0 +1,47 @@
+# Assert the assertion library's acceptance independently of its own predicates.
+import 'stdlib:Minispec'
+
+fn rejected(result, label)
+  if result.passed != 0 or result.failed != 1
+    fail 'Minispec accepted a non-Boolean predicate or malformed Result: ' + label
+  end
+  return 1
+end
+
+fn accepted(result, label)
+  if result.passed != 1 or result.failed != 0
+    fail 'Minispec rejected its original Boolean contract: ' + label
+  end
+  return 1
+end
+
+program
+  let checks = 0
+  for value in [0, 1, -1, 1.5, '', 'wrong', [], {}, nil, false]
+    set checks = checks + rejected(Minispec.to_be_true(Minispec.suite('true'), 'invalid', value), 'to_be_true')
+  end
+  for value in [0, '', [], {}, nil, true]
+    set checks = checks + rejected(Minispec.to_be_false(Minispec.suite('false'), 'invalid', value), 'to_be_false')
+  end
+  for value in [0, '', [], {}, nil, false]
+    set checks = checks + rejected(Minispec.assert(Minispec.suite('assert'), 'invalid', value), 'assert')
+  end
+  for value in [0, 'wrong', [], {}, nil]
+    let malformed = {ok: value, value: 7, error: 'bad', code: 'bad'}
+    set checks = checks + rejected(Minispec.to_be_ok(Minispec.suite('ok'), 'invalid', malformed), 'to_be_ok')
+    set checks = checks + rejected(Minispec.to_be_error(Minispec.suite('error'), 'invalid', malformed), 'to_be_error')
+    set checks = checks + rejected(Minispec.to_error_with(Minispec.suite('with'), 'invalid', malformed, 'bad'), 'to_error_with')
+    let attempted = Minispec.attempt(malformed)
+    if attempted.tag != 'returned' or attempted.value != malformed
+      fail 'Minispec.attempt treated a non-Boolean Result field as a Result'
+    end
+    set checks = checks + 1
+  end
+  set checks = checks + accepted(Minispec.to_be_true(Minispec.suite('true'), 'valid', true), 'true')
+  set checks = checks + accepted(Minispec.to_be_false(Minispec.suite('false'), 'valid', false), 'false')
+  set checks = checks + accepted(Minispec.assert(Minispec.suite('assert'), 'valid', true), 'assert')
+  set checks = checks + accepted(Minispec.to_be_ok(Minispec.suite('ok'), 'valid', {ok: true, value: 7}), 'ok')
+  set checks = checks + accepted(Minispec.to_be_error(Minispec.suite('error'), 'valid', {ok: false, error: 'bad'}), 'error')
+  set checks = checks + accepted(Minispec.to_error_with(Minispec.suite('with'), 'valid', {ok: false, error: 'bad'}, 'bad'), 'error_with')
+  says 'minispec_boolean_contract=PASS checks=' + checks
+end

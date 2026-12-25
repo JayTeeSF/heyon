@@ -1,0 +1,30 @@
+# Every public member of stdlib Jsonl, printed identically on the three lanes. Files live under argv[0].
+import 'stdlib:Jsonl'
+import 'stdlib:Json'
+import 'stdlib:Files'
+
+program
+  let args = argv()
+  let root = args[0]
+  let records = [{id: 1, name: 'one'}, {id: 2, tags: ['a', 'b']}, 'bare', 3, nil]
+  says Json.encode(Jsonl.decode("{\"a\": 1}\n\n  \n[1, 2]\n\"s\"\n"))
+  says Json.encode(Jsonl.decode(''))
+  says Jsonl.encode(records) == "{\"id\":1,\"name\":\"one\"}\n{\"id\":2,\"tags\":[\"a\",\"b\"]}\n\"bare\"\n3\nnull\n"
+  says Jsonl.encode([]) == ''
+  says Jsonl.encode_canonical([{z: 1, a: {y: 2, x: 1}}, [3, 2]]) == "{\"a\":{\"x\":1,\"y\":2},\"z\":1}\n[3,2]\n"
+  says Jsonl.encode_canonical([]) == ''
+  let path = Files.join(root, 'records.jsonl')
+  let wrote = Jsonl.write(path, [{id: 1}, {id: 2}])
+  says wrote == path
+  let appended = Jsonl.append(path, {id: 3, extra: true})
+  says appended == path
+  says Files.read_text(path) == "{\"id\":1}\n{\"id\":2}\n{\"id\":3,\"extra\":true}\n"
+  let loaded = Jsonl.read(path)
+  says len(loaded)
+  says Json.encode(loaded)
+  let atomic_path = Files.join(root, 'atomic.jsonl')
+  let atomically = Jsonl.write_atomic(atomic_path, [{kind: 'atomic'}, {kind: 'second'}])
+  says atomically.ok
+  says Json.encode(Jsonl.read(atomic_path))
+  says Json.encode(Jsonl.decode(Jsonl.encode(records)))
+end

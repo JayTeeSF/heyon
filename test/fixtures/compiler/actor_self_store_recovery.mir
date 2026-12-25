@@ -1,0 +1,45 @@
+hey-mir 0.1
+language 0.99.606a
+unit application
+source actor-self-store-recovery.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+source-graph-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 0 0 revise revise
+link 0 1 fail_later fail_later
+targetsig 0 0 boxed|bsb
+targetsig 0 1 boxed|b
+fn revise(items:boxed, key:str, value:boxed) -> boxed @t0.0
+  block entry
+  binding b1 param items:boxed
+  binding b2 param key:str ; semantic String
+  binding b3 param value:boxed
+  ret boxed call @r1769118190 @o1 put(items, key, value)
+  end
+fn fail_later(input:boxed) -> boxed @t0.1
+  block entry
+  binding b4 param input:boxed
+  fail str "actor state later argument"
+  end
+actor holder() @a0.12
+  block entry
+  actor.state total:boxed = {}
+  actor.receive msg
+  local b9 items:boxed = {}
+  store items:boxed = call @t0.0 revise(items, "added", call @t0.1 fail_later(msg))
+  end
+entry main() -> i32
+  block entry
+  local b5 i:i64 = 0
+  while bool @cmp:i64:i64 i < 32
+  local b6 a:actor = spawn actorref @a0.12 holder
+  call @r390850138 send(a, "go")
+  actor.join a
+  store i:i64 = i + 1
+  end
+  say i64 i
+  end

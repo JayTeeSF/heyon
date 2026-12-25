@@ -1,0 +1,141 @@
+# 01 — ping/pong: node B answers a Remote.call from node A with a structured
+# immutable reply. Two Hey PROCESSES.
+#
+# TRANSPORT MODE is argv[2] ('tcp' | 'tls', DEFAULT 'tls'):
+#   - 'tls'  = the v0 ACCEPTANCE path (authenticated two-node) and the DEFAULT.
+#              Uses the SAME code via DistTransport.establish_* — only the stream
+#              layer swaps (Tls.listen/accept/connect, now merged). Cert/key/CA/SNI
+#              come from env: HEY_DIST_CERT, HEY_DIST_KEY (server) / HEY_DIST_CA,
+#              HEY_DIST_SNI (client).
+#   - 'tcp'  = explicit DEVELOPMENT fixture (same-host localhost, no certs); pass
+#              'tcp' as argv[2] to run the same-host demo without TLS material.
+#
+# Run (dev): examples/distributed/run_demo.sh examples/distributed/01_ping_pong.hey <port>
+
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Env'
+
+fn pong_handler(request)
+  return {reply: 'pong', echo: request, at: 'node-B'}
+end
+
+fn env_or(name, fallback)
+  let v = Env.get(name)
+  if v == nil or v == ''
+    return fallback
+  end
+  return v
+end
+
+fn server_tls_opts()
+  return {cert_file: env_or('HEY_DIST_CERT', ''), key_file: env_or('HEY_DIST_KEY', '')}
+end
+
+fn client_tls_opts()
+  return {server_name: env_or('HEY_DIST_SNI', 'B'), ca_file: env_or('HEY_DIST_CA', '')}
+end
+
+fn run_server(port, mode)
+  # HEY_DIST_BIND = the address node B binds/advertises (default 127.0.0.1; set to
+  # this host's LAN IP, e.g. 192.0.2.10, for a cross-machine run). HEY_DIST_ACCEPT_MS
+  # widens the accept window so a remote client on another host has time to connect.
+  let bind_host = env_or('HEY_DIST_BIND', '127.0.0.1')
+  let accept_ms = parse_int(env_or('HEY_DIST_ACCEPT_MS', '5000'))
+  let node = Node.start({name: 'B', host: bind_host, listen_port: port, advertised_port: port, app: 'pingpong', build: 'v0'})
+  says 'B up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = server_tls_opts()
+  end
+  let ls = DistTransport.establish_listen(mode, bind_host, port, opts)
+  if Result.error?(ls)
+    says 'B listen failed: ' + Result.message(ls)
+    return false
+  end
+  let listener = Result.value(ls)['listener']
+  says 'B listening on ' + bind_host + ':' + port
+
+  let ss = DistTransport.establish_accept(mode, listener, accept_ms, opts)
+  if Result.error?(ss)
+    says 'B accept failed: ' + Result.message(ss)
+    return false
+  end
+  let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'B handshake rejected peer: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says 'B handshake ok with peer=' + peer.peer.node_name + ' app=' + peer.peer.app
+
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({pong: pong_handler}, {}), Node.incarnation(node))
+  let served = Node.run_server(peer, dispatch, 4)
+  if Result.error?(served)
+    says 'B serve ended: ' + Result.message(served)
+    return false
+  end
+  let final = Result.value(served)
+  says 'B stats frames_recv=' + Node.stats(final).frames_recv + ' frames_sent=' + Node.stats(final).frames_sent
+  return true
+end
+
+fn run_client(port, mode)
+  # HEY_DIST_PEER = the address of node B to connect to (default 127.0.0.1; set to
+  # B's LAN IP for a cross-machine run). TLS still verifies the cert SAN via
+  # HEY_DIST_SNI (=localhost for the fixture cert), independent of the peer IP.
+  let peer_host = env_or('HEY_DIST_PEER', '127.0.0.1')
+  let node = Node.start({name: 'A', host: '127.0.0.1', app: 'pingpong', build: 'v0'})
+  says 'A up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = client_tls_opts()
+  end
+  let cs = DistTransport.establish_connect(mode, peer_host, port, opts)
+  if Result.error?(cs)
+    says 'A connect failed: ' + Result.message(cs)
+    return false
+  end
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'A handshake failed: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says 'A handshake ok with peer=' + peer.peer.node_name + ' incarnation=' + peer.peer.incarnation
+
+  let server_id = {name: 'B', host: peer_host, port: port, incarnation: peer.peer.incarnation}
+  let target = Remote.pid(server_id, 'pong')
+  let cr = Remote.call(peer, target, {ping: 'hello from A', seq: 1}, 2000)
+  if Result.error?(cr)
+    says 'A call failed: ' + Result.message(cr)
+    return false
+  end
+  let out = Result.value(cr)
+  says 'A got reply=' + out.reply.reply + ' echo.ping=' + out.reply.echo.ping + ' from=' + out.reply.at
+  DistTransport.bye(out.peer)
+  return true
+end
+
+program
+  let args = argv()
+  let role = 'client'
+  let port = 9101
+  let mode = 'tls'
+  if args.length > 0
+    set role = args[0]
+  end
+  if args.length > 1
+    set port = parse_int(args[1])
+  end
+  if args.length > 2
+    set mode = args[2]
+  end
+  if role == 'server'
+    run_server(port, mode)
+  else
+    run_client(port, mode)
+  end
+end

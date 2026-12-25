@@ -1,0 +1,67 @@
+import 'stdlib:HeyHir'
+fn check(node, scope, narrowing, keys_wanted, kind, row)
+  let plan = hey_hir_record_collection_job({jobs:[]},kind,node,row,scope,narrowing,'job')
+  let job = plan.jobs[0]
+  if len(keys(job.scope)) != len(keys_wanted)
+    fail 'projection kept a prefix or lost a referenced binding: ' + node.kind
+  end
+  for key in keys_wanted
+    if !has?(job.scope,key) or job.scope[key] != scope[key]
+      fail 'projection changed a referenced semantic type'
+    end
+    if has?(narrowing,key) and (!has?(job.narrowing,key) or job.narrowing[key] != narrowing[key])
+      fail 'projection dropped referenced narrowing'
+    end
+  end
+  for key in keys(job.narrowing)
+    if !has?(job.scope,key)
+      fail 'projection retained unrelated narrowing'
+    end
+  end
+end
+program
+  let a = {unit_id:0,node_id:1}
+  let b = {unit_id:0,node_id:2}
+  let c = {unit_id:0,node_id:3}
+  let ka = hey_hir_record_binding_key(a)
+  let kb = hey_hir_record_binding_key(b)
+  let kc = hey_hir_record_binding_key(c)
+  let unused = hey_hir_record_binding_key({unit_id:0,node_id:4})
+  let scope = put(put(put(put({},ka,'Int'),kb,'String'),kc,'Value'),unused,'Float')
+  let narrowing = put(put({},ka,'Int'),unused,'Float')
+  let x = {kind:'name',binding:a,semantic_type:'Int'}
+  let y = {kind:'name',binding:b,semantic_type:'String'}
+  let z = {kind:'name',binding:c,semantic_type:'Value'}
+  let examples = [
+    {node:x,wanted:[ka]},
+    {node:{kind:'group',inner:x},wanted:[ka]},
+    {node:{kind:'operator',operands:[x,y]},wanted:[ka,kb]},
+    {node:{kind:'prefix',operands:[x]},wanted:[ka]},
+    {node:{kind:'call',arguments:[y,x]},wanted:[ka,kb]},
+    {node:{kind:'runtime_call',arguments:[x]},wanted:[ka]},
+    {node:{kind:'dynamic_call',callee:z,arguments:[x]},wanted:[ka,kc]},
+    {node:{kind:'aggregate',aggregate:'list',elements:[x,y]},wanted:[ka,kb]},
+    {node:{kind:'aggregate',aggregate:'map',entries:[{kind:'entry',key_kind:'computed',key:x,value:y},{kind:'spread',value:z}]},wanted:[ka,kb,kc]},
+    {node:{kind:'spread',value:z},wanted:[kc]},
+    {node:{kind:'property',receiver:y},wanted:[kb]},
+    {node:{kind:'index',receiver:z,index:x,semantic_type:'Int'},wanted:[ka,kc]},
+    {node:{kind:'spawn',arguments:[x],options:[{value:y}]},wanted:[ka,kb]},
+    {node:{kind:'supervise',maximum:x},wanted:[ka]},
+    {node:{kind:'literal',value:'not a ref',arguments:[x],display:z},wanted:[]}
+  ]
+  for example in examples
+    check(example.node,scope,narrowing,example.wanted,'grow',{})
+  end
+  # An iteration job reads its header; its body is checked separately. A body
+  # reference must not make this job retain that scope or traverse the region.
+  let loop = {kind:'for',semantic_type:'Int',iteration:{kind:'range',low:x,high:x},body:[{kind:'say',value:y}]}
+  check(loop,scope,narrowing,[ka],'iterate',loop)
+  let named = {...loop,iteration:{kind:'iterable',value:z}}
+  check(named,scope,narrowing,[kc],'iterate',named)
+  # Missing references stay missing; projection cannot manufacture a fact.
+  let missing = hey_hir_record_collection_job({jobs:[]},'grow',z,{},put({},ka,'Int'),{},'job').jobs[0]
+  if len(keys(missing.scope)) != 0
+    fail 'projection invented an out-of-scope binding'
+  end
+  says 'collection projection: PASS expression-families=15 iteration-headers=2 missing=1'
+end

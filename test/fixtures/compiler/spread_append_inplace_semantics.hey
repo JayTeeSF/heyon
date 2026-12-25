@@ -1,0 +1,82 @@
+# Value-semantics and aliasing fixture for `[...xs, ...]` in-place Perceus & COW reuse.
+
+private fn alias_snapshot_before()
+  let a = []
+  set a = [...a, 10]
+  set a = [...a, 20]
+  set a = [...a, 30]
+  let snap = a
+  set a = [...a, 40]
+  set a = [...a, 50, 60]
+  return to_s(len(snap)) + ':' + to_s(snap[2]) + ':' + to_s(len(a)) + ':' + to_s(a[5])
+end
+
+private fn alias_mid_loop(n)
+  let out = []
+  let snap = []
+  let i = 0
+  while i < n
+    if i == 12
+      set snap = out
+    end
+    set out = [...out, i]
+    set i = i + 1
+  end
+  return to_s(len(snap)) + ':' + to_s(snap[11]) + ':' + to_s(len(out)) + ':' + to_s(out[n - 1])
+end
+
+private fn param_seeded_loop(seed, n)
+  let out = seed
+  let i = 0
+  while i < n
+    set out = [...out, i * 2]
+    set i = i + 1
+  end
+  return out
+end
+
+private fn multi_and_self_aliases()
+  let m = []
+  let ys = [100, 200]
+  let i = 0
+  while i < 20
+    set m = [...m, i, i + 1]
+    set m = [...m, ...ys, i + 2]
+    set i = i + 1
+  end
+  let self_el = [1, 2]
+  set self_el = [...self_el, self_el]
+  let self_sp = [3, 4]
+  set self_sp = [...self_sp, ...self_sp]
+  let self_pr = ['alpha_long_heap_string', 'beta_long_heap_string']
+  set self_pr = [...self_pr, self_pr[0], len(self_pr)]
+  return to_s(len(m)) + ':' + to_s(m[2]) + ':' + to_s(len(self_el)) + ':' + to_s(len(self_el[2])) + ':' + to_s(len(self_sp)) + ':' + self_pr[2] + ':' + to_s(self_pr[3])
+end
+
+private fn dynamic_and_scoped()
+  let dyn = json('[7, 8]')
+  let i = 0
+  while i < 30
+    set dyn = [...dyn, {v: i}]
+    set i = i + 1
+  end
+  let scoped_sum = 0
+  let r = 0
+  while r < 25
+    let tmp = [r, r + 1]
+    set tmp = [...tmp, r + 2, r + 3]
+    set scoped_sum = scoped_sum + tmp[3]
+    set r = r + 1
+  end
+  return to_s(len(dyn)) + ':' + to_s(dyn[0]) + ':' + to_s(dyn[31].v) + ':' + to_s(scoped_sum)
+end
+
+program
+  says alias_snapshot_before()
+  says alias_mid_loop(64)
+  let orig = [5, 6, 7]
+  let grown = param_seeded_loop(orig, 40)
+  says to_s(len(orig)) + ':' + to_s(orig[2]) + ':' + to_s(len(grown)) + ':' + to_s(grown[0]) + ':' + to_s(grown[42])
+  says multi_and_self_aliases()
+  says dynamic_and_scoped()
+end

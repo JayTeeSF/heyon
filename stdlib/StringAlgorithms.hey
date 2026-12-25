@@ -1,0 +1,166 @@
+import 'stdlib:Bytes'
+
+# Knuth-Morris-Pratt and Rabin-Karp substring search.
+
+private fn string_algorithms_zeroes(count)
+  let out = []
+  let i = 0
+  while i < count
+    set out = push(out, 0)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn string_algorithms_kmp_prefix(pattern)
+  let n = len(pattern)
+  let table = string_algorithms_zeroes(n)
+  let index = 1
+  let matched = 0
+  while index < n
+    if slice(pattern, index, 1) == slice(pattern, matched, 1)
+      set matched = matched + 1
+      set table = put(table, index, matched)
+      set index = index + 1
+    elsif matched > 0
+      set matched = table[matched - 1]
+    else
+      set index = index + 1
+    end
+  end
+  return table
+end
+
+private fn string_algorithms_kmp_scan(text, pattern, table)
+  let text_len = len(text)
+  let pat_len = len(pattern)
+  let text_index = 0
+  let matched = 0
+  while text_index < text_len
+    if slice(text, text_index, 1) == slice(pattern, matched, 1)
+      set matched = matched + 1
+      if matched == pat_len
+        return text_index - pat_len + 1
+      end
+      set text_index = text_index + 1
+    elsif matched > 0
+      set matched = table[matched - 1]
+    else
+      set text_index = text_index + 1
+    end
+  end
+  return -1
+end
+
+private fn string_algorithms_kmp_all_scan(text, pattern, table)
+  let text_len = len(text)
+  let pat_len = len(pattern)
+  let text_index = 0
+  let matched = 0
+  let matches = []
+  while text_index < text_len
+    if slice(text, text_index, 1) == slice(pattern, matched, 1)
+      set matched = matched + 1
+      if matched == pat_len
+        set matches = push(matches, text_index - pat_len + 1)
+        set matched = table[matched - 1]
+      end
+      set text_index = text_index + 1
+    elsif matched > 0
+      set matched = table[matched - 1]
+    else
+      set text_index = text_index + 1
+    end
+  end
+  return matches
+end
+
+private fn string_algorithms_power(base, exponent, modulus)
+  let total = 1
+  let rem = exponent
+  while rem > 0
+    set total = (total * base) % modulus
+    set rem = rem - 1
+  end
+  return total
+end
+
+private fn string_algorithms_hash_bytes(data, start, count, base, modulus)
+  let hash = 0
+  let i = 0
+  while i < count
+    set hash = (hash * base + Bytes.at(data, start + i)) % modulus
+    set i = i + 1
+  end
+  return hash
+end
+
+private fn string_algorithms_rabin_scan(text, pattern, text_bytes, pattern_hash, initial_hash, high_power, base, modulus)
+  let text_len = len(text)
+  let pat_len = len(pattern)
+  let window_hash = initial_hash
+  let index = 0
+  while index + pat_len <= text_len
+    if window_hash == pattern_hash and slice(text, index, pat_len) == pattern
+      return index
+    end
+    if index + pat_len >= text_len
+      return -1
+    end
+    let removed = (Bytes.at(text_bytes, index) * high_power) % modulus
+    let reduced = window_hash - removed
+    if reduced < 0
+      set reduced = reduced + modulus
+    end
+    set window_hash = (reduced * base + Bytes.at(text_bytes, index + pat_len)) % modulus
+    set index = index + 1
+  end
+  return -1
+end
+
+module StringAlgorithms
+  exposes kmp_prefix, kmp, kmp_all, rabin_karp forms: [:qualified, :dotted]
+  fn kmp_prefix(pattern)
+    return string_algorithms_kmp_prefix(pattern)
+  end
+
+  fn kmp(text, pattern)
+    if pattern == ''
+      return 0
+    end
+    if len(pattern) > len(text)
+      return -1
+    end
+    let table = StringAlgorithms.kmp_prefix(pattern)
+    return string_algorithms_kmp_scan(text, pattern, table)
+  end
+
+  fn kmp_all(text, pattern)
+    if pattern == ''
+      return [0]
+    end
+    if len(pattern) > len(text)
+      return []
+    end
+    let table = StringAlgorithms.kmp_prefix(pattern)
+    return string_algorithms_kmp_all_scan(text, pattern, table)
+  end
+
+  fn rabin_karp(text, pattern)
+    if pattern == ''
+      return 0
+    end
+    if len(pattern) > len(text)
+      return -1
+    end
+    let base = 257
+    let modulus = 1000000007
+    let text_bytes = Bytes.from_text(text, 'utf8')
+    let pattern_bytes = Bytes.from_text(pattern, 'utf8')
+    let plen = pattern_bytes.length
+    let pattern_hash = string_algorithms_hash_bytes(pattern_bytes, 0, plen, base, modulus)
+    let window_hash = string_algorithms_hash_bytes(text_bytes, 0, plen, base, modulus)
+    let high_power = string_algorithms_power(base, plen - 1, modulus)
+    return string_algorithms_rabin_scan(text, pattern, text_bytes, pattern_hash, window_hash, high_power, base, modulus)
+  end
+end

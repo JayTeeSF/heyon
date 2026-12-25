@@ -1,0 +1,150 @@
+# Every public member of stdlib Net, printed identically on the three lanes. No peer process: the live members are
+# exercised in-process over loopback (a TCP listen backlog completes a connect before accept is called, so one
+# thread can drive both ends), the UDP socket talks to itself, and argv[1] is the TCP port for Net.listen.
+# Ephemeral ports, addresses and poll counters are printed only as derived booleans.
+import 'stdlib:Net'
+import 'stdlib:Http'
+import 'stdlib:Result'
+import 'stdlib:Json'
+import 'stdlib:Files'
+import 'stdlib:Bytes'
+import 'stdlib:Streams'
+
+fn hello_route(request)
+  return {status: 200, body: 'hello'}
+end
+
+program
+  let args = argv()
+  let port = parse_int(args[1])
+
+  # descriptors (pure values)
+  says Json.encode(Net.backend())
+  says Json.encode(Net.event_loop({}))
+  says Json.encode(Net.event_loop({backend: 'kqueue'}))
+  let listener_desc = Net.listener('127.0.0.1', 4000, {backlog: 128, concurrency: 4})
+  says Json.encode(listener_desc)
+  says Json.encode(Net.tls_policy('terminate', 'cert.pem', 'key.pem'))
+  says Json.encode(Net.client('example.test', 443, {tls: true}))
+  let route = Net.route('GET', '/hello/:name', hello_route)
+  says route.kind
+  says route.method
+  says route.pattern
+  let service = Net.http_service(listener_desc, [route, Net.route('POST', '/echo', hello_route)])
+  says service.kind
+  says service.concurrency
+  says len(service.routes)
+  says Json.encode(Net.service_summary(service))
+  says Json.encode(Net.worker(listener_desc, 7, {mailbox: 'bounded'}))
+  let pool = Net.worker_pool(listener_desc, 3, {mailbox: 'bounded'})
+  says pool.kind
+  says pool.count
+  says len(pool.workers)
+  says pool.workers[2].id
+  says Json.encode(Net.worker_pool(listener_desc, 0, {}).workers)
+  let token = Net.cancel_token('deploy-shutdown')
+  says Json.encode(token)
+  says Net.cancelled?(token)
+  let cancelled = Net.cancel(token)
+  says Json.encode(cancelled)
+  says Net.cancelled?(cancelled)
+  let policy = Net.timeout_policy(250, 500, 1000)
+  says Json.encode(policy)
+  let tls = Net.tls_stance('reverse_proxy')
+  says Json.encode(tls)
+  says Json.encode(Net.tls_stance('native'))
+  let supervised = Net.supervised_listener(listener_desc, pool, 'main-supervisor', policy, tls)
+  says supervised.kind
+  says supervised.supervised
+  says supervised.supervisor
+  says Json.encode(Net.runtime_plan(supervised))
+
+  # loopback fd API
+  let listener = Result.value(Net.listen_loopback())
+  says Result.code(Net.accept_one_timeout(listener, 1))
+  let client = Result.value(Net.connect_loopback(listener))
+  let server = Result.value(Net.accept_one(listener))
+  says server['state']
+  says Result.ok?(Net.write_all(client, 'ping'))
+  let received = Result.value(Net.read_some(server, 4))
+  says received['data']
+  says Result.ok?(Net.write_all_timeout(server, 'pong!', 1000))
+  let timed = Result.value(Net.read_some_timeout(client, 5, 1000))
+  says timed['data']
+  let stream = Http.body_stream([Http.body_chunk('hello '), Http.body_chunk('world')])
+  let encoded = Http.chunked_text(stream)
+  let written = Result.value(Net.write_stream(client, stream, 1000))
+  says written['kind']
+  says written['chunks']
+  says written['backpressure']
+  let exact = Result.value(Net.read_exact_timeout(server, len(encoded), 1000))
+  says exact['kind']
+  says exact['data'] == encoded
+  says Result.code(Net.read_some_timeout(server, 1, 20))
+  says Result.value(Net.close_fd(client))
+  says Result.value(Net.close_fd(server))
+  let hosted = Result.value(Net.connect_host('127.0.0.1', listener['port']))
+  says hosted['host'] == '127.0.0.1'
+  let hosted_server = Result.value(Net.accept_one_timeout(listener, 1000))
+  says hosted_server['state']
+  says Result.value(Net.close_fd(hosted))
+  says Result.value(Net.close_fd(hosted_server))
+  says Result.value(Net.close_fd(listener))
+  says Result.error?(Net.connect_host('127.0.0.1', 1))
+
+  # live handle API on argv[1]
+  let listening = Net.listen('127.0.0.1', port, {})
+  says listening.ok
+  let live_listener = listening.value.listener
+  says listening.value.local_address.port == port
+  let idle = Net.accept(live_listener, 10)
+  says idle.ok
+  let connected = Net.connect('127.0.0.1', port, {})
+  says connected.ok
+  let connection = connected.value
+  let accepted = Net.accept(live_listener, 2000)
+  says accepted.ok
+  let served = accepted.value.connection
+  says Net.set_nodelay(connection, true).ok
+  says Net.set_nodelay(connection, false).ok
+  let peer = Net.address(connection, 'peer')
+  says peer.ok
+  says peer.value.port == port
+  says peer.value.host
+  let local = Net.address(served, 'local')
+  says local.ok
+  says local.value.port == port
+  let wrote = Files.write_all(connection, 'abcd')
+  says wrote.ok
+  let got = Streams.read_exact(served, 4)
+  says Bytes.decode(got.value.data, 'utf-8')
+  says Net.shutdown(connection, 'write').ok
+  let after_shutdown = Streams.read(served, 4)
+  says after_shutdown.ok
+  says after_shutdown.value.eof
+  says Net.shutdown(served, 'both').ok
+  let closed_connection = Files.close(connection)
+  let closed_served = Files.close(served)
+  says Net.address(connection, 'peer').ok
+  let closed_listener = Files.close(live_listener)
+  says closed_listener.ok
+  let refused = Net.connect('127.0.0.1', 1, {timeout_ms: 500})
+  says refused.ok
+
+  # UDP to itself
+  let bound = Net.bind_udp('127.0.0.1', 0)
+  says bound.ok
+  let udp = bound.value.socket
+  let udp_port = bound.value.local_address.port
+  let sent = Net.send_to(udp, 'pong', '127.0.0.1', udp_port)
+  says sent.ok
+  let datagram = Net.recv_from(udp, 16, 1000)
+  says datagram.ok
+  says Bytes.decode(datagram.value.data, 'utf-8')
+  says datagram.value.address.port == udp_port
+  says datagram.value.address.host
+  let nothing = Net.recv_from(udp, 16, 10)
+  says nothing.ok
+  let udp_closed = Files.close(udp)
+  says udp_closed.ok
+end

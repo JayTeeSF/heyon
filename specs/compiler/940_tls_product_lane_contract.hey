@@ -1,0 +1,22 @@
+spec 'validating TLS is fail closed and product lane complete'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  let tls = Files.read_text('stdlib/Tls.hey')
+  let http = Files.read_text('stdlib/Http.hey')
+  let vendor = Files.read_text('stdlib/Vendor.hey')
+  let regression = Files.read_text('test/regression_tls_product_lanes.sh')
+  says Text.find(runtime, 'SSL_VERIFY_PEER') >= 0
+  says Text.find(runtime, 'X509_VERIFY_PARAM_set1_host') >= 0
+  says Text.find(runtime, 'OpenSSL_version') >= 0
+  says Text.find(runtime, 'SecureTransport') < 0
+  says Text.find(tls, 'fn connect') >= 0
+  says Text.find(http, "set connected = Tls.connect") >= 0
+  says Text.find(vendor, 'libssl-dev') >= 0
+  says Text.find(regression, 'heyon-selfc') >= 0
+end

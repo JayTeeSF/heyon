@@ -1,0 +1,33 @@
+spec 'public docs catalog and Markdown v2 stay curated and semantic'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Collections'
+
+program
+  let html = Docs.render_markdown("# Public contract\n\nA joined\nparagraph with **strong** and `code`.\n\n1. first\n2. second\n\n> quoted\n\n```hey\nsays 'ok'\n```\n")
+  says find(html, '<h1 id="public-contract">') >= 0
+  says find(html, "<p>A joined\nparagraph with <strong>strong</strong> and <code>code</code>.</p>") >= 0
+  says find(html, "<ol>\n<li>first</li>\n<li>second</li>\n</ol>") >= 0
+  says find(html, "<blockquote>\n<p>quoted</p>\n</blockquote>") >= 0
+  says find(html, '<code class="language-hey">') >= 0
+
+  let root = 'build/public-docs-catalog-v2'
+  let made = Process.run_argv(['mkdir', '-p', root + '/docs/developers', root + '/docs/humans', root + '/docs/agents'])
+  write root + '/docs/public-docs.tsv', "audience\tsection\tpath\tlabel\ndeveloper\tStart\tdocs/developers/guide.md\tGuide\nhuman\tMaintainers\tdocs/humans/pipeline.md\tPipeline\n"
+  write root + '/docs/developers/guide.md', '# Guide'
+  write root + '/docs/humans/pipeline.md', '# Pipeline'
+  write root + '/docs/agents/todo.md', '# Internal todo'
+
+  let pages = Docs.pages_for(root, 'public')
+  says len(pages) == 2
+  says Collections.includes?(pages, 'docs/developers/guide.md')
+  says Collections.includes?(pages, 'docs/humans/pipeline.md')
+  says !Collections.includes?(pages, 'docs/agents/todo.md')
+
+  let planned = Docs.plan(['--out', 'build/public-docs-plan-v2', '--kind', 'public'])
+  says planned.ok and planned.value.doc_kind == 'public'
+end

@@ -1,0 +1,97 @@
+# Interprocedural map-merge eligibility probe (P0 follow-up, single-call-site per shape).
+#
+# 551a's consume-transfer fix makes `set m = f(m,k,v)` reuse the map IN PLACE (O(1)) ONLY for
+# a narrow spelling. This probe varies ONE token at a time (each op uses its OWN map variable
+# passed to exactly ONE merge fn, so there is no multi-dispatch confound):
+#   base   : m.has?(k) + put(m,k,SCALAR)   -> O(1)  (recognized)
+#   record : m.has?(k) + put(m,k,{...})    -> O(1)  (constructed value is fine)
+#   bhas   : has?(m,k) + put(m,k,SCALAR)   -> O(map) (BUILTIN has? not seen as a borrow)
+#   mput   : m.has?(k) + m.put(k,SCALAR)   -> O(map) (METHOD put not seen as consuming)
+# The REAL 1BRC merge uses stats.has?()+stats.put({...}) -> hits `mput` -> STILL O(map) -> 1BRC ~4700x C.
+# Flat ns across K = O(1); ns growing with K = O(map).
+import 'stdlib:Cli'
+import 'stdlib:Time'
+import 'stdlib:Text'
+fn merge_base(m, k, v)
+  if !m.has?(k)
+    return put(m, k, v)
+  end
+  return put(m, k, v)
+end
+fn merge_record(m, k, v)
+  if !m.has?(k)
+    return put(m, k, {mn: v})
+  end
+  return put(m, k, {mn: v})
+end
+fn merge_bhas(m, k, v)
+  if !has?(m, k)
+    return put(m, k, v)
+  end
+  return put(m, k, v)
+end
+fn merge_mput(m, k, v)
+  if !m.has?(k)
+    return m.put(k, v)
+  end
+  return m.put(k, v)
+end
+fn run_base(n, k)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = merge_base(m, '' + (i % k), i)
+    set i = i + 1
+  end
+  says 'base k=' + k + ' ns=' + to_s(Time.elapsed_ns(t))
+end
+fn run_record(n, k)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = merge_record(m, '' + (i % k), i)
+    set i = i + 1
+  end
+  says 'record k=' + k + ' ns=' + to_s(Time.elapsed_ns(t))
+end
+fn run_bhas(n, k)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = merge_bhas(m, '' + (i % k), i)
+    set i = i + 1
+  end
+  says 'bhas k=' + k + ' ns=' + to_s(Time.elapsed_ns(t))
+end
+fn run_mput(n, k)
+  let m = {}
+  let i = 0
+  let t = Time.now_ns()
+  while i < n
+    set m = merge_mput(m, '' + (i % k), i)
+    set i = i + 1
+  end
+  says 'mput k=' + k + ' ns=' + to_s(Time.elapsed_ns(t))
+end
+program
+  let a = Cli.args()
+  let op = a[0]
+  let n = Text.parse_int(a[1])
+  let k = Text.parse_int(a[2])
+  if op == 'base'
+    run_base(n, k)
+  else
+    if op == 'record'
+      run_record(n, k)
+    else
+      if op == 'bhas'
+        run_bhas(n, k)
+      else
+        run_mput(n, k)
+      end
+    end
+  end
+end

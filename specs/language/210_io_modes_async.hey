@@ -1,0 +1,25 @@
+spec 'io modes and async'
+  expect stdout "onetwo\nobject\nread\nobject\n"
+end
+
+actor watcher
+  receive msg
+  says msg['event']
+  says msg['data']
+  exit
+end
+
+program
+  write 'build/io_modes.txt', 'one', 'w'
+  write 'build/io_modes.txt', 'two', 'a'
+  says read('build/io_modes.txt')
+
+  let f = file('build/io_modes_obj.txt', 'w')
+  write f, 'object'
+  says read(file('build/io_modes_obj.txt', 'r'))
+
+  let w = spawn watcher
+  let task = read_async('build/io_modes_obj.txt', w)
+  join task
+  join w
+end

@@ -1,0 +1,238 @@
+# Assert only the OBSERVABLE, against a WRITTEN-DOWN LITERAL (a re-read baseline is contaminated by a violation on the read path) -- never mechanism (clone counts, pointer identity, refs==1), and never from an inline literal, since building a fresh unpublished value in place is legal.
+
+fn derive_put_key(src)
+  return put(src, 'z', 99)
+end
+
+fn derive_put_index(src)
+  return put(src, 1, 99)
+end
+
+fn derive_push(src)
+  return push(src, 40)
+end
+
+fn derive_merge(src)
+  return merge(src, {d: 4})
+end
+
+fn derive_delete_key(src)
+  return del(src, 'b')
+end
+
+fn derive_delete_index(src)
+  return del(src, 1)
+end
+
+# Nested call: `src` is handed on without ever being stored, so the innermost frame still holds the caller's binding.
+fn derive_via_inner(src)
+  return derive_put_key(src)
+end
+
+# The callee reassigns a LOCAL copy of its parameter; the caller's binding must not follow.
+fn reassign_local_copy(src)
+  let acc = src
+  set acc = put(acc, 'z', 99)
+  return acc
+end
+
+# `set` on the PARAMETER SLOT itself: an ordinary must-pass case whose regression once freed the caller's box and crashed the run.
+fn reassign_param(src)
+  set src = put(src, 'z', 99)
+  return src
+end
+
+# Reverse reachability: the helper returns a structure holding the caller's value, which must not move when the caller mutates its original.
+fn keep_in_structure(src)
+  return {held: src, tag: 'kept'}
+end
+
+fn keep_in_array(src)
+  return [src, 'kept']
+end
+
+program
+  # Positive control. Three lines per case (name, guard, vacuity) -- test/regression_value_semantics_guard.sh parses that shape, and guard=true with vacuity=false proves nothing.
+  says 'case control|fixture-runs'
+  says true
+  says true
+
+  # Forward direction: the callee derives; the caller's X is intact.
+
+  let base_obj = {a: 1, b: 2, c: 3}
+  let base_arr = [10, 20, 30]
+
+  # ---- put_key ----
+  let d_put_call = derive_put_key(base_obj)
+  says 'case put_key|call-arg'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_put_call) == 4
+
+  let d_put_nested = derive_via_inner(base_obj)
+  says 'case put_key|nested-call-arg'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_put_nested) == 4
+
+  # Literal-element route: deriving from the holder must reach neither base_obj nor the element inside the holder.
+  let holder = {inner: base_obj, tag: 'holder'}
+  let d_holder = derive_put_key(holder)
+  says 'case put_key|literal-element'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_holder) == 3
+
+  says 'case put_key|literal-element-inner'
+  says to_json(get(holder, 'inner')) == '{"a":1,"b":2,"c":3}'
+  says len(d_holder) == 3
+
+  # Loop-iteratee route: deriving from the loop variable must not reach the collection.
+  let pair = [base_obj, base_obj]
+  let loop_seen = 0
+  for item in pair
+    let d_item = derive_put_key(item)
+    set loop_seen = loop_seen + len(d_item)
+  end
+  says 'case put_key|loop-iteratee'
+  says to_json(pair) == '[{"a":1,"b":2,"c":3},{"a":1,"b":2,"c":3}]'
+  says loop_seen == 8
+
+  # ---- put_index ----
+  let d_index_call = derive_put_index(base_arr)
+  says 'case put_index|call-arg'
+  says to_json(base_arr) == '[10,20,30]'
+  says get(d_index_call, 1) == 99
+
+  let arr_pair = [base_arr, base_arr]
+  let index_seen = 0
+  for row in arr_pair
+    let d_row = derive_put_index(row)
+    set index_seen = index_seen + len(d_row)
+  end
+  says 'case put_index|loop-iteratee'
+  says to_json(arr_pair) == '[[10,20,30],[10,20,30]]'
+  says index_seen == 6
+
+  # ---- push ----
+  let d_push_call = derive_push(base_arr)
+  says 'case push|call-arg'
+  says to_json(base_arr) == '[10,20,30]'
+  says len(d_push_call) == 4
+
+  let arr_holder = {rows: base_arr}
+  let d_push_holder = derive_push(get(arr_holder, 'rows'))
+  says 'case push|literal-element'
+  says to_json(get(arr_holder, 'rows')) == '[10,20,30]'
+  says len(d_push_holder) == 4
+
+  let push_seen = 0
+  for row in arr_pair
+    let d_prow = derive_push(row)
+    set push_seen = push_seen + len(d_prow)
+  end
+  says 'case push|loop-iteratee'
+  says to_json(base_arr) == '[10,20,30]'
+  says push_seen == 8
+
+  # ---- merge ----
+  let d_merge_call = derive_merge(base_obj)
+  says 'case merge|call-arg'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_merge_call) == 4
+
+  # ---- delete ----
+  let d_del_obj = derive_delete_key(base_obj)
+  says 'case delete|call-arg-object'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_del_obj) == 2
+
+  let d_del_arr = derive_delete_index(base_arr)
+  says 'case delete|call-arg-array'
+  says to_json(base_arr) == '[10,20,30]'
+  says len(d_del_arr) == 2
+
+  # A spread seeds the accumulator from another name's slot -- the one literal shape not safe by freshness alone, so the base here must stay a published binding.
+  let spread_obj = {...base_obj, z: 99}
+  says 'case spread-object|same-frame-published-base'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(spread_obj) == 4
+
+  let spread_inner = {...get(holder, 'inner'), z: 99}
+  says 'case spread-object|holder-slot-base'
+  says to_json(get(holder, 'inner')) == '{"a":1,"b":2,"c":3}'
+  says len(spread_inner) == 4
+
+  let spread_arr = [...base_arr, 40]
+  says 'case spread-array|same-frame-published-base'
+  says to_json(base_arr) == '[10,20,30]'
+  says len(spread_arr) == 4
+
+  # Two spreads of the SAME published base in one expression: shared backing would let the second observe the first.
+  let spread_twice = [...base_arr, ...base_arr]
+  says 'case spread-array|double-spread-one-base'
+  says to_json(base_arr) == '[10,20,30]'
+  says len(spread_twice) == 6
+
+  # ---- set-reassignment ----
+  let d_reassign = reassign_local_copy(base_obj)
+  says 'case set-reassign|callee-rebinds-local-copy'
+  says to_json(base_obj) == '{"a":1,"b":2,"c":3}'
+  says len(d_reassign) == 4
+
+  # The parameter slot itself, given its own source so the expected observable stays a written-down literal.
+  let pr_src = {a: 1, b: 2, c: 3}
+  let d_param_reassign = reassign_param(pr_src)
+  says 'case set-reassign|callee-rebinds-parameter-slot'
+  says to_json(pr_src) == '{"a":1,"b":2,"c":3}'
+  says len(d_param_reassign) == 4
+
+  # A name assigned from X keeps its value when X's own slot is reassigned; sources are separate from here on so every observable stays a literal.
+  let sr_src = {a: 1, b: 2, c: 3}
+  let sr_other = sr_src
+  set sr_src = put(sr_src, 'z', 99)
+  says 'case set-reassign|caller-rebinds-slot'
+  says to_json(sr_other) == '{"a":1,"b":2,"c":3}'
+  says len(sr_src) == 4
+
+  # Reverse reachability: the caller mutates its original after the callee kept it in a returned structure; the kept copy must not move.
+
+  let rr_put = {a: 1, b: 2, c: 3}
+  let kept_put = keep_in_structure(rr_put)
+  set rr_put = put(rr_put, 'z', 99)
+  says 'case put_key|reverse-reachability'
+  says to_json(get(kept_put, 'held')) == '{"a":1,"b":2,"c":3}'
+  says len(rr_put) == 4
+
+  let rr_push = [10, 20, 30]
+  let kept_push = keep_in_array(rr_push)
+  set rr_push = push(rr_push, 40)
+  says 'case push|reverse-reachability'
+  says to_json(get(kept_push, 0)) == '[10,20,30]'
+  says len(rr_push) == 4
+
+  let rr_del = {a: 1, b: 2, c: 3}
+  let kept_del = keep_in_structure(rr_del)
+  set rr_del = del(rr_del, 'a')
+  says 'case delete|reverse-reachability'
+  says to_json(get(kept_del, 'held')) == '{"a":1,"b":2,"c":3}'
+  says len(rr_del) == 2
+
+  let rr_merge = {a: 1, b: 2, c: 3}
+  let kept_merge = keep_in_structure(rr_merge)
+  set rr_merge = merge(rr_merge, {q: 9})
+  says 'case merge|reverse-reachability'
+  says to_json(get(kept_merge, 'held')) == '{"a":1,"b":2,"c":3}'
+  says len(rr_merge) == 4
+
+  let rr_spread = {a: 1, b: 2, c: 3}
+  let kept_spread = keep_in_structure(rr_spread)
+  set rr_spread = {...rr_spread, z: 99}
+  says 'case spread-object|reverse-reachability'
+  says to_json(get(kept_spread, 'held')) == '{"a":1,"b":2,"c":3}'
+  says len(rr_spread) == 4
+
+  let rr_spread_arr = [10, 20, 30]
+  let kept_spread_arr = keep_in_array(rr_spread_arr)
+  set rr_spread_arr = [...rr_spread_arr, 40]
+  says 'case spread-array|reverse-reachability'
+  says to_json(get(kept_spread_arr, 0)) == '[10,20,30]'
+  says len(rr_spread_arr) == 4
+end

@@ -1,0 +1,369 @@
+# Data-first JSON validation: descriptors are immutable values; validation returns a Result and never runs callbacks.
+
+import 'stdlib:Result'
+
+fn schema_descriptor(fields)
+  return {kind: 'schema', ...fields}
+end
+
+fn schema_error(fields)
+  return {
+    kind: 'schema_error',
+    path: get(fields, 'path'),
+    code: get(fields, 'code'),
+    expected: get(fields, 'expected'),
+    actual: get(fields, 'actual'),
+    message: get(fields, 'message'),
+  }
+end
+
+fn schema_field_path(fields)
+  if get(fields, 'path') == '$'
+    return '$.' + get(fields, 'name')
+  end
+  return get(fields, 'path') + '.' + get(fields, 'name')
+end
+
+fn schema_index_path(fields)
+  return get(fields, 'path') + '[' + get(fields, 'index') + ']'
+end
+
+fn schema_append_errors(fields)
+  let out = get(fields, 'left')
+  for item in get(fields, 'right')
+    set out = push(out, item)
+  end
+  return out
+end
+
+fn schema_type_errors(fields)
+  let actual = type(get(fields, 'value'))
+  if actual == get(fields, 'expected')
+    return []
+  end
+  return [schema_error({
+    path: get(fields, 'path'),
+    code: 'type',
+    expected: get(fields, 'expected'),
+    actual: actual,
+    message: 'expected ' + get(fields, 'expected') + ', got ' + actual,
+  })]
+end
+
+fn schema_json_equal(fields)
+  return to_json(get(fields, 'left')) == to_json(get(fields, 'right'))
+end
+
+private fn schema_validate_scalar(context)
+  let value = get(context, 'value')
+  let expected = get(get(context, 'descriptor'), 'type')
+  let path = get(context, 'path')
+  if expected == 'any'
+    return []
+  end
+  if expected == 'string' or expected == 'integer' or expected == 'boolean' or expected == 'nil'
+    return schema_type_errors({value: value, expected: expected, path: path})
+  end
+  let actual = type(value)
+  if actual == 'integer' or actual == 'float'
+    return []
+  end
+  return [schema_error({
+    path: path,
+    code: 'type',
+    expected: 'number',
+    actual: actual,
+    message: 'expected number, got ' + actual,
+  })]
+end
+
+private fn schema_validate_choice(context)
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let expected = get(descriptor, 'type')
+  let path = get(context, 'path')
+  if expected == 'literal'
+    if schema_json_equal({left: value, right: get(descriptor, 'value')})
+      return []
+    end
+    return [schema_error({
+      path: path,
+      code: 'literal',
+      expected: to_json(get(descriptor, 'value')),
+      actual: to_json(value),
+      message: 'value does not match required literal',
+    })]
+  end
+  for candidate in get(descriptor, 'values')
+    if schema_json_equal({left: value, right: candidate})
+      return []
+    end
+  end
+  return [schema_error({
+    path: path,
+    code: 'enum',
+    expected: to_json(get(descriptor, 'values')),
+    actual: to_json(value),
+    message: 'value is not one of the allowed values',
+  })]
+end
+
+private fn schema_validate_array(context)
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  let type_errors = schema_type_errors({value: value, expected: 'array', path: path})
+  if len(type_errors) > 0
+    return type_errors
+  end
+  let errors = []
+  let index = 0
+  let item_descriptor = get(descriptor, 'items')
+  while index < len(value)
+    set errors = schema_append_errors({
+      left: errors,
+      right: schema_validate_context({
+        value: value[index],
+        descriptor: item_descriptor,
+        path: schema_index_path({path: path, index: index}),
+      }),
+    })
+    set index = index + 1
+  end
+  if has?(descriptor, 'minimum') and len(value) < get(descriptor, 'minimum')
+    set errors = push(errors, schema_error({
+      path: path,
+      code: 'minimum_items',
+      expected: '' + get(descriptor, 'minimum'),
+      actual: '' + len(value),
+      message: 'array has too few items',
+    }))
+  end
+  if has?(descriptor, 'maximum') and get(descriptor, 'maximum') >= 0 and len(value) > get(descriptor, 'maximum')
+    set errors = push(errors, schema_error({
+      path: path,
+      code: 'maximum_items',
+      expected: '' + get(descriptor, 'maximum'),
+      actual: '' + len(value),
+      message: 'array has too many items',
+    }))
+  end
+  return errors
+end
+
+private fn schema_validate_map(context)
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  let type_errors = schema_type_errors({value: value, expected: 'object', path: path})
+  if len(type_errors) > 0
+    return type_errors
+  end
+  let errors = []
+  let value_descriptor = get(descriptor, 'values')
+  for entry in entries(value)
+    set errors = schema_append_errors({
+      left: errors,
+      right: schema_validate_context({
+        value: entry[1],
+        descriptor: value_descriptor,
+        path: schema_field_path({path: path, name: entry[0]}),
+      }),
+    })
+  end
+  return errors
+end
+
+private fn schema_validate_object_props(fields)
+  let context = get(fields, 'context')
+  let errs = get(fields, 'errors')
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  for entry in entries(get(descriptor, 'properties'))
+    let name = entry[0]
+    if has?(value, name)
+      set errs = schema_append_errors({
+        left: errs,
+        right: schema_validate_context({
+          value: value[name],
+          descriptor: entry[1],
+          path: schema_field_path({path: path, name: name}),
+        }),
+      })
+    end
+  end
+  if !get(descriptor, 'allow_extra')
+    for entry in entries(value)
+      let name = entry[0]
+      if !has?(get(descriptor, 'properties'), name)
+        set errs = push(errs, schema_error({
+          path: schema_field_path({path: path, name: name}),
+          code: 'extra_field',
+          expected: 'declared field',
+          actual: 'undeclared field',
+          message: 'extra field is not allowed',
+        }))
+      end
+    end
+  end
+  return errs
+end
+
+private fn schema_validate_object(context)
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  let type_errors = schema_type_errors({value: value, expected: 'object', path: path})
+  if len(type_errors) > 0
+    return type_errors
+  end
+  let errors = []
+  for name in get(descriptor, 'required')
+    if !has?(value, name)
+      set errors = push(errors, schema_error({
+        path: schema_field_path({path: path, name: name}),
+        code: 'required',
+        expected: 'present',
+        actual: 'missing',
+        message: 'required field is missing',
+      }))
+    end
+  end
+  return schema_validate_object_props({context: context, errors: errors})
+end
+
+private fn schema_validate_one_of(context)
+  let value = get(context, 'value')
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  for option in get(descriptor, 'options')
+    if len(schema_validate_context({value: value, descriptor: option, path: path})) == 0
+      return []
+    end
+  end
+  return [schema_error({
+    path: path,
+    code: 'one_of',
+    expected: '' + len(get(descriptor, 'options')) + ' alternatives',
+    actual: type(value),
+    message: 'value did not match any schema alternative',
+  })]
+end
+
+fn schema_validate_context(context)
+  let descriptor = get(context, 'descriptor')
+  let path = get(context, 'path')
+  if type(descriptor) != 'object' or !has?(descriptor, 'kind') or get(descriptor, 'kind') != 'schema' or !has?(descriptor, 'type')
+    return [schema_error({
+      path: path,
+      code: 'descriptor',
+      expected: 'schema descriptor',
+      actual: type(descriptor),
+      message: 'invalid schema descriptor',
+    })]
+  end
+  let expected = get(descriptor, 'type')
+  if expected == 'any' or expected == 'string' or expected == 'integer' or expected == 'boolean' or expected == 'nil' or expected == 'number'
+    return schema_validate_scalar(context)
+  end
+  if expected == 'literal' or expected == 'enum'
+    return schema_validate_choice(context)
+  end
+  if expected == 'array'
+    return schema_validate_array(context)
+  end
+  if expected == 'map'
+    return schema_validate_map(context)
+  end
+  if expected == 'object'
+    return schema_validate_object(context)
+  end
+  if expected == 'one_of'
+    return schema_validate_one_of(context)
+  end
+  return [schema_error({
+    path: path,
+    code: 'descriptor_type',
+    expected: 'known schema type',
+    actual: expected,
+    message: 'unknown schema type: ' + expected,
+  })]
+end
+
+module Schema
+  exposes any, string, integer, number, boolean, nil_value forms: [:qualified]
+  exposes literal, enum, array, array_between, map, object, one_of, errors, valid?, validate forms: [:qualified, :dotted]
+  fn any()
+    return schema_descriptor({type: 'any'})
+  end
+
+  fn string()
+    return schema_descriptor({type: 'string'})
+  end
+
+  fn integer()
+    return schema_descriptor({type: 'integer'})
+  end
+
+  fn number()
+    return schema_descriptor({type: 'number'})
+  end
+
+  fn boolean()
+    return schema_descriptor({type: 'boolean'})
+  end
+
+  fn nil_value()
+    return schema_descriptor({type: 'nil'})
+  end
+
+  fn literal(value)
+    return schema_descriptor({type: 'literal', value: value})
+  end
+
+  fn enum(values)
+    return schema_descriptor({type: 'enum', values: values})
+  end
+
+  fn array(items)
+    return schema_descriptor({type: 'array', items: items, minimum: 0, maximum: -1})
+  end
+
+  fn array_between(items, minimum, maximum)
+    return schema_descriptor({type: 'array', items: items, minimum: minimum, maximum: maximum})
+  end
+
+  fn map(values)
+    return schema_descriptor({type: 'map', values: values})
+  end
+
+  fn object(properties, required, allow_extra)
+    return schema_descriptor({
+      type: 'object',
+      properties: properties,
+      required: required,
+      allow_extra: allow_extra,
+    })
+  end
+
+  fn one_of(options)
+    return schema_descriptor({type: 'one_of', options: options})
+  end
+
+  fn errors(value, descriptor)
+    return schema_validate_context({value: value, descriptor: descriptor, path: '$'})
+  end
+
+  fn valid?(value, descriptor)
+    return len(Schema.errors(value, descriptor)) == 0
+  end
+
+  fn validate(value, descriptor)
+    let errors = Schema.errors(value, descriptor)
+    if len(errors) == 0
+      return Result.ok(value)
+    end
+    return Result.error_value('schema_invalid', 'value failed schema validation at ' + get(errors[0], 'path'), errors)
+  end
+end

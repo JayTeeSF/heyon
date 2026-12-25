@@ -1,0 +1,32 @@
+import 'stdlib:Jobs'
+import 'stdlib:Minispec'
+import 'stdlib:JobsRemote'
+worker OwnerEcho(payload)
+  return payload
+end
+program
+  let s = Minispec.suite('distributed Jobs receipt owner')
+  let first = Jobs.define('same-name', OwnerEcho, count: 1, capacity: 4)
+  let first_context = JobsRemote.context(first, 'echo', 'build-a')
+  let old = JobsRemote.serve(first_context, {version: 1, operation: 'submit', handler: 'echo', build: 'build-a', payload: 'old'})
+  let old_result = Jobs.result(first, old.value.receipt, 1000)
+  first.stop()
+  let second = Jobs.define('same-name', OwnerEcho, count: 1, capacity: 4)
+  let second_context = JobsRemote.context(second, 'echo', 'build-a')
+  let fresh = JobsRemote.serve(second_context, {version: 1, operation: 'submit', handler: 'echo', build: 'build-a', payload: 'new'})
+  let fresh_result = Jobs.result(second, fresh.value.receipt, 1000)
+  let wrong = JobsRemote.serve(second_context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: old.value, timeout_ms: 1000})
+  set s = Minispec.to_equal(s, 'old receipt refused after same-name pool replacement', wrong.code, 'receipt_owner_mismatch')
+  let valid = JobsRemote.serve(second_context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: fresh.value, timeout_ms: 1000})
+  set s = Minispec.to_equal(s, 'same owner obtains new result', valid.value.value, 'new')
+  set s = Minispec.to_equal(s, 'old receipt preserves original result', old_result.value, 'old')
+  set s = Minispec.to_equal(s, 'replacement pool reuses local receipt id', fresh.value.receipt.id, old.value.receipt.id)
+  let missing = JobsRemote.serve(second_context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: {kind: 'remote_job_receipt', receipt: fresh.value.receipt}, timeout_ms: 1000})
+  set s = Minispec.to_equal(s, 'missing owner refused', missing.code, 'receipt_owner_mismatch')
+  let corrupt = JobsRemote.serve(second_context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: {kind: 'remote_job_receipt', owner: 123, receipt: fresh.value.receipt}, timeout_ms: 1000})
+  set s = Minispec.to_equal(s, 'corrupt owner refused', corrupt.code, 'receipt_owner_mismatch')
+  let bare = JobsRemote.serve(second_context, {version: 1, operation: 'result', handler: 'echo', build: 'build-a', receipt: fresh.value.receipt, timeout_ms: 1000})
+  set s = Minispec.to_equal(s, 'unscoped native receipt refused', bare.code, 'receipt_owner_mismatch')
+  second.stop()
+  Minispec.finish(s)
+end

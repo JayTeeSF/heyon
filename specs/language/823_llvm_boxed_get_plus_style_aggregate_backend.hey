@@ -1,0 +1,44 @@
+spec 'llvm boxed get plus style aggregate backend'
+  expect stdout "1brc stations: 2 rows: 5\nS0;2;32;3;18\nS1;3;10;2;7\n"
+end
+
+fn min2(a, b)
+  if a < b
+    return a
+  else
+    return b
+  end
+end
+
+fn max2(a, b)
+  if a > b
+    return a
+  else
+    return b
+  end
+end
+
+fn bump(stat, temp)
+  let mn = min2(get(stat, 'min'), temp)
+  let mx = max2(get(stat, 'max'), temp)
+  let sm = get(stat, 'sum') + temp
+  let ct = get(stat, 'count') + 1
+  return put(put(put(put(json('{"min":0,"max":0,"sum":0,"count":0}'), 'min', mn), 'max', mx), 'sum', sm), 'count', ct)
+end
+
+program
+  let s0 = json('{"min":9999,"max":0,"sum":0,"count":0}')
+  let s1 = json('{"min":9999,"max":0,"sum":0,"count":0}')
+
+  set s0 = bump(s0, 12)
+  set s1 = bump(s1, 3)
+  set s0 = bump(s0, 18)
+  set s1 = bump(s1, 7)
+  set s0 = bump(s0, 2)
+
+  print <<~REPORT
+    1brc stations: 2 rows: 5
+    S0;#{get(s0, 'min')};#{get(s0, 'sum')};#{get(s0, 'count')};#{get(s0, 'max')}
+    S1;#{get(s1, 'min')};#{get(s1, 'sum')};#{get(s1, 'count')};#{get(s1, 'max')}
+  REPORT
+end

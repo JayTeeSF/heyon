@@ -1,0 +1,208 @@
+spec 'unboxed homogeneous Int and Float array backing, transparent widening, COW, JSON, and helpers'
+  expect stdout "int_widen_ok\nfloat_widen_ok\ncow_ok\njson_ok\nslice_spread_sort_ok\nfor_and_helpers_ok\nequality_and_actor_ok\nget_oob_nil_ok\n"
+end
+
+import 'stdlib:Collections'
+import 'stdlib:Json'
+
+actor ArrayEcho(reply_to)
+  receive arr
+  let mutated = push(put(arr, 0, 777), 888)
+  let msg = {orig_len: len(arr), mut_first: mutated[0], mut_last: mutated[len(mutated) - 1]}
+  send reply_to, msg
+  exit
+end
+
+actor Collector
+  receive msg
+  if msg == 'stop'
+    exit
+  end
+end
+
+fn sum_int_array(xs)
+  let acc = 0
+  let i = 0
+  while i < len(xs)
+    set acc = acc + xs[i]
+    set i = i + 1
+  end
+  return acc
+end
+
+fn sum_float_array(fs)
+  let acc = 0.0
+  let i = 0
+  while i < len(fs)
+    set acc = acc + fs[i]
+    set i = i + 1
+  end
+  return acc
+end
+
+program
+  # 1. EMPTY -> I64 -> BOXED widening (including INT64_MIN/MAX and BigInt)
+  let xs = []
+  set xs = push(xs, -9223372036854775808)
+  set xs = push(xs, 0)
+  set xs = push(xs, 9223372036854775807)
+  if len(xs) != 3 or xs[0] != -9223372036854775808 or xs[1] != 0 or xs[2] != 9223372036854775807
+    fail 'I64 boundary values mismatch'
+  end
+  let xs_str = push(xs, 'tail')
+  if len(xs_str) != 4 or xs_str[0] != -9223372036854775808 or xs_str[3] != 'tail' or type(xs_str[0]) != 'integer' or type(xs_str[3]) != 'string'
+    fail 'EMPTY -> I64 -> string BOXED widening failed'
+  end
+  let big = 9223372036854775807 * 9223372036854775807
+  let xs_big = push([1, 2], big)
+  if xs_big[0] != 1 or xs_big[1] != 2 or xs_big[2] != big
+    fail 'I64 -> BigInt push widening failed'
+  end
+  let xs_put_big = put([10, 20, 30], 1, -big)
+  if xs_put_big[0] != 10 or xs_put_big[1] != -big or xs_put_big[2] != 30
+    fail 'I64 -> BigInt put widening failed'
+  end
+  let xs_put_str = put([10, 20, 30], 2, 'ok')
+  if xs_put_str[0] != 10 or xs_put_str[1] != 20 or xs_put_str[2] != 'ok'
+    fail 'I64 -> string put widening failed'
+  end
+  let mixed_lit = [1, 2, 'three']
+  if mixed_lit[0] != 1 or mixed_lit[2] != 'three'
+    fail 'mixed literal failed'
+  end
+  says 'int_widen_ok'
+
+  # 2. EMPTY -> F64 -> BOXED widening (preserving distinct float vs int tags)
+  let fs = []
+  set fs = push(fs, 1.25)
+  set fs = push(fs, -2.5)
+  set fs = push(fs, 3.75)
+  if len(fs) != 3 or fs[0] != 1.25 or fs[1] != -2.5 or fs[2] != 3.75 or type(fs[0]) != 'float'
+    fail 'F64 push/get mismatch'
+  end
+  set fs = put(fs, 1, 10.5)
+  if fs[1] != 10.5 or type(fs[1]) != 'float'
+    fail 'F64 in-place put mismatch'
+  end
+  let fs_int = push(fs, 42)
+  if type(fs_int[0]) != 'float' or type(fs_int[3]) != 'integer' or fs_int[3] != 42
+    fail 'F64 -> Int push widening lost tag distinction'
+  end
+  let fs_put_int = put([1.5, 2.5], 0, 7)
+  if type(fs_put_int[0]) != 'integer' or type(fs_put_int[1]) != 'float' or fs_put_int[0] != 7 or fs_put_int[1] != 2.5
+    fail 'F64 -> Int put widening lost tag distinction'
+  end
+  let fs_put_str = put([1.5, 2.5], 1, 'widen')
+  if fs_put_str[0] != 1.5 or fs_put_str[1] != 'widen'
+    fail 'F64 -> String put widening failed'
+  end
+  says 'float_widen_ok'
+
+  # 3. COW sharing under scalar mutation & widening
+  let base_i = [10, 20, 30]
+  let cow_i1 = put(base_i, 1, 999)
+  let cow_i2 = push(base_i, 40)
+  let cow_i3 = put(base_i, 0, 'w')
+  let cow_i4 = push(base_i, 'z')
+  if base_i != [10, 20, 30] or cow_i1 != [10, 999, 30] or cow_i2 != [10, 20, 30, 40] or cow_i3 != ['w', 20, 30] or cow_i4 != [10, 20, 30, 'z']
+    fail 'IntArray COW isolation violated'
+  end
+  let base_f = [1.5, 2.5, 3.5]
+  let cow_f1 = put(base_f, 2, 9.5)
+  let cow_f2 = push(base_f, 4.5)
+  let cow_f3 = put(base_f, 0, 100)
+  if base_f != [1.5, 2.5, 3.5] or cow_f1 != [1.5, 2.5, 9.5] or cow_f2 != [1.5, 2.5, 3.5, 4.5] or type(cow_f3[0]) != 'integer' or type(base_f[0]) != 'float'
+    fail 'FloatArray COW isolation violated'
+  end
+  says 'cow_ok'
+
+  # 4. JSON encode/decode roundtrips and post-decode mutation
+  let j_empty = Json.decode(to_json([]))
+  let j_ints = Json.decode(to_json([-9223372036854775808, -1, 0, 42, 9223372036854775807]))
+  let j_floats = Json.decode(Json.encode_canonical([1.5, -2.25, 0.5]))
+  if j_empty != [] or j_ints[0] != -9223372036854775808 or j_ints[4] != 9223372036854775807 or j_floats != [1.5, -2.25, 0.5]
+    fail 'JSON roundtrip mismatch'
+  end
+  let j_mut = push(put(j_ints, 1, 77), 'done')
+  if j_ints[1] != -1 or j_mut[1] != 77 or j_mut[5] != 'done'
+    fail 'post-JSON-decode COW/widening mismatch'
+  end
+  says 'json_ok'
+
+  # 5. Slicing, spread, sorting, and Collections fast paths
+  let seq = Collections.range(1, 7)
+  if seq != [1, 2, 3, 4, 5, 6]
+    fail 'Collections.range mismatch'
+  end
+  if Collections.take(Collections.drop(seq, 2), 3) != [3, 4, 5] or Collections.take(seq, 3) != [1, 2, 3] or Collections.drop(seq, 4) != [5, 6]
+    fail 'take/drop mismatch'
+  end
+  if Collections.reverse(seq) != [6, 5, 4, 3, 2, 1] or Collections.sum_ints(seq) != 21 or Collections.min_int(seq, -1) != 1 or Collections.max_int(seq, -1) != 6
+    fail 'Collections int helpers mismatch'
+  end
+  let s1 = [1, 2]
+  let s2 = []
+  let s3 = [3, 4]
+  let sf = [1.5, 2.5]
+  let sf2 = [3.5]
+  let sp_i = [...s1, ...s2, ...s3, 5]
+  let sp_f = [...sf, 3.5]
+  let sp_m = [...s1, ...sf2]
+  if sp_i != [1, 2, 3, 4, 5] or sp_f != [1.5, 2.5, 3.5] or sp_m != [1, 2, 3.5] or type(sp_m[0]) != 'integer' or type(sp_m[2]) != 'float'
+    fail 'spread mismatch'
+  end
+  let unsorted_i = [40, -5, 12, 0, -5, 99]
+  if unsorted_i.sort() != [-5, -5, 0, 12, 40, 99] or Collections.sort_ascending(unsorted_i) != [-5, -5, 0, 12, 40, 99] or Collections.sort_ints(unsorted_i) != [-5, -5, 0, 12, 40, 99] or Collections.sort_descending(unsorted_i) != [99, 40, 12, 0, -5, -5]
+    fail 'int sorting mismatch'
+  end
+  let unsorted_f = [3.5, -1.25, 0.0, 2.75]
+  if unsorted_f.sort() != [-1.25, 0.0, 2.75, 3.5] or Collections.sort_ascending(unsorted_f) != [-1.25, 0.0, 2.75, 3.5] or Collections.sort_descending(unsorted_f) != [3.5, 2.75, 0.0, -1.25]
+    fail 'float sorting mismatch'
+  end
+  if Collections.compact([1, 2, 3]) != [1, 2, 3] or Collections.compact([1, nil, 3]) != [1, 3]
+    fail 'Collections.compact mismatch'
+  end
+  says 'slice_spread_sort_ok'
+
+  # 6. Typed `for x in xs` and helper functions
+  let snap = [10, 20, 30, 40]
+  let for_i_sum = 0
+  for x in snap
+    set for_i_sum = for_i_sum + x
+    set snap = push(snap, 999)
+  end
+  if for_i_sum != 100 or len(snap) != 8
+    fail 'for x in IntArray snapshot/sum mismatch'
+  end
+  let fsnap = [1.5, 2.5, 3.0]
+  let for_f_sum = 0.0
+  for y in fsnap
+    set for_f_sum = for_f_sum + y
+  end
+  if for_f_sum != 7.0 or sum_int_array([100, 200, 300]) != 600 or sum_float_array([0.5, 1.5, 2.0]) != 4.0
+    fail 'for/helper unboxed sum mismatch'
+  end
+  says 'for_and_helpers_ok'
+
+  # 7. Cross-representation numeric equality (`1 == 1.0`, `-0.0 == 0.0`) & actor send isolation
+  if [1, 2, 3] != [1.0, 2.0, 3.0] or [-0.0, 2.5] != [0.0, 2.5] or [1, 2] == [1, 3]
+    fail 'cross-representation array equality mismatch'
+  end
+  let self_probe = [11, 22, 33]
+  let sink = spawn Collector
+  let echo = spawn ArrayEcho(sink)
+  send echo, self_probe
+  join echo
+  send sink, 'stop'
+  join sink
+  if self_probe != [11, 22, 33]
+    fail 'actor send mutated sender IntArray'
+  end
+  says 'equality_and_actor_ok'
+
+  # 8. Explicit non-failing `Collections.get_or` on negative and OOB indices (plain `get` fails fast under L-LAN-43)
+  if Collections.get_or([10, 20], -1) != nil or Collections.get_or([10, 20], 2) != nil or Collections.get_or([1.5, 2.5], -1) != nil or Collections.get_or([1.5, 2.5], 5) != nil
+    fail 'Collections.get_or OOB should return nil'
+  end
+  says 'get_oob_nil_ok'
+end

@@ -1,0 +1,1902 @@
+# Pure-Hey Zstandard frame compression and decompression with XXH64 checksum verification (RFC 8878).
+
+import 'stdlib:Checksums'
+import 'stdlib:Result'
+
+private fn zst_ll_base_table()
+  return [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512,
+    1024, 2048, 4096, 8192, 16384, 32768, 65536
+  ]
+end
+
+private fn zst_ll_extra_table()
+  return [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9,
+    10, 11, 12, 13, 14, 15, 16
+  ]
+end
+
+private fn zst_ml_base_table()
+  return [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
+    35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515,
+    1027, 2051, 4099, 8195, 16387, 32771, 65539
+  ]
+end
+
+private fn zst_ml_extra_table()
+  return [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9,
+    10, 11, 12, 13, 14, 15, 16
+  ]
+end
+
+private fn zst_make_tables()
+  return {
+    ll_base: zst_ll_base_table(),
+    ll_extra: zst_ll_extra_table(),
+    ml_base: zst_ml_base_table(),
+    ml_extra: zst_ml_extra_table()
+  }
+end
+
+private fn zst_ll_default_norm()
+  return [
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1
+  ]
+end
+
+private fn zst_of_default_norm()
+  return [
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1
+  ]
+end
+
+private fn zst_ml_default_norm()
+  return [
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1, -1, -1, -1
+  ]
+end
+
+private fn zst_empty_fse()
+  return {ok: false, sym: [], nb: [], base: [], tlog: 0, is_valid: false}
+end
+
+private fn zst_empty_huf()
+  return {ok: false, sym: [], nb: [], max_bits: 0, is_valid: false}
+end
+
+private fn zst_back_br_init(in_ints, start_off, byte_len)
+  if byte_len <= 0
+    return -1
+  end
+  let last = in_ints[start_off + byte_len - 1]
+  if last == 0
+    return -1
+  end
+  return (byte_len - 1) * 8 + Checksums.high_bit32(last)
+end
+
+private fn zst_back_br_read(in_ints, start_off, byte_len, bit_cursor, nbits)
+  if nbits == 0
+    return bit_cursor << 32
+  end
+  if nbits < 0 or nbits > 31 or bit_cursor < nbits
+    return -1
+  end
+  let new_cur = bit_cursor - nbits
+  let byte_idx = new_cur >> 3
+  let bit_off = new_cur & 7
+  let avail = byte_len - byte_idx
+  if avail > 5
+    set avail = 5
+  end
+  let raw = 0
+  let k = 0
+  while k < avail
+    set raw = raw | (in_ints[start_off + byte_idx + k] << (k * 8))
+    set k = k + 1
+  end
+  let val = (raw >> bit_off) & ((1 << nbits) - 1)
+  return (new_cur << 32) | val
+end
+
+private fn zst_fse_place_low_prob(norm, max_sym, table_size)
+  let sym_arr = Checksums.fill_ints(table_size, 0)
+  let symbol_next = Checksums.fill_ints(max_sym + 1, 0)
+  let high_threshold = table_size - 1
+  let total = 0
+  let s = 0
+  while s <= max_sym
+    let nv = norm[s]
+    if nv == -1
+      if total + 1 > table_size
+        return {ok: false, sym: [], next: [], high: 0}
+      end
+      set sym_arr = put(sym_arr, high_threshold, s)
+      set high_threshold = high_threshold - 1
+      set symbol_next = put(symbol_next, s, 1)
+      set total = total + 1
+    elsif nv > 0
+      set total = total + nv
+    elsif nv < -1
+      return {ok: false, sym: [], next: [], high: 0}
+    end
+    set s = s + 1
+  end
+  if total != table_size
+    return {ok: false, sym: [], next: [], high: 0}
+  end
+  return {ok: true, sym: sym_arr, next: symbol_next, high: high_threshold}
+end
+
+private fn zst_fse_spread_syms(sym_in, next_in, norm, max_sym, high_threshold, step, table_mask)
+  let sym_arr = sym_in
+  let symbol_next = next_in
+  let pos = 0
+  let s = 0
+  while s <= max_sym
+    let nv = norm[s]
+    if nv > 0
+      set symbol_next = put(symbol_next, s, nv)
+      let i = 0
+      while i < nv
+        set sym_arr = put(sym_arr, pos, s)
+        set pos = (pos + step) & table_mask
+        while pos > high_threshold
+          set pos = (pos + step) & table_mask
+        end
+        set i = i + 1
+      end
+    end
+    set s = s + 1
+  end
+  return {ok: pos == 0, sym: sym_arr, next: symbol_next}
+end
+
+private fn zst_build_fse_table(norm, max_sym, table_log)
+  if table_log < 5 or table_log > 9 or max_sym >= 256
+    return zst_empty_fse()
+  end
+  let table_size = 1 << table_log
+  let table_mask = table_size - 1
+  let step = (table_size >> 1) + (table_size >> 3) + 3
+  let lp = zst_fse_place_low_prob(norm, max_sym, table_size)
+  if !lp.ok
+    return zst_empty_fse()
+  end
+  let sp = zst_fse_spread_syms(lp.sym, lp.next, norm, max_sym, lp.high, step, table_mask)
+  if !sp.ok
+    return zst_empty_fse()
+  end
+  let sym_arr = sp.sym
+  let symbol_next = sp.next
+  let nb_arr = Checksums.fill_ints(table_size, 0)
+  let base_arr = Checksums.fill_ints(table_size, 0)
+  let u = 0
+  while u < table_size
+    let sym = sym_arr[u]
+    let next_st = symbol_next[sym]
+    set symbol_next = put(symbol_next, sym, next_st + 1)
+    let nb = table_log - Checksums.high_bit32(next_st)
+    if nb < 0 or nb > table_log
+      return zst_empty_fse()
+    end
+    set nb_arr = put(nb_arr, u, nb)
+    set base_arr = put(base_arr, u, (next_st << nb) - table_size)
+    set u = u + 1
+  end
+  return {ok: true, sym: sym_arr, nb: nb_arr, base: base_arr, tlog: table_log, is_valid: true}
+end
+
+private fn zst_build_fse_rle(sym)
+  return {ok: true, sym: [sym], nb: [0], base: [0], tlog: 0, is_valid: true}
+end
+
+private fn zst_read_fse_varbits(in_ints, start_off, src_len, total_bits, bit_pos, remaining)
+  let nb_bits = Checksums.high_bit32(remaining) + 1
+  let low_bits_n = nb_bits - 1
+  if bit_pos + low_bits_n > total_bits
+    return -1
+  end
+  let b_idx = bit_pos >> 3
+  let b_off = bit_pos & 7
+  let avail = src_len - b_idx
+  if avail > 4
+    set avail = 4
+  end
+  let raw = 0
+  let k = 0
+  while k < avail
+    set raw = raw | (in_ints[start_off + b_idx + k] << (k * 8))
+    set k = k + 1
+  end
+  let peek = raw >> b_off
+  let threshold = (1 << nb_bits) - 1 - remaining
+  let low = 0
+  if low_bits_n > 0
+    set low = peek & ((1 << low_bits_n) - 1)
+  end
+  if low < threshold
+    return ((bit_pos + low_bits_n) << 16) | low
+  end
+  if bit_pos + nb_bits > total_bits
+    return -1
+  end
+  let full = peek & ((1 << nb_bits) - 1)
+  if full >= (1 << low_bits_n)
+    set full = full - threshold
+  end
+  return ((bit_pos + nb_bits) << 16) | full
+end
+
+private fn zst_read_fse_zero_repeat(norm_in, sym_in, bit_pos_in, in_ints, start_off, src_len, total_bits, max_sym)
+  let norm = put(norm_in, sym_in, 0)
+  let sym = sym_in + 1
+  let bit_pos = bit_pos_in
+  let zloop = true
+  while zloop
+    if bit_pos + 2 > total_bits
+      return {ok: false, norm: norm, sym: sym, bit_pos: bit_pos}
+    end
+    let zb = bit_pos >> 3
+    let zo = bit_pos & 7
+    let zraw = in_ints[start_off + zb]
+    if zb + 1 < src_len
+      set zraw = zraw | (in_ints[start_off + zb + 1] << 8)
+    end
+    let rep = (zraw >> zo) & 3
+    set bit_pos = bit_pos + 2
+    let r = 0
+    while r < rep
+      if sym <= max_sym
+        set norm = put(norm, sym, 0)
+      end
+      set sym = sym + 1
+      set r = r + 1
+    end
+    if rep < 3
+      set zloop = false
+    end
+  end
+  return {ok: true, norm: norm, sym: sym, bit_pos: bit_pos}
+end
+
+private fn zst_read_fse_norm(in_ints, start_off, src_len, max_symbol_allowed, max_log_allowed)
+  if src_len <= 0
+    return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+  end
+  let total_bits = src_len * 8
+  if total_bits < 4
+    return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+  end
+  let accuracy_log = (in_ints[start_off] & 15) + 5
+  if accuracy_log > max_log_allowed
+    return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+  end
+  let norm = Checksums.fill_ints(max_symbol_allowed + 1, 0)
+  let bit_pos = 4
+  let remaining = (1 << accuracy_log) + 1
+  let sym = 0
+  while remaining > 1 and sym <= max_symbol_allowed
+    let vb = zst_read_fse_varbits(in_ints, start_off, src_len, total_bits, bit_pos, remaining)
+    if vb < 0
+      return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+    end
+    set bit_pos = vb >> 16
+    let cval = (vb & 65535) - 1
+    if cval == -1
+      set remaining = remaining - 1
+      set norm = put(norm, sym, -1)
+      set sym = sym + 1
+    elsif cval > 0
+      if cval >= remaining
+        return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+      end
+      set remaining = remaining - cval
+      set norm = put(norm, sym, cval)
+      set sym = sym + 1
+    else
+      let zr = zst_read_fse_zero_repeat(norm, sym, bit_pos, in_ints, start_off, src_len, total_bits, max_symbol_allowed)
+      if !zr.ok
+        return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+      end
+      set sym = zr.sym
+      set bit_pos = zr.bit_pos
+      set norm = zr.norm
+    end
+  end
+  if remaining != 1 or sym - 1 > max_symbol_allowed
+    return {ok: false, norm: [], max_sym: 0, tlog: 0, used: 0}
+  end
+  return {ok: true, norm: norm, max_sym: sym - 1, tlog: accuracy_log, used: (bit_pos + 7) >> 3}
+end
+
+private fn zst_read_huf_direct_weights(in_ints, start_off, src_len, hdr)
+  let num_weights = hdr - 127
+  let payload_bytes = (num_weights + 1) >> 1
+  if 1 + payload_bytes > src_len
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let weights = Checksums.fill_ints(256, 0)
+  let i = 0
+  while i < num_weights
+    let b = in_ints[start_off + 1 + (i >> 1)]
+    if (i & 1) == 0
+      set weights = put(weights, i, b >> 4)
+    else
+      set weights = put(weights, i, b & 15)
+    end
+    set i = i + 1
+  end
+  return {ok: true, weights: weights, num_w: num_weights, used: 1 + payload_bytes}
+end
+
+private fn zst_decode_huf_fse_loop(wfse, in_ints, bs_off, bs_len, bcur_in, st1_in, st2_in)
+  let w_sym = wfse.sym
+  let w_nb = wfse.nb
+  let w_base = wfse.base
+  let weights = Checksums.fill_ints(256, 0)
+  let num_weights = 0
+  let bcur = bcur_in
+  let cur_st = st1_in
+  let other_st = st2_in
+  while true
+    if num_weights >= 255
+      return {ok: false, weights: [], num_w: 0}
+    end
+    set weights = put(weights, num_weights, w_sym[cur_st])
+    set num_weights = num_weights + 1
+    let nb = w_nb[cur_st]
+    if bcur < nb
+      if num_weights >= 255
+        return {ok: false, weights: [], num_w: 0}
+      end
+      set weights = put(weights, num_weights, w_sym[other_st])
+      return {ok: true, weights: weights, num_w: num_weights + 1}
+    end
+    let rd = zst_back_br_read(in_ints, bs_off, bs_len, bcur, nb)
+    if rd < 0
+      return {ok: false, weights: [], num_w: 0}
+    end
+    let next_st = w_base[cur_st] + (rd & 4294967295)
+    set bcur = rd >> 32
+    set cur_st = other_st
+    set other_st = next_st
+  end
+  return {ok: false, weights: [], num_w: 0}
+end
+
+private fn zst_read_huf_fse_weights(in_ints, start_off, src_len, comp_size)
+  if comp_size == 0 or 1 + comp_size > src_len
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let fse_off = start_off + 1
+  let fnr = zst_read_fse_norm(in_ints, fse_off, comp_size, 12, 6)
+  if !fnr.ok or fnr.used >= comp_size
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let wfse = zst_build_fse_table(fnr.norm, fnr.max_sym, fnr.tlog)
+  if !wfse.ok
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let bs_off = fse_off + fnr.used
+  let bs_len = comp_size - fnr.used
+  let bcur = zst_back_br_init(in_ints, bs_off, bs_len)
+  if bcur < 0
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let r1 = zst_back_br_read(in_ints, bs_off, bs_len, bcur, wfse.tlog)
+  if r1 < 0
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let r2 = zst_back_br_read(in_ints, bs_off, bs_len, r1 >> 32, wfse.tlog)
+  if r2 < 0
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  let dec = zst_decode_huf_fse_loop(wfse, in_ints, bs_off, bs_len, r2 >> 32, r1 & 4294967295, r2 & 4294967295)
+  if !dec.ok
+    return {ok: false, weights: [], num_w: 0, used: 0}
+  end
+  return {ok: true, weights: dec.weights, num_w: dec.num_w, used: 1 + comp_size}
+end
+
+private fn zst_fill_huf_slots(weights, num_syms, rank_idx_in, max_bits, total_space)
+  let rank_idx = rank_idx_in
+  let h_sym = Checksums.fill_ints(total_space, 0)
+  let h_nb = Checksums.fill_ints(total_space, 0)
+  let s = 0
+  while s < num_syms
+    let sw = weights[s]
+    if sw > 0
+      let len_slots = 1 << (sw - 1)
+      let nb = max_bits + 1 - sw
+      let st_idx = rank_idx[sw]
+      let k = 0
+      while k < len_slots
+        set h_sym = put(h_sym, st_idx + k, s)
+        set h_nb = put(h_nb, st_idx + k, nb)
+        set k = k + 1
+      end
+      set rank_idx = put(rank_idx, sw, st_idx + len_slots)
+    end
+    set s = s + 1
+  end
+  return {ok: true, sym: h_sym, nb: h_nb, max_bits: max_bits, is_valid: true}
+end
+
+private fn zst_build_huf_from_weights(weights_in, num_weights, total_hdr_bytes)
+  let weights = weights_in
+  let weight_sum = 0
+  let rank_count = Checksums.fill_ints(13, 0)
+  let i = 0
+  while i < num_weights
+    let w = weights[i]
+    if w > 11
+      return {ok: false, huf: zst_empty_huf(), used: 0}
+    end
+    if w > 0
+      set rank_count = put(rank_count, w, rank_count[w] + 1)
+      set weight_sum = weight_sum + (1 << (w - 1))
+    end
+    set i = i + 1
+  end
+  if weight_sum == 0
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  let max_bits = Checksums.high_bit32(weight_sum) + 1
+  if max_bits > 11
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  let total_space = 1 << max_bits
+  let left_over = total_space - weight_sum
+  if left_over <= 0 or (left_over & (left_over - 1)) != 0
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  let last_w = Checksums.high_bit32(left_over) + 1
+  set weights = put(weights, num_weights, last_w)
+  set rank_count = put(rank_count, last_w, rank_count[last_w] + 1)
+  let rank_idx = Checksums.fill_ints(14, 0)
+  let w = 1
+  while w <= max_bits
+    set rank_idx = put(rank_idx, w + 1, rank_idx[w] + rank_count[w] * (1 << (w - 1)))
+    set w = w + 1
+  end
+  if rank_idx[max_bits + 1] != total_space
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  let huf = zst_fill_huf_slots(weights, num_weights + 1, rank_idx, max_bits, total_space)
+  return {ok: true, huf: huf, used: total_hdr_bytes}
+end
+
+private fn zst_read_huf_table(in_ints, start_off, src_len)
+  if src_len < 1
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  let hdr = in_ints[start_off]
+  let wr = nil
+  if hdr >= 128
+    set wr = zst_read_huf_direct_weights(in_ints, start_off, src_len, hdr)
+  else
+    set wr = zst_read_huf_fse_weights(in_ints, start_off, src_len, hdr)
+  end
+  if !wr.ok
+    return {ok: false, huf: zst_empty_huf(), used: 0}
+  end
+  return zst_build_huf_from_weights(wr.weights, wr.num_w, wr.used)
+end
+
+private fn zst_huf_decode_stream(huf, in_ints, start_off, src_len, lits_in, regen_len)
+  let bcur = zst_back_br_init(in_ints, start_off, src_len)
+  if bcur < 0
+    return {ok: false, lits: lits_in}
+  end
+  let max_b = huf.max_bits
+  let h_sym = huf.sym
+  let h_nb = huf.nb
+  let lits = lits_in
+  let i = 0
+  while i < regen_len
+    if bcur <= 0
+      return {ok: false, lits: lits}
+    end
+    let saved = bcur
+    let peek = 0
+    if bcur >= max_b
+      let rd = zst_back_br_read(in_ints, start_off, src_len, bcur, max_b)
+      if rd < 0
+        return {ok: false, lits: lits}
+      end
+      set peek = rd & 4294967295
+    else
+      let rd = zst_back_br_read(in_ints, start_off, src_len, bcur, bcur)
+      if rd < 0
+        return {ok: false, lits: lits}
+      end
+      set peek = (rd & 4294967295) << (max_b - bcur)
+    end
+    let enb = h_nb[peek]
+    if enb == 0 or enb > saved
+      return {ok: false, lits: lits}
+    end
+    set bcur = saved - enb
+    set lits = push(lits, h_sym[peek])
+    set i = i + 1
+  end
+  return {ok: bcur == 0, lits: lits}
+end
+
+private fn zst_parse_lit_header(in_ints, block_start, block_len, max_block_regen)
+  let lhdr0 = in_ints[block_start]
+  let ltype = lhdr0 & 3
+  let sfmt = (lhdr0 >> 2) & 3
+  let pos = 0
+  let regen = 0
+  let comp = 0
+  let streams = 1
+  if ltype == 0 or ltype == 1
+    if (sfmt & 1) == 0
+      set regen = lhdr0 >> 3
+      set pos = 1
+    elsif sfmt == 1
+      if block_len < 2
+        return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: truncated literals header'}
+      end
+      set regen = (lhdr0 >> 4) | (in_ints[block_start + 1] << 4)
+      set pos = 2
+    else
+      if block_len < 3
+        return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: truncated literals header'}
+      end
+      set regen = (lhdr0 >> 4) | (in_ints[block_start + 1] << 4) | (in_ints[block_start + 2] << 12)
+      set pos = 3
+    end
+  else
+    return zst_parse_huf_lit_header(in_ints, block_start, block_len, ltype, sfmt, max_block_regen)
+  end
+  if regen > max_block_regen
+    return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: literals size exceeds block maximum'}
+  end
+  return {ok: true, ltype: ltype, regen: regen, comp: comp, streams: streams, pos: pos, error: ''}
+end
+
+private fn zst_parse_huf_lit_header(in_ints, block_start, block_len, ltype, sfmt, max_block_regen)
+  let pos = 0
+  let regen = 0
+  let comp = 0
+  let streams = 4
+  if sfmt == 0 or sfmt == 1
+    if block_len < 3
+      return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: truncated Huffman literals header'}
+    end
+    let both = Checksums.read_le24(in_ints, block_start)
+    set regen = (both >> 4) & 1023
+    set comp = (both >> 14) & 1023
+    if sfmt == 0
+      set streams = 1
+    end
+    set pos = 3
+  elsif sfmt == 2
+    if block_len < 4
+      return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: truncated Huffman literals header'}
+    end
+    let both = Checksums.read_le32(in_ints, block_start)
+    set regen = (both >> 4) & 16383
+    set comp = (both >> 18) & 16383
+    set pos = 4
+  else
+    if block_len < 5
+      return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: truncated Huffman literals header'}
+    end
+    set regen = (in_ints[block_start] >> 4) | (in_ints[block_start + 1] << 4) | ((in_ints[block_start + 2] & 63) << 12)
+    set comp = (in_ints[block_start + 2] >> 6) | (in_ints[block_start + 3] << 2) | (in_ints[block_start + 4] << 10)
+    set pos = 5
+  end
+  if regen > max_block_regen
+    return {ok: false, ltype: 0, regen: 0, comp: 0, streams: 1, pos: 0, error: 'zstd: literals size exceeds block maximum'}
+  end
+  return {ok: true, ltype: ltype, regen: regen, comp: comp, streams: streams, pos: pos, error: ''}
+end
+
+private fn zst_decode_4stream_huf(huf_tbl, in_ints, loff, lrem, lit_regen_size)
+  if lrem < 10 or lit_regen_size < 4
+    return {ok: false, lits: [], error: 'zstd: invalid 4-stream Huffman jump table'}
+  end
+  let s1 = Checksums.read_le16(in_ints, loff)
+  let s2 = Checksums.read_le16(in_ints, loff + 2)
+  let s3 = Checksums.read_le16(in_ints, loff + 4)
+  if s1 == 0 or s2 == 0 or s3 == 0 or 6 + s1 + s2 + s3 >= lrem
+    return {ok: false, lits: [], error: 'zstd: 4-stream Huffman sizes overflow'}
+  end
+  let s4 = lrem - 6 - s1 - s2 - s3
+  let rchunk = (lit_regen_size + 3) >> 2
+  if rchunk * 3 > lit_regen_size
+    return {ok: false, lits: [], error: 'zstd: invalid 4-stream regenerated split'}
+  end
+  let r4 = lit_regen_size - rchunk * 3
+  let p1 = loff + 6
+  let d1 = zst_huf_decode_stream(huf_tbl, in_ints, p1, s1, [], rchunk)
+  if !d1.ok
+    return {ok: false, lits: [], error: 'zstd: corrupt 4-stream Huffman literals'}
+  end
+  let d2 = zst_huf_decode_stream(huf_tbl, in_ints, p1 + s1, s2, d1.lits, rchunk)
+  if !d2.ok
+    return {ok: false, lits: [], error: 'zstd: corrupt 4-stream Huffman literals'}
+  end
+  let d3 = zst_huf_decode_stream(huf_tbl, in_ints, p1 + s1 + s2, s3, d2.lits, rchunk)
+  if !d3.ok
+    return {ok: false, lits: [], error: 'zstd: corrupt 4-stream Huffman literals'}
+  end
+  let d4 = zst_huf_decode_stream(huf_tbl, in_ints, p1 + s1 + s2 + s3, s4, d3.lits, r4)
+  if !d4.ok
+    return {ok: false, lits: [], error: 'zstd: corrupt 4-stream Huffman literals'}
+  end
+  return {ok: true, lits: d4.lits, error: ''}
+end
+
+private fn zst_decode_literals_section(huf_in, in_ints, block_start, block_len, max_block_regen)
+  let huf_tbl = huf_in
+  let lh = zst_parse_lit_header(in_ints, block_start, block_len, max_block_regen)
+  if !lh.ok
+    return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: lh.error}
+  end
+  let ltype = lh.ltype
+  let regen = lh.regen
+  let pos = lh.pos
+  if ltype == 0
+    if block_len - pos < regen
+      return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: truncated raw literals'}
+    end
+    let lits = []
+    let k = 0
+    while k < regen
+      set lits = push(lits, in_ints[block_start + pos + k])
+      set k = k + 1
+    end
+    return {ok: true, lits: lits, regen: regen, huf: huf_tbl, pos: pos + regen, error: ''}
+  elsif ltype == 1
+    if block_len - pos < 1
+      return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: truncated RLE literals'}
+    end
+    return {ok: true, lits: Checksums.fill_ints(regen, in_ints[block_start + pos]), regen: regen, huf: huf_tbl, pos: pos + 1, error: ''}
+  end
+  return zst_decode_huf_literals(huf_tbl, in_ints, block_start, block_len, lh)
+end
+
+private fn zst_decode_huf_literals(huf_in, in_ints, block_start, block_len, lh)
+  let huf_tbl = huf_in
+  let pos = lh.pos
+  let comp = lh.comp
+  let regen = lh.regen
+  if block_len - pos < comp or comp == 0
+    return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: truncated compressed literals'}
+  end
+  let loff = block_start + pos
+  let lrem = comp
+  if lh.ltype == 2
+    let tr = zst_read_huf_table(in_ints, loff, lrem)
+    if !tr.ok or tr.used >= lrem
+      return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: invalid Huffman tree description'}
+    end
+    set huf_tbl = tr.huf
+    set loff = loff + tr.used
+    set lrem = lrem - tr.used
+  elsif !huf_tbl.is_valid
+    return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: treeless literals without prior Huffman table'}
+  end
+  if lh.streams == 1
+    let dec1 = zst_huf_decode_stream(huf_tbl, in_ints, loff, lrem, [], regen)
+    if !dec1.ok
+      return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: 'zstd: invalid 1-stream Huffman literals'}
+    end
+    return {ok: true, lits: dec1.lits, regen: regen, huf: huf_tbl, pos: pos + comp, error: ''}
+  end
+  let dec4 = zst_decode_4stream_huf(huf_tbl, in_ints, loff, lrem, regen)
+  if !dec4.ok
+    return {ok: false, lits: [], regen: 0, huf: huf_tbl, pos: 0, error: dec4.error}
+  end
+  return {ok: true, lits: dec4.lits, regen: regen, huf: huf_tbl, pos: pos + comp, error: ''}
+end
+
+private fn zst_parse_seq_count(in_ints, block_start, block_len, pos_in)
+  if pos_in >= block_len
+    return {ok: false, num_seq: 0, pos: pos_in, error: 'zstd: missing sequences section header'}
+  end
+  let s0 = in_ints[block_start + pos_in]
+  let pos = pos_in + 1
+  if s0 == 0
+    if pos != block_len
+      return {ok: false, num_seq: 0, pos: pos, error: 'zstd: trailing bytes after 0-sequence header'}
+    end
+    return {ok: true, num_seq: 0, pos: pos, error: ''}
+  elsif s0 < 128
+    return {ok: true, num_seq: s0, pos: pos, error: ''}
+  elsif s0 < 255
+    if pos >= block_len
+      return {ok: false, num_seq: 0, pos: pos, error: 'zstd: truncated sequence count'}
+    end
+    return {ok: true, num_seq: ((s0 - 128) << 8) + in_ints[block_start + pos], pos: pos + 1, error: ''}
+  end
+  if block_len - pos < 2
+    return {ok: false, num_seq: 0, pos: pos, error: 'zstd: truncated 3-byte sequence count'}
+  end
+  let n = in_ints[block_start + pos] + (in_ints[block_start + pos + 1] << 8) + 32512
+  return {ok: true, num_seq: n, pos: pos + 2, error: ''}
+end
+
+private fn zst_select_seq_fse(mode, def_norm, def_max, def_log, max_sym, max_log, prev_tbl, in_ints, block_start, block_len, pos, tag)
+  if mode == 0
+    return {ok: true, tbl: zst_build_fse_table(def_norm, def_max, def_log), pos: pos, error: ''}
+  elsif mode == 1
+    if pos >= block_len or in_ints[block_start + pos] > max_sym
+      return {ok: false, tbl: prev_tbl, pos: pos, error: 'zstd: invalid RLE ' + tag + ' symbol'}
+    end
+    return {ok: true, tbl: zst_build_fse_rle(in_ints[block_start + pos]), pos: pos + 1, error: ''}
+  elsif mode == 2
+    let fnr = zst_read_fse_norm(in_ints, block_start + pos, block_len - pos, max_sym, max_log)
+    if !fnr.ok
+      return {ok: false, tbl: prev_tbl, pos: pos, error: 'zstd: invalid FSE ' + tag + ' table'}
+    end
+    let built = zst_build_fse_table(fnr.norm, fnr.max_sym, fnr.tlog)
+    if !built.ok
+      return {ok: false, tbl: prev_tbl, pos: pos, error: 'zstd: invalid FSE ' + tag + ' table'}
+    end
+    return {ok: true, tbl: built, pos: pos + fnr.used, error: ''}
+  end
+  if !prev_tbl.is_valid
+    return {ok: false, tbl: prev_tbl, pos: pos, error: 'zstd: repeat ' + tag + ' mode without prior table'}
+  end
+  return {ok: true, tbl: prev_tbl, pos: pos, error: ''}
+end
+
+private fn zst_decode_seq_tables(ll_in, of_in, ml_in, in_ints, block_start, block_len, pos_in)
+  if pos_in >= block_len
+    return {ok: false, ll: ll_in, of_tbl: of_in, ml: ml_in, pos: pos_in, error: 'zstd: invalid sequence compression modes'}
+  end
+  let modes = in_ints[block_start + pos_in]
+  let pos = pos_in + 1
+  if (modes & 3) != 0
+    return {ok: false, ll: ll_in, of_tbl: of_in, ml: ml_in, pos: pos, error: 'zstd: reserved sequence mode bits set'}
+  end
+  let r_ll = zst_select_seq_fse((modes >> 6) & 3, zst_ll_default_norm(), 35, 6, 35, 9, ll_in, in_ints, block_start, block_len, pos, 'LL')
+  if !r_ll.ok
+    return {ok: false, ll: ll_in, of_tbl: of_in, ml: ml_in, pos: pos, error: r_ll.error}
+  end
+  let r_of = zst_select_seq_fse((modes >> 4) & 3, zst_of_default_norm(), 28, 5, 31, 8, of_in, in_ints, block_start, block_len, r_ll.pos, 'OF')
+  if !r_of.ok
+    return {ok: false, ll: r_ll.tbl, of_tbl: of_in, ml: ml_in, pos: pos, error: r_of.error}
+  end
+  let r_ml = zst_select_seq_fse((modes >> 2) & 3, zst_ml_default_norm(), 52, 6, 52, 9, ml_in, in_ints, block_start, block_len, r_of.pos, 'ML')
+  if !r_ml.ok
+    return {ok: false, ll: r_ll.tbl, of_tbl: r_of.tbl, ml: ml_in, pos: pos, error: r_ml.error}
+  end
+  if r_ml.pos >= block_len
+    return {ok: false, ll: r_ll.tbl, of_tbl: r_of.tbl, ml: r_ml.tbl, pos: r_ml.pos, error: 'zstd: empty sequence bitstream'}
+  end
+  return {ok: true, ll: r_ll.tbl, of_tbl: r_of.tbl, ml: r_ml.tbl, pos: r_ml.pos, error: ''}
+end
+
+private fn zst_resolve_seq_offset(sq_in, offset_val, ll_len)
+  let sq = sq_in
+  let rep0 = sq[4]
+  let rep1 = sq[5]
+  let rep2 = sq[6]
+  let actual = 0
+  if offset_val > 3
+    set actual = offset_val - 3
+    set rep2 = rep1
+    set rep1 = rep0
+    set rep0 = actual
+  elsif ll_len == 0
+    if offset_val == 1
+      set actual = rep1
+      set rep1 = rep0
+      set rep0 = actual
+    elsif offset_val == 2
+      set actual = rep2
+      set rep2 = rep1
+      set rep1 = rep0
+      set rep0 = actual
+    else
+      if rep0 <= 1
+        return put(sq, 0, -4)
+      end
+      set actual = rep0 - 1
+      set rep2 = rep1
+      set rep1 = rep0
+      set rep0 = actual
+    end
+  else
+    if offset_val == 1
+      set actual = rep0
+    elsif offset_val == 2
+      set actual = rep1
+      set rep1 = rep0
+      set rep0 = actual
+    else
+      set actual = rep2
+      set rep2 = rep1
+      set rep1 = rep0
+      set rep0 = actual
+    end
+  end
+  set sq = put(sq, 4, rep0)
+  set sq = put(sq, 5, rep1)
+  set sq = put(sq, 6, rep2)
+  return put(sq, 9, actual)
+end
+
+private fn zst_update_fse_states(sq_in, bcur, ll_st, of_st, ml_st, in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t)
+  let sq = sq_in
+  let u1 = zst_back_br_read(in_ints, sbs_off, sbs_len, bcur, ll_t.nb[ll_st])
+  if u1 < 0
+    return put(sq, 0, -3)
+  end
+  let u2 = zst_back_br_read(in_ints, sbs_off, sbs_len, u1 >> 32, ml_t.nb[ml_st])
+  if u2 < 0
+    return put(sq, 0, -3)
+  end
+  let u3 = zst_back_br_read(in_ints, sbs_off, sbs_len, u2 >> 32, of_t.nb[of_st])
+  if u3 < 0
+    return put(sq, 0, -3)
+  end
+  set sq = put(sq, 0, u3 >> 32)
+  set sq = put(sq, 1, ll_t.base[ll_st] + (u1 & 4294967295))
+  set sq = put(sq, 2, of_t.base[of_st] + (u3 & 4294967295))
+  return put(sq, 3, ml_t.base[ml_st] + (u2 & 4294967295))
+end
+
+private fn zst_step_seq_bits(sq_in, is_not_last, in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t, tbls)
+  let sq = sq_in
+  let bcur = sq[0]
+  let ll_st = sq[1]
+  let of_st = sq[2]
+  let ml_st = sq[3]
+  let ll_code = ll_t.sym[ll_st]
+  let of_code = of_t.sym[of_st]
+  let ml_code = ml_t.sym[ml_st]
+  if ll_code > 35 or of_code > 31 or ml_code > 52
+    return put(sq, 0, -1)
+  end
+  let roa = zst_back_br_read(in_ints, sbs_off, sbs_len, bcur, of_code)
+  if roa < 0
+    return put(sq, 0, -2)
+  end
+  let rma = zst_back_br_read(in_ints, sbs_off, sbs_len, roa >> 32, tbls.ml_extra[ml_code])
+  if rma < 0
+    return put(sq, 0, -2)
+  end
+  let rla = zst_back_br_read(in_ints, sbs_off, sbs_len, rma >> 32, tbls.ll_extra[ll_code])
+  if rla < 0
+    return put(sq, 0, -2)
+  end
+  set bcur = rla >> 32
+  let offset_val = (1 << of_code) + (roa & 4294967295)
+  let ml_len = tbls.ml_base[ml_code] + (rma & 4294967295)
+  let ll_len = tbls.ll_base[ll_code] + (rla & 4294967295)
+  if is_not_last
+    set sq = zst_update_fse_states(sq, bcur, ll_st, of_st, ml_st, in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t)
+    if sq[0] < 0
+      return sq
+    end
+  else
+    set sq = put(sq, 0, bcur)
+  end
+  set sq = put(sq, 7, ll_len)
+  set sq = put(sq, 8, ml_len)
+  return zst_resolve_seq_offset(sq, offset_val, ll_len)
+end
+
+private fn zst_seq_step_err(code)
+  if code == -1
+    return 'zstd: sequence symbol out of range'
+  elsif code == -2
+    return 'zstd: truncated sequence extra bits'
+  elsif code == -3
+    return 'zstd: truncated FSE state update bits'
+  end
+  return 'zstd: invalid rep0 - 1 zero offset'
+end
+
+private fn zst_init_seq_state(in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t, rep)
+  let bcur = zst_back_br_init(in_ints, sbs_off, sbs_len)
+  if bcur < 0
+    return {ok: false, sq: [], error: 'zstd: invalid sequence bitstream padding'}
+  end
+  let r_ll = zst_back_br_read(in_ints, sbs_off, sbs_len, bcur, ll_t.tlog)
+  if r_ll < 0
+    return {ok: false, sq: [], error: 'zstd: truncated initial FSE states'}
+  end
+  let r_of = zst_back_br_read(in_ints, sbs_off, sbs_len, r_ll >> 32, of_t.tlog)
+  if r_of < 0
+    return {ok: false, sq: [], error: 'zstd: truncated initial FSE states'}
+  end
+  let r_ml = zst_back_br_read(in_ints, sbs_off, sbs_len, r_of >> 32, ml_t.tlog)
+  if r_ml < 0
+    return {ok: false, sq: [], error: 'zstd: truncated initial FSE states'}
+  end
+  let sq = [r_ml >> 32, r_ll & 4294967295, r_of & 4294967295, r_ml & 4294967295, rep[0], rep[1], rep[2], 0, 0, 0]
+  return {ok: true, sq: sq, error: ''}
+end
+
+private fn zst_execute_sequences(out_in, literals, lit_regen_size, num_seq, sq_in, in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t, limits, tbls)
+  let out = out_in
+  let sq = sq_in
+  let max_output = limits.max_output
+  let window_size = limits.window_size
+  let frame_out_start = limits.frame_out_start
+  let block_out_start = len(out)
+  let lit_pos = 0
+  let seq_i = 0
+  while seq_i < num_seq
+    set sq = zst_step_seq_bits(sq, seq_i + 1 < num_seq, in_ints, sbs_off, sbs_len, ll_t, of_t, ml_t, tbls)
+    if sq[0] < 0
+      return {ok: false, out: [], rep: [], error: zst_seq_step_err(sq[0])}
+    end
+    let ll_len = sq[7]
+    let ml_len = sq[8]
+    let actual_offset = sq[9]
+    if lit_pos + ll_len > lit_regen_size
+      return {ok: false, out: [], rep: [], error: 'zstd: literals_length exceeds regenerated literals'}
+    end
+    if len(out) + ll_len + ml_len > max_output
+      return {ok: false, out: [], rep: [], error: 'zstd: output exceeds max_output limit'}
+    end
+    let lk = 0
+    while lk < ll_len
+      set out = push(out, literals[lit_pos + lk])
+      set lk = lk + 1
+    end
+    set lit_pos = lit_pos + ll_len
+    let cur_out_len = len(out)
+    if actual_offset <= 0 or actual_offset > cur_out_len - frame_out_start or actual_offset > window_size
+      return {ok: false, out: [], rep: [], error: 'zstd: match offset exceeds frame history or window'}
+    end
+    let copy_src = cur_out_len - actual_offset
+    let mk = 0
+    while mk < ml_len
+      set out = push(out, out[copy_src + mk])
+      set mk = mk + 1
+    end
+    set seq_i = seq_i + 1
+  end
+  return zst_finish_seq_literals(out, literals, lit_pos, lit_regen_size, sq, block_out_start, limits)
+end
+
+private fn zst_finish_seq_literals(out_in, literals, lit_pos, lit_regen_size, sq, block_out_start, limits)
+  let out = out_in
+  if sq[0] != 0
+    return {ok: false, out: [], rep: [], error: 'zstd: unconsumed bits left in sequence bitstream'}
+  end
+  let rem_lit = lit_regen_size - lit_pos
+  if len(out) + rem_lit > limits.max_output
+    return {ok: false, out: [], rep: [], error: 'zstd: output exceeds max_output limit'}
+  end
+  let rk = 0
+  while rk < rem_lit
+    set out = push(out, literals[lit_pos + rk])
+    set rk = rk + 1
+  end
+  if len(out) - block_out_start > limits.max_block_regen
+    return {ok: false, out: [], rep: [], error: 'zstd: decompressed block exceeds maximum block size'}
+  end
+  return {ok: true, out: out, rep: [sq[4], sq[5], sq[6]], error: ''}
+end
+
+private fn zst_decode_compressed_block(st_in, in_ints, block_start, block_len, limits, out_in, tbls)
+  let out = out_in
+  if block_len < 2
+    return {ok: false, st: st_in, out: [], error: 'zstd: compressed block too short'}
+  end
+  let ld = zst_decode_literals_section(st_in.huf, in_ints, block_start, block_len, limits.max_block_regen)
+  if !ld.ok
+    return {ok: false, st: st_in, out: [], error: ld.error}
+  end
+  let huf_tbl = ld.huf
+  let literals = ld.lits
+  let lit_regen_size = ld.regen
+  let sc = zst_parse_seq_count(in_ints, block_start, block_len, ld.pos)
+  if !sc.ok
+    return {ok: false, st: st_in, out: [], error: sc.error}
+  end
+  if sc.num_seq == 0
+    if len(out) + lit_regen_size > limits.max_output
+      return {ok: false, st: st_in, out: [], error: 'zstd: output exceeds max_output limit'}
+    end
+    let k = 0
+    while k < lit_regen_size
+      set out = push(out, literals[k])
+      set k = k + 1
+    end
+    return {ok: true, st: {...st_in, huf: huf_tbl}, out: out, error: ''}
+  end
+  let dt = zst_decode_seq_tables(st_in.ll, st_in.of_tbl, st_in.ml, in_ints, block_start, block_len, sc.pos)
+  if !dt.ok
+    return {ok: false, st: st_in, out: [], error: dt.error}
+  end
+  let sbs_off = block_start + dt.pos
+  let sbs_len = block_len - dt.pos
+  let ini = zst_init_seq_state(in_ints, sbs_off, sbs_len, dt.ll, dt.of_tbl, dt.ml, st_in.rep)
+  if !ini.ok
+    return {ok: false, st: st_in, out: [], error: ini.error}
+  end
+  let ex = zst_execute_sequences(out, literals, lit_regen_size, sc.num_seq, ini.sq, in_ints, sbs_off, sbs_len, dt.ll, dt.of_tbl, dt.ml, limits, tbls)
+  if !ex.ok
+    return {ok: false, st: st_in, out: [], error: ex.error}
+  end
+  let next_st = {rep: ex.rep, huf: huf_tbl, ll: dt.ll, of_tbl: dt.of_tbl, ml: dt.ml}
+  return {ok: true, st: next_st, out: ex.out, error: ''}
+end
+
+private fn zst_ll_to_code(ll, ll_base)
+  if ll < 16
+    return ll
+  end
+  let c = 35
+  while c >= 16
+    if ll >= ll_base[c]
+      return c
+    end
+    set c = c - 1
+  end
+  return 16
+end
+
+private fn zst_ml_to_code(ml, ml_base)
+  if ml < 35
+    return ml - 3
+  end
+  let c = 52
+  while c >= 32
+    if ml >= ml_base[c]
+      return c
+    end
+    set c = c - 1
+  end
+  return 32
+end
+
+private fn zst_build_enc_state_map(dt, table_size, total_slots)
+  let u_map = Checksums.fill_ints(total_slots, 0)
+  let u = 0
+  while u < table_size
+    let s = dt.sym[u]
+    let base = dt.base[u]
+    let span = 1 << dt.nb[u]
+    let k = 0
+    while k < span
+      set u_map = put(u_map, s * table_size + base + k, u)
+      set k = k + 1
+    end
+    set u = u + 1
+  end
+  return u_map
+end
+
+private fn zst_build_predef_enc()
+  let ll_dt = zst_build_fse_table(zst_ll_default_norm(), 35, 6)
+  let of_dt = zst_build_fse_table(zst_of_default_norm(), 28, 5)
+  let ml_dt = zst_build_fse_table(zst_ml_default_norm(), 52, 6)
+  return {
+    ll_nb: ll_dt.nb, ll_bs: ll_dt.base, ll_u: zst_build_enc_state_map(ll_dt, 64, 2304),
+    of_nb: of_dt.nb, of_bs: of_dt.base, of_u: zst_build_enc_state_map(of_dt, 32, 928),
+    ml_nb: ml_dt.nb, ml_bs: ml_dt.base, ml_u: zst_build_enc_state_map(ml_dt, 64, 3392)
+  }
+end
+
+private fn zst_hash4(in_ints, pos)
+  let w_lo = in_ints[pos] | (in_ints[pos + 1] << 8)
+  let w_hi = in_ints[pos + 2] | (in_ints[pos + 3] << 8)
+  return (((w_lo * 2654435761) + ((w_hi * 31153) << 16)) >> 16) & 65535
+end
+
+private fn zst_cand_rep_off(r, ll_cur, rep0, rep1, rep2)
+  if ll_cur == 0
+    if r == 0
+      return rep1
+    elsif r == 1
+      return rep2
+    elsif rep0 > 1
+      return rep0 - 1
+    end
+    return 0
+  end
+  if r == 0
+    return rep0
+  elsif r == 1
+    return rep1
+  end
+  return rep2
+end
+
+private fn zst_find_best_rep(in_ints, pos, max_m, window_size, ll_cur, rep0, rep1, rep2)
+  let best_rep = -1
+  let best_rep_len = 0
+  let r = 0
+  while r < 3
+    let roff = zst_cand_rep_off(r, ll_cur, rep0, rep1, rep2)
+    if roff > 0 and roff <= pos and roff <= window_size
+      let cpos = pos - roff
+      if in_ints[cpos] == in_ints[pos] and in_ints[cpos + 1] == in_ints[pos + 1] and in_ints[cpos + 2] == in_ints[pos + 2]
+        let l = 3
+        while l < max_m and in_ints[cpos + l] == in_ints[pos + l]
+          set l = l + 1
+        end
+        if l > best_rep_len
+          set best_rep_len = l
+          set best_rep = r
+        end
+      end
+    end
+    set r = r + 1
+  end
+  if best_rep < 0
+    return 0
+  end
+  return (best_rep_len << 4) | (best_rep + 1)
+end
+
+private fn zst_find_hash_match(in_ints, pos, max_m, window_size, head, prev, prev_mask, max_chain, nice_len, best_rep_len, has_rep)
+  let best_len = 3
+  if best_rep_len >= 3
+    set best_len = best_rep_len
+  end
+  if best_len >= max_m or best_rep_len >= nice_len
+    return 0
+  end
+  let cur = head[zst_hash4(in_ints, pos)]
+  let chain = 0
+  let min_p = 0
+  if pos > window_size
+    set min_p = pos - window_size
+  end
+  let w0 = Checksums.read_le32(in_ints, pos)
+  let margin = 0
+  if has_rep
+    set margin = 1
+  end
+  let best_dist = 0
+  while cur >= 0 and cur >= min_p and chain < max_chain
+    set chain = chain + 1
+    let dist = pos - cur
+    if dist <= 268435452 and in_ints[cur + best_len] == in_ints[pos + best_len] and Checksums.read_le32(in_ints, cur) == w0
+      let l = 4
+      while l < max_m and in_ints[cur + l] == in_ints[pos + l]
+        set l = l + 1
+      end
+      if l > best_len + margin
+        set best_len = l
+        set best_dist = dist
+        if best_len >= nice_len or best_len == max_m
+          return (best_len << 32) | best_dist
+        end
+      end
+    end
+    let next_c = prev[cur & prev_mask]
+    if next_c >= cur
+      set cur = -1
+    else
+      set cur = next_c
+    end
+  end
+  if best_dist > 0 and best_len >= 4
+    return (best_len << 32) | best_dist
+  end
+  return 0
+end
+
+private fn zst_advance_enc_reps(reps_in, ll_cur, offset_val)
+  let reps = reps_in
+  let rep0 = reps[0]
+  let rep1 = reps[1]
+  let rep2 = reps[2]
+  if offset_val > 3
+    set reps = put(reps, 0, offset_val - 3)
+    set reps = put(reps, 1, rep0)
+    return put(reps, 2, rep1)
+  elsif ll_cur == 0
+    if offset_val == 1
+      set reps = put(reps, 0, rep1)
+      return put(reps, 1, rep0)
+    elsif offset_val == 2
+      set reps = put(reps, 0, rep2)
+      set reps = put(reps, 1, rep0)
+      return put(reps, 2, rep1)
+    end
+    set reps = put(reps, 0, rep0 - 1)
+    set reps = put(reps, 1, rep0)
+    return put(reps, 2, rep1)
+  end
+  if offset_val == 2
+    set reps = put(reps, 0, rep1)
+    return put(reps, 1, rep0)
+  elsif offset_val == 3
+    set reps = put(reps, 0, rep2)
+    set reps = put(reps, 1, rep0)
+    return put(reps, 2, rep1)
+  end
+  return reps
+end
+
+private fn zst_choose_seq_match(rp, hm)
+  if hm > 0
+    return ((hm >> 32) << 32) | ((hm & 4294967295) + 3)
+  elsif rp > 0
+    return ((rp >> 4) << 32) | (rp & 15)
+  end
+  return 0
+end
+
+private fn zst_collect_sequences(in_ints, block_start, block_len, window_size, rep_in, head_in, prev_in, prev_mask, max_chain, nice_len)
+  let head = head_in
+  let prev = prev_in
+  let reps = [rep_in[0], rep_in[1], rep_in[2]]
+  let lits = []
+  let seq_ll = []
+  let seq_ofv = []
+  let seq_ml = []
+  let anchor = block_start
+  let end_pos = block_start + block_len
+  let pos = block_start
+  while pos + 4 <= end_pos
+    let ll_cur = pos - anchor
+    let rp = zst_find_best_rep(in_ints, pos, end_pos - pos, window_size, ll_cur, reps[0], reps[1], reps[2])
+    let hm = zst_find_hash_match(in_ints, pos, end_pos - pos, window_size, head, prev, prev_mask, max_chain, nice_len, rp >> 4, rp > 0)
+    let h0 = zst_hash4(in_ints, pos)
+    set prev = put(prev, pos & prev_mask, head[h0])
+    set head = put(head, h0, pos)
+    let chosen = zst_choose_seq_match(rp, hm)
+    if chosen > 0
+      let mlen = chosen >> 32
+      let ofv = chosen & 4294967295
+      let lk = 0
+      while lk < ll_cur
+        set lits = push(lits, in_ints[anchor + lk])
+        set lk = lk + 1
+      end
+      set reps = zst_advance_enc_reps(reps, ll_cur, ofv)
+      set seq_ll = push(seq_ll, ll_cur)
+      set seq_ofv = push(seq_ofv, ofv)
+      set seq_ml = push(seq_ml, mlen)
+      let k = 1
+      while k < mlen
+        let p2 = pos + k
+        if p2 + 4 <= end_pos
+          let h2 = zst_hash4(in_ints, p2)
+          set prev = put(prev, p2 & prev_mask, head[h2])
+          set head = put(head, h2, p2)
+        end
+        set k = k + 1
+      end
+      set pos = pos + mlen
+      set anchor = pos
+    else
+      set pos = pos + 1
+    end
+  end
+  return {lits: lits, anchor: anchor, seq_ll: seq_ll, seq_ofv: seq_ofv, seq_ml: seq_ml, reps: reps, head: head, prev: prev}
+end
+
+private fn zst_emit_enc_lit_and_seq_hdr(lits_in, in_ints, anchor_in, end_pos, seq_n)
+  let lits = lits_in
+  let anchor = anchor_in
+  while anchor < end_pos
+    set lits = push(lits, in_ints[anchor])
+    set anchor = anchor + 1
+  end
+  let lit_n = len(lits)
+  let all_same = lit_n >= 4
+  let li = 1
+  while li < lit_n and all_same
+    if lits[li] != lits[0]
+      set all_same = false
+    end
+    set li = li + 1
+  end
+  let cblock = []
+  let ltype_bits = 0
+  if all_same
+    set ltype_bits = 1
+  end
+  if lit_n < 32
+    set cblock = push(cblock, ltype_bits | (lit_n << 3))
+  elsif lit_n < 4096
+    set cblock = push(cblock, ltype_bits | 4 | ((lit_n & 15) << 4))
+    set cblock = push(cblock, lit_n >> 4)
+  else
+    set cblock = push(cblock, ltype_bits | 12 | ((lit_n & 15) << 4))
+    set cblock = push(cblock, (lit_n >> 4) & 255)
+    set cblock = push(cblock, (lit_n >> 12) & 255)
+  end
+  if all_same
+    set cblock = push(cblock, lits[0])
+  else
+    let k = 0
+    while k < lit_n
+      set cblock = push(cblock, lits[k])
+      set k = k + 1
+    end
+  end
+  return zst_push_seq_count_hdr(cblock, seq_n)
+end
+
+private fn zst_push_seq_count_hdr(cblock_in, seq_n)
+  let cblock = cblock_in
+  if seq_n < 128
+    set cblock = push(cblock, seq_n)
+  elsif seq_n < 32512
+    set cblock = push(cblock, (seq_n >> 8) + 128)
+    set cblock = push(cblock, seq_n & 255)
+  else
+    let adj = seq_n - 32512
+    set cblock = push(cblock, 255)
+    set cblock = push(cblock, adj & 255)
+    set cblock = push(cblock, (adj >> 8) & 255)
+  end
+  return push(cblock, 0)
+end
+
+private fn zst_fse_step_pack(ll_c, ml_c, of_c, ll_st, ml_st, of_st, pe)
+  let u_of = pe.of_u[of_c * 32 + of_st]
+  let u_ml = pe.ml_u[ml_c * 64 + ml_st]
+  let u_ll = pe.ll_u[ll_c * 64 + ll_st]
+  let nb0 = pe.of_nb[u_of]
+  let nb1 = pe.ml_nb[u_ml]
+  let nb2 = pe.ll_nb[u_ll]
+  let bits = (of_st - pe.of_bs[u_of]) | ((ml_st - pe.ml_bs[u_ml]) << nb0) | ((ll_st - pe.ll_bs[u_ll]) << (nb0 + nb1))
+  return bits | ((nb0 + nb1 + nb2) << 18) | (u_of << 24) | (u_ml << 30) | (u_ll << 36)
+end
+
+private fn zst_flush_full_bytes(cblock_in, bitbuf_in, bitcnt_in)
+  let cblock = cblock_in
+  let bitbuf = bitbuf_in
+  let bitcnt = bitcnt_in
+  while bitcnt >= 8
+    set cblock = push(cblock, bitbuf & 255)
+    set bitbuf = bitbuf >> 8
+    set bitcnt = bitcnt - 8
+  end
+  return cblock
+end
+
+private fn zst_encode_seq_bitstream(cblock_in, seq_ll, seq_ofv, seq_ml, seq_n, pe, tbls)
+  let cblock = cblock_in
+  let bitbuf = 0
+  let bitcnt = 0
+  let ll_st = 0
+  let of_st = 0
+  let ml_st = 0
+  let rev = 0
+  while rev < seq_n
+    let idx = seq_n - 1 - rev
+    let sll = seq_ll[idx]
+    let sofv = seq_ofv[idx]
+    let sml = seq_ml[idx]
+    let ll_c = zst_ll_to_code(sll, tbls.ll_base)
+    let ml_c = zst_ml_to_code(sml, tbls.ml_base)
+    let of_c = Checksums.high_bit32(sofv)
+    if rev == 0
+      set ll_st = pe.ll_u[ll_c * 64]
+      set of_st = pe.of_u[of_c * 32]
+      set ml_st = pe.ml_u[ml_c * 64]
+    else
+      let pk = zst_fse_step_pack(ll_c, ml_c, of_c, ll_st, ml_st, of_st, pe)
+      set bitbuf = bitbuf | ((pk & 262143) << bitcnt)
+      set bitcnt = bitcnt + ((pk >> 18) & 31)
+      let sh0 = (bitcnt >> 3) << 3
+      set cblock = zst_flush_full_bytes(cblock, bitbuf, bitcnt)
+      set bitbuf = bitbuf >> sh0
+      set bitcnt = bitcnt - sh0
+      set of_st = (pk >> 24) & 63
+      set ml_st = (pk >> 30) & 63
+      set ll_st = (pk >> 36) & 63
+    end
+    let lle = tbls.ll_extra[ll_c]
+    set bitbuf = bitbuf | ((sll - tbls.ll_base[ll_c]) << bitcnt) | (((sml - tbls.ml_base[ml_c]) << lle) << bitcnt)
+    set bitcnt = bitcnt + lle + tbls.ml_extra[ml_c]
+    let sh1 = (bitcnt >> 3) << 3
+    set cblock = zst_flush_full_bytes(cblock, bitbuf, bitcnt)
+    set bitbuf = bitbuf >> sh1
+    set bitcnt = bitcnt - sh1
+    set bitbuf = bitbuf | ((sofv - (1 << of_c)) << bitcnt)
+    set bitcnt = bitcnt + of_c
+    let sh2 = (bitcnt >> 3) << 3
+    set cblock = zst_flush_full_bytes(cblock, bitbuf, bitcnt)
+    set bitbuf = bitbuf >> sh2
+    set bitcnt = bitcnt - sh2
+    set rev = rev + 1
+  end
+  return zst_flush_seq_tail(cblock, bitbuf, bitcnt, ml_st, of_st, ll_st)
+end
+
+private fn zst_flush_seq_tail(cblock_in, bitbuf_in, bitcnt_in, ml_st, of_st, ll_st)
+  let cblock = cblock_in
+  let tail_bits = ml_st | (of_st << 6) | (ll_st << 11) | (1 << 17)
+  let bitbuf = bitbuf_in | (tail_bits << bitcnt_in)
+  let bitcnt = bitcnt_in + 18
+  while bitcnt >= 8
+    set cblock = push(cblock, bitbuf & 255)
+    set bitbuf = bitbuf >> 8
+    set bitcnt = bitcnt - 8
+  end
+  if bitcnt > 0
+    set cblock = push(cblock, bitbuf & 255)
+  end
+  return cblock
+end
+
+private fn zst_encode_compressed_block(in_ints, block_start, block_len, window_size, rep_in, head_in, prev_in, prev_mask, max_chain, nice_len, pe, tbls)
+  let col = zst_collect_sequences(in_ints, block_start, block_len, window_size, rep_in, head_in, prev_in, prev_mask, max_chain, nice_len)
+  let seq_ll = col.seq_ll
+  let seq_ofv = col.seq_ofv
+  let seq_ml = col.seq_ml
+  let lits = col.lits
+  let anchor = col.anchor
+  let reps = col.reps
+  let head = col.head
+  let prev = col.prev
+  let seq_n = len(seq_ll)
+  if seq_n == 0
+    return {cblock: [], rep: rep_in, head: head, prev: prev}
+  end
+  let cblock = zst_emit_enc_lit_and_seq_hdr(lits, in_ints, anchor, block_start + block_len, seq_n)
+  set cblock = zst_encode_seq_bitstream(cblock, seq_ll, seq_ofv, seq_ml, seq_n, pe, tbls)
+  let out_rep = rep_in
+  if len(cblock) < block_len
+    set out_rep = reps
+  end
+  return {cblock: cblock, rep: out_rep, head: head, prev: prev}
+end
+
+private fn zst_parse_frame_fcs(in_ints, in_len, pos_in, fcs_flag, single_seg, max_output)
+  let pos = pos_in
+  if fcs_flag == 0
+    if !single_seg
+      return {ok: true, known: false, fcs: 0, pos: pos, error: ''}
+    end
+    if pos >= in_len
+      return {ok: false, known: false, fcs: 0, pos: pos, error: 'zstd: truncated FCS'}
+    end
+    return {ok: true, known: true, fcs: in_ints[pos], pos: pos + 1, error: ''}
+  elsif fcs_flag == 1
+    if in_len - pos < 2
+      return {ok: false, known: false, fcs: 0, pos: pos, error: 'zstd: truncated 2-byte FCS'}
+    end
+    return {ok: true, known: true, fcs: Checksums.read_le16(in_ints, pos) + 256, pos: pos + 2, error: ''}
+  elsif fcs_flag == 2
+    if in_len - pos < 4
+      return {ok: false, known: false, fcs: 0, pos: pos, error: 'zstd: truncated 4-byte FCS'}
+    end
+    return {ok: true, known: true, fcs: Checksums.read_le32(in_ints, pos), pos: pos + 4, error: ''}
+  end
+  if in_len - pos < 8
+    return {ok: false, known: false, fcs: 0, pos: pos, error: 'zstd: truncated 8-byte FCS'}
+  end
+  let fcs_lo = Checksums.read_le32(in_ints, pos)
+  let fcs_hi = Checksums.read_le32(in_ints, pos + 4)
+  if fcs_hi != 0 or fcs_lo > max_output
+    return {ok: false, known: false, fcs: 0, pos: pos, error: 'zstd: frame content size exceeds max_output limit'}
+  end
+  return {ok: true, known: true, fcs: fcs_lo, pos: pos + 8, error: ''}
+end
+
+private fn zst_parse_frame_header(in_ints, in_len, pos_in, cur_out_len, max_output)
+  if pos_in >= in_len
+    return {ok: false, hdr: nil, error: 'zstd: truncated frame header descriptor'}
+  end
+  let fhd = in_ints[pos_in]
+  let pos = pos_in + 1
+  if (fhd & 24) != 0
+    return {ok: false, hdr: nil, error: 'zstd: reserved frame header bits set'}
+  end
+  let single_seg = ((fhd >> 5) & 1) != 0
+  let window_size = 0
+  if !single_seg
+    if pos >= in_len
+      return {ok: false, hdr: nil, error: 'zstd: truncated window descriptor'}
+    end
+    let wd = in_ints[pos]
+    set pos = pos + 1
+    let wbase = 1 << (10 + (wd >> 3))
+    set window_size = wbase + (wbase >> 3) * (wd & 7)
+  end
+  let did_sizes = [0, 1, 2, 4]
+  let did_sz = did_sizes[fhd & 3]
+  if in_len - pos < did_sz
+    return {ok: false, hdr: nil, error: 'zstd: truncated dictionary ID'}
+  end
+  let dk = 0
+  while dk < did_sz
+    if in_ints[pos + dk] != 0
+      return {ok: false, hdr: nil, error: 'zstd: external dictionaries are not supported'}
+    end
+    set dk = dk + 1
+  end
+  set pos = pos + did_sz
+  let fc = zst_parse_frame_fcs(in_ints, in_len, pos, (fhd >> 6) & 3, single_seg, max_output)
+  if !fc.ok
+    return {ok: false, hdr: nil, error: fc.error}
+  end
+  if single_seg
+    set window_size = fc.fcs
+  end
+  if fc.known and (fc.fcs > max_output or cur_out_len > max_output - fc.fcs)
+    return {ok: false, hdr: nil, error: 'zstd: frame content size exceeds max_output limit'}
+  end
+  let hdr = {pos: fc.pos, window_size: window_size, fcs_known: fc.known, fcs: fc.fcs, has_checksum: ((fhd >> 2) & 1) != 0}
+  return {ok: true, hdr: hdr, error: ''}
+end
+
+private fn zst_append_raw_or_rle_block(out_in, in_ints, in_len, pos, btype, bsize, max_block_regen, max_output)
+  let out = out_in
+  if btype == 0
+    if bsize > max_block_regen or in_len - pos < bsize
+      return {ok: false, out: [], pos: pos, error: 'zstd: invalid or truncated raw block'}
+    end
+    if len(out) + bsize > max_output
+      return {ok: false, out: [], pos: pos, error: 'zstd: output exceeds max_output limit'}
+    end
+    let bk = 0
+    while bk < bsize
+      set out = push(out, in_ints[pos + bk])
+      set bk = bk + 1
+    end
+    return {ok: true, out: out, pos: pos + bsize, error: ''}
+  end
+  if bsize > max_block_regen or pos >= in_len
+    return {ok: false, out: [], pos: pos, error: 'zstd: invalid or truncated RLE block'}
+  end
+  if len(out) + bsize > max_output
+    return {ok: false, out: [], pos: pos, error: 'zstd: output exceeds max_output limit'}
+  end
+  let byte_val = in_ints[pos]
+  let bk = 0
+  while bk < bsize
+    set out = push(out, byte_val)
+    set bk = bk + 1
+  end
+  return {ok: true, out: out, pos: pos + 1, error: ''}
+end
+
+private fn zst_decode_frame_blocks(in_ints, in_len, hdr, out_in, max_output, tbls)
+  let out = out_in
+  let pos = hdr.pos
+  let frame_out_start = len(out)
+  let max_block_regen = 131072
+  if hdr.window_size < 131072
+    set max_block_regen = hdr.window_size
+  end
+  let limits = {max_block_regen: max_block_regen, window_size: hdr.window_size, frame_out_start: frame_out_start, max_output: max_output}
+  let st = {rep: [1, 4, 8], huf: zst_empty_huf(), ll: zst_empty_fse(), of_tbl: zst_empty_fse(), ml: zst_empty_fse()}
+  let last_block = false
+  while !last_block
+    if in_len - pos < 3
+      return {ok: false, out: [], pos: pos, error: 'zstd: truncated block header'}
+    end
+    let bh = Checksums.read_le24(in_ints, pos)
+    set pos = pos + 3
+    set last_block = (bh & 1) != 0
+    let btype = (bh >> 1) & 3
+    let bsize = bh >> 3
+    if btype == 0 or btype == 1
+      let rr = zst_append_raw_or_rle_block(out, in_ints, in_len, pos, btype, bsize, max_block_regen, max_output)
+      if !rr.ok
+        return rr
+      end
+      set pos = rr.pos
+      set out = rr.out
+    elsif btype == 2
+      if bsize > 131072 or in_len - pos < bsize
+        return {ok: false, out: [], pos: pos, error: 'zstd: invalid or truncated compressed block'}
+      end
+      let cb = zst_decode_compressed_block(st, in_ints, pos, bsize, limits, out, tbls)
+      if !cb.ok
+        return {ok: false, out: [], pos: pos, error: cb.error}
+      end
+      set st = cb.st
+      set out = cb.out
+      set pos = pos + bsize
+    else
+      return {ok: false, out: [], pos: pos, error: 'zstd: reserved block type 3'}
+    end
+  end
+  return zst_verify_frame_trailer(out, frame_out_start, hdr, in_ints, in_len, pos)
+end
+
+private fn zst_verify_frame_trailer(out_in, frame_out_start, hdr, in_ints, in_len, pos)
+  let out = out_in
+  let frame_out_len = len(out) - frame_out_start
+  if hdr.fcs_known and frame_out_len != hdr.fcs
+    return {ok: false, out: [], pos: pos, error: 'zstd: frame content size mismatch'}
+  end
+  if hdr.has_checksum
+    if in_len - pos < 4
+      return {ok: false, out: [], pos: pos, error: 'zstd: truncated content checksum'}
+    end
+    let expected = Checksums.read_le32(in_ints, pos)
+    if expected != Checksums.xxh64_low32_ints(out, frame_out_start, frame_out_len)
+      return {ok: false, out: [], pos: pos, error: 'zstd: XXH64 content checksum mismatch'}
+    end
+    return {ok: true, out: out, pos: pos + 4, error: ''}
+  end
+  return {ok: true, out: out, pos: pos, error: ''}
+end
+
+private fn zst_emit_frame_header(in_len)
+  let out = [40, 181, 47, 253]
+  let single_seg = in_len <= 131072
+  let fcs_flag = 2
+  if in_len <= 255 and single_seg
+    set fcs_flag = 0
+  elsif in_len >= 256 and in_len <= 65791
+    set fcs_flag = 1
+  elsif in_len > 4294967295
+    set fcs_flag = 3
+  end
+  let seg_bit = 0
+  if single_seg
+    set seg_bit = 32
+  end
+  set out = push(out, (fcs_flag << 6) | seg_bit | 4)
+  let window_size = 1048576
+  if single_seg
+    set window_size = in_len
+  else
+    set out = push(out, 80)
+  end
+  if fcs_flag == 0
+    set out = push(out, in_len)
+  elsif fcs_flag == 1
+    set out = Checksums.push_le16(out, in_len - 256)
+  elsif fcs_flag == 2
+    set out = Checksums.push_le32(out, in_len)
+  else
+    set out = Checksums.push_le32(out, in_len & 4294967295)
+    set out = Checksums.push_le32(out, (in_len >> 32) & 4294967295)
+  end
+  return {out: out, window_size: window_size}
+end
+
+private fn zst_level_params(eff_level)
+  let max_chain = 512
+  if eff_level <= 1
+    set max_chain = 8
+  elsif eff_level <= 3
+    set max_chain = 24
+  elsif eff_level <= 6
+    set max_chain = 64
+  elsif eff_level <= 12
+    set max_chain = 192
+  end
+  let nice_len = 256
+  if eff_level <= 1
+    set nice_len = 24
+  elsif eff_level <= 3
+    set nice_len = 48
+  elsif eff_level <= 6
+    set nice_len = 96
+  end
+  return {max_chain: max_chain, nice_len: nice_len}
+end
+
+private fn zst_is_rle_block?(in_ints, off, blen)
+  if blen < 2
+    return false
+  end
+  let b0 = in_ints[off]
+  let k = 1
+  while k < blen
+    if in_ints[off + k] != b0
+      return false
+    end
+    set k = k + 1
+  end
+  return true
+end
+
+private fn zst_push_slice(out_in, src, start_off, count)
+  let out = out_in
+  let i = 0
+  while i < count
+    set out = push(out, src[start_off + i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn zst_init_enc_state(eff_level)
+  if eff_level <= 0
+    return {head: [], prev: [], pe: nil, lp: zst_level_params(eff_level), tbls: zst_make_tables()}
+  end
+  return {
+    head: Checksums.fill_ints(65536, -1),
+    prev: Checksums.fill_ints(262144, -1),
+    pe: zst_build_predef_enc(),
+    lp: zst_level_params(eff_level),
+    tbls: zst_make_tables()
+  }
+end
+
+private fn zst_compress_blocks_loop(out_in, in_ints, in_len, eff_level, window_size)
+  let out = out_in
+  let init = zst_init_enc_state(eff_level)
+  let lp = init.lp
+  let pe = init.pe
+  let tbls = init.tbls
+  let head = init.head
+  let prev = init.prev
+  let rep = [1, 4, 8]
+  let off = 0
+  while off < in_len
+    let blen = in_len - off
+    if blen > 131072
+      set blen = 131072
+    end
+    let last_bit = 0
+    if off + blen == in_len
+      set last_bit = 1
+    end
+    if zst_is_rle_block?(in_ints, off, blen)
+      set out = Checksums.push_le24(out, last_bit | 2 | (blen << 3))
+      set out = push(out, in_ints[off])
+    else
+      let emitted = false
+      if eff_level > 0 and blen >= 8
+        let enc = zst_encode_compressed_block(in_ints, off, blen, window_size, rep, head, prev, 262143, lp.max_chain, lp.nice_len, pe, tbls)
+        let cblock = enc.cblock
+        set rep = enc.rep
+        set head = enc.head
+        set prev = enc.prev
+        let clen = len(cblock)
+        if clen > 0 and clen < blen
+          set out = Checksums.push_le24(out, last_bit | 4 | (clen << 3))
+          set out = zst_push_slice(out, cblock, 0, clen)
+          set emitted = true
+        end
+      end
+      if !emitted
+        set out = Checksums.push_le24(out, last_bit | (blen << 3))
+        set out = zst_push_slice(out, in_ints, off, blen)
+      end
+    end
+    set off = off + blen
+  end
+  return Checksums.push_le32(out, Checksums.xxh64_low32_ints(in_ints, 0, in_len))
+end
+
+module Zstd
+  exposes compress, compress_level, decompress, compress_file, decompress_file forms: [:qualified]
+
+  fn decompress(data)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+    end
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    if in_len < 4
+      return Result.error_with('decompress_failed', 'zstd: input too short')
+    end
+    let tbls = zst_make_tables()
+    let max_output = Checksums.default_max_output()
+    let out = []
+    let pos = 0
+    while pos < in_len
+      if in_len - pos < 4
+        return Result.error_with('decompress_failed', 'zstd: truncated frame magic')
+      end
+      let magic = Checksums.read_le32(in_ints, pos)
+      set pos = pos + 4
+      if (magic & 4294967280) == 407710288
+        if in_len - pos < 4
+          return Result.error_with('decompress_failed', 'zstd: truncated skippable frame header')
+        end
+        let skip_len = Checksums.read_le32(in_ints, pos)
+        set pos = pos + 4
+        if in_len - pos < skip_len
+          return Result.error_with('decompress_failed', 'zstd: truncated skippable frame payload')
+        end
+        set pos = pos + skip_len
+      elsif magic == 4247762216
+        let fh = zst_parse_frame_header(in_ints, in_len, pos, len(out), max_output)
+        if !fh.ok
+          return Result.error_with('decompress_failed', fh.error)
+        end
+        let fb = zst_decode_frame_blocks(in_ints, in_len, fh.hdr, out, max_output, tbls)
+        if !fb.ok
+          return Result.error_with('decompress_failed', fb.error)
+        end
+        set pos = fb.pos
+        set out = fb.out
+      else
+        return Result.error_with('decompress_failed', 'zstd: invalid frame magic')
+      end
+    end
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress_level(data, level)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('compress_invalid_input', 'compression input must be Bytes or String')
+    end
+    let eff_level = level
+    if eff_level == nil or eff_level == -1
+      set eff_level = 3
+    end
+    if type(eff_level) != 'integer'
+      return Result.error_with('compress_invalid_level', 'compression level must be an Int')
+    end
+    if eff_level < 0 or eff_level > 22
+      return Result.error_with('compress_failed', 'zstd: compression level must be 0..22')
+    end
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    let fh = zst_emit_frame_header(in_len)
+    let window_size = fh.window_size
+    let out = fh.out
+    if in_len == 0
+      set out = push(out, 1)
+      set out = push(out, 0)
+      set out = push(out, 0)
+      set out = Checksums.push_le32(out, Checksums.xxh64_low32_ints([], 0, 0))
+      return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+    end
+    set out = zst_compress_blocks_loop(out, in_ints, in_len, eff_level, window_size)
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress(data)
+    return Zstd.compress_level(data, -1)
+  end
+
+  fn compress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('compress_invalid_args', 'compress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('compress_file_failed', rd.error)
+    end
+    let comp = Zstd.compress(rd.value)
+    if !comp.ok
+      return Result.error_with('compress_file_failed', comp.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, comp.value, 420)
+    if !wr.ok
+      return Result.error_with('compress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+
+  fn decompress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('decompress_invalid_args', 'decompress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('decompress_file_failed', rd.error)
+    end
+    let dec = Zstd.decompress(rd.value)
+    if !dec.ok
+      return Result.error_with('decompress_file_failed', dec.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, dec.value, 420)
+    if !wr.ok
+      return Result.error_with('decompress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+end

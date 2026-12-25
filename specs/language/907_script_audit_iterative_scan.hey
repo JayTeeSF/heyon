@@ -1,0 +1,15 @@
+spec 'script audit scans large shell inputs iteratively without recursive array churn'
+  expect stdout "true\ntrue\ntrue\n"
+end
+
+import 'stdlib:ScriptAudit'
+import 'stdlib:Text'
+
+program
+  let noise = Text.repeat("# ignored documentation line\n", 2000)
+  let body = "#!/usr/bin/env sh\n" + noise + "mkdir -p build\ncommand -v ruby\ngrep ok file\n"
+  let records = ScriptAudit.scan_text('test/large.sh', body)
+  says records.length == 3
+  says records[0]['command'] == 'sh' and records[1]['command'] == 'mkdir'
+  says records[2]['command'] == 'grep'
+end

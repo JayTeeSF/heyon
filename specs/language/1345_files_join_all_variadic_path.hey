@@ -1,0 +1,31 @@
+spec 'Files.join_all folds a list of path parts, identically to repeated join'
+  expect stdout "\nsolo\na/b/c/d/e\n/root/x/y\n/absolute/z\nsame\nsame\n"
+end
+
+# join_all's contract is EXACTLY repeated Files.join, not a new path algebra: the two `same` lines are what catch it growing its own normalisation, and the mid-list absolute part must keep resetting the path. Not variadic -- Hey has none, and Files.join lowers through a hard-coded two-pointer arm in both emitters.
+
+import 'stdlib:Files'
+
+program
+  says Files.join_all([])
+  says Files.join_all(['solo'])
+  says Files.join_all(['a', 'b', 'c', 'd', 'e'])
+  says Files.join_all(['/root', 'x', 'y'])
+  says Files.join_all(['a', '/absolute', 'z'])
+
+  let nested = Files.join(Files.join(Files.join('a', 'b'), 'c'), 'd')
+  let folded = Files.join_all(['a', 'b', 'c', 'd'])
+  if nested == folded
+    says 'same'
+  else
+    says 'DIVERGED: ' + nested + ' vs ' + folded
+  end
+
+  let deep_nested = Files.join(Files.join(Files.join(Files.join('/w', 'x'), 'y'), 'z'), 'leaf')
+  let deep_folded = Files.join_all(['/w', 'x', 'y', 'z', 'leaf'])
+  if deep_nested == deep_folded
+    says 'same'
+  else
+    says 'DIVERGED: ' + deep_nested + ' vs ' + deep_folded
+  end
+end

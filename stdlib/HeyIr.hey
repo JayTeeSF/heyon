@@ -1,0 +1,1218 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: compiler IR graph primitives and definition/use indexes
+import 'Result.hey'
+
+private fn ir_block_scope(block)
+  if has?(block, 'scope')
+    return block.scope
+  end
+  return nil
+end
+
+private fn ir_physical_branch_contract()
+  return {
+    runtime: nil,
+    operand_representations: [],
+    result_representation: 0,
+    abi: {arguments: [], result: 'void', platform_requirement: nil},
+    effects: {may_fail: false, allocates: false, fresh: false, pure_read: false, publishes: false, observes_allocations: false},
+    ownership: {operands: [], result: 1},
+    proof: nil
+  }
+end
+
+private fn ir_replace_value_list(values, from_value, to_value)
+  let out = []
+  for value in values
+    if value == from_value
+      set out = push(out, to_value)
+    else
+      set out = push(out, value)
+    end
+  end
+  return out
+end
+
+private fn ir_replace_instruction_uses(operation, from_value, to_value)
+  let operands = ir_replace_value_list(operation.operands, from_value, to_value)
+  let edges = []
+  for edge in operation.edges
+    set edges = push(edges, {...edge, arguments: ir_replace_value_list(edge.arguments, from_value, to_value)})
+  end
+  return {...operation, operands: operands, edges: edges}
+end
+
+private fn ir_mark_defined_values(function)
+  let defined = []
+  for _v in function.values
+    set defined = push(defined, false)
+  end
+  for pid in function.parameters
+    set defined = put(defined, pid, true)
+  end
+  for b in function.blocks
+    for bpid in b.parameters
+      set defined = put(defined, bpid, true)
+    end
+    for op in b.operations
+      if op.result != nil
+        set defined = put(defined, op.result, true)
+      end
+    end
+  end
+  return defined
+end
+
+private fn ir_remap_compacted_blocks(blocks, remap)
+  let new_blocks = []
+  for b in blocks
+    let b_params = []
+    for bpid in b.parameters
+      set b_params = push(b_params, remap[bpid])
+    end
+    let b_ops = []
+    for op in b.operations
+      set b_ops = push(b_ops, HeyIr.map_values(op, remap))
+    end
+    set new_blocks = push(new_blocks, {...b, parameters: b_params, operations: b_ops, terminator: HeyIr.map_values(b.terminator, remap)})
+  end
+  return new_blocks
+end
+
+private fn ir_trie_put_l1(l1_in, b1, b0, val)
+  let l1 = l1_in
+  if l1 == nil
+    set l1 = []
+  end
+  while len(l1) <= b1
+    set l1 = push(l1, nil)
+  end
+  let l0 = l1[b1]
+  set l1 = put(l1, b1, nil)
+  if l0 == nil
+    set l0 = []
+  end
+  while len(l0) <= b0
+    set l0 = push(l0, nil)
+  end
+  return put(l1, b1, put(l0, b0, val))
+end
+
+private fn ir_trie_put_l2(l2_in, b2, b1, b0, val)
+  let l2 = l2_in
+  if l2 == nil
+    set l2 = []
+  end
+  while len(l2) <= b2
+    set l2 = push(l2, nil)
+  end
+  let l1 = l2[b2]
+  set l2 = put(l2, b2, nil)
+  return put(l2, b2, ir_trie_put_l1(l1, b1, b0, val))
+end
+
+private fn ir_trie_put_l3(l3_in, b3, b2, b1, b0, val)
+  let l3 = l3_in
+  if l3 == nil
+    set l3 = []
+  end
+  while len(l3) <= b3
+    set l3 = push(l3, nil)
+  end
+  let l2 = l3[b3]
+  set l3 = put(l3, b3, nil)
+  return put(l3, b3, ir_trie_put_l2(l2, b2, b1, b0, val))
+end
+
+private fn ir_grid_rows_put(rows_in, u, id, val)
+  let rows = rows_in
+  while len(rows) <= u
+    set rows = push(rows, nil)
+  end
+  let l3 = rows[u]
+  set rows = put(rows, u, nil)
+  let b3 = (id >> 18) & 63
+  let b2 = (id >> 12) & 63
+  let b1 = (id >> 6) & 63
+  let b0 = id & 63
+  return put(rows, u, ir_trie_put_l3(l3, b3, b2, b1, b0, val))
+end
+
+private fn ir_grid_ov_get(ov, u, id)
+  for entry in ov
+    if entry.u == u and entry.id == id
+      return entry.val
+    end
+  end
+  return nil
+end
+
+private fn ir_grid_ov_put(ov, u, id, val)
+  let out = []
+  let replaced = false
+  for entry in ov
+    if entry.u == u and entry.id == id
+      set out = push(out, {u: u, id: id, val: val})
+      set replaced = true
+    else
+      set out = push(out, entry)
+    end
+  end
+  if !replaced
+    set out = push(out, {u: u, id: id, val: val})
+  end
+  return out
+end
+
+private fn ir_op_entry(id, name, terminator)
+  return {id: id, name: name, terminator: terminator}
+end
+
+private fn ir_ops_part1()
+  return [
+    ir_op_entry(1, 'constant', false), ir_op_entry(2, 'unary', false),
+    ir_op_entry(3, 'binary', false), ir_op_entry(4, 'truthy', false),
+    ir_op_entry(5, 'stringify', false), ir_op_entry(6, 'convert', false),
+    ir_op_entry(7, 'length', false), ir_op_entry(8, 'slice', false),
+    ir_op_entry(9, 'index', false), ir_op_entry(10, 'property_read', false),
+    ir_op_entry(11, 'borrow_field', false), ir_op_entry(12, 'borrow_index', false),
+    ir_op_entry(13, 'borrow_slice', false), ir_op_entry(14, 'end_borrow', false),
+    ir_op_entry(15, 'to_owned', false), ir_op_entry(16, 'observe', false),
+    ir_op_entry(17, 'move', false), ir_op_entry(18, 'retain', false),
+    ir_op_entry(19, 'drop', false), ir_op_entry(20, 'reuse', false),
+    ir_op_entry(21, 'array', false), ir_op_entry(22, 'array_seed', false)
+  ]
+end
+
+private fn ir_ops_part2()
+  return [
+    ir_op_entry(23, 'array_spread', false), ir_op_entry(24, 'record', false),
+    ir_op_entry(25, 'object_seed', false), ir_op_entry(26, 'record_spread', false),
+    ir_op_entry(27, 'function_ref', false), ir_op_entry(28, 'call', false),
+    ir_op_entry(29, 'call_indirect', false), ir_op_entry(30, 'runtime_call', false),
+    ir_op_entry(31, 'actor_def_ref', false), ir_op_entry(32, 'actor_spawn', false),
+    ir_op_entry(33, 'actor_supervise', false), ir_op_entry(34, 'workers_create', false),
+    ir_op_entry(35, 'jobs_define', false), ir_op_entry(36, 'region_enter', false),
+    ir_op_entry(37, 'region_exit', false), ir_op_entry(38, 'global_load', false),
+    ir_op_entry(39, 'global_store', false), ir_op_entry(40, 'actor_slot_load', false),
+    ir_op_entry(41, 'actor_slot_take', false), ir_op_entry(42, 'actor_slot_store', false),
+    ir_op_entry(43, 'actor_send', false), ir_op_entry(44, 'actor_stop', false)
+  ]
+end
+
+private fn ir_ops_part3()
+  return [
+    ir_op_entry(45, 'actor_join', false), ir_op_entry(46, 'actor_await', false),
+    ir_op_entry(47, 'actor_set_mailbox', false), ir_op_entry(48, 'actor_is_stop', false),
+    ir_op_entry(49, 'actor_is_init', false), ir_op_entry(50, 'sleep', false),
+    ir_op_entry(51, 'log', false), ir_op_entry(52, 'worker_name_check', false),
+    ir_op_entry(53, 'worker_int_option', false), ir_op_entry(54, 'iter_begin', false),
+    ir_op_entry(55, 'iter_advance', false), ir_op_entry(56, 'iter_current', false),
+    ir_op_entry(57, 'value_to_i64', false), ir_op_entry(58, 'container_push', false),
+    ir_op_entry(59, 'container_put', false), ir_op_entry(60, 'container_delete', false),
+    ir_op_entry(61, 'container_keys', false), ir_op_entry(62, 'container_has', false),
+    ir_op_entry(63, 'value_type', false), ir_op_entry(64, 'branch', true),
+    ir_op_entry(65, 'conditional_branch', true), ir_op_entry(66, 'return', true),
+    ir_op_entry(67, 'fail', true), ir_op_entry(68, 'region_reset_mark', false),
+    ir_op_entry(69, 'map_upsert', false)
+  ]
+end
+
+private fn ir_push_use(uses, u_val, site)
+  if u_val < 0 or u_val >= len(uses)
+    fail 'IR operand references a value outside its function'
+  end
+  let prev_u = uses[u_val]
+  let tmp = put(uses, u_val, [])
+  return put(tmp, u_val, push(prev_u, site))
+end
+
+private fn ir_index_inst(st, inst, b_id, pos, blocks)
+  let defs = st.definitions
+  let uses = st.uses
+  let preds = st.predecessors
+  let succs = st.successors
+  if inst.result != nil
+    let res_v = inst.result
+    if res_v < 0 or res_v >= len(defs) or defs[res_v] != nil
+      fail 'IR value must have exactly one definition'
+    end
+    set defs = put(defs, res_v, {block: b_id, position: pos})
+  end
+  for op_i in 0..<len(inst.operands)
+    set uses = ir_push_use(uses, inst.operands[op_i], {block: b_id, position: pos, operand: op_i, edge: nil})
+  end
+  for edge_id in 0..<len(inst.edges)
+    let edge = inst.edges[edge_id]
+    if edge.target < 0 or edge.target >= len(blocks)
+      return Result.error_with('ir_edge_target', 'IR edge must target a block in its function')
+    end
+    if len(edge.arguments) != len(blocks[edge.target].parameters)
+      return Result.error_with('ir_edge_arity', 'IR edge arguments must match destination block parameters')
+    end
+    for arg_i in 0..<len(edge.arguments)
+      set uses = ir_push_use(uses, edge.arguments[arg_i], {block: b_id, position: pos, operand: arg_i, edge: edge_id})
+    end
+    let prev_p = preds[edge.target]
+    set preds = put(put(preds, edge.target, []), edge.target, push(prev_p, {block: b_id, edge: edge_id}))
+    let prev_s = succs[b_id]
+    set succs = put(put(succs, b_id, []), b_id, push(prev_s, edge.target))
+  end
+  return Result.ok({definitions: defs, uses: uses, predecessors: preds, successors: succs})
+end
+
+private fn ir_index_block(st, block, blocks)
+  let defs = st.definitions
+  let st_det = {...st, definitions: []}
+  for value in block.parameters
+    if value < 0 or value >= len(defs) or defs[value] != nil
+      fail 'IR value must have exactly one definition'
+    end
+    set defs = put(defs, value, {block: block.id, position: -1})
+  end
+  let cur = {...st_det, definitions: defs}
+  let n_ops = len(block.operations)
+  for pos in 0..<n_ops
+    let res = ir_index_inst(cur, block.operations[pos], block.id, pos, blocks)
+    if !res.ok
+      return res
+    end
+    set cur = res.value
+  end
+  return ir_index_inst(cur, block.terminator, block.id, n_ops, blocks)
+end
+
+private fn ir_kosaraju_finish_order(inputs)
+  let count = len(inputs)
+  let seen = []
+  let next_input = []
+  let stack = []
+  for _ in 0..<count
+    set seen = push(seen, false)
+    set next_input = push(next_input, 0)
+    set stack = push(stack, nil)
+  end
+  let order = []
+  for root in 0..<count
+    if !seen[root]
+      set seen = put(seen, root, true)
+      set stack = put(stack, 0, root)
+      let depth = 1
+      while depth > 0
+        let id = stack[depth - 1]
+        let pos = next_input[id]
+        if pos < len(inputs[id])
+          let dep = inputs[id][pos]
+          set next_input = put(next_input, id, pos + 1)
+          if !seen[dep]
+            set seen = put(seen, dep, true)
+            set stack = put(stack, depth, dep)
+            set depth = depth + 1
+          end
+        else
+          set order = push(order, id)
+          set depth = depth - 1
+        end
+      end
+    end
+  end
+  return order
+end
+
+private fn ir_kosaraju_components(order, users, count)
+  let components = []
+  let stack = []
+  for _ in 0..<count
+    set components = push(components, nil)
+    set stack = push(stack, nil)
+  end
+  let sizes = []
+  let cursor = len(order)
+  while cursor > 0
+    set cursor = cursor - 1
+    let root = order[cursor]
+    if components[root] == nil
+      let comp = len(sizes)
+      let size = 0
+      set components = put(components, root, comp)
+      set stack = put(stack, 0, root)
+      let depth = 1
+      while depth > 0
+        set depth = depth - 1
+        let id = stack[depth]
+        set size = size + 1
+        for user in users[id]
+          if components[user] == nil
+            set components = put(components, user, comp)
+            set stack = put(stack, depth, user)
+            set depth = depth + 1
+          end
+        end
+      end
+      set sizes = push(sizes, size)
+    end
+  end
+  return {components: components, sizes: sizes}
+end
+
+module HeyIr
+  fn OWN_NONE()
+    return 1
+  end
+  fn OWN_BORROW()
+    return 2
+  end
+  fn OWN_CONSUME()
+    return 3
+  end
+  fn OWN_OWNED()
+    return 4
+  end
+  fn OWN_BORROWED()
+    return 5
+  end
+  fn OWN_ALIAS()
+    return 6
+  end
+  fn OWN_BORROW_VIEW()
+    return 7
+  end
+  fn OWN_BORROW_OWNER()
+    return 8
+  end
+  fn OWN_END_BORROW_VIEW()
+    return 9
+  end
+  fn OWN_TRANSFER()
+    return 10
+  end
+  fn OWN_CONSUME_REGION()
+    return 11
+  end
+  fn OWN_BORROWED_VIEW()
+    return 12
+  end
+  fn OWN_BORROWED_PARAM()
+    return 13
+  end
+  fn OWN_BORROWED_OWNER_PHI()
+    return 14
+  end
+  fn OWN_REGION_TOKEN()
+    return 15
+  end
+
+  fn own_id(value)
+    if type(value) == 'integer' and value >= 1 and value <= 15
+      return value
+    end
+    return 0
+  end
+
+  fn own_ops1?(list, a)
+    return len(list) == 1 and HeyIr.own_id(list[0]) == a
+  end
+
+  fn own_ops2?(list, a, b)
+    return len(list) == 2 and HeyIr.own_id(list[0]) == a and HeyIr.own_id(list[1]) == b
+  end
+
+  fn own_ops3?(list, a, b, c)
+    return len(list) == 3 and HeyIr.own_id(list[0]) == a and HeyIr.own_id(list[1]) == b and HeyIr.own_id(list[2]) == c
+  end
+
+  fn REP_VOID()
+    return 0
+  end
+  fn REP_I64()
+    return 1
+  end
+  fn REP_F64()
+    return 2
+  end
+  fn REP_BOOL()
+    return 3
+  end
+  fn REP_NIL()
+    return 4
+  end
+  fn REP_STRING16()
+    return 5
+  end
+  fn REP_MANAGED_INT()
+    return 6
+  end
+  fn REP_BYTES()
+    return 7
+  end
+  fn REP_ARRAY()
+    return 8
+  end
+  fn REP_OBJECT()
+    return 9
+  end
+  fn REP_RANGE()
+    return 10
+  end
+  fn REP_RANGE_I64()
+    return 11
+  end
+  fn REP_CALLABLE()
+    return 12
+  end
+  fn REP_ACTOR()
+    return 13
+  end
+  fn REP_DYNAMIC()
+    return 14
+  end
+  fn REP_REGION_TOKEN()
+    return 15
+  end
+
+  fn rep_id(val)
+    if type(val) == 'integer' and val >= 0 and val <= 15
+      return val
+    end
+    return -1
+  end
+
+  fn rep_managed?(val)
+    let id = HeyIr.rep_id(val)
+    return id == 5 or (id >= 6 and id <= 10) or (id >= 12 and id <= 14)
+  end
+
+  fn rep_box?(val)
+    let id = HeyIr.rep_id(val)
+    return (id >= 6 and id <= 10) or (id >= 12 and id <= 14)
+  end
+
+  fn MTY_REGION_TOKEN()
+    return 21
+  end
+  fn OBS_WRITE()
+    return 4
+  end
+  fn UNIT_FUNCTION()
+    return 1
+  end
+  fn UNIT_WORKER()
+    return 2
+  end
+  fn UNIT_ACTOR()
+    return 3
+  end
+  fn LINK_EXTERNAL()
+    return 1
+  end
+  fn LINK_LINKONCE_ODR()
+    return 2
+  end
+  fn LINK_INTERNAL()
+    return 3
+  end
+  fn LINK_PRIVATE()
+    return 4
+  end
+  fn PROOF_CANONICAL_INT_RANGE()
+    return 1
+  end
+  fn PROOF_INT_OP_RANGE()
+    return 2
+  end
+  fn PROOF_INT_MODULO_SAFE()
+    return 3
+  end
+  fn PROOF_COUNTED_RANGE_I64()
+    return 4
+  end
+  fn PROOF_PERCEUS_REUSE()
+    return 5
+  end
+
+  fn EFF_PURE()
+    return 1
+  end
+  fn EFF_ALLOCATES()
+    return 2
+  end
+  fn EFF_MAY_FAIL()
+    return 4
+  end
+  fn EFF_OBSERVES_STATE()
+    return 8
+  end
+  fn EFF_PUBLISHES_HEAP()
+    return 16
+  end
+  fn EFF_FRESH()
+    return 32
+  end
+  fn EFF_NON_ESCAPING_CB()
+    return 64
+  end
+  fn EFF_BLOCKING()
+    return 128
+  end
+
+  fn INTR_DIVIDE()
+    return 1001
+  end
+  fn INTR_FLOAT_CAST()
+    return 1002
+  end
+  fn INTR_SQRT_F64()
+    return 1003
+  end
+
+  fn FK_NONE()
+    return 0
+  end
+  fn FK_PUBLISH()
+    return 1
+  end
+  fn FK_LENGTH()
+    return 2
+  end
+  fn FK_PUSH()
+    return 3
+  end
+  fn FK_PUT()
+    return 4
+  end
+  fn FK_SEED()
+    return 5
+  end
+  fn FK_PROJECTION()
+    return 6
+  end
+  fn FK_SLICE()
+    return 7
+  end
+  fn FK_FRESH()
+    return 8
+  end
+  fn FK_BORROW_OBS()
+    return 9
+  end
+
+  fn opt_bool(obj, key, default_val)
+    if type(obj) == 'object' and has?(obj, key) and type(obj[key]) == 'boolean'
+      return obj[key]
+    end
+    return default_val
+  end
+
+  fn grid_empty()
+    return {rows: [], overflow: []}
+  end
+
+  fn grid_get(grid, u, id)
+    if u < 0 or id < 0
+      return nil
+    end
+    if u < 4096 and id < 16777216
+      if u >= len(grid.rows)
+        return nil
+      end
+      let l3 = grid.rows[u]
+      let b3 = (id >> 18) & 63
+      if l3 == nil or b3 >= len(l3)
+        return nil
+      end
+      let l2 = l3[b3]
+      let b2 = (id >> 12) & 63
+      if l2 == nil or b2 >= len(l2)
+        return nil
+      end
+      let l1 = l2[b2]
+      let b1 = (id >> 6) & 63
+      if l1 == nil or b1 >= len(l1)
+        return nil
+      end
+      let l0 = l1[b1]
+      let b0 = id & 63
+      if l0 == nil or b0 >= len(l0)
+        return nil
+      end
+      return l0[b0]
+    end
+    return ir_grid_ov_get(grid.overflow, u, id)
+  end
+
+  fn grid_has?(grid, u, id)
+    return HeyIr.grid_get(grid, u, id) != nil
+  end
+
+  fn grid_put(grid, u, id, val)
+    if u < 0 or id < 0
+      fail 'MIR grid requires nonnegative identities'
+    end
+    let rows = grid.rows
+    let ov = grid.overflow
+    let clean = {...grid, rows: [], overflow: []}
+    if u >= 4096 or id >= 16777216
+      return {...clean, rows: rows, overflow: ir_grid_ov_put(ov, u, id, val)}
+    end
+    return {...clean, rows: ir_grid_rows_put(rows, u, id, val), overflow: ov}
+  end
+
+  fn target_get(grid, target)
+    if target == nil or type(target) != 'object' or !has?(target, 'unit') or !has?(target, 'id')
+      return nil
+    end
+    return HeyIr.grid_get(grid, target.unit, target.id)
+  end
+
+  fn target_has?(grid, target)
+    return HeyIr.target_get(grid, target) != nil
+  end
+
+  fn target_put(grid, target, val)
+    return HeyIr.grid_put(grid, target.unit, target.id, val)
+  end
+
+  fn OP_CONSTANT()
+    return 1
+  end
+  fn OP_UNARY()
+    return 2
+  end
+  fn OP_BINARY()
+    return 3
+  end
+  fn OP_TRUTHY()
+    return 4
+  end
+  fn OP_STRINGIFY()
+    return 5
+  end
+  fn OP_CONVERT()
+    return 6
+  end
+  fn OP_LENGTH()
+    return 7
+  end
+  fn OP_SLICE()
+    return 8
+  end
+  fn OP_INDEX()
+    return 9
+  end
+  fn OP_PROPERTY_READ()
+    return 10
+  end
+  fn OP_BORROW_FIELD()
+    return 11
+  end
+  fn OP_BORROW_INDEX()
+    return 12
+  end
+  fn OP_BORROW_SLICE()
+    return 13
+  end
+  fn OP_END_BORROW()
+    return 14
+  end
+  fn OP_TO_OWNED()
+    return 15
+  end
+  fn OP_OBSERVE()
+    return 16
+  end
+  fn OP_MOVE()
+    return 17
+  end
+  fn OP_RETAIN()
+    return 18
+  end
+  fn OP_DROP()
+    return 19
+  end
+  fn OP_REUSE()
+    return 20
+  end
+  fn OP_ARRAY()
+    return 21
+  end
+  fn OP_ARRAY_SEED()
+    return 22
+  end
+  fn OP_ARRAY_SPREAD()
+    return 23
+  end
+  fn OP_RECORD()
+    return 24
+  end
+  fn OP_OBJECT_SEED()
+    return 25
+  end
+  fn OP_RECORD_SPREAD()
+    return 26
+  end
+  fn OP_FUNCTION_REF()
+    return 27
+  end
+  fn OP_CALL()
+    return 28
+  end
+  fn OP_CALL_INDIRECT()
+    return 29
+  end
+  fn OP_RUNTIME_CALL()
+    return 30
+  end
+  fn OP_ACTOR_DEF_REF()
+    return 31
+  end
+  fn OP_ACTOR_SPAWN()
+    return 32
+  end
+  fn OP_ACTOR_SUPERVISE()
+    return 33
+  end
+  fn OP_WORKERS_CREATE()
+    return 34
+  end
+  fn OP_JOBS_DEFINE()
+    return 35
+  end
+  fn OP_REGION_ENTER()
+    return 36
+  end
+  fn OP_REGION_EXIT()
+    return 37
+  end
+  fn OP_REGION_RESET_MARK()
+    return 68
+  end
+  fn OP_GLOBAL_LOAD()
+    return 38
+  end
+  fn OP_GLOBAL_STORE()
+    return 39
+  end
+  fn OP_ACTOR_SLOT_LOAD()
+    return 40
+  end
+  fn OP_ACTOR_SLOT_TAKE()
+    return 41
+  end
+  fn OP_ACTOR_SLOT_STORE()
+    return 42
+  end
+  fn OP_ACTOR_SEND()
+    return 43
+  end
+  fn OP_ACTOR_STOP()
+    return 44
+  end
+  fn OP_ACTOR_JOIN()
+    return 45
+  end
+  fn OP_ACTOR_AWAIT()
+    return 46
+  end
+  fn OP_ACTOR_SET_MAILBOX()
+    return 47
+  end
+  fn OP_ACTOR_IS_STOP()
+    return 48
+  end
+  fn OP_ACTOR_IS_INIT()
+    return 49
+  end
+  fn OP_SLEEP()
+    return 50
+  end
+  fn OP_LOG()
+    return 51
+  end
+  fn OP_WORKER_NAME_CHECK()
+    return 52
+  end
+  fn OP_WORKER_INT_OPTION()
+    return 53
+  end
+  fn OP_ITER_BEGIN()
+    return 54
+  end
+  fn OP_ITER_ADVANCE()
+    return 55
+  end
+  fn OP_ITER_CURRENT()
+    return 56
+  end
+  fn OP_VALUE_TO_I64()
+    return 57
+  end
+  fn OP_CONTAINER_PUSH()
+    return 58
+  end
+  fn OP_CONTAINER_PUT()
+    return 59
+  end
+  fn OP_CONTAINER_DELETE()
+    return 60
+  end
+  fn OP_CONTAINER_KEYS()
+    return 61
+  end
+  fn OP_CONTAINER_HAS()
+    return 62
+  end
+  fn OP_VALUE_TYPE()
+    return 63
+  end
+  fn TERM_BRANCH()
+    return 64
+  end
+  fn TERM_CONDITIONAL_BRANCH()
+    return 65
+  end
+  fn TERM_RETURN()
+    return 66
+  end
+  fn TERM_FAIL()
+    return 67
+  end
+  fn OP_MAP_UPSERT()
+    return 69
+  end
+
+  fn max_op()
+    return 67
+  end
+
+  fn all_ops()
+    let out = ir_ops_part1()
+    for e in ir_ops_part2()
+      set out = push(out, e)
+    end
+    for e in ir_ops_part3()
+      set out = push(out, e)
+    end
+    return out
+  end
+
+  fn op_name(op_id)
+    let names = ['unknown', 'constant', 'unary', 'binary', 'truthy', 'stringify', 'convert', 'length', 'slice', 'index', 'property_read', 'borrow_field', 'borrow_index', 'borrow_slice', 'end_borrow', 'to_owned', 'observe', 'move', 'retain', 'drop', 'reuse', 'array', 'array_seed', 'array_spread', 'record', 'object_seed', 'record_spread', 'function_ref', 'call', 'call_indirect', 'runtime_call', 'actor_def_ref', 'actor_spawn', 'actor_supervise', 'workers_create', 'jobs_define', 'region_enter', 'region_exit', 'global_load', 'global_store', 'actor_slot_load', 'actor_slot_take', 'actor_slot_store', 'actor_send', 'actor_stop', 'actor_join', 'actor_await', 'actor_set_mailbox', 'actor_is_stop', 'actor_is_init', 'sleep', 'log', 'worker_name_check', 'worker_int_option', 'iter_begin', 'iter_advance', 'iter_current', 'value_to_i64', 'container_push', 'container_put', 'container_delete', 'container_keys', 'container_has', 'value_type', 'branch', 'conditional_branch', 'return', 'fail', 'region_reset_mark']
+    if type(op_id) == 'integer' and op_id >= 1 and op_id <= 68
+      return names[op_id]
+    end
+    return 'unknown(' + to_s(op_id) + ')'
+  end
+
+  fn block(id, scope, parameters, operations, terminator)
+    return {id: id, scope: scope, parameters: parameters, operations: operations, terminator: terminator}
+  end
+
+  fn edge_adapter(blocks, source_block, parameters, incoming_arguments, operations, jump_terminator)
+    let id = len(blocks)
+    let adapter = HeyIr.block(id, ir_block_scope(source_block), parameters, operations, jump_terminator)
+    return {blocks: push(blocks, adapter), edge: {target: id, arguments: incoming_arguments}}
+  end
+
+  fn operation(op_id, result, operands, attributes, origin)
+    return {op: op_id, result: result, operands: operands, attributes: attributes, edges: [], origin: origin}
+  end
+
+  fn terminator(op_id, operands, edges, origin)
+    return {op: op_id, result: nil, operands: operands, attributes: {}, edges: edges, origin: origin}
+  end
+
+  fn map_values(operation, references)
+    let result = nil
+    if operation.result != nil
+      set result = references[operation.result]
+    end
+    let operands = []
+    for value in operation.operands
+      set operands = push(operands, references[value])
+    end
+    let edges = []
+    for edge in operation.edges
+      let arguments = []
+      for value in edge.arguments
+        set arguments = push(arguments, references[value])
+      end
+      set edges = push(edges, {...edge, arguments: arguments})
+    end
+    return {...operation, result: result, operands: operands, edges: edges}
+  end
+
+  fn index(function)
+    let definitions = []
+    let uses = []
+    let predecessors = []
+    let successors = []
+    for value in function.values
+      if value.id != len(definitions)
+        return Result.error_with('ir_value_identity', 'IR values require dense function-local identities')
+      end
+      set definitions = push(definitions, nil)
+      set uses = push(uses, [])
+    end
+    for blk in function.blocks
+      if blk.id != len(predecessors)
+        return Result.error_with('ir_block_identity', 'IR blocks require dense function-local identities')
+      end
+      set predecessors = push(predecessors, [])
+      set successors = push(successors, [])
+    end
+    for value in function.parameters
+      if value < 0 or value >= len(definitions) or definitions[value] != nil
+        fail 'IR value must have exactly one definition'
+      end
+      set definitions = put(definitions, value, {block: function.entry, position: -2})
+    end
+    let st = {definitions: definitions, uses: uses, predecessors: predecessors, successors: successors}
+    for blk in function.blocks
+      let b_res = ir_index_block(st, blk, function.blocks)
+      if !b_res.ok
+        return b_res
+      end
+      set st = b_res.value
+    end
+    for defn in st.definitions
+      if defn == nil
+        return Result.error_with('ir_missing_definition', 'every published IR value needs a definition')
+      end
+    end
+    return Result.ok({...function, definitions: st.definitions, uses: st.uses, predecessors: st.predecessors, successors: st.successors})
+  end
+
+  fn ensure_indexed(function)
+    if has?(function, 'definitions') and has?(function, 'uses') and has?(function, 'predecessors') and has?(function, 'successors') and len(function.definitions) == len(function.values) and len(function.predecessors) == len(function.blocks)
+      return Result.ok(function)
+    end
+    return HeyIr.index(function)
+  end
+
+  fn replace_uses(function, from_value, to_value)
+    if from_value < 0 or from_value >= len(function.values) or to_value < 0 or to_value >= len(function.values)
+      return Result.error_with('ir_replace_value', 'replace_uses requires existing function value identities')
+    end
+    if from_value == to_value
+      return HeyIr.index(function)
+    end
+    let values = []
+    for value in function.values
+      if has?(value, 'owner') and value.owner == from_value
+        set values = push(values, {...value, owner: to_value})
+      else
+        set values = push(values, value)
+      end
+    end
+    let blocks = []
+    for row in function.blocks
+      let ops = []
+      for op in row.operations
+        set ops = push(ops, ir_replace_instruction_uses(op, from_value, to_value))
+      end
+      set blocks = push(blocks, {...row, operations: ops, terminator: ir_replace_instruction_uses(row.terminator, from_value, to_value)})
+    end
+    return HeyIr.index({...function, values: values, blocks: blocks})
+  end
+
+  fn insert_before_terminator(function, block_id, operations)
+    if block_id < 0 or block_id >= len(function.blocks)
+      return Result.error_with('ir_block_range', 'insert_before_terminator requires a block in its function')
+    end
+    let blocks = function.blocks
+    let fn_det = {...function, blocks: []}
+    let row = blocks[block_id]
+    let merged = row.operations
+    let row_det = {...row, operations: []}
+    for op in operations
+      set merged = push(merged, op)
+    end
+    return HeyIr.index({...fn_det, blocks: put(blocks, block_id, {...row_det, operations: merged})})
+  end
+
+  fn split_edge_unindexed(function, block_id, edge_index, operations, outgoing_arguments)
+    if block_id < 0 or block_id >= len(function.blocks)
+      return Result.error_with('ir_block_range', 'split_edge requires a block in its function')
+    end
+    let blocks = function.blocks
+    let row = blocks[block_id]
+    let term = row.terminator
+    if edge_index < 0 or edge_index >= len(term.edges)
+      return Result.error_with('ir_edge_range', 'split_edge requires an outgoing edge on the block terminator')
+    end
+    let fn_det = {...function, blocks: []}
+    let edges = term.edges
+    let edge = edges[edge_index]
+    let arguments = edge.arguments
+    if outgoing_arguments != nil
+      set arguments = outgoing_arguments
+    end
+    let jump = HeyIr.terminator(HeyIr.TERM_BRANCH(), [], [{...edge, arguments: arguments}], term.origin)
+    if has?(term.attributes, 'physical')
+      set jump = {...jump, attributes: {physical: ir_physical_branch_contract()}}
+    end
+    let adapted = HeyIr.edge_adapter(blocks, row, [], [], operations, jump)
+    let incoming_edge = adapted.edge
+    if has?(edge, 'representations')
+      set incoming_edge = {...incoming_edge, representations: [], ownership: []}
+    end
+    let term_det = {...term, edges: []}
+    let row_det = {...row, terminator: {...term_det, edges: put(edges, edge_index, incoming_edge)}}
+    return Result.ok({...fn_det, blocks: put(adapted.blocks, block_id, row_det)})
+  end
+
+  fn split_edge(function, block_id, edge_index, operations, outgoing_arguments)
+    let split = HeyIr.split_edge_unindexed(function, block_id, edge_index, operations, outgoing_arguments)
+    if !split.ok
+      return split
+    end
+    return HeyIr.index(split.value)
+  end
+
+  fn compact_values(function)
+    let defined = ir_mark_defined_values(function)
+    let all_defined = true
+    for flag in defined
+      if !flag
+        set all_defined = false
+      end
+    end
+    if all_defined
+      return HeyIr.index(function)
+    end
+    let remap = []
+    let raw_kept = []
+    for v in function.values
+      if defined[v.id]
+        let new_id = len(raw_kept)
+        set remap = push(remap, new_id)
+        set raw_kept = push(raw_kept, {...v, id: new_id})
+      else
+        set remap = push(remap, -1)
+      end
+    end
+    let kept = []
+    for v in raw_kept
+      let new_owner = nil
+      if has?(v, 'owner') and v.owner != nil and v.owner >= 0 and v.owner < len(remap) and remap[v.owner] >= 0
+        set new_owner = remap[v.owner]
+      end
+      set kept = push(kept, {...v, owner: new_owner})
+    end
+    let new_params = []
+    for pid in function.parameters
+      set new_params = push(new_params, remap[pid])
+    end
+    return HeyIr.index({...function, values: kept, parameters: new_params, blocks: ir_remap_compacted_blocks(function.blocks, remap)})
+  end
+
+  fn array_slice(items, start, count)
+    let out = []
+    for i in 0..<count
+      set out = push(out, items[start + i])
+    end
+    return out
+  end
+
+  fn array_pop(items)
+    return HeyIr.array_slice(items, 0, len(items) - 1)
+  end
+
+  fn opt_prop(obj, key, default_val)
+    if type(obj) == 'object' and has?(obj, key)
+      return obj[key]
+    end
+    return default_val
+  end
+
+  fn opt_str(obj, key, default_val)
+    if type(obj) == 'object' and has?(obj, key)
+      let v = obj[key]
+      if type(v) == 'string'
+        return v
+      end
+    end
+    return default_val
+  end
+
+  fn opt_nonempty_str(obj, key, default_val)
+    if type(obj) == 'object' and has?(obj, key)
+      let v = obj[key]
+      if type(v) == 'string' and len(v) > 0
+        return v
+      end
+    end
+    return default_val
+  end
+
+  fn opt_int(obj, key, default_val)
+    if type(obj) == 'object' and has?(obj, key)
+      let v = obj[key]
+      if type(v) == 'integer'
+        return v
+      end
+    end
+    return default_val
+  end
+
+  fn opt_array(obj, key)
+    if type(obj) == 'object' and has?(obj, key)
+      let v = obj[key]
+      if type(v) == 'array'
+        return v
+      end
+    end
+    return []
+  end
+
+  fn opt_obj(obj, key)
+    if type(obj) == 'object' and has?(obj, key)
+      let v = obj[key]
+      if type(v) == 'object'
+        return v
+      end
+    end
+    return nil
+  end
+
+  fn split_block(function, block_id, position)
+    if block_id < 0 or block_id >= len(function.blocks)
+      return Result.error_with('ir_block_range', 'split_block requires a block in its function')
+    end
+    let row = function.blocks[block_id]
+    if position < 0 or position > len(row.operations)
+      return Result.error_with('ir_split_position', 'split_block position must lie within block operations')
+    end
+    let prefix = HeyIr.array_slice(row.operations, 0, position)
+    let suffix = HeyIr.array_slice(row.operations, position, len(row.operations) - position)
+    let tail_id = len(function.blocks)
+    let tail = HeyIr.block(tail_id, ir_block_scope(row), [], suffix, row.terminator)
+    let incoming_edge = {target: tail_id, arguments: []}
+    let jump = HeyIr.terminator(HeyIr.TERM_BRANCH(), [], [incoming_edge], row.terminator.origin)
+    if has?(row.terminator.attributes, 'physical')
+      set incoming_edge = {...incoming_edge, representations: [], ownership: []}
+      set jump = {...HeyIr.terminator(HeyIr.TERM_BRANCH(), [], [incoming_edge], row.terminator.origin), attributes: {physical: ir_physical_branch_contract()}}
+    end
+    let blocks = function.blocks
+    let fn_det = {...function, blocks: []}
+    let head = {...row, operations: prefix, terminator: jump}
+    return HeyIr.index({...fn_det, blocks: push(put(blocks, block_id, head), tail)})
+  end
+
+  fn cyclic_dependencies(inputs, users)
+    let count = len(inputs)
+    let order = ir_kosaraju_finish_order(inputs)
+    let scc = ir_kosaraju_components(order, users, count)
+    let cyclic = []
+    for id in 0..<count
+      let cycle = scc.sizes[scc.components[id]] > 1
+      for input in inputs[id]
+        if input == id
+          set cycle = true
+        end
+      end
+      set cyclic = push(cyclic, cycle)
+    end
+    return cyclic
+  end
+end

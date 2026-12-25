@@ -1,0 +1,32 @@
+spec 'files mappings and pipes share the opaque io capability model'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+program
+  let path = 'build/unified-io-handle-model.txt'
+  let writer = Files.open(path, 'write').value
+  says writer.capabilities().value.kind == 'file'
+  says writer.write_all("alpha\nbeta\n").ok
+  says writer.close().ok
+
+  let reader = Files.open(path, 'read').value
+  let framed = reader.read_until(10, 64)
+  says Bytes.decode(framed.value.data, 'utf-8') == "alpha\n"
+  says reader.close().ok
+
+  let mapping = Files.open_mapping(path).value
+  let view = mapping.mapping_slice(6, 10).value
+  says mapping.capabilities().value.kind == 'mapping'
+  says Bytes.decode(view, 'utf-8') == 'beta'
+  says mapping.close().ok
+
+  let pipe = Pipes.create(64).value
+  says pipe.writer.write_all('ok').ok and Bytes.decode(pipe.reader.read_exact(2).value.data, 'utf-8') == 'ok'
+  let pipe_writer_closed = pipe.writer.close()
+  let pipe_reader_closed = pipe.reader.close()
+end

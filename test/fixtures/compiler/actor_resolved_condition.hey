@@ -1,0 +1,22 @@
+# Actor conditions consume the same resolved expressions as function conditions.
+actor inspect_message()
+  receive msg
+  let opened = {ok: false}
+  while get(opened, 'ok') == false
+    says 'retry'
+    set opened = {ok: true}
+  end
+  if msg.kind == 'scan' and msg.count >= 10
+    says 'matched'
+  else
+    says 'other'
+  end
+end
+
+program
+  let worker = spawn inspect_message
+  send worker, {kind: 'scan', count: 10}
+  send worker, {kind: 'scan', count: 2}
+  send worker, {kind: 'skip', count: 20}
+  stop worker
+end

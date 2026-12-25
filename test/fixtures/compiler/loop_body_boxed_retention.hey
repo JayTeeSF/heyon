@@ -1,0 +1,55 @@
+# Loop back-edge retention: `%<bid>.obj` is hoisted to the entry block, so a boxed `let` in a loop body re-stores the SAME slot and must release what it held first (the sibling `set` arm always did); the two-point RSS slope below is the line that falsifies a revert.
+
+program
+  # Warm up so first-touch page growth is not counted in either window.
+  let warm = 0
+  while warm < 5000
+    let w = {status: 200, body: 'okokokok'}
+    set warm = warm + 1
+  end
+
+  # The literal is deliberately FLAT: a NESTED sub-object literal carries a separate still-open defect (spec 1237) that would add its own slope on top.
+  let pre_a = Memory.rss_bytes()
+  let i = 0
+  while i < 200000
+    let response = {status: 200, body: 'okokokok'}
+    set i = i + 1
+  end
+  let post_a = Memory.rss_bytes()
+
+  let pre_b = Memory.rss_bytes()
+  let j = 0
+  while j < 400000
+    let response2 = {status: 200, body: 'okokokok'}
+    set j = j + 1
+  end
+  let post_b = Memory.rss_bytes()
+
+  let d_a = post_a - pre_a
+  let d_b = post_b - pre_b
+
+  # (1) SLOPE TO FLOOR: under 1.6 MB extra retention across 200K extra iterations is under 8 B/iter -- the floor, given RSS moves in pages; pre-fix this window held ~58 MB.
+  says (d_b - d_a) < 1600000
+  # (2) ABSOLUTE FLOOR on the larger window: 400K iterations of a ~289 B tree retained 116 MB pre-fix.
+  says d_b < 4000000
+
+  # (3) READ-AFTER-RELEASE: the body reads the value it just bound.
+  let k = 0
+  let sum = 0
+  while k < 1000
+    let row = {n: k, tag: 'row'}
+    set sum = sum + row.n
+    set k = k + 1
+  end
+  says sum
+
+  # (4) Loop-carried value declared outside and rebound inside: never released by the loop-body rule (releasing it would be a use-after-free).
+  let carried = {total: 0}
+  let m = 0
+  while m < 100
+    let step = {n: m}
+    set carried = {total: carried.total + step.n}
+    set m = m + 1
+  end
+  says carried.total
+end

@@ -1,0 +1,29 @@
+spec 'a loop that rebinds a parameter neither leaks nor double-frees (dual-lane)'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# A loop rebinding a boxed parameter needs the runtime `%<bid>.own` shadow (null-initialised): releasing eagerly double-frees the caller's box on iteration 1, never releasing leaks every intermediate, and dropping the epilogue release moves RSS by ~12 MB over 4000 calls. HEY_ALLOC_STATS=1 is required or the fixture's counter assertions are vacuous.
+
+import 'stdlib:Process'
+
+program
+  let expected = "51\n1\n1\n1\ntrue\ntrue\ntrue\ntrue\n204000\n1\ntrue\n"
+
+  let built = Process.run_argv(['./bin/subcmds/heyon-selfc', 'test/fixtures/compiler/param_rebind_loop_leak.hey', '-o', 'build/param-rebind-loop-leak'])
+  says built.ok
+
+  # (1) COMPILED LANE, counters off.
+  let ran = Process.run_argv(['build/param-rebind-loop-leak'])
+  says ran.ok
+  says ran.stdout == expected
+
+  # (2) Compiled lane, counters ON: the run in which the fixture's balance and flatness assertions are non-vacuous (the dump goes to stderr).
+  let counted = Process.run_env_argv({'HEY_ALLOC_STATS': '1'}, ['build/param-rebind-loop-leak'])
+  says counted.ok
+  says counted.stdout == expected
+
+  # (3) DUAL-LANE PARITY against the interpreter oracle, counters on there too.
+  let interp = Process.run_env_argv({'HEY_ALLOC_STATS': '1'}, ['./bin/heyon', 'test/fixtures/compiler/param_rebind_loop_leak.hey'])
+  says interp.ok
+  says interp.stdout == expected
+end

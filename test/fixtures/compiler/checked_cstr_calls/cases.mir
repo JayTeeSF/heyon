@@ -1,0 +1,168 @@
+hey-mir 0.1
+language 0.99.603a
+unit library
+source retained-raw.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 7 1 gate_raw_effect raw_effect
+targetsig 7 1 i64|s
+materialize 7 1
+link 7 2 gate_prefix prefix
+targetsig 7 2 i64|
+materialize 7 2
+link 7 3 gate_later later
+targetsig 7 3 i64|
+materialize 7 3
+link 7 4 gate_outer outer
+targetsig 7 4 i64|isi
+materialize 7 4
+link 7 5 gate_direct direct
+targetsig 7 5 i64|b
+materialize 7 5
+link 7 6 gate_initialized initialized
+targetsig 7 6 i64|b
+materialize 7 6
+link 7 7 gate_prefix_args prefix_args
+targetsig 7 7 i64|b
+materialize 7 7
+link 7 8 gate_nested nested
+targetsig 7 8 i64|b
+materialize 7 8
+link 7 9 gate_arithmetic arithmetic
+targetsig 7 9 i64|b
+materialize 7 9
+link 7 10 gate_loop loop
+targetsig 7 10 i64|b
+materialize 7 10
+link 7 11 gate_condition_loop condition_loop
+targetsig 7 11 i64|b
+materialize 7 11
+link 7 12 gate_short_skip short_skip
+targetsig 7 12 i64|b
+materialize 7 12
+link 7 13 gate_short_take short_take
+targetsig 7 13 i64|b
+materialize 7 13
+link 7 14 gate_boxed boxed
+targetsig 7 14 boxed|b
+materialize 7 14
+link 7 15 gate_end_borrow end_borrow
+targetsig 7 15 boxed|b
+materialize 7 15
+link 7 16 gate_check_borrow check_borrow
+targetsig 7 16 i64|sb
+materialize 7 16
+link 7 17 gate_borrow_after borrow_after
+targetsig 7 17 i64|b
+materialize 7 17
+fn raw_effect(value:str) -> i64 @t7.1
+  block entry
+  binding b1 param value:str
+  say str "CALLEE"
+  ret i64 41
+end
+fn prefix() -> i64 @t7.2
+  block entry
+  say str "PREFIX"
+  ret i64 3
+end
+fn later() -> i64 @t7.3
+  block entry
+  say str "LATER"
+  ret i64 7
+end
+fn outer(first:i64, value:str, last:i64) -> i64 @t7.4
+  block entry
+  binding b4 param first:i64
+  binding b5 param value:str
+  binding b6 param last:i64
+  say str "OUTER"
+  ret i64 17
+end
+fn direct(input:boxed) -> i64 @t7.5
+  block entry
+  binding b10 param input:boxed
+  ret i64 call @t7.1 raw_effect(input)
+end
+fn initialized(input:boxed) -> i64 @t7.6
+  block entry
+  binding b10 param input:boxed
+  local b20 scratch:boxed = [input]
+  ret i64 call @t7.1 raw_effect(input)
+end
+fn prefix_args(input:boxed) -> i64 @t7.7
+  block entry
+  binding b10 param input:boxed
+  ret i64 call @t7.4 outer(call @t7.2 prefix(), input, call @t7.3 later())
+end
+fn nested(input:boxed) -> i64 @t7.8
+  block entry
+  binding b10 param input:boxed
+  ret i64 call @t7.4 outer(call @t7.1 raw_effect(input), input, call @t7.3 later())
+end
+fn arithmetic(input:boxed) -> i64 @t7.9
+  block entry
+  binding b10 param input:boxed
+  ret i64 call @t7.2 prefix() + call @t7.1 raw_effect(input)
+end
+fn loop(input:boxed) -> i64 @t7.10
+  block entry
+  binding b10 param input:boxed
+  local b21 count:i64 = 0
+  while bool @cmp:i64:i64 count < 2
+  local b22 got:i64 = call @t7.1 raw_effect(input)
+  store count:i64 = count + 1
+  end
+  ret i64 count
+end
+fn condition_loop(input:boxed) -> i64 @t7.11
+  block entry
+  binding b10 param input:boxed
+  while bool @cmp:i64:i64 call @t7.1 raw_effect(input) > 0
+  ret i64 55
+  end
+  ret i64 1
+end
+fn short_skip(input:boxed) -> i64 @t7.12
+  block entry
+  binding b10 param input:boxed
+  if bool false and @cmp:i64:i64 call @t7.1 raw_effect(input) > 0
+  ret i64 1
+  end
+  ret i64 31
+end
+fn short_take(input:boxed) -> i64 @t7.13
+  block entry
+  binding b10 param input:boxed
+  if bool true and @cmp:i64:i64 call @t7.1 raw_effect(input) > 0
+  ret i64 32
+  end
+  ret i64 1
+end
+fn boxed(input:boxed) -> boxed @t7.14
+  block entry
+  binding b10 param input:boxed
+  ret boxed call @t7.1 raw_effect(input)
+end
+fn end_borrow(borrow:boxed) -> boxed @t7.15
+  block entry
+  binding b30 param borrow:boxed
+  local b34 stopped:boxed = call @r2079920427 __compiler_node_borrow_end(borrow)
+  ret boxed stopped
+end
+fn check_borrow(value:str, done:boxed) -> i64 @t7.16
+  block entry
+  binding b31 param value:str
+  binding b32 param done:boxed
+  say str value
+  ret i64 66
+end
+fn borrow_after(input:boxed) -> i64 @t7.17
+  block entry
+  binding b33 param input:boxed
+  ret i64 call @t7.16 check_borrow(input, call @t7.15 end_borrow(input))
+end

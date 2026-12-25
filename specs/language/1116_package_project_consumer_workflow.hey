@@ -1,0 +1,59 @@
+spec 'Hey owns complete project package resolution, immutable locks, audit, and registered commands'
+  expect stdout "PASS: Hey project packages resolve, lock, verify, audit, and register commands\n"
+end
+
+import 'stdlib:Packages'
+import 'stdlib:Text'
+
+program
+  let registry = {
+    registry_version: 1,
+    packages: {
+      demo: {
+        '1.0.0': {
+          release: 'demo-1.0.0.release.json',
+          release_sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          archive: 'demo-1.0.0.zip',
+          archive_sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          manifest_sha256: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+          content_sha256: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+        },
+      },
+    },
+  }
+  let project = {
+    name: 'package-consumer-contract',
+    version: '0.1.0',
+    registry: 'registry.json',
+    dependencies: {demo: '^1.0.0'},
+  }
+
+  if !Packages.validate_registry_index(registry).ok
+    fail 'registry schema rejected a valid machine-readable index'
+  end
+  if !Packages.validate_project_manifest(project).ok
+    fail 'project schema rejected a valid dependency declaration'
+  end
+  if len(Packages.manager_missing_capabilities()) != 0
+    fail 'Hey package ownership still reports missing generic capabilities'
+  end
+
+  let capabilities_json = to_json(Packages.manager_capabilities())
+  for marker in [
+    'dependency_graph_resolution',
+    'registry_index_v1',
+    'locked_restore',
+    'installed_tree_audit',
+    'package_command_registry',
+    'json_schema_validation',
+    'structured_process_argv',
+    'generic_text_templates',
+    'target_capability_discovery',
+  ]
+    if !Text.contains?(capabilities_json, marker)
+      fail 'package ownership capability omitted ' + marker
+    end
+  end
+
+  says 'PASS: Hey project packages resolve, lock, verify, audit, and register commands'
+end

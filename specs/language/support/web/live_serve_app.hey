@@ -1,0 +1,36 @@
+spec 'web serve opens loopback socket and dispatches a request'
+  expect stdout "true\ntrue\n"
+end
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module LiveServe
+  fn health(request)
+    return Web.text('live ' + Web.path(request))
+  end
+end
+
+actor web_server(listener)
+  receive routes
+    let served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 2, read_timeout_ms: 1000})
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/health', LiveServe.health)])
+  let listener_result = Net.listen_loopback()
+  let listener = listener_result['value']
+  let server = spawn web_server(listener)
+  send server, routes
+  sleep 20
+  let connected = Net.connect_loopback(listener)
+  let conn = connected['value']
+  let wrote = Net.write_all(conn, "GET /health HTTP/1.1\r\nhost: hey.test\r\n\r\n")
+  let read = Net.read_some_timeout(conn, 4096, 2000)
+  let closed = Net.close_fd(conn)
+  join server
+  let data = read['value']['data']
+  says find(data, 'HTTP/1.1 200 OK') >= 0
+  says find(data, 'live /health') >= 0
+end

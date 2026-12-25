@@ -1,0 +1,20 @@
+# Pooled-path epilogue: the release window must cover boxed BODY LOCALS only -- state and params survive every message, and the 'skip' messages prove the release is null-safe on a slot never stored into.
+actor ledger(tag)
+  state total = 0
+  receive msg
+  if msg['kind'] == 'add'
+    let entry = {tag: tag, amount: msg['amount']}
+    set total = total + entry['amount']
+    says 'add ' + entry['amount']
+  end
+  says tag + ' ' + total
+end
+
+program
+  let l = spawn ledger('L')
+  send l, {kind: 'add', amount: 2}
+  send l, {kind: 'skip', amount: 0}
+  send l, {kind: 'add', amount: 3}
+  send l, {kind: 'skip', amount: 0}
+  stop l
+end

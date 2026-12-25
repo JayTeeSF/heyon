@@ -1,0 +1,25 @@
+spec 'docs site renders tables and keeps default pages curated'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Docs'
+import 'stdlib:Process'
+
+program
+  let src = 'build/docs-table-src'
+  let out = 'build/docs-table-site'
+  let made = Process.run_argv(['mkdir', '-p', src + '/docs/developers/stdlib'])
+  write src + '/README.md', "# Root\n\n[Guide](docs/developers/tutorial.md)\n[Internal](docs/humans/roadmap.md)\n"
+  write src + '/docs/README.md', "# Docs\n\n| Call | Meaning |\n|---|---|\n| `Web.get` | route |\n\n[Quick start](developers/00-quick-start.md)\n"
+  write src + '/docs/developers/00-quick-start.md', "# Quick\n"
+  write src + '/docs/developers/tutorial.md', "# Tutorial\n"
+  write src + '/docs/humans/roadmap.md', "# Internal\n"
+  write src + '/docs/developers/stdlib/README.md', "# Stdlib\n"
+  let result = Docs.generate(['--source', src, '--out', out, '--theme', 'plain', '--no-cdn', '--jobs', '1'])
+  let html = read(out + '/docs__index_doc.html')
+  let root = read(out + '/index_doc.html')
+  says result['ok']
+  says find(html, '<table') >= 0 and find(html, '<th>Call</th>') >= 0 and find(html, '<td><code>Web.get</code></td>') >= 0
+  says find(html, '<a href="docs__developers__00-quick-start.html">Quick start</a>') >= 0
+  says find(root, 'docs__humans__roadmap.html') < 0
+end

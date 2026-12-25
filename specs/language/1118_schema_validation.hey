@@ -1,0 +1,39 @@
+spec 'immutable schema descriptors return structured validation paths'
+  expect stdout "PASS: schema descriptors validate nested ordinary Hey values\n"
+end
+
+import 'stdlib:Schema'
+import 'stdlib:Text'
+
+program
+  let descriptor = Schema.object({
+    name: Schema.string(),
+    count: Schema.integer(),
+    tags: Schema.array_between(Schema.string(), 1, 2),
+    metadata: Schema.map(Schema.string()),
+    mode: Schema.enum(['safe', 'fast']),
+    value: Schema.one_of([Schema.integer(), Schema.nil_value()]),
+  }, ['name', 'count', 'tags', 'mode', 'value'], false)
+
+  let good = Schema.validate({
+    name: 'demo', count: 2, tags: ['alpha'], metadata: {owner: 'hey'}, mode: 'safe', value: nil,
+  }, descriptor)
+  if !good.ok
+    fail 'valid value failed schema validation: ' + to_json(good)
+  end
+
+  let bad = Schema.validate({
+    name: 3, tags: [], metadata: {owner: 4}, mode: 'unknown', value: false, extra: true,
+  }, descriptor)
+  if bad.ok or bad.code != 'schema_invalid'
+    fail 'invalid value did not return schema_invalid'
+  end
+  let receipt = to_json(bad.value)
+  for marker in ['$.count', '$.name', '$.tags', '$.metadata.owner', '$.mode', '$.value', '$.extra']
+    if !Text.contains?(receipt, marker)
+      fail 'structured schema errors omitted ' + marker
+    end
+  end
+
+  says 'PASS: schema descriptors validate nested ordinary Hey values'
+end

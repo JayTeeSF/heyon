@@ -1,0 +1,41 @@
+spec 'eight sender actors flood one receiver through a helper function; every message arrives'
+  expect stdout "delivered 160000\n"
+end
+
+# C8 and E's concurrency suite (mailbox_flood): each sender is an actor whose handler passes its actor
+# arguments to an ordinary function that sends in a loop. That call built on no 606a compiler (MIR call body
+# plan: ordered call argument/physical signature disagreement).
+actor Sink(expected)
+  state seen = 0
+  receive message
+  set seen = seen + 1
+  if seen == expected
+    exit
+  end
+end
+
+fn send_numbers(target, total)
+  for i in 0..<total
+    send target, i
+  end
+  return total
+end
+
+actor Sender(target, total)
+  receive go
+  let sent = send_numbers(target, total)
+  exit
+end
+
+program
+  let senders = 8
+  let per_sender = 20000
+  let expected = senders * per_sender
+  let sink = spawn Sink(expected)
+  for s in 0..<senders
+    let sender = spawn Sender(sink, per_sender)
+    send sender, 'go'
+  end
+  join sink
+  says 'delivered ' + expected
+end

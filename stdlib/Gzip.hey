@@ -1,0 +1,228 @@
+# Pure-Hey Gzip compression and decompression with CRC-32 + ISIZE and multi-member support (RFC 1952).
+
+import 'stdlib:Checksums'
+import 'stdlib:Deflate'
+import 'stdlib:Result'
+
+private fn gzip_skip_cstr(in_ints, in_len, pos_in)
+  let pos = pos_in
+  while pos < in_len and in_ints[pos] != 0
+    set pos = pos + 1
+  end
+  if pos >= in_len
+    return -1
+  end
+  return pos + 1
+end
+
+private fn gzip_parse_member_header(in_ints, in_len, pos_in, crc_tbl)
+  if in_len - pos_in < 18
+    return {ok: false, pos: 0, error: 'gzip: truncated member header'}
+  end
+  let hdr_start = pos_in
+  if in_ints[pos_in] != 31 or in_ints[pos_in + 1] != 139 or in_ints[pos_in + 2] != 8
+    return {ok: false, pos: 0, error: 'gzip: invalid member magic or compression method'}
+  end
+  let flg = in_ints[pos_in + 3]
+  if (flg & 224) != 0
+    return {ok: false, pos: 0, error: 'gzip: reserved header flag bits set'}
+  end
+  let pos = pos_in + 10
+  if (flg & 4) != 0
+    if in_len - pos < 2
+      return {ok: false, pos: 0, error: 'gzip: truncated FEXTRA length'}
+    end
+    let xlen = Checksums.read_le16(in_ints, pos)
+    set pos = pos + 2
+    if in_len - pos < xlen
+      return {ok: false, pos: 0, error: 'gzip: truncated FEXTRA data'}
+    end
+    set pos = pos + xlen
+  end
+  if (flg & 8) != 0
+    set pos = gzip_skip_cstr(in_ints, in_len, pos)
+    if pos < 0
+      return {ok: false, pos: 0, error: 'gzip: unterminated FNAME'}
+    end
+  end
+  if (flg & 16) != 0
+    set pos = gzip_skip_cstr(in_ints, in_len, pos)
+    if pos < 0
+      return {ok: false, pos: 0, error: 'gzip: unterminated FCOMMENT'}
+    end
+  end
+  return gzip_verify_hcrc(in_ints, in_len, hdr_start, pos, flg, crc_tbl)
+end
+
+private fn gzip_verify_hcrc(in_ints, in_len, hdr_start, pos, flg, crc_tbl)
+  if (flg & 2) == 0
+    return {ok: true, pos: pos, error: ''}
+  end
+  if in_len - pos < 2
+    return {ok: false, pos: 0, error: 'gzip: truncated FHCRC'}
+  end
+  let expected_hcrc = Checksums.read_le16(in_ints, pos)
+  let actual_hcrc = Checksums.crc32_ints_with_table(crc_tbl, in_ints, hdr_start, pos - hdr_start) & 65535
+  if expected_hcrc != actual_hcrc
+    return {ok: false, pos: 0, error: 'gzip: header FHCRC mismatch'}
+  end
+  return {ok: true, pos: pos + 2, error: ''}
+end
+
+private fn gzip_decode_member(in_ints, in_len, pos, crc_tbl, max_out, out_in)
+  let out = out_in
+  if in_len - pos < 8
+    return {ok: false, next_pos: 0, error: 'gzip: truncated member payload', out: []}
+  end
+  let member_out_start = len(out)
+  let inf = Deflate.inflate_stream_ints(in_ints, in_len - 8, pos, max_out, out)
+  if !inf.ok
+    return {ok: false, next_pos: 0, error: inf.error, out: []}
+  end
+  let deflate_end = inf.end_pos
+  set out = inf.out
+  if in_len - deflate_end < 8
+    return {ok: false, next_pos: 0, error: 'gzip: truncated member trailer', out: []}
+  end
+  let member_out_len = len(out) - member_out_start
+  let expected_crc = Checksums.read_le32(in_ints, deflate_end)
+  let expected_isize = Checksums.read_le32(in_ints, deflate_end + 4)
+  let actual_crc = Checksums.crc32_ints_with_table(crc_tbl, out, member_out_start, member_out_len)
+  if expected_crc != actual_crc
+    return {ok: false, next_pos: 0, error: 'gzip: CRC-32 mismatch', out: []}
+  end
+  if expected_isize != (member_out_len & 4294967295)
+    return {ok: false, next_pos: 0, error: 'gzip: ISIZE length mismatch', out: []}
+  end
+  return {ok: true, next_pos: deflate_end + 8, error: '', out: out}
+end
+
+fn gzip_decompress_limit_value(data, max_bytes)
+  let conv = Checksums.input_to_ints(data)
+  if !conv.ok
+    return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+  end
+  let in_ints = conv.value
+  let in_len = len(in_ints)
+  if in_len < 18
+    return Result.error_with('decompress_failed', 'gzip: input too short')
+  end
+  let crc_tbl = Checksums.crc32_table()
+  let max_out = max_bytes
+  if max_out < 0
+    set max_out = Checksums.default_max_output()
+  end
+  let out = []
+  let pos = 0
+  while pos < in_len
+    let hdr = gzip_parse_member_header(in_ints, in_len, pos, crc_tbl)
+    if !hdr.ok
+      return Result.error_with('decompress_failed', hdr.error)
+    end
+    let mem = gzip_decode_member(in_ints, in_len, hdr.pos, crc_tbl, max_out, out)
+    if !mem.ok
+      if mem.error == 'deflate: output exceeds max_output limit'
+        return Result.error_with('decompress_too_large', mem.error)
+      end
+      return Result.error_with('decompress_failed', mem.error)
+    end
+    set pos = mem.next_pos
+    set out = mem.out
+  end
+  return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+end
+
+module Gzip
+  exposes compress, compress_level, decompress, compress_file, decompress_file forms: [:qualified]
+
+  fn compress_level(data, level)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('compress_invalid_input', 'compression input must be Bytes or String')
+    end
+    let eff_level = level
+    if eff_level == nil or eff_level == -1
+      set eff_level = 6
+    end
+    if type(eff_level) != 'integer'
+      return Result.error_with('compress_invalid_level', 'compression level must be an Int')
+    end
+    if eff_level < 0 or eff_level > 9
+      return Result.error_with('compress_failed', 'gzip: compression level must be 0..9')
+    end
+
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    let def = Deflate.compress_ints(in_ints, eff_level)
+    if !def.ok
+      return Result.error_with('compress_failed', def.error)
+    end
+
+    let xfl = 0
+    if eff_level == 9
+      set xfl = 2
+    else
+      if eff_level <= 1
+        set xfl = 4
+      end
+    end
+
+    let out = [31, 139, 8, 0, 0, 0, 0, 0, xfl, 255]
+    let d_out = def.out
+    let d_len = len(d_out)
+    let i = 0
+    while i < d_len
+      set out = push(out, d_out[i])
+      set i = i + 1
+    end
+    set out = Checksums.push_le32(out, Checksums.crc32_ints(in_ints, 0, in_len))
+    set out = Checksums.push_le32(out, in_len & 4294967295)
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress(data)
+    return Gzip.compress_level(data, -1)
+  end
+
+  fn decompress(data)
+    return gzip_decompress_limit_value(data, Checksums.default_max_output())
+  end
+
+  fn compress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('compress_invalid_args', 'compress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('compress_file_failed', rd.error)
+    end
+    let comp = Gzip.compress(rd.value)
+    if !comp.ok
+      return Result.error_with('compress_file_failed', comp.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, comp.value, 420)
+    if !wr.ok
+      return Result.error_with('compress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+
+  fn decompress_file(src, dst)
+    if type(src) != 'string' or type(dst) != 'string' or Checksums.has_nul_path?(src) or Checksums.has_nul_path?(dst)
+      return Result.error_with('decompress_invalid_args', 'decompress_file expects format, src, and dst paths')
+    end
+    let rd = Checksums.read_file_bytes_limit(src, Checksums.default_max_output())
+    if !rd.ok
+      return Result.error_with('decompress_file_failed', rd.error)
+    end
+    let dec = Gzip.decompress(rd.value)
+    if !dec.ok
+      return Result.error_with('decompress_file_failed', dec.error)
+    end
+    let wr = Checksums.write_file_bytes_mode(dst, dec.value, 420)
+    if !wr.ok
+      return Result.error_with('decompress_file_failed', wr.error)
+    end
+    return Result.ok(dst)
+  end
+end

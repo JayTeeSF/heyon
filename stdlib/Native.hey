@@ -1,0 +1,51 @@
+# `call` rejects functions whose manifest declares `blocking: true`; use `call_blocking` only from a bounded worker or Job so no scheduler thread is held.
+
+
+private extern fn native_call_ext(arg1, arg2, arg3, arg4) = hey_llvm_native_call_value(boxed, boxed, boxed, boxed) -> boxed
+private extern fn native_call_blocking_ext(arg1, arg2, arg3) = hey_llvm_native_call_blocking_value(boxed, boxed, boxed) -> boxed
+private extern fn native_call_nonblocking_ext(arg1, arg2, arg3) = hey_llvm_native_call_nonblocking_value(boxed, boxed, boxed) -> boxed
+private extern fn native_materialize_rows_ext(arg1) = hey_llvm_native_materialize_rows_value(boxed) -> boxed
+private extern fn native_call_rows_nonblocking_ext(arg1, arg2, arg3) = hey_llvm_native_call_rows_nonblocking_value(boxed, boxed, boxed) -> boxed
+private extern fn native_call_rows_blocking_ext(arg1, arg2, arg3) = hey_llvm_native_call_rows_blocking_value(boxed, boxed, boxed) -> boxed
+private extern fn native_close_ext(arg1) = hey_llvm_native_close_value(boxed) -> boxed
+private extern fn native_open_ext(arg1, arg2) = hey_llvm_native_open_value(boxed, boxed) -> boxed
+private extern fn native_status_ext(arg1) = hey_llvm_native_status_value(boxed) -> boxed
+
+module Native
+  exposes open, status, call_raw, call, call_blocking, materialize_rows, call_rows, call_blocking_rows, close forms: [:qualified, :dotted]
+  fn open(path, descriptor_symbol)
+    return native_open_ext(path, descriptor_symbol)
+  end
+
+  fn status(handle)
+    return native_status_ext(handle)
+  end
+
+  fn call_raw(handle, function_name, arguments, allow_blocking)
+    return native_call_ext(handle, function_name, arguments, allow_blocking)
+  end
+
+  fn call(handle, function_name, arguments)
+    return native_call_nonblocking_ext(handle, function_name, arguments)
+  end
+
+  fn call_blocking(handle, function_name, arguments)
+    return native_call_blocking_ext(handle, function_name, arguments)
+  end
+
+  fn materialize_rows(bytes)
+    return native_materialize_rows_ext(bytes)
+  end
+
+  fn call_rows(handle, function_name, arguments)
+    return native_call_rows_nonblocking_ext(handle, function_name, arguments)
+  end
+
+  fn call_blocking_rows(handle, function_name, arguments)
+    return native_call_rows_blocking_ext(handle, function_name, arguments)
+  end
+
+  fn close(handle)
+    return native_close_ext(handle)
+  end
+end

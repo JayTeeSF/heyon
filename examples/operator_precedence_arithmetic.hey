@@ -1,0 +1,98 @@
+spec 'operator precedence in integer arithmetic'
+  expect stdout "5\n5\n45\n6\n6\n30\n-5\n4\n-15\n13\n33\n17\n500\n475\n230\n"
+end
+
+# CORPUS ANCHOR for integer operator precedence (specs/language/1270).
+#
+# This example exists so the full-corpus two-lane byte-identity survey can
+# SEE mixed-precedence arithmetic. Until it was added, not one of the 100
+# corpus examples contained a chain with a `*` after a `+`/`-`, so the
+# survey was 100/100 green while the shipping (Hey-owned) emitter compiled
+# `25 - 2 * 10` to 230. A gate that cannot see a shape cannot defend it;
+# every row below is a shape the mirror got WRONG before spec 1270's fix,
+# or a left-associativity control that it got right and must keep.
+#
+# Keep this file to shapes both emitters lower, not merely agree to refuse:
+# the survey's bar is byte-identical IR, and a fail-closed example would
+# count against it.
+
+fn minus_then_times(a, b, c)
+  return a - b * c
+end
+
+fn plus_then_times(a, b, c)
+  return a + b * c
+end
+
+fn times_then_tail(a, b, c)
+  return a - b * c + 1
+end
+
+fn leading_literal(a, b, c)
+  return 1 + a - b * c
+end
+
+fn two_products(a, b, c)
+  return a * 2 - b * c
+end
+
+fn three_terms(a, b, c)
+  return a + b * c - a * 2
+end
+
+fn trailing_minus(a, b, c)
+  return a - b * c - 1
+end
+
+fn product_chain_after_minus(a, b, c)
+  return a - 2 * b * c
+end
+
+fn left_assoc_minus(a, b, c)
+  return a - b - c
+end
+
+fn left_assoc_mixed(a, b, c)
+  return a - b + c
+end
+
+fn left_assoc_plus_minus(a, b, c)
+  return a + b - c
+end
+
+fn only_products(a, b, c)
+  return a * b * c
+end
+
+fn products_then_minus(a, b, c)
+  return a * b * c - a
+end
+
+fn grouped_wins(a, b)
+  return (a - b) * 10
+end
+
+program
+  # The reduced case, all-literal and through parameters.
+  says 25 - 2 * 10
+  says minus_then_times(25, 2, 10)
+
+  # `*` after a `+`/`-`: the whole wrong-answer class.
+  says plus_then_times(25, 2, 10)
+  says times_then_tail(25, 2, 10)
+  says leading_literal(25, 2, 10)
+  says two_products(25, 2, 10)
+  says three_terms(25, 2, 10)
+  says trailing_minus(25, 2, 10)
+  says product_chain_after_minus(25, 2, 10)
+
+  # Equal-precedence chains: left associativity, unchanged bytes.
+  says left_assoc_minus(25, 2, 10)
+  says left_assoc_mixed(25, 2, 10)
+  says left_assoc_plus_minus(25, 2, 10)
+  says only_products(25, 2, 10)
+  says products_then_minus(25, 2, 10)
+
+  # Parentheses still win over precedence.
+  says grouped_wins(25, 2)
+end

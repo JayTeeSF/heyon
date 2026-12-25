@@ -1,0 +1,85 @@
+# Multi-core lightweight actor scheduler benchmark.
+# One-shot workers are distributed across one collector per online CPU.
+
+import 'stdlib:Time'
+import 'stdlib:Cli'
+import 'stdlib:Text'
+
+actor collector(target)
+  state count = 0
+  receive msg
+  set count = count + 1
+  if count == target
+    exit
+  end
+end
+
+actor worker(sink, rounds)
+  receive seed
+  let i = 0
+  let value = seed + 1
+  while i < rounds
+    set value = (value * 1664525 + i + 1013904223) % 2147483647
+    set i = i + 1
+  end
+  send sink, value
+  exit
+end
+
+program
+  let args = Cli.args()
+  let actor_count = 100000
+  let rounds = 100
+  if args.length > 0
+    set actor_count = Text.parse_int(args[0])
+  end
+  if args.length > 1
+    set rounds = Text.parse_int(args[1])
+  end
+  if actor_count < 1 or rounds < 0
+    fail 'usage: actor-fanout ACTORS [ROUNDS]'
+  end
+
+  let collector_count = cpu_count()
+  if collector_count > actor_count
+    set collector_count = actor_count
+  end
+  let collectors = []
+  let collector_index = 0
+  while collector_index < collector_count
+    let target = div(actor_count, collector_count)
+    if collector_index < actor_count % collector_count
+      set target = target + 1
+    end
+    set collectors = push(collectors, spawn collector(target))
+    set collector_index = collector_index + 1
+  end
+
+  let rss_before = Memory.rss_bytes()
+  let started_ns = Time.now_ns()
+  let spawned = 0
+  while spawned < actor_count
+    let sink = collectors[spawned % collector_count]
+    let task = spawn worker(sink, rounds)
+    send task, spawned
+    set spawned = spawned + 1
+  end
+
+  set collector_index = 0
+  while collector_index < collector_count
+    join collectors[collector_index]
+    set collector_index = collector_index + 1
+  end
+  let elapsed_ms = div(Time.now_ns() - started_ns, 1000000)
+  let rss_after = Memory.rss_bytes()
+  print <<~RECEIPT
+    status=ok
+    actors=#{actor_count}
+    collectors=#{collector_count}
+    cores=#{cpu_count()}
+    rounds=#{rounds}
+    elapsed_ms=#{elapsed_ms}
+    actors_per_second=#{div(actor_count * 1000, elapsed_ms)}
+    rss_delta=#{rss_after - rss_before}
+  RECEIPT
+end

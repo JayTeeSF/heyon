@@ -1,0 +1,25 @@
+# Text.words whitespace parity — ruling text-words-diverges-between-lanes:
+# whitespace-separated words on ASCII space, tab, LF, CR, FF, VT; collapse runs,
+# omit empty fields, preserve non-whitespace. Aligns stdlib with the runtime's
+# isspace() behavior. This fixture uses only the escape-safe whitespace (space,
+# tab, LF, CR) so it runs identically on the interpreter and compiled lanes (written for the
+# interpreter and stage-0 lanes; stage 0 is since deleted);
+# FF/VT go through the identical trim()-based path in the fix and are checked
+# separately (at writing, a distinct stage-0 \x-escape defect blocked FF/VT *literals* in
+# compiled fixtures — reported apart from this candidate).
+import 'stdlib:Text'
+import 'stdlib:Minispec'
+program
+  let s = Minispec.suite('Text.words whitespace parity')
+  set s = Minispec.to_equal(s, 'spaces', len(Text.words('a b c')), 3)
+  set s = Minispec.to_equal(s, 'tab', len(Text.words("a\tb")), 2)
+  set s = Minispec.to_equal(s, 'newline (LF)', len(Text.words("a\nb")), 2)
+  set s = Minispec.to_equal(s, 'carriage return (CR)', len(Text.words("a\rb")), 2)
+  set s = Minispec.to_equal(s, 'repeated spaces collapse', len(Text.words('a  b')), 2)
+  set s = Minispec.to_equal(s, 'mixed whitespace run collapses', len(Text.words("a \t\n\r b")), 2)
+  set s = Minispec.to_equal(s, 'leading/trailing whitespace ignored', len(Text.words("\t hi there \n")), 2)
+  set s = Minispec.to_equal(s, 'single word', len(Text.words('hello')), 1)
+  set s = Minispec.to_equal(s, 'empty is zero words', len(Text.words('')), 0)
+  set s = Minispec.to_equal(s, 'all whitespace is zero words', len(Text.words(" \t\n")), 0)
+  Minispec.report(s)
+end

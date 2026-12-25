@@ -1,0 +1,42 @@
+# Dashboard — a tiny live-worker table formatter for the distributed demos.
+#
+# Dogfoods the v0 observability gap: given the per-worker work counts and the
+# coordinator's live connection records (each carrying peer.stats), it renders a
+# plain-text table (worker name | work done | wire frames) the coordinator can
+# print at the end of a run. Minimal on purpose — no colours, no cursor tricks.
+
+private fn dash_pad(value, width)
+  let s = '' + value
+  let out = s
+  while out.length < width
+    set out = out + ' '
+  end
+  return out
+end
+
+module Dashboard
+  exposes render forms: [:qualified, :dotted]
+  # title  : banner label (e.g. 'MANDELBROT')
+  # unit   : what a count means (e.g. 'tiles' | 'shards')
+  # names  : [worker name, ...]           (index-aligned with counts / conns)
+  # counts : [work items done per worker] (index-aligned)
+  # conns  : [connection record, ...] each with .peer.stats.frames_recv/_sent;
+  #          pass [] to omit the frame columns.
+  fn render(title, unit, names, counts, conns)
+    let out = "\n== " + title + " worker dashboard ==\n"
+    set out = out + dash_pad('worker', 14) + dash_pad(unit, 8) + dash_pad('frames_recv', 14) + dash_pad('frames_sent', 14) + "\n"
+    let i = 0
+    while i < names.length
+      let recv = '-'
+      let sent = '-'
+      if i < conns.length
+        let st = conns[i].peer.stats
+        set recv = '' + st.frames_recv
+        set sent = '' + st.frames_sent
+      end
+      set out = out + dash_pad(names[i], 14) + dash_pad(counts[i], 8) + dash_pad(recv, 14) + dash_pad(sent, 14) + "\n"
+      set i = i + 1
+    end
+    return out
+  end
+end

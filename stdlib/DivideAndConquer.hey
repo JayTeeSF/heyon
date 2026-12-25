@@ -1,0 +1,99 @@
+import 'stdlib:Searching'
+import 'stdlib:Sorting'
+
+# Named divide-and-conquer facade plus a maximum-subarray implementation.
+
+private fn divide_cross_left(values, middle)
+  let sum = 0
+  let best_sum = values[middle - 1]
+  let best_index = middle - 1
+  let i = middle - 1
+  while i >= 0
+    set sum = sum + values[i]
+    if sum > best_sum
+      set best_sum = sum
+      set best_index = i
+    end
+    set i = i - 1
+  end
+  return {sum: best_sum, index: best_index}
+end
+
+private fn divide_cross_right(values, middle, finish)
+  let sum = 0
+  let best_sum = values[middle]
+  let best_index = middle + 1
+  let i = middle
+  while i < finish
+    set sum = sum + values[i]
+    if sum > best_sum
+      set best_sum = sum
+      set best_index = i + 1
+    end
+    set i = i + 1
+  end
+  return {sum: best_sum, index: best_index}
+end
+
+private fn divide_array_between(values, start, finish)
+  let out = []
+  let n = len(values)
+  let i = start
+  while i < finish and i < n
+    set out = push(out, values[i])
+    set i = i + 1
+  end
+  return out
+end
+
+private fn divide_maximum_subarray_between(values, start, finish)
+  if finish - start == 1
+    return {start: start, finish: finish, sum: values[start]}
+  end
+  let middle = start + (finish - start) / 2
+  let left = divide_maximum_subarray_between(values, start, middle)
+  let right = divide_maximum_subarray_between(values, middle, finish)
+  let cross_left = divide_cross_left(values, middle)
+  let cross_right = divide_cross_right(values, middle, finish)
+  let cross = {
+    start: cross_left.index,
+    finish: cross_right.index,
+    sum: cross_left.sum + cross_right.sum
+  }
+  if right.sum > left.sum
+    if cross.sum > right.sum
+      return cross
+    end
+    return right
+  end
+  if cross.sum > left.sum
+    return cross
+  end
+  return left
+end
+
+module DivideAndConquer
+  exposes merge_sort, quick_sort, binary_search, maximum_subarray forms: [:qualified, :dotted]
+  fn merge_sort(values, compare)
+    return Sorting.merge(values, compare)
+  end
+
+  fn quick_sort(values, compare)
+    return Sorting.quick(values, compare)
+  end
+
+  fn binary_search(values, target, compare)
+    return Searching.binary(values, target, compare)
+  end
+
+  fn maximum_subarray(values)
+    if len(values) == 0
+      return {start: 0, finish: 0, sum: 0, values: []}
+    end
+    let result = divide_maximum_subarray_between(values, 0, len(values))
+    return {
+      ...result,
+      array_data: divide_array_between(values, result.start, result.finish)
+    }
+  end
+end

@@ -1,0 +1,29 @@
+spec 'LLVM-hosted self-compiler publishes generated HIR and MIR sidecars as text'
+  expect stdout "PASS: LLVM-hosted sidecar publication remains typed\n"
+end
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+
+program
+  let root = Env.cwd()
+  let output = Files.join(root, 'build/selfhost-sidecar-publication.mir')
+  let emitted = Process.run_env_argv({'HEY_ROOT': root}, [
+    Files.join(root, 'build/hey-selfc'),
+    '--emit-mir', Files.join(root, 'specs/conformance/core/001_hello.hey'),
+    '-o', output,
+  ])
+  if !emitted.ok
+    fail 'LLVM-hosted self-compiler could not publish MIR: ' + emitted.stderr
+  end
+  if !Files.exists?(output)
+    fail 'LLVM-hosted self-compiler did not create the requested MIR sidecar'
+  end
+  let mir = Json.decode(Files.read_text(output))
+  if mir.format != 'hey-mir-artifact' or type(mir.functions) != 'array'
+    fail 'published sidecar is not canonical ABI MIR artifact'
+  end
+  says 'PASS: LLVM-hosted sidecar publication remains typed'
+end

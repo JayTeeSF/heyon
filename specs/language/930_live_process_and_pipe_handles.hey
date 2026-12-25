@@ -1,0 +1,31 @@
+spec 'live child process and pipe handles share stream operations'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Bytes'
+import 'stdlib:Files'
+import 'stdlib:Pipes'
+import 'stdlib:Process'
+import 'stdlib:Streams'
+
+program
+  let spawned = Process.spawn(['/bin/cat'], {})
+  says spawned.ok
+  let child = spawned.value.child
+  let child_in = spawned.value.stdin
+  let child_out = spawned.value.stdout
+  let wrote = Files.write_all(child_in, 'hello')
+  let closed = Files.close(child_in)
+  let read = Streams.read_exact(child_out, 5)
+  says Bytes.decode(read.value.data, 'utf-8') == 'hello'
+  let waited = Process.wait(child, 1000)
+  says waited.ok
+
+  let created = Pipes.create(1024)
+  let pipe = created.value
+  let pipe_wrote = Files.write_all(pipe.writer, 'pipe')
+  let pipe_closed = Files.close(pipe.writer)
+  let pipe_read = Streams.read_exact(pipe.reader, 4)
+  says Bytes.decode(pipe_read.value.data, 'utf-8') == 'pipe'
+  says Files.close(pipe.reader).ok
+end

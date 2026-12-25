@@ -1,0 +1,1229 @@
+# Pure-Heyon O(N) byte-cursor JSON parser and chunk-builder serializer / canonical serializer.
+# Ordinary encoding preserves runtime object order; canonical encoding recursively sorts keys so hashes and signatures get byte-stable input.
+
+import 'stdlib:Text'
+import 'stdlib:Bytes'
+
+private extern fn json_obj_next_slot_ext(obj, from_slot) = hey_llvm_json_next_slot_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_key_ext(obj, slot) = hey_llvm_json_slot_key_str(boxed, int64) -> heystr
+private extern fn json_obj_slot_tag_ext(obj, slot) = hey_llvm_json_slot_tag_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_int_ext(obj, slot) = hey_llvm_json_slot_int_i64(boxed, int64) -> int64
+private extern fn json_obj_slot_str_ext(obj, slot) = hey_llvm_json_slot_str(boxed, int64) -> heystr
+private extern fn json_obj_slot_val_ext(obj, slot) = hey_llvm_json_slot_value_value(boxed, int64) -> boxed :fresh :borrow_obs
+
+private fn json_ws?(b)
+  return b <= 32 and (b == 32 or b == 10 or b == 13 or b == 9 or b == 11 or b == 12)
+end
+
+private fn json_ident_start?(b)
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+end
+
+private fn json_ident_cont?(b)
+  return json_ident_start?(b) or (b >= 48 and b <= 57)
+end
+
+private fn json_num_delim?(b)
+  return b == 44 or b == 93 or b == 125 or b == 32 or b == 9 or b == 13 or b == 10
+end
+
+private fn json_hex_nibble(b)
+  if b >= 48 and b <= 57
+    return b - 48
+  end
+  if b >= 97 and b <= 102
+    return 10 + (b - 97)
+  end
+  if b >= 65 and b <= 70
+    return 10 + (b - 65)
+  end
+  return 0 - 1
+end
+
+private fn json_hex4(buf, pos, n)
+  if pos + 4 > n
+    return 0 - 1
+  end
+  let d0 = json_hex_nibble(Bytes.at(buf, pos))
+  let d1 = json_hex_nibble(Bytes.at(buf, pos + 1))
+  let d2 = json_hex_nibble(Bytes.at(buf, pos + 2))
+  let d3 = json_hex_nibble(Bytes.at(buf, pos + 3))
+  if d0 < 0 or d1 < 0 or d2 < 0 or d3 < 0
+    return 0 - 1
+  end
+  return (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
+end
+
+private fn json_utf8_char(cp)
+  if cp == 0
+    return "\u0000"
+  end
+  if cp <= 127
+    return text(Bytes.from_ints([cp]), 'utf8')
+  end
+  if cp <= 2047
+    return text(Bytes.from_ints([192 | (cp >> 6), 128 | (cp & 63)]), 'utf8')
+  end
+  if cp <= 65535
+    return text(Bytes.from_ints([224 | (cp >> 12), 128 | ((cp >> 6) & 63), 128 | (cp & 63)]), 'utf8')
+  end
+  return text(Bytes.from_ints([240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63)]), 'utf8')
+end
+
+private fn json_parse_unicode_escape(buf, p, n)
+  let code = json_hex4(buf, p, n)
+  if code < 0
+    return {ok: false, text: '', pos: p, error: 'bad JSON unicode escape'}
+  end
+  set p = p + 4
+  if code >= 55296 and code <= 56319
+    if p + 1 >= n or Bytes.at(buf, p) != 92 or Bytes.at(buf, p + 1) != 117
+      return {ok: false, text: '', pos: p, error: 'bad JSON unicode surrogate pair'}
+    end
+    let low = json_hex4(buf, p + 2, n)
+    if low < 0
+      return {ok: false, text: '', pos: p, error: 'bad JSON unicode escape'}
+    end
+    if low < 56320 or low > 57343
+      return {ok: false, text: '', pos: p, error: 'bad JSON unicode surrogate pair'}
+    end
+    let cp = 65536 + (((code - 55296) << 10) | (low - 56320))
+    return {ok: true, text: json_utf8_char(cp), pos: p + 6, error: ''}
+  end
+  if code >= 56320 and code <= 57343
+    return {ok: false, text: '', pos: p, error: 'bad JSON unicode surrogate pair'}
+  end
+  return {ok: true, text: json_utf8_char(code), pos: p, error: ''}
+end
+
+private fn json_parse_escape(buf, p, n)
+  if p + 1 >= n
+    return {ok: false, text: '', pos: p, error: 'bad JSON string escape'}
+  end
+  let esc = Bytes.at(buf, p + 1)
+  let next_p = p + 2
+  if esc == 34
+    return {ok: true, text: '"', pos: next_p, error: ''}
+  end
+  if esc == 92
+    return {ok: true, text: "\\", pos: next_p, error: ''}
+  end
+  if esc == 47
+    return {ok: true, text: '/', pos: next_p, error: ''}
+  end
+  if esc == 98
+    return {ok: true, text: "\u0008", pos: next_p, error: ''}
+  end
+  if esc == 102
+    return {ok: true, text: "\u000c", pos: next_p, error: ''}
+  end
+  if esc == 110
+    return {ok: true, text: "\n", pos: next_p, error: ''}
+  end
+  if esc == 114
+    return {ok: true, text: "\r", pos: next_p, error: ''}
+  end
+  if esc == 116
+    return {ok: true, text: "\t", pos: next_p, error: ''}
+  end
+  if esc == 117
+    return json_parse_unicode_escape(buf, next_p, n)
+  end
+  return {ok: false, text: '', pos: p, error: 'bad JSON string escape'}
+end
+
+# Slow string path entered only when a backslash was encountered at first_slash (first_slash >= start).
+private fn json_parse_string_slow(src, buf, start, first_slash, n)
+  let parts = []
+  if first_slash > start
+    set parts = push(parts, slice(src, start, first_slash - start))
+  end
+  let p = first_slash
+  while p < n
+    let b = Bytes.at(buf, p)
+    if b == 34
+      return {ok: true, value: Text.join(parts, ''), pos: p + 1, error: ''}
+    end
+    if b == 92
+      let esc = json_parse_escape(buf, p, n)
+      if !esc.ok
+        return {ok: false, value: nil, pos: p, error: esc.error}
+      end
+      set parts = push(parts, esc.text)
+      set p = esc.pos
+    else
+      let run_start = p
+      set p = p + 1
+      while p < n and Bytes.at(buf, p) != 34 and Bytes.at(buf, p) != 92
+        set p = p + 1
+      end
+      set parts = push(parts, slice(src, run_start, p - run_start))
+    end
+  end
+  return {ok: false, value: nil, pos: n, error: 'unterminated JSON string'}
+end
+
+private fn json_scan_digits(buf, p, n)
+  while p < n and Bytes.at(buf, p) >= 48 and Bytes.at(buf, p) <= 57
+    set p = p + 1
+  end
+  return p
+end
+
+private fn json_scan_frac_and_exp(buf, p, n)
+  let is_float = 0
+  if p < n and Bytes.at(buf, p) == 46
+    set is_float = 1
+    set p = p + 1
+    if p >= n or Bytes.at(buf, p) < 48 or Bytes.at(buf, p) > 57
+      return 0 - 1
+    end
+    set p = json_scan_digits(buf, p + 1, n)
+  end
+  if p < n and (Bytes.at(buf, p) == 101 or Bytes.at(buf, p) == 69)
+    set is_float = 1
+    set p = p + 1
+    if p < n and (Bytes.at(buf, p) == 43 or Bytes.at(buf, p) == 45)
+      set p = p + 1
+    end
+    if p >= n or Bytes.at(buf, p) < 48 or Bytes.at(buf, p) > 57
+      return 0 - 1
+    end
+    set p = json_scan_digits(buf, p + 1, n)
+  end
+  if p < n and !json_num_delim?(Bytes.at(buf, p))
+    return 0 - 1
+  end
+  return (p << 1) | is_float
+end
+
+private fn json_scan_num_end(buf, start, n)
+  let p = start
+  if p < n and Bytes.at(buf, p) == 45
+    set p = p + 1
+  end
+  if p >= n
+    return 0 - 1
+  end
+  let first = Bytes.at(buf, p)
+  if first == 48
+    set p = p + 1
+  elsif first >= 49 and first <= 57
+    set p = json_scan_digits(buf, p + 1, n)
+  else
+    return 0 - 1
+  end
+  return json_scan_frac_and_exp(buf, p, n)
+end
+
+private fn json_pow10_table()
+  return [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+  ]
+end
+
+private fn json_clinger_f64(mant, exp10, neg)
+  if mant == 0
+    if neg
+      return -0.0
+    end
+    return 0.0
+  end
+  let tbl = json_pow10_table()
+  let v = to_f(mant)
+  if exp10 > 0
+    set v = v * tbl[exp10]
+  elsif exp10 < 0
+    set v = v / tbl[0 - exp10]
+  end
+  if neg
+    return 0.0 - v
+  end
+  return v
+end
+
+private fn json_finish_float_fast(src, buf, start, end_p, p, mant, frac_exp, neg, trunc)
+  let exp_val = 0
+  let exp_neg = false
+  if p < end_p and (Bytes.at(buf, p) == 101 or Bytes.at(buf, p) == 69)
+    set p = p + 1
+    if p < end_p and Bytes.at(buf, p) == 45
+      set exp_neg = true
+      set p = p + 1
+    elsif p < end_p and Bytes.at(buf, p) == 43
+      set p = p + 1
+    end
+    while p < end_p
+      if exp_val < 1000
+        set exp_val = exp_val * 10 + (Bytes.at(buf, p) - 48)
+      else
+        set trunc = true
+      end
+      set p = p + 1
+    end
+  end
+  let exp10 = frac_exp + exp_val
+  if exp_neg
+    set exp10 = frac_exp - exp_val
+  end
+  if !trunc and mant <= 9007199254740991 and exp10 >= -22 and exp10 <= 22
+    return json_clinger_f64(mant, exp10, neg)
+  end
+  return Text.parse_float(slice(src, start, end_p - start))
+end
+
+# Exact IEEE-754 decimal float parser: pure-Heyon Clinger fast path with Text.parse_float (Eisel-Lemire/strtod) fallback.
+private fn json_parse_float_fast(src, buf, start, end_p)
+  let p = start
+  let neg = false
+  if Bytes.at(buf, p) == 45
+    set neg = true
+    set p = p + 1
+  end
+  let mant = 0
+  let frac_exp = 0
+  let trunc = false
+  let in_frac = false
+  while p < end_p
+    let c = Bytes.at(buf, p)
+    if c == 46
+      set in_frac = true
+    elsif c >= 48 and c <= 57
+      let d = c - 48
+      if !trunc
+        if mant == 0 and d == 0
+          if in_frac
+            set frac_exp = frac_exp - 1
+            if frac_exp < -1000
+              set trunc = true
+            end
+          end
+        elsif mant <= 900719925474099
+          set mant = mant * 10 + d
+          if in_frac
+            set frac_exp = frac_exp - 1
+          end
+        else
+          set trunc = true
+        end
+      end
+    else
+      break
+    end
+    set p = p + 1
+  end
+  return json_finish_float_fast(src, buf, start, end_p, p, mant, frac_exp, neg, trunc)
+end
+
+private fn json_parse_int_fast(src, buf, start, end_p)
+  let p = start
+  let neg = false
+  if Bytes.at(buf, p) == 45
+    set neg = true
+    set p = p + 1
+  end
+  if end_p - p <= 18
+    let acc = 0
+    while p < end_p
+      if acc < 100000000000000000
+        set acc = acc * 10 + (Bytes.at(buf, p) - 48)
+      end
+      set p = p + 1
+    end
+    if neg
+      return 0 - acc
+    end
+    return acc
+  end
+  return Text.parse_int(slice(src, start, end_p - start))
+end
+
+private fn json_escape_body(s, first, n)
+  let hex = '0123456789abcdef'
+  let out = ''
+  if first > 0
+    set out = out + slice(s, 0, first)
+  end
+  let run_start = first
+  let i = first
+  while i >= 0
+    if i > run_start
+      set out = out + slice(s, run_start, i - run_start)
+    end
+    let c = Text.byte_at(s, i)
+    if c == 34
+      set out = out + "\\\""
+    elsif c == 92
+      set out = out + "\\\\"
+    elsif c == 10
+      set out = out + "\\n"
+    elsif c == 13
+      set out = out + "\\r"
+    elsif c == 9
+      set out = out + "\\t"
+    else
+      set out = out + "\\u00" + slice(hex, (c >> 4) & 15, 1) + slice(hex, c & 15, 1)
+    end
+    set run_start = i + 1
+    set i = Text.find_byte_below_or2(s, run_start, 32, 34, 92)
+  end
+  if n > run_start
+    set out = out + slice(s, run_start, n - run_start)
+  end
+  return out
+end
+
+private fn json_zeros(count)
+  if count <= 0
+    return ''
+  end
+  let zeros = '00000000000000000000'
+  if count <= 20
+    return slice(zeros, 0, count)
+  end
+  let parts = []
+  let rem = count
+  while rem > 0
+    let step = 20
+    if rem < 20
+      set step = rem
+    end
+    set parts = push(parts, slice(zeros, 0, step))
+    set rem = rem - step
+  end
+  return Text.join(parts, '')
+end
+
+private fn json_float_extract_digits(disp, pos, n)
+  let e_pos = -1
+  let dot_pos = -1
+  let i = pos
+  while i < n
+    let b = Text.byte_at(disp, i)
+    if b == 101 or b == 69
+      set e_pos = i
+      set i = n
+    elsif b == 46
+      set dot_pos = i
+      set i = i + 1
+    else
+      set i = i + 1
+    end
+  end
+  let digits = ''
+  let decpt = 0
+  if e_pos >= 0
+    set decpt = Text.parse_int(slice(disp, e_pos + 1, n - (e_pos + 1))) + 1
+    let d_tail = ''
+    if dot_pos >= 0 and e_pos > dot_pos + 1
+      set d_tail = slice(disp, dot_pos + 1, e_pos - (dot_pos + 1))
+    end
+    set digits = slice(disp, pos, 1) + d_tail
+  elsif Text.byte_at(disp, pos) == 48 and dot_pos == pos + 1
+    let p = dot_pos + 1
+    while p < n and Text.byte_at(disp, p) == 48
+      set p = p + 1
+    end
+    set decpt = 0 - (p - (dot_pos + 1))
+    set digits = slice(disp, p, n - p)
+  else
+    set decpt = dot_pos - pos
+    let int_part = slice(disp, pos, decpt)
+    let frac_part = slice(disp, dot_pos + 1, n - (dot_pos + 1))
+    if frac_part == '0'
+      set digits = int_part
+    else
+      set digits = int_part + frac_part
+    end
+  end
+  let dlen = len(digits)
+  while dlen > 1 and Text.byte_at(digits, dlen - 1) == 48
+    set dlen = dlen - 1
+  end
+  return {digits: slice(digits, 0, dlen), decpt: decpt}
+end
+
+# Exact shortest roundtrip IEEE-754 Float formatting matching hey_format_double_shortest.
+private fn json_format_float(value)
+  if value != value or (value - value) != 0.0
+    fail 'JSON cannot encode a non-finite float'
+  end
+  let disp = to_s(value)
+  if disp == '0.0' or disp == '-0.0'
+    return disp
+  end
+  let pos = 0
+  let sign = ''
+  if Text.byte_at(disp, 0) == 45
+    set sign = '-'
+    set pos = 1
+  end
+  let parsed = json_float_extract_digits(disp, pos, len(disp))
+  let digits = parsed.digits
+  let decpt = parsed.decpt
+  let dlen = len(digits)
+  let exp = decpt - 1
+  let mant = digits
+  if dlen > 1
+    set mant = slice(digits, 0, 1) + '.' + slice(digits, 1, dlen - 1)
+  end
+  if exp < -4 or exp >= 17
+    return sign + mant + 'e' + to_s(exp)
+  end
+  if exp < dlen
+    if decpt <= 0
+      return sign + '0.' + json_zeros(0 - decpt) + digits
+    end
+    if decpt < dlen
+      return sign + slice(digits, 0, decpt) + '.' + slice(digits, decpt, dlen - decpt)
+    end
+    return sign + digits + '.0'
+  end
+  let sci = sign + mant + 'e' + to_s(exp)
+  let fixed = sign + digits + json_zeros(decpt - dlen) + '.0'
+  if len(fixed) < len(sci)
+    return fixed
+  end
+  return sci
+end
+
+private fn json_key_less?(a, b)
+  let ta = type(a)
+  let tb = type(b)
+  if ta == 'string' and tb == 'string'
+    return a < b
+  end
+  if ta == 'string' and tb != 'string'
+    if len(a) > 0 and Text.byte_at(a, 0) == 255
+      return false
+    end
+    return true
+  end
+  if ta != 'string' and tb == 'string'
+    if len(b) > 0 and Text.byte_at(b, 0) == 255
+      return true
+    end
+    return false
+  end
+  return to_s(a) < to_s(b)
+end
+
+private fn json_sort_keys_range(ks, lo, hi)
+  let span = hi - lo
+  if span <= 16
+    let out = []
+    let i = lo
+    while i < hi
+      set out = push(out, ks[i])
+      set i = i + 1
+    end
+    let m = len(out)
+    let a = 1
+    while a < m
+      let cur = out[a]
+      let b = a - 1
+      while b >= 0 and json_key_less?(cur, out[b])
+        set out = put(out, b + 1, out[b])
+        set b = b - 1
+      end
+      set out = put(out, b + 1, cur)
+      set a = a + 1
+    end
+    return out
+  end
+  let mid = lo + span / 2
+  let left = json_sort_keys_range(ks, lo, mid)
+  let right = json_sort_keys_range(ks, mid, hi)
+  let merged = []
+  let li = 0
+  let ri = 0
+  let ln = len(left)
+  let rn = len(right)
+  while li < ln and ri < rn
+    if json_key_less?(right[ri], left[li])
+      set merged = push(merged, right[ri])
+      set ri = ri + 1
+    else
+      set merged = push(merged, left[li])
+      set li = li + 1
+    end
+  end
+  while li < ln
+    set merged = push(merged, left[li])
+    set li = li + 1
+  end
+  while ri < rn
+    set merged = push(merged, right[ri])
+    set ri = ri + 1
+  end
+  return merged
+end
+
+private fn json_stack_put_or_push(arr, depth, item)
+  if depth < len(arr)
+    return put(arr, depth, item)
+  end
+  return push(arr, item)
+end
+
+private fn json_fail_unencodable(t)
+  if t == 'secret'
+    fail 'Json.encode refuses a Secret; reveal it explicitly if it must be encoded'
+  end
+  if t == 'callable'
+    fail 'JSON cannot encode a function'
+  end
+  fail 'Json.encode refuses ' + t + '; it is a runtime resource, not data'
+end
+
+private fn json_quote_str(s)
+  let esc = Text.find_byte_below_or2(s, 0, 32, 34, 92)
+  if esc < 0
+    return '"' + s + '"'
+  end
+  return '"' + json_escape_body(s, esc, len(s)) + '"'
+end
+
+private fn json_key_prefix(oq, k)
+  let esc = Text.find_byte_below_or2(k, 0, 32, 34, 92)
+  if esc < 0
+    return oq + k + '":'
+  end
+  return oq + json_escape_body(k, esc, len(k)) + '":'
+end
+
+private fn json_encode_scalar(v, t)
+  if t == 'string'
+    return json_quote_str(to_s(v))
+  end
+  if t == 'integer'
+    return to_s(v)
+  end
+  if t == 'boolean'
+    if v
+      return 'true'
+    end
+    return 'false'
+  end
+  if t == 'nil'
+    return 'null'
+  end
+  if t == 'float'
+    return json_format_float(v)
+  end
+  if t == 'bytes'
+    return '{"$bytes":"' + Bytes.hex(v) + '"}'
+  end
+  json_fail_unencodable(t)
+  return ''
+end
+
+private fn json_escape_if_needed(s)
+  let esc = Text.find_byte_below_or2(s, 0, 32, 34, 92)
+  if esc < 0
+    return s
+  end
+  return json_escape_body(s, esc, len(s))
+end
+
+private fn json_slot_leaf_text(cur, slot, tag)
+  if tag == 2
+    return 'true'
+  elsif tag == 1
+    return 'false'
+  elsif tag == 0
+    return 'null'
+  elsif tag == 5
+    return '[]'
+  elsif tag == 7
+    return '{}'
+  end
+  let v = json_obj_slot_val_ext(cur, slot)
+  return json_encode_scalar(v, type(v))
+end
+
+private fn json_encode_obj_run(cur, slot, oq)
+  let chunk = ''
+  while slot >= 0
+    set chunk = chunk + oq + json_escape_if_needed(json_obj_slot_key_ext(cur, slot)) + '":'
+    set oq = ',"'
+    let tag = json_obj_slot_tag_ext(cur, slot)
+    if tag == 4
+      set chunk = chunk + '"' + json_escape_if_needed(json_obj_slot_str_ext(cur, slot)) + '"'
+    elsif tag == 3
+      set chunk = chunk + to_s(json_obj_slot_int_ext(cur, slot))
+    elsif tag == 6 or tag == 8
+      let next_s = json_obj_next_slot_ext(cur, slot + 1)
+      return {text: chunk, meta: ((next_s + 1) << 1) | 1, child: json_obj_slot_val_ext(cur, slot)}
+    else
+      set chunk = chunk + json_slot_leaf_text(cur, slot, tag)
+    end
+    set slot = json_obj_next_slot_ext(cur, slot + 1)
+  end
+  return chunk + '}'
+end
+
+private fn json_stream_value_or_step(cur)
+  let t = type(cur)
+  if t == 'object'
+    let s0 = json_obj_next_slot_ext(cur, 0)
+    if s0 < 0
+      return '{}'
+    end
+    return json_encode_obj_run(cur, s0, '{"')
+  elsif t == 'array'
+    if len(cur) == 0
+      return '[]'
+    end
+    return {text: '[', meta: 2, child: cur[0]}
+  end
+  return json_encode_scalar(cur, t)
+end
+
+private fn json_encode_stream_from(root, first)
+  let out = ''
+  let s_vals = [root]
+  let s_meta = [first.meta]
+  let depth = 0
+  let cur = first.child
+  let have = true
+  while have or depth >= 0
+    let step = nil
+    if have
+      set step = json_stream_value_or_step(cur)
+      set have = false
+    elsif (s_meta[depth] & 1) == 0
+      let idx = s_meta[depth] >> 1
+      if idx < len(s_vals[depth])
+        set s_meta = put(s_meta, depth, (idx + 1) << 1)
+        set out = out + ','
+        set cur = s_vals[depth][idx]
+        set have = true
+      else
+        set out = out + ']'
+        set s_vals = put(s_vals, depth, nil)
+        set depth = depth - 1
+      end
+    else
+      let next_s = (s_meta[depth] >> 1) - 1
+      set cur = s_vals[depth]
+      set s_vals = put(s_vals, depth, nil)
+      set depth = depth - 1
+      if next_s < 0
+        set out = out + '}'
+      else
+        set step = json_encode_obj_run(cur, next_s, ',"')
+      end
+    end
+    if step != nil
+      if type(step) == 'string'
+        set out = out + to_s(step)
+      else
+        set out = out + to_s(step.text)
+        set depth = depth + 1
+        set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+        set s_meta = json_stack_put_or_push(s_meta, depth, step.meta)
+        set cur = step.child
+        set have = true
+      end
+    end
+  end
+  return to_s(first.text) + out
+end
+
+private fn json_enter_nested(cur, t, canonical)
+  if t == 'array'
+    if len(cur) == 0
+      return {leaf: true, text: '[]'}
+    end
+    return {leaf: false, text: '[', keys: nil, meta: 1 << 2, child: cur[0]}
+  end
+  return json_enter_object(cur, canonical)
+end
+
+private fn json_enter_object(cur, canonical)
+  if !canonical
+    let s0 = json_obj_next_slot_ext(cur, 0)
+    if s0 < 0
+      return {leaf: true, text: '{}'}
+    end
+    let s1 = json_obj_next_slot_ext(cur, s0 + 1)
+    let meta = 1
+    if s1 >= 0
+      set meta = (s1 << 2) | 3
+    end
+    let k0 = json_obj_slot_key_ext(cur, s0)
+    return {leaf: false, text: json_key_prefix('{"', k0), keys: nil, meta: meta, child: json_obj_slot_val_ext(cur, s0)}
+  end
+  let ks = keys(cur)
+  if len(ks) == 0
+    return {leaf: true, text: '{}'}
+  end
+  if len(ks) > 1
+    set ks = json_sort_keys_range(ks, 0, len(ks))
+  end
+  return {leaf: false, text: json_key_prefix('{"', to_s(ks[0])), keys: ks, meta: (1 << 2) | 2, child: get(cur, ks[0])}
+end
+
+private fn json_pop_frame_slow(top, ks, meta)
+  let kind = meta & 3
+  if kind == 0
+    return {done: true, text: ']'}
+  end
+  if kind == 1
+    return {done: true, text: '}'}
+  end
+  if kind == 3
+    let rslot = meta >> 2
+    let rnext = json_obj_next_slot_ext(top, rslot + 1)
+    let rmeta = 1
+    if rnext >= 0
+      set rmeta = (rnext << 2) | 3
+    end
+    return {done: false, text: json_key_prefix(',"', json_obj_slot_key_ext(top, rslot)), meta: rmeta, child: json_obj_slot_val_ext(top, rslot)}
+  end
+  let cidx = meta >> 2
+  if cidx < len(ks)
+    return {done: false, text: json_key_prefix(',"', to_s(ks[cidx])), meta: ((cidx + 1) << 2) | 2, child: get(top, ks[cidx])}
+  end
+  return {done: true, text: '}'}
+end
+
+private fn json_encode_leaf_or_enter(cur, canonical)
+  let t = type(cur)
+  if t == 'object' or t == 'array'
+    return json_enter_nested(cur, t, canonical)
+  end
+  return {leaf: true, text: json_encode_scalar(cur, t)}
+end
+
+private fn json_encode_nested(root, canonical)
+  let out = ''
+  let s_vals = []
+  let s_keys = []
+  let s_meta = []
+  let depth = -1
+  let cur = root
+  let have = true
+  while have or depth >= 0
+    if have
+      let ent = json_encode_leaf_or_enter(cur, canonical)
+      set out = out + ent.text
+      set have = !ent.leaf
+      if have
+        set depth = depth + 1
+        set s_vals = json_stack_put_or_push(s_vals, depth, cur)
+        set s_keys = json_stack_put_or_push(s_keys, depth, ent.keys)
+        set s_meta = json_stack_put_or_push(s_meta, depth, ent.meta)
+        set cur = ent.child
+      end
+    else
+      let meta = s_meta[depth]
+      if (meta & 3) == 0 and (meta >> 2) < len(s_vals[depth])
+        set s_meta = put(s_meta, depth, ((meta >> 2) + 1) << 2)
+        set out = out + ','
+        set cur = s_vals[depth][meta >> 2]
+        set have = true
+      else
+        let step = json_pop_frame_slow(s_vals[depth], s_keys[depth], meta)
+        set out = out + step.text
+        set have = !step.done
+        if step.done
+          set s_vals = put(s_vals, depth, nil)
+          set s_keys = put(s_keys, depth, nil)
+          set depth = depth - 1
+        else
+          set s_meta = put(s_meta, depth, step.meta)
+          set cur = step.child
+        end
+      end
+    end
+  end
+  return out
+end
+
+private fn json_encode_impl(root, canonical)
+  if !canonical
+    let first = json_stream_value_or_step(root)
+    if type(first) == 'string'
+      return first
+    end
+    return json_encode_stream_from(root, first)
+  end
+  return json_encode_nested(root, true)
+end
+
+private fn json_skip_ws(buf, pos, n)
+  while pos < n and json_ws?(Bytes.at(buf, pos))
+    set pos = pos + 1
+  end
+  return pos
+end
+
+private fn json_scan_plain_string_end(buf, start, n)
+  let q = Bytes.find_byte(buf, 34, start)
+  if q < 0
+    return 0 - 1
+  end
+  if q - start > 32
+    if Bytes.find_byte(Bytes.slice(buf, start, q - start), 92, 0) >= 0
+      return 0 - 1
+    end
+    return q
+  end
+  let p = start
+  while p < q
+    if Bytes.at(buf, p) == 92
+      return 0 - 1
+    end
+    set p = p + 1
+  end
+  return q
+end
+
+private fn json_parse_quoted(src, buf, pos, n)
+  let start = pos + 1
+  let q = json_scan_plain_string_end(buf, start, n)
+  if q >= 0
+    return {ok: true, value: slice(src, start, q - start), pos: q + 1, error: ''}
+  end
+  let p = start
+  while p < n
+    if Bytes.at(buf, p) == 92
+      return json_parse_string_slow(src, buf, start, p, n)
+    end
+    set p = p + 1
+  end
+  return {ok: false, value: nil, pos: n, error: 'unterminated JSON string'}
+end
+
+private fn json_scan_keyword_end(buf, pos, n, b)
+  if b == 116 and pos + 4 <= n and Bytes.at(buf, pos + 1) == 114 and Bytes.at(buf, pos + 2) == 117 and Bytes.at(buf, pos + 3) == 101
+    return pos + 4
+  end
+  if b == 102 and pos + 5 <= n and Bytes.at(buf, pos + 1) == 97 and Bytes.at(buf, pos + 2) == 108 and Bytes.at(buf, pos + 3) == 115 and Bytes.at(buf, pos + 4) == 101
+    return pos + 5
+  end
+  if b == 110 and pos + 4 <= n and Bytes.at(buf, pos + 1) == 117 and Bytes.at(buf, pos + 2) == 108 and Bytes.at(buf, pos + 3) == 108
+    return pos + 4
+  end
+  if b == 110 and pos + 3 <= n and Bytes.at(buf, pos + 1) == 105 and Bytes.at(buf, pos + 2) == 108
+    return pos + 3
+  end
+  return 0 - 1
+end
+
+private fn json_keyword_val(b)
+  if b == 116
+    return true
+  end
+  if b == 102
+    return false
+  end
+  return nil
+end
+
+private fn json_parse_number_val(src, buf, pos, n)
+  let scanned = json_scan_num_end(buf, pos, n)
+  if scanned < 0
+    return {ok: false, value: nil, pos: pos, error: 'bad JSON number'}
+  end
+  let end_p = scanned >> 1
+  if (scanned & 1) == 0
+    let iv = json_parse_int_fast(src, buf, pos, end_p)
+    if iv == nil
+      return {ok: false, value: nil, pos: pos, error: 'bad JSON number'}
+    end
+    return {ok: true, value: iv, pos: end_p, error: ''}
+  end
+  let fv = json_parse_float_fast(src, buf, pos, end_p)
+  if fv == nil
+    return {ok: false, value: nil, pos: pos, error: 'JSON float out of range'}
+  end
+  return {ok: true, value: fv, pos: end_p, error: ''}
+end
+
+private fn json_array_after_item(buf, p, n)
+  if p < n and Bytes.at(buf, p) <= 32
+    set p = json_skip_ws(buf, p, n)
+  end
+  if p < n and Bytes.at(buf, p) == 44
+    set p = p + 1
+    if p < n and Bytes.at(buf, p) == 32
+      set p = p + 1
+    end
+    if p < n and Bytes.at(buf, p) <= 32
+      set p = json_skip_ws(buf, p, n)
+    end
+    if p < n and Bytes.at(buf, p) == 93
+      return 0 - (p + 3)
+    end
+    return p
+  end
+  if p < n and Bytes.at(buf, p) == 93
+    return 0 - (p + 3)
+  end
+  return 0 - 1
+end
+
+private fn json_parse_array_rest(src, buf, n, pos, depth, out)
+  let p = pos
+  while p < n
+    let vr = json_parse_value(src, buf, n, p, depth + 1)
+    if !vr.ok
+      return vr
+    end
+    set out = push(out, vr.value)
+    let nxt = json_array_after_item(buf, to_i(vr.pos), n)
+    if nxt < 0
+      if nxt == 0 - 1
+        return {ok: false, value: nil, pos: to_i(vr.pos), error: "JSON array items must be separated by ','"}
+      end
+      return {ok: true, value: out, pos: (0 - nxt) - 2, error: ''}
+    end
+    set p = nxt
+  end
+  return {ok: false, value: nil, pos: p, error: "JSON array items must be separated by ','"}
+end
+
+private fn json_zero_dot_packed(buf, start, n)
+  let q = start
+  let mant = 0
+  let fe = 0
+  while q < n
+    let c = Bytes.at(buf, q)
+    if c < 48 or c > 57
+      break
+    end
+    if fe >= 22 or mant > 900719925474099
+      return 0
+    end
+    set mant = mant * 10 + (c - 48)
+    set fe = fe + 1
+    set q = q + 1
+  end
+  if fe > 0 and mant <= 9007199254740991 and (q == n or json_num_delim?(Bytes.at(buf, q)))
+    return (mant << 5) | fe
+  end
+  return 0
+end
+
+private fn json_parse_num_array(src, buf, n, pos, depth)
+  let out = []
+  let tbl = json_pow10_table()
+  let p = pos
+  while p < n
+    let b = Bytes.at(buf, p)
+    if b == 48 and (p + 1 >= n or json_num_delim?(Bytes.at(buf, p + 1)))
+      set out = push(out, 0)
+      set p = p + 1
+    elsif b == 48 and p + 2 < n and Bytes.at(buf, p + 1) == 46
+      let pk = json_zero_dot_packed(buf, p + 2, n)
+      if pk > 0
+        let fe = pk & 31
+        set out = push(out, to_f(pk >> 5) / tbl[fe])
+        set p = p + 2 + fe
+      else
+        let nr = json_parse_number_val(src, buf, p, n)
+        if !nr.ok
+          return nr
+        end
+        set out = push(out, nr.value)
+        set p = to_i(nr.pos)
+      end
+    elsif b == 45 or (b >= 48 and b <= 57)
+      let nr = json_parse_number_val(src, buf, p, n)
+      if !nr.ok
+        return nr
+      end
+      set out = push(out, nr.value)
+      set p = to_i(nr.pos)
+    else
+      return json_parse_array_rest(src, buf, n, p, depth, out)
+    end
+    if p < n and Bytes.at(buf, p) == 44 and p + 1 < n and Bytes.at(buf, p + 1) > 32 and Bytes.at(buf, p + 1) != 93
+      set p = p + 1
+    else
+      let nxt = json_array_after_item(buf, p, n)
+      if nxt < 0
+        if nxt == 0 - 1
+          return {ok: false, value: nil, pos: p, error: "JSON array items must be separated by ','"}
+        end
+        return {ok: true, value: out, pos: (0 - nxt) - 2, error: ''}
+      end
+      set p = nxt
+    end
+  end
+  return {ok: false, value: nil, pos: p, error: "JSON array items must be separated by ','"}
+end
+
+private fn json_parse_array(src, buf, n, pos, depth)
+  if depth > 256
+    return {ok: false, value: nil, pos: pos, error: 'JSON nesting depth exceeds maximum (256)'}
+  end
+  let p = pos
+  if p < n and Bytes.at(buf, p) <= 32
+    set p = json_skip_ws(buf, p, n)
+  end
+  if p < n and Bytes.at(buf, p) == 93
+    return {ok: true, value: [], pos: p + 1, error: ''}
+  end
+  if p < n
+    let b = Bytes.at(buf, p)
+    if b == 45 or (b >= 48 and b <= 57)
+      return json_parse_num_array(src, buf, n, p, depth)
+    end
+  end
+  return json_parse_array_rest(src, buf, n, p, depth, [])
+end
+
+private fn json_parse_object_key(src, buf, pos, n)
+  if pos >= n
+    return {ok: false, value: '', pos: pos, error: 'JSON object key expected'}
+  end
+  let kb = Bytes.at(buf, pos)
+  if kb == 34
+    return json_parse_quoted(src, buf, pos, n)
+  end
+  if json_ident_start?(kb)
+    let p = pos + 1
+    while p < n and json_ident_cont?(Bytes.at(buf, p))
+      set p = p + 1
+    end
+    return {ok: true, value: slice(src, pos, p - pos), pos: p, error: ''}
+  end
+  return {ok: false, value: '', pos: pos, error: 'JSON object key expected'}
+end
+
+private fn json_parse_object(src, buf, n, pos, depth)
+  if depth > 256
+    return {ok: false, value: nil, pos: pos, error: 'JSON nesting depth exceeds maximum (256)'}
+  end
+  let out = {}
+  let p = json_skip_ws(buf, pos, n)
+  if p < n and Bytes.at(buf, p) == 125
+    return {ok: true, value: out, pos: p + 1, error: ''}
+  end
+  while p < n
+    let kr = json_parse_object_key(src, buf, p, n)
+    if !kr.ok
+      return kr
+    end
+    set p = json_skip_ws(buf, to_i(kr.pos), n)
+    if p >= n or Bytes.at(buf, p) != 58
+      return {ok: false, value: nil, pos: p, error: "JSON object key must be followed by ':'"}
+    end
+    let vr = json_parse_value(src, buf, n, p + 1, depth + 1)
+    if !vr.ok
+      return vr
+    end
+    set out = put(out, kr.value, vr.value)
+    set p = json_skip_ws(buf, to_i(vr.pos), n)
+    if p < n and Bytes.at(buf, p) == 44
+      set p = json_skip_ws(buf, p + 1, n)
+      if p < n and Bytes.at(buf, p) == 125
+        return {ok: true, value: out, pos: p + 1, error: ''}
+      end
+    elsif p < n and Bytes.at(buf, p) == 125
+      return {ok: true, value: out, pos: p + 1, error: ''}
+    else
+      return {ok: false, value: nil, pos: p, error: "JSON object entries must be separated by ','"}
+    end
+  end
+  return {ok: false, value: nil, pos: p, error: 'JSON object key expected'}
+end
+
+private fn json_parse_value(src, buf, n, pos, depth)
+  let p = pos
+  if p < n and Bytes.at(buf, p) <= 32
+    set p = json_skip_ws(buf, p, n)
+  end
+  if p >= n
+    return {ok: false, value: nil, pos: p, error: 'bad JSON value'}
+  end
+  let b = Bytes.at(buf, p)
+  if b == 91
+    return json_parse_array(src, buf, n, p + 1, depth)
+  end
+  if b == 123
+    return json_parse_object(src, buf, n, p + 1, depth)
+  end
+  if b == 34
+    return json_parse_quoted(src, buf, p, n)
+  end
+  if b == 45 or (b >= 48 and b <= 57)
+    return json_parse_number_val(src, buf, p, n)
+  end
+  if b == 116 or b == 102 or b == 110
+    let kp = json_scan_keyword_end(buf, p, n, b)
+    if kp < 0
+      return {ok: false, value: nil, pos: p, error: 'bad JSON value'}
+    end
+    return {ok: true, value: json_keyword_val(b), pos: kp, error: ''}
+  end
+  return {ok: false, value: nil, pos: p, error: 'bad JSON value'}
+end
+
+private fn json_decode_result_impl(src)
+  let buf = Bytes.from_text(src, 'utf-8')
+  if Bytes.find_byte(buf, 0, 0) >= 0
+    return {ok: false, value: nil, error: 'JSON text cannot contain NUL bytes'}
+  end
+  let n = len(buf)
+  let res = json_parse_value(src, buf, n, 0, 0)
+  if !res.ok
+    return {ok: false, value: nil, error: res.error}
+  end
+  if json_skip_ws(buf, res.pos, n) != n
+    return {ok: false, value: nil, error: 'extra data after JSON value'}
+  end
+  return {ok: true, value: res.value, error: ''}
+end
+
+module Json
+  exposes decode_result, decode, encode, encode_canonical, encode_canonical_line, dot_to_json, dot_json_canonical_text forms: [:qualified, :dotted]
+  fn decode_result(text)
+    if type(text) != 'string'
+      return {ok: false, value: nil, error: 'JSON text must be a string'}
+    end
+    return json_decode_result_impl(text)
+  end
+
+  fn decode(text)
+    if type(text) != 'string'
+      fail 'json expects a string'
+    end
+    let decoded = json_decode_result_impl(text)
+    if !decoded.ok
+      fail decoded.error
+    end
+    return decoded.value
+  end
+
+  fn encode(value)
+    return json_encode_impl(value, false)
+  end
+
+  fn encode_canonical(value)
+    return json_encode_impl(value, true)
+  end
+
+  fn encode_canonical_line(value)
+    return json_encode_impl(value, true) + "\n"
+  end
+
+  fn dot_to_json(value)
+    if type(value) == 'object' and has?(value, 'to_json')
+      return get(value, 'to_json')
+    end
+    return json_encode_impl(value, false)
+  end
+
+  fn dot_json_canonical_text(value)
+    if type(value) == 'object' and has?(value, 'json_canonical_text')
+      return get(value, 'json_canonical_text')
+    end
+    return json_encode_impl(value, true)
+  end
+end

@@ -1,0 +1,26 @@
+# `exit` emits its own tail and never reaches the `if (!returned)` loop-back, so the release epilogue must also sit on the exit path -- covered here on both the supervised and pooled paths.
+actor once_loader
+  receive msg
+  let payload = {echo: msg}
+  says 'once ' + payload['echo']
+  exit
+end
+
+actor pooled_loader
+  receive msg
+  let payload = {echo: msg}
+  says 'pooled ' + payload['echo']
+  exit
+end
+
+program
+  let s = supervise once_loader max 3
+  send s, 'a'
+  sleep 20
+  send s, 'b'
+  sleep 20
+  stop s
+  let p = spawn pooled_loader
+  send p, 'c'
+  join p
+end

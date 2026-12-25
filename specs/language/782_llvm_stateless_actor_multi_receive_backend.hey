@@ -1,0 +1,36 @@
+spec 'llvm stateless actor multi receive backend'
+  expect stdout "one\ntwo\n"
+end
+
+actor sink
+  state first = ''
+  state second = ''
+  receive msg
+  if msg['index'] == 1
+    set first = msg['value']
+  end
+  if msg['index'] == 2
+    set second = msg['value']
+  end
+  if first != ''
+    if second != ''
+      says first
+      says second
+      exit
+    end
+  end
+end
+
+actor forward(out)
+  receive msg
+  send out, {index: msg['index'], value: msg['value']}
+end
+
+program
+  let out = spawn sink
+  let f = spawn forward(out)
+  send f, {index: 1, value: 'one'}
+  send f, {index: 2, value: 'two'}
+  join out
+  stop f
+end

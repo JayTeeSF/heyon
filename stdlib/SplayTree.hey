@@ -1,0 +1,270 @@
+# Persistent splay ordered map; reads return a new tree because the accessed or nearest key is rotated to the root.
+
+private fn splay_node(key, value, left, right)
+  return {
+    kind: 'splay_node',
+    key: key,
+    value: value,
+    left: left,
+    right: right
+  }
+end
+
+private fn splay_rotate_right(node)
+  let pivot = node.left
+  let clean_node = {...node, left: nil}
+  let pleft = pivot.left
+  let moved = pivot.right
+  let clean_pivot = {...pivot, left: nil, right: nil}
+  return {...clean_pivot, left: pleft, right: {...clean_node, left: moved}}
+end
+
+private fn splay_rotate_left(node)
+  let pivot = node.right
+  let clean_node = {...node, right: nil}
+  let moved = pivot.left
+  let pright = pivot.right
+  let clean_pivot = {...pivot, left: nil, right: nil}
+  return {...clean_pivot, left: {...clean_node, right: moved}, right: pright}
+end
+
+# A CONDITIONAL TRANSFORM IS A VALUE, NOT A MUTATION. These two exist because the sites below used to
+# re-`let` one name inside an `if` and read it after the `end`. Bindings are immutable
+# (docs/agents/decisions/RULINGS-2026-08-01.md), so that was never a rebind -- and the compiled lane did
+# not agree with the interpreter about it: the re-`let` became a SECOND binding, the read after `end`
+# loaded a slot never stored on the path the branch did not take, and for a boxed local that slot is
+# hoisted and null-initialised, so it linked and SILENTLY READ NULL. SplayTree.put then built
+# {"right":null}, and compare(key, NIL) raised "comparison expects two integers or two strings" --
+# LLVM exit 70 where the interpreter exits 0.
+#
+# Returning the value from a helper is the sanctioned migration named in that ruling and keeps the
+# binding immutable, so both lanes agree by construction rather than by the emitter guessing.
+private fn splay_next_left(rebuilt_left)
+  if rebuilt_left.right != nil
+    return splay_rotate_left(rebuilt_left)
+  end
+  return rebuilt_left
+end
+
+private fn splay_next_right(rebuilt_right)
+  if rebuilt_right.left != nil
+    return splay_rotate_right(rebuilt_right)
+  end
+  return rebuilt_right
+end
+
+private fn splay_root_left(node, key, compare)
+  if node.left == nil
+    return node
+  end
+  let left = node.left
+  let clean_node = {...node, left: nil}
+  let child_ordering = compare(key, left.key)
+  if child_ordering < 0
+    let ll = left.left
+    let clean_left = {...left, left: nil}
+    let moved_left = splay_root(ll, key, compare)
+    let rebuilt_left = {...clean_left, left: moved_left}
+    let rotated = splay_rotate_right({...clean_node, left: rebuilt_left})
+    if rotated.left == nil
+      return rotated
+    end
+    return splay_rotate_right(rotated)
+  end
+  if child_ordering > 0
+    let lr = left.right
+    let clean_left = {...left, right: nil}
+    let moved_right = splay_root(lr, key, compare)
+    let rebuilt_left = {...clean_left, right: moved_right}
+    let rebuilt = {...clean_node, left: splay_next_left(rebuilt_left)}
+    if rebuilt.left == nil
+      return rebuilt
+    end
+    return splay_rotate_right(rebuilt)
+  end
+  return splay_rotate_right({...clean_node, left: left})
+end
+
+private fn splay_root_right(node, key, compare)
+  if node.right == nil
+    return node
+  end
+  let right = node.right
+  let clean_node = {...node, right: nil}
+  let child_ordering = compare(key, right.key)
+  if child_ordering > 0
+    let rr = right.right
+    let clean_right = {...right, right: nil}
+    let moved_right = splay_root(rr, key, compare)
+    let rebuilt_right = {...clean_right, right: moved_right}
+    let rotated = splay_rotate_left({...clean_node, right: rebuilt_right})
+    if rotated.right == nil
+      return rotated
+    end
+    return splay_rotate_left(rotated)
+  end
+  if child_ordering < 0
+    let rl = right.left
+    let clean_right = {...right, left: nil}
+    let moved_left = splay_root(rl, key, compare)
+    let rebuilt_right = {...clean_right, left: moved_left}
+    let rebuilt = {...clean_node, right: splay_next_right(rebuilt_right)}
+    if rebuilt.right == nil
+      return rebuilt
+    end
+    return splay_rotate_left(rebuilt)
+  end
+  return splay_rotate_left({...clean_node, right: right})
+end
+
+private fn splay_root(node, key, compare)
+  if node == nil
+    return nil
+  end
+  let ordering = compare(key, node.key)
+  if ordering < 0
+    return splay_root_left(node, key, compare)
+  end
+  if ordering > 0
+    return splay_root_right(node, key, compare)
+  end
+  return node
+end
+
+private fn splay_entries_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = splay_entries_into(node.left, acc)
+  set out = push(out, {key: node.key, value: node.value})
+  return splay_entries_into(node.right, out)
+end
+
+private fn splay_keys_into(node, acc)
+  if node == nil
+    return acc
+  end
+  let out = splay_keys_into(node.left, acc)
+  set out = push(out, node.key)
+  return splay_keys_into(node.right, out)
+end
+
+private fn splay_valid_node?(node, lower, upper, compare)
+  if node == nil
+    return true
+  end
+  if lower != nil
+    if compare(node.key, lower) <= 0
+      return false
+    end
+  end
+  if upper != nil
+    if compare(node.key, upper) >= 0
+      return false
+    end
+  end
+  return splay_valid_node?(node.left, lower, node.key, compare) and splay_valid_node?(node.right, node.key, upper, compare)
+end
+
+module SplayTree
+  exposes empty, empty?, length, put, access, get, includes?, delete, entries, keys, root_key, valid? forms: [:qualified, :dotted]
+  fn empty(compare)
+    return {kind: 'splay_tree', root: nil, compare: compare, size_value: 0}
+  end
+
+  fn empty?(tree)
+    return tree.root == nil
+  end
+
+  fn length(tree)
+    return tree.size_value
+  end
+
+  fn put(tree, key, value)
+    if tree.root == nil
+      return {...tree, root: splay_node(key, value, nil, nil), size_value: 1}
+    end
+    let compare = tree.compare
+    let raw_root = tree.root
+    let clean_tree = {...tree, root: nil}
+    let root = splay_root(raw_root, key, compare)
+    let ordering = compare(key, root.key)
+    if ordering == 0
+      return {...clean_tree, root: {...root, key: key, value: value}}
+    end
+    let rleft = root.left
+    let rright = root.right
+    let clean_root = {...root, left: nil, right: nil}
+    if ordering < 0
+      let new_right = {...clean_root, right: rright}
+      return {...clean_tree, root: splay_node(key, value, rleft, new_right), size_value: clean_tree.size_value + 1}
+    end
+    let new_left = {...clean_root, left: rleft}
+    return {...clean_tree, root: splay_node(key, value, new_left, rright), size_value: clean_tree.size_value + 1}
+  end
+
+  fn access(tree, key, fallback)
+    if tree.root == nil
+      return {tree: tree, value: fallback, found: false}
+    end
+    let compare = tree.compare
+    let raw_root = tree.root
+    let clean_tree = {...tree, root: nil}
+    let root = splay_root(raw_root, key, compare)
+    let rkey = root.key
+    let rval = root.value
+    let next_tree = {...clean_tree, root: root}
+    if compare(key, rkey) == 0
+      return {tree: next_tree, value: rval, found: true}
+    end
+    return {tree: next_tree, value: fallback, found: false}
+  end
+
+  fn get(tree, key, fallback)
+    return SplayTree.access(tree, key, fallback).value
+  end
+
+  fn includes?(tree, key)
+    return SplayTree.access(tree, key, nil).found
+  end
+
+  fn delete(tree, key)
+    if tree.root == nil
+      return tree
+    end
+    let compare = tree.compare
+    let raw_root = tree.root
+    let clean_tree = {...tree, root: nil}
+    let root = splay_root(raw_root, key, compare)
+    if compare(key, root.key) != 0
+      return {...clean_tree, root: root}
+    end
+    let rleft = root.left
+    let rright = root.right
+    let _drop_root = {...root, left: nil, right: nil}
+    if rleft == nil
+      return {...clean_tree, root: rright, size_value: clean_tree.size_value - 1}
+    end
+    let left_root = splay_root(rleft, key, compare)
+    return {...clean_tree, root: {...left_root, right: rright}, size_value: clean_tree.size_value - 1}
+  end
+
+  fn entries(tree)
+    return splay_entries_into(tree.root, [])
+  end
+
+  fn keys(tree)
+    return splay_keys_into(tree.root, [])
+  end
+
+  fn root_key(tree, fallback)
+    if tree.root == nil
+      return fallback
+    end
+    return tree.root.key
+  end
+
+  fn valid?(tree)
+    return splay_valid_node?(tree.root, nil, nil, tree.compare)
+  end
+end

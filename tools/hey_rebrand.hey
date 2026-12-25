@@ -1,0 +1,807 @@
+# SPDX-License-Identifier: MPL-2.0
+# Parameterized, repeatable brand migration engine (`heyon rebrand`).
+# Derives 100% of content, filename, symlink, and derived-artifact transforms
+# exclusively from --from <old-brand.json> and --to <new-brand.json>.
+# Zero hardcoded source or target language names.
+
+import './hey_brand_common.hey'
+import 'stdlib:Brand'
+import 'stdlib:Bytes'
+import 'stdlib:Cli'
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private fn rb_usage()
+  return <<~HELP
+    #{Brand.name()} parameterized repeatable rebrand engine
+
+    Usage:
+      #{Brand.cli()} rebrand --from <old-brand.json> --to <new-brand.json> --mode <core|package|app|ops|coach> --target <dir> [--dry-run | --apply] [--report <json>]
+
+    Options:
+      --from PATH      Source brand JSON (defaults to <target>/brand.json in core mode, else ./brand.json)
+      --to PATH        Target brand JSON (required)
+      --mode MODE      One of: core, package, app, ops, coach (default: core)
+      --target DIR     Target directory to rebrand (default: .)
+      --dry-run        Analyze and report planned edits/renames without writing (default)
+      --apply          Apply content rewrites, path renames, symlinks, and core brand sync
+      --report PATH    Write machine-readable JSON summary to PATH
+      -h, --help       Show this help
+  HELP
+end
+
+private fn rb_fail(msg, code)
+  warn 'rebrand: ' + msg
+  Process.exit(code)
+end
+
+private fn rb_is_alnum_byte?(b)
+  if b >= 48 and b <= 57
+    return true
+  end
+  if b >= 65 and b <= 90
+    return true
+  end
+  return b >= 97 and b <= 122
+end
+
+private fn rb_is_ident_byte?(b)
+  return rb_is_alnum_byte?(b) or b == 95
+end
+
+private fn rb_left_escape_boundary?(text, at)
+  if at < 2
+    return false
+  end
+  let prev = Text.byte_at(text, at - 1)
+  # \n (110), \r (114), \t (116), \0 (48)
+  if prev != 110 and prev != 114 and prev != 116 and prev != 48
+    return false
+  end
+  let bs = 0
+  let p = at - 2
+  while p >= 0 and Text.byte_at(text, p) == 92
+    set bs = bs + 1
+    set p = p - 1
+  end
+  return (bs % 2) == 1
+end
+
+private fn rb_pascal_from_ext(ext)
+  let raw = ext
+  if Text.starts_with?(raw, '.')
+    set raw = Text.slice(raw, 1, len(raw) - 1)
+  end
+  if len(raw) == 0
+    return ''
+  end
+  return Text.upper(Text.slice(raw, 0, 1)) + Text.slice(raw, 1, len(raw) - 1)
+end
+
+private fn rb_is_upper_byte?(b)
+  return b >= 65 and b <= 90
+end
+
+private fn rb_is_lower_byte?(b)
+  return b >= 97 and b <= 122
+end
+
+private fn rb_valid_ident?(s)
+  if len(s) == 0
+    return false
+  end
+  let b0 = Text.byte_at(s, 0)
+  if !(rb_is_lower_byte?(b0) or rb_is_upper_byte?(b0))
+    return false
+  end
+  let i = 1
+  while i < len(s)
+    let b = Text.byte_at(s, i)
+    if !rb_is_ident_byte?(b) and b != 45
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn rb_load_brand(brand_file, label)
+  let res = HeyBrandCommon.load_brand(brand_file, label)
+  if !res.ok
+    rb_fail(res.error, res.code)
+  end
+  let b = res.brand
+  for ext_val in [b.lang_ext, b.lang_tmpl_ext, b.lang_ui_ext, b.lang_mod_ext]
+    if !Text.starts_with?(ext_val, '.') or len(ext_val) < 2
+      rb_fail(label + ' extension must start with ".": ' + ext_val, 65)
+    end
+  end
+  if !rb_valid_ident?(b.lang_slug) or !rb_valid_ident?(b.lang_short_lower) or !rb_valid_ident?(b.lang_cli) or !rb_valid_ident?(b.lang_alias)
+    rb_fail(label + ' slug/short_lower/cli/alias must be valid ASCII identifiers', 65)
+  end
+  return b
+end
+
+private fn rb_validate_pair(src, dst)
+  if src.lang_slug == dst.lang_slug
+    rb_fail('--from and --to must have distinct lang_slug values (' + src.lang_slug + ')', 65)
+  end
+  if src.lang_short_lower == dst.lang_short_lower
+    rb_fail('--from and --to must have distinct lang_short_lower values (' + src.lang_short_lower + ')', 65)
+  end
+  if src.lang_ext == dst.lang_ext
+    rb_fail('--from and --to must have distinct lang_ext values (' + src.lang_ext + ')', 65)
+  end
+end
+
+private fn rb_skip_dir?(name)
+  return name == '.git' or name == 'build' or name == '.build-cache' or name == 'node_modules' or name == '.DS_Store'
+end
+
+private fn rb_binary_ext?(name)
+  let low = Text.lower(name)
+  for ext in ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.pdf', '.zip', '.tar', '.xz', '.gz', '.bz2', '.zst', '.dylib', '.so', '.dll', '.exe', '.a', '.o', '.obj', '.bc', '.wasm', '.sqlite', '.sqlite3', '.db', '.ttf', '.otf', '.woff', '.woff2', '.mp3', '.mp4', '.wav', '.m4a', '.bin', '.safetensors', '.pt', '.gguf']
+    if Text.ends_with?(low, ext)
+      return true
+    end
+  end
+  return false
+end
+
+private fn rb_binary_file?(file_loc)
+  if rb_binary_ext?(Files.basename(file_loc))
+    return true
+  end
+  let info = Files.metadata(file_loc)
+  if !info.exists or info.size == 0
+    return false
+  end
+  let sample_len = 1024
+  if info.size < sample_len
+    set sample_len = info.size
+  end
+  let bs = Files.read_bytes_at(file_loc, 0, sample_len)
+  return Bytes.find_byte(bs, 0, 0) >= 0
+end
+
+private fn rb_protected_version_line?(line)
+  return Text.contains?(line, 'CFBundleShortVersionString') or Text.contains?(line, 'CFBundleVersion') or Text.contains?(line, 'versionName') or Text.contains?(line, 'versionCode') or Text.contains?(line, 'MARKETING_VERSION') or Text.contains?(line, 'CURRENT_PROJECT_VERSION')
+end
+
+private fn rb_add_rule(rules, old_tok, new_tok, kind)
+  if len(old_tok) == 0 or old_tok == new_tok
+    return rules
+  end
+  for r in rules
+    if r.old == old_tok and r.kind == kind
+      return rules
+    end
+  end
+  return push(rules, {old: old_tok, repl: new_tok, kind: kind, nlen: len(old_tok)})
+end
+
+private fn rb_sort_rules_desc(rules)
+  let out = []
+  let used = []
+  let i = 0
+  while i < len(rules)
+    set used = push(used, false)
+    set i = i + 1
+  end
+  let picked = 0
+  while picked < len(rules)
+    let best_idx = -1
+    let best_len = -1
+    let j = 0
+    while j < len(rules)
+      if !used[j] and rules[j].nlen > best_len
+        set best_len = rules[j].nlen
+        set best_idx = j
+      end
+      set j = j + 1
+    end
+    if best_idx < 0
+      break
+    end
+    set used[best_idx] = true
+    set out = push(out, rules[best_idx])
+    set picked = picked + 1
+  end
+  return out
+end
+
+private fn rb_tier1_rules(src, dst)
+  let t1 = []
+  set t1 = rb_add_rule(t1, src.lang_registry_url, dst.lang_registry_url, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_toolchain_image, dst.lang_toolchain_image, 'exact')
+  set t1 = rb_add_rule(t1, Text.lower(src.lang_toolchain_image), Text.lower(dst.lang_toolchain_image), 'exact')
+  set t1 = rb_add_rule(t1, src.lang_ops_repo, dst.lang_ops_repo, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_coach_repo, dst.lang_coach_repo, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_repo, dst.lang_repo, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_domain, dst.lang_domain, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_site_domain, dst.lang_site_domain, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_install_receipt, dst.lang_install_receipt, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_manifest, dst.lang_manifest, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_lockfile, dst.lang_lockfile, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_native_manifest, dst.lang_native_manifest, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_config_dir, dst.lang_config_dir, 'exact')
+  set t1 = rb_add_rule(t1, src.lang_home_dir, dst.lang_home_dir, 'exact')
+  set t1 = rb_add_rule(t1, '-D' + src.lang_env_prefix + '_', '-D' + dst.lang_env_prefix + '_', 'exact')
+  set t1 = rb_add_rule(t1, '-D' + src.lang_short_upper + '_', '-D' + dst.lang_short_upper + '_', 'exact')
+  set t1 = rb_add_rule(t1, 'pkg:' + src.lang_pkg_prefix, 'pkg:' + dst.lang_pkg_prefix, 'exact')
+  set t1 = rb_add_rule(t1, 'lib' + src.lang_pkg_prefix, 'lib' + dst.lang_pkg_prefix, 'left')
+  set t1 = rb_add_rule(t1, 'lib' + src.lang_short_lower + '_', 'lib' + dst.lang_short_lower + '_', 'left')
+  set t1 = rb_add_rule(t1, 'libexec/' + src.lang_short_lower, 'libexec/' + dst.lang_short_lower, 'right')
+  set t1 = rb_add_rule(t1, 'bin/' + src.lang_cli, 'bin/' + dst.lang_cli, 'right')
+  set t1 = rb_add_rule(t1, 'bin/' + src.lang_alias, 'bin/' + dst.lang_alias, 'right')
+  set t1 = rb_add_rule(t1, 'bin/' + src.lang_short_lower + 'x', 'bin/' + dst.lang_short_lower + 'x', 'right')
+  set t1 = rb_add_rule(t1, 'bin/' + src.lang_short_lower + '-', 'bin/' + dst.lang_short_lower + '-', 'exact')
+  set t1 = rb_add_rule(t1, src.lang_cli + '-', dst.lang_cli + '-', 'left')
+  set t1 = rb_add_rule(t1, src.lang_slug + '-', dst.lang_slug + '-', 'left')
+  set t1 = rb_add_rule(t1, src.lang_short_lower + '-', dst.lang_short_lower + '-', 'left')
+  return rb_sort_rules_desc(t1)
+end
+
+private fn rb_tier2_rules(src, dst)
+  let t2 = []
+  set t2 = rb_add_rule(t2, src.lang_tmpl_ext, dst.lang_tmpl_ext, 'right')
+  set t2 = rb_add_rule(t2, src.lang_ui_ext, dst.lang_ui_ext, 'right')
+  set t2 = rb_add_rule(t2, src.lang_mod_ext, dst.lang_mod_ext, 'right')
+  set t2 = rb_add_rule(t2, src.lang_ext, dst.lang_ext, 'right')
+  set t2 = rb_add_rule(t2, src.lang_cache_dir, dst.lang_cache_dir, 'right')
+  return rb_sort_rules_desc(t2)
+end
+
+private fn rb_tier3_rules(src, dst)
+  let src_tmpl_pascal = rb_pascal_from_ext(src.lang_tmpl_ext)
+  let dst_tmpl_pascal = rb_pascal_from_ext(dst.lang_tmpl_ext)
+  let src_slug_pascal = rb_pascal_from_ext(src.lang_slug)
+  let dst_slug_pascal = rb_pascal_from_ext(dst.lang_slug)
+  let src_tmpl_bare = Text.slice(src.lang_tmpl_ext, 1, len(src.lang_tmpl_ext) - 1)
+  let dst_tmpl_bare = Text.slice(dst.lang_tmpl_ext, 1, len(dst.lang_tmpl_ext) - 1)
+  let t3 = []
+  set t3 = rb_add_rule(t3, src.lang_env_prefix + '_', dst.lang_env_prefix + '_', 'left_seg')
+  set t3 = rb_add_rule(t3, src.lang_short_upper + '_', dst.lang_short_upper + '_', 'left_seg')
+  set t3 = rb_add_rule(t3, src.lang_pkg_prefix, dst.lang_pkg_prefix, 'left_seg')
+  set t3 = rb_add_rule(t3, src.lang_short_lower + '_', dst.lang_short_lower + '_', 'left_seg')
+  set t3 = rb_add_rule(t3, src_tmpl_pascal, dst_tmpl_pascal, 'pascal_inner')
+  set t3 = rb_add_rule(t3, src.lang_name, dst.lang_name, 'pascal_prefix')
+  set t3 = rb_add_rule(t3, src_slug_pascal, dst.lang_name, 'pascal_prefix')
+  set t3 = rb_add_rule(t3, src.lang_slug, dst.lang_slug, 'pascal_prefix')
+  set t3 = rb_add_rule(t3, src.lang_short_pascal, dst.lang_short_pascal, 'pascal_prefix')
+  set t3 = rb_add_rule(t3, src.lang_slug + 'c', dst.lang_slug + 'c', 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_lower + 'c', dst.lang_short_lower + 'c', 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_lower + 'x', dst.lang_short_lower + 'x', 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_upper + 'X', dst.lang_short_upper + 'X', 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_lower + 'str', dst.lang_short_lower + 'str', 'seg')
+  set t3 = rb_add_rule(t3, src_tmpl_bare, dst_tmpl_bare, 'seg')
+  set t3 = rb_add_rule(t3, Text.upper(src_tmpl_bare), Text.upper(dst_tmpl_bare), 'seg')
+  set t3 = rb_add_rule(t3, src.lang_name, dst.lang_name, 'seg')
+  set t3 = rb_add_rule(t3, src_slug_pascal, dst_slug_pascal, 'seg')
+  set t3 = rb_add_rule(t3, src.lang_slug, dst.lang_slug, 'seg')
+  set t3 = rb_add_rule(t3, src.lang_cli, dst.lang_cli, 'seg')
+  set t3 = rb_add_rule(t3, Text.upper(src.lang_name), Text.upper(dst.lang_name), 'seg')
+  set t3 = rb_add_rule(t3, Text.upper(src.lang_slug), Text.upper(dst.lang_slug), 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_upper, dst.lang_short_upper, 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_pascal, dst.lang_short_pascal, 'seg')
+  set t3 = rb_add_rule(t3, src.lang_short_lower, dst.lang_short_lower, 'seg')
+  return rb_sort_rules_desc(t3)
+end
+
+private fn rb_build_content_rules(src, dst)
+  return [...rb_tier1_rules(src, dst), ...rb_tier2_rules(src, dst), ...rb_tier3_rules(src, dst)]
+end
+
+private fn rb_boundary_ok?(text, tlen, at, after, kind)
+  if kind == 'left' or kind == 'word' or kind == 'pascal_prefix'
+    if at > 0 and rb_is_ident_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
+      return false
+    end
+  elsif kind == 'left_seg' or kind == 'seg'
+    if at > 0 and rb_is_alnum_byte?(Text.byte_at(text, at - 1)) and !rb_left_escape_boundary?(text, at)
+      return false
+    end
+  elsif kind == 'pascal_inner' and at > 0
+    let prev_b = Text.byte_at(text, at - 1)
+    if rb_is_upper_byte?(prev_b) or (prev_b >= 48 and prev_b <= 57)
+      return false
+    end
+  end
+  if kind == 'right' or kind == 'word'
+    return after >= tlen or !rb_is_ident_byte?(Text.byte_at(text, after))
+  elsif kind == 'seg'
+    return after >= tlen or !rb_is_alnum_byte?(Text.byte_at(text, after))
+  elsif kind == 'pascal_prefix'
+    return after < tlen and rb_is_upper_byte?(Text.byte_at(text, after))
+  elsif kind == 'pascal_inner'
+    return after >= tlen or !rb_is_alnum_byte?(Text.byte_at(text, after)) or rb_is_upper_byte?(Text.byte_at(text, after))
+  end
+  return true
+end
+
+private fn rb_replace_bounded(text, needle, repl, kind)
+  if len(needle) == 0 or needle == repl or !Text.contains?(text, needle)
+    return text
+  end
+  if kind == 'exact'
+    return Text.replace(text, needle, repl)
+  end
+  let tlen = len(text)
+  let nlen = len(needle)
+  let chunks = []
+  let out_start = 0
+  let pos = 0
+  let changed = false
+  while pos < tlen
+    let at = Text.find_from(text, needle, pos)
+    if at < 0
+      break
+    end
+    let after = at + nlen
+    if rb_boundary_ok?(text, tlen, at, after, kind)
+      if at > out_start
+        set chunks = push(chunks, Text.slice(text, out_start, at - out_start))
+      end
+      set chunks = push(chunks, repl)
+      set out_start = after
+      set pos = after
+      set changed = true
+    else
+      set pos = at + 1
+    end
+  end
+  if !changed
+    return text
+  end
+  if out_start < tlen
+    set chunks = push(chunks, Text.slice(text, out_start, tlen - out_start))
+  end
+  return Text.join(chunks, '')
+end
+
+private fn rb_apply_rules_to_line(line, rules)
+  if rb_protected_version_line?(line)
+    return line
+  end
+  let out = line
+  for r in rules
+    set out = rb_replace_bounded(out, r.old, r.repl, r.kind)
+  end
+  return out
+end
+
+private fn rb_rewrite_content(text, rules)
+  let has_protected = Text.contains?(text, 'CFBundleShortVersionString') or Text.contains?(text, 'CFBundleVersion') or Text.contains?(text, 'versionName') or Text.contains?(text, 'versionCode') or Text.contains?(text, 'MARKETING_VERSION') or Text.contains?(text, 'CURRENT_PROJECT_VERSION')
+  if !has_protected
+    let out = text
+    for r in rules
+      set out = rb_replace_bounded(out, r.old, r.repl, r.kind)
+    end
+    return out
+  end
+  let lines = Text.split(text, "\n")
+  let out_lines = []
+  let protect_next_plist_val = false
+  for line in lines
+    if rb_protected_version_line?(line)
+      set out_lines = push(out_lines, line)
+      if Text.contains?(line, '<key>') and !Text.contains?(line, '<string>')
+        set protect_next_plist_val = true
+      else
+        set protect_next_plist_val = false
+      end
+    elsif protect_next_plist_val and Text.contains?(line, '<string>')
+      set out_lines = push(out_lines, line)
+      set protect_next_plist_val = false
+    else
+      set protect_next_plist_val = false
+      set out_lines = push(out_lines, rb_apply_rules_to_line(line, rules))
+    end
+  end
+  return Text.join(out_lines, "\n")
+end
+
+private fn rb_exact_basename(base, parent_base, src, dst)
+  if parent_base == 'bin' and base == src.lang_alias
+    return dst.lang_alias
+  end
+  let pairs = [
+    [src.lang_install_receipt, dst.lang_install_receipt],
+    [src.lang_manifest, dst.lang_manifest],
+    [src.lang_lockfile, dst.lang_lockfile],
+    [src.lang_native_manifest, dst.lang_native_manifest],
+    [src.lang_home_dir, dst.lang_home_dir],
+    [src.lang_cache_dir, dst.lang_cache_dir],
+    [src.lang_short_lower, dst.lang_short_lower],
+    [src.lang_short_lower + 'x', dst.lang_short_lower + 'x']
+  ]
+  for pair in pairs
+    if base == pair[0]
+      return pair[1]
+    end
+  end
+  return nil
+end
+
+private fn rb_stem_rules(src, dst)
+  let rules = []
+  set rules = rb_add_rule(rules, 'lib' + src.lang_pkg_prefix, 'lib' + dst.lang_pkg_prefix, 'left')
+  set rules = rb_add_rule(rules, 'lib' + src.lang_short_lower + '_', 'lib' + dst.lang_short_lower + '_', 'left')
+  set rules = rb_add_rule(rules, src.lang_cli + '-', dst.lang_cli + '-', 'left')
+  set rules = rb_add_rule(rules, src.lang_slug + '-', dst.lang_slug + '-', 'left')
+  set rules = rb_add_rule(rules, src.lang_short_lower + '-', dst.lang_short_lower + '-', 'left')
+  for r in rb_tier3_rules(src, dst)
+    if r.old != src.lang_env_prefix + '_'
+      set rules = push(rules, r)
+    end
+  end
+  return rb_sort_rules_desc(rules)
+end
+
+private fn rb_rewrite_basename(base, parent_base, src, dst)
+  let exact = rb_exact_basename(base, parent_base, src, dst)
+  if exact != nil
+    return exact
+  end
+  let out = base
+  let ext_pairs = [
+    {old: src.lang_tmpl_ext, repl: dst.lang_tmpl_ext},
+    {old: src.lang_ui_ext, repl: dst.lang_ui_ext},
+    {old: src.lang_mod_ext, repl: dst.lang_mod_ext},
+    {old: src.lang_ext, repl: dst.lang_ext}
+  ]
+  for ep in ext_pairs
+    if Text.ends_with?(out, ep.old)
+      set out = Text.slice(out, 0, len(out) - len(ep.old)) + ep.repl
+      break
+    end
+  end
+  for r in rb_stem_rules(src, dst)
+    set out = rb_replace_bounded(out, r.old, r.repl, r.kind)
+  end
+  return out
+end
+
+private fn rb_rewrite_symlink_target(target_str, src, dst)
+  let parts = Text.split(target_str, '/')
+  let out = []
+  let i = 0
+  while i < len(parts)
+    let seg = parts[i]
+    let parent_seg = ''
+    if i > 0
+      set parent_seg = parts[i - 1]
+    end
+    if seg == '' or seg == '.' or seg == '..'
+      set out = push(out, seg)
+    else
+      set out = push(out, rb_rewrite_basename(seg, parent_seg, src, dst))
+    end
+    set i = i + 1
+  end
+  return Text.join(out, '/')
+end
+
+private fn rb_collect_tree(root)
+  let files = []
+  let symlinks = []
+  let dirs = []
+  let queue = [{dir: root, depth: 0}]
+  let head = 0
+  while head < len(queue)
+    let cur = queue[head]
+    set head = head + 1
+    let names = Collections.sort_strings(Files.entries(cur.dir))
+    for name in names
+      let base_name = Files.basename(name)
+      if !rb_skip_dir?(base_name)
+        let full = Files.join(cur.dir, base_name)
+        let info = Files.metadata(full)
+        let next_depth = cur.depth + 1
+        if info.symlink
+          let lt = ''
+          if info.link_target != nil
+            set lt = '' + info.link_target
+          end
+          set symlinks = push(symlinks, {loc: full, depth: next_depth, target: lt})
+        elsif info.type == 'directory'
+          set dirs = push(dirs, {loc: full, depth: next_depth})
+          set queue = push(queue, {dir: full, depth: next_depth})
+        elsif info.type == 'file'
+          set files = push(files, {loc: full, depth: next_depth})
+        end
+      end
+    end
+  end
+  return {files: files, symlinks: symlinks, dirs: dirs}
+end
+
+private fn rb_sort_entries_deepest_first(items)
+  let max_d = 0
+  for it in items
+    if it.depth > max_d
+      set max_d = it.depth
+    end
+  end
+  let out = []
+  let d = max_d
+  while d >= 1
+    let bucket = []
+    for it in items
+      if it.depth == d
+        set bucket = push(bucket, it)
+      end
+    end
+    for b in bucket
+      set out = push(out, b)
+    end
+    set d = d - 1
+  end
+  return out
+end
+
+private fn rb_format_brand_json(b)
+  let ordered_keys = [
+    'lang_name', 'lang_slug', 'lang_cli', 'lang_alias',
+    'lang_short_lower', 'lang_short_pascal', 'lang_short_upper', 'lang_env_prefix',
+    'lang_ext', 'lang_tmpl_ext', 'lang_ui_ext', 'lang_mod_ext',
+    'lang_pkg_prefix', 'lang_manifest', 'lang_lockfile', 'lang_native_manifest',
+    'lang_install_receipt', 'lang_cache_dir', 'lang_home_dir', 'lang_config_dir',
+    'lang_domain', 'lang_site_domain', 'lang_registry_url', 'lang_org',
+    'lang_repo', 'lang_ops_repo', 'lang_coach_repo', 'lang_toolchain_image'
+  ]
+  let lines = ['{']
+  let i = 0
+  while i < len(ordered_keys)
+    let k = ordered_keys[i]
+    let comma = ','
+    if i + 1 == len(ordered_keys)
+      set comma = ''
+    end
+    set lines = push(lines, '  ' + Json.encode(k) + ': ' + Json.encode(get(b, k)) + comma)
+    set i = i + 1
+  end
+  set lines = push(lines, '}')
+  return Text.join(lines, "\n") + "\n"
+end
+
+private fn rb_sync_core_derived(target, dst)
+  let docs_rendered = 0
+  let _w0 = Files.write_text(Files.join(target, 'brand.json'), rb_format_brand_json(dst))
+  if Files.directory?(Files.join(target, 'stdlib'))
+    let _w1 = Files.write_text(Files.join(target, 'stdlib/Brand' + dst.lang_ext), HeyBrandCommon.render_stdlib_brand(dst))
+  end
+  if Files.directory?(Files.join(target, 'runtime'))
+    let _w2 = Files.write_text(Files.join(target, 'runtime/' + dst.lang_short_lower + '_brand.h'), HeyBrandCommon.render_runtime_header(dst))
+  end
+  let loc_dir = Files.join(target, 'brand/locales')
+  let _d1 = Files.ensure_dir(loc_dir)
+  let _w3 = Files.write_text(Files.join(loc_dir, 'en.json'), HeyBrandCommon.render_locale_json(dst))
+
+  let tmpl_ext = dst.lang_tmpl_ext
+  for pair in [
+    {src: Files.join(target, 'README.md' + tmpl_ext), dst: Files.join(target, 'README.md')},
+    {src: Files.join(target, 'TRADEMARKS.md' + tmpl_ext), dst: Files.join(target, 'TRADEMARKS.md')}
+  ]
+    if Files.file?(pair.src)
+      let _wr = Files.write_text(pair.dst, HeyBrandCommon.render_template(Files.read_text(pair.src), dst))
+      set docs_rendered = docs_rendered + 1
+    end
+  end
+  let docs_src = Files.join(target, 'docs-src')
+  if Files.directory?(docs_src)
+    let suffix = '.md' + tmpl_ext
+    let tmpls = Collections.sort_strings(Files.files(docs_src, suffix))
+    let pfx_len = len(docs_src) + 1
+    for tmpl in tmpls
+      let rel = Text.slice(tmpl, pfx_len, len(tmpl) - pfx_len)
+      let out_rel = Text.slice(rel, 0, len(rel) - len(tmpl_ext))
+      let out_file = Files.join(Files.join(target, 'docs'), out_rel)
+      let _ed = Files.ensure_dir(Files.dirname(out_file))
+      let _wr = Files.write_text(out_file, HeyBrandCommon.render_template(Files.read_text(tmpl), dst))
+      set docs_rendered = docs_rendered + 1
+    end
+  end
+  return docs_rendered
+end
+
+program
+  let t_start = Time.now_ns()
+  let args = Cli.args()
+  let from_file = ''
+  let to_file = ''
+  let mode = 'core'
+  let target = '.'
+  let apply = false
+  let report_file = ''
+
+  let i = 0
+  while i < len(args)
+    let a = args[i]
+    if a == '-h' or a == '--help'
+      print rb_usage()
+      return
+    elsif a == '--dry-run'
+      set apply = false
+    elsif a == '--apply'
+      set apply = true
+    elsif a == '--from' and i + 1 < len(args)
+      set from_file = args[i + 1]
+      set i = i + 1
+    elsif a == '--to' and i + 1 < len(args)
+      set to_file = args[i + 1]
+      set i = i + 1
+    elsif a == '--mode' and i + 1 < len(args)
+      set mode = args[i + 1]
+      set i = i + 1
+    elsif a == '--target' and i + 1 < len(args)
+      set target = args[i + 1]
+      set i = i + 1
+    elsif a == '--report' and i + 1 < len(args)
+      set report_file = args[i + 1]
+      set i = i + 1
+    else
+      rb_fail('unknown option: ' + a, 64)
+    end
+    set i = i + 1
+  end
+
+  if mode != 'core' and mode != 'package' and mode != 'app' and mode != 'ops' and mode != 'coach'
+    rb_fail('invalid --mode (expected core|package|app|ops|coach): ' + mode, 64)
+  end
+  if !Files.directory?(target)
+    rb_fail('--target directory not found: ' + target, 66)
+  end
+  if len(to_file) == 0
+    rb_fail('--to <new-brand.json> is required', 64)
+  end
+  if len(from_file) == 0
+    let target_brand = Files.join(target, 'brand.json')
+    if Files.file?(target_brand)
+      set from_file = target_brand
+    else
+      set from_file = 'brand.json'
+    end
+  end
+
+  let src = rb_load_brand(from_file, '--from')
+  let dst = rb_load_brand(to_file, '--to')
+  rb_validate_pair(src, dst)
+
+  let rules = rb_build_content_rules(src, dst)
+  let tree = rb_collect_tree(target)
+
+  # Phase A: Content replacement
+  let files_scanned = 0
+  let files_skipped_binary = 0
+  let files_modified = 0
+  let modified_samples = []
+
+  for item in tree.files
+    if rb_binary_file?(item.loc)
+      set files_skipped_binary = files_skipped_binary + 1
+    else
+      set files_scanned = files_scanned + 1
+      let read_res = Files.read_text_result(item.loc)
+      if read_res.ok
+        let orig = read_res.value
+        let updated = rb_rewrite_content(orig, rules)
+        if updated != orig
+          set files_modified = files_modified + 1
+          if len(modified_samples) < 25
+            set modified_samples = push(modified_samples, item.loc)
+          end
+          if apply
+            let _wr = Files.write_text(item.loc, updated)
+          end
+        end
+      end
+    end
+  end
+
+  # Phase B: Bottom-up path, filename, and symlink renames
+  let paths_renamed = 0
+  let symlinks_updated = 0
+  let rename_samples = []
+
+  let all_files = rb_sort_entries_deepest_first(tree.files)
+  for item in all_files
+    let parent = Files.dirname(item.loc)
+    let base = Files.basename(item.loc)
+    let new_base = rb_rewrite_basename(base, Files.basename(parent), src, dst)
+    if new_base != base
+      let new_loc = Files.join(parent, new_base)
+      set paths_renamed = paths_renamed + 1
+      if len(rename_samples) < 25
+        set rename_samples = push(rename_samples, item.loc + ' -> ' + new_loc)
+      end
+      if apply
+        let _mv = Files.move(item.loc, new_loc)
+      end
+    end
+  end
+
+  let all_links = rb_sort_entries_deepest_first(tree.symlinks)
+  for item in all_links
+    let parent = Files.dirname(item.loc)
+    let base = Files.basename(item.loc)
+    let new_base = rb_rewrite_basename(base, Files.basename(parent), src, dst)
+    let new_target = rb_rewrite_symlink_target(item.target, src, dst)
+    if new_base != base or new_target != item.target
+      let new_loc = Files.join(parent, new_base)
+      set symlinks_updated = symlinks_updated + 1
+      if len(rename_samples) < 25
+        set rename_samples = push(rename_samples, item.loc + ' (' + item.target + ') -> ' + new_loc + ' (' + new_target + ')')
+      end
+      if apply
+        let _rm = Files.remove_tree(item.loc)
+        let _ln = Files.symlink(new_target, new_loc)
+      end
+    end
+  end
+
+  let all_dirs = rb_sort_entries_deepest_first(tree.dirs)
+  for item in all_dirs
+    let parent = Files.dirname(item.loc)
+    let base = Files.basename(item.loc)
+    let new_base = rb_rewrite_basename(base, Files.basename(parent), src, dst)
+    if new_base != base
+      let new_loc = Files.join(parent, new_base)
+      set paths_renamed = paths_renamed + 1
+      if len(rename_samples) < 25
+        set rename_samples = push(rename_samples, item.loc + ' -> ' + new_loc)
+      end
+      if apply
+        let _mv = Files.move(item.loc, new_loc)
+      end
+    end
+  end
+
+  # Phase C: Core derived sync (Brand stdlib, C header, i18n locale, docs-src)
+  let docs_rendered = 0
+  if mode == 'core' and apply
+    set docs_rendered = rb_sync_core_derived(target, dst)
+  elsif Files.file?(Files.join(target, 'brand.json')) and apply
+    let _wb = Files.write_text(Files.join(target, 'brand.json'), rb_format_brand_json(dst))
+  end
+
+  let elapsed_ms = Time.ns_to_ms(Time.elapsed_ns(t_start))
+  let mode_tag = 'DRY-RUN'
+  if apply
+    set mode_tag = 'APPLIED'
+  end
+
+  let summary = {
+    status: mode_tag,
+    mode: mode,
+    target: target,
+    from_slug: src.lang_slug,
+    to_slug: dst.lang_slug,
+    from_short: src.lang_short_lower,
+    to_short: dst.lang_short_lower,
+    files_scanned: files_scanned,
+    files_skipped_binary: files_skipped_binary,
+    files_modified: files_modified,
+    paths_renamed: paths_renamed,
+    symlinks_updated: symlinks_updated,
+    docs_rendered: docs_rendered,
+    elapsed_ms: elapsed_ms,
+    modified_samples: modified_samples,
+    rename_samples: rename_samples
+  }
+
+  if len(report_file) > 0
+    let _rd = Files.ensure_dir(Files.dirname(report_file))
+    let _wr = Files.write_text(report_file, Json.encode_canonical(summary) + "\n")
+  end
+
+  says 'rebrand [' + mode_tag + '] ' + src.lang_name + ' (' + src.lang_short_lower + ') -> ' + dst.lang_name + ' (' + dst.lang_short_lower + ') mode=' + mode + ' target=' + target
+  says '  files_scanned=' + files_scanned + ' binary_skipped=' + files_skipped_binary + ' files_modified=' + files_modified + ' paths_renamed=' + paths_renamed + ' symlinks_updated=' + symlinks_updated + ' docs_rendered=' + docs_rendered + ' elapsed_ms=' + elapsed_ms
+  if mode == 'core' and apply
+    says '  next: run ./build/bootstrap && ./build/bootstrap update-seed in ' + target + ' to refresh seed/ for ' + dst.lang_name
+  end
+end

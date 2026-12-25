@@ -1,0 +1,672 @@
+# One compiler path. Each pass consumes the previous stage's IR.
+import '../stdlib/Env.hey'
+import '../stdlib/Files.hey'
+import '../stdlib/Json.hey'
+import '../stdlib/Process.hey'
+import '../stdlib/Result.hey'
+import '../stdlib/Text.hey'
+import '../stdlib/Version.hey'
+import '../stdlib/HeyDiagnostics.hey'
+import '../stdlib/HeyHirGraph.hey'
+import '../stdlib/HeyHir.hey'
+import '../stdlib/HeyProgramResolution.hey'
+import '../stdlib/HeyMir.hey'
+import '../stdlib/HeyMirLinkPlan.hey'
+import '../stdlib/HeyMirPhysical.hey'
+import '../stdlib/HeyMirOwnership.hey'
+import '../stdlib/HeyMirVerify.hey'
+import '../stdlib/HeyMirLlvm.hey'
+import '../stdlib/HeyGpuCodegen.hey'
+import '../stdlib/HeyMirC.hey'
+import '../stdlib/HeyMirTier0.hey'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+
+private fn pipeline_fail_internal(msg)
+  warn 'hey error: ' + to_s(msg)
+  Process.exit(70)
+end
+
+private fn pipeline_fail_collection(collected, cli_policy)
+  if type(collected.value) == 'array'
+    for line in HeyDiagnostics.report(collected.value, cli_policy).lines
+      warn line
+    end
+    Process.exit(2)
+  end
+  warn 'hey error: ' + to_s(collected.error)
+  Process.exit(2)
+end
+
+private fn pipeline_enforce_warnings(module_ir, cli_policy)
+  let policy = cli_policy
+  if has?(module_ir, 'warning_levels') and type(module_ir.warning_levels) == 'array' and len(module_ir.warning_levels) > 0
+    let leveled = HeyDiagnostics.with_levels(policy, module_ir.warning_levels)
+    if !leveled.ok
+      warn leveled.error
+      Process.exit(2)
+    end
+    set policy = leveled.policy
+  end
+  let diags = []
+  if has?(module_ir, 'warnings') and type(module_ir.warnings) == 'array'
+    set diags = module_ir.warnings
+  end
+  if len(diags) == 0
+    return nil
+  end
+  let reported = HeyDiagnostics.report(diags, policy)
+  for line in reported.lines
+    warn line
+  end
+  if reported.errors > 0
+    Process.exit(2)
+  end
+  return nil
+end
+
+private fn pipeline_host_options()
+  let exports_spec = Env.default('HEY_BUILD_EXPORTS', '')
+  let contracts_loc = Env.default('HEY_HOST_CONTRACTS', '')
+  if len(exports_spec) == 0 and len(contracts_loc) == 0
+    return Result.ok(nil)
+  end
+  if len(contracts_loc) == 0
+    return Result.ok({exports_spec: exports_spec, has_contracts: false, contracts: nil})
+  end
+  let read = Files.read_result(contracts_loc)
+  if !read.ok
+    return Result.error_with('mir_host_contracts', 'host contracts file not found: ' + contracts_loc)
+  end
+  let decoded = Json.decode_result(read.value)
+  if !decoded.ok
+    return Result.error_with('mir_host_contracts', 'invalid host contracts JSON: ' + decoded.error)
+  end
+  return Result.ok({exports_spec: exports_spec, has_contracts: true, contracts: decoded.value})
+end
+
+private fn pipeline_plan_links(hir_val)
+  let host_opts = pipeline_host_options()
+  if !host_opts.ok
+    pipeline_fail_internal(to_json(host_opts.error))
+  end
+  let planned = HeyMirLinkPlan.defined_module_with_exports(hir_val, host_opts.value)
+  if !planned.ok
+    pipeline_fail_internal(to_json(planned.error))
+  end
+  return planned.value
+end
+
+private fn pipeline_own_from_hir_mode(hir_val, keep_facts)
+  let planned = pipeline_plan_links(hir_val)
+  let mir = HeyMir.lower_module(planned.hir, planned.links)
+  set planned = nil
+  if !mir.ok
+    pipeline_fail_internal(to_json(mir.error))
+  end
+  let mir_val = mir.value
+  set mir = nil
+  let phys = HeyMirPhysical.lower_module(mir_val)
+  set mir_val = nil
+  if !phys.ok
+    pipeline_fail_internal(to_json(phys.error))
+  end
+  let phys_val = phys.value
+  set phys = nil
+  if !keep_facts and has?(phys_val, 'facts')
+    set phys_val = del(phys_val, 'facts')
+  end
+  let owned = HeyMirOwnership.plan_module(phys_val)
+  set phys_val = nil
+  if !owned.ok
+    pipeline_fail_internal(to_json(Result.summary(owned)))
+  end
+  return owned.value
+end
+
+private fn pipeline_own_from_hir(hir_val)
+  return pipeline_own_from_hir_mode(hir_val, true)
+end
+
+private fn pipeline_fail_hir(hir, cli_policy)
+  if type(hir.value) == 'array'
+    for line in HeyDiagnostics.report(hir.value, cli_policy).lines
+      warn line
+    end
+    Process.exit(2)
+  end
+  let is_user_diag = false
+  if has?(hir, 'code') and type(hir.code) == 'string' and len(hir.code) > 0
+    set is_user_diag = hir.code != 'hir_internal'
+  end
+  warn hir.error
+  if is_user_diag
+    Process.exit(2)
+  end
+  Process.exit(70)
+end
+
+private fn pipeline_refuse_input(stage, loc, message)
+  warn 'hey-selfc-pipeline ' + stage + ': ' + loc + ': ' + message
+  Process.exit(2)
+end
+
+private fn pipeline_decode_json(stage, expected, hint, loc)
+  let read = Files.read_result(loc)
+  if !read.ok
+    pipeline_refuse_input(stage, loc, read.error)
+  end
+  let decoded = Json.decode_result(read.value)
+  if !decoded.ok
+    pipeline_refuse_input(stage, loc, 'the input is not a ' + expected + ': ' + decoded.error + '; ' + hint)
+  end
+  return decoded.value
+end
+
+private fn pipeline_hex_sha256?(val)
+  if type(val) != 'string' or len(val) != 64
+    return false
+  end
+  for i in 0..<64
+    let b = Text.byte_at(val, i)
+    let is_digit = b >= 48 and b <= 57
+    let is_hex = b >= 97 and b <= 102
+    if !is_digit and !is_hex
+      return false
+    end
+  end
+  return true
+end
+
+private fn pipeline_source_identity_refusal(record, label)
+  if !has?(record, 'source_identity') or type(record.source_identity) != 'object' or HeyHirGraph.kind_id(record.source_identity) != HeyHirGraph.NK_SOURCE_IDENTITY()
+    return 'the ' + label + ' carries no source identity'
+  end
+  let sid = record.source_identity
+  if !pipeline_hex_sha256?(sid.source_sha256) or !pipeline_hex_sha256?(sid.source_graph_sha256)
+    return 'the ' + label + ' has an invalid source digest identity'
+  end
+  if sid.occurrence_version != 1 or sid.syntax_hash != HeyFinalSyntaxNodes.read_schema_sha256() or sid.resolver_hash != HeyFinalSyntaxNames.read_schema_sha256()
+    return 'the ' + label + ' source identity disagrees with this compiler schema'
+  end
+  return ''
+end
+
+private fn pipeline_read_admitted(stage, loc)
+  let record = pipeline_decode_json(stage, 'Hey admitted program artifact (hey-admitted-program)', 'write one with hey phase admit', loc)
+  let read = HeyProgramResolution.read_phase_admitted(record)
+  if !read.ok
+    pipeline_refuse_input(stage, loc, read.error)
+  end
+  return read.value
+end
+
+private fn pipeline_hir_format()
+  return 'hey-hir-artifact'
+end
+
+private fn pipeline_hir_version()
+  return 1
+end
+
+private fn pipeline_hir_artifact(hir)
+  return {...hir, format: pipeline_hir_format(), version: pipeline_hir_version(), producer: HeyProgramResolution.producer_identity()}
+end
+
+private fn pipeline_read_hir(stage, loc)
+  let record = pipeline_decode_json(stage, 'Hey HIR artifact (' + pipeline_hir_format() + ')', 'write one with hey phase hir', loc)
+  if type(record) != 'object' or record.format != pipeline_hir_format() or HeyHirGraph.kind_id(record) != HeyHirGraph.NK_HIR_MODULE()
+    pipeline_refuse_input(stage, loc, 'the input is not a Hey HIR artifact (' + pipeline_hir_format() + '); write one with hey phase hir')
+  end
+  if type(record.version) != 'integer' or record.version != pipeline_hir_version()
+    pipeline_refuse_input(stage, loc, 'the HIR artifact has version ' + to_s(record.version) + '; this compiler reads version ' + to_s(pipeline_hir_version()))
+  end
+  if !has?(record, 'producer') or type(record.producer) != 'object' or json_canonical_text(record.producer) != json_canonical_text(HeyProgramResolution.producer_identity())
+    pipeline_refuse_input(stage, loc, 'the HIR artifact was written by another producer; this compiler is hey ' + Version.current())
+  end
+  let sid_refusal = pipeline_source_identity_refusal(record, 'HIR artifact')
+  if sid_refusal != ''
+    pipeline_refuse_input(stage, loc, sid_refusal)
+  end
+  return del(del(del(record, 'format'), 'version'), 'producer')
+end
+
+private fn pipeline_mir_format()
+  return 'hey-mir-artifact'
+end
+
+private fn pipeline_mir_version()
+  return 1
+end
+
+private fn pipeline_mir_artifact(mir)
+  return {...mir, format: pipeline_mir_format(), version: pipeline_mir_version(), producer: HeyProgramResolution.producer_identity()}
+end
+
+private fn pipeline_read_mir(stage, loc)
+  let record = pipeline_decode_json(stage, 'Hey MIR artifact (' + pipeline_mir_format() + ')', 'write one with hey phase mir', loc)
+  if type(record) != 'object' or record.format != pipeline_mir_format() or !has?(record, 'functions') or type(record.functions) != 'array' or !has?(record, 'targets') or type(record.targets) != 'array'
+    pipeline_refuse_input(stage, loc, 'the input is not a Hey MIR artifact (' + pipeline_mir_format() + '); write one with hey phase mir')
+  end
+  if type(record.version) != 'integer' or record.version != pipeline_mir_version()
+    pipeline_refuse_input(stage, loc, 'the MIR artifact has version ' + to_s(record.version) + '; this compiler reads version ' + to_s(pipeline_mir_version()))
+  end
+  if !has?(record, 'producer') or type(record.producer) != 'object' or json_canonical_text(record.producer) != json_canonical_text(HeyProgramResolution.producer_identity())
+    pipeline_refuse_input(stage, loc, 'the MIR artifact was written by another producer; this compiler is hey ' + Version.current())
+  end
+  let sid_refusal = pipeline_source_identity_refusal(record, 'MIR artifact')
+  if sid_refusal != ''
+    pipeline_refuse_input(stage, loc, sid_refusal)
+  end
+  return del(del(del(del(record, 'format'), 'version'), 'producer'), 'executable_verified')
+end
+
+private fn pipeline_hir_from_admitted(stage, loc, cli_policy)
+  let hir = HeyHir.from_snapshot(pipeline_read_admitted(stage, loc))
+  if !hir.ok
+    pipeline_fail_hir(hir, cli_policy)
+  end
+  return hir.value
+end
+
+private fn pipeline_inmem_hir(entry_loc, cli_policy)
+  let collected = HeyProgramResolution.collect(entry_loc)
+  if !collected.ok
+    pipeline_fail_collection(collected, cli_policy)
+  end
+  let hir = HeyHir.from_snapshot(collected.value)
+  if !hir.ok
+    pipeline_fail_hir(hir, cli_policy)
+  end
+  return hir.value
+end
+
+private fn pipeline_inmem_own(entry_loc, cli_policy)
+  return pipeline_own_from_hir(pipeline_inmem_hir(entry_loc, cli_policy))
+end
+
+private fn pipeline_inmem_session_own(entry_loc, session_file, cli_policy)
+  let collected = HeyProgramResolution.collect_session(entry_loc, session_file)
+  if !collected.ok
+    pipeline_fail_collection(collected, cli_policy)
+  end
+  let hir = HeyHir.from_snapshot(collected.value)
+  if !hir.ok
+    pipeline_fail_hir(hir, cli_policy)
+  end
+  return {owned: pipeline_own_from_hir(hir.value), source_sha256: collected.value.parse_artifact.units[0].digest, session_entry: collected.value.session_entry}
+end
+
+private fn pipeline_write_checked(loc, content, err_msg)
+  let written = Files.write_atomic(loc, content)
+  if !written.ok
+    pipeline_fail_internal(err_msg)
+  end
+  return nil
+end
+
+private fn pipeline_parse_cli_args(raw_args)
+  let rest_args = []
+  let target_spec = ''
+  let target_cpu = ''
+  let session_file = ''
+  let facts_file = ''
+  let value_layout = 'default'
+  let idx = 0
+  while idx < len(raw_args)
+    let tok = raw_args[idx]
+    if tok == '--target'
+      if idx + 1 >= len(raw_args)
+        pipeline_fail_internal('hey-selfc-pipeline: --target requires a value')
+      end
+      set target_spec = raw_args[idx + 1]
+      set idx = idx + 2
+    elsif Text.starts_with?(tok, '--target=')
+      set target_spec = slice(tok, 9, len(tok) - 9)
+      if target_spec == ''
+        pipeline_fail_internal('hey-selfc-pipeline: --target requires a value')
+      end
+      set idx = idx + 1
+    elsif tok == '--value-layout'
+      if idx + 1 >= len(raw_args)
+        warn 'hey-selfc-pipeline: --value-layout requires default or compact16'
+        Process.exit(2)
+      end
+      set value_layout = raw_args[idx + 1]
+      if value_layout != 'default' and value_layout != 'compact16'
+        warn 'hey-selfc-pipeline: unsupported --value-layout: ' + value_layout + ' (expected default or compact16)'
+        Process.exit(2)
+      end
+      set idx = idx + 2
+    elsif Text.starts_with?(tok, '--value-layout=')
+      set value_layout = slice(tok, 15, len(tok) - 15)
+      if value_layout != 'default' and value_layout != 'compact16'
+        warn 'hey-selfc-pipeline: unsupported --value-layout: ' + value_layout + ' (expected default or compact16)'
+        Process.exit(2)
+      end
+      set idx = idx + 1
+    elsif tok == '--session'
+      if idx + 1 >= len(raw_args)
+        pipeline_fail_internal('hey-selfc-pipeline: --session requires a value')
+      end
+      set session_file = raw_args[idx + 1]
+      set idx = idx + 2
+    elsif tok == '--facts'
+      if idx + 1 >= len(raw_args)
+        pipeline_fail_internal('hey-selfc-pipeline: --facts requires a value')
+      end
+      set facts_file = raw_args[idx + 1]
+      set idx = idx + 2
+    else
+      set rest_args = push(rest_args, tok)
+      set idx = idx + 1
+    end
+  end
+  if target_spec == ''
+    set target_spec = Env.default('HEY_TARGET', '')
+  end
+  if target_cpu == ''
+    set target_cpu = Env.default('HEYON_TARGET_CPU', '')
+  end
+  if target_cpu == ''
+    set target_cpu = Env.default('HEY_TARGET_CPU', '')
+  end
+  return {rest_args: rest_args, target_spec: target_spec, target_cpu: target_cpu, session_file: session_file, facts_file: facts_file, value_layout: value_layout}
+end
+
+private fn pipeline_run_update_report(args)
+  let r_idx = 1
+  while r_idx < len(args)
+    let verified = HeyMirVerify.verify_module(pipeline_read_mir('mir-update-report', args[r_idx]))
+    if !verified.ok
+      pipeline_fail_internal(to_json(Result.summary(verified)))
+    end
+    print HeyMir.update_report(verified.value)
+    set r_idx = r_idx + 1
+  end
+  return nil
+end
+
+private fn pipeline_verify_mir(mir_in, cli_policy)
+  let verified = HeyMirVerify.verify_module(mir_in)
+  if !verified.ok
+    if has?(verified, 'code') and (verified.code == 'blocking_native_forbidden' or verified.code == 'gpu_kernel_illegal')
+      warn verified.error
+      Process.exit(2)
+    end
+    pipeline_fail_internal(to_json(Result.summary(verified)))
+  end
+  pipeline_enforce_warnings(verified.value, cli_policy)
+  return verified.value
+end
+
+private fn pipeline_write_host_export_files(out_loc, host_exports, target_spec)
+  let sym_parts = []
+  let exp_rows = []
+  for exp in host_exports
+    set sym_parts = push(sym_parts, exp.symbol + "\n")
+    set exp_rows = push(exp_rows, {name: exp.name, symbol: exp.symbol, internal_symbol: exp.internal_symbol, target: target_spec})
+  end
+  let w_syms = Files.write_atomic(out_loc + '.host-symbols', join(sym_parts, ''))
+  let w_exps = Files.write_atomic(out_loc + '.exports', to_json({schema: 'hey-host-exports-v1', exports: exp_rows}) + "\n")
+  if !w_syms.ok or !w_exps.ok
+    pipeline_fail_internal('could not write host export metadata')
+  end
+  return nil
+end
+
+private fn pipeline_write_verified_mir(mir_in, out_loc, target_spec, cli_policy)
+  let verified = pipeline_verify_mir(mir_in, cli_policy)
+  pipeline_write_checked(out_loc, to_json(pipeline_mir_artifact(verified)), 'could not write verified executable MIR artifact')
+  if has?(verified, 'host_exports') and type(verified.host_exports) == 'array' and len(verified.host_exports) > 0
+    pipeline_write_host_export_files(out_loc, verified.host_exports, target_spec)
+  end
+  return nil
+end
+
+private fn pipeline_extract_native_links(snap)
+  if type(snap) == 'object' and has?(snap, 'native_links') and type(snap.native_links) == 'array'
+    return snap.native_links
+  end
+  return []
+end
+
+private fn pipeline_require_entry_if_requested(verified, in_loc)
+  if Env.default('HEY_ENTRY_SYMBOL', '') != 'main'
+    return nil
+  end
+  if has?(verified, 'entry') and verified.entry != nil
+    return nil
+  end
+  warn 'hey error: ' + in_loc + ": no 'program ... end' entry block found; this file defines library declarations only (wrap runnable code in 'program ... end', or import it from a program/spec)."
+  Process.exit(2)
+  return nil
+end
+
+private fn pipeline_run_compile_llvm(is_admitted, in_loc, out_loc, target_spec, value_layout, target_cpu, cli_policy)
+  let snap = nil
+  if is_admitted
+    set snap = pipeline_read_admitted('compile-llvm-admitted', in_loc)
+  else
+    let collected = HeyProgramResolution.collect(in_loc)
+    if !collected.ok
+      pipeline_fail_collection(collected, cli_policy)
+    end
+    set snap = collected.value
+  end
+  let native_links = pipeline_extract_native_links(snap)
+  let hir = HeyHir.from_snapshot(snap)
+  set snap = nil
+  if !hir.ok
+    pipeline_fail_hir(hir, cli_policy)
+  end
+  let hir_val = hir.value
+  set hir = nil
+  let owned = pipeline_own_from_hir_mode(hir_val, false)
+  set hir_val = nil
+  let verified = pipeline_verify_mir(owned, cli_policy)
+  set owned = nil
+  let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
+  let emitted = HeyMirLlvm.emit_module_for_target_layout_cpu(verified, target_spec, value_layout, target_cpu)
+  set verified = nil
+  if !emitted.ok
+    pipeline_fail_internal(to_json(Result.summary(emitted)))
+  end
+  pipeline_write_checked(out_loc, emitted.value, 'could not write LLVM IR artifact')
+  if len(native_links) > 0
+    pipeline_write_checked(out_loc + '.native-links.json', to_json({schema: 'hey-native-links-v1', links: native_links}) + "\n", 'could not write native link metadata')
+  end
+  return nil
+end
+
+private fn pipeline_run_compile_session_llvm(in_loc, out_loc, target_spec, session_file, facts_file, cli_policy)
+  if len(session_file) == 0
+    pipeline_fail_internal('hey-selfc-pipeline: compile-session-llvm requires --session <file>')
+  end
+  let names = HeyProgramResolution.session_entry_names(session_file)
+  if !names.ok
+    pipeline_fail_internal(names.error)
+  end
+  let s_res = pipeline_inmem_session_own(in_loc, session_file, cli_policy)
+  let verified = pipeline_verify_mir(s_res.owned, cli_policy)
+  let s_opts = {module: names.module, descriptor: names.descriptor, origins: names.origins, source_sha256: s_res.source_sha256}
+  let emitted = HeyMirLlvm.emit_session_module_for_target(verified, target_spec, s_opts)
+  if !emitted.ok
+    pipeline_fail_internal(to_json(Result.summary(emitted)))
+  end
+  pipeline_write_checked(out_loc, emitted.value.ll, 'could not write LLVM IR artifact')
+  if len(facts_file) > 0
+    pipeline_write_checked(facts_file, to_json({...emitted.value.facts, session_entry: s_res.session_entry}) + "\n", 'could not write LLVM emission facts')
+  end
+  return nil
+end
+
+private fn pipeline_run_compile_c(is_admitted, in_loc, out_loc, cli_policy)
+  let owned = nil
+  if is_admitted
+    set owned = pipeline_own_from_hir(pipeline_hir_from_admitted('compile-c-admitted', in_loc, cli_policy))
+  else
+    set owned = pipeline_inmem_own(in_loc, cli_policy)
+  end
+  let verified = pipeline_verify_mir(owned, cli_policy)
+  let emitted = HeyMirC.emit_module(verified)
+  if !emitted.ok
+    pipeline_fail_internal(to_json(Result.summary(emitted)))
+  end
+  return pipeline_write_checked(out_loc, emitted.value, 'could not write C artifact')
+end
+
+private fn pipeline_run_compile_tier0(is_admitted, in_loc, out_loc, target_spec, cli_policy)
+  let owned = nil
+  if is_admitted
+    set owned = pipeline_own_from_hir(pipeline_hir_from_admitted('compile-tier0-admitted', in_loc, cli_policy))
+  else
+    set owned = pipeline_inmem_own(in_loc, cli_policy)
+  end
+  let verified = pipeline_verify_mir(owned, cli_policy)
+  let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
+  let emitted = HeyMirTier0.emit_executable_for_target(verified, target_spec, Env.os(), Env.arch())
+  if !emitted.ok
+    if has?(emitted, 'code') and emitted.code == 'tier0_fallback'
+      warn 'hey-tier0-fallback: ' + to_s(emitted.error)
+      Process.exit(64)
+    end
+    pipeline_fail_internal(to_json(Result.summary(emitted)))
+  end
+  pipeline_write_checked(out_loc, emitted.value, 'could not write Tier-0 executable artifact')
+  let _mx = Files.make_executable(out_loc)
+  return nil
+end
+
+private fn pipeline_run_mir_stage(cmd, in_loc, out_loc, target_spec, value_layout, target_cpu, cli_policy)
+  let mir_in = pipeline_read_mir(cmd, in_loc)
+  if cmd == 'plan-mir'
+    let planned = HeyMirPhysical.lower_module(mir_in)
+    if !planned.ok
+      pipeline_fail_internal(to_json(planned.error))
+    end
+    return pipeline_write_checked(out_loc, to_json(pipeline_mir_artifact(planned.value)), 'could not write physical MIR artifact')
+  elsif cmd == 'own-mir'
+    let completed = HeyMirOwnership.plan_module(mir_in)
+    if !completed.ok
+      pipeline_fail_internal(to_json(Result.summary(completed)))
+    end
+    return pipeline_write_checked(out_loc, to_json(pipeline_mir_artifact(completed.value)), 'could not write ownership-planned MIR artifact')
+  elsif cmd == 'verify-mir'
+    return pipeline_write_verified_mir(mir_in, out_loc, target_spec, cli_policy)
+  elsif cmd == 'emit-llvm'
+    let verified = pipeline_verify_mir(mir_in, cli_policy)
+    let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
+    let emitted = HeyMirLlvm.emit_module_for_target_layout_cpu(verified, target_spec, value_layout, target_cpu)
+    if !emitted.ok
+      pipeline_fail_internal(to_json(Result.summary(emitted)))
+    end
+    return pipeline_write_checked(out_loc, emitted.value, 'could not write LLVM IR artifact')
+  elsif cmd == 'emit-c'
+    let verified = pipeline_verify_mir(mir_in, cli_policy)
+    let emitted = HeyMirC.emit_module(verified)
+    if !emitted.ok
+      pipeline_fail_internal(to_json(Result.summary(emitted)))
+    end
+    return pipeline_write_checked(out_loc, emitted.value, 'could not write C artifact')
+  elsif cmd == 'emit-tier0'
+    let verified = pipeline_verify_mir(mir_in, cli_policy)
+    let _req_entry = pipeline_require_entry_if_requested(verified, in_loc)
+    let emitted = HeyMirTier0.emit_executable_for_target(verified, target_spec, Env.os(), Env.arch())
+    if !emitted.ok
+      if has?(emitted, 'code') and emitted.code == 'tier0_fallback'
+        warn 'hey-tier0-fallback: ' + to_s(emitted.error)
+        Process.exit(64)
+      end
+      pipeline_fail_internal(to_json(Result.summary(emitted)))
+    end
+    pipeline_write_checked(out_loc, emitted.value, 'could not write Tier-0 executable artifact')
+    let _mx = Files.make_executable(out_loc)
+    return nil
+  end
+  pipeline_fail_internal('unsupported compiler phase')
+end
+
+private fn pipeline_dispatch_command(args, opts, cli_policy)
+  let cmd = args[0]
+  let in_loc = args[1]
+  let out_loc = args[2]
+  if cmd == 'resolve-source'
+    let collected = HeyProgramResolution.collect(in_loc)
+    if !collected.ok
+      pipeline_fail_collection(collected, cli_policy)
+    end
+    let written = HeyProgramResolution.write_admitted_snapshot(collected, out_loc)
+    if !written.ok
+      pipeline_fail_internal(written.error)
+    end
+    return nil
+  elsif cmd == 'check-source'
+    let _ = pipeline_verify_mir(pipeline_inmem_own(in_loc, cli_policy), cli_policy)
+    return pipeline_write_checked(out_loc, to_json({ok: true}) + "\n", 'could not write check-source status receipt')
+  elsif cmd == 'compile-llvm' or cmd == 'compile-llvm-admitted'
+    return pipeline_run_compile_llvm(cmd == 'compile-llvm-admitted', in_loc, out_loc, opts.target_spec, opts.value_layout, opts.target_cpu, cli_policy)
+  elsif cmd == 'compile-session-llvm'
+    return pipeline_run_compile_session_llvm(in_loc, out_loc, opts.target_spec, opts.session_file, opts.facts_file, cli_policy)
+  elsif cmd == 'compile-c' or cmd == 'compile-c-admitted'
+    return pipeline_run_compile_c(cmd == 'compile-c-admitted', in_loc, out_loc, cli_policy)
+  elsif cmd == 'compile-tier0' or cmd == 'compile-tier0-admitted'
+    return pipeline_run_compile_tier0(cmd == 'compile-tier0-admitted', in_loc, out_loc, opts.target_spec, cli_policy)
+  elsif cmd == 'emit-hir'
+    return pipeline_write_checked(out_loc, to_json(pipeline_hir_artifact(pipeline_hir_from_admitted(cmd, in_loc, cli_policy))), 'could not write HIR artifact')
+  elsif cmd == 'compile-hir'
+    return pipeline_write_checked(out_loc, to_json(pipeline_hir_artifact(pipeline_inmem_hir(in_loc, cli_policy))), 'could not write HIR artifact')
+  elsif cmd == 'compile-mir'
+    return pipeline_write_verified_mir(pipeline_own_from_hir(pipeline_read_hir(cmd, in_loc)), out_loc, opts.target_spec, cli_policy)
+  elsif cmd == 'compile-source-mir'
+    return pipeline_write_verified_mir(pipeline_inmem_own(in_loc, cli_policy), out_loc, opts.target_spec, cli_policy)
+  elsif cmd == 'lower-mir'
+    let planned = pipeline_plan_links(pipeline_read_hir(cmd, in_loc))
+    let lowered = HeyMir.lower_module(planned.hir, planned.links)
+    if !lowered.ok
+      pipeline_fail_internal(to_json(lowered.error))
+    end
+    return pipeline_write_checked(out_loc, to_json(pipeline_mir_artifact(lowered.value)), 'could not write MIR artifact')
+  elsif cmd == 'plan-mir' or cmd == 'own-mir' or cmd == 'verify-mir' or cmd == 'emit-llvm' or cmd == 'emit-c' or cmd == 'emit-tier0'
+    return pipeline_run_mir_stage(cmd, in_loc, out_loc, opts.target_spec, opts.value_layout, opts.target_cpu, cli_policy)
+  end
+  pipeline_fail_internal('unsupported compiler phase')
+end
+
+program
+  let opts = pipeline_parse_cli_args(argv())
+  let parsed_flags = HeyDiagnostics.flags(opts.rest_args)
+  if !parsed_flags.ok
+    warn parsed_flags.error
+    Process.exit(2)
+  end
+  let cli_policy = parsed_flags.policy
+  let args = parsed_flags.rest
+  if len(args) >= 2 and args[0] == 'mir-update-report'
+    pipeline_run_update_report(args)
+    return
+  end
+  if len(args) == 2 and args[0] == 'source-graph-hash'
+    let collected = HeyProgramResolution.collect(args[1])
+    if !collected.ok
+      pipeline_fail_collection(collected, cli_policy)
+    end
+    says collected.value.parse_artifact.source_identity.source_graph_sha256
+    return
+  end
+  if len(args) == 4 and args[0] == 'compile-gpu-ir'
+    let gpu_target = args[1]
+    let verified = pipeline_verify_mir(pipeline_inmem_own(args[2], cli_policy), cli_policy)
+    let emitted = HeyGpuCodegen.emit_module_gpu_ir(verified, gpu_target)
+    if !emitted.ok
+      warn emitted.error
+      Process.exit(2)
+    end
+    pipeline_write_checked(args[3], emitted.value, 'could not write GPU IR artifact')
+    return
+  end
+  if len(args) != 3
+    pipeline_fail_internal('usage: hey-selfc-pipeline [--target <target>] [--warn-boxed] [--deny CODE|--allow CODE]... (resolve-source|emit-hir|compile-hir|lower-mir|plan-mir|own-mir|verify-mir|compile-mir|compile-source-mir|emit-llvm|emit-c|check-source|compile-llvm|compile-llvm-admitted|compile-c|compile-c-admitted) <input> <output>')
+  end
+  pipeline_dispatch_command(args, opts, cli_policy)
+end

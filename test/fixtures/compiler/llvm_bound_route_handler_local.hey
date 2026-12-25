@@ -1,0 +1,21 @@
+spec "a bound web route handler, bound into a local"
+  expect stdout "200\nhello RENDERS /x\n"
+end
+
+# Spec1312 requires this original literal output in interpreter and public builds; dispatch carries the bound environment.
+
+import 'stdlib:Web'
+
+module BoundRoute
+  fn handler(label, request)
+    return Web.text('hello ' + label + ' ' + Web.path(request))
+  end
+end
+
+program
+  let bound = bind(BoundRoute.handler, 'RENDERS')
+  let route = Web.get('/x', bound)
+  let response = Web.dispatch(Web.routes([route]), {method: 'GET', path: '/x', headers: {}, body: ''})
+  says response.status
+  says response.body
+end

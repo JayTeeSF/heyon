@@ -1,0 +1,1006 @@
+# Post-quantum ML-DSA-65 (FIPS 204) registry/release metadata signing & verification with optional offline SLH-DSA-SHA2-128s root rotation.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Result'
+import 'stdlib:Text'
+import 'stdlib:Time'
+
+private fn pq_parse_uint_digits(text)
+  if type(text) != 'string' or len(text) == 0
+    return Result.error_with('pq_invalid_int', 'expected non-empty unsigned integer')
+  end
+  let acc = 0
+  let i = 0
+  while i < len(text)
+    let b = Text.byte_at(text, i)
+    if b < 48 or b > 57
+      return Result.error_with('pq_invalid_int', 'non-digit in integer: ' + text)
+    end
+    set acc = acc * 10 + (b - 48)
+    set i = i + 1
+  end
+  return Result.ok(acc)
+end
+
+private fn pq_parse_pos_int(raw, flag_name)
+  let parsed = pq_parse_uint_digits(raw)
+  if !parsed.ok or parsed.value <= 0
+    fail 'pq_usage: --' + flag_name + ' must be a strictly positive integer'
+  end
+  return parsed.value
+end
+
+private fn pq_days_from_civil(year, month, day)
+  let y = year
+  if month <= 2
+    set y = y - 1
+  end
+  let era = 0
+  if y >= 0
+    set era = y / 400
+  else
+    set era = (y - 399) / 400
+  end
+  let yoe = y - era * 400
+  let mp = month + 9
+  if month > 2
+    set mp = month - 3
+  end
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+end
+
+private fn pq_parse_iso8601_ms(iso)
+  if type(iso) != 'string' or len(iso) != 20
+    return Result.error_with('pq_invalid_timestamp', 'expected YYYY-MM-DDTHH:MM:SSZ timestamp')
+  end
+  if Text.byte_at(iso, 4) != 45 or Text.byte_at(iso, 7) != 45 or Text.byte_at(iso, 10) != 84 or Text.byte_at(iso, 13) != 58 or Text.byte_at(iso, 16) != 58 or Text.byte_at(iso, 19) != 90
+    return Result.error_with('pq_invalid_timestamp', 'malformed ISO-8601 UTC timestamp: ' + iso)
+  end
+  let yr = pq_parse_uint_digits(Text.slice(iso, 0, 4))
+  let mo = pq_parse_uint_digits(Text.slice(iso, 5, 2))
+  let da = pq_parse_uint_digits(Text.slice(iso, 8, 2))
+  let hr = pq_parse_uint_digits(Text.slice(iso, 11, 2))
+  let mi = pq_parse_uint_digits(Text.slice(iso, 14, 2))
+  let sc = pq_parse_uint_digits(Text.slice(iso, 17, 2))
+  if !yr.ok or !mo.ok or !da.ok or !hr.ok or !mi.ok or !sc.ok
+    return Result.error_with('pq_invalid_timestamp', 'non-numeric timestamp field: ' + iso)
+  end
+  if mo.value < 1 or mo.value > 12 or da.value < 1 or da.value > 31 or hr.value > 23 or mi.value > 59 or sc.value > 59
+    return Result.error_with('pq_invalid_timestamp', 'out-of-range timestamp field: ' + iso)
+  end
+  let days = pq_days_from_civil(yr.value, mo.value, da.value)
+  let ms = (days * 86400 + hr.value * 3600 + mi.value * 60 + sc.value) * 1000
+  if Time.utc_iso8601_at(ms) != iso
+    return Result.error_with('pq_invalid_timestamp', 'non-existent calendar date: ' + iso)
+  end
+  return Result.ok(ms)
+end
+
+private fn pq_resolve_now_iso(args)
+  let raw = Cli.flag(args, 'now', '')
+  if raw == ''
+    return Time.utc_iso8601()
+  end
+  let checked = pq_parse_iso8601_ms(raw)
+  if !checked.ok
+    fail checked.code + ': ' + checked.error
+  end
+  return raw
+end
+
+private fn pq_add_days_iso(iso, days)
+  let base = pq_parse_iso8601_ms(iso)
+  if !base.ok
+    fail base.code + ': ' + base.error
+  end
+  return Time.utc_iso8601_at(base.value + days * 86400000)
+end
+
+private fn pq_openssl_version_ok?(version_stdout)
+  let trimmed = Text.trim(version_stdout)
+  if !Text.starts_with?(trimmed, 'OpenSSL ')
+    return false
+  end
+  let parts = Text.split(trimmed, ' ')
+  if len(parts) < 2
+    return false
+  end
+  let nums = Text.split(parts[1], '.')
+  if len(nums) < 2
+    return false
+  end
+  let maj = pq_parse_uint_digits(nums[0])
+  let min = pq_parse_uint_digits(nums[1])
+  if !maj.ok or !min.ok
+    return false
+  end
+  return maj.value > 3 or (maj.value == 3 and min.value >= 5)
+end
+
+private fn pq_openssl_supports_algo?(bin, algo)
+  let res = Process.run_argv([bin, 'list', '-signature-algorithms'])
+  if !res.ok
+    return false
+  end
+  return Text.contains?(res.stdout, algo)
+end
+
+private fn pq_openssl_candidates()
+  let cands = []
+  let env_bin = Env.get('HEY_OPENSSL_BIN')
+  if env_bin != ''
+    set cands = push(cands, env_bin)
+  end
+  set cands = push(cands, '/opt/homebrew/opt/openssl@3/bin/openssl')
+  set cands = push(cands, '/usr/local/opt/openssl@3/bin/openssl')
+  set cands = push(cands, 'openssl')
+  return cands
+end
+
+private fn pq_find_openssl(required_algo)
+  for cand in pq_openssl_candidates()
+    let usable = cand == 'openssl' or (Files.file?(cand) and Files.metadata(cand).executable)
+    if usable
+      let ver = Process.run_argv([cand, 'version'])
+      if ver.ok and pq_openssl_version_ok?(ver.stdout) and pq_openssl_supports_algo?(cand, 'ML-DSA-65')
+        if required_algo == 'ML-DSA-65' or pq_openssl_supports_algo?(cand, required_algo)
+          return cand
+        end
+      end
+    end
+  end
+  fail 'pq_openssl_missing: requires OpenSSL >= 3.5.0 with ' + required_algo + ' support (set HEY_OPENSSL_BIN or install openssl@3)'
+end
+
+private fn pq_pretty_json(obj, key_order)
+  let lines = []
+  for k in key_order
+    if has?(obj, k)
+      set lines = push(lines, '  ' + Json.encode(k) + ': ' + Json.encode(obj[k]))
+    end
+  end
+  return "{\n" + Text.join(lines, ",\n") + "\n}\n"
+end
+
+private fn pq_temp_dir()
+  let base = Env.default('TMPDIR', '/tmp')
+  let created = Files.temp_dir(base, 'heyon-pq-')
+  if !created.ok
+    fail 'pq_io_failed: could not create temp directory: ' + created.error
+  end
+  return created.value
+end
+
+private fn pq_cleanup_dir(dir)
+  let _removed = Files.remove_tree(dir)
+end
+
+private fn pq_valid_base64?(text)
+  if type(text) != 'string' or len(text) == 0 or len(text) % 4 != 0
+    return false
+  end
+  let i = 0
+  let n = len(text)
+  while i < n
+    let b = Text.byte_at(text, i)
+    let ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 43 or b == 47 or (b == 61 and i >= n - 2)
+    if !ok
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn pq_assert_key_algorithm(openssl_bin, pem_path, is_pub, expected_algo)
+  let argv = [openssl_bin, 'pkey']
+  if is_pub
+    set argv = push(argv, '-pubin')
+  end
+  set argv = push(push(push(push(argv, '-in'), pem_path), '-text'), '-noout')
+  let res = Process.run_argv(argv)
+  if !res.ok or !Text.starts_with?(res.stdout, expected_algo + ' ')
+    return Result.error_with('pq_wrong_algorithm', 'key algorithm mismatch: expected ' + expected_algo)
+  end
+  return Result.ok(true)
+end
+
+private fn pq_sign_message_b64(openssl_bin, key_path, expected_algo, message)
+  if !Files.file?(key_path)
+    fail 'pq_missing_key: private key file not found: ' + key_path
+  end
+  let alg_chk = pq_assert_key_algorithm(openssl_bin, key_path, false, expected_algo)
+  if !alg_chk.ok
+    fail alg_chk.code + ': ' + alg_chk.error
+  end
+  let work = pq_temp_dir()
+  let msg_path = Files.join(work, 'msg.bin')
+  let sig_path = Files.join(work, 'sig.bin')
+  let _w = Files.write_text(msg_path, message)
+  let signed = Process.run_argv([openssl_bin, 'pkeyutl', '-sign', '-inkey', key_path, '-in', msg_path, '-rawin', '-out', sig_path])
+  if !signed.ok
+    pq_cleanup_dir(work)
+    fail 'pq_sign_failed: OpenSSL signing failed: ' + Text.trim(signed.stderr)
+  end
+  let b64 = Process.run_argv([openssl_bin, 'base64', '-A', '-in', sig_path])
+  pq_cleanup_dir(work)
+  if !b64.ok
+    fail 'pq_sign_failed: OpenSSL base64 encode failed'
+  end
+  return Text.trim(b64.stdout)
+end
+
+private fn pq_verify_message_b64(openssl_bin, pub_pem, expected_algo, message, sig_b64)
+  if !pq_valid_base64?(sig_b64)
+    return Result.error_with('pq_sig_malformed', 'signature_b64 is not valid base64')
+  end
+  let work = pq_temp_dir()
+  let pub_path = Files.join(work, 'pub.pem')
+  let msg_path = Files.join(work, 'msg.bin')
+  let b64_path = Files.join(work, 'sig.b64')
+  let sig_path = Files.join(work, 'sig.bin')
+  let _w1 = Files.write_text(pub_path, pub_pem)
+  let _w2 = Files.write_text(msg_path, message)
+  let _w3 = Files.write_text(b64_path, sig_b64)
+  let alg_chk = pq_assert_key_algorithm(openssl_bin, pub_path, true, expected_algo)
+  if !alg_chk.ok
+    pq_cleanup_dir(work)
+    return alg_chk
+  end
+  let dec = Process.run_argv([openssl_bin, 'base64', '-d', '-A', '-in', b64_path, '-out', sig_path])
+  if !dec.ok or !Files.file?(sig_path)
+    pq_cleanup_dir(work)
+    return Result.error_with('pq_sig_malformed', 'failed to decode signature_b64')
+  end
+  let ver = Process.run_argv([openssl_bin, 'pkeyutl', '-verify', '-pubin', '-inkey', pub_path, '-sigfile', sig_path, '-in', msg_path, '-rawin'])
+  pq_cleanup_dir(work)
+  if !ver.ok
+    return Result.error_with('pq_sig_invalid', expected_algo + ' signature verification failed')
+  end
+  return Result.ok(true)
+end
+
+private fn pq_text_has_line_ctrl?(text)
+  let i = 0
+  let n = len(text)
+  while i < n
+    let b = Text.byte_at(text, i)
+    if b == 0 or b == 10 or b == 13
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn pq_validate_field_text(val, field_name)
+  if type(val) != 'string' or pq_text_has_line_ctrl?(val)
+    return Result.error_with('pq_invalid_field', 'forbidden control character (CR/LF/NUL) in ' + field_name)
+  end
+  return Result.ok(val)
+end
+
+private fn pq_assert_valid_field(val, field_name)
+  let chk = pq_validate_field_text(val, field_name)
+  if !chk.ok
+    fail chk.code + ': ' + chk.error
+  end
+end
+
+private fn pq_validate_csv_items(items, field_name)
+  if type(items) != 'array'
+    return Result.error_with('pq_invalid_field', field_name + ' must be an array of strings')
+  end
+  for item in items
+    if type(item) != 'string' or pq_text_has_line_ctrl?(item) or Text.contains?(item, ',')
+      return Result.error_with('pq_invalid_field', 'forbidden character (CR/LF/NUL/comma) in ' + field_name + ' element')
+    end
+  end
+  return Result.ok(items)
+end
+
+private fn pq_validate_envelope_canonical_fields(subject, key_id, target_file, release_ver)
+  let c1 = pq_validate_field_text(subject, 'subject')
+  if !c1.ok
+    return c1
+  end
+  let c2 = pq_validate_field_text(key_id, 'key_id')
+  if !c2.ok
+    return c2
+  end
+  let c3 = pq_validate_field_text(target_file, 'target_file')
+  if !c3.ok
+    return c3
+  end
+  return pq_validate_field_text(release_ver, 'release_version')
+end
+
+private fn pq_validate_rotation_canonical_fields(root_kid, del_kid, roles, revoked)
+  let c1 = pq_validate_field_text(root_kid, 'root_key_id')
+  if !c1.ok
+    return c1
+  end
+  let c2 = pq_validate_field_text(del_kid, 'delegated_key_id')
+  if !c2.ok
+    return c2
+  end
+  let c3 = pq_validate_csv_items(roles, 'delegated_roles')
+  if !c3.ok
+    return c3
+  end
+  return pq_validate_csv_items(revoked, 'revoked_key_ids')
+end
+
+private fn pq_canonical_envelope_msg(subject, key_id, target_file, payload_sha256, monotonic_version, issued_at, expires_at, release_version)
+  return "HEYON-PQ-SIG-V1\n" + subject + "\n" + key_id + "\n" + target_file + "\n" + payload_sha256 + "\n" + to_s(monotonic_version) + "\n" + issued_at + "\n" + expires_at + "\n" + release_version + "\n"
+end
+
+private fn pq_canonical_rotation_msg(root_key_id, delegated_key_id, delegated_algo, delegated_pub_pem, roles, revoked_ids, issued_at, expires_at)
+  let pub_sha = Text.lower(Crypto.sha256_text(delegated_pub_pem))
+  return "HEYON-PQ-KEY-ROTATION-V1\n" + root_key_id + "\n" + delegated_key_id + "\n" + delegated_algo + "\n" + pub_sha + "\n" + Text.join(roles, ',') + "\n" + Text.join(revoked_ids, ',') + "\n" + issued_at + "\n" + expires_at + "\n"
+end
+
+private fn pq_list_contains?(items, target)
+  if type(items) != 'array'
+    return false
+  end
+  for item in items
+    if type(item) == 'string' and item == target
+      return true
+    end
+  end
+  return false
+end
+
+private fn pq_parse_csv(raw)
+  let out = []
+  if raw == ''
+    return out
+  end
+  for part in Text.split(raw, ',')
+    let cleaned = Text.trim(part)
+    if cleaned != ''
+      set out = push(out, cleaned)
+    end
+  end
+  return out
+end
+
+private fn pq_read_json_file(path, missing_code, label)
+  if path == '' or !Files.file?(path)
+    return Result.error_with(missing_code, label + ' not found: ' + path)
+  end
+  let read_res = Files.read_text_result(path)
+  if !read_res.ok
+    return Result.error_with(missing_code, 'cannot read ' + label + ': ' + read_res.error)
+  end
+  if len(Text.trim(read_res.value)) == 0
+    return Result.error_with(missing_code, label + ' is empty: ' + path)
+  end
+  let dec = Json.decode_result(read_res.value)
+  if !dec.ok or type(dec.value) != 'object'
+    return Result.error_with('pq_invalid_json', 'invalid JSON in ' + label + ': ' + path)
+  end
+  return Result.ok(dec.value)
+end
+
+private fn pq_req_str(obj, field, label)
+  if !has?(obj, field) or type(obj[field]) != 'string' or len(obj[field]) == 0
+    return Result.error_with('pq_schema_invalid', label + ' missing non-empty string field: ' + field)
+  end
+  return Result.ok(obj[field])
+end
+
+private fn pq_opt_str(obj, field)
+  if has?(obj, field) and type(obj[field]) == 'string'
+    return obj[field]
+  end
+  return ''
+end
+
+private fn pq_read_csv_str_array(obj, field)
+  if !has?(obj, field)
+    return Result.ok([])
+  end
+  return pq_validate_csv_items(obj[field], field)
+end
+
+private fn pq_validate_window(issued_at, expires_at, now_iso, label)
+  let i_ms = pq_parse_iso8601_ms(issued_at)
+  let e_ms = pq_parse_iso8601_ms(expires_at)
+  let n_ms = pq_parse_iso8601_ms(now_iso)
+  if !i_ms.ok or !e_ms.ok or !n_ms.ok
+    return Result.error_with('pq_invalid_timestamp', label + ' contains invalid UTC timestamp')
+  end
+  if e_ms.value <= i_ms.value
+    return Result.error_with('pq_invalid_window', label + ' expires_at must be strictly after issued_at')
+  end
+  if i_ms.value > n_ms.value + 300000
+    return Result.error_with('pq_sig_not_yet_valid', label + ' issued_at is in the future: ' + issued_at + ' (now=' + now_iso + ')')
+  end
+  if n_ms.value > e_ms.value
+    return Result.error_with('pq_sig_expired', label + ' expired at ' + expires_at + ' (now=' + now_iso + ')')
+  end
+  return Result.ok(true)
+end
+
+private fn pq_validate_trust_root_window(nb, na, now_iso)
+  let n_ms = pq_parse_iso8601_ms(now_iso)
+  if !n_ms.ok
+    return Result.error_with('pq_invalid_timestamp', 'invalid now timestamp')
+  end
+  let nb_val = 0
+  if nb != ''
+    let nb_ms = pq_parse_iso8601_ms(nb)
+    if !nb_ms.ok
+      return Result.error_with('pq_invalid_timestamp', 'trust root key has invalid not_before timestamp')
+    end
+    set nb_val = nb_ms.value
+    if n_ms.value < nb_val
+      return Result.error_with('pq_key_not_yet_valid', 'trust root key not valid until ' + nb)
+    end
+  end
+  if na != ''
+    let na_ms = pq_parse_iso8601_ms(na)
+    if !na_ms.ok
+      return Result.error_with('pq_invalid_timestamp', 'trust root key has invalid not_after timestamp')
+    end
+    if nb != '' and na_ms.value <= nb_val
+      return Result.error_with('pq_invalid_window', 'trust root key not_after must be strictly after not_before')
+    end
+    if n_ms.value > na_ms.value
+      return Result.error_with('pq_sig_expired', 'trust root key expired at ' + na + ' (now=' + now_iso + ')')
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn pq_parse_rotation_cert(root_doc, rot, now_iso)
+  let root_alg = pq_opt_str(root_doc, 'root_algorithm')
+  let root_pub = pq_opt_str(root_doc, 'root_public_key_pem')
+  let root_kid = pq_opt_str(root_doc, 'root_key_id')
+  if root_alg != 'SLH-DSA-SHA2-128s' or root_pub == '' or root_kid == ''
+    return Result.error_with('pq_rotation_unconfigured', 'trust root does not pin an offline SLH-DSA-SHA2-128s root key')
+  end
+  if pq_opt_str(rot, 'schema') != 'heyon-key-rotation-v1' or pq_opt_str(rot, 'root_algorithm') != 'SLH-DSA-SHA2-128s'
+    return Result.error_with('pq_rotation_invalid', 'unsupported rotation schema or root algorithm')
+  end
+  if pq_opt_str(rot, 'root_key_id') != root_kid or pq_opt_str(rot, 'delegated_algorithm') != 'ML-DSA-65'
+    return Result.error_with('pq_rotation_invalid', 'rotation root_key_id or delegated_algorithm mismatch')
+  end
+  let d_kid = pq_req_str(rot, 'delegated_key_id', 'rotation')
+  let d_pub = pq_req_str(rot, 'delegated_public_key_pem', 'rotation')
+  let issued = pq_req_str(rot, 'issued_at', 'rotation')
+  let expires = pq_req_str(rot, 'expires_at', 'rotation')
+  let sig_b64 = pq_req_str(rot, 'signature_b64', 'rotation')
+  if !d_kid.ok or !d_pub.ok or !issued.ok or !expires.ok or !sig_b64.ok
+    return Result.error_with('pq_rotation_invalid', 'rotation certificate missing required fields')
+  end
+  let win = pq_validate_window(issued.value, expires.value, now_iso, 'key rotation certificate')
+  if !win.ok
+    return win
+  end
+  let roles = pq_read_csv_str_array(rot, 'delegated_roles')
+  if !roles.ok
+    return roles
+  end
+  let revoked = pq_read_csv_str_array(rot, 'revoked_key_ids')
+  if !revoked.ok
+    return revoked
+  end
+  let cchk = pq_validate_rotation_canonical_fields(root_kid, d_kid.value, roles.value, revoked.value)
+  if !cchk.ok
+    return cchk
+  end
+  return Result.ok({root_pub: root_pub, root_kid: root_kid, d_kid: d_kid.value, d_pub: d_pub.value, issued: issued.value, expires: expires.value, sig_b64: sig_b64.value, roles: roles.value, revoked: revoked.value})
+end
+
+private fn pq_verify_rotation_cert(openssl_bin, root_doc, rot_path, now_iso)
+  let rot_res = pq_read_json_file(rot_path, 'pq_rotation_missing', 'key rotation file')
+  if !rot_res.ok
+    return rot_res
+  end
+  let parsed = pq_parse_rotation_cert(root_doc, rot_res.value, now_iso)
+  if !parsed.ok
+    return parsed
+  end
+  let r = parsed.value
+  let msg = pq_canonical_rotation_msg(r.root_kid, r.d_kid, 'ML-DSA-65', r.d_pub, r.roles, r.revoked, r.issued, r.expires)
+  let slh_openssl = pq_find_openssl('SLH-DSA-SHA2-128s')
+  let verified = pq_verify_message_b64(slh_openssl, r.root_pub, 'SLH-DSA-SHA2-128s', msg, r.sig_b64)
+  if !verified.ok
+    return Result.error_with('pq_rotation_sig_invalid', 'SLH-DSA root signature on rotation certificate failed')
+  end
+  return Result.ok({key_id: r.d_kid, public_key_pem: r.d_pub, roles: r.roles, revoked_key_ids: r.revoked})
+end
+
+private fn pq_resolve_pinned_key(root_doc, key_id, required_role, now_iso)
+  if pq_opt_str(root_doc, 'key_id') != key_id or pq_opt_str(root_doc, 'algorithm') != 'ML-DSA-65'
+    return Result.error_with('pq_untrusted_key_id', 'key_id is not pinned or delegated by trust root: ' + key_id)
+  end
+  let win = pq_validate_trust_root_window(pq_opt_str(root_doc, 'not_before'), pq_opt_str(root_doc, 'not_after'), now_iso)
+  if !win.ok
+    return win
+  end
+  let roles = pq_read_csv_str_array(root_doc, 'roles')
+  if !roles.ok
+    return roles
+  end
+  if !pq_list_contains?(roles.value, required_role)
+    return Result.error_with('pq_key_role_denied', 'pinned key lacks role: ' + required_role)
+  end
+  return pq_req_str(root_doc, 'public_key_pem', 'trust root')
+end
+
+private fn pq_resolve_signing_key(openssl_bin, root_doc, key_id, required_role, rot_path, now_iso)
+  if pq_opt_str(root_doc, 'schema') != 'heyon-trust-root-v1'
+    return Result.error_with('pq_trust_root_invalid', 'unsupported trust root schema')
+  end
+  let rev_res = pq_read_csv_str_array(root_doc, 'revoked_key_ids')
+  if !rev_res.ok
+    return rev_res
+  end
+  let revoked = rev_res.value
+  let rotated = nil
+  if rot_path != ''
+    let rot_res = pq_verify_rotation_cert(openssl_bin, root_doc, rot_path, now_iso)
+    if !rot_res.ok
+      return rot_res
+    end
+    set rotated = rot_res.value
+    for rkid in rotated.revoked_key_ids
+      set revoked = push(revoked, rkid)
+    end
+  end
+  if pq_list_contains?(revoked, key_id)
+    return Result.error_with('pq_key_revoked', 'signing key_id is revoked: ' + key_id)
+  end
+  if rotated != nil and rotated.key_id == key_id
+    if !pq_list_contains?(rotated.roles, required_role)
+      return Result.error_with('pq_key_role_denied', 'rotated key lacks role: ' + required_role)
+    end
+    return Result.ok(rotated.public_key_pem)
+  end
+  return pq_resolve_pinned_key(root_doc, key_id, required_role, now_iso)
+end
+
+private fn pq_load_state_map(state_path)
+  if state_path == '' or !Files.exists?(state_path)
+    return Result.ok({})
+  end
+  let doc_res = pq_read_json_file(state_path, 'pq_state_corrupt', 'anti-rollback state file')
+  if !doc_res.ok
+    return Result.error_with('pq_state_corrupt', doc_res.error)
+  end
+  let doc = doc_res.value
+  if pq_opt_str(doc, 'schema') != 'heyon-pq-state-v1' or !has?(doc, 'high_water') or type(doc['high_water']) != 'object'
+    return Result.error_with('pq_state_corrupt', 'invalid anti-rollback state schema')
+  end
+  return Result.ok(doc['high_water'])
+end
+
+private fn pq_check_rollback(state_map, subject, version)
+  if has?(state_map, subject)
+    let prev = state_map[subject]
+    if type(prev) != 'integer' or prev < 0
+      return Result.error_with('pq_state_corrupt', 'corrupt high_water for ' + subject)
+    end
+    if version < prev
+      return Result.error_with('pq_rollback_detected', 'rollback refused for ' + subject + ': monotonic_version ' + to_s(version) + ' < high_water ' + to_s(prev))
+    end
+  end
+  return Result.ok(true)
+end
+
+private fn pq_save_state_map(state_path, state_map)
+  if state_path == ''
+    return
+  end
+  let parent = Files.dirname(state_path)
+  if parent != '' and parent != '.'
+    let _mk = Files.ensure_dir(parent)
+  end
+  let doc = {schema: 'heyon-pq-state-v1', high_water: state_map}
+  let wrote = Files.write_atomic(state_path, Json.encode_canonical_line(doc))
+  if !wrote.ok
+    fail 'pq_state_write_failed: could not write state file: ' + state_path
+  end
+end
+
+private fn pq_verify_envelope_fields(env, expected_subject, expected_target, expected_release_ver, target_sha)
+  if pq_opt_str(env, 'schema') != 'heyon-sig-v1'
+    return Result.error_with('pq_schema_invalid', 'unsupported envelope schema')
+  end
+  if pq_opt_str(env, 'algorithm') != 'ML-DSA-65'
+    return Result.error_with('pq_wrong_algorithm', 'expected algorithm ML-DSA-65')
+  end
+  let cchk = pq_validate_envelope_canonical_fields(pq_opt_str(env, 'subject'), pq_opt_str(env, 'key_id'), pq_opt_str(env, 'target_file'), pq_opt_str(env, 'release_version'))
+  if !cchk.ok
+    return cchk
+  end
+  if pq_opt_str(env, 'subject') != expected_subject
+    return Result.error_with('pq_wrong_identity', 'subject mismatch: expected ' + expected_subject + ', got ' + pq_opt_str(env, 'subject'))
+  end
+  if pq_opt_str(env, 'target_file') != expected_target
+    return Result.error_with('pq_wrong_identity', 'target_file mismatch: expected ' + expected_target)
+  end
+  let env_sha = Text.lower(pq_opt_str(env, 'payload_sha256'))
+  if env_sha != target_sha
+    return Result.error_with('pq_tamper_detected', 'payload_sha256 mismatch (file tampered)')
+  end
+  if !has?(env, 'monotonic_version') or type(env['monotonic_version']) != 'integer' or env['monotonic_version'] <= 0
+    return Result.error_with('pq_schema_invalid', 'monotonic_version must be a positive integer')
+  end
+  let rel_ver = pq_opt_str(env, 'release_version')
+  if expected_subject == 'heyon-release' and rel_ver == ''
+    return Result.error_with('pq_wrong_identity', 'release_version mismatch: expected ' + expected_release_ver + ', got ' + rel_ver)
+  end
+  if expected_release_ver != '' and rel_ver != expected_release_ver
+    return Result.error_with('pq_wrong_identity', 'release_version mismatch: expected ' + expected_release_ver + ', got ' + rel_ver)
+  end
+  return Result.ok(true)
+end
+
+private fn pq_verify_envelope(openssl_bin, target_path, sig_path, expected_subject, required_role, expected_release_ver, root_doc, state_map, now_iso, rot_path)
+  if !Files.file?(target_path)
+    return Result.error_with('pq_target_missing', 'target file not found: ' + target_path)
+  end
+  let sig_res = pq_read_json_file(sig_path, 'pq_unsigned_downgrade', 'signature file')
+  if !sig_res.ok
+    return sig_res
+  end
+  let env = sig_res.value
+  let sha_res = Crypto.sha256_file(target_path)
+  if !sha_res.ok
+    return Result.error_with('pq_io_failed', 'failed to hash target file: ' + target_path)
+  end
+  let actual_sha = Text.lower(sha_res.value)
+  let fchk = pq_verify_envelope_fields(env, expected_subject, Files.basename(target_path), expected_release_ver, actual_sha)
+  if !fchk.ok
+    return fchk
+  end
+  let key_id = pq_req_str(env, 'key_id', 'envelope')
+  let issued = pq_req_str(env, 'issued_at', 'envelope')
+  let expires = pq_req_str(env, 'expires_at', 'envelope')
+  let sig_b64 = pq_req_str(env, 'signature_b64', 'envelope')
+  if !key_id.ok or !issued.ok or !expires.ok or !sig_b64.ok
+    return Result.error_with('pq_schema_invalid', 'envelope missing required string fields')
+  end
+  let win = pq_validate_window(issued.value, expires.value, now_iso, expected_subject + ' signature')
+  if !win.ok
+    return win
+  end
+  let rb = pq_check_rollback(state_map, expected_subject, env['monotonic_version'])
+  if !rb.ok
+    return rb
+  end
+  let pub_res = pq_resolve_signing_key(openssl_bin, root_doc, key_id.value, required_role, rot_path, now_iso)
+  if !pub_res.ok
+    return pub_res
+  end
+  let rel_ver = pq_opt_str(env, 'release_version')
+  let msg = pq_canonical_envelope_msg(expected_subject, key_id.value, Files.basename(target_path), actual_sha, env['monotonic_version'], issued.value, expires.value, rel_ver)
+  let sig_ok = pq_verify_message_b64(openssl_bin, pub_res.value, 'ML-DSA-65', msg, sig_b64.value)
+  if !sig_ok.ok
+    return sig_ok
+  end
+  return Result.ok({subject: expected_subject, key_id: key_id.value, payload_sha256: actual_sha, monotonic_version: env['monotonic_version'], release_version: rel_ver})
+end
+
+private fn pq_build_envelope(openssl_bin, target_path, subject, key_path, key_id, version, expires_days, release_ver, now_iso)
+  if !Files.file?(target_path)
+    fail 'pq_target_missing: target file not found: ' + target_path
+  end
+  let target_base = Files.basename(target_path)
+  let cchk = pq_validate_envelope_canonical_fields(subject, key_id, target_base, release_ver)
+  if !cchk.ok
+    fail cchk.code + ': ' + cchk.error
+  end
+  let sha_res = Crypto.sha256_file(target_path)
+  if !sha_res.ok
+    fail 'pq_io_failed: failed to hash ' + target_path
+  end
+  let target_sha = Text.lower(sha_res.value)
+  let expires_iso = pq_add_days_iso(now_iso, expires_days)
+  let msg = pq_canonical_envelope_msg(subject, key_id, target_base, target_sha, version, now_iso, expires_iso, release_ver)
+  let sig_b64 = pq_sign_message_b64(openssl_bin, key_path, 'ML-DSA-65', msg)
+  let doc = {
+    schema: 'heyon-sig-v1',
+    algorithm: 'ML-DSA-65',
+    subject: subject,
+    key_id: key_id,
+    target_file: target_base,
+    payload_sha256: target_sha,
+    monotonic_version: version,
+    issued_at: now_iso,
+    expires_at: expires_iso,
+    release_version: release_ver,
+    signature_b64: sig_b64
+  }
+  let order = ['schema', 'algorithm', 'subject', 'key_id', 'target_file', 'payload_sha256', 'monotonic_version', 'issued_at', 'expires_at', 'release_version', 'signature_b64']
+  return pq_pretty_json(doc, order)
+end
+
+private fn pq_write_output_file(out_path, content)
+  let parent = Files.dirname(out_path)
+  if parent != '' and parent != '.'
+    let _mk = Files.ensure_dir(parent)
+  end
+  let wrote = Files.write_atomic(out_path, content)
+  if !wrote.ok
+    fail 'pq_io_failed: could not write ' + out_path
+  end
+end
+
+private fn pq_gen_keypair(openssl_bin, algo, priv_path, pub_path)
+  let g = Process.run_argv([openssl_bin, 'genpkey', '-algorithm', algo, '-out', priv_path])
+  if !g.ok
+    fail 'pq_keygen_failed: OpenSSL genpkey ' + algo + ' failed: ' + Text.trim(g.stderr)
+  end
+  let _ch = Files.chmod(priv_path, 384)
+  let p = Process.run_argv([openssl_bin, 'pkey', '-in', priv_path, '-pubout', '-out', pub_path])
+  if !p.ok
+    fail 'pq_keygen_failed: OpenSSL pubout ' + algo + ' failed: ' + Text.trim(p.stderr)
+  end
+  let pub_res = Files.read_text_result(pub_path)
+  if !pub_res.ok
+    fail 'pq_keygen_failed: could not read generated public key'
+  end
+  return pub_res.value
+end
+
+private fn pq_write_rotation_doc(openssl_bin, root_key_path, root_key_id, new_pub_pem, new_key_id, roles, revoked_ids, expires_days, now_iso, out_path)
+  let cchk = pq_validate_rotation_canonical_fields(root_key_id, new_key_id, roles, revoked_ids)
+  if !cchk.ok
+    fail cchk.code + ': ' + cchk.error
+  end
+  let expires_iso = pq_add_days_iso(now_iso, expires_days)
+  let msg = pq_canonical_rotation_msg(root_key_id, new_key_id, 'ML-DSA-65', new_pub_pem, roles, revoked_ids, now_iso, expires_iso)
+  let sig_b64 = pq_sign_message_b64(openssl_bin, root_key_path, 'SLH-DSA-SHA2-128s', msg)
+  let doc = {
+    schema: 'heyon-key-rotation-v1',
+    root_algorithm: 'SLH-DSA-SHA2-128s',
+    root_key_id: root_key_id,
+    delegated_key_id: new_key_id,
+    delegated_algorithm: 'ML-DSA-65',
+    delegated_public_key_pem: new_pub_pem,
+    delegated_roles: roles,
+    revoked_key_ids: revoked_ids,
+    issued_at: now_iso,
+    expires_at: expires_iso,
+    signature_b64: sig_b64
+  }
+  let order = ['schema', 'root_algorithm', 'root_key_id', 'delegated_key_id', 'delegated_algorithm', 'delegated_public_key_pem', 'delegated_roles', 'revoked_key_ids', 'issued_at', 'expires_at', 'signature_b64']
+  pq_write_output_file(out_path, pq_pretty_json(doc, order))
+end
+
+private fn pq_cmd_keygen(args)
+  let out_dir = Cli.flag(args, 'out-dir', '')
+  if out_dir == ''
+    fail 'pq_usage: keygen requires --out-dir DIR'
+  end
+  let with_root = Cli.flag?(args, 'with-slh-dsa-root')
+  let key_id = Cli.flag(args, 'key-id', 'heyon-release-key-1')
+  let root_key_id = Cli.flag(args, 'root-key-id', 'heyon-offline-root-1')
+  pq_assert_valid_field(key_id, 'key_id')
+  pq_assert_valid_field(root_key_id, 'root_key_id')
+  let valid_days = pq_parse_pos_int(Cli.flag(args, 'valid-days', '365'), 'valid-days')
+  let now_iso = pq_resolve_now_iso(args)
+  let not_after = pq_add_days_iso(now_iso, valid_days)
+  let _mk = Files.ensure_dir(out_dir)
+  let req_algo = 'ML-DSA-65'
+  if with_root
+    set req_algo = 'SLH-DSA-SHA2-128s'
+  end
+  let openssl_bin = pq_find_openssl(req_algo)
+  let sign_priv = Files.join(out_dir, 'signing.key.pem')
+  let sign_pub = Files.join(out_dir, 'signing.pub.pem')
+  let sign_pub_pem = pq_gen_keypair(openssl_bin, 'ML-DSA-65', sign_priv, sign_pub)
+  let root_doc = {
+    schema: 'heyon-trust-root-v1',
+    key_id: key_id,
+    algorithm: 'ML-DSA-65',
+    public_key_pem: sign_pub_pem,
+    roles: ['registry', 'release'],
+    not_before: now_iso,
+    not_after: not_after,
+    revoked_key_ids: []
+  }
+  let order = ['schema', 'key_id', 'algorithm', 'public_key_pem', 'roles', 'not_before', 'not_after', 'revoked_key_ids']
+  if with_root
+    let root_priv = Files.join(out_dir, 'root.key.pem')
+    let root_pub = Files.join(out_dir, 'root.pub.pem')
+    let root_pub_pem = pq_gen_keypair(openssl_bin, 'SLH-DSA-SHA2-128s', root_priv, root_pub)
+    set root_doc = put(put(put(root_doc, 'root_key_id', root_key_id), 'root_algorithm', 'SLH-DSA-SHA2-128s'), 'root_public_key_pem', root_pub_pem)
+    set order = push(push(push(order, 'root_key_id'), 'root_algorithm'), 'root_public_key_pem')
+    pq_write_rotation_doc(openssl_bin, root_priv, root_key_id, sign_pub_pem, key_id, ['registry', 'release'], [], valid_days, now_iso, Files.join(out_dir, 'key-rotation.sig.json'))
+  end
+  pq_write_output_file(Files.join(out_dir, 'trust-root.json'), pq_pretty_json(root_doc, order))
+  says 'pq_keygen=ok algorithm=ML-DSA-65 key_id=' + key_id + ' out_dir=' + out_dir
+end
+
+private fn pq_cmd_rotate_key(args)
+  let root_key = Cli.flag(args, 'root-key', '')
+  let new_pub = Cli.flag(args, 'new-pub', '')
+  let new_key_id = Cli.flag(args, 'new-key-id', '')
+  let out_path = Cli.flag(args, 'out', '')
+  let expires_days = pq_parse_pos_int(Cli.flag(args, 'expires-days', ''), 'expires-days')
+  if root_key == '' or new_pub == '' or new_key_id == '' or out_path == ''
+    fail 'pq_usage: rotate-key requires --root-key, --new-pub, --new-key-id, --out, --expires-days'
+  end
+  let root_key_id = Cli.flag(args, 'root-key-id', 'heyon-offline-root-1')
+  let roles = pq_parse_csv(Cli.flag(args, 'roles', 'registry,release'))
+  let revoked_ids = pq_parse_csv(Cli.flag(args, 'revoke-key-id', ''))
+  let now_iso = pq_resolve_now_iso(args)
+  let openssl_bin = pq_find_openssl('SLH-DSA-SHA2-128s')
+  if !Files.file?(new_pub)
+    fail 'pq_missing_key: new public key file not found: ' + new_pub
+  end
+  let alg_chk = pq_assert_key_algorithm(openssl_bin, new_pub, true, 'ML-DSA-65')
+  if !alg_chk.ok
+    fail alg_chk.code + ': ' + alg_chk.error
+  end
+  let pub_res = Files.read_text_result(new_pub)
+  if !pub_res.ok
+    fail 'pq_io_failed: could not read ' + new_pub
+  end
+  pq_write_rotation_doc(openssl_bin, root_key, root_key_id, pub_res.value, new_key_id, roles, revoked_ids, expires_days, now_iso, out_path)
+  says 'pq_rotate_key=ok root_algorithm=SLH-DSA-SHA2-128s delegated_key_id=' + new_key_id + ' out=' + out_path
+end
+
+private fn pq_cmd_sign_registry(args)
+  let reg = Cli.flag(args, 'registry', '')
+  let key = Cli.flag(args, 'key', '')
+  let key_id = Cli.flag(args, 'key-id', '')
+  let version = pq_parse_pos_int(Cli.flag(args, 'version', ''), 'version')
+  let expires_days = pq_parse_pos_int(Cli.flag(args, 'expires-days', ''), 'expires-days')
+  let out_path = Cli.flag(args, 'out', '')
+  if reg == '' or key == '' or key_id == '' or out_path == ''
+    fail 'pq_usage: sign-registry requires --registry, --key, --key-id, --version, --expires-days, --out'
+  end
+  let now_iso = pq_resolve_now_iso(args)
+  let openssl_bin = pq_find_openssl('ML-DSA-65')
+  let content = pq_build_envelope(openssl_bin, reg, 'registry-v1', key, key_id, version, expires_days, '', now_iso)
+  pq_write_output_file(out_path, content)
+  says 'pq_sign_registry=ok key_id=' + key_id + ' version=' + to_s(version) + ' out=' + out_path
+end
+
+private fn pq_cmd_verify_registry(args)
+  let reg = Cli.flag(args, 'registry', '')
+  let sig = Cli.flag(args, 'sig', '')
+  let root_path = Cli.flag(args, 'trust-root', '')
+  let state_path = Cli.flag(args, 'state-file', '')
+  let rot_path = Cli.flag(args, 'rotation', '')
+  if reg == '' or root_path == ''
+    fail 'pq_usage: verify-registry requires --registry, --sig, --trust-root'
+  end
+  if sig == ''
+    fail 'pq_unsigned_downgrade: --sig is required (refusing unsigned registry)'
+  end
+  let now_iso = pq_resolve_now_iso(args)
+  let root_res = pq_read_json_file(root_path, 'pq_trust_root_missing', 'trust root')
+  if !root_res.ok
+    fail root_res.code + ': ' + root_res.error
+  end
+  let state_res = pq_load_state_map(state_path)
+  if !state_res.ok
+    fail state_res.code + ': ' + state_res.error
+  end
+  let openssl_bin = pq_find_openssl('ML-DSA-65')
+  let ver = pq_verify_envelope(openssl_bin, reg, sig, 'registry-v1', 'registry', '', root_res.value, state_res.value, now_iso, rot_path)
+  if !ver.ok
+    fail ver.code + ': ' + ver.error
+  end
+  let next_state = put(state_res.value, 'registry-v1', ver.value.monotonic_version)
+  pq_save_state_map(state_path, next_state)
+  says 'pq_verify_registry=ok key_id=' + ver.value.key_id + ' version=' + to_s(ver.value.monotonic_version) + ' sha256=' + ver.value.payload_sha256
+end
+
+private fn pq_cmd_sign_release(args)
+  let sums = Cli.flag(args, 'sums', '')
+  let rel_ver = Cli.flag(args, 'release-version', '')
+  let key = Cli.flag(args, 'key', '')
+  let key_id = Cli.flag(args, 'key-id', '')
+  let version = pq_parse_pos_int(Cli.flag(args, 'version', ''), 'version')
+  let expires_days = pq_parse_pos_int(Cli.flag(args, 'expires-days', ''), 'expires-days')
+  let out_dir = Cli.flag(args, 'out-dir', '')
+  if sums == '' or rel_ver == '' or key == '' or key_id == '' or out_dir == ''
+    fail 'pq_usage: sign-release requires --sums, --release-version, --key, --key-id, --version, --expires-days, --out-dir'
+  end
+  let now_iso = pq_resolve_now_iso(args)
+  let openssl_bin = pq_find_openssl('ML-DSA-65')
+  let _mk = Files.ensure_dir(out_dir)
+  let sums_sig_out = Files.join(out_dir, 'SHA256SUMS.sig')
+  let rel_sig_out = Files.join(out_dir, 'heyon-' + rel_ver + '.release.sig.json')
+  let sums_json = pq_build_envelope(openssl_bin, sums, 'heyon-sha256sums', key, key_id, version, expires_days, rel_ver, now_iso)
+  let rel_json = pq_build_envelope(openssl_bin, sums, 'heyon-release', key, key_id, version, expires_days, rel_ver, now_iso)
+  pq_write_output_file(sums_sig_out, sums_json)
+  pq_write_output_file(rel_sig_out, rel_json)
+  says 'pq_sign_release=ok release_version=' + rel_ver + ' version=' + to_s(version) + ' sums_sig=' + sums_sig_out + ' release_sig=' + rel_sig_out
+end
+
+private fn pq_cmd_verify_release(args)
+  let sums = Cli.flag(args, 'sums', '')
+  let sums_sig = Cli.flag(args, 'sums-sig', '')
+  let rel_sig = Cli.flag(args, 'release-sig', '')
+  let rel_ver = Cli.flag(args, 'release-version', '')
+  let root_path = Cli.flag(args, 'trust-root', '')
+  let state_path = Cli.flag(args, 'state-file', '')
+  let rot_path = Cli.flag(args, 'rotation', '')
+  if sums == '' or rel_ver == '' or root_path == ''
+    fail 'pq_usage: verify-release requires --sums, --sums-sig, --release-sig, --release-version, --trust-root'
+  end
+  if sums_sig == '' or rel_sig == ''
+    fail 'pq_unsigned_downgrade: --sums-sig and --release-sig are required (refusing unsigned release)'
+  end
+  let now_iso = pq_resolve_now_iso(args)
+  let root_res = pq_read_json_file(root_path, 'pq_trust_root_missing', 'trust root')
+  if !root_res.ok
+    fail root_res.code + ': ' + root_res.error
+  end
+  let state_res = pq_load_state_map(state_path)
+  if !state_res.ok
+    fail state_res.code + ': ' + state_res.error
+  end
+  let openssl_bin = pq_find_openssl('ML-DSA-65')
+  let v1 = pq_verify_envelope(openssl_bin, sums, sums_sig, 'heyon-sha256sums', 'release', rel_ver, root_res.value, state_res.value, now_iso, rot_path)
+  if !v1.ok
+    fail v1.code + ': ' + v1.error
+  end
+  let v2 = pq_verify_envelope(openssl_bin, sums, rel_sig, 'heyon-release', 'release', rel_ver, root_res.value, state_res.value, now_iso, rot_path)
+  if !v2.ok
+    fail v2.code + ': ' + v2.error
+  end
+  if v1.value.monotonic_version != v2.value.monotonic_version
+    fail 'pq_version_mismatch: SHA256SUMS.sig monotonic_version (' + to_s(v1.value.monotonic_version) + ') != release.sig.json monotonic_version (' + to_s(v2.value.monotonic_version) + ')'
+  end
+  let s1 = put(state_res.value, 'heyon-sha256sums', v1.value.monotonic_version)
+  let s2 = put(s1, 'heyon-release', v2.value.monotonic_version)
+  pq_save_state_map(state_path, s2)
+  says 'pq_verify_release=ok release_version=' + rel_ver + ' version=' + to_s(v2.value.monotonic_version) + ' sha256=' + v2.value.payload_sha256
+end
+
+private fn pq_usage_text()
+  let lines = [
+    'Heyon ML-DSA-65 / SLH-DSA Post-Quantum Release & Registry Signing Tool',
+    'Usage:',
+    '  heyon-pq-sign keygen --out-dir DIR [--key-id ID] [--with-slh-dsa-root] [--valid-days N]',
+    '  heyon-pq-sign rotate-key --root-key FILE --new-pub FILE --new-key-id ID --out FILE --expires-days N [--revoke-key-id ID]',
+    '  heyon-pq-sign sign-registry --registry FILE --key FILE --key-id ID --version N --expires-days N --out FILE',
+    '  heyon-pq-sign verify-registry --registry FILE --sig FILE --trust-root FILE [--state-file FILE] [--now ISO8601] [--rotation FILE]',
+    '  heyon-pq-sign sign-release --sums FILE --release-version VER --key FILE --key-id ID --version N --expires-days N --out-dir DIR',
+    '  heyon-pq-sign verify-release --sums FILE --sums-sig FILE --release-sig FILE --release-version VER --trust-root FILE [--state-file FILE] [--now ISO8601] [--rotation FILE]'
+  ]
+  return Text.join(lines, "\n")
+end
+
+program
+  let args = Cli.args()
+  if len(args) == 0 or args[0] == 'help' or args[0] == '--help' or args[0] == '-h'
+    says pq_usage_text()
+    return
+  end
+  let cmd = args[0]
+  if cmd == 'keygen'
+    pq_cmd_keygen(args)
+  elsif cmd == 'rotate-key'
+    pq_cmd_rotate_key(args)
+  elsif cmd == 'sign-registry'
+    pq_cmd_sign_registry(args)
+  elsif cmd == 'verify-registry'
+    pq_cmd_verify_registry(args)
+  elsif cmd == 'sign-release'
+    pq_cmd_sign_release(args)
+  elsif cmd == 'verify-release'
+    pq_cmd_verify_release(args)
+  else
+    fail 'pq_usage: unknown command: ' + cmd
+  end
+end

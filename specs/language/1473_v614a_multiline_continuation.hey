@@ -1,0 +1,80 @@
+spec 'multiline binary expression continuation and ambiguous leading sign diagnostic'
+  expect stdout "PASS: v614a multiline continuation\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn assert_eq(label, actual, expected)
+  if actual != expected
+    fail label + ': expected ' + to_s(expected) + ', got ' + to_s(actual)
+  end
+end
+
+private fn negate_val(x)
+  let y = 10
+  return -y - x
+end
+
+program
+  # 1. Trailing infix operators continue onto the next line at depth 0
+  let total = 10 +
+    20 *
+    2 -
+    5
+  assert_eq('trailing arith', total, 45)
+
+  let ok_flag = true and
+    10 < 20 or
+    false
+  assert_eq('trailing logic', ok_flag, true)
+
+  let assigned =
+    99
+  assert_eq('trailing =', assigned, 99)
+
+  # 2. Unambiguous leading infix operators continue onto the next line at depth 0
+  let chained = '  hello world  '
+    .trim()
+    .upper()
+  assert_eq('leading dot', chained, 'HELLO WORLD')
+
+  let leading_logic = (10 == 10)
+    and (20 > 5)
+    or false
+  assert_eq('leading and/or', leading_logic, true)
+
+  let leading_mul = 7
+    * 6
+  assert_eq('leading *', leading_mul, 42)
+
+  let leading_rng = 1
+    ..3
+  assert_eq('leading ..', len(leading_rng), 3)
+
+  # 3. Valid unary - at same indentation / return position still works
+  assert_eq('unary negate_val', negate_val(3), -13)
+
+  # 4. Indented ambiguous leading `-` or `+` after a complete expression is rejected cleanly
+  let work = 'build/v614a-multiline-spec'
+  let _d = Files.ensure_dir(work)
+  let bad_minus = work + '/bad_leading_minus.hey'
+  let _w1 = Files.write_atomic(bad_minus, "program\n  let x = 10\n    - 3\n  says x\nend\n")
+  let res_minus = Process.run_argv(['./bin/heyon', 'check', bad_minus])
+  if res_minus.ok
+    fail 'indented leading - after complete expression unexpectedly succeeded'
+  end
+  if !Text.contains?(res_minus.stderr, 'ambiguous_leading_sign_newline') and !Text.contains?(res_minus.stderr, 'previous line')
+    fail 'expected ambiguous leading sign diagnostic, got: ' + res_minus.stderr
+  end
+
+  let bad_plus = work + '/bad_leading_plus.hey'
+  let _w2 = Files.write_atomic(bad_plus, "program\n  let x = 10\n    + 3\n  says x\nend\n")
+  let res_plus = Process.run_argv(['./bin/heyon', 'check', bad_plus])
+  if res_plus.ok
+    fail 'indented leading + after complete expression unexpectedly succeeded'
+  end
+
+  says 'PASS: v614a multiline continuation'
+end

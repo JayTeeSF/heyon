@@ -1,0 +1,30 @@
+import 'stdlib:Cli'
+import 'stdlib:Files'
+private fn stored(path, value)
+  return path_write_atomic(path, value)
+end
+program
+  let args = Cli.args()
+  if len(args) == 1
+    let code = to_i(args[0])
+    let invalids = [nil, 1, true, 1.5, bytes('x'), [], {}]
+    let index = code / 2
+    let value = invalids[index]
+    if code % 2 == 0
+      says json_canonical_text(stored(value, 'unused'))
+    else
+      says json_canonical_text(stored('unused', value))
+    end
+    says type(value)
+  else
+    let path = args[0]
+    let text = args[1]
+    says json_canonical_text(stored(path, text))
+    says path
+    says text
+    says json_canonical_text(Files.write_atomic(path, text + '!'))
+    says json_canonical_text(stored(path + '.empty', ''))
+    says json_canonical_text(stored(path, 17))
+    says json_canonical_text(stored(path + '/child', text))
+  end
+end

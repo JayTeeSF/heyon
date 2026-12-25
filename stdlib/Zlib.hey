@@ -1,0 +1,105 @@
+# Pure-Hey Zlib stream compression and decompression with Adler-32 verification (RFC 1950).
+
+import 'stdlib:Checksums'
+import 'stdlib:Deflate'
+import 'stdlib:Result'
+
+private fn zlib_header_flg(cmf, eff_level)
+  let flevel = 2
+  if eff_level <= 1
+    set flevel = 0
+  elsif eff_level <= 5
+    set flevel = 1
+  elsif eff_level > 6
+    set flevel = 3
+  end
+  let flg = flevel << 6
+  let rem = ((cmf << 8) | flg) % 31
+  if rem != 0
+    set flg = flg + (31 - rem)
+  end
+  return flg
+end
+
+module Zlib
+  exposes compress, compress_level, decompress forms: [:qualified]
+
+  fn compress_level(data, level)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('compress_invalid_input', 'compression input must be Bytes or String')
+    end
+    let eff_level = level
+    if eff_level == nil or eff_level == -1
+      set eff_level = 6
+    end
+    if type(eff_level) != 'integer'
+      return Result.error_with('compress_invalid_level', 'compression level must be an Int')
+    end
+    if eff_level < 0 or eff_level > 9
+      return Result.error_with('compress_failed', 'zlib: compression level must be 0..9')
+    end
+
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    let def = Deflate.compress_ints(in_ints, eff_level)
+    if !def.ok
+      return Result.error_with('compress_failed', def.error)
+    end
+
+    let cmf = 120
+    let flg = zlib_header_flg(cmf, eff_level)
+    let out = [cmf, flg]
+    let d_out = def.out
+    let d_len = len(d_out)
+    let i = 0
+    while i < d_len
+      set out = push(out, d_out[i])
+      set i = i + 1
+    end
+    set out = Checksums.push_be32(out, Checksums.adler32_ints(in_ints, 0, in_len))
+    return Result.ok(Checksums.ints_to_bytes(out, 0, len(out)))
+  end
+
+  fn compress(data)
+    return Zlib.compress_level(data, -1)
+  end
+
+  fn decompress(data)
+    let conv = Checksums.input_to_ints(data)
+    if !conv.ok
+      return Result.error_with('decompress_invalid_input', 'decompression input must be Bytes or String')
+    end
+    let in_ints = conv.value
+    let in_len = len(in_ints)
+    if in_len < 6
+      return Result.error_with('decompress_failed', 'zlib: input too short')
+    end
+    let cmf = in_ints[0]
+    let flg = in_ints[1]
+    if (cmf & 15) != 8 or (cmf >> 4) > 7
+      return Result.error_with('decompress_failed', 'zlib: invalid CMF byte')
+    end
+    if (((cmf << 8) | flg) % 31) != 0
+      return Result.error_with('decompress_failed', 'zlib: header FCHECK failed')
+    end
+    if (flg & 32) != 0
+      return Result.error_with('decompress_failed', 'zlib: preset FDICT dictionary is not supported')
+    end
+
+    let inf = Deflate.inflate_stream_ints(in_ints, in_len - 4, 2, Checksums.default_max_output(), [])
+    if !inf.ok
+      return Result.error_with('decompress_failed', inf.error)
+    end
+    if inf.end_pos + 4 != in_len
+      return Result.error_with('decompress_failed', 'zlib: invalid trailer position or trailing bytes')
+    end
+
+    let expected_adler = Checksums.read_be32(in_ints, inf.end_pos)
+    let actual_adler = Checksums.adler32_ints(inf.out, 0, len(inf.out))
+    if expected_adler != actual_adler
+      return Result.error_with('decompress_failed', 'zlib: Adler-32 checksum mismatch')
+    end
+    return Result.ok(Checksums.ints_to_bytes(inf.out, 0, len(inf.out)))
+  end
+end

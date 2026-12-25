@@ -1,0 +1,39 @@
+# (b) The enqueue / message-construction path does NOT clone the handle again: the atom is MOVED, not
+# re-cloned. With a no-op receiver the ONLY governed refcount-clone in the whole transfer is the single carrier
+# the arm materializes (gclones==1); the send -> enqueue -> isolate -> commit path adds ZERO further clones, and
+# the atom crosses by exactly one structural move (takes==1). A governed clone is only a refcount bump on one
+# struct -- it never dup()s the fd -- so takes==1 + closes==1 (see proof_e) means the fd is never duplicated.
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  exit                      # never touches the socket -> no usage-side clones
+end
+
+fn make_socket()
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let port = Result.value(lr)['local_address']['port']
+  return Result.value(Net.connect('127.0.0.1', port, {}))
+end
+
+fn check(label, got, want)
+  if got == want
+    says 'PASS ' + label + ' = ' + got
+  else
+    says 'FAIL ' + label + ' = ' + got + ' (want ' + want + ')'
+  end
+end
+
+program
+  let sock = make_socket()
+  reset_allocations()
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)
+  join w
+  let a = allocations()
+  check('governed clones over whole transfer (only the carrier)', a['io_governed_clones'], 1)
+  check('structural atom moves', a['io_transfer_takes'], 1)
+  says 'note: send_moves=' + a['send_moves'] + ' (mailbox insertions; the atom crossed by move, not clone)'
+end

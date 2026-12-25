@@ -1,0 +1,93 @@
+spec 'Cross-file linking seals private names and carries provider signatures to call sites'
+  expect stdout "PASS: cross-unit resolved-IR contract\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyNames'
+
+private fn xu_require(condition, message)
+  if !condition
+    fail message
+  end
+end
+
+private fn xu_parse(unit_id, source_text)
+  return HeySyntaxTree.parse_unit_tokens(read_source_text_into_tokens(source_text), unit_id)
+end
+
+private fn xu_import_of(program_result, selector_name)
+  for i in program_result.imported_symbols
+    if i.selector == selector_name
+      return i
+    end
+  end
+  return nil
+end
+
+private fn xu_call_of(program_result, callee_name)
+  for c in program_result.resolved_calls
+    if c.callee == callee_name
+      return c
+    end
+  end
+  return nil
+end
+
+program
+  # Three separate UNITS (files). Bank exposes only deposit; secret is private.
+  let unit_bank = <<~'SOURCE'
+    module Bank
+      fn deposit(account, amount)
+        return amount
+      end
+      fn secret(x)
+        return x
+      end
+      exposes deposit
+    end
+  SOURCE
+  let unit_client = <<~'SOURCE'
+    module Client
+      import 'stdlib:Bank' exposing: deposit
+      fn run(a)
+        return deposit(a, 10)
+      end
+    end
+  SOURCE
+  let unit_cheater = <<~'SOURCE'
+    module Cheater
+      import 'stdlib:Bank' exposing: secret
+      fn hack(a)
+        return secret(a)
+      end
+    end
+  SOURCE
+
+  let prog = HeyNames.collect_program([xu_parse(0, unit_bank), xu_parse(1, unit_client), xu_parse(2, unit_cheater)])
+
+  # Slice 4 -- cross-FILE P-3: importing a private name from ANOTHER file is
+  # sealed exactly as the in-tree case.
+  xu_require(prog.unexposed == 1, 'exactly one cross-file exposure violation (Cheater.secret) was expected')
+  xu_require(xu_import_of(prog, 'secret') == nil, 'a sealed cross-file selector must not enter the imported symbol table')
+
+  # Slice 3 -- imported symbol table: an accepted cross-file selector carries the
+  # PROVIDER unit's link name + signature (sourced from a different file).
+  let dep = xu_import_of(prog, 'deposit')
+  xu_require(dep != nil, 'the accepted cross-file selector deposit must be in the imported symbol table')
+  xu_require(dep.provider_module == 'Bank', 'deposit provider module must be Bank')
+  xu_require(dep.link_name == 'Bank.deposit', 'deposit link name must be Bank.deposit')
+  xu_require(dep.target_unit == 0 and dep.arity == 2, 'deposit must carry the provider unit and arity across files')
+
+  # Slice 5 -- resolved-IR per cross-unit call site: the deposit(a,10) call
+  # carries the provider link + target unit + arity, ready for a backend to lower.
+  let call = xu_call_of(prog, 'deposit')
+  xu_require(call != nil, 'the cross-unit call deposit(a, 10) must be emitted as a resolved call')
+  xu_require(call.link_name == 'Bank.deposit', 'resolved call link name must be Bank.deposit')
+  xu_require(call.target_unit == 0, 'resolved call must carry the provider unit')
+  xu_require(call.arity == 2, 'resolved call arity must come from the provider signature')
+  # The sealed call to secret must NOT be emitted as a resolved cross-unit call.
+  xu_require(xu_call_of(prog, 'secret') == nil, 'a call to a sealed name must not be a resolved cross-unit call')
+
+  says 'PASS: cross-unit resolved-IR contract'
+end

@@ -1,0 +1,74 @@
+spec 'served request reads survive mutation of the request inside the handler'
+  # A borrowed dispatch read must return a CLONE of the found element, never a pointer into the request's own storage: otherwise a handler mutating the request corrupts values already read out of it and the runtime's reads on the NEXT request touch freed memory.
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Web'
+import 'stdlib:Net'
+
+module Mutating
+  fn show(request)
+    # Read first: these all go through the borrowed readers.
+    let seen_path = Web.path(request)
+    let seen_method = Web.method(request)
+    let seen_host = Web.header(request, 'host')
+    let seen_probe = Web.header(request, 'x-probe')
+
+    # Mutate the request and its derived values: no borrowed read may have aliased into `request`.
+    let hacked = put(request, 'path', '/HACKED')
+    let hacked2 = put(hacked, 'method', 'DELETE')
+    let hacked_headers = put(Web.headers(request), 'host', 'HACKED.invalid')
+    let hacked3 = put(hacked2, 'headers', hacked_headers)
+
+    # Read again from the mutated copies so the writes cannot be optimized away.
+    let after_path = Web.path(hacked3)
+    let after_host = Web.header(hacked3, 'host')
+
+    # The response reports the ORIGINALLY read values; an aliasing borrow would show through here.
+    return Web.text(seen_method + ' ' + seen_path + ' ' + seen_host + ' ' + seen_probe + ' | ' + after_path + ' ' + after_host)
+  end
+end
+
+module Drive
+  fn once(listener, path, probe)
+    let connected = Net.connect_loopback(listener)
+    let conn = connected['value']
+    let wrote = Net.write_all(conn, 'GET ' + path + " HTTP/1.1\r\nhost: hey.test\r\nx-probe: " + probe + "\r\n\r\n")
+    let read = Net.read_some_timeout(conn, 4096, 2000)
+    let closed = Net.close_fd(conn)
+    return read['value']['data']
+  end
+end
+
+actor aliasing_server(listener)
+  receive routes
+    let served = Web.serve(routes, {listener: listener, max_requests: 2, workers: 1, read_timeout_ms: 1000})
+    exit
+end
+
+program
+  # request_id and secure_headers own the converted borrowed reads, so keep them in the stack.
+  let routes = Web.routes([Web.get('/first', Mutating.show), Web.get('/second', Mutating.show)])
+  let stack = Web.stack([Web.request_id(), Web.secure_headers()], routes)
+
+  let listener = Net.listen_loopback()['value']
+  let server = spawn aliasing_server(listener)
+  send server, stack
+  sleep 20
+
+  let one = Drive.once(listener, '/first', 'alpha')
+  let two = Drive.once(listener, '/second', 'beta')
+  join server
+
+  # Request 1 read its own values, not the mutated ones.
+  says find(one, 'GET /first hey.test alpha | /HACKED HACKED.invalid') >= 0
+  says find(one, 'x-frame-options: DENY') >= 0
+
+  # Request 2 is untouched by request 1's mutations: same readers, same route tree, fresh values.
+  says find(two, 'GET /second hey.test beta | /HACKED HACKED.invalid') >= 0
+  says find(two, 'x-frame-options: DENY') >= 0
+
+  # Neither response leaked the other's request data.
+  says find(one, 'beta') < 0
+  says find(two, 'alpha') < 0
+end

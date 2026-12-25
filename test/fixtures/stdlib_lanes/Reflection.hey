@@ -1,0 +1,50 @@
+# Every public member of stdlib Reflection, over values defined in this file, printed identically on the three lanes.
+# Source text and locations are printed as derived booleans: the interpreter answers from the live definition and a
+# compiled app from APP.reflection.json beside the binary (absent under env -i), so only the shared facts are printed.
+import 'stdlib:Reflection'
+import 'stdlib:Text'
+import 'stdlib:Json'
+
+fn helper(a, b)
+  return a + b
+end
+
+fn zero()
+  return 0
+end
+
+worker Doubler(message)
+  return message * 2
+end
+
+module Tools
+  fn echo(value)
+    return value
+  end
+end
+
+program
+  let info = Reflection.function(helper)
+  says info.kind
+  says info.arity
+  says info.function
+  says Reflection.arity(helper)
+  says Reflection.arity(zero)
+  says Reflection.function_name(helper)
+  says Reflection.function_name(zero)
+  let source = Reflection.source(helper)
+  says type(source)
+  says Text.starts_with?(source, 'fn helper')
+  says Text.contains?(source, 'return a + b')
+  says Text.ends_with?(Text.trim(source), 'end')
+  let location = Reflection.source_location(helper)
+  says location == nil or has?(location, 'line')
+  let worker_info = Reflection.function(Doubler)
+  says worker_info.kind
+  says worker_info.arity
+  says Reflection.function_name(Doubler)
+  says Reflection.arity(Doubler)
+  let tools = Reflection.module('Tools')
+  says tools == nil or tools.module == 'Tools'
+  says Reflection.module('NoSuchModuleAnywhere') == nil
+end

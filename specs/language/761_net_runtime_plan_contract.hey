@@ -1,0 +1,19 @@
+spec 'net executable operations replace decorative operation plans'
+  expect stdout "true\ntrue\nping\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Net'
+import 'stdlib:Result'
+
+program
+  let listener_result = Net.listen_loopback()
+  says Result.ok?(listener_result)
+  let listener = Result.value(listener_result)
+  let client = Result.value(Net.connect_loopback(listener))
+  let server = Result.value(Net.accept_one_timeout(listener, 250))
+  says Result.ok?(Net.write_all_timeout(client, 'ping', 250))
+  says Result.value(Net.read_exact_timeout(server, 4, 250))['data']
+  says Result.value(Net.close_fd(client))
+  says Result.value(Net.close_fd(server))
+  says Result.value(Net.close_fd(listener))
+end

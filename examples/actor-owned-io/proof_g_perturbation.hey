@@ -1,0 +1,63 @@
+# (g) DECISIVE: perturbing the number of incidental temporary clones around the transfer cannot turn a valid
+# transfer invalid, nor (see proof_f2) an aliased transfer valid. In the old design Io.into_actor was a stdlib
+# wrapper whose clone shifted a raw-refcount threshold; that wrapper is GONE -- the call is intercepted and the
+# source is BORROWED, so the outcome is a function of the live-binding count ALONE. This fixture runs the SAME
+# valid transfer twice, perturbed by 0 vs N incidental clones, and asserts the outcome is identical (takes==1
+# each). The reported governed-clone counts differ (the perturbation is real) while the semantics do not.
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Sink()
+  receive sock
+  Io.close(sock)
+  exit
+end
+
+fn peek(h)
+  return 1
+end
+
+fn make_socket()
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let port = Result.value(lr)['local_address']['port']
+  return Result.value(Net.connect('127.0.0.1', port, {}))
+end
+
+fn check(label, got, want)
+  if got == want
+    says 'PASS ' + label + ' = ' + got
+  else
+    says 'FAIL ' + label + ' = ' + got + ' (want ' + want + ')'
+  end
+end
+
+# One perturbed-but-valid transfer; `extra` = how many incidental temporary clones to inject first.
+fn transfer_with(extra)
+  let sock = make_socket()
+  reset_allocations()
+  if extra > 0
+    let junk = peek(sock) + peek(sock) + peek(sock) + peek(sock) + peek(sock) + peek(sock)
+    says '  injected incidental clones; gclones now = ' + allocations()['io_governed_clones']
+  else
+    says '  no incidental clones injected'
+  end
+  let w = spawn Sink()
+  send w, Io.into_actor(sock)
+  join w
+  return allocations()['io_transfer_takes']
+end
+
+program
+  says 'config 1: zero incidental temporaries'
+  let t0 = transfer_with(0)
+  says 'config 2: six incidental temporaries'
+  let t1 = transfer_with(1)
+  check('takes with 0 temporaries', t0, 1)
+  check('takes with 6 temporaries', t1, 1)
+  if t0 == t1
+    says 'PASS perturbation-invariant: identical semantics (takes) regardless of incidental clone count'
+  else
+    says 'FAIL semantics changed under perturbation'
+  end
+end

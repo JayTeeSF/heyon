@@ -1,0 +1,88 @@
+import 'stdlib:Heap'
+
+# Stable minimum-priority queue: lower integer priorities dequeue first, equal priorities keep insertion order.
+
+private fn priority_queue_compare(left, right)
+  if left.priority < right.priority
+    return -1
+  end
+  if left.priority > right.priority
+    return 1
+  end
+  if left.sequence < right.sequence
+    return -1
+  end
+  if left.sequence > right.sequence
+    return 1
+  end
+  return 0
+end
+
+module PriorityQueue
+  exposes empty forms: [:qualified]
+  exposes empty?, length, enqueue, peek, dequeue, valid? forms: [:qualified, :dotted]
+  fn empty()
+    return {
+      kind: 'priority_queue',
+      heap: Heap.empty(priority_queue_compare),
+      next_sequence: 0
+    }
+  end
+
+  fn empty?(queue)
+    return Heap.empty?(queue.heap)
+  end
+
+  fn length(queue)
+    return Heap.length(queue.heap)
+  end
+
+  fn enqueue(queue, value, priority)
+    let seq = queue.next_sequence
+    let entry = {
+      kind: 'priority_queue_entry',
+      priority: priority,
+      sequence: seq,
+      value: value
+    }
+    let heap = queue.heap
+    let clean = {...queue, heap: {}}
+    return {
+      ...clean,
+      heap: Heap.push(heap, entry),
+      next_sequence: seq + 1
+    }
+  end
+
+  fn peek(queue, fallback)
+    let entry = Heap.peek(queue.heap, nil)
+    if entry == nil
+      return fallback
+    end
+    return entry.value
+  end
+
+  fn dequeue(queue, fallback)
+    if Heap.empty?(queue.heap)
+      return {
+        value: fallback,
+        priority: nil,
+        queue: queue,
+        found: false
+      }
+    end
+    let heap = queue.heap
+    let clean = {...queue, heap: {}}
+    let popped = Heap.pop(heap, nil)
+    return {
+      value: popped.value.value,
+      priority: popped.value.priority,
+      queue: {...clean, heap: popped.heap},
+      found: true
+    }
+  end
+
+  fn valid?(queue)
+    return Heap.valid?(queue.heap)
+  end
+end

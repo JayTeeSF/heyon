@@ -1,0 +1,50 @@
+# Every public member of stdlib Streams, printed identically on the three lanes.
+# `unordered` completion order depends on worker scheduling, so an unordered stream is always either resequenced or
+# reduced to a length before it is printed.
+import 'stdlib:Jobs'
+import 'stdlib:Streams'
+import 'stdlib:Json'
+
+fn double(value)
+  return value * 2
+end
+
+fn over_four?(value)
+  return value > 4
+end
+
+fn skew(value)
+  sleep (5 - value) * 5
+  return value
+end
+
+fn observe(value)
+  return value
+end
+
+worker add_one(value)
+  return value + 1
+end
+
+program
+  let additions = Jobs.define('stdlib-lanes-streams-additions', add_one, count: 2, capacity: 8, result_capacity: 2)
+  let source = Streams.from([1, 2, 3, 4, 5, 6])
+  says Json.encode(Streams.collect(source))
+  says Json.encode(Streams.collect([7, 8, 9]))
+  says Json.encode(Streams.collect(Streams.from([])))
+  says Json.encode(Streams.collect(Streams.map(source, double, workers: 2)))
+  says Json.encode(Streams.collect(Streams.map(source, double, workers: 1)))
+  says Json.encode(Streams.collect(Streams.filter(source, over_four?, workers: 2)))
+  says Json.encode(Streams.collect(Streams.filter(Streams.map(source, double, workers: 2), over_four?, workers: 3)))
+  says Json.encode(Streams.collect(Streams.through(source, additions)))
+  says Json.encode(Streams.collect(Streams.through(Streams.filter(Streams.map(source, double, workers: 2), over_four?, workers: 2), additions)))
+  says Json.encode(Streams.collect(Streams.resequence(Streams.map(Streams.unordered(Streams.from([1, 2, 3, 4])), skew, workers: 4))))
+  says len(Streams.collect(Streams.map(Streams.unordered(Streams.from([1, 2, 3, 4])), skew, workers: 4)))
+  says Json.encode(Streams.collect(Streams.resequence(Streams.map(source, double, workers: 4))))
+  says Json.encode(Streams.collect(Streams.unordered(Streams.from([]))))
+  says Streams.each(source, observe, workers: 2)
+  says Streams.each([1, 2, 3], observe, workers: 1)
+  says Streams.each(Streams.from([]), observe, workers: 2)
+  says Streams.each(Streams.filter(source, over_four?, workers: 2), observe, workers: 2)
+  says additions.stop()
+end

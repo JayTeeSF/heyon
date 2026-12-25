@@ -1,0 +1,55 @@
+spec 'evented io c10k smoke'
+  expect stdout "5\n5\ntrue\n"
+end
+
+# Many simultaneous loopback TCP connections over the public Net API. Every client connection is opened and
+# accepted before any traffic moves, then each pair exchanges one ping and one pong and closes. Pass a client
+# count as the first argument to hold more connections open at once.
+import 'stdlib:Cli'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+fn client_count()
+  let args = Cli.args()
+  if args.length > 0
+    return Text.parse_int(args[0])
+  end
+  return 5
+end
+
+fn open_pairs(listener, clients)
+  let pairs = []
+  while pairs.length < clients
+    let client = Result.value(Net.connect_loopback(listener))
+    let server = Result.value(Net.accept_one(listener))
+    set pairs = [...pairs, {client: client, server: server}]
+  end
+  return pairs
+end
+
+fn exchange(pair)
+  let sent = Result.ok?(Net.write_all(pair.client, 'ping'))
+  let request = Result.value(Net.read_some(pair.server, 4))
+  let answered = Result.ok?(Net.write_all(pair.server, 'pong'))
+  let reply = Result.value(Net.read_some(pair.client, 4))
+  let client_closed = Result.ok?(Net.close_fd(pair.client))
+  let server_closed = Result.ok?(Net.close_fd(pair.server))
+  return sent and answered and client_closed and server_closed and request['data'] == 'ping' and reply['data'] == 'pong'
+end
+
+program
+  let clients = client_count()
+  let listener = Result.value(Net.listen_loopback())
+  let pairs = open_pairs(listener, clients)
+  let completed = 0
+  for pair in pairs
+    if exchange(pair)
+      set completed = completed + 1
+    end
+  end
+  let listener_closed = Result.ok?(Net.close_fd(listener))
+  says pairs.length
+  says completed
+  says completed == clients and listener_closed
+end

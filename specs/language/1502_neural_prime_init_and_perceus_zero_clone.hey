@@ -1,0 +1,48 @@
+spec 'NeuralNetwork prime-modulus initialization avoids dead ReLU columns and Perceus shares boxes without deep-cloning'
+  expect stdout "col5_trained=true\ncol12_trained=true\nshared_perceus=7:42:7:19\n"
+end
+
+import 'stdlib:NeuralNetwork'
+
+private fn check_col5_training()
+  let net = NeuralNetwork.new(6, 4, 1, 0.5)
+  let samples = [
+    {input: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0], target: [1.0]},
+    {input: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], target: [0.0]}
+  ]
+  let trained = NeuralNetwork.train(net, samples, 60, 0.15)
+  let pred = NeuralNetwork.predict(trained.network, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+  says 'col5_trained=' + to_s(pred[0] > 0.7)
+end
+
+private fn check_col12_training()
+  let net = NeuralNetwork.new(13, 4, 1, 0.5)
+  let pos = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+  let neg = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let samples = [
+    {input: pos, target: [1.0]},
+    {input: neg, target: [0.0]}
+  ]
+  let trained = NeuralNetwork.train(net, samples, 60, 0.15)
+  let pred = NeuralNetwork.predict(trained.network, pos)
+  says 'col12_trained=' + to_s(pred[0] > 0.7)
+end
+
+private fn wrap_owned_box(x)
+  return {inner: x}
+end
+
+private fn share_and_mutate_perceus(rec)
+  let v = rec.item
+  let w = wrap_owned_box(rec)
+  let updated = {...rec, count: rec.count + 12}
+  return {first: v, wrapped: w, orig: rec.count, next_count: updated.count}
+end
+
+program
+  check_col5_training()
+  check_col12_training()
+  let r = {item: {k: 42}, count: 7}
+  let res = share_and_mutate_perceus(r)
+  says 'shared_perceus=' + to_s(res.orig) + ':' + to_s(res.first.k) + ':' + to_s(res.wrapped.inner.count) + ':' + to_s(res.next_count)
+end

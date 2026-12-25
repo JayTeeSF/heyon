@@ -1,0 +1,46 @@
+import 'stdlib:Env'
+# The RHS callee fails on demand from a RUNTIME input, so the real compiled body takes its failure path at
+# every optimisation level, inlined or not (no IR or object edit; coordinator ruling, Nov 6).
+fn replacement(piece)
+  if Env.get('HEY_APPEND_INJECT_FAILURE') == '1'
+    fail 'append injected failure'
+  end
+  return piece
+end
+fn before_transfer(value, piece)
+  let current = value
+  set current = current + replacement(piece)
+  return current
+end
+fn after_transfer(value, piece)
+  let current = value
+  set current = current + piece
+  return replacement(current)
+end
+fn visible_piece(piece)
+  says piece
+  return piece
+end
+fn effectful_rhs(value, piece)
+  let current = value
+  set current = current + visible_piece(piece)
+  return current
+end
+fn keep_string(value)
+  return value
+end
+fn terminal_failure(value, piece)
+  let current = value
+  while true
+    set current = current + piece
+    let held = keep_string(current)
+    fail 'String policy terminal failure'
+  end
+  return value
+end
+fn indexed_refused(value, piece)
+  let current = piece
+  set current = current + piece
+  let first = value[0]
+  return current
+end

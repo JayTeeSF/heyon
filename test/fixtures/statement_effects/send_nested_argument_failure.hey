@@ -1,0 +1,29 @@
+fn fresh(message)
+  return [message]
+end
+fn failed(message)
+  fail 'nested send failed'
+end
+fn combine(left, right)
+  return left
+end
+actor Sink()
+  receive message
+  fail 'UNREACHABLE sink'
+end
+actor Faulty()
+  receive message
+  send message, combine(fresh(message), failed(message))
+end
+program
+  let out = spawn Sink
+  let count = 0
+  while count < 32
+    let child = spawn Faulty
+    send child, out
+    join child
+    set count = count + 1
+  end
+  stop out
+  says count
+end

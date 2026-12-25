@@ -1,0 +1,63 @@
+# Branching keeps the String result in the boxed-string return ABI.
+fn choose_text(enabled, value)
+  if enabled
+    return value
+  end
+  return 'fallback'
+end
+
+fn raw_text(value)
+  return value
+end
+
+fn from_field(record)
+  let value = record.value
+  if record.enabled
+    return choose_text(true, value)
+  end
+  return choose_text(false, value)
+end
+
+fn composed(record)
+  if record.enabled
+    return choose_text(true, raw_text(record.value) + '!')
+  end
+  return 'unused'
+end
+
+fn integer_result()
+  return 37
+end
+
+fn float_result()
+  return 2.5
+end
+
+fn bool_result()
+  return true
+end
+
+fn boxed_identity(value)
+  return value
+end
+
+program
+  let text = 'snow 雪 "quoted" café'
+  let record = {enabled: true, value: text}
+  says to_json(from_field({enabled: true, value: 'digest-not-a-number'}))
+  says to_json(from_field(record))
+  says to_json(from_field({enabled: false, value: text}))
+  says to_json(choose_text(true, text))
+  says to_json(raw_text(text))
+  says to_json('literal')
+  says to_json(text)
+  says to_json(composed(record))
+  says to_json(boxed_identity(choose_text(true, record.value)))
+  says to_json({value: choose_text(true, record.value)})
+  says to_json([choose_text(true, record.value)])
+  says to_json(integer_result())
+  says to_json(float_result())
+  says to_json(bool_result())
+  says to_json(to_i(choose_text(true, '42')))
+  says to_json(to_i(raw_text('43')))
+end

@@ -1,0 +1,60 @@
+spec 'worker-backed Jobs apply delayed backoff and bounded idempotency reuse'
+  expect stdout "failed\n3\ntrue\n60\ntrue\ntrue\ntrue\n42\n1\n1\ntrue\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Result'
+import 'stdlib:Time'
+
+worker AlwaysFail(message)
+  return Result.error('nope')
+end
+
+worker Double(message)
+  return message.value * 2
+end
+
+program
+  let Failed = Jobs.define(
+    'Failed',
+    AlwaysFail,
+    count: 1,
+    capacity: 4,
+    retries: 2,
+    backoff_ms: 20,
+    max_backoff_ms: 40
+  )
+
+  let started = Time.now_ns()
+  let failed_receipt = Failed.enqueue('x')
+  let failed = Jobs.result(Failed, failed_receipt, 1000)
+  let elapsed = Time.now_ns() - started
+  let failed_status = Failed.status()
+
+  says failed.status
+  says failed.attempts
+  says elapsed >= 55000000
+  says failed_status.retry_delay_total_ms
+  says Failed.stop()
+
+  let Doubles = Jobs.define(
+    'Doubles',
+    Double,
+    count: 1,
+    capacity: 4,
+    idempotency_capacity: 8
+  )
+
+  let first = Doubles.enqueue({idempotency_key: 'same', value: 21})
+  let duplicate = Doubles.enqueue({idempotency_key: 'same', value: 999})
+  let outcome = Jobs.result(Doubles, first, 1000)
+  let status = Doubles.status()
+
+  says first.id == duplicate.id
+  says duplicate.duplicate
+  says outcome.value
+  says status.enqueued
+  says status.idempotent_reuses
+  says Jobs.result(Doubles, duplicate, 1000).value == 42
+  says Doubles.stop()
+end

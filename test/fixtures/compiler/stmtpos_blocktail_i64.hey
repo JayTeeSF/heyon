@@ -1,0 +1,62 @@
+# Each fn asserts BOTH halves: statements after the nested block must run, and the caller must return ITS OWN value (n*100/200/300), never the helper's.
+
+module StmtPosTailI64
+  fn helper(n)
+    says 'blocktail-i64: helper ran'
+    return n + 1
+  end
+
+  fn from_if(n)
+    says 'blocktail-i64: before the if'
+    if n > 0
+      says 'blocktail-i64: arm before the call'
+      StmtPosTailI64.helper(n)
+    end
+    says 'blocktail-i64: after the if'
+    return n * 100
+  end
+
+  fn from_while(n)
+    let i = 0
+    says 'blocktail-i64: before the loop'
+    while i < 2
+      set i = i + 1
+      StmtPosTailI64.helper(i)
+    end
+    says 'blocktail-i64: after the loop'
+    return n * 200
+  end
+
+  fn from_if_in_while(n)
+    let i = 0
+    says 'blocktail-i64: before the nest'
+    while i < 2
+      set i = i + 1
+      if i > 0
+        StmtPosTailI64.helper(i)
+      end
+    end
+    says 'blocktail-i64: after the nest'
+    return n * 300
+  end
+
+  fn trailing_say(n)
+    if n > 0
+      StmtPosTailI64.helper(n)
+    end
+    says 'blocktail-i64: trailing say'
+  end
+end
+
+program
+  says 'blocktail-i64: from_if'
+  says StmtPosTailI64.from_if(4)
+  says 'blocktail-i64: from_while'
+  says StmtPosTailI64.from_while(4)
+  says 'blocktail-i64: from_if_in_while'
+  says StmtPosTailI64.from_if_in_while(4)
+  says 'blocktail-i64: trailing_say'
+  # Statement position on purpose: a valueless fn's result is 0 on native but nil on the interpreter, so only that the trailing `says` RUNS may be pinned here.
+  StmtPosTailI64.trailing_say(4)
+  says 'blocktail-i64: program tail'
+end

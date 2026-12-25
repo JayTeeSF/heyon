@@ -1,0 +1,66 @@
+# Every public member of stdlib Markdown, printed identically on the three lanes.
+# Every file lives under argv[0]; paths are printed relative to it (absolute paths differ per lane).
+import 'stdlib:Markdown'
+import 'stdlib:Files'
+import 'stdlib:Text'
+import 'stdlib:Json'
+
+fn relative(path, dir)
+  return Text.strip_prefix(path, dir + '/')
+end
+
+fn relative_all(paths, dir)
+  let out = []
+  for path in paths
+    set out = [...out, relative(path, dir)]
+  end
+  return out
+end
+
+program
+  let args = argv()
+  let dir = args[0]
+  let docs = Files.join(dir, 'docs')
+  Files.ensure_dir(docs)
+  Files.ensure_dir(Files.join(docs, 'sub'))
+  Files.ensure_dir(Files.join(dir, '.hidden'))
+  let index_text = "# Index\n\nSee [guide](guide.md), [deep](sub/deep.md#section) and [gone](missing.md).\n\nAlso [web](https://example.test/page.md), [mail](mailto:x@example.md) and [plain](notes.txt).\n"
+  Files.write_text(Files.join(docs, 'index.md'), index_text)
+  Files.write_text(Files.join(docs, 'guide.md'), "# Guide\n\nNo links here. A stray ](paren) is not a link target.\n")
+  Files.write_text(Files.join(Files.join(docs, 'sub'), 'deep.md'), "# Deep\n\nBack to [index](../index.md) and [nowhere](../nope.md).\n")
+  Files.write_text(Files.join(docs, 'readme.txt'), "not markdown: [x](also-missing.md)\n")
+  Files.write_text(Files.join(Files.join(dir, '.hidden'), 'secret.md'), "[broken](gone.md)\n")
+
+  let files = Markdown.files(dir)
+  says len(files)
+  says Json.encode(relative_all(files, dir))
+  says len(Markdown.files(Files.join(dir, 'docs')))
+  says Json.encode(Markdown.files(Files.join(dir, '.hidden')))
+
+  says Json.encode(Markdown.links(index_text))
+  says Json.encode(Markdown.links('no links at all'))
+  says Json.encode(Markdown.links(''))
+  says Json.encode(Markdown.links('[a](one.md)[b](two.md) [c](three'))
+
+  let issues = Markdown.link_issues(dir)
+  says len(issues)
+  says Json.encode(relative_all(issues, dir))
+  says Json.encode(relative_all(Markdown.link_issues(Files.join(docs, 'sub')), dir))
+  says Json.encode(Markdown.link_issues(Files.join(dir, '.hidden')))
+
+  let report = Markdown.check(dir)
+  says report.kind
+  says report.ok
+  says len(report.issues)
+  says Json.encode(relative_all(report.issues, dir))
+  Files.write_text(Files.join(docs, 'missing.md'), "# Now present\n")
+  Files.write_text(Files.join(dir, 'nope.md'), "# Now present too\n")
+  let fixed = Markdown.check(dir)
+  says Json.encode({kind: fixed.kind, ok: fixed.ok, issues: relative_all(fixed.issues, dir)})
+  says Json.encode(Markdown.check(Files.join(dir, '.hidden')))
+
+  says Json.encode(Markdown.to_html(''))
+  says Json.encode(Markdown.to_html(index_text))
+  says Json.encode(Markdown.to_html("Title\n=====\n\n- one *em*\n- two `code`\n\n  loose\n\n> quote\ncontinued\n\n```hey\nsays 1 < 2\n```\n"))
+  says Json.encode(Markdown.to_html("| a | b |\n|:--|--:|\n| 1 | [ref] |\n\n<div>\nraw *html*\n</div>\n\n[ref]: target.md \"Title\"\n"))
+end

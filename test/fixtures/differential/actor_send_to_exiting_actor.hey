@@ -1,0 +1,52 @@
+# Eight senders keep sending to an actor that exits after its 1000th message.
+# Sends that arrive after the exit are dropped; the program must neither
+# crash nor deliver anything after the exit, while senders race the close.
+actor quitter
+  state count = 0
+  receive msg
+  set count = count + 1
+  if count == 1000
+    says 'quit after ' + count
+    exit
+  end
+end
+
+actor sender
+  state sink = nil
+  receive msg
+  if sink == nil
+    set sink = msg
+  else
+    let i = 0
+    while i < msg
+      send sink, i
+      set i = i + 1
+    end
+    exit
+  end
+end
+
+program
+  let sink = spawn quitter
+  let senders = []
+  let i = 0
+  while i < 8
+    let s = spawn sender
+    send s, sink
+    set senders = push(senders, s)
+    set i = i + 1
+  end
+  set i = 0
+  while i < 8
+    let s = senders[i]
+    send s, 5000
+    set i = i + 1
+  end
+  join sink
+  set i = 0
+  while i < 8
+    join senders[i]
+    set i = i + 1
+  end
+  says 'senders done'
+end

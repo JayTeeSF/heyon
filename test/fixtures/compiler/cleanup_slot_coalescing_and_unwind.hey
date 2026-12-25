@@ -1,0 +1,128 @@
+# End-to-end fixture for [000.82] cleanup-slot coalescing, move slot reuse, leaf elision, and unwind safety.
+
+private fn pure_str_branch(flag)
+  if flag
+    return 'pure_leaf_true_long_heap_string'
+  end
+  return 'pure_leaf_false_long_heap_string'
+end
+
+private fn pure_str_caller(x)
+  let s1 = pure_str_branch(x > 0)
+  let s2 = pure_str_branch(x > 10)
+  return len(s1) + len(s2)
+end
+
+private fn sequential_slot_reuse(tag)
+  let s1 = 'alpha_long_heap_string_' + tag
+  let s2 = 'beta_long_heap_string__' + tag
+  let n1 = len(s1) + len(s2)
+
+  let o1 = {a: 1, b: 'first_long_heap_val_' + tag}
+  let v1 = o1.a
+  let o2 = {a: 2, b: 'second_long_heap_val_' + tag}
+  let v2 = o2.a
+  let a1 = [10, 20, 30, 'third_long_heap_val_' + tag]
+  let v3 = len(a1)
+  let a2 = [40, 50, 'fourth_long_heap_val_' + tag]
+  let v4 = len(a2)
+
+  let s3 = 'gamma_long_heap_string_' + tag
+  return n1 + v1 + v2 + v3 + v4 + len(s3)
+end
+
+private fn diamond_and_early_return(mode, label)
+  let keep = {tag: 'keep_outer_long_string_' + label, v: mode}
+  if mode == 0
+    return keep.v + 100
+  end
+
+  let merged = nil
+  if mode == 1
+    let left_tmp = [1, 2, 3]
+    set merged = {side: 'left_branch_long_' + label, n: len(left_tmp)}
+  else
+    let pinned_in_else = {extra: 'extra_live_in_else_' + label}
+    let right_obj = {side: 'right_branch_long_' + label, n: 9}
+    if pinned_in_else.extra == ''
+      return -1
+    end
+    set merged = right_obj
+  end
+
+  return keep.v + merged.n + len(merged.side)
+end
+
+private fn nested_loops_and_moves(n)
+  let acc = []
+  let i = 0
+  while i < n
+    let row = []
+    let j = 0
+    while j < 4
+      let piece = 'cell_' + to_s(i) + '_' + to_s(j) + '_long_heap'
+      set row = push(row, piece)
+      set j = j + 1
+    end
+    let moved_row = row
+    set acc = push(acc, len(moved_row))
+    set i = i + 1
+  end
+  return len(acc) + acc[0] + acc[n - 1]
+end
+
+actor UnwindAfterSlotReuse
+  receive msg
+  let outer_keep = {alive: 'outer_survivor_long_heap_' + msg.tag}
+  let outer_str = 'outer_heystr_survivor_long_' + msg.tag
+
+  let i = 0
+  let sum = 0
+  while i < 8
+    let transient_obj = {idx: i, text: 'transient_iter_long_' + to_s(i)}
+    let transient_str = 'transient_s16_long_iter_' + to_s(i)
+    set sum = sum + transient_obj.idx + len(transient_str)
+    set i = i + 1
+  end
+
+  if msg.mode == 'unwind_between_retire_and_def'
+    let bad_parsed = json('{invalid_json')
+    says 'UNREACHABLE:' + to_s(bad_parsed)
+  elsif msg.mode == 'unwind_after_reuse_in_diamond'
+    let branch_val = nil
+    if sum > 0
+      set branch_val = {reused: 'reused_slot_payload_long_' + msg.tag}
+    else
+      let hold = [1, 2, 3]
+      set branch_val = {reused: 'other_payload_' + to_s(len(hold))}
+    end
+    fail 'planned_unwind:' + branch_val.reused + ':' + outer_str + ':' + outer_keep.alive
+  elsif msg.mode == 'unwind_in_consume_helper'
+    let bad_recv = 42
+    let boom = [...bad_recv, 1]
+    says 'UNREACHABLE:' + to_s(len(boom))
+  else
+    says 'ACTOR_OK:' + to_s(sum) + ':' + to_s(len(outer_str)) + ':' + to_s(len(outer_keep.alive))
+  end
+end
+
+program
+  says pure_str_caller(5)
+  says sequential_slot_reuse('run1')
+  says diamond_and_early_return(0, 'd0')
+  says diamond_and_early_return(1, 'd1')
+  says diamond_and_early_return(2, 'd2')
+  says nested_loops_and_moves(20)
+
+  let sup = supervise UnwindAfterSlotReuse max 10
+  send sup, {mode: 'unwind_between_retire_and_def', tag: 'u1'}
+  sleep 15
+  send sup, {mode: 'unwind_after_reuse_in_diamond', tag: 'u2'}
+  sleep 15
+  send sup, {mode: 'unwind_in_consume_helper', tag: 'u3'}
+  sleep 15
+  send sup, {mode: 'ok', tag: 'u4'}
+  sleep 20
+  stop sup
+  says 'DONE_ALL_CSLOT_CHECKS'
+end

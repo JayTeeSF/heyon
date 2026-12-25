@@ -1,0 +1,37 @@
+# Indexed self-stores preserve child evaluation before transfer and retire their consumed carriers.
+program
+  # (1) Target shape: emits put_index_value_take and KEEPS its load+release pair (the OPPOSITE of S3) — the take returns a fresh box and leaves nil in the slot, so the release is what frees the emptied carrier.
+  let acc = [7, 1, 2, 3, 4, 5, 6, 0]
+  let i = 1
+  while i < 8
+    set acc = put(acc, i, acc[0])
+    set i = i + 1
+  end
+  says acc[7]
+
+  # (2) Straight-line and literal-indexed takes the same route: the gate is an OWNERSHIP property, not a control-flow one.
+  let lit = [11, 0]
+  set lit = put(lit, 1, lit[0])
+  says lit[1]
+
+  # (3) The value may read a DIFFERENT boxed local.
+  let src = [55, 66]
+  let dst = [0, 0]
+  set dst = put(dst, 0, src[1])
+  says dst[0]
+
+  # (4) NEGATIVE CONTROL: sc has a live snapshot before its stores, so a
+  # uniqueness proof may not consume the snapshot's carrier or mutate it.
+  let sc = [0, 0]
+  let sc_snapshot = sc
+  let s = 0
+  while s < 2
+    set sc = put(sc, s, s + 5)
+    set s = s + 1
+  end
+  if sc_snapshot[1] != 0 or sc[1] != 6
+    fail 'take store changed the live snapshot or lost its update'
+  end
+  says len(sc)
+  says sc[1]
+end

@@ -1,0 +1,54 @@
+# Subject is a CALL in the haystack (first) operand of `find`; the arm checks the call's declared return kind is `str` and fails closed rather than converting.
+
+fn exposure_table()
+  return '|alpha|beta|'
+end
+
+# The `: str` annotation is load-bearing: inferred, a nil-compared parameter is boxed and the concat needle would emit a conversion that trips cell 2.
+fn exposure?(candidate_name)
+  if candidate_name == nil or candidate_name == ''
+    return false
+  end
+  return find(exposure_table(), '|' + candidate_name + '|') >= 0
+end
+
+# Same call haystack with a LITERAL needle: proves the concat needle is not the subject.
+fn alpha_listed?()
+  return find(exposure_table(), '|alpha|') >= 0
+end
+
+# Negated comparison over the same operands, so a hard-coded `>= 0` shows up here.
+fn missing?(candidate_name)
+  if candidate_name == ''
+    return true
+  end
+  return find(exposure_table(), '|' + candidate_name + '|') < 0
+end
+
+program
+  # Bind arguments to locals: `says <bool call>(<literal>)` is unsupported by the native whole-source lane.
+  let known = 'alpha'
+  let other = 'beta'
+  let absent = 'gamma'
+  let blank = ''
+
+  says exposure?(known)
+  says exposure?(other)
+  says exposure?(absent)
+  says exposure?(blank)
+  says alpha_listed?()
+  says missing?(known)
+  says missing?(absent)
+
+  # Call haystack in `if` position too: both callers share the operand evaluator.
+  if find(exposure_table(), '|beta|') >= 0
+    says 'beta-present'
+  else
+    says 'beta-absent'
+  end
+  if find(exposure_table(), '|gamma|') >= 0
+    says 'gamma-present'
+  else
+    says 'gamma-absent'
+  end
+end

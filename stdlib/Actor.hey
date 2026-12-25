@@ -1,0 +1,56 @@
+# Local request/reply ingress. Only ordinary callers may wait; actor handlers
+# remain run-to-completion. Target is an actor or local PID. Timeout is 1..3600000 ms.
+# The target receives {kind: 'actor_call', body: body, reply_id: integer}.
+# Timeout does not cancel execution; its outcome is unknown. Never retry blindly.
+private fn actor_do_send(target, message)
+  send target, message
+  return true
+end
+
+private fn actor_do_monitor(target)
+  return monitor(target)
+end
+
+private fn actor_do_monitor_to(watcher, target)
+  return monitor_to(watcher, target)
+end
+
+private fn actor_do_link(left, right)
+  return link(left, right)
+end
+
+
+private extern fn actor_call_ext(arg1, arg2, arg3) = hey_llvm_actor_call_value(boxed, boxed, boxed) -> boxed :publishes_heap
+private extern fn actor_reply_ext(arg1, arg2) = hey_llvm_actor_reply_value(boxed, boxed) -> boxed :publishes_heap
+
+module Actor
+  exposes send, monitor, monitor_to, link forms: [:qualified]
+
+  fn send(target, message)
+    return actor_do_send(target, message)
+  end
+
+  fn monitor(target)
+    return actor_do_monitor(target)
+  end
+
+  fn monitor_to(watcher, target)
+    return actor_do_monitor_to(watcher, target)
+  end
+
+  fn link(left, right)
+    return actor_do_link(left, right)
+  end
+end
+
+module Actor
+  exposes call, reply forms: [:qualified, :dotted]
+  fn call(target, body, timeout_ms)
+    return actor_call_ext(target, body, timeout_ms)
+  end
+
+  # Only the target actor can reply. Late and duplicate replies return false.
+  fn reply(reply_id, value)
+    return actor_reply_ext(reply_id, value)
+  end
+end

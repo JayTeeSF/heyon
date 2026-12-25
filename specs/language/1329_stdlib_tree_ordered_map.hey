@@ -1,0 +1,54 @@
+spec 'Tree and OrderedMap provide persistent balanced ordered indexes'
+  expect stdout "[2,3,6,7,8,10,11,13,18,22,26]\nTEN\ntrue\n[2,3,6,7,8,10,11,13,18,22,26]\nitem:10=TEN\n"
+end
+
+import 'stdlib:OrderedMap'
+import 'stdlib:Tree'
+
+fn compare_numbers(left, right)
+  if left < right
+    return -1
+  end
+  if left > right
+    return 1
+  end
+  return 0
+end
+
+fn label_value(prefix, value, key)
+  return prefix + key + '=' + value
+end
+
+program
+  let entries = [
+    {key: 7, value: 'seven'},
+    {key: 3, value: 'three'},
+    {key: 18, value: 'eighteen'},
+    {key: 10, value: 'ten'},
+    {key: 22, value: 'twenty-two'},
+    {key: 8, value: 'eight'},
+    {key: 11, value: 'eleven'},
+    {key: 26, value: 'twenty-six'},
+    {key: 2, value: 'two'},
+    {key: 6, value: 'six'},
+    {key: 13, value: 'thirteen'}
+  ]
+  let tree = Tree.put_all(Tree.empty(), entries, compare_numbers)
+  let updated = Tree.put(tree, 10, 'TEN', compare_numbers)
+
+  says Tree.keys(updated).to_json
+  says Tree.get(updated, 10, 'missing', compare_numbers)
+  says Tree.validation(updated, compare_numbers).ok
+
+  let map = OrderedMap.empty(compare_numbers)
+  let map1 = OrderedMap.put(OrderedMap.put(map, 10, 'TEN'), 2, 'two')
+  let map2 = OrderedMap.put(OrderedMap.put(map1, 26, 'twenty-six'), 8, 'eight')
+  let map3 = OrderedMap.put(OrderedMap.put(map2, 3, 'three'), 7, 'seven')
+  let map4 = OrderedMap.put(OrderedMap.put(map3, 18, 'eighteen'), 6, 'six')
+  let map5 = OrderedMap.put(OrderedMap.put(map4, 11, 'eleven'), 22, 'twenty-two')
+  let map6 = OrderedMap.put(map5, 13, 'thirteen')
+  let labeled = OrderedMap.map_values(map6, bind(label_value, 'item:'))
+
+  says OrderedMap.keys(labeled).to_json
+  says OrderedMap.get(labeled, 10, 'missing')
+end

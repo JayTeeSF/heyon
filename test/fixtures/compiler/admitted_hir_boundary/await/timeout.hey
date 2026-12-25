@@ -1,0 +1,27 @@
+# `await handles, timeout_ms, tag` in an actor (ruling C10-a): the actor watches the handles (none here), the turn
+# ends, and the timeout arrives later as an io_completion message carrying the tag.
+actor ticker(sink)
+  receive msg
+  if msg.kind == 'start'
+    await [], 20, 'tick'
+  else
+    if msg.kind == 'io_completion'
+      send sink, msg.tag
+      exit
+    end
+  end
+end
+
+actor printer
+  receive msg
+  says msg
+  exit
+end
+
+program
+  let sink = spawn printer
+  let t = spawn ticker(sink)
+  send t, {kind: 'start'}
+  join t
+  join sink
+end

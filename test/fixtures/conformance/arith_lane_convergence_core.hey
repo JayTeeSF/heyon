@@ -1,0 +1,189 @@
+# Ratchet floor: every row here must agree byte-for-byte between the interpreter and `heyc build`. Divergent rows go in conformance/arithmetic_ledger.tsv, never here.
+
+fn add_p(a, b)
+  return a + b
+end
+
+fn sub_p(a, b)
+  return a - b
+end
+
+fn mul_p(a, b)
+  return a * b
+end
+
+fn div_p(a, b)
+  return a / b
+end
+
+fn mod_p(a, b)
+  return a % b
+end
+
+fn lt_p(a, b)
+  return a < b
+end
+
+fn eq_p(a, b)
+  return a == b
+end
+
+fn to_i_p(v)
+  return v.to_i()
+end
+
+fn to_s_p(v)
+  return v.to_s()
+end
+
+fn prec_p(a, b, c)
+  return a + b * c
+end
+
+fn grouped_p(a, b, c)
+  return (a + b) * c
+end
+
+# Every expression line must stay BARE: a trailing comment flips the inferred type and routes the line past the shipping emitter (specs/language/1270).
+program
+  # INT x INT literals: integer stays integer and `/` stays truncating.
+  says 3 + 2
+  says 3 - 2
+  says 3 * 2
+  says 7 / 2
+  says 7 % 2
+
+  # --- INT x INT, LOCALS.
+  let ia = 7
+  let ib = 2
+  says ia + ib
+  says ia - ib
+  says ia * ib
+  says ia / ib
+  says ia % ib
+
+  # --- INT x INT, PARAMETERS. The position our defects live in.
+  says add_p(7, 2)
+  says sub_p(7, 2)
+  says mul_p(7, 2)
+  says div_p(7, 2)
+  says mod_p(7, 2)
+
+  # --- INT x INT, ARRAY ELEMENTS and MAP VALUES.
+  let ints = [7, 2]
+  says ints[0] + ints[1]
+  says ints[0] * 2
+  says ints[0] / 2
+  says ints[0] % 2
+  # `imap['a'] + 2` is deliberately absent: the shipping lane concatenates it to "72" (ledgered as map_value_int_add); `*`, `/`, `%` are correct.
+  let imap = { 'a': 7 }
+  says imap['a'] * 2
+  says imap['a'] / 2
+  says imap['a'] % 2
+
+  # Negative div/mod: only lane agreement is pinned here, not the truncate-toward-zero choice itself (OPEN-SEMANTICS.md owns that).
+  says 7 % 3
+  says (-7) % 3
+  says 7 % (-3)
+  says (-7) % (-3)
+  says 7 / 2
+  says (-7) / 2
+  says 7 / (-2)
+  says (-7) / (-2)
+  says mod_p(-7, 3)
+  says mod_p(7, -3)
+  says div_p(-7, 2)
+  says div_p(7, -2)
+
+  # Integer precedence: keep the redundant-paren rows -- they are the point, not filler.
+  says 25 - 2 * 10
+  says (25 - 2 * 10)
+  says 25 - (2 * 10)
+  says ((25 - 2 * 10))
+  says 2 + 3 * 4 - 6 / 2
+  says (2 + 3) * (4 - 6) / 2
+  says 10 % 3 * 2
+  says 10 * 3 % 2
+  says prec_p(2, 3, 4)
+  says grouped_p(2, 3, 4)
+
+  # --- UNARY MINUS.
+  says -3 + 4
+  says 2 * -3
+  says -2.5
+  says 2.0 * -2.5
+
+  # Float literals, all operators.
+  says 3.0 + 1.5
+  says 3.0 - 1.5
+  says 3.0 * 1.5
+  says 10.0 / 4.0
+  says 3.0 + 2
+  says 3 + 1.5
+  says 3.0 * 2
+  says 3 * 1.5
+  says 10.0 / 4
+  says 10 / 4.0
+
+  # Float LOCALS only: float parameters were never swept and are ledgered, not pinned here.
+  let fa = 2.5
+  says fa + 2
+  says fa - 2
+  says fa * 2
+  says fa / 2
+  says fa + 2.5
+  says fa - 2.5
+  says fa * 2.5
+  says fa / 2.5
+
+  # Float precedence: the parenthesised float forms diverge and are ledgered, so only these rows belong here.
+  says 2.5 + 1.5 * 2.0
+  says (2.5 + 1.5) * 2.0
+  says 2.5 * 2.0 + 1.5
+  says 10.0 / 2.0 / 5.0
+  says 10.0 - 2.0 - 3.0
+
+  # --- COMPARISONS. Literals and locals in every combination of int/float.
+  says 2 < 3
+  says 2.5 < 3
+  says 2.5 < 2.6
+  says 3 < 2.5
+  says 2 == 2.0
+  says 2.0 == 2
+  says 2.5 == 2.5
+  says 3 > 2.5
+  says 2.5 >= 2.5
+  says 2 <= 2.0
+  says 2 != 2.0
+  says lt_p(2, 3)
+  says eq_p(2, 2)
+
+  # Boundary values: only cross-lane consistency of the overflow wraparound is pinned; whether it should wrap is undecided (OPEN-SEMANTICS.md).
+  says 0
+  says 1
+  says -1
+  says 9223372036854775807
+  says -9223372036854775808
+  says 9223372036854775807 + 1
+  says -9223372036854775807 - 2
+  says 2 * 9223372036854775807
+
+  # --- FLOAT BOUNDARY VALUES and binary-expansion text.
+  says 0.0
+  says -0.0
+  says 0.1 + 0.2
+  says 1.0 / 3.0
+  says 0.0005
+  says 123.456
+
+  # Conversions: to_i truncates toward zero; to_s round-trips the text `says` prints.
+  says 2.9.to_i()
+  says (-2.9).to_i()
+  says 2.5.to_s()
+  says 3.to_s()
+  says '42'.to_i()
+  says to_i_p(2.9)
+  says to_i_p(-2.9)
+  says to_s_p(2.5)
+  says to_s_p(3)
+end

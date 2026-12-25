@@ -1,0 +1,48 @@
+# Shape coverage for transient literal lowering, asserted as OBSERVED BEHAVIOUR (key order read back with keys()+join) and never as emitted bytes; the >32 case must hold on either the linked-list or the flat-array representation, and every line prints a boolean the spec expects true.
+
+fn make_base()
+  return {'a': 1, 'b': 2}
+end
+
+program
+  # sizes 0, 1, 2
+  says len({}) == 0
+  says len({'one': 1}) == 1
+  says len({'one': 1, 'two': 2}) == 2
+  says join(keys({'one': 1, 'two': 2}), ',') == 'one,two'
+
+  # many
+  let many = {'m0': 0, 'm1': 1, 'm2': 2, 'm3': 3, 'm4': 4, 'm5': 5, 'm6': 6, 'm7': 7}
+  says len(many) == 8
+  says join(keys(many), ',') == 'm0,m1,m2,m3,m4,m5,m6,m7'
+  says get(many, 'm7') == 7
+
+  # past the 32-entry boundary
+  let big = {'k00': 0, 'k01': 1, 'k02': 2, 'k03': 3, 'k04': 4, 'k05': 5, 'k06': 6, 'k07': 7, 'k08': 8, 'k09': 9, 'k10': 10, 'k11': 11, 'k12': 12, 'k13': 13, 'k14': 14, 'k15': 15, 'k16': 16, 'k17': 17, 'k18': 18, 'k19': 19, 'k20': 20, 'k21': 21, 'k22': 22, 'k23': 23, 'k24': 24, 'k25': 25, 'k26': 26, 'k27': 27, 'k28': 28, 'k29': 29, 'k30': 30, 'k31': 31, 'k32': 32, 'k33': 33, 'k34': 34, 'k35': 35, 'k36': 36, 'k37': 37, 'k38': 38, 'k39': 39}
+  says len(big) == 40
+  says join(keys(big), ',') == 'k00,k01,k02,k03,k04,k05,k06,k07,k08,k09,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19,k20,k21,k22,k23,k24,k25,k26,k27,k28,k29,k30,k31,k32,k33,k34,k35,k36,k37,k38,k39'
+  says get(big, 'k39') == 39
+  says get(big, 'k00') == 0
+
+  # DUPLICATE keys within one literal: last write wins, key appears once.
+  let dup = {'k': 1, 'k': 2}
+  says len(dup) == 1
+  says get(dup, 'k') == 2
+
+  # INSERTION ORDER is preserved (not sorted).
+  says join(keys({'z': 1, 'a': 2, 'm': 3}), ',') == 'z,a,m'
+
+  # NESTED literal, and a literal whose value is itself a CALL.
+  let nested = {'outer': {'inner': 7}}
+  says get(get(nested, 'outer'), 'inner') == 7
+  let called = {'called': make_base()}
+  says len(get(called, 'called')) == 2
+  says get(get(called, 'called'), 'b') == 2
+
+  # ARRAY literals: same sizes argument.
+  says len([]) == 0
+  says len([1]) == 1
+  says len([1, 2, 3]) == 3
+  let triple = [1, 2, 3]
+  says triple[2] == 3
+end

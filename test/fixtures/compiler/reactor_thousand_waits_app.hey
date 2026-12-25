@@ -1,0 +1,86 @@
+import 'stdlib:Files'
+import 'stdlib:Io'
+import 'stdlib:Pipes'
+
+actor ReactorThousandSink(expected)
+  state seen = 0
+  state ready = 0
+  state cancelled = 0
+  state timed_out = 0
+  receive message
+
+  set seen = seen + 1
+  if message.result.ok
+    if message.result.value.timed_out
+      set timed_out = timed_out + 1
+    else
+      set ready = ready + 1
+    end
+  else
+    if message.result.code == 'cancelled'
+      set cancelled = cancelled + 1
+    end
+  end
+
+  if seen == expected
+    says ready
+    says cancelled
+    says timed_out
+    exit
+  end
+end
+
+program
+  let total = 1200
+  if total < 3 or total % 3 != 0
+    fail 'reactor stress total must be a positive multiple of three'
+  end
+  let sink = spawn ReactorThousandSink(total)
+  let tokens = []
+  let retained_readers = []
+  let retained_writers = []
+  let index = 0
+  while index < total
+    let created = Pipes.create(256)
+    if !created.ok
+      fail 'reactor stress could not create a pipe'
+    end
+    let reader = created.value.reader
+    let writer = created.value.writer
+    let mode = index % 3
+    let timeout_ms = 30000
+    if mode == 2
+      set timeout_ms = 3
+    end
+    let waiting = Io.select_async([reader], timeout_ms, sink, index)
+    if !waiting.ok
+      fail 'reactor stress could not register an asynchronous wait'
+    end
+    set tokens = [...tokens, waiting.value.cancel_token]
+    if mode == 0
+      let wrote = Files.write_all(writer, 'x')
+    else
+      if mode == 1
+        let cancelled = Io.cancel(waiting.value.cancel_token)
+      end
+    end
+    if mode == 2
+      set retained_readers = [...retained_readers, reader]
+      set retained_writers = [...retained_writers, writer]
+    else
+      let reader_closed = Files.close(reader)
+      let writer_closed = Files.close(writer)
+    end
+    set index = index + 1
+  end
+  join sink
+  for reader in retained_readers
+    let reader_closed = Files.close(reader)
+  end
+  for writer in retained_writers
+    let writer_closed = Files.close(writer)
+  end
+  for token in tokens
+    let token_closed = Files.close(token)
+  end
+end

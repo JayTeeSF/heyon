@@ -1,0 +1,27 @@
+spec 'an arithmetic index that get already accepted now lowers for put as well'
+  expect stdout "4,5,6,7\n0,1,2,3\n7\n"
+end
+
+# put gains get's i64 index tail, placed LAST so it is purely additive over a refusal; heyc_llvm_is_i64_index_expr is deliberately NOT widened to `/` and `%` because it is pinned byte-for-byte against the mirror's `+ - *` operand walker, and the mirror refuses this statement shape today so it rides the native fallback.
+program
+  # (1) A modulo index written 8 times into 4 slots, so every slot is overwritten and a stale value would show.
+  let a = [0, 0, 0, 0]
+  let i = 0
+  while i < 8
+    set a = put(a, i % 4, i)
+    set i = i + 1
+  end
+  says '' + a[0] + ',' + a[1] + ',' + a[2] + ',' + a[3]
+
+  # (2) INTEGER DIVISION, the other spelling the same character guard refused.
+  let b = [0, 0, 0, 0]
+  let j = 0
+  while j < 8
+    set b = put(b, j / 2, j / 2)
+    set j = j + 1
+  end
+  says '' + b[0] + ',' + b[1] + ',' + b[2] + ',' + b[3]
+
+  # (3) The READ side of the same key expression, pinned so the pair cannot drift apart again.
+  says '' + a[3 % 4]
+end

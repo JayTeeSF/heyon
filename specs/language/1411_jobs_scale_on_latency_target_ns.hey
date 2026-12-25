@@ -1,0 +1,29 @@
+spec 'A Job adds workers while its oldest waiting item is older than latency_target_ns'
+  expect stdout "true\n1000000\n1\ntrue\n2\n4\n6\n8\ntrue\nqueue_latency\n0\n"
+end
+
+import 'stdlib:Jobs'
+worker LatencySlowDouble(message)
+  sleep 25
+  return message * 2
+end
+
+program
+  let job = Jobs.define('LatencyScaled', LatencySlowDouble, min_workers: 1, max_workers: 4, latency_target_ns: 1_000_000, capacity: 16)
+  let start = job.status().pool
+  says start.adaptive
+  says start.latency_target_ns
+  says start.current_workers
+  let receipts = [job.enqueue(1), job.enqueue(2), job.enqueue(3), job.enqueue(4)]
+  # Three items wait behind a 25 ms item, far past the 1 ms target.
+  sleep 10
+  says job.status().pool.queue_latency_ns >= 1_000_000
+  for receipt in receipts
+    says Jobs.result(job, receipt, 2000).value
+  end
+  let after = job.status().pool
+  says after.peak_workers > 1
+  says after.last_scale_reason
+  says after.queue_latency_ns
+  job.stop()
+end

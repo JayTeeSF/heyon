@@ -1,0 +1,1664 @@
+# Markdown is stdlib porcelain over small filesystem/string primitives, not syntax.
+
+import 'Files.hey'
+import 'Text.hey'
+
+fn markdown_hidden_path_value(path)
+  # Skips .git/.worktrees/.hey: an unfiltered repo scan recurses one frame per file in markdown_collect_issues_value and overflows the interpreter stack (same predicate as docs_hidden_path? in Docs.hey).
+  for part in Text.split(path, '/')
+    if part != '.' and part != '..' and Text.starts_with?(part, '.')
+      return true
+    end
+  end
+  return false
+end
+
+fn markdown_strip_anchor_value(raw)
+  let idx = find(raw, '#')
+  if idx < 0
+    return raw
+  end
+  return slice(raw, 0, idx)
+end
+
+fn markdown_starts_with?(raw, prefix)
+  return find(raw, prefix) == 0
+end
+
+fn markdown_should_check_link?(raw)
+  if raw == ''
+    return false
+  end
+  if markdown_starts_with?(raw, 'http://')
+    return false
+  end
+  if markdown_starts_with?(raw, 'https://')
+    return false
+  end
+  if markdown_starts_with?(raw, 'mailto:')
+    return false
+  end
+  return find(raw, '.md') >= 0
+end
+
+fn markdown_collect_links_value(text, pos, links)
+  if pos >= len(text)
+    return links
+  end
+
+  let rest = slice(text, pos, len(text) - pos)
+  let marker = find(rest, '](')
+  if marker < 0
+    return links
+  end
+
+  let link_start = pos + marker + 2
+  let after = slice(text, link_start, len(text) - link_start)
+  let close = find(after, ')')
+  if close < 0
+    return links
+  end
+
+  let raw = slice(after, 0, close)
+  let next = push(links, raw)
+  return markdown_collect_links_value(text, link_start + close + 1, next)
+end
+
+fn markdown_collect_file_issues_value(path, text, links, idx, issues)
+  if idx >= len(links)
+    return issues
+  end
+
+  let raw = links[idx]
+  let next_issues = issues
+  if markdown_should_check_link?(raw)
+    let link = markdown_strip_anchor_value(raw)
+    let dir = Files.dirname(path)
+    let target = Files.join(dir, link)
+    if !Files.exists?(target)
+      set next_issues = push(next_issues, path + ' -> ' + raw)
+    end
+  end
+
+  return markdown_collect_file_issues_value(path, text, links, idx + 1, next_issues)
+end
+
+fn markdown_collect_issues_value(files, index, issues)
+  if index >= len(files)
+    return issues
+  end
+
+  let file = files[index]
+  let text = read(file)
+  let links = markdown_collect_links_value(text, 0, [])
+  let next = markdown_collect_file_issues_value(file, text, links, 0, issues)
+  return markdown_collect_issues_value(files, index + 1, next)
+end
+
+module Markdown
+  exposes files, links, link_issues, check forms: [:qualified, :dotted]
+  fn files(root)
+    let out = []
+    for raw in Files.files(root, '.md')
+      if !markdown_hidden_path_value(raw)
+        set out = push(out, raw)
+      end
+    end
+    return out
+  end
+
+  fn links(text)
+    return markdown_collect_links_value(text, 0, [])
+  end
+
+  fn link_issues(root)
+    let files = Markdown.files(root)
+    return markdown_collect_issues_value(files, 0, [])
+  end
+
+  fn check(root)
+    let issues = Markdown.link_issues(root)
+    return {kind: 'markdown_check', ok: len(issues) == 0, issues: issues}
+  end
+end
+
+# Markdown to HTML: a CommonMark subset plus GFM pipe tables. Pure string work: no file, process or clock is read.
+# Text is scanned by byte (Text.byte_at); the codes used are tab 9, LF 10, space 32, ! 33, " 34, # 35, & 38, ' 39,
+# ( 40, ) 41, * 42, + 43, - 45, . 46, / 47, : 58, ; 59, < 60, = 61, > 62, @ 64, [ 91, \ 92, ] 93, _ 95, ` 96,
+# | 124 and ~ 126. A non-ASCII byte is ordinary text everywhere: it is neither whitespace nor punctuation.
+
+# The byte at index, or -1 outside the text.
+private fn markdown_byte(text, index)
+  if index < 0 or index >= len(text)
+    return -1
+  end
+  return Text.byte_at(text, index)
+end
+
+private fn markdown_space_byte?(byte)
+  return byte == 32 or byte == 9
+end
+
+private fn markdown_letter_byte?(byte)
+  return (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
+end
+
+private fn markdown_digit_byte?(byte)
+  return byte >= 48 and byte <= 57
+end
+
+private fn markdown_punctuation_byte?(byte)
+  return (byte >= 33 and byte <= 47) or (byte >= 58 and byte <= 64) or (byte >= 91 and byte <= 96) or (byte >= 123 and byte <= 126)
+end
+
+private fn markdown_rest(text, from)
+  return slice(text, from, len(text) - from)
+end
+
+private fn markdown_blank?(line)
+  return trim(line) == ''
+end
+
+private fn markdown_lstrip(line)
+  let i = 0
+  while markdown_space_byte?(markdown_byte(line, i))
+    set i = i + 1
+  end
+  return markdown_rest(line, i)
+end
+
+# How many times byte repeats from offset at.
+private fn markdown_run_length(text, at, byte)
+  let i = at
+  while markdown_byte(text, i) == byte
+    set i = i + 1
+  end
+  return i - at
+end
+
+# The offset after the spaces, tabs and line ends that start at offset at.
+private fn markdown_skip_space(text, at)
+  let i = at
+  let byte = markdown_byte(text, i)
+  while byte == 32 or byte == 9 or byte == 10
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  return i
+end
+
+# The offset just past the first needle at or after from, or -1.
+private fn markdown_after(text, needle, from)
+  let found = find(markdown_rest(text, from), needle)
+  if found < 0
+    return -1
+  end
+  return from + found + len(needle)
+end
+
+# Columns of leading whitespace; a tab reaches the next multiple of four.
+private fn markdown_indent(line)
+  let columns = 0
+  let i = 0
+  let byte = markdown_byte(line, i)
+  while markdown_space_byte?(byte)
+    if byte == 9
+      set columns = columns + 4 - columns % 4
+    else
+      set columns = columns + 1
+    end
+    set i = i + 1
+    set byte = markdown_byte(line, i)
+  end
+  return columns
+end
+
+# The line without its first `columns` columns of leading whitespace. A tab that crosses the boundary leaves its
+# remaining columns as spaces; text is never removed.
+private fn markdown_drop_columns(line, columns)
+  let dropped = 0
+  let i = 0
+  let byte = markdown_byte(line, i)
+  while dropped < columns and markdown_space_byte?(byte)
+    if byte == 9
+      set dropped = dropped + 4 - dropped % 4
+    else
+      set dropped = dropped + 1
+    end
+    set i = i + 1
+    set byte = markdown_byte(line, i)
+  end
+  return Text.repeat(' ', dropped - columns) + markdown_rest(line, i)
+end
+
+# Text of a code element: every &, <, > and " is escaped.
+private fn markdown_escape(value)
+  let out = Text.replace(value, '&', '&amp;')
+  set out = Text.replace(out, '<', '&lt;')
+  set out = Text.replace(out, '>', '&gt;')
+  return Text.replace(out, '"', '&quot;')
+end
+
+# The length of the entity reference (&name; &#35; &#x23;) at offset at, or 0. Names are not checked against the
+# HTML table: a reference is copied to the output as written, where a browser resolves it.
+private fn markdown_entity_length(text, at)
+  let i = at + 1
+  let byte = markdown_byte(text, i)
+  if byte == 35
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+    let hex = byte == 120 or byte == 88
+    if hex
+      set i = i + 1
+      set byte = markdown_byte(text, i)
+    end
+    let digits = i
+    while markdown_digit_byte?(byte) or (hex and ((byte >= 65 and byte <= 70) or (byte >= 97 and byte <= 102)))
+      set i = i + 1
+      set byte = markdown_byte(text, i)
+    end
+    if i == digits or i - digits > 7 or byte != 59
+      return 0
+    end
+    return i + 1 - at
+  end
+  if !markdown_letter_byte?(byte)
+    return 0
+  end
+  while markdown_letter_byte?(byte) or markdown_digit_byte?(byte)
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  if byte != 59
+    return 0
+  end
+  return i + 1 - at
+end
+
+# The value with every backslash escape of ASCII punctuation resolved to the punctuation byte. An escaped & that
+# would begin an entity reference (\&amp;) is a literal ampersand, so it is written &amp;: attribute text keeps
+# entity references, and the literal must not become one.
+private fn markdown_unescape(value)
+  let out = ''
+  let from = 0
+  let i = 0
+  while i < len(value)
+    if Text.byte_at(value, i) == 92 and markdown_byte(value, i + 1) == 38 and markdown_entity_length(value, i + 1) > 0
+      set out = out + slice(value, from, i - from) + '&amp;'
+      set from = i + 2
+      set i = i + 2
+    elsif Text.byte_at(value, i) == 92 and markdown_punctuation_byte?(markdown_byte(value, i + 1))
+      set out = out + slice(value, from, i - from)
+      set from = i + 1
+      set i = i + 2
+    else
+      set i = i + 1
+    end
+  end
+  return out + markdown_rest(value, from)
+end
+
+# The value as attribute text: entity references are kept and every other &, <, > and " is escaped.
+private fn markdown_attribute_text(value)
+  let out = ''
+  let i = 0
+  while i < len(value)
+    let width = 1
+    if Text.byte_at(value, i) == 38 and markdown_entity_length(value, i) > 0
+      set width = markdown_entity_length(value, i)
+      set out = out + slice(value, i, width)
+    else
+      set out = out + markdown_escape(slice(value, i, 1))
+    end
+    set i = i + width
+  end
+  return out
+end
+
+# A link title or code info string as attribute text, its backslash escapes resolved.
+private fn markdown_attribute(value)
+  return markdown_attribute_text(markdown_unescape(value))
+end
+
+# A link destination as the text of an href or src attribute. A space is written %20; a non-ASCII byte is left as
+# it is.
+private fn markdown_href(destination)
+  return Text.replace(markdown_attribute_text(destination), ' ', '%20')
+end
+
+# ---- inline: code spans, links, images, autolinks, raw HTML, emphasis ----
+
+# The start of the next run of exactly `run` backticks at or after from, or -1.
+private fn markdown_backtick_close(text, from, run)
+  let i = from
+  while i < len(text)
+    if Text.byte_at(text, i) == 96
+      let found = markdown_run_length(text, i, 96)
+      if found == run
+        return i
+      end
+      set i = i + found
+    else
+      set i = i + 1
+    end
+  end
+  return -1
+end
+
+private fn markdown_code_span(text, at)
+  let run = markdown_run_length(text, at, 96)
+  let close = markdown_backtick_close(text, at + run, run)
+  if close < 0
+    return {html: slice(text, at, run), next: at + run}
+  end
+  let body = Text.replace(slice(text, at + run, close - at - run), "\n", ' ')
+  if len(body) >= 2 and trim(body) != '' and markdown_byte(body, 0) == 32 and markdown_byte(body, len(body) - 1) == 32
+    set body = slice(body, 1, len(body) - 2)
+  end
+  return {html: '<code>' + markdown_escape(body) + '</code>', next: close + run}
+end
+
+# The offset after the tag name that starts at offset at; at itself when no name starts there.
+private fn markdown_tag_name_end(text, at)
+  if !markdown_letter_byte?(markdown_byte(text, at))
+    return at
+  end
+  let i = at + 1
+  let byte = markdown_byte(text, i)
+  while markdown_letter_byte?(byte) or markdown_digit_byte?(byte) or byte == 45
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  return i
+end
+
+# The offset after the attribute (name, or name = value) at offset at, or -1 when none is there.
+private fn markdown_attribute_end(text, at)
+  let byte = markdown_byte(text, at)
+  if !markdown_letter_byte?(byte) and byte != 95 and byte != 58
+    return -1
+  end
+  let i = at + 1
+  set byte = markdown_byte(text, i)
+  while markdown_letter_byte?(byte) or markdown_digit_byte?(byte) or byte == 95 or byte == 46 or byte == 58 or byte == 45
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  let equals = markdown_skip_space(text, i)
+  if markdown_byte(text, equals) != 61
+    return i
+  end
+  let value = markdown_skip_space(text, equals + 1)
+  set byte = markdown_byte(text, value)
+  if byte == 34 or byte == 39
+    return markdown_after(text, slice(text, value, 1), value + 1)
+  end
+  let j = value
+  while byte > 32 and byte != 34 and byte != 39 and byte != 60 and byte != 61 and byte != 62 and byte != 96
+    set j = j + 1
+    set byte = markdown_byte(text, j)
+  end
+  if j == value
+    return -1
+  end
+  return j
+end
+
+# The offset after the open tag at offset at, or -1.
+private fn markdown_open_tag_end(text, at)
+  let i = markdown_tag_name_end(text, at + 1)
+  if i == at + 1
+    return -1
+  end
+  let gap = markdown_skip_space(text, i)
+  let after = markdown_attribute_end(text, gap)
+  while gap > i and after > 0
+    set i = after
+    set gap = markdown_skip_space(text, i)
+    set after = markdown_attribute_end(text, gap)
+  end
+  if markdown_byte(text, gap) == 47
+    set gap = gap + 1
+  end
+  if markdown_byte(text, gap) == 62
+    return gap + 1
+  end
+  return -1
+end
+
+# The offset after the closing tag at offset at, or -1.
+private fn markdown_closing_tag_end(text, at)
+  let name = markdown_tag_name_end(text, at + 2)
+  let i = markdown_skip_space(text, name)
+  if name == at + 2 or markdown_byte(text, i) != 62
+    return -1
+  end
+  return i + 1
+end
+
+# The offset after the raw HTML (tag, comment, processing instruction, declaration or CDATA) at offset at, or -1.
+private fn markdown_html_end(text, at)
+  if Text.starts_with_at?(text, '<!--', at)
+    return markdown_after(text, '-->', at + 2)
+  end
+  if Text.starts_with_at?(text, '<?', at)
+    return markdown_after(text, '?>', at + 2)
+  end
+  if Text.starts_with_at?(text, '<![CDATA[', at)
+    return markdown_after(text, ']]>', at + 9)
+  end
+  if Text.starts_with_at?(text, '<!', at) and markdown_letter_byte?(markdown_byte(text, at + 2))
+    return markdown_after(text, '>', at + 2)
+  end
+  if Text.starts_with_at?(text, '</', at)
+    return markdown_closing_tag_end(text, at)
+  end
+  return markdown_open_tag_end(text, at)
+end
+
+# The offset of the > that ends the <scheme:address> autolink at offset at, or -1.
+private fn markdown_uri_autolink_end(text, at)
+  let i = at + 1
+  let byte = markdown_byte(text, i)
+  if !markdown_letter_byte?(byte)
+    return -1
+  end
+  while markdown_letter_byte?(byte) or markdown_digit_byte?(byte) or byte == 43 or byte == 45 or byte == 46
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  # A scheme is 2 to 32 bytes long.
+  if byte != 58 or i - at < 3 or i - at > 33
+    return -1
+  end
+  set i = i + 1
+  set byte = markdown_byte(text, i)
+  while byte > 32 and byte != 60 and byte != 62
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  if byte != 62
+    return -1
+  end
+  return i
+end
+
+private fn markdown_email_name_byte?(byte)
+  if markdown_letter_byte?(byte) or markdown_digit_byte?(byte)
+    return true
+  end
+  let excluded = byte == 34 or byte == 40 or byte == 41 or byte == 44 or byte == 58 or byte == 59 or byte == 60 or byte == 62 or byte == 64 or (byte >= 91 and byte <= 93)
+  return markdown_punctuation_byte?(byte) and !excluded
+end
+
+# The offset of the > that ends the <name@host> autolink at offset at, or -1.
+private fn markdown_email_autolink_end(text, at)
+  let i = at + 1
+  while markdown_email_name_byte?(markdown_byte(text, i))
+    set i = i + 1
+  end
+  if i == at + 1 or markdown_byte(text, i) != 64
+    return -1
+  end
+  let host = i + 1
+  set i = host
+  let byte = markdown_byte(text, i)
+  while markdown_letter_byte?(byte) or markdown_digit_byte?(byte) or byte == 45 or byte == 46
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  let edges = markdown_byte(text, host) != 45 and markdown_byte(text, host) != 46 and markdown_byte(text, i - 1) != 45 and markdown_byte(text, i - 1) != 46
+  if i == host or byte != 62 or !edges
+    return -1
+  end
+  return i
+end
+
+private fn markdown_autolink_html(href, label)
+  return '<a href="' + markdown_escape(href) + '">' + markdown_escape(label) + '</a>'
+end
+
+# What a < at offset at begins: an autolink, raw HTML, or a literal <.
+private fn markdown_angle(text, at)
+  let uri = markdown_uri_autolink_end(text, at)
+  if uri > 0
+    let address = slice(text, at + 1, uri - at - 1)
+    return {html: markdown_autolink_html(address, address), next: uri + 1}
+  end
+  let email = markdown_email_autolink_end(text, at)
+  if email > 0
+    let mailbox = slice(text, at + 1, email - at - 1)
+    return {html: markdown_autolink_html('mailto:' + mailbox, mailbox), next: email + 1}
+  end
+  let finish = markdown_html_end(text, at)
+  if finish > 0
+    return {html: slice(text, at, finish - at), next: finish}
+  end
+  return {html: '&lt;', next: at + 1}
+end
+
+# The offset of the ] that closes the [ at offset open, or -1. Backslash escapes and code spans hide brackets.
+private fn markdown_bracket_close(text, open)
+  let depth = 0
+  let i = open + 1
+  while i < len(text)
+    let byte = Text.byte_at(text, i)
+    if byte == 92
+      set i = i + 2
+    elsif byte == 96
+      let run = markdown_run_length(text, i, 96)
+      let close = markdown_backtick_close(text, i + run, run)
+      if close < 0
+        set i = i + run
+      else
+        set i = close + run
+      end
+    elsif byte == 93 and depth == 0
+      return i
+    else
+      if byte == 91
+        set depth = depth + 1
+      elsif byte == 93
+        set depth = depth - 1
+      end
+      set i = i + 1
+    end
+  end
+  return -1
+end
+
+# The offset after the link destination at offset at (<in angle brackets>, or bare with balanced parentheses), or -1.
+private fn markdown_destination_end(text, at)
+  let i = at
+  let byte = markdown_byte(text, i)
+  let angle = byte == 60
+  let depth = 0
+  if angle
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  while (angle and byte != 62 and byte != 60 and byte != 10 and byte != -1) or (!angle and byte > 32 and (byte != 41 or depth > 0))
+    if byte == 92 and markdown_punctuation_byte?(markdown_byte(text, i + 1))
+      set i = i + 1
+    elsif byte == 40
+      set depth = depth + 1
+    elsif byte == 41
+      set depth = depth - 1
+    end
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  if angle and byte == 62
+    return i + 1
+  end
+  if angle or depth > 0
+    return -1
+  end
+  return i
+end
+
+# The destination a raw destination names: angle brackets removed and backslash escapes resolved.
+private fn markdown_destination(raw)
+  let inner = raw
+  if markdown_byte(raw, 0) == 60
+    set inner = slice(raw, 1, len(raw) - 2)
+  end
+  return markdown_unescape(inner)
+end
+
+# The offset after the "title", 'title' or (title) at offset at, or -1.
+private fn markdown_title_end(text, at)
+  let close = markdown_byte(text, at)
+  if close == 40
+    set close = 41
+  elsif close != 34 and close != 39
+    return -1
+  end
+  let i = at + 1
+  let byte = markdown_byte(text, i)
+  while byte != close
+    if byte == -1
+      return -1
+    end
+    if byte == 92 and markdown_punctuation_byte?(markdown_byte(text, i + 1))
+      set i = i + 1
+    end
+    set i = i + 1
+    set byte = markdown_byte(text, i)
+  end
+  return i + 1
+end
+
+# The title attribute for the quoted title that spans offsets at to finish.
+private fn markdown_title_attribute(text, at, finish)
+  return ' title="' + markdown_attribute(slice(text, at + 1, finish - at - 2)) + '"'
+end
+
+# The (destination "title") that follows a link text, starting after the ( at offset at.
+private fn markdown_inline_target(text, at)
+  let missing = {found: false, dest: '', title: '', next: at}
+  let start = markdown_skip_space(text, at)
+  let dest_end = markdown_destination_end(text, start)
+  if dest_end < 0
+    return missing
+  end
+  let i = markdown_skip_space(text, dest_end)
+  let title = ''
+  let title_end = markdown_title_end(text, i)
+  if i > dest_end and title_end > 0
+    set title = markdown_title_attribute(text, i, title_end)
+    set i = markdown_skip_space(text, title_end)
+  end
+  if markdown_byte(text, i) != 41
+    return missing
+  end
+  return {found: true, dest: markdown_destination(slice(text, start, dest_end - start)), title: title, next: i + 1}
+end
+
+# A reference label as its lookup key: surrounding whitespace removed, inner whitespace collapsed, ASCII lower case.
+private fn markdown_label_key(label)
+  return Text.lower(Text.squish(label))
+end
+
+# Where the link text that ends just before offset at points: an inline (destination), a [reference], a collapsed []
+# or the text itself as a shortcut reference.
+private fn markdown_link_target(text, at, label, context)
+  if markdown_byte(text, at) == 40
+    let direct = markdown_inline_target(text, at + 1)
+    if direct.found
+      return direct
+    end
+  end
+  let name = label
+  let next = at
+  if markdown_byte(text, at) == 91
+    let close = markdown_bracket_close(text, at)
+    if close > at + 1
+      set name = slice(text, at + 1, close - at - 1)
+    end
+    if close > at
+      set next = close + 1
+    end
+  end
+  let key = markdown_label_key(name)
+  if key == '' or !has?(context.defs, key)
+    return {found: false, dest: '', title: '', next: at}
+  end
+  let entry = context.defs[key]
+  return {found: true, dest: entry.dest, title: entry.title, next: next}
+end
+
+# Rendered inline HTML without its tags: the alt text of an image.
+private fn markdown_plain(html)
+  let out = ''
+  let rest = html
+  let open = find(rest, '<')
+  while open >= 0
+    set out = out + slice(rest, 0, open)
+    let finish = markdown_after(rest, '>', open)
+    if finish < 0
+      return out
+    end
+    set rest = markdown_rest(rest, finish)
+    set open = find(rest, '<')
+  end
+  return out + rest
+end
+
+# The link or image whose [ is at offset open; at is where the construct starts (the ! of an image). A text that
+# has no target, or a link text that itself holds a link, leaves its opening bracket as literal text.
+private fn markdown_link(text, at, open, context)
+  let literal = {html: slice(text, at, open + 1 - at), next: open + 1}
+  let close = markdown_bracket_close(text, open)
+  if close < 0
+    return literal
+  end
+  let label = slice(text, open + 1, close - open - 1)
+  let target = markdown_link_target(text, close + 1, label, context)
+  if !target.found
+    return literal
+  end
+  let body = markdown_inline(label, context)
+  if at < open
+    return {html: '<img src="' + markdown_href(target.dest) + '" alt="' + markdown_plain(body) + '"' + target.title + ' />', next: target.next}
+  end
+  if find(body, '<a href="') >= 0
+    return literal
+  end
+  let link = context.link
+  let href = link(target.dest)
+  if href == nil
+    return {html: body, next: target.next}
+  end
+  return {html: '<a href="' + markdown_href(href) + '"' + target.title + '>' + body + '</a>', next: target.next}
+end
+
+# Whether the byte at offset at is copied to the output unchanged. * and _ are handled before this is asked.
+private fn markdown_plain_byte?(text, at, byte)
+  if byte == 32
+    let after = markdown_byte(text, at + 1)
+    return after != 32 and after != 10
+  end
+  if byte == 33
+    return markdown_byte(text, at + 1) != 91
+  end
+  return byte != 10 and byte != 34 and byte != 38 and byte != 60 and byte != 62 and byte != 91 and byte != 92 and byte != 96
+end
+
+# The HTML for the construct at offset at and the offset after it.
+private fn markdown_inline_at(text, at, context)
+  let byte = Text.byte_at(text, at)
+  if byte == 92
+    let after = markdown_byte(text, at + 1)
+    if after == 10
+      return {html: '<br />' + "\n", next: at + 2}
+    end
+    if markdown_punctuation_byte?(after)
+      return {html: markdown_escape(slice(text, at + 1, 1)), next: at + 2}
+    end
+    return {html: slice(text, at, 1), next: at + 1}
+  end
+  if byte == 96
+    return markdown_code_span(text, at)
+  end
+  if byte == 91
+    return markdown_link(text, at, at, context)
+  end
+  if byte == 33
+    return markdown_link(text, at, at + 1, context)
+  end
+  if byte == 60
+    return markdown_angle(text, at)
+  end
+  if byte == 38
+    let width = markdown_entity_length(text, at)
+    if width == 0
+      return {html: '&amp;', next: at + 1}
+    end
+    return {html: slice(text, at, width), next: at + width}
+  end
+  if byte == 62 or byte == 34
+    return {html: markdown_escape(slice(text, at, 1)), next: at + 1}
+  end
+  # Spaces or a line end. Two or more spaces before a line end are a hard break; fewer are dropped.
+  let line_end = at + markdown_run_length(text, at, 32)
+  if markdown_byte(text, line_end) != 10
+    return {html: slice(text, at, line_end - at), next: line_end}
+  end
+  if line_end - at >= 2
+    return {html: '<br />' + "\n", next: line_end + 1}
+  end
+  return {html: "\n", next: line_end + 1}
+end
+
+private fn markdown_text_token(html)
+  return {html: html, mark: 0, left: 0, total: 0, opens: false, closes: false, both: false}
+end
+
+# The run of `run` * or _ bytes at offset at as a delimiter: whether it can open or close emphasis is decided by
+# the bytes on either side (CommonMark left- and right-flanking runs).
+private fn markdown_delimiter(text, at, run, mark)
+  let before = markdown_byte(text, at - 1)
+  let after = markdown_byte(text, at + run)
+  let space_before = before == -1 or before == 32 or before == 9 or before == 10
+  let space_after = after == -1 or after == 32 or after == 9 or after == 10
+  let punct_before = markdown_punctuation_byte?(before)
+  let punct_after = markdown_punctuation_byte?(after)
+  let left = !space_after and (!punct_after or space_before or punct_before)
+  let right = !space_before and (!punct_before or space_after or punct_after)
+  let opens = left
+  let closes = right
+  if mark == 95
+    set opens = left and (!right or punct_before)
+    set closes = right and (!left or punct_after)
+  end
+  return {html: '', mark: mark, left: run, total: run, opens: opens, closes: closes, both: opens and closes}
+end
+
+private fn markdown_delimiter_with(token, left, closes)
+  return {html: '', mark: token.mark, left: left, total: token.total, opens: token.opens, closes: closes, both: token.both}
+end
+
+# Tokens from..to-1 as HTML; a delimiter that was never matched is literal text.
+private fn markdown_tokens_html(tokens, from, to)
+  let out = ''
+  let i = from
+  while i < to
+    let token = tokens[i]
+    if token.mark == 42
+      set out = out + Text.repeat('*', token.left)
+    elsif token.mark == 95
+      set out = out + Text.repeat('_', token.left)
+    else
+      set out = out + token.html
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+# The first delimiter at or after from that can still close emphasis, or -1.
+private fn markdown_next_closer(tokens, from)
+  let i = from
+  while i < len(tokens)
+    if tokens[i].closes and tokens[i].left > 0
+      return i
+    end
+    set i = i + 1
+  end
+  return -1
+end
+
+# The nearest delimiter before `closer` that opens emphasis with it, or -1. When either run can both open and close,
+# the two original lengths must not add up to a multiple of three unless both are multiples of three.
+private fn markdown_opener_for(tokens, closer)
+  let close = tokens[closer]
+  let i = closer - 1
+  while i >= 0
+    let open = tokens[i]
+    if open.opens and open.left > 0 and open.mark == close.mark
+      let third = (open.both or close.both) and (open.total + close.total) % 3 == 0 and (open.total % 3 != 0 or close.total % 3 != 0)
+      if !third
+        return i
+      end
+    end
+    set i = i - 1
+  end
+  return -1
+end
+
+# The tokens with tokens[opener]..tokens[closer] replaced by one emphasis element; each run gives up one byte for
+# <em>, two for <strong>, and keeps what is left.
+private fn markdown_wrap_emphasis(tokens, opener, closer)
+  let open = tokens[opener]
+  let close = tokens[closer]
+  let used = 1
+  let tag = 'em'
+  if open.left >= 2 and close.left >= 2
+    set used = 2
+    set tag = 'strong'
+  end
+  let out = []
+  let i = 0
+  while i < opener
+    set out = push(out, tokens[i])
+    set i = i + 1
+  end
+  if open.left > used
+    set out = push(out, markdown_delimiter_with(open, open.left - used, open.closes))
+  end
+  set out = push(out, markdown_text_token('<' + tag + '>' + markdown_tokens_html(tokens, opener + 1, closer) + '</' + tag + '>'))
+  if close.left > used
+    set out = push(out, markdown_delimiter_with(close, close.left - used, true))
+  end
+  set i = closer + 1
+  while i < len(tokens)
+    set out = push(out, tokens[i])
+    set i = i + 1
+  end
+  return out
+end
+
+# The tokens with tokens[at] no longer able to close emphasis.
+private fn markdown_without_closer(tokens, at)
+  let out = []
+  let i = 0
+  while i < len(tokens)
+    if i == at
+      set out = push(out, markdown_delimiter_with(tokens[i], tokens[i].left, false))
+    else
+      set out = push(out, tokens[i])
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+# Emphasis by the CommonMark delimiter rules: closers are taken left to right, each with its nearest opener.
+private fn markdown_emphasis(tokens)
+  let items = tokens
+  let closer = markdown_next_closer(items, 0)
+  while closer >= 0
+    let opener = markdown_opener_for(items, closer)
+    if opener < 0
+      set items = markdown_without_closer(items, closer)
+      set closer = markdown_next_closer(items, closer + 1)
+    else
+      set items = markdown_wrap_emphasis(items, opener, closer)
+      set closer = markdown_next_closer(items, opener)
+    end
+  end
+  return markdown_tokens_html(items, 0, len(items))
+end
+
+# The inline content of a paragraph, heading or table cell as HTML.
+private fn markdown_inline(text, context)
+  let tokens = []
+  let piece = ''
+  let from = 0
+  let i = 0
+  while i < len(text)
+    let byte = Text.byte_at(text, i)
+    if byte == 42 or byte == 95
+      let run = markdown_run_length(text, i, byte)
+      set tokens = push(tokens, markdown_text_token(piece + slice(text, from, i - from)))
+      set tokens = push(tokens, markdown_delimiter(text, i, run, byte))
+      set piece = ''
+      set i = i + run
+      set from = i
+    elsif markdown_plain_byte?(text, i, byte)
+      set i = i + 1
+    else
+      let part = markdown_inline_at(text, i, context)
+      set piece = piece + slice(text, from, i - from) + part.html
+      set i = part.next
+      set from = i
+    end
+  end
+  return markdown_emphasis(push(tokens, markdown_text_token(piece + slice(text, from, i - from))))
+end
+
+# ---- blocks ----
+
+private fn markdown_block(kind, html, next, context)
+  return {kind: kind, html: html, next: next, context: context}
+end
+
+private fn markdown_thematic_break?(line)
+  let text = trim(line)
+  let mark = markdown_byte(text, 0)
+  if markdown_indent(line) > 3 or (mark != 42 and mark != 45 and mark != 95)
+    return false
+  end
+  let marks = 0
+  let i = 0
+  while i < len(text)
+    let byte = Text.byte_at(text, i)
+    if byte == mark
+      set marks = marks + 1
+    elsif !markdown_space_byte?(byte)
+      return false
+    end
+    set i = i + 1
+  end
+  return marks >= 3
+end
+
+# 1 to 6 for an ATX heading line, otherwise 0.
+private fn markdown_heading_level(line)
+  let text = markdown_lstrip(line)
+  let level = markdown_run_length(text, 0, 35)
+  let after = markdown_byte(text, level)
+  if markdown_indent(line) > 3 or level < 1 or level > 6 or (after != -1 and !markdown_space_byte?(after))
+    return 0
+  end
+  return level
+end
+
+# The content of an ATX heading line, without the opening run and without a closing run of #.
+private fn markdown_heading_text(line, level)
+  let body = trim(markdown_rest(markdown_lstrip(line), level))
+  let cut = len(body)
+  while markdown_byte(body, cut - 1) == 35
+    set cut = cut - 1
+  end
+  if cut == 0
+    return ''
+  end
+  if cut < len(body) and markdown_space_byte?(markdown_byte(body, cut - 1))
+    return trim(slice(body, 0, cut))
+  end
+  return body
+end
+
+# 1 for a setext underline of =, 2 for one of -, otherwise 0.
+private fn markdown_setext_level(line)
+  let text = trim(line)
+  let mark = markdown_byte(text, 0)
+  if markdown_indent(line) > 3 or (mark != 61 and mark != 45) or markdown_run_length(text, 0, mark) != len(text)
+    return 0
+  end
+  if mark == 61
+    return 1
+  end
+  return 2
+end
+
+# The id of a heading whose source text is text: ASCII letters lower-cased, digits kept, and each run of other bytes
+# written as one '-', with no '-' at either end.
+private fn markdown_heading_id(text)
+  let lowered = Text.lower(text)
+  let out = ''
+  let dash = false
+  let i = 0
+  while i < len(lowered)
+    let byte = Text.byte_at(lowered, i)
+    if markdown_letter_byte?(byte) or markdown_digit_byte?(byte)
+      if dash and out != ''
+        set out = out + '-'
+      end
+      set out = out + slice(lowered, i, 1)
+      set dash = false
+    else
+      set dash = true
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn markdown_heading_html(level, text, context)
+  let digit = slice('123456', level - 1, 1)
+  let open = '<h' + digit + '>'
+  if context.heading_ids
+    set open = '<h' + digit + ' id="' + markdown_heading_id(text) + '">'
+  end
+  return open + markdown_inline(text, context) + '</h' + digit + '>' + "\n"
+end
+
+# The code fence that the line opens as {mark, length, info}; length 0 when it opens none.
+private fn markdown_fence(line)
+  let none = {mark: 0, length: 0, info: ''}
+  let text = markdown_lstrip(line)
+  let mark = markdown_byte(text, 0)
+  if markdown_indent(line) > 3 or (mark != 96 and mark != 126)
+    return none
+  end
+  let length = markdown_run_length(text, 0, mark)
+  let info = trim(markdown_rest(text, length))
+  if length < 3 or (mark == 96 and find(info, '`') >= 0)
+    return none
+  end
+  return {mark: mark, length: length, info: info}
+end
+
+private fn markdown_fence_close?(line, fence)
+  let text = trim(line)
+  let run = markdown_run_length(text, 0, fence.mark)
+  return markdown_indent(line) <= 3 and run >= fence.length and run == len(text)
+end
+
+private fn markdown_fenced_code(lines, at, fence, context)
+  let indent = markdown_indent(lines[at])
+  let body = ''
+  let i = at + 1
+  while i < len(lines) and !markdown_fence_close?(lines[i], fence)
+    set body = body + markdown_escape(markdown_drop_columns(lines[i], indent)) + "\n"
+    set i = i + 1
+  end
+  let language = ''
+  let words = Text.words(fence.info)
+  if len(words) > 0
+    set language = ' class="language-' + markdown_attribute(words[0]) + '"'
+  end
+  return markdown_block('block', '<pre><code' + language + '>' + body + '</code></pre>' + "\n", i + 1, context)
+end
+
+private fn markdown_indented_code(lines, at, context)
+  let body = ''
+  let blanks = ''
+  let finish = at
+  let i = at
+  while i < len(lines) and (markdown_blank?(lines[i]) or markdown_indent(lines[i]) > 3)
+    let text = markdown_drop_columns(lines[i], 4)
+    if markdown_blank?(lines[i])
+      set blanks = blanks + text + "\n"
+    else
+      set body = body + blanks + markdown_escape(text) + "\n"
+      set blanks = ''
+      set finish = i + 1
+    end
+    set i = i + 1
+  end
+  return markdown_block('block', '<pre><code>' + body + '</code></pre>' + "\n", finish, context)
+end
+
+private fn markdown_html_block_names()
+  return ' address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul '
+end
+
+# Whether the text is one complete open or closing tag and nothing else.
+private fn markdown_only_tag?(text)
+  let finish = markdown_open_tag_end(text, 0)
+  if markdown_byte(text, 1) == 47
+    set finish = markdown_closing_tag_end(text, 0)
+  end
+  return finish > 0 and trim(markdown_rest(text, finish)) == ''
+end
+
+# How the HTML block that the text starts is closed: the marker that ends it, "\n" for "before the next blank line",
+# or '' when the text starts no HTML block (CommonMark start conditions 1 to 7; a paragraph is not interrupted by 7).
+private fn markdown_html_block_close(text, interrupting)
+  if markdown_byte(text, 0) != 60
+    return ''
+  end
+  if starts_with?(text, '<!--')
+    return '-->'
+  end
+  if starts_with?(text, '<?')
+    return '?>'
+  end
+  if starts_with?(text, '<![CDATA[')
+    return ']]>'
+  end
+  if starts_with?(text, '<!') and markdown_letter_byte?(markdown_byte(text, 2))
+    return '>'
+  end
+  let closing = markdown_byte(text, 1) == 47
+  let start = 1
+  if closing
+    set start = 2
+  end
+  let finish = markdown_tag_name_end(text, start)
+  let name = ' ' + Text.lower(slice(text, start, finish - start)) + ' '
+  let after = markdown_byte(text, finish)
+  let bounded = after == -1 or after == 62 or markdown_space_byte?(after)
+  if !closing and bounded and find(' pre script style textarea ', name) >= 0
+    return '</' + trim(name) + '>'
+  end
+  if (bounded or Text.starts_with_at?(text, '/>', finish)) and find(markdown_html_block_names(), name) >= 0
+    return "\n"
+  end
+  if !interrupting and markdown_only_tag?(text)
+    return "\n"
+  end
+  return ''
+end
+
+# Raw HTML lines, copied as written up to the closing marker's line or to the line before a blank one.
+private fn markdown_html_block(lines, at, close, context)
+  let html = ''
+  let i = at
+  let open = true
+  while open and i < len(lines)
+    if close == "\n"
+      set open = !markdown_blank?(lines[i])
+    end
+    if open
+      set html = html + lines[i] + "\n"
+      set open = close == "\n" or find(Text.lower(lines[i]), close) < 0
+      set i = i + 1
+    end
+  end
+  return markdown_block('block', html, i, context)
+end
+
+# The list marker that opens the line as {width, ordered, mark, start, blank, text}: width is the column where the
+# item's content starts (0 when the line opens no item), mark the bullet or the delimiter after the number, start
+# the number without leading zeros, blank whether nothing follows the marker, text the content on the marker's line.
+private fn markdown_list_marker(line)
+  let none = {width: 0, ordered: false, mark: 0, start: '', blank: true, text: ''}
+  let indent = markdown_indent(line)
+  let text = markdown_lstrip(line)
+  if indent > 3 or markdown_thematic_break?(line)
+    return none
+  end
+  let digits = 0
+  while markdown_digit_byte?(markdown_byte(text, digits))
+    set digits = digits + 1
+  end
+  let mark = markdown_byte(text, digits)
+  let ordered = digits > 0
+  if digits > 9 or (ordered and mark != 46 and mark != 41) or (!ordered and mark != 45 and mark != 43 and mark != 42)
+    return none
+  end
+  let rest = markdown_rest(text, digits + 1)
+  if rest != '' and !markdown_space_byte?(markdown_byte(rest, 0))
+    return none
+  end
+  let blank = markdown_blank?(rest)
+  let gap = markdown_indent(rest)
+  if blank or gap > 4
+    set gap = 1
+  end
+  let zeros = 0
+  while zeros < digits - 1 and markdown_byte(text, zeros) == 48
+    set zeros = zeros + 1
+  end
+  return {width: indent + digits + 1 + gap, ordered: ordered, mark: mark, start: slice(text, zeros, digits - zeros), blank: blank, text: markdown_drop_columns(rest, gap)}
+end
+
+# The index of the next item of the same list (same bullet, or same delimiter after the number) at or after from,
+# blank lines skipped; -1 when the next line with text is not one.
+private fn markdown_sibling_at(lines, from, marker)
+  let i = from
+  while i < len(lines) and markdown_blank?(lines[i])
+    set i = i + 1
+  end
+  if i == len(lines)
+    return -1
+  end
+  let other = markdown_list_marker(lines[i])
+  if other.width > 0 and other.ordered == marker.ordered and other.mark == marker.mark
+    return i
+  end
+  return -1
+end
+
+# Whether a container's lines end in paragraph text, so that an unprefixed line can continue it.
+private fn markdown_ends_in_paragraph?(lines)
+  let fence = markdown_fence('')
+  let paragraph = false
+  for line in lines
+    if fence.length > 0
+      set paragraph = false
+      if markdown_fence_close?(line, fence)
+        set fence = markdown_fence('')
+      end
+    else
+      set fence = markdown_fence(line)
+      set paragraph = fence.length == 0 and !markdown_blank?(line) and !markdown_thematic_break?(line) and markdown_heading_level(line) == 0 and markdown_html_block_close(markdown_lstrip(line), true) == ''
+    end
+  end
+  return paragraph
+end
+
+# Whether lines[at] may end the paragraph before it by starting a block of its own.
+private fn markdown_interrupts?(lines, at)
+  let line = lines[at]
+  if markdown_indent(line) > 3
+    return false
+  end
+  let text = markdown_lstrip(line)
+  if markdown_thematic_break?(line) or markdown_heading_level(line) > 0 or markdown_fence(line).length > 0 or markdown_byte(text, 0) == 62
+    return true
+  end
+  if markdown_html_block_close(text, true) != ''
+    return true
+  end
+  let marker = markdown_list_marker(line)
+  if marker.width > 0 and !marker.blank and (!marker.ordered or marker.start == '1')
+    return true
+  end
+  return markdown_table_at?(lines, at)
+end
+
+# Whether lines[at], written without its container's prefix, lazily continues the paragraph that ends `inner`.
+private fn markdown_lazy_line?(inner, lines, at)
+  return !markdown_blank?(lines[at]) and !markdown_interrupts?(lines, at) and markdown_ends_in_paragraph?(inner)
+end
+
+private fn markdown_block_quote(lines, at, context)
+  let inner = []
+  let i = at
+  let open = true
+  while open and i < len(lines)
+    let text = markdown_lstrip(lines[i])
+    if markdown_indent(lines[i]) <= 3 and markdown_byte(text, 0) == 62
+      if markdown_byte(text, 1) == 32
+        set inner = push(inner, markdown_rest(text, 2))
+      else
+        set inner = push(inner, markdown_rest(text, 1))
+      end
+      set i = i + 1
+    elsif markdown_lazy_line?(inner, lines, i)
+      set inner = push(inner, lines[i])
+      set i = i + 1
+    else
+      set open = false
+    end
+  end
+  let body = markdown_blocks(inner, context)
+  return markdown_block('block', '<blockquote>' + "\n" + markdown_blocks_html(body.blocks) + '</blockquote>' + "\n", i, body.context)
+end
+
+# The lines of the list item that starts at lines[at], without the item's indentation, and the index after its last
+# line with text. Blank lines stay inside the item only when indented content follows them.
+private fn markdown_list_item(lines, at, marker)
+  let inner = [marker.text]
+  let finish = at + 1
+  let i = at + 1
+  # An item may begin with at most one blank line.
+  let open = !marker.blank or i == len(lines) or !markdown_blank?(lines[i])
+  while open and i < len(lines)
+    if markdown_blank?(lines[i])
+      set i = i + 1
+    elsif markdown_indent(lines[i]) >= marker.width
+      while finish < i
+        set inner = push(inner, '')
+        set finish = finish + 1
+      end
+      set inner = push(inner, markdown_drop_columns(lines[i], marker.width))
+      set i = i + 1
+      set finish = i
+    elsif finish == i and markdown_sibling_at(lines, i, marker) != i and markdown_lazy_line?(inner, lines, i)
+      set inner = push(inner, lines[i])
+      set i = i + 1
+      set finish = i
+    else
+      set open = false
+    end
+  end
+  return {lines: inner, next: finish}
+end
+
+# One list item. In a tight list a paragraph is written without its <p> element.
+private fn markdown_item_html(blocks, tight)
+  let out = '<li>'
+  let i = 0
+  while i < len(blocks)
+    if tight and blocks[i].kind == 'paragraph'
+      set out = out + blocks[i].html
+      if i + 1 < len(blocks)
+        set out = out + "\n"
+      end
+    else
+      if i == 0
+        set out = out + "\n"
+      end
+      set out = out + markdown_block_html(blocks[i])
+    end
+    set i = i + 1
+  end
+  return out + '</li>' + "\n"
+end
+
+# A list is loose when a blank line separates two of its items, or two blocks directly inside one item.
+private fn markdown_list(lines, at, first, context)
+  let items = []
+  let known = context
+  let loose = false
+  let i = at
+  let finish = at
+  while i >= 0
+    let item = markdown_list_item(lines, i, markdown_list_marker(lines[i]))
+    let body = markdown_blocks(item.lines, known)
+    set known = body.context
+    set items = push(items, body.blocks)
+    set finish = item.next
+    set i = markdown_sibling_at(lines, finish, first)
+    set loose = loose or body.spaced or i > finish
+  end
+  let html = ''
+  for blocks in items
+    set html = html + markdown_item_html(blocks, !loose)
+  end
+  let open = '<ul>'
+  let close = '</ul>'
+  if first.ordered
+    set open = '<ol>'
+    set close = '</ol>'
+    if first.start != '1'
+      set open = '<ol start="' + first.start + '">'
+    end
+  end
+  return markdown_block('block', open + "\n" + html + close + "\n", finish, known)
+end
+
+# The cells of a table row: split at each | that is not written \|, without the outer pipes, each cell trimmed.
+private fn markdown_table_cells(line)
+  let text = trim(line)
+  if markdown_byte(text, 0) == 124
+    set text = markdown_rest(text, 1)
+  end
+  let cells = []
+  let cell = ''
+  let from = 0
+  let i = 0
+  while i < len(text)
+    let byte = Text.byte_at(text, i)
+    if byte == 92 and markdown_byte(text, i + 1) == 124
+      set cell = cell + slice(text, from, i - from) + '|'
+      set i = i + 2
+      set from = i
+    elsif byte == 124
+      set cells = push(cells, trim(cell + slice(text, from, i - from)))
+      set cell = ''
+      set i = i + 1
+      set from = i
+    else
+      set i = i + 1
+    end
+  end
+  let tail = trim(cell + slice(text, from, i - from))
+  if tail != ''
+    set cells = push(cells, tail)
+  end
+  return cells
+end
+
+# The column alignments of a delimiter row ('', 'left', 'center' or 'right' per column); [] when the line is not one.
+private fn markdown_table_alignments(line)
+  let out = []
+  for cell in markdown_table_cells(line)
+    let dashes = cell
+    let left = markdown_byte(dashes, 0) == 58
+    if left
+      set dashes = markdown_rest(dashes, 1)
+    end
+    let right = markdown_byte(dashes, len(dashes) - 1) == 58
+    if right
+      set dashes = slice(dashes, 0, len(dashes) - 1)
+    end
+    if dashes == '' or markdown_run_length(dashes, 0, 45) != len(dashes)
+      return []
+    end
+    if left and right
+      set out = push(out, 'center')
+    elsif left
+      set out = push(out, 'left')
+    elsif right
+      set out = push(out, 'right')
+    else
+      set out = push(out, '')
+    end
+  end
+  return out
+end
+
+# Whether lines[at] is a table header row: it and the delimiter row under it hold a pipe and as many cells.
+private fn markdown_table_at?(lines, at)
+  if at + 1 >= len(lines) or find(lines[at], '|') < 0 or find(lines[at + 1], '|') < 0 or markdown_indent(lines[at + 1]) > 3
+    return false
+  end
+  let columns = len(markdown_table_alignments(lines[at + 1]))
+  return columns > 0 and columns == len(markdown_table_cells(lines[at]))
+end
+
+# One table row of exactly as many cells as the header: missing cells are empty, extra cells are dropped.
+private fn markdown_table_row(cells, alignments, tag, context)
+  let out = '<tr>' + "\n"
+  let i = 0
+  while i < len(alignments)
+    let open = '<' + tag + '>'
+    if alignments[i] != ''
+      set open = '<' + tag + ' align="' + alignments[i] + '">'
+    end
+    let cell = ''
+    if i < len(cells)
+      set cell = markdown_inline(cells[i], context)
+    end
+    set out = out + open + cell + '</' + tag + '>' + "\n"
+    set i = i + 1
+  end
+  return out + '</tr>' + "\n"
+end
+
+private fn markdown_table(lines, at, context)
+  let alignments = markdown_table_alignments(lines[at + 1])
+  let html = '<table>' + "\n" + '<thead>' + "\n" + markdown_table_row(markdown_table_cells(lines[at]), alignments, 'th', context) + '</thead>' + "\n"
+  let body = ''
+  let i = at + 2
+  while i < len(lines) and !markdown_blank?(lines[i]) and !markdown_interrupts?(lines, i)
+    set body = body + markdown_table_row(markdown_table_cells(lines[i]), alignments, 'td', context)
+    set i = i + 1
+  end
+  if body != ''
+    set html = html + '<tbody>' + "\n" + body + '</tbody>' + "\n"
+  end
+  return markdown_block('block', html + '</table>' + "\n", i, context)
+end
+
+# The link reference definition `[label]: destination "title"` written on one line, as {found, key, dest, title}.
+private fn markdown_definition(line)
+  let missing = {found: false, key: '', dest: '', title: ''}
+  let text = trim(line)
+  let close = markdown_bracket_close(text, 0)
+  if markdown_byte(text, 0) != 91 or close < 0 or markdown_byte(text, close + 1) != 58
+    return missing
+  end
+  let key = markdown_label_key(slice(text, 1, close - 1))
+  let start = markdown_skip_space(text, close + 2)
+  let dest_end = markdown_destination_end(text, start)
+  if key == '' or dest_end <= start
+    return missing
+  end
+  let title = ''
+  let title_start = markdown_skip_space(text, dest_end)
+  if title_start < len(text)
+    if title_start == dest_end or markdown_title_end(text, title_start) != len(text)
+      return missing
+    end
+    set title = markdown_title_attribute(text, title_start, len(text))
+  end
+  return {found: true, key: key, dest: markdown_destination(slice(text, start, dest_end - start)), title: title}
+end
+
+# A paragraph: the lines up to a blank line or a block that may interrupt it. A setext underline makes the lines
+# above it a heading.
+private fn markdown_paragraph(lines, at, context)
+  let text = markdown_lstrip(lines[at])
+  let i = at + 1
+  while i < len(lines) and !markdown_blank?(lines[i]) and markdown_setext_level(lines[i]) == 0 and !markdown_interrupts?(lines, i)
+    set text = text + "\n" + markdown_lstrip(lines[i])
+    set i = i + 1
+  end
+  if i < len(lines) and markdown_setext_level(lines[i]) > 0
+    return markdown_block('block', markdown_heading_html(markdown_setext_level(lines[i]), trim(text), context), i + 1, context)
+  end
+  return markdown_block('paragraph', markdown_inline(trim(text), context), i, context)
+end
+
+# The block that starts at lines[at] (a line with text) as {kind, html, next, context}. kind is 'paragraph' (html is
+# the inline content, wrapped by the caller), 'definition' (no output; context gains the definition) or 'block'.
+private fn markdown_block_at(lines, at, context)
+  let line = lines[at]
+  if markdown_indent(line) > 3
+    return markdown_indented_code(lines, at, context)
+  end
+  let fence = markdown_fence(line)
+  if fence.length > 0
+    return markdown_fenced_code(lines, at, fence, context)
+  end
+  if markdown_thematic_break?(line)
+    return markdown_block('block', '<hr />' + "\n", at + 1, context)
+  end
+  let level = markdown_heading_level(line)
+  if level > 0
+    return markdown_block('block', markdown_heading_html(level, markdown_heading_text(line, level), context), at + 1, context)
+  end
+  let text = markdown_lstrip(line)
+  if markdown_byte(text, 0) == 62
+    return markdown_block_quote(lines, at, context)
+  end
+  let close = markdown_html_block_close(text, false)
+  if close != ''
+    return markdown_html_block(lines, at, close, context)
+  end
+  let marker = markdown_list_marker(line)
+  if marker.width > 0
+    return markdown_list(lines, at, marker, context)
+  end
+  if markdown_table_at?(lines, at)
+    return markdown_table(lines, at, context)
+  end
+  let definition = markdown_definition(line)
+  if definition.found and has?(context.defs, definition.key)
+    return markdown_block('definition', '', at + 1, context)
+  end
+  if definition.found
+    let raw_defs = context.defs
+    let link = context.link
+    let hids = context.heading_ids
+    set context = {...context, defs: {}}
+    let defs = put(raw_defs, definition.key, {dest: definition.dest, title: definition.title})
+    return markdown_block('definition', '', at + 1, {defs: defs, link: link, heading_ids: hids})
+  end
+  return markdown_paragraph(lines, at, context)
+end
+
+private fn markdown_block_html(block)
+  if block.kind == 'paragraph'
+    return '<p>' + block.html + '</p>' + "\n"
+  end
+  return block.html
+end
+
+private fn markdown_blocks_html(blocks)
+  let out = ''
+  for block in blocks
+    set out = out + markdown_block_html(block)
+  end
+  return out
+end
+
+# The blocks of a document or of one container's content as {blocks, context, spaced}: context carries the
+# definitions known after these lines, spaced is whether a blank line separates two of the blocks.
+private fn markdown_blocks(lines, context)
+  let blocks = []
+  let known = context
+  let spaced = false
+  let gap = false
+  let i = 0
+  while i < len(lines)
+    if markdown_blank?(lines[i])
+      set gap = len(blocks) > 0
+      set i = i + 1
+    else
+      let block = markdown_block_at(lines, i, known)
+      set known = block.context
+      set i = block.next
+      if block.kind != 'definition'
+        set spaced = spaced or gap
+        set gap = false
+        set blocks = push(blocks, block)
+      end
+    end
+  end
+  return {blocks: blocks, context: known, spaced: spaced}
+end
+
+# The link callable of a text rendered without one: every destination is its own href.
+private fn markdown_same_link(destination)
+  return destination
+end
+
+# The rendering context: defs maps each reference label key to its {dest, title}; link is the link callable;
+# heading_ids is whether headings carry an id. Link reference definitions may follow their use, so
+# a text that can hold one (it has "]:") is read twice: once to collect the definitions, once to render with all of
+# them known.
+private fn markdown_document_html(text, link, heading_ids)
+  let lines = split(Text.replace(Text.replace(text, "\r\n", "\n"), "\r", "\n"), "\n")
+  let context = {defs: {}, link: link, heading_ids: heading_ids}
+  if find(text, ']:') >= 0
+    set context = markdown_blocks(lines, context).context
+  end
+  return markdown_blocks_html(markdown_blocks(lines, context).blocks)
+end
+
+# The value of an option, or fallback when options does not name it.
+private fn markdown_option(options, name, fallback)
+  if has?(options, name)
+    return options[name]
+  end
+  return fallback
+end
+
+module Markdown
+  exposes to_html, to_html_with forms: [:qualified, :dotted]
+  # The HTML for a Markdown text: a String of block elements, each ended by a line end, '' for a text without
+  # content. Every text is valid Markdown, so there is no failure to report and no Result. The same text always
+  # gives the same HTML; nothing outside the text is read.
+  fn to_html(text)
+    return markdown_document_html(text, markdown_same_link, false)
+  end
+
+  # Markdown.to_html with options, each optional:
+  #   link: a callable given the destination of every inline or reference link (backslash escapes resolved) that
+  #     answers the href to write, or nil to write the link's text without a link. Images and autolinks are not given.
+  #   heading_ids: true gives every heading id="SLUG", the heading's source text in ASCII lower case with each run
+  #     of other bytes written as one '-' and no '-' at either end.
+  fn to_html_with(text, options)
+    return markdown_document_html(text, markdown_option(options, 'link', markdown_same_link), markdown_option(options, 'heading_ids', false))
+  end
+end

@@ -1,0 +1,43 @@
+spec 'parallel streams use bounded worker-backed map filter each and through stages'
+  expect stdout "7,9,11,13\n4\n2\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Streams' exposing: [map, filter, each, through, collect, unordered, resequence] forms: [:dotted]
+
+fn ParallelStreamDouble(value)
+  sleep 2
+  return value * 2
+end
+
+fn ParallelStreamOverFour(value)
+  return value > 4
+end
+
+fn ParallelStreamObserve(value)
+  return value
+end
+
+worker ParallelStreamAddOne(value)
+  sleep 1
+  return value + 1
+end
+
+program
+  let Additions = Jobs.define(
+    'ParallelStreamSpecAdditions',
+    ParallelStreamAddOne,
+    count: 2,
+    capacity: 8,
+    result_capacity: 2
+  )
+  let values = [1, 2, 3, 4, 5, 6]
+    .map(ParallelStreamDouble, workers: 2)
+    .filter(ParallelStreamOverFour, workers: 2)
+    .through(Additions)
+    .collect()
+  says join(values, ',')
+  says values.each(ParallelStreamObserve, workers: 2)
+  says Additions.status().result_capacity
+  says Additions.stop()
+end

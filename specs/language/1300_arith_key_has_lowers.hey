@@ -1,0 +1,24 @@
+spec 'has with an arithmetic key lowers instead of refusing the whole program'
+  expect stdout "true\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\n"
+end
+
+# The has? key ladder now ends in an unconditional i64 tail instead of returning NULL and refusing the whole program; do NOT widen hey_llvm_i64_index_expr? to `/` or `%` -- it is shared with the S3 licensed in-place store and pinned byte-for-byte across both emitters.
+program
+  # (1) THE REPRODUCER: modulo in key position.
+  let a = [1, 2, 3]
+  let i = 33
+  says has?(a, i % 32)
+  says has?(a, i % 3 + 30)
+
+  # (2) Sibling spellings, including the `+` form, which takes the boxed catch-all arm.
+  let j = 1
+  says has?(a, j + 1)
+  says has?(a, j + 9)
+
+  # (3) DIVISION, the other operator the shared index predicate refuses.
+  says has?(a, i / 17)
+
+  # (4) Control: the tail did not swallow the statically-known has_index_i64 / has_key_i64 routes.
+  says has?(a, 0)
+  says has?({z: 1}, 'q')
+end

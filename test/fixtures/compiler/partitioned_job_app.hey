@@ -1,0 +1,35 @@
+import 'stdlib:Jobs'
+fn PartitionKey(message)
+  return message.key
+end
+
+worker PartitionHandler(message)
+  sleep message.delay_ms
+  return message.value
+end
+
+program
+  let Work = Jobs.define(
+    'PartitionedProduct',
+    PartitionHandler,
+    count: 4,
+    capacity: 16,
+    result_capacity: 16,
+    partition_by: PartitionKey,
+    partitions: 4
+  )
+
+  let receipts = []
+  let value = 0
+  for key in ['a', 'b', 'c', 'd']
+    set value = value + 1
+    set receipts = [...receipts, Work.enqueue({key: key, value: value, delay_ms: 10})]
+  end
+  let values = []
+  for receipt in receipts
+    set values = [...values, Jobs.result(Work, receipt, 1000).value]
+  end
+  says join(values, ',')
+  says join(Work.status().partition_enqueued, ',')
+  Work.stop()
+end

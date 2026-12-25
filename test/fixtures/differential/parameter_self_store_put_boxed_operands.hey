@@ -1,0 +1,43 @@
+# A parameter rebound by its own put, `set env = put(env, key, value)`, may
+# take the receiver it owns. The key and value are whatever their types say:
+# a String key stays a String key whether it arrives as a parameter, a field
+# read, or a call result held for the statement. Only a key and value proven
+# to be Int may use the integer-indexed put.
+
+fn add(env, key, value)
+  set env = put(env, key, value)
+  return env
+end
+
+fn describe(node)
+  return 'type-' + node.name
+end
+
+fn collect(body, idx, env)
+  if idx >= len(body)
+    return env
+  end
+  let node = body[idx]
+  if node.kind == 'let'
+    set env = put(env, node.name, describe(node))
+  end
+  return collect(body, idx + 1, env)
+end
+
+fn set_slot(slots, at, value)
+  set slots = put(slots, at, value)
+  return slots
+end
+
+program
+  let single = add({}, 'a', 'type-a')
+  says single.a
+  let body = [{kind: 'let', name: 'a'}, {kind: 'expr', name: 'b'}, {kind: 'let', name: 'c'}]
+  let env = collect(body, 0, {})
+  says env.a
+  says env.c
+  says len(keys(env))
+  let slots = set_slot([1, 2, 3], 1, 20)
+  says slots[1]
+  says len(slots)
+end

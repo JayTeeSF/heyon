@@ -1,0 +1,28 @@
+# Parking-table lost-wakeup liveness: the failure mode is a hang, so run this under a time limit and repeatedly; the 200 contended joins are the point and `joined=200` is the only correct output.
+
+actor worker(id)
+  state seen = 0
+  receive msg
+  if msg == 'stop'
+    exit
+  end
+  set seen = seen + 1
+end
+
+program
+  let n = 0
+  let total = 0
+  while n < 200
+    let w = spawn worker(n)
+    let m = 0
+    while m < 25
+      send w, 'tick'
+      set m = m + 1
+    end
+    send w, 'stop'
+    join w
+    set total = total + 1
+    set n = n + 1
+  end
+  says 'joined=' + total
+end

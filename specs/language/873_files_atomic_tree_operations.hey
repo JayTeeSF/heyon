@@ -1,0 +1,26 @@
+spec 'files tree staging and executable operations'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Text'
+
+program
+  let cleaned = Files.remove_tree('build/files-tree-contract')
+  let made = Files.ensure_dir('build/files-tree-contract/source/bin')
+  let written = Files.write_text('build/files-tree-contract/source/bin/tool', '#!/usr/bin/env sh\necho ok\n')
+  let executable = Files.make_executable(written)
+  says Result.ok?(made)
+  says Result.ok?(executable) and Files.metadata(written)['executable']
+
+  let staged = Files.temp_dir('build/files-tree-contract', 'stage')
+  says Result.ok?(staged)
+  let copied = Files.copy_tree('build/files-tree-contract/source', staged['value'])
+  says Result.ok?(copied) and Files.read_text(staged['value'] + '/bin/tool') == '#!/usr/bin/env sh\necho ok\n'
+
+  let published = Files.move(staged['value'], 'build/files-tree-contract/published')
+  says Result.ok?(published) and Files.metadata('build/files-tree-contract/published/bin/tool')['executable']
+  let removed = Files.remove_tree('build/files-tree-contract/published')
+  says Result.ok?(removed) and !Files.exists?('build/files-tree-contract/published')
+end

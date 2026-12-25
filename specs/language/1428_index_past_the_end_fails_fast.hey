@@ -1,0 +1,28 @@
+## Reading a List or Bytes past its end with `xs[i]` or `get(xs, i)` fails fast with kind index (L-LAN-43);
+## `Collections.get_or(xs, i)` and `Bytes.get_or(bs, i)` are the explicit nil/default-returning lookups.
+spec 'an index past the end fails fast'
+  expect stdout "2\nnil\nnil\nindex: index 8 is past the end of a List of 3\nmain continues\n"
+  expect stderr "hey error: index: index 8 is past the end of a List of 3\nhey: actor Reader (pid 1) stopped by a runtime error\n"
+end
+
+import 'stdlib:Collections'
+import 'stdlib:Bytes'
+
+actor Reader()
+  receive at
+  let xs = [1, 2, 3]
+  says xs[at]
+end
+
+program
+  let xs = [1, 2, 3]
+  says xs[1]
+  says Collections.get_or(xs, 8)
+  says Bytes.get_or(bytes("a"), 4)
+  let reader = spawn Reader()
+  let watch = monitor(reader)
+  send reader, 8
+  join reader
+  says get(monitor_info(watch), 'reason')
+  says 'main continues'
+end

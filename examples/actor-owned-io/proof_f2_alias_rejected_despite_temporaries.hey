@@ -1,0 +1,34 @@
+# (f) The other half: a GENUINE second live binding is rejected REGARDLESS of how many incidental temporaries
+# exist. We create a real alias (`let a = sock`) AND a storm of incidental peek() temporaries, then attempt the
+# transfer. Rejection fires because a second LIVE binding exists (refs==2 at the borrow) -- the transient
+# temporaries do not mask it and did not, by themselves, cause it. Expect a hard error + exit 70, NOT a hang,
+# NOT a silent share.
+import 'stdlib:Net'
+import 'stdlib:Io'
+import 'stdlib:Result'
+
+actor Worker()
+  receive sock
+  says 'receiver: SHOULD NEVER RUN (aliased transfer must be rejected)'
+  exit
+end
+
+fn peek(h)
+  return 1
+end
+
+fn make_socket()
+  let lr = Net.listen('127.0.0.1', 0, {})
+  let port = Result.value(lr)['local_address']['port']
+  return Result.value(Net.connect('127.0.0.1', port, {}))
+end
+
+program
+  let sock = make_socket()
+  let a = sock                                   # genuine second LIVE binding
+  let junk = peek(sock) + peek(sock) + peek(sock)  # incidental temporaries on top
+  says 'one genuine alias (a) + incidental temporaries; attempting transfer'
+  let w = spawn Worker()
+  send w, Io.into_actor(sock)                    # refs==2 (sock + a) at the borrow -> HARD ERROR
+  says 'UNREACHABLE'
+end

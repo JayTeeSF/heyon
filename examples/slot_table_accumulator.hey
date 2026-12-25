@@ -1,0 +1,55 @@
+spec 'slot table accumulator'
+  expect stdout "56\n63\n62\n8\n"
+end
+
+# CORPUS ANCHOR for THE O(1) SLOT-TABLE AGGREGATION SHAPE.
+#
+# WHY THIS FILE EXISTS AT ALL. The 100-example corpus is the only gate that
+# compares the two emitters over WHOLE PROGRAMS, and it is blind to any shape no
+# example contains: a live byte-identity divergence on `set a = push(a, <int>)`
+# sat green in every fixture golden because nothing in examples/ wrote that line
+# (ledger 7cfcffe4). A dynamic-index array store only became compilable at
+# v0.99.452a and its in-place lowering arrived with S3, so until this file
+# existed the corpus survey could not see either of them.
+#
+# WHAT THE PROGRAM IS. A fixed-size integer table indexed by a computed slot --
+# the only aggregation shape in the language that is O(1) per row by
+# construction, and the reduced form of the 1BRC station table. Each row
+# rewrites one slot; the accumulator is never aliased, never handed to a call,
+# never embedded in a literal, so the emitter's escape pre-pass licenses it and
+# the store mutates the table through the box it already owns instead of deep
+# copying the whole table per row. That is the difference between 5-6 ns per
+# ELEMENT per row and a flat ~8 ns per row.
+#
+# THE STRIDE IS A WALK, NOT A HASH. A real table lands on `h % slots`, but `%`
+# does not lower in the Hey-owned emitter's integer expressions (three operators
+# only: + - *). Stride 7 is coprime with 8, so the walk still visits every slot
+# in turn and the emitted store is the identical instruction.
+program
+  let slots = 8
+  let acc = [0, 0, 0, 0, 0, 0, 0, 0]
+
+  let slot = 0
+  let row = 0
+  while row < 64
+    set acc = put(acc, slot, row)
+    set slot = slot + 7
+    if slot >= slots
+      set slot = slot - slots
+    end
+    set row = row + 1
+  end
+
+  says acc[0]
+  says acc[1]
+  says acc[2]
+
+  # The table is an ordinary immutable value the moment the loop ends: nothing
+  # about it is left mutable, because nothing else could ever reach it. (A
+  # checksum over the slots would be the natural last line and is deliberately
+  # absent: a boxed indexed read inside i64 arithmetic does not lower in the
+  # Hey-owned emitter on this baseline -- catalogued at 452a, not widened here,
+  # and an example that fell back off that emitter would fail the receipts
+  # gate.)
+  says len(acc)
+end

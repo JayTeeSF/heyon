@@ -1,0 +1,36 @@
+spec 'Dictionary supports arbitrary-key persistent updates and reductions'
+  expect stdout "4\n3\n1\n[\"to\",\"be\",\"or\",\"not\"]\n9\npair-key\n"
+end
+
+import 'stdlib:Dictionary'
+import 'stdlib:Text'
+
+private fn count_words(dictionary, words, index)
+  if index >= words.length
+    return dictionary
+  end
+  let word = words[index]
+  let count = Dictionary.get(dictionary, word, 0)
+  return count_words(
+    Dictionary.put(dictionary, word, count + 1),
+    words,
+    index + 1
+  )
+end
+
+fn add_count(total, count, word)
+  return total + count
+end
+
+program
+  let words = Text.words(Text.lower('To be or not to be to be to'))
+  let counts = count_words(Dictionary.empty(), words, 0)
+  let with_compound_key = Dictionary.put(counts, [1, 2], 'pair-key')
+
+  says Dictionary.get(counts, 'to', 0)
+  says Dictionary.get(counts, 'be', 0)
+  says Dictionary.get(counts, 'not', 0)
+  says Dictionary.keys(counts).to_json
+  says Dictionary.reduce(counts, 0, add_count)
+  says Dictionary.get(with_compound_key, [1, 2], 'missing')
+end

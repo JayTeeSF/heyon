@@ -1,0 +1,32 @@
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+# A route a hostile body must never reach, and an upload route that reports the body it was framed with.
+module FramingRoutes
+  fn inner(request)
+    return Web.text('INNER DISPATCHED')
+  end
+
+  fn upload(request)
+    return Web.text('upload ' + to_s(len(Web.body(request))))
+  end
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/inner', FramingRoutes.inner),
+    Web.post('/upload', FramingRoutes.upload)
+  ])
+  let listener = Result.value(Net.listen_loopback())
+  let wrote = Files.write_atomic(Env.get('HEY_WEB_FRAMING_PORT_FILE'), to_s(listener['port']))
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: Env.default('HEY_WEB_FRAMING_BACKEND', 'auto'),
+    handler_workers: 2,
+    max_connections: 16,
+    read_timeout_ms: 2000
+  }))
+end

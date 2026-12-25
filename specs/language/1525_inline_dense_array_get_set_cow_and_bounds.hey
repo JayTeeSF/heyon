@@ -1,0 +1,118 @@
+# Inline dense i64/f64/mi array get/set/push fastpaths, COW isolation, BigInt
+# promotion, and zero-TLS json_puts / array_appends allocation accounting.
+
+spec 'inline dense array get/set/push fastpaths preserve COW, BigInt promotion, and stats'
+  expect stdout "PASS: inline dense array fastpaths, COW, BigInt, and stats\n"
+end
+
+fn run_i64_sole_and_cow()
+  let _r0 = reset_allocations()
+  let xs = []
+  let i = 0
+  while i < 16
+    set xs = push(xs, i * 3 + 1)
+    set i = i + 1
+  end
+  let p = 0
+  while p < 16
+    set xs = put(xs, p, xs[p] + 2)
+    set p = p + 1
+  end
+  let snap = xs
+  let lo = 0
+  let hi = 15
+  while lo < hi
+    let a = xs[lo]
+    let b = xs[hi]
+    set xs = put(xs, lo, b)
+    set xs = put(xs, hi, a)
+    set lo = lo + 1
+    set hi = hi - 1
+  end
+  let st = allocations()
+  if st['array_appends'] != 16 or st['json_puts'] != 32
+    fail 'unexpected i64 stats: appends=' + to_s(st['array_appends']) + ' puts=' + to_s(st['json_puts'])
+  end
+  if snap[0] != 3 or snap[15] != 48 or xs[0] != 48 or xs[15] != 3
+    fail 'COW or flip mismatch'
+  end
+  let _r1 = reset_allocations()
+  let st2 = allocations()
+  if st2['json_puts'] != 0 or st2['array_appends'] != 0
+    fail 'reset_allocations did not clear fast counters'
+  end
+  return xs[3] + snap[3]
+end
+
+fn run_f64_dense_scale()
+  let fs = []
+  let i = 0
+  while i < 8
+    set fs = push(fs, to_f(i) * 1.5 + 0.5)
+    set i = i + 1
+  end
+  let snap = fs
+  let j = 0
+  while j < 8
+    set fs = put(fs, j, fs[j] * 2.0 + 0.25)
+    set j = j + 1
+  end
+  if snap[2] != 3.5 or fs[2] != 7.25 or fs[7] != 22.25
+    fail 'f64 dense array mismatch'
+  end
+  return to_i(fs[2] * 4.0)
+end
+
+fn run_mi_smi_and_bigint()
+  let ms = [10, 20, 30, 40]
+  let k = 0
+  while k < 4
+    let cur = ms[k]
+    set ms = put(ms, k, cur + 5)
+    set k = k + 1
+  end
+  let big = (1 << 62) * 8 + 7
+  set ms = put(ms, 2, big)
+  if ms[0] != 15 or ms[1] != 25 or ms[2] != big or ms[3] != 45
+    fail 'mi / BigInt array promotion mismatch'
+  end
+  return ms[0] + ms[3]
+end
+
+fn run_bool_dense_flip()
+  let bs = []
+  let i = 0
+  while i < 12
+    set bs = push(bs, i % 2 == 0)
+    set i = i + 1
+  end
+  let snap = bs
+  let j = 0
+  while j < 12
+    set bs = put(bs, j, !bs[j])
+    set j = j + 1
+  end
+  let trues = 0
+  let k = 0
+  while k < 12
+    if bs[k]
+      set trues = trues + 1
+    end
+    set k = k + 1
+  end
+  if !snap[0] or bs[0] or snap[1] or !bs[1] or trues != 6
+    fail 'bool dense array flip/COW mismatch'
+  end
+  return trues
+end
+
+program
+  let r1 = run_i64_sole_and_cow()
+  let r2 = run_f64_dense_scale()
+  let r3 = run_mi_smi_and_bigint()
+  let r4 = run_bool_dense_flip()
+  if r1 != 51 or r2 != 29 or r3 != 60 or r4 != 6
+    fail 'unexpected B9 results: ' + to_s(r1) + ', ' + to_s(r2) + ', ' + to_s(r3) + ', ' + to_s(r4)
+  end
+  says 'PASS: inline dense array fastpaths, COW, BigInt, and stats'
+end

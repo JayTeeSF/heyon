@@ -1,0 +1,137 @@
+spec 'v614a 3-node loopback TCP cluster, least-loaded placement, remote Actor.link crash propagation, and JobsRemote compat'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Actor'
+import 'stdlib:Distributed'
+import 'stdlib:Env'
+import 'stdlib:Jobs'
+import 'stdlib:JobsRemote'
+import 'stdlib:Process'
+import 'stdlib:Result'
+
+actor EchoWorker(tag_num)
+  state tag = tag_num
+  receive msg
+
+  if type(msg) == 'object' and has?(msg, 'kind') and msg.kind == 'actor_call'
+    let _ = Actor.reply(msg.reply_id, {tag: tag, node: Distributed.self_node().name, echo: msg.body})
+  end
+end
+
+actor LinkedPartner
+  receive msg
+  if msg == 'stop'
+    exit
+  end
+end
+
+worker QuickAdd(x)
+  return x + 100
+end
+
+fn run_tcp_peer(node_name, seed_addr)
+  let _j = Jobs.define('TcpJob', QuickAdd, count: 1, capacity: 16)
+  let started = Distributed.start({
+    node_id: node_name,
+    mode: 'tcp',
+    bind: '127.0.0.1:0',
+    seeds: [seed_addr],
+    cookie: 'tcp-cluster-cookie',
+    compat: {app: 'tcp-app', protocol: 2, min_schema: 1, schema: 1},
+    heartbeat_ms: 35,
+    suspect_ticks: 2,
+    dead_ticks: 4,
+    tick_ms: 25,
+  })
+  let _ = Result.value(started)
+  sleep 12000
+  let _ = Distributed.stop()
+  return true
+end
+
+fn wait_tcp_three_nodes()
+  let tries = 0
+  while tries < 60
+    let alive = 0
+    for n in Distributed.nodes()
+      if n.state == 'alive'
+        set alive = alive + 1
+      end
+    end
+    if alive >= 3
+      return true
+    end
+    sleep 35
+    set tries = tries + 1
+  end
+  return false
+end
+
+fn test_jobs_remote_compat()
+  let j = Jobs.define('CompatLocalJob', QuickAdd, count: 1, capacity: 8)
+  let ctx = JobsRemote.context(j, 'qadd', 'b1')
+  let sub = JobsRemote.serve(ctx, {version: 1, operation: 'submit', handler: 'qadd', build: 'b1', payload: 23})
+  let res = JobsRemote.serve(ctx, {version: 1, operation: 'result', handler: 'qadd', build: 'b1', receipt: sub.value, timeout_ms: 1000})
+  let _ = j.stop()
+  return sub.ok and res.ok and res.value.ok and res.value.value == 123
+end
+
+program
+  let args = argv()
+  if len(args) >= 3 and args[0] == 'tcp-peer'
+    let _ = run_tcp_peer(args[1], args[2])
+  else
+    let me = Result.value(Distributed.start({
+      node_id: 'tcp-1',
+      mode: 'tcp',
+      bind: '127.0.0.1:0',
+      cookie: 'tcp-cluster-cookie',
+      compat: {app: 'tcp-app', protocol: 2, min_schema: 1, schema: 1},
+      heartbeat_ms: 35,
+      suspect_ticks: 2,
+      dead_ticks: 4,
+      worker_concurrency: 0,
+      tick_ms: 25,
+    }))
+    let seed = '127.0.0.1:' + to_s(me.port)
+    let p2 = Result.value(Process.spawn([Env.executable_path(), 'tcp-peer', 'tcp-2', seed], {}))
+    let p3 = Result.value(Process.spawn([Env.executable_path(), 'tcp-peer', 'tcp-3', seed], {}))
+
+    let joined = wait_tcp_three_nodes()
+
+    let placed = Distributed.spawn_on('least_loaded', EchoWorker, 77)
+    let call_res = Result.value(Actor.call(placed, 'hello', 3000))
+    let placement_ok = call_res.tag == 77 and call_res.echo == 'hello'
+
+    let remote_on_2 = Distributed.spawn_on('tcp-2', EchoWorker, 9)
+    let partner = spawn LinkedPartner
+    let _ = Actor.link(partner, remote_on_2)
+
+    let _ = Process.kill(p2.child)
+    let _ = Process.wait(p2.child, 2000)
+
+    let partner_exited = false
+    let tries = 0
+    while tries < 40 and !partner_exited
+      let info = actor_info(partner)
+      if info.status == 'exited' or info.status == 'stopped'
+        set partner_exited = true
+      else
+        sleep 30
+        set tries = tries + 1
+      end
+    end
+
+    let jr_ok = test_jobs_remote_compat()
+
+    let _ = Process.kill(p3.child)
+    let _ = Process.wait(p3.child, 2000)
+    let _ = Distributed.stop(false)
+
+    says joined
+    says placement_ok
+    says partner_exited
+    says jr_ok
+  end
+end

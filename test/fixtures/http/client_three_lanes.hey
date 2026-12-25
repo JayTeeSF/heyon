@@ -1,0 +1,53 @@
+# The Http client, Ruby Net::HTTP parity, printed the same on every lane: GET, HEAD, POST json:/form:, query:,
+# auth:, explicit headers, redirect (GET and POST-to-GET), chunked body, 404 as a transported response, connect error.
+import 'stdlib:Http'
+import 'stdlib:Result'
+import 'stdlib:Json'
+
+program
+  let args = argv()
+  let base = 'http://127.0.0.1:' + args[0]
+  let health = Http.get(base + '/health', {})
+  says Http.success?(health)
+  says Result.value(health).status
+  says Result.value(health).body
+  says Result.value(health).headers['content-type']
+  says Result.value(Http.json(health)).status
+  let head_result = Http.head(base + '/health', {})
+  says Result.value(head_result).status
+  says Result.value(head_result).body == ''
+  says Result.value(head_result).headers['content-length']
+  let posted = Http.post(base + '/echo', {json: {a: 1, b: 'two'}})
+  says Result.value(posted).body
+  let form_result = Http.post(base + '/echo', {form: {q: 'hey lang', n: 2}})
+  says Result.value(form_result).body
+  let queried = Http.get(base + '/echo', {query: {page: 2, tag: 'a b'}, accept: 'text/plain'})
+  says Result.value(queried).body
+  let authed = Http.get(base + '/echo', {auth: {user: 'user', password: 'pass'}, headers: {'X-Custom': 'yes'}})
+  says Result.value(authed).body
+  let put_result = Http.put(base + '/echo', {body: 'raw', headers: {'content-type': 'text/plain'}})
+  says Result.value(put_result).body
+  let patched = Http.patch(base + '/echo', {})
+  says Result.value(patched).body
+  let delete_result = Http.delete(base + '/echo', {})
+  says Result.value(delete_result).body
+  let redirected = Http.get(base + '/redirect', {})
+  says Result.value(redirected).status
+  says Result.value(redirected).body
+  says Result.value(redirected).url
+  let redirected_post = Http.post(base + '/redirect-post', {json: {x: 1}})
+  says Result.value(redirected_post).body
+  let chunked = Http.get(base + '/chunked', {})
+  says Result.value(chunked).body
+  says Result.value(chunked).bytes
+  let missing = Http.get(base + '/missing', {})
+  says Result.ok?(missing)
+  says Http.success?(missing)
+  says Result.value(missing).status
+  says Result.code(Http.json(missing))
+  let refused = Http.get('http://127.0.0.1:1/none', {timeout_ms: 500})
+  says Result.error?(refused)
+  says Result.code(refused)
+  let quit_result = Http.get(base + '/quit', {})
+  says Result.value(quit_result).body
+end

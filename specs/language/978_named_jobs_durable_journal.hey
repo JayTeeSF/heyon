@@ -1,0 +1,59 @@
+spec 'worker-backed Jobs persist results, idempotency, and replayable work in a bounded journal'
+  expect stdout "42\ntrue\n42\n1\ntrue\n0\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Files'
+
+worker DurableDouble(message)
+  return message.value * 2
+end
+
+program
+  let journal = 'build/spec-durable-jobs/doubles.jsonl'
+  let cleaned = Files.remove_tree('build/spec-durable-jobs')
+  let created = Files.ensure_dir('build/spec-durable-jobs')
+
+  let First = Jobs.define(
+    'DurableDoubles',
+    DurableDouble,
+    count: 1,
+    capacity: 8,
+    result_capacity: 8,
+    idempotency_capacity: 8,
+    journal_path: journal,
+    journal_compact_after: 2
+  )
+
+  let first = First.enqueue({
+    idempotency_key: 'double-21',
+    value: 21
+  })
+  says Jobs.result(First, first, 1000).value
+  let first_stopped = First.stop()
+
+  let Restored = Jobs.define(
+    'DurableDoubles',
+    DurableDouble,
+    count: 1,
+    capacity: 8,
+    result_capacity: 8,
+    idempotency_capacity: 8,
+    journal_path: journal,
+    journal_compact_after: 2
+  )
+
+  let duplicate = Restored.enqueue({
+    idempotency_key: 'double-21',
+    value: 999
+  })
+  let restored = Jobs.result(Restored, duplicate, 1000)
+  let status = Restored.status()
+
+  says duplicate.duplicate
+  says restored.value
+  says status.replayed
+  says status.durable
+  says status.journal_errors
+  says Restored.stop()
+end

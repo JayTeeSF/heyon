@@ -1,0 +1,191 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: supervised multiplexed peer links, inbound dispatcher, and listener lifecycle
+
+import 'stdlib:Codec'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+
+private extern fn dist_link_open_ext(cfg) = hey_llvm_dist_link_open_value(boxed) -> boxed
+private extern fn dist_link_send_ext(link_id, flags, ftype, channel, corr_id, payload) = hey_llvm_dist_link_send_value(i64, i64, i64, i64, i64, boxed) -> boxed
+private extern fn dist_link_rpc_ext(link_id, channel, payload, timeout_ms) = hey_llvm_dist_link_rpc_value(i64, i64, boxed, i64) -> boxed
+private extern fn dist_link_close_ext(link_id, send_bye) = hey_llvm_dist_link_close_i64(i64, i64) -> bool
+private extern fn dist_link_status_ext(link_id) = hey_llvm_dist_link_status_value(i64) -> boxed
+private extern fn dist_link_set_gossip_ext(gossip_bytes) = hey_llvm_dist_link_set_gossip_i64(boxed) -> bool
+private extern fn dist_listener_start_ext(cfg) = hey_llvm_dist_listener_start_value(boxed) -> boxed
+private extern fn dist_listener_stop_ext(listener_id) = hey_llvm_dist_listener_stop_i64(i64) -> bool
+private extern fn dist_register_inbound_ext(handler_fn) = hey_llvm_dist_register_inbound_i64(boxed) -> bool
+
+private fn peer_link_id(link_or_id)
+  if type(link_or_id) == 'integer'
+    return link_or_id
+  end
+  if type(link_or_id) == 'object' and has?(link_or_id, 'link_id') and type(link_or_id.link_id) == 'integer'
+    return link_or_id.link_id
+  end
+  return 0
+end
+
+private fn peer_decorate_link(info)
+  if type(info) != 'object'
+    return info
+  end
+  let out = put(info, 'kind', 'dist_link')
+  if has?(info, 'peer_hello') and type(info.peer_hello) == 'bytes' and len(info.peer_hello) > 0
+    let dec = Codec.decode(info.peer_hello, Codec.default_limits())
+    if Result.ok?(dec)
+      set out = put(out, 'hello', Result.value(dec))
+    end
+  end
+  return out
+end
+
+private fn peer_prepare_cfg(cfg)
+  let out = cfg
+  if !has?(out, 'mode')
+    set out = put(out, 'mode', 'tls')
+  end
+  if !has?(out, 'tls_options')
+    set out = put(out, 'tls_options', {})
+  end
+  if has?(out, 'hello') and !has?(out, 'hello_bytes')
+    let enc = Codec.encode(out.hello)
+    if Result.ok?(enc)
+      set out = put(out, 'hello_bytes', Result.value(enc))
+    end
+  end
+  return out
+end
+
+module DistPeer
+  exposes link?, open, send_bytes, send_value, rpc_bytes, rpc_value, close, status, all_links, set_gossip, start_listener, stop_listener, register_inbound forms: [:qualified, :dotted]
+
+  fn link?(val)
+    return type(val) == 'object' and has?(val, 'kind') and val.kind == 'dist_link' and has?(val, 'link_id')
+  end
+
+  fn open(cfg)
+    let prep = peer_prepare_cfg(cfg)
+    let opened = dist_link_open_ext(prep)
+    if Result.error?(opened)
+      return opened
+    end
+    return Result.ok(peer_decorate_link(Result.value(opened)))
+  end
+
+  fn send_bytes(link_or_id, ftype, channel, corr_id, payload)
+    let lid = peer_link_id(link_or_id)
+    if lid <= 0
+      return Result.error_with('peer_closed', 'DistPeer.send_bytes: invalid link')
+    end
+    return dist_link_send_ext(lid, DistTransport.flag_crc32c(), ftype, channel, corr_id, payload)
+  end
+
+  fn send_value(link_or_id, ftype, channel, corr_id, val)
+    let enc = Codec.encode(val)
+    if Result.error?(enc)
+      return enc
+    end
+    return DistPeer.send_bytes(link_or_id, ftype, channel, corr_id, Result.value(enc))
+  end
+
+  fn rpc_bytes(link_or_id, channel, payload, timeout_ms)
+    let lid = peer_link_id(link_or_id)
+    if lid <= 0
+      return Result.error_with('peer_closed', 'DistPeer.rpc_bytes: invalid link')
+    end
+    return dist_link_rpc_ext(lid, channel, payload, timeout_ms)
+  end
+
+  fn rpc_value(link_or_id, channel, request_val, timeout_ms)
+    let enc = Codec.encode(request_val)
+    if Result.error?(enc)
+      return enc
+    end
+    let raw = DistPeer.rpc_bytes(link_or_id, channel, Result.value(enc), timeout_ms)
+    if Result.error?(raw)
+      return raw
+    end
+    let rv = Result.value(raw)
+    let dec = Codec.decode(rv.payload, Codec.default_limits())
+    if Result.error?(dec)
+      return Result.error_with('bad_reply', 'DistPeer.rpc_value: undecodable reply')
+    end
+    let reply_val = Result.value(dec)
+    if !rv.rpc_ok
+      let err_code = 'rpc_error'
+      let err_msg = 'remote RPC failed'
+      if type(reply_val) == 'object' and has?(reply_val, 'code') and type(reply_val.code) == 'string'
+        set err_code = reply_val.code
+      end
+      if type(reply_val) == 'object' and has?(reply_val, 'message') and type(reply_val.message) == 'string'
+        set err_msg = reply_val.message
+      end
+      return Result.error_value(err_code, err_msg, reply_val)
+    end
+    return Result.ok(reply_val)
+  end
+
+  fn close(link_or_id, send_bye = true)
+    let lid = peer_link_id(link_or_id)
+    if lid <= 0
+      return false
+    end
+    let sb = 0
+    if send_bye
+      set sb = 1
+    end
+    return dist_link_close_ext(lid, sb)
+  end
+
+  fn status(link_or_id)
+    let lid = peer_link_id(link_or_id)
+    if lid <= 0
+      return nil
+    end
+    let st = dist_link_status_ext(lid)
+    if st == nil
+      return nil
+    end
+    return peer_decorate_link(st)
+  end
+
+  fn all_links()
+    let raw = dist_link_status_ext(0)
+    if type(raw) != 'array'
+      return []
+    end
+    let out = []
+    for item in raw
+      set out = push(out, peer_decorate_link(item))
+    end
+    return out
+  end
+
+  fn set_gossip(val)
+    let enc = Codec.encode(val)
+    if Result.error?(enc)
+      return false
+    end
+    return dist_link_set_gossip_ext(Result.value(enc))
+  end
+
+  fn start_listener(cfg)
+    let prep = peer_prepare_cfg(cfg)
+    return dist_listener_start_ext(prep)
+  end
+
+  fn stop_listener(listener_or_id)
+    let lid = listener_or_id
+    if type(listener_or_id) == 'object' and has?(listener_or_id, 'listener_id')
+      set lid = listener_or_id.listener_id
+    end
+    if type(lid) != 'integer' or lid <= 0
+      return false
+    end
+    return dist_listener_stop_ext(lid)
+  end
+
+  fn register_inbound(handler_fn)
+    return dist_register_inbound_ext(handler_fn)
+  end
+end

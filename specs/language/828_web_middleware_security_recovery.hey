@@ -1,0 +1,45 @@
+spec 'web middleware request id max body secure headers and recovery'
+  expect stdout "req_1\n413\n400\n500\nnosniff\nDENY\nno-referrer\ndefault-src 'self'\n"
+end
+
+import 'stdlib:Web'
+
+module Echo
+  fn show(request)
+    return Web.text(request['request_id'])
+  end
+end
+
+module Boom
+  fn show(request)
+    fail 'boom'
+  end
+end
+
+program
+  let routes = Web.stack([
+    Web.request_id(),
+    Web.recover_errors(),
+    Web.secure_headers(),
+    Web.max_body(4)
+  ], [
+    Web.get('/echo', Echo.show),
+    Web.post('/boom', Boom.show)
+  ])
+
+  let ok = Web.dispatch(routes, {method: 'GET', path: '/echo', headers: {}, body: ''})
+  says ok['body']
+
+  let too_big = Web.dispatch(routes, {method: 'GET', path: '/echo', headers: {}, body: '12345'})
+  says too_big['status']
+
+  let bad_json = Web.dispatch(Web.stack([Web.require_json()], [Web.post('/echo', Echo.show)]), {method: 'POST', path: '/echo', headers: {}, body: '{bad'})
+  says bad_json['status']
+
+  let recovered = Web.dispatch(routes, {method: 'POST', path: '/boom', headers: {}, body: ''})
+  says recovered['status']
+  says recovered['headers']['x-content-type-options']
+  says recovered['headers']['x-frame-options']
+  says recovered['headers']['referrer-policy']
+  says recovered['headers']['content-security-policy']
+end

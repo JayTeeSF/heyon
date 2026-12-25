@@ -1,0 +1,34 @@
+spec 'parallel streams preserve familiar functional chains over bounded Jobs'
+  expect stdout "50,70\n2\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Streams' exposing: [map, filter, each, through, collect] forms: [:dotted]
+
+fn double(value)
+  return value * 2
+end
+
+fn over_twenty(value)
+  return value > 20
+end
+
+fn observe(value)
+  return value
+end
+
+worker AddTen(value)
+  return value + 10
+end
+
+program
+  let Additions = Jobs.define('ExampleStreamAdditions', AddTen, count: 2, capacity: 4)
+  let values = [5, 10, 20, 30]
+    .map(double, workers: 2)
+    .filter(over_twenty, workers: 2)
+    .through(Additions)
+    .collect()
+  says join(values, ',')
+  says values.each(observe, workers: 2)
+  let stopped = Additions.stop()
+end

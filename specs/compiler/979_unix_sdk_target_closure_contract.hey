@@ -1,0 +1,44 @@
+spec 'Unix SDKs stage target roots and relocatable native run bundles'
+  expect stdout "PASS: Unix SDK target and run-bundle closure contract\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+program
+  let linux = Process.run_argv(['test/regression_linux_sdk_target_closure.sh'])
+  if !linux.ok
+    fail 'Linux target-contained SDK regression failed: ' + linux.stdout + linux.stderr
+  end
+  if !Text.contains?(linux.stdout, 'regression ok') and !Text.contains?(linux.stdout, 'skipped')
+    fail 'Linux target-contained SDK regression emitted no closure receipt'
+  end
+
+  let darwin = Process.run_env_argv({HEY_TARGET_RECEIPT_MODE: 'optional'}, ['test/regression_darwin_sdk_target_closure.sh'])
+  if !darwin.ok
+    fail 'Darwin target-contained SDK regression failed: ' + darwin.stdout + darwin.stderr
+  end
+  if !Text.contains?(darwin.stdout, 'regression ok') and !Text.contains?(darwin.stdout, 'skipped')
+    fail 'Darwin target-contained SDK regression emitted no closure receipt'
+  end
+
+  let stage = Files.read_text('tools/hey_dist_stage.hey')
+  let compiler = Files.read_text('tools/hey_toolchain_core.hey')
+  let darwin_script = Files.read_text('test/regression_darwin_sdk_target_closure.sh')
+  for marker in [
+    "Files.join(destination, 'libexec/hey/sysroot')",
+    "Files.join(destination, 'lib/hey/native')",
+    'self_contained_sdk=',
+    '$ORIGIN/../lib/hey/native',
+    '@loader_path/../lib/hey/native',
+    'codesign --force --sign -',
+    'codesign --verify --strict'
+  ]
+    if !Text.contains?(stage + compiler + darwin_script, marker)
+      fail 'Unix SDK closure omitted marker ' + marker
+    end
+  end
+
+  says 'PASS: Unix SDK target and run-bundle closure contract'
+end

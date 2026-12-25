@@ -1,0 +1,116 @@
+spec 'Importing one name from two modules into one scope fails closed (no silent pick)'
+  expect stdout "PASS: module import ambiguity contract\n"
+end
+
+import 'stdlib:HeyTokens'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNames.hey'
+
+private fn ambiguity_require(condition, message)
+  if !condition
+    fail message
+  end
+end
+
+private fn ambiguity_cell(inventory, fact_index, column)
+  return inventory.facts[fact_index][column]
+end
+
+private fn ambiguity_collect(source_text)
+  return HeyNames.collect(HeySyntaxTree.parse_tokens(read_source_text_into_tokens(source_text)))
+end
+
+private fn ambiguity_has_diagnostic?(inventory, diagnostic_code)
+  for fact_index in 0..<inventory.fact_count
+    if HeyFinalSyntaxNames.fact_kind_name(ambiguity_cell(inventory, fact_index, 0)) == 'diagnostic'
+      if ambiguity_cell(inventory, fact_index, 3) == diagnostic_code
+        return true
+      end
+    end
+  end
+  return false
+end
+
+private fn ambiguity_resolution_status(inventory, name_text)
+  for fact_index in 0..<inventory.fact_count
+    if HeyFinalSyntaxNames.fact_kind_name(ambiguity_cell(inventory, fact_index, 0)) == 'resolution'
+      if ambiguity_cell(inventory, fact_index, 3) == name_text
+        return HeyFinalSyntaxNames.resolution_status_name(ambiguity_cell(inventory, fact_index, 1))
+      end
+    end
+  end
+  return 'missing'
+end
+
+program
+  # Two modules each expose `foo`; a client selects `foo` from BOTH. That is
+  # genuine cross-module ambiguity: refuse it, never silently pick one.
+  let ambiguous = <<~'SOURCE'
+    module Alpha
+      fn foo(x)
+        return x
+      end
+      exposes foo
+    end
+    module Beta
+      fn foo(x)
+        return x
+      end
+      exposes foo
+    end
+    module Client
+      import 'stdlib:Alpha' exposing: foo
+      import 'stdlib:Beta' exposing: foo
+      fn run(a)
+        return foo(a)
+      end
+    end
+  SOURCE
+  let inv = ambiguity_collect(ambiguous)
+  ambiguity_require(inv.complete, 'resolver did not finish within its budget')
+  ambiguity_require(inv.ambiguous == 1, 'exactly one cross-module ambiguity was expected')
+  ambiguity_require(
+    ambiguity_has_diagnostic?(inv, 'ambiguous_import_binding'),
+    'a name imported from two modules must raise ambiguous_import_binding'
+  )
+  ambiguity_require(
+    HeyFinalSyntaxNames.diagnostic_severity('ambiguous_import_binding') == 'error',
+    'genuine ambiguity must be an error, never a silent pick'
+  )
+  # Fail closed: the ambiguous name must NOT resolve to either provider.
+  ambiguity_require(
+    ambiguity_resolution_status(inv, 'foo') == 'unresolved',
+    'an ambiguous import must leave the name unbound, not silently pick a winner'
+  )
+
+  # Contrast: importing the SAME name from ONE module is not ambiguous; and a
+  # second distinct name imported alongside does not trip the detector.
+  let clean = <<~'SOURCE'
+    module Alpha
+      fn foo(x)
+        return x
+      end
+      fn bar(x)
+        return x
+      end
+      exposes foo
+      exposes bar
+    end
+    module Client
+      import 'stdlib:Alpha' exposing: foo
+      import 'stdlib:Alpha' exposing: bar
+      fn run(a)
+        return foo(a)
+      end
+    end
+  SOURCE
+  let clean_inv = ambiguity_collect(clean)
+  ambiguity_require(clean_inv.ambiguous == 0, 'distinct names from one module are not ambiguous')
+  ambiguity_require(
+    ambiguity_resolution_status(clean_inv, 'foo') == 'bound',
+    'an unambiguous exposed import must resolve as bound'
+  )
+
+  says 'PASS: module import ambiguity contract'
+end

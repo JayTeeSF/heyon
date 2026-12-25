@@ -1,0 +1,616 @@
+# Canonical PascalCase stdlib module audit backed by HeyTokens, HeySyntaxTree, and HeyNames.
+
+import 'stdlib:Collections'
+import 'stdlib:Files'
+import 'stdlib:HeyNames'
+import 'stdlib:HeySyntaxTree'
+import 'stdlib:HeyTokens'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import '../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+private fn camel_upper_ascii?(b)
+  return b >= 65 and b <= 90
+end
+
+private fn camel_lower_ascii?(b)
+  return b >= 97 and b <= 122
+end
+
+private fn camel_digit_ascii?(b)
+  return b >= 48 and b <= 57
+end
+
+private fn camel_ident_cont?(b)
+  return camel_upper_ascii?(b) or camel_lower_ascii?(b) or camel_digit_ascii?(b) or b == 95
+end
+
+private fn camel_pascal_name?(name)
+  let n = len(name)
+  if n == 0 or !camel_upper_ascii?(Text.byte_at(name, 0))
+    return false
+  end
+  let i = 1
+  while i < n
+    if !camel_ident_cont?(Text.byte_at(name, i))
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn camel_pascal_to_snake(name)
+  let n = len(name)
+  let parts = []
+  let i = 0
+  while i < n
+    let b = Text.byte_at(name, i)
+    if i > 0 and camel_upper_ascii?(b)
+      let prev = Text.byte_at(name, i - 1)
+      let next_lower = i + 1 < n and camel_lower_ascii?(Text.byte_at(name, i + 1))
+      if camel_lower_ascii?(prev) or camel_digit_ascii?(prev) or (camel_upper_ascii?(prev) and next_lower)
+        set parts = push(parts, '_')
+      end
+    end
+    set parts = push(parts, Text.lower(Text.slice(name, i, 1)))
+    set i = i + 1
+  end
+  return Text.join(parts, '')
+end
+
+private fn camel_record_violation(st, msg)
+  if has?(st.seen, msg)
+    return st
+  end
+  let violations = st.violations
+  let seen = st.seen
+  return {violations: push(violations, msg), seen: put(seen, msg, true)}
+end
+
+private fn camel_collect_stdlib_ast(tree)
+  let modules = []
+  let fns = []
+  let fn_seen = {}
+  let stack = [tree]
+  let idx = 0
+  while idx < len(stack)
+    let node = stack[idx]
+    set stack = put(stack, idx, nil)
+    set idx = idx + 1
+    let kind = HeyFinalSyntaxNodes.kind_id(node)
+    if kind == HeyFinalSyntaxNodes.NK_MODULE_DECL()
+      set modules = push(modules, HeyFinalSyntaxNodes.module_name(node) + '')
+    elsif kind == HeyFinalSyntaxNodes.NK_FUNCTION_DECL()
+      if HeyFinalSyntaxNodes.visibility(node) != 'private' and HeyFinalSyntaxNodes.role(node) != 'extern'
+        let fname = HeyFinalSyntaxNodes.name(node) + ''
+        if fname != '' and !has?(fn_seen, fname)
+          set fn_seen = put(fn_seen, fname, true)
+          set fns = push(fns, fname)
+        end
+      end
+    end
+    for child in HeyFinalSyntaxNodes.children(node)
+      set stack = push(stack, child)
+    end
+  end
+  return {modules: modules, fns: fns}
+end
+
+private fn camel_parse_tokens(source)
+  let tokens = read_source_text_into_tokens(source)
+  if len(tokens) == 0 or tokens[len(tokens) - 1].kind_id != HeyTokens.TOK_EOF()
+    return nil
+  end
+  return HeySyntaxTree.parse_tokens(tokens)
+end
+
+private fn camel_register_old_fns(qualified_old_in, count_in, old_name, new_name, fns)
+  let qualified_old = qualified_old_in
+  let count = count_in
+  let fn_map = {}
+  if has?(qualified_old, old_name)
+    set fn_map = qualified_old[old_name]
+    set qualified_old = put(qualified_old, old_name, {})
+  end
+  for fn_name in fns
+    if !has?(fn_map, fn_name)
+      set count = count + 1
+    end
+    set fn_map = put(fn_map, fn_name, new_name + '.' + fn_name)
+  end
+  return {qualified_old: put(qualified_old, old_name, fn_map), qualified_count: count}
+end
+
+private fn camel_register_canonical_module(acc, new_name)
+  let stdlib_set = acc.stdlib_set
+  let st = acc.st
+  let old_to_new = acc.old_to_new
+  let qualified_old = acc.qualified_old
+  let qualified_count = acc.qualified_count
+  let snake = camel_pascal_to_snake(new_name)
+  let down = Text.lower(new_name)
+  let old_candidates = [snake]
+  if down != snake
+    set old_candidates = push(old_candidates, down)
+  end
+  for old_name in old_candidates
+    if old_name != new_name
+      set old_to_new = put(old_to_new, old_name, new_name)
+      if has?(stdlib_set, old_name + '.hey')
+        set st = camel_record_violation(st, 'retired module file remains: stdlib/' + old_name + '.hey')
+      end
+    end
+  end
+  let tree = camel_parse_tokens(Files.read_text('stdlib/' + new_name + '.hey'))
+  let ast_info = camel_collect_stdlib_ast(tree)
+  for decl in ast_info.modules
+    if !camel_pascal_name?(decl)
+      set st = camel_record_violation(st, 'retired declaration remains: stdlib/' + new_name + '.hey -> module ' + decl)
+    end
+  end
+  if !Text.starts_with?(new_name, 'Hey') and !Text.starts_with?(new_name, 'Hey')
+    for old_name in old_candidates
+      if old_name != new_name and Text.contains?(old_name, '_')
+        let reg = camel_register_old_fns(qualified_old, qualified_count, old_name, new_name, ast_info.fns)
+        set qualified_old = reg.qualified_old
+        set qualified_count = reg.qualified_count
+      end
+    end
+  end
+  return {stdlib_set: stdlib_set, st: st, old_to_new: old_to_new, qualified_old: qualified_old, qualified_count: qualified_count}
+end
+
+private fn camel_build_catalog()
+  let stdlib_set = {}
+  let canonical = []
+  let st = {violations: [], seen: {}}
+  for path in Files.files('stdlib', '.hey')
+    let rel = Text.slice(path, 7, len(path) - 7)
+    if !Text.contains?(rel, '/')
+      set stdlib_set = put(stdlib_set, rel, true)
+      let base = Text.slice(rel, 0, len(rel) - 4)
+      if camel_pascal_name?(base)
+        set canonical = push(canonical, base)
+      else
+        set st = camel_record_violation(st, 'non-PascalCase stdlib module file: stdlib/' + rel)
+      end
+    end
+  end
+  let sorted_mods = Collections.sort_strings(canonical)
+  let acc = {stdlib_set: stdlib_set, st: st, old_to_new: {}, qualified_old: {}, qualified_count: 0}
+  for mod_name in sorted_mods
+    set acc = camel_register_canonical_module(acc, mod_name)
+  end
+  return {
+    modules: sorted_mods,
+    old_to_new: acc.old_to_new,
+    qualified_old: acc.qualified_old,
+    qualified_count: acc.qualified_count,
+    st: acc.st
+  }
+end
+
+private fn camel_bool_mark(flags, idx)
+  if idx < 0
+    return flags
+  end
+  let out = flags
+  while len(out) <= idx
+    set out = push(out, false)
+  end
+  return put(out, idx, true)
+end
+
+private fn camel_bool_at?(flags, idx)
+  return idx >= 0 and idx < len(flags) and flags[idx] == true
+end
+
+private fn camel_bound_node_ids(ref_targets)
+  let flags = []
+  for ref in ref_targets
+    if ref.status == 'bound'
+      set flags = camel_bool_mark(flags, ref.node_id)
+    end
+  end
+  return flags
+end
+
+private fn camel_scan_stdlib_paths_in_text(text, label, line_no, old_to_new, st_in)
+  if !Text.contains?(text, 'stdlib/')
+    return st_in
+  end
+  let st = st_in
+  let parts = Text.split(text, 'stdlib/')
+  let i = 1
+  while i < len(parts)
+    let seg = parts[i]
+    let dot_at = find(seg, '.hey')
+    if dot_at > 0
+      let cand = Text.slice(seg, 0, dot_at)
+      let after_idx = dot_at + 4
+      let boundary = after_idx >= len(seg) or !camel_ident_cont?(Text.byte_at(seg, after_idx))
+      if boundary and has?(old_to_new, cand)
+        set st = camel_record_violation(st, label + ':' + line_no + ': retired stdlib path ' + cand + '.hey; use ' + old_to_new[cand] + '.hey')
+      end
+    end
+    set i = i + 1
+  end
+  return st
+end
+
+private fn camel_scan_import_prefix(text, prefix, label, line_no, old_to_new, st_in)
+  if !Text.contains?(text, prefix)
+    return st_in
+  end
+  let st = st_in
+  let parts = Text.split(text, prefix)
+  let i = 1
+  while i < len(parts)
+    let prev = Text.trim(parts[i - 1])
+    if Text.ends_with?(prev, "import '") or Text.ends_with?(prev, 'import "')
+      let part = parts[i]
+      let j = 0
+      while j < len(part) and (camel_lower_ascii?(Text.byte_at(part, j)) or camel_digit_ascii?(Text.byte_at(part, j)) or Text.byte_at(part, j) == 95)
+        set j = j + 1
+      end
+      if j > 0
+        let old_name = Text.slice(part, 0, j)
+        if has?(old_to_new, old_name)
+          set st = camel_record_violation(st, label + ':' + line_no + ': retired import ' + old_name + '; use ' + old_to_new[old_name])
+        end
+      end
+    end
+    set i = i + 1
+  end
+  return st
+end
+
+private fn camel_qualified_tokens_in_line(line, qualified_old)
+  if !Text.contains?(line, '.')
+    return []
+  end
+  let n = len(line)
+  let hits = []
+  let i = 0
+  while i < n
+    let prev_ok = i == 0 or (!camel_ident_cont?(Text.byte_at(line, i - 1)) and Text.byte_at(line, i - 1) != 46)
+    if prev_ok and camel_lower_ascii?(Text.byte_at(line, i))
+      let m_end = i + 1
+      while m_end < n and (camel_lower_ascii?(Text.byte_at(line, m_end)) or camel_digit_ascii?(Text.byte_at(line, m_end)) or Text.byte_at(line, m_end) == 95)
+        set m_end = m_end + 1
+      end
+      if m_end < n and Text.byte_at(line, m_end) == 46 and m_end + 1 < n and camel_ident_cont?(Text.byte_at(line, m_end + 1))
+        let f_end = m_end + 1
+        while f_end < n and camel_ident_cont?(Text.byte_at(line, f_end))
+          set f_end = f_end + 1
+        end
+        if f_end < n and Text.byte_at(line, f_end) == 63
+          set f_end = f_end + 1
+        end
+        let old_mod = Text.slice(line, i, m_end - i)
+        if has?(qualified_old, old_mod)
+          let fn_map = qualified_old[old_mod]
+          let fn_name = Text.slice(line, m_end + 1, f_end - m_end - 1)
+          if has?(fn_map, fn_name)
+            set hits = push(hits, {qkey: old_mod + '.' + fn_name, new_qual: fn_map[fn_name], end_idx: f_end})
+          end
+        end
+        set i = f_end
+      else
+        set i = m_end
+      end
+    else
+      set i = i + 1
+    end
+  end
+  return hits
+end
+
+private fn camel_node_line(node, base_line)
+  let span = HeyFinalSyntaxNodes.span(node)
+  if span != nil and span.line > 0
+    return base_line + span.line - 1
+  end
+  return base_line
+end
+
+private fn camel_push_member_candidate(candidates, recv, member_node, line_no, qualified_old)
+  if recv == nil or HeyFinalSyntaxNodes.kind_id(recv) != HeyFinalSyntaxNodes.NK_NAME_EXPR()
+    return candidates
+  end
+  let recv_name = HeyFinalSyntaxNodes.name(recv) + ''
+  if !has?(qualified_old, recv_name)
+    return candidates
+  end
+  let fn_map = qualified_old[recv_name]
+  let member_name = HeyFinalSyntaxNodes.member(member_node) + ''
+  if !has?(fn_map, member_name)
+    return candidates
+  end
+  return push(candidates, {recv_node_id: HeyFinalSyntaxNodes.node_id(recv), line: line_no, qkey: recv_name + '.' + member_name, new_qual: fn_map[member_name]})
+end
+
+private fn camel_check_ast_node(node, label, base_line, is_compiler, catalog, state)
+  let st = state.st
+  let candidates = state.candidates
+  let kind = HeyFinalSyntaxNodes.kind_id(node)
+  let line_no = camel_node_line(node, base_line)
+  if kind == HeyFinalSyntaxNodes.NK_IMPORT_DECL()
+    let imp_target = HeyFinalSyntaxNodes.import_target(node) + ''
+    if HeyFinalSyntaxNodes.import_kind(node) == 'stdlib'
+      let seg = Text.split(imp_target, '/')[0]
+      if has?(catalog.old_to_new, seg)
+        set st = camel_record_violation(st, label + ':' + line_no + ': retired import ' + seg + '; use ' + catalog.old_to_new[seg])
+      end
+    end
+    set st = camel_scan_stdlib_paths_in_text(imp_target, label, line_no, catalog.old_to_new, st)
+  elsif kind == HeyFinalSyntaxNodes.NK_LITERAL_EXPR()
+    let decoded = HeyFinalSyntaxNodes.decoded_value(node)
+    if type(decoded) == 'string' and len(decoded) > 0
+      set st = camel_scan_stdlib_paths_in_text(decoded, label, line_no, catalog.old_to_new, st)
+      set st = camel_scan_import_prefix(decoded, 'stdlib:', label, line_no, catalog.old_to_new, st)
+      set st = camel_scan_import_prefix(decoded, 'std:', label, line_no, catalog.old_to_new, st)
+      if is_compiler
+        for hit in camel_qualified_tokens_in_line(decoded, catalog.qualified_old)
+          set st = camel_record_violation(st, label + ':' + line_no + ': compiler retains ' + hit.qkey + '; use ' + hit.new_qual)
+        end
+      end
+    end
+  elsif kind == HeyFinalSyntaxNodes.NK_MEMBER_EXPR() or kind == HeyFinalSyntaxNodes.NK_RECEIVER_CALL_EXPR()
+    set candidates = camel_push_member_candidate(candidates, HeyFinalSyntaxNodes.receiver(node), node, line_no, catalog.qualified_old)
+  elsif kind == HeyFinalSyntaxNodes.NK_CALL_EXPR()
+    let callee = HeyFinalSyntaxNodes.callee(node)
+    if callee != nil and HeyFinalSyntaxNodes.kind_id(callee) == HeyFinalSyntaxNodes.NK_MEMBER_EXPR()
+      set candidates = camel_push_member_candidate(candidates, HeyFinalSyntaxNodes.receiver(callee), callee, line_no, catalog.qualified_old)
+    end
+  end
+  return {st: st, candidates: candidates}
+end
+
+private fn camel_check_tree(tree, label, base_line, is_compiler, catalog, st_in)
+  let walk = {st: st_in, candidates: []}
+  let stack = [tree]
+  let idx = 0
+  while idx < len(stack)
+    let node = stack[idx]
+    set stack = put(stack, idx, nil)
+    set idx = idx + 1
+    set walk = camel_check_ast_node(node, label, base_line, is_compiler, catalog, walk)
+    for child in HeyFinalSyntaxNodes.children(node)
+      set stack = push(stack, child)
+    end
+  end
+  let st = walk.st
+  if len(walk.candidates) > 0
+    let names = HeyNames.collect(tree)
+    let bound = camel_bound_node_ids(names.reference_targets)
+    for cand in walk.candidates
+      if !camel_bool_at?(bound, cand.recv_node_id)
+        set st = camel_record_violation(st, label + ':' + cand.line + ': retired module qualifier ' + cand.qkey + '; use ' + cand.new_qual)
+      end
+    end
+  end
+  return st
+end
+
+private fn camel_compiler_path?(rel)
+  return rel == 'tools/hey_repl.hey' or rel == 'stdlib/HeyHir.hey' or rel == 'stdlib/HeyMir.hey'
+end
+
+private fn camel_check_compiler_comments(rel, lines, catalog, st_in)
+  let st = st_in
+  let idx = 0
+  while idx < len(lines)
+    let line = lines[idx]
+    if Text.contains?(line, 'Canonical module') or Text.contains?(line, 'public module')
+      for hit in camel_qualified_tokens_in_line(line, catalog.qualified_old)
+        set st = camel_record_violation(st, rel + ':' + (idx + 1) + ': compiler retains ' + hit.qkey + '; use ' + hit.new_qual)
+      end
+    end
+    set idx = idx + 1
+  end
+  return st
+end
+
+private fn camel_prepare_repl_source(lines)
+  let out = []
+  for line in lines
+    let trimmed = Text.trim(line)
+    if trimmed == 'quit' or trimmed == 'exit' or Text.starts_with?(trimmed, ':')
+      set out = push(out, '')
+    else
+      set out = push(out, line)
+    end
+  end
+  return Text.join(out, "\n")
+end
+
+private fn camel_check_hey_file(rel, is_repl, catalog, st_in)
+  let raw = Files.read_text(rel)
+  let source = raw
+  if is_repl
+    set source = camel_prepare_repl_source(Text.lines(raw))
+  end
+  let tree = camel_parse_tokens(source)
+  let is_comp = camel_compiler_path?(rel)
+  let st = st_in
+  if tree != nil
+    set st = camel_check_tree(tree, rel, 1, is_comp, catalog, st)
+  end
+  if is_comp
+    set st = camel_check_compiler_comments(rel, Text.lines(raw), catalog, st)
+  end
+  return st
+end
+
+private fn camel_check_ehy_file(rel, catalog, st_in)
+  let adm = read_source_text_into_lexical_admission(Files.read_text(rel))
+  let parsed = HeySyntaxTree.parse_template_forms(adm)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(parsed, 0)
+  if !sealed.ok
+    return st_in
+  end
+  return camel_check_tree(sealed.node, rel, 1, false, catalog, st_in)
+end
+
+private fn camel_hey_fence_parseable?(tag, fence_lines)
+  if tag != 'hey' or len(fence_lines) == 0
+    return false
+  end
+  for ln in fence_lines
+    if Text.starts_with?(Text.trim(ln), 'hey>')
+      return false
+    end
+  end
+  return true
+end
+
+private fn camel_flush_markdown_fence(path, tag, fence_lines, start_line, catalog, st_in)
+  if len(fence_lines) == 0
+    return st_in
+  end
+  let fence_label = path + '[fence@' + start_line + ']'
+  if camel_hey_fence_parseable?(tag, fence_lines)
+    let tree = camel_parse_tokens(Text.join(fence_lines, "\n"))
+    if tree != nil and len(HeyFinalSyntaxNodes.diagnostics(tree)) == 0
+      return camel_check_tree(tree, fence_label, 1, false, catalog, st_in)
+    end
+  end
+  let st = st_in
+  let idx = 0
+  while idx < len(fence_lines)
+    let ln = fence_lines[idx]
+    let lno = idx + 1
+    set st = camel_scan_stdlib_paths_in_text(ln, fence_label, lno, catalog.old_to_new, st)
+    set st = camel_scan_import_prefix(ln, 'stdlib:', fence_label, lno, catalog.old_to_new, st)
+    set st = camel_scan_import_prefix(ln, 'std:', fence_label, lno, catalog.old_to_new, st)
+    for hit in camel_qualified_tokens_in_line(ln, catalog.qualified_old)
+      set st = camel_record_violation(st, fence_label + ':' + lno + ': retired module qualifier ' + hit.qkey + '; use ' + hit.new_qual)
+    end
+    set idx = idx + 1
+  end
+  return st
+end
+
+private fn camel_scan_markdown_prose_line(line, path, line_no, catalog, st_in)
+  let st = st_in
+  for hit in camel_qualified_tokens_in_line(line, catalog.qualified_old)
+    let tail = Text.trim(Text.slice(line, hit.end_idx, len(line) - hit.end_idx))
+    if Text.starts_with?(tail, '(')
+      set st = camel_record_violation(st, path + ':' + line_no + ': retired documented module call ' + hit.qkey + '; use ' + hit.new_qual)
+    end
+  end
+  return st
+end
+
+private fn camel_check_markdown_file(rel, catalog, st_in)
+  let st = st_in
+  let in_fence = false
+  let fence_tag = ''
+  let counter_example = false
+  let fence_start = 0
+  let fence_lines = []
+  let line_no = 0
+  for line in Files.lines(rel)
+    set line_no = line_no + 1
+    let trimmed = Text.trim(line)
+    if Text.starts_with?(trimmed, '```')
+      if in_fence
+        if !counter_example
+          set st = camel_flush_markdown_fence(rel, fence_tag, fence_lines, fence_start, catalog, st)
+        end
+        set in_fence = false
+        set fence_tag = ''
+        set counter_example = false
+        set fence_lines = []
+      else
+        set in_fence = true
+        set fence_start = line_no + 1
+        set counter_example = Text.contains?(line, 'counter-example')
+        set fence_tag = Text.trim(Text.slice(trimmed, 3, len(trimmed) - 3))
+        set fence_lines = []
+      end
+    elsif in_fence
+      set fence_lines = push(fence_lines, line)
+    else
+      set st = camel_scan_markdown_prose_line(line, rel, line_no, catalog, st)
+    end
+  end
+  if in_fence and !counter_example
+    set st = camel_flush_markdown_fence(rel, fence_tag, fence_lines, fence_start, catalog, st)
+  end
+  return st
+end
+
+private fn camel_check_host_generators(catalog, st_in)
+  let st = st_in
+  let rel = 'learning/portal/assets/hey-browser.js'
+  if !Files.file?(rel)
+    return st
+  end
+  let text = Files.read_text(rel)
+  for old_name in keys(catalog.old_to_new)
+    if Text.contains?(text, '/\\b' + old_name + '\\./g')
+      set st = camel_record_violation(st, rel + ': retired host-generator rewrite ' + old_name + '.; use ' + catalog.old_to_new[old_name] + '.')
+    end
+  end
+  return st
+end
+
+private fn camel_skip_tracked?(rel)
+  return Text.starts_with?(rel, 'build/') or Text.starts_with?(rel, 'dist/') or Text.starts_with?(rel, 'test/regression_canonical_') or Text.starts_with?(rel, 'test/regression_source_zip_fail_fast')
+end
+
+private fn camel_audit_tracked_file(rel, catalog, st)
+  if camel_skip_tracked?(rel) or !Files.file?(rel)
+    return st
+  end
+  if Text.ends_with?(rel, '.hey')
+    return camel_check_hey_file(rel, false, catalog, st)
+  end
+  if Text.ends_with?(rel, '.in') and !Text.ends_with?(rel, '.mir.in')
+    return camel_check_hey_file(rel, true, catalog, st)
+  end
+  if Text.ends_with?(rel, '.md')
+    return camel_check_markdown_file(rel, catalog, st)
+  end
+  if Text.ends_with?(rel, '.ehey')
+    return camel_check_ehy_file(rel, catalog, st)
+  end
+  return st
+end
+
+program
+  let catalog = camel_build_catalog()
+  let st = catalog.st
+  let git_ls = Process.run_argv(['git', 'ls-files'])
+  if !git_ls.ok
+    fail 'git ls-files failed'
+  end
+  let seen_paths = {}
+  for raw in Text.lines(git_ls.stdout)
+    let rel = Text.trim(raw)
+    if rel != '' and !has?(seen_paths, rel)
+      set seen_paths = put(seen_paths, rel, true)
+      set st = camel_audit_tracked_file(rel, catalog, st)
+    end
+  end
+  set st = camel_check_host_generators(catalog, st)
+  if len(st.violations) > 0
+    let limit = len(st.violations)
+    if limit > 200
+      set limit = 200
+    end
+    let shown = []
+    let v_idx = 0
+    while v_idx < limit
+      set shown = push(shown, st.violations[v_idx])
+      set v_idx = v_idx + 1
+    end
+    warn Text.join(shown, "\n")
+    warn 'canonical CamelCase module audit failed violations=' + len(st.violations)
+    Process.exit(1)
+  end
+  says 'canonical CamelCase module regression ok modules=' + len(catalog.modules) + ' qualified_names=' + catalog.qualified_count + ' hey_and_docs=true compiler_symbols=true host_generators=true'
+end

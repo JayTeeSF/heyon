@@ -1,0 +1,80 @@
+hey-mir 0.1
+language 0.99.603a
+unit library
+source retained-raw.hey
+source-sha256 0000000000000000000000000000000000000000000000000000000000000000
+hir-sha256 0000000000000000000000000000000000000000000000000000000000000000
+abi hey-runtime-abi-v1
+producer hey
+schema hey-mir-core-v2
+bindings hey-binding-v1
+link 7 1 gate_materialized_callee raw_effect
+link 7 2 gate_materialized_subject subject
+targetsig 7 1 str|s
+targetsig 7 2 str|b
+exportabi 7 2 str b
+materialize 7 1
+materialize 7 2
+link 7 3 gate_outer_effect outer_effect
+targetsig 7 3 i64|s
+materialize 7 3
+link 7 4 gate_outer outer
+targetsig 7 4 i64|b
+materialize 7 4
+link 7 5 gate_outer_env outer_env
+targetsig 7 5 boxed|b
+materialize 7 5
+link 7 6 gate_box_bridge box_bridge
+targetsig 7 6 i64|b
+materialize 7 6
+link 7 7 gate_outer_box outer_box
+targetsig 7 7 i64|b
+materialize 7 7
+link 7 8 gate_outer_store outer_store
+targetsig 7 8 i64|b
+materialize 7 8
+fn raw_effect(value:str) -> str @t7.1
+  block entry
+  binding b1 param value:str
+  say str "CALLEE"
+  ret str value
+end
+fn subject(input:boxed) -> str @t7.2
+  block entry
+  binding b2 param input:boxed
+  ret str call @t7.1 raw_effect(input)
+end
+fn outer_effect(value:str) -> i64 @t7.3
+  block entry
+  binding b3 param value:str
+  say str "OUTER"
+  ret i64 17
+end
+fn outer(input:boxed) -> i64 @t7.4
+  block entry
+  binding b4 param input:boxed
+  ret i64 call @t7.3 outer_effect(call @t7.2 subject(input))
+end
+fn outer_env(input:boxed) -> boxed @t7.5
+  block entry
+  binding b5 param input:boxed
+  ret boxed call @r219136058 Env.get(call @t7.2 subject(input))
+end
+fn box_bridge(input:boxed) -> i64 @t7.6
+  block entry
+  binding b6 param input:boxed
+  say str "BRIDGE"
+  ret i64 call @t7.3 outer_effect(input)
+end
+fn outer_box(input:boxed) -> i64 @t7.7
+  block entry
+  binding b7 param input:boxed
+  ret i64 call @t7.6 box_bridge(call @t7.2 subject(input))
+end
+fn outer_store(input:boxed) -> i64 @t7.8
+  block entry
+  binding b8 param input:boxed
+  local b9 held:boxed = call @t7.2 subject(input)
+  say str "STORED"
+  ret i64 call @t7.3 outer_effect(held)
+end

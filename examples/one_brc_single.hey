@@ -1,0 +1,115 @@
+spec 'one brc single-core example'
+  expect stdout "implementation\tworkers\trows\tstations\truntime_ms\nhey-single\t1\t5\t3\t0\nAlpha=3.0/4.0/5.0,Zed=1.0/1.5/2.0,Åbo=-2.0/-2.0/-2.0\n"
+end
+
+# The One Billion Row Challenge on one core, written as ordinary Hey: read the lines, split each at ';',
+# keep min/max/sum/count per station in a map, print the stations in sorted order.
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Map'
+import 'stdlib:Text'
+import 'stdlib:Time'
+import 'stdlib:Streams'
+
+# Temperatures are kept in tenths of a degree; the challenge rounds the mean half away from zero.
+fn mean_tenths(sum, count)
+  if sum < 0
+    return div(sum - div(count, 2), count)
+  end
+  return div(sum + div(count, 2), count)
+end
+
+fn update_reading(tenths, current)
+  let cur = current
+  if tenths < cur.minimum
+    set cur = {...cur, minimum: tenths}
+  end
+  if tenths > cur.maximum
+    set cur = {...cur, maximum: tenths}
+  end
+  return {...cur, sum: cur.sum + tenths, count: cur.count + 1}
+end
+
+fn process_line(stats, line)
+  let parts = Text.split_once(line, ';')
+  if parts == nil
+    return stats
+  end
+  let tenths = Text.parse_fixed(parts.right, 1)
+  return Map.update(
+    stats,
+    parts.left,
+    {minimum: tenths, maximum: tenths, sum: tenths, count: 1},
+    bind(update_reading, tenths)
+  )
+end
+
+fn summary_text(stats)
+  let parts = []
+  for station in sort(stats.keys)
+    let record = stats[station]
+    let mean = mean_tenths(record.sum, record.count)
+    set parts = [...parts, "#{station}=#{format_fixed(record.minimum, 1)}/#{format_fixed(mean, 1)}/#{format_fixed(record.maximum, 1)}"]
+  end
+  return Text.join(parts, ',')
+end
+
+# The file is read one line at a time, so memory stays flat however many rows it has. max_rows 0 reads
+# every row.
+fn measure(path, max_rows)
+  let opened = Files.open(path, 'read')
+  if !opened.ok
+    fail 'cannot open ' + path
+  end
+  let file = opened.value
+  let folded = Streams.fold_lines({}, file, 256, max_rows, process_line)
+  Files.close(file)
+  if !folded.ok
+    fail 'cannot read ' + path + ': ' + folded.error
+  end
+  let stats = folded.value.value
+  return {rows: folded.value.rows, stations: stats.keys.length, text: summary_text(stats)}
+end
+
+program
+  let args = Cli.args()
+  if args.length == 0
+    let sample = <<~'DATA'
+      Zed;1.0
+      Åbo;-2.0
+      Alpha;3.0
+      Zed;2.0
+      Alpha;5.0
+    DATA
+    let wrote = Files.write_text('build/one_brc_single_example.txt', sample)
+    let result = measure('build/one_brc_single_example.txt', 0)
+    says "implementation\tworkers\trows\tstations\truntime_ms"
+    says "hey-single\t1\t" + result.rows + "\t" + result.stations + "\t0"
+    says result.text
+  else
+    # one-brc-single DATA [MAX_ROWS] [OUTPUT] [EXPECTED_ROWS]
+    let path = args[0]
+    let max_rows = 0
+    let output_path = 'build/one-brc-single-result.txt'
+    let expected_rows = 0
+    if args.length > 1
+      set max_rows = Text.parse_int(args[1])
+    end
+    if args.length > 2
+      set output_path = args[2]
+    end
+    if args.length > 3
+      set expected_rows = Text.parse_int(args[3])
+    end
+    let started = Time.now_ns()
+    let result = measure(path, max_rows)
+    let runtime_ms = Time.ns_to_ms(Time.elapsed_ns(started))
+    if expected_rows > 0 and result.rows != expected_rows
+      fail '1BRC row count mismatch: expected ' + expected_rows + ', got ' + result.rows
+    end
+    let wrote = Files.write_text(output_path, result.text + "\n")
+    says "implementation\tworkers\trows\tstations\truntime_ms"
+    says "hey-single\t1\t" + result.rows + "\t" + result.stations + "\t" + runtime_ms
+    says 'result=' + output_path
+  end
+end

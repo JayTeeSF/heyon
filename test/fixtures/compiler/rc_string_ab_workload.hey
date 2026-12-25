@@ -1,0 +1,61 @@
+# Shared-string A/B workload: each derivation re-prints its SOURCE binding. Output must be byte-identical between the default and HEY_RC_STRING_FORCE_COPY=1 and on BOTH lanes -- one lane alone can be self-consistently wrong.
+program
+  # --- concat: the adopt-in-place path -------------------------------
+  let base = 'the quick brown fox'
+  let joined = base + ' jumps over'
+  says joined
+  says base
+
+  # --- repeated concat in a loop: the accumulator shape --------------
+  let acc = ''
+  for i in 1 ..< 12
+    set acc = acc + 'ab'
+  end
+  says acc
+  says acc.length()
+  says base
+
+  # --- interpolation --------------------------------------------------
+  let who = 'world'
+  says "hello {who} and {base}"
+  says who
+
+  # --- strings into and out of a collection ---------------------------
+  let xs = [base, joined, who]
+  says xs
+  says xs[0]
+  says base
+
+  # --- strings as object values and keys ------------------------------
+  let m = {a: base, b: who, c: joined}
+  says m
+  says m.a
+  says base
+
+  # --- a string derived from a collection element ---------------------
+  let derived = xs[0] + '!'
+  says derived
+  says xs[0]
+
+  # --- comparison against a literal (the borrowed-view path) ----------
+  says base == 'the quick brown fox'
+  says base == 'nope'
+  says who == 'world'
+
+  # --- empty and single-character edges -------------------------------
+  let empty = ''
+  let one = 'x'
+  says empty + one
+  says empty.length()
+  says one.length()
+  says empty == ''
+
+  # --- a long payload, past any small-allocation class ----------------
+  let big = ''
+  for i in 1 ..< 40
+    set big = big + '0123456789'
+  end
+  says big.length()
+  says big == big
+  says base
+end

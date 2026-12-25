@@ -1,0 +1,20 @@
+spec 'Windows policy matrix has source, bundle, launcher, and security-preservation contracts'
+  expect stdout "PASS: Windows policy evidence is bundled without weakening endpoint protection\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let regression = Files.read_text('test/regression_windows_policy_forensics.sh')
+  let bundle = Files.read_text('tools/hey_windows_test_bundle.hey')
+  for marker in ['complete_matrix=true', 'code_integrity=true', 'applocker=true', 'defender=true', 'crowdstrike_application_events=true', 'security_preserved=true']
+    if !Text.contains?(regression, marker)
+      fail 'Windows policy regression marker missing: ' + marker
+    end
+  end
+  if !Text.contains?(bundle, "component_order: ['control', 'platform', 'process', 'iocp', 'http', 'managed']")
+    fail 'Windows bundle does not run the control before runtime components'
+  end
+  says 'PASS: Windows policy evidence is bundled without weakening endpoint protection'
+end

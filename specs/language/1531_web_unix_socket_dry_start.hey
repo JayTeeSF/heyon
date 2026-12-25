@@ -1,0 +1,26 @@
+spec 'web unix socket dry start validates option and host prefix without binding'
+  expect stdout "true\nunix\n0\n/tmp/hey_spec_dry_opt.sock\ntrue\nunix\n0\nfalse\n"
+end
+
+import 'stdlib:Web'
+
+module UnixDryHealth
+  fn show(request)
+    return Web.text('ok')
+  end
+end
+
+program
+  let routes = Web.routes([Web.get('/health', UnixDryHealth.show)])
+  let by_opt = Web.serve(routes, {unix_socket: '/tmp/hey_spec_dry_opt.sock', max_requests: 0, workers: 2})
+  says by_opt['ok']
+  says by_opt['value']['address_family']
+  says by_opt['value']['port']
+  says by_opt['value']['unix_socket']
+  let by_host = Web.serve(routes, {host: 'unix:///tmp/hey_spec_dry_host.sock', max_requests: 0, workers: 2})
+  says by_host['ok']
+  says by_host['value']['address_family']
+  says by_host['value']['port']
+  let bad = Web.serve(routes, {unix_socket: '', max_requests: 0, workers: 1})
+  says bad['ok']
+end

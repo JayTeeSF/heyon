@@ -1,0 +1,34 @@
+spec 'the runtime-typed has leaves the static routes alone'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+# Literal and statically-typed keys keep answering, and an untyped key over an ARRAY dispatches on the
+# key's runtime value rather than on a string-key route.
+
+fn look(coll, k)
+  return has?(coll, k)
+end
+
+program
+  # The static routes still answer.
+  let record = {kind: 'note', body: 'x'}
+  says has?(record, 'kind')
+  says !has?(record, 'missing')
+
+  let xs = ['a', 'b', 'c']
+  says has?(xs, 0)
+  says !has?(xs, 9)
+
+  # A String local key.
+  let field = 'body'
+  says has?(record, field)
+
+  # Shadow-list control: a user map with a key named 'has?' must not change how `.has?` resolves.
+  let shadow = put({}, 'has?', 'data')
+  says shadow.has?('has?')
+  says shadow['has?'] == 'data'
+
+  # An untyped helper over an array dispatches on the key's runtime value.
+  says look([10, 20, 30], 1)
+  says !look([10, 20, 30], 7)
+end

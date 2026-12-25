@@ -1,0 +1,93 @@
+fn append_one(value)
+  return push(value, 'tail')
+end
+
+fn apply(f, x)
+  return f(x)
+end
+
+fn fail_later(value)
+  fail 'later dynamic argument failed'
+end
+
+fn accept_two(first, second)
+  return first
+end
+
+fn accept_one(first)
+  return first
+end
+
+fn literal_failure(value)
+  let callback = accept_two
+  return callback('owned literal', fail_later(value))
+end
+
+fn named_failure(value)
+  let callback = accept_two
+  return callback(value, fail_later(value))
+end
+
+fn noncallable_failure(value)
+  let callback = 7
+  return callback('owned literal', value)
+end
+
+fn arity_failure(value)
+  let callback = accept_one
+  return callback('owned literal', value)
+end
+
+actor literal_later
+  receive msg
+  let result = literal_failure(msg)
+  says 'unreachable literal return'
+end
+
+actor named_later
+  receive msg
+  let result = named_failure(msg)
+  says 'unreachable named return'
+end
+
+actor wrong_kind
+  receive msg
+  let result = noncallable_failure(msg)
+  says 'unreachable wrong-kind return'
+end
+
+actor wrong_arity
+  receive msg
+  let result = arity_failure(msg)
+  says 'unreachable wrong-arity return'
+end
+
+program
+  let original = ['seed']
+  let alias = original
+  let grown = apply(append_one, original)
+  says original
+  says alias
+  says grown
+
+  let i = 0
+  while i < 32
+    let literal_actor = spawn literal_later
+    send literal_actor, 'message'
+    join literal_actor
+
+    let named_actor = spawn named_later
+    send named_actor, 'message'
+    join named_actor
+
+    let kind_actor = spawn wrong_kind
+    send kind_actor, 'message'
+    join kind_actor
+
+    let arity_actor = spawn wrong_arity
+    send arity_actor, 'message'
+    join arity_actor
+    set i = i + 1
+  end
+  says 'completed 32 rounds'
+end

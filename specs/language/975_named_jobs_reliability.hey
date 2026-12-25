@@ -1,0 +1,45 @@
+spec 'worker-backed Jobs retry failures and retain bounded dead letters'
+  expect stdout "completed\n42\nfailed\n3\nboom\n1\n3\n2\n1\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Result'
+
+worker ReliableWorker(message)
+  if message.fail
+    return Result.error('boom')
+  end
+  return message.value * 2
+end
+
+program
+  let Reliable = Jobs.define(
+    'Reliable',
+    ReliableWorker,
+    count: 2,
+    capacity: 8,
+    retries: 2,
+    result_capacity: 4,
+    dead_letter_capacity: 2
+  )
+
+  let good = Reliable.enqueue({value: 21, fail: false})
+  let bad = Reliable.enqueue({value: 0, fail: true})
+  let good_result = Jobs.result(Reliable, good, 1000)
+  let bad_result = Jobs.result(Reliable, bad, 1000)
+
+  says good_result.status
+  says good_result.value
+  says bad_result.status
+  says bad_result.attempts
+  says bad_result.error
+
+  let letters = Jobs.dead_letters(Reliable)
+  says letters.length
+  says letters[0].attempts
+
+  let status = Reliable.status()
+  says status.retried
+  says status.failed
+  says Reliable.stop()
+end

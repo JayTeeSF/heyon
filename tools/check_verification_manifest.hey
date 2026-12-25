@@ -1,0 +1,45 @@
+# Verify that the canonical handoff command catalog references maintained paths.
+
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+private fn verification_repo_file(rel)
+  if Files.exists?(rel)
+    return rel
+  end
+  return Files.join(Env.default('HEY_ROOT', '.'), rel)
+end
+
+private fn verification_required_paths()
+  let out = []
+  let raw = Files.read_text(verification_repo_file('tools/verification_required_paths.txt'))
+  for line in Text.lines(raw)
+    let trimmed = Text.trim(line)
+    if len(trimmed) > 0 and !Text.starts_with?(trimmed, '#')
+      set out = push(out, trimmed)
+    end
+  end
+  return out
+end
+
+program
+  let doc_file = verification_repo_file('docs/humans/verification.md')
+  let manifest = Files.read_text(doc_file)
+  let required = verification_required_paths()
+  for rel in required
+    if !Files.exists?(verification_repo_file(rel))
+      fail 'verification manifest references missing path: ' + rel
+    end
+    if !Text.contains?(manifest, rel)
+      fail 'verification manifest omitted required path: ' + rel
+    end
+  end
+  if Text.contains?(manifest, 'test/regression_test/')
+    fail 'verification manifest contains obsolete regression_test path'
+  end
+  if Text.contains?(manifest, 'rir_world_chunk_isolation')
+    fail 'verification manifest contains obsolete RIR world script name'
+  end
+  says 'verification manifest ok paths=' + len(required)
+end

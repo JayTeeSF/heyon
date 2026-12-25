@@ -1,0 +1,82 @@
+spec "a bad byte array fails closed, with the bytes path's own diagnostic"
+  expect stdout "PASS: integer-array byte sequences fail closed and share one decoder\n"
+end
+
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# Every rejection is asserted on the ORACLE three ways (nonzero status, exact diagnostic, no decoded output); the utf-8 and ascii cases must stay BYTE-IDENTICAL to the Bytes.slice route, which is the only thing that catches UTF-8 validation being re-implemented on the array path -- both branches would still refuse, just with different words.
+
+private fn first_stderr_line(value)
+  for line in Text.lines(value)
+    if Text.starts_with?(line, 'hey error:')
+      return line
+    end
+  end
+  return ''
+end
+
+private fn oracle_refusal(fixture)
+  let run = Process.run_argv(['./bin/heyon', 'test/fixtures/compiler/' + fixture])
+  if run.ok
+    fail 'fixture was expected to fail closed but exited zero: ' + fixture
+  end
+  if !Text.contains?(run.stdout, 'BEFORE')
+    fail 'fixture never reached the decode (no BEFORE marker): ' + fixture
+  end
+  if Text.contains?(run.stdout, 'AFTER')
+    fail 'fixture continued past a refused decode: ' + fixture
+  end
+  let line = first_stderr_line(run.stderr)
+  if line == ''
+    fail 'fixture produced no hey error line: ' + fixture
+  end
+  return line
+end
+
+private fn expect_refusal(fixture, needle)
+  let line = oracle_refusal(fixture)
+  if line != 'hey error: ' + needle
+    fail 'fixture ' + fixture + ' expected `' + needle + '` but said `' + line + '`'
+  end
+  return line
+end
+
+program
+  # (1) Shape rejections, each naming its index and its value.
+  expect_refusal('bytes_from_ints_over_255.hey', 'text array element 0 is 256, outside the byte range 0..255')
+  expect_refusal('bytes_from_ints_negative.hey', 'text array element 0 is -1, outside the byte range 0..255')
+  expect_refusal('bytes_from_ints_float_element.hey', 'text array element 0 is not an integer byte value')
+  expect_refusal('bytes_from_ints_string_element.hey', 'text array element 0 is not an integer byte value')
+
+  # NO PARTIAL STRING: 72 and 105 are a good 'Hi', but the bad element at index 2 must abort the whole call before any of it is handed on.
+  let partial = Process.run_argv(['./bin/heyon', 'test/fixtures/compiler/bytes_from_ints_partial_prefix.hey'])
+  if partial.ok
+    fail 'a byte array with a bad tail element decoded successfully'
+  end
+  if Text.contains?(partial.stdout, 'Hi')
+    fail 'a refused decode still emitted its valid prefix'
+  end
+  expect_refusal('bytes_from_ints_partial_prefix.hey', 'text array element 2 is 256, outside the byte range 0..255')
+
+  # (2) ONE DECODER, TWO ENTRY SHAPES: same bytes, byte-identical refusal.
+  let array_utf8 = oracle_refusal('bytes_from_ints_truncated_utf8.hey')
+  let bytes_utf8 = oracle_refusal('bytes_from_ints_truncated_utf8_control.hey')
+  if array_utf8 != bytes_utf8
+    fail 'truncated utf-8 diverged: array said `' + array_utf8 + '`, bytes said `' + bytes_utf8 + '`'
+  end
+  if array_utf8 != 'hey error: text expects UTF-8 bytes'
+    fail 'truncated utf-8 diagnostic drifted: ' + array_utf8
+  end
+
+  let array_ascii = oracle_refusal('bytes_from_ints_non_ascii_for_ascii.hey')
+  let bytes_ascii = oracle_refusal('bytes_from_ints_non_ascii_for_ascii_control.hey')
+  if array_ascii != bytes_ascii
+    fail 'ascii refusal diverged: array said `' + array_ascii + '`, bytes said `' + bytes_ascii + '`'
+  end
+  if array_ascii != 'hey error: text ascii decoding expects ASCII bytes'
+    fail 'ascii refusal diagnostic drifted: ' + array_ascii
+  end
+
+  says 'PASS: integer-array byte sequences fail closed and share one decoder'
+end

@@ -1,0 +1,29 @@
+# Reading past either end of a list of actors fails at the read, before the missing actor is used. In an actor the
+# failure ends only that actor; in the program it ends the program.
+actor echo(n)
+  receive msg
+  says '' + n + ': ' + msg
+  exit
+end
+
+actor relay(peers)
+  receive at
+  let peer = peers[at]
+  says 'relay read past the end'
+  send peer, 'never'
+  exit
+end
+
+program
+  let actors = [spawn echo(1), spawn echo(2)]
+  send actors[0], 'first'
+  join actors[0]
+  let r = spawn relay([actors[1]])
+  send r, 3
+  join r
+  send actors[1], 'second'
+  join actors[1]
+  let missing = actors[-3]
+  says 'read before the start'
+  send missing, 'never'
+end

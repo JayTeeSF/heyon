@@ -1,0 +1,45 @@
+spec 'Unix SDK vendor repair keeps the Darwin linker contained and SDK links preserved'
+  expect stdout "PASS: Unix SDK vendor repair keeps the Darwin linker contained and SDK links preserved\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let stage = Files.read_text('tools/hey_dist_stage.hey')
+  # The product toolchain owner (hey-toolchain) selects and reports the SDK linker.
+  let toolchain = Files.read_text('tools/hey_toolchain_core.hey')
+  let darwin = Files.read_text('test/regression_darwin_sdk_target_closure.sh')
+  let copier = Files.read_text('bin/subcmds/heyon-copy-tree-preserving-links')
+
+  if !Text.contains?(stage, "target == 'darwin-arm64'") or !Text.contains?(stage, 'Darwin SDK toolchain root is missing bin/ld64.lld')
+    fail 'Darwin SDK staging does not require its relocatable linker'
+  end
+  if !Text.contains?(darwin, 'Darwin target closure requires ld64.lld')
+    fail 'Darwin target regression does not fail before publishing a linker-incomplete SDK'
+  end
+
+  if !Text.contains?(darwin, 'heyon-copy-tree-preserving-links') or Text.contains?(darwin, 'cp -RL "$sdk_path/."')
+    fail 'Darwin SDK copy still dereferences framework compatibility cycles'
+  end
+  if !Text.contains?(copier, 'tar -cf - .') or !Text.contains?(copier, 'tar -xf -')
+    fail 'SDK tree copier does not preserve links through an archive stream'
+  end
+
+  if !Text.contains?(toolchain, "return tc_bundled_tool('ld64.lld')") or !Text.contains?(toolchain, "'--ld-path=' + linker")
+    fail 'Darwin compiler containment does not select the relocated SDK linker explicitly'
+  end
+  if !Text.contains?(toolchain, "let contained = tc_bundled_tool('clang') != '' and bundled_lld != '' and resources != ''")
+    fail 'Darwin toolchain status does not require the bundled linker'
+  end
+
+  # SDK roots reach staging only as explicit --toolchain-root/--sysroot-root/--native-root arguments; no compiler
+  # build tool may read them from the environment, so the host bootstrap needs no env scrub.
+  for builder in ['tools/hey_bootstrap.hey', 'tools/hey_toolchain_core.hey', 'tools/hey_selfc_pipeline.hey', 'tools/hey_driver_targets.hey']
+    if Text.contains?(Files.read_text(builder), 'HEY_SDK_')
+      fail 'a compiler build tool reads an SDK root from the environment: ' + builder
+    end
+  end
+
+  says 'PASS: Unix SDK vendor repair keeps the Darwin linker contained and SDK links preserved'
+end

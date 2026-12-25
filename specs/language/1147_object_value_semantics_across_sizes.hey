@@ -1,0 +1,83 @@
+spec 'building a derived object never mutates the source, at every object size'
+  expect stdout "ok\n{}\n{\"a\":1}\n0\n{\"a\":1}\n{\"a\":1,\"b\":2}\n{\"a\":111}\n{}\n{\"a\":1,\"b\":2}\n{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5}\n{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}\n{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8}\n{\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}\n{\"a\":100,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"z\":26}\n{\"a\":-1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}\n46\ntrue\n47\n45\n46\n45\n-45\nfalse\nfalse\n{\"inner\":{\"n\":1},\"tag\":\"src\"}\n{\"inner\":{\"n\":2},\"tag\":\"src\"}\n{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}\n"
+end
+
+# put/del/merge return a NEW collection and leave the receiver's observed content unchanged, asserted at 0, 1, 2, many and >32 entries -- both sides of every growth boundary of the flat entry array.
+
+program
+  # ---- positive control ----
+  says 'ok'
+
+  # ---- 0 entries ----
+  let empty = {}
+  let from_empty = put(empty, 'a', 1)
+  says to_json(empty)
+  says to_json(from_empty)
+  says len(empty)
+
+  # ---- 1 entry ----
+  let one = {a: 1}
+  let one_put = put(one, 'b', 2)
+  let one_over = put(one, 'a', 111)
+  let one_del = del(one, 'a')
+  says to_json(one)
+  says to_json(one_put)
+  says to_json(one_over)
+  says to_json(one_del)
+
+  # ---- 2 entries, then grown past the first capacity bucket ----
+  let two = {a: 1, b: 2}
+  let two_grown = put(put(put(two, 'c', 3), 'd', 4), 'e', 5)
+  says to_json(two)
+  says to_json(two_grown)
+
+  # ---- many: derive repeatedly from ONE source and check it never drifts ----
+  let many = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7}
+  let d1 = put(many, 'h', 8)
+  let d2 = del(many, 'a')
+  let d3 = merge(many, {a: 100, z: 26})
+  let d4 = put(many, 'a', -1)
+  says to_json(many)
+  says to_json(d1)
+  says to_json(d2)
+  says to_json(d3)
+  says to_json(d4)
+
+  # ---- >32 entries: source unchanged after derivations that reallocate ----
+  let wide_keys = [
+    'k00', 'k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07',
+    'k08', 'k09', 'k10', 'k11', 'k12', 'k13', 'k14', 'k15',
+    'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23',
+    'k24', 'k25', 'k26', 'k27', 'k28', 'k29', 'k30', 'k31',
+    'k32', 'k33', 'k34', 'k35', 'k36', 'k37', 'k38', 'k39',
+    'k40', 'k41', 'k42', 'k43', 'k44', 'k45'
+  ]
+  let wide = {}
+  for k in wide_keys
+    set wide = put(wide, k, len(wide))
+  end
+  let wide_before = to_json(wide)
+  let wide_derived = put(wide, 'k46', 46)
+  let wide_deleted = del(wide, 'k00')
+  let wide_over = put(wide, 'k45', -45)
+  says len(wide)
+  says wide_before == to_json(wide)
+  says len(wide_derived)
+  says len(wide_deleted)
+  says len(wide_over)
+  says get(wide, 'k45')
+  says get(wide_over, 'k45')
+  says has?(wide, 'k46')
+  says has?(wide_deleted, 'k00')
+
+  # ---- nested values are deep-copied, not shared ----
+  let outer = {inner: {n: 1}, tag: 'src'}
+  let outer_next = put(outer, 'inner', {n: 2})
+  says to_json(outer)
+  says to_json(outer_next)
+
+  # ---- a source captured in an array is unaffected by later derivations ----
+  let held = [many]
+  let ignored = put(many, 'q', 17)
+  says to_json(held[0])
+end

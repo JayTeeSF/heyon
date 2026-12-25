@@ -1,0 +1,131 @@
+# `.type` asks for the kind of the value that is actually there. This exercises it in every position it
+# can occupy -- statement, string operand, interpolation span, call argument, let binding, condition,
+# boxed element, and across a function boundary -- against every receiver kind the ABI carries, plus the
+# two shapes the real sample application uses (DPCheck.number_range's `'... ' + value.type` and Auth's
+# `aud.type == 'array'`). The canonical native binary must preserve the pinned runtime type transcript.
+
+fn echo_text(t)
+  return t
+end
+
+fn kind_of(x)
+  return x.type
+end
+
+fn number_range_message(value, path)
+  return 'schema.type ' + path + ': expected number, got ' + value.type
+end
+
+fn audience_shape(aud)
+  if aud.type == 'array'
+    return 'many'
+  end
+  return 'one'
+end
+
+program
+  let i = 5
+  let s = 'abc'
+  let b = true
+  let f = 2.5
+  let a = [1, 2, 3]
+  let m = {a: 1}
+
+  # statement position
+  says i.type
+  says s.type
+  says b.type
+  says f.type
+  says a.type
+  says m.type
+
+  # string operand position
+  says 'c ' + i.type
+  says 'c ' + s.type
+  says 'c ' + b.type
+  says 'c ' + f.type
+  says 'c ' + a.type
+  says 'c ' + m.type
+
+  # interpolation position
+  says "p #{i.type}"
+  says "p #{s.type}"
+  says "p #{b.type}"
+  says "p #{f.type}"
+  says "p #{a.type}"
+  says "p #{m.type}"
+
+  # call-argument position
+  says echo_text(i.type)
+  says echo_text(s.type)
+  says echo_text(b.type)
+  says echo_text(f.type)
+  says echo_text(a.type)
+  says echo_text(m.type)
+
+  # let-binding position
+  let ti = i.type
+  says ti
+  let tm = m.type
+  says tm
+
+  # condition position, each receiver matched against its OWN answer so a degenerate lowering
+  # that never matches cannot pass by answering `no` to a question about another kind
+  if i.type == 'integer'
+    says 'cond-int-yes'
+  else
+    says 'cond-int-no'
+  end
+  if s.type == 'string'
+    says 'cond-str-yes'
+  else
+    says 'cond-str-no'
+  end
+  if b.type == 'boolean'
+    says 'cond-bool-yes'
+  else
+    says 'cond-bool-no'
+  end
+  if f.type == 'float'
+    says 'cond-float-yes'
+  else
+    says 'cond-float-no'
+  end
+  if a.type == 'array'
+    says 'cond-arr-yes'
+  else
+    says 'cond-arr-no'
+  end
+  if m.type == 'object'
+    says 'cond-map-yes'
+  else
+    says 'cond-map-no'
+  end
+
+  # boxed dynamic element position: the kind is not statically known here
+  let box = {slot: 0}
+  set box = {slot: 5}
+  says box['slot'].type
+  set box = {slot: 'z'}
+  says box['slot'].type
+  set box = {slot: [1]}
+  says box['slot'].type
+  set box = {slot: {q: 1}}
+  says box['slot'].type
+
+  # across a function boundary, boxed parameter
+  says kind_of(5)
+  says kind_of('z')
+  says kind_of(true)
+  says kind_of(2.5)
+  says kind_of([1])
+  says kind_of({q: 1})
+  says kind_of(nil)
+
+  # the two real sample app shapes
+  says number_range_message(5, 'a')
+  says number_range_message('x', 'b')
+  says audience_shape(['a', 'b'])
+  says audience_shape('a')
+
+end

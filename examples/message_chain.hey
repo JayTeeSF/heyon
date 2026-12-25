@@ -1,0 +1,27 @@
+spec 'message chain'
+  expect stdout "around the chain\n"
+end
+
+actor sink
+  receive msg
+  says msg
+end
+
+actor relay(next)
+  receive msg
+  send next, msg
+end
+
+program
+  let sink_actor = spawn sink
+  let third = spawn relay(sink_actor)
+  let second = spawn relay(third)
+  let first = spawn relay(second)
+
+  send first, 'around the chain'
+
+  stop first
+  stop second
+  stop third
+  stop sink_actor
+end

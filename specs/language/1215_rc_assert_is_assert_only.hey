@@ -1,0 +1,66 @@
+spec 'HEY_RC_ASSERT is assert-only: compiled in, default off, and it aborts'
+  expect stdout "PASS: the refcount assert ships in the binary, changes nothing when off, and is watched aborting when on\n"
+end
+
+# HEY_RC_ASSERT (refs >= 1 on every touch, refs == 1 at the free) must be compiled into the shipped binary rather than a build mode, read ONCE into a plain file-static int before any thread exists, and ABORT when it fires -- and test/regression_rc_field_assert.sh must keep watching three broken runtimes do it.
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let runtime = (Files.read_text('runtime/hey_str.c') + "\n" + Files.read_text('runtime/hey_rt_internal.h') + "\n" + Files.read_text('runtime/hey_rt_alloc.c') + "\n" + Files.read_text('runtime/hey_rt_errors.c') + "\n" + Files.read_text('runtime/hey_rt_strings.c') + "\n" + Files.read_text('runtime/hey_rt_bigint.c') + "\n" + Files.read_text('runtime/hey_rt_containers.c') + "\n" + Files.read_text('runtime/hey_rt_bytes.c') + "\n" + Files.read_text('runtime/hey_rt_callable.c') + "\n" + Files.read_text('runtime/pal_process_env.c') + "\n" + Files.read_text('runtime/pal_fs_io.c') + "\n" + Files.read_text('runtime/pal_crypto.c') + "\n" + Files.read_text('runtime/pal_net_tls.c') + "\n" + Files.read_text('runtime/pal_web.c') + "\n" + Files.read_text('runtime/pal_ffi.c') + "\n" + Files.read_text('runtime/hey_rt_actors.c') + "\n" + Files.read_text('runtime/hey_rt_workers_jobs.c'))
+  let gate = Files.read_text('test/regression_rc_field_assert.sh')
+
+  # ---- (2) read ONCE, cached, in init ----
+  if !Text.contains?(runtime, "const char *rc_env = hey_test_hook_getenv(\"HEY_RC_ASSERT\");")
+    fail 'HEY_RC_ASSERT is no longer read in hey_runtime_init'
+  end
+  if !Text.contains?(runtime, 'static int hey_rc_assert_enabled = 0;') and !Text.contains?(runtime, 'HEY_RT_GLOBAL int hey_rc_assert_enabled = 0;')
+    fail 'the HEY_RC_ASSERT gate is no longer a default-off file-static int'
+  end
+  # A getenv or atomic on the touch path makes the off-state cost real, and the corpus timing gates then measure the harness.
+  if Text.contains?(runtime, 'atomic_int hey_rc_assert_enabled')
+    fail 'the HEY_RC_ASSERT gate became atomic: it is written once before any thread exists and must stay a plain int'
+  end
+  for macro in ['HEY_RC_ASSERT_LIVE', 'HEY_RC_ASSERT_SOLE']
+    if !Text.contains?(runtime, 'if (hey_rc_assert_enabled')
+      fail 'the assert macros no longer short-circuit on the cached gate: ' + macro
+    end
+  end
+
+  # ---- (3) it aborts, and it names what it saw ----
+  if !Text.contains?(runtime, 'abort();')
+    fail 'the refcount assert no longer aborts'
+  end
+  if !Text.contains?(runtime, 'hey: HEY_RC_ASSERT violation: kind=%s site=%s header=%p refs=%zu expected=%s')
+    fail 'the refcount assert no longer reports the kind, the site, the header and the observed count'
+  end
+  if !Text.contains?(runtime, '_Noreturn static void hey_rc_assert_fail') and !Text.contains?(runtime, '_Noreturn HEY_RT_INTERNAL void hey_rc_assert_fail')
+    fail 'the assert failure path is no longer noreturn: a "violation" it can return from is a warning, not an assert'
+  end
+
+  # ---- (1) + watched-both, delegated to the gate and pinned here ----
+  if !Text.contains?(gate, 'the linked binary does not contain the env-var name')
+    fail 'the gate no longer proves HEY_RC_ASSERT is compiled into the shipped binary'
+  end
+  if !Text.contains?(gate, 'HEY_RC_ASSERT changed the program')
+    fail 'the gate no longer proves the assert is OUTPUT-NEUTRAL (assert-only) when enabled'
+  end
+  if !Text.contains?(gate, 'the flag gate LEAKS')
+    fail 'the gate no longer proves a broken runtime stays SILENT with HEY_RC_ASSERT unset'
+  end
+  if !Text.contains?(gate, 'hashes IDENTICAL to the clean one')
+    fail 'the gate no longer proves the falsified build actually rebuilt: a stale object makes every watched red a lie'
+  end
+  # The three watched reds themselves: losing one silently is how a harness decays into a file that always prints ok.
+  for red in ['array_new_mints_zero', 'acyclic_self_store']
+    if !Text.contains?(gate, red)
+      fail 'the refcount gate lost a watched red: ' + red
+    end
+  end
+  if !Text.contains?(gate, 'the assert does not assert')
+    fail 'the gate no longer fails when a falsified runtime exits ZERO under the flag'
+  end
+
+  says 'PASS: the refcount assert ships in the binary, changes nothing when off, and is watched aborting when on'
+end

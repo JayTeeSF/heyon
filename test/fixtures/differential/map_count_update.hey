@@ -1,0 +1,141 @@
+# Counting with a map: `set counts = counts.put(item, counts[item] + 1)`. The call's arguments are evaluated
+# before the put consumes `counts`, and `counts[item] + 1` is a new number, so the put may update the map in
+# place. The same holds when the read is its own statement. Where the put's value IS the map, or is one of
+# its elements stored back without being computed, the value aliases storage the put rewrites, so the put
+# must copy; the checks below fail loudly if it did not. The same holds for a helper that consumes the map
+# (MIR moves it in). A map of maps is counted through both forms. Each item adds 1 to each of the four
+# counts, so the leak check's factor is 4; the default run counts 2000 items.
+fn bump(counts, key, value)
+  return counts.put(key, value)
+end
+
+fn count_through_helper(items)
+  let counts = {}
+  for item in items
+    if counts.has?(item)
+      set counts = bump(counts, item, counts[item] + 1)
+    else
+      set counts = bump(counts, item, 1)
+    end
+  end
+  return counts
+end
+
+fn count_inline(items)
+  let counts = {}
+  for item in items
+    if counts.has?(item)
+      set counts = counts.put(item, counts[item] + 1)
+    else
+      set counts = counts.put(item, 1)
+    end
+  end
+  return counts
+end
+
+fn count_separate(items)
+  let counts = {}
+  for item in items
+    let seen = 0
+    if counts.has?(item)
+      set seen = counts[item]
+    end
+    set counts = counts.put(item, seen + 1)
+  end
+  return counts
+end
+
+fn count_nested(items)
+  let groups = {}
+  let i = 0
+  for item in items
+    let group = 'g' + (i % 3)
+    if !groups.has?(group)
+      set groups = groups.put(group, {})
+    end
+    let inner = groups[group]
+    if inner.has?(item)
+      set groups = groups.put(group, inner.put(item, groups[group][item] + 1))
+    else
+      set groups = groups.put(group, inner.put(item, 1))
+    end
+    set i = i + 1
+  end
+  return groups
+end
+
+fn total(counts)
+  let sum = 0
+  for key in counts.keys
+    set sum = sum + counts[key]
+  end
+  return sum
+end
+
+fn nested_total(groups)
+  let sum = 0
+  for group in groups.keys
+    set sum = sum + total(groups[group])
+  end
+  return sum
+end
+
+# The put's value is the map itself: the stored value is the map as it was before the put.
+fn check_self_value(items)
+  let counts = count_inline(items)
+  let before = counts.keys.length
+  set counts = counts.put('everything', counts)
+  if counts['everything'].has?('everything') or counts['everything'].keys.length != before
+    says 'a map stored into itself saw its own update'
+  end
+end
+
+# The put's value is an element of the map stored back unchanged; updating the copy later must not
+# reach the original.
+fn check_element_value(items)
+  let groups = count_nested(items)
+  if groups.has?('g0')
+    set groups = groups.put('again', groups['g0'])
+    let original = total(groups['g0'])
+    set groups = groups.put('again', groups['again'].put('extra', 1000))
+    set groups = bump(groups, 'through', groups['g0'])
+    set groups = groups.put('through', groups['through'].put('extra', 1000))
+    if total(groups['g0']) != original
+      says 'an element stored back into its map was updated through the alias'
+    end
+  end
+end
+
+# A map read before the counting loop keeps its value.
+fn check_earlier_copy(items)
+  let counts = {seed: 1}
+  let before = counts
+  for item in items
+    if counts.has?(item)
+      set counts = counts.put(item, counts[item] + 1)
+    else
+      set counts = counts.put(item, 1)
+    end
+  end
+  if before.keys.length != 1 or before['seed'] != 1
+    says 'a copy taken before the counting loop changed'
+  end
+end
+
+program
+  let count = 2000
+  let requested = env_get('DIFF_LEAK_ITERATIONS')
+  if requested != ''
+    set count = parse_int(requested)
+  end
+  let items = []
+  let i = 0
+  while i < count
+    set items = push(items, 'k' + (i * 7 % 37))
+    set i = i + 1
+  end
+  check_self_value(items)
+  check_element_value(items)
+  check_earlier_copy(items)
+  says total(count_inline(items)) + total(count_separate(items)) + total(count_through_helper(items)) + nested_total(count_nested(items))
+end

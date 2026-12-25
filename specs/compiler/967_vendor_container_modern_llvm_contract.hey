@@ -1,0 +1,20 @@
+spec 'Linux container vendoring builds the self-hosted compiler with the current LLVM pointer mode and contained toolchain'
+  expect stdout "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Text'
+import 'stdlib:Vendor'
+
+program
+  let command = Vendor.container_command({
+    target: 'linux-x64',
+    version: '0.99.259a'
+  })
+
+  says !Text.contains?(command, 'HEY_LLVM_POINTER_MODE=legacy')
+  says Text.contains?(command, 'RELEASE_BUILD_DIR="$release_dir"')
+  says Text.contains?(command, 'HEY_SDK_TOOLCHAIN_ROOT="$toolchain_root" HEY_SDK_SYSROOT_ROOT="$sysroot_root" HEY_SDK_NATIVE_ROOT="$native_root" dist-host')
+  says Text.contains?(command, 'HEY_ROOT=/src/dist/hey-0.99.259a-linux-x64')
+  says Text.contains?(command, '/bin/heyon /src/tools/hey_vendor_verify.hey')
+  says Text.contains?(command, 'PATH=/nonexistent')
+end

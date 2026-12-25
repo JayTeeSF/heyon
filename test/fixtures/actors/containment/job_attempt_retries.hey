@@ -1,0 +1,16 @@
+# A runtime error in a Job handler fails only that attempt: the Job's retries apply, then the dead letter;
+# the pool keeps serving later work.
+import 'stdlib:Jobs'
+worker Parse(message)
+  return parse_int(message.text)
+end
+
+program
+  let Parses = Jobs.define('Parses', Parse, count: 1, capacity: 8, retries: 2, backoff_ms: 5, max_backoff_ms: 10)
+  let bad = Jobs.result(Parses, Parses.enqueue({text: 'nope'}), 2000)
+  says bad.status
+  says bad.attempts
+  let good = Jobs.result(Parses, Parses.enqueue({text: '41'}), 2000)
+  says good.value + 1
+  let stopped = Parses.stop()
+end

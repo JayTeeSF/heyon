@@ -1,0 +1,38 @@
+spec 'native iOS actor example remains observable'
+  expect stdout "{\"title\":\"Hey Native Actors\",\"screens\":[{\"id\":\"home\",\"title\":\"Actor Hey\",\"type\":\"list\",\"header\":\"Screen actions are computed by an actor\",\"items\":[{\"id\":\"action\",\"title\":\"Ask the actor\",\"subtitle\":\"send/receive across a mailbox\",\"system_image\":\"bolt.fill\",\"action\":1}]}]}\ndispatch=1001\ndispatch=1002\n"
+end
+
+# Ordinary Hey source compiled directly into a native UIKit application, whose
+# screen actions are resolved by ACTOR MESSAGING rather than a direct call.
+#
+# examples/mobile/native_ios_app.hey already proves a Hey program reaches the
+# iOS native pipeline. It contains no actor, no spawn and no send, so it is not
+# evidence that Hey's concurrency model survives that pipeline -- and until
+# this file existed, nothing in the product matrix was.
+
+fn ios_app_manifest()
+  return %q({"title":"Hey Native Actors","screens":[{"id":"home","title":"Actor Hey","type":"list","header":"Screen actions are computed by an actor","items":[{"id":"action","title":"Ask the actor","subtitle":"send/receive across a mailbox","system_image":"bolt.fill","action":1}]}]})
+end
+
+actor ActionRouter(base)
+  receive action_id
+
+  if action_id == 0
+    exit
+  else
+    says 'dispatch=' + (base + action_id)
+  end
+end
+
+fn ios_action_code(action_id)
+  return 1000 + action_id
+end
+
+program
+  says ios_app_manifest()
+  let router = spawn ActionRouter(1000)
+  send router, 1
+  send router, 2
+  send router, 0
+  join router
+end

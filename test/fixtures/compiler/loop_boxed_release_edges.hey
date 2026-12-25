@@ -1,0 +1,80 @@
+# Loop-body boxed release must emit at the STORE, not at the back edge; these are value assertions, so a misplaced release shows up as a wrong number or an ASAN abort.
+
+fn first_over(rows, bound)
+  let index = 0
+  while index < len(rows)
+    let row = {value: rows[index], seen: index}
+    if row.value > bound
+      return row.value
+    end
+    set index = index + 1
+  end
+  return 0 - 1
+end
+
+program
+  # (a) branch-conditional `let`: goes red under ASAN if the release moves to a back edge without a null-reset.
+  let hits = 0
+  let i = 0
+  while i < 200
+    if i > 100
+      let late = {mark: i}
+      set hits = hits + late.mark
+    end
+    set i = i + 1
+  end
+  says hits
+
+  # (b) nested loops: both slots live in the entry block and each must be released exactly once per store.
+  let nested = 0
+  let outer = 0
+  while outer < 50
+    let outer_row = {o: outer}
+    let inner = 0
+    while inner < 20
+      let inner_row = {v: outer_row.o + inner}
+      set nested = nested + inner_row.v
+      set inner = inner + 1
+    end
+    set outer = outer + 1
+  end
+  says nested
+
+  # (c) boxed counter declared OUTSIDE the loop: only the `set` arm's own release may touch it, never the loop-body rule.
+  let count = {n: 0}
+  let guard = 0
+  while guard < 500
+    let scratch = {tick: guard}
+    set count = {n: count.n + 1}
+    set guard = guard + scratch.tick - scratch.tick + 1
+  end
+  says count.n
+
+  # (d) `return` out of a loop body: the fn epilogue owns that edge.
+  says first_over([3, 9, 27, 81], 20)
+  says first_over([1, 2], 99)
+
+  # (e) value escaping the iteration: the `set` arm CLONES an unprovable RHS, so the outer name never aliases the inner slot.
+  let collected = {total: 0, last: 0}
+  let e = 0
+  while e < 300
+    let keep = {n: e * 2}
+    set collected = {total: collected.total + keep.n, last: keep.n}
+    set e = e + 1
+  end
+  says collected.total
+  says collected.last
+
+  # (f) for-in whose loop variable is read after the body's own binding was released and re-stored.
+  let items = [5, 10, 15]
+  let forin_sum = 0
+  let rounds = 0
+  while rounds < 40
+    for item in items
+      let doubled = {v: item * 2}
+      set forin_sum = forin_sum + doubled.v + item
+    end
+    set rounds = rounds + 1
+  end
+  says forin_sum
+end

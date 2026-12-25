@@ -1,0 +1,50 @@
+# ALLOCATION SLOPE for the boxed-pair comparison. Every shape the arm claims, evaluated once per iteration
+# inside a loop, so a box minted without a matching release shows up as peak RSS growing with the iteration
+# count. The gate compiles this file TWICE with the __ITERATIONS__ token substituted for N and 2N and
+# compares peak RSS, which is why the count is a bare literal here: reading it from the environment would
+# drag an unrelated facade lowering into a fixture whose whole purpose is to isolate the comparison arm.
+module Status
+  fn ok()
+    return 0
+  end
+  fn tuples()
+    return 2
+  end
+end
+
+fn pick(n)
+  return n
+end
+
+program
+  let status = {value: 0, name: 'ready'}
+  let two = 2
+  let hits = 0
+  let i = 0
+  while i < __ITERATIONS__
+    # equality, both operand orders, boxed field vs in-unit 0-arg call
+    if status.value != Status.ok()
+      set hits = hits + 1
+    end
+    if Status.ok() != status.value
+      set hits = hits + 1
+    end
+    # equality against a plain user fn with an argument
+    if status.value == pick(0)
+      set hits = hits + 1
+    end
+    # ordering, which is the half that DOES emit releases
+    if Status.ok() < Status.tuples()
+      set hits = hits + 1
+    end
+    if Status.tuples() >= pick(two)
+      set hits = hits + 1
+    end
+    # a call on BOTH sides
+    if Status.tuples() != pick(two)
+      set hits = hits + 1
+    end
+    set i = i + 1
+  end
+  says 'hits=' + hits
+end

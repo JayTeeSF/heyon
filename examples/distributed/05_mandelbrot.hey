@@ -1,0 +1,341 @@
+# 05 — DISTRIBUTED MANDELBROT (v0 substrate).
+#
+# TRANSPORT DEFAULTS TO TLS. Pass `tcp` as the third argument to opt IN to the plaintext
+# dev fixture; it is for local protocol work, not for anything resembling production.
+#
+# A COORDINATOR (node A) splits the classic Mandelbrot view into a grid of
+# TILES and farms each tile to one of K long-lived WORKER nodes via Remote.call,
+# reusing ONE connection per worker for MANY calls. Each worker answers the
+# 'tile' handler: given a complex-plane sub-rectangle + pixel dims, it returns
+# the row-major escape-iteration count per pixel. The coordinator reassembles
+# the full iteration grid, RECORDS which worker computed each tile (attribution),
+# and writes a self-describing JSON blob for rendering.
+#
+# v0 LIMITATION: dispatch is SEQUENTIAL round-robin. v0 has no cross-socket
+# concurrency (a socket io-handle cannot cross the actor boundary), so the
+# coordinator issues one Remote.call at a time. The parallelism proven here is
+# TOPOLOGICAL (work spread across distinct worker PROCESSES), not wall-clock
+# concurrent. Attribution shows the spread is real.
+#
+# Roles (argv):
+#   worker <port> tcp
+#   coordinator <base_port> tcp <host:port> <host:port> ...   (worker list)
+#
+# Run: examples/distributed/run_mandelbrot.sh
+
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Env'
+import 'stdlib:Text'
+import 'stdlib:Time'
+import 'stdlib:Json'
+import 'stdlib:Files'
+import 'stdlib:Dashboard'
+
+fn env_or(name, fallback)
+  let v = Env.get(name)
+  if v == nil or v == ''
+    return fallback
+  end
+  return v
+end
+
+# TRANSPORT CREDENTIALS. Same env-var names as 01_ping_pong.hey and the published
+# how-to-run-distributed-hey article, so an existing TLS setup works here unchanged:
+#   HEY_DIST_CERT / HEY_DIST_KEY  (worker, server side)
+#   HEY_DIST_CA   / HEY_DIST_SNI  (coordinator, client side)
+# Returns {} for the explicit 'tcp' fixture mode, which needs no credentials.
+fn transport_opts(mode, side)
+  if mode != 'tls'
+    return {}
+  end
+  if side == 'server'
+    return {cert_file: env_or('HEY_DIST_CERT', ''), key_file: env_or('HEY_DIST_KEY', '')}
+  end
+  return {server_name: env_or('HEY_DIST_SNI', 'worker'), ca_file: env_or('HEY_DIST_CA', '')}
+end
+
+# --- Mandelbrot escape iteration for a single point c = (cre, cim) ----------
+fn escape_count(cre, cim, maxiter)
+  let zr = 0.0
+  let zi = 0.0
+  let n = 0
+  while n < maxiter
+    let zr2 = zr * zr
+    let zi2 = zi * zi
+    if zr2 + zi2 > 4.0
+      return n
+    end
+    set zi = 2.0 * zr * zi + cim
+    set zr = zr2 - zi2 + cre
+    set n = n + 1
+  end
+  return maxiter
+end
+
+# --- worker handler: compute one tile ---------------------------------------
+# request = {x0,y0,x1,y1,px,py,maxiter} (complex-plane rect + pixel dims)
+# reply   = {iters: [row-major escape counts], px, py}
+fn tile_handler(request)
+  let x0 = request.x0
+  let y0 = request.y0
+  let x1 = request.x1
+  let y1 = request.y1
+  let px = request.px
+  let py = request.py
+  let maxiter = request.maxiter
+  let dx = (x1 - x0) / to_f(px)
+  let dy = (y1 - y0) / to_f(py)
+  let iters = []
+  let j = 0
+  while j < py
+    let cim = y0 + to_f(j) * dy
+    let i = 0
+    while i < px
+      let cre = x0 + to_f(i) * dx
+      set iters = [...iters, escape_count(cre, cim, maxiter)]
+      set i = i + 1
+    end
+    set j = j + 1
+  end
+  return {iters: iters, px: px, py: py}
+end
+
+fn run_worker(port, mode)
+  let bind_host = env_or('HEY_DIST_BIND', '127.0.0.1')
+  let name = 'W' + port
+  let node = Node.start({name: name, host: bind_host, listen_port: port, advertised_port: port, app: 'mandel', build: 'v0'})
+  says name + ' up incarnation=' + Node.incarnation(node)
+  let ls = DistTransport.establish_listen(mode, bind_host, port, transport_opts(mode, 'server'))
+  if Result.error?(ls)
+    says name + ' listen failed: ' + Result.message(ls)
+    return false
+  end
+  let listener = Result.value(ls)['listener']
+  says name + ' listening on ' + bind_host + ':' + port
+  let ss = DistTransport.establish_accept(mode, listener, 15000, transport_opts(mode, 'server'))
+  if Result.error?(ss)
+    says name + ' accept failed: ' + Result.message(ss)
+    return false
+  end
+  let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says name + ' handshake rejected: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  says name + ' handshake ok with peer=' + peer.peer.node_name
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({tile: tile_handler}, {}), Node.incarnation(node))
+  # Serve MANY calls over the ONE coordinator connection until it sends BYE.
+  let served = Node.run_server(peer, dispatch, 100000)
+  if Result.error?(served)
+    says name + ' serve ended (loss): ' + Result.message(served)
+    return false
+  end
+  let final = Result.value(served)
+  says name + ' done frames_recv=' + Node.stats(final).frames_recv + ' frames_sent=' + Node.stats(final).frames_sent
+  return true
+end
+
+# --- coordinator ------------------------------------------------------------
+fn parse_worker_specs(args)
+  # args after index 2 are host:port worker specs.
+  let specs = []
+  let i = 3
+  while i < args.length
+    set specs = [...specs, args[i]]
+    set i = i + 1
+  end
+  if specs.length == 0
+    set specs = ['127.0.0.1:9210', '127.0.0.1:9211', '127.0.0.1:9212', '127.0.0.1:9213']
+  end
+  return specs
+end
+
+fn connect_worker(spec, mode, idx)
+  let parts = Text.split(spec, ':')
+  let host = parts[0]
+  let port = parse_int(parts[1])
+  let node = Node.start({name: 'coordinator', host: '127.0.0.1', app: 'mandel', build: 'v0'})
+  let cs = DistTransport.establish_connect(mode, host, port, transport_opts(mode, 'client'))
+  if Result.error?(cs)
+    says 'coordinator connect to ' + spec + ' failed: ' + Result.message(cs)
+    return nil
+  end
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'coordinator handshake to ' + spec + ' failed: ' + Result.message(hs)
+    return nil
+  end
+  let peer = Result.value(hs)
+  let server_id = {name: peer.peer.node_name, host: host, port: port, incarnation: peer.peer.incarnation}
+  says 'coordinator connected to worker[' + idx + '] name=' + peer.peer.node_name + ' at ' + spec
+  return {peer: peer, name: peer.peer.node_name, spec: spec, server_id: server_id}
+end
+
+fn run_coordinator(mode, args)
+  let specs = parse_worker_specs(args)
+  let width = parse_int(env_or('HEY_MB_W', '192'))
+  let height = parse_int(env_or('HEY_MB_H', '128'))
+  let tiles_x = parse_int(env_or('HEY_MB_TX', '8'))
+  let tiles_y = parse_int(env_or('HEY_MB_TY', '4'))
+  let maxiter = parse_int(env_or('HEY_MB_MAXITER', '100'))
+  let re0 = -2.5
+  let re1 = 1.0
+  let im0 = -1.25
+  let im1 = 1.25
+
+  # Connect to every worker (one long-lived connection each).
+  let conns = []
+  let names = []
+  let si = 0
+  while si < specs.length
+    let c = connect_worker(specs[si], mode, si)
+    if c == nil
+      says 'coordinator: skipping unreachable worker ' + specs[si]
+    else
+      set conns = [...conns, c]
+      set names = [...names, c.name]
+    end
+    set si = si + 1
+  end
+  if conns.length == 0
+    says 'coordinator: no workers reachable, aborting'
+    return false
+  end
+  let k = conns.length
+  says 'coordinator: ' + k + ' worker(s) connected'
+
+  let tw = width / tiles_x
+  let th = height / tiles_y
+  let dxg = (re1 - re0) / to_f(width)
+  let dyg = (im1 - im0) / to_f(height)
+
+  # Dispatch tiles round-robin. results[tileIndex] = iters array (row-major).
+  let ntiles = tiles_x * tiles_y
+  let results = []
+  let attribution = []
+  let per_worker = []
+  let wi = 0
+  while wi < k
+    set per_worker = [...per_worker, 0]
+    set wi = wi + 1
+  end
+  # pre-size results/attribution
+  let z = 0
+  while z < ntiles
+    set results = [...results, []]
+    set attribution = [...attribution, -1]
+    set z = z + 1
+  end
+
+  let start_ns = Time.now_ns()
+  let t = 0
+  let rr = 0
+  while t < ntiles
+    let r = t / tiles_x
+    let cc = t - r * tiles_x
+    let x0 = re0 + to_f(cc * tw) * dxg
+    let x1 = re0 + to_f((cc + 1) * tw) * dxg
+    let y0 = im0 + to_f(r * th) * dyg
+    let y1 = im0 + to_f((r + 1) * th) * dyg
+    let req = {x0: x0, y0: y0, x1: x1, y1: y1, px: tw, py: th, maxiter: maxiter}
+    let w = rr
+    let conn = conns[w]
+    let target = Remote.pid(conn.server_id, 'tile')
+    let cr = Remote.call(conn.peer, target, req, 20000)
+    if Result.error?(cr)
+      says 'coordinator: tile ' + t + ' call to ' + conn.name + ' failed: ' + Result.message(cr)
+      return false
+    end
+    let out = Result.value(cr)
+    # thread the updated peer back into the connection record
+    set conn = {...conn, peer: out.peer}
+    set conns = conns.put(w, conn)
+    set results = results.put(t, out.reply.iters)
+    set attribution = attribution.put(t, w)
+    set per_worker = per_worker.put(w, per_worker[w] + 1)
+    set rr = rr + 1
+    if rr >= k
+      set rr = 0
+    end
+    set t = t + 1
+  end
+  let elapsed_ms = (Time.now_ns() - start_ns) / 1000000
+
+  # Reassemble the full flat iteration grid (row-major, width*height).
+  let grid = []
+  let Y = 0
+  while Y < height
+    let r = Y / th
+    let jloc = Y - r * th
+    let X = 0
+    while X < width
+      let cc2 = X / tw
+      let iloc = X - cc2 * tw
+      let tileIndex = r * tiles_x + cc2
+      let tileiters = results[tileIndex]
+      set grid = [...grid, tileiters[jloc * tw + iloc]]
+      set X = X + 1
+    end
+    set Y = Y + 1
+  end
+
+  # Send BYE to every worker so its serve loop exits cleanly.
+  let bi = 0
+  while bi < k
+    DistTransport.bye(conns[bi].peer)
+    set bi = bi + 1
+  end
+
+  let out_obj = {
+    demo: 'distributed-mandelbrot',
+    width: width,
+    height: height,
+    maxiter: maxiter,
+    tiles_x: tiles_x,
+    tiles_y: tiles_y,
+    tile_px: tw,
+    tile_py: th,
+    view: {re0: re0, re1: re1, im0: im0, im1: im1},
+    workers: names,
+    per_worker_tile_counts: per_worker,
+    attribution: attribution,
+    iters: grid,
+    elapsed_ms: elapsed_ms,
+    note: 'iters is a flat width*height row-major array of escape counts (0..maxiter). attribution is tile-row-major (length tiles_x*tiles_y): value = index into workers[] that computed that tile.'
+  }
+  let path = env_or('HEY_MB_OUT', 'build/demo-data/mandelbrot.json')
+  let wr = Files.write_text(path, Json.encode(out_obj))
+  says 'coordinator: wrote ' + path
+
+  # Dashboard summary
+  says Dashboard.render('MANDELBROT', 'tiles', names, per_worker, conns)
+  says 'coordinator: ' + ntiles + ' tiles over ' + k + ' worker(s) in ' + elapsed_ms + 'ms (sequential round-robin)'
+  return true
+end
+
+program
+  let args = argv()
+  let role = 'coordinator'
+  let port = 9210
+  # SECURE BY DEFAULT. Plaintext is reachable only by naming it: `tcp` as the third argument.
+  # DistTransport refuses any other spelling rather than falling back to an unencrypted transport.
+  let mode = 'tls'
+  if args.length > 0
+    set role = args[0]
+  end
+  if args.length > 1
+    set port = parse_int(args[1])
+  end
+  if args.length > 2
+    set mode = args[2]
+  end
+  if role == 'worker'
+    run_worker(port, mode)
+  else
+    run_coordinator(mode, args)
+  end
+end

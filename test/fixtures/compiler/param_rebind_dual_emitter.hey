@@ -1,0 +1,62 @@
+# Callee-rebound parameter slots, restricted to the vocabulary BOTH LLVM emitters accept so their bytes can be compared -- keep additions inside that intersection (typed helpers, fn-call and array-spread RHS, `says <call>`).
+
+fn wrap(n)
+  return {n: n}
+end
+
+fn rebind_fresh(seed)
+  set seed = wrap(5)
+  return seed
+end
+
+fn rebind_spread(seed)
+  set seed = [...seed, wrap(2)]
+  return seed
+end
+
+fn rebind_self(seed)
+  set seed = seed
+  return seed
+end
+
+fn rebind_branch(seed, flag)
+  if flag
+    set seed = wrap(3)
+  end
+  return seed
+end
+
+fn rebind_loop(acc, count)
+  let index = 0
+  while index < count
+    set acc = [...acc, wrap(index)]
+    set index = index + 1
+  end
+  return acc
+end
+
+fn read_only(seed)
+  return seed
+end
+
+program
+  let held = wrap(7)
+  says rebind_fresh(held)
+  says held
+  says rebind_self(held)
+  says held
+  says rebind_branch(held, true)
+  says held
+  says rebind_branch(held, false)
+  says held
+  says read_only(held)
+  says held
+
+  let list = [wrap(1)]
+  says rebind_spread(list)
+  says list
+  says rebind_loop(list, 3)
+  says list
+  says rebind_loop(list, 0)
+  says list
+end

@@ -1,0 +1,38 @@
+import 'stdlib:Cli'
+import 'stdlib:Files'
+import 'stdlib:Result'
+import 'stdlib:Tls'
+import 'stdlib:Streams'
+
+program
+  let args = Cli.args()
+  let port = parse_int(args[0])
+  let tls_options = {
+    server_name: 'localhost',
+    ca_file: 'test/fixtures/tls/ca-cert.pem',
+    ca_der_file: 'test/fixtures/tls/ca-cert.der',
+  }
+
+  let connected = Tls.connect('127.0.0.1', port, tls_options)
+  says Result.ok?(connected)
+  let connection = Result.value(connected)
+  let wrote = Files.write_all(connection, "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  says Result.ok?(wrote)
+  let first = Streams.read(connection, 4096)
+  says Result.ok?(first)
+  says Result.value(first).count > 0
+  let closed = Files.close(connection)
+  says Result.ok?(closed)
+
+  let rejected = Tls.connect(
+    '127.0.0.1',
+    port,
+    {
+      server_name: 'wrong.invalid',
+      ca_file: 'test/fixtures/tls/ca-cert.pem',
+      ca_der_file: 'test/fixtures/tls/ca-cert.der',
+    },
+  )
+  says Result.error?(rejected)
+  says Result.code(rejected) == 'tls_verification_failed'
+end

@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  printf 'usage: hey-copy-tree-preserving-links <source-dir> <destination-dir>\n' >&2
+  exit 2
+fi
+
+source_dir=$1
+destination_dir=$2
+
+[ -d "$source_dir" ] || {
+  printf 'copy-tree: source directory not found: %s\n' "$source_dir" >&2
+  exit 1
+}
+
+mkdir -p "$destination_dir"
+
+# tar the entries instead of dereferencing: Apple SDK compatibility symlinks form cycles when followed recursively.
+(
+  cd "$source_dir"
+  tar -cf - .
+) | (
+  cd "$destination_dir"
+  tar -xf -
+)

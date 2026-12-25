@@ -1,0 +1,15 @@
+spec 'release and vendor builds isolate target object formats'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+end
+
+import 'stdlib:Files'
+import 'stdlib:Text'
+
+program
+  let makefile = Files.read_text('Makefile')
+  let vendor = Files.read_text('stdlib/Vendor.hey')
+  says Text.contains?(makefile, 'RELEASE_BUILD_DIR ?= $(BUILD_DIR)/release-$(shell uname -s)-$(shell uname -m)')
+  says Text.contains?(vendor, "BUILD_DIR=build/vendor-' + plan.target")
+  says Text.contains?(vendor, "['make', 'BUILD_DIR=build/vendor-' + plan.target, 'dist-host']")
+  says Text.contains?(vendor, 'make --no-print-directory -j"$jobs" --output-sync=target BUILD_DIR=build/vendor-')
+end

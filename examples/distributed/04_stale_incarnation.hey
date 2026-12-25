@@ -1,0 +1,159 @@
+# 04 — stale-incarnation falsification END-TO-END (two Hey PROCESSES over the
+# real transport + handshake). A restarted node is a NEW logical runtime: a
+# RemotePid bearing a PRIOR/foreign node incarnation MUST NOT deliver to the
+# running node. Node B serves its current incarnation; node A issues TWO calls on
+# the SAME connection:
+#   (1) via a RemotePid addressed to a PRIOR incarnation  -> REJECTED (no reply, times out)
+#   (2) via a RemotePid addressed to B's CURRENT incarnation -> ANSWERED
+# The run_incarnation_demo.sh driver additionally kills B#1 and starts B#2 on the
+# same port to prove reconnect-after-restart observes a DIFFERENT incarnation.
+#
+# Mode argv[2] ('tcp'|'tls', default 'tls') — same seams as 01.
+
+import 'stdlib:DistNode'
+import 'stdlib:DistRemote'
+import 'stdlib:DistTransport'
+import 'stdlib:Result'
+import 'stdlib:Env'
+
+fn pong_handler(request)
+  return {reply: 'pong', at: 'node-B'}
+end
+
+fn env_or(name, fallback)
+  let v = Env.get(name)
+  if v == nil or v == ''
+    return fallback
+  end
+  return v
+end
+
+fn server_tls_opts()
+  return {cert_file: env_or('HEY_DIST_CERT', ''), key_file: env_or('HEY_DIST_KEY', '')}
+end
+
+fn client_tls_opts()
+  return {server_name: env_or('HEY_DIST_SNI', 'B'), ca_file: env_or('HEY_DIST_CA', '')}
+end
+
+# Serve inbound frames, printing each serve event so a stale-incarnation REJECTION
+# is observable end-to-end (run_server hides per-frame events).
+fn serve_logging(peer, dispatch, max_frames)
+  let cur = peer
+  let n = 0
+  while n < max_frames
+    let step = Node.serve_once(cur, dispatch)
+    if Result.error?(step)
+      says 'B serve ended: ' + Result.message(step)
+      return false
+    end
+    let sv = Result.value(step)
+    set cur = sv.peer
+    says 'B serve event=' + sv.event
+    if sv.done
+      return true
+    end
+    set n = n + 1
+  end
+  return true
+end
+
+fn run_server(port, mode)
+  let node = Node.start({name: 'B', host: '127.0.0.1', listen_port: port, advertised_port: port, app: 'staleinc', build: 'v0'})
+  says 'B up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = server_tls_opts()
+  end
+  let ls = DistTransport.establish_listen(mode, '127.0.0.1', port, opts)
+  if Result.error?(ls)
+    says 'B listen failed: ' + Result.message(ls)
+    return false
+  end
+  let listener = Result.value(ls)['listener']
+  says 'B listening on 127.0.0.1:' + port
+  let ss = DistTransport.establish_accept(mode, listener, 5000, opts)
+  if Result.error?(ss)
+    says 'B accept failed: ' + Result.message(ss)
+    return false
+  end
+  let hs = DistTransport.handshake_accept(Result.value(ss), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'B handshake rejected peer: ' + Result.message(hs)
+    return false
+  end
+  says 'B handshake ok'
+  let dispatch = Node.dispatch_incarnation(Node.dispatch({pong: pong_handler}, {}), Node.incarnation(node))
+  return serve_logging(Result.value(hs), dispatch, 3)
+end
+
+fn run_client(port, mode)
+  let peer_host = env_or('HEY_DIST_PEER', '127.0.0.1')
+  let node = Node.start({name: 'A', host: '127.0.0.1', app: 'staleinc', build: 'v0'})
+  says 'A up mode=' + mode + ' incarnation=' + Node.incarnation(node)
+  let opts = {}
+  if mode == 'tls'
+    set opts = client_tls_opts()
+  end
+  let cs = DistTransport.establish_connect(mode, peer_host, port, opts)
+  if Result.error?(cs)
+    says 'A connect failed: ' + Result.message(cs)
+    return false
+  end
+  let hs = DistTransport.handshake_connect(Result.value(cs), Node.id(node), Node.identity(node), Node.out_cap_of(node))
+  if Result.error?(hs)
+    says 'A handshake failed: ' + Result.message(hs)
+    return false
+  end
+  let peer = Result.value(hs)
+  # This is the reconnect-after-restart observation point: A prints B's CURRENT
+  # incarnation, which the driver compares across B#1 -> B#2.
+  says 'A handshake ok peer_incarnation=' + peer.peer.incarnation
+
+  # (1) STALE: an at-most-once SEND via a RemotePid bearing a PRIOR incarnation (as
+  # if B had restarted). B accepts the frame for transport but its serve loop
+  # REJECTS it (event=stale_incarnation) instead of routing to the local actor.
+  let stale_id = {name: 'B', host: '127.0.0.1', port: port, incarnation: 'inc-PRIOR-B1'}
+  let stale_target = Remote.pid(stale_id, 'inbox')
+  let ss = Remote.send(peer, stale_target, {note: 'stale'})
+  if Result.error?(ss)
+    says 'A stale send transport-failed code=' + Result.code(ss)
+    return false
+  end
+  let peer1 = Result.value(ss)
+  says 'A stale-incarnation send dispatched (server must reject, not route)'
+
+  # (2) FRESH: a CALL addressed to B's CURRENT incarnation -> answered. Same live
+  # connection (the stale frame was already consumed + rejected server-side).
+  let fresh_id = {name: 'B', host: '127.0.0.1', port: port, incarnation: peer.peer.incarnation}
+  let fresh_target = Remote.pid(fresh_id, 'pong')
+  let fc = Remote.call(peer1, fresh_target, {ping: 'fresh'}, 2000)
+  if Result.error?(fc)
+    says 'A current-incarnation call failed code=' + Result.code(fc)
+    return false
+  end
+  says 'A current-incarnation call reply=' + Result.value(fc).reply.reply
+  DistTransport.bye(Result.value(fc).peer)
+  return true
+end
+
+program
+  let args = argv()
+  let role = 'client'
+  let port = 9601
+  let mode = 'tls'
+  if args.length > 0
+    set role = args[0]
+  end
+  if args.length > 1
+    set port = parse_int(args[1])
+  end
+  if args.length > 2
+    set mode = args[2]
+  end
+  if role == 'server'
+    run_server(port, mode)
+  else
+    run_client(port, mode)
+  end
+end

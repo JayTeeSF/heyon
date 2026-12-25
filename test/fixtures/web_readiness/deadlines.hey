@@ -1,0 +1,63 @@
+import 'stdlib:Net'
+import 'stdlib:Result'
+import 'stdlib:Web'
+
+module DeadlineRoutes
+  fn unexpected(request)
+    fail 'partial request reached handler'
+  end
+end
+
+actor deadline_client(listener)
+  receive ignored
+    let header = Result.value(Net.connect_loopback(listener))
+    let body = Result.value(Net.connect_loopback(listener))
+    let sent_header = Result.value(Net.write_all(header, "GET / HTTP/1.1\r\n"))
+    let sent_body = Result.value(Net.write_all(body, "POST / HTTP/1.1\r\nhost: hey.test\r\ncontent-length: 8\r\n\r\nx"))
+    sleep 600
+    let header_progress = Result.value(Net.write_all(header, "host: hey.test\r\n"))
+    let body_progress = Result.value(Net.write_all(body, 'x'))
+    sleep 600
+
+    # Both initial deadlines have passed, but the last byte is less than one timeout old.
+    let header_alive = Net.read_some_timeout(header, 256, 10)
+    let body_alive = Net.read_some_timeout(body, 256, 10)
+    if Result.code(header_alive) == 'net_timeout'
+      says 'partial header extended its deadline'
+    end
+    if Result.code(body_alive) == 'net_timeout'
+      says 'partial body extended its deadline'
+    end
+
+    # Stock parity is silent EOF after a full inter-read timeout, before the idle limit.
+    let header_closed = Net.read_some_timeout(header, 256, 1500)
+    let body_closed = Net.read_some_timeout(body, 256, 1500)
+    if header_closed['ok'] && header_closed['value']['bytes'] == 0
+      says 'partial header expired'
+    end
+    if body_closed['ok'] && body_closed['value']['bytes'] == 0
+      says 'partial body expired'
+    end
+    let header_disposed = Net.close_fd(header)
+    let body_disposed = Net.close_fd(body)
+    exit
+end
+
+program
+  let routes = Web.routes([Web.get('/', DeadlineRoutes.unexpected), Web.post('/', DeadlineRoutes.unexpected)])
+  let listener = Result.value(Net.listen_loopback())
+  let client = spawn deadline_client(listener)
+  send client, 1
+  let served = Result.value(Web.serve(routes, {
+    listener: listener,
+    backend: 'auto',
+    handler_workers: 2,
+    max_connections: 2,
+    max_requests: 2,
+    read_timeout_ms: 1000
+  }))
+  if served['accepted'] == 2 && served['completed'] == 0 && served['conn_rejected'] == 0 && served['failed'] == 0
+    says 'deadline serve drained without dispatch'
+  end
+  join client
+end

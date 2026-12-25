@@ -1,0 +1,28 @@
+# A worker body that keeps a String from a checked runtime call (Text.trim) compiles and answers
+# like a function: its checked call has the worker's own result to fail to.
+import 'stdlib:Text'
+
+worker Trimmer(message)
+  let text = Text.trim(message.text)
+  send message.reply_to, text
+end
+
+actor Printer(expected)
+  state seen = 0
+  receive line
+  set seen = seen + 1
+  says line + '|' + len(line)
+  if seen == expected
+    exit
+  end
+end
+
+program
+  let printer = spawn Printer(1)
+  let pool = workers(Trimmer, count: 1, capacity: 4)
+  if !pool.enqueue({reply_to: printer, text: '  snow 雪  '})
+    fail 'worker queue is full'
+  end
+  join printer
+  let stopped = pool.stop()
+end

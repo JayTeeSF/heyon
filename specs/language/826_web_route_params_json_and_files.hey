@@ -1,0 +1,42 @@
+spec 'web route params json body and file response'
+  expect stdout "session_123\ncard_1\nHello from a file.\n\ntext/plain\n"
+end
+
+import 'stdlib:Web'
+
+module Sessions
+  fn show(request)
+    return Web.text(Web.param(request, 'session_id'))
+  end
+end
+
+module Responses
+  fn create(request)
+    let input = Web.json_body(request)
+    return Web.text(input['card_id'])
+  end
+end
+
+module Files
+  fn show(request)
+    return Web.file('specs/language/support/web_public', Web.param(request, 'name'))
+  end
+end
+
+program
+  let routes = Web.routes([
+    Web.get('/sessions/:session_id', Sessions.show),
+    Web.post('/responses', Responses.create),
+    Web.get('/files/:name', Files.show)
+  ])
+
+  let session_response = Web.dispatch(routes, {method: 'GET', path: '/sessions/session_123', headers: {}, body: ''})
+  says session_response['body']
+
+  let create_response = Web.dispatch(routes, {method: 'POST', path: '/responses', headers: {'content-type': 'application/json'}, body: '{"card_id":"card_1"}'})
+  says create_response['body']
+
+  let file_response = Web.dispatch(routes, {method: 'GET', path: '/files/hello.txt', headers: {}, body: ''})
+  says file_response['body']
+  says file_response['headers']['content-type']
+end

@@ -1,0 +1,117 @@
+import 'stdlib:Minispec'
+import 'stdlib:HeyNames'
+import '../../compiler/generated/final_syntax/HeyFinalSyntaxNodes.hey'
+
+# Hand-built syntax passes the same occurrence admission as parsed syntax.
+fn admitted_syntax_tree(tree, unit_id)
+  let sealed = HeyFinalSyntaxNodes.seal_occurrences(tree, unit_id)
+  if !sealed.ok
+    fail 'hand-built syntax was not admitted: ' + sealed.code
+  end
+  return sealed.node
+end
+
+# Constructed-node authority cases. These pin the DECISION made by qualified
+# receiver authority -- namespace, shadowed receiver, unknown member, function
+# value -- so a change to HOW the binding candidates are found cannot change
+# WHAT the name denotes. No source parsing and no code generation.
+fn qa_span(line)
+  return {file_id: 0, line: line, column: 1, end_line: line, end_column: 24}
+end
+
+fn qa_helper_module()
+  let parameter = HeyFinalSyntaxNodes.make_parameter(qa_span(1), 'x', '')
+  let ret = HeyFinalSyntaxNodes.make_return_stmt(qa_span(2), HeyFinalSyntaxNodes.make_name_expr(qa_span(2), 'x'))
+  let work = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(qa_span(1), 'work', [parameter], [ret], ''), HeyFinalSyntaxNodes.make_binding_decl(qa_span(1), 'work', nil))
+  return HeyFinalSyntaxNodes.make_module_decl(qa_span(1), 'Helper', [work])
+end
+
+fn qa_qualified_call(line, member)
+  let receiver = HeyFinalSyntaxNodes.make_name_expr(qa_span(line), 'Helper')
+  let arg = HeyFinalSyntaxNodes.make_literal_expr(qa_span(line), 'integer', '1')
+  return HeyFinalSyntaxNodes.make_receiver_call_expr(qa_span(line), receiver, member, [arg])
+end
+
+fn qa_tree(statements, extra_forms)
+  let program_node = HeyFinalSyntaxNodes.make_program_decl(qa_span(20), statements)
+  let forms = [qa_helper_module()]
+  for form in extra_forms
+    set forms = push(forms, form)
+  end
+  set forms = push(forms, program_node)
+  return admitted_syntax_tree(HeyFinalSyntaxNodes.make_syntax_tree(qa_span(1), forms, [], 400), 0)
+end
+
+fn qa_callee_names(calls)
+  let names = []
+  for call in calls
+    set names = push(names, call.callee)
+  end
+  return names
+end
+
+program
+  let s = Minispec.suite('qualified receiver authority decisions are unchanged by candidate lookup')
+
+  # 1. Plain same-unit module qualification resolves to the module's function.
+  let plain = HeyNames.collect_program([qa_tree([
+    HeyFinalSyntaxNodes.make_expression_stmt(qa_span(21), qa_qualified_call(21, 'work'))
+  ], [])])
+  set s = Minispec.to_equal(s, 'module qualification resolves', to_json(qa_callee_names(plain.resolved_calls)), to_json(['Helper.work']))
+  set s = Minispec.to_equal(s, 'module qualification is valid', len(plain.invalid_calls), 0)
+
+  # 2. An unknown member of a real module is refused, not invented.
+  let unknown = HeyNames.collect_program([qa_tree([
+    HeyFinalSyntaxNodes.make_expression_stmt(qa_span(21), qa_qualified_call(21, 'missing'))
+  ], [])])
+  set s = Minispec.to_equal(s, 'unknown member resolves nothing', len(unknown.resolved_calls), 0)
+  set s = Minispec.to_equal(s, 'unknown member is reported', len(unknown.invalid_calls), 1)
+
+  # 3. A local binding that shadows the module spelling wins: the name denotes
+  #    the value, so this is NOT a namespace selection.
+  let shadow_param = HeyFinalSyntaxNodes.make_parameter(qa_span(10), 'Helper', '')
+  let shadow_body = [HeyFinalSyntaxNodes.make_expression_stmt(qa_span(11), qa_qualified_call(11, 'work'))]
+  let shadow_fn = HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_function_decl(qa_span(10), 'shadowed', [shadow_param], shadow_body, ''), HeyFinalSyntaxNodes.make_binding_decl(qa_span(10), 'shadowed', nil))
+  let shadowed = HeyNames.collect_program([qa_tree([], [shadow_fn])])
+  set s = Minispec.to_equal(s, 'shadowed receiver is not a namespace call', len(shadowed.resolved_calls), 0)
+  # Pinned CURRENT behavior: the shadowed spelling is refused as a callable,
+  # because `work` is a module function rather than a lexically bound value.
+  # Whether the receiver-first rule should instead normalize this to
+  # `work(Helper, 1)` is a sugar-inventory question, not a lookup question.
+  # This assertion exists so the candidate-index change cannot alter it.
+  set s = Minispec.to_equal(s, 'shadowed receiver reaches receiver-call validation', len(shadowed.invalid_calls), 1)
+  set s = Minispec.to_equal(s, 'shadowed receiver refusal names the spelling', shadowed.invalid_calls[0].callee, 'Helper.work')
+
+  # 4. Shadowing is scoped: the same unit still resolves the module outside the
+  #    shadowing function, in the same single resolution event.
+  let mixed = HeyNames.collect_program([qa_tree([
+    HeyFinalSyntaxNodes.make_expression_stmt(qa_span(21), qa_qualified_call(21, 'work'))
+  ], [shadow_fn])])
+  set s = Minispec.to_equal(s, 'scoped shadowing leaves outer call bound', to_json(qa_callee_names(mixed.resolved_calls)), to_json(['Helper.work']))
+  set s = Minispec.to_equal(s, 'scoped shadowing refuses only the shadowed site', len(mixed.invalid_calls), 1)
+  set s = Minispec.to_equal(s, 'refused site is the one inside the shadowing scope', mixed.invalid_calls[0].line, 11)
+
+  # 5. The same qualified name used as a VALUE publishes function identity
+  #    through the same authority.
+  let value_expr = HeyFinalSyntaxNodes.make_member_expr(qa_span(21), HeyFinalSyntaxNodes.make_name_expr(qa_span(21), 'Helper'), 'work')
+  let valued = HeyNames.collect_program([qa_tree([
+    HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(qa_span(21), 'f', value_expr), HeyFinalSyntaxNodes.make_binding_decl(qa_span(21), 'f', nil))
+  ], [])])
+  set s = Minispec.to_equal(s, 'qualified function value resolves', len(valued.resolved_values), 1)
+  set s = Minispec.to_equal(s, 'qualified function value identity', valued.resolved_values[0].callee, 'Helper.work')
+
+  # 6. Repeated declarations of the same spelling keep nearest-scope and
+  #    latest-in-scope order, which the candidate index must not reorder.
+  let repeated = []
+  let i = 0
+  while i < 8
+    set repeated = push(repeated, HeyFinalSyntaxNodes.with_binder(HeyFinalSyntaxNodes.make_let_stmt(qa_span(21 + i), 'noise_' + i, HeyFinalSyntaxNodes.make_literal_expr(qa_span(21 + i), 'integer', '1')), HeyFinalSyntaxNodes.make_binding_decl(qa_span(21 + i), 'noise_' + i, nil)))
+    set i = i + 1
+  end
+  set repeated = push(repeated, HeyFinalSyntaxNodes.make_expression_stmt(qa_span(40), qa_qualified_call(40, 'work')))
+  let noisy = HeyNames.collect_program([qa_tree(repeated, [])])
+  set s = Minispec.to_equal(s, 'unrelated bindings do not disturb authority', to_json(qa_callee_names(noisy.resolved_calls)), to_json(['Helper.work']))
+  set s = Minispec.to_equal(s, 'unrelated bindings leave nothing invalid', len(noisy.invalid_calls), 0)
+
+  Minispec.finish(s)
+end

@@ -1,0 +1,44 @@
+let g_base = 15
+
+private fn secret_step(x)
+  let ans = 0
+  if x >= 0
+    let scoped_box = {v: x, w: x + 5}
+    set ans = scoped_box.w
+  end
+  return ans
+end
+
+worker BumpWorker(n)
+  return n + 2
+end
+
+actor Stepper(bias)
+  state acc = 0
+  receive msg
+  set acc = acc + msg + bias
+  says acc
+end
+
+fn borrow_and_region(flag, seed)
+  let left = {tag: 'borrowed-alpha-segment-' + to_s(seed), extra: seed}
+  let right = {tag: 'borrowed-omega-segment-' + to_s(seed), extra: seed + 1}
+  let picked = ''
+  if flag
+    set picked = slice(left.tag, 9, 5)
+  else
+    set picked = slice(right.tag, 9, 5)
+  end
+  return picked + ':' + to_s(secret_step(seed))
+end
+
+program
+  let w_fn = BumpWorker
+  says g_base + w_fn(3)
+  says borrow_and_region(true, 4)
+  says borrow_and_region(false, 6)
+  let st = spawn Stepper(10)
+  send st, 7
+  stop st
+  join st
+end

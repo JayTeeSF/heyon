@@ -1,0 +1,171 @@
+# hey-module-abi: compiled-in
+# hey-module-abi-reason: compiler literal payload decoder shared by initial lexing and unconverted data transport
+
+private fn literal_absent()
+  return {ok: false, data: [], byte_count: 0, nul_free: false}
+end
+
+private fn literal_hex_digit(digit)
+  if digit >= 48 and digit <= 57
+    return digit - 48
+  end
+  if digit >= 97 and digit <= 102
+    return digit - 87
+  end
+  if digit >= 65 and digit <= 70
+    return digit - 55
+  end
+  return -1
+end
+
+private fn literal_parse_u4(input, offset)
+  if offset + 4 > len(input)
+    return -1
+  end
+  let parsed = 0
+  let i = 0
+  while i < 4
+    let v = literal_hex_digit(byte_at(input, offset + i))
+    if v < 0
+      return -1
+    end
+    set parsed = parsed * 16 + v
+    set i = i + 1
+  end
+  if parsed >= 55296 and parsed <= 57343
+    return -1
+  end
+  return parsed
+end
+
+private fn literal_push_utf8(output, code)
+  if code > 2047
+    let p1 = push(output, 224 + div(code, 4096))
+    let p2 = push(p1, 128 + (div(code, 64) % 64))
+    return push(p2, 128 + code % 64)
+  end
+  if code > 127
+    let p1 = push(output, 192 + div(code, 64))
+    return push(p1, 128 + code % 64)
+  end
+  return push(output, code)
+end
+
+private fn literal_simple_escape(escape)
+  if escape == 110
+    return 10
+  end
+  if escape == 116
+    return 9
+  end
+  if escape == 114
+    return 13
+  end
+  if escape == 34 or escape == 92 or escape == 35
+    return escape
+  end
+  return -1
+end
+
+private fn literal_single_bytes(input)
+  let output = []
+  let index = 1
+  let nul_free = true
+  let stop = len(input) - 1
+  while index < stop
+    let code = byte_at(input, index)
+    if code == 92 and index + 1 < stop and (byte_at(input, index + 1) == 39 or byte_at(input, index + 1) == 92)
+      set code = byte_at(input, index + 1)
+      set index = index + 1
+    elsif code == 39
+      return literal_absent()
+    end
+    if code == 0
+      set nul_free = false
+    end
+    set output = push(output, code)
+    set index = index + 1
+  end
+  return {ok: true, data: output, byte_count: len(output), nul_free: nul_free}
+end
+
+module HeyLiteralData
+  fn raw_single(body)
+    if find(body, "\\") < 0
+      return {value: body, error: ''}
+    end
+    let input = bytes(body)
+    let output = []
+    let index = 0
+    while index < len(input)
+      let code = byte_at(input, index)
+      if code == 92 and index + 1 < len(input) and (byte_at(input, index + 1) == 39 or byte_at(input, index + 1) == 92)
+        set output = push(output, byte_at(input, index + 1))
+        set index = index + 2
+      else
+        set output = push(output, code)
+        set index = index + 1
+      end
+    end
+    return {value: text(output, 'utf8'), error: ''}
+  end
+
+  fn double_body_bytes(body)
+    let input = bytes(body)
+    let output = []
+    let index = 0
+    let nul_free = true
+    while index < len(input)
+      let code = byte_at(input, index)
+      if code == 92
+        set index = index + 1
+        if index >= len(input)
+          return literal_absent()
+        end
+        let esc = byte_at(input, index)
+        if esc == 117
+          let u4 = literal_parse_u4(input, index + 1)
+          if u4 < 0
+            return literal_absent()
+          end
+          if u4 == 0
+            set nul_free = false
+          end
+          set output = literal_push_utf8(output, u4)
+          set index = index + 5
+        else
+          let simple = literal_simple_escape(esc)
+          if simple < 0
+            return literal_absent()
+          end
+          set output = push(output, simple)
+          set index = index + 1
+        end
+      elsif code == 34 or (code == 35 and index + 1 < len(input) and byte_at(input, index + 1) == 123)
+        return literal_absent()
+      else
+        if code == 0
+          set nul_free = false
+        end
+        set output = push(output, code)
+        set index = index + 1
+      end
+    end
+    return {ok: true, data: output, byte_count: len(output), nul_free: nul_free}
+  end
+
+  fn quoted_bytes(expression)
+    let input = bytes(expression)
+    if len(input) < 2
+      return literal_absent()
+    end
+    let quote = byte_at(input, 0)
+    if (quote != 34 and quote != 39) or byte_at(input, len(input) - 1) != quote
+      return literal_absent()
+    end
+    if quote == 34
+      return HeyLiteralData.double_body_bytes(slice(expression, 1, len(expression) - 2))
+    end
+    return literal_single_bytes(input)
+  end
+end

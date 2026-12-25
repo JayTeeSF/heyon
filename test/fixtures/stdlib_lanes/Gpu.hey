@@ -1,0 +1,22 @@
+# Public surface of stdlib Gpu and compiler-native @gpu kernel fn IR emission.
+import 'stdlib:Gpu'
+import 'stdlib:Text'
+
+@gpu kernel fn vec_add_lane(a, b, out, n)
+  let i = gpu_global_id(0)
+  if i < n
+    gpu_store(out, i, a[i] + b[i])
+  end
+end
+
+program
+  says Gpu.kernel_ir(vec_add_lane, 'signature')
+  let msl = Gpu.kernel_ir(vec_add_lane, 'msl')
+  let ptx = Gpu.kernel_ir(vec_add_lane, 'nvptx64')
+  let amd = Gpu.kernel_ir(vec_add_lane, 'amdgcn')
+  let spv = Gpu.kernel_ir(vec_add_lane, 'spirv64')
+  says Text.contains?(msl, 'kernel void hey_gpu_vec_add_lane')
+  says Text.contains?(ptx, 'define ptx_kernel void @hey_gpu_vec_add_lane')
+  says Text.contains?(amd, 'define amdgpu_kernel void @hey_gpu_vec_add_lane')
+  says Text.contains?(spv, 'define spir_kernel void @hey_gpu_vec_add_lane')
+end

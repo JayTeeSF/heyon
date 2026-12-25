@@ -1,0 +1,34 @@
+spec 'Jobs retry backoff can be tested without wall-clock sleeps'
+  expect stdout "timeout\nfailed\n2\n100\ntrue\n"
+end
+
+import 'stdlib:Jobs'
+import 'stdlib:Result'
+
+worker DeterministicFailure(message)
+  return Result.error('nope')
+end
+
+program
+  let clock = Jobs.test_clock_set(0)
+  let Failed = Jobs.define(
+    'DeterministicFailure',
+    DeterministicFailure,
+    count: 1,
+    capacity: 4,
+    retries: 1,
+    backoff_ms: 100,
+    max_backoff_ms: 100
+  )
+
+  let receipt = Failed.enqueue('work')
+  let waiting = Jobs.result(Failed, receipt, 20)
+  says waiting.status
+
+  let advanced = Jobs.test_clock_advance(100)
+  let outcome = Jobs.result(Failed, receipt, 1000)
+  says outcome.status
+  says outcome.attempts
+  says Failed.status().retry_delay_total_ms
+  says Failed.stop()
+end
