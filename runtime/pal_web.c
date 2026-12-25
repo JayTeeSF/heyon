@@ -2067,52 +2067,72 @@ static int hey_web_format_response_headers_nothrow(HeyValue response, int keep_a
   }
   HeyValue headers = hey_web_borrow_key(response, "headers");
 
-  /* Fast-path common single content-type responses without scratch reserves or text-view allocs. */
-  const char *fast_prefix = NULL;
-  size_t fast_prefix_len = 0u;
-  if (!emit_date && headers.kind == HEY_JSON && headers.as.json_value) {
+  /* Fast-path common responses with 1..8 string headers directly into inline_buf (zero malloc / hey_text_view). */
+  const char *fast_status = NULL;
+  size_t fast_status_len = 0u;
+  if (headers.kind == HEY_JSON && headers.as.json_value) {
     switch (status) {
-      case 200: fast_prefix = "HTTP/1.1 200 OK\r\ncontent-type: "; fast_prefix_len = 31u; break;
-      case 201: fast_prefix = "HTTP/1.1 201 Created\r\ncontent-type: "; fast_prefix_len = 36u; break;
-      case 204: fast_prefix = "HTTP/1.1 204 No Content\r\ncontent-type: "; fast_prefix_len = 39u; break;
-      case 400: fast_prefix = "HTTP/1.1 400 Bad Request\r\ncontent-type: "; fast_prefix_len = 40u; break;
-      case 404: fast_prefix = "HTTP/1.1 404 Not Found\r\ncontent-type: "; fast_prefix_len = 38u; break;
-      case 500: fast_prefix = "HTTP/1.1 500 Internal Server Error\r\ncontent-type: "; fast_prefix_len = 50u; break;
+      case 200: fast_status = "HTTP/1.1 200 OK\r\n"; fast_status_len = 17u; break;
+      case 201: fast_status = "HTTP/1.1 201 Created\r\n"; fast_status_len = 22u; break;
+      case 204: fast_status = "HTTP/1.1 204 No Content\r\n"; fast_status_len = 25u; break;
+      case 400: fast_status = "HTTP/1.1 400 Bad Request\r\n"; fast_status_len = 26u; break;
+      case 404: fast_status = "HTTP/1.1 404 Not Found\r\n"; fast_status_len = 24u; break;
+      case 500: fast_status = "HTTP/1.1 500 Internal Server Error\r\n"; fast_status_len = 36u; break;
       default: break;
     }
   }
-  if (fast_prefix) {
+  if (fast_status) {
     HeyJsonObject *hobj = headers.as.json_value;
     uint32_t end = (uint32_t)hey_json_object_count(hobj);
-    uint32_t slot = end > 0u ? hey_json_live_index_from(hobj, 0u, end) : end;
-    if (slot < end && hey_json_live_index_from(hobj, slot + 1u, end) == end &&
-        hey_json_key_length_at(hobj, slot) == 12u) {
-      const char *k = hey_json_key_at(hobj, slot);
-      if (k && memcmp(k, "content-type", 12) == 0) {
+    if (end <= 8u) {
+      char *p = hdr->inline_buf;
+      char *limit = hdr->inline_buf + sizeof(hdr->inline_buf) - 128u;
+      memcpy(p, fast_status, fast_status_len); p += fast_status_len;
+      int fast_ok = 1;
+      int fast_has_cl = 0;
+      int fast_has_date = 0;
+      for (uint32_t slot = hey_json_live_index_from(hobj, 0u, end);
+           slot < end;
+           slot = hey_json_live_index_from(hobj, slot + 1u, end)) {
+        const char *k = hey_json_key_at(hobj, slot);
+        size_t klen = hey_json_key_length_at(hobj, slot);
+        if (!hey_web_header_name_valid(k, klen)) goto refused;
         HeyValue vtmp;
         HeyValue *vp = hey_json_value_at_into(hobj, slot, &vtmp);
-        if (vp && vp->kind == HEY_STRING) {
-          const char *ct = hey_string_value_data(vp);
-          size_t ct_len = hey_string_value_length(vp);
-          if (ct && ct_len <= 128u && hey_web_header_value_check(ct, ct_len) == 0) {
-            char *p = hdr->inline_buf;
-            memcpy(p, fast_prefix, fast_prefix_len); p += fast_prefix_len;
-            if (ct_len > 0u) { memcpy(p, ct, ct_len); p += ct_len; }
-            memcpy(p, "\r\ncontent-length: ", 18); p += 18;
-            p += hey_i64_to_decimal(p, (int64_t)body_len);
-            if (keep_alive) {
-              memcpy(p, "\r\nconnection: keep-alive\r\n\r\n", 28); p += 28;
-            } else {
-              memcpy(p, "\r\nconnection: close\r\n\r\n", 23); p += 23;
-            }
-            *p = '\0';
-            hdr->length = (size_t)(p - hdr->inline_buf);
-            *body_out = body;
-            *body_len_out = body_len;
-            return 1;
-          }
-        }
+        if (!vp || vp->kind != HEY_STRING) { fast_ok = 0; break; }
+        const char *v = hey_string_value_data(vp);
+        size_t vlen = hey_string_value_length(vp);
+        if (vlen > 0u && (!v || hey_web_header_value_check(v, vlen) != 0)) goto refused;
+        if (klen == 14u && hey_ascii_strncasecmp(k, "content-length", 14) == 0) fast_has_cl = 1;
+        else if (emit_date && klen == 4u && hey_ascii_strncasecmp(k, "date", 4) == 0) fast_has_date = 1;
+        if ((size_t)(limit - p) < klen + vlen + 4u) { fast_ok = 0; break; }
+        memcpy(p, k, klen); p += klen;
+        *p++ = ':'; *p++ = ' ';
+        if (vlen > 0u) { memcpy(p, v, vlen); p += vlen; }
+        *p++ = '\r'; *p++ = '\n';
       }
+      if (fast_ok) {
+        if (emit_date && !fast_has_date) {
+          hey_web_get_date_header_line(p);
+          p += 37u;
+        }
+        if (!fast_has_cl) {
+          memcpy(p, "content-length: ", 16); p += 16;
+          p += hey_i64_to_decimal(p, (int64_t)body_len);
+          *p++ = '\r'; *p++ = '\n';
+        }
+        if (keep_alive) {
+          memcpy(p, "connection: keep-alive\r\n\r\n", 26); p += 26;
+        } else {
+          memcpy(p, "connection: close\r\n\r\n", 21); p += 21;
+        }
+        *p = '\0';
+        hdr->length = (size_t)(p - hdr->inline_buf);
+        *body_out = body;
+        *body_len_out = body_len;
+        return 1;
+      }
+      hdr->inline_buf[0] = '\0';
     }
   }
 
@@ -3153,11 +3173,7 @@ HeyValue hey_web_serve_pal_with_invoker(HeyValue dispatch_fn, HeyValue armed, He
 
   int keepalive_enabled = 1;
   { const char *e = getenv("HEY_WEB_KEEPALIVE"); if (e && e[0] == '0' && e[1] == '\0') keepalive_enabled = 0; }
-#ifdef __APPLE__
   int want_reuseport = 0;
-#else
-  int want_reuseport = 1;
-#endif
   { const char *e = getenv("HEY_WEB_REUSEPORT");
     if (e && e[0] == '0' && e[1] == '\0') want_reuseport = 0;
     else if (e && e[0] == '1' && e[1] == '\0') want_reuseport = 1; }

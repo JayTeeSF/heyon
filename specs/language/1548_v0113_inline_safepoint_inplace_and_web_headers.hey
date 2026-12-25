@@ -1,0 +1,73 @@
+spec 'v0.1.13 inline inplace restore, lazy-MI BigInt unwind, and multi-header web fast path'
+  expect stdout "true\ntrue\ntrue\ntrue\n"
+  expect stderr "planned_v0113_mi_unwind"
+end
+
+import 'stdlib:Net'
+import 'stdlib:Web'
+
+fn rec_inplace_sum(arr, idx)
+  if idx == len(arr)
+    let acc = 0
+    for v in arr
+      set acc = acc + v
+    end
+    return acc
+  end
+  let next_arr = put(arr, idx, arr[idx] + 10)
+  return rec_inplace_sum(next_arr, idx + 1)
+end
+
+actor mi_unwind_actor()
+  receive n
+    let big = 4611686018427387903 + n
+    if big > 0
+      fail 'planned_v0113_mi_unwind'
+    end
+    exit
+end
+
+module MultiHdr1548
+  fn ping(_request)
+    return Web.response(200, {
+      'content-type': 'application/json',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'strict-origin-when-cross-origin'
+    }, '{"v":"0.1.13"}')
+  end
+end
+
+actor srv_multi(listener)
+  receive routes
+    let _served = Web.serve(routes, {listener: listener, max_requests: 1, workers: 1, read_timeout_ms: 3000})
+    exit
+end
+
+private fn send_once(listener, payload)
+  let conn = Net.connect_loopback(listener)['value']
+  let _w = Net.write_all(conn, payload)
+  let raw = Net.read_some_timeout(conn, 65536, 8000)['value']['data']
+  let _cl = Net.close_fd(conn)
+  return raw
+end
+
+program
+  let orig = [1, 2, 3, 4]
+  says rec_inplace_sum(orig, 0) == 50
+  says orig[0] == 1 and orig[1] == 2 and orig[2] == 3 and orig[3] == 4
+
+  let w = spawn mi_unwind_actor()
+  send w, 7
+  join w
+  says true
+
+  let l1 = Net.listen_loopback()['value']
+  let s1 = spawn srv_multi(l1)
+  send s1, Web.routes([Web.get('/ping', MultiHdr1548.ping)])
+  sleep 20
+  let resp = send_once(l1, "GET /ping HTTP/1.1\r\nhost: hey.test\r\nconnection: close\r\n\r\n")
+  join s1
+  let _cl = Net.close_fd(l1)
+  says find(resp, "HTTP/1.1 200 OK\r\n") == 0 and find(resp, 'x-frame-options: DENY') >= 0 and find(resp, 'content-length: 14') >= 0 and find(resp, '{"v":"0.1.13"}') >= 0
+end

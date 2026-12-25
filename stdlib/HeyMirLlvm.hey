@@ -1658,10 +1658,204 @@ private fn llvm_emit_f64_checked_div(emitter, lines, lhs_var, ir_op, a_expr, b_e
   return {emitter: cur, lines: push(out, '  ' + lhs_var + ' = call double @hey_mir_rt_check_f64_finite(double ' + raw_f + ')')}
 end
 
-private fn llvm_declare_lazy_mi_cf(emitter)
+private fn llvm_lazy_mi_store_ir()
+  return join([
+    'define private void @.hey.lazy.mi.store(ptr %val, i64 %idx, ptr %buf, ptr %pushed, ptr %cf, ptr %cslots, ptr %kinds, i64 %scount) alwaysinline {',
+    'entry:',
+    '  %vi = ptrtoint ptr %val to i64',
+    '  %smi = and i64 %vi, 1',
+    '  %is_smi = icmp ne i64 %smi, 0',
+    '  %p = load i8, ptr %pushed, align 1',
+    '  %not_p = icmp eq i8 %p, 0',
+    '  %fast = and i1 %is_smi, %not_p',
+    '  br i1 %fast, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  tail call void @hey_mir_rt_lazy_mi_cslot_store_idx(ptr %val, i64 %idx, ptr %buf, ptr %pushed, ptr %cf, ptr %cslots, ptr %kinds, i64 %scount)',
+    '  ret void',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_lazy_mi_clear_ir()
+  return join([
+    'define private void @.hey.lazy.mi.clear(i64 %idx, ptr %buf, ptr %pushed) alwaysinline {',
+    'entry:',
+    '  %p = load i8, ptr %pushed, align 1',
+    '  %not_p = icmp eq i8 %p, 0',
+    '  br i1 %not_p, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  %slot = getelementptr inbounds ptr, ptr %buf, i64 %idx',
+    '  store ptr null, ptr %slot, align 8',
+    '  ret void',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_lazy_mi_pop_ir()
+  return join([
+    'define private void @.hey.lazy.mi.pop(ptr %cf, ptr %pushed) alwaysinline {',
+    'entry:',
+    '  %p = load i8, ptr %pushed, align 1',
+    '  %not_p = icmp eq i8 %p, 0',
+    '  br i1 %not_p, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  tail call void @hey_frame_cleanup_pop(ptr %cf)',
+    '  ret void',
+    '}'
+  ], "\n")
+end
+
+private fn llvm_ensure_lazy_mi_helpers(emitter)
+  if has?(emitter.fn_bodies_by_sym, '.hey.lazy.mi.store')
+    return emitter
+  end
   let e1 = llvm_declare(emitter, 'hey_mir_rt_lazy_mi_cslot_store_idx', 'void', ['ptr', 'i64', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'i64'])
-  let e2 = llvm_declare(e1, 'hey_mir_rt_lazy_mi_cslot_clear_idx', 'void', ['i64', 'ptr', 'ptr'])
-  return llvm_declare(e2, 'hey_mir_rt_lazy_mi_cf_pop', 'void', ['ptr', 'ptr'])
+  let cur = llvm_declare(e1, 'hey_frame_cleanup_pop', 'void', ['ptr'])
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  set bodies = put(put(put(bodies, '.hey.lazy.mi.store', llvm_lazy_mi_store_ir()), '.hey.lazy.mi.clear', llvm_lazy_mi_clear_ir()), '.hey.lazy.mi.pop', llvm_lazy_mi_pop_ir())
+  return {...cur_det, fn_bodies_by_sym: bodies}
+end
+
+private fn llvm_inplace_set_guard_lines(hsym, em, ek)
+  let lines = [
+    'define private void @' + hsym + '(ptr %items, i64 %cnt, i64 %idx, ' + em.arg_ty + ' %val, ptr %dirty, ptr %sidx, ptr %sval) alwaysinline {',
+    'entry:',
+    '  %inb = icmp ult i64 %idx, %cnt'
+  ]
+  if ek == 1
+    set lines = push(lines, '  %fsub = fsub double %val, %val')
+    set lines = push(lines, '  %fin = fcmp oeq double %fsub, 0.0')
+    set lines = push(lines, '  %ok = and i1 %inb, %fin')
+    return push(lines, '  br i1 %ok, label %fast, label %slow, !prof !0')
+  end
+  return push(lines, '  br i1 %inb, label %fast, label %slow, !prof !0')
+end
+
+private fn llvm_inplace_set_body_lines(em, ek, rt_sym)
+  let lines = [
+    'fast:',
+    '  %slot = getelementptr inbounds ' + em.store_ty + ', ptr %items, i64 %idx',
+    '  %d = load i8, ptr %dirty, align 1',
+    '  %nd = icmp eq i8 %d, 0',
+    '  br i1 %nd, label %save, label %write',
+    'save:',
+    '  %old = load ' + em.store_ty + ', ptr %slot, align ' + em.align,
+    '  store i64 %idx, ptr %sidx, align 8',
+    '  store ' + em.store_ty + ' %old, ptr %sval, align ' + em.align,
+    '  store i8 1, ptr %dirty, align 1',
+    '  br label %write',
+    'write:'
+  ]
+  if ek == 2
+    set lines = push(push(push(lines, '  %nz = icmp ne i64 %val, 0'), '  %bv = zext i1 %nz to i8'), '  store i8 %bv, ptr %slot, align 1')
+  else
+    set lines = push(lines, '  store ' + em.store_ty + ' %val, ptr %slot, align ' + em.align)
+  end
+  return push(push(push(push(lines, '  ret void'), 'slow:'), '  tail call void @' + rt_sym + '(ptr %items, i64 %cnt, i64 %idx, ' + em.arg_ty + ' %val, ptr %dirty, ptr %sidx, ptr %sval)'), "  ret void\n}")
+end
+
+private fn llvm_ensure_inplace_set_helper(emitter, ek)
+  let em = llvm_inplace_elem_meta(ek)
+  let hsym = '.hey.inplace.set.' + em.sfx
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let rt_sym = 'hey_mir_rt_inplace_set_' + em.sfx
+  let cur = llvm_declare(emitter, rt_sym, 'void', ['ptr', 'i64', 'i64', em.arg_ty, 'ptr', 'ptr', 'ptr'])
+  let body = join(llvm_inplace_set_guard_lines(hsym, em, ek), "\n") + "\n" + join(llvm_inplace_set_body_lines(em, ek, rt_sym), "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, fn_bodies_by_sym: {}}
+  return {emitter: {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}, sym: hsym}
+end
+
+private fn llvm_ensure_inplace_restore_helper(emitter, ek)
+  let em = llvm_inplace_elem_meta(ek)
+  let hsym = '.hey.inplace.restore.' + em.sfx
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return {emitter: emitter, sym: hsym}
+  end
+  let body = join([
+    'define private void @' + hsym + '(ptr %items, ptr %dirty, i64 %sidx, ' + em.store_ty + ' %sval) alwaysinline {',
+    'entry:',
+    '  %d = load i8, ptr %dirty, align 1',
+    '  %is_d = icmp ne i8 %d, 0',
+    '  br i1 %is_d, label %restore, label %done',
+    'restore:',
+    '  %slot = getelementptr inbounds ' + em.store_ty + ', ptr %items, i64 %sidx',
+    '  store ' + em.store_ty + ' %sval, ptr %slot, align ' + em.align,
+    '  store i8 0, ptr %dirty, align 1',
+    '  br label %done',
+    'done:',
+    '  ret void',
+    '}'
+  ], "\n")
+  let bodies = emitter.fn_bodies_by_sym
+  let cur_det = {...emitter, fn_bodies_by_sym: {}}
+  return {emitter: {...cur_det, fn_bodies_by_sym: put(bodies, hsym, body)}, sym: hsym}
+end
+
+private fn llvm_ensure_entry_safepoint_helper(emitter)
+  let hsym = '.hey.entry.safepoint'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let e1 = llvm_declare(emitter, 'hey_llvm_safepoint_check', 'void', ['i32'])
+  let cur = llvm_declare(e1, 'llvm.frameaddress.p0', 'ptr', ['i32 immarg'])
+  let globs = llvm_push_global(cur.globals_buf, '@hey_fast_unit_guard', '@hey_fast_unit_guard = external global i64')
+  let body = join([
+    'define private void @.hey.entry.safepoint(i32 %site) alwaysinline {',
+    'entry:',
+    '  %guard = load atomic i64, ptr @hey_fast_unit_guard monotonic, align 8',
+    '  %fp = call ptr @llvm.frameaddress.p0(i32 0)',
+    '  %fpi = ptrtoint ptr %fp to i64',
+    '  %ok = icmp uge i64 %fpi, %guard',
+    '  br i1 %ok, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  tail call void @hey_llvm_safepoint_check(i32 %site)',
+    '  ret void',
+    '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, globals_buf: llvm_empty_gbuf(), fn_bodies_by_sym: {}}
+  return {...cur_det, globals_buf: globs, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_ensure_loop_safepoint_helper(emitter)
+  let hsym = '.hey.loop.safepoint'
+  if has?(emitter.fn_bodies_by_sym, hsym)
+    return emitter
+  end
+  let cur = llvm_declare(emitter, 'hey_mir_rt_loop_safepoint', 'void', ['i32'])
+  let globs = llvm_push_global(cur.globals_buf, '@hey_safepoint_armed', '@hey_safepoint_armed = external global i8')
+  let body = join([
+    'define private void @.hey.loop.safepoint(i32 %site) alwaysinline {',
+    'entry:',
+    '  %a = load atomic i8, ptr @hey_safepoint_armed monotonic, align 1',
+    '  %ok = icmp eq i8 %a, 0',
+    '  br i1 %ok, label %done, label %slow, !prof !0',
+    'done:',
+    '  ret void',
+    'slow:',
+    '  tail call void @hey_mir_rt_loop_safepoint(i32 %site)',
+    '  ret void',
+    '}'
+  ], "\n")
+  let bodies = cur.fn_bodies_by_sym
+  let cur_det = {...cur, globals_buf: llvm_empty_gbuf(), fn_bodies_by_sym: {}}
+  return {...cur_det, globals_buf: globs, fn_bodies_by_sym: put(bodies, hsym, body)}
+end
+
+private fn llvm_declare_lazy_mi_cf(emitter)
+  return llvm_ensure_lazy_mi_helpers(emitter)
 end
 
 private fn llvm_callable_wrapper_slots(sig)
@@ -2039,7 +2233,7 @@ private fn llvm_emit_cslot_clear(lines, fn_ir, slot_id, cf_ctx)
     return lines
   end
   if cf_ctx != nil and cf_ctx.lazy_mi
-    return push(lines, '  call void @hey_mir_rt_lazy_mi_cslot_clear_idx(i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed)')
+    return push(lines, '  call void @.hey.lazy.mi.clear(i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed)')
   end
   let slot = fn_ir.cleanup_frame.slots[slot_id]
   return push(lines, '  store ' + llvm_slot_zero_val(slot.tag) + ', ptr %cslot_' + to_s(slot_id) + ', align 8')
@@ -2050,7 +2244,7 @@ private fn llvm_emit_cslot_store(lines, fn_ir, slot_id, val_expr, cf_ctx)
     return lines
   end
   if cf_ctx != nil and cf_ctx.lazy_mi
-    return push(lines, '  call void @hey_mir_rt_lazy_mi_cslot_store_idx(ptr ' + val_expr + ', i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed, ptr %cleanup_frame, ptr %cleanup_slots, ptr ' + cf_ctx.kinds_sym + ', i64 ' + to_s(cf_ctx.scount) + ')')
+    return push(lines, '  call void @.hey.lazy.mi.store(ptr ' + val_expr + ', i64 ' + to_s(slot_id) + ', ptr %cslot_buf, ptr %cf_pushed, ptr %cleanup_frame, ptr %cleanup_slots, ptr ' + cf_ctx.kinds_sym + ', i64 ' + to_s(cf_ctx.scount) + ')')
   end
   let slot = fn_ir.cleanup_frame.slots[slot_id]
   return push(lines, '  store ' + llvm_slot_store_prefix(slot.tag) + val_expr + ', ptr %cslot_' + to_s(slot_id) + ', align 8')
@@ -2058,7 +2252,7 @@ end
 
 private fn llvm_emit_cf_pop(lines, cf_ctx)
   if cf_ctx != nil and cf_ctx.lazy_mi
-    return push(lines, '  call void @hey_mir_rt_lazy_mi_cf_pop(ptr %cleanup_frame, ptr %cf_pushed)')
+    return push(lines, '  call void @.hey.lazy.mi.pop(ptr %cleanup_frame, ptr %cf_pushed)')
   end
   return push(lines, '  call void @hey_frame_cleanup_pop(ptr %cleanup_frame)')
 end
@@ -2606,8 +2800,8 @@ private fn llvm_try_inplace_arr_set(emitter, out, op, runtime, prep, core_operan
     return nil
   end
   let em = llvm_inplace_elem_meta(ip.elem_kind)
-  let set_sym = 'hey_mir_rt_inplace_set_' + em.sfx
-  let cur = llvm_declare(emitter, set_sym, 'void', ['ptr', 'i64', 'i64', em.arg_ty, 'ptr', 'ptr', 'ptr'])
+  let hres = llvm_ensure_inplace_set_helper(emitter, ip.elem_kind)
+  let cur = hres.emitter
   let lines = out
   let val_e = prep.expr_map[core_operands[2]]
   if ip.elem_kind == 2
@@ -2615,7 +2809,7 @@ private fn llvm_try_inplace_arr_set(emitter, out, op, runtime, prep, core_operan
     set lines = push(lines, '  ' + ztmp + ' = zext i1 ' + val_e + ' to i64')
     set val_e = ztmp
   end
-  set lines = push(lines, '  call void @' + set_sym + '(ptr %d_items, i64 %d_cnt, i64 ' + prep.expr_map[core_operands[1]] + ', ' + em.arg_ty + ' ' + val_e + ', ptr %ip_dirty, ptr %ip_sidx, ptr %ip_sval)')
+  set lines = push(lines, '  call void @' + hres.sym + '(ptr %d_items, i64 %d_cnt, i64 ' + prep.expr_map[core_operands[1]] + ', ' + em.arg_ty + ' ' + val_e + ', ptr %ip_dirty, ptr %ip_sidx, ptr %ip_sval)')
   return {emitter: cur, lines: push(lines, '  ' + llvm_lhs_var(prep, op.result) + ' = getelementptr i8, ptr ' + prep.expr_map[core_operands[0]] + ', i64 0')}
 end
 
@@ -4003,12 +4197,12 @@ private fn llvm_emit_terminator(emitter, lines_in, fn_ir, bid, term, prep, has_c
     if has?(prep, 'inplace_self') and prep.inplace_self != nil
       let ip = prep.inplace_self
       let em = llvm_inplace_elem_meta(ip.elem_kind)
-      let rest_sym = 'hey_mir_rt_inplace_restore_' + em.sfx
-      set cur = llvm_declare(cur, rest_sym, 'void', ['ptr', 'ptr', 'i64', em.store_ty])
+      let rres = llvm_ensure_inplace_restore_helper(cur, ip.elem_kind)
+      set cur = rres.emitter
       let ri = '%ip_ri_' + to_s(bid)
       let rv = '%ip_rv_' + to_s(bid)
       set lines = push(push(lines, '  ' + ri + ' = load i64, ptr %ip_sidx, align 8'), '  ' + rv + ' = load ' + em.store_ty + ', ptr %ip_sval, align ' + em.align)
-      set lines = push(lines, '  call void @' + rest_sym + '(ptr %d_items, ptr %ip_dirty, i64 ' + ri + ', ' + em.store_ty + ' ' + rv + ')')
+      set lines = push(lines, '  call void @' + rres.sym + '(ptr %d_items, ptr %ip_dirty, i64 ' + ri + ', ' + em.store_ty + ' ' + rv + ')')
     end
     if len(term.operands) == 0
       if has_cf and !block_ended_with_musttail
@@ -4135,11 +4329,11 @@ end
 private fn llvm_emit_block_safepoint(emitter, lines, fn_ir, bid, has_call)
   let sp_mode = HeyMirBackendPrep.block_safepoint_mode(fn_ir, bid, has_call)
   if sp_mode == 1
-    let cur = llvm_declare(emitter, 'hey_llvm_safepoint_check', 'void', ['i32'])
-    return {emitter: cur, lines: push(lines, '  call void @hey_llvm_safepoint_check(i32 ' + to_s(bid + 1) + ')')}
+    let cur = llvm_ensure_entry_safepoint_helper(emitter)
+    return {emitter: cur, lines: push(lines, '  call void @.hey.entry.safepoint(i32 ' + to_s(bid + 1) + ')')}
   elsif sp_mode == 2
-    let cur = llvm_declare(emitter, 'hey_mir_rt_loop_safepoint', 'void', ['i32'])
-    return {emitter: cur, lines: push(lines, '  call void @hey_mir_rt_loop_safepoint(i32 ' + to_s(bid + 1) + ')')}
+    let cur = llvm_ensure_loop_safepoint_helper(emitter)
+    return {emitter: cur, lines: push(lines, '  call void @.hey.loop.safepoint(i32 ' + to_s(bid + 1) + ')')}
   end
   return {emitter: emitter, lines: lines}
 end
