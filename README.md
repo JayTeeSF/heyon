@@ -5,7 +5,7 @@
 
 > **Watch the walkthrough:** [**Build a Blog in Heyon 0.1.14 with Waypost**](https://www.heyon.dev/examples/) ([YouTube](https://youtu.be/dQGclXPME2s)) · [Website](https://www.heyon.dev/) · [Benchmarks (SQLite, MySQL 8.0 & W1–W12)](https://www.heyon.dev/benchmarks/) · [62 PQ-Signed Packages](https://www.heyon.dev/packages/) · [Examples & 4-Screen Native Demo](https://github.com/JayTeeSF/heyon-examples) · [Contact](https://www.heyon.dev/contact/)
 
-Heyon is a self-hosted native compiled language that reads somewhat like Ruby (not as ergonomic as Ruby, yet far cleaner to read than Rust) and compiles straight to unboxed native machine code through LLVM—with immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
+Heyon is a self-hosted native compiled language that reads somewhat like Ruby (not as ergonomic as Ruby, yet far cleaner to read than Rust) and compiles straight to native machine code through LLVM—with immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
 ## Unified native compiler (`0.1.14`)
 
