@@ -3,7 +3,7 @@
 **The fabric of computation.**
 *Simplicity in the invocation. Strength in the weave.*
 
-> **Watch the walkthrough:** [**Build a Blog in Heyon 0.1.14 with Waypost**](https://www.heyon.dev/examples/) ([YouTube](https://youtu.be/ZD8SWmC6dUw)) · [Website](https://www.heyon.dev/) · [Benchmarks (SQLite, MySQL 8.0 & W1–W12)](https://www.heyon.dev/benchmarks/) · [62 PQ-Signed Packages](https://www.heyon.dev/packages/) · [Examples & 4-Screen Native Demo](https://github.com/JayTeeSF/heyon-examples) · [Contact](https://www.heyon.dev/contact/)
+> **Watch the walkthrough:** [**Build a Blog in Heyon 0.1.14 with Waypost**](https://www.heyon.dev/examples/?ref=gh) ([YouTube](https://youtu.be/ZD8SWmC6dUw)) · [Website](https://www.heyon.dev/?ref=gh) · [Benchmarks (SQLite, MySQL 8.0 & W1–W12)](https://www.heyon.dev/benchmarks/?ref=gh) · [62 PQ-Signed Packages](https://www.heyon.dev/packages/?ref=gh) · [Examples & 4-Screen Native Demo](https://github.com/JayTeeSF/heyon-examples) · [Contact](https://www.heyon.dev/contact/?ref=gh)
 
 Heyon is a self-hosted native compiled language that reads somewhat like Ruby (not as ergonomic as Ruby, yet cleaner to read than Rust, in my opinion — with deep respect for Rust, even if I do not want to write it for everyday web apps) and compiles straight to native machine code through LLVM—with immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
