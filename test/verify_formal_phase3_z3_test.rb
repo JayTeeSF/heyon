@@ -46,9 +46,11 @@ need(HEY_FULL && File.executable?(HEY_FULL), "hey-full launcher not found (check
 need(HEY_PIPELINE && File.executable?(HEY_PIPELINE), 'hey-selfc-pipeline binary not found')
 
 def run_prove(*args)
+  stdlib = File.join(ROOT, 'stdlib')
   env = {
     'HEY_ROOT' => HEY_ROOT,
-    'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
+    'HEY_STDLIB_PATH' => stdlib,
+    'HEYON_STDLIB_PATH' => stdlib,
     'HEY_PIPELINE_BIN' => HEY_PIPELINE,
     'HEY_RUN_FULL' => HEY_FULL
   }
@@ -195,8 +197,90 @@ Dir.mktmpdir('hey-phase3-z3-test') do |tmp|
   need(vac_nc && vac_nc['status'] == 'vacuous' && vac_nc['matched'] == true,
        "neg_vacuous_precondition failed: #{vac_nc}")
 
+  # 6. Automatic Typed-HIR / Verified SSA-MIR -> Z3 SMT-LIB2 VC extraction (L4-auto-ir)
+  auto_src = File.join(tmp, 'auto_ir_controls.hey')
+  File.write(auto_src, <<~HEY)
+    module AutoIrControls
+      fn bad_div(x, y)
+        return x / y
+      end
+
+      fn safe_div(x, y)
+        if y > 0
+          return x / y
+        end
+        return 0
+      end
+
+      fn safe_div_sub(x, a, b)
+        if a > b
+          return x / (a - b)
+        end
+        return 0
+      end
+
+      fn safe_div_ne(x, y)
+        if y != 0 and y != -1
+          return x / y
+        end
+        return 0
+      end
+    end
+  HEY
+  auto_cache_dir = File.join(tmp, 'auto-ir-cache')
+  auto_receipt_path = File.join(tmp, 'auto_ir_receipt.json')
+
+  out6, err6, st6 = run_prove(auto_src, '--json', '--cache-dir', auto_cache_dir, '--receipt', auto_receipt_path)
+  need(st6.success?, "auto-ir cold run exited #{st6.exitstatus}: #{err6}\n#{out6}")
+  auto_doc = JSON.parse(out6)
+  need(File.file?(auto_receipt_path), 'auto-ir receipt file was not written')
+  auto_rcpt = JSON.parse(File.read(auto_receipt_path))
+
+  need(auto_rcpt['schema'] == 'heyon-verify-receipt-v1', "unexpected auto-ir schema: #{auto_rcpt['schema']}")
+  need(auto_rcpt['level'] == 'L4-auto-ir', "unexpected auto-ir level: #{auto_rcpt['level']}")
+  need(auto_rcpt['mode'] == 'auto-ir', "unexpected auto-ir mode: #{auto_rcpt['mode']}")
+  need(auto_rcpt['status'] == 'falsified', "expected status=falsified, got #{auto_rcpt['status']}")
+  need(auto_rcpt['sites_analyzed'] == 4, "expected 4 sites_analyzed, got #{auto_rcpt['sites_analyzed']}")
+  need(auto_rcpt['z3_proved'] == 3 && auto_rcpt['z3_falsified'] == 1 && auto_rcpt['z3_unknown'] == 0 && auto_rcpt['z3_vacuous'] == 0,
+       "unexpected auto-ir counts: #{auto_rcpt.slice('z3_proved', 'z3_falsified', 'z3_unknown', 'z3_vacuous')}")
+  need(auto_doc['sites_analyzed'] == auto_rcpt['sites_analyzed'], 'auto-ir stdout and receipt disagree')
+
+  file_rep = auto_rcpt['files'].first
+  need(file_rep && file_rep['ok'] == true, "auto-ir file report failed: #{file_rep}")
+  fn_by_name = file_rep['functions'].each_with_object({}) { |f, h| h[f['name']] = f }
+
+  bad_fn = fn_by_name['bad_div']
+  need(bad_fn && bad_fn['z3_falsified'] == 1 && bad_fn['z3_proved'] == 0,
+       "expected bad_div to be falsified: #{bad_fn}")
+  bad_site = bad_fn['sites'].first
+  need(bad_site && bad_site['status'] == 'falsified' && bad_site['counterexample'].is_a?(Hash) && bad_site['counterexample']['y'] == 0,
+       "expected bad_div counterexample with y=0, got: #{bad_site}")
+
+  %w[safe_div safe_div_sub safe_div_ne].each do |fname|
+    sfn = fn_by_name[fname]
+    need(sfn && sfn['z3_proved'] == 1 && sfn['z3_falsified'] == 0,
+         "expected #{fname} to be automatically proved from SSA-MIR: #{sfn}")
+  end
+
+  # 6b. Warm proof cache on auto-ir mode
+  out6w, err6w, st6w = run_prove(auto_src, '--json', '--cache-dir', auto_cache_dir)
+  need(st6w.success?, "auto-ir warm run exited #{st6w.exitstatus}: #{err6w}\n#{out6w}")
+  auto_warm = JSON.parse(out6w)
+  need(auto_warm['cached'] == 4 && auto_warm['z3_proved'] == 3 && auto_warm['z3_falsified'] == 1,
+       "expected 4/4 cache hits on warm auto-ir run, got: #{auto_warm.slice('cached', 'z3_proved', 'z3_falsified')}")
+
+  # 7. Automatic IR-to-SMT on real stdlib/NumberTheory.hey
+  nt_path = File.join(ROOT, 'stdlib', 'NumberTheory.hey')
+  out7, err7, st7 = run_prove(nt_path, '--json', '--no-cache')
+  need(st7.success?, "auto-ir NumberTheory.hey exited #{st7.exitstatus}: #{err7}\n#{out7}")
+  nt_doc = JSON.parse(out7)
+  need(nt_doc['level'] == 'L4-auto-ir' && nt_doc['sites_analyzed'] >= 2 && nt_doc['z3_proved'] >= 1 && nt_doc['z3_unknown'] == 0,
+       "unexpected NumberTheory.hey auto-ir result: #{nt_doc.slice('level', 'sites_analyzed', 'z3_proved', 'z3_falsified', 'z3_unknown')}")
+
   puts "PASS: Phase 3 L4 Z3 deductive verifier (#{receipt1['solver_version']}): " \
        "#{receipt1['proved']}/#{receipt1['total']} flagship theorems proved, " \
        "#{doc2['cache_hits']}/#{doc2['total']} cache hits on warm run, " \
-       "3/3 negative controls verified (sub cex=#{JSON.generate(cex_sub)}, div cex=#{JSON.generate(cex_div)}, vacuous=vacuous)"
+       "3/3 negative controls verified (sub cex=#{JSON.generate(cex_sub)}, div cex=#{JSON.generate(cex_div)}, vacuous=vacuous), " \
+       "auto-ir controls=#{auto_rcpt['z3_proved']} proved / #{auto_rcpt['z3_falsified']} falsified (bad_div cex=#{JSON.generate(bad_site['counterexample'])}, warm cached=#{auto_warm['cached']}/4), " \
+       "NumberTheory.hey=#{nt_doc['z3_proved']}/#{nt_doc['sites_analyzed']} auto-proved"
 end

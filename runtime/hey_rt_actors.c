@@ -1487,6 +1487,63 @@ HEY_RT_INTERNAL void hey_actor_args_release(void *arg) {
 
 static _Thread_local int hey_current_actor_exited = 0;
 
+/* Opt-in deterministic scheduler hook (HEY_SCHED_SEED / HEY_SCHED_TRACE).
+ * Zero overhead when unset: hot paths guard on a single static g_hey_sched_seed_enabled == 0 check. */
+static int g_hey_sched_seed_enabled = 0;
+static uint64_t g_hey_sched_seed = 0;
+static uint64_t g_hey_sched_prng_state = 0;
+static uint64_t g_hey_sched_turn_seq = 0;
+static FILE *g_hey_sched_trace_fp = NULL;
+static pthread_mutex_t g_hey_sched_trace_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static inline uint64_t hey_sched_splitmix64_next(void) {
+  uint64_t z = (g_hey_sched_prng_state += 0x9e3779b97f4a7c15ULL);
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
+}
+
+static void hey_sched_trace_actor_turn(unsigned long actor_id, unsigned int msg_count) {
+  if (!g_hey_sched_trace_fp) return;
+  pthread_mutex_lock(&g_hey_sched_trace_mutex);
+  if (g_hey_sched_trace_fp) {
+    uint64_t seq = ++g_hey_sched_turn_seq;
+    fprintf(g_hey_sched_trace_fp,
+            "{\"seq\":%llu,\"seed\":%llu,\"event\":\"actor_turn\",\"actor_id\":%lu,\"msg_count\":%u}\n",
+            (unsigned long long)seq,
+            (unsigned long long)g_hey_sched_seed,
+            actor_id,
+            msg_count);
+    fflush(g_hey_sched_trace_fp);
+  }
+  pthread_mutex_unlock(&g_hey_sched_trace_mutex);
+}
+
+static HeyActor *hey_worker_take_injection_deterministic(void) {
+  HeyWorkerQueue *queue = &hey_worker_pool.injection;
+  if (atomic_load_explicit(&queue->depth, memory_order_seq_cst) == 0) return NULL;
+  pthread_mutex_lock(&queue->mutex);
+  size_t depth = atomic_load_explicit(&queue->depth, memory_order_relaxed);
+  if (depth == 0) {
+    pthread_mutex_unlock(&queue->mutex);
+    return NULL;
+  }
+  size_t pick = 0;
+  if (depth > 1) {
+    pick = (size_t)(hey_sched_splitmix64_next() % (uint64_t)depth);
+  }
+  size_t cap = queue->capacity;
+  size_t first = queue->first;
+  HeyActor *chosen = queue->items[(first + pick) % cap];
+  for (size_t i = pick; i + 1 < depth; i++) {
+    queue->items[(first + i) % cap] = queue->items[(first + i + 1) % cap];
+  }
+  atomic_store_explicit(&queue->depth, depth - 1, memory_order_seq_cst);
+  queue->dequeued += 1;
+  pthread_mutex_unlock(&queue->mutex);
+  return chosen;
+}
+
 static inline HeyRunQueue *hey_runq(size_t index) { return &hey_worker_pool.runqs[index]; }
 
 static void hey_worker_injection_push(HeyActor **actors, size_t count) {
@@ -1838,6 +1895,11 @@ static inline void hey_runnext_note_send(void) {
 
 /* Called by whoever just set `scheduled`. An actor that lands in an empty runnext wakes nobody: this worker runs it as soon as the current turn ends, on this core, with the message still in cache (Tokio's LIFO slot). Waking a spinner there instead, as the Go runtime does, costs a futex wake per message and lets the spinner move the receiver to another core, which on a ping-pong is the whole cost. Three things keep runnext from stranding an actor: a turn about to block gives up its slot or spills its queue (hey_worker_before_blocking), a turn that keeps sending releases runnext (hey_runnext_note_send), and the monitor thread moves runnext off a worker whose turn has run for a whole monitor tick (hey_worker_monitor_main). */
 __attribute__((noinline)) static void hey_worker_pool_enqueue_actor(HeyActor *actor) {
+  if (__builtin_expect(g_hey_sched_seed_enabled, 0)) {
+    hey_worker_injection_push(&actor, 1);
+    hey_worker_wakep();
+    return;
+  }
   size_t index = hey_current_worker_index;
   if (index < hey_worker_pool.thread_count) {
     if (!hey_runq_put(index, actor, 1)) {
@@ -1861,7 +1923,7 @@ static void hey_actor_schedule_after_push(HeyActor *actor) {
    * Only stash inline_next while inside an active actor turn (hey_current_actor != NULL); exit/stop notification paths
    * clear hey_current_actor before notifying monitors/links and return early without draining inline_next. */
   HeyTurnState *t = hey_turn_ptr_reload();
-  if (!t->batching && t->inline_next == NULL &&
+  if (!g_hey_sched_seed_enabled && !t->batching && t->inline_next == NULL &&
       hey_current_actor != NULL &&
       hey_current_worker_index < hey_worker_pool.thread_count &&
       t->inline_turn_depth < HEY_INLINE_TURN_MAX_DEPTH &&
@@ -3734,13 +3796,18 @@ __attribute__((noinline)) static HeyActor *hey_worker_find_runnable(HeyWorkerSta
     HeyActor *actor = NULL;
     if (hey_fiber_has_ready_or_due()) actor = HEY_FIBER_DUE;
     w->tick++;
-    /* Fairness: every 61st look starts at the injection queue (and cross-worker due timers) so a busy local queue cannot starve them. */
-    if (!actor && w->tick % 61 == 0) {
-      actor = hey_worker_take_injection(w);
-      if (!actor && count > 1 && hey_worker_steal_due_timer(w)) actor = HEY_FIBER_DUE;
+    if (__builtin_expect(g_hey_sched_seed_enabled, 0)) {
+      if (!actor) actor = hey_worker_take_injection_deterministic();
+      if (!actor) actor = hey_runq_get(w);
+    } else {
+      /* Fairness: every 61st look starts at the injection queue (and cross-worker due timers) so a busy local queue cannot starve them. */
+      if (!actor && w->tick % 61 == 0) {
+        actor = hey_worker_take_injection(w);
+        if (!actor && count > 1 && hey_worker_steal_due_timer(w)) actor = HEY_FIBER_DUE;
+      }
+      if (!actor) actor = hey_runq_get(w);
+      if (!actor) actor = hey_worker_take_injection(w);
     }
-    if (!actor) actor = hey_runq_get(w);
-    if (!actor) actor = hey_worker_take_injection(w);
     if (!actor && count > 1) {
       if (!w->spinning) {
         size_t spinning = atomic_load_explicit(&hey_worker_pool.nspinning, memory_order_relaxed);
@@ -4347,7 +4414,7 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
   HeyTurnState *turn = &hey_turn;
   int *exited = &hey_current_actor_exited;
   unsigned int ran = 0;
-  unsigned int budget = HEY_ACTOR_TURN_BUDGET;
+  unsigned int budget = __builtin_expect(g_hey_sched_seed_enabled, 0) ? 1u : HEY_ACTOR_TURN_BUDGET;
   HeyMessage *done_head = NULL;
   HeyMessage *done_tail = NULL;
   unsigned int done_nodes = 0;
@@ -4355,6 +4422,7 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
   for (;;) {
     if (!node) break;
     if (ran >= budget) {
+      if (__builtin_expect(g_hey_sched_seed_enabled, 0)) break;
       /* Budget spent. With nothing else waiting on this worker or in the injection queue, giving the core up would only hand it back: carry on, and tell senders how far behind this actor still is. */
       if (hey_current_worker_index_reload() != w->index || hey_runq_has_work(w->index) || atomic_load_explicit(&hey_worker_pool.injection.depth, memory_order_relaxed) != 0) break;
       budget += HEY_ACTOR_TURN_BUDGET;
@@ -4416,7 +4484,7 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
       if (hey_worker_pool.profile_enabled) atomic_fetch_add_explicit(&hey_scheduler_profile.mailbox_dequeues, 1, memory_order_relaxed);
       if (hey_violate_box_isolation_enabled) hey_box_isolation_violation_touch();
       unsigned long long turn_started_ns = hey_worker_pool.profile_enabled ? hey_now_ns() : 0;
-      turn->batching = 1;
+      turn->batching = __builtin_expect(g_hey_sched_seed_enabled, 0) ? 0 : 1;
       if (actor->model == HEY_ACTOR_MODEL_POOLED_RECORD && actor->step) {
         hey_actor_run_contained(actor, hey_nil(), hey_llvm_box_value(mv));
       } else if (actor->model == HEY_ACTOR_MODEL_POOLED_SUPERVISOR && actor->step) {
@@ -4478,7 +4546,7 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
     /* Receive half, outside the lock: inside it the unlock/lock pair would order the two touches and TSAN would report nothing. */
     if (hey_violate_box_isolation_enabled) hey_box_isolation_violation_touch();
     unsigned long long turn_started_ns = hey_worker_pool.profile_enabled ? hey_now_ns() : 0;
-    turn->batching = 1;
+    turn->batching = __builtin_expect(g_hey_sched_seed_enabled, 0) ? 0 : 1;
     if (actor->model == HEY_ACTOR_MODEL_POOLED_RECORD && actor->step) {
       HeyValue *boxed = hey_llvm_box_value(node->value);
       node->value = hey_nil();
@@ -4510,6 +4578,9 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
   }
   if (reusable_box) { hey_box_cell_retire(reusable_box); reusable_box = NULL; }
   hey_current_actor_clear_reload();
+  if (__builtin_expect(g_hey_sched_seed_enabled, 0) && ran > 0) {
+    hey_sched_trace_actor_turn(actor->pid, ran);
+  }
   if (done_head) hey_message_recycle_chain(done_head, done_tail, done_nodes);
   size_t end_worker = hey_current_worker_index_reload();
   int owns_slot = end_worker == w->index;
@@ -4539,7 +4610,7 @@ __attribute__((noinline)) static void hey_worker_run_actor(HeyWorkerStart *w, He
     ended = 1;
   } else if (actor->head || hey_inbox_has_mail(actor)) {
     /* Budget spent or new mail: back of this worker's queue, behind everyone already waiting. */
-    if (end_worker >= hey_worker_pool.thread_count) {
+    if (__builtin_expect(g_hey_sched_seed_enabled, 0) || end_worker >= hey_worker_pool.thread_count) {
       hey_worker_injection_push(&actor, 1);
       hey_worker_wakep();
     } else {
@@ -4943,6 +5014,34 @@ HEY_RT_INTERNAL void hey_scheduler_env_init(void) {
   hey_scheduler_profile_enabled = hey_worker_pool.profile_enabled;
   hey_worker_pool.stats_enabled = hey_worker_pool.profile_enabled || (scheduler_stats_env && scheduler_stats_env[0] != '\0' && strcmp(scheduler_stats_env, "0") != 0);
   hey_scheduler_profile_reset();
+  const char *sched_seed_env = getenv("HEY_SCHED_SEED");
+  if (sched_seed_env && sched_seed_env[0] != '\0') {
+    char *end = NULL;
+    errno = 0;
+    unsigned long long parsed_seed = strtoull(sched_seed_env, &end, 0);
+    if (end != sched_seed_env && *end == '\0' && errno == 0) {
+      g_hey_sched_seed = (uint64_t)parsed_seed;
+      g_hey_sched_prng_state = g_hey_sched_seed;
+      g_hey_sched_turn_seq = 0;
+      g_hey_sched_seed_enabled = 1;
+    } else {
+      g_hey_sched_seed_enabled = 0;
+    }
+  } else {
+    g_hey_sched_seed_enabled = 0;
+  }
+  pthread_mutex_lock(&g_hey_sched_trace_mutex);
+  if (g_hey_sched_trace_fp) {
+    fclose(g_hey_sched_trace_fp);
+    g_hey_sched_trace_fp = NULL;
+  }
+  if (g_hey_sched_seed_enabled) {
+    const char *trace_path = getenv("HEY_SCHED_TRACE");
+    if (trace_path && trace_path[0] != '\0') {
+      g_hey_sched_trace_fp = fopen(trace_path, "a");
+    }
+  }
+  pthread_mutex_unlock(&g_hey_sched_trace_mutex);
   hey_scheduler_env_ready = 1;
 }
 
@@ -4950,7 +5049,8 @@ static void hey_worker_pool_start(void) {
   hey_rt_actors_ensure_init();
   pthread_mutex_lock(&hey_worker_pool.mutex);
   if (hey_worker_pool.started) { pthread_mutex_unlock(&hey_worker_pool.mutex); return; }
-  size_t count = hey_default_worker_count();
+  if (!hey_scheduler_env_ready) hey_scheduler_env_init();
+  size_t count = __builtin_expect(g_hey_sched_seed_enabled, 0) ? 1u : hey_default_worker_count();
   hey_worker_pool.all_threads = NULL;
   hey_worker_pool.spare_threads = NULL;
   hey_worker_pool.thread_total = 0;
@@ -5048,7 +5148,7 @@ static void hey_worker_pool_start(void) {
   pthread_cond_init(&hey_worker_pool.monitor_cond, NULL);
   atomic_store_explicit(&hey_worker_pool.monitor_rescues, 0, memory_order_relaxed);
   atomic_store_explicit(&hey_worker_pool.stealable_sleepers, 0, memory_order_relaxed);
-  hey_worker_pool.monitor_started = count >= 1 && pthread_create(&hey_worker_pool.monitor_thread, NULL, hey_worker_monitor_main, NULL) == 0;
+  hey_worker_pool.monitor_started = !g_hey_sched_seed_enabled && count >= 1 && pthread_create(&hey_worker_pool.monitor_thread, NULL, hey_worker_monitor_main, NULL) == 0;
   pthread_mutex_unlock(&hey_worker_pool.mutex);
 }
 
@@ -5131,6 +5231,13 @@ HEY_RT_INTERNAL void hey_worker_pool_shutdown(void) {
   hey_worker_pool.profile_enabled = 0;
   hey_scheduler_profile_enabled = 0;
   hey_scheduler_env_ready = 0;
+  pthread_mutex_lock(&g_hey_sched_trace_mutex);
+  if (g_hey_sched_trace_fp) {
+    fflush(g_hey_sched_trace_fp);
+    fclose(g_hey_sched_trace_fp);
+    g_hey_sched_trace_fp = NULL;
+  }
+  pthread_mutex_unlock(&g_hey_sched_trace_mutex);
   pthread_mutex_unlock(&hey_worker_pool.mutex);
 }
 

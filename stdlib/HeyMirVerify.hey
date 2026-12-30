@@ -3658,6 +3658,108 @@ private fn verify_convert_op_contract(op, runtime, contract, values, fn_ranges, 
   return Result.ok(true)
 end
 
+private fn verify_bounds_array_or_bytes_type?(tp)
+  return tp == HeyHirTypes.TY_ARRAY() or tp == HeyHirTypes.TY_INT_ARRAY() or tp == HeyHirTypes.TY_FLOAT_ARRAY() or tp == HeyHirTypes.TY_BOOL_ARRAY() or tp == HeyHirTypes.TY_BYTES()
+end
+
+private fn verify_bounds_is_len_of?(graph, raw_len, arr_root)
+  let lv = verify_unwrap_value(graph, raw_len)
+  let defn = graph.definitions[lv]
+  if defn.position < 0
+    return false
+  end
+  let op = graph.blocks[defn.block].operations[defn.position]
+  return op.op == HeyIr.OP_LENGTH() and len(op.operands) == 1 and verify_unwrap_value(graph, op.operands[0]) == arr_root
+end
+
+private fn verify_bounds_guarded?(graph, blk_id, idx_root, arr_root)
+  let cur = blk_id
+  let steps = 0
+  let limit = len(graph.blocks)
+  let visited = []
+  while steps < limit and !verify_in_int_list?(visited, cur)
+    set visited = push(visited, cur)
+    let preds = graph.predecessors[cur]
+    if len(preds) != 1
+      return false
+    end
+    let pred = preds[0]
+    let pblk = graph.blocks[pred.block]
+    let term = pblk.terminator
+    if term.op == HeyIr.TERM_BRANCH() and len(term.edges) == 1
+      set cur = pred.block
+      set steps = steps + 1
+    elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1
+      let want_true = pred.edge == 0
+      let direct = verify_extract_int_cmp(graph, term.operands[0], want_true)
+      if direct != nil
+        if (direct.rel == HeyHirTypes.OP_LESS() and direct.lhs == idx_root and verify_bounds_is_len_of?(graph, direct.rhs, arr_root)) or (direct.rel == HeyHirTypes.OP_GREATER() and direct.rhs == idx_root and verify_bounds_is_len_of?(graph, direct.lhs, arr_root))
+          return true
+        end
+      end
+      set cur = pred.block
+      set steps = steps + 1
+    else
+      return false
+    end
+  end
+  return false
+end
+
+private fn verify_bounds_safe_proof(graph, blk_id, op, contract, fn_ranges)
+  let has_bproof = has?(contract, 'proof') and type(contract.proof) == 'object' and has?(contract.proof, 'kind') and contract.proof.kind == HeyIr.PROOF_BOUNDS_SAFE()
+  let may_fail = has?(contract, 'effects') and type(contract.effects) == 'object' and contract.effects.may_fail == true
+  if may_fail and !has_bproof
+    return Result.ok(true)
+  end
+  if !has_bproof or may_fail
+    return Result.error_with('verify_unproved_bounds', 'index operation claiming may_fail=false requires PROOF_BOUNDS_SAFE')
+  end
+  if len(op.operands) < 2
+    return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE requires receiver and index operands')
+  end
+  let recv_v = graph.values[op.operands[0]]
+  let idx_r = fn_ranges[op.operands[1]]
+  if !verify_bounds_array_or_bytes_type?(recv_v.type)
+    return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE receiver must have proven array or bytes type')
+  end
+  if idx_r == nil or idx_r.empty or idx_r.min == nil or idx_r.min < 0 or !HeyIntRanges.fits_i64?(idx_r)
+    return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE index lacks proven non-negative i64 range')
+  end
+  let arr_root = verify_unwrap_value(graph, op.operands[0])
+  let idx_root = verify_unwrap_value(graph, op.operands[1])
+  let mode = ''
+  if has?(contract.proof, 'mode') and type(contract.proof.mode) == 'string'
+    set mode = contract.proof.mode
+  end
+  if mode == 'fixed'
+    let defn = graph.definitions[arr_root]
+    if defn.position < 0
+      return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE fixed mode requires OP_ARRAY definition')
+    end
+    let aop = graph.blocks[defn.block].operations[defn.position]
+    if aop.op != HeyIr.OP_ARRAY() or !has?(contract.proof, 'fixed_len') or len(aop.operands) != contract.proof.fixed_len
+      return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE fixed_len disagrees with OP_ARRAY arity')
+    end
+    if idx_r.max == nil or idx_r.max >= contract.proof.fixed_len
+      return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE index upper bound not proven < fixed_len')
+    end
+    return Result.ok(true)
+  elsif mode == 'guarded'
+    if verify_bounds_guarded?(graph, blk_id, idx_root, arr_root)
+      return Result.ok(true)
+    end
+    let cmps = verify_dominating_int_cmps(graph, blk_id)
+    for cmp in cmps
+      if (cmp.rel == HeyHirTypes.OP_LESS() and cmp.lhs == idx_root and verify_bounds_is_len_of?(graph, cmp.rhs, arr_root)) or (cmp.rel == HeyHirTypes.OP_GREATER() and cmp.rhs == idx_root and verify_bounds_is_len_of?(graph, cmp.lhs, arr_root))
+        return Result.ok(true)
+      end
+    end
+    return Result.error_with('verify_unproved_bounds', 'PROOF_BOUNDS_SAFE guarded mode lacks dominating idx < len(arr) check')
+  end
+  return Result.error_with('verify_unproved_bounds', 'unknown PROOF_BOUNDS_SAFE mode')
+end
+
 private fn verify_index_or_slice_op(op, runtime, contract, op_reps, core_op_reps, res_rep, has_region_arg)
   if runtime != nil
     return Result.error_with('verify_representation_mismatch', HeyIr.op_name(op.op) + ' requires nil runtime')
@@ -6362,6 +6464,12 @@ private fn verify_check_all_contracts(module, indexed_functions, recomputed_rang
         let op_ok = verify_operation_contract(op, graph.values, fn_ranges, target_grid, fn_link, global_slot_count)
         if !op_ok.ok
           return verify_located(op_ok, module, fn_link, op_site)
+        end
+        if (op.op == HeyIr.OP_INDEX() or op.op == HeyIr.OP_BORROW_INDEX()) and has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+          let bp_ok = verify_bounds_safe_proof(graph, blk.id, op, op.attributes.physical, fn_ranges)
+          if !bp_ok.ok
+            return verify_located(bp_ok, module, fn_link, op_site)
+          end
         end
       end
       let term_ok = verify_terminator_contract(blk.terminator, graph.values, graph.blocks, graph.signature)

@@ -6,12 +6,15 @@
 #   - D76-a: exclude floats from L4 (pure integer/boolean/array/record core over mathematical Z)
 #
 # Usage:
+#   hey_prove.hey <FILE.hey|DIR>... [--all] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 #   hey_prove.hey [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 
 import 'stdlib:Cli'
 import 'stdlib:Crypto'
 import 'stdlib:Env'
 import 'stdlib:Files'
+import 'stdlib:HeyHirTypes'
+import 'stdlib:HeyIr'
 import 'stdlib:HeySmt'
 import 'stdlib:Json'
 import 'stdlib:Process'
@@ -20,13 +23,16 @@ import 'stdlib:Version'
 
 private fn hp_help()
   return <<~HELP
-    heyon verify prove - L4 SMT deductive verification engine & flagship theorem prover (Z3)
+    heyon verify prove - L4 SMT deductive verification engine & automatic SSA-MIR VC prover (Z3)
 
     Usage:
+      heyon verify prove <FILE.hey|DIR>... [--all] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
       heyon verify prove [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 
     Modes:
-      --flagship          Prove all 3 Phase 3 flagship theorem suites (default if no mode given):
+      <FILE.hey|DIR>...   Automatic Typed-HIR / Verified SSA-MIR -> Z3 SMT-LIB2 VC extraction
+                          (proves/falsifies remaining may_fail integer div/mod and i64-boundary sites)
+      --flagship          Prove all 3 Phase 3 flagship theorem suites (default if no mode/files given):
                             1. stdlib/HeyIntRanges.hey interval algebra & safety soundness
                             2. stdlib/NumberTheory.hey & pure-JSON structural termination/bounds VCs
                             3. stdlib/Packages.hey semver total order & backtracking resolver termination
@@ -34,6 +40,7 @@ private fn hp_help()
                           (verifies Z3 returns `falsified` + counterexample and `vacuous` on contradictions)
 
     Options:
+      --all               Include stdlib functions in automatic IR-to-SMT mode (default: user units only)
       --rlimit N          Deterministic Z3 resource limit (default: 500000; never wall-clock timeout)
       --no-cache          Bypass content-addressed proof cache (build/verify/proof-cache)
       --cache-dir DIR     Override proof cache directory (default: build/verify/proof-cache)
@@ -700,9 +707,1616 @@ private fn hp_negative_controls()
   ]
 end
 
+# ============================================================================
+# Automatic Typed-HIR / Verified SSA-MIR -> Z3 SMT-LIB2 VC Translator (L4-auto-ir)
+# Zero text-IR recovery; consumes authoritative compiled SSA-MIR from hey-selfc-pipeline.
+# ============================================================================
+
+private fn hp_find_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let p = Files.dirname(Files.dirname(exe))
+    if Files.file?(Files.join(p, 'stdlib/Version.hey'))
+      return p
+    end
+  end
+  return Env.cwd()
+end
+
+private fn hp_find_pipeline(root)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/heyon-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let exe_dir = Files.dirname(exe)
+    for name in ['hey-selfc-pipeline', 'hey-selfc-pipeline-product', 'hey-selfc-pipeline-stage1']
+      let cand2 = Files.join(exe_dir, name)
+      if Files.file?(cand2)
+        return cand2
+      end
+    end
+  end
+  return ''
+end
+
+private fn hp_sort_unique_strings(arr)
+  let out = []
+  for x in arr
+    set out = push(out, x)
+  end
+  let n = len(out)
+  let i = 1
+  while i < n
+    let key = out[i]
+    let j = i - 1
+    while j >= 0 and out[j] > key
+      set out = put(out, j + 1, out[j])
+      set j = j - 1
+    end
+    set out = put(out, j + 1, key)
+    set i = i + 1
+  end
+  let dedup = []
+  for s in out
+    if len(dedup) == 0 or dedup[len(dedup) - 1] != s
+      set dedup = push(dedup, s)
+    end
+  end
+  return dedup
+end
+
+private fn hp_collect_hey_files(paths)
+  let found = []
+  for p in paths
+    let ap = hp_abs_path(p)
+    if Files.file?(ap)
+      if Text.ends_with?(ap, '.hey')
+        set found = push(found, ap)
+      end
+    elsif Files.directory?(ap)
+      let walked = Files.files(ap, '.hey')
+      for f in walked
+        set found = push(found, f)
+      end
+    end
+  end
+  return hp_sort_unique_strings(found)
+end
+
+private fn hp_rel_to_cwd(abs_p)
+  let cwd = Env.cwd()
+  let prefix = cwd + '/'
+  if Text.starts_with?(abs_p, prefix)
+    return slice(abs_p, len(prefix), len(abs_p) - len(prefix))
+  end
+  return abs_p
+end
+
+private fn hp_run_pipeline_mir(abs_path, root, pipe_bin)
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-prove-ir')
+  if !td.ok
+    return {ok: false, error: 'temp_dir failed: ' + td.error}
+  end
+  let work = td.value
+  let hir_out = Files.join(work, 'program.hir')
+  let mir_out = Files.join(work, 'program.mir')
+  let stdlib_dir = Env.default('HEYON_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib')))
+  let penv = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': stdlib_dir,
+    'HEYON_STDLIB_PATH': stdlib_dir
+  }
+  let r1 = Process.run_env_argv(penv, [pipe_bin, 'compile-hir', abs_path, hir_out])
+  if !r1.ok
+    let err1 = Text.trim(r1.stderr)
+    let _c1 = Files.remove_tree(work)
+    return {ok: false, error: err1}
+  end
+  let r2 = Process.run_env_argv(penv, [pipe_bin, 'compile-mir', hir_out, mir_out])
+  if !r2.ok
+    let err2 = Text.trim(r2.stderr)
+    let _c2 = Files.remove_tree(work)
+    return {ok: false, error: err2}
+  end
+  let hir_mod = Json.decode(Files.read_text(hir_out))
+  let mir_mod = Json.decode(Files.read_text(mir_out))
+  let _c3 = Files.remove_tree(work)
+  return {ok: true, hir: hir_mod, mir: mir_mod}
+end
+
+private fn hp_origin_loc(origin_locations, origin)
+  if origin_locations == nil or type(origin) != 'object' or !has?(origin, 'unit_id') or !has?(origin, 'node_id')
+    return {path: '', line: 0, column: 0}
+  end
+  let loc = HeyIr.grid_get(origin_locations, origin.unit_id, origin.node_id)
+  if loc == nil or type(loc) != 'object' or !has?(loc, 'path') or len(loc.path) == 0
+    return {path: '', line: 0, column: 0}
+  end
+  return {path: loc.path, line: loc.line, column: loc.column}
+end
+
+private fn hp_user_unit_flags(mod_ir)
+  let flags = []
+  if has?(mod_ir, 'unit_locators') and type(mod_ir.unit_locators) == 'array'
+    for u in mod_ir.unit_locators
+      let uid = u.unit_id
+      while len(flags) <= uid
+        set flags = push(flags, false)
+      end
+      set flags = put(flags, uid, u.is_stdlib != true)
+    end
+  end
+  return flags
+end
+
+private fn hp_is_user_unit?(flags, uid)
+  if uid >= 0 and uid < len(flags)
+    return flags[uid] == true
+  end
+  return uid == 0
+end
+
+private fn hp_build_target_names(hir_mod)
+  let tnames = HeyIr.grid_empty()
+  if has?(hir_mod, 'target_names') and type(hir_mod.target_names) == 'array'
+    for u in 0..<len(hir_mod.target_names)
+      let row = hir_mod.target_names[u]
+      if type(row) == 'array'
+        for d in 0..<len(row)
+          if row[d] != nil and type(row[d]) == 'string' and len(row[d]) > 0
+            set tnames = HeyIr.grid_put(tnames, u, d, row[d])
+          end
+        end
+      end
+    end
+  end
+  return tnames
+end
+
+private fn hp_fn_display_name(tnames, fn_ir)
+  let direct = HeyIr.grid_get(tnames, fn_ir.target.unit, fn_ir.target.id)
+  if direct != nil
+    return direct
+  end
+  if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil and type(fn_ir.worker_of) == 'object'
+    let base = HeyIr.grid_get(tnames, fn_ir.worker_of.unit, fn_ir.worker_of.id)
+    if base != nil
+      return base + '#w' + to_s(fn_ir.target.id)
+    end
+  end
+  return 'fn_u' + to_s(fn_ir.target.unit) + '_' + to_s(fn_ir.target.id)
+end
+
+private fn hp_build_facts_ranges_grid(mir_mod)
+  let grid = HeyIr.grid_empty()
+  if !has?(mir_mod, 'facts') or type(mir_mod.facts) != 'object'
+    return grid
+  end
+  let f = mir_mod.facts
+  if !has?(f, 'functions') or type(f.functions) != 'array'
+    return grid
+  end
+  for ff in f.functions
+    if type(ff) == 'object' and has?(ff, 'target') and type(ff.target) == 'object' and has?(ff, 'ranges') and type(ff.ranges) == 'array'
+      set grid = HeyIr.grid_put(grid, ff.target.unit, ff.target.id, ff.ranges)
+    end
+  end
+  return grid
+end
+
+# ---- Dominator Tree (Cooper-Harvey-Kennedy over RPO) ----
+
+private fn hp_dom_intersect(idom, rpo_num, b1_in, b2_in, cap)
+  let f1 = b1_in
+  let f2 = b2_in
+  let steps = 0
+  while f1 != f2 and steps < cap
+    while rpo_num[f1] > rpo_num[f2] and steps < cap
+      set f1 = idom[f1]
+      set steps = steps + 1
+    end
+    while rpo_num[f2] > rpo_num[f1] and steps < cap
+      set f2 = idom[f2]
+      set steps = steps + 1
+    end
+    set steps = steps + 1
+  end
+  return f1
+end
+
+private fn hp_compute_dom(fn_ir)
+  let n = len(fn_ir.blocks)
+  let entry = fn_ir.entry
+  let visited = []
+  let next_idx = []
+  let rpo_num = []
+  let idom = []
+  for _ in 0..<n
+    set visited = push(visited, false)
+    set next_idx = push(next_idx, 0)
+    set rpo_num = push(rpo_num, -1)
+    set idom = push(idom, -1)
+  end
+  let postorder = []
+  if entry >= 0 and entry < n
+    let stack = [entry]
+    set visited = put(visited, entry, true)
+    while len(stack) > 0
+      let top = stack[len(stack) - 1]
+      let succs = fn_ir.successors[top]
+      let idx = next_idx[top]
+      if idx < len(succs)
+        set next_idx = put(next_idx, top, idx + 1)
+        let s = succs[idx]
+        if s >= 0 and s < n and !visited[s]
+          set visited = put(visited, s, true)
+          set stack = push(stack, s)
+        end
+      else
+        set postorder = push(postorder, top)
+        set stack = HeyIr.array_pop(stack)
+      end
+    end
+  end
+  let rpo = []
+  let k = len(postorder)
+  while k > 0
+    set k = k - 1
+    let b = postorder[k]
+    set rpo_num = put(rpo_num, b, len(rpo))
+    set rpo = push(rpo, b)
+  end
+  if entry >= 0 and entry < n
+    set idom = put(idom, entry, entry)
+  end
+  let changed = true
+  let iters = 0
+  let max_iters = n * 4 + 8
+  let icap = n * 4 + 8
+  while changed and iters < max_iters
+    set changed = false
+    set iters = iters + 1
+    for b in rpo
+      if b != entry
+        let new_idom = -1
+        for pred in fn_ir.predecessors[b]
+          let pb = pred.block
+          if pb >= 0 and pb < n and idom[pb] != -1
+            if new_idom == -1
+              set new_idom = pb
+            else
+              set new_idom = hp_dom_intersect(idom, rpo_num, pb, new_idom, icap)
+            end
+          end
+        end
+        if new_idom != -1 and idom[b] != new_idom
+          set idom = put(idom, b, new_idom)
+          set changed = true
+        end
+      end
+    end
+  end
+  return {rpo: rpo, rpo_num: rpo_num, idom: idom}
+end
+
+private fn hp_dominates?(idom, entry, anc, node)
+  if anc < 0 or node < 0 or anc >= len(idom) or node >= len(idom)
+    return false
+  end
+  let cur = node
+  let steps = 0
+  let cap = len(idom) + 2
+  while cur >= 0 and steps < cap
+    if cur == anc
+      return true
+    end
+    if cur == entry
+      return false
+    end
+    let next = idom[cur]
+    if next == cur or next < 0
+      return false
+    end
+    set cur = next
+    set steps = steps + 1
+  end
+  return false
+end
+
+private fn hp_block_has_backedge?(fn_ir, dom, blk_id)
+  for pred in fn_ir.predecessors[blk_id]
+    let pb = pred.block
+    if pb >= 0 and pb < len(dom.rpo_num) and dom.rpo_num[pb] >= 0
+      if hp_dominates?(dom.idom, fn_ir.entry, blk_id, pb)
+        return true
+      end
+    end
+  end
+  return false
+end
+
+# ---- Type & Integer Safety Site Classification (D76-a float exclusion) ----
+
+private fn hp_is_int_compat_type?(ty)
+  return ty == HeyHirTypes.TY_INT() or ty == HeyHirTypes.TY_VALUE() or ty == HeyHirTypes.TY_UNKNOWN()
+end
+
+private fn hp_is_int_compat_rep?(rep)
+  return rep == HeyIr.REP_I64() or rep == HeyIr.REP_MANAGED_INT() or rep == HeyIr.REP_DYNAMIC()
+end
+
+private fn hp_value_non_int?(fn_ir, vid, depth)
+  if vid == nil or vid < 0 or vid >= len(fn_ir.values)
+    return true
+  end
+  let v = fn_ir.values[vid]
+  if !hp_is_int_compat_type?(v.type) or !hp_is_int_compat_rep?(v.representation)
+    return true
+  end
+  if v.type == HeyHirTypes.TY_INT()
+    return false
+  end
+  if depth >= 6
+    return false
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn == nil
+    return false
+  end
+  if defn.position == -1
+    let b = fn_ir.blocks[defn.block]
+    let pidx = -1
+    for pi in 0..<len(b.parameters)
+      if b.parameters[pi] == vid
+        set pidx = pi
+      end
+    end
+    if pidx >= 0
+      for pred in fn_ir.predecessors[defn.block]
+        let arg = fn_ir.blocks[pred.block].terminator.edges[pred.edge].arguments[pidx]
+        if arg != vid and hp_value_non_int?(fn_ir, arg, depth + 1)
+          return true
+        end
+      end
+    end
+    return false
+  end
+  if defn.position < 0
+    return false
+  end
+  let op = fn_ir.blocks[defn.block].operations[defn.position]
+  let oid = op.op
+  if oid == HeyIr.OP_CONSTANT()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'value')
+      return type(op.attributes.value) != 'integer'
+    end
+    return true
+  elsif oid == HeyIr.OP_CONVERT() or oid == HeyIr.OP_MOVE() or oid == HeyIr.OP_RETAIN() or oid == HeyIr.OP_TO_OWNED()
+    if len(op.operands) >= 1
+      return hp_value_non_int?(fn_ir, op.operands[0], depth + 1)
+    end
+    return false
+  elsif oid == HeyIr.OP_UNARY()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_NEGATE() and len(op.operands) == 1
+      return hp_value_non_int?(fn_ir, op.operands[0], depth + 1)
+    end
+    return true
+  elsif oid == HeyIr.OP_BINARY()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'operator') and len(op.operands) == 2
+      let op_id = op.attributes.operator
+      let is_arith = (op_id >= HeyHirTypes.OP_ADD() and op_id <= HeyHirTypes.OP_POWER()) or (op_id >= HeyHirTypes.OP_BIT_AND() and op_id <= HeyHirTypes.OP_SHIFT_RIGHT())
+      if !is_arith
+        return true
+      end
+      if hp_value_non_int?(fn_ir, op.operands[0], depth + 1) or hp_value_non_int?(fn_ir, op.operands[1], depth + 1)
+        return true
+      end
+      return false
+    end
+    return true
+  elsif oid == HeyIr.OP_REUSE()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_ADD() and len(op.operands) == 2
+      return hp_value_non_int?(fn_ir, op.operands[0], depth + 1) or hp_value_non_int?(fn_ir, op.operands[1], depth + 1)
+    end
+    return true
+  elsif oid == HeyIr.OP_CALL()
+    if type(op.attributes) == 'object' and has?(op.attributes, 'signature') and type(op.attributes.signature) == 'object' and has?(op.attributes.signature, 'result') and type(op.attributes.signature.result) == 'object'
+      return !hp_is_int_compat_type?(op.attributes.signature.result.type)
+    end
+    return false
+  elsif oid == HeyIr.OP_LENGTH() or oid == HeyIr.OP_VALUE_TO_I64()
+    return false
+  elsif oid == HeyIr.OP_ARRAY() or oid == HeyIr.OP_ARRAY_SEED() or oid == HeyIr.OP_ARRAY_SPREAD() or oid == HeyIr.OP_RECORD() or oid == HeyIr.OP_OBJECT_SEED() or oid == HeyIr.OP_RECORD_SPREAD() or oid == HeyIr.OP_STRINGIFY() or oid == HeyIr.OP_TRUTHY() or oid == HeyIr.OP_VALUE_TYPE() or oid == HeyIr.OP_CONTAINER_HAS() or oid == HeyIr.OP_CONTAINER_KEYS() or oid == HeyIr.OP_FUNCTION_REF()
+    return true
+  end
+  return false
+end
+
+private fn hp_arith_op_sym(op_id)
+  if op_id == HeyHirTypes.OP_ADD()
+    return '+'
+  elsif op_id == HeyHirTypes.OP_SUBTRACT()
+    return '-'
+  elsif op_id == HeyHirTypes.OP_MULTIPLY()
+    return '*'
+  elsif op_id == HeyHirTypes.OP_DIVIDE()
+    return '/'
+  elsif op_id == HeyHirTypes.OP_MODULO()
+    return '%'
+  elsif op_id == HeyHirTypes.OP_SHIFT_LEFT()
+    return '<<'
+  elsif op_id == HeyHirTypes.OP_NEGATE()
+    return 'neg'
+  end
+  return 'op_' + to_s(op_id)
+end
+
+private fn hp_classify_arith_site(fn_ir, op)
+  let attrs = op.attributes
+  let phys = nil
+  if type(attrs) == 'object' and has?(attrs, 'physical') and type(attrs.physical) == 'object'
+    set phys = attrs.physical
+  end
+  let may_fail = true
+  let rrep = -1
+  if phys != nil
+    if has?(phys, 'effects') and type(phys.effects) == 'object' and has?(phys.effects, 'may_fail')
+      set may_fail = phys.effects.may_fail == true
+    end
+    if has?(phys, 'result_representation')
+      set rrep = phys.result_representation
+    end
+  end
+  let oid = op.op
+  if oid == HeyIr.OP_BINARY() and len(op.operands) == 2 and type(attrs) == 'object' and has?(attrs, 'operator')
+    let op_id = attrs.operator
+    if op_id == HeyHirTypes.OP_DIVIDE() or op_id == HeyHirTypes.OP_MODULO()
+      if hp_value_non_int?(fn_ir, op.operands[0], 0) or hp_value_non_int?(fn_ir, op.operands[1], 0)
+        return {kind: 'skip'}
+      end
+      if op.result != nil and hp_value_non_int?(fn_ir, op.result, 0)
+        return {kind: 'skip'}
+      end
+      if !may_fail
+        return {kind: 'l3_proved', category: 'div_mod'}
+      end
+      return {
+        kind: 'candidate',
+        category: 'div_mod',
+        op_id: op_id,
+        op_sym: hp_arith_op_sym(op_id),
+        is_i64: rrep == HeyIr.REP_I64(),
+        rrep: rrep
+      }
+    elsif op_id == HeyHirTypes.OP_ADD() or op_id == HeyHirTypes.OP_SUBTRACT() or op_id == HeyHirTypes.OP_MULTIPLY() or op_id == HeyHirTypes.OP_SHIFT_LEFT()
+      if hp_value_non_int?(fn_ir, op.operands[0], 0) or hp_value_non_int?(fn_ir, op.operands[1], 0)
+        return {kind: 'skip'}
+      end
+      if op.result != nil and hp_value_non_int?(fn_ir, op.result, 0)
+        return {kind: 'skip'}
+      end
+      if !may_fail
+        if rrep == HeyIr.REP_I64()
+          return {kind: 'l3_proved', category: 'i64_boundary'}
+        end
+        return {kind: 'skip'}
+      end
+      if rrep == HeyIr.REP_I64() or op_id == HeyHirTypes.OP_SHIFT_LEFT()
+        return {
+          kind: 'candidate',
+          category: 'i64_boundary',
+          op_id: op_id,
+          op_sym: hp_arith_op_sym(op_id),
+          is_i64: true,
+          rrep: rrep
+        }
+      end
+      return {kind: 'skip'}
+    end
+  elsif oid == HeyIr.OP_UNARY() and len(op.operands) == 1 and type(attrs) == 'object' and has?(attrs, 'operator') and attrs.operator == HeyHirTypes.OP_NEGATE()
+    if hp_value_non_int?(fn_ir, op.operands[0], 0)
+      return {kind: 'skip'}
+    end
+    if !may_fail
+      if rrep == HeyIr.REP_I64()
+        return {kind: 'l3_proved', category: 'i64_boundary'}
+      end
+      return {kind: 'skip'}
+    end
+    if rrep == HeyIr.REP_I64()
+      return {
+        kind: 'candidate',
+        category: 'i64_boundary',
+        op_id: HeyHirTypes.OP_NEGATE(),
+        op_sym: 'neg',
+        is_i64: true,
+        rrep: rrep
+      }
+    end
+  elsif oid == HeyIr.OP_CONVERT() and len(op.operands) == 1 and rrep == HeyIr.REP_I64()
+    let src_v = fn_ir.values[op.operands[0]]
+    if src_v.type == HeyHirTypes.TY_INT()
+      if !may_fail
+        return {kind: 'l3_proved', category: 'i64_boundary'}
+      end
+      return {
+        kind: 'candidate',
+        category: 'i64_boundary',
+        op_id: 0,
+        op_sym: 'to_i64',
+        is_i64: true,
+        rrep: rrep
+      }
+    end
+  end
+  return {kind: 'skip'}
+end
+
+# ---- SSA Value Unwrapping, Symbol Naming & Range Extraction ----
+
+private fn hp_find_phi_idx(blk, vid)
+  for pi in 0..<len(blk.parameters)
+    if blk.parameters[pi] == vid
+      return pi
+    end
+  end
+  return -1
+end
+
+private fn hp_reachable_preds(fn_ir, dom, blk_id)
+  let out = []
+  for p in fn_ir.predecessors[blk_id]
+    if p.block >= 0 and p.block < len(dom.rpo_num) and dom.rpo_num[p.block] >= 0
+      set out = push(out, p)
+    end
+  end
+  return out
+end
+
+private fn hp_unwrap_int_val(fn_ir, dom, raw_vid)
+  let cur = raw_vid
+  let steps = 0
+  while steps < 16
+    if cur == nil or cur < 0 or cur >= len(fn_ir.definitions)
+      return cur
+    end
+    let defn = fn_ir.definitions[cur]
+    if defn == nil
+      return cur
+    end
+    if defn.position == -1
+      let advanced = false
+      let rpreds = hp_reachable_preds(fn_ir, dom, defn.block)
+      if len(rpreds) == 1 and rpreds[0].block != defn.block
+        let pidx = hp_find_phi_idx(fn_ir.blocks[defn.block], cur)
+        if pidx >= 0
+          let arg = fn_ir.blocks[rpreds[0].block].terminator.edges[rpreds[0].edge].arguments[pidx]
+          if arg != cur
+            set cur = arg
+            set steps = steps + 1
+            set advanced = true
+          end
+        end
+      end
+      if !advanced
+        return cur
+      end
+    elsif defn.position >= 0
+      let op = fn_ir.blocks[defn.block].operations[defn.position]
+      let oid = op.op
+      if (oid == HeyIr.OP_MOVE() or oid == HeyIr.OP_RETAIN() or oid == HeyIr.OP_TO_OWNED() or oid == HeyIr.OP_TRUTHY()) and len(op.operands) >= 1
+        set cur = op.operands[0]
+        set steps = steps + 1
+      elsif oid == HeyIr.OP_CONVERT() and len(op.operands) == 1 and !hp_value_non_int?(fn_ir, op.operands[0], 0)
+        set cur = op.operands[0]
+        set steps = steps + 1
+      else
+        return cur
+      end
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn hp_unwrap_bool_val(fn_ir, dom, raw_vid)
+  let cur = raw_vid
+  let steps = 0
+  while steps < 16
+    if cur == nil or cur < 0 or cur >= len(fn_ir.definitions)
+      return cur
+    end
+    let defn = fn_ir.definitions[cur]
+    if defn == nil
+      return cur
+    end
+    if defn.position == -1
+      let advanced = false
+      let rpreds = hp_reachable_preds(fn_ir, dom, defn.block)
+      if len(rpreds) == 1 and rpreds[0].block != defn.block
+        let pidx = hp_find_phi_idx(fn_ir.blocks[defn.block], cur)
+        if pidx >= 0
+          let arg = fn_ir.blocks[rpreds[0].block].terminator.edges[rpreds[0].edge].arguments[pidx]
+          if arg != cur
+            set cur = arg
+            set steps = steps + 1
+            set advanced = true
+          end
+        end
+      end
+      if !advanced
+        return cur
+      end
+    elsif defn.position >= 0
+      let op = fn_ir.blocks[defn.block].operations[defn.position]
+      let oid = op.op
+      if (oid == HeyIr.OP_MOVE() or oid == HeyIr.OP_RETAIN() or oid == HeyIr.OP_TO_OWNED() or oid == HeyIr.OP_TRUTHY() or oid == HeyIr.OP_CONVERT()) and len(op.operands) >= 1
+        set cur = op.operands[0]
+        set steps = steps + 1
+      else
+        return cur
+      end
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn hp_smt_reserved?(name)
+  for kw in ['and', 'or', 'not', 'xor', 'let', 'true', 'false', 'ite', 'div', 'mod', 'abs', 'rem', 'Int', 'Bool', 'Real', 'Array', 'String', 'assert', 'distinct', 'as', 'exists', 'forall', 'match', 'par', 'pop', 'push', 'set', 'exit', 'check', 'echo', 'get', 'reset', 'select', 'store', 'define', 'declare', 'to_int', 'to_real', 'is_int', 'min', 'max']
+    if name == kw
+      return true
+    end
+  end
+  return false
+end
+
+private fn hp_smt_ident_ok?(name)
+  if type(name) != 'string' or len(name) == 0 or len(name) > 48
+    return false
+  end
+  if hp_smt_reserved?(name)
+    return false
+  end
+  let b0 = Text.byte_at(name, 0)
+  let ok0 = (b0 >= 65 and b0 <= 90) or (b0 >= 97 and b0 <= 122)
+  if !ok0
+    return false
+  end
+  let i = 1
+  while i < len(name)
+    let b = Text.byte_at(name, i)
+    let ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+    if !ok
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn hp_value_smt_name(ctx, vid)
+  let k = to_s(vid)
+  if has?(ctx.vid_to_sym, k)
+    return {ctx: ctx, sym: get(ctx.vid_to_sym, k)}
+  end
+  let cand = 'v' + k
+  let val = ctx.fn_ir.values[vid]
+  if ctx.origin_labels != nil and type(val) == 'object' and has?(val, 'origin') and type(val.origin) == 'object' and has?(val.origin, 'unit_id') and has?(val.origin, 'node_id')
+    let lbl = HeyIr.grid_get(ctx.origin_labels, val.origin.unit_id, val.origin.node_id)
+    if type(lbl) == 'object' and has?(lbl, 'name') and hp_smt_ident_ok?(lbl.name)
+      if !has?(ctx.used_syms, lbl.name)
+        set cand = lbl.name
+      elsif !has?(ctx.used_syms, lbl.name + '_v' + k)
+        set cand = lbl.name + '_v' + k
+      end
+    end
+  end
+  while has?(ctx.used_syms, cand)
+    set cand = cand + '_' + k
+  end
+  let next_ctx = {
+    ...ctx,
+    vid_to_sym: put(ctx.vid_to_sym, k, cand),
+    used_syms: put(ctx.used_syms, cand, true)
+  }
+  return {ctx: next_ctx, sym: cand}
+end
+
+private fn hp_ctx_add_pre(ctx, expr)
+  if has?(ctx.seen_pre, expr)
+    return ctx
+  end
+  return {
+    ...ctx,
+    vc: HeySmt.vc_pre(ctx.vc, expr),
+    seen_pre: put(ctx.seen_pre, expr, true)
+  }
+end
+
+private fn hp_value_range(ctx, vid)
+  let has_lo = false
+  let lo = 0
+  let has_hi = false
+  let hi = 0
+  let r1 = nil
+  if ctx.fn_ranges != nil and vid >= 0 and vid < len(ctx.fn_ranges)
+    set r1 = ctx.fn_ranges[vid]
+  end
+  let r2 = nil
+  if vid >= 0 and vid < len(ctx.fn_ir.values) and has?(ctx.fn_ir.values[vid], 'range')
+    set r2 = ctx.fn_ir.values[vid].range
+  end
+  for r in [r1, r2]
+    if type(r) == 'object' and (!has?(r, 'empty') or r.empty != true)
+      if has?(r, 'min') and type(r.min) == 'integer'
+        let rmin = r.min
+        if !has_lo or rmin > lo
+          set lo = rmin
+          set has_lo = true
+        end
+      end
+      if has?(r, 'max') and type(r.max) == 'integer'
+        let rmax = r.max
+        if !has_hi or rmax < hi
+          set hi = rmax
+          set has_hi = true
+        end
+      end
+    end
+  end
+  if vid >= 0 and vid < len(ctx.fn_ir.values) and ctx.fn_ir.values[vid].representation == HeyIr.REP_I64()
+    if !has_lo or -9223372036854775808 > lo
+      set lo = -9223372036854775808
+      set has_lo = true
+    end
+    if !has_hi or 9223372036854775807 < hi
+      set hi = 9223372036854775807
+      set has_hi = true
+    end
+  end
+  if has_lo and has_hi and lo > hi
+    return {has_min: false, min: 0, has_max: false, max: 0}
+  end
+  return {has_min: has_lo, min: lo, has_max: has_hi, max: hi}
+end
+
+private fn hp_pow2_int(k)
+  let p = 1
+  let i = 0
+  while i < k
+    set p = p * 2
+    set i = i + 1
+  end
+  return p
+end
+
+private fn hp_const_int_of(fn_ir, dom, raw_vid)
+  let vid = hp_unwrap_int_val(fn_ir, dom, raw_vid)
+  if vid == nil or vid < 0 or vid >= len(fn_ir.definitions)
+    return {ok: false, value: 0}
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn != nil and defn.position >= 0
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_CONSTANT() and type(op.attributes) == 'object' and has?(op.attributes, 'value') and type(op.attributes.value) == 'integer'
+      return {ok: true, value: op.attributes.value}
+    end
+  end
+  return {ok: false, value: 0}
+end
+
+private fn hp_const_bool_of(fn_ir, dom, raw_vid)
+  let vid = hp_unwrap_bool_val(fn_ir, dom, raw_vid)
+  if vid == nil or vid < 0 or vid >= len(fn_ir.definitions)
+    return {ok: false, value: false}
+  end
+  let defn = fn_ir.definitions[vid]
+  if defn != nil and defn.position >= 0
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_CONSTANT() and type(op.attributes) == 'object' and has?(op.attributes, 'value') and type(op.attributes.value) == 'boolean'
+      return {ok: true, value: op.attributes.value}
+    end
+  end
+  return {ok: false, value: false}
+end
+
+# ---- Demand-Driven SSA-to-SMT Integer Value Encoder ----
+
+private fn hp_encode_int(ctx_in, raw_vid, depth)
+  let vid = hp_unwrap_int_val(ctx_in.fn_ir, ctx_in.dom, raw_vid)
+  let ci = hp_const_int_of(ctx_in.fn_ir, ctx_in.dom, vid)
+  if ci.ok
+    return {ctx: ctx_in, expr: HeySmt.int_lit(ci.value), is_const: true, const_val: ci.value, vid: vid}
+  end
+  let k = to_s(vid)
+  if has?(ctx_in.encoded, k)
+    return {ctx: ctx_in, expr: get(ctx_in.vid_to_sym, k), is_const: false, const_val: nil, vid: vid}
+  end
+  let named = hp_value_smt_name(ctx_in, vid)
+  let ctx = named.ctx
+  let sym = named.sym
+  set ctx = {
+    ...ctx,
+    vc: HeySmt.vc_int(ctx.vc, sym),
+    encoded: put(ctx.encoded, k, true)
+  }
+  let rng = hp_value_range(ctx, vid)
+  if rng.has_min and rng.has_max and rng.min == rng.max
+    set ctx = hp_ctx_add_pre(ctx, HeySmt.eq_e(sym, HeySmt.int_lit(rng.min)))
+  else
+    if rng.has_min
+      set ctx = hp_ctx_add_pre(ctx, HeySmt.ge_e(sym, HeySmt.int_lit(rng.min)))
+    end
+    if rng.has_max
+      set ctx = hp_ctx_add_pre(ctx, HeySmt.le_e(sym, HeySmt.int_lit(rng.max)))
+    end
+  end
+
+  if depth >= 14 or vid < 0 or vid >= len(ctx.fn_ir.definitions)
+    return {ctx: ctx, expr: sym, is_const: false, const_val: nil, vid: vid}
+  end
+
+  let defn = ctx.fn_ir.definitions[vid]
+  if defn != nil and defn.position >= 0
+    let op = ctx.fn_ir.blocks[defn.block].operations[defn.position]
+    let oid = op.op
+    if oid == HeyIr.OP_UNARY() and len(op.operands) == 1 and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_NEGATE()
+      if !hp_value_non_int?(ctx.fn_ir, op.operands[0], 0)
+        let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+        set ctx = hp_ctx_add_pre(r0.ctx, HeySmt.eq_e(sym, HeySmt.neg_e(r0.expr)))
+      end
+    elsif oid == HeyIr.OP_BINARY() and len(op.operands) == 2 and type(op.attributes) == 'object' and has?(op.attributes, 'operator')
+      let op_id = op.attributes.operator
+      if !hp_value_non_int?(ctx.fn_ir, op.operands[0], 0) and !hp_value_non_int?(ctx.fn_ir, op.operands[1], 0)
+        if op_id == HeyHirTypes.OP_ADD()
+          let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+          let r1 = hp_encode_int(r0.ctx, op.operands[1], depth + 1)
+          set ctx = hp_ctx_add_pre(r1.ctx, HeySmt.eq_e(sym, HeySmt.add_e(r0.expr, r1.expr)))
+        elsif op_id == HeyHirTypes.OP_SUBTRACT()
+          let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+          let r1 = hp_encode_int(r0.ctx, op.operands[1], depth + 1)
+          set ctx = hp_ctx_add_pre(r1.ctx, HeySmt.eq_e(sym, HeySmt.sub_e(r0.expr, r1.expr)))
+        elsif op_id == HeyHirTypes.OP_MULTIPLY()
+          let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+          let r1 = hp_encode_int(r0.ctx, op.operands[1], depth + 1)
+          set ctx = r1.ctx
+          if !r0.is_const and !r1.is_const
+            set ctx = {...ctx, uses_nonlinear: true}
+          end
+          set ctx = hp_ctx_add_pre(ctx, HeySmt.eq_e(sym, HeySmt.mul_e(r0.expr, r1.expr)))
+        elsif op_id == HeyHirTypes.OP_DIVIDE() or op_id == HeyHirTypes.OP_MODULO()
+          let u0 = hp_unwrap_int_val(ctx.fn_ir, ctx.dom, op.operands[0])
+          let u1 = hp_unwrap_int_val(ctx.fn_ir, ctx.dom, op.operands[1])
+          let rr0 = hp_value_range(ctx, u0)
+          let rr1 = hp_value_range(ctx, u1)
+          if rr0.has_min and rr0.min >= 0 and rr1.has_min and rr1.min > 0
+            let r0 = hp_encode_int(ctx, u0, depth + 1)
+            let r1 = hp_encode_int(r0.ctx, u1, depth + 1)
+            set ctx = r1.ctx
+            if !r1.is_const
+              set ctx = {...ctx, uses_nonlinear: true}
+            end
+            if op_id == HeyHirTypes.OP_DIVIDE()
+              set ctx = hp_ctx_add_pre(ctx, HeySmt.eq_e(sym, HeySmt.div_e(r0.expr, r1.expr)))
+            else
+              set ctx = hp_ctx_add_pre(ctx, HeySmt.eq_e(sym, HeySmt.mod_e(r0.expr, r1.expr)))
+            end
+          end
+        elsif op_id == HeyHirTypes.OP_SHIFT_LEFT()
+          let c1 = hp_const_int_of(ctx.fn_ir, ctx.dom, op.operands[1])
+          if c1.ok and c1.value >= 0 and c1.value <= 62
+            let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+            set ctx = hp_ctx_add_pre(r0.ctx, HeySmt.eq_e(sym, HeySmt.mul_e(r0.expr, HeySmt.int_lit(hp_pow2_int(c1.value)))))
+          end
+        end
+      end
+    elsif oid == HeyIr.OP_REUSE() and len(op.operands) == 2 and type(op.attributes) == 'object' and has?(op.attributes, 'operator') and op.attributes.operator == HeyHirTypes.OP_ADD()
+      if !hp_value_non_int?(ctx.fn_ir, op.operands[0], 0) and !hp_value_non_int?(ctx.fn_ir, op.operands[1], 0)
+        let r0 = hp_encode_int(ctx, op.operands[0], depth + 1)
+        let r1 = hp_encode_int(r0.ctx, op.operands[1], depth + 1)
+        set ctx = hp_ctx_add_pre(r1.ctx, HeySmt.eq_e(sym, HeySmt.add_e(r0.expr, r1.expr)))
+      end
+    elsif oid == HeyIr.OP_LENGTH()
+      set ctx = hp_ctx_add_pre(ctx, HeySmt.ge_e(sym, HeySmt.int_lit(0)))
+    end
+  elsif defn != nil and defn.position == -1 and depth < 8
+    let b_id = defn.block
+    if !hp_block_has_backedge?(ctx.fn_ir, ctx.dom, b_id)
+      let rpreds = hp_reachable_preds(ctx.fn_ir, ctx.dom, b_id)
+      if len(rpreds) == 2
+        let pidx = hp_find_phi_idx(ctx.fn_ir.blocks[b_id], vid)
+        if pidx >= 0
+          let a0 = ctx.fn_ir.blocks[rpreds[0].block].terminator.edges[rpreds[0].edge].arguments[pidx]
+          let a1 = ctx.fn_ir.blocks[rpreds[1].block].terminator.edges[rpreds[1].edge].arguments[pidx]
+          if !hp_value_non_int?(ctx.fn_ir, a0, 0) and !hp_value_non_int?(ctx.fn_ir, a1, 0)
+            let r0 = hp_encode_int(ctx, a0, depth + 1)
+            let r1 = hp_encode_int(r0.ctx, a1, depth + 1)
+            set ctx = hp_ctx_add_pre(r1.ctx, HeySmt.or_e([HeySmt.eq_e(sym, r0.expr), HeySmt.eq_e(sym, r1.expr)]))
+          end
+        end
+      end
+    end
+  end
+  return {ctx: ctx, expr: sym, is_const: false, const_val: nil, vid: vid}
+end
+
+# ---- Dominating Branch Guard Extraction ----
+
+private fn hp_negate_rel(rel)
+  if rel == HeyHirTypes.OP_LESS()
+    return HeyHirTypes.OP_GREATER_EQUAL()
+  elsif rel == HeyHirTypes.OP_LESS_EQUAL()
+    return HeyHirTypes.OP_GREATER()
+  elsif rel == HeyHirTypes.OP_GREATER()
+    return HeyHirTypes.OP_LESS_EQUAL()
+  elsif rel == HeyHirTypes.OP_GREATER_EQUAL()
+    return HeyHirTypes.OP_LESS()
+  elsif rel == HeyHirTypes.OP_EQUAL()
+    return HeyHirTypes.OP_NOT_EQUAL()
+  elsif rel == HeyHirTypes.OP_NOT_EQUAL()
+    return HeyHirTypes.OP_EQUAL()
+  end
+  return 0
+end
+
+private fn hp_cmp_smt(rel, e0, e1)
+  if rel == HeyHirTypes.OP_LESS()
+    return HeySmt.lt_e(e0, e1)
+  elsif rel == HeyHirTypes.OP_LESS_EQUAL()
+    return HeySmt.le_e(e0, e1)
+  elsif rel == HeyHirTypes.OP_GREATER()
+    return HeySmt.gt_e(e0, e1)
+  elsif rel == HeyHirTypes.OP_GREATER_EQUAL()
+    return HeySmt.ge_e(e0, e1)
+  elsif rel == HeyHirTypes.OP_EQUAL()
+    return HeySmt.eq_e(e0, e1)
+  elsif rel == HeyHirTypes.OP_NOT_EQUAL()
+    return HeySmt.ne_e(e0, e1)
+  end
+  return ''
+end
+
+private fn hp_is_cmp_op?(op_id)
+  return (op_id >= HeyHirTypes.OP_EQUAL() and op_id <= HeyHirTypes.OP_GREATER_EQUAL())
+end
+
+private fn hp_try_bool_expr(ctx_in, raw_cond, want_true, depth)
+  if depth >= 8
+    return {ok: false, ctx: ctx_in, expr: ''}
+  end
+  let cond_v = hp_unwrap_bool_val(ctx_in.fn_ir, ctx_in.dom, raw_cond)
+  let cb = hp_const_bool_of(ctx_in.fn_ir, ctx_in.dom, cond_v)
+  if cb.ok
+    let val = cb.value
+    if !want_true
+      set val = !val
+    end
+    return {ok: true, ctx: ctx_in, expr: HeySmt.bool_lit(val)}
+  end
+  if cond_v == nil or cond_v < 0 or cond_v >= len(ctx_in.fn_ir.definitions)
+    return {ok: false, ctx: ctx_in, expr: ''}
+  end
+  let defn = ctx_in.fn_ir.definitions[cond_v]
+  if defn == nil
+    return {ok: false, ctx: ctx_in, expr: ''}
+  end
+  if defn.position >= 0
+    let cop = ctx_in.fn_ir.blocks[defn.block].operations[defn.position]
+    if cop.op == HeyIr.OP_UNARY() and len(cop.operands) == 1 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator') and cop.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT()
+      return hp_try_bool_expr(ctx_in, cop.operands[0], !want_true, depth + 1)
+    elsif cop.op == HeyIr.OP_BINARY() and len(cop.operands) == 2 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator')
+      let op_id = cop.attributes.operator
+      if hp_is_cmp_op?(op_id)
+        if hp_value_non_int?(ctx_in.fn_ir, cop.operands[0], 0) or hp_value_non_int?(ctx_in.fn_ir, cop.operands[1], 0)
+          return {ok: false, ctx: ctx_in, expr: ''}
+        end
+        let r0 = hp_encode_int(ctx_in, cop.operands[0], 0)
+        let r1 = hp_encode_int(r0.ctx, cop.operands[1], 0)
+        let rel = op_id
+        if !want_true
+          set rel = hp_negate_rel(op_id)
+        end
+        return {ok: true, ctx: r1.ctx, expr: hp_cmp_smt(rel, r0.expr, r1.expr)}
+      elsif op_id == HeyHirTypes.OP_LOGICAL_AND()
+        let b0 = hp_try_bool_expr(ctx_in, cop.operands[0], want_true, depth + 1)
+        let b1 = hp_try_bool_expr(b0.ctx, cop.operands[1], want_true, depth + 1)
+        if b0.ok and b1.ok
+          if want_true
+            return {ok: true, ctx: b1.ctx, expr: HeySmt.and_e([b0.expr, b1.expr])}
+          end
+          return {ok: true, ctx: b1.ctx, expr: HeySmt.or_e([b0.expr, b1.expr])}
+        end
+      elsif op_id == HeyHirTypes.OP_LOGICAL_OR()
+        let b0 = hp_try_bool_expr(ctx_in, cop.operands[0], want_true, depth + 1)
+        let b1 = hp_try_bool_expr(b0.ctx, cop.operands[1], want_true, depth + 1)
+        if b0.ok and b1.ok
+          if want_true
+            return {ok: true, ctx: b1.ctx, expr: HeySmt.or_e([b0.expr, b1.expr])}
+          end
+          return {ok: true, ctx: b1.ctx, expr: HeySmt.and_e([b0.expr, b1.expr])}
+        end
+      end
+    end
+  elsif defn.position == -1
+    let j = defn.block
+    if !hp_block_has_backedge?(ctx_in.fn_ir, ctx_in.dom, j)
+      let rpreds = hp_reachable_preds(ctx_in.fn_ir, ctx_in.dom, j)
+      if len(rpreds) == 2
+        let pidx = hp_find_phi_idx(ctx_in.fn_ir.blocks[j], cond_v)
+        if pidx >= 0
+          let in0 = rpreds[0]
+          let in1 = rpreds[1]
+          let t0 = ctx_in.fn_ir.blocks[in0.block].terminator
+          let t1 = ctx_in.fn_ir.blocks[in1.block].terminator
+          let a0 = t0.edges[in0.edge].arguments[pidx]
+          let a1 = t1.edges[in1.edge].arguments[pidx]
+          let r0 = hp_try_bool_expr(ctx_in, a0, want_true, depth + 1)
+          let r1 = hp_try_bool_expr(r0.ctx, a1, want_true, depth + 1)
+          if r0.ok and r1.ok
+            return {ok: true, ctx: r1.ctx, expr: HeySmt.or_e([r0.expr, r1.expr])}
+          end
+        end
+      end
+    end
+  end
+  return {ok: false, ctx: ctx_in, expr: ''}
+end
+
+private fn hp_phi_edge_dead?(fn_ir, dom, pred_in, arg, want_true)
+  let cb = hp_const_bool_of(fn_ir, dom, arg)
+  if cb.ok and cb.value != want_true
+    return true
+  end
+  let pterm = fn_ir.blocks[pred_in.block].terminator
+  if pterm.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(pterm.operands) == 1
+    let ua = hp_unwrap_bool_val(fn_ir, dom, arg)
+    let uc = hp_unwrap_bool_val(fn_ir, dom, pterm.operands[0])
+    if ua == uc and ((want_true and pred_in.edge == 1) or (!want_true and pred_in.edge == 0))
+      return true
+    end
+  end
+  return false
+end
+
+private fn hp_extract_bool_assumptions(ctx_in, raw_cond, want_true, depth)
+  if depth >= 12
+    return ctx_in
+  end
+  let cond_v = hp_unwrap_bool_val(ctx_in.fn_ir, ctx_in.dom, raw_cond)
+  if cond_v == nil or cond_v < 0 or cond_v >= len(ctx_in.fn_ir.definitions)
+    return ctx_in
+  end
+  let defn = ctx_in.fn_ir.definitions[cond_v]
+  if defn == nil
+    return ctx_in
+  end
+  if defn.position >= 0
+    let cop = ctx_in.fn_ir.blocks[defn.block].operations[defn.position]
+    if cop.op == HeyIr.OP_UNARY() and len(cop.operands) == 1 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator') and cop.attributes.operator == HeyHirTypes.OP_LOGICAL_NOT()
+      return hp_extract_bool_assumptions(ctx_in, cop.operands[0], !want_true, depth + 1)
+    elsif cop.op == HeyIr.OP_BINARY() and len(cop.operands) == 2 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator')
+      let op_id = cop.attributes.operator
+      if hp_is_cmp_op?(op_id)
+        if hp_value_non_int?(ctx_in.fn_ir, cop.operands[0], 0) or hp_value_non_int?(ctx_in.fn_ir, cop.operands[1], 0)
+          return ctx_in
+        end
+        let r0 = hp_encode_int(ctx_in, cop.operands[0], 0)
+        let r1 = hp_encode_int(r0.ctx, cop.operands[1], 0)
+        let rel = op_id
+        if !want_true
+          set rel = hp_negate_rel(op_id)
+        end
+        let cmp_e = hp_cmp_smt(rel, r0.expr, r1.expr)
+        if len(cmp_e) > 0
+          return hp_ctx_add_pre(r1.ctx, cmp_e)
+        end
+        return r1.ctx
+      elsif op_id == HeyHirTypes.OP_LOGICAL_AND()
+        if want_true
+          let c1 = hp_extract_bool_assumptions(ctx_in, cop.operands[0], true, depth + 1)
+          return hp_extract_bool_assumptions(c1, cop.operands[1], true, depth + 1)
+        else
+          let be = hp_try_bool_expr(ctx_in, cond_v, false, 0)
+          if be.ok
+            return hp_ctx_add_pre(be.ctx, be.expr)
+          end
+        end
+      elsif op_id == HeyHirTypes.OP_LOGICAL_OR()
+        if !want_true
+          let c1 = hp_extract_bool_assumptions(ctx_in, cop.operands[0], false, depth + 1)
+          return hp_extract_bool_assumptions(c1, cop.operands[1], false, depth + 1)
+        else
+          let be = hp_try_bool_expr(ctx_in, cond_v, true, 0)
+          if be.ok
+            return hp_ctx_add_pre(be.ctx, be.expr)
+          end
+        end
+      end
+    end
+  elsif defn.position == -1
+    let j = defn.block
+    if !hp_block_has_backedge?(ctx_in.fn_ir, ctx_in.dom, j)
+      let rpreds = hp_reachable_preds(ctx_in.fn_ir, ctx_in.dom, j)
+      if len(rpreds) == 2
+        let pidx = hp_find_phi_idx(ctx_in.fn_ir.blocks[j], cond_v)
+        if pidx >= 0
+          let in0 = rpreds[0]
+          let in1 = rpreds[1]
+          let a0 = ctx_in.fn_ir.blocks[in0.block].terminator.edges[in0.edge].arguments[pidx]
+          let a1 = ctx_in.fn_ir.blocks[in1.block].terminator.edges[in1.edge].arguments[pidx]
+          let d0 = hp_phi_edge_dead?(ctx_in.fn_ir, ctx_in.dom, in0, a0, want_true)
+          let d1 = hp_phi_edge_dead?(ctx_in.fn_ir, ctx_in.dom, in1, a1, want_true)
+          let live_pred = nil
+          let live_arg = nil
+          if d0 and !d1
+            set live_pred = in1
+            set live_arg = a1
+          elsif d1 and !d0
+            set live_pred = in0
+            set live_arg = a0
+          end
+          if live_pred != nil
+            let c1 = hp_extract_bool_assumptions(ctx_in, live_arg, want_true, depth + 1)
+            let pterm = c1.fn_ir.blocks[live_pred.block].terminator
+            if pterm.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(pterm.operands) == 1
+              set c1 = hp_extract_bool_assumptions(c1, pterm.operands[0], live_pred.edge == 0, depth + 1)
+            end
+            return {...c1, pending_doms: push(c1.pending_doms, {start: live_pred.block, stop: c1.dom.idom[j]})}
+          else
+            let be = hp_try_bool_expr(ctx_in, cond_v, want_true, 0)
+            if be.ok
+              return hp_ctx_add_pre(be.ctx, be.expr)
+            end
+          end
+        end
+      end
+    end
+  end
+  return ctx_in
+end
+
+private fn hp_collect_dom_guards(ctx_in, start_blk, stop_blk)
+  let ctx = ctx_in
+  let fn_ir = ctx.fn_ir
+  let idom = ctx.dom.idom
+  let rpo_num = ctx.dom.rpo_num
+  let entry = fn_ir.entry
+  let work = [{start: start_blk, stop: stop_blk}]
+  let wi = 0
+  let total_walks = 0
+  let cap = len(fn_ir.blocks) + 2
+  while wi < len(work) and total_walks < 64
+    let item = work[wi]
+    set wi = wi + 1
+    set total_walks = total_walks + 1
+    let cur = item.start
+    let stop_b = item.stop
+    let steps = 0
+    while cur >= 0 and cur != entry and cur != stop_b and steps < cap
+      let parent = idom[cur]
+      if parent < 0 or parent == cur
+        break
+      end
+      let pterm = fn_ir.blocks[parent].terminator
+      if pterm.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(pterm.operands) == 1 and len(pterm.edges) == 2 and pterm.edges[0].target != pterm.edges[1].target
+        let single_edge = -1
+        let all_match = true
+        let saw_entry = false
+        for pred in fn_ir.predecessors[cur]
+          let pb = pred.block
+          if pb >= 0 and pb < len(rpo_num) and rpo_num[pb] >= 0 and !hp_dominates?(idom, entry, cur, pb)
+            set saw_entry = true
+            if pb != parent
+              set all_match = false
+            elsif single_edge == -1
+              set single_edge = pred.edge
+            elsif single_edge != pred.edge
+              set all_match = false
+            end
+          end
+        end
+        if saw_entry and all_match and (single_edge == 0 or single_edge == 1)
+          set ctx = hp_extract_bool_assumptions(ctx, pterm.operands[0], single_edge == 0, 0)
+          if len(ctx.pending_doms) > 0
+            for pd in ctx.pending_doms
+              set work = push(work, pd)
+            end
+            set ctx = {...ctx, pending_doms: []}
+          end
+        end
+      end
+      set cur = parent
+      set steps = steps + 1
+    end
+  end
+  return ctx
+end
+
+# ---- Per-Site VC Construction & Proving ----
+
+private fn hp_check_mir_site(fn_ir, dom, fn_ranges, origin_labels, fn_name, blk_id, op_idx, op, site, prove_opts)
+  let vc_name = fn_name + '::blk' + to_s(blk_id) + '_op' + to_s(op_idx) + '_' + site.op_sym
+  let ctx = {
+    fn_ir: fn_ir,
+    dom: dom,
+    fn_ranges: fn_ranges,
+    origin_labels: origin_labels,
+    vc: HeySmt.vc(vc_name, 'QF_LIA'),
+    vid_to_sym: {},
+    used_syms: {},
+    encoded: {},
+    seen_pre: {},
+    pending_doms: [],
+    uses_nonlinear: false
+  }
+
+  let post = ''
+  let solvable = true
+  if site.category == 'div_mod'
+    let ra = hp_encode_int(ctx, op.operands[0], 0)
+    let rd = hp_encode_int(ra.ctx, op.operands[1], 0)
+    set ctx = hp_collect_dom_guards(rd.ctx, blk_id, -1)
+    if site.is_i64
+      set post = HeySmt.and_e([
+        HeySmt.ne_e(rd.expr, HeySmt.int_lit(0)),
+        HeySmt.not_e(HeySmt.and_e([
+          HeySmt.eq_e(ra.expr, hp_i64_min()),
+          HeySmt.eq_e(rd.expr, HeySmt.int_lit(-1))
+        ]))
+      ])
+    else
+      set post = HeySmt.ne_e(rd.expr, HeySmt.int_lit(0))
+    end
+  elsif site.category == 'i64_boundary'
+    if site.op_sym == 'to_i64'
+      let r0 = hp_encode_int(ctx, op.operands[0], 0)
+      set ctx = hp_collect_dom_guards(r0.ctx, blk_id, -1)
+      set post = hp_in_closed_range(r0.expr, hp_i64_min(), hp_i64_max())
+    elsif site.op_id == HeyHirTypes.OP_NEGATE()
+      let r0 = hp_encode_int(ctx, op.operands[0], 0)
+      set ctx = hp_collect_dom_guards(r0.ctx, blk_id, -1)
+      set post = hp_in_closed_range(HeySmt.neg_e(r0.expr), hp_i64_min(), hp_i64_max())
+    elsif site.op_id == HeyHirTypes.OP_SHIFT_LEFT()
+      let r0 = hp_encode_int(ctx, op.operands[0], 0)
+      let r1 = hp_encode_int(r0.ctx, op.operands[1], 0)
+      set ctx = hp_collect_dom_guards(r1.ctx, blk_id, -1)
+      if site.rrep == HeyIr.REP_I64()
+        if r1.is_const and r1.const_val >= 0 and r1.const_val <= 62
+          let shifted = HeySmt.mul_e(r0.expr, HeySmt.int_lit(hp_pow2_int(r1.const_val)))
+          set post = hp_in_closed_range(shifted, hp_i64_min(), hp_i64_max())
+        elsif r1.is_const and (r1.const_val < 0 or r1.const_val > 62)
+          set post = 'false'
+        else
+          set solvable = false
+        end
+      else
+        set post = HeySmt.and_e([
+          HeySmt.le_e(HeySmt.int_lit(0), r1.expr),
+          HeySmt.le_e(r1.expr, HeySmt.int_lit(62))
+        ])
+      end
+    elsif site.op_id == HeyHirTypes.OP_ADD() or site.op_id == HeyHirTypes.OP_SUBTRACT() or site.op_id == HeyHirTypes.OP_MULTIPLY()
+      let r0 = hp_encode_int(ctx, op.operands[0], 0)
+      let r1 = hp_encode_int(r0.ctx, op.operands[1], 0)
+      set ctx = hp_collect_dom_guards(r1.ctx, blk_id, -1)
+      let res_e = ''
+      if site.op_id == HeyHirTypes.OP_ADD()
+        set res_e = HeySmt.add_e(r0.expr, r1.expr)
+      elsif site.op_id == HeyHirTypes.OP_SUBTRACT()
+        set res_e = HeySmt.sub_e(r0.expr, r1.expr)
+      else
+        if !r0.is_const and !r1.is_const
+          set ctx = {...ctx, uses_nonlinear: true}
+        end
+        set res_e = HeySmt.mul_e(r0.expr, r1.expr)
+      end
+      set post = hp_in_closed_range(res_e, hp_i64_min(), hp_i64_max())
+    else
+      set solvable = false
+    end
+  else
+    set solvable = false
+  end
+
+  if !solvable
+    return {
+      name: vc_name,
+      logic: 'QF_NIA',
+      status: 'unknown',
+      solver: 'z3',
+      solver_version: prove_opts.z3.version,
+      rlimit: prove_opts.rlimit,
+      cached: false,
+      counterexample: nil,
+      smt_sha256: '',
+      cache_key: ''
+    }
+  end
+
+  let logic = 'QF_LIA'
+  if ctx.uses_nonlinear
+    set logic = 'QF_NIA'
+  end
+  let final_vc = HeySmt.vc_post({...ctx.vc, logic: logic}, post)
+  return HeySmt.check_vc(final_vc, prove_opts)
+end
+
+private fn hp_analyze_ir_file(abs_path, include_all, root, pipe_bin, prove_opts)
+  let art = hp_run_pipeline_mir(abs_path, root, pipe_bin)
+  if !art.ok
+    return {ok: false, file: hp_rel_to_cwd(abs_path), error: art.error}
+  end
+  let mir_mod = art.mir
+  let hir_mod = art.hir
+  let user_units = hp_user_unit_flags(mir_mod)
+  let origin_locations = HeyIr.opt_obj(mir_mod, 'origin_locations')
+  let origin_labels = HeyIr.opt_obj(mir_mod, 'origin_binding_labels')
+  let tnames = hp_build_target_names(hir_mod)
+  let facts_ranges = hp_build_facts_ranges_grid(mir_mod)
+
+  let fn_reports = []
+  let f_sites = 0
+  let f_l3 = 0
+  let f_proved = 0
+  let f_falsified = 0
+  let f_unknown = 0
+  let f_vacuous = 0
+  let f_cached = 0
+  let f_fns = 0
+
+  for raw_fn in mir_mod.functions
+    let base_unit = raw_fn.target.unit
+    if has?(raw_fn, 'worker_of') and raw_fn.worker_of != nil and type(raw_fn.worker_of) == 'object'
+      set base_unit = raw_fn.worker_of.unit
+    end
+    if include_all or hp_is_user_unit?(user_units, base_unit)
+      set f_fns = f_fns + 1
+      let idx_res = HeyIr.ensure_indexed(raw_fn)
+      let fn_ir = raw_fn
+      if idx_res.ok
+        set fn_ir = idx_res.value
+      end
+      let fn_name = hp_fn_display_name(tnames, fn_ir)
+      let fn_ranges = HeyIr.grid_get(facts_ranges, fn_ir.target.unit, fn_ir.target.id)
+      let dom = nil
+
+      let site_records = []
+      let fn_sites = 0
+      let fn_l3 = 0
+      let fn_proved = 0
+      let fn_falsified = 0
+      let fn_unknown = 0
+      let fn_vacuous = 0
+      let fn_cached = 0
+
+      for blk in fn_ir.blocks
+        let ops = blk.operations
+        for oi in 0..<len(ops)
+          let op = ops[oi]
+          let c = hp_classify_arith_site(fn_ir, op)
+          if c.kind == 'l3_proved'
+            set fn_l3 = fn_l3 + 1
+          elsif c.kind == 'candidate'
+            if dom == nil
+              set dom = hp_compute_dom(fn_ir)
+            end
+            let res = hp_check_mir_site(fn_ir, dom, fn_ranges, origin_labels, fn_name, blk.id, oi, op, c, prove_opts)
+            let loc = hp_origin_loc(origin_locations, op.origin)
+            set fn_sites = fn_sites + 1
+            if res.cached
+              set fn_cached = fn_cached + 1
+            end
+            if res.status == 'proved'
+              set fn_proved = fn_proved + 1
+            elsif res.status == 'falsified'
+              set fn_falsified = fn_falsified + 1
+            elsif res.status == 'vacuous'
+              set fn_vacuous = fn_vacuous + 1
+            else
+              set fn_unknown = fn_unknown + 1
+            end
+            set site_records = push(site_records, {
+              name: res.name,
+              category: c.category,
+              operator: c.op_sym,
+              is_i64: c.is_i64,
+              block: blk.id,
+              op_index: oi,
+              path: hp_rel_to_cwd(loc.path),
+              line: loc.line,
+              column: loc.column,
+              logic: res.logic,
+              status: res.status,
+              cached: res.cached,
+              counterexample: res.counterexample,
+              smt_sha256: res.smt_sha256,
+              cache_key: res.cache_key
+            })
+          end
+        end
+      end
+
+      set f_sites = f_sites + fn_sites
+      set f_l3 = f_l3 + fn_l3
+      set f_proved = f_proved + fn_proved
+      set f_falsified = f_falsified + fn_falsified
+      set f_unknown = f_unknown + fn_unknown
+      set f_vacuous = f_vacuous + fn_vacuous
+      set f_cached = f_cached + fn_cached
+      if fn_sites > 0 or fn_l3 > 0
+        set fn_reports = push(fn_reports, {
+          name: fn_name,
+          target: fn_ir.target,
+          sites_analyzed: fn_sites,
+          l3_already_proved: fn_l3,
+          z3_proved: fn_proved,
+          z3_falsified: fn_falsified,
+          z3_unknown: fn_unknown,
+          z3_vacuous: fn_vacuous,
+          cached: fn_cached,
+          sites: site_records
+        })
+      end
+    end
+  end
+
+  return {
+    ok: true,
+    file: hp_rel_to_cwd(abs_path),
+    source_sha256: Crypto.sha256_text(Files.read_text(abs_path)),
+    functions_analyzed: f_fns,
+    sites_analyzed: f_sites,
+    l3_already_proved: f_l3,
+    z3_proved: f_proved,
+    z3_falsified: f_falsified,
+    z3_unknown: f_unknown,
+    z3_vacuous: f_vacuous,
+    cached: f_cached,
+    functions: fn_reports
+  }
+end
+
+private fn hp_run_auto_ir(target_paths, include_all, prove_opts, as_json, receipt_path)
+  let files = hp_collect_hey_files(target_paths)
+  if len(files) == 0
+    warn 'heyon verify prove: no .hey files found in arguments'
+    return 2
+  end
+  let root = hp_find_root()
+  let pipe_bin = hp_find_pipeline(root)
+  if len(pipe_bin) == 0
+    warn 'heyon verify prove: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+    return 70
+  end
+
+  let file_reports = []
+  let sum_sites = 0
+  let sum_l3 = 0
+  let sum_proved = 0
+  let sum_falsified = 0
+  let sum_unknown = 0
+  let sum_vacuous = 0
+  let sum_cached = 0
+  let compile_errors = 0
+
+  for f in files
+    let rep = hp_analyze_ir_file(f, include_all, root, pipe_bin, prove_opts)
+    set file_reports = push(file_reports, rep)
+    if rep.ok
+      set sum_sites = sum_sites + rep.sites_analyzed
+      set sum_l3 = sum_l3 + rep.l3_already_proved
+      set sum_proved = sum_proved + rep.z3_proved
+      set sum_falsified = sum_falsified + rep.z3_falsified
+      set sum_unknown = sum_unknown + rep.z3_unknown
+      set sum_vacuous = sum_vacuous + rep.z3_vacuous
+      set sum_cached = sum_cached + rep.cached
+    else
+      set compile_errors = compile_errors + 1
+    end
+  end
+
+  let overall = 'proved'
+  if compile_errors > 0
+    set overall = 'failed'
+  elsif sum_falsified > 0
+    set overall = 'falsified'
+  elsif sum_unknown > 0 or sum_vacuous > 0
+    set overall = 'partial'
+  end
+
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L4-auto-ir',
+    claim_scope: 'automatic SSA-MIR -> SMT-LIB2 pure-integer div/mod and i64-boundary VCs (sound, incomplete; D75-a, D76-a, D77-a)',
+    heyon_version: Version.current(),
+    mode: 'auto-ir',
+    status: overall,
+    solver: prove_opts.z3.solver,
+    solver_version: prove_opts.z3.version,
+    rlimit: prove_opts.rlimit,
+    cache_enabled: prove_opts.use_cache,
+    include_all: include_all,
+    files_analyzed: len(files),
+    sites_analyzed: sum_sites,
+    l3_already_proved: sum_l3,
+    z3_proved: sum_proved,
+    z3_falsified: sum_falsified,
+    z3_unknown: sum_unknown,
+    z3_vacuous: sum_vacuous,
+    cached: sum_cached,
+    cache_hits: sum_cached,
+    cache_misses: sum_sites - sum_cached,
+    files: file_reports
+  }
+
+  if len(receipt_path) > 0
+    let parent_dir = Files.dirname(receipt_path)
+    if len(parent_dir) > 0 and parent_dir != '.'
+      let _mk = Files.ensure_dir(parent_dir)
+    end
+    let _w = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify prove (L4-auto-ir): ' + overall + ' | solver=' + prove_opts.z3.version + ' | rlimit=' + to_s(prove_opts.rlimit) + ' | sites=' + to_s(sum_sites) + ' z3_proved=' + to_s(sum_proved) + ' z3_falsified=' + to_s(sum_falsified) + ' z3_unknown=' + to_s(sum_unknown) + ' z3_vacuous=' + to_s(sum_vacuous) + ' cached=' + to_s(sum_cached) + ' (l3_already_proved=' + to_s(sum_l3) + ')'
+    for fr in file_reports
+      if !fr.ok
+        says '  ERROR ' + fr.file + ': ' + fr.error
+      else
+        says '  ' + fr.file + ': sites=' + to_s(fr.sites_analyzed) + ' z3_proved=' + to_s(fr.z3_proved) + ' z3_falsified=' + to_s(fr.z3_falsified) + ' z3_unknown=' + to_s(fr.z3_unknown) + ' cached=' + to_s(fr.cached) + ' (l3_already_proved=' + to_s(fr.l3_already_proved) + ')'
+        for fnr in fr.functions
+          if fnr.sites_analyzed > 0
+            says '    fn ' + fnr.name + ': sites=' + to_s(fnr.sites_analyzed) + ' proved=' + to_s(fnr.z3_proved) + ' falsified=' + to_s(fnr.z3_falsified) + ' unknown=' + to_s(fnr.z3_unknown) + ' cached=' + to_s(fnr.cached)
+            for s in fnr.sites
+              let tag = 'fresh'
+              if s.cached
+                set tag = 'cached'
+              end
+              let loc_s = ''
+              if s.line > 0
+                set loc_s = ' @' + to_s(s.line) + ':' + to_s(s.column)
+              end
+              let line = '      - ' + s.status + ' [' + s.category + ' `' + s.operator + '`, ' + s.logic + ', ' + tag + ']' + loc_s + ' ' + s.name
+              if s.counterexample != nil
+                set line = line + ' | counterexample=' + Json.encode(s.counterexample)
+              end
+              says line
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if compile_errors > 0
+    return 1
+  end
+  return 0
+end
+
 private fn hp_main(args)
   let run_flagship = false
   let run_neg = false
+  let include_all = false
+  let target_files = []
   let rlimit = HeySmt.DEFAULT_RLIMIT()
   let use_cache = true
   let cache_dir = HeySmt.DEFAULT_CACHE_DIR()
@@ -717,6 +2331,9 @@ private fn hp_main(args)
       set i = i + 1
     elsif tok == '--negative-control'
       set run_neg = true
+      set i = i + 1
+    elsif tok == '--all'
+      set include_all = true
       set i = i + 1
     elsif tok == '--rlimit' and i + 1 < len(args)
       set rlimit = hp_parse_pos_int(args[i + 1], rlimit)
@@ -740,9 +2357,25 @@ private fn hp_main(args)
       warn 'heyon verify prove: unknown option ' + tok
       return 2
     else
-      warn 'heyon verify prove: unexpected positional argument ' + tok
-      return 2
+      set target_files = push(target_files, tok)
+      set i = i + 1
     end
+  end
+
+  if len(target_files) > 0 and !run_flagship and !run_neg
+    let z3_ir = HeySmt.find_z3()
+    if !z3_ir.ok
+      warn 'heyon verify prove: ' + z3_ir.error
+      return 70
+    end
+    let ir_opts = {
+      rlimit: rlimit,
+      use_cache: use_cache,
+      cache_dir: cache_dir,
+      z3: z3_ir,
+      check_vacuity: true
+    }
+    return hp_run_auto_ir(target_files, include_all, ir_opts, as_json, receipt_path)
   end
 
   if !run_flagship and !run_neg

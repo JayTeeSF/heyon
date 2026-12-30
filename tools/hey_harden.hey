@@ -4,8 +4,10 @@
 #   - `--verify-cert-file FILE`: Check a single JSON `heyon-proof-cert-v1` certificate file (fail-closed)
 #   - `--export-lean FILE`     : Export `HeyIntRanges` L5 Lean 4 module via `stdlib/HeyLeanExport.hey` & audit zero sorry/axiom
 #   - `--spec-mutate`          : Run MutDafny-style mutation testing (12 mutants) + IronSpec-style sanity checks
-#   - `--diff-eval`            : Run Pure-Core Reference Evaluator differentially against compiled native Heyon (60 cases)
-#   - `--all`                  : Run all 4 Phase 5 assurance hardening engines
+#   - `--diff-eval`            : Run Pure-Core Reference Evaluator differentially against compiled native Heyon (62 fixed + optional `--fuzz N`)
+#   - `--fuzz N`               : Generate & differentially test N random pure-core programs (default 200 in `--all`, `--seed S` default 20261229)
+#   - `--seed S`               : PRNG seed for `--fuzz` deterministic pure-core generator (default 20261229)
+#   - `--all`                  : Run all 4 Phase 5 assurance hardening engines (with default `--fuzz 200`)
 #   - `--json`                 : Emit machine-readable JSON summary/receipt
 #   - `--receipt FILE`         : Write canonical `heyon-verify-receipt-v1` JSON receipt to FILE
 
@@ -29,7 +31,7 @@ private fn hh_help()
 
     Usage:
       hey-full tools/hey_harden.hey [--all] [--check-certs] [--export-lean FILE] [--spec-mutate] [--diff-eval]
-                                    [--verify-cert-file FILE] [--json] [--receipt FILE]
+                                    [--fuzz N] [--seed S] [--verify-cert-file FILE] [--json] [--receipt FILE]
 
     Options:
       --check-certs           Generate & independently check HeyIntRanges proof certificates (L4-certified) + negative controls
@@ -37,7 +39,9 @@ private fn hh_help()
       --export-lean FILE      Export HeyIntRanges L5 Lean 4 module to FILE and audit zero sorry / zero custom axiom
       --spec-mutate           Run MutDafny-style mutation testing + IronSpec-style spec sanity checks
       --diff-eval             Run Pure-Core Reference Evaluator differentially against compiled native Heyon
-      --all                   Run all 4 Phase 5 assurance hardening engines
+      --fuzz N                Generate & differentially test N random pure-core programs (default 200 in --all)
+      --seed S                PRNG seed for --fuzz generator (default 20261229)
+      --all                   Run all 4 Phase 5 assurance hardening engines (includes --fuzz 200 unless overridden)
       --json                  Emit machine-readable JSON output
       --receipt FILE          Write canonical heyon-verify-receipt-v1 JSON receipt to FILE
       -h, --help              Show this help message
@@ -1005,6 +1009,65 @@ private fn ref_floor_shr(a, k)
   return dm.q
 end
 
+private fn ref_floor_div2(a)
+  let dm = ref_trunc_divmod(a, 2)
+  if a < 0 and dm.r != 0
+    return dm.q - 1
+  end
+  return dm.q
+end
+
+private fn ref_bit_combine(bop, ba, bb)
+  if bop == 'bit_and'
+    if ba == 1 and bb == 1
+      return 1
+    end
+    return 0
+  elsif bop == 'bit_or'
+    if ba == 1 or bb == 1
+      return 1
+    end
+    return 0
+  end
+  if ba != bb
+    return 1
+  end
+  return 0
+end
+
+private fn ref_bit_op(bop, left, right)
+  # Independent mathematical two's-complement bitwise operation over Z (zero native &, |, ^ calls)
+  let a = left
+  let b = right
+  let acc = 0
+  let weight = 1
+  while (a != 0 and a != -1) or (b != 0 and b != -1)
+    let qa = ref_floor_div2(a)
+    let qb = ref_floor_div2(b)
+    let ba = a - (2 * qa)
+    let bb = b - (2 * qb)
+    let br = ref_bit_combine(bop, ba, bb)
+    if br == 1
+      set acc = acc + weight
+    end
+    set weight = weight * 2
+    set a = qa
+    set b = qb
+  end
+  let sa = 0
+  if a == -1
+    set sa = 1
+  end
+  let sb = 0
+  if b == -1
+    set sb = 1
+  end
+  if ref_bit_combine(bop, sa, sb) == 1
+    set acc = acc - weight
+  end
+  return acc
+end
+
 private fn ref_render_text(v)
   let k = ref_val_kind(v)
   if k == 'nil'
@@ -1233,6 +1296,12 @@ private fn ref_eval(node, env)
       if ka != 'int' or kb != 'int' or b < 0
         return ref_abort('arithmetic', '<< expects int and non-negative shift')
       end
+      if a == 0
+        return ref_ok(0)
+      end
+      if b > 63
+        return ref_abort('arithmetic', '<< shift count must be 0..63')
+      end
       return ref_ok(a * ref_int_pow(2, b))
     elsif bop == 'shr'
       if ka != 'int' or kb != 'int' or b < 0
@@ -1243,17 +1312,17 @@ private fn ref_eval(node, env)
       if ka != 'int' or kb != 'int'
         return ref_abort('arithmetic', '& expects ints')
       end
-      return ref_ok(a & b)
+      return ref_ok(ref_bit_op('bit_and', a, b))
     elsif bop == 'bit_or'
       if ka != 'int' or kb != 'int'
         return ref_abort('arithmetic', '| expects ints')
       end
-      return ref_ok(a | b)
+      return ref_ok(ref_bit_op('bit_or', a, b))
     elsif bop == 'bit_xor'
       if ka != 'int' or kb != 'int'
         return ref_abort('arithmetic', '^ expects ints')
       end
-      return ref_ok(a ^ b)
+      return ref_ok(ref_bit_op('bit_xor', a, b))
     elsif bop == 'lt'
       if (ka == 'int' and kb == 'int') or (ka == 'str' and kb == 'str')
         return ref_ok(a < b)
@@ -1303,6 +1372,22 @@ private fn ref_eval(node, env)
       return ref_ok(nil)
     end
     return ref_abort('index', 'unsupported index target')
+  elsif op == 'get'
+    let rc = ref_eval(node.coll, env)
+    if !rc.ok
+      return rc
+    end
+    let rk = ref_eval(node.key, env)
+    if !rk.ok
+      return rk
+    end
+    if ref_val_kind(rc.value) == 'rec'
+      if has?(rc.value, rk.value)
+        return ref_ok(get(rc.value, rk.value))
+      end
+      return ref_ok(nil)
+    end
+    return ref_abort('index', 'get expects record')
   elsif op == 'push'
     let rc = ref_eval(node.coll, env)
     if !rc.ok
@@ -1387,6 +1472,10 @@ end
 
 private fn n_idx(coll, idx)
   return {op: 'index', coll: coll, idx: idx}
+end
+
+private fn n_get(coll, key)
+  return {op: 'get', coll: coll, key: key}
 end
 
 private fn n_push(coll, val)
@@ -1482,7 +1571,7 @@ private fn hh_diff_abort_cases()
   ]
 end
 
-private fn hh_build_native_probe_source(cases)
+private fn hh_build_native_probe_source(vcases, fuzz_vcases)
   let lines = [
     "import 'stdlib:Json'",
     "import 'stdlib:Text'",
@@ -1553,19 +1642,893 @@ private fn hh_build_native_probe_source(cases)
     '  end',
     '  return 200',
     'end',
-    '',
-    'program',
-    '  let out = {}'
+    ''
   ]
-  for c in cases
-    set lines = push(lines, "  set out = put(out, '" + c.id + "', p_repr(" + c.hey + '))')
+  for fc in fuzz_vcases
+    for fl in fc.fn_lines
+      set lines = push(lines, fl)
+    end
+    set lines = push(lines, '')
+  end
+  set lines = push(lines, 'program')
+  set lines = push(lines, '  let out = []')
+  for c in vcases
+    set lines = push(lines, '  set out = push(out, p_repr(' + c.hey + '))')
+  end
+  for fc in fuzz_vcases
+    set lines = push(lines, '  set out = push(out, p_repr(' + fc.fn_name + '()))')
   end
   set lines = push(lines, '  says Json.encode(out)')
   set lines = push(lines, 'end')
   return Text.join(lines, "\n") + "\n"
 end
 
-private fn hh_run_diff_eval(root, stdlib_dir)
+private fn hh_build_abort_probe_source(acases, fuzz_acases)
+  let lines = [
+    "import 'stdlib:Cli'",
+    ''
+  ]
+  for ac in acases
+    set lines = push(lines, 'private fn abort_case_' + ac.id + '()')
+    for sl in Text.split(ac.hey_stmt, "\n")
+      set lines = push(lines, '  ' + sl)
+    end
+    set lines = push(lines, 'end')
+    set lines = push(lines, '')
+  end
+  for fac in fuzz_acases
+    for fl in fac.fn_lines
+      set lines = push(lines, fl)
+    end
+    set lines = push(lines, '')
+  end
+  set lines = push(lines, 'program')
+  set lines = push(lines, '  let args = Cli.args()')
+  set lines = push(lines, "  let id = ''")
+  set lines = push(lines, '  if len(args) > 0')
+  set lines = push(lines, '    set id = args[0]')
+  set lines = push(lines, '  end')
+  let first = true
+  for ac in acases
+    let kw = 'elsif'
+    if first
+      set kw = 'if'
+      set first = false
+    end
+    set lines = push(lines, '  ' + kw + " id == '" + ac.id + "'")
+    set lines = push(lines, '    abort_case_' + ac.id + '()')
+  end
+  for fac in fuzz_acases
+    let kw = 'elsif'
+    if first
+      set kw = 'if'
+      set first = false
+    end
+    set lines = push(lines, '  ' + kw + " id == '" + fac.id + "'")
+    set lines = push(lines, '    says ' + fac.fn_name + '()')
+  end
+  if !first
+    set lines = push(lines, '  end')
+  end
+  set lines = push(lines, 'end')
+  return Text.join(lines, "\n") + "\n"
+end
+
+# ------------------------------------------------------------------------------
+# AST-to-Heyon Emitter & Scaled Deterministic Pure-Core Differential Fuzzer
+# ------------------------------------------------------------------------------
+
+private fn fuzz_parse_int(s, fallback)
+  if type(s) != 'string' or len(s) == 0
+    return fallback
+  end
+  let neg = false
+  let start = 0
+  if slice(s, 0, 1) == '-'
+    set neg = true
+    set start = 1
+  end
+  if start >= len(s)
+    return fallback
+  end
+  let acc = 0
+  let i = start
+  while i < len(s)
+    let ch = slice(s, i, 1)
+    let d = -1
+    if ch == '0'
+      set d = 0
+    elsif ch == '1'
+      set d = 1
+    elsif ch == '2'
+      set d = 2
+    elsif ch == '3'
+      set d = 3
+    elsif ch == '4'
+      set d = 4
+    elsif ch == '5'
+      set d = 5
+    elsif ch == '6'
+      set d = 6
+    elsif ch == '7'
+      set d = 7
+    elsif ch == '8'
+      set d = 8
+    elsif ch == '9'
+      set d = 9
+    else
+      return fallback
+    end
+    set acc = acc * 10 + d
+    set i = i + 1
+  end
+  if neg
+    return 0 - acc
+  end
+  return acc
+end
+
+private fn fuzz_gen_new(seed)
+  # i64-safe 32-bit LCG: max intermediate 4294967295 * 1664525 + 1013904223 < 2^53 (zero BigInt overhead)
+  let s = seed & 4294967295
+  if s == 0
+    set s = 20261229
+  end
+  return {rng: s, vc: 0}
+end
+
+private fn fuzz_gen_step(gen)
+  let ns = (gen.rng * 1664525 + 1013904223) & 4294967295
+  let v = ((ns >> 8) ^ (ns & 16777215)) & 16777215
+  return {gen: {rng: ns, vc: gen.vc}, val: v}
+end
+
+private fn fuzz_gen_range(gen, n)
+  let r = fuzz_gen_step(gen)
+  if n <= 1
+    return {gen: r.gen, val: 0}
+  end
+  return {gen: r.gen, val: r.val % n}
+end
+
+private fn fuzz_fresh_var(gen)
+  let name = 'v' + to_s(gen.vc)
+  return {gen: {rng: gen.rng, vc: gen.vc + 1}, name: name}
+end
+
+private fn ref_indent_lines(lines)
+  let out = []
+  for l in lines
+    set out = push(out, '  ' + l)
+  end
+  return out
+end
+
+private fn ref_concat_lines(a, b)
+  let out = []
+  for x in a
+    set out = push(out, x)
+  end
+  for y in b
+    set out = push(out, y)
+  end
+  return out
+end
+
+private fn ref_emit_lit(v)
+  let k = ref_val_kind(v)
+  if k == 'nil'
+    return 'nil'
+  elsif k == 'bool'
+    if v
+      return 'true'
+    end
+    return 'false'
+  elsif k == 'int'
+    if v < 0
+      return '(' + to_s(v) + ')'
+    end
+    return to_s(v)
+  elsif k == 'str'
+    return "'" + v + "'"
+  end
+  return 'nil'
+end
+
+private fn ref_binop_sym(bop)
+  if bop == 'add'
+    return '+'
+  elsif bop == 'sub'
+    return '-'
+  elsif bop == 'mul'
+    return '*'
+  elsif bop == 'div'
+    return '/'
+  elsif bop == 'mod'
+    return '%'
+  elsif bop == 'pow'
+    return '**'
+  elsif bop == 'shl'
+    return '<<'
+  elsif bop == 'shr'
+    return '>>'
+  elsif bop == 'bit_and'
+    return '&'
+  elsif bop == 'bit_or'
+    return '|'
+  elsif bop == 'bit_xor'
+    return '^'
+  elsif bop == 'lt'
+    return '<'
+  elsif bop == 'le'
+    return '<='
+  elsif bop == 'gt'
+    return '>'
+  elsif bop == 'ge'
+    return '>='
+  elsif bop == 'eq'
+    return '=='
+  elsif bop == 'ne'
+    return '!='
+  end
+  return bop
+end
+
+private fn ref_emit_node(node, next_tmp)
+  let op = node.op
+  if op == 'lit'
+    return {lines: [], expr: ref_emit_lit(node.val), next_tmp: next_tmp}
+  elsif op == 'var'
+    return {lines: [], expr: node.name, next_tmp: next_tmp}
+  elsif op == 'let'
+    let vr = ref_emit_node(node.val, next_tmp)
+    let br = ref_emit_node(node.body, vr.next_tmp)
+    let ls = push(vr.lines, 'let ' + node.name + ' = ' + vr.expr)
+    return {lines: ref_concat_lines(ls, br.lines), expr: br.expr, next_tmp: br.next_tmp}
+  elsif op == 'if'
+    let cr = ref_emit_node(node.cond, next_tmp)
+    let tname = '_t' + to_s(cr.next_tmp)
+    let tr = ref_emit_node(node.then_e, cr.next_tmp + 1)
+    let er = ref_emit_node(node.else_e, tr.next_tmp)
+    let ls = cr.lines
+    set ls = push(ls, 'let ' + tname + ' = nil')
+    set ls = push(ls, 'if ' + cr.expr)
+    set ls = ref_concat_lines(ls, ref_indent_lines(tr.lines))
+    set ls = push(ls, '  set ' + tname + ' = ' + tr.expr)
+    set ls = push(ls, 'else')
+    set ls = ref_concat_lines(ls, ref_indent_lines(er.lines))
+    set ls = push(ls, '  set ' + tname + ' = ' + er.expr)
+    set ls = push(ls, 'end')
+    return {lines: ls, expr: tname, next_tmp: er.next_tmp}
+  elsif op == 'array'
+    let ls = []
+    let exprs = []
+    let nt = next_tmp
+    for elem in node.elems
+      let er = ref_emit_node(elem, nt)
+      set ls = ref_concat_lines(ls, er.lines)
+      set exprs = push(exprs, er.expr)
+      set nt = er.next_tmp
+    end
+    return {lines: ls, expr: '[' + Text.join(exprs, ', ') + ']', next_tmp: nt}
+  elsif op == 'record'
+    let ls = []
+    let pairs = []
+    let nt = next_tmp
+    for entry in node.entries
+      let kr = entry[0]
+      let vr = ref_emit_node(entry[1], nt)
+      set ls = ref_concat_lines(ls, vr.lines)
+      set pairs = push(pairs, kr.val + ': ' + vr.expr)
+      set nt = vr.next_tmp
+    end
+    return {lines: ls, expr: '{' + Text.join(pairs, ', ') + '}', next_tmp: nt}
+  elsif op == 'unop'
+    let ar = ref_emit_node(node.arg, next_tmp)
+    let u = node.uop
+    if u == 'neg'
+      return {lines: ar.lines, expr: '(-(' + ar.expr + '))', next_tmp: ar.next_tmp}
+    elsif u == 'not'
+      return {lines: ar.lines, expr: '(!(' + ar.expr + '))', next_tmp: ar.next_tmp}
+    elsif u == 'bool'
+      return {lines: ar.lines, expr: '(!!(' + ar.expr + '))', next_tmp: ar.next_tmp}
+    elsif u == 'len'
+      return {lines: ar.lines, expr: 'len(' + ar.expr + ')', next_tmp: ar.next_tmp}
+    end
+    return {lines: ar.lines, expr: '(' + ar.expr + ')', next_tmp: ar.next_tmp}
+  elsif op == 'binop'
+    let bop = node.bop
+    let lr = ref_emit_node(node.left, next_tmp)
+    if bop == 'and' or bop == 'or'
+      let rr = ref_emit_node(node.right, lr.next_tmp)
+      if len(rr.lines) == 0
+        return {lines: lr.lines, expr: '((' + lr.expr + ') ' + bop + ' (' + rr.expr + '))', next_tmp: rr.next_tmp}
+      end
+      let tname = '_t' + to_s(rr.next_tmp)
+      let ls = lr.lines
+      if bop == 'and'
+        set ls = push(ls, 'let ' + tname + ' = false')
+        set ls = push(ls, 'if ' + lr.expr)
+      else
+        set ls = push(ls, 'let ' + tname + ' = true')
+        set ls = push(ls, 'if !(' + lr.expr + ')')
+      end
+      set ls = ref_concat_lines(ls, ref_indent_lines(rr.lines))
+      set ls = push(ls, '  set ' + tname + ' = !!(' + rr.expr + ')')
+      set ls = push(ls, 'end')
+      return {lines: ls, expr: tname, next_tmp: rr.next_tmp + 1}
+    end
+    let rr = ref_emit_node(node.right, lr.next_tmp)
+    let sym = ref_binop_sym(bop)
+    return {
+      lines: ref_concat_lines(lr.lines, rr.lines),
+      expr: '((' + lr.expr + ') ' + sym + ' (' + rr.expr + '))',
+      next_tmp: rr.next_tmp
+    }
+  elsif op == 'index'
+    let cr = ref_emit_node(node.coll, next_tmp)
+    let ir = ref_emit_node(node.idx, cr.next_tmp)
+    return {lines: ref_concat_lines(cr.lines, ir.lines), expr: '((' + cr.expr + ')[' + ir.expr + '])', next_tmp: ir.next_tmp}
+  elsif op == 'get'
+    let cr = ref_emit_node(node.coll, next_tmp)
+    let kr = ref_emit_node(node.key, cr.next_tmp)
+    return {lines: ref_concat_lines(cr.lines, kr.lines), expr: 'get(' + cr.expr + ', ' + kr.expr + ')', next_tmp: kr.next_tmp}
+  elsif op == 'push'
+    let cr = ref_emit_node(node.coll, next_tmp)
+    let vr = ref_emit_node(node.val, cr.next_tmp)
+    return {lines: ref_concat_lines(cr.lines, vr.lines), expr: 'push(' + cr.expr + ', ' + vr.expr + ')', next_tmp: vr.next_tmp}
+  elsif op == 'put'
+    let cr = ref_emit_node(node.coll, next_tmp)
+    let kr = ref_emit_node(node.key, cr.next_tmp)
+    let vr = ref_emit_node(node.val, kr.next_tmp)
+    return {
+      lines: ref_concat_lines(ref_concat_lines(cr.lines, kr.lines), vr.lines),
+      expr: 'put(' + cr.expr + ', ' + kr.expr + ', ' + vr.expr + ')',
+      next_tmp: vr.next_tmp
+    }
+  elsif op == 'has'
+    let cr = ref_emit_node(node.coll, next_tmp)
+    let kr = ref_emit_node(node.key, cr.next_tmp)
+    return {lines: ref_concat_lines(cr.lines, kr.lines), expr: 'has?(' + cr.expr + ', ' + kr.expr + ')', next_tmp: kr.next_tmp}
+  end
+  return {lines: [], expr: 'nil', next_tmp: next_tmp}
+end
+
+private fn ref_emit_fn(fn_name, ast)
+  let emitted = ref_emit_node(ast, 0)
+  let out = ['private fn ' + fn_name + '()']
+  set out = ref_concat_lines(out, ref_indent_lines(emitted.lines))
+  set out = push(out, '  return ' + emitted.expr)
+  set out = push(out, 'end')
+  return out
+end
+
+private fn fuzz_edge_ints()
+  return [
+    0, 1, -1, 2, -2, 3, -3, 7, -7, 17, -17, 255, -256,
+    4611686018427387903, 4611686018427387904, -4611686018427387904, -4611686018427387905,
+    9223372036854775807, -9223372036854775808, 9223372036854775808, -9223372036854775809,
+    99999999999999999999, -99999999999999999999
+  ]
+end
+
+private fn fuzz_pick_int(gen)
+  let mode = fuzz_gen_range(gen, 10)
+  let g = mode.gen
+  if mode.val < 6
+    let edges = fuzz_edge_ints()
+    let idx = fuzz_gen_range(g, len(edges))
+    return {gen: idx.gen, val: edges[idx.val]}
+  elsif mode.val < 8
+    let r = fuzz_gen_range(g, 2001)
+    return {gen: r.gen, val: r.val - 1000}
+  end
+  let r = fuzz_gen_range(g, 2000001)
+  return {gen: r.gen, val: r.val - 1000000}
+end
+
+private fn fuzz_pick_str(gen)
+  let pool = ['', 'a', 'b', 'c', '0', 'hey', 'ab', 'abc', 'abd', 'k']
+  let r = fuzz_gen_range(gen, len(pool))
+  return {gen: r.gen, val: pool[r.val]}
+end
+
+private fn fuzz_pick_key(gen)
+  let pool = ['a', 'b', 'c', 'k', 'x', 'y']
+  let r = fuzz_gen_range(gen, len(pool))
+  return {gen: r.gen, val: pool[r.val]}
+end
+
+private fn fuzz_pick_truthy_atom(gen)
+  let sel = fuzz_gen_range(gen, 12)
+  let g = sel.gen
+  let k = sel.val
+  if k == 0
+    return {gen: g, ast: n_lit(0)}
+  elsif k == 1
+    return {gen: g, ast: n_lit('')}
+  elsif k == 2
+    return {gen: g, ast: n_arr([])}
+  elsif k == 3
+    return {gen: g, ast: n_rec([])}
+  elsif k == 4
+    return {gen: g, ast: n_lit(nil)}
+  elsif k == 5
+    return {gen: g, ast: n_lit(false)}
+  elsif k == 6
+    return {gen: g, ast: n_lit(true)}
+  elsif k == 7
+    return {gen: g, ast: n_lit(1)}
+  elsif k == 8
+    return {gen: g, ast: n_lit(-1)}
+  elsif k == 9
+    return {gen: g, ast: n_lit('hey')}
+  elsif k == 10
+    return {gen: g, ast: n_arr([n_lit(0)])}
+  end
+  return {gen: g, ast: n_rec([[n_lit('a'), n_lit(0)]])}
+end
+
+private fn fuzz_gen_int(gen, depth, vars)
+  if depth <= 0
+    if len(vars) > 0
+      let use_v = fuzz_gen_range(gen, 3)
+      if use_v.val == 0
+        let vi = fuzz_gen_range(use_v.gen, len(vars))
+        return {gen: vi.gen, ast: n_var(vars[vi.val])}
+      end
+      set gen = use_v.gen
+    end
+    let pi = fuzz_pick_int(gen)
+    return {gen: pi.gen, ast: n_lit(pi.val)}
+  end
+
+  let kind = fuzz_gen_range(gen, 13)
+  let g = kind.gen
+  let k = kind.val
+
+  if k == 0
+    # Leaf int or var
+    return fuzz_gen_int(g, 0, vars)
+  elsif k == 1 or k == 2
+    # + or -
+    let lr = fuzz_gen_int(g, depth - 1, vars)
+    let rr = fuzz_gen_int(lr.gen, depth - 1, vars)
+    let bop = 'add'
+    if k == 2
+      set bop = 'sub'
+    end
+    return {gen: rr.gen, ast: n_bin(bop, lr.ast, rr.ast)}
+  elsif k == 3
+    # * (bound child depth to <= 1 to keep BigInt bit-widths fast and diverse)
+    let md = depth - 1
+    if md > 1
+      set md = 1
+    end
+    let lr = fuzz_gen_int(g, md, vars)
+    let rr = fuzz_gen_int(lr.gen, md, vars)
+    return {gen: rr.gen, ast: n_bin('mul', lr.ast, rr.ast)}
+  elsif k == 4 or k == 5
+    # Guarded non-zero truncating / or % (computes arbitrary divisor, guards 0 -> 1 or -1)
+    let lr = fuzz_gen_int(g, depth - 1, vars)
+    let rr = fuzz_gen_int(lr.gen, depth - 1, vars)
+    let fv = fuzz_fresh_var(rr.gen)
+    let fb = fuzz_gen_range(fv.gen, 2)
+    let fallback_d = 1
+    if fb.val == 1
+      set fallback_d = -1
+    end
+    let bop = 'div'
+    if k == 5
+      set bop = 'mod'
+    end
+    let guarded = n_let(
+      fv.name,
+      rr.ast,
+      n_bin(bop, lr.ast, n_if(n_bin('eq', n_var(fv.name), n_lit(0)), n_lit(fallback_d), n_var(fv.name)))
+    )
+    return {gen: fb.gen, ast: guarded}
+  elsif k == 6 or k == 7 or k == 8
+    # Bitwise &, |, ^
+    let lr = fuzz_gen_int(g, depth - 1, vars)
+    let rr = fuzz_gen_int(lr.gen, depth - 1, vars)
+    let bop = 'bit_and'
+    if k == 7
+      set bop = 'bit_or'
+    elsif k == 8
+      set bop = 'bit_xor'
+    end
+    return {gen: rr.gen, ast: n_bin(bop, lr.ast, rr.ast)}
+  elsif k == 9
+    # Shifts << (0..63) and >> (0..70)
+    let sh_dir = fuzz_gen_range(g, 2)
+    let lr = fuzz_gen_int(sh_dir.gen, depth - 1, vars)
+    if sh_dir.val == 0
+      let shl_pool = [0, 1, 2, 3, 7, 15, 31, 32, 61, 62, 63]
+      let si = fuzz_gen_range(lr.gen, len(shl_pool))
+      return {gen: si.gen, ast: n_bin('shl', lr.ast, n_lit(shl_pool[si.val]))}
+    end
+    let shr_pool = [0, 1, 2, 3, 7, 15, 31, 32, 62, 63, 64, 70]
+    let si = fuzz_gen_range(lr.gen, len(shr_pool))
+    return {gen: si.gen, ast: n_bin('shr', lr.ast, n_lit(shr_pool[si.val]))}
+  elsif k == 10
+    # Unary negation
+    let ar = fuzz_gen_int(g, depth - 1, vars)
+    return {gen: ar.gen, ast: n_un('neg', ar.ast)}
+  elsif k == 11
+    # Nested if/else expression returning int (condition may be truthiness edge or comparison)
+    let cr = fuzz_gen_bool(g, depth - 1, vars)
+    let tr = fuzz_gen_int(cr.gen, depth - 1, vars)
+    let er = fuzz_gen_int(tr.gen, depth - 1, vars)
+    return {gen: er.gen, ast: n_if(cr.ast, tr.ast, er.ast)}
+  end
+  # Nested let expression binding a fresh int var
+  let vr = fuzz_gen_int(g, depth - 1, vars)
+  let fv = fuzz_fresh_var(vr.gen)
+  let body_vars = push(vars, fv.name)
+  let br = fuzz_gen_int(fv.gen, depth - 1, body_vars)
+  return {gen: br.gen, ast: n_let(fv.name, vr.ast, br.ast)}
+end
+
+private fn fuzz_gen_bool(gen, depth, vars)
+  if depth <= 0
+    let sel = fuzz_gen_range(gen, 3)
+    if sel.val == 0
+      let ta = fuzz_pick_truthy_atom(sel.gen)
+      return {gen: ta.gen, ast: n_un('bool', ta.ast)}
+    elsif sel.val == 1
+      let ta = fuzz_pick_truthy_atom(sel.gen)
+      return {gen: ta.gen, ast: n_un('not', ta.ast)}
+    end
+    let lr = fuzz_gen_int(sel.gen, 0, vars)
+    let rr = fuzz_gen_int(lr.gen, 0, vars)
+    let cmp_ops = ['lt', 'le', 'gt', 'ge', 'eq', 'ne']
+    let ci = fuzz_gen_range(rr.gen, len(cmp_ops))
+    return {gen: ci.gen, ast: n_bin(cmp_ops[ci.val], lr.ast, rr.ast)}
+  end
+
+  let kind = fuzz_gen_range(gen, 8)
+  let g = kind.gen
+  let k = kind.val
+
+  if k == 0 or k == 1
+    # Integer comparison (<, <=, >, >=, ==, !=)
+    let lr = fuzz_gen_int(g, depth - 1, vars)
+    let rr = fuzz_gen_int(lr.gen, depth - 1, vars)
+    let cmp_ops = ['lt', 'le', 'gt', 'ge', 'eq', 'ne']
+    let ci = fuzz_gen_range(rr.gen, len(cmp_ops))
+    return {gen: ci.gen, ast: n_bin(cmp_ops[ci.val], lr.ast, rr.ast)}
+  elsif k == 2
+    # String comparison
+    let ls = fuzz_pick_str(g)
+    let rs = fuzz_pick_str(ls.gen)
+    let cmp_ops = ['lt', 'le', 'gt', 'ge', 'eq', 'ne']
+    let ci = fuzz_gen_range(rs.gen, len(cmp_ops))
+    return {gen: ci.gen, ast: n_bin(cmp_ops[ci.val], n_lit(ls.val), n_lit(rs.val))}
+  elsif k == 3
+    # Boolean short-circuit and / or (with truthiness atoms or bool subexprs)
+    let is_or = fuzz_gen_range(g, 2)
+    let bop = 'and'
+    if is_or.val == 1
+      set bop = 'or'
+    end
+    let use_sc_trap = fuzz_gen_range(is_or.gen, 6)
+    if use_sc_trap.val == 0
+      # Short-circuit guard against div-by-zero on RHS!
+      if bop == 'and'
+        let falsy_c = fuzz_gen_range(use_sc_trap.gen, 2)
+        let lhs = n_lit(false)
+        if falsy_c.val == 1
+          set lhs = n_lit(nil)
+        end
+        return {gen: falsy_c.gen, ast: n_bin('and', lhs, n_bin('eq', n_bin('div', n_lit(1), n_lit(0)), n_lit(0)))}
+      end
+      let ta = fuzz_gen_range(use_sc_trap.gen, 4)
+      let lhs = n_lit(true)
+      if ta.val == 1
+        set lhs = n_lit(0)
+      elsif ta.val == 2
+        set lhs = n_lit('')
+      elsif ta.val == 3
+        set lhs = n_arr([])
+      end
+      return {gen: ta.gen, ast: n_bin('or', lhs, n_bin('eq', n_bin('div', n_lit(1), n_lit(0)), n_lit(0)))}
+    end
+    let lr = fuzz_gen_bool(use_sc_trap.gen, depth - 1, vars)
+    let rr = fuzz_gen_bool(lr.gen, depth - 1, vars)
+    return {gen: rr.gen, ast: n_bin(bop, lr.ast, rr.ast)}
+  elsif k == 4
+    # Truthiness of 0 / '' / [] / {} / nil / false via ! or !!
+    let ta = fuzz_pick_truthy_atom(g)
+    let neg_c = fuzz_gen_range(ta.gen, 2)
+    if neg_c.val == 0
+      return {gen: neg_c.gen, ast: n_un('not', ta.ast)}
+    end
+    return {gen: neg_c.gen, ast: n_un('bool', ta.ast)}
+  elsif k == 5
+    # Mixed-type equality (nil == false, 0 == false, 1 == '1', [] == {}, etc.)
+    let a = fuzz_pick_truthy_atom(g)
+    let b = fuzz_pick_truthy_atom(a.gen)
+    let eq_c = fuzz_gen_range(b.gen, 2)
+    let bop = 'eq'
+    if eq_c.val == 1
+      set bop = 'ne'
+    end
+    return {gen: eq_c.gen, ast: n_bin(bop, a.ast, b.ast)}
+  elsif k == 6
+    # Raw truthiness condition in if/else
+    let cond = fuzz_pick_truthy_atom(g)
+    let tr = fuzz_gen_bool(cond.gen, depth - 1, vars)
+    let er = fuzz_gen_bool(tr.gen, depth - 1, vars)
+    return {gen: er.gen, ast: n_if(cond.ast, tr.ast, er.ast)}
+  end
+  # Unary ! of recursive bool
+  let sub = fuzz_gen_bool(g, depth - 1, vars)
+  return {gen: sub.gen, ast: n_un('not', sub.ast)}
+end
+
+private fn fuzz_gen_arr(gen, depth, vars)
+  let n_r = fuzz_gen_range(gen, 4)
+  let g = n_r.gen
+  let elems = []
+  let i = 0
+  while i < n_r.val
+    let mode = fuzz_gen_range(g, 3)
+    if mode.val == 0
+      let ir = fuzz_gen_int(mode.gen, depth, vars)
+      set elems = push(elems, ir.ast)
+      set g = ir.gen
+    elsif mode.val == 1
+      let br = fuzz_gen_bool(mode.gen, depth, vars)
+      set elems = push(elems, br.ast)
+      set g = br.gen
+    else
+      let ta = fuzz_pick_truthy_atom(mode.gen)
+      set elems = push(elems, ta.ast)
+      set g = ta.gen
+    end
+    set i = i + 1
+  end
+  return {gen: g, ast: n_arr(elems)}
+end
+
+private fn fuzz_gen_rec(gen, depth, vars)
+  let key_pool = ['a', 'b', 'c', 'k']
+  let n_r = fuzz_gen_range(gen, 4)
+  let g = n_r.gen
+  let entries = []
+  let i = 0
+  while i < n_r.val
+    let mode = fuzz_gen_range(g, 3)
+    if mode.val == 0
+      let ir = fuzz_gen_int(mode.gen, depth, vars)
+      set entries = push(entries, [n_lit(key_pool[i]), ir.ast])
+      set g = ir.gen
+    elsif mode.val == 1
+      let br = fuzz_gen_bool(mode.gen, depth, vars)
+      set entries = push(entries, [n_lit(key_pool[i]), br.ast])
+      set g = br.gen
+    else
+      let ta = fuzz_pick_truthy_atom(mode.gen)
+      set entries = push(entries, [n_lit(key_pool[i]), ta.ast])
+      set g = ta.gen
+    end
+    set i = i + 1
+  end
+  return {gen: g, ast: n_rec(entries)}
+end
+
+private fn fuzz_gen_value_ast(gen, idx)
+  let lane = idx % 6
+  if lane == 0
+    # Deep arithmetic + bitwise + edge ints + nested let
+    return fuzz_gen_int(gen, 3, [])
+  elsif lane == 1
+    # Guarded truncating div/mod identity + edge ints
+    let a = fuzz_gen_int(gen, 2, [])
+    let b = fuzz_gen_int(a.gen, 1, [])
+    let fa = fuzz_fresh_var(b.gen)
+    let fb = fuzz_fresh_var(fa.gen)
+    let d_guard = n_if(n_bin('eq', n_var(fb.name), n_lit(0)), n_lit(-1), n_var(fb.name))
+    let fd = fuzz_fresh_var(fb.gen)
+    let q_e = n_bin('div', n_var(fa.name), n_var(fd.name))
+    let r_e = n_bin('mod', n_var(fa.name), n_var(fd.name))
+    let recon = n_bin('add', n_bin('mul', q_e, n_var(fd.name)), r_e)
+    let ast = n_let(
+      fa.name, a.ast,
+      n_let(
+        fb.name, b.ast,
+        n_let(
+          fd.name, d_guard,
+          n_arr([q_e, r_e, n_bin('eq', recon, n_var(fa.name))])
+        )
+      )
+    )
+    return {gen: fd.gen, ast: ast}
+  elsif lane == 2
+    # Comparisons + boolean logic + truthiness of 0/''/[]/{}/nil/false + if/else
+    return fuzz_gen_bool(gen, 3, [])
+  elsif lane == 3
+    # Arrays: push/concat/indexing/len + value semantics
+    let a1 = fuzz_gen_arr(gen, 1, [])
+    let a2 = fuzz_gen_arr(a1.gen, 0, [])
+    let extra = fuzz_gen_int(a2.gen, 1, [])
+    let fa = fuzz_fresh_var(extra.gen)
+    let fb = fuzz_fresh_var(fa.gen)
+    let fc = fuzz_fresh_var(fb.gen)
+    let ast = n_let(
+      fa.name, a1.ast,
+      n_let(
+        fb.name, n_push(n_var(fa.name), extra.ast),
+        n_let(
+          fc.name, n_bin('add', n_var(fb.name), a2.ast),
+          n_arr([
+            n_un('len', n_var(fa.name)),
+            n_un('len', n_var(fb.name)),
+            n_idx(n_var(fb.name), n_un('len', n_var(fa.name))),
+            n_var(fc.name),
+            n_bin('eq', n_var(fa.name), n_var(fb.name))
+          ])
+        )
+      )
+    )
+    return {gen: fc.gen, ast: ast}
+  elsif lane == 4
+    # Records: put/get/has?/len + value semantics + key-order-independent equality
+    let r1 = fuzz_gen_rec(gen, 1, [])
+    let nv = fuzz_gen_int(r1.gen, 1, [])
+    let k1 = fuzz_pick_key(nv.gen)
+    let fr = fuzz_fresh_var(k1.gen)
+    let fr2 = fuzz_fresh_var(fr.gen)
+    let v_a = fuzz_gen_int(fr2.gen, 1, [])
+    let v_b = fuzz_gen_int(v_a.gen, 1, [])
+    let rec_ord_eq = n_bin(
+      'eq',
+      n_rec([[n_lit('a'), v_a.ast], [n_lit('b'), v_b.ast]]),
+      n_rec([[n_lit('b'), v_b.ast], [n_lit('a'), v_a.ast]])
+    )
+    let ast = n_let(
+      fr.name, r1.ast,
+      n_let(
+        fr2.name, n_put(n_var(fr.name), n_lit(k1.val), nv.ast),
+        n_rec([
+          [n_lit('len1'), n_un('len', n_var(fr.name))],
+          [n_lit('len2'), n_un('len', n_var(fr2.name))],
+          [n_lit('has_orig'), n_has(n_var(fr.name), n_lit('z'))],
+          [n_lit('has_new'), n_has(n_var(fr2.name), n_lit(k1.val))],
+          [n_lit('got_new'), n_get(n_var(fr2.name), n_lit(k1.val))],
+          [n_lit('got_miss'), n_get(n_var(fr.name), n_lit('missing'))],
+          [n_lit('ord_eq'), rec_ord_eq]
+        ])
+      )
+    )
+    return {gen: v_b.gen, ast: ast}
+  end
+  # Lane 5: Mixed-type dynamic if/else + truthiness + nested let (exercises boxed TY_VALUE paths!)
+  let cond_atom = fuzz_pick_truthy_atom(gen)
+  let t_int = fuzz_gen_int(cond_atom.gen, 2, [])
+  let e_rec = fuzz_gen_rec(t_int.gen, 1, [])
+  let fv = fuzz_fresh_var(e_rec.gen)
+  let ast = n_let(
+    fv.name,
+    n_if(cond_atom.ast, t_int.ast, e_rec.ast),
+    n_arr([
+      n_un('bool', n_var(fv.name)),
+      n_un('not', n_var(fv.name)),
+      n_var(fv.name),
+      n_bin('eq', n_var(fv.name), n_var(fv.name))
+    ])
+  )
+  return {gen: fv.gen, ast: ast}
+end
+
+private fn fuzz_gen_abort_case(gen, idx)
+  let kind_sel = idx % 5
+  let id = 'FA' + to_s(idx + 1)
+  let fn_name = 'fuzz_abort_' + to_s(idx + 1)
+  if kind_sel == 0 or kind_sel == 1
+    # Unguarded / 0 or % 0 with runtime-computed zero divisor
+    let num = fuzz_gen_int(gen, 1, [])
+    let seed_x = fuzz_gen_int(num.gen, 1, [])
+    let fx = fuzz_fresh_var(seed_x.gen)
+    let fd = fuzz_fresh_var(fx.gen)
+    let bop = 'div'
+    if kind_sel == 1
+      set bop = 'mod'
+    end
+    let ast = n_let(
+      fx.name, seed_x.ast,
+      n_let(
+        fd.name, n_bin('sub', n_var(fx.name), n_var(fx.name)),
+        n_bin(bop, num.ast, n_var(fd.name))
+      )
+    )
+    return {gen: fd.gen, item: {id: id, fn_name: fn_name, expect_kind: 'arithmetic', ast: ast, fn_lines: ref_emit_fn(fn_name, ast)}}
+  elsif kind_sel == 2
+    # Negative shift << or >>
+    let num = fuzz_gen_int(gen, 1, [])
+    let shift_mag = fuzz_gen_range(num.gen, 16)
+    let dir = fuzz_gen_range(shift_mag.gen, 2)
+    let fk = fuzz_fresh_var(dir.gen)
+    let bop = 'shl'
+    if dir.val == 1
+      set bop = 'shr'
+    end
+    let ast = n_let(
+      fk.name, n_un('neg', n_lit(shift_mag.val + 1)),
+      n_bin(bop, num.ast, n_var(fk.name))
+    )
+    return {gen: fk.gen, item: {id: id, fn_name: fn_name, expect_kind: 'arithmetic', ast: ast, fn_lines: ref_emit_fn(fn_name, ast)}}
+  elsif kind_sel == 3
+    # Out-of-range left shift (> 63) on guaranteed non-zero int
+    let base = fuzz_gen_int(gen, 1, [])
+    let shift_extra = fuzz_gen_range(base.gen, 32)
+    let fb = fuzz_fresh_var(shift_extra.gen)
+    let fk = fuzz_fresh_var(fb.gen)
+    let nz = n_if(n_bin('eq', n_var(fb.name), n_lit(0)), n_lit(1), n_var(fb.name))
+    let ast = n_let(
+      fb.name, base.ast,
+      n_let(
+        fk.name, n_lit(64 + shift_extra.val),
+        n_bin('shl', nz, n_var(fk.name))
+      )
+    )
+    return {gen: fk.gen, item: {id: id, fn_name: fn_name, expect_kind: 'arithmetic', ast: ast, fn_lines: ref_emit_fn(fn_name, ast)}}
+  end
+  # Out-of-bounds array index (either >= len or negative)
+  let arr = fuzz_gen_arr(gen, 0, [])
+  let neg_c = fuzz_gen_range(arr.gen, 2)
+  let off = fuzz_gen_range(neg_c.gen, 5)
+  let fa = fuzz_fresh_var(off.gen)
+  let fi = fuzz_fresh_var(fa.gen)
+  let bad_idx = n_bin('add', n_un('len', n_var(fa.name)), n_lit(off.val))
+  if neg_c.val == 1
+    set bad_idx = n_un('neg', n_lit(off.val + 1))
+  end
+  let ast = n_let(
+    fa.name, arr.ast,
+    n_let(fi.name, bad_idx, n_idx(n_var(fa.name), n_var(fi.name)))
+  )
+  return {gen: fi.gen, item: {id: id, fn_name: fn_name, expect_kind: 'index', ast: ast, fn_lines: ref_emit_fn(fn_name, ast)}}
+end
+
+private fn fuzz_generate_suite(fuzz_count, fuzz_seed)
+  let value_cases = []
+  let abort_cases = []
+  if fuzz_count <= 0
+    return {value_cases: value_cases, abort_cases: abort_cases}
+  end
+  let abort_n = fuzz_count / 32
+  if abort_n > 16
+    set abort_n = 16
+  end
+  if fuzz_count >= 10 and abort_n == 0
+    set abort_n = 1
+  end
+  let value_n = fuzz_count - abort_n
+  let gen = fuzz_gen_new(fuzz_seed)
+  let i = 0
+  while i < value_n
+    # Reset per-function var counter while preserving PRNG stream
+    let res = fuzz_gen_value_ast({rng: gen.rng, vc: 0}, i)
+    set gen = res.gen
+    let id = 'FV' + to_s(i + 1)
+    let fn_name = 'fuzz_val_' + to_s(i + 1)
+    let fn_lines = ref_emit_fn(fn_name, res.ast)
+    set value_cases = push(value_cases, {id: id, fn_name: fn_name, ast: res.ast, fn_lines: fn_lines})
+    set i = i + 1
+  end
+  let j = 0
+  while j < abort_n
+    let ares = fuzz_gen_abort_case({rng: gen.rng, vc: 0}, j)
+    set gen = ares.gen
+    set abort_cases = push(abort_cases, ares.item)
+    set j = j + 1
+  end
+  return {value_cases: value_cases, abort_cases: abort_cases}
+end
+
+private fn hh_run_diff_eval(root, stdlib_dir, fuzz_count, fuzz_seed)
   let launcher = hh_find_full_launcher(root)
   if len(launcher) == 0
     return {ok: false, error: 'hey-full launcher not found for differential execution'}
@@ -1583,9 +2546,14 @@ private fn hh_run_diff_eval(root, stdlib_dir)
   end
   let work = td.value
 
-  # 1. Batched native execution of all 56 value expressions
+  # 1. Generate optional deterministic pure-core fuzz suite
+  let fuzz_suite = fuzz_generate_suite(fuzz_count, fuzz_seed)
+  let fuzz_vcases = fuzz_suite.value_cases
+  let fuzz_acases = fuzz_suite.abort_cases
+
+  # 2. Batched native execution of all 56 fixed + fuzz value expressions in ONE compiled binary
   let vcases = hh_diff_value_cases()
-  let probe_src = hh_build_native_probe_source(vcases)
+  let probe_src = hh_build_native_probe_source(vcases, fuzz_vcases)
   let probe_path = Files.join(work, 'diff_probe.hey')
   let _w = Files.write_text(probe_path, probe_src)
   let pr = Process.run_env_argv(run_env, [launcher, probe_path])
@@ -1594,41 +2562,80 @@ private fn hh_run_diff_eval(root, stdlib_dir)
     let _c = Files.remove_tree(work)
     return {ok: false, error: 'native differential probe failed: ' + err_msg}
   end
-  let native_map = Json.decode(Text.trim(pr.stdout))
+  let native_arr = Json.decode(Text.trim(pr.stdout))
+  let expected_val_len = len(vcases) + len(fuzz_vcases)
+  if type(native_arr) != 'array' or len(native_arr) != expected_val_len
+    let _c = Files.remove_tree(work)
+    return {ok: false, error: 'native differential probe result length mismatch'}
+  end
+
   let passed = 0
   let failed = 0
+  let fuzz_passed = 0
+  let fuzz_failed = 0
   let mismatches = []
+
+  let idx = 0
   for c in vcases
     let ref_res = ref_eval(c.ast, {})
-    let nat_repr = ''
-    if has?(native_map, c.id)
-      set nat_repr = get(native_map, c.id)
-    end
+    let nat_repr = native_arr[idx]
+    set idx = idx + 1
     if !ref_res.ok
       set failed = failed + 1
-      set mismatches = push(mismatches, {id: c.id, expected_native: nat_repr, ref_error: ref_res.message})
+      if len(mismatches) < 50
+        set mismatches = push(mismatches, {id: c.id, expected_native: nat_repr, ref_error: ref_res.message})
+      end
     else
       let ref_repr = ref_canonical_repr(ref_res.value)
       if ref_repr == nat_repr
         set passed = passed + 1
       else
         set failed = failed + 1
-        set mismatches = push(mismatches, {id: c.id, ref: ref_repr, native: nat_repr})
+        if len(mismatches) < 50
+          set mismatches = push(mismatches, {id: c.id, ref: ref_repr, native: nat_repr})
+        end
       end
     end
   end
 
-  # 2. Defined-abort differential probes (6 cases)
+  for fc in fuzz_vcases
+    let ref_res = ref_eval(fc.ast, {})
+    let nat_repr = native_arr[idx]
+    set idx = idx + 1
+    if !ref_res.ok
+      set failed = failed + 1
+      set fuzz_failed = fuzz_failed + 1
+      if len(mismatches) < 50
+        set mismatches = push(mismatches, {id: fc.id, expected_native: nat_repr, ref_error: ref_res.message, hey_src: Text.join(fc.fn_lines, "\n")})
+      end
+    else
+      let ref_repr = ref_canonical_repr(ref_res.value)
+      if ref_repr == nat_repr
+        set passed = passed + 1
+        set fuzz_passed = fuzz_passed + 1
+      else
+        set failed = failed + 1
+        set fuzz_failed = fuzz_failed + 1
+        if len(mismatches) < 50
+          set mismatches = push(mismatches, {id: fc.id, ref: ref_repr, native: nat_repr, hey_src: Text.join(fc.fn_lines, "\n")})
+        end
+      end
+    end
+  end
+
+  # 3. Defined-abort differential probes (6 fixed + fuzzed abort lane in ONE cached compiled binary)
   let acases = hh_diff_abort_cases()
+  let abort_probe_src = hh_build_abort_probe_source(acases, fuzz_acases)
+  let abort_probe_path = Files.join(work, 'abort_probe.hey')
+  let _wa = Files.write_text(abort_probe_path, abort_probe_src)
   let abort_passed = 0
   let abort_failed = 0
+  let fuzz_abort_passed = 0
+
   for ac in acases
     let ref_res = ref_eval(ac.ast, {})
     let ref_ok_abort = !ref_res.ok and ref_res.kind == ac.expect_kind
-    let apath = Files.join(work, ac.id + '.hey')
-    let asrc = "program\n  " + Text.replace(ac.hey_stmt, "\n", "\n  ") + "\nend\n"
-    let _wa = Files.write_text(apath, asrc)
-    let ar = Process.run_env_argv(run_env, [launcher, apath])
+    let ar = Process.run_env_argv(run_env, [launcher, abort_probe_path, ac.id])
     let native_aborted = !ar.ok
     if ref_ok_abort and native_aborted
       set abort_passed = abort_passed + 1
@@ -1636,29 +2643,74 @@ private fn hh_run_diff_eval(root, stdlib_dir)
     else
       set abort_failed = abort_failed + 1
       set failed = failed + 1
-      set mismatches = push(mismatches, {
-        id: ac.id,
-        ref_abort_ok: ref_ok_abort,
-        native_aborted: native_aborted,
-        expected_kind: ac.expect_kind
-      })
+      if len(mismatches) < 50
+        set mismatches = push(mismatches, {
+          id: ac.id,
+          ref_abort_ok: ref_ok_abort,
+          native_aborted: native_aborted,
+          expected_kind: ac.expect_kind
+        })
+      end
+    end
+  end
+
+  for fac in fuzz_acases
+    let ref_res = ref_eval(fac.ast, {})
+    let ref_ok_abort = !ref_res.ok and ref_res.kind == fac.expect_kind
+    let ar = Process.run_env_argv(run_env, [launcher, abort_probe_path, fac.id])
+    let native_aborted = !ar.ok
+    if ref_ok_abort and native_aborted
+      set abort_passed = abort_passed + 1
+      set fuzz_abort_passed = fuzz_abort_passed + 1
+      set passed = passed + 1
+      set fuzz_passed = fuzz_passed + 1
+    else
+      set abort_failed = abort_failed + 1
+      set failed = failed + 1
+      set fuzz_failed = fuzz_failed + 1
+      if len(mismatches) < 50
+        set mismatches = push(mismatches, {
+          id: fac.id,
+          ref_abort_ok: ref_ok_abort,
+          native_aborted: native_aborted,
+          expected_kind: fac.expect_kind,
+          hey_src: Text.join(fac.fn_lines, "\n")
+        })
+      end
     end
   end
 
   let _clean = Files.remove_tree(work)
-  let total = len(vcases) + len(acases)
+  let total_values = len(vcases) + len(fuzz_vcases)
+  let total_aborts = len(acases) + len(fuzz_acases)
+  let total = total_values + total_aborts
+  let fuzz_total = len(fuzz_vcases) + len(fuzz_acases)
   let agree_pm = 0
   if total > 0
     set agree_pm = (passed * 1000) / total
+  end
+  let fuzz_pm = 1000
+  if fuzz_total > 0
+    set fuzz_pm = (fuzz_passed * 1000) / fuzz_total
   end
   return {
     ok: failed == 0 and passed == total,
     passed: passed,
     failed: failed,
     total: total,
-    value_cases: len(vcases),
-    abort_cases: len(acases),
+    value_cases: total_values,
+    fixed_value_cases: len(vcases),
+    abort_cases: total_aborts,
+    fixed_abort_cases: len(acases),
     abort_passed: abort_passed,
+    fuzz_seed: fuzz_seed,
+    fuzz_total: fuzz_total,
+    fuzz_passed: fuzz_passed,
+    fuzz_failed: fuzz_failed,
+    fuzz_value_cases: len(fuzz_vcases),
+    fuzz_abort_cases: len(fuzz_acases),
+    fuzz_abort_passed: fuzz_abort_passed,
+    fuzz_agreement_rate: hh_fmt_permille(fuzz_pm),
     agreement_permille: agree_pm,
     agreement_rate: hh_fmt_permille(agree_pm),
     mismatches: mismatches
@@ -1680,6 +2732,10 @@ program
   let lean_file = ''
   let do_mutate = false
   let do_diff = false
+  let do_all = false
+  let fuzz_count = 0
+  let fuzz_explicit = false
+  let fuzz_seed = 20261229
   let verify_cert_file = ''
   let as_json = false
   let receipt_path = ''
@@ -1687,6 +2743,7 @@ program
   while i < len(args)
     let tok = args[i]
     if tok == '--all'
+      set do_all = true
       set do_certs = true
       set do_lean = true
       set do_mutate = true
@@ -1705,6 +2762,17 @@ program
     elsif tok == '--diff-eval'
       set do_diff = true
       set i = i + 1
+    elsif tok == '--fuzz' and i + 1 < len(args)
+      set do_diff = true
+      set fuzz_count = fuzz_parse_int(args[i + 1], 0)
+      if fuzz_count < 0
+        set fuzz_count = 0
+      end
+      set fuzz_explicit = true
+      set i = i + 2
+    elsif tok == '--seed' and i + 1 < len(args)
+      set fuzz_seed = fuzz_parse_int(args[i + 1], 20261229)
+      set i = i + 2
     elsif tok == '--verify-cert-file' and i + 1 < len(args)
       set verify_cert_file = hh_abs_path(args[i + 1])
       set i = i + 2
@@ -1776,8 +2844,11 @@ program
       set all_ok = false
     end
   end
+  if do_all and !fuzz_explicit
+    set fuzz_count = 200
+  end
   if do_diff
-    let dres = hh_run_diff_eval(root, stdlib_dir)
+    let dres = hh_run_diff_eval(root, stdlib_dir, fuzz_count, fuzz_seed)
     set sections = put(sections, 'diff_eval', dres)
     if !dres.ok
       set all_ok = false
@@ -1826,7 +2897,11 @@ program
     if has?(sections, 'diff_eval')
       let d = get(sections, 'diff_eval')
       if has?(d, 'passed')
-        says '  [diff-eval]   ok=' + to_s(d.ok) + ' | passed=' + to_s(d.passed) + '/' + to_s(d.total) + ' (' + d.agreement_rate + ') | values=' + to_s(d.value_cases) + ' | aborts=' + to_s(d.abort_passed) + '/' + to_s(d.abort_cases)
+        let fuzz_part = ''
+        if has?(d, 'fuzz_total') and d.fuzz_total > 0
+          set fuzz_part = ' | fuzz=' + to_s(d.fuzz_passed) + '/' + to_s(d.fuzz_total) + ' (seed=' + to_s(d.fuzz_seed) + ')'
+        end
+        says '  [diff-eval]   ok=' + to_s(d.ok) + ' | passed=' + to_s(d.passed) + '/' + to_s(d.total) + ' (' + d.agreement_rate + ') | values=' + to_s(d.value_cases) + ' | aborts=' + to_s(d.abort_passed) + '/' + to_s(d.abort_cases) + fuzz_part
       else
         says '  [diff-eval]   FAIL: ' + d.error
       end

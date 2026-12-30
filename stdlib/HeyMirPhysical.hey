@@ -2528,6 +2528,140 @@ private fn physical_fuse_block_dot_i64(fn_ir, blk)
   return {block: {...blk, operations: out}, changed: changed}
 end
 
+private fn physical_bounds_array_or_bytes_type?(tp)
+  return tp == HeyHirTypes.TY_ARRAY() or tp == HeyHirTypes.TY_INT_ARRAY() or tp == HeyHirTypes.TY_FLOAT_ARRAY() or tp == HeyHirTypes.TY_BOOL_ARRAY() or tp == HeyHirTypes.TY_BYTES()
+end
+
+private fn physical_bounds_unwrap(fn_ir, raw_vid)
+  let cur = raw_vid
+  let steps = 0
+  while steps < 8
+    let defn = fn_ir.definitions[cur]
+    if defn.position < 0
+      return cur
+    end
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if (op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN() or op.op == HeyIr.OP_TO_OWNED()) and len(op.operands) >= 1
+      set cur = op.operands[0]
+      set steps = steps + 1
+    elsif op.op == HeyIr.OP_CONVERT() and len(op.operands) == 1 and fn_ir.values[cur].type == HeyHirTypes.TY_INT() and fn_ir.values[op.operands[0]].type == HeyHirTypes.TY_INT()
+      set cur = op.operands[0]
+      set steps = steps + 1
+    else
+      return cur
+    end
+  end
+  return cur
+end
+
+private fn physical_bounds_is_len_of?(fn_ir, raw_len, arr_root)
+  let lv = physical_bounds_unwrap(fn_ir, raw_len)
+  let defn = fn_ir.definitions[lv]
+  if defn.position < 0
+    return false
+  end
+  let op = fn_ir.blocks[defn.block].operations[defn.position]
+  return op.op == HeyIr.OP_LENGTH() and len(op.operands) == 1 and physical_bounds_unwrap(fn_ir, op.operands[0]) == arr_root
+end
+
+private fn physical_bounds_fixed_len(fn_ir, arr_root)
+  let defn = fn_ir.definitions[arr_root]
+  if defn.position < 0
+    return -1
+  end
+  let op = fn_ir.blocks[defn.block].operations[defn.position]
+  if op.op == HeyIr.OP_ARRAY()
+    return len(op.operands)
+  end
+  return -1
+end
+
+private fn physical_bounds_guarded?(fn_ir, blk_id, idx_root, arr_root)
+  let cur = blk_id
+  let steps = 0
+  let limit = len(fn_ir.blocks)
+  let visited = {}
+  while steps < limit and !has?(visited, to_s(cur))
+    set visited = put(visited, to_s(cur), true)
+    let preds = fn_ir.predecessors[cur]
+    if len(preds) != 1
+      return false
+    end
+    let pred = preds[0]
+    let pblk = fn_ir.blocks[pred.block]
+    let term = pblk.terminator
+    if term.op == HeyIr.TERM_BRANCH() and len(term.edges) == 1
+      set cur = pred.block
+      set steps = steps + 1
+    elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1
+      let want_true = pred.edge == 0
+      let cond_v = physical_bounds_unwrap(fn_ir, term.operands[0])
+      let cdef = fn_ir.definitions[cond_v]
+      if cdef.position >= 0
+        let cop = fn_ir.blocks[cdef.block].operations[cdef.position]
+        if cop.op == HeyIr.OP_BINARY() and len(cop.operands) == 2 and type(cop.attributes) == 'object' and has?(cop.attributes, 'operator')
+          let phys_ok = true
+          if has?(cop.attributes, 'physical') and type(cop.attributes.physical) == 'object'
+            let pc = cop.attributes.physical
+            set phys_ok = !has?(pc, 'descriptor') and pc.result_representation == HeyIr.REP_BOOL() and len(pc.operand_representations) == 2
+          end
+          let rel = cop.attributes.operator
+          let lhs = physical_bounds_unwrap(fn_ir, cop.operands[0])
+          let rhs = physical_bounds_unwrap(fn_ir, cop.operands[1])
+          let both_int = fn_ir.values[lhs].type == HeyHirTypes.TY_INT() and fn_ir.values[rhs].type == HeyHirTypes.TY_INT()
+          if phys_ok and both_int
+            if want_true
+              if (rel == HeyHirTypes.OP_LESS() and lhs == idx_root and physical_bounds_is_len_of?(fn_ir, rhs, arr_root)) or (rel == HeyHirTypes.OP_GREATER() and rhs == idx_root and physical_bounds_is_len_of?(fn_ir, lhs, arr_root))
+                return true
+              end
+            else
+              if (rel == HeyHirTypes.OP_GREATER_EQUAL() and lhs == idx_root and physical_bounds_is_len_of?(fn_ir, rhs, arr_root)) or (rel == HeyHirTypes.OP_LESS_EQUAL() and rhs == idx_root and physical_bounds_is_len_of?(fn_ir, lhs, arr_root))
+                return true
+              end
+            end
+          end
+        end
+      end
+      set cur = pred.block
+      set steps = steps + 1
+    else
+      return false
+    end
+  end
+  return false
+end
+
+private fn physical_attach_block_bounds_proofs(fn_ir, blk)
+  let out = []
+  let changed = false
+  for op in blk.operations
+    let next_op = op
+    if op.op == HeyIr.OP_INDEX() and len(op.operands) >= 2 and type(op.attributes) == 'object' and has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object'
+      let c = op.attributes.physical
+      if has?(c, 'effects') and c.effects.may_fail == true
+        let recv_v = fn_ir.values[op.operands[0]]
+        let idx_v = fn_ir.values[op.operands[1]]
+        if physical_bounds_array_or_bytes_type?(recv_v.type) and idx_v.type == HeyHirTypes.TY_INT() and has?(idx_v, 'range') and idx_v.range != nil and !idx_v.range.empty and idx_v.range.min != nil and idx_v.range.min >= 0 and HeyIntRanges.fits_i64?(idx_v.range)
+          let arr_root = physical_bounds_unwrap(fn_ir, op.operands[0])
+          let idx_root = physical_bounds_unwrap(fn_ir, op.operands[1])
+          let flen = physical_bounds_fixed_len(fn_ir, arr_root)
+          if flen >= 0 and idx_v.range.max != nil and idx_v.range.max < flen
+            let new_c = {...c, effects: {...c.effects, may_fail: false}, proof: {kind: HeyIr.PROOF_BOUNDS_SAFE(), mode: 'fixed', fixed_len: flen}}
+            set next_op = {...op, attributes: {...op.attributes, physical: new_c}}
+            set changed = true
+          elsif physical_bounds_guarded?(fn_ir, blk.id, idx_root, arr_root)
+            let new_c2 = {...c, effects: {...c.effects, may_fail: false}, proof: {kind: HeyIr.PROOF_BOUNDS_SAFE(), mode: 'guarded'}}
+            set next_op = {...op, attributes: {...op.attributes, physical: new_c2}}
+            set changed = true
+          end
+        end
+      end
+    end
+    set out = push(out, next_op)
+  end
+  return {block: {...blk, operations: out}, changed: changed}
+end
+
 private fn physical_finish_function(raw_fn)
   let idx_res = HeyIr.index(raw_fn)
   if !idx_res.ok
@@ -2538,8 +2672,9 @@ private fn physical_finish_function(raw_fn)
   let any_fused = false
   for blk in fn_ir.blocks
     let fb = physical_fuse_block_dot_i64(fn_ir, blk)
-    set new_blocks = push(new_blocks, fb.block)
-    if fb.changed
+    let bb = physical_attach_block_bounds_proofs(fn_ir, fb.block)
+    set new_blocks = push(new_blocks, bb.block)
+    if fb.changed or bb.changed
       set any_fused = true
     end
   end

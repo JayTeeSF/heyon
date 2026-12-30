@@ -279,7 +279,150 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
   end
 
   # ---------------------------------------------------------------------------
-  # Case 7: --all combined run + canonical receipt
+  # Case 7: --diff-eval --fuzz 500 (Scaled 500-Program Pure-Core Differential Fuzzer)
+  # ---------------------------------------------------------------------------
+  run_case('cli_diff_eval_fuzz_500_pure_core_vs_native', results) do |row|
+    out, err, st = run_harden('--diff-eval', '--fuzz', '500', '--seed', '20261229', '--json')
+    need(st.success?, "--diff-eval --fuzz 500 failed (exit #{st.exitstatus}): #{err}\n#{out}")
+    doc = JSON.parse(out)
+    de = doc.dig('engines', 'diff_eval')
+    need(de['ok'] == true, "diff_eval --fuzz 500 failed: #{de.inspect}")
+    need(de['fuzz_seed'] == 20261229, "expected fuzz_seed=20261229, got #{de['fuzz_seed']}")
+    need(de['fuzz_total'] == 500, "expected fuzz_total=500, got #{de['fuzz_total']}")
+    need(de['fuzz_passed'] == 500 && de['fuzz_failed'] == 0, "expected 500/500 fuzz pass, got #{de['fuzz_passed']}/#{de['fuzz_total']} mismatches=#{de['mismatches'].inspect}")
+    need(de['fuzz_value_cases'] >= 480 && de['fuzz_abort_cases'] >= 10, "unexpected fuzz lane split: values=#{de['fuzz_value_cases']} aborts=#{de['fuzz_abort_cases']}")
+    need(de['fuzz_abort_passed'] == de['fuzz_abort_cases'], "expected all fuzzed aborts to agree: #{de['fuzz_abort_passed']}/#{de['fuzz_abort_cases']}")
+    need(de['passed'] == de['total'] && de['failed'] == 0 && de['total'] == 562, "expected 562/562 total agreement, got #{de['passed']}/#{de['total']}")
+    row[:fuzz_passed] = de['fuzz_passed']
+    row[:fuzz_total] = de['fuzz_total']
+    row[:fuzz_value_cases] = de['fuzz_value_cases']
+    row[:fuzz_abort_cases] = de['fuzz_abort_cases']
+    row[:total_passed] = de['passed']
+    row[:total] = de['total']
+  end
+
+  # ---------------------------------------------------------------------------
+  # Case 8: Live Runtime Deterministic Scheduler Seed (HEY_SCHED_SEED + HEY_SCHED_TRACE)
+  # ---------------------------------------------------------------------------
+  run_case('runtime_deterministic_sched_seed_and_trace_replay', results) do |row|
+    rt_obj = File.join(WORKTREE, 'build', 'hey_runtime.o')
+    actors_c = File.join(WORKTREE, 'runtime', 'hey_rt_actors.c')
+    if !File.file?(rt_obj) || File.mtime(rt_obj) < File.mtime(actors_c)
+      _mo, me, mst = Open3.capture3('make', 'build/hey_runtime.o', chdir: WORKTREE)
+      need(mst.success?, "make build/hey_runtime.o failed: #{me}")
+    end
+    need(File.file?(rt_obj), "missing worktree runtime object at #{rt_obj}")
+
+    actor_src = <<~HEY
+      actor worker(id, sink)
+        state n = 0
+        receive msg
+        if msg == 'done'
+          send sink, id + ':' + to_s(n)
+          exit
+        end
+        set n = n + msg
+      end
+
+      actor coordinator
+        state started = false
+        state got = 0
+        state log = []
+        receive msg
+        if !started
+          set started = true
+          let w1 = spawn worker('A', msg)
+          let w2 = spawn worker('B', msg)
+          let w3 = spawn worker('C', msg)
+          let i = 1
+          while i <= 5
+            send w1, i
+            send w2, i * 10
+            send w3, i * 100
+            set i = i + 1
+          end
+          send w1, 'done'
+          send w2, 'done'
+          send w3, 'done'
+        else
+          set log = push(log, msg)
+          set got = got + 1
+          if got >= 3
+            says to_json(log)
+            exit
+          end
+        end
+      end
+
+      program
+        let c = spawn coordinator
+        send c, c
+        join c
+      end
+    HEY
+
+    src_path = File.join(tmpdir, 'det_sched_actors.hey')
+    ll_path = File.join(tmpdir, 'det_sched_actors.ll')
+    bin_path = File.join(tmpdir, 'det_sched_actors')
+    File.write(src_path, actor_src)
+
+    _co, ce, cst = Open3.capture3(RUN_ENV, PIPELINE_BIN, 'compile-llvm', src_path, ll_path, chdir: WORKTREE)
+    need(cst.success?, "compile-llvm failed: #{ce}")
+
+    link_flags = if RUBY_PLATFORM.include?('darwin')
+                   ['-pthread', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation']
+                 else
+                   ['-pthread', '-ldl', '-lm']
+                 end
+    _lo, le, lst = Open3.capture3('cc', '-O0', '-Wno-override-module', ll_path, rt_obj, *link_flags, '-o', bin_path)
+    need(lst.success?, "cc link failed: #{le}")
+
+    trace1 = File.join(tmpdir, 'sched_trace_1.jsonl')
+    trace2 = File.join(tmpdir, 'sched_trace_2.jsonl')
+    trace3 = File.join(tmpdir, 'sched_trace_3.jsonl')
+
+    out1, err1, st1 = Open3.capture3({ 'HEY_SCHED_SEED' => '20261229', 'HEY_SCHED_TRACE' => trace1 }, bin_path)
+    need(st1.success?, "seeded run 1 failed: #{err1}")
+    out2, err2, st2 = Open3.capture3({ 'HEY_SCHED_SEED' => '20261229', 'HEY_SCHED_TRACE' => trace2 }, bin_path)
+    need(st2.success?, "seeded run 2 failed: #{err2}")
+    out3, err3, st3 = Open3.capture3({ 'HEY_SCHED_SEED' => '99999999', 'HEY_SCHED_TRACE' => trace3 }, bin_path)
+    need(st3.success?, "alternate seed run failed: #{err3}")
+    out_def, err_def, st_def = Open3.capture3({ 'HEY_SCHED_SEED' => nil, 'HEY_SCHED_TRACE' => nil }, bin_path)
+    need(st_def.success?, "default unseeded run failed: #{err_def}")
+
+    need(out1 == out2, "same-seed stdout diverged: #{out1.inspect} vs #{out2.inspect}")
+    need(JSON.parse(out_def).sort == %w[A:15 B:150 C:1500], "unexpected unseeded actor results: #{out_def.inspect}")
+
+    bytes1 = File.binread(trace1)
+    bytes2 = File.binread(trace2)
+    bytes3 = File.binread(trace3)
+    need(!bytes1.empty?, 'HEY_SCHED_TRACE file is empty')
+    need(bytes1 == bytes2, "HEY_SCHED_TRACE logs for identical seed 20261229 are NOT byte-identical!")
+
+    recs1 = bytes1.lines.map { |l| JSON.parse(l) }
+    recs3 = bytes3.lines.map { |l| JSON.parse(l) }
+    need(recs1.length >= 20, "expected >= 20 traced actor turns, got #{recs1.length}")
+    need(recs1.length == recs3.length, "expected same turn count across seeds: #{recs1.length} vs #{recs3.length}")
+    recs1.each_with_index do |rec, idx|
+      need(rec['seq'] == idx + 1, "non-monotonic seq at index #{idx}: #{rec.inspect}")
+      need(rec['seed'] == 20261229, "unexpected seed in trace: #{rec.inspect}")
+      need(rec['event'] == 'actor_turn', "unexpected event in trace: #{rec.inspect}")
+      need(rec['actor_id'].is_a?(Integer) && rec['actor_id'] > 0, "invalid actor_id: #{rec.inspect}")
+      need(rec['msg_count'].is_a?(Integer) && rec['msg_count'] >= 1, "invalid msg_count: #{rec.inspect}")
+    end
+    order1 = recs1.map { |r| r['actor_id'] }
+    order3 = recs3.map { |r| r['actor_id'] }
+    need(order1 != order3, "expected different seeds to yield distinct actor turn schedules, both got #{order1.inspect}")
+
+    row[:seed] = 20261229
+    row[:turns] = recs1.length
+    row[:byte_identical] = (bytes1 == bytes2)
+    row[:trace_sha256] = Digest::SHA256.hexdigest(bytes1)
+    row[:alt_seed_distinct_order] = (order1 != order3)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Case 9: --all combined run (with default --fuzz 200) + canonical receipt
   # ---------------------------------------------------------------------------
   run_case('cli_all_combined_and_receipt', results) do |row|
     receipt_file = File.join(tmpdir, 'all_receipt.json')
@@ -291,9 +434,12 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
     %w[check_certs export_lean spec_mutate diff_eval].each do |eng|
       need(doc.dig('engines', eng, 'ok') == true, "engine #{eng} did not pass in --all")
     end
+    de = doc.dig('engines', 'diff_eval')
+    need(de['fuzz_total'] == 200 && de['fuzz_passed'] == 200, "expected --all default --fuzz 200 pass, got #{de['fuzz_passed']}/#{de['fuzz_total']}")
     need(File.file?(receipt_file), 'combined receipt file missing')
     row[:status] = doc['status']
     row[:engines] = doc['engines'].keys
+    row[:default_fuzz] = "#{de['fuzz_passed']}/#{de['fuzz_total']}"
   end
 end
 

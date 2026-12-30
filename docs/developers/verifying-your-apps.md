@@ -171,7 +171,7 @@ end
 ```
 
 > [!TIP]
-> **The real `sign_token("", secret)` story:** When `hey_waypost`'s first draft of this law used `Verify.t_string()` instead of `Verify.t_string_nonempty()`, `heyon verify contracts` immediately falsified the round-trip law on a random multi-character input — and **automatically shrank the counterexample down to `["", "q"]` in 3 shrink steps!** That exposed a real edge case: `sign_token("", secret)` succeeded while `verify_token` rejected an empty payload. Because shrinking reduced the failure to `["", "q"]` and printed `--seed`, the exact edge case was obvious in seconds and codified explicitly in the `L1` contract.
+> **The real `sign_token("", secret)` story:** When `hey_waypost`'s first draft of this law used `Verify.t_string()`, `heyon verify contracts` immediately falsified the round-trip law on a random multi-character input — and **automatically shrank the counterexample down to `["", "q"]` in 3 shrink steps!** That exposed a real bug in `WaypostSecurity`: `sign_token("", secret)` succeeded while `verify_token` rejected an empty payload. Because shrinking reduced the failure to `["", "q"]` and printed `--seed`, the bug was fixed directly in `hey_waypost/security.hey` (`verify_token` now accepts valid signed empty payloads) and locked permanently in `specs/formal_contracts.hey` so it can never regress.
 
 ### Controlling Determinism & Replaying Failures
 
@@ -272,7 +272,7 @@ Every implicit abort site in verified MIR is classified by closed numeric opcode
 
 | Category | MIR Operations Inspected | What "Proved" Means |
 | --- | --- | --- |
-| **`bounds`** | Array/slice indexing & slicing (`OP_INDEX`, `OP_BORROW_INDEX`, `OP_SLICE`, `OP_BORROW_SLICE`) | Index/range cannot trap out of bounds. |
+| **`bounds`** | Array/slice indexing & slicing (`PROOF_BOUNDS_SAFE` on `OP_INDEX`, `OP_BORROW_INDEX`, plus `OP_SLICE`, `OP_BORROW_SLICE`) | Fixed-length or dominating `idx < len(arr)` guard with non-negative `i64` index proves indexing cannot trap out of bounds. |
 | **`div_mod`** | Integer `/` and `%` (`PROOF_INT_DIVIDE_SAFE`, `PROOF_INT_MODULO_SAFE`) | Divisor is statically non-zero and `(INT64_MIN / -1)` cannot occur. |
 | **`nil`** | Property reads, field borrows, length (`OP_PROPERTY_READ`, `OP_BORROW_FIELD`, `OP_LENGTH`) | Receiver is statically non-nil and valid for the read. |
 | **`i64`** | Arithmetic/unary/convert boundaries (`PROOF_INT_OP_RANGE`, `PROOF_CANONICAL_INT_RANGE`, `PROOF_COUNTED_RANGE_I64`) | Result fits strictly in machine `i64` with zero overflow/wraparound. |
@@ -312,9 +312,12 @@ When you want to verify the compiler's own deductive math, concurrency protocol 
 
 ### 1. L4 SMT Deductive Prover (`heyon verify prove`)
 
-Runs pinned **Z3** with a deterministic resource limit (`--rlimit`, default `500000` — never wall-clock timeouts) and a content-addressed proof cache (`build/verify/proof-cache`):
+Runs pinned **Z3** with a deterministic resource limit (`--rlimit`, default `500000` — never wall-clock timeouts) and a content-addressed proof cache (`build/verify/proof-cache`). You can run it **directly on any `.hey` file** to automatically translate compiled MIR obligations (`div_mod` safety + range facts) into SMT-LIB VCs (`L4-auto-ir`), or run the flagship compiler suites:
 
 ```sh
+# Automatically prove compiled-IR obligations in any app or stdlib .hey file with Z3
+heyon verify prove app/models/fourth_sundays.hey --receipt build/verify/l4-auto.receipt.json
+
 # Prove all 3 flagship theorem suites (HeyIntRanges, NumberTheory/JSON, Packages semver/resolver)
 heyon verify prove --flagship --receipt build/verify/l4-prove.receipt.json
 
@@ -322,9 +325,9 @@ heyon verify prove --flagship --receipt build/verify/l4-prove.receipt.json
 heyon verify prove --negative-control
 ```
 
-### 2. L4 Concurrency Protocol Checker (`heyon verify protocol`)
+### 2. L4 Concurrency Protocol Checker & Deterministic Actor Replay (`heyon verify protocol` & `HEY_SCHED_SEED`)
 
-Explores the Jobs protocol state space via bounded breadth-first search (`552` states / `1,305` transitions), runs bit-identical seeded fault-injection simulation, and validates recorded execution traces:
+Explores the Jobs protocol state space via bounded breadth-first search (`552` states / `1,305` transitions), runs bit-identical seeded fault-injection simulation, validates recorded execution traces, and lets you **replay multi-actor schedules deterministically in any compiled Heyon binary** with zero overhead when unset:
 
 ```sh
 # Bounded BFS model check + deterministic seeded fault simulation + trace save
@@ -337,16 +340,19 @@ heyon verify protocol --validate-trace build/verify/jobs-trace.json
 
 # Confirm broken protocols are falsified and tampered traces are rejected
 heyon verify protocol --negative-control
+
+# Replay a live compiled Heyon multi-actor binary deterministically and record its turn trace
+HEY_SCHED_SEED=20261229 HEY_SCHED_TRACE=build/verify/actor-turns.jsonl ./my_app
 ```
 
-### 3. Phase 5 Assurance Hardening (`heyon verify harden`)
+### 3. Phase 5 Assurance Hardening & Differential Fuzzing (`heyon verify harden`)
 
-Runs all four hardening engines in one pass (or individually):
+Runs all four hardening engines in one pass (or individually), including the seeded pure-core differential fuzzer (`--fuzz N`, default `200`, tested up to `500+` programs):
 
 ```sh
 # Run certificate checker (299-LOC HeyCertCheck, solver_trust: none),
-# Lean 4 zero-sorry export audit, spec mutation (12/12), and differential evaluator (62/62)
-heyon verify harden --all --receipt build/verify/l5-harden.receipt.json
+# Lean 4 zero-sorry export audit, spec mutation (12/12), and differential fuzzer (562/562)
+heyon verify harden --all --fuzz 500 --receipt build/verify/l5-harden.receipt.json
 
 # Or export the Lean 4 HeyIntRanges soundness proof directly:
 heyon verify harden --export-lean build/verify/HeyIntRanges.lean

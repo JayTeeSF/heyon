@@ -270,7 +270,11 @@ private fn own_try_select_borrow_op(function, values, ops, i, fn_facts_by_target
     return {values: put(values, op.result, {...values[op.result], owner: recv_id}), op: HeyIr.operation(HeyIr.OP_BORROW_FIELD(), op.result, [recv_id], {...op.attributes, physical: b_contract}, op.origin), step: 1, changed: true}
   elsif op.op == HeyIr.OP_INDEX() and op.result != nil and phys.result_representation == dyn and values[op.operands[0]].representation == HeyIr.REP_ARRAY() and values[op.operands[1]].representation == i64 and has?(phys, 'receiver_type') and own_array_type?(phys.receiver_type) and own_box_view_ok?(function, values, op.operands[0], op.result, fn_facts_by_target)
     let recv_id = op.operands[0]
-    let b_contract = {...phys, runtime: nil, c_long_mask: 2, operand_representations: [values[recv_id].representation, i64], result_representation: dyn, effects: {may_fail: true, allocates: false}, ownership: {operands: [HeyIr.OWN_BORROW(), HeyIr.OWN_NONE()], result: HeyIr.OWN_BORROWED(), owner_operand: 0}}
+    let idx_mf = true
+    if has?(phys, 'effects') and type(phys.effects) == 'object' and phys.effects.may_fail == false
+      set idx_mf = false
+    end
+    let b_contract = {...phys, runtime: nil, c_long_mask: 2, operand_representations: [values[recv_id].representation, i64], result_representation: dyn, effects: {may_fail: idx_mf, allocates: false}, ownership: {operands: [HeyIr.OWN_BORROW(), HeyIr.OWN_NONE()], result: HeyIr.OWN_BORROWED(), owner_operand: 0}}
     return {values: put(values, op.result, {...values[op.result], owner: recv_id}), op: HeyIr.operation(HeyIr.OP_BORROW_INDEX(), op.result, op.operands, {...op.attributes, physical: b_contract}, op.origin), step: 1, changed: true}
   elsif op.op == HeyIr.OP_INDEX() and op.result != nil and len(op.operands) == 2 and phys.result_representation == dyn and (values[op.operands[0]].representation == HeyIr.REP_OBJECT() or values[op.operands[0]].representation == dyn) and values[op.operands[1]].representation == s16 and own_box_view_ok?(function, values, op.operands[0], op.result, fn_facts_by_target)
     let recv_id = op.operands[0]
