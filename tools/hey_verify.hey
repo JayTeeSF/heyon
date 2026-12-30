@@ -70,6 +70,10 @@ private fn hv_find_root()
     if Files.file?(Files.join(p, 'stdlib/Version.hey'))
       return p
     end
+    let p3 = Files.dirname(p)
+    if Files.file?(Files.join(p3, 'stdlib/Version.hey'))
+      return p3
+    end
   end
   return Env.cwd()
 end
@@ -888,15 +892,27 @@ private fn hv_cmd_no_abort(args, root)
   return 0
 end
 
-private fn hv_forward_tool(root, tool_rel, rest_args)
+private fn hv_forward_tool(root, bin_name, tool_rel, rest_args)
   let launcher = hv_find_full_launcher(root)
   let pipe_bin = hv_find_pipeline(root)
   let stdlib_dir = Env.default('HEYON_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib')))
-  let tool_path = Files.join(root, tool_rel)
-  if !Files.file?(tool_path)
-    set tool_path = Files.join(Env.cwd(), tool_rel)
+  let cmd = []
+  let bundled = ''
+  for rel in ['libexec/hey/' + bin_name, 'build/' + bin_name]
+    let cand = Files.join(root, rel)
+    if len(bundled) == 0 and Files.file?(cand)
+      set bundled = cand
+    end
   end
-  let cmd = [launcher, tool_path]
+  if len(bundled) > 0
+    set cmd = [bundled]
+  else
+    let tool_path = Files.join(root, tool_rel)
+    if !Files.file?(tool_path)
+      set tool_path = Files.join(Env.cwd(), tool_rel)
+    end
+    set cmd = [launcher, tool_path]
+  end
   for a in rest_args
     set cmd = push(cmd, a)
   end
@@ -941,11 +957,11 @@ program
   elsif sub == 'no-abort'
     set rc = hv_cmd_no_abort(rest, root)
   elsif sub == 'prove'
-    set rc = hv_forward_tool(root, 'tools/hey_prove.hey', rest)
+    set rc = hv_forward_tool(root, 'hey-prove', 'tools/hey_prove.hey', rest)
   elsif sub == 'protocol'
-    set rc = hv_forward_tool(root, 'tools/hey_protocol_check.hey', rest)
+    set rc = hv_forward_tool(root, 'hey-protocol-check', 'tools/hey_protocol_check.hey', rest)
   elsif sub == 'harden'
-    set rc = hv_forward_tool(root, 'tools/hey_harden.hey', rest)
+    set rc = hv_forward_tool(root, 'hey-harden', 'tools/hey_harden.hey', rest)
   else
     warn 'heyon verify: unknown subcommand ' + sub + ' (expected contracts, lock, no-abort, prove, protocol, or harden)'
     Process.exit(2)

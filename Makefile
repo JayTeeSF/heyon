@@ -976,8 +976,20 @@ $(BUILD_DIR)/hey-audit: $(PRODUCT_TOOLS) tools/hey_audit.hey
 $(BUILD_DIR)/hey-native-gen: $(PRODUCT_TOOLS) tools/hey_native_generate.hey
 	./bin/heyon build --release tools/hey_native_generate.hey -o $@
 
+$(BUILD_DIR)/hey-verify: $(PRODUCT_TOOLS) tools/hey_verify.hey
+	./bin/heyon build --release tools/hey_verify.hey -o $@
+
+$(BUILD_DIR)/hey-prove: $(PRODUCT_TOOLS) tools/hey_prove.hey
+	./bin/heyon build --release tools/hey_prove.hey -o $@
+
+$(BUILD_DIR)/hey-protocol-check: $(PRODUCT_TOOLS) tools/hey_protocol_check.hey
+	./bin/heyon build --release tools/hey_protocol_check.hey -o $@
+
+$(BUILD_DIR)/hey-harden: $(PRODUCT_TOOLS) tools/hey_harden.hey
+	./bin/heyon build --release tools/hey_harden.hey -o $@
+
 # Slim hermetic Heyon codegen SDK (opt + llc + lld + prebuilt -O3 -DNDEBUG libhey_rt.a + ThinLTO bitcode archive + clean-room stubs; zero clang).
-dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/hey-toolchain $(BUILD_DIR)/hey-resolve $(BUILD_DIR)/hey-lsp $(BUILD_DIR)/hey-fix $(BUILD_DIR)/hey-rebrand $(BUILD_DIR)/hey-explain $(BUILD_DIR)/hey-audit $(BUILD_DIR)/hey-native-gen $(RELEASE_RUNTIME_ARCHIVE) $(RELEASE_THINLTO_ARCHIVE) $(RELEASE_THINLTO_META)
+dist-sdk-slim: $(PRODUCT_TOOLS) $(BUILD_DIR)/hey-toolchain $(BUILD_DIR)/hey-resolve $(BUILD_DIR)/hey-lsp $(BUILD_DIR)/hey-fix $(BUILD_DIR)/hey-rebrand $(BUILD_DIR)/hey-explain $(BUILD_DIR)/hey-audit $(BUILD_DIR)/hey-native-gen $(BUILD_DIR)/hey-verify $(BUILD_DIR)/hey-prove $(BUILD_DIR)/hey-protocol-check $(BUILD_DIR)/hey-harden $(RELEASE_RUNTIME_ARCHIVE) $(RELEASE_THINLTO_ARCHIVE) $(RELEASE_THINLTO_META)
 	$(BUILD_DIR)/heyon tools/hey_codegen_sdk.hey --target $(DIST_PLATFORM) --dest $(SLIM_DIST_DIR) --runtime-archive $(RELEASE_RUNTIME_ARCHIVE) --thinlto-archive $(RELEASE_THINLTO_ARCHIVE) --out-archive $(SLIM_DIST_DIR).tar.gz
 
 # Require a target-contained SDK: compiler tools/resources, target sysroot, and relocatable native libraries are supplied as explicit trees.
