@@ -1,0 +1,307 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:Packages.
+# Target stdlib/Packages.hey stays 100% untouched and annotation-free.
+
+import 'stdlib:Verify'
+import 'stdlib:Packages'
+
+private fn mk_ver(rec)
+  return Packages.semver(rec.major, rec.minor, rec.patch)
+end
+
+private fn mk_req(kind_idx, target_v)
+  if kind_idx == 0
+    return Packages.requirement('any', target_v)
+  elsif kind_idx == 1
+    return Packages.requirement('at_least', target_v)
+  elsif kind_idx == 2
+    return Packages.range_requirement(Packages.caret_range(target_v))
+  end
+  return Packages.requirement('exact', target_v)
+end
+
+private fn reverse_list(xs)
+  let out = []
+  let i = len(xs) - 1
+  while i >= 0
+    set out = push(out, xs[i])
+    set i = i - 1
+  end
+  return out
+end
+
+program
+  let ver_tuple_shape = Verify.t_record('SemverTuple', {
+    major: Verify.t_int_range(0, 5),
+    minor: Verify.t_int_range(0, 5),
+    patch: Verify.t_int_range(0, 5)
+  })
+
+  let semver_shape = Verify.t_record('Semver', {
+    kind: Verify.t_literal('semver'),
+    major: Verify.t_int_range(0, 999),
+    minor: Verify.t_int_range(0, 999),
+    patch: Verify.t_int_range(0, 999),
+    version: Verify.t_string_nonempty()
+  })
+
+  let result_shape = Verify.t_record('Result', {
+    ok: Verify.t_bool()
+  })
+
+  let sample_reg = Packages.registry([
+    Packages.manifest('alpha', '0.9.1', ['Alpha']),
+    Packages.manifest('alpha', '1.0.0', ['Alpha']),
+    Packages.manifest('alpha', '1.4.2', ['Alpha']),
+    Packages.manifest('alpha', '1.9.0', ['Alpha']),
+    Packages.manifest('alpha', '2.0.0', ['Alpha']),
+    Packages.manifest('beta', '9.9.9', ['Beta'])
+  ])
+
+  let items = [
+    # ---- L1 Contracts: stdlib:Packages ----
+    Verify.contract({
+      name: 'Packages.parse_semver accepts M.m.p strings and rejects malformed inputs',
+      given: [Verify.t_string()],
+      target: fn(a) return Packages.parse_semver(a[0]) end,
+      returns: result_shape,
+      ensures: fn(a, res)
+        if res.ok
+          return res.value.kind == 'semver' and res.value.version == a[0]
+        end
+        return res.code == 'invalid_semver'
+      end,
+      cases: [
+        ['0.0.0'],
+        ['1.2.3'],
+        ['12.34.56'],
+        ['1.2'],
+        ['1.2.3.4'],
+        ['invalid']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Packages.compare_versions agrees with semver equality and version_at_least?',
+      given: [semver_shape, semver_shape],
+      target: fn(a) return Packages.compare_versions(a[0], a[1]) end,
+      returns: Verify.t_int(),
+      ensures: fn(a, cmp)
+        let l = a[0]
+        let r = a[1]
+        let same = l.major == r.major and l.minor == r.minor and l.patch == r.patch
+        return ((cmp == 0) == same) and
+               ((cmp >= 0) == Packages.version_at_least?(l, r)) and
+               (cmp == 0 - Packages.compare_versions(r, l))
+      end,
+      cases: [
+        [Packages.semver(1, 2, 3), Packages.semver(1, 2, 3)],
+        [Packages.semver(1, 2, 3), Packages.semver(1, 2, 4)],
+        [Packages.semver(1, 3, 0), Packages.semver(1, 2, 9)],
+        [Packages.semver(2, 0, 0), Packages.semver(1, 9, 9)],
+        [Packages.semver(0, 1, 0), Packages.semver(0, 2, 0)]
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Packages.caret_range creates half-open range containing lower bound and excluding upper bound',
+      given: [semver_shape],
+      target: fn(a) return Packages.caret_range(a[0]) end,
+      returns: Verify.t_record('VersionRange', {
+        kind: Verify.t_literal('package_version_range'),
+        minimum: semver_shape,
+        maximum_exclusive: semver_shape
+      }),
+      ensures: fn(a, rng)
+        return Packages.range_matches?(rng, a[0]) == true and
+               Packages.range_matches?(rng, rng.maximum_exclusive) == false and
+               Packages.compare_versions(rng.minimum, rng.maximum_exclusive) < 0
+      end,
+      cases: [
+        [Packages.semver(0, 0, 1)],
+        [Packages.semver(0, 2, 3)],
+        [Packages.semver(1, 4, 0)],
+        [Packages.semver(3, 0, 5)]
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Packages.resolve_best picks maximal matching manifest or returns package_missing',
+      given: [Verify.t_any(), Verify.t_record('Dependency', {
+        kind: Verify.t_literal('dependency'),
+        name: Verify.t_string_nonempty(),
+        requirement: Verify.t_any()
+      })],
+      target: fn(a) return Packages.resolve_best(a[0], a[1]) end,
+      returns: result_shape,
+      ensures: fn(a, res)
+        let dep = a[1]
+        if dep.name == 'gamma'
+          return !res.ok and res.code == 'package_missing'
+        end
+        if !res.ok
+          return false
+        end
+        let m = res.value
+        if m.name != dep.name
+          return false
+        end
+        if type(dep.requirement) == 'object'
+          let pv = Packages.parse_semver(m.version)
+          return pv.ok and Packages.requirement_matches_v2?(dep.requirement, pv.value)
+        end
+        return true
+      end,
+      cases: [
+        [sample_reg, Packages.dependency('alpha', '=1.4.2')],
+        [sample_reg, Packages.dependency('alpha', '1.0.0')],
+        [sample_reg, Packages.dependency('alpha', Packages.requirement('any', Packages.semver(0, 0, 0)))],
+        [sample_reg, Packages.dependency('alpha', Packages.requirement('at_least', Packages.semver(1, 5, 0)))],
+        [sample_reg, Packages.dependency('alpha', Packages.range_requirement(Packages.caret_range(Packages.semver(1, 0, 0))))],
+        [sample_reg, Packages.dependency('gamma', Packages.requirement('any', Packages.semver(0, 0, 0)))]
+      ]
+    }),
+
+    # ---- L2 Property Laws: stdlib:Packages ----
+    Verify.law({
+      name: 'Packages.semver and parse_semver round-trip cleanly',
+      given: [Verify.t_int_range(0, 50), Verify.t_int_range(0, 50), Verify.t_int_range(0, 50)],
+      expect: fn(a)
+        let sv = Packages.semver(a[0], a[1], a[2])
+        let parsed = Packages.parse_semver(sv.version)
+        return parsed.ok and
+               Packages.compare_versions(parsed.value, sv) == 0 and
+               parsed.value.version == sv.version
+      end
+    }),
+
+    Verify.law({
+      name: 'Packages.compare_versions satisfies reflexivity, antisymmetry, and version_at_least? duality',
+      given: [ver_tuple_shape, ver_tuple_shape],
+      expect: fn(a)
+        let x = mk_ver(a[0])
+        let y = mk_ver(a[1])
+        let xy = Packages.compare_versions(x, y)
+        let yx = Packages.compare_versions(y, x)
+        let eq_fields = x.major == y.major and x.minor == y.minor and x.patch == y.patch
+        return Packages.compare_versions(x, x) == 0 and
+               Packages.compare_versions(y, y) == 0 and
+               xy == 0 - yx and
+               ((xy == 0) == eq_fields) and
+               (Packages.version_at_least?(x, y) == (xy >= 0))
+      end
+    }),
+
+    Verify.law({
+      name: 'Packages.compare_versions satisfies transitivity (strict and non-strict total order)',
+      given: [ver_tuple_shape, ver_tuple_shape, ver_tuple_shape],
+      where: fn(a)
+        let x = mk_ver(a[0])
+        let y = mk_ver(a[1])
+        let z = mk_ver(a[2])
+        return Packages.compare_versions(x, y) <= 0 and Packages.compare_versions(y, z) <= 0
+      end,
+      expect: fn(a)
+        let x = mk_ver(a[0])
+        let y = mk_ver(a[1])
+        let z = mk_ver(a[2])
+        let xy = Packages.compare_versions(x, y)
+        let yz = Packages.compare_versions(y, z)
+        let xz = Packages.compare_versions(x, z)
+        if !(xz <= 0)
+          return false
+        end
+        if (xy < 0 or yz < 0) and !(xz < 0)
+          return false
+        end
+        if xy == 0 and yz == 0 and xz != 0
+          return false
+        end
+        return true
+      end
+    }),
+
+    Verify.law({
+      name: 'Packages.caret_range enforces half-open [min, max_exclusive) bounds',
+      given: [ver_tuple_shape, ver_tuple_shape],
+      expect: fn(a)
+        let base = mk_ver(a[0])
+        let cand = mk_ver(a[1])
+        let rng = Packages.caret_range(base)
+        let in_rng = Packages.range_matches?(rng, cand)
+        let expected = Packages.compare_versions(cand, rng.minimum) >= 0 and
+                       Packages.compare_versions(cand, rng.maximum_exclusive) < 0
+        return Packages.range_matches?(rng, base) == true and
+               Packages.range_matches?(rng, rng.maximum_exclusive) == false and
+               in_rng == expected
+      end
+    }),
+
+    Verify.law({
+      name: 'Packages.resolve_best satisfies constraint, picks maximal version, and is deterministic across registry order',
+      given: [Verify.t_array(ver_tuple_shape, 1, 6), ver_tuple_shape, Verify.t_int_range(0, 3)],
+      expect: fn(a)
+        let raw_vers = a[0]
+        let target_v = mk_ver(a[1])
+        let req = mk_req(a[2], target_v)
+
+        let manifests_fwd = [Packages.manifest('other_pkg', '9.9.9', ['Other'])]
+        let cand_vers = []
+        for rv in raw_vers
+          let sv = mk_ver(rv)
+          set cand_vers = push(cand_vers, sv)
+          set manifests_fwd = push(manifests_fwd, Packages.manifest('alpha', sv.version, ['Alpha']))
+        end
+        let manifests_rev = reverse_list(manifests_fwd)
+
+        let reg_fwd = Packages.registry(manifests_fwd)
+        let reg_rev = Packages.registry(manifests_rev)
+        let dep = Packages.dependency('alpha', req)
+
+        let res1 = Packages.resolve_best(reg_fwd, dep)
+        let res2 = Packages.resolve_best(reg_rev, dep)
+
+        # 1. Determinism (independent of manifest insertion order)
+        if res1.ok != res2.ok
+          return false
+        end
+
+        let any_match = false
+        for cv in cand_vers
+          if Packages.requirement_matches_v2?(req, cv)
+            set any_match = true
+          end
+        end
+
+        # 2. Completeness (missing iff no candidate matches)
+        if !any_match
+          return !res1.ok and res1.code == 'package_missing'
+        end
+        if !res1.ok
+          return false
+        end
+        if res1.value.version != res2.value.version or res1.value.name != 'alpha'
+          return false
+        end
+
+        # 3. Constraint satisfaction and maximality over all matching candidates
+        let parsed_best = Packages.parse_semver(res1.value.version)
+        if !parsed_best.ok
+          return false
+        end
+        let best_v = parsed_best.value
+        if !Packages.requirement_matches_v2?(req, best_v)
+          return false
+        end
+        for cv2 in cand_vers
+          if Packages.requirement_matches_v2?(req, cv2)
+            if Packages.compare_versions(best_v, cv2) < 0
+              return false
+            end
+          end
+        end
+        return true
+      end
+    })
+  ]
+  Verify.run_suite('stdlib:Packages', items)
+end

@@ -1,0 +1,293 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:Crypto, stdlib:Files (path helpers), and stdlib:Path.
+# Target stdlib modules stay 100% untouched and annotation-free.
+
+import 'stdlib:Verify'
+import 'stdlib:Crypto'
+import 'stdlib:Files'
+import 'stdlib:Path'
+import 'stdlib:Text'
+
+private fn is_lower_hex64?(s)
+  if type(s) != 'string' or len(s) != 64
+    return false
+  end
+  let i = 0
+  while i < 64
+    let b = Text.byte_at(s, i)
+    let ok_digit = b >= 48 and b <= 57
+    let ok_hex = b >= 97 and b <= 102
+    if !ok_digit and !ok_hex
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn has_no_sep?(s)
+  return !Text.contains?(s, '/') and !Text.contains?(s, "\\")
+end
+
+program
+  let hex64_shape = Verify.t_predicate('LowerHex64', is_lower_hex64?)
+
+  let items = [
+    # ---- L1 Contracts: stdlib:Crypto ----
+    Verify.contract({
+      name: 'Crypto.sha256_text returns 64-char lowercase hex matching NIST vectors',
+      given: [Verify.t_string()],
+      target: fn(a) return Crypto.sha256_text(a[0]) end,
+      returns: hex64_shape,
+      ensures: fn(a, digest)
+        if a[0] == '' and digest != 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+          return false
+        end
+        if a[0] == 'abc' and digest != 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+          return false
+        end
+        return digest == Crypto.sha256_text(a[0])
+      end,
+      cases: [
+        [''],
+        ['abc'],
+        ['heyon formal verification']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Crypto.constant_time_equal? matches exact string equality',
+      given: [Verify.t_string(), Verify.t_string()],
+      target: fn(a) return Crypto.constant_time_equal?(a[0], a[1]) end,
+      returns: Verify.t_bool(),
+      ensures: fn(a, eq)
+        return eq == (a[0] == a[1])
+      end,
+      cases: [
+        ['', ''],
+        ['secret-token', 'secret-token'],
+        ['secret-token', 'secret-tokeN'],
+        ['short', 'longer'],
+        ['a', '']
+      ]
+    }),
+
+    # ---- L1 Contracts: stdlib:Files path helpers ----
+    Verify.contract({
+      name: 'Files.basename extracts leaf segment without slash',
+      given: [Verify.t_string()],
+      target: fn(a) return Files.basename(a[0]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, base)
+        return !Text.contains?(base, '/') and Text.ends_with?(a[0], base)
+      end,
+      cases: [
+        ['/usr/local/bin/heyon'],
+        ['plain.hey'],
+        ['/root'],
+        ['/a/b/'],
+        ['']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Files.dirname returns parent directory or dot/root',
+      given: [Verify.t_string()],
+      target: fn(a) return Files.dirname(a[0]) end,
+      returns: Verify.t_string_nonempty(),
+      ensures: fn(a, dir)
+        if !Text.contains?(a[0], '/')
+          return dir == '.'
+        end
+        return dir == '/' or Text.starts_with?(a[0], dir)
+      end,
+      cases: [
+        ['/usr/local/bin/heyon'],
+        ['plain.hey'],
+        ['/root'],
+        ['a/b/c.hey'],
+        ['']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Files.join combines directory and leaf with absolute override',
+      given: [Verify.t_string(), Verify.t_string()],
+      target: fn(a) return Files.join(a[0], a[1]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, joined)
+        let dir = a[0]
+        let leaf = a[1]
+        if len(leaf) > 0 and Text.starts_with?(leaf, '/')
+          return joined == leaf
+        end
+        if len(dir) == 0
+          return joined == leaf
+        end
+        return Text.starts_with?(joined, dir) and Text.ends_with?(joined, leaf)
+      end,
+      cases: [
+        ['/usr/local', 'bin'],
+        ['/usr/local/', 'bin'],
+        ['', 'rel/file.hey'],
+        ['/ignored/base', '/abs/target.hey'],
+        ['dir', 'leaf.hey']
+      ]
+    }),
+
+    # ---- L1 Contracts: stdlib:Path ----
+    Verify.contract({
+      name: 'Path.basename normalizes trailing slashes',
+      given: [Verify.t_string()],
+      target: fn(a) return Path.basename(a[0]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, base)
+        if a[0] == ''
+          return base == ''
+        end
+        if a[0] == '/' or a[0] == '///'
+          return base == '/'
+        end
+        return len(base) > 0 and !Text.contains?(base, '/')
+      end,
+      cases: [
+        ['/usr/local/bin/heyon'],
+        ['/usr/local/bin/'],
+        ['/'],
+        ['///'],
+        [''],
+        ['leaf.hey']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Path.dirname normalizes trailing and repeated slashes',
+      given: [Verify.t_string()],
+      target: fn(a) return Path.dirname(a[0]) end,
+      returns: Verify.t_string_nonempty(),
+      ensures: fn(a, dir)
+        if a[0] == '' or !Text.contains?(a[0], '/')
+          return dir == '.'
+        end
+        return len(dir) >= 1
+      end,
+      cases: [
+        ['/usr/local/bin/heyon'],
+        ['/usr/local//bin/'],
+        ['/'],
+        [''],
+        ['leaf.hey']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Path.extname returns leading-dot extension or empty string',
+      given: [Verify.t_string()],
+      target: fn(a) return Path.extname(a[0]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, ext)
+        if ext == ''
+          return true
+        end
+        return Text.starts_with?(ext, '.') and len(ext) > 1 and !Text.contains?(ext, '/')
+      end,
+      cases: [
+        ['module.hey'],
+        ['/a/b/archive.tar.gz'],
+        ['.gitignore'],
+        ['Makefile'],
+        ['trailing.']
+      ]
+    }),
+
+    # ---- L2 Property Laws: stdlib:Crypto ----
+    Verify.law({
+      name: 'Crypto.sha256_text is deterministic and always 64 lowercase hex characters',
+      given: [Verify.t_string()],
+      expect: fn(a)
+        let s = a[0]
+        let h1 = Crypto.sha256_text(s)
+        let h2 = Crypto.sha256_text(s)
+        return is_lower_hex64?(h1) and h1 == h2
+      end
+    }),
+
+    Verify.law({
+      name: 'Crypto.sha256_text distinguishes appended suffix perturbation',
+      given: [Verify.t_string()],
+      expect: fn(a)
+        let s = a[0]
+        return Crypto.sha256_text(s) != Crypto.sha256_text(s + '!')
+      end
+    }),
+
+    Verify.law({
+      name: 'Crypto.constant_time_equal? is reflexive, symmetric, and agrees with ==',
+      given: [Verify.t_string(), Verify.t_string()],
+      expect: fn(a)
+        let x = a[0]
+        let y = a[1]
+        return Crypto.constant_time_equal?(x, x) == true and
+               Crypto.constant_time_equal?(y, y) == true and
+               Crypto.constant_time_equal?(x, y) == Crypto.constant_time_equal?(y, x) and
+               Crypto.constant_time_equal?(x, y) == (x == y)
+      end
+    }),
+
+    # ---- L2 Property Laws: stdlib:Files path helpers ----
+    Verify.law({
+      name: 'Files.join, dirname, and basename satisfy round-trip and identity laws',
+      given: [Verify.t_string_nonempty(), Verify.t_string_nonempty()],
+      where: fn(a) return has_no_sep?(a[0]) and has_no_sep?(a[1]) end,
+      expect: fn(a)
+        let dir = '/' + a[0]
+        let leaf = a[1]
+        let joined = Files.join(dir, leaf)
+        return Files.dirname(joined) == dir and
+               Files.basename(joined) == leaf and
+               Files.join(Files.dirname(joined), Files.basename(joined)) == joined and
+               Files.join(dir + '/', leaf) == joined and
+               Files.join('', leaf) == leaf and
+               Files.join(dir, '/' + leaf) == '/' + leaf
+      end
+    }),
+
+    # ---- L2 Property Laws: stdlib:Path ----
+    Verify.law({
+      name: 'Path.join_all, join, dirname, and basename satisfy round-trip and trailing-slash invariance',
+      given: [Verify.t_string_nonempty(), Verify.t_string_nonempty(), Verify.t_string_nonempty()],
+      where: fn(a) return has_no_sep?(a[0]) and has_no_sep?(a[1]) and has_no_sep?(a[2]) end,
+      expect: fn(a)
+        let root_seg = '/' + a[0]
+        let mid_seg = a[1]
+        let leaf = a[2]
+        let full = Path.join_all([root_seg, mid_seg, leaf])
+        let parent = root_seg + '/' + mid_seg
+        return Path.basename(full) == leaf and
+               Path.basename(full + '/') == leaf and
+               Path.dirname(full) == parent and
+               Path.dirname(full + '/') == parent and
+               Path.join(Path.dirname(full), Path.basename(full)) == full and
+               Path.join(parent, '') == parent and
+               Path.join('', leaf) == leaf and
+               Path.join(parent, '/' + leaf) == '/' + leaf
+      end
+    }),
+
+    Verify.law({
+      name: 'Path.extname extracts final dot suffix and ignores leading dotfiles',
+      given: [Verify.t_string_nonempty(), Verify.t_string_nonempty()],
+      where: fn(a)
+        return has_no_sep?(a[0]) and has_no_sep?(a[1]) and
+               !Text.contains?(a[0], '.') and !Text.contains?(a[1], '.')
+      end,
+      expect: fn(a)
+        let stem = a[0]
+        let ext = a[1]
+        return Path.extname('/dir/' + stem + '.' + ext) == '.' + ext and
+               Path.extname('/dir/' + stem) == '' and
+               Path.extname('/dir/.' + ext) == ''
+      end
+    })
+  ]
+  Verify.run_suite('stdlib:Crypto+Files+Path', items)
+end

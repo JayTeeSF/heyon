@@ -1,0 +1,969 @@
+# Graduated Formal Verification runtime & property-testing engine for Heyon sidecar contracts (L1 & L2).
+# Keeps target .hey source files 100% untouched and annotation-free (Decision D79-a, spec 1037).
+#
+# Provides:
+#   - Structural record/value shapes (one shape powers L1 runtime checking AND L2 generation/shrinking)
+#   - L1 executable contracts with caller vs callee blame (given/requires -> caller; returns/ensures -> callee)
+#   - L2 deterministic seeded property laws with vacuity detection and minimal-counterexample shrinking
+#   - Anti-gaming axiom ledger (Verify.assume) downgrading receipts whenever assumptions are present
+#   - Structured suite runner emitting human output or heyon-verify-receipt-v1 JSON
+
+import 'stdlib:Env'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+# ---- Deterministic PRNG (62-bit positive SplitMix-style LCG, pure i64-safe arithmetic) ----
+
+private fn v_prng_step(state)
+  # Park-Miller / Knuth-style 61-bit safe multiplier keeping intermediates within i64
+  # Uses Mersenne prime modulus 2147483647 (2^31 - 1) combined across two streams for 62-bit period
+  let s1 = state.s1
+  let s2 = state.s2
+  let q1 = s1 / 53668
+  let r1 = s1 % 53668
+  let n1 = 40014 * r1 - 12211 * q1
+  if n1 <= 0
+    set n1 = n1 + 2147483563
+  end
+  let q2 = s2 / 52774
+  let r2 = s2 % 52774
+  let n2 = 40692 * r2 - 3791 * q2
+  if n2 <= 0
+    set n2 = n2 + 2147483399
+  end
+  let z = n1 - n2
+  if z < 1
+    set z = z + 2147483562
+  end
+  return {rng: {s1: n1, s2: n2}, val: z}
+end
+
+private fn v_rng_make(seed)
+  let s = seed
+  if s < 0
+    set s = 0 - s
+  end
+  let s1 = (s % 2147483562) + 1
+  let s2 = ((s / 2147483562 + s * 17 + 12345) % 2147483398) + 1
+  # Warm up 3 steps so adjacent seeds diverge cleanly
+  let r0 = v_prng_step({s1: s1, s2: s2})
+  let r1 = v_prng_step(r0.rng)
+  let r2 = v_prng_step(r1.rng)
+  return r2.rng
+end
+
+private fn v_rng_range(rng, lo, hi)
+  if hi <= lo
+    return {rng: rng, val: lo}
+  end
+  let span = hi - lo + 1
+  let step = v_prng_step(rng)
+  let off = step.val % span
+  if off < 0
+    set off = off + span
+  end
+  return {rng: step.rng, val: lo + off}
+end
+
+private fn v_rng_bool(rng)
+  let step = v_prng_step(rng)
+  return {rng: step.rng, val: (step.val % 2) == 0}
+end
+
+# ---- Shape Validation (L1) ----
+
+private fn v_ok()
+  return {ok: true, path: '', message: ''}
+end
+
+private fn v_err(path, message)
+  return {ok: false, path: path, message: message}
+end
+
+private fn v_join_path(base, seg)
+  if len(base) == 0
+    return seg
+  end
+  return base + seg
+end
+
+private fn v_is_int?(val)
+  let t = type(val)
+  return t == 'int' or t == 'integer' or t == 'bigint'
+end
+
+private fn v_check_shape_at(shape, val, path)
+  if shape == nil or type(shape) != 'object' or !has?(shape, 'kind')
+    return v_ok()
+  end
+  let k = shape.kind
+  if k == 'any'
+    return v_ok()
+  elsif k == 'nil'
+    if val == nil
+      return v_ok()
+    end
+    return v_err(path, 'expected nil, got ' + type(val))
+  elsif k == 'bool'
+    if type(val) == 'boolean'
+      return v_ok()
+    end
+    return v_err(path, 'expected boolean, got ' + type(val))
+  elsif k == 'int'
+    if v_is_int?(val)
+      return v_ok()
+    end
+    return v_err(path, 'expected integer, got ' + type(val))
+  elsif k == 'int_range'
+    if !v_is_int?(val)
+      return v_err(path, 'expected integer in [' + to_s(shape.lo) + ', ' + to_s(shape.hi) + '], got ' + type(val))
+    end
+    if shape.lo != nil and val < shape.lo
+      return v_err(path, 'integer ' + to_s(val) + ' < min ' + to_s(shape.lo))
+    end
+    if shape.hi != nil and val > shape.hi
+      return v_err(path, 'integer ' + to_s(val) + ' > max ' + to_s(shape.hi))
+    end
+    return v_ok()
+  elsif k == 'string'
+    if type(val) != 'string'
+      return v_err(path, 'expected string, got ' + type(val))
+    end
+    if shape.min_len != nil and len(val) < shape.min_len
+      return v_err(path, 'string length ' + to_s(len(val)) + ' < min ' + to_s(shape.min_len))
+    end
+    if shape.max_len != nil and len(val) > shape.max_len
+      return v_err(path, 'string length ' + to_s(len(val)) + ' > max ' + to_s(shape.max_len))
+    end
+    return v_ok()
+  elsif k == 'literal'
+    if val == shape.value
+      return v_ok()
+    end
+    return v_err(path, 'expected literal ' + to_s(shape.value) + ', got ' + to_s(val))
+  elsif k == 'optional'
+    if val == nil
+      return v_ok()
+    end
+    return v_check_shape_at(shape.inner, val, path)
+  elsif k == 'one_of'
+    for sub in shape.options
+      let r = v_check_shape_at(sub, val, path)
+      if r.ok
+        return v_ok()
+      end
+    end
+    return v_err(path, 'value did not match any option in ' + shape.name)
+  elsif k == 'array'
+    if type(val) != 'array'
+      return v_err(path, 'expected array, got ' + type(val))
+    end
+    if shape.min_len != nil and len(val) < shape.min_len
+      return v_err(path, 'array length ' + to_s(len(val)) + ' < min ' + to_s(shape.min_len))
+    end
+    if shape.max_len != nil and len(val) > shape.max_len
+      return v_err(path, 'array length ' + to_s(len(val)) + ' > max ' + to_s(shape.max_len))
+    end
+    let i = 0
+    while i < len(val)
+      let elem_res = v_check_shape_at(shape.elem, val[i], v_join_path(path, '[' + to_s(i) + ']'))
+      if !elem_res.ok
+        return elem_res
+      end
+      set i = i + 1
+    end
+    return v_ok()
+  elsif k == 'record'
+    if type(val) != 'object'
+      return v_err(path, 'expected record/object for shape ' + shape.name + ', got ' + type(val))
+    end
+    let field_keys = keys(shape.fields)
+    for fk in field_keys
+      let fspec = get(shape.fields, fk)
+      let opt_field = type(fspec) == 'object' and has?(fspec, 'kind') and fspec.kind == 'optional'
+      if !has?(val, fk)
+        if !opt_field
+          return v_err(v_join_path(path, '.' + fk), 'missing required field ' + fk + ' on shape ' + shape.name)
+        end
+      else
+        let fres = v_check_shape_at(fspec, get(val, fk), v_join_path(path, '.' + fk))
+        if !fres.ok
+          return fres
+        end
+      end
+    end
+    if shape.exact == true
+      let vkeys = keys(val)
+      for vk in vkeys
+        if !has?(shape.fields, vk)
+          return v_err(v_join_path(path, '.' + vk), 'unexpected extra field ' + vk + ' on exact shape ' + shape.name)
+        end
+      end
+    end
+    if shape.invariant != nil
+      let inv_ok = shape.invariant(val)
+      if !inv_ok
+        return v_err(path, 'shape invariant failed for ' + shape.name)
+      end
+    end
+    return v_ok()
+  elsif k == 'predicate'
+    if shape.pred(val)
+      return v_ok()
+    end
+    return v_err(path, 'predicate failed for shape ' + shape.name)
+  end
+  return v_ok()
+end
+
+# ---- Deterministic Shape Generators (L2) ----
+
+private fn v_gen_ascii_string(rng, min_l, max_l)
+  let alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- '
+  let alen = len(alphabet)
+  let rlen = v_rng_range(rng, min_l, max_l)
+  let cur_rng = rlen.rng
+  let n = rlen.val
+  let parts = []
+  let i = 0
+  while i < n
+    let rc = v_rng_range(cur_rng, 0, alen - 1)
+    set cur_rng = rc.rng
+    set parts = push(parts, slice(alphabet, rc.val, 1))
+    set i = i + 1
+  end
+  return {rng: cur_rng, val: Text.join(parts, '')}
+end
+
+private fn v_gen_shape(shape, rng, size)
+  if shape == nil or type(shape) != 'object' or !has?(shape, 'kind')
+    return {rng: rng, val: nil}
+  end
+  let k = shape.kind
+  if k == 'nil'
+    return {rng: rng, val: nil}
+  elsif k == 'bool'
+    return v_rng_bool(rng)
+  elsif k == 'literal'
+    return {rng: rng, val: shape.value}
+  elsif k == 'int'
+    # Mix edge values (0, 1, -1, size boundaries) with random range
+    let edge_pick = v_rng_range(rng, 0, 9)
+    if edge_pick.val == 0
+      return {rng: edge_pick.rng, val: 0}
+    elsif edge_pick.val == 1
+      return {rng: edge_pick.rng, val: 1}
+    elsif edge_pick.val == 2
+      return {rng: edge_pick.rng, val: -1}
+    end
+    let bound = size * 10 + 10
+    return v_rng_range(edge_pick.rng, 0 - bound, bound)
+  elsif k == 'int_range'
+    let lo = shape.lo
+    let hi = shape.hi
+    if lo == nil
+      set lo = 0 - (size * 10 + 10)
+    end
+    if hi == nil
+      set hi = size * 10 + 10
+    end
+    if hi < lo
+      set hi = lo
+    end
+    # Cap enormous ranges (e.g., i64 full range) while still exercising lo/hi edges
+    let edge_pick = v_rng_range(rng, 0, 11)
+    if edge_pick.val == 0
+      return {rng: edge_pick.rng, val: lo}
+    elsif edge_pick.val == 1
+      return {rng: edge_pick.rng, val: hi}
+    elsif edge_pick.val == 2 and lo <= 0 and hi >= 0
+      return {rng: edge_pick.rng, val: 0}
+    end
+    let eff_lo = lo
+    let eff_hi = hi
+    if eff_hi - eff_lo > 2000000
+      let center = 0
+      if lo > 0
+        set center = lo + 500
+      elsif hi < 0
+        set center = hi - 500
+      end
+      set eff_lo = center - 500
+      set eff_hi = center + 500
+      if eff_lo < lo
+        set eff_lo = lo
+      end
+      if eff_hi > hi
+        set eff_hi = hi
+      end
+    end
+    return v_rng_range(edge_pick.rng, eff_lo, eff_hi)
+  elsif k == 'string'
+    let min_l = 0
+    if shape.min_len != nil
+      set min_l = shape.min_len
+    end
+    let max_l = min_l + size + 4
+    if shape.max_len != nil and shape.max_len < max_l
+      set max_l = shape.max_len
+    end
+    if max_l < min_l
+      set max_l = min_l
+    end
+    return v_gen_ascii_string(rng, min_l, max_l)
+  elsif k == 'optional'
+    let coin = v_rng_range(rng, 0, 3)
+    if coin.val == 0
+      return {rng: coin.rng, val: nil}
+    end
+    return v_gen_shape(shape.inner, coin.rng, size)
+  elsif k == 'one_of'
+    let n = len(shape.options)
+    if n == 0
+      return {rng: rng, val: nil}
+    end
+    let idx = v_rng_range(rng, 0, n - 1)
+    let sub_size = size / 2
+    return v_gen_shape(shape.options[idx.val], idx.rng, sub_size)
+  elsif k == 'array'
+    let min_l = 0
+    if shape.min_len != nil
+      set min_l = shape.min_len
+    end
+    let max_l = min_l + size
+    if max_l > min_l + 8
+      set max_l = min_l + 8
+    end
+    if shape.max_len != nil and shape.max_len < max_l
+      set max_l = shape.max_len
+    end
+    if max_l < min_l
+      set max_l = min_l
+    end
+    let rlen = v_rng_range(rng, min_l, max_l)
+    let cur_rng = rlen.rng
+    let out = []
+    let i = 0
+    let sub_size = size / 2
+    while i < rlen.val
+      let ge = v_gen_shape(shape.elem, cur_rng, sub_size)
+      set cur_rng = ge.rng
+      set out = push(out, ge.val)
+      set i = i + 1
+    end
+    return {rng: cur_rng, val: out}
+  elsif k == 'record'
+    if has?(shape, 'generator') and shape.generator != nil
+      return shape.generator(rng, size)
+    end
+    let attempt = 0
+    let cur_rng = rng
+    while attempt < 32
+      let rec = {}
+      let fkeys = keys(shape.fields)
+      let sub_size = size / 2
+      for fk in fkeys
+        let fspec = get(shape.fields, fk)
+        let gv = v_gen_shape(fspec, cur_rng, sub_size)
+        set cur_rng = gv.rng
+        set rec = put(rec, fk, gv.val)
+      end
+      if shape.invariant == nil or shape.invariant(rec)
+        return {rng: cur_rng, val: rec}
+      end
+      set attempt = attempt + 1
+    end
+    # Return last candidate even if invariant failed; caller checks validity
+    let rec2 = {}
+    let fkeys2 = keys(shape.fields)
+    for fk2 in fkeys2
+      let gv2 = v_gen_shape(get(shape.fields, fk2), cur_rng, 2)
+      set cur_rng = gv2.rng
+      set rec2 = put(rec2, fk2, gv2.val)
+    end
+    return {rng: cur_rng, val: rec2}
+  elsif k == 'any'
+    let choice = v_rng_range(rng, 0, 3)
+    if choice.val == 0
+      return {rng: choice.rng, val: nil}
+    elsif choice.val == 1
+      return v_rng_bool(choice.rng)
+    elsif choice.val == 2
+      return v_rng_range(choice.rng, -20, 20)
+    end
+    return v_gen_ascii_string(choice.rng, 0, 6)
+  end
+  return {rng: rng, val: nil}
+end
+
+# ---- Deterministic Shrinking (L2 minimal counterexamples) ----
+
+private fn v_shrink_int(n)
+  let cands = []
+  if n == 0
+    return cands
+  end
+  set cands = push(cands, 0)
+  if n < 0
+    set cands = push(cands, 0 - n)
+  end
+  let half = n / 2
+  if half != n and half != 0
+    set cands = push(cands, half)
+  end
+  if n > 0
+    set cands = push(cands, n - 1)
+  else
+    set cands = push(cands, n + 1)
+  end
+  return cands
+end
+
+private fn v_shrink_shape(shape, val)
+  let out = []
+  if shape == nil or type(shape) != 'object' or !has?(shape, 'kind')
+    return out
+  end
+  let k = shape.kind
+  if k == 'int' or k == 'int_range'
+    if !v_is_int?(val)
+      return out
+    end
+    for c in v_shrink_int(val)
+      let ok_c = v_check_shape_at(shape, c, '')
+      if ok_c.ok and c != val
+        set out = push(out, c)
+      end
+    end
+    return out
+  elsif k == 'bool'
+    if val == true
+      return [false]
+    end
+    return out
+  elsif k == 'string'
+    if type(val) != 'string' or len(val) == 0
+      return out
+    end
+    let n = len(val)
+    let c0 = ''
+    if v_check_shape_at(shape, c0, '').ok and c0 != val
+      set out = push(out, c0)
+    end
+    if n > 1
+      let half = slice(val, 0, n / 2)
+      if v_check_shape_at(shape, half, '').ok and half != val
+        set out = push(out, half)
+      end
+      let drop_last = slice(val, 0, n - 1)
+      if v_check_shape_at(shape, drop_last, '').ok and drop_last != val
+        set out = push(out, drop_last)
+      end
+    end
+    return out
+  elsif k == 'array'
+    if type(val) != 'array' or len(val) == 0
+      return out
+    end
+    let n = len(val)
+    if v_check_shape_at(shape, [], '').ok and n > 0
+      set out = push(out, [])
+    end
+    if n > 1
+      let trimmed = slice(val, 0, n - 1)
+      if v_check_shape_at(shape, trimmed, '').ok
+        set out = push(out, trimmed)
+      end
+      let tail = slice(val, 1, n - 1)
+      if v_check_shape_at(shape, tail, '').ok
+        set out = push(out, tail)
+      end
+    end
+    # Shrink individual elements
+    let i = 0
+    while i < n and len(out) < 12
+      for ec in v_shrink_shape(shape.elem, val[i])
+        let repl = put(val, i, ec)
+        if v_check_shape_at(shape, repl, '').ok
+          set out = push(out, repl)
+        end
+      end
+      set i = i + 1
+    end
+    return out
+  elsif k == 'optional'
+    if val != nil
+      set out = push(out, nil)
+      for sc in v_shrink_shape(shape.inner, val)
+        set out = push(out, sc)
+      end
+    end
+    return out
+  elsif k == 'record'
+    if type(val) != 'object'
+      return out
+    end
+    let fkeys = keys(shape.fields)
+    for fk in fkeys
+      if has?(val, fk)
+        let fspec = get(shape.fields, fk)
+        for fc in v_shrink_shape(fspec, get(val, fk))
+          let next_rec = put(val, fk, fc)
+          if v_check_shape_at(shape, next_rec, '').ok
+            set out = push(out, next_rec)
+          end
+        end
+      end
+    end
+    return out
+  end
+  return out
+end
+
+private fn v_shrink_args(shapes, args, where_fn, expect_fn)
+  let best = args
+  let steps = 0
+  let improved = true
+  while improved and steps < 40
+    set improved = false
+    let i = 0
+    while i < len(shapes) and !improved
+      let cands = v_shrink_shape(shapes[i], best[i])
+      for c in cands
+        let trial = put(best, i, c)
+        let pass_where = true
+        if where_fn != nil
+          set pass_where = where_fn(trial) == true
+        end
+        if pass_where
+          let holds = expect_fn(trial) == true
+          if !holds
+            set best = trial
+            set improved = true
+            set steps = steps + 1
+            break
+          end
+        end
+      end
+      set i = i + 1
+    end
+  end
+  return {minimal: best, shrink_steps: steps}
+end
+
+private fn v_format_val(v)
+  if type(v) == 'string'
+    return '"' + v + '"'
+  elsif type(v) == 'array' or type(v) == 'object'
+    return Json.encode(v)
+  end
+  return to_s(v)
+end
+
+private fn v_parse_env_int(name, fallback)
+  let raw = Env.default(name, '')
+  if len(raw) == 0
+    return fallback
+  end
+  let i = 0
+  let neg = false
+  if Text.byte_at(raw, 0) == 45
+    set neg = true
+    set i = 1
+  end
+  if i >= len(raw)
+    return fallback
+  end
+  let acc = 0
+  while i < len(raw)
+    let b = Text.byte_at(raw, i)
+    if b < 48 or b > 57
+      return fallback
+    end
+    set acc = acc * 10 + (b - 48)
+    set i = i + 1
+  end
+  if neg
+    return 0 - acc
+  end
+  return acc
+end
+
+# ---- Contract & Law Execution ----
+
+private fn v_run_contract_item(item)
+  let cases = item.cases
+  let passed = 0
+  let idx = 0
+  while idx < len(cases)
+    let args = cases[idx]
+    # 1. Check given input shapes (caller blame)
+    if has?(item, 'given') and item.given != nil
+      if len(args) != len(item.given)
+        return {
+          kind: 'contract',
+          name: item.name,
+          level: 'L1',
+          status: 'failed',
+          blame: 'caller',
+          case_index: idx,
+          input: v_format_val(args),
+          message: 'arity mismatch: expected ' + to_s(len(item.given)) + ' args, got ' + to_s(len(args))
+        }
+      end
+      let ai = 0
+      while ai < len(item.given)
+        let sres = v_check_shape_at(item.given[ai], args[ai], 'arg[' + to_s(ai) + ']')
+        if !sres.ok
+          return {
+            kind: 'contract',
+            name: item.name,
+            level: 'L1',
+            status: 'failed',
+            blame: 'caller',
+            case_index: idx,
+            input: v_format_val(args),
+            message: 'given shape violation at ' + sres.path + ': ' + sres.message
+          }
+        end
+        set ai = ai + 1
+      end
+    end
+    # 2. Check requires precondition (caller blame)
+    if has?(item, 'requires') and item.requires != nil
+      if item.requires(args) != true
+        return {
+          kind: 'contract',
+          name: item.name,
+          level: 'L1',
+          status: 'failed',
+          blame: 'caller',
+          case_index: idx,
+          input: v_format_val(args),
+          message: 'requires precondition failed'
+        }
+      end
+    end
+    # 3. Call target function
+    let result = item.target(args)
+    # 4. Check returns shape (callee blame)
+    if has?(item, 'returns') and item.returns != nil
+      let rres = v_check_shape_at(item.returns, result, 'result')
+      if !rres.ok
+        return {
+          kind: 'contract',
+          name: item.name,
+          level: 'L1',
+          status: 'failed',
+          blame: 'callee',
+          case_index: idx,
+          input: v_format_val(args),
+          output: v_format_val(result),
+          message: 'returns shape violation at ' + rres.path + ': ' + rres.message
+        }
+      end
+    end
+    # 5. Check ensures postcondition (callee blame)
+    if has?(item, 'ensures') and item.ensures != nil
+      if item.ensures(args, result) != true
+        return {
+          kind: 'contract',
+          name: item.name,
+          level: 'L1',
+          status: 'failed',
+          blame: 'callee',
+          case_index: idx,
+          input: v_format_val(args),
+          output: v_format_val(result),
+          message: 'ensures postcondition failed'
+        }
+      end
+    end
+    set passed = passed + 1
+    set idx = idx + 1
+  end
+  if passed == 0
+    return {
+      kind: 'contract',
+      name: item.name,
+      level: 'L1',
+      status: 'failed',
+      blame: 'spec',
+      message: 'vacuity_error: contract has 0 test cases'
+    }
+  end
+  return {
+    kind: 'contract',
+    name: item.name,
+    level: 'L1',
+    status: 'checked',
+    cases_passed: passed
+  }
+end
+
+private fn v_run_law_item(item, seed, default_trials)
+  let trials = default_trials
+  if has?(item, 'trials') and item.trials != nil and item.trials > 0
+    set trials = item.trials
+  end
+  let shapes = item.given
+  let where_fn = nil
+  if has?(item, 'where')
+    set where_fn = item.where
+  end
+  let rng = v_rng_make(seed)
+  let valid_count = 0
+  let attempts = 0
+  let max_attempts = trials * 10
+  if max_attempts < 50
+    set max_attempts = 50
+  end
+  while valid_count < trials and attempts < max_attempts
+    let size = (attempts % 12) + 1
+    let args = []
+    let si = 0
+    while si < len(shapes)
+      let g = v_gen_shape(shapes[si], rng, size)
+      set rng = g.rng
+      set args = push(args, g.val)
+      set si = si + 1
+    end
+    # Verify generated args match their shapes (handles invariant rejection)
+    let shapes_ok = true
+    let ci = 0
+    while ci < len(shapes) and shapes_ok
+      let sr = v_check_shape_at(shapes[ci], args[ci], '')
+      if !sr.ok
+        set shapes_ok = false
+      end
+      set ci = ci + 1
+    end
+    if shapes_ok
+      let pass_where = true
+      if where_fn != nil
+        set pass_where = where_fn(args) == true
+      end
+      if pass_where
+        set valid_count = valid_count + 1
+        let ok_prop = item.expect(args) == true
+        if !ok_prop
+          let shrunk = v_shrink_args(shapes, args, where_fn, item.expect)
+          return {
+            kind: 'law',
+            name: item.name,
+            level: 'L2',
+            status: 'failed',
+            blame: 'callee',
+            seed: seed,
+            trial: valid_count,
+            original_counterexample: v_format_val(args),
+            minimal_counterexample: v_format_val(shrunk.minimal),
+            shrink_steps: shrunk.shrink_steps,
+            message: 'law falsified at trial ' + to_s(valid_count) + ' (replay with --seed ' + to_s(seed) + ')'
+          }
+        end
+      end
+    end
+    set attempts = attempts + 1
+  end
+  if valid_count == 0
+    return {
+      kind: 'law',
+      name: item.name,
+      level: 'L2',
+      status: 'failed',
+      blame: 'spec',
+      seed: seed,
+      message: 'vacuity_error: 0 generated inputs satisfied where/shape invariants across ' + to_s(attempts) + ' attempts'
+    }
+  end
+  return {
+    kind: 'law',
+    name: item.name,
+    level: 'L2',
+    status: 'tested',
+    seed: seed,
+    trials_passed: valid_count,
+    attempts: attempts
+  }
+end
+
+module Verify
+  exposes t_any, t_nil, t_bool, t_int, t_int_range, t_string, t_string_nonempty, t_string_bounded, t_literal, t_optional, t_one_of, t_array, t_record, t_predicate, check_shape, rng, next_int, contract, law, assume, run_suite forms: [:qualified]
+
+  fn t_any()
+    return {kind: 'any', name: 'Any'}
+  end
+
+  fn t_nil()
+    return {kind: 'nil', name: 'Nil'}
+  end
+
+  fn t_bool()
+    return {kind: 'bool', name: 'Bool'}
+  end
+
+  fn t_int()
+    return {kind: 'int', name: 'Int'}
+  end
+
+  fn t_int_range(lo, hi)
+    return {kind: 'int_range', name: 'Int[' + to_s(lo) + '..' + to_s(hi) + ']', lo: lo, hi: hi}
+  end
+
+  fn t_string()
+    return {kind: 'string', name: 'String', min_len: 0, max_len: nil}
+  end
+
+  fn t_string_nonempty()
+    return {kind: 'string', name: 'NonEmptyString', min_len: 1, max_len: nil}
+  end
+
+  fn t_string_bounded(min_len, max_len)
+    return {kind: 'string', name: 'String[' + to_s(min_len) + '..' + to_s(max_len) + ']', min_len: min_len, max_len: max_len}
+  end
+
+  fn t_literal(value)
+    return {kind: 'literal', name: 'Literal(' + to_s(value) + ')', value: value}
+  end
+
+  fn t_optional(inner)
+    return {kind: 'optional', name: 'Optional(' + inner.name + ')', inner: inner}
+  end
+
+  fn t_one_of(name, options)
+    return {kind: 'one_of', name: name, options: options}
+  end
+
+  fn t_array(elem, min_len = 0, max_len = nil)
+    return {kind: 'array', name: 'Array<' + elem.name + '>', elem: elem, min_len: min_len, max_len: max_len}
+  end
+
+  fn t_record(name, fields, exact = false, invariant = nil, generator = nil)
+    return {kind: 'record', name: name, fields: fields, exact: exact, invariant: invariant, generator: generator}
+  end
+
+  fn t_predicate(name, pred)
+    return {kind: 'predicate', name: name, pred: pred}
+  end
+
+  fn check_shape(shape, val)
+    return v_check_shape_at(shape, val, 'value')
+  end
+
+  fn rng(seed)
+    return v_rng_make(seed)
+  end
+
+  fn next_int(r, lo, hi)
+    return v_rng_range(r, lo, hi)
+  end
+
+  fn contract(spec)
+    return {...spec, kind: 'contract'}
+  end
+
+  fn law(spec)
+    return {...spec, kind: 'law'}
+  end
+
+  fn assume(name, reason, owner, predicate_val = true)
+    return {
+      kind: 'assume',
+      name: name,
+      reason: reason,
+      owner: owner,
+      ok: predicate_val == true
+    }
+  end
+
+  fn run_suite(suite_name, items)
+    let seed = v_parse_env_int('HEY_VERIFY_SEED', 20261229)
+    let trials = v_parse_env_int('HEY_VERIFY_TRIALS', 100)
+    let as_json = Env.default('HEY_VERIFY_JSON', '') == '1'
+    let results = []
+    let assumptions = []
+    let passed = 0
+    let failed = 0
+    let idx = 0
+    while idx < len(items)
+      let it = items[idx]
+      if it.kind == 'assume'
+        set assumptions = push(assumptions, {name: it.name, reason: it.reason, owner: it.owner, runtime_ok: it.ok})
+        if !it.ok
+          set failed = failed + 1
+          set results = push(results, {kind: 'assume', name: it.name, level: 'L1', status: 'failed', blame: 'spec', message: 'assumed predicate failed at runtime: ' + it.reason})
+        end
+      elsif it.kind == 'contract'
+        let cr = v_run_contract_item(it)
+        set results = push(results, cr)
+        if cr.status == 'failed'
+          set failed = failed + 1
+        else
+          set passed = passed + 1
+        end
+      elsif it.kind == 'law'
+        let lr = v_run_law_item(it, seed + idx * 997, trials)
+        set results = push(results, lr)
+        if lr.status == 'failed'
+          set failed = failed + 1
+        else
+          set passed = passed + 1
+        end
+      end
+      set idx = idx + 1
+    end
+    let overall = 'checked'
+    if failed > 0
+      set overall = 'failed'
+    elsif len(assumptions) > 0
+      set overall = 'checked_with_assumptions'
+    end
+    let receipt = {
+      schema: 'heyon-verify-suite-v1',
+      suite: suite_name,
+      status: overall,
+      seed: seed,
+      trials: trials,
+      passed: passed,
+      failed: failed,
+      assumptions: assumptions,
+      items: results
+    }
+    if as_json
+      says Json.encode(receipt)
+    else
+      says 'heyon verify [' + suite_name + ']: ' + overall + ' (passed=' + to_s(passed) + ', failed=' + to_s(failed) + ', assumptions=' + to_s(len(assumptions)) + ', seed=' + to_s(seed) + ')'
+      for r in results
+        if r.status == 'failed'
+          let extra = ''
+          if has?(r, 'minimal_counterexample')
+            set extra = ' | minimal=' + r.minimal_counterexample + ' (shrink_steps=' + to_s(r.shrink_steps) + ')'
+          elsif has?(r, 'input')
+            set extra = ' | input=' + r.input
+          end
+          says '  FAIL [' + r.level + ' ' + r.kind + ' blame=' + r.blame + '] ' + r.name + ': ' + r.message + extra
+        else
+          let detail = ''
+          if r.kind == 'contract'
+            set detail = ' (' + to_s(r.cases_passed) + ' cases)'
+          elsif r.kind == 'law'
+            set detail = ' (' + to_s(r.trials_passed) + ' trials)'
+          end
+          says '  PASS [' + r.level + ' ' + r.kind + '] ' + r.name + detail
+        end
+      end
+      if len(assumptions) > 0
+        says '  ASSUMPTIONS LEDGER (' + to_s(len(assumptions)) + '):'
+        for a in assumptions
+          says '    - ' + a.name + ' (owner=' + a.owner + '): ' + a.reason
+        end
+      end
+    end
+    if failed > 0
+      Process.exit(1)
+    end
+    return receipt
+  end
+end

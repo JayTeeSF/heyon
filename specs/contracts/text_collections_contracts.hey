@@ -1,0 +1,425 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:Text and stdlib:Collections.
+# Target stdlib modules stay 100% untouched and annotation-free.
+
+import 'stdlib:Verify'
+import 'stdlib:Text'
+import 'stdlib:Collections'
+
+private fn is_sorted_asc?(xs)
+  let n = len(xs)
+  let i = 0
+  while i + 1 < n
+    if xs[i] > xs[i + 1]
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn all_members_in?(src, dst)
+  for item in src
+    if !Collections.includes?(dst, item)
+      return false
+    end
+  end
+  return true
+end
+
+program
+  let items = [
+    # ---- L1 Contracts: stdlib:Text ----
+    Verify.contract({
+      name: 'Text.trim removes outer whitespace and is idempotent',
+      given: [Verify.t_string()],
+      target: fn(a) return Text.trim(a[0]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, res)
+        return len(res) <= len(a[0]) and Text.trim(res) == res and (Text.blank?(a[0]) == (res == ''))
+      end,
+      cases: [
+        [''],
+        ['   '],
+        ["\t  hello world \n"],
+        ['already_clean'],
+        ['  a  b  ']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Text.split and Text.join round-trip for non-empty separators',
+      given: [Verify.t_string(), Verify.t_string_nonempty()],
+      target: fn(a) return Text.split(a[0], a[1]) end,
+      returns: Verify.t_array(Verify.t_string(), 1),
+      ensures: fn(a, parts)
+        return Text.join(parts, a[1]) == a[0]
+      end,
+      cases: [
+        ['a,b,c', ','],
+        ['', ','],
+        ['no_sep_here', ','],
+        ['leading::middle::', '::'],
+        ['::only_sep::', '::']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Text.starts_with?, ends_with?, and contains? agree on boundaries',
+      given: [Verify.t_string(), Verify.t_string()],
+      target: fn(a)
+        return {
+          starts: Text.starts_with?(a[0], a[1]),
+          ends: Text.ends_with?(a[0], a[1]),
+          contains: Text.contains?(a[0], a[1])
+        }
+      end,
+      returns: Verify.t_record('MatchFlags', {
+        starts: Verify.t_bool(),
+        ends: Verify.t_bool(),
+        contains: Verify.t_bool()
+      }, true),
+      ensures: fn(a, r)
+        if (r.starts or r.ends) and !r.contains
+          return false
+        end
+        if (r.starts or r.ends or r.contains) and len(a[1]) > len(a[0])
+          return false
+        end
+        return true
+      end,
+      cases: [
+        ['heyon-verify', 'heyon'],
+        ['heyon-verify', 'verify'],
+        ['heyon-verify', 'on-ve'],
+        ['heyon-verify', 'absent'],
+        ['short', 'much-longer-needle'],
+        ['abc', '']
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Text.replace substitutes all occurrences and handles empty needle',
+      given: [Verify.t_string(), Verify.t_string(), Verify.t_string()],
+      target: fn(a) return Text.replace(a[0], a[1], a[2]) end,
+      returns: Verify.t_string(),
+      ensures: fn(a, res)
+        let src = a[0]
+        let needle = a[1]
+        let repl = a[2]
+        if needle == '' or needle == repl
+          return res == src
+        end
+        if !Text.contains?(repl, needle)
+          return !Text.contains?(res, needle)
+        end
+        return true
+      end,
+      cases: [
+        ['foo bar foo', 'foo', 'baz'],
+        ['unchanged', '', 'x'],
+        ['same same', 'same', 'same'],
+        ['aaa', 'a', 'bb'],
+        ['hello', 'z', 'y']
+      ]
+    }),
+
+    # ---- L1 Contracts: stdlib:Collections ----
+    Verify.contract({
+      name: 'Collections.sort_ints produces sorted permutation',
+      given: [Verify.t_array(Verify.t_int())],
+      target: fn(a) return Collections.sort_ints(a[0]) end,
+      returns: Verify.t_array(Verify.t_int()),
+      ensures: fn(a, res)
+        let xs = a[0]
+        return len(res) == len(xs) and
+               is_sorted_asc?(res) and
+               Collections.sum_ints(res) == Collections.sum_ints(xs) and
+               all_members_in?(xs, res) and
+               all_members_in?(res, xs)
+      end,
+      cases: [
+        [[]],
+        [[42]],
+        [[3, 1, 2, 1, -5]],
+        [[5, 4, 3, 2, 1]],
+        [[-10, 0, 10, -10, 5]]
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Collections.uniq removes duplicates while preserving membership',
+      given: [Verify.t_array(Verify.t_int())],
+      target: fn(a) return Collections.uniq(a[0]) end,
+      returns: Verify.t_array(Verify.t_int()),
+      ensures: fn(a, res)
+        let xs = a[0]
+        return len(res) <= len(xs) and
+               Collections.uniq?(res) and
+               all_members_in?(xs, res) and
+               all_members_in?(res, xs)
+      end,
+      cases: [
+        [[]],
+        [[1, 1, 1]],
+        [[1, 2, 1, 3, 2, 4]],
+        [[9, 8, 7]]
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Collections.reverse reverses order and is an involution',
+      given: [Verify.t_array(Verify.t_int())],
+      target: fn(a) return Collections.reverse(a[0]) end,
+      returns: Verify.t_array(Verify.t_int()),
+      ensures: fn(a, res)
+        let xs = a[0]
+        if len(res) != len(xs) or Collections.reverse(res) != xs
+          return false
+        end
+        if len(xs) > 0 and (res[0] != xs[len(xs) - 1] or res[len(res) - 1] != xs[0])
+          return false
+        end
+        return true
+      end,
+      cases: [
+        [[]],
+        [[7]],
+        [[1, 2, 3, 4]],
+        [[-1, 0, 1]]
+      ]
+    }),
+
+    Verify.contract({
+      name: 'Collections.take and drop partition an array matching slice',
+      given: [Verify.t_array(Verify.t_int()), Verify.t_int_range(0, 10)],
+      target: fn(a)
+        return {
+          taken: Collections.take(a[0], a[1]),
+          dropped: Collections.drop(a[0], a[1])
+        }
+      end,
+      returns: Verify.t_record('TakeDrop', {
+        taken: Verify.t_array(Verify.t_int()),
+        dropped: Verify.t_array(Verify.t_int())
+      }, true),
+      ensures: fn(a, r)
+        let xs = a[0]
+        let k = a[1]
+        let n = len(xs)
+        let cut = k
+        if cut > n
+          set cut = n
+        end
+        if len(r.taken) != cut or len(r.dropped) != n - cut
+          return false
+        end
+        if Collections.flatten_once([r.taken, r.dropped]) != xs
+          return false
+        end
+        let ti = 0
+        while ti < cut
+          if r.taken[ti] != xs[ti]
+            return false
+          end
+          set ti = ti + 1
+        end
+        let di = 0
+        while di < n - cut
+          if r.dropped[di] != xs[cut + di]
+            return false
+          end
+          set di = di + 1
+        end
+        return true
+      end,
+      cases: [
+        [[1, 2, 3, 4], 0],
+        [[1, 2, 3, 4], 2],
+        [[1, 2, 3, 4], 4],
+        [[1, 2, 3, 4], 9],
+        [[], 3]
+      ]
+    }),
+
+    # ---- L2 Property Laws: stdlib:Text ----
+    Verify.law({
+      name: 'Text.trim idempotence, length bound, and blank/present duality',
+      given: [Verify.t_string()],
+      expect: fn(a)
+        let s = a[0]
+        let t = Text.trim(s)
+        return Text.trim(t) == t and
+               len(t) <= len(s) and
+               (Text.blank?(s) == (t == '')) and
+               (Text.present?(s) == !Text.blank?(s))
+      end
+    }),
+
+    Verify.law({
+      name: 'Text.split and Text.join round-trip across arbitrary strings and non-empty separators',
+      given: [Verify.t_string(), Verify.t_string_nonempty()],
+      expect: fn(a)
+        let s = a[0]
+        let sep = a[1]
+        let parts = Text.split(s, sep)
+        return len(parts) >= 1 and Text.join(parts, sep) == s
+      end
+    }),
+
+    Verify.law({
+      name: 'Text.starts_with?, ends_with?, contains?, strip_prefix, and strip_suffix concatenation laws',
+      given: [Verify.t_string(), Verify.t_string(), Verify.t_string()],
+      expect: fn(a)
+        let p = a[0]
+        let mid = a[1]
+        let suf = a[2]
+        let whole = p + mid + suf
+        return Text.starts_with?(whole, p) and
+               Text.ends_with?(whole, suf) and
+               Text.contains?(whole, mid) and
+               Text.strip_prefix(p + mid, p) == mid and
+               Text.strip_suffix(mid + suf, suf) == mid
+      end
+    }),
+
+    Verify.law({
+      name: 'Text.replace identity, empty-needle no-op, and absent-needle invariance',
+      given: [Verify.t_string(), Verify.t_string(), Verify.t_string()],
+      expect: fn(a)
+        let s = a[0]
+        let needle = a[1]
+        let repl = a[2]
+        if Text.replace(s, needle, needle) != s
+          return false
+        end
+        if Text.replace(s, '', repl) != s
+          return false
+        end
+        if len(needle) > 0 and !Text.contains?(s, needle)
+          if Text.replace(s, needle, repl) != s
+            return false
+          end
+        end
+        return true
+      end
+    }),
+
+    Verify.law({
+      name: 'Text.lower and Text.upper preserve length and are idempotent',
+      given: [Verify.t_string()],
+      expect: fn(a)
+        let s = a[0]
+        let lo = Text.lower(s)
+        let up = Text.upper(s)
+        return len(lo) == len(s) and
+               len(up) == len(s) and
+               Text.lower(lo) == lo and
+               Text.upper(up) == up and
+               Text.lower(up) == lo and
+               Text.upper(lo) == up
+      end
+    }),
+
+    # ---- L2 Property Laws: stdlib:Collections ----
+    Verify.law({
+      name: 'Collections.sort_ints is monotonic, idempotent, sum-preserving, and matches min/max/sort_descending',
+      given: [Verify.t_array(Verify.t_int_range(-50, 50))],
+      expect: fn(a)
+        let xs = a[0]
+        let sorted = Collections.sort_ints(xs)
+        if len(sorted) != len(xs)
+          return false
+        end
+        if !is_sorted_asc?(sorted)
+          return false
+        end
+        if Collections.sort_ints(sorted) != sorted
+          return false
+        end
+        if Collections.sum_ints(sorted) != Collections.sum_ints(xs)
+          return false
+        end
+        if Collections.reverse(Collections.sort_ascending(xs)) != Collections.sort_descending(xs)
+          return false
+        end
+        if len(xs) > 0
+          if sorted[0] != Collections.min_int(xs, 0) or sorted[len(sorted) - 1] != Collections.max_int(xs, 0)
+            return false
+          end
+        end
+        return true
+      end
+    }),
+
+    Verify.law({
+      name: 'Collections.uniq is idempotent, establishes uniq?, and preserves exact membership',
+      given: [Verify.t_array(Verify.t_int_range(0, 6))],
+      expect: fn(a)
+        let xs = a[0]
+        let u = Collections.uniq(xs)
+        return len(u) <= len(xs) and
+               Collections.uniq?(u) and
+               Collections.uniq(u) == u and
+               all_members_in?(xs, u) and
+               all_members_in?(u, xs)
+      end
+    }),
+
+    Verify.law({
+      name: 'Collections.reverse is an involution preserving length, sum, and endpoints',
+      given: [Verify.t_array(Verify.t_int())],
+      expect: fn(a)
+        let xs = a[0]
+        let r = Collections.reverse(xs)
+        if len(r) != len(xs) or Collections.reverse(r) != xs
+          return false
+        end
+        if Collections.sum_ints(r) != Collections.sum_ints(xs)
+          return false
+        end
+        if len(xs) > 0
+          return r[0] == xs[len(xs) - 1] and r[len(r) - 1] == xs[0]
+        end
+        return true
+      end
+    }),
+
+    Verify.law({
+      name: 'Collections.take and drop split arrays consistently with slice',
+      given: [Verify.t_array(Verify.t_int()), Verify.t_int_range(0, 12)],
+      expect: fn(a)
+        let xs = a[0]
+        let k = a[1]
+        let n = len(xs)
+        let cut = k
+        if cut > n
+          set cut = n
+        end
+        let t = Collections.take(xs, k)
+        let d = Collections.drop(xs, k)
+        if len(t) != cut or len(d) != n - cut
+          return false
+        end
+        if Collections.flatten_once([t, d]) != xs
+          return false
+        end
+        let ti = 0
+        while ti < cut
+          if t[ti] != xs[ti]
+            return false
+          end
+          set ti = ti + 1
+        end
+        let di = 0
+        while di < n - cut
+          if d[di] != xs[cut + di]
+            return false
+          end
+          set di = di + 1
+        end
+        return true
+      end
+    })
+  ]
+  Verify.run_suite('stdlib:Text+Collections', items)
+end

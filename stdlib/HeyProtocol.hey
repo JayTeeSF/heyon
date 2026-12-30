@@ -1,0 +1,899 @@
+# Pure self-hosted Heyon concurrency verification engine (Phase 4 / L4).
+#
+# Provides:
+#   - Bounded Explicit-State Model Checker (HeyProtocol.model_check):
+#       TLC-style deterministic BFS over canonical state keys (Json.encode_canonical),
+#       checking state and transition invariants at every reachable state/edge and
+#       returning the shortest counterexample trace on violation.
+#   - Deterministic Seeded Scheduler & Fault Injector (HeyProtocol.simulate):
+#       Pure i64-safe L'Ecuyer combined PRNG controlling scheduling order and fault
+#       injection (delay, reorder, duplicate_delivery, worker_crash, retry, clock_advance)
+#       with bit-identical replay from the same seed.
+#   - Execution Trace Validator (HeyProtocol.validate_trace):
+#       Verifies a recorded trace [{action, state}, ...] step-by-step against the
+#       protocol transition relation and all state/transition invariants.
+
+import 'stdlib:Crypto'
+import 'stdlib:Json'
+
+# ---- Deterministic PRNG (62-bit L'Ecuyer combined LCG, i64-safe) ----
+
+private fn hp_prng_step(state)
+  let s1 = state.s1
+  let s2 = state.s2
+  let q1 = s1 / 53668
+  let r1 = s1 % 53668
+  let n1 = 40014 * r1 - 12211 * q1
+  if n1 <= 0
+    set n1 = n1 + 2147483563
+  end
+  let q2 = s2 / 52774
+  let r2 = s2 % 52774
+  let n2 = 40692 * r2 - 3791 * q2
+  if n2 <= 0
+    set n2 = n2 + 2147483399
+  end
+  let z = n1 - n2
+  if z < 1
+    set z = z + 2147483562
+  end
+  return {rng: {s1: n1, s2: n2}, val: z}
+end
+
+private fn hp_rng_make(seed)
+  let s = seed
+  if s < 0
+    set s = 0 - s
+  end
+  let s1 = (s % 2147483562) + 1
+  let s2 = ((s / 2147483562 + s * 17 + 12345) % 2147483398) + 1
+  let r0 = hp_prng_step({s1: s1, s2: s2})
+  let r1 = hp_prng_step(r0.rng)
+  let r2 = hp_prng_step(r1.rng)
+  return r2.rng
+end
+
+private fn hp_rng_range(rng, lo, hi)
+  if hi <= lo
+    return {rng: rng, val: lo}
+  end
+  let span = hi - lo + 1
+  let step = hp_prng_step(rng)
+  let off = step.val % span
+  if off < 0
+    set off = off + span
+  end
+  return {rng: step.rng, val: lo + off}
+end
+
+# ---- Spec Helpers ----
+
+private fn hp_spec_name(spec)
+  if has?(spec, 'name') and type(spec.name) == 'string' and len(spec.name) > 0
+    return spec.name
+  end
+  return 'unnamed-protocol'
+end
+
+private fn hp_spec_actions(spec)
+  if has?(spec, 'actions') and type(spec.actions) == 'array'
+    return spec.actions
+  end
+  return []
+end
+
+private fn hp_spec_invariants(spec)
+  if has?(spec, 'invariants') and type(spec.invariants) == 'array'
+    return spec.invariants
+  end
+  return []
+end
+
+private fn hp_spec_transition_invariants(spec)
+  if has?(spec, 'transition_invariants') and type(spec.transition_invariants) == 'array'
+    return spec.transition_invariants
+  end
+  return []
+end
+
+private fn hp_invariant_names(spec)
+  let out = []
+  for inv in hp_spec_invariants(spec)
+    set out = push(out, inv.name)
+  end
+  for tinv in hp_spec_transition_invariants(spec)
+    let seen = false
+    for ex in out
+      if ex == tinv.name
+        set seen = true
+        break
+      end
+    end
+    if !seen
+      set out = push(out, tinv.name)
+    end
+  end
+  return out
+end
+
+private fn hp_is_terminal?(spec, state)
+  if !has?(spec, 'terminal_states') or spec.terminal_states == nil
+    return false
+  end
+  let ts = spec.terminal_states
+  if type(ts) == 'array'
+    let skey = Json.encode_canonical(state)
+    for item in ts
+      if type(item) == 'string'
+        if item == skey
+          return true
+        end
+      else
+        if Json.encode_canonical(item) == skey
+          return true
+        end
+      end
+    end
+    return false
+  end
+  return ts(state) == true
+end
+
+private fn hp_check_state_invariants(spec, state)
+  let invs = hp_spec_invariants(spec)
+  let i = 0
+  while i < len(invs)
+    let inv = invs[i]
+    let chk = inv.check
+    let res = chk(state)
+    if type(res) == 'object' and has?(res, 'ok')
+      if res.ok != true
+        let rsn = 'invariant violated: ' + inv.name
+        if has?(res, 'reason') and type(res.reason) == 'string' and len(res.reason) > 0
+          set rsn = res.reason
+        end
+        return {ok: false, name: inv.name, reason: rsn}
+      end
+    elsif res != true
+      let desc = 'state invariant failed: ' + inv.name
+      if has?(inv, 'description') and type(inv.description) == 'string' and len(inv.description) > 0
+        set desc = inv.description
+      end
+      return {ok: false, name: inv.name, reason: desc}
+    end
+    set i = i + 1
+  end
+  return {ok: true, name: '', reason: ''}
+end
+
+private fn hp_check_transition_invariants(spec, prev_state, action_name, next_state)
+  let tinvs = hp_spec_transition_invariants(spec)
+  let i = 0
+  while i < len(tinvs)
+    let tinv = tinvs[i]
+    let chk = tinv.check
+    let res = chk(prev_state, action_name, next_state)
+    if type(res) == 'object' and has?(res, 'ok')
+      if res.ok != true
+        let rsn = 'transition invariant violated: ' + tinv.name
+        if has?(res, 'reason') and type(res.reason) == 'string' and len(res.reason) > 0
+          set rsn = res.reason
+        end
+        return {ok: false, name: tinv.name, reason: rsn}
+      end
+    elsif res != true
+      let desc = 'transition invariant failed: ' + tinv.name
+      if has?(tinv, 'description') and type(tinv.description) == 'string' and len(tinv.description) > 0
+        set desc = tinv.description
+      end
+      return {ok: false, name: tinv.name, reason: desc}
+    end
+    set i = i + 1
+  end
+  return {ok: true, name: '', reason: ''}
+end
+
+private fn hp_expand_action(act, state)
+  if has?(act, 'enabled') and act.enabled != nil
+    let en = act.enabled
+    if en(state) != true
+      return []
+    end
+  end
+  let step_fn = act.step
+  let raw = step_fn(state)
+  if raw == nil
+    return []
+  end
+  let cat = 'normal'
+  if has?(act, 'category') and type(act.category) == 'string' and len(act.category) > 0
+    set cat = act.category
+  elsif has?(act, 'fault') and act.fault == true
+    set cat = 'fault'
+  end
+  let w = 10
+  if has?(act, 'weight') and act.weight != nil and act.weight > 0
+    set w = act.weight
+  end
+  let out = []
+  if type(raw) == 'array'
+    let i = 0
+    while i < len(raw)
+      let el = raw[i]
+      if type(el) == 'object' and has?(el, 'state') and has?(el, 'label')
+        set out = push(out, {
+          action: act.name + ':' + to_s(el.label),
+          base_action: act.name,
+          category: cat,
+          weight: w,
+          state: el.state
+        })
+      else
+        set out = push(out, {
+          action: act.name,
+          base_action: act.name,
+          category: cat,
+          weight: w,
+          state: el
+        })
+      end
+      set i = i + 1
+    end
+    return out
+  end
+  return [{
+    action: act.name,
+    base_action: act.name,
+    category: cat,
+    weight: w,
+    state: raw
+  }]
+end
+
+private fn hp_expand_all_actions(spec, state)
+  let actions = hp_spec_actions(spec)
+  let out = []
+  let i = 0
+  while i < len(actions)
+    let trs = hp_expand_action(actions[i], state)
+    let j = 0
+    while j < len(trs)
+      set out = push(out, trs[j])
+      set j = j + 1
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+private fn hp_inc_count(counts, key)
+  if has?(counts, key)
+    return put(counts, key, get(counts, key) + 1)
+  end
+  return put(counts, key, 1)
+end
+
+private fn hp_reconstruct_trace(nodes, leaf_idx, extra_action, extra_state)
+  let rev = []
+  if len(extra_action) > 0
+    set rev = push(rev, {action: extra_action, state: extra_state})
+  end
+  let cur = leaf_idx
+  while cur >= 0
+    let nd = nodes[cur]
+    set rev = push(rev, {action: nd.action, state: nd.state})
+    set cur = nd.parent
+  end
+  let out = []
+  let i = len(rev) - 1
+  while i >= 0
+    set out = push(out, rev[i])
+    set i = i - 1
+  end
+  return out
+end
+
+private fn hp_in_string_list?(arr, target)
+  let i = 0
+  while i < len(arr)
+    if arr[i] == target
+      return true
+    end
+    set i = i + 1
+  end
+  return false
+end
+
+private fn hp_weighted_pick(rng, candidates)
+  let total_w = 0
+  let i = 0
+  while i < len(candidates)
+    set total_w = total_w + candidates[i].weight
+    set i = i + 1
+  end
+  if total_w <= 0
+    let r0 = hp_rng_range(rng, 0, len(candidates) - 1)
+    return {rng: r0.rng, item: candidates[r0.val]}
+  end
+  let r = hp_rng_range(rng, 0, total_w - 1)
+  let pick = r.val
+  let acc = 0
+  let j = 0
+  while j < len(candidates)
+    set acc = acc + candidates[j].weight
+    if pick < acc
+      return {rng: r.rng, item: candidates[j]}
+    end
+    set j = j + 1
+  end
+  return {rng: r.rng, item: candidates[len(candidates) - 1]}
+end
+
+# ---- Core Engine: Bounded Explicit-State Model Checker (TLC-style BFS) ----
+
+private fn hp_model_check_impl(spec)
+  let pname = hp_spec_name(spec)
+  let init_state = spec.init_state
+  let inv_names = hp_invariant_names(spec)
+  let max_states = 5000
+  if has?(spec, 'max_states') and spec.max_states != nil and spec.max_states > 0
+    set max_states = spec.max_states
+  end
+  let max_depth = 20
+  if has?(spec, 'max_depth') and spec.max_depth != nil and spec.max_depth > 0
+    set max_depth = spec.max_depth
+  end
+
+  # Check initial state invariants first
+  let init_chk = hp_check_state_invariants(spec, init_state)
+  if !init_chk.ok
+    let tr0 = [{action: 'INIT', state: init_state}]
+    return {
+      protocol: pname,
+      status: 'falsified',
+      states_explored: 1,
+      transitions_explored: 0,
+      max_depth_reached: 0,
+      invariants_checked: inv_names,
+      violated_invariant: init_chk.name,
+      violation_reason: init_chk.reason,
+      counterexample_depth: 0,
+      trace: tr0,
+      trace_sha256: Crypto.sha256_text(Json.encode_canonical(tr0))
+    }
+  end
+
+  let init_key = Json.encode_canonical(init_state)
+  let visited = put({}, init_key, true)
+  let nodes = [{state: init_state, action: 'INIT', parent: -1, depth: 0}]
+  let queue = [0]
+  let q_head = 0
+  let states_explored = 1
+  let transitions_explored = 0
+  let max_depth_reached = 0
+  let terminal_states_reached = 0
+  let truncated = false
+  let action_counts = {}
+
+  while q_head < len(queue)
+    let cur_idx = queue[q_head]
+    set q_head = q_head + 1
+    let cur = nodes[cur_idx]
+    if cur.depth > max_depth_reached
+      set max_depth_reached = cur.depth
+    end
+    let is_term = hp_is_terminal?(spec, cur.state)
+    if is_term
+      set terminal_states_reached = terminal_states_reached + 1
+    end
+    let trs = hp_expand_all_actions(spec, cur.state)
+    if cur.depth >= max_depth
+      if len(trs) > 0
+        set truncated = true
+      end
+    else
+      let ti = 0
+      while ti < len(trs)
+        let tr = trs[ti]
+        set transitions_explored = transitions_explored + 1
+        set action_counts = hp_inc_count(action_counts, tr.action)
+
+        # Check transition invariants on (cur.state, tr.action, tr.state)
+        let tchk = hp_check_transition_invariants(spec, cur.state, tr.action, tr.state)
+        if !tchk.ok
+          let ce = hp_reconstruct_trace(nodes, cur_idx, tr.action, tr.state)
+          return {
+            protocol: pname,
+            status: 'falsified',
+            states_explored: states_explored,
+            transitions_explored: transitions_explored,
+            max_depth_reached: cur.depth + 1,
+            invariants_checked: inv_names,
+            violated_invariant: tchk.name,
+            violation_reason: tchk.reason,
+            counterexample_depth: len(ce) - 1,
+            trace: ce,
+            trace_sha256: Crypto.sha256_text(Json.encode_canonical(ce))
+          }
+        end
+
+        # Check state invariants on tr.state
+        let schk = hp_check_state_invariants(spec, tr.state)
+        if !schk.ok
+          let ce2 = hp_reconstruct_trace(nodes, cur_idx, tr.action, tr.state)
+          return {
+            protocol: pname,
+            status: 'falsified',
+            states_explored: states_explored,
+            transitions_explored: transitions_explored,
+            max_depth_reached: cur.depth + 1,
+            invariants_checked: inv_names,
+            violated_invariant: schk.name,
+            violation_reason: schk.reason,
+            counterexample_depth: len(ce2) - 1,
+            trace: ce2,
+            trace_sha256: Crypto.sha256_text(Json.encode_canonical(ce2))
+          }
+        end
+
+        let nkey = Json.encode_canonical(tr.state)
+        if !has?(visited, nkey)
+          if states_explored >= max_states
+            set truncated = true
+          else
+            set visited = put(visited, nkey, true)
+            let next_idx = len(nodes)
+            let next_depth = cur.depth + 1
+            if next_depth > max_depth_reached
+              set max_depth_reached = next_depth
+            end
+            set nodes = push(nodes, {state: tr.state, action: tr.action, parent: cur_idx, depth: next_depth})
+            set queue = push(queue, next_idx)
+            set states_explored = states_explored + 1
+          end
+        end
+        set ti = ti + 1
+      end
+    end
+  end
+
+  return {
+    protocol: pname,
+    status: 'checked_bounded',
+    exhausted: !truncated,
+    states_explored: states_explored,
+    transitions_explored: transitions_explored,
+    max_depth_reached: max_depth_reached,
+    terminal_states_reached: terminal_states_reached,
+    invariants_checked: inv_names,
+    action_counts: action_counts
+  }
+end
+
+# ---- Core Engine: Deterministic Seeded Scheduler & Fault Injector ----
+
+private fn hp_simulate_impl(spec, opts)
+  let pname = hp_spec_name(spec)
+  let inv_names = hp_invariant_names(spec)
+  let seed = 20261229
+  let steps = 200
+  let fault_rate_pct = 45
+  let multi_episode = true
+  let fault_types = ['delay', 'reorder', 'duplicate_delivery', 'worker_crash', 'retry', 'clock_advance']
+
+  if opts != nil and type(opts) == 'object'
+    if has?(opts, 'seed') and opts.seed != nil
+      set seed = opts.seed
+    end
+    if has?(opts, 'steps') and opts.steps != nil and opts.steps > 0
+      set steps = opts.steps
+    end
+    if has?(opts, 'fault_rate_pct') and opts.fault_rate_pct != nil
+      set fault_rate_pct = opts.fault_rate_pct
+    end
+    if has?(opts, 'multi_episode') and opts.multi_episode != nil
+      set multi_episode = opts.multi_episode == true
+    end
+    if has?(opts, 'fault_types') and type(opts.fault_types) == 'array'
+      set fault_types = opts.fault_types
+    end
+  end
+
+  let rng = hp_rng_make(seed)
+  let state = spec.init_state
+  let trace = [{action: 'INIT', state: state}]
+  let faults_injected = {}
+  let faults_total = 0
+  let action_counts = {}
+  let episodes_completed = 0
+  let step_num = 0
+  let stop_reason = 'max_steps'
+
+  # Verify initial state invariants
+  let init_chk = hp_check_state_invariants(spec, state)
+  if !init_chk.ok
+    return {
+      protocol: pname,
+      status: 'falsified',
+      seed: seed,
+      steps_executed: 0,
+      episodes_completed: 0,
+      invariants_checked: inv_names,
+      violated_invariant: init_chk.name,
+      violation_reason: init_chk.reason,
+      faults_injected: faults_injected,
+      faults_total: 0,
+      action_counts: action_counts,
+      trace: trace,
+      trace_sha256: Crypto.sha256_text(Json.encode_canonical(trace))
+    }
+  end
+
+  while step_num < steps
+    let trs = hp_expand_all_actions(spec, state)
+    if len(trs) == 0
+      set episodes_completed = episodes_completed + 1
+      if multi_episode and step_num + 1 < steps
+        set state = spec.init_state
+        set step_num = step_num + 1
+        set trace = push(trace, {action: '__episode_reset__', state: state})
+        set action_counts = hp_inc_count(action_counts, '__episode_reset__')
+      else
+        if hp_is_terminal?(spec, state)
+          set stop_reason = 'terminal_state'
+        else
+          set stop_reason = 'no_enabled_actions'
+        end
+        break
+      end
+    else
+      # Partition enabled transitions into fault vs normal according to active fault_types
+      let fault_trs = []
+      let normal_trs = []
+      let ti = 0
+      while ti < len(trs)
+        let cand = trs[ti]
+        if cand.category != 'normal' and hp_in_string_list?(fault_types, cand.category)
+          set fault_trs = push(fault_trs, cand)
+        elsif cand.category == 'normal'
+          set normal_trs = push(normal_trs, cand)
+        end
+        set ti = ti + 1
+      end
+
+      let pool = trs
+      let roll = hp_rng_range(rng, 0, 99)
+      set rng = roll.rng
+      if len(fault_trs) > 0 and roll.val < fault_rate_pct
+        set pool = fault_trs
+      elsif len(normal_trs) > 0 and len(fault_trs) > 0
+        # Mix normal + enabled fault actions according to weights
+        set pool = trs
+      elsif len(normal_trs) > 0
+        set pool = normal_trs
+      elsif len(fault_trs) > 0
+        set pool = fault_trs
+      end
+
+      let chosen = hp_weighted_pick(rng, pool)
+      set rng = chosen.rng
+      let tr = chosen.item
+      let prev_state = state
+      set state = tr.state
+      set step_num = step_num + 1
+      set trace = push(trace, {action: tr.action, state: state})
+      set action_counts = hp_inc_count(action_counts, tr.action)
+      if tr.category != 'normal'
+        set faults_injected = hp_inc_count(faults_injected, tr.category)
+        set faults_total = faults_total + 1
+      end
+
+      # Check transition invariants
+      let tchk = hp_check_transition_invariants(spec, prev_state, tr.action, state)
+      if !tchk.ok
+        return {
+          protocol: pname,
+          status: 'falsified',
+          seed: seed,
+          steps_executed: step_num,
+          episodes_completed: episodes_completed,
+          invariants_checked: inv_names,
+          violated_invariant: tchk.name,
+          violation_reason: tchk.reason,
+          faults_injected: faults_injected,
+          faults_total: faults_total,
+          action_counts: action_counts,
+          final_state: state,
+          trace: trace,
+          trace_sha256: Crypto.sha256_text(Json.encode_canonical(trace))
+        }
+      end
+
+      # Check state invariants
+      let schk = hp_check_state_invariants(spec, state)
+      if !schk.ok
+        return {
+          protocol: pname,
+          status: 'falsified',
+          seed: seed,
+          steps_executed: step_num,
+          episodes_completed: episodes_completed,
+          invariants_checked: inv_names,
+          violated_invariant: schk.name,
+          violation_reason: schk.reason,
+          faults_injected: faults_injected,
+          faults_total: faults_total,
+          action_counts: action_counts,
+          final_state: state,
+          trace: trace,
+          trace_sha256: Crypto.sha256_text(Json.encode_canonical(trace))
+        }
+      end
+    end
+  end
+
+  return {
+    protocol: pname,
+    status: 'passed',
+    seed: seed,
+    steps_executed: step_num,
+    episodes_completed: episodes_completed,
+    stop_reason: stop_reason,
+    invariants_checked: inv_names,
+    faults_injected: faults_injected,
+    faults_total: faults_total,
+    action_counts: action_counts,
+    final_state: state,
+    trace: trace,
+    trace_sha256: Crypto.sha256_text(Json.encode_canonical(trace))
+  }
+end
+
+# ---- Core Engine: Trace Validator ----
+
+private fn hp_validate_trace_impl(spec, trace)
+  let pname = hp_spec_name(spec)
+  let inv_names = hp_invariant_names(spec)
+  if type(trace) != 'array' or len(trace) == 0
+    return {
+      protocol: pname,
+      status: 'invalid',
+      valid: false,
+      failed_step: 0,
+      action: '',
+      violated_invariant: '',
+      reason: 'trace must be a non-empty array of {action, state} entries'
+    }
+  end
+
+  let first = trace[0]
+  if type(first) != 'object' or !has?(first, 'state')
+    return {
+      protocol: pname,
+      status: 'invalid',
+      valid: false,
+      failed_step: 0,
+      action: '',
+      violated_invariant: '',
+      reason: 'trace[0] missing state field'
+    }
+  end
+
+  let allow_arb = has?(spec, 'allow_arbitrary_start') and spec.allow_arbitrary_start == true
+  let init_key = Json.encode_canonical(spec.init_state)
+  if !allow_arb
+    let first_key = Json.encode_canonical(first.state)
+    if first_key != init_key
+      return {
+        protocol: pname,
+        status: 'invalid',
+        valid: false,
+        failed_step: 0,
+        action: 'INIT',
+        violated_invariant: '',
+        reason: 'initial trace state does not match protocol init_state'
+      }
+    end
+  end
+
+  let chk0 = hp_check_state_invariants(spec, first.state)
+  if !chk0.ok
+    return {
+      protocol: pname,
+      status: 'invalid',
+      valid: false,
+      failed_step: 0,
+      action: 'INIT',
+      violated_invariant: chk0.name,
+      reason: chk0.reason
+    }
+  end
+
+  let i = 1
+  while i < len(trace)
+    let prev = trace[i - 1].state
+    let cur = trace[i]
+    if type(cur) != 'object' or !has?(cur, 'action') or !has?(cur, 'state')
+      return {
+        protocol: pname,
+        status: 'invalid',
+        valid: false,
+        failed_step: i,
+        action: '',
+        violated_invariant: '',
+        reason: 'trace entry missing action or state at step ' + to_s(i)
+      }
+    end
+    let act_name = cur.action
+    let next_state = cur.state
+    let next_key = Json.encode_canonical(next_state)
+
+    if act_name == '__episode_reset__'
+      let prev_trs = hp_expand_all_actions(spec, prev)
+      if !hp_is_terminal?(spec, prev) and len(prev_trs) > 0
+        return {
+          protocol: pname,
+          status: 'invalid',
+          valid: false,
+          failed_step: i,
+          action: act_name,
+          violated_invariant: '',
+          reason: 'illegal episode reset from non-terminal state at step ' + to_s(i)
+        }
+      end
+      if next_key != init_key
+        return {
+          protocol: pname,
+          status: 'invalid',
+          valid: false,
+          failed_step: i,
+          action: act_name,
+          violated_invariant: '',
+          reason: 'episode reset target state does not match protocol init_state at step ' + to_s(i)
+        }
+      end
+    else
+      # Verify transition invariant and state invariant first so violations are explicitly named
+      let tchk = hp_check_transition_invariants(spec, prev, act_name, next_state)
+      let schk = hp_check_state_invariants(spec, next_state)
+
+      # Verify (prev, act_name, next_state) matches an enabled legal protocol transition
+      let legal_trs = hp_expand_all_actions(spec, prev)
+      let matched = false
+      let matched_action = false
+      let ti = 0
+      while ti < len(legal_trs)
+        let cand = legal_trs[ti]
+        if cand.action == act_name or cand.base_action == act_name
+          set matched_action = true
+          if Json.encode_canonical(cand.state) == next_key
+            set matched = true
+            break
+          end
+        end
+        set ti = ti + 1
+      end
+
+      if !matched
+        let viol = ''
+        let detail = 'illegal_transition: action ' + act_name + ' cannot produce recorded state at step ' + to_s(i)
+        if !matched_action
+          set detail = 'illegal_transition: action ' + act_name + ' is not enabled at step ' + to_s(i)
+        end
+        if !tchk.ok
+          set viol = tchk.name
+          set detail = detail + ' (also violates ' + tchk.name + ': ' + tchk.reason + ')'
+        elsif !schk.ok
+          set viol = schk.name
+          set detail = detail + ' (also violates ' + schk.name + ': ' + schk.reason + ')'
+        end
+        return {
+          protocol: pname,
+          status: 'invalid',
+          valid: false,
+          failed_step: i,
+          action: act_name,
+          violated_invariant: viol,
+          reason: detail
+        }
+      end
+
+      if !tchk.ok
+        return {
+          protocol: pname,
+          status: 'invalid',
+          valid: false,
+          failed_step: i,
+          action: act_name,
+          violated_invariant: tchk.name,
+          reason: tchk.reason
+        }
+      end
+
+      if !schk.ok
+        return {
+          protocol: pname,
+          status: 'invalid',
+          valid: false,
+          failed_step: i,
+          action: act_name,
+          violated_invariant: schk.name,
+          reason: schk.reason
+        }
+      end
+    end
+    set i = i + 1
+  end
+
+  return {
+    protocol: pname,
+    status: 'valid',
+    valid: true,
+    steps_validated: len(trace) - 1,
+    states_validated: len(trace),
+    invariants_checked: inv_names,
+    trace_sha256: Crypto.sha256_text(Json.encode_canonical(trace))
+  }
+end
+
+module HeyProtocol
+  exposes rng, next_int, action, fault_action, invariant, transition_invariant, model_check, simulate, validate_trace forms: [:qualified]
+
+  fn rng(seed)
+    return hp_rng_make(seed)
+  end
+
+  fn next_int(r, lo, hi)
+    return hp_rng_range(r, lo, hi)
+  end
+
+  fn action(name, enabled_fn, step_fn, weight = 10)
+    return {
+      name: name,
+      enabled: enabled_fn,
+      step: step_fn,
+      category: 'normal',
+      fault: false,
+      weight: weight
+    }
+  end
+
+  fn fault_action(name, category, enabled_fn, step_fn, weight = 10)
+    return {
+      name: name,
+      enabled: enabled_fn,
+      step: step_fn,
+      category: category,
+      fault: true,
+      weight: weight
+    }
+  end
+
+  fn invariant(name, check_fn, description = '')
+    return {
+      name: name,
+      check: check_fn,
+      description: description
+    }
+  end
+
+  fn transition_invariant(name, check_fn, description = '')
+    return {
+      name: name,
+      check: check_fn,
+      description: description
+    }
+  end
+
+  fn model_check(spec)
+    return hp_model_check_impl(spec)
+  end
+
+  fn simulate(spec, opts = nil)
+    return hp_simulate_impl(spec, opts)
+  end
+
+  fn validate_trace(spec, trace)
+    return hp_validate_trace_impl(spec, trace)
+  end
+end

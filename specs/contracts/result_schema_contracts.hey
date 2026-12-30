@@ -1,0 +1,538 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:Result and stdlib:Schema,
+# plus a reusable Account Verify.t_record shape with cross-field invariants.
+# Targets: stdlib/Result.hey, stdlib/Schema.hey (100% untouched, zero inline annotations).
+
+import 'stdlib:Verify'
+import 'stdlib:Result'
+import 'stdlib:Schema'
+import 'stdlib:Text'
+
+# ---- Reusable Stdlib Record Shapes (ResultRecord, SchemaDescriptor, SchemaError) ----
+
+fn result_record_invariant(r)
+  if r.ok
+    return r.code == 'ok' and r.error == ''
+  end
+  return len(r.error) > 0
+end
+
+fn gen_result_record(rng, size)
+  let coin = Verify.next_int(rng, 0, 1)
+  let cur = coin.rng
+  if coin.val == 0
+    let v = Verify.next_int(cur, -100, 100)
+    return {rng: v.rng, val: Result.ok(v.val)}
+  end
+  let codes = ['invalid_input', 'not_found', 'schema_invalid', 'timeout']
+  let msgs = ['input rejected', 'record missing', 'validation failed', 'deadline exceeded']
+  let pick = Verify.next_int(cur, 0, len(codes) - 1)
+  return {rng: pick.rng, val: Result.error_with(codes[pick.val], msgs[pick.val])}
+end
+
+fn result_record_shape()
+  return Verify.t_record(
+    'ResultRecord',
+    {
+      kind: Verify.t_literal('result'),
+      ok: Verify.t_bool(),
+      value: Verify.t_any(),
+      error: Verify.t_string(),
+      code: Verify.t_string_nonempty()
+    },
+    true,
+    result_record_invariant,
+    gen_result_record
+  )
+end
+
+fn schema_descriptor_shape()
+  return Verify.t_record(
+    'SchemaDescriptor',
+    {
+      kind: Verify.t_literal('schema'),
+      type: Verify.t_one_of(
+        'SchemaType',
+        [
+          Verify.t_literal('any'),
+          Verify.t_literal('string'),
+          Verify.t_literal('integer'),
+          Verify.t_literal('number'),
+          Verify.t_literal('boolean'),
+          Verify.t_literal('nil'),
+          Verify.t_literal('literal'),
+          Verify.t_literal('enum'),
+          Verify.t_literal('array'),
+          Verify.t_literal('map'),
+          Verify.t_literal('object'),
+          Verify.t_literal('one_of')
+        ]
+      )
+    },
+    false
+  )
+end
+
+fn schema_error_invariant(e)
+  return Text.starts_with?(e.path, '$')
+end
+
+fn schema_error_shape()
+  return Verify.t_record(
+    'SchemaError',
+    {
+      kind: Verify.t_literal('schema_error'),
+      path: Verify.t_string_nonempty(),
+      code: Verify.t_string_nonempty(),
+      expected: Verify.t_string(),
+      actual: Verify.t_string(),
+      message: Verify.t_string_nonempty()
+    },
+    true,
+    schema_error_invariant
+  )
+end
+
+# ---- Reusable Domain Record Shape: Account with Cross-Field Invariants ----
+
+fn account_invariant(a)
+  # Cross-field invariant 1: balance may never breach credit limit (-limit_cents)
+  if a.balance_cents < 0 - a.limit_cents
+    return false
+  end
+  # Cross-field invariant 2: frozen accounts must have non-negative balance
+  if a.status == 'frozen' and a.balance_cents < 0
+    return false
+  end
+  return true
+end
+
+fn gen_account(rng, size)
+  let ids = ['acct-001', 'acct-002', 'acct-alpha', 'acct-beta', 'acct-vault']
+  let currencies = ['USD', 'EUR', 'GBP']
+  let statuses = ['active', 'frozen']
+
+  let r_id = Verify.next_int(rng, 0, len(ids) - 1)
+  let r_cur = Verify.next_int(r_id.rng, 0, len(currencies) - 1)
+  let r_st = Verify.next_int(r_cur.rng, 0, len(statuses) - 1)
+  let r_lim = Verify.next_int(r_st.rng, 0, 50000)
+  let status = statuses[r_st.val]
+  let limit_cents = r_lim.val
+  let min_bal = 0 - limit_cents
+  if status == 'frozen'
+    set min_bal = 0
+  end
+  let r_bal = Verify.next_int(r_lim.rng, min_bal, 250000)
+  return {
+    rng: r_bal.rng,
+    val: {
+      id: ids[r_id.val],
+      currency: currencies[r_cur.val],
+      balance_cents: r_bal.val,
+      limit_cents: limit_cents,
+      status: status
+    }
+  }
+end
+
+fn account_shape()
+  return Verify.t_record(
+    'Account',
+    {
+      id: Verify.t_string_nonempty(),
+      currency: Verify.t_one_of('Currency', [Verify.t_literal('USD'), Verify.t_literal('EUR'), Verify.t_literal('GBP')]),
+      balance_cents: Verify.t_int_range(-100000, 1000000),
+      limit_cents: Verify.t_int_range(0, 100000),
+      status: Verify.t_one_of('AccountStatus', [Verify.t_literal('active'), Verify.t_literal('frozen')])
+    },
+    true,
+    account_invariant,
+    gen_account
+  )
+end
+
+fn account_schema()
+  return Schema.object(
+    {
+      id: Schema.string(),
+      currency: Schema.enum(['USD', 'EUR', 'GBP']),
+      balance_cents: Schema.integer(),
+      limit_cents: Schema.integer(),
+      status: Schema.enum(['active', 'frozen'])
+    },
+    ['id', 'currency', 'balance_cents', 'limit_cents', 'status'],
+    false
+  )
+end
+
+# ---- L1 Contract Targets, Preconditions & Postconditions ----
+
+fn target_result_ok(args)
+  return Result.ok(args[0])
+end
+
+fn ens_result_ok(args, res)
+  return res.ok == true and res.value == args[0] and res.error == '' and res.code == 'ok'
+end
+
+fn target_result_error_with(args)
+  return Result.error_with(args[0], args[1])
+end
+
+fn ens_result_error_with(args, res)
+  return res.ok == false and res.value == nil and res.code == args[0] and res.error == args[1]
+end
+
+fn target_result_ok?(args)
+  return Result.ok?(args[0])
+end
+
+fn ens_result_ok?(args, res)
+  return res == args[0].ok
+end
+
+fn target_result_error?(args)
+  return Result.error?(args[0])
+end
+
+fn ens_result_error?(args, res)
+  return res == !args[0].ok and res != Result.ok?(args[0])
+end
+
+fn req_result_is_ok(args)
+  return Result.ok?(args[0])
+end
+
+fn target_result_value(args)
+  return Result.value(args[0])
+end
+
+fn ens_result_value(args, val)
+  return val == args[0].value
+end
+
+fn target_schema_errors(args)
+  return Schema.errors(args[0], args[1])
+end
+
+fn ens_schema_errors(args, errs)
+  let err_s = schema_error_shape()
+  for e in errs
+    if !Verify.check_shape(err_s, e).ok
+      return false
+    end
+  end
+  return true
+end
+
+fn target_schema_valid?(args)
+  return Schema.valid?(args[0], args[1])
+end
+
+fn ens_schema_valid?(args, is_valid)
+  return is_valid == (len(Schema.errors(args[0], args[1])) == 0)
+end
+
+fn target_schema_validate(args)
+  return Schema.validate(args[0], args[1])
+end
+
+fn ens_schema_validate(args, res)
+  let val = args[0]
+  let desc = args[1]
+  let errs = Schema.errors(val, desc)
+  let expected_ok = len(errs) == 0
+  if Result.ok?(res) != expected_ok
+    return false
+  end
+  if expected_ok
+    return Result.value(res) == val
+  end
+  return Result.code(res) == 'schema_invalid' and res.value == errs and len(errs) > 0
+end
+
+# ---- L2 Property Law Predicates ----
+
+fn law_result_ok_roundtrip(args)
+  let v = args[0]
+  let r = Result.ok(v)
+  return Result.ok?(r) and !Result.error?(r) and Result.value(r) == v and Result.code(r) == 'ok' and Result.message(r) == ''
+end
+
+fn law_result_error_with_polarity(args)
+  let code = args[0]
+  let msg = args[1]
+  let r = Result.error_with(code, msg)
+  return !Result.ok?(r) and Result.error?(r) and Result.code(r) == code and Result.message(r) == msg and Result.value_or(r, 999) == 999
+end
+
+fn law_result_ok_error_partition(args)
+  let r = args[0]
+  if Result.ok?(r) == Result.error?(r)
+    return false
+  end
+  return Verify.check_shape(result_record_shape(), r).ok
+end
+
+fn law_account_shape_satisfies_schema_and_invariants(args)
+  let acct = args[0]
+  let a_shape = account_shape()
+  let a_schema = account_schema()
+  if !Verify.check_shape(a_shape, acct).ok
+    return false
+  end
+  if acct.balance_cents < 0 - acct.limit_cents
+    return false
+  end
+  if acct.status == 'frozen' and acct.balance_cents < 0
+    return false
+  end
+  if !Schema.valid?(acct, a_schema)
+    return false
+  end
+  if len(Schema.errors(acct, a_schema)) != 0
+    return false
+  end
+  let res = Schema.validate(acct, a_schema)
+  return Result.ok?(res) and Result.value(res) == acct
+end
+
+fn law_account_invariant_and_schema_rejection(args)
+  let acct = args[0]
+  let a_shape = account_shape()
+  let a_schema = account_schema()
+
+  # Overdraft violation rejected by Account cross-field invariant
+  let overdrawn = put(acct, 'balance_cents', 0 - acct.limit_cents - 1)
+  if Verify.check_shape(a_shape, overdrawn).ok
+    return false
+  end
+
+  # Frozen negative balance rejected by Account cross-field invariant
+  let frozen_neg = put(put(acct, 'status', 'frozen'), 'balance_cents', -1)
+  if Verify.check_shape(a_shape, frozen_neg).ok
+    return false
+  end
+
+  # Extra undeclared field rejected by both exact Account shape and strict Schema.object
+  let with_extra = put(acct, 'undeclared_field', 1)
+  if Verify.check_shape(a_shape, with_extra).ok
+    return false
+  end
+  if Schema.valid?(with_extra, a_schema)
+    return false
+  end
+  let vres = Schema.validate(with_extra, a_schema)
+  return Result.error?(vres) and Result.code(vres) == 'schema_invalid' and len(vres.value) > 0
+end
+
+fn check_schema_coherence_once(val, desc)
+  let errs = Schema.errors(val, desc)
+  let is_valid = Schema.valid?(val, desc)
+  let res = Schema.validate(val, desc)
+  if is_valid != (len(errs) == 0)
+    return false
+  end
+  if Result.ok?(res) != is_valid
+    return false
+  end
+  if is_valid
+    return Result.value(res) == val
+  end
+  return Result.code(res) == 'schema_invalid' and res.value == errs and len(errs) > 0
+end
+
+fn law_schema_validate_errors_valid_coherence(args)
+  let val = args[0]
+  let schemas = [
+    Schema.any(),
+    Schema.integer(),
+    Schema.string(),
+    Schema.boolean(),
+    Schema.array(Schema.integer()),
+    Schema.one_of([Schema.integer(), Schema.boolean()]),
+    account_schema()
+  ]
+  for desc in schemas
+    if !check_schema_coherence_once(val, desc)
+      return false
+    end
+  end
+  return true
+end
+
+program
+  let res_s = result_record_shape()
+  let desc_s = schema_descriptor_shape()
+  let err_s = schema_error_shape()
+  let acct_s = account_shape()
+  let acct_schema = account_schema()
+
+  let valid_acct = {
+    id: 'acct-100',
+    currency: 'USD',
+    balance_cents: 5000,
+    limit_cents: 1000,
+    status: 'active'
+  }
+  let valid_overdraft_acct = {
+    id: 'acct-101',
+    currency: 'EUR',
+    balance_cents: -500,
+    limit_cents: 1000,
+    status: 'active'
+  }
+  let bad_acct_missing = {id: 'acct-102', currency: 'USD'}
+  let bad_acct_extra = {...valid_acct, bogus: true}
+
+  let items = [
+    # ---- L1 Contracts ----
+    Verify.contract({
+      name: 'Result.ok',
+      given: [Verify.t_any()],
+      target: target_result_ok,
+      returns: res_s,
+      ensures: ens_result_ok,
+      cases: [
+        [0],
+        [42],
+        ['hello'],
+        [nil],
+        [true],
+        [[1, 2, 3]],
+        [valid_acct]
+      ]
+    }),
+    Verify.contract({
+      name: 'Result.error_with',
+      given: [Verify.t_string_nonempty(), Verify.t_string_nonempty()],
+      target: target_result_error_with,
+      returns: res_s,
+      ensures: ens_result_error_with,
+      cases: [
+        ['invalid_input', 'amount must be positive'],
+        ['currency_mismatch', 'accounts use different currencies'],
+        ['schema_invalid', 'missing required field']
+      ]
+    }),
+    Verify.contract({
+      name: 'Result.ok?',
+      given: [res_s],
+      target: target_result_ok?,
+      returns: Verify.t_bool(),
+      ensures: ens_result_ok?,
+      cases: [
+        [Result.ok(10)],
+        [Result.ok(nil)],
+        [Result.error_with('bad_request', 'missing id')]
+      ]
+    }),
+    Verify.contract({
+      name: 'Result.error?',
+      given: [res_s],
+      target: target_result_error?,
+      returns: Verify.t_bool(),
+      ensures: ens_result_error?,
+      cases: [
+        [Result.ok(10)],
+        [Result.ok('done')],
+        [Result.error_with('not_found', 'no such account')]
+      ]
+    }),
+    Verify.contract({
+      name: 'Result.value',
+      given: [res_s],
+      requires: req_result_is_ok,
+      target: target_result_value,
+      returns: Verify.t_any(),
+      ensures: ens_result_value,
+      cases: [
+        [Result.ok(0)],
+        [Result.ok('payload')],
+        [Result.ok(valid_acct)],
+        [Result.ok([1, 2])]
+      ]
+    }),
+    Verify.contract({
+      name: 'Schema.errors',
+      given: [Verify.t_any(), desc_s],
+      target: target_schema_errors,
+      returns: Verify.t_array(err_s),
+      ensures: ens_schema_errors,
+      cases: [
+        [42, Schema.integer()],
+        ['wrong', Schema.integer()],
+        [valid_acct, acct_schema],
+        [valid_overdraft_acct, acct_schema],
+        [bad_acct_missing, acct_schema],
+        [bad_acct_extra, acct_schema],
+        [[1, 'bad', 3], Schema.array(Schema.integer())]
+      ]
+    }),
+    Verify.contract({
+      name: 'Schema.valid?',
+      given: [Verify.t_any(), desc_s],
+      target: target_schema_valid?,
+      returns: Verify.t_bool(),
+      ensures: ens_schema_valid?,
+      cases: [
+        ['abc', Schema.string()],
+        [123, Schema.string()],
+        [valid_acct, acct_schema],
+        [bad_acct_missing, acct_schema],
+        [bad_acct_extra, acct_schema],
+        [[1, 2, 3], Schema.array_between(Schema.integer(), 1, 5)],
+        [[], Schema.array_between(Schema.integer(), 1, 5)]
+      ]
+    }),
+    Verify.contract({
+      name: 'Schema.validate',
+      given: [Verify.t_any(), desc_s],
+      target: target_schema_validate,
+      returns: res_s,
+      ensures: ens_schema_validate,
+      cases: [
+        [true, Schema.boolean()],
+        ['not_bool', Schema.boolean()],
+        [valid_acct, acct_schema],
+        [valid_overdraft_acct, acct_schema],
+        [bad_acct_missing, acct_schema],
+        [bad_acct_extra, acct_schema],
+        [99, Schema.one_of([Schema.string(), Schema.integer()])]
+      ]
+    }),
+
+    # ---- L2 Property Laws ----
+    Verify.law({
+      name: 'result_ok_roundtrip_and_polarity',
+      given: [Verify.t_any()],
+      expect: law_result_ok_roundtrip
+    }),
+    Verify.law({
+      name: 'result_error_with_polarity',
+      given: [Verify.t_string_nonempty(), Verify.t_string_nonempty()],
+      expect: law_result_error_with_polarity
+    }),
+    Verify.law({
+      name: 'result_ok_error_partition',
+      given: [res_s],
+      expect: law_result_ok_error_partition
+    }),
+    Verify.law({
+      name: 'account_shape_satisfies_schema_and_cross_field_invariants',
+      given: [acct_s],
+      expect: law_account_shape_satisfies_schema_and_invariants
+    }),
+    Verify.law({
+      name: 'account_cross_field_and_schema_rejection',
+      given: [acct_s],
+      expect: law_account_invariant_and_schema_rejection
+    }),
+    Verify.law({
+      name: 'schema_validate_errors_valid_coherence',
+      given: [Verify.t_any()],
+      expect: law_schema_validate_errors_valid_coherence
+    })
+  ]
+
+  Verify.run_suite('ResultSchema', items)
+end

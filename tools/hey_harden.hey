@@ -1,0 +1,1838 @@
+# Heyon Phase 5 Assurance Hardening CLI (`tools/hey_harden.hey`):
+#   - `--check-certs`          : Independently verify L4 `heyon-proof-cert-v1` Farkas & HeyIntRanges certificates
+#                                via zero-dependency `stdlib/HeyCertCheck.hey` (solver_trust: 'none') + negative controls
+#   - `--verify-cert-file FILE`: Check a single JSON `heyon-proof-cert-v1` certificate file (fail-closed)
+#   - `--export-lean FILE`     : Export `HeyIntRanges` L5 Lean 4 module via `stdlib/HeyLeanExport.hey` & audit zero sorry/axiom
+#   - `--spec-mutate`          : Run MutDafny-style mutation testing (12 mutants) + IronSpec-style sanity checks
+#   - `--diff-eval`            : Run Pure-Core Reference Evaluator differentially against compiled native Heyon (60 cases)
+#   - `--all`                  : Run all 4 Phase 5 assurance hardening engines
+#   - `--json`                 : Emit machine-readable JSON summary/receipt
+#   - `--receipt FILE`         : Write canonical `heyon-verify-receipt-v1` JSON receipt to FILE
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeyCertCheck'
+import 'stdlib:HeyHirTypes'
+import 'stdlib:HeyIntRanges'
+import 'stdlib:HeyLeanExport'
+import 'stdlib:Json'
+import 'stdlib:NumberTheory'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn hh_help()
+  return <<~HELP
+    hey_harden - Heyon Phase 5 Assurance Hardening CLI (L4 certs, L5 Lean 4 export, spec mutation, diff-eval)
+
+    Usage:
+      hey-full tools/hey_harden.hey [--all] [--check-certs] [--export-lean FILE] [--spec-mutate] [--diff-eval]
+                                    [--verify-cert-file FILE] [--json] [--receipt FILE]
+
+    Options:
+      --check-certs           Generate & independently check HeyIntRanges proof certificates (L4-certified) + negative controls
+      --verify-cert-file FILE Independently check a single heyon-proof-cert-v1 JSON certificate file (fail-closed)
+      --export-lean FILE      Export HeyIntRanges L5 Lean 4 module to FILE and audit zero sorry / zero custom axiom
+      --spec-mutate           Run MutDafny-style mutation testing + IronSpec-style spec sanity checks
+      --diff-eval             Run Pure-Core Reference Evaluator differentially against compiled native Heyon
+      --all                   Run all 4 Phase 5 assurance hardening engines
+      --json                  Emit machine-readable JSON output
+      --receipt FILE          Write canonical heyon-verify-receipt-v1 JSON receipt to FILE
+      -h, --help              Show this help message
+  HELP
+end
+
+private fn hh_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn hh_find_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  return Env.cwd()
+end
+
+private fn hh_find_stdlib_dir(root)
+  let explicit = Env.default('HEY_STDLIB_PATH', '')
+  if len(explicit) > 0 and Files.file?(Files.join(explicit, 'HeyCertCheck.hey'))
+    return explicit
+  end
+  let cwd_stdlib = Files.join(Env.cwd(), 'stdlib')
+  if Files.file?(Files.join(cwd_stdlib, 'HeyCertCheck.hey'))
+    return cwd_stdlib
+  end
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  return Files.join(root, 'stdlib')
+end
+
+private fn hh_find_full_launcher(root)
+  let explicit = Env.default('HEY_RUN_FULL', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['build/hey-full', 'libexec/hey/hey-full']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  return ''
+end
+
+private fn hh_count_lines(text)
+  if len(text) == 0
+    return 0
+  end
+  let parts = Text.split(text, "\n")
+  let n = len(parts)
+  if n > 0 and len(parts[n - 1]) == 0
+    return n - 1
+  end
+  return n
+end
+
+private fn hh_is_int?(v)
+  let t = type(v)
+  return t == 'integer' or t == 'int' or t == 'bigint'
+end
+
+private fn hh_fmt_permille(pm)
+  return to_s(pm / 10) + '.' + to_s(pm % 10) + '%'
+end
+
+private fn hh_sort_strings(arr)
+  let out = []
+  for x in arr
+    set out = push(out, x)
+  end
+  let n = len(out)
+  let i = 1
+  while i < n
+    let key = out[i]
+    let j = i - 1
+    while j >= 0 and out[j] > key
+      set out = put(out, j + 1, out[j])
+      set j = j - 1
+    end
+    set out = put(out, j + 1, key)
+    set i = i + 1
+  end
+  return out
+end
+
+# ==============================================================================
+# ENGINE 1: L4 INDEPENDENT PROOF CERTIFICATE CHECKING (`--check-certs`)
+# ==============================================================================
+
+private fn hh_make_farkas_cert(id, vars, constraints, multipliers)
+  return {
+    schema: 'heyon-proof-cert-v1',
+    kind: 'farkas_unsat',
+    id: id,
+    vars: vars,
+    constraints: constraints,
+    multipliers: multipliers
+  }
+end
+
+private fn hh_interval_multipliers(op, ob_name)
+  if op == 'add'
+    if ob_name == 'lower_bound'
+      return [1, 0, 1, 0, 1]
+    end
+    return [0, 1, 0, 1, 1]
+  elsif op == 'subtract'
+    if ob_name == 'lower_bound'
+      return [1, 0, 0, 1, 1]
+    end
+    return [0, 1, 1, 0, 1]
+  elsif op == 'negate'
+    if ob_name == 'lower_bound'
+      return [0, 1, 1]
+    end
+    return [1, 0, 1]
+  end
+  return [1, 1, 1]
+end
+
+private fn hh_build_interval_cert(op)
+  let obs = HeyCertCheck.obligations_for(op)
+  let proofs = {}
+  for ob in obs
+    let mults = hh_interval_multipliers(op, ob.name)
+    let sub = hh_make_farkas_cert(op + '.' + ob.name, ob.vars, ob.constraints, mults)
+    set proofs = put(proofs, ob.name, sub)
+  end
+  return {
+    schema: 'heyon-proof-cert-v1',
+    kind: 'interval_soundness',
+    op: op,
+    proofs: proofs
+  }
+end
+
+private fn hh_run_check_certs(stdlib_dir)
+  let checker_path = Files.join(stdlib_dir, 'HeyCertCheck.hey')
+  let checker_loc = 0
+  let checker_sha = ''
+  if Files.file?(checker_path)
+    let src = Files.read_text(checker_path)
+    set checker_loc = hh_count_lines(src)
+    set checker_sha = Crypto.sha256_text(src)
+  end
+
+  # 1. Standalone Farkas UNSAT certificates (integer, rational, and BigInt > i64)
+  let standalone_certs = [
+    hh_make_farkas_cert(
+      'farkas_int_bounds',
+      ['x'],
+      [{coeffs: [1], rhs: 5}, {coeffs: [-1], rhs: -6}],
+      [1, 1]
+    ),
+    hh_make_farkas_cert(
+      'farkas_rational_multipliers',
+      ['x', 'y'],
+      [{coeffs: [2, -1], rhs: 1}, {coeffs: [-1, 1], rhs: 0}, {coeffs: [-1, 0], rhs: -2}],
+      [{num: 1, den: 2}, {num: 1, den: 2}, {num: 1, den: 2}]
+    ),
+    hh_make_farkas_cert(
+      'farkas_bigint_i64_gap',
+      ['x'],
+      [{coeffs: [1], rhs: 9223372036854775807}, {coeffs: [-1], rhs: -9223372036854775808}],
+      [1, 1]
+    )
+  ]
+
+  let standalone_results = []
+  let standalone_passed = 0
+  for sc in standalone_certs
+    let res = HeyCertCheck.check(sc)
+    if res.ok
+      set standalone_passed = standalone_passed + 1
+    end
+    set standalone_results = push(standalone_results, {
+      id: sc.id,
+      ok: res.ok,
+      code: res.code,
+      solver_trust: res.solver_trust
+    })
+  end
+
+  # 2. All 7 HeyIntRanges interval_soundness theorem certificates
+  let ops = HeyCertCheck.supported_interval_ops()
+  let theorem_results = []
+  let theorems_verified = 0
+  let total_obligations = 0
+  for op in ops
+    let cert = hh_build_interval_cert(op)
+    let res = HeyCertCheck.check(cert)
+    let obs_n = 0
+    if res.ok
+      set theorems_verified = theorems_verified + 1
+      set obs_n = res.obligations_checked
+      set total_obligations = total_obligations + obs_n
+    end
+    set theorem_results = push(theorem_results, {
+      theorem: op + '_sound',
+      op: op,
+      ok: res.ok,
+      code: res.code,
+      obligations_checked: obs_n,
+      solver_trust: res.solver_trust
+    })
+  end
+
+  # 3. Negative controls: forged/tampered certificates MUST be rejected with distinct error codes
+  let bad_add_forged_matrix = hh_build_interval_cert('add')
+  let forged_sub = hh_make_farkas_cert('bogus', ['x'], [{coeffs: [0], rhs: -1}], [1])
+  set bad_add_forged_matrix = put(bad_add_forged_matrix, 'proofs', put(bad_add_forged_matrix.proofs, 'lower_bound', forged_sub))
+
+  let bad_add_missing_ob = {
+    schema: 'heyon-proof-cert-v1',
+    kind: 'interval_soundness',
+    op: 'add',
+    proofs: {lower_bound: get(hh_build_interval_cert('add').proofs, 'lower_bound')}
+  }
+
+  let neg_cases = [
+    {
+      name: 'negative_multiplier',
+      expected_code: 'cert_negative_multiplier',
+      cert: hh_make_farkas_cert('bad_neg', ['x'], [{coeffs: [1], rhs: 5}, {coeffs: [-1], rhs: -6}], [-1, 1])
+    },
+    {
+      name: 'nonzero_var_sum',
+      expected_code: 'cert_nonzero_var_sum',
+      cert: hh_make_farkas_cert('bad_var', ['x'], [{coeffs: [1], rhs: 5}, {coeffs: [-1], rhs: -6}], [2, 1])
+    },
+    {
+      name: 'nonnegative_rhs',
+      expected_code: 'cert_nonnegative_rhs',
+      cert: hh_make_farkas_cert('bad_rhs', ['x'], [{coeffs: [1], rhs: 5}, {coeffs: [-1], rhs: -5}], [1, 1])
+    },
+    {
+      name: 'forged_interval_matrix',
+      expected_code: 'cert_constraint_mismatch',
+      cert: bad_add_forged_matrix
+    },
+    {
+      name: 'missing_obligation',
+      expected_code: 'cert_missing_obligation',
+      cert: bad_add_missing_ob
+    },
+    {
+      name: 'unknown_kind',
+      expected_code: 'cert_unknown_kind',
+      cert: {schema: 'heyon-proof-cert-v1', kind: 'trust_me_oracle'}
+    },
+    {
+      name: 'invalid_schema',
+      expected_code: 'cert_invalid_schema',
+      cert: {schema: 'forged-v0', kind: 'farkas_unsat'}
+    }
+  ]
+
+  let neg_results = []
+  let neg_rejected = 0
+  for nc in neg_cases
+    let nres = HeyCertCheck.check(nc.cert)
+    let matched = !nres.ok and nres.code == nc.expected_code
+    if matched
+      set neg_rejected = neg_rejected + 1
+    end
+    set neg_results = push(neg_results, {
+      name: nc.name,
+      rejected: !nres.ok,
+      expected_code: nc.expected_code,
+      actual_code: nres.code,
+      ok: matched
+    })
+  end
+
+  let loc_ok = checker_loc > 0 and checker_loc < 350
+  let ok = loc_ok and standalone_passed == len(standalone_certs) and theorems_verified == len(ops) and neg_rejected == len(neg_cases)
+  return {
+    ok: ok,
+    level: 'L4-certified',
+    solver_trust: 'none',
+    schema: HeyCertCheck.schema_version(),
+    checker_path: 'stdlib/HeyCertCheck.hey',
+    checker_loc: checker_loc,
+    checker_loc_limit: 350,
+    checker_sha256: checker_sha,
+    standalone_passed: standalone_passed,
+    standalone_total: len(standalone_certs),
+    theorems_verified: theorems_verified,
+    theorems_total: len(ops),
+    farkas_obligations_checked: total_obligations,
+    negative_controls_rejected: neg_rejected,
+    negative_controls_total: len(neg_cases),
+    standalone: standalone_results,
+    theorems: theorem_results,
+    negative_controls: neg_results
+  }
+end
+
+# ==============================================================================
+# ENGINE 2: L5 LEAN 4 ESCAPE-HATCH EXPORTER (`--export-lean`)
+# ==============================================================================
+
+private fn hh_run_export_lean(out_path, stdlib_dir)
+  let int_ranges_path = Files.join(stdlib_dir, 'HeyIntRanges.hey')
+  let exp = HeyLeanExport.export_to_file(out_path, int_ranges_path)
+  # Negative controls on the Lean 4 auditor itself
+  let bad_sorry = HeyLeanExport.audit_lean_source("theorem forged : True := by\n  sorry\n")
+  let bad_axiom = HeyLeanExport.audit_lean_source("axiom bogus_escape : False\n")
+  let neg_ok = !bad_sorry.ok and bad_sorry.sorry_count == 1 and !bad_axiom.ok and bad_axiom.axiom_count == 1
+  let ok = exp.ok and neg_ok
+  return {
+    ok: ok,
+    wrote_file: len(out_path) > 0,
+    output_path: out_path,
+    manifest: exp.manifest,
+    auditor_negative_controls_ok: neg_ok
+  }
+end
+
+# ==============================================================================
+# ENGINE 3: MUTDAFNY-STYLE SPEC MUTATION TESTING & IRONSPEC SANITY (`--spec-mutate`)
+# ==============================================================================
+
+private fn hh_range_contains?(r, x)
+  if r == nil or r.empty
+    return false
+  end
+  if r.min != nil and x < r.min
+    return false
+  end
+  if r.max != nil and x > r.max
+    return false
+  end
+  return true
+end
+
+private fn hh_is_prime?(n)
+  if n < 2
+    return false
+  end
+  let d = 2
+  while d * d <= n
+    if n % d == 0
+      return false
+    end
+    set d = d + 1
+  end
+  return true
+end
+
+# Real & mutated interval operations (top-level fns; zero closures!)
+private fn hh_real_add(a, b)
+  return HeyIntRanges.binary(HeyHirTypes.OP_ADD(), a, b)
+end
+
+private fn hh_real_sub(a, b)
+  return HeyIntRanges.binary(HeyHirTypes.OP_SUBTRACT(), a, b)
+end
+
+private fn hh_real_neg(a)
+  return HeyIntRanges.negate(a)
+end
+
+private fn hh_real_join(a, b)
+  return HeyIntRanges.join(a, b)
+end
+
+private fn hh_real_intersect(a, b)
+  return HeyIntRanges.intersect_strict(a, b)
+end
+
+private fn hh_real_fits_i64(r)
+  return HeyIntRanges.fits_i64?(r)
+end
+
+private fn hh_mut_sub_wrong_formula(a, b)
+  # Classic bug: l1 - l2, u1 - u2 instead of l1 - u2, u1 - l2
+  if a.empty or b.empty
+    return HeyIntRanges.empty()
+  end
+  return HeyIntRanges.make(a.min - b.min, a.max - b.max)
+end
+
+private fn hh_mut_sub_off_by_one_lo(a, b)
+  if a.empty or b.empty
+    return HeyIntRanges.empty()
+  end
+  return HeyIntRanges.make((a.min - b.max) + 1, a.max - b.min)
+end
+
+private fn hh_mut_add_off_by_one_hi(a, b)
+  if a.empty or b.empty
+    return HeyIntRanges.empty()
+  end
+  return HeyIntRanges.make(a.min + b.min, (a.max + b.max) - 1)
+end
+
+private fn hh_mut_negate_no_swap(r)
+  if r.empty
+    return r
+  end
+  return HeyIntRanges.make(0 - r.min, 0 - r.max)
+end
+
+private fn hh_mut_negate_wrong_sign(r)
+  return r
+end
+
+private fn hh_mut_join_uses_max_lo(a, b)
+  if a.empty
+    return b
+  elsif b.empty
+    return a
+  end
+  let lo = a.min
+  if b.min > lo
+    set lo = b.min
+  end
+  let hi = a.max
+  if b.max > hi
+    set hi = b.max
+  end
+  return HeyIntRanges.make(lo, hi)
+end
+
+private fn hh_mut_intersect_wrong_hi(a, b)
+  if a.empty or b.empty
+    return HeyIntRanges.empty()
+  end
+  let lo = a.min
+  if b.min > lo
+    set lo = b.min
+  end
+  let hi = a.max
+  if b.max > hi
+    set hi = b.max
+  end
+  if lo > hi
+    return HeyIntRanges.empty()
+  end
+  return HeyIntRanges.make(lo, hi)
+end
+
+private fn hh_mut_intersect_drops_empty(a, b)
+  # Non-strict intersect bug: returns bogus singleton [lo, lo] on disjoint ranges!
+  return HeyIntRanges.intersect(a, b)
+end
+
+private fn hh_mut_fits_i64_off_by_one(r)
+  if r == nil or r.empty or r.min == nil or r.max == nil
+    return false
+  end
+  return r.min >= -9223372036854775808 and r.max <= 9223372036854775808
+end
+
+private fn hh_mut_gcd_weak_base(left, right)
+  let a = left
+  if a < 0
+    set a = 0 - a
+  end
+  let b = right
+  if b < 0
+    set b = 0 - b
+  end
+  if b == 0
+    return 1
+  end
+  while b != 0
+    let r = a % b
+    set a = b
+    set b = r
+  end
+  return a
+end
+
+private fn hh_mut_gcd_drops_abs(left, right)
+  let a = left
+  let b = right
+  while b != 0
+    let r = a % b
+    set a = b
+    set b = r
+  end
+  return a
+end
+
+private fn hh_mut_sieve_strict_lt_square(limit)
+  if limit < 2
+    return []
+  end
+  let flags = []
+  let i = 0
+  while i <= limit
+    set flags = push(flags, i >= 2)
+    set i = i + 1
+  end
+  let c = 2
+  # Bug: strict < instead of <= misses composite squares like 9, 25, 49!
+  while c * c < limit
+    if flags[c]
+      let m = c * c
+      while m <= limit
+        set flags = put(flags, m, false)
+        set m = m + c
+      end
+    end
+    set c = c + 1
+  end
+  let out = []
+  set i = 2
+  while i <= limit
+    if flags[i]
+      set out = push(out, i)
+    end
+    set i = i + 1
+  end
+  return out
+end
+
+# Strong specifications (the real contracts/laws under mutation test)
+private fn hh_spec_interval_add(add_fn)
+  let pairs = [
+    [HeyIntRanges.make(0, 5), HeyIntRanges.make(1, 4)],
+    [HeyIntRanges.make(-10, 3), HeyIntRanges.make(-2, 7)],
+    [HeyIntRanges.make(100, 100), HeyIntRanges.make(-50, 50)]
+  ]
+  let checks = 0
+  for p in pairs
+    let a = p[0]
+    let b = p[1]
+    let res = add_fn(a, b)
+    for x in [a.min, (a.min + a.max) / 2, a.max]
+      for y in [b.min, (b.min + b.max) / 2, b.max]
+        set checks = checks + 1
+        if !hh_range_contains?(res, x + y)
+          return {ok: false, checks: checks, witness: 'x=' + to_s(x) + ',y=' + to_s(y) + ' sum=' + to_s(x + y) + ' outside [' + to_s(res.min) + ',' + to_s(res.max) + ']'}
+        end
+      end
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_interval_sub(sub_fn)
+  let pairs = [
+    [HeyIntRanges.make(0, 10), HeyIntRanges.make(2, 8)],
+    [HeyIntRanges.make(-5, 5), HeyIntRanges.make(-3, 7)],
+    [HeyIntRanges.make(10, 20), HeyIntRanges.make(1, 15)]
+  ]
+  let checks = 0
+  for p in pairs
+    let a = p[0]
+    let b = p[1]
+    let res = sub_fn(a, b)
+    for x in [a.min, (a.min + a.max) / 2, a.max]
+      for y in [b.min, (b.min + b.max) / 2, b.max]
+        set checks = checks + 1
+        if !hh_range_contains?(res, x - y)
+          return {ok: false, checks: checks, witness: 'x=' + to_s(x) + ',y=' + to_s(y) + ' diff=' + to_s(x - y) + ' outside [' + to_s(res.min) + ',' + to_s(res.max) + ']'}
+        end
+      end
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_interval_neg(neg_fn)
+  let ranges = [HeyIntRanges.make(2, 9), HeyIntRanges.make(-7, 4), HeyIntRanges.make(-10, -3)]
+  let checks = 0
+  for r in ranges
+    let res = neg_fn(r)
+    for x in [r.min, (r.min + r.max) / 2, r.max]
+      set checks = checks + 1
+      if !hh_range_contains?(res, 0 - x)
+        return {ok: false, checks: checks, witness: '-x=' + to_s(0 - x) + ' outside [' + to_s(res.min) + ',' + to_s(res.max) + ']'}
+      end
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_interval_join(join_fn)
+  let pairs = [
+    [HeyIntRanges.make(1, 5), HeyIntRanges.make(10, 20)],
+    [HeyIntRanges.make(-8, -2), HeyIntRanges.make(0, 4)]
+  ]
+  let checks = 0
+  for p in pairs
+    let a = p[0]
+    let b = p[1]
+    let res = join_fn(a, b)
+    for x in [a.min, a.max, b.min, b.max]
+      set checks = checks + 1
+      if !hh_range_contains?(res, x)
+        return {ok: false, checks: checks, witness: 'x=' + to_s(x) + ' missing from join [' + to_s(res.min) + ',' + to_s(res.max) + ']'}
+      end
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_interval_intersect(inter_fn)
+  let checks = 0
+  # Overlapping precision + soundness check
+  let ov = inter_fn(HeyIntRanges.make(0, 10), HeyIntRanges.make(5, 20))
+  set checks = checks + 1
+  if ov.empty or ov.min != 5 or ov.max != 10
+    return {ok: false, checks: checks, witness: 'overlap [0,10]∩[5,20] expected [5,10], got [' + to_s(ov.min) + ',' + to_s(ov.max) + ']'}
+  end
+  # Disjoint strict emptiness check
+  let disj = inter_fn(HeyIntRanges.make(0, 3), HeyIntRanges.make(7, 12))
+  set checks = checks + 1
+  if !disj.empty
+    return {ok: false, checks: checks, witness: 'disjoint [0,3]∩[7,12] must be empty, got non-empty'}
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_fits_i64(fits_fn)
+  let cases = [
+    {r: HeyIntRanges.make(-9223372036854775808, 9223372036854775807), expect: true},
+    {r: HeyIntRanges.make(0, 9223372036854775808), expect: false},
+    {r: HeyIntRanges.make(-9223372036854775809, 0), expect: false}
+  ]
+  let checks = 0
+  for c in cases
+    set checks = checks + 1
+    let got = fits_fn(c.r)
+    if got != c.expect
+      return {ok: false, checks: checks, witness: 'fits_i64?([' + to_s(c.r.min) + ',' + to_s(c.r.max) + ']) expected ' + to_s(c.expect) + ', got ' + to_s(got)}
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_gcd(gcd_fn)
+  let cases = [[12, 8], [0, 7], [6, 0], [-12, 8], [15, -25], [1071, 462]]
+  let checks = 0
+  for c in cases
+    let a = c[0]
+    let b = c[1]
+    let g = gcd_fn(a, b)
+    set checks = checks + 1
+    if g < 0
+      return {ok: false, checks: checks, witness: 'gcd(' + to_s(a) + ',' + to_s(b) + ')=' + to_s(g) + ' < 0'}
+    end
+    if a == 0 and b == 0
+      if g != 0
+        return {ok: false, checks: checks, witness: 'gcd(0,0) != 0'}
+      end
+    else
+      if g == 0 or (a % g) != 0 or (b % g) != 0
+        return {ok: false, checks: checks, witness: 'gcd(' + to_s(a) + ',' + to_s(b) + ')=' + to_s(g) + ' does not divide inputs'}
+      end
+      let qa = a / g
+      let qb = b / g
+      if NumberTheory.gcd(qa, qb) != 1
+        return {ok: false, checks: checks, witness: 'gcd(' + to_s(a) + ',' + to_s(b) + ')=' + to_s(g) + ' is not maximal'}
+      end
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+private fn hh_spec_sieve(sieve_fn)
+  let limits = [1, 2, 9, 25, 49]
+  let checks = 0
+  for lim in limits
+    let ps = sieve_fn(lim)
+    let prev = 1
+    for p in ps
+      set checks = checks + 1
+      if p <= prev or p > lim or !hh_is_prime?(p)
+        return {ok: false, checks: checks, witness: 'sieve(' + to_s(lim) + ') emitted non-prime/unsorted ' + to_s(p)}
+      end
+      set prev = p
+    end
+    let k = 2
+    while k <= lim
+      if hh_is_prime?(k)
+        set checks = checks + 1
+        let found = false
+        for p2 in ps
+          if p2 == k
+            set found = true
+          end
+        end
+        if !found
+          return {ok: false, checks: checks, witness: 'sieve(' + to_s(lim) + ') omitted prime ' + to_s(k)}
+        end
+      end
+      set k = k + 1
+    end
+  end
+  return {ok: true, checks: checks, witness: ''}
+end
+
+# Deliberately weak spec for IronSpec negative control (only checks coarse return type!)
+private fn hh_weak_spec_check(family, target_fn)
+  if family == 'add' or family == 'sub' or family == 'join' or family == 'intersect'
+    let res = target_fn(HeyIntRanges.make(0, 5), HeyIntRanges.make(1, 4))
+    return type(res) == 'object' and has?(res, 'empty')
+  elsif family == 'neg'
+    let res = target_fn(HeyIntRanges.make(1, 5))
+    return type(res) == 'object' and has?(res, 'empty')
+  elsif family == 'fits_i64'
+    return type(target_fn(HeyIntRanges.make(0, 10))) == 'boolean'
+  elsif family == 'gcd'
+    return hh_is_int?(target_fn(12, 8))
+  elsif family == 'sieve'
+    return type(target_fn(25)) == 'array'
+  end
+  return false
+end
+
+private fn hh_eval_strong_spec(family, target_fn)
+  if family == 'add'
+    return hh_spec_interval_add(target_fn)
+  elsif family == 'sub'
+    return hh_spec_interval_sub(target_fn)
+  elsif family == 'neg'
+    return hh_spec_interval_neg(target_fn)
+  elsif family == 'join'
+    return hh_spec_interval_join(target_fn)
+  elsif family == 'intersect'
+    return hh_spec_interval_intersect(target_fn)
+  elsif family == 'fits_i64'
+    return hh_spec_fits_i64(target_fn)
+  elsif family == 'gcd'
+    return hh_spec_gcd(target_fn)
+  elsif family == 'sieve'
+    return hh_spec_sieve(target_fn)
+  end
+  return {ok: false, checks: 0, witness: 'unknown spec family'}
+end
+
+private fn hh_run_spec_mutate()
+  # 1. Baseline sanity check: unmutated implementations MUST pass 100% of strong specs (0 false kills)
+  let baselines = [
+    {name: 'HeyIntRanges.add', family: 'add', func: hh_real_add},
+    {name: 'HeyIntRanges.subtract', family: 'sub', func: hh_real_sub},
+    {name: 'HeyIntRanges.negate', family: 'neg', func: hh_real_neg},
+    {name: 'HeyIntRanges.join', family: 'join', func: hh_real_join},
+    {name: 'HeyIntRanges.intersect_strict', family: 'intersect', func: hh_real_intersect},
+    {name: 'HeyIntRanges.fits_i64?', family: 'fits_i64', func: hh_real_fits_i64},
+    {name: 'NumberTheory.gcd', family: 'gcd', func: NumberTheory.gcd},
+    {name: 'NumberTheory.sieve', family: 'sieve', func: NumberTheory.sieve}
+  ]
+  let baseline_passed = 0
+  let total_witness_checks = 0
+  let vacuity_ok = true
+  for b in baselines
+    let bres = hh_eval_strong_spec(b.family, b.func)
+    set total_witness_checks = total_witness_checks + bres.checks
+    if bres.checks == 0
+      set vacuity_ok = false
+    end
+    if bres.ok
+      set baseline_passed = baseline_passed + 1
+    end
+  end
+  let baseline_ok = baseline_passed == len(baselines)
+
+  # 2. 12 concrete MutDafny-style plausible implementation mutants
+  let mutants = [
+    {id: 'M01_sub_l1_minus_l2', target: 'HeyIntRanges.subtract', family: 'sub', desc: 'l1 - l2, u1 - u2 instead of l1 - u2, u1 - l2', func: hh_mut_sub_wrong_formula},
+    {id: 'M02_sub_off_by_one_lo', target: 'HeyIntRanges.subtract', family: 'sub', desc: 'off-by-one +1 on subtract lower bound', func: hh_mut_sub_off_by_one_lo},
+    {id: 'M03_add_off_by_one_hi', target: 'HeyIntRanges.add', family: 'add', desc: 'off-by-one -1 on add upper bound', func: hh_mut_add_off_by_one_hi},
+    {id: 'M04_negate_no_swap', target: 'HeyIntRanges.negate', family: 'neg', desc: 'negate returns [-l, -u] without swapping bounds', func: hh_mut_negate_no_swap},
+    {id: 'M05_negate_wrong_sign', target: 'HeyIntRanges.negate', family: 'neg', desc: 'negate returns identity [l, u]', func: hh_mut_negate_wrong_sign},
+    {id: 'M06_join_max_for_lo', target: 'HeyIntRanges.join', family: 'join', desc: 'join takes max(l1, l2) instead of min(l1, l2)', func: hh_mut_join_uses_max_lo},
+    {id: 'M07_intersect_wrong_hi', target: 'HeyIntRanges.intersect_strict', family: 'intersect', desc: 'intersect takes max(u1, u2) instead of min(u1, u2)', func: hh_mut_intersect_wrong_hi},
+    {id: 'M08_intersect_drops_empty', target: 'HeyIntRanges.intersect_strict', family: 'intersect', desc: 'disjoint intersect returns non-empty [lo, lo]', func: hh_mut_intersect_drops_empty},
+    {id: 'M09_fits_i64_off_by_one', target: 'HeyIntRanges.fits_i64?', family: 'fits_i64', desc: 'fits_i64? admits INT64_MAX + 1', func: hh_mut_fits_i64_off_by_one},
+    {id: 'M10_gcd_weak_base_case', target: 'NumberTheory.gcd', family: 'gcd', desc: 'gcd(a, 0) returns 1 instead of |a|', func: hh_mut_gcd_weak_base},
+    {id: 'M11_gcd_drops_abs', target: 'NumberTheory.gcd', family: 'gcd', desc: 'gcd omits abs() on negative inputs', func: hh_mut_gcd_drops_abs},
+    {id: 'M12_sieve_strict_lt_sq', target: 'NumberTheory.sieve', family: 'sieve', desc: 'sieve stops at c*c < limit, leaking composite squares', func: hh_mut_sieve_strict_lt_square}
+  ]
+
+  let killed = 0
+  let weak_survived = 0
+  let mutant_rows = []
+  for m in mutants
+    let mres = hh_eval_strong_spec(m.family, m.func)
+    let is_killed = !mres.ok
+    if is_killed
+      set killed = killed + 1
+    end
+    let weak_pass = hh_weak_spec_check(m.family, m.func)
+    if weak_pass
+      set weak_survived = weak_survived + 1
+    end
+    set mutant_rows = push(mutant_rows, {
+      id: m.id,
+      target: m.target,
+      description: m.desc,
+      killed: is_killed,
+      witness: mres.witness,
+      survived_weak_spec: weak_pass
+    })
+  end
+
+  let total = len(mutants)
+  let kill_pm = 0
+  if total > 0
+    set kill_pm = (killed * 1000) / total
+  end
+  let detected_weak = weak_survived > 0
+  let ok = baseline_ok and vacuity_ok and killed == total and detected_weak
+  return {
+    ok: ok,
+    killed: killed,
+    total: total,
+    kill_score_permille: kill_pm,
+    kill_rate: hh_fmt_permille(kill_pm),
+    baseline_passed: baseline_passed,
+    baseline_total: len(baselines),
+    ironspec_checks: {
+      baseline_pass: baseline_ok,
+      vacuity_ok: vacuity_ok,
+      total_witness_checks: total_witness_checks,
+      weak_spec_control: {
+        survived: weak_survived,
+        total: total,
+        detected_weak_spec: detected_weak
+      }
+    },
+    mutants: mutant_rows
+  }
+end
+
+# ==============================================================================
+# ENGINE 4: PURE-CORE REFERENCE EVALUATOR & DIFFERENTIAL ORACLE (`--diff-eval`)
+# ==============================================================================
+
+private fn ref_ok(val)
+  return {ok: true, value: val}
+end
+
+private fn ref_abort(kind, msg)
+  return {ok: false, abort: true, kind: kind, message: msg}
+end
+
+private fn ref_truthy?(v)
+  if v == nil
+    return false
+  end
+  if type(v) == 'boolean' and v == false
+    return false
+  end
+  return true
+end
+
+private fn ref_val_kind(v)
+  if v == nil
+    return 'nil'
+  end
+  let t = type(v)
+  if t == 'integer' or t == 'int' or t == 'bigint'
+    return 'int'
+  elsif t == 'boolean'
+    return 'bool'
+  elsif t == 'string'
+    return 'str'
+  elsif t == 'array'
+    return 'arr'
+  elsif t == 'object'
+    return 'rec'
+  end
+  return t
+end
+
+private fn ref_struct_eq?(a, b)
+  let ka = ref_val_kind(a)
+  let kb = ref_val_kind(b)
+  if ka != kb
+    return false
+  end
+  if ka == 'nil'
+    return true
+  elsif ka == 'bool' or ka == 'int' or ka == 'str'
+    return a == b
+  elsif ka == 'arr'
+    if len(a) != len(b)
+      return false
+    end
+    let i = 0
+    while i < len(a)
+      if !ref_struct_eq?(a[i], b[i])
+        return false
+      end
+      set i = i + 1
+    end
+    return true
+  elsif ka == 'rec'
+    let ks_a = keys(a)
+    let ks_b = keys(b)
+    if len(ks_a) != len(ks_b)
+      return false
+    end
+    for k in ks_a
+      if !has?(b, k)
+        return false
+      end
+      if !ref_struct_eq?(get(a, k), get(b, k))
+        return false
+      end
+    end
+    return true
+  end
+  return a == b
+end
+
+private fn ref_trunc_divmod(a, b)
+  # Explicit truncating-toward-zero division & remainder over mathematical Z
+  let neg_a = a < 0
+  let neg_b = b < 0
+  let ma = a
+  if neg_a
+    set ma = 0 - a
+  end
+  let mb = b
+  if neg_b
+    set mb = 0 - b
+  end
+  let mq = ma / mb
+  let mr = ma % mb
+  let q = mq
+  if neg_a != neg_b
+    set q = 0 - mq
+  end
+  let r = mr
+  if neg_a
+    set r = 0 - mr
+  end
+  return {q: q, r: r}
+end
+
+private fn ref_int_pow(base, exp)
+  let acc = 1
+  let b = base
+  let e = exp
+  while e > 0
+    if (e % 2) == 1
+      set acc = acc * b
+    end
+    set b = b * b
+    set e = e / 2
+  end
+  return acc
+end
+
+private fn ref_floor_shr(a, k)
+  let denom = ref_int_pow(2, k)
+  let dm = ref_trunc_divmod(a, denom)
+  if a < 0 and dm.r != 0
+    return dm.q - 1
+  end
+  return dm.q
+end
+
+private fn ref_render_text(v)
+  let k = ref_val_kind(v)
+  if k == 'nil'
+    return 'nil'
+  elsif k == 'bool' or k == 'int'
+    return to_s(v)
+  elsif k == 'str'
+    return v
+  end
+  return Json.encode(v)
+end
+
+private fn ref_canonical_repr(v)
+  let k = ref_val_kind(v)
+  if k == 'nil'
+    return 'nil'
+  elsif k == 'bool'
+    return 'bool:' + to_s(v)
+  elsif k == 'int'
+    return 'int:' + to_s(v)
+  elsif k == 'str'
+    return 'str:' + v
+  elsif k == 'arr'
+    let parts = []
+    for elem in v
+      set parts = push(parts, ref_canonical_repr(elem))
+    end
+    return 'arr:[' + Text.join(parts, ',') + ']'
+  elsif k == 'rec'
+    let ks = hh_sort_strings(keys(v))
+    let parts = []
+    for key in ks
+      set parts = push(parts, key + '=' + ref_canonical_repr(get(v, key)))
+    end
+    return 'rec:{' + Text.join(parts, ',') + '}'
+  end
+  return k + ':' + to_s(v)
+end
+
+private fn ref_eval(node, env)
+  let op = node.op
+  if op == 'lit'
+    return ref_ok(node.val)
+  elsif op == 'var'
+    if !has?(env, node.name)
+      return ref_abort('user', 'unbound variable ' + node.name)
+    end
+    return ref_ok(get(env, node.name))
+  elsif op == 'let'
+    let rv = ref_eval(node.val, env)
+    if !rv.ok
+      return rv
+    end
+    return ref_eval(node.body, put(env, node.name, rv.value))
+  elsif op == 'if'
+    let rc = ref_eval(node.cond, env)
+    if !rc.ok
+      return rc
+    end
+    if ref_truthy?(rc.value)
+      return ref_eval(node.then_e, env)
+    end
+    return ref_eval(node.else_e, env)
+  elsif op == 'array'
+    let out = []
+    for e in node.elems
+      let re = ref_eval(e, env)
+      if !re.ok
+        return re
+      end
+      set out = push(out, re.value)
+    end
+    return ref_ok(out)
+  elsif op == 'record'
+    let out = {}
+    for pair in node.entries
+      let rk = ref_eval(pair[0], env)
+      if !rk.ok
+        return rk
+      end
+      let kk = ref_val_kind(rk.value)
+      if kk != 'str' and kk != 'int'
+        return ref_abort('key', 'record key must be String or Int')
+      end
+      let rv = ref_eval(pair[1], env)
+      if !rv.ok
+        return rv
+      end
+      set out = put(out, rk.value, rv.value)
+    end
+    return ref_ok(out)
+  elsif op == 'unop'
+    let rx = ref_eval(node.arg, env)
+    if !rx.ok
+      return rx
+    end
+    let v = rx.value
+    let u = node.uop
+    if u == 'neg'
+      if ref_val_kind(v) != 'int'
+        return ref_abort('arithmetic', 'unary - expects int')
+      end
+      return ref_ok(0 - v)
+    elsif u == 'not'
+      return ref_ok(!ref_truthy?(v))
+    elsif u == 'bool'
+      return ref_ok(ref_truthy?(v))
+    elsif u == 'len'
+      let k = ref_val_kind(v)
+      if k != 'arr' and k != 'str' and k != 'rec'
+        return ref_abort('arithmetic', 'len unsupported')
+      end
+      return ref_ok(len(v))
+    elsif u == 'require_i64'
+      if ref_val_kind(v) != 'int'
+        return ref_abort('conversion', 'require_i64 expects int')
+      end
+      if v < -9223372036854775808 or v > 9223372036854775807
+        return ref_abort('i64_boundary', '64-bit boundary error')
+      end
+      return ref_ok(v)
+    end
+    return ref_abort('user', 'unknown unop ' + u)
+  elsif op == 'binop'
+    let bop = node.bop
+    # Short-circuit boolean operators evaluate RHS only when needed
+    if bop == 'and'
+      let rl = ref_eval(node.left, env)
+      if !rl.ok
+        return rl
+      end
+      if !ref_truthy?(rl.value)
+        return ref_ok(false)
+      end
+      let rr = ref_eval(node.right, env)
+      if !rr.ok
+        return rr
+      end
+      return ref_ok(ref_truthy?(rr.value))
+    elsif bop == 'or'
+      let rl = ref_eval(node.left, env)
+      if !rl.ok
+        return rl
+      end
+      if ref_truthy?(rl.value)
+        return ref_ok(true)
+      end
+      let rr = ref_eval(node.right, env)
+      if !rr.ok
+        return rr
+      end
+      return ref_ok(ref_truthy?(rr.value))
+    end
+    let rl = ref_eval(node.left, env)
+    if !rl.ok
+      return rl
+    end
+    let rr = ref_eval(node.right, env)
+    if !rr.ok
+      return rr
+    end
+    let a = rl.value
+    let b = rr.value
+    let ka = ref_val_kind(a)
+    let kb = ref_val_kind(b)
+    if bop == 'eq'
+      return ref_ok(ref_struct_eq?(a, b))
+    elsif bop == 'ne'
+      return ref_ok(!ref_struct_eq?(a, b))
+    elsif bop == 'add'
+      if ka == 'int' and kb == 'int'
+        return ref_ok(a + b)
+      elsif ka == 'str' or kb == 'str'
+        return ref_ok(ref_render_text(a) + ref_render_text(b))
+      elsif ka == 'arr' and kb == 'arr'
+        let out = []
+        for x in a
+          set out = push(out, x)
+        end
+        for y in b
+          set out = push(out, y)
+        end
+        return ref_ok(out)
+      end
+      return ref_abort('arithmetic', 'unsupported + operand pair')
+    elsif bop == 'sub'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '- expects ints')
+      end
+      return ref_ok(a - b)
+    elsif bop == 'mul'
+      if ka == 'int' and kb == 'int'
+        return ref_ok(a * b)
+      elsif ka == 'str' and kb == 'int' and b >= 0
+        let parts = []
+        let i = 0
+        while i < b
+          set parts = push(parts, a)
+          set i = i + 1
+        end
+        return ref_ok(Text.join(parts, ''))
+      end
+      return ref_abort('arithmetic', 'unsupported * operand pair')
+    elsif bop == 'div'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '/ expects ints')
+      end
+      if b == 0
+        return ref_abort('arithmetic', '/ by zero')
+      end
+      return ref_ok(ref_trunc_divmod(a, b).q)
+    elsif bop == 'mod'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '% expects ints')
+      end
+      if b == 0
+        return ref_abort('arithmetic', '% by zero')
+      end
+      return ref_ok(ref_trunc_divmod(a, b).r)
+    elsif bop == 'pow'
+      if ka != 'int' or kb != 'int' or b < 0
+        return ref_abort('arithmetic', '** expects int and non-negative int')
+      end
+      return ref_ok(ref_int_pow(a, b))
+    elsif bop == 'shl'
+      if ka != 'int' or kb != 'int' or b < 0
+        return ref_abort('arithmetic', '<< expects int and non-negative shift')
+      end
+      return ref_ok(a * ref_int_pow(2, b))
+    elsif bop == 'shr'
+      if ka != 'int' or kb != 'int' or b < 0
+        return ref_abort('arithmetic', '>> expects int and non-negative shift')
+      end
+      return ref_ok(ref_floor_shr(a, b))
+    elsif bop == 'bit_and'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '& expects ints')
+      end
+      return ref_ok(a & b)
+    elsif bop == 'bit_or'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '| expects ints')
+      end
+      return ref_ok(a | b)
+    elsif bop == 'bit_xor'
+      if ka != 'int' or kb != 'int'
+        return ref_abort('arithmetic', '^ expects ints')
+      end
+      return ref_ok(a ^ b)
+    elsif bop == 'lt'
+      if (ka == 'int' and kb == 'int') or (ka == 'str' and kb == 'str')
+        return ref_ok(a < b)
+      end
+      return ref_abort('arithmetic', '< type mismatch')
+    elsif bop == 'le'
+      if (ka == 'int' and kb == 'int') or (ka == 'str' and kb == 'str')
+        return ref_ok(a <= b)
+      end
+      return ref_abort('arithmetic', '<= type mismatch')
+    elsif bop == 'gt'
+      if (ka == 'int' and kb == 'int') or (ka == 'str' and kb == 'str')
+        return ref_ok(a > b)
+      end
+      return ref_abort('arithmetic', '> type mismatch')
+    elsif bop == 'ge'
+      if (ka == 'int' and kb == 'int') or (ka == 'str' and kb == 'str')
+        return ref_ok(a >= b)
+      end
+      return ref_abort('arithmetic', '>= type mismatch')
+    end
+    return ref_abort('user', 'unknown binop ' + bop)
+  elsif op == 'index'
+    let rc = ref_eval(node.coll, env)
+    if !rc.ok
+      return rc
+    end
+    let ri = ref_eval(node.idx, env)
+    if !ri.ok
+      return ri
+    end
+    if ref_val_kind(rc.value) == 'arr'
+      if ref_val_kind(ri.value) != 'int'
+        return ref_abort('index', 'array index must be int')
+      end
+      if ri.value < -9223372036854775808 or ri.value > 9223372036854775807
+        return ref_abort('i64_boundary', 'array index exceeds i64')
+      end
+      if ri.value < 0 or ri.value >= len(rc.value)
+        return ref_abort('index', 'array index out of bounds')
+      end
+      return ref_ok(rc.value[ri.value])
+    elsif ref_val_kind(rc.value) == 'rec'
+      if has?(rc.value, ri.value)
+        return ref_ok(get(rc.value, ri.value))
+      end
+      return ref_ok(nil)
+    end
+    return ref_abort('index', 'unsupported index target')
+  elsif op == 'push'
+    let rc = ref_eval(node.coll, env)
+    if !rc.ok
+      return rc
+    end
+    let rv = ref_eval(node.val, env)
+    if !rv.ok
+      return rv
+    end
+    if ref_val_kind(rc.value) != 'arr'
+      return ref_abort('index', 'push expects array')
+    end
+    return ref_ok(push(rc.value, rv.value))
+  elsif op == 'put'
+    let rc = ref_eval(node.coll, env)
+    if !rc.ok
+      return rc
+    end
+    let rk = ref_eval(node.key, env)
+    if !rk.ok
+      return rk
+    end
+    let rv = ref_eval(node.val, env)
+    if !rv.ok
+      return rv
+    end
+    if ref_val_kind(rc.value) == 'rec'
+      return ref_ok(put(rc.value, rk.value, rv.value))
+    elsif ref_val_kind(rc.value) == 'arr'
+      if ref_val_kind(rk.value) != 'int' or rk.value < 0 or rk.value >= len(rc.value)
+        return ref_abort('index', 'put array index out of bounds')
+      end
+      return ref_ok(put(rc.value, rk.value, rv.value))
+    end
+    return ref_abort('index', 'put unsupported')
+  elsif op == 'has'
+    let rc = ref_eval(node.coll, env)
+    if !rc.ok
+      return rc
+    end
+    let rk = ref_eval(node.key, env)
+    if !rk.ok
+      return rk
+    end
+    return ref_ok(has?(rc.value, rk.value))
+  end
+  return ref_abort('user', 'unknown AST op ' + op)
+end
+
+# Concise AST constructors
+private fn n_lit(v)
+  return {op: 'lit', val: v}
+end
+
+private fn n_var(name)
+  return {op: 'var', name: name}
+end
+
+private fn n_let(name, val, body)
+  return {op: 'let', name: name, val: val, body: body}
+end
+
+private fn n_if(cond, then_e, else_e)
+  return {op: 'if', cond: cond, then_e: then_e, else_e: else_e}
+end
+
+private fn n_un(uop, arg)
+  return {op: 'unop', uop: uop, arg: arg}
+end
+
+private fn n_bin(bop, left, right)
+  return {op: 'binop', bop: bop, left: left, right: right}
+end
+
+private fn n_arr(elems)
+  return {op: 'array', elems: elems}
+end
+
+private fn n_rec(entries)
+  return {op: 'record', entries: entries}
+end
+
+private fn n_idx(coll, idx)
+  return {op: 'index', coll: coll, idx: idx}
+end
+
+private fn n_push(coll, val)
+  return {op: 'push', coll: coll, val: val}
+end
+
+private fn n_put(coll, key, val)
+  return {op: 'put', coll: coll, key: key, val: val}
+end
+
+private fn n_has(coll, key)
+  return {op: 'has', coll: coll, key: key}
+end
+
+private fn hh_diff_value_cases()
+  let i64_min = -9223372036854775808
+  let i64_max = 9223372036854775807
+  let smi_max = 4611686018427387903
+  let smi_min = -4611686018427387904
+  return [
+    # 1..20: i64 / InlineInt (2^62) / BigInt widening & truncating div/mod
+    {id: 'E01_i64_min_div_neg1', ast: n_bin('div', n_lit(i64_min), n_lit(-1)), hey: '(-9223372036854775808) / (-1)'},
+    {id: 'E02_i64_min_mod_neg1', ast: n_bin('mod', n_lit(i64_min), n_lit(-1)), hey: '(-9223372036854775808) % (-1)'},
+    {id: 'E03_neg_i64_min', ast: n_un('neg', n_lit(i64_min)), hey: '-(-9223372036854775808)'},
+    {id: 'E04_i64_max_plus_1', ast: n_bin('add', n_lit(i64_max), n_lit(1)), hey: '9223372036854775807 + 1'},
+    {id: 'E05_i64_min_minus_1', ast: n_bin('sub', n_lit(i64_min), n_lit(1)), hey: '(-9223372036854775808) - 1'},
+    {id: 'E06_smi_max_plus_1', ast: n_bin('add', n_lit(smi_max), n_lit(1)), hey: '4611686018427387903 + 1'},
+    {id: 'E07_smi_min_minus_1', ast: n_bin('sub', n_lit(smi_min), n_lit(1)), hey: '(-4611686018427387904) - 1'},
+    {id: 'E08_neg_smi_min', ast: n_un('neg', n_lit(smi_min)), hey: '-(-4611686018427387904)'},
+    {id: 'E09_smi_roundtrip', ast: n_bin('sub', n_bin('add', n_lit(smi_max), n_lit(1)), n_lit(1)), hey: '(4611686018427387903 + 1) - 1'},
+    {id: 'E10_bigint_mul', ast: n_bin('mul', n_bin('mul', n_lit(4000000000), n_lit(4000000000)), n_lit(1000)), hey: '(4000000000 * 4000000000) * 1000'},
+    {id: 'E11_bigint_pow_80', ast: n_bin('pow', n_lit(2), n_lit(80)), hey: '2 ** 80'},
+    {id: 'E12_bigint_div_exact', ast: n_bin('div', n_bin('pow', n_lit(2), n_lit(80)), n_bin('pow', n_lit(2), n_lit(40))), hey: '(2 ** 80) / (2 ** 40)'},
+    {id: 'E13_bigint_gt_i64_max', ast: n_bin('gt', n_lit(99999999999999999999), n_lit(i64_max)), hey: '99999999999999999999 > 9223372036854775807'},
+    {id: 'E14_neg_div_pos', ast: n_bin('div', n_lit(-7), n_lit(2)), hey: '(-7) / 2'},
+    {id: 'E15_pos_div_neg', ast: n_bin('div', n_lit(7), n_lit(-2)), hey: '7 / (-2)'},
+    {id: 'E16_neg_div_neg', ast: n_bin('div', n_lit(-7), n_lit(-2)), hey: '(-7) / (-2)'},
+    {id: 'E17_neg_mod_pos', ast: n_bin('mod', n_lit(-7), n_lit(3)), hey: '(-7) % 3'},
+    {id: 'E18_pos_mod_neg', ast: n_bin('mod', n_lit(7), n_lit(-3)), hey: '7 % (-3)'},
+    {id: 'E19_neg_mod_neg', ast: n_bin('mod', n_lit(-17), n_lit(-5)), hey: '(-17) % (-5)'},
+    {id: 'E20_divmod_identity', ast: n_bin('add', n_bin('mul', n_bin('div', n_lit(-17), n_lit(5)), n_lit(5)), n_bin('mod', n_lit(-17), n_lit(5))), hey: '((-17) / 5) * 5 + ((-17) % 5)'},
+    # 21..26: Bitwise & shifts
+    {id: 'E21_shl_63_widens', ast: n_bin('shl', n_lit(1), n_lit(63)), hey: '1 << 63'},
+    {id: 'E22_shl_zero', ast: n_bin('shl', n_lit(42), n_lit(0)), hey: '42 << 0'},
+    {id: 'E23_shr_neg_even', ast: n_bin('shr', n_lit(-8), n_lit(1)), hey: '(-8) >> 1'},
+    {id: 'E24_shr_neg_odd', ast: n_bin('shr', n_lit(-9), n_lit(1)), hey: '(-9) >> 1'},
+    {id: 'E25_bit_and_neg', ast: n_bin('bit_and', n_lit(-1), n_lit(255)), hey: '(-1) & 255'},
+    {id: 'E26_bit_xor_neg', ast: n_bin('bit_xor', n_lit(-1), n_lit(255)), hey: '(-1) ^ 255'},
+    {id: 'E27_bit_or', ast: n_bin('bit_or', n_lit(10), n_lit(5)), hey: '10 | 5'},
+    {id: 'E28_require_i64_ok', ast: n_un('require_i64', n_lit(i64_max)), hey: '9223372036854775807'},
+    # 29..38: Truthiness & short-circuit logic
+    {id: 'E29_truthy_zero', ast: n_un('bool', n_lit(0)), hey: '!!0'},
+    {id: 'E30_truthy_empty_str', ast: n_un('bool', n_lit('')), hey: "!!''"},
+    {id: 'E31_truthy_empty_arr', ast: n_un('bool', n_arr([])), hey: '!![]'},
+    {id: 'E32_truthy_empty_rec', ast: n_un('bool', n_rec([])), hey: '!!{}'},
+    {id: 'E33_falsy_nil', ast: n_un('bool', n_lit(nil)), hey: '!!nil'},
+    {id: 'E34_falsy_false', ast: n_un('bool', n_lit(false)), hey: '!!false'},
+    {id: 'E35_not_zero', ast: n_un('not', n_lit(0)), hey: '!0'},
+    {id: 'E36_not_nil', ast: n_un('not', n_lit(nil)), hey: '!nil'},
+    {id: 'E37_short_circuit_and', ast: n_bin('and', n_lit(false), n_bin('eq', n_bin('div', n_lit(1), n_lit(0)), n_lit(0))), hey: 'false and ((1 / 0) == 0)'},
+    {id: 'E38_short_circuit_or', ast: n_bin('or', n_lit(true), n_bin('eq', n_bin('div', n_lit(1), n_lit(0)), n_lit(0))), hey: 'true or ((1 / 0) == 0)'},
+    # 39..46: Comparisons & structural equality
+    {id: 'E39_eq_nil_nil', ast: n_bin('eq', n_lit(nil), n_lit(nil)), hey: 'nil == nil'},
+    {id: 'E40_eq_nil_false', ast: n_bin('eq', n_lit(nil), n_lit(false)), hey: 'nil == false'},
+    {id: 'E41_eq_nil_zero', ast: n_bin('eq', n_lit(nil), n_lit(0)), hey: 'nil == 0'},
+    {id: 'E42_eq_int_str', ast: n_bin('eq', n_lit(1), n_lit('1')), hey: "1 == '1'"},
+    {id: 'E43_eq_arr_same', ast: n_bin('eq', n_arr([n_lit(1), n_lit(2)]), n_arr([n_lit(1), n_lit(2)])), hey: '[1, 2] == [1, 2]'},
+    {id: 'E44_eq_arr_order', ast: n_bin('eq', n_arr([n_lit(1), n_lit(2)]), n_arr([n_lit(2), n_lit(1)])), hey: '[1, 2] == [2, 1]'},
+    {id: 'E45_eq_rec_order_indep', ast: n_bin('eq', n_rec([[n_lit('a'), n_lit(1)], [n_lit('b'), n_lit(2)]]), n_rec([[n_lit('b'), n_lit(2)], [n_lit('a'), n_lit(1)]])), hey: '{a: 1, b: 2} == {b: 2, a: 1}'},
+    {id: 'E46_eq_rec_missing_vs_nil', ast: n_bin('eq', n_rec([[n_lit('a'), n_lit(nil)]]), n_rec([])), hey: '{a: nil} == {}'},
+    # 47..54: Strings, arrays, records, let/if value semantics
+    {id: 'E47_str_concat', ast: n_bin('add', n_bin('add', n_lit('hey'), n_lit('-')), n_lit('on')), hey: "'hey' + '-' + 'on'"},
+    {id: 'E48_str_text_join', ast: n_bin('add', n_lit('n='), n_lit(42)), hey: "'n=' + 42"},
+    {id: 'E49_str_repeat', ast: n_bin('mul', n_lit('ab'), n_lit(3)), hey: "'ab' * 3"},
+    {id: 'E50_str_lt', ast: n_bin('lt', n_lit('abc'), n_lit('abd')), hey: "'abc' < 'abd'"},
+    {id: 'E51_arr_concat', ast: n_bin('add', n_arr([n_lit(1), n_lit(2)]), n_arr([n_lit(3), n_lit(4)])), hey: '[1, 2] + [3, 4]'},
+    {id: 'E52_arr_index_and_len', ast: n_bin('add', n_un('len', n_arr([n_lit(10), n_lit(20), n_lit(30)])), n_idx(n_arr([n_lit(10), n_lit(20), n_lit(30)]), n_lit(1))), hey: 'len([10, 20, 30]) + [10, 20, 30][1]'},
+    {id: 'E53_arr_value_sem', ast: n_let('a', n_arr([n_lit(1), n_lit(2)]), n_let('b', n_push(n_var('a'), n_lit(3)), n_bin('add', n_bin('mul', n_un('len', n_var('a')), n_lit(10)), n_un('len', n_var('b'))))), hey: 'eval_arr_val_sem()'},
+    {id: 'E54_rec_value_sem', ast: n_let('r', n_rec([[n_lit('a'), n_lit(1)]]), n_let('r2', n_put(n_var('r'), n_lit('b'), n_lit(2)), n_bin('and', n_un('not', n_has(n_var('r'), n_lit('b'))), n_bin('eq', n_idx(n_var('r2'), n_lit('b')), n_lit(2))))), hey: 'eval_rec_val_sem()'},
+    {id: 'E55_rec_missing_nil', ast: n_bin('eq', n_idx(n_rec([[n_lit('a'), n_lit(1)]]), n_lit('missing')), n_lit(nil)), hey: "get({a: 1}, 'missing') == nil"},
+    {id: 'E56_if_truthy_zero', ast: n_if(n_lit(0), n_lit(100), n_lit(200)), hey: 'eval_if_zero()'}
+  ]
+end
+
+private fn hh_diff_abort_cases()
+  return [
+    {id: 'A01_div_zero', expect_kind: 'arithmetic', ast: n_bin('div', n_lit(1), n_lit(0)), hey_stmt: 'let d = 0' + "\n" + 'says 1 / d'},
+    {id: 'A02_mod_zero', expect_kind: 'arithmetic', ast: n_bin('mod', n_lit(1), n_lit(0)), hey_stmt: 'let d = 0' + "\n" + 'says 1 % d'},
+    {id: 'A03_arr_oob_hi', expect_kind: 'index', ast: n_idx(n_arr([n_lit(10), n_lit(20)]), n_lit(2)), hey_stmt: 'let a = [10, 20]' + "\n" + 'let i = 2' + "\n" + 'says a[i]'},
+    {id: 'A04_arr_oob_neg', expect_kind: 'index', ast: n_idx(n_arr([n_lit(10), n_lit(20)]), n_lit(-1)), hey_stmt: 'let a = [10, 20]' + "\n" + 'let i = -1' + "\n" + 'says a[i]'},
+    {id: 'A05_neg_shift', expect_kind: 'arithmetic', ast: n_bin('shl', n_lit(1), n_lit(-1)), hey_stmt: 'let k = -1' + "\n" + 'says 1 << k'},
+    {id: 'A06_i64_boundary', expect_kind: 'i64_boundary', ast: n_un('require_i64', n_lit(9223372036854775808)), hey_stmt: 'let a = [10, 20]' + "\n" + 'let big = 9223372036854775807 + 1' + "\n" + 'says a[big]'}
+  ]
+end
+
+private fn hh_build_native_probe_source(cases)
+  let lines = [
+    "import 'stdlib:Json'",
+    "import 'stdlib:Text'",
+    '',
+    'private fn p_sort_strings(arr)',
+    '  let out = []',
+    '  for x in arr',
+    '    set out = push(out, x)',
+    '  end',
+    '  let n = len(out)',
+    '  let i = 1',
+    '  while i < n',
+    '    let key = out[i]',
+    '    let j = i - 1',
+    '    while j >= 0 and out[j] > key',
+    '      set out = put(out, j + 1, out[j])',
+    '      set j = j - 1',
+    '    end',
+    '    set out = put(out, j + 1, key)',
+    '    set i = i + 1',
+    '  end',
+    '  return out',
+    'end',
+    '',
+    'private fn p_repr(v)',
+    '  if v == nil',
+    "    return 'nil'",
+    '  end',
+    '  let t = type(v)',
+    "  if t == 'boolean'",
+    "    return 'bool:' + to_s(v)",
+    "  elsif t == 'integer' or t == 'int' or t == 'bigint'",
+    "    return 'int:' + to_s(v)",
+    "  elsif t == 'string'",
+    "    return 'str:' + v",
+    "  elsif t == 'array'",
+    '    let parts = []',
+    '    for elem in v',
+    '      set parts = push(parts, p_repr(elem))',
+    '    end',
+    "    return 'arr:[' + Text.join(parts, ',') + ']'",
+    "  elsif t == 'object'",
+    '    let ks = p_sort_strings(keys(v))',
+    '    let parts = []',
+    '    for k in ks',
+    "      set parts = push(parts, k + '=' + p_repr(get(v, k)))",
+    '    end',
+    "    return 'rec:{' + Text.join(parts, ',') + '}'",
+    '  end',
+    "  return t + ':' + to_s(v)",
+    'end',
+    '',
+    'private fn eval_arr_val_sem()',
+    '  let a = [1, 2]',
+    '  let b = push(a, 3)',
+    '  return len(a) * 10 + len(b)',
+    'end',
+    '',
+    'private fn eval_rec_val_sem()',
+    '  let r = {a: 1}',
+    "  let r2 = put(r, 'b', 2)",
+    "  return !has?(r, 'b') and get(r2, 'b') == 2",
+    'end',
+    '',
+    'private fn eval_if_zero()',
+    '  if 0',
+    '    return 100',
+    '  end',
+    '  return 200',
+    'end',
+    '',
+    'program',
+    '  let out = {}'
+  ]
+  for c in cases
+    set lines = push(lines, "  set out = put(out, '" + c.id + "', p_repr(" + c.hey + '))')
+  end
+  set lines = push(lines, '  says Json.encode(out)')
+  set lines = push(lines, 'end')
+  return Text.join(lines, "\n") + "\n"
+end
+
+private fn hh_run_diff_eval(root, stdlib_dir)
+  let launcher = hh_find_full_launcher(root)
+  if len(launcher) == 0
+    return {ok: false, error: 'hey-full launcher not found for differential execution'}
+  end
+  let pipe_bin = Env.default('HEY_PIPELINE_BIN', Files.join(root, 'build/hey-selfc-pipeline-product'))
+  let run_env = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': stdlib_dir,
+    'HEY_PIPELINE_BIN': pipe_bin
+  }
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-harden-diff')
+  if !td.ok
+    return {ok: false, error: 'temp_dir failed: ' + td.error}
+  end
+  let work = td.value
+
+  # 1. Batched native execution of all 56 value expressions
+  let vcases = hh_diff_value_cases()
+  let probe_src = hh_build_native_probe_source(vcases)
+  let probe_path = Files.join(work, 'diff_probe.hey')
+  let _w = Files.write_text(probe_path, probe_src)
+  let pr = Process.run_env_argv(run_env, [launcher, probe_path])
+  if !pr.ok
+    let err_msg = Text.trim(pr.stderr)
+    let _c = Files.remove_tree(work)
+    return {ok: false, error: 'native differential probe failed: ' + err_msg}
+  end
+  let native_map = Json.decode(Text.trim(pr.stdout))
+  let passed = 0
+  let failed = 0
+  let mismatches = []
+  for c in vcases
+    let ref_res = ref_eval(c.ast, {})
+    let nat_repr = ''
+    if has?(native_map, c.id)
+      set nat_repr = get(native_map, c.id)
+    end
+    if !ref_res.ok
+      set failed = failed + 1
+      set mismatches = push(mismatches, {id: c.id, expected_native: nat_repr, ref_error: ref_res.message})
+    else
+      let ref_repr = ref_canonical_repr(ref_res.value)
+      if ref_repr == nat_repr
+        set passed = passed + 1
+      else
+        set failed = failed + 1
+        set mismatches = push(mismatches, {id: c.id, ref: ref_repr, native: nat_repr})
+      end
+    end
+  end
+
+  # 2. Defined-abort differential probes (6 cases)
+  let acases = hh_diff_abort_cases()
+  let abort_passed = 0
+  let abort_failed = 0
+  for ac in acases
+    let ref_res = ref_eval(ac.ast, {})
+    let ref_ok_abort = !ref_res.ok and ref_res.kind == ac.expect_kind
+    let apath = Files.join(work, ac.id + '.hey')
+    let asrc = "program\n  " + Text.replace(ac.hey_stmt, "\n", "\n  ") + "\nend\n"
+    let _wa = Files.write_text(apath, asrc)
+    let ar = Process.run_env_argv(run_env, [launcher, apath])
+    let native_aborted = !ar.ok
+    if ref_ok_abort and native_aborted
+      set abort_passed = abort_passed + 1
+      set passed = passed + 1
+    else
+      set abort_failed = abort_failed + 1
+      set failed = failed + 1
+      set mismatches = push(mismatches, {
+        id: ac.id,
+        ref_abort_ok: ref_ok_abort,
+        native_aborted: native_aborted,
+        expected_kind: ac.expect_kind
+      })
+    end
+  end
+
+  let _clean = Files.remove_tree(work)
+  let total = len(vcases) + len(acases)
+  let agree_pm = 0
+  if total > 0
+    set agree_pm = (passed * 1000) / total
+  end
+  return {
+    ok: failed == 0 and passed == total,
+    passed: passed,
+    failed: failed,
+    total: total,
+    value_cases: len(vcases),
+    abort_cases: len(acases),
+    abort_passed: abort_passed,
+    agreement_permille: agree_pm,
+    agreement_rate: hh_fmt_permille(agree_pm),
+    mismatches: mismatches
+  }
+end
+
+# ==============================================================================
+# CLI DISPATCH & RECEIPT EMISSION
+# ==============================================================================
+
+program
+  let args = Cli.args()
+  if len(args) == 0
+    print hh_help()
+    return
+  end
+  let do_certs = false
+  let do_lean = false
+  let lean_file = ''
+  let do_mutate = false
+  let do_diff = false
+  let verify_cert_file = ''
+  let as_json = false
+  let receipt_path = ''
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--all'
+      set do_certs = true
+      set do_lean = true
+      set do_mutate = true
+      set do_diff = true
+      set i = i + 1
+    elsif tok == '--check-certs'
+      set do_certs = true
+      set i = i + 1
+    elsif tok == '--export-lean' and i + 1 < len(args)
+      set do_lean = true
+      set lean_file = hh_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--spec-mutate'
+      set do_mutate = true
+      set i = i + 1
+    elsif tok == '--diff-eval'
+      set do_diff = true
+      set i = i + 1
+    elsif tok == '--verify-cert-file' and i + 1 < len(args)
+      set verify_cert_file = hh_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--json'
+      set as_json = true
+      set i = i + 1
+    elsif tok == '--receipt' and i + 1 < len(args)
+      set receipt_path = hh_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '-h' or tok == '--help'
+      print hh_help()
+      return
+    else
+      warn 'hey_harden: unknown or incomplete option ' + tok
+      Process.exit(2)
+    end
+  end
+
+  if len(verify_cert_file) > 0
+    if !Files.file?(verify_cert_file)
+      let err_doc = {ok: false, code: 'cert_file_missing', message: 'certificate file not found: ' + verify_cert_file, solver_trust: 'none'}
+      if as_json
+        says Json.encode(err_doc)
+      else
+        warn 'hey_harden verify-cert-file FAIL: ' + err_doc.message
+      end
+      Process.exit(1)
+    end
+    let parsed = Json.decode(Files.read_text(verify_cert_file))
+    let vres = HeyCertCheck.check(parsed)
+    if as_json
+      says Json.encode(vres)
+    else
+      if vres.ok
+        says 'hey_harden verify-cert-file PASS: kind=' + vres.kind + ' solver_trust=' + vres.solver_trust
+      else
+        warn 'hey_harden verify-cert-file FAIL [' + vres.code + ']: ' + vres.message
+      end
+    end
+    if !vres.ok
+      Process.exit(1)
+    end
+    return
+  end
+
+  let root = hh_find_root()
+  let stdlib_dir = hh_find_stdlib_dir(root)
+  let sections = {}
+  let all_ok = true
+
+  if do_certs
+    let cres = hh_run_check_certs(stdlib_dir)
+    set sections = put(sections, 'check_certs', cres)
+    if !cres.ok
+      set all_ok = false
+    end
+  end
+  if do_lean
+    let lres = hh_run_export_lean(lean_file, stdlib_dir)
+    set sections = put(sections, 'export_lean', lres)
+    if !lres.ok
+      set all_ok = false
+    end
+  end
+  if do_mutate
+    let mres = hh_run_spec_mutate()
+    set sections = put(sections, 'spec_mutate', mres)
+    if !mres.ok
+      set all_ok = false
+    end
+  end
+  if do_diff
+    let dres = hh_run_diff_eval(root, stdlib_dir)
+    set sections = put(sections, 'diff_eval', dres)
+    if !dres.ok
+      set all_ok = false
+    end
+  end
+
+  let level = 'L4-certified'
+  if !do_certs and do_lean
+    set level = 'L5-export'
+  end
+  let status = 'proved'
+  if !all_ok
+    set status = 'failed'
+  end
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    phase: 'phase5-hardening',
+    level: level,
+    solver_trust: 'none',
+    heyon_version: Version.current(),
+    status: status,
+    ok: all_ok,
+    engines: sections
+  }
+  if len(receipt_path) > 0
+    let _wr = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'hey_harden (Phase 5): ' + status + ' | level=' + level + ' | solver_trust=none'
+    if has?(sections, 'check_certs')
+      let c = get(sections, 'check_certs')
+      says '  [check-certs] ok=' + to_s(c.ok) + ' | checker_loc=' + to_s(c.checker_loc) + '/' + to_s(c.checker_loc_limit) + ' | theorems=' + to_s(c.theorems_verified) + '/' + to_s(c.theorems_total) + ' (' + to_s(c.farkas_obligations_checked) + ' Farkas sub-proofs) | standalone=' + to_s(c.standalone_passed) + '/' + to_s(c.standalone_total) + ' | neg_controls=' + to_s(c.negative_controls_rejected) + '/' + to_s(c.negative_controls_total)
+    end
+    if has?(sections, 'export_lean')
+      let l = get(sections, 'export_lean')
+      let mf = l.manifest
+      says '  [export-lean] ok=' + to_s(l.ok) + ' | theorems=' + to_s(len(mf.theorems)) + '/7 | sorry=' + to_s(mf.sorry_count) + ' | axiom=' + to_s(mf.axiom_count) + ' | lines=' + to_s(mf.lean_lines) + ' | sha256=' + slice(mf.lean_sha256, 0, 16) + '...'
+    end
+    if has?(sections, 'spec_mutate')
+      let m = get(sections, 'spec_mutate')
+      let wc = m.ironspec_checks.weak_spec_control
+      says '  [spec-mutate] ok=' + to_s(m.ok) + ' | killed=' + to_s(m.killed) + '/' + to_s(m.total) + ' (' + m.kill_rate + ') | baseline=' + to_s(m.baseline_passed) + '/' + to_s(m.baseline_total) + ' | weak_spec_survived=' + to_s(wc.survived) + '/' + to_s(wc.total)
+    end
+    if has?(sections, 'diff_eval')
+      let d = get(sections, 'diff_eval')
+      if has?(d, 'passed')
+        says '  [diff-eval]   ok=' + to_s(d.ok) + ' | passed=' + to_s(d.passed) + '/' + to_s(d.total) + ' (' + d.agreement_rate + ') | values=' + to_s(d.value_cases) + ' | aborts=' + to_s(d.abort_passed) + '/' + to_s(d.abort_cases)
+      else
+        says '  [diff-eval]   FAIL: ' + d.error
+      end
+    end
+  end
+  if !all_ok
+    Process.exit(1)
+  end
+end

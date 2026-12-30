@@ -1,0 +1,954 @@
+# Heyon Formal Verification CLI (`heyon verify`):
+#   - `heyon verify contracts [PATH...] [--seed N] [--trials N] [--check-lock] [--json] [--receipt PATH]`  (L1 + L2)
+#   - `heyon verify lock [PATH...] [--write|--check] [--lock FILE]`                                         (Spec Lock)
+#   - `heyon verify no-abort <file.hey|dir> [--all] [--json] [--ratchet FILE --check|--write] [--receipt PATH]` (L3)
+#
+# Built directly on Heyon's authoritative compiled pipeline (`hey-selfc-pipeline` -> Typed HIR + Verified SSA-MIR).
+# Zero text-IR recovery, zero callee-spelling dispatch, zero external solver required for L1-L3.
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeyHirTypes'
+import 'stdlib:HeyIr'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn hv_help()
+  return <<~HELP
+    heyon verify - Graduated formal verification for Heyon programs (L1, L2, L3)
+
+    Usage:
+      heyon verify contracts [PATH...] [--seed N] [--trials N] [--check-lock] [--json] [--receipt FILE]
+      heyon verify lock [PATH...] [--write|--check] [--lock FILE]
+      heyon verify no-abort <FILE.hey|DIR> [--all] [--json] [--ratchet FILE --check|--write] [--receipt FILE]
+      heyon verify prove [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--json] [--receipt FILE]
+      heyon verify protocol [--jobs] [--simulate] [--seed N] [--steps N] [--negative-control] [--json] [--receipt FILE]
+      heyon verify harden [--all|--check-certs|--export-lean FILE|--spec-mutate|--diff-eval] [--json] [--receipt FILE]
+
+    Subcommands:
+      contracts   Run L1 executable sidecar contracts & L2 seeded property laws (*_contracts.hey)
+      lock        Write or verify dual-hash specs/contracts.lock.json (anti-gaming spec lock)
+      no-abort    Inspect authoritative HeyMirVerify-checked MIR for abort sites (L3) and enforce ratchets
+      prove       Run L4 Z3 SMT deductive verification with deterministic rlimit & proof cache
+      protocol    Run L4 concurrency bounded model checker, seeded fault simulator & trace validator
+      harden      Run Phase 5 Heyon certificate checker, Lean 4 export, spec mutation & diff evaluator
+
+    Options:
+      --seed N            Deterministic PRNG seed for L2 property laws (default: 20261229)
+      --trials N          Number of valid trials per L2 law (default: 100)
+      --check-lock        Fail closed if specs/contracts.lock.json does not match current sidecars
+      --lock FILE         Path to spec lock file (default: specs/contracts.lock.json)
+      --all               Include stdlib functions in L3 no-abort output (default: user units only)
+      --ratchet FILE      TSV ratchet file for L3 unproved counts
+      --check             Verify lock file or ratchet (fail closed on regression or spec drift)
+      --write             Write/update lock file or lock lower L3 unproved counts
+      --json              Emit machine-readable JSON
+      --receipt FILE      Write content-addressed heyon-verify-receipt-v1 JSON receipt to FILE
+      -h, --help          Show this help message
+  HELP
+end
+
+private fn hv_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn hv_find_root()
+  let explicit = Env.default('HEY_ROOT', '')
+  if len(explicit) > 0 and Files.directory?(explicit)
+    return explicit
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let p = Files.dirname(Files.dirname(exe))
+    if Files.file?(Files.join(p, 'stdlib/Version.hey'))
+      return p
+    end
+  end
+  return Env.cwd()
+end
+
+private fn hv_find_pipeline(root)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['libexec/hey/hey-selfc-pipeline', 'bin/heyon-selfc-pipeline', 'build/hey-selfc-pipeline', 'build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline-stage1']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  warn 'heyon verify: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+  Process.exit(70)
+  return ''
+end
+
+private fn hv_find_full_launcher(root)
+  let explicit = Env.default('HEY_RUN_FULL', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['libexec/hey/hey-full', 'build/hey-full']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  warn 'heyon verify: compiled launcher (hey-full) not found under ' + root
+  Process.exit(70)
+  return ''
+end
+
+private fn hv_sort_strings(arr)
+  let out = []
+  for x in arr
+    set out = push(out, x)
+  end
+  let n = len(out)
+  let i = 1
+  while i < n
+    let key = out[i]
+    let j = i - 1
+    while j >= 0 and out[j] > key
+      set out = put(out, j + 1, out[j])
+      set j = j - 1
+    end
+    set out = put(out, j + 1, key)
+    set i = i + 1
+  end
+  return out
+end
+
+private fn hv_collect_files_by_suffix(paths, suffix)
+  let found = []
+  for p in paths
+    let ap = hv_abs_path(p)
+    if Files.file?(ap)
+      if Text.ends_with?(ap, suffix)
+        set found = push(found, ap)
+      end
+    elsif Files.directory?(ap)
+      let walked = Files.files(ap, suffix)
+      for f in walked
+        set found = push(found, f)
+      end
+    end
+  end
+  return hv_sort_strings(found)
+end
+
+private fn hv_rel_to_cwd(abs_p)
+  let cwd = Env.cwd()
+  let prefix = cwd + '/'
+  if Text.starts_with?(abs_p, prefix)
+    return slice(abs_p, len(prefix), len(abs_p) - len(prefix))
+  end
+  return abs_p
+end
+
+# ---- Spec Lock (`heyon verify lock`) ----
+
+private fn hv_extract_imports(src_text, spec_path, root)
+  let lines = Text.split(src_text, "\n")
+  let targets = []
+  let spec_dir = Files.dirname(spec_path)
+  for ln in lines
+    let t = Text.trim(ln)
+    if Text.starts_with?(t, "import '") or Text.starts_with?(t, 'import "')
+      let q = slice(t, 7, 1)
+      let rest = slice(t, 8, len(t) - 8)
+      let end_idx = Text.index_of(rest, q)
+      if end_idx > 0
+        let spec_ref = slice(rest, 0, end_idx)
+        if Text.starts_with?(spec_ref, 'stdlib:')
+          let mod_name = slice(spec_ref, 7, len(spec_ref) - 7)
+          if mod_name != 'Verify'
+            let cand = Files.join(Files.join(root, 'stdlib'), mod_name + '.hey')
+            if Files.file?(cand)
+              set targets = push(targets, cand)
+            end
+          end
+        elsif Text.ends_with?(spec_ref, '.hey')
+          let cand2 = Files.join(spec_dir, spec_ref)
+          if Files.file?(cand2)
+            set targets = push(targets, cand2)
+          end
+        end
+      end
+    end
+  end
+  return hv_sort_strings(targets)
+end
+
+private fn hv_extract_assumes(src_text)
+  let lines = Text.split(src_text, "\n")
+  let entries = []
+  let lno = 1
+  for ln in lines
+    let t = Text.trim(ln)
+    if !Text.starts_with?(t, '#') and Text.contains?(t, 'Verify.assume(')
+      set entries = push(entries, {line: lno, text: t})
+    end
+    set lno = lno + 1
+  end
+  return entries
+end
+
+private fn hv_compute_lock_doc(spec_files, root)
+  let entries = {}
+  let axioms = []
+  for sf in spec_files
+    let rel = hv_rel_to_cwd(sf)
+    let txt = Files.read_text(sf)
+    let shash = Crypto.sha256_text(txt)
+    let imps = hv_extract_imports(txt, sf, root)
+    let code_parts = []
+    let target_rels = []
+    for imp in imps
+      let ih = Crypto.sha256_text(Files.read_text(imp))
+      set code_parts = push(code_parts, hv_rel_to_cwd(imp) + ':' + ih)
+      set target_rels = push(target_rels, hv_rel_to_cwd(imp))
+    end
+    let chash = Crypto.sha256_text(Text.join(code_parts, "\n"))
+    let file_assumes = hv_extract_assumes(txt)
+    for fa in file_assumes
+      set axioms = push(axioms, {spec: rel, line: fa.line, decl: fa.text})
+    end
+    set entries = put(entries, rel, {
+      spec_sha256: shash,
+      code_sha256: chash,
+      targets: target_rels,
+      assumptions_count: len(file_assumes)
+    })
+  end
+  return {
+    schema: 'heyon-contracts-lock-v1',
+    heyon_version: Version.current(),
+    specs: entries,
+    axioms_ledger: axioms
+  }
+end
+
+private fn hv_check_lock_file(lock_path, spec_files, root)
+  if !Files.file?(lock_path)
+    return {ok: false, errors: ['spec lock file missing: ' + lock_path + ' (run: heyon verify lock --write)']}
+  end
+  let stored = Json.decode(Files.read_text(lock_path))
+  let current = hv_compute_lock_doc(spec_files, root)
+  let errs = []
+  let cur_keys = hv_sort_strings(keys(current.specs))
+  let old_keys = hv_sort_strings(keys(stored.specs))
+  for ck in cur_keys
+    if !has?(stored.specs, ck)
+      set errs = push(errs, 'unlocked new contract spec: ' + ck)
+    else
+      let c_ent = get(current.specs, ck)
+      let o_ent = get(stored.specs, ck)
+      if c_ent.spec_sha256 != o_ent.spec_sha256
+        set errs = push(errs, 'spec_hash mismatch (contract modified without lock update): ' + ck)
+      end
+    end
+  end
+  for ok_k in old_keys
+    if !has?(current.specs, ok_k)
+      set errs = push(errs, 'contract spec deleted without lock update: ' + ok_k)
+    end
+  end
+  return {ok: len(errs) == 0, errors: errs, current: current, stored: stored}
+end
+
+# ---- L1 + L2 Contracts Runner (`heyon verify contracts`) ----
+
+private fn hv_cmd_contracts(args, root)
+  let paths = []
+  let seed = '20261229'
+  let trials = '100'
+  let check_lock = false
+  let lock_path = hv_abs_path('specs/contracts.lock.json')
+  let as_json = false
+  let receipt_path = ''
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--seed' and i + 1 < len(args)
+      set seed = args[i + 1]
+      set i = i + 2
+    elsif tok == '--trials' and i + 1 < len(args)
+      set trials = args[i + 1]
+      set i = i + 2
+    elsif tok == '--check-lock'
+      set check_lock = true
+      set i = i + 1
+    elsif tok == '--lock' and i + 1 < len(args)
+      set lock_path = hv_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--json'
+      set as_json = true
+      set i = i + 1
+    elsif tok == '--receipt' and i + 1 < len(args)
+      set receipt_path = hv_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '-h' or tok == '--help'
+      print hv_help()
+      return 0
+    elsif Text.starts_with?(tok, '-')
+      warn 'heyon verify contracts: unknown option ' + tok
+      return 2
+    else
+      set paths = push(paths, tok)
+      set i = i + 1
+    end
+  end
+  if len(paths) == 0
+    set paths = ['specs']
+  end
+  let spec_files = hv_collect_files_by_suffix(paths, '_contracts.hey')
+  if len(spec_files) == 0
+    warn 'heyon verify contracts: no *_contracts.hey files found'
+    return 2
+  end
+  if check_lock
+    let lres = hv_check_lock_file(lock_path, spec_files, root)
+    if !lres.ok
+      for e in lres.errors
+        warn 'heyon verify lock FAIL: ' + e
+      end
+      return 1
+    end
+  end
+  let launcher = hv_find_full_launcher(root)
+  let pipe_bin = hv_find_pipeline(root)
+  let suites = []
+  let total_passed = 0
+  let total_failed = 0
+  let all_assumptions = []
+  for sf in spec_files
+    let stdlib_dir = Env.default('HEYON_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib')))
+    let run_env = {
+      'HEY_ROOT': root,
+      'HEY_STDLIB_PATH': stdlib_dir,
+      'HEYON_STDLIB_PATH': stdlib_dir,
+      'HEY_PIPELINE_BIN': pipe_bin,
+      'HEY_VERIFY_SEED': seed,
+      'HEY_VERIFY_TRIALS': trials,
+      'HEY_VERIFY_JSON': '1'
+    }
+    let r = Process.run_env_argv(run_env, [launcher, sf])
+    let out_txt = Text.trim(r.stdout)
+    let parsed = nil
+    if len(out_txt) > 0 and Text.starts_with?(out_txt, '{')
+      set parsed = Json.decode(out_txt)
+    end
+    if parsed == nil
+      set total_failed = total_failed + 1
+      set suites = push(suites, {
+        file: hv_rel_to_cwd(sf),
+        status: 'failed',
+        exit: r['exit'],
+        stderr: Text.trim(r.stderr),
+        stdout: out_txt
+      })
+    else
+      set total_passed = total_passed + parsed.passed
+      set total_failed = total_failed + parsed.failed
+      for a in parsed.assumptions
+        set all_assumptions = push(all_assumptions, {...a, file: hv_rel_to_cwd(sf)})
+      end
+      set suites = push(suites, {...parsed, file: hv_rel_to_cwd(sf)})
+    end
+  end
+  let overall = 'checked'
+  if total_failed > 0
+    set overall = 'failed'
+  elsif len(all_assumptions) > 0
+    set overall = 'checked_with_assumptions'
+  end
+  let lock_doc = hv_compute_lock_doc(spec_files, root)
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L1+L2',
+    heyon_version: Version.current(),
+    status: overall,
+    seed: seed,
+    trials: trials,
+    lock_checked: check_lock,
+    spec_lock_sha256: Crypto.sha256_text(Json.encode_canonical(lock_doc)),
+    files_count: len(spec_files),
+    passed: total_passed,
+    failed: total_failed,
+    assumptions: all_assumptions,
+    suites: suites
+  }
+  if len(receipt_path) > 0
+    let _w = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify contracts: ' + overall + ' | files=' + to_s(len(spec_files)) + ' passed=' + to_s(total_passed) + ' failed=' + to_s(total_failed) + ' assumptions=' + to_s(len(all_assumptions)) + ' seed=' + seed
+    for s in suites
+      if s.status == 'failed'
+        says '  FAIL ' + s.file
+        if has?(s, 'items')
+          for it in s.items
+            if it.status == 'failed'
+              let ex = ''
+              if has?(it, 'minimal_counterexample')
+                set ex = ' | minimal=' + it.minimal_counterexample + ' (shrink=' + to_s(it.shrink_steps) + ')'
+              elsif has?(it, 'input')
+                set ex = ' | input=' + it.input
+              end
+              says '    - [' + it.level + ' blame=' + it.blame + '] ' + it.name + ': ' + it.message + ex
+            end
+          end
+        elsif has?(s, 'stderr') and len(s.stderr) > 0
+          says '    ' + s.stderr
+        end
+      else
+        says '  PASS ' + s.file + ' (' + to_s(s.passed) + ' checks)'
+      end
+    end
+  end
+  if total_failed > 0
+    return 1
+  end
+  return 0
+end
+
+private fn hv_cmd_lock(args, root)
+  let paths = []
+  let mode = 'check'
+  let lock_path = hv_abs_path('specs/contracts.lock.json')
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--write'
+      set mode = 'write'
+      set i = i + 1
+    elsif tok == '--check'
+      set mode = 'check'
+      set i = i + 1
+    elsif tok == '--lock' and i + 1 < len(args)
+      set lock_path = hv_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '-h' or tok == '--help'
+      print hv_help()
+      return 0
+    elsif Text.starts_with?(tok, '-')
+      warn 'heyon verify lock: unknown option ' + tok
+      return 2
+    else
+      set paths = push(paths, tok)
+      set i = i + 1
+    end
+  end
+  if len(paths) == 0
+    set paths = ['specs']
+  end
+  let spec_files = hv_collect_files_by_suffix(paths, '_contracts.hey')
+  if mode == 'write'
+    let doc = hv_compute_lock_doc(spec_files, root)
+    let _w = Files.write_text(lock_path, Json.encode_canonical(doc) + "\n")
+    says 'heyon verify lock: wrote ' + hv_rel_to_cwd(lock_path) + ' (' + to_s(len(spec_files)) + ' specs, ' + to_s(len(doc.axioms_ledger)) + ' assumptions)'
+    return 0
+  end
+  let chk = hv_check_lock_file(lock_path, spec_files, root)
+  if chk.ok
+    says 'heyon verify lock: ok (' + to_s(len(spec_files)) + ' specs matched ' + hv_rel_to_cwd(lock_path) + ')'
+    return 0
+  end
+  for e in chk.errors
+    warn 'heyon verify lock FAIL: ' + e
+  end
+  return 1
+end
+
+# ---- L3 Authoritative MIR No-Abort Verifier (`heyon verify no-abort`) ----
+
+private fn hv_origin_loc(origin_locations, origin)
+  if origin_locations == nil or type(origin) != 'object' or !has?(origin, 'unit_id') or !has?(origin, 'node_id')
+    return {path: '', line: 0, column: 0}
+  end
+  let loc = HeyIr.grid_get(origin_locations, origin.unit_id, origin.node_id)
+  if loc == nil or len(loc.path) == 0
+    return {path: '', line: 0, column: 0}
+  end
+  return {path: loc.path, line: loc.line, column: loc.column}
+end
+
+private fn hv_user_unit_flags(mod_ir)
+  let flags = []
+  if has?(mod_ir, 'unit_locators') and type(mod_ir.unit_locators) == 'array'
+    for u in mod_ir.unit_locators
+      let uid = u.unit_id
+      while len(flags) <= uid
+        set flags = push(flags, false)
+      end
+      set flags = put(flags, uid, u.is_stdlib != true)
+    end
+  end
+  return flags
+end
+
+private fn hv_is_user_unit?(flags, uid)
+  if uid >= 0 and uid < len(flags)
+    return flags[uid] == true
+  end
+  return uid == 0
+end
+
+private fn hv_proof_kind_name(proof)
+  if type(proof) != 'object' or !has?(proof, 'kind')
+    return ''
+  end
+  let k = proof.kind
+  if k == HeyIr.PROOF_CANONICAL_INT_RANGE()
+    return 'PROOF_CANONICAL_INT_RANGE'
+  elsif k == HeyIr.PROOF_INT_OP_RANGE()
+    return 'PROOF_INT_OP_RANGE'
+  elsif k == HeyIr.PROOF_INT_MODULO_SAFE()
+    return 'PROOF_INT_MODULO_SAFE'
+  elsif k == HeyIr.PROOF_COUNTED_RANGE_I64()
+    return 'PROOF_COUNTED_RANGE_I64'
+  elsif k == HeyIr.PROOF_PERCEUS_REUSE()
+    return 'PROOF_PERCEUS_REUSE'
+  elsif k == HeyIr.PROOF_INT_DIVIDE_SAFE()
+    return 'PROOF_INT_DIVIDE_SAFE'
+  end
+  return 'PROOF_' + to_s(k)
+end
+
+private fn hv_classify_mir_op(op)
+  # Pure closed numeric opcode classification (zero spelling heuristics).
+  let oid = op.op
+  let attrs = op.attributes
+  let phys = nil
+  if type(attrs) == 'object' and has?(attrs, 'physical') and type(attrs.physical) == 'object'
+    set phys = attrs.physical
+  end
+  let may_fail = true
+  let proof_name = ''
+  if phys != nil
+    if has?(phys, 'effects') and type(phys.effects) == 'object' and has?(phys.effects, 'may_fail')
+      set may_fail = phys.effects.may_fail == true
+    end
+    if has?(phys, 'proof') and phys.proof != nil
+      set proof_name = hv_proof_kind_name(phys.proof)
+    end
+  end
+
+  if oid == HeyIr.OP_INDEX() or oid == HeyIr.OP_BORROW_INDEX() or oid == HeyIr.OP_SLICE() or oid == HeyIr.OP_BORROW_SLICE()
+    return {is_site: true, category: 'bounds', proved: !may_fail, proof: proof_name}
+  elsif oid == HeyIr.OP_BINARY() and type(attrs) == 'object' and has?(attrs, 'operator')
+    let op_id = attrs.operator
+    if op_id == HeyHirTypes.OP_DIVIDE() or op_id == HeyHirTypes.OP_MODULO()
+      return {is_site: true, category: 'div_mod', proved: !may_fail, proof: proof_name}
+    elsif len(proof_name) > 0 or may_fail
+      return {is_site: true, category: 'i64_boundary', proved: !may_fail, proof: proof_name}
+    end
+    return {is_site: false}
+  elsif oid == HeyIr.OP_UNARY() or oid == HeyIr.OP_CONVERT()
+    if len(proof_name) > 0 or may_fail
+      return {is_site: true, category: 'i64_boundary', proved: !may_fail, proof: proof_name}
+    end
+    return {is_site: false}
+  elsif oid == HeyIr.OP_PROPERTY_READ() or oid == HeyIr.OP_BORROW_FIELD() or oid == HeyIr.OP_LENGTH()
+    return {is_site: true, category: 'nil_use', proved: !may_fail, proof: proof_name}
+  end
+  return {is_site: false}
+end
+
+private fn hv_run_pipeline_mir(abs_path, root, pipe_bin)
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-verify-l3')
+  if !td.ok
+    warn 'heyon verify no-abort: temp_dir failed: ' + td.error
+    Process.exit(70)
+  end
+  let work = td.value
+  let hir_out = Files.join(work, 'program.hir')
+  let mir_out = Files.join(work, 'program.mir')
+  let stdlib_dir = Env.default('HEYON_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib')))
+  let penv = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': stdlib_dir,
+    'HEYON_STDLIB_PATH': stdlib_dir
+  }
+  let r1 = Process.run_env_argv(penv, [pipe_bin, 'compile-hir', abs_path, hir_out])
+  if !r1.ok
+    let err1 = Text.trim(r1.stderr)
+    let _c1 = Files.remove_tree(work)
+    return {ok: false, error: err1}
+  end
+  let r2 = Process.run_env_argv(penv, [pipe_bin, 'compile-mir', hir_out, mir_out])
+  if !r2.ok
+    let err2 = Text.trim(r2.stderr)
+    let _c2 = Files.remove_tree(work)
+    return {ok: false, error: err2}
+  end
+  let hir_mod = Json.decode(Files.read_text(hir_out))
+  let mir_mod = Json.decode(Files.read_text(mir_out))
+  let _c3 = Files.remove_tree(work)
+  return {ok: true, hir: hir_mod, mir: mir_mod}
+end
+
+private fn hv_analyze_l3_file(abs_path, include_all, root, pipe_bin)
+  let art = hv_run_pipeline_mir(abs_path, root, pipe_bin)
+  if !art.ok
+    return {ok: false, file: hv_rel_to_cwd(abs_path), error: art.error}
+  end
+  let mir_mod = art.mir
+  let hir_mod = art.hir
+  let user_units = hv_user_unit_flags(mir_mod)
+  let origin_locations = HeyIr.opt_obj(mir_mod, 'origin_locations')
+  let tnames = HeyIr.grid_empty()
+  if has?(hir_mod, 'target_names') and type(hir_mod.target_names) == 'array'
+    for u in 0..<len(hir_mod.target_names)
+      let row = hir_mod.target_names[u]
+      if type(row) == 'array'
+        for d in 0..<len(row)
+          if row[d] != nil and type(row[d]) == 'string' and len(row[d]) > 0
+            set tnames = HeyIr.grid_put(tnames, u, d, row[d])
+          end
+        end
+      end
+    end
+  end
+  let totals = {
+    bounds_proved: 0, bounds_unproved: 0,
+    div_mod_proved: 0, div_mod_unproved: 0,
+    nil_use_proved: 0, nil_use_unproved: 0,
+    i64_proved: 0, i64_unproved: 0,
+    explicit_fail: 0
+  }
+  let unproved_sites = []
+  let fns_checked = 0
+  for fn_ir in mir_mod.functions
+    let base_unit = fn_ir.target.unit
+    if has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil
+      set base_unit = fn_ir.worker_of.unit
+    end
+    if include_all or hv_is_user_unit?(user_units, base_unit)
+      set fns_checked = fns_checked + 1
+      let fn_name = HeyIr.grid_get(tnames, fn_ir.target.unit, fn_ir.target.id)
+      if fn_name == nil
+        set fn_name = 'fn_u' + to_s(fn_ir.target.unit) + '_' + to_s(fn_ir.target.id)
+      end
+      for blk in fn_ir.blocks
+        for op in blk.operations
+          let c = hv_classify_mir_op(op)
+          if c.is_site
+            if c.category == 'bounds'
+              if c.proved
+                set totals = put(totals, 'bounds_proved', totals.bounds_proved + 1)
+              else
+                set totals = put(totals, 'bounds_unproved', totals.bounds_unproved + 1)
+              end
+            elsif c.category == 'div_mod'
+              if c.proved
+                set totals = put(totals, 'div_mod_proved', totals.div_mod_proved + 1)
+              else
+                set totals = put(totals, 'div_mod_unproved', totals.div_mod_unproved + 1)
+              end
+            elsif c.category == 'nil_use'
+              if c.proved
+                set totals = put(totals, 'nil_use_proved', totals.nil_use_proved + 1)
+              else
+                set totals = put(totals, 'nil_use_unproved', totals.nil_use_unproved + 1)
+              end
+            elsif c.category == 'i64_boundary'
+              if c.proved
+                set totals = put(totals, 'i64_proved', totals.i64_proved + 1)
+              else
+                set totals = put(totals, 'i64_unproved', totals.i64_unproved + 1)
+              end
+            elsif c.category == 'explicit_fail'
+              set totals = put(totals, 'explicit_fail', totals.explicit_fail + 1)
+            end
+            if !c.proved and c.category != 'explicit_fail' and len(unproved_sites) < 200
+              let loc = hv_origin_loc(origin_locations, op.origin)
+              set unproved_sites = push(unproved_sites, {
+                fn: fn_name,
+                category: c.category,
+                path: hv_rel_to_cwd(loc.path),
+                line: loc.line,
+                column: loc.column
+              })
+            end
+          end
+        end
+        if has?(blk, 'terminator') and type(blk.terminator) == 'object' and blk.terminator.op == HeyIr.TERM_FAIL()
+          set totals = put(totals, 'explicit_fail', totals.explicit_fail + 1)
+        end
+      end
+    end
+  end
+  let imp_proved = totals.bounds_proved + totals.div_mod_proved + totals.nil_use_proved + totals.i64_proved
+  let imp_unproved = totals.bounds_unproved + totals.div_mod_unproved + totals.nil_use_unproved + totals.i64_unproved
+  let imp_total = imp_proved + imp_unproved
+  let pct10 = 1000
+  if imp_total > 0
+    set pct10 = (imp_proved * 1000) / imp_total
+  end
+  return {
+    ok: true,
+    file: hv_rel_to_cwd(abs_path),
+    source_sha256: Crypto.sha256_text(Files.read_text(abs_path)),
+    functions_checked: fns_checked,
+    proved: imp_proved,
+    unproved: imp_unproved,
+    total_implicit: imp_total,
+    proved_permille: pct10,
+    explicit_fail: totals.explicit_fail,
+    breakdown: totals,
+    sample_unproved: unproved_sites
+  }
+end
+
+private fn hv_fmt_permille(pm)
+  return to_s(pm / 10) + '.' + to_s(pm % 10) + '%'
+end
+
+private fn hv_parse_ratchet(path)
+  let out = {}
+  if !Files.file?(path)
+    return out
+  end
+  let lines = Text.split(Files.read_text(path), "\n")
+  for ln in lines
+    let t = Text.trim(ln)
+    if len(t) > 0 and !Text.starts_with?(t, '#')
+      let cols = Text.split(t, "\t")
+      if len(cols) >= 3
+        set out = put(out, cols[0], {unproved: cols[1].to_i, proved: cols[2].to_i})
+      end
+    end
+  end
+  return out
+end
+
+private fn hv_write_ratchet(path, reports)
+  let lines = [
+    '# Heyon L3 No-Abort Regression Ratchet (heyon verify no-abort --ratchet ... --check)',
+    '# file<TAB>max_unproved<TAB>min_proved<TAB>total_implicit'
+  ]
+  for rep in reports
+    if rep.ok
+      set lines = push(lines, rep.file + "\t" + to_s(rep.unproved) + "\t" + to_s(rep.proved) + "\t" + to_s(rep.total_implicit))
+    end
+  end
+  let _w = Files.write_text(path, Text.join(lines, "\n") + "\n")
+end
+
+private fn hv_cmd_no_abort(args, root)
+  let targets = []
+  let include_all = false
+  let as_json = false
+  let ratchet_path = ''
+  let ratchet_mode = ''
+  let receipt_path = ''
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--all'
+      set include_all = true
+      set i = i + 1
+    elsif tok == '--json'
+      set as_json = true
+      set i = i + 1
+    elsif tok == '--ratchet' and i + 1 < len(args)
+      set ratchet_path = hv_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--check'
+      set ratchet_mode = 'check'
+      set i = i + 1
+    elsif tok == '--write'
+      set ratchet_mode = 'write'
+      set i = i + 1
+    elsif tok == '--receipt' and i + 1 < len(args)
+      set receipt_path = hv_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '-h' or tok == '--help'
+      print hv_help()
+      return 0
+    elsif Text.starts_with?(tok, '-')
+      warn 'heyon verify no-abort: unknown option ' + tok
+      return 2
+    else
+      set targets = push(targets, tok)
+      set i = i + 1
+    end
+  end
+  if len(targets) == 0
+    warn 'heyon verify no-abort: missing <file.hey|dir>'
+    return 2
+  end
+  let files = hv_collect_files_by_suffix(targets, '.hey')
+  if len(files) == 0
+    warn 'heyon verify no-abort: no .hey files found'
+    return 2
+  end
+  let pipe_bin = hv_find_pipeline(root)
+  let reports = []
+  let sum_proved = 0
+  let sum_unproved = 0
+  let sum_fail = 0
+  let compile_errors = 0
+  for f in files
+    let rep = hv_analyze_l3_file(f, include_all, root, pipe_bin)
+    set reports = push(reports, rep)
+    if rep.ok
+      set sum_proved = sum_proved + rep.proved
+      set sum_unproved = sum_unproved + rep.unproved
+      set sum_fail = sum_fail + rep.explicit_fail
+    else
+      set compile_errors = compile_errors + 1
+    end
+  end
+  let ratchet_errors = []
+  if len(ratchet_path) > 0
+    if ratchet_mode == 'write'
+      hv_write_ratchet(ratchet_path, reports)
+    else
+      let budget = hv_parse_ratchet(ratchet_path)
+      for rep in reports
+        if rep.ok
+          if !has?(budget, rep.file)
+            set ratchet_errors = push(ratchet_errors, 'untracked module in ratchet: ' + rep.file + ' (unproved=' + to_s(rep.unproved) + ')')
+          else
+            let b = get(budget, rep.file)
+            if rep.unproved > b.unproved
+              set ratchet_errors = push(ratchet_errors, 'REGRESSION in ' + rep.file + ': unproved rose from ' + to_s(b.unproved) + ' to ' + to_s(rep.unproved))
+            end
+          end
+        end
+      end
+    end
+  end
+  let sum_total = sum_proved + sum_unproved
+  let total_pm = 1000
+  if sum_total > 0
+    set total_pm = (sum_proved * 1000) / sum_total
+  end
+  let status = 'proved'
+  if compile_errors > 0 or len(ratchet_errors) > 0
+    set status = 'failed'
+  elsif sum_unproved > 0
+    set status = 'partial'
+  end
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L3',
+    claim_scope: 'pure-core + MIR no-abort (sound, incomplete; D75-a)',
+    heyon_version: Version.current(),
+    status: status,
+    files_analyzed: len(files),
+    proved: sum_proved,
+    unproved: sum_unproved,
+    total_implicit: sum_total,
+    proved_permille: total_pm,
+    explicit_fail: sum_fail,
+    ratchet_errors: ratchet_errors,
+    modules: reports
+  }
+  if len(receipt_path) > 0
+    let _w = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify no-abort (L3): ' + status + ' | proved=' + to_s(sum_proved) + '/' + to_s(sum_total) + ' (' + hv_fmt_permille(total_pm) + ') | unproved=' + to_s(sum_unproved) + ' | explicit_fail=' + to_s(sum_fail)
+    for rep in reports
+      if !rep.ok
+        says '  ERROR ' + rep.file + ': ' + rep.error
+      else
+        let b = rep.breakdown
+        says '  ' + rep.file + ': proved=' + to_s(rep.proved) + '/' + to_s(rep.total_implicit) + ' (' + hv_fmt_permille(rep.proved_permille) + ') [bounds ' + to_s(b.bounds_proved) + '/' + to_s(b.bounds_proved + b.bounds_unproved) + ', div_mod ' + to_s(b.div_mod_proved) + '/' + to_s(b.div_mod_proved + b.div_mod_unproved) + ', nil ' + to_s(b.nil_use_proved) + '/' + to_s(b.nil_use_proved + b.nil_use_unproved) + ', i64 ' + to_s(b.i64_proved) + '/' + to_s(b.i64_proved + b.i64_unproved) + ']'
+      end
+    end
+    if len(ratchet_errors) > 0
+      says 'RATCHET FAILURES:'
+      for re in ratchet_errors
+        says '  - ' + re
+      end
+    end
+  end
+  if compile_errors > 0 or len(ratchet_errors) > 0
+    return 1
+  end
+  return 0
+end
+
+private fn hv_forward_tool(root, tool_rel, rest_args)
+  let launcher = hv_find_full_launcher(root)
+  let pipe_bin = hv_find_pipeline(root)
+  let stdlib_dir = Env.default('HEYON_STDLIB_PATH', Env.default('HEY_STDLIB_PATH', Files.join(root, 'stdlib')))
+  let tool_path = Files.join(root, tool_rel)
+  if !Files.file?(tool_path)
+    set tool_path = Files.join(Env.cwd(), tool_rel)
+  end
+  let cmd = [launcher, tool_path]
+  for a in rest_args
+    set cmd = push(cmd, a)
+  end
+  let env_map = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': stdlib_dir,
+    'HEYON_STDLIB_PATH': stdlib_dir,
+    'HEY_PIPELINE_BIN': pipe_bin,
+    'HEY_RUN_FULL': launcher
+  }
+  let sp = Process.spawn(cmd, {env: env_map, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit'})
+  if !sp.ok
+    warn 'heyon verify: failed to launch ' + tool_rel
+    return 70
+  end
+  let w = Process.wait(sp.value.child, -1)
+  if !w.ok
+    return 70
+  end
+  return w.value['exit']
+end
+
+program
+  let args = Cli.args()
+  if len(args) == 0 or args[0] == '-h' or args[0] == '--help' or args[0] == 'help'
+    print hv_help()
+    return
+  end
+  let root = hv_find_root()
+  let sub = args[0]
+  let rest = []
+  let i = 1
+  while i < len(args)
+    set rest = push(rest, args[i])
+    set i = i + 1
+  end
+  let rc = 0
+  if sub == 'contracts'
+    set rc = hv_cmd_contracts(rest, root)
+  elsif sub == 'lock'
+    set rc = hv_cmd_lock(rest, root)
+  elsif sub == 'no-abort'
+    set rc = hv_cmd_no_abort(rest, root)
+  elsif sub == 'prove'
+    set rc = hv_forward_tool(root, 'tools/hey_prove.hey', rest)
+  elsif sub == 'protocol'
+    set rc = hv_forward_tool(root, 'tools/hey_protocol_check.hey', rest)
+  elsif sub == 'harden'
+    set rc = hv_forward_tool(root, 'tools/hey_harden.hey', rest)
+  else
+    warn 'heyon verify: unknown subcommand ' + sub + ' (expected contracts, lock, no-abort, prove, protocol, or harden)'
+    Process.exit(2)
+  end
+  if rc != 0
+    Process.exit(rc)
+  end
+end

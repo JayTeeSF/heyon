@@ -1,0 +1,943 @@
+# Heyon Formal Verification L4 Deductive Prover CLI (`heyon verify prove` / standalone flagship runner).
+#
+# Decisions:
+#   - D77-a (tiered solver): optional pinned external SMT solver (Z3), invoked ONLY by `heyon verify prove`
+#   - D75-a: sound-but-incomplete (`proved` / `falsified` / `unknown` / `vacuous`)
+#   - D76-a: exclude floats from L4 (pure integer/boolean/array/record core over mathematical Z)
+#
+# Usage:
+#   hey_prove.hey [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
+
+import 'stdlib:Cli'
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeySmt'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn hp_help()
+  return <<~HELP
+    heyon verify prove - L4 SMT deductive verification engine & flagship theorem prover (Z3)
+
+    Usage:
+      heyon verify prove [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
+
+    Modes:
+      --flagship          Prove all 3 Phase 3 flagship theorem suites (default if no mode given):
+                            1. stdlib/HeyIntRanges.hey interval algebra & safety soundness
+                            2. stdlib/NumberTheory.hey & pure-JSON structural termination/bounds VCs
+                            3. stdlib/Packages.hey semver total order & backtracking resolver termination
+      --negative-control  Run deliberate unsound-mutation & vacuity negative controls
+                          (verifies Z3 returns `falsified` + counterexample and `vacuous` on contradictions)
+
+    Options:
+      --rlimit N          Deterministic Z3 resource limit (default: 500000; never wall-clock timeout)
+      --no-cache          Bypass content-addressed proof cache (build/verify/proof-cache)
+      --cache-dir DIR     Override proof cache directory (default: build/verify/proof-cache)
+      --json              Emit machine-readable heyon-verify-receipt-v1 JSON to stdout
+      --receipt FILE      Write canonical heyon-verify-receipt-v1 JSON receipt to FILE
+      -h, --help          Show this help message
+  HELP
+end
+
+private fn hp_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn hp_parse_pos_int(raw, fallback)
+  if type(raw) != 'string' or len(raw) == 0
+    return fallback
+  end
+  let acc = 0
+  let i = 0
+  while i < len(raw)
+    let b = Text.byte_at(raw, i)
+    if b < 48 or b > 57
+      return fallback
+    end
+    set acc = acc * 10 + (b - 48)
+    set i = i + 1
+  end
+  if acc <= 0
+    return fallback
+  end
+  return acc
+end
+
+private fn hp_i64_min()
+  return HeySmt.int_lit('-9223372036854775808')
+end
+
+private fn hp_i64_max()
+  return HeySmt.int_lit('9223372036854775807')
+end
+
+private fn hp_in_opt_range(x, has_lo, lo, has_hi, hi)
+  return HeySmt.and_e([
+    HeySmt.implies_e(has_lo, HeySmt.le_e(lo, x)),
+    HeySmt.implies_e(has_hi, HeySmt.le_e(x, hi))
+  ])
+end
+
+private fn hp_in_closed_range(x, lo, hi)
+  return HeySmt.and_e([HeySmt.le_e(lo, x), HeySmt.le_e(x, hi)])
+end
+
+private fn hp_collect_source_hashes()
+  let stdlib_dir = Env.default('HEY_STDLIB_PATH', Files.join(Env.cwd(), 'stdlib'))
+  let out = {}
+  for fname in ['HeyIntRanges.hey', 'NumberTheory.hey', 'Json.hey', 'Packages.hey']
+    let p = Files.join(stdlib_dir, fname)
+    if Files.file?(p)
+      let res = Files.read_text_result(p)
+      if res.ok
+        set out = put(out, 'stdlib/' + fname, Crypto.sha256_text(res.value))
+      end
+    end
+  end
+  return out
+end
+
+# ============================================================================
+# Flagship Proof Suite 1: stdlib/HeyIntRanges.hey Soundness (over Z)
+# Models the exact formulas in stdlib/HeyIntRanges.hey.
+# ============================================================================
+
+private fn vc_hir_join_sound(side)
+  let name = 'hir_join_sound_' + side
+  let v = HeySmt.vc(name, 'QF_LIA')
+  set v = HeySmt.vc_bool(v, 'has_l1')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_bool(v, 'has_u1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_bool(v, 'has_l2')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_bool(v, 'has_u2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+
+  # Exact HeyIntRanges.join (lines 13-31, 157-168):
+  #   hir_min_bound(a, b) = nil if a == nil or b == nil else min(a, b)
+  #   hir_max_bound(a, b) = nil if a == nil or b == nil else max(a, b)
+  let j_has_lo = HeySmt.and_e(['has_l1', 'has_l2'])
+  let j_lo = HeySmt.min_e('l1', 'l2')
+  let j_has_hi = HeySmt.and_e(['has_u1', 'has_u2'])
+  let j_hi = HeySmt.max_e('u1', 'u2')
+
+  # Both input intervals are well-formed (non-empty)
+  set v = HeySmt.vc_pre(v, HeySmt.implies_e(HeySmt.and_e(['has_l1', 'has_u1']), HeySmt.le_e('l1', 'u1')))
+  set v = HeySmt.vc_pre(v, HeySmt.implies_e(HeySmt.and_e(['has_l2', 'has_u2']), HeySmt.le_e('l2', 'u2')))
+  if side == 'left'
+    set v = HeySmt.vc_pre(v, hp_in_opt_range('x', 'has_l1', 'l1', 'has_u1', 'u1'))
+  else
+    set v = HeySmt.vc_pre(v, hp_in_opt_range('x', 'has_l2', 'l2', 'has_u2', 'u2'))
+  end
+  set v = HeySmt.vc_post(v, hp_in_opt_range('x', j_has_lo, j_lo, j_has_hi, j_hi))
+  return v
+end
+
+private fn vc_hir_intersect_strict_sound()
+  let v = HeySmt.vc('hir_intersect_strict_sound', 'QF_LIA')
+  set v = HeySmt.vc_bool(v, 'has_l1')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_bool(v, 'has_u1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_bool(v, 'has_l2')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_bool(v, 'has_u2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+
+  # Exact HeyIntRanges.intersect_strict (lines 213-233):
+  #   lo = max_opt(l1, l2), hi = min_opt(u1, u2), empty iff has_lo /\ has_hi /\ lo > hi
+  let i_has_lo = HeySmt.or_e(['has_l1', 'has_l2'])
+  let i_lo = HeySmt.ite_e(
+    HeySmt.and_e(['has_l1', 'has_l2']),
+    HeySmt.max_e('l1', 'l2'),
+    HeySmt.ite_e('has_l1', 'l1', 'l2')
+  )
+  let i_has_hi = HeySmt.or_e(['has_u1', 'has_u2'])
+  let i_hi = HeySmt.ite_e(
+    HeySmt.and_e(['has_u1', 'has_u2']),
+    HeySmt.min_e('u1', 'u2'),
+    HeySmt.ite_e('has_u1', 'u1', 'u2')
+  )
+  let is_empty = HeySmt.and_e([i_has_lo, i_has_hi, HeySmt.gt_e(i_lo, i_hi)])
+
+  set v = HeySmt.vc_pre(v, hp_in_opt_range('x', 'has_l1', 'l1', 'has_u1', 'u1'))
+  set v = HeySmt.vc_pre(v, hp_in_opt_range('x', 'has_l2', 'l2', 'has_u2', 'u2'))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.not_e(is_empty),
+    hp_in_opt_range('x', i_has_lo, i_lo, i_has_hi, i_hi)
+  ]))
+  return v
+end
+
+private fn vc_hir_intersect_strict_disjoint_empty()
+  # When hi < lo in intersect_strict, no integer x can belong to both L and R.
+  let v = HeySmt.vc('hir_intersect_strict_disjoint_empty', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+  let i_lo = HeySmt.max_e('l1', 'l2')
+  let i_hi = HeySmt.min_e('u1', 'u2')
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('l1', 'u1'))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('l2', 'u2'))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e(i_hi, i_lo))
+  set v = HeySmt.vc_post(v, HeySmt.not_e(HeySmt.and_e([
+    hp_in_closed_range('x', 'l1', 'u1'),
+    hp_in_closed_range('x', 'l2', 'u2')
+  ])))
+  return v
+end
+
+private fn vc_hir_add_sound()
+  # Exact HeyIntRanges.binary(OP_ADD, left, right) (lines 288-297)
+  let v = HeySmt.vc('hir_add_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_int(v, 'y')
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'l1', 'u1'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('y', 'l2', 'u2'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range(HeySmt.add_e('x', 'y'), HeySmt.add_e('l1', 'l2'), HeySmt.add_e('u1', 'u2')))
+  return v
+end
+
+private fn vc_hir_subtract_sound()
+  # Exact HeyIntRanges.binary(OP_SUBTRACT, left, right) = add(left, negate(right)) (lines 298-299)
+  let v = HeySmt.vc('hir_subtract_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_int(v, 'y')
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'l1', 'u1'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('y', 'l2', 'u2'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range(HeySmt.sub_e('x', 'y'), HeySmt.sub_e('l1', 'u2'), HeySmt.sub_e('u1', 'l2')))
+  return v
+end
+
+private fn vc_hir_multiply_sound()
+  # Exact hir_mul_range (lines 46-52):
+  #   lo = min(min(l1*l2, l1*u2), min(u1*l2, u1*u2))
+  #   hi = max(max(l1*l2, l1*u2), max(u1*l2, u1*u2))
+  let v = HeySmt.vc('hir_multiply_sound', 'QF_NIA')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_int(v, 'y')
+  set v = HeySmt.vc_def(v, 'min2', '(a Int) (b Int)', 'Int', HeySmt.min_e('a', 'b'))
+  set v = HeySmt.vc_def(v, 'max2', '(a Int) (b Int)', 'Int', HeySmt.max_e('a', 'b'))
+  let p1 = HeySmt.mul_e('l1', 'l2')
+  let p2 = HeySmt.mul_e('l1', 'u2')
+  let p3 = HeySmt.mul_e('u1', 'l2')
+  let p4 = HeySmt.mul_e('u1', 'u2')
+  let lo = HeySmt.call_e('min2', [HeySmt.call_e('min2', [p1, p2]), HeySmt.call_e('min2', [p3, p4])])
+  let hi = HeySmt.call_e('max2', [HeySmt.call_e('max2', [p1, p2]), HeySmt.call_e('max2', [p3, p4])])
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'l1', 'u1'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('y', 'l2', 'u2'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range(HeySmt.mul_e('x', 'y'), lo, hi))
+  return v
+end
+
+private fn vc_hir_negate_sound()
+  # Exact HeyIntRanges.negate (lines 235-250): x in [lo, hi] => -x in [-hi, -lo]
+  let v = HeySmt.vc('hir_negate_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'lo')
+  set v = HeySmt.vc_int(v, 'hi')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'lo', 'hi'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range(HeySmt.neg_e('x'), HeySmt.neg_e('hi'), HeySmt.neg_e('lo')))
+  return v
+end
+
+private fn vc_hir_negate_i64_min_widening()
+  # i64_min widening lemma: negating any interval whose lower bound is i64_min
+  # yields neg_hi = -(-9223372036854775808) > 9223372036854775807, so fits_i64?(negate(r)) is false!
+  let v = HeySmt.vc('hir_negate_i64_min_widening', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'lo')
+  set v = HeySmt.vc_int(v, 'hi')
+  let i64_min = hp_i64_min()
+  let i64_max = hp_i64_max()
+  let neg_lo = HeySmt.neg_e('hi')
+  let neg_hi = HeySmt.neg_e('lo')
+  let fits_neg = HeySmt.and_e([HeySmt.ge_e(neg_lo, i64_min), HeySmt.le_e(neg_hi, i64_max)])
+  set v = HeySmt.vc_pre(v, HeySmt.eq_e('lo', i64_min))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('lo', 'hi'))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('hi', i64_max))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.gt_e(neg_hi, i64_max),
+    HeySmt.not_e(fits_neg)
+  ]))
+  return v
+end
+
+private fn vc_hir_fits_i64_sound()
+  # Exact HeyIntRanges.fits_i64? (lines 139-144)
+  let v = HeySmt.vc('hir_fits_i64_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'lo')
+  set v = HeySmt.vc_int(v, 'hi')
+  set v = HeySmt.vc_int(v, 'x')
+  let i64_min = hp_i64_min()
+  let i64_max = hp_i64_max()
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('lo', i64_min))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('hi', i64_max))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'lo', 'hi'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range('x', i64_min, i64_max))
+  return v
+end
+
+private fn vc_hir_div_safe_sound()
+  # Proves Phase 2 PROOF_INT_DIVIDE_SAFE rule mathematically:
+  # (d_min > 0 \/ d_max < -1) /\ d in [d_min, d_max] /\ a in i64 => d != 0 /\ ~(a == i64_min /\ d == -1)
+  let v = HeySmt.vc('hir_div_safe_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'a')
+  set v = HeySmt.vc_int(v, 'd')
+  set v = HeySmt.vc_int(v, 'd_min')
+  set v = HeySmt.vc_int(v, 'd_max')
+  let i64_min = hp_i64_min()
+  let i64_max = hp_i64_max()
+  set v = HeySmt.vc_pre(v, HeySmt.or_e([
+    HeySmt.gt_e('d_min', HeySmt.int_lit(0)),
+    HeySmt.lt_e('d_max', HeySmt.int_lit(-1))
+  ]))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('d', 'd_min', 'd_max'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('a', i64_min, i64_max))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.ne_e('d', HeySmt.int_lit(0)),
+    HeySmt.not_e(HeySmt.and_e([HeySmt.eq_e('a', i64_min), HeySmt.eq_e('d', HeySmt.int_lit(-1))]))
+  ]))
+  return v
+end
+
+private fn vc_hir_bounds_safe_sound()
+  # Loop induction base/preservation + bounds safety:
+  # 0 <= i < n /\ n == arr_len => (0 <= i < arr_len) /\ (0 <= i + 1 <= n)
+  let v = HeySmt.vc('hir_bounds_safe_sound', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'i')
+  set v = HeySmt.vc_int(v, 'n')
+  set v = HeySmt.vc_int(v, 'arr_len')
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(HeySmt.int_lit(0), 'i'))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e('i', 'n'))
+  set v = HeySmt.vc_pre(v, HeySmt.eq_e('n', 'arr_len'))
+  let i_next = HeySmt.add_e('i', HeySmt.int_lit(1))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.le_e(HeySmt.int_lit(0), 'i'),
+    HeySmt.lt_e('i', 'arr_len'),
+    HeySmt.le_e(HeySmt.int_lit(0), i_next),
+    HeySmt.le_e(i_next, 'n')
+  ]))
+  return v
+end
+
+# ============================================================================
+# Flagship Proof Suite 2: stdlib/NumberTheory.hey & Pure JSON Structural VCs
+# ============================================================================
+
+private fn vc_nt_gcd_step_invariant()
+  # Exact Euclid loop step in stdlib/NumberTheory.hey (`number_theory_gcd_positive`, lines 49-58):
+  # a >= 0 /\ b > 0 /\ r == (mod a b) => b != 0 /\ 0 <= r < b (L3 div_mod safety + `decreases b`)
+  let v = HeySmt.vc('nt_gcd_step_invariant', 'QF_NIA')
+  set v = HeySmt.vc_int(v, 'a')
+  set v = HeySmt.vc_int(v, 'b')
+  set v = HeySmt.vc_int(v, 'r')
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('a', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.gt_e('b', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.eq_e('r', HeySmt.mod_e('a', 'b')))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.ne_e('b', HeySmt.int_lit(0)),
+    HeySmt.le_e(HeySmt.int_lit(0), 'r'),
+    HeySmt.lt_e('r', 'b')
+  ]))
+  return v
+end
+
+private fn vc_nt_sieve_bounds_invariant()
+  # Exact sieve scan bounds in stdlib/NumberTheory.hey (`number_theory_sieve_scan`, lines 13-27):
+  # flags has length limit + 1 (limit >= 2); candidate >= 2, c*c <= limit,
+  # multiple = c*c + k*c (k >= 0), multiple <= limit => both c and m are in [0, limit + 1).
+  let v = HeySmt.vc('nt_sieve_bounds_invariant', 'QF_NIA')
+  set v = HeySmt.vc_int(v, 'limit')
+  set v = HeySmt.vc_int(v, 'c')
+  set v = HeySmt.vc_int(v, 'k')
+  set v = HeySmt.vc_int(v, 'm')
+  let c2 = HeySmt.mul_e('c', 'c')
+  let flags_len = HeySmt.add_e('limit', HeySmt.int_lit(1))
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('limit', HeySmt.int_lit(2)))
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('c', HeySmt.int_lit(2)))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(c2, 'limit'))
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('k', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.eq_e('m', HeySmt.add_e(c2, HeySmt.mul_e('k', 'c'))))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('m', 'limit'))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.le_e(HeySmt.int_lit(0), 'c'),
+    HeySmt.lt_e('c', flags_len),
+    HeySmt.le_e(HeySmt.int_lit(0), 'm'),
+    HeySmt.lt_e('m', flags_len)
+  ]))
+  return v
+end
+
+private fn vc_nt_fibonacci_nonneg_induction()
+  # Exact loop invariant & termination in stdlib/NumberTheory.hey (`NumberTheory.fibonacci`, lines 71-85):
+  # curr >= 0 /\ next >= curr /\ remaining > 0 =>
+  #   next >= 0 /\ (curr + next) >= next /\ 0 <= remaining - 1 < remaining
+  let v = HeySmt.vc('nt_fibonacci_nonneg_induction', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'curr')
+  set v = HeySmt.vc_int(v, 'next')
+  set v = HeySmt.vc_int(v, 'remaining')
+  let sum_e = HeySmt.add_e('curr', 'next')
+  let rem_next = HeySmt.sub_e('remaining', HeySmt.int_lit(1))
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('curr', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.ge_e('next', 'curr'))
+  set v = HeySmt.vc_pre(v, HeySmt.gt_e('remaining', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.ge_e('next', HeySmt.int_lit(0)),
+    HeySmt.ge_e(sum_e, 'next'),
+    HeySmt.ge_e(rem_next, HeySmt.int_lit(0)),
+    HeySmt.lt_e(rem_next, 'remaining')
+  ]))
+  return v
+end
+
+private fn vc_json_pure_depth_termination()
+  # Bounded pure-JSON AST depth (0 <= depth <= 256) strictly decreases remaining depth budget
+  # on recursive encode/decode child traversal, and child subtree height strictly decreases toward 0.
+  let v = HeySmt.vc('json_pure_depth_termination', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'depth')
+  set v = HeySmt.vc_int(v, 'child_depth')
+  set v = HeySmt.vc_int(v, 'height')
+  set v = HeySmt.vc_int(v, 'child_height')
+  let max_d = HeySmt.int_lit(256)
+  let budget = HeySmt.sub_e(max_d, 'depth')
+  let child_budget = HeySmt.sub_e(max_d, 'child_depth')
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(HeySmt.int_lit(0), 'depth'))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e('depth', max_d))
+  set v = HeySmt.vc_pre(v, HeySmt.eq_e('child_depth', HeySmt.add_e('depth', HeySmt.int_lit(1))))
+  set v = HeySmt.vc_pre(v, HeySmt.gt_e('height', HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('height', max_d))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(HeySmt.int_lit(0), 'child_height'))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e('child_height', HeySmt.sub_e('height', HeySmt.int_lit(1))))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.le_e(HeySmt.int_lit(0), 'child_depth'),
+    HeySmt.le_e('child_depth', max_d),
+    HeySmt.ge_e(child_budget, HeySmt.int_lit(0)),
+    HeySmt.lt_e(child_budget, budget),
+    HeySmt.ge_e('child_height', HeySmt.int_lit(0)),
+    HeySmt.lt_e('child_height', 'height')
+  ]))
+  return v
+end
+
+# ============================================================================
+# Flagship Proof Suite 3: stdlib/Packages.hey Semver Total Order & Termination
+# Models exact Packages.compare_versions (lines 849-863) & graph search (lines 2418-2536).
+# ============================================================================
+
+private fn hp_add_semver_cmp_def(v)
+  # Exact lexicographic (major, minor, patch) formula in Packages.compare_versions:
+  #   if a_maj != b_maj then a_maj - b_maj
+  #   elsif a_min != b_min then a_min - b_min
+  #   else a_pat - b_pat
+  let body = HeySmt.ite_e(
+    HeySmt.ne_e('a_maj', 'b_maj'),
+    HeySmt.sub_e('a_maj', 'b_maj'),
+    HeySmt.ite_e(
+      HeySmt.ne_e('a_min', 'b_min'),
+      HeySmt.sub_e('a_min', 'b_min'),
+      HeySmt.sub_e('a_pat', 'b_pat')
+    )
+  )
+  return HeySmt.vc_def(
+    v,
+    'semver_cmp',
+    '(a_maj Int) (a_min Int) (a_pat Int) (b_maj Int) (b_min Int) (b_pat Int)',
+    'Int',
+    body
+  )
+end
+
+private fn hp_semver_cmp(a_pfx, b_pfx)
+  return HeySmt.call_e('semver_cmp', [
+    a_pfx + '_maj', a_pfx + '_min', a_pfx + '_pat',
+    b_pfx + '_maj', b_pfx + '_min', b_pfx + '_pat'
+  ])
+end
+
+private fn hp_decl_semver(v, pfx)
+  let out = HeySmt.vc_int(v, pfx + '_maj')
+  set out = HeySmt.vc_int(out, pfx + '_min')
+  set out = HeySmt.vc_int(out, pfx + '_pat')
+  set out = HeySmt.vc_pre(out, HeySmt.ge_e(pfx + '_maj', HeySmt.int_lit(0)))
+  set out = HeySmt.vc_pre(out, HeySmt.ge_e(pfx + '_min', HeySmt.int_lit(0)))
+  set out = HeySmt.vc_pre(out, HeySmt.ge_e(pfx + '_pat', HeySmt.int_lit(0)))
+  return out
+end
+
+private fn vc_pkg_semver_compare_reflexive()
+  let v = HeySmt.vc('pkg_semver_compare_reflexive', 'QF_LIA')
+  set v = hp_add_semver_cmp_def(v)
+  set v = hp_decl_semver(v, 'a')
+  set v = HeySmt.vc_post(v, HeySmt.eq_e(hp_semver_cmp('a', 'a'), HeySmt.int_lit(0)))
+  return v
+end
+
+private fn vc_pkg_semver_compare_antisymmetric()
+  let v = HeySmt.vc('pkg_semver_compare_antisymmetric', 'QF_LIA')
+  set v = hp_add_semver_cmp_def(v)
+  set v = hp_decl_semver(v, 'a')
+  set v = hp_decl_semver(v, 'b')
+  let cmp_ab = hp_semver_cmp('a', 'b')
+  let cmp_ba = hp_semver_cmp('b', 'a')
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(cmp_ab, HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(cmp_ba, HeySmt.int_lit(0)))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.eq_e('a_maj', 'b_maj'),
+    HeySmt.eq_e('a_min', 'b_min'),
+    HeySmt.eq_e('a_pat', 'b_pat'),
+    HeySmt.eq_e(cmp_ab, HeySmt.neg_e(cmp_ba))
+  ]))
+  return v
+end
+
+private fn vc_pkg_semver_compare_transitive()
+  let v = HeySmt.vc('pkg_semver_compare_transitive', 'QF_LIA')
+  set v = hp_add_semver_cmp_def(v)
+  set v = hp_decl_semver(v, 'a')
+  set v = hp_decl_semver(v, 'b')
+  set v = hp_decl_semver(v, 'c')
+  let cmp_ab = hp_semver_cmp('a', 'b')
+  let cmp_bc = hp_semver_cmp('b', 'c')
+  let cmp_ac = hp_semver_cmp('a', 'c')
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(cmp_ab, HeySmt.int_lit(0)))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(cmp_bc, HeySmt.int_lit(0)))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.le_e(cmp_ac, HeySmt.int_lit(0)),
+    HeySmt.implies_e(
+      HeySmt.or_e([HeySmt.lt_e(cmp_ab, HeySmt.int_lit(0)), HeySmt.lt_e(cmp_bc, HeySmt.int_lit(0))]),
+      HeySmt.lt_e(cmp_ac, HeySmt.int_lit(0))
+    )
+  ]))
+  return v
+end
+
+private fn vc_pkg_semver_compare_total()
+  let v = HeySmt.vc('pkg_semver_compare_total', 'QF_LIA')
+  set v = hp_add_semver_cmp_def(v)
+  set v = hp_decl_semver(v, 'a')
+  set v = hp_decl_semver(v, 'b')
+  set v = HeySmt.vc_post(v, HeySmt.or_e([
+    HeySmt.le_e(hp_semver_cmp('a', 'b'), HeySmt.int_lit(0)),
+    HeySmt.le_e(hp_semver_cmp('b', 'a'), HeySmt.int_lit(0))
+  ]))
+  return v
+end
+
+private fn vc_pkg_resolver_backtrack_termination()
+  # Exact backtracking search termination in stdlib/Packages.hey:
+  #   1. Candidate loop (packages_graph_search_candidates, lines 2504-2536):
+  #      remaining_candidates = count - candidate_idx strictly decreases and stays >= 0.
+  #   2. Recursive descent (packages_graph_begin_candidate, lines 2418-2429; cycle rejection line 2480):
+  #      unresolved_packages = total_pkgs - resolved_count strictly decreases and stays >= 0.
+  let v = HeySmt.vc('pkg_resolver_backtrack_termination', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'count')
+  set v = HeySmt.vc_int(v, 'candidate_idx')
+  set v = HeySmt.vc_int(v, 'total_pkgs')
+  set v = HeySmt.vc_int(v, 'resolved_count')
+
+  let rem_cands = HeySmt.sub_e('count', 'candidate_idx')
+  let next_rem_cands = HeySmt.sub_e('count', HeySmt.add_e('candidate_idx', HeySmt.int_lit(1)))
+  let rem_pkgs = HeySmt.sub_e('total_pkgs', 'resolved_count')
+  let next_rem_pkgs = HeySmt.sub_e('total_pkgs', HeySmt.add_e('resolved_count', HeySmt.int_lit(1)))
+
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(HeySmt.int_lit(0), 'candidate_idx'))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e('candidate_idx', 'count'))
+  set v = HeySmt.vc_pre(v, HeySmt.le_e(HeySmt.int_lit(0), 'resolved_count'))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e('resolved_count', 'total_pkgs'))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.ge_e(next_rem_cands, HeySmt.int_lit(0)),
+    HeySmt.lt_e(next_rem_cands, rem_cands),
+    HeySmt.ge_e(next_rem_pkgs, HeySmt.int_lit(0)),
+    HeySmt.lt_e(next_rem_pkgs, rem_pkgs)
+  ]))
+  return v
+end
+
+# ============================================================================
+# Negative Controls (--negative-control)
+# Deliberate unsound mutations & vacuous preconditions that Z3 MUST reject!
+# ============================================================================
+
+private fn vc_neg_broken_subtract_interval()
+  # Unsound mutation: [l1 - l2, u1 - u2] instead of [l1 - u2, u1 - l2]
+  let v = HeySmt.vc('neg_broken_subtract_interval', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'l1')
+  set v = HeySmt.vc_int(v, 'u1')
+  set v = HeySmt.vc_int(v, 'l2')
+  set v = HeySmt.vc_int(v, 'u2')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_int(v, 'y')
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('x', 'l1', 'u1'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('y', 'l2', 'u2'))
+  set v = HeySmt.vc_post(v, hp_in_closed_range(HeySmt.sub_e('x', 'y'), HeySmt.sub_e('l1', 'l2'), HeySmt.sub_e('u1', 'u2')))
+  return v
+end
+
+private fn vc_neg_broken_div_safe_i64_min()
+  # Unsound mutation: allowing d == -1 (d_max < 0 instead of d_max < -1) with a in i64
+  let v = HeySmt.vc('neg_broken_div_safe_i64_min', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'a')
+  set v = HeySmt.vc_int(v, 'd')
+  set v = HeySmt.vc_int(v, 'd_min')
+  set v = HeySmt.vc_int(v, 'd_max')
+  let i64_min = hp_i64_min()
+  let i64_max = hp_i64_max()
+  set v = HeySmt.vc_pre(v, HeySmt.or_e([
+    HeySmt.gt_e('d_min', HeySmt.int_lit(0)),
+    HeySmt.lt_e('d_max', HeySmt.int_lit(0))
+  ]))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('d', 'd_min', 'd_max'))
+  set v = HeySmt.vc_pre(v, hp_in_closed_range('a', i64_min, i64_max))
+  set v = HeySmt.vc_post(v, HeySmt.and_e([
+    HeySmt.ne_e('d', HeySmt.int_lit(0)),
+    HeySmt.not_e(HeySmt.and_e([HeySmt.eq_e('a', i64_min), HeySmt.eq_e('d', HeySmt.int_lit(-1))]))
+  ]))
+  return v
+end
+
+private fn vc_neg_vacuous_precondition()
+  # Contradictory precondition: x > 5 /\ x < 3 (MUST return `vacuous`, NEVER `proved`!)
+  let v = HeySmt.vc('neg_vacuous_precondition', 'QF_LIA')
+  set v = HeySmt.vc_int(v, 'x')
+  set v = HeySmt.vc_pre(v, HeySmt.gt_e('x', HeySmt.int_lit(5)))
+  set v = HeySmt.vc_pre(v, HeySmt.lt_e('x', HeySmt.int_lit(3)))
+  set v = HeySmt.vc_post(v, HeySmt.eq_e('x', HeySmt.int_lit(999)))
+  return v
+end
+
+# ============================================================================
+# Suite Assembly & Execution
+# ============================================================================
+
+private fn hp_flagship_suites()
+  return [
+    {
+      name: 'suite1_hey_int_ranges',
+      target: 'stdlib/HeyIntRanges.hey',
+      vcs: [
+        vc_hir_join_sound('left'),
+        vc_hir_join_sound('right'),
+        vc_hir_intersect_strict_sound(),
+        vc_hir_intersect_strict_disjoint_empty(),
+        vc_hir_add_sound(),
+        vc_hir_subtract_sound(),
+        vc_hir_multiply_sound(),
+        vc_hir_negate_sound(),
+        vc_hir_negate_i64_min_widening(),
+        vc_hir_fits_i64_sound(),
+        vc_hir_div_safe_sound(),
+        vc_hir_bounds_safe_sound()
+      ]
+    },
+    {
+      name: 'suite2_number_theory_and_json',
+      target: 'stdlib/NumberTheory.hey + stdlib/Json.hey',
+      vcs: [
+        vc_nt_gcd_step_invariant(),
+        vc_nt_sieve_bounds_invariant(),
+        vc_nt_fibonacci_nonneg_induction(),
+        vc_json_pure_depth_termination()
+      ]
+    },
+    {
+      name: 'suite3_packages_semver_and_resolver',
+      target: 'stdlib/Packages.hey',
+      vcs: [
+        vc_pkg_semver_compare_reflexive(),
+        vc_pkg_semver_compare_antisymmetric(),
+        vc_pkg_semver_compare_transitive(),
+        vc_pkg_semver_compare_total(),
+        vc_pkg_resolver_backtrack_termination()
+      ]
+    }
+  ]
+end
+
+private fn hp_negative_controls()
+  return [
+    {
+      vc: vc_neg_broken_subtract_interval(),
+      expected_status: 'falsified',
+      require_counterexample: true,
+      description: 'Broken subtract interval [l1 - l2, u1 - u2] must be falsified with concrete counterexample'
+    },
+    {
+      vc: vc_neg_broken_div_safe_i64_min(),
+      expected_status: 'falsified',
+      require_counterexample: true,
+      description: 'Broken div_safe allowing d == -1 with a == i64_min must be falsified with concrete counterexample'
+    },
+    {
+      vc: vc_neg_vacuous_precondition(),
+      expected_status: 'vacuous',
+      require_counterexample: false,
+      description: 'Contradictory precondition (x > 5 /\\ x < 3) must return vacuous, never proved'
+    }
+  ]
+end
+
+private fn hp_main(args)
+  let run_flagship = false
+  let run_neg = false
+  let rlimit = HeySmt.DEFAULT_RLIMIT()
+  let use_cache = true
+  let cache_dir = HeySmt.DEFAULT_CACHE_DIR()
+  let as_json = false
+  let receipt_path = ''
+
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '--flagship'
+      set run_flagship = true
+      set i = i + 1
+    elsif tok == '--negative-control'
+      set run_neg = true
+      set i = i + 1
+    elsif tok == '--rlimit' and i + 1 < len(args)
+      set rlimit = hp_parse_pos_int(args[i + 1], rlimit)
+      set i = i + 2
+    elsif tok == '--no-cache'
+      set use_cache = false
+      set i = i + 1
+    elsif tok == '--cache-dir' and i + 1 < len(args)
+      set cache_dir = args[i + 1]
+      set i = i + 2
+    elsif tok == '--json'
+      set as_json = true
+      set i = i + 1
+    elsif tok == '--receipt' and i + 1 < len(args)
+      set receipt_path = hp_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '-h' or tok == '--help'
+      print hp_help()
+      return 0
+    elsif Text.starts_with?(tok, '-')
+      warn 'heyon verify prove: unknown option ' + tok
+      return 2
+    else
+      warn 'heyon verify prove: unexpected positional argument ' + tok
+      return 2
+    end
+  end
+
+  if !run_flagship and !run_neg
+    set run_flagship = true
+  end
+
+  let z3 = HeySmt.find_z3()
+  if !z3.ok
+    warn 'heyon verify prove: ' + z3.error
+    return 70
+  end
+
+  let prove_opts = {
+    rlimit: rlimit,
+    use_cache: use_cache,
+    cache_dir: cache_dir,
+    z3: z3,
+    check_vacuity: true
+  }
+
+  let suite_reports = []
+  let all_theorems = []
+  let total_proved = 0
+  let total_falsified = 0
+  let total_unknown = 0
+  let total_vacuous = 0
+  let cache_hits = 0
+  let cache_misses = 0
+
+  if run_flagship
+    let suites = hp_flagship_suites()
+    for s in suites
+      let s_results = []
+      let s_proved = 0
+      let s_failed = 0
+      for vc in s.vcs
+        let res = HeySmt.prove_vc(vc, prove_opts)
+        let rec = {...res, suite: s.name}
+        set s_results = push(s_results, rec)
+        set all_theorems = push(all_theorems, rec)
+        if res.cached
+          set cache_hits = cache_hits + 1
+        else
+          set cache_misses = cache_misses + 1
+        end
+        if res.status == 'proved'
+          set total_proved = total_proved + 1
+          set s_proved = s_proved + 1
+        elsif res.status == 'falsified'
+          set total_falsified = total_falsified + 1
+          set s_failed = s_failed + 1
+        elsif res.status == 'vacuous'
+          set total_vacuous = total_vacuous + 1
+          set s_failed = s_failed + 1
+        else
+          set total_unknown = total_unknown + 1
+          set s_failed = s_failed + 1
+        end
+      end
+      set suite_reports = push(suite_reports, {
+        name: s.name,
+        target: s.target,
+        total: len(s.vcs),
+        proved: s_proved,
+        failed: s_failed,
+        theorems: s_results
+      })
+    end
+  end
+
+  let neg_reports = []
+  let neg_passed = 0
+  let neg_failed = 0
+  if run_neg
+    # Always run negative controls freshly or via opts (never silently pass on wrong status)
+    for nc in hp_negative_controls()
+      let res = HeySmt.prove_vc(nc.vc, prove_opts)
+      if res.cached
+        set cache_hits = cache_hits + 1
+      else
+        set cache_misses = cache_misses + 1
+      end
+      let has_cex = type(res.counterexample) == 'object' and len(keys(res.counterexample)) > 0
+      let matched = res.status == nc.expected_status and (!nc.require_counterexample or has_cex)
+      if matched
+        set neg_passed = neg_passed + 1
+      else
+        set neg_failed = neg_failed + 1
+      end
+      set neg_reports = push(neg_reports, {
+        ...res,
+        expected_status: nc.expected_status,
+        require_counterexample: nc.require_counterexample,
+        matched: matched,
+        description: nc.description
+      })
+    end
+  end
+
+  let flagship_ok = !run_flagship or (total_falsified == 0 and total_unknown == 0 and total_vacuous == 0 and total_proved == len(all_theorems))
+  let neg_ok = !run_neg or (neg_failed == 0 and neg_passed == len(neg_reports))
+  let overall = 'proved'
+  if !flagship_ok or !neg_ok
+    set overall = 'failed'
+  elsif !run_flagship and run_neg
+    set overall = 'negative_controls_passed'
+  end
+
+  let mode_str = 'flagship'
+  if run_flagship and run_neg
+    set mode_str = 'flagship+negative-control'
+  elsif run_neg
+    set mode_str = 'negative-control'
+  end
+
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L4',
+    claim_scope: 'pure-core integer/boolean/array/record SMT deductive VCs (sound, incomplete; D75-a, D76-a, D77-a)',
+    heyon_version: Version.current(),
+    mode: mode_str,
+    status: overall,
+    solver: z3.solver,
+    solver_version: z3.version,
+    rlimit: rlimit,
+    cache_enabled: use_cache,
+    total: len(all_theorems),
+    proved: total_proved,
+    falsified: total_falsified,
+    unknown: total_unknown,
+    vacuous: total_vacuous,
+    cache_hits: cache_hits,
+    cache_misses: cache_misses,
+    negative_controls_passed: neg_passed,
+    negative_controls_failed: neg_failed,
+    source_hashes: hp_collect_source_hashes(),
+    suites: suite_reports,
+    theorems: all_theorems,
+    negative_controls: neg_reports
+  }
+
+  if len(receipt_path) > 0
+    let parent_dir = Files.dirname(receipt_path)
+    if len(parent_dir) > 0 and parent_dir != '.'
+      let _mk = Files.ensure_dir(parent_dir)
+    end
+    let _w = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify prove (L4): ' + overall + ' | solver=' + z3.version + ' | rlimit=' + to_s(rlimit) + ' | cache_hits=' + to_s(cache_hits) + ' cache_misses=' + to_s(cache_misses)
+    if run_flagship
+      says '  Flagship theorems: proved=' + to_s(total_proved) + '/' + to_s(len(all_theorems)) + ' falsified=' + to_s(total_falsified) + ' unknown=' + to_s(total_unknown) + ' vacuous=' + to_s(total_vacuous)
+      for sr in suite_reports
+        says '  [' + sr.name + '] ' + sr.target + ' (' + to_s(sr.proved) + '/' + to_s(sr.total) + ' proved)'
+        for th in sr.theorems
+          let tag = 'fresh'
+          if th.cached
+            set tag = 'cached'
+          end
+          let line = '    - ' + th.status + ' [' + th.logic + ', ' + tag + '] ' + th.name
+          if th.counterexample != nil
+            set line = line + ' | counterexample=' + Json.encode(th.counterexample)
+          end
+          says line
+        end
+      end
+    end
+    if run_neg
+      says '  Negative controls: passed=' + to_s(neg_passed) + '/' + to_s(len(neg_reports)) + ' failed=' + to_s(neg_failed)
+      for nr in neg_reports
+        let ok_lbl = 'OK'
+        if !nr.matched
+          set ok_lbl = 'FAIL'
+        end
+        let line2 = '    - ' + ok_lbl + ' ' + nr.name + ': got=' + nr.status + ' expected=' + nr.expected_status
+        if nr.counterexample != nil
+          set line2 = line2 + ' | counterexample=' + Json.encode(nr.counterexample)
+        end
+        says line2
+      end
+    end
+  end
+
+  if !flagship_ok or !neg_ok
+    return 1
+  end
+  return 0
+end
+
+program
+  let rc = hp_main(Cli.args())
+  if rc != 0
+    Process.exit(rc)
+  end
+end

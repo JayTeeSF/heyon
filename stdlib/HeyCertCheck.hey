@@ -1,0 +1,299 @@
+# Zero-dependency, small self-hosted Heyon Proof Certificate Checker (Decision D77-a).
+# Independently checks `heyon-proof-cert-v1` certificates over unbounded mathematical integers Z,
+# removing untrusted SMT solvers from the Trusted Computing Base (solver_trust: 'none').
+
+private fn cc_is_int?(v)
+  let t = type(v)
+  return t == 'integer' or t == 'int' or t == 'bigint'
+end
+
+private fn cc_fail(code, msg)
+  return {ok: false, code: code, message: msg, solver_trust: 'none'}
+end
+
+private fn cc_parse_mult(m)
+  if cc_is_int?(m)
+    if m < 0
+      return {ok: false, code: 'cert_negative_multiplier', message: 'negative Farkas multiplier: ' + to_s(m)}
+    end
+    return {ok: true, num: m, den: 1}
+  end
+  if type(m) == 'object' and has?(m, 'num') and has?(m, 'den')
+    if !cc_is_int?(m.num) or !cc_is_int?(m.den) or m.den <= 0
+      return {ok: false, code: 'cert_invalid_multiplier', message: 'rational multiplier requires integer num and den > 0'}
+    end
+    if m.num < 0
+      return {ok: false, code: 'cert_negative_multiplier', message: 'negative rational Farkas multiplier: ' + to_s(m.num) + '/' + to_s(m.den)}
+    end
+    return {ok: true, num: m.num, den: m.den}
+  end
+  return {ok: false, code: 'cert_invalid_multiplier', message: 'multiplier must be integer or {num, den}'}
+end
+
+private fn cc_check_farkas_core(cert)
+  if !has?(cert, 'vars') or !has?(cert, 'constraints') or !has?(cert, 'multipliers')
+    return cc_fail('cert_missing_witness', 'farkas_unsat requires vars, constraints, and multipliers')
+  end
+  if type(cert.vars) != 'array' or type(cert.constraints) != 'array' or type(cert.multipliers) != 'array'
+    return cc_fail('cert_missing_witness', 'vars, constraints, and multipliers must be arrays')
+  end
+  let nvars = len(cert.vars)
+  let ncons = len(cert.constraints)
+  if ncons == 0 or ncons != len(cert.multipliers)
+    return cc_fail('cert_arity_mismatch', 'constraints and multipliers must be non-empty and equal length')
+  end
+  let nums = []
+  let dens = []
+  let common_den = 1
+  let i = 0
+  while i < ncons
+    let pm = cc_parse_mult(cert.multipliers[i])
+    if !pm.ok
+      return cc_fail(pm.code, pm.message)
+    end
+    set nums = push(nums, pm.num)
+    set dens = push(dens, pm.den)
+    set common_den = common_den * pm.den
+    set i = i + 1
+  end
+  let weights = []
+  set i = 0
+  while i < ncons
+    set weights = push(weights, nums[i] * (common_den / dens[i]))
+    set i = i + 1
+  end
+  let var_sums = []
+  let j = 0
+  while j < nvars
+    set var_sums = push(var_sums, 0)
+    set j = j + 1
+  end
+  let rhs_sum = 0
+  set i = 0
+  while i < ncons
+    let c = cert.constraints[i]
+    if type(c) != 'object' or !has?(c, 'coeffs') or !has?(c, 'rhs')
+      return cc_fail('cert_malformed_constraint', 'constraint ' + to_s(i) + ' missing coeffs or rhs')
+    end
+    if type(c.coeffs) != 'array' or len(c.coeffs) != nvars or !cc_is_int?(c.rhs)
+      return cc_fail('cert_malformed_constraint', 'constraint ' + to_s(i) + ' has invalid coeffs length or non-int rhs')
+    end
+    let w = weights[i]
+    set j = 0
+    while j < nvars
+      let aij = c.coeffs[j]
+      if !cc_is_int?(aij)
+        return cc_fail('cert_malformed_constraint', 'non-integer coefficient at constraint ' + to_s(i) + ' var ' + to_s(j))
+      end
+      set var_sums = put(var_sums, j, var_sums[j] + w * aij)
+      set j = j + 1
+    end
+    set rhs_sum = rhs_sum + w * c.rhs
+    set i = i + 1
+  end
+  set j = 0
+  while j < nvars
+    if var_sums[j] != 0
+      return cc_fail('cert_nonzero_var_sum', 'variable ' + to_s(cert.vars[j]) + ' coefficient sum is ' + to_s(var_sums[j]) + ' != 0')
+    end
+    set j = j + 1
+  end
+  if rhs_sum >= 0
+    return cc_fail('cert_nonnegative_rhs', 'Farkas RHS sum is ' + to_s(rhs_sum) + ' >= 0 (no contradiction)')
+  end
+  return {
+    ok: true,
+    code: 'ok',
+    kind: 'farkas_unsat',
+    vars_checked: nvars,
+    constraints_checked: ncons,
+    rhs_sum: rhs_sum,
+    common_den: common_den,
+    solver_trust: 'none'
+  }
+end
+
+private fn cc_row(coeffs, rhs)
+  return {coeffs: coeffs, rhs: rhs}
+end
+
+private fn cc_interval_obligations(op)
+  if op == 'add'
+    let vs = ['x', 'y', 'l1', 'u1', 'l2', 'u2']
+    let p = [cc_row([-1, 0, 1, 0, 0, 0], 0), cc_row([1, 0, 0, -1, 0, 0], 0), cc_row([0, -1, 0, 0, 1, 0], 0), cc_row([0, 1, 0, 0, 0, -1], 0)]
+    return [
+      {name: 'lower_bound', vars: vs, constraints: push(p, cc_row([1, 1, -1, 0, -1, 0], -1))},
+      {name: 'upper_bound', vars: vs, constraints: push(p, cc_row([-1, -1, 0, 1, 0, 1], -1))}
+    ]
+  elsif op == 'subtract'
+    let vs = ['x', 'y', 'l1', 'u1', 'l2', 'u2']
+    let p = [cc_row([-1, 0, 1, 0, 0, 0], 0), cc_row([1, 0, 0, -1, 0, 0], 0), cc_row([0, -1, 0, 0, 1, 0], 0), cc_row([0, 1, 0, 0, 0, -1], 0)]
+    return [
+      {name: 'lower_bound', vars: vs, constraints: push(p, cc_row([1, -1, -1, 0, 0, 1], -1))},
+      {name: 'upper_bound', vars: vs, constraints: push(p, cc_row([-1, 1, 0, 1, -1, 0], -1))}
+    ]
+  elsif op == 'negate'
+    let vs = ['x', 'l', 'u']
+    let p = [cc_row([-1, 1, 0], 0), cc_row([1, 0, -1], 0)]
+    return [
+      {name: 'lower_bound', vars: vs, constraints: push(p, cc_row([-1, 0, 1], -1))},
+      {name: 'upper_bound', vars: vs, constraints: push(p, cc_row([1, -1, 0], -1))}
+    ]
+  elsif op == 'join'
+    let vs = ['x', 'l1', 'u1', 'l2', 'u2', 'lj', 'uj']
+    return [
+      {name: 'left_lower', vars: vs, constraints: [cc_row([-1, 1, 0, 0, 0, 0, 0], 0), cc_row([0, -1, 0, 0, 0, 1, 0], 0), cc_row([1, 0, 0, 0, 0, -1, 0], -1)]},
+      {name: 'left_upper', vars: vs, constraints: [cc_row([1, 0, -1, 0, 0, 0, 0], 0), cc_row([0, 0, 1, 0, 0, 0, -1], 0), cc_row([-1, 0, 0, 0, 0, 0, 1], -1)]},
+      {name: 'right_lower', vars: vs, constraints: [cc_row([-1, 0, 0, 1, 0, 0, 0], 0), cc_row([0, 0, 0, -1, 0, 1, 0], 0), cc_row([1, 0, 0, 0, 0, -1, 0], -1)]},
+      {name: 'right_upper', vars: vs, constraints: [cc_row([1, 0, 0, 0, -1, 0, 0], 0), cc_row([0, 0, 0, 0, 1, 0, -1], 0), cc_row([-1, 0, 0, 0, 0, 0, 1], -1)]}
+    ]
+  elsif op == 'intersect_strict'
+    let vs = ['x', 'l1', 'u1', 'l2', 'u2', 'lk', 'uk']
+    return [
+      {name: 'lower_from_left', vars: vs, constraints: [cc_row([-1, 1, 0, 0, 0, 0, 0], 0), cc_row([0, -1, 0, 0, 0, 1, 0], 0), cc_row([1, 0, 0, 0, 0, -1, 0], -1)]},
+      {name: 'lower_from_right', vars: vs, constraints: [cc_row([-1, 0, 0, 1, 0, 0, 0], 0), cc_row([0, 0, 0, -1, 0, 1, 0], 0), cc_row([1, 0, 0, 0, 0, -1, 0], -1)]},
+      {name: 'upper_from_left', vars: vs, constraints: [cc_row([1, 0, -1, 0, 0, 0, 0], 0), cc_row([0, 0, 1, 0, 0, 0, -1], 0), cc_row([-1, 0, 0, 0, 0, 0, 1], -1)]},
+      {name: 'upper_from_right', vars: vs, constraints: [cc_row([1, 0, 0, 0, -1, 0, 0], 0), cc_row([0, 0, 0, 0, 1, 0, -1], 0), cc_row([-1, 0, 0, 0, 0, 0, 1], -1)]},
+      {name: 'empty_disjoint', vars: vs, constraints: [cc_row([-1, 0, 0, 0, 0, 1, 0], 0), cc_row([1, 0, 0, 0, 0, 0, -1], 0), cc_row([0, 0, 0, 0, 0, -1, 1], -1)]}
+    ]
+  elsif op == 'fits_i64'
+    let vs = ['x', 'l', 'u']
+    return [
+      {name: 'i64_min', vars: vs, constraints: [cc_row([-1, 1, 0], 0), cc_row([0, -1, 0], 9223372036854775808), cc_row([1, 0, 0], -9223372036854775809)]},
+      {name: 'i64_max', vars: vs, constraints: [cc_row([1, 0, -1], 0), cc_row([0, 0, 1], 9223372036854775807), cc_row([-1, 0, 0], -9223372036854775808)]}
+    ]
+  elsif op == 'div_safe'
+    let vs = ['y', 'l', 'u']
+    return [
+      {name: 'pos_nonzero', vars: vs, constraints: [cc_row([-1, 1, 0], 0), cc_row([0, -1, 0], -1), cc_row([1, 0, 0], 0)]},
+      {name: 'neg_nonzero', vars: vs, constraints: [cc_row([1, 0, -1], 0), cc_row([0, 0, 1], -1), cc_row([-1, 0, 0], 0)]},
+      {name: 'i64_min_excluded', vars: vs, constraints: [cc_row([-1, 1, 0], 0), cc_row([0, -1, 0], 9223372036854775807), cc_row([1, 0, 0], -9223372036854775808)]}
+    ]
+  end
+  return nil
+end
+
+private fn cc_matrix_matches?(sub, expected)
+  if type(sub) != 'object' or !has?(sub, 'vars') or !has?(sub, 'constraints')
+    return false
+  end
+  if type(sub.vars) != 'array' or type(sub.constraints) != 'array'
+    return false
+  end
+  if len(sub.vars) != len(expected.vars) or len(sub.constraints) != len(expected.constraints)
+    return false
+  end
+  let i = 0
+  while i < len(expected.constraints)
+    let ec = expected.constraints[i]
+    let sc = sub.constraints[i]
+    if type(sc) != 'object' or !has?(sc, 'coeffs') or !has?(sc, 'rhs')
+      return false
+    end
+    if type(sc.coeffs) != 'array' or len(sc.coeffs) != len(ec.coeffs) or sc.rhs != ec.rhs
+      return false
+    end
+    let j = 0
+    while j < len(ec.coeffs)
+      if sc.coeffs[j] != ec.coeffs[j]
+        return false
+      end
+      set j = j + 1
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn cc_check_interval_core(cert)
+  if !has?(cert, 'op') or type(cert.op) != 'string'
+    return cc_fail('cert_missing_witness', 'interval_soundness requires string op')
+  end
+  let obligations = cc_interval_obligations(cert.op)
+  if obligations == nil
+    return cc_fail('cert_unknown_interval_op', 'unknown interval_soundness op: ' + cert.op)
+  end
+  if !has?(cert, 'proofs') or type(cert.proofs) != 'object'
+    return cc_fail('cert_missing_witness', 'interval_soundness requires proofs object')
+  end
+  let checked = 0
+  for ob in obligations
+    if !has?(cert.proofs, ob.name)
+      return cc_fail('cert_missing_obligation', 'missing obligation ' + ob.name + ' for op ' + cert.op)
+    end
+    let sub = get(cert.proofs, ob.name)
+    if type(sub) != 'object' or !has?(sub, 'schema') or sub.schema != 'heyon-proof-cert-v1'
+      return cc_fail('cert_invalid_schema', 'sub-proof ' + ob.name + ' must use schema heyon-proof-cert-v1')
+    end
+    if !has?(sub, 'kind') or sub.kind != 'farkas_unsat'
+      return cc_fail('cert_unknown_kind', 'sub-proof ' + ob.name + ' must have kind farkas_unsat')
+    end
+    if !cc_matrix_matches?(sub, ob)
+      return cc_fail('cert_constraint_mismatch', 'sub-proof ' + ob.name + ' constraints do not match canonical ' + cert.op + ' theorem')
+    end
+    let fres = cc_check_farkas_core(sub)
+    if !fres.ok
+      return cc_fail(fres.code, cert.op + '.' + ob.name + ': ' + fres.message)
+    end
+    set checked = checked + 1
+  end
+  return {
+    ok: true,
+    code: 'ok',
+    kind: 'interval_soundness',
+    op: cert.op,
+    obligations_checked: checked,
+    solver_trust: 'none'
+  }
+end
+
+module HeyCertCheck
+  exposes schema_version, supported_interval_ops, obligations_for, check_farkas, check_interval, check forms: [:qualified]
+
+  fn schema_version()
+    return 'heyon-proof-cert-v1'
+  end
+
+  fn supported_interval_ops()
+    return ['add', 'subtract', 'negate', 'join', 'intersect_strict', 'fits_i64', 'div_safe']
+  end
+
+  fn obligations_for(op)
+    return cc_interval_obligations(op)
+  end
+
+  fn check_farkas(cert)
+    if type(cert) != 'object' or !has?(cert, 'schema') or cert.schema != 'heyon-proof-cert-v1'
+      return cc_fail('cert_invalid_schema', 'expected schema heyon-proof-cert-v1')
+    end
+    if !has?(cert, 'kind') or cert.kind != 'farkas_unsat'
+      return cc_fail('cert_unknown_kind', 'expected kind farkas_unsat')
+    end
+    return cc_check_farkas_core(cert)
+  end
+
+  fn check_interval(cert)
+    if type(cert) != 'object' or !has?(cert, 'schema') or cert.schema != 'heyon-proof-cert-v1'
+      return cc_fail('cert_invalid_schema', 'expected schema heyon-proof-cert-v1')
+    end
+    if !has?(cert, 'kind') or cert.kind != 'interval_soundness'
+      return cc_fail('cert_unknown_kind', 'expected kind interval_soundness')
+    end
+    return cc_check_interval_core(cert)
+  end
+
+  fn check(cert)
+    if type(cert) != 'object' or !has?(cert, 'schema') or cert.schema != 'heyon-proof-cert-v1'
+      return cc_fail('cert_invalid_schema', 'expected schema heyon-proof-cert-v1')
+    end
+    if !has?(cert, 'kind') or type(cert.kind) != 'string'
+      return cc_fail('cert_unknown_kind', 'missing or non-string certificate kind')
+    end
+    if cert.kind == 'farkas_unsat'
+      return cc_check_farkas_core(cert)
+    elsif cert.kind == 'interval_soundness'
+      return cc_check_interval_core(cert)
+    end
+    return cc_fail('cert_unknown_kind', 'unsupported certificate kind: ' + cert.kind)
+  end
+end

@@ -1,0 +1,837 @@
+# Heyon Concurrency Verification CLI (Phase 4 / L4):
+#   - Bounded explicit-state BFS model checking (`--jobs`)
+#   - Deterministic seeded scheduler & fault-injection simulation (`--simulate --seed N --steps N`)
+#   - Execution trace validation against the protocol spec (`--validate-trace FILE`)
+#   - Negative-control self-verification (`--negative-control`)
+#   - Emits content-addressed `heyon-verify-receipt-v1` (`level: 'L4-concurrency'`)
+
+import 'stdlib:Cli'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:HeyProtocol'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+import 'stdlib:Version'
+
+private fn pc_help()
+  return <<~HELP
+    hey_protocol_check - Heyon L4 Concurrency Verification (Model Checker, Fault Simulator, Trace Validator)
+
+    Usage:
+      hey_protocol_check.hey [OPTIONS]
+
+    Modes:
+      --jobs                  Run bounded explicit-state BFS model checker on the Flagship Jobs Protocol
+      --simulate              Run deterministic seeded fault-injection simulator & validate its trace
+      --validate-trace FILE   Validate a recorded JSON trace file against the Flagship Jobs Protocol
+      --negative-control      Verify broken protocol falsification, seeded replay, & tampered-trace rejection
+
+    Options:
+      --seed N                Deterministic PRNG seed for simulator (default: 20261229)
+      --steps N               Simulation steps budget (default: 200)
+      --max-states N          Bounded model-checker max unique states (default: 5000)
+      --max-depth N           Bounded model-checker max BFS depth (default: 25)
+      --save-trace FILE       Save simulated execution trace JSON to FILE
+      --json                  Emit machine-readable heyon-verify-receipt-v1 JSON to stdout
+      --receipt FILE          Write canonical heyon-verify-receipt-v1 JSON receipt to FILE
+      -h, --help              Show this help message
+  HELP
+end
+
+private fn pc_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+private fn pc_parse_int(raw, fallback)
+  if type(raw) != 'string' or len(raw) == 0
+    return fallback
+  end
+  let i = 0
+  let neg = false
+  if Text.byte_at(raw, 0) == 45
+    set neg = true
+    set i = 1
+  end
+  if i >= len(raw)
+    return fallback
+  end
+  let acc = 0
+  while i < len(raw)
+    let b = Text.byte_at(raw, i)
+    if b < 48 or b > 57
+      return fallback
+    end
+    set acc = acc * 10 + (b - 48)
+    set i = i + 1
+  end
+  if neg
+    return 0 - acc
+  end
+  return acc
+end
+
+private fn pc_queue_tail(q)
+  if len(q) <= 1
+    return []
+  end
+  let out = []
+  let i = 1
+  while i < len(q)
+    set out = push(out, q[i])
+    set i = i + 1
+  end
+  return out
+end
+
+# ---- Flagship Jobs Protocol State & Actions ----
+
+private fn jobs_init_state()
+  return {
+    status: 'idle',
+    enqueued: false,
+    receipt_present: false,
+    receipt_id: 0,
+    idem_key: 'job-k1',
+    attempts: 0,
+    max_attempts: 2,
+    idem_committed: false,
+    applied_count: 0,
+    ever_dead_lettered: false,
+    worker: 'idle',
+    lease_held: false,
+    queue: [],
+    delayed_msg: '',
+    clock: 0,
+    ready_at: 0,
+    dup_injected: false,
+    restarts: 0
+  }
+end
+
+private fn jobs_is_terminal(s)
+  return (s.status == 'completed' or s.status == 'dead_letter') and s.worker == 'idle' and len(s.queue) == 0 and len(s.delayed_msg) == 0
+end
+
+# Action 1: enqueue
+private fn jobs_can_enqueue(s)
+  return s.status == 'idle'
+end
+
+private fn jobs_step_enqueue(s)
+  return {
+    ...s,
+    status: 'queued',
+    enqueued: true,
+    receipt_present: true,
+    receipt_id: 1,
+    queue: ['primary']
+  }
+end
+
+# Action 2: dispatch (CORRECT idempotent + dead-letter-safe consumer)
+private fn jobs_can_dispatch(s)
+  return s.worker == 'idle' and len(s.queue) > 0
+end
+
+private fn jobs_step_dispatch_safe(s)
+  let rest = pc_queue_tail(s.queue)
+  if s.status == 'dead_letter'
+    # Stale delivery for terminal dead-letter job: drop without resurrection
+    return {...s, queue: rest}
+  elsif s.status == 'completed'
+    # Stale/duplicate delivery for already-completed job: deduplicate via idempotency ledger
+    return {...s, queue: rest}
+  end
+  return {
+    ...s,
+    worker: 'leased',
+    lease_held: true,
+    status: 'running',
+    attempts: s.attempts + 1,
+    queue: rest
+  }
+end
+
+# Action 2b: dispatch (BROKEN negative-control: forgets idempotency check on duplicate delivery)
+private fn jobs_step_dispatch_broken(s)
+  let rest = pc_queue_tail(s.queue)
+  if s.status == 'dead_letter'
+    return {...s, queue: rest}
+  end
+  # BUG: even when status == 'completed' / idem_committed == true, re-dispatches duplicate!
+  let next_att = s.attempts
+  if next_att < s.max_attempts
+    set next_att = next_att + 1
+  end
+  return {
+    ...s,
+    worker: 'leased',
+    lease_held: true,
+    status: 'running',
+    attempts: next_att,
+    queue: rest
+  }
+end
+
+# Action 3: commit_effect (CORRECT: checks idempotency ledger before applying side effect)
+private fn jobs_can_commit(s)
+  return s.worker == 'leased' and s.status == 'running'
+end
+
+private fn jobs_step_commit_safe(s)
+  let next_applied = s.applied_count
+  if !s.idem_committed
+    set next_applied = next_applied + 1
+  end
+  return {
+    ...s,
+    applied_count: next_applied,
+    idem_committed: true,
+    status: 'completed',
+    worker: 'idle',
+    lease_held: false
+  }
+end
+
+# Action 3b: commit_effect (BROKEN negative-control: skips idempotency ledger check!)
+private fn jobs_step_commit_broken(s)
+  return {
+    ...s,
+    applied_count: s.applied_count + 1,
+    idem_committed: true,
+    status: 'completed',
+    worker: 'idle',
+    lease_held: false
+  }
+end
+
+# Action 4: fail_and_retry (fault category: retry)
+private fn jobs_can_fail_retry(s)
+  return s.worker == 'leased' and s.status == 'running'
+end
+
+private fn jobs_step_fail_retry(s)
+  if s.idem_committed
+    return {
+      ...s,
+      status: 'completed',
+      worker: 'idle',
+      lease_held: false
+    }
+  end
+  if s.attempts < s.max_attempts
+    let next_q = s.queue
+    if len(next_q) < 2
+      set next_q = push(next_q, 'retry')
+    end
+    return {
+      ...s,
+      status: 'queued',
+      worker: 'idle',
+      lease_held: false,
+      queue: next_q
+    }
+  end
+  return {
+    ...s,
+    status: 'dead_letter',
+    ever_dead_lettered: true,
+    worker: 'idle',
+    lease_held: false
+  }
+end
+
+# Action 5: worker_crash before commit (fault category: worker_crash)
+private fn jobs_can_worker_crash(s)
+  return s.worker == 'leased' and s.status == 'running'
+end
+
+private fn jobs_step_worker_crash(s)
+  return {
+    ...s,
+    worker: 'crashed'
+  }
+end
+
+# Action 6: worker_crash_after_commit (commits effect + ledger, then crashes before ack!)
+private fn jobs_can_crash_after_commit(s)
+  return s.worker == 'leased' and s.status == 'running' and !s.idem_committed
+end
+
+private fn jobs_step_crash_after_commit(s)
+  return {
+    ...s,
+    applied_count: s.applied_count + 1,
+    idem_committed: true,
+    worker: 'crashed'
+  }
+end
+
+# Action 7: supervisor_restart (reclaims crashed worker lease, preserves receipt, retries or dead-letters)
+private fn jobs_can_supervisor_restart(s)
+  return s.worker == 'crashed'
+end
+
+private fn jobs_step_supervisor_restart(s)
+  let next_restarts = s.restarts + 1
+  if s.attempts < s.max_attempts
+    let next_q = s.queue
+    if len(next_q) < 2
+      set next_q = push(next_q, 'retry')
+    end
+    return {
+      ...s,
+      worker: 'idle',
+      lease_held: false,
+      status: 'queued',
+      queue: next_q,
+      restarts: next_restarts
+    }
+  end
+  if s.idem_committed
+    return {
+      ...s,
+      worker: 'idle',
+      lease_held: false,
+      status: 'completed',
+      restarts: next_restarts
+    }
+  end
+  return {
+    ...s,
+    worker: 'idle',
+    lease_held: false,
+    status: 'dead_letter',
+    ever_dead_lettered: true,
+    restarts: next_restarts
+  }
+end
+
+# Action 8: duplicate_delivery (fault category: duplicate_delivery)
+private fn jobs_can_duplicate(s)
+  return s.enqueued and !s.dup_injected and len(s.queue) > 0 and len(s.queue) < 2
+end
+
+private fn jobs_step_duplicate(s)
+  return {
+    ...s,
+    queue: push(s.queue, 'dup'),
+    dup_injected: true
+  }
+end
+
+# Action 9: delay_delivery (fault category: delay)
+private fn jobs_can_delay(s)
+  return len(s.queue) > 0 and len(s.delayed_msg) == 0 and s.clock < 3
+end
+
+private fn jobs_step_delay(s)
+  return {
+    ...s,
+    delayed_msg: s.queue[0],
+    ready_at: s.clock + 1,
+    queue: pc_queue_tail(s.queue)
+  }
+end
+
+# Action 10: reorder_queue (fault category: reorder)
+private fn jobs_can_reorder(s)
+  return len(s.queue) >= 2 and s.queue[0] != s.queue[1]
+end
+
+private fn jobs_step_reorder(s)
+  return {
+    ...s,
+    queue: [s.queue[1], s.queue[0]]
+  }
+end
+
+# Action 11: clock_advance (fault category: clock_advance)
+private fn jobs_can_clock_advance(s)
+  return s.clock < 3 and (len(s.delayed_msg) > 0 or s.status == 'queued' or s.status == 'running')
+end
+
+private fn jobs_step_clock_advance(s)
+  let next_clock = s.clock + 1
+  if len(s.delayed_msg) > 0 and next_clock >= s.ready_at and len(s.queue) < 2
+    return {
+      ...s,
+      clock: next_clock,
+      queue: push(s.queue, s.delayed_msg),
+      delayed_msg: '',
+      ready_at: 0
+    }
+  end
+  return {
+    ...s,
+    clock: next_clock
+  }
+end
+
+# Action 12: deliver_delayed (delivers ready delayed message once queue has space)
+private fn jobs_can_deliver_delayed(s)
+  return len(s.delayed_msg) > 0 and s.clock >= s.ready_at and len(s.queue) < 2
+end
+
+private fn jobs_step_deliver_delayed(s)
+  return {
+    ...s,
+    queue: push(s.queue, s.delayed_msg),
+    delayed_msg: '',
+    ready_at: 0
+  }
+end
+
+# ---- Four Required Jobs Protocol Invariants ----
+
+private fn inv_idempotent_retry_single_effect(s)
+  if s.applied_count > 1
+    return {ok: false, reason: 'duplicate side effect applied: applied_count=' + to_s(s.applied_count) + ' > 1 for idempotency_key=' + s.idem_key}
+  end
+  if s.applied_count == 1 and !s.idem_committed
+    return {ok: false, reason: 'side effect applied without durable idempotency ledger commit'}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_no_lost_receipt(s)
+  if s.enqueued and (!s.receipt_present or s.receipt_id != 1)
+    return {ok: false, reason: 'enqueued job lost authoritative durable receipt'}
+  end
+  if s.status != 'idle' and !s.receipt_present
+    return {ok: false, reason: 'non-idle job missing durable receipt in status=' + s.status}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_dead_letter_terminal_state(s)
+  if s.ever_dead_lettered
+    if s.status != 'dead_letter'
+      return {ok: false, reason: 'dead_letter job illegally resurrected to status=' + s.status}
+    end
+    if s.worker == 'leased' or s.lease_held
+      return {ok: false, reason: 'dead_letter job illegally holds active worker lease'}
+    end
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_dead_letter_terminal_trans(prev, act_name, next)
+  if prev.status == 'dead_letter' and next.status != 'dead_letter'
+    return {ok: false, reason: 'action ' + act_name + ' illegally transitioned dead_letter -> ' + next.status}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_supervision_state(s)
+  if s.worker == 'idle'
+    if s.lease_held
+      return {ok: false, reason: 'idle worker still retains stale lease'}
+    end
+    if s.status == 'running'
+      return {ok: false, reason: 'job orphaned in running state while worker is idle'}
+    end
+  elsif s.worker == 'leased' or s.worker == 'crashed'
+    if !s.lease_held
+      return {ok: false, reason: 'worker in ' + s.worker + ' state missing lease tracking'}
+    end
+    if s.status != 'running'
+      return {ok: false, reason: 'worker in ' + s.worker + ' state inconsistent with job status=' + s.status}
+    end
+  end
+  if s.restarts > 0 and (!s.receipt_present or s.applied_count > 1)
+    return {ok: false, reason: 'supervisor restart lost receipt or duplicated committed effect'}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_supervision_trans(prev, act_name, next)
+  if act_name == 'supervisor_restart'
+    if prev.worker != 'crashed'
+      return {ok: false, reason: 'supervisor_restart fired when worker was not crashed'}
+    end
+    if next.worker != 'idle' or next.lease_held
+      return {ok: false, reason: 'supervisor_restart failed to clear crashed worker lease'}
+    end
+    if prev.receipt_present and !next.receipt_present
+      return {ok: false, reason: 'supervisor_restart lost durable receipt'}
+    end
+    if next.applied_count != prev.applied_count
+      return {ok: false, reason: 'supervisor_restart mutated committed effect count'}
+    end
+    if next.status == 'running'
+      return {ok: false, reason: 'supervisor_restart left job stuck in running state'}
+    end
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn build_jobs_protocol_spec(broken, max_states, max_depth)
+  let disp_fn = jobs_step_dispatch_safe
+  let commit_fn = jobs_step_commit_safe
+  let pname = 'jobs-durable-protocol-v1'
+  if broken
+    set disp_fn = jobs_step_dispatch_broken
+    set commit_fn = jobs_step_commit_broken
+    set pname = 'jobs-broken-non-idempotent-v1'
+  end
+  return {
+    name: pname,
+    init_state: jobs_init_state(),
+    terminal_states: jobs_is_terminal,
+    max_states: max_states,
+    max_depth: max_depth,
+    actions: [
+      HeyProtocol.action('enqueue', jobs_can_enqueue, jobs_step_enqueue, 20),
+      HeyProtocol.action('dispatch', jobs_can_dispatch, disp_fn, 18),
+      HeyProtocol.action('commit_effect', jobs_can_commit, commit_fn, 14),
+      HeyProtocol.fault_action('fail_and_retry', 'retry', jobs_can_fail_retry, jobs_step_fail_retry, 14),
+      HeyProtocol.fault_action('worker_crash', 'worker_crash', jobs_can_worker_crash, jobs_step_worker_crash, 12),
+      HeyProtocol.fault_action('worker_crash_after_commit', 'worker_crash', jobs_can_crash_after_commit, jobs_step_crash_after_commit, 12),
+      HeyProtocol.action('supervisor_restart', jobs_can_supervisor_restart, jobs_step_supervisor_restart, 22),
+      HeyProtocol.fault_action('duplicate_delivery', 'duplicate_delivery', jobs_can_duplicate, jobs_step_duplicate, 16),
+      HeyProtocol.fault_action('delay_delivery', 'delay', jobs_can_delay, jobs_step_delay, 14),
+      HeyProtocol.fault_action('reorder_queue', 'reorder', jobs_can_reorder, jobs_step_reorder, 16),
+      HeyProtocol.fault_action('clock_advance', 'clock_advance', jobs_can_clock_advance, jobs_step_clock_advance, 16),
+      HeyProtocol.action('deliver_delayed', jobs_can_deliver_delayed, jobs_step_deliver_delayed, 16)
+    ],
+    invariants: [
+      HeyProtocol.invariant('idempotent_retry_single_effect', inv_idempotent_retry_single_effect, 'retried/duplicated Jobs with same idempotency key apply side effect at most once'),
+      HeyProtocol.invariant('no_lost_receipt', inv_no_lost_receipt, 'every enqueued Job retains an authoritative durable receipt across retries, crashes, and termination'),
+      HeyProtocol.invariant('dead_letter_terminal', inv_dead_letter_terminal_state, 'once a Job reaches dead_letter, it never returns to queued, running, or completed'),
+      HeyProtocol.invariant('supervision_preserves_invariant', inv_supervision_state, 'worker crash + supervisor restart clears in-flight lease without losing receipts or duplicating effects')
+    ],
+    transition_invariants: [
+      HeyProtocol.transition_invariant('dead_letter_terminal', inv_dead_letter_terminal_trans, 'no transition may move a dead_letter Job back to queued, running, or completed'),
+      HeyProtocol.transition_invariant('supervision_preserves_invariant', inv_supervision_trans, 'supervisor_restart clears lease while preserving receipt and applied_count')
+    ]
+  }
+end
+
+# ---- Negative Control Suite ----
+
+private fn build_tampered_dead_letter_trace()
+  # Genuine legal prefix reaching dead_letter, followed by an illegal resurrection step!
+  let s0 = jobs_init_state()
+  let s1 = jobs_step_enqueue(s0)
+  let s2 = jobs_step_dispatch_safe(s1)
+  let s3 = jobs_step_fail_retry(s2)
+  let s4 = jobs_step_dispatch_safe(s3)
+  let s5 = jobs_step_fail_retry(s4)
+  # s5 is now dead_letter (attempts == 2, ever_dead_lettered == true).
+  # Tampered illegal resurrection: attempt to move status back to 'queued'!
+  let s6_tampered = {
+    ...s5,
+    status: 'queued',
+    queue: ['retry']
+  }
+  return [
+    {action: 'INIT', state: s0},
+    {action: 'enqueue', state: s1},
+    {action: 'dispatch', state: s2},
+    {action: 'fail_and_retry', state: s3},
+    {action: 'dispatch', state: s4},
+    {action: 'fail_and_retry', state: s5},
+    {action: 'enqueue', state: s6_tampered}
+  ]
+end
+
+private fn run_negative_control(seed, steps, max_states, max_depth)
+  let safe_spec = build_jobs_protocol_spec(false, max_states, max_depth)
+  let broken_spec = build_jobs_protocol_spec(true, max_states, max_depth)
+
+  # 1. Bounded model checker MUST falsify broken protocol with shortest counterexample
+  let mc_broken = HeyProtocol.model_check(broken_spec)
+  let mc_ok = mc_broken.status == 'falsified' and mc_broken.violated_invariant == 'idempotent_retry_single_effect' and len(mc_broken.trace) >= 2
+
+  # 2. Seeded fault-injection simulator MUST reproduce a failing trace deterministically
+  let sim_seed = seed
+  let sim_steps = steps
+  if sim_steps < 200
+    set sim_steps = 200
+  end
+  let sim1 = HeyProtocol.simulate(broken_spec, {seed: sim_seed, steps: sim_steps, fault_rate_pct: 55, multi_episode: true})
+  let probe = 0
+  while sim1.status != 'falsified' and probe < 25
+    set sim_seed = sim_seed + 1
+    set sim1 = HeyProtocol.simulate(broken_spec, {seed: sim_seed, steps: sim_steps, fault_rate_pct: 55, multi_episode: true})
+    set probe = probe + 1
+  end
+  # Replay with the exact same seed to verify deterministic failure reproduction
+  let sim2 = HeyProtocol.simulate(broken_spec, {seed: sim_seed, steps: sim_steps, fault_rate_pct: 55, multi_episode: true})
+  let sim_ok = sim1.status == 'falsified' and sim1.violated_invariant == 'idempotent_retry_single_effect' and sim2.status == 'falsified' and sim1.trace_sha256 == sim2.trace_sha256
+
+  # 3. Trace validator MUST reject tampered dead_letter resurrection trace
+  let tampered = build_tampered_dead_letter_trace()
+  let tv_tampered = HeyProtocol.validate_trace(safe_spec, tampered)
+  let tv_ok = tv_tampered.valid == false and tv_tampered.status == 'invalid' and tv_tampered.violated_invariant == 'dead_letter_terminal'
+
+  let all_ok = mc_ok and sim_ok and tv_ok
+  let nc_status = 'passed'
+  if !all_ok
+    set nc_status = 'failed'
+  end
+  return {
+    status: nc_status,
+    all_detected: all_ok,
+    broken_model_check: {
+      detected: mc_ok,
+      status: mc_broken.status,
+      violated_invariant: mc_broken.violated_invariant,
+      violation_reason: mc_broken.violation_reason,
+      states_explored: mc_broken.states_explored,
+      transitions_explored: mc_broken.transitions_explored,
+      counterexample_depth: mc_broken.counterexample_depth,
+      trace_sha256: mc_broken.trace_sha256,
+      trace: mc_broken.trace
+    },
+    broken_simulation_replay: {
+      detected: sim_ok,
+      seed: sim_seed,
+      status: sim1.status,
+      violated_invariant: sim1.violated_invariant,
+      steps_executed: sim1.steps_executed,
+      replay_identical: sim1.trace_sha256 == sim2.trace_sha256,
+      trace_sha256: sim1.trace_sha256,
+      faults_injected: sim1.faults_injected
+    },
+    tampered_trace_rejection: {
+      detected: tv_ok,
+      status: tv_tampered.status,
+      valid: tv_tampered.valid,
+      failed_step: tv_tampered.failed_step,
+      action: tv_tampered.action,
+      violated_invariant: tv_tampered.violated_invariant,
+      reason: tv_tampered.reason
+    }
+  }
+end
+
+private fn pc_extract_trace_from_json(doc)
+  if type(doc) == 'array'
+    return doc
+  elsif type(doc) == 'object'
+    if has?(doc, 'trace') and type(doc.trace) == 'array'
+      return doc.trace
+    elsif has?(doc, 'simulation') and type(doc.simulation) == 'object' and has?(doc.simulation, 'trace') and type(doc.simulation.trace) == 'array'
+      return doc.simulation.trace
+    end
+  end
+  return nil
+end
+
+private fn pc_format_actions_summary(trace)
+  let names = []
+  let i = 0
+  while i < len(trace)
+    set names = push(names, trace[i].action)
+    set i = i + 1
+  end
+  return Text.join(names, ' -> ')
+end
+
+program
+  let args = Cli.args()
+  if len(args) == 0
+    print pc_help()
+    return
+  end
+
+  let run_jobs = false
+  let run_sim = false
+  let run_nc = false
+  let validate_path = ''
+  let save_trace_path = ''
+  let seed = 20261229
+  let steps = 200
+  let max_states = 5000
+  let max_depth = 25
+  let as_json = false
+  let receipt_path = ''
+
+  let i = 0
+  while i < len(args)
+    let tok = args[i]
+    if tok == '-h' or tok == '--help'
+      print pc_help()
+      return
+    elsif tok == '--jobs'
+      set run_jobs = true
+      set i = i + 1
+    elsif tok == '--simulate'
+      set run_sim = true
+      set i = i + 1
+    elsif tok == '--negative-control'
+      set run_nc = true
+      set i = i + 1
+    elsif tok == '--seed' and i + 1 < len(args)
+      set seed = pc_parse_int(args[i + 1], 20261229)
+      set i = i + 2
+    elsif tok == '--steps' and i + 1 < len(args)
+      set steps = pc_parse_int(args[i + 1], 200)
+      set i = i + 2
+    elsif tok == '--max-states' and i + 1 < len(args)
+      set max_states = pc_parse_int(args[i + 1], 5000)
+      set i = i + 2
+    elsif tok == '--max-depth' and i + 1 < len(args)
+      set max_depth = pc_parse_int(args[i + 1], 25)
+      set i = i + 2
+    elsif tok == '--validate-trace' and i + 1 < len(args)
+      set validate_path = pc_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--save-trace' and i + 1 < len(args)
+      set save_trace_path = pc_abs_path(args[i + 1])
+      set i = i + 2
+    elsif tok == '--json'
+      set as_json = true
+      set i = i + 1
+    elsif tok == '--receipt' and i + 1 < len(args)
+      set receipt_path = pc_abs_path(args[i + 1])
+      set i = i + 2
+    else
+      warn 'hey_protocol_check: unknown option ' + tok
+      Process.exit(2)
+    end
+  end
+
+  if !run_jobs and !run_sim and !run_nc and len(validate_path) == 0
+    set run_jobs = true
+  end
+
+  let safe_spec = build_jobs_protocol_spec(false, max_states, max_depth)
+  let mc_res = nil
+  let sim_res = nil
+  let tv_res = nil
+  let nc_res = nil
+  let failed = false
+
+  if run_jobs
+    set mc_res = HeyProtocol.model_check(safe_spec)
+    if mc_res.status != 'checked_bounded'
+      set failed = true
+    end
+  end
+
+  if run_sim
+    set sim_res = HeyProtocol.simulate(safe_spec, {
+      seed: seed,
+      steps: steps,
+      fault_rate_pct: 45,
+      multi_episode: true
+    })
+    if sim_res.status != 'passed'
+      set failed = true
+    else
+      set tv_res = HeyProtocol.validate_trace(safe_spec, sim_res.trace)
+      if tv_res.valid != true
+        set failed = true
+      end
+    end
+    if len(save_trace_path) > 0
+      let _wt = Files.write_text(save_trace_path, Json.encode_canonical(sim_res.trace) + "\n")
+    end
+  end
+
+  if len(validate_path) > 0
+    if !Files.file?(validate_path)
+      warn 'hey_protocol_check: trace file not found: ' + validate_path
+      Process.exit(2)
+    end
+    let raw_doc = Json.decode(Files.read_text(validate_path))
+    let loaded_trace = pc_extract_trace_from_json(raw_doc)
+    if loaded_trace == nil
+      warn 'hey_protocol_check: trace JSON must be an array or object with .trace'
+      Process.exit(2)
+    end
+    set tv_res = HeyProtocol.validate_trace(safe_spec, loaded_trace)
+    if tv_res.valid != true
+      set failed = true
+    end
+  end
+
+  if run_nc
+    set nc_res = run_negative_control(seed, steps, max_states, max_depth)
+    if nc_res.all_detected != true
+      set failed = true
+    end
+  end
+
+  let overall_status = 'passed'
+  if failed
+    set overall_status = 'failed'
+    if (mc_res != nil and mc_res.status == 'falsified') or (sim_res != nil and sim_res.status == 'falsified')
+      set overall_status = 'falsified'
+    end
+  elsif mc_res != nil
+    set overall_status = 'checked_bounded'
+  end
+
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L4-concurrency',
+    heyon_version: Version.current(),
+    protocol: safe_spec.name,
+    status: overall_status,
+    seed: seed,
+    steps: steps,
+    properties: [
+      'idempotent_retry_single_effect',
+      'no_lost_receipt',
+      'dead_letter_terminal',
+      'supervision_preserves_invariant'
+    ]
+  }
+  if mc_res != nil
+    set receipt = put(receipt, 'model_check', mc_res)
+  end
+  if sim_res != nil
+    set receipt = put(receipt, 'simulation', sim_res)
+  end
+  if tv_res != nil
+    set receipt = put(receipt, 'trace_validation', tv_res)
+  end
+  if nc_res != nil
+    set receipt = put(receipt, 'negative_control', nc_res)
+  end
+
+  if len(receipt_path) > 0
+    let _wr = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify protocol (L4-concurrency): ' + overall_status + ' | protocol=' + safe_spec.name
+    if mc_res != nil
+      if mc_res.status == 'checked_bounded'
+        says '  MODEL CHECK: checked_bounded (exhausted=' + to_s(mc_res.exhausted) + ', states=' + to_s(mc_res.states_explored) + ', transitions=' + to_s(mc_res.transitions_explored) + ', max_depth=' + to_s(mc_res.max_depth_reached) + ', terminal_states=' + to_s(mc_res.terminal_states_reached) + ')'
+      else
+        says '  MODEL CHECK: FALSIFIED invariant=' + mc_res.violated_invariant + ' depth=' + to_s(mc_res.counterexample_depth) + ' trace=' + pc_format_actions_summary(mc_res.trace)
+      end
+    end
+    if sim_res != nil
+      says '  SIMULATE: ' + sim_res.status + ' (seed=' + to_s(sim_res.seed) + ', steps=' + to_s(sim_res.steps_executed) + ', episodes=' + to_s(sim_res.episodes_completed) + ', faults=' + to_s(sim_res.faults_total) + ', trace_sha256=' + sim_res.trace_sha256 + ')'
+    end
+    if tv_res != nil
+      if tv_res.valid
+        says '  TRACE VALIDATE: valid (steps=' + to_s(tv_res.steps_validated) + ', states=' + to_s(tv_res.states_validated) + ', trace_sha256=' + tv_res.trace_sha256 + ')'
+      else
+        says '  TRACE VALIDATE: INVALID at step=' + to_s(tv_res.failed_step) + ' action=' + tv_res.action + ' invariant=' + tv_res.violated_invariant + ' reason=' + tv_res.reason
+      end
+    end
+    if nc_res != nil
+      says '  NEGATIVE CONTROL: ' + nc_res.status
+      says '    - broken model check: detected=' + to_s(nc_res.broken_model_check.detected) + ' invariant=' + nc_res.broken_model_check.violated_invariant + ' depth=' + to_s(nc_res.broken_model_check.counterexample_depth) + ' trace=' + pc_format_actions_summary(nc_res.broken_model_check.trace)
+      says '    - broken simulation replay: detected=' + to_s(nc_res.broken_simulation_replay.detected) + ' seed=' + to_s(nc_res.broken_simulation_replay.seed) + ' steps=' + to_s(nc_res.broken_simulation_replay.steps_executed) + ' replay_identical=' + to_s(nc_res.broken_simulation_replay.replay_identical) + ' trace_sha256=' + nc_res.broken_simulation_replay.trace_sha256
+      says '    - tampered trace rejection: detected=' + to_s(nc_res.tampered_trace_rejection.detected) + ' step=' + to_s(nc_res.tampered_trace_rejection.failed_step) + ' invariant=' + nc_res.tampered_trace_rejection.violated_invariant + ' reason=' + nc_res.tampered_trace_rejection.reason
+    end
+  end
+
+  if failed
+    Process.exit(1)
+  end
+end

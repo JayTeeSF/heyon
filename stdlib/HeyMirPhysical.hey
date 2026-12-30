@@ -692,9 +692,31 @@ private fn physical_modulo_arith(state, operation, result, all_int, all_scalar, 
   return physical_emit(converted.state, operation, converted.operands, physical_boxed_arith_contract(HeyHirTypes.OP_MODULO()))
 end
 
+private fn physical_divide_arith(state, operation, result, all_int, all_scalar, ranges)
+  let i64 = HeyIr.REP_I64()
+  if all_int and all_scalar and HeyIntRanges.fits_i64?(ranges[0]) and physical_divisor_nonzero_non_neg1?(ranges[1])
+    let div_res = HeyIntRanges.divide(ranges[0], ranges[1])
+    if HeyIntRanges.fits_i64?(div_res)
+      let contract = {...physical_inline_contract([i64, i64], i64, false, false), proof: {kind: HeyIr.PROOF_INT_DIVIDE_SAFE(), result: div_res}}
+      return physical_emit(state, operation, operation.operands, contract)
+    end
+  end
+  if all_int and all_scalar
+    return physical_emit(state, operation, operation.operands, physical_i64_promote_contract(HeyHirTypes.OP_DIVIDE()))
+  end
+  if all_int
+    let mi_slot = physical_slot(HeyHirTypes.TY_INT(), HeyIr.REP_MANAGED_INT(), false)
+    let converted = physical_operands(state, operation, [mi_slot, mi_slot])
+    return physical_emit(converted.state, operation, converted.operands, physical_mi_arith_contract(HeyHirTypes.OP_DIVIDE()))
+  end
+  return nil
+end
+
 private fn physical_numeric_arith(state, operation, op_id, result, all_int, all_scalar, ranges)
   if op_id == HeyHirTypes.OP_MODULO()
     return physical_modulo_arith(state, operation, result, all_int, all_scalar, ranges)
+  elsif op_id == HeyHirTypes.OP_DIVIDE()
+    return physical_divide_arith(state, operation, result, all_int, all_scalar, ranges)
   end
   let computed = HeyIntRanges.unbounded()
   if all_int

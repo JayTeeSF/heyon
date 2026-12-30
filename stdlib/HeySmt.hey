@@ -1,0 +1,809 @@
+# Pure self-hosted Heyon L4 SMT-LIB2 deductive verification engine (Decision D77-a, D75-a, D76-a).
+#
+# Provides:
+#   - Pure integer/boolean/array/record SMT-LIB2 builder (QF_LIA / QF_NIA / LIA / NIA; floats excluded per D76-a)
+#   - Deterministic Z3 runner using resource limits (:rlimit, never wall-clock timeouts)
+#   - Content-addressed proof cache under build/verify/proof-cache/<sha256>.json
+#     keyed by SHA256(z3_version + rlimit + smt2_query)
+#   - Mandatory vacuity check: verifies SAT(pre) before proving UNSAT(pre /\ ~post)
+#   - S-expression counterexample model parser for falsified VCs
+
+import 'stdlib:Crypto'
+import 'stdlib:Env'
+import 'stdlib:Files'
+import 'stdlib:Json'
+import 'stdlib:Process'
+import 'stdlib:Text'
+
+private fn smt_default_rlimit()
+  return 500000
+end
+
+private fn smt_default_cache_dir()
+  return 'build/verify/proof-cache'
+end
+
+private fn smt_is_ws?(b)
+  return b == 32 or b == 9 or b == 10 or b == 13
+end
+
+private fn smt_is_digit?(b)
+  return b >= 48 and b <= 57
+end
+
+private fn smt_digits_only?(s)
+  if type(s) != 'string' or len(s) == 0
+    return false
+  end
+  let i = 0
+  while i < len(s)
+    if !smt_is_digit?(Text.byte_at(s, i))
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn smt_digits_le?(a, b)
+  if len(a) < len(b)
+    return true
+  elsif len(a) > len(b)
+    return false
+  end
+  let i = 0
+  while i < len(a)
+    let ba = Text.byte_at(a, i)
+    let bb = Text.byte_at(b, i)
+    if ba < bb
+      return true
+    elsif ba > bb
+      return false
+    end
+    set i = i + 1
+  end
+  return true
+end
+
+private fn smt_parse_digits_i64(digits)
+  let acc = 0
+  let i = 0
+  while i < len(digits)
+    set acc = acc * 10 + (Text.byte_at(digits, i) - 48)
+    set i = i + 1
+  end
+  return acc
+end
+
+private fn smt_parse_int_or_str(raw)
+  if type(raw) != 'string' or len(raw) == 0
+    return raw
+  end
+  let neg = false
+  let body = raw
+  if Text.starts_with?(raw, '-')
+    set neg = true
+    set body = slice(raw, 1, len(raw) - 1)
+  end
+  if !smt_digits_only?(body)
+    return raw
+  end
+  if neg
+    if body == '9223372036854775808'
+      return -9223372036854775808
+    end
+    if smt_digits_le?(body, '9223372036854775807')
+      return 0 - smt_parse_digits_i64(body)
+    end
+    return raw
+  end
+  if smt_digits_le?(body, '9223372036854775807')
+    return smt_parse_digits_i64(body)
+  end
+  return raw
+end
+
+private fn smt_int_literal(n)
+  let s = ''
+  if type(n) == 'string'
+    set s = Text.trim(n)
+  else
+    set s = to_s(n)
+  end
+  if Text.starts_with?(s, '-')
+    let mag = slice(s, 1, len(s) - 1)
+    return '(- ' + mag + ')'
+  end
+  return s
+end
+
+private fn smt_opt_get(opts, key, fallback)
+  if type(opts) == 'object' and has?(opts, key) and opts[key] != nil
+    return opts[key]
+  end
+  return fallback
+end
+
+private fn smt_abs_path(loc)
+  if Text.starts_with?(loc, '/') or Text.starts_with?(loc, "\\")
+    return loc
+  end
+  return Files.join(Env.cwd(), loc)
+end
+
+# ---- S-Expression Tokenizer & Z3 Model Parser ----
+
+private fn smt_tokenize(text)
+  let toks = []
+  let n = len(text)
+  let i = 0
+  while i < n
+    let b = Text.byte_at(text, i)
+    if smt_is_ws?(b)
+      set i = i + 1
+    elsif b == 59
+      # SMT-LIB2 line comment `; ...`
+      while i < n and Text.byte_at(text, i) != 10
+        set i = i + 1
+      end
+    elsif b == 40
+      set toks = push(toks, '(')
+      set i = i + 1
+    elsif b == 41
+      set toks = push(toks, ')')
+      set i = i + 1
+    elsif b == 34
+      # Quoted string literal
+      let start = i
+      set i = i + 1
+      while i < n
+        let cb = Text.byte_at(text, i)
+        if cb == 34
+          if i + 1 < n and Text.byte_at(text, i + 1) == 34
+            set i = i + 2
+          else
+            set i = i + 1
+            break
+          end
+        else
+          set i = i + 1
+        end
+      end
+      set toks = push(toks, slice(text, start, i - start))
+    elsif b == 124
+      # Pipe-quoted symbol `|foo|`
+      let start2 = i
+      set i = i + 1
+      while i < n and Text.byte_at(text, i) != 124
+        set i = i + 1
+      end
+      if i < n
+        set i = i + 1
+      end
+      set toks = push(toks, slice(text, start2, i - start2))
+    else
+      let start3 = i
+      while i < n
+        let c = Text.byte_at(text, i)
+        if smt_is_ws?(c) or c == 40 or c == 41 or c == 59
+          break
+        end
+        set i = i + 1
+      end
+      set toks = push(toks, slice(text, start3, i - start3))
+    end
+  end
+  return toks
+end
+
+private fn smt_skip_sexp(toks, pos)
+  if pos >= len(toks)
+    return pos
+  end
+  if toks[pos] != '('
+    return pos + 1
+  end
+  let depth = 0
+  let i = pos
+  while i < len(toks)
+    if toks[i] == '('
+      set depth = depth + 1
+    elsif toks[i] == ')'
+      set depth = depth - 1
+      if depth == 0
+        return i + 1
+      end
+    end
+    set i = i + 1
+  end
+  return len(toks)
+end
+
+private fn smt_slice_tokens_text(toks, start_idx, end_idx)
+  let parts = []
+  let i = start_idx
+  while i < end_idx and i < len(toks)
+    set parts = push(parts, toks[i])
+    set i = i + 1
+  end
+  return Text.join(parts, ' ')
+end
+
+private fn smt_eval_model_value(toks, val_start, val_end, sort_tok)
+  let count = val_end - val_start
+  if count <= 0
+    return nil
+  end
+  if count == 1
+    let atom = toks[val_start]
+    if sort_tok == 'Bool'
+      if atom == 'true'
+        return true
+      elsif atom == 'false'
+        return false
+      end
+    elsif sort_tok == 'Int'
+      return smt_parse_int_or_str(atom)
+    end
+    return atom
+  end
+  # Negative integer: `(` `-` `<digits>` `)`
+  if count == 4 and toks[val_start] == '(' and toks[val_start + 1] == '-' and toks[val_start + 3] == ')'
+    let mag = toks[val_start + 2]
+    if sort_tok == 'Int' and smt_digits_only?(mag)
+      return smt_parse_int_or_str('-' + mag)
+    end
+    return '-' + mag
+  end
+  return smt_slice_tokens_text(toks, val_start, val_end)
+end
+
+private fn smt_parse_model_stdout(raw_stdout)
+  let model = {}
+  let start_lp = Text.index_of(raw_stdout, '(')
+  if start_lp < 0
+    return model
+  end
+  let body = slice(raw_stdout, start_lp, len(raw_stdout) - start_lp)
+  let toks = smt_tokenize(body)
+  let n = len(toks)
+  let i = 0
+  while i < n
+    if toks[i] == '(' and i + 2 < n and toks[i + 1] == 'define-fun'
+      let name = toks[i + 2]
+      let p_idx = i + 3
+      if p_idx < n and toks[p_idx] == '('
+        let p_end = smt_skip_sexp(toks, p_idx)
+        let is_zero_arity = (p_end == p_idx + 2)
+        let sort_start = p_end
+        let sort_end = smt_skip_sexp(toks, sort_start)
+        let val_start = sort_end
+        let val_end = smt_skip_sexp(toks, val_start)
+        let def_end = smt_skip_sexp(toks, i)
+        if is_zero_arity and !Text.starts_with?(name, 'k!') and !Text.starts_with?(name, '!')
+          let sort_tok = ''
+          if sort_end == sort_start + 1
+            set sort_tok = toks[sort_start]
+          else
+            set sort_tok = smt_slice_tokens_text(toks, sort_start, sort_end)
+          end
+          let val = smt_eval_model_value(toks, val_start, val_end, sort_tok)
+          set model = put(model, name, val)
+        end
+        set i = def_end
+      else
+        set i = i + 1
+      end
+    else
+      set i = i + 1
+    end
+  end
+  return model
+end
+
+# ---- Z3 Discovery & Execution ----
+
+private fn smt_probe_z3_bin(cand)
+  let r = Process.run_argv([cand, '--version'])
+  if r.ok
+    let ver = Text.trim(r.stdout)
+    if len(ver) > 0 and Text.contains?(ver, 'Z3')
+      return {ok: true, bin: cand, version: ver, solver: 'z3', error: ''}
+    end
+  end
+  return {ok: false, bin: '', version: '', solver: 'z3', error: ''}
+end
+
+private fn smt_find_z3_impl()
+  let explicit = Env.default('HEY_Z3_BIN', '')
+  if len(explicit) > 0
+    let p0 = smt_probe_z3_bin(explicit)
+    if p0.ok
+      return p0
+    end
+    return {ok: false, bin: explicit, version: '', solver: 'z3', error: 'HEY_Z3_BIN did not respond to --version: ' + explicit}
+  end
+  for cand in ['/opt/homebrew/bin/z3', '/usr/local/bin/z3', '/usr/bin/z3']
+    if Files.file?(cand)
+      let p1 = smt_probe_z3_bin(cand)
+      if p1.ok
+        return p1
+      end
+    end
+  end
+  let p_path = smt_probe_z3_bin('z3')
+  if p_path.ok
+    return p_path
+  end
+  return {ok: false, bin: '', version: '', solver: 'z3', error: 'z3 solver not found (set HEY_Z3_BIN or install z3)'}
+end
+
+private fn smt_first_verdict_line(stdout_txt)
+  let lines = Text.split(stdout_txt, "\n")
+  for ln in lines
+    let t = Text.trim(ln)
+    if len(t) > 0
+      if t == 'sat' or t == 'unsat' or t == 'unknown'
+        return t
+      end
+      if Text.starts_with?(t, '(error')
+        return 'error'
+      end
+    end
+  end
+  return 'unknown'
+end
+
+private fn smt_run_z3_text(z3_bin, smt2_text)
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-smt')
+  if !td.ok
+    return {ok: false, verdict: 'error', stdout: '', stderr: 'temp_dir failed: ' + td.error, exit_code: -1}
+  end
+  let work = td.value
+  let qpath = Files.join(work, 'query.smt2')
+  let _w = Files.write_text(qpath, smt2_text)
+  let r = Process.run_argv([z3_bin, qpath])
+  let _c = Files.remove_tree(work)
+  let out_txt = Text.trim(r.stdout)
+  let err_txt = Text.trim(r.stderr)
+  let verdict = smt_first_verdict_line(out_txt)
+  return {
+    ok: r.ok or verdict == 'sat' or verdict == 'unsat' or verdict == 'unknown',
+    verdict: verdict,
+    stdout: out_txt,
+    stderr: err_txt,
+    exit_code: r['exit']
+  }
+end
+
+# ---- Script Rendering ----
+
+private fn smt_render_script(logic, decls, defs, asserts, rlimit, with_model)
+  let lines = [
+    '(set-option :rlimit ' + to_s(rlimit) + ')',
+    '(set-option :produce-models true)',
+    '(set-logic ' + logic + ')'
+  ]
+  for d in decls
+    set lines = push(lines, d)
+  end
+  for df in defs
+    set lines = push(lines, df)
+  end
+  for a in asserts
+    set lines = push(lines, '(assert ' + a + ')')
+  end
+  set lines = push(lines, '(check-sat)')
+  if with_model
+    set lines = push(lines, '(get-model)')
+  end
+  return Text.join(lines, "\n") + "\n"
+end
+
+private fn smt_combine_posts(posts)
+  if len(posts) == 0
+    return 'true'
+  elsif len(posts) == 1
+    return posts[0]
+  end
+  return '(and ' + Text.join(posts, ' ') + ')'
+end
+
+# ---- Content-Addressed Proof Cache ----
+
+private fn smt_cache_read(cache_dir, cache_key, solver_version, rlimit)
+  let cfile = Files.join(cache_dir, cache_key + '.json')
+  if !Files.file?(cfile)
+    return nil
+  end
+  let raw = Files.read_text_result(cfile)
+  if !raw.ok
+    return nil
+  end
+  let decoded = Json.decode_result(raw.value)
+  if !decoded.ok
+    return nil
+  end
+  let doc = decoded.value
+  if type(doc) != 'object'
+    return nil
+  end
+  if !has?(doc, 'cache_key') or doc.cache_key != cache_key
+    return nil
+  end
+  if !has?(doc, 'solver_version') or doc.solver_version != solver_version
+    return nil
+  end
+  if !has?(doc, 'rlimit') or doc.rlimit != rlimit
+    return nil
+  end
+  return doc
+end
+
+private fn smt_cache_write(cache_dir, cache_key, entry)
+  let mk = Files.ensure_dir(cache_dir)
+  if !mk.ok
+    return false
+  end
+  let cfile = Files.join(cache_dir, cache_key + '.json')
+  let wr = Files.write_atomic(cfile, Json.encode_canonical(entry) + "\n")
+  return wr.ok
+end
+
+module HeySmt
+  exposes DEFAULT_RLIMIT, DEFAULT_CACHE_DIR, script, declare_const, declare_int, declare_bool, declare_array, define_fun, assert_expr, sym, int_lit, bool_lit, not_e, and_e, or_e, implies_e, iff_e, eq_e, ne_e, lt_e, le_e, gt_e, ge_e, add_e, sub_e, mul_e, neg_e, div_e, mod_e, ite_e, min_e, max_e, select_e, store_e, call_e, render, vc, vc_const, vc_int, vc_bool, vc_array, vc_def, vc_pre, vc_post, find_z3, parse_model, run_z3_query, prove_vc forms: [:qualified, :dotted]
+
+  fn DEFAULT_RLIMIT()
+    return smt_default_rlimit()
+  end
+
+  fn DEFAULT_CACHE_DIR()
+    return smt_default_cache_dir()
+  end
+
+  # ---- SMT-LIB2 Script Builder ----
+
+  fn script(logic)
+    return {logic: logic, decls: [], defs: [], asserts: [], var_names: []}
+  end
+
+  fn declare_const(s, name, sort)
+    return {
+      ...s,
+      decls: push(s.decls, '(declare-const ' + name + ' ' + sort + ')'),
+      var_names: push(s.var_names, name)
+    }
+  end
+
+  fn declare_int(s, name)
+    return HeySmt.declare_const(s, name, 'Int')
+  end
+
+  fn declare_bool(s, name)
+    return HeySmt.declare_const(s, name, 'Bool')
+  end
+
+  fn declare_array(s, name, idx_sort, val_sort)
+    return HeySmt.declare_const(s, name, '(Array ' + idx_sort + ' ' + val_sort + ')')
+  end
+
+  fn define_fun(s, name, params_smt, ret_sort, body)
+    return {
+      ...s,
+      defs: push(s.defs, '(define-fun ' + name + ' (' + params_smt + ') ' + ret_sort + ' ' + body + ')')
+    }
+  end
+
+  fn assert_expr(s, expr)
+    return {...s, asserts: push(s.asserts, expr)}
+  end
+
+  # ---- SMT-LIB2 Expression Constructors ----
+
+  fn sym(name)
+    return name
+  end
+
+  fn int_lit(n)
+    return smt_int_literal(n)
+  end
+
+  fn bool_lit(b)
+    if b
+      return 'true'
+    end
+    return 'false'
+  end
+
+  fn not_e(a)
+    return '(not ' + a + ')'
+  end
+
+  fn and_e(exprs)
+    if len(exprs) == 0
+      return 'true'
+    elsif len(exprs) == 1
+      return exprs[0]
+    end
+    return '(and ' + Text.join(exprs, ' ') + ')'
+  end
+
+  fn or_e(exprs)
+    if len(exprs) == 0
+      return 'false'
+    elsif len(exprs) == 1
+      return exprs[0]
+    end
+    return '(or ' + Text.join(exprs, ' ') + ')'
+  end
+
+  fn implies_e(a, b)
+    return '(=> ' + a + ' ' + b + ')'
+  end
+
+  fn iff_e(a, b)
+    return '(= ' + a + ' ' + b + ')'
+  end
+
+  fn eq_e(a, b)
+    return '(= ' + a + ' ' + b + ')'
+  end
+
+  fn ne_e(a, b)
+    return '(distinct ' + a + ' ' + b + ')'
+  end
+
+  fn lt_e(a, b)
+    return '(< ' + a + ' ' + b + ')'
+  end
+
+  fn le_e(a, b)
+    return '(<= ' + a + ' ' + b + ')'
+  end
+
+  fn gt_e(a, b)
+    return '(> ' + a + ' ' + b + ')'
+  end
+
+  fn ge_e(a, b)
+    return '(>= ' + a + ' ' + b + ')'
+  end
+
+  fn add_e(a, b)
+    return '(+ ' + a + ' ' + b + ')'
+  end
+
+  fn sub_e(a, b)
+    return '(- ' + a + ' ' + b + ')'
+  end
+
+  fn mul_e(a, b)
+    return '(* ' + a + ' ' + b + ')'
+  end
+
+  fn neg_e(a)
+    return '(- ' + a + ')'
+  end
+
+  fn div_e(a, b)
+    return '(div ' + a + ' ' + b + ')'
+  end
+
+  fn mod_e(a, b)
+    return '(mod ' + a + ' ' + b + ')'
+  end
+
+  fn ite_e(cond, then_e, else_e)
+    return '(ite ' + cond + ' ' + then_e + ' ' + else_e + ')'
+  end
+
+  fn min_e(a, b)
+    return '(ite (<= ' + a + ' ' + b + ') ' + a + ' ' + b + ')'
+  end
+
+  fn max_e(a, b)
+    return '(ite (>= ' + a + ' ' + b + ') ' + a + ' ' + b + ')'
+  end
+
+  fn select_e(arr, idx)
+    return '(select ' + arr + ' ' + idx + ')'
+  end
+
+  fn store_e(arr, idx, val)
+    return '(store ' + arr + ' ' + idx + ' ' + val + ')'
+  end
+
+  fn call_e(fn_name, args)
+    if len(args) == 0
+      return fn_name
+    end
+    return '(' + fn_name + ' ' + Text.join(args, ' ') + ')'
+  end
+
+  fn render(s, rlimit, with_model)
+    return smt_render_script(s.logic, s.decls, s.defs, s.asserts, rlimit, with_model)
+  end
+
+  # ---- Verification Condition (VC) Builder ----
+
+  fn vc(name, logic)
+    return {
+      name: name,
+      logic: logic,
+      decls: [],
+      defs: [],
+      pre: [],
+      posts: [],
+      var_names: []
+    }
+  end
+
+  fn vc_const(v, name, sort)
+    return {
+      ...v,
+      decls: push(v.decls, '(declare-const ' + name + ' ' + sort + ')'),
+      var_names: push(v.var_names, name)
+    }
+  end
+
+  fn vc_int(v, name)
+    return HeySmt.vc_const(v, name, 'Int')
+  end
+
+  fn vc_bool(v, name)
+    return HeySmt.vc_const(v, name, 'Bool')
+  end
+
+  fn vc_array(v, name, idx_sort, val_sort)
+    return HeySmt.vc_const(v, name, '(Array ' + idx_sort + ' ' + val_sort + ')')
+  end
+
+  fn vc_def(v, name, params_smt, ret_sort, body)
+    return {
+      ...v,
+      defs: push(v.defs, '(define-fun ' + name + ' (' + params_smt + ') ' + ret_sort + ' ' + body + ')')
+    }
+  end
+
+  fn vc_pre(v, expr)
+    return {...v, pre: push(v.pre, expr)}
+  end
+
+  fn vc_post(v, expr)
+    return {...v, posts: push(v.posts, expr)}
+  end
+
+  # ---- Z3 Discovery, Model Parser, Runner, & Prover ----
+
+  fn find_z3()
+    return smt_find_z3_impl()
+  end
+
+  fn parse_model(raw_stdout)
+    return smt_parse_model_stdout(raw_stdout)
+  end
+
+  fn run_z3_query(z3_bin, smt2_text)
+    return smt_run_z3_text(z3_bin, smt2_text)
+  end
+
+  fn prove_vc(vc_spec, opts)
+    let rlimit = smt_opt_get(opts, 'rlimit', smt_default_rlimit())
+    let use_cache = smt_opt_get(opts, 'use_cache', true)
+    let cache_dir = smt_abs_path(smt_opt_get(opts, 'cache_dir', smt_default_cache_dir()))
+    let check_vacuity = smt_opt_get(opts, 'check_vacuity', true)
+    let z3 = smt_opt_get(opts, 'z3', nil)
+    if z3 == nil
+      set z3 = smt_find_z3_impl()
+    end
+    let post_expr = smt_combine_posts(vc_spec.posts)
+    let proof_asserts = []
+    for p in vc_spec.pre
+      set proof_asserts = push(proof_asserts, p)
+    end
+    set proof_asserts = push(proof_asserts, HeySmt.not_e(post_expr))
+    let proof_smt2 = smt_render_script(vc_spec.logic, vc_spec.decls, vc_spec.defs, proof_asserts, rlimit, false)
+    let smt_sha256 = Crypto.sha256_text(proof_smt2)
+
+    if !z3.ok
+      return {
+        name: vc_spec.name,
+        logic: vc_spec.logic,
+        status: 'unknown',
+        solver: 'z3',
+        solver_version: '',
+        rlimit: rlimit,
+        cached: false,
+        counterexample: nil,
+        smt_sha256: smt_sha256,
+        error: z3.error
+      }
+    end
+
+    let vac_tag = 'vac=0'
+    let vac_smt2 = ''
+    if check_vacuity and len(vc_spec.pre) > 0
+      set vac_tag = 'vac=1'
+      set vac_smt2 = smt_render_script(vc_spec.logic, vc_spec.decls, vc_spec.defs, vc_spec.pre, rlimit, false)
+    end
+    let cache_key = Crypto.sha256_text(z3.version + "\n" + to_s(rlimit) + "\n" + vac_tag + "\n" + vac_smt2 + "\n" + proof_smt2)
+
+    if use_cache
+      let hit = smt_cache_read(cache_dir, cache_key, z3.version, rlimit)
+      if hit != nil
+        return {
+          name: vc_spec.name,
+          logic: vc_spec.logic,
+          status: hit.status,
+          solver: hit.solver,
+          solver_version: hit.solver_version,
+          rlimit: hit.rlimit,
+          cached: true,
+          counterexample: hit.counterexample,
+          smt_sha256: smt_sha256,
+          cache_key: cache_key
+        }
+      end
+    end
+
+    # Step 1: Mandatory Vacuity Check (SAT(pre)) for non-trivial preconditions
+    let status = 'unknown'
+    let counterexample = nil
+    let vacuous_or_blocked = false
+    if check_vacuity and len(vc_spec.pre) > 0
+      let vr = smt_run_z3_text(z3.bin, vac_smt2)
+      if vr.verdict == 'unsat'
+        set status = 'vacuous'
+        set vacuous_or_blocked = true
+      elsif vr.verdict != 'sat'
+        set status = 'unknown'
+        set vacuous_or_blocked = true
+      end
+    end
+
+    # Step 2: Deductive Validity Check (UNSAT(pre /\ ~post))
+    if !vacuous_or_blocked
+      let pr = smt_run_z3_text(z3.bin, proof_smt2)
+      if pr.verdict == 'unsat'
+        set status = 'proved'
+      elsif pr.verdict == 'sat'
+        set status = 'falsified'
+        let model_smt2 = smt_render_script(vc_spec.logic, vc_spec.decls, vc_spec.defs, proof_asserts, rlimit, true)
+        let mr = smt_run_z3_text(z3.bin, model_smt2)
+        set counterexample = smt_parse_model_stdout(mr.stdout)
+      else
+        set status = 'unknown'
+      end
+    end
+
+    let result = {
+      name: vc_spec.name,
+      logic: vc_spec.logic,
+      status: status,
+      solver: z3.solver,
+      solver_version: z3.version,
+      rlimit: rlimit,
+      cached: false,
+      counterexample: counterexample,
+      smt_sha256: smt_sha256,
+      cache_key: cache_key
+    }
+    if use_cache
+      let cache_entry = {
+        schema: 'heyon-smt-proof-cache-v1',
+        cache_key: cache_key,
+        smt_sha256: smt_sha256,
+        name: vc_spec.name,
+        logic: vc_spec.logic,
+        status: status,
+        solver: z3.solver,
+        solver_version: z3.version,
+        rlimit: rlimit,
+        counterexample: counterexample
+      }
+      let _cw = smt_cache_write(cache_dir, cache_key, cache_entry)
+    end
+    return result
+  end
+end

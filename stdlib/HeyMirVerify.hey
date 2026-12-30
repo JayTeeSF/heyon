@@ -2511,7 +2511,7 @@ private fn verify_build_arith_or_call_int_node(fn_ir, blk_id, offset, val, op, h
     if bop == HeyHirTypes.OP_MODULO()
       set base = {...base, kind: vk_modulo()}
       set deps = [offset + op.operands[0], offset + op.operands[1]]
-    elsif verify_solver_bin_int_op?(bop)
+    elsif bop == HeyHirTypes.OP_DIVIDE() or verify_solver_bin_int_op?(bop)
       set base = {...base, kind: vk_binary_int(), operator: bop}
       set deps = [offset + op.operands[0], offset + op.operands[1]]
     end
@@ -3361,6 +3361,35 @@ private fn verify_i64_modulo_contract(op, contract, op_reps, res_rep, has_region
   return Result.ok(true)
 end
 
+private fn verify_i64_divide_contract(op, contract, op_reps, res_rep, has_region_arg, fn_ranges)
+  let i64 = HeyIr.REP_I64()
+  if has_region_arg or op.op != HeyIr.OP_BINARY() or op_reps != [i64, i64] or res_rep != i64
+    return Result.error_with('verify_representation_mismatch', 'i64_divide requires two i64 operands and i64 result')
+  end
+  if !has?(contract, 'proof') or type(contract.proof) != 'object' or !has?(contract.proof, 'kind') or contract.proof.kind != HeyIr.PROOF_INT_DIVIDE_SAFE() or !has?(contract.proof, 'result')
+    return Result.error_with('verify_unproved_i64_arithmetic', 'i64_divide requires an integer_divide_safe proof')
+  end
+  if contract.effects.may_fail != false or contract.effects.allocates != false
+    return Result.error_with('verify_unproved_i64_arithmetic', 'i64_divide proved safe must have may_fail=false and allocates=false')
+  end
+  let r0 = fn_ranges[op.operands[0]]
+  let r1 = fn_ranges[op.operands[1]]
+  if !HeyIntRanges.fits_i64?(r0) or !HeyIntRanges.fits_i64?(r1)
+    return Result.error_with('verify_unproved_i64_arithmetic', 'i64_divide operands lack proven signed-64 bounds')
+  end
+  if !(r1.min > 0 or r1.max < -1)
+    return Result.error_with('verify_unproved_i64_arithmetic', 'i64_divide divisor range does not exclude 0 and -1')
+  end
+  let recomputed = HeyIntRanges.divide(r0, r1)
+  if !HeyIntRanges.fits_i64?(recomputed) or !verify_range_encompasses(contract.proof.result, recomputed)
+    return Result.error_with('verify_unproved_i64_arithmetic', 'i64_divide result proof disagrees with recomputed range')
+  end
+  if !HeyIr.own_ops2?(contract.ownership.operands, HeyIr.OWN_NONE(), HeyIr.OWN_NONE()) or HeyIr.own_id(contract.ownership.result) != HeyIr.OWN_NONE()
+    return Result.error_with('verify_representation_mismatch', 'scalar i64_divide cannot carry ownership credits')
+  end
+  return Result.ok(true)
+end
+
 private fn verify_i64_arith_contract(op, contract, op_reps, res_rep, has_region_arg, fn_ranges)
   let i64 = HeyIr.REP_I64()
   if has_region_arg or res_rep != i64 or !has?(op.attributes, 'operator') or type(op.attributes.operator) != 'integer'
@@ -3526,6 +3555,8 @@ private fn verify_binary_op_contract(op, runtime, contract, op_reps, core_op_rep
   if res_rep == i64 and op_reps == [i64, i64]
     if bop == HeyHirTypes.OP_MODULO()
       return verify_i64_modulo_contract(op, contract, op_reps, res_rep, has_region_arg, fn_ranges)
+    elsif bop == HeyHirTypes.OP_DIVIDE()
+      return verify_i64_divide_contract(op, contract, op_reps, res_rep, has_region_arg, fn_ranges)
     end
     return verify_i64_arith_contract(op, contract, op_reps, res_rep, has_region_arg, fn_ranges)
   elsif res_rep == HeyIr.REP_RANGE_I64()

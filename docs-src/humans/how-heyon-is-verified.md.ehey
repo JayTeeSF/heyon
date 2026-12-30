@@ -1,0 +1,211 @@
+# How <%= lang_name %> Is Verified
+
+> **The short answer:** <%= lang_name %> does not ask you to trust a vague "verified" badge. Every verification claim names its **exact assurance level (`L0`–`L5` + Concurrency)**, separates **untrusted search** from **small trusted checkers**, locks specs against silent edits, and writes a machine-readable **Trust Base + Assumptions Ledger** into every receipt.
+>
+> Looking to verify *your own* <%= lang_name %> app or package? Jump to [Verifying Your Apps](../developers/verifying-your-apps.md).
+
+---
+
+## 1. Why Most "Verified" Claims Fool People (The Three Gaps)
+
+Suppose someone hands you a binary and says, *"Good news — it's formally verified!"*
+
+Before you celebrate, there are **three completely different ways** that "verified" program can still fail in production:
+
+```mermaid
+flowchart LR
+  H["Human Intent (What you actually want)"]
+  S["Written Spec (Contracts, Laws, Theorems)"]
+  P["Proof / Checker Verdict (Tests, MIR, SMT, Lean)"]
+  B["Running Native Binary (Machine code + C PAL + OS)"]
+
+  H -. "1. SPEC GAP: Spec is weak, vacuous, or gamed" .-> S
+  S -. "2. PROOF GAP: Solver/checker bug or unproved paths" .-> P
+  P -. "3. TRUST-BASE GAP: Compiler, runtime, or FFI misbehaves" .-> B
+```
+
+| Failure Mode | What Goes Wrong in Plain English | How <%= lang_name %> Closes or Exposes It |
+| --- | --- | --- |
+| **1. Spec Gap** | The code matches the spec, *because the spec was too weak, contradictory ("vacuous"), or silently edited to make tests pass.* | **Dual-hash Spec Lock** (`specs/contracts.lock.json`), **built-in `vacuity_error`** checks, **MutDafny/IronSpec-style spec mutation testing (`12/12` kill score)**, and a loud **Axiom Ledger** (`Verify.assume(...)`). |
+| **2. Proof Gap** | The prover or analyzer itself had a bug, skipped an edge case, or trusted a giant solver blindly. | **Untrusted search vs. trusted checker** (`HeyMirVerify`, `HeyCertCheck`), **deterministic Z3 `rlimit`** + negative controls, **zero-dependency 299-LOC certificate re-checking** (`solver_trust: none`), and **zero-`sorry` Lean 4 export**. |
+| **3. Trust-Base Gap** | The proof was right about the source or IR, *but the compiler, LLVM, C runtime, FFI library, or bootstrap seed produced different machine behavior.* | **Stage 2 == Stage 3 self-hosted fixpoint**, **pure-core reference evaluator differential testing (`62/62`)**, **explicit TCB inventory**, and **downgraded receipts** whenever native FFI or unchecked assumptions are present. |
+
+### Why AI-Assisted Coding Raises the Stakes
+
+When an AI coding agent writes both the implementation *and* the tests or specs, the **Spec Gap** stops being an occasional human typo and becomes a predictable failure mode called **spec gaming**:
+
+- Weakening a postcondition so buggy code turns green.
+- Adding an impossible precondition (`x > 10 and x < 5`) so every trial vacuously passes.
+- Slipping in an `assume` statement to silence a hard proof obligation.
+
+> [!IMPORTANT]
+> **<%= lang_name %>'s anti-gaming rule:** No code change can silently alter a locked specification, no vacuously empty contract or law can pass, and no `Verify.assume(...)` can ever produce an unqualified `checked` or `proved` receipt. Every assumption is surfaced in the receipt ledger and downgrades the verdict to `checked_with_assumptions` (or `proved_with_assumptions`).
+
+---
+
+## 2. The Graduated Assurance Ladder (`L0`–`L5` + Concurrency)
+
+In <%= lang_name %>, **"verified" is never a boolean.** You never say *"this module is verified"* without naming **which rung of the ladder** it reached and **which assumptions** remain.
+
+```mermaid
+flowchart BT
+  L0["L0: Compiled & Tested (<%= lang_cli %> test + sanitizers + MIR well-formedness)"]
+  L1["L1: Executable Sidecar Contracts (Shapes + Caller/Callee Blame)"]
+  L2["L2: Seeded Property Laws (Deterministic PRNG + Shrinking + Vacuity Guard)"]
+  L3["L3: Static MIR No-Abort Proofs & Ratchets (HeyMirVerify, zero external solver)"]
+  L4["L4: Deductive SMT Proofs & Checked Certificates (Z3 5.4.1 -> 299-LOC HeyCertCheck)"]
+  L4C["L4 Concurrency: Bounded Model Checking + Seeded Fault Replay (552 states / 1,305 transitions)"]
+  L5["L5: Foundational Machine-Checked Proofs (Zero-sorry Lean 4 Export)"]
+
+  L0 --> L1 --> L2 --> L3 --> L4 --> L5
+  L3 --> L4C
+```
+
+| Level | Command | What It Honestly Guarantees | What It Does **Not** Guarantee |
+| --- | --- | --- | --- |
+| **`L0`** | `<%= lang_cli %> test`, `make sanitize-smoke` | Code compiles through `HeyMirVerify` well-formedness, unit tests pass, and ASan/TSan/UBSan find no memory/race errors on tested paths. | Does not rule out untested inputs or missing specs. |
+| **`L1`** | `<%= lang_cli %> verify contracts` | Named sidecar contracts (`given`, `requires`, `returns`, `ensures`) and structural record shapes hold on explicit cases, with clear `blame=caller` vs. `blame=callee` attribution. | Only checks the listed cases; not universal over all inputs. |
+| **`L2`** | `<%= lang_cli %> verify contracts --seed N --trials K` | Universal property laws (`Verify.law`) survive `K` deterministic generated inputs, reject vacuous generators (`vacuity_error`), and shrink any failure to a minimal counterexample. | Testing can falsify a bug with certainty, not prove its absence across infinite inputs. |
+| **`L3`** | `<%= lang_cli %> verify no-abort` | Authoritative `HeyMirVerify`-checked MIR proves specific implicit abort sites (`bounds`, `div_mod`, `nil`, `i64`) cannot fail on *any* input; TSV ratchets prevent regressions. | Sound but intentionally incomplete (`partial` is honest when unproved sites remain); does not check custom user postconditions yet. |
+| **`L4`** | `<%= lang_cli %> verify prove --flagship` + `<%= lang_cli %> verify harden --check-certs` | SMT solver (Z3 5.4.1, deterministic `rlimit`) discharges universal arithmetic/termination/order theorems over mathematical integers; Farkas proof certificates are independently re-checked by `HeyCertCheck<%= lang_ext %>` (`solver_trust: none`). | Floating-point is excluded by design; general user-authored HIR-to-SMT VC translation is on the roadmap (flagship suites today). |
+| **`L4` (Concurrency)** | `<%= lang_cli %> verify protocol --jobs --simulate` | Exhaustive bounded BFS model checking over Jobs protocol states + bit-identical seeded fault-injection replay + execution trace validation. | Proves the formal protocol model and recorded traces; live runtime `--seed` scheduler replay is on the roadmap. |
+| **`L5`** | `<%= lang_cli %> verify harden --export-lean FILE` | Critical compiler mathematics (`HeyIntRanges` soundness) are exported to Lean 4 with **zero `sorry`** and **zero custom `axiom`**, checked by the minimal Lean kernel. | Covers foundational compiler math, not full end-to-end LLVM machine code generation. |
+
+> [!NOTE]
+> Notice the numbering shift between early design notes and the live CLI: in `docs/humans/design/heyon-verification-trust-base.md`, MIR invariants were discussed alongside early `L1`–`L5` drafts; in the live `<%= lang_cli %> verify` CLI, **app developers climb `L1` (contracts) -> `L2` (property laws) -> `L3` (MIR no-abort proofs & ratchets) -> `L4` (SMT + certificates & concurrency) -> `L5` (Lean 4)** with zero external solver required for `L1`–`L3`.
+
+---
+
+## 3. How <%= lang_name %> Verifies Its Own Compiler & Toolchain
+
+A compiler that verifies your code is only as trustworthy as the checks on the compiler itself. <%= lang_name %> combines **five interlocking verification layers** inside its own build and assurance suite.
+
+### Layer 1: Self-Hosted Stage 2 == Stage 3 Fixed Point
+
+<%= lang_name %> compiles itself (`stdlib/Hey*<%= lang_ext %>` -> Typed HIR -> Verified SSA-MIR -> LLVM IR -> native binary). During bootstrap:
+
+1. A cold-start C11 driver (`bootstrap.c`, 1,089 LOC) decompresses and SHA-256-verifies the committed C seed (`seed/SHA256SUMS`) to build the Stage 1 compiler.
+2. Stage 1 compiles <%= lang_name %>'s own compiler source into **Stage 2** and emits its LLVM IR (`first_ll`).
+3. Stage 2 compiles the *exact same* compiler source into **Stage 3** and emits its LLVM IR (`second_ll`).
+4. By default (`HEY_BUILD_VERIFY_FIXPOINT=1`), the build hashes both LLVM IR outputs and **deletes non-fixpoint artifacts** unless `SHA-256(first_ll) == SHA-256(second_ll)` (`fixpoint=verified`).
+
+> [!WARNING]
+> **Honest "Trusting Trust" caveat:** Stage 2 == Stage 3 proves **determinism and build reproducibility** — it guarantees the compiler is not drifting from itself. Following Ken Thompson's classic *Reflections on Trusting Trust*, a fixed point alone does **not** prove the historical C seed or host C compiler was free of a self-reproducing trojan. That is why <%= lang_name %> keeps its certificate checker (`HeyCertCheck<%= lang_ext %>`, 299 LOC) tiny and independently auditable, and plans Diverse Double-Compiling (DDC) across independent C compilers (`clang` vs. `gcc`) and architectures.
+
+### Layer 2: Untrusted Analysis vs. Independent Trusted MIR Checker
+
+Inspired by Lean and CompCert, <%= lang_name %> splits its middle-end into **big, clever, untrusted producers** and a **separate, trusted checker** that refuses to take their word for anything:
+
+```mermaid
+flowchart LR
+  subgraph UNTRUSTED["Untrusted Producers (Bugs cause rejection, not false proofs)"]
+    F["HeyMirFacts<%= lang_ext %> (4,187 LOC): Interval & fact discovery"]
+    O["HeyMirOwnership<%= lang_ext %> (5,205 LOC): Perceus RC, borrows & regions"]
+    P["HeyMirPhysical / Liveness / ABI heuristics"]
+  end
+
+  subgraph TRUSTED["Independent Trusted Gate"]
+    V["HeyMirVerify<%= lang_ext %> (6,633 LOC baseline): Independently re-derives dominance, ranges, credits & proofs"]
+    R["HeyIntRanges<%= lang_ext %> (307 LOC baseline): Shared i64 interval algebra (proved at L4 + certs + L5!)"]
+  end
+
+  E["HeyMirLlvm<%= lang_ext %> (LLVM IR emission)"]
+
+  F --> P --> O --> V
+  R --> V
+  V -->|"Only verified MIR passes"| E
+```
+
+Every backend (`HeyMirLlvm<%= lang_ext %>`, `HeyMirC<%= lang_ext %>`, `tools/hey_repl<%= lang_ext %>`, `tools/hey_selfc_pipeline<%= lang_ext %>`) calls `HeyMirVerify.verify_module` as a **mandatory gate**. When the analysis passes claim an operation is safe to run unboxed or without a runtime abort guard, `HeyMirVerify` demands and independently validates an explicit **closed numeric MIR proof token**:
+
+| Proof Token (`HeyIr.PROOF_*`) | What It Proves About the MIR Operation | Why It Matters |
+| --- | --- | --- |
+| `PROOF_INT_DIVIDE_SAFE` | Divisor interval strictly excludes `0`, and `(INT64_MIN / -1)` overflow is impossible. | Eliminates implicit division-by-zero and signed-division overflow traps safely. |
+| `PROOF_INT_MODULO_SAFE` | Divisor interval strictly excludes `0`, and `(INT64_MIN % -1)` overflow is impossible. | Eliminates implicit modulo abort guards safely. |
+| `PROOF_INT_OP_RANGE` | Arithmetic operand ranges guarantee the exact mathematical result stays within `[INT64_MIN, INT64_MAX]`. | Justifies fast unboxed `i64` arithmetic with zero silent wraparound. |
+| `PROOF_CANONICAL_INT_RANGE` | A value's canonical range lies strictly inside machine `i64` bounds across CFG paths. | Keeps values unboxed without risking BigInt promotion mismatch. |
+| `PROOF_COUNTED_RANGE_I64` | A counted loop induction variable (`for i in lo..<hi`, step bounds) stays strictly within `i64`. | Enables zero-overflow counted loops and safe index reasoning. |
+| `PROOF_PERCEUS_REUSE` | Reference-count uniqueness and borrow/region lifetimes guarantee a heap cell can be reused in place. | Prevents use-after-free while achieving near-C allocation speed. |
+
+### Layer 3: Closing the `HeyIntRanges<%= lang_ext %>` Shared Single-Point-of-Failure Gap
+
+Look closely at the diagram above. Notice a subtle TCB danger that our Trust-Base audit caught early:
+
+> **The shared-algebra trap:** Both `HeyMirFacts<%= lang_ext %>` (the untrusted producer) and `HeyMirVerify<%= lang_ext %>` (the trusted checker) import `stdlib/HeyIntRanges<%= lang_ext %>` (`307 LOC` at baseline). If `HeyIntRanges<%= lang_ext %>` had a subtle boundary bug — say in `INT64_MIN` negation, multiplication overflow, or shift bounds — **both producer and checker would agree on the wrong answer!**
+
+<%= lang_name %> closes that shared single point of failure with a **three-stage proof chain** so you don't even have to trust the SMT solver:
+
+```mermaid
+flowchart LR
+  H["HeyIntRanges<%= lang_ext %> (307 LOC baseline): Shared i64 interval algebra"]
+  Z3["L4 SMT Search: Z3 5.4.1 (12/12 soundness theorems, deterministic rlimit)"]
+  CC["L4 Certified Checker: HeyCertCheck<%= lang_ext %> (299 LOC, zero dependencies, 20 Farkas certificates, solver_trust: none)"]
+  LN["L5 Foundational Proof: HeyLeanExport<%= lang_ext %> -> Lean 4 (zero sorry, zero custom axiom)"]
+
+  H --> Z3
+  Z3 -->|"Untrusted search oracle emits certificates"| CC
+  H -->|"Verified directly against Lean 4 kernel"| LN
+```
+
+1. **L4 SMT Proofs (`<%= lang_cli %> verify prove --flagship`):** Z3 5.4.1 proves **12/12** soundness obligations over mathematical integers $\mathbb{Z}$ for `HeyIntRanges<%= lang_ext %>` (plus flagship termination/order suites for `NumberTheory<%= lang_ext %>`, pure JSON parsing, and `Packages<%= lang_ext %>` semver/resolver termination), using a **deterministic resource limit (`--rlimit`)** instead of flaky wall-clock timeouts and a **content-addressed proof cache** (`build/verify/proof-cache`). Negative controls confirm Z3 returns `falsified` + counterexample on deliberate unsound mutations and `vacuous` on contradictory premises.
+2. **L4 Independent Certificate Checking (`<%= lang_cli %> verify harden --check-certs`):** Instead of keeping Z3 inside the TCB forever, <%= lang_name %> emits **20 Farkas linear-arithmetic proof certificates** (`heyon-proof-cert-v1`) and checks every one from scratch in **`stdlib/HeyCertCheck<%= lang_ext %>` — 299 LOC of pure, zero-dependency <%= lang_name %>**. Receipts record **`solver_trust: "none"`**. Tampered certificates fail closed under built-in negative controls.
+3. **L5 Foundational Lean 4 Export (`<%= lang_cli %> verify harden --export-lean FILE`):** `stdlib/HeyLeanExport<%= lang_ext %>` exports the `HeyIntRanges` soundness theorems to standalone **Lean 4** and audits the output for **zero `sorry`** and **zero custom `axiom`**, grounding the interval algebra in Lean's small foundational kernel.
+
+### Layer 4: Differential Semantics, Spec Mutation & Concurrency Model Checking
+
+Proofs over one layer can still miss mismatches *between* layers or weak specs. <%= lang_name %> tests those seams directly via `<%= lang_cli %> verify harden` and `<%= lang_cli %> verify protocol`:
+
+| Assurance Engine | Command | What It Checks | Measured Result |
+| --- | --- | --- | --- |
+| **Pure-Core Reference Evaluator** | `<%= lang_cli %> verify harden --diff-eval` | Runs an independent small-step reference interpreter (matching [design/heyon-core-semantics.md](design/heyon-core-semantics.md)) side-by-side against compiled native <%= lang_name %> binaries on values **and** defined aborts. | **`62/62` exact matches** (values + defined aborts). |
+| **MutDafny / IronSpec Spec Mutation** | `<%= lang_cli %> verify harden --spec-mutate` | Injects deliberate bugs into verified targets and runs IronSpec-style sanity checks to verify specs actually *catch* bugs rather than passing vacuously. | **`12/12` mutants killed (`100%` kill score)**. |
+| **Bounded Jobs Concurrency Model Checker** | `<%= lang_cli %> verify protocol --jobs --simulate` | Performs exhaustive breadth-first state-space exploration of the Jobs protocol plus deterministic seeded fault-injection simulation and trace validation. | **`552` unique states / `1,305` transitions** explored cleanly + **bit-identical fault-injection replay** + tampered-trace rejection. |
+
+---
+
+## 4. Honest Trusted Computing Base (TCB) Summary
+
+A formal verification claim is always conditional: *"If every component in the TCB obeys its contract, then the stated property holds."*
+
+For the complete line-by-line inventory (measured at `v0.1.14`, commit `3071f91`, with owners and failure modes), read the full audit in [<%= lang_name %> Verification Trust-Base (TCB)](design/heyon-verification-trust-base.md) and the formal operational semantics in [<%= lang_name %> Core Semantics](design/heyon-core-semantics.md).
+
+Here is the plain-English summary of what is **outside** vs. **inside** the TCB today:
+
+| Boundary | Components | Why It Sits Here |
+| --- | --- | --- |
+| **Outside the TCB (Untrusted)** | `HeyMirFacts<%= lang_ext %>` (4,187 LOC), `HeyMirOwnership<%= lang_ext %>` (5,205 LOC), physical/ABI planning hints, AI/human contract synthesizers, and **Z3** whenever `HeyCertCheck<%= lang_ext %>` checks the certificate (`solver_trust: none`). | A bug here causes a rejected compile or a failed check — **not** a silent false `proved` claim. |
+| **Small Audited Verification Core (Trusted)** | `HeyIntRanges<%= lang_ext %>` (307 LOC baseline — proved at L4 + certs + L5), `HeyCertCheck<%= lang_ext %>` (299 LOC), `HeyMirVerify<%= lang_ext %>` (6,633 LOC baseline), `Verify<%= lang_ext %>` (969 LOC), `hey_verify<%= lang_ext %>` spec-lock & receipt hashers, and the Lean 4 kernel (`L5`). | Kept small, deterministic, fail-closed, and negative-control tested. |
+| **Compiler & Execution Base (Trusted, Actively Shrinking)** | Frontend (lexer, parser, resolver, HIR typing), `HeyMirLowering<%= lang_ext %>`, `HeyMirLlvm<%= lang_ext %>` (11,888 LOC), upstream LLVM (`opt`/`llc`/`lld`), C OS PAL & runtime (`runtime/`), and C11 `bootstrap.c` + `seed/`. | Mitigated by Stage 2 == Stage 3 fixpoint, `62/62` differential evaluation, ABI hashing (`HEY_STDLIB_ARCHIVE_ABI_ID`), sanitizers, and pure-<%= lang_name %> runtime migration. |
+| **Disclosed External Assumptions (`*_with_assumptions`)** | Any `Verify.assume(...)`, 3rd-party `Native` C/Rust extensions (`hey.native.lock.json`), GPU kernels (`@gpu`), OS kernel, and CPU hardware. | Never hidden: any loaded assumption or native extension downgrades the receipt and is listed explicitly in the Assumption Ledger. |
+
+---
+
+## 5. Transparent Status: Verified Today vs. Roadmap
+
+We keep a sharp line between what runs in `<%= lang_cli %> verify` **today** and what is **planned next**:
+
+| Capability | Status | Today's Reality / Next Milestone |
+| --- | --- | --- |
+| Sidecar `L1` contracts, `Verify.t_record` shapes, caller/callee blame | **Verified Today** | Ships in `stdlib/Verify<%= lang_ext %>` + `<%= lang_cli %> verify contracts`. Zero annotations in `app/` or `src/`. |
+| `L2` seeded property laws, shrinking, vacuity guard, spec lock & axiom ledger | **Verified Today** | Ships in `<%= lang_cli %> verify contracts --check-lock` & `<%= lang_cli %> verify lock --write`. |
+| `L3` authoritative MIR no-abort analyzer & TSV regression ratchets | **Verified Today** | Ships in `<%= lang_cli %> verify no-abort --ratchet ... --check` with `PROOF_INT_DIVIDE_SAFE`, `PROOF_INT_MODULO_SAFE`, `PROOF_INT_OP_RANGE`, `PROOF_CANONICAL_INT_RANGE`, `PROOF_COUNTED_RANGE_I64`, `PROOF_PERCEUS_REUSE`. |
+| `L4` Z3 5.4.1 flagship proofs (`HeyIntRanges`, `NumberTheory`/JSON, `Packages` semver/resolver) | **Verified Today** | Ships in `<%= lang_cli %> verify prove --flagship` with deterministic `--rlimit` & proof cache. |
+| `L4` zero-dependency Farkas certificate checker (`HeyCertCheck<%= lang_ext %>`, 299 LOC) | **Verified Today** | Ships in `<%= lang_cli %> verify harden --check-certs` (`20` Farkas certificates, `solver_trust: none`). |
+| `L5` zero-`sorry` Lean 4 export for `HeyIntRanges` | **Verified Today** | Ships in `<%= lang_cli %> verify harden --export-lean FILE`. |
+| Pure-core differential evaluator (`62/62`), spec mutation (`12/12`), bounded Jobs model checking (`552` states / `1,305` transitions) | **Verified Today** | Ships in `<%= lang_cli %> verify harden --all` and `<%= lang_cli %> verify protocol --jobs --simulate`. |
+| **`PROOF_BOUNDS_SAFE`** (array/slice bounds-check elimination proofs in MIR) | **Roadmap** | Extends `HeyMirVerify` to discharge `OP_INDEX`/`OP_SLICE` bounds obligations using loop/length invariants so `bounds` unproved counts drop toward zero. |
+| **Sidecar-shape `PROOF_NON_NIL_FIELD`** | **Roadmap** | Connects sidecar `Verify.t_record` shapes to MIR field-read proofs (`OP_PROPERTY_READ` / `OP_BORROW_FIELD`) to discharge `nil_use` sites statically. |
+| **General HIR -> SMT VC translator** | **Roadmap** | Translates arbitrary developer-written sidecar contracts (beyond the flagship theorem suites) directly into SMT-LIB verification conditions for `<%= lang_cli %> verify prove`. |
+| **Live runtime `--seed` scheduler** | **Roadmap** | Wires the deterministic actor/Jobs scheduler directly to `--seed` so production <%= lang_name %> actors can replay exact failure interleavings without a separate model harness. |
+| **Scaled differential fuzzing** | **Roadmap** | Expands the `62/62` pure-core reference evaluator into continuous property-guided fuzzing across randomized HIR/MIR programs and optimization levels (`-O0` vs. `-O2`/`-O3`). |
+| **Alive2-style MIR -> LLVM translation validation** | **Roadmap** | Formally cross-checks `HeyMirLlvm<%= lang_ext %>` lowering templates against LLVM IR semantics to shrink the backend TCB. |
+
+---
+
+## Further Reading
+
+- **Developer Cookbook:** [Verifying Your Apps](../developers/verifying-your-apps.md) — step-by-step guide to adding `L1`–`L4` verification to any <%= lang_name %> or `<%= lang_pkg_prefix %>waypost` project.
+- **Full TCB Audit:** [<%= lang_name %> Verification Trust-Base (TCB)](design/heyon-verification-trust-base.md)
+- **Operational Semantics:** [<%= lang_name %> Core Semantics](design/heyon-core-semantics.md)
+- **Sidecar Contract Design:** [<%= lang_name %> Sidecar Contracts Proposal](design/heyon-sidecar-contracts-proposal.md)
+- **Compiler Architecture:** [Compiler Pipeline](compiler-pipeline.md)

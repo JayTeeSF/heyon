@@ -1,0 +1,740 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:HeyIntRanges.
+# Target: stdlib/HeyIntRanges.hey (100% untouched, zero inline annotations).
+
+import 'stdlib:Verify'
+import 'stdlib:HeyIntRanges'
+import 'stdlib:HeyHirTypes'
+
+# ---- Constants & Specification Predicates ----
+
+fn hir_i64_min()
+  return -9223372036854775808
+end
+
+fn hir_i64_max()
+  return 9223372036854775807
+end
+
+fn fits_i64_int?(x)
+  return x >= hir_i64_min() and x <= hir_i64_max()
+end
+
+fn in_range?(x, r)
+  if r == nil or r.empty
+    return false
+  end
+  if r.min != nil and x < r.min
+    return false
+  end
+  if r.max != nil and x > r.max
+    return false
+  end
+  return true
+end
+
+fn range_eq?(a, b)
+  if a == nil and b == nil
+    return true
+  end
+  if a == nil or b == nil
+    return false
+  end
+  return a.empty == b.empty and a.min == b.min and a.max == b.max
+end
+
+# ---- Reusable IntRange & RangeSample Shapes ----
+
+fn int_range_invariant(r)
+  if r.empty
+    return r.min == nil and r.max == nil
+  end
+  if r.min != nil and r.max != nil
+    return r.min <= r.max
+  end
+  return true
+end
+
+fn gen_int_range(rng, size)
+  let kind_pick = Verify.next_int(rng, 0, 11)
+  let cur = kind_pick.rng
+  let k = kind_pick.val
+  if k == 0
+    return {rng: cur, val: HeyIntRanges.empty()}
+  elsif k == 1
+    return {rng: cur, val: HeyIntRanges.unbounded()}
+  elsif k == 2
+    let r1 = Verify.next_int(cur, -500, 500)
+    return {rng: r1.rng, val: HeyIntRanges.make(r1.val, nil)}
+  elsif k == 3
+    let r2 = Verify.next_int(cur, -500, 500)
+    return {rng: r2.rng, val: HeyIntRanges.make(nil, r2.val)}
+  elsif k == 4
+    let r3 = Verify.next_int(cur, -200, 200)
+    return {rng: r3.rng, val: HeyIntRanges.make(r3.val, r3.val)}
+  elsif k == 5
+    return {rng: cur, val: HeyIntRanges.i64_range()}
+  elsif k == 6
+    let edge = Verify.next_int(cur, 0, 2)
+    if edge.val == 0
+      return {rng: edge.rng, val: HeyIntRanges.make(hir_i64_min(), hir_i64_min() + 10)}
+    elsif edge.val == 1
+      return {rng: edge.rng, val: HeyIntRanges.make(hir_i64_max() - 10, hir_i64_max())}
+    end
+    return {rng: edge.rng, val: HeyIntRanges.i32_range()}
+  end
+  let bound = size * 40 + 25
+  let r_a = Verify.next_int(cur, 0 - bound, bound)
+  let r_b = Verify.next_int(r_a.rng, 0 - bound, bound)
+  let lo = r_a.val
+  let hi = r_b.val
+  if lo > hi
+    let tmp = lo
+    set lo = hi
+    set hi = tmp
+  end
+  return {rng: r_b.rng, val: HeyIntRanges.make(lo, hi)}
+end
+
+fn int_range_shape()
+  return Verify.t_record(
+    'IntRange',
+    {
+      empty: Verify.t_bool(),
+      min: Verify.t_optional(Verify.t_int()),
+      max: Verify.t_optional(Verify.t_int())
+    },
+    true,
+    int_range_invariant,
+    gen_int_range
+  )
+end
+
+fn opt_int_range_shape()
+  return Verify.t_optional(int_range_shape())
+end
+
+fn range_sample_invariant(s)
+  return int_range_invariant(s.range) and in_range?(s.x, s.range)
+end
+
+fn gen_range_sample(rng, size)
+  let kind_pick = Verify.next_int(rng, 0, 9)
+  let cur = kind_pick.rng
+  let k = kind_pick.val
+  let r = nil
+  let x = 0
+  if k == 0
+    set r = HeyIntRanges.unbounded()
+    let rx = Verify.next_int(cur, -1000, 1000)
+    set cur = rx.rng
+    set x = rx.val
+  elsif k == 1
+    let rlo = Verify.next_int(cur, -200, 200)
+    let roff = Verify.next_int(rlo.rng, 0, 500)
+    set cur = roff.rng
+    set r = HeyIntRanges.make(rlo.val, nil)
+    set x = rlo.val + roff.val
+  elsif k == 2
+    let rhi = Verify.next_int(cur, -200, 200)
+    let roff = Verify.next_int(rhi.rng, 0, 500)
+    set cur = roff.rng
+    set r = HeyIntRanges.make(nil, rhi.val)
+    set x = rhi.val - roff.val
+  elsif k == 3
+    let rc = Verify.next_int(cur, -200, 200)
+    set cur = rc.rng
+    set r = HeyIntRanges.make(rc.val, rc.val)
+    set x = rc.val
+  elsif k == 4
+    let r_edge = Verify.next_int(cur, 0, 2)
+    set cur = r_edge.rng
+    if r_edge.val == 0
+      set r = HeyIntRanges.make(hir_i64_min(), hir_i64_min() + 5)
+      set x = hir_i64_min()
+    elsif r_edge.val == 1
+      set r = HeyIntRanges.make(hir_i64_max() - 5, hir_i64_max())
+      set x = hir_i64_max()
+    else
+      set r = HeyIntRanges.make(0 - 1000000, 1000000)
+      let rx2 = Verify.next_int(cur, 0 - 1000000, 1000000)
+      set cur = rx2.rng
+      set x = rx2.val
+    end
+  else
+    let bound = size * 50 + 20
+    let ra = Verify.next_int(cur, 0 - bound, bound)
+    let rb = Verify.next_int(ra.rng, 0 - bound, bound)
+    let lo = ra.val
+    let hi = rb.val
+    if lo > hi
+      let tmp = lo
+      set lo = hi
+      set hi = tmp
+    end
+    let rx3 = Verify.next_int(rb.rng, lo, hi)
+    set cur = rx3.rng
+    set r = HeyIntRanges.make(lo, hi)
+    set x = rx3.val
+  end
+  return {rng: cur, val: {range: r, x: x}}
+end
+
+fn range_sample_shape()
+  return Verify.t_record(
+    'RangeSample',
+    {
+      range: int_range_shape(),
+      x: Verify.t_int()
+    },
+    true,
+    range_sample_invariant,
+    gen_range_sample
+  )
+end
+
+# ---- L1 Contract Targets, Preconditions & Postconditions ----
+
+fn req_make(args)
+  let lo = args[0]
+  let hi = args[1]
+  return lo == nil or hi == nil or lo <= hi
+end
+
+fn target_make(args)
+  return HeyIntRanges.make(args[0], args[1])
+end
+
+fn ens_make(args, res)
+  return !res.empty and res.min == args[0] and res.max == args[1]
+end
+
+fn target_empty(args)
+  return HeyIntRanges.empty()
+end
+
+fn ens_empty(args, res)
+  return res.empty == true and res.min == nil and res.max == nil and HeyIntRanges.empty?(res) and !HeyIntRanges.fits_i64?(res)
+end
+
+fn target_unbounded(args)
+  return HeyIntRanges.unbounded()
+end
+
+fn ens_unbounded(args, res)
+  return res.empty == false and res.min == nil and res.max == nil and !HeyIntRanges.empty?(res) and !HeyIntRanges.fits_i64?(res)
+end
+
+fn target_fits_i64(args)
+  return HeyIntRanges.fits_i64?(args[0])
+end
+
+fn ens_fits_i64(args, res)
+  let r = args[0]
+  let expected = r != nil and !r.empty and r.min != nil and r.max != nil and r.min >= hir_i64_min() and r.max <= hir_i64_max()
+  return res == expected
+end
+
+fn target_join(args)
+  return HeyIntRanges.join(args[0], args[1])
+end
+
+fn ens_join(args, res)
+  let l = args[0]
+  let r = args[1]
+  if l == nil
+    return range_eq?(res, r)
+  elsif r == nil
+    return range_eq?(res, l)
+  elsif l.empty
+    return range_eq?(res, r)
+  elsif r.empty
+    return range_eq?(res, l)
+  end
+  if res == nil or res.empty
+    return false
+  end
+  if l.min != nil and !in_range?(l.min, res)
+    return false
+  end
+  if l.max != nil and !in_range?(l.max, res)
+    return false
+  end
+  if r.min != nil and !in_range?(r.min, res)
+    return false
+  end
+  if r.max != nil and !in_range?(r.max, res)
+    return false
+  end
+  if HeyIntRanges.fits_i64?(l) and HeyIntRanges.fits_i64?(r) and !HeyIntRanges.fits_i64?(res)
+    return false
+  end
+  return true
+end
+
+fn target_intersect(args)
+  return HeyIntRanges.intersect(args[0], args[1])
+end
+
+fn ens_intersect(args, res)
+  let l = args[0]
+  let r = args[1]
+  if l == nil
+    return range_eq?(res, r)
+  elsif r == nil
+    return range_eq?(res, l)
+  elsif l.empty or r.empty
+    return res != nil and res.empty
+  end
+  if res == nil or res.empty
+    return false
+  end
+  let strict = HeyIntRanges.intersect_strict(l, r)
+  if !strict.empty
+    return range_eq?(res, strict)
+  end
+  # Disjoint intervals clamp to singleton [lo, lo] (sound over-approximation)
+  return res.min != nil and res.max != nil and res.min == res.max
+end
+
+fn target_intersect_strict(args)
+  return HeyIntRanges.intersect_strict(args[0], args[1])
+end
+
+fn ens_intersect_strict(args, res)
+  let l = args[0]
+  let r = args[1]
+  if l == nil
+    return range_eq?(res, r)
+  elsif r == nil
+    return range_eq?(res, l)
+  elsif l.empty or r.empty
+    return res != nil and res.empty
+  end
+  let lo = l.min
+  if lo == nil or (r.min != nil and r.min > lo)
+    set lo = r.min
+  end
+  let hi = l.max
+  if hi == nil or (r.max != nil and r.max < hi)
+    set hi = r.max
+  end
+  if lo != nil and hi != nil and lo > hi
+    return res.empty == true
+  end
+  return !res.empty and res.min == lo and res.max == hi
+end
+
+fn target_negate(args)
+  return HeyIntRanges.negate(args[0])
+end
+
+fn ens_negate(args, res)
+  let r = args[0]
+  if r == nil
+    return res == nil
+  elsif r.empty
+    return res.empty == true
+  end
+  let exp_lo = nil
+  if r.max != nil
+    set exp_lo = 0 - r.max
+  end
+  let exp_hi = nil
+  if r.min != nil
+    set exp_hi = 0 - r.min
+  end
+  if res.empty or res.min != exp_lo or res.max != exp_hi
+    return false
+  end
+  if HeyIntRanges.fits_i64?(r) and r.min > hir_i64_min()
+    return HeyIntRanges.fits_i64?(res)
+  end
+  return true
+end
+
+fn target_binary(args)
+  return HeyIntRanges.binary(args[0], args[1], args[2])
+end
+
+fn ens_binary_add(args, res)
+  let l = args[1]
+  let r = args[2]
+  if l == nil or r == nil
+    return res == nil
+  elsif l.empty or r.empty
+    return res.empty == true
+  end
+  let exp_lo = nil
+  if l.min != nil and r.min != nil
+    set exp_lo = l.min + r.min
+  end
+  let exp_hi = nil
+  if l.max != nil and r.max != nil
+    set exp_hi = l.max + r.max
+  end
+  return !res.empty and res.min == exp_lo and res.max == exp_hi
+end
+
+fn ens_binary_sub(args, res)
+  let l = args[1]
+  let r = args[2]
+  if l == nil or r == nil
+    return res == nil
+  elsif l.empty or r.empty
+    return res.empty == true
+  end
+  let expected = HeyIntRanges.binary(HeyHirTypes.OP_ADD(), l, HeyIntRanges.negate(r))
+  return range_eq?(res, expected)
+end
+
+fn ens_binary_mul(args, res)
+  let l = args[1]
+  let r = args[2]
+  if l == nil or r == nil
+    return res == nil
+  elsif l.empty or r.empty
+    return res.empty == true
+  end
+  if l.min != nil and l.max != nil and r.min != nil and r.max != nil
+    let p1 = l.min * r.min
+    let p2 = l.min * r.max
+    let p3 = l.max * r.min
+    let p4 = l.max * r.max
+    return in_range?(p1, res) and in_range?(p2, res) and in_range?(p3, res) and in_range?(p4, res) and res.min <= res.max
+  end
+  return !res.empty
+end
+
+# ---- L2 Property Law Predicates ----
+
+fn law_join_lattice(args)
+  let a = args[0]
+  let b = args[1]
+  let ab = HeyIntRanges.join(a, b)
+  let ba = HeyIntRanges.join(b, a)
+  if !range_eq?(ab, ba)
+    return false
+  end
+  if !range_eq?(HeyIntRanges.join(a, a), a)
+    return false
+  end
+  if !range_eq?(HeyIntRanges.join(a, HeyIntRanges.empty()), a)
+    return false
+  end
+  if HeyIntRanges.fits_i64?(a) and HeyIntRanges.fits_i64?(b)
+    if !HeyIntRanges.fits_i64?(ab)
+      return false
+    end
+  end
+  return true
+end
+
+fn law_join_sound_gamma(args)
+  let sa = args[0]
+  let sb = args[1]
+  let joined = HeyIntRanges.join(sa.range, sb.range)
+  return in_range?(sa.x, joined) and in_range?(sb.x, joined)
+end
+
+fn law_intersect_strict_exact(args)
+  let a = args[0]
+  let b = args[1]
+  let x = args[2]
+  let inter = HeyIntRanges.intersect_strict(a, b)
+  let comm = HeyIntRanges.intersect_strict(b, a)
+  if !range_eq?(inter, comm)
+    return false
+  end
+  return in_range?(x, inter) == (in_range?(x, a) and in_range?(x, b))
+end
+
+fn law_intersect_sound_overapprox(args)
+  let sa = args[0]
+  let b = args[1]
+  let inter = HeyIntRanges.intersect(sa.range, b)
+  let strict = HeyIntRanges.intersect_strict(sa.range, b)
+  if in_range?(sa.x, b)
+    if !in_range?(sa.x, inter)
+      return false
+    end
+  end
+  if !strict.empty
+    return range_eq?(inter, strict)
+  end
+  if b.empty
+    return inter.empty
+  end
+  return !inter.empty and inter.min == inter.max
+end
+
+fn law_negate_involution_and_gamma(args)
+  let s = args[0]
+  let neg = HeyIntRanges.negate(s.range)
+  let dbl = HeyIntRanges.negate(neg)
+  if !range_eq?(dbl, s.range)
+    return false
+  end
+  if !in_range?(0 - s.x, neg)
+    return false
+  end
+  if HeyIntRanges.fits_i64?(s.range) and s.range.min > hir_i64_min()
+    if !HeyIntRanges.fits_i64?(neg)
+      return false
+    end
+  end
+  return true
+end
+
+fn law_binary_arith_sound_gamma(args)
+  let sa = args[0]
+  let sb = args[1]
+  let add_r = HeyIntRanges.binary(HeyHirTypes.OP_ADD(), sa.range, sb.range)
+  let sub_r = HeyIntRanges.binary(HeyHirTypes.OP_SUBTRACT(), sa.range, sb.range)
+  let mul_r = HeyIntRanges.binary(HeyHirTypes.OP_MULTIPLY(), sa.range, sb.range)
+  if !in_range?(sa.x + sb.x, add_r)
+    return false
+  end
+  if !in_range?(sa.x - sb.x, sub_r)
+    return false
+  end
+  if !in_range?(sa.x * sb.x, mul_r)
+    return false
+  end
+  return true
+end
+
+fn law_interval_i64_unboxing_sound(args)
+  let sa = args[0]
+  let sb = args[1]
+  let sum_r = HeyIntRanges.binary(HeyHirTypes.OP_ADD(), sa.range, sb.range)
+  let diff_r = HeyIntRanges.binary(HeyHirTypes.OP_SUBTRACT(), sa.range, sb.range)
+  let prod_r = HeyIntRanges.binary(HeyHirTypes.OP_MULTIPLY(), sa.range, sb.range)
+  if HeyIntRanges.fits_i64?(sum_r) and !fits_i64_int?(sa.x + sb.x)
+    return false
+  end
+  if HeyIntRanges.fits_i64?(diff_r) and !fits_i64_int?(sa.x - sb.x)
+    return false
+  end
+  if HeyIntRanges.fits_i64?(prod_r) and !fits_i64_int?(sa.x * sb.x)
+    return false
+  end
+  return true
+end
+
+program
+  let r_shape = int_range_shape()
+  let opt_r = opt_int_range_shape()
+  let sample_s = range_sample_shape()
+  let r_empty = HeyIntRanges.empty()
+  let r_unb = HeyIntRanges.unbounded()
+  let r_i64 = HeyIntRanges.i64_range()
+  let r_i32 = HeyIntRanges.i32_range()
+
+  let items = [
+    # ---- L1 Contracts ----
+    Verify.contract({
+      name: 'HeyIntRanges.make',
+      given: [Verify.t_optional(Verify.t_int()), Verify.t_optional(Verify.t_int())],
+      requires: req_make,
+      target: target_make,
+      returns: r_shape,
+      ensures: ens_make,
+      cases: [
+        [0, 0],
+        [-10, 10],
+        [5, nil],
+        [nil, -3],
+        [nil, nil],
+        [hir_i64_min(), hir_i64_max()]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.empty',
+      given: [],
+      target: target_empty,
+      returns: r_shape,
+      ensures: ens_empty,
+      cases: [[]]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.unbounded',
+      given: [],
+      target: target_unbounded,
+      returns: r_shape,
+      ensures: ens_unbounded,
+      cases: [[]]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.fits_i64?',
+      given: [opt_r],
+      target: target_fits_i64,
+      returns: Verify.t_bool(),
+      ensures: ens_fits_i64,
+      cases: [
+        [nil],
+        [r_empty],
+        [r_unb],
+        [HeyIntRanges.make(0, nil)],
+        [HeyIntRanges.make(nil, 0)],
+        [r_i64],
+        [r_i32],
+        [HeyIntRanges.make(-100, 100)],
+        [HeyIntRanges.make(hir_i64_min() - 1, 0)],
+        [HeyIntRanges.make(0, hir_i64_max() + 1)]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.join',
+      given: [opt_r, opt_r],
+      target: target_join,
+      returns: opt_r,
+      ensures: ens_join,
+      cases: [
+        [nil, HeyIntRanges.make(1, 5)],
+        [HeyIntRanges.make(1, 5), nil],
+        [r_empty, HeyIntRanges.make(-3, 7)],
+        [HeyIntRanges.make(-3, 7), r_empty],
+        [HeyIntRanges.make(1, 4), HeyIntRanges.make(10, 20)],
+        [HeyIntRanges.make(-5, 2), HeyIntRanges.make(0, nil)],
+        [HeyIntRanges.make(nil, 3), HeyIntRanges.make(4, 9)],
+        [r_i32, r_i64]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.intersect',
+      given: [opt_r, opt_r],
+      target: target_intersect,
+      returns: opt_r,
+      ensures: ens_intersect,
+      cases: [
+        [nil, HeyIntRanges.make(1, 5)],
+        [HeyIntRanges.make(1, 5), nil],
+        [r_empty, HeyIntRanges.make(1, 5)],
+        [HeyIntRanges.make(1, 5), r_empty],
+        [HeyIntRanges.make(0, 10), HeyIntRanges.make(5, 15)],
+        [HeyIntRanges.make(0, 3), HeyIntRanges.make(7, 10)],
+        [HeyIntRanges.make(nil, 10), HeyIntRanges.make(4, nil)],
+        [r_unb, HeyIntRanges.make(-2, 2)]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.intersect_strict',
+      given: [opt_r, opt_r],
+      target: target_intersect_strict,
+      returns: opt_r,
+      ensures: ens_intersect_strict,
+      cases: [
+        [nil, HeyIntRanges.make(1, 5)],
+        [HeyIntRanges.make(1, 5), nil],
+        [r_empty, HeyIntRanges.make(1, 5)],
+        [HeyIntRanges.make(1, 5), r_empty],
+        [HeyIntRanges.make(0, 10), HeyIntRanges.make(5, 15)],
+        [HeyIntRanges.make(0, 3), HeyIntRanges.make(7, 10)],
+        [HeyIntRanges.make(nil, 10), HeyIntRanges.make(4, nil)],
+        [HeyIntRanges.make(nil, 3), HeyIntRanges.make(4, nil)]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.negate',
+      given: [opt_r],
+      target: target_negate,
+      returns: opt_r,
+      ensures: ens_negate,
+      cases: [
+        [nil],
+        [r_empty],
+        [r_unb],
+        [HeyIntRanges.make(-5, 12)],
+        [HeyIntRanges.make(0, nil)],
+        [HeyIntRanges.make(nil, -1)],
+        [HeyIntRanges.make(hir_i64_min(), hir_i64_min())],
+        [HeyIntRanges.make(hir_i64_min() + 1, hir_i64_max())]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.binary(OP_ADD)',
+      given: [Verify.t_literal(HeyHirTypes.OP_ADD()), opt_r, opt_r],
+      target: target_binary,
+      returns: opt_r,
+      ensures: ens_binary_add,
+      cases: [
+        [HeyHirTypes.OP_ADD(), nil, HeyIntRanges.make(1, 2)],
+        [HeyHirTypes.OP_ADD(), r_empty, HeyIntRanges.make(1, 2)],
+        [HeyHirTypes.OP_ADD(), HeyIntRanges.make(-3, 4), HeyIntRanges.make(10, 20)],
+        [HeyHirTypes.OP_ADD(), HeyIntRanges.make(0, nil), HeyIntRanges.make(5, 10)],
+        [HeyHirTypes.OP_ADD(), HeyIntRanges.make(nil, 0), HeyIntRanges.make(nil, -1)],
+        [HeyHirTypes.OP_ADD(), r_unb, HeyIntRanges.make(1, 1)]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.binary(OP_SUBTRACT)',
+      given: [Verify.t_literal(HeyHirTypes.OP_SUBTRACT()), opt_r, opt_r],
+      target: target_binary,
+      returns: opt_r,
+      ensures: ens_binary_sub,
+      cases: [
+        [HeyHirTypes.OP_SUBTRACT(), HeyIntRanges.make(1, 2), nil],
+        [HeyHirTypes.OP_SUBTRACT(), HeyIntRanges.make(1, 2), r_empty],
+        [HeyHirTypes.OP_SUBTRACT(), HeyIntRanges.make(10, 20), HeyIntRanges.make(1, 5)],
+        [HeyHirTypes.OP_SUBTRACT(), HeyIntRanges.make(0, nil), HeyIntRanges.make(nil, 0)],
+        [HeyHirTypes.OP_SUBTRACT(), HeyIntRanges.make(-10, -1), HeyIntRanges.make(-5, 5)]
+      ]
+    }),
+    Verify.contract({
+      name: 'HeyIntRanges.binary(OP_MULTIPLY)',
+      given: [Verify.t_literal(HeyHirTypes.OP_MULTIPLY()), opt_r, opt_r],
+      target: target_binary,
+      returns: opt_r,
+      ensures: ens_binary_mul,
+      cases: [
+        [HeyHirTypes.OP_MULTIPLY(), nil, HeyIntRanges.make(2, 3)],
+        [HeyHirTypes.OP_MULTIPLY(), r_empty, HeyIntRanges.make(2, 3)],
+        [HeyHirTypes.OP_MULTIPLY(), HeyIntRanges.make(-3, 4), HeyIntRanges.make(-2, 5)],
+        [HeyHirTypes.OP_MULTIPLY(), HeyIntRanges.make(2, nil), HeyIntRanges.make(3, nil)],
+        [HeyHirTypes.OP_MULTIPLY(), HeyIntRanges.make(nil, -2), HeyIntRanges.make(nil, -3)],
+        [HeyHirTypes.OP_MULTIPLY(), HeyIntRanges.make(2, nil), HeyIntRanges.make(nil, -3)],
+        [HeyHirTypes.OP_MULTIPLY(), HeyIntRanges.make(nil, -2), HeyIntRanges.make(3, nil)],
+        [HeyHirTypes.OP_MULTIPLY(), r_unb, HeyIntRanges.make(-1, 1)]
+      ]
+    }),
+
+    # ---- L2 Property Laws ----
+    Verify.law({
+      name: 'join_lattice_laws',
+      given: [r_shape, r_shape],
+      expect: law_join_lattice
+    }),
+    Verify.law({
+      name: 'join_soundness_gamma',
+      given: [sample_s, sample_s],
+      expect: law_join_sound_gamma
+    }),
+    Verify.law({
+      name: 'intersect_strict_exact_gamma',
+      given: [r_shape, r_shape, Verify.t_int()],
+      expect: law_intersect_strict_exact
+    }),
+    Verify.law({
+      name: 'intersect_sound_overapprox',
+      given: [sample_s, r_shape],
+      expect: law_intersect_sound_overapprox
+    }),
+    Verify.law({
+      name: 'negate_involution_and_soundness',
+      given: [sample_s],
+      expect: law_negate_involution_and_gamma
+    }),
+    Verify.law({
+      name: 'binary_arith_soundness_gamma',
+      given: [sample_s, sample_s],
+      expect: law_binary_arith_sound_gamma
+    }),
+    Verify.law({
+      name: 'interval_i64_unboxing_sound',
+      given: [sample_s, sample_s],
+      expect: law_interval_i64_unboxing_sound
+    })
+  ]
+
+  Verify.run_suite('HeyIntRanges', items)
+end

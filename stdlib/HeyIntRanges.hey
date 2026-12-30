@@ -279,6 +279,27 @@ module HeyIntRanges
     return {empty: false, min: 0 - cap, max: cap}
   end
 
+  fn divide(left, right)
+    if left == nil or right == nil
+      return nil
+    elsif left.empty or right.empty
+      return HeyIntRanges.empty()
+    end
+    if left.min == nil or left.max == nil or right.min == nil or right.max == nil
+      return HeyIntRanges.unbounded()
+    end
+    if right.min <= 0 and right.max >= 0
+      return HeyIntRanges.unbounded()
+    end
+    let q1 = left.min / right.min
+    let q2 = left.min / right.max
+    let q3 = left.max / right.min
+    let q4 = left.max / right.max
+    let lo = hir_min_bound(hir_min_bound(q1, q2), hir_min_bound(q3, q4))
+    let hi = hir_max_bound(hir_max_bound(q1, q2), hir_max_bound(q3, q4))
+    return {empty: false, min: lo, max: hi}
+  end
+
   fn binary(op_id, left, right)
     if left == nil or right == nil
       return nil
@@ -299,6 +320,8 @@ module HeyIntRanges
       return HeyIntRanges.binary(HeyHirTypes.OP_ADD(), left, HeyIntRanges.negate(right))
     elsif op_id == HeyHirTypes.OP_MULTIPLY()
       return hir_mul_range(left, right)
+    elsif op_id == HeyHirTypes.OP_DIVIDE()
+      return HeyIntRanges.divide(left, right)
     elsif op_id >= HeyHirTypes.OP_BIT_AND() and op_id <= HeyHirTypes.OP_SHIFT_RIGHT()
       return hir_bitwise_range(op_id, left, right)
     end

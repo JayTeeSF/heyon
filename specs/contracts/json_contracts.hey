@@ -1,0 +1,513 @@
+# Sidecar L1 contracts & L2 property laws for stdlib:Json.
+# Grounded in specs 1022 (shortest roundtrip floats) & 1023 (canonical JSON stringify).
+# Target: stdlib/Json.hey (100% untouched, zero inline annotations).
+
+import 'stdlib:Verify'
+import 'stdlib:Json'
+import 'stdlib:Bytes'
+import 'stdlib:Text'
+
+# ---- Structural Predicates & Shapes ----
+
+fn valid_json_string?(s)
+  if type(s) != 'string'
+    return false
+  end
+  let buf = Bytes.from_text(s, 'utf-8')
+  return Bytes.find_byte(buf, 0, 0) < 0
+end
+
+fn pure_json_value?(v)
+  let t = type(v)
+  if t == 'nil' or t == 'boolean' or t == 'integer'
+    return true
+  elsif t == 'string'
+    return valid_json_string?(v)
+  elsif t == 'array'
+    for elem in v
+      if !pure_json_value?(elem)
+        return false
+      end
+    end
+    return true
+  elsif t == 'object'
+    for k in keys(v)
+      if !valid_json_string?(k)
+        return false
+      end
+      if !pure_json_value?(get(v, k))
+        return false
+      end
+    end
+    return true
+  end
+  return false
+end
+
+fn pure_json_object?(v)
+  return type(v) == 'object' and pure_json_value?(v)
+end
+
+fn decode_outcome_invariant(r)
+  if r.ok
+    return r.error == ''
+  end
+  return r.value == nil and len(r.error) > 0
+end
+
+fn decode_outcome_shape()
+  return Verify.t_record(
+    'DecodeOutcome',
+    {
+      ok: Verify.t_bool(),
+      value: Verify.t_any(),
+      error: Verify.t_string()
+    },
+    true,
+    decode_outcome_invariant
+  )
+end
+
+fn pure_json_shape()
+  return Verify.t_predicate('PureJson', pure_json_value?)
+end
+
+# ---- Deterministic Generators for Pure JSON, Permuted Keys, Floats, and Malformed JSON ----
+
+fn gen_json_text_token(rng)
+  let pool = [
+    '', 'alpha', 'beta', 'gamma', 'delta', 'zeta', 'a', 'b', 'c', 'm', 'z',
+    'hello world', "line1\nline2", "tab\there", 'quote"inside', "back\\slash", '0', 'key_1'
+  ]
+  let idx = Verify.next_int(rng, 0, len(pool) - 1)
+  return {rng: idx.rng, val: pool[idx.val]}
+end
+
+fn gen_json_scalar(rng)
+  let pick = Verify.next_int(rng, 0, 4)
+  let cur = pick.rng
+  if pick.val == 0
+    return {rng: cur, val: nil}
+  elsif pick.val == 1
+    let b = Verify.next_int(cur, 0, 1)
+    return {rng: b.rng, val: b.val == 0}
+  elsif pick.val == 2
+    return Verify.next_int(cur, -5000, 5000)
+  end
+  return gen_json_text_token(cur)
+end
+
+fn gen_pure_json_rec(rng, depth)
+  if depth <= 0
+    return gen_json_scalar(rng)
+  end
+  let pick = Verify.next_int(rng, 0, 5)
+  let cur = pick.rng
+  if pick.val <= 2
+    return gen_json_scalar(cur)
+  elsif pick.val == 3
+    let rlen = Verify.next_int(cur, 0, 4)
+    set cur = rlen.rng
+    let arr = []
+    let i = 0
+    while i < rlen.val
+      let ge = gen_pure_json_rec(cur, depth - 1)
+      set cur = ge.rng
+      set arr = push(arr, ge.val)
+      set i = i + 1
+    end
+    return {rng: cur, val: arr}
+  end
+  let key_pool = ['z_key', 'a_key', 'm_key', 'b_key', 'c_key', 'y_key', 'alpha', 'beta']
+  let rcnt = Verify.next_int(cur, 0, 4)
+  set cur = rcnt.rng
+  let obj = {}
+  let j = 0
+  while j < rcnt.val
+    let rk = Verify.next_int(cur, 0, len(key_pool) - 1)
+    let gv = gen_pure_json_rec(rk.rng, depth - 1)
+    set cur = gv.rng
+    set obj = put(obj, key_pool[rk.val], gv.val)
+    set j = j + 1
+  end
+  return {rng: cur, val: obj}
+end
+
+fn gen_pure_json_object(rng, size)
+  let depth = 2
+  if size < 4
+    set depth = 1
+  end
+  let key_pool = ['zebra', 'apple', 'mango', 'berry', 'cherry', 'alpha', 'omega', 'k0']
+  let rcnt = Verify.next_int(rng, 0, 5)
+  let cur = rcnt.rng
+  let obj = {}
+  let i = 0
+  while i < rcnt.val
+    let rk = Verify.next_int(cur, 0, len(key_pool) - 1)
+    let gv = gen_pure_json_rec(rk.rng, depth - 1)
+    set cur = gv.rng
+    set obj = put(obj, key_pool[rk.val], gv.val)
+    set i = i + 1
+  end
+  return {rng: cur, val: obj}
+end
+
+fn pure_json_gen_shape()
+  let leaf = Verify.t_one_of('PureJsonLeaf', [Verify.t_nil(), Verify.t_bool(), Verify.t_int(), Verify.t_string()])
+  let obj_s = Verify.t_record('PureJsonObject', {}, false, pure_json_object?, gen_pure_json_object)
+  return Verify.t_one_of(
+    'PureJsonValue',
+    [
+      Verify.t_nil(),
+      Verify.t_bool(),
+      Verify.t_int(),
+      Verify.t_string(),
+      Verify.t_array(leaf, 0, 5),
+      obj_s
+    ]
+  )
+end
+
+fn key_perm_pair_invariant(p)
+  if !pure_json_object?(p.a) or !pure_json_object?(p.b)
+    return false
+  end
+  return len(keys(p.a)) == len(keys(p.b))
+end
+
+fn gen_key_perm_pair(rng, size)
+  let klist = ['zeta', 'alpha', 'mu', 'beta', 'omega', 'delta']
+  let rcnt = Verify.next_int(rng, 2, len(klist))
+  let cur = rcnt.rng
+  let vals = []
+  let i = 0
+  while i < rcnt.val
+    let gv = gen_pure_json_rec(cur, 1)
+    set cur = gv.rng
+    set vals = push(vals, gv.val)
+    set i = i + 1
+  end
+  # Build object A in forward key order and object B in reverse key order (with nested reversed object)
+  let obj_a = {}
+  let j = 0
+  while j < rcnt.val
+    set obj_a = put(obj_a, klist[j], vals[j])
+    set j = j + 1
+  end
+  set obj_a = put(obj_a, 'nested', {z: 1, a: 2, m: 3})
+
+  let obj_b = {}
+  set obj_b = put(obj_b, 'nested', {m: 3, a: 2, z: 1})
+  let k = rcnt.val - 1
+  while k >= 0
+    set obj_b = put(obj_b, klist[k], vals[k])
+    set k = k - 1
+  end
+  return {rng: cur, val: {a: obj_a, b: obj_b}}
+end
+
+fn key_perm_pair_shape()
+  return Verify.t_record(
+    'KeyPermPair',
+    {a: Verify.t_any(), b: Verify.t_any()},
+    true,
+    key_perm_pair_invariant,
+    gen_key_perm_pair
+  )
+end
+
+fn finite_float_box_invariant(box)
+  let f = box.val
+  return type(f) == 'float' and f == f and (f - f) == 0.0
+end
+
+fn gen_finite_float_box(rng, size)
+  let specials = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 0.1, 0.25, 3.141592653589793, -1e-6, 1e12, 123456.789]
+  let pick = Verify.next_int(rng, 0, len(specials) + 5)
+  let cur = pick.rng
+  if pick.val < len(specials)
+    return {rng: cur, val: {val: specials[pick.val]}}
+  end
+  let num = Verify.next_int(cur, -50000, 50000)
+  let den = Verify.next_int(num.rng, 1, 1000)
+  return {rng: den.rng, val: {val: to_f(num.val) / to_f(den.val)}}
+end
+
+fn finite_float_box_shape()
+  return Verify.t_record(
+    'FiniteFloatBox',
+    {val: Verify.t_any()},
+    true,
+    finite_float_box_invariant,
+    gen_finite_float_box
+  )
+end
+
+fn gen_malformed_json_box(rng, size)
+  let bad_samples = [
+    '',
+    '   ',
+    '{',
+    '}',
+    '[',
+    ']',
+    '[1, 2',
+    '{"a": 1',
+    '{"a":}',
+    '{"a" 1}',
+    '{"a": 1 "b": 2}',
+    '"unterminated',
+    '"bad\\qescape"',
+    '"bad\\u12zz"',
+    '"lone\\uD800surrogate"',
+    'tru',
+    'fals',
+    'nul',
+    '123 extra',
+    '01',
+    '-',
+    '1.',
+    '1e',
+    '[,1]',
+    '{:1}'
+  ]
+  let pick = Verify.next_int(rng, 0, len(bad_samples) - 1)
+  return {rng: pick.rng, val: {text: bad_samples[pick.val]}}
+end
+
+fn malformed_json_box_shape()
+  return Verify.t_record(
+    'MalformedJsonBox',
+    {text: Verify.t_string()},
+    true,
+    nil,
+    gen_malformed_json_box
+  )
+end
+
+# ---- L1 Contract Targets, Preconditions & Postconditions ----
+
+fn target_encode(args)
+  return Json.encode(args[0])
+end
+
+fn ens_encode(args, encoded)
+  let dec = Json.decode_result(encoded)
+  return dec.ok and dec.value == args[0]
+end
+
+fn target_encode_canonical(args)
+  return Json.encode_canonical(args[0])
+end
+
+fn ens_encode_canonical(args, encoded)
+  let dec = Json.decode_result(encoded)
+  if !dec.ok or dec.value != args[0]
+    return false
+  end
+  return Json.encode_canonical(dec.value) == encoded
+end
+
+fn target_decode_result(args)
+  return Json.decode_result(args[0])
+end
+
+fn ens_decode_result(args, res)
+  let inp = args[0]
+  if type(inp) != 'string'
+    return !res.ok and res.value == nil and res.error == 'JSON text must be a string'
+  end
+  if res.ok
+    return res.error == ''
+  end
+  return res.value == nil and len(res.error) > 0
+end
+
+fn req_decode_valid(args)
+  return Json.decode_result(args[0]).ok
+end
+
+fn target_decode(args)
+  return Json.decode(args[0])
+end
+
+fn ens_decode(args, val)
+  let res = Json.decode_result(args[0])
+  return res.ok and val == res.value
+end
+
+# ---- L2 Property Law Predicates ----
+
+fn law_pure_json_encode_decode_roundtrip(args)
+  let v = args[0]
+  let encoded = Json.encode(v)
+  let dec = Json.decode_result(encoded)
+  if !dec.ok or dec.value != v
+    return false
+  end
+  return Json.decode(encoded) == v
+end
+
+fn law_canonical_pure_roundtrip_idempotent(args)
+  let v = args[0]
+  let c1 = Json.encode_canonical(v)
+  let dec = Json.decode_result(c1)
+  if !dec.ok or dec.value != v
+    return false
+  end
+  return Json.encode_canonical(dec.value) == c1
+end
+
+fn law_canonical_key_order_invariant(args)
+  let pair = args[0]
+  let ca = Json.encode_canonical(pair.a)
+  let cb = Json.encode_canonical(pair.b)
+  if ca != cb
+    return false
+  end
+  # Verify canonical nested object has sorted keys {"a":2,"m":3,"z":1}
+  return Text.contains?(ca, '"nested":{"a":2,"m":3,"z":1}')
+end
+
+fn law_finite_float_shortest_roundtrip(args)
+  let f = args[0].val
+  let encoded = Json.encode_canonical(f)
+  let dec = Json.decode_result(encoded)
+  if !dec.ok or type(dec.value) != 'float'
+    return false
+  end
+  # Canonical text equality preserves -0.0 vs 0.0 distinction per specs 1022/1023
+  return Json.encode_canonical(dec.value) == encoded
+end
+
+fn law_malformed_json_returns_error(args)
+  let res = Json.decode_result(args[0].text)
+  let shape_chk = Verify.check_shape(decode_outcome_shape(), res)
+  return shape_chk.ok and !res.ok and res.value == nil and len(res.error) > 0
+end
+
+program
+  let pjson = pure_json_shape()
+  let outcome_s = decode_outcome_shape()
+  let gen_pjson = pure_json_gen_shape()
+
+  let items = [
+    # ---- L1 Contracts ----
+    Verify.contract({
+      name: 'Json.encode',
+      given: [pjson],
+      target: target_encode,
+      returns: Verify.t_string_nonempty(),
+      ensures: ens_encode,
+      cases: [
+        [nil],
+        [true],
+        [false],
+        [0],
+        [-42],
+        [9007199254740991],
+        [''],
+        ["hello\n\"world\"\\slash\t"],
+        [[]],
+        [[1, 'two', true, nil, {k: [3, 4]}]],
+        [{}],
+        [{b: 1, a: 2}]
+      ]
+    }),
+    Verify.contract({
+      name: 'Json.encode_canonical',
+      given: [pjson],
+      target: target_encode_canonical,
+      returns: Verify.t_string_nonempty(),
+      ensures: ens_encode_canonical,
+      cases: [
+        [nil],
+        [true],
+        [false],
+        [0],
+        [-999],
+        ['canonical'],
+        [{z: 1, a: 2, m: 3}],
+        [{b: {y: 1, x: 2}, a: [true, nil, 'ok']}],
+        [[]]
+      ]
+    }),
+    Verify.contract({
+      name: 'Json.decode_result',
+      given: [Verify.t_any()],
+      target: target_decode_result,
+      returns: outcome_s,
+      ensures: ens_decode_result,
+      cases: [
+        ['null'],
+        ['true'],
+        ['false'],
+        ['42'],
+        ['-0.5'],
+        ['"hi\\n\\u0041"'],
+        ['[1, 2, 3]'],
+        ['{"a": 1, "b": [true, null]}'],
+        [''],
+        ['{'],
+        ['[1, 2'],
+        ['"unterminated'],
+        ['{"a":}'],
+        ['123 trailing'],
+        ['nul'],
+        [123],
+        [nil],
+        [true],
+        [[]]
+      ]
+    }),
+    Verify.contract({
+      name: 'Json.decode',
+      given: [Verify.t_string()],
+      requires: req_decode_valid,
+      target: target_decode,
+      returns: Verify.t_any(),
+      ensures: ens_decode,
+      cases: [
+        ['null'],
+        ['true'],
+        ['false'],
+        ['0'],
+        ['-12345'],
+        ['"escaped\\t\\"ok\\""'],
+        ['[]'],
+        ['[1, "a", null, false]'],
+        ['{"a":1,"b":{"c":2}}']
+      ]
+    }),
+
+    # ---- L2 Property Laws ----
+    Verify.law({
+      name: 'pure_json_encode_decode_roundtrip',
+      given: [gen_pjson],
+      expect: law_pure_json_encode_decode_roundtrip
+    }),
+    Verify.law({
+      name: 'canonical_json_pure_roundtrip_and_idempotence',
+      given: [gen_pjson],
+      expect: law_canonical_pure_roundtrip_idempotent
+    }),
+    Verify.law({
+      name: 'canonical_json_key_order_invariant',
+      given: [key_perm_pair_shape()],
+      expect: law_canonical_key_order_invariant
+    }),
+    Verify.law({
+      name: 'finite_float_shortest_roundtrip_spec1022',
+      given: [finite_float_box_shape()],
+      expect: law_finite_float_shortest_roundtrip
+    }),
+    Verify.law({
+      name: 'malformed_json_returns_error_outcome',
+      given: [malformed_json_box_shape()],
+      expect: law_malformed_json_returns_error
+    })
+  ]
+
+  Verify.run_suite('Json', items)
+end
