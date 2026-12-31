@@ -2,7 +2,6 @@
 def need(ok,message);raise message unless ok;end
 def operations(fn);fn.fetch('blocks').flat_map{|block|block.fetch('operations')};end
 def runtime_ops(fn,name);operations(fn).select{|op|mir_effective_runtime(op.fetch('attributes').fetch('physical'))==name};end
-def opcode_ops(fn,name);pid=mir_pop_id(name);operations(fn).select{|op|ph=op.fetch('attributes').fetch('physical');pid>0 ? ph['pop_id']==pid : ph['opcode']==name};end
 def verify_physical(module_ir)
   need(module_ir['physical_planned']==true && module_ir['ownership_planned']==false && module_ir['executable_verified']==false,'physical selection must not pretend ownership or execution is verified')
   scopes=module_ir.fetch('scopes')

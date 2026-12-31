@@ -1,5 +1,5 @@
 # Heyon Concurrency Verification CLI (Phase 4 / L4):
-#   - Bounded explicit-state BFS model checking (`--jobs`)
+#   - Bounded explicit-state BFS model checking (`--jobs`, `--lock-order`)
 #   - Deterministic seeded scheduler & fault-injection simulation (`--simulate --seed N --steps N`)
 #   - Execution trace validation against the protocol spec (`--validate-trace FILE`)
 #   - Negative-control self-verification (`--negative-control`)
@@ -23,9 +23,10 @@ private fn pc_help()
 
     Modes:
       --jobs                  Run bounded explicit-state BFS model checker on the Flagship Jobs Protocol
+      --lock-order            Run exhaustive BFS model checker on the Two-Resource Lock-Ordering Protocol
       --simulate              Run deterministic seeded fault-injection simulator & validate its trace
       --validate-trace FILE   Validate a recorded JSON trace file against the Flagship Jobs Protocol
-      --negative-control      Verify broken protocol falsification, seeded replay, & tampered-trace rejection
+      --negative-control      Verify broken protocol & deadlock falsification, seeded replay, & tampered-trace rejection
 
     Options:
       --seed N                Deterministic PRNG seed for simulator (default: 20261229)
@@ -512,6 +513,225 @@ private fn build_jobs_protocol_spec(broken, max_states, max_depth)
   }
 end
 
+# ---- Two-Resource Lock-Ordering Protocol (BMC004 Deadlock Model Checker) ----
+
+private fn lock_order_init_state()
+  return {
+    lock_a: 'free',
+    lock_b: 'free',
+    w1: 'idle',
+    w2: 'idle'
+  }
+end
+
+private fn lock_order_is_terminal(s)
+  return s.w1 == 'done' and s.w2 == 'done' and s.lock_a == 'free' and s.lock_b == 'free'
+end
+
+# Worker 1: always acquires A then B, releases B then A
+private fn lo_w1_can_acq_a(s)
+  return s.w1 == 'idle' and s.lock_a == 'free'
+end
+
+private fn lo_w1_step_acq_a(s)
+  return {...s, lock_a: 'w1', w1: 'hold_a'}
+end
+
+private fn lo_w1_can_acq_b(s)
+  return s.w1 == 'hold_a' and s.lock_b == 'free'
+end
+
+private fn lo_w1_step_acq_b(s)
+  return {...s, lock_b: 'w1', w1: 'hold_ab'}
+end
+
+private fn lo_w1_can_rel_b(s)
+  return s.w1 == 'hold_ab' and s.lock_b == 'w1'
+end
+
+private fn lo_w1_step_rel_b(s)
+  return {...s, lock_b: 'free', w1: 'releasing_a'}
+end
+
+private fn lo_w1_can_rel_a(s)
+  return s.w1 == 'releasing_a' and s.lock_a == 'w1'
+end
+
+private fn lo_w1_step_rel_a(s)
+  return {...s, lock_a: 'free', w1: 'done'}
+end
+
+# Worker 2 (canonical safe order): acquires A then B, releases B then A
+private fn lo_w2_safe_can_acq_a(s)
+  return s.w2 == 'idle' and s.lock_a == 'free'
+end
+
+private fn lo_w2_safe_step_acq_a(s)
+  return {...s, lock_a: 'w2', w2: 'hold_a'}
+end
+
+private fn lo_w2_safe_can_acq_b(s)
+  return s.w2 == 'hold_a' and s.lock_b == 'free'
+end
+
+private fn lo_w2_safe_step_acq_b(s)
+  return {...s, lock_b: 'w2', w2: 'hold_ab'}
+end
+
+private fn lo_w2_safe_can_rel_b(s)
+  return s.w2 == 'hold_ab' and s.lock_b == 'w2'
+end
+
+private fn lo_w2_safe_step_rel_b(s)
+  return {...s, lock_b: 'free', w2: 'releasing_a'}
+end
+
+private fn lo_w2_safe_can_rel_a(s)
+  return s.w2 == 'releasing_a' and s.lock_a == 'w2'
+end
+
+private fn lo_w2_safe_step_rel_a(s)
+  return {...s, lock_a: 'free', w2: 'done'}
+end
+
+# Worker 2 (inverted deadlock order): acquires B then A, releases A then B
+private fn lo_w2_broken_can_acq_b(s)
+  return s.w2 == 'idle' and s.lock_b == 'free'
+end
+
+private fn lo_w2_broken_step_acq_b(s)
+  return {...s, lock_b: 'w2', w2: 'hold_b'}
+end
+
+private fn lo_w2_broken_can_acq_a(s)
+  return s.w2 == 'hold_b' and s.lock_a == 'free'
+end
+
+private fn lo_w2_broken_step_acq_a(s)
+  return {...s, lock_a: 'w2', w2: 'hold_ab'}
+end
+
+private fn lo_w2_broken_can_rel_a(s)
+  return s.w2 == 'hold_ab' and s.lock_a == 'w2'
+end
+
+private fn lo_w2_broken_step_rel_a(s)
+  return {...s, lock_a: 'free', w2: 'releasing_b'}
+end
+
+private fn lo_w2_broken_can_rel_b(s)
+  return s.w2 == 'releasing_b' and s.lock_b == 'w2'
+end
+
+private fn lo_w2_broken_step_rel_b(s)
+  return {...s, lock_b: 'free', w2: 'done'}
+end
+
+private fn lock_order_has_enabled_action?(s, broken)
+  if lo_w1_can_acq_a(s) or lo_w1_can_acq_b(s) or lo_w1_can_rel_b(s) or lo_w1_can_rel_a(s)
+    return true
+  end
+  if broken
+    return lo_w2_broken_can_acq_b(s) or lo_w2_broken_can_acq_a(s) or lo_w2_broken_can_rel_a(s) or lo_w2_broken_can_rel_b(s)
+  end
+  return lo_w2_safe_can_acq_a(s) or lo_w2_safe_can_acq_b(s) or lo_w2_safe_can_rel_b(s) or lo_w2_safe_can_rel_a(s)
+end
+
+private fn inv_lock_mutual_exclusion(s)
+  let w1_a = s.w1 == 'hold_a' or s.w1 == 'hold_ab' or s.w1 == 'releasing_a'
+  let w1_b = s.w1 == 'hold_ab'
+  let w2_a = s.w2 == 'hold_a' or s.w2 == 'hold_ab' or s.w2 == 'releasing_a'
+  let w2_b = s.w2 == 'hold_b' or s.w2 == 'hold_ab' or s.w2 == 'releasing_b'
+  if w1_a and w2_a
+    return {ok: false, reason: 'mutual exclusion violated on lock_a: both w1 and w2 hold lock_a'}
+  end
+  if w1_b and w2_b
+    return {ok: false, reason: 'mutual exclusion violated on lock_b: both w1 and w2 hold lock_b'}
+  end
+  let exp_a = 'free'
+  if w1_a
+    set exp_a = 'w1'
+  elsif w2_a
+    set exp_a = 'w2'
+  end
+  if s.lock_a != exp_a
+    return {ok: false, reason: 'inconsistent lock_a ownership: expected ' + exp_a + ', got ' + s.lock_a}
+  end
+  let exp_b = 'free'
+  if w1_b
+    set exp_b = 'w1'
+  elsif w2_b
+    set exp_b = 'w2'
+  end
+  if s.lock_b != exp_b
+    return {ok: false, reason: 'inconsistent lock_b ownership: expected ' + exp_b + ', got ' + s.lock_b}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_lock_no_deadlock_impl(s, broken)
+  if lock_order_is_terminal(s)
+    return {ok: true, reason: ''}
+  end
+  if s.w1 == 'hold_a' and s.w2 == 'hold_b' and s.lock_a == 'w1' and s.lock_b == 'w2'
+    return {ok: false, reason: 'deadlock: circular lock wait (w1 holds lock_a waiting for lock_b; w2 holds lock_b waiting for lock_a)'}
+  end
+  if !lock_order_has_enabled_action?(s, broken)
+    return {ok: false, reason: 'deadlock: non-terminal state has 0 enabled actions (w1=' + s.w1 + ', w2=' + s.w2 + ', lock_a=' + s.lock_a + ', lock_b=' + s.lock_b + ')'}
+  end
+  return {ok: true, reason: ''}
+end
+
+private fn inv_lock_no_deadlock_safe(s)
+  return inv_lock_no_deadlock_impl(s, false)
+end
+
+private fn inv_lock_no_deadlock_broken(s)
+  return inv_lock_no_deadlock_impl(s, true)
+end
+
+private fn build_lock_order_protocol_spec(broken, max_states, max_depth)
+  let pname = 'two-resource-lock-order-v1'
+  let actions = [
+    HeyProtocol.action('w1_acquire_a', lo_w1_can_acq_a, lo_w1_step_acq_a, 10),
+    HeyProtocol.action('w1_acquire_b', lo_w1_can_acq_b, lo_w1_step_acq_b, 10),
+    HeyProtocol.action('w1_release_b', lo_w1_can_rel_b, lo_w1_step_rel_b, 10),
+    HeyProtocol.action('w1_release_a', lo_w1_can_rel_a, lo_w1_step_rel_a, 10),
+    HeyProtocol.action('w2_acquire_a', lo_w2_safe_can_acq_a, lo_w2_safe_step_acq_a, 10),
+    HeyProtocol.action('w2_acquire_b', lo_w2_safe_can_acq_b, lo_w2_safe_step_acq_b, 10),
+    HeyProtocol.action('w2_release_b', lo_w2_safe_can_rel_b, lo_w2_safe_step_rel_b, 10),
+    HeyProtocol.action('w2_release_a', lo_w2_safe_can_rel_a, lo_w2_safe_step_rel_a, 10)
+  ]
+  let no_dl_fn = inv_lock_no_deadlock_safe
+  if broken
+    set pname = 'two-resource-lock-order-broken-v1'
+    set actions = [
+      HeyProtocol.action('w1_acquire_a', lo_w1_can_acq_a, lo_w1_step_acq_a, 10),
+      HeyProtocol.action('w1_acquire_b', lo_w1_can_acq_b, lo_w1_step_acq_b, 10),
+      HeyProtocol.action('w1_release_b', lo_w1_can_rel_b, lo_w1_step_rel_b, 10),
+      HeyProtocol.action('w1_release_a', lo_w1_can_rel_a, lo_w1_step_rel_a, 10),
+      HeyProtocol.action('w2_acquire_b', lo_w2_broken_can_acq_b, lo_w2_broken_step_acq_b, 10),
+      HeyProtocol.action('w2_acquire_a', lo_w2_broken_can_acq_a, lo_w2_broken_step_acq_a, 10),
+      HeyProtocol.action('w2_release_a', lo_w2_broken_can_rel_a, lo_w2_broken_step_rel_a, 10),
+      HeyProtocol.action('w2_release_b', lo_w2_broken_can_rel_b, lo_w2_broken_step_rel_b, 10)
+    ]
+    set no_dl_fn = inv_lock_no_deadlock_broken
+  end
+  return {
+    name: pname,
+    init_state: lock_order_init_state(),
+    terminal_states: lock_order_is_terminal,
+    max_states: max_states,
+    max_depth: max_depth,
+    actions: actions,
+    invariants: [
+      HeyProtocol.invariant('mutual_exclusion', inv_lock_mutual_exclusion, 'lock_a and lock_b ownership matches worker lock states with mutual exclusion'),
+      HeyProtocol.invariant('no_deadlock', no_dl_fn, 'every reachable non-terminal state has at least one enabled transition (zero circular lock waits)')
+    ],
+    transition_invariants: []
+  }
+end
+
 # ---- Negative Control Suite ----
 
 private fn build_tampered_dead_letter_trace()
@@ -570,7 +790,12 @@ private fn run_negative_control(seed, steps, max_states, max_depth)
   let tv_tampered = HeyProtocol.validate_trace(safe_spec, tampered)
   let tv_ok = tv_tampered.valid == false and tv_tampered.status == 'invalid' and tv_tampered.violated_invariant == 'dead_letter_terminal'
 
-  let all_ok = mc_ok and sim_ok and tv_ok
+  # 4. Two-resource inverted lock-order protocol MUST falsify no_deadlock with minimal witness
+  let broken_lock_spec = build_lock_order_protocol_spec(true, max_states, max_depth)
+  let mc_lock_broken = HeyProtocol.model_check(broken_lock_spec)
+  let lock_nc_ok = mc_lock_broken.status == 'falsified' and mc_lock_broken.violated_invariant == 'no_deadlock' and len(mc_lock_broken.trace) >= 2 and mc_lock_broken.counterexample_depth == 2
+
+  let all_ok = mc_ok and sim_ok and tv_ok and lock_nc_ok
   let nc_status = 'passed'
   if !all_ok
     set nc_status = 'failed'
@@ -607,6 +832,17 @@ private fn run_negative_control(seed, steps, max_states, max_depth)
       action: tv_tampered.action,
       violated_invariant: tv_tampered.violated_invariant,
       reason: tv_tampered.reason
+    },
+    broken_lock_order_deadlock: {
+      detected: lock_nc_ok,
+      status: mc_lock_broken.status,
+      violated_invariant: mc_lock_broken.violated_invariant,
+      violation_reason: mc_lock_broken.violation_reason,
+      states_explored: mc_lock_broken.states_explored,
+      transitions_explored: mc_lock_broken.transitions_explored,
+      counterexample_depth: mc_lock_broken.counterexample_depth,
+      trace_sha256: mc_lock_broken.trace_sha256,
+      trace: mc_lock_broken.trace
     }
   }
 end
@@ -642,6 +878,7 @@ program
   end
 
   let run_jobs = false
+  let run_lock_order = false
   let run_sim = false
   let run_nc = false
   let validate_path = ''
@@ -661,6 +898,9 @@ program
       return
     elsif tok == '--jobs'
       set run_jobs = true
+      set i = i + 1
+    elsif tok == '--lock-order'
+      set run_lock_order = true
       set i = i + 1
     elsif tok == '--simulate'
       set run_sim = true
@@ -698,12 +938,14 @@ program
     end
   end
 
-  if !run_jobs and !run_sim and !run_nc and len(validate_path) == 0
+  if !run_jobs and !run_lock_order and !run_sim and !run_nc and len(validate_path) == 0
     set run_jobs = true
   end
 
   let safe_spec = build_jobs_protocol_spec(false, max_states, max_depth)
+  let safe_lock_spec = build_lock_order_protocol_spec(false, max_states, max_depth)
   let mc_res = nil
+  let lo_res = nil
   let sim_res = nil
   let tv_res = nil
   let nc_res = nil
@@ -712,6 +954,23 @@ program
   if run_jobs
     set mc_res = HeyProtocol.model_check(safe_spec)
     if mc_res.status != 'checked_bounded'
+      set failed = true
+    end
+  end
+
+  if run_lock_order
+    let lo_raw = HeyProtocol.model_check(safe_lock_spec)
+    let lo_exhaustive = has?(lo_raw, 'exhausted') and lo_raw.exhausted == true
+    let lo_deadlocks = 0
+    if lo_raw.status == 'falsified' and lo_raw.violated_invariant == 'no_deadlock'
+      set lo_deadlocks = 1
+    end
+    set lo_res = {
+      ...lo_raw,
+      exhaustive: lo_exhaustive,
+      deadlocks: lo_deadlocks
+    }
+    if lo_res.status != 'checked_bounded' or !lo_exhaustive or lo_deadlocks != 0
       set failed = true
     end
   end
@@ -763,30 +1022,43 @@ program
   let overall_status = 'passed'
   if failed
     set overall_status = 'failed'
-    if (mc_res != nil and mc_res.status == 'falsified') or (sim_res != nil and sim_res.status == 'falsified')
+    if (mc_res != nil and mc_res.status == 'falsified') or (sim_res != nil and sim_res.status == 'falsified') or (lo_res != nil and lo_res.status == 'falsified')
       set overall_status = 'falsified'
     end
-  elsif mc_res != nil
+  elsif mc_res != nil or lo_res != nil
     set overall_status = 'checked_bounded'
+  end
+
+  let lock_order_only = run_lock_order and !run_jobs and !run_sim and !run_nc and len(validate_path) == 0
+  let receipt_protocol = safe_spec.name
+  let receipt_props = [
+    'idempotent_retry_single_effect',
+    'no_lost_receipt',
+    'dead_letter_terminal',
+    'supervision_preserves_invariant'
+  ]
+  if lock_order_only
+    set receipt_protocol = safe_lock_spec.name
+    set receipt_props = ['mutual_exclusion', 'no_deadlock']
+  elsif lo_res != nil
+    set receipt_props = push(push(receipt_props, 'mutual_exclusion'), 'no_deadlock')
   end
 
   let receipt = {
     schema: 'heyon-verify-receipt-v1',
     level: 'L4-concurrency',
     heyon_version: Version.current(),
-    protocol: safe_spec.name,
+    protocol: receipt_protocol,
     status: overall_status,
     seed: seed,
     steps: steps,
-    properties: [
-      'idempotent_retry_single_effect',
-      'no_lost_receipt',
-      'dead_letter_terminal',
-      'supervision_preserves_invariant'
-    ]
+    properties: receipt_props
   }
   if mc_res != nil
     set receipt = put(receipt, 'model_check', mc_res)
+  end
+  if lo_res != nil
+    set receipt = put(receipt, 'lock_order', lo_res)
   end
   if sim_res != nil
     set receipt = put(receipt, 'simulation', sim_res)
@@ -805,12 +1077,19 @@ program
   if as_json
     says Json.encode(receipt)
   else
-    says 'heyon verify protocol (L4-concurrency): ' + overall_status + ' | protocol=' + safe_spec.name
+    says 'heyon verify protocol (L4-concurrency): ' + overall_status + ' | protocol=' + receipt_protocol
     if mc_res != nil
       if mc_res.status == 'checked_bounded'
         says '  MODEL CHECK: checked_bounded (exhausted=' + to_s(mc_res.exhausted) + ', states=' + to_s(mc_res.states_explored) + ', transitions=' + to_s(mc_res.transitions_explored) + ', max_depth=' + to_s(mc_res.max_depth_reached) + ', terminal_states=' + to_s(mc_res.terminal_states_reached) + ')'
       else
         says '  MODEL CHECK: FALSIFIED invariant=' + mc_res.violated_invariant + ' depth=' + to_s(mc_res.counterexample_depth) + ' trace=' + pc_format_actions_summary(mc_res.trace)
+      end
+    end
+    if lo_res != nil
+      if lo_res.status == 'checked_bounded'
+        says '  LOCK ORDER: checked_bounded (exhaustive=' + to_s(lo_res.exhaustive) + ', deadlocks=' + to_s(lo_res.deadlocks) + ', states=' + to_s(lo_res.states_explored) + ', transitions=' + to_s(lo_res.transitions_explored) + ', max_depth=' + to_s(lo_res.max_depth_reached) + ', terminal_states=' + to_s(lo_res.terminal_states_reached) + ')'
+      else
+        says '  LOCK ORDER: FALSIFIED invariant=' + lo_res.violated_invariant + ' depth=' + to_s(lo_res.counterexample_depth) + ' trace=' + pc_format_actions_summary(lo_res.trace)
       end
     end
     if sim_res != nil
@@ -828,6 +1107,7 @@ program
       says '    - broken model check: detected=' + to_s(nc_res.broken_model_check.detected) + ' invariant=' + nc_res.broken_model_check.violated_invariant + ' depth=' + to_s(nc_res.broken_model_check.counterexample_depth) + ' trace=' + pc_format_actions_summary(nc_res.broken_model_check.trace)
       says '    - broken simulation replay: detected=' + to_s(nc_res.broken_simulation_replay.detected) + ' seed=' + to_s(nc_res.broken_simulation_replay.seed) + ' steps=' + to_s(nc_res.broken_simulation_replay.steps_executed) + ' replay_identical=' + to_s(nc_res.broken_simulation_replay.replay_identical) + ' trace_sha256=' + nc_res.broken_simulation_replay.trace_sha256
       says '    - tampered trace rejection: detected=' + to_s(nc_res.tampered_trace_rejection.detected) + ' step=' + to_s(nc_res.tampered_trace_rejection.failed_step) + ' invariant=' + nc_res.tampered_trace_rejection.violated_invariant + ' reason=' + nc_res.tampered_trace_rejection.reason
+      says '    - broken lock-order deadlock: detected=' + to_s(nc_res.broken_lock_order_deadlock.detected) + ' invariant=' + nc_res.broken_lock_order_deadlock.violated_invariant + ' depth=' + to_s(nc_res.broken_lock_order_deadlock.counterexample_depth) + ' trace=' + pc_format_actions_summary(nc_res.broken_lock_order_deadlock.trace)
     end
   end
 

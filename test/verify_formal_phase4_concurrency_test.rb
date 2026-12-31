@@ -12,14 +12,24 @@ class VerifyFormalPhase4ConcurrencyTest < Minitest::Test
       WORKTREE
     elsif File.file?(File.join(File.expand_path('../..', WORKTREE), 'build/hey-full'))
       File.expand_path('../..', WORKTREE)
+    elsif File.file?(File.expand_path('~/.heyon/libexec/hey/hey-full'))
+      File.expand_path('~/.heyon')
     else
       WORKTREE
     end
 
   HEY_ROOT = ENV.fetch('HEY_ROOT', DEFAULT_HEY_ROOT)
   HEY_STDLIB_PATH = ENV.fetch('HEY_STDLIB_PATH', File.join(WORKTREE, 'stdlib'))
-  HEY_PIPELINE_BIN = ENV.fetch('HEY_PIPELINE_BIN', File.join(HEY_ROOT, 'build/hey-selfc-pipeline-product'))
-  HEY_RUN_FULL = ENV.fetch('HEY_RUN_FULL', File.join(HEY_ROOT, 'build/hey-full'))
+  DEFAULT_PIPELINE_BIN = [
+    File.join(HEY_ROOT, 'build/hey-selfc-pipeline-product'),
+    File.expand_path('~/.heyon/libexec/hey/hey-selfc-pipeline')
+  ].find { |p| File.file?(p) } || File.join(HEY_ROOT, 'build/hey-selfc-pipeline-product')
+  DEFAULT_RUN_FULL = [
+    File.join(HEY_ROOT, 'build/hey-full'),
+    File.expand_path('~/.heyon/libexec/hey/hey-full')
+  ].find { |p| File.file?(p) } || File.join(HEY_ROOT, 'build/hey-full')
+  HEY_PIPELINE_BIN = ENV.fetch('HEY_PIPELINE_BIN', DEFAULT_PIPELINE_BIN)
+  HEY_RUN_FULL = ENV.fetch('HEY_RUN_FULL', DEFAULT_RUN_FULL)
   TOOL_PATH = File.join(WORKTREE, 'tools/hey_protocol_check.hey')
 
   REQUIRED_PROPERTIES = %w[
@@ -208,7 +218,53 @@ class VerifyFormalPhase4ConcurrencyTest < Minitest::Test
       assert_equal 'invalid', tv_b['status']
       assert_equal 'dead_letter_terminal', tv_b['violated_invariant']
 
+      # 4. Two-resource inverted lock-order protocol falsifies no_deadlock with minimal witness length 2
+      lo_b = nc.fetch('broken_lock_order_deadlock')
+      assert_equal true, lo_b['detected']
+      assert_equal 'falsified', lo_b['status']
+      assert_equal 'no_deadlock', lo_b['violated_invariant']
+      assert_equal 2, lo_b['counterexample_depth']
+      assert_equal 2, lo_b['trace'].length - 1
+      assert_equal %w[INIT w1_acquire_a w2_acquire_b], lo_b['trace'].map { |e| e['action'] }
+      assert_match(/\A[0-9a-f]{64}\z/, lo_b['trace_sha256'])
+
       assert File.file?(receipt_file)
+    end
+  end
+
+  def test_lock_order_exhaustive_deadlock_free_model_check
+    Dir.mktmpdir('hey-l4-lock-order-') do |dir|
+      receipt_file = File.join(dir, 'l4_lock_order_receipt.json')
+      stdout, stderr, status = run_protocol_check('--lock-order', '--json', '--receipt', receipt_file)
+      assert_equal 0, status.exitstatus, "lock-order model check failed: #{stderr}\n#{stdout}"
+
+      doc = JSON.parse(stdout)
+      assert_equal 'heyon-verify-receipt-v1', doc['schema']
+      assert_equal 'L4-concurrency', doc['level']
+      assert_equal 'checked_bounded', doc['status']
+      assert_equal 'two-resource-lock-order-v1', doc['protocol']
+      assert_equal %w[mutual_exclusion no_deadlock], doc['properties']
+
+      lo = doc.fetch('lock_order')
+      assert_equal 'checked_bounded', lo['status']
+      assert_equal true, lo['exhaustive'], 'two-resource lock-order state space must be exhaustively explored'
+      assert_equal true, lo['exhausted']
+      assert_equal 0, lo['deadlocks']
+      assert_operator lo['states_explored'], :>=, 10
+      assert_operator lo['transitions_explored'], :>=, 10
+      assert_operator lo['terminal_states_reached'], :>, 0
+      assert_includes lo['invariants_checked'], 'mutual_exclusion'
+      assert_includes lo['invariants_checked'], 'no_deadlock'
+
+      assert File.file?(receipt_file), 'lock-order receipt file should be written'
+      file_doc = JSON.parse(File.read(receipt_file))
+      assert_equal doc['lock_order']['states_explored'], file_doc['lock_order']['states_explored']
+
+      # Human-readable summary
+      out_h, err_h, st_h = run_protocol_check('--lock-order')
+      assert_equal 0, st_h.exitstatus, "lock-order human output failed: #{err_h}\n#{out_h}"
+      assert_includes out_h, 'heyon verify protocol (L4-concurrency): checked_bounded'
+      assert_includes out_h, 'LOCK ORDER: checked_bounded (exhaustive=true, deadlocks=0'
     end
   end
 

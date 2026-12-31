@@ -429,6 +429,8 @@ run_case('(g) L3 no-abort --ratchet write, check, and REGRESSION detection') do
     prog_file = File.join(dir, 'div_sample.hey')
     ratchet_file = File.join(dir, 'no_abort_ratchet.tsv')
     File.write(prog_file, <<~HEY)
+      import 'stdlib:Env'
+
       fn runtime_div(a, b)
         return a / b
       end
@@ -436,7 +438,8 @@ run_case('(g) L3 no-abort --ratchet write, check, and REGRESSION detection') do
       program
         let xs = [10, 20, 30]
         let idx = 1
-        says runtime_div(xs[idx], idx + 1)
+        let d = len(Env.default('HEY_DIV_TEST', 'xx'))
+        says runtime_div(xs[idx], d)
       end
     HEY
 
@@ -445,6 +448,8 @@ run_case('(g) L3 no-abort --ratchet write, check, and REGRESSION detection') do
     need(File.exist?(ratchet_file), "expected ratchet TSV at #{ratchet_file}")
     l3_rec = parse_json_stdout(out_w, 'L3 no-abort write')
     need(l3_rec['level'] == 'L3', "expected L3 receipt, got #{l3_rec['level']}")
+    bounds_p = l3_rec.dig('modules', 0, 'breakdown', 'bounds_proved').to_i
+    need(bounds_p >= 1, "expected fixed-array PROOF_BOUNDS_SAFE bounds_proved >= 1, got #{l3_rec.inspect}")
     unproved = l3_rec['unproved'].to_i
     need(unproved >= 1, "expected at least 1 unproved site in runtime_div fixture, got #{l3_rec.inspect}")
 

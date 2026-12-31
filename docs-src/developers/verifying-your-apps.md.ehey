@@ -312,11 +312,14 @@ When you want to verify the compiler's own deductive math, concurrency protocol 
 
 ### 1. L4 SMT Deductive Prover (`<%= lang_cli %> verify prove`)
 
-Runs pinned **Z3** with a deterministic resource limit (`--rlimit`, default `500000` — never wall-clock timeouts) and a content-addressed proof cache (`build/verify/proof-cache`). You can run it **directly on any `<%= lang_ext %>` file** to automatically translate compiled MIR obligations (`div_mod` safety + range facts) into SMT-LIB VCs (`L4-auto-ir`), or run the flagship compiler suites:
+Runs pinned **Z3** with a deterministic resource limit (`--rlimit`, default `500000` — never wall-clock timeouts) and a content-addressed proof cache (`build/verify/proof-cache`). You can run it **directly on any `<%= lang_ext %>` file** (`L4-auto-ir`), **directly on developer-authored sidecar contracts/laws** (`--sidecar`, `L4-sidecar-vc` compiled straight from HIR/MIR with zero source regexes), or on the flagship compiler suites:
 
 ```sh
 # Automatically prove compiled-IR obligations in any app or stdlib <%= lang_ext %> file with Z3
 <%= lang_cli %> verify prove app/models/fourth_sundays<%= lang_ext %> --receipt build/verify/l4-auto.receipt.json
+
+# Prove developer-authored sidecar Verify.contract (requires/ensures) & Verify.law specs via HIR/MIR -> SMT
+<%= lang_cli %> verify prove --sidecar specs/billing_contracts<%= lang_ext %> --receipt build/verify/l4-sidecar.receipt.json
 
 # Prove all 3 flagship theorem suites (HeyIntRanges, NumberTheory/JSON, Packages semver/resolver)
 <%= lang_cli %> verify prove --flagship --receipt build/verify/l4-prove.receipt.json
@@ -327,35 +330,41 @@ Runs pinned **Z3** with a deterministic resource limit (`--rlimit`, default `500
 
 ### 2. L4 Concurrency Protocol Checker & Deterministic Actor Replay (`<%= lang_cli %> verify protocol` & `HEY_SCHED_SEED`)
 
-Explores the Jobs protocol state space via bounded breadth-first search (`552` states / `1,305` transitions), runs bit-identical seeded fault-injection simulation, validates recorded execution traces, and lets you **replay multi-actor schedules deterministically in any compiled <%= lang_name %> binary** with zero overhead when unset:
+Explores the Jobs protocol (`552` states / `1,305` transitions) and two-resource lock-ordering deadlock freedom (`--lock-order`, `16` states, `0` deadlocks on canonical `A→B` vs. 2-step deadlock witness on inverted `B→A`) via bounded breadth-first search, runs bit-identical seeded fault-injection simulation, validates recorded execution traces, and lets you **replay multi-actor schedules deterministically in any compiled <%= lang_name %> binary** with zero overhead when unset:
 
 ```sh
-# Bounded BFS model check + deterministic seeded fault simulation + trace save
-<%= lang_cli %> verify protocol --jobs --simulate --seed 20261229 --steps 200 \
+# Bounded BFS model check (Jobs + lock-order deadlock check) + seeded fault simulation + trace save
+<%= lang_cli %> verify protocol --jobs --lock-order --simulate --seed 20261229 --steps 200 \
   --save-trace build/verify/jobs-trace.json \
   --receipt build/verify/l4-protocol.receipt.json
 
 # Independently validate a recorded trace file against the protocol spec
 <%= lang_cli %> verify protocol --validate-trace build/verify/jobs-trace.json
 
-# Confirm broken protocols are falsified and tampered traces are rejected
+# Confirm broken protocols and inverted lock orders are falsified and tampered traces are rejected
 <%= lang_cli %> verify protocol --negative-control
 
 # Replay a live compiled <%= lang_name %> multi-actor binary deterministically and record its turn trace
 HEY_SCHED_SEED=20261229 HEY_SCHED_TRACE=build/verify/actor-turns.jsonl ./my_app
 ```
 
-### 3. Phase 5 Assurance Hardening & Differential Fuzzing (`<%= lang_cli %> verify harden`)
+### 3. Phase 5 Assurance Hardening, Alive2 Validation & Diverse Double-Compiling (`<%= lang_cli %> verify harden`)
 
-Runs all four hardening engines in one pass (or individually), including the seeded pure-core differential fuzzer (`--fuzz N`, default `200`, tested up to `500+` programs):
+Runs certificate checking, Lean 4 export, spec mutation, differential fuzzing, **Alive2-style MIR → LLVM translation validation (`--validate-llvm`, Z3 `QF_BV`)**, and **Diverse Double-Compiling (`--ddc`, cross-checking two independent C compilers for byte-identical LLVM IR)**:
 
 ```sh
-# Run certificate checker (299-LOC HeyCertCheck, solver_trust: none),
-# Lean 4 zero-sorry export audit, spec mutation (12/12), and differential fuzzer (562/562)
+# Run certificate checker (299-LOC HeyCertCheck, solver_trust: none), Lean 4 zero-sorry export audit,
+# spec mutation (12/12), differential fuzzer (562/562), and Alive2 MIR->LLVM validation (10/10 + 4/4 neg)
 <%= lang_cli %> verify harden --all --fuzz 500 --receipt build/verify/l5-harden.receipt.json
 
-# Or export the Lean 4 HeyIntRanges soundness proof directly:
-<%= lang_cli %> verify harden --export-lean build/verify/HeyIntRanges.lean
+# Run Alive2-style MIR -> LLVM bitvector translation validation standalone:
+<%= lang_cli %> verify harden --validate-llvm
+
+# Run Diverse Double-Compiling across two distinct C compilers (e.g., Apple clang vs. Homebrew clang):
+<%= lang_cli %> verify harden --ddc
+
+# Export the zero-sorry Lean 4 HeyIntRanges soundness proof directly:
+<%= lang_cli %> verify harden --export-lean proofs/HeyIntRanges.lean
 ```
 
 ---

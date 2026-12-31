@@ -1,13 +1,11 @@
 # Heyon
 
-**The fabric of computation.**
-*Simplicity in the invocation. Strength in the weave.*
+**Heyon — Many threads. One language.**
+*An expressive native language, woven from proven ideas and built for parallel work. Woven for clarity. Built for speed.*
 
-> **Watch the walkthrough:** [**Build a Blog in Heyon 0.1.14 with Waypost**](https://www.heyon.dev/examples/?ref=gh) ([YouTube](https://youtu.be/ZD8SWmC6dUw)) · [Website](https://www.heyon.dev/?ref=gh) · [Benchmarks (SQLite, MySQL 8.0 & W1–W12)](https://www.heyon.dev/benchmarks/?ref=gh) · [62 PQ-Signed Packages](https://www.heyon.dev/packages/?ref=gh) · [Examples & 4-Screen Native Demo](https://github.com/JayTeeSF/heyon-examples) · [Contact](https://www.heyon.dev/contact/?ref=gh)
+Heyon is an alpha compiled language for readable programs, native executables, immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
 
-Heyon is a self-hosted native compiled language that reads somewhat like Ruby (not as ergonomic as Ruby, yet cleaner to read than Rust, in my opinion — with deep respect for Rust, even if I do not want to write it for everyday web apps) and compiles straight to native machine code through LLVM—with immutable values, inline `spec` blocks, isolated stateful actors, and stateless parallel workers and `Jobs` managed by the runtime rather than user-managed threads or shared locks.
-
-## Unified native compiler (`0.1.14`)
+## Unified native compiler (`0.1.7`)
 
 Every Heyon script, binary, test, standard library module, and interactive REPL entry compiles through one eight-stage native pipeline:
 
@@ -28,20 +26,6 @@ Public scripts may start with `#!/usr/bin/env heyon`. On a warm run (`2–3 ms`)
 The command-line runner, compiler, and interactive shell is `heyon` (`heyon` or `heyon -i [FILE.hey]`), and source files use `.hey`.
 
 ## Install Heyon
-
-### Prebuilt native SDK (recommended — zero dependencies)
-
-macOS & Linux:
-```sh
-curl -fsSL https://heyon.dev/install.sh | sh
-```
-
-Windows (PowerShell):
-```powershell
-irm https://heyon.dev/install.ps1 | iex
-```
-
-### Build from source
 
 From a source checkout, run the distro-aware installer:
 

@@ -6,6 +6,7 @@
 #   - D76-a: exclude floats from L4 (pure integer/boolean/array/record core over mathematical Z)
 #
 # Usage:
+#   hey_prove.hey --sidecar <SPEC.hey> [--sidecar <SPEC2.hey>...] [<TARGET.hey>...] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 #   hey_prove.hey <FILE.hey|DIR>... [--all] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 #   hey_prove.hey [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 
@@ -26,10 +27,13 @@ private fn hp_help()
     heyon verify prove - L4 SMT deductive verification engine & automatic SSA-MIR VC prover (Z3)
 
     Usage:
+      heyon verify prove --sidecar <SPEC.hey>... [<TARGET.hey>...] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
       heyon verify prove <FILE.hey|DIR>... [--all] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
       heyon verify prove [--flagship] [--negative-control] [--rlimit N] [--no-cache] [--cache-dir DIR] [--json] [--receipt FILE]
 
     Modes:
+      --sidecar FILE      Sidecar HIR/MIR -> Z3 SMT-LIB2 VC extraction & proof (repeatable)
+                          (compiles sidecar contracts/laws to HIR/MIR and proves requires/ensures/where/expect)
       <FILE.hey|DIR>...   Automatic Typed-HIR / Verified SSA-MIR -> Z3 SMT-LIB2 VC extraction
                           (proves/falsifies remaining may_fail integer div/mod and i64-boundary sites)
       --flagship          Prove all 3 Phase 3 flagship theorem suites (default if no mode/files given):
@@ -2316,10 +2320,1559 @@ private fn hp_run_auto_ir(target_paths, include_all, prove_opts, as_json, receip
   return 0
 end
 
+# ============================================================================
+# General User-Postcondition Sidecar HIR/MIR -> Z3 SMT-LIB2 VC Translator (L4-sidecar-vc)
+# Authoritative compiled HIR/MIR only (zero source regexes).
+# Soundness first (D75-a / D76-a): mandatory vacuity check, float exclusion,
+# honest `unknown` for unsupported constructs, exact truncating-toward-zero div/mod.
+# ============================================================================
+
+private fn hp_sc_build_fn_map(mir_mod)
+  let fmap = HeyIr.grid_empty()
+  if has?(mir_mod, 'functions') and type(mir_mod.functions) == 'array'
+    for f in mir_mod.functions
+      if type(f) == 'object' and has?(f, 'target') and type(f.target) == 'object'
+        set fmap = HeyIr.grid_put(fmap, f.target.unit, f.target.id, f)
+      end
+    end
+  end
+  return fmap
+end
+
+private fn hp_sc_find_verify_unit(mir_mod)
+  if has?(mir_mod, 'unit_locators') and type(mir_mod.unit_locators) == 'array'
+    for u in mir_mod.unit_locators
+      let loc = ''
+      if has?(u, 'locator') and type(u.locator) == 'string'
+        set loc = u.locator
+      elsif has?(u, 'path') and type(u.path) == 'string'
+        set loc = u.path
+      end
+      if loc == 'Verify.hey' or Text.ends_with?(loc, '/Verify.hey') or Text.ends_with?(loc, "\\Verify.hey") or loc == 'stdlib:Verify'
+        return u.unit_id
+      end
+    end
+  end
+  return -1
+end
+
+private fn hp_sc_fn_base_name(tnames, fn_map, target)
+  if type(target) != 'object' or !has?(target, 'unit') or !has?(target, 'id')
+    return ''
+  end
+  let direct = HeyIr.grid_get(tnames, target.unit, target.id)
+  if direct != nil
+    return direct
+  end
+  let fn_ir = HeyIr.grid_get(fn_map, target.unit, target.id)
+  if fn_ir != nil and has?(fn_ir, 'worker_of') and fn_ir.worker_of != nil and type(fn_ir.worker_of) == 'object'
+    let wname = HeyIr.grid_get(tnames, fn_ir.worker_of.unit, fn_ir.worker_of.id)
+    if wname != nil
+      return wname
+    end
+  end
+  return ''
+end
+
+private fn hp_sc_effective_op(op)
+  let oid = op.op
+  if oid != HeyIr.OP_REUSE()
+    return oid
+  end
+  let attrs = op.attributes
+  if type(attrs) == 'object'
+    if has?(attrs, 'physical') and type(attrs.physical) == 'object'
+      let orig = HeyIr.opt_int(attrs.physical, 'orig_op', 0)
+      if orig > 0
+        return orig
+      end
+    end
+    if has?(attrs, 'operator')
+      return HeyIr.OP_BINARY()
+    elsif has?(attrs, 'key')
+      return HeyIr.OP_CONTAINER_PUT()
+    elsif has?(attrs, 'entry_count')
+      return HeyIr.OP_OBJECT_SEED()
+    end
+  end
+  return oid
+end
+
+private fn hp_sc_is_float_val?(fn_ir, vid)
+  if vid == nil or vid < 0 or vid >= len(fn_ir.values)
+    return false
+  end
+  let v = fn_ir.values[vid]
+  if v.type == HeyHirTypes.TY_FLOAT() or v.type == HeyHirTypes.TY_FLOAT_ARRAY()
+    return true
+  end
+  if v.representation == HeyIr.REP_F64()
+    return true
+  end
+  return false
+end
+
+private fn hp_sc_has_cycle?(fn_ir)
+  let n = len(fn_ir.blocks)
+  let entry = fn_ir.entry
+  if entry < 0 or entry >= n
+    return false
+  end
+  # 3-color iterative DFS: 0 = unvisited, 1 = on-stack, 2 = done
+  let color = []
+  let next_edge = []
+  for _ in 0..<n
+    set color = push(color, 0)
+    set next_edge = push(next_edge, 0)
+  end
+  let stack = [entry]
+  set color = put(color, entry, 1)
+  while len(stack) > 0
+    let top = stack[len(stack) - 1]
+    let term = fn_ir.blocks[top].terminator
+    let edges = term.edges
+    let ei = next_edge[top]
+    if ei < len(edges)
+      set next_edge = put(next_edge, top, ei + 1)
+      let dst = edges[ei].target
+      if dst >= 0 and dst < n
+        if color[dst] == 1
+          return true
+        elsif color[dst] == 0
+          set color = put(color, dst, 1)
+          set stack = push(stack, dst)
+        end
+      end
+    else
+      set color = put(color, top, 2)
+      set stack = HeyIr.array_pop(stack)
+    end
+  end
+  return false
+end
+
+# ---- Sidecar Spec Extractor (Abstract MIR Evaluator for mir.entry) ----
+
+private fn hp_sc_abs_unk()
+  return {ak: 'unknown'}
+end
+
+private fn hp_sc_abs_env_get(env, vid)
+  let k = to_s(vid)
+  if has?(env, k)
+    return get(env, k)
+  end
+  return hp_sc_abs_unk()
+end
+
+private fn hp_sc_abs_env_put(env, vid, val)
+  if vid == nil
+    return env
+  end
+  return put(env, to_s(vid), val)
+end
+
+private fn hp_sc_abs_clone_fields(fields)
+  let out = {}
+  for fk in keys(fields)
+    set out = put(out, fk, get(fields, fk))
+  end
+  return out
+end
+
+private fn hp_sc_abs_clone_elems(elems)
+  let out = []
+  for e in elems
+    set out = push(out, e)
+  end
+  return out
+end
+
+private fn hp_sc_abs_is_spec_rec?(val)
+  if type(val) != 'object' or val.ak != 'record'
+    return false
+  end
+  if !has?(val.fields, 'kind')
+    return false
+  end
+  let kv = get(val.fields, 'kind')
+  if kv.ak != 'str'
+    return false
+  end
+  return kv.val == 'contract' or kv.val == 'law'
+end
+
+private fn hp_sc_abs_eval_verify_call(bname, call_args, st)
+  if bname == 't_int'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'int'}}}}
+  elsif bname == 't_bool'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'bool'}}}}
+  elsif bname == 't_int_range'
+    let lo = hp_sc_abs_unk()
+    let hi = hp_sc_abs_unk()
+    if len(call_args) >= 1
+      set lo = call_args[0]
+    end
+    if len(call_args) >= 2
+      set hi = call_args[1]
+    end
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'int_range'}, lo: lo, hi: hi}}}
+  elsif bname == 't_literal'
+    let lv = hp_sc_abs_unk()
+    if len(call_args) >= 1
+      set lv = call_args[0]
+    end
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'literal'}, value: lv}}}
+  elsif bname == 't_string' or bname == 't_string_nonempty' or bname == 't_string_bounded'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'string'}}}}
+  elsif bname == 't_array'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'array'}}}}
+  elsif bname == 't_record'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'record'}}}}
+  elsif bname == 't_optional'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'optional'}}}}
+  elsif bname == 't_one_of'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'one_of'}}}}
+  elsif bname == 't_predicate'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'predicate'}}}}
+  elsif bname == 't_any'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'any'}}}}
+  elsif bname == 't_nil'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'nil'}}}}
+  elsif bname == 'contract' or bname == 'law'
+    let base_fields = {}
+    if len(call_args) >= 1 and call_args[0].ak == 'record'
+      set base_fields = hp_sc_abs_clone_fields(call_args[0].fields)
+    end
+    set base_fields = put(base_fields, 'kind', {ak: 'str', val: bname})
+    let rec = {ak: 'record', fields: base_fields}
+    let next_st = {...st, discovered: push(st.discovered, rec)}
+    return {st: next_st, val: rec}
+  elsif bname == 'assume'
+    return {st: st, val: {ak: 'record', fields: {kind: {ak: 'str', val: 'assume'}}}}
+  elsif bname == 'run_suite'
+    let next_st = st
+    if len(call_args) >= 1 and call_args[0].ak == 'str'
+      set next_st = {...next_st, suite_name: call_args[0].val}
+    end
+    if len(call_args) >= 2 and call_args[1].ak == 'array'
+      let ss = next_st.suite_specs
+      for item in call_args[1].elems
+        if hp_sc_abs_is_spec_rec?(item)
+          set ss = push(ss, item)
+        end
+      end
+      set next_st = {...next_st, suite_specs: ss}
+    end
+    return {st: next_st, val: hp_sc_abs_unk()}
+  end
+  return {st: st, val: hp_sc_abs_unk()}
+end
+
+private fn hp_sc_abs_eval_fn(st_in, target, arg_vals, depth)
+  let st = st_in
+  if depth > 8 or st.steps > 20000
+    return {st: st, val: hp_sc_abs_unk()}
+  end
+  let fn_ir = HeyIr.grid_get(st.fn_map, target.unit, target.id)
+  if fn_ir == nil
+    return {st: st, val: hp_sc_abs_unk()}
+  end
+  let env = {}
+  for pi in 0..<len(fn_ir.parameters)
+    if pi < len(arg_vals)
+      set env = hp_sc_abs_env_put(env, fn_ir.parameters[pi], arg_vals[pi])
+    else
+      set env = hp_sc_abs_env_put(env, fn_ir.parameters[pi], hp_sc_abs_unk())
+    end
+  end
+  let cur_blk = fn_ir.entry
+  let blk_visits = 0
+  let seen_blks = {}
+  while cur_blk >= 0 and cur_blk < len(fn_ir.blocks) and blk_visits < 512 and st.steps <= 20000
+    set blk_visits = blk_visits + 1
+    set seen_blks = put(seen_blks, to_s(cur_blk), true)
+    let blk = fn_ir.blocks[cur_blk]
+    for op in blk.operations
+      set st = {...st, steps: st.steps + 1}
+      let eff = hp_sc_effective_op(op)
+      let attrs = op.attributes
+      if eff == HeyIr.OP_CONSTANT()
+        if op.result != nil and hp_sc_is_float_val?(fn_ir, op.result)
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'float'})
+        elsif type(attrs) == 'object' and has?(attrs, 'value')
+          let cv = attrs.value
+          if type(cv) == 'integer'
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: cv})
+          elsif type(cv) == 'boolean'
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'bool', val: cv})
+          elsif type(cv) == 'string'
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'str', val: cv})
+          elsif cv == nil
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'nil'})
+          else
+            set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+          end
+        end
+      elsif eff == HeyIr.OP_MOVE() or eff == HeyIr.OP_RETAIN() or eff == HeyIr.OP_TO_OWNED() or eff == HeyIr.OP_CONVERT() or eff == HeyIr.OP_TRUTHY() or eff == HeyIr.OP_VALUE_TO_I64()
+        if len(op.operands) >= 1
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_env_get(env, op.operands[0]))
+        end
+      elsif eff == HeyIr.OP_UNARY() and len(op.operands) == 1 and type(attrs) == 'object' and has?(attrs, 'operator')
+        let u0 = hp_sc_abs_env_get(env, op.operands[0])
+        if attrs.operator == HeyHirTypes.OP_NEGATE() and u0.ak == 'int'
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: 0 - u0.val})
+        elsif attrs.operator == HeyHirTypes.OP_LOGICAL_NOT() and u0.ak == 'bool'
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'bool', val: !u0.val})
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_BINARY() and len(op.operands) == 2 and type(attrs) == 'object' and has?(attrs, 'operator')
+        let b0 = hp_sc_abs_env_get(env, op.operands[0])
+        let b1 = hp_sc_abs_env_get(env, op.operands[1])
+        let bop = attrs.operator
+        if b0.ak == 'int' and b1.ak == 'int'
+          if bop == HeyHirTypes.OP_ADD()
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: b0.val + b1.val})
+          elsif bop == HeyHirTypes.OP_SUBTRACT()
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: b0.val - b1.val})
+          elsif bop == HeyHirTypes.OP_MULTIPLY()
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: b0.val * b1.val})
+          elsif bop == HeyHirTypes.OP_DIVIDE() and b1.val != 0
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'int', val: b0.val / b1.val})
+          else
+            set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+          end
+        elsif b0.ak == 'str' and b1.ak == 'str' and bop == HeyHirTypes.OP_ADD()
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'str', val: b0.val + b1.val})
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_FUNCTION_REF() and type(attrs) == 'object' and has?(attrs, 'target')
+        set env = hp_sc_abs_env_put(env, op.result, {ak: 'fn_ref', target: attrs.target})
+      elsif eff == HeyIr.OP_ARRAY()
+        let elems = []
+        for ov in op.operands
+          set elems = push(elems, hp_sc_abs_env_get(env, ov))
+        end
+        set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: elems})
+      elsif eff == HeyIr.OP_ARRAY_SEED()
+        if len(op.operands) >= 1
+          let src_a = hp_sc_abs_env_get(env, op.operands[0])
+          if src_a.ak == 'array'
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: hp_sc_abs_clone_elems(src_a.elems)})
+          else
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: []})
+          end
+        else
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: []})
+        end
+      elsif eff == HeyIr.OP_ARRAY_SPREAD()
+        let merged = []
+        for ov in op.operands
+          let av = hp_sc_abs_env_get(env, ov)
+          if av.ak == 'array'
+            for ae in av.elems
+              set merged = push(merged, ae)
+            end
+          else
+            set merged = push(merged, av)
+          end
+        end
+        set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: merged})
+      elsif eff == HeyIr.OP_CONTAINER_PUSH() and len(op.operands) >= 2
+        let dst_a = hp_sc_abs_env_get(env, op.operands[0])
+        let ev = hp_sc_abs_env_get(env, op.operands[1])
+        if dst_a.ak == 'array'
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: push(hp_sc_abs_clone_elems(dst_a.elems), ev)})
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_OBJECT_SEED()
+        if len(op.operands) >= 1
+          let src_r = hp_sc_abs_env_get(env, op.operands[0])
+          if src_r.ak == 'record'
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'record', fields: hp_sc_abs_clone_fields(src_r.fields)})
+          else
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'record', fields: {}})
+          end
+        else
+          set env = hp_sc_abs_env_put(env, op.result, {ak: 'record', fields: {}})
+        end
+      elsif eff == HeyIr.OP_RECORD()
+        let flds = {}
+        let rkeys = []
+        if type(attrs) == 'object' and has?(attrs, 'keys') and type(attrs.keys) == 'array'
+          set rkeys = attrs.keys
+        end
+        let sp_map = {}
+        if type(attrs) == 'object' and has?(attrs, 'spread_indices') and type(attrs.spread_indices) == 'array'
+          for si in attrs.spread_indices
+            set sp_map = put(sp_map, to_s(si), true)
+          end
+        end
+        let ki = 0
+        for oi in 0..<len(op.operands)
+          let ov = hp_sc_abs_env_get(env, op.operands[oi])
+          if has?(sp_map, to_s(oi))
+            if ov.ak == 'record'
+              for fk in keys(ov.fields)
+                set flds = put(flds, fk, get(ov.fields, fk))
+              end
+            end
+          elsif ki < len(rkeys)
+            set flds = put(flds, rkeys[ki], ov)
+            set ki = ki + 1
+          end
+        end
+        let rec = {ak: 'record', fields: flds}
+        set env = hp_sc_abs_env_put(env, op.result, rec)
+        if hp_sc_abs_is_spec_rec?(rec)
+          set st = {...st, discovered: push(st.discovered, rec)}
+        end
+      elsif eff == HeyIr.OP_RECORD_SPREAD()
+        let flds2 = {}
+        for ov in op.operands
+          let rv = hp_sc_abs_env_get(env, ov)
+          if rv.ak == 'record'
+            for fk in keys(rv.fields)
+              set flds2 = put(flds2, fk, get(rv.fields, fk))
+            end
+          end
+        end
+        set env = hp_sc_abs_env_put(env, op.result, {ak: 'record', fields: flds2})
+      elsif eff == HeyIr.OP_CONTAINER_PUT()
+        let dst_c = hp_sc_abs_env_get(env, op.operands[0])
+        if dst_c.ak == 'record'
+          let nf = hp_sc_abs_clone_fields(dst_c.fields)
+          let put_key = nil
+          let put_val = hp_sc_abs_unk()
+          if len(op.operands) == 2 and type(attrs) == 'object' and has?(attrs, 'key') and type(attrs.key) == 'string'
+            set put_key = attrs.key
+            set put_val = hp_sc_abs_env_get(env, op.operands[1])
+          elsif len(op.operands) == 3
+            let kv = hp_sc_abs_env_get(env, op.operands[1])
+            if kv.ak == 'str'
+              set put_key = kv.val
+              set put_val = hp_sc_abs_env_get(env, op.operands[2])
+            end
+          end
+          if put_key != nil
+            set nf = put(nf, put_key, put_val)
+          end
+          let nrec = {ak: 'record', fields: nf}
+          set env = hp_sc_abs_env_put(env, op.result, nrec)
+          if put_key == 'kind' and hp_sc_abs_is_spec_rec?(nrec)
+            set st = {...st, discovered: push(st.discovered, nrec)}
+          end
+        elsif dst_c.ak == 'array' and len(op.operands) == 3
+          let idxv = hp_sc_abs_env_get(env, op.operands[1])
+          let val3 = hp_sc_abs_env_get(env, op.operands[2])
+          if idxv.ak == 'int' and idxv.val >= 0 and idxv.val < len(dst_c.elems)
+            set env = hp_sc_abs_env_put(env, op.result, {ak: 'array', elems: put(hp_sc_abs_clone_elems(dst_c.elems), idxv.val, val3)})
+          else
+            set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+          end
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_INDEX() or eff == HeyIr.OP_BORROW_INDEX()
+        let arr_c = hp_sc_abs_env_get(env, op.operands[0])
+        let idx_c = hp_sc_abs_env_get(env, op.operands[1])
+        if arr_c.ak == 'array' and idx_c.ak == 'int' and idx_c.val >= 0 and idx_c.val < len(arr_c.elems)
+          set env = hp_sc_abs_env_put(env, op.result, arr_c.elems[idx_c.val])
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_PROPERTY_READ() or eff == HeyIr.OP_BORROW_FIELD()
+        let rec_c = hp_sc_abs_env_get(env, op.operands[0])
+        if rec_c.ak == 'record' and type(attrs) == 'object' and has?(attrs, 'key') and has?(rec_c.fields, attrs.key)
+          set env = hp_sc_abs_env_put(env, op.result, get(rec_c.fields, attrs.key))
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif eff == HeyIr.OP_CALL() and type(attrs) == 'object' and has?(attrs, 'target')
+        let ct = attrs.target
+        let cargs = []
+        for ov in op.operands
+          set cargs = push(cargs, hp_sc_abs_env_get(env, ov))
+        end
+        let bname = hp_sc_fn_base_name(st.tnames, st.fn_map, ct)
+        if ct.unit == st.verify_unit and len(bname) > 0
+          let vr = hp_sc_abs_eval_verify_call(bname, cargs, st)
+          set st = vr.st
+          set env = hp_sc_abs_env_put(env, op.result, vr.val)
+        elsif hp_is_user_unit?(st.user_units, ct.unit)
+          let hr = hp_sc_abs_eval_fn(st, ct, cargs, depth + 1)
+          set st = hr.st
+          set env = hp_sc_abs_env_put(env, op.result, hr.val)
+        else
+          set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+        end
+      elsif op.result != nil
+        set env = hp_sc_abs_env_put(env, op.result, hp_sc_abs_unk())
+      end
+    end
+    let term = blk.terminator
+    if term.op == HeyIr.TERM_RETURN()
+      if len(term.operands) >= 1
+        return {st: st, val: hp_sc_abs_env_get(env, term.operands[0])}
+      end
+      return {st: st, val: {ak: 'nil'}}
+    elsif term.op == HeyIr.TERM_BRANCH() and len(term.edges) >= 1
+      let e = term.edges[0]
+      let dst_blk = fn_ir.blocks[e.target]
+      for ai in 0..<len(e.arguments)
+        if ai < len(dst_blk.parameters)
+          set env = hp_sc_abs_env_put(env, dst_blk.parameters[ai], hp_sc_abs_env_get(env, e.arguments[ai]))
+        end
+      end
+      set cur_blk = e.target
+    elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) >= 1 and len(term.edges) == 2
+      let cv = hp_sc_abs_env_get(env, term.operands[0])
+      let edge_idx = 0
+      if cv.ak == 'bool' and cv.val == false
+        set edge_idx = 1
+      elsif cv.ak != 'bool' and has?(seen_blks, to_s(term.edges[0].target)) and !has?(seen_blks, to_s(term.edges[1].target))
+        set edge_idx = 1
+      end
+      let e2 = term.edges[edge_idx]
+      let dst_blk2 = fn_ir.blocks[e2.target]
+      for ai2 in 0..<len(e2.arguments)
+        if ai2 < len(dst_blk2.parameters)
+          set env = hp_sc_abs_env_put(env, dst_blk2.parameters[ai2], hp_sc_abs_env_get(env, e2.arguments[ai2]))
+        end
+      end
+      set cur_blk = e2.target
+    else
+      break
+    end
+  end
+  return {st: st, val: hp_sc_abs_unk()}
+end
+
+private fn hp_sc_extract_specs(hir_mod, mir_mod)
+  let fn_map = hp_sc_build_fn_map(mir_mod)
+  let tnames = hp_build_target_names(hir_mod)
+  let user_units = hp_user_unit_flags(mir_mod)
+  let verify_unit = hp_sc_find_verify_unit(mir_mod)
+  let st = {
+    fn_map: fn_map,
+    tnames: tnames,
+    user_units: user_units,
+    verify_unit: verify_unit,
+    suite_name: '',
+    suite_specs: [],
+    discovered: [],
+    steps: 0
+  }
+  if has?(mir_mod, 'entry') and type(mir_mod.entry) == 'object'
+    let r = hp_sc_abs_eval_fn(st, mir_mod.entry, [], 0)
+    set st = r.st
+  end
+  let chosen = st.suite_specs
+  if len(chosen) == 0
+    set chosen = st.discovered
+  end
+  return {
+    suite_name: st.suite_name,
+    specs: chosen,
+    fn_map: fn_map,
+    tnames: tnames,
+    user_units: user_units,
+    verify_unit: verify_unit
+  }
+end
+
+# ---- Symbolic SSA-MIR -> SMT-LIB2 Evaluator (Acyclic CFGs + Helper Inlining) ----
+
+private fn hp_sym_ok(st, val, unreachable)
+  return {ok: true, st: st, val: val, unreachable: unreachable, reason: ''}
+end
+
+private fn hp_sym_err(st, reason)
+  return {ok: false, st: st, val: nil, unreachable: false, reason: reason}
+end
+
+private fn hp_sym_in_stack?(stack, target)
+  for t in stack
+    if t.unit == target.unit and t.id == target.id
+      return true
+    end
+  end
+  return false
+end
+
+private fn hp_sym_and_pc(pc, cond_e)
+  if pc == 'true'
+    return cond_e
+  end
+  return HeySmt.and_e([pc, cond_e])
+end
+
+private fn hp_sym_add_safety(st, path_cond, obligation)
+  let expr = obligation
+  if path_cond != 'true'
+    set expr = HeySmt.implies_e(path_cond, obligation)
+  end
+  return {...st, safety_obligations: push(st.safety_obligations, expr)}
+end
+
+private fn hp_sym_merge_vals(cond_e, v_t, v_f)
+  if v_t.sk == 'int' and v_f.sk == 'int'
+    if v_t.expr == v_f.expr
+      return {ok: true, val: v_t, reason: ''}
+    end
+    return {ok: true, val: {sk: 'int', expr: HeySmt.ite_e(cond_e, v_t.expr, v_f.expr), is_const: false, const_val: nil}, reason: ''}
+  elsif v_t.sk == 'bool' and v_f.sk == 'bool'
+    if v_t.expr == v_f.expr
+      return {ok: true, val: v_t, reason: ''}
+    elsif v_f.expr == 'false' or v_f.expr == cond_e
+      return {ok: true, val: {sk: 'bool', expr: HeySmt.and_e([cond_e, v_t.expr]), is_const: false, const_val: nil}, reason: ''}
+    elsif v_t.expr == 'true' or v_t.expr == cond_e
+      return {ok: true, val: {sk: 'bool', expr: HeySmt.or_e([cond_e, v_f.expr]), is_const: false, const_val: nil}, reason: ''}
+    end
+    return {ok: true, val: {sk: 'bool', expr: HeySmt.ite_e(cond_e, v_t.expr, v_f.expr), is_const: false, const_val: nil}, reason: ''}
+  elsif v_t.sk == 'record' and v_f.sk == 'record'
+    let merged_f = {}
+    for fk in keys(v_t.fields)
+      if has?(v_f.fields, fk)
+        let mf = hp_sym_merge_vals(cond_e, get(v_t.fields, fk), get(v_f.fields, fk))
+        if !mf.ok
+          return mf
+        end
+        set merged_f = put(merged_f, fk, mf.val)
+      end
+    end
+    return {ok: true, val: {sk: 'record', fields: merged_f}, reason: ''}
+  end
+  return {ok: false, val: nil, reason: 'branch return types disagree or unsupported (' + v_t.sk + ' vs ' + v_f.sk + ') in L4'}
+end
+
+private fn hp_sym_eval_block(st_in, fn_ir, blk_id, env_in, path_cond, call_stack)
+  let st = {...st_in, steps: st_in.steps + 1}
+  if st.steps > 512
+    return hp_sym_err(st, 'CFG symbolic step limit exceeded in L4')
+  end
+  let env = env_in
+  let blk = fn_ir.blocks[blk_id]
+  for op in blk.operations
+    if op.result != nil and hp_sc_is_float_val?(fn_ir, op.result)
+      return hp_sym_err(st, 'float excluded from L4 (D76-a)')
+    end
+    for ov_chk in op.operands
+      if hp_sc_is_float_val?(fn_ir, ov_chk)
+        return hp_sym_err(st, 'float excluded from L4 (D76-a)')
+      end
+    end
+    let eff = hp_sc_effective_op(op)
+    let attrs = op.attributes
+    if eff == HeyIr.OP_CONSTANT()
+      if type(attrs) == 'object' and has?(attrs, 'value')
+        let cv = attrs.value
+        if type(cv) == 'integer'
+          set env = put(env, to_s(op.result), {sk: 'int', expr: HeySmt.int_lit(cv), is_const: true, const_val: cv})
+        elsif type(cv) == 'boolean'
+          set env = put(env, to_s(op.result), {sk: 'bool', expr: HeySmt.bool_lit(cv), is_const: true, const_val: cv})
+        elsif cv == nil
+          set env = put(env, to_s(op.result), {sk: 'nil'})
+        elsif type(cv) == 'string'
+          set env = put(env, to_s(op.result), {sk: 'str', val: cv})
+        else
+          return hp_sym_err(st, 'float or unsupported constant excluded from L4 (D76-a)')
+        end
+      else
+        return hp_sym_err(st, 'unsupported constant without value in L4')
+      end
+    elsif eff == HeyIr.OP_MOVE() or eff == HeyIr.OP_RETAIN() or eff == HeyIr.OP_TO_OWNED() or eff == HeyIr.OP_CONVERT() or eff == HeyIr.OP_VALUE_TO_I64()
+      if len(op.operands) < 1 or !has?(env, to_s(op.operands[0]))
+        return hp_sym_err(st, 'missing operand for value transfer in L4')
+      end
+      set env = put(env, to_s(op.result), get(env, to_s(op.operands[0])))
+    elsif eff == HeyIr.OP_TRUTHY()
+      if len(op.operands) < 1 or !has?(env, to_s(op.operands[0]))
+        return hp_sym_err(st, 'missing operand for truthy in L4')
+      end
+      let tv = get(env, to_s(op.operands[0]))
+      if tv.sk != 'bool'
+        return hp_sym_err(st, 'non-boolean truthiness coercion (' + tv.sk + ') not supported in L4')
+      end
+      set env = put(env, to_s(op.result), tv)
+    elsif eff == HeyIr.OP_DROP() or eff == HeyIr.OP_END_BORROW() or eff == HeyIr.OP_REGION_ENTER() or eff == HeyIr.OP_REGION_EXIT() or eff == HeyIr.OP_REGION_RESET_MARK()
+      # Pure ownership/region bookkeeping has no semantic effect over values
+    elsif eff == HeyIr.OP_INDEX() or eff == HeyIr.OP_BORROW_INDEX()
+      if len(op.operands) < 2 or !has?(env, to_s(op.operands[0])) or !has?(env, to_s(op.operands[1]))
+        return hp_sym_err(st, 'missing operand for index in L4')
+      end
+      let arr_v = get(env, to_s(op.operands[0]))
+      let idx_v = get(env, to_s(op.operands[1]))
+      if (arr_v.sk == 'arg_array' or arr_v.sk == 'array') and idx_v.sk == 'int' and idx_v.is_const
+        if idx_v.const_val < 0 or idx_v.const_val >= len(arr_v.elems)
+          return hp_sym_err(st, 'constant array index ' + to_s(idx_v.const_val) + ' out of bounds for length ' + to_s(len(arr_v.elems)))
+        end
+        set env = put(env, to_s(op.result), arr_v.elems[idx_v.const_val])
+      else
+        return hp_sym_err(st, 'dynamic array/map indexing not supported in L4')
+      end
+    elsif eff == HeyIr.OP_LENGTH()
+      if len(op.operands) < 1 or !has?(env, to_s(op.operands[0]))
+        return hp_sym_err(st, 'missing operand for length in L4')
+      end
+      let lv = get(env, to_s(op.operands[0]))
+      if lv.sk == 'arg_array' or lv.sk == 'array'
+        let n_el = len(lv.elems)
+        set env = put(env, to_s(op.result), {sk: 'int', expr: HeySmt.int_lit(n_el), is_const: true, const_val: n_el})
+      else
+        return hp_sym_err(st, 'dynamic length not supported in L4')
+      end
+    elsif eff == HeyIr.OP_PROPERTY_READ() or eff == HeyIr.OP_BORROW_FIELD()
+      if len(op.operands) < 1 or !has?(env, to_s(op.operands[0])) or type(attrs) != 'object' or !has?(attrs, 'key')
+        return hp_sym_err(st, 'unsupported property read in L4')
+      end
+      let rv = get(env, to_s(op.operands[0]))
+      if rv.sk == 'record' and has?(rv.fields, attrs.key)
+        set env = put(env, to_s(op.result), get(rv.fields, attrs.key))
+      else
+        return hp_sym_err(st, 'unsupported record/property read in L4')
+      end
+    elsif eff == HeyIr.OP_UNARY()
+      if len(op.operands) != 1 or !has?(env, to_s(op.operands[0])) or type(attrs) != 'object' or !has?(attrs, 'operator')
+        return hp_sym_err(st, 'malformed unary op in L4')
+      end
+      let u_op = attrs.operator
+      let u_val = get(env, to_s(op.operands[0]))
+      if u_op == HeyHirTypes.OP_SQRT_F64()
+        return hp_sym_err(st, 'float excluded from L4 (D76-a)')
+      elsif u_op == HeyHirTypes.OP_NEGATE()
+        if u_val.sk != 'int'
+          return hp_sym_err(st, 'non-integer unary negate (' + u_val.sk + ') not supported in L4')
+        end
+        if u_val.is_const and u_val.const_val != -9223372036854775808
+          let nv = 0 - u_val.const_val
+          set env = put(env, to_s(op.result), {sk: 'int', expr: HeySmt.int_lit(nv), is_const: true, const_val: nv})
+        else
+          set env = put(env, to_s(op.result), {sk: 'int', expr: HeySmt.neg_e(u_val.expr), is_const: false, const_val: nil})
+        end
+      elsif u_op == HeyHirTypes.OP_LOGICAL_NOT()
+        if u_val.sk != 'bool'
+          return hp_sym_err(st, 'non-boolean logical not (' + u_val.sk + ') not supported in L4')
+        end
+        if u_val.is_const
+          let nb = !u_val.const_val
+          set env = put(env, to_s(op.result), {sk: 'bool', expr: HeySmt.bool_lit(nb), is_const: true, const_val: nb})
+        else
+          set env = put(env, to_s(op.result), {sk: 'bool', expr: HeySmt.not_e(u_val.expr), is_const: false, const_val: nil})
+        end
+      else
+        return hp_sym_err(st, 'unsupported unary operator in L4')
+      end
+    elsif eff == HeyIr.OP_BINARY()
+      if len(op.operands) != 2 or !has?(env, to_s(op.operands[0])) or !has?(env, to_s(op.operands[1])) or type(attrs) != 'object' or !has?(attrs, 'operator')
+        return hp_sym_err(st, 'malformed binary op in L4')
+      end
+      let bop = attrs.operator
+      let a = get(env, to_s(op.operands[0]))
+      let b = get(env, to_s(op.operands[1]))
+      if bop == HeyHirTypes.OP_ADD() or bop == HeyHirTypes.OP_SUBTRACT() or bop == HeyHirTypes.OP_MULTIPLY()
+        if a.sk != 'int' or b.sk != 'int'
+          return hp_sym_err(st, 'non-integer arithmetic (' + a.sk + ', ' + b.sk + ') not supported in L4')
+        end
+        let expr_ar = ''
+        if bop == HeyHirTypes.OP_ADD()
+          set expr_ar = HeySmt.add_e(a.expr, b.expr)
+        elsif bop == HeyHirTypes.OP_SUBTRACT()
+          set expr_ar = HeySmt.sub_e(a.expr, b.expr)
+        else
+          if !a.is_const and !b.is_const
+            set st = {...st, uses_nonlinear: true}
+          end
+          set expr_ar = HeySmt.mul_e(a.expr, b.expr)
+        end
+        set env = put(env, to_s(op.result), {sk: 'int', expr: expr_ar, is_const: false, const_val: nil})
+      elsif bop == HeyHirTypes.OP_DIVIDE() or bop == HeyHirTypes.OP_MODULO()
+        if a.sk != 'int' or b.sk != 'int'
+          return hp_sym_err(st, 'non-integer division/modulo (' + a.sk + ', ' + b.sk + ') not supported in L4')
+        end
+        # Mandatory divisor != 0 proof obligation along path_cond + exact truncating-toward-zero semantics
+        set st = hp_sym_add_safety(st, path_cond, HeySmt.ne_e(b.expr, HeySmt.int_lit(0)))
+        set st = {...st, uses_tdiv_tmod: true, uses_nonlinear: true}
+        let d_expr = ''
+        if bop == HeyHirTypes.OP_DIVIDE()
+          set d_expr = HeySmt.call_e('hey_tdiv', [a.expr, b.expr])
+        else
+          set d_expr = HeySmt.call_e('hey_tmod', [a.expr, b.expr])
+        end
+        set env = put(env, to_s(op.result), {sk: 'int', expr: d_expr, is_const: false, const_val: nil})
+      elsif bop == HeyHirTypes.OP_SHIFT_LEFT()
+        if a.sk == 'int' and b.sk == 'int' and b.is_const and b.const_val >= 0 and b.const_val <= 62
+          let sh_e = HeySmt.mul_e(a.expr, HeySmt.int_lit(hp_pow2_int(b.const_val)))
+          set env = put(env, to_s(op.result), {sk: 'int', expr: sh_e, is_const: false, const_val: nil})
+        else
+          return hp_sym_err(st, 'non-constant or out-of-range shift not supported in L4')
+        end
+      elsif hp_is_cmp_op?(bop)
+        if a.sk == 'int' and b.sk == 'int'
+          set env = put(env, to_s(op.result), {sk: 'bool', expr: hp_cmp_smt(bop, a.expr, b.expr), is_const: false, const_val: nil})
+        elsif (bop == HeyHirTypes.OP_EQUAL() or bop == HeyHirTypes.OP_NOT_EQUAL()) and a.sk == 'bool' and b.sk == 'bool'
+          let bc_e = HeySmt.eq_e(a.expr, b.expr)
+          if bop == HeyHirTypes.OP_NOT_EQUAL()
+            set bc_e = HeySmt.ne_e(a.expr, b.expr)
+          end
+          set env = put(env, to_s(op.result), {sk: 'bool', expr: bc_e, is_const: false, const_val: nil})
+        else
+          return hp_sym_err(st, 'unsupported comparison types (' + a.sk + ', ' + b.sk + ') in L4')
+        end
+      elsif bop == HeyHirTypes.OP_LOGICAL_AND()
+        if a.sk != 'bool' or b.sk != 'bool'
+          return hp_sym_err(st, 'non-boolean logical and not supported in L4')
+        end
+        set env = put(env, to_s(op.result), {sk: 'bool', expr: HeySmt.and_e([a.expr, b.expr]), is_const: false, const_val: nil})
+      elsif bop == HeyHirTypes.OP_LOGICAL_OR()
+        if a.sk != 'bool' or b.sk != 'bool'
+          return hp_sym_err(st, 'non-boolean logical or not supported in L4')
+        end
+        set env = put(env, to_s(op.result), {sk: 'bool', expr: HeySmt.or_e([a.expr, b.expr]), is_const: false, const_val: nil})
+      else
+        return hp_sym_err(st, 'unsupported binary operator (' + to_s(bop) + ') in L4')
+      end
+    elsif eff == HeyIr.OP_FUNCTION_REF() and type(attrs) == 'object' and has?(attrs, 'target')
+      set env = put(env, to_s(op.result), {sk: 'fn_ref', target: attrs.target})
+    elsif eff == HeyIr.OP_ARRAY()
+      let elems = []
+      for ov in op.operands
+        set elems = push(elems, get(env, to_s(ov)))
+      end
+      set env = put(env, to_s(op.result), {sk: 'array', elems: elems})
+    elsif eff == HeyIr.OP_ARRAY_SEED()
+      if len(op.operands) >= 1 and has?(env, to_s(op.operands[0]))
+        let sa = get(env, to_s(op.operands[0]))
+        if sa.sk == 'array' or sa.sk == 'arg_array'
+          set env = put(env, to_s(op.result), {sk: 'array', elems: hp_sc_abs_clone_elems(sa.elems)})
+        else
+          return hp_sym_err(st, 'unsupported array seed in L4')
+        end
+      else
+        set env = put(env, to_s(op.result), {sk: 'array', elems: []})
+      end
+    elsif eff == HeyIr.OP_CONTAINER_PUSH() and len(op.operands) == 2
+      let da = get(env, to_s(op.operands[0]))
+      let de = get(env, to_s(op.operands[1]))
+      if da.sk == 'array' or da.sk == 'arg_array'
+        set env = put(env, to_s(op.result), {sk: 'array', elems: push(hp_sc_abs_clone_elems(da.elems), de)})
+      else
+        return hp_sym_err(st, 'unsupported container push in L4')
+      end
+    elsif eff == HeyIr.OP_OBJECT_SEED()
+      if len(op.operands) >= 1 and has?(env, to_s(op.operands[0]))
+        let sr = get(env, to_s(op.operands[0]))
+        if sr.sk == 'record'
+          set env = put(env, to_s(op.result), {sk: 'record', fields: hp_sc_abs_clone_fields(sr.fields)})
+        else
+          return hp_sym_err(st, 'unsupported object seed in L4')
+        end
+      else
+        set env = put(env, to_s(op.result), {sk: 'record', fields: {}})
+      end
+    elsif eff == HeyIr.OP_RECORD()
+      let flds = {}
+      let rkeys = []
+      if type(attrs) == 'object' and has?(attrs, 'keys') and type(attrs.keys) == 'array'
+        set rkeys = attrs.keys
+      end
+      let sp_map = {}
+      if type(attrs) == 'object' and has?(attrs, 'spread_indices') and type(attrs.spread_indices) == 'array'
+        for si in attrs.spread_indices
+          set sp_map = put(sp_map, to_s(si), true)
+        end
+      end
+      let ki = 0
+      for oi in 0..<len(op.operands)
+        let ov = get(env, to_s(op.operands[oi]))
+        if has?(sp_map, to_s(oi))
+          if ov.sk == 'record'
+            for fk in keys(ov.fields)
+              set flds = put(flds, fk, get(ov.fields, fk))
+            end
+          else
+            return hp_sym_err(st, 'unsupported non-record spread in L4')
+          end
+        elsif ki < len(rkeys)
+          set flds = put(flds, rkeys[ki], ov)
+          set ki = ki + 1
+        end
+      end
+      set env = put(env, to_s(op.result), {sk: 'record', fields: flds})
+    elsif eff == HeyIr.OP_CONTAINER_PUT()
+      let dc = get(env, to_s(op.operands[0]))
+      if dc.sk == 'record' and len(op.operands) == 2 and type(attrs) == 'object' and has?(attrs, 'key') and type(attrs.key) == 'string'
+        set env = put(env, to_s(op.result), {sk: 'record', fields: put(hp_sc_abs_clone_fields(dc.fields), attrs.key, get(env, to_s(op.operands[1])))})
+      elsif dc.sk == 'record' and len(op.operands) == 3
+        let kv = get(env, to_s(op.operands[1]))
+        if kv.sk == 'str'
+          set env = put(env, to_s(op.result), {sk: 'record', fields: put(hp_sc_abs_clone_fields(dc.fields), kv.val, get(env, to_s(op.operands[2])))})
+        else
+          return hp_sym_err(st, 'dynamic map key not supported in L4')
+        end
+      else
+        return hp_sym_err(st, 'unsupported container put in L4')
+      end
+    elsif eff == HeyIr.OP_CALL()
+      if type(attrs) != 'object' or !has?(attrs, 'target')
+        return hp_sym_err(st, 'call without static target not supported in L4')
+      end
+      let cargs = []
+      for ov in op.operands
+        if !has?(env, to_s(ov))
+          return hp_sym_err(st, 'missing call operand in L4')
+        end
+        set cargs = push(cargs, get(env, to_s(ov)))
+      end
+      let cres = hp_sym_eval_fn(st, attrs.target, cargs, path_cond, call_stack)
+      if !cres.ok
+        return cres
+      end
+      set st = cres.st
+      if cres.unreachable
+        return hp_sym_ok(st, {sk: 'unreachable'}, true)
+      end
+      if op.result != nil
+        set env = put(env, to_s(op.result), cres.val)
+      end
+    elsif eff == HeyIr.OP_CALL_INDIRECT()
+      if len(op.operands) < 1 or !has?(env, to_s(op.operands[0]))
+        return hp_sym_err(st, 'indirect call without target not supported in L4')
+      end
+      let fnv = get(env, to_s(op.operands[0]))
+      if fnv.sk != 'fn_ref'
+        return hp_sym_err(st, 'dynamic indirect call not supported in L4')
+      end
+      let icargs = []
+      for oi in 1..<len(op.operands)
+        set icargs = push(icargs, get(env, to_s(op.operands[oi])))
+      end
+      let icres = hp_sym_eval_fn(st, fnv.target, icargs, path_cond, call_stack)
+      if !icres.ok
+        return icres
+      end
+      set st = icres.st
+      if icres.unreachable
+        return hp_sym_ok(st, {sk: 'unreachable'}, true)
+      end
+      if op.result != nil
+        set env = put(env, to_s(op.result), icres.val)
+      end
+    elsif eff == HeyIr.OP_RUNTIME_CALL()
+      return hp_sym_err(st, 'runtime/FFI call not supported in L4')
+    elsif eff >= HeyIr.OP_ACTOR_DEF_REF() and eff <= HeyIr.OP_ACTOR_IS_INIT()
+      return hp_sym_err(st, 'actor operation not supported in L4')
+    elsif eff == HeyIr.OP_OBSERVE() or eff == HeyIr.OP_SLEEP() or eff == HeyIr.OP_LOG() or eff == HeyIr.OP_GLOBAL_LOAD() or eff == HeyIr.OP_GLOBAL_STORE()
+      return hp_sym_err(st, 'impure IO/global operation not supported in L4')
+    else
+      return hp_sym_err(st, 'unsupported MIR operation (' + to_s(eff) + ') in L4')
+    end
+  end
+
+  let term = blk.terminator
+  if term.op == HeyIr.TERM_RETURN()
+    if len(term.operands) != 1 or !has?(env, to_s(term.operands[0]))
+      return hp_sym_err(st, 'void or missing return value not supported in L4')
+    end
+    if hp_sc_is_float_val?(fn_ir, term.operands[0])
+      return hp_sym_err(st, 'float excluded from L4 (D76-a)')
+    end
+    return hp_sym_ok(st, get(env, to_s(term.operands[0])), false)
+  elsif term.op == HeyIr.TERM_BRANCH() and len(term.edges) == 1
+    let e = term.edges[0]
+    let dst = fn_ir.blocks[e.target]
+    let nenv = env
+    for ai in 0..<len(e.arguments)
+      if ai < len(dst.parameters)
+        set nenv = put(nenv, to_s(dst.parameters[ai]), get(env, to_s(e.arguments[ai])))
+      end
+    end
+    return hp_sym_eval_block(st, fn_ir, e.target, nenv, path_cond, call_stack)
+  elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1 and len(term.edges) == 2
+    if !has?(env, to_s(term.operands[0]))
+      return hp_sym_err(st, 'missing branch condition in L4')
+    end
+    let cond_v = get(env, to_s(term.operands[0]))
+    if cond_v.sk != 'bool'
+      return hp_sym_err(st, 'non-boolean branch condition (' + cond_v.sk + ') not supported in L4')
+    end
+    if cond_v.is_const
+      let edge_idx = 0
+      if cond_v.const_val == false
+        set edge_idx = 1
+      end
+      let ec = term.edges[edge_idx]
+      let dstc = fn_ir.blocks[ec.target]
+      let envc = env
+      for ai in 0..<len(ec.arguments)
+        if ai < len(dstc.parameters)
+          set envc = put(envc, to_s(dstc.parameters[ai]), get(env, to_s(ec.arguments[ai])))
+        end
+      end
+      return hp_sym_eval_block(st, fn_ir, ec.target, envc, path_cond, call_stack)
+    end
+    let e0 = term.edges[0]
+    let dst0 = fn_ir.blocks[e0.target]
+    let env0 = env
+    for ai0 in 0..<len(e0.arguments)
+      if ai0 < len(dst0.parameters)
+        set env0 = put(env0, to_s(dst0.parameters[ai0]), get(env, to_s(e0.arguments[ai0])))
+      end
+    end
+    let pc_t = hp_sym_and_pc(path_cond, cond_v.expr)
+    let rt = hp_sym_eval_block(st, fn_ir, e0.target, env0, pc_t, call_stack)
+    if !rt.ok
+      return rt
+    end
+    let e1 = term.edges[1]
+    let dst1 = fn_ir.blocks[e1.target]
+    let env1 = env
+    for ai1 in 0..<len(e1.arguments)
+      if ai1 < len(dst1.parameters)
+        set env1 = put(env1, to_s(dst1.parameters[ai1]), get(env, to_s(e1.arguments[ai1])))
+      end
+    end
+    let pc_f = hp_sym_and_pc(path_cond, HeySmt.not_e(cond_v.expr))
+    let rf = hp_sym_eval_block(rt.st, fn_ir, e1.target, env1, pc_f, call_stack)
+    if !rf.ok
+      return rf
+    end
+    if rt.unreachable and rf.unreachable
+      return hp_sym_ok(rf.st, {sk: 'unreachable'}, true)
+    elsif rt.unreachable
+      return hp_sym_ok(rf.st, rf.val, false)
+    elsif rf.unreachable
+      return hp_sym_ok(rf.st, rt.val, false)
+    end
+    let merged = hp_sym_merge_vals(cond_v.expr, rt.val, rf.val)
+    if !merged.ok
+      return hp_sym_err(rf.st, merged.reason)
+    end
+    return hp_sym_ok(rf.st, merged.val, false)
+  elsif term.op == HeyIr.TERM_FAIL()
+    let st_fail = hp_sym_add_safety(st, 'true', HeySmt.not_e(path_cond))
+    return hp_sym_ok(st_fail, {sk: 'unreachable'}, true)
+  end
+  return hp_sym_err(st, 'unsupported block terminator (' + to_s(term.op) + ') in L4')
+end
+
+private fn hp_sym_eval_fn(st_in, target, arg_vals, path_cond, call_stack)
+  if hp_sym_in_stack?(call_stack, target) or len(call_stack) >= 12
+    return hp_sym_err(st_in, 'recursive call not supported without invariant in L4')
+  end
+  let fn_ir = HeyIr.grid_get(st_in.fn_map, target.unit, target.id)
+  if fn_ir == nil
+    return hp_sym_err(st_in, 'callee function not found in compiled MIR')
+  end
+  if hp_sc_has_cycle?(fn_ir)
+    return hp_sym_err(st_in, 'loop without invariant not supported in L4')
+  end
+  if len(arg_vals) != len(fn_ir.parameters)
+    return hp_sym_err(st_in, 'call arity mismatch in L4')
+  end
+  let env = {}
+  for pi in 0..<len(fn_ir.parameters)
+    let pid = fn_ir.parameters[pi]
+    if hp_sc_is_float_val?(fn_ir, pid)
+      return hp_sym_err(st_in, 'float excluded from L4 (D76-a)')
+    end
+    set env = put(env, to_s(pid), arg_vals[pi])
+  end
+  let next_stack = push(call_stack, target)
+  return hp_sym_eval_block(st_in, fn_ir, fn_ir.entry, env, path_cond, next_stack)
+end
+
+# ---- Per-Contract / Per-Law VC Construction & Z3 Discharge ----
+
+private fn hp_sc_unknown_verdict(name, kind, rel_file, reason)
+  return {
+    name: name,
+    kind: kind,
+    file: rel_file,
+    status: 'unknown',
+    logic: '',
+    cached: false,
+    counterexample: nil,
+    reason: reason,
+    smt_sha256: '',
+    cache_key: ''
+  }
+end
+
+private fn hp_sc_declare_given(vc_in, given_val)
+  let vc = vc_in
+  let sym_elems = []
+  if given_val == nil or given_val.ak == 'nil'
+    return {ok: true, vc: vc, elems: sym_elems, reason: ''}
+  end
+  if given_val.ak != 'array'
+    return {ok: false, vc: vc, elems: [], reason: 'sidecar given field is not a static array of shapes'}
+  end
+  for i in 0..<len(given_val.elems)
+    let sh = given_val.elems[i]
+    if sh.ak != 'record' or !has?(sh.fields, 'kind') or get(sh.fields, 'kind').ak != 'str'
+      return {ok: false, vc: vc, elems: [], reason: 'unresolved given shape at arg[' + to_s(i) + '] in L4'}
+    end
+    let skind = get(sh.fields, 'kind').val
+    let aname = 'a' + to_s(i)
+    if skind == 'int'
+      set vc = HeySmt.vc_int(vc, aname)
+      set sym_elems = push(sym_elems, {sk: 'int', expr: aname, is_const: false, const_val: nil})
+    elsif skind == 'int_range'
+      set vc = HeySmt.vc_int(vc, aname)
+      if has?(sh.fields, 'lo')
+        let lov = get(sh.fields, 'lo')
+        if lov.ak == 'int'
+          set vc = HeySmt.vc_pre(vc, HeySmt.ge_e(aname, HeySmt.int_lit(lov.val)))
+        elsif lov.ak != 'nil'
+          return {ok: false, vc: vc, elems: [], reason: 'non-integer lower bound in t_int_range at arg[' + to_s(i) + ']'}
+        end
+      end
+      if has?(sh.fields, 'hi')
+        let hiv = get(sh.fields, 'hi')
+        if hiv.ak == 'int'
+          set vc = HeySmt.vc_pre(vc, HeySmt.le_e(aname, HeySmt.int_lit(hiv.val)))
+        elsif hiv.ak != 'nil'
+          return {ok: false, vc: vc, elems: [], reason: 'non-integer upper bound in t_int_range at arg[' + to_s(i) + ']'}
+        end
+      end
+      set sym_elems = push(sym_elems, {sk: 'int', expr: aname, is_const: false, const_val: nil})
+    elsif skind == 'bool'
+      set vc = HeySmt.vc_bool(vc, aname)
+      set sym_elems = push(sym_elems, {sk: 'bool', expr: aname, is_const: false, const_val: nil})
+    elsif skind == 'literal' and has?(sh.fields, 'value')
+      let lv = get(sh.fields, 'value')
+      if lv.ak == 'int'
+        set vc = HeySmt.vc_int(vc, aname)
+        set vc = HeySmt.vc_pre(vc, HeySmt.eq_e(aname, HeySmt.int_lit(lv.val)))
+        set sym_elems = push(sym_elems, {sk: 'int', expr: aname, is_const: false, const_val: nil})
+      elsif lv.ak == 'bool'
+        set vc = HeySmt.vc_bool(vc, aname)
+        set vc = HeySmt.vc_pre(vc, HeySmt.eq_e(aname, HeySmt.bool_lit(lv.val)))
+        set sym_elems = push(sym_elems, {sk: 'bool', expr: aname, is_const: false, const_val: nil})
+      else
+        return {ok: false, vc: vc, elems: [], reason: 'unsupported t_literal kind (' + lv.ak + ') at arg[' + to_s(i) + '] in L4'}
+      end
+    else
+      return {ok: false, vc: vc, elems: [], reason: 'unsupported given shape `' + skind + '` at arg[' + to_s(i) + '] in L4'}
+    end
+  end
+  return {ok: true, vc: vc, elems: sym_elems, reason: ''}
+end
+
+private fn hp_sc_add_tdiv_tmod_defs(vc_in)
+  let vc = HeySmt.vc_def(
+    vc_in,
+    'hey_tdiv',
+    '(x Int) (y Int)',
+    'Int',
+    '(ite (>= x 0) (div x y) (ite (= (mod x y) 0) (div x y) (ite (> y 0) (+ (div x y) 1) (- (div x y) 1))))'
+  )
+  set vc = HeySmt.vc_def(
+    vc,
+    'hey_tmod',
+    '(x Int) (y Int)',
+    'Int',
+    '(ite (>= x 0) (mod x y) (ite (= (mod x y) 0) 0 (ite (> y 0) (- (mod x y) y) (+ (mod x y) y))))'
+  )
+  return vc
+end
+
+private fn hp_sc_prove_spec(spec_rec, extracted, rel_file, idx, prove_opts)
+  let flds = spec_rec.fields
+  let kind = 'contract'
+  if has?(flds, 'kind') and get(flds, 'kind').ak == 'str'
+    set kind = get(flds, 'kind').val
+  end
+  let name = kind + '_' + to_s(idx)
+  if has?(flds, 'name') and get(flds, 'name').ak == 'str' and len(get(flds, 'name').val) > 0
+    set name = get(flds, 'name').val
+  end
+
+  let vc = HeySmt.vc(name, 'QF_LIA')
+  let given_val = nil
+  if has?(flds, 'given')
+    set given_val = get(flds, 'given')
+  end
+  let gres = hp_sc_declare_given(vc, given_val)
+  if !gres.ok
+    return hp_sc_unknown_verdict(name, kind, rel_file, gres.reason)
+  end
+  set vc = gres.vc
+  let arg_array_sym = {sk: 'arg_array', elems: gres.elems}
+
+  let st = {
+    fn_map: extracted.fn_map,
+    uses_nonlinear: false,
+    uses_tdiv_tmod: false,
+    safety_obligations: [],
+    steps: 0
+  }
+
+  if kind == 'contract'
+    # 1. Optional requires(a)
+    if has?(flds, 'requires')
+      let req_v = get(flds, 'requires')
+      if req_v.ak != 'nil'
+        if req_v.ak != 'fn_ref'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'contract requires is not a static function reference')
+        end
+        let rr = hp_sym_eval_fn(st, req_v.target, [arg_array_sym], 'true', [])
+        if !rr.ok
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'requires: ' + rr.reason)
+        end
+        set st = rr.st
+        if rr.unreachable or rr.val.sk != 'bool'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'requires does not return Bool')
+        end
+        set vc = HeySmt.vc_pre(vc, rr.val.expr)
+      end
+    end
+
+    # 2. Target function target(a)
+    if !has?(flds, 'target') or get(flds, 'target').ak != 'fn_ref'
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'contract target is missing or not a static function reference')
+    end
+    let tr = hp_sym_eval_fn(st, get(flds, 'target').target, [arg_array_sym], 'true', [])
+    if !tr.ok
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'target: ' + tr.reason)
+    end
+    set st = tr.st
+    if tr.unreachable
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'target unconditionally fails')
+    end
+    let res_sym = nil
+    if tr.val.sk == 'int'
+      set vc = HeySmt.vc_int(vc, 'result')
+      set vc = HeySmt.vc_pre(vc, HeySmt.eq_e('result', tr.val.expr))
+      set res_sym = {sk: 'int', expr: 'result', is_const: false, const_val: nil}
+    elsif tr.val.sk == 'bool'
+      set vc = HeySmt.vc_bool(vc, 'result')
+      set vc = HeySmt.vc_pre(vc, HeySmt.eq_e('result', tr.val.expr))
+      set res_sym = {sk: 'bool', expr: 'result', is_const: false, const_val: nil}
+    else
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'target returns unsupported sort `' + tr.val.sk + '` in L4')
+    end
+
+    # 3. Optional returns shape postcondition
+    let has_post = false
+    if has?(flds, 'returns')
+      let ret_sh = get(flds, 'returns')
+      if ret_sh.ak != 'nil'
+        if ret_sh.ak != 'record' or !has?(ret_sh.fields, 'kind') or get(ret_sh.fields, 'kind').ak != 'str'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'unresolved returns shape in L4')
+        end
+        let rk = get(ret_sh.fields, 'kind').val
+        if rk == 'int'
+          if res_sym.sk != 'int'
+            return hp_sc_unknown_verdict(name, kind, rel_file, 'returns shape Int disagrees with target return sort')
+          end
+        elsif rk == 'bool'
+          if res_sym.sk != 'bool'
+            return hp_sc_unknown_verdict(name, kind, rel_file, 'returns shape Bool disagrees with target return sort')
+          end
+        elsif rk == 'int_range'
+          if res_sym.sk != 'int'
+            return hp_sc_unknown_verdict(name, kind, rel_file, 'returns shape t_int_range disagrees with target return sort')
+          end
+          if has?(ret_sh.fields, 'lo') and get(ret_sh.fields, 'lo').ak == 'int'
+            set vc = HeySmt.vc_post(vc, HeySmt.ge_e('result', HeySmt.int_lit(get(ret_sh.fields, 'lo').val)))
+            set has_post = true
+          end
+          if has?(ret_sh.fields, 'hi') and get(ret_sh.fields, 'hi').ak == 'int'
+            set vc = HeySmt.vc_post(vc, HeySmt.le_e('result', HeySmt.int_lit(get(ret_sh.fields, 'hi').val)))
+            set has_post = true
+          end
+        else
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'unsupported returns shape `' + rk + '` in L4')
+        end
+      end
+    end
+
+    # 4. Ensures postcondition ensures(a, result)
+    if has?(flds, 'ensures')
+      let ens_v = get(flds, 'ensures')
+      if ens_v.ak != 'nil'
+        if ens_v.ak != 'fn_ref'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'contract ensures is not a static function reference')
+        end
+        let er = hp_sym_eval_fn(st, ens_v.target, [arg_array_sym, res_sym], 'true', [])
+        if !er.ok
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'ensures: ' + er.reason)
+        end
+        set st = er.st
+        if er.unreachable or er.val.sk != 'bool'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'ensures does not return Bool')
+        end
+        set vc = HeySmt.vc_post(vc, er.val.expr)
+        set has_post = true
+      end
+    end
+
+    if !has_post
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'contract has no ensures postcondition to prove')
+    end
+  else
+    # Verify.law: optional where(a) + required expect(a)
+    if has?(flds, 'where')
+      let wh_v = get(flds, 'where')
+      if wh_v.ak != 'nil'
+        if wh_v.ak != 'fn_ref'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'law where is not a static function reference')
+        end
+        let wr = hp_sym_eval_fn(st, wh_v.target, [arg_array_sym], 'true', [])
+        if !wr.ok
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'where: ' + wr.reason)
+        end
+        set st = wr.st
+        if wr.unreachable or wr.val.sk != 'bool'
+          return hp_sc_unknown_verdict(name, kind, rel_file, 'where does not return Bool')
+        end
+        set vc = HeySmt.vc_pre(vc, wr.val.expr)
+      end
+    end
+
+    if !has?(flds, 'expect') or get(flds, 'expect').ak != 'fn_ref'
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'law expect is missing or not a static function reference')
+    end
+    let exr = hp_sym_eval_fn(st, get(flds, 'expect').target, [arg_array_sym], 'true', [])
+    if !exr.ok
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'expect: ' + exr.reason)
+    end
+    set st = exr.st
+    if exr.unreachable or exr.val.sk != 'bool'
+      return hp_sc_unknown_verdict(name, kind, rel_file, 'expect does not return Bool')
+    end
+    set vc = HeySmt.vc_post(vc, exr.val.expr)
+  end
+
+  # Append path-guarded safety obligations (div/mod divisor != 0, fail unreachability)
+  for obl in st.safety_obligations
+    set vc = HeySmt.vc_post(vc, obl)
+  end
+
+  let logic = 'QF_LIA'
+  if st.uses_tdiv_tmod
+    set vc = hp_sc_add_tdiv_tmod_defs(vc)
+    set logic = 'QF_NIA'
+  elsif st.uses_nonlinear
+    set logic = 'QF_NIA'
+  end
+  set vc = {...vc, logic: logic}
+
+  let res = HeySmt.prove_vc(vc, prove_opts)
+  let reason = ''
+  if res.status == 'vacuous'
+    set reason = 'precondition (given bounds and requires/where) is unsatisfiable (vacuous)'
+  elsif res.status == 'unknown'
+    set reason = 'z3 returned unknown within rlimit ' + to_s(prove_opts.rlimit)
+  end
+  return {
+    name: name,
+    kind: kind,
+    file: rel_file,
+    status: res.status,
+    logic: res.logic,
+    cached: res.cached,
+    counterexample: res.counterexample,
+    reason: reason,
+    smt_sha256: res.smt_sha256,
+    cache_key: res.cache_key
+  }
+end
+
+private fn hp_analyze_sidecar_file(abs_path, root, pipe_bin, prove_opts)
+  let rel = hp_rel_to_cwd(abs_path)
+  let art = hp_run_pipeline_mir(abs_path, root, pipe_bin)
+  if !art.ok
+    return {
+      ok: false,
+      file: rel,
+      error: art.error,
+      total: 0,
+      proved: 0,
+      falsified: 0,
+      unknown: 0,
+      vacuous: 0,
+      cached: 0,
+      contracts: []
+    }
+  end
+  let extracted = hp_sc_extract_specs(art.hir, art.mir)
+  let verdicts = []
+  let c_proved = 0
+  let c_falsified = 0
+  let c_unknown = 0
+  let c_vacuous = 0
+  let c_cached = 0
+  for i in 0..<len(extracted.specs)
+    let v = hp_sc_prove_spec(extracted.specs[i], extracted, rel, i, prove_opts)
+    set verdicts = push(verdicts, v)
+    if v.cached
+      set c_cached = c_cached + 1
+    end
+    if v.status == 'proved'
+      set c_proved = c_proved + 1
+    elsif v.status == 'falsified'
+      set c_falsified = c_falsified + 1
+    elsif v.status == 'vacuous'
+      set c_vacuous = c_vacuous + 1
+    else
+      set c_unknown = c_unknown + 1
+    end
+  end
+  return {
+    ok: true,
+    file: rel,
+    suite: extracted.suite_name,
+    source_sha256: Crypto.sha256_text(Files.read_text(abs_path)),
+    total: len(verdicts),
+    proved: c_proved,
+    falsified: c_falsified,
+    unknown: c_unknown,
+    vacuous: c_vacuous,
+    cached: c_cached,
+    contracts: verdicts
+  }
+end
+
+private fn hp_run_sidecar_vc(sidecar_paths, target_paths, prove_opts, as_json, receipt_path)
+  let files = hp_collect_hey_files(sidecar_paths)
+  if len(files) == 0
+    warn 'heyon verify prove: no sidecar .hey files found'
+    return 2
+  end
+  let root = hp_find_root()
+  let pipe_bin = hp_find_pipeline(root)
+  if len(pipe_bin) == 0
+    warn 'heyon verify prove: compiled pipeline (hey-selfc-pipeline) not found under ' + root
+    return 70
+  end
+
+  let file_reports = []
+  let all_verdicts = []
+  let sidecar_rels = []
+  let target_rels = []
+  for tp in hp_collect_hey_files(target_paths)
+    set target_rels = push(target_rels, hp_rel_to_cwd(tp))
+  end
+
+  let sum_total = 0
+  let sum_proved = 0
+  let sum_falsified = 0
+  let sum_unknown = 0
+  let sum_vacuous = 0
+  let sum_cached = 0
+  let compile_errors = 0
+
+  for sf in files
+    set sidecar_rels = push(sidecar_rels, hp_rel_to_cwd(sf))
+    let rep = hp_analyze_sidecar_file(sf, root, pipe_bin, prove_opts)
+    set file_reports = push(file_reports, rep)
+    if rep.ok
+      set sum_total = sum_total + rep.total
+      set sum_proved = sum_proved + rep.proved
+      set sum_falsified = sum_falsified + rep.falsified
+      set sum_unknown = sum_unknown + rep.unknown
+      set sum_vacuous = sum_vacuous + rep.vacuous
+      set sum_cached = sum_cached + rep.cached
+      for v in rep.contracts
+        set all_verdicts = push(all_verdicts, v)
+      end
+    else
+      set compile_errors = compile_errors + 1
+    end
+  end
+
+  let overall = 'proved'
+  if compile_errors > 0 or sum_total == 0
+    set overall = 'failed'
+  elsif sum_falsified > 0
+    set overall = 'falsified'
+  elsif sum_vacuous > 0
+    set overall = 'vacuous'
+  elsif sum_unknown > 0
+    set overall = 'partial'
+  end
+
+  let receipt = {
+    schema: 'heyon-verify-receipt-v1',
+    level: 'L4-sidecar-vc',
+    claim_scope: 'sidecar contract/law HIR/MIR -> SMT-LIB2 pure-integer/boolean VCs (sound, incomplete; D75-a, D76-a, D77-a)',
+    heyon_version: Version.current(),
+    mode: 'sidecar-vc',
+    status: overall,
+    solver: prove_opts.z3.solver,
+    solver_version: prove_opts.z3.version,
+    rlimit: prove_opts.rlimit,
+    cache_enabled: prove_opts.use_cache,
+    sidecar_files: sidecar_rels,
+    target_files: target_rels,
+    total: sum_total,
+    proved: sum_proved,
+    falsified: sum_falsified,
+    unknown: sum_unknown,
+    vacuous: sum_vacuous,
+    cached: sum_cached,
+    cache_hits: sum_cached,
+    cache_misses: sum_total - sum_cached,
+    contracts: all_verdicts,
+    files: file_reports
+  }
+
+  if len(receipt_path) > 0
+    let parent_dir = Files.dirname(receipt_path)
+    if len(parent_dir) > 0 and parent_dir != '.'
+      let _mk = Files.ensure_dir(parent_dir)
+    end
+    let _w = Files.write_text(receipt_path, Json.encode_canonical(receipt) + "\n")
+  end
+
+  if as_json
+    says Json.encode(receipt)
+  else
+    says 'heyon verify prove (L4-sidecar-vc): ' + overall + ' | solver=' + prove_opts.z3.version + ' | rlimit=' + to_s(prove_opts.rlimit) + ' | total=' + to_s(sum_total) + ' proved=' + to_s(sum_proved) + ' falsified=' + to_s(sum_falsified) + ' unknown=' + to_s(sum_unknown) + ' vacuous=' + to_s(sum_vacuous) + ' cached=' + to_s(sum_cached)
+    for fr in file_reports
+      if !fr.ok
+        says '  ERROR ' + fr.file + ': ' + fr.error
+      else
+        says '  ' + fr.file + ': total=' + to_s(fr.total) + ' proved=' + to_s(fr.proved) + ' falsified=' + to_s(fr.falsified) + ' unknown=' + to_s(fr.unknown) + ' vacuous=' + to_s(fr.vacuous) + ' cached=' + to_s(fr.cached)
+        for c in fr.contracts
+          let tag = 'fresh'
+          if c.cached
+            set tag = 'cached'
+          end
+          let logic_s = c.logic
+          if len(logic_s) == 0
+            set logic_s = 'n/a'
+          end
+          let line = '    - ' + c.status + ' [' + c.kind + ', ' + logic_s + ', ' + tag + '] ' + c.name
+          if len(c.reason) > 0
+            set line = line + ' (' + c.reason + ')'
+          end
+          if c.counterexample != nil
+            set line = line + ' | counterexample=' + Json.encode(c.counterexample)
+          end
+          says line
+        end
+      end
+    end
+  end
+
+  if compile_errors > 0 or sum_total == 0 or sum_falsified > 0 or sum_vacuous > 0
+    return 1
+  end
+  return 0
+end
+
 private fn hp_main(args)
   let run_flagship = false
   let run_neg = false
   let include_all = false
+  let sidecar_files = []
   let target_files = []
   let rlimit = HeySmt.DEFAULT_RLIMIT()
   let use_cache = true
@@ -2338,6 +3891,12 @@ private fn hp_main(args)
       set i = i + 1
     elsif tok == '--all'
       set include_all = true
+      set i = i + 1
+    elsif tok == '--sidecar' and i + 1 < len(args)
+      set sidecar_files = push(sidecar_files, args[i + 1])
+      set i = i + 2
+    elsif Text.starts_with?(tok, '--sidecar=')
+      set sidecar_files = push(sidecar_files, slice(tok, 10, len(tok) - 10))
       set i = i + 1
     elsif tok == '--rlimit' and i + 1 < len(args)
       set rlimit = hp_parse_pos_int(args[i + 1], rlimit)
@@ -2364,6 +3923,22 @@ private fn hp_main(args)
       set target_files = push(target_files, tok)
       set i = i + 1
     end
+  end
+
+  if len(sidecar_files) > 0 and !run_flagship and !run_neg
+    let z3_sc = HeySmt.find_z3()
+    if !z3_sc.ok
+      warn 'heyon verify prove: ' + z3_sc.error
+      return 70
+    end
+    let sc_opts = {
+      rlimit: rlimit,
+      use_cache: use_cache,
+      cache_dir: cache_dir,
+      z3: z3_sc,
+      check_vacuity: true
+    }
+    return hp_run_sidecar_vc(sidecar_files, target_files, sc_opts, as_json, receipt_path)
   end
 
   if len(target_files) > 0 and !run_flagship and !run_neg

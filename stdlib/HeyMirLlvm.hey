@@ -2778,7 +2778,8 @@ private fn llvm_try_dense_arr_call(emitter, out, op, runtime, fn_ir, prep, core_
     let cur = llvm_declare(emitter, 'hey_mir_rt_dense_set_mi', 'ptr', ['ptr', 'ptr', 'ptr', 'i64', 'ptr'])
     return {emitter: cur, lines: push(out, lhs + 'call ptr @hey_mir_rt_dense_set_mi(ptr ' + dinfo.c_expr + ', ptr ' + dinfo.items_expr + ', ptr ' + mi_cnt_ptr + ', i64 ' + prep.expr_map[core_operands[1]] + ', ptr ' + prep.expr_map[core_operands[2]] + ')')}
   end
-  if dinfo.unchecked
+  let has_bounds_proof = has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object' and has?(op.attributes.physical, 'proof') and type(op.attributes.physical.proof) == 'object' and has?(op.attributes.physical.proof, 'kind') and op.attributes.physical.proof.kind == HeyIr.PROOF_BOUNDS_SAFE()
+  if dinfo.unchecked or (has_bounds_proof and (k == 1 or k == 2 or k == 3))
     let unc = llvm_try_dense_arr_unchecked(emitter, out, k, lhs, dinfo, prep, core_operands, op_tag)
     if unc != nil
       return unc

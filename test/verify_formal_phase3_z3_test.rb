@@ -277,10 +277,291 @@ Dir.mktmpdir('hey-phase3-z3-test') do |tmp|
   need(nt_doc['level'] == 'L4-auto-ir' && nt_doc['sites_analyzed'] >= 2 && nt_doc['z3_proved'] >= 1 && nt_doc['z3_unknown'] == 0,
        "unexpected NumberTheory.hey auto-ir result: #{nt_doc.slice('level', 'sites_analyzed', 'z3_proved', 'z3_falsified', 'z3_unknown')}")
 
+  # 8. General User-Postcondition Sidecar HIR/MIR -> Z3 SMT-LIB2 VC Translator (L4-sidecar-vc)
+  sc_dir = File.join(tmp, 'sidecar_vc')
+  FileUtils.mkdir_p(sc_dir)
+  sc_target = File.join(sc_dir, 'pure_math.hey')
+  File.write(sc_target, <<~HEY)
+    module PureMath
+      exposes clamp, bad_clamp, abs_val, bounded_add, double_val, trunc_div, trunc_mod, add_f, loop_sum forms: [:qualified]
+
+      fn clamp(x, lo, hi)
+        if x < lo
+          return lo
+        elsif x > hi
+          return hi
+        end
+        return x
+      end
+
+      fn bad_clamp(x, lo, hi)
+        if x < lo
+          return lo
+        end
+        return x
+      end
+
+      fn abs_val(x)
+        if x < 0
+          return -x
+        end
+        return x
+      end
+
+      fn bounded_add(x, y)
+        return x + y
+      end
+
+      fn double_val(x)
+        return x + x
+      end
+
+      fn trunc_div(x, y)
+        return x / y
+      end
+
+      fn trunc_mod(x, y)
+        return x % y
+      end
+
+      fn add_f(x, y)
+        return x + 0.5
+      end
+
+      fn loop_sum(n)
+        let acc = 0
+        let i = 0
+        while i < n
+          set acc = acc + i
+          set i = i + 1
+        end
+        return acc
+      end
+    end
+  HEY
+
+  # 8a. Valid sidecar contracts & laws (all proved + warm proof cache)
+  sc_valid = File.join(sc_dir, 'valid_contracts.hey')
+  File.write(sc_valid, <<~HEY)
+    import 'stdlib:Verify'
+    import 'pure_math.hey'
+
+    private fn req_clamp(a)
+      return a[1] <= a[2]
+    end
+
+    private fn target_clamp(a)
+      return PureMath.clamp(a[0], a[1], a[2])
+    end
+
+    private fn ens_clamp(a, result)
+      return result >= a[1] and result <= a[2]
+    end
+
+    program
+      let items = [
+        Verify.contract({
+          name: 'clamp_bounds',
+          given: [Verify.t_int(), Verify.t_int(), Verify.t_int()],
+          requires: req_clamp,
+          target: target_clamp,
+          ensures: ens_clamp,
+          cases: [[5, 0, 10], [-3, 0, 10], [20, 0, 10]]
+        }),
+        Verify.contract({
+          name: 'abs_val_spec',
+          given: [Verify.t_int()],
+          target: fn(a) return PureMath.abs_val(a[0]) end,
+          ensures: fn(a, result) return result >= 0 and (result == a[0] or result == -a[0]) end,
+          cases: [[-7], [0], [9]]
+        }),
+        Verify.contract({
+          name: 'bounded_add_spec',
+          given: [Verify.t_int_range(0, 100), Verify.t_int_range(0, 100)],
+          target: fn(a) return PureMath.bounded_add(a[0], a[1]) end,
+          ensures: fn(a, result) return result >= 0 and result <= 200 end,
+          cases: [[0, 0], [50, 50], [100, 100]]
+        }),
+        Verify.law({
+          name: 'double_ge',
+          given: [Verify.t_int_range(0, 1000)],
+          expect: fn(a) return PureMath.double_val(a[0]) >= a[0] end
+        }),
+        Verify.law({
+          name: 'trunc_div_mod_identity',
+          given: [Verify.t_int_range(-100, 100), Verify.t_int_range(1, 10)],
+          expect: fn(a)
+            let q = PureMath.trunc_div(a[0], a[1])
+            let r = PureMath.trunc_mod(a[0], a[1])
+            return a[0] == a[1] * q + r and (a[0] >= 0 or r <= 0)
+          end
+        })
+      ]
+      Verify.run_suite('valid_sidecar_suite', items)
+    end
+  HEY
+
+  sc_cache_dir = File.join(tmp, 'sidecar-cache')
+  sc_receipt_path = File.join(tmp, 'sidecar_valid_receipt.json')
+  out8, err8, st8 = run_prove(sc_target, '--sidecar', sc_valid, '--json', '--cache-dir', sc_cache_dir, '--receipt', sc_receipt_path)
+  need(st8.success?, "sidecar valid cold run exited #{st8.exitstatus}: #{err8}\n#{out8}")
+  sc_doc = JSON.parse(out8)
+  need(File.file?(sc_receipt_path), 'sidecar receipt file was not written')
+  sc_rcpt = JSON.parse(File.read(sc_receipt_path))
+
+  need(sc_rcpt['schema'] == 'heyon-verify-receipt-v1', "unexpected sidecar schema: #{sc_rcpt['schema']}")
+  need(sc_rcpt['level'] == 'L4-sidecar-vc', "unexpected sidecar level: #{sc_rcpt['level']}")
+  need(sc_rcpt['mode'] == 'sidecar-vc', "unexpected sidecar mode: #{sc_rcpt['mode']}")
+  need(sc_rcpt['status'] == 'proved', "expected sidecar status=proved, got #{sc_rcpt['status']}")
+  need(sc_rcpt['total'] == 5 && sc_rcpt['proved'] == 5 && sc_rcpt['falsified'] == 0 && sc_rcpt['unknown'] == 0 && sc_rcpt['vacuous'] == 0,
+       "unexpected sidecar valid counts: #{sc_rcpt.slice('total', 'proved', 'falsified', 'unknown', 'vacuous')}")
+  need(sc_rcpt['cached'] == 0 && sc_rcpt['cache_misses'] == 5, "expected cold sidecar cache: #{sc_rcpt.slice('cached', 'cache_misses')}")
+  need(sc_doc['proved'] == sc_rcpt['proved'], 'sidecar stdout --json and --receipt disagree')
+
+  sc_by_name = sc_rcpt['contracts'].each_with_object({}) { |c, h| h[c['name']] = c }
+  %w[clamp_bounds abs_val_spec bounded_add_spec double_ge trunc_div_mod_identity].each do |cname|
+    c = sc_by_name[cname]
+    need(c && c['status'] == 'proved' && c['cached'] == false && c['counterexample'].nil?,
+         "expected #{cname} proved cold, got: #{c}")
+  end
+
+  # 8b. Warm cache hit on re-run (`cached == total`)
+  out8w, err8w, st8w = run_prove('--sidecar', sc_valid, '--json', '--cache-dir', sc_cache_dir)
+  need(st8w.success?, "sidecar valid warm run exited #{st8w.exitstatus}: #{err8w}\n#{out8w}")
+  sc_warm = JSON.parse(out8w)
+  need(sc_warm['status'] == 'proved' && sc_warm['proved'] == 5 && sc_warm['cached'] == sc_warm['total'] && sc_warm['cache_hits'] == 5 && sc_warm['cache_misses'] == 0,
+       "expected 5/5 warm cache hits on sidecar re-run, got: #{sc_warm.slice('status', 'proved', 'total', 'cached', 'cache_hits', 'cache_misses')}")
+
+  # 8c. Negative control: broken implementation (bad_clamp forgets upper bound check) -> falsified + counterexample + non-zero exit
+  sc_bad = File.join(sc_dir, 'bad_clamp_contracts.hey')
+  File.write(sc_bad, <<~HEY)
+    import 'stdlib:Verify'
+    import 'pure_math.hey'
+
+    program
+      let items = [
+        Verify.contract({
+          name: 'bad_clamp_upper_bound',
+          given: [Verify.t_int(), Verify.t_int(), Verify.t_int()],
+          requires: fn(a) return a[1] <= a[2] end,
+          target: fn(a) return PureMath.bad_clamp(a[0], a[1], a[2]) end,
+          ensures: fn(a, result) return result >= a[1] and result <= a[2] end,
+          cases: [[5, 0, 10]]
+        })
+      ]
+      Verify.run_suite('bad_clamp_suite', items)
+    end
+  HEY
+  out8b, err8b, st8b = run_prove('--sidecar', sc_bad, '--json', '--no-cache')
+  need(!st8b.success? && st8b.exitstatus == 1, "bad_clamp must exit 1, got #{st8b.exitstatus}: #{err8b}\n#{out8b}")
+  bad_sc_doc = JSON.parse(out8b)
+  need(bad_sc_doc['level'] == 'L4-sidecar-vc' && bad_sc_doc['status'] == 'falsified' && bad_sc_doc['falsified'] == 1,
+       "expected bad_clamp status=falsified, got: #{bad_sc_doc.slice('level', 'status', 'falsified')}")
+  bad_c = bad_sc_doc['contracts'].first
+  bad_cex = bad_c['counterexample']
+  need(bad_c['status'] == 'falsified' && bad_cex.is_a?(Hash) && %w[a0 a1 a2 result].all? { |k| bad_cex[k].is_a?(Integer) },
+       "expected bad_clamp counterexample with a0,a1,a2,result, got: #{bad_c}")
+  need(bad_cex['a1'] <= bad_cex['a2'] && bad_cex['a0'] > bad_cex['a2'] && bad_cex['result'] == bad_cex['a0'],
+       "bad_clamp counterexample does not actually violate upper bound: #{bad_cex}")
+
+  # 8d. Negative control: vacuous precondition (lo > hi and lo < hi) -> vacuous + non-zero exit
+  sc_vac = File.join(sc_dir, 'vacuous_contracts.hey')
+  File.write(sc_vac, <<~HEY)
+    import 'stdlib:Verify'
+    import 'pure_math.hey'
+
+    program
+      let items = [
+        Verify.contract({
+          name: 'vacuous_clamp_pre',
+          given: [Verify.t_int(), Verify.t_int(), Verify.t_int()],
+          requires: fn(a) return a[1] > a[2] and a[1] < a[2] end,
+          target: fn(a) return PureMath.clamp(a[0], a[1], a[2]) end,
+          ensures: fn(a, result) return result == 999999 end,
+          cases: []
+        })
+      ]
+      Verify.run_suite('vacuous_suite', items)
+    end
+  HEY
+  out8v, err8v, st8v = run_prove('--sidecar', sc_vac, '--json', '--no-cache')
+  need(!st8v.success? && st8v.exitstatus == 1, "vacuous sidecar must exit 1, got #{st8v.exitstatus}: #{err8v}\n#{out8v}")
+  vac_sc_doc = JSON.parse(out8v)
+  need(vac_sc_doc['level'] == 'L4-sidecar-vc' && vac_sc_doc['status'] == 'vacuous' && vac_sc_doc['vacuous'] == 1 && vac_sc_doc['proved'] == 0,
+       "expected vacuous sidecar verdict, got: #{vac_sc_doc.slice('level', 'status', 'vacuous', 'proved')}")
+  vac_c = vac_sc_doc['contracts'].first
+  need(vac_c && vac_c['status'] == 'vacuous', "expected vacuous contract entry, got: #{vac_c}")
+
+  # 8e. Negative control: float function (D76-a) & unannotated loop -> honest unknown, never falsely proved
+  sc_flt = File.join(sc_dir, 'float_and_loop_contracts.hey')
+  File.write(sc_flt, <<~HEY)
+    import 'stdlib:Verify'
+    import 'pure_math.hey'
+
+    program
+      let items = [
+        Verify.contract({
+          name: 'add_f_float_excluded',
+          given: [Verify.t_int(), Verify.t_int()],
+          target: fn(a) return PureMath.add_f(a[0], a[1]) end,
+          ensures: fn(a, result) return result >= a[0] end,
+          cases: [[1, 2]]
+        }),
+        Verify.contract({
+          name: 'loop_sum_no_invariant',
+          given: [Verify.t_int_range(0, 10)],
+          target: fn(a) return PureMath.loop_sum(a[0]) end,
+          ensures: fn(a, result) return result >= 0 end,
+          cases: [[3]]
+        })
+      ]
+      Verify.run_suite('unsupported_suite', items)
+    end
+  HEY
+  out8f, err8f, st8f = run_prove('--sidecar', sc_flt, '--json', '--no-cache')
+  need(st8f.success?, "partial/unknown sidecar should exit 0, got #{st8f.exitstatus}: #{err8f}\n#{out8f}")
+  flt_doc = JSON.parse(out8f)
+  need(flt_doc['level'] == 'L4-sidecar-vc' && flt_doc['status'] == 'partial' && flt_doc['unknown'] == 2 && flt_doc['proved'] == 0 && flt_doc['falsified'] == 0,
+       "expected partial/unknown for float+loop sidecar, got: #{flt_doc.slice('level', 'status', 'unknown', 'proved', 'falsified')}")
+  flt_by = flt_doc['contracts'].each_with_object({}) { |c, h| h[c['name']] = c }
+  add_f_c = flt_by['add_f_float_excluded']
+  need(add_f_c && add_f_c['status'] == 'unknown' && add_f_c['reason'].to_s.downcase.include?('float') && add_f_c['reason'].to_s.include?('D76-a'),
+       "expected float exclusion reason mentioning D76-a, got: #{add_f_c}")
+  loop_c = flt_by['loop_sum_no_invariant']
+  need(loop_c && loop_c['status'] == 'unknown' && loop_c['reason'].to_s.downcase.include?('loop'),
+       "expected loop reason, got: #{loop_c}")
+
+  # 8f. Negative control: unguarded division by zero -> falsified with a1 == 0
+  sc_div0 = File.join(sc_dir, 'div_zero_contracts.hey')
+  File.write(sc_div0, <<~HEY)
+    import 'stdlib:Verify'
+    import 'pure_math.hey'
+
+    program
+      let items = [
+        Verify.contract({
+          name: 'unguarded_div_zero',
+          given: [Verify.t_int(), Verify.t_int()],
+          target: fn(a) return PureMath.trunc_div(a[0], a[1]) end,
+          ensures: fn(a, result) return result == result end,
+          cases: [[4, 2]]
+        })
+      ]
+      Verify.run_suite('div_zero_suite', items)
+    end
+  HEY
+  out8d, err8d, st8d = run_prove('--sidecar', sc_div0, '--json', '--no-cache')
+  need(!st8d.success? && st8d.exitstatus == 1, "unguarded div0 sidecar must exit 1, got #{st8d.exitstatus}: #{err8d}\n#{out8d}")
+  div0_doc = JSON.parse(out8d)
+  div0_c = div0_doc['contracts'].first
+  need(div0_doc['status'] == 'falsified' && div0_c['status'] == 'falsified' && div0_c['counterexample'].is_a?(Hash) && div0_c['counterexample']['a1'] == 0,
+       "expected unguarded div0 falsified with a1=0, got: #{div0_c}")
+
   puts "PASS: Phase 3 L4 Z3 deductive verifier (#{receipt1['solver_version']}): " \
        "#{receipt1['proved']}/#{receipt1['total']} flagship theorems proved, " \
        "#{doc2['cache_hits']}/#{doc2['total']} cache hits on warm run, " \
        "3/3 negative controls verified (sub cex=#{JSON.generate(cex_sub)}, div cex=#{JSON.generate(cex_div)}, vacuous=vacuous), " \
        "auto-ir controls=#{auto_rcpt['z3_proved']} proved / #{auto_rcpt['z3_falsified']} falsified (bad_div cex=#{JSON.generate(bad_site['counterexample'])}, warm cached=#{auto_warm['cached']}/4), " \
-       "NumberTheory.hey=#{nt_doc['z3_proved']}/#{nt_doc['sites_analyzed']} auto-proved"
+       "NumberTheory.hey=#{nt_doc['z3_proved']}/#{nt_doc['sites_analyzed']} auto-proved, " \
+       "sidecar-vc=#{sc_rcpt['proved']}/#{sc_rcpt['total']} proved (warm cached=#{sc_warm['cached']}/#{sc_warm['total']}, bad_clamp cex=#{JSON.generate(bad_cex)}, vacuous=vacuous, float/loop=unknown, div0 cex=#{JSON.generate(div0_c['counterexample'])})"
 end

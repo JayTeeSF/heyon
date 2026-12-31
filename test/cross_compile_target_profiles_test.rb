@@ -24,12 +24,26 @@ require 'open3'
 require 'tmpdir'
 
 ROOT = File.expand_path('..', __dir__)
-HEY_BIN = File.join(ROOT, 'bin/heyon')
-HEY_COMPILE = File.join(ROOT, 'bin/subcmds/heyon-compile')
-HEY_PHASE = File.join(ROOT, 'bin/subcmds/heyon-phase')
-HEY_SELFC = File.join(ROOT, 'bin/subcmds/heyon-selfc')
-TOOLCHAIN_BIN = [File.join(ROOT, 'build/hey-toolchain'), File.join(ROOT, 'libexec/hey/hey-toolchain')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-toolchain')
-PIPELINE_BIN = [File.join(ROOT, 'build/hey-selfc-pipeline-product'), File.join(ROOT, 'build/hey-selfc-pipeline'), File.join(ROOT, 'libexec/hey/hey-selfc-pipeline')].find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-selfc-pipeline-product')
+BUILD_ROOT = if File.executable?(File.join(ROOT, 'bin/heyon')) || File.executable?(File.join(ROOT, 'build/hey-selfc-pipeline-product'))
+               ROOT
+             elsif ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+               File.expand_path(ENV['HEY_ROOT'])
+             else
+               ROOT
+             end
+HEY_BIN = [File.join(ROOT, 'bin/heyon'), File.join(BUILD_ROOT, 'bin/heyon')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/heyon')
+HEY_COMPILE = [File.join(ROOT, 'bin/subcmds/heyon-compile'), File.join(BUILD_ROOT, 'bin/subcmds/heyon-compile')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/subcmds/heyon-compile')
+HEY_PHASE = [File.join(ROOT, 'bin/subcmds/heyon-phase'), File.join(BUILD_ROOT, 'bin/subcmds/heyon-phase')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/subcmds/heyon-phase')
+HEY_SELFC = [File.join(ROOT, 'bin/subcmds/heyon-selfc'), File.join(BUILD_ROOT, 'bin/subcmds/heyon-selfc')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/subcmds/heyon-selfc')
+TOOLCHAIN_BIN = [
+  File.join(ROOT, 'build/hey-toolchain'), File.join(ROOT, 'libexec/hey/hey-toolchain'),
+  File.join(BUILD_ROOT, 'build/hey-toolchain'), File.join(BUILD_ROOT, 'libexec/hey/hey-toolchain')
+].find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-toolchain')
+PIPELINE_BIN = [
+  ENV['PIPELINE'], ENV['HEY_PIPELINE_BIN'],
+  File.join(ROOT, 'build/hey-selfc-pipeline-product'), File.join(ROOT, 'build/hey-selfc-pipeline'), File.join(ROOT, 'libexec/hey/hey-selfc-pipeline'),
+  File.join(BUILD_ROOT, 'build/hey-selfc-pipeline-product'), File.join(BUILD_ROOT, 'build/hey-selfc-pipeline'), File.join(BUILD_ROOT, 'libexec/hey/hey-selfc-pipeline')
+].compact.reject(&:empty?).find { |p| File.executable?(p) } || File.join(ROOT, 'build/hey-selfc-pipeline-product')
 
 $pass_count = 0
 $failures = []
@@ -71,7 +85,7 @@ def base_env(tmp_dir, extra = {})
     'XDG_CACHE_HOME' => File.join(tmp_dir, 'xdg-cache'),
     'HEY_CACHE_HOME' => File.join(tmp_dir, 'hey-cache'),
     'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache,
-    'HEY_ROOT' => ROOT,
+    'HEY_ROOT' => BUILD_ROOT,
     'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib')
   ).merge(extra)
 end
@@ -140,23 +154,6 @@ OWN_END_BORROW_VIEW = 9
 LINK_LINKONCE_ODR = 2
 PROOF_PERCEUS_REUSE = 5
 
-POP_CONDITIONAL_BRANCH = 2
-POP_RETURN = 3
-POP_I64_CONSTANT = 7
-POP_STRING16_STATIC_CONSTANT = 13
-POP_I64_LESS_EQUAL = 50
-POP_CALL = 68
-POP_FUNCTION_REF = 72
-POP_BORROW_SLICE = 98
-POP_END_BORROW = 99
-POP_TO_OWNED_STR = 100
-POP_DROP_STR = 104
-POP_DROP_BOX = 105
-POP_ARR_LEN = 152
-POP_ARR_SEED = 156
-POP_JSON_PUSH_I64_OWNED = 164
-POP_STR_APPEND_OWNED = 228
-
 FN_SCOPE = { kind_id: NK_SCOPE_REF, unit_id: 0, scope_id: 1 }.freeze
 SUB_SCOPE = { kind_id: NK_SCOPE_REF, unit_id: 0, scope_id: 2 }.freeze
 
@@ -194,23 +191,25 @@ def make_sig(params, res_slot, may_fail: true, allocates: true)
   }
 end
 
-def make_contract(pop_id, opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, may_fail: false, allocates: false)
+def make_contract(op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, may_fail: false, allocates: false, fresh: nil, orig_op: nil)
+  eff = { may_fail: may_fail, allocates: allocates }
+  eff[:fresh] = fresh unless fresh.nil?
   c = {
-    pop_id: pop_id,
-    opcode: opcode,
     runtime: runtime,
     operand_representations: op_reps,
     result_representation: res_rep,
-    abi: {
-      arguments: op_reps.map { |r| abi_for(r) },
-      result: abi_for(res_rep),
-      platform_requirement: nil
-    },
-    effects: { may_fail: may_fail, allocates: allocates },
+    effects: eff,
     ownership: { operands: op_own, result: res_own },
     proof: proof
   }
-  c[:literal] = literal unless literal.nil?
+  unless literal.nil?
+    lit = literal.is_a?(Hash) ? literal.dup : literal
+    if lit.is_a?(Hash) && lit.key?(:bytes) && !lit.key?(:byte_length)
+      lit[:byte_length] = lit[:bytes].length
+    end
+    c[:literal] = lit
+  end
+  c[:orig_op] = mir_op_id(orig_op) unless orig_op.nil?
   c
 end
 
@@ -241,7 +240,7 @@ def ret_term(operands, sig)
     operands: operands,
     attributes: {
       signature: sig,
-      physical: make_contract(POP_RETURN, 'return', op_reps, REP_VOID, op_own, OWN_NONE)
+      physical: make_contract(op_reps, REP_VOID, op_own, OWN_NONE)
     },
     edges: [],
     origin: nil
@@ -297,25 +296,25 @@ def build_cross_abi_mir_module
     val_rec(12, TY_ARRAY, REP_ARRAY, cleanup_slot: 1)     # json_push_i64_owned(ptr, c_long)
   ]
   fn0_ops = [
-    op_rec('constant', 0, [], make_contract(POP_STRING16_STATIC_CONSTANT, 'string16_static_constant', [], REP_STRING16, [], OWN_OWNED, literal: { bytes: 'win64-sret-heap-probe'.bytes })),
-    op_rec('constant', 1, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 1),
-    op_rec('constant', 2, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 14),
-    op_rec('borrow_slice', 3, [0, 1, 2], make_contract(POP_BORROW_SLICE, 'borrow_slice', [REP_STRING16, REP_I64, REP_I64], REP_STRING16, [OWN_BORROW, OWN_NONE, OWN_NONE], OWN_BORROWED)),
-    op_rec('to_owned', 4, [3, 0], make_contract(POP_TO_OWNED_STR, 'to_owned_str', [REP_STRING16, REP_STRING16], REP_STRING16, [OWN_BORROW, OWN_BORROW], OWN_OWNED, allocates: true)),
-    op_rec('end_borrow', nil, [3, 0], make_contract(POP_END_BORROW, 'end_borrow', [REP_STRING16, REP_STRING16], REP_VOID, [OWN_END_BORROW_VIEW, OWN_BORROW], OWN_NONE)),
-    op_rec('drop', nil, [0], make_contract(POP_DROP_STR, 'drop_str', [REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE)),
-    op_rec('constant', 5, [], make_contract(POP_STRING16_STATIC_CONSTANT, 'string16_static_constant', [], REP_STRING16, [], OWN_OWNED, literal: { bytes: 'static-immortal-cross-abi-str'.bytes })),
-    op_rec('reuse', 6, [4, 5], make_contract(POP_STR_APPEND_OWNED, 'str_append_owned', [REP_STRING16, REP_STRING16], REP_STRING16, [OWN_CONSUME, OWN_BORROW], OWN_OWNED, proof: { kind: PROOF_PERCEUS_REUSE }, may_fail: true, allocates: true).merge(result_type: TY_STRING), operator: OP_ADD),
-    op_rec('drop', nil, [5], make_contract(POP_DROP_STR, 'drop_str', [REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE)),
-    op_rec('constant', 7, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 2),
-    op_rec('array_seed', 8, [], make_contract(POP_ARR_SEED, 'arr_seed', [], REP_ARRAY, [], OWN_OWNED, may_fail: true, allocates: true), capacity: 2),
-    op_rec('reuse', 12, [8, 7], make_contract(POP_JSON_PUSH_I64_OWNED, 'json_push_i64_owned', [REP_ARRAY, REP_I64], REP_ARRAY, [OWN_CONSUME, OWN_NONE], OWN_OWNED, proof: { kind: PROOF_PERCEUS_REUSE }, may_fail: true, allocates: true)),
-    op_rec('length', 9, [12], make_contract(POP_ARR_LEN, 'arr_len', [REP_ARRAY], REP_I64, [OWN_BORROW], OWN_NONE, may_fail: true).merge(abi: { arguments: ['HeyValue*'], result: 'long', platform_requirement: nil })),
-    op_rec('drop', nil, [12], make_contract(POP_DROP_BOX, 'drop_box', [REP_ARRAY], REP_VOID, [OWN_CONSUME], OWN_NONE)),
-    op_rec('function_ref', 10, [], make_contract(POP_FUNCTION_REF, 'function_ref', [], REP_CALLABLE, [], OWN_OWNED, allocates: true), target: { unit: 0, id: 1 }),
-    op_rec('drop', nil, [10], make_contract(POP_DROP_BOX, 'drop_box', [REP_CALLABLE], REP_VOID, [OWN_CONSUME], OWN_NONE)),
-    op_rec('call', 11, [9, 6], make_contract(POP_CALL, 'call', [REP_I64, REP_STRING16], REP_STRING16, [OWN_NONE, OWN_CONSUME], OWN_OWNED), target: { unit: 0, id: 1 }, signature: tail_sig),
-    op_rec('drop', nil, [11], make_contract(POP_DROP_STR, 'drop_str', [REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE))
+    op_rec('constant', 0, [], make_contract([], REP_STRING16, [], OWN_OWNED, literal: { bytes: 'win64-sret-heap-probe'.bytes })),
+    op_rec('constant', 1, [], make_contract([], REP_I64, [], OWN_NONE), value: 1),
+    op_rec('constant', 2, [], make_contract([], REP_I64, [], OWN_NONE), value: 14),
+    op_rec('borrow_slice', 3, [0, 1, 2], make_contract([REP_STRING16, REP_I64, REP_I64], REP_STRING16, [OWN_BORROW, OWN_NONE, OWN_NONE], OWN_BORROWED)),
+    op_rec('to_owned', 4, [3, 0], make_contract([REP_STRING16, REP_STRING16], REP_STRING16, [OWN_BORROW, OWN_BORROW], OWN_OWNED, allocates: true)),
+    op_rec('end_borrow', nil, [3, 0], make_contract([REP_STRING16, REP_STRING16], REP_VOID, [OWN_END_BORROW_VIEW, OWN_BORROW], OWN_NONE)),
+    op_rec('drop', nil, [0], make_contract([REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE)),
+    op_rec('constant', 5, [], make_contract([], REP_STRING16, [], OWN_OWNED, literal: { bytes: 'static-immortal-cross-abi-str'.bytes })),
+    op_rec('reuse', 6, [4, 5], make_contract([REP_STRING16, REP_STRING16], REP_STRING16, [OWN_CONSUME, OWN_BORROW], OWN_OWNED, proof: { kind: PROOF_PERCEUS_REUSE }, may_fail: true, allocates: true, orig_op: 'binary').merge(result_type: TY_STRING), operator: OP_ADD),
+    op_rec('drop', nil, [5], make_contract([REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE)),
+    op_rec('constant', 7, [], make_contract([], REP_I64, [], OWN_NONE), value: 2),
+    op_rec('array_seed', 8, [], make_contract([], REP_ARRAY, [], OWN_OWNED, may_fail: true, allocates: true, fresh: true), capacity: 4),
+    op_rec('reuse', 12, [8, 7], make_contract([REP_ARRAY, REP_I64], REP_ARRAY, [OWN_CONSUME, OWN_NONE], OWN_OWNED, proof: { kind: PROOF_PERCEUS_REUSE }, may_fail: true, allocates: true, orig_op: 'container_push')),
+    op_rec('length', 9, [12], make_contract([REP_ARRAY], REP_I64, [OWN_BORROW], OWN_NONE, may_fail: true).merge(c_long_mask: 65536)),
+    op_rec('drop', nil, [12], make_contract([REP_ARRAY], REP_VOID, [OWN_CONSUME], OWN_NONE)),
+    op_rec('function_ref', 10, [], make_contract([], REP_CALLABLE, [], OWN_OWNED, allocates: true), target: { unit: 0, id: 1 }),
+    op_rec('drop', nil, [10], make_contract([REP_CALLABLE], REP_VOID, [OWN_CONSUME], OWN_NONE)),
+    op_rec('call', 11, [9, 6], make_contract([REP_I64, REP_STRING16], REP_STRING16, [OWN_NONE, OWN_CONSUME], OWN_OWNED), target: { unit: 0, id: 1 }, signature: tail_sig),
+    op_rec('drop', nil, [11], make_contract([REP_STRING16], REP_VOID, [OWN_CONSUME], OWN_NONE))
   ]
   cleanup_frame = {
     enabled: true,
@@ -337,14 +336,14 @@ def build_cross_abi_mir_module
     val_rec(4, TY_STRING, REP_STRING16)
   ]
   fn1_b0_ops = [
-    op_rec('constant', 2, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 0),
-    op_rec('binary', 3, [0, 2], make_contract(POP_I64_LESS_EQUAL, 'i64_less_equal', [REP_I64, REP_I64], REP_BOOL, [OWN_NONE, OWN_NONE], OWN_NONE), operator: OP_LESS_EQUAL)
+    op_rec('constant', 2, [], make_contract([], REP_I64, [], OWN_NONE), value: 0),
+    op_rec('binary', 3, [0, 2], make_contract([REP_I64, REP_I64], REP_BOOL, [OWN_NONE, OWN_NONE], OWN_NONE), operator: OP_LESS_EQUAL)
   ]
   fn1_b0_term = {
     op: mir_op_id('conditional_branch'),
     result: nil,
     operands: [3],
-    attributes: { physical: make_contract(POP_CONDITIONAL_BRANCH, 'conditional_branch', [REP_BOOL], REP_VOID, [OWN_NONE], OWN_NONE) },
+    attributes: { physical: make_contract([REP_BOOL], REP_VOID, [OWN_NONE], OWN_NONE) },
     edges: [
       { target: 1, arguments: [], representations: [], ownership: [] },
       { target: 2, arguments: [], representations: [], ownership: [] }
@@ -352,7 +351,7 @@ def build_cross_abi_mir_module
     origin: nil
   }
   fn1_b2_ops = [
-    op_rec('call', 4, [2, 1], make_contract(POP_CALL, 'call', [REP_I64, REP_STRING16], REP_STRING16, [OWN_NONE, OWN_CONSUME], OWN_OWNED), target: { unit: 0, id: 1 }, signature: tail_sig, tail: 'musttail')
+    op_rec('call', 4, [2, 1], make_contract([REP_I64, REP_STRING16], REP_STRING16, [OWN_NONE, OWN_CONSUME], OWN_OWNED), target: { unit: 0, id: 1 }, signature: tail_sig, tail: 'musttail')
   ]
 
   MIR_ENVELOPE.merge(
@@ -433,7 +432,7 @@ def build_minimal_entry_mir_module
             id: 0,
             scope: FN_SCOPE,
             parameters: [],
-            operations: [op_rec('constant', 0, [], make_contract(POP_I64_CONSTANT, 'i64_constant', [], REP_I64, [], OWN_NONE), value: 0)],
+            operations: [op_rec('constant', 0, [], make_contract([], REP_I64, [], OWN_NONE), value: 0)],
             terminator: ret_term([0], entry_sig)
           }
         ],
@@ -973,6 +972,9 @@ Dir.mktmpdir('hey-cross-target-profiles-', '/tmp') do |raw_tmp|
   fake_sdk = File.join(tmp, 'fake-musl-collision-sdk')
   FileUtils.mkdir_p(File.join(fake_sdk, 'lib/hey/targets/linux-arm64'))
   FileUtils.mkdir_p(File.join(fake_sdk, 'stdlib'))
+  FileUtils.mkdir_p(File.join(fake_sdk, 'build'))
+  hey_driver_src = [File.join(ROOT, 'build/hey-driver'), File.join(BUILD_ROOT, 'build/hey-driver')].find { |p| File.executable?(p) }
+  File.symlink(hey_driver_src, File.join(fake_sdk, 'build/hey-driver')) if hey_driver_src
   FileUtils.cp(File.join(ROOT, 'stdlib/Version.hey'), File.join(fake_sdk, 'stdlib/Version.hey'))
   File.write(File.join(fake_sdk, 'lib/hey/targets/linux-arm64/hey_runtime.o'), 'GLIBC_RT_SENTINEL')
   _, err_musl_rt, rc_musl_rt = run_cmd(

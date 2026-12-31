@@ -13,8 +13,13 @@ class LlvmIntrinsicAbi
   TOOL = File.join(ROOT, 'tools/llvm_intrinsic_abi.hey')
 
   def self.hey_bin
-    cand = File.join(ROOT, 'build/heyon')
-    return cand if File.executable?(cand)
+    roots = [ROOT]
+    roots << File.expand_path(ENV['HEY_ROOT']) if ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+    roots.uniq.each do |r|
+      [File.join(r, 'build/heyon'), File.join(r, 'bin/heyon')].each do |cand|
+        return cand if File.executable?(cand)
+      end
+    end
     File.join(ROOT, 'bin/heyon')
   end
 

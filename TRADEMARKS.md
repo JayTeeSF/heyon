@@ -2,12 +2,11 @@
 
 ## 1. Purpose
 
-The Heyon Programming Language ecosystem distributes its compiler, bootstrapper,
-and developer tooling under the Mozilla Public License 2.0 (`MPL-2.0`), its
-runtime, public standard library, Waypost framework, official packages,
-examples, and language conformance specifications under the Apache License 2.0
-(`Apache-2.0`), and its documentation prose under Creative Commons Attribution
-4.0 (`CC-BY-4.0`).
+The Heyon Programming Language repository is made available under
+open-source software licenses (`MPL-2.0` for the compiler and developer tooling;
+`Apache-2.0` for the runtime, public standard library, examples, and language
+conformance specifications) and a Creative Commons license (`CC-BY-4.0`) for
+documentation prose.
 
 Those licenses grant rights to use, modify, and redistribute code and
 documentation. They do **not** grant any trademark rights or permission to use
@@ -22,20 +21,16 @@ maintained by The Heyon Project Authors:
 - The name "Heyon" when used in connection with programming
   languages, compilers, runtimes, package ecosystems, developer tools, or
   educational materials;
-- The name "Waypost" and package identifier `hey_waypost` when used in
-  connection with Heyon web frameworks, templates, or developer tools;
 - Associated wordmarks, logos, icons, and visual brand assets; and
 - Official project domain and organization identifiers (`heyon.dev`,
-  `packages.heyon.dev`, `dl.heyon.dev`, `JayTeeSF`, `JayTeeSF/heyon`,
-  and `JayTeeSF/heyon-releases`).
+  `JayTeeSF`, and `JayTeeSF/heyon`).
 
 ## 3. Official Release Authority
 
 Only unmodified source distributions, SDK archives, installers, and binaries
 published through official Heyon Project channels
-(`https://heyon.dev`, `https://dl.heyon.dev`, `https://packages.heyon.dev`,
-`JayTeeSF/heyon`, and `JayTeeSF/heyon-releases`) may be described or
-distributed as official "Heyon" or "Waypost" releases.
+(`https://heyon.dev` and `JayTeeSF/heyon`) may be described or
+distributed as official "Heyon" releases.
 
 ## 4. Permitted Community and Nominative Uses
 

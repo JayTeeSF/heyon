@@ -138,7 +138,7 @@ def make_sig(params, res_slot, may_fail: true, allocates: true)
   }
 end
 
-def make_contract(opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, may_fail: false, allocates: false)
+def make_contract(op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, may_fail: false, allocates: false, fresh: nil)
   reps = op_reps.map { |r| mir_rep_id(r) }
   r_rep = mir_rep_id(res_rep)
   norm_proof = if proof.is_a?(Hash) && proof.key?(:kind)
@@ -146,23 +146,27 @@ def make_contract(opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof
                else
                  proof
                end
+  eff = { may_fail: may_fail, allocates: allocates }
+  eff[:fresh] = fresh unless fresh.nil?
   c = {
-    pop_id: mir_pop_id(opcode),
-    opcode: opcode,
     runtime: runtime,
     operand_representations: reps,
     result_representation: r_rep,
-    abi: {
-      arguments: reps.map { |r| abi_for(r) },
-      result: abi_for(r_rep),
-      platform_requirement: nil
-    },
-    effects: { may_fail: may_fail, allocates: allocates },
+    effects: eff,
     ownership: { operands: op_own.map { |o| mir_own_id(o) }, result: mir_own_id(res_own) },
     proof: norm_proof
   }
   c[:literal] = literal unless literal.nil?
   c
+end
+
+def raw_i64_add_op?(op)
+  phys = op.dig('attributes', 'physical')
+  return false unless phys.is_a?(Hash)
+  op['op'] == MIR_OP['binary'] &&
+    op.dig('attributes', 'operator') == mir_binop_id('add') &&
+    phys['operand_representations'] == [mir_rep_id('i64'), mir_rep_id('i64')] &&
+    phys['result_representation'] == mir_rep_id('i64')
 end
 
 def val_rec(id, type, rep, owner: nil, cleanup_slot: nil, borrow_owner_phi: false)
@@ -195,7 +199,7 @@ def ret_term(operands, sig)
     operands: operands,
     attributes: {
       signature: sig,
-      physical: make_contract('return', op_reps, 'void', op_own, 'none')
+      physical: make_contract(op_reps, 'void', op_own, 'none')
     },
     edges: [],
     origin: nil
@@ -231,20 +235,20 @@ def build_string16_borrow_escape_module(consuming_callee: false)
     val_rec(8, 'String', 'string16')              # string16_static_constant (>12 bytes)
   ]
   ops = [
-    op_rec('constant', 0, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
-    op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 2),
-    op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 13),
-    op_rec('borrow_slice', 3, [0, 1, 2], make_contract('borrow_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
-    op_rec('length', 4, [3], make_contract('str_len', ['string16'], 'i64', ['borrow'], 'none')),
-    op_rec('to_owned', 5, [3, 0], make_contract('to_owned_str', %w[string16 string16], 'string16', %w[borrow borrow], 'owned', allocates: true)),
-    op_rec('end_borrow', nil, [3, 0], make_contract('end_borrow', %w[string16 string16], 'void', %w[end_borrow_view borrow], 'none')),
-    op_rec('drop', nil, [0], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
-    op_rec('constant', 6, [], make_contract('string16_empty_constant', [], 'string16', [], 'owned')),
-    op_rec('drop', nil, [6], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
-    op_rec('constant', 7, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: 'hello'.bytes })),
-    op_rec('drop', nil, [7], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
-    op_rec('constant', 8, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: 'static-immortal-hey-string'.bytes })),
-    op_rec('drop', nil, [8], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
+    op_rec('constant', 0, [], make_contract([], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
+    op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 2),
+    op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 13),
+    op_rec('borrow_slice', 3, [0, 1, 2], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
+    op_rec('length', 4, [3], make_contract(['string16'], 'i64', ['borrow'], 'none')),
+    op_rec('to_owned', 5, [3, 0], make_contract(%w[string16 string16], 'string16', %w[borrow borrow], 'owned', allocates: true)),
+    op_rec('end_borrow', nil, [3, 0], make_contract(%w[string16 string16], 'void', %w[end_borrow_view borrow], 'none')),
+    op_rec('drop', nil, [0], make_contract(['string16'], 'void', ['consume'], 'none')),
+    op_rec('constant', 6, [], make_contract([], 'string16', [], 'owned', literal: { bytes: [] })),
+    op_rec('drop', nil, [6], make_contract(['string16'], 'void', ['consume'], 'none')),
+    op_rec('constant', 7, [], make_contract([], 'string16', [], 'owned', literal: { bytes: 'hello'.bytes })),
+    op_rec('drop', nil, [7], make_contract(['string16'], 'void', ['consume'], 'none')),
+    op_rec('constant', 8, [], make_contract([], 'string16', [], 'owned', literal: { bytes: 'static-immortal-hey-string'.bytes })),
+    op_rec('drop', nil, [8], make_contract(['string16'], 'void', ['consume'], 'none'))
   ]
   targets = [{ target: { unit: 0, id: 0 }, symbol: 'hey_fn_str_escape', linkage: mir_link_id('external'), signature: res_sig }]
   if consuming_callee
@@ -293,16 +297,16 @@ def build_record_reuse_and_musttail_module
     val_rec(11, 'Object', 'object')               # reused = json_put_key_i64_owned(opened, 42)
   ]
   b0_ops = [
-    op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-    op_rec('object_seed', 2, [1], make_contract('obj_seed', ['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true)),
-    op_rec('constant', 3, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 40),
-    op_rec('container_put', 4, [2, 3], make_contract('json_put_key_i64_owned', %w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true), key: 'x')
+    op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+    op_rec('object_seed', 2, [1], make_contract(['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true, fresh: true)),
+    op_rec('constant', 3, [], make_contract([], 'i64', [], 'none'), value: 40),
+    op_rec('container_put', 4, [2, 3], make_contract(%w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true, fresh: true), key: 'x')
   ]
   b0_term = {
     op: MIR_OP['conditional_branch'],
     result: nil,
     operands: [0],
-    attributes: { physical: make_contract('conditional_branch', ['bool'], 'void', ['none'], 'none') },
+    attributes: { physical: make_contract(['bool'], 'void', ['none'], 'none') },
     edges: [
       { target: 1, arguments: [], representations: [], ownership: [] },
       { target: 2, arguments: [], representations: [], ownership: [] }
@@ -310,32 +314,32 @@ def build_record_reuse_and_musttail_module
     origin: nil
   }
   b1_ops = [
-    op_rec('borrow_field', 5, [4], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')
+    op_rec('borrow_field', 5, [4], make_contract(['object'], 'dynamic', ['borrow'], 'borrowed', may_fail: true), key: 'x')
   ]
   b1_term = {
     op: MIR_OP['branch'],
     result: nil,
     operands: [],
-    attributes: { physical: make_contract('branch', [], 'void', [], 'none') },
+    attributes: { physical: make_contract([], 'void', [], 'none') },
     edges: [{ target: 3, arguments: [5, 4], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }],
     origin: nil
   }
   b2_ops = [
-    op_rec('borrow_field', 6, [4], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')
+    op_rec('borrow_field', 6, [4], make_contract(['object'], 'dynamic', ['borrow'], 'borrowed', may_fail: true), key: 'x')
   ]
   b2_term = {
     op: MIR_OP['branch'],
     result: nil,
     operands: [],
-    attributes: { physical: make_contract('branch', [], 'void', [], 'none') },
+    attributes: { physical: make_contract([], 'void', [], 'none') },
     edges: [{ target: 3, arguments: [6, 4], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }],
     origin: nil
   }
   b3_ops = [
-    op_rec('end_borrow', nil, [7, 8], make_contract('end_borrow', %w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
-    op_rec('constant', 9, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 42),
-    op_rec('reuse', 10, [4], make_contract('obj_open_take', ['object'], 'object', ['consume'], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), entry_count: 1),
-    op_rec('container_put', 11, [10, 9], make_contract('json_put_key_i64_owned', %w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true), key: 'x')
+    op_rec('end_borrow', nil, [7, 8], make_contract(%w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
+    op_rec('constant', 9, [], make_contract([], 'i64', [], 'none'), value: 42),
+    op_rec('reuse', 10, [4], make_contract(['object'], 'object', ['consume'], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), entry_count: 1),
+    op_rec('container_put', 11, [10, 9], make_contract(%w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true), key: 'x')
   ]
 
   fn1_vals = [
@@ -346,14 +350,14 @@ def build_record_reuse_and_musttail_module
     val_rec(4, 'Int', 'i64')
   ]
   w_b0_ops = [
-    op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 0),
-    op_rec('binary', 3, [0, 2], make_contract('i64_less_equal', %w[i64 i64], 'bool', %w[none none], 'none'), operator: 'less_equal')
+    op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 0),
+    op_rec('binary', 3, [0, 2], make_contract(%w[i64 i64], 'bool', %w[none none], 'none'), operator: 'less_equal')
   ]
   w_b0_term = {
     op: MIR_OP['conditional_branch'],
     result: nil,
     operands: [3],
-    attributes: { physical: make_contract('conditional_branch', ['bool'], 'void', ['none'], 'none') },
+    attributes: { physical: make_contract(['bool'], 'void', ['none'], 'none') },
     edges: [
       { target: 1, arguments: [], representations: [], ownership: [] },
       { target: 2, arguments: [], representations: [], ownership: [] }
@@ -361,7 +365,7 @@ def build_record_reuse_and_musttail_module
     origin: nil
   }
   w_b2_ops = [
-    op_rec('call', 4, [2, 1], make_contract('call', %w[i64 i64], 'i64', %w[none none], 'none'), target: { unit: 0, id: 1 }, signature: worker_sig, tail: 'musttail')
+    op_rec('call', 4, [2, 1], make_contract(%w[i64 i64], 'i64', %w[none none], 'none'), target: { unit: 0, id: 1 }, signature: worker_sig, tail: 'musttail')
   ]
 
   MIR_ENVELOPE.merge(
@@ -418,14 +422,14 @@ def build_nested_regions_module
     val_rec(4, 'Int', 'i64')
   ]
   ops = [
-    op_rec('region_enter', 0, [], make_contract('region_enter', [], 'region_token', [], 'region_token')),
-    op_rec('region_enter', 1, [0], make_contract('region_enter', ['region_token'], 'region_token', ['borrow'], 'region_token')),
-    op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 99),
-    op_rec('convert', 3, [2, 1], make_contract('box_i64', %w[i64 region_token], 'dynamic', %w[none none], 'owned', allocates: true)),
-    op_rec('drop', nil, [3], make_contract('drop_box', ['dynamic'], 'void', ['consume'], 'none')),
-    op_rec('region_exit', nil, [1], make_contract('region_exit', ['region_token'], 'void', ['consume_region'], 'none')),
-    op_rec('region_exit', nil, [0], make_contract('region_exit', ['region_token'], 'void', ['consume_region'], 'none')),
-    op_rec('constant', 4, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 7)
+    op_rec('region_enter', 0, [], make_contract([], 'region_token', [], 'region_token')),
+    op_rec('region_enter', 1, [0], make_contract(['region_token'], 'region_token', ['borrow'], 'region_token')),
+    op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 99),
+    op_rec('convert', 3, [2, 1], make_contract(%w[i64 region_token], 'dynamic', %w[none none], 'owned', allocates: true)),
+    op_rec('drop', nil, [3], make_contract(['dynamic'], 'void', ['consume'], 'none')),
+    op_rec('region_exit', nil, [1], make_contract(['region_token'], 'void', ['consume_region'], 'none')),
+    op_rec('region_exit', nil, [0], make_contract(['region_token'], 'void', ['consume_region'], 'none')),
+    op_rec('constant', 4, [], make_contract([], 'i64', [], 'none'), value: 7)
   ]
   MIR_ENVELOPE.merge(
     scopes: base_scope_table,
@@ -464,20 +468,20 @@ def build_cleanup_frame_range_modulo_module
     val_rec(8, 'Int', 'i64')
   ]
   b0_ops = [
-    op_rec('constant', 1, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: 'unwind-guarded-string-value'.bytes }), value: 'unwind-guarded-string-value'),
-    op_rec('convert', 2, [1], make_contract('str_box', ['string16'], 'dynamic', ['borrow'], 'owned', allocates: true)),
-    op_rec('constant', 3, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 10),
-    op_rec('constant', 4, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 17),
-    op_rec('binary', 5, [3, 4], make_contract('range_closed_i64', %w[i64 i64], 'range_i64', %w[none none], 'none', proof: { kind: 'counted_range_i64' }), operator: 'range_closed'),
-    op_rec('length', 6, [5], make_contract('range_length_i64', ['range_i64'], 'i64', ['none'], 'none')),
-    op_rec('constant', 7, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 5),
-    op_rec('binary', 8, [4, 7], make_contract('i64_modulo', %w[i64 i64], 'i64', %w[none none], 'none', proof: { kind: 'int_modulo_safe', result: { empty: false, min: 0, max: 4 } }), operator: 'modulo')
+    op_rec('constant', 1, [], make_contract([], 'string16', [], 'owned', literal: { bytes: 'unwind-guarded-string-value'.bytes }), value: 'unwind-guarded-string-value'),
+    op_rec('convert', 2, [1], make_contract(['string16'], 'dynamic', ['borrow'], 'owned', allocates: true)),
+    op_rec('constant', 3, [], make_contract([], 'i64', [], 'none'), value: 10),
+    op_rec('constant', 4, [], make_contract([], 'i64', [], 'none'), value: 17),
+    op_rec('binary', 5, [3, 4], make_contract(%w[i64 i64], 'range_i64', %w[none none], 'none', proof: { kind: 'counted_range_i64' }), operator: 'range_closed'),
+    op_rec('length', 6, [5], make_contract(['range_i64'], 'i64', ['none'], 'none')),
+    op_rec('constant', 7, [], make_contract([], 'i64', [], 'none'), value: 5),
+    op_rec('binary', 8, [4, 7], make_contract(%w[i64 i64], 'i64', %w[none none], 'none', proof: { kind: 'int_modulo_safe', result: { empty: false, min: 0, max: 4 } }), operator: 'modulo')
   ]
   b0_term = {
     op: MIR_OP['conditional_branch'],
     result: nil,
     operands: [0],
-    attributes: { physical: make_contract('conditional_branch', ['bool'], 'void', ['none'], 'none') },
+    attributes: { physical: make_contract(['bool'], 'void', ['none'], 'none') },
     edges: [
       { target: 1, arguments: [], representations: [], ownership: [] },
       { target: 2, arguments: [], representations: [], ownership: [] }
@@ -485,14 +489,14 @@ def build_cleanup_frame_range_modulo_module
     origin: nil
   }
   b1_ops = [
-    op_rec('drop', nil, [2], make_contract('drop_box', ['dynamic'], 'void', ['consume'], 'none')),
-    op_rec('drop', nil, [1], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
+    op_rec('drop', nil, [2], make_contract(['dynamic'], 'void', ['consume'], 'none')),
+    op_rec('drop', nil, [1], make_contract(['string16'], 'void', ['consume'], 'none'))
   ]
   b2_term = {
     op: MIR_OP['fail'],
     result: nil,
     operands: [2],
-    attributes: { physical: make_contract('fail_borrowed', ['dynamic'], 'void', ['borrow'], 'none', may_fail: true) },
+    attributes: { physical: make_contract(['dynamic'], 'void', ['borrow'], 'none', may_fail: true) },
     edges: [],
     origin: nil
   }
@@ -581,9 +585,9 @@ end
 # --- Verifier failures name the function and the source location of the rejected operation ---
 record_case.call("verifier_rejection_names_function_and_source_line", "location") do |row|
   own = JSON.parse(File.read(File.join(OUT, "src_arithmetic.own.json")))
-  fn = own["functions"].find { |f| f["blocks"].any? { |b| b["operations"].any? { |o| o.dig("attributes", "physical", "pop_id") == mir_pop_id("i64_add") } } }
+  fn = own["functions"].find { |f| f["blocks"].any? { |b| b["operations"].any? { |o| raw_i64_add_op?(o) } } }
   need(!fn.nil?, "arithmetic fixture must lower one raw i64_add")
-  add_op = fn["blocks"].flat_map { |b| b["operations"] }.find { |o| o.dig("attributes", "physical", "pop_id") == mir_pop_id("i64_add") }
+  add_op = fn["blocks"].flat_map { |b| b["operations"] }.find { |o| raw_i64_add_op?(o) }
   add_op["attributes"]["physical"]["proof"]["result"] = { "empty" => false, "min" => 0, "max" => 0 }
   symbol = own["targets"].find { |t| t["target"] == fn["target"] }["symbol"]
   in_path = File.join(OUT, "located_forged_add.json")
@@ -614,7 +618,7 @@ record_case.call("counted_loop_array_element_bound_recomputed", "positive_source
   widened = 0
   own["functions"].each do |fn|
     next unless fn["worker_of"]
-    raw_add = fn["blocks"].any? { |b| b["operations"].any? { |o| o.dig("attributes", "physical", "pop_id") == mir_pop_id("i64_add") && o.dig("attributes", "physical", "proof", "result", "max") == 2_147_483_648 } }
+    raw_add = fn["blocks"].any? { |b| b["operations"].any? { |o| raw_i64_add_op?(o) && o.dig("attributes", "physical", "proof", "result", "max") == 2_147_483_648 } }
     next unless raw_add
     fn["parameters"].each do |pid|
       v = fn["values"][pid]
@@ -791,11 +795,11 @@ record_case.call('reject_forged_str_slice_owned_and_reuse_closed_borrowed_tail',
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('constant', 0, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
-              op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 4),
-              op_rec('slice', 3, [0, 1, 2], make_contract('str_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'owned', may_fail: true)),
-              op_rec('drop', nil, [0], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
+              op_rec('constant', 0, [], make_contract([], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
+              op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 4),
+              op_rec('slice', 3, [0, 1, 2], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'owned', may_fail: true)),
+              op_rec('drop', nil, [0], make_contract(['string16'], 'void', ['consume'], 'none'))
             ],
             terminator: ret_term([3], res_sig)
           }
@@ -818,8 +822,8 @@ record_case.call('reject_forged_str_slice_owned_and_reuse_closed_borrowed_tail',
 
   # 2. Differential positive + negative control for OP_REUSE borrowing a closed view tail operand
   build_reuse_tail_mod = lambda do |close_before_reuse|
-    eb_op = op_rec('end_borrow', nil, [4, 1], make_contract('end_borrow', %w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
-    ru_op = op_rec('reuse', 5, [0, 4], make_contract('str_append_owned', %w[string16 string16], 'string16', %w[consume borrow], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), operator: 'add')
+    eb_op = op_rec('end_borrow', nil, [4, 1], make_contract(%w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
+    ru_op = op_rec('reuse', 5, [0, 4], make_contract(%w[string16 string16], 'string16', %w[consume borrow], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), operator: 'add')
     tail_seq = close_before_reuse ? [eb_op, ru_op] : [ru_op, eb_op]
     MIR_ENVELOPE.merge(
       scopes: base_scope_table,
@@ -839,13 +843,13 @@ record_case.call('reject_forged_str_slice_owned_and_reuse_closed_borrowed_tail',
             {
               id: 0, scope: FN_SCOPE, parameters: [],
               operations: [
-                op_rec('constant', 0, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: 'head-'.bytes })),
-                op_rec('constant', 1, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
-                op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 2),
-                op_rec('constant', 3, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 5),
-                op_rec('borrow_slice', 4, [1, 2, 3], make_contract('borrow_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
+                op_rec('constant', 0, [], make_contract([], 'string16', [], 'owned', literal: { bytes: 'head-'.bytes })),
+                op_rec('constant', 1, [], make_contract([], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
+                op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 2),
+                op_rec('constant', 3, [], make_contract([], 'i64', [], 'none'), value: 5),
+                op_rec('borrow_slice', 4, [1, 2, 3], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
                 *tail_seq,
-                op_rec('drop', nil, [1], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
+                op_rec('drop', nil, [1], make_contract(['string16'], 'void', ['consume'], 'none'))
               ],
               terminator: ret_term([5], res_sig)
             }
@@ -902,12 +906,12 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
   fn_51b['values'][10] = val_rec(10, 'Value', 'dynamic', owner: 8)
   fn_51b['values'][11] = val_rec(11, 'Object', 'object')
   fn_51b['blocks'][3]['operations'] = [
-    op_rec('end_borrow', nil, [7, 8], make_contract('end_borrow', %w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
-    op_rec('drop', nil, [4], make_contract('drop_box', ['object'], 'void', ['consume'], 'none')),
-    op_rec('borrow_field', 10, [8], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x'),
-    op_rec('end_borrow', nil, [10, 8], make_contract('end_borrow', %w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
-    op_rec('constant', 9, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-    op_rec('object_seed', 11, [9], make_contract('obj_seed', ['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true))
+    op_rec('end_borrow', nil, [7, 8], make_contract(%w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
+    op_rec('drop', nil, [4], make_contract(['object'], 'void', ['consume'], 'none')),
+    op_rec('borrow_field', 10, [8], make_contract(['object'], 'dynamic', ['borrow'], 'borrowed', may_fail: true), key: 'x'),
+    op_rec('end_borrow', nil, [10, 8], make_contract(%w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
+    op_rec('constant', 9, [], make_contract([], 'i64', [], 'none'), value: 1),
+    op_rec('object_seed', 11, [9], make_contract(['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true))
   ]
   fn_51b['blocks'][3]['terminator'] = ret_term([11], make_sig([slot('Bool', 'bool', 'none')], slot('Object', 'object', 'owned')))
   assert_p8b_refused.call('drop_backing_root_while_owner_phi_live', m_51b, 'verify_loan_outlives_owner')
@@ -933,15 +937,15 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('constant', 0, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
-              op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 4),
-              op_rec('borrow_slice', 3, [0, 1, 2], make_contract('borrow_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
-              op_rec('borrow_slice', 4, [3, 1, 1], make_contract('borrow_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
-              op_rec('drop', nil, [0], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
-              op_rec('length', 5, [4], make_contract('str_len', ['string16'], 'i64', ['borrow'], 'none')),
-              op_rec('end_borrow', nil, [4, 3], make_contract('end_borrow', %w[string16 string16], 'void', %w[end_borrow_view borrow], 'none')),
-              op_rec('end_borrow', nil, [3, 0], make_contract('end_borrow', %w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
+              op_rec('constant', 0, [], make_contract([], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
+              op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 4),
+              op_rec('borrow_slice', 3, [0, 1, 2], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
+              op_rec('borrow_slice', 4, [3, 1, 1], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed')),
+              op_rec('drop', nil, [0], make_contract(['string16'], 'void', ['consume'], 'none')),
+              op_rec('length', 5, [4], make_contract(['string16'], 'i64', ['borrow'], 'none')),
+              op_rec('end_borrow', nil, [4, 3], make_contract(%w[string16 string16], 'void', %w[end_borrow_view borrow], 'none')),
+              op_rec('end_borrow', nil, [3, 0], make_contract(%w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
             ],
             terminator: ret_term([5], s_sig)
           }
@@ -971,13 +975,13 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('region_enter', 0, [], make_contract('region_enter', [], 'region_token', [], 'region_token')),
-              op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('object_seed', 2, [1], make_contract('obj_seed', ['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true))
+              op_rec('region_enter', 0, [], make_contract([], 'region_token', [], 'region_token')),
+              op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('object_seed', 2, [1], make_contract(['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true))
             ],
             terminator: {
               op: MIR_OP['branch'], result: nil, operands: [],
-              attributes: { physical: make_contract('branch', [], 'void', [], 'none') },
+              attributes: { physical: make_contract([], 'void', [], 'none') },
               edges: [{ target: 1, arguments: [2], representations: [mir_rep_id('object')], ownership: [mir_own_id('borrow_owner')] }],
               origin: nil
             }
@@ -985,10 +989,10 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 1, scope: SUB_SCOPE, parameters: [3],
             operations: [
-              op_rec('drop', nil, [2], make_contract('drop_box', ['object'], 'void', ['consume'], 'none')),
-              op_rec('region_exit', nil, [0], make_contract('region_exit', ['region_token'], 'void', ['consume_region'], 'none')),
-              op_rec('borrow_field', 4, [3], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x'),
-              op_rec('end_borrow', nil, [4, 3], make_contract('end_borrow', %w[dynamic object], 'void', %w[end_borrow_view borrow], 'none'))
+              op_rec('drop', nil, [2], make_contract(['object'], 'void', ['consume'], 'none')),
+              op_rec('region_exit', nil, [0], make_contract(['region_token'], 'void', ['consume_region'], 'none')),
+              op_rec('borrow_field', 4, [3], make_contract(['object'], 'dynamic', ['borrow'], 'borrowed', may_fail: true), key: 'x'),
+              op_rec('end_borrow', nil, [4, 3], make_contract(%w[dynamic object], 'void', %w[end_borrow_view borrow], 'none'))
             ],
             terminator: ret_term([1], s_sig)
           }
@@ -1036,13 +1040,13 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('constant', 0, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
-              op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('constant', 2, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 4),
-              op_rec('slice', 3, [0, 1, 2], make_contract('str_slice', %w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed', may_fail: true)),
-              op_rec('drop', nil, [0], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
-              op_rec('length', 4, [3], make_contract('str_len', ['string16'], 'i64', ['borrow'], 'none')),
-              op_rec('end_borrow', nil, [3, 0], make_contract('end_borrow', %w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
+              op_rec('constant', 0, [], make_contract([], 'string16', [], 'owned', literal: { bytes: '0123456789abcdef'.bytes }), value: '0123456789abcdef'),
+              op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('constant', 2, [], make_contract([], 'i64', [], 'none'), value: 4),
+              op_rec('slice', 3, [0, 1, 2], make_contract(%w[string16 i64 i64], 'string16', %w[borrow none none], 'borrowed', may_fail: true)),
+              op_rec('drop', nil, [0], make_contract(['string16'], 'void', ['consume'], 'none')),
+              op_rec('length', 4, [3], make_contract(['string16'], 'i64', ['borrow'], 'none')),
+              op_rec('end_borrow', nil, [3, 0], make_contract(%w[string16 string16], 'void', %w[end_borrow_view borrow], 'none'))
             ],
             terminator: ret_term([4], s_sig)
           }
@@ -1075,10 +1079,10 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('constant', 0, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('object_seed', 1, [0], make_contract('obj_seed', ['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true)),
-              op_rec('convert', 2, [1], make_contract('object_as_dynamic', ['object'], 'dynamic', ['borrow'], 'alias')),
-              op_rec('drop', nil, [2], make_contract('drop_box', ['dynamic'], 'void', ['consume'], 'none'))
+              op_rec('constant', 0, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('object_seed', 1, [0], make_contract(['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true)),
+              op_rec('convert', 2, [1], make_contract(['object'], 'dynamic', ['borrow'], 'alias')),
+              op_rec('drop', nil, [2], make_contract(['dynamic'], 'void', ['consume'], 'none'))
             ],
             terminator: ret_term([0], s_sig)
           }
@@ -1107,13 +1111,13 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 0, scope: FN_SCOPE, parameters: [],
             operations: [
-              op_rec('constant', 0, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-              op_rec('object_seed', 1, [0], make_contract('obj_seed', ['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true)),
-              op_rec('convert', 2, [1], make_contract('object_as_dynamic', ['object'], 'dynamic', ['borrow'], 'alias'))
+              op_rec('constant', 0, [], make_contract([], 'i64', [], 'none'), value: 1),
+              op_rec('object_seed', 1, [0], make_contract(['i64'], 'object', ['none'], 'owned', may_fail: true, allocates: true)),
+              op_rec('convert', 2, [1], make_contract(['object'], 'dynamic', ['borrow'], 'alias'))
             ],
             terminator: {
               op: MIR_OP['branch'], result: nil, operands: [],
-              attributes: { physical: make_contract('branch', [], 'void', [], 'none') },
+              attributes: { physical: make_contract([], 'void', [], 'none') },
               edges: [{ target: 1, arguments: [2], representations: [mir_rep_id('dynamic')], ownership: [mir_own_id('transfer')] }],
               origin: nil
             }
@@ -1121,7 +1125,7 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
           {
             id: 1, scope: SUB_SCOPE, parameters: [3],
             operations: [
-              op_rec('drop', nil, [3], make_contract('drop_box', ['dynamic'], 'void', ['consume'], 'none'))
+              op_rec('drop', nil, [3], make_contract(['dynamic'], 'void', ['consume'], 'none'))
             ],
             terminator: ret_term([0], s_sig)
           }
@@ -1138,10 +1142,10 @@ record_case.call('reject_p8b_borrow_owner_phi_subview_allocates_provenance_and_c
   fn_54c = m_54c['functions'][0]
   fn_54c['values'][2].delete('cleanup_slot')
   fn_54c['values'] << val_rec(9, 'Int', 'i64')
-  fn_54c['blocks'][0]['operations'] << op_rec('length', 9, [2], make_contract('json_len', ['dynamic'], 'i64', ['borrow'], 'none', may_fail: true))
+  fn_54c['blocks'][0]['operations'] << op_rec('length', 9, [2], make_contract(['dynamic'], 'i64', ['borrow'], 'none', may_fail: true))
   fn_54c['blocks'][2]['operations'] = [
-    op_rec('drop', nil, [2], make_contract('drop_box', ['dynamic'], 'void', ['consume'], 'none')),
-    op_rec('drop', nil, [1], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none'))
+    op_rec('drop', nil, [2], make_contract(['dynamic'], 'void', ['consume'], 'none')),
+    op_rec('drop', nil, [1], make_contract(['string16'], 'void', ['consume'], 'none'))
   ]
   fn_54c['blocks'][2]['terminator'] = ret_term([9], make_sig([slot('Bool', 'bool', 'none')], slot('Int', 'i64', 'none')))
   assert_p8b_refused.call('missing_unwind_cslot_across_may_fail', m_54c, 'verify_leaked_credit')
@@ -1206,9 +1210,9 @@ negative_mutations << [
         scope: fn['blocks'][0]['scope'],
         parameters: [],
         operations: [
-          op_rec('constant', 0, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: (1 << 63) - 1),
-          op_rec('constant', 1, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 1),
-          op_rec('binary', 2, [0, 1], make_contract('i64_add', %w[i64 i64], 'i64', %w[none none], 'none', proof: forged_proof), operator: 'add')
+          op_rec('constant', 0, [], make_contract([], 'i64', [], 'none'), value: (1 << 63) - 1),
+          op_rec('constant', 1, [], make_contract([], 'i64', [], 'none'), value: 1),
+          op_rec('binary', 2, [0, 1], make_contract(%w[i64 i64], 'i64', %w[none none], 'none', proof: forged_proof), operator: 'add')
         ],
         terminator: ret_term([2], sig)
       }
@@ -1273,7 +1277,7 @@ negative_mutations << [
       'call',
       call_res_id,
       [3],
-      make_contract('call', ['string16'], 'i64', ['consume'], 'none', may_fail: true, allocates: true),
+      make_contract(['string16'], 'i64', ['consume'], 'none', may_fail: true, allocates: true),
       target: { unit: 9, id: 1 },
       signature: sink_sig
     )

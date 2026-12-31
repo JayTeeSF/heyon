@@ -7,7 +7,9 @@
 #   - `--diff-eval`            : Run Pure-Core Reference Evaluator differentially against compiled native Heyon (62 fixed + optional `--fuzz N`)
 #   - `--fuzz N`               : Generate & differentially test N random pure-core programs (default 200 in `--all`, `--seed S` default 20261229)
 #   - `--seed S`               : PRNG seed for `--fuzz` deterministic pure-core generator (default 20261229)
-#   - `--all`                  : Run all 4 Phase 5 assurance hardening engines (with default `--fuzz 200`)
+#   - `--validate-llvm`        : Alive2-style MIR -> LLVM IR translation validation on REAL HeyMirLlvm output via Z3 QF_BV + negative controls
+#   - `--ddc`                  : Diverse Double-Compiling (Wheeler DDC) with 2 distinct host C compilers (`--cc-a PATH --cc-b PATH`)
+#   - `--all`                  : Run all Phase 5 assurance hardening engines (`check-certs`, `export-lean`, `spec-mutate`, `diff-eval`, `validate-llvm`; add `--ddc` to include DDC)
 #   - `--json`                 : Emit machine-readable JSON summary/receipt
 #   - `--receipt FILE`         : Write canonical `heyon-verify-receipt-v1` JSON receipt to FILE
 
@@ -18,7 +20,9 @@ import 'stdlib:Files'
 import 'stdlib:HeyCertCheck'
 import 'stdlib:HeyHirTypes'
 import 'stdlib:HeyIntRanges'
+import 'stdlib:HeyIr'
 import 'stdlib:HeyLeanExport'
+import 'stdlib:HeySmt'
 import 'stdlib:Json'
 import 'stdlib:NumberTheory'
 import 'stdlib:Process'
@@ -27,10 +31,11 @@ import 'stdlib:Version'
 
 private fn hh_help()
   return <<~HELP
-    hey_harden - Heyon Phase 5 Assurance Hardening CLI (L4 certs, L5 Lean 4 export, spec mutation, diff-eval)
+    hey_harden - Heyon Phase 5 Assurance Hardening CLI (L4 certs, L5 Lean 4, spec mutation, diff-eval, Alive2 TV, DDC)
 
     Usage:
       hey-full tools/hey_harden.hey [--all] [--check-certs] [--export-lean FILE] [--spec-mutate] [--diff-eval]
+                                    [--validate-llvm] [--ddc] [--cc-a PATH --cc-b PATH]
                                     [--fuzz N] [--seed S] [--verify-cert-file FILE] [--json] [--receipt FILE]
 
     Options:
@@ -39,9 +44,13 @@ private fn hh_help()
       --export-lean FILE      Export HeyIntRanges L5 Lean 4 module to FILE and audit zero sorry / zero custom axiom
       --spec-mutate           Run MutDafny-style mutation testing + IronSpec-style spec sanity checks
       --diff-eval             Run Pure-Core Reference Evaluator differentially against compiled native Heyon
+      --validate-llvm         Run Alive2-style MIR -> LLVM IR translation validation via Z3 QF_BV + negative controls
+      --ddc                   Run Diverse Double-Compiling check across two distinct host C compilers
+      --cc-a PATH             Override first host C compiler for --ddc
+      --cc-b PATH             Override second host C compiler for --ddc (must be distinct from --cc-a)
       --fuzz N                Generate & differentially test N random pure-core programs (default 200 in --all)
       --seed S                PRNG seed for --fuzz generator (default 20261229)
-      --all                   Run all 4 Phase 5 assurance hardening engines (includes --fuzz 200 unless overridden)
+      --all                   Run all fast Phase 5 hardening engines (includes --validate-llvm and --fuzz 200; add --ddc for DDC)
       --json                  Emit machine-readable JSON output
       --receipt FILE          Write canonical heyon-verify-receipt-v1 JSON receipt to FILE
       -h, --help              Show this help message
@@ -98,6 +107,70 @@ private fn hh_find_full_launcher(root)
     let cand = Files.join(root, rel)
     if Files.file?(cand)
       return cand
+    end
+  end
+  return ''
+end
+
+private fn hh_find_launcher_root(launcher, root)
+  if Files.file?(Files.join(root, 'bin/heyon-compile')) or Files.file?(Files.join(root, 'build/hey-compile'))
+    return root
+  end
+  if len(launcher) > 0
+    let p2 = Files.dirname(Files.dirname(launcher))
+    if Files.file?(Files.join(p2, 'bin/heyon-compile')) or Files.file?(Files.join(p2, 'build/hey-compile'))
+      return p2
+    end
+    let p3 = Files.dirname(p2)
+    if Files.file?(Files.join(p3, 'bin/heyon-compile')) or Files.file?(Files.join(p3, 'build/hey-compile'))
+      return p3
+    end
+  end
+  return root
+end
+
+private fn hh_find_source_root(root)
+  let explicit = Env.default('HEY_SOURCE_ROOT', '')
+  if len(explicit) > 0 and Files.file?(Files.join(explicit, 'bootstrap.c')) and Files.file?(Files.join(explicit, 'seed/SHA256SUMS'))
+    return explicit
+  end
+  if Files.file?(Files.join(root, 'bootstrap.c')) and Files.file?(Files.join(root, 'seed/SHA256SUMS'))
+    return root
+  end
+  let cwd = Env.cwd()
+  if Files.file?(Files.join(cwd, 'bootstrap.c')) and Files.file?(Files.join(cwd, 'seed/SHA256SUMS'))
+    return cwd
+  end
+  return root
+end
+
+private fn ddc_sha256_file(path)
+  let r = Crypto.sha256_file(path)
+  if type(r) == 'string'
+    return r
+  end
+  if type(r) == 'object' and has?(r, 'ok') and r.ok and has?(r, 'value')
+    return r.value
+  end
+  return ''
+end
+
+private fn hh_find_pipeline_bin(root)
+  let explicit = Env.default('HEY_PIPELINE_BIN', '')
+  if len(explicit) > 0 and Files.file?(explicit)
+    return explicit
+  end
+  for rel in ['build/hey-selfc-pipeline-product', 'build/hey-selfc-pipeline', 'libexec/hey/hey-selfc-pipeline']
+    let cand = Files.join(root, rel)
+    if Files.file?(cand)
+      return cand
+    end
+  end
+  let exe = Env.executable_path()
+  if len(exe) > 0
+    let sib = Files.join(Files.dirname(exe), 'hey-selfc-pipeline')
+    if Files.file?(sib)
+      return sib
     end
   end
   return ''
@@ -2544,9 +2617,10 @@ private fn hh_run_diff_eval(root, stdlib_dir, fuzz_count, fuzz_seed)
   if len(launcher) == 0
     return {ok: false, error: 'hey-full launcher not found for differential execution'}
   end
-  let pipe_bin = Env.default('HEY_PIPELINE_BIN', Files.join(root, 'build/hey-selfc-pipeline-product'))
+  let pipe_bin = hh_find_pipeline_bin(root)
+  let launcher_root = hh_find_launcher_root(launcher, root)
   let run_env = {
-    'HEY_ROOT': root,
+    'HEY_ROOT': launcher_root,
     'HEY_STDLIB_PATH': stdlib_dir,
     'HEY_PIPELINE_BIN': pipe_bin
   }
@@ -2729,6 +2803,1285 @@ private fn hh_run_diff_eval(root, stdlib_dir, fuzz_count, fuzz_seed)
 end
 
 # ==============================================================================
+# ENGINE 5: ALIVE2-STYLE MIR -> LLVM TRANSLATION VALIDATION (`--validate-llvm`)
+# ==============================================================================
+
+private fn tv_rlimit()
+  return 500000
+end
+
+private fn tv_bv64_lit(n)
+  if n == -9223372036854775808
+    return '#x8000000000000000'
+  end
+  if n < 0
+    return '(bvneg (_ bv' + to_s(0 - n) + ' 64))'
+  end
+  return '(_ bv' + to_s(n) + ' 64)'
+end
+
+private fn tv_sext128(expr64)
+  return '((_ sign_extend 64) ' + expr64 + ')'
+end
+
+private fn tv_i64_min_128()
+  return '((_ sign_extend 64) #x8000000000000000)'
+end
+
+private fn tv_i64_max_128()
+  return '((_ sign_extend 64) #x7fffffffffffffff)'
+end
+
+private fn tv_in_i64_128(expr128)
+  return '(and (bvsge ' + expr128 + ' ' + tv_i64_min_128() + ') (bvsle ' + expr128 + ' ' + tv_i64_max_128() + '))'
+end
+
+private fn tv_add_range_pre(vc_in, var_name, r)
+  let v = vc_in
+  if r == nil or type(r) != 'object'
+    return v
+  end
+  if has?(r, 'min') and r.min != nil
+    set v = HeySmt.vc_pre(v, '(bvsge ' + var_name + ' ' + tv_bv64_lit(r.min) + ')')
+  end
+  if has?(r, 'max') and r.max != nil
+    set v = HeySmt.vc_pre(v, '(bvsle ' + var_name + ' ' + tv_bv64_lit(r.max) + ')')
+  end
+  return v
+end
+
+private fn tv_range_str(r)
+  if r == nil or type(r) != 'object'
+    return '[-inf,+inf]'
+  end
+  let lo = '-inf'
+  let hi = '+inf'
+  if has?(r, 'min') and r.min != nil
+    set lo = to_s(r.min)
+  end
+  if has?(r, 'max') and r.max != nil
+    set hi = to_s(r.max)
+  end
+  return '[' + lo + ',' + hi + ']'
+end
+
+private fn tv_split_ws(text)
+  let out = []
+  let n = len(text)
+  let i = 0
+  while i < n
+    while i < n and (Text.byte_at(text, i) == 32 or Text.byte_at(text, i) == 9)
+      set i = i + 1
+    end
+    if i >= n
+      break
+    end
+    let start = i
+    while i < n and Text.byte_at(text, i) != 32 and Text.byte_at(text, i) != 9
+      set i = i + 1
+    end
+    set out = push(out, slice(text, start, i - start))
+  end
+  return out
+end
+
+private fn tv_strip_comma(tok)
+  if len(tok) > 0 and slice(tok, len(tok) - 1, 1) == ','
+    return slice(tok, 0, len(tok) - 1)
+  end
+  return tok
+end
+
+private fn tv_is_binop_opcode?(op)
+  return op == 'add' or op == 'sub' or op == 'mul' or op == 'sdiv' or op == 'udiv' or op == 'srem' or op == 'urem' or op == 'and' or op == 'or' or op == 'xor' or op == 'shl' or op == 'ashr' or op == 'lshr'
+end
+
+private fn tv_parse_llvm_instr(line)
+  let tr = Text.trim(line)
+  if !Text.starts_with?(tr, '%')
+    return nil
+  end
+  let eq_idx = Text.index_of(tr, ' = ')
+  if eq_idx <= 0
+    return nil
+  end
+  let lhs = slice(tr, 0, eq_idx)
+  let rhs = slice(tr, eq_idx + 3, len(tr) - (eq_idx + 3))
+  let toks = tv_split_ws(rhs)
+  if len(toks) == 0
+    return nil
+  end
+  let op = toks[0]
+  if tv_is_binop_opcode?(op)
+    let flags = []
+    let k = 1
+    while k < len(toks) and (toks[k] == 'nsw' or toks[k] == 'nuw' or toks[k] == 'exact')
+      set flags = push(flags, toks[k])
+      set k = k + 1
+    end
+    let ty = ''
+    let a0 = ''
+    let a1 = ''
+    if k + 2 < len(toks)
+      set ty = toks[k]
+      set a0 = tv_strip_comma(toks[k + 1])
+      set a1 = tv_strip_comma(toks[k + 2])
+    end
+    return {lhs: lhs, opcode: op, flags: flags, pred: '', ty: ty, arg0: a0, arg1: a1, inbounds: false, raw: tr}
+  elsif op == 'icmp' and len(toks) >= 5
+    return {
+      lhs: lhs,
+      opcode: 'icmp',
+      flags: [],
+      pred: toks[1],
+      ty: toks[2],
+      arg0: tv_strip_comma(toks[3]),
+      arg1: tv_strip_comma(toks[4]),
+      inbounds: false,
+      raw: tr
+    }
+  elsif op == 'getelementptr'
+    let inb = len(toks) >= 2 and toks[1] == 'inbounds'
+    return {lhs: lhs, opcode: 'getelementptr', flags: [], pred: '', ty: '', arg0: '', arg1: '', inbounds: inb, raw: tr}
+  elsif op == 'load'
+    let ty = ''
+    if len(toks) >= 2
+      set ty = tv_strip_comma(toks[1])
+    end
+    return {lhs: lhs, opcode: 'load', flags: [], pred: '', ty: ty, arg0: '', arg1: '', inbounds: false, raw: tr}
+  end
+  return {lhs: lhs, opcode: op, flags: [], pred: '', ty: '', arg0: '', arg1: '', inbounds: false, raw: tr}
+end
+
+private fn tv_parse_llvm_ir(ll_text)
+  let funcs = {}
+  let func_order = []
+  let cur_name = ''
+  let cur_instrs = []
+  let cur_by_lhs = {}
+  let total_instrs = 0
+  let lines = Text.split(ll_text, "\n")
+  for raw_ln in lines
+    let tr = Text.trim(raw_ln)
+    if Text.starts_with?(tr, 'define ')
+      let at_idx = Text.index_of(tr, '@')
+      let lp_idx = Text.index_of(tr, '(')
+      if at_idx >= 0 and lp_idx > at_idx
+        set cur_name = slice(tr, at_idx, lp_idx - at_idx)
+        set cur_instrs = []
+        set cur_by_lhs = {}
+      end
+    elsif tr == '}' and len(cur_name) > 0
+      set funcs = put(funcs, cur_name, {name: cur_name, instrs: cur_instrs, by_lhs: cur_by_lhs})
+      set func_order = push(func_order, cur_name)
+      set cur_name = ''
+    elsif len(cur_name) > 0
+      let ins = tv_parse_llvm_instr(raw_ln)
+      if ins != nil
+        set cur_instrs = push(cur_instrs, ins)
+        set cur_by_lhs = put(cur_by_lhs, ins.lhs, ins)
+        set total_instrs = total_instrs + 1
+      end
+    end
+  end
+  return {funcs: funcs, func_order: func_order, total_instrs: total_instrs}
+end
+
+private fn tv_match_mir_fn_to_llvm(mir_fn, ll_mod)
+  if !has?(mir_fn, 'target') or type(mir_fn.target) != 'object'
+    return nil
+  end
+  let u = mir_fn.target.unit
+  let id = mir_fn.target.id
+  let cands = []
+  if has?(mir_fn, 'linkage') and mir_fn.linkage == 2
+    set cands = push(cands, '@hey_worker_u' + to_s(u) + '_f' + to_s(id))
+  end
+  set cands = push(cands, '@hey_fn_u' + to_s(u) + '_f' + to_s(id))
+  if id >= 1000000
+    set cands = push(cands, '@hey_fn_u' + to_s(u) + '_entry' + to_s(id - 1000000))
+    set cands = push(cands, '@hey_worker_u' + to_s(u) + '_f' + to_s(id))
+  end
+  for sym in cands
+    if has?(ll_mod.funcs, sym)
+      return get(ll_mod.funcs, sym)
+    end
+  end
+  return nil
+end
+
+private fn tv_template_source()
+  return <<~HEY
+    import 'stdlib:Cli'
+
+    private fn tv_add(a, b)
+      let x = a % 100
+      let y = b % 100
+      return x + y
+    end
+
+    private fn tv_sub(a, b)
+      let x = a % 100
+      let y = b % 100
+      return x - y
+    end
+
+    private fn tv_mul(a, b)
+      let x = a % 100
+      let y = b % 100
+      return x * y
+    end
+
+    private fn tv_neg(a)
+      let x = a % 100
+      return -x
+    end
+
+    private fn tv_sdiv(a, b)
+      let x = a % 1000
+      let y = (b % 50) + 51
+      return x / y
+    end
+
+    private fn tv_srem(a, b)
+      let x = a % 1000
+      let y = (b % 50) + 51
+      return x % y
+    end
+
+    private fn tv_nonneg_rem(a, b)
+      let x = 0
+      if a >= 0 and a <= 1000
+        set x = a
+      end
+      let y = 1
+      if b >= 1 and b <= 100
+        set y = b
+      end
+      return x % y
+    end
+
+    private fn tv_bitwise(a, b)
+      let x = a % 1000
+      let y = b % 1000
+      let r1 = x & y
+      let r2 = x | y
+      let r3 = x ^ y
+      return r1 + r2 + r3
+    end
+
+    private fn tv_cmps(a, b)
+      let x = a % 100
+      let y = b % 100
+      let c1 = x < y
+      let c2 = x <= y
+      let c3 = x == y
+      let c4 = x != y
+      let acc = 0
+      if c1
+        set acc = acc + 1
+      end
+      if c2
+        set acc = acc + 2
+      end
+      if c3
+        set acc = acc + 4
+      end
+      if c4
+        set acc = acc + 8
+      end
+      return acc
+    end
+
+    private fn tv_bounds_guarded(arr)
+      if type(arr) != 'array'
+        return 0
+      end
+      let count = len(arr)
+      if count == 0
+        return 0
+      end
+      let acc = 0
+      for i in 0..<count
+        let elem = arr[i]
+        if type(elem) == 'integer'
+          set acc = acc + 1
+        end
+      end
+      return acc
+    end
+
+    private fn tv_bounds_dense(n)
+      let arr = [10, 20, 30, 40]
+      let i = 0
+      let acc = 0
+      while i < len(arr)
+        set acc = acc + arr[i]
+        set i = i + 1
+      end
+      return acc
+    end
+
+    program
+      let args = Cli.args()
+      let seed = len(args)
+      let a = seed - 17
+      let b = seed + 5
+      let r = tv_add(a, b) + tv_sub(a, b) + tv_mul(a, b) + tv_neg(a) + tv_sdiv(a, b) + tv_srem(a, b) + tv_nonneg_rem(b, b + 1) + tv_bitwise(a, b) + tv_cmps(a, b) + tv_bounds_guarded(args) + tv_bounds_dense(seed)
+      says r
+    end
+  HEY
+end
+
+private fn tv_llvm_bv64_bin_expr(opcode, a, b)
+  if opcode == 'add'
+    return '(bvadd ' + a + ' ' + b + ')'
+  elsif opcode == 'sub'
+    return '(bvsub ' + a + ' ' + b + ')'
+  elsif opcode == 'mul'
+    return '(bvmul ' + a + ' ' + b + ')'
+  elsif opcode == 'sdiv'
+    return '(bvsdiv ' + a + ' ' + b + ')'
+  elsif opcode == 'udiv'
+    return '(bvudiv ' + a + ' ' + b + ')'
+  elsif opcode == 'srem'
+    return '(bvsrem ' + a + ' ' + b + ')'
+  elsif opcode == 'urem'
+    return '(bvurem ' + a + ' ' + b + ')'
+  elsif opcode == 'and'
+    return '(bvand ' + a + ' ' + b + ')'
+  elsif opcode == 'or'
+    return '(bvor ' + a + ' ' + b + ')'
+  elsif opcode == 'xor'
+    return '(bvxor ' + a + ' ' + b + ')'
+  end
+  return ''
+end
+
+private fn tv_llvm_icmp_expr(pred, a, b)
+  if pred == 'slt'
+    return '(bvslt ' + a + ' ' + b + ')'
+  elsif pred == 'sle'
+    return '(bvsle ' + a + ' ' + b + ')'
+  elsif pred == 'sgt'
+    return '(bvsgt ' + a + ' ' + b + ')'
+  elsif pred == 'sge'
+    return '(bvsge ' + a + ' ' + b + ')'
+  elsif pred == 'eq'
+    return '(= ' + a + ' ' + b + ')'
+  elsif pred == 'ne'
+    return '(distinct ' + a + ' ' + b + ')'
+  elsif pred == 'ult'
+    return '(bvult ' + a + ' ' + b + ')'
+  elsif pred == 'ule'
+    return '(bvule ' + a + ' ' + b + ')'
+  elsif pred == 'ugt'
+    return '(bvugt ' + a + ' ' + b + ')'
+  elsif pred == 'uge'
+    return '(bvuge ' + a + ' ' + b + ')'
+  end
+  return ''
+end
+
+private fn tv_make_arith_vc(name, llvm_opcode, ref_kind, r_a, r_b, r_res, with_bounds)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'b', '(_ BitVec 64)')
+  if with_bounds
+    set v = tv_add_range_pre(v, 'a', r_a)
+    set v = tv_add_range_pre(v, 'b', r_b)
+  end
+  let a128 = tv_sext128('a')
+  let b128 = tv_sext128('b')
+  let llvm64 = tv_llvm_bv64_bin_expr(llvm_opcode, 'a', 'b')
+  let ref128 = ''
+  if ref_kind == 'add'
+    set ref128 = '(bvadd ' + a128 + ' ' + b128 + ')'
+  elsif ref_kind == 'sub'
+    set ref128 = '(bvsub ' + a128 + ' ' + b128 + ')'
+  elsif ref_kind == 'mul'
+    set ref128 = '(bvmul ' + a128 + ' ' + b128 + ')'
+  end
+  set v = HeySmt.vc_post(v, tv_in_i64_128(ref128))
+  set v = HeySmt.vc_post(v, '(= ' + tv_sext128(llvm64) + ' ' + ref128 + ')')
+  if with_bounds and r_res != nil and type(r_res) == 'object'
+    if has?(r_res, 'min') and r_res.min != nil
+      set v = HeySmt.vc_post(v, '(bvsge ' + llvm64 + ' ' + tv_bv64_lit(r_res.min) + ')')
+    end
+    if has?(r_res, 'max') and r_res.max != nil
+      set v = HeySmt.vc_post(v, '(bvsle ' + llvm64 + ' ' + tv_bv64_lit(r_res.max) + ')')
+    end
+  end
+  return v
+end
+
+private fn tv_make_neg_vc(name, llvm_opcode, r_x, r_res)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'x', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'x', r_x)
+  let x128 = tv_sext128('x')
+  let llvm64 = tv_llvm_bv64_bin_expr(llvm_opcode, '(_ bv0 64)', 'x')
+  let ref128 = '(bvneg ' + x128 + ')'
+  set v = HeySmt.vc_post(v, tv_in_i64_128(ref128))
+  set v = HeySmt.vc_post(v, '(= ' + tv_sext128(llvm64) + ' ' + ref128 + ')')
+  if r_res != nil and type(r_res) == 'object'
+    if has?(r_res, 'min') and r_res.min != nil
+      set v = HeySmt.vc_post(v, '(bvsge ' + llvm64 + ' ' + tv_bv64_lit(r_res.min) + ')')
+    end
+    if has?(r_res, 'max') and r_res.max != nil
+      set v = HeySmt.vc_post(v, '(bvsle ' + llvm64 + ' ' + tv_bv64_lit(r_res.max) + ')')
+    end
+  end
+  return v
+end
+
+private fn tv_make_divrem_ub_vc(name, llvm_opcode, r_a, r_d, r_res)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'd', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'a', r_a)
+  set v = tv_add_range_pre(v, 'd', r_d)
+  let llvm64 = tv_llvm_bv64_bin_expr(llvm_opcode, 'a', 'd')
+  # Zero LLVM UB preconditions: d != 0 and !(a == INT64_MIN && d == -1)
+  set v = HeySmt.vc_post(v, '(distinct d (_ bv0 64))')
+  set v = HeySmt.vc_post(v, '(not (and (= a #x8000000000000000) (= d #xffffffffffffffff)))')
+  if r_res != nil and type(r_res) == 'object'
+    if has?(r_res, 'min') and r_res.min != nil
+      set v = HeySmt.vc_post(v, '(bvsge ' + llvm64 + ' ' + tv_bv64_lit(r_res.min) + ')')
+    end
+    if has?(r_res, 'max') and r_res.max != nil
+      set v = HeySmt.vc_post(v, '(bvsle ' + llvm64 + ' ' + tv_bv64_lit(r_res.max) + ')')
+    end
+  end
+  return v
+end
+
+private fn tv_make_divrem_eq_vc(name, llvm_opcode, ref_kind, r_a, r_d, require_nonneg)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'd', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'a', r_a)
+  set v = tv_add_range_pre(v, 'd', r_d)
+  let llvm64 = tv_llvm_bv64_bin_expr(llvm_opcode, 'a', 'd')
+  let ref64 = '(bvsrem a d)'
+  if ref_kind == 'div'
+    set ref64 = '(bvsdiv a d)'
+  end
+  set v = HeySmt.vc_post(v, '(= ' + llvm64 + ' ' + ref64 + ')')
+  if require_nonneg
+    set v = HeySmt.vc_post(v, '(bvsge ' + llvm64 + ' (_ bv0 64))')
+    set v = HeySmt.vc_post(v, '(bvslt ' + llvm64 + ' d)')
+  end
+  return v
+end
+
+private fn tv_make_bitwise_vc(name, op_and, op_or, op_xor, r_a, r_b)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'b', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'a', r_a)
+  set v = tv_add_range_pre(v, 'b', r_b)
+  let a128 = tv_sext128('a')
+  let b128 = tv_sext128('b')
+  set v = HeySmt.vc_post(v, '(= ' + tv_sext128(tv_llvm_bv64_bin_expr(op_and, 'a', 'b')) + ' (bvand ' + a128 + ' ' + b128 + '))')
+  set v = HeySmt.vc_post(v, '(= ' + tv_sext128(tv_llvm_bv64_bin_expr(op_or, 'a', 'b')) + ' (bvor ' + a128 + ' ' + b128 + '))')
+  set v = HeySmt.vc_post(v, '(= ' + tv_sext128(tv_llvm_bv64_bin_expr(op_xor, 'a', 'b')) + ' (bvxor ' + a128 + ' ' + b128 + '))')
+  return v
+end
+
+private fn tv_make_icmp_vc(name, pred_lt, pred_le, pred_eq, pred_ne, r_a, r_b)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'b', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'a', r_a)
+  set v = tv_add_range_pre(v, 'b', r_b)
+  let a128 = tv_sext128('a')
+  let b128 = tv_sext128('b')
+  set v = HeySmt.vc_post(v, '(= ' + tv_llvm_icmp_expr(pred_lt, 'a', 'b') + ' (bvslt ' + a128 + ' ' + b128 + '))')
+  set v = HeySmt.vc_post(v, '(= ' + tv_llvm_icmp_expr(pred_le, 'a', 'b') + ' (bvsle ' + a128 + ' ' + b128 + '))')
+  set v = HeySmt.vc_post(v, '(= ' + tv_llvm_icmp_expr(pred_eq, 'a', 'b') + ' (= ' + a128 + ' ' + b128 + '))')
+  set v = HeySmt.vc_post(v, '(= ' + tv_llvm_icmp_expr(pred_ne, 'a', 'b') + ' (distinct ' + a128 + ' ' + b128 + '))')
+  return v
+end
+
+private fn tv_make_single_icmp_vc(name, llvm_pred, ref_pred, r_a, r_b)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'a', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'b', '(_ BitVec 64)')
+  set v = tv_add_range_pre(v, 'a', r_a)
+  set v = tv_add_range_pre(v, 'b', r_b)
+  let a128 = tv_sext128('a')
+  let b128 = tv_sext128('b')
+  let ref_expr = ''
+  if ref_pred == 'slt'
+    set ref_expr = '(bvslt ' + a128 + ' ' + b128 + ')'
+  elsif ref_pred == 'sle'
+    set ref_expr = '(bvsle ' + a128 + ' ' + b128 + ')'
+  elsif ref_pred == 'eq'
+    set ref_expr = '(= ' + a128 + ' ' + b128 + ')'
+  elsif ref_pred == 'ne'
+    set ref_expr = '(distinct ' + a128 + ' ' + b128 + ')'
+  end
+  set v = HeySmt.vc_post(v, '(= ' + tv_llvm_icmp_expr(llvm_pred, 'a', 'b') + ' ' + ref_expr + ')')
+  return v
+end
+
+private fn tv_make_bounds_ult_vc(name, llvm_pred)
+  let v = HeySmt.vc(name, 'QF_BV')
+  set v = HeySmt.vc_const(v, 'idx', '(_ BitVec 64)')
+  set v = HeySmt.vc_const(v, 'cnt', '(_ BitVec 64)')
+  set v = HeySmt.vc_pre(v, '(bvsge cnt (_ bv0 64))')
+  let idx128 = tv_sext128('idx')
+  let cnt128 = tv_sext128('cnt')
+  let in_bounds_128 = '(and (bvsge ' + idx128 + ' (_ bv0 128)) (bvslt ' + idx128 + ' ' + cnt128 + '))'
+  let llvm_chk = tv_llvm_icmp_expr(llvm_pred, 'idx', 'cnt')
+  # Exact bidirectional equivalence: 0 <= idx < cnt <=> icmp ult i64 idx, cnt (when cnt >= 0)
+  set v = HeySmt.vc_post(v, '(= ' + in_bounds_128 + ' ' + llvm_chk + ')')
+  # And specifically: PROOF_BOUNDS_SAFE (0 <= idx && idx < cnt) implies llvm_chk == true
+  set v = HeySmt.vc_post(v, '(=> ' + in_bounds_128 + ' ' + llvm_chk + ')')
+  return v
+end
+
+private fn tv_extract_site(mir_doc, ll_mod, want_op, want_attr_op, want_proof_kind, want_nonneg)
+  let fns = mir_doc.functions
+  for mf in fns
+    let lf = tv_match_mir_fn_to_llvm(mf, ll_mod)
+    if lf == nil
+      next
+    end
+    for blk in mf.blocks
+      for op in blk.operations
+        if want_proof_kind == HeyIr.PROOF_BOUNDS_SAFE()
+          if op.op != HeyIr.OP_INDEX() and op.op != HeyIr.OP_BORROW_INDEX()
+            next
+          end
+        elsif op.op != want_op
+          next
+        end
+        if want_attr_op >= 0
+          if !has?(op.attributes, 'operator') or op.attributes.operator != want_attr_op
+            next
+          end
+        end
+        if !has?(op.attributes, 'physical') or type(op.attributes.physical) != 'object'
+          next
+        end
+        let phys = op.attributes.physical
+        if want_proof_kind > 0
+          if !has?(phys, 'proof') or type(phys.proof) != 'object' or !has?(phys.proof, 'kind') or phys.proof.kind != want_proof_kind
+            next
+          end
+        end
+        if want_nonneg == 1
+          if !HeyIr.opt_bool(phys, 'nonneg_rem', false)
+            next
+          end
+        elsif want_nonneg == 0
+          if HeyIr.opt_bool(phys, 'nonneg_rem', false)
+            next
+          end
+        end
+        if want_proof_kind == HeyIr.PROOF_BOUNDS_SAFE()
+          return {
+            mir_fn: lf.name,
+            op: op,
+            phys: phys,
+            ll_instr: nil,
+            r0: mf.values[op.operands[0]].range,
+            r1: mf.values[op.operands[1]].range,
+            r_res: nil
+          }
+        end
+        let lhs_key = '%v' + to_s(op.result)
+        if !has?(lf.by_lhs, lhs_key)
+          next
+        end
+        let ins = get(lf.by_lhs, lhs_key)
+        let r0 = nil
+        let r1 = nil
+        if len(op.operands) >= 1
+          set r0 = mf.values[op.operands[0]].range
+        end
+        if len(op.operands) >= 2
+          set r1 = mf.values[op.operands[1]].range
+        end
+        let r_res = nil
+        if has?(phys, 'proof') and type(phys.proof) == 'object' and has?(phys.proof, 'result')
+          set r_res = phys.proof.result
+        end
+        # Require non-trivial bounded ranges for PROOF_INT_OP_RANGE / DIV / MOD / signed icmp so we validate real symbolic ops
+        if want_proof_kind == HeyIr.PROOF_INT_OP_RANGE() and (want_attr_op == HeyHirTypes.OP_ADD() or want_attr_op == HeyHirTypes.OP_SUBTRACT() or want_attr_op == HeyHirTypes.OP_MULTIPLY())
+          if r0 == nil or r1 == nil or r0.min == nil or r0.max == nil or r1.min == nil or r1.max == nil or r0.min == r0.max or r1.min == r1.max
+            next
+          end
+        end
+        if want_proof_kind == HeyIr.PROOF_INT_MODULO_SAFE() and want_nonneg == 0
+          if r0 == nil or r1 == nil or r0.min == nil or r0.min >= 0 or r1.min == nil or r1.max == nil or r1.min == r1.max or r1.min <= 1
+            next
+          end
+        end
+        if want_proof_kind == 0 and want_attr_op >= HeyHirTypes.OP_EQUAL() and want_attr_op <= HeyHirTypes.OP_GREATER_EQUAL()
+          if !has?(phys, 'operand_representations') or phys.operand_representations != [HeyIr.REP_I64(), HeyIr.REP_I64()] or phys.result_representation != HeyIr.REP_BOOL()
+            next
+          end
+          if ins.opcode != 'icmp' or ins.ty != 'i64'
+            next
+          end
+          if r0 == nil or r0.min == nil or r0.min >= 0
+            next
+          end
+        end
+        return {
+          mir_fn: lf.name,
+          op: op,
+          phys: phys,
+          ll_instr: ins,
+          r0: r0,
+          r1: r1,
+          r_res: r_res
+        }
+      end
+    end
+  end
+  return nil
+end
+
+private fn tv_find_bounds_triple_in_fn(fn_name, fn_obj)
+  let cmp_ins = nil
+  let gep_ins = nil
+  let load_ins = nil
+  for ins in fn_obj.instrs
+    if ins.opcode == 'icmp' and ins.pred == 'ult' and cmp_ins == nil
+      set cmp_ins = ins
+    elsif ins.opcode == 'getelementptr' and ins.inbounds and cmp_ins != nil and gep_ins == nil
+      set gep_ins = ins
+    elsif ins.opcode == 'load' and ins.ty == 'i64' and cmp_ins != nil and gep_ins != nil and load_ins == nil
+      set load_ins = ins
+    end
+  end
+  if cmp_ins != nil and gep_ins != nil and load_ins != nil
+    return {fn_name: fn_name, icmp: cmp_ins, gep: gep_ins, load: load_ins}
+  end
+  return nil
+end
+
+private fn tv_extract_dget_helper(ll_mod, bounds_mir)
+  # v0.1.15+: PROOF_BOUNDS_SAFE lowers dense i64 indexing directly inline to
+  # `%inb_... = icmp ult i64 %idx, %cnt`, `llvm.assume`, `getelementptr inbounds`, `load i64`.
+  if bounds_mir != nil and has?(ll_mod.funcs, bounds_mir.mir_fn)
+    let hit = tv_find_bounds_triple_in_fn(bounds_mir.mir_fn, get(ll_mod.funcs, bounds_mir.mir_fn))
+    if hit != nil
+      return hit
+    end
+  end
+  for fname in ll_mod.func_order
+    if fname == '@.hey.dget.i64'
+      next
+    end
+    let hit = tv_find_bounds_triple_in_fn(fname, get(ll_mod.funcs, fname))
+    if hit != nil
+      return hit
+    end
+  end
+  if has?(ll_mod.funcs, '@.hey.dget.i64')
+    return tv_find_bounds_triple_in_fn('@.hey.dget.i64', get(ll_mod.funcs, '@.hey.dget.i64'))
+  end
+  return nil
+end
+
+private fn hh_run_validate_llvm(root, stdlib_dir)
+  let pipe_bin = hh_find_pipeline_bin(root)
+  if len(pipe_bin) == 0
+    return {ok: false, error: 'hey-selfc-pipeline binary not found (set HEY_PIPELINE_BIN)'}
+  end
+  let z3 = HeySmt.find_z3()
+  if !z3.ok
+    return {ok: false, error: 'z3 solver not found: ' + z3.error}
+  end
+
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-harden-alive2')
+  if !td.ok
+    return {ok: false, error: 'temp_dir failed: ' + td.error}
+  end
+  let work = td.value
+  let src_path = Files.join(work, 'alive2_templates.hey')
+  let mir_path = Files.join(work, 'alive2_templates.mir.json')
+  let ll_path = Files.join(work, 'alive2_templates.ll')
+  let _w = Files.write_text(src_path, tv_template_source())
+
+  let run_env = {
+    'HEY_ROOT': root,
+    'HEY_STDLIB_PATH': stdlib_dir,
+    'HEY_PIPELINE_BIN': pipe_bin
+  }
+  let r_mir = Process.run_env_argv(run_env, [pipe_bin, 'compile-source-mir', src_path, mir_path])
+  if !r_mir.ok
+    let _c = Files.remove_tree(work)
+    return {ok: false, error: 'compile-source-mir failed: ' + Text.trim(r_mir.stderr)}
+  end
+  let r_ll = Process.run_env_argv(run_env, [pipe_bin, 'compile-llvm', src_path, ll_path])
+  if !r_ll.ok
+    let _c = Files.remove_tree(work)
+    return {ok: false, error: 'compile-llvm failed: ' + Text.trim(r_ll.stderr)}
+  end
+
+  let mir_text = Files.read_text(mir_path)
+  let ll_text = Files.read_text(ll_path)
+  let ll_sha256 = Crypto.sha256_text(ll_text)
+  let mir_sha256 = Crypto.sha256_text(mir_text)
+  let _c = Files.remove_tree(work)
+
+  let mir_doc = Json.decode(mir_text)
+  let ll_mod = tv_parse_llvm_ir(ll_text)
+
+  # Extract REAL MIR proof sites correlated 1-to-1 with REAL parsed LLVM IR instructions
+  let s_add = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_ADD(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_sub = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_SUBTRACT(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_mul = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_MULTIPLY(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_neg = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_UNARY(), HeyHirTypes.OP_NEGATE(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_sdiv = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_DIVIDE(), HeyIr.PROOF_INT_DIVIDE_SAFE(), -1)
+  let s_srem = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_MODULO(), HeyIr.PROOF_INT_MODULO_SAFE(), 0)
+  let s_and = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_BIT_AND(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_or = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_BIT_OR(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_xor = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_BIT_XOR(), HeyIr.PROOF_INT_OP_RANGE(), -1)
+  let s_lt = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_LESS(), 0, -1)
+  let s_le = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_LESS_EQUAL(), 0, -1)
+  let s_eq = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_EQUAL(), 0, -1)
+  let s_ne = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_NOT_EQUAL(), 0, -1)
+  let s_bounds_mir = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_INDEX(), -1, HeyIr.PROOF_BOUNDS_SAFE(), -1)
+  let s_dget_ll = tv_extract_dget_helper(ll_mod, s_bounds_mir)
+  let s_nonneg_rem = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_MODULO(), HeyIr.PROOF_INT_MODULO_SAFE(), 1)
+
+  let smt_opts = {rlimit: tv_rlimit(), use_cache: false, check_vacuity: true, z3: z3}
+  let tpl_rows = []
+  let tpl_verified = 0
+
+  # Helper array of 10 real template checks
+  # 1. PROOF_INT_OP_RANGE add
+  if s_add != nil
+    let r = HeySmt.prove_vc(tv_make_arith_vc('T01_proof_int_add', s_add.ll_instr.opcode, 'add', s_add.r0, s_add.r1, s_add.r_res, true), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T01_proof_int_add', mir_proof: 'PROOF_INT_OP_RANGE', llvm_fn: s_add.mir_fn, llvm_ir: s_add.ll_instr.raw, llvm_opcode: s_add.ll_instr.opcode, bounds: tv_range_str(s_add.r0) + ' + ' + tv_range_str(s_add.r1) + ' -> ' + tv_range_str(s_add.r_res), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T01_proof_int_add', mir_proof: 'PROOF_INT_OP_RANGE', status: 'missing_ir', ok: false})
+  end
+
+  # 2. PROOF_INT_OP_RANGE sub
+  if s_sub != nil
+    let r = HeySmt.prove_vc(tv_make_arith_vc('T02_proof_int_sub', s_sub.ll_instr.opcode, 'sub', s_sub.r0, s_sub.r1, s_sub.r_res, true), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T02_proof_int_sub', mir_proof: 'PROOF_INT_OP_RANGE', llvm_fn: s_sub.mir_fn, llvm_ir: s_sub.ll_instr.raw, llvm_opcode: s_sub.ll_instr.opcode, bounds: tv_range_str(s_sub.r0) + ' - ' + tv_range_str(s_sub.r1) + ' -> ' + tv_range_str(s_sub.r_res), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T02_proof_int_sub', mir_proof: 'PROOF_INT_OP_RANGE', status: 'missing_ir', ok: false})
+  end
+
+  # 3. PROOF_INT_OP_RANGE mul
+  if s_mul != nil
+    let r = HeySmt.prove_vc(tv_make_arith_vc('T03_proof_int_mul', s_mul.ll_instr.opcode, 'mul', s_mul.r0, s_mul.r1, s_mul.r_res, true), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T03_proof_int_mul', mir_proof: 'PROOF_INT_OP_RANGE', llvm_fn: s_mul.mir_fn, llvm_ir: s_mul.ll_instr.raw, llvm_opcode: s_mul.ll_instr.opcode, bounds: tv_range_str(s_mul.r0) + ' * ' + tv_range_str(s_mul.r1) + ' -> ' + tv_range_str(s_mul.r_res), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T03_proof_int_mul', mir_proof: 'PROOF_INT_OP_RANGE', status: 'missing_ir', ok: false})
+  end
+
+  # 4. PROOF_INT_OP_RANGE unary neg
+  if s_neg != nil and s_neg.ll_instr.arg0 == '0'
+    let r = HeySmt.prove_vc(tv_make_neg_vc('T04_proof_int_neg', s_neg.ll_instr.opcode, s_neg.r0, s_neg.r_res), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T04_proof_int_neg', mir_proof: 'PROOF_INT_OP_RANGE', llvm_fn: s_neg.mir_fn, llvm_ir: s_neg.ll_instr.raw, llvm_opcode: s_neg.ll_instr.opcode + ' 0, x', bounds: '-' + tv_range_str(s_neg.r0) + ' -> ' + tv_range_str(s_neg.r_res), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T04_proof_int_neg', mir_proof: 'PROOF_INT_OP_RANGE', status: 'missing_ir', ok: false})
+  end
+
+  # 5. PROOF_INT_DIVIDE_SAFE sdiv (UB-freedom + range + exact truncating quotient)
+  if s_sdiv != nil
+    let r_ub = HeySmt.prove_vc(tv_make_divrem_ub_vc('T05_proof_int_sdiv_ub', s_sdiv.ll_instr.opcode, s_sdiv.r0, s_sdiv.r1, s_sdiv.r_res), smt_opts)
+    let r_eq = HeySmt.prove_vc(tv_make_divrem_eq_vc('T05_proof_int_sdiv_eq', s_sdiv.ll_instr.opcode, 'div', s_sdiv.r0, s_sdiv.r1, false), smt_opts)
+    let ok = r_ub.status == 'proved' and r_eq.status == 'proved'
+    let st = r_eq.status
+    if r_ub.status != 'proved'
+      set st = r_ub.status
+    end
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T05_proof_int_sdiv', mir_proof: 'PROOF_INT_DIVIDE_SAFE', llvm_fn: s_sdiv.mir_fn, llvm_ir: s_sdiv.ll_instr.raw, llvm_opcode: s_sdiv.ll_instr.opcode, bounds: tv_range_str(s_sdiv.r0) + ' / ' + tv_range_str(s_sdiv.r1) + ' -> ' + tv_range_str(s_sdiv.r_res), status: st, ok: ok, smt_sha256: r_ub.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T05_proof_int_sdiv', mir_proof: 'PROOF_INT_DIVIDE_SAFE', status: 'missing_ir', ok: false})
+  end
+
+  # 6. PROOF_INT_MODULO_SAFE srem (UB-freedom + range + exact truncating remainder)
+  if s_srem != nil
+    let r_ub = HeySmt.prove_vc(tv_make_divrem_ub_vc('T06_proof_int_srem_ub', s_srem.ll_instr.opcode, s_srem.r0, s_srem.r1, s_srem.r_res), smt_opts)
+    let r_eq = HeySmt.prove_vc(tv_make_divrem_eq_vc('T06_proof_int_srem_eq', s_srem.ll_instr.opcode, 'rem', s_srem.r0, s_srem.r1, false), smt_opts)
+    let ok = r_ub.status == 'proved' and r_eq.status == 'proved'
+    let st = r_eq.status
+    if r_ub.status != 'proved'
+      set st = r_ub.status
+    end
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T06_proof_int_srem', mir_proof: 'PROOF_INT_MODULO_SAFE', llvm_fn: s_srem.mir_fn, llvm_ir: s_srem.ll_instr.raw, llvm_opcode: s_srem.ll_instr.opcode, bounds: tv_range_str(s_srem.r0) + ' % ' + tv_range_str(s_srem.r1) + ' -> ' + tv_range_str(s_srem.r_res), status: st, ok: ok, smt_sha256: r_ub.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T06_proof_int_srem', mir_proof: 'PROOF_INT_MODULO_SAFE', status: 'missing_ir', ok: false})
+  end
+
+  # 7. Bitwise and / or / xor
+  if s_and != nil and s_or != nil and s_xor != nil
+    let r = HeySmt.prove_vc(tv_make_bitwise_vc('T07_bitwise_and_or_xor', s_and.ll_instr.opcode, s_or.ll_instr.opcode, s_xor.ll_instr.opcode, s_and.r0, s_and.r1), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T07_bitwise_and_or_xor', mir_proof: 'PROOF_INT_OP_RANGE', llvm_fn: s_and.mir_fn, llvm_ir: s_and.ll_instr.raw + ' ; ' + s_or.ll_instr.raw + ' ; ' + s_xor.ll_instr.raw, llvm_opcode: s_and.ll_instr.opcode + '/' + s_or.ll_instr.opcode + '/' + s_xor.ll_instr.opcode, bounds: tv_range_str(s_and.r0) + ' bitop ' + tv_range_str(s_and.r1), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T07_bitwise_and_or_xor', mir_proof: 'PROOF_INT_OP_RANGE', status: 'missing_ir', ok: false})
+  end
+
+  # 8. Signed comparisons (icmp slt / sle / eq / ne)
+  if s_lt != nil and s_le != nil and s_eq != nil and s_ne != nil and s_lt.ll_instr.opcode == 'icmp' and s_le.ll_instr.opcode == 'icmp' and s_eq.ll_instr.opcode == 'icmp' and s_ne.ll_instr.opcode == 'icmp'
+    let r = HeySmt.prove_vc(tv_make_icmp_vc('T08_signed_icmps', s_lt.ll_instr.pred, s_le.ll_instr.pred, s_eq.ll_instr.pred, s_ne.ll_instr.pred, s_lt.r0, s_lt.r1), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T08_signed_icmps', mir_proof: 'i64_signed_cmp', llvm_fn: s_lt.mir_fn, llvm_ir: s_lt.ll_instr.raw + ' ; ' + s_le.ll_instr.raw + ' ; ' + s_eq.ll_instr.raw + ' ; ' + s_ne.ll_instr.raw, llvm_opcode: 'icmp ' + s_lt.ll_instr.pred + '/' + s_le.ll_instr.pred + '/' + s_eq.ll_instr.pred + '/' + s_ne.ll_instr.pred, bounds: tv_range_str(s_lt.r0) + ' cmp ' + tv_range_str(s_lt.r1), status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T08_signed_icmps', mir_proof: 'i64_signed_cmp', status: 'missing_ir', ok: false})
+  end
+
+  # 9. PROOF_BOUNDS_SAFE unsigned bounds refinement (0 <= idx && idx < len <=> icmp ult idx, len -> gep inbounds + load)
+  if s_bounds_mir != nil and s_dget_ll != nil
+    let r = HeySmt.prove_vc(tv_make_bounds_ult_vc('T09_proof_bounds_ult', s_dget_ll.icmp.pred), smt_opts)
+    let ok = r.status == 'proved'
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T09_proof_bounds_ult', mir_proof: 'PROOF_BOUNDS_SAFE(' + s_bounds_mir.phys.proof.mode + ')', llvm_fn: s_dget_ll.fn_name, llvm_ir: s_dget_ll.icmp.raw + ' ; ' + s_dget_ll.gep.raw + ' ; ' + s_dget_ll.load.raw, llvm_opcode: 'icmp ' + s_dget_ll.icmp.pred + ' + gep inbounds + load', bounds: '0 <= idx < cnt (cnt >= 0)', status: r.status, ok: ok, smt_sha256: r.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T09_proof_bounds_ult', mir_proof: 'PROOF_BOUNDS_SAFE', status: 'missing_ir', ok: false})
+  end
+
+  # 10. PROOF_INT_MODULO_SAFE nonneg_rem: true -> urem i64 refinement (0 <= rem < d)
+  if s_nonneg_rem != nil
+    let r_ub = HeySmt.prove_vc(tv_make_divrem_ub_vc('T10_proof_nonneg_rem_ub', s_nonneg_rem.ll_instr.opcode, s_nonneg_rem.r0, s_nonneg_rem.r1, s_nonneg_rem.r_res), smt_opts)
+    let r_eq = HeySmt.prove_vc(tv_make_divrem_eq_vc('T10_proof_nonneg_rem_eq', s_nonneg_rem.ll_instr.opcode, 'rem', s_nonneg_rem.r0, s_nonneg_rem.r1, true), smt_opts)
+    let ok = r_ub.status == 'proved' and r_eq.status == 'proved'
+    let st = r_eq.status
+    if r_ub.status != 'proved'
+      set st = r_ub.status
+    end
+    if ok
+      set tpl_verified = tpl_verified + 1
+    end
+    set tpl_rows = push(tpl_rows, {id: 'T10_proof_nonneg_rem_urem', mir_proof: 'PROOF_INT_MODULO_SAFE(nonneg_rem=true)', llvm_fn: s_nonneg_rem.mir_fn, llvm_ir: s_nonneg_rem.ll_instr.raw, llvm_opcode: s_nonneg_rem.ll_instr.opcode, bounds: tv_range_str(s_nonneg_rem.r0) + ' % ' + tv_range_str(s_nonneg_rem.r1) + ' -> ' + tv_range_str(s_nonneg_rem.r_res), status: st, ok: ok, smt_sha256: r_eq.smt_sha256})
+  else
+    set tpl_rows = push(tpl_rows, {id: 'T10_proof_nonneg_rem_urem', mir_proof: 'PROOF_INT_MODULO_SAFE(nonneg_rem=true)', status: 'missing_ir', ok: false})
+  end
+
+  # Mandatory Negative Controls: mutate REAL emitted LLVM IR lowerings and require Z3 falsification + 64-bit counterexample
+  let neg_rows = []
+  let neg_killed = 0
+
+  # NC1: Mutate emitted sdiv -> udiv
+  if s_sdiv != nil
+    let nc1 = HeySmt.prove_vc(tv_make_divrem_eq_vc('NC01_sdiv_to_udiv', 'udiv', 'div', s_sdiv.r0, s_sdiv.r1, false), smt_opts)
+    let killed = nc1.status == 'falsified' and type(nc1.counterexample) == 'object' and len(keys(nc1.counterexample)) > 0
+    if killed
+      set neg_killed = neg_killed + 1
+    end
+    set neg_rows = push(neg_rows, {id: 'NC01_sdiv_to_udiv', mutation: s_sdiv.ll_instr.opcode + ' -> udiv', status: nc1.status, killed: killed, counterexample: nc1.counterexample})
+  else
+    set neg_rows = push(neg_rows, {id: 'NC01_sdiv_to_udiv', mutation: 'sdiv -> udiv', status: 'missing_ir', killed: false, counterexample: nil})
+  end
+
+  # NC2: Drop nsw / interval bounds precondition on add i64
+  if s_add != nil
+    let nc2 = HeySmt.prove_vc(tv_make_arith_vc('NC02_add_drop_nsw_bounds', s_add.ll_instr.opcode, 'add', nil, nil, nil, false), smt_opts)
+    let killed = nc2.status == 'falsified' and type(nc2.counterexample) == 'object' and len(keys(nc2.counterexample)) > 0
+    if killed
+      set neg_killed = neg_killed + 1
+    end
+    set neg_rows = push(neg_rows, {id: 'NC02_add_drop_nsw_bounds', mutation: 'drop operand interval bounds on add i64', status: nc2.status, killed: killed, counterexample: nc2.counterexample})
+  else
+    set neg_rows = push(neg_rows, {id: 'NC02_add_drop_nsw_bounds', mutation: 'drop operand interval bounds on add i64', status: 'missing_ir', killed: false, counterexample: nil})
+  end
+
+  # NC3: Mutate emitted icmp slt -> icmp ult
+  if s_lt != nil
+    let nc3 = HeySmt.prove_vc(tv_make_single_icmp_vc('NC03_icmp_slt_to_ult', 'ult', 'slt', s_lt.r0, s_lt.r1), smt_opts)
+    let killed = nc3.status == 'falsified' and type(nc3.counterexample) == 'object' and len(keys(nc3.counterexample)) > 0
+    if killed
+      set neg_killed = neg_killed + 1
+    end
+    set neg_rows = push(neg_rows, {id: 'NC03_icmp_slt_to_ult', mutation: 'icmp ' + s_lt.ll_instr.pred + ' -> icmp ult', status: nc3.status, killed: killed, counterexample: nc3.counterexample})
+  else
+    set neg_rows = push(neg_rows, {id: 'NC03_icmp_slt_to_ult', mutation: 'icmp slt -> icmp ult', status: 'missing_ir', killed: false, counterexample: nil})
+  end
+
+  # NC4: Mutate emitted srem -> urem (without nonneg_rem precondition)
+  if s_srem != nil
+    let nc4 = HeySmt.prove_vc(tv_make_divrem_eq_vc('NC04_srem_to_urem', 'urem', 'rem', s_srem.r0, s_srem.r1, false), smt_opts)
+    let killed = nc4.status == 'falsified' and type(nc4.counterexample) == 'object' and len(keys(nc4.counterexample)) > 0
+    if killed
+      set neg_killed = neg_killed + 1
+    end
+    set neg_rows = push(neg_rows, {id: 'NC04_srem_to_urem', mutation: s_srem.ll_instr.opcode + ' -> urem', status: nc4.status, killed: killed, counterexample: nc4.counterexample})
+  else
+    set neg_rows = push(neg_rows, {id: 'NC04_srem_to_urem', mutation: 'srem -> urem', status: 'missing_ir', killed: false, counterexample: nil})
+  end
+
+  let total_tpl = len(tpl_rows)
+  let total_neg = len(neg_rows)
+  let ok = tpl_verified == total_tpl and neg_killed == total_neg
+  return {
+    ok: ok,
+    logic: 'QF_BV',
+    solver: z3.solver,
+    solver_version: z3.version,
+    rlimit: tv_rlimit(),
+    pipeline_bin: pipe_bin,
+    compiled_mir_sha256: mir_sha256,
+    compiled_ll_sha256: ll_sha256,
+    parsed_llvm_functions: len(ll_mod.func_order),
+    parsed_llvm_instructions: ll_mod.total_instrs,
+    templates_verified: tpl_verified,
+    templates_total: total_tpl,
+    neg_controls_killed: neg_killed,
+    total_neg_controls: total_neg,
+    templates: tpl_rows,
+    negative_controls: neg_rows
+  }
+end
+
+# ==============================================================================
+# ENGINE 6: DIVERSE DOUBLE-COMPILING (`--ddc`, WHEELER TRUSTING-TRUST DEFENSE)
+# ==============================================================================
+
+private fn ddc_first_nonempty_line(text)
+  for ln in Text.split(text, "\n")
+    let tr = Text.trim(ln)
+    if len(tr) > 0
+      return tr
+    end
+  end
+  return ''
+end
+
+private fn ddc_probe_cc(cand)
+  if len(cand) == 0
+    return {ok: false, path: '', version: '', error: 'empty compiler path'}
+  end
+  if (Text.starts_with?(cand, '/') or Text.contains?(cand, '/')) and !Files.file?(cand)
+    return {ok: false, path: cand, version: '', error: 'compiler not found: ' + cand}
+  end
+  let r = Process.run_argv([cand, '--version'])
+  if !r.ok
+    return {ok: false, path: cand, version: '', error: 'compiler failed --version: ' + cand}
+  end
+  let ver = ddc_first_nonempty_line(r.stdout)
+  if len(ver) == 0
+    set ver = ddc_first_nonempty_line(r.stderr)
+  end
+  if len(ver) == 0
+    return {ok: false, path: cand, version: '', error: 'compiler returned empty --version: ' + cand}
+  end
+  return {ok: true, path: cand, version: ver, error: ''}
+end
+
+private fn ddc_candidate_compilers()
+  return [
+    '/usr/bin/clang',
+    '/opt/homebrew/opt/llvm/bin/clang',
+    '/usr/local/opt/llvm/bin/clang',
+    '/opt/homebrew/bin/gcc-15',
+    '/opt/homebrew/bin/gcc-14',
+    '/usr/bin/gcc',
+    '/usr/local/bin/gcc',
+    'clang',
+    'gcc',
+    'cc'
+  ]
+end
+
+private fn ddc_select_compilers(cc_a_opt, cc_b_opt)
+  let explicit_both = len(cc_a_opt) > 0 and len(cc_b_opt) > 0
+  let cc_a = nil
+  let cc_b = nil
+
+  if len(cc_a_opt) > 0
+    let pa = ddc_probe_cc(cc_a_opt)
+    if !pa.ok
+      return {ok: false, status: 'invalid_compiler', error: pa.error, cc_a: nil, cc_b: nil}
+    end
+    set cc_a = {path: pa.path, version: pa.version}
+  end
+  if len(cc_b_opt) > 0
+    let pb = ddc_probe_cc(cc_b_opt)
+    if !pb.ok
+      return {ok: false, status: 'invalid_compiler', error: pb.error, cc_a: cc_a, cc_b: nil}
+    end
+    set cc_b = {path: pb.path, version: pb.version}
+  end
+
+  if explicit_both
+    if cc_a.version == cc_b.version
+      return {
+        ok: false,
+        status: 'rejected_identical_compilers',
+        error: 'DDC requires two genuinely distinct C compilers, but --cc-a and --cc-b report identical version: ' + cc_a.version,
+        cc_a: cc_a,
+        cc_b: cc_b
+      }
+    end
+    return {ok: true, status: 'ready', error: '', cc_a: cc_a, cc_b: cc_b}
+  end
+
+  for cand in ddc_candidate_compilers()
+    let p = ddc_probe_cc(cand)
+    if !p.ok
+      next
+    end
+    if cc_a == nil
+      set cc_a = {path: p.path, version: p.version}
+    elsif cc_b == nil and p.version != cc_a.version
+      set cc_b = {path: p.path, version: p.version}
+      break
+    end
+  end
+
+  if cc_a == nil
+    return {ok: false, status: 'no_cc', error: 'no working host C compiler found for DDC', cc_a: nil, cc_b: nil}
+  end
+  if cc_b == nil
+    return {ok: true, status: 'skipped_single_cc', error: 'only one distinct host C compiler detected', cc_a: cc_a, cc_b: nil}
+  end
+  if cc_a.version == cc_b.version
+    return {
+      ok: false,
+      status: 'rejected_identical_compilers',
+      error: 'DDC requires two genuinely distinct C compilers, got identical version: ' + cc_a.version,
+      cc_a: cc_a,
+      cc_b: cc_b
+    }
+  end
+  return {ok: true, status: 'ready', error: '', cc_a: cc_a, cc_b: cc_b}
+end
+
+private fn ddc_run_pair_parallel(cwd, env_a, argv_a, env_b, argv_b)
+  let spa = Process.spawn(argv_a, {cwd: cwd, env: env_a, stdin: 'null', stdout: 'null', stderr: 'null'})
+  if !spa.ok
+    return {ok: false, error: 'failed to spawn CC_A command: ' + argv_a[0]}
+  end
+  let spb = Process.spawn(argv_b, {cwd: cwd, env: env_b, stdin: 'null', stdout: 'null', stderr: 'null'})
+  if !spb.ok
+    let _wa = Process.wait(spa.value.child, -1)
+    return {ok: false, error: 'failed to spawn CC_B command: ' + argv_b[0]}
+  end
+  let wa = Process.wait(spa.value.child, -1)
+  let wb = Process.wait(spb.value.child, -1)
+  let ok_a = wa.ok and wa.value['exit'] == 0
+  let ok_b = wb.ok and wb.value['exit'] == 0
+  if ok_a and ok_b
+    return {ok: true, error: ''}
+  end
+  let msg = ''
+  if !ok_a
+    set msg = 'CC_A command failed (exit=' + to_s(wa.value['exit']) + ')'
+  end
+  if !ok_b
+    if len(msg) > 0
+      set msg = msg + '; '
+    end
+    set msg = msg + 'CC_B command failed (exit=' + to_s(wb.value['exit']) + ')'
+  end
+  return {ok: false, error: msg}
+end
+
+private fn hh_run_ddc(root, stdlib_dir, cc_a_opt, cc_b_opt)
+  let sel = ddc_select_compilers(cc_a_opt, cc_b_opt)
+  if sel.status == 'skipped_single_cc'
+    return {
+      ok: true,
+      status: 'skipped_single_cc',
+      distinct_compilers: false,
+      cc_a: sel.cc_a,
+      cc_b: nil,
+      units_compared: 0,
+      units_identical: 0,
+      byte_identical: false,
+      units: [],
+      note: sel.error
+    }
+  end
+  if !sel.ok
+    return {
+      ok: false,
+      status: sel.status,
+      distinct_compilers: false,
+      cc_a: sel.cc_a,
+      cc_b: sel.cc_b,
+      units_compared: 0,
+      units_identical: 0,
+      byte_identical: false,
+      units: [],
+      error: sel.error
+    }
+  end
+
+  let cc_a = sel.cc_a
+  let cc_b = sel.cc_b
+  let src_root = hh_find_source_root(root)
+  let boot_c = Files.join(src_root, 'bootstrap.c')
+  let seed_dir = Files.join(src_root, 'seed')
+  if !Files.file?(boot_c) or !Files.file?(Files.join(seed_dir, 'SHA256SUMS'))
+    return {
+      ok: false,
+      status: 'missing_seed_sources',
+      distinct_compilers: true,
+      cc_a: cc_a,
+      cc_b: cc_b,
+      units_compared: 0,
+      units_identical: 0,
+      byte_identical: false,
+      units: [],
+      error: 'bootstrap.c or seed/SHA256SUMS missing under ' + src_root
+    }
+  end
+
+  let tmp_parent = Env.default('TMPDIR', '/tmp')
+  let td = Files.temp_dir(tmp_parent, 'hey-harden-ddc')
+  if !td.ok
+    return {ok: false, status: 'failed', distinct_compilers: true, cc_a: cc_a, cc_b: cc_b, error: 'temp_dir failed: ' + td.error}
+  end
+  let work = td.value
+  let dir_a = Files.join(work, 'ddc_a')
+  let dir_b = Files.join(work, 'ddc_b')
+  let _ma = Files.ensure_dir(dir_a)
+  let _mb = Files.ensure_dir(dir_b)
+
+  # Step 1: Compile bootstrap.c independently with CC_A and CC_B in parallel
+  let boot_a = Files.join(dir_a, 'bootstrap')
+  let boot_b = Files.join(dir_b, 'bootstrap')
+  let r_boot = ddc_run_pair_parallel(
+    src_root,
+    {}, [cc_a.path, '-O2', '-std=c11', boot_c, '-o', boot_a],
+    {}, [cc_b.path, '-O2', '-std=c11', boot_c, '-o', boot_b]
+  )
+  if !r_boot.ok
+    let _c = Files.remove_tree(work)
+    return {ok: false, status: 'failed', distinct_compilers: true, cc_a: cc_a, cc_b: cc_b, error: 'bootstrap.c compile failed: ' + r_boot.error}
+  end
+  let boot_sha_a = ddc_sha256_file(boot_a)
+  let boot_sha_b = ddc_sha256_file(boot_b)
+
+  # Step 2: Compile Stage-0 C seed (seed/hey_selfc_pipeline.c.tar.xz + runtime/hey_runtime_bundle.c)
+  # independently with CC_A and CC_B in parallel via each compiler's own bootstrap binary!
+  let seed_bin_a = Files.join(dir_a, 'hey-selfc-pipeline-seed')
+  let seed_bin_b = Files.join(dir_b, 'hey-selfc-pipeline-seed')
+  let env_seed_a = {'CLANG': cc_a.path, 'CC': cc_a.path, 'HEY_LLVM_CC': cc_a.path}
+  let env_seed_b = {'CLANG': cc_b.path, 'CC': cc_b.path, 'HEY_LLVM_CC': cc_b.path}
+  let r_seed = ddc_run_pair_parallel(
+    src_root,
+    env_seed_a, [boot_a, '--from-seed', '--unit', 'hey_selfc_pipeline', seed_dir, seed_bin_a],
+    env_seed_b, [boot_b, '--from-seed', '--unit', 'hey_selfc_pipeline', seed_dir, seed_bin_b]
+  )
+  if !r_seed.ok or !Files.file?(seed_bin_a) or !Files.file?(seed_bin_b)
+    let _c = Files.remove_tree(work)
+    return {ok: false, status: 'failed', distinct_compilers: true, cc_a: cc_a, cc_b: cc_b, error: 'Stage-0 seed build failed: ' + r_seed.error}
+  end
+  let seed_sha_a = ddc_sha256_file(seed_bin_a)
+  let seed_sha_b = ddc_sha256_file(seed_bin_b)
+
+  # Step 3: Run BOTH independently compiled Stage-0 compilers on canonical Heyon modules (HIR -> MIR -> LLVM IR .ll)
+  # and assert 100% byte-for-byte SHA-256 identity!
+  let target_units = [
+    {rel: 'stdlib/HeyIntRanges.hey', stem: 'HeyIntRanges'},
+    {rel: 'stdlib/Verify.hey', stem: 'Verify'},
+    {rel: 'stdlib/HeyCertCheck.hey', stem: 'HeyCertCheck'}
+  ]
+  let run_env = {
+    'HEY_ROOT': src_root,
+    'HEY_STDLIB_PATH': stdlib_dir
+  }
+  let unit_rows = []
+  let identical_n = 0
+  let all_ident = true
+
+  for u in target_units
+    let src_u = Files.join(src_root, u.rel)
+    let ll_a = Files.join(dir_a, u.stem + '.ll')
+    let ll_b = Files.join(dir_b, u.stem + '.ll')
+    let rc = ddc_run_pair_parallel(
+      src_root,
+      run_env, [seed_bin_a, 'compile-llvm', src_u, ll_a],
+      run_env, [seed_bin_b, 'compile-llvm', src_u, ll_b]
+    )
+    if !rc.ok or !Files.file?(ll_a) or !Files.file?(ll_b)
+      let _c = Files.remove_tree(work)
+      return {ok: false, status: 'failed', distinct_compilers: true, cc_a: cc_a, cc_b: cc_b, error: 'compile-llvm failed on ' + u.rel + ': ' + rc.error}
+    end
+    let sha_a = ddc_sha256_file(ll_a)
+    let sha_b = ddc_sha256_file(ll_b)
+    let txt_a = Files.read_text(ll_a)
+    let txt_b = Files.read_text(ll_b)
+    let bytes_a = len(txt_a)
+    let bytes_b = len(txt_b)
+    let ident = len(sha_a) == 64 and sha_a == sha_b and bytes_a > 0 and bytes_a == bytes_b
+    if ident
+      set identical_n = identical_n + 1
+    else
+      set all_ident = false
+    end
+    set unit_rows = push(unit_rows, {
+      unit: u.rel,
+      sha256_a: sha_a,
+      sha256_b: sha_b,
+      bytes_a: bytes_a,
+      bytes_b: bytes_b,
+      identical: ident
+    })
+  end
+
+  let _c = Files.remove_tree(work)
+  let ok = all_ident and identical_n == len(target_units)
+  let st = 'verified'
+  if !ok
+    set st = 'diverged'
+  end
+  return {
+    ok: ok,
+    status: st,
+    distinct_compilers: true,
+    cc_a: cc_a,
+    cc_b: cc_b,
+    bootstrap_sha256_a: boot_sha_a,
+    bootstrap_sha256_b: boot_sha_b,
+    seed_compiler_sha256_a: seed_sha_a,
+    seed_compiler_sha256_b: seed_sha_b,
+    seed_binaries_distinct: seed_sha_a != seed_sha_b,
+    units_compared: len(target_units),
+    units_identical: identical_n,
+    byte_identical: all_ident,
+    units: unit_rows
+  }
+end
+
+# ==============================================================================
 # CLI DISPATCH & RECEIPT EMISSION
 # ==============================================================================
 
@@ -2743,6 +4096,10 @@ program
   let lean_file = ''
   let do_mutate = false
   let do_diff = false
+  let do_validate_llvm = false
+  let do_ddc = false
+  let ddc_cc_a = ''
+  let ddc_cc_b = ''
   let do_all = false
   let fuzz_count = 0
   let fuzz_explicit = false
@@ -2759,6 +4116,7 @@ program
       set do_lean = true
       set do_mutate = true
       set do_diff = true
+      set do_validate_llvm = true
       set i = i + 1
     elsif tok == '--check-certs'
       set do_certs = true
@@ -2773,6 +4131,18 @@ program
     elsif tok == '--diff-eval'
       set do_diff = true
       set i = i + 1
+    elsif tok == '--validate-llvm'
+      set do_validate_llvm = true
+      set i = i + 1
+    elsif tok == '--ddc'
+      set do_ddc = true
+      set i = i + 1
+    elsif tok == '--cc-a' and i + 1 < len(args)
+      set ddc_cc_a = args[i + 1]
+      set i = i + 2
+    elsif tok == '--cc-b' and i + 1 < len(args)
+      set ddc_cc_b = args[i + 1]
+      set i = i + 2
     elsif tok == '--fuzz' and i + 1 < len(args)
       set do_diff = true
       set fuzz_count = fuzz_parse_int(args[i + 1], 0)
@@ -2865,10 +4235,28 @@ program
       set all_ok = false
     end
   end
+  if do_validate_llvm
+    let tvres = hh_run_validate_llvm(root, stdlib_dir)
+    set sections = put(sections, 'validate_llvm', tvres)
+    if !tvres.ok
+      set all_ok = false
+    end
+  end
+  if do_ddc
+    let ddcres = hh_run_ddc(root, stdlib_dir, ddc_cc_a, ddc_cc_b)
+    set sections = put(sections, 'ddc', ddcres)
+    if !ddcres.ok
+      set all_ok = false
+    end
+  end
 
   let level = 'L4-certified'
   if !do_certs and do_lean
     set level = 'L5-export'
+  elsif !do_certs and do_validate_llvm and !do_ddc
+    set level = 'L4-translation-validation'
+  elsif !do_certs and do_ddc and !do_validate_llvm
+    set level = 'L4-ddc'
   end
   let status = 'proved'
   if !all_ok
@@ -2915,6 +4303,30 @@ program
         says '  [diff-eval]   ok=' + to_s(d.ok) + ' | passed=' + to_s(d.passed) + '/' + to_s(d.total) + ' (' + d.agreement_rate + ') | values=' + to_s(d.value_cases) + ' | aborts=' + to_s(d.abort_passed) + '/' + to_s(d.abort_cases) + fuzz_part
       else
         says '  [diff-eval]   FAIL: ' + d.error
+      end
+    end
+    if has?(sections, 'validate_llvm')
+      let tv = get(sections, 'validate_llvm')
+      if has?(tv, 'templates_verified')
+        says '  [validate-llvm] ok=' + to_s(tv.ok) + ' | logic=' + tv.logic + ' | solver=' + tv.solver_version + ' | rlimit=' + to_s(tv.rlimit) + ' | templates=' + to_s(tv.templates_verified) + '/' + to_s(tv.templates_total) + ' | neg_controls=' + to_s(tv.neg_controls_killed) + '/' + to_s(tv.total_neg_controls) + ' | ll_instrs=' + to_s(tv.parsed_llvm_instructions)
+      else
+        says '  [validate-llvm] FAIL: ' + tv.error
+      end
+    end
+    if has?(sections, 'ddc')
+      let ddc = get(sections, 'ddc')
+      if ddc.status == 'verified'
+        says '  [ddc]         ok=' + to_s(ddc.ok) + ' | status=' + ddc.status + ' | cc_a=' + ddc.cc_a.path + ' | cc_b=' + ddc.cc_b.path + ' | units=' + to_s(ddc.units_identical) + '/' + to_s(ddc.units_compared) + ' byte_identical=' + to_s(ddc.byte_identical) + ' | seed_distinct=' + to_s(ddc.seed_binaries_distinct)
+      elsif ddc.status == 'skipped_single_cc'
+        says '  [ddc]         ok=' + to_s(ddc.ok) + ' | status=skipped_single_cc | cc_a=' + ddc.cc_a.path
+      else
+        let emsg = ''
+        if has?(ddc, 'error')
+          set emsg = ddc.error
+        else
+          set emsg = ddc.status
+        end
+        says '  [ddc]         FAIL: ' + emsg
       end
     end
   end

@@ -90,7 +90,7 @@ mutants = {
     any
   ],
   'range_closed_opcode_as_half_open' => [
-    t.mutate(owned, ->(op) { op['op'] == MIR_OP['binary'] && H::Run.physical(op)['result_representation'] == r_rng64 && op['attributes']['operator'] == mir_binop_id('range_closed') }) { |_, op| op['attributes']['operator'] = mir_binop_id('add') },
+    t.mutate(owned, ->(op) { op['op'] == MIR_OP['binary'] && H::Run.physical(op)['operand_representations'] == [r_i64, r_i64] && H::Run.physical(op)['result_representation'] == r_rng && op['attributes']['operator'] == mir_binop_id('range_closed') }) { |_, op| op['attributes']['operator'] = mir_binop_id('add') },
     any
   ],
   'range_half_open_opcode_as_closed' => [

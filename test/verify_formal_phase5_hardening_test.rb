@@ -4,6 +4,8 @@
 #   3. MutDafny-style Spec Mutation Testing & IronSpec-style Spec Sanity Checks (`--spec-mutate`)
 #   4. Pure-Core Reference Evaluator Differential Oracle vs Compiled Native Heyon (`--diff-eval`, 60+ cases)
 #   5. External negative controls (tampered Farkas certs, forged interval matrices, weak-spec surviving mutants)
+#   6. Alive2-style MIR -> LLVM IR Translation Validation (`--validate-llvm`, Z3 QF_BV + 4 negative controls)
+#   7. Diverse Double-Compiling (`--ddc`, Wheeler Trusting-Trust defense + identical-compiler negative control)
 
 require 'digest'
 require 'fileutils'
@@ -24,8 +26,20 @@ PIPELINE_BIN = ENV.fetch('HEY_PIPELINE_BIN', File.join(HEY_ROOT, 'build', 'hey-s
 HEY_FULL = ENV.fetch('HEY_RUN_FULL', File.join(HEY_ROOT, 'build', 'hey-full'))
 HARDEN_TOOL = File.join(WORKTREE, 'tools', 'hey_harden.hey')
 
+def has_compiler_driver?(dir)
+  %w[bin/heyon-compile build/hey-compile].any? { |rel| File.file?(File.join(dir, rel)) }
+end
+
+LAUNCHER_ROOT = if has_compiler_driver?(HEY_ROOT)
+                  HEY_ROOT
+                else
+                  cand = File.expand_path('../../..', HEY_FULL)
+                  has_compiler_driver?(cand) ? cand : HEY_ROOT
+                end
+
 RUN_ENV = {
-  'HEY_ROOT' => HEY_ROOT,
+  'HEY_ROOT' => LAUNCHER_ROOT,
+  'HEY_SOURCE_ROOT' => WORKTREE,
   'HEY_STDLIB_PATH' => STDLIB_PATH,
   'HEY_PIPELINE_BIN' => PIPELINE_BIN,
   'HEY_RUN_FULL' => HEY_FULL
@@ -422,7 +436,7 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
   end
 
   # ---------------------------------------------------------------------------
-  # Case 9: --all combined run (with default --fuzz 200) + canonical receipt
+  # Case 9: --all combined run (with default --fuzz 200 + --validate-llvm) + canonical receipt
   # ---------------------------------------------------------------------------
   run_case('cli_all_combined_and_receipt', results) do |row|
     receipt_file = File.join(tmpdir, 'all_receipt.json')
@@ -431,15 +445,105 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
     doc = JSON.parse(out)
     need(doc['ok'] == true && doc['status'] == 'proved', "expected proved status on --all, got #{doc['status']}")
     need(doc['level'] == 'L4-certified' && doc['solver_trust'] == 'none', 'unexpected --all receipt level/trust')
-    %w[check_certs export_lean spec_mutate diff_eval].each do |eng|
+    %w[check_certs export_lean spec_mutate diff_eval validate_llvm].each do |eng|
       need(doc.dig('engines', eng, 'ok') == true, "engine #{eng} did not pass in --all")
     end
     de = doc.dig('engines', 'diff_eval')
     need(de['fuzz_total'] == 200 && de['fuzz_passed'] == 200, "expected --all default --fuzz 200 pass, got #{de['fuzz_passed']}/#{de['fuzz_total']}")
+    tv = doc.dig('engines', 'validate_llvm')
+    need(tv['templates_verified'] >= 10 && tv['templates_verified'] == tv['templates_total'], "validate_llvm in --all incomplete: #{tv.inspect}")
+    need(tv['neg_controls_killed'] == tv['total_neg_controls'] && tv['total_neg_controls'] >= 4, "validate_llvm neg controls failed in --all")
     need(File.file?(receipt_file), 'combined receipt file missing')
     row[:status] = doc['status']
     row[:engines] = doc['engines'].keys
     row[:default_fuzz] = "#{de['fuzz_passed']}/#{de['fuzz_total']}"
+    row[:validate_llvm] = "#{tv['templates_verified']}/#{tv['templates_total']} (neg=#{tv['neg_controls_killed']}/#{tv['total_neg_controls']})"
+  end
+
+  # ---------------------------------------------------------------------------
+  # Case 10: --validate-llvm (Alive2-style MIR -> LLVM IR translation validation + 4 neg controls)
+  # ---------------------------------------------------------------------------
+  run_case('cli_validate_llvm_alive2_qfbv_and_neg_controls', results) do |row|
+    receipt_file = File.join(tmpdir, 'validate_llvm_receipt.json')
+    out, err, st = run_harden('--validate-llvm', '--json', '--receipt', receipt_file)
+    need(st.success?, "--validate-llvm failed (exit #{st.exitstatus}): #{err}\n#{out}")
+    doc = JSON.parse(out)
+    need(doc['ok'] == true && doc['status'] == 'proved', "expected proved on --validate-llvm, got #{doc.inspect}")
+    tv = doc.dig('engines', 'validate_llvm')
+    need(tv['ok'] == true, "validate_llvm engine failed: #{tv.inspect}")
+    need(tv['logic'] == 'QF_BV', "expected QF_BV logic, got #{tv['logic']}")
+    need(tv['rlimit'] == 500000, "expected deterministic rlimit=500000, got #{tv['rlimit']}")
+    need(tv['solver_version'].to_s.include?('Z3'), "unexpected solver version: #{tv['solver_version'].inspect}")
+    need(tv['parsed_llvm_functions'] >= 5 && tv['parsed_llvm_instructions'] >= 50, "expected real parsed LLVM IR, got funcs=#{tv['parsed_llvm_functions']} instrs=#{tv['parsed_llvm_instructions']}")
+    need(tv['compiled_ll_sha256'].to_s.length == 64 && tv['compiled_mir_sha256'].to_s.length == 64, 'expected real compiled MIR/LL SHA-256 digests')
+    need(tv['templates_verified'] == 10 && tv['templates_total'] == 10, "expected 10/10 templates verified, got #{tv['templates_verified']}/#{tv['templates_total']}")
+    tv['templates'].each do |t|
+      need(t['ok'] == true && t['status'] == 'proved', "template failed: #{t.inspect}")
+      need(!t['llvm_ir'].to_s.empty?, "template #{t['id']} missing real parsed LLVM IR line")
+    end
+    need(tv['neg_controls_killed'] == 4 && tv['total_neg_controls'] == 4, "expected 4/4 neg controls killed, got #{tv['neg_controls_killed']}/#{tv['total_neg_controls']}")
+    tv['negative_controls'].each do |nc|
+      need(nc['killed'] == true && nc['status'] == 'falsified', "negative control #{nc['id']} was not falsified: #{nc.inspect}")
+      need(nc['counterexample'].is_a?(Hash) && !nc['counterexample'].empty?, "negative control #{nc['id']} missing concrete 64-bit counterexample: #{nc.inspect}")
+    end
+    need(File.file?(receipt_file), 'validate_llvm receipt file missing')
+    row[:solver_version] = tv['solver_version']
+    row[:templates] = "#{tv['templates_verified']}/#{tv['templates_total']}"
+    row[:neg_controls] = "#{tv['neg_controls_killed']}/#{tv['total_neg_controls']}"
+    row[:parsed_llvm_instructions] = tv['parsed_llvm_instructions']
+    row[:compiled_ll_sha256] = tv['compiled_ll_sha256']
+  end
+
+  # ---------------------------------------------------------------------------
+  # Case 11: --ddc negative control rejecting two identical compilers
+  # ---------------------------------------------------------------------------
+  run_case('cli_ddc_rejects_identical_compilers', results) do |row|
+    cc_path = File.executable?('/usr/bin/clang') ? '/usr/bin/clang' : 'cc'
+    out, _err, st = run_harden('--ddc', '--cc-a', cc_path, '--cc-b', cc_path, '--json')
+    need(!st.success?, "--ddc MUST reject identical compilers (#{cc_path} vs #{cc_path}), got exit 0: #{out}")
+    doc = JSON.parse(out)
+    ddc = doc.dig('engines', 'ddc')
+    need(doc['ok'] == false && ddc['ok'] == false, "expected ok: false for identical compilers, got #{doc.inspect}")
+    need(ddc['distinct_compilers'] == false, "expected distinct_compilers: false, got #{ddc.inspect}")
+    need(ddc['status'] == 'rejected_identical_compilers', "expected rejected_identical_compilers, got #{ddc['status']}")
+    row[:status] = ddc['status']
+    row[:cc] = cc_path
+  end
+
+  # ---------------------------------------------------------------------------
+  # Case 12: --ddc full Diverse Double-Compiling check across two distinct host C compilers
+  # ---------------------------------------------------------------------------
+  run_case('cli_ddc_diverse_double_compiling_byte_identical', results) do |row|
+    receipt_file = File.join(tmpdir, 'ddc_receipt.json')
+    out, err, st = run_harden('--ddc', '--json', '--receipt', receipt_file)
+    need(st.success?, "--ddc failed (exit #{st.exitstatus}): #{err}\n#{out}")
+    doc = JSON.parse(out)
+    need(doc['ok'] == true, "expected ok: true on --ddc, got #{doc.inspect}")
+    ddc = doc.dig('engines', 'ddc')
+    need(ddc['ok'] == true, "ddc engine failed: #{ddc.inspect}")
+    if ddc['status'] == 'skipped_single_cc'
+      need(ddc['distinct_compilers'] == false, 'skipped_single_cc must set distinct_compilers: false')
+      row[:status] = ddc['status']
+      row[:cc_a] = ddc['cc_a']
+    else
+      need(ddc['status'] == 'verified', "expected status=verified, got #{ddc['status']}")
+      need(ddc['distinct_compilers'] == true, 'expected distinct_compilers: true')
+      need(ddc.dig('cc_a', 'version').to_s != ddc.dig('cc_b', 'version').to_s, 'CC_A and CC_B versions must differ')
+      need(ddc['seed_binaries_distinct'] == true, 'expected distinct Stage-0 seed binaries from distinct C compilers')
+      need(ddc['units_compared'] >= 3 && ddc['units_identical'] == ddc['units_compared'], "expected all DDC units identical: #{ddc.inspect}")
+      need(ddc['byte_identical'] == true, 'expected byte_identical: true')
+      ddc['units'].each do |u|
+        need(u['identical'] == true && u['sha256_a'] == u['sha256_b'] && u['sha256_a'].to_s.length == 64, "unit diverged: #{u.inspect}")
+        need(u['bytes_a'] > 0 && u['bytes_a'] == u['bytes_b'], "unit byte length mismatch: #{u.inspect}")
+      end
+      need(File.file?(receipt_file), 'ddc receipt file missing')
+      row[:status] = ddc['status']
+      row[:cc_a] = ddc['cc_a']
+      row[:cc_b] = ddc['cc_b']
+      row[:seed_sha256_a] = ddc['seed_compiler_sha256_a']
+      row[:seed_sha256_b] = ddc['seed_compiler_sha256_b']
+      row[:units] = ddc['units'].map { |u| { unit: u['unit'], sha256: u['sha256_a'], bytes: u['bytes_a'] } }
+    end
   end
 end
 

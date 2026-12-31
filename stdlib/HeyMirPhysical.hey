@@ -2544,6 +2544,9 @@ private fn physical_bounds_unwrap(fn_ir, raw_vid)
     if (op.op == HeyIr.OP_MOVE() or op.op == HeyIr.OP_RETAIN() or op.op == HeyIr.OP_TO_OWNED()) and len(op.operands) >= 1
       set cur = op.operands[0]
       set steps = steps + 1
+    elsif op.op == HeyIr.OP_TRUTHY() and len(op.operands) == 1 and fn_ir.values[op.operands[0]].type == HeyHirTypes.TY_BOOL()
+      set cur = op.operands[0]
+      set steps = steps + 1
     elsif op.op == HeyIr.OP_CONVERT() and len(op.operands) == 1 and fn_ir.values[cur].type == HeyHirTypes.TY_INT() and fn_ir.values[op.operands[0]].type == HeyHirTypes.TY_INT()
       set cur = op.operands[0]
       set steps = steps + 1
@@ -2565,15 +2568,108 @@ private fn physical_bounds_is_len_of?(fn_ir, raw_len, arr_root)
 end
 
 private fn physical_bounds_fixed_len(fn_ir, arr_root)
-  let defn = fn_ir.definitions[arr_root]
-  if defn.position < 0
-    return -1
-  end
-  let op = fn_ir.blocks[defn.block].operations[defn.position]
-  if op.op == HeyIr.OP_ARRAY()
-    return len(op.operands)
+  let cur = arr_root
+  let pushed = 0
+  let steps = 0
+  while steps < 256
+    let u = physical_bounds_unwrap(fn_ir, cur)
+    let defn = fn_ir.definitions[u]
+    if defn.position < 0
+      return -1
+    end
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_ARRAY()
+      return len(op.operands) + pushed
+    elsif op.op == HeyIr.OP_ARRAY_SEED()
+      return pushed
+    elsif op.op == HeyIr.OP_CONTAINER_PUSH() and len(op.operands) == 2
+      set cur = op.operands[0]
+      set pushed = pushed + 1
+      set steps = steps + 1
+    else
+      return -1
+    end
   end
   return -1
+end
+
+private fn physical_const_str_eq?(fn_ir, vid, key)
+  let u = physical_bounds_unwrap(fn_ir, vid)
+  let defn = fn_ir.definitions[u]
+  if defn.position < 0
+    return false
+  end
+  let op = fn_ir.blocks[defn.block].operations[defn.position]
+  return op.op == HeyIr.OP_CONSTANT() and type(op.attributes) == 'object' and has?(op.attributes, 'value') and type(op.attributes.value) == 'string' and op.attributes.value == key
+end
+
+private fn physical_record_has_key?(fn_ir, recv_root, key)
+  let cur = recv_root
+  let steps = 0
+  while steps < 64
+    let u = physical_bounds_unwrap(fn_ir, cur)
+    let defn = fn_ir.definitions[u]
+    if defn.position < 0
+      return false
+    end
+    let op = fn_ir.blocks[defn.block].operations[defn.position]
+    if op.op == HeyIr.OP_RECORD() and type(op.attributes) == 'object' and has?(op.attributes, 'keys') and type(op.attributes.keys) == 'array'
+      for k in op.attributes.keys
+        if k == key
+          return true
+        end
+      end
+      return false
+    elsif op.op == HeyIr.OP_CONTAINER_PUT() and fn_ir.values[u].type == HeyHirTypes.TY_OBJECT() and len(op.operands) >= 2
+      if type(op.attributes) == 'object' and has?(op.attributes, 'key') and type(op.attributes.key) == 'string' and op.attributes.key == key
+        return true
+      elsif len(op.operands) == 3 and physical_const_str_eq?(fn_ir, op.operands[1], key)
+        return true
+      end
+      set cur = op.operands[0]
+      set steps = steps + 1
+    else
+      return false
+    end
+  end
+  return false
+end
+
+private fn physical_field_has_guarded?(fn_ir, blk_id, recv_root, key)
+  let cur = blk_id
+  let steps = 0
+  let limit = len(fn_ir.blocks)
+  let visited = {}
+  while steps < limit and !has?(visited, to_s(cur))
+    set visited = put(visited, to_s(cur), true)
+    let preds = fn_ir.predecessors[cur]
+    if len(preds) != 1
+      return false
+    end
+    let pred = preds[0]
+    let pblk = fn_ir.blocks[pred.block]
+    let term = pblk.terminator
+    if term.op == HeyIr.TERM_BRANCH() and len(term.edges) == 1
+      set cur = pred.block
+      set steps = steps + 1
+    elsif term.op == HeyIr.TERM_CONDITIONAL_BRANCH() and len(term.operands) == 1
+      if pred.edge == 0
+        let cond_v = physical_bounds_unwrap(fn_ir, term.operands[0])
+        let cdef = fn_ir.definitions[cond_v]
+        if cdef.position >= 0
+          let cop = fn_ir.blocks[cdef.block].operations[cdef.position]
+          if cop.op == HeyIr.OP_CONTAINER_HAS() and len(cop.operands) == 2 and physical_bounds_unwrap(fn_ir, cop.operands[0]) == recv_root and physical_const_str_eq?(fn_ir, cop.operands[1], key)
+            return true
+          end
+        end
+      end
+      set cur = pred.block
+      set steps = steps + 1
+    else
+      return false
+    end
+  end
+  return false
 end
 
 private fn physical_bounds_guarded?(fn_ir, blk_id, idx_root, arr_root)
@@ -2654,6 +2750,21 @@ private fn physical_attach_block_bounds_proofs(fn_ir, blk)
             set next_op = {...op, attributes: {...op.attributes, physical: new_c2}}
             set changed = true
           end
+        end
+      end
+    elsif op.op == HeyIr.OP_PROPERTY_READ() and len(op.operands) == 1 and type(op.attributes) == 'object' and has?(op.attributes, 'physical') and type(op.attributes.physical) == 'object' and has?(op.attributes, 'plain_property') and op.attributes.plain_property == true and has?(op.attributes, 'key') and type(op.attributes.key) == 'string' and len(op.attributes.key) > 0
+      let fc = op.attributes.physical
+      if has?(fc, 'effects') and fc.effects.may_fail == true and fc.result_representation == HeyIr.REP_DYNAMIC()
+        let fkey = op.attributes.key
+        let recv_root = physical_bounds_unwrap(fn_ir, op.operands[0])
+        if physical_record_has_key?(fn_ir, recv_root, fkey)
+          let new_fc = {...fc, effects: {...fc.effects, may_fail: false}, proof: {kind: HeyIr.PROOF_NON_NIL_FIELD(), mode: 'record'}}
+          set next_op = {...op, attributes: {...op.attributes, physical: new_fc}}
+          set changed = true
+        elsif physical_field_has_guarded?(fn_ir, blk.id, recv_root, fkey)
+          let new_fc2 = {...fc, effects: {...fc.effects, may_fail: false}, proof: {kind: HeyIr.PROOF_NON_NIL_FIELD(), mode: 'guarded'}}
+          set next_op = {...op, attributes: {...op.attributes, physical: new_fc2}}
+          set changed = true
         end
       end
     end

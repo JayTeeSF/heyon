@@ -12,8 +12,40 @@ require 'tmpdir'
 
 module RuntimeDescriptorHarness
   ROOT = File.expand_path('../..', __dir__)
-  DRIVER = File.expand_path(ENV.fetch('VERIFY_PIPELINE', File.join(ROOT, 'build', 'hey-selfc-pipeline')))
-  HEY = File.expand_path(ENV.fetch('HEY_PRODUCT', File.join(ROOT, 'build', 'hey')))
+  def self.discover_roots
+    roots = [ROOT]
+    roots << File.expand_path(ENV['HEY_ROOT']) if ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+    roots.uniq
+  end
+
+  def self.discover_driver
+    explicit = [ENV['VERIFY_PIPELINE'], ENV['HEY_PIPELINE_BIN'], ENV['PIPELINE']].find { |v| v && !v.to_s.empty? }
+    return File.expand_path(explicit) if explicit
+    candidates = discover_roots.flat_map do |r|
+      [
+        File.join(r, 'build', 'hey-selfc-pipeline-product'),
+        File.join(r, 'build', 'hey-selfc-pipeline')
+      ]
+    end
+    candidates.find { |p| File.file?(p) && File.executable?(p) } || File.join(ROOT, 'build', 'hey-selfc-pipeline-product')
+  end
+
+  def self.discover_product
+    explicit = ENV['HEY_PRODUCT']
+    return File.expand_path(explicit) if explicit && !explicit.empty?
+    candidates = discover_roots.flat_map do |r|
+      [
+        File.join(r, 'bin', 'heyon'),
+        File.join(r, 'build', 'heyon'),
+        File.join(r, 'build', 'hey-compile'),
+        File.join(r, 'build', 'hey')
+      ]
+    end
+    candidates.find { |p| File.file?(p) && File.executable?(p) } || File.join(ROOT, 'bin', 'heyon')
+  end
+
+  DRIVER = discover_driver
+  HEY = discover_product
   MIR_FILES = %w[HeyMirPhysical HeyMirFacts HeyMirOwnership HeyMirVerify HeyMirLlvm HeyMirC].map { |m| File.join(ROOT, 'stdlib', "#{m}.hey") }
 
   module_function
@@ -35,10 +67,18 @@ module RuntimeDescriptorHarness
       FileUtils.mkdir_p(@out)
       rt_cache = File.join(ROOT, 'build', 'cache', 'runtime-objects')
       FileUtils.mkdir_p(rt_cache)
+      @build_root = if File.executable?(File.join(ROOT, 'bin', 'heyon')) || File.executable?(File.join(ROOT, 'build', 'hey-compile'))
+                      ROOT
+                    elsif ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+                      File.expand_path(ENV['HEY_ROOT'])
+                    else
+                      ROOT
+                    end
       @env = ENV.keys.grep(/^HEY_/).to_h { |k| [k, nil] }.merge(
-        'HEY_ROOT' => ROOT,
+        'HEY_ROOT' => @build_root,
         'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
-        'HEY_COMPILER_BUILD_DIR' => File.join(ROOT, 'build'),
+        'HEY_COMPILER_BUILD_DIR' => File.join(@build_root, 'build'),
+        'HEY_PIPELINE_BIN' => DRIVER,
         'HEY_CACHE_HOME' => File.join(@out, 'cache'),
         'HEY_RUNTIME_OBJECT_CACHE_DIR' => rt_cache
       )
@@ -119,9 +159,10 @@ module RuntimeDescriptorHarness
       ok, log = phase('compile-c', fixture, c_path)
       check(ok, "compile-c emits the fixture#{ok ? '' : ": #{log[0, 300]}"}")
       return '' unless ok
-      flags = ->(kind) { `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} #{kind}`.split }
-      prebuilt_rt = File.join(ROOT, 'build', 'hey_runtime.o')
-      if File.file?(prebuilt_rt)
+      openssl_bin = [File.join(ROOT, 'bin/subcmds/heyon-openssl-flags'), File.join(@build_root, 'bin/subcmds/heyon-openssl-flags')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')
+      flags = ->(kind) { `#{openssl_bin} #{kind}`.split }
+      prebuilt_rt = [File.join(ROOT, 'build', 'hey_runtime.o'), File.join(@build_root, 'build', 'hey_runtime.o')].find { |p| File.file?(p) }
+      if prebuilt_rt
         runtime_obj = prebuilt_rt
         check(true, 'runtime bundle compiles')
       else

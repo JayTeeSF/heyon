@@ -18,22 +18,35 @@ OUT = if ENV.key?('OUT')
       end
 FileUtils.mkdir_p(OUT)
 
+BUILD_ROOT = if File.executable?(File.join(ROOT, 'build', 'hey-selfc-pipeline-product')) || File.executable?(File.join(ROOT, 'build', 'hey-selfc-pipeline'))
+               ROOT
+             elsif ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+               File.expand_path(ENV['HEY_ROOT'])
+             else
+               ROOT
+             end
+
 ENV['XDG_CACHE_HOME'] = File.join(OUT, 'xdg-cache')
 ENV['HEY_CACHE_HOME'] = File.join(OUT, 'hey-cache')
 ENV['HEY_PARSER_CACHE_DIR'] = File.join(OUT, 'hey-cache', 'parser')
 ENV['TMPDIR'] ||= '/private/tmp'
-ENV['HEY_ROOT'] = ROOT
+ENV['HEY_ROOT'] = BUILD_ROOT
 ENV['HEY_STDLIB_PATH'] = File.join(ROOT, 'stdlib')
 FileUtils.mkdir_p(ENV['XDG_CACHE_HOME'])
 
-DRIVER = File.expand_path(ENV.fetch('LLVM_PIPELINE', ENV.fetch('VERIFY_PIPELINE', File.join(ROOT, 'build', 'hey-selfc-pipeline-product'))))
+DRIVER = File.expand_path(
+  [ENV['LLVM_PIPELINE'], ENV['VERIFY_PIPELINE'], ENV['PIPELINE'], ENV['HEY_PIPELINE_BIN']].find { |v| v && !v.empty? } ||
+  [File.join(ROOT, 'build', 'hey-selfc-pipeline-product'), File.join(BUILD_ROOT, 'build', 'hey-selfc-pipeline-product')].find { |p| File.executable?(p) } ||
+  File.join(ROOT, 'build', 'hey-selfc-pipeline-product')
+)
 
 def need(ok, message)
   raise message unless ok
 end
 
-OPENSSL_CFLAGS = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} cflags`.strip.split
-OPENSSL_LIBS   = `#{File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')} libs`.strip.split
+OPENSSL_FLAGS_BIN = [File.join(ROOT, 'bin/subcmds/heyon-openssl-flags'), File.join(BUILD_ROOT, 'bin/subcmds/heyon-openssl-flags')].find { |p| File.executable?(p) } || File.join(ROOT, 'bin/subcmds/heyon-openssl-flags')
+OPENSSL_CFLAGS = `#{OPENSSL_FLAGS_BIN} cflags`.strip.split
+OPENSSL_LIBS   = `#{OPENSSL_FLAGS_BIN} libs`.strip.split
 
 RUNTIME_OBJ = File.expand_path(ENV.fetch('RUNTIME_OBJ', File.join(ROOT, 'build', 'evidence-out', 'hey_runtime.o')))
 unless File.exist?(RUNTIME_OBJ)
@@ -235,7 +248,7 @@ def make_sig(params, res_slot, may_fail: true, allocates: true)
   }
 end
 
-def make_contract(opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, sds_bridge: nil, capacity: nil, pure_read: nil, may_fail: false, allocates: false)
+def make_contract(_opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof: nil, literal: nil, sds_bridge: nil, capacity: nil, pure_read: nil, may_fail: false, allocates: false, fresh: nil, orig_op: nil, key: nil, use_ic: nil)
   reps = op_reps.map { |r| mir_rep_id(r) }
   r_rep = mir_rep_id(res_rep)
   norm_proof = if proof.is_a?(Hash) && proof.key?(:kind)
@@ -245,24 +258,27 @@ def make_contract(opcode, op_reps, res_rep, op_own, res_own, runtime: nil, proof
                end
   eff = { may_fail: may_fail, allocates: allocates }
   eff[:pure_read] = pure_read unless pure_read.nil?
+  eff[:fresh] = fresh unless fresh.nil?
   c = {
-    pop_id: mir_pop_id(opcode),
-    opcode: opcode,
     runtime: runtime,
     operand_representations: reps,
     result_representation: r_rep,
-    abi: {
-      arguments: reps.map { |r| abi_for(r) },
-      result: abi_for(r_rep),
-      platform_requirement: nil
-    },
     effects: eff,
     ownership: { operands: op_own.map { |o| mir_own_id(o) }, result: mir_own_id(res_own) },
     proof: norm_proof
   }
-  c[:literal] = literal unless literal.nil?
+  unless literal.nil?
+    lit = literal.is_a?(Hash) ? literal.dup : literal
+    if lit.is_a?(Hash) && lit.key?(:bytes) && !lit.key?(:byte_length)
+      lit[:byte_length] = lit[:bytes].length
+    end
+    c[:literal] = lit
+  end
   c[:sds_bridge] = sds_bridge unless sds_bridge.nil?
   c[:capacity] = capacity unless capacity.nil?
+  c[:orig_op] = mir_op_id(orig_op) unless orig_op.nil?
+  c[:key] = key unless key.nil?
+  c[:use_ic] = use_ic unless use_ic.nil?
   c
 end
 
@@ -973,7 +989,7 @@ record_case.call('cat3_heystr_16byte_abi_embedded_nul_borrow_slice_and_to_owned'
     val_rec(20, 'Int', 'i64')                     # -1 failure sentinel
   ]
   f1_b0_ops = [
-    op_rec('constant', 1, [], make_contract('string16_empty_constant', [], 'string16', [], 'owned')),
+    op_rec('constant', 1, [], make_contract('string16_empty_constant', [], 'string16', [], 'owned', literal: { bytes: [] })),
     op_rec('constant', 2, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: '0123456789ab'.bytes })),
     op_rec('constant', 3, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: nul_bytes_a })),
     op_rec('constant', 4, [], make_contract('string16_static_constant', [], 'string16', [], 'owned', literal: { bytes: nul_bytes_b })),
@@ -1102,12 +1118,12 @@ end
 record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_reuse_regions_determinism') do |row|
   # Function 0: Perceus in-place reuse after borrow_field across diamond join + end_borrow,
   # PLUS hey_llvm_string_append_owned and hey_llvm_json_push_i64_owned reuse!
-  f0_sig = make_sig([slot('Object', 'object', 'consume'), slot('Bool', 'bool', 'none')], slot('Object', 'object', 'owned'))
+  f0_sig = make_sig([slot('Int', 'i64', 'none'), slot('Bool', 'bool', 'none')], slot('Object', 'object', 'owned'))
   f0_vals = [
-    val_rec(0, 'Object', 'object'),               # consumed sole-owned input object
+    val_rec(0, 'Int', 'i64'),                     # initial x value
     val_rec(1, 'Bool', 'bool'),                   # branch cond
-    val_rec(2, 'Value', 'dynamic', owner: 0),     # left borrow_field(v0, "x")
-    val_rec(3, 'Value', 'dynamic', owner: 0),     # right borrow_field(v0, "x")
+    val_rec(2, 'Value', 'dynamic', owner: 14),    # left borrow_field(v14, "x")
+    val_rec(3, 'Value', 'dynamic', owner: 14),    # right borrow_field(v14, "x")
     val_rec(4, 'Value', 'dynamic', owner: 5),     # join view phi
     val_rec(5, 'Object', 'object', borrow_owner_phi: true), # join borrow_owner phi
     val_rec(6, 'Int', 'i64'),                     # read_i64(v4)
@@ -1115,8 +1131,14 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
     val_rec(8, 'Int', 'i64'),                     # read % 1000
     val_rec(9, 'Int', 'i64'),                     # 10
     val_rec(10, 'Int', 'i64'),                    # updated = (read % 1000) + 10
-    val_rec(11, 'Object', 'object'),              # opened cell via obj_open_take(v0)
-    val_rec(12, 'Object', 'object')               # reused object at identical cell pointer!
+    val_rec(11, 'Object', 'object'),              # opened cell via obj_open_take(v14)
+    val_rec(12, 'Object', 'object'),              # reused object at identical cell pointer!
+    val_rec(13, 'Object', 'object'),              # fresh object_seed(cap=1)
+    val_rec(14, 'Object', 'object')               # fresh seeded object with x = v0
+  ]
+  b0_ops = [
+    op_rec('object_seed', 13, [], make_contract('obj_seed', [], 'object', [], 'owned', may_fail: true, allocates: true, fresh: true), capacity: 1),
+    op_rec('container_put', 14, [13, 0], make_contract('json_put_key_i64_owned', %w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true, fresh: true, key: 'x', use_ic: true), key: 'x')
   ]
   b0_term = {
     op: MIR_OP['conditional_branch'], result: nil, operands: [1],
@@ -1124,10 +1146,10 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
     edges: [{ target: 1, arguments: [], representations: [], ownership: [] }, { target: 2, arguments: [], representations: [], ownership: [] }],
     origin: nil
   }
-  b1_ops = [op_rec('borrow_field', 2, [0], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')]
-  b1_term = { op: MIR_OP['branch'], result: nil, operands: [], attributes: { physical: make_contract('branch', [], 'void', [], 'none') }, edges: [{ target: 3, arguments: [2, 0], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }], origin: nil }
-  b2_ops = [op_rec('borrow_field', 3, [0], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')]
-  b2_term = { op: MIR_OP['branch'], result: nil, operands: [], attributes: { physical: make_contract('branch', [], 'void', [], 'none') }, edges: [{ target: 3, arguments: [3, 0], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }], origin: nil }
+  b1_ops = [op_rec('borrow_field', 2, [14], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')]
+  b1_term = { op: MIR_OP['branch'], result: nil, operands: [], attributes: { physical: make_contract('branch', [], 'void', [], 'none') }, edges: [{ target: 3, arguments: [2, 14], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }], origin: nil }
+  b2_ops = [op_rec('borrow_field', 3, [14], make_contract('borrow_field', ['object'], 'dynamic', ['borrow'], 'borrowed'), key: 'x')]
+  b2_term = { op: MIR_OP['branch'], result: nil, operands: [], attributes: { physical: make_contract('branch', [], 'void', [], 'none') }, edges: [{ target: 3, arguments: [3, 14], representations: [mir_rep_id('dynamic'), mir_rep_id('object')], ownership: [mir_own_id('borrow_view'), mir_own_id('borrow_owner')] }], origin: nil }
   b3_ops = [
     op_rec('value_to_i64', 6, [4], make_contract('val_to_i64', ['dynamic'], 'i64', ['borrow'], 'none', may_fail: true)),
     op_rec('end_borrow', nil, [4, 5], make_contract('end_borrow', %w[dynamic object], 'void', %w[end_borrow_view borrow], 'none')),
@@ -1135,8 +1157,8 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
     op_rec('binary', 8, [6, 7], make_contract('i64_modulo', %w[i64 i64], 'i64', %w[none none], 'none', proof: { kind: 'int_modulo_safe', result: { empty: false, min: -999, max: 999 } }), operator: 'modulo'),
     op_rec('constant', 9, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 10),
     op_rec('binary', 10, [8, 9], make_contract('i64_add', %w[i64 i64], 'i64', %w[none none], 'none', proof: { kind: 'int_op_range', result: { empty: false, min: -989, max: 1009 } }), operator: 'add'),
-    op_rec('reuse', 11, [0], make_contract('obj_open_take', ['object'], 'object', ['consume'], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), entry_count: 1),
-    op_rec('container_put', 12, [11, 10], make_contract('json_put_key_i64_owned', %w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true), key: 'x')
+    op_rec('reuse', 11, [14], make_contract('obj_open_take', ['object'], 'object', ['consume'], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true, orig_op: 'object_seed'), entry_count: 1),
+    op_rec('container_put', 12, [11, 10], make_contract('json_put_key_i64_owned', %w[object i64], 'object', %w[consume none], 'owned', may_fail: true, allocates: true, fresh: true, key: 'x', use_ic: true), key: 'x')
   ]
 
   # Function 1: Nested LIFO region_enter / region_exit + array push reuse + string append reuse
@@ -1159,19 +1181,19 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
   f1_ops = [
     op_rec('region_enter', 0, [], make_contract('region_enter', [], 'region_token', [], 'region_token')),
     op_rec('region_enter', 1, [0], make_contract('region_enter', ['region_token'], 'region_token', ['borrow'], 'region_token')),
-    op_rec('array_seed', 2, [], make_contract('arr_seed', [], 'array', [], 'owned', may_fail: true, allocates: true), capacity: 2),
+    op_rec('array_seed', 2, [], make_contract('arr_seed', [], 'array', [], 'owned', may_fail: true, allocates: true, fresh: true), capacity: 2),
     op_rec('constant', 3, [], make_contract('i64_constant', [], 'i64', [], 'none'), value: 99),
-    op_rec('reuse', 4, [2, 3], make_contract('json_push_i64_owned', %w[array i64], 'array', %w[consume none], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true)),
+    op_rec('reuse', 4, [2, 3], make_contract('json_push_i64_owned', %w[array i64], 'array', %w[consume none], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true, orig_op: 'container_push')),
     op_rec('length', 5, [4], make_contract('arr_len', ['array'], 'i64', ['borrow'], 'none')),
     op_rec('drop', nil, [4], make_contract('drop_box', ['array'], 'void', ['consume'], 'none')),
     op_rec('region_exit', nil, [1], make_contract('region_exit', ['region_token'], 'void', ['consume_region'], 'none')),
     op_rec('constant', 6, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: 'hello-perceu'.bytes })),
     op_rec('constant', 7, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: 's-'.bytes })),
-    op_rec('binary', 8, [6, 7], make_contract('str_concat', %w[string16 string16], 'string16', %w[borrow borrow], 'owned', may_fail: true, allocates: true), operator: 'add'),
+    op_rec('binary', 8, [6, 7], make_contract('str_concat', %w[string16 string16], 'string16', %w[borrow borrow], 'owned', may_fail: true, allocates: true, fresh: true), operator: 'add'),
     op_rec('drop', nil, [7], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
     op_rec('drop', nil, [6], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
     op_rec('constant', 9, [], make_contract('string16_inline_constant', [], 'string16', [], 'owned', literal: { bytes: 'reuse!'.bytes })),
-    op_rec('reuse', 10, [8, 9], make_contract('str_append_owned', %w[string16 string16], 'string16', %w[consume borrow], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true), operator: 'add'),
+    op_rec('reuse', 10, [8, 9], make_contract('str_append_owned', %w[string16 string16], 'string16', %w[consume borrow], 'owned', proof: { kind: 'perceus_unique_dead_zero_loans' }, may_fail: true, allocates: true, orig_op: 'binary'), operator: 'add'),
     op_rec('length', 11, [10], make_contract('str_len', ['string16'], 'i64', ['borrow'], 'none')),
     op_rec('drop', nil, [10], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
     op_rec('drop', nil, [9], make_contract('drop_str', ['string16'], 'void', ['consume'], 'none')),
@@ -1187,7 +1209,7 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
         parameters: [0, 1], result_type: mir_type_id('Object'),
         signature: f0_sig, values: f0_vals,
         blocks: [
-          { id: 0, scope: FN_SCOPE, parameters: [], operations: [], terminator: b0_term },
+          { id: 0, scope: FN_SCOPE, parameters: [], operations: b0_ops, terminator: b0_term },
           { id: 1, scope: SUB_SCOPE, parameters: [], operations: b1_ops, terminator: b1_term },
           { id: 2, scope: SUB_SCOPE, parameters: [], operations: b2_ops, terminator: b2_term },
           { id: 3, scope: FN_SCOPE, parameters: [4, 5], operations: b3_ops, terminator: ret_term([12], f0_sig) }
@@ -1228,16 +1250,18 @@ record_case.call('cat4_perceus_reuse_regions_and_canonical_determinism', 'cat4_r
     #include <stdint.h>
     #include <stdbool.h>
     #include "hey_runtime.h"
-    HeyValue *hey_perceus_reuse_obj(HeyValue *obj, _Bool branch);
+    HeyValue *hey_perceus_reuse_obj(int64_t x_init, _Bool branch);
     int64_t hey_region_and_append_reuse(void);
     int main(void) {
       hey_runtime_init();
-      HeyValue *seed = hey_llvm_json_object_literal_seed_value(1);
-      seed = hey_llvm_json_put_key_i64_owned(seed, HEY_SDS("x"), 32);
-      HeyValue *orig_cell = seed;
-      HeyValue *reused = hey_perceus_reuse_obj(seed, true);
-      /* Sole-owned cell reused in-place keeps identical HeyValue* address and updated field x == 42! */
-      if (reused != orig_cell) return 51;
+      hey_allocations_reset();
+      HeyValue *reused = hey_perceus_reuse_obj(32, true);
+      /* Sole-owned cell reused in-place allocates exactly 1 box, 0 retired, and updates field x == 42! */
+      HeyValue *a_ru = hey_llvm_allocations_value();
+      int64_t ru_boxes_made = hey_llvm_json_get_key_i64(a_ru, HEY_SDS("boxes_made"));
+      int64_t ru_boxes_retired = hey_llvm_json_get_key_i64(a_ru, HEY_SDS("boxes_retired"));
+      hey_llvm_release_value_ptr(a_ru);
+      if (ru_boxes_made != 1 || ru_boxes_retired != 0) return 51;
       if (hey_llvm_json_get_key_i64(reused, HEY_SDS("x")) != 42) return 52;
       hey_llvm_release_value_ptr(reused);
 

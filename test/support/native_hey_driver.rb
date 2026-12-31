@@ -11,26 +11,62 @@ module NativeHeyDriver
 
   class Missing < StandardError; end
 
-  # The native pipeline product: PIPELINE (or an explicit override) when set, else build/hey-selfc-pipeline-product.
+  # The native pipeline product: explicit override, PIPELINE, HEY_PIPELINE_BIN, VERIFY_PIPELINE,
+  # else build/hey-selfc-pipeline-product (or build/hey-selfc-pipeline), checking HEY_ROOT if set.
   def self.pipeline(override = nil)
-    path = File.expand_path(override || ENV['PIPELINE'] || PIPELINE_DEFAULT)
-    unless File.file?(path) && File.executable?(path)
+    explicit = [override, ENV['PIPELINE'], ENV['HEY_PIPELINE_BIN'], ENV['VERIFY_PIPELINE']].find { |v| v && !v.to_s.empty? }
+    candidates = if explicit
+                   [File.expand_path(explicit)]
+                 else
+                   roots = [ROOT]
+                   roots << File.expand_path(ENV['HEY_ROOT']) if ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+                   roots.uniq.flat_map do |r|
+                     [
+                       File.join(r, 'build', 'hey-selfc-pipeline-product'),
+                       File.join(r, 'build', 'hey-selfc-pipeline')
+                     ]
+                   end
+                 end
+    found = candidates.find { |p| File.file?(p) && File.executable?(p) }
+    unless found
+      path = candidates.first || PIPELINE_DEFAULT
       raise Missing, "native pipeline product is missing: #{path} is not an executable; " \
                      'build it with make build/hey-selfc-pipeline-product'
     end
-    path
+    found
   end
 
   def self.compiler
-    unless File.file?(COMPILER) && File.executable?(COMPILER)
-      raise Missing, "native compile driver is missing: #{COMPILER} is not an executable; build it with make build/hey-compile"
+    explicit = ENV['HEY_COMPILE']
+    candidates = if explicit && !explicit.empty?
+                   [File.expand_path(explicit)]
+                 else
+                   roots = [ROOT]
+                   roots << File.expand_path(ENV['HEY_ROOT']) if ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+                   roots.uniq.flat_map do |r|
+                     [
+                       File.join(r, 'build', 'hey-compile'),
+                       File.join(r, 'bin', 'heyon-compile'),
+                       File.join(r, 'bin', 'heyon'),
+                       File.join(r, 'build', 'heyon')
+                     ]
+                   end
+                 end
+    found = candidates.find { |p| File.file?(p) && File.executable?(p) }
+    unless found
+      raise Missing, "native compile driver is missing: #{candidates.first || COMPILER} is not an executable; build it with make build/hey-compile"
     end
-    COMPILER
+    found
   end
 
   def self.clean_env(work, pipeline)
+    hey_root = if !File.executable?(COMPILER) && ENV['HEY_ROOT'] && !ENV['HEY_ROOT'].empty?
+                 File.expand_path(ENV['HEY_ROOT'])
+               else
+                 ROOT
+               end
     ENV.keys.grep(/\A(HEY_|HTGZ_)/).to_h { |k| [k, nil] }.merge(
-      'HEY_ROOT' => ROOT,
+      'HEY_ROOT' => hey_root,
       'HEY_STDLIB_PATH' => File.join(ROOT, 'stdlib'),
       'HEY_CACHE_HOME' => File.join(work, 'cache'),
       'HEY_PIPELINE_BIN' => pipeline
