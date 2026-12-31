@@ -1356,11 +1356,18 @@ static long hey_actors_with_work(void) {
  * (parity plan Track R). A pooled actor that is neither queued nor running has nothing to finish, so with none of
  * those and no dedicated thread left this costs nothing, however many idle actors exist. Only when allocations are
  * being accounted (HEY_ALLOC_STATS) are idle actors finished too, so every box they hold is counted back. */
+static int hey_sched_det_main_enter_wait(void);
+static void hey_sched_det_main_leave_wait(int yielded);
+
 void hey_runtime_drain_actors(void) {
   pthread_once(&hey_registry_once, hey_registry_init_once);
+  int det_yielded = hey_sched_det_main_enter_wait();
   while (1) {
     int account = hey_alloc_stats_enabled;
-    if (!account && hey_actors_with_work() <= 0 && 0u == 0) return;
+    if (!account && hey_actors_with_work() <= 0 && 0u == 0) {
+      hey_sched_det_main_leave_wait(det_yielded);
+      return;
+    }
     HeyActorList idle = {0}, active = {0};
     /* One registry pass: dormant pooled actors are detached (when accounting); the rest are collected to be stopped. */
     for (size_t s = 0; s < HEY_REGISTRY_SHARDS; s++) {
@@ -1394,7 +1401,10 @@ void hey_runtime_drain_actors(void) {
       hey_actor_unref(idle.items[i]);
     }
     free(idle.items);
-    if (!active.count) return;
+    if (!active.count) {
+      hey_sched_det_main_leave_wait(det_yielded);
+      return;
+    }
     /* Supervisors first, as a supervision tree shuts down from the top: a supervisor stops its own child, and a child
      * the drain stopped first would read to its supervisor as a failure to restart. */
     for (int supervisors = 1; supervisors >= 0; supervisors--) {
@@ -1495,6 +1505,49 @@ static uint64_t g_hey_sched_prng_state = 0;
 static uint64_t g_hey_sched_turn_seq = 0;
 static FILE *g_hey_sched_trace_fp = NULL;
 static pthread_mutex_t g_hey_sched_trace_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_hey_sched_det_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_hey_sched_det_cond  = PTHREAD_COND_INITIALIZER;
+static int             g_hey_sched_det_main_yielded = 0;
+static int             g_hey_sched_det_worker_busy  = 0;
+
+static void hey_worker_wakep(void);
+
+static int hey_sched_det_main_enter_wait(void) {
+  if (__builtin_expect(!g_hey_sched_seed_enabled, 1)) return 0;
+  if (hey_current_actor != NULL || hey_current_worker_index < hey_worker_pool.thread_count) return 0;
+  pthread_mutex_lock(&g_hey_sched_det_mutex);
+  g_hey_sched_det_main_yielded++;
+  pthread_cond_broadcast(&g_hey_sched_det_cond);
+  pthread_mutex_unlock(&g_hey_sched_det_mutex);
+  hey_worker_wakep();
+  return 1;
+}
+
+static void hey_sched_det_main_leave_wait(int yielded) {
+  if (!yielded) return;
+  pthread_mutex_lock(&g_hey_sched_det_mutex);
+  if (g_hey_sched_det_main_yielded > 0) g_hey_sched_det_main_yielded--;
+  while (g_hey_sched_det_worker_busy &&
+         !atomic_load_explicit(&hey_worker_pool.shutting_down, memory_order_acquire)) {
+    pthread_cond_wait(&g_hey_sched_det_cond, &g_hey_sched_det_mutex);
+  }
+  pthread_mutex_unlock(&g_hey_sched_det_mutex);
+}
+
+static void hey_sched_det_worker_leave_turn(void) {
+  if (__builtin_expect(!g_hey_sched_seed_enabled, 1)) return;
+  pthread_mutex_lock(&g_hey_sched_det_mutex);
+  g_hey_sched_det_worker_busy = 0;
+  pthread_cond_broadcast(&g_hey_sched_det_cond);
+  pthread_mutex_unlock(&g_hey_sched_det_mutex);
+}
+
+static void hey_sched_det_shutdown_wake(void) {
+  if (__builtin_expect(!g_hey_sched_seed_enabled, 1)) return;
+  pthread_mutex_lock(&g_hey_sched_det_mutex);
+  pthread_cond_broadcast(&g_hey_sched_det_cond);
+  pthread_mutex_unlock(&g_hey_sched_det_mutex);
+}
 
 static inline uint64_t hey_sched_splitmix64_next(void) {
   uint64_t z = (g_hey_sched_prng_state += 0x9e3779b97f4a7c15ULL);
@@ -3669,7 +3722,9 @@ void hey_sleep_ms(HeyValue value) {
   if (hey_fiber_sleep((unsigned long long)whole_seconds * 1000000000ULL + (unsigned long long)nanos)) return;
   /* Anywhere else a sleeping thread must not take a core with it, nor strand the actors queued behind it. */
   hey_worker_before_blocking();
+  int det_yielded = hey_sched_det_main_enter_wait();
   while (nanosleep(&req, &req) == -1 && errno == EINTR) { }
+  hey_sched_det_main_leave_wait(det_yielded);
 }
 
 /* Parks the current actor turn on the global shared netpoller until `fd` is readable/writable or `timeout_ms`
@@ -3797,8 +3852,20 @@ __attribute__((noinline)) static HeyActor *hey_worker_find_runnable(HeyWorkerSta
     if (hey_fiber_has_ready_or_due()) actor = HEY_FIBER_DUE;
     w->tick++;
     if (__builtin_expect(g_hey_sched_seed_enabled, 0)) {
+      pthread_mutex_lock(&g_hey_sched_det_mutex);
+      while (g_hey_sched_det_main_yielded <= 0 &&
+             !atomic_load_explicit(&hey_worker_pool.shutting_down, memory_order_acquire)) {
+        pthread_cond_wait(&g_hey_sched_det_cond, &g_hey_sched_det_mutex);
+      }
+      if (atomic_load_explicit(&hey_worker_pool.shutting_down, memory_order_acquire)) {
+        pthread_mutex_unlock(&g_hey_sched_det_mutex);
+        return NULL;
+      }
+      if (!actor && hey_fiber_has_ready_or_due()) actor = HEY_FIBER_DUE;
       if (!actor) actor = hey_worker_take_injection_deterministic();
       if (!actor) actor = hey_runq_get(w);
+      if (actor) g_hey_sched_det_worker_busy = 1;
+      pthread_mutex_unlock(&g_hey_sched_det_mutex);
     } else {
       /* Fairness: every 61st look starts at the injection queue (and cross-worker due timers) so a busy local queue cannot starve them. */
       if (!actor && w->tick % 61 == 0) {
@@ -4655,11 +4722,13 @@ __attribute__((noinline)) static int hey_worker_slot_loop(void) {
     HeyActor *actor = hey_worker_find_runnable(start);
     if (actor == HEY_FIBER_DUE) {
       hey_fiber_resume_due();
+      hey_sched_det_worker_leave_turn();
       continue;
     }
     if (!actor) return 0;
     hey_worker_run_actor(start, actor);
     hey_turn_flush_inline_next();
+    hey_sched_det_worker_leave_turn();
   }
 }
 
@@ -5158,6 +5227,7 @@ HEY_RT_INTERNAL void hey_worker_pool_shutdown(void) {
   atomic_store_explicit(&hey_worker_pool.shutting_down, 1, memory_order_release);
   size_t count = hey_worker_pool.thread_count;
   pthread_mutex_unlock(&hey_worker_pool.mutex);
+  hey_sched_det_shutdown_wake();
   hey_netpoller_cancel_all();
   hey_netpoller_wake();
   for (size_t i = 0; i < count; i++) {
@@ -5273,17 +5343,19 @@ static void hey_send_backpressure(HeyActor *actor) {
 
 static void hey_send_wait_for_unrun_receiver(HeyActor *actor) {
   hey_worker_before_blocking();
+  int det_yielded = hey_sched_det_main_enter_wait();
   unsigned long long started = hey_spin_clock_ns();
   unsigned long long pause_ns = 20000ULL;
   for (;;) {
     if (atomic_load_explicit(&actor->backlog_level, memory_order_relaxed) & 0x80u) break;
     if (!atomic_load_explicit(&actor->scheduled, memory_order_seq_cst)) break;
-    if (atomic_load_explicit(&actor->inbox, memory_order_acquire) == HEY_INBOX_CLOSED) return;
-    if (hey_spin_clock_ns() - started > HEY_UNRUN_WAIT_NS) return;
+    if (atomic_load_explicit(&actor->inbox, memory_order_acquire) == HEY_INBOX_CLOSED) { hey_sched_det_main_leave_wait(det_yielded); return; }
+    if (hey_spin_clock_ns() - started > HEY_UNRUN_WAIT_NS) { hey_sched_det_main_leave_wait(det_yielded); return; }
     struct timespec pause = { 0, (long)pause_ns };
     nanosleep(&pause, NULL);
     if (pause_ns < 1000000ULL) pause_ns *= 2;
   }
+  hey_sched_det_main_leave_wait(det_yielded);
   if (atomic_load_explicit(&actor->backlog_level, memory_order_relaxed) >= (0x80u | HEY_BACKLOG_HIGH_UNITS)) hey_send_backpressure(actor);
 }
 
@@ -5901,6 +5973,7 @@ HeyValue hey_actor_call_value(HeyValue target_value, HeyValue body, HeyValue tim
 
   /* The target may have landed in this worker's runnext: it can only run if this thread gives up the slot before waiting for its reply. */
   hey_worker_before_blocking();
+  int det_yielded = hey_sched_det_main_enter_wait();
   pthread_mutex_lock(&hey_actor_calls_mutex);
   while (!waiter.ready) {
     unsigned long long now = hey_now_ns();
@@ -5923,6 +5996,7 @@ HeyValue hey_actor_call_value(HeyValue target_value, HeyValue body, HeyValue tim
   *link = waiter.next;
   hey_actor_calls_count--;
   pthread_mutex_unlock(&hey_actor_calls_mutex);
+  hey_sched_det_main_leave_wait(det_yielded);
   pthread_cond_destroy(&waiter.condition);
   if (waiter.ready) return hey_result_ok_take(waiter.value);
   return hey_result_error_cstr("actor_call_timeout", "deadline expired; operation outcome is unknown");
@@ -6649,6 +6723,7 @@ void hey_actor_stop_value
   unsigned long long grace_ns = hey_actor_stop_grace_ns();
   unsigned long long start_ns = hey_now_ns();
   int interrupted = 0;
+  int det_yielded = hey_sched_det_main_enter_wait();
   hey_actor_lock(actor);
   while (!actor->exited || atomic_load_explicit(&actor->scheduled, memory_order_seq_cst)) {
     unsigned long long now = hey_now_ns();
@@ -6669,6 +6744,7 @@ void hey_actor_stop_value
   (void)interrupted;
   actor->joined = 1;
   hey_actor_unlock(actor);
+  hey_sched_det_main_leave_wait(det_yielded);
   hey_actor_free_joined(actor);
 }
 
@@ -6685,10 +6761,12 @@ void hey_actor_join_value(HeyValue actor_value) {
   hey_actor_unlock(actor);
   if (already_joined) return;
 
+  int det_yielded = hey_sched_det_main_enter_wait();
   hey_actor_lock(actor);
   while (!actor->exited || atomic_load_explicit(&actor->scheduled, memory_order_seq_cst)) hey_actor_park_wait(actor);
   actor->joined = 1;
   hey_actor_unlock(actor);
+  hey_sched_det_main_leave_wait(det_yielded);
   hey_actor_free_joined(actor);
 }
 

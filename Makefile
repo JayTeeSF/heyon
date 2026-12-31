@@ -46,6 +46,11 @@ DOCKER_DEVTOOLS_IMAGE ?= hey-devtools:$(VERSION)
 DOCKER_DEVTOOLS_PLATFORM ?= linux/arm64
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
+ifeq ($(UNAME_S)-$(UNAME_M),Linux-aarch64)
+HEY_RUNTIME_ATOMICS_CFLAGS := -mno-outline-atomics
+else
+HEY_RUNTIME_ATOMICS_CFLAGS :=
+endif
 ifeq ($(UNAME_S),Darwin)
 HOST_OS := darwin
 else ifeq ($(UNAME_S),Linux)
@@ -206,13 +211,13 @@ $(DEBUG_RUNTIME_ARCHIVE): $(RUNTIME_MEMBER_OBJS) | $(BUILD_STAMP)
 	rm -f $@.tmp.$$$$ && ar rcs $@.tmp.$$$$ $(RUNTIME_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
 
 $(BUILD_DIR)/hey_rt_release_member_%.o: runtime/hey_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.hey | $(BUILD_STAMP)
-	$(CC) $(HEY_RELEASE_CFLAGS) $(HEY_DARWIN_MIN_CFLAGS) -DHEY_RELEASE_RUNTIME=1 $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+	$(CC) $(HEY_RELEASE_CFLAGS) $(HEY_DARWIN_MIN_CFLAGS) $(HEY_RUNTIME_ATOMICS_CFLAGS) -DHEY_RELEASE_RUNTIME=1 $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
 $(RELEASE_RUNTIME_ARCHIVE): $(RELEASE_RUNTIME_MEMBER_OBJS) | $(BUILD_STAMP)
 	rm -f $@.tmp.$$$$ && ZERO_AR_DATE=1 ar rcs $@.tmp.$$$$ $(RELEASE_RUNTIME_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
 
 $(BUILD_DIR)/hey_rt_thinlto_member_%.o: runtime/hey_rt_member_%.c $(RUNTIME_IMPLEMENTATION_DEPS) runtime/hey_runtime.h runtime/hey_runtime_internal.h runtime/hey_native_abi.h runtime/hey_abi_assert.h runtime/hey_abi_id.h stdlib/Version.hey | $(BUILD_STAMP)
-	$(HEY_THINLTO_CC) $(HEY_RELEASE_CFLAGS) -flto=thin $(HEY_DARWIN_MIN_CFLAGS) -DHEY_RELEASE_RUNTIME=1 $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+	$(HEY_THINLTO_CC) $(HEY_RELEASE_CFLAGS) -flto=thin $(HEY_DARWIN_MIN_CFLAGS) $(HEY_RUNTIME_ATOMICS_CFLAGS) -DHEY_RELEASE_RUNTIME=1 $(HEY_TLS_CFLAGS) $(HEY_VERSION_DEFINE) -Iruntime $(HEY_RUNTIME_SECTION_CFLAGS) -c $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 
 $(RELEASE_THINLTO_ARCHIVE): $(RELEASE_THINLTO_MEMBER_OBJS) | $(BUILD_STAMP)
 	rm -f $@.tmp.$$$$ && ZERO_AR_DATE=1 $(HEY_THINLTO_AR) rcs $@.tmp.$$$$ $(RELEASE_THINLTO_MEMBER_OBJS) && mv -f $@.tmp.$$$$ $@
@@ -220,7 +225,7 @@ $(RELEASE_THINLTO_ARCHIVE): $(RELEASE_THINLTO_MEMBER_OBJS) | $(BUILD_STAMP)
 $(RELEASE_THINLTO_META): $(RELEASE_THINLTO_ARCHIVE) | $(BUILD_STAMP)
 	@p="$(BUILD_DIR)/.thinlto_probe.$$$$"; \
 	printf 'void _hey_lto_probe(void) {}\n' > "$$p.c" && \
-	$(HEY_THINLTO_CC) $(HEY_RELEASE_CFLAGS) $(HEY_DARWIN_MIN_CFLAGS) -S -emit-llvm "$$p.c" -o "$$p.ll" && \
+	$(HEY_THINLTO_CC) $(HEY_RELEASE_CFLAGS) $(HEY_DARWIN_MIN_CFLAGS) $(HEY_RUNTIME_ATOMICS_CFLAGS) -S -emit-llvm "$$p.c" -o "$$p.ll" && \
 	dl=$$(grep '^target datalayout' "$$p.ll" | sed 's/.*= "\(.*\)"/\1/') && \
 	at=$$(grep '^attributes #0 = {' "$$p.ll" | sed 's/.*\("target-cpu"[^}]*\)}/\1/' | sed 's/[[:space:]]*$$//') && \
 	printf 'datalayout=%s\nattrs=%s\n' "$$dl" "$$at" > $@.tmp.$$$$ && \

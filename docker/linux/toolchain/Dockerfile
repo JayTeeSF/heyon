@@ -24,6 +24,7 @@ RUN apk add --no-cache \
       openssl \
       openssl-dev \
       openssl-libs-static \
+      patchelf \
       pkgconf \
       postgresql-dev \
       ruby \

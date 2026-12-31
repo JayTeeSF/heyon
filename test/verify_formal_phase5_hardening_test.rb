@@ -436,6 +436,94 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
   end
 
   # ---------------------------------------------------------------------------
+  # Case 8b: Live Runtime HEY_SCHED_SEED Determinism When OS Main Thread Sends Directly (20x)
+  # ---------------------------------------------------------------------------
+  run_case('runtime_deterministic_sched_seed_main_thread_direct_20x', results) do |row|
+    rt_obj = File.join(WORKTREE, 'build', 'hey_runtime.o')
+    actors_c = File.join(WORKTREE, 'runtime', 'hey_rt_actors.c')
+    if !File.file?(rt_obj) || File.mtime(rt_obj) < File.mtime(actors_c)
+      _mo, me, mst = Open3.capture3('make', 'build/hey_runtime.o', chdir: WORKTREE)
+      need(mst.success?, "make build/hey_runtime.o failed: #{me}")
+    end
+    need(File.file?(rt_obj), "missing worktree runtime object at #{rt_obj}")
+
+    main_actor_src = <<~HEY
+      actor worker(id, sink)
+        state n = 0
+        receive msg
+        if msg == 'done'
+          send sink, id + ':' + to_s(n)
+          exit
+        end
+        set n = n + msg
+      end
+
+      actor collector
+        state log = []
+        state got = 0
+        receive msg
+        set log = push(log, msg)
+        set got = got + 1
+        if got >= 2
+          says to_json(log)
+          exit
+        end
+      end
+
+      program
+        let sink = spawn collector
+        let a = spawn worker('A', sink)
+        let b = spawn worker('B', sink)
+        let i = 1
+        while i <= 10
+          send a, i
+          send b, i * 10
+          set i = i + 1
+        end
+        send a, 'done'
+        send b, 'done'
+        join sink
+      end
+    HEY
+
+    src_path = File.join(tmpdir, 'det_sched_main_direct.hey')
+    ll_path = File.join(tmpdir, 'det_sched_main_direct.ll')
+    bin_path = File.join(tmpdir, 'det_sched_main_direct')
+    File.write(src_path, main_actor_src)
+
+    _co, ce, cst = Open3.capture3(RUN_ENV, PIPELINE_BIN, 'compile-llvm', src_path, ll_path, chdir: WORKTREE)
+    need(cst.success?, "compile-llvm failed: #{ce}")
+
+    link_flags = if RUBY_PLATFORM.include?('darwin')
+                   ['-pthread', '-framework', 'Network', '-framework', 'Security', '-framework', 'CoreFoundation']
+                 else
+                   ['-pthread', '-ldl', '-lm']
+                 end
+    _lo, le, lst = Open3.capture3('cc', '-O0', '-Wno-override-module', ll_path, rt_obj, *link_flags, '-o', bin_path)
+    need(lst.success?, "cc link failed: #{le}")
+
+    outs = []
+    trace_hashes = []
+    20.times do |idx|
+      tp = File.join(tmpdir, "main_direct_trace_#{idx}.jsonl")
+      o, e, s = Open3.capture3({ 'HEY_SCHED_SEED' => '42', 'HEY_SCHED_TRACE' => tp }, bin_path)
+      need(s.success?, "main-direct seeded run #{idx} failed: #{e}")
+      tb = File.binread(tp)
+      need(!tb.empty?, "empty trace on main-direct run #{idx}")
+      outs << o
+      trace_hashes << Digest::SHA256.hexdigest(tb)
+    end
+    need(outs.uniq.length == 1, "expected 20/20 identical stdout under HEY_SCHED_SEED=42, got #{outs.uniq.inspect}")
+    need(trace_hashes.uniq.length == 1, "expected 20/20 identical trace SHA-256 under HEY_SCHED_SEED=42, got #{trace_hashes.uniq.length} distinct hashes")
+    need(JSON.parse(outs.first).sort == %w[A:55 B:550], "unexpected actor totals: #{outs.first.inspect}")
+
+    row[:runs] = 20
+    row[:unique_outputs] = outs.uniq.length
+    row[:unique_traces] = trace_hashes.uniq.length
+    row[:trace_sha256] = trace_hashes.first
+  end
+
+  # ---------------------------------------------------------------------------
   # Case 9: --all combined run (with default --fuzz 200 + --validate-llvm) + canonical receipt
   # ---------------------------------------------------------------------------
   run_case('cli_all_combined_and_receipt', results) do |row|
@@ -472,7 +560,7 @@ Dir.mktmpdir('hey-phase5-hardening-') do |tmpdir|
     tv = doc.dig('engines', 'validate_llvm')
     need(tv['ok'] == true, "validate_llvm engine failed: #{tv.inspect}")
     need(tv['logic'] == 'QF_BV', "expected QF_BV logic, got #{tv['logic']}")
-    need(tv['rlimit'] == 500000, "expected deterministic rlimit=500000, got #{tv['rlimit']}")
+    need(tv['rlimit'] == 4000000, "expected deterministic rlimit=4000000, got #{tv['rlimit']}")
     need(tv['solver_version'].to_s.include?('Z3'), "unexpected solver version: #{tv['solver_version'].inspect}")
     need(tv['parsed_llvm_functions'] >= 5 && tv['parsed_llvm_instructions'] >= 50, "expected real parsed LLVM IR, got funcs=#{tv['parsed_llvm_functions']} instrs=#{tv['parsed_llvm_instructions']}")
     need(tv['compiled_ll_sha256'].to_s.length == 64 && tv['compiled_mir_sha256'].to_s.length == 64, 'expected real compiled MIR/LL SHA-256 digests')

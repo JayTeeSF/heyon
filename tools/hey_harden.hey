@@ -45,6 +45,7 @@ private fn hh_help()
       --spec-mutate           Run MutDafny-style mutation testing + IronSpec-style spec sanity checks
       --diff-eval             Run Pure-Core Reference Evaluator differentially against compiled native Heyon
       --validate-llvm         Run Alive2-style MIR -> LLVM IR translation validation via Z3 QF_BV + negative controls
+      --rlimit N              Z3 solver rlimit for --validate-llvm QF_BV queries (default 4000000)
       --ddc                   Run Diverse Double-Compiling check across two distinct host C compilers
       --cc-a PATH             Override first host C compiler for --ddc
       --cc-b PATH             Override second host C compiler for --ddc (must be distinct from --cc-a)
@@ -2807,7 +2808,7 @@ end
 # ==============================================================================
 
 private fn tv_rlimit()
-  return 500000
+  return 4000000
 end
 
 private fn tv_bv64_lit(n)
@@ -3489,7 +3490,11 @@ private fn tv_extract_dget_helper(ll_mod, bounds_mir)
   return nil
 end
 
-private fn hh_run_validate_llvm(root, stdlib_dir)
+private fn hh_run_validate_llvm(root, stdlib_dir, rlimit_val)
+  let eff_rlimit = rlimit_val
+  if eff_rlimit <= 0
+    set eff_rlimit = tv_rlimit()
+  end
   let pipe_bin = hh_find_pipeline_bin(root)
   if len(pipe_bin) == 0
     return {ok: false, error: 'hey-selfc-pipeline binary not found (set HEY_PIPELINE_BIN)'}
@@ -3553,7 +3558,7 @@ private fn hh_run_validate_llvm(root, stdlib_dir)
   let s_dget_ll = tv_extract_dget_helper(ll_mod, s_bounds_mir)
   let s_nonneg_rem = tv_extract_site(mir_doc, ll_mod, HeyIr.OP_BINARY(), HeyHirTypes.OP_MODULO(), HeyIr.PROOF_INT_MODULO_SAFE(), 1)
 
-  let smt_opts = {rlimit: tv_rlimit(), use_cache: false, check_vacuity: true, z3: z3}
+  let smt_opts = {rlimit: eff_rlimit, use_cache: false, check_vacuity: true, z3: z3}
   let tpl_rows = []
   let tpl_verified = 0
 
@@ -3753,7 +3758,7 @@ private fn hh_run_validate_llvm(root, stdlib_dir)
     logic: 'QF_BV',
     solver: z3.solver,
     solver_version: z3.version,
-    rlimit: tv_rlimit(),
+    rlimit: eff_rlimit,
     pipeline_bin: pipe_bin,
     compiled_mir_sha256: mir_sha256,
     compiled_ll_sha256: ll_sha256,
@@ -4097,6 +4102,7 @@ program
   let do_mutate = false
   let do_diff = false
   let do_validate_llvm = false
+  let tv_rlimit_opt = tv_rlimit()
   let do_ddc = false
   let ddc_cc_a = ''
   let ddc_cc_b = ''
@@ -4134,6 +4140,12 @@ program
     elsif tok == '--validate-llvm'
       set do_validate_llvm = true
       set i = i + 1
+    elsif tok == '--rlimit' and i + 1 < len(args)
+      let parsed_rl = fuzz_parse_int(args[i + 1], tv_rlimit())
+      if parsed_rl > 0
+        set tv_rlimit_opt = parsed_rl
+      end
+      set i = i + 2
     elsif tok == '--ddc'
       set do_ddc = true
       set i = i + 1
@@ -4236,7 +4248,7 @@ program
     end
   end
   if do_validate_llvm
-    let tvres = hh_run_validate_llvm(root, stdlib_dir)
+    let tvres = hh_run_validate_llvm(root, stdlib_dir, tv_rlimit_opt)
     set sections = put(sections, 'validate_llvm', tvres)
     if !tvres.ok
       set all_ok = false

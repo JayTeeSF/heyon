@@ -308,7 +308,7 @@ private fn sdk_darwin_bundle_dylibs(dest, llc_src, lld_src, opt_src, llc_dst, ll
 end
 
 private fn sdk_linux_sys_lib?(leaf)
-  for pfx in ['libc.so', 'libm.so', 'libpthread.so', 'libdl.so', 'librt.so', 'ld-linux', 'libgcc_s.so', 'libstdc++.so', 'linux-vdso']
+  for pfx in ['libc.so', 'libc.musl-', 'libm.so', 'libpthread.so', 'libdl.so', 'librt.so', 'ld-linux', 'ld-musl-', 'linux-vdso']
     if Text.starts_with?(leaf, pfx)
       return true
     end
@@ -316,12 +316,52 @@ private fn sdk_linux_sys_lib?(leaf)
   return false
 end
 
+private fn sdk_is_elf_file?(path)
+  if !Files.file?(path)
+    return false
+  end
+  let meta = Files.metadata(path)
+  if meta['symlink'] == true
+    return false
+  end
+  let hdr = Files.read_bytes_at(path, 0, 4)
+  return hdr == b"\x7fELF"
+end
+
+private fn sdk_linux_set_rpath(rpath, bin_path)
+  let pe = Process.run_argv(['patchelf', '--set-rpath', rpath, bin_path])
+  if !pe.ok
+    fail 'hey_codegen_sdk: patchelf --set-rpath ' + rpath + ' failed for ' + bin_path + ': ' + pe.stderr
+  end
+  return true
+end
+
+private fn sdk_linux_collect_elf_dir(dir_path)
+  let out = []
+  if !Files.directory?(dir_path)
+    return out
+  end
+  for name in Files.entries(dir_path)
+    let full = Files.join(dir_path, name)
+    if sdk_is_elf_file?(full)
+      set out = push(out, full)
+    end
+  end
+  return out
+end
+
 private fn sdk_linux_bundle_so(dest, llc_dst, lld_dst, opt_dst)
   let lib_dir = Files.join(dest, 'libexec/hey/codegen/lib')
   let _mk = sdk_require_ok(Files.ensure_dir(lib_dir), 'codegen lib dir failed')
+  let top_bins = sdk_linux_collect_elf_dir(Files.join(dest, 'bin'))
+  let libexec_bins = sdk_linux_collect_elf_dir(Files.join(dest, 'libexec/hey'))
+  let codegen_bins = [llc_dst, lld_dst, opt_dst]
+  let queue = [...codegen_bins, ...libexec_bins, ...top_bins]
   let copied = {}
-  for bin_path in [llc_dst, lld_dst, opt_dst]
-    let r = Process.run_argv(['ldd', bin_path])
+  let idx = 0
+  while idx < len(queue)
+    let cur = queue[idx]
+    let r = Process.run_argv(['ldd', cur])
     if r.ok
       for line in Text.lines(r.stdout)
         let arrow = Text.find(line, ' => ')
@@ -332,14 +372,28 @@ private fn sdk_linux_bundle_so(dest, llc_dst, lld_dst, opt_dst)
             let src = Text.slice(rhs, 0, sp)
             let leaf = Files.basename(src)
             if Files.file?(src) and !sdk_linux_sys_lib?(leaf) and !has?(copied, leaf)
-              let _cp = sdk_copy(src, Files.join(lib_dir, leaf))
-              set copied = put(copied, leaf, true)
+              let dst = Files.join(lib_dir, leaf)
+              let _cp = sdk_copy(src, dst)
+              set copied = put(copied, leaf, dst)
+              set queue = push(queue, dst)
             end
           end
         end
       end
     end
-    let _pe = Process.run_argv(['patchelf', '--set-rpath', '$ORIGIN/../lib', bin_path])
+    set idx = idx + 1
+  end
+  for b in codegen_bins
+    let _p1 = sdk_linux_set_rpath('$ORIGIN/../lib', b)
+  end
+  for leaf in keys(copied)
+    let _p2 = sdk_linux_set_rpath('$ORIGIN', get(copied, leaf))
+  end
+  for b in libexec_bins
+    let _p3 = sdk_linux_set_rpath('$ORIGIN/codegen/lib', b)
+  end
+  for b in top_bins
+    let _p4 = sdk_linux_set_rpath('$ORIGIN/../libexec/hey/codegen/lib', b)
   end
   return keys(copied)
 end
