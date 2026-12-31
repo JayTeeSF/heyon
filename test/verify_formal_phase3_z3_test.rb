@@ -231,7 +231,7 @@ Dir.mktmpdir('hey-phase3-z3-test') do |tmp|
   auto_receipt_path = File.join(tmp, 'auto_ir_receipt.json')
 
   out6, err6, st6 = run_prove(auto_src, '--json', '--cache-dir', auto_cache_dir, '--receipt', auto_receipt_path)
-  need(st6.success?, "auto-ir cold run exited #{st6.exitstatus}: #{err6}\n#{out6}")
+  need(!st6.success? && st6.exitstatus == 1, "auto-ir falsified run must fail closed with exit 1, got #{st6.exitstatus}: #{err6}\n#{out6}")
   auto_doc = JSON.parse(out6)
   need(File.file?(auto_receipt_path), 'auto-ir receipt file was not written')
   auto_rcpt = JSON.parse(File.read(auto_receipt_path))
@@ -262,9 +262,9 @@ Dir.mktmpdir('hey-phase3-z3-test') do |tmp|
          "expected #{fname} to be automatically proved from SSA-MIR: #{sfn}")
   end
 
-  # 6b. Warm proof cache on auto-ir mode
+  # 6b. Warm proof cache on auto-ir mode (still fails closed with exit 1 because bad_div is falsified)
   out6w, err6w, st6w = run_prove(auto_src, '--json', '--cache-dir', auto_cache_dir)
-  need(st6w.success?, "auto-ir warm run exited #{st6w.exitstatus}: #{err6w}\n#{out6w}")
+  need(!st6w.success? && st6w.exitstatus == 1, "auto-ir warm falsified run must exit 1, got #{st6w.exitstatus}: #{err6w}\n#{out6w}")
   auto_warm = JSON.parse(out6w)
   need(auto_warm['cached'] == 4 && auto_warm['z3_proved'] == 3 && auto_warm['z3_falsified'] == 1,
        "expected 4/4 cache hits on warm auto-ir run, got: #{auto_warm.slice('cached', 'z3_proved', 'z3_falsified')}")
@@ -272,10 +272,44 @@ Dir.mktmpdir('hey-phase3-z3-test') do |tmp|
   # 7. Automatic IR-to-SMT on real stdlib/NumberTheory.hey
   nt_path = File.join(ROOT, 'stdlib', 'NumberTheory.hey')
   out7, err7, st7 = run_prove(nt_path, '--json', '--no-cache')
-  need(st7.success?, "auto-ir NumberTheory.hey exited #{st7.exitstatus}: #{err7}\n#{out7}")
   nt_doc = JSON.parse(out7)
+  want_nt_exit = (nt_doc['z3_falsified'].to_i > 0 || nt_doc['z3_vacuous'].to_i > 0) ? 1 : 0
+  need(st7.exitstatus == want_nt_exit, "auto-ir NumberTheory.hey expected exit #{want_nt_exit}, got #{st7.exitstatus}: #{err7}\n#{out7}")
   need(nt_doc['level'] == 'L4-auto-ir' && nt_doc['sites_analyzed'] >= 2 && nt_doc['z3_proved'] >= 1 && nt_doc['z3_unknown'] == 0,
        "unexpected NumberTheory.hey auto-ir result: #{nt_doc.slice('level', 'sites_analyzed', 'z3_proved', 'z3_falsified', 'z3_unknown')}")
+
+  # 7b. Auto-IR shift soundness (Bug-Hunter BUG 3 & BUG 4):
+  #   - x >> -1 MUST be falsified (exit 1), NEVER proved
+  #   - x << 63 MUST be proved (exit 0), NEVER falsely falsified
+  shr_bad_src = File.join(tmp, 'bad_shr.hey')
+  File.write(shr_bad_src, <<~HEY)
+    fn bad_shr(x, s)
+      return x >> s
+    end
+    program
+      says bad_shr(10, -1)
+    end
+  HEY
+  out7b, err7b, st7b = run_prove(shr_bad_src, '--json', '--no-cache')
+  need(st7b.exitstatus == 1, "bad_shr (x >> -1) must exit 1, got #{st7b.exitstatus}: #{err7b}\n#{out7b}")
+  shr_doc = JSON.parse(out7b)
+  need(shr_doc['status'] == 'falsified' && shr_doc['z3_falsified'] >= 1,
+       "bad_shr must be falsified, got: #{shr_doc.slice('status', 'z3_proved', 'z3_falsified', 'z3_unknown')}")
+
+  shl_ok_src = File.join(tmp, 'ok_shl63.hey')
+  File.write(shl_ok_src, <<~HEY)
+    fn ok_shl63(x)
+      return x << 63
+    end
+    program
+      says ok_shl63(1)
+    end
+  HEY
+  out7c, err7c, st7c = run_prove(shl_ok_src, '--json', '--no-cache')
+  need(st7c.exitstatus == 0, "ok_shl63 (x << 63) must exit 0, got #{st7c.exitstatus}: #{err7c}\n#{out7c}")
+  shl_doc = JSON.parse(out7c)
+  need(shl_doc['status'] == 'proved' && shl_doc['z3_falsified'] == 0,
+       "ok_shl63 must be proved, got: #{shl_doc.slice('status', 'z3_proved', 'z3_falsified', 'z3_unknown')}")
 
   # 8. General User-Postcondition Sidecar HIR/MIR -> Z3 SMT-LIB2 VC Translator (L4-sidecar-vc)
   sc_dir = File.join(tmp, 'sidecar_vc')

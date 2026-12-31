@@ -958,30 +958,104 @@ static void hey_json_object_copy_entry(HeyJsonObject *destination,
     hey_json_object_set_take_sds(destination, key, value);
 }
 
-HEY_RT_INTERNAL void hey_json_object_release(HeyJsonObject *object) {
-  if (!object) return;
-  int shaped = hey_json_object_is_shaped(object);
-  int flat = hey_json_object_is_flat(object);
+typedef struct HeyContainerDropQueue {
+  int active;
+  HeyValue *items;
+  size_t len;
+  size_t cap;
+  HeyValue inline_buf[64];
+} HeyContainerDropQueue;
+
+static _Thread_local HeyContainerDropQueue hey_container_drop_q = {0};
+
+static inline void hey_container_drop_child(HeyValue v) {
+  if (v.kind == HEY_INT || v.kind == HEY_BOOL || v.kind == HEY_NIL || v.kind == HEY_FLOAT) return;
+  if ((v.kind == HEY_JSON || v.kind == HEY_ARRAY) && hey_container_drop_q.active) {
+    if (hey_container_drop_q.len == hey_container_drop_q.cap) {
+      size_t next_cap = hey_container_drop_q.cap ? hey_container_drop_q.cap * 2u : 128u;
+      HeyValue *next_items = NULL;
+      if (hey_container_drop_q.items == hey_container_drop_q.inline_buf) {
+        next_items = (HeyValue *)malloc(next_cap * sizeof(HeyValue));
+        if (next_items) memcpy(next_items, hey_container_drop_q.inline_buf, hey_container_drop_q.len * sizeof(HeyValue));
+      } else {
+        next_items = (HeyValue *)realloc(hey_container_drop_q.items, next_cap * sizeof(HeyValue));
+      }
+      if (!next_items) hey_runtime_fail(HEY_FAILURE_NATIVE, "out of memory while releasing deep container");
+      hey_container_drop_q.items = next_items;
+      hey_container_drop_q.cap = next_cap;
+    }
+    hey_container_drop_q.items[hey_container_drop_q.len++] = v;
+    return;
+  }
+  hey_value_release(v);
+}
+
+static void hey_json_object_destroy_shallow(HeyJsonObject *object);
+static void hey_json_array_destroy_shallow(HeyJsonArray *array);
+
+static inline int hey_json_object_dec_ref(HeyJsonObject *object) {
+  if (!object) return 0;
   /* I5 (a): CHOKEPOINT 3/6 -- death. A shared release is normal under copy-on-write; the LIVE assert
    * catches a release of a header that is already dead. */
   HEY_RC_ASSERT_LIVE("json_object", "hey_json_object_release", object);
   uint32_t refs = __atomic_load_n(&object->refs, __ATOMIC_ACQUIRE);
-  if (refs >= HEY_IMMORTAL_REFS32) return;
+  if (refs >= HEY_IMMORTAL_REFS32) return 0;
   if (refs & HEY_RC_SHARED_ATOMIC_BIT32) {
     uint32_t prev = __atomic_fetch_sub(&object->refs, 1u, __ATOMIC_ACQ_REL);
-    if ((prev & ~HEY_RC_SHARED_ATOMIC_BIT32) > 1u) return;
+    if ((prev & ~HEY_RC_SHARED_ATOMIC_BIT32) > 1u) return 0;
   } else {
     while (refs > 1u) {
-      if (__atomic_compare_exchange_n(&object->refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+      if (__atomic_compare_exchange_n(&object->refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
     }
   }
+  return 1;
+}
+
+static inline int hey_json_array_dec_ref(HeyJsonArray *array) {
+  if (!array) return 0;
+  /* I5 (a): CHOKEPOINT 6/6 -- death. See hey_json_object_release */
+  HEY_RC_ASSERT_LIVE("json_array", "hey_json_array_release", array);
+  size_t refs = __atomic_load_n(&array->refs, __ATOMIC_ACQUIRE);
+  if (refs >= HEY_IMMORTAL_REFS_SZ) return 0;
+  if (refs & HEY_RC_SHARED_ATOMIC_BIT_SZ) {
+    size_t prev = __atomic_fetch_sub(&array->refs, 1u, __ATOMIC_ACQ_REL);
+    if ((prev & ~HEY_RC_SHARED_ATOMIC_BIT_SZ) > 1u) return 0;
+  } else {
+    while (refs > 1u) {
+      if (__atomic_compare_exchange_n(&array->refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+    }
+  }
+  return 1;
+}
+
+static void hey_container_drop_drain(void) {
+  while (hey_container_drop_q.len > 0) {
+    HeyValue next = hey_container_drop_q.items[--hey_container_drop_q.len];
+    if (next.kind == HEY_JSON) {
+      if (hey_json_object_dec_ref(next.as.json_value)) hey_json_object_destroy_shallow(next.as.json_value);
+    } else if (next.kind == HEY_ARRAY) {
+      if (hey_json_array_dec_ref(next.as.array_value)) hey_json_array_destroy_shallow(next.as.array_value);
+    } else {
+      hey_value_release(next);
+    }
+  }
+  if (hey_container_drop_q.items != hey_container_drop_q.inline_buf) free(hey_container_drop_q.items);
+  hey_container_drop_q.items = NULL;
+  hey_container_drop_q.len = 0;
+  hey_container_drop_q.cap = 0;
+  hey_container_drop_q.active = 0;
+}
+
+static void hey_json_object_destroy_shallow(HeyJsonObject *object) {
+  int shaped = hey_json_object_is_shaped(object);
+  int flat = hey_json_object_is_flat(object);
   if (flat) {
     const HeyFlatRecordDesc *desc = hey_json_flat_desc(object);
     if ((desc->flags & 1u) != 0u) {
       for (uint32_t i = 0; i < object->count; i++) {
         if (desc->slot_kinds[i] == HEY_FLAT_SLOT_VALUE) {
           HeyValue *sv = (HeyValue *)(void *)((unsigned char *)object + desc->offsets[i]);
-          hey_value_release(*sv);
+          hey_container_drop_child(*sv);
         }
       }
     }
@@ -992,20 +1066,34 @@ HEY_RT_INTERNAL void hey_json_object_release(HeyJsonObject *object) {
   if (shaped) {
     /* OPTION C2: the keys are compiled constants and the values live in the same block. */
     HeyValue *values = hey_json_shaped_values(object);
-    for (uint32_t i = 0; i < object->count; i++) hey_value_release(values[i]);
+    for (uint32_t i = 0; i < object->count; i++) hey_container_drop_child(values[i]);
     if (object->capacity & HEY_JSON_SHAPED_REGION_FLAG) hey_region_object_died(object);
     else hey_small_give(object, HEY_JSON_SHAPED_VALUES_OFFSET + (size_t)object->count * sizeof(HeyValue));
     return;
   }
   for (size_t i = 0; i < object->count; i++) {
     if (!object->keys_borrowed) hey_sds_release(object->entries[i].key);
-    hey_value_release(object->entries[i].value);
+    hey_container_drop_child(object->entries[i].value);
   }
   if (!hey_json_object_entries_inline(object) && !(object->in_region & HEY_JSON_OBJ_REGION_ENTRIES)) free(object->entries);
   hey_json_index_free_for(object, object->index);  /* Perf-B: side table, NULL for small maps */
   /* A record unshaped in place keeps its larger shaped block, which still fits the general header class. */
   if (object->in_region & HEY_JSON_OBJ_REGION_HEADER) hey_region_object_died(object);
   else hey_small_give(object, sizeof(HeyJsonObject));
+}
+
+HEY_RT_INTERNAL void hey_json_object_release(HeyJsonObject *object) {
+  if (!hey_json_object_dec_ref(object)) return;
+  if (hey_container_drop_q.active) {
+    hey_json_object_destroy_shallow(object);
+    return;
+  }
+  hey_container_drop_q.active = 1;
+  hey_container_drop_q.items = hey_container_drop_q.inline_buf;
+  hey_container_drop_q.len = 0;
+  hey_container_drop_q.cap = 64u;
+  hey_json_object_destroy_shallow(object);
+  hey_container_drop_drain();
 }
 
 HEY_RT_INTERNAL HeyJsonObject *hey_json_object_clone(HeyJsonObject *object) {
@@ -1188,12 +1276,12 @@ static inline void hey_record_array_release_slot(const HeyRecordArrayBuf *buf, s
     for (uint32_t k = 0; k < buf->field_count; k++) {
       if (desc->slot_kinds[k] == HEY_FLAT_SLOT_VALUE) {
         HeyValue *sv = (HeyValue *)(void *)(slot + desc->offsets[k] - HEY_JSON_SHAPED_VALUES_OFFSET);
-        hey_value_release(*sv);
+        hey_container_drop_child(*sv);
       }
     }
   } else {
     HeyValue *vals = (HeyValue *)(void *)slot;
-    for (uint32_t k = 0; k < buf->field_count; k++) hey_value_release(vals[k]);
+    for (uint32_t k = 0; k < buf->field_count; k++) hey_container_drop_child(vals[k]);
   }
 }
 
@@ -1705,23 +1793,10 @@ HEY_RT_INTERNAL void hey_json_array_set_take(HeyJsonArray *array, size_t index, 
   hey_frame_cleanup_pop(&field_frame);
 }
 
-HEY_RT_INTERNAL void hey_json_array_release(HeyJsonArray *array) {
-  if (!array) return;
-  /* I5 (a): CHOKEPOINT 6/6 -- death. See hey_json_object_release */
-  HEY_RC_ASSERT_LIVE("json_array", "hey_json_array_release", array);
-  size_t refs = __atomic_load_n(&array->refs, __ATOMIC_ACQUIRE);
-  if (refs >= HEY_IMMORTAL_REFS_SZ) return;
-  if (refs & HEY_RC_SHARED_ATOMIC_BIT_SZ) {
-    size_t prev = __atomic_fetch_sub(&array->refs, 1u, __ATOMIC_ACQ_REL);
-    if ((prev & ~HEY_RC_SHARED_ATOMIC_BIT_SZ) > 1u) return;
-  } else {
-    while (refs > 1u) {
-      if (__atomic_compare_exchange_n(&array->refs, &refs, refs - 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    }
-  }
+static void hey_json_array_destroy_shallow(HeyJsonArray *array) {
   HeyArrayRepr rel_repr = hey_json_array_repr(array);
   if (rel_repr == HEY_ARRAY_REPR_BOXED && array->storage.items) {
-    for (size_t i = 0; i < array->count; i++) hey_value_release(array->storage.items[i]);
+    for (size_t i = 0; i < array->count; i++) hey_container_drop_child(array->storage.items[i]);
   } else if (rel_repr == HEY_ARRAY_REPR_RECORD && array->storage.rec_buf) {
     HeyRecordArrayBuf *buf = array->storage.rec_buf;
     if (buf->has_managed) {
@@ -1731,6 +1806,20 @@ HEY_RT_INTERNAL void hey_json_array_release(HeyJsonArray *array) {
   if (!hey_json_array_values_inline(array) && !hey_json_array_storage_in_region(array)) free(array->storage.raw_data);
   if (hey_json_array_in_region(array)) hey_region_object_died(array);
   else hey_small_give(array, sizeof(HeyJsonArray));
+}
+
+HEY_RT_INTERNAL void hey_json_array_release(HeyJsonArray *array) {
+  if (!hey_json_array_dec_ref(array)) return;
+  if (hey_container_drop_q.active) {
+    hey_json_array_destroy_shallow(array);
+    return;
+  }
+  hey_container_drop_q.active = 1;
+  hey_container_drop_q.items = hey_container_drop_q.inline_buf;
+  hey_container_drop_q.len = 0;
+  hey_container_drop_q.cap = 64u;
+  hey_json_array_destroy_shallow(array);
+  hey_container_drop_drain();
 }
 
 HEY_RT_INTERNAL HeyJsonArray *hey_json_array_clone(HeyJsonArray *array) {

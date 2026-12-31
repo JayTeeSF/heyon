@@ -1850,6 +1850,7 @@ typedef struct HeyStatelessWorkerPool {
   unsigned long long enqueued;
   unsigned long long started;
   unsigned long long completed;
+  unsigned long long failed;
   unsigned long long rejected;
   unsigned long long queue_wait_total_ns;
   unsigned long long queue_wait_max_ns;

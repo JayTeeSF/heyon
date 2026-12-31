@@ -1166,6 +1166,8 @@ private fn hp_arith_op_sym(op_id)
     return '%'
   elsif op_id == HeyHirTypes.OP_SHIFT_LEFT()
     return '<<'
+  elsif op_id == HeyHirTypes.OP_SHIFT_RIGHT()
+    return '>>'
   elsif op_id == HeyHirTypes.OP_NEGATE()
     return 'neg'
   end
@@ -1209,7 +1211,7 @@ private fn hp_classify_arith_site(fn_ir, op)
         is_i64: rrep == HeyIr.REP_I64(),
         rrep: rrep
       }
-    elsif op_id == HeyHirTypes.OP_ADD() or op_id == HeyHirTypes.OP_SUBTRACT() or op_id == HeyHirTypes.OP_MULTIPLY() or op_id == HeyHirTypes.OP_SHIFT_LEFT()
+    elsif op_id == HeyHirTypes.OP_ADD() or op_id == HeyHirTypes.OP_SUBTRACT() or op_id == HeyHirTypes.OP_MULTIPLY() or op_id == HeyHirTypes.OP_SHIFT_LEFT() or op_id == HeyHirTypes.OP_SHIFT_RIGHT()
       if hp_value_non_int?(fn_ir, op.operands[0], 0) or hp_value_non_int?(fn_ir, op.operands[1], 0)
         return {kind: 'skip'}
       end
@@ -1222,13 +1224,13 @@ private fn hp_classify_arith_site(fn_ir, op)
         end
         return {kind: 'skip'}
       end
-      if rrep == HeyIr.REP_I64() or op_id == HeyHirTypes.OP_SHIFT_LEFT()
+      if rrep == HeyIr.REP_I64() or op_id == HeyHirTypes.OP_SHIFT_LEFT() or op_id == HeyHirTypes.OP_SHIFT_RIGHT()
         return {
           kind: 'candidate',
           category: 'i64_boundary',
           op_id: op_id,
           op_sym: hp_arith_op_sym(op_id),
-          is_i64: true,
+          is_i64: rrep == HeyIr.REP_I64(),
           rrep: rrep
         }
       end
@@ -2016,9 +2018,14 @@ private fn hp_check_mir_site(fn_ir, dom, fn_ranges, origin_labels, fn_name, blk_
       else
         set post = HeySmt.and_e([
           HeySmt.le_e(HeySmt.int_lit(0), r1.expr),
-          HeySmt.le_e(r1.expr, HeySmt.int_lit(62))
+          HeySmt.le_e(r1.expr, HeySmt.int_lit(63))
         ])
       end
+    elsif site.op_id == HeyHirTypes.OP_SHIFT_RIGHT()
+      let r0 = hp_encode_int(ctx, op.operands[0], 0)
+      let r1 = hp_encode_int(r0.ctx, op.operands[1], 0)
+      set ctx = hp_collect_dom_guards(r1.ctx, blk_id, -1)
+      set post = HeySmt.le_e(HeySmt.int_lit(0), r1.expr)
     elsif site.op_id == HeyHirTypes.OP_ADD() or site.op_id == HeyHirTypes.OP_SUBTRACT() or site.op_id == HeyHirTypes.OP_MULTIPLY()
       let r0 = hp_encode_int(ctx, op.operands[0], 0)
       let r1 = hp_encode_int(r0.ctx, op.operands[1], 0)
@@ -2314,7 +2321,7 @@ private fn hp_run_auto_ir(target_paths, include_all, prove_opts, as_json, receip
     end
   end
 
-  if compile_errors > 0
+  if compile_errors > 0 or sum_falsified > 0 or sum_vacuous > 0
     return 1
   end
   return 0

@@ -1870,7 +1870,8 @@ private fn verify_apply_acc_trip_bounds(fn_ir, hdr, init_edge, back_edge, iv_inf
       let acc_phi = hdr.parameters[m]
       let acc_type = fn_ir.values[acc_phi].type
       if acc_type == HeyHirTypes.TY_INT() or acc_type == HeyHirTypes.TY_INT_ARRAY()
-        let acc_init_r = current[offset + init_edge.arguments[m]]
+        let init_arg = verify_unwrap_value(fn_ir, init_edge.arguments[m])
+        let acc_init_r = current[offset + init_arg]
         let delta_r = nil
         if acc_type == HeyHirTypes.TY_INT()
           set delta_r = verify_acc_delta_range(fn_ir, offset, current, hdr.id, acc_phi, back_edge.arguments[m], 0)
@@ -2785,7 +2786,8 @@ private fn verify_solve_scc_ranges(scc_fns, target_grid, solved_summaries)
   end
   if g.has_loop
     let any_loop_changed = false
-    for _lp in 0..<2
+    let _lp = 0
+    while _lp < 16
       let before_loop = ranges
       for f in 0..<len(scc_fns)
         let fn_ir = scc_fns[f]
@@ -2796,6 +2798,9 @@ private fn verify_solve_scc_ranges(scc_fns, target_grid, solved_summaries)
       if ranges != before_loop
         set any_loop_changed = true
         set ranges = verify_run_narrow_passes(g.nodes, g.inputs, ranges, 5)
+        set _lp = _lp + 1
+      else
+        break
       end
     end
     if any_loop_changed and (g.has_array or any_cyclic)

@@ -573,4 +573,170 @@ class VerifyFormalGauntletHmrTest < Minitest::Test
       end
     end
   end
+
+  # Regression for Language Gauntlet differential-fuzzer seeds 217/624/691/765/794:
+  # Passing the same owned value in BOTH consuming and borrowing operand slots of one call
+  # must retain (not premature-move) and drop cleanly after the call without verify_double_drop.
+  def test_hmv015_gauntlet_duplicate_owned_arg_lowering
+    src = <<~HEY
+      fn gauntlet_safe_div(a, b)
+        if b == 0
+          return 0
+        end
+        return a / b
+      end
+
+      fn consume_first_borrow_second_int(a, b)
+        if b == 0
+          return 0
+        end
+        return a
+      end
+
+      fn borrow_first_consume_second_int(b, a)
+        if b == 0
+          return 0
+        end
+        return a
+      end
+
+      fn consume_first_borrow_second_str(a, b)
+        if len(b) == 0
+          return 'empty'
+        end
+        return a
+      end
+
+      fn borrow_first_consume_second_str(b, a)
+        if len(b) == 0
+          return 'empty'
+        end
+        return a
+      end
+
+      fn run_s217_set()
+        let v_1 = ((-151) / (-1))
+        set v_1 = gauntlet_safe_div(v_1, v_1)
+        return v_1
+      end
+
+      fn run_s794_let()
+        let v_1 = ((-123) / 1)
+        return gauntlet_safe_div(v_1, v_1)
+      end
+
+      fn run_managed_int_dup_cb()
+        let v_1 = ((-9223372036854775807 - 1) / (-1))
+        set v_1 = consume_first_borrow_second_int(v_1, v_1)
+        return v_1
+      end
+
+      fn run_managed_int_dup_bc()
+        let v_1 = ((-9223372036854775807 - 1) / (-1))
+        return borrow_first_consume_second_int(v_1, v_1)
+      end
+
+      fn run_str_dup(x)
+        let s1 = x + '!'
+        let r1 = consume_first_borrow_second_str(s1, s1)
+        let s2 = x + '?'
+        let r2 = borrow_first_consume_second_str(s2, s2)
+        return len(r1) + len(r2)
+      end
+
+      program
+        says to_s(run_s217_set()) + ':' + to_s(run_s794_let()) + ':' + to_s(run_managed_int_dup_cb()) + ':' + to_s(run_managed_int_dup_bc()) + ':' + to_s(run_str_dup('hi'))
+      end
+    HEY
+    Dir.mktmpdir('hmr-HMV015-') do |dir|
+      src_path = File.join(dir, 'dup_owned_args.hey')
+      mir_path = File.join(dir, 'dup_owned_args.mir.json')
+      ll_path = File.join(dir, 'dup_owned_args.ll')
+      File.write(src_path, src)
+      _, err_m, st_m = run_pipeline('compile-source-mir', src_path, mir_path)
+      assert st_m.success?, "HMV015 compile-source-mir failed (exit #{st_m.exitstatus}): #{err_m}"
+      _, err_l, st_l = run_pipeline('emit-llvm', mir_path, ll_path)
+      assert st_l.success?, "HMV015 emit-llvm failed (exit #{st_l.exitstatus}): #{err_l}"
+      assert File.size(ll_path) > 0, 'HMV015 emit-llvm produced empty LLVM IR'
+    end
+  end
+
+  # Regression for Bug-Hunter BUG 1: 2-hop+ transitive borrowed slice passed alongside root owner
+  def test_hmv016_transitive_slice_with_root_owner
+    src = <<~HEY
+      fn cb(a, b)
+        if len(b) == 0
+          return 'e'
+        end
+        return a
+      end
+
+      fn bc(b, a)
+        if len(b) == 0
+          return 'e'
+        end
+        return a
+      end
+
+      fn f_cb(x)
+        let s = x + '0123456789'
+        let sub1 = slice(s, 1, 6)
+        let sub2 = slice(sub1, 1, 3)
+        return cb(s, sub2)
+      end
+
+      fn f_bc(x)
+        let s = x + '0123456789'
+        let sub1 = slice(s, 1, 6)
+        let sub2 = slice(sub1, 1, 3)
+        return bc(sub2, s)
+      end
+
+      program
+        says f_cb('hi') + ':' + f_bc('yo')
+      end
+    HEY
+    Dir.mktmpdir('hmr-HMV016-') do |dir|
+      src_path = File.join(dir, 'transitive_slice.hey')
+      mir_path = File.join(dir, 'transitive_slice.mir.json')
+      ll_path = File.join(dir, 'transitive_slice.ll')
+      File.write(src_path, src)
+      _, err_m, st_m = run_pipeline('compile-source-mir', src_path, mir_path)
+      assert st_m.success?, "HMV016 compile-source-mir failed (exit #{st_m.exitstatus}): #{err_m}"
+      _, err_l, st_l = run_pipeline('emit-llvm', mir_path, ll_path)
+      assert st_l.success?, "HMV016 emit-llvm failed (exit #{st_l.exitstatus}): #{err_l}"
+    end
+  end
+
+  # Regression for Bug-Hunter BUG 2: 3+ sequential counted loops mutating an IntArray
+  def test_hmv017_three_sequential_int_array_loops
+    src = <<~HEY
+      program
+        let a = [2, 4]
+        for i in 0..<len(a)
+          set a = put(a, i, a[i] + 1)
+        end
+        for j in 0..<len(a)
+          set a = put(a, j, a[j] + 1)
+        end
+        for k in 0..<len(a)
+          set a = put(a, k, a[k] + 1)
+        end
+        for m in 0..<len(a)
+          set a = put(a, m, a[m] + 1)
+        end
+        says a[0]
+      end
+    HEY
+    Dir.mktmpdir('hmr-HMV017-') do |dir|
+      src_path = File.join(dir, 'seq_int_loops.hey')
+      mir_path = File.join(dir, 'seq_int_loops.mir.json')
+      ll_path = File.join(dir, 'seq_int_loops.ll')
+      File.write(src_path, src)
+      _, err_m, st_m = run_pipeline('compile-source-mir', src_path, mir_path)
+      assert st_m.success?, "HMV017 compile-source-mir failed (exit #{st_m.exitstatus}): #{err_m}"
+      _, err_l, st_l = run_pipeline('emit-llvm', mir_path, ll_path)
+      assert st_l.success?, "HMV017 emit-llvm failed (exit #{st_l.exitstatus}): #{err_l}"
+    end
+  end
 end

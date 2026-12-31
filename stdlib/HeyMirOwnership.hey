@@ -1152,7 +1152,41 @@ private fn own_count_op_consumes(op, phys, classes)
   return consume_counts
 end
 
-private fn own_rewrite_op_consumes(op, phys, after_set, consume_counts, classes, init_values, init_ops)
+private fn own_count_op_borrows(op, phys, before_list, classes)
+  let borrow_counts = own_fill(len(classes.kinds), 0)
+  for k in 0..<len(op.operands)
+    let opnd = op.operands[k]
+    let disp = HeyIr.OWN_NONE()
+    if k < len(phys.ownership.operands)
+      set disp = HeyIr.own_id(phys.ownership.operands[k])
+    end
+    if disp != HeyIr.OWN_CONSUME() and classes.kinds[opnd] == HeyIr.OWN_OWNED()
+      set borrow_counts = put(borrow_counts, opnd, borrow_counts[opnd] + 1)
+    elsif classes.kinds[opnd] == HeyIr.OWN_BORROWED_VIEW()
+      let owner_id = classes.prov.root_owner[opnd]
+      if owner_id == nil
+        set owner_id = classes.prov.direct_owner[opnd]
+      end
+      if owner_id != nil and owner_id >= 0 and owner_id < len(classes.kinds) and classes.kinds[owner_id] == HeyIr.OWN_OWNED()
+        set borrow_counts = put(borrow_counts, owner_id, borrow_counts[owner_id] + 1)
+      end
+    end
+  end
+  for vid in before_list
+    if vid >= 0 and vid < len(classes.kinds) and classes.kinds[vid] == HeyIr.OWN_BORROWED_VIEW()
+      let owner_id = classes.prov.root_owner[vid]
+      if owner_id == nil
+        set owner_id = classes.prov.direct_owner[vid]
+      end
+      if owner_id != nil and owner_id >= 0 and owner_id < len(classes.kinds) and classes.kinds[owner_id] == HeyIr.OWN_OWNED()
+        set borrow_counts = put(borrow_counts, owner_id, borrow_counts[owner_id] + 1)
+      end
+    end
+  end
+  return borrow_counts
+end
+
+private fn own_rewrite_op_consumes(op, phys, after_set, consume_counts, borrow_counts, classes, init_values, init_ops)
   let values = init_values
   let out_ops = init_ops
   let seen_consumed = own_fill(len(classes.kinds), 0)
@@ -1171,7 +1205,7 @@ private fn own_rewrite_op_consumes(op, phys, after_set, consume_counts, classes,
     elsif disp == HeyIr.OWN_CONSUME() and classes.kinds[opnd] == HeyIr.OWN_OWNED()
       let used_so_far = seen_consumed[opnd]
       set seen_consumed = put(seen_consumed, opnd, used_so_far + 1)
-      if !own_flag?(after_set, opnd) and (used_so_far + 1 == own_count_at(consume_counts, opnd))
+      if !own_flag?(after_set, opnd) and own_count_at(borrow_counts, opnd) == 0 and (used_so_far + 1 == own_count_at(consume_counts, opnd))
         let mv = own_new_value(values, values[opnd], values[opnd].representation, values[opnd].type, nil)
         set values = mv.values
         set out_ops = push(out_ops, own_make_move_op(mv.id, opnd, values, op.origin))
@@ -1202,12 +1236,13 @@ private fn own_reconcile_block_ops_credits(block, lb, classes, init_values, init
       set after_set = put(after_set, vid, true)
     end
     let consume_counts = own_count_op_consumes(op, phys, classes)
-    let rw = own_rewrite_op_consumes(op, phys, after_set, consume_counts, classes, values, out_ops)
+    let borrow_counts = own_count_op_borrows(op, phys, before_list, classes)
+    let rw = own_rewrite_op_consumes(op, phys, after_set, consume_counts, borrow_counts, classes, values, out_ops)
     set values = rw.values
     set out_ops = rw.ops
     let dying = []
     for vid in before_list
-      if !own_flag?(after_set, vid) and own_count_at(consume_counts, vid) == 0
+      if !own_flag?(after_set, vid) and (own_count_at(consume_counts, vid) == 0 or own_count_at(borrow_counts, vid) > 0)
         set dying = push(dying, vid)
       end
     end

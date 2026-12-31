@@ -2009,6 +2009,9 @@ private fn hctx_lower_scc_functions(functions, summaries, units_arr, closure_edg
       let unit_rec = units_arr[function.unit_id]
       let lowered = HeyHirStatements.lower_function(unit_rec.tree, function.signature, {...unit_rec.context, function_scope: function.function_scope})
       if !lowered.ok
+        if lowered.code == 'hir_expression_reference' and type(function.signature) == 'object' and has?(function.signature, 'name') and type(function.signature.name) == 'string' and starts_with?(function.signature.name, '_hey_anon_fn_')
+          return Result.error_value(lowered.code, lowered.error + ' (anonymous fn(...) expressions do not capture outer locals; pass them as parameters)', lowered.value)
+        end
         return lowered
       end
       set new_members = push(new_members, len(lowered_functions))
@@ -2301,7 +2304,7 @@ private fn hctx_user_refusal?(code, err)
     return code != 'hir_types_duplicate_binding' and code != 'hir_types_invalid_type' and code != 'hir_types_invalid_operator' and code != 'hir_types_operator_arity'
   end
   if code == 'hir_expression_reference'
-    return err == 'binding read requires a selected value reference' or err == 'module namespace cannot become a value receiver'
+    return starts_with?(err, 'binding read requires a selected value reference') or err == 'module namespace cannot become a value receiver'
   end
   if code == 'hir_context_reference'
     return err == 'selected binding is outside lexical ownership or precedes initialization'
@@ -2337,6 +2340,20 @@ private fn hctx_normalize_hir_failure(failure, snapshot)
   if type(failure.value) == 'object' and has?(failure.value, 'locator') and has?(failure.value, 'line') and has?(failure.value, 'column') and has?(failure.value, 'reason')
     let mapped = hctx_map_session_origin(failure.value.locator, failure.value.line, snapshot)
     return Result.error_with(failure.code, mapped.path + ':' + to_s(mapped.line) + ':' + to_s(failure.value.column) + ': error: ' + failure.value.reason)
+  end
+  if type(failure.value) == 'object' and HeyHirGraph.kind_id(failure.value) == HeyHirGraph.NK_SPAN() and failure.value.start_line > 0
+    if type(snapshot) == 'object' and type(snapshot.parse_artifact) == 'object' and type(snapshot.parse_artifact.units) == 'array'
+      let suid = failure.value.unit_id
+      if type(suid) == 'integer' and suid >= 0 and suid < len(snapshot.parse_artifact.units)
+        let su = snapshot.parse_artifact.units[suid]
+        if type(su) == 'object' and type(su.locator) == 'string' and su.locator != '' and su.locator != '<repl>'
+          let mapped_sp = hctx_map_session_origin(su.locator, failure.value.start_line, snapshot)
+          if mapped_sp.path != '<repl>'
+            return Result.error_with(failure.code, mapped_sp.path + ':' + to_s(mapped_sp.line) + ':' + to_s(failure.value.start_column) + ': error: ' + failure.error)
+          end
+        end
+      end
+    end
   end
   if hctx_user_refusal?(failure.code, failure.error)
     let msg = failure.error + ''

@@ -890,7 +890,8 @@ HEY_RT_INTERNAL void hey_stateless_worker_scaler_shutdown(void) {
 }
 
 /* One pool task as its own unit of work. Kept out of the worker loop for the setjmp rule. */
-static HeyValue hey_worker_task_run_contained(HeyStatelessWorkerPool *pool, HeyWorkerTask *task) {
+static HeyValue hey_worker_task_run_contained(HeyStatelessWorkerPool *pool, HeyWorkerTask *task, int *out_failed) {
+  if (out_failed) *out_failed = 0;
   HeyValue *volatile boxed = NULL;
   void *volatile deadline = NULL;
   HeyJobSlot *volatile active_job = NULL;
@@ -900,6 +901,7 @@ static HeyValue hey_worker_task_run_contained(HeyStatelessWorkerPool *pool, HeyW
   hey_unit_failed_reason = HEY_UNIT_REASON_NONE;
   hey_runtime_recovery_push(&recovery);
   if (HEY_RUNTIME_RECOVERY_MARK(&recovery) != 0) {
+    if (out_failed) *out_failed = 1;
     if (boxed) { hey_llvm_release_value_ptr(boxed); boxed = NULL; }
     hey_runtime_recovery_pop(&recovery, 1);
     if (active_job) { hey_job_active_unlink(active_job, &active_attempt); active_job = NULL; }
@@ -1012,7 +1014,8 @@ static long hey_stateless_worker_step(HeyValue *wake) {
   if (!task) return 1;
 
   unsigned long long service_started = hey_now_ns();
-  HeyValue execution_result = hey_worker_task_run_contained(pool, task);
+  int task_failed = 0;
+  HeyValue execution_result = hey_worker_task_run_contained(pool, task, &task_failed);
   unsigned long long service_took = hey_now_ns() - service_started;
   if (task->completion) task->completion(execution_result, task->completion_context);
   else hey_value_release(execution_result);
@@ -1023,8 +1026,12 @@ static long hey_stateless_worker_step(HeyValue *wake) {
   HeyValue scale_wake_actor = hey_nil();
   pthread_mutex_lock(&pool->mutex);
   if (pool->active > 0) pool->active--;
-  pool->completed++;
-  if (pool->last_window_completed == 0) pool->last_window_completed = 1;
+  if (task_failed) {
+    pool->failed++;
+  } else {
+    pool->completed++;
+    if (pool->last_window_completed == 0) pool->last_window_completed = 1;
+  }
   pool->service_ns = pool->service_ns == 0 ? service_took : (pool->service_ns * 7ULL + service_took) / 8ULL;
   unsigned long long done_now = hey_workers_now_ns();
   hey_stateless_worker_demand_record_locked(pool, done_now, pool->active + pool->queued);
@@ -1262,6 +1269,7 @@ HeyValue hey_workers_status_builtin(HeyValue descriptor) {
   hey_json_object_set_take(out, "enqueued", hey_int((long)pool->enqueued));
   hey_json_object_set_take(out, "started", hey_int((long)pool->started));
   hey_json_object_set_take(out, "completed", hey_int((long)pool->completed));
+  hey_json_object_set_take(out, "failed", hey_int((long)pool->failed));
   hey_json_object_set_take(out, "rejected", hey_int((long)pool->rejected));
   hey_json_object_set_take(out, "queue_latency_ns", hey_int((long)oldest_wait_ns));
   hey_json_object_set_take(out, "queue_wait_avg_ns", hey_int(pool->started > 0 ? (long)(pool->queue_wait_total_ns / pool->started) : 0));
