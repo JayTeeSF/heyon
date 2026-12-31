@@ -1,7 +1,7 @@
 # Heyon Verification Trust-Base (TCB)
 
 - **Status:** Design baseline (Phase 0, Step 6 — Formal Verification Runbook)
-- **Measured Repository Baseline:** `/Users/jthomas/dev/heyon` at commit `3071f91` (`3071f91283096e67820b0e598c7eab2bc4f7e0bb`, tag `v0.1.14`, `v0.1.14-5-g3071f91`)
+- **Measured Repository Baseline:** `JayTeeSF/heyon` at commit `3071f91` (`3071f91283096e67820b0e598c7eab2bc4f7e0bb`, tag `v0.1.14`, `v0.1.14-5-g3071f91`)
 - **Runtime ABI Identity (`HEY_STDLIB_ARCHIVE_ABI_ID`):** `f3c1f27f2fa544614041aadaeeb91a3bbb47f984dc5c9f8936678ce856408c65`
 - **Owner:** Heyon Compiler & Verification Maintainers (`GippiPiTy` / Compiler Team)
 
@@ -102,7 +102,7 @@ flowchart TB
 
 ## 4. Measured Codebase Footprint (`3071f91`, `v0.1.14`)
 
-All file counts and line counts (`wc -l`) were measured directly from `/Users/jthomas/dev/heyon` at commit `3071f91`.
+All file counts and line counts (`wc -l`) were measured directly from `JayTeeSF/heyon` at commit `3071f91`.
 
 | Subsystem | Repo Location | Files | Measured LOC | Current TCB Status |
 | --- | --- | ---: | ---: | --- |
@@ -331,7 +331,7 @@ To enforce Rule #3 ("zero silent trust"), every verification run at `L1`–`L5` 
 
 ## 7. Appendix: Complete Measured `runtime/` Inventory (`3071f91`)
 
-Exact `wc -l` breakdown of all **75 C/H/INC source files (74,791 LOC)** plus `hey_abi_id.json` (1 line) in `/Users/jthomas/dev/heyon/runtime/` at commit `3071f91`:
+Exact `wc -l` breakdown of all **75 C/H/INC source files (74,791 LOC)** plus `hey_abi_id.json` (1 line) in `runtime/` at commit `3071f91`:
 
 - **`runtime/*.c` (43 files, 55,594 LOC):**
   `hey_rt_containers.c` (11,170), `hey_rt_actors.c` (7,523), `pal_net_tls.c` (5,882), `pal_web.c` (3,711), `hey_rt_workers_jobs.c` (3,682), `hey_rt_alloc.c` (2,847), `pal_fs_io.c` (2,513), `hey_rt_bigint.c` (2,402), `hey_rt_errors.c` (1,945), `pal_process_env.c` (1,791), `hey_rt_strings.c` (1,626), `pal_ffi.c` (1,527), `pal_tensor.c` (1,484), `hey_run_fast.c` (1,325), `hey_rt_bytes.c` (1,018), `pal_crypto.c` (821), `pal_gpu_kernel.c` (800), `hey_rt_callable.c` (645), `hey_windows_schannel.c` (605), `pal_jit.c` (345), `hey_str.c` (291), `driver_common.c` (240), `hey_cli_driver.c` (178), `hey_windows_platform.c` (177), `hey_windows_http.c` (175), `hey_windows_native_receipt.c` (160), `hey_windows_component_receipt.c` (156), `hey_windows_process.c` (145), `hey_windows_iocp.c` (141), `hey_abi_probe.c` (104), `hey_windows_launch_probe.c` (37), `hey_windows_managed.c` (35), `hey_runtime_bundle.c` (22), `hey_android_probe.c` (10), `hey_ios_probe.c` (10), `hey_rt_member_containers.c` (8), `hey_rt_member_core.c` (8), `hey_rt_member_io_fs_proc.c` (7), `hey_rt_member_actors_jobs.c` (6), `hey_rt_member_tensor.c` (6), `hey_rt_member_tls_crypto.c` (6), `hey_rt_member_bigint.c` (5), `hey_rt_member_net_web.c` (5).

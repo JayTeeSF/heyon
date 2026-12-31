@@ -156,7 +156,7 @@ One tiny core loop construct means bounds-check elimination, range proofs, and S
 - `stdlib/HeyHirInference.hey` & `stdlib/HeyHirTypes.hey` — monotone worklist type inference, `#TypeTuple` call-instance typing, and `Result<T>` payload tracking.
 
 ### Go deeper
-- Daan Leijen, [*Koka: Programming with Row Polymorphic Effect Types*](https://arxiv.org/abs/1406.2061) (MSFP 2014) and [*Type Directed Compilation of Row-Typed Algebraic Effects*](https://www.microsoft.com/en-us/research/publication/type-directed-compilation-of-row-typed-algebraic-effects/) (POPL 2017).
+- Daan Leijen, [*Koka: Programming with Row Polymorphic Effect Types*](https://arxiv.org/abs/1406.2061) (MSFP 2014) and [*Type Directed Compilation of Row-Typed Algebraic Effects*](https://doi.org/10.1145/3009837.3009872) (POPL 2017).
 - The [Koka Compiler](https://koka-lang.github.io/koka/doc/index.html) — an extraordinary real-world example of desugaring rich syntax into a small typed core.
 
 ---
@@ -204,7 +204,7 @@ flowchart TD
 ### Go deeper
 - Ron Cytron, Jeanne Ferrante, Barry K. Rosen, Mark N. Wegman, and F. Kenneth Zadeck, [*Efficiently Computing Static Single Assignment Form and the Control Dependence Graph*](https://dl.acm.org/doi/10.1145/115372.115320) (ACM TOPLAS 1991) — the foundational SSA paper.
 - Matthias Braun, Sebastian Buchwald, Sebastian Hack, Roland Leißa, Christoph Mallon, and Andreas Zwinkau, [*Simple and Efficient Construction of Static Single Assignment Form*](https://link.springer.com/chapter/10.1007/978-3-642-37051-9_6) (CC 2013) — the exact algorithm behind `HeyMirSsa.hey`.
-- Keith D. Cooper, Timothy J. Harvey, and Ken Kennedy, [*A Simple, Fast Dominance Algorithm*](https://www.cs.rice.edu/~keith/EMBED/dom.pdf) (2001).
+- Keith D. Cooper, Timothy J. Harvey, and Ken Kennedy, *A Simple, Fast Dominance Algorithm* (Software Practice & Experience / Rice University, 2001).
 
 ---
 
@@ -632,7 +632,7 @@ flowchart LR
 ### Go deeper
 - [*LLVM Language Reference Manual — Aggregate Types & Multiple Return Values*](https://llvm.org/docs/LangRef.html#structure-type).
 - ARM Limited, [*Procedure Call Standard for the Arm 64-bit Architecture (AAPCS64)*](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) & [*System V Application Binary Interface AMD64*](https://gitlab.com/x86-psABIs/x86-64-ABI) — why small `{ i1, T }` aggregates pass and return directly in registers.
-- Swift Evolution / Compiler Docs, [*Error Handling Rationale & Calling Convention*](https://github.com/swiftlang/swift/blob/main/docs/ErrorHandlingRationale.rst) — register-carried error propagation in a value-oriented compiled language.
+- Swift Documentation, [*Error Handling*](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/errorhandling/) — register-carried error propagation in a value-oriented compiled language.
 
 ---
 

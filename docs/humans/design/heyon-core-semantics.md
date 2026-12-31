@@ -515,7 +515,7 @@ Every item below was checked directly against `docs/`, `specs/language/`, `specs
 
 ## 11. Normative Source Index
 
-All rules above were verified directly against the following files in `/Users/jthomas/dev/heyon` (commit `3071f91`, `v0.1.14`):
+All rules above were verified directly against the following files in `JayTeeSF/heyon` (commit `3071f91`, `v0.1.14`):
 
 ### Developer & Human Design Docs
 - `docs/developers/01-language-guide.md`

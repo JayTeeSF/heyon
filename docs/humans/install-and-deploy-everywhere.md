@@ -1,6 +1,6 @@
 # Install, Cross-Compile & Deploy Everywhere with Heyon
 
-> Web edition (with inline SVG diagrams): https://heyon.dev/docs/install-and-deploy.html
+> Web edition (with inline SVG diagrams): https://www.heyon.dev/articles/heyon-guide-install-and-deploy.html
 > Audited against Heyon **v0.1.7**.
 >
 > **Pre-release notice:** Public one-line installer downloads (`install.sh` / `install.ps1`) and prebuilt release archives are currently **held pending public release**. Until the public release goes live, install from a local source checkout (`./install.sh`) or an offline SDK directory (`--from-dir DIR`).

@@ -4,7 +4,7 @@
 
 Design recommendation, 2026-09-05. This document adds a contract and implementation
 sequence; it does **not** announce a distributed Jobs implementation. The article
-[How to run Distributed Heyon](https://heyon.dev/docs/distributed-hey.html)
+[How to run Distributed Heyon](https://www.heyon.dev/articles/heyon-distributed-walkthrough.html)
 is the motivating design: ordinary immutable jobs, more workers, and visible
 failure handling. Its `Jobs.cluster`/`Jobs.map` example remains proposed syntax.
 
