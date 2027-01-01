@@ -33,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && ln -sf /usr/bin/ld.lld-16 /usr/local/bin/ld.lld \
  && ln -sf /usr/bin/opt-16 /usr/local/bin/opt \
  && ln -sf /usr/bin/llvm-ar-16 /usr/local/bin/llvm-ar \
+ && ln -sf /usr/bin/llvm-dlltool-16 /usr/local/bin/llvm-dlltool \
  && ln -sf /usr/bin/llvm-objdump-16 /usr/local/bin/llvm-objdump
 
 WORKDIR /src
@@ -56,8 +57,10 @@ RUN rm -rf build dist .hey bootstrap \
  && clang -O2 -std=c11 bootstrap.c -o bootstrap \
  && ./bootstrap --jobs "$jobs" release \
  && make -j"$jobs" all \
- && make -j"$jobs" dist-sdk-slim \
  && expected_version="$(if [ -f VERSION ]; then tr -d '[:space:]' < VERSION; else ./bin/subcmds/heyon-version current; fi)" \
  && test "$(./bin/heyon --version)" = "$expected_version"
+
+RUN jobs="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" \
+ && make -j"$jobs" dist-sdk-slim
 
 CMD ["sh"]

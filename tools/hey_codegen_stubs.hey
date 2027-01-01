@@ -513,7 +513,11 @@ private fn cs_build_coff_import_lib(lld_link_bin, work_dir, lib_dir, entry)
   let _w = cs_write(def_path, Text.join(lines, "\n") + "\n")
   let res = Process.run_argv([lld_link_bin, '/lib', '/machine:x64', '/def:' + def_path, '/out:' + out_lib])
   if !res.ok or !Files.file?(out_lib)
-    fail 'hey_codegen_stubs: lld-link /lib failed building ' + entry.lib + ': ' + res.stderr
+    let dlltool = cs_locate_tool('', 'HEY_DLLTOOL', 'llvm-dlltool')
+    let res2 = Process.run_argv([dlltool, '-m', 'i386:x86-64', '-d', def_path, '-l', out_lib])
+    if !res2.ok or !Files.file?(out_lib)
+      fail 'hey_codegen_stubs: lld-link /lib failed building ' + entry.lib + ': ' + res.stderr + ' (llvm-dlltool fallback: ' + res2.stderr + ')'
+    end
   end
   return len(entry.syms)
 end
