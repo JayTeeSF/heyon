@@ -739,4 +739,63 @@ class VerifyFormalGauntletHmrTest < Minitest::Test
       assert st_l.success?, "HMV017 emit-llvm failed (exit #{st_l.exitstatus}): #{err_l}"
     end
   end
+
+  # Regression for v0.1.16 my_queue_2 blocker: branch-refined loop accumulator must intersect raw & unwrapped init ranges
+  def test_hmv018_branch_refined_loop_accumulator
+    src = <<~HEY
+      fn per_run()
+        return 6
+      end
+
+      fn run_loop(people, releases, picks, flag)
+        let per_person = per_run()
+        let sent = 0
+        let pi = 0
+        while pi < len(people)
+          let mine = 0
+          let oi = 0
+          while oi < len(releases)
+            if flag
+            else
+              if mine < per_person
+                let ai = 0
+                while ai < len(picks)
+                  if picks[ai] == 1
+                    set sent = sent + 1
+                    set mine = mine + 1
+                  end
+                  set ai = ai + 1
+                end
+              end
+            end
+            set oi = oi + 1
+          end
+          let ri = 0
+          while ri < len(picks) and mine < per_person
+            set sent = sent + 1
+            set mine = mine + 1
+            set ri = ri + 1
+          end
+          let rem = per_person - mine
+          set sent = sent + rem
+          set pi = pi + 1
+        end
+        return sent
+      end
+
+      program
+        says run_loop([1], [1, 2], [1, 0, 1], false)
+      end
+    HEY
+    Dir.mktmpdir('hmr-HMV018-') do |dir|
+      src_path = File.join(dir, 'branch_refined_acc.hey')
+      mir_path = File.join(dir, 'branch_refined_acc.mir.json')
+      ll_path = File.join(dir, 'branch_refined_acc.ll')
+      File.write(src_path, src)
+      _, err_m, st_m = run_pipeline('compile-source-mir', src_path, mir_path)
+      assert st_m.success?, "HMV018 compile-source-mir failed (exit #{st_m.exitstatus}): #{err_m}"
+      _, err_l, st_l = run_pipeline('emit-llvm', mir_path, ll_path)
+      assert st_l.success?, "HMV018 emit-llvm failed (exit #{st_l.exitstatus}): #{err_l}"
+    end
+  end
 end

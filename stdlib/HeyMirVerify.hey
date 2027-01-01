@@ -1797,6 +1797,15 @@ private fn verify_compute_iv_trip_info(k, cmp_rel, iv_init_r, lim_r, step_r)
   return {trips: trips, iv_idx: k, iv_bound: iv_bound}
 end
 
+private fn verify_unwrapped_range(fn_ir, offset, current, raw_vid)
+  let raw_r = current[offset + raw_vid]
+  let unwrapped = verify_unwrap_value(fn_ir, raw_vid)
+  if unwrapped == raw_vid
+    return raw_r
+  end
+  return HeyIntRanges.intersect(raw_r, current[offset + unwrapped])
+end
+
 private fn verify_detect_loop_iv(fn_ir, hdr, init_edge, back_edge, eff_rel, val0, val1, c_lhs, c_rhs, offset, current)
   for k in 0..<len(hdr.parameters)
     let cand_iv = hdr.parameters[k]
@@ -1811,14 +1820,14 @@ private fn verify_detect_loop_iv(fn_ir, hdr, init_edge, back_edge, eff_rel, val0
         set cmp_rel = verify_flip_rel(eff_rel)
       end
       if bound_vid >= 0
-        let iv_init_r = current[offset + init_edge.arguments[k]]
-        let lim_r = current[offset + bound_vid]
+        let iv_init_r = verify_unwrapped_range(fn_ir, offset, current, init_edge.arguments[k])
+        let lim_r = verify_unwrapped_range(fn_ir, offset, current, bound_vid)
         let iv_next = verify_unwrap_value(fn_ir, back_edge.arguments[k])
         let ndef = fn_ir.definitions[iv_next]
         if iv_init_r != nil and iv_init_r.min != nil and lim_r != nil and lim_r.max != nil and ndef.position >= 0
           let nop = fn_ir.blocks[ndef.block].operations[ndef.position]
           if nop.op == HeyIr.OP_BINARY() and len(nop.operands) == 2 and type(nop.attributes) == 'object' and has?(nop.attributes, 'operator') and nop.attributes.operator == HeyHirTypes.OP_ADD() and verify_unwrap_value(fn_ir, nop.operands[0]) == cand_iv
-            let step_r = current[offset + nop.operands[1]]
+            let step_r = verify_unwrapped_range(fn_ir, offset, current, nop.operands[1])
             if step_r != nil and step_r.min != nil and step_r.min >= 1
               return verify_compute_iv_trip_info(k, cmp_rel, iv_init_r, lim_r, step_r)
             end
@@ -1870,8 +1879,7 @@ private fn verify_apply_acc_trip_bounds(fn_ir, hdr, init_edge, back_edge, iv_inf
       let acc_phi = hdr.parameters[m]
       let acc_type = fn_ir.values[acc_phi].type
       if acc_type == HeyHirTypes.TY_INT() or acc_type == HeyHirTypes.TY_INT_ARRAY()
-        let init_arg = verify_unwrap_value(fn_ir, init_edge.arguments[m])
-        let acc_init_r = current[offset + init_arg]
+        let acc_init_r = verify_unwrapped_range(fn_ir, offset, current, init_edge.arguments[m])
         let delta_r = nil
         if acc_type == HeyHirTypes.TY_INT()
           set delta_r = verify_acc_delta_range(fn_ir, offset, current, hdr.id, acc_phi, back_edge.arguments[m], 0)

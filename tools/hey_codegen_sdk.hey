@@ -243,14 +243,20 @@ private fn sdk_darwin_rewrite_one(cur_bin, lib_dir, search_dirs, copied_map)
   for dep in deps
     let leaf = Files.basename(dep)
     if leaf == self_leaf and Text.starts_with?(cur_bin, lib_dir + '/')
-      let _id = Process.run_argv(['install_name_tool', '-id', '@rpath/' + leaf, cur_bin])
+      let id_res = Process.run_argv(['install_name_tool', '-id', '@rpath/' + leaf, cur_bin])
+      if !id_res.ok
+        fail 'hey_codegen_sdk: install_name_tool -id failed on ' + cur_bin + ': ' + id_res.stderr
+      end
     else
       if !has?(next_copied, leaf)
         let src_lib = sdk_darwin_resolve_dylib(dep, search_dirs)
         let dst_lib = Files.join(lib_dir, leaf)
         let _cp = sdk_copy(src_lib, dst_lib)
         let _w = Files.chmod(dst_lib, 493)
-        let _id2 = Process.run_argv(['install_name_tool', '-id', '@rpath/' + leaf, dst_lib])
+        let id_res2 = Process.run_argv(['install_name_tool', '-id', '@rpath/' + leaf, dst_lib])
+        if !id_res2.ok
+          fail 'hey_codegen_sdk: install_name_tool -id failed on ' + dst_lib + ': ' + id_res2.stderr
+        end
         let _rp = sdk_darwin_ensure_rpath(dst_lib, '@loader_path')
         set next_copied = put(next_copied, leaf, dst_lib)
         set newly_added = push(newly_added, dst_lib)
