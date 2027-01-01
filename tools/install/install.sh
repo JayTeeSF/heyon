@@ -6,7 +6,7 @@
 
 set -eu
 
-HEYON_DEFAULT_VERSION="0.1.14"
+HEYON_DEFAULT_VERSION="0.1.16"
 HEYON_DEFAULT_BASE_URL="https://dl.heyon.dev"
 HEYON_FALLBACK_BASE_URL="https://github.com/JayTeeSF/heyon-releases/releases/download"
 
@@ -18,7 +18,7 @@ Usage:
   install.sh [OPTIONS]
 
 Options:
-  --version VER       Heyon version to install (default: 0.1.14)
+  --version VER       Heyon version to install (default: 0.1.16)
   --prefix DIR        Installation root (default: ~/.heyon)
   --from-dir DIR      Install from a local release directory (offline/CI mode)
   --base-url URL      Release download base URL
