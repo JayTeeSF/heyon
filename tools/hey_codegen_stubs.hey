@@ -233,10 +233,10 @@ end
 
 private fn cs_linux_libc_symbols()
   return [
-    '__libc_start_main', '__cxa_finalize', '__errno_location', '__stack_chk_fail',
+    '__libc_start_main', '__cxa_finalize', '__errno_location', '__stack_chk_fail', '__stack_chk_guard',
     '__udivti3', '__umodti3',
     'abort', 'abs', 'accept', 'accept4', 'access', 'atexit', 'atoi', 'atol', 'atoll',
-    'backtrace', 'backtrace_symbols_fd', 'bind', 'bsearch',
+    'backtrace', 'backtrace_symbols_fd', 'bcmp', 'bind', 'bsearch',
     'calloc', 'chdir', 'chmod', 'clearerr', 'clock_gettime', 'close', 'closedir', 'connect',
     'dup', 'dup2', 'epoll_create1', 'epoll_ctl', 'epoll_wait', 'eventfd', 'execve', 'execvp', 'exit', '_exit',
     'fclose', 'fcntl', 'feof', 'ferror', 'fflush', 'fgetc', 'fgets', 'fileno', 'flock',
@@ -300,7 +300,7 @@ private fn cs_build_elf_stub_so(llc_bin, lld_bin, triple, emul, work_dir, soname
   let ir_lines = ['target triple = "' + triple + '"']
   let ver_lines = [version_tag + ' {', '  global:']
   for sym in symbols
-    if sym == 'stdin' or sym == 'stdout' or sym == 'stderr' or sym == 'environ'
+    if sym == 'stdin' or sym == 'stdout' or sym == 'stderr' or sym == 'environ' or sym == '__stack_chk_guard'
       set ir_lines = push(ir_lines, '@' + sym + ' = global ptr null')
     else
       set ir_lines = push(ir_lines, 'define void @' + sym + '() { ret void }')
@@ -329,16 +329,61 @@ private fn cs_build_elf_stub_so(llc_bin, lld_bin, triple, emul, work_dir, soname
 end
 
 private fn cs_build_elf_crt1(llc_bin, triple, work_dir, lib_dir)
-  let crt_ll = [
-    'target triple = "' + triple + '"',
-    'declare i32 @main(i32, ptr, ptr)',
-    'declare void @__libc_start_main(ptr, i32, ptr, ptr, ptr, ptr, ptr)',
-    'define void @_start() {',
-    '  call void @__libc_start_main(ptr @main, i32 0, ptr null, ptr null, ptr null, ptr null, ptr null)',
-    '  unreachable',
-    '}',
-    ''
-  ]
+  let crt_ll = []
+  if Text.starts_with?(triple, 'aarch64-')
+    set crt_ll = [
+      'target triple = "' + triple + '"',
+      'module asm ".text"',
+      'module asm ".globl _start"',
+      'module asm ".type _start, @function"',
+      'module asm "_start:"',
+      'module asm "  mov x29, #0"',
+      'module asm "  mov x30, #0"',
+      'module asm "  mov x5, x0"',
+      'module asm "  ldr x1, [sp]"',
+      'module asm "  add x2, sp, #8"',
+      'module asm "  mov x6, sp"',
+      'module asm "  adrp x0, :got:main"',
+      'module asm "  ldr x0, [x0, :got_lo12:main]"',
+      'module asm "  mov x3, #0"',
+      'module asm "  mov x4, #0"',
+      'module asm "  bl __libc_start_main"',
+      'module asm "  bl abort"',
+      ''
+    ]
+  elsif Text.starts_with?(triple, 'x86_64-')
+    set crt_ll = [
+      'target triple = "' + triple + '"',
+      'module asm ".text"',
+      'module asm ".globl _start"',
+      'module asm ".type _start, @function"',
+      'module asm "_start:"',
+      'module asm "  xorl %ebp, %ebp"',
+      'module asm "  movq %rdx, %r9"',
+      'module asm "  popq %rsi"',
+      'module asm "  movq %rsp, %rdx"',
+      'module asm "  andq $-16, %rsp"',
+      'module asm "  pushq %rax"',
+      'module asm "  pushq %rsp"',
+      'module asm "  xorl %r8d, %r8d"',
+      'module asm "  xorl %ecx, %ecx"',
+      'module asm "  movq main@GOTPCREL(%rip), %rdi"',
+      'module asm "  call __libc_start_main@PLT"',
+      'module asm "  hlt"',
+      ''
+    ]
+  else
+    set crt_ll = [
+      'target triple = "' + triple + '"',
+      'declare i32 @main(i32, ptr, ptr)',
+      'declare void @__libc_start_main(ptr, i32, ptr, ptr, ptr, ptr, ptr)',
+      'define void @_start() {',
+      '  call void @__libc_start_main(ptr @main, i32 0, ptr null, ptr null, ptr null, ptr null, ptr null)',
+      '  unreachable',
+      '}',
+      ''
+    ]
+  end
   let ll_path = Files.join(work_dir, 'crt1.ll')
   let crt_obj = Files.join(lib_dir, 'crt1.o')
   let _w = cs_write(ll_path, Text.join(crt_ll, "\n"))

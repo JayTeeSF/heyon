@@ -47,7 +47,9 @@ DOCKER_DEVTOOLS_PLATFORM ?= linux/arm64
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_S)-$(UNAME_M),Linux-aarch64)
-HEY_RUNTIME_ATOMICS_CFLAGS := -mno-outline-atomics
+HEY_RUNTIME_ATOMICS_CFLAGS := -mno-outline-atomics -fno-stack-protector
+else ifeq ($(UNAME_S),Linux)
+HEY_RUNTIME_ATOMICS_CFLAGS := -fno-stack-protector
 else
 HEY_RUNTIME_ATOMICS_CFLAGS :=
 endif
