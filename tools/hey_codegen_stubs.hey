@@ -233,9 +233,9 @@ end
 
 private fn cs_linux_libc_symbols()
   return [
-    '__libc_start_main', '__cxa_finalize', '__errno_location', '__stack_chk_fail', '__stack_chk_guard',
-    '__udivti3', '__umodti3',
-    'abort', 'abs', 'accept', 'accept4', 'access', 'atexit', 'atoi', 'atol', 'atoll',
+    '__libc_start_main', '__cxa_atexit', '__cxa_finalize', '__errno_location', '__stack_chk_fail', '__stack_chk_guard',
+    '__isoc99_fscanf', '__isoc99_sscanf', '_longjmp', '_setjmp',
+    'abort', 'abs', 'accept', 'accept4', 'access', 'atoi', 'atol', 'atoll',
     'backtrace', 'backtrace_symbols_fd', 'bcmp', 'bind', 'bsearch',
     'calloc', 'chdir', 'chmod', 'clearerr', 'clock_gettime', 'close', 'closedir', 'connect',
     'dup', 'dup2', 'epoll_create1', 'epoll_ctl', 'epoll_wait', 'eventfd', 'execve', 'execvp', 'exit', '_exit',
@@ -254,7 +254,7 @@ private fn cs_linux_libc_symbols()
     'nanosleep', 'open', 'opendir', 'pclose', 'pipe', 'pipe2', 'poll', 'popen',
     'posix_memalign', 'posix_spawn_file_actions_addclose', 'posix_spawn_file_actions_adddup2',
     'posix_spawn_file_actions_destroy', 'posix_spawn_file_actions_init',
-    'posix_spawnattr_destroy', 'posix_spawnattr_init', 'posix_spawnattr_setflags',
+    'posix_spawnattr_destroy', 'posix_spawnattr_getflags', 'posix_spawnattr_init', 'posix_spawnattr_setflags',
     'posix_spawnattr_setpgroup', 'posix_spawnp', 'pread', 'printf', 'putchar', 'puts', 'pwrite',
     'qsort', 'raise', 'rand', 'read', 'readdir', 'readlink', 'realloc', 'realpath',
     'recv', 'recvfrom', 'rename', 'rewind', 'rmdir', 'sched_yield', 'send', 'sendmsg', 'sendto',
@@ -262,7 +262,7 @@ private fn cs_linux_libc_symbols()
     'snprintf', 'socket', 'sprintf', 'srand', 'sscanf', 'stat', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strcspn', 'strdup', 'strerror', 'strftime', 'strlen', 'strncat',
     'strncmp', 'strncpy', 'strnlen', 'strpbrk', 'strrchr', 'strspn', 'strstr', 'strtod',
-    'strtok_r', 'strtol', 'strtoll', 'strtoul', 'strtoull', 'symlink', 'syscall', 'sysconf',
+    'strtok_r', 'strtol', 'strtoll', 'strtoul', 'strtoull', 'symlink', 'syscall', 'sysconf', 'sysinfo',
     'tcgetattr', 'tcsetattr', 'time', 'timespec_get', 'uname', 'unlink', 'unsetenv',
     'usleep', 'vsnprintf', 'waitpid', 'write', 'writev',
     '__ctype_b_loc', '__ctype_tolower_loc', '__ctype_toupper_loc',
@@ -274,7 +274,7 @@ private fn cs_linux_libm_symbols()
   return [
     'acos', 'asin', 'atan', 'atan2', 'cbrt', 'ceil', 'copysign', 'cos', 'cosh',
     'exp', 'expf', 'expm1', 'fabs', 'floor', 'fma', 'fmod', 'frexp', 'hypot', 'ldexp',
-    'llround', 'log', 'log10', 'log1p', 'log2', 'pow', 'round', 'sin', 'sinh', 'sqrt',
+    'llround', 'log', 'log10', 'log1p', 'log2', 'lrint', 'pow', 'round', 'sin', 'sinh', 'sqrt',
     'tan', 'tanh', 'trunc', '__fpclassifyl', '__signbitl'
   ]
 end
@@ -284,7 +284,7 @@ private fn cs_linux_pthread_symbols()
     'pthread_attr_destroy', 'pthread_attr_getstack', 'pthread_attr_init', 'pthread_attr_setdetachstate',
     'pthread_attr_setstacksize', 'pthread_cond_broadcast', 'pthread_cond_destroy',
     'pthread_cond_init', 'pthread_cond_signal', 'pthread_cond_timedwait', 'pthread_cond_wait',
-    'pthread_condattr_destroy', 'pthread_condattr_init', 'pthread_create', 'pthread_detach',
+    'pthread_condattr_destroy', 'pthread_condattr_init', 'pthread_condattr_setclock', 'pthread_create', 'pthread_detach',
     'pthread_equal', 'pthread_getattr_np', 'pthread_getspecific', 'pthread_join', 'pthread_key_create',
     'pthread_mutex_destroy', 'pthread_mutex_init', 'pthread_mutex_lock',
     'pthread_mutex_trylock', 'pthread_mutex_unlock', 'pthread_once',
@@ -297,28 +297,24 @@ private fn cs_linux_dl_symbols()
 end
 
 private fn cs_build_elf_stub_so(llc_bin, lld_bin, triple, emul, work_dir, soname, link_name, version_tag, symbols, lib_dir)
+  let _unused_ver = version_tag
   let ir_lines = ['target triple = "' + triple + '"']
-  let ver_lines = [version_tag + ' {', '  global:']
   for sym in symbols
     if sym == 'stdin' or sym == 'stdout' or sym == 'stderr' or sym == 'environ' or sym == '__stack_chk_guard'
       set ir_lines = push(ir_lines, '@' + sym + ' = global ptr null')
     else
       set ir_lines = push(ir_lines, 'define void @' + sym + '() { ret void }')
     end
-    set ver_lines = push(ver_lines, '    ' + sym + ';')
   end
-  set ver_lines = [...ver_lines, '  local:', '    *;', '};', '']
   let ll_path = Files.join(work_dir, soname + '.ll')
   let obj_path = Files.join(work_dir, soname + '.o')
-  let ver_path = Files.join(work_dir, soname + '.map')
   let so_path = Files.join(lib_dir, soname)
   let _w1 = cs_write(ll_path, Text.join(ir_lines, "\n") + "\n")
-  let _w2 = cs_write(ver_path, Text.join(ver_lines, "\n"))
   let c_res = Process.run_argv([llc_bin, '-mtriple=' + triple, '-relocation-model=pic', '-filetype=obj', ll_path, '-o', obj_path])
   if !c_res.ok
     fail 'hey_codegen_stubs: llc failed building ' + soname + ': ' + c_res.stderr
   end
-  let l_res = Process.run_argv([lld_bin, '-m', emul, '-shared', '--soname=' + soname, '--version-script=' + ver_path, obj_path, '-o', so_path])
+  let l_res = Process.run_argv([lld_bin, '-m', emul, '-shared', '--soname=' + soname, obj_path, '-o', so_path])
   if !l_res.ok
     fail 'hey_codegen_stubs: ld.lld failed building ' + soname + ': ' + l_res.stderr
   end
@@ -326,6 +322,58 @@ private fn cs_build_elf_stub_so(llc_bin, lld_bin, triple, emul, work_dir, soname
     let _wl = cs_write(Files.join(lib_dir, link_name), 'INPUT ( ' + soname + ' )' + "\n")
   end
   return len(symbols)
+end
+
+private fn cs_elf_crt_helpers()
+  return [
+    'declare i32 @__cxa_atexit(ptr, ptr, ptr)',
+    'define i32 @atexit(ptr %fn) {',
+    '  %r = tail call i32 @__cxa_atexit(ptr %fn, ptr null, ptr null)',
+    '  ret i32 %r',
+    '}',
+    'define internal { i128, i128 } @__hey_udivmodti4(i128 %n, i128 %d) {',
+    'entry:',
+    '  %dz = icmp eq i128 %d, 0',
+    '  br i1 %dz, label %done_zero, label %loop',
+    'done_zero:',
+    '  ret { i128, i128 } zeroinitializer',
+    'loop:',
+    '  %i = phi i32 [ 127, %entry ], [ %inext, %cont ]',
+    '  %q = phi i128 [ 0, %entry ], [ %qnext, %cont ]',
+    '  %r = phi i128 [ 0, %entry ], [ %rnext, %cont ]',
+    '  %iz = zext i32 %i to i128',
+    '  %bit_raw = lshr i128 %n, %iz',
+    '  %bit = and i128 %bit_raw, 1',
+    '  %rsh = shl i128 %r, 1',
+    '  %r1 = or i128 %rsh, %bit',
+    '  %ge = icmp uge i128 %r1, %d',
+    '  %rsub = sub i128 %r1, %d',
+    '  %rnext = select i1 %ge, i128 %rsub, i128 %r1',
+    '  %qbit = shl i128 1, %iz',
+    '  %qset = or i128 %q, %qbit',
+    '  %qnext = select i1 %ge, i128 %qset, i128 %q',
+    '  br label %cont',
+    'cont:',
+    '  %is_last = icmp eq i32 %i, 0',
+    '  %inext = sub i32 %i, 1',
+    '  br i1 %is_last, label %exit, label %loop',
+    'exit:',
+    '  %res0 = insertvalue { i128, i128 } poison, i128 %qnext, 0',
+    '  %res1 = insertvalue { i128, i128 } %res0, i128 %rnext, 1',
+    '  ret { i128, i128 } %res1',
+    '}',
+    'define i128 @__udivti3(i128 %n, i128 %d) {',
+    '  %p = call { i128, i128 } @__hey_udivmodti4(i128 %n, i128 %d)',
+    '  %q = extractvalue { i128, i128 } %p, 0',
+    '  ret i128 %q',
+    '}',
+    'define i128 @__umodti3(i128 %n, i128 %d) {',
+    '  %p = call { i128, i128 } @__hey_udivmodti4(i128 %n, i128 %d)',
+    '  %r = extractvalue { i128, i128 } %p, 1',
+    '  ret i128 %r',
+    '}',
+    ''
+  ]
 end
 
 private fn cs_build_elf_crt1(llc_bin, triple, work_dir, lib_dir)
@@ -349,7 +397,7 @@ private fn cs_build_elf_crt1(llc_bin, triple, work_dir, lib_dir)
       'module asm "  mov x4, #0"',
       'module asm "  bl __libc_start_main"',
       'module asm "  bl abort"',
-      ''
+      ...cs_elf_crt_helpers()
     ]
   elsif Text.starts_with?(triple, 'x86_64-')
     set crt_ll = [
@@ -370,7 +418,7 @@ private fn cs_build_elf_crt1(llc_bin, triple, work_dir, lib_dir)
       'module asm "  movq main@GOTPCREL(%rip), %rdi"',
       'module asm "  call __libc_start_main@PLT"',
       'module asm "  hlt"',
-      ''
+      ...cs_elf_crt_helpers()
     ]
   else
     set crt_ll = [
@@ -381,7 +429,7 @@ private fn cs_build_elf_crt1(llc_bin, triple, work_dir, lib_dir)
       '  call void @__libc_start_main(ptr @main, i32 0, ptr null, ptr null, ptr null, ptr null, ptr null)',
       '  unreachable',
       '}',
-      ''
+      ...cs_elf_crt_helpers()
     ]
   end
   let ll_path = Files.join(work_dir, 'crt1.ll')
